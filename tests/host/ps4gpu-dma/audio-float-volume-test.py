@@ -18,6 +18,7 @@ args = parser.parse_args()
 source = (
     args.root / "sdk/include/libernt/libs/sound/softwarevolume.h"
 ).read_text()
+assert "FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE" in source
 match = re.search(
     r"^static inline VOID\nLiberNTApplySoftwareVolume\(.*?^\}", source,
     re.MULTILINE | re.DOTALL,

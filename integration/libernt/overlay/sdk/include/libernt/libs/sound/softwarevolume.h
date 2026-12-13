@@ -23,7 +23,9 @@ LiberNTOpenVolumeFilter(WCHAR *Path)
 {
     if (Path[0] == '\\' && Path[1] == '?' && Path[2] == '?' && Path[3] == '\\')
         Path[1] = '\\';
-    return CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    return CreateFileW(Path, GENERIC_READ | GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, 0, NULL);
 }
 
 static inline BOOL
