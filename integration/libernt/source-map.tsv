@@ -80,6 +80,7 @@ tests/host/ps4d3d11/bc-array-layout-test.c	submodules/host-tests/ps4d3d11/bc-arr
 tests/host/ps4d3d11/deferred-command-list-test.py	submodules/host-tests/ps4d3d11/deferred-command-list-test.py
 tests/host/ps4d3d11/stage-bindings-test.c.in	submodules/host-tests/ps4d3d11/stage-bindings-test.c.in
 tests/host/ps4gpu-dma/scheduler-preemption-test.py	submodules/host-tests/ps4gpu-dma/scheduler-preemption-test.py
+tests/host/ps4gpu-dma/sdio-interrupt-policy-test.py	submodules/host-tests/ps4gpu-dma/sdio-interrupt-policy-test.py
 tests/host/ps4gpu-dma/sdma-startup-reset-test.py	submodules/host-tests/ps4gpu-dma/sdma-startup-reset-test.py
 tests/host/ps4gpu-dma/tdr-softgpu-ring-reset-test.py	submodules/host-tests/ps4gpu-dma/tdr-softgpu-ring-reset-test.py
 tests/host/ps4gpu-dma/tsc-platform-gate-test.py	submodules/host-tests/ps4gpu-dma/tsc-platform-gate-test.py

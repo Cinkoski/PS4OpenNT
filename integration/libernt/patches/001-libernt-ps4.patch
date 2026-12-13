@@ -2564,7 +2564,7 @@ index 8549c1c318..539faf6534 100644
      {
          return SdBusK1xAttach(FdoExtension);
 diff --git a/drivers/bus/sd/hotplug.c b/drivers/bus/sd/hotplug.c
-index 60baaac9f5..b1b7881a4d 100644
+index 60baaac9f5..d9814b0c0b 100644
 --- a/drivers/bus/sd/hotplug.c
 +++ b/drivers/bus/sd/hotplug.c
 @@ -17,6 +17,7 @@ typedef struct _SDBUS_CALLBACK_SNAPSHOT
@@ -2791,7 +2791,7 @@ index 60baaac9f5..b1b7881a4d 100644
 +            SdBusReleaseRequestAdmission(FdoExtension);
 +        }
 +
-+        Fallback = (!IntPendingValid || IntPending == 0);
++        Fallback = !IntPendingValid;
 +
 +        KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
 +        for (Entry = FdoExtension->ChildPdoList.Flink;

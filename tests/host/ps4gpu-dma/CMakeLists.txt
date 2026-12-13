@@ -43,6 +43,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.tsc_platform_gate
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tsc-platform-gate-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.sdio_interrupt_policy
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/sdio-interrupt-policy-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
     add_test(NAME ps4gpu.bo_retirement
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/bo-retirement-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
