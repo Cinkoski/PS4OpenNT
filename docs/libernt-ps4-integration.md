@@ -14,6 +14,7 @@ The integration is based on LiberNT revision `91c7e6b878e3b7ee6f662af0395003d0da
 6. Build the PS4 targets, or the full `LiberNT.img`.
 
 The script refuses an existing checkout directory. It never writes to the supplied source repository.
+Pass `--prepare-only` to stop after applying the patch, source map, and overlay.
 
 ## Host requirements
 
@@ -26,6 +27,11 @@ Use Linux x86-64, Git, CMake, Ninja, Clang/RosBE, Flex, Bison, Python 3, `glslan
 ./tools/build-libernt-ps4.sh --driver-only \
   --libernt-source /path/to/LiberNT \
   --work-dir "$PWD/out/drivers"
+
+# Prepare an integrated tree without building
+./tools/build-libernt-ps4.sh --prepare-only \
+  --libernt-source /path/to/LiberNT \
+  --work-dir "$PWD/out/audit"
 
 # Full AMD64 release image
 ./tools/build-libernt-ps4.sh \
@@ -49,6 +55,13 @@ The full output is below `<work-dir>/LiberNT/output-Clang-amd64-release/`. The c
 ## Integration map
 
 The patch is intentionally the only modification source for existing LiberNT files. New PS4-owned trees are copied from their dedicated directories. `source-map.tsv` records the destination in LiberNT and the corresponding source in this repository. Parent CMake files, INF/image registration, shared driver fixes, Win32k/DWM, WDDM, video and audio integration remain in the patch.
+
+`patch-audit.tsv` classifies every patched file by ownership and proposed
+destination. Regenerate it with `tools/audit-libernt-patch.py` whenever the
+integration patch changes, and run `tools/audit-libernt-patch.py --check` in
+validation. A retained PS4-specific change in a shared LiberNT file must have
+an explicit reason that the existing driver/system contract cannot implement
+the behavior.
 
 ## Verification
 

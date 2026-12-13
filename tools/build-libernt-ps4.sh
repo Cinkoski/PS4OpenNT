@@ -6,6 +6,7 @@ PIN="$(tr -d '\r\n' < "$ROOT/integration/libernt/LIBERNT_REVISION")"
 LIBERNT_SOURCE="${LIBERNT_SOURCE:-https://github.com/LiberNT/LiberNT.git}"
 WORK_DIR="$ROOT/out/libernt-build"
 DRIVER_ONLY=0
+PREPARE_ONLY=0
 JOBS="${JOBS:-$(nproc)}"
 
 usage() {
@@ -16,6 +17,7 @@ Options:
   --work-dir PATH      Disposable checkout and build output (default: out/libernt-build)
   --libernt-source X   Local LiberNT checkout or Git URL
   --driver-only        Build PS4 targets without building LiberNT.img
+  --prepare-only       Apply the integration series and copy PS4 sources only
   --jobs N             Ninja parallelism
   -h, --help
 EOF
@@ -33,6 +35,10 @@ while (($#)); do
             ;;
         --driver-only)
             DRIVER_ONLY=1
+            shift
+            ;;
+        --prepare-only)
+            PREPARE_ONLY=1
             shift
             ;;
         --jobs)
@@ -85,6 +91,11 @@ while IFS=$'\t' read -r exported original; do
 done < "$ROOT/integration/libernt/source-map.tsv"
 
 cp -a "$ROOT/integration/libernt/overlay/." "$TREE/"
+
+if ((PREPARE_ONLY)); then
+    echo "Integrated LiberNT tree: $TREE"
+    exit 0
+fi
 
 (
     cd "$TREE"
