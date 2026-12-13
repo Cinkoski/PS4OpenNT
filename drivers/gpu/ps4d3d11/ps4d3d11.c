@@ -10791,6 +10791,571 @@ Ps4DxgiResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pResolveData)
 }
 
 /* ============================================================================
+ * WDDM 2.x D3D11 video DDI
+ * ============================================================================ */
+
+static const GUID Ps4H264Profile =
+{
+    0x1b81be68, 0xa0c7, 0x11d3,
+    {0xb9, 0x84, 0, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}
+};
+static const GUID Ps4NoEncryption =
+{
+    0x1b81bed0, 0xa0c7, 0x11d3,
+    {0xb9, 0x84, 0, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}
+};
+
+typedef struct _PS4_D3D11_VIDEO_BUFFER
+{
+    D3D11_1DDI_VIDEO_DECODER_BUFFER_TYPE Type;
+    D3DDDIFORMAT Format;
+    UINT Size;
+} PS4_D3D11_VIDEO_BUFFER;
+
+static const PS4_D3D11_VIDEO_BUFFER Ps4VideoBuffers[] =
+{
+    {D3D11_1DDI_VIDEO_DECODER_BUFFER_PICTURE_PARAMETERS,
+     D3DDDIFMT_PICTUREPARAMSDATA, sizeof(DXVA_PicParams_H264)},
+    {D3D11_1DDI_VIDEO_DECODER_BUFFER_INVERSE_QUANTIZATION_MATRIX,
+     D3DDDIFMT_INVERSEQUANTIZATIONDATA, sizeof(DXVA_Qmatrix_H264)},
+    {D3D11_1DDI_VIDEO_DECODER_BUFFER_SLICE_CONTROL,
+     D3DDDIFMT_SLICECONTROLDATA,
+     PS4_UVD_H264_MAX_SLICES * sizeof(DXVA_Slice_H264_Short)},
+    {D3D11_1DDI_VIDEO_DECODER_BUFFER_BITSTREAM,
+     D3DDDIFMT_BITSTREAMDATA,
+     PS4_UVD_H264_MAX_TRANSFER_BYTES + PS4_UVD_H264_SEQUENCE_BYTES},
+};
+
+static BOOL
+Ps4VideoProfileSupported(_In_ const GUID *Profile)
+{
+    return Profile != NULL && IsEqualGUID(Profile, &Ps4H264Profile);
+}
+
+static BOOL
+Ps4VideoDescSupported(
+    _In_ const PS4_D3D11_DEVICE *Dev,
+    _In_ const D3D11_1DDI_VIDEO_DECODER_DESC *Desc)
+{
+    return Dev != NULL && Dev->HasUvdDecode && Dev->UvdTransport != NULL &&
+           Desc != NULL && Ps4VideoProfileSupported(&Desc->Guid) &&
+           Desc->OutputFormat == DXGI_FORMAT_NV12 &&
+           Ps4UvdVideoDimensionsSupported(
+               Desc->SampleWidth, Desc->SampleHeight,
+               Ps4KmtUvdSupportsHd(Dev->UvdTransport) != FALSE);
+}
+
+static HRESULT
+Ps4VideoStatus(NTSTATUS Status)
+{
+    if (Status == STATUS_SUCCESS)
+        return S_OK;
+    return Status < 0 ? HRESULT_FROM_NT(Status) : E_UNEXPECTED;
+}
+
+static LONG APIENTRY
+Ps4VideoEscape(
+    _In_ PVOID Context,
+    _Inout_updates_bytes_(Bytes) PVOID Data,
+    _In_ ULONG Bytes,
+    _In_ BOOL HardwareAccess)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)Context;
+    D3DDDICB_ESCAPE Escape = {0};
+    HRESULT Hr;
+
+    if (Dev == NULL || Dev->Adapter == NULL ||
+        Dev->KTCallbacks.pfnEscapeCb == NULL)
+        return STATUS_NOT_SUPPORTED;
+    Escape.hDevice = Dev->hRTDevice.handle;
+    Escape.Flags.HardwareAccess = HardwareAccess != FALSE;
+    Escape.pPrivateDriverData = Data;
+    Escape.PrivateDriverDataSize = Bytes;
+    Hr = Dev->KTCallbacks.pfnEscapeCb(
+        Dev->Adapter->hRTAdapter.handle, &Escape);
+    if (SUCCEEDED(Hr))
+        return STATUS_SUCCESS;
+    if (Hr == E_NOTIMPL)
+        return STATUS_NOT_SUPPORTED;
+    if (Hr == E_INVALIDARG)
+        return STATUS_INVALID_PARAMETER;
+    return (Hr & FACILITY_NT_BIT) != 0 ?
+        (LONG)(Hr & ~FACILITY_NT_BIT) : STATUS_UNSUCCESSFUL;
+}
+
+static VOID APIENTRY
+Ps4VideoGetProfileCount(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _Out_ UINT *Count)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    *Count = Dev != NULL && Dev->HasUvdDecode && Dev->UvdTransport != NULL ? 1U : 0;
+}
+
+static VOID APIENTRY
+Ps4VideoGetProfile(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ UINT Index,
+    _Out_ GUID *Profile)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev == NULL || Dev->UvdTransport == NULL || Index != 0 || Profile == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    *Profile = Ps4H264Profile;
+}
+
+static VOID APIENTRY
+Ps4VideoCheckFormat(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const GUID *Profile,
+    _In_ DXGI_FORMAT Format,
+    _Out_ BOOL *Supported)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    *Supported = Dev != NULL && Dev->UvdTransport != NULL &&
+                 Ps4VideoProfileSupported(Profile) &&
+                 Format == DXGI_FORMAT_NV12;
+}
+
+static VOID APIENTRY
+Ps4VideoGetConfigCount(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDI_VIDEO_DECODER_DESC *Desc,
+    _Out_ UINT *Count)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    *Count = Ps4VideoDescSupported(Dev, Desc) ? 1U : 0;
+}
+
+static VOID APIENTRY
+Ps4VideoGetConfig(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDI_VIDEO_DECODER_DESC *Desc,
+    _In_ UINT Index,
+    _Out_ D3D11_1DDI_VIDEO_DECODER_CONFIG *Config)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (!Ps4VideoDescSupported(Dev, Desc) || Index != 0 || Config == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    ZeroMemory(Config, sizeof(*Config));
+    Config->guidConfigBitstreamEncryption = Ps4NoEncryption;
+    Config->guidConfigMBcontrolEncryption = Ps4NoEncryption;
+    Config->guidConfigResidDiffEncryption = Ps4NoEncryption;
+    Config->ConfigBitstreamRaw = 2;
+    Config->ConfigMinRenderTargetBuffCount = 5;
+}
+
+static VOID APIENTRY
+Ps4VideoGetBufferTypeCount(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDI_VIDEO_DECODER_DESC *Desc,
+    _Out_ UINT *Count)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    *Count = Ps4VideoDescSupported(Dev, Desc) ? ARRAYSIZE(Ps4VideoBuffers) : 0;
+}
+
+static VOID APIENTRY
+Ps4VideoGetBufferInfo(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDI_VIDEO_DECODER_DESC *Desc,
+    _In_ UINT Index,
+    _Out_ D3D11_1DDI_VIDEO_DECODER_BUFFER_INFO *Info)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (!Ps4VideoDescSupported(Dev, Desc) ||
+        Index >= ARRAYSIZE(Ps4VideoBuffers) || Info == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Info->Type = Ps4VideoBuffers[Index].Type;
+    Info->Size = Ps4VideoBuffers[Index].Size;
+    Info->Usage = D3D10_DDI_USAGE_DYNAMIC;
+}
+
+static SIZE_T APIENTRY
+Ps4VideoCalcDecoderSize(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDIARG_CREATEVIDEODECODER *Args)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    return Ps4VideoDescSupported(Dev, Args != NULL ? &Args->Desc : NULL) ?
+        sizeof(PS4_D3D11_VIDEO_DECODER) : 0;
+}
+
+static HRESULT APIENTRY
+Ps4VideoCreateDecoder(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDIARG_CREATEVIDEODECODER *Args,
+    _In_ D3D11_1DDI_HDECODE hDecode,
+    _In_ D3D11_1DDI_HRTDECODE RuntimeDecode)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_VIDEO_DECODER *State =
+        (PS4_D3D11_VIDEO_DECODER *)hDecode.pDrvPrivate;
+    ULONG CodedWidth, CodedHeight;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(RuntimeDecode);
+    if (State == NULL || !Ps4VideoDescSupported(Dev, Args != NULL ? &Args->Desc : NULL) ||
+        Dev->ActiveVideoDecoder != NULL ||
+        Args->Config.ConfigBitstreamRaw != 2 ||
+        !IsEqualGUID(&Args->Config.guidConfigBitstreamEncryption, &Ps4NoEncryption) ||
+        !IsEqualGUID(&Args->Config.guidConfigMBcontrolEncryption, &Ps4NoEncryption) ||
+        !IsEqualGUID(&Args->Config.guidConfigResidDiffEncryption, &Ps4NoEncryption))
+        return E_INVALIDARG;
+
+    ZeroMemory(State, sizeof(*State));
+    State->Desc = Args->Desc;
+    State->Config = Args->Config;
+    State->Sequence.Data = State->SequenceData;
+    State->Sequence.Capacity = sizeof(State->SequenceData);
+    CodedWidth = (Args->Desc.SampleWidth + 15U) & ~15U;
+    CodedHeight = (Args->Desc.SampleHeight + 15U) & ~15U;
+    State->PackedNv12Bytes =
+        (ULONG)Ps4UvdGetPackedNv12Bytes(
+            Args->Desc.SampleWidth, Args->Desc.SampleHeight);
+    if (State->PackedNv12Bytes == 0)
+        return E_INVALIDARG;
+    State->PackedNv12 = (BYTE *)Ps4Alloc(State->PackedNv12Bytes);
+    if (State->PackedNv12 == NULL)
+        return E_OUTOFMEMORY;
+
+    Status = Ps4KmtUvdOpenDecoder(
+        Dev->UvdTransport, CodedWidth, CodedHeight,
+        Args->Desc.SampleWidth, Args->Desc.SampleHeight,
+        PS4_UVD_H264_MAX_TRANSFER_BYTES, &State->Decoder);
+    if (Status < 0)
+    {
+        Ps4Free(State->PackedNv12);
+        State->PackedNv12 = NULL;
+        return Ps4VideoStatus(Status);
+    }
+    State->FrameResult = DXGI_ERROR_INVALID_CALL;
+    Dev->ActiveVideoDecoder = State;
+    return S_OK;
+}
+
+static VOID APIENTRY
+Ps4VideoDestroyDecoder(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ D3D11_1DDI_HDECODE hDecode)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_VIDEO_DECODER *State =
+        (PS4_D3D11_VIDEO_DECODER *)hDecode.pDrvPrivate;
+    if (Dev == NULL || State == NULL)
+        return;
+    (VOID)Ps4KmtUvdCloseDecoder(&State->Decoder);
+    if (State->PackedNv12 != NULL)
+        Ps4Free(State->PackedNv12);
+    if (Dev->ActiveVideoDecoder == State)
+        Dev->ActiveVideoDecoder = NULL;
+    ZeroMemory(State, sizeof(*State));
+}
+
+static SIZE_T APIENTRY
+Ps4VideoCalcOutputViewSize(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *Args)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    return Dev != NULL && Args != NULL && Args->hDrvResource.pDrvPrivate != NULL ?
+        sizeof(PS4_D3D11_VIDEO_OUTPUT_VIEW) : 0;
+}
+
+static HRESULT APIENTRY
+Ps4VideoCreateOutputView(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *Args,
+    _In_ D3D11_1DDI_HVIDEODECODEROUTPUTVIEW hView,
+    _In_ D3D11_1DDI_HRTVIDEODECODEROUTPUTVIEW RuntimeView)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_VIDEO_OUTPUT_VIEW *View =
+        (PS4_D3D11_VIDEO_OUTPUT_VIEW *)hView.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Resource =
+        Args != NULL ? (PS4_D3D11_RESOURCE *)Args->hDrvResource.pDrvPrivate : NULL;
+
+    UNREFERENCED_PARAMETER(RuntimeView);
+    if (Dev == NULL || Dev->UvdTransport == NULL || View == NULL ||
+        Resource == NULL || Resource->DxgiFormat != DXGI_FORMAT_NV12 ||
+        !Ps4VideoProfileSupported(&Args->DecodeProfile) ||
+        Args->FirstArraySlice >= Resource->ArraySize ||
+        Args->ArraySize != 1 || Args->MipSlice != 0)
+        return E_INVALIDARG;
+    View->Resource = Resource;
+    View->ResourceHandle = Args->hDrvResource;
+    View->Subresource =
+        Args->MipSlice + Args->FirstArraySlice * Resource->MipLevels;
+    View->DecodeProfile = Args->DecodeProfile;
+    return S_OK;
+}
+
+static VOID APIENTRY
+Ps4VideoDestroyOutputView(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ D3D11_1DDI_HVIDEODECODEROUTPUTVIEW hView)
+{
+    UNREFERENCED_PARAMETER(hDevice);
+    if (hView.pDrvPrivate != NULL)
+        ZeroMemory(hView.pDrvPrivate, sizeof(PS4_D3D11_VIDEO_OUTPUT_VIEW));
+}
+
+static HRESULT APIENTRY
+Ps4VideoBeginFrame(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ D3D11_1DDI_HDECODE hDecode,
+    _In_ const D3D11_1DDIARG_VIDEODECODERBEGINFRAME *Args)
+{
+    PS4_D3D11_VIDEO_DECODER *State =
+        (PS4_D3D11_VIDEO_DECODER *)hDecode.pDrvPrivate;
+    PS4_D3D11_VIDEO_OUTPUT_VIEW *View =
+        Args != NULL ?
+            (PS4_D3D11_VIDEO_OUTPUT_VIEW *)Args->hOutputView.pDrvPrivate : NULL;
+
+    UNREFERENCED_PARAMETER(hDevice);
+    if (State == NULL || View == NULL || State->Begun ||
+        (Args->ContentKeySize != 0 || Args->pContentKey != NULL) ||
+        !IsEqualGUID(&View->DecodeProfile, &State->Desc.Guid))
+        return E_INVALIDARG;
+    State->OutputView = Args->hOutputView;
+    State->Begun = TRUE;
+    State->FrameResult = DXGI_ERROR_INVALID_CALL;
+    return S_OK;
+}
+
+static VOID APIENTRY
+Ps4VideoEndFrame(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ D3D11_1DDI_HDECODE hDecode)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_VIDEO_DECODER *State =
+        (PS4_D3D11_VIDEO_DECODER *)hDecode.pDrvPrivate;
+    if (State == NULL)
+        return;
+    if (FAILED(State->FrameResult))
+        Ps4SetError(Dev, State->FrameResult);
+    State->Begun = FALSE;
+    State->OutputView.pDrvPrivate = NULL;
+}
+
+static D3DDDIFORMAT
+Ps4VideoBufferFormat(_In_ D3D11_1DDI_VIDEO_DECODER_BUFFER_TYPE Type)
+{
+    UINT Index;
+    for (Index = 0; Index < ARRAYSIZE(Ps4VideoBuffers); ++Index)
+    {
+        if (Ps4VideoBuffers[Index].Type == Type)
+            return Ps4VideoBuffers[Index].Format;
+    }
+    return D3DDDIFMT_UNKNOWN;
+}
+
+static HRESULT APIENTRY
+Ps4VideoSubmitBuffers(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ D3D11_1DDI_HDECODE hDecode,
+    _In_ UINT Count,
+    _In_reads_(Count) const D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC *Buffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_VIDEO_DECODER *State =
+        (PS4_D3D11_VIDEO_DECODER *)hDecode.pDrvPrivate;
+    PS4_D3D11_VIDEO_OUTPUT_VIEW *View;
+    PS4_D3D11_RESOURCE *Resource;
+    PS4_UVD_DXVA_MAPPING Mappings[ARRAYSIZE(Ps4VideoBuffers)];
+    DXVADDI_DECODEBUFFERDESC DecodeBuffers[ARRAYSIZE(Ps4VideoBuffers)];
+    D3D10DDI_MAPPED_SUBRESOURCE Mapped;
+    PS4_UVD_NV12_MEMORY Nv12 = {0};
+    UINT MappedCount = 0, Index;
+    HRESULT Hr = S_OK;
+    NTSTATUS Status;
+
+    if (Dev == NULL || State == NULL || !State->Begun ||
+        Count != ARRAYSIZE(Ps4VideoBuffers) || Buffers == NULL ||
+        State->OutputView.pDrvPrivate == NULL)
+        return E_INVALIDARG;
+    View = (PS4_D3D11_VIDEO_OUTPUT_VIEW *)State->OutputView.pDrvPrivate;
+    Resource = View->Resource;
+    if (Resource == NULL ||
+        View->Subresource >= Resource->SubresourceCount ||
+        Resource->DxgiFormat != DXGI_FORMAT_NV12)
+        return E_INVALIDARG;
+    ZeroMemory(Mappings, sizeof(Mappings));
+    ZeroMemory(DecodeBuffers, sizeof(DecodeBuffers));
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        D3D10DDI_HRESOURCE BufferHandle = Buffers[Index].hResource;
+        PS4_D3D11_RESOURCE *Buffer =
+            (PS4_D3D11_RESOURCE *)BufferHandle.pDrvPrivate;
+        D3DDDIFORMAT Format = Ps4VideoBufferFormat(Buffers[Index].BufferType);
+        D3D10DDI_MAPPED_SUBRESOURCE BufferMap = {0};
+
+        if (Buffer == NULL || Format == D3DDDIFMT_UNKNOWN ||
+            Buffers[Index].pIV != NULL || Buffers[Index].IVSize != 0 ||
+            Buffers[Index].PartialEncryption != FALSE)
+        {
+            Hr = E_INVALIDARG;
+            goto Cleanup;
+        }
+        Ps4ResourceMap(hDevice, BufferHandle, 0, D3D10_DDI_MAP_READ,
+                       0, &BufferMap);
+        if (BufferMap.pData == NULL)
+        {
+            Hr = E_FAIL;
+            goto Cleanup;
+        }
+        if (Buffers[Index].DataOffset > Buffer->ByteSize ||
+            Buffers[Index].DataSize >
+                Buffer->ByteSize - Buffers[Index].DataOffset)
+        {
+            Ps4ResourceUnmap(hDevice, BufferHandle, 0);
+            Hr = E_INVALIDARG;
+            goto Cleanup;
+        }
+        Mappings[MappedCount] = (PS4_UVD_DXVA_MAPPING){
+            .Data = BufferMap.pData,
+            .Bytes = Buffer->ByteSize,
+            .Format = Format
+        };
+        DecodeBuffers[MappedCount].hBuffer =
+            (VOID *)(ULONG_PTR)BufferMap.pData;
+        DecodeBuffers[MappedCount].CompressedBufferType = Format;
+        DecodeBuffers[MappedCount].BufferIndex = Buffers[Index].BufferIndex;
+        DecodeBuffers[MappedCount].DataOffset = Buffers[Index].DataOffset;
+        DecodeBuffers[MappedCount].DataSize = Buffers[Index].DataSize;
+        DecodeBuffers[MappedCount].FirstMBaddress = Buffers[Index].FirstMBaddress;
+        DecodeBuffers[MappedCount].NumMBsInBuffer = Buffers[Index].NumMBsInBuffer;
+        DecodeBuffers[MappedCount].Width = Buffers[Index].Width;
+        DecodeBuffers[MappedCount].Height = Buffers[Index].Height;
+        DecodeBuffers[MappedCount].Stride = Buffers[Index].Stride;
+        DecodeBuffers[MappedCount].ReservedBits = Buffers[Index].ReservedBits;
+        ++MappedCount;
+    }
+
+    Ps4ResourceMap(hDevice, View->ResourceHandle, View->Subresource,
+                   D3D10_DDI_MAP_WRITE, 0, &Mapped);
+    if (Mapped.pData == NULL)
+    {
+        Hr = E_FAIL;
+        goto Cleanup;
+    }
+    Nv12.Bytes = Resource->ByteSize;
+    Nv12.LumaPitch = Mapped.RowPitch;
+    Nv12.ChromaPitch = Mapped.RowPitch;
+    Nv12.ChromaOffset =
+        Resource->Subresources[View->Subresource].Height * Mapped.RowPitch;
+    Status = Ps4UvdExecuteDxvaH264(
+        &State->Decoder, &State->Sequence,
+        &(D3DDDIARG_DECODEEXECUTE){
+            State,
+            Count,
+            DecodeBuffers
+        },
+        Mappings, Count, NULL, 0,
+        State->PackedNv12, State->PackedNv12Bytes,
+        Mapped.pData, &Nv12);
+    Hr = Ps4VideoStatus(Status);
+
+Cleanup:
+    if (Mapped.pData != NULL)
+    Ps4ResourceUnmap(hDevice, View->ResourceHandle, View->Subresource);
+    while (MappedCount != 0)
+    {
+        --MappedCount;
+        Ps4ResourceUnmap(hDevice, Buffers[MappedCount].hResource, 0);
+    }
+    State->FrameResult = Hr;
+    return Hr;
+}
+
+static HRESULT APIENTRY
+Ps4RetrieveSubObject(
+    _In_ D3D10DDI_HDEVICE hDevice,
+    _In_ UINT SubDevice,
+    _In_ SIZE_T InputSize,
+    _Inout_updates_bytes_(InputSize) VOID *Input,
+    _In_ SIZE_T OutputSize,
+    _Out_writes_bytes_(OutputSize) VOID *Output)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    static const D3DWDDM2_1DDI_VIDEODEVICEFUNCS VideoFunctions =
+    {
+        .pfnGetVideoDecoderProfileCount = Ps4VideoGetProfileCount,
+        .pfnGetVideoDecoderProfile = Ps4VideoGetProfile,
+        .pfnCheckVideoDecoderFormat = Ps4VideoCheckFormat,
+        .pfnGetVideoDecoderConfigCount = Ps4VideoGetConfigCount,
+        .pfnGetVideoDecoderConfig = Ps4VideoGetConfig,
+        .pfnGetVideoDecoderBufferTypeCount = Ps4VideoGetBufferTypeCount,
+        .pfnGetVideoDecoderBufferInfo = Ps4VideoGetBufferInfo,
+        .pfnCalcPrivateVideoDecoderSize = Ps4VideoCalcDecoderSize,
+        .pfnCreateVideoDecoder = Ps4VideoCreateDecoder,
+        .pfnDestroyVideoDecoder = Ps4VideoDestroyDecoder,
+        .pfnVideoDecoderBeginFrame = Ps4VideoBeginFrame,
+        .pfnVideoDecoderEndFrame = Ps4VideoEndFrame,
+        .pfnVideoDecoderSubmitBuffers = Ps4VideoSubmitBuffers,
+        .pfnCalcPrivateVideoDecoderOutputViewSize = Ps4VideoCalcOutputViewSize,
+        .pfnCreateVideoDecoderOutputView = Ps4VideoCreateOutputView,
+        .pfnDestroyVideoDecoderOutputView = Ps4VideoDestroyOutputView,
+    };
+
+    if (Dev == NULL || !Dev->HasUvdDecode || Dev->UvdTransport == NULL ||
+        Input == NULL || Output == NULL)
+        return E_NOTIMPL;
+    if (OutputSize != 0)
+        ZeroMemory(Output, OutputSize);
+    switch (SubDevice)
+    {
+        case D3DWDDM2_1DDI_VIDEO_FUNCTIONS:
+        {
+            D3DWDDM2_1DDI_VIDEO_INPUT *VideoInput =
+                (D3DWDDM2_1DDI_VIDEO_INPUT *)Input;
+            if (InputSize < sizeof(*VideoInput) ||
+                VideoInput->pWDDM2_1VideoDeviceFuncs == NULL)
+                return E_INVALIDARG;
+            *VideoInput->pWDDM2_1VideoDeviceFuncs = VideoFunctions;
+            return S_OK;
+        }
+        case D3DWDDM2_0DDI_VIDEO_FUNCTIONS:
+        {
+            D3DWDDM2_0DDI_VIDEO_INPUT *VideoInput =
+                (D3DWDDM2_0DDI_VIDEO_INPUT *)Input;
+            if (InputSize < sizeof(*VideoInput) ||
+                VideoInput->pWDDM2_0VideoDeviceFuncs == NULL)
+                return E_INVALIDARG;
+            CopyMemory(VideoInput->pWDDM2_0VideoDeviceFuncs,
+                       &VideoFunctions,
+                       sizeof(*VideoInput->pWDDM2_0VideoDeviceFuncs));
+            return S_OK;
+        }
+        case D3D11_1DDI_VIDEO_FUNCTIONS:
+        {
+            D3D11_1DDI_VIDEO_INPUT *VideoInput =
+                (D3D11_1DDI_VIDEO_INPUT *)Input;
+            if (InputSize < sizeof(*VideoInput) ||
+                VideoInput->p11VideoDeviceFuncs == NULL)
+                return E_INVALIDARG;
+            CopyMemory(VideoInput->p11VideoDeviceFuncs,
+                       &VideoFunctions,
+                       sizeof(*VideoInput->p11VideoDeviceFuncs));
+            return S_OK;
+        }
+        default:
+            return E_NOTIMPL;
+    }
+}
+
+/* ============================================================================
  * Device Lifecycle (CreateDevice / DestroyDevice)
  * ============================================================================ */
 
@@ -10803,6 +11368,12 @@ Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
 
     if (Dev == NULL)
         return;
+
+    if (Dev->UvdTransport != NULL)
+    {
+        Ps4KmtClose(Dev->UvdTransport);
+        Dev->UvdTransport = NULL;
+    }
 
     if (Dev->CommandOffset > 0)
         (VOID)Ps4FlushCommandBuffer(Dev);
@@ -11563,6 +12134,16 @@ Ps4CreateDevice(
             }
         }
     }
+    if (Dev->HasUvdDecode && Dev->KTCallbacks.pfnEscapeCb != NULL)
+    {
+        NTSTATUS VideoStatus =
+            Ps4KmtOpenUvdRuntime(Ps4VideoEscape, Dev, &Dev->UvdTransport);
+        if (VideoStatus < 0)
+        {
+            Dev->UvdTransport = NULL;
+            Dev->HasUvdDecode = FALSE;
+        }
+    }
     if (IsD3D10)
     {
         if (pCreateData->pUMCallbacks != NULL)
@@ -11611,7 +12192,11 @@ Ps4CreateDevice(
     if (IsD3D10)
         Ps4PopulateDeviceFuncs10(pCreateData->pDeviceFuncs);
     else
+    {
         Ps4PopulateDeviceFuncs(pCreateData->p11DeviceFuncs);
+        if (pCreateData->ppfnRetrieveSubObject != NULL)
+            *pCreateData->ppfnRetrieveSubObject = Ps4RetrieveSubObject;
+    }
 
     /* Populate DXGI Base DDI function table (1.0 for D3D10, 1.1 for D3D11) */
     if (IsD3D10)

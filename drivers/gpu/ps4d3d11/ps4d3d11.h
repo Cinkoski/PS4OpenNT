@@ -16,6 +16,8 @@
 #include <d3d10umddi.h>
 #include <libernt/drivers/directx/softgpu_2d_shared.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4kmt.h>
+#include <ps4/ps4uvd_dxva.h>
 #include "dxbc_gcn.h"
 
 #ifdef __cplusplus
@@ -407,6 +409,28 @@ typedef struct _PS4_D3D11_QUERY_STREAM
     UINT64 Samples;
 } PS4_D3D11_QUERY_STREAM;
 
+typedef struct _PS4_D3D11_VIDEO_DECODER
+{
+    D3D11_1DDI_VIDEO_DECODER_DESC Desc;
+    D3D11_1DDI_VIDEO_DECODER_CONFIG Config;
+    PS4KMT_UVD_DECODER Decoder;
+    PS4_UVD_DXVA_SEQUENCE Sequence;
+    UCHAR SequenceData[PS4_UVD_H264_SEQUENCE_BYTES];
+    BYTE *PackedNv12;
+    ULONG PackedNv12Bytes;
+    D3D11_1DDI_HVIDEODECODEROUTPUTVIEW OutputView;
+    BOOL Begun;
+    HRESULT FrameResult;
+} PS4_D3D11_VIDEO_DECODER;
+
+typedef struct _PS4_D3D11_VIDEO_OUTPUT_VIEW
+{
+    D3D10DDI_HRESOURCE ResourceHandle;
+    PS4_D3D11_RESOURCE *Resource;
+    UINT Subresource;
+    GUID DecodeProfile;
+} PS4_D3D11_VIDEO_OUTPUT_VIEW;
+
 typedef struct _PS4_D3D11_COMMAND_LIST
 {
     UINT Dummy;
@@ -424,6 +448,8 @@ typedef struct _PS4_D3D11_DEVICE
     D3DDDI_DEVICECALLBACKS KTCallbacks;
     D3D11DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;
     DXGI_DDI_BASE_CALLBACKS DXGICallbacks;
+    PPS4KMT_DEVICE UvdTransport;
+    PS4_D3D11_VIDEO_DECODER *ActiveVideoDecoder;
 
     /* WDDM Node 0 context & active DMA command buffer */
     HANDLE hContext;
