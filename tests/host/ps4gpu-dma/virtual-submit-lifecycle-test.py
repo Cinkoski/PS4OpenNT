@@ -14,7 +14,7 @@ parser.add_argument("--cc", required=True)
 args = parser.parse_args()
 
 ps4 = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.c").read_text()
-softgpu = (args.root / "sdk/lib/drivers/softgpu/wddm2.c").read_text()
+softgpu = (args.root / "drivers/directx/ps4softgpu/wddm2.c").read_text()
 state_core = (args.root / "drivers/directx/ps4gpu/ps4_wddm_state_core.h").read_text()
 
 def extract(pattern, source, name):

@@ -6,7 +6,7 @@
 # COPYRIGHT:   Copyright 2026 LiberNT Project
 #
 
-include(${REACTOS_SOURCE_DIR}/sdk/lib/drivers/softgpu/softgpu.cmake)
+include(${REACTOS_SOURCE_DIR}/drivers/directx/ps4softgpu/softgpu.cmake)
 spec2def(ps4gpu.sys ${SOFTGPU_ENGINE_SPEC} ADD_IMPORTLIB)
 
 include_directories(${REACTOS_SOURCE_DIR}/sdk/include/ps4)

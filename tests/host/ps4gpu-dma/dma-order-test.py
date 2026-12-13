@@ -20,8 +20,8 @@ args = parser.parse_args()
 fixture = Path(__file__).with_name("dma-order-test.c").read_text()
 
 functions = {
-    "sdk/lib/drivers/softgpu/softgpu_2d_core.h": ("SoftGpu2dResolveSlabRange",),
-    "sdk/lib/drivers/softgpu/dma.c": (
+    "drivers/directx/ps4softgpu/softgpu_2d_core.h": ("SoftGpu2dResolveSlabRange",),
+    "drivers/directx/ps4softgpu/dma.c": (
         "SoftGpuGetAllocationMemory", "SoftGpuResolvePagingMemory",
         "SoftGpuExecutePage", "SoftGpuExecuteFillLinear",
     ),
@@ -115,7 +115,7 @@ body.append(query_state.group())
 transfer = (args.root / "sdk/include/libernt/rddm/rxgkvidmmtransfer.h").read_text()
 body.append(re.search(r"^#define RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES .*$",
                       transfer, re.MULTILINE).group())
-local_segment = (args.root / "sdk/lib/drivers/softgpu/softgpu.h").read_text()
+local_segment = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
 body.append(re.search(r"^FORCEINLINE ULONG\nSoftGpuLocalMemorySegmentId\(.*?^\}$",
                       local_segment, re.MULTILINE | re.DOTALL).group())
 shaders = (args.root / "drivers/directx/ps4gpu/ps4_gcn_shaders.h").read_text()

@@ -20,7 +20,7 @@ parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent
 parser.add_argument("--cc", default="cc")
 args = parser.parse_args()
 hdmi = (args.root / "drivers/directx/ps4gpu/ps4_hdmi.c").read_text()
-softgpu = (args.root / "sdk/lib/drivers/softgpu/softgpu.c").read_text()
+softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.c").read_text()
 code = r"""
 #include <assert.h>
 #include <stdlib.h>

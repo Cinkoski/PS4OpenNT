@@ -19,16 +19,16 @@ assert not re.search(r"Ps4Gfx7Write32\([^;]*mmCP_VMID_PREEMPT", gfx_source, re.S
 gfx3d_source = (driver / "ps4_gfx3d.c").read_text()
 platform = (driver / "platform_ps4gpu.c").read_text()
 state_core = (driver / "ps4_wddm_state_core.h").read_text()
-wddm2 = (args.root / "sdk/lib/drivers/softgpu/wddm2.c").read_text()
+wddm2 = (args.root / "drivers/directx/ps4softgpu/wddm2.c").read_text()
 vidsch = (args.root / "drivers/directx/dxgkrnl/vidsch.c").read_text()
-softgpu_caps = (args.root / "sdk/lib/drivers/softgpu/softgpu.c").read_text()
-softgpu_dma = (args.root / "sdk/lib/drivers/softgpu/dma.c").read_text()
+softgpu_caps = (args.root / "drivers/directx/ps4softgpu/softgpu.c").read_text()
+softgpu_dma = (args.root / "drivers/directx/ps4softgpu/dma.c").read_text()
 reservation = (driver / "ps4_vram_reservation.h").read_text()
 registers = (driver / "ps4_gmc7.h").read_text()
 uapi = (args.root / "sdk/include/ps4/ps4gpu_uapi.h").read_text()
 kmt_headers = (args.root / "sdk/include/psdk/d3dukmdt.h").read_text()
 ddi_headers = (args.root / "sdk/include/ddk/d3dkmddi.h").read_text()
-softgpu = (args.root / "sdk/lib/drivers/softgpu/softgpu.h").read_text()
+softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
 
 virtual_submit = re.search(
     r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiSubmitCommandVirtual\(.*?^\}",

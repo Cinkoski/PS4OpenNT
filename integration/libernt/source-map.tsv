@@ -1,4 +1,5 @@
 drivers/gpu/ps4gpu	drivers/directx/ps4gpu
+drivers/gpu/ps4softgpu	drivers/directx/ps4softgpu
 drivers/gpu/ps4d3d11	dll/directx/ps4d3d11
 drivers/gpu/ps4ogl	dll/opengl/ps4ogl
 drivers/gpu/ps4kmt	sdk/lib/ps4kmt

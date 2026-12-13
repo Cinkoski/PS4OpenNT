@@ -16,7 +16,7 @@ parser.add_argument("--root", required=True, type=Path)
 parser.add_argument("--cc", required=True)
 args = parser.parse_args()
 
-source = (args.root / "sdk/lib/drivers/softgpu/dma.c").read_text()
+source = (args.root / "drivers/directx/ps4softgpu/dma.c").read_text()
 reset = re.search(
     r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiResetEngine\(.*?^\}",
     source,

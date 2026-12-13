@@ -12,7 +12,7 @@ parser.add_argument('--cc', required=True)
 args = parser.parse_args()
 root = pathlib.Path(args.root)
 source = (root / 'drivers/directx/dxgkrnl/vidmm.c').read_text()
-softgpu_source = (root / 'sdk/lib/drivers/softgpu/softgpu.c').read_text()
+softgpu_source = (root / 'drivers/directx/ps4softgpu/softgpu.c').read_text()
 interface = (root / 'sdk/include/libernt/drivers/directx/dxgmms2.h').read_text()
 block_reasons = re.search(r'(?ms)^typedef enum _DXGMMS2_VIDMM_BLOCK_REASON\n.*?^\} DXGMMS2_VIDMM_BLOCK_REASON;',
                           interface)[0]
