@@ -30,6 +30,17 @@ kmt_headers = (args.root / "sdk/include/psdk/d3dukmdt.h").read_text()
 ddi_headers = (args.root / "sdk/include/ddk/d3dkmddi.h").read_text()
 softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
 
+root_publish = re.search(
+    r"^VOID\nAPIENTRY\nSoftGpuDdiSetRootPageTable\(.*?^\}", wddm2,
+    re.M | re.S)
+assert root_publish, "root-page-table DDI is missing"
+root_impl = root_publish.group()
+assert (root_impl.index("SoftGpuPlatformAcquireRootPageTableLock") <
+        root_impl.index("KeAcquireSpinLock(&Device->FenceLock") <
+        root_impl.index("SoftGpuPlatformSetRootPageTable") <
+        root_impl.rindex("SoftGpuPlatformReleaseRootPageTableLock")), \
+    "native root publication must take AllocLock before FenceLock"
+
 virtual_submit = re.search(
     r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiSubmitCommandVirtual\(.*?^\}",
     wddm2, re.M | re.S)

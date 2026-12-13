@@ -868,6 +868,14 @@ SoftGpuPlatformSetRootPageTable(
     _In_ const DXGKARG_SETROOTPAGETABLE *Args,
     _Out_ PULONGLONG CpuPhysicalAddress);
 
+NTSTATUS
+SoftGpuPlatformAcquireRootPageTableLock(
+    _In_ PSOFTGPU_DEVICE Device);
+
+VOID
+SoftGpuPlatformReleaseRootPageTableLock(
+    _In_ PSOFTGPU_DEVICE Device);
+
 #if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
 BOOLEAN
 SoftGpuPlatformWalkGpuVaPage(

@@ -280,12 +280,20 @@ SoftGpuDdiSetRootPageTable(
      * copy supplies the same root to ordinary non-MultiEngineAware submits,
      * whose ABI exposes hDevice rather than hContext.
      */
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
+    Status = SoftGpuPlatformAcquireRootPageTableLock(Device);
+    if (!NT_SUCCESS(Status))
+        return;
+#endif
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
     if (Device->Stopped ||
         Context == NULL ||
         Context->Magic != SOFTGPU_CONTEXT_MAGIC)
     {
         KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
+        SoftGpuPlatformReleaseRootPageTableLock(Device);
+#endif
         return;
     }
     KmdDevice = Context->Device;
@@ -299,6 +307,9 @@ SoftGpuDdiSetRootPageTable(
         Process->Adapter != Device)
     {
         KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
+        SoftGpuPlatformReleaseRootPageTableLock(Device);
+#endif
         return;
     }
 #if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
@@ -318,6 +329,7 @@ SoftGpuDdiSetRootPageTable(
         }
     }
     KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+    SoftGpuPlatformReleaseRootPageTableLock(Device);
     if (!NT_SUCCESS(Status))
         DPRINT1("SOFTGPU: native root publication rejected: 0x%08lx\n", Status);
 #else

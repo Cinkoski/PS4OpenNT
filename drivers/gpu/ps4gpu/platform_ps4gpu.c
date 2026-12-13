@@ -5059,6 +5059,36 @@ SoftGpuPlatformSetRootPageTable(
 #endif
 
 NTSTATUS
+SoftGpuPlatformAcquireRootPageTableLock(
+    _In_ PSOFTGPU_DEVICE Device)
+{
+#ifdef PS4GPU_ENABLE_VIDMM_VRAM
+    PPS4GPU_CONTEXT Platform;
+
+    if (Device == NULL || Device->PlatformContext == NULL)
+        return STATUS_INVALID_PARAMETER;
+    Platform = (PPS4GPU_CONTEXT)Device->PlatformContext;
+    KeWaitForSingleObject(&Platform->Hw.Gmc.AllocLock, Executive, KernelMode, FALSE, NULL);
+    return STATUS_SUCCESS;
+#else
+    UNREFERENCED_PARAMETER(Device);
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+
+VOID
+SoftGpuPlatformReleaseRootPageTableLock(
+    _In_ PSOFTGPU_DEVICE Device)
+{
+#ifdef PS4GPU_ENABLE_VIDMM_VRAM
+    PPS4GPU_CONTEXT Platform = Device != NULL ? (PPS4GPU_CONTEXT)Device->PlatformContext : NULL;
+
+    if (Platform != NULL)
+        KeReleaseMutex(&Platform->Hw.Gmc.AllocLock, FALSE);
+#endif
+}
+
+NTSTATUS
 SoftGpuPlatformStopScanout(
     _Inout_ PSOFTGPU_DEVICE Device)
 {
