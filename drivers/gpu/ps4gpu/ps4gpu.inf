@@ -36,8 +36,8 @@ AddReg=Ps4Gpu_SoftwareSettings
 [Ps4Gpu_SoftwareSettings]
 HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,framebuf
 HKR,,VgaCompatible,%REG_DWORD%,0
-HKR,,UserModeDriverName,%REG_MULTI_SZ%,softgpuum.dll,ps4d3d11.dll,ps4d3d11.dll
-HKR,,UserModeDriverNameWow,%REG_MULTI_SZ%,softgpuum.dll,ps4d3d11.dll,ps4d3d11.dll
+HKR,,UserModeDriverName,%REG_MULTI_SZ%,"<>",ps4d3d11.dll,ps4d3d11.dll,"<>"
+HKR,,UserModeDriverNameWow,%REG_MULTI_SZ%,"<>",ps4d3d11.dll,ps4d3d11.dll,"<>"
 HKR,,OpenGLDriverName,%REG_SZ%,ps4ogl.dll
 HKR,,OpenGLDriverNameWow,%REG_SZ%,mesa_gallium.dll
 HKR,,OpenGLVersion,%REG_DWORD%,1

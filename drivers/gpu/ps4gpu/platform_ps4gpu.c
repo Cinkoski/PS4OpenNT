@@ -1275,44 +1275,6 @@ Ps4GpuSetDriverRegValueIfMissing(
     return NT_SUCCESS(Status);
 }
 
-static BOOLEAN
-Ps4GpuEnsureWow64UmdName(
-    _In_ HANDLE DriverKey,
-    _In_reads_bytes_(DataSize) const WCHAR *Data,
-    _In_ ULONG DataSize)
-{
-    static const WCHAR LegacyUmdName[] = L"softgpuum.dll\0";
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"UserModeDriverNameWow");
-    union
-    {
-        KEY_VALUE_PARTIAL_INFORMATION Value;
-        UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(LegacyUmdName)];
-    } Info;
-    ULONG ResultLength;
-    NTSTATUS Status;
-
-    Status = ZwQueryValueKey(DriverKey, &Name, KeyValuePartialInformation,
-                             &Info, sizeof(Info), &ResultLength);
-    if (NT_SUCCESS(Status))
-    {
-        if (Info.Value.Type != REG_MULTI_SZ ||
-            Info.Value.DataLength != sizeof(LegacyUmdName) ||
-            RtlCompareMemory(Info.Value.Data, LegacyUmdName, sizeof(LegacyUmdName)) != sizeof(LegacyUmdName))
-            return FALSE;
-    }
-    else if (Status != STATUS_OBJECT_NAME_NOT_FOUND)
-    {
-        if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_BUFFER_TOO_SMALL)
-            Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Query UserModeDriverNameWow failed 0x%08lX\n", (ULONG)Status);
-        return FALSE;
-    }
-
-    Status = ZwSetValueKey(DriverKey, &Name, 0, REG_MULTI_SZ, (PVOID)Data, DataSize);
-    if (!NT_SUCCESS(Status))
-        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Set UserModeDriverNameWow failed 0x%08lX\n", (ULONG)Status);
-    return NT_SUCCESS(Status);
-}
-
 /*
  * Auto-populate ps4gpu.inf software-key values on pre-existing hives where
  * the PnP INF AddReg section was not re-run (e.g. upgraded USB images).
@@ -1330,7 +1292,8 @@ Ps4GpuEnsureDriverRegistryValues(
     static const ULONG OpenGlFlags = 2UL;
     static const WCHAR InstalledDisplayDrivers[] = L"framebuf\0";
     static const ULONG VgaCompatible = 0UL;
-    static const WCHAR UserModeDriverName[] = L"softgpuum.dll\0ps4d3d11.dll\0ps4d3d11.dll\0";
+    static const WCHAR UserModeDriverName[] =
+        L"<>\0ps4d3d11.dll\0ps4d3d11.dll\0<>\0";
     static const WCHAR DriverDesc[] = L"LiberNT PlayStation 4 GPU Display Driver";
     static const WCHAR HwAdapterString[] = L"AMD PlayStation 4 GPU (WDDM)";
     static const WCHAR HwChipType[] = L"AMD Liverpool2 (GFX7)";
@@ -1375,7 +1338,8 @@ Ps4GpuEnsureDriverRegistryValues(
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UserModeDriverName", REG_MULTI_SZ,
                                          UserModeDriverName, sizeof(UserModeDriverName)))
         Written++;
-    if (Ps4GpuEnsureWow64UmdName(DriverKey, UserModeDriverName, sizeof(UserModeDriverName)))
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UserModeDriverNameWow", REG_MULTI_SZ,
+                                         UserModeDriverName, sizeof(UserModeDriverName)))
         Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"Device Description", REG_SZ,
                                          DriverDesc, sizeof(DriverDesc)))
