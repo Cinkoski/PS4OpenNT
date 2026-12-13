@@ -2,7 +2,7 @@
 
 ## Pinned dependency
 
-The integration is based on LiberNT revision `91c7e6b878e3b7ee6f662af0395003d0da617428`. The exact revision is stored in `integration/libernt/LIBERNT_REVISION`.
+The integration is based on LiberNT revision `1ade5009aa9b3f3d5735a828e712846a5befcaf9`. The exact revision is stored in `integration/libernt/LIBERNT_REVISION`.
 
 `tools/build-libernt-ps4.sh` performs these operations in a new disposable directory:
 
