@@ -1,0 +1,588 @@
+/*
+ * PROJECT:     LiberNT PlayStation 4 Native D3D11 WDDM User-Mode Driver
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Internal structures, constants, and helpers for ps4d3d11.dll
+ * COPYRIGHT:   Copyright 2026 LiberNT Project
+ */
+
+#pragma once
+
+#include <ntstatus.h>
+#define WIN32_NO_STATUS
+#include <windows.h>
+#include <d3dkmthk.h>
+#include <d3dumddi.h>
+#include <dxgiddi.h>
+#include <d3d10umddi.h>
+#include <libernt/drivers/directx/softgpu_2d_shared.h>
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include "dxbc_gcn.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PS4_D3D11_SHARED_DESC_MAGIC     0x52533450UL /* 'P4SR' */
+#define PS4_D3D11_SHARED_DESC_VERSION   1UL
+
+#define PS4_D3D11_DYNAMIC_RING_SIZE     4U
+#define PS4_D3D11_VS_CACHE_SIZE         8U
+
+#define PS4_D3D11_MAX_RTVS              8U
+#define PS4_D3D11_MAX_VBS               32U
+#define PS4_D3D11_MAX_CBS               PS4_GCN_LOGICAL_CBS
+#define PS4_D3D11_MAX_SRVS              PS4_GCN_LOGICAL_SRVS
+#define PS4_D3D11_MAX_SAMPLERS          PS4_GCN_LOGICAL_SAMPLERS
+#define PS4_D3D11_MAX_UAVS              8U
+#define PS4_D3D11_MAX_VIEWPORTS         16U
+#define PS4_D3D11_MAX_SCISSORS          16U
+
+#define PS4_D3D11_MAX_PATCHES_PER_CMD   64U
+#define PS4_D3D11_MAX_ALLOCS_PER_CMD    64U
+
+#define PS4_D3D11_PAGE_SIZE             4096U
+#define PS4_D3D11_SURFACE_ALIGN         256U
+
+static __inline UINT
+Ps4AlignUpU32(UINT Value, UINT Alignment)
+{
+    if (Alignment <= 1U)
+        return Value;
+    return (Value + Alignment - 1U) & ~(Alignment - 1U);
+}
+
+static __inline SIZE_T
+Ps4AlignUpSize(SIZE_T Value, SIZE_T Alignment)
+{
+    if (Alignment <= 1U)
+        return Value;
+    return (Value + Alignment - 1U) & ~(Alignment - 1U);
+}
+
+/*
+ * Optional resource-level private driver data stored in WDDM shared resources
+ * created by ps4d3d11.dll so cross-process pfnOpenResource can recover full
+ * metadata even for non-BGRA8 formats.
+ */
+typedef struct _PS4_D3D11_SHARED_RESOURCE_DESC
+{
+    ULONG Magic;
+    ULONG Version;
+    ULONG ResourceDimension;
+    ULONG DxgiFormat;
+    ULONG Width;
+    ULONG Height;
+    ULONG Depth;
+    ULONG MipLevels;
+    ULONG ArraySize;
+    ULONG RowPitch;
+    ULONG ByteSize;
+    ULONG Reserved;
+} PS4_D3D11_SHARED_RESOURCE_DESC;
+
+typedef struct _PS4_D3D11_ADAPTER
+{
+    D3D10DDI_HRTADAPTER hRTAdapter;
+    UINT Interface;
+    UINT Version;
+    D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
+} PS4_D3D11_ADAPTER;
+
+typedef struct _PS4_D3D11_SUBRESOURCE
+{
+    UINT Offset;
+    UINT Width;
+    UINT Height;
+    UINT Depth;
+    UINT RowPitch;
+    UINT SlicePitch;
+} PS4_D3D11_SUBRESOURCE;
+
+typedef struct _PS4_D3D11_DYNAMIC_SLOT
+{
+    D3DKMT_HANDLE hAllocation;
+    UINT64 LastQueuedBatch;
+} PS4_D3D11_DYNAMIC_SLOT;
+
+typedef struct _PS4_D3D11_RESOURCE
+{
+    D3D10DDI_HRTRESOURCE hRTResource;
+    D3DKMT_HANDLE hKMResource;
+    D3DKMT_HANDLE hAllocation;
+
+    D3D10DDIRESOURCE_TYPE Dimension;
+    UINT Usage;
+    UINT BindFlags;
+    UINT MapFlags;
+    UINT MiscFlags;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    UINT BytesPerPixel;
+    UINT MsaaSamples;       /* Zero for the regular single-sample layout. */
+    BOOL MsaaCenter;
+    UINT MipLevels;
+    UINT ArraySize;
+    UINT SubresourceCount;
+    UINT ByteSize;          /* Logical size (buffer byte width or total tex bytes) */
+    UINT TotalAllocBytes;   /* Backing WDDM allocation byte size (page aligned) */
+    UINT StructureByteStride; /* Structured buffer element stride (ByteStride from DDI) */
+    BOOL IsPrimary;
+    BOOL IsShared;
+    BOOL IsOpened;
+    BOOL HasSoftGpuPrivate;
+    BOOL PitchAlignedForRtv;
+    BOOL IsBlockCompressed;
+    BOOL NativeMip2d;
+    BOOL BcTiled;
+    BOOL BcExpanded;
+    FLOAT ResourceMinLod;
+
+    /* Subresource layout table: uses InlineSubresource when SubresourceCount == 1 */
+    PS4_D3D11_SUBRESOURCE InlineSubresource;
+    PS4_D3D11_SUBRESOURCE *Subresources;
+
+    /* Dynamic WRITE_DISCARD ring (slots 1..N-1 allocated lazily as standalone allocs) */
+    BOOL DynamicRingEnabled;
+    UINT DynamicSlotIndex;
+    UINT DynamicSlotCount;
+    PS4_D3D11_DYNAMIC_SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+
+    /* Hazard tracking and CPU map state */
+    D3DKMT_HANDLE hSoCursor; /* Dedicated to hAllocation; SO excludes renamed/shared buffers. */
+    UINT SoStrideBytes, SoBaseBytes;
+    UINT64 LastQueuedBatch;
+    BOOL IsMapped;
+    UINT MapRefCount;
+    UINT MappedSubresource;
+    D3DKMT_HANDLE MappedAllocation;
+    VOID *MappedPtr;
+} PS4_D3D11_RESOURCE;
+
+typedef struct _PS4_D3D11_RTV
+{
+    PS4_D3D11_RESOURCE *Resource;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    D3D10DDIRESOURCE_TYPE Dimension;
+    UINT MipSlice;
+    UINT FirstArraySlice;
+    UINT ArraySize;
+    UINT FirstW;
+    UINT WSize;
+    UINT Subresource;
+} PS4_D3D11_RTV;
+
+typedef struct _PS4_D3D11_DSV
+{
+    PS4_D3D11_RESOURCE *Resource;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    D3D10DDIRESOURCE_TYPE Dimension;
+    UINT Flags;
+    UINT MipSlice;
+    UINT FirstArraySlice;
+    UINT ArraySize;
+    UINT Subresource;
+} PS4_D3D11_DSV;
+
+typedef struct _PS4_D3D11_SRV
+{
+    PS4_D3D11_RESOURCE *Resource;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    D3D10DDIRESOURCE_TYPE Dimension;
+    BOOL IsBuffer;
+    BOOL IsRawBuffer;
+    BOOL IsStructuredBuffer;
+    UINT FirstElement;
+    UINT NumElements;
+    UINT ElementStride;
+    UINT MostDetailedMip;
+    UINT MipLevels;
+    UINT FirstArraySlice;
+    UINT ArraySize;
+    UINT Subresource;
+} PS4_D3D11_SRV;
+
+typedef struct _PS4_D3D11_UAV
+{
+    PS4_D3D11_RESOURCE *Resource;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    D3D10DDIRESOURCE_TYPE Dimension;
+    BOOL IsBuffer;
+    BOOL IsRawBuffer;
+    BOOL IsStructuredBuffer;
+    UINT BufferFlags;
+    D3DKMT_HANDLE hCounterAllocation;
+    UINT64 CounterLastQueuedBatch;
+    UINT FirstElement;
+    UINT NumElements;
+    UINT ElementStride;
+    UINT MipSlice;
+    UINT FirstArraySlice;
+    UINT ArraySize;
+    UINT FirstW;
+    UINT WSize;
+    UINT Subresource;
+} PS4_D3D11_UAV;
+
+typedef struct _PS4_D3D11_ELEMENT_LAYOUT
+{
+    UINT NumElements;
+    UINT64 LayoutHash;
+    PS4_GCN_INPUT_ELEMENT Elements[PS4_GCN_MAX_INPUT_ELEMENTS];
+} PS4_D3D11_ELEMENT_LAYOUT;
+
+typedef struct _PS4_D3D11_SHADER_VARIANT
+{
+    BOOL Valid;
+    BOOL IsPointEs;
+    UINT64 LayoutHash;
+    UINT64 CompileOptions;
+    UINT ElementCount;
+    PS4_GCN_INPUT_ELEMENT Elements[PS4_GCN_MAX_INPUT_ELEMENTS];
+    D3DKMT_HANDLE hCodeAllocation;
+    UINT CodeAllocBytes;
+    UINT CodeSizeBytes;
+    UINT PgmRsrc1;
+    UINT PgmRsrc2;
+    UINT ParamCount;
+    UINT VsDistanceMasks;
+    UINT PsInputEna;
+    UINT PsInputCntl[PS4_GCN_MAX_INTERP_PARAMS];
+    UCHAR ParamRegMap[PS4_GCN_MAX_INTERP_PARAMS];
+    PS4_GCN_PS_LANES PsLanes;
+    UCHAR CbSlots[PS4_GCN_PHYSICAL_CBS];
+    UCHAR SrvSlots[PS4_3D_MAX_PS_SRVS];
+    UCHAR TextureSrvDims[PS4_3D_MAX_PS_SRVS];
+    UCHAR SamplerSlots[PS4_3D_MAX_PS_SAMPLERS];
+    UINT UsesKill;
+    UINT UsesVolumeMipLoads;
+    UINT UsedUavCounterMask;
+    UINT UsedUavMask;
+    PS4_GCN_PS_UAV PsUavs[PS4_GCN_PHYSICAL_UAVS];
+    UINT UsesDepthOut;
+    UINT IteratesSamples;
+    UINT ExportsSampleMask;
+    UINT ForceEarlyDepthStencil;
+    UINT ColorOutputMask;
+    ULONG Mrt0Export;
+    UINT UsesInstanceId;
+    UINT ThreadGroupSize[3];
+    UINT LdsBytes;
+    UINT64 LastQueuedBatch;
+    BOOL SeparateSrvs;
+} PS4_D3D11_SHADER_VARIANT;
+
+typedef struct _PS4_D3D11_SHADER
+{
+    PS4_GCN_STAGE Stage;
+    BOOL IsSupportedStage; /* TRUE for VS, PS, and CS; FALSE for dummy GS/HS/DS */
+    BOOL HasVertexInputs;
+    BOOL IsIdentityFloat4Vs;
+
+    UINT *CodeCopy;
+    UINT CodeDwords;
+
+    PS4_GCN_SIG_ENTRY InputSig[PS4_GCN_MAX_SIG_ENTRIES];
+    UINT InputSigCount;
+    PS4_GCN_SIG_ENTRY OutputSig[PS4_GCN_MAX_SIG_ENTRIES];
+    UINT OutputSigCount;
+    PS4_GCN_LINKAGE_SIGNATURE LinkageSignature;
+    PS4_GCN_SO_ENTRY *SoEntries;
+    UINT SoEntryCount;
+    UINT SoStrideBytes[PS4_GCN_SO_SLOTS];
+    UINT SoRasterizedStream;
+    BOOL IsSoGeometry;
+    PS4_GCN_ADVANCED_STAGE_INFO AdvancedInfo;
+
+    /* Default compiled variant (used for PS and input-less VS) */
+    PS4_D3D11_SHADER_VARIANT DefaultVariant;
+    PS4_D3D11_SHADER_VARIANT PackedMrt0Variant;
+    PS4_D3D11_SHADER_VARIANT DualSourceVariant;
+    PS4_D3D11_SHADER_VARIANT PackedDualSourceVariant;
+    PS4_D3D11_SHADER_VARIANT GsCopyVsVariant;
+    PS4_GCN_POINT_GS_LAYOUT PointGsLayout;
+
+    /* Per-input-layout VS or per-export-layout PS variants. */
+    PS4_D3D11_SHADER_VARIANT Variants[PS4_D3D11_VS_CACHE_SIZE];
+    UINT NextEvictSlot;
+} PS4_D3D11_SHADER;
+
+typedef struct _PS4_D3D11_BLEND_TARGET
+{
+    BOOL BlendEnable;
+    PS4_3D_BLEND_DESC Blend;
+    ULONG ColorWriteMask;
+} PS4_D3D11_BLEND_TARGET;
+
+typedef struct _PS4_D3D11_BLEND_STATE
+{
+    BOOL AlphaToCoverage;
+    PS4_D3D11_BLEND_TARGET Targets[PS4_D3D11_MAX_RTVS];
+} PS4_D3D11_BLEND_STATE;
+
+typedef struct _PS4_D3D11_DEPTH_STENCIL_STATE
+{
+    BOOL DepthEnable;
+    BOOL DepthWrite;
+    ULONG DepthFunc;
+    BOOL StencilEnable;
+    ULONG StencilReadMask;
+    ULONG StencilWriteMask;
+    PS4_3D_STENCIL_FACE FrontStencil;
+    PS4_3D_STENCIL_FACE BackStencil;
+} PS4_D3D11_DEPTH_STENCIL_STATE;
+
+typedef struct _PS4_D3D11_RASTERIZER_STATE
+{
+    BOOL Wireframe;
+    ULONG CullMode;
+    BOOL FrontCounterClockwise;
+    BOOL DepthClipEnable;
+    BOOL ScissorEnable;
+    INT DepthBias;
+    FLOAT SlopeScaledDepthBias;
+    FLOAT DepthBiasClamp;
+} PS4_D3D11_RASTERIZER_STATE;
+
+typedef struct _PS4_D3D11_SAMPLER_STATE
+{
+    PS4_3D_SAMPLER_DESC Desc;
+} PS4_D3D11_SAMPLER_STATE;
+
+typedef struct _PS4_D3D11_EVENT_BATCH
+{
+    struct _PS4_D3D11_EVENT_BATCH *Next;
+    D3DKMT_HANDLE Allocation;
+    UINT References;
+    HRESULT Error;
+} PS4_D3D11_EVENT_BATCH;
+
+typedef struct _PS4_D3D11_QUERY
+{
+    D3D10DDI_QUERY Type;
+    UINT MiscFlags;
+    BOOL Active;
+    BOOL Ended;
+    PS4_D3D11_EVENT_BATCH *EventBatch;
+    HRESULT EventError;
+    UINT64 StartPrimitives;
+    UINT64 StartVertices;
+    UINT64 EndPrimitives;
+    UINT64 EndVertices;
+    UINT64 StartCsInvocations;
+    UINT64 EndCsInvocations;
+    LARGE_INTEGER Timestamp;
+    UINT64 GpuTimestamp;
+    struct _PS4_D3D11_QUERY *NextSampleQuery;
+    UINT64 FirstSample;
+    UINT64 EndSample;
+    UINT64 SamplesPassed;
+    HRESULT SampleError;
+    D3DKMT_HANDLE PredicateAllocation;
+    UINT64 PredicateBatch;
+    BOOL PredicateReady;
+    PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
+} PS4_D3D11_QUERY;
+
+typedef struct _PS4_D3D11_QUERY_PAGE
+{
+    struct _PS4_D3D11_QUERY_PAGE *Next;
+    D3DKMT_HANDLE Allocation;
+    UINT64 FirstSample;
+    UINT64 Batch;
+    UINT64 PredicateReadBatch;
+    UINT Count;
+    UINT NoPixelShaderSamples;
+    HRESULT Error;
+} PS4_D3D11_QUERY_PAGE;
+
+typedef struct _PS4_D3D11_QUERY_STREAM
+{
+    PS4_D3D11_QUERY *Queries;
+    PS4_D3D11_QUERY_PAGE *Head, *Tail, *Spare;
+    UINT ActiveQueries;
+    UINT64 Samples;
+} PS4_D3D11_QUERY_STREAM;
+
+typedef struct _PS4_D3D11_COMMAND_LIST
+{
+    UINT Dummy;
+} PS4_D3D11_COMMAND_LIST;
+
+typedef struct _PS4_D3D11_DEVICE
+{
+    PS4_D3D11_ADAPTER *Adapter;
+    D3D10DDI_HRTDEVICE hRTDevice;
+    D3D10DDI_HRTCORELAYER hRTCoreLayer;
+    UINT Interface;
+    UINT Version;
+    UINT Flags;
+
+    D3DDDI_DEVICECALLBACKS KTCallbacks;
+    D3D11DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;
+    DXGI_DDI_BASE_CALLBACKS DXGICallbacks;
+
+    /* WDDM Node 0 context & active DMA command buffer */
+    HANDLE hContext;
+    BYTE *pCommandBuffer;
+    UINT CommandBufferSize;
+    UINT CommandOffset;
+    D3DDDI_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    UINT AllocationCount;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+    UINT PatchLocationListSize;
+    UINT PatchLocationCount;
+    UINT64 CurrentBatch;
+
+    PS4_D3D11_EVENT_BATCH *QueuedEventBatch;
+    PS4_D3D11_EVENT_BATCH *LastEventBatch;
+    PS4_D3D11_EVENT_BATCH *SpareEventBatches;
+    HRESULT LastEventError;
+
+    /* Bound Output Merger targets */
+    PS4_D3D11_RTV *Rtvs[PS4_D3D11_MAX_RTVS];
+    UINT NumRtvs;
+    PS4_D3D11_DSV *Dsv;
+
+    /* Bound Shaders */
+    PS4_D3D11_SHADER *Vs;
+    PS4_D3D11_SHADER *Hs;
+    PS4_D3D11_SHADER *Ds;
+    PS4_D3D11_SHADER *Gs;
+    PS4_D3D11_SHADER *Ps;
+    PS4_D3D11_SHADER *Cs;
+
+    /* Bound Input Assembler state */
+    PS4_D3D11_ELEMENT_LAYOUT *InputLayout;
+    PS4_D3D11_RESOURCE *VertexBuffers[PS4_D3D11_MAX_VBS];
+    UINT VertexStrides[PS4_D3D11_MAX_VBS];
+    UINT VertexOffsets[PS4_D3D11_MAX_VBS];
+    PS4_D3D11_RESOURCE *IndexBuffer;
+    DXGI_FORMAT IndexFormat;
+    UINT IndexOffset;
+    D3D10_DDI_PRIMITIVE_TOPOLOGY Topology;
+
+    /* Bound Constant Buffers, SRVs, Samplers, UAVs */
+    PS4_D3D11_RESOURCE *VsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *VsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *VsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *PsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *PsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *PsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *CsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *CsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *CsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *GsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *GsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *HsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *HsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *HsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *DsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *DsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *DsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_UAV *CsUavs[PS4_D3D11_MAX_UAVS];
+    PS4_D3D11_UAV *PsUavs[PS4_D3D11_MAX_UAVS];
+
+    /* Viewports and Scissor Rects */
+    D3D10_DDI_VIEWPORT Viewports[PS4_D3D11_MAX_VIEWPORTS];
+    UINT NumViewports;
+    D3D10_DDI_RECT ScissorRects[PS4_D3D11_MAX_SCISSORS];
+    UINT NumScissors;
+
+    /* Bound Pipeline State Objects + embedded D3D11 defaults */
+    PS4_D3D11_BLEND_STATE *BlendState;
+    PS4_D3D11_BLEND_STATE DefaultBlendState;
+    FLOAT BlendFactor[4];
+    UINT SampleMask;
+
+    PS4_D3D11_DEPTH_STENCIL_STATE *DepthStencilState;
+    PS4_D3D11_DEPTH_STENCIL_STATE DefaultDepthStencilState;
+    UINT StencilRef;
+
+    PS4_D3D11_RASTERIZER_STATE *RasterizerState;
+    PS4_D3D11_RASTERIZER_STATE DefaultRasterizerState;
+
+    PS4_D3D11_SAMPLER_STATE DefaultSamplerState;
+
+    /* Predication & Counters */
+    PS4_D3D11_QUERY *PredicationQuery;
+    BOOL PredicateValue;
+    BOOL HasGpuPredication;
+    BOOL HasMsaaRgba8;
+    BOOL HasUvdDecode;
+    BOOL HasExperimentalMsaaArray;
+    BOOL HasExperimentalMsaaSrgb;
+    BOOL HasExperimentalMsaaInteger;
+    BOOL HasMsaaBgra8;
+    BOOL HasExperimentalMsaaPackedColor;
+    BOOL HasExperimentalMsaaColor64;
+    BOOL HasExperimentalMsaaColor128;
+    BOOL HasExperimentalMsaaColorNarrow;
+    BOOL HasExperimentalMsaaCenter;
+    BOOL HasGpuPredicatedMsaaResolve;
+    BOOL HasExperimentalMsaaPerSample;
+    BOOL HasExperimentalMsaaCoverage;
+    BOOL HasExperimentalMsaaDepth;
+    BOOL HasExperimentalMsaaDepthSrv;
+    BOOL HasExperimentalMsaaD16Srv;
+    BOOL HasExperimentalMsaaD32S8Srvs;
+    BOOL HasExperimentalMsaaDepthCopy;
+    BOOL HasGpuPredicatedClear;
+    BOOL HasGpuPredicatedCopy;
+    D3DKMT_HANDLE PredicateUpload;
+    UINT PredicateUploadBytes;
+    UINT64 PredicateUploadBatch;
+    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps;
+    UINT ExperimentalTimestampHz;
+    BOOL HasHardwarePipelineStats;
+    BOOL HasPrivateVsSrvs;
+    BOOL HasExperimentalPsUavs;
+    BOOL HasExperimentalPsBufferUavs;
+    BOOL HasPrivateSo;
+    BOOL HasPrivateSoSlots;
+    BOOL HasPrivatePointGs;
+    BOOL HasPrivateGeometryGs;
+    PS4_D3D11_SHADER *SoVariantVs;
+    PS4_D3D11_SHADER_VARIANT SoVariant;
+    PS4_D3D11_RESOURCE *SoTargets[PS4_GCN_SO_SLOTS];
+    UINT SoOffsetBytes[PS4_GCN_SO_SLOTS];
+    BOOL SoBatchQueued;
+    HRESULT SoWriteError;
+    PS4_D3D11_RESOURCE *DrawAutoSource;
+    D3DKMT_HANDLE hPointGsRing;
+    UINT PointGsRingBytes;
+    UINT64 PointGsRingBatch;
+    PS4_D3D11_SHADER *TessHsSource;
+    PS4_D3D11_SHADER *TessDsSource;
+    PS4_D3D11_SHADER_VARIANT TessLsVariant;
+    PS4_D3D11_SHADER_VARIANT TessHsVariant;
+    PS4_D3D11_SHADER_VARIANT TessDsVariant;
+    D3DKMT_HANDLE hTessRing;
+    UINT TessRingBytes;
+    ULONG TessConfig;
+    UINT64 TessRingBatch;
+    BOOL HasHardwareResourceMinLod;
+    BOOL HasPrivateTessTri;
+    UINT64 TotalVertices;
+    UINT64 TotalPrimitives;
+    UINT64 TotalDraws;
+    UINT64 TotalCsInvocations;
+} PS4_D3D11_DEVICE;
+
+/* Entry points exported via ps4d3d11.spec */
+HRESULT APIENTRY
+OpenAdapter10(
+    D3D10DDIARG_OPENADAPTER *pOpenData);
+
+HRESULT APIENTRY
+OpenAdapter10_2(
+    D3D10DDIARG_OPENADAPTER *pOpenData);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,42 @@
+# PS4 hardware test and rollback procedure
+
+Use SSH for textual PS4 tests. Copy `tests/hardware/ps4-lan/ssh_config.example`, replace only the client key path and intended host key file, and keep `StrictHostKeyChecking yes`.
+
+Start with:
+
+```sh
+ssh -F <config> -o HostName=<console-ipv4> ps4-libernt help
+```
+
+Use `net`, `boot-log`, `gpu-log`, `d3d9-log`, `vsync`, and `gpustats` as supported. `C:\PS4-Tests\LAN\full-access` enables shell and SFTP. Password login and port forwarding remain disabled.
+
+## Before activation
+
+1. Establish every source location: boot loader/stub, kernel, HAL, drivers, DLLs, INF/registry and trust catalog.
+2. Record paths, hashes, registry state and an external rollback copy.
+3. Build and validate one complete candidate set.
+4. Stage it to a temporary directory and compare the staged hashes.
+5. Switch all matching files together. Never activate a partial kernel/library/driver set.
+
+## After activation
+
+After a warmboot, collect fresh boot/UART and GPU logs, verify actually loaded file hashes, and run the agreed probe. A console image mismatch, missing trust catalog entry or wrong architecture is a failed activation even if SSH starts.
+
+## Warmboot gate
+
+`ps4ctl warmboot status` must report protocol 1. A GPU run is complete only after the miniport confirms DMA/fence quiescence. Record `boot-log` and UART offsets, then issue `ps4ctl warmboot restart` once. A timeout or SSH disconnect after the command is expected; do not retry it. A cold reboot requires separate approval.
+
+After reconnecting, UART must show entry into the warmboot stub without a hardware reset, bridge reset, and unmute. A stale log, SSH, HDMI signal, or successful GPU query is not by itself evidence of all three. If the system does not return or logs a halt, stop; preserve the logs and restore only from offline media.
+
+## Media deployment
+
+`install-usb.py` writes a whole disk. Always begin with `--dry-run` and explicit target identity:
+
+```sh
+python3 install-usb.py /path/to/LiberNT-usb.img \
+  --disk /dev/disk/by-id/<exact-device> \
+  --serial <expected-serial> \
+  --dry-run
+```
+
+The non-dry-run form is the destructive action and must be treated as deployment, not validation.

@@ -1,0 +1,120 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL depth/stencil transfers and nearest blit coordinates
+ */
+
+#include <GL/gl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int BOOL;
+typedef int INT;
+typedef uint8_t UCHAR;
+typedef uint16_t USHORT;
+typedef uint32_t ULONG;
+typedef size_t SIZE_T;
+typedef void VOID;
+typedef int64_t LONGLONG;
+typedef uint64_t ULONGLONG;
+
+#define _In_
+#define FALSE 0
+#define CopyMemory memcpy
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+
+@float_to_half@
+@half_to_float@
+@store_pack_datum@
+@depth_stencil_scalar_type@
+@pack_depth_stencil@
+@swap_pixel_elements@
+@unpack_depth@
+@blit_nearest_sample@
+
+static int
+check_pack(GLenum format, GLenum type, GLfloat depth, UCHAR stencil,
+           BOOL swap, ULONG size, const char *expected)
+{
+    UCHAR bytes[10];
+    memset(bytes, 0x7f, sizeof(bytes));
+    Ps4OglPackDepthStencilSample(bytes + 1, size, format, type, swap, depth, stencil);
+    if (memcmp(bytes + 1, expected, size) != 0 || bytes[0] != 0x7f || bytes[size + 1] != 0x7f)
+    {
+        fprintf(stderr, "unexpected pack result for format %#x, type %#x, swap %d\n",
+                format, type, swap);
+        return 1;
+    }
+    return 0;
+}
+
+static int
+check_unpack(GLenum type, BOOL swap, ULONG size, const char *input, GLfloat expected)
+{
+    UCHAR bytes[5];
+    ULONG unit = 0;
+    GLfloat actual;
+    memcpy(bytes + 1, input, size);
+    if (Ps4OglDepthStencilScalarType(type, &unit) != GL_NO_ERROR || unit != size)
+    {
+        fprintf(stderr, "incorrect scalar size for type %#x\n", type);
+        return 1;
+    }
+    actual = Ps4FboUnpackDepthSample(bytes + 1, type, unit, swap);
+    if (actual == expected)
+        return 0;
+    fprintf(stderr, "unpack type %#x: expected %.9g, got %.9g\n", type, expected, actual);
+    return 1;
+}
+
+int
+check_blit_coords(GLint s0, GLint s1, GLint d0, GLint d1, ULONG pixel, ULONG limit, ULONG expected)
+{
+    ULONG actual = Ps4FboBlitNearestSample(s0, s1, d0, d1, pixel, limit);
+    if (actual == expected)
+        return 0;
+    fprintf(stderr, "blit [%d,%d] -> [%d,%d] at %u: expected %u, got %u\n", s0, s1, d0, d1, pixel, expected, actual);
+    return 1;
+}
+
+int
+main(void)
+{
+    int failed = 0;
+
+    failed |= check_pack(GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, .25f, 0xce,
+                         0, 4, "\xce\x00\x00\x40");
+    failed |= check_pack(GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, 1.0f, 0x27,
+                         1, 4, "\xff\xff\xff\x27");
+    failed |= check_pack(GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, .25f, 0xce,
+                         1, 8, "\x3e\x80\x00\x00\xce\x00\x00\x00");
+    failed |= check_pack(GL_STENCIL_INDEX, GL_BYTE, 0.0f, 0xce,
+                         0, 1, "\x4e");
+    failed |= check_pack(GL_STENCIL_INDEX, GL_HALF_FLOAT, 0.0f, 0xce,
+                         1, 2, "\x5a\x70");
+    failed |= check_pack(GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, .25f, 0,
+                         1, 2, "\x40\x00");
+    failed |= check_pack(GL_DEPTH_COMPONENT, GL_INT, 1.0f, 0,
+                         0, 4, "\xff\xff\xff\x7f");
+    failed |= check_pack(GL_DEPTH_COMPONENT, GL_HALF_FLOAT, 0x1p-24f, 0,
+                         0, 2, "\x01\x00");
+    failed |= check_pack(GL_DEPTH_COMPONENT, GL_HALF_FLOAT, 0x1.002p-1f, 0,
+                         0, 2, "\x00\x38");
+    failed |= check_pack(GL_DEPTH_COMPONENT, GL_HALF_FLOAT, 0x1.006p-1f, 0,
+                         0, 2, "\x02\x38");
+    failed |= check_unpack(GL_BYTE, 0, 1, "\x00", (GLfloat)(1.0 / 255.0));
+    failed |= check_unpack(GL_UNSIGNED_BYTE, 0, 1, "\x80", (GLfloat)(128.0 / 255.0));
+    failed |= check_unpack(GL_SHORT, 0, 2, "\xff\xff", 0.0f);
+    failed |= check_unpack(GL_UNSIGNED_SHORT, 1, 2, "\x40\x00", (GLfloat)(16384.0 / 65535.0));
+    failed |= check_unpack(GL_INT, 1, 4, "\x3f\xff\xff\xff", 0.5f);
+    failed |= check_unpack(GL_UNSIGNED_INT, 0, 4, "\x00\x00\x00\x40", 0.25f);
+    failed |= check_unpack(GL_HALF_FLOAT, 1, 2, "\x00\x01", 0x1p-24f);
+    failed |= check_unpack(GL_FLOAT, 0, 4, "\x00\x00\x80\x7f", 1.0f);
+    failed |= check_blit_coords(5, 13, 16, 0, 3, 17, 11);
+    failed |= check_blit_coords(-2, 2, 0, 4, 1, 17, UINT32_MAX);
+    failed |= check_blit_coords(-2, 2, 0, 4, 2, 17, 0);
+    failed |= check_blit_coords(INT32_MIN, INT32_MAX, INT32_MIN, INT32_MAX, 127, 8192, 127);
+    return failed;
+}

@@ -1,0 +1,287 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL indexed primitive restart
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define _In_
+#define _In_opt_
+#define _Inout_
+#define _Out_
+#define APIENTRY
+#define CopyMemory memcpy
+#define FALSE 0
+#define TRUE 1
+#define PS4OGL_GL3_MAX_ATTRIBS 2
+#define GL_POINTS 0x0000
+#define GL_LINES 0x0001
+#define GL_LINE_LOOP 0x0002
+#define GL_LINE_STRIP 0x0003
+#define GL_TRIANGLES 0x0004
+#define GL_TRIANGLE_STRIP 0x0005
+#define GL_TRIANGLE_FAN 0x0006
+#define GL_QUADS 0x0007
+#define GL_QUAD_STRIP 0x0008
+#define GL_POLYGON 0x0009
+#define GL_LINES_ADJACENCY 0x000A
+#define GL_LINE_STRIP_ADJACENCY 0x000B
+#define GL_TRIANGLES_ADJACENCY 0x000C
+#define GL_TRIANGLE_STRIP_ADJACENCY 0x000D
+#define GL_UNSIGNED_BYTE 0x1401
+#define GL_UNSIGNED_SHORT 0x1403
+#define GL_UNSIGNED_INT 0x1405
+#define GL_INVALID_ENUM 0x0500
+#define GL_INVALID_VALUE 0x0501
+#define GL_INVALID_OPERATION 0x0502
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef int BOOL, GLint, GLsizei;
+typedef uint32_t ULONG, GLuint, GLenum, UINT;
+typedef uint16_t USHORT;
+typedef uint8_t UCHAR;
+typedef int64_t LONGLONG;
+typedef uint64_t ULONGLONG;
+typedef uintptr_t UINT_PTR;
+typedef size_t SIZE_T;
+typedef void GLvoid;
+typedef const char *LPCSTR;
+typedef struct
+{
+    UCHAR *Data;
+    SIZE_T Size;
+    BOOL Mapped;
+} PS4OGL_GL3_BUFFER, *PPS4OGL_GL3_BUFFER;
+typedef struct
+{
+    BOOL Enabled;
+    PPS4OGL_GL3_BUFFER Buffer;
+} PS4OGL_GL3_ATTRIB;
+typedef struct
+{
+    PPS4OGL_GL3_BUFFER ElementBuffer;
+    PS4OGL_GL3_ATTRIB Attribs[PS4OGL_GL3_MAX_ATTRIBS];
+} PS4OGL_GL3_VAO, *PPS4OGL_GL3_VAO;
+typedef struct
+{
+    BOOL Linked;
+} GL_PROGRAM, *PPS4OGL_GL3_PROGRAM;
+typedef struct
+{
+    GLenum Error;
+} GL_STATE, *PPS4OGL_GL3_STATE;
+typedef struct
+{
+    GLuint BoundVaoId;
+} GL_INPUT, *PPS4OGL_GL3_INPUT_STATE;
+typedef GL_STATE GLcontext;
+
+static BOOL Core, RestartEnabled, FailSubmit;
+static PPS4OGL_GL3_STATE Current;
+static GL_INPUT Input;
+static GLuint RestartIndex;
+static const UCHAR *IndexOrigin;
+static struct
+{
+    ptrdiff_t Offset;
+    ULONG Count, Instance;
+    GLint Base;
+} Draws[4];
+static unsigned DrawCount;
+static PS4OGL_GL3_VAO Vao;
+static PPS4OGL_GL3_BUFFER ElementBuffer;
+static PPS4OGL_GL3_PROGRAM Program;
+
+static BOOL Ps4Gl3InsideBeginEnd(PPS4OGL_GL3_STATE state)
+{
+    CHECK(state != NULL);
+    return FALSE;
+}
+
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE state, GLenum error, const char *function)
+{
+    CHECK(function != NULL);
+    state->Error = error;
+}
+
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
+{
+    return Current;
+}
+
+#define Ps4OglGetCurrentMesaContext Ps4OglGetCurrentGl3State
+#define gl_error Ps4Gl3SetError
+#define INSIDE_BEGIN_END Ps4Gl3InsideBeginEnd
+
+static PPS4OGL_GL3_PROGRAM Ps4Gl3CurrentProgram(void)
+{
+    return Program;
+}
+
+static PPS4OGL_GL3_VAO Ps4Gl3CurrentVao(PPS4OGL_GL3_STATE state)
+{
+    CHECK(state != NULL);
+    return &Vao;
+}
+
+static PPS4OGL_GL3_INPUT_STATE Ps4OglGetCurrentGl3InputState(void)
+{
+    return &Input;
+}
+
+static BOOL Ps4OglIsCurrentCoreProfile(void)
+{
+    return Core;
+}
+
+static BOOL Ps4OglGetPrimitiveRestartIndex(GLuint *index)
+{
+    *index = RestartIndex;
+    return RestartEnabled;
+}
+
+static BOOL Ps4Gl3SubmitCountedDraw(PPS4OGL_GL3_STATE state, PPS4OGL_GL3_PROGRAM program,
+                                  const PS4OGL_GL3_VAO *vao, GLenum mode, ULONG first,
+                                  ULONG count, const UCHAR *indices, GLenum type,
+                                  GLint base, ULONG instance)
+{
+    CHECK(state != NULL && program == Program && vao == &Vao);
+    CHECK(mode == GL_TRIANGLE_STRIP && first == 0 && type == GL_UNSIGNED_SHORT);
+    CHECK(DrawCount < sizeof(Draws) / sizeof(Draws[0]));
+    Draws[DrawCount].Offset = indices - IndexOrigin;
+    Draws[DrawCount].Count = count;
+    Draws[DrawCount].Base = base;
+    Draws[DrawCount++].Instance = instance;
+    return !FailSubmit;
+}
+
+@read_index@
+@triangle_fan_vertex@
+@min_vertices@
+@restart_draw@
+@require_vao@
+@validate_core_draw@
+@draw_arrays@
+@draw_elements@
+@draw_range@
+@validate_multi_draw@
+@multi_draw_base@
+
+static BOOL Draw(PPS4OGL_GL3_STATE state)
+{
+    return Ps4Gl3HandleDrawElementsEx(state, GL_TRIANGLE_STRIP, 12, GL_UNSIGNED_SHORT,
+                                    (const void *)(uintptr_t)1, 7, 3);
+}
+
+static void check_multi_draw(PPS4OGL_GL3_STATE state)
+{
+    const GLvoid *offsets[] = {(const void *)(uintptr_t)1, (const void *)(uintptr_t)999,
+                              (const void *)(uintptr_t)13};
+    GLsizei counts[] = {4, 0, 4};
+    const GLint bases[] = {-4, 99, 17};
+
+    DrawCount = 0;
+    RestartEnabled = FALSE;
+    Current = state;
+    Ps4Gl3_glMultiDrawElementsBaseVertex(GL_TRIANGLE_STRIP, counts, GL_UNSIGNED_SHORT,
+                                       offsets, 3, bases);
+    CHECK(state->Error == 0 && DrawCount == 2);
+    CHECK(Draws[0].Offset == 1 && Draws[0].Base == -4);
+    CHECK(Draws[1].Offset == 13 && Draws[1].Base == 17);
+
+    DrawCount = 0;
+    counts[2] = -1;
+    Ps4Gl3_glMultiDrawElementsBaseVertex(GL_TRIANGLE_STRIP, counts, GL_UNSIGNED_SHORT,
+                                       offsets, 3, bases);
+    CHECK(state->Error == GL_INVALID_VALUE && DrawCount == 0);
+
+    state->Error = 0;
+    Ps4Gl3DrawRangeElements(GL_TRIANGLE_STRIP, 7, 3, 0, GL_UNSIGNED_SHORT,
+                           NULL, -4, "glDrawRangeElementsBaseVertex");
+    CHECK(state->Error == GL_INVALID_VALUE && DrawCount == 0);
+}
+
+static void check_flat_fan(void)
+{
+    const ULONG First[] = {1, 2, 0, 2, 3, 0, 3, 4, 0};
+    const ULONG Last[] = {0, 1, 2, 0, 2, 3, 0, 3, 4};
+    for (ULONG i = 0; i < sizeof(First) / sizeof(*First); ++i)
+    {
+        CHECK(Ps4Gl3TriangleFanVertex(i, TRUE) == First[i]);
+        CHECK(Ps4Gl3TriangleFanVertex(i, FALSE) == Last[i]);
+    }
+}
+
+int main(void)
+{
+    const USHORT indices[] = {99, 1, 2, 3, 99, 99, 4, 99, 5, 6, 7, 8};
+    UCHAR bytes[1 + sizeof(indices)];
+    ULONG index;
+    const UINT wrap = UINT32_MAX;
+    GL_PROGRAM program = {.Linked = TRUE};
+    PS4OGL_GL3_BUFFER buffer = {.Data = bytes, .Size = sizeof(bytes)};
+    GL_STATE state = {0};
+
+    Program = &program;
+    ElementBuffer = &buffer;
+    Vao.ElementBuffer = &buffer;
+    memcpy(bytes + 1, indices, sizeof(indices));
+    IndexOrigin = bytes;
+
+    RestartEnabled = TRUE;
+    RestartIndex = 99;
+    CHECK(Draw(&state) && state.Error == 0 && DrawCount == 2);
+    CHECK(Draws[0].Offset == 3 && Draws[0].Count == 3);
+    CHECK(Draws[1].Offset == 17 && Draws[1].Count == 4);
+    CHECK(Draws[0].Base == 7 && Draws[1].Base == 7);
+    CHECK(Draws[0].Instance == 3 && Draws[1].Instance == 3);
+
+    RestartEnabled = FALSE;
+    DrawCount = 0;
+    CHECK(Draw(&state) && state.Error == 0 && DrawCount == 1);
+    CHECK(Draws[0].Offset == 1 && Draws[0].Count == 12);
+
+    RestartEnabled = TRUE;
+    FailSubmit = TRUE;
+    DrawCount = 0;
+    CHECK(Draw(&state) && state.Error == GL_INVALID_OPERATION && DrawCount == 1);
+    state.Error = 0;
+    FailSubmit = FALSE;
+    DrawCount = 0;
+    ElementBuffer->Mapped = TRUE;
+    CHECK(Draw(&state) && state.Error == GL_INVALID_OPERATION && DrawCount == 0);
+    ElementBuffer->Mapped = FALSE;
+
+    Core = TRUE;
+    Program = NULL;
+    state.Error = 0;
+    CHECK(Ps4Gl3HandleDrawArraysEx(&state, GL_TRIANGLES, 0, 0, 0) &&
+          state.Error == GL_INVALID_OPERATION);
+    CHECK(DrawCount == 0);
+
+    Program = &program;
+    Input.BoundVaoId = 1;
+    state.Error = 0;
+    CHECK(Ps4Gl3HandleDrawArraysEx(&state, GL_QUADS, 0, 4, 0) &&
+          state.Error == GL_INVALID_ENUM);
+    Vao.ElementBuffer = NULL;
+    state.Error = 0;
+    CHECK(Draw(&state) && state.Error == GL_INVALID_OPERATION && DrawCount == 0);
+    Vao.ElementBuffer = &buffer;
+    state.Error = 0;
+    CHECK(Draw(&state) && state.Error == 0 && DrawCount == 2);
+
+    CHECK(Ps4Gl3ReadDrawIndex(0, (const UCHAR *)&wrap, GL_UNSIGNED_INT, 0, 3, &index));
+    CHECK(index == 2);
+    CHECK(!Ps4Gl3ReadDrawIndex(0, bytes + 3, GL_UNSIGNED_SHORT, 0, -2, &index));
+    check_multi_draw(&state);
+    check_flat_fan();
+    return 0;
+}

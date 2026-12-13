@@ -1,0 +1,106 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     Verify DXVA2 NV12 plane offsets, pitches, and rejected geometry
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int32_t HRESULT;
+typedef uint32_t UINT;
+typedef uint8_t BYTE;
+typedef size_t SIZE_T;
+
+#define S_OK 0
+#define E_INVALIDARG (-1)
+
+@nv12_copy_helper@
+
+#define PAD 0xa5
+
+static const BYTE source[] =
+{
+    0x10, 0x11, 0x12, 0x13, 0xff, 0xff, 0xff, 0xff,
+    0x20, 0x21, 0x22, 0x23, 0xff, 0xff, 0xff, 0xff,
+    0x30, 0x31, 0x32, 0x33, 0xff, 0xff, 0xff, 0xff,
+    0x40, 0x41, 0x42, 0x43, 0xff, 0xff, 0xff, 0xff,
+    0xdd, 0xdd, 0xdd, 0xdd, 0xff, 0xff, 0xff, 0xff,
+    0xee, 0xee, 0xee, 0xee, 0xff, 0xff, 0xff, 0xff,
+    0x53, 0xa7, 0x6d, 0xbc, 0xff, 0xff, 0xff, 0xff,
+    0x59, 0xb9, 0x61, 0xa3, 0xff, 0xff, 0xff, 0xff,
+    0xcc, 0xcc, 0xcc, 0xcc, 0xff, 0xff, 0xff, 0xff,
+};
+
+static const BYTE expected[] =
+{
+    PAD,
+    0x10, 0x11, 0x12, 0x13, PAD, PAD,
+    0x20, 0x21, 0x22, 0x23, PAD, PAD,
+    0x30, 0x31, 0x32, 0x33, PAD, PAD,
+    0x40, 0x41, 0x42, 0x43, PAD, PAD,
+    0x53, 0xa7, 0x6d, 0xbc, PAD, PAD,
+    0x59, 0xb9, 0x61, 0xa3, PAD, PAD,
+    PAD,
+};
+
+static const struct
+{
+    const char *name;
+    UINT destination_pitch;
+    UINT source_pitch;
+    UINT storage_height;
+    UINT visible_height;
+    HRESULT status;
+} cases[] =
+{
+    {"aligned source and different pitches", 6, 8, 6, 4, S_OK},
+    {"short destination pitch",              3, 8, 6, 4, E_INVALIDARG},
+    {"short source pitch",                   6, 3, 6, 4, E_INVALIDARG},
+    {"short source storage height",          6, 8, 2, 4, E_INVALIDARG},
+    {"odd source storage height",            6, 8, 5, 4, E_INVALIDARG},
+    {"odd visible height",                   6, 8, 6, 3, E_INVALIDARG},
+};
+
+int main(void)
+{
+    unsigned int failures = 0;
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        BYTE output[sizeof(expected)];
+        HRESULT hr;
+        size_t j;
+
+        memset(output, PAD, sizeof(output));
+        hr = dxva2_copy_nv12_rows(output + 1, cases[i].destination_pitch, source,
+                cases[i].source_pitch, cases[i].storage_height, 4, cases[i].visible_height);
+        if (hr != cases[i].status)
+        {
+            fprintf(stderr, "%s: unexpected status %ld (expected %ld)\n",
+                    cases[i].name, (long)hr, (long)cases[i].status);
+            ++failures;
+        }
+
+        for (j = 0; j < sizeof(output); ++j)
+        {
+            BYTE value = cases[i].status == S_OK ? expected[j] : PAD;
+
+            if (output[j] != value)
+            {
+                fprintf(stderr, "%s: byte %zu was %#x (expected %#x)\n",
+                        cases[i].name, j, (unsigned int)output[j], (unsigned int)value);
+                ++failures;
+                break;
+            }
+        }
+    }
+
+    if (failures)
+        return 1;
+    printf("%zu DXVA2 NV12 copy cases passed\n", sizeof(cases) / sizeof(cases[0]));
+    return 0;
+}

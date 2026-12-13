@@ -1,0 +1,137 @@
+# PROJECT:     LiberNT host-native tests
+# LICENSE:     See COPYING in the top-level directory
+# PURPOSE:     PS4 D3D11 resource access, event query and draw binding regressions
+# COPYRIGHT:   Copyright 2026 LiberNT contributors
+
+set(umd_source "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11/ps4d3d11.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${umd_source}")
+file(READ "${umd_source}" umd)
+string(REPLACE "\r\n" "\n" umd "${umd}")
+foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
+              Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
+              Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
+              Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
+              Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
+              Ps4SetPredication
+              Ps4QueuePredicateResult Ps4PatchDrawPredicate Ps4ReadQueryFence Ps4QueryGetData
+              Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
+              Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
+              Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs
+              Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
+              Ps4ResolvePsVariant Ps4LinkDrawInterpolators
+              Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
+              Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAuto
+              Ps4SetConstantBuffers Ps4SetShaderResources Ps4SetSamplers
+              Ps4GsSetConstantBuffers Ps4GsSetShaderResources Ps4GsSetSamplers
+              Ps4HsSetConstantBuffers Ps4HsSetShaderResources Ps4HsSetSamplers
+              Ps4DsSetConstantBuffers Ps4DsSetShaderResources Ps4DsSetSamplers
+              Ps4GsSetShader Ps4HsSetShader Ps4DsSetShader)
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    if(NOT signature)
+        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
+    endif()
+    string(FIND "${umd}" "${signature}" start)
+    string(SUBSTRING "${umd}" ${start} -1 body)
+    string(FIND "${body}" "\n}\n" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "Could not find the end of ${entry}")
+    endif()
+    math(EXPR length "${end} + 2")
+    string(SUBSTRING "${body}" 0 ${length} ${entry})
+endforeach()
+configure_file(resource-map-test.c.in resource-map-test.c @ONLY)
+
+add_executable(ps4d3d11_resource_map_test "${CMAKE_CURRENT_BINARY_DIR}/resource-map-test.c")
+target_include_directories(ps4d3d11_resource_map_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_resource_map_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.resource_map COMMAND ps4d3d11_resource_map_test)
+
+configure_file(event-query-test.c.in event-query-test.c @ONLY)
+add_executable(ps4d3d11_event_query_test "${CMAKE_CURRENT_BINARY_DIR}/event-query-test.c")
+target_include_directories(ps4d3d11_event_query_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_event_query_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.event_query COMMAND ps4d3d11_event_query_test)
+
+set(umd_header "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11/ps4d3d11.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${umd_header}")
+file(READ "${umd_header}" umd_types)
+string(REGEX MATCH "typedef struct _PS4_D3D11_SRV[^}]*} PS4_D3D11_SRV;" srv_type "${umd_types}")
+string(REGEX MATCH "typedef struct _PS4_D3D11_UAV[^}]*} PS4_D3D11_UAV;" uav_type "${umd_types}")
+string(REGEX MATCH "typedef struct _PS4_D3D11_SUBRESOURCE[^}]*} PS4_D3D11_SUBRESOURCE;" subresource_type "${umd_types}")
+string(REGEX MATCH "typedef struct _PS4_SEPARATE_DRAW_SRV[^}]*} PS4_SEPARATE_DRAW_SRV;" split_srv_type "${umd}")
+if(NOT srv_type OR NOT split_srv_type OR NOT uav_type OR NOT subresource_type)
+    message(FATAL_ERROR "Could not find the view types in ${umd_header} and ${umd_source}")
+endif()
+configure_file(draw-bindings-test.c.in draw-bindings-test.c @ONLY)
+add_executable(ps4d3d11_draw_bindings_test "${CMAKE_CURRENT_BINARY_DIR}/draw-bindings-test.c"
+    "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11/dxbc_gcn.c")
+target_include_directories(ps4d3d11_draw_bindings_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include"
+    "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11")
+target_compile_features(ps4d3d11_draw_bindings_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.draw_bindings COMMAND ps4d3d11_draw_bindings_test)
+
+configure_file(msaa-color-array-test.c.in msaa-color-array-test.c @ONLY)
+add_executable(ps4d3d11_msaa_color_array_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-color-array-test.c")
+target_include_directories(ps4d3d11_msaa_color_array_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_msaa_color_array_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.msaa_color_array COMMAND ps4d3d11_msaa_color_array_test)
+
+configure_file(msaa-depth-array-test.c.in msaa-depth-array-test.c @ONLY)
+add_executable(ps4d3d11_msaa_depth_array_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-depth-array-test.c")
+target_include_directories(ps4d3d11_msaa_depth_array_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_msaa_depth_array_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.msaa_depth_array COMMAND ps4d3d11_msaa_depth_array_test)
+
+configure_file(msaa-array-descriptor-test.c.in msaa-array-descriptor-test.c @ONLY)
+add_executable(ps4d3d11_msaa_array_descriptor_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-array-descriptor-test.c")
+target_include_directories(ps4d3d11_msaa_array_descriptor_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_include_directories(ps4d3d11_msaa_array_descriptor_test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+target_compile_features(ps4d3d11_msaa_array_descriptor_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.msaa_array_descriptor COMMAND ps4d3d11_msaa_array_descriptor_test)
+
+set(gcn_dir "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11")
+add_executable(ps4d3d11_shader_linkage_test shader-linkage-test.c "${gcn_dir}/dxbc_gcn.c")
+target_include_directories(ps4d3d11_shader_linkage_test PRIVATE "${gcn_dir}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_shader_linkage_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.shader_linkage COMMAND ps4d3d11_shader_linkage_test)
+
+configure_file(stage-bindings-test.c.in stage-bindings-test.c @ONLY)
+add_executable(ps4d3d11_stage_bindings_test "${CMAKE_CURRENT_BINARY_DIR}/stage-bindings-test.c")
+target_include_directories(ps4d3d11_stage_bindings_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_stage_bindings_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.stage_bindings COMMAND ps4d3d11_stage_bindings_test)
+
+add_executable(ps4d3d11_bc_array_layout_test bc-array-layout-test.c)
+target_include_directories(ps4d3d11_bc_array_layout_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_bc_array_layout_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.bc_array_layout COMMAND ps4d3d11_bc_array_layout_test)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ps4d3d11.deferred_command_list
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/deferred-command-list-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
+    set_tests_properties(ps4d3d11.deferred_command_list PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+find_program(PS4D3D11_LLVM_MC llvm-mc)
+find_program(PS4D3D11_LLVM_OBJCOPY llvm-objcopy)
+if(Python3_Interpreter_FOUND AND PS4D3D11_LLVM_MC AND PS4D3D11_LLVM_OBJCOPY)
+    add_executable(ps4d3d11_tess_tri_lowering_test tess-tri-lowering-test.c "${gcn_dir}/dxbc_gcn.c")
+    target_include_directories(ps4d3d11_tess_tri_lowering_test PRIVATE "${gcn_dir}"
+        "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+    target_compile_features(ps4d3d11_tess_tri_lowering_test PRIVATE c_std_99)
+    add_test(NAME ps4d3d11.tess_tri_lowering
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tess-tri-lowering-test.py
+            --compiler-test $<TARGET_FILE:ps4d3d11_tess_tri_lowering_test>
+            --llvm-mc ${PS4D3D11_LLVM_MC} --llvm-objcopy ${PS4D3D11_LLVM_OBJCOPY})
+endif()
+
+# The ISA round-trip harness uses the system llvm-mc for Bonaire.
+if(EXISTS "/usr/bin/llvm-mc")
+    add_executable(ps4d3d11_dxbc_gcn_test "${gcn_dir}/test_dxbc_gcn.c" "${gcn_dir}/dxbc_gcn.c")
+    target_include_directories(ps4d3d11_dxbc_gcn_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+    target_compile_features(ps4d3d11_dxbc_gcn_test PRIVATE c_std_99)
+    target_link_libraries(ps4d3d11_dxbc_gcn_test PRIVATE m)
+    add_test(NAME ps4d3d11.dxbc_gcn COMMAND ps4d3d11_dxbc_gcn_test)
+endif()

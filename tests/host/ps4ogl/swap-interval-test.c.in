@@ -1,0 +1,89 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 WGL swap interval validation and reporting
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <wchar.h>
+
+#define WINAPI
+#define TRUE 1
+#define FALSE 0
+#define ERROR_INVALID_DATA 13
+#define ERROR_DC_NOT_FOUND 1425
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef char CHAR;
+typedef int BOOL;
+typedef uintptr_t ULONG_PTR;
+typedef wchar_t WCHAR;
+typedef void *HANDLE;
+typedef struct { HANDLE Property; } TEST_WINDOW, *HWND;
+typedef struct { HWND Hwnd; } PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
+
+static PS4OGL_CONTEXT Context;
+static PPS4OGL_CONTEXT Current;
+static unsigned LastError;
+
+static PPS4OGL_CONTEXT Ps4OglCurrentContext(void)
+{
+    return Current;
+}
+
+static inline void SetLastError(unsigned error)
+{
+    LastError = error;
+}
+
+static HANDLE GetPropW(HWND hwnd, const WCHAR *name)
+{
+    (void)name;
+    return hwnd->Property;
+}
+
+static BOOL SetPropW(HWND hwnd, const WCHAR *name, HANDLE value)
+{
+    (void)name;
+    hwnd->Property = value;
+    return TRUE;
+}
+
+@wgl_extensions@
+@swap_interval_property@
+@get_drawable_interval@
+@set_interval@
+@get_interval@
+
+int main(void)
+{
+    TEST_WINDOW First = {0}, Second = {0};
+    PS4OGL_CONTEXT Peer = {&First};
+    CHECK(!Ps4OglWglSwapIntervalEXT(1) && LastError == ERROR_DC_NOT_FOUND);
+
+    Current = &Context;
+    CHECK(!Ps4OglWglSwapIntervalEXT(1) && LastError == ERROR_DC_NOT_FOUND);
+    Context.Hwnd = &First;
+    CHECK(Ps4OglWglGetSwapIntervalEXT() == 1);
+    LastError = 0;
+    CHECK(Ps4OglWglSwapIntervalEXT(1) && Ps4OglWglGetSwapIntervalEXT() == 1 && LastError == 0);
+    CHECK(!Ps4OglWglSwapIntervalEXT(-1) && LastError == ERROR_INVALID_DATA);
+    CHECK(Ps4OglWglGetSwapIntervalEXT() == 1);
+    CHECK(Ps4OglWglSwapIntervalEXT(0) && Ps4OglWglGetSwapIntervalEXT() == 0);
+    Current = &Peer;
+    CHECK(Ps4OglWglGetSwapIntervalEXT() == 0);
+    Peer.Hwnd = &Second;
+    CHECK(Ps4OglWglGetSwapIntervalEXT() == 1);
+    CHECK(Ps4OglWglSwapIntervalEXT(4) && Ps4OglWglGetSwapIntervalEXT() == 1);
+    Current = &Context;
+    CHECK(Ps4OglWglGetSwapIntervalEXT() == 0);
+
+    CHECK(strstr(Ps4OglWglExtensionsString, "WGL_EXT_swap_control") != NULL);
+    CHECK(strstr(Ps4OglWglExtensionsString, "WGL_EXT_swap_control_tear") == NULL);
+    return 0;
+}

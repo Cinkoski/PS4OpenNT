@@ -1,0 +1,39 @@
+# hivexsh -w script for /Windows/system32/config/system (see Makefile,
+# boot_%usb.wim). The kernel configures new devices from the build-time
+# HKLM\SYSTEM\DriverDatabase before user-mode PnP sees bundle/ps4gpu.inf, and
+# there basicdisplay.inf matches PCI\CC_0300: the PS4 GPU got BasicDisplay,
+# which fails to start (0xc01e0438, "!" in Device Manager). A hardware-ID entry
+# outranks that compatible ID; it names machine.inf, whose package has no
+# descriptor for these IDs, so the kernel match is dropped and the device is
+# left to user-mode setup, which installs ps4gpu.inf (ps4gpu.sys WDDM display driver).
+cd \DriverDatabase\DeviceIds\PCI
+add VEN_1002&DEV_9920
+cd VEN_1002&DEV_9920
+setval 1
+machine.inf
+hex:3:01,ff,00,00
+cd ..
+add VEN_1002&DEV_9922
+cd VEN_1002&DEV_9922
+setval 1
+machine.inf
+hex:3:01,ff,00,00
+cd ..
+add VEN_1002&DEV_9923
+cd VEN_1002&DEV_9923
+setval 1
+machine.inf
+hex:3:01,ff,00,00
+cd ..
+add VEN_1002&DEV_9924
+cd VEN_1002&DEV_9924
+setval 1
+machine.inf
+hex:3:01,ff,00,00
+cd ..
+add VEN_1002&DEV_9921
+cd VEN_1002&DEV_9921
+setval 1
+machine.inf
+hex:3:01,ff,00,00
+commit

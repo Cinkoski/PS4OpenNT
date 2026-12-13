@@ -1,0 +1,95 @@
+/*
+ * PROJECT:     LiberNT PlayStation 4 GPU Display Miniport
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Testable WDDM page-table and DMA ownership transitions
+ */
+
+#ifndef _PS4_WDDM_STATE_CORE_H_
+#define _PS4_WDDM_STATE_CORE_H_
+
+typedef struct _PS4_WDDM_TABLE_OWNER
+{
+    PVOID Process;
+    ULONGLONG CoverageBase;
+    BOOLEAN Directory;
+    BOOLEAN Initialized;
+} PS4_WDDM_TABLE_OWNER;
+
+typedef enum _PS4_WDDM_TABLE_OWNERSHIP
+{
+    Ps4WddmTableOwnershipConflict = 0,
+    Ps4WddmTableOwnershipAdoptable,
+    Ps4WddmTableOwnershipInitialized
+} PS4_WDDM_TABLE_OWNERSHIP;
+
+static __inline PS4_WDDM_TABLE_OWNERSHIP
+Ps4WddmClassifyTableOwnership(
+    _In_ const PS4_WDDM_TABLE_OWNER *Owners,
+    _In_ ULONG Count,
+    _In_opt_ PVOID Process,
+    _In_ BOOLEAN Directory,
+    _In_ ULONGLONG CoverageBase)
+{
+    BOOLEAN AnyInitialized = FALSE;
+    BOOLEAN AnyUninitialized = FALSE;
+    ULONG Index;
+
+    if (Owners == NULL || Count == 0 || Process == NULL)
+        return Ps4WddmTableOwnershipConflict;
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        const PS4_WDDM_TABLE_OWNER *Owner = &Owners[Index];
+
+        if (Owner->Process != NULL &&
+            (Owner->Process != Process ||
+             Owner->Directory != Directory ||
+             Owner->CoverageBase != CoverageBase))
+        {
+            return Ps4WddmTableOwnershipConflict;
+        }
+        if (Owner->Initialized)
+        {
+            if (Owner->Process == NULL)
+                return Ps4WddmTableOwnershipConflict;
+            AnyInitialized = TRUE;
+        }
+        else
+        {
+            AnyUninitialized = TRUE;
+        }
+    }
+
+    if (AnyInitialized && AnyUninitialized)
+        return Ps4WddmTableOwnershipConflict;
+    return AnyInitialized ? Ps4WddmTableOwnershipInitialized
+                          : Ps4WddmTableOwnershipAdoptable;
+}
+
+static __inline VOID
+Ps4WddmClaimVirtualDmaCopy(
+    _Out_ PVOID *StoredCopy,
+    _Out_ SIZE_T *StoredSize,
+    _Inout_ PVOID *Copy,
+    _In_ SIZE_T Size)
+{
+    if (*StoredCopy != NULL || *Copy == NULL || Size == 0)
+        return;
+    *StoredCopy = *Copy;
+    *StoredSize = Size;
+    *Copy = NULL;
+}
+
+static __inline PVOID
+Ps4WddmTakeVirtualDmaCopy(
+    _Inout_ PVOID *StoredCopy,
+    _Inout_ SIZE_T *StoredSize)
+{
+    PVOID Copy = *StoredCopy;
+
+    *StoredCopy = NULL;
+    *StoredSize = 0;
+    return Copy;
+}
+
+#endif /* _PS4_WDDM_STATE_CORE_H_ */

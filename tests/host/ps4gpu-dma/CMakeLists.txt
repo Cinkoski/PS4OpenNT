@@ -1,0 +1,65 @@
+# PROJECT:     LiberNT host-native tests
+# LICENSE:     See COPYING in the top-level directory
+# PURPOSE:     PS4 WDDM DMA queue regression
+# COPYRIGHT:   Copyright 2026 LiberNT contributors
+
+add_executable(ps4gpu-vram-reservation-test vram-reservation-test.c)
+target_include_directories(ps4gpu-vram-reservation-test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+add_test(NAME ps4gpu.vram_reservation COMMAND ps4gpu-vram-reservation-test)
+add_executable(ps4gpu-vram-reservation-32-test vram-reservation-test.c)
+target_include_directories(ps4gpu-vram-reservation-32-test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+target_compile_definitions(ps4gpu-vram-reservation-32-test PRIVATE PS4GPU_WDDM_VRAM_MIB=32)
+add_test(NAME ps4gpu.vram_reservation_32 COMMAND ps4gpu-vram-reservation-32-test)
+add_executable(ps4gpu-wddm-state-core-test wddm-state-core-test.c)
+target_include_directories(ps4gpu-wddm-state-core-test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+add_test(NAME ps4gpu.wddm_state_core COMMAND ps4gpu-wddm-state-core-test)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ps4gpu.gart_mdl
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gart-mdl-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.dma_order
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dma-order-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.scheduler_preemption
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scheduler-preemption-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.warmboot_shutdown
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/warmboot-shutdown-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.tdr_softgpu_ring_reset
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tdr-softgpu-ring-reset-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.sdma_startup_reset
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/sdma-startup-reset-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
+    add_test(NAME ps4gpu.logging
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/logging-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.bo_retirement
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/bo-retirement-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.dce_timeout
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dce-timeout-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
+    add_test(NAME ps4gpu.firmware_validation
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/firmware-validation-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
+    set_tests_properties(ps4gpu.firmware_validation PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME ps4gpu.virtual_submit_lifecycle
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/virtual-submit-lifecycle-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+
+    find_program(PS4GPU_LLVM_MC llvm-mc)
+    find_program(PS4GPU_LLVM_OBJCOPY llvm-objcopy)
+    if(PS4GPU_LLVM_MC AND PS4GPU_LLVM_OBJCOPY)
+        add_test(NAME ps4gpu.tess_tri_isa
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tess-tri-isa-test.py
+                --root ${REACTOS_HOST_SOURCE_ROOT} --llvm-mc ${PS4GPU_LLVM_MC}
+                --llvm-objcopy ${PS4GPU_LLVM_OBJCOPY})
+    endif()
+endif()

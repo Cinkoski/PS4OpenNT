@@ -1,0 +1,47 @@
+; PS4ICC.INF
+;
+; Sony PlayStation 4 southbridge PCIe/ICC controller driver (ps4icc.sys):
+; polled EMC ICC mailbox, CPU/GPU/EMC temperatures, safe fan PID threshold
+; control, front-panel power-button LED control, and thermal zone provider.
+
+[Version]
+Signature  = "$Windows NT$"
+Class      = System
+ClassGUID  = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider   = %LiberNT%
+DriverVer  = 12/01/2026,1.00
+
+[Manufacturer]
+%SonyMfg% = SonyMfg,NTamd64
+
+[SonyMfg]
+%PCI\VEN_104D&DEV_90DB.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90DB
+%PCI\VEN_104D&DEV_90CC.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90CC
+%PCI\VEN_104D&DEV_90A1.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90A1
+
+[SonyMfg.NTamd64]
+%PCI\VEN_104D&DEV_90DB.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90DB
+%PCI\VEN_104D&DEV_90CC.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90CC
+%PCI\VEN_104D&DEV_90A1.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90A1
+
+; ps4icc.sys is preinstalled in %12% (system32\drivers); no CopyFiles needed.
+[PS4_ICC]
+
+[PS4_ICC.Services]
+AddService = ps4icc, 0x00000002, PS4_ICC_Service
+
+[PS4_ICC_Service]
+DisplayName    = %Ps4IccServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\ps4icc.sys
+LoadOrderGroup = Extended Base
+
+[Strings]
+LiberNT = "LiberNT"
+SonyMfg = "Sony"
+Ps4IccServiceDesc = "PlayStation 4 ICC & Hardware Monitor Driver"
+PCI\VEN_104D&DEV_90DB.DeviceDesc = "Sony Baikal PCIe/ICC Hardware Monitor"
+PCI\VEN_104D&DEV_90CC.DeviceDesc = "Sony Belize PCIe/ICC Hardware Monitor"
+PCI\VEN_104D&DEV_90A1.DeviceDesc = "Sony Aeolia PCIe/ICC Hardware Monitor"

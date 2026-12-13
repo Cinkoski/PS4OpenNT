@@ -1,0 +1,213 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     Model contiguous Liverpool MSAA array planes and descriptors
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef uint32_t UINT, ULONG;
+typedef uint64_t UINT64, ULONGLONG;
+typedef int BOOL, BOOLEAN;
+#define TRUE 1
+#define FALSE 0
+#define PS4_D3D11_PAGE_SIZE 4096U
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+#include <ps4/ps4gfx7_msaa.h>
+#include "ps4_gfx7_msaa_probe_address.h"
+
+@Ps4MsaaSlicePitch@
+
+typedef struct
+{
+    PS4_GFX7_MSAA_PLANE Color, Fmask;
+    ULONGLONG FmaskOffset, Bytes;
+} PLANE_ARRAY;
+
+static BOOLEAN PlaneArray(ULONG Width, ULONG Height, ULONG Samples, ULONG Layers, PLANE_ARRAY *Out)
+{
+    const ULONGLONG MetaMask = PS4_GFX7_MSAA_META_ALIGN - 1;
+    PS4_GFX7_MSAA_COLOR_LAYOUT Slice;
+    if (!Layers || Layers > 2048 || !Ps4Gfx7LiverpoolRgba8MsaaLayout(Width, Height, Samples, &Slice))
+        return FALSE;
+    Out->Color = Slice.Color;
+    Out->Fmask = Slice.Fmask;
+    /* Align the plane bases, not the individual layers. No CMASK in this read-only model. */
+    Out->FmaskOffset = ((ULONGLONG)Slice.Color.Bytes * Layers + MetaMask) & ~MetaMask;
+    Out->Bytes = Out->FmaskOffset + (ULONGLONG)Slice.Fmask.Bytes * Layers;
+    return TRUE;
+}
+
+static void ImageArrayDescriptor(ULONG Desc[8], ULONGLONG Base, ULONG Width, ULONG Height, ULONG Pitch,
+                                 ULONG Layers, ULONG First, ULONG Last, ULONG Samples, BOOLEAN Fmask)
+{
+    const ULONG RgbaSelect = 4 | (5 << 3) | (6 << 6) | (7 << 9);
+    Desc[0] = (ULONG)(Base >> 8);
+    Desc[1] = Fmask ? (((Samples == 4 ? 49U : 54U) << 20) | (4U << 26)) : 10U << 20;
+    Desc[2] = (Width - 1) | ((Height - 1) << 14);
+    Desc[3] = (14U << 20) | (Fmask ? (13U << 28) | 0x924U :
+        (15U << 28) | ((Samples == 4 ? 2U : 3U) << 16) | RgbaSelect);
+    Desc[4] = (Layers - 1) | ((Pitch - 1) << 13);
+    Desc[5] = First | (Last << 13);
+    Desc[6] = Desc[7] = 0;
+}
+
+static BOOLEAN ArrayView(ULONGLONG Base, ULONG Width, ULONG Height, ULONG Samples, ULONG Layers,
+                         ULONG First, ULONG Count, ULONG Color[8], ULONG Fmask[8])
+{
+    const ULONGLONG Limit = 1ULL << 40;
+    PLANE_ARRAY Plan;
+    ULONG Last;
+    if (!Base || Base >= Limit || (Base & (PS4_GFX7_MSAA_BASE_ALIGN - 1)) ||
+        !PlaneArray(Width, Height, Samples, Layers, &Plan) || Plan.Bytes > Limit - Base ||
+        First >= Layers || !Count || Count > Layers - First)
+        return FALSE;
+
+    Last = First + Count - 1;
+    ImageArrayDescriptor(Color, Base, Width, Height, Plan.Color.Pitch, Layers, First, Last, Samples, FALSE);
+    ImageArrayDescriptor(Fmask, Base + Plan.FmaskOffset, Width, Height, Plan.Fmask.Pitch,
+                         Layers, First, Last, Samples, TRUE);
+    return TRUE;
+}
+
+static void CheckLayout(ULONG Width, ULONG Height, ULONG Samples, ULONG ColorStride, ULONG FmaskStride)
+{
+    const ULONG Layers = 5;
+    const ULONGLONG Base = 4ULL * PS4_GFX7_MSAA_BASE_ALIGN;
+    PS4_GFX7_MSAA_COLOR_LAYOUT Slice;
+    PLANE_ARRAY Plan;
+    ULONG LegacyPitch, Color[8], Fmask[8], Phase;
+
+    CHECK(PlaneArray(Width, Height, Samples, Layers, &Plan));
+    CHECK(Plan.Color.Bytes == ColorStride && Plan.Fmask.Bytes == FmaskStride);
+    CHECK(Plan.FmaskOffset >= (ULONGLONG)ColorStride * Layers);
+    CHECK(Plan.FmaskOffset - (ULONGLONG)ColorStride * Layers < PS4_GFX7_MSAA_META_ALIGN);
+    CHECK((Plan.FmaskOffset & (PS4_GFX7_MSAA_META_ALIGN - 1)) == 0);
+    CHECK(Plan.Bytes == Plan.FmaskOffset + (ULONGLONG)FmaskStride * Layers);
+
+    CHECK(Ps4Gfx7LiverpoolRgba8MsaaLayout(Width, Height, Samples, &Slice));
+    CHECK(Ps4MsaaSlicePitch(Slice.AllocationBytes, Layers, &LegacyPitch));
+    for (Phase = 0; Phase < PS4_GFX7_MSAA_BASE_ALIGN; Phase += PS4_D3D11_PAGE_SIZE)
+    {
+        ULONGLONG A, B;
+        CHECK(Ps4Gfx7PlaceRgba8Msaa(Base + Phase, Slice.AllocationBytes, &Slice, &A));
+        CHECK(Ps4Gfx7PlaceRgba8Msaa(Base + Phase + LegacyPitch, Slice.AllocationBytes, &Slice, &B));
+        CHECK(B - A > ColorStride);
+        CHECK((B + Slice.FmaskOffset) - (A + Slice.FmaskOffset) > FmaskStride);
+    }
+
+    CHECK(ArrayView(Base, Width, Height, Samples, Layers, 2, 2, Color, Fmask));
+    CHECK(Color[0] == Base >> 8 && Fmask[0] == (Base + Plan.FmaskOffset) >> 8);
+    CHECK(Color[3] >> 28 == 15 && Fmask[3] >> 28 == 13);
+    CHECK(((Color[3] >> 16) & 15) == (Samples == 4 ? 2U : 3U));
+    CHECK(((Fmask[3] >> 16) & 15) == 0);
+    CHECK((Color[4] & 0x1fff) == Layers - 1 && (Fmask[4] & 0x1fff) == Layers - 1);
+    CHECK((Color[4] >> 13) + 1 == Plan.Color.Pitch && (Fmask[4] >> 13) + 1 == Plan.Fmask.Pitch);
+    CHECK(Color[5] == (2U | (3U << 13)) && Fmask[5] == Color[5]);
+
+    CHECK(ArrayView(Base, Width, Height, Samples, Layers, Layers - 1, 1, Color, Fmask));
+    CHECK(Color[0] == Base >> 8 && Fmask[0] == (Base + Plan.FmaskOffset) >> 8);
+    CHECK(Color[5] == (4U | (4U << 13)) && Fmask[5] == Color[5]);
+    CHECK(!ArrayView(Base, Width, Height, Samples, Layers, Layers - 1, 2, Color, Fmask));
+    CHECK(!ArrayView(Base, Width, Height, Samples, Layers, Layers, 1, Color, Fmask));
+    CHECK(!ArrayView(Base, Width, Height, Samples, Layers, 2, UINT_MAX, Color, Fmask));
+    CHECK(!ArrayView(Base, Width, Height, Samples, Layers, 0, 0, Color, Fmask));
+    CHECK(!ArrayView((1ULL << 40) - PS4_GFX7_MSAA_BASE_ALIGN, Width, Height, Samples, Layers, 0, 1, Color, Fmask));
+    CHECK(!ArrayView(Base, Width, Height, 2, Layers, 0, 1, Color, Fmask));
+}
+
+static void CheckPopulation(ULONG Samples, BOOLEAN Fmask)
+{
+    const ULONG Layers = 5, First = 2, Count = 2;
+    const ULONG Bpp = Samples == 4 && Fmask ? 1 : 4;
+    const ULONG Fragments = Fmask ? 1 : Samples;
+    PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+    ULONGLONG Offset, LayerZero;
+    ULONG Absolute, Layer, Sample, X, Y;
+    unsigned char *Data;
+
+    CHECK(Ps4Gfx7LiverpoolRgba8MsaaLayout(137, 65, Samples, &Layout));
+    const PS4_GFX7_MSAA_PLANE *Plane = Fmask ? &Layout.Fmask : &Layout.Color;
+    Data = calloc(Layers, Plane->Bytes);
+    CHECK(Data);
+    for (Layer = 0; Layer < Layers; ++Layer)
+    for (Sample = 0; Sample < Fragments; ++Sample)
+    for (Y = 0; Y < Plane->Rows; ++Y)
+    for (X = 0; X < Plane->Pitch; ++X)
+    {
+        CHECK(Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, Layer, X, Y, Sample, &Offset));
+        CHECK(Offset >= (ULONGLONG)Layer * Plane->Bytes);
+        CHECK(Offset + Bpp <= (ULONGLONG)(Layer + 1) * Plane->Bytes && Offset % Bpp == 0);
+        CHECK(Data[Offset] == 0);
+        Data[Offset] = (unsigned char)(1 + Layer * 8 + Sample);
+    }
+
+    CHECK(Ps4Gfx7ProbeMsaaAbsoluteLayer(Layers, First, Count, 0, &Absolute) && Absolute == 2);
+    CHECK(Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, Absolute, 21, 37, Fragments - 1, &Offset));
+    CHECK(Data[Offset] == 1 + Absolute * 8 + Fragments - 1);
+    CHECK(Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, 0, 21, 37, Fragments - 1, &LayerZero));
+    CHECK((Offset ^ (Absolute * (ULONGLONG)Plane->Bytes + LayerZero)) == (14ULL << 11));
+    CHECK(Ps4Gfx7ProbeMsaaAbsoluteLayer(Layers, First, Count, 1, &Absolute) && Absolute == 3);
+    CHECK(Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, Absolute, 128, 64, 0, &Offset));
+    CHECK(Data[Offset] == 1 + Absolute * 8);
+    CHECK(!Ps4Gfx7ProbeMsaaAbsoluteLayer(Layers, First, Count, 2, &Absolute));
+    CHECK(!Ps4Gfx7ProbeMsaaAbsoluteLayer(Layers, First, Count, UINT_MAX, &Absolute));
+    CHECK(!Ps4Gfx7ProbeMsaaAbsoluteLayer(Layers, First, UINT_MAX, 0, &Absolute));
+    CHECK(!Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, Layers, 0, 0, 0, &Offset));
+    CHECK(!Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, First, Plane->Pitch, 0, 0, &Offset));
+    CHECK(!Ps4Gfx7ProbeMsaaArrayOffset(Plane, Samples, Fmask, Layers, First, 0, 0, Fragments, &Offset));
+    free(Data);
+}
+
+static void CheckAddrLibVectors(void)
+{
+    /* Generated by AddrComputeSurfaceAddrFromCoord with Liverpool geometry. */
+    static const struct
+    {
+        ULONG Width, Height, Samples, Fmask, X, Y, Relative, Sample;
+        ULONGLONG Offset;
+    } Cases[] =
+    {
+        {137, 65, 4, 0, 0, 0, 0, 0, 0x107000},
+        {137, 65, 4, 0, 0, 0, 0, 2, 0x143800},
+        {137, 65, 4, 0, 63, 31, 1, 3, 0x1c85fc},
+        {137, 65, 4, 1, 0, 0, 1, 0, 0x1a800},
+        {137, 65, 4, 1, 136, 64, 2, 0, 0x25100},
+        {137, 65, 8, 0, 151, 65, 1, 7, 0x3ffb5c},
+        {137, 65, 8, 1, 0, 0, 0, 0, 0x47000},
+        {137, 65, 8, 1, 136, 64, 2, 0, 0x9e900},
+        {513, 129, 8, 0, 512, 128, 2, 7, 0x12bf800},
+        {513, 129, 8, 1, 256, 128, 1, 0, 0x1c8800},
+    };
+    size_t I;
+    for (I = 0; I < sizeof(Cases) / sizeof(Cases[0]); ++I)
+    {
+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+        ULONGLONG Offset;
+        ULONG Absolute;
+        CHECK(Ps4Gfx7LiverpoolRgba8MsaaLayout(Cases[I].Width, Cases[I].Height, Cases[I].Samples, &Layout));
+        CHECK(Ps4Gfx7ProbeMsaaAbsoluteLayer(5, 2, 3, Cases[I].Relative, &Absolute));
+        CHECK(Ps4Gfx7ProbeMsaaArrayOffset(Cases[I].Fmask ? &Layout.Fmask : &Layout.Color,
+            Cases[I].Samples, Cases[I].Fmask, 5, Absolute, Cases[I].X, Cases[I].Y, Cases[I].Sample, &Offset));
+        CHECK(Offset == Cases[I].Offset);
+    }
+}
+
+int main(void)
+{
+    CheckLayout(137, 65, 4, 0x80000, 0x8000);
+    CheckLayout(137, 65, 8, 0x100000, 0x20000);
+    CheckLayout(513, 129, 4, 0x1e0000, 0x30000);
+    CheckLayout(513, 129, 8, 0x3c0000, 0x78000);
+    CheckPopulation(4, FALSE);
+    CheckPopulation(4, TRUE);
+    CheckPopulation(8, FALSE);
+    CheckPopulation(8, TRUE);
+    CheckAddrLibVectors();
+    return 0;
+}

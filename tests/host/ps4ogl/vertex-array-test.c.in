@@ -1,0 +1,363 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL context bindings and shared object lifetimes
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APIENTRY
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+#define _In_
+#define _Inout_
+#define _In_opt_
+#define _Out_
+#define FALSE 0
+#define TRUE 1
+#define HEAP_ZERO_MEMORY 8
+#define PS4OGL_GL3_MAX_ATTRIBS 16
+#define PS4OGL_GL3_MAX_UBOS 16
+#define PS4OGL_MAX_COMBINED_TEX_UNITS 32
+#define PS4OGL_GL3_MAX_MAT4_UNIFORMS 4
+#define ZeroMemory(ptr, size) memset(ptr, 0, size)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef unsigned int ULONG;
+typedef unsigned char UCHAR;
+typedef int BOOL, LONG, SRWLOCK;
+typedef size_t SIZE_T;
+typedef void VOID;
+typedef uint64_t ULONGLONG;
+typedef const char *LPCSTR;
+typedef struct _PS4OGL_GL3_INPUT_STATE *PPS4OGL_GL3_INPUT_STATE;
+typedef struct _PS4OGL_GL3_SAMPLER *PPS4OGL_GL3_SAMPLER;
+typedef struct _PS4KMT_DEVICE *PPS4KMT_DEVICE;
+typedef struct
+{
+    GLuint Id;
+    ULONG BindCount;
+    GLboolean Linked, DeletePending;
+    BOOL GcnCompiled;
+    void *FragBindings;
+    GLint PosLocation, ColorLocation, TexCoordLocation, MatrixUniformIdx[PS4OGL_GL3_MAX_MAT4_UNIFORMS];
+    GLint MatrixUniformCount, PosFixupUniformIdx, SamplerUniformIdx, ColorUniformIdx;
+} PS4OGL_GL3_PROGRAM, *PPS4OGL_GL3_PROGRAM;
+
+@buffer_types@
+@input_binding_types@
+@query_type@
+@input_types@
+
+typedef struct
+{
+    SRWLOCK BufferLock;
+    PPS4OGL_GL3_BUFFER *Buffers;
+    ULONG BufferCount, BufferCapacity;
+    GLuint NextBufferId;
+    SRWLOCK ProgramLock;
+    PPS4OGL_GL3_PROGRAM *Programs;
+    ULONG ProgramCount, ProgramCapacity;
+    LONG LastObjectId;
+    GLenum Error;
+} GL_STATE, *PPS4OGL_GL3_STATE;
+
+static GL_STATE Context = {.NextBufferId = 1};
+static PPS4OGL_GL3_INPUT_STATE Input;
+static BOOL Core;
+static size_t LiveAllocations;
+
+#define GetProcessHeap() 0
+#define InterlockedIncrement(ptr) (++*(ptr))
+#define InterlockedDecrement(ptr) (--*(ptr))
+#define AcquireSRWLockShared AcquireSRWLockExclusive
+#define ReleaseSRWLockShared ReleaseSRWLockExclusive
+
+static void AcquireSRWLockExclusive(SRWLOCK *lock)
+{
+    CHECK(*lock == 0);
+    *lock = 1;
+}
+
+static void ReleaseSRWLockExclusive(SRWLOCK *lock)
+{
+    CHECK(*lock == 1);
+    *lock = 0;
+}
+
+static void *HeapAlloc(int heap, int flags, size_t size)
+{
+    void *result;
+    CHECK(heap == 0);
+    result = flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size);
+    CHECK(result != NULL);
+    ++LiveAllocations;
+    return result;
+}
+
+static void *HeapReAlloc(int heap, int flags, void *memory, size_t size)
+{
+    void *result;
+    (void)flags;
+    CHECK(heap == 0 && memory != NULL);
+    result = realloc(memory, size);
+    CHECK(result != NULL);
+    return result;
+}
+
+static void HeapFree(int heap, int flags, void *memory)
+{
+    CHECK(heap == 0 && flags == 0 && memory != NULL && LiveAllocations != 0);
+    --LiveAllocations;
+    free(memory);
+}
+
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
+{
+    return &Context;
+}
+
+static PPS4OGL_GL3_INPUT_STATE Ps4OglGetCurrentGl3InputState(void)
+{
+    return Input;
+}
+
+static GLboolean Ps4Gl3InsideBeginEnd(PPS4OGL_GL3_STATE state)
+{
+    CHECK(state == &Context);
+    return GL_FALSE;
+}
+
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE state, GLenum error, const char *function)
+{
+    (void)function;
+    state->Error = error;
+}
+
+static BOOL Ps4OglIsCurrentCoreProfile(void)
+{
+    return Core;
+}
+
+static size_t Ps4Gl3TypeSize(GLenum type)
+{
+    return type == GL_FLOAT ? sizeof(float) : 0;
+}
+
+static void Ps4Gl3ReleaseProgramGcn(PPS4OGL_GL3_STATE state, PPS4OGL_GL3_PROGRAM program)
+{
+    CHECK(state == &Context && program->BindCount == 0 && program->DeletePending);
+}
+
+static void Ps4Gl3DetachAllShadersFromProgram(PPS4OGL_GL3_STATE state, PPS4OGL_GL3_PROGRAM program)
+{
+    CHECK(state == &Context && program->BindCount == 0 && program->DeletePending);
+}
+
+static void Ps4OglGl3UnbindSamplers(PPS4OGL_GL3_INPUT_STATE input)
+{
+    unsigned i;
+    for (i = 0; i < PS4OGL_MAX_COMBINED_TEX_UNITS; i++)
+        CHECK(input->BoundSamplers[i] == NULL);
+}
+
+static void Ps4Gl3ReleaseOcclusionBo(PPS4OGL_GL3_QUERY query)
+{
+    CHECK(query->OcclusionBo == 0);
+}
+
+@release_buffer@
+@set_buffer_binding@
+@find_buffer@
+@create_buffer@
+@acquire_buffer@
+@init_vao@
+@find_vao@
+@create_vao@
+@unbind_vao_buffers@
+@unbind_context_buffers@
+@current_vao@
+@require_vao@
+@create_input@
+@get_buffer_slot@
+@gen_buffers@
+@delete_buffers@
+@bind_buffer@
+@is_buffer@
+@gen_vaos@
+@delete_vaos@
+@is_vao@
+@bind_vao@
+@validate_attrib_pointer@
+@enable_attrib_array@
+@vertex_attrib_pointer@
+@find_program_locked@
+@find_program@
+@free_program@
+@reap_program_locked@
+@set_program_binding@
+@unbind_program@
+@destroy_input@
+@create_program@
+@delete_program@
+@use_program@
+
+static void CheckBinding(GLuint expected, GLenum error)
+{
+    CHECK(Input->BoundVaoId == expected && Context.Error == error);
+    Context.Error = 0;
+}
+
+static void CheckProgramBindings(PPS4OGL_GL3_INPUT_STATE producer, PPS4OGL_GL3_INPUT_STATE consumer)
+{
+    GLuint other[17], id;
+    PPS4OGL_GL3_PROGRAM linked;
+    size_t i;
+
+    Input = producer;
+    id = Ps4Gl3_glCreateProgram();
+    linked = Ps4Gl3FindProgram(&Context, id);
+    CHECK(linked != NULL);
+    linked->Linked = GL_TRUE;
+    linked->FragBindings = HeapAlloc(GetProcessHeap(), 0, 4);
+    Ps4Gl3_glUseProgram(id);
+    for (i = 0; i < sizeof(other) / sizeof(other[0]); ++i)
+        other[i] = Ps4Gl3_glCreateProgram();
+    CHECK(Input->Program == linked && Ps4Gl3FindProgram(&Context, id) == linked);
+
+    Input = consumer;
+    CHECK(Input->Program == NULL);
+    Core = TRUE;
+    Ps4Gl3_glUseProgram(id);
+    CHECK(Input->Program == NULL && Context.Error == GL_INVALID_OPERATION);
+    Context.Error = 0;
+    linked->GcnCompiled = TRUE;
+    Ps4Gl3_glUseProgram(id);
+    Ps4Gl3_glUseProgram(other[0]);
+    CHECK(Input->Program == linked && Context.Error == GL_INVALID_OPERATION);
+    Context.Error = 0;
+    Ps4Gl3_glUseProgram(id);
+    Ps4Gl3_glDeleteProgram(id);
+    CHECK(Ps4Gl3FindProgram(&Context, id) == linked && linked->DeletePending);
+    Ps4Gl3_glUseProgram(0);
+    CHECK(Input->Program == NULL && producer->Program == linked);
+    for (i = 0; i < sizeof(other) / sizeof(other[0]); ++i)
+        Ps4Gl3_glDeleteProgram(other[i]);
+    CHECK(Ps4Gl3FindProgram(&Context, id) == linked);
+    Ps4OglGl3UnbindProgram(&Context, producer);
+    CHECK(producer->Program == NULL && Ps4Gl3FindProgram(&Context, id) == NULL);
+    CHECK(Context.ProgramCount == 0 && Context.ProgramLock == 0 && Context.Error == 0);
+    Core = FALSE;
+    HeapFree(GetProcessHeap(), 0, Context.Programs);
+}
+
+int main(void)
+{
+    GLuint names[2], buffer, reused, otherVao;
+    PPS4OGL_GL3_INPUT_STATE producer, consumer;
+    PPS4OGL_GL3_BUFFER old;
+    size_t live;
+    const float vertex[3] = {0, 0, 0};
+
+    Input = producer = Ps4OglGl3CreateInputState();
+    consumer = Ps4OglGl3CreateInputState();
+    CHECK(producer != NULL && consumer != NULL);
+    CheckProgramBindings(producer, consumer);
+    Input = producer;
+    Ps4Gl3_glGenVertexArrays(2, names);
+    CheckBinding(0, 0);
+    CHECK(!Ps4Gl3_glIsVertexArray(0) && !Ps4Gl3_glIsVertexArray(names[0]) &&
+          !Ps4Gl3_glIsVertexArray(names[1]));
+
+    Ps4Gl3_glBindVertexArray(names[0]);
+    CheckBinding(names[0], 0);
+    CHECK(Ps4Gl3_glIsVertexArray(names[0]) && !Ps4Gl3_glIsVertexArray(names[1]));
+    Ps4Gl3_glBindVertexArray(42);
+    CheckBinding(names[0], GL_INVALID_OPERATION);
+    CHECK(Input->VaoCount == 2 && !Ps4Gl3_glIsVertexArray(42));
+
+    Ps4Gl3_glBindVertexArray(names[1]);
+    CheckBinding(names[1], 0);
+    CHECK(Ps4Gl3_glIsVertexArray(names[0]) && Ps4Gl3_glIsVertexArray(names[1]));
+    Ps4Gl3_glDeleteVertexArrays(1, names + 1);
+    CheckBinding(0, 0);
+    CHECK(Ps4Gl3_glIsVertexArray(names[0]) && !Ps4Gl3_glIsVertexArray(names[1]));
+
+    Ps4Gl3_glBindVertexArray(names[1]);
+    CheckBinding(0, GL_INVALID_OPERATION);
+    CHECK(Input->VaoCount == 1);
+
+    Core = TRUE;
+    Ps4Gl3_glEnableVertexAttribArray(0);
+    CheckBinding(0, GL_INVALID_OPERATION);
+    CHECK(!Input->DefaultVao.Attribs[0].Enabled);
+    Ps4Gl3_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, NULL);
+    CheckBinding(0, GL_INVALID_OPERATION);
+
+    Ps4Gl3_glBindVertexArray(names[0]);
+    Ps4Gl3_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, vertex);
+    CheckBinding(names[0], GL_INVALID_OPERATION);
+    CHECK(Input->Vaos[0].Attribs[0].Pointer == NULL);
+    Ps4Gl3_glGenBuffers(1, &buffer);
+    CHECK(buffer != 0 && !Ps4Gl3_glIsBuffer(buffer));
+    Ps4Gl3_glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    CHECK(Ps4Gl3_glIsBuffer(buffer));
+    old = Input->Buffers[Ps4Gl3ArrayBuffer];
+    CHECK(old != NULL);
+    old->Data = HeapAlloc(GetProcessHeap(), 0, 1);
+    old->Data[0] = 0x5a;
+    Ps4Gl3_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, NULL);
+    Ps4Gl3_glEnableVertexAttribArray(0);
+    Ps4Gl3_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+    CheckBinding(names[0], 0);
+    CHECK(Input->Vaos[0].Attribs[0].Buffer == old && Input->Vaos[0].Attribs[0].Enabled);
+
+    Input = consumer;
+    CHECK(!Ps4Gl3_glIsVertexArray(names[0]) && Ps4Gl3_glIsBuffer(buffer));
+    Ps4Gl3_glGenVertexArrays(1, &otherVao);
+    Ps4Gl3_glBindVertexArray(otherVao);
+    Ps4Gl3_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+    CheckBinding(otherVao, 0);
+
+    Input = producer;
+    Ps4Gl3_glBindVertexArray(0);
+    Ps4Gl3_glDeleteBuffers(1, &buffer);
+    CHECK(!Ps4Gl3_glIsBuffer(buffer) && !Input->Buffers[Ps4Gl3ArrayBuffer]);
+    CHECK(Ps4Gl3FindVao(producer, names[0])->Attribs[0].Buffer == old);
+    CHECK(Ps4Gl3FindVao(producer, names[0])->ElementBuffer == old);
+    CHECK(Ps4Gl3FindVao(consumer, otherVao)->ElementBuffer == old && old->Data[0] == 0x5a);
+
+    Context.NextBufferId = buffer;
+    Ps4Gl3_glGenBuffers(1, &reused);
+    CHECK(reused == buffer);
+    Ps4Gl3_glBindBuffer(GL_ARRAY_BUFFER, reused);
+    CHECK(Input->Buffers[Ps4Gl3ArrayBuffer] != old);
+    Ps4Gl3_glDeleteBuffers(1, &reused);
+    CHECK(!Input->Buffers[Ps4Gl3ArrayBuffer]);
+    CHECK(Ps4Gl3FindVao(consumer, otherVao)->ElementBuffer == old && old->Data[0] == 0x5a);
+
+    live = LiveAllocations;
+    Ps4Gl3_glDeleteVertexArrays(1, names);
+    CHECK(LiveAllocations == live);
+    Ps4OglGl3DestroyInputState(&Context, consumer);
+    CHECK(LiveAllocations == live - 4); /* Input, VAO table, object, storage. */
+
+    Core = FALSE;
+    Ps4Gl3_glBindVertexArray(0);
+    Ps4Gl3_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, vertex);
+    Ps4Gl3_glEnableVertexAttribArray(0);
+    CheckBinding(0, 0);
+    CHECK(Input->DefaultVao.Attribs[0].Pointer == vertex &&
+          Input->DefaultVao.Attribs[0].Enabled);
+    Ps4OglGl3DestroyInputState(&Context, producer);
+    CHECK(Context.BufferCount == 0 && Context.BufferLock == 0);
+    HeapFree(GetProcessHeap(), 0, Context.Buffers);
+    CHECK(LiveAllocations == 0);
+    return 0;
+}

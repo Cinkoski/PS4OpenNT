@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VidMm animation probe</title>
+<style>
+  body { margin: 0; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<canvas></canvas>
+<script>
+  const canvas = document.querySelector("canvas");
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) {
+    throw new Error("Canvas 2D is unavailable");
+  }
+
+  const us = ms => Math.round(ms * 1000);
+  let frame = 0;
+  let lastCallback = null;
+  let lastWork = 0;
+  let fromFrame = 0;
+  let ticks = 0;
+  let sawHidden = document.hidden;
+  let worst = null;
+
+  setInterval(() => { ++ticks; }, 100);
+  document.addEventListener("visibilitychange", () => { sawHidden ||= document.hidden; });
+
+  function animate() {
+    const callback = performance.now();
+    ++frame;
+    const sample = frame === 1 || frame % 15 === 0;
+    const elapsed = lastCallback === null ? 0 : callback - lastCallback;
+    if (worst === null || elapsed > worst.elapsed) {
+      worst = { elapsed, end: callback, lastWork, ticks, hidden: sawHidden || document.hidden };
+    }
+    lastCallback = callback;
+    ticks = 0;
+    sawHidden = document.hidden;
+
+    if (canvas.width !== innerWidth || canvas.height !== innerHeight) {
+      canvas.width = innerWidth;
+      canvas.height = innerHeight;
+    }
+    context.fillStyle = frame % 2 ? "#76ba31" : "#335aac";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#202020";
+    const travel = Math.max(1, canvas.width - 128);
+    context.fillRect(16 + ((frame * 7) % travel), 16, 96, 96);
+
+    if (sample) {
+      const read = performance.now();
+      const pixel = context.getImageData(0, 0, 1, 1).data;
+      const ready = performance.now();
+      const url = `?frame=${frame}&rgb=${pixel.join("-")}` +
+        `&callback_us=${us(callback)}&read_us=${us(read)}&ready_us=${us(ready)}` +
+        `&from_frame=${fromFrame}&raf_gap_us=${us(worst.elapsed)}&raf_end_us=${us(worst.end)}` +
+        `&prior_work_us=${us(worst.lastWork)}&timer_ticks=${worst.ticks}&hidden=${Number(worst.hidden)}`;
+      fetch(url, { cache: "no-store" }).catch(console.error);
+      fromFrame = frame;
+      worst = null;
+    }
+    requestAnimationFrame(animate);
+    lastWork = performance.now() - callback;
+  }
+
+  requestAnimationFrame(animate);
+</script>

@@ -1,0 +1,40 @@
+# Fast test matrix (make -j test). Format: see test/matrix.sh.
+# Paths are relative to test/. All cases run in parallel.
+
+# --- harness self-test (hello.bin prints the kexec hand-off state) ---
+hello           -p ../build/hello.bin -c ../build/boot.cpio -s 20 -e 'HELLO64 done'
+hello-nocpio    -p ../build/hello.bin -n -s 20 -e 'HELLO64 done'
+hello-cpio      -p ../build/hello.bin -c ../build/boot.cpio -s 20 -e 'ramdisk\[0\.\.8\]=\[070701'
+hello-cmdline   -p ../build/hello.bin -n -a 'uart=io tsc=1600 debug' -s 20 -e 'cmdline=\[uart=io tsc=1600 debug\]'
+hello-8g        -p ../build/hello.bin -c ../build/boot.cpio -m 8G -s 20 -e 'HELLO64 done'
+hello-tcg       -p ../build/hello.bin -c ../build/boot.cpio -t -s 30 -e 'HELLO64 done'
+
+# --- stub: bootmgr runs and fails like under OVMF (no boot.wim in the cpio) ---
+# OVMF reference: "The RAM disk source was not found." then
+# "\EFI\LiberNT\Boot\winload.efi did not start the operating system."
+stub            -c ../build/boot.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|GOP: (no |DISPI)|ERROR: GOP'
+stub-fw         -c ../build/boot_fw.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+# PS4 bundle format: firmware cpio + xz-compressed cpio (unxz.c).
+stub-xz         -c ../build/boot_fw_xz.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|unxz: (not |no room|.* at input offset)'
+stub-io         -c ../build/boot.cpio -a 'uart=io tsc=1600' -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+stub-debug      -c ../build/boot.cpio -a 'console=uart debug' -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+stub-8g         -c ../build/boot.cpio -m 8G -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+stub-512m       -c ../build/boot.cpio -m 512M -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+stub-tcg        -c ../build/boot.cpio -t -s 120 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+# No initramfs: the stub must report it on the UART and halt (never triple-fault).
+stub-nocpio     -n -s 30 -e '[Nn]o (initramfs|initrd|ramdisk)' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+# Compressed initramfs: clear message instead of a crash.
+stub-gzip       -c ../build/boot.cpio.gz -s 30 -e 'initramfs is compressed' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+# \EFI\LiberNT\Boot\bootmgfw.efi is preferred (this cpio has no \EFI\BOOT\BOOTX64.EFI).
+stub-mgfw       -c ../build/boot_mgfw.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|BOOTX64'
+# boot= override: a missing application is reported, the stub keeps running.
+stub-bootpath   -a 'boot=\EFI\missing.efi' -s 30 -e 'LoadImage\(.EFI.missing\.efi\) failed: Not Found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+# Verbose tracing (debug=2) must not break anything.
+stub-debug2     -c ../build/boot.cpio -a 'debug=2' -s 90 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION'
+
+# --- GOP backends (every other case runs with QEMU's default std-vga, DISPI over MMIO) ---
+stub-gop-bochs  -c ../build/boot.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|GOP: (no |DISPI)|ERROR: GOP' -- -vga none -device bochs-display
+stub-gop-ioport -c ../build/boot.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|GOP: (no |DISPI)|ERROR: GOP' -- -vga none -device VGA,mmio=off
+# No display (or nogop): no GraphicsOutput protocol, bootmgr still runs.
+stub-gop-none   -c ../build/boot.cpio -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|GOP: [0-9]|ERROR: GOP' -- -vga none
+stub-nogop      -c ../build/boot.cpio -a nogop -s 60 -e 'RAM disk source was not found' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|GOP: [0-9QP]|ERROR: GOP'

@@ -1,0 +1,4 @@
+#define REACTOS_STR_FILE_DESCRIPTION  "LiberNT PlayStation 4 Hardware Control Utility"
+#define REACTOS_STR_INTERNAL_NAME     "ps4ctl"
+#define REACTOS_STR_ORIGINAL_FILENAME "ps4ctl.exe"
+#include <libernt/version.rc>

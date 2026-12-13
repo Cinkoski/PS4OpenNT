@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+# PROJECT:     LiberNT host-native tests
+# LICENSE:     See COPYING in the top-level directory
+# PURPOSE:     Exercise ATA completion, verification and polled recovery
+# COPYRIGHT:   Copyright 2026 LiberNT contributors
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--root", type=Path, required=True)
+parser.add_argument("--cc", required=True)
+parser.add_argument("--revision", help="Run the transfer completion regression on a Git revision")
+args = parser.parse_args()
+directory = "drivers/storage/port/storahci"
+source = (subprocess.check_output(["git", "show", f"{args.revision}:{directory}/storahci.c"],
+                                  cwd=args.root, text=True)
+          if args.revision else (args.root / directory / "storahci.c").read_text())
+header = (args.root / directory / "storahci.h").read_text()
+
+stubs = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#define _In_
+#define VOID void
+#define ASSERT assert
+#define DPRINT1(...)
+#define TRUE true
+#define FALSE false
+#define MAXULONG UINT32_MAX
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define SCSIOP_VERIFY 0x2f
+#define SCSIOP_VERIFY12 0xaf
+#define SCSIOP_VERIFY16 0x8f
+#define SCSI_SENSE_ILLEGAL_REQUEST 5
+#define SCSI_ADSENSE_ILLEGAL_BLOCK 0x21
+typedef bool BOOLEAN;
+typedef uint8_t UCHAR, *PUCHAR;
+typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONGLONG;
+typedef struct { UCHAR Cdb[16], CdbLength, SrbStatus; ULONG DataTransferLength; }
+    SCSI_REQUEST_BLOCK, *PSCSI_REQUEST_BLOCK;
+typedef union {
+    struct {
+        UCHAR Opcode;
+        UCHAR Reserved1:1, ByteCheck:1, BlockVerify:1, Reserved2:1, DisablePageOut:1, VerifyProtect:3;
+    } VERIFY16;
+} CDB, *PCDB;
+enum { SRB_STATUS_SUCCESS = 1, SRB_STATUS_ERROR = 4, SRB_STATUS_BUS_RESET = 0xe,
+       SRB_STATUS_DATA_OVERRUN = 0x12, SRB_STATUS_COMMAND_TIMEOUT = 0xb };
+typedef struct {
+    ULONG Index;
+    AHCI_FIS_H2D Fis;
+    AHCI_COMMAND_HEADER *CommandList;
+    AHCI_COMMAND_KIND ActiveKind;
+    AHCI_OPERATION ActiveOperation;
+    AHCI_RECOVERY_STATE RecoveryState;
+    ULONGLONG RecoveryDeadline, CommandStartTime100ns, CommandTimeout100ns, SectorCount;
+    BOOLEAN Lba48, ActiveIsLba0Read, LoggedLba0Read;
+    ULONG RecoveryTaskFile;
+    UCHAR RecoverySrbStatus, FailedError;
+    PSCSI_REQUEST_BLOCK ActiveSrb, ResetSrb;
+    unsigned char *SenseBuffer;
+} AHCI_PORT, *PAHCI_PORT;
+typedef struct { BOOLEAN Ps4Baikal, Polled, Stopped; } AHCI_ADAPTER, *PAHCI_ADAPTER;
+
+static ULONG regs[0x40 / 4], writes;
+static ULONGLONG now;
+static unsigned scheduled, issued, completed, flushed, invalid_field, illegal_block;
+
+static void AhciCompleteSrb(PAHCI_ADAPTER adapter, PSCSI_REQUEST_BLOCK srb, UCHAR status)
+{
+    assert(srb->SrbStatus == 0);
+    srb->SrbStatus = status;
+    completed++;
+}
+static void AhciIssueSrbFlush(PAHCI_ADAPTER adapter, PAHCI_PORT port, PSCSI_REQUEST_BLOCK srb)
+{
+    flushed++;
+}
+#define AhciCompletePassThrough(...) assert(false)
+#define AhciCompleteWithSenseData(...) assert(false)
+#define AhciCompleteFailedCommand(...) assert(false)
+static void AhciCompleteWithSense(PAHCI_ADAPTER adapter, PSCSI_REQUEST_BLOCK srb,
+                                 UCHAR key, UCHAR asc, UCHAR ascq)
+{
+    assert(key == SCSI_SENSE_ILLEGAL_REQUEST && asc == SCSI_ADSENSE_ILLEGAL_BLOCK);
+    illegal_block++;
+    AhciCompleteSrb(adapter, srb, SRB_STATUS_ERROR);
+}
+static void AhciInvalidField(PAHCI_ADAPTER adapter, PSCSI_REQUEST_BLOCK srb)
+{
+    invalid_field++;
+    AhciCompleteSrb(adapter, srb, SRB_STATUS_ERROR);
+}
+static ULONG AhciGetBe32(const UCHAR *p)
+{
+    return (ULONG)p[0] << 24 | (ULONG)p[1] << 16 | (ULONG)p[2] << 8 | p[3];
+}
+static PAHCI_FIS_H2D AhciPrepareFis(PAHCI_PORT port, UCHAR command)
+{
+    memset(&port->Fis, 0, sizeof(port->Fis));
+    port->Fis.Command = command;
+    return &port->Fis;
+}
+static void AhciStartSrbCommand(PAHCI_ADAPTER adapter, PAHCI_PORT port,
+                               PSCSI_REQUEST_BLOCK srb, AHCI_OPERATION operation, ULONG flags)
+{
+    assert(!flags && srb->DataTransferLength == 0);
+    issued++;
+}
+static ULONGLONG KeQueryInterruptTimePrecise(ULONGLONG *counter) { return now; }
+static ULONG AhciPortRead(PAHCI_ADAPTER adapter, PAHCI_PORT port, ULONG reg) { return regs[reg / 4]; }
+static void AhciPortWrite(PAHCI_ADAPTER adapter, PAHCI_PORT port, ULONG reg, ULONG value)
+{
+    if (reg == AHCI_PX_CMD)
+        value = (value & ~AHCI_PX_CMD_CR) | (regs[reg / 4] & AHCI_PX_CMD_CR);
+    if (reg == AHCI_PX_SCTL && (value & AHCI_PX_SCTL_DET_COMRESET))
+        assert(!(regs[AHCI_PX_CMD / 4] & (AHCI_PX_CMD_ST | AHCI_PX_CMD_CR)));
+    regs[reg / 4] = value;
+    writes++;
+}
+static void AhciWrite(PAHCI_ADAPTER adapter, ULONG reg, ULONG value) { }
+static void AhciSchedulePollTimer(PAHCI_ADAPTER adapter) { scheduled++; }
+static void AhciStartCommandEngine(PAHCI_ADAPTER adapter, PAHCI_PORT port)
+{
+    assert(!(regs[AHCI_PX_SCTL / 4] & AHCI_PX_SCTL_DET_MASK));
+    assert(!(regs[AHCI_PX_CI / 4] & 1));
+    regs[AHCI_PX_CMD / 4] |= AHCI_PX_CMD_ST;
+}
+"""
+
+transfer = r"""
+static void check_transfer(AHCI_OPERATION operation, ULONG expected, ULONG actual,
+                           UCHAR status, ULONG bytes, unsigned flushes)
+{
+    AHCI_ADAPTER adapter = {0};
+    SCSI_REQUEST_BLOCK srb = {.DataTransferLength = expected};
+    AHCI_COMMAND_HEADER header = {.TransferredBytes = actual};
+    AHCI_PORT port = {.ActiveOperation = operation, .ActiveSrb = &srb,
+                      .ActiveKind = AhciCommandSrb, .CommandList = &header};
+    flushed = completed = 0;
+    AhciCommandDone(&adapter, &port);
+    assert(srb.SrbStatus == status && srb.DataTransferLength == bytes);
+    assert(flushed == flushes && completed == (status != 0));
+    assert(port.ActiveKind == AhciCommandIdle && port.ActiveSrb == NULL);
+}
+"""
+
+tests = r"""
+static void verify(void)
+{
+    AHCI_ADAPTER adapter = {0};
+    AHCI_PORT port = {.Lba48 = true, .SectorCount = 0x200000000ULL};
+    SCSI_REQUEST_BLOCK srb = {.Cdb = {SCSIOP_VERIFY16, 0, 0, 0, 0, 1, 0x23, 0x45, 0x67, 0x89, 0, 1},
+                              .CdbLength = 16};
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 1 && srb.SrbStatus == 0 && port.Fis.Command == ATA_CMD_VERIFY_EXT);
+    assert(port.Fis.Device == ATA_DEVICE_LBA && port.Fis.Lba4 == 1 && port.Fis.Lba3 == 0x23);
+    assert(port.Fis.Lba2 == 0x45 && port.Fis.Lba1 == 0x67 && port.Fis.Lba0 == 0x89);
+    assert(port.Fis.CountExp == 0 && port.Fis.Count == 0);
+    srb.Cdb[12] = 1;
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 1 && invalid_field == 1 && srb.SrbStatus == SRB_STATUS_ERROR);
+
+    srb = (SCSI_REQUEST_BLOCK){.Cdb = {SCSIOP_VERIFY, 0, 0x0a, 0xbc, 0xde, 0xf0, 0, 1},
+                               .CdbLength = 10};
+    port.Lba48 = false;
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 2 && srb.SrbStatus == 0 && port.Fis.Command == ATA_CMD_VERIFY);
+    assert(port.Fis.Device == 0x4a && port.Fis.Count == 0);
+    port.SectorCount = 0xabcdef1;
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 2 && illegal_block == 1 && srb.SrbStatus == SRB_STATUS_ERROR);
+    srb.SrbStatus = srb.Cdb[7] = 0;
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 2 && srb.SrbStatus == SRB_STATUS_SUCCESS);
+    srb.SrbStatus = 0;
+    srb.Cdb[1] = 2;
+    AhciAtaVerify(&adapter, &port, &srb);
+    assert(issued == 2 && invalid_field == 2 && srb.SrbStatus == SRB_STATUS_ERROR);
+}
+
+static void recovery(void)
+{
+    AHCI_ADAPTER adapter = {.Polled = true};
+    SCSI_REQUEST_BLOCK data = {.DataTransferLength = 512}, reset = {0};
+    AHCI_PORT port = {.ActiveKind = AhciCommandSrb, .ActiveSrb = &data, .ResetSrb = &reset};
+    completed = 0;
+    regs[AHCI_PX_CMD / 4] = AHCI_PX_CMD_ST | AHCI_PX_CMD_CR | AHCI_PX_CMD_FRE;
+    regs[AHCI_PX_CI / 4] = 1;
+    AhciBeginPolledRecovery(&adapter, &port, SRB_STATUS_COMMAND_TIMEOUT, 0);
+    assert(scheduled == 1 && writes == 1 && !(regs[AHCI_PX_CMD / 4] & AHCI_PX_CMD_ST));
+    assert(AhciAdvancePolledRecovery(&adapter, &port) && writes == 1 && completed == 0);
+    now += 5000000;
+    assert(AhciAdvancePolledRecovery(&adapter, &port) && writes == 1 && completed == 1);
+    assert(port.ActiveSrb == &data && data.SrbStatus == 0 && reset.SrbStatus == SRB_STATUS_ERROR);
+    regs[AHCI_PX_CMD / 4] &= ~AHCI_PX_CMD_CR;
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    assert(port.ActiveSrb == &data && data.SrbStatus == 0);
+    assert(regs[AHCI_PX_SCTL / 4] & AHCI_PX_SCTL_DET_COMRESET);
+    now += 9999;
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    assert(regs[AHCI_PX_SCTL / 4] & AHCI_PX_SCTL_DET_COMRESET);
+    now++;
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    assert(!(regs[AHCI_PX_SCTL / 4] & AHCI_PX_SCTL_DET_COMRESET));
+    regs[AHCI_PX_SSTS / 4] = AHCI_PX_SSTS_DET_PRESENT;
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    assert(!(regs[AHCI_PX_CMD / 4] & AHCI_PX_CMD_ST));
+    regs[AHCI_PX_CI / 4] = 0;
+    assert(!AhciAdvancePolledRecovery(&adapter, &port));
+    assert(port.RecoveryState == AhciRecoveryIdle && regs[AHCI_PX_CMD / 4] & AHCI_PX_CMD_ST);
+    assert(port.ActiveSrb == NULL && data.SrbStatus == SRB_STATUS_COMMAND_TIMEOUT);
+    assert(data.DataTransferLength == 0 && completed == 2);
+}
+
+static void reset_never_ready(void)
+{
+    AHCI_ADAPTER adapter = {.Polled = true};
+    SCSI_REQUEST_BLOCK data = {.DataTransferLength = 512}, reset = {0};
+    AHCI_PORT port = {.ActiveKind = AhciCommandSrb, .ActiveSrb = &data, .ResetSrb = &reset};
+    completed = 0;
+    memset(regs, 0, sizeof(regs));
+    regs[AHCI_PX_CMD / 4] = AHCI_PX_CMD_ST | AHCI_PX_CMD_FRE;
+    regs[AHCI_PX_SSTS / 4] = AHCI_PX_SSTS_DET_PRESENT;
+    regs[AHCI_PX_TFD / 4] = AHCI_PX_TFD_BSY;
+    AhciBeginPolledRecovery(&adapter, &port, SRB_STATUS_BUS_RESET, 0);
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    now += 10000;
+    assert(AhciAdvancePolledRecovery(&adapter, &port));
+    now += 49999999;
+    assert(AhciAdvancePolledRecovery(&adapter, &port) && completed == 0);
+    now++;
+    assert(!AhciAdvancePolledRecovery(&adapter, &port));
+    assert(port.RecoveryState == AhciRecoveryFailed && !(regs[AHCI_PX_CMD / 4] & AHCI_PX_CMD_ST));
+    assert(port.ActiveSrb == NULL && data.SrbStatus == SRB_STATUS_BUS_RESET);
+    assert(port.ResetSrb == NULL && reset.SrbStatus == SRB_STATUS_ERROR && completed == 2);
+}
+"""
+
+def extract(name, return_type):
+    match = re.search(r"(?m)^" + name + r"\(\n.*?^\}", source, re.S)
+    if not match:
+        raise ValueError(f"{name} not found")
+    return f"static {return_type}\n{match[0]}\n"
+
+
+start = header.index("/* Generic host control */")
+end = header.index("typedef struct _AHCI_FIS_D2H")
+program = "#include <stdint.h>\n#include <stdbool.h>\n"
+program += "typedef uint32_t ULONG;\ntypedef uint8_t UCHAR;\n"
+program += header[start:end]
+program += "#pragma pack(pop)\n"
+program += re.search(r"(?m)^#define AHCI_SENSE_BUFFER_SIZE .*$", header)[0] + "\n"
+for name in ("AHCI_OPERATION", "AHCI_COMMAND_KIND", "AHCI_RECOVERY_STATE"):
+    program += re.search(r"(?s)typedef enum _" + name + r"\n.*?\} " + name + r";", header)[0] + "\n"
+program += stubs + extract("AhciCommandDone", "VOID") + transfer
+if not args.revision:
+    for name in ("AhciSetFisRange", "AhciAtaVerify", "AhciBeginPolledRecovery",
+                 "AhciCompletePolledCommand", "AhciCompletePolledReset"):
+        program += extract(name, "VOID")
+    program += extract("AhciAdvancePolledRecovery", "BOOLEAN") + tests
+program += """
+int main(void)
+{
+    check_transfer(AhciOperationData, 512, 512, SRB_STATUS_SUCCESS, 512, 0);
+    check_transfer(AhciOperationData, 512, 0, SRB_STATUS_ERROR, 0, 0);
+    check_transfer(AhciOperationWriteThenFlush, 512, 256, SRB_STATUS_ERROR, 256, 0);
+    check_transfer(AhciOperationWriteThenFlush, 512, 512, 0, 512, 1);
+    check_transfer(AhciOperationFlush, 512, 0, SRB_STATUS_SUCCESS, 512, 0);
+"""
+if not args.revision:
+    program += "    verify();\n    recovery();\n    reset_never_ready();\n"
+program += "    return 0;\n}\n"
+
+with tempfile.TemporaryDirectory() as work:
+    exe = str(Path(work) / "storahci-transfer")
+    subprocess.run([args.cc, "-std=c99", "-Werror", "-x", "c", "-", "-o", exe],
+                   input=program, text=True, check=True)
+    subprocess.run([exe], check=True, cwd=work)

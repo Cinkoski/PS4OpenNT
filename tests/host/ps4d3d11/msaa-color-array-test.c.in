@@ -1,0 +1,101 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 D3D11 MSAA color array layout and RTV range checks
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef uint32_t UINT, ULONG;
+typedef uint64_t UINT64, ULONGLONG;
+typedef int32_t LONG;
+typedef int BOOL, BOOLEAN;
+#define TRUE 1
+#define FALSE 0
+#define PS4_D3D11_PAGE_SIZE 4096U
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+
+@Ps4MsaaSlicePitch@
+@Ps4MsaaViewRangeValid@
+
+int main(void)
+{
+    const UINT Layers = 4;
+    UINT Samples, SlicePitch, Layer, Bias;
+
+    for (Samples = 4; Samples <= 8; Samples *= 2)
+    {
+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+        PS4_WDDM_3D_CMD Cmd = {0};
+        ULONGLONG SrcSpan, DstSpan;
+        CHECK(Ps4Gfx7LiverpoolRgba8MsaaLayout(137, 65, Samples, &Layout));
+
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+        Cmd.Op = PS4_3D_OP_CLEAR_RTV;
+        Cmd.RtvSampleCount = Samples;
+        Cmd.RtvFormat = Samples == 4 ? PS4_3D_FMT_R8G8B8A8_UNORM : PS4_3D_FMT_B8G8R8A8_UNORM;
+        Cmd.RtvWidth = 137;
+        Cmd.RtvHeight = 65;
+        Cmd.RtvPitchBytes = Layout.Color.Pitch * 4;
+        CHECK(Ps4Gfx7Rgba8TargetLayout(&Cmd, &Layout));
+
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+        Cmd.Op = PS4_3D_OP_COPY_MSAA_RGBA8;
+        Cmd.CopyFormat = Cmd.RtvFormat;
+        Cmd.CopyBpp = Samples;
+        Cmd.SrcWidth = Cmd.DstWidth = Cmd.RtvWidth;
+        Cmd.SrcHeight = Cmd.DstHeight = Cmd.RtvHeight;
+        Cmd.SrcPitchBytes = Cmd.DstPitchBytes = Cmd.RtvPitchBytes;
+        CHECK(Ps4Gfx7MsaaTransferSpans(&Cmd, &SrcSpan, &DstSpan));
+        CHECK(SrcSpan == Layout.AllocationBytes && DstSpan == SrcSpan);
+        Cmd.Op = PS4_3D_OP_RESOLVE_RGBA8;
+        Cmd.DstPitchBytes = (Cmd.DstWidth * 4 + 255) & ~255U;
+        CHECK(Ps4Gfx7MsaaTransferSpans(&Cmd, &SrcSpan, &DstSpan));
+        CHECK(SrcSpan == Layout.AllocationBytes && DstSpan == Cmd.DstPitchBytes * Cmd.DstHeight);
+
+        CHECK(Ps4MsaaSlicePitch(Layout.AllocationBytes, Layers, &SlicePitch));
+        CHECK(SlicePitch >= Layout.AllocationBytes);
+        CHECK(SlicePitch % PS4_D3D11_PAGE_SIZE == 0);
+        CHECK(SlicePitch - Layout.AllocationBytes < PS4_D3D11_PAGE_SIZE);
+
+        for (Bias = 0; Bias < PS4_GFX7_MSAA_BASE_ALIGN; Bias += PS4_D3D11_PAGE_SIZE)
+        {
+            const ULONGLONG Allocation = 3 * PS4_GFX7_MSAA_BASE_ALIGN + Bias;
+            const ULONGLONG End = Allocation + (UINT64)SlicePitch * Layers;
+            ULONGLONG PreviousEnd = Allocation;
+            for (Layer = 0; Layer < Layers; ++Layer)
+            {
+                const ULONGLONG Slice = Allocation + (UINT64)SlicePitch * Layer;
+                ULONGLONG Base;
+                CHECK(Layout.AllocationBytes <= End - Slice);
+                CHECK(Ps4Gfx7PlaceRgba8Msaa(Slice, Layout.AllocationBytes, &Layout, &Base));
+                CHECK(Base >= PreviousEnd && Base >= Slice);
+                CHECK(Base % PS4_GFX7_MSAA_BASE_ALIGN == 0);
+                CHECK(Base + Layout.Bytes <= Slice + SlicePitch);
+                PreviousEnd = Base + Layout.Bytes;
+            }
+        }
+    }
+
+    CHECK(!Ps4MsaaSlicePitch(0, Layers, &SlicePitch));
+    CHECK(!Ps4MsaaSlicePitch(4096, 0, &SlicePitch));
+    CHECK(!Ps4MsaaSlicePitch(UINT_MAX, Layers, &SlicePitch));
+    CHECK(!Ps4MsaaSlicePitch(0x80000000U, 2, &SlicePitch));
+    CHECK(Ps4MsaaSlicePitch(0x7ffff000U, 2, &SlicePitch));
+
+    CHECK(Ps4MsaaViewRangeValid(Layers, 0, 0, Layers));
+    CHECK(Ps4MsaaViewRangeValid(Layers, 0, 1, 2));
+    CHECK(Ps4MsaaViewRangeValid(Layers, 0, 3, 1));
+    CHECK(!Ps4MsaaViewRangeValid(Layers, 0, 3, 2));
+    CHECK(!Ps4MsaaViewRangeValid(Layers, 0, Layers, 1));
+    CHECK(!Ps4MsaaViewRangeValid(Layers, 0, 1, 0));
+    CHECK(!Ps4MsaaViewRangeValid(Layers, 0, 2, UINT_MAX));
+    CHECK(!Ps4MsaaViewRangeValid(Layers, 1, 0, 1));
+    return 0;
+}

@@ -1,0 +1,6 @@
+# Line endings: LF everywhere (Makefile and shell scripts break with CRLF).
+* text=auto eol=lf
+*.efi binary
+*.bin binary
+*.cpio binary
+*.png binary

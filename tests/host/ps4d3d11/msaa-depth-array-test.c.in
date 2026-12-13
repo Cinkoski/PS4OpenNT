@@ -1,0 +1,210 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     Verify independent MSAA depth/stencil layer placement
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint32_t UINT, ULONG;
+typedef uint64_t UINT64, ULONGLONG;
+typedef int32_t LONG;
+typedef int BOOL, BOOLEAN;
+#define TRUE 1
+#define FALSE 0
+#define APIENTRY
+#define ZeroMemory(ptr, len) memset((ptr), 0, (len))
+#define E_INVALIDARG (-1)
+#define E_NOTIMPL (-2)
+#define PS4_D3D11_PAGE_SIZE 4096U
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <psdk/dxgiformat.h>
+
+typedef void VOID;
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
+    D3D10DDI_HDEPTHSTENCILVIEW, D3D10DDI_HRTDEPTHSTENCILVIEW;
+enum { D3D10DDIRESOURCE_TEXTURE1D, D3D10DDIRESOURCE_TEXTURE2D, D3D10DDIRESOURCE_TEXTURECUBE };
+typedef struct { UINT MipSlice, FirstArraySlice, ArraySize; } DSV_TEXTURE;
+typedef struct
+{
+    D3D10DDI_HRESOURCE hDrvResource;
+    UINT Format, ResourceDimension, Flags;
+    DSV_TEXTURE Tex1D, Tex2D, TexCube;
+} D3D11DDIARG_CREATEDEPTHSTENCILVIEW;
+typedef struct
+{
+    int Error;
+    BOOL HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+} PS4_D3D11_DEVICE;
+typedef struct
+{
+    UINT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    UINT MsaaSamples, MipLevels, ArraySize, SubresourceCount;
+} PS4_D3D11_RESOURCE;
+typedef struct
+{
+    PS4_D3D11_RESOURCE *Resource;
+    UINT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    UINT Dimension, Flags, MipSlice, FirstArraySlice, ArraySize, Subresource;
+} PS4_D3D11_DSV;
+
+static void Ps4SetError(PS4_D3D11_DEVICE *Dev, int Error)
+{
+    if (Dev)
+        Dev->Error = Error;
+}
+
+static PS4_3D_FORMAT Ps4DxgiToPs4Format(UINT Format)
+{
+    return Format == DXGI_FORMAT_D16_UNORM ? PS4_3D_FMT_D16_UNORM : PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+}
+
+@Ps4MsaaSlicePitch@
+@Ps4MsaaViewRangeValid@
+@Ps4CreateDepthStencilView@
+@Ps4ExperimentalMsaaDepthResourceFormat@
+@Ps4MsaaDepthViewFormat@
+
+static void CheckViews(void)
+{
+    const struct { DSV_TEXTURE Range; UINT Format; int Error; } Cases[] =
+    {
+        {{0, 0, 1}, DXGI_FORMAT_D16_UNORM, 0},
+        {{0, 2, 1}, DXGI_FORMAT_D16_UNORM, 0},
+        {{0, 1, 2}, DXGI_FORMAT_D16_UNORM, E_NOTIMPL},
+        {{0, 2, 2}, DXGI_FORMAT_D16_UNORM, E_INVALIDARG},
+        {{0, 3, 1}, DXGI_FORMAT_D16_UNORM, E_INVALIDARG},
+        {{0, 1, 0}, DXGI_FORMAT_D16_UNORM, E_INVALIDARG},
+        {{0, 1, UINT_MAX}, DXGI_FORMAT_D16_UNORM, E_INVALIDARG},
+        {{1, 1, 1}, DXGI_FORMAT_D16_UNORM, E_INVALIDARG},
+        {{0, 1, 1}, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, E_INVALIDARG},
+    };
+    PS4_D3D11_RESOURCE Resource = {DXGI_FORMAT_D16_UNORM, PS4_3D_FMT_D16_UNORM, 4, 1, 3, 3};
+    D3D11DDIARG_CREATEDEPTHSTENCILVIEW Create = {0};
+    size_t i;
+    Create.hDrvResource.pDrvPrivate = &Resource;
+    Create.ResourceDimension = D3D10DDIRESOURCE_TEXTURE2D;
+    for (i = 0; i < sizeof(Cases) / sizeof(Cases[0]); ++i)
+    {
+        PS4_D3D11_DEVICE Dev = {0};
+        PS4_D3D11_DSV Dsv;
+        Create.Format = Cases[i].Format;
+        Create.Tex2D = Cases[i].Range;
+        Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                                  (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+        CHECK(Dev.Error == Cases[i].Error);
+        if (Dev.Error)
+            CHECK(Dsv.Resource == NULL);
+        else
+            CHECK(Dsv.Resource == &Resource && Dsv.Subresource == Create.Tex2D.FirstArraySlice);
+    }
+}
+
+static void CheckSplitViews(ULONG Samples)
+{
+    PS4_D3D11_DEVICE Dev = {.HasExperimentalMsaaDepthSrv = TRUE, .HasExperimentalMsaaD16Srv = TRUE};
+    const DXGI_FORMAT Typeless = DXGI_FORMAT_R32G8X24_TYPELESS;
+    PS4_D3D11_RESOURCE Resource = {Typeless, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Samples, 1, 1, 1};
+    D3D11DDIARG_CREATEDEPTHSTENCILVIEW Create = {{&Resource}, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        D3D10DDIRESOURCE_TEXTURE2D, 0, {0}, {0, 0, 1}, {0}};
+    PS4_D3D11_DSV Dsv;
+    ULONG Format;
+    CHECK(Ps4ExperimentalMsaaDepthResourceFormat(&Dev, Typeless) == PS4_3D_FMT_UNKNOWN);
+    Dev.HasExperimentalMsaaD32S8Srvs = TRUE;
+    Format = Ps4ExperimentalMsaaDepthResourceFormat(&Dev, Typeless);
+    CHECK(Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) == PS4_3D_FMT_MSAA_D32S8_Z);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) == PS4_3D_FMT_MSAA_D32S8_S);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_R32_FLOAT) == PS4_3D_FMT_UNKNOWN);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_X24_TYPELESS_G8_UINT) == PS4_3D_FMT_UNKNOWN);
+    CHECK(Ps4ExperimentalMsaaDepthResourceFormat(&Dev, DXGI_FORMAT_R24G8_TYPELESS) == PS4_3D_FMT_UNKNOWN);
+    Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                              (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+    CHECK(!Dev.Error && Dsv.Resource == &Resource && Dsv.Ps4Format == Format && Dsv.Subresource == 0);
+    Create.Format = DXGI_FORMAT_D32_FLOAT;
+    Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                              (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+    CHECK(Dev.Error == E_INVALIDARG && !Dsv.Resource);
+}
+
+static void CheckLayout(ULONG Format, ULONG Samples)
+{
+    const UINT Layers = 3;
+    const ULONG Bpp = Format == PS4_3D_FMT_D16_UNORM ? 2 : 4;
+    const BOOLEAN HasStencil = Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    PS4_WDDM_3D_CMD Cmd = {0};
+    PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
+    ULONGLONG SrcSpan, DstSpan;
+    UINT Pitch, Phase;
+
+    Cmd.Op = PS4_3D_OP_CLEAR_DSV;
+    Cmd.Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+    Cmd.DsvFormat = Format;
+    Cmd.RtvSampleCount = Samples;
+    Cmd.DsvWidth = 137;
+    Cmd.DsvHeight = 65;
+    CHECK(Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd.DsvWidth, Cmd.DsvHeight, Samples, Bpp, HasStencil, &Layout));
+    Cmd.DsvPitchBytes = Layout.Z.Pitch * Bpp;
+    CHECK(Ps4Gfx7DsvMsaaLayout(&Cmd, &Layout));
+    Cmd.Op = PS4_3D_OP_DRAW;
+    CHECK(Ps4Gfx7DsvMsaaLayout(&Cmd, &Layout));
+
+    Cmd.Op = PS4_3D_OP_COPY_MSAA_RGBA8;
+    Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+    Cmd.CopyFormat = Format;
+    Cmd.CopyBpp = Samples;
+    Cmd.SrcWidth = Cmd.DstWidth = Cmd.DsvWidth;
+    Cmd.SrcHeight = Cmd.DstHeight = Cmd.DsvHeight;
+    Cmd.SrcPitchBytes = Cmd.DstPitchBytes = Cmd.DsvPitchBytes;
+    CHECK(Ps4Gfx7MsaaTransferSpans(&Cmd, &SrcSpan, &DstSpan));
+    CHECK(SrcSpan == Layout.AllocationBytes && DstSpan == Layout.AllocationBytes);
+    CHECK(Ps4MsaaSlicePitch(Layout.AllocationBytes, Layers, &Pitch));
+
+    for (Phase = 0; Phase < PS4_GFX7_MSAA_BASE_ALIGN; Phase += PS4_D3D11_PAGE_SIZE)
+    {
+        const ULONGLONG Allocation = 3 * PS4_GFX7_MSAA_BASE_ALIGN + Phase;
+        const ULONGLONG End = Allocation + (UINT64)Pitch * Layers;
+        ULONGLONG PreviousEnd = Allocation;
+        UINT Layer;
+
+        for (Layer = 0; Layer < Layers; ++Layer)
+        {
+            const ULONGLONG Slice = Allocation + (UINT64)Pitch * Layer;
+            ULONGLONG Z;
+            CHECK(Layout.AllocationBytes <= End - Slice);
+            CHECK(Ps4Gfx7PlaceMsaa(Slice, Layout.AllocationBytes, Layout.Bytes, &Z));
+            CHECK(Z >= PreviousEnd && Z >= Slice && Z + Layout.Bytes <= Slice + Pitch);
+            CHECK(Z % PS4_GFX7_MSAA_BASE_ALIGN == 0);
+            if (HasStencil)
+            {
+                const ULONGLONG Stencil = Z + Layout.StencilOffset;
+                CHECK(Stencil % PS4_GFX7_MSAA_BASE_ALIGN == 0);
+                CHECK(Stencil >= Z + Layout.Z.Bytes && Stencil + Layout.Stencil.Bytes <= Slice + Pitch);
+            }
+            PreviousEnd = Z + Layout.Bytes;
+        }
+    }
+}
+
+int main(void)
+{
+    ULONG Samples;
+    CheckViews();
+    for (Samples = 4; Samples <= 8; Samples *= 2)
+    {
+        CheckSplitViews(Samples);
+        CheckLayout(PS4_3D_FMT_D16_UNORM, Samples);
+        CheckLayout(PS4_3D_FMT_D32_FLOAT, Samples);
+        CheckLayout(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Samples);
+    }
+    return 0;
+}

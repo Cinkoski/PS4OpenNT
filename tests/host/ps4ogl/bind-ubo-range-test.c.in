@@ -1,0 +1,200 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     UBO range validation and indexed queries
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define APIENTRY
+#define GL_UNIFORM_BUFFER 0x8a11
+#define GL_UNIFORM_BUFFER_BINDING 0x8a28
+#define GL_UNIFORM_BUFFER_START 0x8a29
+#define GL_UNIFORM_BUFFER_SIZE 0x8a2a
+#define GL_BLEND_SRC_RGB 0x80c9
+#define GL_BLEND 0x0be2
+#define GL_BLEND_DST_RGB 0x80c8
+#define GL_BLEND_SRC_ALPHA 0x80cb
+#define GL_BLEND_DST_ALPHA 0x80ca
+#define GL_BLEND_EQUATION_RGB 0x8009
+#define GL_BLEND_EQUATION_ALPHA 0x883d
+#define GL_COLOR_WRITEMASK 0x0c23
+#define GL_SAMPLE_MASK_VALUE 0x8e52
+#define GL_INVALID_VALUE 0x0501
+#define GL_OUT_OF_MEMORY 0x0505
+#define PS4OGL_GL3_MAX_UBOS 16
+#define PS4OGL_GL3_MAX_DRAW_BUFFERS 8
+#define PS4OGL_GL3_SAMPLE_MASK_WORDS 1u
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+@ubo_alignment@
+
+typedef unsigned int GLuint, GLenum;
+typedef uint32_t ULONG;
+typedef int GLint, BOOL;
+typedef int64_t GLint64;
+typedef const char *LPCSTR;
+typedef void VOID;
+#define TRUE 1
+#define FALSE 0
+typedef ptrdiff_t GLintptr, GLsizeiptr;
+typedef struct
+{
+    GLuint Id;
+} BUFFER, *PPS4OGL_GL3_BUFFER;
+typedef struct
+{
+    PPS4OGL_GL3_BUFFER Buffer;
+    GLintptr Offset;
+    GLsizeiptr Size;
+} PS4OGL_GL3_UBO_BINDING;
+enum { Ps4Gl3UniformBuffer };
+typedef struct
+{
+    PPS4OGL_GL3_BUFFER Buffers[1];
+    PS4OGL_GL3_UBO_BINDING UboBindings[PS4OGL_GL3_MAX_UBOS];
+} GL_INPUT, *PPS4OGL_GL3_INPUT_STATE;
+typedef struct
+{
+    GLenum BlendSrcRgb, BlendDstRgb, BlendSrcAlpha, BlendDstAlpha, BlendEquationRgb, BlendEquationAlpha;
+    GLuint SampleMask;
+    GLenum Error;
+} GL_STATE, *PPS4OGL_GL3_STATE;
+
+static GL_STATE Context;
+static GL_INPUT Input;
+static BUFFER Buffer;
+static unsigned BufferCalls;
+
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
+{
+    return &Context;
+}
+
+static PPS4OGL_GL3_INPUT_STATE Ps4OglGetCurrentGl3InputState(void)
+{
+    return &Input;
+}
+
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE state, GLenum error, const char *function)
+{
+    (void)function;
+    state->Error = error;
+}
+
+static BOOL Ps4Gl3AcquireBufferForBinding(
+    PPS4OGL_GL3_STATE state, GLuint id, PPS4OGL_GL3_BUFFER *buffer, LPCSTR where)
+{
+    CHECK(state == Ps4OglGetCurrentGl3State() && where != NULL);
+    if (id != 0)
+    {
+        Buffer.Id = id;
+        BufferCalls++;
+    }
+    *buffer = id != 0 ? &Buffer : NULL;
+    return TRUE;
+}
+
+static void Ps4Gl3SetBufferBinding(PPS4OGL_GL3_BUFFER *slot, PPS4OGL_GL3_BUFFER buffer)
+{
+    *slot = buffer;
+}
+
+static void Ps4Gl3ReleaseBuffer(PPS4OGL_GL3_BUFFER buffer)
+{
+    (void)buffer;
+}
+
+static GLuint Ps4Gl3BufferName(const BUFFER *buffer)
+{
+    return buffer != NULL ? buffer->Id : 0;
+}
+
+static ULONG Ps4OglGetDrawBufferColorMask(GLuint index)
+{
+    CHECK(index == 1);
+    return 0x9;
+}
+
+static BOOL Ps4OglIsDrawBufferBlendEnabled(GLuint index)
+{
+    CHECK(index == 1);
+    return TRUE;
+}
+
+@bind_uniform_buffer@
+@bind_range@
+@get_indexed_integer@
+@query_color_mask@
+@get_indexed_int@
+@get_indexed_int64@
+
+static void CheckBinding(GLuint buffer, GLintptr offset, GLsizeiptr size)
+{
+    const PS4OGL_GL3_UBO_BINDING *binding = &Input.UboBindings[2];
+    CHECK(Ps4Gl3BufferName(Input.Buffers[Ps4Gl3UniformBuffer]) == buffer);
+    CHECK(Ps4Gl3BufferName(binding->Buffer) == buffer && binding->Offset == offset && binding->Size == size);
+}
+
+int main(void)
+{
+    GLint value;
+    GLint64 wide;
+    GLint64 mask[4] = {-1, -1, -1, -1};
+
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 5, 256, 64);
+    CheckBinding(5, 256, 64);
+    CHECK(Context.Error == 0 && BufferCalls == 1);
+
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 7, 255, 64);
+    CHECK(Context.Error == GL_INVALID_VALUE);
+    CheckBinding(5, 256, 64);
+    CHECK(BufferCalls == 1);
+
+    Context.Error = 0;
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 7, 0, 0);
+    CHECK(Context.Error == GL_INVALID_VALUE);
+    CheckBinding(5, 256, 64);
+    CHECK(BufferCalls == 1);
+
+    Context.Error = 0;
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 0, 0, 0);
+    CHECK(Context.Error == 0 && BufferCalls == 1);
+    CheckBinding(0, 0, 0);
+
+    wide = 0x1234;
+    Ps4Gl3_glGetInteger64i_v(GL_UNIFORM_BUFFER_START, PS4OGL_GL3_MAX_UBOS, &wide);
+    CHECK(Context.Error == GL_INVALID_VALUE && wide == 0x1234);
+
+    Context.Error = 0;
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 5, 256, 64);
+    Ps4Gl3_glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 2, &value);
+    CHECK(Context.Error == 0 && value == 5);
+    Ps4Gl3_glGetInteger64i_v(GL_UNIFORM_BUFFER_START, 2, &wide);
+    CHECK(Context.Error == 0 && wide == 256);
+    Ps4Gl3_glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, 2, &wide);
+    CHECK(Context.Error == 0 && wide == 64);
+
+#if PTRDIFF_MAX > INT_MAX
+    Ps4Gl3_glBindBufferRange(GL_UNIFORM_BUFFER, 2, 5, (GLintptr)1 << 32, (GLsizeiptr)1 << 33);
+    Ps4Gl3_glGetInteger64i_v(GL_UNIFORM_BUFFER_START, 2, &wide);
+    CHECK(Context.Error == 0 && wide == INT64_C(0x100000000));
+    Ps4Gl3_glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, 2, &wide);
+    CHECK(Context.Error == 0 && wide == INT64_C(0x200000000));
+    Ps4Gl3_glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 2, &value);
+    CHECK(Context.Error == 0 && value == INT_MAX);
+#endif
+    Ps4Gl3_glGetInteger64i_v(GL_COLOR_WRITEMASK, 1, mask);
+    CHECK(Context.Error == 0 && mask[0] == 1 && mask[1] == 0 && mask[2] == 0 && mask[3] == 1);
+    Ps4Gl3_glGetInteger64i_v(GL_COLOR_WRITEMASK, PS4OGL_GL3_MAX_DRAW_BUFFERS, mask);
+    CHECK(Context.Error == GL_INVALID_VALUE && mask[0] == 1 && mask[1] == 0 && mask[2] == 0 && mask[3] == 1);
+    Context.Error = 0;
+    Ps4Gl3_glGetIntegeri_v(GL_BLEND, 1, &value);
+    CHECK(Context.Error == 0 && value == 1);
+    return 0;
+}

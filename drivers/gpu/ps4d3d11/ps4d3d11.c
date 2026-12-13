@@ -1,0 +1,11822 @@
+/*
+ * PROJECT:     LiberNT PlayStation 4 Native D3D11 WDDM User-Mode Driver
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Native Direct3D 11 WDDM User-Mode Display Driver (ps4d3d11.dll)
+ *              targeting PlayStation 4 (AMD GFX7 / Sea Islands / Liverpool &
+ *              Gladius) via the frozen PS4_WDDM_3D_CMD binary ABI and DXBC->GCN
+ *              1.1 shader compiler.
+ * COPYRIGHT:   Copyright 2026 LiberNT Project
+ */
+
+#include "ps4d3d11.h"
+#include <d3d11.h>
+#include <ps4/ps4gfx7_mip.h>
+#include <ps4/ps4gfx7_bc.h>
+#include <ps4/ps4gpu_uapi.h>
+#include <ps4/ps4d3d11_linkage.h>
+#include <stdio.h>
+#include <string.h>
+
+C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 3928);
+C_ASSERT(PS4_3D_MAX_VS_SRVS == PS4_3D_MAX_PS_SRVS);
+C_ASSERT((PS4_3D_MRT_PATCH_OFFSET(0) & 7) == 0);
+C_ASSERT((PS4_3D_CS_COUNTER_PATCH_OFFSET(0) & 7) == 0);
+C_ASSERT((sizeof(PS4_3D_RTV_BINDING) & 7) == 0);
+C_ASSERT(PS4_D3D11_PAGE_SIZE / sizeof(PS4_3D_PIPELINE_RESULT) <= sizeof(UINT) * 8);
+C_ASSERT(PS4_GCN_VS_SO_DESC_OFFSET == PS4_3D_VS_SO_DESC_OFFSET);
+C_ASSERT(PS4_GCN_VS_SO_SLOTS_DESC_OFFSET == PS4_3D_VS_SO_SLOTS_DESC_OFFSET);
+
+#define PS4_D3D10_MAP_FLAG_DONOTWAIT        0x00100000U
+#define PS4_DXGI_ERR_WASSTILLDRAWING        ((HRESULT)0x887A000AL)
+#define PS4_DXGI_DDI_ERR_WASSTILLDRAWING    ((HRESULT)0x887B0001L)
+#define PS4_D3D11_DSV_READ_ONLY_DEPTH       0x1U
+#define PS4_D3D11_DSV_READ_ONLY_STENCIL     0x2U
+#define PS4_D3D11_PS_CNTL_USE_DEFAULT       0x20UL
+#define PS4_D3D11_CENTER_MULTISAMPLE_PATTERN (UINT_MAX - 1U)
+#define PS4_D3D11_UAV_FLAG_APPEND          0x2U
+#define PS4_D3D11_UAV_FLAG_COUNTER         0x4U
+
+static BOOL
+Ps4IsWasStillDrawing(HRESULT Hr)
+{
+    return (Hr == D3DDDIERR_WASSTILLDRAWING ||
+            Hr == PS4_DXGI_DDI_ERR_WASSTILLDRAWING ||
+            Hr == PS4_DXGI_ERR_WASSTILLDRAWING);
+}
+/* ============================================================================
+ * Heap, Error, and Format Helpers
+ * ============================================================================ */
+
+static void *
+Ps4Alloc(SIZE_T Size)
+{
+    return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size ? Size : 1);
+}
+
+static VOID
+Ps4Free(VOID *Ptr)
+{
+    if (Ptr != NULL)
+        HeapFree(GetProcessHeap(), 0, Ptr);
+}
+
+static VOID
+Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr)
+{
+    if (Dev != NULL && Dev->UMCallbacks.pfnSetErrorCb != NULL && FAILED(Hr))
+        Dev->UMCallbacks.pfnSetErrorCb(Dev->hRTCoreLayer, Hr);
+}
+
+static UINT64
+Ps4HashInputElements(const PS4_GCN_INPUT_ELEMENT *Elems, UINT Count)
+{
+    UINT64 Hash = 14695981039346656037ULL;
+    const BYTE *Bytes = (const BYTE *)Elems;
+    SIZE_T Len = (SIZE_T)Count * sizeof(*Elems);
+    SIZE_T i;
+
+    Hash ^= (UINT64)Count;
+    Hash *= 1099511628211ULL;
+    for (i = 0; i < Len; ++i)
+    {
+        Hash ^= (UINT64)Bytes[i];
+        Hash *= 1099511628211ULL;
+    }
+    return Hash;
+}
+
+#define PS4_D3D11_DXBC_DUMP_LIMIT 256U
+
+static volatile LONG Ps4DxbcDumpLock;
+static UINT64 Ps4DxbcDumpHashes[PS4_D3D11_DXBC_DUMP_LIMIT];
+static UINT Ps4DxbcDumpCount;
+
+static UINT64
+Ps4HashDxbc(const UINT *Code, UINT Dwords)
+{
+    const BYTE *Bytes = (const BYTE *)Code;
+    UINT64 Hash = 14695981039346656037ULL;
+    SIZE_T Size = (SIZE_T)Dwords * sizeof(UINT);
+    SIZE_T i;
+
+    Hash ^= (UINT64)Dwords;
+    Hash *= 1099511628211ULL;
+    for (i = 0; i < Size; ++i)
+    {
+        Hash ^= (UINT64)Bytes[i];
+        Hash *= 1099511628211ULL;
+    }
+    return Hash;
+}
+
+static VOID
+Ps4WriteDumpFile(const CHAR *Path, const VOID *Data, SIZE_T Size)
+{
+    HANDLE File = CreateFileA(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    (VOID)WriteFile(File, Data, (DWORD)Size, NULL, NULL);
+    CloseHandle(File);
+}
+
+static VOID
+Ps4DumpFailedDxbc(
+    _In_ const PS4_D3D11_SHADER *Shader,
+    _In_ UINT64 CompileOptions,
+    _In_ const PS4_GCN_PROGRAM *Program)
+{
+    CHAR Directory[MAX_PATH];
+    CHAR Path[MAX_PATH];
+    CHAR Metadata[1024];
+    UINT64 Hash;
+    UINT i;
+    BOOL NewHash = FALSE;
+    int MetadataLength;
+    const CHAR *Stage;
+
+    if (Shader == NULL || Shader->CodeCopy == NULL || Shader->CodeDwords == 0 ||
+        GetEnvironmentVariableA("PS4_D3D11_DXBC_DUMP_DIR",
+                                Directory, RTL_NUMBER_OF(Directory)) == 0)
+        return;
+
+    if (!CreateDirectoryA(Directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return;
+
+    Hash = Ps4HashDxbc(Shader->CodeCopy, Shader->CodeDwords);
+    while (InterlockedCompareExchange(&Ps4DxbcDumpLock, 1, 0) != 0)
+        SwitchToThread();
+    for (i = 0; i < Ps4DxbcDumpCount; ++i)
+        if (Ps4DxbcDumpHashes[i] == Hash)
+            break;
+    if (i == Ps4DxbcDumpCount && Ps4DxbcDumpCount < RTL_NUMBER_OF(Ps4DxbcDumpHashes))
+    {
+        Ps4DxbcDumpHashes[Ps4DxbcDumpCount++] = Hash;
+        NewHash = TRUE;
+    }
+    InterlockedExchange(&Ps4DxbcDumpLock, 0);
+    if (!NewHash)
+        return;
+
+    Stage = Shader->Stage == PS4_GCN_STAGE_PS ? "ps" :
+            Shader->Stage == PS4_GCN_STAGE_VS ? "vs" :
+            Shader->Stage == PS4_GCN_STAGE_CS ? "cs" :
+            Shader->Stage == PS4_GCN_STAGE_GS ? "gs" :
+            Shader->Stage == PS4_GCN_STAGE_HS ? "hs" :
+            Shader->Stage == PS4_GCN_STAGE_DS ? "ds" : "unknown";
+    if (_snprintf(Path, RTL_NUMBER_OF(Path), "%s\\%s-%016I64x.dxbc",
+                  Directory, Stage, Hash) < 0)
+        return;
+    Path[RTL_NUMBER_OF(Path) - 1] = '\0';
+    Ps4WriteDumpFile(Path, Shader->CodeCopy,
+                     (SIZE_T)Shader->CodeDwords * sizeof(UINT));
+
+    MetadataLength = _snprintf(Metadata, RTL_NUMBER_OF(Metadata),
+        "hash=%016I64x\r\nstage=%s\r\nbytes=%lu\r\ndwords=%lu\r\n"
+        "inputs=%lu\r\noutputs=%lu\r\ncompile_options=%016I64x\r\nerror=%s\r\n",
+        Hash, Stage,
+        (ULONG)((SIZE_T)Shader->CodeDwords * sizeof(UINT)),
+        (ULONG)Shader->CodeDwords, Shader->InputSigCount, Shader->OutputSigCount,
+        CompileOptions, Program != NULL ? Program->ErrorMsg : "");
+    if (MetadataLength > 0)
+    {
+        if (_snprintf(Path, RTL_NUMBER_OF(Path), "%s\\%s-%016I64x.txt",
+                      Directory, Stage, Hash) >= 0)
+        {
+            Path[RTL_NUMBER_OF(Path) - 1] = '\0';
+            Ps4WriteDumpFile(Path, Metadata, (SIZE_T)MetadataLength);
+        }
+    }
+}
+
+static VOID
+Ps4DumpDraw(
+    _In_ const PS4_D3D11_DEVICE *Dev,
+    _In_ const PS4_D3D11_SHADER_VARIANT *Vs,
+    _In_opt_ const PS4_D3D11_SHADER_VARIANT *Ps,
+    _In_ BOOL SeparateSrvs)
+{
+    CHAR Directory[MAX_PATH];
+    CHAR Path[MAX_PATH];
+    CHAR Line[512];
+    UINT Length, i;
+    UINT VsCbMask = 0, PsCbMask = 0, VsSrvMask = 0, PsSrvMask = 0;
+    UINT VsSampMask = 0, PsSampMask = 0;
+    UINT VsCbBoundMask = 0, PsCbBoundMask = 0, VsSrvBoundMask = 0, PsSrvBoundMask = 0;
+    const PS4_D3D11_SUBRESOURCE *Sub0 = NULL, *Sub1 = NULL;
+    const PS4_D3D11_SRV *Srv0 = NULL, *Srv1 = NULL;
+    HANDLE File;
+
+    if (Dev->Vs == NULL ||
+        GetEnvironmentVariableA("PS4_D3D11_DXBC_DUMP_DIR",
+                                Directory, RTL_NUMBER_OF(Directory)) == 0)
+        return;
+    if (_snprintf(Path, RTL_NUMBER_OF(Path), "%s\\draw.log", Directory) < 0)
+        return;
+    Path[RTL_NUMBER_OF(Path) - 1] = '\0';
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        UINT Slot = Vs->CbSlots[i];
+        if (Slot != PS4_GCN_UNUSED_BINDING)
+            VsCbMask |= 1U << i;
+        if (Slot != PS4_GCN_UNUSED_BINDING && Dev->VsConstantBuffers[Slot] != NULL)
+            VsCbBoundMask |= 1U << i;
+        if (Ps != NULL)
+        {
+            Slot = Ps->CbSlots[i];
+            if (Slot != PS4_GCN_UNUSED_BINDING)
+                PsCbMask |= 1U << i;
+            if (Slot != PS4_GCN_UNUSED_BINDING && Dev->PsConstantBuffers[Slot] != NULL)
+                PsCbBoundMask |= 1U << i;
+        }
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        if (Vs->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            VsSrvMask |= 1U << i;
+        if (Vs->SrvSlots[i] != PS4_GCN_UNUSED_BINDING &&
+            Dev->VsSrvs[Vs->SrvSlots[i]] != NULL)
+            VsSrvBoundMask |= 1U << i;
+        if (Ps != NULL && Ps->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            PsSrvMask |= 1U << i;
+        if (Ps != NULL && Ps->SrvSlots[i] != PS4_GCN_UNUSED_BINDING &&
+            Dev->PsSrvs[Ps->SrvSlots[i]] != NULL)
+            PsSrvBoundMask |= 1U << i;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        if (Vs->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            VsSampMask |= 1U << i;
+        if (Ps != NULL && Ps->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            PsSampMask |= 1U << i;
+    }
+    if (Ps != NULL && Ps->SrvSlots[0] != PS4_GCN_UNUSED_BINDING)
+        Srv0 = Dev->PsSrvs[Ps->SrvSlots[0]];
+    if (Ps != NULL && Ps->SrvSlots[1] != PS4_GCN_UNUSED_BINDING)
+        Srv1 = Dev->PsSrvs[Ps->SrvSlots[1]];
+    if (Srv0 != NULL && Srv0->Resource != NULL &&
+        Srv0->Subresource < Srv0->Resource->SubresourceCount)
+        Sub0 = &Srv0->Resource->Subresources[Srv0->Subresource];
+    if (Srv1 != NULL && Srv1->Resource != NULL &&
+        Srv1->Subresource < Srv1->Resource->SubresourceCount)
+        Sub1 = &Srv1->Resource->Subresources[Srv1->Subresource];
+    Length = (UINT)_snprintf(Line, RTL_NUMBER_OF(Line),
+        "vs=%016I64x ps=%016I64x separate=%lu vc=%08x pc=%08x vcb=%04x pcb=%04x "
+        "vcbb=%04x pcbb=%04x vsrv=%04x psrv=%04x vsrb=%04x psrb=%04x samp=%04x psamp=%04x "
+        "s0=%u/%u/%u:%ux%ux%u p=%u/%u s1=%u/%u/%u:%ux%ux%u p=%u/%u\r\n",
+        Ps4HashDxbc(Dev->Vs->CodeCopy, Dev->Vs->CodeDwords),
+        Dev->Ps != NULL ? Ps4HashDxbc(Dev->Ps->CodeCopy, Dev->Ps->CodeDwords) : 0ULL,
+        (ULONG)SeparateSrvs,
+        Vs->ParamCount, Ps != NULL ? Ps->ParamCount : 0U,
+        VsCbMask, PsCbMask, VsCbBoundMask, PsCbBoundMask,
+        VsSrvMask, PsSrvMask, VsSrvBoundMask, PsSrvBoundMask, VsSampMask, PsSampMask,
+        Srv0 ? Srv0->DxgiFormat : 0U, Srv0 ? Srv0->Ps4Format : 0U,
+        Srv0 ? Srv0->Dimension : 0U, Sub0 ? Sub0->Width : 0U, Sub0 ? Sub0->Height : 0U,
+        Sub0 ? Sub0->Depth : 0U, Sub0 ? Sub0->RowPitch : 0U, Sub0 ? Sub0->SlicePitch : 0U,
+        Srv1 ? Srv1->DxgiFormat : 0U, Srv1 ? Srv1->Ps4Format : 0U,
+        Srv1 ? Srv1->Dimension : 0U, Sub1 ? Sub1->Width : 0U, Sub1 ? Sub1->Height : 0U,
+        Sub1 ? Sub1->Depth : 0U, Sub1 ? Sub1->RowPitch : 0U, Sub1 ? Sub1->SlicePitch : 0U);
+    if (Length == 0 || Length >= RTL_NUMBER_OF(Line))
+        return;
+    File = CreateFileA(Path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
+                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    (VOID)WriteFile(File, Line, Length, NULL, NULL);
+    CloseHandle(File);
+}
+
+static BOOL
+Ps4DxgiIsBlockCompressed(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_BC1_TYPELESS:
+        case DXGI_FORMAT_BC1_UNORM:
+        case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC2_TYPELESS:
+        case DXGI_FORMAT_BC2_UNORM:
+        case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_TYPELESS:
+        case DXGI_FORMAT_BC3_UNORM:
+        case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC4_TYPELESS:
+        case DXGI_FORMAT_BC4_UNORM:
+        case DXGI_FORMAT_BC4_SNORM:
+        case DXGI_FORMAT_BC5_TYPELESS:
+        case DXGI_FORMAT_BC5_UNORM:
+        case DXGI_FORMAT_BC5_SNORM:
+        case DXGI_FORMAT_BC6H_TYPELESS:
+        case DXGI_FORMAT_BC6H_UF16:
+        case DXGI_FORMAT_BC6H_SF16:
+        case DXGI_FORMAT_BC7_TYPELESS:
+        case DXGI_FORMAT_BC7_UNORM:
+        case DXGI_FORMAT_BC7_UNORM_SRGB:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static UINT
+Ps4DxgiFormatBpp(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        case DXGI_FORMAT_R32G32B32A32_UINT:
+        case DXGI_FORMAT_R32G32B32A32_SINT:
+        case DXGI_FORMAT_BC2_TYPELESS:
+        case DXGI_FORMAT_BC2_UNORM:
+        case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_TYPELESS:
+        case DXGI_FORMAT_BC3_UNORM:
+        case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC5_TYPELESS:
+        case DXGI_FORMAT_BC5_UNORM:
+        case DXGI_FORMAT_BC5_SNORM:
+        case DXGI_FORMAT_BC6H_TYPELESS:
+        case DXGI_FORMAT_BC6H_UF16:
+        case DXGI_FORMAT_BC6H_SF16:
+        case DXGI_FORMAT_BC7_TYPELESS:
+        case DXGI_FORMAT_BC7_UNORM:
+        case DXGI_FORMAT_BC7_UNORM_SRGB:
+            return 16;
+
+        case DXGI_FORMAT_R32G32B32_TYPELESS:
+        case DXGI_FORMAT_R32G32B32_FLOAT:
+        case DXGI_FORMAT_R32G32B32_UINT:
+        case DXGI_FORMAT_R32G32B32_SINT:
+            return 12;
+
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+        case DXGI_FORMAT_R16G16B16A16_UINT:
+        case DXGI_FORMAT_R16G16B16A16_SNORM:
+        case DXGI_FORMAT_R16G16B16A16_SINT:
+        case DXGI_FORMAT_R32G32_TYPELESS:
+        case DXGI_FORMAT_R32G32_FLOAT:
+        case DXGI_FORMAT_R32G32_UINT:
+        case DXGI_FORMAT_R32G32_SINT:
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+        case DXGI_FORMAT_BC1_TYPELESS:
+        case DXGI_FORMAT_BC1_UNORM:
+        case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC4_TYPELESS:
+        case DXGI_FORMAT_BC4_UNORM:
+        case DXGI_FORMAT_BC4_SNORM:
+            return 8;
+
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_UINT:
+        case DXGI_FORMAT_R11G11B10_FLOAT:
+        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UINT:
+        case DXGI_FORMAT_R8G8B8A8_SNORM:
+        case DXGI_FORMAT_R8G8B8A8_SINT:
+        case DXGI_FORMAT_R16G16_TYPELESS:
+        case DXGI_FORMAT_R16G16_FLOAT:
+        case DXGI_FORMAT_R16G16_UNORM:
+        case DXGI_FORMAT_R16G16_UINT:
+        case DXGI_FORMAT_R16G16_SNORM:
+        case DXGI_FORMAT_R16G16_SINT:
+        case DXGI_FORMAT_R32_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_R32_FLOAT:
+        case DXGI_FORMAT_R32_UINT:
+        case DXGI_FORMAT_R32_SINT:
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+            return 4;
+
+        case DXGI_FORMAT_R8G8_TYPELESS:
+        case DXGI_FORMAT_R8G8_UNORM:
+        case DXGI_FORMAT_R8G8_UINT:
+        case DXGI_FORMAT_R8G8_SNORM:
+        case DXGI_FORMAT_R8G8_SINT:
+        case DXGI_FORMAT_R16_TYPELESS:
+        case DXGI_FORMAT_R16_FLOAT:
+        case DXGI_FORMAT_D16_UNORM:
+        case DXGI_FORMAT_R16_UNORM:
+        case DXGI_FORMAT_R16_UINT:
+        case DXGI_FORMAT_R16_SNORM:
+        case DXGI_FORMAT_R16_SINT:
+        case DXGI_FORMAT_B5G6R5_UNORM:
+        case DXGI_FORMAT_B5G5R5A1_UNORM:
+        case DXGI_FORMAT_B4G4R4A4_UNORM:
+            return 2;
+
+        case DXGI_FORMAT_R8_TYPELESS:
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_R8_UINT:
+        case DXGI_FORMAT_R8_SNORM:
+        case DXGI_FORMAT_R8_SINT:
+        case DXGI_FORMAT_A8_UNORM:
+            return 1;
+
+        default:
+            return 4;
+    }
+}
+
+static PS4_3D_FORMAT
+Ps4DxgiToPs4Format(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            return PS4_3D_FMT_B8G8R8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+            return PS4_3D_FMT_B8G8R8X8_UNORM;
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            return PS4_3D_FMT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+            return PS4_3D_FMT_B8G8R8A8_SRGB;
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            return PS4_3D_FMT_R8G8B8A8_SRGB;
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_R8_TYPELESS:
+            return PS4_3D_FMT_R8_UNORM;
+        case DXGI_FORMAT_A8_UNORM:
+            return PS4_3D_FMT_A8_UNORM;
+        case DXGI_FORMAT_R8G8_UNORM:
+        case DXGI_FORMAT_R8G8_TYPELESS:
+            return PS4_3D_FMT_R8G8_UNORM;
+        case DXGI_FORMAT_R16G16_UNORM:
+        case DXGI_FORMAT_R16G16_TYPELESS:
+            return PS4_3D_FMT_R16G16_UNORM;
+        case DXGI_FORMAT_R16G16_FLOAT:
+            return PS4_3D_FMT_R16G16_FLOAT;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+            return PS4_3D_FMT_R16G16B16A16_FLOAT;
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+            return PS4_3D_FMT_R16G16B16A16_UNORM;
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            return PS4_3D_FMT_R10G10B10A2_UNORM;
+        case DXGI_FORMAT_R32_FLOAT:
+        case DXGI_FORMAT_R32_TYPELESS:
+            return PS4_3D_FMT_R32_FLOAT;
+        case DXGI_FORMAT_R32G32_FLOAT:
+        case DXGI_FORMAT_R32G32_TYPELESS:
+            return PS4_3D_FMT_R32G32_FLOAT;
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+            return PS4_3D_FMT_R32G32B32A32_FLOAT;
+        case DXGI_FORMAT_D32_FLOAT:
+            return PS4_3D_FMT_D32_FLOAT;
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+            return PS4_3D_FMT_D24_UNORM_S8_UINT;
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+            return PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+        case DXGI_FORMAT_D16_UNORM:
+            return PS4_3D_FMT_D16_UNORM;
+        case DXGI_FORMAT_R32_UINT:
+            return PS4_3D_FMT_R32_UINT;
+        case DXGI_FORMAT_R16_UNORM:
+        case DXGI_FORMAT_R16_TYPELESS:
+            return PS4_3D_FMT_R16_UNORM;
+        case DXGI_FORMAT_R16_FLOAT:
+            return PS4_3D_FMT_R16_FLOAT;
+        case DXGI_FORMAT_BC1_UNORM:
+        case DXGI_FORMAT_BC1_TYPELESS:
+            return PS4_3D_FMT_BC1_UNORM;
+        case DXGI_FORMAT_BC1_UNORM_SRGB:
+            return PS4_3D_FMT_BC1_SRGB;
+        case DXGI_FORMAT_BC2_UNORM:
+        case DXGI_FORMAT_BC2_TYPELESS:
+            return PS4_3D_FMT_BC2_UNORM;
+        case DXGI_FORMAT_BC2_UNORM_SRGB:
+            return PS4_3D_FMT_BC2_SRGB;
+        case DXGI_FORMAT_BC3_UNORM:
+        case DXGI_FORMAT_BC3_TYPELESS:
+            return PS4_3D_FMT_BC3_UNORM;
+        case DXGI_FORMAT_BC3_UNORM_SRGB:
+            return PS4_3D_FMT_BC3_SRGB;
+        case DXGI_FORMAT_BC4_UNORM:
+        case DXGI_FORMAT_BC4_TYPELESS:
+            return PS4_3D_FMT_BC4_UNORM;
+        case DXGI_FORMAT_BC4_SNORM:
+            return PS4_3D_FMT_BC4_SNORM;
+        case DXGI_FORMAT_BC5_UNORM:
+        case DXGI_FORMAT_BC5_TYPELESS:
+            return PS4_3D_FMT_BC5_UNORM;
+        case DXGI_FORMAT_BC5_SNORM:
+            return PS4_3D_FMT_BC5_SNORM;
+        case DXGI_FORMAT_BC6H_UF16:
+        case DXGI_FORMAT_BC6H_TYPELESS:
+            return PS4_3D_FMT_BC6H_UF16;
+        case DXGI_FORMAT_BC6H_SF16:
+            return PS4_3D_FMT_BC6H_SF16;
+        case DXGI_FORMAT_BC7_UNORM:
+        case DXGI_FORMAT_BC7_TYPELESS:
+            return PS4_3D_FMT_BC7_UNORM;
+        case DXGI_FORMAT_BC7_UNORM_SRGB:
+            return PS4_3D_FMT_BC7_SRGB;
+        case DXGI_FORMAT_R8_SNORM:
+            return PS4_3D_FMT_R8_SNORM;
+        case DXGI_FORMAT_R8G8_SNORM:
+            return PS4_3D_FMT_R8G8_SNORM;
+        case DXGI_FORMAT_R8G8B8A8_SNORM:
+            return PS4_3D_FMT_R8G8B8A8_SNORM;
+        case DXGI_FORMAT_R16_SNORM:
+            return PS4_3D_FMT_R16_SNORM;
+        case DXGI_FORMAT_R16G16_SNORM:
+            return PS4_3D_FMT_R16G16_SNORM;
+        case DXGI_FORMAT_R16G16B16A16_SNORM:
+            return PS4_3D_FMT_R16G16B16A16_SNORM;
+        case DXGI_FORMAT_R11G11B10_FLOAT:
+            return PS4_3D_FMT_R11G11B10_FLOAT;
+        case DXGI_FORMAT_B5G6R5_UNORM:
+            return PS4_3D_FMT_B5G6R5_UNORM;
+        case DXGI_FORMAT_B5G5R5A1_UNORM:
+            return PS4_3D_FMT_B5G5R5A1_UNORM;
+        case DXGI_FORMAT_B4G4R4A4_UNORM:
+            return PS4_3D_FMT_B4G4R4A4_UNORM;
+        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
+            return PS4_3D_FMT_R9G9B9E5_SHAREDEXP;
+        case DXGI_FORMAT_R32_SINT:
+            return PS4_3D_FMT_R32_SINT;
+        case DXGI_FORMAT_R32G32_UINT:
+            return PS4_3D_FMT_R32G32_UINT;
+        case DXGI_FORMAT_R32G32_SINT:
+            return PS4_3D_FMT_R32G32_SINT;
+        case DXGI_FORMAT_R32G32B32A32_UINT:
+            return PS4_3D_FMT_R32G32B32A32_UINT;
+        case DXGI_FORMAT_R32G32B32A32_SINT:
+            return PS4_3D_FMT_R32G32B32A32_SINT;
+        case DXGI_FORMAT_R16_UINT:
+            return PS4_3D_FMT_R16_UINT;
+        case DXGI_FORMAT_R16_SINT:
+            return PS4_3D_FMT_R16_SINT;
+        case DXGI_FORMAT_R16G16_UINT:
+            return PS4_3D_FMT_R16G16_UINT;
+        case DXGI_FORMAT_R16G16_SINT:
+            return PS4_3D_FMT_R16G16_SINT;
+        case DXGI_FORMAT_R16G16B16A16_UINT:
+            return PS4_3D_FMT_R16G16B16A16_UINT;
+        case DXGI_FORMAT_R16G16B16A16_SINT:
+            return PS4_3D_FMT_R16G16B16A16_SINT;
+        case DXGI_FORMAT_R8_UINT:
+            return PS4_3D_FMT_R8_UINT;
+        case DXGI_FORMAT_R8_SINT:
+            return PS4_3D_FMT_R8_SINT;
+        case DXGI_FORMAT_R8G8_UINT:
+            return PS4_3D_FMT_R8G8_UINT;
+        case DXGI_FORMAT_R8G8_SINT:
+            return PS4_3D_FMT_R8G8_SINT;
+        case DXGI_FORMAT_R8G8B8A8_UINT:
+            return PS4_3D_FMT_R8G8B8A8_UINT;
+        case DXGI_FORMAT_R8G8B8A8_SINT:
+            return PS4_3D_FMT_R8G8B8A8_SINT;
+        case DXGI_FORMAT_R10G10B10A2_UINT:
+            return PS4_3D_FMT_R10G10B10A2_UINT;
+        default:
+            return PS4_3D_FMT_UNKNOWN;
+    }
+}
+
+static BOOL
+Ps4IsBgraOrBgrxFormat(DXGI_FORMAT Format, BOOL *OutIsBgrx)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            if (OutIsBgrx != NULL) *OutIsBgrx = FALSE;
+            return TRUE;
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+            if (OutIsBgrx != NULL) *OutIsBgrx = TRUE;
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
+Ps4IsDepthFormat(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_D16_UNORM:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
+Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
+{
+    return (Dev->HasMsaaRgba8 && Format == DXGI_FORMAT_R8G8B8A8_UNORM) ||
+           (Dev->HasMsaaBgra8 && Format == DXGI_FORMAT_B8G8R8A8_UNORM) ||
+           (Dev->HasExperimentalMsaaSrgb && Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ||
+           (Dev->HasExperimentalMsaaInteger &&
+            (Format == DXGI_FORMAT_R8G8B8A8_UINT || Format == DXGI_FORMAT_R8G8B8A8_SINT)) ||
+           (Dev->HasExperimentalMsaaPackedColor &&
+            (Format == DXGI_FORMAT_R10G10B10A2_UNORM || Format == DXGI_FORMAT_R11G11B10_FLOAT ||
+             Format == DXGI_FORMAT_R16G16_UNORM || Format == DXGI_FORMAT_R16G16_FLOAT ||
+             Format == DXGI_FORMAT_R32_FLOAT)) ||
+           (Dev->HasExperimentalMsaaColor64 &&
+            (Format == DXGI_FORMAT_R16G16B16A16_UNORM || Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+             Format == DXGI_FORMAT_R32G32_FLOAT)) ||
+           (Dev->HasExperimentalMsaaColor128 && Format == DXGI_FORMAT_R32G32B32A32_FLOAT) ||
+           (Dev->HasExperimentalMsaaColorNarrow &&
+            (Format == DXGI_FORMAT_R8_UNORM || Format == DXGI_FORMAT_R8G8_UNORM ||
+             Format == DXGI_FORMAT_R16_UNORM || Format == DXGI_FORMAT_R16_FLOAT));
+}
+
+static BOOL
+Ps4ExperimentalMsaaDepthFormat(DXGI_FORMAT Format)
+{
+    return Format == DXGI_FORMAT_D16_UNORM || Format == DXGI_FORMAT_D32_FLOAT ||
+           Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+}
+
+static ULONG
+Ps4ExperimentalMsaaDepthResourceFormat(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
+{
+    if (Dev->HasExperimentalMsaaDepthSrv && Format == DXGI_FORMAT_R32_TYPELESS)
+        return PS4_3D_FMT_D32_FLOAT;
+    if (Dev->HasExperimentalMsaaD16Srv && Format == DXGI_FORMAT_R16_TYPELESS)
+        return PS4_3D_FMT_D16_UNORM;
+    if (Dev->HasExperimentalMsaaD32S8Srvs && Format == DXGI_FORMAT_R32G8X24_TYPELESS)
+        return PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    return PS4_3D_FMT_UNKNOWN;
+}
+
+static ULONG
+Ps4MsaaDepthViewFormat(ULONG ResourceFormat, DXGI_FORMAT ViewFormat)
+{
+    switch (ResourceFormat)
+    {
+        case PS4_3D_FMT_D16_UNORM:
+            return ViewFormat == DXGI_FORMAT_R16_UNORM ? ResourceFormat : PS4_3D_FMT_UNKNOWN;
+        case PS4_3D_FMT_D32_FLOAT:
+            return ViewFormat == DXGI_FORMAT_R32_FLOAT ? ResourceFormat : PS4_3D_FMT_UNKNOWN;
+        case PS4_3D_FMT_D32_FLOAT_S8X24_UINT:
+            if (ViewFormat == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
+                return PS4_3D_FMT_MSAA_D32S8_Z;
+            if (ViewFormat == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+                return PS4_3D_FMT_MSAA_D32S8_S;
+            break;
+    }
+    return PS4_3D_FMT_UNKNOWN;
+}
+
+static BOOL
+Ps4MsaaSlicePitch(UINT AllocationBytes, UINT ArraySize, UINT *SlicePitch)
+{
+    const UINT64 PageMask = (1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL;
+    /* Each patched slice needs its own worst-case GPU-base alignment slack. */
+    const UINT64 Pitch = ((UINT64)AllocationBytes + PageMask) & ~PageMask;
+
+    if (!Pitch || !ArraySize || Pitch > ((UINT64)UINT_MAX & ~PageMask) / ArraySize)
+        return FALSE;
+    *SlicePitch = (UINT)Pitch;
+    return TRUE;
+}
+
+static BOOL
+Ps4HasSeparateStencilPlane(DXGI_FORMAT DxgiFormat, PS4_3D_FORMAT Ps4Format)
+{
+    if (Ps4WddmDsvHasStencil(Ps4Format))
+        return TRUE;
+
+    switch (DxgiFormat)
+    {
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
+Ps4IsPitchAlignedForCb(UINT RowPitch, UINT Bpp)
+{
+    UINT PitchPixels;
+
+    if (Bpp == 0U || RowPitch == 0U || (RowPitch % Bpp) != 0U)
+        return FALSE;
+
+    PitchPixels = RowPitch / Bpp;
+    return (PitchPixels >= 8U && (PitchPixels & 7U) == 0U);
+}
+
+static UINT
+Ps4AlignTextureRowPitch(UINT Width, UINT Bpp, BOOL IsBlockCompressed)
+{
+    UINT ElemsX;
+    UINT RawBytes;
+    UINT Align = PS4_D3D11_SURFACE_ALIGN;
+
+    if (Bpp == 0)
+        Bpp = 4;
+
+    /*
+     * GFX7 (CIK) ARRAY_LINEAR_ALIGNED requires PitchElems % 64 == 0 and 256B
+     * row alignment so 1D/2D arrays, 3D volumes, cubemaps, and BC1-BC7 slices
+     * address uniformly with zero inter-slice padding. For 4-BPP BGRA8/RGBA8
+     * max(256, 64*4) == 256, preserving exact DWM/primary pitch compatibility.
+     */
+    ElemsX = IsBlockCompressed ? ((Width + 3U) / 4U) : Width;
+    if (ElemsX == 0)
+        ElemsX = 1;
+    RawBytes = ElemsX * Bpp;
+    if (64U * Bpp > Align)
+        Align = 64U * Bpp;
+    if (RawBytes == 0)
+        RawBytes = Align;
+    return Ps4AlignUpU32(RawBytes, Align);
+}
+
+static VOID
+Ps4UploadBcBlocks(BYTE *Dst, UINT DstPitch, UINT DstX, UINT DstY,
+                  const BYTE *Src, UINT SrcPitch, UINT Width, UINT Height, UINT BlockBytes)
+{
+    UINT X, Y;
+    for (Y = 0; Y < Height; ++Y)
+    {
+        for (X = 0; X < Width; ++X)
+        {
+            ULONG Offset = Ps4Gfx7BcBlockOffset(DstX + X, DstY + Y, DstPitch, BlockBytes);
+            memcpy(Dst + Offset, Src + (SIZE_T)Y * SrcPitch + X * BlockBytes, BlockBytes);
+        }
+    }
+}
+
+static UINT
+Ps4CalcSubresourceSlicePitch(
+    UINT Width,
+    UINT Height,
+    UINT RowPitch,
+    UINT Bpp,
+    DXGI_FORMAT DxgiFormat,
+    PS4_3D_FORMAT Ps4Format,
+    BOOL IsDepth,
+    BOOL IsBlockCompressed)
+{
+    UINT HeightAligned;
+    UINT DepthPlaneBytes;
+
+    if (!IsDepth)
+    {
+        UINT ElemsY = IsBlockCompressed ? ((Height + 3U) / 4U) : Height;
+        if (ElemsY == 0)
+            ElemsY = 1;
+        return RowPitch * ElemsY;
+    }
+
+    HeightAligned = Ps4AlignUpU32(Height, 8U);
+    DepthPlaneBytes = RowPitch * HeightAligned;
+    if (Ps4HasSeparateStencilPlane(DxgiFormat, Ps4Format))
+    {
+        UINT MinStencilPitch = Ps4AlignUpU32(Width, 8U);
+        UINT StencilPitch = (Bpp > 0U) ? (RowPitch / Bpp) : MinStencilPitch;
+        if (StencilPitch < MinStencilPitch)
+            StencilPitch = MinStencilPitch;
+        return Ps4AlignUpU32(DepthPlaneBytes, PS4_D3D11_SURFACE_ALIGN) +
+               Ps4AlignUpU32(StencilPitch * HeightAligned, PS4_D3D11_SURFACE_ALIGN);
+    }
+
+    return DepthPlaneBytes;
+}
+
+static ULONG
+Ps4TranslateTopology(D3D10_DDI_PRIMITIVE_TOPOLOGY Topo)
+{
+    switch (Topo)
+    {
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_POINTLIST:
+            return PS4_3D_TOPO_POINTLIST;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_LINELIST:
+            return PS4_3D_TOPO_LINELIST;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_LINELIST_ADJ:
+            return PS4_3D_TOPO_LINELIST_ADJ;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_LINESTRIP:
+            return PS4_3D_TOPO_LINESTRIP;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_LINESTRIP_ADJ:
+            return PS4_3D_TOPO_LINESTRIP_ADJ;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP:
+            return PS4_3D_TOPO_TRISTRIP;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP_ADJ:
+            return PS4_3D_TOPO_TRISTRIP_ADJ;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST_ADJ:
+            return PS4_3D_TOPO_TRILIST_ADJ;
+        case D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST:
+            return PS4_3D_TOPO_TRILIST;
+        case D3D11_DDI_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST:
+            return PS4_3D_TOPO_PATCHLIST_TRI;
+        default:
+            return 0UL;
+    }
+}
+
+static ULONG
+Ps4PrimitiveCountFromVertices(ULONG Topology, ULONG Count)
+{
+    switch (Topology)
+    {
+        case PS4_3D_TOPO_POINTLIST:
+            return Count;
+        case PS4_3D_TOPO_LINELIST:
+            return Count / 2U;
+        case PS4_3D_TOPO_LINESTRIP:
+            return (Count >= 2U) ? (Count - 1U) : 0U;
+        case PS4_3D_TOPO_TRISTRIP:
+            return (Count >= 3U) ? (Count - 2U) : 0U;
+        case PS4_3D_TOPO_LINELIST_ADJ:
+            return Count / 4U;
+        case PS4_3D_TOPO_LINESTRIP_ADJ:
+            return (Count >= 4U) ? (Count - 3U) : 0U;
+        case PS4_3D_TOPO_TRILIST_ADJ:
+            return Count / 6U;
+        case PS4_3D_TOPO_TRISTRIP_ADJ:
+            return (Count >= 6U) ? (Count / 2U - 2U) : 0U;
+        case PS4_3D_TOPO_TRILIST:
+        case PS4_3D_TOPO_PATCHLIST_TRI:
+            return Count / 3U;
+        default:
+            return 0U;
+    }
+}
+
+static ULONG
+Ps4TranslateBlendFactor(D3D10_DDI_BLEND Blend)
+{
+    switch (Blend)
+    {
+        case D3D10_DDI_BLEND_ZERO:            return PS4_3D_BLEND_ZERO;
+        case D3D10_DDI_BLEND_ONE:             return PS4_3D_BLEND_ONE;
+        case D3D10_DDI_BLEND_SRC_COLOR:       return PS4_3D_BLEND_SRC_COLOR;
+        case D3D10_DDI_BLEND_INV_SRC_COLOR:   return PS4_3D_BLEND_INV_SRC_COLOR;
+        case D3D10_DDI_BLEND_SRC_ALPHA:       return PS4_3D_BLEND_SRC_ALPHA;
+        case D3D10_DDI_BLEND_INV_SRC_ALPHA:   return PS4_3D_BLEND_INV_SRC_ALPHA;
+        case D3D10_DDI_BLEND_DEST_ALPHA:      return PS4_3D_BLEND_DEST_ALPHA;
+        case D3D10_DDI_BLEND_INV_DEST_ALPHA:  return PS4_3D_BLEND_INV_DEST_ALPHA;
+        case D3D10_DDI_BLEND_DEST_COLOR:      return PS4_3D_BLEND_DEST_COLOR;
+        case D3D10_DDI_BLEND_INV_DEST_COLOR:  return PS4_3D_BLEND_INV_DEST_COLOR;
+        case D3D10_DDI_BLEND_SRC_ALPHASAT:    return PS4_3D_BLEND_SRC_ALPHA_SAT;
+        case D3D10_DDI_BLEND_BLEND_FACTOR:    return PS4_3D_BLEND_BLEND_FACTOR;
+        case D3D10_DDI_BLEND_INVBLEND_FACTOR: return PS4_3D_BLEND_INV_BLEND_FACTOR;
+        case D3D10_DDI_BLEND_SRC1_COLOR:      return PS4_3D_BLEND_SRC1_COLOR;
+        case D3D10_DDI_BLEND_INV_SRC1_COLOR:  return PS4_3D_BLEND_INV_SRC1_COLOR;
+        case D3D10_DDI_BLEND_SRC1_ALPHA:      return PS4_3D_BLEND_SRC1_ALPHA;
+        case D3D10_DDI_BLEND_INV_SRC1_ALPHA:  return PS4_3D_BLEND_INV_SRC1_ALPHA;
+        default:                              return PS4_3D_BLEND_ONE;
+    }
+}
+
+static ULONG
+Ps4BlendFactorForOpaqueTarget(ULONG Factor)
+{
+    switch (Factor)
+    {
+        case PS4_3D_BLEND_DEST_ALPHA:
+            return PS4_3D_BLEND_ONE;
+        case PS4_3D_BLEND_INV_DEST_ALPHA:
+        case PS4_3D_BLEND_SRC_ALPHA_SAT:
+            return PS4_3D_BLEND_ZERO;
+        default:
+            return Factor;
+    }
+}
+
+static ULONG
+Ps4TranslateBlendOp(D3D10_DDI_BLEND_OP Op)
+{
+    switch (Op)
+    {
+        case D3D10_DDI_BLEND_OP_ADD:          return PS4_3D_BLEND_OP_ADD;
+        case D3D10_DDI_BLEND_OP_SUBTRACT:     return PS4_3D_BLEND_OP_SUBTRACT;
+        case D3D10_DDI_BLEND_OP_REV_SUBTRACT: return PS4_3D_BLEND_OP_REV_SUBTRACT;
+        case D3D10_DDI_BLEND_OP_MIN:          return PS4_3D_BLEND_OP_MIN;
+        case D3D10_DDI_BLEND_OP_MAX:          return PS4_3D_BLEND_OP_MAX;
+        default:                              return PS4_3D_BLEND_OP_ADD;
+    }
+}
+
+static ULONG
+Ps4TranslateComparison(D3D10_DDI_COMPARISON_FUNC Func)
+{
+    switch (Func)
+    {
+        case D3D10_DDI_COMPARISON_NEVER:         return PS4_3D_CMP_NEVER;
+        case D3D10_DDI_COMPARISON_LESS:          return PS4_3D_CMP_LESS;
+        case D3D10_DDI_COMPARISON_EQUAL:         return PS4_3D_CMP_EQUAL;
+        case D3D10_DDI_COMPARISON_LESS_EQUAL:    return PS4_3D_CMP_LESS_EQUAL;
+        case D3D10_DDI_COMPARISON_GREATER:       return PS4_3D_CMP_GREATER;
+        case D3D10_DDI_COMPARISON_NOT_EQUAL:     return PS4_3D_CMP_NOT_EQUAL;
+        case D3D10_DDI_COMPARISON_GREATER_EQUAL: return PS4_3D_CMP_GREATER_EQUAL;
+        case D3D10_DDI_COMPARISON_ALWAYS:        return PS4_3D_CMP_ALWAYS;
+        default:                                 return PS4_3D_CMP_LESS;
+    }
+}
+
+static ULONG
+Ps4TranslateStencilOp(D3D10_DDI_STENCIL_OP Op)
+{
+    switch (Op)
+    {
+        case D3D10_DDI_STENCIL_OP_KEEP:     return PS4_3D_STENCIL_OP_KEEP;
+        case D3D10_DDI_STENCIL_OP_ZERO:     return PS4_3D_STENCIL_OP_ZERO;
+        case D3D10_DDI_STENCIL_OP_REPLACE:  return PS4_3D_STENCIL_OP_REPLACE;
+        case D3D10_DDI_STENCIL_OP_INCR_SAT: return PS4_3D_STENCIL_OP_INCR_SAT;
+        case D3D10_DDI_STENCIL_OP_DECR_SAT: return PS4_3D_STENCIL_OP_DECR_SAT;
+        case D3D10_DDI_STENCIL_OP_INVERT:   return PS4_3D_STENCIL_OP_INVERT;
+        case D3D10_DDI_STENCIL_OP_INCR:     return PS4_3D_STENCIL_OP_INCR;
+        case D3D10_DDI_STENCIL_OP_DECR:     return PS4_3D_STENCIL_OP_DECR;
+        default:                            return PS4_3D_STENCIL_OP_KEEP;
+    }
+}
+
+static ULONG
+Ps4TranslateCullMode(D3D10_DDI_CULL_MODE Mode)
+{
+    switch (Mode)
+    {
+        case D3D10_DDI_CULL_NONE:  return PS4_3D_CULL_NONE;
+        case D3D10_DDI_CULL_FRONT: return PS4_3D_CULL_FRONT;
+        case D3D10_DDI_CULL_BACK:
+        default:                   return PS4_3D_CULL_BACK;
+    }
+}
+
+static ULONG
+Ps4TranslateAddressMode(D3D10_DDI_TEXTURE_ADDRESS_MODE Mode)
+{
+    switch (Mode)
+    {
+        case D3D10_DDI_TEXTURE_ADDRESS_WRAP:       return PS4_3D_ADDR_WRAP;
+        case D3D10_DDI_TEXTURE_ADDRESS_MIRROR:     return PS4_3D_ADDR_MIRROR;
+        case D3D10_DDI_TEXTURE_ADDRESS_CLAMP:      return PS4_3D_ADDR_CLAMP;
+        case D3D10_DDI_TEXTURE_ADDRESS_BORDER:     return PS4_3D_ADDR_BORDER;
+        case D3D10_DDI_TEXTURE_ADDRESS_MIRRORONCE: return PS4_3D_ADDR_MIRROR_ONCE;
+        default:                                   return PS4_3D_ADDR_CLAMP;
+    }
+}
+
+/* ============================================================================
+ * WDDM Allocation, Locking, and Command Buffer Submission
+ * ============================================================================ */
+
+static HRESULT
+Ps4AllocateStandaloneLinear(
+    PS4_D3D11_DEVICE *Dev,
+    UINT ByteSize,
+    D3DKMT_HANDLE *OutAlloc,
+    UINT *OutAlignedBytes)
+{
+    D3DDDICB_ALLOCATE Alloc;
+    D3DDDI_ALLOCATIONINFO Info;
+    UINT LinearSize;
+    HRESULT Hr;
+
+    if (OutAlloc == NULL)
+        return E_INVALIDARG;
+    *OutAlloc = 0;
+
+    LinearSize = Ps4AlignUpU32(ByteSize ? ByteSize : PS4_D3D11_PAGE_SIZE, PS4_D3D11_PAGE_SIZE);
+    ZeroMemory(&Info, sizeof(Info));
+    Info.pPrivateDriverData = &LinearSize;
+    Info.PrivateDriverDataSize = sizeof(LinearSize);
+
+    ZeroMemory(&Alloc, sizeof(Alloc));
+    Alloc.hResource = NULL;
+    Alloc.NumAllocations = 1;
+    Alloc.pAllocationInfo = &Info;
+
+    Hr = Dev->KTCallbacks.pfnAllocateCb(Dev->hRTDevice.handle, &Alloc);
+    if (FAILED(Hr))
+        return Hr;
+
+    *OutAlloc = Info.hAllocation;
+    if (OutAlignedBytes != NULL)
+        *OutAlignedBytes = LinearSize;
+    return S_OK;
+}
+
+static HRESULT
+Ps4AllocateStandaloneLinearAligned(
+    PS4_D3D11_DEVICE *Dev,
+    UINT ByteSize,
+    UINT Alignment,
+    D3DKMT_HANDLE *OutAlloc,
+    UINT *OutAlignedBytes)
+{
+    D3DDDICB_ALLOCATE Alloc;
+    D3DDDI_ALLOCATIONINFO Info;
+    SOFTGPU_LINEAR_ALIGNED_ALLOCATION_DATA LinearPrivate;
+    UINT LinearSize;
+    HRESULT Hr;
+
+    if (OutAlloc == NULL || Alignment < PS4_D3D11_PAGE_SIZE ||
+        Alignment > (1U << 20) || (Alignment & (Alignment - 1U)) != 0U)
+        return E_INVALIDARG;
+    *OutAlloc = 0;
+    LinearSize = Ps4AlignUpU32(ByteSize ? ByteSize : PS4_D3D11_PAGE_SIZE,
+                               PS4_D3D11_PAGE_SIZE);
+    LinearPrivate.Size = LinearSize;
+    LinearPrivate.Magic = SOFTGPU_LINEAR_ALIGNED_MAGIC;
+    LinearPrivate.Alignment = Alignment;
+    ZeroMemory(&Info, sizeof(Info));
+    Info.pPrivateDriverData = &LinearPrivate;
+    Info.PrivateDriverDataSize = sizeof(LinearPrivate);
+    ZeroMemory(&Alloc, sizeof(Alloc));
+    Alloc.hResource = NULL;
+    Alloc.NumAllocations = 1;
+    Alloc.pAllocationInfo = &Info;
+    Hr = Dev->KTCallbacks.pfnAllocateCb(Dev->hRTDevice.handle, &Alloc);
+    if (FAILED(Hr))
+        return Hr;
+    *OutAlloc = Info.hAllocation;
+    if (OutAlignedBytes != NULL)
+        *OutAlignedBytes = LinearSize;
+    return S_OK;
+}
+
+static VOID
+Ps4DeallocateStandalone(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE hAlloc)
+{
+    D3DDDICB_DEALLOCATE Dealloc;
+
+    if (Dev == NULL || hAlloc == 0 || Dev->KTCallbacks.pfnDeallocateCb == NULL)
+        return;
+
+    ZeroMemory(&Dealloc, sizeof(Dealloc));
+    Dealloc.hResource = NULL;
+    Dealloc.NumAllocations = 1;
+    Dealloc.HandleList = &hAlloc;
+    (VOID)Dev->KTCallbacks.pfnDeallocateCb(Dev->hRTDevice.handle, &Dealloc);
+}
+
+static HRESULT
+Ps4LockAllocation(
+    PS4_D3D11_DEVICE *Dev,
+    D3DKMT_HANDLE hAlloc,
+    BOOL ReadOnly,
+    BOOL WriteOnly,
+    BOOL DoNotWait,
+    BOOL IgnoreSync,
+    VOID **OutData)
+{
+    D3DDDICB_LOCK Lock;
+    HRESULT Hr;
+
+    if (OutData != NULL)
+        *OutData = NULL;
+    if (Dev == NULL || hAlloc == 0 || Dev->KTCallbacks.pfnLockCb == NULL)
+        return E_INVALIDARG;
+
+    ZeroMemory(&Lock, sizeof(Lock));
+    Lock.hAllocation = hAlloc;
+    Lock.Flags.LockEntire = 1;
+    Lock.Flags.ReadOnly = ReadOnly ? 1 : 0;
+    Lock.Flags.WriteOnly = WriteOnly ? 1 : 0;
+    Lock.Flags.DonotWait = DoNotWait ? 1 : 0;
+    Lock.Flags.IgnoreSync = IgnoreSync ? 1 : 0;
+
+    Hr = Dev->KTCallbacks.pfnLockCb(Dev->hRTDevice.handle, &Lock);
+    if (FAILED(Hr) && IgnoreSync)
+    {
+        Lock.Flags.IgnoreSync = 0;
+        Hr = Dev->KTCallbacks.pfnLockCb(Dev->hRTDevice.handle, &Lock);
+    }
+    if (SUCCEEDED(Hr) && OutData != NULL)
+        *OutData = Lock.pData;
+    return Hr;
+}
+
+static VOID
+Ps4UnlockAllocation(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE hAlloc)
+{
+    D3DDDICB_UNLOCK Unlock;
+
+    if (Dev == NULL || hAlloc == 0 || Dev->KTCallbacks.pfnUnlockCb == NULL)
+        return;
+
+    ZeroMemory(&Unlock, sizeof(Unlock));
+    Unlock.NumAllocations = 1;
+    Unlock.phAllocations = &hAlloc;
+    (VOID)Dev->KTCallbacks.pfnUnlockCb(Dev->hRTDevice.handle, &Unlock);
+}
+
+static UINT
+Ps4AddAllocationRef(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE hAlloc, BOOL IsWrite)
+{
+    UINT i;
+
+    for (i = 0; i < Dev->AllocationCount; ++i)
+    {
+        if (Dev->pAllocationList[i].hAllocation == hAlloc)
+        {
+            if (IsWrite)
+                Dev->pAllocationList[i].WriteOperation = 1;
+            return i;
+        }
+    }
+
+    i = Dev->AllocationCount++;
+    ZeroMemory(&Dev->pAllocationList[i], sizeof(Dev->pAllocationList[i]));
+    Dev->pAllocationList[i].hAllocation = hAlloc;
+    Dev->pAllocationList[i].WriteOperation = IsWrite ? 1 : 0;
+    return i;
+}
+
+static VOID
+Ps4AddPatchAddr(
+    PS4_D3D11_DEVICE *Dev,
+    UINT CmdBaseOffset,
+    UINT FieldOffset,
+    D3DKMT_HANDLE hAlloc,
+    UINT AllocOffset,
+    BOOL IsWrite)
+{
+    UINT AllocIndex;
+    D3DDDI_PATCHLOCATIONLIST *Patch;
+
+    if (hAlloc == 0)
+        return;
+
+    AllocIndex = Ps4AddAllocationRef(Dev, hAlloc, IsWrite);
+    Patch = &Dev->pPatchLocationList[Dev->PatchLocationCount++];
+    ZeroMemory(Patch, sizeof(*Patch));
+    Patch->AllocationIndex = AllocIndex;
+    Patch->AllocationOffset = AllocOffset;
+    Patch->PatchOffset = CmdBaseOffset + FieldOffset;
+}
+
+static VOID
+Ps4MarkResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+{
+    if (Res == NULL)
+        return;
+    Res->LastQueuedBatch = Dev->CurrentBatch;
+    if (Res->DynamicRingEnabled && Res->DynamicSlotIndex < Res->DynamicSlotCount)
+        Res->DynamicRing[Res->DynamicSlotIndex].LastQueuedBatch = Dev->CurrentBatch;
+}
+
+static VOID
+Ps4TrimQueryPages(PS4_D3D11_QUERY_STREAM *Stream)
+{
+    PS4_D3D11_QUERY_PAGE **Link = &Stream->Head;
+    PS4_D3D11_QUERY_PAGE *Tail = NULL;
+
+    while (*Link != NULL)
+    {
+        PS4_D3D11_QUERY_PAGE *Page = *Link;
+        const PS4_D3D11_QUERY *Query;
+
+        for (Query = Stream->Queries; Query != NULL; Query = Query->NextSampleQuery)
+        {
+            UINT64 QueryEnd = Query->Active ? Stream->Samples : Query->EndSample;
+            if (Query->FirstSample < QueryEnd &&
+                Query->FirstSample < Page->FirstSample + Page->Count &&
+                Page->FirstSample < QueryEnd)
+            {
+                break;
+            }
+        }
+
+        if (Query == NULL)
+        {
+            /* A normal WDDM deallocation can wait for unrelated GPU work. */
+            *Link = Page->Next;
+            Page->Next = Stream->Spare;
+            Stream->Spare = Page;
+        }
+        else
+        {
+            Tail = Page;
+            Link = &Page->Next;
+        }
+    }
+    Stream->Tail = Tail;
+}
+
+static VOID
+Ps4FailQueryPages(PS4_D3D11_QUERY_STREAM *Stream, UINT64 Batch, HRESULT Error)
+{
+    PS4_D3D11_QUERY_PAGE *Page;
+
+    for (Page = Stream->Head; Page != NULL; Page = Page->Next)
+        if (Page->Batch == Batch)
+            Page->Error = Error;
+}
+static HRESULT
+Ps4AcquireEventBatch(PS4_D3D11_DEVICE *Dev, PS4_D3D11_EVENT_BATCH **OutBatch)
+{
+    PS4_D3D11_EVENT_BATCH *Batch = Dev->SpareEventBatches;
+    HRESULT Hr;
+
+    *OutBatch = NULL;
+    if (Batch != NULL)
+        Dev->SpareEventBatches = Batch->Next;
+    else
+    {
+        Batch = Ps4Alloc(sizeof(*Batch));
+        if (Batch == NULL)
+            return E_OUTOFMEMORY;
+        Hr = Ps4AllocateStandaloneLinear(Dev, PS4_D3D11_PAGE_SIZE, &Batch->Allocation, NULL);
+        if (FAILED(Hr))
+        {
+            Ps4Free(Batch);
+            return Hr;
+        }
+    }
+    Batch->Next = NULL;
+    Batch->References = 1;
+    Batch->Error = S_OK;
+    *OutBatch = Batch;
+    return S_OK;
+}
+
+static VOID
+Ps4ReleaseEventBatch(PS4_D3D11_DEVICE *Dev, PS4_D3D11_EVENT_BATCH *Batch)
+{
+    if (Batch != NULL && --Batch->References == 0)
+    {
+        Batch->Next = Dev->SpareEventBatches;
+        Dev->SpareEventBatches = Batch;
+    }
+}
+
+static HRESULT
+Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
+{
+    D3DDDICB_RENDER Render;
+    PS4_D3D11_EVENT_BATCH *Batch;
+    HRESULT FenceHr = S_OK;
+    HRESULT Hr;
+
+    if (Dev == NULL || Dev->hContext == NULL || Dev->CommandOffset == 0)
+        return S_OK;
+
+    /* dxgkrnl stamps the submission fence on the write allocation. Never
+     * stamp a later fence onto a batch still referenced by an EVENT query. */
+    Batch = Dev->QueuedEventBatch;
+    Dev->QueuedEventBatch = NULL;
+    if (Batch == NULL)
+    {
+        if (Dev->LastEventBatch != NULL && Dev->LastEventBatch->References == 1)
+        {
+            Batch = Dev->LastEventBatch;
+            Dev->LastEventBatch = NULL;
+        }
+        else
+            FenceHr = Ps4AcquireEventBatch(Dev, &Batch);
+    }
+    if (Batch != NULL)
+    {
+        if (Dev->AllocationCount < Dev->AllocationListSize)
+            (VOID)Ps4AddAllocationRef(Dev, Batch->Allocation, TRUE);
+        else
+            FenceHr = E_FAIL;
+    }
+    if (FAILED(FenceHr))
+        OutputDebugStringA("ps4d3d11: cannot track submission for EVENT queries\n");
+
+    ZeroMemory(&Render, sizeof(Render));
+    Render.CommandLength = Dev->CommandOffset;
+    Render.CommandOffset = 0;
+    Render.NumAllocations = Dev->AllocationCount;
+    Render.NumPatchLocations = Dev->PatchLocationCount;
+    Render.hContext = Dev->hContext;
+
+    Hr = Dev->KTCallbacks.pfnRenderCb(Dev->hRTDevice.handle, &Render);
+    if (Dev->SoBatchQueued && FAILED(Hr))
+        Dev->SoWriteError = Hr;
+    Dev->SoBatchQueued = FALSE;
+    if (SUCCEEDED(Hr))
+    {
+        Dev->pCommandBuffer = (BYTE *)Render.pNewCommandBuffer;
+        Dev->CommandBufferSize = Render.NewCommandBufferSize;
+        Dev->pAllocationList = Render.pNewAllocationList;
+        Dev->AllocationListSize = Render.NewAllocationListSize;
+        Dev->pPatchLocationList = Render.pNewPatchLocationList;
+        Dev->PatchLocationListSize = Render.NewPatchLocationListSize;
+    }
+    else
+    {
+        Ps4FailQueryPages(&Dev->Occlusion, Dev->CurrentBatch, Hr);
+        Ps4FailQueryPages(&Dev->PipelineStats, Dev->CurrentBatch, Hr);
+        Ps4FailQueryPages(&Dev->Timestamps, Dev->CurrentBatch, Hr);
+        Ps4SetError(Dev, Hr);
+    }
+
+    Dev->LastEventError = FAILED(Hr) ? Hr : FenceHr;
+    if (Batch != NULL)
+        Batch->Error = Dev->LastEventError;
+    Ps4ReleaseEventBatch(Dev, Dev->LastEventBatch);
+    Dev->LastEventBatch = Batch;
+
+    Dev->CommandOffset = 0;
+    Dev->AllocationCount = 0;
+    Dev->PatchLocationCount = 0;
+    Dev->CurrentBatch++;
+    return Hr;
+}
+
+static HRESULT
+Ps4EnsurePointGsRing(PS4_D3D11_DEVICE *Dev, const PS4_GCN_POINT_GS_LAYOUT *Layout,
+                    ULONG *OutRingBytes)
+{
+    ULONG EsGsBytes, GsVsBytes, TotalBytes;
+    D3DKMT_HANDLE NewAllocation = 0;
+    UINT AlignedBytes = 0;
+    HRESULT Hr;
+
+    if (Dev == NULL || Layout == NULL ||
+        !Ps4WddmGeometryGsRingSizes(Layout->InputVertices, Layout->EsItemDwords,
+                                    Layout->GsVertexDwords, Layout->MaxVertices,
+                                    &EsGsBytes, &GsVsBytes, &TotalBytes))
+        return E_INVALIDARG;
+    if (OutRingBytes != NULL)
+        *OutRingBytes = TotalBytes;
+    if (Dev->hPointGsRing != 0 && Dev->PointGsRingBytes >= TotalBytes)
+        return S_OK;
+    if (Dev->CommandOffset != 0)
+    {
+        Hr = Ps4FlushCommandBuffer(Dev);
+        if (FAILED(Hr))
+            return Hr;
+    }
+    Hr = Ps4AllocateStandaloneLinear(Dev, TotalBytes, &NewAllocation, &AlignedBytes);
+    if (FAILED(Hr))
+        return Hr;
+    Ps4DeallocateStandalone(Dev, Dev->hPointGsRing);
+    Dev->hPointGsRing = NewAllocation;
+    Dev->PointGsRingBytes = AlignedBytes;
+    Dev->PointGsRingBatch = 0;
+    return S_OK;
+}
+
+static BOOL
+Ps4EnsureCommandSpace(
+    PS4_D3D11_DEVICE *Dev,
+    UINT CmdBytes,
+    UINT MaxAllocs,
+    UINT MaxPatches)
+{
+    if (Dev == NULL || Dev->pCommandBuffer == NULL)
+        return FALSE;
+
+    /* Always reserve one allocation slot for the EVENT fence on flush. */
+    if (Dev->CommandOffset + CmdBytes > Dev->CommandBufferSize ||
+        Dev->AllocationCount + MaxAllocs + 1U > Dev->AllocationListSize ||
+        Dev->PatchLocationCount + MaxPatches > Dev->PatchLocationListSize)
+    {
+        if (FAILED(Ps4FlushCommandBuffer(Dev)))
+            return FALSE;
+    }
+
+    if (Dev->pCommandBuffer == NULL ||
+        CmdBytes > Dev->CommandBufferSize ||
+        MaxAllocs + 1U > Dev->AllocationListSize ||
+        MaxPatches > Dev->PatchLocationListSize)
+    {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static HRESULT
+Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+{
+    if (Dev != NULL && Res != NULL &&
+        Dev->CommandOffset > 0 &&
+        Res->LastQueuedBatch == Dev->CurrentBatch)
+    {
+        return Ps4FlushCommandBuffer(Dev);
+    }
+    return S_OK;
+}
+
+static VOID
+Ps4InitCmdHeader(PS4_WDDM_3D_CMD *Cmd, ULONG Op)
+{
+    ZeroMemory(Cmd, sizeof(*Cmd));
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION |
+        ((Op == PS4_3D_OP_DRAW || Op == PS4_3D_OP_DISPATCH)
+         ? PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS : 0UL);
+    Cmd->Op = Op;
+    Cmd->Size = sizeof(*Cmd);
+}
+
+/* ============================================================================
+ * Shader Compilation & Variant Caching
+ * ============================================================================ */
+
+static VOID
+Ps4ExpandBc123Blocks(BYTE *Dst, UINT DstPitch, UINT DstX, UINT DstY,
+                   UINT Width, UINT Height, const BYTE *Src, UINT SrcPitch,
+                   UINT BlocksX, UINT BlocksY, PS4_3D_FORMAT Format)
+{
+    UINT By, Bx;
+
+    for (By = 0; By < BlocksY; ++By)
+    {
+        const BYTE *BlockRow = Src + (SIZE_T)By * SrcPitch;
+        for (Bx = 0; Bx < BlocksX; ++Bx)
+        {
+            UINT BlockBytes = Format == PS4_3D_FMT_BC1_UNORM ||
+                              Format == PS4_3D_FMT_BC1_SRGB ? 8U : 16U;
+            const BYTE *Block = BlockRow + (SIZE_T)Bx * BlockBytes;
+            const BYTE *Color = Block + (BlockBytes - 8U);
+            ULONG C0 = Color[0] | ((ULONG)Color[1] << 8);
+            ULONG C1 = Color[2] | ((ULONG)Color[3] << 8);
+            ULONG Indices = Color[4] | ((ULONG)Color[5] << 8) |
+                            ((ULONG)Color[6] << 16) | ((ULONG)Color[7] << 24);
+            ULONG Alpha[8] = {255U, 255U, 255U, 255U, 255U, 255U, 255U, 255U};
+            ULONG PixelAlpha[16];
+            ULONG Palette[4][4], i;
+
+#define BC5(C) ((((C) >> 11) & 31U) * 255U + 15U) / 31U
+#define BC6(C) ((((C) >> 5) & 63U) * 255U + 31U) / 63U
+            Palette[0][0] = BC5(C0);
+            Palette[0][1] = BC6(C0);
+            Palette[0][2] = ((((C0) & 31U) * 255U + 15U) / 31U);
+            Palette[0][3] = 255U;
+            Palette[1][0] = BC5(C1);
+            Palette[1][1] = BC6(C1);
+            Palette[1][2] = ((((C1) & 31U) * 255U + 15U) / 31U);
+            Palette[1][3] = 255U;
+            if (C0 > C1 || BlockBytes == 16U)
+            {
+                for (i = 0; i < 3U; ++i)
+                {
+                    Palette[2][i] = (2U * Palette[0][i] + Palette[1][i] + 1U) / 3U;
+                    Palette[3][i] = (Palette[0][i] + 2U * Palette[1][i] + 1U) / 3U;
+                }
+                Palette[2][3] = Palette[3][3] = 255U;
+            }
+            else
+            {
+                for (i = 0; i < 3U; ++i)
+                    Palette[2][i] = (Palette[0][i] + Palette[1][i]) / 2U;
+                Palette[2][3] = 255U;
+                for (i = 0; i < 4U; ++i)
+                    Palette[3][i] = 0U;
+            }
+#undef BC5
+#undef BC6
+            if (BlockBytes == 16U)
+            {
+                if (Format == PS4_3D_FMT_BC2_UNORM || Format == PS4_3D_FMT_BC2_SRGB)
+                {
+                    for (i = 0; i < 8U; ++i)
+                    {
+                        PixelAlpha[i * 2U] = (Block[i] & 0xFU) * 17U;
+                        PixelAlpha[i * 2U + 1U] = (Block[i] >> 4) * 17U;
+                    }
+                }
+                else
+                {
+                    ULONG A0 = Block[0], A1 = Block[1];
+                    ULONGLONG Bits = 0ULL;
+                    for (i = 0; i < 6U; ++i)
+                        Bits |= (ULONGLONG)Block[2U + i] << (i * 8U);
+                    Alpha[0] = A0;
+                    Alpha[1] = A1;
+                    if (A0 > A1)
+                    {
+                        Alpha[2] = (6U * A0 + A1) / 7U;
+                        Alpha[3] = (5U * A0 + 2U * A1) / 7U;
+                        Alpha[4] = (4U * A0 + 3U * A1) / 7U;
+                        Alpha[5] = (3U * A0 + 4U * A1) / 7U;
+                        Alpha[6] = (2U * A0 + 5U * A1) / 7U;
+                        Alpha[7] = (A0 + 6U * A1) / 7U;
+                    }
+                    else
+                    {
+                        Alpha[2] = (4U * A0 + A1) / 5U;
+                        Alpha[3] = (3U * A0 + 2U * A1) / 5U;
+                        Alpha[4] = (2U * A0 + 3U * A1) / 5U;
+                        Alpha[5] = (A0 + 4U * A1) / 5U;
+                        Alpha[6] = 0U;
+                        Alpha[7] = 255U;
+                    }
+                    for (i = 0; i < 16U; ++i)
+                        PixelAlpha[i] = Alpha[(Bits >> (i * 3U)) & 7ULL];
+                }
+            }
+
+            for (UINT Y = 0; Y < 4U; ++Y)
+            {
+                UINT Py = DstY + By * 4U + Y;
+                if (Py >= Height)
+                    continue;
+                for (UINT X = 0; X < 4U; ++X)
+                {
+                    UINT Px = DstX + Bx * 4U + X;
+                    UINT Index = (Indices >> (2U * (Y * 4U + X))) & 3U;
+                    UINT PixelIndex = Y * 4U + X;
+                    BYTE *Pixel;
+                    UINT R, G, B, A;
+                    if (Px >= Width)
+                        continue;
+                    Pixel = Dst + (SIZE_T)Py * DstPitch + (SIZE_T)Px * 4U;
+                    R = Palette[Index][0];
+                    G = Palette[Index][1];
+                    B = Palette[Index][2];
+                    A = BlockBytes == 16U
+                        ? PixelAlpha[PixelIndex]
+                        : Palette[Index][3];
+                    *(ULONG *)Pixel = R | (G << 8) | (B << 16) | (A << 24);
+                }
+            }
+        }
+    }
+}
+
+static VOID
+Ps4DestroyShaderVariant(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER_VARIANT *Var)
+{
+    if (Var == NULL)
+        return;
+
+    if (Var->hCodeAllocation != 0)
+    {
+        if (Dev != NULL && Dev->CommandOffset > 0 && Var->LastQueuedBatch == Dev->CurrentBatch)
+            (VOID)Ps4FlushCommandBuffer(Dev);
+        Ps4DeallocateStandalone(Dev, Var->hCodeAllocation);
+        Var->hCodeAllocation = 0;
+    }
+    Var->Valid = FALSE;
+}
+
+static HRESULT
+Ps4InstallShaderProgram(
+    PS4_D3D11_DEVICE *Dev,
+    const PS4_GCN_PROGRAM *Prog,
+    const PS4_GCN_INPUT_ELEMENT *Elems,
+    UINT ElemCount,
+    UINT64 LayoutHash,
+    UINT64 CompileOptions,
+    BOOL SeparateSrvs,
+    const PS4_GCN_PS_LANES *PsLanes,
+    PS4_D3D11_SHADER_VARIANT *OutVar)
+{
+    D3DKMT_HANDLE hAlloc = 0;
+    UINT AllocBytes = 0;
+    VOID *Mapped = NULL;
+    HRESULT Hr;
+
+    if (Prog == NULL || Prog->Code == NULL || Prog->CodeBytes == 0)
+        return E_FAIL;
+
+    Hr = Ps4AllocateStandaloneLinear(
+        Dev,
+        Ps4AlignUpU32(Prog->CodeBytes, PS4_D3D11_SURFACE_ALIGN),
+        &hAlloc,
+        &AllocBytes);
+    if (FAILED(Hr))
+        return Hr;
+
+    Hr = Ps4LockAllocation(Dev, hAlloc, FALSE, TRUE, FALSE, FALSE, &Mapped);
+    if (FAILED(Hr) || Mapped == NULL)
+    {
+        Ps4DeallocateStandalone(Dev, hAlloc);
+        return FAILED(Hr) ? Hr : E_FAIL;
+    }
+
+    memcpy(Mapped, Prog->Code, Prog->CodeBytes);
+    Ps4UnlockAllocation(Dev, hAlloc);
+
+    Ps4DestroyShaderVariant(Dev, OutVar);
+    ZeroMemory(OutVar, sizeof(*OutVar));
+    OutVar->Valid = TRUE;
+    OutVar->LayoutHash = LayoutHash;
+    OutVar->CompileOptions = CompileOptions;
+    OutVar->SeparateSrvs = SeparateSrvs;
+    if (PsLanes != NULL)
+        OutVar->PsLanes = *PsLanes;
+    OutVar->ElementCount = (ElemCount <= PS4_GCN_MAX_INPUT_ELEMENTS) ? ElemCount : PS4_GCN_MAX_INPUT_ELEMENTS;
+    if (OutVar->ElementCount > 0 && Elems != NULL)
+        memcpy(OutVar->Elements, Elems, OutVar->ElementCount * sizeof(*Elems));
+    OutVar->hCodeAllocation = hAlloc;
+    OutVar->CodeAllocBytes = AllocBytes;
+    OutVar->CodeSizeBytes = Prog->CodeBytes;
+    OutVar->PgmRsrc1 = Prog->PgmRsrc1;
+    OutVar->PgmRsrc2 = Prog->PgmRsrc2;
+    OutVar->ParamCount = Prog->ParamCount;
+    OutVar->PsInputEna = Prog->PsInputEna;
+    OutVar->IteratesSamples = Prog->IteratesSamples;
+    OutVar->ExportsSampleMask = Prog->ExportsSampleMask;
+    OutVar->VsDistanceMasks = Prog->VsDistanceMasks;
+    memcpy(OutVar->PsInputCntl, Prog->PsInputCntl, sizeof(OutVar->PsInputCntl));
+    memcpy(OutVar->ParamRegMap, Prog->ParamRegMap, sizeof(OutVar->ParamRegMap));
+    C_ASSERT(PS4_GCN_PHYSICAL_CBS == PS4_3D_MAX_VS_CBS);
+    C_ASSERT(PS4_GCN_PHYSICAL_CBS == PS4_3D_MAX_PS_CBS);
+    C_ASSERT(PS4_GCN_PHYSICAL_SRVS == PS4_3D_MAX_PS_SRVS);
+    C_ASSERT(PS4_GCN_PHYSICAL_SAMPLERS == PS4_3D_MAX_PS_SAMPLERS);
+    memcpy(OutVar->CbSlots, Prog->CbSlots, sizeof(OutVar->CbSlots));
+    memcpy(OutVar->SrvSlots, Prog->SrvSlots, sizeof(OutVar->SrvSlots));
+    memcpy(OutVar->TextureSrvDims, Prog->TextureSrvDims, sizeof(OutVar->TextureSrvDims));
+    memcpy(OutVar->SamplerSlots, Prog->SamplerSlots, sizeof(OutVar->SamplerSlots));
+    OutVar->UsesKill = Prog->UsesKill;
+    OutVar->UsesVolumeMipLoads = Prog->UsesVolumeMipLoads;
+    OutVar->UsedUavCounterMask = Prog->UsedUavCounterMask;
+    OutVar->UsedUavMask = Prog->UsedUavMask;
+    memcpy(OutVar->PsUavs, Prog->PsUavs, sizeof(OutVar->PsUavs));
+    OutVar->UsesDepthOut = Prog->UsesDepthOut;
+    OutVar->ForceEarlyDepthStencil = Prog->ForceEarlyDepthStencil;
+    OutVar->ColorOutputMask = Prog->ColorOutputMask;
+    if ((Prog->ColorOutputMask & 1U) &&
+        (CompileOptions & (PS4_GCN_COMPILE_MRT | PS4_GCN_COMPILE_FP16_MRT0)) == PS4_GCN_COMPILE_FP16_MRT0)
+        OutVar->Mrt0Export = PS4_3D_PS_EXPORT_FP16_ABGR;
+    OutVar->UsesInstanceId = Prog->UsesInstanceId;
+    memcpy(OutVar->ThreadGroupSize, Prog->ThreadGroupSize, sizeof(OutVar->ThreadGroupSize));
+    OutVar->LdsBytes = Prog->LdsBytes;
+    return S_OK;
+}
+
+static VOID
+Ps4InvalidateTessTriPair(PS4_D3D11_DEVICE *Dev)
+{
+    if (Dev == NULL)
+        return;
+    if (Dev->TessRingBatch == Dev->CurrentBatch && Dev->CommandOffset != 0)
+        (VOID)Ps4FlushCommandBuffer(Dev);
+    Ps4DestroyShaderVariant(Dev, &Dev->TessLsVariant);
+    Ps4DestroyShaderVariant(Dev, &Dev->TessHsVariant);
+    Ps4DestroyShaderVariant(Dev, &Dev->TessDsVariant);
+    Ps4DeallocateStandalone(Dev, Dev->hTessRing);
+    Dev->hTessRing = 0;
+    Dev->TessRingBytes = 0;
+    Dev->TessRingBatch = 0;
+    Dev->TessConfig = 0;
+    Dev->TessHsSource = NULL;
+    Dev->TessDsSource = NULL;
+}
+
+static HRESULT
+Ps4InstallTessTriCode(
+    PS4_D3D11_DEVICE *Dev,
+    const PS4_GCN_TESS_TRI_CODE *Code,
+    PS4_D3D11_SHADER_VARIANT *OutVar)
+{
+    PS4_GCN_PROGRAM Prog;
+
+    ZeroMemory(&Prog, sizeof(Prog));
+    Prog.Code = Code->Code;
+    Prog.CodeDwords = Code->Dwords;
+    Prog.CodeBytes = Code->Dwords * sizeof(ULONG);
+    Prog.PgmRsrc1 = Code->Rsrc1;
+    Prog.PgmRsrc2 = Code->Rsrc2;
+    return Ps4InstallShaderProgram(Dev, &Prog, NULL, 0, 0, 0, FALSE, NULL, OutVar);
+}
+
+static HRESULT
+Ps4EnsureTessTriPair(PS4_D3D11_DEVICE *Dev)
+{
+    PS4_GCN_TESS_TRI_PROGRAM Program;
+    HRESULT Hr = S_OK;
+    UINT Aligned = 0, CikDomain, CikPartitioning, CikTopology;
+
+    if (Dev == NULL || Dev->Hs == NULL || Dev->Ds == NULL ||
+        !Dev->Hs->IsSupportedStage || !Dev->Ds->IsSupportedStage)
+        return E_NOTIMPL;
+    if (Dev->TessHsSource == Dev->Hs && Dev->TessDsSource == Dev->Ds &&
+        Dev->TessLsVariant.Valid && Dev->TessHsVariant.Valid &&
+        Dev->TessDsVariant.Valid && Dev->hTessRing != 0)
+        return S_OK;
+    if (Ps4GcnTessMapCik(Dev->Hs->AdvancedInfo.TessDomain,
+                         Dev->Hs->AdvancedInfo.TessPartitioning,
+                         Dev->Hs->AdvancedInfo.TessOutputPrimitive,
+                         &CikDomain, &CikPartitioning, &CikTopology) != 0 ||
+        Dev->Hs->AdvancedInfo.TessDomain != 2U ||
+        Dev->Hs->AdvancedInfo.InputControlPoints != 3U ||
+        Dev->Hs->AdvancedInfo.OutputControlPoints != 3U ||
+        Dev->Hs->AdvancedInfo.TessPartitioning != 1U ||
+        Dev->Hs->AdvancedInfo.TessOutputPrimitive != 3U ||
+        Dev->Ds->AdvancedInfo.TessDomain != Dev->Hs->AdvancedInfo.TessDomain ||
+        Dev->Ds->AdvancedInfo.InputControlPoints != 3U ||
+        !Ps4GcnTessStagesMatch(&Dev->Hs->AdvancedInfo, &Dev->Ds->AdvancedInfo))
+        return E_NOTIMPL;
+
+    Ps4InvalidateTessTriPair(Dev);
+    if (Ps4GcnCompileTessTri(Dev->Hs->CodeCopy, Dev->Hs->CodeDwords,
+                            Dev->Ds->CodeCopy, Dev->Ds->CodeDwords, &Program) != 0)
+    {
+        OutputDebugStringA(Program.ErrorMsg);
+        Ps4GcnFreeTessTri(&Program);
+        return E_NOTIMPL;
+    }
+    Hr = Ps4InstallTessTriCode(Dev, &Program.Ls, &Dev->TessLsVariant);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4InstallTessTriCode(Dev, &Program.Hs, &Dev->TessHsVariant);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4InstallTessTriCode(Dev, &Program.Ds, &Dev->TessDsVariant);
+    if (SUCCEEDED(Hr) &&
+        FAILED(Hr = Ps4AllocateStandaloneLinearAligned(
+            Dev, PS4_GFX7_TESS_TRI_RING_BYTES, 1UL << 19,
+            &Dev->hTessRing, &Aligned)))
+        Dev->hTessRing = 0;
+    Ps4GcnFreeTessTri(&Program);
+    if (FAILED(Hr))
+    {
+        Ps4InvalidateTessTriPair(Dev);
+        return Hr;
+    }
+    if (Aligned < PS4_GFX7_TESS_TRI_RING_BYTES)
+    {
+        Ps4InvalidateTessTriPair(Dev);
+        return E_OUTOFMEMORY;
+    }
+    Dev->TessRingBytes = Aligned;
+    Dev->TessHsSource = Dev->Hs;
+    Dev->TessDsSource = Dev->Ds;
+    Dev->TessConfig = Ps4WddmTessConfig(Program.Domain,
+        Program.Partitioning, Program.OutputTopology,
+        Program.InputControlPoints, Program.OutputControlPoints);
+    return S_OK;
+}
+
+static HRESULT
+Ps4CompileShaderVariantInternal(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Shader,
+    const PS4_GCN_INPUT_ELEMENT *Elems,
+    UINT ElemCount,
+    UINT64 LayoutHash,
+    UINT64 CompileOptions,
+    BOOL SeparateSrvs,
+    const PS4_GCN_PS_LANES *PsLanes,
+    const PS4_D3D11_SHADER *So,
+    PS4_D3D11_SHADER_VARIANT *OutVar)
+{
+    PS4_GCN_PROGRAM Prog;
+    HRESULT Hr;
+    int CompileRes;
+    UINT64 Options = CompileOptions | (Dev->HasHardwareResourceMinLod ? PS4_GCN_COMPILE_RESOURCE_MINLOD : 0U);
+
+    ZeroMemory(&Prog, sizeof(Prog));
+    memset(Prog.ParamRegMap, 0xFF, sizeof(Prog.ParamRegMap));
+    if (So != NULL)
+    {
+        UINT StrideCount = 0, i;
+        for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+            if (So->SoStrideBytes[i])
+                StrideCount = i + 1;
+        CompileRes = Ps4GcnCompileDxbcVsSoSlots(Shader->CodeCopy, Shader->CodeDwords,
+            Shader->InputSig, Shader->InputSigCount, Shader->OutputSig, Shader->OutputSigCount,
+            Elems, ElemCount, So->SoEntries, So->SoEntryCount, So->SoStrideBytes,
+            StrideCount, &Prog);
+    }
+    else if (PsLanes != NULL)
+        CompileRes = Ps4GcnCompileDxbcPsWithLanes(
+            Shader->CodeCopy, Shader->CodeDwords,
+            Shader->InputSig, Shader->InputSigCount, Shader->OutputSig, Shader->OutputSigCount,
+            Options, PsLanes, &Prog);
+    else
+        CompileRes = Ps4GcnCompileDxbcWithVsSrvTable(
+            Shader->CodeCopy,
+            Shader->CodeDwords,
+            Shader->InputSigCount ? Shader->InputSig : NULL,
+            Shader->InputSigCount,
+            Shader->OutputSigCount ? Shader->OutputSig : NULL,
+            Shader->OutputSigCount,
+            (ElemCount > 0) ? Elems : NULL,
+            ElemCount,
+            Options,
+            SeparateSrvs ? PS4_3D_VS_SRV_TABLE_OFFSET : 0U,
+            &Prog);
+    if (CompileRes != 0 || Prog.Code == NULL || Prog.CodeBytes == 0)
+    {
+        Ps4DumpFailedDxbc(Shader, CompileOptions, &Prog);
+        if (Prog.ErrorMsg[0])
+            OutputDebugStringA(Prog.ErrorMsg);
+        Ps4GcnFreeProgram(&Prog);
+        return E_FAIL;
+    }
+
+    Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount, LayoutHash, CompileOptions,
+                                 SeparateSrvs, PsLanes, OutVar);
+    Ps4GcnFreeProgram(&Prog);
+    return Hr;
+}
+
+static HRESULT
+Ps4CompileShaderVariant(
+    PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER *Shader, const PS4_GCN_INPUT_ELEMENT *Elems,
+    UINT ElemCount, UINT64 LayoutHash, UINT64 CompileOptions, BOOL SeparateSrvs,
+    const PS4_GCN_PS_LANES *PsLanes, PS4_D3D11_SHADER_VARIANT *OutVar)
+{
+    return Ps4CompileShaderVariantInternal(Dev, Shader, Elems, ElemCount, LayoutHash, CompileOptions,
+                                          SeparateSrvs, PsLanes, NULL, OutVar);
+}
+
+static HRESULT
+Ps4CompilePointEsVariant(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Vs,
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    PS4_D3D11_SHADER_VARIANT *OutVar)
+{
+    PS4_GCN_PROGRAM Prog;
+    const PS4_GCN_INPUT_ELEMENT *Elems = Layout ? Layout->Elements : NULL;
+    UINT ElemCount = Layout ? Layout->NumElements : 0U;
+    HRESULT Hr;
+
+    if (Dev == NULL || Vs == NULL || Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
+        (!Dev->Gs->IsSoGeometry && Dev->Gs->SoEntries != NULL))
+        return E_NOTIMPL;
+
+    ZeroMemory(&Prog, sizeof(Prog));
+    if (Ps4GcnCompileDxbcPointEs(Vs->CodeCopy, Vs->CodeDwords, Elems, ElemCount,
+                                  &Dev->Gs->PointGsLayout, PS4_GCN_VS_SO_DESC_OFFSET, &Prog) != 0)
+    {
+        Ps4DumpFailedDxbc(Vs, 0, &Prog);
+        Ps4GcnFreeProgram(&Prog);
+        return E_NOTIMPL;
+    }
+    Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount,
+                                 Layout ? Layout->LayoutHash : 0ULL,
+                                 0, FALSE, NULL, OutVar);
+    if (SUCCEEDED(Hr))
+        OutVar->IsPointEs = TRUE;
+    Ps4GcnFreeProgram(&Prog);
+    return Hr;
+}
+
+typedef struct _PS4_D3D11_VERTEX_STREAM
+{
+    PS4_D3D11_RESOURCE *Resource;
+    UINT Stride;
+    UINT Offset;
+} PS4_D3D11_VERTEX_STREAM;
+
+static HRESULT
+Ps4ResolveVertexStreams(
+    const PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_ELEMENT_LAYOUT **Layout,
+    PS4_D3D11_ELEMENT_LAYOUT *Remapped,
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_VBS])
+{
+    const PS4_D3D11_ELEMENT_LAYOUT *Source = Dev->InputLayout;
+    UINT Count = Dev->Vs->HasVertexInputs && Source != NULL ? Source->NumElements : 0;
+    UINT StreamCount = 0;
+    UINT i;
+
+    *Layout = Source;
+    for (i = 0; i < Count; ++i)
+    {
+        if (Source->Elements[i].InputSlot >= PS4_3D_MAX_VBS)
+            break;
+    }
+    if (i == Count)
+    {
+        for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+        {
+            Streams[i].Resource = Dev->VertexBuffers[i];
+            Streams[i].Stride = Dev->VertexStrides[i];
+            Streams[i].Offset = Dev->VertexOffsets[i];
+        }
+        return S_OK;
+    }
+
+    /* ANGLE can bind each attribute separately, even when several attributes
+     * share a buffer and stride. Fold these slots into one P43D descriptor. */
+    Remapped->NumElements = Count;
+    for (i = 0; i < Count; ++i)
+    {
+        PS4_GCN_INPUT_ELEMENT *Element = &Remapped->Elements[i];
+        PS4_D3D11_VERTEX_STREAM Stream;
+        UINT Slot = Source->Elements[i].InputSlot;
+        UINT j;
+
+        if (Slot >= PS4_D3D11_MAX_VBS)
+            return E_INVALIDARG;
+        Stream.Resource = Dev->VertexBuffers[Slot];
+        Stream.Stride = Dev->VertexStrides[Slot];
+        Stream.Offset = Dev->VertexOffsets[Slot];
+        if (Stream.Resource == NULL || Stream.Resource->hAllocation == 0 ||
+            Stream.Offset >= Stream.Resource->TotalAllocBytes)
+        {
+            Stream.Resource = NULL;
+            Stream.Stride = 0;
+            Stream.Offset = 0;
+        }
+        for (j = 0; j < StreamCount; ++j)
+        {
+            if (Streams[j].Resource == Stream.Resource && Streams[j].Stride == Stream.Stride)
+                break;
+        }
+        if (j == StreamCount)
+        {
+            if (StreamCount == PS4_3D_MAX_VBS)
+                return E_NOTIMPL;
+            Streams[StreamCount++] = Stream;
+        }
+        else if (Stream.Offset < Streams[j].Offset)
+            Streams[j].Offset = Stream.Offset;
+
+        *Element = Source->Elements[i];
+        Element->InputSlot = j;
+    }
+
+    for (i = 0; i < Count; ++i)
+    {
+        PS4_GCN_INPUT_ELEMENT *Element = &Remapped->Elements[i];
+        const PS4_D3D11_VERTEX_STREAM *Stream = &Streams[Element->InputSlot];
+        if (Stream->Resource != NULL)
+        {
+            UINT Delta = Dev->VertexOffsets[Source->Elements[i].InputSlot] - Stream->Offset;
+            if (Delta > MAXUINT - Element->AlignedByteOffset)
+                return E_INVALIDARG;
+            Element->AlignedByteOffset += Delta;
+        }
+    }
+
+    Remapped->LayoutHash = Ps4HashInputElements(Remapped->Elements, Count);
+    *Layout = Remapped;
+    return S_OK;
+}
+
+static PS4_D3D11_SHADER_VARIANT *
+Ps4ResolveVsVariant(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Vs,
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    UINT64 Options,
+    BOOL SeparateSrvs)
+{
+    UINT i;
+    UINT64 Hash;
+    UINT ElemCount;
+    const PS4_GCN_INPUT_ELEMENT *Elems;
+    PS4_D3D11_SHADER_VARIANT *Slot;
+    BOOL PointEs;
+    HRESULT Hr;
+
+    if (Vs == NULL || !Vs->IsSupportedStage)
+        return NULL;
+    PointEs = Dev->Gs != NULL && Dev->Gs->IsSupportedStage && Dev->Gs->SoEntries == NULL;
+    if (PointEs && (Options != 0 || SeparateSrvs))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return NULL;
+    }
+
+    if (!PointEs && (!Vs->HasVertexInputs || Layout == NULL || Layout->NumElements == 0))
+    {
+        if (Options == 0 && !SeparateSrvs)
+        {
+            if (!Vs->DefaultVariant.Valid)
+            {
+                Hr = Ps4CompileShaderVariant(Dev, Vs, NULL, 0, 0, 0, FALSE, NULL, &Vs->DefaultVariant);
+                if (FAILED(Hr))
+                {
+                    Ps4SetError(Dev, Hr);
+                    return NULL;
+                }
+            }
+            return &Vs->DefaultVariant;
+        }
+        Layout = NULL;
+    }
+
+    Hash = Layout ? Layout->LayoutHash : 0;
+    ElemCount = Layout ? Layout->NumElements : 0;
+    Elems = Layout ? Layout->Elements : NULL;
+
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+    {
+        PS4_D3D11_SHADER_VARIANT *Var = &Vs->Variants[i];
+        if (Var->Valid &&
+            Var->IsPointEs == PointEs &&
+            Var->CompileOptions == Options &&
+            Var->SeparateSrvs == SeparateSrvs &&
+            Var->LayoutHash == Hash &&
+            Var->ElementCount == ElemCount &&
+            (ElemCount == 0 || memcmp(Var->Elements, Elems, ElemCount * sizeof(*Elems)) == 0))
+        {
+            return Var;
+        }
+    }
+
+    /* Cache miss: choose an unused slot or evict round-robin */
+    Slot = NULL;
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+    {
+        if (!Vs->Variants[i].Valid)
+        {
+            Slot = &Vs->Variants[i];
+            break;
+        }
+    }
+    if (Slot == NULL)
+    {
+        Slot = &Vs->Variants[Vs->NextEvictSlot % PS4_D3D11_VS_CACHE_SIZE];
+        Vs->NextEvictSlot = (Vs->NextEvictSlot + 1U) % PS4_D3D11_VS_CACHE_SIZE;
+    }
+
+    Hr = PointEs
+        ? Ps4CompilePointEsVariant(Dev, Vs, Layout, Slot)
+        : Ps4CompileShaderVariant(Dev, Vs, Elems, ElemCount, Hash, Options, SeparateSrvs, NULL, Slot);
+    if (FAILED(Hr))
+    {
+        Ps4SetError(Dev, Hr);
+        return NULL;
+    }
+    return Slot;
+}
+
+static HRESULT
+Ps4ResolvePsVariant(PS4_D3D11_DEVICE *Dev, UINT64 Options, const PS4_GCN_PS_LANES *PsLanes,
+                    PS4_D3D11_SHADER_VARIANT **OutVar)
+{
+    PS4_D3D11_SHADER *Shader = Dev->Ps;
+    const PS4_GCN_PS_LANES Identity = {0};
+    HRESULT Hr;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Shader->Variants); ++i)
+    {
+        PS4_D3D11_SHADER_VARIANT *Var = &Shader->Variants[i];
+        if (Var->Valid && Var->CompileOptions == Options &&
+            memcmp(&Var->PsLanes, PsLanes ? PsLanes : &Identity, sizeof(Var->PsLanes)) == 0)
+        {
+            *OutVar = Var;
+            return S_OK;
+        }
+    }
+
+    *OutVar = &Shader->Variants[Shader->NextEvictSlot];
+    Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, Options, FALSE, PsLanes, *OutVar);
+    if (SUCCEEDED(Hr))
+        Shader->NextEvictSlot = (Shader->NextEvictSlot + 1U) % RTL_NUMBER_OF(Shader->Variants);
+    return Hr;
+}
+
+static HRESULT
+Ps4LinkDrawInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *Vs,
+                        PS4_D3D11_SHADER_VARIANT **Ps, ULONG *Controls, UINT *Count)
+{
+    const PS4_D3D11_SHADER_VARIANT *Var = *Ps;
+    const PS4_D3D11_SHADER *InputShader = Dev->Vs;
+    PS4_GCN_PS_LANES Lanes = {0};
+    BOOL Remap = FALSE;
+    UINT i;
+
+    if (Dev->Gs != NULL && Dev->Gs->SoEntries == NULL && Dev->Gs->IsSupportedStage)
+    {
+        InputShader = Dev->Gs;
+        Vs = &Dev->Gs->GsCopyVsVariant;
+    }
+
+    *Count = Var->ParamCount;
+    for (i = 0; i < Var->ParamCount; ++i)
+    {
+        UCHAR WantedReg = Var->ParamRegMap[i];
+        PS4_GCN_COMPONENT_LINKAGE Plan;
+        PS4_GCN_COMPONENT_LINKAGE_RESULT Result = PS4_GCN_COMPONENT_LINKAGE_LEGACY;
+        UINT Exports[4], Lane, j;
+        ULONG ControlFlags = Var->PsInputCntl[i] &
+                             ~(PS4_3D_PS_CNTL_OFFSET_MASK | PS4_D3D11_PS_CNTL_USE_DEFAULT);
+        BOOL Linked;
+
+        if (WantedReg == 0xFFU)
+        {
+            Controls[i] = Var->PsInputCntl[i];
+            continue;
+        }
+        if (WantedReg != PS4_GCN_PARAM_PRIMITIVE_ID)
+            Result = Ps4GcnPlanComponentLinkage(&InputShader->LinkageSignature,
+                                               &Dev->Ps->LinkageSignature, WantedReg, &Plan);
+        Linked = Result == PS4_GCN_COMPONENT_LINKAGE_DIRECT || Result == PS4_GCN_COMPONENT_LINKAGE_REMAP;
+        for (Lane = 0; Lane < 4U; ++Lane)
+        {
+            UCHAR Reg = Linked ? Plan.SourceRegister[Lane] : WantedReg;
+            if (Linked && !(Plan.PsMask & (1U << Lane)))
+            {
+                Exports[Lane] = UINT_MAX;
+                continue;
+            }
+            for (j = 0; j < Vs->ParamCount; ++j)
+                if (Vs->ParamRegMap[j] == Reg)
+                    break;
+            if (j == Vs->ParamCount)
+                break;
+            Exports[Lane] = j;
+        }
+        if (Result == PS4_GCN_COMPONENT_LINKAGE_DEFAULT || Lane != 4U)
+        {
+            Controls[i] = PS4_D3D11_PS_CNTL_USE_DEFAULT | PS4_3D_PS_CNTL_DEFAULT_VAL(1) |
+                          (Var->PsInputCntl[i] & PS4_3D_PS_CNTL_FLAT_SHADE);
+            continue;
+        }
+        if (Result != PS4_GCN_COMPONENT_LINKAGE_REMAP)
+        {
+            for (Lane = 0; Exports[Lane] == UINT_MAX; ++Lane)
+                ;
+            Controls[i] = Exports[Lane] | ControlFlags;
+            continue;
+        }
+
+        /* Split packed inputs only when their lanes come from different VS exports. */
+        for (Lane = 0; Lane < 4U; ++Lane)
+        {
+            UINT Slot;
+            if (Exports[Lane] == UINT_MAX)
+                continue;
+            for (j = 0; j < Lane; ++j)
+                if (Exports[j] == Exports[Lane])
+                    break;
+            if (j < Lane)
+                Lanes.Input[i][Lane] = Lanes.Input[i][j];
+            else
+            {
+                for (j = 0; j < Lane; ++j)
+                    if (Exports[j] != UINT_MAX)
+                        break;
+                Slot = i;
+                if (j < Lane)
+                {
+                    const ULONG WantedControl = Exports[Lane] | ControlFlags;
+                    for (Slot = 0; Slot < i; ++Slot)
+                        if (Controls[Slot] == WantedControl)
+                            break;
+                    if (Slot == i)
+                    {
+                        for (Slot = Var->ParamCount; Slot < *Count; ++Slot)
+                            if (Controls[Slot] == WantedControl)
+                                break;
+                        if (Slot == *Count)
+                        {
+                            if (*Count >= PS4_GCN_MAX_INTERP_PARAMS)
+                            {
+                                OutputDebugStringA("ps4d3d11: linked PS exceeds the SPI interpolator limit\n");
+                                return E_NOTIMPL;
+                            }
+                            ++*Count;
+                        }
+                    }
+                    Lanes.Input[i][Lane] = (UCHAR)(Slot + 1U);
+                }
+                Controls[Slot] = Exports[Lane] | ControlFlags;
+            }
+        }
+        Lanes.Xor[i] = Ps4GcnPackComponentLinkage(&Plan);
+        Remap = TRUE;
+    }
+
+    return Remap ? Ps4ResolvePsVariant(Dev, Var->CompileOptions, &Lanes, Ps) : S_OK;
+}
+
+static VOID
+Ps4CopySignatures(
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSigs,
+    PS4_D3D11_SHADER *Shader)
+{
+    UINT i;
+
+    Shader->InputSigCount = 0;
+    Shader->OutputSigCount = 0;
+    Shader->HasVertexInputs = FALSE;
+
+    if (pSigs == NULL)
+    {
+        if (Shader->Stage == PS4_GCN_STAGE_VS)
+            Shader->HasVertexInputs = TRUE;
+        return;
+    }
+
+    if (pSigs->pInputSignature != NULL && pSigs->NumInputSignatureEntries > 0)
+    {
+        UINT Count = pSigs->NumInputSignatureEntries;
+        if (Count > PS4_GCN_MAX_SIG_ENTRIES)
+            Count = PS4_GCN_MAX_SIG_ENTRIES;
+        for (i = 0; i < Count; ++i)
+        {
+            Shader->InputSig[i].SystemValue = pSigs->pInputSignature[i].SystemValue;
+            Shader->InputSig[i].Register = pSigs->pInputSignature[i].Register;
+            Shader->InputSig[i].Mask = pSigs->pInputSignature[i].Mask;
+            Shader->InputSig[i].SemanticIndex = i;
+            Shader->InputSig[i].InterpolationMode = 0;
+            if (pSigs->pInputSignature[i].SystemValue == PS4_SV_UNDEFINED)
+                Shader->HasVertexInputs = TRUE;
+        }
+        Shader->InputSigCount = Count;
+    }
+
+    if (pSigs->pOutputSignature != NULL && pSigs->NumOutputSignatureEntries > 0)
+    {
+        UINT Count = pSigs->NumOutputSignatureEntries;
+        if (Count > PS4_GCN_MAX_SIG_ENTRIES)
+            Count = PS4_GCN_MAX_SIG_ENTRIES;
+        for (i = 0; i < Count; ++i)
+        {
+            Shader->OutputSig[i].SystemValue = pSigs->pOutputSignature[i].SystemValue;
+            Shader->OutputSig[i].Register = pSigs->pOutputSignature[i].Register;
+            Shader->OutputSig[i].Mask = pSigs->pOutputSignature[i].Mask;
+            Shader->OutputSig[i].SemanticIndex = i;
+            Shader->OutputSig[i].InterpolationMode = 0;
+        }
+        Shader->OutputSigCount = Count;
+    }
+}
+
+/* ============================================================================
+ * Resource Management (Create, Open, Destroy, Map, Unmap, Update, Copy, Blt)
+ * ============================================================================ */
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateResourceSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATERESOURCE *pCreateResource)
+{
+    (VOID)hDevice;
+    (VOID)pCreateResource;
+    return sizeof(PS4_D3D11_RESOURCE);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateOpenedResourceSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_OPENRESOURCE *pOpenResource)
+{
+    (VOID)hDevice;
+    (VOID)pOpenResource;
+    return sizeof(PS4_D3D11_RESOURCE);
+}
+
+static VOID APIENTRY
+Ps4CreateResource(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATERESOURCE *pCreateResource,
+    D3D10DDI_HRESOURCE hResource,
+    D3D10DDI_HRTRESOURCE hRTResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    D3DDDICB_ALLOCATE Alloc;
+    D3DDDI_ALLOCATIONINFO AllocInfo;
+    SOFTGPU_ALLOCATION_PRIVATE_DATA SoftGpuPriv;
+    PS4_D3D11_SHARED_RESOURCE_DESC SharedDesc;
+    UINT LinearSize = 0;
+    SOFTGPU_LINEAR_ALLOCATION_DATA LinearPrivate;
+    BOOL IsBgrx = FALSE;
+    BOOL IsDepth = FALSE;
+    BOOL UseSoftGpuPrivate = FALSE;
+    BOOL PreferLocalColor;
+    UINT MipLevels;
+    UINT ArraySize;
+    UINT SubCount;
+    UINT Offset = 0;
+    UINT a, m;
+    HRESULT Hr;
+    UINT MsaaPitch = 0, MsaaBytes = 0;
+
+    if (Dev == NULL || Res == NULL || pCreateResource == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    ZeroMemory(Res, sizeof(*Res));
+    Res->hRTResource = hRTResource;
+    Res->Dimension = pCreateResource->ResourceDimension;
+    Res->Usage = pCreateResource->Usage;
+    Res->BindFlags = pCreateResource->BindFlags;
+    Res->MapFlags = pCreateResource->MapFlags;
+    Res->MiscFlags = pCreateResource->MiscFlags;
+    Res->DxgiFormat = pCreateResource->Format;
+    Res->Ps4Format = Ps4DxgiToPs4Format(pCreateResource->Format);
+    Res->BytesPerPixel = Ps4DxgiFormatBpp(pCreateResource->Format);
+    Res->StructureByteStride = pCreateResource->ByteStride;
+    Res->IsBlockCompressed = Ps4DxgiIsBlockCompressed(pCreateResource->Format);
+    Res->IsPrimary = (pCreateResource->pPrimaryDesc != NULL);
+    Res->IsShared = ((pCreateResource->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED) != 0);
+    if (Res->DxgiFormat == DXGI_FORMAT_NV12)
+    {
+        const D3D10DDI_MIPINFO *Mip = pCreateResource->pMipInfoList;
+        if (!Dev->HasUvdDecode || Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+            !Mip || !Mip->TexelWidth || !Mip->TexelHeight ||
+            ((Mip->TexelWidth | Mip->TexelHeight) & 1) ||
+            Mip->TexelWidth > PS4_UVD_H264_HD_WIDTH || Mip->TexelHeight > PS4_UVD_H264_HD_CODED_HEIGHT ||
+            pCreateResource->MipLevels != 1 || pCreateResource->SampleDesc.Count != 1 ||
+            Res->IsPrimary || Res->MiscFlags || pCreateResource->pInitialDataUP ||
+            !((Res->Usage == D3D10_DDI_USAGE_DEFAULT && !Res->MapFlags &&
+               (Res->BindFlags == 0 || Res->BindFlags == D3D11_BIND_DECODER)) ||
+              (Res->Usage == D3D10_DDI_USAGE_STAGING && !Res->BindFlags)))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Res->BytesPerPixel = 1;
+    }
+    IsDepth = ((Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) != 0) ||
+              Ps4IsDepthFormat(Res->DxgiFormat);
+
+    if (pCreateResource->SampleDesc.Count > 1U)
+    {
+        const D3D10DDI_MIPINFO *Mip = pCreateResource->pMipInfoList;
+        UINT Samples = pCreateResource->SampleDesc.Count;
+        if (Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Res->Usage != D3D10_DDI_USAGE_DEFAULT || Res->MapFlags != 0 ||
+            Res->MiscFlags != 0 || Res->IsPrimary || pCreateResource->MipLevels != 1U ||
+            pCreateResource->ArraySize == 0U ||
+            (pCreateResource->SampleDesc.Quality != 0U && pCreateResource->SampleDesc.Quality != UINT_MAX &&
+             !(Dev->HasExperimentalMsaaCenter &&
+               Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+               !Ps4WddmIsMsaaIntegerFormat(Res->Ps4Format) &&
+               pCreateResource->SampleDesc.Quality == PS4_D3D11_CENTER_MULTISAMPLE_PATTERN)) ||
+            pCreateResource->pInitialDataUP != NULL || Mip == NULL)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        /* D3D11_STANDARD_MULTISAMPLE_PATTERN and quality zero use the same positions. */
+        if (IsDepth)
+        {
+            PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
+            ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
+            BOOL DepthSrv = DepthSrvFormat != PS4_3D_FMT_UNKNOWN &&
+                Res->BindFlags == (D3D10_DDI_BIND_DEPTH_STENCIL | D3D10_DDI_BIND_SHADER_RESOURCE) &&
+                pCreateResource->ArraySize == 1U &&
+                pCreateResource->SampleDesc.Quality != PS4_D3D11_CENTER_MULTISAMPLE_PATTERN;
+            UINT Bpp = Res->DxgiFormat == DXGI_FORMAT_D16_UNORM ||
+                       DepthSrvFormat == PS4_3D_FMT_D16_UNORM ? 2U : 4U;
+            if ((!DepthSrv && (!Dev->HasExperimentalMsaaDepth ||
+                 Res->BindFlags != D3D10_DDI_BIND_DEPTH_STENCIL || !Ps4ExperimentalMsaaDepthFormat(Res->DxgiFormat))) ||
+                !Ps4Gfx7LiverpoolDsvMsaaLayout(Mip->TexelWidth, Mip->TexelHeight, Samples, Bpp,
+                                              Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Layout))
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            MsaaPitch = Layout.Z.Pitch * Bpp;
+            MsaaBytes = Layout.AllocationBytes;
+            if (DepthSrv)
+                Res->Ps4Format = DepthSrvFormat;
+        }
+        else
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+            UINT Bpp = Ps4WddmMsaaColorBpp(Res->Ps4Format);
+            const UINT Bindable = D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE;
+            if (!Ps4MsaaColorFormatSupported(Dev, Res->DxgiFormat) ||
+                !Res->BindFlags || (Res->BindFlags & ~Bindable) ||
+                (pCreateResource->ArraySize > 1U &&
+                 ((Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM && Res->DxgiFormat != DXGI_FORMAT_B8G8R8A8_UNORM) ||
+                  (Res->BindFlags != D3D10_DDI_BIND_RENDER_TARGET &&
+                   (!Dev->HasExperimentalMsaaArray || pCreateResource->ArraySize > 2048U)))) ||
+                !Ps4Gfx7LiverpoolColorMsaaLayout(Mip->TexelWidth, Mip->TexelHeight, Samples, Bpp, &Layout))
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            MsaaPitch = Layout.Color.Pitch * Bpp;
+            MsaaBytes = Layout.AllocationBytes;
+        }
+        if (MsaaBytes > UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U) ||
+            (pCreateResource->ArraySize > 1U &&
+             !Ps4MsaaSlicePitch(MsaaBytes, pCreateResource->ArraySize, &MsaaBytes)))
+        {
+            Ps4SetError(Dev, E_OUTOFMEMORY);
+            return;
+        }
+        Res->MsaaSamples = Samples;
+        Res->MsaaCenter = pCreateResource->SampleDesc.Quality == PS4_D3D11_CENTER_MULTISAMPLE_PATTERN;
+    }
+
+    if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+    {
+        UINT AllowedBindFlags = D3D10_DDI_BIND_DEPTH_STENCIL;
+        if (Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS)
+            AllowedBindFlags |= D3D10_DDI_BIND_SHADER_RESOURCE;
+        if ((Res->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D) ||
+            Res->Usage != D3D10_DDI_USAGE_DEFAULT || Res->MapFlags != 0 ||
+            (Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) == 0 ||
+            (Res->BindFlags & ~AllowedBindFlags) != 0 || Res->MiscFlags != 0 ||
+            (pCreateResource->SampleDesc.Count != 1U && !Res->MsaaSamples) || pCreateResource->pInitialDataUP != NULL)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Res->BytesPerPixel = 4U; /* Physical Z plane, with a separate S8 plane. */
+    }
+
+    if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+        Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+    {
+        UINT Width = 0;
+        if (pCreateResource->pMipInfoList != NULL)
+        {
+            Width = pCreateResource->pMipInfoList[0].TexelWidth;
+            if (Width == 0)
+                Width = pCreateResource->pMipInfoList[0].PhysicalWidth;
+        }
+        if (Width == 0)
+            Width = 16;
+
+        Res->MipLevels = 1;
+        Res->ArraySize = 1;
+        Res->SubresourceCount = 1;
+        Res->ByteSize = Width;
+        Res->Subresources = &Res->InlineSubresource;
+        Res->InlineSubresource.Offset = 0;
+        Res->InlineSubresource.Width = Width;
+        Res->InlineSubresource.Height = 1;
+        Res->InlineSubresource.Depth = 1;
+        Res->InlineSubresource.RowPitch = Width;
+        Res->InlineSubresource.SlicePitch = Width;
+        Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
+                                  Ps4IsPitchAlignedForCb(Width, Res->BytesPerPixel);
+        Offset = Ps4AlignUpU32(Width, PS4_D3D11_SURFACE_ALIGN);
+    }
+    else
+    {
+        PS4_GFX7_MIP2D_LEVEL NativeLevels[PS4_GFX7_MIP2D_MAX_LEVELS];
+        ULONG NativeSpan;
+        ULONG BcPitch, BcSpan;
+        BOOL NativeMip2d = FALSE;
+
+        MipLevels = pCreateResource->MipLevels ? pCreateResource->MipLevels : 1U;
+        ArraySize = pCreateResource->ArraySize ? pCreateResource->ArraySize : 1U;
+        SubCount = MipLevels * ArraySize;
+        if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D && ArraySize == 1U &&
+            !Res->IsPrimary && (Res->MiscFlags & ~D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP) == 0U &&
+            (Res->Usage == D3D10_DDI_USAGE_IMMUTABLE || Res->Usage == D3D10_DDI_USAGE_DEFAULT) &&
+            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE &&
+            Ps4WddmIsNativeMip2dColorFormat(Res->Ps4Format) &&
+            pCreateResource->pMipInfoList != NULL && pCreateResource->SampleDesc.Count == 1U)
+        {
+            NativeMip2d = Ps4Gfx7Mip2dLayout(pCreateResource->pMipInfoList[0].TexelWidth,
+                                            pCreateResource->pMipInfoList[0].TexelHeight,
+                                            MipLevels, NativeLevels, &NativeSpan);
+        }
+
+        Res->MipLevels = MipLevels;
+        Res->NativeMip2d = NativeMip2d;
+        Res->BcTiled = Res->IsBlockCompressed &&
+            (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D ||
+             Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
+            MipLevels == 1U && !Res->IsPrimary && Res->MiscFlags == 0U &&
+            (Res->Usage == D3D10_DDI_USAGE_IMMUTABLE || Res->Usage == D3D10_DDI_USAGE_DEFAULT) &&
+            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE && Res->MapFlags == 0U &&
+            pCreateResource->SampleDesc.Count == 1U && pCreateResource->pMipInfoList != NULL &&
+            Ps4Gfx7BcLayout(pCreateResource->pMipInfoList[0].TexelWidth,
+                            pCreateResource->pMipInfoList[0].TexelHeight,
+                            Res->BytesPerPixel, &BcPitch, &BcSpan);
+        Res->BcExpanded = Res->IsBlockCompressed &&
+            (Res->Ps4Format == PS4_3D_FMT_BC1_UNORM || Res->Ps4Format == PS4_3D_FMT_BC1_SRGB ||
+             Res->Ps4Format == PS4_3D_FMT_BC2_UNORM || Res->Ps4Format == PS4_3D_FMT_BC2_SRGB ||
+             Res->Ps4Format == PS4_3D_FMT_BC3_UNORM || Res->Ps4Format == PS4_3D_FMT_BC3_SRGB) &&
+            (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D ||
+             Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
+            !Res->BcTiled && !Res->IsPrimary &&
+            (ArraySize == 1U || Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
+            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE;
+        if (Res->BcExpanded)
+            Res->BcTiled = FALSE;
+        Res->ArraySize = ArraySize;
+        Res->SubresourceCount = SubCount;
+        if (SubCount == 1)
+        {
+            Res->Subresources = &Res->InlineSubresource;
+        }
+        else
+        {
+            Res->Subresources = (PS4_D3D11_SUBRESOURCE *)Ps4Alloc(
+                (SIZE_T)SubCount * sizeof(PS4_D3D11_SUBRESOURCE));
+            if (Res->Subresources == NULL)
+            {
+                Ps4SetError(Dev, E_OUTOFMEMORY);
+                return;
+            }
+        }
+
+        /*
+         * Mip-major layout: all array slices / cube faces of mip level m are
+         * laid out contiguously with uniform stride SlicePitch (256B aligned)
+         * so CIK SQ_RSRC_IMG_1D_ARRAY / 2D_ARRAY / CUBE descriptors can sample
+         * any FirstArraySlice..ArraySize slice range directly for non-MSAA textures.
+         */
+        for (m = 0; m < MipLevels; ++m)
+        {
+            UINT w = 1, h = 1, d = 1;
+            UINT RowPitch;
+            UINT SlicePitch;
+
+            if (pCreateResource->pMipInfoList != NULL)
+            {
+                w = pCreateResource->pMipInfoList[m].TexelWidth;
+                h = pCreateResource->pMipInfoList[m].TexelHeight;
+                d = pCreateResource->pMipInfoList[m].TexelDepth;
+            }
+            if (w == 0) w = 1;
+            if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D || h == 0) h = 1;
+            if (Res->Dimension != D3D10DDIRESOURCE_TEXTURE3D || d == 0) d = 1;
+
+            if (Res->MsaaSamples)
+            {
+                RowPitch = MsaaPitch;
+                SlicePitch = MsaaBytes;
+            }
+            else if (NativeMip2d)
+            {
+                UINT End = m + 1U < MipLevels ? NativeLevels[m + 1U].Offset : NativeSpan;
+                Offset = NativeLevels[m].Offset;
+                RowPitch = NativeLevels[m].PitchBytes;
+                SlicePitch = End - Offset;
+            }
+            else if (Res->BcExpanded)
+            {
+                RowPitch = Ps4AlignUpU32(w * 4U, PS4_D3D11_SURFACE_ALIGN);
+                SlicePitch = Ps4AlignUpU32(RowPitch * h, PS4_D3D11_SURFACE_ALIGN);
+                Offset = Ps4AlignUpU32(Offset, PS4_D3D11_SURFACE_ALIGN);
+            }
+            else if (Res->BcTiled)
+            {
+                RowPitch = BcPitch;
+                SlicePitch = BcSpan;
+            }
+            else
+            {
+                RowPitch = Ps4AlignTextureRowPitch(w, Res->BytesPerPixel, Res->IsBlockCompressed);
+                SlicePitch = Res->DxgiFormat == DXGI_FORMAT_NV12 ? RowPitch * (h + h / 2) :
+                    Ps4CalcSubresourceSlicePitch(
+                    w, h, RowPitch, Res->BytesPerPixel,
+                    Res->DxgiFormat, Res->Ps4Format, IsDepth, Res->IsBlockCompressed);
+                SlicePitch = Ps4AlignUpU32(SlicePitch, PS4_D3D11_SURFACE_ALIGN);
+                Offset = Ps4AlignUpU32(Offset, PS4_D3D11_SURFACE_ALIGN);
+            }
+
+            {
+                UINT64 Limit = (UINT64)UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U);
+                UINT64 End;
+                if (!Ps4Gfx7ArraySpan(Offset, SlicePitch, ArraySize, d, &End) ||
+                    End > Limit)
+                {
+                    if (Res->Subresources != &Res->InlineSubresource)
+                        Ps4Free(Res->Subresources);
+                    Res->Subresources = NULL;
+                    Ps4SetError(Dev, E_OUTOFMEMORY);
+                    return;
+                }
+            }
+
+            for (a = 0; a < ArraySize; ++a)
+            {
+                UINT SubIdx = m + a * MipLevels;
+                PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[SubIdx];
+
+                Sub->Offset = Offset;
+                Sub->Width = w;
+                Sub->Height = h;
+                Sub->Depth = d;
+                Sub->RowPitch = RowPitch;
+                Sub->SlicePitch = SlicePitch;
+
+                Offset += SlicePitch * d;
+            }
+        }
+        Res->ByteSize = Offset;
+        Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
+                                  Ps4IsPitchAlignedForCb(
+                                      Res->Subresources[0].RowPitch, Res->BytesPerPixel);
+    }
+
+    /* Use the linear VRAM preference only for private GPU color textures,
+     * not resources used for display, sharing, GDI, or CPU mapping. */
+    PreferLocalColor = !Res->IsPrimary && !Res->IsShared && Res->MiscFlags == 0 &&
+        Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D &&
+        (Res->Usage == D3D10_DDI_USAGE_DEFAULT ||
+         Res->Usage == D3D10_DDI_USAGE_IMMUTABLE) && Res->MapFlags == 0 &&
+        !Res->MsaaSamples &&
+        Res->BindFlags != 0 &&
+        !(Res->BindFlags & ~(D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE)) &&
+        !IsDepth && Res->Ps4Format != PS4_3D_FMT_UNKNOWN;
+
+    /*
+     * Single-mip single-slice 2D BGRA8/BGRX8 surfaces use SOFTGPU_ALLOCATION_PRIVATE_DATA
+     * so they are directly compatible with WDDM Present, GDI, and DWM shared surface
+     * validation (SoftGpuDdiCreateAllocation / SoftGpuValidateSurfaceOpen).
+     */
+    if (!PreferLocalColor && !IsDepth && !Res->MsaaSamples &&
+        Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D &&
+        Res->MipLevels == 1 &&
+        Res->ArraySize == 1 &&
+        Ps4IsBgraOrBgrxFormat(Res->DxgiFormat, &IsBgrx) &&
+        Res->Subresources[0].Width >= 1 &&
+        Res->Subresources[0].Width <= 8192 &&
+        Res->Subresources[0].Height >= 1 &&
+        Res->Subresources[0].Height <= 8192 &&
+        Res->Subresources[0].RowPitch <= SOFTGPU_MAX_DISPLAY_PITCH)
+    {
+        UseSoftGpuPrivate = TRUE;
+    }
+
+    ZeroMemory(&AllocInfo, sizeof(AllocInfo));
+    ZeroMemory(&Alloc, sizeof(Alloc));
+
+    if (UseSoftGpuPrivate)
+    {
+        ZeroMemory(&SoftGpuPriv, sizeof(SoftGpuPriv));
+        SoftGpuPriv.Width = Res->Subresources[0].Width;
+        SoftGpuPriv.Height = Res->Subresources[0].Height;
+        SoftGpuPriv.BitsPerPixel = 32;
+        SoftGpuPriv.Magic = SOFTGPU_ALLOCATION_PRIVATE_MAGIC;
+        SoftGpuPriv.Version = SOFTGPU_ALLOCATION_PRIVATE_VERSION;
+        SoftGpuPriv.Pitch = Res->Subresources[0].RowPitch;
+        SoftGpuPriv.Format = IsBgrx ? D3DDDIFMT_X8R8G8B8 : D3DDDIFMT_A8R8G8B8;
+        SoftGpuPriv.StorageHeight = Res->Subresources[0].Height;
+        SoftGpuPriv.PlaneCount = 1;
+        SoftGpuPriv.PlaneOffsets[0] = 0;
+        SoftGpuPriv.PlanePitches[0] = Res->Subresources[0].RowPitch;
+
+        AllocInfo.pPrivateDriverData = &SoftGpuPriv;
+        AllocInfo.PrivateDriverDataSize = sizeof(SoftGpuPriv);
+        Res->HasSoftGpuPrivate = TRUE;
+        Res->TotalAllocBytes = Ps4AlignUpU32(
+            SoftGpuPriv.Pitch * SoftGpuPriv.Height, PS4_D3D11_PAGE_SIZE);
+    }
+    else
+    {
+        LinearSize = Ps4AlignUpU32(
+            Offset ? Offset : PS4_D3D11_PAGE_SIZE, PS4_D3D11_PAGE_SIZE);
+        AllocInfo.pPrivateDriverData = &LinearSize;
+        AllocInfo.PrivateDriverDataSize = sizeof(LinearSize);
+        if (PreferLocalColor ||
+            (pCreateResource->pPrimaryDesc == NULL && !Res->IsShared &&
+             Res->Dimension == D3D10DDIRESOURCE_BUFFER &&
+             Res->Usage == D3D10_DDI_USAGE_DEFAULT && Res->MapFlags == 0))
+        {
+            LinearPrivate.Size = LinearSize;
+            LinearPrivate.Magic = SOFTGPU_LINEAR_VRAM_PREFERRED_MAGIC;
+            AllocInfo.pPrivateDriverData = &LinearPrivate;
+            AllocInfo.PrivateDriverDataSize = sizeof(LinearPrivate);
+        }
+        Res->TotalAllocBytes = LinearSize;
+    }
+
+    if (pCreateResource->pPrimaryDesc != NULL)
+    {
+        AllocInfo.Flags.Primary = 1;
+        AllocInfo.VidPnSourceId = pCreateResource->pPrimaryDesc->VidPnSourceId;
+    }
+
+    if (Res->IsShared)
+    {
+        ZeroMemory(&SharedDesc, sizeof(SharedDesc));
+        SharedDesc.Magic = PS4_D3D11_SHARED_DESC_MAGIC;
+        SharedDesc.Version = PS4_D3D11_SHARED_DESC_VERSION;
+        SharedDesc.ResourceDimension = (ULONG)Res->Dimension;
+        SharedDesc.DxgiFormat = (ULONG)Res->DxgiFormat;
+        SharedDesc.Width = Res->Subresources[0].Width;
+        SharedDesc.Height = Res->Subresources[0].Height;
+        SharedDesc.Depth = Res->Subresources[0].Depth;
+        SharedDesc.MipLevels = Res->MipLevels;
+        SharedDesc.ArraySize = Res->ArraySize;
+        SharedDesc.RowPitch = Res->Subresources[0].RowPitch;
+        SharedDesc.ByteSize = Res->ByteSize;
+        Alloc.pPrivateDriverData = &SharedDesc;
+        Alloc.PrivateDriverDataSize = sizeof(SharedDesc);
+    }
+
+    Alloc.hResource = hRTResource.handle;
+    Alloc.NumAllocations = 1;
+    Alloc.pAllocationInfo = &AllocInfo;
+
+    Hr = Dev->KTCallbacks.pfnAllocateCb(Dev->hRTDevice.handle, &Alloc);
+    if (FAILED(Hr))
+    {
+        if (Res->Subresources != &Res->InlineSubresource)
+        {
+            Ps4Free(Res->Subresources);
+            Res->Subresources = NULL;
+        }
+        Ps4SetError(Dev, Hr);
+        return;
+    }
+
+    Res->hKMResource = Alloc.hKMResource;
+    Res->hAllocation = AllocInfo.hAllocation;
+
+    /* Enable a 4-slot rename ring for non-shared dynamic buffers to avoid GPU stalls. */
+    if ((Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+         Res->Dimension == D3D11DDIRESOURCE_BUFFEREX) &&
+        Res->Usage == D3D10_DDI_USAGE_DYNAMIC &&
+        !Res->IsShared && !Res->IsPrimary)
+    {
+        Res->DynamicRingEnabled = TRUE;
+        Res->DynamicSlotIndex = 0;
+        Res->DynamicSlotCount = 1;
+        Res->DynamicRing[0].hAllocation = Res->hAllocation;
+        Res->DynamicRing[0].LastQueuedBatch = 0;
+    }
+
+    /* Upload initial subresource data if supplied */
+    if (pCreateResource->pInitialDataUP != NULL)
+    {
+        VOID *BasePtr = NULL;
+        Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+        if (FAILED(Hr) || BasePtr == NULL)
+        {
+            Ps4SetError(Dev, FAILED(Hr) ? Hr : E_FAIL);
+            return;
+        }
+
+        for (m = 0; m < Res->SubresourceCount; ++m)
+        {
+            const D3D10_DDIARG_SUBRESOURCE_UP *Init = &pCreateResource->pInitialDataUP[m];
+            const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[m];
+            BYTE *DstBase = (BYTE *)BasePtr + Sub->Offset;
+            const BYTE *SrcBase = (const BYTE *)Init->pSysMem;
+            UINT z, y;
+
+            if (SrcBase == NULL)
+                continue;
+
+            if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+                Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+            {
+                memcpy(DstBase, SrcBase, Sub->Width);
+            }
+            else
+            {
+                UINT ElemsX = Res->IsBlockCompressed ? ((Sub->Width + 3U) / 4U) : Sub->Width;
+                UINT ElemsY = Res->IsBlockCompressed ? ((Sub->Height + 3U) / 4U) : Sub->Height;
+                UINT RowBytes;
+                UINT SrcPitch;
+                UINT SrcSlicePitch;
+
+                if (ElemsX == 0) ElemsX = 1;
+                if (ElemsY == 0) ElemsY = 1;
+                RowBytes = ElemsX * Res->BytesPerPixel;
+                SrcPitch = Init->SysMemPitch ? Init->SysMemPitch : RowBytes;
+                SrcSlicePitch = Init->SysMemSlicePitch ? Init->SysMemSlicePitch : (SrcPitch * ElemsY);
+
+                if (RowBytes > Sub->RowPitch)
+                    RowBytes = Sub->RowPitch;
+
+                for (z = 0; z < Sub->Depth; ++z)
+                {
+                    const BYTE *SrcSlice = SrcBase + (SIZE_T)z * SrcSlicePitch;
+                    BYTE *DstSlice = DstBase + (SIZE_T)z * Sub->SlicePitch;
+                    if (Res->BcExpanded)
+                        Ps4ExpandBc123Blocks(DstSlice, Sub->RowPitch, 0, 0,
+                                           Sub->Width, Sub->Height, SrcSlice, SrcPitch,
+                                           ElemsX, ElemsY, Res->Ps4Format);
+                    else if (Res->BcTiled)
+                        Ps4UploadBcBlocks(DstSlice, Sub->RowPitch, 0, 0, SrcSlice,
+                                          SrcPitch, ElemsX, ElemsY, Res->BytesPerPixel);
+                    else
+                    {
+                        for (y = 0; y < ElemsY; ++y)
+                            memcpy(DstSlice + (SIZE_T)y * Sub->RowPitch,
+                                   SrcSlice + (SIZE_T)y * SrcPitch, RowBytes);
+                    }
+                }
+            }
+        }
+
+        Ps4UnlockAllocation(Dev, Res->hAllocation);
+    }
+}
+
+static VOID APIENTRY
+Ps4OpenResource(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_OPENRESOURCE *pOpenResource,
+    D3D10DDI_HRESOURCE hResource,
+    D3D10DDI_HRTRESOURCE hRTResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    const D3DDDI_OPENALLOCATIONINFO *OpenInfo;
+    const SOFTGPU_ALLOCATION_PRIVATE_DATA *SoftGpuPriv = NULL;
+    const PS4_D3D11_SHARED_RESOURCE_DESC *SharedDesc = NULL;
+
+    if (Dev == NULL || Res == NULL || pOpenResource == NULL ||
+        pOpenResource->NumAllocations == 0 ||
+        pOpenResource->pOpenAllocationInfo == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    OpenInfo = &pOpenResource->pOpenAllocationInfo[0];
+
+    ZeroMemory(Res, sizeof(*Res));
+    Res->hRTResource = hRTResource;
+    Res->hKMResource = pOpenResource->hKMResource.handle;
+    Res->hAllocation = OpenInfo->hAllocation;
+    Res->Usage = D3D10_DDI_USAGE_DEFAULT;
+    Res->BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET;
+    Res->MiscFlags = D3D10_DDI_RESOURCE_MISC_SHARED;
+    Res->IsShared = TRUE;
+    Res->IsOpened = TRUE;
+    Res->Subresources = &Res->InlineSubresource;
+
+    if (OpenInfo->pPrivateDriverData != NULL &&
+        OpenInfo->PrivateDriverDataSize >= SOFTGPU_ALLOCATION_PRIVATE_VERSION_1_SIZE)
+    {
+        const SOFTGPU_ALLOCATION_PRIVATE_DATA *Candidate =
+            (const SOFTGPU_ALLOCATION_PRIVATE_DATA *)OpenInfo->pPrivateDriverData;
+        if (Candidate->Magic == SOFTGPU_ALLOCATION_PRIVATE_MAGIC &&
+            Candidate->Version >= SOFTGPU_ALLOCATION_PRIVATE_VERSION_1 &&
+            Candidate->Version <= SOFTGPU_ALLOCATION_PRIVATE_VERSION)
+        {
+            SoftGpuPriv = Candidate;
+        }
+    }
+
+    if (pOpenResource->pPrivateDriverData != NULL &&
+        pOpenResource->PrivateDriverDataSize >= sizeof(PS4_D3D11_SHARED_RESOURCE_DESC))
+    {
+        const PS4_D3D11_SHARED_RESOURCE_DESC *Candidate =
+            (const PS4_D3D11_SHARED_RESOURCE_DESC *)pOpenResource->pPrivateDriverData;
+        if (Candidate->Magic == PS4_D3D11_SHARED_DESC_MAGIC &&
+            Candidate->Version == PS4_D3D11_SHARED_DESC_VERSION)
+        {
+            SharedDesc = Candidate;
+        }
+    }
+
+    if (SoftGpuPriv != NULL)
+    {
+        UINT Width = SoftGpuPriv->Width ? SoftGpuPriv->Width : 1U;
+        UINT Height = SoftGpuPriv->Height ? SoftGpuPriv->Height : 1U;
+        UINT Bpp = (SoftGpuPriv->BitsPerPixel >= 8U) ? (SoftGpuPriv->BitsPerPixel / 8U) : 4U;
+        UINT MinPitch = Width * Bpp;
+        UINT Pitch = MinPitch;
+        UINT StorageHeight = Height;
+        DXGI_FORMAT Fmt = (SoftGpuPriv->Format == D3DDDIFMT_X8R8G8B8)
+            ? DXGI_FORMAT_B8G8R8X8_UNORM
+            : DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        if (SoftGpuPriv->Version >= SOFTGPU_ALLOCATION_PRIVATE_VERSION_2 &&
+            OpenInfo->PrivateDriverDataSize >= SOFTGPU_ALLOCATION_PRIVATE_VERSION_2_SIZE)
+        {
+            if (SoftGpuPriv->Pitch >= MinPitch)
+                Pitch = SoftGpuPriv->Pitch;
+            if (SoftGpuPriv->StorageHeight >= Height)
+                StorageHeight = SoftGpuPriv->StorageHeight;
+        }
+        else if (SoftGpuPriv->Pitch >= MinPitch &&
+                 SoftGpuPriv->Pitch <= SOFTGPU_MAX_DISPLAY_PITCH)
+        {
+            Pitch = SoftGpuPriv->Pitch;
+        }
+
+        if (SharedDesc != NULL && SharedDesc->DxgiFormat != DXGI_FORMAT_UNKNOWN)
+            Fmt = (DXGI_FORMAT)SharedDesc->DxgiFormat;
+
+        Res->Dimension = D3D10DDIRESOURCE_TEXTURE2D;
+        Res->DxgiFormat = Fmt;
+        Res->Ps4Format = Ps4DxgiToPs4Format(Fmt);
+        Res->BytesPerPixel = Bpp;
+        Res->MipLevels = 1;
+        Res->ArraySize = 1;
+        Res->SubresourceCount = 1;
+        Res->HasSoftGpuPrivate = TRUE;
+        Res->InlineSubresource.Offset = 0;
+        Res->InlineSubresource.Width = Width;
+        Res->InlineSubresource.Height = Height;
+        Res->InlineSubresource.Depth = 1;
+        Res->InlineSubresource.RowPitch = Pitch;
+        Res->InlineSubresource.SlicePitch = Pitch * Height;
+        Res->ByteSize = Pitch * StorageHeight;
+        Res->TotalAllocBytes = Ps4AlignUpU32(Res->ByteSize, PS4_D3D11_PAGE_SIZE);
+        Res->PitchAlignedForRtv = Ps4IsPitchAlignedForCb(Pitch, Bpp);
+    }
+    else if (SharedDesc != NULL)
+    {
+        UINT BaseWidth = SharedDesc->Width ? SharedDesc->Width : 1U;
+        UINT BaseHeight = SharedDesc->Height ? SharedDesc->Height : 1U;
+        UINT BaseDepth = SharedDesc->Depth ? SharedDesc->Depth : 1U;
+        UINT MipLevels = SharedDesc->MipLevels ? SharedDesc->MipLevels : 1U;
+        UINT ArraySize = SharedDesc->ArraySize ? SharedDesc->ArraySize : 1U;
+        BOOL IsDepth;
+
+        Res->Dimension = (D3D10DDIRESOURCE_TYPE)SharedDesc->ResourceDimension;
+        Res->DxgiFormat = (DXGI_FORMAT)SharedDesc->DxgiFormat;
+        Res->Ps4Format = Ps4DxgiToPs4Format(Res->DxgiFormat);
+        if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Res->BytesPerPixel = Ps4DxgiFormatBpp(Res->DxgiFormat);
+        Res->IsBlockCompressed = Ps4DxgiIsBlockCompressed(Res->DxgiFormat);
+        IsDepth = Ps4IsDepthFormat(Res->DxgiFormat);
+        if (IsDepth)
+            Res->BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_DEPTH_STENCIL;
+
+        if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+            Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+        {
+            Res->MipLevels = 1;
+            Res->ArraySize = 1;
+            Res->SubresourceCount = 1;
+            Res->Subresources = &Res->InlineSubresource;
+            Res->InlineSubresource.Offset = 0;
+            Res->InlineSubresource.Width = BaseWidth;
+            Res->InlineSubresource.Height = 1;
+            Res->InlineSubresource.Depth = 1;
+            Res->InlineSubresource.RowPitch = BaseWidth;
+            Res->InlineSubresource.SlicePitch = BaseWidth;
+            Res->ByteSize = SharedDesc->ByteSize ? SharedDesc->ByteSize : BaseWidth;
+            Res->TotalAllocBytes = Ps4AlignUpU32(Res->ByteSize, PS4_D3D11_PAGE_SIZE);
+            Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
+                                      Ps4IsPitchAlignedForCb(BaseWidth, Res->BytesPerPixel);
+        }
+        else
+        {
+            UINT SubCount;
+            UINT Offset = 0;
+            UINT a, m;
+
+            if (MipLevels > 16U)
+                MipLevels = 16U;
+            if (ArraySize > 2048U)
+                ArraySize = 2048U;
+            SubCount = MipLevels * ArraySize;
+
+            Res->MipLevels = MipLevels;
+            Res->ArraySize = ArraySize;
+            Res->SubresourceCount = SubCount;
+            if (SubCount == 1U)
+            {
+                Res->Subresources = &Res->InlineSubresource;
+            }
+            else
+            {
+                Res->Subresources = (PS4_D3D11_SUBRESOURCE *)Ps4Alloc(
+                    (SIZE_T)SubCount * sizeof(PS4_D3D11_SUBRESOURCE));
+                if (Res->Subresources == NULL)
+                {
+                    Res->Subresources = &Res->InlineSubresource;
+                    Res->SubresourceCount = 1;
+                    Ps4SetError(Dev, E_OUTOFMEMORY);
+                    return;
+                }
+            }
+
+            for (m = 0; m < MipLevels; ++m)
+            {
+                UINT w = (BaseWidth >> m);
+                UINT h = (Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D) ? 1U : (BaseHeight >> m);
+                UINT d = (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D) ? (BaseDepth >> m) : 1U;
+                UINT ElemsX;
+                UINT RowPitch;
+                UINT SlicePitch;
+
+                if (w == 0U) w = 1U;
+                if (h == 0U) h = 1U;
+                if (d == 0U) d = 1U;
+
+                ElemsX = Res->IsBlockCompressed ? ((w + 3U) / 4U) : w;
+                if (ElemsX == 0U) ElemsX = 1U;
+
+                if (m == 0U && SharedDesc->RowPitch >= ElemsX * Res->BytesPerPixel)
+                    RowPitch = SharedDesc->RowPitch;
+                else
+                    RowPitch = Ps4AlignTextureRowPitch(w, Res->BytesPerPixel, Res->IsBlockCompressed);
+
+                SlicePitch = Ps4CalcSubresourceSlicePitch(
+                    w, h, RowPitch, Res->BytesPerPixel,
+                    Res->DxgiFormat, Res->Ps4Format, IsDepth, Res->IsBlockCompressed);
+                SlicePitch = Ps4AlignUpU32(SlicePitch, PS4_D3D11_SURFACE_ALIGN);
+
+                Offset = Ps4AlignUpU32(Offset, PS4_D3D11_SURFACE_ALIGN);
+                for (a = 0; a < ArraySize; ++a)
+                {
+                    UINT SubIdx = m + a * MipLevels;
+                    PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[SubIdx];
+
+                    Sub->Offset = Offset;
+                    Sub->Width = w;
+                    Sub->Height = h;
+                    Sub->Depth = d;
+                    Sub->RowPitch = RowPitch;
+                    Sub->SlicePitch = SlicePitch;
+
+                    Offset += SlicePitch * d;
+                }
+            }
+
+            Res->ByteSize = (SharedDesc->ByteSize > Offset) ? SharedDesc->ByteSize : Offset;
+            Res->TotalAllocBytes = Ps4AlignUpU32(Res->ByteSize, PS4_D3D11_PAGE_SIZE);
+            Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
+                                      Ps4IsPitchAlignedForCb(
+                                          Res->Subresources[0].RowPitch, Res->BytesPerPixel);
+        }
+    }
+    else if (OpenInfo->pPrivateDriverData != NULL &&
+             OpenInfo->PrivateDriverDataSize >= sizeof(UINT))
+    {
+        UINT LinearSize = *(const UINT *)OpenInfo->pPrivateDriverData;
+        if (LinearSize == 0)
+            LinearSize = PS4_D3D11_PAGE_SIZE;
+
+        Res->Dimension = D3D10DDIRESOURCE_BUFFER;
+        Res->DxgiFormat = DXGI_FORMAT_UNKNOWN;
+        Res->Ps4Format = PS4_3D_FMT_UNKNOWN;
+        Res->BytesPerPixel = 1;
+        Res->MipLevels = 1;
+        Res->ArraySize = 1;
+        Res->SubresourceCount = 1;
+        Res->InlineSubresource.Offset = 0;
+        Res->InlineSubresource.Width = LinearSize;
+        Res->InlineSubresource.Height = 1;
+        Res->InlineSubresource.Depth = 1;
+        Res->InlineSubresource.RowPitch = LinearSize;
+        Res->InlineSubresource.SlicePitch = LinearSize;
+        Res->ByteSize = LinearSize;
+        Res->TotalAllocBytes = Ps4AlignUpU32(LinearSize, PS4_D3D11_PAGE_SIZE);
+        Res->PitchAlignedForRtv = FALSE;
+    }
+    else
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+    }
+}
+
+static VOID APIENTRY
+Ps4DestroyResource(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Res == NULL)
+        return;
+
+    /* Flush any pending commands that still reference this resource or its dynamic ring */
+    if (Dev->CommandOffset > 0)
+    {
+        BOOL NeedFlush = (Res->LastQueuedBatch == Dev->CurrentBatch);
+        if (!NeedFlush && Res->DynamicRingEnabled)
+        {
+            for (i = 0; i < Res->DynamicSlotCount; ++i)
+            {
+                if (Res->DynamicRing[i].LastQueuedBatch == Dev->CurrentBatch)
+                {
+                    NeedFlush = TRUE;
+                    break;
+                }
+            }
+        }
+        if (NeedFlush)
+            (VOID)Ps4FlushCommandBuffer(Dev);
+    }
+
+    if (Res->IsMapped && Res->MappedAllocation != 0)
+    {
+        Ps4UnlockAllocation(Dev, Res->MappedAllocation);
+        Res->IsMapped = FALSE;
+        Res->MapRefCount = 0;
+        Res->MappedPtr = NULL;
+        Res->MappedAllocation = 0;
+    }
+
+    /* Unbind dangling references in device state */
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+        if (Dev->SoTargets[i] == Res)
+        {
+            Dev->SoTargets[i] = NULL;
+            Dev->SoOffsetBytes[i] = 0;
+        }
+    Ps4DeallocateStandalone(Dev, Res->hSoCursor);
+    Res->hSoCursor = 0;
+    for (i = 0; i < PS4_D3D11_MAX_VBS; ++i)
+        if (Dev->VertexBuffers[i] == Res) Dev->VertexBuffers[i] = NULL;
+    if (Dev->IndexBuffer == Res)
+        Dev->IndexBuffer = NULL;
+    for (i = 0; i < PS4_D3D11_MAX_CBS; ++i)
+    {
+        if (Dev->VsConstantBuffers[i] == Res) Dev->VsConstantBuffers[i] = NULL;
+        if (Dev->GsConstantBuffers[i] == Res) Dev->GsConstantBuffers[i] = NULL;
+        if (Dev->HsConstantBuffers[i] == Res) Dev->HsConstantBuffers[i] = NULL;
+        if (Dev->DsConstantBuffers[i] == Res) Dev->DsConstantBuffers[i] = NULL;
+        if (Dev->PsConstantBuffers[i] == Res) Dev->PsConstantBuffers[i] = NULL;
+        if (Dev->CsConstantBuffers[i] == Res) Dev->CsConstantBuffers[i] = NULL;
+    }
+
+    /* Destroy extra standalone allocations from the dynamic rename ring (slots 1..N-1) */
+    if (Res->DynamicRingEnabled)
+    {
+        for (i = 1; i < Res->DynamicSlotCount; ++i)
+        {
+            if (Res->DynamicRing[i].hAllocation != 0)
+            {
+                Ps4DeallocateStandalone(Dev, Res->DynamicRing[i].hAllocation);
+                Res->DynamicRing[i].hAllocation = 0;
+            }
+        }
+    }
+
+    /* Deallocate primary resource allocation via runtime resource handle */
+    if (Res->hRTResource.handle != NULL && Dev->KTCallbacks.pfnDeallocateCb != NULL)
+    {
+        D3DDDICB_DEALLOCATE Dealloc;
+        ZeroMemory(&Dealloc, sizeof(Dealloc));
+        Dealloc.hResource = Res->hRTResource.handle;
+        (VOID)Dev->KTCallbacks.pfnDeallocateCb(Dev->hRTDevice.handle, &Dealloc);
+    }
+    else if (Res->hAllocation != 0)
+    {
+        Ps4DeallocateStandalone(Dev, Res->hAllocation);
+    }
+
+    if (Res->Subresources != NULL && Res->Subresources != &Res->InlineSubresource)
+        Ps4Free(Res->Subresources);
+
+    Res->Subresources = NULL;
+    Res->hAllocation = 0;
+    Res->hKMResource = 0;
+}
+
+static VOID APIENTRY
+Ps4ResourceMap(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hResource,
+    UINT Subresource,
+    D3D10_DDI_MAP MapType,
+    UINT MapFlags,
+    D3D10DDI_MAPPED_SUBRESOURCE *pMappedResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    const PS4_D3D11_SUBRESOURCE *Sub;
+    BOOL DoNotWait = ((MapFlags & PS4_D3D10_MAP_FLAG_DONOTWAIT) != 0);
+    BOOL ReadOnly = (MapType == D3D10_DDI_MAP_READ);
+    BOOL WriteOnly = (MapType == D3D10_DDI_MAP_WRITE ||
+                      MapType == D3D10_DDI_MAP_WRITE_DISCARD ||
+                      MapType == D3D10_DDI_MAP_WRITE_NOOVERWRITE);
+    BOOL IgnoreSync = (MapType == D3D10_DDI_MAP_WRITE_NOOVERWRITE);
+    VOID *BasePtr = NULL;
+    D3DKMT_HANDLE MapAllocation;
+    UINT MapSlot;
+    HRESULT Hr;
+
+    if (Dev == NULL || Res == NULL || pMappedResource == NULL ||
+        Subresource >= Res->SubresourceCount || Res->BcTiled || Res->MsaaSamples)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Sub = &Res->Subresources[Subresource];
+
+    if (Res->IsMapped && Res->MappedPtr != NULL)
+    {
+        Res->MapRefCount++;
+        pMappedResource->pData = (BYTE *)Res->MappedPtr + Sub->Offset;
+        pMappedResource->RowPitch = Sub->RowPitch;
+        pMappedResource->DepthPitch = Sub->SlicePitch;
+        return;
+    }
+
+    MapAllocation = Res->hAllocation;
+    MapSlot = Res->DynamicSlotIndex;
+    if (MapType == D3D10_DDI_MAP_WRITE_DISCARD && Res->DynamicRingEnabled)
+    {
+        MapSlot = (MapSlot + 1U) % PS4_D3D11_DYNAMIC_RING_SIZE;
+
+        if (MapSlot >= Res->DynamicSlotCount)
+        {
+            D3DKMT_HANDLE NewAlloc = 0;
+            if (SUCCEEDED(Ps4AllocateStandaloneLinear(Dev, Res->TotalAllocBytes, &NewAlloc, NULL)))
+            {
+                Res->DynamicRing[MapSlot].hAllocation = NewAlloc;
+                Res->DynamicRing[MapSlot].LastQueuedBatch = 0;
+                Res->DynamicSlotCount = MapSlot + 1U;
+            }
+            else
+            {
+                MapSlot = 0;
+            }
+        }
+
+        MapAllocation = Res->DynamicRing[MapSlot].hAllocation;
+        if (Dev->CommandOffset > 0 &&
+            Res->DynamicRing[MapSlot].LastQueuedBatch == Dev->CurrentBatch &&
+            FAILED(Ps4FlushCommandBuffer(Dev)))
+        {
+            return;
+        }
+    }
+    else if (!IgnoreSync && Dev->CommandOffset > 0 &&
+             (ReadOnly || MapType == D3D10_DDI_MAP_READWRITE ||
+              Res->LastQueuedBatch == Dev->CurrentBatch))
+    {
+        /*
+         * Flush queued commands referencing this resource before CPU read or
+         * destructive write so unsubmitted draws do not see overwritten data
+         * and CPU reads see freshly rendered pixels.
+         */
+        if (FAILED(Ps4FlushCommandBuffer(Dev)))
+            return;
+    }
+
+    Hr = Ps4LockAllocation(Dev, MapAllocation, ReadOnly, WriteOnly, DoNotWait, IgnoreSync, &BasePtr);
+    if (FAILED(Hr))
+    {
+        if (Ps4IsWasStillDrawing(Hr))
+            Ps4SetError(Dev, PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+        else
+            Ps4SetError(Dev, Hr);
+        return;
+    }
+
+    Res->DynamicSlotIndex = MapSlot;
+    Res->hAllocation = MapAllocation;
+    Res->IsMapped = TRUE;
+    Res->MapRefCount = 1;
+    Res->MappedSubresource = Subresource;
+    Res->MappedAllocation = MapAllocation;
+    Res->MappedPtr = BasePtr;
+
+    pMappedResource->pData = (BYTE *)BasePtr + Sub->Offset;
+    pMappedResource->RowPitch = Sub->RowPitch;
+    pMappedResource->DepthPitch = Sub->SlicePitch;
+}
+
+static VOID APIENTRY
+Ps4ResourceUnmap(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hResource,
+    UINT Subresource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+
+    (VOID)Subresource;
+    if (Dev == NULL || Res == NULL || !Res->IsMapped)
+        return;
+
+    if (Res->MapRefCount > 1U)
+    {
+        Res->MapRefCount--;
+        return;
+    }
+
+    if (Res->MappedAllocation != 0)
+        Ps4UnlockAllocation(Dev, Res->MappedAllocation);
+
+    Res->IsMapped = FALSE;
+    Res->MapRefCount = 0;
+    Res->MappedPtr = NULL;
+    Res->MappedAllocation = 0;
+}
+
+static BOOL APIENTRY
+Ps4ResourceIsStagingBusy(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    VOID *Ptr = NULL;
+    HRESULT Hr;
+
+    if (Dev == NULL || Res == NULL || Res->hAllocation == 0)
+        return FALSE;
+
+    if (Dev->CommandOffset > 0 && Res->LastQueuedBatch == Dev->CurrentBatch)
+        return TRUE;
+
+    Hr = Ps4LockAllocation(Dev, Res->hAllocation, TRUE, FALSE, TRUE, FALSE, &Ptr);
+    if (SUCCEEDED(Hr))
+    {
+        Ps4UnlockAllocation(Dev, Res->hAllocation);
+        return FALSE;
+    }
+
+    return Ps4IsWasStillDrawing(Hr);
+}
+
+static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev);
+static HRESULT Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
+                                       UINT Subresource, const D3D10_DDI_BOX *Box,
+                                       const VOID *Data, UINT RowPitch, UINT DepthPitch);
+
+static VOID APIENTRY
+Ps4ResourceUpdateSubresourceUP(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    UINT DstSubresource,
+    const D3D10_DDI_BOX *pDstBox,
+    const VOID *pSysMemUP,
+    UINT RowPitch,
+    UINT DepthPitch)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate;
+    const PS4_D3D11_SUBRESOURCE *Sub;
+    VOID *BasePtr = NULL;
+    HRESULT Hr;
+
+    if (Dev == NULL || Res == NULL || pSysMemUP == NULL ||
+        DstSubresource >= Res->SubresourceCount)
+    {
+        return;
+    }
+    if (Dev->PredicationQuery &&
+        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (Res->DxgiFormat == DXGI_FORMAT_NV12)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (Res->MsaaSamples)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (Dev->HasGpuPredicatedCopy && Ps4GetDrawPredicate(Dev))
+    {
+        Hr = Ps4QueuePredicatedUpdate(Dev, Res, DstSubresource, pDstBox, pSysMemUP, RowPitch, DepthPitch);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
+        return;
+    }
+
+    if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Sub = &Res->Subresources[DstSubresource];
+
+    /* Flush unsubmitted draws referencing this resource before CPU overwrite */
+    if (FAILED(Ps4FlushIfResourceQueued(Dev, Res)))
+        return;
+
+    Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+    if (FAILED(Hr) || BasePtr == NULL)
+    {
+        Ps4SetError(Dev, FAILED(Hr) ? Hr : E_FAIL);
+        return;
+    }
+
+    if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+        Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+    {
+        UINT Left = 0;
+        UINT Right = Sub->Width;
+        if (pDstBox != NULL)
+        {
+            if (pDstBox->left >= pDstBox->right || pDstBox->left < 0)
+            {
+                Ps4UnlockAllocation(Dev, Res->hAllocation);
+                return;
+            }
+            Left = (UINT)pDstBox->left;
+            Right = (UINT)pDstBox->right;
+            if (Right > Sub->Width)
+                Right = Sub->Width;
+        }
+        if (Left < Right)
+            memcpy((BYTE *)BasePtr + Sub->Offset + Left, pSysMemUP, Right - Left);
+    }
+    else
+    {
+        LONG Left = 0, Top = 0, Front = 0;
+        LONG Right = (LONG)Sub->Width;
+        LONG Bottom = (LONG)Sub->Height;
+        LONG Back = (LONG)Sub->Depth;
+        UINT CopyW, CopyH, CopyD;
+        UINT CopyRowBytes;
+        UINT SrcRowPitch;
+        UINT SrcDepthPitch;
+        UINT z, y;
+        const BYTE *SrcBase = (const BYTE *)pSysMemUP;
+        BYTE *DstBase = (BYTE *)BasePtr + Sub->Offset;
+
+        if (pDstBox != NULL)
+        {
+            Left = pDstBox->left;
+            Top = pDstBox->top;
+            Front = pDstBox->front;
+            Right = pDstBox->right;
+            Bottom = pDstBox->bottom;
+            Back = pDstBox->back;
+            if (Left < 0) Left = 0;
+            if (Top < 0) Top = 0;
+            if (Front < 0) Front = 0;
+            if (Right > (LONG)Sub->Width) Right = (LONG)Sub->Width;
+            if (Bottom > (LONG)Sub->Height) Bottom = (LONG)Sub->Height;
+            if (Back > (LONG)Sub->Depth) Back = (LONG)Sub->Depth;
+        }
+
+        if (Left >= Right || Top >= Bottom || Front >= Back)
+        {
+            Ps4UnlockAllocation(Dev, Res->hAllocation);
+            return;
+        }
+
+        CopyW = (UINT)(Right - Left);
+        CopyH = (UINT)(Bottom - Top);
+        CopyD = (UINT)(Back - Front);
+
+        if (Res->IsBlockCompressed)
+        {
+            UINT SubBlocksX = (Sub->Width + 3U) / 4U;
+            UINT SubBlocksY = (Sub->Height + 3U) / 4U;
+            UINT BlockLeft = (UINT)Left / 4U;
+            UINT BlockTop = (UINT)Top / 4U;
+            UINT CopyBlocksW = (CopyW + 3U) / 4U;
+            UINT CopyBlocksH = (CopyH + 3U) / 4U;
+
+            if (SubBlocksX == 0) SubBlocksX = 1;
+            if (SubBlocksY == 0) SubBlocksY = 1;
+            if (BlockLeft >= SubBlocksX || BlockTop >= SubBlocksY)
+            {
+                Ps4UnlockAllocation(Dev, Res->hAllocation);
+                return;
+            }
+            if (CopyBlocksW > SubBlocksX - BlockLeft)
+                CopyBlocksW = SubBlocksX - BlockLeft;
+            if (CopyBlocksH > SubBlocksY - BlockTop)
+                CopyBlocksH = SubBlocksY - BlockTop;
+
+            CopyRowBytes = CopyBlocksW * Res->BytesPerPixel;
+            SrcRowPitch = RowPitch ? RowPitch : CopyRowBytes;
+            SrcDepthPitch = DepthPitch ? DepthPitch : (SrcRowPitch * CopyBlocksH);
+
+            for (z = 0; z < CopyD; ++z)
+            {
+                const BYTE *SrcSlice = SrcBase + (SIZE_T)z * SrcDepthPitch;
+                BYTE *DstSlice = DstBase + (SIZE_T)(Front + (LONG)z) * Sub->SlicePitch;
+                if (Res->BcExpanded)
+                    Ps4ExpandBc123Blocks(DstSlice, Sub->RowPitch, BlockLeft * 4U, BlockTop * 4U,
+                                       Sub->Width, Sub->Height, SrcSlice, SrcRowPitch,
+                                       CopyBlocksW, CopyBlocksH, Res->Ps4Format);
+                else if (Res->BcTiled)
+                    Ps4UploadBcBlocks(DstSlice, Sub->RowPitch, BlockLeft, BlockTop,
+                                      SrcSlice, SrcRowPitch, CopyBlocksW, CopyBlocksH, Res->BytesPerPixel);
+                else
+                {
+                    for (y = 0; y < CopyBlocksH; ++y)
+                    {
+                        BYTE *DstRow = DstSlice + (SIZE_T)(BlockTop + y) * Sub->RowPitch
+                                                + (SIZE_T)BlockLeft * Res->BytesPerPixel;
+                        memcpy(DstRow, SrcSlice + (SIZE_T)y * SrcRowPitch, CopyRowBytes);
+                    }
+                }
+            }
+        }
+        else
+        {
+            CopyRowBytes = CopyW * Res->BytesPerPixel;
+            SrcRowPitch = RowPitch ? RowPitch : CopyRowBytes;
+            SrcDepthPitch = DepthPitch ? DepthPitch : (SrcRowPitch * CopyH);
+
+            for (z = 0; z < CopyD; ++z)
+            {
+                const BYTE *SrcSlice = SrcBase + (SIZE_T)z * SrcDepthPitch;
+                BYTE *DstSlice = DstBase + (SIZE_T)(Front + (LONG)z) * Sub->SlicePitch;
+                for (y = 0; y < CopyH; ++y)
+                {
+                    BYTE *DstRow = DstSlice + (SIZE_T)(Top + (LONG)y) * Sub->RowPitch
+                                            + (SIZE_T)Left * Res->BytesPerPixel;
+                    memcpy(DstRow, SrcSlice + (SIZE_T)y * SrcRowPitch, CopyRowBytes);
+                }
+            }
+        }
+    }
+
+    Ps4UnlockAllocation(Dev, Res->hAllocation);
+}
+
+static VOID Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Q,
+                                  PS4_WDDM_3D_CMD *Cmd, UINT CmdOff);
+
+static BOOL
+Ps4QueueLinearCopy(
+    PS4_D3D11_DEVICE *Dev,
+    D3DKMT_HANDLE Src, UINT SrcOffset,
+    D3DKMT_HANDLE Dst, UINT DstOffset,
+    UINT ByteCount)
+{
+    PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
+    UINT Bindings = Predicate ? 3U : 2U;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+
+    if (Dev->PredicationQuery && !Predicate)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return FALSE;
+    }
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+        return FALSE;
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_COPY_LINEAR);
+    Cmd->CopyWidth = ByteCount;
+    Cmd->CopyHeight = 1;
+    Cmd->CopyBpp = 1;
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress), Src, SrcOffset, FALSE);
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), Dst, DstOffset, TRUE);
+    Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+    Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+    return TRUE;
+}
+
+static HRESULT
+Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
+                         UINT Subresource, const D3D10_DDI_BOX *Box,
+                         const VOID *Data, UINT RowPitch, UINT DepthPitch)
+{
+    const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Subresource];
+    const BOOL IsBuffer = Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+                          Res->Dimension == D3D11DDIRESOURCE_BUFFEREX;
+    const UINT Bpp = IsBuffer ? 1U : Res->BytesPerPixel;
+    const BOOL TiledBc = Res->BcTiled;
+    UINT Left = 0, Top = 0, Front = 0, Width = Sub->Width, Height = Sub->Height, Depth = Sub->Depth;
+    UINT RowBytes, SliceBytes, TotalBytes, z, y;
+    UINT64 PackedBytes, SourceSlice;
+    VOID *Upload = NULL;
+    HRESULT Hr;
+
+    if (!Res->hAllocation || !Bpp || Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+        return E_INVALIDARG;
+    if ((Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) || Ps4IsDepthFormat(Res->DxgiFormat))
+        return E_NOTIMPL;
+    if (Box)
+    {
+        if (Box->left >= Box->right || (!IsBuffer && (Box->top >= Box->bottom || Box->front >= Box->back)))
+            return S_OK;
+        if (Box->left < 0 || (UINT)Box->right > Width ||
+            (!IsBuffer && (Box->top < 0 || Box->front < 0 ||
+                            (UINT)Box->bottom > Height || (UINT)Box->back > Depth)))
+            return E_INVALIDARG;
+        Left = (UINT)Box->left;
+        Width = (UINT)Box->right - Left;
+        if (!IsBuffer)
+        {
+            Top = (UINT)Box->top;
+            Front = (UINT)Box->front;
+            Height = (UINT)Box->bottom - Top;
+            Depth = (UINT)Box->back - Front;
+        }
+    }
+    if (IsBuffer)
+        Height = Depth = 1U;
+    else if (Res->IsBlockCompressed)
+    {
+        if ((Left | Top) & 3U || ((Width & 3U) && Left + Width != Sub->Width) ||
+            ((Height & 3U) && Top + Height != Sub->Height))
+            return E_INVALIDARG;
+        Left /= 4U;
+        Top /= 4U;
+        Width = Ps4Gfx7BcBlockCount(Width);
+        Height = Ps4Gfx7BcBlockCount(Height);
+    }
+    PackedBytes = (UINT64)Width * Bpp;
+    if (!PackedBytes || !Height || !Depth || PackedBytes > MAXUINT / Height)
+        return E_INVALIDARG;
+    RowBytes = (UINT)PackedBytes;
+    SliceBytes = RowBytes * Height;
+    if (SliceBytes > MAXUINT / Depth)
+        return E_INVALIDARG;
+    TotalBytes = SliceBytes * Depth;
+    if (!RowPitch || IsBuffer)
+        RowPitch = RowBytes;
+    SourceSlice = DepthPitch ? DepthPitch : (UINT64)RowPitch * Height;
+    if (RowPitch < RowBytes || (Depth > 1U && SourceSlice < (UINT64)(Height - 1U) * RowPitch + RowBytes) ||
+        SourceSlice > MAXUINT || (UINT64)(Depth - 1U) * SourceSlice +
+        (UINT64)(Height - 1U) * RowPitch + RowBytes > (SIZE_T)-1)
+        return E_INVALIDARG;
+    if (TiledBc)
+    {
+        ULONG Pitch, Span;
+        if (IsBuffer || !Res->IsBlockCompressed || Front != 0 || Depth != 1 ||
+            !Ps4Gfx7BcLayout(Sub->Width, Sub->Height, Bpp, &Pitch, &Span) ||
+            Pitch != Sub->RowPitch || Span != Sub->SlicePitch ||
+            (UINT64)Sub->Offset + Span > Res->TotalAllocBytes)
+            return E_INVALIDARG;
+    }
+    else if ((UINT64)Left * Bpp + RowBytes > Sub->RowPitch ||
+             (UINT64)Sub->Offset + (UINT64)(Front + Depth - 1U) * Sub->SlicePitch +
+             (UINT64)(Top + Height - 1U) * Sub->RowPitch + (UINT64)Left * Bpp + RowBytes > Res->TotalAllocBytes)
+        return E_INVALIDARG;
+
+    if (Dev->PredicateUpload && Dev->PredicateUploadBatch == Dev->CurrentBatch)
+    {
+        Hr = Ps4FlushCommandBuffer(Dev);
+        if (FAILED(Hr))
+            return Hr;
+    }
+    if (Dev->PredicateUploadBytes < TotalBytes)
+    {
+        D3DKMT_HANDLE NewUpload = 0;
+        Hr = Ps4AllocateStandaloneLinear(Dev, TotalBytes, &NewUpload, NULL);
+        if (FAILED(Hr))
+            return Hr;
+        Ps4DeallocateStandalone(Dev, Dev->PredicateUpload);
+        Dev->PredicateUpload = NewUpload;
+        Dev->PredicateUploadBytes = TotalBytes;
+    }
+    Hr = Ps4LockAllocation(Dev, Dev->PredicateUpload, FALSE, TRUE, FALSE, FALSE, &Upload);
+    if (FAILED(Hr))
+        return Hr;
+    if (Upload)
+        for (z = 0; z < Depth; ++z)
+            for (y = 0; y < Height; ++y)
+                memcpy((BYTE *)Upload + (SIZE_T)z * SliceBytes + (SIZE_T)y * RowBytes,
+                       (const BYTE *)Data + (SIZE_T)z * (SIZE_T)SourceSlice + (SIZE_T)y * RowPitch, RowBytes);
+    Ps4UnlockAllocation(Dev, Dev->PredicateUpload);
+    if (!Upload)
+        return E_FAIL;
+
+    if (TiledBc)
+    {
+        for (y = 0; y < Height; ++y)
+        {
+            UINT x = 0;
+            while (x < Width)
+            {
+                UINT Target = Ps4Gfx7BcBlockOffset(Left + x, Top + y, Sub->RowPitch, Bpp);
+                UINT Run = ((Left + x) & 1U) == 0 && Width - x >= 2U ? 2U : 1U;
+                if (!Ps4QueueLinearCopy(Dev, Dev->PredicateUpload, y * RowBytes + x * Bpp,
+                                        Res->hAllocation, Sub->Offset + Target, Run * Bpp))
+                    return E_FAIL;
+                Dev->PredicateUploadBatch = Dev->CurrentBatch;
+                Ps4MarkResourceQueued(Dev, Res);
+                x += Run;
+            }
+        }
+        return S_OK;
+    }
+    for (z = 0; z < Depth; ++z)
+        for (y = 0; y < Height; ++y)
+        {
+            UINT Target = Sub->Offset + (Front + z) * Sub->SlicePitch + (Top + y) * Sub->RowPitch + Left * Bpp;
+            if (!Ps4QueueLinearCopy(Dev, Dev->PredicateUpload, z * SliceBytes + y * RowBytes,
+                                    Res->hAllocation, Target, RowBytes))
+                return E_FAIL;
+            Dev->PredicateUploadBatch = Dev->CurrentBatch;
+            Ps4MarkResourceQueued(Dev, Res);
+        }
+    return S_OK;
+}
+
+static VOID
+Ps4EmitBcTiledCopy(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst,
+                const PS4_D3D11_SUBRESOURCE *DstSub, UINT DstX, UINT DstY,
+                PS4_D3D11_RESOURCE *Src, const PS4_D3D11_SUBRESOURCE *SrcSub,
+                UINT SrcX, UINT SrcY, UINT Width, UINT Height)
+{
+    PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
+    UINT Bindings = Predicate ? 3U : 2U;
+    UINT X, Y;
+    UINT BlockBytes = Src->BytesPerPixel;
+
+    if (Src->hAllocation == Dst->hAllocation)
+    {
+        if (SrcSub->Offset != DstSub->Offset || SrcX != DstX || SrcY != DstY)
+            Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (Src->BcTiled && Dst->BcTiled && SrcX == 0U && SrcY == 0U && DstX == 0U && DstY == 0U &&
+        SrcSub->Width == DstSub->Width && SrcSub->Height == DstSub->Height &&
+        Width == Ps4Gfx7BcBlockCount(SrcSub->Width) && Height == Ps4Gfx7BcBlockCount(SrcSub->Height))
+    {
+        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset,
+                                Dst->hAllocation, DstSub->Offset, SrcSub->SlicePitch))
+        {
+            Ps4SetError(Dev, E_FAIL);
+            return;
+        }
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return;
+    }
+
+    /* An SDMA rectangle walks tile columns; only an even/odd X pair is contiguous in Morton order. */
+    for (Y = 0; Y < Height; ++Y)
+    {
+        for (X = 0; X < Width && X < 8U;)
+        {
+            ULONG SrcColumn, DstColumn, SrcStride, DstStride;
+            ULONG SrcOff = SrcSub->Offset + Ps4Gfx7BcColumnBase(SrcX + X, SrcY + Y,
+                SrcSub->RowPitch, BlockBytes, Src->BcTiled, &SrcColumn, &SrcStride);
+            ULONG DstOff = DstSub->Offset + Ps4Gfx7BcColumnBase(DstX + X, DstY + Y,
+                DstSub->RowPitch, BlockBytes, Dst->BcTiled, &DstColumn, &DstStride);
+            UINT Run = 1U;
+            UINT Columns;
+            UINT CmdOff;
+            PS4_WDDM_3D_CMD *Cmd;
+            UINT CopiedColumns = 0U;
+
+            if (X + 1U < Width && X + 1U < 8U &&
+                ((SrcX + X) & 1U) == 0U && ((DstX + X) & 1U) == 0U &&
+                ((Width - X - 1U) & 7U) != 0U)
+                Run = 2U;
+            Columns = (Width - X - Run) / 8U + 1U;
+
+            while (CopiedColumns < Columns)
+            {
+                UINT ColumnRows = min(128U, Columns - CopiedColumns);
+                ULONG ChunkSrcOff = SrcOff + CopiedColumns * SrcStride;
+                ULONG ChunkDstOff = DstOff + CopiedColumns * DstStride;
+
+                if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Bindings, Bindings))
+                {
+                    Ps4SetError(Dev, E_FAIL);
+                    return;
+                }
+
+                CmdOff = Dev->CommandOffset;
+                Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+                Ps4InitCmdHeader(Cmd, PS4_3D_OP_COPY_2D);
+                Cmd->SrcPitchBytes = SrcStride;
+                Cmd->DstPitchBytes = DstStride;
+                Cmd->SrcX = SrcColumn;
+                Cmd->DstX = DstColumn;
+                Cmd->CopyWidth = Run;
+                Cmd->CopyHeight = ColumnRows;
+                Cmd->CopyBpp = BlockBytes;
+                Cmd->CopyFormat = (ULONG)Src->Ps4Format;
+                Cmd->RtvFormat = (ULONG)Dst->Ps4Format;
+                if (Predicate)
+                {
+                    Cmd->SrcWidth = SrcColumn + Run;
+                    Cmd->DstWidth = DstColumn + Run;
+                    Cmd->SrcHeight = Cmd->DstHeight = ColumnRows;
+                }
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
+                                Src->hAllocation, ChunkSrcOff, FALSE);
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
+                                Dst->hAllocation, ChunkDstOff, TRUE);
+                Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+                Dev->CommandOffset += sizeof(*Cmd);
+                Ps4MarkResourceQueued(Dev, Src);
+                Ps4MarkResourceQueued(Dev, Dst);
+                CopiedColumns += ColumnRows;
+            }
+            X += Run;
+        }
+    }
+}
+
+static HRESULT
+Ps4CopyNv12Slice(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_RESOURCE *Dst,
+    const PS4_D3D11_SUBRESOURCE *DstSub,
+    PS4_D3D11_RESOURCE *Src,
+    const PS4_D3D11_SUBRESOURCE *SrcSub)
+{
+    BOOL SameAllocation = Src->hAllocation == Dst->hAllocation;
+    VOID *SrcData, *DstData;
+    HRESULT Hr;
+
+    if (Src->IsMapped || Dst->IsMapped)
+        return E_INVALIDARG;
+
+    /* Decode output is CPU-backed. Do not make the entire decoder pool
+     * GPU-resident just to transfer one slice. */
+    Hr = Ps4FlushIfResourceQueued(Dev, Src);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4FlushIfResourceQueued(Dev, Dst);
+    if (FAILED(Hr))
+        return Hr;
+
+    Hr = Ps4LockAllocation(Dev, Src->hAllocation, !SameAllocation, FALSE, FALSE, FALSE, &SrcData);
+    if (FAILED(Hr))
+        return Hr;
+
+    DstData = SrcData;
+    if (!SameAllocation)
+        Hr = Ps4LockAllocation(Dev, Dst->hAllocation, FALSE, TRUE, FALSE, FALSE, &DstData);
+    if (SUCCEEDED(Hr))
+    {
+        if (SrcData && DstData)
+            memcpy((BYTE *)DstData + DstSub->Offset, (const BYTE *)SrcData + SrcSub->Offset, SrcSub->SlicePitch);
+        else
+            Hr = E_FAIL;
+        if (!SameAllocation)
+            Ps4UnlockAllocation(Dev, Dst->hAllocation);
+    }
+    Ps4UnlockAllocation(Dev, Src->hAllocation);
+    return Hr;
+}
+
+static VOID
+Ps4EmitCopyRegionInternal(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_RESOURCE *Dst,
+    UINT DstSubIdx,
+    UINT DstX,
+    UINT DstY,
+    UINT DstZ,
+    PS4_D3D11_RESOURCE *Src,
+    UINT SrcSubIdx,
+    const D3D10_DDI_BOX *pSrcBox,
+    BOOL ForceConvert)
+{
+    const PS4_D3D11_SUBRESOURCE *DstSub;
+    const PS4_D3D11_SUBRESOURCE *SrcSub;
+    BOOL IsBuffer;
+
+    if (Dev != NULL && Dev->PredicationQuery &&
+        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (Dev == NULL || Dst == NULL || Src == NULL ||
+        DstSubIdx >= Dst->SubresourceCount || SrcSubIdx >= Src->SubresourceCount ||
+        Dst->hAllocation == 0 || Src->hAllocation == 0)
+    {
+        return;
+    }
+
+    DstSub = &Dst->Subresources[DstSubIdx];
+    SrcSub = &Src->Subresources[SrcSubIdx];
+    if (Src->MsaaSamples || Dst->MsaaSamples)
+    {
+        PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
+        UINT Bindings = Predicate ? 3U : 2U;
+        UINT CmdOff;
+        PS4_WDDM_3D_CMD *Cmd;
+        if (!Ps4WddmIsMsaaColorFormat(Src->Ps4Format) &&
+            !(Dev->HasExperimentalMsaaDepthCopy && Ps4WddmIsMsaaDepthFormat(Src->Ps4Format)))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        if (!Src->MsaaSamples || Src->MsaaSamples != Dst->MsaaSamples ||
+            Src->DxgiFormat != Dst->DxgiFormat || ForceConvert || pSrcBox != NULL ||
+            DstX || DstY || DstZ || SrcSub->Width != DstSub->Width || SrcSub->Height != DstSub->Height ||
+            Src->hAllocation == Dst->hAllocation)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (Dev->PredicationQuery && !Predicate)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Bindings, Bindings))
+            return;
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_COPY_MSAA_RGBA8);
+        Cmd->SrcWidth = Cmd->DstWidth = SrcSub->Width;
+        Cmd->SrcHeight = Cmd->DstHeight = SrcSub->Height;
+        Cmd->SrcPitchBytes = SrcSub->RowPitch;
+        Cmd->DstPitchBytes = DstSub->RowPitch;
+        Cmd->CopyFormat = Src->Ps4Format;
+        Cmd->CopyBpp = Src->MsaaSamples;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress), Src->hAllocation, SrcSub->Offset, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), Dst->hAllocation, DstSub->Offset, TRUE);
+        Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+        Dev->CommandOffset += sizeof(*Cmd);
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return;
+    }
+    if (Src->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT ||
+        Dst->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT ||
+        Src->DxgiFormat == DXGI_FORMAT_NV12 || Dst->DxgiFormat == DXGI_FORMAT_NV12)
+    {
+        if (ForceConvert || Src->Ps4Format != Dst->Ps4Format ||
+            ((Src->DxgiFormat == DXGI_FORMAT_NV12) != (Dst->DxgiFormat == DXGI_FORMAT_NV12)) ||
+            DstX != 0U || DstY != 0U || DstZ != 0U ||
+            SrcSub->Width != DstSub->Width || SrcSub->Height != DstSub->Height ||
+            SrcSub->RowPitch != DstSub->RowPitch || SrcSub->SlicePitch != DstSub->SlicePitch ||
+            (pSrcBox != NULL &&
+             (pSrcBox->left != 0 || pSrcBox->top != 0 || pSrcBox->front != 0 ||
+              pSrcBox->right != (LONG)SrcSub->Width || pSrcBox->bottom != (LONG)SrcSub->Height ||
+              pSrcBox->back != 1)) ||
+            (Src->hAllocation == Dst->hAllocation && SrcSub->Offset == DstSub->Offset))
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (Src->DxgiFormat == DXGI_FORMAT_NV12 &&
+            !(Dev->HasGpuPredicatedCopy && Ps4GetDrawPredicate(Dev)))
+        {
+            HRESULT Hr = Ps4CopyNv12Slice(Dev, Dst, DstSub, Src, SrcSub);
+            if (FAILED(Hr))
+                Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset,
+                                Dst->hAllocation, DstSub->Offset, SrcSub->SlicePitch))
+        {
+            Ps4SetError(Dev, E_FAIL);
+            return;
+        }
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return;
+    }
+
+    IsBuffer = (Dst->Dimension == D3D10DDIRESOURCE_BUFFER ||
+                Dst->Dimension == D3D11DDIRESOURCE_BUFFEREX ||
+                Src->Dimension == D3D10DDIRESOURCE_BUFFER ||
+                Src->Dimension == D3D11DDIRESOURCE_BUFFEREX);
+
+    if (IsBuffer)
+    {
+        UINT SrcOffset = 0;
+        UINT CopyBytes = SrcSub->Width;
+
+        if (pSrcBox != NULL)
+        {
+            if (pSrcBox->left < 0 || pSrcBox->left >= pSrcBox->right)
+                return;
+            SrcOffset = (UINT)pSrcBox->left;
+            CopyBytes = (UINT)(pSrcBox->right - pSrcBox->left);
+        }
+        if (SrcOffset >= SrcSub->Width || DstX >= DstSub->Width)
+            return;
+        if (CopyBytes > SrcSub->Width - SrcOffset)
+            CopyBytes = SrcSub->Width - SrcOffset;
+        if (CopyBytes > DstSub->Width - DstX)
+            CopyBytes = DstSub->Width - DstX;
+        if (CopyBytes == 0)
+            return;
+
+        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset + SrcOffset,
+                                Dst->hAllocation, DstSub->Offset + DstX, CopyBytes))
+            return;
+
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return;
+    }
+
+    /* Texture 1D / 2D / 3D / Cube copy */
+    {
+        LONG SrcLeft = 0, SrcTop = 0, SrcFront = 0;
+        LONG SrcRight = (LONG)SrcSub->Width;
+        LONG SrcBottom = (LONG)SrcSub->Height;
+        LONG SrcBack = (LONG)SrcSub->Depth;
+        UINT CopyD, z, CmdSrcW, CmdSrcH, CmdDstW, CmdDstH, CmdCopyW, CmdCopyH;
+        LONG CmdSrcX, CmdSrcY, CmdDstX, CmdDstY;
+        BOOL SrcBc = Src->IsBlockCompressed;
+        BOOL DstBc = Dst->IsBlockCompressed;
+        BOOL IsBc = SrcBc || DstBc;
+        BOOL SameCopyFmt = (Src->Ps4Format == Dst->Ps4Format &&
+                            Src->BytesPerPixel == Dst->BytesPerPixel);
+        BOOL NeedConvert = (!IsBc) &&
+                           ((ForceConvert && !SameCopyFmt) ||
+                            (Src->BytesPerPixel != Dst->BytesPerPixel));
+        BOOL DstPitchAligned = (!IsBc) &&
+                               Ps4IsPitchAlignedForCb(DstSub->RowPitch, Dst->BytesPerPixel);
+
+        if (NeedConvert && !DstPitchAligned)
+        {
+            if (SameCopyFmt ||
+                (Src->Ps4Format == PS4_3D_FMT_B8G8R8A8_UNORM &&
+                 Dst->Ps4Format == PS4_3D_FMT_B8G8R8X8_UNORM &&
+                 Src->BytesPerPixel == 4U && Dst->BytesPerPixel == 4U))
+            {
+                NeedConvert = FALSE;
+            }
+            else
+            {
+                return;
+            }
+        }
+
+        if (pSrcBox != NULL)
+        {
+            SrcLeft = pSrcBox->left;
+            SrcTop = pSrcBox->top;
+            SrcFront = pSrcBox->front;
+            SrcRight = pSrcBox->right;
+            SrcBottom = pSrcBox->bottom;
+            SrcBack = pSrcBox->back;
+            if (SrcLeft < 0) SrcLeft = 0;
+            if (SrcTop < 0) SrcTop = 0;
+            if (SrcFront < 0) SrcFront = 0;
+            if (SrcRight > (LONG)SrcSub->Width) SrcRight = (LONG)SrcSub->Width;
+            if (SrcBottom > (LONG)SrcSub->Height) SrcBottom = (LONG)SrcSub->Height;
+            if (SrcBack > (LONG)SrcSub->Depth) SrcBack = (LONG)SrcSub->Depth;
+        }
+
+        if (SrcLeft >= SrcRight || SrcTop >= SrcBottom || SrcFront >= SrcBack)
+            return;
+
+        CopyD = (UINT)(SrcBack - SrcFront);
+        if (DstZ >= DstSub->Depth)
+            return;
+        if (CopyD > DstSub->Depth - DstZ) CopyD = DstSub->Depth - DstZ;
+
+        /*
+         * A compressed block aliases one uncompressed 64- or 128-bit texel.
+         * Normalize each side separately before comparing or clipping extents.
+         */
+        if (IsBc && (Src->BytesPerPixel != Dst->BytesPerPixel ||
+            (SrcBc && (((SrcLeft | SrcTop) & 3) != 0 ||
+             ((SrcRight & 3) != 0 && SrcRight != (LONG)SrcSub->Width) ||
+             ((SrcBottom & 3) != 0 && SrcBottom != (LONG)SrcSub->Height))) ||
+            (DstBc && ((DstX | DstY) & 3U) != 0U)))
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        CmdSrcW = SrcBc ? Ps4Gfx7BcBlockCount(SrcSub->Width) : SrcSub->Width;
+        CmdSrcH = SrcBc ? Ps4Gfx7BcBlockCount(SrcSub->Height) : SrcSub->Height;
+        CmdDstW = DstBc ? Ps4Gfx7BcBlockCount(DstSub->Width) : DstSub->Width;
+        CmdDstH = DstBc ? Ps4Gfx7BcBlockCount(DstSub->Height) : DstSub->Height;
+        CmdSrcX = SrcBc ? SrcLeft / 4 : SrcLeft;
+        CmdSrcY = SrcBc ? SrcTop / 4 : SrcTop;
+        CmdDstX = DstBc ? (LONG)(DstX / 4U) : (LONG)DstX;
+        CmdDstY = DstBc ? (LONG)(DstY / 4U) : (LONG)DstY;
+        CmdCopyW = (SrcBc ? Ps4Gfx7BcBlockCount(SrcRight) : (UINT)SrcRight) - (UINT)CmdSrcX;
+        CmdCopyH = (SrcBc ? Ps4Gfx7BcBlockCount(SrcBottom) : (UINT)SrcBottom) - (UINT)CmdSrcY;
+
+        if ((UINT)CmdDstX >= CmdDstW || (UINT)CmdDstY >= CmdDstH)
+            return;
+        if (CmdCopyW > CmdDstW - (UINT)CmdDstX) CmdCopyW = CmdDstW - (UINT)CmdDstX;
+        if (CmdCopyH > CmdDstH - (UINT)CmdDstY) CmdCopyH = CmdDstH - (UINT)CmdDstY;
+
+        if (Src->BcTiled || Dst->BcTiled)
+        {
+            if (CopyD != 1U || SrcFront != 0 || DstZ != 0U)
+            {
+                Ps4SetError(Dev, E_INVALIDARG);
+                return;
+            }
+            Ps4EmitBcTiledCopy(Dev, Dst, DstSub, CmdDstX, CmdDstY, Src, SrcSub, CmdSrcX, CmdSrcY,
+                               CmdCopyW, CmdCopyH);
+            return;
+        }
+
+        for (z = 0; z < CopyD; ++z)
+        {
+            PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
+            UINT Bindings = Predicate ? 3U : 2U;
+            UINT SrcOff = SrcSub->Offset + (UINT)(SrcFront + (LONG)z) * SrcSub->SlicePitch;
+            UINT DstOff = DstSub->Offset + (DstZ + z) * DstSub->SlicePitch;
+            UINT CopiedRows = 0;
+
+            if (SrcOff >= Src->TotalAllocBytes || DstOff >= Dst->TotalAllocBytes)
+                break;
+
+            while (CopiedRows < CmdCopyH)
+            {
+                const UINT Rows = min(128U, CmdCopyH - CopiedRows);
+                UINT CmdOff;
+                PS4_WDDM_3D_CMD *Cmd;
+
+                if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+                    return;
+
+                CmdOff = Dev->CommandOffset;
+                Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+                Ps4InitCmdHeader(Cmd, NeedConvert ? PS4_3D_OP_BLT_CONVERT : PS4_3D_OP_COPY_2D);
+
+                Cmd->CopyFormat = (ULONG)Src->Ps4Format;
+                Cmd->RtvFormat = (ULONG)Dst->Ps4Format;
+                Cmd->SrcPitchBytes = SrcSub->RowPitch;
+                Cmd->DstPitchBytes = DstSub->RowPitch;
+                Cmd->SrcWidth = CmdSrcW;
+                Cmd->SrcHeight = CmdSrcH;
+                Cmd->DstWidth = CmdDstW;
+                Cmd->DstHeight = CmdDstH;
+                Cmd->SrcX = CmdSrcX;
+                Cmd->SrcY = CmdSrcY + (LONG)CopiedRows;
+                Cmd->SrcRight = CmdSrcX + (LONG)CmdCopyW;
+                Cmd->SrcBottom = Cmd->SrcY + (LONG)Rows;
+                Cmd->DstX = CmdDstX;
+                Cmd->DstY = CmdDstY + (LONG)CopiedRows;
+                Cmd->DstRight = CmdDstX + (LONG)CmdCopyW;
+                Cmd->DstBottom = Cmd->DstY + (LONG)Rows;
+                Cmd->CopyWidth = CmdCopyW;
+                Cmd->CopyHeight = Rows;
+                Cmd->CopyBpp = Dst->BytesPerPixel;
+                Cmd->BltLinearFilter = 0;
+                if (Rows != CmdCopyH)
+                {
+                    Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+                    Cmd->ScissorLeft = Cmd->DstX;
+                    Cmd->ScissorTop = Cmd->DstY;
+                    Cmd->ScissorRight = Cmd->DstRight;
+                    Cmd->ScissorBottom = Cmd->DstBottom;
+                }
+
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
+                                Src->hAllocation, SrcOff, FALSE);
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
+                                Dst->hAllocation, DstOff, TRUE);
+                Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+
+                Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+                Ps4MarkResourceQueued(Dev, Src);
+                Ps4MarkResourceQueued(Dev, Dst);
+                CopiedRows += Rows;
+            }
+        }
+    }
+}
+
+static VOID APIENTRY
+Ps4ResourceCopyRegion(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    UINT DstSubresource,
+    UINT DstX,
+    UINT DstY,
+    UINT DstZ,
+    D3D10DDI_HRESOURCE hSrcResource,
+    UINT SrcSubresource,
+    const D3D10_DDI_BOX *pSrcBox)
+{
+    Ps4EmitCopyRegionInternal(
+        (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+        (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate,
+        DstSubresource, DstX, DstY, DstZ,
+        (PS4_D3D11_RESOURCE *)hSrcResource.pDrvPrivate,
+        SrcSubresource, pSrcBox, FALSE);
+}
+
+static VOID APIENTRY
+Ps4ResourceCopy(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    D3D10DDI_HRESOURCE hSrcResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Dst = (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Src = (PS4_D3D11_RESOURCE *)hSrcResource.pDrvPrivate;
+    UINT Count, i;
+
+    if (Dev == NULL || Dst == NULL || Src == NULL)
+        return;
+
+    Count = (Dst->SubresourceCount < Src->SubresourceCount)
+        ? Dst->SubresourceCount : Src->SubresourceCount;
+    for (i = 0; i < Count; ++i)
+        Ps4EmitCopyRegionInternal(Dev, Dst, i, 0, 0, 0, Src, i, NULL, FALSE);
+}
+
+static VOID APIENTRY
+Ps4ResourceConvertRegion(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    UINT DstSubresource,
+    UINT DstX,
+    UINT DstY,
+    UINT DstZ,
+    D3D10DDI_HRESOURCE hSrcResource,
+    UINT SrcSubresource,
+    const D3D10_DDI_BOX *pSrcBox)
+{
+    Ps4EmitCopyRegionInternal(
+        (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+        (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate,
+        DstSubresource, DstX, DstY, DstZ,
+        (PS4_D3D11_RESOURCE *)hSrcResource.pDrvPrivate,
+        SrcSubresource, pSrcBox, TRUE);
+}
+
+static VOID APIENTRY
+Ps4ResourceConvert(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    D3D10DDI_HRESOURCE hSrcResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Dst = (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Src = (PS4_D3D11_RESOURCE *)hSrcResource.pDrvPrivate;
+    UINT Count, i;
+
+    if (Dev == NULL || Dst == NULL || Src == NULL)
+        return;
+
+    Count = (Dst->SubresourceCount < Src->SubresourceCount)
+        ? Dst->SubresourceCount : Src->SubresourceCount;
+    for (i = 0; i < Count; ++i)
+        Ps4EmitCopyRegionInternal(Dev, Dst, i, 0, 0, 0, Src, i, NULL, TRUE);
+}
+
+static VOID APIENTRY
+Ps4ResourceResolveSubresource(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstResource,
+    UINT DstSubresource,
+    D3D10DDI_HRESOURCE hSrcResource,
+    UINT SrcSubresource,
+    DXGI_FORMAT ResolveFormat)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Dst = (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Src = (PS4_D3D11_RESOURCE *)hSrcResource.pDrvPrivate;
+    BOOL NeedConvert = FALSE;
+
+    if (Src != NULL && Dst != NULL && (Src->MsaaSamples || Dst->MsaaSamples))
+    {
+        PS4_WDDM_3D_CMD *Cmd;
+        PS4_D3D11_QUERY *Predicate;
+        const PS4_D3D11_SUBRESOURCE *S, *D;
+        UINT CmdOff, Bindings;
+        if (Dev == NULL)
+            return;
+        Predicate = Dev->HasGpuPredicatedMsaaResolve ? Ps4GetDrawPredicate(Dev) : NULL;
+        if (Dev->PredicationQuery && !Predicate)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Bindings = Predicate ? 3U : 2U;
+        if (!Src->MsaaSamples || Dst->MsaaSamples ||
+            !Ps4MsaaColorFormatSupported(Dev, ResolveFormat) ||
+            !Ps4WddmMsaaResolveBpp(Src->Ps4Format) ||
+            Src->DxgiFormat != ResolveFormat || Dst->DxgiFormat != ResolveFormat ||
+            Dst->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dst->Usage != D3D10_DDI_USAGE_DEFAULT ||
+            Dst->NativeMip2d || DstSubresource >= Dst->SubresourceCount || SrcSubresource >= Src->SubresourceCount ||
+            !Dst->hAllocation || !Src->hAllocation || Dst->hAllocation == Src->hAllocation ||
+            (Dev->PredicationQuery && !Predicate))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        S = &Src->Subresources[SrcSubresource];
+        D = &Dst->Subresources[DstSubresource];
+        if (S->Width != D->Width || S->Height != D->Height)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Bindings, Bindings))
+            return;
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_RESOLVE_RGBA8);
+        Cmd->SrcWidth = Cmd->DstWidth = S->Width;
+        Cmd->SrcHeight = Cmd->DstHeight = S->Height;
+        Cmd->SrcPitchBytes = S->RowPitch;
+        Cmd->DstPitchBytes = D->RowPitch;
+        Cmd->CopyFormat = Src->Ps4Format;
+        Cmd->CopyBpp = Src->MsaaSamples;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress), Src->hAllocation, S->Offset, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), Dst->hAllocation, D->Offset, TRUE);
+        Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+        Dev->CommandOffset += sizeof(*Cmd);
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return;
+    }
+
+    if (Dst != NULL && Src != NULL && ResolveFormat != DXGI_FORMAT_UNKNOWN)
+    {
+        PS4_3D_FORMAT ResolvedPs4 = Ps4DxgiToPs4Format(ResolveFormat);
+        if (ResolvedPs4 != PS4_3D_FMT_UNKNOWN &&
+            (ResolvedPs4 != Src->Ps4Format || ResolvedPs4 != Dst->Ps4Format))
+        {
+            NeedConvert = TRUE;
+        }
+    }
+
+    Ps4EmitCopyRegionInternal(
+        Dev,
+        Dst, DstSubresource, 0, 0, 0,
+        Src, SrcSubresource, NULL, NeedConvert);
+}
+
+static VOID APIENTRY
+Ps4GenMips(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADERRESOURCEVIEW hShaderResourceView)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SRV *Srv = (PS4_D3D11_SRV *)hShaderResourceView.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+    UINT a, m, LastArray, LastMip;
+
+    if (Dev == NULL || Srv == NULL || Srv->Resource == NULL || Srv->IsBuffer)
+        return;
+    if (Dev->PredicationQuery &&
+        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    Res = Srv->Resource;
+    if (Res->MipLevels <= 1U || Res->hAllocation == 0 || Res->IsBlockCompressed)
+        return;
+
+    LastArray = Srv->FirstArraySlice + (Srv->ArraySize ? Srv->ArraySize : 1U);
+    if (LastArray > Res->ArraySize)
+        LastArray = Res->ArraySize;
+
+    LastMip = Srv->MostDetailedMip + (Srv->MipLevels ? Srv->MipLevels : Res->MipLevels);
+    if (LastMip > Res->MipLevels)
+        LastMip = Res->MipLevels;
+
+    for (a = Srv->FirstArraySlice; a < LastArray; ++a)
+    {
+        for (m = Srv->MostDetailedMip; m + 1U < LastMip; ++m)
+        {
+            const PS4_D3D11_SUBRESOURCE *SrcSub = &Res->Subresources[m + a * Res->MipLevels];
+            const PS4_D3D11_SUBRESOURCE *DstSub = &Res->Subresources[(m + 1U) + a * Res->MipLevels];
+            BOOL IsVolume = (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D);
+            UINT z;
+
+            if (!Ps4IsPitchAlignedForCb(DstSub->RowPitch, Res->BytesPerPixel))
+                continue;
+
+            for (z = 0; z < DstSub->Depth; ++z)
+            {
+                PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
+                UINT Bindings = Predicate ? 3U : 2U;
+                UINT CmdOff;
+                PS4_WDDM_3D_CMD *Cmd;
+                if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+                    return;
+
+                CmdOff = Dev->CommandOffset;
+                Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+                Ps4InitCmdHeader(Cmd, IsVolume ? PS4_3D_OP_BLT_VOLUME_SLICE : PS4_3D_OP_BLT_CONVERT);
+                Cmd->CopyFormat = (ULONG)((Srv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Srv->Ps4Format : Res->Ps4Format);
+                Cmd->RtvFormat = Cmd->CopyFormat;
+                Cmd->SrcPitchBytes = SrcSub->RowPitch;
+                Cmd->DstPitchBytes = DstSub->RowPitch;
+                Cmd->SrcWidth = SrcSub->Width;
+                Cmd->SrcHeight = SrcSub->Height;
+                Cmd->DstWidth = DstSub->Width;
+                Cmd->DstHeight = DstSub->Height;
+                Cmd->SrcRight = (LONG)SrcSub->Width;
+                Cmd->SrcBottom = (LONG)SrcSub->Height;
+                Cmd->DstRight = (LONG)DstSub->Width;
+                Cmd->DstBottom = (LONG)DstSub->Height;
+                Cmd->CopyWidth = DstSub->Width;
+                Cmd->CopyHeight = DstSub->Height;
+                Cmd->CopyBpp = Res->BytesPerPixel;
+                Cmd->BltLinearFilter = 1;
+                if (IsVolume)
+                {
+                    Cmd->BltVolume.SrcDepth = SrcSub->Depth;
+                    Cmd->BltVolume.DstDepth = DstSub->Depth;
+                    Cmd->BltVolume.DstSlice = z;
+                }
+
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
+                                Res->hAllocation, SrcSub->Offset, FALSE);
+                Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
+                                Res->hAllocation, DstSub->Offset + z * DstSub->SlicePitch, TRUE);
+                Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+                Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+                Ps4MarkResourceQueued(Dev, Res);
+            }
+        }
+    }
+}
+
+/* ============================================================================
+ * Views (SRV, RTV, DSV, UAV)
+ * ============================================================================ */
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateShaderResourceViewSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateSRV;
+    return sizeof(PS4_D3D11_SRV);
+}
+
+static BOOL
+Ps4MsaaViewRangeValid(UINT ArraySize, UINT MipSlice, UINT FirstSlice, UINT SliceCount)
+{
+    return MipSlice == 0U && FirstSlice < ArraySize &&
+           SliceCount != 0U && SliceCount <= ArraySize - FirstSlice;
+}
+
+static VOID APIENTRY
+Ps4CreateShaderResourceView(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRV,
+    D3D10DDI_HSHADERRESOURCEVIEW hSRV,
+    D3D10DDI_HRTSHADERRESOURCEVIEW hRTSRV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SRV *Srv = (PS4_D3D11_SRV *)hSRV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+
+    (VOID)hRTSRV;
+    if (Dev == NULL || Srv == NULL || pCreateSRV == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Res = (PS4_D3D11_RESOURCE *)pCreateSRV->hDrvResource.pDrvPrivate;
+    ZeroMemory(Srv, sizeof(*Srv));
+    Srv->Resource = Res;
+    Srv->DxgiFormat = (pCreateSRV->Format != DXGI_FORMAT_UNKNOWN)
+        ? pCreateSRV->Format : (Res ? Res->DxgiFormat : DXGI_FORMAT_UNKNOWN);
+    Srv->Ps4Format = (Srv->DxgiFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
+        ? PS4_3D_FMT_B8G8R8X8_SRGB : Ps4DxgiToPs4Format(Srv->DxgiFormat);
+    Srv->Dimension = pCreateSRV->ResourceDimension;
+
+    if (Res && Res->MsaaSamples)
+    {
+        ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
+        ULONG PlaneFormat = Ps4MsaaDepthViewFormat(DepthSrvFormat, Srv->DxgiFormat);
+        if (Srv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+            (DepthSrvFormat != PS4_3D_FMT_UNKNOWN ?
+             PlaneFormat == PS4_3D_FMT_UNKNOWN :
+             (Srv->DxgiFormat != Res->DxgiFormat || !Ps4MsaaColorFormatSupported(Dev, Srv->DxgiFormat))) ||
+            !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE))
+        {
+            Srv->Resource = NULL;
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (PlaneFormat != PS4_3D_FMT_UNKNOWN)
+            Srv->Ps4Format = PlaneFormat;
+        Srv->MipLevels = Srv->ArraySize = 1U;
+        if (Res->ArraySize > 1U)
+        {
+            UINT First = pCreateSRV->Tex2D.FirstArraySlice;
+            UINT Count = pCreateSRV->Tex2D.ArraySize;
+            if (Count == UINT_MAX && First < Res->ArraySize)
+                Count = Res->ArraySize - First;
+            if (!Dev->HasExperimentalMsaaArray || DepthSrvFormat != PS4_3D_FMT_UNKNOWN ||
+                (pCreateSRV->Tex2D.MipLevels > 1U && pCreateSRV->Tex2D.MipLevels != UINT_MAX) ||
+                !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateSRV->Tex2D.MostDetailedMip, First, Count))
+            {
+                Srv->Resource = NULL;
+                Ps4SetError(Dev, E_INVALIDARG);
+                return;
+            }
+            Srv->Subresource = Srv->FirstArraySlice = First;
+            Srv->ArraySize = Count;
+        }
+        return;
+    }
+
+    switch (pCreateSRV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_BUFFER:
+            Srv->IsBuffer = TRUE;
+            Srv->FirstElement = pCreateSRV->Buffer.FirstElement;
+            Srv->NumElements = pCreateSRV->Buffer.NumElements;
+            if (Res != NULL &&
+                ((Res->MiscFlags & D3D11_DDI_RESOURCE_MISC_BUFFER_STRUCTURED) != 0 ||
+                 (Srv->DxgiFormat == DXGI_FORMAT_UNKNOWN && Res->StructureByteStride > 0U)))
+            {
+                Srv->IsStructuredBuffer = TRUE;
+                Srv->ElementStride = Res->StructureByteStride ? Res->StructureByteStride : 4U;
+                Srv->Ps4Format = PS4_3D_FMT_R32_UINT;
+            }
+            else
+            {
+                Srv->ElementStride = Ps4DxgiFormatBpp(Srv->DxgiFormat);
+            }
+            break;
+
+        case D3D11DDIRESOURCE_BUFFEREX:
+            Srv->IsBuffer = TRUE;
+            Srv->FirstElement = pCreateSRV->BufferEx.FirstElement;
+            Srv->NumElements = pCreateSRV->BufferEx.NumElements;
+            if ((pCreateSRV->BufferEx.Flags & 0x1U) != 0)
+            {
+                /* D3D11_BUFFEREX_SRV_FLAG_RAW: ByteAddressBuffer (4-byte elements) */
+                Srv->IsRawBuffer = TRUE;
+                Srv->ElementStride = 4U;
+                Srv->Ps4Format = PS4_3D_FMT_R32_UINT;
+            }
+            else if (Res != NULL &&
+                     ((Res->MiscFlags & D3D11_DDI_RESOURCE_MISC_BUFFER_STRUCTURED) != 0 ||
+                      (Srv->DxgiFormat == DXGI_FORMAT_UNKNOWN && Res->StructureByteStride > 0U)))
+            {
+                Srv->IsStructuredBuffer = TRUE;
+                Srv->ElementStride = Res->StructureByteStride ? Res->StructureByteStride : 4U;
+                Srv->Ps4Format = PS4_3D_FMT_R32_UINT;
+            }
+            else
+            {
+                Srv->ElementStride = (Srv->DxgiFormat == DXGI_FORMAT_UNKNOWN)
+                    ? 4U : Ps4DxgiFormatBpp(Srv->DxgiFormat);
+            }
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Srv->MostDetailedMip = pCreateSRV->Tex1D.MostDetailedMip;
+            Srv->MipLevels = pCreateSRV->Tex1D.MipLevels;
+            Srv->FirstArraySlice = pCreateSRV->Tex1D.FirstArraySlice;
+            Srv->ArraySize = pCreateSRV->Tex1D.ArraySize;
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Srv->MostDetailedMip = pCreateSRV->Tex2D.MostDetailedMip;
+            Srv->MipLevels = pCreateSRV->Tex2D.MipLevels;
+            Srv->FirstArraySlice = pCreateSRV->Tex2D.FirstArraySlice;
+            Srv->ArraySize = pCreateSRV->Tex2D.ArraySize;
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE3D:
+            Srv->MostDetailedMip = pCreateSRV->Tex3D.MostDetailedMip;
+            Srv->MipLevels = pCreateSRV->Tex3D.MipLevels;
+            Srv->FirstArraySlice = 0;
+            Srv->ArraySize = 1;
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            Srv->MostDetailedMip = pCreateSRV->TexCube.MostDetailedMip;
+            Srv->MipLevels = pCreateSRV->TexCube.MipLevels;
+            Srv->FirstArraySlice = pCreateSRV->TexCube.First2DArrayFace;
+            if (pCreateSRV->TexCube.NumCubes == 0U ||
+                pCreateSRV->TexCube.NumCubes == 0xFFFFFFFFU)
+            {
+                UINT Rem = (Res != NULL && Res->ArraySize > Srv->FirstArraySlice)
+                    ? (Res->ArraySize - Srv->FirstArraySlice) : 6U;
+                Srv->ArraySize = (Rem >= 6U) ? ((Rem / 6U) * 6U) : 6U;
+            }
+            else
+            {
+                Srv->ArraySize = pCreateSRV->TexCube.NumCubes * 6U;
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    if (Srv->IsBuffer && !Srv->IsRawBuffer && !Srv->IsStructuredBuffer)
+    {
+        switch (Srv->DxgiFormat)
+        {
+            case DXGI_FORMAT_R32G32B32_FLOAT: Srv->Ps4Format = PS4_3D_FMT_R32G32B32_FLOAT; break;
+            case DXGI_FORMAT_R32G32B32_UINT:  Srv->Ps4Format = PS4_3D_FMT_R32G32B32_UINT;  break;
+            case DXGI_FORMAT_R32G32B32_SINT:  Srv->Ps4Format = PS4_3D_FMT_R32G32B32_SINT;  break;
+            default: break;
+        }
+    }
+
+    if (Res != NULL && !Srv->IsBuffer)
+    {
+        UINT SubIdx;
+        if (Srv->MostDetailedMip >= Res->MipLevels)
+            Srv->MostDetailedMip = 0;
+        if (Srv->MipLevels == 0U || Srv->MipLevels == 0xFFFFFFFFU ||
+            Srv->MostDetailedMip + Srv->MipLevels > Res->MipLevels)
+        {
+            Srv->MipLevels = Res->MipLevels - Srv->MostDetailedMip;
+        }
+        if (Srv->FirstArraySlice >= Res->ArraySize)
+            Srv->FirstArraySlice = 0;
+        if (Srv->ArraySize == 0U || Srv->ArraySize == 0xFFFFFFFFU ||
+            Srv->FirstArraySlice + Srv->ArraySize > Res->ArraySize)
+        {
+            Srv->ArraySize = Res->ArraySize - Srv->FirstArraySlice;
+        }
+        SubIdx = Srv->MostDetailedMip + Srv->FirstArraySlice * Res->MipLevels;
+        Srv->Subresource = (SubIdx < Res->SubresourceCount) ? SubIdx : 0;
+    }
+
+    if (Res != NULL && Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+    {
+        if (Res->DxgiFormat != DXGI_FORMAT_R32G8X24_TYPELESS ||
+            (Srv->DxgiFormat != DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS &&
+             Srv->DxgiFormat != DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ||
+            (Srv->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Srv->Dimension != D3D10DDIRESOURCE_TEXTURE2D) ||
+            Srv->MipLevels != 1U || Srv->ArraySize != 1U)
+        {
+            Srv->Resource = NULL;
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Srv->Ps4Format = (Srv->DxgiFormat == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+            ? PS4_3D_FMT_S8_UINT_IN_Y : PS4_3D_FMT_D32_FLOAT;
+    }
+}
+
+static VOID APIENTRY
+Ps4DestroyShaderResourceView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADERRESOURCEVIEW hSRV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SRV *Srv = (PS4_D3D11_SRV *)hSRV.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Srv == NULL)
+        return;
+
+    for (i = 0; i < PS4_D3D11_MAX_SRVS; ++i)
+    {
+        if (Dev->VsSrvs[i] == Srv) Dev->VsSrvs[i] = NULL;
+        if (Dev->GsSrvs[i] == Srv) Dev->GsSrvs[i] = NULL;
+        if (Dev->HsSrvs[i] == Srv) Dev->HsSrvs[i] = NULL;
+        if (Dev->DsSrvs[i] == Srv) Dev->DsSrvs[i] = NULL;
+        if (Dev->PsSrvs[i] == Srv) Dev->PsSrvs[i] = NULL;
+        if (Dev->CsSrvs[i] == Srv) Dev->CsSrvs[i] = NULL;
+    }
+    Srv->Resource = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateRenderTargetViewSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATERENDERTARGETVIEW *pCreateRTV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateRTV;
+    return sizeof(PS4_D3D11_RTV);
+}
+
+static VOID APIENTRY
+Ps4CreateRenderTargetView(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATERENDERTARGETVIEW *pCreateRTV,
+    D3D10DDI_HRENDERTARGETVIEW hRTV,
+    D3D10DDI_HRTRENDERTARGETVIEW hRTRTV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RTV *Rtv = (PS4_D3D11_RTV *)hRTV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+
+    (VOID)hRTRTV;
+    if (Dev == NULL || Rtv == NULL || pCreateRTV == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Res = (PS4_D3D11_RESOURCE *)pCreateRTV->hDrvResource.pDrvPrivate;
+    ZeroMemory(Rtv, sizeof(*Rtv));
+    Rtv->Resource = Res;
+    Rtv->WSize = 1;
+    Rtv->DxgiFormat = (pCreateRTV->Format != DXGI_FORMAT_UNKNOWN)
+        ? pCreateRTV->Format : (Res ? Res->DxgiFormat : DXGI_FORMAT_UNKNOWN);
+    Rtv->Ps4Format = Ps4DxgiToPs4Format(Rtv->DxgiFormat);
+    Rtv->Dimension = pCreateRTV->ResourceDimension;
+
+    if (Res && Res->MsaaSamples &&
+        (Res->DxgiFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || Ps4WddmIsMsaaIntegerFormat(Res->Ps4Format)) &&
+        (Rtv->DxgiFormat != Res->DxgiFormat || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+         !(Res->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) ||
+         !Ps4MsaaViewRangeValid(1U, pCreateRTV->Tex2D.MipSlice,
+                                pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
+    {
+        Rtv->Resource = NULL;
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (Res && Res->MsaaSamples && Res->ArraySize > 1U &&
+        (Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Rtv->DxgiFormat != Res->DxgiFormat ||
+         !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateRTV->Tex2D.MipSlice,
+                                pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
+    {
+        Rtv->Resource = NULL;
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    switch (pCreateRTV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Rtv->MipSlice = pCreateRTV->Tex1D.MipSlice;
+            Rtv->FirstArraySlice = pCreateRTV->Tex1D.FirstArraySlice;
+            Rtv->ArraySize = pCreateRTV->Tex1D.ArraySize;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Rtv->MipSlice = pCreateRTV->Tex2D.MipSlice;
+            Rtv->FirstArraySlice = pCreateRTV->Tex2D.FirstArraySlice;
+            Rtv->ArraySize = pCreateRTV->Tex2D.ArraySize;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE3D:
+        {
+            const UINT Mip = pCreateRTV->Tex3D.MipSlice;
+            const UINT FirstW = pCreateRTV->Tex3D.FirstW;
+            UINT Depth, WSize;
+            if (Res == NULL || Res->Dimension != D3D10DDIRESOURCE_TEXTURE3D || Mip >= Res->MipLevels)
+                goto InvalidVolumeView;
+            Depth = Res->Subresources[Mip].Depth;
+            if (FirstW >= Depth)
+                goto InvalidVolumeView;
+            WSize = pCreateRTV->Tex3D.WSize;
+            if (WSize == UINT_MAX)
+                WSize = Depth - FirstW;
+            if (WSize == 0 || WSize > Depth - FirstW)
+                goto InvalidVolumeView;
+            Rtv->MipSlice = Mip;
+            Rtv->ArraySize = 1;
+            Rtv->FirstW = FirstW;
+            Rtv->WSize = WSize;
+            break;
+        }
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            Rtv->MipSlice = pCreateRTV->TexCube.MipSlice;
+            Rtv->FirstArraySlice = pCreateRTV->TexCube.FirstArraySlice;
+            Rtv->ArraySize = pCreateRTV->TexCube.ArraySize;
+            break;
+        default:
+            break;
+    }
+
+    if (Res != NULL)
+    {
+        UINT SubIdx = Rtv->MipSlice + Rtv->FirstArraySlice * Res->MipLevels;
+        Rtv->Subresource = (SubIdx < Res->SubresourceCount) ? SubIdx : 0;
+    }
+    return;
+
+InvalidVolumeView:
+    Rtv->Resource = NULL;
+    Ps4SetError(Dev, E_INVALIDARG);
+}
+
+static VOID APIENTRY
+Ps4DestroyRenderTargetView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRENDERTARGETVIEW hRTV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RTV *Rtv = (PS4_D3D11_RTV *)hRTV.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Rtv == NULL)
+        return;
+
+    for (i = 0; i < PS4_D3D11_MAX_RTVS; ++i)
+        if (Dev->Rtvs[i] == Rtv) Dev->Rtvs[i] = NULL;
+    Rtv->Resource = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateDepthStencilViewSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDSV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateDSV;
+    return sizeof(PS4_D3D11_DSV);
+}
+
+static VOID APIENTRY
+Ps4CreateDepthStencilView(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDSV,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+    D3D10DDI_HRTDEPTHSTENCILVIEW hRTDSV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_DSV *Dsv = (PS4_D3D11_DSV *)hDSV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+
+    (VOID)hRTDSV;
+    if (Dev == NULL || Dsv == NULL || pCreateDSV == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Res = (PS4_D3D11_RESOURCE *)pCreateDSV->hDrvResource.pDrvPrivate;
+    ZeroMemory(Dsv, sizeof(*Dsv));
+    Dsv->Resource = Res;
+    Dsv->DxgiFormat = (pCreateDSV->Format != DXGI_FORMAT_UNKNOWN)
+        ? pCreateDSV->Format : (Res ? Res->DxgiFormat : DXGI_FORMAT_UNKNOWN);
+    Dsv->Ps4Format = Ps4DxgiToPs4Format(Dsv->DxgiFormat);
+    Dsv->Dimension = pCreateDSV->ResourceDimension;
+    Dsv->Flags = pCreateDSV->Flags;
+
+    if (Res && Res->MsaaSamples &&
+        (Res->DxgiFormat == DXGI_FORMAT_R32_TYPELESS || Res->DxgiFormat == DXGI_FORMAT_R16_TYPELESS ||
+         Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS) &&
+        (Dsv->DxgiFormat != (Res->DxgiFormat == DXGI_FORMAT_R16_TYPELESS ? DXGI_FORMAT_D16_UNORM :
+                            Res->DxgiFormat == DXGI_FORMAT_R32_TYPELESS ? DXGI_FORMAT_D32_FLOAT :
+                            DXGI_FORMAT_D32_FLOAT_S8X24_UINT) ||
+         Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+         (Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS &&
+          (pCreateDSV->Tex2D.MipSlice || pCreateDSV->Tex2D.FirstArraySlice || pCreateDSV->Tex2D.ArraySize != 1U))))
+    {
+        Dsv->Resource = NULL;
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (Res && Res->MsaaSamples && Res->ArraySize > 1U)
+    {
+        if (Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dsv->DxgiFormat != Res->DxgiFormat ||
+            !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateDSV->Tex2D.MipSlice,
+                                  pCreateDSV->Tex2D.FirstArraySlice, pCreateDSV->Tex2D.ArraySize))
+        {
+            Dsv->Resource = NULL;
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (pCreateDSV->Tex2D.ArraySize != 1U)
+        {
+            Dsv->Resource = NULL;
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+
+    if (Dsv->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT &&
+        (Res == NULL || Res->Ps4Format != Dsv->Ps4Format))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    switch (pCreateDSV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Dsv->MipSlice = pCreateDSV->Tex1D.MipSlice;
+            Dsv->FirstArraySlice = pCreateDSV->Tex1D.FirstArraySlice;
+            Dsv->ArraySize = pCreateDSV->Tex1D.ArraySize;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Dsv->MipSlice = pCreateDSV->Tex2D.MipSlice;
+            Dsv->FirstArraySlice = pCreateDSV->Tex2D.FirstArraySlice;
+            Dsv->ArraySize = pCreateDSV->Tex2D.ArraySize;
+            break;
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            Dsv->MipSlice = pCreateDSV->TexCube.MipSlice;
+            Dsv->FirstArraySlice = pCreateDSV->TexCube.FirstArraySlice;
+            Dsv->ArraySize = pCreateDSV->TexCube.ArraySize;
+            break;
+        default:
+            break;
+    }
+
+    if (Res != NULL)
+    {
+        UINT SubIdx = Dsv->MipSlice + Dsv->FirstArraySlice * Res->MipLevels;
+        Dsv->Subresource = (SubIdx < Res->SubresourceCount) ? SubIdx : 0;
+    }
+}
+
+static VOID APIENTRY
+Ps4DestroyDepthStencilView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_DSV *Dsv = (PS4_D3D11_DSV *)hDSV.pDrvPrivate;
+
+    if (Dev == NULL || Dsv == NULL)
+        return;
+
+    if (Dev->Dsv == Dsv)
+        Dev->Dsv = NULL;
+    Dsv->Resource = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateUnorderedAccessViewSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pCreateUAV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateUAV;
+    return sizeof(PS4_D3D11_UAV);
+}
+
+static BOOL
+Ps4QueueCounterReset(PS4_D3D11_DEVICE *Dev, PS4_D3D11_UAV *Uav, UINT Count)
+{
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), 1U, 1U))
+        return FALSE;
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_CLEAR_UAV);
+    Cmd->CsUavs[0].Flags = PS4_3D_SRV_FLAG_BUFFER;
+    Cmd->CsUavs[0].Format = PS4_3D_FMT_R32_UINT;
+    Cmd->CsUavs[0].ByteSize = PS4_3D_CS_COUNTER_BYTES;
+    Cmd->ClearUavUint[0] = Count;
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address),
+                    Uav->hCounterAllocation, 0, TRUE);
+    Uav->CounterLastQueuedBatch = Dev->CurrentBatch;
+    Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+    return TRUE;
+}
+
+static VOID APIENTRY
+Ps4CreateUnorderedAccessView(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pCreateUAV,
+    D3D11DDI_HUNORDEREDACCESSVIEW hUAV,
+    D3D11DDI_HRTUNORDEREDACCESSVIEW hRTUAV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_UAV *Uav = (PS4_D3D11_UAV *)hUAV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+
+    (VOID)hRTUAV;
+    if (Dev == NULL || Uav == NULL || pCreateUAV == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Res = (PS4_D3D11_RESOURCE *)pCreateUAV->hDrvResource.pDrvPrivate;
+    ZeroMemory(Uav, sizeof(*Uav));
+    if (Res && Res->MsaaSamples)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Uav->Resource = Res;
+    Uav->DxgiFormat = (pCreateUAV->Format != DXGI_FORMAT_UNKNOWN)
+        ? pCreateUAV->Format : (Res ? Res->DxgiFormat : DXGI_FORMAT_UNKNOWN);
+    Uav->Ps4Format = Ps4DxgiToPs4Format(Uav->DxgiFormat);
+    Uav->Dimension = pCreateUAV->ResourceDimension;
+
+    switch (pCreateUAV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_BUFFER:
+        case D3D11DDIRESOURCE_BUFFEREX:
+            Uav->IsBuffer = TRUE;
+            Uav->FirstElement = pCreateUAV->Buffer.FirstElement;
+            Uav->NumElements = pCreateUAV->Buffer.NumElements;
+            Uav->BufferFlags = pCreateUAV->Buffer.Flags;
+            if ((pCreateUAV->Buffer.Flags & 0x1U) != 0)
+            {
+                /* D3D11_BUFFER_UAV_FLAG_RAW: RWByteAddressBuffer (4-byte elements) */
+                Uav->IsRawBuffer = TRUE;
+                Uav->ElementStride = 4U;
+                Uav->Ps4Format = PS4_3D_FMT_R32_UINT;
+            }
+            else if (Res != NULL &&
+                     ((Res->MiscFlags & D3D11_DDI_RESOURCE_MISC_BUFFER_STRUCTURED) != 0 ||
+                      (Uav->DxgiFormat == DXGI_FORMAT_UNKNOWN && Res->StructureByteStride > 0U)))
+            {
+                Uav->IsStructuredBuffer = TRUE;
+                Uav->ElementStride = Res->StructureByteStride ? Res->StructureByteStride : 4U;
+                Uav->Ps4Format = PS4_3D_FMT_R32_UINT;
+            }
+            else
+            {
+                Uav->ElementStride = (Uav->DxgiFormat == DXGI_FORMAT_UNKNOWN)
+                    ? 4U : Ps4DxgiFormatBpp(Uav->DxgiFormat);
+            }
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Uav->MipSlice = pCreateUAV->Tex1D.MipSlice;
+            Uav->FirstArraySlice = pCreateUAV->Tex1D.FirstArraySlice;
+            Uav->ArraySize = pCreateUAV->Tex1D.ArraySize;
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Uav->MipSlice = pCreateUAV->Tex2D.MipSlice;
+            Uav->FirstArraySlice = pCreateUAV->Tex2D.FirstArraySlice;
+            Uav->ArraySize = pCreateUAV->Tex2D.ArraySize;
+            break;
+
+        case D3D10DDIRESOURCE_TEXTURE3D:
+            Uav->MipSlice = pCreateUAV->Tex3D.MipSlice;
+            Uav->FirstArraySlice = 0;
+            Uav->ArraySize = 1;
+            Uav->FirstW = pCreateUAV->Tex3D.FirstW;
+            Uav->WSize = pCreateUAV->Tex3D.WSize;
+            break;
+
+        default:
+            break;
+    }
+
+    if (Res != NULL && !Uav->IsBuffer)
+    {
+        UINT SubIdx;
+        if (Uav->MipSlice >= Res->MipLevels)
+            Uav->MipSlice = 0;
+        if (Uav->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+        {
+            const PS4_D3D11_SUBRESOURCE *Sub;
+            Uav->FirstArraySlice = 0;
+            Uav->ArraySize = 1;
+            SubIdx = Uav->MipSlice;
+            Uav->Subresource = (SubIdx < Res->SubresourceCount) ? SubIdx : 0;
+            Sub = &Res->Subresources[Uav->Subresource];
+            if (Uav->FirstW >= Sub->Depth)
+                Uav->FirstW = 0;
+            if (Uav->WSize == 0U || Uav->WSize == 0xFFFFFFFFU ||
+                Uav->FirstW + Uav->WSize > Sub->Depth)
+            {
+                Uav->WSize = (Sub->Depth > Uav->FirstW) ? (Sub->Depth - Uav->FirstW) : 1U;
+            }
+        }
+        else
+        {
+            if (Uav->FirstArraySlice >= Res->ArraySize)
+                Uav->FirstArraySlice = 0;
+            if (Uav->ArraySize == 0U || Uav->ArraySize == 0xFFFFFFFFU ||
+                Uav->FirstArraySlice + Uav->ArraySize > Res->ArraySize)
+            {
+                Uav->ArraySize = Res->ArraySize - Uav->FirstArraySlice;
+            }
+            SubIdx = Uav->MipSlice + Uav->FirstArraySlice * Res->MipLevels;
+            Uav->Subresource = (SubIdx < Res->SubresourceCount) ? SubIdx : 0;
+        }
+    }
+
+    if ((Uav->BufferFlags & (PS4_D3D11_UAV_FLAG_APPEND | PS4_D3D11_UAV_FLAG_COUNTER)) != 0)
+    {
+        HRESULT Hr;
+
+        if (!Uav->IsStructuredBuffer)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        Hr = Ps4AllocateStandaloneLinear(Dev, PS4_3D_CS_COUNTER_BYTES, &Uav->hCounterAllocation, NULL);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (!Ps4QueueCounterReset(Dev, Uav, 0))
+        {
+            Ps4DeallocateStandalone(Dev, Uav->hCounterAllocation);
+            Uav->hCounterAllocation = 0;
+            Ps4SetError(Dev, E_FAIL);
+        }
+    }
+}
+
+static VOID APIENTRY
+Ps4DestroyUnorderedAccessView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D11DDI_HUNORDEREDACCESSVIEW hUAV)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_UAV *Uav = (PS4_D3D11_UAV *)hUAV.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Uav == NULL)
+        return;
+
+    for (i = 0; i < PS4_D3D11_MAX_UAVS; ++i)
+    {
+        if (Dev->CsUavs[i] == Uav) Dev->CsUavs[i] = NULL;
+        if (Dev->PsUavs[i] == Uav) Dev->PsUavs[i] = NULL;
+    }
+    if (Uav->hCounterAllocation != 0)
+    {
+        if (Dev->CommandOffset != 0 && Uav->CounterLastQueuedBatch == Dev->CurrentBatch)
+            (VOID)Ps4FlushCommandBuffer(Dev);
+        Ps4DeallocateStandalone(Dev, Uav->hCounterAllocation);
+        Uav->hCounterAllocation = 0;
+    }
+    Uav->Resource = NULL;
+}
+
+/* ============================================================================
+ * Element Layouts, Shaders, and Pipeline State Objects
+ * ============================================================================ */
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateElementLayoutSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEELEMENTLAYOUT *pCreateLayout)
+{
+    (VOID)hDevice;
+    (VOID)pCreateLayout;
+    return sizeof(PS4_D3D11_ELEMENT_LAYOUT);
+}
+
+static VOID APIENTRY
+Ps4CreateElementLayout(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEELEMENTLAYOUT *pCreateLayout,
+    D3D10DDI_HELEMENTLAYOUT hLayout,
+    D3D10DDI_HRTELEMENTLAYOUT hRTLayout)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_ELEMENT_LAYOUT *Layout = (PS4_D3D11_ELEMENT_LAYOUT *)hLayout.pDrvPrivate;
+    UINT i, Count;
+
+    (VOID)hRTLayout;
+    if (Dev == NULL || Layout == NULL || pCreateLayout == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    ZeroMemory(Layout, sizeof(*Layout));
+    Count = pCreateLayout->NumElements;
+    if (Count > PS4_GCN_MAX_INPUT_ELEMENTS)
+        Count = PS4_GCN_MAX_INPUT_ELEMENTS;
+
+    for (i = 0; i < Count; ++i)
+    {
+        const D3D10DDIARG_INPUT_ELEMENT_DESC *Src = &pCreateLayout->pVertexElements[i];
+        PS4_GCN_INPUT_ELEMENT *Dst = &Layout->Elements[i];
+        Dst->InputSlot = Src->InputSlot;
+        Dst->AlignedByteOffset = Src->AlignedByteOffset;
+        Dst->DxgiFormat = (uint32_t)Src->Format;
+        Dst->InputRegister = Src->InputRegister;
+        Dst->InputSlotClass = (Src->InputSlotClass == D3D10_DDI_INPUT_PER_INSTANCE_DATA) ? 1U : 0U;
+        Dst->InstanceStepRate = Src->InstanceDataStepRate;
+    }
+    Layout->NumElements = Count;
+    Layout->LayoutHash = Ps4HashInputElements(Layout->Elements, Count);
+}
+
+static VOID APIENTRY
+Ps4DestroyElementLayout(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HELEMENTLAYOUT hLayout)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_ELEMENT_LAYOUT *Layout = (PS4_D3D11_ELEMENT_LAYOUT *)hLayout.pDrvPrivate;
+
+    if (Dev != NULL && Dev->InputLayout == Layout)
+        Dev->InputLayout = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateShaderSize(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    (VOID)hDevice;
+    (VOID)pCode;
+    (VOID)pSignatures;
+    return sizeof(PS4_D3D11_SHADER);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateTessellationShaderSize(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+    (VOID)hDevice;
+    (VOID)pCode;
+    (VOID)pSignatures;
+    return sizeof(PS4_D3D11_SHADER);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateGeometryShaderWithStreamOutput(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pCreateGS,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    (VOID)hDevice;
+    (VOID)pCreateGS;
+    (VOID)pSignatures;
+    return sizeof(PS4_D3D11_SHADER);
+}
+
+static VOID
+Ps4InitShaderBytecode(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Shader,
+    PS4_GCN_STAGE Stage,
+    const UINT *pCode,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    UINT Dwords;
+
+    ZeroMemory(Shader, sizeof(*Shader));
+    Shader->Stage = Stage;
+    Shader->IsSupportedStage = TRUE;
+
+    if (pCode == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    /*
+     * D3D10/11 DDI passes raw SHDR/SHEX bytecode tokens (pCode[0] = version,
+     * pCode[1] = total dword count). Defensively also accept a full 'DXBC'
+     * container header (pCode[0] == 'DXBC', pCode[6] = byte length).
+     */
+    if (pCode[0] == 0x43425844U)
+        Dwords = (pCode[6] + 3U) / 4U;
+    else
+        Dwords = pCode[1];
+
+    if (Dwords < 2U || Dwords > (4U * 1024U * 1024U))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Shader->CodeCopy = (UINT *)Ps4Alloc((SIZE_T)Dwords * sizeof(UINT));
+    if (Shader->CodeCopy == NULL)
+    {
+        Ps4SetError(Dev, E_OUTOFMEMORY);
+        return;
+    }
+    memcpy(Shader->CodeCopy, pCode, (SIZE_T)Dwords * sizeof(UINT));
+    Shader->CodeDwords = Dwords;
+
+    Ps4CopySignatures(pSignatures, Shader);
+}
+
+VOID APIENTRY
+Ps4D3d11SetLinkageSignatureV1(D3D10DDI_HSHADER hShader, UINT Tag, const BYTE *Data, UINT Size)
+{
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+
+    if (Shader == NULL || !Shader->IsSupportedStage || Shader->CodeCopy == NULL)
+        return;
+    if (Ps4GcnReadLinkageSignature(Data, Size, Tag, Shader->Stage, &Shader->LinkageSignature) != 0)
+        OutputDebugStringA("ps4d3d11: incomplete shader linkage signature, using register linkage\n");
+}
+
+static VOID APIENTRY
+Ps4CreateVertexShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+
+    (VOID)hRTShader;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_VS, pCode, pSignatures);
+    if (Shader->CodeCopy == NULL)
+        return;
+    Shader->IsIdentityFloat4Vs =
+        Ps4GcnIsIdentityFloat4Vs(Shader->CodeCopy, Shader->CodeDwords);
+
+    /*
+     * Compile input-less vertex shaders immediately (e.g. DWM's SV_VertexID
+     * QuadVS). Vertex shaders consuming vertex buffer inputs are compiled and
+     * cached per bound InputLayout on first draw.
+     */
+    if (!Shader->HasVertexInputs)
+    {
+        HRESULT Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0, FALSE, NULL, &Shader->DefaultVariant);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
+    }
+}
+
+static VOID APIENTRY
+Ps4CreatePixelShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    HRESULT Hr;
+
+    (VOID)hRTShader;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_PS, pCode, pSignatures);
+    if (Shader->CodeCopy == NULL)
+        return;
+
+    Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
+}
+
+static VOID APIENTRY
+Ps4CreateGeometryShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    PS4_GCN_PROGRAM GsProg, CopyVsProg;
+    PS4_GCN_POINT_GS_LAYOUT Layout;
+    HRESULT Hr;
+
+    (VOID)hRTShader;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_GS, pCode, pSignatures);
+    if (Shader->CodeCopy == NULL)
+        return;
+
+    ZeroMemory(&GsProg, sizeof(GsProg));
+    ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
+    if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Layout,
+                                 &GsProg, &CopyVsProg) != 0)
+    {
+        Ps4DumpFailedDxbc(Shader, 0, &GsProg);
+        Ps4GcnFreeProgram(&GsProg);
+        Ps4GcnFreeProgram(&CopyVsProg);
+        Shader->IsSupportedStage = FALSE;
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    Hr = Ps4InstallShaderProgram(Dev, &GsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                 &Shader->DefaultVariant);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4InstallShaderProgram(Dev, &CopyVsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                     &Shader->GsCopyVsVariant);
+    if (FAILED(Hr))
+    {
+        Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+        Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
+        Shader->IsSupportedStage = FALSE;
+        Ps4SetError(Dev, Hr);
+    }
+    else
+    {
+        Shader->PointGsLayout = Layout;
+        (VOID)Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
+                                          &Shader->AdvancedInfo);
+        Shader->IsSupportedStage = TRUE;
+    }
+    Ps4GcnFreeProgram(&GsProg);
+    Ps4GcnFreeProgram(&CopyVsProg);
+}
+
+static VOID APIENTRY
+Ps4CreateGeometryShaderWithStreamOutput(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pCreateGS,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    PS4_GCN_SO_ENTRY Entries[PS4_GCN_SO_STREAM_DWORDS];
+    PS4_GCN_SO_DECL Decl;
+    PS4_GCN_PROGRAM GsProg, CopyVsProg;
+    HRESULT Hr;
+    UINT i;
+
+    (VOID)hRTShader;
+    if (Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    ZeroMemory(Shader, sizeof(*Shader));
+    if (!Dev || !Dev->HasPrivateSo)
+        return;
+    if (!pCreateGS ||
+        !pCreateGS->pOutputStreamDecl || !pCreateGS->NumEntries ||
+        pCreateGS->NumEntries > ARRAYSIZE(Entries) ||
+        !pCreateGS->NumStrides || pCreateGS->NumStrides > PS4_GCN_SO_SLOTS ||
+        !pCreateGS->BufferStridesInBytes)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (pCreateGS->RasterizedStream > 3U && pCreateGS->RasterizedStream != UINT_MAX)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    for (i = 0; i < pCreateGS->NumEntries; ++i)
+    {
+        const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *Entry = &pCreateGS->pOutputStreamDecl[i];
+        Entries[i].Stream = Entry->Stream;
+        Entries[i].OutputSlot = Entry->OutputSlot;
+        Entries[i].Register = Entry->RegisterIndex;
+        Entries[i].RegisterMask = Entry->RegisterMask;
+    }
+    if (Ps4GcnBuildSoDecl(Entries, pCreateGS->NumEntries, pCreateGS->BufferStridesInBytes,
+                          pCreateGS->NumStrides, &Decl))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    if (!Dev->HasPrivateSoSlots)
+    {
+        for (i = 1; i < PS4_GCN_SO_SLOTS; ++i)
+            if (Decl.FootprintDwords[i])
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+    }
+    if (pCreateGS->pShaderCode != NULL)
+    {
+        Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_GS, pCreateGS->pShaderCode, pSignatures);
+        if (Shader->CodeCopy == NULL)
+            return;
+        ZeroMemory(&GsProg, sizeof(GsProg));
+        ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
+        if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Shader->PointGsLayout,
+                                     &GsProg, &CopyVsProg) != 0)
+        {
+            Ps4DumpFailedDxbc(Shader, 0, &GsProg);
+            Ps4GcnFreeProgram(&GsProg);
+            Ps4GcnFreeProgram(&CopyVsProg);
+            Shader->IsSupportedStage = FALSE;
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Hr = Ps4InstallShaderProgram(Dev, &GsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                     &Shader->DefaultVariant);
+        if (SUCCEEDED(Hr))
+            Hr = Ps4InstallShaderProgram(Dev, &CopyVsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                         &Shader->GsCopyVsVariant);
+        if (FAILED(Hr))
+        {
+            Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+            Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
+            Shader->IsSupportedStage = FALSE;
+            Ps4SetError(Dev, Hr);
+            Ps4GcnFreeProgram(&GsProg);
+            Ps4GcnFreeProgram(&CopyVsProg);
+            return;
+        }
+        Shader->IsSoGeometry = TRUE;
+        Shader->IsSupportedStage = TRUE;
+        (VOID)Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
+                                          &Shader->AdvancedInfo);
+        Ps4GcnFreeProgram(&GsProg);
+        Ps4GcnFreeProgram(&CopyVsProg);
+    }
+
+    Shader->SoEntries = Ps4Alloc(pCreateGS->NumEntries * sizeof(*Entries));
+    if (!Shader->SoEntries)
+    {
+        Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+        Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
+        Ps4SetError(Dev, E_OUTOFMEMORY);
+        return;
+    }
+    Shader->SoEntryCount = pCreateGS->NumEntries;
+    memcpy(Shader->SoStrideBytes, Decl.StrideBytes, sizeof(Shader->SoStrideBytes));
+    memcpy(Shader->SoEntries, Entries, Shader->SoEntryCount * sizeof(*Entries));
+    Shader->SoRasterizedStream = pCreateGS->RasterizedStream;
+}
+
+static VOID APIENTRY
+Ps4GsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    if (Dev != NULL && Dev->Gs != hShader.pDrvPrivate)
+    {
+        Dev->Gs = hShader.pDrvPrivate;
+        Dev->SoVariantVs = NULL;
+    }
+}
+
+static VOID APIENTRY
+Ps4CreateHullShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+
+    (VOID)hRTShader;
+    (VOID)pSignatures;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_HS, pCode, NULL);
+    if (Shader->CodeCopy == NULL)
+        return;
+    Shader->IsSupportedStage =
+        Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
+                                    &Shader->AdvancedInfo) == 0 &&
+        Shader->AdvancedInfo.ShaderType == 3U ? TRUE : FALSE;
+    if (!Shader->IsSupportedStage)
+        Ps4SetError(Dev, E_NOTIMPL);
+}
+
+static VOID APIENTRY
+Ps4CreateDomainShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+
+    (VOID)hRTShader;
+    (VOID)pSignatures;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_DS, pCode, NULL);
+    if (Shader->CodeCopy == NULL)
+        return;
+    Shader->IsSupportedStage =
+        Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
+                                    &Shader->AdvancedInfo) == 0 &&
+        Shader->AdvancedInfo.ShaderType == 4U ? TRUE : FALSE;
+    if (!Shader->IsSupportedStage)
+        Ps4SetError(Dev, E_NOTIMPL);
+}
+
+static VOID APIENTRY
+Ps4CreateComputeShader(
+    D3D10DDI_HDEVICE hDevice,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    HRESULT Hr;
+
+    (VOID)hRTShader;
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Ps4InitShaderBytecode(Dev, Shader, PS4_GCN_STAGE_CS, pCode, NULL);
+    if (Shader->CodeCopy == NULL)
+        return;
+
+    Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0, FALSE, NULL, &Shader->DefaultVariant);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
+}
+
+static VOID APIENTRY
+Ps4DestroyShader(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Shader == NULL)
+        return;
+
+    if (Dev->Vs == Shader) Dev->Vs = NULL;
+    if (Dev->Hs == Shader || Dev->Ds == Shader || Dev->TessHsSource == Shader ||
+        Dev->TessDsSource == Shader)
+        Ps4InvalidateTessTriPair(Dev);
+    if (Dev->Hs == Shader) Dev->Hs = NULL;
+    if (Dev->Ds == Shader) Dev->Ds = NULL;
+    if (Dev->Gs == Shader) Dev->Gs = NULL;
+    if (Dev->Ps == Shader) Dev->Ps = NULL;
+    if (Dev->Cs == Shader) Dev->Cs = NULL;
+    if (Dev->SoVariantVs == Shader || Shader->SoEntries)
+        Dev->SoVariantVs = NULL;
+    Ps4Free(Shader->SoEntries);
+
+    Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+    Ps4DestroyShaderVariant(Dev, &Shader->PackedMrt0Variant);
+    Ps4DestroyShaderVariant(Dev, &Shader->DualSourceVariant);
+    Ps4DestroyShaderVariant(Dev, &Shader->PackedDualSourceVariant);
+    Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+        Ps4DestroyShaderVariant(Dev, &Shader->Variants[i]);
+
+    Ps4Free(Shader->CodeCopy);
+    Shader->CodeCopy = NULL;
+    Shader->CodeDwords = 0;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateBlendStateSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_1_DDI_BLEND_DESC *pBlendDesc)
+{
+    (VOID)hDevice;
+    (VOID)pBlendDesc;
+    return sizeof(PS4_D3D11_BLEND_STATE);
+}
+
+static VOID APIENTRY
+Ps4CreateBlendState(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_1_DDI_BLEND_DESC *pBlendDesc,
+    D3D10DDI_HBLENDSTATE hBlendState,
+    D3D10DDI_HRTBLENDSTATE hRTBlendState)
+{
+    PS4_D3D11_BLEND_STATE *Bs = (PS4_D3D11_BLEND_STATE *)hBlendState.pDrvPrivate;
+    UINT i;
+    (VOID)hDevice;
+    (VOID)hRTBlendState;
+
+    if (Bs == NULL || pBlendDesc == NULL)
+        return;
+
+    Bs->AlphaToCoverage = pBlendDesc->AlphaToCoverageEnable;
+    for (i = 0; i < PS4_D3D11_MAX_RTVS; ++i)
+    {
+        const D3D10_DDI_RENDER_TARGET_BLEND_DESC1 *Src =
+            &pBlendDesc->RenderTarget[pBlendDesc->IndependentBlendEnable ? i : 0];
+        PS4_D3D11_BLEND_TARGET *Target = &Bs->Targets[i];
+
+        Target->BlendEnable = Src->BlendEnable ? TRUE : FALSE;
+        Target->Blend.SrcBlend = Ps4TranslateBlendFactor(Src->SrcBlend);
+        Target->Blend.DestBlend = Ps4TranslateBlendFactor(Src->DestBlend);
+        Target->Blend.BlendOp = Ps4TranslateBlendOp(Src->BlendOp);
+        Target->Blend.SrcBlendAlpha = Ps4TranslateBlendFactor(Src->SrcBlendAlpha);
+        Target->Blend.DestBlendAlpha = Ps4TranslateBlendFactor(Src->DestBlendAlpha);
+        Target->Blend.BlendOpAlpha = Ps4TranslateBlendOp(Src->BlendOpAlpha);
+        Target->ColorWriteMask = Src->RenderTargetWriteMask & 0x0FU;
+    }
+}
+
+static VOID APIENTRY
+Ps4DestroyBlendState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HBLENDSTATE hBlendState)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_BLEND_STATE *Bs = (PS4_D3D11_BLEND_STATE *)hBlendState.pDrvPrivate;
+
+    if (Dev != NULL && Dev->BlendState == Bs)
+        Dev->BlendState = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateDepthStencilStateSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_DEPTH_STENCIL_DESC *pDepthStencilDesc)
+{
+    (VOID)hDevice;
+    (VOID)pDepthStencilDesc;
+    return sizeof(PS4_D3D11_DEPTH_STENCIL_STATE);
+}
+
+static PS4_3D_STENCIL_FACE
+Ps4TranslateStencilFace(const D3D10_DDI_DEPTH_STENCILOP_DESC *Face)
+{
+    PS4_3D_STENCIL_FACE Out;
+    Out.Func = Ps4TranslateComparison(Face->StencilFunc);
+    Out.FailOp = Ps4TranslateStencilOp(Face->StencilFailOp);
+    Out.DepthFailOp = Ps4TranslateStencilOp(Face->StencilDepthFailOp);
+    Out.PassOp = Ps4TranslateStencilOp(Face->StencilPassOp);
+    return Out;
+}
+
+static VOID APIENTRY
+Ps4CreateDepthStencilState(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_DEPTH_STENCIL_DESC *pDesc,
+    D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState,
+    D3D10DDI_HRTDEPTHSTENCILSTATE hRTDepthStencilState)
+{
+    PS4_D3D11_DEPTH_STENCIL_STATE *Ds =
+        (PS4_D3D11_DEPTH_STENCIL_STATE *)hDepthStencilState.pDrvPrivate;
+    (VOID)hDevice;
+    (VOID)hRTDepthStencilState;
+
+    if (Ds == NULL || pDesc == NULL)
+        return;
+
+    Ds->DepthEnable = pDesc->DepthEnable ? TRUE : FALSE;
+    Ds->DepthWrite = (pDesc->DepthWriteMask != D3D10_DDI_DEPTH_WRITE_MASK_ZERO) ? TRUE : FALSE;
+    Ds->DepthFunc = Ps4TranslateComparison(pDesc->DepthFunc);
+    Ds->StencilEnable = pDesc->StencilEnable ? TRUE : FALSE;
+    Ds->StencilReadMask = pDesc->StencilReadMask;
+    Ds->StencilWriteMask = pDesc->StencilWriteMask;
+    Ds->FrontStencil = Ps4TranslateStencilFace(&pDesc->FrontFace);
+    Ds->BackStencil = Ps4TranslateStencilFace(&pDesc->BackFace);
+}
+
+static VOID APIENTRY
+Ps4DestroyDepthStencilState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_DEPTH_STENCIL_STATE *Ds =
+        (PS4_D3D11_DEPTH_STENCIL_STATE *)hDepthStencilState.pDrvPrivate;
+
+    if (Dev != NULL && Dev->DepthStencilState == Ds)
+        Dev->DepthStencilState = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateRasterizerStateSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_RASTERIZER_DESC *pRasterizerDesc)
+{
+    (VOID)hDevice;
+    (VOID)pRasterizerDesc;
+    return sizeof(PS4_D3D11_RASTERIZER_STATE);
+}
+
+static VOID APIENTRY
+Ps4CreateRasterizerState(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_RASTERIZER_DESC *pDesc,
+    D3D10DDI_HRASTERIZERSTATE hRasterizerState,
+    D3D10DDI_HRTRASTERIZERSTATE hRTRasterizerState)
+{
+    PS4_D3D11_RASTERIZER_STATE *Rs =
+        (PS4_D3D11_RASTERIZER_STATE *)hRasterizerState.pDrvPrivate;
+    (VOID)hDevice;
+    (VOID)hRTRasterizerState;
+
+    if (Rs == NULL || pDesc == NULL)
+        return;
+
+    Rs->Wireframe = (pDesc->FillMode == D3D10_DDI_FILL_WIREFRAME) ? TRUE : FALSE;
+    Rs->CullMode = Ps4TranslateCullMode(pDesc->CullMode);
+    Rs->FrontCounterClockwise = pDesc->FrontCounterClockwise ? TRUE : FALSE;
+    Rs->DepthClipEnable = pDesc->DepthClipEnable ? TRUE : FALSE;
+    Rs->ScissorEnable = pDesc->ScissorEnable ? TRUE : FALSE;
+    Rs->DepthBias = pDesc->DepthBias;
+    Rs->SlopeScaledDepthBias = pDesc->SlopeScaledDepthBias;
+    Rs->DepthBiasClamp = pDesc->DepthBiasClamp;
+}
+
+static VOID APIENTRY
+Ps4DestroyRasterizerState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRASTERIZERSTATE hRasterizerState)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RASTERIZER_STATE *Rs =
+        (PS4_D3D11_RASTERIZER_STATE *)hRasterizerState.pDrvPrivate;
+
+    if (Dev != NULL && Dev->RasterizerState == Rs)
+        Dev->RasterizerState = NULL;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateSamplerSize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_SAMPLER_DESC *pSamplerDesc)
+{
+    (VOID)hDevice;
+    (VOID)pSamplerDesc;
+    return sizeof(PS4_D3D11_SAMPLER_STATE);
+}
+
+static VOID APIENTRY
+Ps4CreateSampler(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_SAMPLER_DESC *pDesc,
+    D3D10DDI_HSAMPLER hSampler,
+    D3D10DDI_HRTSAMPLER hRTSampler)
+{
+    PS4_D3D11_SAMPLER_STATE *Samp = (PS4_D3D11_SAMPLER_STATE *)hSampler.pDrvPrivate;
+    ULONG Flags = 0;
+
+    (VOID)hDevice;
+    (VOID)hRTSampler;
+    if (Samp == NULL || pDesc == NULL)
+        return;
+
+    ZeroMemory(Samp, sizeof(*Samp));
+    if (D3D10_DDI_DECODE_MIN_FILTER(pDesc->Filter) == D3D10_DDI_FILTER_TYPE_LINEAR)
+        Flags |= PS4_3D_SAMP_FILTER_LINEAR_MIN;
+    if (D3D10_DDI_DECODE_MAG_FILTER(pDesc->Filter) == D3D10_DDI_FILTER_TYPE_LINEAR)
+        Flags |= PS4_3D_SAMP_FILTER_LINEAR_MAG;
+    if (D3D10_DDI_DECODE_MIP_FILTER(pDesc->Filter) == D3D10_DDI_FILTER_TYPE_LINEAR)
+        Flags |= PS4_3D_SAMP_FILTER_LINEAR_MIP;
+    if (D3D10_DDI_DECODE_IS_COMPARISON_FILTER(pDesc->Filter))
+        Flags |= PS4_3D_SAMP_COMPARISON;
+    if (D3D10_DDI_DECODE_IS_ANISOTROPIC_FILTER(pDesc->Filter) && pDesc->MaxAnisotropy > 1U)
+    {
+        ULONG MaxMinusOne = PS4_3D_SAMP_ANISO_MASK >> PS4_3D_SAMP_ANISO_SHIFT;
+        ULONG Requested = pDesc->MaxAnisotropy - 1U;
+        Flags |= (Requested < MaxMinusOne ? Requested : MaxMinusOne) << PS4_3D_SAMP_ANISO_SHIFT;
+    }
+
+    Samp->Desc.Flags = Flags;
+    Samp->Desc.AddressU = Ps4TranslateAddressMode(pDesc->AddressU);
+    Samp->Desc.AddressV = Ps4TranslateAddressMode(pDesc->AddressV);
+    Samp->Desc.AddressW = Ps4TranslateAddressMode(pDesc->AddressW);
+    memcpy(Samp->Desc.BorderColor, pDesc->BorderColor, sizeof(Samp->Desc.BorderColor));
+    Samp->Desc.MipLodBias = pDesc->MipLODBias;
+    Samp->Desc.MinLod = pDesc->MinLOD;
+    Samp->Desc.MaxLod = pDesc->MaxLOD;
+    Samp->Desc.ComparisonFunc = Ps4TranslateComparison(pDesc->ComparisonFunc);
+}
+
+static VOID APIENTRY
+Ps4DestroySampler(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSAMPLER hSampler)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SAMPLER_STATE *Samp = (PS4_D3D11_SAMPLER_STATE *)hSampler.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL || Samp == NULL)
+        return;
+
+    for (i = 0; i < PS4_D3D11_MAX_SAMPLERS; ++i)
+    {
+        if (Dev->VsSamplers[i] == Samp) Dev->VsSamplers[i] = NULL;
+        if (Dev->GsSamplers[i] == Samp) Dev->GsSamplers[i] = NULL;
+        if (Dev->HsSamplers[i] == Samp) Dev->HsSamplers[i] = NULL;
+        if (Dev->DsSamplers[i] == Samp) Dev->DsSamplers[i] = NULL;
+        if (Dev->PsSamplers[i] == Samp) Dev->PsSamplers[i] = NULL;
+        if (Dev->CsSamplers[i] == Samp) Dev->CsSamplers[i] = NULL;
+    }
+}
+
+/* ============================================================================
+ * State Binding Entry Points
+ * ============================================================================ */
+
+static VOID APIENTRY
+Ps4VsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+    for (i = 0; i < NumBuffers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_CBS)
+            Dev->VsConstantBuffers[Slot] = phBuffers ? (PS4_D3D11_RESOURCE *)phBuffers[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID APIENTRY
+Ps4PsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+    for (i = 0; i < NumBuffers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_CBS)
+            Dev->PsConstantBuffers[Slot] = phBuffers ? (PS4_D3D11_RESOURCE *)phBuffers[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID
+Ps4SetShaderResources(
+    PS4_D3D11_SRV **Bindings,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    UINT i;
+
+    for (i = 0; i < NumViews; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_SRVS)
+            Bindings[Slot] = phViews ? (PS4_D3D11_SRV *)phViews[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID
+Ps4SetConstantBuffers(
+    PS4_D3D11_RESOURCE **Bindings,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    UINT i;
+
+    for (i = 0; i < NumBuffers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_CBS)
+            Bindings[Slot] = phBuffers ? (PS4_D3D11_RESOURCE *)phBuffers[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID
+Ps4SetSamplers(
+    PS4_D3D11_SAMPLER_STATE **Bindings,
+    UINT StartSlot,
+    UINT NumSamplers,
+    const D3D10DDI_HSAMPLER *phSamplers)
+{
+    UINT i;
+
+    for (i = 0; i < NumSamplers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_SAMPLERS)
+            Bindings[Slot] = phSamplers ? (PS4_D3D11_SAMPLER_STATE *)phSamplers[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID APIENTRY
+Ps4VsSetShaderResources(D3D10DDI_HDEVICE hDevice, UINT StartSlot, UINT NumViews,
+                        const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->VsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4PsSetShaderResources(D3D10DDI_HDEVICE hDevice, UINT StartSlot, UINT NumViews,
+                        const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->PsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4VsSetSamplers(D3D10DDI_HDEVICE hDevice, UINT StartSlot, UINT NumSamplers,
+                 const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->VsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4PsSetSamplers(D3D10DDI_HDEVICE hDevice, UINT StartSlot, UINT NumSamplers,
+                 const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->PsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4GsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetConstantBuffers(Dev->GsConstantBuffers, StartSlot, NumBuffers, phBuffers);
+}
+
+static VOID APIENTRY
+Ps4GsSetShaderResources(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->GsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4GsSetSamplers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumSamplers,
+    const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->GsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4HsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetConstantBuffers(Dev->HsConstantBuffers, StartSlot, NumBuffers, phBuffers);
+}
+
+static VOID APIENTRY
+Ps4HsSetShaderResources(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->HsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4HsSetSamplers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumSamplers,
+    const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->HsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4DsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetConstantBuffers(Dev->DsConstantBuffers, StartSlot, NumBuffers, phBuffers);
+}
+
+static VOID APIENTRY
+Ps4DsSetShaderResources(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->DsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4DsSetSamplers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumSamplers,
+    const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->DsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4VsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->Vs = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+}
+
+static VOID APIENTRY
+Ps4PsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->Ps = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+}
+
+static VOID APIENTRY
+Ps4HsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL && Dev->Hs != (PS4_D3D11_SHADER *)hShader.pDrvPrivate)
+    {
+        Ps4InvalidateTessTriPair(Dev);
+        Dev->Hs = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    }
+}
+
+static VOID APIENTRY
+Ps4DsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL && Dev->Ds != (PS4_D3D11_SHADER *)hShader.pDrvPrivate)
+    {
+        Ps4InvalidateTessTriPair(Dev);
+        Dev->Ds = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    }
+}
+
+static VOID APIENTRY
+Ps4VsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4VsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4PsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4PsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4GsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4GsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4HsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4HsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4DsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4DsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4CsSetConstantBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+    for (i = 0; i < NumBuffers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_CBS)
+            Dev->CsConstantBuffers[Slot] = phBuffers ? (PS4_D3D11_RESOURCE *)phBuffers[i].pDrvPrivate : NULL;
+    }
+}
+
+static VOID APIENTRY
+Ps4CsSetShaderResources(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D10DDI_HSHADERRESOURCEVIEW *phViews)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+
+    if (Dev != NULL)
+        Ps4SetShaderResources(Dev->CsSrvs, StartSlot, NumViews, phViews);
+}
+
+static VOID APIENTRY
+Ps4CsSetSamplers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumSamplers,
+    const D3D10DDI_HSAMPLER *phSamplers)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+
+    if (Dev != NULL)
+        Ps4SetSamplers(Dev->CsSamplers, StartSlot, NumSamplers, phSamplers);
+}
+
+static VOID APIENTRY
+Ps4CsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->Cs = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+}
+
+static VOID APIENTRY
+Ps4CsSetShaderWithIfaces(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADER hShader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    (VOID)NumClassInstances;
+    (VOID)pIfaces;
+    (VOID)pPointerData;
+    Ps4CsSetShader(hDevice, hShader);
+}
+
+static VOID APIENTRY
+Ps4CsSetUnorderedAccessViews(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumViews,
+    const D3D11DDI_HUNORDEREDACCESSVIEW *phViews,
+    const UINT *pUAVInitialCounts)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+    if (StartSlot > PS4_D3D11_MAX_UAVS || NumViews > PS4_D3D11_MAX_UAVS - StartSlot)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    for (i = 0; i < NumViews; ++i)
+    {
+        PS4_D3D11_UAV *Uav = phViews ? (PS4_D3D11_UAV *)phViews[i].pDrvPrivate : NULL;
+        Dev->CsUavs[StartSlot + i] = Uav;
+        if (Uav != NULL && Uav->hCounterAllocation != 0 &&
+            pUAVInitialCounts != NULL && pUAVInitialCounts[i] != ~0U &&
+            !Ps4QueueCounterReset(Dev, Uav, pUAVInitialCounts[i]))
+        {
+            Ps4SetError(Dev, E_FAIL);
+            return;
+        }
+    }
+}
+
+static VOID APIENTRY
+Ps4IaSetInputLayout(D3D10DDI_HDEVICE hDevice, D3D10DDI_HELEMENTLAYOUT hLayout)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->InputLayout = (PS4_D3D11_ELEMENT_LAYOUT *)hLayout.pDrvPrivate;
+}
+
+static VOID APIENTRY
+Ps4IaSetVertexBuffers(
+    D3D10DDI_HDEVICE hDevice,
+    UINT StartSlot,
+    UINT NumBuffers,
+    const D3D10DDI_HRESOURCE *phBuffers,
+    const UINT *pStrides,
+    const UINT *pOffsets)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+    for (i = 0; i < NumBuffers; ++i)
+    {
+        UINT Slot = StartSlot + i;
+        if (Slot < PS4_D3D11_MAX_VBS)
+        {
+            Dev->VertexBuffers[Slot] = phBuffers ? (PS4_D3D11_RESOURCE *)phBuffers[i].pDrvPrivate : NULL;
+            Dev->VertexStrides[Slot] = pStrides ? pStrides[i] : 0;
+            Dev->VertexOffsets[Slot] = pOffsets ? pOffsets[i] : 0;
+        }
+    }
+}
+
+static VOID APIENTRY
+Ps4IaSetIndexBuffer(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hBuffer,
+    DXGI_FORMAT Format,
+    UINT Offset)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+    {
+        Dev->IndexBuffer = (PS4_D3D11_RESOURCE *)hBuffer.pDrvPrivate;
+        Dev->IndexFormat = Format;
+        Dev->IndexOffset = Offset;
+    }
+}
+
+static VOID APIENTRY
+Ps4IaSetTopology(D3D10DDI_HDEVICE hDevice, D3D10_DDI_PRIMITIVE_TOPOLOGY Topology)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->Topology = Topology;
+}
+
+static VOID APIENTRY
+Ps4SetRenderTargets(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+    UINT NumRTVs,
+    UINT ClearSlots,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+    const D3D11DDI_HUNORDEREDACCESSVIEW *phUAVs,
+    const UINT *pUAVInitialCounts,
+    UINT UAVStartSlot,
+    UINT NumUAVs,
+    UINT UAVRangeStart,
+    UINT UAVRangeSize)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT i, Count;
+
+    (VOID)ClearSlots;
+    (VOID)UAVRangeStart;
+    (VOID)UAVRangeSize;
+
+    if (Dev == NULL)
+        return;
+
+    if (Dev->HasExperimentalPsUavs &&
+        (UAVStartSlot > PS4_D3D11_MAX_UAVS || NumUAVs > PS4_D3D11_MAX_UAVS - UAVStartSlot))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Count = (NumRTVs <= PS4_D3D11_MAX_RTVS) ? NumRTVs : PS4_D3D11_MAX_RTVS;
+    for (i = 0; i < Count; ++i)
+        Dev->Rtvs[i] = phRTVs ? (PS4_D3D11_RTV *)phRTVs[i].pDrvPrivate : NULL;
+    for (i = Count; i < PS4_D3D11_MAX_RTVS; ++i)
+        Dev->Rtvs[i] = NULL;
+    Dev->NumRtvs = Count;
+    Dev->Dsv = (PS4_D3D11_DSV *)hDSV.pDrvPrivate;
+    if (!Dev->HasExperimentalPsUavs)
+        return;
+    for (i = 0; i < Count; ++i)
+        Dev->PsUavs[i] = NULL;
+    for (i = 0; i < NumUAVs; ++i)
+    {
+        UINT Slot = UAVStartSlot + i;
+        PS4_D3D11_UAV *Uav = phUAVs ? (PS4_D3D11_UAV *)phUAVs[i].pDrvPrivate : NULL;
+
+        if (Slot >= Count)
+            Dev->PsUavs[Slot] = Uav;
+        if (Uav && Uav->hCounterAllocation && pUAVInitialCounts && pUAVInitialCounts[i] != ~0U)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+}
+
+static VOID APIENTRY
+Ps4SetBlendState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HBLENDSTATE hState,
+    const FLOAT BlendFactor[4],
+    UINT SampleMask)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev == NULL)
+        return;
+
+    Dev->BlendState = (PS4_D3D11_BLEND_STATE *)hState.pDrvPrivate;
+    if (BlendFactor != NULL)
+        memcpy(Dev->BlendFactor, BlendFactor, sizeof(Dev->BlendFactor));
+    Dev->SampleMask = SampleMask;
+}
+
+static VOID APIENTRY
+Ps4SetDepthStencilState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HDEPTHSTENCILSTATE hState,
+    UINT StencilRef)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev == NULL)
+        return;
+
+    Dev->DepthStencilState = (PS4_D3D11_DEPTH_STENCIL_STATE *)hState.pDrvPrivate;
+    Dev->StencilRef = StencilRef;
+}
+
+static VOID APIENTRY
+Ps4SetRasterizerState(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRASTERIZERSTATE hState)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        Dev->RasterizerState = (PS4_D3D11_RASTERIZER_STATE *)hState.pDrvPrivate;
+}
+
+static VOID APIENTRY
+Ps4SetViewports(
+    D3D10DDI_HDEVICE hDevice,
+    UINT NumViewports,
+    UINT ClearViewports,
+    const D3D10_DDI_VIEWPORT *pViewports)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT Count;
+
+    (VOID)ClearViewports;
+    if (Dev == NULL)
+        return;
+
+    Count = (NumViewports <= PS4_D3D11_MAX_VIEWPORTS) ? NumViewports : PS4_D3D11_MAX_VIEWPORTS;
+    if (Count > 0 && pViewports != NULL)
+        memcpy(Dev->Viewports, pViewports, Count * sizeof(*pViewports));
+    Dev->NumViewports = Count;
+}
+
+static VOID APIENTRY
+Ps4SetScissorRects(
+    D3D10DDI_HDEVICE hDevice,
+    UINT NumRects,
+    UINT ClearRects,
+    const D3D10_DDI_RECT *pRects)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    UINT Count;
+
+    (VOID)ClearRects;
+    if (Dev == NULL)
+        return;
+
+    Count = (NumRects <= PS4_D3D11_MAX_SCISSORS) ? NumRects : PS4_D3D11_MAX_SCISSORS;
+    if (Count > 0 && pRects != NULL)
+        memcpy(Dev->ScissorRects, pRects, Count * sizeof(*pRects));
+    Dev->NumScissors = Count;
+}
+
+static VOID APIENTRY
+Ps4SetPredication(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HQUERY hQuery,
+    BOOL PredicateValue)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY *Query = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+
+    if (Dev == NULL)
+        return;
+    if (Query == NULL)
+    {
+        Dev->PredicationQuery = NULL;
+        return;
+    }
+    if (!Dev->HasGpuPredication)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (Query->Type != D3D10DDI_QUERY_OCCLUSIONPREDICATE ||
+        Query->Active || !Query->Ended || !Query->PredicateReady ||
+        !Query->PredicateAllocation || FAILED(Query->SampleError))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Dev->PredicationQuery = Query;
+    Dev->PredicateValue = PredicateValue;
+}
+
+/* ============================================================================
+ * Clears, Draws, and Command Emission
+ * ============================================================================ */
+
+static BOOL
+Ps4ClearViewRangeValid(const PS4_D3D11_RESOURCE *Res, UINT First, UINT Count)
+{
+    return Res->MipLevels != 0 && First < Res->SubresourceCount && Count != 0 &&
+           Count - 1 <= (Res->SubresourceCount - 1 - First) / Res->MipLevels;
+}
+
+static UINT
+Ps4IntegerFormatBits(DXGI_FORMAT Format, BOOL *Signed)
+{
+    *Signed = FALSE;
+    switch (Format)
+    {
+        case DXGI_FORMAT_R8_SINT:
+        case DXGI_FORMAT_R8G8_SINT:
+        case DXGI_FORMAT_R8G8B8A8_SINT:
+            *Signed = TRUE;
+            return 8U;
+        case DXGI_FORMAT_R8_UINT:
+        case DXGI_FORMAT_R8G8_UINT:
+        case DXGI_FORMAT_R8G8B8A8_UINT:
+            return 8U;
+        case DXGI_FORMAT_R16_SINT:
+        case DXGI_FORMAT_R16G16_SINT:
+        case DXGI_FORMAT_R16G16B16A16_SINT:
+            *Signed = TRUE;
+            return 16U;
+        case DXGI_FORMAT_R16_UINT:
+        case DXGI_FORMAT_R16G16_UINT:
+        case DXGI_FORMAT_R16G16B16A16_UINT:
+            return 16U;
+        case DXGI_FORMAT_R32_SINT:
+        case DXGI_FORMAT_R32G32_SINT:
+        case DXGI_FORMAT_R32G32B32A32_SINT:
+            *Signed = TRUE;
+            return 32U;
+        case DXGI_FORMAT_R32_UINT:
+        case DXGI_FORMAT_R32G32_UINT:
+        case DXGI_FORMAT_R32G32B32A32_UINT:
+            return 32U;
+        case DXGI_FORMAT_R10G10B10A2_UINT:
+            return 10U;
+        default:
+            return 0;
+    }
+}
+
+static UINT
+Ps4NarrowColorExportMode(DXGI_FORMAT Format)
+{
+    BOOL Signed;
+
+    switch (Ps4IntegerFormatBits(Format, &Signed))
+    {
+        case 8: return Signed ? PS4_GCN_EXPORT_S8 : PS4_GCN_EXPORT_U8;
+        case 10: return PS4_GCN_EXPORT_U10A2;
+        case 16: return Signed ? PS4_GCN_EXPORT_S16 : PS4_GCN_EXPORT_U16;
+        default: return 0;
+    }
+}
+
+static BOOL Ps4EncodeClearUavUint(PS4_3D_SRV_BINDING *Binding, const UINT Values[4], ULONG OutBits[4]);
+static BOOL Ps4QueueClearUav(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
+                            const PS4_3D_SRV_BINDING *Binding, UINT Offset, const ULONG Bits[4], BOOL Float);
+
+static VOID APIENTRY
+Ps4ClearRenderTargetView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRENDERTARGETVIEW hRTV,
+    FLOAT ColorRGBA[4])
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RTV *Rtv = (PS4_D3D11_RTV *)hRTV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+    const PS4_D3D11_SUBRESOURCE *Sub;
+    UINT Slices, i, IntegerBits;
+    BOOL Volume, Signed, IntegerMsaa;
+    ULONG Format, ClearBits[4] = {0};
+    PS4_3D_SRV_BINDING Binding = {0};
+
+    if (Dev == NULL || Rtv == NULL || Rtv->Resource == NULL || ColorRGBA == NULL)
+        return;
+    if (Dev->PredicationQuery &&
+        (!Dev->HasGpuPredicatedClear || !Ps4GetDrawPredicate(Dev)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    Res = Rtv->Resource;
+    Volume = Rtv->Dimension == D3D10DDIRESOURCE_TEXTURE3D;
+    Slices = Volume ? 1U : max(1U, Rtv->ArraySize);
+    if (Res->hAllocation == 0 || !Ps4ClearViewRangeValid(Res, Rtv->Subresource, Slices))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Sub = &Res->Subresources[Rtv->Subresource];
+    Format = (ULONG)((Rtv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Rtv->Ps4Format : Res->Ps4Format);
+    IntegerBits = Ps4IntegerFormatBits(Rtv->DxgiFormat, &Signed);
+    IntegerMsaa = IntegerBits != 0 && Res->MsaaSamples != 0;
+
+    if (IntegerMsaa &&
+        (!Dev->HasExperimentalMsaaInteger || !Ps4WddmIsMsaaIntegerFormat(Format) || Format != Res->Ps4Format))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    if (IntegerBits != 0 && !IntegerMsaa)
+    {
+        UINT Values[4];
+
+        for (i = 0; i < 4; ++i)
+            Values[i] = Ps4WddmFloatToClearInteger(ColorRGBA[i], IntegerBits == 10U && i == 3U ? 2U : IntegerBits, Signed != FALSE);
+        Binding.Format = Format;
+        if (!Ps4EncodeClearUavUint(&Binding, Values, ClearBits))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Binding.Flags = PS4_3D_SRV_FLAG_SET_DIM(Rtv->Dimension == D3D10DDIRESOURCE_TEXTURE1D
+                                                ? PS4_3D_SRV_DIM_1D : PS4_3D_SRV_DIM_2D);
+        Binding.DepthOrArray = 1;
+        Binding.MipLevels = 1;
+    }
+    else if (!Ps4IsPitchAlignedForCb(Sub->RowPitch,
+                                (Rtv->DxgiFormat != DXGI_FORMAT_UNKNOWN)
+                                    ? Ps4DxgiFormatBpp(Rtv->DxgiFormat)
+                                    : Res->BytesPerPixel))
+    {
+        return;
+    }
+
+    /* ClearRenderTargetView always clears the full RTV and ignores scissor state */
+    for (i = 0; i < (Volume ? Rtv->WSize : Slices); ++i)
+    {
+        PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedClear ? Ps4GetDrawPredicate(Dev) : NULL;
+        UINT Bindings = Predicate ? 2U : 1U;
+        PS4_WDDM_3D_CMD *Cmd;
+        UINT CmdOff;
+        UINT SliceOffset;
+
+        Sub = &Res->Subresources[Rtv->Subresource + (Volume ? 0U : i * Res->MipLevels)];
+        SliceOffset = Volume ? (Rtv->FirstW + i) * Sub->SlicePitch : 0U;
+        if (IntegerBits != 0 && !IntegerMsaa)
+        {
+            Binding.Width = Sub->Width;
+            Binding.Height = Sub->Height;
+            Binding.PitchBytes = Sub->RowPitch;
+            Binding.ByteSize = Sub->SlicePitch;
+            if (!Ps4QueueClearUav(Dev, Res, &Binding, Sub->Offset + SliceOffset, ClearBits, FALSE))
+                return;
+            continue;
+        }
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+            return;
+
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_CLEAR_RTV);
+        Cmd->RtvFormat = Format;
+        Cmd->RtvWidth = Sub->Width;
+        Cmd->RtvHeight = Sub->Height;
+        Cmd->RtvPitchBytes = Sub->RowPitch;
+        if (Res->MsaaSamples)
+        {
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+            Cmd->RtvSampleCount = Res->MsaaSamples;
+        }
+        memcpy(Cmd->ClearColor, ColorRGBA, sizeof(Cmd->ClearColor));
+
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress),
+                        Res->hAllocation, Sub->Offset + SliceOffset, TRUE);
+        Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+        Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+        Ps4MarkResourceQueued(Dev, Res);
+    }
+}
+
+static VOID APIENTRY
+Ps4ClearDepthStencilView(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+    UINT Flags,
+    FLOAT Depth,
+    UINT8 Stencil)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_DSV *Dsv = (PS4_D3D11_DSV *)hDSV.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Res;
+    UINT Slices, i;
+    ULONG ClearFlags = 0;
+
+    if (Dev == NULL || Dsv == NULL || Dsv->Resource == NULL)
+        return;
+    if (Dev->PredicationQuery &&
+        (!Dev->HasGpuPredicatedClear || !Ps4GetDrawPredicate(Dev)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    if (Flags & D3D10_DDI_CLEAR_DEPTH)
+        ClearFlags |= PS4_3D_CLEAR_DEPTH;
+    if (Flags & D3D10_DDI_CLEAR_STENCIL)
+        ClearFlags |= PS4_3D_CLEAR_STENCIL;
+    if (ClearFlags == 0)
+        return;
+
+    Res = Dsv->Resource;
+    Slices = max(1U, Dsv->ArraySize);
+    if (Res->hAllocation == 0 || !Ps4ClearViewRangeValid(Res, Dsv->Subresource, Slices))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    for (i = 0; i < Slices; ++i)
+    {
+        PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedClear ? Ps4GetDrawPredicate(Dev) : NULL;
+        UINT Bindings = Predicate ? 2U : 1U;
+        const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Dsv->Subresource + i * Res->MipLevels];
+        PS4_WDDM_3D_CMD *Cmd;
+        UINT CmdOff;
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+            return;
+
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_CLEAR_DSV);
+
+        Cmd->DsvFormat = (ULONG)((Dsv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Dsv->Ps4Format : Res->Ps4Format);
+        Cmd->DsvWidth = Sub->Width;
+        Cmd->DsvHeight = Sub->Height;
+        Cmd->DsvPitchBytes = Sub->RowPitch;
+        if (Res->MsaaSamples)
+        {
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+            Cmd->RtvSampleCount = Res->MsaaSamples;
+        }
+        Cmd->ClearDepth = Depth;
+        Cmd->ClearStencil = Stencil;
+        Cmd->ClearFlags = ClearFlags;
+
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress),
+                        Res->hAllocation, Sub->Offset, TRUE);
+        Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+
+        Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+        Ps4MarkResourceQueued(Dev, Res);
+    }
+}
+
+static ULONG
+Ps4PackResourceMinLod(
+    FLOAT ResourceMinLod,
+    UINT FirstMip,
+    UINT MipCount)
+{
+    FLOAT Relative = ResourceMinLod - (FLOAT)FirstMip;
+    ULONG Encoded;
+
+    if (!(Relative > 0.0f))
+        return 0UL;
+    if (Relative > (FLOAT)(MipCount - 1U))
+        Encoded = PS4_3D_SRV_MIP2D_MINLOD_EMPTY;
+    else
+        Encoded = (ULONG)(Relative * 256.0f);
+    return Encoded << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
+}
+
+static BOOL
+Ps4FillSrvBinding(
+    const PS4_D3D11_SRV *Srv,
+    PS4_3D_SRV_BINDING *Out,
+    UINT *OutAllocOff,
+    BOOL HasHardwareResourceMinLod)
+{
+    const PS4_D3D11_RESOURCE *Res;
+
+    if (Srv == NULL || Srv->Resource == NULL || Srv->Resource->hAllocation == 0)
+        return FALSE;
+    Res = Srv->Resource;
+
+    if (Srv->IsBuffer)
+    {
+        UINT Stride = Srv->ElementStride ? Srv->ElementStride : 4U;
+        UINT64 Off64 = (UINT64)Srv->FirstElement * (UINT64)Stride;
+        UINT64 Size64;
+        UINT AllocOff;
+        UINT ByteSize;
+        BOOL IsTyped;
+
+        if (Off64 >= (UINT64)Res->TotalAllocBytes)
+            return FALSE;
+        AllocOff = (UINT)Off64;
+        Size64 = (UINT64)Srv->NumElements * (UINT64)Stride;
+        if (Size64 == 0ULL || Size64 > (UINT64)(Res->ByteSize > AllocOff ? (Res->ByteSize - AllocOff) : 0U))
+            ByteSize = (Res->ByteSize > AllocOff) ? (Res->ByteSize - AllocOff) : 0U;
+        else
+            ByteSize = (UINT)Size64;
+
+        IsTyped = (!Srv->IsRawBuffer && !Srv->IsStructuredBuffer &&
+                   Srv->DxgiFormat != DXGI_FORMAT_UNKNOWN);
+
+        Out->Format = (ULONG)Srv->Ps4Format;
+        Out->Width = Srv->NumElements;
+        Out->Height = 1UL;
+        Out->PitchBytes = Stride;
+        Out->ByteSize = ByteSize;
+        Out->Flags = PS4_3D_SRV_FLAG_BUFFER | (IsTyped ? PS4_3D_SRV_FLAG_TYPED_BUFFER : 0UL);
+        Out->DepthOrArray = 1UL;
+        Out->MipLevels = 1UL;
+        *OutAllocOff = AllocOff;
+        return TRUE;
+    }
+    else
+    {
+        const PS4_D3D11_SUBRESOURCE *Sub;
+        ULONG SrvDim = PS4_3D_SRV_DIM_2D;
+        UINT DepthOrArray = 1U;
+        UINT AllocOff;
+        UINT Pitch;
+        UINT64 TotalSpan, SpanEnd;
+
+        if (Srv->Subresource >= Res->SubresourceCount)
+            return FALSE;
+        Sub = &Res->Subresources[Srv->Subresource];
+        AllocOff = Sub->Offset;
+        if (AllocOff >= Res->TotalAllocBytes)
+            return FALSE;
+        if (Res->MsaaSamples)
+        {
+            Out->Format = Srv->Ps4Format;
+            Out->Width = Sub->Width;
+            Out->Height = Sub->Height;
+            Out->PitchBytes = Srv->Ps4Format == PS4_3D_FMT_MSAA_D32S8_S ? Sub->RowPitch / 4U : Sub->RowPitch;
+            Out->ByteSize = Sub->SlicePitch;
+            Out->Flags = (Res->MsaaSamples == 4U ? 2UL : 3UL) << PS4_3D_SRV_MSAA_SHIFT;
+            if (Res->MsaaCenter)
+                Out->Flags |= PS4_3D_SRV_MSAA_CENTER;
+            Out->DepthOrArray = Out->MipLevels = 1U;
+            if (Res->ArraySize > 1U)
+            {
+                if (!Srv->ArraySize || Sub->SlicePitch > (Res->TotalAllocBytes - AllocOff) / Srv->ArraySize)
+                    return FALSE;
+                Out->ByteSize = Sub->SlicePitch * Srv->ArraySize;
+                Out->DepthOrArray = Srv->ArraySize;
+                Out->Flags |= PS4_3D_SRV_MSAA_ARRAY;
+            }
+            *OutAllocOff = AllocOff;
+            return TRUE;
+        }
+
+        switch (Srv->Dimension)
+        {
+            case D3D10DDIRESOURCE_TEXTURE1D:
+                if (Res->ArraySize > 1U || Srv->ArraySize > 1U)
+                {
+                    SrvDim = PS4_3D_SRV_DIM_1D_ARRAY;
+                    DepthOrArray = Srv->ArraySize ? Srv->ArraySize : 1U;
+                }
+                else
+                {
+                    SrvDim = PS4_3D_SRV_DIM_1D;
+                    DepthOrArray = 1U;
+                }
+                break;
+
+            case D3D10DDIRESOURCE_TEXTURE3D:
+                SrvDim = PS4_3D_SRV_DIM_3D;
+                DepthOrArray = Sub->Depth ? Sub->Depth : 1U;
+                break;
+
+            case D3D10DDIRESOURCE_TEXTURECUBE:
+                SrvDim = PS4_3D_SRV_DIM_CUBE;
+                DepthOrArray = (Srv->ArraySize >= 6U) ? Srv->ArraySize : 6U;
+                break;
+
+            case D3D10DDIRESOURCE_TEXTURE2D:
+            default:
+                if (Res->ArraySize > 1U || Srv->ArraySize > 1U)
+                {
+                    SrvDim = PS4_3D_SRV_DIM_2D_ARRAY;
+                    DepthOrArray = Srv->ArraySize ? Srv->ArraySize : 1U;
+                }
+                else
+                {
+                    SrvDim = PS4_3D_SRV_DIM_2D;
+                    DepthOrArray = 1U;
+                }
+                break;
+        }
+
+        Pitch = Sub->RowPitch;
+        if (!Ps4Gfx7ArraySpan(0, Sub->SlicePitch, DepthOrArray, 1U, &SpanEnd))
+            return FALSE;
+        TotalSpan = SpanEnd;
+        if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+        {
+            UINT HeightAligned = Ps4AlignUpU32(Sub->Height, 8U);
+            if (Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y)
+            {
+                AllocOff += Ps4AlignUpU32(Pitch * HeightAligned, PS4_D3D11_SURFACE_ALIGN);
+                Pitch /= 4U;
+            }
+            TotalSpan = (UINT64)Pitch * HeightAligned;
+            if (AllocOff >= Res->TotalAllocBytes ||
+                TotalSpan > (UINT64)(Res->TotalAllocBytes - AllocOff))
+                return FALSE;
+        }
+        if (TotalSpan > (UINT64)(Res->TotalAllocBytes - AllocOff))
+            return FALSE;
+
+        if (!Res->BcExpanded)
+        {
+            Out->Format = (ULONG)((Srv->Ps4Format != PS4_3D_FMT_UNKNOWN)
+                ? Srv->Ps4Format : Res->Ps4Format);
+        }
+        else if (Res->Ps4Format == PS4_3D_FMT_BC1_UNORM ||
+                 Res->Ps4Format == PS4_3D_FMT_BC1_SRGB)
+        {
+            Out->Format = Res->Ps4Format == PS4_3D_FMT_BC1_SRGB
+                ? PS4_3D_FMT_R8G8B8A8_SRGB : PS4_3D_FMT_R8G8B8A8_UNORM;
+        }
+        else if (Res->Ps4Format == PS4_3D_FMT_BC2_SRGB ||
+                 Res->Ps4Format == PS4_3D_FMT_BC3_SRGB)
+        {
+            Out->Format = PS4_3D_FMT_R8G8B8A8_SRGB;
+        }
+        else
+        {
+            Out->Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+        }
+        Out->Width = Sub->Width;
+        Out->Height = Sub->Height;
+        Out->PitchBytes = Pitch;
+        Out->ByteSize = (ULONG)TotalSpan;
+        Out->Flags = PS4_3D_SRV_FLAG_SET_DIM(SrvDim);
+        if (Res->BcTiled)
+            Out->Flags |= PS4_3D_SRV_FLAG_BC_1D;
+        Out->DepthOrArray = DepthOrArray;
+        Out->MipLevels = Srv->MipLevels ? Srv->MipLevels : 1U;
+        if (Res->NativeMip2d && Out->MipLevels > 1U && Srv->Subresource < Res->MipLevels &&
+            Out->MipLevels <= Res->MipLevels - Srv->Subresource &&
+            Ps4WddmIsNativeMip2dColorFormat(Out->Format))
+        {
+            const PS4_D3D11_SUBRESOURCE *Base = &Res->Subresources[0];
+            const PS4_D3D11_SUBRESOURCE *Last = Sub + Out->MipLevels - 1U;
+            Out->Width = Base->Width;
+            Out->Height = Base->Height;
+            Out->PitchBytes = Base->RowPitch;
+            Out->Flags |= PS4_3D_SRV_FLAG_NATIVE_MIP2D |
+                          ((ULONG)Srv->Subresource << PS4_3D_SRV_MIP2D_FIRST_SHIFT);
+            Out->ByteSize = Last->Offset - Base->Offset + Last->SlicePitch;
+            AllocOff = Base->Offset;
+        }
+        if ((Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) != 0 ||
+            Ps4IsDepthFormat(Res->DxgiFormat))
+        {
+            Out->Flags |= PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
+        }
+        if (HasHardwareResourceMinLod &&
+            ((Out->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL ||
+             Ps4WddmResourceMinLodSingleMip(Out)))
+        {
+            Out->Flags |= Ps4PackResourceMinLod(Res->ResourceMinLod,
+                                                Srv->MostDetailedMip, Out->MipLevels);
+        }
+        *OutAllocOff = AllocOff;
+        return TRUE;
+    }
+}
+
+static BOOL
+Ps4FillUavBinding(
+    const PS4_D3D11_UAV *Uav,
+    PS4_3D_SRV_BINDING *Out,
+    UINT *OutAllocOff)
+{
+    const PS4_D3D11_RESOURCE *Res;
+
+    if (Uav == NULL || Uav->Resource == NULL || Uav->Resource->hAllocation == 0)
+        return FALSE;
+    Res = Uav->Resource;
+
+    if (Uav->IsBuffer)
+    {
+        UINT Stride = Uav->ElementStride ? Uav->ElementStride : 4U;
+        UINT64 Off64 = (UINT64)Uav->FirstElement * (UINT64)Stride;
+        UINT64 Size64;
+        UINT AllocOff;
+        UINT ByteSize;
+        BOOL IsTyped;
+
+        if (Off64 >= (UINT64)Res->TotalAllocBytes)
+            return FALSE;
+        AllocOff = (UINT)Off64;
+        Size64 = (UINT64)Uav->NumElements * (UINT64)Stride;
+        if (Size64 == 0ULL || Size64 > (UINT64)(Res->ByteSize > AllocOff ? (Res->ByteSize - AllocOff) : 0U))
+            ByteSize = (Res->ByteSize > AllocOff) ? (Res->ByteSize - AllocOff) : 0U;
+        else
+            ByteSize = (UINT)Size64;
+
+        IsTyped = (!Uav->IsRawBuffer && !Uav->IsStructuredBuffer &&
+                   Uav->DxgiFormat != DXGI_FORMAT_UNKNOWN);
+
+        Out->Format = (ULONG)Uav->Ps4Format;
+        Out->Width = Uav->NumElements;
+        Out->Height = 1UL;
+        Out->PitchBytes = Stride;
+        Out->ByteSize = ByteSize;
+        Out->Flags = PS4_3D_SRV_FLAG_BUFFER | (IsTyped ? PS4_3D_SRV_FLAG_TYPED_BUFFER : 0UL);
+        Out->DepthOrArray = 1UL;
+        Out->MipLevels = 1UL;
+        *OutAllocOff = AllocOff;
+        return TRUE;
+    }
+    else
+    {
+        const PS4_D3D11_SUBRESOURCE *Sub;
+        ULONG UavDim = PS4_3D_SRV_DIM_2D;
+        UINT DepthOrArray = 1U;
+        UINT AllocOff;
+        UINT64 AllocOff64;
+        UINT64 TotalSpan, SpanEnd;
+
+        if (Uav->Subresource >= Res->SubresourceCount)
+            return FALSE;
+        Sub = &Res->Subresources[Uav->Subresource];
+        AllocOff64 = Sub->Offset;
+
+        switch (Uav->Dimension)
+        {
+            case D3D10DDIRESOURCE_TEXTURE1D:
+                if (Res->ArraySize > 1U || Uav->ArraySize > 1U)
+                {
+                    UavDim = PS4_3D_SRV_DIM_1D_ARRAY;
+                    DepthOrArray = Uav->ArraySize ? Uav->ArraySize : 1U;
+                }
+                else
+                {
+                    UavDim = PS4_3D_SRV_DIM_1D;
+                    DepthOrArray = 1U;
+                }
+                break;
+
+            case D3D10DDIRESOURCE_TEXTURE3D:
+                UavDim = PS4_3D_SRV_DIM_3D;
+                AllocOff64 += (UINT64)Uav->FirstW * Sub->SlicePitch;
+                DepthOrArray = Uav->WSize ? Uav->WSize : (Sub->Depth ? Sub->Depth : 1U);
+                break;
+
+            case D3D10DDIRESOURCE_TEXTURE2D:
+            default:
+                if (Res->ArraySize > 1U || Uav->ArraySize > 1U)
+                {
+                    UavDim = PS4_3D_SRV_DIM_2D_ARRAY;
+                    DepthOrArray = Uav->ArraySize ? Uav->ArraySize : 1U;
+                }
+                else
+                {
+                    UavDim = PS4_3D_SRV_DIM_2D;
+                    DepthOrArray = 1U;
+                }
+                break;
+        }
+
+        if (AllocOff64 >= Res->TotalAllocBytes || AllocOff64 > UINT_MAX)
+            return FALSE;
+        AllocOff = (UINT)AllocOff64;
+
+        if (!Ps4Gfx7ArraySpan(0, Sub->SlicePitch, DepthOrArray, 1U, &SpanEnd))
+            return FALSE;
+        TotalSpan = SpanEnd;
+        if (TotalSpan > (UINT64)(Res->TotalAllocBytes - AllocOff))
+            return FALSE;
+
+        Out->Format = (ULONG)((Uav->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Uav->Ps4Format : Res->Ps4Format);
+        Out->Width = Sub->Width;
+        Out->Height = Sub->Height;
+        Out->PitchBytes = Sub->RowPitch;
+        Out->ByteSize = (ULONG)TotalSpan;
+        Out->Flags = PS4_3D_SRV_FLAG_SET_DIM(UavDim);
+        Out->DepthOrArray = DepthOrArray;
+        Out->MipLevels = 1UL;
+        *OutAllocOff = AllocOff;
+        return TRUE;
+    }
+}
+
+static BOOL
+Ps4FillPsUavBinding(
+    const PS4_D3D11_UAV *Uav,
+    const PS4_GCN_PS_UAV *Decl,
+    BOOL HasBufferUavs,
+    PS4_3D_SRV_BINDING *Out,
+    UINT *OutAllocOff)
+{
+    ULONG Format;
+
+    if (!Uav || !Uav->IsBuffer || Uav->hCounterAllocation || (Uav->BufferFlags & ~1U) ||
+        (Decl->Type != PS4_GCN_PS_UAV_RAW && !HasBufferUavs) ||
+        !Ps4FillUavBinding(Uav, Out, OutAllocOff))
+        return FALSE;
+
+    switch (Decl->Type)
+    {
+        case PS4_GCN_PS_UAV_RAW:
+            if (!Uav->IsRawBuffer)
+                return FALSE;
+            break;
+        case PS4_GCN_PS_UAV_STRUCTURED:
+            if (!Uav->IsStructuredBuffer || Out->PitchBytes != Decl->Stride)
+                return FALSE;
+            Out->Flags |= PS4_3D_PS_UAV_FLAG_STRUCTURED;
+            break;
+        case PS4_GCN_PS_UAV_SINT:
+        case PS4_GCN_PS_UAV_UINT:
+        case PS4_GCN_PS_UAV_FLOAT:
+            Format = Decl->Type == PS4_GCN_PS_UAV_SINT ? PS4_3D_FMT_R32_SINT :
+                     Decl->Type == PS4_GCN_PS_UAV_UINT ? PS4_3D_FMT_R32_UINT : PS4_3D_FMT_R32_FLOAT;
+            if (!(Out->Flags & PS4_3D_SRV_FLAG_TYPED_BUFFER) || Out->Format != Format)
+                return FALSE;
+            break;
+        default:
+            return FALSE;
+    }
+
+    return Ps4WddmValidPsBufferUav(Out);
+}
+
+static BOOL
+Ps4EncodeClearUavUint(
+    PS4_3D_SRV_BINDING *Binding,
+    const UINT Values[4],
+    ULONG OutBits[4])
+{
+    UINT Mask = MAXUINT;
+    UINT i;
+
+    /* Use a layout-compatible UINT descriptor so the store preserves bits
+     * instead of converting to float, normalizing, or saturating. */
+    switch (Binding->Format)
+    {
+        case PS4_3D_FMT_A8_UNORM:
+            Binding->Format = PS4_3D_FMT_R8_UINT;
+            OutBits[0] = Values[3] & 0xffU;
+            return TRUE;
+        case PS4_3D_FMT_R8_UNORM:
+        case PS4_3D_FMT_R8_SNORM:
+        case PS4_3D_FMT_R8_UINT:
+        case PS4_3D_FMT_R8_SINT:
+            Binding->Format = PS4_3D_FMT_R8_UINT;
+            Mask = 0xffU;
+            break;
+        case PS4_3D_FMT_R8G8_UNORM:
+        case PS4_3D_FMT_R8G8_SNORM:
+        case PS4_3D_FMT_R8G8_UINT:
+        case PS4_3D_FMT_R8G8_SINT:
+            Binding->Format = PS4_3D_FMT_R8G8_UINT;
+            Mask = 0xffU;
+            break;
+        case PS4_3D_FMT_B8G8R8A8_UNORM:
+            Binding->Format = PS4_3D_FMT_R8G8B8A8_UINT;
+            OutBits[0] = Values[2] & 0xffU;
+            OutBits[1] = Values[1] & 0xffU;
+            OutBits[2] = Values[0] & 0xffU;
+            OutBits[3] = Values[3] & 0xffU;
+            return TRUE;
+        case PS4_3D_FMT_R8G8B8A8_UNORM:
+        case PS4_3D_FMT_R8G8B8A8_SNORM:
+        case PS4_3D_FMT_R8G8B8A8_UINT:
+        case PS4_3D_FMT_R8G8B8A8_SINT:
+            Binding->Format = PS4_3D_FMT_R8G8B8A8_UINT;
+            Mask = 0xffU;
+            break;
+        case PS4_3D_FMT_R16_UNORM:
+        case PS4_3D_FMT_R16_SNORM:
+        case PS4_3D_FMT_R16_FLOAT:
+        case PS4_3D_FMT_R16_UINT:
+        case PS4_3D_FMT_R16_SINT:
+            Binding->Format = PS4_3D_FMT_R16_UINT;
+            Mask = 0xffffU;
+            break;
+        case PS4_3D_FMT_R16G16_UNORM:
+        case PS4_3D_FMT_R16G16_SNORM:
+        case PS4_3D_FMT_R16G16_FLOAT:
+        case PS4_3D_FMT_R16G16_UINT:
+        case PS4_3D_FMT_R16G16_SINT:
+            Binding->Format = PS4_3D_FMT_R16G16_UINT;
+            Mask = 0xffffU;
+            break;
+        case PS4_3D_FMT_R16G16B16A16_UNORM:
+        case PS4_3D_FMT_R16G16B16A16_SNORM:
+        case PS4_3D_FMT_R16G16B16A16_FLOAT:
+        case PS4_3D_FMT_R16G16B16A16_UINT:
+        case PS4_3D_FMT_R16G16B16A16_SINT:
+            Binding->Format = PS4_3D_FMT_R16G16B16A16_UINT;
+            Mask = 0xffffU;
+            break;
+        case PS4_3D_FMT_R32_FLOAT:
+        case PS4_3D_FMT_R32_SINT:
+        case PS4_3D_FMT_R32_UINT:
+            Binding->Format = PS4_3D_FMT_R32_UINT;
+            break;
+        case PS4_3D_FMT_R32G32_FLOAT:
+        case PS4_3D_FMT_R32G32_SINT:
+        case PS4_3D_FMT_R32G32_UINT:
+            Binding->Format = PS4_3D_FMT_R32G32_UINT;
+            break;
+        case PS4_3D_FMT_R32G32B32A32_FLOAT:
+        case PS4_3D_FMT_R32G32B32A32_SINT:
+        case PS4_3D_FMT_R32G32B32A32_UINT:
+            Binding->Format = PS4_3D_FMT_R32G32B32A32_UINT;
+            break;
+        case PS4_3D_FMT_R10G10B10A2_UNORM:
+        case PS4_3D_FMT_R10G10B10A2_UINT:
+            Binding->Format = PS4_3D_FMT_R32_UINT;
+            OutBits[0] = (Values[0] & 0x3ffU) | ((Values[1] & 0x3ffU) << 10) |
+                         ((Values[2] & 0x3ffU) << 20) | ((Values[3] & 3U) << 30);
+            return TRUE;
+        case PS4_3D_FMT_R11G11B10_FLOAT:
+            Binding->Format = PS4_3D_FMT_R32_UINT;
+            OutBits[0] = (Values[0] & 0x7ffU) | ((Values[1] & 0x7ffU) << 11) |
+                         ((Values[2] & 0x3ffU) << 22);
+            return TRUE;
+        default:
+            return FALSE;
+    }
+
+    for (i = 0; i < 4U; ++i)
+        OutBits[i] = Values[i] & Mask;
+    return TRUE;
+}
+
+static BOOL
+Ps4QueueClearUav(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
+                const PS4_3D_SRV_BINDING *Binding, UINT Offset, const ULONG Bits[4], BOOL Float)
+{
+    PS4_D3D11_QUERY *Predicate;
+    UINT Bindings;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+
+    if (Res->MsaaSamples)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return FALSE;
+    }
+    Predicate = Dev->HasGpuPredicatedClear ? Ps4GetDrawPredicate(Dev) : NULL;
+    if (Dev->PredicationQuery && !Predicate)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return FALSE;
+    }
+    Bindings = Predicate ? 2U : 1U;
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
+        return FALSE;
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_CLEAR_UAV);
+    Cmd->CsUavs[0] = *Binding;
+    memcpy(Cmd->ClearUavUint, Bits, sizeof(Cmd->ClearUavUint));
+    Cmd->ClearUavIsFloat = Float ? 1UL : 0UL;
+
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address),
+                    Res->hAllocation, Offset, TRUE);
+    Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+    Ps4MarkResourceQueued(Dev, Res);
+    Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+    return TRUE;
+}
+
+static VOID APIENTRY
+Ps4ClearUnorderedAccessViewUint(
+    D3D10DDI_HDEVICE hDevice,
+    D3D11DDI_HUNORDEREDACCESSVIEW hUAV,
+    const UINT Values[4])
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_UAV *Uav = (PS4_D3D11_UAV *)hUAV.pDrvPrivate;
+    PS4_3D_SRV_BINDING UavBinding;
+    UINT AllocOff = 0;
+    ULONG ClearBits[4] = {0};
+
+    if (Dev == NULL || Uav == NULL || Values == NULL)
+        return;
+
+    ZeroMemory(&UavBinding, sizeof(UavBinding));
+    if (!Ps4FillUavBinding(Uav, &UavBinding, &AllocOff))
+        return;
+    if (Uav->IsRawBuffer || Uav->IsStructuredBuffer)
+        ClearBits[0] = Values[0];
+    else if (!Ps4EncodeClearUavUint(&UavBinding, Values, ClearBits))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    Ps4QueueClearUav(Dev, Uav->Resource, &UavBinding, AllocOff, ClearBits, FALSE);
+}
+
+static VOID APIENTRY
+Ps4ClearUnorderedAccessViewFloat(
+    D3D10DDI_HDEVICE hDevice,
+    D3D11DDI_HUNORDEREDACCESSVIEW hUAV,
+    const FLOAT Values[4])
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_UAV *Uav = (PS4_D3D11_UAV *)hUAV.pDrvPrivate;
+    PS4_3D_SRV_BINDING UavBinding;
+    UINT AllocOff = 0;
+    ULONG ClearBits[4];
+    BOOL Signed;
+
+    if (Dev == NULL || Uav == NULL || Values == NULL)
+        return;
+    /* Per D3D11 spec, ClearUnorderedAccessViewFloat only applies to FLOAT/UNORM/SNORM UAVs */
+    if (Uav->IsRawBuffer || Uav->IsStructuredBuffer || Ps4IntegerFormatBits(Uav->DxgiFormat, &Signed))
+        return;
+
+    ZeroMemory(&UavBinding, sizeof(UavBinding));
+    if (!Ps4FillUavBinding(Uav, &UavBinding, &AllocOff))
+        return;
+
+    memcpy(ClearBits, Values, sizeof(ClearBits));
+    Ps4QueueClearUav(Dev, Uav->Resource, &UavBinding, AllocOff, ClearBits, TRUE);
+}
+
+static HRESULT
+Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
+                     PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, BOOL HasPixelShader);
+
+static PS4_D3D11_QUERY *
+Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev)
+{
+    PS4_D3D11_QUERY *Q = Dev->PredicationQuery;
+    return Dev->HasGpuPredication && Q &&
+           Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE &&
+           !Q->Active && Q->Ended && Q->PredicateReady &&
+           Q->PredicateAllocation && SUCCEEDED(Q->SampleError) ? Q : NULL;
+}
+
+static VOID
+Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Q,
+                      PS4_WDDM_3D_CMD *Cmd, UINT CmdOff)
+{
+    UINT Offset;
+    if (!Q)
+        return;
+    /* D3D skips the command when the query result equals PredicateValue. */
+    Offset = Dev->PredicateValue ? FIELD_OFFSET(PS4_3D_OCCLUSION_PREDICATE, WhenOccluded) :
+                                   FIELD_OFFSET(PS4_3D_OCCLUSION_PREDICATE, WhenVisible);
+    Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_WDDM_3D_CMD_PREDICATE_PATCH_OFFSET(Cmd),
+                    Q->PredicateAllocation, Offset, FALSE);
+    Q->PredicateBatch = Dev->CurrentBatch;
+}
+
+static VOID
+Ps4EmitDispatch(
+    PS4_D3D11_DEVICE *Dev,
+    BOOL Indirect,
+    UINT ThreadGroupCountX,
+    UINT ThreadGroupCountY,
+    UINT ThreadGroupCountZ,
+    PS4_D3D11_RESOURCE *IndirectBuf,
+    UINT IndirectOffset)
+{
+    PS4_D3D11_SHADER_VARIANT *CsVar;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+    UINT i, ExtraPatches;
+    PS4_D3D11_QUERY *Predicate;
+
+    if (Dev == NULL || Dev->Cs == NULL || !Dev->Cs->IsSupportedStage)
+        return;
+
+    CsVar = &Dev->Cs->DefaultVariant;
+    if (!CsVar->Valid || CsVar->hCodeAllocation == 0)
+        return;
+
+    if (!Indirect)
+    {
+        if (ThreadGroupCountX == 0U || ThreadGroupCountY == 0U || ThreadGroupCountZ == 0U)
+            return;
+    }
+    else
+    {
+        if (IndirectBuf == NULL || IndirectBuf->hAllocation == 0 ||
+            (IndirectOffset & 3U) != 0U ||
+            IndirectOffset >= IndirectBuf->TotalAllocBytes ||
+            IndirectOffset + 12U > IndirectBuf->ByteSize)
+        {
+            return;
+        }
+    }
+
+    Predicate = Ps4GetDrawPredicate(Dev);
+    if (Dev->PredicationQuery && !Predicate)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    ExtraPatches = (Dev->PipelineStats.ActiveQueries != 0) + (Predicate != NULL);
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD),
+                               PS4_D3D11_MAX_ALLOCS_PER_CMD + ExtraPatches,
+                               PS4_D3D11_MAX_PATCHES_PER_CMD + ExtraPatches))
+    {
+        return;
+    }
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_DISPATCH);
+    if (CsVar->UsedUavCounterMask != 0U)
+    {
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+        if (CsVar->UsesVolumeMipLoads)
+            Cmd->CsCounters.Flags = PS4_3D_CS_COUNTER_VOLUME_MIPS;
+    }
+    else if (CsVar->UsesVolumeMipLoads)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+
+    Cmd->DispatchFlags = Indirect ? PS4_3D_DISPATCH_INDIRECT : 0UL;
+    Cmd->DispatchGroups[0] = Indirect ? 0UL : ThreadGroupCountX;
+    Cmd->DispatchGroups[1] = Indirect ? 0UL : ThreadGroupCountY;
+    Cmd->DispatchGroups[2] = Indirect ? 0UL : ThreadGroupCountZ;
+    Cmd->ThreadGroupSize[0] = CsVar->ThreadGroupSize[0] ? CsVar->ThreadGroupSize[0] : 1UL;
+    Cmd->ThreadGroupSize[1] = CsVar->ThreadGroupSize[1] ? CsVar->ThreadGroupSize[1] : 1UL;
+    Cmd->ThreadGroupSize[2] = CsVar->ThreadGroupSize[2] ? CsVar->ThreadGroupSize[2] : 1UL;
+
+    /* Compute Shader */
+    Cmd->Cs.CodeSizeBytes = CsVar->CodeSizeBytes;
+    Cmd->Cs.PgmRsrc1 = CsVar->PgmRsrc1;
+    Cmd->Cs.PgmRsrc2 = CsVar->PgmRsrc2;
+    Cmd->Cs.ParamCount = CsVar->LdsBytes;
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs.CodeAddress),
+                    CsVar->hCodeAllocation, 0, FALSE);
+    CsVar->LastQueuedBatch = Dev->CurrentBatch;
+
+    /* Indirect dispatch argument buffer (3 x UINT: ThreadGroupCountX/Y/Z) */
+    if (Indirect)
+    {
+        Cmd->IndirectBufferByteSize = 12UL;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress),
+                        IndirectBuf->hAllocation, IndirectOffset, FALSE);
+        Ps4MarkResourceQueued(Dev, IndirectBuf);
+    }
+
+    /* CS Constant Buffers 0..PS4_3D_MAX_PS_CBS-1 (reuses Cmd->PsCbs) */
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        UINT Slot = CsVar->CbSlots[i];
+        PS4_D3D11_RESOURCE *Cb = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->CsConstantBuffers[Slot] : NULL;
+        if (Cb != NULL && Cb->hAllocation != 0)
+        {
+            Cmd->PsCbs[i].ByteSize = Cb->ByteSize;
+            Cmd->PsCbs[i].Stride = 0;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
+                                i * sizeof(PS4_3D_BUFFER_BINDING) +
+                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                            Cb->hAllocation, 0, FALSE);
+            Ps4MarkResourceQueued(Dev, Cb);
+        }
+    }
+
+    /* CS SRVs 0..PS4_3D_MAX_PS_SRVS-1 (reuses Cmd->PsSrvs) */
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        UINT Slot = CsVar->SrvSlots[i];
+        PS4_D3D11_SRV *Srv = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->CsSrvs[Slot] : NULL;
+        UINT AllocOff = 0;
+        if (Ps4FillSrvBinding(Srv, &Cmd->PsSrvs[i], &AllocOff, Dev->HasHardwareResourceMinLod))
+        {
+            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0)
+                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_BC_1D;
+            if (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_MSAA_MASK)
+                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_SRV;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
+                                i * sizeof(PS4_3D_SRV_BINDING) +
+                                FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                            Srv->Resource->hAllocation, AllocOff, FALSE);
+            Ps4MarkResourceQueued(Dev, Srv->Resource);
+        }
+    }
+
+    /* CS Samplers 0..PS4_3D_MAX_PS_SAMPLERS-1 (reuses Cmd->PsSamplers) */
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        UINT Slot = CsVar->SamplerSlots[i];
+        const PS4_D3D11_SAMPLER_STATE *Samp =
+            (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->CsSamplers[Slot] : NULL;
+        Cmd->PsSamplers[i] = Samp ? Samp->Desc : Dev->DefaultSamplerState.Desc;
+    }
+
+    /* CS UAVs 0..PS4_3D_MAX_CS_UAVS-1 (patched with IsWrite = TRUE) */
+    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+    {
+        PS4_D3D11_UAV *Uav = Dev->CsUavs[i];
+        UINT AllocOff = 0;
+        if (Ps4FillUavBinding(Uav, &Cmd->CsUavs[i], &AllocOff))
+        {
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
+                                i * sizeof(PS4_3D_SRV_BINDING) +
+                                FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                            Uav->Resource->hAllocation, AllocOff, TRUE);
+            Ps4MarkResourceQueued(Dev, Uav->Resource);
+            if ((CsVar->UsedUavCounterMask & (1U << i)) != 0U && Uav->hCounterAllocation != 0)
+            {
+                Cmd->CsCounters.Mask |= 1UL << i;
+                Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_CS_COUNTER_PATCH_OFFSET(i),
+                                Uav->hCounterAllocation, 0, TRUE);
+                Uav->CounterLastQueuedBatch = Dev->CurrentBatch;
+            }
+        }
+    }
+
+    if (Dev->PipelineStats.ActiveQueries != 0)
+        Ps4RecordQuerySample(Dev, &Dev->PipelineStats, Cmd, CmdOff, FALSE);
+    Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+    Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+    /* The legacy path cannot observe group counts for indirect dispatch. */
+    if (!Indirect)
+        Dev->TotalCsInvocations += (UINT64)ThreadGroupCountX * ThreadGroupCountY * ThreadGroupCountZ *
+            Cmd->ThreadGroupSize[0] * Cmd->ThreadGroupSize[1] * Cmd->ThreadGroupSize[2];
+}
+
+static VOID APIENTRY
+Ps4Dispatch(
+    D3D10DDI_HDEVICE hDevice,
+    UINT ThreadGroupCountX,
+    UINT ThreadGroupCountY,
+    UINT ThreadGroupCountZ)
+{
+    Ps4EmitDispatch((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                    FALSE, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ,
+                    NULL, 0);
+}
+
+static VOID APIENTRY
+Ps4DispatchIndirect(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hBufferForArgs,
+    UINT AlignedByteOffsetForArgs)
+{
+    Ps4EmitDispatch((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                    TRUE, 0, 0, 0,
+                    (PS4_D3D11_RESOURCE *)hBufferForArgs.pDrvPrivate,
+                    AlignedByteOffsetForArgs);
+}
+
+static HRESULT
+Ps4AcquireQueryPage(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
+                    PS4_D3D11_QUERY_PAGE **OutPage)
+{
+    PS4_D3D11_QUERY_PAGE **Link;
+    PS4_D3D11_QUERY_PAGE *Page = NULL;
+    VOID *Data = NULL;
+    HRESULT Hr;
+
+    for (Link = &Stream->Spare; *Link != NULL; Link = &(*Link)->Next)
+    {
+        if ((*Link)->Batch == Dev->CurrentBatch || (*Link)->PredicateReadBatch == Dev->CurrentBatch)
+            continue; /* This allocation can still be in the UMD command buffer. */
+
+        Hr = Ps4LockAllocation(Dev, (*Link)->Allocation, FALSE, TRUE, TRUE, FALSE, &Data);
+        if (Ps4IsWasStillDrawing(Hr))
+            continue;
+        if (FAILED(Hr))
+            return Hr;
+
+        Page = *Link;
+        *Link = Page->Next;
+        break;
+    }
+
+    if (Page == NULL)
+    {
+        Page = (PS4_D3D11_QUERY_PAGE *)Ps4Alloc(sizeof(*Page));
+        if (Page == NULL)
+            return E_OUTOFMEMORY;
+
+        Hr = Ps4AllocateStandaloneLinear(Dev, PS4_D3D11_PAGE_SIZE, &Page->Allocation, NULL);
+        if (SUCCEEDED(Hr))
+            Hr = Ps4LockAllocation(Dev, Page->Allocation, FALSE, TRUE, TRUE, FALSE, &Data);
+        if (FAILED(Hr))
+        {
+            if (Page->Allocation == 0)
+                Ps4Free(Page);
+            else
+            {
+                Page->Next = Stream->Spare;
+                Stream->Spare = Page;
+            }
+            return Hr;
+        }
+    }
+
+    if (Data != NULL)
+        memset(Data, Stream == &Dev->Occlusion ? 0 : 0xff, PS4_D3D11_PAGE_SIZE);
+    Ps4UnlockAllocation(Dev, Page->Allocation);
+    if (Data == NULL)
+    {
+        Page->Next = Stream->Spare;
+        Stream->Spare = Page;
+        return E_FAIL;
+    }
+
+    Page->Next = NULL;
+    Page->Batch = Dev->CurrentBatch;
+    Page->PredicateReadBatch = 0;
+    Page->FirstSample = Stream->Samples;
+    Page->Count = 0;
+    Page->NoPixelShaderSamples = 0U;
+    Page->Error = S_OK;
+    if (Stream->Tail != NULL)
+        Stream->Tail->Next = Page;
+    else
+        Stream->Head = Page;
+    Stream->Tail = Page;
+    *OutPage = Page;
+    return S_OK;
+}
+
+static HRESULT
+Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
+                     PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, BOOL HasPixelShader)
+{
+    PS4_D3D11_QUERY_PAGE *Page = Stream->Tail;
+    const BOOL Pipeline = Stream == &Dev->PipelineStats;
+    const BOOL Timestamp = Stream == &Dev->Timestamps;
+    const UINT ResultBytes = Pipeline ? sizeof(PS4_3D_PIPELINE_RESULT) :
+        Timestamp ? PS4_3D_TIMESTAMP_BYTES : sizeof(PS4_3D_OCCLUSION_RESULT);
+    UINT Offset;
+
+    /* Overlapping queries share one sample per operation. */
+    if (Page == NULL || Page->Batch != Dev->CurrentBatch ||
+        Page->FirstSample + Page->Count != Stream->Samples ||
+        Page->Count == PS4_D3D11_PAGE_SIZE / ResultBytes)
+    {
+        HRESULT Hr = Ps4AcquireQueryPage(Dev, Stream, &Page);
+        if (FAILED(Hr))
+        {
+            PS4_D3D11_QUERY *Query;
+            for (Query = Stream->Queries; Query != NULL; Query = Query->NextSampleQuery)
+                if (Query->Active)
+                    Query->SampleError = Hr;
+            Ps4SetError(Dev, Hr);
+            return Hr;
+        }
+    }
+
+    if (Pipeline)
+    {
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS;
+        Offset = FIELD_OFFSET(PS4_WDDM_3D_CMD, PipelineStatsAddress);
+        if (Cmd->Op == PS4_3D_OP_DRAW && !HasPixelShader)
+            Page->NoPixelShaderSamples |= 1U << Page->Count;
+    }
+    else
+    {
+        if (!Timestamp)
+            Cmd->DrawFlags |= PS4_3D_DRAW_OCCLUSION;
+        Offset = FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress);
+    }
+    Ps4AddPatchAddr(Dev, CmdOff, Offset, Page->Allocation, Page->Count * ResultBytes, TRUE);
+    Page->Count++;
+    Stream->Samples++;
+    return S_OK;
+}
+
+static BOOL
+Ps4SameDrawSrv(const PS4_D3D11_SRV *A, const PS4_D3D11_SRV *B)
+{
+    if (A == B)
+        return TRUE;
+
+    /* The draw patches one allocation and emits one descriptor for both views. */
+    return A != NULL && B != NULL && A->Resource != NULL && A->Resource == B->Resource &&
+           !A->IsBuffer && !B->IsBuffer && A->Dimension == B->Dimension &&
+           A->DxgiFormat == B->DxgiFormat && A->Ps4Format == B->Ps4Format &&
+           A->MostDetailedMip == B->MostDetailedMip && A->MipLevels == B->MipLevels &&
+           A->FirstArraySlice == B->FirstArraySlice && A->ArraySize == B->ArraySize &&
+           A->Subresource == B->Subresource;
+}
+
+static BOOL
+Ps4AssignVsBindingSlots(UINT Used, UINT Free, const UINT *Matches, const UINT *Representatives,
+                       UINT Count, UINT Bits, UINT *Map)
+{
+    UINT i, j, Taken = 0;
+
+    *Map = 0;
+    /* Matching PS slots are interchangeable; keep unused PS slots for the remainder. */
+    for (i = 0; i < Count; ++i)
+    {
+        if ((Used & (1U << i)) == 0)
+            continue;
+        for (j = 0; j < Count; ++j)
+        {
+            if ((Matches[i] & ~Taken & (1U << j)) == 0)
+                continue;
+            *Map |= j << (Bits * i);
+            Taken |= 1U << j;
+            Used &= ~(1U << i);
+            break;
+        }
+    }
+    for (i = 0; i < Count; ++i)
+    {
+        if ((Used & (1U << i)) == 0)
+            continue;
+        for (j = 0; j < Count && (Free & (1U << j)) == 0; ++j)
+            ;
+        if (j == Count)
+            return FALSE;
+        *Map |= j << (Bits * i);
+        Free &= ~(1U << j);
+    }
+    for (i = 0; i < Count; ++i)
+        if (Representatives[i] < i)
+            *Map |= ((*Map >> (Bits * Representatives[i])) & (Count - 1U)) << (Bits * i);
+    return TRUE;
+}
+
+static BOOL
+Ps4BuildVsBindingMap(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *Vs,
+                     const PS4_D3D11_SHADER_VARIANT *Ps, UINT64 *Options, BOOL *SeparateSrvs)
+{
+    UINT SrvMatches[PS4_3D_MAX_PS_SRVS] = {0};
+    UINT SrvUsed = 0, SrvFree = 0;
+    UINT SrvMap, i, j;
+    UINT SrvRepresentative[PS4_3D_MAX_PS_SRVS];
+
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        UINT VsSlot = Vs->SrvSlots[i];
+        const PS4_D3D11_SRV *Srv;
+        SrvRepresentative[i] = i;
+        if (Ps->SrvSlots[i] == PS4_GCN_UNUSED_BINDING)
+            SrvFree |= 1U << i;
+        if (VsSlot == PS4_GCN_UNUSED_BINDING)
+            continue;
+        Srv = Dev->VsSrvs[VsSlot];
+        if (Vs->TextureSrvDims[i] != 0)
+        {
+            for (j = 0; j < i; ++j)
+                if ((SrvUsed & (1U << j)) != 0 && Vs->TextureSrvDims[i] == Vs->TextureSrvDims[j] &&
+                    Ps4SameDrawSrv(Srv, Dev->VsSrvs[Vs->SrvSlots[j]]))
+                    break;
+            if (j < i)
+            {
+                SrvRepresentative[i] = j;
+                continue;
+            }
+        }
+        SrvUsed |= 1U << i;
+        for (j = 0; j < PS4_3D_MAX_PS_SRVS; ++j)
+            if (Ps->SrvSlots[j] != PS4_GCN_UNUSED_BINDING &&
+                Ps4SameDrawSrv(Srv, Dev->PsSrvs[Ps->SrvSlots[j]]))
+                SrvMatches[i] |= 1U << j;
+    }
+    *SeparateSrvs = (SrvUsed & ~0xFFU) != 0 ||
+        !Ps4AssignVsBindingSlots(SrvUsed, SrvFree & 0xFFU, SrvMatches, SrvRepresentative,
+                                 8U, 3, &SrvMap);
+    if (*SeparateSrvs && !Dev->HasPrivateVsSrvs)
+        return FALSE;
+
+    *Options |= PS4_GCN_COMPILE_VS_BINDING_MAP |
+                ((UINT64)(*SeparateSrvs ? 0 : SrvMap) << PS4_GCN_COMPILE_VS_SRV_SHIFT);
+    return TRUE;
+}
+
+typedef struct _PS4_SEPARATE_DRAW_SRV
+{
+    PS4_3D_SRV_BINDING Binding;
+    PS4_D3D11_RESOURCE *Resource;
+    UINT AllocOffset;
+} PS4_SEPARATE_DRAW_SRV;
+
+static BOOL
+Ps4PrepareSeparateDrawSrvs(const PS4_D3D11_DEVICE *Dev,
+                           const PS4_D3D11_SHADER_VARIANT *Var, PS4_D3D11_SRV *const *Views,
+                           PS4_SEPARATE_DRAW_SRV Out[PS4_3D_MAX_PS_SRVS])
+{
+    UINT i;
+
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        UINT Slot = Var->SrvSlots[i];
+        PS4_D3D11_SRV *Srv = Slot == PS4_GCN_UNUSED_BINDING ? NULL : Views[Slot];
+        ULONGLONG Span;
+
+        if (Srv == NULL)
+            continue;
+        if (!Ps4FillSrvBinding(Srv, &Out[i].Binding, &Out[i].AllocOffset, Dev->HasHardwareResourceMinLod) ||
+            (Out[i].AllocOffset & (PS4_D3D11_SURFACE_ALIGN - 1U)) ||
+            !Ps4WddmSeparateSrvSpan(&Out[i].Binding, &Span))
+            return FALSE;
+        Out[i].Resource = Srv->Resource;
+    }
+    return TRUE;
+}
+
+static VOID
+Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
+                        const PS4_SEPARATE_DRAW_SRV *Vs, const PS4_SEPARATE_DRAW_SRV *Ps)
+{
+    UINT i;
+
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        if (Vs[i].Resource)
+        {
+            Cmd->VsSrvs[i] = Vs[i].Binding;
+            Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_VS_SRV_PATCH_OFFSET(i),
+                            Vs[i].Resource->hAllocation, Vs[i].AllocOffset, FALSE);
+            Ps4MarkResourceQueued(Dev, Vs[i].Resource);
+        }
+        if (Ps[i].Resource)
+        {
+            Cmd->PsSrvs[i] = Ps[i].Binding;
+            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
+                            i * sizeof(PS4_3D_SRV_BINDING) + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                            Ps[i].Resource->hAllocation, Ps[i].AllocOffset, FALSE);
+            Ps4MarkResourceQueued(Dev, Ps[i].Resource);
+        }
+    }
+}
+
+static HRESULT
+Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCount,
+               UINT Start, INT BaseVertex, UINT StartInstance)
+{
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_VBS] = {0};
+    PS4_D3D11_ELEMENT_LAYOUT Remapped;
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout;
+    const PS4_GCN_INPUT_ELEMENT *Elems;
+    PS4_D3D11_SHADER_VARIANT *Var = &Dev->SoVariant;
+    PS4_D3D11_SHADER *So = Dev->Gs;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT ElemCount, i, j, CmdOff, Active = 0, PatchCount;
+    ULONG RingBytes = 0;
+    BOOL Geometry = FALSE, Full = FALSE;
+    BOOL Multi = FALSE;
+    HRESULT Hr;
+
+    if (FAILED(Dev->SoWriteError))
+        return Dev->SoWriteError;
+    if (!So || !So->SoEntries || !Dev->Vs ||
+        Dev->Dsv || Dev->PredicationQuery || Dev->Occlusion.ActiveQueries || Dev->PipelineStats.ActiveQueries)
+        return E_NOTIMPL;
+    Geometry = So->IsSoGeometry;
+    Full = Geometry || So->SoRasterizedStream != UINT_MAX ||
+           Ps4TranslateTopology(Dev->Topology) != PS4_3D_TOPO_POINTLIST;
+    for (i = 0; i < So->SoEntryCount; ++i)
+        if (So->SoEntries[i].Stream != 0)
+            Full = TRUE;
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+    {
+        PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
+        if (Target && So->SoStrideBytes[i])
+        {
+            if (Target->IsMapped || So->SoStrideBytes[i] > Target->ByteSize ||
+                (Dev->SoOffsetBytes[i] == UINT_MAX &&
+                 Target->SoStrideBytes && Target->SoStrideBytes != So->SoStrideBytes[i]))
+                return E_NOTIMPL;
+            for (j = 0; j < i; ++j)
+                if (Target == Dev->SoTargets[j] && So->SoStrideBytes[j])
+                    return E_NOTIMPL;
+            ++Active;
+        }
+        if (i > 0 && So->SoStrideBytes[i])
+            Multi = TRUE;
+        if (So->SoEntries && Full)
+        {
+            for (j = 0; j < So->SoEntryCount; ++j)
+                if (So->SoEntries[j].OutputSlot == i && So->SoEntries[j].Stream != 0 &&
+                    !Geometry)
+                    return E_NOTIMPL;
+        }
+    }
+    if (!Active)
+        return S_OK;
+    if (So->SoRasterizedStream != UINT_MAX)
+        return E_NOTIMPL; /* Requires the v15 copy-VS/raster-stream qualification. */
+    for (i = 0; i < Dev->NumRtvs; ++i)
+        if (Dev->Rtvs[i])
+            return E_NOTIMPL;
+
+    Hr = Ps4ResolveVertexStreams(Dev, &Layout, &Remapped, Streams);
+    if (FAILED(Hr))
+        return Hr;
+    ElemCount = Layout && Dev->Vs->HasVertexInputs ? Layout->NumElements : 0U;
+    Elems = ElemCount ? Layout->Elements : NULL;
+    if (Dev->SoVariantVs != Dev->Vs || !Var->Valid || Var->ElementCount != ElemCount ||
+        (ElemCount && memcmp(Var->Elements, Elems, ElemCount * sizeof(*Elems))))
+    {
+        Hr = Geometry
+            ? Ps4CompilePointEsVariant(Dev, Dev->Vs, Layout, Var)
+            : Ps4CompileShaderVariantInternal(Dev, Dev->Vs, Elems, ElemCount, 0, 0, FALSE, NULL, So, Var);
+        if (FAILED(Hr))
+            return Hr;
+        Dev->SoVariantVs = Dev->Vs;
+    }
+    if (Var->VsDistanceMasks || Var->UsesVolumeMipLoads ||
+        Var->ParamCount > PS4_3D_MAX_INTERP_PARAMS)
+        return E_NOTIMPL;
+    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
+        if (Var->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return E_NOTIMPL;
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return E_NOTIMPL;
+    for (i = 0; i < ARRAYSIZE(Var->SamplerSlots); ++i)
+        if (Var->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return E_NOTIMPL;
+    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+        for (j = 0; j < PS4_GCN_SO_SLOTS; ++j)
+            if (So->SoStrideBytes[j] && Streams[i].Resource == Dev->SoTargets[j])
+                return E_INVALIDARG;
+    if (Indexed && (!Dev->IndexBuffer || !Dev->IndexBuffer->hAllocation ||
+                    Dev->IndexOffset >= Dev->IndexBuffer->ByteSize))
+        return E_INVALIDARG;
+
+    if (Geometry)
+    {
+        Hr = Ps4EnsurePointGsRing(Dev, &So->PointGsLayout, &RingBytes);
+        if (FAILED(Hr))
+            return Hr;
+    }
+
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+    {
+        PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
+        if (!So->SoStrideBytes[i] || !Target)
+            continue;
+        if (!Target->hSoCursor)
+        {
+            Hr = Ps4AllocateStandaloneLinear(Dev, sizeof(ULONG), &Target->hSoCursor, NULL);
+            if (FAILED(Hr))
+                return Hr;
+        }
+    }
+    PatchCount = 1 + PS4_3D_MAX_VBS + Active * 2 + (Geometry ? 3 : 0) +
+                 (Indexed ? 1 : 0);
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), PatchCount, PatchCount))
+        return E_FAIL;
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_DRAW);
+    Cmd->Version = (Full ? PS4_WDDM_3D_CMD_VERSION_GS_SO :
+                    Multi ? PS4_WDDM_3D_CMD_VERSION_SO_SLOTS : PS4_WDDM_3D_CMD_VERSION_SO) |
+                   PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    Cmd->Topology = Ps4TranslateTopology(Dev->Topology);
+    Cmd->VertexOrIndexCount = Count;
+    Cmd->InstanceCount = InstanceCount;
+    Cmd->StartVertexOrIndex = Start;
+    Cmd->BaseVertexLocation = BaseVertex;
+    Cmd->StartInstanceLocation = StartInstance;
+    if (Indexed)
+    {
+        Cmd->DrawFlags |= PS4_3D_DRAW_INDEXED;
+        if (Dev->IndexFormat == DXGI_FORMAT_R32_UINT)
+            Cmd->DrawFlags |= PS4_3D_DRAW_INDEX_32BIT;
+    }
+    if (Var->UsesInstanceId || StartInstance || InstanceCount > 1U)
+        Cmd->DrawFlags |= PS4_3D_DRAW_VS_INSTANCED;
+    Cmd->ViewportMaxDepth = 1.0f;
+    Cmd->Vs.CodeSizeBytes = Var->CodeSizeBytes;
+    Cmd->Vs.PgmRsrc1 = Var->PgmRsrc1;
+    Cmd->Vs.PgmRsrc2 = Var->PgmRsrc2;
+    Cmd->Vs.ParamCount = Var->ParamCount;
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+    {
+        PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
+        PS4_3D_SO_TARGET *Record;
+        if (!So->SoStrideBytes[i] || !Target)
+            continue;
+        Record = Full ? &Cmd->GsSo.Targets[i] :
+                 Multi ? &Cmd->SoSlots[i] : (PS4_3D_SO_TARGET *)&Cmd->So;
+        Record->BufferBytes = Target->ByteSize;
+        Record->StrideBytes = So->SoStrideBytes[i];
+        Record->OffsetBytes = Dev->SoOffsetBytes[i];
+        Record->Enabled = 1;
+        Ps4AddPatchAddr(Dev, CmdOff,
+            Full ? PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(i) :
+            Multi ? PS4_3D_SO_SLOTS_BUFFER_PATCH_OFFSET(i) : PS4_3D_SO_BUFFER_PATCH_OFFSET,
+            Target->hAllocation, 0, TRUE);
+        Ps4AddPatchAddr(Dev, CmdOff,
+            Full ? PS4_3D_GS_SO_CURSOR_PATCH_OFFSET(i) :
+            Multi ? PS4_3D_SO_SLOTS_CURSOR_PATCH_OFFSET(i) : PS4_3D_SO_CURSOR_PATCH_OFFSET,
+            Target->hSoCursor, 0, TRUE);
+        Ps4MarkResourceQueued(Dev, Target);
+        if (Full)
+        {
+            UINT e;
+            for (e = 0; e < So->SoEntryCount; ++e)
+                if (So->SoEntries[e].OutputSlot == i)
+                    Cmd->GsSo.Streams[i] = So->SoEntries[e].Stream;
+        }
+    }
+    if (Full)
+    {
+        Cmd->GsSo.RasterizedStream = So->SoRasterizedStream;
+        Cmd->GsSo.GeometryPresent = Geometry;
+        if (Geometry)
+        {
+            Cmd->GsSo.Geometry.Gs.CodeSizeBytes = So->DefaultVariant.CodeSizeBytes;
+            Cmd->GsSo.Geometry.Gs.PgmRsrc1 = So->DefaultVariant.PgmRsrc1;
+            Cmd->GsSo.Geometry.Gs.PgmRsrc2 = So->DefaultVariant.PgmRsrc2;
+            Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes = So->GsCopyVsVariant.CodeSizeBytes;
+            Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc1 = So->GsCopyVsVariant.PgmRsrc1;
+            Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc2 = So->GsCopyVsVariant.PgmRsrc2;
+            Cmd->GsSo.Geometry.RingBytes = RingBytes;
+            Cmd->GsSo.Geometry.EsItemDwords = So->PointGsLayout.EsItemDwords;
+            Cmd->GsSo.Geometry.GsVertexDwords = So->PointGsLayout.GsVertexDwords;
+            Cmd->GsSo.Geometry.MaxVertices = So->PointGsLayout.MaxVertices;
+            Cmd->GsSo.Geometry.OutputPrimitive = So->PointGsLayout.OutputPrimitive;
+            Cmd->GsSo.Geometry.InputVertices = So->PointGsLayout.InputVertices;
+            Cmd->GsSo.Geometry.Instances = So->PointGsLayout.Instances;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.Gs.CodeAddress),
+                So->DefaultVariant.hCodeAllocation, 0, FALSE);
+            Ps4AddPatchAddr(Dev, CmdOff,
+                FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.GsCopyVs.CodeAddress),
+                So->GsCopyVsVariant.hCodeAllocation, 0, FALSE);
+            Ps4AddPatchAddr(Dev, CmdOff,
+                FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.RingAddress),
+                Dev->hPointGsRing, 0, TRUE);
+        }
+    }
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress), Var->hCodeAllocation, 0, FALSE);
+    Var->LastQueuedBatch = Dev->CurrentBatch;
+    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+    {
+        const PS4_D3D11_VERTEX_STREAM *Stream = &Streams[i];
+        PS4_D3D11_RESOURCE *Vb = Stream->Resource;
+        if (Vb && Vb->hAllocation && Stream->Offset < Vb->ByteSize)
+        {
+            Cmd->Vbs[i].ByteSize = Vb->ByteSize - Stream->Offset;
+            Cmd->Vbs[i].Stride = Stream->Stride;
+            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs) +
+                i * sizeof(PS4_3D_BUFFER_BINDING) + FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                Vb->hAllocation, Stream->Offset, FALSE);
+            Ps4MarkResourceQueued(Dev, Vb);
+        }
+    }
+    if (Indexed)
+    {
+        Cmd->IndexBufferByteSize = Dev->IndexBuffer->ByteSize - Dev->IndexOffset;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress),
+                        Dev->IndexBuffer->hAllocation, Dev->IndexOffset, FALSE);
+        Ps4MarkResourceQueued(Dev, Dev->IndexBuffer);
+    }
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+    {
+        PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
+        if (!So->SoStrideBytes[i] || !Target)
+            continue;
+        if (Dev->SoOffsetBytes[i] != UINT_MAX)
+            Target->SoBaseBytes = Dev->SoOffsetBytes[i];
+        Target->SoStrideBytes = So->SoStrideBytes[i];
+        Dev->SoOffsetBytes[i] = UINT_MAX;
+    }
+    Dev->SoBatchQueued = TRUE;
+    Dev->CommandOffset += sizeof(*Cmd);
+    return S_OK;
+}
+
+static VOID
+Ps4EmitDraw(
+    PS4_D3D11_DEVICE *Dev,
+    BOOL Indexed,
+    UINT VertexOrIndexCount,
+    UINT InstanceCount,
+    UINT StartVertexOrIndex,
+    INT BaseVertexLocation,
+    UINT StartInstanceLocation,
+    PS4_D3D11_RESOURCE *IndirectBuf,
+    UINT IndirectOffset)
+{
+    PS4_D3D11_SHADER_VARIANT *VsVar;
+    PS4_D3D11_SHADER_VARIANT *PsVar = NULL;
+    ULONG PsInputControls[PS4_GCN_MAX_INTERP_PARAMS];
+    UINT PsInputCount = 0;
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_VBS] = {0};
+    PS4_D3D11_ELEMENT_LAYOUT RemappedLayout;
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout;
+    const PS4_D3D11_BLEND_STATE *BlendState;
+    PS4_3D_RTV_BINDING Rtvs[PS4_D3D11_MAX_RTVS] = {0};
+    UINT RtvOffsets[PS4_D3D11_MAX_RTVS];
+    UINT BoundRtvs = 0, Exports = 0, Fp16 = 0, Samples = 0, DepthSamples = 0;
+    BOOL Center = FALSE;
+    UINT64 IntegerExports = 0;
+    const PS4_D3D11_DEPTH_STENCIL_STATE *Ds;
+    const PS4_D3D11_RASTERIZER_STATE *Rs;
+    PS4_D3D11_DSV *Dsv;
+    BOOL HasRtv;
+    BOOL HasDsv;
+    BOOL NoAttachments;
+    BOOL TakeOcclusion;
+    BOOL TakePipelineStats;
+    BOOL DualSourceBlend;
+    BOOL Mrt;
+    BOOL UsesVolumeMipLoads = FALSE;
+    BOOL PointGs = FALSE;
+    BOOL TessTri = FALSE;
+    BOOL SeparateSrvs = FALSE;
+    UINT PsUavMask = 0;
+    PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS] = {0};
+    UINT PsUavOffsets[PS4_3D_MAX_CS_UAVS];
+    PS4_SEPARATE_DRAW_SRV SplitVs[PS4_3D_MAX_VS_SRVS] = {0}, SplitPs[PS4_3D_MAX_PS_SRVS] = {0};
+    BOOL IsIndirect = (IndirectBuf != NULL);
+    BOOL DrawAuto = (Dev != NULL && Dev->DrawAutoSource != NULL);
+    UINT QueryPatch, MaxDrawBindings;
+    ULONG PointGsRingBytes = 0;
+    PS4_D3D11_QUERY *Predicate;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+    ULONG DrawFlags = 0;
+    ULONG Topology;
+    UINT64 VsOptions = 0;
+    UINT TargetW = 0, TargetH = 0;
+    UINT i;
+    HRESULT Hr;
+
+    if (Dev == NULL)
+        return;
+    if (!IsIndirect && (VertexOrIndexCount == 0 || InstanceCount == 0))
+        return;
+    if (((Dev->Hs == NULL) != (Dev->Ds == NULL)) ||
+        (Dev->Hs != NULL && (!Dev->Hs->IsSupportedStage ||
+                             !Dev->Ds->IsSupportedStage ||
+                             !Ps4GcnTessStagesMatch(&Dev->Hs->AdvancedInfo,
+                                                    &Dev->Ds->AdvancedInfo))))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    PointGs = Dev->Gs != NULL && Dev->Gs->IsSupportedStage &&
+              Dev->Gs->SoEntries == NULL && Dev->HasPrivatePointGs;
+    if (PointGs && (Dev->Gs->PointGsLayout.InputVertices > 1U ||
+                    Dev->Gs->PointGsLayout.Instances > 1U) &&
+        !Dev->HasPrivateGeometryGs)
+        PointGs = FALSE;
+    TessTri = Dev->Hs != NULL && Dev->Ds != NULL;
+    if ((TessTri && (!Dev->HasPrivateTessTri || Dev->Gs != NULL)) ||
+        (Dev->Gs != NULL && !Dev->Gs->SoEntries && !PointGs))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
+    {
+        BOOL AnyTarget = FALSE;
+        for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+            AnyTarget |= Dev->SoTargets[i] != NULL;
+        if (!AnyTarget)
+            return; /* This pass-through declaration disables rasterization. */
+        if (!IsIndirect)
+            Hr = Ps4QueueSoDraw(Dev, Indexed, VertexOrIndexCount, InstanceCount,
+                                StartVertexOrIndex, BaseVertexLocation, StartInstanceLocation);
+        else
+            Hr = E_NOTIMPL;
+        Ps4SetError(Dev, Hr);
+        return;
+    }
+    if (IsIndirect)
+    {
+        UINT ReqBytes = Indexed ? 20U : 16U;
+        if (IndirectBuf->hAllocation == 0 ||
+            (IndirectOffset & 3U) != 0U ||
+            IndirectOffset >= IndirectBuf->TotalAllocBytes ||
+            IndirectOffset + ReqBytes > IndirectBuf->ByteSize)
+        {
+            return;
+        }
+    }
+    if (Dev->Vs == NULL)
+        return;
+    if (Indexed && (Dev->IndexBuffer == NULL || Dev->IndexBuffer->hAllocation == 0))
+        return;
+
+    BlendState = Dev->BlendState ? Dev->BlendState : &Dev->DefaultBlendState;
+    for (i = 0; i < Dev->NumRtvs; ++i)
+    {
+        const PS4_D3D11_RTV *View = Dev->Rtvs[i];
+        const PS4_D3D11_BLEND_TARGET *Blend = &BlendState->Targets[i];
+        const PS4_D3D11_RESOURCE *Res;
+        const PS4_D3D11_SUBRESOURCE *Sub;
+        PS4_3D_RTV_BINDING *Rtv = &Rtvs[i];
+        ULONGLONG Offset;
+        UINT Bpp;
+
+        if (View == NULL)
+            continue;
+        Res = View->Resource;
+        if (Res == NULL || Res->hAllocation == 0 || View->Subresource >= Res->SubresourceCount)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (Res->MsaaSamples)
+        {
+            if (i != 0U || View->ArraySize > 1U ||
+                (BlendState->AlphaToCoverage && !Dev->HasExperimentalMsaaCoverage))
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            Samples = Res->MsaaSamples;
+            Center = Res->MsaaCenter;
+        }
+        Sub = &Res->Subresources[View->Subresource];
+        Bpp = (View->DxgiFormat != DXGI_FORMAT_UNKNOWN) ?
+              Ps4DxgiFormatBpp(View->DxgiFormat) : Res->BytesPerPixel;
+        Offset = (ULONGLONG)Sub->Offset + (ULONGLONG)View->FirstW * Sub->SlicePitch;
+        if (!Ps4IsPitchAlignedForCb(Sub->RowPitch, Bpp) || Offset >= Res->TotalAllocBytes ||
+            (Offset & (PS4_D3D11_SURFACE_ALIGN - 1U)) != 0)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+
+        RtvOffsets[i] = (UINT)Offset;
+        Rtv->Format = (View->Ps4Format != PS4_3D_FMT_UNKNOWN) ? View->Ps4Format : Res->Ps4Format;
+        Rtv->Width = Sub->Width;
+        Rtv->Height = Sub->Height;
+        Rtv->PitchBytes = Sub->RowPitch;
+        Rtv->BlendEnable = Blend->BlendEnable;
+        Rtv->ColorWriteMask = Blend->ColorWriteMask;
+        Rtv->Blend = Blend->Blend;
+        if (Rtv->BlendEnable &&
+            (Rtv->Format == PS4_3D_FMT_B8G8R8X8_UNORM || View->DxgiFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB))
+        {
+            if (Rtv->Format == PS4_3D_FMT_B8G8R8X8_UNORM)
+                Rtv->Format = PS4_3D_FMT_B8G8R8A8_UNORM;
+            Rtv->Blend.SrcBlend = Ps4BlendFactorForOpaqueTarget(Rtv->Blend.SrcBlend);
+            Rtv->Blend.DestBlend = Ps4BlendFactorForOpaqueTarget(Rtv->Blend.DestBlend);
+        }
+
+        TargetW = BoundRtvs ? min(TargetW, Rtv->Width) : Rtv->Width;
+        TargetH = BoundRtvs ? min(TargetH, Rtv->Height) : Rtv->Height;
+        BoundRtvs |= 1U << i;
+    }
+
+    Dsv = Dev->Dsv;
+    HasRtv = (BoundRtvs & 1U) != 0;
+    Mrt = (BoundRtvs & ~1U) != 0;
+    HasDsv = (Dsv != NULL && Dsv->Resource != NULL &&
+              Dsv->Resource->hAllocation != 0 &&
+              Dsv->Subresource < Dsv->Resource->SubresourceCount);
+    if (HasDsv)
+        DepthSamples = Dsv->Resource->MsaaSamples;
+    if ((Samples || DepthSamples) &&
+        (Mrt || (HasRtv && HasDsv && (Samples != DepthSamples || Center != Dsv->Resource->MsaaCenter ||
+          Dsv->Resource->Subresources[Dsv->Subresource].Width != TargetW ||
+          Dsv->Resource->Subresources[Dsv->Subresource].Height != TargetH))))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (!HasRtv)
+    {
+        Samples = DepthSamples;
+        Center = HasDsv && Dsv->Resource->MsaaCenter;
+    }
+    NoAttachments = (BoundRtvs == 0 && !HasDsv);
+    TakeOcclusion = Dev->Occlusion.ActiveQueries != 0 &&
+        (!NoAttachments || (Dev->HasHardwarePipelineStats && Dev->Ps && Dev->Ps->IsSupportedStage));
+    TakePipelineStats = Dev->PipelineStats.ActiveQueries != 0;
+    if (NoAttachments && !TakeOcclusion && !TakePipelineStats &&
+        (!Dev->Ps || !Dev->Ps->DefaultVariant.UsedUavMask))
+        return;
+
+    DualSourceBlend = !Mrt && HasRtv && Rtvs[0].BlendEnable && Rtvs[0].ColorWriteMask != 0 &&
+                      Ps4WddmUsesSrc1(&Rtvs[0].Blend);
+
+    /* Compile/lookup shaders BEFORE reserving command space (may allocate WDDM buffers) */
+    Hr = Ps4ResolveVertexStreams(Dev, &Layout, &RemappedLayout, Streams);
+    if (FAILED(Hr))
+    {
+        Ps4SetError(Dev, Hr);
+        return;
+    }
+    if (Dev->Ps != NULL && Dev->Ps->IsSupportedStage)
+    {
+        PsVar = &Dev->Ps->DefaultVariant;
+        if (!PsVar->Valid || PsVar->hCodeAllocation == 0)
+            return;
+    }
+    if (PsVar &&
+        memchr(PsVar->ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID, sizeof(PsVar->ParamRegMap)))
+        VsOptions |= PS4_GCN_COMPILE_VS_PRIMITIVE_ID;
+    if (Dev->Gs == NULL &&
+        Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST)
+        VsOptions |= PS4_GCN_COMPILE_VS_POINT_CLIP;
+    VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, VsOptions, FALSE);
+    if (VsVar == NULL || VsVar->hCodeAllocation == 0)
+        return;
+
+    if (DualSourceBlend && (PsVar == NULL || (PsVar->ColorOutputMask & 3U) != 3U))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (Mrt)
+    {
+        if (PsVar != NULL)
+            Exports = BoundRtvs & PsVar->ColorOutputMask;
+        for (i = 0; i < Dev->NumRtvs; ++i)
+        {
+            if ((Exports & (1U << i)) == 0)
+            {
+                Rtvs[i].ColorWriteMask = 0;
+                continue;
+            }
+            IntegerExports |= (UINT64)Ps4NarrowColorExportMode(Dev->Rtvs[i]->DxgiFormat) <<
+                (PS4_GCN_COMPILE_INTEGER_SHIFT + 3U * i);
+            if (Rtvs[i].BlendEnable)
+            {
+                if (Rtvs[i].ColorWriteMask != 0 && Ps4WddmUsesSrc1(&Rtvs[i].Blend))
+                {
+                    Ps4SetError(Dev, E_INVALIDARG);
+                    return;
+                }
+                if (Ps4WddmNeedsPackedBlendExport(Rtvs[i].Format))
+                    Fp16 |= 1U << i;
+            }
+        }
+        if (PsVar != NULL)
+        {
+            UINT64 Options = IntegerExports | PS4_GCN_COMPILE_MRT |
+                             (Exports << PS4_GCN_COMPILE_MRT_SHIFT) | Fp16;
+            Hr = Ps4ResolvePsVariant(Dev, Options, NULL, &PsVar);
+            if (FAILED(Hr))
+            {
+                Ps4SetError(Dev, Hr);
+                return;
+            }
+        }
+    }
+    else if (HasRtv && Ps4NarrowColorExportMode(Dev->Rtvs[0]->DxgiFormat) != 0)
+    {
+        if (DualSourceBlend)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (PsVar != NULL && (PsVar->ColorOutputMask & 1U))
+        {
+            IntegerExports = (UINT64)Ps4NarrowColorExportMode(Dev->Rtvs[0]->DxgiFormat) <<
+                             PS4_GCN_COMPILE_INTEGER_SHIFT;
+            Hr = Ps4ResolvePsVariant(Dev, IntegerExports | PS4_GCN_COMPILE_MRT0_ONLY, NULL, &PsVar);
+            if (FAILED(Hr))
+            {
+                Ps4SetError(Dev, Hr);
+                return;
+            }
+        }
+        else
+        {
+            Rtvs[0].ColorWriteMask = 0;
+        }
+    }
+    else if (PsVar != NULL)
+    {
+        BOOL Packed = Rtvs[0].BlendEnable && Ps4WddmNeedsPackedBlendExport(Rtvs[0].Format) &&
+                      (PsVar->ColorOutputMask & 1U) != 0;
+        UINT Options = 0;
+
+        if (DualSourceBlend)
+        {
+            PsVar = Packed ? &Dev->Ps->PackedDualSourceVariant : &Dev->Ps->DualSourceVariant;
+            if (Packed)
+                Options = PS4_GCN_COMPILE_FP16_MRT0 | PS4_GCN_COMPILE_FP16_MRT1;
+        }
+        else if (Packed)
+        {
+            PsVar = &Dev->Ps->PackedMrt0Variant;
+            Options = PS4_GCN_COMPILE_FP16_MRT0 | PS4_GCN_COMPILE_MRT0_ONLY;
+        }
+
+        if (!PsVar->Valid)
+        {
+            HRESULT Hr = Ps4CompileShaderVariant(Dev, Dev->Ps, NULL, 0, 0, Options, FALSE, NULL, PsVar);
+            if (FAILED(Hr))
+            {
+                Ps4SetError(Dev, Hr);
+                return;
+            }
+        }
+    }
+
+    if (Samples && PsVar && Dev->HasExperimentalMsaaPerSample)
+    {
+        UINT64 Options = PsVar->CompileOptions |
+            (Samples == 4U ? PS4_GCN_COMPILE_PS_MSAA4 : PS4_GCN_COMPILE_PS_MSAA8);
+        if (Center)
+            Options |= PS4_GCN_COMPILE_PS_MSAA_CENTER;
+        Hr = Ps4ResolvePsVariant(Dev, Options, NULL, &PsVar);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (PsVar->ExportsSampleMask && !Dev->HasExperimentalMsaaCoverage)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+
+    Ds = Dev->DepthStencilState ? Dev->DepthStencilState : &Dev->DefaultDepthStencilState;
+    Rs = Dev->RasterizerState ? Dev->RasterizerState : &Dev->DefaultRasterizerState;
+    Topology = Ps4TranslateTopology(Dev->Topology);
+    if (!Topology)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    if (TessTri)
+    {
+        if (Indexed || IsIndirect ||
+            StartInstanceLocation != 0 || VertexOrIndexCount != 3U ||
+            Topology != PS4_3D_TOPO_PATCHLIST_TRI ||
+            Dev->NumRtvs != 1U || !HasRtv || Mrt || PsUavMask ||
+            SeparateSrvs || UsesVolumeMipLoads ||
+            !VsVar || VsVar->IsPointEs ||
+            Dev->Vs == NULL || !Dev->Vs->IsIdentityFloat4Vs ||
+            Layout == NULL || Layout->NumElements != 1U ||
+            Layout->Elements[0].DxgiFormat != DXGI_FORMAT_R32G32B32A32_FLOAT ||
+            Layout->Elements[0].AlignedByteOffset != 0U ||
+            Layout->Elements[0].InputRegister != 0U ||
+            Layout->Elements[0].InputSlot != 0U ||
+            Layout->Elements[0].InputSlotClass != 0U ||
+            Layout->Elements[0].InstanceStepRate != 0U ||
+            Streams[0].Resource == NULL || Streams[0].Stride != 16U ||
+            Streams[0].Offset != 0U || Streams[0].Resource->ByteSize < 3U * 16U ||
+            Streams[1].Resource != NULL || Streams[2].Resource != NULL ||
+            Streams[3].Resource != NULL)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Hr = Ps4EnsureTessTriPair(Dev);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (PsVar != NULL && PsVar->ParamCount != 0U)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+    if (PointGs &&
+        (IsIndirect || InstanceCount != 1U || StartInstanceLocation != 0 ||
+         !Ps4WddmGeometryGsTopologyValid(
+             Dev->Gs->PointGsLayout.InputVertices, Topology) ||
+         Dev->NumRtvs != 1U || !HasRtv ||
+         Mrt || !PsVar || PsUavMask || SeparateSrvs ||
+         !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+
+    if (PsVar != NULL)
+    {
+        BOOL Conflict = FALSE;
+
+        for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        {
+            UINT VsSlot = VsVar->SrvSlots[i];
+            UINT PsSlot = PsVar->SrvSlots[i];
+
+            if (VsSlot != PS4_GCN_UNUSED_BINDING && PsSlot != PS4_GCN_UNUSED_BINDING &&
+                !Ps4SameDrawSrv(Dev->VsSrvs[VsSlot], Dev->PsSrvs[PsSlot]))
+                Conflict = TRUE;
+        }
+        if (Conflict)
+        {
+            UINT64 Options = VsVar->CompileOptions;
+            if (!Ps4BuildVsBindingMap(Dev, VsVar, PsVar, &Options, &SeparateSrvs))
+            {
+                OutputDebugStringA("ps4d3d11: VS/PS bindings overflow the shared P43D table\n");
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            if (SeparateSrvs &&
+                (!HasRtv || Mrt || HasDsv || Samples || DepthSamples || TakeOcclusion || TakePipelineStats ||
+                 Dev->PredicationQuery || Indexed || IsIndirect || DualSourceBlend ||
+                 Rtvs[0].Format != PS4_3D_FMT_R8G8B8A8_UNORM || !(Dev->SampleMask & 1U) ||
+                 PsVar->ForceEarlyDepthStencil || IntegerExports || PS4_3D_TOPO_IS_ADJACENCY(Topology) ||
+                 Rs->DepthBias || Rs->SlopeScaledDepthBias != 0.0f ||
+                 VsVar->ParamCount > PS4_3D_MAX_INTERP_PARAMS || PsVar->ParamCount > PS4_3D_MAX_INTERP_PARAMS ||
+                 (Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID) || VsVar->VsDistanceMasks ||
+                 VsVar->UsesVolumeMipLoads || PsVar->UsesVolumeMipLoads))
+            {
+                OutputDebugStringA("ps4d3d11: draw outside the private P43D v7 SRV subset\n");
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, Options, SeparateSrvs);
+            if (VsVar == NULL || VsVar->hCodeAllocation == 0)
+                return;
+            if (SeparateSrvs &&
+                (!Ps4PrepareSeparateDrawSrvs(Dev, VsVar, Dev->VsSrvs, SplitVs) ||
+                 !Ps4PrepareSeparateDrawSrvs(Dev, PsVar, Dev->PsSrvs, SplitPs)))
+            {
+                OutputDebugStringA("ps4d3d11: SRV outside the private P43D v7 texture subset\n");
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+        }
+    }
+
+    if (PsVar != NULL)
+    {
+        Hr = Ps4LinkDrawInterpolators(Dev, VsVar, &PsVar, PsInputControls, &PsInputCount);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (SeparateSrvs && PsInputCount > PS4_3D_MAX_INTERP_PARAMS)
+        {
+            OutputDebugStringA("ps4d3d11: linked PS exceeds the private P43D v7 interpolator limit\n");
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+
+    UsesVolumeMipLoads = VsVar->UsesVolumeMipLoads || (PsVar != NULL && PsVar->UsesVolumeMipLoads);
+    if (PointGs && UsesVolumeMipLoads)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (TessTri && UsesVolumeMipLoads)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    if (TessTri && (SeparateSrvs || PsUavMask))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    Ps4DumpDraw(Dev, VsVar, PsVar, SeparateSrvs);
+    if (Samples && UsesVolumeMipLoads)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    Predicate = Ps4GetDrawPredicate(Dev);
+    if (Dev->PredicationQuery && !Predicate)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    PsUavMask = PsVar ? PsVar->UsedUavMask : 0U;
+    if (PsUavMask)
+    {
+        if (!Dev->HasExperimentalPsUavs || !HasRtv || Mrt || HasDsv || Samples || SeparateSrvs ||
+            UsesVolumeMipLoads || Dev->PredicationQuery || TakeOcclusion || TakePipelineStats ||
+            IntegerExports || PsVar->ForceEarlyDepthStencil || Indexed || IsIndirect ||
+            PsVar->UsesDepthOut || DualSourceBlend || !(Dev->SampleMask & 1U) ||
+            (Rs->DepthBias || Rs->SlopeScaledDepthBias != 0.0f) ||
+            PS4_3D_TOPO_IS_ADJACENCY(Topology) || (PsUavMask & 1U))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        {
+            UINT VsSlot = VsVar->SrvSlots[i], PsSlot = PsVar->SrvSlots[i];
+            PS4_D3D11_SRV *Srv = VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
+                                 PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL;
+            if (Srv && Srv->Resource && Srv->Resource->MsaaSamples)
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+        }
+        for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+        {
+            PS4_D3D11_UAV *Uav = Dev->PsUavs[i];
+            if ((PsUavMask & (1U << i)) &&
+                !Ps4FillPsUavBinding(Uav, &PsVar->PsUavs[i], Dev->HasExperimentalPsBufferUavs,
+                                     &PsUavBindings[i], &PsUavOffsets[i]))
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+        }
+    }
+    if (PointGs)
+    {
+        Hr = Ps4EnsurePointGsRing(Dev, &Dev->Gs->PointGsLayout, &PointGsRingBytes);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+    }
+    QueryPatch = TakeOcclusion + TakePipelineStats + (Predicate != NULL);
+    if (DrawAuto && (TessTri || PointGs || Mrt || SeparateSrvs || PsUavMask ||
+                     UsesVolumeMipLoads || Indexed || IsIndirect || TakeOcclusion))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    /* VS, PS, DSV, index, indirect; then the VB, CB, SRV and RTV arrays. */
+    if (TessTri)
+        MaxDrawBindings = 4U + PS4_3D_MAX_VBS + PS4_3D_MAX_PS_CBS +
+                          PS4_3D_MAX_PS_SRVS + Dev->NumRtvs;
+    else
+        MaxDrawBindings = 5U + PS4_3D_MAX_VBS + PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS +
+                          PS4_3D_MAX_PS_SRVS + Dev->NumRtvs +
+                          (SeparateSrvs ? PS4_3D_MAX_VS_SRVS : 0U) +
+                          (PsUavMask ? PS4_3D_MAX_CS_UAVS : 0U) + (PointGs ? 3U : 0U) +
+                          (DrawAuto ? 1U : 0U);
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD),
+                               MaxDrawBindings + QueryPatch, MaxDrawBindings + QueryPatch))
+    {
+        return;
+    }
+
+    CmdOff = Dev->CommandOffset;
+    Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+    Ps4InitCmdHeader(Cmd, PS4_3D_OP_DRAW);
+    if (DrawAuto)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    else if (TessTri)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS_TRI |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    else if (PointGs)
+    {
+        Cmd->Version = (Dev->Gs->PointGsLayout.Instances > 1U
+                            ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS
+                            : Ps4WddmGeometryGsVersion(
+                                  Dev->Gs->PointGsLayout.InputVertices)) |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    }
+    else if (Mrt)
+    {
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_MRT |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+        Cmd->Mrt.ExportMask = Exports;
+        Cmd->Mrt.Fp16Mask = Fp16;
+        if (UsesVolumeMipLoads)
+            Cmd->Mrt.Flags = PS4_3D_MRT_VOLUME_MIPS;
+    }
+    else if (SeparateSrvs)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    else if (PsUavMask)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    else if (UsesVolumeMipLoads)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS |
+                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    if (Samples)
+    {
+        if (HasRtv)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+        if (HasDsv)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+        if (Center)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER;
+        if (PsVar && PsVar->IteratesSamples)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE;
+        if (PsVar && PsVar->ExportsSampleMask)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT;
+        else if (PsVar && HasRtv && BlendState->AlphaToCoverage)
+            Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE;
+        Cmd->RtvSampleCount = Samples;
+        Cmd->RtvSampleMask = Dev->SampleMask;
+    }
+    else if ((Dev->SampleMask & 1U) == 0)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES;
+    if (PsVar != NULL && PsVar->ForceEarlyDepthStencil)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL;
+    if (IntegerExports)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER;
+    if (PS4_3D_TOPO_IS_ADJACENCY(Topology))
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_ADJACENCY;
+    if ((HasDsv || Rs->DepthBias == 0) && PS4_3D_TOPO_IS_TRIANGLE(Topology) &&
+        (Rs->DepthBias != 0 || Rs->SlopeScaledDepthBias != 0.0f))
+    {
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
+        Cmd->DepthBias.Constant = Rs->DepthBias;
+        Cmd->DepthBias.Slope = Rs->SlopeScaledDepthBias;
+        Cmd->DepthBias.Clamp = Rs->DepthBiasClamp;
+    }
+
+    /* Draw Flags (computed before patching DsvAddress so WriteOperation matches KMD validation) */
+    if (Indexed)
+    {
+        DrawFlags |= PS4_3D_DRAW_INDEXED;
+        if (Dev->IndexFormat == DXGI_FORMAT_R32_UINT)
+            DrawFlags |= PS4_3D_DRAW_INDEX_32BIT;
+    }
+    if (Rs->ScissorEnable)
+        DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+    if (Rs->FrontCounterClockwise)
+        DrawFlags |= PS4_3D_DRAW_FRONT_CCW;
+    if (Rs->Wireframe)
+        DrawFlags |= PS4_3D_DRAW_WIREFRAME;
+    if (!Rs->DepthClipEnable)
+        DrawFlags |= PS4_3D_DRAW_DEPTH_CLIP_DISABLE;
+    if (Rtvs[0].BlendEnable)
+        DrawFlags |= PS4_3D_DRAW_BLEND_ENABLE;
+    if (DualSourceBlend)
+        DrawFlags |= PS4_3D_DRAW_DUAL_SOURCE_BLEND;
+    if (Ds->DepthEnable && HasDsv)
+    {
+        DrawFlags |= PS4_3D_DRAW_DEPTH_ENABLE;
+        if (Ds->DepthWrite && (Dsv->Flags & PS4_D3D11_DSV_READ_ONLY_DEPTH) == 0)
+            DrawFlags |= PS4_3D_DRAW_DEPTH_WRITE;
+    }
+    if (Ds->StencilEnable && HasDsv)
+        DrawFlags |= PS4_3D_DRAW_STENCIL_ENABLE;
+    if (PsVar != NULL && PsVar->UsesKill)
+        DrawFlags |= PS4_3D_DRAW_PS_KILL_ENABLE;
+    if (PsVar != NULL && PsVar->UsesDepthOut)
+        DrawFlags |= PS4_3D_DRAW_PS_DEPTH_EXPORT;
+    if (VsVar->UsesInstanceId || InstanceCount > 1U || StartInstanceLocation != 0U || IsIndirect)
+        DrawFlags |= PS4_3D_DRAW_VS_INSTANCED;
+    if (IsIndirect)
+        DrawFlags |= PS4_3D_DRAW_INDIRECT;
+
+    Cmd->DrawFlags = DrawFlags;
+
+    for (i = 0; i < Dev->NumRtvs; ++i)
+    {
+        PS4_D3D11_RESOURCE *Res;
+        UINT PatchOff;
+
+        if ((BoundRtvs & (1U << i)) == 0)
+            continue;
+        Res = Dev->Rtvs[i]->Resource;
+        if (i == 0)
+        {
+            Cmd->RtvFormat = Rtvs[0].Format;
+            Cmd->RtvWidth = Rtvs[0].Width;
+            Cmd->RtvHeight = Rtvs[0].Height;
+            Cmd->RtvPitchBytes = Rtvs[0].PitchBytes;
+            PatchOff = FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress);
+        }
+        else
+        {
+            Cmd->Mrt.Rtvs[i - 1] = Rtvs[i];
+            PatchOff = PS4_3D_MRT_PATCH_OFFSET(i - 1);
+        }
+        Ps4AddPatchAddr(Dev, CmdOff, PatchOff, Res->hAllocation, RtvOffsets[i], TRUE);
+        Ps4MarkResourceQueued(Dev, Res);
+    }
+
+    /* Depth/Stencil Target */
+    if (HasDsv)
+    {
+        PS4_D3D11_RESOURCE *Res = Dsv->Resource;
+        const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Dsv->Subresource];
+        BOOL DsvWrite = ((Cmd->DrawFlags & (PS4_3D_DRAW_DEPTH_WRITE | PS4_3D_DRAW_STENCIL_ENABLE)) != 0);
+
+        Cmd->DsvFormat = (ULONG)((Dsv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Dsv->Ps4Format : Res->Ps4Format);
+        Cmd->DsvWidth = Sub->Width;
+        Cmd->DsvHeight = Sub->Height;
+        Cmd->DsvPitchBytes = Sub->RowPitch;
+        if (TargetW == 0)
+        {
+            TargetW = Sub->Width;
+            TargetH = Sub->Height;
+        }
+
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress),
+                        Res->hAllocation, Sub->Offset, DsvWrite);
+        Ps4MarkResourceQueued(Dev, Res);
+    }
+
+    Cmd->Topology = Topology;
+    Cmd->VertexOrIndexCount = DrawAuto ? 0U : VertexOrIndexCount;
+    Cmd->InstanceCount = InstanceCount;
+    Cmd->StartVertexOrIndex = StartVertexOrIndex;
+    Cmd->BaseVertexLocation = BaseVertexLocation;
+    Cmd->StartInstanceLocation = StartInstanceLocation;
+    if (DrawAuto)
+    {
+        Cmd->DrawAuto.CursorAddress = 0ULL;
+        Cmd->DrawAuto.OffsetBytes = Dev->DrawAutoSource->SoBaseBytes;
+        Cmd->DrawAuto.StrideBytes = Dev->DrawAutoSource->SoStrideBytes;
+        Cmd->DrawAuto.BufferBytes = Dev->DrawAutoSource->ByteSize;
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET,
+                        Dev->DrawAutoSource->hSoCursor, 0, FALSE);
+    }
+
+    /* Index Buffer */
+    if (Indexed && Dev->IndexBuffer != NULL)
+    {
+        PS4_D3D11_RESOURCE *Ib = Dev->IndexBuffer;
+        UINT IbOff = Dev->IndexOffset;
+        if (IbOff < Ib->TotalAllocBytes)
+        {
+            Cmd->IndexBufferByteSize = (Ib->ByteSize > IbOff) ? (Ib->ByteSize - IbOff) : 0;
+            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress),
+                            Ib->hAllocation, IbOff, FALSE);
+            Ps4MarkResourceQueued(Dev, Ib);
+        }
+    }
+
+    /* GPU Indirect Draw Arguments Buffer */
+    if (IsIndirect)
+    {
+        Cmd->IndirectBufferByteSize = Indexed ? 20UL : 16UL;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress),
+                        IndirectBuf->hAllocation, IndirectOffset, FALSE);
+        Ps4MarkResourceQueued(Dev, IndirectBuf);
+    }
+
+    /* Viewport */
+    if (Dev->NumViewports > 0)
+    {
+        Cmd->ViewportX = Dev->Viewports[0].TopLeftX;
+        Cmd->ViewportY = Dev->Viewports[0].TopLeftY;
+        Cmd->ViewportWidth = Dev->Viewports[0].Width;
+        Cmd->ViewportHeight = Dev->Viewports[0].Height;
+        Cmd->ViewportMinDepth = Dev->Viewports[0].MinDepth;
+        Cmd->ViewportMaxDepth = Dev->Viewports[0].MaxDepth;
+    }
+    else
+    {
+        Cmd->ViewportX = 0.0f;
+        Cmd->ViewportY = 0.0f;
+        Cmd->ViewportWidth = (FLOAT)TargetW;
+        Cmd->ViewportHeight = (FLOAT)TargetH;
+        Cmd->ViewportMinDepth = 0.0f;
+        Cmd->ViewportMaxDepth = 1.0f;
+    }
+
+    /* No viewport covers no pixels, even when scissoring is disabled. */
+    if (Dev->NumViewports == 0 || (Rs->ScissorEnable && Dev->NumScissors == 0))
+    {
+        Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+        Cmd->ScissorLeft = 0;
+        Cmd->ScissorTop = 0;
+        Cmd->ScissorRight = 0;
+        Cmd->ScissorBottom = 0;
+    }
+    else if (Rs->ScissorEnable)
+    {
+        Cmd->ScissorLeft = Dev->ScissorRects[0].left;
+        Cmd->ScissorTop = Dev->ScissorRects[0].top;
+        Cmd->ScissorRight = Dev->ScissorRects[0].right;
+        Cmd->ScissorBottom = Dev->ScissorRects[0].bottom;
+    }
+    else
+    {
+        Cmd->ScissorLeft = 0;
+        Cmd->ScissorTop = 0;
+        Cmd->ScissorRight = NoAttachments ? INT_MAX : (LONG)TargetW;
+        Cmd->ScissorBottom = NoAttachments ? INT_MAX : (LONG)TargetH;
+    }
+
+    if (Dev->NumViewports > 0)
+    {
+        /* D3D11.3 spec §15.7: floor each viewport edge, not its origin and size. */
+        const LONG Left = (LONG)max(0.0f, Cmd->ViewportX);
+        const LONG Top = (LONG)max(0.0f, Cmd->ViewportY);
+        const LONG Right = (LONG)max(0.0f, Cmd->ViewportX + Cmd->ViewportWidth);
+        const LONG Bottom = (LONG)max(0.0f, Cmd->ViewportY + Cmd->ViewportHeight);
+
+        Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+        Cmd->ScissorLeft = max(Cmd->ScissorLeft, Left);
+        Cmd->ScissorTop = max(Cmd->ScissorTop, Top);
+        Cmd->ScissorRight = min(Cmd->ScissorRight, Right);
+        Cmd->ScissorBottom = min(Cmd->ScissorBottom, Bottom);
+    }
+
+    /* Rasterizer / Blend / Depth-Stencil State */
+    Cmd->CullMode = Rs->CullMode;
+    Cmd->ColorWriteMask = (PsVar != NULL && (PsVar->ColorOutputMask & 1U) == 0) ? 0 : Rtvs[0].ColorWriteMask;
+    Cmd->Blend = Rtvs[0].Blend;
+    memcpy(Cmd->BlendFactor, Dev->BlendFactor, sizeof(Cmd->BlendFactor));
+    Cmd->DepthFunc = Ds->DepthFunc;
+    Cmd->StencilRef = Dev->StencilRef;
+    Cmd->StencilReadMask = Ds->StencilReadMask;
+    Cmd->StencilWriteMask = (HasDsv && (Dsv->Flags & PS4_D3D11_DSV_READ_ONLY_STENCIL) != 0)
+        ? 0UL : Ds->StencilWriteMask;
+    Cmd->FrontStencil = Ds->FrontStencil;
+    if ((Cmd->DrawFlags & PS4_3D_DRAW_STENCIL_ENABLE) != 0 &&
+        Ps4WddmDsvHasStencil(Cmd->DsvFormat) &&
+        memcmp(&Ds->FrontStencil, &Ds->BackStencil, sizeof(Ds->FrontStencil)) != 0)
+    {
+        Cmd->BackStencil = Ds->BackStencil;
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL;
+    }
+
+    /* Vertex Shader */
+    if (!TessTri)
+    {
+        Cmd->Vs.CodeSizeBytes = VsVar->CodeSizeBytes;
+        Cmd->Vs.PgmRsrc1 = VsVar->PgmRsrc1;
+        Cmd->Vs.PgmRsrc2 = VsVar->PgmRsrc2;
+        Cmd->Vs.ParamCount = Dev->Gs != NULL && Dev->Gs->SoEntries == NULL &&
+                             Dev->Gs->IsSupportedStage
+            ? Dev->Gs->GsCopyVsVariant.ParamCount : VsVar->ParamCount;
+    }
+    if (Cmd->Vs.ParamCount > PS4_3D_MAX_INTERP_PARAMS ||
+        PsInputCount > PS4_3D_MAX_INTERP_PARAMS)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP;
+    if (VsVar->CompileOptions & PS4_GCN_COMPILE_VS_PRIMITIVE_ID)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID;
+    if (PointGs ? Dev->Gs->GsCopyVsVariant.VsDistanceMasks : VsVar->VsDistanceMasks)
+    {
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES;
+        Cmd->Vs.VsDistanceMasks = PointGs ?
+            Dev->Gs->GsCopyVsVariant.VsDistanceMasks : VsVar->VsDistanceMasks;
+    }
+    if (!TessTri)
+    {
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress),
+                        VsVar->hCodeAllocation, 0, FALSE);
+        VsVar->LastQueuedBatch = Dev->CurrentBatch;
+    }
+    else
+    {
+        Cmd->TessTri.Ls.CodeSizeBytes = Dev->TessLsVariant.CodeSizeBytes;
+        Cmd->TessTri.Ls.PgmRsrc1 = Dev->TessLsVariant.PgmRsrc1;
+        Cmd->TessTri.Ls.PgmRsrc2 = Dev->TessLsVariant.PgmRsrc2;
+        Cmd->TessTri.Hs.CodeSizeBytes = Dev->TessHsVariant.CodeSizeBytes;
+        Cmd->TessTri.Hs.PgmRsrc1 = Dev->TessHsVariant.PgmRsrc1;
+        Cmd->TessTri.Hs.PgmRsrc2 = Dev->TessHsVariant.PgmRsrc2;
+        Cmd->TessTri.Ds.CodeSizeBytes = Dev->TessDsVariant.CodeSizeBytes;
+        Cmd->TessTri.Ds.PgmRsrc1 = Dev->TessDsVariant.PgmRsrc1;
+        Cmd->TessTri.Ds.PgmRsrc2 = Dev->TessDsVariant.PgmRsrc2;
+        Cmd->TessTri.RingBytes = PS4_GFX7_TESS_TRI_RING_BYTES;
+        Cmd->TessTri.Config = Dev->TessConfig;
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_LS_PATCH_OFFSET,
+                        Dev->TessLsVariant.hCodeAllocation, 0, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_HS_PATCH_OFFSET,
+                        Dev->TessHsVariant.hCodeAllocation, 0, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_DS_PATCH_OFFSET,
+                        Dev->TessDsVariant.hCodeAllocation, 0, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_RING_PATCH_OFFSET,
+                        Dev->hTessRing, 0, TRUE);
+        Dev->TessLsVariant.LastQueuedBatch = Dev->CurrentBatch;
+        Dev->TessHsVariant.LastQueuedBatch = Dev->CurrentBatch;
+        Dev->TessDsVariant.LastQueuedBatch = Dev->CurrentBatch;
+        Dev->TessRingBatch = Dev->CurrentBatch;
+    }
+
+    if (PointGs)
+    {
+        PS4_D3D11_SHADER_VARIANT *GsVar = &Dev->Gs->DefaultVariant;
+        PS4_D3D11_SHADER_VARIANT *CopyVar = &Dev->Gs->GsCopyVsVariant;
+        Cmd->PointGs.Gs.CodeSizeBytes = GsVar->CodeSizeBytes;
+        Cmd->PointGs.Gs.PgmRsrc1 = GsVar->PgmRsrc1;
+        Cmd->PointGs.Gs.PgmRsrc2 = GsVar->PgmRsrc2;
+        Cmd->PointGs.GsCopyVs.CodeSizeBytes = CopyVar->CodeSizeBytes;
+        Cmd->PointGs.GsCopyVs.PgmRsrc1 = CopyVar->PgmRsrc1;
+        Cmd->PointGs.GsCopyVs.PgmRsrc2 = CopyVar->PgmRsrc2;
+        Cmd->PointGs.RingBytes = PointGsRingBytes;
+        Cmd->PointGs.EsItemDwords = Dev->Gs->PointGsLayout.EsItemDwords;
+        Cmd->PointGs.GsVertexDwords = Dev->Gs->PointGsLayout.GsVertexDwords;
+        Cmd->PointGs.MaxVertices = Dev->Gs->PointGsLayout.MaxVertices;
+        Cmd->PointGs.OutputPrimitive = Dev->Gs->PointGsLayout.OutputPrimitive;
+        Cmd->PointGs.InputVertices = Dev->Gs->PointGsLayout.InputVertices;
+        Cmd->PointGs.Instances = Dev->Gs->PointGsLayout.Instances;
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_CODE_PATCH_OFFSET,
+                        GsVar->hCodeAllocation, 0, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET,
+                        CopyVar->hCodeAllocation, 0, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_RING_PATCH_OFFSET,
+                        Dev->hPointGsRing, 0, TRUE);
+        GsVar->LastQueuedBatch = Dev->CurrentBatch;
+        CopyVar->LastQueuedBatch = Dev->CurrentBatch;
+        Dev->PointGsRingBatch = Dev->CurrentBatch;
+    }
+
+    /* Pixel Shader */
+    if (PsVar != NULL)
+    {
+        UINT PsParams = PsInputCount;
+
+        Cmd->Ps.CodeSizeBytes = PsVar->CodeSizeBytes;
+        Cmd->Ps.PgmRsrc1 = PsVar->PgmRsrc1;
+        Cmd->Ps.PgmRsrc2 = PsVar->PgmRsrc2;
+        Cmd->Ps.ParamCount = PsParams;
+        Cmd->Ps.PsInputEna = PsVar->PsInputEna;
+        Cmd->Ps.Mrt0Export = PsVar->Mrt0Export;
+
+        for (i = 0; i < PsParams; ++i)
+        {
+            PULONG Control = i < PS4_3D_MAX_INTERP_PARAMS
+                ? &Cmd->Ps.PsInputCntl[i] : &Cmd->Vs.PsInputCntlUpper[i - PS4_3D_MAX_INTERP_PARAMS];
+            *Control = PsInputControls[i];
+        }
+
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Ps.CodeAddress),
+                        PsVar->hCodeAllocation, 0, FALSE);
+        PsVar->LastQueuedBatch = Dev->CurrentBatch;
+    }
+
+    /* Vertex Buffers 0..PS4_3D_MAX_VBS-1 */
+    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+    {
+        const PS4_D3D11_VERTEX_STREAM *Stream = &Streams[i];
+        PS4_D3D11_RESOURCE *Vb = Stream->Resource;
+        if (Vb != NULL && Vb->hAllocation != 0 && Stream->Offset < Vb->TotalAllocBytes)
+        {
+            UINT Off = Stream->Offset;
+            Cmd->Vbs[i].ByteSize = (Vb->ByteSize > Off) ? (Vb->ByteSize - Off) : 0;
+            Cmd->Vbs[i].Stride = Stream->Stride;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs) +
+                                i * sizeof(PS4_3D_BUFFER_BINDING) +
+                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                            Vb->hAllocation, Off, FALSE);
+            Ps4MarkResourceQueued(Dev, Vb);
+        }
+    }
+
+    /* VS Constant Buffers 0..PS4_3D_MAX_VS_CBS-1 */
+    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+    {
+        UINT Slot = VsVar->CbSlots[i];
+        PS4_D3D11_RESOURCE *Cb = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->VsConstantBuffers[Slot] : NULL;
+        if (Cb != NULL && Cb->hAllocation != 0)
+        {
+            Cmd->VsCbs[i].ByteSize = Cb->ByteSize;
+            Cmd->VsCbs[i].Stride = 0;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
+                                i * sizeof(PS4_3D_BUFFER_BINDING) +
+                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                            Cb->hAllocation, 0, FALSE);
+            Ps4MarkResourceQueued(Dev, Cb);
+        }
+    }
+
+    /* PS Constant Buffers 0..PS4_3D_MAX_PS_CBS-1 */
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        UINT Slot = PsVar ? PsVar->CbSlots[i] : PS4_GCN_UNUSED_BINDING;
+        PS4_D3D11_RESOURCE *Cb = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->PsConstantBuffers[Slot] : NULL;
+        if (Cb != NULL && Cb->hAllocation != 0)
+        {
+            Cmd->PsCbs[i].ByteSize = Cb->ByteSize;
+            Cmd->PsCbs[i].Stride = 0;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
+                                i * sizeof(PS4_3D_BUFFER_BINDING) +
+                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                            Cb->hAllocation, 0, FALSE);
+            Ps4MarkResourceQueued(Dev, Cb);
+        }
+    }
+
+    /* V7 uses the original per-stage physical SRV slots, but still shares samplers. */
+    if (SeparateSrvs)
+        Ps4EmitSeparateDrawSrvs(Dev, Cmd, CmdOff, SplitVs, SplitPs);
+    for (i = 0; !SeparateSrvs && i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        UINT VsSlot = VsVar->SrvSlots[i];
+        UINT PsSlot = PsVar ? PsVar->SrvSlots[i] : PS4_GCN_UNUSED_BINDING;
+        PS4_D3D11_SRV *Srv = VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
+                             PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL;
+        UINT AllocOff = 0;
+
+        if (Ps4FillSrvBinding(Srv, &Cmd->PsSrvs[i], &AllocOff, Dev->HasHardwareResourceMinLod))
+        {
+            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0)
+                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_BC_1D;
+            if (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_MSAA_MASK)
+                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_SRV;
+            Ps4AddPatchAddr(Dev, CmdOff,
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
+                                i * sizeof(PS4_3D_SRV_BINDING) +
+                                FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                            Srv->Resource->hAllocation, AllocOff, FALSE);
+            Ps4MarkResourceQueued(Dev, Srv->Resource);
+        }
+    }
+
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        UINT VsSlot = VsVar->SamplerSlots[i];
+        UINT PsSlot = PsVar ? PsVar->SamplerSlots[i] : PS4_GCN_UNUSED_BINDING;
+        const PS4_D3D11_SAMPLER_STATE *VsSamp =
+            VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSamplers[VsSlot] : NULL;
+        const PS4_D3D11_SAMPLER_STATE *PsSamp =
+            PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSamplers[PsSlot] : NULL;
+        Cmd->VsSamplers[i] = VsSamp ? VsSamp->Desc : Dev->DefaultSamplerState.Desc;
+        Cmd->PsSamplers[i] = PsSamp ? PsSamp->Desc : Dev->DefaultSamplerState.Desc;
+    }
+
+    for (i = 0; PsUavMask && i < PS4_3D_MAX_CS_UAVS; ++i)
+    {
+        if (PsUavMask & (1U << i))
+        {
+            PS4_D3D11_RESOURCE *Res = Dev->PsUavs[i]->Resource;
+            Cmd->CsUavs[i] = PsUavBindings[i]; /* v10 overlays the dispatch tail. */
+            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
+                            i * sizeof(PS4_3D_SRV_BINDING) + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                            Res->hAllocation, PsUavOffsets[i], TRUE);
+            Ps4MarkResourceQueued(Dev, Res);
+        }
+    }
+    if (TakeOcclusion)
+        Ps4RecordQuerySample(Dev, &Dev->Occlusion, Cmd, CmdOff, PsVar != NULL);
+    if (TakePipelineStats)
+        Ps4RecordQuerySample(Dev, &Dev->PipelineStats, Cmd, CmdOff, PsVar != NULL);
+    Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
+
+    Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+    Dev->TotalDraws++;
+    if (!IsIndirect && !DrawAuto)
+    {
+        Dev->TotalVertices += (UINT64)VertexOrIndexCount * (UINT64)InstanceCount;
+        Dev->TotalPrimitives += (UINT64)Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount) *
+                                (UINT64)InstanceCount;
+    }
+}
+
+static VOID APIENTRY
+Ps4Draw(D3D10DDI_HDEVICE hDevice, UINT VertexCount, UINT StartVertexLocation)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                FALSE, VertexCount, 1, StartVertexLocation, 0, 0, NULL, 0);
+}
+
+static VOID APIENTRY
+Ps4DrawIndexed(
+    D3D10DDI_HDEVICE hDevice,
+    UINT IndexCount,
+    UINT StartIndexLocation,
+    INT BaseVertexLocation)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                TRUE, IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0, NULL, 0);
+}
+
+static VOID APIENTRY
+Ps4DrawInstanced(
+    D3D10DDI_HDEVICE hDevice,
+    UINT VertexCountPerInstance,
+    UINT InstanceCount,
+    UINT StartVertexLocation,
+    UINT StartInstanceLocation)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                FALSE, VertexCountPerInstance, InstanceCount,
+                StartVertexLocation, 0, StartInstanceLocation, NULL, 0);
+}
+
+static VOID APIENTRY
+Ps4DrawIndexedInstanced(
+    D3D10DDI_HDEVICE hDevice,
+    UINT IndexCountPerInstance,
+    UINT InstanceCount,
+    UINT StartIndexLocation,
+    INT BaseVertexLocation,
+    UINT StartInstanceLocation)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                TRUE, IndexCountPerInstance, InstanceCount,
+                StartIndexLocation, BaseVertexLocation, StartInstanceLocation, NULL, 0);
+}
+
+static VOID APIENTRY
+Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
+{
+    PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Buffer;
+    ULONG Count;
+
+    if (!Dev || !Dev->HasPrivateSo)
+        return;
+    if (FAILED(Dev->SoWriteError))
+    {
+        Ps4SetError(Dev, Dev->SoWriteError);
+        return;
+    }
+    Buffer = Dev->VertexBuffers[0];
+    {
+        BOOL HasSoTarget = FALSE;
+        for (Count = 0; Count < PS4_GCN_SO_SLOTS; ++Count)
+            HasSoTarget |= Dev->SoTargets[Count] != NULL;
+        if (HasSoTarget)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+    if (Dev->Gs || !Buffer || !Buffer->hSoCursor || !Buffer->SoStrideBytes ||
+        (Buffer->SoBaseBytes & 3U) || Buffer->SoBaseBytes % Buffer->SoStrideBytes ||
+        Dev->VertexOffsets[0] || Dev->VertexStrides[0] != Buffer->SoStrideBytes ||
+        Buffer->IsMapped)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
+    Dev->DrawAutoSource = Buffer;
+    Ps4EmitDraw(Dev, FALSE, 1, 1,
+                Buffer->SoBaseBytes / Buffer->SoStrideBytes, 0, 0, NULL, 0);
+    Dev->DrawAutoSource = NULL;
+}
+
+static VOID APIENTRY
+Ps4DrawInstancedIndirect(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hBufferForArgs,
+    UINT AlignedByteOffsetForArgs)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                FALSE, 0, 0, 0, 0, 0,
+                (PS4_D3D11_RESOURCE *)hBufferForArgs.pDrvPrivate,
+                AlignedByteOffsetForArgs);
+}
+
+static VOID APIENTRY
+Ps4DrawIndexedInstancedIndirect(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hBufferForArgs,
+    UINT AlignedByteOffsetForArgs)
+{
+    Ps4EmitDraw((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                TRUE, 0, 0, 0, 0, 0,
+                (PS4_D3D11_RESOURCE *)hBufferForArgs.pDrvPrivate,
+                AlignedByteOffsetForArgs);
+}
+
+static VOID APIENTRY
+Ps4Flush(D3D10DDI_HDEVICE hDevice)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    if (Dev != NULL)
+        (VOID)Ps4FlushCommandBuffer(Dev);
+}
+
+/* ============================================================================
+ * Queries
+ * ============================================================================ */
+
+static BOOL
+Ps4IsOcclusionQuery(const PS4_D3D11_QUERY *Query)
+{
+    return Query->Type == D3D10DDI_QUERY_OCCLUSION ||
+           Query->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+}
+
+static BOOL
+Ps4IsBatchFencedQuery(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query)
+{
+    switch (Query->Type)
+    {
+        case D3D10DDI_QUERY_EVENT:
+        case D3D10DDI_QUERY_TIMESTAMPDISJOINT:
+        case D3D10DDI_QUERY_PIPELINESTATS:
+        case D3D11DDI_QUERY_PIPELINESTATS:
+            return TRUE;
+        case D3D10DDI_QUERY_TIMESTAMP:
+            return Dev->ExperimentalTimestampHz == 0;
+        default:
+            return FALSE;
+    }
+}
+
+static PS4_D3D11_QUERY_STREAM *
+Ps4GetQueryStream(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query)
+{
+    if (Ps4IsOcclusionQuery(Query))
+        return &Dev->Occlusion;
+    if (Dev->ExperimentalTimestampHz && Query->Type == D3D10DDI_QUERY_TIMESTAMP)
+        return &Dev->Timestamps;
+    if (Dev->HasHardwarePipelineStats &&
+        (Query->Type == D3D10DDI_QUERY_PIPELINESTATS || Query->Type == D3D11DDI_QUERY_PIPELINESTATS))
+        return &Dev->PipelineStats;
+    return NULL;
+}
+
+static VOID
+Ps4UnlinkSampleQuery(PS4_D3D11_QUERY_STREAM *Stream, PS4_D3D11_QUERY *Query)
+{
+    PS4_D3D11_QUERY **Link;
+
+    for (Link = &Stream->Queries; *Link != NULL; Link = &(*Link)->NextSampleQuery)
+    {
+        if (*Link == Query)
+        {
+            *Link = Query->NextSampleQuery;
+            Query->NextSampleQuery = NULL;
+            Ps4TrimQueryPages(Stream);
+            break;
+        }
+    }
+}
+
+static BOOLEAN
+Ps4AccumulatePipelineStats(
+    PS4_3D_PIPELINE_SNAPSHOT *Total,
+    const PS4_3D_PIPELINE_RESULT *Result,
+    BOOLEAN NoPixelShader)
+{
+    PS4_3D_PIPELINE_SNAPSHOT Sum = *Total;
+
+#define PS4_ACCUMULATE_STAT(Field) \
+    if (Result->Before.Field == ~0ULL || Result->After.Field == ~0ULL) \
+        return FALSE; \
+    Sum.Field += Result->After.Field - Result->Before.Field
+    PS4_ACCUMULATE_STAT(PsInvocations);
+    PS4_ACCUMULATE_STAT(ClipPrimitives);
+    PS4_ACCUMULATE_STAT(ClipInvocations);
+    PS4_ACCUMULATE_STAT(VsInvocations);
+    PS4_ACCUMULATE_STAT(GsInvocations);
+    PS4_ACCUMULATE_STAT(GsPrimitives);
+    PS4_ACCUMULATE_STAT(IaPrimitives);
+    PS4_ACCUMULATE_STAT(IaVertices);
+    PS4_ACCUMULATE_STAT(HsInvocations);
+    PS4_ACCUMULATE_STAT(DsInvocations);
+    PS4_ACCUMULATE_STAT(CsInvocations);
+#undef PS4_ACCUMULATE_STAT
+    /* A hardware dummy PS can run for depth-only draws with no API PS. */
+    if (NoPixelShader)
+        Sum.PsInvocations = Total->PsInvocations;
+    *Total = Sum;
+    return TRUE;
+}
+
+static BOOL
+Ps4QueryPageSlice(const PS4_D3D11_QUERY_PAGE *Page, UINT64 First, UINT64 End, UINT *Offset, UINT *Count)
+{
+    UINT64 Index, Available;
+
+    if (First >= End || First < Page->FirstSample)
+        return FALSE;
+    Index = First - Page->FirstSample;
+    if (Index >= Page->Count)
+        return FALSE;
+    Available = Page->Count - Index;
+    *Offset = (UINT)Index;
+    *Count = (UINT)((End - First < Available) ? End - First : Available);
+    return TRUE;
+}
+
+static HRESULT
+Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
+                    PS4_D3D11_QUERY *Query, BOOL DoNotFlush)
+{
+    PS4_D3D11_QUERY_PAGE *Page;
+    UINT64 FirstSample = Query->FirstSample;
+    HRESULT Hr = Query->SampleError;
+    BOOL Pipeline = Stream == &Dev->PipelineStats;
+    BOOL Timestamp = Stream == &Dev->Timestamps;
+
+    if (!Query->Ended)
+        return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+    if (FirstSample == Query->EndSample)
+        return Hr;
+
+    if (SUCCEEDED(Hr))
+    {
+        for (Page = Stream->Head;
+             Page != NULL && Query->FirstSample < Query->EndSample;
+             Page = Page->Next)
+        {
+            VOID *Data = NULL;
+            UINT64 Samples = 0;
+            UINT Offset, Count, i;
+
+            if (Page->FirstSample > Query->FirstSample)
+                break;
+            if (!Ps4QueryPageSlice(Page, Query->FirstSample, Query->EndSample, &Offset, &Count))
+                continue;
+
+            if (Page->Batch == Dev->CurrentBatch)
+            {
+                if (DoNotFlush)
+                    goto Pending;
+                Hr = Ps4FlushCommandBuffer(Dev);
+                if (FAILED(Hr))
+                    break;
+            }
+
+            Hr = Page->Error;
+            if (FAILED(Hr))
+                break;
+
+            Hr = Ps4LockAllocation(Dev, Page->Allocation, TRUE, FALSE, TRUE, FALSE, &Data);
+            if (Ps4IsWasStillDrawing(Hr))
+                goto Pending;
+            if (FAILED(Hr))
+                break;
+
+            if (Data == NULL)
+                Hr = E_FAIL;
+
+            for (i = 0; SUCCEEDED(Hr) && i < Count; ++i)
+            {
+                UINT Index = Offset + i;
+                const PS4_3D_OCCLUSION_RESULT *Result;
+                BOOL AnyBackend = FALSE;
+                UINT Rb;
+
+                if (Pipeline)
+                {
+                    if (!Ps4AccumulatePipelineStats(&Query->PipelineTotals,
+                              &((const PS4_3D_PIPELINE_RESULT *)Data)[Index],
+                              (Page->NoPixelShaderSamples & (1U << Index)) != 0))
+                        Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    continue;
+                }
+                if (Timestamp)
+                {
+                    Query->GpuTimestamp = ((const UINT64 *)Data)[Index];
+                    if (Query->GpuTimestamp == ~0ULL)
+                        Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    continue;
+                }
+                Result = &((const PS4_3D_OCCLUSION_RESULT *)Data)[Index];
+                for (Rb = 0; Rb < PS4_3D_OCCLUSION_MAX_RBS; Rb++)
+                {
+                    UINT64 Start = Result->Counters[Rb][0];
+                    UINT64 End = Result->Counters[Rb][1];
+                    if (Start == 0 && End == 0)
+                        continue; /* Disabled render backends do not write. */
+                    if ((Start & End & PS4_3D_OCCLUSION_VALID) == 0)
+                    {
+                        Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                        break;
+                    }
+                    Samples += (End - Start) & (PS4_3D_OCCLUSION_VALID - 1);
+                    AnyBackend = TRUE;
+                }
+                if (!AnyBackend)
+                    Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            }
+
+            Ps4UnlockAllocation(Dev, Page->Allocation);
+            if (FAILED(Hr))
+                break;
+
+            Query->SamplesPassed += Samples;
+            Query->FirstSample += Count;
+        }
+
+        if (SUCCEEDED(Hr) && Query->FirstSample != Query->EndSample)
+            Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    }
+
+    /* A failed submission dropped its commands; polling cannot recover them. */
+    if (Ps4IsWasStillDrawing(Hr))
+        Hr = E_FAIL;
+    Query->SampleError = Hr;
+    Query->FirstSample = Query->EndSample;
+    Ps4UnlinkSampleQuery(Stream, Query);
+    return Hr;
+
+Pending:
+    if (FirstSample != Query->FirstSample)
+        Ps4TrimQueryPages(Stream);
+    return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateQuerySize(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEQUERY *pCreateQuery)
+{
+    (VOID)hDevice;
+    (VOID)pCreateQuery;
+    return sizeof(PS4_D3D11_QUERY);
+}
+
+static VOID APIENTRY
+Ps4CreateQuery(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEQUERY *pCreateQuery,
+    D3D10DDI_HQUERY hQuery,
+    D3D10DDI_HRTQUERY hRTQuery)
+{
+    PS4_D3D11_QUERY *Q = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+    (VOID)hDevice;
+    (VOID)hRTQuery;
+
+    if (Q == NULL || pCreateQuery == NULL)
+        return;
+
+    ZeroMemory(Q, sizeof(*Q));
+    Q->Type = pCreateQuery->Query;
+    Q->MiscFlags = pCreateQuery->MiscFlags;
+}
+
+static VOID APIENTRY
+Ps4DestroyQuery(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY *Q = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+    PS4_D3D11_QUERY_STREAM *Stream;
+
+    if (Dev == NULL || Q == NULL)
+        return;
+
+    if (Dev->PredicationQuery == Q)
+        Dev->PredicationQuery = NULL;
+    if (Q->PredicateAllocation)
+    {
+        if (Q->PredicateBatch == Dev->CurrentBatch && Dev->CommandOffset)
+            (VOID)Ps4FlushCommandBuffer(Dev);
+        Ps4DeallocateStandalone(Dev, Q->PredicateAllocation);
+    }
+    Ps4ReleaseEventBatch(Dev, Q->EventBatch);
+    Stream = Ps4GetQueryStream(Dev, Q);
+    if (Stream != NULL)
+    {
+        if (Q->Active)
+            Stream->ActiveQueries--;
+        Ps4UnlinkSampleQuery(Stream, Q);
+    }
+}
+
+static VOID APIENTRY
+Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY *Q = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+    PS4_D3D11_QUERY_STREAM *Stream;
+
+    if (Dev == NULL || Q == NULL)
+        return;
+    if (Dev->PredicationQuery == Q)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    Stream = Ps4GetQueryStream(Dev, Q);
+    if (Stream == &Dev->Timestamps)
+        return; /* Timestamp is End-only. */
+    if (Stream != NULL)
+    {
+        BOOL WasActive = Q->Active;
+
+        if (!Q->Active)
+        {
+            Ps4UnlinkSampleQuery(Stream, Q);
+            Q->NextSampleQuery = Stream->Queries;
+            Stream->Queries = Q;
+            Stream->ActiveQueries++;
+        }
+        Q->FirstSample = Stream->Samples;
+        Q->EndSample = Stream->Samples;
+        Q->SamplesPassed = 0;
+        Q->SampleError = S_OK;
+        ZeroMemory(&Q->PipelineTotals, sizeof(Q->PipelineTotals));
+        if (WasActive)
+            Ps4TrimQueryPages(Stream);
+    }
+
+    Q->Active = TRUE;
+    Q->Ended = FALSE;
+    Q->PredicateReady = FALSE;
+    Q->StartVertices = Dev->TotalVertices;
+    Q->StartPrimitives = Dev->TotalPrimitives;
+    Q->StartCsInvocations = Dev->TotalCsInvocations;
+}
+
+static HRESULT
+Ps4QueuePredicateResult(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Q)
+{
+    PS4_D3D11_QUERY_PAGE *Page = Dev->Occlusion.Head;
+    UINT64 Next = Q->FirstSample;
+    BOOL Accumulate = FALSE;
+    HRESULT Hr = Q->SampleError;
+
+    if (FAILED(Hr))
+        return Hr;
+    if (Next > Q->EndSample)
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    if (!Q->PredicateAllocation)
+    {
+        Hr = Ps4AllocateStandaloneLinear(Dev, PS4_D3D11_PAGE_SIZE, &Q->PredicateAllocation, NULL);
+        if (FAILED(Hr))
+            return Hr;
+    }
+    do
+    {
+        UINT Offset = 0, Count = 0, CmdOff;
+        PS4_WDDM_3D_CMD *Cmd;
+
+        if (Next != Q->EndSample)
+        {
+            while (Page && Page->FirstSample <= Next &&
+                   !Ps4QueryPageSlice(Page, Next, Q->EndSample, &Offset, &Count))
+                Page = Page->Next;
+            if (!Page || !Count || Count > PS4_3D_OCCLUSION_REDUCE_MAX_RECORDS)
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            if (FAILED(Page->Error))
+                return Page->Error;
+        }
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Count ? 2U : 1U, Count ? 2U : 1U))
+            return E_FAIL;
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_REDUCE_OCCLUSION);
+        Cmd->CopyWidth = Count;
+        Cmd->CopyHeight = Accumulate ? PS4_3D_OCCLUSION_REDUCE_ACCUMULATE : 0U;
+        if (Count)
+        {
+            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
+                            Page->Allocation, Offset * sizeof(PS4_3D_OCCLUSION_RESULT), FALSE);
+            Page->PredicateReadBatch = Dev->CurrentBatch;
+        }
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
+                        Q->PredicateAllocation, 0U, TRUE);
+        Dev->CommandOffset += sizeof(*Cmd);
+        Q->PredicateBatch = Dev->CurrentBatch;
+        Accumulate = TRUE;
+        Next += Count;
+    } while (Next < Q->EndSample);
+    Q->PredicateReady = TRUE;
+    return S_OK;
+}
+
+static VOID APIENTRY
+Ps4QueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY *Q = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+    PS4_D3D11_QUERY_STREAM *Stream;
+
+    if (Dev == NULL || Q == NULL)
+        return;
+
+    Stream = Ps4GetQueryStream(Dev, Q);
+    if (Stream == &Dev->Timestamps)
+    {
+        PS4_WDDM_3D_CMD *Cmd;
+        UINT CmdOff;
+
+        Ps4UnlinkSampleQuery(Stream, Q);
+        Q->Active = FALSE;
+        Q->Ended = TRUE;
+        Q->FirstSample = Q->EndSample = Stream->Samples;
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), 1U, 1U))
+        {
+            Q->SampleError = E_FAIL;
+            Ps4SetError(Dev, Q->SampleError);
+            return;
+        }
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, PS4_3D_OP_TIMESTAMP);
+        Q->SampleError = Ps4RecordQuerySample(Dev, Stream, Cmd, CmdOff, FALSE);
+        if (FAILED(Q->SampleError))
+            return;
+        Q->EndSample = Stream->Samples;
+        Q->NextSampleQuery = Stream->Queries;
+        Stream->Queries = Q;
+        Dev->CommandOffset += sizeof(*Cmd);
+        return;
+    }
+    if (Stream != NULL && Q->Active)
+    {
+        Stream->ActiveQueries--;
+        Q->EndSample = Stream->Samples;
+        if (Q->FirstSample == Q->EndSample)
+        {
+            Q->Active = FALSE;
+            Ps4UnlinkSampleQuery(Stream, Q);
+        }
+    }
+
+    if (Dev->HasGpuPredication && Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE &&
+        (Q->Active || !Q->Ended))
+    {
+        HRESULT Hr = Ps4QueuePredicateResult(Dev, Q);
+        if (FAILED(Hr))
+        {
+            Q->SampleError = Hr;
+            Ps4SetError(Dev, Hr);
+        }
+    }
+    if (Q->Active)
+        Q->EndCsInvocations = Dev->TotalCsInvocations;
+    Q->Active = FALSE;
+    Q->Ended = TRUE;
+    Q->EndVertices = Dev->TotalVertices;
+    Q->EndPrimitives = Dev->TotalPrimitives;
+    if (Q->Type == D3D10DDI_QUERY_TIMESTAMP)
+        QueryPerformanceCounter(&Q->Timestamp);
+
+    if (Ps4IsBatchFencedQuery(Dev, Q))
+    {
+        Ps4ReleaseEventBatch(Dev, Q->EventBatch);
+        Q->EventError = S_OK;
+        if (Dev->CommandOffset > 0)
+        {
+            if (Dev->QueuedEventBatch == NULL)
+                Q->EventError = Ps4AcquireEventBatch(Dev, &Dev->QueuedEventBatch);
+            Q->EventBatch = Dev->QueuedEventBatch;
+        }
+        else
+        {
+            Q->EventError = Dev->LastEventError;
+            Q->EventBatch = Dev->LastEventBatch;
+        }
+        if (Q->EventBatch != NULL)
+            ++Q->EventBatch->References;
+    }
+}
+
+static HRESULT
+Ps4ReadQueryFence(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, BOOL DoNotFlush)
+{
+    PS4_D3D11_EVENT_BATCH *Batch = Query->EventBatch;
+    HRESULT Hr = Query->EventError;
+
+    if (!Query->Ended)
+        return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+    if (Batch != NULL)
+    {
+        if (Batch == Dev->QueuedEventBatch)
+        {
+            if (DoNotFlush)
+                return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+            Hr = Ps4FlushCommandBuffer(Dev);
+            if (SUCCEEDED(Hr) && Batch == Dev->QueuedEventBatch)
+                Hr = E_FAIL;
+        }
+        if (SUCCEEDED(Hr))
+            Hr = Batch->Error;
+        if (SUCCEEDED(Hr))
+        {
+            Hr = Ps4LockAllocation(Dev, Batch->Allocation, TRUE, FALSE, TRUE, FALSE, NULL);
+            if (Ps4IsWasStillDrawing(Hr))
+                return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+            if (SUCCEEDED(Hr))
+                Ps4UnlockAllocation(Dev, Batch->Allocation);
+        }
+        Ps4ReleaseEventBatch(Dev, Batch);
+        Query->EventBatch = NULL;
+    }
+    if (FAILED(Hr))
+    {
+        if (Hr != D3DDDIERR_DEVICEREMOVED)
+            OutputDebugStringA("ps4d3d11: batch query fence lost\n");
+        Query->EventError = D3DDDIERR_DEVICEREMOVED;
+        return D3DDDIERR_DEVICEREMOVED;
+    }
+    return S_OK;
+}
+
+static VOID APIENTRY
+Ps4QueryGetData(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HQUERY hQuery,
+    VOID *pData,
+    UINT DataSize,
+    UINT Flags)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY *Q = (PS4_D3D11_QUERY *)hQuery.pDrvPrivate;
+    BOOL DoNotFlush = ((Flags & D3D10_DDI_GET_DATA_DO_NOT_FLUSH) != 0);
+    PS4_D3D11_QUERY_STREAM *Stream;
+
+    if (Dev == NULL || Q == NULL)
+        return;
+
+    if (Ps4IsBatchFencedQuery(Dev, Q))
+    {
+        HRESULT Hr = Ps4ReadQueryFence(Dev, Q, DoNotFlush);
+
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (Q->Type == D3D10DDI_QUERY_EVENT)
+        {
+            if (pData != NULL && DataSize >= sizeof(BOOL))
+                *(BOOL *)pData = TRUE;
+            return;
+        }
+    }
+
+    Stream = Ps4GetQueryStream(Dev, Q);
+    if (Stream != NULL)
+    {
+        HRESULT Hr = Ps4ReadQuerySamples(Dev, Stream, Q, DoNotFlush);
+
+        if (FAILED(Hr))
+        {
+            if (!Ps4IsWasStillDrawing(Hr) && Hr != D3DDDIERR_DEVICEREMOVED)
+            {
+                OutputDebugStringA("ps4d3d11: GPU query result lost\n");
+                Hr = D3DDDIERR_DEVICEREMOVED;
+            }
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        if (Stream == &Dev->Occlusion)
+        {
+            if (pData != NULL)
+            {
+                if (Q->Type == D3D10DDI_QUERY_OCCLUSION && DataSize >= sizeof(UINT64))
+                    *(UINT64 *)pData = Q->SamplesPassed;
+                else if (Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE && DataSize >= sizeof(BOOL))
+                    *(BOOL *)pData = Q->SamplesPassed != 0;
+            }
+            return;
+        }
+    }
+
+    if (pData == NULL || DataSize == 0)
+        return;
+
+    switch (Q->Type)
+    {
+        case D3D10DDI_QUERY_TIMESTAMP:
+            if (DataSize >= sizeof(UINT64))
+                *(UINT64 *)pData = Dev->ExperimentalTimestampHz ? Q->GpuTimestamp : (UINT64)Q->Timestamp.QuadPart;
+            break;
+
+        case D3D10DDI_QUERY_TIMESTAMPDISJOINT:
+            if (DataSize >= sizeof(D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT))
+            {
+                D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT *Out =
+                    (D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT *)pData;
+                LARGE_INTEGER Freq;
+                if (Dev->ExperimentalTimestampHz)
+                {
+                    Out->Frequency = Dev->ExperimentalTimestampHz;
+                    /* Boot calibration alone cannot certify continuity across GPU resets. */
+                    Out->Disjoint = TRUE;
+                }
+                else
+                {
+                    QueryPerformanceFrequency(&Freq);
+                    Out->Frequency = Freq.QuadPart ? (UINT64)Freq.QuadPart : 10000000ULL;
+                    Out->Disjoint = FALSE;
+                }
+            }
+            break;
+
+        case D3D10DDI_QUERY_PIPELINESTATS:
+            if (DataSize >= sizeof(D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS))
+            {
+                D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS *Stats =
+                    (D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS *)pData;
+                const PS4_3D_PIPELINE_SNAPSHOT *Total = &Q->PipelineTotals;
+                Stats->IAVertices = Stream ? Total->IaVertices : Q->EndVertices - Q->StartVertices;
+                Stats->IAPrimitives = Stream ? Total->IaPrimitives : Q->EndPrimitives - Q->StartPrimitives;
+                Stats->VSInvocations = Stream ? Total->VsInvocations : Stats->IAVertices;
+                Stats->GSInvocations = Stream ? Total->GsInvocations : 0;
+                Stats->GSPrimitives = Stream ? Total->GsPrimitives : 0;
+                Stats->CInvocations = Stream ? Total->ClipInvocations : Stats->IAPrimitives;
+                Stats->CPrimitives = Stream ? Total->ClipPrimitives : Stats->IAPrimitives;
+                Stats->PSInvocations = Stream ? Total->PsInvocations : 0;
+            }
+            break;
+
+        case D3D11DDI_QUERY_PIPELINESTATS:
+            if (DataSize >= sizeof(D3D11_DDI_QUERY_DATA_PIPELINE_STATISTICS))
+            {
+                D3D11_DDI_QUERY_DATA_PIPELINE_STATISTICS *Stats =
+                    (D3D11_DDI_QUERY_DATA_PIPELINE_STATISTICS *)pData;
+                const PS4_3D_PIPELINE_SNAPSHOT *Total = &Q->PipelineTotals;
+                Stats->IAVertices = Stream ? Total->IaVertices : Q->EndVertices - Q->StartVertices;
+                Stats->IAPrimitives = Stream ? Total->IaPrimitives : Q->EndPrimitives - Q->StartPrimitives;
+                Stats->VSInvocations = Stream ? Total->VsInvocations : Stats->IAVertices;
+                Stats->GSInvocations = Stream ? Total->GsInvocations : 0;
+                Stats->GSPrimitives = Stream ? Total->GsPrimitives : 0;
+                Stats->CInvocations = Stream ? Total->ClipInvocations : Stats->IAPrimitives;
+                Stats->CPrimitives = Stream ? Total->ClipPrimitives : Stats->IAPrimitives;
+                Stats->PSInvocations = Stream ? Total->PsInvocations : 0;
+                Stats->HSInvocations = Stream ? Total->HsInvocations : 0;
+                Stats->DSInvocations = Stream ? Total->DsInvocations : 0;
+                Stats->CSInvocations = Stream ? Total->CsInvocations : Q->EndCsInvocations - Q->StartCsInvocations;
+            }
+            break;
+
+        default:
+            ZeroMemory(pData, DataSize);
+            break;
+    }
+}
+
+/* ============================================================================
+ * Format & Capability Queries
+ * ============================================================================ */
+
+static VOID APIENTRY
+Ps4CheckFormatSupport(
+    D3D10DDI_HDEVICE hDevice,
+    DXGI_FORMAT Format,
+    UINT *pFormatCaps)
+{
+    const PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    UINT Caps = 0;
+
+    if (pFormatCaps == NULL)
+        return;
+
+    switch (Format)
+    {
+        case DXGI_FORMAT_NV12:
+            Caps = Dev && Dev->HasUvdDecode ? D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT :
+                                             D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
+            break;
+
+        /* Blendable, renderable, sampleable color formats with typed UAV read/write */
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R16G16_UNORM:
+        case DXGI_FORMAT_R16G16_FLOAT:
+        case DXGI_FORMAT_R32_FLOAT:
+        case DXGI_FORMAT_R32G32_FLOAT:
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_A8_UNORM:
+        case DXGI_FORMAT_R8G8_UNORM:
+        case DXGI_FORMAT_R16_UNORM:
+        case DXGI_FORMAT_R16_FLOAT:
+        case DXGI_FORMAT_R8_SNORM:
+        case DXGI_FORMAT_R8G8_SNORM:
+        case DXGI_FORMAT_R8G8B8A8_SNORM:
+        case DXGI_FORMAT_R16_SNORM:
+        case DXGI_FORMAT_R16G16_SNORM:
+        case DXGI_FORMAT_R16G16B16A16_SNORM:
+        case DXGI_FORMAT_R11G11B10_FLOAT:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
+                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
+                   D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
+                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES |
+                   D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
+            break;
+
+        /* Blendable, renderable, sampleable color formats without UAV support (per MSDN) */
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B5G6R5_UNORM:
+        case DXGI_FORMAT_B5G5R5A1_UNORM:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
+                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
+                   D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
+                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
+            break;
+
+        /* Hardware BC1-BC7 block-compressed & RGB9E5 sampleable texture formats */
+        case DXGI_FORMAT_BC1_TYPELESS:
+        case DXGI_FORMAT_BC1_UNORM:
+        case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC2_TYPELESS:
+        case DXGI_FORMAT_BC2_UNORM:
+        case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_TYPELESS:
+        case DXGI_FORMAT_BC3_UNORM:
+        case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC4_TYPELESS:
+        case DXGI_FORMAT_BC4_UNORM:
+        case DXGI_FORMAT_BC4_SNORM:
+        case DXGI_FORMAT_BC5_TYPELESS:
+        case DXGI_FORMAT_BC5_UNORM:
+        case DXGI_FORMAT_BC5_SNORM:
+        case DXGI_FORMAT_BC6H_TYPELESS:
+        case DXGI_FORMAT_BC6H_UF16:
+        case DXGI_FORMAT_BC6H_SF16:
+        case DXGI_FORMAT_BC7_TYPELESS:
+        case DXGI_FORMAT_BC7_UNORM:
+        case DXGI_FORMAT_BC7_UNORM_SRGB:
+        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
+            break;
+
+        /* Non-blendable integer color/index/buffer/UAV formats */
+        case DXGI_FORMAT_R32_UINT:
+        case DXGI_FORMAT_R32_SINT:
+        case DXGI_FORMAT_R32G32_UINT:
+        case DXGI_FORMAT_R32G32_SINT:
+        case DXGI_FORMAT_R32G32B32A32_UINT:
+        case DXGI_FORMAT_R32G32B32A32_SINT:
+        case DXGI_FORMAT_R16_UINT:
+        case DXGI_FORMAT_R16_SINT:
+        case DXGI_FORMAT_R16G16_UINT:
+        case DXGI_FORMAT_R16G16_SINT:
+        case DXGI_FORMAT_R16G16B16A16_UINT:
+        case DXGI_FORMAT_R16G16B16A16_SINT:
+        case DXGI_FORMAT_R8_UINT:
+        case DXGI_FORMAT_R8_SINT:
+        case DXGI_FORMAT_R8G8_UINT:
+        case DXGI_FORMAT_R8G8_SINT:
+        case DXGI_FORMAT_R8G8B8A8_UINT:
+        case DXGI_FORMAT_R8G8B8A8_SINT:
+        case DXGI_FORMAT_R10G10B10A2_UINT:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
+                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
+                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES |
+                   D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
+            break;
+
+        /* Depth / stencil formats (return 0 without NOT_SUPPORTED per native.cpp) */
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_D16_UNORM:
+            Caps = 0;
+            break;
+
+        /* Typeless color equivalents */
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        case DXGI_FORMAT_R16G16_TYPELESS:
+        case DXGI_FORMAT_R32G32_TYPELESS:
+        case DXGI_FORMAT_R32_TYPELESS:
+        case DXGI_FORMAT_R16_TYPELESS:
+        case DXGI_FORMAT_R8G8_TYPELESS:
+        case DXGI_FORMAT_R8_TYPELESS:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
+                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
+            break;
+
+        /* Depth-typeless SRV formats */
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
+            break;
+
+        /* 3-channel vertex / buffer formats */
+        case DXGI_FORMAT_R32G32B32_FLOAT:
+        case DXGI_FORMAT_R32G32B32_UINT:
+        case DXGI_FORMAT_R32G32B32_SINT:
+        case DXGI_FORMAT_R32G32B32_TYPELESS:
+            Caps = D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
+                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
+            break;
+
+        default:
+            Caps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
+            break;
+    }
+
+    if (Dev && Ps4MsaaColorFormatSupported(Dev, Format))
+        Caps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET | D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
+    if (Dev && ((Dev->HasExperimentalMsaaDepthSrv && Format == DXGI_FORMAT_R32_FLOAT) ||
+                (Dev->HasExperimentalMsaaD16Srv && Format == DXGI_FORMAT_R16_UNORM) ||
+                (Dev->HasExperimentalMsaaD32S8Srvs &&
+                 (Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))))
+        Caps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
+    *pFormatCaps = Caps;
+}
+
+static VOID APIENTRY
+Ps4CheckMultisampleQualityLevels(
+    D3D10DDI_HDEVICE hDevice,
+    DXGI_FORMAT Format,
+    UINT SampleCount,
+    UINT *pNumQualityLevels)
+{
+    const PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    UINT Support = 0;
+
+    if (pNumQualityLevels == NULL)
+        return;
+
+    if (SampleCount != 1U)
+    {
+        *pNumQualityLevels = Dev && (SampleCount == 4U || SampleCount == 8U) &&
+            (SampleCount == 4U || Format != DXGI_FORMAT_R32G32B32A32_FLOAT) &&
+            (Ps4MsaaColorFormatSupported(Dev, Format) ||
+             Ps4ExperimentalMsaaDepthResourceFormat(Dev, Format) != PS4_3D_FMT_UNKNOWN ||
+             (Dev->HasExperimentalMsaaD32S8Srvs &&
+              Ps4MsaaDepthViewFormat(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Format) != PS4_3D_FMT_UNKNOWN) ||
+             (Dev->HasExperimentalMsaaDepth && Ps4ExperimentalMsaaDepthFormat(Format))) ? 1U : 0U;
+        return;
+    }
+
+    Ps4CheckFormatSupport(hDevice, Format, &Support);
+    *pNumQualityLevels = (Support == D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED) ? 0U : 1U;
+}
+
+static VOID APIENTRY
+Ps4CheckCounterInfo(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_COUNTER_INFO *pCounterInfo)
+{
+    (VOID)hDevice;
+    if (pCounterInfo != NULL)
+        ZeroMemory(pCounterInfo, sizeof(*pCounterInfo));
+}
+
+static VOID APIENTRY
+Ps4CheckCounter(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_QUERY Query,
+    D3D10DDI_COUNTER_TYPE *pCounterType,
+    UINT *pActiveCounters,
+    LPSTR pName,
+    UINT *pNameLength,
+    LPSTR pUnits,
+    UINT *pUnitsLength,
+    LPSTR pDescription,
+    UINT *pDescriptionLength)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    (VOID)Query;
+    (VOID)pCounterType;
+    (VOID)pActiveCounters;
+    (VOID)pName;
+    (VOID)pNameLength;
+    (VOID)pUnits;
+    (VOID)pUnitsLength;
+    (VOID)pDescription;
+    (VOID)pDescriptionLength;
+    Ps4SetError(Dev, E_INVALIDARG);
+}
+
+/* ============================================================================
+ * Unused Stage / Deferred Context / Misc Safe Stubs
+ * ============================================================================ */
+
+static VOID APIENTRY Ps4NoopSoSetTargets(D3D10DDI_HDEVICE d, UINT n, UINT c, const D3D10DDI_HRESOURCE *b, const UINT *o) { (VOID)d; (VOID)n; (VOID)c; (VOID)b; (VOID)o; }
+
+static VOID APIENTRY
+Ps4SoSetTargets(D3D10DDI_HDEVICE hDevice, UINT Count, UINT ClearCount,
+                const D3D10DDI_HRESOURCE *Buffers, const UINT *Offsets)
+{
+    PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Targets[PS4_GCN_SO_SLOTS] = {0};
+    UINT TargetOffsets[PS4_GCN_SO_SLOTS] = {0};
+    PS4_GCN_SO_TARGET Plan;
+    UINT i;
+
+    if (!Dev || !Dev->HasPrivateSo)
+        return;
+    if (Count > PS4_GCN_SO_SLOTS || ClearCount > PS4_GCN_SO_SLOTS - Count || (Count && (!Buffers || !Offsets)))
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    if (!Count && !ClearCount)
+        return;
+    memcpy(Targets, Dev->SoTargets, sizeof(Targets));
+    memcpy(TargetOffsets, Dev->SoOffsetBytes, sizeof(TargetOffsets));
+    for (i = 0; i < Count + ClearCount; ++i)
+    {
+        PS4_D3D11_RESOURCE *Target;
+        UINT Offset;
+        if (i >= Count)
+        {
+            Targets[i] = NULL;
+            TargetOffsets[i] = 0;
+            continue;
+        }
+        Target = Buffers[i].pDrvPrivate;
+        Offset = Offsets[i];
+        if (!Target)
+        {
+            Targets[i] = NULL;
+            TargetOffsets[i] = 0;
+            continue;
+        }
+        if (i && !Dev->HasPrivateSoSlots)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        if (Target->Dimension != D3D10DDIRESOURCE_BUFFER ||
+            Target->Usage != D3D10_DDI_USAGE_DEFAULT ||
+            !(Target->BindFlags & D3D10_DDI_BIND_STREAM_OUTPUT) || !Target->hAllocation ||
+            Target->DynamicRingEnabled || Target->IsShared || Target->IsOpened ||
+            (Target->ByteSize & 3U))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        if (Ps4GcnPlanSoTarget(Target->ByteSize, Offset, &Plan) || Plan.Mode == PS4_GCN_SO_UNBOUND)
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        if (Plan.Mode == PS4_GCN_SO_APPEND && !Target->SoStrideBytes)
+            Offset = 0; /* First use has no GPU cursor to restore. */
+        Targets[i] = Target;
+        TargetOffsets[i] = Offset;
+    }
+    memcpy(Dev->SoTargets, Targets, sizeof(Targets));
+    memcpy(Dev->SoOffsetBytes, TargetOffsets, sizeof(TargetOffsets));
+}
+static VOID APIENTRY
+Ps4ResourceReadAfterWriteHazard(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Resource = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    HRESULT Hr;
+
+    Hr = Ps4FlushIfResourceQueued(Dev, Resource);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
+}
+
+static VOID APIENTRY
+Ps4ShaderResourceViewReadAfterWriteHazard(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HSHADERRESOURCEVIEW hView,
+    D3D10DDI_HRESOURCE hResource)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SRV *View = (PS4_D3D11_SRV *)hView.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Resource = View != NULL ? View->Resource
+                                                : (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+    HRESULT Hr;
+
+    Hr = Ps4FlushIfResourceQueued(Dev, Resource);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
+}
+static VOID APIENTRY Ps4NoopSetTextFilterSize(D3D10DDI_HDEVICE d, UINT w, UINT h) { (VOID)d; (VOID)w; (VOID)h; }
+static VOID APIENTRY
+Ps4SetResourceMinLod(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, FLOAT MinLod)
+{
+    PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
+
+    (VOID)hDevice;
+    if (Res != NULL && (Res->MiscFlags & D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP) != 0U)
+        Res->ResourceMinLod = MinLod;
+}
+static VOID APIENTRY
+Ps4CopyStructureCount(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_HRESOURCE hDstBuffer,
+    UINT Offset,
+    D3D11DDI_HUNORDEREDACCESSVIEW hSrcView)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_RESOURCE *Dst = (PS4_D3D11_RESOURCE *)hDstBuffer.pDrvPrivate;
+    PS4_D3D11_UAV *Uav = (PS4_D3D11_UAV *)hSrcView.pDrvPrivate;
+
+    if (Dev == NULL || Dst == NULL || Uav == NULL ||
+        Uav->hCounterAllocation == 0 || Dst->hAllocation == 0 ||
+        (Dst->Dimension != D3D10DDIRESOURCE_BUFFER && Dst->Dimension != D3D11DDIRESOURCE_BUFFEREX) ||
+        Dst->SubresourceCount == 0 || (Offset & 3U) != 0 ||
+        Offset > Dst->ByteSize || Dst->ByteSize - Offset < PS4_3D_CS_COUNTER_BYTES)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+
+    if (!Ps4QueueLinearCopy(Dev, Uav->hCounterAllocation, 0,
+                            Dst->hAllocation, Dst->Subresources[0].Offset + Offset, PS4_3D_CS_COUNTER_BYTES))
+    {
+        Ps4SetError(Dev, E_FAIL);
+        return;
+    }
+    Uav->CounterLastQueuedBatch = Dev->CurrentBatch;
+    Ps4MarkResourceQueued(Dev, Dst);
+}
+
+static VOID APIENTRY Ps4RelocateDeviceFuncs(D3D10DDI_HDEVICE d, D3D11DDI_DEVICEFUNCS *f) { (VOID)d; (VOID)f; }
+static VOID APIENTRY Ps4CheckDeferredContextHandleSizes(D3D10DDI_HDEVICE d, UINT *n, D3D11DDI_HANDLESIZE *s) { (VOID)d; (VOID)s; if (n) *n = 0; }
+static SIZE_T APIENTRY Ps4CalcDeferredContextHandleSize(D3D10DDI_HDEVICE d, D3D11DDI_HANDLETYPE t, VOID *o) { (VOID)d; (VOID)t; (VOID)o; return 0; }
+static SIZE_T APIENTRY Ps4CalcPrivateDeferredContextSize(D3D10DDI_HDEVICE d, const D3D11DDIARG_CALCPRIVATEDEFERREDCONTEXTSIZE *a) { (VOID)d; (VOID)a; return sizeof(PS4_D3D11_COMMAND_LIST); }
+static VOID APIENTRY Ps4CreateDeferredContext(D3D10DDI_HDEVICE d, const D3D11DDIARG_CREATEDEFERREDCONTEXT *a) { (VOID)a; Ps4SetError((PS4_D3D11_DEVICE *)d.pDrvPrivate, E_NOTIMPL); }
+static HRESULT APIENTRY Ps4RecycleCreateDeferredContext(D3D10DDI_HDEVICE d, const D3D11DDIARG_CREATEDEFERREDCONTEXT *a) { (VOID)d; (VOID)a; return E_NOTIMPL; }
+static VOID APIENTRY Ps4AbandonCommandList(D3D10DDI_HDEVICE d) { (VOID)d; }
+static SIZE_T APIENTRY Ps4CalcPrivateCommandListSize(D3D10DDI_HDEVICE d, const D3D11DDIARG_CREATECOMMANDLIST *a) { (VOID)d; (VOID)a; return sizeof(PS4_D3D11_COMMAND_LIST); }
+static VOID APIENTRY Ps4CreateCommandList(D3D10DDI_HDEVICE d, const D3D11DDIARG_CREATECOMMANDLIST *a, D3D11DDI_HCOMMANDLIST c, D3D11DDI_HRTCOMMANDLIST r) { (VOID)d; (VOID)a; (VOID)c; (VOID)r; }
+static VOID APIENTRY Ps4DestroyCommandList(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMANDLIST c) { (VOID)d; (VOID)c; }
+static VOID APIENTRY Ps4RecycleCommandList(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMANDLIST c) { (VOID)d; (VOID)c; }
+static HRESULT APIENTRY Ps4RecycleCreateCommandList(D3D10DDI_HDEVICE d, const D3D11DDIARG_CREATECOMMANDLIST *a, D3D11DDI_HCOMMANDLIST c, D3D11DDI_HRTCOMMANDLIST r) { (VOID)d; (VOID)a; (VOID)c; (VOID)r; return S_OK; }
+static VOID APIENTRY Ps4CommandListExecute(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMANDLIST c) { (VOID)d; (VOID)c; }
+
+/* ============================================================================
+ * DXGI 1.1 Base DDI Functions
+ * ============================================================================ */
+
+static HRESULT APIENTRY
+Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    PS4_D3D11_RESOURCE *Src;
+    PS4_D3D11_RESOURCE *Dst;
+    DXGIDDICB_PRESENT PresentCb;
+    HRESULT Hr;
+
+    if (pPresentData == NULL)
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pPresentData->hDevice;
+    Src = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pPresentData->hSurfaceToPresent;
+    Dst = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pPresentData->hDstResource;
+    if (Dev == NULL || Src == NULL || Src->hAllocation == 0 ||
+        Dev->DXGICallbacks.pfnPresentCb == NULL)
+    {
+        return E_INVALIDARG;
+    }
+
+    /* Do not flip the compositor primary when its draws were not submitted. */
+    Hr = Ps4FlushCommandBuffer(Dev);
+    if (FAILED(Hr))
+        return Hr;
+
+    ZeroMemory(&PresentCb, sizeof(PresentCb));
+    PresentCb.hSrcAllocation = Src->hAllocation;
+    PresentCb.hDstAllocation = (Dst != NULL) ? Dst->hAllocation : 0;
+    PresentCb.pDXGIContext = pPresentData->pDXGIContext;
+    PresentCb.hContext = Dev->hContext;
+    PresentCb.BroadcastContextCount = 0;
+
+    return Dev->DXGICallbacks.pfnPresentCb(Dev->hRTDevice.handle, &PresentCb);
+}
+
+static HRESULT APIENTRY
+Ps4DxgiGetGammaCaps(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *pGammaData)
+{
+    if (pGammaData == NULL || pGammaData->pGammaCapabilities == NULL)
+        return E_INVALIDARG;
+
+    ZeroMemory(pGammaData->pGammaCapabilities, sizeof(*pGammaData->pGammaCapabilities));
+    pGammaData->pGammaCapabilities->ScaleAndOffsetSupported = FALSE;
+    pGammaData->pGammaCapabilities->MaxConvertedValue = 1.0f;
+    pGammaData->pGammaCapabilities->MinConvertedValue = 0.0f;
+    pGammaData->pGammaCapabilities->NumGammaControlPoints = 0;
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4DxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pDisplayModeData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    PS4_D3D11_RESOURCE *Res;
+    D3DDDICB_SETDISPLAYMODE Cb;
+
+    if (pDisplayModeData == NULL)
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pDisplayModeData->hDevice;
+    Res = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pDisplayModeData->hResource;
+    if (Dev == NULL || Res == NULL || Res->hAllocation == 0)
+        return E_INVALIDARG;
+
+    if (Dev->KTCallbacks.pfnSetDisplayModeCb == NULL)
+        return S_OK;
+
+    (VOID)Ps4FlushCommandBuffer(Dev);
+
+    ZeroMemory(&Cb, sizeof(Cb));
+    Cb.hPrimaryAllocation = Res->hAllocation;
+    return Dev->KTCallbacks.pfnSetDisplayModeCb(Dev->hRTDevice.handle, &Cb);
+}
+
+static HRESULT APIENTRY
+Ps4DxgiSetResourcePriority(DXGI_DDI_ARG_SETRESOURCEPRIORITY *pPriorityData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    PS4_D3D11_RESOURCE *Res;
+    D3DDDICB_SETPRIORITY Cb;
+    UINT Priority;
+
+    if (pPriorityData == NULL)
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pPriorityData->hDevice;
+    Res = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pPriorityData->hResource;
+    if (Dev == NULL || Res == NULL)
+        return E_INVALIDARG;
+
+    if (Dev->KTCallbacks.pfnSetPriorityCb == NULL || Res->hRTResource.handle == NULL)
+        return S_OK;
+
+    Priority = pPriorityData->Priority;
+    ZeroMemory(&Cb, sizeof(Cb));
+    Cb.hResource = Res->hRTResource.handle;
+    Cb.pPriorities = &Priority;
+    return Dev->KTCallbacks.pfnSetPriorityCb(Dev->hRTDevice.handle, &Cb);
+}
+
+static HRESULT APIENTRY
+Ps4DxgiQueryResourceResidency(DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *pResidencyData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    SIZE_T i;
+
+    if (pResidencyData == NULL || pResidencyData->pStatus == NULL ||
+        (pResidencyData->Resources > 0 && pResidencyData->pResources == NULL))
+    {
+        return E_INVALIDARG;
+    }
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pResidencyData->hDevice;
+    for (i = 0; i < pResidencyData->Resources; ++i)
+    {
+        PS4_D3D11_RESOURCE *Res =
+            (PS4_D3D11_RESOURCE *)(ULONG_PTR)pResidencyData->pResources[i];
+        D3DDDI_RESIDENCYSTATUS Status = D3DDDI_RESIDENCYSTATUS_RESIDENTINGPUMEMORY;
+
+        if (Dev != NULL && Res != NULL && Res->hRTResource.handle != NULL &&
+            Dev->KTCallbacks.pfnQueryResidencyCb != NULL)
+        {
+            D3DDDICB_QUERYRESIDENCY Cb;
+            ZeroMemory(&Cb, sizeof(Cb));
+            Cb.hResource = Res->hRTResource.handle;
+            Cb.pResidencyStatus = &Status;
+            if (FAILED(Dev->KTCallbacks.pfnQueryResidencyCb(Dev->hRTDevice.handle, &Cb)))
+                Status = D3DDDI_RESIDENCYSTATUS_RESIDENTINGPUMEMORY;
+        }
+
+        switch (Status)
+        {
+            case D3DDDI_RESIDENCYSTATUS_RESIDENTINSHAREDMEMORY:
+                pResidencyData->pStatus[i] = DXGI_DDI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY;
+                break;
+            case D3DDDI_RESIDENCYSTATUS_NOTRESIDENT:
+                pResidencyData->pStatus[i] = DXGI_DDI_RESIDENCY_EVICTED_TO_DISK;
+                break;
+            case D3DDDI_RESIDENCYSTATUS_RESIDENTINGPUMEMORY:
+            default:
+                pResidencyData->pStatus[i] = DXGI_DDI_RESIDENCY_FULLY_RESIDENT;
+                break;
+        }
+    }
+
+    return S_OK;
+}
+
+typedef struct _PS4_ROTATABLE_BACKING
+{
+    D3DKMT_HANDLE hKMResource;
+    D3DKMT_HANDLE hAllocation;
+    UINT ByteSize;
+    UINT TotalAllocBytes;
+    BOOL IsPrimary;
+    BOOL IsShared;
+    BOOL IsOpened;
+    BOOL HasSoftGpuPrivate;
+    BOOL PitchAlignedForRtv;
+    PS4_D3D11_SUBRESOURCE InlineSubresource;
+    PS4_D3D11_SUBRESOURCE *Subresources;
+    UINT SubresourceCount;
+    UINT64 LastQueuedBatch;
+    BOOL IsMapped;
+    UINT MapRefCount;
+    UINT MappedSubresource;
+    D3DKMT_HANDLE MappedAllocation;
+    VOID *MappedPtr;
+} PS4_ROTATABLE_BACKING;
+
+static VOID
+Ps4CaptureBacking(const PS4_D3D11_RESOURCE *Res, PS4_ROTATABLE_BACKING *Out)
+{
+    Out->hKMResource = Res->hKMResource;
+    Out->hAllocation = Res->hAllocation;
+    Out->ByteSize = Res->ByteSize;
+    Out->TotalAllocBytes = Res->TotalAllocBytes;
+    Out->IsPrimary = Res->IsPrimary;
+    Out->IsShared = Res->IsShared;
+    Out->IsOpened = Res->IsOpened;
+    Out->HasSoftGpuPrivate = Res->HasSoftGpuPrivate;
+    Out->PitchAlignedForRtv = Res->PitchAlignedForRtv;
+    Out->InlineSubresource = Res->InlineSubresource;
+    Out->Subresources = (Res->Subresources == &Res->InlineSubresource) ? NULL : Res->Subresources;
+    Out->SubresourceCount = Res->SubresourceCount;
+    Out->LastQueuedBatch = Res->LastQueuedBatch;
+    Out->IsMapped = Res->IsMapped;
+    Out->MapRefCount = Res->MapRefCount;
+    Out->MappedSubresource = Res->MappedSubresource;
+    Out->MappedAllocation = Res->MappedAllocation;
+    Out->MappedPtr = Res->MappedPtr;
+}
+
+static VOID
+Ps4ApplyBacking(PS4_D3D11_RESOURCE *Res, const PS4_ROTATABLE_BACKING *In)
+{
+    Res->hKMResource = In->hKMResource;
+    Res->hAllocation = In->hAllocation;
+    Res->ByteSize = In->ByteSize;
+    Res->TotalAllocBytes = In->TotalAllocBytes;
+    Res->IsPrimary = In->IsPrimary;
+    Res->IsShared = In->IsShared;
+    Res->IsOpened = In->IsOpened;
+    Res->HasSoftGpuPrivate = In->HasSoftGpuPrivate;
+    Res->PitchAlignedForRtv = In->PitchAlignedForRtv;
+    Res->InlineSubresource = In->InlineSubresource;
+    Res->Subresources = (In->Subresources != NULL) ? In->Subresources : &Res->InlineSubresource;
+    Res->SubresourceCount = In->SubresourceCount;
+    Res->LastQueuedBatch = In->LastQueuedBatch;
+    Res->IsMapped = In->IsMapped;
+    Res->MapRefCount = In->MapRefCount;
+    Res->MappedSubresource = In->MappedSubresource;
+    Res->MappedAllocation = In->MappedAllocation;
+    Res->MappedPtr = In->MappedPtr;
+}
+
+static HRESULT APIENTRY
+Ps4DxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pRotateData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    PS4_D3D11_RESOURCE *FirstRes;
+    PS4_ROTATABLE_BACKING FirstBacking;
+    UINT i;
+
+    if (pRotateData == NULL || (pRotateData->Resources > 0 && pRotateData->pResources == NULL))
+        return E_INVALIDARG;
+    if (pRotateData->Resources < 2U)
+        return S_OK;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pRotateData->hDevice;
+    if (Dev != NULL && Dev->CommandOffset > 0)
+        (VOID)Ps4FlushCommandBuffer(Dev);
+
+    for (i = 0; i < pRotateData->Resources; ++i)
+    {
+        if (pRotateData->pResources[i] == 0)
+            return E_INVALIDARG;
+    }
+
+    /*
+     * Left-rotate backing identities: res[i] <- old res[(i + 1) % N], matching
+     * D3DUmdRtRotateResourceIdentities in d3dumdrt.c. hRTResource stays bound
+     * to each wrapper while its underlying WDDM allocation rotates.
+     */
+    FirstRes = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pRotateData->pResources[0];
+    Ps4CaptureBacking(FirstRes, &FirstBacking);
+    for (i = 0; i + 1U < pRotateData->Resources; ++i)
+    {
+        PS4_D3D11_RESOURCE *Dst = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pRotateData->pResources[i];
+        PS4_D3D11_RESOURCE *Src = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pRotateData->pResources[i + 1U];
+        PS4_ROTATABLE_BACKING Tmp;
+        Ps4CaptureBacking(Src, &Tmp);
+        Ps4ApplyBacking(Dst, &Tmp);
+    }
+    Ps4ApplyBacking((PS4_D3D11_RESOURCE *)(ULONG_PTR)pRotateData->pResources[pRotateData->Resources - 1U],
+                    &FirstBacking);
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4DxgiBlt(DXGI_DDI_ARG_BLT *pBltData)
+{
+    PS4_D3D11_DEVICE *Dev;
+    PS4_D3D11_RESOURCE *Dst;
+    PS4_D3D11_RESOURCE *Src;
+    const PS4_D3D11_SUBRESOURCE *DstSub;
+    const PS4_D3D11_SUBRESOURCE *SrcSub;
+    PS4_WDDM_3D_CMD *Cmd;
+    UINT CmdOff;
+    LONG DstLeft, DstTop, DstRight, DstBottom;
+    UINT CopyW, CopyH;
+    BOOL SameFormat;
+    BOOL SameSize;
+    BOOL IdentityRotate;
+    BOOL DstInBounds;
+    BOOL DstPitchAligned;
+    BOOL UseCopy2d;
+
+    if (pBltData == NULL)
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pBltData->hDevice;
+    Dst = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pBltData->hDstResource;
+    Src = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pBltData->hSrcResource;
+    if (Dev == NULL || Dst == NULL || Src == NULL ||
+        Dst->hAllocation == 0 || Src->hAllocation == 0 ||
+        pBltData->DstSubresource >= Dst->SubresourceCount ||
+        pBltData->SrcSubresource >= Src->SubresourceCount)
+    {
+        return E_INVALIDARG;
+    }
+
+    DstSub = &Dst->Subresources[pBltData->DstSubresource];
+    SrcSub = &Src->Subresources[pBltData->SrcSubresource];
+
+    DstLeft = (LONG)pBltData->DstLeft;
+    DstTop = (LONG)pBltData->DstTop;
+    DstRight = (LONG)pBltData->DstRight;
+    DstBottom = (LONG)pBltData->DstBottom;
+    if (DstRight <= DstLeft || DstBottom <= DstTop)
+    {
+        DstLeft = 0;
+        DstTop = 0;
+        DstRight = (LONG)DstSub->Width;
+        DstBottom = (LONG)DstSub->Height;
+    }
+
+    CopyW = (UINT)(DstRight - DstLeft);
+    CopyH = (UINT)(DstBottom - DstTop);
+    SameFormat = (Src->Ps4Format == Dst->Ps4Format &&
+                  Src->BytesPerPixel == Dst->BytesPerPixel) ||
+                 (Src->Ps4Format == PS4_3D_FMT_B8G8R8A8_UNORM &&
+                  Dst->Ps4Format == PS4_3D_FMT_B8G8R8X8_UNORM &&
+                  Src->BytesPerPixel == 4U && Dst->BytesPerPixel == 4U);
+    SameSize = (SrcSub->Width == CopyW && SrcSub->Height == CopyH);
+    IdentityRotate = (pBltData->Rotate == DXGI_DDI_MODE_ROTATION_UNSPECIFIED ||
+                      pBltData->Rotate == DXGI_DDI_MODE_ROTATION_IDENTITY);
+    DstInBounds = (DstLeft >= 0 && DstTop >= 0 &&
+                   DstRight <= (LONG)DstSub->Width &&
+                   DstBottom <= (LONG)DstSub->Height);
+    DstPitchAligned = Ps4IsPitchAlignedForCb(DstSub->RowPitch, Dst->BytesPerPixel);
+
+    /*
+     * Route 1:1 identical-format Blts (including unaligned-pitch GDI surfaces)
+     * through sDMA0 COPY_2D, which supports arbitrary row pitches without the
+     * GFX7 CB 8-pixel pitch alignment restriction.
+     */
+    UseCopy2d = (SameFormat && SameSize && IdentityRotate && DstInBounds);
+    if (!UseCopy2d && !DstPitchAligned)
+        return E_INVALIDARG;
+
+    UINT CopiedRows = 0U;
+    do
+    {
+        UINT Rows = UseCopy2d ? min(128U, CopyH - CopiedRows) : CopyH;
+        if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), 2, 2))
+            return E_OUTOFMEMORY;
+
+        CmdOff = Dev->CommandOffset;
+        Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
+        Ps4InitCmdHeader(Cmd, UseCopy2d ? PS4_3D_OP_COPY_2D : PS4_3D_OP_BLT_CONVERT);
+
+        Cmd->CopyFormat = (ULONG)Src->Ps4Format;
+        Cmd->RtvFormat = (ULONG)Dst->Ps4Format;
+        Cmd->SrcPitchBytes = SrcSub->RowPitch;
+        Cmd->DstPitchBytes = DstSub->RowPitch;
+        Cmd->SrcWidth = SrcSub->Width;
+        Cmd->SrcHeight = SrcSub->Height;
+        Cmd->DstWidth = DstSub->Width;
+        Cmd->DstHeight = DstSub->Height;
+        Cmd->SrcX = 0;
+        Cmd->SrcY = (LONG)CopiedRows;
+        Cmd->SrcRight = (LONG)SrcSub->Width;
+        Cmd->SrcBottom = Cmd->SrcY + (LONG)Rows;
+        Cmd->DstX = DstLeft;
+        Cmd->DstY = DstTop + (LONG)CopiedRows;
+        Cmd->DstRight = DstRight;
+        Cmd->DstBottom = Cmd->DstY + (LONG)Rows;
+        Cmd->CopyWidth = CopyW;
+        Cmd->CopyHeight = Rows;
+        Cmd->CopyBpp = Dst->BytesPerPixel;
+        Cmd->BltLinearFilter = (!UseCopy2d &&
+                                (pBltData->Flags.Stretch || !SameSize)) ? 1U : 0U;
+        if (UseCopy2d && Rows != CopyH)
+        {
+            Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+            Cmd->ScissorLeft = DstLeft;
+            Cmd->ScissorTop = Cmd->DstY;
+            Cmd->ScissorRight = DstRight;
+            Cmd->ScissorBottom = Cmd->DstBottom;
+        }
+
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
+                        Src->hAllocation, SrcSub->Offset, FALSE);
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
+                        Dst->hAllocation, DstSub->Offset, TRUE);
+        Dev->CommandOffset += sizeof(PS4_WDDM_3D_CMD);
+        CopiedRows += Rows;
+    } while (CopiedRows < CopyH);
+
+    Ps4MarkResourceQueued(Dev, Src);
+    Ps4MarkResourceQueued(Dev, Dst);
+
+    return Ps4FlushCommandBuffer(Dev);
+}
+
+static HRESULT APIENTRY
+Ps4DxgiResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pResolveData)
+{
+    PS4_D3D11_DEVICE *Dev;
+
+    if (pResolveData == NULL)
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pResolveData->hDevice;
+    if (Dev != NULL && Dev->CommandOffset > 0)
+        (VOID)Ps4FlushCommandBuffer(Dev);
+    return S_OK;
+}
+
+/* ============================================================================
+ * Device Lifecycle (CreateDevice / DestroyDevice)
+ * ============================================================================ */
+
+static VOID APIENTRY
+Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_QUERY_PAGE *Lists[6];
+    UINT i;
+
+    if (Dev == NULL)
+        return;
+
+    if (Dev->CommandOffset > 0)
+        (VOID)Ps4FlushCommandBuffer(Dev);
+    Ps4DestroyShaderVariant(Dev, &Dev->SoVariant);
+    Ps4InvalidateTessTriPair(Dev);
+    Ps4DeallocateStandalone(Dev, Dev->PredicateUpload);
+    Ps4DeallocateStandalone(Dev, Dev->hPointGsRing);
+    Dev->hPointGsRing = 0;
+
+    Ps4ReleaseEventBatch(Dev, Dev->QueuedEventBatch);
+    Ps4ReleaseEventBatch(Dev, Dev->LastEventBatch);
+    while (Dev->SpareEventBatches != NULL)
+    {
+        PS4_D3D11_EVENT_BATCH *Batch = Dev->SpareEventBatches;
+        Dev->SpareEventBatches = Batch->Next;
+        Ps4DeallocateStandalone(Dev, Batch->Allocation);
+        Ps4Free(Batch);
+    }
+
+    Lists[0] = Dev->Occlusion.Head;
+    Lists[1] = Dev->Occlusion.Spare;
+    Lists[2] = Dev->PipelineStats.Head;
+    Lists[3] = Dev->PipelineStats.Spare;
+    Lists[4] = Dev->Timestamps.Head;
+    Lists[5] = Dev->Timestamps.Spare;
+    for (i = 0; i < ARRAYSIZE(Lists); i++)
+    {
+        PS4_D3D11_QUERY_PAGE *Page = Lists[i];
+        while (Page != NULL)
+        {
+            PS4_D3D11_QUERY_PAGE *Next = Page->Next;
+            Ps4DeallocateStandalone(Dev, Page->Allocation);
+            Ps4Free(Page);
+            Page = Next;
+        }
+    }
+
+    if (Dev->hContext != NULL && Dev->KTCallbacks.pfnDestroyContextCb != NULL)
+    {
+        D3DDDICB_DESTROYCONTEXT DestroyCtx;
+        ZeroMemory(&DestroyCtx, sizeof(DestroyCtx));
+        DestroyCtx.hContext = Dev->hContext;
+        (VOID)Dev->KTCallbacks.pfnDestroyContextCb(Dev->hRTDevice.handle, &DestroyCtx);
+        Dev->hContext = NULL;
+    }
+
+    Dev->pCommandBuffer = NULL;
+    Dev->pAllocationList = NULL;
+    Dev->pPatchLocationList = NULL;
+}
+
+static VOID
+Ps4PopulateDeviceFuncs(D3D11DDI_DEVICEFUNCS *f)
+{
+    ZeroMemory(f, sizeof(*f));
+
+    f->pfnDefaultConstantBufferUpdateSubresourceUP = Ps4ResourceUpdateSubresourceUP;
+    f->pfnVsSetConstantBuffers = Ps4VsSetConstantBuffers;
+    f->pfnPsSetShaderResources = Ps4PsSetShaderResources;
+    f->pfnPsSetShader = Ps4PsSetShader;
+    f->pfnPsSetSamplers = Ps4PsSetSamplers;
+    f->pfnVsSetShader = Ps4VsSetShader;
+    f->pfnDrawIndexed = Ps4DrawIndexed;
+    f->pfnDraw = Ps4Draw;
+    f->pfnDynamicIABufferMapNoOverwrite = Ps4ResourceMap;
+    f->pfnDynamicIABufferUnmap = Ps4ResourceUnmap;
+    f->pfnDynamicConstantBufferMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicIABufferMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicConstantBufferUnmap = Ps4ResourceUnmap;
+    f->pfnPsSetConstantBuffers = Ps4PsSetConstantBuffers;
+    f->pfnIaSetInputLayout = Ps4IaSetInputLayout;
+    f->pfnIaSetVertexBuffers = Ps4IaSetVertexBuffers;
+    f->pfnIaSetIndexBuffer = Ps4IaSetIndexBuffer;
+
+    f->pfnDrawIndexedInstanced = Ps4DrawIndexedInstanced;
+    f->pfnDrawInstanced = Ps4DrawInstanced;
+    f->pfnDynamicResourceMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicResourceUnmap = Ps4ResourceUnmap;
+    f->pfnGsSetConstantBuffers = Ps4GsSetConstantBuffers;
+    f->pfnGsSetShader = Ps4GsSetShader;
+    f->pfnIaSetTopology = Ps4IaSetTopology;
+    f->pfnStagingResourceMap = Ps4ResourceMap;
+    f->pfnStagingResourceUnmap = Ps4ResourceUnmap;
+    f->pfnVsSetShaderResources = Ps4VsSetShaderResources;
+    f->pfnVsSetSamplers = Ps4VsSetSamplers;
+    f->pfnGsSetShaderResources = Ps4GsSetShaderResources;
+    f->pfnGsSetSamplers = Ps4GsSetSamplers;
+    f->pfnSetRenderTargets = Ps4SetRenderTargets;
+    f->pfnShaderResourceViewReadAfterWriteHazard = Ps4ShaderResourceViewReadAfterWriteHazard;
+    f->pfnResourceReadAfterWriteHazard = Ps4ResourceReadAfterWriteHazard;
+    f->pfnSetBlendState = Ps4SetBlendState;
+    f->pfnSetDepthStencilState = Ps4SetDepthStencilState;
+    f->pfnSetRasterizerState = Ps4SetRasterizerState;
+    f->pfnQueryEnd = Ps4QueryEnd;
+    f->pfnQueryBegin = Ps4QueryBegin;
+    f->pfnResourceCopyRegion = Ps4ResourceCopyRegion;
+    f->pfnResourceUpdateSubresourceUP = Ps4ResourceUpdateSubresourceUP;
+    f->pfnSoSetTargets = Ps4SoSetTargets;
+    f->pfnDrawAuto = Ps4DrawAuto;
+    f->pfnSetViewports = Ps4SetViewports;
+    f->pfnSetScissorRects = Ps4SetScissorRects;
+    f->pfnClearRenderTargetView = Ps4ClearRenderTargetView;
+    f->pfnClearDepthStencilView = Ps4ClearDepthStencilView;
+    f->pfnSetPredication = Ps4SetPredication;
+    f->pfnQueryGetData = Ps4QueryGetData;
+    f->pfnFlush = Ps4Flush;
+    f->pfnGenMips = Ps4GenMips;
+    f->pfnResourceCopy = Ps4ResourceCopy;
+    f->pfnResourceResolveSubresource = Ps4ResourceResolveSubresource;
+
+    f->pfnResourceMap = Ps4ResourceMap;
+    f->pfnResourceUnmap = Ps4ResourceUnmap;
+    f->pfnResourceIsStagingBusy = Ps4ResourceIsStagingBusy;
+    f->pfnRelocateDeviceFuncs = Ps4RelocateDeviceFuncs;
+    f->pfnCalcPrivateResourceSize = Ps4CalcPrivateResourceSize;
+    f->pfnCalcPrivateOpenedResourceSize = Ps4CalcPrivateOpenedResourceSize;
+    f->pfnCreateResource = Ps4CreateResource;
+    f->pfnOpenResource = Ps4OpenResource;
+    f->pfnDestroyResource = Ps4DestroyResource;
+    f->pfnCalcPrivateShaderResourceViewSize = Ps4CalcPrivateShaderResourceViewSize;
+    f->pfnCreateShaderResourceView = Ps4CreateShaderResourceView;
+    f->pfnDestroyShaderResourceView = Ps4DestroyShaderResourceView;
+    f->pfnCalcPrivateRenderTargetViewSize = Ps4CalcPrivateRenderTargetViewSize;
+    f->pfnCreateRenderTargetView = Ps4CreateRenderTargetView;
+    f->pfnDestroyRenderTargetView = Ps4DestroyRenderTargetView;
+    f->pfnCalcPrivateDepthStencilViewSize = Ps4CalcPrivateDepthStencilViewSize;
+    f->pfnCreateDepthStencilView = Ps4CreateDepthStencilView;
+    f->pfnDestroyDepthStencilView = Ps4DestroyDepthStencilView;
+    f->pfnCalcPrivateElementLayoutSize = Ps4CalcPrivateElementLayoutSize;
+    f->pfnCreateElementLayout = Ps4CreateElementLayout;
+    f->pfnDestroyElementLayout = Ps4DestroyElementLayout;
+    f->pfnCalcPrivateBlendStateSize = Ps4CalcPrivateBlendStateSize;
+    f->pfnCreateBlendState = Ps4CreateBlendState;
+    f->pfnDestroyBlendState = Ps4DestroyBlendState;
+    f->pfnCalcPrivateDepthStencilStateSize = Ps4CalcPrivateDepthStencilStateSize;
+    f->pfnCreateDepthStencilState = Ps4CreateDepthStencilState;
+    f->pfnDestroyDepthStencilState = Ps4DestroyDepthStencilState;
+    f->pfnCalcPrivateRasterizerStateSize = Ps4CalcPrivateRasterizerStateSize;
+    f->pfnCreateRasterizerState = Ps4CreateRasterizerState;
+    f->pfnDestroyRasterizerState = Ps4DestroyRasterizerState;
+    f->pfnCalcPrivateShaderSize = Ps4CalcPrivateShaderSize;
+    f->pfnCreateVertexShader = Ps4CreateVertexShader;
+    f->pfnCreateGeometryShader = Ps4CreateGeometryShader;
+    f->pfnCreatePixelShader = Ps4CreatePixelShader;
+    f->pfnCalcPrivateGeometryShaderWithStreamOutput = Ps4CalcPrivateGeometryShaderWithStreamOutput;
+    f->pfnCreateGeometryShaderWithStreamOutput = Ps4CreateGeometryShaderWithStreamOutput;
+    f->pfnDestroyShader = Ps4DestroyShader;
+    f->pfnCalcPrivateSamplerSize = Ps4CalcPrivateSamplerSize;
+    f->pfnCreateSampler = Ps4CreateSampler;
+    f->pfnDestroySampler = Ps4DestroySampler;
+    f->pfnCalcPrivateQuerySize = Ps4CalcPrivateQuerySize;
+    f->pfnCreateQuery = Ps4CreateQuery;
+    f->pfnDestroyQuery = Ps4DestroyQuery;
+
+    f->pfnCheckFormatSupport = Ps4CheckFormatSupport;
+    f->pfnCheckMultisampleQualityLevels = Ps4CheckMultisampleQualityLevels;
+    f->pfnCheckCounterInfo = Ps4CheckCounterInfo;
+    f->pfnCheckCounter = Ps4CheckCounter;
+
+    f->pfnDestroyDevice = Ps4DestroyDevice;
+    f->pfnSetTextFilterSize = Ps4NoopSetTextFilterSize;
+
+    f->pfnResourceConvert = Ps4ResourceConvert;
+    f->pfnResourceConvertRegion = Ps4ResourceConvertRegion;
+
+    f->pfnDrawIndexedInstancedIndirect = Ps4DrawIndexedInstancedIndirect;
+    f->pfnDrawInstancedIndirect = Ps4DrawInstancedIndirect;
+    f->pfnCommandListExecute = Ps4CommandListExecute;
+    f->pfnHsSetShaderResources = Ps4HsSetShaderResources;
+    f->pfnHsSetShader = Ps4HsSetShader;
+    f->pfnHsSetSamplers = Ps4HsSetSamplers;
+    f->pfnHsSetConstantBuffers = Ps4HsSetConstantBuffers;
+    f->pfnDsSetShaderResources = Ps4DsSetShaderResources;
+    f->pfnDsSetShader = Ps4DsSetShader;
+    f->pfnDsSetSamplers = Ps4DsSetSamplers;
+    f->pfnDsSetConstantBuffers = Ps4DsSetConstantBuffers;
+    f->pfnCreateHullShader = Ps4CreateHullShader;
+    f->pfnCreateDomainShader = Ps4CreateDomainShader;
+    f->pfnCheckDeferredContextHandleSizes = Ps4CheckDeferredContextHandleSizes;
+    f->pfnCalcDeferredContextHandleSize = Ps4CalcDeferredContextHandleSize;
+    f->pfnCalcPrivateDeferredContextSize = Ps4CalcPrivateDeferredContextSize;
+    f->pfnCreateDeferredContext = Ps4CreateDeferredContext;
+    f->pfnAbandonCommandList = Ps4AbandonCommandList;
+    f->pfnCalcPrivateCommandListSize = Ps4CalcPrivateCommandListSize;
+    f->pfnCreateCommandList = Ps4CreateCommandList;
+    f->pfnDestroyCommandList = Ps4DestroyCommandList;
+    f->pfnCalcPrivateTessellationShaderSize = Ps4CalcPrivateTessellationShaderSize;
+    f->pfnPsSetShaderWithIfaces = Ps4PsSetShaderWithIfaces;
+    f->pfnVsSetShaderWithIfaces = Ps4VsSetShaderWithIfaces;
+    f->pfnGsSetShaderWithIfaces = Ps4GsSetShaderWithIfaces;
+    f->pfnHsSetShaderWithIfaces = Ps4HsSetShaderWithIfaces;
+    f->pfnDsSetShaderWithIfaces = Ps4DsSetShaderWithIfaces;
+    f->pfnCsSetShaderWithIfaces = Ps4CsSetShaderWithIfaces;
+    f->pfnCreateComputeShader = Ps4CreateComputeShader;
+    f->pfnCsSetShader = Ps4CsSetShader;
+    f->pfnCsSetShaderResources = Ps4CsSetShaderResources;
+    f->pfnCsSetSamplers = Ps4CsSetSamplers;
+    f->pfnCsSetConstantBuffers = Ps4CsSetConstantBuffers;
+    f->pfnCalcPrivateUnorderedAccessViewSize = Ps4CalcPrivateUnorderedAccessViewSize;
+    f->pfnCreateUnorderedAccessView = Ps4CreateUnorderedAccessView;
+    f->pfnDestroyUnorderedAccessView = Ps4DestroyUnorderedAccessView;
+    f->pfnClearUnorderedAccessViewUint = Ps4ClearUnorderedAccessViewUint;
+    f->pfnClearUnorderedAccessViewFloat = Ps4ClearUnorderedAccessViewFloat;
+    f->pfnCsSetUnorderedAccessViews = Ps4CsSetUnorderedAccessViews;
+    f->pfnDispatch = Ps4Dispatch;
+    f->pfnDispatchIndirect = Ps4DispatchIndirect;
+    f->pfnSetResourceMinLOD = Ps4SetResourceMinLod;
+    f->pfnCopyStructureCount = Ps4CopyStructureCount;
+
+    f->pfnRecycleCommandList = Ps4RecycleCommandList;
+    f->pfnRecycleCreateCommandList = Ps4RecycleCreateCommandList;
+    f->pfnRecycleCreateDeferredContext = Ps4RecycleCreateDeferredContext;
+    f->pfnRecycleDestroyCommandList = Ps4DestroyCommandList;
+}
+
+static VOID
+Ps4InitDefaultDeviceStates(PS4_D3D11_DEVICE *Dev)
+{
+    for (UINT i = 0; i < PS4_D3D11_MAX_RTVS; ++i)
+    {
+        PS4_D3D11_BLEND_TARGET *Target = &Dev->DefaultBlendState.Targets[i];
+        Target->BlendEnable = FALSE;
+        Target->Blend.SrcBlend = PS4_3D_BLEND_ONE;
+        Target->Blend.DestBlend = PS4_3D_BLEND_ZERO;
+        Target->Blend.BlendOp = PS4_3D_BLEND_OP_ADD;
+        Target->Blend.SrcBlendAlpha = PS4_3D_BLEND_ONE;
+        Target->Blend.DestBlendAlpha = PS4_3D_BLEND_ZERO;
+        Target->Blend.BlendOpAlpha = PS4_3D_BLEND_OP_ADD;
+        Target->ColorWriteMask = 0x0FU;
+    }
+    Dev->BlendFactor[0] = 1.0f;
+    Dev->BlendFactor[1] = 1.0f;
+    Dev->BlendFactor[2] = 1.0f;
+    Dev->BlendFactor[3] = 1.0f;
+    Dev->SampleMask = 0xFFFFFFFFU;
+
+    Dev->DefaultDepthStencilState.DepthEnable = TRUE;
+    Dev->DefaultDepthStencilState.DepthWrite = TRUE;
+    Dev->DefaultDepthStencilState.DepthFunc = PS4_3D_CMP_LESS;
+    Dev->DefaultDepthStencilState.StencilEnable = FALSE;
+    Dev->DefaultDepthStencilState.StencilReadMask = 0xFFU;
+    Dev->DefaultDepthStencilState.StencilWriteMask = 0xFFU;
+    Dev->DefaultDepthStencilState.FrontStencil.Func = PS4_3D_CMP_ALWAYS;
+    Dev->DefaultDepthStencilState.FrontStencil.FailOp = PS4_3D_STENCIL_OP_KEEP;
+    Dev->DefaultDepthStencilState.FrontStencil.DepthFailOp = PS4_3D_STENCIL_OP_KEEP;
+    Dev->DefaultDepthStencilState.FrontStencil.PassOp = PS4_3D_STENCIL_OP_KEEP;
+    Dev->DefaultDepthStencilState.BackStencil = Dev->DefaultDepthStencilState.FrontStencil;
+
+    Dev->DefaultRasterizerState.Wireframe = FALSE;
+    Dev->DefaultRasterizerState.CullMode = PS4_3D_CULL_BACK;
+    Dev->DefaultRasterizerState.FrontCounterClockwise = FALSE;
+    Dev->DefaultRasterizerState.DepthClipEnable = TRUE;
+    Dev->DefaultRasterizerState.ScissorEnable = FALSE;
+
+    ZeroMemory(&Dev->DefaultSamplerState, sizeof(Dev->DefaultSamplerState));
+    Dev->DefaultSamplerState.Desc.Flags =
+        PS4_3D_SAMP_FILTER_LINEAR_MIN |
+        PS4_3D_SAMP_FILTER_LINEAR_MAG |
+        PS4_3D_SAMP_FILTER_LINEAR_MIP;
+    Dev->DefaultSamplerState.Desc.AddressU = PS4_3D_ADDR_CLAMP;
+    Dev->DefaultSamplerState.Desc.AddressV = PS4_3D_ADDR_CLAMP;
+    Dev->DefaultSamplerState.Desc.AddressW = PS4_3D_ADDR_CLAMP;
+    Dev->DefaultSamplerState.Desc.MaxLod = 3.402823466e+38F;
+    Dev->DefaultSamplerState.Desc.ComparisonFunc = PS4_3D_CMP_NEVER;
+
+    Dev->Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+}
+
+/* ============================================================================
+ * Direct3D 10.0 DDI Wrappers & Dispatch Table
+ * ============================================================================ */
+
+static VOID APIENTRY
+Ps4SetRenderTargets10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDI_HRENDERTARGETVIEW *phRTVs,
+    UINT NumRTVs,
+    UINT ClearSlots,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV)
+{
+    Ps4SetRenderTargets(hDevice, phRTVs, NumRTVs, ClearSlots, hDSV,
+                        NULL, NULL, 0, 0, 0, 0);
+}
+
+static VOID APIENTRY
+Ps4RelocateDeviceFuncs10(
+    D3D10DDI_HDEVICE hDevice,
+    D3D10DDI_DEVICEFUNCS *pDeviceFuncs)
+{
+    (VOID)hDevice;
+    (VOID)pDeviceFuncs;
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateResourceSize10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATERESOURCE *pCreateResource)
+{
+    (VOID)hDevice;
+    (VOID)pCreateResource;
+    return sizeof(PS4_D3D11_RESOURCE);
+}
+
+static VOID APIENTRY
+Ps4CreateResource10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATERESOURCE *pCreateResource,
+    D3D10DDI_HRESOURCE hResource,
+    D3D10DDI_HRTRESOURCE hRTResource)
+{
+    D3D11DDIARG_CREATERESOURCE Create11;
+
+    if (pCreateResource == NULL)
+    {
+        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_INVALIDARG);
+        return;
+    }
+
+    ZeroMemory(&Create11, sizeof(Create11));
+    Create11.pMipInfoList = pCreateResource->pMipInfoList;
+    Create11.pInitialDataUP = pCreateResource->pInitialDataUP;
+    Create11.ResourceDimension = pCreateResource->ResourceDimension;
+    Create11.Usage = pCreateResource->Usage;
+    Create11.BindFlags = pCreateResource->BindFlags;
+    Create11.MapFlags = pCreateResource->MapFlags;
+    Create11.MiscFlags = pCreateResource->MiscFlags;
+    Create11.Format = pCreateResource->Format;
+    Create11.SampleDesc = pCreateResource->SampleDesc;
+    Create11.MipLevels = pCreateResource->MipLevels;
+    Create11.ArraySize = pCreateResource->ArraySize;
+    Create11.pPrimaryDesc = pCreateResource->pPrimaryDesc;
+    Ps4CreateResource(hDevice, &Create11, hResource, hRTResource);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateShaderResourceViewSize10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateSRV;
+    return sizeof(PS4_D3D11_SRV);
+}
+
+static VOID APIENTRY
+Ps4CreateShaderResourceView10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRV,
+    D3D10DDI_HSHADERRESOURCEVIEW hSRV,
+    D3D10DDI_HRTSHADERRESOURCEVIEW hRTSRV)
+{
+    D3D11DDIARG_CREATESHADERRESOURCEVIEW Srv11;
+
+    if (pCreateSRV == NULL)
+    {
+        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_INVALIDARG);
+        return;
+    }
+
+    ZeroMemory(&Srv11, sizeof(Srv11));
+    Srv11.hDrvResource = pCreateSRV->hDrvResource;
+    Srv11.Format = pCreateSRV->Format;
+    Srv11.ResourceDimension = pCreateSRV->ResourceDimension;
+    switch (pCreateSRV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_BUFFER:
+            Srv11.Buffer = pCreateSRV->Buffer;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Srv11.Tex1D = pCreateSRV->Tex1D;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Srv11.Tex2D = pCreateSRV->Tex2D;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE3D:
+            Srv11.Tex3D = pCreateSRV->Tex3D;
+            break;
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            Srv11.TexCube.MostDetailedMip = pCreateSRV->TexCube.MostDetailedMip;
+            Srv11.TexCube.MipLevels = pCreateSRV->TexCube.MipLevels;
+            Srv11.TexCube.First2DArrayFace = 0;
+            Srv11.TexCube.NumCubes = 1;
+            break;
+        default:
+            break;
+    }
+    Ps4CreateShaderResourceView(hDevice, &Srv11, hSRV, hRTSRV);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateDepthStencilViewSize10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDSV)
+{
+    (VOID)hDevice;
+    (VOID)pCreateDSV;
+    return sizeof(PS4_D3D11_DSV);
+}
+
+static VOID APIENTRY
+Ps4CreateDepthStencilView10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDSV,
+    D3D10DDI_HDEPTHSTENCILVIEW hDSV,
+    D3D10DDI_HRTDEPTHSTENCILVIEW hRTDSV)
+{
+    D3D11DDIARG_CREATEDEPTHSTENCILVIEW Dsv11;
+
+    if (pCreateDSV == NULL)
+    {
+        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_INVALIDARG);
+        return;
+    }
+
+    ZeroMemory(&Dsv11, sizeof(Dsv11));
+    Dsv11.hDrvResource = pCreateDSV->hDrvResource;
+    Dsv11.Format = pCreateDSV->Format;
+    Dsv11.ResourceDimension = pCreateDSV->ResourceDimension;
+    Dsv11.Flags = 0;
+    switch (pCreateDSV->ResourceDimension)
+    {
+        case D3D10DDIRESOURCE_TEXTURE1D:
+            Dsv11.Tex1D = pCreateDSV->Tex1D;
+            break;
+        case D3D10DDIRESOURCE_TEXTURE2D:
+            Dsv11.Tex2D = pCreateDSV->Tex2D;
+            break;
+        case D3D10DDIRESOURCE_TEXTURECUBE:
+            Dsv11.TexCube = pCreateDSV->TexCube;
+            break;
+        default:
+            break;
+    }
+    Ps4CreateDepthStencilView(hDevice, &Dsv11, hDSV, hRTDSV);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateBlendStateSize10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_BLEND_DESC *pBlendDesc)
+{
+    (VOID)hDevice;
+    (VOID)pBlendDesc;
+    return sizeof(PS4_D3D11_BLEND_STATE);
+}
+
+static VOID APIENTRY
+Ps4CreateBlendState10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10_DDI_BLEND_DESC *pBlendDesc,
+    D3D10DDI_HBLENDSTATE hBlendState,
+    D3D10DDI_HRTBLENDSTATE hRTBlendState)
+{
+    D3D10_1_DDI_BLEND_DESC Desc10_1;
+    UINT i;
+
+    if (pBlendDesc == NULL)
+        return;
+
+    ZeroMemory(&Desc10_1, sizeof(Desc10_1));
+    Desc10_1.AlphaToCoverageEnable = pBlendDesc->AlphaToCoverageEnable;
+    /* D3D10 shares factors and ops, but not blend enable or write masks. */
+    Desc10_1.IndependentBlendEnable = TRUE;
+    for (i = 0; i < D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+    {
+        Desc10_1.RenderTarget[i].BlendEnable = pBlendDesc->BlendEnable[i];
+        Desc10_1.RenderTarget[i].SrcBlend = pBlendDesc->SrcBlend;
+        Desc10_1.RenderTarget[i].DestBlend = pBlendDesc->DestBlend;
+        Desc10_1.RenderTarget[i].BlendOp = pBlendDesc->BlendOp;
+        Desc10_1.RenderTarget[i].SrcBlendAlpha = pBlendDesc->SrcBlendAlpha;
+        Desc10_1.RenderTarget[i].DestBlendAlpha = pBlendDesc->DestBlendAlpha;
+        Desc10_1.RenderTarget[i].BlendOpAlpha = pBlendDesc->BlendOpAlpha;
+        Desc10_1.RenderTarget[i].RenderTargetWriteMask = pBlendDesc->RenderTargetWriteMask[i];
+    }
+    Ps4CreateBlendState(hDevice, &Desc10_1, hBlendState, hRTBlendState);
+}
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateGeometryShaderWithStreamOutput10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pCreate,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    (VOID)hDevice;
+    (VOID)pCreate;
+    (VOID)pSignatures;
+    return sizeof(PS4_D3D11_SHADER);
+}
+
+static VOID APIENTRY
+Ps4CreateGeometryShaderWithStreamOutput10(
+    D3D10DDI_HDEVICE hDevice,
+    const D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pCreate,
+    D3D10DDI_HSHADER hShader,
+    D3D10DDI_HRTSHADER hRTShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+    PS4_D3D11_SHADER *Sh = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+    (VOID)hDevice;
+    (VOID)pCreate;
+    (VOID)hRTShader;
+    (VOID)pSignatures;
+    if (Sh != NULL)
+        ZeroMemory(Sh, sizeof(*Sh));
+}
+
+static VOID
+Ps4PopulateDeviceFuncs10(D3D10DDI_DEVICEFUNCS *f)
+{
+    ZeroMemory(f, sizeof(*f));
+
+    f->pfnDefaultConstantBufferUpdateSubresourceUP = Ps4ResourceUpdateSubresourceUP;
+    f->pfnVsSetConstantBuffers = Ps4VsSetConstantBuffers;
+    f->pfnPsSetShaderResources = Ps4PsSetShaderResources;
+    f->pfnPsSetShader = Ps4PsSetShader;
+    f->pfnPsSetSamplers = Ps4PsSetSamplers;
+    f->pfnVsSetShader = Ps4VsSetShader;
+    f->pfnDrawIndexed = Ps4DrawIndexed;
+    f->pfnDraw = Ps4Draw;
+    f->pfnDynamicIABufferMapNoOverwrite = Ps4ResourceMap;
+    f->pfnDynamicIABufferUnmap = Ps4ResourceUnmap;
+    f->pfnDynamicConstantBufferMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicIABufferMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicConstantBufferUnmap = Ps4ResourceUnmap;
+    f->pfnPsSetConstantBuffers = Ps4PsSetConstantBuffers;
+    f->pfnIaSetInputLayout = Ps4IaSetInputLayout;
+    f->pfnIaSetVertexBuffers = Ps4IaSetVertexBuffers;
+    f->pfnIaSetIndexBuffer = Ps4IaSetIndexBuffer;
+    f->pfnDrawIndexedInstanced = Ps4DrawIndexedInstanced;
+    f->pfnDrawInstanced = Ps4DrawInstanced;
+    f->pfnDynamicResourceMapDiscard = Ps4ResourceMap;
+    f->pfnDynamicResourceUnmap = Ps4ResourceUnmap;
+    f->pfnGsSetConstantBuffers = Ps4GsSetConstantBuffers;
+    f->pfnGsSetShader = Ps4GsSetShader;
+    f->pfnIaSetTopology = Ps4IaSetTopology;
+    f->pfnStagingResourceMap = Ps4ResourceMap;
+    f->pfnStagingResourceUnmap = Ps4ResourceUnmap;
+    f->pfnVsSetShaderResources = Ps4VsSetShaderResources;
+    f->pfnVsSetSamplers = Ps4VsSetSamplers;
+    f->pfnGsSetShaderResources = Ps4GsSetShaderResources;
+    f->pfnGsSetSamplers = Ps4GsSetSamplers;
+    f->pfnSetRenderTargets = Ps4SetRenderTargets10;
+    f->pfnShaderResourceViewReadAfterWriteHazard = Ps4ShaderResourceViewReadAfterWriteHazard;
+    f->pfnResourceReadAfterWriteHazard = Ps4ResourceReadAfterWriteHazard;
+    f->pfnSetBlendState = Ps4SetBlendState;
+    f->pfnSetDepthStencilState = Ps4SetDepthStencilState;
+    f->pfnSetRasterizerState = Ps4SetRasterizerState;
+    f->pfnQueryEnd = Ps4QueryEnd;
+    f->pfnQueryBegin = Ps4QueryBegin;
+    f->pfnResourceCopyRegion = Ps4ResourceCopyRegion;
+    f->pfnResourceUpdateSubresourceUP = Ps4ResourceUpdateSubresourceUP;
+    f->pfnSoSetTargets = Ps4NoopSoSetTargets;
+    f->pfnDrawAuto = Ps4DrawAuto;
+    f->pfnSetViewports = Ps4SetViewports;
+    f->pfnSetScissorRects = Ps4SetScissorRects;
+    f->pfnClearRenderTargetView = Ps4ClearRenderTargetView;
+    f->pfnClearDepthStencilView = Ps4ClearDepthStencilView;
+    f->pfnSetPredication = Ps4SetPredication;
+    f->pfnQueryGetData = Ps4QueryGetData;
+    f->pfnFlush = Ps4Flush;
+    f->pfnGenMips = Ps4GenMips;
+    f->pfnResourceCopy = Ps4ResourceCopy;
+    f->pfnResourceResolveSubresource = Ps4ResourceResolveSubresource;
+    f->pfnResourceMap = Ps4ResourceMap;
+    f->pfnResourceUnmap = Ps4ResourceUnmap;
+    f->pfnResourceIsStagingBusy = Ps4ResourceIsStagingBusy;
+    f->pfnRelocateDeviceFuncs = Ps4RelocateDeviceFuncs10;
+    f->pfnCalcPrivateResourceSize = Ps4CalcPrivateResourceSize10;
+    f->pfnCalcPrivateOpenedResourceSize = Ps4CalcPrivateOpenedResourceSize;
+    f->pfnCreateResource = Ps4CreateResource10;
+    f->pfnOpenResource = Ps4OpenResource;
+    f->pfnDestroyResource = Ps4DestroyResource;
+    f->pfnCalcPrivateShaderResourceViewSize = Ps4CalcPrivateShaderResourceViewSize10;
+    f->pfnCreateShaderResourceView = Ps4CreateShaderResourceView10;
+    f->pfnDestroyShaderResourceView = Ps4DestroyShaderResourceView;
+    f->pfnCalcPrivateRenderTargetViewSize = Ps4CalcPrivateRenderTargetViewSize;
+    f->pfnCreateRenderTargetView = Ps4CreateRenderTargetView;
+    f->pfnDestroyRenderTargetView = Ps4DestroyRenderTargetView;
+    f->pfnCalcPrivateDepthStencilViewSize = Ps4CalcPrivateDepthStencilViewSize10;
+    f->pfnCreateDepthStencilView = Ps4CreateDepthStencilView10;
+    f->pfnDestroyDepthStencilView = Ps4DestroyDepthStencilView;
+    f->pfnCalcPrivateElementLayoutSize = Ps4CalcPrivateElementLayoutSize;
+    f->pfnCreateElementLayout = Ps4CreateElementLayout;
+    f->pfnDestroyElementLayout = Ps4DestroyElementLayout;
+    f->pfnCalcPrivateBlendStateSize = Ps4CalcPrivateBlendStateSize10;
+    f->pfnCreateBlendState = Ps4CreateBlendState10;
+    f->pfnDestroyBlendState = Ps4DestroyBlendState;
+    f->pfnCalcPrivateDepthStencilStateSize = Ps4CalcPrivateDepthStencilStateSize;
+    f->pfnCreateDepthStencilState = Ps4CreateDepthStencilState;
+    f->pfnDestroyDepthStencilState = Ps4DestroyDepthStencilState;
+    f->pfnCalcPrivateRasterizerStateSize = Ps4CalcPrivateRasterizerStateSize;
+    f->pfnCreateRasterizerState = Ps4CreateRasterizerState;
+    f->pfnDestroyRasterizerState = Ps4DestroyRasterizerState;
+    f->pfnCalcPrivateShaderSize = Ps4CalcPrivateShaderSize;
+    f->pfnCreateVertexShader = Ps4CreateVertexShader;
+    f->pfnCreateGeometryShader = Ps4CreateGeometryShader;
+    f->pfnCreatePixelShader = Ps4CreatePixelShader;
+    f->pfnCalcPrivateGeometryShaderWithStreamOutput = Ps4CalcPrivateGeometryShaderWithStreamOutput10;
+    f->pfnCreateGeometryShaderWithStreamOutput = Ps4CreateGeometryShaderWithStreamOutput10;
+    f->pfnDestroyShader = Ps4DestroyShader;
+    f->pfnCalcPrivateSamplerSize = Ps4CalcPrivateSamplerSize;
+    f->pfnCreateSampler = Ps4CreateSampler;
+    f->pfnDestroySampler = Ps4DestroySampler;
+    f->pfnCalcPrivateQuerySize = Ps4CalcPrivateQuerySize;
+    f->pfnCreateQuery = Ps4CreateQuery;
+    f->pfnDestroyQuery = Ps4DestroyQuery;
+    f->pfnCheckFormatSupport = Ps4CheckFormatSupport;
+    f->pfnCheckMultisampleQualityLevels = Ps4CheckMultisampleQualityLevels;
+    f->pfnCheckCounterInfo = Ps4CheckCounterInfo;
+    f->pfnCheckCounter = Ps4CheckCounter;
+    f->pfnDestroyDevice = Ps4DestroyDevice;
+    f->pfnSetTextFilterSize = Ps4NoopSetTextFilterSize;
+}
+
+/* ============================================================================
+ * Adapter DDI Functions & OpenAdapter10 / OpenAdapter10_2 Exports
+ * ============================================================================ */
+
+static SIZE_T APIENTRY
+Ps4CalcPrivateDeviceSize(
+    D3D10DDI_HADAPTER hAdapter,
+    const D3D10DDIARG_CALCPRIVATEDEVICESIZE *pData)
+{
+    (VOID)hAdapter;
+    (VOID)pData;
+    return sizeof(PS4_D3D11_DEVICE);
+}
+
+static HRESULT APIENTRY
+Ps4CreateDevice(
+    D3D10DDI_HADAPTER hAdapter,
+    D3D10DDIARG_CREATEDEVICE *pCreateData)
+{
+    PS4_D3D11_ADAPTER *Adapter = (PS4_D3D11_ADAPTER *)hAdapter.pDrvPrivate;
+    PS4_D3D11_DEVICE *Dev;
+    D3DDDICB_CREATECONTEXT Ctx;
+    BOOL IsD3D10;
+    HRESULT Hr;
+
+    if (Adapter == NULL || pCreateData == NULL ||
+        pCreateData->hDrvDevice.pDrvPrivate == NULL ||
+        pCreateData->pKTCallbacks == NULL)
+    {
+        return E_INVALIDARG;
+    }
+
+    IsD3D10 = (pCreateData->Interface < D3D11_0_DDI_INTERFACE_VERSION);
+    if (IsD3D10 ? (pCreateData->pDeviceFuncs == NULL) : (pCreateData->p11DeviceFuncs == NULL))
+        return E_INVALIDARG;
+
+    Dev = (PS4_D3D11_DEVICE *)pCreateData->hDrvDevice.pDrvPrivate;
+    ZeroMemory(Dev, sizeof(*Dev));
+
+    Dev->Adapter = Adapter;
+    Dev->hRTDevice = pCreateData->hRTDevice;
+    Dev->hRTCoreLayer = pCreateData->hRTCoreLayer;
+    Dev->Interface = pCreateData->Interface;
+    Dev->Version = pCreateData->Version;
+    Dev->Flags = pCreateData->Flags;
+    Dev->KTCallbacks = *pCreateData->pKTCallbacks;
+    if (Dev->KTCallbacks.pfnEscapeCb != NULL)
+    {
+        PS4GPU_ESCAPE_QUERY_INFO Info = {0};
+        D3DDDICB_ESCAPE Escape = {0};
+
+        Info.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Info.Header.Op = PS4GPU_ESCAPE_OP_QUERY_INFO;
+        Info.Header.Size = sizeof(Info);
+        Info.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Escape.hDevice = Dev->hRTDevice.handle;
+        Escape.pPrivateDriverData = &Info;
+        Escape.PrivateDriverDataSize = sizeof(Info);
+        if (SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Adapter->hRTAdapter.handle, &Escape)) &&
+            Info.Header.Status == 0)
+        {
+            const ULONG MsaaCaps = PS4GPU_INFO_MSAA_RGBA8 | PS4GPU_INFO_MSAA_RGBA8_COPY | PS4GPU_INFO_MSAA_RGBA8_LOAD;
+            Dev->HasUvdDecode = !IsD3D10 && (Info.Caps & PS4GPU_CAP_UVD_H264) != 0;
+            Dev->HasHardwarePipelineStats = (Info.Caps & PS4GPU_CAP_GFX3D_PIPELINE_STATS) != 0;
+            Dev->HasPrivateVsSrvs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
+            Dev->HasExperimentalPsUavs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_UAVS) != 0;
+            Dev->HasExperimentalPsBufferUavs = Dev->HasExperimentalPsUavs &&
+                (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS) != 0;
+            if (!IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_SO_SLOT0) != 0)
+            {
+                WCHAR Enable[2];
+                Dev->HasPrivateSo = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_SO_SLOT0", Enable, ARRAYSIZE(Enable)) ==
+                                    1U && Enable[0] == L'1';
+                Dev->HasPrivateSoSlots = Dev->HasPrivateSo &&
+                    (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_SO_SLOTS) != 0;
+            }
+            Dev->HasPrivatePointGs =
+                !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_POINT_GS) != 0;
+            Dev->HasPrivateGeometryGs =
+                !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_GEOMETRY_GS) != 0;
+            Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
+            if (!IsD3D10 && (Info.Header.Reserved & MsaaCaps) == MsaaCaps)
+            {
+                WCHAR Enable[2];
+                const BOOL ExperimentalMsaa = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA",
+                    Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
+                Dev->HasMsaaRgba8 = TRUE;
+                Dev->HasMsaaBgra8 = (Info.Header.Reserved & PS4GPU_INFO_MSAA_BGRA8) != 0;
+                Dev->HasExperimentalMsaaSrgb = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_SRGB) != 0 &&
+                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_SRGB", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    Enable[0] == L'1';
+                Dev->HasExperimentalMsaaInteger = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_INTEGER) != 0 &&
+                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_INTEGER", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    Enable[0] == L'1';
+                Dev->HasExperimentalMsaaPackedColor = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_PACKED_COLOR) != 0;
+                Dev->HasExperimentalMsaaColor64 = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR64) != 0;
+                Dev->HasExperimentalMsaaColor128 = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR128) != 0;
+                Dev->HasExperimentalMsaaColorNarrow = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR_NARROW) != 0;
+                Dev->HasExperimentalMsaaCenter = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_CENTER) != 0;
+                Dev->HasExperimentalMsaaPerSample = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_PER_SAMPLE) != 0;
+                Dev->HasExperimentalMsaaCoverage = Dev->HasExperimentalMsaaPerSample &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_COVERAGE) != 0;
+                Dev->HasExperimentalMsaaDepth = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH) != 0;
+                Dev->HasExperimentalMsaaDepthSrv = Dev->HasExperimentalMsaaDepth &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH_SRV) != 0;
+                Dev->HasExperimentalMsaaD16Srv = Dev->HasExperimentalMsaaDepth &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_D16_SRV) != 0;
+                Dev->HasExperimentalMsaaD32S8Srvs = Dev->HasExperimentalMsaaDepth &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_D32S8_SRVS) != 0;
+                Dev->HasExperimentalMsaaArray = ExperimentalMsaa &&
+                    (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_MSAA_ARRAY) != 0;
+                Dev->HasExperimentalMsaaDepthCopy = Dev->HasExperimentalMsaaDepth &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH_COPY) != 0;
+            }
+            if (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_DRAW_DISPATCH)
+            {
+                WCHAR Enable[2];
+                Dev->HasGpuPredication = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_PREDICATION",
+                    Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
+                Dev->HasGpuPredicatedClear = Dev->HasGpuPredication &&
+                    (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_CLEAR) != 0;
+                Dev->HasGpuPredicatedCopy = Dev->HasGpuPredication &&
+                    (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_COPY) != 0;
+                Dev->HasGpuPredicatedMsaaResolve = Dev->HasGpuPredication &&
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_PREDICATED_RESOLVE) != 0;
+            }
+            Dev->HasHardwareResourceMinLod = (Info.Caps & PS4GPU_CAP_GFX3D_RESOURCE_MINLOD) != 0;
+            {
+                WCHAR Enable[2];
+                Dev->HasPrivateTessTri =
+                    !IsD3D10 &&
+                    (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_TESS_TRI) != 0 &&
+                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_TESS_TRI", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    Enable[0] == L'1';
+            }
+        }
+    }
+    if (IsD3D10)
+    {
+        if (pCreateData->pUMCallbacks != NULL)
+        {
+            memcpy(&Dev->UMCallbacks,
+                   pCreateData->pUMCallbacks,
+                   sizeof(D3D10DDI_CORELAYER_DEVICECALLBACKS));
+        }
+    }
+    else if (pCreateData->p11UMCallbacks != NULL)
+    {
+        Dev->UMCallbacks = *pCreateData->p11UMCallbacks;
+    }
+    if (pCreateData->DXGIBaseDDI.pDXGIBaseCallbacks != NULL)
+        Dev->DXGICallbacks = *pCreateData->DXGIBaseDDI.pDXGIBaseCallbacks;
+    Dev->CurrentBatch = 1ULL;
+
+    Ps4InitDefaultDeviceStates(Dev);
+
+    /* Create WDDM Node 0 context (allocates DMA command/allocation/patch buffers) */
+    if (Dev->KTCallbacks.pfnCreateContextCb == NULL ||
+        Dev->KTCallbacks.pfnRenderCb == NULL ||
+        Dev->KTCallbacks.pfnAllocateCb == NULL ||
+        Dev->KTCallbacks.pfnLockCb == NULL ||
+        Dev->KTCallbacks.pfnUnlockCb == NULL)
+    {
+        return E_INVALIDARG;
+    }
+
+    ZeroMemory(&Ctx, sizeof(Ctx));
+    Ctx.NodeOrdinal = 0;
+    Ctx.EngineAffinity = 1;
+    Hr = Dev->KTCallbacks.pfnCreateContextCb(Dev->hRTDevice.handle, &Ctx);
+    if (FAILED(Hr))
+        return Hr;
+
+    Dev->hContext = Ctx.hContext;
+    Dev->pCommandBuffer = (BYTE *)Ctx.pCommandBuffer;
+    Dev->CommandBufferSize = Ctx.CommandBufferSize;
+    Dev->pAllocationList = Ctx.pAllocationList;
+    Dev->AllocationListSize = Ctx.AllocationListSize;
+    Dev->pPatchLocationList = Ctx.pPatchLocationList;
+    Dev->PatchLocationListSize = Ctx.PatchLocationListSize;
+
+    /* Populate version-matched D3D10.0 or D3D11.0 DDI device function table */
+    if (IsD3D10)
+        Ps4PopulateDeviceFuncs10(pCreateData->pDeviceFuncs);
+    else
+        Ps4PopulateDeviceFuncs(pCreateData->p11DeviceFuncs);
+
+    /* Populate DXGI Base DDI function table (1.0 for D3D10, 1.1 for D3D11) */
+    if (IsD3D10)
+    {
+        if (pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions != NULL)
+        {
+            DXGI_DDI_BASE_FUNCTIONS *Dxgi = pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions;
+            Dxgi->pfnPresent = Ps4DxgiPresent;
+            Dxgi->pfnGetGammaCaps = Ps4DxgiGetGammaCaps;
+            Dxgi->pfnSetDisplayMode = Ps4DxgiSetDisplayMode;
+            Dxgi->pfnSetResourcePriority = Ps4DxgiSetResourcePriority;
+            Dxgi->pfnQueryResourceResidency = Ps4DxgiQueryResourceResidency;
+            Dxgi->pfnRotateResourceIdentities = Ps4DxgiRotateResourceIdentities;
+            Dxgi->pfnBlt = Ps4DxgiBlt;
+        }
+    }
+    else if (pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions2 != NULL)
+    {
+        DXGI1_1_DDI_BASE_FUNCTIONS *Dxgi = pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions2;
+        Dxgi->pfnPresent = Ps4DxgiPresent;
+        Dxgi->pfnGetGammaCaps = Ps4DxgiGetGammaCaps;
+        Dxgi->pfnSetDisplayMode = Ps4DxgiSetDisplayMode;
+        Dxgi->pfnSetResourcePriority = Ps4DxgiSetResourcePriority;
+        Dxgi->pfnQueryResourceResidency = Ps4DxgiQueryResourceResidency;
+        Dxgi->pfnRotateResourceIdentities = Ps4DxgiRotateResourceIdentities;
+        Dxgi->pfnBlt = Ps4DxgiBlt;
+        Dxgi->pfnResolveSharedResource = Ps4DxgiResolveSharedResource;
+    }
+
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4CloseAdapter(D3D10DDI_HADAPTER hAdapter)
+{
+    PS4_D3D11_ADAPTER *Adapter = (PS4_D3D11_ADAPTER *)hAdapter.pDrvPrivate;
+    Ps4Free(Adapter);
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4GetSupportedVersions(
+    D3D10DDI_HADAPTER hAdapter,
+    UINT32 *puEntries,
+    UINT64 *pSupportedDDIInterfaceVersions)
+{
+    static const UINT64 Versions[] =
+    {
+        D3D10_0_DDI_SUPPORTED,
+        D3D11_0_DDI_SUPPORTED,
+        D3D11_0_7_DDI_SUPPORTED,
+    };
+    const UINT32 Count = (UINT32)(sizeof(Versions) / sizeof(Versions[0]));
+
+    (VOID)hAdapter;
+    if (puEntries == NULL)
+        return E_INVALIDARG;
+
+    if (pSupportedDDIInterfaceVersions == NULL)
+    {
+        *puEntries = Count;
+        return S_OK;
+    }
+
+    if (*puEntries < Count)
+    {
+        *puEntries = Count;
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    }
+
+    memcpy(pSupportedDDIInterfaceVersions, Versions, sizeof(Versions));
+    *puEntries = Count;
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4GetCaps(
+    D3D10DDI_HADAPTER hAdapter,
+    const D3D10_2DDIARG_GETCAPS *pData)
+{
+    (VOID)hAdapter;
+    if (pData == NULL || pData->pData == NULL)
+        return E_INVALIDARG;
+
+    switch (pData->Type)
+    {
+        case D3D11DDICAPS_3DPIPELINESUPPORT:
+            if (pData->DataSize < sizeof(D3D11DDI_3DPIPELINESUPPORT_CAPS))
+                return E_INVALIDARG;
+            ((D3D11DDI_3DPIPELINESUPPORT_CAPS *)pData->pData)->Caps =
+                D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0) |
+                D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1)
+#if defined(PS4D3D11_ADVERTISE_FEATURE_LEVEL_11)
+                | D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0)
+#endif
+                ;
+            return S_OK;
+
+        case D3D11DDICAPS_THREADING:
+            if (pData->DataSize < sizeof(D3D11DDI_THREADING_CAPS))
+                return E_INVALIDARG;
+            ((D3D11DDI_THREADING_CAPS *)pData->pData)->Caps = 0;
+            return S_OK;
+
+        case D3D11DDICAPS_SHADER:
+            if (pData->DataSize < sizeof(D3D11DDI_SHADER_CAPS))
+                return E_INVALIDARG;
+            ((D3D11DDI_SHADER_CAPS *)pData->pData)->Caps =
+                D3D11DDICAPS_SHADER_COMPUTE_PLUS_RAW_AND_STRUCTURED_BUFFERS_IN_SHADER_4_X;
+            return S_OK;
+
+        case D3D11_1DDICAPS_ARCHITECTURE_INFO:
+            if (pData->DataSize < sizeof(D3D11_1DDI_ARCHITECTURE_INFO_DATA))
+                return E_INVALIDARG;
+            ((D3D11_1DDI_ARCHITECTURE_INFO_DATA *)pData->pData)->TileBasedDeferredRenderer = FALSE;
+            return S_OK;
+
+        case D3D11_1DDICAPS_D3D11_OPTIONS:
+        case D3D11_1DDICAPS_SHADER_MIN_PRECISION_SUPPORT:
+        case D3DWDDM1_3DDICAPS_D3D11_OPTIONS1:
+        case D3DWDDM2_0DDICAPS_D3D11_OPTIONS2:
+        case D3DWDDM2_0DDICAPS_D3D11_OPTIONS3:
+            ZeroMemory(pData->pData, pData->DataSize);
+            return S_OK;
+
+        case D3DWDDM2_0DDICAPS_MEMORY_ARCHITECTURE:
+            if (pData->DataSize < sizeof(D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS))
+                return E_INVALIDARG;
+            /* PlayStation 4 has unified GDDR5 memory shared between CPU and GPU */
+            ((D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *)pData->pData)->UMA = TRUE;
+            ((D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS *)pData->pData)->CacheCoherent = FALSE;
+            return S_OK;
+
+#if defined(PS4D3D11_ENABLE_PUBLIC_GPUVA)
+        case D3DWDDM2_0DDICAPS_GPUVA_CAPS:
+            if (pData->DataSize < sizeof(D3DWDDM2_0DDI_GPUVA_CAPS_DATA))
+                return E_INVALIDARG;
+            ((D3DWDDM2_0DDI_GPUVA_CAPS_DATA *)pData->pData)
+                ->MaxGPUVirtualAddressBitsPerResource =
+                    30U;
+            return S_OK;
+#endif
+
+        default:
+            return E_NOTIMPL;
+    }
+}
+
+HRESULT APIENTRY
+OpenAdapter10(D3D10DDIARG_OPENADAPTER *pOpenData)
+{
+    PS4_D3D11_ADAPTER *Adapter;
+
+    if (pOpenData == NULL || pOpenData->pAdapterFuncs == NULL)
+        return E_INVALIDARG;
+
+    Adapter = (PS4_D3D11_ADAPTER *)Ps4Alloc(sizeof(*Adapter));
+    if (Adapter == NULL)
+        return E_OUTOFMEMORY;
+
+    Adapter->hRTAdapter = pOpenData->hRTAdapter;
+    Adapter->Interface = pOpenData->Interface;
+    Adapter->Version = pOpenData->Version;
+    if (pOpenData->pAdapterCallbacks != NULL)
+        Adapter->AdapterCallbacks = *pOpenData->pAdapterCallbacks;
+
+    pOpenData->hAdapter.pDrvPrivate = Adapter;
+    pOpenData->pAdapterFuncs->pfnCalcPrivateDeviceSize = Ps4CalcPrivateDeviceSize;
+    pOpenData->pAdapterFuncs->pfnCreateDevice = Ps4CreateDevice;
+    pOpenData->pAdapterFuncs->pfnCloseAdapter = Ps4CloseAdapter;
+    return S_OK;
+}
+
+HRESULT APIENTRY
+OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
+{
+    PS4_D3D11_ADAPTER *Adapter;
+
+    if (pOpenData == NULL || pOpenData->pAdapterFuncs_2 == NULL)
+        return E_INVALIDARG;
+
+    Adapter = (PS4_D3D11_ADAPTER *)Ps4Alloc(sizeof(*Adapter));
+    if (Adapter == NULL)
+        return E_OUTOFMEMORY;
+
+    Adapter->hRTAdapter = pOpenData->hRTAdapter;
+    Adapter->Interface = pOpenData->Interface;
+    Adapter->Version = pOpenData->Version;
+    if (pOpenData->pAdapterCallbacks != NULL)
+        Adapter->AdapterCallbacks = *pOpenData->pAdapterCallbacks;
+
+    pOpenData->hAdapter.pDrvPrivate = Adapter;
+    pOpenData->pAdapterFuncs_2->pfnCalcPrivateDeviceSize = Ps4CalcPrivateDeviceSize;
+    pOpenData->pAdapterFuncs_2->pfnCreateDevice = Ps4CreateDevice;
+    pOpenData->pAdapterFuncs_2->pfnCloseAdapter = Ps4CloseAdapter;
+    pOpenData->pAdapterFuncs_2->pfnGetSupportedVersions = Ps4GetSupportedVersions;
+    pOpenData->pAdapterFuncs_2->pfnGetCaps = Ps4GetCaps;
+    return S_OK;
+}
+
+BOOL WINAPI
+DllMain(HINSTANCE hInstance, DWORD Reason, LPVOID Reserved)
+{
+    (VOID)Reserved;
+    if (Reason == DLL_PROCESS_ATTACH)
+        DisableThreadLibraryCalls(hInstance);
+    return TRUE;
+}

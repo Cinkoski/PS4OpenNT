@@ -1,0 +1,290 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL GFX and SDMA sync point waits
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdint.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define _In_
+#define _Inout_
+#define APIENTRY
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 0x102
+#define STATUS_IO_TIMEOUT ((LONG)0xc00000b5)
+#define STATUS_DEVICE_NOT_READY ((LONG)0xc00000a3)
+#define GL_TIMEOUT_EXPIRED 0x911b
+#define GL_CONDITION_SATISFIED 0x911c
+#define GL_WAIT_FAILED 0x911d
+#define GL_NO_ERROR 0
+#define GL_INVALID_ENUM 0x0500
+#define GL_INVALID_VALUE 0x0501
+#define GL_INVALID_OPERATION 0x0502
+#define GL_OUT_OF_MEMORY 0x0505
+#define GL_TRUE 1
+#define GL_FALSE 0
+#define GL_SAMPLES_PASSED 0x8914
+#define GL_QUERY_RESULT 0x8866
+#define GL_QUERY_RESULT_AVAILABLE 0x8867
+#define GL_QUERY_WAIT 0x8e13
+#define GL_QUERY_NO_WAIT 0x8e14
+#define GL_QUERY_BY_REGION_WAIT 0x8e15
+#define GL_QUERY_BY_REGION_NO_WAIT 0x8e16
+#define TRUE 1
+#define FALSE 0
+#define PS4GPU_RING_GFX 1u
+#define PS4GPU_RING_SDMA0 2u
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef int32_t LONG;
+typedef int BOOL;
+typedef uint8_t BOOLEAN;
+typedef uint32_t ULONG, GLenum, GLuint;
+typedef uint64_t ULONGLONG, GLuint64;
+typedef void VOID, *PPS4KMT_DEVICE;
+typedef const char *LPCSTR;
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+
+@query_type@
+@occlusion_wait_ms@
+typedef struct
+{
+    ULONGLONG GfxFence, SdmaFence;
+} PS4OGL_SYNC_POINT;
+typedef struct
+{
+    void *KmtDevice;
+    ULONGLONG LastGlSdmaFence, CompletedGfxFence;
+} PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
+typedef struct
+{
+    ULONG Ring, WaitMs, ElapsedMs;
+    ULONGLONG Fence, Completed;
+    LONG Result;
+} WAIT;
+
+static PS4OGL_CONTEXT Context;
+static ULONGLONG NowMs;
+static const WAIT *Waits;
+static unsigned Calls, ExpectedCalls;
+static unsigned Reads, Destroys;
+static PS4_3D_OCCLUSION_RESULT Readback[2];
+
+static PPS4OGL_CONTEXT Ps4OglCurrentContext(void)
+{
+    return &Context;
+}
+
+static ULONGLONG GetTickCount64(void)
+{
+    return NowMs;
+}
+
+static LONG Ps4KmtWaitFence(void *Device, ULONG Ring, ULONGLONG Fence,
+                          ULONG WaitMs, ULONGLONG *Completed)
+{
+    const WAIT *Wait;
+    CHECK(Device == &Context && Calls < ExpectedCalls);
+    Wait = &Waits[Calls++];
+    CHECK(Ring == Wait->Ring && Fence == Wait->Fence && WaitMs == Wait->WaitMs);
+    NowMs += Wait->ElapsedMs;
+    *Completed = Wait->Completed;
+    return Wait->Result;
+}
+
+static void Ps4OglOnGfxFenceCompleted(PPS4OGL_CONTEXT Ctx, ULONGLONG Completed)
+{
+    Ctx->CompletedGfxFence = Completed;
+}
+
+@wait_sync_ring@
+@wait_sync_point@
+
+#define HeapAlloc(heap, flags, bytes) malloc(bytes)
+#define HeapFree(heap, flags, memory) free(memory)
+#define OutputDebugStringA(message) CHECK(!message)
+
+static LONG Ps4KmtBoRead(void *Device, ULONG Handle, ULONGLONG Offset, void *Data, ULONG Size)
+{
+    CHECK(Device == &Context && Handle == 4 && Offset == 0 &&
+          Calls == ExpectedCalls && Size == sizeof(Readback));
+    memcpy(Data, Readback, Size);
+    ++Reads;
+    return STATUS_SUCCESS;
+}
+
+static LONG Ps4KmtBoDestroy(void *Device, ULONG Handle)
+{
+    CHECK(Device == &Context && Handle == 4);
+    ++Destroys;
+    return STATUS_SUCCESS;
+}
+
+@release_occlusion_bo@
+@add_occlusion_samples@
+@collect_occlusion@
+
+typedef struct
+{
+    PS4OGL_GL3_QUERY *Queries;
+    ULONG QueryCount, ConditionalQuerySlot;
+    BOOL ConditionalRenderDiscard;
+} PS4OGL_GL3_INPUT_STATE, *PPS4OGL_GL3_INPUT_STATE;
+typedef GLenum PS4OGL_GL3_STATE, *PPS4OGL_GL3_STATE;
+
+static PS4OGL_GL3_INPUT_STATE Input;
+static PS4OGL_GL3_STATE Error;
+
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
+{
+    return &Error;
+}
+
+static PPS4OGL_GL3_INPUT_STATE Ps4Gl3QueryInput(PPS4OGL_GL3_STATE State, const char *Where)
+{
+    CHECK(State == &Error && strcmp(Where, "glBeginConditionalRender") == 0);
+    return &Input;
+}
+
+static BOOL Ps4OglIsCurrentCoreProfile(void)
+{
+    return TRUE;
+}
+
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE State, GLenum Value, const char *Where)
+{
+    CHECK(State == &Error && strcmp(Where, "glBeginConditionalRender") == 0);
+    *State = Value;
+}
+
+@find_query@
+@query_slot@
+@resolve_query@
+@begin_conditional@
+
+static void TestOcclusion(void)
+{
+    PS4OGL_GL3_QUERY Q = { .OcclusionDevice = &Context, .OcclusionBo = 4,
+                          .OcclusionDraws = 2, .OcclusionFence = 12, .Result = 1 };
+    const WAIT Done = {PS4GPU_RING_GFX, PS4OGL_OCCLUSION_WAIT_MS, 0, 12, 12, STATUS_SUCCESS};
+    const WAIT Timeout = {PS4GPU_RING_GFX, PS4OGL_OCCLUSION_WAIT_MS, 0, 12, 11, STATUS_IO_TIMEOUT};
+    PS4OGL_GL3_QUERY Query = Q;
+
+    Readback[0].Counters[0][0] = PS4_3D_OCCLUSION_VALID | (PS4_3D_OCCLUSION_VALID - 3);
+    Readback[0].Counters[0][1] = PS4_3D_OCCLUSION_VALID | 2;
+    Readback[0].Counters[7][0] = PS4_3D_OCCLUSION_VALID | 10;
+    Readback[0].Counters[7][1] = PS4_3D_OCCLUSION_VALID | 30;
+    Readback[1].Counters[0][0] = PS4_3D_OCCLUSION_VALID | 70;
+    Readback[1].Counters[0][1] = PS4_3D_OCCLUSION_VALID | 73;
+    Calls = 0;
+    ExpectedCalls = 1;
+    Waits = &Done;
+    CHECK(Ps4Gl3CollectOcclusion(&Query) == GL_NO_ERROR &&
+          Query.Result == 29 && Query.OcclusionBo == 0 && Reads == 1 && Destroys == 1);
+
+    Query = Q;
+    Calls = 0;
+    Waits = &Timeout;
+    CHECK(Ps4Gl3CollectOcclusion(&Query) == GL_INVALID_OPERATION &&
+          Query.Result == 1 && Query.OcclusionBo == 0 && Reads == 1 && Destroys == 2);
+
+    Query = Q;
+    Calls = 0;
+    Waits = &Done;
+    Readback[1].Counters[0][1] = 0;
+    CHECK(Ps4Gl3CollectOcclusion(&Query) == GL_INVALID_OPERATION &&
+          Query.Result == 1 && Query.OcclusionBo == 0 && Reads == 2 && Destroys == 3);
+}
+
+static void TestWait(const PS4OGL_SYNC_POINT *Point, GLuint64 TimeoutNs,
+                     GLenum Result, const WAIT *Expected, unsigned Count)
+{
+    Calls = 0;
+    Waits = Expected;
+    ExpectedCalls = Count;
+    CHECK(Ps4OglWaitSyncPoint(Point, TimeoutNs) == Result && Calls == Count);
+}
+
+static void TestConditional(void)
+{
+    const WAIT Pending = {PS4GPU_RING_GFX, 0, 0, 12, 11, STATUS_TIMEOUT};
+    const WAIT Ready[] = {
+        {PS4GPU_RING_GFX, 0, 0, 12, 12, STATUS_SUCCESS},
+        {PS4GPU_RING_GFX, PS4OGL_OCCLUSION_WAIT_MS, 0, 12, 12, STATUS_SUCCESS}
+    };
+    const WAIT Failed = {PS4GPU_RING_GFX, 0, 0, 12, 0, STATUS_DEVICE_NOT_READY};
+    PS4OGL_GL3_QUERY Query = { .Id = 1, .Target = GL_SAMPLES_PASSED,
+                             .OcclusionDevice = &Context, .OcclusionBo = 4,
+                             .OcclusionDraws = 2, .OcclusionFence = 12 };
+
+    Input.Queries = &Query;
+    Input.QueryCount = 1;
+    Reads = Destroys = Calls = 0;
+    ExpectedCalls = 1;
+    Waits = &Pending;
+    Ps4Gl3_glBeginConditionalRender(1, GL_QUERY_NO_WAIT);
+    CHECK(Calls == 1 && Reads == 0 && Destroys == 0 && Error == GL_NO_ERROR &&
+          Input.ConditionalQuerySlot == 1 && !Input.ConditionalRenderDiscard);
+
+    Input.ConditionalQuerySlot = 0;
+    memset(Readback, 0, sizeof(Readback));
+    Readback[0].Counters[0][0] = Readback[0].Counters[0][1] = PS4_3D_OCCLUSION_VALID | 7;
+    Readback[1].Counters[0][0] = Readback[1].Counters[0][1] = PS4_3D_OCCLUSION_VALID | 9;
+    Calls = 0;
+    ExpectedCalls = 2;
+    Waits = Ready;
+    Ps4Gl3_glBeginConditionalRender(1, GL_QUERY_BY_REGION_NO_WAIT);
+    CHECK(Calls == 2 && Reads == 1 && Destroys == 1 && Error == GL_NO_ERROR &&
+          Input.ConditionalQuerySlot == 1 && Input.ConditionalRenderDiscard);
+
+    Input.ConditionalQuerySlot = 0;
+    Input.ConditionalRenderDiscard = FALSE;
+    Query.OcclusionFence = 12;
+    Query.OcclusionBo = 4;
+    Query.OcclusionDevice = &Context;
+    Calls = 0;
+    ExpectedCalls = 1;
+    Waits = &Failed;
+    Ps4Gl3_glBeginConditionalRender(1, GL_QUERY_NO_WAIT);
+    CHECK(Calls == 1 && Reads == 1 && Destroys == 2 && Error == GL_INVALID_OPERATION &&
+          Input.ConditionalQuerySlot == 0 && !Input.ConditionalRenderDiscard);
+}
+
+int main(void)
+{
+    const PS4OGL_SYNC_POINT Point = {12, 31}, Empty = {0, 0};
+    const WAIT Poll[] = {
+        {PS4GPU_RING_GFX, 0, 0, 12, 12, STATUS_SUCCESS},
+        {PS4GPU_RING_SDMA0, 0, 0, 31, 30, STATUS_TIMEOUT},
+    };
+    const WAIT LongWait[] = {
+        {PS4GPU_RING_GFX, 1000, 1000, 12, 9, STATUS_IO_TIMEOUT},
+        {PS4GPU_RING_GFX, 1000, 1000, 12, 11, STATUS_IO_TIMEOUT},
+        {PS4GPU_RING_GFX, 1000, 399, 12, 12, STATUS_SUCCESS},
+        {PS4GPU_RING_SDMA0, 602, 601, 31, 31, STATUS_SUCCESS},
+    };
+    const WAIT Failed[] = {
+        {PS4GPU_RING_GFX, 0, 0, 12, 0, STATUS_DEVICE_NOT_READY},
+    };
+
+    TestWait(&Empty, 0, GL_CONDITION_SATISFIED, NULL, 0);
+    TestWait(&Point, 0, GL_WAIT_FAILED, NULL, 0);
+    Context.KmtDevice = &Context;
+    Context.LastGlSdmaFence = 31;
+    TestWait(&Point, 0, GL_TIMEOUT_EXPIRED, Poll, sizeof(Poll) / sizeof(*Poll));
+    CHECK(Context.CompletedGfxFence == 12 && Context.LastGlSdmaFence == 31);
+    TestWait(&Point, 3000000001ULL, GL_CONDITION_SATISFIED,
+             LongWait, sizeof(LongWait) / sizeof(*LongWait));
+    CHECK(Context.LastGlSdmaFence == 0);
+    TestWait(&Point, 0, GL_WAIT_FAILED, Failed, sizeof(Failed) / sizeof(*Failed));
+    TestOcclusion();
+    TestConditional();
+    return 0;
+}

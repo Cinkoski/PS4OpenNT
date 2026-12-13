@@ -1,0 +1,6 @@
+base/applications/cmdutils/ps4liveupdate/CMakeLists.txt
+base/applications/cmdutils/ps4liveupdate/ps4liveupdate.c
+base/applications/cmdutils/ps4videocaps/CMakeLists.txt
+base/applications/cmdutils/ps4videocaps/ps4videocaps.c
+modules/rostests/tests/usbport/run-hub-power-host.py
+sdk/include/libernt/libs/sound/softwarevolume.h

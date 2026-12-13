@@ -1,0 +1,74 @@
+; PROJECT:     LiberNT PlayStation 4 GPU Display Miniport
+; LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+; PURPOSE:     PnP WDDM display driver installation file for PS4 AMD
+;              Liverpool/Gladius GPUs
+; COPYRIGHT:   Copyright 2026 LiberNT Project
+
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%LiberNT%
+DriverVer=12/01/2026,1.0.0.0
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[Manufacturer]
+%AmdMfg%=AmdMfg,NTamd64
+
+[AmdMfg]
+%Ps4Gpu.9920.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9920
+%Ps4Gpu.9922.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9922
+%Ps4Gpu.9923.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9923
+%Ps4Gpu.9924.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9924
+
+[AmdMfg.NTamd64]
+%Ps4Gpu.9920.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9920
+%Ps4Gpu.9922.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9922
+%Ps4Gpu.9923.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9923
+%Ps4Gpu.9924.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9924
+
+[Ps4Gpu_Install]
+AddReg=Ps4Gpu_SoftwareSettings
+
+[Ps4Gpu_SoftwareSettings]
+HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,framebuf
+HKR,,VgaCompatible,%REG_DWORD%,0
+HKR,,UserModeDriverName,%REG_MULTI_SZ%,softgpuum.dll,ps4d3d11.dll,ps4d3d11.dll
+HKR,,UserModeDriverNameWow,%REG_MULTI_SZ%,softgpuum.dll,ps4d3d11.dll,ps4d3d11.dll
+HKR,,OpenGLDriverName,%REG_SZ%,ps4ogl.dll
+HKR,,OpenGLDriverNameWow,%REG_SZ%,mesa_gallium.dll
+HKR,,OpenGLVersion,%REG_DWORD%,1
+HKR,,OpenGLFlags,%REG_DWORD%,2
+HKR,,"Device Description",%REG_SZ%,"%Ps4Gpu.ServiceDesc%"
+HKR,,DriverDesc,%REG_SZ%,"%Ps4Gpu.ServiceDesc%"
+HKR,,"HardwareInformation.AdapterString",%REG_BINARY%,41,00,4D,00,44,00,20,00,50,00,6C,00,61,00,79,00,53,00,74,00,61,00,74,00,69,00,6F,00,6E,00,20,00,34,00,20,00,47,00,50,00,55,00,20,00,28,00,57,00,44,00,44,00,4D,00,29,00,00,00
+HKR,,"HardwareInformation.ChipType",%REG_BINARY%,41,00,4D,00,44,00,20,00,4C,00,69,00,76,00,65,00,72,00,70,00,6F,00,6F,00,6C,00,32,00,20,00,28,00,47,00,46,00,58,00,37,00,29,00,00,00
+HKR,,"HardwareInformation.DacType",%REG_BINARY%,49,00,6E,00,74,00,65,00,72,00,6E,00,61,00,6C,00,20,00,44,00,41,00,43,00,20,00,28,00,34,00,30,00,30,00,4D,00,48,00,7A,00,29,00,00,00
+HKR,,"HardwareInformation.BiosString",%REG_BINARY%,50,00,53,00,34,00,20,00,44,00,43,00,45,00,38,00,2F,00,47,00,46,00,58,00,37,00,00,00
+
+[Ps4Gpu_Install.Services]
+AddService=ps4gpu,0x00000002,Ps4Gpu_Service
+
+[Ps4Gpu_Service]
+DisplayName=%Ps4Gpu.ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=0
+ServiceBinary=%12%\ps4gpu.sys
+LoadOrderGroup=Video
+
+[Strings]
+LiberNT="LiberNT Project"
+AmdMfg="AMD"
+Ps4Gpu.9920.DeviceDesc="AMD Liverpool GPU [PlayStation 4] (WDDM)"
+Ps4Gpu.9922.DeviceDesc="AMD Liverpool+ GPU [PlayStation 4] (WDDM)"
+Ps4Gpu.9923.DeviceDesc="AMD Liverpool2 GPU [PlayStation 4 Slim] (WDDM)"
+Ps4Gpu.9924.DeviceDesc="AMD Gladius GPU [PlayStation 4 Pro] (WDDM)"
+Ps4Gpu.ServiceDesc="LiberNT PlayStation 4 GPU Display Driver"
+REG_MULTI_SZ=0x00010000
+REG_DWORD=0x00010001
+REG_SZ=0x00000000
+REG_BINARY=0x00000001

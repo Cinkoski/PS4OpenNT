@@ -1,0 +1,247 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL buffer mapping, explicit flush and copy errors
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APIENTRY
+#define GL_FALSE 0
+#define GL_TRUE 1
+#define GL_ARRAY_BUFFER 0x8892
+#define GL_COPY_WRITE_BUFFER 0x8f37
+#define GL_BUFFER_SIZE 0x8764
+#define GL_BUFFER_USAGE 0x8765
+#define GL_BUFFER_ACCESS 0x88bb
+#define GL_BUFFER_MAPPED 0x88bc
+#define GL_BUFFER_ACCESS_FLAGS 0x911f
+#define GL_BUFFER_MAP_LENGTH 0x9120
+#define GL_BUFFER_MAP_OFFSET 0x9121
+#define GL_INVALID_ENUM 0x0500
+#define GL_INVALID_VALUE 0x0501
+#define GL_INVALID_OPERATION 0x0502
+#define GL_OUT_OF_MEMORY 0x0505
+#define GL_READ_ONLY 0x88b8
+#define GL_WRITE_ONLY 0x88b9
+#define GL_READ_WRITE 0x88ba
+#define GL_MAP_READ_BIT 0x0001u
+#define GL_MAP_WRITE_BIT 0x0002u
+#define GL_MAP_INVALIDATE_RANGE_BIT 0x0004u
+#define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008u
+#define GL_MAP_FLUSH_EXPLICIT_BIT 0x0010u
+#define GL_MAP_UNSYNCHRONIZED_BIT 0x0020u
+#define HEAP_ZERO_MEMORY 0
+#define MoveMemory memmove
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef unsigned int GLenum, GLbitfield;
+typedef unsigned char GLboolean, UCHAR;
+typedef int BOOL, GLint;
+typedef int64_t GLint64;
+typedef const char *LPCSTR;
+#define FALSE 0
+#define TRUE 1
+typedef ptrdiff_t GLintptr, GLsizeiptr;
+typedef size_t SIZE_T;
+typedef void GLvoid;
+typedef struct
+{
+    UCHAR *Data;
+    SIZE_T Size, Capacity, MapOffset, MapLength;
+    GLbitfield MapFlags;
+    GLenum MapAccess, Usage;
+    GLboolean Mapped;
+} GL_BUFFER, *PPS4OGL_GL3_BUFFER;
+typedef struct
+{
+    GL_BUFFER Buffer, Destination;
+    GLenum Error;
+    BOOL InsideBeginEnd;
+} GL_STATE, *PPS4OGL_GL3_STATE;
+
+static GL_STATE Context = {.Buffer = {.Size = 32}, .Destination = {.Size = 16}};
+static unsigned Allocations;
+
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
+{
+    return &Context;
+}
+
+static PPS4OGL_GL3_BUFFER Ps4Gl3GetBoundBuffer(PPS4OGL_GL3_STATE state, GLenum target, const char *function)
+{
+    if (target != GL_ARRAY_BUFFER && target != GL_COPY_WRITE_BUFFER)
+    {
+        CHECK(function != NULL);
+        state->Error = GL_INVALID_ENUM;
+        return NULL;
+    }
+    return target == GL_ARRAY_BUFFER ? &state->Buffer : &state->Destination;
+}
+
+static BOOL Ps4Gl3InsideBeginEnd(PPS4OGL_GL3_STATE state)
+{
+    return state->InsideBeginEnd;
+}
+
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE state, GLenum error, const char *function)
+{
+    (void)function;
+    state->Error = error;
+}
+
+static void *GetProcessHeap(void)
+{
+    return NULL;
+}
+
+static void *HeapAlloc(void *heap, unsigned flags, SIZE_T size)
+{
+    (void)heap;
+    (void)flags;
+    Allocations++;
+    return calloc(1, size);
+}
+
+@map_range@
+@flush_range@
+@unmap_buffer@
+@copy_buffer@
+@get_parameter@
+@get_parameter_int@
+@get_parameter_int64@
+
+static void CheckError(GLenum error)
+{
+    CHECK(Context.Error == error);
+    Context.Error = 0;
+}
+
+static void CheckBufferQueries(GL_BUFFER *buffer)
+{
+    GLint value = -1;
+    GLint64 wide = -1;
+
+    Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_MAP_OFFSET, &wide);
+    CHECK(wide == 24);
+    Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_MAP_LENGTH, &wide);
+    CHECK(wide == 8);
+    Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_ACCESS_FLAGS, &wide);
+    CHECK(wide == (GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT));
+    CheckError(0);
+
+    if (SIZE_MAX > UINT32_MAX)
+    {
+        buffer->Size = (SIZE_T)UINT64_C(0x100000020);
+        Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &wide);
+        CHECK(wide == INT64_C(0x100000020));
+        Ps4Gl3_glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &value);
+        CHECK(value == INT_MAX);
+        buffer->Size = 32;
+    }
+
+    wide = -1;
+    Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, 0, &wide);
+    CHECK(wide == -1);
+    CheckError(GL_INVALID_ENUM);
+    Ps4Gl3_glGetBufferParameteri64v(0, GL_BUFFER_SIZE, &wide);
+    CHECK(wide == -1);
+    CheckError(GL_INVALID_ENUM);
+    Context.InsideBeginEnd = TRUE;
+    Ps4Gl3_glGetBufferParameteri64v(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &wide);
+    CHECK(wide == -1);
+    CheckError(GL_INVALID_OPERATION);
+    Context.InsideBeginEnd = FALSE;
+}
+
+int main(void)
+{
+    static const struct
+    {
+        GLintptr offset;
+        GLsizeiptr length;
+        GLbitfield flags;
+        GLenum error;
+    } invalid[] =
+    {
+        {4, 8, 0, GL_INVALID_OPERATION},
+        {4, 8, GL_MAP_WRITE_BIT | 0x40u, GL_INVALID_VALUE},
+        {4, 0, GL_MAP_WRITE_BIT, GL_INVALID_OPERATION},
+        {4, 8, GL_MAP_READ_BIT | GL_MAP_INVALIDATE_RANGE_BIT, GL_INVALID_OPERATION},
+        {4, 8, GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT, GL_INVALID_OPERATION},
+        {4, 8, GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT, GL_INVALID_OPERATION},
+        {4, 8, GL_MAP_READ_BIT | GL_MAP_FLUSH_EXPLICIT_BIT, GL_INVALID_OPERATION},
+        {28, 8, GL_MAP_WRITE_BIT, GL_INVALID_VALUE},
+    };
+    GL_BUFFER *buffer = &Context.Buffer;
+    UCHAR *data;
+    size_t i;
+
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        CHECK(Ps4Gl3_glMapBufferRange(GL_ARRAY_BUFFER, invalid[i].offset,
+                                      invalid[i].length, invalid[i].flags) == NULL);
+        CheckError(invalid[i].error);
+        CHECK(!buffer->Mapped && !buffer->MapFlags && !Allocations);
+    }
+
+    Ps4Gl3_glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 1);
+    CheckError(GL_INVALID_OPERATION);
+
+    data = Ps4Gl3_glMapBufferRange(GL_ARRAY_BUFFER, 24, 8, GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+    CHECK(data && data == buffer->Data + 24 && buffer->MapAccess == GL_WRITE_ONLY);
+    CheckError(0);
+    CHECK(Ps4Gl3_glMapBufferRange(GL_ARRAY_BUFFER, 0, 1, GL_MAP_WRITE_BIT) == NULL);
+    CheckError(GL_INVALID_OPERATION);
+    CHECK(buffer->Mapped && buffer->MapOffset == 24 && buffer->MapLength == 8);
+    CheckBufferQueries(buffer);
+
+    data[7] = 0xa5;
+    Ps4Gl3_glFlushMappedBufferRange(GL_ARRAY_BUFFER, 7, 1);
+    CheckError(0);
+    Ps4Gl3_glFlushMappedBufferRange(GL_ARRAY_BUFFER, 8, 1);
+    CheckError(GL_INVALID_VALUE);
+    CHECK(Ps4Gl3_glUnmapBuffer(GL_ARRAY_BUFFER));
+    CheckError(0);
+
+    data = Ps4Gl3_glMapBufferRange(GL_ARRAY_BUFFER, 31, 1, GL_MAP_READ_BIT);
+    CHECK(data && *data == 0xa5 && buffer->MapAccess == GL_READ_ONLY && Allocations == 1);
+    CheckError(0);
+    Ps4Gl3_glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 1);
+    CheckError(GL_INVALID_OPERATION);
+    Ps4Gl3_glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 31, 0, 1);
+    CheckError(GL_INVALID_OPERATION);
+    CHECK(Ps4Gl3_glUnmapBuffer(GL_ARRAY_BUFFER));
+    CheckError(0);
+
+    Ps4Gl3_glCopyBufferSubData(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER, 24, 25, 7);
+    CheckError(GL_INVALID_VALUE);
+    CHECK(buffer->Data[31] == 0xa5);
+
+    Ps4Gl3_glCopyBufferSubData(GL_ARRAY_BUFFER, GL_ARRAY_BUFFER, 31, 30, 1);
+    CheckError(0);
+    CHECK(buffer->Data[30] == 0xa5);
+
+    data = Ps4Gl3_glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, 1, GL_MAP_WRITE_BIT);
+    CHECK(data && *data == 0);
+    CheckError(0);
+    Ps4Gl3_glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 31, 0, 1);
+    CheckError(GL_INVALID_OPERATION);
+    CHECK(*data == 0);
+    CHECK(Ps4Gl3_glUnmapBuffer(GL_COPY_WRITE_BUFFER));
+    CheckError(0);
+    Ps4Gl3_glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 31, 0, 1);
+    CheckError(0);
+    CHECK(Context.Destination.Data[0] == 0xa5);
+
+    free(Context.Destination.Data);
+    free(buffer->Data);
+    return 0;
+}

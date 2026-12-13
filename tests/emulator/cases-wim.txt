@@ -1,0 +1,4 @@
+# Long test: full LiberNT boot.wim in the initramfs (make test-wim).
+# OVMF reference: "Loading files... 1..100%", then ExitBootServices and the
+# kernel draws only on GOP - so the serial log ends after loading.
+stub-wim        -c ../build/boot_wim.cpio -m 4G -s 900 -e 'Loading files.*100%' -f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|RAM disk source was not found'

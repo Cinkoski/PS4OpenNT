@@ -1,0 +1,202 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 OpenGL pixel shader routing and MRT surface bounds
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <GL/gl.h>
+
+#define _In_
+#define _In_opt_
+#define _Out_
+#define _Inout_
+#define TRUE 1
+#define FALSE 0
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define CopyMemory memcpy
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef int BOOLEAN;
+typedef int BOOL;
+typedef int32_t LONG;
+typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONGLONG, *PULONGLONG;
+typedef void VOID;
+typedef void *PVOID;
+typedef uint8_t UCHAR;
+typedef uint16_t USHORT;
+
+#include <ps4/ps4gpu_uapi.h>
+
+@mrt_regs@
+@blend_regs@
+@interp_regs@
+@hw_dim@
+@wddm_raster_dim@
+@cb_format@
+
+typedef struct
+{
+    ULONG ExportMask;
+    PS4GPU_MRT_TARGET Rtvs[PS4GPU_MRT_MAX_TARGETS - 1];
+} PS4_WDDM_3D_MRT;
+
+typedef struct
+{
+    ULONG regs[0x400];
+    ULONG next, remaining, coher;
+} PS4_IB_BUILDER, *PPS4_IB_BUILDER;
+
+static void Ps4IbSetContextRegSeq(PPS4_IB_BUILDER ib, ULONG reg, ULONG count)
+{
+    CHECK(!ib->remaining && reg >= 0xA000 && reg + count <= 0xA400);
+    ib->remaining = count;
+    ib->next = reg - 0xA000;
+}
+
+static void Ps4IbWrite(PPS4_IB_BUILDER ib, ULONG value)
+{
+    CHECK(ib->remaining);
+    ib->regs[ib->next++] = value;
+    --ib->remaining;
+}
+
+static void Ps4IbSetContextReg(PPS4_IB_BUILDER ib, ULONG reg, ULONG value)
+{
+    Ps4IbSetContextRegSeq(ib, reg, 1);
+    Ps4IbWrite(ib, value);
+}
+
+static void Ps4IbEventWrite(PPS4_IB_BUILDER ib, ULONG event, ULONG index)
+{
+    CHECK(!ib->remaining && event && index <= 4);
+}
+
+static void Ps4IbSurfaceSync(PPS4_IB_BUILDER ib, ULONG coher) { ib->coher = coher; }
+@map_native_blend_factor@
+@map_gl_blend_factor@
+@pack_gl_blend_factors@
+static ULONG Ps4WddmMapBlendOp(ULONG op) { return op; }
+static ULONG Ps4FloatToBits(float f)
+{
+    ULONG bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+static BOOLEAN Ps4WddmMapCbFormat(ULONG format, PS4_WDDM_CB_FMT *out)
+{
+    CHECK(format == PS4_3D_FMT_B8G8R8A8_UNORM);
+    memset(out, 0, sizeof(*out));
+    out->Bpp = 4;
+    return TRUE;
+}
+
+@color_blend@
+@valid_raster_extent@
+@surface_tiles@
+@native_mrt_span@
+@emit_color_target@
+@mrt_exports@
+@emit_mrt@
+@pixel_interpolation@
+@post_flush@
+@mrt_span@
+
+static void check_pixel_interpolation(PPS4_IB_BUILDER ib)
+{
+    PS4_WDDM_3D_CMD cmd = {0};
+    cmd.Vs.ParamCount = 2;
+    cmd.Ps.ParamCount = 2;
+    cmd.Ps.PsInputEna = PS4_3D_PS_IN_LINEAR_CENTER;
+    cmd.Ps.PsInputCntl[0] = PS4_3D_PS_CNTL_FLAT_SHADE;
+    cmd.Ps.PsInputCntl[1] = 1;
+    Ps4WddmEmitPixelInterpolation(ib, &cmd, TRUE);
+    CHECK(ib->regs[0x1b3] == 0x20 && ib->regs[0x1b4] == 0x20 && ib->regs[0x1b5] == 1);
+    CHECK(ib->regs[0x1b6] == 2 && ib->regs[0x191] == 0x400 && ib->regs[0x192] == 1);
+
+    Ps4WddmEmitPixelInterpolation(ib, &cmd, FALSE);
+    CHECK(ib->regs[0x1b3] == 2 && ib->regs[0x1b4] == 2 && ib->regs[0x1b5] == 0);
+    CHECK(ib->regs[0x1b6] == 1 && ib->regs[0x191] == 0);
+}
+
+static void check_constant_alpha(PPS4_IB_BUILDER ib)
+{
+    const GLfloat rgba[4] = {0.25f, 0.5f, 0.75f, 0.125f};
+    PS4_WDDM_3D_CMD cmd = {0};
+    cmd.BlendOp = PS4_3D_BLEND_OP_ADD;
+
+    CHECK(Ps4OglPackProgBlendFactors(&cmd, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_COLOR,
+                                    GL_ONE, GL_ONE_MINUS_CONSTANT_ALPHA, rgba, TRUE));
+    CHECK(Ps4WddmEmitRtv(ib, 0, 0x10000, PS4_3D_FMT_B8G8R8A8_UNORM, 32, 24, 256,
+                         0xf, TRUE, FALSE, &cmd, NULL));
+    CHECK((ib->regs[0x1e0] & 0x1f) == 0x13 && ((ib->regs[0x1e0] >> 8) & 0x1f) == 0x0e &&
+          ((ib->regs[0x1e0] >> 24) & 0x1f) == 0x14);
+    CHECK(ib->regs[0x105] == Ps4FloatToBits(rgba[0]) && ib->regs[0x108] == Ps4FloatToBits(rgba[3]));
+
+    CHECK(Ps4OglPackProgBlendFactors(&cmd, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ONE,
+                                    GL_CONSTANT_COLOR, GL_ZERO, rgba, FALSE));
+    CHECK(cmd.SrcBlend == PS4_3D_BLEND_INV_BLEND_FACTOR && cmd.SrcBlendAlpha == PS4_3D_BLEND_BLEND_FACTOR);
+    CHECK(cmd.BlendFactor[0] == rgba[3] && cmd.BlendFactor[1] == rgba[3] && cmd.BlendFactor[2] == rgba[3]);
+    CHECK(!Ps4OglPackProgBlendFactors(&cmd, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_COLOR,
+                                     GL_ONE, GL_ZERO, rgba, FALSE));
+}
+
+int main(void)
+{
+    PS4_IB_BUILDER capture = {0};
+    PPS4_IB_BUILDER ib = &capture;
+    PS4_WDDM_3D_MRT mrt = {0};
+    PS4_WDDM_3D_CMD cmd = {0};
+    ULONG spi, shader;
+    ULONGLONG bytes;
+
+    check_pixel_interpolation(ib);
+    check_constant_alpha(ib);
+
+    /* A slot-7-only shader still has just one SPI export allocated. */
+    Ps4WddmMrtExportFormats(0x80, 0, 0, FALSE, &spi, &shader);
+    CHECK(spi == 9 && shader == 0xf0000000u);
+    Ps4WddmMrtExportFormats(0, 0, 0, FALSE, &spi, &shader);
+    CHECK(spi == 1 && shader == 0);
+    Ps4WddmMrtExportFormats(0, 0, 0, TRUE, &spi, &shader);
+    CHECK(spi == 0 && shader == 0);
+
+    mrt.ExportMask = 0x85;
+    Ps4WddmMrtExportFormats(mrt.ExportMask, 0, 0, FALSE, &spi, &shader);
+    CHECK(spi == 0x999 && shader == 0xf0000f0fu);
+    mrt.Rtvs[0] = (PS4GPU_MRT_TARGET){0x10000, PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 0xf, TRUE};
+    mrt.Rtvs[1] = (PS4GPU_MRT_TARGET){0x20000, PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 3, TRUE};
+    mrt.Rtvs[6] = (PS4GPU_MRT_TARGET){0x30000, PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 8, FALSE};
+    cmd.BlendFactor[0] = 0.5f;
+    CHECK(Ps4WddmEmitMrt(ib, &mrt, &cmd, FALSE, shader));
+    CHECK(ib->regs[0x08e] == 0x80000300u && ib->regs[0x08f] == 0xf0000f0fu);
+    CHECK(ib->regs[0x327] == 0 && ib->regs[0x336] == 0x200 && ib->regs[0x381] == 0x300);
+    CHECK(ib->regs[0x383] == 31 && ib->regs[0x105] == 0x3f000000);
+    CHECK((ib->regs[0x1e2] & 0x40000000u) != 0 && ib->regs[0x1e7] == 0);
+    Ps4WddmEmitPostFlush(ib, 0x84, TRUE);
+    CHECK((ib->coher & 0x7fc0u) == 0x6100u);
+
+    cmd.Version = PS4_WDDM_3D_CMD_VERSION_MRT;
+    cmd.Op = PS4_3D_OP_DRAW;
+    cmd.Mrt.Fp16Mask = 0x04;
+    cmd.Mrt.Rtvs[1].Blend.SrcBlend = PS4_3D_BLEND_SRC_COLOR;
+    Ps4WddmMrtExportFormats(mrt.ExportMask, cmd.Mrt.Fp16Mask, 0, FALSE, &spi, &shader);
+    CHECK(spi == 0x949 && shader == 0xf0000f0fu);
+    CHECK(Ps4WddmEmitMrt(ib, &mrt, &cmd, FALSE, shader));
+    CHECK(ib->regs[0x383] == 24 && (ib->regs[0x1e2] & 0x1fu) == 2);
+
+    CHECK(Ps4HwMrtTargetSpan(PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 0xf, TRUE, &bytes) && bytes == 8192);
+    CHECK(!Ps4HwMrtTargetSpan(PS4_3D_FMT_B8G8R8A8_UNORM, 65, 25, 256, 0xf, TRUE, &bytes));
+    CHECK(!Ps4HwMrtTargetSpan(PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 129, 0xf, TRUE, &bytes));
+    CHECK(!Ps4HwMrtTargetSpan(PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 0x10, FALSE, &bytes));
+    CHECK(!Ps4HwMrtTargetSpan(PS4_3D_FMT_B8G8R8A8_UNORM, 32, 25, 256, 0xf, 2, &bytes));
+    CHECK(!Ps4HwMrtTargetSpan(PS4_3D_FMT_R8G8B8A8_UNORM, 32, 25, 256, 0xf, FALSE, &bytes));
+    return 0;
+}

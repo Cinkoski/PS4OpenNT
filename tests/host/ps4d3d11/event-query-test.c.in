@@ -1,0 +1,663 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 D3D11 batch query readiness and submission failure
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APIENTRY
+#define TRUE 1
+#define FALSE 0
+#define S_OK 0
+#define E_FAIL (-1)
+#define E_OUTOFMEMORY (-2)
+#define E_NOTIMPL (-6)
+#define E_INVALIDARG (-7)
+#define ERROR_INVALID_DATA 13
+#define HRESULT_FROM_WIN32(error) (-(error))
+#define D3DDDIERR_DEVICEREMOVED (-3)
+#define PS4_DXGI_DDI_ERR_WASSTILLDRAWING (-4)
+#define DXGI_ERROR_WAS_STILL_DRAWING (-5)
+#define FAILED(hr) ((hr) < 0)
+#define SUCCEEDED(hr) (!FAILED(hr))
+#define D3D10_DDI_GET_DATA_DO_NOT_FLUSH 1
+#define PS4_D3D11_PAGE_SIZE 4096
+#define ZeroMemory(ptr, size) memset(ptr, 0, size)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef void VOID;
+typedef int BOOL, HRESULT;
+typedef unsigned int UINT, D3DKMT_HANDLE;
+typedef uint64_t UINT64;
+typedef unsigned char BYTE;
+typedef uint32_t ULONG;
+typedef int32_t LONG;
+typedef float FLOAT;
+typedef uint64_t ULONGLONG;
+typedef BOOL BOOLEAN;
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#include <stddef.h>
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+typedef struct { int64_t QuadPart; } LARGE_INTEGER;
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HQUERY;
+typedef struct { VOID *handle; } D3D10DDI_HRTDEVICE;
+typedef struct { D3DKMT_HANDLE hAllocation; BOOL WriteOperation; } D3DDDI_ALLOCATIONLIST;
+typedef struct
+{
+    UINT CommandLength, CommandOffset, NumAllocations, NumPatchLocations;
+    VOID *hContext;
+    BYTE *pNewCommandBuffer;
+    UINT NewCommandBufferSize, NewAllocationListSize, NewPatchLocationListSize;
+    D3DDDI_ALLOCATIONLIST *pNewAllocationList;
+    VOID *pNewPatchLocationList;
+} D3DDDICB_RENDER;
+enum
+{
+    D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
+    D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT, D3D10DDI_QUERY_PIPELINESTATS,
+    D3D11DDI_QUERY_PIPELINESTATS
+};
+typedef struct { UINT64 Frequency; BOOL Disjoint; } D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT;
+typedef struct { UINT64 IAVertices, IAPrimitives, VSInvocations, GSInvocations, GSPrimitives,
+    CInvocations, CPrimitives, PSInvocations, HSInvocations, DSInvocations, CSInvocations; }
+    D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS, D3D11_DDI_QUERY_DATA_PIPELINE_STATISTICS;
+typedef struct _PS4_D3D11_EVENT_BATCH
+{
+    struct _PS4_D3D11_EVENT_BATCH *Next;
+    D3DKMT_HANDLE Allocation;
+    UINT References;
+    HRESULT Error;
+} PS4_D3D11_EVENT_BATCH;
+typedef struct _PS4_D3D11_QUERY
+{
+    UINT Type;
+    BOOL Active, Ended;
+    PS4_D3D11_EVENT_BATCH *EventBatch;
+    HRESULT EventError;
+    UINT64 StartVertices, EndVertices, StartPrimitives, EndPrimitives;
+    UINT64 FirstSample, EndSample, SamplesPassed, GpuTimestamp;
+    UINT64 StartCsInvocations, EndCsInvocations;
+    PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
+    HRESULT SampleError;
+    D3DKMT_HANDLE PredicateAllocation;
+    UINT64 PredicateBatch;
+    BOOL PredicateReady;
+    struct _PS4_D3D11_QUERY *NextSampleQuery;
+    LARGE_INTEGER Timestamp;
+} PS4_D3D11_QUERY;
+typedef struct _PS4_D3D11_QUERY_PAGE
+{
+    struct _PS4_D3D11_QUERY_PAGE *Next;
+    D3DKMT_HANDLE Allocation;
+    UINT64 Batch, FirstSample, PredicateReadBatch;
+    UINT Count, NoPixelShaderSamples;
+    HRESULT Error;
+} PS4_D3D11_QUERY_PAGE;
+typedef struct
+{
+    PS4_D3D11_QUERY_PAGE *Head, *Tail, *Spare;
+    PS4_D3D11_QUERY *Queries;
+    UINT64 Samples;
+    UINT ActiveQueries;
+} PS4_D3D11_QUERY_STREAM;
+typedef struct
+{
+    UINT CommandOffset, CommandBufferSize, ActiveOcclusionQueries;
+    UINT AllocationCount, AllocationListSize, PatchLocationCount, PatchLocationListSize;
+    UINT64 CurrentBatch, TotalVertices, TotalPrimitives, TotalCsInvocations;
+    VOID *hContext, *pPatchLocationList;
+    BYTE *pCommandBuffer;
+    D3DDDI_ALLOCATIONLIST *pAllocationList;
+    D3D10DDI_HRTDEVICE hRTDevice;
+    struct { HRESULT (*pfnRenderCb)(VOID *, D3DDDICB_RENDER *); } KTCallbacks;
+    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps;
+    BOOL HasHardwarePipelineStats;
+    BOOL HasGpuPredication, PredicateValue;
+    UINT ExperimentalTimestampHz;
+    PS4_D3D11_QUERY *PredicationQuery;
+    PS4_D3D11_EVENT_BATCH *QueuedEventBatch, *LastEventBatch, *SpareEventBatches;
+    HRESULT LastEventError;
+    BOOL SoBatchQueued;
+    HRESULT SoWriteError;
+} PS4_D3D11_DEVICE;
+
+static PS4_D3D11_DEVICE Device;
+static PS4_D3D11_QUERY Queries[3];
+static D3DDDI_ALLOCATIONLIST AllocationList[6];
+static PS4_WDDM_3D_CMD Commands[3];
+static struct { D3DKMT_HANDLE Allocation; UINT Offset, Command; BOOL Write; } Patches[6];
+static UINT64 Pages[8][PS4_D3D11_PAGE_SIZE / sizeof(UINT64)];
+static HRESULT Error, SubmitResult, LockResult, AllocationResult;
+static UINT Submits, Locks, Unlocks, Allocations, Completed, LastWrite[8];
+static UINT Deallocations, SubmitAtDeallocation;
+static BOOL SkipTimestampWrites;
+static UINT64 TimestampBase;
+
+static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
+{
+    CHECK(dev == &Device);
+    Error = hr;
+}
+
+static VOID *Ps4Alloc(size_t size) { return calloc(1, size); }
+static VOID Ps4Free(VOID *ptr) { free(ptr); }
+static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
+{
+    CHECK(dev == &Device && alloc != 0);
+    ++Deallocations;
+    SubmitAtDeallocation = Submits;
+}
+
+static HRESULT Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *dev, UINT size,
+        D3DKMT_HANDLE *alloc, UINT *aligned)
+{
+    CHECK(dev == &Device && size == PS4_D3D11_PAGE_SIZE && !aligned);
+    if (FAILED(AllocationResult))
+        return AllocationResult;
+    CHECK(Allocations < sizeof(LastWrite) / sizeof(*LastWrite) - 1);
+    *alloc = ++Allocations;
+    return S_OK;
+}
+
+static HRESULT Render(VOID *device, D3DDDICB_RENDER *render)
+{
+    CHECK(device == &Device && render->hContext == &Device &&
+            render->CommandLength == Device.CommandOffset && render->CommandOffset == 0);
+    ++Submits;
+    if (FAILED(SubmitResult))
+        return SubmitResult;
+    CHECK(render->NumAllocations <= sizeof(AllocationList) / sizeof(*AllocationList));
+    for (UINT i = 0; i < render->NumAllocations; ++i)
+    {
+        D3DKMT_HANDLE alloc = AllocationList[i].hAllocation;
+        CHECK(AllocationList[i].WriteOperation && alloc >= 1 && alloc <= Allocations);
+        LastWrite[alloc] = Submits;
+    }
+    if (Device.ExperimentalTimestampHz && !SkipTimestampWrites)
+    {
+        for (UINT i = 0; i < render->NumPatchLocations; ++i)
+        {
+            CHECK(Commands[i].Op == PS4_3D_OP_TIMESTAMP);
+            Pages[Patches[i].Allocation][Patches[i].Offset / sizeof(UINT64)] =
+                (TimestampBase ? TimestampBase : 100 * Submits) + i;
+        }
+    }
+    render->NewAllocationListSize = sizeof(AllocationList) / sizeof(*AllocationList);
+    render->pNewAllocationList = AllocationList;
+    render->pNewCommandBuffer = (BYTE *)Commands;
+    render->NewCommandBufferSize = sizeof(Commands);
+    render->NewPatchLocationListSize = sizeof(Patches) / sizeof(*Patches);
+    return S_OK;
+}
+
+static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
+        BOOL read_only, BOOL write_only, BOOL do_not_wait, BOOL ignore_sync, VOID **data)
+{
+    CHECK(dev == &Device && alloc >= 1 && alloc <= Allocations &&
+            read_only != write_only && do_not_wait && !ignore_sync);
+    if (data)
+        *data = Pages[alloc];
+    ++Locks;
+    return FAILED(LockResult) ? LockResult :
+        LastWrite[alloc] <= Completed ? S_OK : DXGI_ERROR_WAS_STILL_DRAWING;
+}
+
+static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
+{
+    CHECK(dev == &Device && LastWrite[alloc] <= Completed && SUCCEEDED(LockResult));
+    ++Unlocks;
+}
+
+static BOOL Ps4IsWasStillDrawing(HRESULT hr)
+{
+    return hr == PS4_DXGI_DDI_ERR_WASSTILLDRAWING || hr == DXGI_ERROR_WAS_STILL_DRAWING;
+}
+
+static void QueryPerformanceCounter(LARGE_INTEGER *counter) { counter->QuadPart = 1000; }
+static void QueryPerformanceFrequency(LARGE_INTEGER *freq) { freq->QuadPart = 10000000; }
+static void OutputDebugStringA(const char *msg) { (void)msg; }
+
+@Ps4AddAllocationRef@
+@Ps4TrimQueryPages@
+@Ps4FailQueryPages@
+@Ps4AcquireEventBatch@
+@Ps4ReleaseEventBatch@
+@Ps4FlushCommandBuffer@
+@Ps4EnsureCommandSpace@
+@Ps4IsOcclusionQuery@
+@Ps4IsBatchFencedQuery@
+@Ps4GetQueryStream@
+@Ps4UnlinkSampleQuery@
+@Ps4AcquireQueryPage@
+
+static void Ps4InitCmdHeader(PS4_WDDM_3D_CMD *cmd, UINT op)
+{
+    *cmd = (PS4_WDDM_3D_CMD){.Op = op};
+}
+
+static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT command, UINT field,
+    D3DKMT_HANDLE alloc, UINT offset, BOOL write)
+{
+    UINT index = dev->PatchLocationCount++;
+    CHECK(command % sizeof(*Commands) == 0 && command < sizeof(Commands));
+    CHECK(index < sizeof(Patches) / sizeof(*Patches) && offset % sizeof(ULONG) == 0);
+    CHECK(field == (write ? FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress) :
+                            FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress)) ||
+          (!write && field == PS4_WDDM_3D_CMD_PREDICATE_PATCH_OFFSET(&Commands[command / sizeof(*Commands)])));
+    (void)Ps4AddAllocationRef(dev, alloc, write);
+    Patches[index].Allocation = alloc;
+    Patches[index].Offset = offset;
+    Patches[index].Command = command;
+    Patches[index].Write = write;
+}
+
+@Ps4RecordQuerySample@
+@Ps4AccumulatePipelineStats@
+@Ps4QueryPageSlice@
+@Ps4ReadQuerySamples@
+@Ps4QueuePredicateResult@
+@Ps4PatchDrawPredicate@
+@Ps4SetPredication@
+@Ps4DestroyQuery@
+@Ps4QueryBegin@
+@Ps4QueryEnd@
+@Ps4ReadQueryFence@
+@Ps4QueryGetData@
+
+static void Destroy(UINT i)
+{
+    Ps4DestroyQuery((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]});
+    Queries[i] = (PS4_D3D11_QUERY){.Type = D3D10DDI_QUERY_EVENT};
+}
+
+static void Reset(void)
+{
+    UINT i;
+    for (i = 0; i < sizeof(Queries) / sizeof(*Queries); ++i)
+        Destroy(i);
+    Ps4ReleaseEventBatch(&Device, Device.LastEventBatch);
+    Ps4ReleaseEventBatch(&Device, Device.QueuedEventBatch);
+    i = 0;
+    while (Device.SpareEventBatches)
+    {
+        PS4_D3D11_EVENT_BATCH *batch = Device.SpareEventBatches;
+        Device.SpareEventBatches = batch->Next;
+        Ps4Free(batch);
+        ++i;
+    }
+    while (Device.Timestamps.Spare)
+    {
+        PS4_D3D11_QUERY_PAGE *page = Device.Timestamps.Spare;
+        Device.Timestamps.Spare = page->Next;
+        Ps4Free(page);
+        ++i;
+    }
+    CHECK(i + Deallocations == Allocations);
+    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 1, .hContext = &Device,
+        .hRTDevice = {&Device}, .pCommandBuffer = (BYTE *)Commands, .CommandBufferSize = sizeof(Commands),
+        .PatchLocationListSize = sizeof(Patches) / sizeof(*Patches),
+        .pAllocationList = AllocationList, .AllocationListSize = sizeof(AllocationList) / sizeof(*AllocationList),
+        .KTCallbacks = {Render}};
+    Error = SubmitResult = LockResult = AllocationResult = S_OK;
+    SkipTimestampWrites = FALSE;
+    TimestampBase = 0;
+    Submits = Locks = Unlocks = Allocations = Completed = 0;
+    Deallocations = SubmitAtDeallocation = 0;
+    ZeroMemory(LastWrite, sizeof(LastWrite));
+}
+
+static void End(UINT i)
+{
+    Ps4QueryEnd((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]});
+}
+
+static void Begin(UINT i)
+{
+    Ps4QueryBegin((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]});
+}
+
+static HRESULT GetData(UINT i, BOOL *data, UINT flags)
+{
+    Error = S_OK;
+    Ps4QueryGetData((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]},
+            data, data ? sizeof(*data) : 0, flags);
+    return Error;
+}
+
+static void CheckDeferredQueries(void)
+{
+    static const UINT types[] = {D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT,
+        D3D10DDI_QUERY_PIPELINESTATS, D3D11DDI_QUERY_PIPELINESTATS};
+    UINT i;
+
+    for (i = 0; i < sizeof(types) / sizeof(*types); ++i)
+    {
+        Reset();
+        Queries[0].Type = types[i];
+        CHECK(GetData(0, NULL, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+        Device.CommandOffset = 32;
+        End(0);
+        CHECK(GetData(0, NULL, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+        CHECK(!Submits && !Locks && Device.CommandOffset == 32);
+        CHECK(GetData(0, NULL, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && Submits == 1 && Locks == 1);
+        Completed = 1;
+        CHECK(GetData(0, NULL, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == S_OK && Unlocks == 1);
+    }
+}
+
+static HRESULT GetTimestamp(UINT i, UINT64 *ticks, UINT flags)
+{
+    Error = S_OK;
+    Ps4QueryGetData((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]},
+            ticks, sizeof(*ticks), flags);
+    return Error;
+}
+
+static HRESULT GetDisjoint(UINT i, D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT *data)
+{
+    Error = S_OK;
+    Ps4QueryGetData((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]},
+            data, sizeof(*data), D3D10_DDI_GET_DATA_DO_NOT_FLUSH);
+    return Error;
+}
+
+static void CheckHardwareTimestamps(void)
+{
+    UINT64 ticks = 0x1212;
+    D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {0};
+
+    Reset();
+    Device.ExperimentalTimestampHz = 27000000;
+    Queries[0].Type = Queries[1].Type = D3D10DDI_QUERY_TIMESTAMP;
+    Queries[2].Type = D3D10DDI_QUERY_TIMESTAMPDISJOINT;
+    CHECK(GetTimestamp(0, &ticks, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && ticks == 0x1212);
+    End(0);
+    End(1);
+    CHECK(Device.CommandOffset == 2 * sizeof(PS4_WDDM_3D_CMD));
+    CHECK(Device.AllocationCount == 1 && Patches[0].Offset == 0 && Patches[1].Offset == 8);
+    CHECK(GetTimestamp(0, &ticks, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+    CHECK(!Submits && ticks == 0x1212);
+    CHECK(GetTimestamp(0, &ticks, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && Submits == 1);
+    Completed = 1;
+    CHECK(GetTimestamp(1, &ticks, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == S_OK && ticks == 101);
+    CHECK(GetData(0, NULL, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == S_OK);
+    CHECK(GetTimestamp(0, &ticks, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == S_OK && ticks == 100);
+    CHECK(!Device.Timestamps.Head && Device.Timestamps.Spare);
+    End(2);
+    CHECK(GetDisjoint(2, &disjoint) == S_OK && disjoint.Frequency == 27000000 && disjoint.Disjoint);
+
+    End(0);
+    SkipTimestampWrites = TRUE;
+    Completed = 2;
+    CHECK(GetTimestamp(0, &ticks, 0) == D3DDDIERR_DEVICEREMOVED && ticks == 100);
+    CHECK(!Device.Timestamps.Head);
+    End(1);
+    SubmitResult = DXGI_ERROR_WAS_STILL_DRAWING;
+    CHECK(GetTimestamp(1, &ticks, 0) == D3DDDIERR_DEVICEREMOVED && ticks == 100);
+}
+
+static void CheckDisjointLifecycle(void)
+{
+    const UINT pending = D3D10_DDI_GET_DATA_DO_NOT_FLUSH;
+    UINT64 first = 0, last = 0;
+    D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {123, FALSE};
+
+    Reset();
+    Device.ExperimentalTimestampHz = 100000000;
+    Queries[0].Type = Queries[1].Type = D3D10DDI_QUERY_TIMESTAMP;
+    Queries[2].Type = D3D10DDI_QUERY_TIMESTAMPDISJOINT;
+    Begin(2);
+    End(0);
+    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+    Completed = 1;
+    CHECK(GetTimestamp(0, &first, pending) == S_OK && first == 100);
+    Begin(1); /* Timestamp Begin is ignored; End queues the sample. */
+    End(1);
+    End(0);
+    End(0); /* Replace the unread sample. */
+    Destroy(1);
+    End(2);
+    CHECK(GetDisjoint(2, &disjoint) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING &&
+          disjoint.Frequency == 123 && !disjoint.Disjoint);
+    CHECK(Submits == 1);
+    TimestampBase = 50; /* Model the counter moving backwards across submissions. */
+    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+    CHECK(GetTimestamp(0, &last, pending) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !last);
+    Completed = 2;
+    CHECK(GetTimestamp(0, &last, pending) == S_OK && last == 52 && last < first);
+    CHECK(!Device.Timestamps.Head && !Device.Timestamps.Queries);
+    CHECK(GetDisjoint(2, &disjoint) == S_OK &&
+          disjoint.Frequency == Device.ExperimentalTimestampHz && disjoint.Disjoint);
+    Begin(2);
+    CHECK(GetData(2, NULL, pending) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+    End(2);
+    CHECK(GetData(2, NULL, pending) == S_OK);
+}
+
+static void CheckTimestampSourceAndValidity(void)
+{
+    const UINT pending = D3D10_DDI_GET_DATA_DO_NOT_FLUSH;
+    D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT disjoint;
+    UINT64 ticks;
+
+    for (UINT source = 0; source < 2; ++source)
+    {
+        Reset();
+        /* Keep the frequency identical to QPC; the raw ticks and packets still differ. */
+        Device.ExperimentalTimestampHz = source ? 10000000 : 0;
+        Queries[0].Type = D3D10DDI_QUERY_TIMESTAMP;
+        Queries[1].Type = D3D10DDI_QUERY_TIMESTAMPDISJOINT;
+        Begin(1);
+        End(0);
+        End(1);
+        if (source)
+        {
+            CHECK(Device.CommandOffset == sizeof(*Commands) && Commands[0].Op == PS4_3D_OP_TIMESTAMP);
+            CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+            Completed = 1;
+        }
+        else
+            CHECK(!Device.CommandOffset && !Device.PatchLocationCount);
+        CHECK(GetTimestamp(0, &ticks, pending) == S_OK && ticks == (source ? 100 : 1000));
+        CHECK(GetDisjoint(1, &disjoint) == S_OK && disjoint.Frequency == 10000000 &&
+              disjoint.Disjoint == (BOOL)source);
+    }
+
+    for (UINT failedSubmit = 0; failedSubmit < 2; ++failedSubmit)
+    {
+        Reset();
+        Device.ExperimentalTimestampHz = 100000000;
+        Queries[0].Type = D3D10DDI_QUERY_TIMESTAMP;
+        Queries[1].Type = D3D10DDI_QUERY_TIMESTAMPDISJOINT;
+        Begin(1);
+        End(0);
+        End(1);
+        SkipTimestampWrites = TRUE;
+        SubmitResult = failedSubmit ? E_FAIL : S_OK;
+        CHECK(Ps4FlushCommandBuffer(&Device) == SubmitResult);
+        Completed = 1;
+        disjoint = (D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT){123, FALSE};
+        if (failedSubmit)
+            CHECK(GetDisjoint(1, &disjoint) == D3DDDIERR_DEVICEREMOVED &&
+                  disjoint.Frequency == 123 && !disjoint.Disjoint);
+        else
+            CHECK(GetDisjoint(1, &disjoint) == S_OK && disjoint.Disjoint &&
+                  disjoint.Frequency == Device.ExperimentalTimestampHz);
+        ticks = 123;
+        CHECK(GetTimestamp(0, &ticks, pending) == D3DDDIERR_DEVICEREMOVED && ticks == 123);
+    }
+}
+
+static void CheckPredicateLifecycle(void)
+{
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HQUERY predicate = {&Queries[0]};
+
+    Reset();
+    Device.HasGpuPredication = TRUE;
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+    Begin(0);
+    Begin(0);
+    CHECK(Device.Occlusion.ActiveQueries == 1);
+    Error = S_OK;
+    Ps4SetPredication(device, predicate, TRUE);
+    CHECK(Error == E_INVALIDARG && !Device.PredicationQuery);
+    Destroy(0);
+    CHECK(!Device.PredicationQuery && !Device.Occlusion.Queries && !Device.Occlusion.ActiveQueries);
+
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+    Begin(0);
+    End(0);
+    CHECK(Queries[0].PredicateReady && !Submits);
+    Begin(0);
+    CHECK(!Queries[0].PredicateReady);
+    End(0);
+    CHECK(Queries[0].PredicateReady && !Submits);
+    Ps4SetPredication(device, predicate, FALSE);
+    CHECK(Device.PredicationQuery == &Queries[0] && !Device.PredicateValue);
+    Error = S_OK;
+    Begin(0);
+    CHECK(Error == E_INVALIDARG && Device.PredicationQuery == &Queries[0] &&
+          Queries[0].PredicateReady && Queries[0].Ended);
+    Device.HasGpuPredication = FALSE;
+    Ps4SetPredication(device, (D3D10DDI_HQUERY){0}, FALSE);
+    CHECK(!Device.PredicationQuery);
+    Ps4SetPredication(device, predicate, FALSE);
+    CHECK(Error == E_NOTIMPL && !Device.PredicationQuery);
+    Device.HasGpuPredication = TRUE;
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSION;
+    Error = S_OK;
+    Ps4SetPredication(device, predicate, FALSE);
+    CHECK(Error == E_INVALIDARG && !Device.PredicationQuery);
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+    Destroy(0);
+    CHECK(!Device.PredicationQuery && !Device.Occlusion.Queries && !Device.Occlusion.ActiveQueries);
+    CHECK(Submits == 1 && !Device.CommandOffset && Deallocations == 1 && SubmitAtDeallocation == 1);
+}
+
+static void CheckQueryPageSlices(void)
+{
+    const PS4_D3D11_QUERY_PAGE pages[] = {
+        {.FirstSample = 9, .Count = 16}, {.FirstSample = 25, .Count = 16}
+    };
+    const PS4_D3D11_QUERY_PAGE high = {.FirstSample = UINT64_MAX - 8, .Count = 16};
+    UINT offset = 0, count = 0;
+
+    CHECK(Ps4QueryPageSlice(&pages[0], 23, 29, &offset, &count) && offset == 14 && count == 2);
+    CHECK(!Ps4QueryPageSlice(&pages[0], 25, 29, &offset, &count));
+    CHECK(Ps4QueryPageSlice(&pages[1], 25, 29, &offset, &count) && offset == 0 && count == 4);
+    CHECK(!Ps4QueryPageSlice(&pages[1], 24, 29, &offset, &count));
+    CHECK(!Ps4QueryPageSlice(&pages[1], 29, 29, &offset, &count));
+    CHECK(Ps4QueryPageSlice(&high, UINT64_MAX - 2, UINT64_MAX, &offset, &count) && offset == 6 && count == 2);
+}
+
+static void CheckPredicateReduction(void)
+{
+    PS4_D3D11_QUERY_PAGE tail = {.Allocation = 2, .FirstSample = 25, .Count = 16, .Batch = 3};
+    PS4_D3D11_QUERY_PAGE head = {.Next = &tail, .Allocation = 1, .FirstSample = 9, .Count = 16, .Batch = 3};
+    PS4_D3D11_QUERY q = {.FirstSample = 23, .EndSample = 29, .PredicateAllocation = 3};
+
+    Reset();
+    Device.CurrentBatch = 4;
+    Device.Occlusion.Head = &head;
+    CHECK(Ps4QueuePredicateResult(&Device, &q) == S_OK && q.PredicateReady);
+    CHECK(!Submits && !Locks && Device.CommandOffset == 2 * sizeof(*Commands));
+    CHECK(head.Batch == 3 && tail.Batch == 3 && head.PredicateReadBatch == 4 && tail.PredicateReadBatch == 4);
+    CHECK(Commands[0].Op == PS4_3D_OP_REDUCE_OCCLUSION && Commands[0].CopyWidth == 2 && !Commands[0].CopyHeight);
+    CHECK(Commands[1].Op == PS4_3D_OP_REDUCE_OCCLUSION && Commands[1].CopyWidth == 4 &&
+          Commands[1].CopyHeight == PS4_3D_OCCLUSION_REDUCE_ACCUMULATE);
+    CHECK(Patches[0].Allocation == 1 && Patches[0].Offset == 14 * 256 && !Patches[0].Write);
+    CHECK(Patches[1].Allocation == 3 && Patches[1].Write);
+    CHECK(Patches[2].Allocation == 2 && !Patches[2].Offset && !Patches[2].Write);
+    CHECK(Patches[3].Allocation == 3 && Patches[3].Write);
+    Commands[2].Op = PS4_3D_OP_DRAW;
+    Ps4PatchDrawPredicate(&Device, &q, &Commands[2], 2 * sizeof(*Commands));
+    CHECK(PS4_WDDM_3D_CMD_HAS_PREDICATE(&Commands[2]) && Patches[4].Offset == 4);
+    Device.PredicateValue = TRUE;
+    Commands[2].Op = PS4_3D_OP_CLEAR_RTV;
+    Ps4PatchDrawPredicate(&Device, &q, &Commands[2], 2 * sizeof(*Commands));
+    CHECK(PS4_WDDM_3D_CMD_HAS_PREDICATE(&Commands[2]) && Patches[5].Offset == 8);
+
+    Reset();
+    q.FirstSample = q.EndSample;
+    q.PredicateReady = FALSE;
+    CHECK(Ps4QueuePredicateResult(&Device, &q) == S_OK && q.PredicateReady);
+    CHECK(!Submits && !Locks && Device.PatchLocationCount == 1 && Patches[0].Write &&
+          Commands[0].Op == PS4_3D_OP_REDUCE_OCCLUSION && !Commands[0].CopyWidth && !Commands[0].CopyHeight);
+}
+
+int main(void)
+{
+    BOOL result = FALSE;
+
+    Reset();
+    CHECK(GetData(0, &result, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !result);
+    End(0);
+    CHECK(GetData(0, &result, 0) == S_OK && result && !Submits && !Locks);
+
+    Reset();
+    Device.CommandOffset = 32;
+    result = FALSE;
+    End(0);
+    CHECK(GetData(0, &result, D3D10_DDI_GET_DATA_DO_NOT_FLUSH) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+    CHECK(!result && !Submits && !Locks && Device.CommandOffset == 32);
+    CHECK(GetData(0, NULL, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && Submits == 1 && Locks == 1);
+    End(1); /* No new commands: join the last submitted batch. */
+    Device.CommandOffset = 12;
+    End(2);
+    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+    Completed = 1;
+    CHECK(GetData(0, &result, 0) == S_OK && result);
+    CHECK(GetData(1, NULL, 0) == S_OK && Unlocks == 2);
+    result = FALSE;
+    CHECK(GetData(2, &result, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !result);
+
+    Device.CommandOffset = 16;
+    End(1);
+    Destroy(1);
+    CHECK(GetData(0, &result, 0) == S_OK && result && Submits == 2 && Locks == 4);
+    End(0); /* Reissue a completed query, retaining the batch after the other query was destroyed. */
+    CHECK(GetData(0, NULL, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && Submits == 3);
+    CHECK(Allocations == 2);
+    Completed = 3;
+    CHECK(GetData(0, NULL, 0) == S_OK && GetData(2, NULL, 0) == S_OK);
+
+    Reset();
+    Device.CommandOffset = 32;
+    End(0);
+    SubmitResult = PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+    result = FALSE;
+    CHECK(GetData(0, &result, 0) == D3DDDIERR_DEVICEREMOVED && !result && !Locks && Submits == 1);
+    SubmitResult = S_OK;
+    Device.CommandOffset = 16;
+    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+    CHECK(GetData(0, &result, 0) == D3DDDIERR_DEVICEREMOVED && !result && !Locks);
+    End(0);
+    LockResult = E_FAIL;
+    CHECK(GetData(0, &result, 0) == D3DDDIERR_DEVICEREMOVED && !result && Locks == 1 && !Unlocks);
+
+    Reset();
+    AllocationResult = E_OUTOFMEMORY;
+    Device.CommandOffset = 32;
+    End(0);
+    result = FALSE;
+    CHECK(GetData(0, &result, 0) == D3DDDIERR_DEVICEREMOVED && !result && !Locks);
+    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+    End(1);
+    CHECK(GetData(1, &result, 0) == D3DDDIERR_DEVICEREMOVED && !result && !Locks);
+    CheckDeferredQueries();
+    CheckHardwareTimestamps();
+    CheckDisjointLifecycle();
+    CheckTimestampSourceAndValidity();
+    CheckQueryPageSlices();
+    CheckPredicateReduction();
+    CheckPredicateLifecycle();
+    Reset();
+    return 0;
+}

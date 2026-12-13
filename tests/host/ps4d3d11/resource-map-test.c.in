@@ -1,0 +1,446 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     PS4 D3D11 map and upload must stop on failed GPU submission
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stddef.h>
+
+#define APIENTRY
+#define TRUE true
+#define FALSE false
+#define E_INVALIDARG (-1)
+#define E_FAIL (-2)
+#define E_NOTIMPL (-5)
+#define S_OK 0
+#define PS4_DXGI_DDI_ERR_WASSTILLDRAWING (-3)
+#define FAILED(hr) ((hr) < 0)
+#define SUCCEEDED(hr) (!FAILED(hr))
+#define PS4_D3D10_MAP_FLAG_DONOTWAIT 1
+#define PS4_D3D11_DYNAMIC_RING_SIZE 4
+#define D3D10DDIRESOURCE_BUFFER 1
+#define D3D11DDIRESOURCE_BUFFEREX 2
+#define D3D10_DDI_BIND_DEPTH_STENCIL 64
+#define DXGI_FORMAT_NV12 103
+#define MAXUINT UINT32_MAX
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef bool BOOL;
+typedef void VOID;
+typedef unsigned char BYTE;
+typedef unsigned int UINT, D3DKMT_HANDLE;
+typedef int HRESULT, LONG;
+typedef size_t SIZE_T;
+typedef uint32_t ULONG;
+typedef uint64_t ULONGLONG;
+typedef uint64_t UINT64;
+typedef uint16_t USHORT;
+typedef BOOL BOOLEAN;
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4gfx7_bc.h>
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
+    D3D10DDI_HSHADERRESOURCEVIEW;
+typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
+typedef enum
+{
+    D3D10_DDI_MAP_READ, D3D10_DDI_MAP_READWRITE, D3D10_DDI_MAP_WRITE,
+    D3D10_DDI_MAP_WRITE_DISCARD, D3D10_DDI_MAP_WRITE_NOOVERWRITE
+} D3D10_DDI_MAP;
+typedef struct { VOID *pData; UINT RowPitch, DepthPitch; } D3D10DDI_MAPPED_SUBRESOURCE;
+typedef struct { UINT Offset, RowPitch, SlicePitch, Width, Height, Depth; } PS4_D3D11_SUBRESOURCE;
+typedef struct { D3DKMT_HANDLE hAllocation; UINT LastQueuedBatch; } SLOT;
+typedef struct
+{
+    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded;
+    UINT MsaaSamples;
+    UINT SubresourceCount, TotalAllocBytes, DynamicSlotIndex, DynamicSlotCount;
+    UINT LastQueuedBatch, MapRefCount, MappedSubresource;
+    UINT Dimension, BytesPerPixel, BindFlags, DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    D3DKMT_HANDLE hAllocation, MappedAllocation;
+    VOID *MappedPtr;
+    const PS4_D3D11_SUBRESOURCE *Subresources;
+    SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+} PS4_D3D11_RESOURCE;
+typedef struct {
+    UINT CommandOffset, CurrentBatch; HRESULT Error; BOOL HasGpuPredicatedCopy, HasGpuPredicatedClear;
+    BYTE *pCommandBuffer;
+    D3DKMT_HANDLE PredicateUpload; UINT PredicateUploadBytes; UINT64 PredicateUploadBatch;
+    struct _PS4_D3D11_QUERY *PredicationQuery;
+} PS4_D3D11_DEVICE;
+typedef struct _PS4_D3D11_QUERY { UINT unused; } PS4_D3D11_QUERY;
+typedef struct { PS4_D3D11_RESOURCE *Resource; } PS4_D3D11_SRV;
+
+static PS4_D3D11_DEVICE Device;
+static PS4_D3D11_RESOURCE Resource;
+static D3D10DDI_MAPPED_SUBRESOURCE Mapped;
+static BYTE Storage[32];
+static BYTE Upload[32];
+static BOOL Predicated;
+static PS4_D3D11_QUERY PredicateQuery;
+static UINT CopyCount, CopySource[4], CopyTarget[4], CopySize[4], UploadAllocationBytes;
+static HRESULT FlushResult, LockResult;
+static D3DKMT_HANDLE LockedAllocation;
+static UINT Flushes, Locks, Unlocks;
+
+static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
+{
+    CHECK(dev == &Device);
+    dev->Error = hr;
+}
+
+static HRESULT Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *dev, UINT bytes,
+        D3DKMT_HANDLE *alloc, VOID *data)
+{
+    CHECK(dev == &Device && bytes == (Predicated ? UploadAllocationBytes : sizeof(Storage)) && data == NULL);
+    *alloc = 20;
+    return 0;
+}
+
+static HRESULT Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *dev)
+{
+    CHECK(dev == &Device && dev->CommandOffset);
+    Flushes++;
+    dev->CommandOffset = 0;
+    dev->CurrentBatch++;
+    if (FAILED(FlushResult))
+        Ps4SetError(dev, FlushResult);
+    return FlushResult;
+}
+
+static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
+        BOOL read_only, BOOL write_only, BOOL do_not_wait, BOOL ignore_sync, VOID **base)
+{
+    CHECK(dev == &Device && read_only != write_only && !do_not_wait && !ignore_sync);
+    CHECK(dev->CommandOffset == 0);
+    Locks++;
+    LockedAllocation = alloc;
+    if (Predicated)
+        CHECK(alloc == 20 && write_only);
+    *base = SUCCEEDED(LockResult) ? (Predicated ? Upload : Storage) : NULL;
+    return LockResult;
+}
+
+static BOOL Ps4IsWasStillDrawing(HRESULT hr)
+{
+    return hr == PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+}
+
+static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
+{
+    CHECK(dev == &Device && alloc == LockedAllocation);
+    Unlocks++;
+}
+
+@Ps4ResourceMap@
+@Ps4FlushIfResourceQueued@
+@Ps4ResourceReadAfterWriteHazard@
+@Ps4ShaderResourceViewReadAfterWriteHazard@
+@Ps4UploadBcBlocks@
+@Ps4ExpandBc123Blocks@
+static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *dev)
+{
+    CHECK(dev == &Device);
+    return Predicated ? &PredicateQuery : NULL;
+}
+static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE allocation)
+{
+    CHECK(dev == &Device && allocation == 0);
+}
+static BOOL Ps4IsDepthFormat(UINT format) { (void)format; return FALSE; }
+static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT src_offset,
+    D3DKMT_HANDLE dst, UINT dst_offset, UINT bytes)
+{
+    CHECK(dev == &Device && src == 20 && dst == 10 && CopyCount < 4);
+    CopySource[CopyCount] = src_offset;
+    CopyTarget[CopyCount] = dst_offset;
+    CopySize[CopyCount++] = bytes;
+    ++dev->CommandOffset;
+    return TRUE;
+}
+static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res)
+{
+    res->LastQueuedBatch = dev->CurrentBatch;
+}
+@Ps4QueuePredicatedUpdate@
+@Ps4ResourceUpdateSubresourceUP@
+
+static BOOL Ps4EnsureCommandSpace(PS4_D3D11_DEVICE *dev, UINT bytes, UINT allocations, UINT patches)
+{
+    CHECK(dev == &Device && bytes == sizeof(PS4_WDDM_3D_CMD) && allocations == 1 && patches == 1);
+    return TRUE;
+}
+
+static void Ps4InitCmdHeader(PS4_WDDM_3D_CMD *cmd, ULONG op)
+{
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->Op = op;
+}
+
+static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT start, UINT field, D3DKMT_HANDLE allocation, UINT offset, BOOL write)
+{
+    CHECK(dev == &Device && start == 0 && field == FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address));
+    CHECK(allocation == Resource.hAllocation && offset == 0 && write);
+}
+
+static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *predicate, PS4_WDDM_3D_CMD *cmd, UINT start)
+{
+    CHECK(dev == &Device && !predicate && cmd->Op == PS4_3D_OP_CLEAR_UAV && start == 0);
+}
+
+@Ps4QueueClearUav@
+
+static void Reset(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, sizeof(Storage), sizeof(Storage), sizeof(Storage), 1, 1};
+    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 3};
+    Resource = (PS4_D3D11_RESOURCE){
+        .hAllocation = 10, .DynamicRingEnabled = TRUE, .DynamicSlotCount = 1,
+        .Subresources = &sub, .SubresourceCount = 1, .TotalAllocBytes = sizeof(Storage),
+        .DynamicRing = {{10, 0}}};
+    Mapped = (D3D10DDI_MAPPED_SUBRESOURCE){0};
+    FlushResult = LockResult = 0;
+    Flushes = Locks = Unlocks = LockedAllocation = 0;
+    Predicated = FALSE;
+    CopyCount = 0;
+    UploadAllocationBytes = 16;
+}
+
+static void Map(D3D10_DDI_MAP type)
+{
+    Ps4ResourceMap((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+            0, type, 0, &Mapped);
+}
+
+static void CheckNotMapped(void)
+{
+    CHECK(Resource.hAllocation == 10 && Resource.DynamicSlotIndex == 0);
+    CHECK(!Resource.IsMapped && !Resource.MapRefCount && !Resource.MappedAllocation);
+    CHECK(!Mapped.pData);
+}
+
+static void TestDiscardLockFailure(void)
+{
+    Reset();
+    LockResult = E_FAIL;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Device.Error == E_FAIL && Locks == 1 && LockedAllocation == 20);
+    CheckNotMapped();
+
+    LockResult = Device.Error = 0;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Locks == 2 && LockedAllocation == 20);
+    CHECK(Resource.hAllocation == 20 && Resource.DynamicSlotIndex == 1);
+    CHECK(Resource.IsMapped && Resource.MapRefCount == 1 && Resource.MappedAllocation == 20);
+    CHECK(Mapped.pData == Storage && Mapped.RowPitch == sizeof(Storage) && Mapped.DepthPitch == sizeof(Storage));
+}
+
+static void TestDiscardFlushFailure(void)
+{
+    Reset();
+    Resource.DynamicSlotCount = 2;
+    Resource.DynamicRing[1] = (SLOT){20, Device.CurrentBatch};
+    Device.CommandOffset = 1;
+    FlushResult = E_FAIL;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Device.Error == E_FAIL && Flushes == 1 && Locks == 0);
+    CheckNotMapped();
+}
+
+static void TestStagingFlushFailure(D3D10_DDI_MAP type)
+{
+    Reset();
+    Resource.DynamicRingEnabled = FALSE;
+    Resource.LastQueuedBatch = Device.CurrentBatch;
+    Device.CommandOffset = 1;
+    FlushResult = E_FAIL;
+    Map(type);
+    CHECK(Device.Error == E_FAIL && Flushes == 1 && Locks == 0);
+    CheckNotMapped();
+}
+
+static void TestUpload(HRESULT flush_result)
+{
+    static const BYTE upload[] = {7, 9};
+    static const D3D10_DDI_BOX box = {.left = 4, .right = 6, .bottom = 1, .back = 1};
+    BYTE expected[sizeof(Storage)] = {0};
+
+    Reset();
+    memset(Storage, 0, sizeof(Storage));
+    Resource.Dimension = D3D10DDIRESOURCE_BUFFER;
+    Resource.LastQueuedBatch = Device.CurrentBatch;
+    Device.CommandOffset = 1;
+    FlushResult = flush_result;
+
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+            0, &box, upload, 0, 0);
+
+    CHECK(Device.Error == flush_result && Flushes == 1);
+    if (SUCCEEDED(flush_result))
+        memcpy(expected + box.left, upload, sizeof(upload));
+    CHECK(memcmp(Storage, expected, sizeof(Storage)) == 0);
+    CHECK(Locks == (UINT)SUCCEEDED(flush_result) && Unlocks == Locks);
+}
+
+static void CheckPredicatedUpload(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 16, 32, 4, 2, 1};
+    const D3D10_DDI_BOX box = {1, 0, 0, 3, 2, 1};
+    const BYTE data[] = {1,2,3,4,5,6,7,8,99,99,99,99, 9,10,11,12,13,14,15,16};
+    const BYTE packed[] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    const BYTE next[16] = {42};
+
+    Reset();
+    Predicated = Device.HasGpuPredicatedCopy = TRUE;
+    Device.PredicationQuery = &PredicateQuery;
+    Resource.Subresources = &sub;
+    Resource.BytesPerPixel = 4;
+    memset(Storage, 0, sizeof(Storage));
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &box, data, 12, 0);
+    CHECK(Device.Error == S_OK && !Flushes && CopyCount == 2 && !memcmp(Upload, packed, sizeof(packed)));
+    CHECK(CopySource[0] == 0 && CopySize[0] == 8 && CopyTarget[0] == 4);
+    CHECK(CopySource[1] == 8 && CopySize[1] == 8 && CopyTarget[1] == 20);
+    CHECK(Storage[4] == 0 && Storage[20] == 0);
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &box, next, 8, 0);
+    CHECK(Device.Error == S_OK && Flushes == 1 && CopyCount == 4 && !memcmp(Upload, next, sizeof(next)));
+    CHECK(Device.PredicateUploadBatch == Device.CurrentBatch && Resource.LastQueuedBatch == Device.CurrentBatch);
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &box, next, 4, 0);
+    CHECK(Device.Error == E_INVALIDARG && Locks == 2 && CopyCount == 4);
+}
+
+static void CheckPredicatedTiledBcUpload(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 128, 1024, 40, 32, 1};
+    const D3D10_DDI_BOX box = {28, 4, 0, 40, 8, 1};
+    const D3D10_DDI_BOX bad = {28, 4, 0, 39, 8, 1};
+    const BYTE data[24] = {1, 2, 3, 4};
+
+    Reset();
+    Predicated = Device.HasGpuPredicatedCopy = TRUE;
+    Device.PredicationQuery = &PredicateQuery;
+    Resource.Subresources = &sub;
+    Resource.TotalAllocBytes = sub.SlicePitch;
+    Resource.BytesPerPixel = 8;
+    Resource.BcTiled = Resource.IsBlockCompressed = TRUE;
+    UploadAllocationBytes = sizeof(data);
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &bad, data, 24, 0);
+    CHECK(Device.Error == E_INVALIDARG && !Locks && !CopyCount);
+    Device.Error = S_OK;
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &box, data, 24, 0);
+    CHECK(Device.Error == S_OK && Locks == 1 && CopyCount == 2 && !memcmp(Upload, data, sizeof(data)));
+    CHECK(CopySource[0] == 0 && CopySize[0] == 8 && CopyTarget[0] == 184);
+    CHECK(CopySource[1] == 8 && CopySize[1] == 16 && CopyTarget[1] == 528);
+}
+
+static void CheckBc1Expansion(void)
+{
+    const BYTE red[8] = {0x00, 0xF8, 0xE0, 0x07, 0, 0, 0, 0};
+    const BYTE transparent[8] = {0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    const BYTE half_alpha[16] = {0x80, 0x80, 0, 0, 0, 0, 0, 0,
+                                 0x00, 0xF8, 0xE0, 0x07, 0, 0, 0, 0};
+    ULONG pixels[4 * 4];
+
+    Ps4ExpandBc123Blocks((BYTE *)pixels, 16, 0, 0, 4, 4, red, 8, 1, 1,
+                         PS4_3D_FMT_BC1_UNORM);
+    for (UINT i = 0; i < 16; ++i)
+        CHECK(pixels[i] == 0xFF0000FFUL);
+    Ps4ExpandBc123Blocks((BYTE *)pixels, 16, 0, 0, 4, 4, transparent, 8, 1, 1,
+                         PS4_3D_FMT_BC1_UNORM);
+    for (UINT i = 0; i < 16; ++i)
+        CHECK(pixels[i] == 0);
+    Ps4ExpandBc123Blocks((BYTE *)pixels, 16, 0, 0, 4, 4, half_alpha, 16, 1, 1,
+                         PS4_3D_FMT_BC3_UNORM);
+    for (UINT i = 0; i < 16; ++i)
+        CHECK(pixels[i] == 0x800000FFUL);
+}
+
+static void CheckHazardFlush(void)
+{
+    PS4_D3D11_SRV srv = {&Resource};
+
+    Reset();
+    Resource.LastQueuedBatch = Device.CurrentBatch;
+    Device.CommandOffset = 1;
+    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
+        (D3D10DDI_HRESOURCE){&Resource});
+    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
+
+    Reset();
+    Resource.LastQueuedBatch = Device.CurrentBatch;
+    Device.CommandOffset = 1;
+    Ps4ShaderResourceViewReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
+        (D3D10DDI_HSHADERRESOURCEVIEW){&srv}, (D3D10DDI_HRESOURCE){&Resource});
+    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
+
+    Reset();
+    Resource.LastQueuedBatch = 0;
+    Device.CommandOffset = 1;
+    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
+        (D3D10DDI_HRESOURCE){&Resource});
+    CHECK(Flushes == 0 && Device.CommandOffset == 1 && Device.Error == S_OK);
+}
+
+static void TestMsaaCpuAccessRejected(void)
+{
+    const ULONG Source = 0;
+    Reset();
+    Resource.MsaaSamples = 4;
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(Device.Error == E_INVALIDARG && Locks == 0);
+    CheckNotMapped();
+    Device.Error = S_OK;
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+                                  0, NULL, &Source, sizeof(Source), sizeof(Source));
+    CHECK(Device.Error == E_INVALIDARG && Locks == 0 && CopyCount == 0);
+}
+
+static void TestMsaaLinearClearRejected(void)
+{
+    const PS4_3D_SRV_BINDING binding = {.Format = PS4_3D_FMT_R8G8B8A8_UINT};
+    const ULONG bits[4] = {5, 9, 99, 199};
+    PS4_WDDM_3D_CMD cmd = {0};
+    Reset();
+    Device.pCommandBuffer = (BYTE *)&cmd;
+    for (UINT samples = 4; samples <= 8; samples *= 2)
+    {
+        Resource.MsaaSamples = samples;
+        CHECK(!Ps4QueueClearUav(&Device, &Resource, &binding, 0, bits, FALSE));
+        CHECK(Device.Error == E_NOTIMPL && !Device.CommandOffset && !cmd.Op && !Resource.LastQueuedBatch);
+    }
+    Resource.MsaaSamples = 0;
+    Device.Error = S_OK;
+    CHECK(Ps4QueueClearUav(&Device, &Resource, &binding, 0, bits, FALSE));
+    CHECK(Device.Error == S_OK && Device.CommandOffset == sizeof(cmd) && cmd.Op == PS4_3D_OP_CLEAR_UAV);
+    CHECK(cmd.CsUavs[0].Format == binding.Format && memcmp(cmd.ClearUavUint, bits, sizeof(bits)) == 0);
+}
+
+int main(void)
+{
+    CheckPredicatedUpload();
+    CheckPredicatedTiledBcUpload();
+    CheckBc1Expansion();
+    CheckHazardFlush();
+    TestDiscardLockFailure();
+    TestDiscardFlushFailure();
+    TestStagingFlushFailure(D3D10_DDI_MAP_READ);
+    TestStagingFlushFailure(D3D10_DDI_MAP_WRITE);
+    TestUpload(E_FAIL);
+    TestUpload(S_OK);
+    TestMsaaCpuAccessRejected();
+    TestMsaaLinearClearRejected();
+    puts("PASS: failed submission preserves CPU-visible resources; successful map and upload still work");
+    return 0;
+}

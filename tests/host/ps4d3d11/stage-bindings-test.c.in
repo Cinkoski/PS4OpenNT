@@ -1,0 +1,116 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later
+ * PURPOSE:     GS/HS/DS state must be retained instead of being discarded
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define APIENTRY
+#define PS4_D3D11_MAX_CBS 14U
+#define PS4_D3D11_MAX_SRVS 16U
+#define PS4_D3D11_MAX_SAMPLERS 16U
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAIL: %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+        return EXIT_FAILURE; \
+    } \
+} while (0)
+
+typedef void VOID;
+typedef unsigned int UINT;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HRESOURCE;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HSHADERRESOURCEVIEW;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HSAMPLER;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HSHADER;
+typedef struct { int unused; } PS4_D3D11_RESOURCE;
+typedef struct { int unused; } PS4_D3D11_SRV;
+typedef struct { int unused; } PS4_D3D11_SAMPLER_STATE;
+typedef struct { int unused; } PS4_D3D11_SHADER;
+
+typedef struct
+{
+    PS4_D3D11_SHADER *Gs, *Hs, *Ds, *SoVariantVs;
+    PS4_D3D11_RESOURCE *GsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *GsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *HsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *HsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *HsSamplers[PS4_D3D11_MAX_SAMPLERS];
+    PS4_D3D11_RESOURCE *DsConstantBuffers[PS4_D3D11_MAX_CBS];
+    PS4_D3D11_SRV *DsSrvs[PS4_D3D11_MAX_SRVS];
+    PS4_D3D11_SAMPLER_STATE *DsSamplers[PS4_D3D11_MAX_SAMPLERS];
+} PS4_D3D11_DEVICE;
+
+static void Ps4InvalidateTessTriPair(PS4_D3D11_DEVICE *device) { (void)device; }
+
+@Ps4SetConstantBuffers@
+@Ps4SetShaderResources@
+@Ps4SetSamplers@
+@Ps4GsSetConstantBuffers@
+@Ps4GsSetShaderResources@
+@Ps4GsSetSamplers@
+@Ps4HsSetConstantBuffers@
+@Ps4HsSetShaderResources@
+@Ps4HsSetSamplers@
+@Ps4DsSetConstantBuffers@
+@Ps4DsSetShaderResources@
+@Ps4DsSetSamplers@
+@Ps4GsSetShader@
+@Ps4HsSetShader@
+@Ps4DsSetShader@
+
+int
+main(void)
+{
+    PS4_D3D11_DEVICE device = {0};
+    PS4_D3D11_RESOURCE resources[2] = {{0}, {0}};
+    PS4_D3D11_SRV srvs[2] = {{0}, {0}};
+    PS4_D3D11_SAMPLER_STATE samplers[2] = {{0}, {0}};
+    PS4_D3D11_SHADER shaders[3] = {{0}, {0}, {0}};
+    D3D10DDI_HDEVICE hdevice = {&device};
+    D3D10DDI_HRESOURCE hresources[] = {{&resources[0]}, {&resources[1]}};
+    D3D10DDI_HSHADERRESOURCEVIEW hsrvs[] = {{&srvs[0]}, {&srvs[1]}};
+    D3D10DDI_HSAMPLER hsamplers[] = {{&samplers[0]}, {&samplers[1]}};
+
+    Ps4GsSetConstantBuffers(hdevice, 2, 2, hresources);
+    Ps4GsSetShaderResources(hdevice, 3, 2, hsrvs);
+    Ps4GsSetSamplers(hdevice, 4, 2, hsamplers);
+    Ps4HsSetConstantBuffers(hdevice, 5, 2, hresources);
+    Ps4HsSetShaderResources(hdevice, 6, 2, hsrvs);
+    Ps4HsSetSamplers(hdevice, 7, 2, hsamplers);
+    Ps4DsSetConstantBuffers(hdevice, 8, 2, hresources);
+    Ps4DsSetShaderResources(hdevice, 9, 2, hsrvs);
+    Ps4DsSetSamplers(hdevice, 10, 2, hsamplers);
+
+    CHECK(device.GsConstantBuffers[2] == &resources[0]);
+    CHECK(device.GsSrvs[4] == &srvs[1]);
+    CHECK(device.GsSamplers[5] == &samplers[1]);
+    CHECK(device.HsConstantBuffers[6] == &resources[1]);
+    CHECK(device.HsSrvs[7] == &srvs[1]);
+    CHECK(device.HsSamplers[8] == &samplers[1]);
+    CHECK(device.DsConstantBuffers[9] == &resources[1]);
+    CHECK(device.DsSrvs[10] == &srvs[1]);
+    CHECK(device.DsSamplers[11] == &samplers[1]);
+
+    Ps4GsSetShader(hdevice, (D3D10DDI_HSHADER){&shaders[0]});
+    Ps4HsSetShader(hdevice, (D3D10DDI_HSHADER){&shaders[1]});
+    Ps4DsSetShader(hdevice, (D3D10DDI_HSHADER){&shaders[2]});
+    CHECK(device.Gs == &shaders[0] && device.Hs == &shaders[1] && device.Ds == &shaders[2]);
+
+    Ps4GsSetConstantBuffers(hdevice, PS4_D3D11_MAX_CBS - 1, 2, hresources);
+    Ps4HsSetShaderResources(hdevice, PS4_D3D11_MAX_SRVS - 1, 2, hsrvs);
+    Ps4DsSetSamplers(hdevice, PS4_D3D11_MAX_SAMPLERS - 1, 2, hsamplers);
+    CHECK(device.GsConstantBuffers[PS4_D3D11_MAX_CBS - 1] == &resources[0]);
+    CHECK(device.HsSrvs[PS4_D3D11_MAX_SRVS - 1] == &srvs[0]);
+    CHECK(device.DsSamplers[PS4_D3D11_MAX_SAMPLERS - 1] == &samplers[0]);
+
+    Ps4GsSetShader(hdevice, (D3D10DDI_HSHADER){NULL});
+    Ps4HsSetShader(hdevice, (D3D10DDI_HSHADER){NULL});
+    Ps4DsSetShader(hdevice, (D3D10DDI_HSHADER){NULL});
+    CHECK(device.Gs == NULL && device.Hs == NULL && device.Ds == NULL);
+    return EXIT_SUCCESS;
+}

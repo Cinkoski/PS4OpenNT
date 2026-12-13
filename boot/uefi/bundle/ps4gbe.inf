@@ -1,0 +1,45 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = Net
+ClassGUID   = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider    = %LiberNT%
+DriverVer   = 04/20/2026,1.0.0.0
+
+[Manufacturer]
+%SonyMfg% = SonyMfg,NTamd64
+
+[SonyMfg]
+%PS4GBE.DeviceDesc% = PS4GBE_Inst.ndi, PCI\VEN_104D&DEV_90D8
+
+[SonyMfg.NTamd64]
+%PS4GBE.DeviceDesc% = PS4GBE_Inst.ndi, PCI\VEN_104D&DEV_90D8
+
+[PS4GBE_Inst.ndi.NT]
+Characteristics    = 0x84
+BusType            = 5
+*IfType            = 6
+*MediaType         = 0
+*PhysicalMediaType = 14
+AddReg             = PS4GBE_AddReg.NT
+
+[PS4GBE_AddReg.NT]
+HKR, Ndi,            Service,    0, "ps4gbe"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[PS4GBE_Inst.ndi.NT.Services]
+AddService = ps4gbe, 0x00000002, PS4GBE_Service_Inst
+
+[PS4GBE_Service_Inst]
+DisplayName    = %PS4GBE.ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\ps4gbe.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+LiberNT            = "LiberNT Project"
+SonyMfg            = "Sony Interactive Entertainment"
+PS4GBE.DeviceDesc  = "Sony PS4 Baikal Gigabit Ethernet Controller"
+PS4GBE.ServiceDesc = "Sony PS4 Baikal Gigabit Ethernet Driver"

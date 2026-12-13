@@ -1,0 +1,154 @@
+#include <ntoskrnl.h>
+#include <libernt/drivers/ps4restart.h>
+#include <libernt/drivers/ps4warmdma.h>
+
+#define EFI_RESET_PLATFORM_SPECIFIC 3
+
+typedef VOID (*PPS4_RESET_SYSTEM)(ULONG, ULONG_PTR, ULONG_PTR, PVOID);
+
+static const GUID Ps4WarmGuid = PS4_WARMBOOT_GUID;
+static PPS4_RESET_SYSTEM Ps4WarmResetSystem;
+
+static NTSTATUS
+KiPs4RequestWarmDma(_In_ ULONG Ioctl)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(PS4_WARM_DMA_DEVICE);
+    PFILE_OBJECT File;
+    PDEVICE_OBJECT Device;
+    IO_STATUS_BLOCK IoStatus;
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    Status = IoGetDeviceObjectPointer(&Name, FILE_READ_DATA, &File, &Device);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildDeviceIoControlRequest(Ioctl, Device, NULL, 0, NULL, 0, TRUE, &Event, &IoStatus);
+    if (Irp == NULL)
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    else
+    {
+        Status = IoCallDriver(Device, Irp);
+        if (Status == STATUS_PENDING)
+        {
+            KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+            Status = IoStatus.Status;
+        }
+    }
+    ObDereferenceObject(File);
+    if (Status != STATUS_SUCCESS)
+    {
+        DbgPrint("PS4 warm restart: GPU request 0x%lx failed (0x%08lx)\n", Ioctl, Status);
+        return NT_SUCCESS(Status) ? STATUS_DEVICE_PROTOCOL_ERROR : Status;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NTAPI
+KiPs4QuiesceWarmRestart(VOID)
+{
+    return KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUIESCE);
+}
+
+static
+NTSTATUS
+NTAPI
+KiPs4PrepareWarmRestart(
+    _Out_ PBOOLEAN Requested)
+{
+    PS4_WARMBOOT_REQUEST_V1 Request;
+    ULONG Size = sizeof(Request);
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    *Requested = FALSE;
+    Status = HalGetEnvironmentVariableEx(PS4_WARMBOOT_REQUEST, &Ps4WarmGuid, &Request, &Size, NULL);
+    if (Status == STATUS_VARIABLE_NOT_FOUND)
+        return STATUS_SUCCESS;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = HalSetEnvironmentVariableEx(PS4_WARMBOOT_REQUEST, &Ps4WarmGuid, NULL, 0,
+                                         VARIABLE_ATTRIBUTE_NON_VOLATILE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Size != sizeof(Request) || Request.Version != PS4_WARMBOOT_VERSION)
+        return STATUS_INVALID_PARAMETER;
+    *Requested = Request.ProcessId == HandleToULong(PsGetCurrentProcessId()) &&
+                 Request.ThreadId == HandleToULong(PsGetCurrentThreadId());
+    return *Requested ? KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY) : STATUS_SUCCESS;
+}
+
+static
+VOID
+NTAPI
+KiPs4EnterWarmRestart(
+    _In_ NTSTATUS ShutdownStatus)
+{
+    UCHAR Data[sizeof(WCHAR) + sizeof(GUID)] = {0};
+
+    ASSERT(Ps4WarmResetSystem != NULL);
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+    if (!NT_SUCCESS(ShutdownStatus))
+    {
+        DbgPrint("PS4 warm restart: shutdown failed (0x%08lx); halting\n", ShutdownStatus);
+    }
+    else
+    {
+        KeSetSystemAffinityThreadEx(1);
+        ASSERT(KeGetCurrentProcessorNumber() == 0);
+        RtlCopyMemory(Data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID));
+        KeFreezeExecution(NULL, NULL);
+        if (!KiHasFreezeFailure())
+            Ps4WarmResetSystem(EFI_RESET_PLATFORM_SPECIFIC, 0, sizeof(Data), Data);
+
+        DbgPrint("PS4 warm restart: CPU freeze or firmware handoff failed; halting\n");
+        for (;;)
+            HalHaltSystem();
+    }
+
+    KeFreezeExecution(NULL, NULL);
+    for (;;)
+        HalHaltSystem();
+}
+
+CODE_SEG("INIT")
+VOID
+KiAmd64InitializeWarmRestart(VOID)
+{
+    PVIRTUAL_EFI_RUNTIME_SERVICES Services;
+    UCHAR Version;
+    ULONG Size = sizeof(Version);
+    NTSTATUS Status;
+
+    if (!KeLoaderBlock->FirmwareInformation.FirmwareTypeEfi)
+        return;
+    Services = KeLoaderBlock->FirmwareInformation.u.EfiInformation.VirtualEfiRuntimeServices;
+    if (!Services || !Services->ResetSystem)
+        return;
+
+    Status = HalGetEnvironmentVariableEx(PS4_WARMBOOT_CAPABILITY, &Ps4WarmGuid, &Version, &Size, NULL);
+    if (Status == STATUS_VARIABLE_NOT_FOUND || Status == STATUS_NOT_IMPLEMENTED)
+        return;
+    if (!NT_SUCCESS(Status) || Size != sizeof(Version) || Version != PS4_WARMBOOT_VERSION)
+    {
+        DbgPrint("PS4 warm restart: unsupported boot capability (0x%08lx)\n", Status);
+        return;
+    }
+
+    Status = HalSetEnvironmentVariableEx(PS4_WARMBOOT_KERNEL, &Ps4WarmGuid, &Version, sizeof(Version),
+                                         VARIABLE_ATTRIBUTE_NON_VOLATILE);
+    if (!NT_SUCCESS(Status))
+    {
+        DbgPrint("PS4 warm restart: cannot publish kernel capability (0x%08lx)\n", Status);
+        return;
+    }
+
+    Ps4WarmResetSystem = (PPS4_RESET_SYSTEM)Services->ResetSystem;
+    PopEnterWarmRestart = KiPs4EnterWarmRestart;
+    PopQuiesceWarmRestart = KiPs4QuiesceWarmRestart;
+    PopPrepareWarmRestart = KiPs4PrepareWarmRestart;
+}

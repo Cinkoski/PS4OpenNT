@@ -1,0 +1,14 @@
+Host ps4-libernt
+    Port 2222
+    User ps4-test
+    IdentityFile ~/.ssh/ps4opennt/client
+    IdentitiesOnly yes
+    BatchMode yes
+    HostKeyAlias ps4opennt-build
+    UserKnownHostsFile ~/.ssh/ps4opennt/known_hosts
+    GlobalKnownHostsFile /dev/null
+    StrictHostKeyChecking yes
+    RequestTTY no
+    ClearAllForwardings yes
+    ConnectTimeout 5
+

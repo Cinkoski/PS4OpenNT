@@ -1,0 +1,168 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     Exercise the PS4 ICD's DWM publication and pacing decisions
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define _In_
+#define _Inout_
+#define VOID void
+#define TRUE true
+#define FALSE false
+#define ZeroMemory(p, n) memset((p), 0, (n))
+#define NT_SUCCESS(s) ((s) >= 0)
+#define PS4OGL_PRESENT_CALL_SIGNATURE 1u
+#define PS4GPU_RING_GFX 0u
+
+typedef bool BOOL;
+typedef void *HWND, *HDC;
+typedef int32_t LONG;
+typedef uint32_t ULONG;
+typedef uint64_t ULONGLONG;
+typedef struct { LONG x, y; } POINT;
+typedef struct { LONG left, top, right, bottom; } RECT;
+typedef struct { ULONG LowPart; LONG HighPart; } LUID;
+typedef struct
+{
+    void *KmtDevice;
+    BOOL HasHwGfx3d, HwRenderedToBo, SwDirty, DwmGpuSurfacePresented;
+    BOOL FrontColorOnGpu;
+    ULONG TargetBoHandle, Width, Height;
+    ULONG FrontColorSlot, TargetRingCount;
+    HWND DwmGpuSurfaceHwnd;
+    ULONG DwmGpuSurfaceW, DwmGpuSurfaceH;
+    ULONGLONG LastHwFence, DwmDropFence;
+} *PPS4OGL_CONTEXT, PS4OGL_CONTEXT;
+typedef struct
+{
+    ULONG Signature;
+    PPS4OGL_CONTEXT Context;
+    BOOL Front;
+    BOOL AllowAsyncRingRotate, ForceSyncPresent, CallbackInvoked, GpuCopyOk, DirectHwOk;
+    ULONG ClientOffsetX, ClientOffsetY;
+} PS4OGL_PRESENT_CALL_CTX;
+typedef struct
+{
+    ULONG Version, SyncType;
+    LUID AdapterLuid;
+    void *PrivateData;
+    RECT UpdateRect;
+} PS4OGL_WGL_PRESENTBUFFERS_CB;
+
+static BOOL InvokeIcd, CopyOk, DirectOk, Published, WaitOk, PresentedFront;
+static ULONG Calls, Waits, Sleeps, PresentedInterval;
+static HWND ImmediateWindow;
+static BOOL (*Ps4OglGetAdapterLuidCb)(HDC, LUID *);
+
+static HWND WindowFromDC(HDC Dc) { return Dc; }
+static BOOL IsWindow(HWND Window) { return Window != NULL; }
+static BOOL ClientToScreen(HWND Window, POINT *Origin) { (void)Window; (void)Origin; return TRUE; }
+static BOOL GetWindowRect(HWND Window, RECT *Rect) { (void)Window; (void)Rect; return TRUE; }
+static void Sleep(ULONG Milliseconds) { (void)Milliseconds; ++Sleeps; }
+static void Ps4KmtGetAdapterLuid(void *Device, LUID *Id)
+{
+    (void)Device;
+    Id->LowPart = 1;
+}
+
+static LONG Ps4KmtWaitFence(void *Device, ULONG Ring, ULONGLONG Fence, ULONG Timeout, void *Completed)
+{
+    (void)Device; (void)Ring; (void)Fence; (void)Timeout; (void)Completed;
+    ++Waits;
+    return WaitOk ? 0 : -1;
+}
+
+static BOOL PresentBuffers(HDC Dc, PS4OGL_WGL_PRESENTBUFFERS_CB *Callback)
+{
+    PS4OGL_PRESENT_CALL_CTX *Call = Callback->PrivateData;
+
+    (void)Dc;
+    ++Calls;
+    PresentedFront = Call->Front;
+    PresentedInterval = Callback->SyncType;
+    Call->CallbackInvoked = InvokeIcd;
+    Call->GpuCopyOk = InvokeIcd && CopyOk;
+    Call->DirectHwOk = InvokeIcd && DirectOk;
+    return Published;
+}
+
+static BOOL (*Ps4OglPresentBuffersCb)(HDC, PS4OGL_WGL_PRESENTBUFFERS_CB *) = PresentBuffers;
+
+static int Ps4OglGetDrawableSwapInterval(HWND Hwnd)
+{
+    return Hwnd != NULL && Hwnd != ImmediateWindow;
+}
+
+@dwm_gpu_present@
+
+static void Check(const char *Case, BOOL Expected, BOOL ExpectedPublished, ULONG ExpectedCalls,
+                  ULONG ExpectedSleeps, ULONG ExpectedWaits, PPS4OGL_CONTEXT Context, BOOL Front)
+{
+    BOOL Result;
+
+    Calls = Sleeps = Waits = 0;
+    Result = Ps4OglTryDwmGpuPresent(Context, Context, Front, !Front, Front);
+    if (Result != Expected || Context->DwmGpuSurfacePresented != ExpectedPublished ||
+        Calls != ExpectedCalls || (Calls != 0 && PresentedFront != Front) ||
+        (Calls != 0 && PresentedInterval != (Context != ImmediateWindow)) ||
+        Sleeps != ExpectedSleeps || Waits != ExpectedWaits)
+    {
+        fprintf(stderr, "%s: result=%d published=%d calls=%u sleeps=%u waits=%u\n",
+                Case, Result, Context->DwmGpuSurfacePresented, Calls, Sleeps, Waits);
+        exit(EXIT_FAILURE);
+    }
+}
+
+int main(void)
+{
+    PS4OGL_CONTEXT Context = {0};
+
+    Context.KmtDevice = &Context;
+    Context.HasHwGfx3d = Context.HwRenderedToBo = TRUE;
+    Context.TargetBoHandle = 1;
+    Context.Width = Context.Height = 64;
+
+    InvokeIcd = CopyOk = TRUE;
+    Check("copy with failed publication", FALSE, FALSE, 1, 0, 0, &Context, FALSE);
+    InvokeIcd = FALSE;
+    Published = TRUE;
+    Check("surface not ready", FALSE, FALSE, 5, 4, 0, &Context, FALSE);
+
+    InvokeIcd = TRUE;
+    Check("copy and publication", TRUE, TRUE, 1, 0, 0, &Context, FALSE);
+    ImmediateWindow = &Context;
+    Check("copy and publication at interval zero", TRUE, TRUE, 1, 0, 0, &Context, FALSE);
+    ImmediateWindow = NULL;
+    Context.LastHwFence = 3;
+    InvokeIcd = FALSE;
+    Check("first paced drop", TRUE, TRUE, 1, 0, 0, &Context, FALSE);
+    WaitOk = TRUE;
+    Check("paced drop", TRUE, TRUE, 1, 0, 1, &Context, FALSE);
+    WaitOk = FALSE;
+    Check("paced drop with failed wait", FALSE, TRUE, 1, 0, 1, &Context, FALSE);
+
+    InvokeIcd = TRUE;
+    Published = FALSE;
+    Check("publication failure after an earlier success", FALSE, FALSE, 1, 0, 0, &Context, FALSE);
+    Published = DirectOk = TRUE;
+    CopyOk = FALSE;
+    Check("direct present", TRUE, FALSE, 1, 0, 0, &Context, FALSE);
+
+    Context.FrontColorOnGpu = TRUE;
+    Context.FrontColorSlot = 1u;
+    Context.TargetRingCount = 2u;
+    Context.SwDirty = TRUE;
+    Context.HwRenderedToBo = FALSE;
+    CopyOk = TRUE;
+    DirectOk = FALSE;
+    Check("explicit front publication ignores the software back image", TRUE, TRUE, 1, 0, 0, &Context, TRUE);
+    InvokeIcd = FALSE;
+    Check("explicit front is not silently dropped if DWM skips the callback", FALSE, TRUE, 5, 4, 0, &Context, TRUE);
+    return 0;
+}

@@ -1,0 +1,120 @@
+#undef NDEBUG
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+
+#define APIENTRY
+#include <GL/gl.h>
+
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define CopyMemory memcpy
+
+typedef int BOOL;
+typedef unsigned long ULONG;
+enum { FALSE, TRUE, NEW_RASTER_OPS = 2 };
+typedef struct
+{
+    struct { GLenum BlendSrc, BlendDst; } Color;
+    unsigned NewState;
+} GLcontext;
+typedef struct
+{
+    GLcontext *MesaContext;
+    BOOL CoreProfile;
+    GLenum BlendSrcRgb, BlendDstRgb, BlendSrcAlpha, BlendDstAlpha;
+    GLenum BlendEquationRgb, BlendEquationAlpha;
+    GLfloat BlendColor[4];
+} PS4OGL_GL3_STATE, *PPS4OGL_GL3_STATE;
+typedef struct
+{
+    PPS4OGL_GL3_STATE Gl3State;
+    void *FboState;
+} PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
+
+static GLcontext Mesa;
+static PPS4OGL_GL3_STATE CurrentState;
+static PPS4OGL_CONTEXT CurrentContext;
+static GLenum Error;
+static unsigned LegacyCalls;
+
+static PPS4OGL_CONTEXT Ps4OglCurrentContext(void) { return CurrentContext; }
+static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void) { return CurrentState; }
+static void Ps4Gl3SetError(PPS4OGL_GL3_STATE state, GLenum error, const char *where)
+{
+    assert(state == CurrentState && where);
+    Error = error;
+}
+static void gl_BlendFunc(GLcontext *mesa, GLenum src, GLenum dst)
+{
+    mesa->Color.BlendSrc = src;
+    mesa->Color.BlendDst = dst;
+}
+static void _mesa_BlendFunc(GLenum src, GLenum dst)
+{
+    ++LegacyCalls;
+    gl_BlendFunc(&Mesa, src, dst);
+}
+static BOOL Ps4OglHandleExtraFloatv(GLenum name, GLdouble *values, ULONG *count) { return FALSE; }
+static BOOL Ps4OglGl3HandleGetIntegerv(PPS4OGL_GL3_STATE state, GLenum name, GLint *value) { return FALSE; }
+static BOOL Ps4OglFboHandleGetIntegerv(void *state, GLenum name, GLint *value) { return FALSE; }
+static void _mesa_GetFloatv(GLenum name, GLfloat *values) { assert(0); }
+
+@valid_blend_factor@
+@set_blend_factors@
+@handle_blend_func@
+@blend_func_separate@
+@clamp_blend_color@
+@blend_color@
+@get_blend_color@
+@valid_blend_equation@
+@set_blend_equation@
+@blend_equation@
+@blend_equation_separate@
+@api_blend_func@
+@api_get_float@
+
+static void CheckFactors(GLenum srcRgb, GLenum dstRgb, GLenum srcAlpha, GLenum dstAlpha)
+{
+    assert(CurrentState->BlendSrcRgb == srcRgb && Mesa.Color.BlendSrc == srcRgb);
+    assert(CurrentState->BlendDstRgb == dstRgb && Mesa.Color.BlendDst == dstRgb);
+    assert(CurrentState->BlendSrcAlpha == srcAlpha && CurrentState->BlendDstAlpha == dstAlpha);
+}
+
+int main(void)
+{
+    PS4OGL_GL3_STATE state = { .MesaContext = &Mesa, .CoreProfile = TRUE };
+    PS4OGL_CONTEXT context = { .Gl3State = &state };
+    GLfloat color[] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+    CurrentState = &state;
+    CurrentContext = &context;
+    Ps4Gl3_glBlendColor(-0.5f, 0.25f, 1.5f, 0.75f);
+    Ps4OglApiGetFloatv(GL_BLEND_COLOR, color);
+    assert(color[0] == 0.0f && color[1] == 0.25f &&
+           color[2] == 1.0f && color[3] == 0.75f && color[4] == -1.0f);
+    Ps4Gl3_glBlendEquationSeparate(GL_FUNC_REVERSE_SUBTRACT, GL_MIN);
+    Ps4Gl3_glBlendEquationSeparate(GL_MAX, GL_TEXTURE_2D);
+    assert(Error == GL_INVALID_ENUM && state.BlendEquationRgb == GL_FUNC_REVERSE_SUBTRACT &&
+           state.BlendEquationAlpha == GL_MIN);
+    Error = GL_NO_ERROR;
+    Ps4Gl3_glBlendEquation(GL_FUNC_ADD);
+    assert(Error == GL_NO_ERROR && state.BlendEquationRgb == GL_FUNC_ADD &&
+           state.BlendEquationAlpha == GL_FUNC_ADD);
+    Ps4Gl3_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+    CheckFactors(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+    Ps4OglApiBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    CheckFactors(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    assert(!LegacyCalls && Error == GL_NO_ERROR && (Mesa.NewState & NEW_RASTER_OPS));
+
+    Ps4Gl3_glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_TEXTURE_2D);
+    assert(Error == GL_INVALID_ENUM);
+    CheckFactors(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    Error = GL_NO_ERROR;
+    Ps4OglApiBlendFunc(GL_ONE, GL_SRC_ALPHA_SATURATE);
+    assert(Error == GL_INVALID_ENUM);
+    CheckFactors(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    CurrentState->CoreProfile = FALSE;
+    Ps4OglApiBlendFunc(GL_ONE, GL_ZERO);
+    assert(LegacyCalls == 1 && Mesa.Color.BlendSrc == GL_ONE && Mesa.Color.BlendDst == GL_ZERO);
+    return 0;
+}

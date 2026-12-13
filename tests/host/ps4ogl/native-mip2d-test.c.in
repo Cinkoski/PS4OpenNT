@@ -1,0 +1,282 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     Native GFX7 mip layout and private SRV validation
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define _In_
+#define _Out_
+#define _Inout_
+#define _Inout_updates_(n)
+#define TRUE 1
+#define FALSE 0
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+#define ASSERT(expr) CHECK(expr)
+
+typedef int BOOLEAN;
+typedef int32_t LONG;
+typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONGLONG;
+typedef void VOID;
+typedef void *PVOID;
+typedef uint8_t UCHAR;
+typedef uint16_t USHORT;
+
+#include <ps4/ps4gpu_uapi.h>
+#include <ps4/ps4gfx7_mip.h>
+
+@linear_tile@
+@wddm_mip_flags@
+@mip_descriptor@
+@mip_span@
+
+#define GL_NO_ERROR 0
+#define GL_INVALID_OPERATION 0x502
+#define GL_OUT_OF_MEMORY 0x505
+#define GL_NEAREST 0x2600
+#define GL_LINEAR 0x2601
+#define GL_NEAREST_MIPMAP_NEAREST 0x2700
+#define GL_TEXTURE_1D 0x0de0
+#define GL_TEXTURE_2D 0x0de1
+#define GL_TEXTURE_1D_ARRAY 0x8c18
+#define GL_RGBA8 0x8058
+#define GL_RGB8 0x8051
+#define GL_SRGB 0x8c40
+#define GL_SRGB8 0x8c41
+#define GL_SRGB_ALPHA 0x8c42
+#define GL_SRGB8_ALPHA8 0x8c43
+#define GL_DEPTH_COMPONENT32F 0x8cac
+#define PS4OGL_CUBE_FACES 6u
+
+typedef int BOOL;
+typedef int32_t GLint;
+typedef uint32_t GLenum;
+
+typedef struct
+{
+    ULONG Width, Height, InternalFormat, BoHandle, PitchPixels, Depth;
+    BOOL InMipSnapshot;
+} PS4OGL_SURFACE_STORAGE, *PPS4OGL_SURFACE_STORAGE;
+
+typedef struct
+{
+    PS4OGL_SURFACE_STORAGE Storage;
+    GLint BaseLevel;
+    ULONG Levels;
+} PS4OGL_MIP_SNAPSHOT;
+
+typedef struct
+{
+    PS4OGL_SURFACE_STORAGE Images[3];
+    PS4OGL_MIP_SNAPSHOT *MipSnapshot;
+    GLint BaseLevel, MaxLevel;
+} PS4OGL_TEXTURE_OBJ, *PPS4OGL_TEXTURE_OBJ;
+
+typedef struct
+{
+    PS4OGL_SURFACE_STORAGE IncompleteMip;
+} FBO_SHARE;
+
+typedef struct _PS4OGL_FBO_STATE
+{
+    FBO_SHARE *Share;
+    PS4OGL_TEXTURE_OBJ Texture;
+    PS4OGL_MIP_SNAPSHOT Snapshot;
+    unsigned RepackCount;
+} PS4OGL_FBO_STATE, *PPS4OGL_FBO_STATE;
+
+static PPS4OGL_TEXTURE_OBJ Ps4FboFindUnitTexture(PPS4OGL_FBO_STATE state, ULONG unit, GLenum target)
+{
+    CHECK(unit == 2 && (target == GL_TEXTURE_2D || target == GL_TEXTURE_1D ||
+                        target == GL_TEXTURE_1D_ARRAY));
+    return &state->Texture;
+}
+
+static PPS4OGL_SURFACE_STORAGE Ps4FboMipStorage(PPS4OGL_TEXTURE_OBJ tex, GLint level)
+{
+    return level >= 0 && level < 3 ? &tex->Images[level] : NULL;
+}
+
+static PPS4OGL_SURFACE_STORAGE Ps4FboTextureBaseStorage(PPS4OGL_FBO_STATE state, PPS4OGL_TEXTURE_OBJ tex)
+{
+    CHECK(tex == &state->Texture);
+    return Ps4FboMipStorage(tex, tex->BaseLevel);
+}
+
+static BOOL Ps4FboIsRgbMipFormat(GLenum format) { return format == GL_RGBA8 || format == GL_RGB8; }
+static BOOL Ps4FboHasAlphaChannel(GLenum format) { return format == GL_RGBA8; }
+
+static void Ps4FboFreeStorage(PPS4OGL_FBO_STATE state, PPS4OGL_SURFACE_STORAGE image)
+{
+    CHECK(image == &state->Share->IncompleteMip);
+    *image = (PS4OGL_SURFACE_STORAGE){0};
+}
+
+static BOOL Ps4FboAllocStorage(PPS4OGL_FBO_STATE state, PPS4OGL_SURFACE_STORAGE image,
+                              ULONG w, ULONG h, ULONG depth, GLenum format, BOOL prefer_gtt)
+{
+    CHECK(image == &state->Share->IncompleteMip);
+    CHECK(w == 1 && h == 1 && depth == PS4OGL_CUBE_FACES && format == GL_RGB8 && prefer_gtt);
+    image->BoHandle = 37;
+    image->PitchPixels = 64;
+    return TRUE;
+}
+
+static GLenum Ps4FboPackMip2d(PPS4OGL_FBO_STATE state, PPS4OGL_TEXTURE_OBJ tex,
+                             const PS4_GFX7_MIP2D_LEVEL *layout, ULONG levels, ULONG span)
+{
+    unsigned i;
+    CHECK(layout[0].Offset == 0 && span > layout[levels - 1].Offset);
+    state->RepackCount++;
+    state->Snapshot.BaseLevel = tex->BaseLevel;
+    state->Snapshot.Levels = levels;
+    state->Snapshot.Storage.BoHandle = 42;
+    tex->MipSnapshot = &state->Snapshot;
+    for (i = 0; i < levels; ++i)
+        tex->Images[tex->BaseLevel + i].InMipSnapshot = TRUE;
+    return GL_NO_ERROR;
+}
+
+@mip_incomplete@
+@mip_srgb_format@
+@mip_resolver@
+
+static void check_chain_selection(void)
+{
+    FBO_SHARE share = {0};
+    PS4OGL_FBO_STATE fixture = {
+        .Share = &share,
+        .Texture = {
+            .Images = {{5, 3, GL_RGBA8}, {2, 1, GL_RGBA8}, {1, 1, GL_RGBA8}},
+            .BaseLevel = 0, .MaxLevel = 2,
+        },
+    };
+    PPS4OGL_FBO_STATE state = &fixture;
+    PS4_3D_SRV_BINDING srv = {.MipLevels = 1};
+    ULONG bo = 1;
+    const GLenum mip_filter = GL_NEAREST_MIPMAP_NEAREST;
+
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, FALSE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 1 && srv.MipLevels == 1 && state->RepackCount == 0);
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 42 && srv.MipLevels == 3 && srv.Flags == PS4GPU_SRV_NATIVE_MIP2D);
+    CHECK(state->RepackCount == 1 && srv.PitchBytes == 64 && srv.ByteSize == 768);
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(state->RepackCount == 1);
+    state->Texture.Images[2].InMipSnapshot = FALSE;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(state->RepackCount == 2);
+    state->Texture.BaseLevel = 1;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(state->RepackCount == 3 && srv.MipLevels == 2 && srv.PitchBytes == 256 && srv.ByteSize == 512);
+
+    state->Texture.BaseLevel = 0;
+    state->Texture.Images[1].Height = 2;
+    srv = (PS4_3D_SRV_BINDING){.MipLevels = 1};
+    bo = 1;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, GL_NEAREST, FALSE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 1);
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_2D, mip_filter, FALSE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 37 && srv.Format == PS4_3D_FMT_B8G8R8X8_UNORM && srv.Width == 1 && srv.Height == 1);
+    CHECK(state->RepackCount == 3 && srv.MipLevels == 1 && srv.Flags == 0);
+
+    state->Texture.Images[0].Height = 1;
+    state->Texture.Images[1].Height = 1;
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_1D);
+    bo = 1;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_1D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 1 && state->RepackCount == 3 && srv.MipLevels == 1);
+    state->Texture.Images[1].Width = 0;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_1D, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 37 && PS4_3D_SRV_FLAG_GET_DIM(srv.Flags) == PS4_3D_SRV_DIM_1D);
+
+    state->Texture.Images[0].Depth = 3;
+    state->Texture.Images[1].Width = 2;
+    state->Texture.Images[1].Depth = 2;
+    state->Texture.Images[2].Depth = 3;
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_1D_ARRAY);
+    bo = 1;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_1D_ARRAY, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 37 && PS4_3D_SRV_FLAG_GET_DIM(srv.Flags) == PS4_3D_SRV_DIM_1D_ARRAY);
+    state->Texture.Images[1].Depth = 3;
+    bo = 1;
+    CHECK(Ps4FboResolveFlatMipLocked(state, 2, GL_TEXTURE_1D_ARRAY, mip_filter, TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 1 && state->RepackCount == 3 && srv.MipLevels == 1);
+}
+
+static void check_unpacked_chain_selection(GLenum internal, ULONG format, ULONG flags)
+{
+    FBO_SHARE share = {0};
+    PS4OGL_FBO_STATE state = {
+        .Share = &share,
+        .Texture = {
+            .Images = {{4, 4, internal}, {2, 2, internal}, {1, 1, internal}},
+            .MaxLevel = 2,
+        },
+    };
+    PS4_3D_SRV_BINDING srv = {.MipLevels = 1, .Format = format, .Flags = flags};
+    ULONG bo = 1;
+
+    CHECK(Ps4FboResolveFlatMipLocked(&state, 2, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_NEAREST,
+                                   TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 1 && srv.MipLevels == 1 && srv.Format == format && srv.Flags == flags);
+    CHECK(state.RepackCount == 0);
+
+    state.Texture.Images[1].InternalFormat = GL_RGBA8;
+    CHECK(Ps4FboResolveFlatMipLocked(&state, 2, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_NEAREST,
+                                   TRUE, &srv, &bo) == GL_NO_ERROR);
+    CHECK(bo == 37 && srv.Format == PS4_3D_FMT_B8G8R8X8_UNORM && srv.Flags == 0);
+}
+
+int main(void)
+{
+    PS4_GFX7_MIP2D_LEVEL levels[PS4_GFX7_MIP2D_MAX_LEVELS];
+    ULONG span, i, desc[8] = {0}, dim[4] = {0, 0, 1, 8};
+    PS4_3D_SRV_BINDING srv = {
+        .Format = PS4_3D_FMT_B8G8R8A8_UNORM, .Width = 137, .Height = 9,
+        .PitchBytes = 1024, .ByteSize = 20224, .Flags = PS4GPU_SRV_NATIVE_MIP2D,
+        .DepthOrArray = 1, .MipLevels = 8,
+    };
+    /* Independently tabulated from AddrLib 1: padded NPOT top, then small tails. */
+    const ULONG offsets[] = {0, 16384, 18432, 18944, 19200, 19456, 19712, 19968};
+    const ULONG pitches[] = {1024, 512, 256, 256, 256, 256, 256, 256};
+
+    CHECK(Ps4Gfx7Mip2dLayout(137, 9, 8, levels, &span) && span == 20224);
+    for (i = 0; i < 8; ++i)
+        CHECK(levels[i].Offset == offsets[i] && levels[i].PitchBytes == pitches[i]);
+    CHECK(Ps4Gfx7Mip2dLayout(6, 9, 4, levels, &span) && span == 1792);
+    CHECK(levels[2].Offset == 1280 && levels[2].PitchBytes == 128);
+    CHECK(levels[3].Offset == 1536 && levels[3].PitchBytes == 256);
+    CHECK(!Ps4Gfx7Mip2dLayout(137, 9, 9, levels, &span));
+    CHECK(!Ps4Gfx7Mip2dLayout(0, 9, 2, levels, &span));
+    CHECK(!Ps4Gfx7Mip2dLayout(16384, 9, 2, levels, &span));
+
+    CHECK(Ps4HwValidateNativeMip2d(&srv, &span) && span == 20224);
+    desc[3] = 0x90A00B21;
+    Ps4WddmSetNativeMip2d(&srv, desc, dim);
+    CHECK(desc[3] == 0x92870B21);
+    CHECK(dim[0] == 137 && dim[1] == 9 && dim[2] == 1 && dim[3] == 8);
+    --srv.ByteSize;
+    CHECK(!Ps4HwValidateNativeMip2d(&srv, &span));
+    ++srv.ByteSize;
+    srv.PitchBytes = 768;
+    CHECK(!Ps4HwValidateNativeMip2d(&srv, &span));
+    srv.PitchBytes = 1024;
+    srv.Flags |= PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY);
+    CHECK(!Ps4HwValidateNativeMip2d(&srv, &span));
+    srv.Flags = PS4GPU_SRV_NATIVE_MIP2D;
+    srv.Format = PS4_3D_FMT_D32_FLOAT;
+    CHECK(!Ps4HwValidateNativeMip2d(&srv, &span));
+    check_chain_selection();
+    check_unpacked_chain_selection(GL_DEPTH_COMPONENT32F, PS4_3D_FMT_D32_FLOAT,
+                                   PS4_3D_SRV_FLAG_DEPTH_1D_TILED);
+    check_unpacked_chain_selection(GL_SRGB8_ALPHA8, PS4_3D_FMT_B8G8R8A8_SRGB, 0);
+    return 0;
+}

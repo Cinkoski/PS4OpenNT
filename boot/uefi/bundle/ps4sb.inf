@@ -1,0 +1,75 @@
+; PS4SB.INF
+
+; Sony PS4 Baikal southbridge (PS4 Slim/Pro) functions on PCI 0:20.x that
+; need no driver: installed without a function driver (raw), named and kept
+; out of the unknown devices. The xHCI function 104D:90DE is handled by
+; pci.sys and usb.inf, the GbE controller 104D:90D8 by ps4gbe.sys (ps4gbe.inf),
+; the SD host 104D:90DA by sdbus.sys, and the PCIe/ICC glue 104D:90DB by ps4icc.sys. Also the APU's
+; IOMMU (1022:1437, left disabled).
+
+[Version]
+Signature  = "$Windows NT$"
+Class      = System
+ClassGUID  = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider   = %LiberNT%
+DriverVer  = 12/01/2026,1.00
+
+[Manufacturer]
+%SonyMfg% = SonyMfg,NTamd64
+%AmdMfg% = AmdMfg,NTamd64
+
+[AmdMfg]
+%PCI\VEN_1022&DEV_1437.DeviceDesc% = NO_DRV,PCI\VEN_1022&DEV_1437
+
+[AmdMfg.NTamd64]
+%PCI\VEN_1022&DEV_1437.DeviceDesc% = NO_DRV,PCI\VEN_1022&DEV_1437
+
+[SonyMfg]
+%PCI\VEN_104D&DEV_90D7.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90D7
+%PCI\VEN_104D&DEV_90D9.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90D9
+%PCI\VEN_104D&DEV_90DA.DeviceDesc% = PS4_SDHCI,PCI\VEN_104D&DEV_90DA
+%PCI\VEN_104D&DEV_90DC.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90DC
+%PCI\VEN_104D&DEV_90DD.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90DD
+
+[SonyMfg.NTamd64]
+%PCI\VEN_104D&DEV_90D7.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90D7
+%PCI\VEN_104D&DEV_90D9.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90D9
+%PCI\VEN_104D&DEV_90DA.DeviceDesc% = PS4_SDHCI,PCI\VEN_104D&DEV_90DA
+%PCI\VEN_104D&DEV_90DC.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90DC
+%PCI\VEN_104D&DEV_90DD.DeviceDesc% = NO_DRV,PCI\VEN_104D&DEV_90DD
+
+[NO_DRV]
+
+[NO_DRV.Services]
+AddService = , 0x00000002
+
+[NO_DRV.HW]
+
+; The SD host (wired to the MT7668 Wi-Fi/BT SDIO card) runs on sdbus.sys,
+; which polls it and applies the Baikal quirks (drivers/bus/sd/hardware.c).
+; sdbus.sys and its service come with sdbus.inf; this only binds the device,
+; whose class 08/80 does not match sdbus.inf's PCI\CC_0805.
+[PS4_SDHCI]
+
+[PS4_SDHCI.Services]
+AddService = sdbus, 0x00000002, PS4_SDHCI_Service
+
+[PS4_SDHCI_Service]
+DisplayName    = %SdbusServiceDesc%
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 1
+ServiceBinary  = %12%\sdbus.sys
+LoadOrderGroup = System Bus Extender
+
+[Strings]
+LiberNT = "LiberNT"
+SonyMfg = "Sony"
+AmdMfg = "AMD"
+SdbusServiceDesc = "SD Bus Driver"
+PCI\VEN_1022&DEV_1437.DeviceDesc = "AMD Liverpool I/O Memory Management Unit (IOMMU)"
+PCI\VEN_104D&DEV_90D7.DeviceDesc = "Sony Baikal ACPI/system controller"
+PCI\VEN_104D&DEV_90D9.DeviceDesc = "Sony Baikal AHCI SATA controller"
+PCI\VEN_104D&DEV_90DA.DeviceDesc = "Sony Baikal SD host controller"
+PCI\VEN_104D&DEV_90DC.DeviceDesc = "Sony Baikal DMA controller"
+PCI\VEN_104D&DEV_90DD.DeviceDesc = "Sony Baikal memory/SPM controller"
