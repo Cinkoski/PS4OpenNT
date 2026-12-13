@@ -128,80 +128,75 @@ hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Ret
 hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	21982,21992,22003
 hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	22019,22029,22646,22658
 hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	22682
-media/doc/ps4-gpu/README.md	documentation	PS4 integration	PS4OpenNT documentation	Move PS4 design notes out of the LiberNT integration patch.	206	0	1	45	22696
-media/doc/ps4-gpu/dx10-11.md	documentation	PS4 integration	PS4OpenNT documentation	Move PS4 design notes out of the LiberNT integration patch.	2304	0	1	202	22908
-media/doc/ps4-gpu/dx7-9.md	documentation	PS4 integration	PS4OpenNT documentation	Move PS4 design notes out of the LiberNT integration patch.	196	0	1	17	25218
-media/doc/ps4-gpu/opengl.md	documentation	PS4 integration	PS4OpenNT documentation	Move PS4 design notes out of the LiberNT integration patch.	1443	0	1	218	25420
-media/doc/ps4-gpu/wideo.md	documentation	PS4 integration	PS4OpenNT documentation	Move PS4 design notes out of the LiberNT integration patch.	1904	0	1	170	26869
-media/inf/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	3	28778
-modules/rostests/apitests/d3d11/hal_resource.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	77	0	2	0	28792,28874
-modules/rostests/apitests/d3d8/copy_rects_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	162	0	1	0	28888
-modules/rostests/apitests/d3d9/hal_render.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	32	0	2	0	29055,29093
-modules/rostests/apitests/d3d9/render_target_data_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	179	0	1	0	29110
-modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	410	0	1	0	29294
-modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	26	0	2	0	29715,29746
-modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	424	0	1	0	29759
-modules/rostests/apitests/d3dkmt/testlist.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	10	0	2	0	30191,30203
-modules/rostests/apitests/dcomp/composition_present.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	63	3	4	0	30219,30249,30278,30309
-modules/rostests/apitests/dwmstack/gpu_retry.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	14	1	3	0	30325,30334,30343
-modules/rostests/apitests/dxgi/CMakeLists.txt	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	2	0	2	0	30363,30371
-modules/rostests/apitests/dxgi/composition_damage.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	42	7	4	0	30383,30392,30436,30458
-modules/rostests/apitests/dxgi/dwm_render.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	384	41	13	0	30470,30499,30511,30520,30534,30597,30872,30976,30985,30994,31013,31039,31053
-modules/rostests/apitests/dxgi/gen_msaa_clipper_dxbc.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	192	0	1	0	31066
-modules/rostests/apitests/dxgi/msaa_clipper_dxbc.h	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	268	0	1	0	31264
-modules/rostests/apitests/dxgi/msaa_clipper_probe.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	393	0	1	0	31538
-modules/rostests/apitests/dxgi/query_get_data_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	113	0	1	0	31937
-modules/rostests/apitests/dxgi/query_order.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	932	8	3	23	32055,32066,32943
-modules/rostests/apitests/dxgi/stream_output_offsets.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	158	0	1	0	33027
-modules/rostests/apitests/dxgi/testlist.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	162	0	4	0	33190,33200,33286,33296
-modules/rostests/apitests/dxgi/texture_dimensions.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	7310	129	12	22	33386,33526,33559,33582,33590,33658,33849,33858,33867,33888,40969,40979
-modules/rostests/apitests/dxgi/viewport_levels.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	84	1	2	0	40992,41085
-modules/rostests/apitests/dxgi/volume_readback.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	11	13	4	0	41101,41122,41139,41150
-modules/rostests/apitests/mmdevapi/endpointvolume.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	157	9	9	0	41167,41181,41193,41301,41309,41324,41373,41400,41410
-modules/rostests/kmtests/directx/DxgkTrackedWork.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	10	0	1	0	41421
-modules/rostests/kmtests/directx/Dxgmms2VidMm.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	243	1	3	0	41442,41471,41700
-modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	18	0	2	0	41715,41727
-modules/rostests/winetests/d3d8/device.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	1	1	1	0	41751
-modules/rostests/winetests/d3d9/device.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	6	0	1	0	41764
-modules/rostests/winetests/d3d9/timestamp_disjoint_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	117	0	1	0	41782
-modules/rostests/winetests/ddraw/clipper_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	93	0	1	0	41905
-modules/rostests/winetests/ddraw/ddraw7.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	7	0	1	0	42003
-modules/rostests/winetests/dxva2/video_process_blt_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	188	0	1	0	42022
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	42215
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	42231,42245
-ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	42258,42267
-ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	42281,42289,42308,42316,42337
-ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	42351
-ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	42368,42376
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	42389
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	34	2	6	0	42401,42415,42423,42437,42446,42465
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	42495,42504,42512,42521
-sdk/cmake/compat_runtime_targets.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	1	0	1	0	42546
-sdk/cmake/wow64.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	24	1	4	7	42558,42573,42591,42599
-sdk/include/libernt/drivers/directx/dxgmms2.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	4	0	42615,42664,42684,42696
-sdk/include/libernt/drivers/directx/softgpu_2d_shared.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	27	0	1	0	42711
-sdk/include/libernt/drivers/ps4icc.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	149	0	1	69	42750
-sdk/include/libernt/dxgi_dcomp.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	1	0	1	0	42904
-sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	42916
-sdk/include/libernt/libs/sound/mmebuddy.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	2	0	1	0	42953
-sdk/include/libernt/rddm/rxgkioctl.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	4	2	1	0	42966
-sdk/include/libernt/rddm/rxgkvidmmtransfer.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	1	0	42990
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	7	0	3	0	43059,43068,43079
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	8	1	6	0	43091,43107,43115,43123,43132,43140
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	194	12	12	0	43152,43163,43218,43244,43256,43265,43323,43343,43397,43407,43416,43432
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	181	10	11	0	43450,43459,43467,43476,43511,43568,43665,43682,43694,43719,43727
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	6	0	1	0	43740
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	3	0	3	0	43757,43765,43773
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	24	3	4	0	43785,43795,43815,43836
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	22	2	10	0	43848,43856,43864,43881,43889,43898,43914,43924,43932,43940
-sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	0	43952
-sdk/lib/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	1	43964
-sdk/lib/dwmprof/README.md	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	60	3	2	0	43978,44041
-submodules/ffmpeg.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	22	1	4	0	44058,44082,44091,44099
-submodules/host-tests/CMakeLists.txt	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	13	0	2	6	44116,44125
-subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	44147,44158
-subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	25	10	9	0	44210,44228,44238,44248,44258,44267,44276,44286,44300
-subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	44314
-subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	30	3	0	44327,44472,44480
-subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	44498
-subsystems/win/win32k/user/ntuser/keyboard.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	36	10	4	0	44512,44520,44571,44589
+media/inf/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	3	22695
+modules/rostests/apitests/d3d11/hal_resource.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	77	0	2	0	22709,22791
+modules/rostests/apitests/d3d8/copy_rects_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	162	0	1	0	22805
+modules/rostests/apitests/d3d9/hal_render.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	32	0	2	0	22972,23010
+modules/rostests/apitests/d3d9/render_target_data_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	179	0	1	0	23027
+modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	410	0	1	0	23211
+modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	26	0	2	0	23632,23663
+modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	424	0	1	0	23676
+modules/rostests/apitests/d3dkmt/testlist.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	10	0	2	0	24108,24120
+modules/rostests/apitests/dcomp/composition_present.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	63	3	4	0	24136,24166,24195,24226
+modules/rostests/apitests/dwmstack/gpu_retry.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	14	1	3	0	24242,24251,24260
+modules/rostests/apitests/dxgi/CMakeLists.txt	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	2	0	2	0	24280,24288
+modules/rostests/apitests/dxgi/composition_damage.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	42	7	4	0	24300,24309,24353,24375
+modules/rostests/apitests/dxgi/dwm_render.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	384	41	13	0	24387,24416,24428,24437,24451,24514,24789,24893,24902,24911,24930,24956,24970
+modules/rostests/apitests/dxgi/gen_msaa_clipper_dxbc.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	192	0	1	0	24983
+modules/rostests/apitests/dxgi/msaa_clipper_dxbc.h	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	268	0	1	0	25181
+modules/rostests/apitests/dxgi/msaa_clipper_probe.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	393	0	1	0	25455
+modules/rostests/apitests/dxgi/query_get_data_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	113	0	1	0	25854
+modules/rostests/apitests/dxgi/query_order.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	932	8	3	23	25972,25983,26860
+modules/rostests/apitests/dxgi/stream_output_offsets.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	158	0	1	0	26944
+modules/rostests/apitests/dxgi/testlist.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	162	0	4	0	27107,27117,27203,27213
+modules/rostests/apitests/dxgi/texture_dimensions.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	7310	129	12	22	27303,27443,27476,27499,27507,27575,27766,27775,27784,27805,34886,34896
+modules/rostests/apitests/dxgi/viewport_levels.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	84	1	2	0	34909,35002
+modules/rostests/apitests/dxgi/volume_readback.cpp	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	11	13	4	0	35018,35039,35056,35067
+modules/rostests/apitests/mmdevapi/endpointvolume.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	157	9	9	0	35084,35098,35110,35218,35226,35241,35290,35317,35327
+modules/rostests/kmtests/directx/DxgkTrackedWork.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	10	0	1	0	35338
+modules/rostests/kmtests/directx/Dxgmms2VidMm.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	243	1	3	0	35359,35388,35617
+modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	18	0	2	0	35632,35644
+modules/rostests/winetests/d3d8/device.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	1	1	1	0	35668
+modules/rostests/winetests/d3d9/device.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	6	0	1	0	35681
+modules/rostests/winetests/d3d9/timestamp_disjoint_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	117	0	1	0	35699
+modules/rostests/winetests/ddraw/clipper_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	93	0	1	0	35822
+modules/rostests/winetests/ddraw/ddraw7.c	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	7	0	1	0	35920
+modules/rostests/winetests/dxva2/video_process_blt_host.py	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	188	0	1	0	35939
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	36132
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	36148,36162
+ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	36175,36184
+ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	36198,36206,36225,36233,36254
+ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	36268
+ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	36285,36293
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	36306
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	34	2	6	0	36318,36332,36340,36354,36363,36382
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	36412,36421,36429,36438
+sdk/cmake/compat_runtime_targets.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	1	0	1	0	36463
+sdk/cmake/wow64.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	24	1	4	7	36475,36490,36508,36516
+sdk/include/libernt/drivers/directx/dxgmms2.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	4	0	36532,36581,36601,36613
+sdk/include/libernt/drivers/directx/softgpu_2d_shared.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	27	0	1	0	36628
+sdk/include/libernt/drivers/ps4icc.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	149	0	1	69	36667
+sdk/include/libernt/dxgi_dcomp.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	1	0	1	0	36821
+sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	36833
+sdk/include/libernt/libs/sound/mmebuddy.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	2	0	1	0	36870
+sdk/include/libernt/rddm/rxgkioctl.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	4	2	1	0	36883
+sdk/include/libernt/rddm/rxgkvidmmtransfer.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	1	0	36907
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	7	0	3	0	36976,36985,36996
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	8	1	6	0	37008,37024,37032,37040,37049,37057
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	194	12	12	0	37069,37080,37135,37161,37173,37182,37240,37260,37314,37324,37333,37349
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	181	10	11	0	37367,37376,37384,37393,37428,37485,37582,37599,37611,37636,37644
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	6	0	1	0	37657
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	3	0	3	0	37674,37682,37690
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	24	3	4	0	37702,37712,37732,37753
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	22	2	10	0	37765,37773,37781,37798,37806,37815,37831,37841,37849,37857
+sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	0	37869
+sdk/lib/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	1	37881
+sdk/lib/dwmprof/README.md	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	60	3	2	0	37895,37958
+submodules/ffmpeg.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	22	1	4	0	37975,37999,38008,38016
+submodules/host-tests/CMakeLists.txt	test	PS4 tests	source-map or PS4OpenNT tests	Keep only tests for PS4 behavior or a retained generic LiberNT fix.	13	0	2	6	38033,38042
+subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	38064,38075
+subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	25	10	9	0	38127,38145,38155,38165,38175,38184,38193,38203,38217
+subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	38231
+subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	30	3	0	38244,38389,38397
+subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	38415
+subsystems/win/win32k/user/ntuser/keyboard.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	36	10	4	0	38429,38437,38488,38506
