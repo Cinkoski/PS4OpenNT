@@ -8155,7 +8155,7 @@ index 1ab59a0085..4354d85ead 100644
      list(APPEND SOURCE feature_query_core.c)
  endif()
 diff --git a/drivers/directx/dxgkrnl/adapter.c b/drivers/directx/dxgkrnl/adapter.c
-index 264ce860df..15f7b9033b 100644
+index 264ce860df..ff0241ecb6 100644
 --- a/drivers/directx/dxgkrnl/adapter.c
 +++ b/drivers/directx/dxgkrnl/adapter.c
 @@ -76,6 +76,9 @@
@@ -8350,7 +8350,7 @@ index 264ce860df..15f7b9033b 100644
      {
          Status = VidSchResumeScheduler(Adapter);
          if (!NT_SUCCESS(Status))
-@@ -8800,6 +8848,20 @@ DxgkCbNotifyInterrupt(
+@@ -8800,6 +8848,19 @@ DxgkCbNotifyInterrupt(
          InterlockedExchange(&Adapter->LastDmaCompletedFence,
                              (LONG)NotifyInterruptData->DmaCompleted.SubmissionFenceId);
      }
@@ -8361,7 +8361,6 @@ index 264ce860df..15f7b9033b 100644
 +
 +        if (InterlockedCompareExchange(&Adapter->TdrCompletionNotificationsEnabled, 0, 0) != 0 &&
 +            Node < Adapter->NodeCount && Node < DXGK_MAX_TRACKED_NODES &&
-+            NotifyInterruptData->DmaFaulted.EngineOrdinal == 0 &&
 +            !NT_SUCCESS(NotifyInterruptData->DmaFaulted.Status) &&
 +            Fence != 0 && DxgkIsSubmittedFenceIdentity(Adapter, Node, Fence))
 +        {
@@ -8371,7 +8370,7 @@ index 264ce860df..15f7b9033b 100644
  #if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
      else if (NotifyInterruptData->InterruptType ==
               DXGK_INTERRUPT_DMA_PAGE_FAULTED)
-@@ -13999,7 +14061,10 @@ DxgkpBeginAdapterStart(
+@@ -13999,7 +14060,10 @@ DxgkpBeginAdapterStart(
      NTSTATUS Status = STATUS_SUCCESS;
  
      (VOID)KeWaitForSingleObject(&Adapter->AdapterMutex, Executive, KernelMode, FALSE, NULL);
@@ -8383,7 +8382,7 @@ index 264ce860df..15f7b9033b 100644
      {
          Status = STATUS_DEVICE_BUSY;
      }
-@@ -14172,11 +14237,23 @@ DxgkpRollbackAdapterStart(
+@@ -14172,11 +14236,23 @@ DxgkpRollbackAdapterStart(
          }
      }
      if (Progress->MiniportStarted)
@@ -8411,7 +8410,7 @@ index 264ce860df..15f7b9033b 100644
      }
  
      ResourceStatus = DxgkpCloseAndRetireReverseCallbacks(Adapter);
-@@ -14717,6 +14794,7 @@ DxgkAdapterStart(
+@@ -14717,6 +14793,7 @@ DxgkAdapterStart(
      RtlZeroMemory((PVOID)Adapter->NotifyInterruptTypeCount,
                    sizeof(Adapter->NotifyInterruptTypeCount));
      Adapter->LastDmaCompletedFence = 0;
@@ -8419,7 +8418,7 @@ index 264ce860df..15f7b9033b 100644
      Adapter->LastDmaCompletedCounter = 0;
      Adapter->LastMiniportDpcCompletedCounter = 0;
      Adapter->LastPageFaultFence = 0;
-@@ -15691,7 +15769,7 @@ DxgkpStopMiniportForTeardown(
+@@ -15691,7 +15768,7 @@ DxgkpStopMiniportForTeardown(
  
      DxgkPnpDisableHotPlugDetection(Adapter);
      Status = Adapter->MiniportContext->InitData.s.DxgkDdiStopDevice(Adapter->MiniportDeviceContext);
@@ -8428,7 +8427,7 @@ index 264ce860df..15f7b9033b 100644
      {
          Adapter->MiniportDeviceStopped = TRUE;
          InterlockedExchange(&Adapter->TdrOwnershipUncertain, 0);
-@@ -15699,6 +15777,11 @@ DxgkpStopMiniportForTeardown(
+@@ -15699,6 +15776,11 @@ DxgkpStopMiniportForTeardown(
      }
      else
      {
@@ -8440,7 +8439,7 @@ index 264ce860df..15f7b9033b 100644
          InterlockedExchange(&Adapter->TdrOwnershipUncertain, 1);
      }
      DxgkReleaseMiniportCallback(Adapter);
-@@ -15880,11 +15963,17 @@ DxgkTakePagingDmaBufferAtLeast(
+@@ -15880,11 +15962,17 @@ DxgkTakePagingDmaBufferAtLeast(
  
      *OutDmaBuffer = NULL;
      KeAcquireSpinLock(&Adapter->PagingBufferPoolLock, &OldIrql);
@@ -8459,7 +8458,7 @@ index 264ce860df..15f7b9033b 100644
          {
              RemoveEntryList(Link);
              DmaBuffer = Candidate;
-@@ -15910,7 +15999,6 @@ DxgkAcquirePagingDmaBuffer(
+@@ -15910,7 +15998,6 @@ DxgkAcquirePagingDmaBuffer(
      _Out_ PDXGKRNL_DMA_BUFFER *OutDmaBuffer)
  {
      LARGE_INTEGER Timeout;
@@ -8467,7 +8466,7 @@ index 264ce860df..15f7b9033b 100644
  
      PAGED_CODE();
  
-@@ -15918,23 +16006,10 @@ DxgkAcquirePagingDmaBuffer(
+@@ -15918,23 +16005,10 @@ DxgkAcquirePagingDmaBuffer(
      Timeout.QuadPart = -10000LL * 2000;
      for (;;)
      {
@@ -8495,7 +8494,7 @@ index 264ce860df..15f7b9033b 100644
          if (KeWaitForSingleObject(&Adapter->PagingBufferPoolEvent, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT)
              return STATUS_IO_TIMEOUT;
      }
-@@ -16168,6 +16243,8 @@ DxgkEndKmdExclusive(
+@@ -16168,6 +16242,8 @@ DxgkEndKmdExclusive(
      PAGED_CODE();
      ASSERT(Adapter != NULL);
      ASSERT(Adapter->KmdExclusiveOwnerThread == PsGetCurrentThread());
@@ -8504,7 +8503,7 @@ index 264ce860df..15f7b9033b 100644
      Adapter->KmdExclusiveOwnerThread = NULL;
      KeMemoryBarrier();
      if (ReopenAdmission)
-@@ -16177,6 +16254,140 @@ DxgkEndKmdExclusive(
+@@ -16177,6 +16253,140 @@ DxgkEndKmdExclusive(
          DxgkVidMmKickDeferredDestroyBatches(Adapter);
  }
  
@@ -8645,7 +8644,7 @@ index 264ce860df..15f7b9033b 100644
  static VOID
  DxgkpStopMiniportPostDisplayOwner(
      _In_ PDXGKRNL_ADAPTER Adapter,
-@@ -16222,7 +16433,7 @@ DxgkpStopMiniportPostDisplayOwner(
+@@ -16222,7 +16432,7 @@ DxgkpStopMiniportPostDisplayOwner(
                      Status = _SEH2_GetExceptionCode();
                  }
                  _SEH2_END;
@@ -8654,7 +8653,7 @@ index 264ce860df..15f7b9033b 100644
                  {
                      Adapter->MiniportDeviceStopped = TRUE;
                      DxgkPresentRetireScanout(Adapter);
-@@ -16279,6 +16490,14 @@ DxgkpAdapterStopInternal(
+@@ -16279,6 +16489,14 @@ DxgkpAdapterStopInternal(
          ObReferenceObject(FunctionalDeviceObject);
  
      DxgkpAcquireAdapterMutexAfterStart(Adapter);
@@ -8669,7 +8668,7 @@ index 264ce860df..15f7b9033b 100644
      if (InterlockedCompareExchange(&Adapter->AdapterStopInProgress, 0, 0) != 0)
      {
          StopGeneration = Adapter->AdapterStopGeneration;
-@@ -16423,6 +16642,7 @@ DxgkpAdapterStopInternal(
+@@ -16423,6 +16641,7 @@ DxgkpAdapterStopInternal(
      KeRemoveQueueDpc(&Adapter->NotifyDpcObject);
      KeFlushQueuedDpcs();
      if (InterlockedCompareExchange(&Adapter->TdrOwnershipUncertain, 0, 0) != 0 ||
@@ -8677,7 +8676,7 @@ index 264ce860df..15f7b9033b 100644
          DxgkPresentHasScanoutPins(Adapter))
      {
          if (ReleasePostDisplayOwnership && DxgkPresentHasScanoutPins(Adapter))
-@@ -16457,6 +16677,23 @@ DxgkpAdapterStopInternal(
+@@ -16457,6 +16676,23 @@ DxgkpAdapterStopInternal(
      if (!StopDeviceEstablishedBoundary)
          DxgkVidMmQuiesceAdapter(Adapter);
  
@@ -8701,7 +8700,7 @@ index 264ce860df..15f7b9033b 100644
      Status = DxgkDestroyPagingSystemContext(Adapter);
      if (!NT_SUCCESS(Status))
      {
-@@ -16489,6 +16726,16 @@ DxgkpAdapterStopInternal(
+@@ -16489,6 +16725,16 @@ DxgkpAdapterStopInternal(
          DXGKRNL_ERR("DxgkAdapterStop: context-stream cleanup failed 0x%08lX; retaining scheduler/VidMm state for retry\n", Status);
          goto CompleteStop;
      }
@@ -8718,7 +8717,7 @@ index 264ce860df..15f7b9033b 100644
      Status = DxgkpMms2CompleteRetiredStop(Adapter);
      if (!NT_SUCCESS(Status))
      {
-@@ -16576,8 +16823,10 @@ DxgkAdapterRemove(
+@@ -16576,8 +16822,10 @@ DxgkAdapterRemove(
      NTSTATUS StopStatus = STATUS_SUCCESS;
      PVOID MiniportDeviceContext;
      NTSTATUS CleanupStatus;
@@ -8729,7 +8728,7 @@ index 264ce860df..15f7b9033b 100644
  
      PAGED_CODE();
  
-@@ -16696,15 +16945,19 @@ DxgkAdapterRemove(
+@@ -16696,15 +16944,19 @@ DxgkAdapterRemove(
      /* Close the callback gate and detach the opaque context before invoking
       * the final DDI. All subsequent cleanup is OS bookkeeping only. */
      (VOID)KeWaitForSingleObject(&Adapter->MiniportCallbackMutex, Executive, KernelMode, FALSE, NULL);
@@ -8752,7 +8751,7 @@ index 264ce860df..15f7b9033b 100644
      if (InterlockedCompareExchange(&Adapter->ReverseCallbackRundownStarted, 1, 0) == 0)
          ExWaitForRundownProtectionRelease(&Adapter->ReverseCallbackRundownRef);
      KeReleaseMutex(&Adapter->MiniportCallbackMutex, FALSE);
-@@ -16743,6 +16996,20 @@ DxgkAdapterRemove(
+@@ -16743,6 +16995,20 @@ DxgkAdapterRemove(
          DxgkWaitForAdapterRundown(Adapter);
      }
  
@@ -8773,7 +8772,7 @@ index 264ce860df..15f7b9033b 100644
      {
          DXGMMS2_STOP_REASON FinalReason;
          NTSTATUS Mms2Status;
-@@ -17060,18 +17327,26 @@ DxgkpMiniportPnpDispatch(
+@@ -17060,18 +17326,26 @@ DxgkpMiniportPnpDispatch(
  
          case IRP_MN_QUERY_REMOVE_DEVICE:
          {
@@ -8801,7 +8800,7 @@ index 264ce860df..15f7b9033b 100644
              return DxgkpForwardIrp(Adapter, Irp);
          }
  
-@@ -17581,7 +17856,9 @@ DxgkpMiniportQueryInterface(
+@@ -17581,7 +17855,9 @@ DxgkpMiniportQueryInterface(
  
      PAGED_CODE();
  
@@ -8812,7 +8811,7 @@ index 264ce860df..15f7b9033b 100644
          return STATUS_NOT_SUPPORTED;
      if (InterlockedCompareExchange(&Adapter->RemoveRundownStarted, 0, 0) != 0 ||
          !ExAcquireRundownProtection(&Adapter->RemoveRundownRef))
-@@ -17718,6 +17995,12 @@ DxgkpMiniportPowerDispatch(
+@@ -17718,6 +17994,12 @@ DxgkpMiniportPowerDispatch(
  
          DxgkAcquireLevel3Transition(Adapter);
          Level3TransitionHeld = TRUE;
@@ -8825,7 +8824,7 @@ index 264ce860df..15f7b9033b 100644
          if (Adapter->State != DxgkAdapterStateStarted)
          {
              DxgkReleaseLevel3Transition(Adapter);
-@@ -17753,6 +18036,12 @@ DxgkpMiniportPowerDispatch(
+@@ -17753,6 +18035,12 @@ DxgkpMiniportPowerDispatch(
              DxgkpStopTdrWatchdog(Adapter);
              DxgkAcquireLevel3Transition(Adapter);
              Level3TransitionHeld = TRUE;
@@ -8838,7 +8837,7 @@ index 264ce860df..15f7b9033b 100644
              if (Adapter->State != DxgkAdapterStateStarted)
              {
                  DxgkReleaseLevel3Transition(Adapter);
-@@ -18203,6 +18492,7 @@ DxgkpAddDeviceRegistered(
+@@ -18203,6 +18491,7 @@ DxgkpAddDeviceRegistered(
      KeInitializeMutex(&Adapter->PresentLifecycleMutex, 0);
      KeInitializeMutex(&Adapter->SubmissionOrderMutex, 0);
      KeInitializeMutex(&Adapter->SwizzlingRangeLock, 0);
