@@ -4,6 +4,7 @@ drivers/gpu/ps4d3d11	dll/directx/ps4d3d11
 drivers/gpu/ps4ogl	dll/opengl/ps4ogl
 drivers/gpu/ps4kmt	sdk/lib/ps4kmt
 drivers/gpu/include	sdk/include/ps4
+drivers/gpu/include/ps4_wddm_3d.h	sdk/include/libernt/drivers/directx/ps4_wddm_3d.h
 drivers/ethernet/ps4gbe	drivers/network/dd/ps4gbe
 drivers/wifi/mt7668	drivers/network/dd/mt7668
 drivers/bluetooth/btmtksdio	drivers/bluetooth/btmtksdio

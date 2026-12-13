@@ -3073,7 +3073,7 @@ SoftGpuPlatformStartScanout(
             {
                 const BOOLEAN EnableDirectWc = TransferProbe == 8 || TransferProbe == 9;
                 const ULONG DirectWcProbeBytes = TransferProbe == 9 ? PS4_WDDM_VIDMM_LARGE_UPLOAD_BYTES :
-                    (TransferProbe == 7 || TransferProbe == 8) ? RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES : 0;
+                    (TransferProbe == 7 || TransferProbe == 8) ? PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES : 0;
                 NTSTATUS TransferStatus = Ps4WddmDmaInitializeVidMmTransfer(&Context->WddmDma,
                                                                          TransferProbe == 2,
                                                                          TransferProbe == 3 || TransferProbe == 5 ||

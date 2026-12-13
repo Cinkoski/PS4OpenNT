@@ -112,9 +112,9 @@ query_state = re.search(
 if not query_state:
     raise RuntimeError("Could not extract PS4GPU_ESCAPE_QUERY_WDDM_STATE")
 body.append(query_state.group())
-transfer = (args.root / "sdk/include/libernt/rddm/rxgkvidmmtransfer.h").read_text()
-body.append(re.search(r"^#define RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES .*$",
-                      transfer, re.MULTILINE).group())
+ps4_wddm = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.h").read_text()
+body.append(re.search(r"^#define PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES .*$",
+                      ps4_wddm, re.MULTILINE).group())
 local_segment = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
 body.append(re.search(r"^FORCEINLINE ULONG\nSoftGpuLocalMemorySegmentId\(.*?^\}$",
                       local_segment, re.MULTILINE | re.DOTALL).group())

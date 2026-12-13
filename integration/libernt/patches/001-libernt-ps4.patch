@@ -1,5 +1,5 @@
 diff --git a/base/applications/cmdutils/CMakeLists.txt b/base/applications/cmdutils/CMakeLists.txt
-index 4df68eb4455..4cb48d1beeb 100644
+index 4df68eb445..4cb48d1bee 100644
 --- a/base/applications/cmdutils/CMakeLists.txt
 +++ b/base/applications/cmdutils/CMakeLists.txt
 @@ -40,6 +40,8 @@ add_subdirectory(more)
@@ -20,7 +20,7 @@ index 4df68eb4455..4cb48d1beeb 100644
  endif()
  add_subdirectory(rpi5gltest)
 diff --git a/base/applications/cmdutils/d3dfeat/d3dfeat.c b/base/applications/cmdutils/d3dfeat/d3dfeat.c
-index 507701008d6..6d1e9b2f7ab 100644
+index 507701008d..6d1e9b2f7a 100644
 --- a/base/applications/cmdutils/d3dfeat/d3dfeat.c
 +++ b/base/applications/cmdutils/d3dfeat/d3dfeat.c
 @@ -11,6 +11,7 @@
@@ -1109,7 +1109,7 @@ index 507701008d6..6d1e9b2f7ab 100644
 +    return Physical && !PhysicalPassed ? 1 : 0;
  }
 diff --git a/base/applications/cmdutils/wddmuitest/damage_probe.h b/base/applications/cmdutils/wddmuitest/damage_probe.h
-index 9519834ea83..128764f2ee9 100644
+index 9519834ea8..128764f2ee 100644
 --- a/base/applications/cmdutils/wddmuitest/damage_probe.h
 +++ b/base/applications/cmdutils/wddmuitest/damage_probe.h
 @@ -50,6 +50,35 @@ DamageProbePixel(HDC Screen, LONG X, LONG Y, COLORREF Expected, ULONG Phase)
@@ -1164,7 +1164,7 @@ index 9519834ea83..128764f2ee9 100644
          {
              DAMAGE_CHECK(Left + Positions[Phase - 1].x + 20,
 diff --git a/base/applications/cmdutils/wddmuitest/gpu_stats_probe.h b/base/applications/cmdutils/wddmuitest/gpu_stats_probe.h
-index 28a4c5c5c04..4c1f6edaa5f 100644
+index 28a4c5c5c0..4c1f6edaa5 100644
 --- a/base/applications/cmdutils/wddmuitest/gpu_stats_probe.h
 +++ b/base/applications/cmdutils/wddmuitest/gpu_stats_probe.h
 @@ -5,8 +5,126 @@
@@ -1379,7 +1379,7 @@ index 28a4c5c5c04..4c1f6edaa5f 100644
          {
              LARGE_INTEGER Now;
 diff --git a/base/applications/cmdutils/wddmuitest/taskmgr_motion_probe.h b/base/applications/cmdutils/wddmuitest/taskmgr_motion_probe.h
-index bbb3cabb7c9..3b8a84e2f93 100644
+index bbb3cabb7c..3b8a84e2f9 100644
 --- a/base/applications/cmdutils/wddmuitest/taskmgr_motion_probe.h
 +++ b/base/applications/cmdutils/wddmuitest/taskmgr_motion_probe.h
 @@ -129,7 +129,7 @@ MotionBackdropProcedure(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
@@ -1553,7 +1553,7 @@ index bbb3cabb7c9..3b8a84e2f93 100644
      }
      ImageBytes = ((SIZE_T)659 * Primary.Width + 1000) * sizeof(ULONG);
 diff --git a/base/applications/cmdutils/wddmuitest/wddm_ui_test.c b/base/applications/cmdutils/wddmuitest/wddm_ui_test.c
-index cf17d6ee8b2..b662195af8e 100644
+index cf17d6ee8b..b662195af8 100644
 --- a/base/applications/cmdutils/wddmuitest/wddm_ui_test.c
 +++ b/base/applications/cmdutils/wddmuitest/wddm_ui_test.c
 @@ -137,6 +137,115 @@ ElapsedMicroseconds(
@@ -1708,7 +1708,7 @@ index cf17d6ee8b2..b662195af8e 100644
          return RunGlPrimaryProbe(&WorkArea, FALSE);
      if (argc > 1 && !strcmp(argv[1], "--glmixedprobe"))
 diff --git a/base/applications/dxdiag/d3dstats.c b/base/applications/dxdiag/d3dstats.c
-index fca7f3bca7e..e582a85de67 100644
+index fca7f3bca7..e582a85de6 100644
 --- a/base/applications/dxdiag/d3dstats.c
 +++ b/base/applications/dxdiag/d3dstats.c
 @@ -181,7 +181,7 @@ UINT D3DTestStatsText(const D3DTEST_RESULT *Result, CHAR Text[D3DTEST_STATS_LINE
@@ -1721,7 +1721,7 @@ index fca7f3bca7e..e582a85de67 100644
          StringCchCopyA(Text[3], D3DTEST_STATS_LINE_LENGTH, "GPU N/A");
      return D3DTEST_STATS_LINES;
 diff --git a/base/applications/dxdiag/d3dtest.c b/base/applications/dxdiag/d3dtest.c
-index 343ef3e4751..739ea23d8ab 100644
+index 343ef3e475..739ea23d8a 100644
 --- a/base/applications/dxdiag/d3dtest.c
 +++ b/base/applications/dxdiag/d3dtest.c
 @@ -115,7 +115,6 @@ static BOOL D3DRunTest(GUID *lpDevice, D3DTEST_API Api, BOOL BootMode, PD3DTEST_
@@ -1803,7 +1803,7 @@ index 343ef3e4751..739ea23d8ab 100644
 +    return Passed ? 0 : 1;
  }
 diff --git a/base/applications/dxdiag/d3dtest9.c b/base/applications/dxdiag/d3dtest9.c
-index 2b352cc3794..08297ad9c6a 100644
+index 2b352cc379..08297ad9c6 100644
 --- a/base/applications/dxdiag/d3dtest9.c
 +++ b/base/applications/dxdiag/d3dtest9.c
 @@ -10,6 +10,161 @@
@@ -2014,7 +2014,7 @@ index 2b352cc3794..08297ad9c6a 100644
          IDirect3DDevice9_Release(Device);
      if (Direct3D)
 diff --git a/base/applications/dxdiag/ddtest.c b/base/applications/dxdiag/ddtest.c
-index be4f1e6e187..4604d1ef438 100644
+index be4f1e6e18..4604d1ef43 100644
 --- a/base/applications/dxdiag/ddtest.c
 +++ b/base/applications/dxdiag/ddtest.c
 @@ -88,17 +88,19 @@ static BOOL DDTestSetupWindowed(DDTEST *Test, HWND hWnd, PD3DTEST_RESULT Result)
@@ -2054,7 +2054,7 @@ index be4f1e6e187..4604d1ef438 100644
  }
  
 diff --git a/base/applications/dxdiag/dxdiag.c b/base/applications/dxdiag/dxdiag.c
-index d1e0254b3ac..f401623e3ab 100644
+index d1e0254b3a..f401623e3a 100644
 --- a/base/applications/dxdiag/dxdiag.c
 +++ b/base/applications/dxdiag/dxdiag.c
 @@ -310,6 +310,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
@@ -2068,7 +2068,7 @@ index d1e0254b3ac..f401623e3ab 100644
      {
          BOOL Result;
 diff --git a/base/applications/dxdiag/precomp.h b/base/applications/dxdiag/precomp.h
-index c3997770029..e37f9c2ca76 100644
+index c399777002..e37f9c2ca7 100644
 --- a/base/applications/dxdiag/precomp.h
 +++ b/base/applications/dxdiag/precomp.h
 @@ -70,6 +70,18 @@ typedef struct
@@ -2107,7 +2107,7 @@ index c3997770029..e37f9c2ca76 100644
  BOOL D3DTestFail(PD3DTEST_RESULT Result, PCSTR Api, PCSTR Stage, HRESULT Status);
  VOID D3DTestStatsBegin(D3DTEST_STATS *Stats);
 diff --git a/base/system/dwm/dwm.c b/base/system/dwm/dwm.c
-index fa921a12425..c5459f539b3 100644
+index fa921a1242..c5459f539b 100644
 --- a/base/system/dwm/dwm.c
 +++ b/base/system/dwm/dwm.c
 @@ -4481,6 +4481,7 @@ DwmComposeLoop(HANDLE hStopEvent)
@@ -2183,7 +2183,7 @@ index fa921a12425..c5459f539b3 100644
                          continue;
                      }
 diff --git a/base/system/dwm/dxsurface.c b/base/system/dwm/dxsurface.c
-index 4edd9b654be..8107cd46106 100644
+index 4edd9b654b..8107cd4610 100644
 --- a/base/system/dwm/dxsurface.c
 +++ b/base/system/dwm/dxsurface.c
 @@ -782,9 +782,6 @@ DwmDxHoldFrames(const DWM_WIN *Windows, ULONG Count)
@@ -2197,7 +2197,7 @@ index 4edd9b654be..8107cd46106 100644
      {
          const DWM_WIN *Window = &Windows[Index];
 diff --git a/base/system/dwm/gpucomp.c b/base/system/dwm/gpucomp.c
-index 1d48ca04e0f..3d9a51031cb 100644
+index 1d48ca04e0..3d9a51031c 100644
 --- a/base/system/dwm/gpucomp.c
 +++ b/base/system/dwm/gpucomp.c
 @@ -1545,6 +1545,18 @@ DwmGpuComposeClientCopiesRetired(void)
@@ -2220,7 +2220,7 @@ index 1d48ca04e0f..3d9a51031cb 100644
  DwmGpuComposeSupportsPointer(void)
  {
 diff --git a/base/system/dwm/gpucomp.h b/base/system/dwm/gpucomp.h
-index 1658328721c..b77ff6b37a7 100644
+index 1658328721..b77ff6b37a 100644
 --- a/base/system/dwm/gpucomp.h
 +++ b/base/system/dwm/gpucomp.h
 @@ -103,6 +103,8 @@ BOOL DwmGpuComposeShadow(const RECT *Bounds, LONGLONG X, LONGLONG Y,
@@ -2233,7 +2233,7 @@ index 1658328721c..b77ff6b37a7 100644
  /* The pointer of a display device without one in hardware; Direct3D path only. */
  BOOL DwmGpuComposeSupportsPointer(void);
 diff --git a/base/system/dwm/gpud3d.cpp b/base/system/dwm/gpud3d.cpp
-index cfd0707f40f..ef963cb86d3 100644
+index cfd0707f40..ef963cb86d 100644
 --- a/base/system/dwm/gpud3d.cpp
 +++ b/base/system/dwm/gpud3d.cpp
 @@ -30,6 +30,7 @@
@@ -2457,7 +2457,7 @@ index cfd0707f40f..ef963cb86d3 100644
      State.PreviousRepair = State.Repair;
      State.PresentedBuffers = min(State.PresentedBuffers + 1, 2u);
 diff --git a/base/system/dwm/gpud3d.h b/base/system/dwm/gpud3d.h
-index 603fbd542e9..576a9c3b3a8 100644
+index 603fbd542e..576a9c3b3a 100644
 --- a/base/system/dwm/gpud3d.h
 +++ b/base/system/dwm/gpud3d.h
 @@ -25,6 +25,8 @@ void DwmD3dScene(const DWM_WIN *Windows, ULONG Count, const RECTL *BlurRects,
@@ -2470,7 +2470,7 @@ index 603fbd542e9..576a9c3b3a8 100644
                   BOOL RefreshBackdrop, const RECT *Damage, ULONG DamageCount);
  BOOL DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
 diff --git a/base/system/dwm/gpud3dshader.h b/base/system/dwm/gpud3dshader.h
-index 59ef268b646..eb7025a70c1 100644
+index 59ef268b64..eb7025a70c 100644
 --- a/base/system/dwm/gpud3dshader.h
 +++ b/base/system/dwm/gpud3dshader.h
 @@ -2,6 +2,17 @@
@@ -2492,7 +2492,7 @@ index 59ef268b646..eb7025a70c1 100644
  static const char DwmD3dShaderSource[] =
      "cbuffer State : register(b0) {\n"
 diff --git a/base/system/dwm/gpuretry.h b/base/system/dwm/gpuretry.h
-index 403bbec9951..be3b9440121 100644
+index 403bbec995..be3b944012 100644
 --- a/base/system/dwm/gpuretry.h
 +++ b/base/system/dwm/gpuretry.h
 @@ -1,13 +1,16 @@
@@ -2534,7 +2534,7 @@ index 403bbec9951..be3b9440121 100644
 +    return Status == DXGI_STATUS_OCCLUDED ? DWM_GPU_DEFERRED : DWM_GPU_COMPLETE;
 +}
 diff --git a/dll/directx/CMakeLists.txt b/dll/directx/CMakeLists.txt
-index 3d03b228d9e..e4ab227903d 100644
+index 3d03b228d9..e4ab227903 100644
 --- a/dll/directx/CMakeLists.txt
 +++ b/dll/directx/CMakeLists.txt
 @@ -3,6 +3,9 @@ add_subdirectory(d3d8thk)
@@ -2548,7 +2548,7 @@ index 3d03b228d9e..e4ab227903d 100644
          add_subdirectory(rpi3vc4um)
      endif()
 diff --git a/dll/directx/d3dumdrt/d3dumdrt.c b/dll/directx/d3dumdrt/d3dumdrt.c
-index b544b5ce809..62ce7bfceb0 100644
+index b544b5ce80..62ce7bfceb 100644
 --- a/dll/directx/d3dumdrt/d3dumdrt.c
 +++ b/dll/directx/d3dumdrt/d3dumdrt.c
 @@ -1175,6 +1175,8 @@ static HRESULT APIENTRY D3DUmdRtLockCb(HANDLE hDevice, D3DDDICB_LOCK *pData)
@@ -2561,7 +2561,7 @@ index b544b5ce809..62ce7bfceb0 100644
      }
  
 diff --git a/dll/directx/softgpuum/CMakeLists.txt b/dll/directx/softgpuum/CMakeLists.txt
-index aa7d348f991..1ebbb6484ae 100644
+index aa7d348f99..1ebbb6484a 100644
 --- a/dll/directx/softgpuum/CMakeLists.txt
 +++ b/dll/directx/softgpuum/CMakeLists.txt
 @@ -10,4 +10,9 @@ add_library(softgpuum MODULE
@@ -2575,7 +2575,7 @@ index aa7d348f991..1ebbb6484ae 100644
 +endif()
  add_cd_file(TARGET softgpuum DESTINATION reactos/system32 FOR all)
 diff --git a/dll/directx/softgpuum/softgpuum.c b/dll/directx/softgpuum/softgpuum.c
-index 687522572c0..b2a9d63ef86 100644
+index 687522572c..b2a9d63ef8 100644
 --- a/dll/directx/softgpuum/softgpuum.c
 +++ b/dll/directx/softgpuum/softgpuum.c
 @@ -17,6 +17,9 @@
@@ -2739,7 +2739,7 @@ index 687522572c0..b2a9d63ef86 100644
      InterlockedIncrement(&Adapter->DeviceCount);
      return S_OK;
 diff --git a/dll/directx/softgpuum/softgpuum_backend.h b/dll/directx/softgpuum/softgpuum_backend.h
-index 0740953d290..f9ef055ab74 100644
+index 0740953d29..f9ef055ab7 100644
 --- a/dll/directx/softgpuum/softgpuum_backend.h
 +++ b/dll/directx/softgpuum/softgpuum_backend.h
 @@ -73,3 +73,29 @@ SoftGpuUmMapResource(HANDLE Device,
@@ -2774,7 +2774,7 @@ index 0740953d290..f9ef055ab74 100644
 +                       void *PackedNv12, ULONG PackedBytes);
 diff --git a/dll/directx/softgpuum/softgpuum_ps4video.c b/dll/directx/softgpuum/softgpuum_ps4video.c
 new file mode 100644
-index 00000000000..5412fa3a451
+index 0000000000..5412fa3a45
 --- /dev/null
 +++ b/dll/directx/softgpuum/softgpuum_ps4video.c
 @@ -0,0 +1,474 @@
@@ -3253,7 +3253,7 @@ index 00000000000..5412fa3a451
 +    }
 +}
 diff --git a/dll/directx/wine/d3d11/CMakeLists.txt b/dll/directx/wine/d3d11/CMakeLists.txt
-index 16f8be37189..d5490be4dcd 100644
+index 16f8be3718..d5490be4dc 100644
 --- a/dll/directx/wine/d3d11/CMakeLists.txt
 +++ b/dll/directx/wine/d3d11/CMakeLists.txt
 @@ -35,6 +35,10 @@ target_compile_definitions(d3d11 PRIVATE __WINESRC__)
@@ -3268,7 +3268,7 @@ index 16f8be37189..d5490be4dcd 100644
  endif()
  target_link_libraries(d3d11 vkd3d_shader dx10guid uuid wine)
 diff --git a/dll/directx/wine/d3d11/d3d11.spec b/dll/directx/wine/d3d11/d3d11.spec
-index c69acbbc03b..7dbaabee9a5 100644
+index c69acbbc03..7dbaabee9a 100644
 --- a/dll/directx/wine/d3d11/d3d11.spec
 +++ b/dll/directx/wine/d3d11/d3d11.spec
 @@ -17,7 +17,7 @@
@@ -3281,7 +3281,7 @@ index c69acbbc03b..7dbaabee9a5 100644
  @ stdcall D3DKMTGetDeviceState(ptr) gdi32.D3DKMTGetDeviceState
  @ stub D3DKMTGetDisplayModeList
 diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
-index 23ae22983e0..11ba7fab74e 100644
+index 23ae22983e..11ba7fab74 100644
 --- a/dll/directx/wine/d3d11/native.cpp
 +++ b/dll/directx/wine/d3d11/native.cpp
 @@ -15,7 +15,13 @@
@@ -3760,7 +3760,7 @@ index 23ae22983e0..11ba7fab74e 100644
      if (desc.BufferCount > 1 && sequence && !resolved)
 diff --git a/dll/directx/wine/d3d11/native_ps4video.inl b/dll/directx/wine/d3d11/native_ps4video.inl
 new file mode 100644
-index 00000000000..06750cec667
+index 0000000000..06750cec66
 --- /dev/null
 +++ b/dll/directx/wine/d3d11/native_ps4video.inl
 @@ -0,0 +1,431 @@
@@ -4196,7 +4196,7 @@ index 00000000000..06750cec667
 +    return native->frame_result = FAILED(hr) ? hr : device->operation_error;
 +}
 diff --git a/dll/directx/wine/d3d8/device.c b/dll/directx/wine/d3d8/device.c
-index 64b91f33b0c..f027b008f82 100644
+index 64b91f33b0..f027b008f8 100644
 --- a/dll/directx/wine/d3d8/device.c
 +++ b/dll/directx/wine/d3d8/device.c
 @@ -1405,6 +1405,7 @@ static HRESULT WINAPI d3d8_device_CopyRects(IDirect3DDevice8 *iface,
@@ -4250,7 +4250,7 @@ index 64b91f33b0c..f027b008f82 100644
  
  static HRESULT WINAPI d3d8_device_UpdateTexture(IDirect3DDevice8 *iface,
 diff --git a/dll/directx/wine/d3d9/device.c b/dll/directx/wine/d3d9/device.c
-index aa363acdd7d..ec82161980d 100644
+index aa363acdd7..ec82161980 100644
 --- a/dll/directx/wine/d3d9/device.c
 +++ b/dll/directx/wine/d3d9/device.c
 @@ -1957,8 +1957,8 @@ static HRESULT WINAPI d3d9_device_GetRenderTargetData(IDirect3DDevice9Ex *iface,
@@ -4298,7 +4298,7 @@ index aa363acdd7d..ec82161980d 100644
  
      return hr;
 diff --git a/dll/directx/wine/d3d9/query.c b/dll/directx/wine/d3d9/query.c
-index 37ec8591f13..dce0eb9468a 100644
+index 37ec8591f1..dce0eb9468 100644
 --- a/dll/directx/wine/d3d9/query.c
 +++ b/dll/directx/wine/d3d9/query.c
 @@ -145,7 +145,7 @@ static HRESULT WINAPI d3d9_query_GetData(IDirect3DQuery9 *iface, void *data, DWO
@@ -4311,7 +4311,7 @@ index 37ec8591f13..dce0eb9468a 100644
      }
      else
 diff --git a/dll/directx/wine/dcomp/device.c b/dll/directx/wine/dcomp/device.c
-index e843f447695..3ab2d4a36d4 100644
+index e843f44769..3ab2d4a36d 100644
 --- a/dll/directx/wine/dcomp/device.c
 +++ b/dll/directx/wine/dcomp/device.c
 @@ -113,6 +113,9 @@ struct dcomp_visual
@@ -4649,7 +4649,7 @@ index e843f447695..3ab2d4a36d4 100644
                  return hr;
          }
 diff --git a/dll/directx/wine/ddraw/clipper.c b/dll/directx/wine/ddraw/clipper.c
-index 3159a34cb5a..38afcce083c 100644
+index 3159a34cb5..38afcce083 100644
 --- a/dll/directx/wine/ddraw/clipper.c
 +++ b/dll/directx/wine/ddraw/clipper.c
 @@ -199,7 +199,9 @@ static HRESULT WINAPI ddraw_clipper_GetClipList(IDirectDrawClipper *iface, RECT
@@ -4689,7 +4689,7 @@ index 3159a34cb5a..38afcce083c 100644
  
  /*****************************************************************************
 diff --git a/dll/directx/wine/dxgi/dxgi_private.h b/dll/directx/wine/dxgi/dxgi_private.h
-index d41bc95ffa6..589e9821cb7 100644
+index d41bc95ffa..589e9821cb 100644
 --- a/dll/directx/wine/dxgi/dxgi_private.h
 +++ b/dll/directx/wine/dxgi/dxgi_private.h
 @@ -228,6 +228,8 @@ struct d3d11_swapchain
@@ -4702,7 +4702,7 @@ index d41bc95ffa6..589e9821cb7 100644
      UINT source_height;
      DXGI_MATRIX_3X2_F transform;
 diff --git a/dll/directx/wine/dxgi/swapchain.c b/dll/directx/wine/dxgi/swapchain.c
-index 15abfa53626..54b26018d82 100644
+index 15abfa5362..54b26018d8 100644
 --- a/dll/directx/wine/dxgi/swapchain.c
 +++ b/dll/directx/wine/dxgi/swapchain.c
 @@ -314,12 +314,35 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetPrivateData(IDXGISwapChain4
@@ -4757,7 +4757,7 @@ index 15abfa53626..54b26018d82 100644
          if (should_present)
          {
 diff --git a/dll/directx/wine/wined3d/adapter_gl.c b/dll/directx/wine/wined3d/adapter_gl.c
-index ea1bf0fdc18..df085011da6 100644
+index ea1bf0fdc1..df085011da 100644
 --- a/dll/directx/wine/wined3d/adapter_gl.c
 +++ b/dll/directx/wine/wined3d/adapter_gl.c
 @@ -506,6 +506,14 @@ static void test_pbo_functionality(struct wined3d_gl_info *gl_info)
@@ -4969,7 +4969,7 @@ index ea1bf0fdc18..df085011da6 100644
          GL_EXTCALL(glBindVertexArray(vao));
          checkGLcall("creating VAO");
 diff --git a/dll/directx/wine/wined3d/swapchain.c b/dll/directx/wine/wined3d/swapchain.c
-index d835910dec0..a2d7f887425 100644
+index d835910dec..a2d7f88742 100644
 --- a/dll/directx/wine/wined3d/swapchain.c
 +++ b/dll/directx/wine/wined3d/swapchain.c
 @@ -32,7 +32,7 @@
@@ -5009,7 +5009,7 @@ index d835910dec0..a2d7f887425 100644
                      output_desc.desktop_rect.top, width, height);
  #endif
 diff --git a/dll/directx/wine/winegstreamer/unixlib.h b/dll/directx/wine/winegstreamer/unixlib.h
-index 24cef388bb5..a3b28bfea13 100644
+index 24cef388bb..a3b28bfea1 100644
 --- a/dll/directx/wine/winegstreamer/unixlib.h
 +++ b/dll/directx/wine/winegstreamer/unixlib.h
 @@ -340,6 +340,7 @@ struct wg_transform_attrs
@@ -5021,7 +5021,7 @@ index 24cef388bb5..a3b28bfea13 100644
  
  struct wg_transform_create_params
 diff --git a/dll/directx/wine/winegstreamer/video_decoder.c b/dll/directx/wine/winegstreamer/video_decoder.c
-index 7e8b7de754a..46d81a00223 100644
+index 7e8b7de754..46d81a0022 100644
 --- a/dll/directx/wine/winegstreamer/video_decoder.c
 +++ b/dll/directx/wine/winegstreamer/video_decoder.c
 @@ -19,6 +19,7 @@
@@ -5096,7 +5096,7 @@ index 7e8b7de754a..46d81a00223 100644
          uninit_allocator(decoder);
          if (param)
 diff --git a/dll/opengl/CMakeLists.txt b/dll/opengl/CMakeLists.txt
-index 59f285a3bf0..fa1367103e4 100644
+index 59f285a3bf..fa1367103e 100644
 --- a/dll/opengl/CMakeLists.txt
 +++ b/dll/opengl/CMakeLists.txt
 @@ -17,3 +17,6 @@ endif()
@@ -5107,7 +5107,7 @@ index 59f285a3bf0..fa1367103e4 100644
 +    add_subdirectory(ps4ogl)
 +endif()
 diff --git a/dll/win32/dxva2/main.c b/dll/win32/dxva2/main.c
-index 20c086f13c8..d123489da1d 100644
+index 20c086f13c..d123489da1 100644
 --- a/dll/win32/dxva2/main.c
 +++ b/dll/win32/dxva2/main.c
 @@ -412,7 +412,12 @@ static HRESULT WINAPI video_processor_VideoProcessBlt(IDirectXVideoProcessor *if
@@ -5144,7 +5144,7 @@ index 20c086f13c8..d123489da1d 100644
  
  static const IDirectXVideoProcessorVtbl video_processor_vtbl =
 diff --git a/dll/win32/fusion/fusion_2_0/CMakeLists.txt b/dll/win32/fusion/fusion_2_0/CMakeLists.txt
-index 096d02d67db..ef2bc015692 100644
+index 096d02d67d..ef2bc01569 100644
 --- a/dll/win32/fusion/fusion_2_0/CMakeLists.txt
 +++ b/dll/win32/fusion/fusion_2_0/CMakeLists.txt
 @@ -10,6 +10,8 @@ set_module_type(fusion_2_0 win32dll)
@@ -5157,7 +5157,7 @@ index 096d02d67db..ef2bc015692 100644
      add_cd_file(TARGET fusion_2_0 DESTINATION reactos/Microsoft.NET/Framework/v2.0.50727 FOR all)
  else()
 diff --git a/dll/win32/mmdevapi/audiovolume.c b/dll/win32/mmdevapi/audiovolume.c
-index 9c9b16b627a..3845a94cac6 100644
+index 9c9b16b627..3845a94cac 100644
 --- a/dll/win32/mmdevapi/audiovolume.c
 +++ b/dll/win32/mmdevapi/audiovolume.c
 @@ -691,9 +691,13 @@ static HRESULT WINAPI AEV_QueryHardwareSupport(IAudioEndpointVolumeEx *iface, DW
@@ -5178,7 +5178,7 @@ index 9c9b16b627a..3845a94cac6 100644
  #else
      FIXME("stub\n");
 diff --git a/dll/win32/mmdevapi/libernt_wdmaud.c b/dll/win32/mmdevapi/libernt_wdmaud.c
-index e45bdbfae8e..ae593098f20 100644
+index e45bdbfae8..ae593098f2 100644
 --- a/dll/win32/mmdevapi/libernt_wdmaud.c
 +++ b/dll/win32/mmdevapi/libernt_wdmaud.c
 @@ -32,6 +32,7 @@
@@ -5395,7 +5395,7 @@ index e45bdbfae8e..ae593098f20 100644
      stream->render_ring_write_frame =
          (stream->render_ring_write_frame + frames) % stream->buffer_frames;
 diff --git a/dll/win32/mmdevapi/mmdevapi_private.h b/dll/win32/mmdevapi/mmdevapi_private.h
-index 965ca9563d9..2efb44207f2 100644
+index 965ca9563d..2efb44207f 100644
 --- a/dll/win32/mmdevapi/mmdevapi_private.h
 +++ b/dll/win32/mmdevapi/mmdevapi_private.h
 @@ -183,6 +183,7 @@ struct reactos_endpoint_volume_state
@@ -5407,7 +5407,7 @@ index 965ca9563d9..2efb44207f2 100644
  
  extern BOOL reactos_audio_driver_init(DriverFuncs *driver);
 diff --git a/dll/win32/msmpeg2vdec/CMakeLists.txt b/dll/win32/msmpeg2vdec/CMakeLists.txt
-index 7470c13de80..fc6cd8df3a3 100644
+index 7470c13de8..fc6cd8df3a 100644
 --- a/dll/win32/msmpeg2vdec/CMakeLists.txt
 +++ b/dll/win32/msmpeg2vdec/CMakeLists.txt
 @@ -35,7 +35,7 @@ target_include_directories(msmpeg2vdec BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
@@ -5420,7 +5420,7 @@ index 7470c13de80..fc6cd8df3a3 100644
  add_dependencies(msmpeg2vdec wineheaders dxsdk ffmpeg)
  add_cd_file(TARGET msmpeg2vdec DESTINATION reactos/system32 FOR all)
 diff --git a/dll/win32/msmpeg2vdec/ffmpeg.c b/dll/win32/msmpeg2vdec/ffmpeg.c
-index d55272af329..ba5cde55b28 100644
+index d55272af32..ba5cde55b2 100644
 --- a/dll/win32/msmpeg2vdec/ffmpeg.c
 +++ b/dll/win32/msmpeg2vdec/ffmpeg.c
 @@ -14,6 +14,8 @@
@@ -5639,7 +5639,7 @@ index d55272af329..ba5cde55b28 100644
          FIXME("Unsupported pixel format %d.\n", frame->format);
          release_frame(transform);
 diff --git a/dll/win32/msmpeg2vdec/ffmpeg_imports.h b/dll/win32/msmpeg2vdec/ffmpeg_imports.h
-index 1a675534ff1..d0f3eada9dc 100644
+index 1a675534ff..d0f3eada9d 100644
 --- a/dll/win32/msmpeg2vdec/ffmpeg_imports.h
 +++ b/dll/win32/msmpeg2vdec/ffmpeg_imports.h
 @@ -13,11 +13,16 @@
@@ -5677,7 +5677,7 @@ index 1a675534ff1..d0f3eada9dc 100644
  #define av_packet_free p_av_packet_free
  #define avcodec_alloc_context3 p_avcodec_alloc_context3
 diff --git a/dll/win32/msmpeg2vdec/ffmpeg_runtime.c b/dll/win32/msmpeg2vdec/ffmpeg_runtime.c
-index a135c31053b..f591b4fc4aa 100644
+index a135c31053..f591b4fc4a 100644
 --- a/dll/win32/msmpeg2vdec/ffmpeg_runtime.c
 +++ b/dll/win32/msmpeg2vdec/ffmpeg_runtime.c
 @@ -9,6 +9,7 @@
@@ -5689,7 +5689,7 @@ index a135c31053b..f591b4fc4aa 100644
  #include <libswresample/swresample.h>
  
 diff --git a/dll/win32/wdmaud.drv/mmixer.c b/dll/win32/wdmaud.drv/mmixer.c
-index 4fdfcd8f803..0014734c7a9 100644
+index 4fdfcd8f80..0014734c7a 100644
 --- a/dll/win32/wdmaud.drv/mmixer.c
 +++ b/dll/win32/wdmaud.drv/mmixer.c
 @@ -12,6 +12,7 @@
@@ -5965,7 +5965,7 @@ index 4fdfcd8f803..0014734c7a9 100644
  
              SoundDeviceInstance->RTStreamingBufferOffset = 0;
 diff --git a/drivers/bluetooth/CMakeLists.txt b/drivers/bluetooth/CMakeLists.txt
-index 5843d5927fb..7ecc4d593fe 100644
+index 5843d5927f..7ecc4d593f 100644
 --- a/drivers/bluetooth/CMakeLists.txt
 +++ b/drivers/bluetooth/CMakeLists.txt
 @@ -30,6 +30,7 @@ endif()
@@ -5977,7 +5977,7 @@ index 5843d5927fb..7ecc4d593fe 100644
  add_subdirectory(hidavrcp)
  add_subdirectory(hidbth)
 diff --git a/drivers/bluetooth/bthmini/le.c b/drivers/bluetooth/bthmini/le.c
-index 45c59fa71b5..fb772197337 100644
+index 45c59fa71b..fb77219733 100644
 --- a/drivers/bluetooth/bthmini/le.c
 +++ b/drivers/bluetooth/bthmini/le.c
 @@ -40,9 +40,15 @@
@@ -6082,7 +6082,7 @@ index 45c59fa71b5..fb772197337 100644
          Dev->LeAcceptListSize = Result[1];
      if (((Dev->LeFeatures >> LE_FEATURE_DATA_LENGTH) & 1) &&
 diff --git a/drivers/bus/pci/CMakeLists.txt b/drivers/bus/pci/CMakeLists.txt
-index e004bc7c01e..3f8f1103756 100644
+index e004bc7c01..3f8f110375 100644
 --- a/drivers/bus/pci/CMakeLists.txt
 +++ b/drivers/bus/pci/CMakeLists.txt
 @@ -11,6 +11,7 @@ list(APPEND SOURCE
@@ -6094,7 +6094,7 @@ index e004bc7c01e..3f8f1103756 100644
  
  add_library(pci MODULE ${SOURCE} pci.rc)
 diff --git a/drivers/bus/pci/intrconn.c b/drivers/bus/pci/intrconn.c
-index c5630ae2cde..06144e744c5 100644
+index c5630ae2cd..06144e744c 100644
 --- a/drivers/bus/pci/intrconn.c
 +++ b/drivers/bus/pci/intrconn.c
 @@ -90,6 +90,13 @@ PciProgramMsiMessages(
@@ -6112,7 +6112,7 @@ index c5630ae2cde..06144e744c5 100644
      PciWriteDeviceConfig(Device, &MsiControl, CapOffset + PCI_MSI_FLAGS, sizeof(USHORT));
  
 diff --git a/drivers/bus/pci/pci.h b/drivers/bus/pci/pci.h
-index 2898a51f48f..ff1d8dde3db 100644
+index 2898a51f48..ff1d8dde3d 100644
 --- a/drivers/bus/pci/pci.h
 +++ b/drivers/bus/pci/pci.h
 @@ -260,6 +260,25 @@ PciIsBusInRange(
@@ -6169,7 +6169,7 @@ index 2898a51f48f..ff1d8dde3db 100644
                                   BusNumber,
                                   SlotNumber,
 diff --git a/drivers/bus/pci/pcidef.h b/drivers/bus/pci/pcidef.h
-index b67e02d570c..660b5c4399a 100644
+index b67e02d570..660b5c4399 100644
 --- a/drivers/bus/pci/pcidef.h
 +++ b/drivers/bus/pci/pcidef.h
 @@ -286,6 +286,8 @@
@@ -6182,7 +6182,7 @@ index b67e02d570c..660b5c4399a 100644
  /* MSI-X registers */
  #define PCI_MSIX_FLAGS          2
 diff --git a/drivers/bus/pci/pdo.c b/drivers/bus/pci/pdo.c
-index 5a0c4101ed3..8a54752492a 100644
+index 5a0c4101ed..8a54752492 100644
 --- a/drivers/bus/pci/pdo.c
 +++ b/drivers/bus/pci/pdo.c
 @@ -486,6 +486,20 @@ PciPdoShouldUseDefaultMessageInterrupts(
@@ -6252,7 +6252,7 @@ index 5a0c4101ed3..8a54752492a 100644
  
 diff --git a/drivers/bus/pci/ps4.c b/drivers/bus/pci/ps4.c
 new file mode 100644
-index 00000000000..521e07e5793
+index 0000000000..521e07e579
 --- /dev/null
 +++ b/drivers/bus/pci/ps4.c
 @@ -0,0 +1,333 @@
@@ -6590,7 +6590,7 @@ index 00000000000..521e07e5793
 +    return TRUE;
 +}
 diff --git a/drivers/bus/sd/fdo.c b/drivers/bus/sd/fdo.c
-index f936903cfb3..faf45f62062 100644
+index f936903cfb..faf45f6206 100644
 --- a/drivers/bus/sd/fdo.c
 +++ b/drivers/bus/sd/fdo.c
 @@ -534,7 +534,7 @@ SdBusInitializeController(
@@ -6681,7 +6681,7 @@ index f936903cfb3..faf45f62062 100644
      if (FdoExtension->RegistersMapped && FdoExtension->HostType == SdBusHostSdhci)
      {
 diff --git a/drivers/bus/sd/hardware.c b/drivers/bus/sd/hardware.c
-index 8549c1c3186..539faf65345 100644
+index 8549c1c318..539faf6534 100644
 --- a/drivers/bus/sd/hardware.c
 +++ b/drivers/bus/sd/hardware.c
 @@ -539,6 +539,109 @@ static const SDBUS_HARDWARE_OPS SdBusBcm2847Ops =
@@ -6821,7 +6821,7 @@ index 8549c1c3186..539faf65345 100644
      {
          return SdBusK1xAttach(FdoExtension);
 diff --git a/drivers/bus/sd/hotplug.c b/drivers/bus/sd/hotplug.c
-index 60baaac9f57..b1b7881a4d8 100644
+index 60baaac9f5..b1b7881a4d 100644
 --- a/drivers/bus/sd/hotplug.c
 +++ b/drivers/bus/sd/hotplug.c
 @@ -17,6 +17,7 @@ typedef struct _SDBUS_CALLBACK_SNAPSHOT
@@ -7242,7 +7242,7 @@ index 60baaac9f57..b1b7881a4d8 100644
                         ~(LONG)SDHCI_INT_CARD_INTERRUPT);
          SdBusUpdateInterruptSignalEnable(FdoExtension,
 diff --git a/drivers/bus/sd/interface.c b/drivers/bus/sd/interface.c
-index d5b6642c674..f8f65006df4 100644
+index d5b6642c67..f8f65006df 100644
 --- a/drivers/bus/sd/interface.c
 +++ b/drivers/bus/sd/interface.c
 @@ -167,6 +167,13 @@ SdBusInterfaceDereference(
@@ -7322,7 +7322,7 @@ index d5b6642c674..f8f65006df4 100644
  }
  
 diff --git a/drivers/bus/sd/power.c b/drivers/bus/sd/power.c
-index 0f7e1b5bb34..d2eaa846bf8 100644
+index 0f7e1b5bb3..d2eaa846bf 100644
 --- a/drivers/bus/sd/power.c
 +++ b/drivers/bus/sd/power.c
 @@ -300,7 +300,7 @@ SdBusRestoreControllerState(
@@ -7367,7 +7367,7 @@ index 0f7e1b5bb34..d2eaa846bf8 100644
                  }
  
 diff --git a/drivers/bus/sd/request.c b/drivers/bus/sd/request.c
-index 254992ec448..f675719d6cd 100644
+index 254992ec44..f675719d6c 100644
 --- a/drivers/bus/sd/request.c
 +++ b/drivers/bus/sd/request.c
 @@ -19,7 +19,6 @@
@@ -7580,7 +7580,7 @@ index 254992ec448..f675719d6cd 100644
  
  static
 diff --git a/drivers/bus/sd/sdbus.c b/drivers/bus/sd/sdbus.c
-index 0d8ae3ff5e2..a2d2c9dd657 100644
+index 0d8ae3ff5e..a2d2c9dd65 100644
 --- a/drivers/bus/sd/sdbus.c
 +++ b/drivers/bus/sd/sdbus.c
 @@ -261,6 +261,11 @@ SdBusAddDevice(
@@ -7596,7 +7596,7 @@ index 0d8ae3ff5e2..a2d2c9dd657 100644
      Fdo->Flags |= FdoExtension->LowerDevice->Flags &
                    (DO_DIRECT_IO | DO_BUFFERED_IO);
 diff --git a/drivers/bus/sd/sdbus.h b/drivers/bus/sd/sdbus.h
-index cb6334b0c0a..2b57d9a56e0 100644
+index cb6334b0c0..2b57d9a56e 100644
 --- a/drivers/bus/sd/sdbus.h
 +++ b/drivers/bus/sd/sdbus.h
 @@ -101,6 +101,17 @@ typedef struct _FDO_EXTENSION {
@@ -7706,7 +7706,7 @@ index cb6334b0c0a..2b57d9a56e0 100644
   * @brief Read a 16-bit SDHCI register.
   *
 diff --git a/drivers/bus/sd/sdio.c b/drivers/bus/sd/sdio.c
-index fc3ec1dda15..07d60ed154c 100644
+index fc3ec1dda1..07d60ed154 100644
 --- a/drivers/bus/sd/sdio.c
 +++ b/drivers/bus/sd/sdio.c
 @@ -47,6 +47,7 @@
@@ -8126,7 +8126,7 @@ index fc3ec1dda15..07d60ed154c 100644
 +    return Status;
  }
 diff --git a/drivers/directx/CMakeLists.txt b/drivers/directx/CMakeLists.txt
-index ae303a5ac9c..3caea4b94fe 100644
+index ae303a5ac9..3caea4b94f 100644
 --- a/drivers/directx/CMakeLists.txt
 +++ b/drivers/directx/CMakeLists.txt
 @@ -15,6 +15,7 @@ add_subdirectory(qemuvga)
@@ -8138,7 +8138,7 @@ index ae303a5ac9c..3caea4b94fe 100644
  if(ARCH STREQUAL "amd64" OR ARCH STREQUAL "i386")
      add_subdirectory(hdgfx)
 diff --git a/drivers/directx/dxgkrnl/CMakeLists.txt b/drivers/directx/dxgkrnl/CMakeLists.txt
-index 1ab59a00850..4354d85ead7 100644
+index 1ab59a0085..4354d85ead 100644
 --- a/drivers/directx/dxgkrnl/CMakeLists.txt
 +++ b/drivers/directx/dxgkrnl/CMakeLists.txt
 @@ -59,6 +59,12 @@ list(APPEND SOURCE
@@ -8155,7 +8155,7 @@ index 1ab59a00850..4354d85ead7 100644
      list(APPEND SOURCE feature_query_core.c)
  endif()
 diff --git a/drivers/directx/dxgkrnl/adapter.c b/drivers/directx/dxgkrnl/adapter.c
-index 264ce860dfb..15f7b9033bc 100644
+index 264ce860df..15f7b9033b 100644
 --- a/drivers/directx/dxgkrnl/adapter.c
 +++ b/drivers/directx/dxgkrnl/adapter.c
 @@ -76,6 +76,9 @@
@@ -8847,7 +8847,7 @@ index 264ce860dfb..15f7b9033bc 100644
      KeInitializeSpinLock(&Adapter->AdvancedColorLock);
      KeInitializeMutex(&Adapter->CddPresentMutex, 0);
 diff --git a/drivers/directx/dxgkrnl/context.c b/drivers/directx/dxgkrnl/context.c
-index 75efd10847b..1164cec4907 100644
+index 75efd10847..1164cec490 100644
 --- a/drivers/directx/dxgkrnl/context.c
 +++ b/drivers/directx/dxgkrnl/context.c
 @@ -889,6 +889,8 @@ DxgkpAcquireProcessRecordKind(
@@ -9010,7 +9010,7 @@ index 75efd10847b..1164cec4907 100644
      Device = Adapter->PagingSystemDevice;
      if (Context != NULL)
 diff --git a/drivers/directx/dxgkrnl/d3dkmt.c b/drivers/directx/dxgkrnl/d3dkmt.c
-index 1148f58cba8..497ac83ddb3 100644
+index 1148f58cba..497ac83ddb 100644
 --- a/drivers/directx/dxgkrnl/d3dkmt.c
 +++ b/drivers/directx/dxgkrnl/d3dkmt.c
 @@ -36,7 +36,9 @@
@@ -9244,7 +9244,7 @@ index 1148f58cba8..497ac83ddb3 100644
          case IOCTL_DXGKRNL_GET_DOD_INIT_ENTRY:
          case IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY:
 diff --git a/drivers/directx/dxgkrnl/dma.c b/drivers/directx/dxgkrnl/dma.c
-index 2d5711d7c4d..8463e6a2473 100644
+index 2d5711d7c4..8463e6a247 100644
 --- a/drivers/directx/dxgkrnl/dma.c
 +++ b/drivers/directx/dxgkrnl/dma.c
 @@ -286,6 +286,8 @@ DxgkRender(
@@ -9314,7 +9314,7 @@ index 2d5711d7c4d..8463e6a2473 100644
  
      if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl.c b/drivers/directx/dxgkrnl/dxgkrnl.c
-index 1cf065cd0d2..b30703aa608 100644
+index 1cf065cd0d..b30703aa60 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl.c
 +++ b/drivers/directx/dxgkrnl/dxgkrnl.c
 @@ -948,20 +948,23 @@ TdrResetFromTimeout(
@@ -9350,7 +9350,7 @@ index 1cf065cd0d2..b30703aa608 100644
      PresentResetStarted = TRUE;
      SchedulerStatus = VidSchPrepareAdapterReset(Adapter);
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl_private.h b/drivers/directx/dxgkrnl/dxgkrnl_private.h
-index ce3a188a4a5..af4ec3ec53e 100644
+index ce3a188a4a..af4ec3ec53 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl_private.h
 +++ b/drivers/directx/dxgkrnl/dxgkrnl_private.h
 @@ -260,6 +260,7 @@ typedef struct _DXGKRNL_DMA_BUFFER
@@ -9797,7 +9797,7 @@ index ce3a188a4a5..af4ec3ec53e 100644
  
  NTSTATUS
 diff --git a/drivers/directx/dxgkrnl/dxgmms2_client.c b/drivers/directx/dxgkrnl/dxgmms2_client.c
-index a3dbf908ac4..db6e39fe90b 100644
+index a3dbf908ac..db6e39fe90 100644
 --- a/drivers/directx/dxgkrnl/dxgmms2_client.c
 +++ b/drivers/directx/dxgkrnl/dxgmms2_client.c
 @@ -380,6 +380,7 @@ NTSTATUS DxgkpMms2QueryVidMmInterface(_In_ DXGMMS2_ADAPTER_HANDLE Mms2Adapter, _
@@ -9851,7 +9851,7 @@ index a3dbf908ac4..db6e39fe90b 100644
      *VidMmInterface = Buffer.Interface;
      return STATUS_SUCCESS;
 diff --git a/drivers/directx/dxgkrnl/gpuva.c b/drivers/directx/dxgkrnl/gpuva.c
-index d77d68c41f3..6ec64aad42c 100644
+index d77d68c41f..6ec64aad42 100644
 --- a/drivers/directx/dxgkrnl/gpuva.c
 +++ b/drivers/directx/dxgkrnl/gpuva.c
 @@ -220,6 +220,8 @@ GpuVaCreateBinding(
@@ -12089,7 +12089,7 @@ index d77d68c41f3..6ec64aad42c 100644
          {
              case D3DDDI_UPDATEGPUVIRTUALADDRESS_MAP:
 diff --git a/drivers/directx/dxgkrnl/outputdupl.c b/drivers/directx/dxgkrnl/outputdupl.c
-index f8d10c55ce8..c15dbae26ea 100644
+index f8d10c55ce..c15dbae26e 100644
 --- a/drivers/directx/dxgkrnl/outputdupl.c
 +++ b/drivers/directx/dxgkrnl/outputdupl.c
 @@ -188,12 +188,65 @@ DxgkOutputDuplFrameAccess(
@@ -12160,7 +12160,7 @@ index f8d10c55ce8..c15dbae26ea 100644
  DxgkOutputDuplProcessCleanup(
      _In_ PEPROCESS Process)
 diff --git a/drivers/directx/dxgkrnl/paging.c b/drivers/directx/dxgkrnl/paging.c
-index 6a0dd7cbc4e..f4b89376375 100644
+index 6a0dd7cbc4..f4b8937637 100644
 --- a/drivers/directx/dxgkrnl/paging.c
 +++ b/drivers/directx/dxgkrnl/paging.c
 @@ -12,11 +12,8 @@
@@ -13045,7 +13045,7 @@ index 6a0dd7cbc4e..f4b89376375 100644
 -
  /* EOF */
 diff --git a/drivers/directx/dxgkrnl/present.c b/drivers/directx/dxgkrnl/present.c
-index 9464c83c4ac..36364e55213 100644
+index 9464c83c4a..36364e5521 100644
 --- a/drivers/directx/dxgkrnl/present.c
 +++ b/drivers/directx/dxgkrnl/present.c
 @@ -2411,6 +2411,15 @@ DxgkpCaptureDesktop(
@@ -13191,7 +13191,7 @@ index 9464c83c4ac..36364e55213 100644
          else
          {
 diff --git a/drivers/directx/dxgkrnl/presenttrace.c b/drivers/directx/dxgkrnl/presenttrace.c
-index 8c2e0fdae0c..d3c8d6abb66 100644
+index 8c2e0fdae0..ae28b04a08 100644
 --- a/drivers/directx/dxgkrnl/presenttrace.c
 +++ b/drivers/directx/dxgkrnl/presenttrace.c
 @@ -3,6 +3,8 @@
@@ -13207,7 +13207,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
  #define DXGK_TRACE_PRODUCER_CAPACITY 64
  static KSPIN_LOCK ProducerLock;
  static ULONG ProducerCount, ProducerOverflow;
-+enum { UploadOverLimit, UploadWithoutDirectBacking, UploadWithDirectBacking, UploadKindCount };
++enum { UploadWithoutDirectBacking, UploadWithDirectBacking, UploadKindCount };
  static struct
  {
      ULONG Pid, Context, Node;
@@ -13387,7 +13387,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
  /* Context handles include their generation. Keep only scalar identities, not
   * object pointers, so teardown cannot invalidate an active/frozen capture.
   * No allocation or printing occurs on the submission path. */
-@@ -76,24 +249,44 @@ DPT_SCOPE DxgPresentTraceProducerBegin(PDXGKRNL_CONTEXT Context, ULONG Stage)
+@@ -76,24 +249,43 @@ DPT_SCOPE DxgPresentTraceProducerBegin(PDXGKRNL_CONTEXT Context, ULONG Stage)
      return Scope;
  }
  
@@ -13424,8 +13424,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
 +                ProducerTimings[Index].SystemReadStreamedBytes += StreamedBytes;
 +            else if (Stage == DxgTraceCpuWriteSystemSegment)
 +            {
-+                ULONG Kind = Bytes > RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES ? UploadOverLimit :
-+                    DirectBacking ? UploadWithDirectBacking : UploadWithoutDirectBacking;
++                ULONG Kind = DirectBacking ? UploadWithDirectBacking : UploadWithoutDirectBacking;
 +
 +                ProducerTimings[Index].SystemWriteStreamedBytes += StreamedBytes;
 +                ++ProducerTimings[Index].Upload[Kind].Count;
@@ -13435,7 +13434,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
          Counter->Ticks += Ticks;
          Counter->MaxTicks = max(Counter->MaxTicks, Ticks);
          KeReleaseSpinLock(&ProducerLock, Irql);
-@@ -101,27 +294,62 @@ VOID DxgPresentTraceProducerEnd(DPT_SCOPE Scope, NTSTATUS Status)
+@@ -101,27 +293,59 @@ VOID DxgPresentTraceProducerEnd(DPT_SCOPE Scope, NTSTATUS Status)
      InterlockedDecrement(&g_DxgPresentTrace.Writers);
  }
  
@@ -13489,12 +13488,9 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
 +                     Stage == DxgTraceCpuWriteSystemSegment ? ProducerTimings[Index].SystemWriteStreamedBytes : 0);
 +            if (Stage == DxgTraceCpuWriteSystemSegment)
 +                DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL,
-+                           "DXGK_CPU_UPLOAD pid=%lu context=%08lx node=%lu cutoff=%lu over_count=%llu over_bytes=%llu "
++                           "DXGK_CPU_UPLOAD pid=%lu context=%08lx node=%lu "
 +                           "no_direct_backing_count=%llu no_direct_backing_bytes=%llu direct_backing_count=%llu direct_backing_bytes=%llu\n",
 +                           ProducerTimings[Index].Pid, ProducerTimings[Index].Context, ProducerTimings[Index].Node,
-+                           RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES,
-+                           ProducerTimings[Index].Upload[UploadOverLimit].Count,
-+                           ProducerTimings[Index].Upload[UploadOverLimit].Bytes,
 +                           ProducerTimings[Index].Upload[UploadWithoutDirectBacking].Count,
 +                           ProducerTimings[Index].Upload[UploadWithoutDirectBacking].Bytes,
 +                           ProducerTimings[Index].Upload[UploadWithDirectBacking].Count,
@@ -13502,7 +13498,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
          }
  }
  static struct
-@@ -217,13 +445,15 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
+@@ -217,13 +441,15 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
      for (Node = 0; Node < 32; ++Node)
          for (Phase = 0; Phase < 3; ++Phase)
              if (ContextTimings[Node][Phase].Count)
@@ -13520,7 +13516,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
      for (Index = 0; Index < Count; ++Index)
          MaxNode = max(MaxNode, PacketSamples[Index].Node);
      for (Node = 0; Node <= MaxNode && Node < 32; ++Node)
-@@ -260,7 +490,8 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
+@@ -260,7 +486,8 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
              if (!Samples)
                  continue;
              qsort(PacketScratch, Samples, sizeof(PacketScratch[0]), DxgComparePacketTicks);
@@ -13530,7 +13526,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
                       PacketPid, Node, Names[Phase], Samples, Failed, Sum * 1000000 / Frequency / Samples,
                       PacketScratch[(Samples - 1) / 2] * 1000000 / Frequency,
                       PacketScratch[(Samples - 1) * 95 / 100] * 1000000 / Frequency,
-@@ -268,7 +499,8 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
+@@ -268,7 +495,8 @@ static VOID DxgDumpPackets(ULONGLONG Frequency, ULONGLONG Start)
                       PacketScratch[Samples - 1] * 1000000 / Frequency);
          }
          if (Worst != MAXULONG)
@@ -13540,7 +13536,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
                       PacketPid, Node, PacketSamples[Worst].Fence,
                       (PacketSamples[Worst].Admit - Start) * 1000000 / Frequency,
                       (PacketSamples[Worst].Dispatch - Start) * 1000000 / Frequency,
-@@ -286,6 +518,8 @@ LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULON
+@@ -286,6 +514,8 @@ LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULON
      {
          InterlockedExchange(&PacketReadyEpoch, 0);
          PacketCount = 0;
@@ -13549,7 +13545,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
          KeInitializeSpinLock(&ProducerLock);
          ProducerCount = ProducerOverflow = 0;
          RtlZeroMemory(ProducerTimings, sizeof(ProducerTimings));
-@@ -298,6 +532,8 @@ LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULON
+@@ -298,6 +528,8 @@ LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULON
      {
          DxgDumpPackets(Output->Frequency, Output->Start);
          DxgDumpProducers(Output->Frequency);
@@ -13559,7 +13555,7 @@ index 8c2e0fdae0c..d3c8d6abb66 100644
      InterlockedExchange(&PacketControl, 0);
      return Result;
 diff --git a/drivers/directx/dxgkrnl/presenttrace.h b/drivers/directx/dxgkrnl/presenttrace.h
-index 816e46ed356..2dd31c5b72c 100644
+index 816e46ed35..2dd31c5b72 100644
 --- a/drivers/directx/dxgkrnl/presenttrace.h
 +++ b/drivers/directx/dxgkrnl/presenttrace.h
 @@ -4,16 +4,69 @@
@@ -13634,7 +13630,7 @@ index 816e46ed356..2dd31c5b72c 100644
  VOID DxgPresentTraceContextEnd(DPT_SCOPE Scope, ULONG Node, ULONG Kind);
  LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULONG Bytes);
 diff --git a/drivers/directx/dxgkrnl/process_lifetime_core.h b/drivers/directx/dxgkrnl/process_lifetime_core.h
-index 2fe38ae9c45..2b0a9f65bd0 100644
+index 2fe38ae9c4..2b0a9f65bd 100644
 --- a/drivers/directx/dxgkrnl/process_lifetime_core.h
 +++ b/drivers/directx/dxgkrnl/process_lifetime_core.h
 @@ -18,7 +18,8 @@ typedef enum _DXGK_PROCESS_LIFETIME_STATE
@@ -13709,7 +13705,7 @@ index 2fe38ae9c45..2b0a9f65bd0 100644
  BOOLEAN
  DxgkProcessLifetimeStorageUnpinned(
 diff --git a/drivers/directx/dxgkrnl/tracked_work_core.c b/drivers/directx/dxgkrnl/tracked_work_core.c
-index 52f1f3fd9a5..5c6d07cdc79 100644
+index 52f1f3fd9a..5c6d07cdc7 100644
 --- a/drivers/directx/dxgkrnl/tracked_work_core.c
 +++ b/drivers/directx/dxgkrnl/tracked_work_core.c
 @@ -90,6 +90,17 @@ BOOLEAN DxgkTrackedWorkCoreClaimExternalCleanup(_Inout_ PDXGK_TRACKED_WORK_CORE
@@ -13731,7 +13727,7 @@ index 52f1f3fd9a5..5c6d07cdc79 100644
  {
      KIRQL OldIrql;
 diff --git a/drivers/directx/dxgkrnl/tracked_work_core.h b/drivers/directx/dxgkrnl/tracked_work_core.h
-index e106ac89ff8..17a84246553 100644
+index e106ac89ff..17a8424655 100644
 --- a/drivers/directx/dxgkrnl/tracked_work_core.h
 +++ b/drivers/directx/dxgkrnl/tracked_work_core.h
 @@ -47,6 +47,7 @@ BOOLEAN DxgkTrackedWorkCoreClaimDeviceWork(_Inout_ PDXGK_TRACKED_WORK_CORE Core)
@@ -13743,7 +13739,7 @@ index e106ac89ff8..17a84246553 100644
  BOOLEAN DxgkTrackedWorkCoreRetire(_Inout_ PDXGK_TRACKED_WORK_CORE Core);
  BOOLEAN DxgkTrackedWorkCoreCancel(_Inout_ PDXGK_TRACKED_WORK_CORE Core);
 diff --git a/drivers/directx/dxgkrnl/vidmm.c b/drivers/directx/dxgkrnl/vidmm.c
-index d1cf782b0fc..a72f089e1d7 100644
+index d1cf782b0f..6a052428bb 100644
 --- a/drivers/directx/dxgkrnl/vidmm.c
 +++ b/drivers/directx/dxgkrnl/vidmm.c
 @@ -62,6 +62,8 @@
@@ -17029,7 +17025,7 @@ index d1cf782b0fc..a72f089e1d7 100644
 +
 +                if (Segment->Flags.PopulatedFromSystemMemory)
 +                    Scope = DxgPresentTraceProducerBegin(NULL, DxgTraceCpuWriteSystemSegment);
-+                DirectBacking = Scope.Epoch && Allocation->Size <= RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES &&
++                DirectBacking = Scope.Epoch &&
 +                                DxgkpVidMmHasDirectTransferBacking(Allocation);
 +                if (DxgkpVidMmUsesWcBacking(Allocation))
 +                    Streamed = DxgkpVidMmCopyFromWriteCombined(
@@ -17656,7 +17652,7 @@ index d1cf782b0fc..a72f089e1d7 100644
      {
          if (!Adapter->MiniportDeviceStopped || InterlockedCompareExchange(&Adapter->MiniportCallbacksValid, 0, 0) != 0 || InterlockedCompareExchange(&Adapter->VidMmDestroyQueuesBlocked, 0, 0) == 0)
 diff --git a/drivers/directx/dxgkrnl/vidmm.h b/drivers/directx/dxgkrnl/vidmm.h
-index 8b7d16e00d6..49dc22ce4b3 100644
+index 8b7d16e00d..49dc22ce4b 100644
 --- a/drivers/directx/dxgkrnl/vidmm.h
 +++ b/drivers/directx/dxgkrnl/vidmm.h
 @@ -4,13 +4,19 @@
@@ -17793,7 +17789,7 @@ index 8b7d16e00d6..49dc22ce4b3 100644
   * DxgkVidMmCreatePreMappedAllocation
 diff --git a/drivers/directx/dxgkrnl/vidmm_wc_copy.c b/drivers/directx/dxgkrnl/vidmm_wc_copy.c
 new file mode 100644
-index 00000000000..742faccc914
+index 0000000000..742faccc91
 --- /dev/null
 +++ b/drivers/directx/dxgkrnl/vidmm_wc_copy.c
 @@ -0,0 +1,13 @@
@@ -17812,7 +17808,7 @@ index 00000000000..742faccc914
 +}
 diff --git a/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c b/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c
 new file mode 100644
-index 00000000000..634a06c767d
+index 0000000000..634a06c767
 --- /dev/null
 +++ b/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c
 @@ -0,0 +1,59 @@
@@ -17876,7 +17872,7 @@ index 00000000000..634a06c767d
 +    return Streamed;
 +}
 diff --git a/drivers/directx/dxgkrnl/vidsch.c b/drivers/directx/dxgkrnl/vidsch.c
-index ff535c65fde..dbbc3b3deee 100644
+index ff535c65fd..dbbc3b3dee 100644
 --- a/drivers/directx/dxgkrnl/vidsch.c
 +++ b/drivers/directx/dxgkrnl/vidsch.c
 @@ -670,7 +670,18 @@ VidSchDumpEngineDiagnostics(
@@ -18238,7 +18234,7 @@ index ff535c65fde..dbbc3b3deee 100644
          }
          KeReleaseSpinLock(&Engine->QueueLock, OldIrql);
 diff --git a/drivers/directx/dxgkrnl/vidsch.h b/drivers/directx/dxgkrnl/vidsch.h
-index 708de444956..04cb31551ff 100644
+index 708de44495..04cb31551f 100644
 --- a/drivers/directx/dxgkrnl/vidsch.h
 +++ b/drivers/directx/dxgkrnl/vidsch.h
 @@ -129,6 +129,7 @@ typedef struct _VIDSCH_DMA_PACKET
@@ -18266,7 +18262,7 @@ index 708de444956..04cb31551ff 100644
      volatile LONG               FaultCleanupQueued;
      volatile LONG               CancelFaultedDevicePackets;
 diff --git a/drivers/directx/dxgmms2/vidmm.c b/drivers/directx/dxgmms2/vidmm.c
-index 80d7ca62829..60c80492c88 100644
+index 80d7ca6282..60c80492c8 100644
 --- a/drivers/directx/dxgmms2/vidmm.c
 +++ b/drivers/directx/dxgmms2/vidmm.c
 @@ -256,6 +256,97 @@ Dxgmms2VidMmRelocatePlacement(
@@ -18399,7 +18395,7 @@ index 80d7ca62829..60c80492c88 100644
      Dxgmms2DereferenceAdapterContext(Context);
      return STATUS_SUCCESS;
 diff --git a/drivers/directx/dxgmms2/vidmm_core.c b/drivers/directx/dxgmms2/vidmm_core.c
-index e20301beb32..b025d33cf41 100644
+index e20301beb3..b025d33cf4 100644
 --- a/drivers/directx/dxgmms2/vidmm_core.c
 +++ b/drivers/directx/dxgmms2/vidmm_core.c
 @@ -86,13 +86,129 @@ Dxgmms2VidMmSegment(
@@ -19085,7 +19081,7 @@ index e20301beb32..b025d33cf41 100644
          Segment->BumpOffset = Candidate + Range->AlignedSize;
      *OutOffset = Candidate;
 diff --git a/drivers/directx/dxgmms2/vidmm_core.h b/drivers/directx/dxgmms2/vidmm_core.h
-index 679eae253e1..3f9317d0d7c 100644
+index 679eae253e..3f9317d0d7 100644
 --- a/drivers/directx/dxgmms2/vidmm_core.h
 +++ b/drivers/directx/dxgmms2/vidmm_core.h
 @@ -22,7 +22,7 @@
@@ -19121,7 +19117,7 @@ index 679eae253e1..3f9317d0d7c 100644
  ULONG Dxgmms2VidMmCoreReleaseAll(_Inout_ PDXGMMS2_VIDMM_CORE Core, _Out_writes_to_(Capacity, return) PULONGLONG OwnerCookies, _In_ ULONG Capacity);
  NTSTATUS Dxgmms2VidMmCoreSetRangeState(_Inout_ PDXGMMS2_VIDMM_CORE Core, _In_ ULONG SegmentIndex, _In_ ULONGLONG OwnerCookie, _In_ LONG Priority, _In_ ULONG Flags);
 diff --git a/drivers/network/dd/CMakeLists.txt b/drivers/network/dd/CMakeLists.txt
-index 2c9932132d1..7051677b974 100644
+index 2c9932132d..7051677b97 100644
 --- a/drivers/network/dd/CMakeLists.txt
 +++ b/drivers/network/dd/CMakeLists.txt
 @@ -13,6 +13,9 @@ if(_E1000E_NT_NUM GREATER_EQUAL 1536)
@@ -19145,7 +19141,7 @@ index 2c9932132d1..7051677b974 100644
      if(RPI3_SUPPORT OR RPI5_SUPPORT)
          add_subdirectory(cyw43455sdio)
 diff --git a/drivers/platform/CMakeLists.txt b/drivers/platform/CMakeLists.txt
-index 6fe65a88067..21685d36fb3 100644
+index 6fe65a8806..21685d36fb 100644
 --- a/drivers/platform/CMakeLists.txt
 +++ b/drivers/platform/CMakeLists.txt
 @@ -3,6 +3,7 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
@@ -19157,7 +19153,7 @@ index 6fe65a88067..21685d36fb3 100644
          add_subdirectory(it8613sensor)
      endif()
 diff --git a/drivers/storage/port/storahci/storahci.c b/drivers/storage/port/storahci/storahci.c
-index 32e514d298f..0673b505f18 100644
+index 32e514d298..0673b505f1 100644
 --- a/drivers/storage/port/storahci/storahci.c
 +++ b/drivers/storage/port/storahci/storahci.c
 @@ -10,6 +10,8 @@
@@ -20311,7 +20307,7 @@ index 32e514d298f..0673b505f18 100644
      }
  
 diff --git a/drivers/storage/port/storahci/storahci.h b/drivers/storage/port/storahci/storahci.h
-index 9830e5fb81d..c28a16267fc 100644
+index 9830e5fb81..c28a16267f 100644
 --- a/drivers/storage/port/storahci/storahci.h
 +++ b/drivers/storage/port/storahci/storahci.h
 @@ -19,6 +19,12 @@
@@ -20391,7 +20387,7 @@ index 9830e5fb81d..c28a16267fc 100644
      AHCI_PORT Ports[AHCI_MAX_PORTS];
  } AHCI_ADAPTER, *PAHCI_ADAPTER;
 diff --git a/drivers/storage/port/storport/fdo.c b/drivers/storage/port/storport/fdo.c
-index ab3e0977536..9f50240f001 100644
+index ab3e097753..9f50240f00 100644
 --- a/drivers/storage/port/storport/fdo.c
 +++ b/drivers/storage/port/storport/fdo.c
 @@ -167,6 +167,14 @@ PortFdoConnectInterrupt(
@@ -20420,7 +20416,7 @@ index ab3e0977536..9f50240f001 100644
  
      DeviceExtension->DevicePowerState = NewState;
 diff --git a/drivers/storage/port/storport/pdo.c b/drivers/storage/port/storport/pdo.c
-index 14fc57d37de..ab3e21be133 100644
+index 14fc57d37d..ab3e21be13 100644
 --- a/drivers/storage/port/storport/pdo.c
 +++ b/drivers/storage/port/storport/pdo.c
 @@ -1685,6 +1685,7 @@ PortPdoPnp(
@@ -20451,7 +20447,7 @@ index 14fc57d37de..ab3e21be133 100644
              Status = STATUS_SUCCESS;
              break;
 diff --git a/drivers/usb/usbhub/power.c b/drivers/usb/usbhub/power.c
-index edfed6fe291..5377b8f3f61 100644
+index edfed6fe29..5377b8f3f6 100644
 --- a/drivers/usb/usbhub/power.c
 +++ b/drivers/usb/usbhub/power.c
 @@ -517,6 +517,22 @@ USBH_FdoDeferPoRequestCompletion(IN PDEVICE_OBJECT DeviceObject,
@@ -20553,7 +20549,7 @@ index edfed6fe291..5377b8f3f61 100644
            else
            {
 diff --git a/drivers/usb/usbhub/usbhub.h b/drivers/usb/usbhub/usbhub.h
-index 2f2f6aaa597..82fd6e3d7f1 100644
+index 2f2f6aaa59..82fd6e3d7f 100644
 --- a/drivers/usb/usbhub/usbhub.h
 +++ b/drivers/usb/usbhub/usbhub.h
 @@ -231,6 +231,7 @@ typedef struct _USBHUB_FDO_EXTENSION {
@@ -20565,7 +20561,7 @@ index 2f2f6aaa597..82fd6e3d7f1 100644
    USB_DEVICE_DESCRIPTOR HubDeviceDescriptor;
    USHORT Port;
 diff --git a/drivers/usb/usbport/pnp.c b/drivers/usb/usbport/pnp.c
-index 9671bbf480b..bb231c87626 100644
+index 9671bbf480..bb231c8762 100644
 --- a/drivers/usb/usbport/pnp.c
 +++ b/drivers/usb/usbport/pnp.c
 @@ -1234,8 +1234,21 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
@@ -20628,7 +20624,7 @@ index 9671bbf480b..bb231c87626 100644
          ULONG FallbackVector = UsbPortResources->InterruptVector;
          KIRQL FallbackLevel = UsbPortResources->InterruptLevel;
 diff --git a/drivers/usb/usbport/power.c b/drivers/usb/usbport/power.c
-index 12dd84c9953..ffdaf51cabb 100644
+index 12dd84c995..ffdaf51cab 100644
 --- a/drivers/usb/usbport/power.c
 +++ b/drivers/usb/usbport/power.c
 @@ -10,8 +10,8 @@
@@ -20787,7 +20783,7 @@ index 12dd84c9953..ffdaf51cabb 100644
            else
            {
 diff --git a/drivers/usb/usbport/queue.c b/drivers/usb/usbport/queue.c
-index d01115bc982..41884a4bdc1 100644
+index d01115bc98..41884a4bdc 100644
 --- a/drivers/usb/usbport/queue.c
 +++ b/drivers/usb/usbport/queue.c
 @@ -1320,13 +1320,18 @@ USBPORT_KillEndpointActiveTransfers(IN PDEVICE_OBJECT FdoDevice,
@@ -20842,7 +20838,7 @@ index d01115bc982..41884a4bdc1 100644
      USBPORT_FlushCancelList(Endpoint);
  
 diff --git a/drivers/usb/usbport/usbport.c b/drivers/usb/usbport/usbport.c
-index c97b4a26f42..875d1633a71 100644
+index c97b4a26f4..875d1633a7 100644
 --- a/drivers/usb/usbport/usbport.c
 +++ b/drivers/usb/usbport/usbport.c
 @@ -3324,6 +3324,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
@@ -20854,7 +20850,7 @@ index c97b4a26f42..875d1633a71 100644
      InitializeListHead(&FdoExtension->EndpointList);
      InitializeListHead(&FdoExtension->DoneTransferList);
 diff --git a/drivers/usb/usbport/usbport.h b/drivers/usb/usbport/usbport.h
-index d4082509e17..5efd377b4c8 100644
+index d4082509e1..5efd377b4c 100644
 --- a/drivers/usb/usbport/usbport.h
 +++ b/drivers/usb/usbport/usbport.h
 @@ -585,6 +585,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
@@ -20874,7 +20870,7 @@ index d4082509e17..5efd377b4c8 100644
    };
  #endif
 diff --git a/drivers/usb/usbstor/scsi.c b/drivers/usb/usbstor/scsi.c
-index e6522bdfd09..e7d6638375f 100644
+index e6522bdfd0..e7d6638375 100644
 --- a/drivers/usb/usbstor/scsi.c
 +++ b/drivers/usb/usbstor/scsi.c
 @@ -151,6 +151,14 @@ USBSTOR_IsCSWValid(
@@ -20918,7 +20914,7 @@ index e6522bdfd09..e7d6638375f 100644
          if (Request != FDODeviceExtension->ActiveSrb)
          {
 diff --git a/drivers/usb/usbxhci/usbxhci.c b/drivers/usb/usbxhci/usbxhci.c
-index eb3c2ebca7c..f76d5328c82 100644
+index eb3c2ebca7..f76d5328c8 100644
 --- a/drivers/usb/usbxhci/usbxhci.c
 +++ b/drivers/usb/usbxhci/usbxhci.c
 @@ -249,7 +249,10 @@ static MPSTATUS NTAPI XHCI_SubmitTransfer(PVOID MiniPortExtension,
@@ -21305,7 +21301,7 @@ index eb3c2ebca7c..f76d5328c82 100644
              Status = XHCI_PrepareBounceBuffer(Extension,
                                                Transfer,
 diff --git a/drivers/usb/usbxhci/usbxhci.h b/drivers/usb/usbxhci/usbxhci.h
-index 4a03cf06740..cc1df93be81 100644
+index 4a03cf0674..cc1df93be8 100644
 --- a/drivers/usb/usbxhci/usbxhci.h
 +++ b/drivers/usb/usbxhci/usbxhci.h
 @@ -56,6 +56,10 @@ typedef struct _XHCI_ISO_PACKET_CONTEXT XHCI_ISO_PACKET_CONTEXT, *PXHCI_ISO_PACK
@@ -21338,7 +21334,7 @@ index 4a03cf06740..cc1df93be81 100644
     * xHCI MFINDEX is only 14 bits and wraps every ~2 seconds.
     * USBPORT expects a monotonically increasing 32-bit value. */
 diff --git a/drivers/wdm/audio/drivers/hdaudio/common.cpp b/drivers/wdm/audio/drivers/hdaudio/common.cpp
-index 9c560a3d30c..86e5969a538 100644
+index 9c560a3d30..86e5969a53 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/common.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/common.cpp
 @@ -142,6 +142,16 @@ CAdapterCommon::GetResourceInformation()
@@ -21462,7 +21458,7 @@ index 9c560a3d30c..86e5969a538 100644
              ULONG AssociatedPinCount = 0;
              PULONG AssociatedPins = NULL;
 diff --git a/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp b/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
-index 715495494f4..38531102c7e 100644
+index 715495494f..38531102c7 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
 @@ -757,7 +757,8 @@ CFunctionGroupNode::EnableUnsolicitedResponse(
@@ -21596,7 +21592,7 @@ index 715495494f4..38531102c7e 100644
  NTAPI
  CFunctionGroupNode::SetConnectionSelect(
 diff --git a/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h b/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
-index e96dc319fbb..a6e2ee2dfb5 100644
+index e96dc319fb..a6e2ee2dfb 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
 @@ -105,6 +105,17 @@ enum {
@@ -21618,7 +21614,7 @@ index e96dc319fbb..a6e2ee2dfb5 100644
    * Parameter IDs
    */
 diff --git a/drivers/wdm/audio/drivers/hdaudio/private.h b/drivers/wdm/audio/drivers/hdaudio/private.h
-index c1f57ecb9c4..d083c77e3f7 100644
+index c1f57ecb9c..d083c77e3f 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/private.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/private.h
 @@ -14,6 +14,7 @@
@@ -21731,7 +21727,7 @@ index c1f57ecb9c4..d083c77e3f7 100644
      KMUTEX m_LevelLock;
  };
 diff --git a/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp b/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
-index 61496c4e9ba..3895965d790 100644
+index 61496c4e9b..3895965d79 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
 @@ -208,6 +208,15 @@ HdaGetMasterAmps(
@@ -21987,7 +21983,7 @@ index 61496c4e9ba..3895965d790 100644
      return Status;
  }
 diff --git a/drivers/wdm/audio/drivers/hdaudio/stream.cpp b/drivers/wdm/audio/drivers/hdaudio/stream.cpp
-index 159dfcdedbe..69cf6d923cf 100644
+index 159dfcdedb..69cf6d923c 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/stream.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/stream.cpp
 @@ -164,19 +164,34 @@ CMiniportWaveRTStream::SetState(
@@ -22026,7 +22022,7 @@ index 159dfcdedbe..69cf6d923cf 100644
          Status = m_Interface.SetDmaEngineState(m_Interface.Context, RunState, 1, Handles);
          if (NT_SUCCESS(Status))
 diff --git a/drivers/wdm/audio/drivers/hdaudio/tables.h b/drivers/wdm/audio/drivers/hdaudio/tables.h
-index edceffee1b8..47cc3c5d583 100644
+index edceffee1b..47cc3c5d58 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/tables.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/tables.h
 @@ -13,8 +13,11 @@ NTSTATUS NTAPI PropertyHandler_ChannelConfig(IN PPCPROPERTY_REQUEST PropertyRequ
@@ -22055,7 +22051,7 @@ index edceffee1b8..47cc3c5d583 100644
  };
  
 diff --git a/drivers/wdm/audio/hdaudbus/fdo.cpp b/drivers/wdm/audio/hdaudbus/fdo.cpp
-index 54687691c58..8d6cfa87c00 100644
+index 54687691c5..8d6cfa87c0 100644
 --- a/drivers/wdm/audio/hdaudbus/fdo.cpp
 +++ b/drivers/wdm/audio/hdaudbus/fdo.cpp
 @@ -372,6 +372,25 @@ Fdo_EvtInterruptDisable(
@@ -22150,7 +22146,7 @@ index 54687691c58..8d6cfa87c00 100644
      nodeCount = (nodeCount & 0x7FFF);
  
 diff --git a/drivers/wdm/audio/hdaudbus/hdac_controller.cpp b/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
-index 01be0292bed..d694ad8e9fe 100644
+index 01be0292be..d694ad8e9f 100644
 --- a/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
 @@ -64,13 +64,65 @@ NTSTATUS ResetHDAController(PFDO_CONTEXT fdoCtx, BOOLEAN wakeup) {
@@ -22292,7 +22288,7 @@ index 01be0292bed..d694ad8e9fe 100644
  
  	udelay(1000);
 diff --git a/drivers/wdm/audio/hdaudbus/hdac_stream.cpp b/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
-index 95be35d19a7..8f69a45318e 100644
+index 95be35d19a..8f69a45318 100644
 --- a/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
 @@ -165,8 +165,9 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
@@ -22308,7 +22304,7 @@ index 95be35d19a7..8f69a45318e 100644
  		hda_write32(stream->FdoContext, DPLBASE, posbufAddr.LowPart | HDA_DPLBASE_ENABLE);
  	}
 diff --git a/drivers/wdm/audio/hdaudbus/hdaudbus.inf b/drivers/wdm/audio/hdaudbus/hdaudbus.inf
-index 3210d872bc3..17c1e204cb7 100644
+index 3210d872bc..17c1e204cb 100644
 --- a/drivers/wdm/audio/hdaudbus/hdaudbus.inf
 +++ b/drivers/wdm/audio/hdaudbus/hdaudbus.inf
 @@ -24,6 +24,7 @@ ExcludeFromSelect = PCI\CC_0403
@@ -22345,7 +22341,7 @@ index 3210d872bc3..17c1e204cb7 100644
  ;-------------- Service installation
  [HDAudio_Device.NT.Services]
 diff --git a/drivers/wdm/audio/hdaudbus/hdaudio.cpp b/drivers/wdm/audio/hdaudbus/hdaudio.cpp
-index 34842258d6a..df1cd2e8355 100644
+index 34842258d6..df1cd2e835 100644
 --- a/drivers/wdm/audio/hdaudbus/hdaudio.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdaudio.cpp
 @@ -120,6 +120,8 @@ HDA_TransferCodecVerbs(
@@ -22454,7 +22450,7 @@ index 34842258d6a..df1cd2e8355 100644
      PVOID dmaBuf = MmAllocateContiguousMemory(RequestedBufferSize, maxAddr);
      if (!dmaBuf) {
 diff --git a/drivers/wdm/audio/hdaudbus/regfuncs.h b/drivers/wdm/audio/hdaudbus/regfuncs.h
-index b05b100453e..173abe7f54b 100644
+index b05b100453..173abe7f54 100644
 --- a/drivers/wdm/audio/hdaudbus/regfuncs.h
 +++ b/drivers/wdm/audio/hdaudbus/regfuncs.h
 @@ -26,6 +26,10 @@ static inline void pci_read_cfg_byte(PBUS_INTERFACE_STANDARD pciInterface, UINT
@@ -22525,7 +22521,7 @@ index b05b100453e..173abe7f54b 100644
  	(AC_FMT_BASE_##base##K | (((mult) - 1) << AC_FMT_MULT_SHIFT) | \
  	 (((div) - 1) << AC_FMT_DIV_SHIFT))
 diff --git a/hal/halx86/apic/rtctimer.c b/hal/halx86/apic/rtctimer.c
-index 94a3eac114b..2baaa64e2fc 100644
+index 94a3eac114..2baaa64e2f 100644
 --- a/hal/halx86/apic/rtctimer.c
 +++ b/hal/halx86/apic/rtctimer.c
 @@ -50,6 +50,9 @@ HalpCanUseApicTimerClock(VOID)
@@ -22539,7 +22535,7 @@ index 94a3eac114b..2baaa64e2fc 100644
      if (CpuInfo[0] < 6)
          return FALSE;
 diff --git a/hal/halx86/apic/tsc.c b/hal/halx86/apic/tsc.c
-index 606f1ea5afb..3fdaabb7f4a 100644
+index 606f1ea5af..3fdaabb7f4 100644
 --- a/hal/halx86/apic/tsc.c
 +++ b/hal/halx86/apic/tsc.c
 @@ -29,6 +29,9 @@ ULONG64 TscCalibrationArray[NUM_SAMPLES];
@@ -22806,7 +22802,7 @@ index 606f1ea5afb..3fdaabb7f4a 100644
      /* Restore flags */
      __writeeflags(Flags);
 diff --git a/hal/halx86/generic/cmos.c b/hal/halx86/generic/cmos.c
-index 7e4fb57a6e9..2aba29d4f2e 100644
+index 7e4fb57a6e..2aba29d4f2 100644
 --- a/hal/halx86/generic/cmos.c
 +++ b/hal/halx86/generic/cmos.c
 @@ -17,6 +17,30 @@
@@ -22898,7 +22894,7 @@ index 7e4fb57a6e9..2aba29d4f2e 100644
      /* Write time fields to CMOS RTC */
      HalpWriteCmos(0, INT_BCD(Time->Second));
 diff --git a/hal/halx86/generic/halinit.c b/hal/halx86/generic/halinit.c
-index 7ff48bf5fca..255421eb64d 100644
+index 7ff48bf5fc..255421eb64 100644
 --- a/hal/halx86/generic/halinit.c
 +++ b/hal/halx86/generic/halinit.c
 @@ -9,6 +9,9 @@
@@ -22935,7 +22931,7 @@ index 7ff48bf5fca..255421eb64d 100644
          HalInitializeBios(1, LoaderBlock);
      }
 diff --git a/hal/halx86/generic/reboot.c b/hal/halx86/generic/reboot.c
-index 1843d1b2e93..aaf26663d5e 100644
+index 1843d1b2e9..aaf26663d5 100644
 --- a/hal/halx86/generic/reboot.c
 +++ b/hal/halx86/generic/reboot.c
 @@ -11,6 +11,9 @@
@@ -23598,7 +23594,7 @@ index 1843d1b2e93..aaf26663d5e 100644
  
          case HalRestartRoutine:
 diff --git a/hal/halx86/include/halp.h b/hal/halx86/include/halp.h
-index 9fdd31a50de..7e9742c4c4b 100644
+index 9fdd31a50d..7e9742c4c4 100644
 --- a/hal/halx86/include/halp.h
 +++ b/hal/halx86/include/halp.h
 @@ -486,6 +486,8 @@ HalpInitializeCmos(
@@ -23612,7 +23608,7 @@ index 9fdd31a50de..7e9742c4c4b 100644
  NTAPI
 diff --git a/media/doc/ps4-gpu/README.md b/media/doc/ps4-gpu/README.md
 new file mode 100644
-index 00000000000..fdda6680454
+index 0000000000..fdda668045
 --- /dev/null
 +++ b/media/doc/ps4-gpu/README.md
 @@ -0,0 +1,206 @@
@@ -23824,7 +23820,7 @@ index 00000000000..fdda6680454
 +Poza próbami jawnie oznaczonymi jako wykonane na PS4 wyniki dotyczą testów hosta Linux i kompilacji AMD64. Nie kwalifikowano Windows 11 ani maszyny wirtualnej. Nie podniesiono poziomów D3D, wersji GL ani dostępności sprzętowych profili wideo.
 diff --git a/media/doc/ps4-gpu/dx10-11.md b/media/doc/ps4-gpu/dx10-11.md
 new file mode 100644
-index 00000000000..b59ed9daa8e
+index 0000000000..b59ed9daa8
 --- /dev/null
 +++ b/media/doc/ps4-gpu/dx10-11.md
 @@ -0,0 +1,2304 @@
@@ -26134,7 +26130,7 @@ index 00000000000..b59ed9daa8e
 +możliwością powrotu oraz porównania z Windows 11.
 diff --git a/media/doc/ps4-gpu/dx7-9.md b/media/doc/ps4-gpu/dx7-9.md
 new file mode 100644
-index 00000000000..4e387d001cf
+index 0000000000..4e387d001c
 --- /dev/null
 +++ b/media/doc/ps4-gpu/dx7-9.md
 @@ -0,0 +1,196 @@
@@ -26336,7 +26332,7 @@ index 00000000000..4e387d001cf
 +powodu braku caps to stan **nieprzetestowany**, nie potwierdzenie zgodności.
 diff --git a/media/doc/ps4-gpu/opengl.md b/media/doc/ps4-gpu/opengl.md
 new file mode 100644
-index 00000000000..a17e8cf32f0
+index 0000000000..a17e8cf32f
 --- /dev/null
 +++ b/media/doc/ps4-gpu/opengl.md
 @@ -0,0 +1,1443 @@
@@ -27785,7 +27781,7 @@ index 00000000000..a17e8cf32f0
 +koordynatora) ani testu Windows 11; nie uruchamiano systemu, obrazu ani PS4.
 diff --git a/media/doc/ps4-gpu/wideo.md b/media/doc/ps4-gpu/wideo.md
 new file mode 100644
-index 00000000000..6b579296f2e
+index 0000000000..6b579296f2
 --- /dev/null
 +++ b/media/doc/ps4-gpu/wideo.md
 @@ -0,0 +1,1904 @@
@@ -29694,7 +29690,7 @@ index 00000000000..6b579296f2e
 +niszczy jej firmware session bez zatrzymywania pozostałych. Nieudowodnione
 +zatrzymanie DMA nadal przechodzi do kwarantanny i blokuje zwolnienie mapowań.
 diff --git a/media/inf/CMakeLists.txt b/media/inf/CMakeLists.txt
-index 56a84d6f24b..cd4112f6760 100644
+index 56a84d6f24..cd4112f676 100644
 --- a/media/inf/CMakeLists.txt
 +++ b/media/inf/CMakeLists.txt
 @@ -29,6 +29,9 @@ list(APPEND INF_FILES
@@ -29708,7 +29704,7 @@ index 56a84d6f24b..cd4112f6760 100644
      shortcuts.inf
      umpass.inf
 diff --git a/modules/rostests/apitests/d3d11/hal_resource.c b/modules/rostests/apitests/d3d11/hal_resource.c
-index f5101791946..30dc2eadb60 100644
+index f510179194..30dc2eadb6 100644
 --- a/modules/rostests/apitests/d3d11/hal_resource.c
 +++ b/modules/rostests/apitests/d3d11/hal_resource.c
 @@ -547,6 +547,81 @@ static void Test_FirstThreadWindow(void)
@@ -29804,7 +29800,7 @@ index f5101791946..30dc2eadb60 100644
      {
 diff --git a/modules/rostests/apitests/d3d8/copy_rects_host.py b/modules/rostests/apitests/d3d8/copy_rects_host.py
 new file mode 100644
-index 00000000000..5fd6c0acb75
+index 0000000000..5fd6c0acb7
 --- /dev/null
 +++ b/modules/rostests/apitests/d3d8/copy_rects_host.py
 @@ -0,0 +1,162 @@
@@ -29971,7 +29967,7 @@ index 00000000000..5fd6c0acb75
 +finally:
 +    program.unlink(missing_ok=True)
 diff --git a/modules/rostests/apitests/d3d9/hal_render.c b/modules/rostests/apitests/d3d9/hal_render.c
-index f246e69c853..6259e347f2d 100644
+index f246e69c85..6259e347f2 100644
 --- a/modules/rostests/apitests/d3d9/hal_render.c
 +++ b/modules/rostests/apitests/d3d9/hal_render.c
 @@ -690,10 +690,37 @@ static void Test_ClampedColors(const D3DCAPS9 *caps)
@@ -30026,7 +30022,7 @@ index f246e69c853..6259e347f2d 100644
      IDirect3DDevice9_GetDepthStencilSurface(Device, &depth);
 diff --git a/modules/rostests/apitests/d3d9/render_target_data_host.py b/modules/rostests/apitests/d3d9/render_target_data_host.py
 new file mode 100644
-index 00000000000..bd2caffbbe7
+index 0000000000..bd2caffbbe
 --- /dev/null
 +++ b/modules/rostests/apitests/d3d9/render_target_data_host.py
 @@ -0,0 +1,179 @@
@@ -30210,7 +30206,7 @@ index 00000000000..bd2caffbbe7
 +finally:
 +    Path(program).unlink(missing_ok=True)
 diff --git a/modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c b/modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c
-index 00998fb5fd2..c63a33a68d2 100644
+index 00998fb5fd..c63a33a68d 100644
 --- a/modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c
 +++ b/modules/rostests/apitests/d3dkmt/d3dkmt_sharing.c
 @@ -1193,6 +1193,416 @@ Cleanup:
@@ -30631,7 +30627,7 @@ index 00998fb5fd2..c63a33a68d2 100644
  /* D3DKMTGetSharedPrimaryHandle -- the one safely attemptable positive. */
  /* On a real adapter it may return a handle, return a zero handle (no   */
 diff --git a/modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c b/modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c
-index 7efef4c2b33..f17ca2b47ac 100644
+index 7efef4c2b3..f17ca2b47a 100644
 --- a/modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c
 +++ b/modules/rostests/apitests/d3dkmt/d3dkmt_stubparity.c
 @@ -66,6 +66,30 @@ DisplayLuid(VOID)
@@ -30675,7 +30671,7 @@ index 7efef4c2b33..f17ca2b47ac 100644
      hRender = OpenRenderAdapter();
      hDevice = hRender ? CreateTestDevice(hRender) : 0;
 diff --git a/modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c b/modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c
-index 40f5037f0da..f5c44276f38 100644
+index 40f5037f0d..f5c44276f3 100644
 --- a/modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c
 +++ b/modules/rostests/apitests/d3dkmt/d3dkmt_videomem.c
 @@ -112,3 +112,427 @@ START_TEST(videomem)
@@ -31107,7 +31103,7 @@ index 40f5037f0da..f5c44276f38 100644
 +    CloseAdapter(Adapter);
 +}
 diff --git a/modules/rostests/apitests/d3dkmt/testlist.c b/modules/rostests/apitests/d3dkmt/testlist.c
-index 43bfe7d55c9..5920a6bbc66 100644
+index 43bfe7d55c..5920a6bbc6 100644
 --- a/modules/rostests/apitests/d3dkmt/testlist.c
 +++ b/modules/rostests/apitests/d3dkmt/testlist.c
 @@ -10,6 +10,11 @@ extern void func_D3dkmtDisplay(void);
@@ -31135,7 +31131,7 @@ index 43bfe7d55c9..5920a6bbc66 100644
      { "gpuva_parallel", func_gpuva_parallel },
      { "softgpu_lifetime", func_softgpu_lifetime },
 diff --git a/modules/rostests/apitests/dcomp/composition_present.c b/modules/rostests/apitests/dcomp/composition_present.c
-index d8f70c50e9f..39f789dbc47 100644
+index d8f70c50e9..39f789dbc4 100644
 --- a/modules/rostests/apitests/dcomp/composition_present.c
 +++ b/modules/rostests/apitests/dcomp/composition_present.c
 @@ -64,6 +64,29 @@ Pump(
@@ -31241,7 +31237,7 @@ index d8f70c50e9f..39f789dbc47 100644
      DestroyWindow(Window);
  }
 diff --git a/modules/rostests/apitests/dwmstack/gpu_retry.c b/modules/rostests/apitests/dwmstack/gpu_retry.c
-index c0523ce060f..9c06634041f 100644
+index c0523ce060..9c06634041 100644
 --- a/modules/rostests/apitests/dwmstack/gpu_retry.c
 +++ b/modules/rostests/apitests/dwmstack/gpu_retry.c
 @@ -1,7 +1,7 @@
@@ -31279,7 +31275,7 @@ index c0523ce060f..9c06634041f 100644
 +    ok_int(DwmGpuPresentOutcome(DXGI_ERROR_DEVICE_REMOVED, TRUE, &BusyRetries), DWM_GPU_FAILED);
  }
 diff --git a/modules/rostests/apitests/dxgi/CMakeLists.txt b/modules/rostests/apitests/dxgi/CMakeLists.txt
-index 8902e1e3643..534cf92e15a 100644
+index 8902e1e364..534cf92e15 100644
 --- a/modules/rostests/apitests/dxgi/CMakeLists.txt
 +++ b/modules/rostests/apitests/dxgi/CMakeLists.txt
 @@ -31,6 +31,7 @@ add_executable(dxgi_apitest
@@ -31299,7 +31295,7 @@ index 8902e1e3643..534cf92e15a 100644
  add_importlibs(dxgi_apitest user32 gdi32 msvcrt kernel32)
  add_rostests_file(TARGET dxgi_apitest)
 diff --git a/modules/rostests/apitests/dxgi/composition_damage.cpp b/modules/rostests/apitests/dxgi/composition_damage.cpp
-index f158a8c7002..ebdcbfb7fff 100644
+index f158a8c700..ebdcbfb7ff 100644
 --- a/modules/rostests/apitests/dxgi/composition_damage.cpp
 +++ b/modules/rostests/apitests/dxgi/composition_damage.cpp
 @@ -1,7 +1,7 @@
@@ -31386,7 +31382,7 @@ index f158a8c7002..ebdcbfb7fff 100644
          Target->SetRoot(NULL);
          Composition->Commit();
 diff --git a/modules/rostests/apitests/dxgi/dwm_render.cpp b/modules/rostests/apitests/dxgi/dwm_render.cpp
-index 4a35dcc3320..15d47717d07 100644
+index 4a35dcc332..15d47717d0 100644
 --- a/modules/rostests/apitests/dxgi/dwm_render.cpp
 +++ b/modules/rostests/apitests/dxgi/dwm_render.cpp
 @@ -20,12 +20,24 @@ const UINT Width = 800, Height = 600;
@@ -31982,7 +31978,7 @@ index 4a35dcc3320..15d47717d07 100644
      Release(State.DepthView); Release(State.Depth);
 diff --git a/modules/rostests/apitests/dxgi/gen_msaa_clipper_dxbc.py b/modules/rostests/apitests/dxgi/gen_msaa_clipper_dxbc.py
 new file mode 100644
-index 00000000000..75cf2839114
+index 0000000000..75cf283911
 --- /dev/null
 +++ b/modules/rostests/apitests/dxgi/gen_msaa_clipper_dxbc.py
 @@ -0,0 +1,192 @@
@@ -32180,7 +32176,7 @@ index 00000000000..75cf2839114
 +        print("};\n", end="\n")
 diff --git a/modules/rostests/apitests/dxgi/msaa_clipper_dxbc.h b/modules/rostests/apitests/dxgi/msaa_clipper_dxbc.h
 new file mode 100644
-index 00000000000..4f9685307c0
+index 0000000000..4f9685307c
 --- /dev/null
 +++ b/modules/rostests/apitests/dxgi/msaa_clipper_dxbc.h
 @@ -0,0 +1,268 @@
@@ -32454,7 +32450,7 @@ index 00000000000..4f9685307c0
 +};
 diff --git a/modules/rostests/apitests/dxgi/msaa_clipper_probe.cpp b/modules/rostests/apitests/dxgi/msaa_clipper_probe.cpp
 new file mode 100644
-index 00000000000..2257e3bacae
+index 0000000000..2257e3baca
 --- /dev/null
 +++ b/modules/rostests/apitests/dxgi/msaa_clipper_probe.cpp
 @@ -0,0 +1,393 @@
@@ -32853,7 +32849,7 @@ index 00000000000..2257e3bacae
 +}
 diff --git a/modules/rostests/apitests/dxgi/query_get_data_host.py b/modules/rostests/apitests/dxgi/query_get_data_host.py
 new file mode 100644
-index 00000000000..10b4c6f3219
+index 0000000000..10b4c6f321
 --- /dev/null
 +++ b/modules/rostests/apitests/dxgi/query_get_data_host.py
 @@ -0,0 +1,113 @@
@@ -32971,7 +32967,7 @@ index 00000000000..10b4c6f3219
 +                    "-Werror", str(test), "-o", str(executable)], check=True)
 +    subprocess.run([str(executable)], check=True)
 diff --git a/modules/rostests/apitests/dxgi/query_order.cpp b/modules/rostests/apitests/dxgi/query_order.cpp
-index 4b04fffb936..2efe3cf1eba 100644
+index 4b04fffb93..2efe3cf1eb 100644
 --- a/modules/rostests/apitests/dxgi/query_order.cpp
 +++ b/modules/rostests/apitests/dxgi/query_order.cpp
 @@ -8,6 +8,10 @@
@@ -33943,7 +33939,7 @@ index 4b04fffb936..2efe3cf1eba 100644
 +}
 diff --git a/modules/rostests/apitests/dxgi/stream_output_offsets.cpp b/modules/rostests/apitests/dxgi/stream_output_offsets.cpp
 new file mode 100644
-index 00000000000..0b437aa59f5
+index 0000000000..0b437aa59f
 --- /dev/null
 +++ b/modules/rostests/apitests/dxgi/stream_output_offsets.cpp
 @@ -0,0 +1,158 @@
@@ -34106,7 +34102,7 @@ index 00000000000..0b437aa59f5
 +    if (Runtime) FreeLibrary(Runtime);
 +}
 diff --git a/modules/rostests/apitests/dxgi/testlist.c b/modules/rostests/apitests/dxgi/testlist.c
-index 3cb12a07f8b..a1387e2f48f 100644
+index 3cb12a07f8..a1387e2f48 100644
 --- a/modules/rostests/apitests/dxgi/testlist.c
 +++ b/modules/rostests/apitests/dxgi/testlist.c
 @@ -28,6 +28,9 @@ extern void func_adapter_outputs(void);
@@ -34302,7 +34298,7 @@ index 3cb12a07f8b..a1387e2f48f 100644
      { "null_texture", func_null_texture },
      { "buffer_copy", func_buffer_copy },
 diff --git a/modules/rostests/apitests/dxgi/texture_dimensions.cpp b/modules/rostests/apitests/dxgi/texture_dimensions.cpp
-index aedf6594c2d..00a57f5c017 100644
+index aedf6594c2..00a57f5c01 100644
 --- a/modules/rostests/apitests/dxgi/texture_dimensions.cpp
 +++ b/modules/rostests/apitests/dxgi/texture_dimensions.cpp
 @@ -5,22 +5,133 @@
@@ -41908,7 +41904,7 @@ index aedf6594c2d..00a57f5c017 100644
          TestSample(device, context, view, sources[0], green);
          view->Release();
 diff --git a/modules/rostests/apitests/dxgi/viewport_levels.cpp b/modules/rostests/apitests/dxgi/viewport_levels.cpp
-index b4cca560ab1..6f2d425ad7c 100644
+index b4cca560ab..6f2d425ad7 100644
 --- a/modules/rostests/apitests/dxgi/viewport_levels.cpp
 +++ b/modules/rostests/apitests/dxgi/viewport_levels.cpp
 @@ -108,13 +108,91 @@ static void TraceAdapter(ID3D11Device *Device)
@@ -42017,7 +42013,7 @@ index b4cca560ab1..6f2d425ad7c 100644
      if (PixelShader) PixelShader->Release();
      if (VertexShader) VertexShader->Release();
 diff --git a/modules/rostests/apitests/dxgi/volume_readback.cpp b/modules/rostests/apitests/dxgi/volume_readback.cpp
-index f15da484003..2252d4a8615 100644
+index f15da48400..2252d4a861 100644
 --- a/modules/rostests/apitests/dxgi/volume_readback.cpp
 +++ b/modules/rostests/apitests/dxgi/volume_readback.cpp
 @@ -11,16 +11,16 @@ static unsigned int mip_size(unsigned int size, unsigned int level)
@@ -42083,7 +42079,7 @@ index f15da484003..2252d4a8615 100644
          staging->Unmap(level);
      }
 diff --git a/modules/rostests/apitests/mmdevapi/endpointvolume.c b/modules/rostests/apitests/mmdevapi/endpointvolume.c
-index 787b8dd8a73..4ca2da1bc7f 100644
+index 787b8dd8a7..4ca2da1bc7 100644
 --- a/modules/rostests/apitests/mmdevapi/endpointvolume.c
 +++ b/modules/rostests/apitests/mmdevapi/endpointvolume.c
 @@ -12,11 +12,13 @@
@@ -42337,7 +42333,7 @@ index 787b8dd8a73..4ca2da1bc7f 100644
 +        if (digital_nodes[i].volume.filter) CloseHandle(digital_nodes[i].volume.filter);
  }
 diff --git a/modules/rostests/kmtests/directx/DxgkTrackedWork.c b/modules/rostests/kmtests/directx/DxgkTrackedWork.c
-index 45d946891e6..8fb4b16cb9b 100644
+index 45d946891e..8fb4b16cb9 100644
 --- a/modules/rostests/kmtests/directx/DxgkTrackedWork.c
 +++ b/modules/rostests/kmtests/directx/DxgkTrackedWork.c
 @@ -159,6 +159,16 @@ static VOID DxgkTrackedWorkTestOwnership(VOID)
@@ -42358,7 +42354,7 @@ index 45d946891e6..8fb4b16cb9b 100644
      ok_bool_true(DxgkTrackedWorkCoreClaimDeviceWork(&Context.Core), "activated external work transfers ownership");
      ok_bool_true(DxgkTrackedWorkCoreOwnsDeviceWork(&Context.Core), "claimed external work is owned");
 diff --git a/modules/rostests/kmtests/directx/Dxgmms2VidMm.c b/modules/rostests/kmtests/directx/Dxgmms2VidMm.c
-index c12bc3bf442..44410a01b57 100644
+index c12bc3bf44..44410a01b5 100644
 --- a/modules/rostests/kmtests/directx/Dxgmms2VidMm.c
 +++ b/modules/rostests/kmtests/directx/Dxgmms2VidMm.c
 @@ -453,11 +453,27 @@ TestMovableRegionAndRelocate(
@@ -42631,7 +42627,7 @@ index c12bc3bf442..44410a01b57 100644
      TestStopReclaimsAndRestarts(State);
  
 diff --git a/modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c b/modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c
-index d3964ade518..928986d15a2 100644
+index d3964ade51..928986d15a 100644
 --- a/modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c
 +++ b/modules/rostests/kmtests/directx/SoftGpuVsyncPolicy.c
 @@ -26,6 +26,11 @@ CheckPolicy(
@@ -42667,7 +42663,7 @@ index d3964ade518..928986d15a2 100644
  
  /* EOF */
 diff --git a/modules/rostests/winetests/d3d8/device.c b/modules/rostests/winetests/d3d8/device.c
-index 7212d151320..ff5a20aa5c1 100644
+index 7212d15132..ff5a20aa5c 100644
 --- a/modules/rostests/winetests/d3d8/device.c
 +++ b/modules/rostests/winetests/d3d8/device.c
 @@ -8411,7 +8411,7 @@ static void test_mipmap_lock(void)
@@ -42680,7 +42676,7 @@ index 7212d151320..ff5a20aa5c1 100644
      /* Apparently there's no validation on the container. */
      hr = IDirect3DDevice8_UpdateTexture(device, (IDirect3DBaseTexture8 *)texture,
 diff --git a/modules/rostests/winetests/d3d9/device.c b/modules/rostests/winetests/d3d9/device.c
-index dd860c8e9cb..7108aef6f6b 100644
+index dd860c8e9c..7108aef6f6 100644
 --- a/modules/rostests/winetests/d3d9/device.c
 +++ b/modules/rostests/winetests/d3d9/device.c
 @@ -6893,6 +6893,12 @@ static void test_timestamp_query(void)
@@ -42698,7 +42694,7 @@ index dd860c8e9cb..7108aef6f6b 100644
  
 diff --git a/modules/rostests/winetests/d3d9/timestamp_disjoint_host.py b/modules/rostests/winetests/d3d9/timestamp_disjoint_host.py
 new file mode 100644
-index 00000000000..3e6e609a72b
+index 0000000000..3e6e609a72
 --- /dev/null
 +++ b/modules/rostests/winetests/d3d9/timestamp_disjoint_host.py
 @@ -0,0 +1,117 @@
@@ -42821,7 +42817,7 @@ index 00000000000..3e6e609a72b
 +    Path(program).unlink(missing_ok=True)
 diff --git a/modules/rostests/winetests/ddraw/clipper_host.py b/modules/rostests/winetests/ddraw/clipper_host.py
 new file mode 100644
-index 00000000000..2827878113e
+index 0000000000..2827878113
 --- /dev/null
 +++ b/modules/rostests/winetests/ddraw/clipper_host.py
 @@ -0,0 +1,93 @@
@@ -42919,7 +42915,7 @@ index 00000000000..2827878113e
 +    )
 +    subprocess.run([exe], check=True)
 diff --git a/modules/rostests/winetests/ddraw/ddraw7.c b/modules/rostests/winetests/ddraw/ddraw7.c
-index 9d96c7bf8e0..5dcceeed197 100644
+index 9d96c7bf8e..5dcceeed19 100644
 --- a/modules/rostests/winetests/ddraw/ddraw7.c
 +++ b/modules/rostests/winetests/ddraw/ddraw7.c
 @@ -1296,6 +1296,13 @@ static void test_clipper_blt(void)
@@ -42938,7 +42934,7 @@ index 9d96c7bf8e0..5dcceeed197 100644
  
 diff --git a/modules/rostests/winetests/dxva2/video_process_blt_host.py b/modules/rostests/winetests/dxva2/video_process_blt_host.py
 new file mode 100644
-index 00000000000..f1ee0904421
+index 0000000000..f1ee090442
 --- /dev/null
 +++ b/modules/rostests/winetests/dxva2/video_process_blt_host.py
 @@ -0,0 +1,188 @@
@@ -43131,7 +43127,7 @@ index 00000000000..f1ee0904421
 +finally:
 +    (ROOT / program).unlink(missing_ok=True)
 diff --git a/ntos/include/internal/amd64/ke.h b/ntos/include/internal/amd64/ke.h
-index 627aa46ac44..e009a190c99 100644
+index 627aa46ac4..e009a190c9 100644
 --- a/ntos/include/internal/amd64/ke.h
 +++ b/ntos/include/internal/amd64/ke.h
 @@ -13,6 +13,11 @@
@@ -43147,7 +43143,7 @@ index 627aa46ac44..e009a190c99 100644
  #define KI_DPC_NORMAL_DPC_PRESENT          0x00000010L
  #define KI_DPC_THREAD_ACTIVE               0x00010000L
 diff --git a/ntos/include/internal/po.h b/ntos/include/internal/po.h
-index 8f1c8e460b7..c9f77ede3ab 100644
+index 8f1c8e460b..c9f77ede3a 100644
 --- a/ntos/include/internal/po.h
 +++ b/ntos/include/internal/po.h
 @@ -31,6 +31,13 @@ typedef struct _DEVICE_OBJECT_POWER_EXTENSION
@@ -43174,7 +43170,7 @@ index 8f1c8e460b7..c9f77ede3ab 100644
  PopFlushVolumes(
      _In_ BOOLEAN ShuttingDown);
 diff --git a/ntos/kd64/kdexception.c b/ntos/kd64/kdexception.c
-index 17e28f135fe..de6b2f2d1ac 100644
+index 17e28f135f..de6b2f2d1a 100644
 --- a/ntos/kd64/kdexception.c
 +++ b/ntos/kd64/kdexception.c
 @@ -309,7 +309,7 @@ KdpStub(
@@ -43197,7 +43193,7 @@ index 17e28f135fe..de6b2f2d1ac 100644
                                      Level,
                                      Output.Buffer,
 diff --git a/ntos/kd64/kdoutput.c b/ntos/kd64/kdoutput.c
-index 640bf17e2cd..50b552a0ffa 100644
+index 640bf17e2c..50b552a0ff 100644
 --- a/ntos/kd64/kdoutput.c
 +++ b/ntos/kd64/kdoutput.c
 @@ -41,6 +41,7 @@ static CHAR KdpDprintfBuffer[KDP_TIMESTAMP_BYTES + KDP_MSG_BUFFER_SIZE];
@@ -43267,7 +43263,7 @@ index 640bf17e2cd..50b552a0ffa 100644
       * The providers are local: a serial line, the screen and the log file show
       * what is printed whether or not a host ever answers, so the string is
 diff --git a/ntos/kd64/kdpriv.h b/ntos/kd64/kdpriv.h
-index e2f53254c73..d0debebec5e 100644
+index e2f53254c7..d0debebec5 100644
 --- a/ntos/kd64/kdpriv.h
 +++ b/ntos/kd64/kdpriv.h
 @@ -32,6 +32,12 @@ typedef struct _KDP_WAIT_RESULT
@@ -43284,7 +43280,7 @@ index e2f53254c73..d0debebec5e 100644
  
  BOOLEAN
 diff --git a/ntos/kd64/kdstartup.c b/ntos/kd64/kdstartup.c
-index 20d694a1e92..153353cb238 100644
+index 20d694a1e9..153353cb23 100644
 --- a/ntos/kd64/kdstartup.c
 +++ b/ntos/kd64/kdstartup.c
 @@ -6,6 +6,7 @@
@@ -43305,7 +43301,7 @@ index 20d694a1e92..153353cb238 100644
      if (Options == NULL)
      {
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 2b8f9ea3833..03935d698dd 100644
+index 2b8f9ea383..03935d698d 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
 @@ -481,6 +481,7 @@ elseif(ARCH STREQUAL "amd64")
@@ -43317,7 +43313,7 @@ index 2b8f9ea3833..03935d698dd 100644
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/thrdini.c
      ${REACTOS_SOURCE_DIR}/ntos/ps/amd64/psarchctx.c
 diff --git a/ntos/po/poshutdown.c b/ntos/po/poshutdown.c
-index cff8ed31dba..0615ce4b5d9 100644
+index cff8ed31db..0615ce4b5d 100644
 --- a/ntos/po/poshutdown.c
 +++ b/ntos/po/poshutdown.c
 @@ -23,9 +23,13 @@ typedef struct _POP_SHUTDOWN_WAIT_ENTRY
@@ -43411,7 +43407,7 @@ index cff8ed31dba..0615ce4b5d9 100644
      PopGracefulShutdown(NULL);
      return STATUS_SUCCESS;
 diff --git a/ntos/po/povolumes.c b/ntos/po/povolumes.c
-index e5267029990..7f5229ddc44 100644
+index e526702999..7f5229ddc4 100644
 --- a/ntos/po/povolumes.c
 +++ b/ntos/po/povolumes.c
 @@ -126,7 +126,7 @@ PoRemoveVolumeDevice(
@@ -43462,7 +43458,7 @@ index e5267029990..7f5229ddc44 100644
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
 diff --git a/sdk/cmake/compat_runtime_targets.cmake b/sdk/cmake/compat_runtime_targets.cmake
-index 2a434d6565f..5a99f7a213c 100644
+index 2a434d6565..5a99f7a213 100644
 --- a/sdk/cmake/compat_runtime_targets.cmake
 +++ b/sdk/cmake/compat_runtime_targets.cmake
 @@ -341,6 +341,7 @@ set(COMPAT_RUNTIME_MODULES
@@ -43474,7 +43470,7 @@ index 2a434d6565f..5a99f7a213c 100644
      slc
      sndvolsso
 diff --git a/sdk/cmake/wow64.cmake b/sdk/cmake/wow64.cmake
-index 4666c256379..22df7c4d76f 100644
+index 4666c25637..22df7c4d76 100644
 --- a/sdk/cmake/wow64.cmake
 +++ b/sdk/cmake/wow64.cmake
 @@ -10,6 +10,14 @@ include("${REACTOS_SOURCE_DIR}/sdk/cmake/wow64_targets.cmake")
@@ -43531,7 +43527,7 @@ index 4666c256379..22df7c4d76f 100644
  if(MSVC)
      list(APPEND _wow64_i386_cmake_args -DLTCG:BOOL=${LTCG})
 diff --git a/sdk/include/libernt/drivers/directx/dxgmms2.h b/sdk/include/libernt/drivers/directx/dxgmms2.h
-index d8c7c976e9b..5f547a67a16 100644
+index d8c7c976e9..5f547a67a1 100644
 --- a/sdk/include/libernt/drivers/directx/dxgmms2.h
 +++ b/sdk/include/libernt/drivers/directx/dxgmms2.h
 @@ -605,6 +605,48 @@ typedef struct _DXGMMS2_PROVIDER_INTERFACE_V4
@@ -43626,1951 +43622,8 @@ index d8c7c976e9b..5f547a67a16 100644
  #define DXGMMS2_VIDMM_INTERFACE_V1_SIZE                 ((ULONG)sizeof(DXGMMS2_VIDMM_INTERFACE_V1))
  
  #define DXGMMS2_PROVIDER_INTERFACE_V4_SIZE              ((ULONG)sizeof(DXGMMS2_PROVIDER_INTERFACE_V4))
-diff --git a/sdk/include/libernt/drivers/directx/ps4_wddm_3d.h b/sdk/include/libernt/drivers/directx/ps4_wddm_3d.h
-new file mode 100644
-index 00000000000..2cf7c6fa17c
---- /dev/null
-+++ b/sdk/include/libernt/drivers/directx/ps4_wddm_3d.h
-@@ -0,0 +1,1937 @@
-+/*
-+ * PROJECT:     LiberNT PlayStation 4 GPU WDDM 3D Shared Contract
-+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-+ * PURPOSE:     Frozen binary ABI between ps4d3d11.dll (native D3D11 WDDM UMD),
-+ *              its DXBC->GCN 1.1 shader compiler, and ps4gpu.sys (PS4 GFX7 KMD).
-+ * COPYRIGHT:   Copyright 2026 LiberNT Project
-+ */
-+
-+#pragma once
-+
-+#include <ps4/ps4gfx7_msaa.h>
-+
-+#ifdef __cplusplus
-+extern "C" {
-+#endif
-+
-+/* ============================================================================
-+ * Command Stream Identification
-+ *
-+ * WDDM command buffers submitted via pfnRenderCb contain either:
-+ *   - SOFTGPU_CMD_MAGIC      ('SGMD' = 0x444D4753): legacy 2D sDMA0 commands
-+ *   - PS4_WDDM_3D_CMD_MAGIC  ('P43D' = 0x44333450): programmable GFX7 3D /
-+ *                                                   general copy commands
-+ *
-+ * All resource address fields in PS4_WDDM_3D_CMD are 8-byte aligned ULONGLONG
-+ * slots patched by SoftGpuDdiPatch with the allocation's slab physical address
-+ * (plus AllocationOffset), then translated by Ps4WddmDmaSubmitCommand into PS4
-+ * GPU MC addresses inside the mapped WDDM GART slab.
-+ * ============================================================================ */
-+
-+#define PS4_WDDM_3D_CMD_MAGIC       0x44333450UL /* 'P43D' */
-+#define PS4_WDDM_3D_CMD_VERSION     3UL
-+#define PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS 4UL
-+#define PS4_WDDM_3D_CMD_VERSION_MRT 5UL
-+#define PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS 6UL
-+#define PS4_WDDM_3D_CMD_VERSION_VS_SRVS 7UL /* Plain single-RTV DRAW only. */
-+#define PS4_WDDM_3D_CMD_VERSION_SO 8UL /* Direct, non-indexed, SO-only point list. */
-+#define PS4_WDDM_3D_CMD_VERSION_PS_UAVS 10UL
-+#define PS4_WDDM_3D_CMD_VERSION_POINT_GS 11UL
-+#define PS4_WDDM_3D_CMD_VERSION_TESS_TRI 12UL
-+#define PS4_WDDM_3D_CMD_VERSION_SO_SLOTS 13UL /* Up to four direct SO buffers, stream zero. */
-+#define PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS 14UL /* Point, line or triangle GS inputs. */
-+#define PS4_WDDM_3D_CMD_VERSION_GS_SO 15UL /* Four-stream GS/SO; VS pass-through is allowed. */
-+#define PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO 16UL /* GPU count from a qualified SO cursor. */
-+
-+/* DRAW extension bits. Old readers reject unsupported rasterizer state. */
-+#define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
-+#define PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL (1UL << 30)
-+#define PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL (1UL << 29)
-+#define PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES (1UL << 28)
-+#define PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID (1UL << 27)
-+#define PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER (1UL << 26)
-+#define PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP (1UL << 25)
-+#define PS4_WDDM_3D_CMD_VERSION_BC_1D (1UL << 24) /* DRAW and DISPATCH */
-+#define PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS (1UL << 23)
-+#define PS4_WDDM_3D_CMD_VERSION_ADJACENCY (1UL << 22)
-+#define PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS (1UL << 21) /* DRAW and DISPATCH */
-+#define PS4_WDDM_3D_CMD_VERSION_PREDICATE (1UL << 20)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR (1UL << 19)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_SRV (1UL << 18)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH (1UL << 17)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE (1UL << 16)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE (1UL << 15)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT (1UL << 14)
-+#define PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER (1UL << 13)
-+#define PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS (1UL << 12)
-+#define PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS (PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE | \
-+    PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE | PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT | \
-+    PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)
-+#define PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) \
-+    (((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_CLEAR_RTV) && \
-+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR) != 0)
-+#define PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) \
-+    (((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_CLEAR_DSV) && \
-+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH) != 0)
-+#define PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd) \
-+    ((Cmd)->Op == PS4_3D_OP_CLEAR_RTV || (Cmd)->Op == PS4_3D_OP_CLEAR_DSV || \
-+     (Cmd)->Op == PS4_3D_OP_CLEAR_UAV || (Cmd)->Op == PS4_3D_OP_BLT_CONVERT || \
-+     (Cmd)->Op == PS4_3D_OP_BLT_VOLUME_SLICE || (Cmd)->Op == PS4_3D_OP_COPY_LINEAR || \
-+     (Cmd)->Op == PS4_3D_OP_COPY_2D || (Cmd)->Op == PS4_3D_OP_COPY_MSAA_RGBA8 || \
-+     (Cmd)->Op == PS4_3D_OP_RESOLVE_RGBA8)
-+#define PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) \
-+    ((Cmd)->Op == PS4_3D_OP_DRAW ? \
-+     (Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES | PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL | \
-+                        PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL | PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES | \
-+                        PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID | PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER | \
-+                        PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_BC_1D | \
-+                        PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS | PS4_WDDM_3D_CMD_VERSION_ADJACENCY | \
-+                        PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | PS4_WDDM_3D_CMD_VERSION_PREDICATE | \
-+                        PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV | \
-+                        PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH | PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS | \
-+                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) : \
-+     ((Cmd)->Op == PS4_3D_OP_DISPATCH ? \
-+      (Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_BC_1D | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | \
-+                         PS4_WDDM_3D_CMD_VERSION_PREDICATE | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV | \
-+                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) : \
-+      (PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd) ? \
-+       (Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_PREDICATE | \
-+                          (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ? PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR : 0UL) | \
-+                          (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ? PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH : 0UL)) : \
-+       (Cmd)->Version)))
-+
-+#define PS4_WDDM_3D_CMD_HAS_PIPELINE_STATS(Cmd) \
-+    (((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH) && \
-+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0)
-+#define PS4_WDDM_3D_CMD_HAS_PREDICATE(Cmd) \
-+    (((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH || \
-+      PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd)) && \
-+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) != 0)
-+#define PS4_WDDM_3D_CMD_PREDICATE_PATCH_OFFSET(Cmd) \
-+    (PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd) ? FIELD_OFFSET(PS4_WDDM_3D_CMD, ResourcePredicateAddress) : \
-+                                                  FIELD_OFFSET(PS4_WDDM_3D_CMD, PredicateAddress))
-+#define PS4_WDDM_3D_CMD_HAS_MRT(Cmd) \
-+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_MRT && (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) \
-+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS && (Cmd)->Op == PS4_3D_OP_DISPATCH)
-+#define PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) \
-+    (((Cmd)->Version & ~PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) == PS4_WDDM_3D_CMD_VERSION_VS_SRVS && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_SO(Cmd) \
-+    (((((Cmd)->Version & ~PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) == PS4_WDDM_3D_CMD_VERSION_SO) || \
-+      (((Cmd)->Version & ~PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS) || \
-+      (((Cmd)->Version & ~PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) == PS4_WDDM_3D_CMD_VERSION_GS_SO)) && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) \
-+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) \
-+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_COPY_2D_RAW(Cmd) \
-+    ((Cmd)->Op == PS4_3D_OP_COPY_2D && (Cmd)->CopyFormat != PS4_3D_FMT_UNKNOWN && \
-+     (Cmd)->CopyFormat == (Cmd)->RtvFormat && (Cmd)->CopyBpp != 0UL)
-+#define PS4_WDDM_3D_CMD_COPY_2D_RAW_DMA(Cmd) \
-+    (PS4_WDDM_3D_CMD_COPY_2D_RAW(Cmd) && (Cmd)->CopyHeight != 0UL && \
-+     (Cmd)->CopyHeight <= 128UL)
-+#define PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) \
-+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS || \
-+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS) && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) \
-+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_TRI && \
-+     (Cmd)->Op == PS4_3D_OP_DRAW)
-+#define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
-+    ((Cmd)->Op == PS4_3D_OP_DRAW && \
-+     ((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_BC_1D | \
-+                         PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID | PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES)) == \
-+                        PS4_WDDM_3D_CMD_VERSION_PS_UAVS)
-+#define PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) \
-+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS && \
-+      ((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH)) || \
-+     (PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && ((Cmd)->Mrt.Flags & PS4_3D_MRT_VOLUME_MIPS) != 0) || \
-+     (PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && ((Cmd)->CsCounters.Flags & PS4_3D_CS_COUNTER_VOLUME_MIPS) != 0))
-+#define PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) \
-+    ((!((Cmd)->Version & PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS) || \
-+      ((Cmd)->Op == PS4_3D_OP_DRAW && \
-+       (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) || PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd)))) && \
-+     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION || \
-+     PS4_WDDM_3D_CMD_HAS_MRT(Cmd) || PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) || \
-+     PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) || PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) || PS4_WDDM_3D_CMD_HAS_SO(Cmd) || \
-+     PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) || PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) || \
-+     PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
-+
-+#define PS4_3D_MAX_RTVS             8UL
-+#define PS4_3D_MAX_VBS              4UL
-+#define PS4_3D_MAX_VS_CBS           14UL
-+#define PS4_3D_MAX_PS_CBS           14UL
-+#define PS4_3D_MAX_PS_SRVS          16UL
-+#define PS4_3D_MAX_VS_SRVS          16UL
-+#define PS4_3D_MAX_PS_SAMPLERS      16UL
-+#define PS4_3D_MAX_CS_UAVS          8UL
-+#define PS4_3D_SO_SLOTS             4UL
-+#define PS4_3D_PS_UAV_TBL_OFFSET    0x600UL /* Relative to PS s[0:1]; 8 x 32 B. */
-+#define PS4_3D_MAX_INTERP_PARAMS    16UL
-+#define PS4_3D_MAX_WIDE_INTERP_PARAMS (2UL * PS4_3D_MAX_INTERP_PARAMS)
-+#define PS4_GFX7_POINT_GS_SHADER_ENGINES 2UL
-+
-+static __inline int
-+Ps4WddmGeometryGsRingSizes(ULONG InputVertices, ULONG EsItemDwords,
-+                           ULONG GsVertexDwords, ULONG MaxVertices,
-+                           ULONG *EsGsBytes, ULONG *GsVsBytes, ULONG *TotalBytes)
-+{
-+    ULONG RingScale = PS4_GFX7_POINT_GS_SHADER_ENGINES * 32UL * 2UL * 64UL * sizeof(ULONG);
-+    ULONG GsItemDwords;
-+
-+    if (InputVertices < 1UL || InputVertices > 6UL ||
-+        InputVertices == 5UL ||
-+        !EsItemDwords || EsItemDwords > 128UL || !GsVertexDwords ||
-+        GsVertexDwords > 128UL || !MaxVertices || MaxVertices > 16UL ||
-+        GsVertexDwords > 0xFFFFFFFFUL / MaxVertices ||
-+        EsItemDwords > 0xFFFFFFFFUL / InputVertices)
-+        return 0;
-+    GsItemDwords = GsVertexDwords * MaxVertices;
-+    EsItemDwords *= InputVertices;
-+    if (EsItemDwords > 0xFFFFFFFFUL / RingScale ||
-+        GsItemDwords > 0xFFFFFFFFUL / RingScale)
-+        return 0;
-+    *EsGsBytes = EsItemDwords * RingScale;
-+    *GsVsBytes = GsItemDwords * RingScale;
-+    if (*EsGsBytes > 0xFFFFFFFFUL - *GsVsBytes)
-+        return 0;
-+    *TotalBytes = *EsGsBytes + *GsVsBytes;
-+    return 1;
-+}
-+
-+static __inline int
-+Ps4WddmPointGsRingSizes(ULONG EsItemDwords, ULONG GsVertexDwords, ULONG MaxVertices,
-+                        ULONG *EsGsBytes, ULONG *GsVsBytes, ULONG *TotalBytes)
-+{
-+    return Ps4WddmGeometryGsRingSizes(1UL, EsItemDwords, GsVertexDwords, MaxVertices,
-+                                      EsGsBytes, GsVsBytes, TotalBytes);
-+}
-+
-+/* ============================================================================
-+ * Command Opcodes
-+ * ============================================================================ */
-+
-+#define PS4_3D_OP_CLEAR_RTV         1UL
-+#define PS4_3D_OP_CLEAR_DSV         2UL
-+#define PS4_3D_OP_DRAW              3UL
-+#define PS4_3D_OP_COPY_2D           4UL
-+#define PS4_3D_OP_COPY_LINEAR       5UL
-+#define PS4_3D_OP_BLT_CONVERT       6UL
-+#define PS4_3D_OP_DISPATCH          7UL
-+#define PS4_3D_OP_CLEAR_UAV         8UL
-+#define PS4_3D_OP_COPY_FROM_BO      9UL
-+#define PS4_3D_OP_BO_CLEAR_RTV      10UL
-+#define PS4_3D_OP_BO_CLEAR_DSV      11UL
-+#define PS4_3D_OP_BO_PROG_DRAW      12UL
-+#define PS4_3D_OP_BO_COPY_2D        13UL
-+#define PS4_3D_OP_BLT_VOLUME_SLICE  14UL
-+#define PS4_3D_OP_TIMESTAMP         15UL /* Writes a raw GPU tick to aligned DstAddress. */
-+#define PS4_3D_OP_REDUCE_OCCLUSION  16UL /* CopyWidth records from SrcAddress to one predicate at DstAddress. */
-+#define PS4_3D_OP_RESOLVE_RGBA8     17UL /* CopyBpp is the source sample count; Dst is linear 1x. */
-+#define PS4_3D_OP_COPY_MSAA_RGBA8   18UL /* Full MSAA copy; supports depth formats with MSAA_DEPTH_COPY. */
-+#define PS4_3D_TIMESTAMP_BYTES      8UL
-+
-+/* Packed (BoHandle, ByteOffset) encoding carried in PS4_WDDM_3D_CMD address
-+ * fields for PS4_3D_OP_BO_* commands submitted via D3DKMTRender.
-+ * SoftGpuPlatformRender validates every BO handle/offset and replaces all
-+ * address fields in the kernel DMA copy with real PS4 GPU MC addresses. */
-+#define PS4_3D_PACK_BO_ADDR(BoHandle, ByteOffset) \
-+    ((((ULONGLONG)(ULONG)(BoHandle)) << 32) | ((ULONGLONG)(ULONG)(ByteOffset)))
-+#define PS4_3D_UNPACK_BO_HANDLE(Packed) ((ULONG)((Packed) >> 32))
-+#define PS4_3D_UNPACK_BO_OFFSET(Packed) ((ULONG)((Packed) & 0xFFFFFFFFULL))
-+
-+/* ============================================================================
-+ * Pixel / Depth / Index Format Codes
-+ * ============================================================================ */
-+
-+typedef enum _PS4_3D_FORMAT
-+{
-+    PS4_3D_FMT_UNKNOWN          = 0,
-+    PS4_3D_FMT_B8G8R8A8_UNORM   = 1,
-+    PS4_3D_FMT_B8G8R8X8_UNORM   = 2,
-+    PS4_3D_FMT_R8G8B8A8_UNORM   = 3,
-+    PS4_3D_FMT_B8G8R8A8_SRGB    = 4,
-+    PS4_3D_FMT_R8G8B8A8_SRGB    = 5,
-+    PS4_3D_FMT_R8_UNORM         = 6,
-+    PS4_3D_FMT_A8_UNORM         = 7,
-+    PS4_3D_FMT_R8G8_UNORM       = 8,
-+    PS4_3D_FMT_R16G16_UNORM     = 9,
-+    PS4_3D_FMT_R16G16_FLOAT     = 10,
-+    PS4_3D_FMT_R16G16B16A16_FLOAT = 11,
-+    PS4_3D_FMT_R32_FLOAT        = 12,
-+    PS4_3D_FMT_R32G32_FLOAT     = 13,
-+    PS4_3D_FMT_R32G32B32A32_FLOAT = 14,
-+    PS4_3D_FMT_R16G16B16A16_UNORM = 15,
-+    PS4_3D_FMT_R10G10B10A2_UNORM  = 16,
-+    PS4_3D_FMT_D32_FLOAT        = 17,
-+    PS4_3D_FMT_D24_UNORM_S8_UINT = 18,
-+    PS4_3D_FMT_D16_UNORM        = 19,
-+    PS4_3D_FMT_R32_UINT         = 20,
-+    PS4_3D_FMT_R16_UNORM        = 21,
-+    PS4_3D_FMT_R16_FLOAT        = 22,
-+    PS4_3D_FMT_BC1_UNORM        = 23,
-+    PS4_3D_FMT_BC1_SRGB         = 24,
-+    PS4_3D_FMT_BC2_UNORM        = 25,
-+    PS4_3D_FMT_BC2_SRGB         = 26,
-+    PS4_3D_FMT_BC3_UNORM        = 27,
-+    PS4_3D_FMT_BC3_SRGB         = 28,
-+    PS4_3D_FMT_BC4_UNORM        = 29,
-+    PS4_3D_FMT_BC4_SNORM        = 30,
-+    PS4_3D_FMT_BC5_UNORM        = 31,
-+    PS4_3D_FMT_BC5_SNORM        = 32,
-+    PS4_3D_FMT_BC6H_UF16        = 33,
-+    PS4_3D_FMT_BC6H_SF16        = 34,
-+    PS4_3D_FMT_BC7_UNORM        = 35,
-+    PS4_3D_FMT_BC7_SRGB         = 36,
-+    PS4_3D_FMT_R8_SNORM         = 37,
-+    PS4_3D_FMT_R8G8_SNORM       = 38,
-+    PS4_3D_FMT_R8G8B8A8_SNORM   = 39,
-+    PS4_3D_FMT_R16_SNORM        = 40,
-+    PS4_3D_FMT_R16G16_SNORM     = 41,
-+    PS4_3D_FMT_R16G16B16A16_SNORM = 42,
-+    PS4_3D_FMT_R11G11B10_FLOAT  = 43,
-+    PS4_3D_FMT_B5G6R5_UNORM     = 44,
-+    PS4_3D_FMT_B5G5R5A1_UNORM   = 45,
-+    PS4_3D_FMT_R9G9B9E5_SHAREDEXP = 46,
-+    PS4_3D_FMT_R32_SINT         = 47,
-+    PS4_3D_FMT_R32G32_UINT      = 48,
-+    PS4_3D_FMT_R32G32_SINT      = 49,
-+    PS4_3D_FMT_R32G32B32A32_UINT = 50,
-+    PS4_3D_FMT_R32G32B32A32_SINT = 51,
-+    PS4_3D_FMT_R16_UINT         = 52,
-+    PS4_3D_FMT_R16_SINT         = 53,
-+    PS4_3D_FMT_R16G16_UINT      = 54,
-+    PS4_3D_FMT_R16G16_SINT      = 55,
-+    PS4_3D_FMT_R16G16B16A16_UINT = 56,
-+    PS4_3D_FMT_R16G16B16A16_SINT = 57,
-+    PS4_3D_FMT_R8_UINT          = 58,
-+    PS4_3D_FMT_R8_SINT          = 59,
-+    PS4_3D_FMT_R8G8_UINT        = 60,
-+    PS4_3D_FMT_R8G8_SINT        = 61,
-+    PS4_3D_FMT_R8G8B8A8_UINT    = 62,
-+    PS4_3D_FMT_R8G8B8A8_SINT    = 63,
-+    PS4_3D_FMT_R10G10B10A2_UINT = 64,
-+    PS4_3D_FMT_B8G8R8X8_SRGB    = 65, /* SRV only */
-+    PS4_3D_FMT_R32G32B32_FLOAT  = 66, /* Typed buffer SRV only */
-+    PS4_3D_FMT_R32G32B32_UINT   = 67,
-+    PS4_3D_FMT_R32G32B32_SINT   = 68,
-+    PS4_3D_FMT_D32_FLOAT_S8X24_UINT = 69, /* DSV only */
-+    PS4_3D_FMT_S8_UINT_IN_Y    = 70, /* Single-sample stencil plane SRV */
-+    PS4_3D_FMT_MSAA_D32S8_Z    = 71, /* MSAA SRV; allocation base, Z plane */
-+    PS4_3D_FMT_MSAA_D32S8_S    = 72, /* MSAA SRV; allocation base, S8 plane */
-+    PS4_3D_FMT_B4G4R4A4_UNORM  = 73,
-+    PS4_3D_FMT_B4G4R4A4_SRGB   = 74
-+} PS4_3D_FORMAT;
-+
-+static inline int
-+Ps4WddmDsvHasStencil(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_D24_UNORM_S8_UINT ||
-+           Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
-+}
-+
-+static inline int
-+Ps4WddmIsBlockCompressedFormat(ULONG Format)
-+{
-+    return Format >= PS4_3D_FMT_BC1_UNORM && Format <= PS4_3D_FMT_BC7_SRGB;
-+}
-+
-+static inline int
-+Ps4WddmIsNativeMip2dColorFormat(PS4_3D_FORMAT Format)
-+{
-+    return Format == PS4_3D_FMT_R8G8B8A8_UNORM ||
-+           Format == PS4_3D_FMT_B8G8R8A8_UNORM ||
-+           Format == PS4_3D_FMT_R8G8B8A8_SRGB ||
-+           Format == PS4_3D_FMT_B8G8R8A8_SRGB ||
-+           Format == PS4_3D_FMT_B8G8R8X8_UNORM ||
-+           Format == PS4_3D_FMT_B8G8R8X8_SRGB;
-+}
-+
-+static inline int
-+Ps4WddmFormatIsSrgb(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_B8G8R8A8_SRGB ||
-+           Format == PS4_3D_FMT_R8G8B8A8_SRGB ||
-+           Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
-+           Format == PS4_3D_FMT_BC1_SRGB ||
-+           Format == PS4_3D_FMT_BC2_SRGB ||
-+           Format == PS4_3D_FMT_BC3_SRGB ||
-+           Format == PS4_3D_FMT_BC7_SRGB ||
-+           Format == PS4_3D_FMT_B4G4R4A4_SRGB;
-+}
-+
-+/* Liverpool2 needs packed color exports when blending these 8:8:8:8 formats. */
-+static inline int
-+Ps4WddmNeedsPackedBlendExport(PS4_3D_FORMAT Format)
-+{
-+    return Format == PS4_3D_FMT_B8G8R8A8_UNORM ||
-+           Format == PS4_3D_FMT_R8G8B8A8_UNORM ||
-+           Format == PS4_3D_FMT_B8G8R8A8_SRGB ||
-+           Format == PS4_3D_FMT_R8G8B8A8_SRGB;
-+}
-+
-+/* ============================================================================
-+ * Primitive Topology (private P43D encoding)
-+ * ============================================================================ */
-+
-+#define PS4_3D_TOPO_POINTLIST       1UL
-+#define PS4_3D_TOPO_LINELIST        2UL
-+#define PS4_3D_TOPO_LINESTRIP       3UL
-+#define PS4_3D_TOPO_TRILIST         4UL
-+#define PS4_3D_TOPO_TRISTRIP        5UL
-+#define PS4_3D_TOPO_LINELIST_ADJ    6UL
-+#define PS4_3D_TOPO_LINESTRIP_ADJ   7UL
-+#define PS4_3D_TOPO_TRILIST_ADJ     8UL
-+#define PS4_3D_TOPO_TRISTRIP_ADJ    9UL
-+#define PS4_3D_TOPO_PATCHLIST_TRI   10UL
-+
-+#define PS4_3D_TOPO_IS_ADJACENCY(t) ((t) >= PS4_3D_TOPO_LINELIST_ADJ && (t) <= PS4_3D_TOPO_TRISTRIP_ADJ)
-+#define PS4_3D_TOPO_IS_TRIANGLE(t)  ((t) == PS4_3D_TOPO_TRILIST || (t) == PS4_3D_TOPO_TRISTRIP || \
-+                                    (t) == PS4_3D_TOPO_TRILIST_ADJ || (t) == PS4_3D_TOPO_TRISTRIP_ADJ)
-+
-+static __inline int
-+Ps4WddmGeometryGsTopologyValid(ULONG InputVertices, ULONG Topology)
-+{
-+    return (InputVertices == 1UL && Topology == PS4_3D_TOPO_POINTLIST) ||
-+           (InputVertices == 2UL &&
-+            (Topology == PS4_3D_TOPO_LINELIST || Topology == PS4_3D_TOPO_LINESTRIP)) ||
-+           (InputVertices == 3UL &&
-+            (Topology == PS4_3D_TOPO_TRILIST || Topology == PS4_3D_TOPO_TRISTRIP)) ||
-+           (InputVertices == 4UL &&
-+            (Topology == PS4_3D_TOPO_LINELIST_ADJ ||
-+             Topology == PS4_3D_TOPO_LINESTRIP_ADJ)) ||
-+           (InputVertices == 6UL &&
-+            (Topology == PS4_3D_TOPO_TRILIST_ADJ ||
-+             Topology == PS4_3D_TOPO_TRISTRIP_ADJ));
-+}
-+
-+static __inline ULONG
-+Ps4WddmGeometryGsVersion(ULONG InputVertices)
-+{
-+    return InputVertices == 1UL ? PS4_WDDM_3D_CMD_VERSION_POINT_GS :
-+           ((InputVertices >= 2UL && InputVertices <= 4UL) ||
-+            InputVertices == 6UL) ?
-+               PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS : 0UL;
-+}
-+
-+static __inline ULONG
-+Ps4WddmVsDistanceMasksForTopology(ULONG Mask, ULONG Topology)
-+{
-+    const ULONG Clip = Mask & 0xFFUL;
-+    const ULONG Cull = (Mask >> 8) & 0xFFUL;
-+
-+    if (Topology != PS4_3D_TOPO_POINTLIST)
-+        return Mask;
-+    /* GFX7 point rasterization consumes user distances as cull planes only.
-+     * Do not leave the same physical slot enabled in both clip and cull paths. */
-+    return ((Cull | Clip) << 8) & 0xFF00UL;
-+}
-+
-+/* ============================================================================
-+ * Blend / Depth / Stencil / Rasterizer / Sampler Encodings
-+ * ============================================================================ */
-+
-+/* Blend factors (D3D11_BLEND numeric values) */
-+#define PS4_3D_BLEND_ZERO               1UL
-+#define PS4_3D_BLEND_ONE                2UL
-+#define PS4_3D_BLEND_SRC_COLOR          3UL
-+#define PS4_3D_BLEND_INV_SRC_COLOR      4UL
-+#define PS4_3D_BLEND_SRC_ALPHA          5UL
-+#define PS4_3D_BLEND_INV_SRC_ALPHA      6UL
-+#define PS4_3D_BLEND_DEST_ALPHA         7UL
-+#define PS4_3D_BLEND_INV_DEST_ALPHA     8UL
-+#define PS4_3D_BLEND_DEST_COLOR         9UL
-+#define PS4_3D_BLEND_INV_DEST_COLOR     10UL
-+#define PS4_3D_BLEND_SRC_ALPHA_SAT      11UL
-+#define PS4_3D_BLEND_BLEND_FACTOR       14UL
-+#define PS4_3D_BLEND_INV_BLEND_FACTOR   15UL
-+#define PS4_3D_BLEND_SRC1_COLOR         16UL
-+#define PS4_3D_BLEND_INV_SRC1_COLOR     17UL
-+#define PS4_3D_BLEND_SRC1_ALPHA         18UL
-+#define PS4_3D_BLEND_INV_SRC1_ALPHA     19UL
-+/* Extra factors used by OpenGL; D3D11 has no distinct constant-alpha enum. */
-+#define PS4_3D_BLEND_CONSTANT_ALPHA     20UL
-+#define PS4_3D_BLEND_INV_CONSTANT_ALPHA 21UL
-+
-+static inline int
-+Ps4WddmIsSrc1BlendFactor(ULONG Factor)
-+{
-+    return Factor >= PS4_3D_BLEND_SRC1_COLOR && Factor <= PS4_3D_BLEND_INV_SRC1_ALPHA;
-+}
-+
-+/* Blend ops (D3D11_BLEND_OP numeric values 1..5) */
-+#define PS4_3D_BLEND_OP_ADD             1UL
-+#define PS4_3D_BLEND_OP_SUBTRACT        2UL
-+#define PS4_3D_BLEND_OP_REV_SUBTRACT    3UL
-+#define PS4_3D_BLEND_OP_MIN             4UL
-+#define PS4_3D_BLEND_OP_MAX             5UL
-+
-+/* Comparison functions (D3D11_COMPARISON_FUNC numeric values 1..8) */
-+#define PS4_3D_CMP_NEVER                1UL
-+#define PS4_3D_CMP_LESS                 2UL
-+#define PS4_3D_CMP_EQUAL                3UL
-+#define PS4_3D_CMP_LESS_EQUAL           4UL
-+#define PS4_3D_CMP_GREATER              5UL
-+#define PS4_3D_CMP_NOT_EQUAL            6UL
-+#define PS4_3D_CMP_GREATER_EQUAL        7UL
-+#define PS4_3D_CMP_ALWAYS               8UL
-+
-+/* Stencil ops (D3D11_STENCIL_OP numeric values 1..8) */
-+#define PS4_3D_STENCIL_OP_KEEP          1UL
-+#define PS4_3D_STENCIL_OP_ZERO          2UL
-+#define PS4_3D_STENCIL_OP_REPLACE       3UL
-+#define PS4_3D_STENCIL_OP_INCR_SAT      4UL
-+#define PS4_3D_STENCIL_OP_DECR_SAT      5UL
-+#define PS4_3D_STENCIL_OP_INVERT        6UL
-+#define PS4_3D_STENCIL_OP_INCR          7UL
-+#define PS4_3D_STENCIL_OP_DECR          8UL
-+
-+/* Cull modes (D3D11_CULL_MODE 1..3) */
-+#define PS4_3D_CULL_NONE                1UL
-+#define PS4_3D_CULL_FRONT               2UL
-+#define PS4_3D_CULL_BACK                3UL
-+
-+/* Sampler addressing modes (D3D11_TEXTURE_ADDRESS_MODE 1..5) */
-+#define PS4_3D_ADDR_WRAP                1UL
-+#define PS4_3D_ADDR_MIRROR              2UL
-+#define PS4_3D_ADDR_CLAMP               3UL
-+#define PS4_3D_ADDR_BORDER              4UL
-+#define PS4_3D_ADDR_MIRROR_ONCE         5UL
-+
-+/* Draw command flags */
-+#define PS4_3D_DRAW_INDEXED             (1UL << 0)
-+#define PS4_3D_DRAW_INDEX_32BIT         (1UL << 1)
-+#define PS4_3D_DRAW_SCISSOR_ENABLE      (1UL << 2)
-+#define PS4_3D_DRAW_FRONT_CCW           (1UL << 3)
-+#define PS4_3D_DRAW_WIREFRAME           (1UL << 4)
-+#define PS4_3D_DRAW_BLEND_ENABLE        (1UL << 5)
-+#define PS4_3D_DRAW_DEPTH_ENABLE        (1UL << 6)
-+#define PS4_3D_DRAW_DEPTH_WRITE         (1UL << 7)
-+#define PS4_3D_DRAW_STENCIL_ENABLE      (1UL << 8)
-+#define PS4_3D_DRAW_PS_KILL_ENABLE      (1UL << 9)
-+#define PS4_3D_DRAW_DEPTH_CLIP_DISABLE  (1UL << 10)
-+#define PS4_3D_DRAW_VS_INSTANCED        (1UL << 11)
-+#define PS4_3D_DRAW_PS_DEPTH_EXPORT     (1UL << 12)
-+#define PS4_3D_DRAW_INDIRECT            (1UL << 13)
-+#define PS4_3D_DRAW_Y_UP                (1UL << 14)
-+#define PS4_3D_DRAW_GL_CLIP_Z           (1UL << 15)
-+#define PS4_3D_DRAW_OCCLUSION           (1UL << 16) /* DstAddress is a query result */
-+#define PS4_3D_DRAW_DUAL_SOURCE_BLEND   (1UL << 17) /* PS exports both sources for RTV0 */
-+#define PS4_3D_DRAW_PROVOKING_LAST      (1UL << 18) /* default is first for existing D3D callers */
-+
-+/* CIK EVENT_WRITE(ZPASS_DONE) stores one 64-bit counter per render backend,
-+ * at 16-byte intervals. Begin and end use addresses eight bytes apart. */
-+#define PS4_3D_OCCLUSION_MAX_RBS        16UL
-+#define PS4_3D_OCCLUSION_VALID          (1ULL << 63)
-+
-+typedef struct _PS4_3D_OCCLUSION_RESULT
-+{
-+    ULONGLONG Counters[PS4_3D_OCCLUSION_MAX_RBS][2];
-+} PS4_3D_OCCLUSION_RESULT;
-+
-+#define PS4_3D_OCCLUSION_REDUCE_MAX_RECORDS 16UL
-+#define PS4_3D_OCCLUSION_REDUCE_ACCUMULATE  1UL /* CopyHeight: fold an earlier result at DstAddress. */
-+
-+typedef struct _PS4_3D_OCCLUSION_PREDICATE
-+{
-+    ULONG Result;        /* 0 = occluded, 1 = visible, MAXULONG = invalid. */
-+    ULONG WhenVisible;   /* GPU boolean 0 or 1. */
-+    ULONG WhenOccluded;  /* GPU boolean 0 or 1; both flags zero on invalid input. */
-+} PS4_3D_OCCLUSION_PREDICATE;
-+
-+static __inline BOOLEAN
-+Ps4WddmOcclusionReduceSpans(ULONG Count, ULONGLONG *SourceBytes, ULONGLONG *TargetBytes)
-+{
-+    if (Count > PS4_3D_OCCLUSION_REDUCE_MAX_RECORDS)
-+        return FALSE;
-+    *SourceBytes = (ULONGLONG)Count * sizeof(PS4_3D_OCCLUSION_RESULT);
-+    *TargetBytes = sizeof(PS4_3D_OCCLUSION_PREDICATE);
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmOcclusionReduceAddressesValid(ULONG Count, ULONGLONG Src, ULONGLONG Dst)
-+{
-+    ULONGLONG SrcBytes, DstBytes;
-+    if (!Ps4WddmOcclusionReduceSpans(Count, &SrcBytes, &DstBytes) ||
-+        !Dst || (Dst & 3ULL) || Dst > (1ULL << 48) - DstBytes)
-+        return FALSE;
-+    if (!Count)
-+        return Src == 0ULL;
-+    return Src && !(Src & 7ULL) && Src <= (1ULL << 48) - SrcBytes &&
-+           (Src + SrcBytes <= Dst || Dst + DstBytes <= Src);
-+}
-+
-+/* GFX7 SAMPLE_PIPELINESTAT snapshot order. */
-+typedef struct _PS4_3D_PIPELINE_SNAPSHOT
-+{
-+    ULONGLONG PsInvocations;
-+    ULONGLONG ClipPrimitives;
-+    ULONGLONG ClipInvocations;
-+    ULONGLONG VsInvocations;
-+    ULONGLONG GsInvocations;
-+    ULONGLONG GsPrimitives;
-+    ULONGLONG IaPrimitives;
-+    ULONGLONG IaVertices;
-+    ULONGLONG HsInvocations;
-+    ULONGLONG DsInvocations;
-+    ULONGLONG CsInvocations;
-+} PS4_3D_PIPELINE_SNAPSHOT;
-+
-+typedef struct _PS4_3D_PIPELINE_RESULT
-+{
-+    PS4_3D_PIPELINE_SNAPSHOT Before;
-+    PS4_3D_PIPELINE_SNAPSHOT After;
-+} PS4_3D_PIPELINE_RESULT;
-+
-+/* Dispatch command flags */
-+#define PS4_3D_DISPATCH_INDIRECT        (1UL << 0)
-+
-+/* Clear DSV flags */
-+#define PS4_3D_CLEAR_DEPTH              (1UL << 0)
-+#define PS4_3D_CLEAR_STENCIL            (1UL << 1)
-+
-+/* Sampler flags */
-+#define PS4_3D_SAMP_FILTER_LINEAR_MIN   (1UL << 0)
-+#define PS4_3D_SAMP_FILTER_LINEAR_MAG   (1UL << 1)
-+#define PS4_3D_SAMP_FILTER_LINEAR_MIP   (1UL << 2)
-+#define PS4_3D_SAMP_COMPARISON          (1UL << 3)
-+#define PS4_3D_SAMP_ANISO_SHIFT         4U
-+#define PS4_3D_SAMP_ANISO_MASK          (0xFUL << PS4_3D_SAMP_ANISO_SHIFT) /* MaxAnisotropy minus one */
-+
-+/* ============================================================================
-+ * Frozen GCN 1.1 (GFX7 / Sea Islands / Bonaire / Liverpool / Gladius) Shader ABI
-+ *
-+ * Both the UMD shader compiler (dll/directx/ps4d3d11/dxbc_gcn.c) and the KMD
-+ * PM4 emitter (drivers/directx/ps4gpu/ps4_gfx3d.c) MUST obey this exact layout.
-+ *
-+ * --- Vertex Shader (VS) ---
-+ *   PGM_RSRC2_VS.USER_SGPR = 16 (bits [5:1] = 16 => 0x00000020)
-+ *   VGPR inputs:
-+ *     v0 = VertexID (VGT_INDX_OFFSET = 0; VS adds BaseVertex/StartVertex from s10 for VB fetches)
-+ *     v3 = InstanceID (when PS4_3D_DRAW_VS_INSTANCED set, VGPR_COMP_CNT = 3)
-+ *   USER_DATA SGPRs (s[0..15]):
-+ *     s[0:1]   = 64-bit GPU MC pointer to VS Resource Descriptor Table (256B aligned):
-+ *                  +0x000: CB0..CB3  (4 x 16B = 64B V# descriptors)
-+ *                  +0x040: VB0..VB3  (4 x 16B = 64B raw byte V# descriptors)
-+ *                  +0x080: VS Meta   (4 x 4B: StartVertex, StartInstance, VbStride[0], VbStride[1])
-+ *                  +0x090: VS Meta2  (4 x 4B: VbStride[2], VbStride[3], 0, 0)
-+ *     s[2:5]   = Direct inline CB0 (b0) V# descriptor (16B)
-+ *     s[6:9]   = Direct inline VB0 V# descriptor (16B)
-+ *     s[10]    = BaseVertex / StartVertexLocation
-+ *     s[11]    = StartInstanceLocation
-+ *     s[12:15] = VbStride[0..3] in bytes
-+ *   Outputs:
-+ *     exp pos0 (4COMP) + exp param0..param(VsParamCount-1), DONE=1 on last export.
-+ *
-+ * --- Pixel Shader (PS) ---
-+ *   PGM_RSRC2_PS.USER_SGPR = 16 (bits [5:1] = 16 => 0x00000020)
-+ *   SPI system SGPR immediately after user SGPRs:
-+ *     s[16]    = SPI prim_mask -> PS executes `s_mov_b32 m0, s16` before v_interp!
-+ *   USER_DATA SGPRs (s[0..15]):
-+ *     s[0:1]   = 64-bit GPU MC pointer to PS Resource Descriptor Table (256B aligned):
-+ *                  +0x000: CB0..CB3      (4 x 16B =  64B V# descriptors)
-+ *                  +0x040: SRV0..SRV7    (8 x 32B = 256B T# 8-DWORD descriptors)
-+ *                  +0x140: SAMP0..SAMP3  (4 x 16B =  64B S# 4-DWORD descriptors)
-+ *                  +0x180: SRV_DIM[0..7] (8 x 16B = 128B: Width, Height, DepthOrArray, Mips)
-+ *     s[2:5]   = Direct inline CB0 (b0) V# descriptor (16B)
-+ *     s[6:13]  = Direct inline SRV0 (t0) T# descriptor (32B)
-+ *     s[14]    = RTV Width
-+ *     s[15]    = RTV Height
-+ *   VGPR inputs (exact CIK SPI_PS_INPUT_ENA hardware packing order):
-+ *     bit 1  (0x0002) PERSP_CENTER_ENA:   v0 = I, v1 = J (always enabled!)
-+ *     bit 5  (0x0020) LINEAR_CENTER_ENA:  optional linear barycentrics
-+ *     bit 8  (0x0100) POS_X_FLOAT_ENA:    SV_Position.x (pixel center x+0.5)
-+ *     bit 9  (0x0200) POS_Y_FLOAT_ENA:    SV_Position.y (pixel center y+0.5)
-+ *     bit 10 (0x0400) POS_Z_FLOAT_ENA:    SV_Position.z
-+ *     bit 11 (0x0800) POS_W_FLOAT_ENA:    1 / SV_Position.w
-+ *     bit 12 (0x1000) FRONT_FACE_ENA:     SV_IsFrontFace
-+ *   Outputs:
-+ *     exp mrt0, vR, vG, vB, vA done vm (SPI_SHADER_32_ABGR, CB_SHADER_MASK=0xF)
-+ * ============================================================================ */
-+
-+#define PS4_3D_VS_USER_SGPRS            16UL
-+#define PS4_3D_PS_USER_SGPRS            16UL
-+#define PS4_3D_PS_PRIM_MASK_SGPR        16UL
-+
-+/* Offsets inside VS Resource Descriptor Table (pointed to by VS s[0:1]) */
-+#define PS4_3D_VS_TBL_CB_OFFSET         0x000UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_VS_TBL_VB_OFFSET         0x040UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_VS_TBL_META_OFFSET       0x080UL /* 2 x 16B = 0x20 */
-+#define PS4_3D_VS_SO_DESC_OFFSET        0x0A0UL
-+#define PS4_3D_VS_SO_SLOTS_DESC_OFFSET  PS4_3D_VS_TBL_META_OFFSET /* v13: 4 x 16B. */
-+#define PS4_3D_VS_TBL_CB_EXT_OFFSET     0x0B0UL /* CB4..CB13; 0xA0 remains reserved for SO probe. */
-+#define PS4_3D_VS_TBL_SAMP_OFFSET       0x150UL /* VS SAMP0..SAMP15 */
-+#define PS4_3D_VS_TBL_SIZE              0x250UL
-+
-+/* Offsets inside PS Resource Descriptor Table (pointed to by PS s[0:1]).
-+ * In the graphics draw slot this table follows the VS table at VS s[0:1] + PS4_3D_VS_TBL_SIZE. */
-+#define PS4_3D_PS_TBL_CB_OFFSET         0x000UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_PS_TBL_SRV_OFFSET        0x040UL /* 8 x 32B = 0x100 */
-+#define PS4_3D_PS_TBL_SAMP_OFFSET       0x140UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_PS_TBL_DIM_OFFSET        0x180UL /* 8 x 16B = 0x80 */
-+#define PS4_3D_PS_TBL_CB_EXT_OFFSET     0x200UL /* CB4..CB13 */
-+#define PS4_3D_PS_TBL_SAMP_EXT_OFFSET   0x2A0UL /* SAMP4..SAMP15 */
-+#define PS4_3D_PS_TBL_SRV_EXT_OFFSET    0x360UL /* SRV8..SRV15 */
-+#define PS4_3D_PS_TBL_DIM_EXT_OFFSET    0x460UL /* SRV_DIM8..SRV_DIM15 */
-+#define PS4_3D_PS_TBL_SIZE              0x4E0UL
-+
-+/* --- Compute Shader (CS 5.0) ---
-+ *   COMPUTE_PGM_RSRC2.USER_SGPR = 16 (bits [5:1] = 16 => 0x00000020)
-+ *   COMPUTE_PGM_RSRC2.TGID_X/Y/Z_EN = bits 7..9 => s16=TGID.x, s17=TGID.y, s18=TGID.z
-+ *   COMPUTE_PGM_RSRC2.TIDIG_COMP_CNT = 2 (bits [12:11]) => v0=GTid.x, v1=GTid.y, v2=GTid.z
-+ *   USER_DATA SGPRs (s[0..15]):
-+ *     s[0:1]   = 64-bit GPU MC pointer to CS Resource Descriptor Table (1024B):
-+ *                  +0x000 (DW 0x00): CB0..CB3       (4 x 16B =  64B V#)
-+ *                  +0x040 (DW 0x10): SRV0..SRV7     (8 x 32B = 256B T#/V#)
-+ *                  +0x140 (DW 0x50): SAMP0..SAMP3   (4 x 16B =  64B S#)
-+ *                  +0x180 (DW 0x60): SRV_DIM[0..7]  (8 x 16B = 128B)
-+ *                  +0x200 (DW 0x80): UAV0..UAV7     (8 x 32B = 256B T#/V#)
-+ *                  +0x300 (DW 0xC0): UAV_DIM[0..7]  (8 x 16B = 128B: Width, Height, DepthOrArray, StrideOrMips)
-+ *     s[2:5]   = Direct inline CB0 V# (16B)
-+ *     s[6:9]   = Direct inline UAV0 V# (16B)
-+ *     s[10:12] = ThreadGroupSize[0..2] (numthreads X, Y, Z)
-+ *     s[13:15] = DispatchGroups[0..2]  (direct dispatch group counts; 0 for indirect)
-+ */
-+#define PS4_3D_CS_USER_SGPRS            16UL
-+#define PS4_3D_CS_TGID_X_SGPR           16UL
-+#define PS4_3D_CS_TGID_Y_SGPR           17UL
-+#define PS4_3D_CS_TGID_Z_SGPR           18UL
-+
-+#define PS4_3D_CS_TBL_CB_OFFSET         0x000UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_CS_TBL_SRV_OFFSET        0x040UL /* 8 x 32B = 0x100 */
-+#define PS4_3D_CS_TBL_SAMP_OFFSET       0x140UL /* 4 x 16B = 0x40 */
-+#define PS4_3D_CS_TBL_SRV_DIM_OFFSET    0x180UL /* 8 x 16B = 0x80 */
-+#define PS4_3D_CS_TBL_UAV_OFFSET        0x200UL /* 8 x 32B = 0x100 */
-+#define PS4_3D_CS_TBL_UAV_DIM_OFFSET    0x300UL /* 8 x 16B = 0x80 */
-+#define PS4_3D_CS_TBL_COUNTER_OFFSET    0x380UL /* 8 x 16B = 0x80 */
-+#define PS4_3D_CS_TBL_CB_EXT_OFFSET     0x400UL /* CB4..CB13 */
-+#define PS4_3D_CS_TBL_SAMP_EXT_OFFSET   0x4A0UL /* SAMP4..SAMP15 */
-+#define PS4_3D_CS_TBL_SRV_EXT_OFFSET    0x560UL /* SRV8..SRV15 */
-+#define PS4_3D_CS_TBL_DIM_EXT_OFFSET    0x660UL /* SRV_DIM8..SRV_DIM15 */
-+#define PS4_3D_CS_TBL_SIZE              0x6E0UL
-+
-+/* Version 4 adds one single-level image descriptor per Texture3D view mip. */
-+#define PS4_3D_MAX_VOLUME_SRVS          8UL
-+#define PS4_3D_PS_TBL_VOLUME_OFFSET     0x800UL
-+#define PS4_3D_CS_TBL_VOLUME_OFFSET     0xB00UL
-+#define PS4_3D_VOLUME_MAX_MIPS         12UL /* 2048 down to 1 */
-+#define PS4_3D_VOLUME_MIP_SIZE          32UL
-+#define PS4_3D_VOLUME_SRV_SIZE          (PS4_3D_VOLUME_MAX_MIPS * PS4_3D_VOLUME_MIP_SIZE)
-+#define PS4_3D_VOLUME_TABLE_SIZE        (PS4_3D_MAX_VOLUME_SRVS * PS4_3D_VOLUME_SRV_SIZE)
-+
-+/* SPI_PS_INPUT_ENA / SPI_PS_INPUT_ADDR bits */
-+#define PS4_3D_PS_IN_PERSP_CENTER       (1UL << 1)
-+#define PS4_3D_PS_IN_LINEAR_CENTER      (1UL << 5)
-+#define PS4_3D_PS_IN_POS_X              (1UL << 8)
-+#define PS4_3D_PS_IN_POS_Y              (1UL << 9)
-+#define PS4_3D_PS_IN_POS_Z              (1UL << 10)
-+#define PS4_3D_PS_IN_POS_W              (1UL << 11)
-+#define PS4_3D_PS_IN_FRONT_FACE         (1UL << 12)
-+
-+/* SPI_PS_INPUT_CNTL_n flags */
-+#define PS4_3D_PS_CNTL_OFFSET_MASK      0x0000001FUL
-+#define PS4_3D_PS_CNTL_DEFAULT_VAL(v)   (((ULONG)(v) & 0x3UL) << 8)
-+#define PS4_3D_PS_CNTL_FLAT_SHADE       (1UL << 10)
-+
-+#define PS4_3D_PS_EXPORT_FP16_ABGR       0x46503136UL
-+
-+/* ============================================================================
-+ * Descriptor Sub-Structures (8-byte aligned for WDDM patch offsets)
-+ * ============================================================================ */
-+
-+typedef struct _PS4_3D_BUFFER_BINDING
-+{
-+    ULONGLONG   Address;        /* Patched slab phys addr (0 = unbound) */
-+    ULONG       ByteSize;       /* Valid byte range */
-+    ULONG       Stride;         /* Stride in bytes (for VBs; 0 for CBs) */
-+} PS4_3D_BUFFER_BINDING;
-+
-+typedef struct _PS4_3D_SRV_BINDING
-+{
-+    ULONGLONG   Address;        /* Patched slab phys addr (0 = unbound) */
-+    ULONG       Format;         /* PS4_3D_FORMAT */
-+    ULONG       Width;          /* Texels (resource mip 0 for native mip2D; elements for Buffer) */
-+    ULONG       Height;         /* Texels (resource mip 0 for native mip2D) */
-+    ULONG       PitchBytes;     /* Row pitch in bytes (stride for Buffer) */
-+    ULONG       ByteSize;       /* Total valid byte size across all slices */
-+    ULONG       Flags;          /* PS4_3D_SRV_FLAG_* */
-+    ULONG       DepthOrArray;   /* 3D depth or array slices (>=1; 6*NumCubes for Cube) */
-+    ULONG       MipLevels;      /* View mip count (>=1) for RESINFO */
-+} PS4_3D_SRV_BINDING;
-+
-+/* Relative to VS s[0:1] and used only by version 7. */
-+#define PS4_3D_VS_SRV_TABLE_OFFSET  0xB00UL
-+#define PS4_3D_VS_SRV_DIM_OFFSET    (PS4_3D_MAX_VS_SRVS * 32UL)
-+#define PS4_3D_VS_SRV_TABLE_BYTES   (PS4_3D_VS_SRV_DIM_OFFSET + PS4_3D_MAX_VS_SRVS * 16UL)
-+
-+#define PS4_3D_SRV_FLAG_BUFFER          (1UL << 0)
-+#define PS4_3D_SRV_FLAG_DEPTH_1D_TILED  (1UL << 1)
-+#define PS4_3D_SRV_FLAG_DIM_SHIFT       2UL
-+#define PS4_3D_SRV_FLAG_DIM_MASK        (0x7UL << PS4_3D_SRV_FLAG_DIM_SHIFT)
-+#define PS4_3D_SRV_FLAG_TYPED_BUFFER    (1UL << 5)
-+#define PS4_3D_SRV_FLAG_NATIVE_MIP2D    (1UL << 7)
-+#define PS4_3D_SRV_MIP2D_FIRST_SHIFT    8UL
-+#define PS4_3D_SRV_MIP2D_FIRST_MASK     (0xFUL << PS4_3D_SRV_MIP2D_FIRST_SHIFT)
-+#define PS4_3D_SRV_FLAG_BC_1D          (1UL << 12)
-+#define PS4_3D_SRV_MIP2D_FIRST(f)       (((f) & PS4_3D_SRV_MIP2D_FIRST_MASK) >> PS4_3D_SRV_MIP2D_FIRST_SHIFT)
-+
-+/* Texture shader metadata: view-relative unsigned 4.8 LOD or empty view.
-+ * Miniport copies it into the unused GFX7 image descriptor word 7. */
-+#define PS4_3D_SRV_MIP2D_MINLOD_SHIFT   13UL
-+#define PS4_3D_SRV_MIP2D_MINLOD_EMPTY   0x1000UL
-+#define PS4_3D_SRV_MIP2D_MINLOD_MASK    (0x1FFFUL << PS4_3D_SRV_MIP2D_MINLOD_SHIFT)
-+#define PS4_3D_SRV_MIP2D_MINLOD(f)      (((f) & PS4_3D_SRV_MIP2D_MINLOD_MASK) >> PS4_3D_SRV_MIP2D_MINLOD_SHIFT)
-+#define PS4_3D_SRV_MSAA_SHIFT          26UL
-+#define PS4_3D_SRV_MSAA_MASK           (3UL << PS4_3D_SRV_MSAA_SHIFT)
-+#define PS4_3D_SRV_MSAA_CENTER         (1UL << 28)
-+#define PS4_3D_PS_UAV_FLAG_STRUCTURED  (1UL << 29) /* v10 UAV entries only */
-+#define PS4_3D_SRV_MSAA_ARRAY          (1UL << 30) /* Address = first reservation; ByteSize = whole view. */
-+#define PS4_3D_SRV_MSAA_LOG(f)         (((f) & PS4_3D_SRV_MSAA_MASK) >> PS4_3D_SRV_MSAA_SHIFT)
-+
-+#define PS4_3D_SRV_DIM_2D               0UL
-+#define PS4_3D_SRV_DIM_1D               1UL
-+#define PS4_3D_SRV_DIM_1D_ARRAY         2UL
-+#define PS4_3D_SRV_DIM_2D_ARRAY         3UL
-+#define PS4_3D_SRV_DIM_3D               4UL
-+#define PS4_3D_SRV_DIM_CUBE             5UL
-+
-+#define PS4_3D_SRV_FLAG_SET_DIM(d)      (((ULONG)(d) & 0x7UL) << PS4_3D_SRV_FLAG_DIM_SHIFT)
-+#define PS4_3D_SRV_FLAG_GET_DIM(f)      (((ULONG)(f) & PS4_3D_SRV_FLAG_DIM_MASK) >> PS4_3D_SRV_FLAG_DIM_SHIFT)
-+
-+static __inline BOOLEAN
-+Ps4WddmValidPsBufferUav(const PS4_3D_SRV_BINDING *Uav)
-+{
-+    if (Uav->Height != 1UL || Uav->DepthOrArray != 1UL || Uav->MipLevels != 1UL ||
-+        Uav->Width == 0UL || (ULONGLONG)Uav->Width * Uav->PitchBytes != Uav->ByteSize)
-+        return FALSE;
-+
-+    switch (Uav->Flags)
-+    {
-+        case PS4_3D_SRV_FLAG_BUFFER:
-+            return Uav->PitchBytes == 4UL && Uav->Format == PS4_3D_FMT_R32_UINT;
-+        case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED:
-+            return Uav->Format == PS4_3D_FMT_R32_UINT &&
-+                   Uav->PitchBytes >= 4UL && Uav->PitchBytes <= 2048UL &&
-+                   (Uav->PitchBytes & 3UL) == 0;
-+        case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER:
-+            return Uav->PitchBytes == 4UL &&
-+                   (Uav->Format == PS4_3D_FMT_R32_UINT || Uav->Format == PS4_3D_FMT_R32_SINT ||
-+                    Uav->Format == PS4_3D_FMT_R32_FLOAT);
-+        default:
-+            return FALSE;
-+    }
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)
-+{
-+    ULONG Flags = Srv->Flags & ~PS4_3D_SRV_MIP2D_MINLOD_MASK;
-+    ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Flags);
-+    BOOLEAN Is2dView = (Dim == PS4_3D_SRV_DIM_2D && Srv->DepthOrArray == 1UL) ||
-+                       (Dim == PS4_3D_SRV_DIM_2D_ARRAY && Srv->DepthOrArray != 0UL);
-+
-+    if (Srv->MipLevels != 1UL)
-+        return FALSE;
-+    if (Srv->Format == PS4_3D_FMT_R32_FLOAT || Srv->Format == PS4_3D_FMT_R16_UNORM)
-+    {
-+        if ((Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED)) != 0UL)
-+            return FALSE;
-+        return Is2dView;
-+    }
-+    if ((Flags & ~PS4_3D_SRV_FLAG_DIM_MASK) != 0UL)
-+        return FALSE;
-+    if (Ps4WddmIsBlockCompressedFormat(Srv->Format) ||
-+        (Srv->Format >= PS4_3D_FMT_R8_UNORM && Srv->Format <= PS4_3D_FMT_R10G10B10A2_UNORM) ||
-+        Srv->Format == PS4_3D_FMT_R16_FLOAT ||
-+        (Srv->Format >= PS4_3D_FMT_R8_SNORM && Srv->Format <= PS4_3D_FMT_R9G9B9E5_SHAREDEXP) ||
-+        Srv->Format == PS4_3D_FMT_R32_UINT ||
-+        (Srv->Format >= PS4_3D_FMT_R32_SINT && Srv->Format <= PS4_3D_FMT_R10G10B10A2_UINT))
-+        return Is2dView;
-+    if (!Ps4WddmIsNativeMip2dColorFormat((PS4_3D_FORMAT)Srv->Format))
-+        return FALSE;
-+
-+    switch (Dim)
-+    {
-+        case PS4_3D_SRV_DIM_1D:       return Srv->Height == 1UL && Srv->DepthOrArray == 1UL;
-+        case PS4_3D_SRV_DIM_2D:       return Srv->DepthOrArray == 1UL;
-+        case PS4_3D_SRV_DIM_1D_ARRAY: return Srv->Height == 1UL && Srv->DepthOrArray != 0UL;
-+        case PS4_3D_SRV_DIM_2D_ARRAY: return Srv->DepthOrArray != 0UL;
-+        case PS4_3D_SRV_DIM_3D:       return Srv->DepthOrArray != 0UL && Srv->DepthOrArray <= 2048UL;
-+        case PS4_3D_SRV_DIM_CUBE:     return Srv->Width == Srv->Height &&
-+                                             Srv->DepthOrArray != 0UL &&
-+                                             Srv->DepthOrArray % 6UL == 0UL;
-+        default:                     return FALSE;
-+    }
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmValidResourceMinLod(const PS4_3D_SRV_BINDING *Srv)
-+{
-+    ULONG MinLod = PS4_3D_SRV_MIP2D_MINLOD(Srv->Flags);
-+    ULONG Flags = Srv->Flags & ~PS4_3D_SRV_MIP2D_MINLOD_MASK;
-+
-+    if (MinLod == 0UL)
-+        return TRUE;
-+    if (Srv->MipLevels == 1UL)
-+        return MinLod == PS4_3D_SRV_MIP2D_MINLOD_EMPTY &&
-+               Ps4WddmResourceMinLodSingleMip(Srv);
-+    return Srv->DepthOrArray == 1UL && Ps4WddmIsNativeMip2dColorFormat((PS4_3D_FORMAT)Srv->Format) &&
-+           (Flags & ~PS4_3D_SRV_MIP2D_FIRST_MASK) == PS4_3D_SRV_FLAG_NATIVE_MIP2D &&
-+           Srv->MipLevels >= 2UL && Srv->MipLevels <= 16UL &&
-+           (MinLod == PS4_3D_SRV_MIP2D_MINLOD_EMPTY || MinLod <= ((Srv->MipLevels - 1UL) << 8));
-+}
-+
-+#define PS4_3D_SRV_IS_VOLUME(f)        (((f) & PS4_3D_SRV_FLAG_BUFFER) == 0 && \
-+                                       PS4_3D_SRV_FLAG_GET_DIM(f) == PS4_3D_SRV_DIM_3D)
-+
-+typedef struct _PS4_3D_SAMPLER_DESC
-+{
-+    ULONG       Flags;          /* PS4_3D_SAMP_* */
-+    ULONG       AddressU;       /* PS4_3D_ADDR_* */
-+    ULONG       AddressV;       /* PS4_3D_ADDR_* */
-+    ULONG       AddressW;       /* PS4_3D_ADDR_* */
-+    float       BorderColor[4]; /* RGBA border color */
-+    float       MipLodBias;
-+    float       MinLod;
-+    float       MaxLod;
-+    ULONG       ComparisonFunc; /* PS4_3D_CMP_* (when PS4_3D_SAMP_COMPARISON set) */
-+} PS4_3D_SAMPLER_DESC;
-+
-+typedef struct _PS4_3D_SHADER_BINDING
-+{
-+    ULONGLONG   CodeAddress;    /* Patched slab phys addr (256B aligned) */
-+    ULONG       CodeSizeBytes;  /* Byte length of GCN binary */
-+    ULONG       PgmRsrc1;       /* Precomputed SPI_SHADER_PGM_RSRC1 */
-+    ULONG       PgmRsrc2;       /* Precomputed SPI_SHADER_PGM_RSRC2 */
-+    ULONG       ParamCount;     /* VS exports or PS input params; WIDE_INTERP allows up to 32 */
-+    union
-+    {
-+        ULONG   PsInputEna;     /* PS: SPI_PS_INPUT_ENA / ADDR bitmask */
-+        ULONG   VsDistanceMasks; /* VS_DISTANCES: clip [7:0], cull [15:8] */
-+    };
-+    ULONG       Mrt0Export;     /* PS only: zero (32_ABGR) or PS4_3D_PS_EXPORT_FP16_ABGR */
-+    union
-+    {
-+        ULONG   PsInputCntl[PS4_3D_MAX_INTERP_PARAMS]; /* PS: SPI_PS_INPUT_CNTL_0..15 */
-+        ULONG   PsInputCntlUpper[PS4_3D_MAX_INTERP_PARAMS]; /* VS binding with WIDE_INTERP: 16..31 */
-+    };
-+} PS4_3D_SHADER_BINDING;
-+
-+typedef struct _PS4_3D_POINT_GS_DRAW
-+{
-+    PS4_3D_SHADER_BINDING Gs;
-+    PS4_3D_SHADER_BINDING GsCopyVs;
-+    ULONGLONG RingAddress;
-+    ULONG RingBytes;
-+    ULONG EsItemDwords;
-+    ULONG GsVertexDwords;
-+    ULONG MaxVertices;
-+    ULONG OutputPrimitive;
-+    ULONG InputVertices;
-+    ULONG Instances;
-+} PS4_3D_POINT_GS_DRAW;
-+
-+typedef struct _PS4_3D_TESS_TRI_DRAW
-+{
-+    PS4_3D_SHADER_BINDING Ls;
-+    PS4_3D_SHADER_BINDING Hs;
-+    PS4_3D_SHADER_BINDING Ds;
-+    ULONGLONG RingAddress;
-+    ULONG RingBytes;
-+    ULONG Config; /* Domain/partition/topology and CP counts, D3D token values. */
-+} PS4_3D_TESS_TRI_DRAW;
-+
-+#define PS4_3D_TESS_CONFIG_DOMAIN_SHIFT       0UL
-+#define PS4_3D_TESS_CONFIG_PARTITION_SHIFT    4UL
-+#define PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT     8UL
-+#define PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT    12UL
-+#define PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT   18UL
-+
-+static __inline ULONG
-+Ps4WddmTessConfig(ULONG Domain, ULONG Partition, ULONG Topology,
-+                  ULONG InputCp, ULONG OutputCp)
-+{
-+    return ((Domain & 0xFUL) << PS4_3D_TESS_CONFIG_DOMAIN_SHIFT) |
-+           ((Partition & 0xFUL) << PS4_3D_TESS_CONFIG_PARTITION_SHIFT) |
-+           ((Topology & 0xFUL) << PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT) |
-+           ((InputCp & 0x3FUL) << PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT) |
-+           ((OutputCp & 0x3FUL) << PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT);
-+}
-+
-+static __inline ULONG
-+Ps4WddmTessConfigField(ULONG Config, ULONG Shift, ULONG Mask)
-+{
-+    return (Config >> Shift) & Mask;
-+}
-+
-+#define PS4_GFX7_TESS_TRI_OFFCHIP_BLOCKS 254UL
-+#define PS4_GFX7_TESS_TRI_OFFCHIP_BYTES (PS4_GFX7_TESS_TRI_OFFCHIP_BLOCKS * 8192UL * sizeof(ULONG))
-+#define PS4_GFX7_TESS_TRI_FACTOR_DWORDS  0x6000UL
-+#define PS4_GFX7_TESS_TRI_RING_BYTES    (PS4_GFX7_TESS_TRI_OFFCHIP_BYTES + \
-+                                         PS4_GFX7_TESS_TRI_FACTOR_DWORDS * sizeof(ULONG))
-+
-+#define PS4_3D_CS_COUNTER_VOLUME_MIPS    1UL
-+#define PS4_3D_CS_COUNTER_BYTES         4UL
-+
-+typedef struct _PS4_3D_CS_COUNTER_BINDINGS
-+{
-+    ULONG       Flags;          /* PS4_3D_CS_COUNTER_* */
-+    ULONG       Mask;           /* Bound counters indexed by UAV slot */
-+    ULONGLONG   Addresses[PS4_3D_MAX_CS_UAVS]; /* Patched DWORD-aligned slab phys addrs */
-+} PS4_3D_CS_COUNTER_BINDINGS;
-+
-+typedef struct _PS4_3D_BLEND_DESC
-+{
-+    ULONG       SrcBlend;
-+    ULONG       DestBlend;
-+    ULONG       BlendOp;
-+    ULONG       SrcBlendAlpha;
-+    ULONG       DestBlendAlpha;
-+    ULONG       BlendOpAlpha;
-+} PS4_3D_BLEND_DESC;
-+
-+typedef struct _PS4_3D_STENCIL_FACE
-+{
-+    ULONG Func;        /* PS4_3D_CMP_* */
-+    ULONG FailOp;      /* PS4_3D_STENCIL_OP_* */
-+    ULONG DepthFailOp;
-+    ULONG PassOp;
-+} PS4_3D_STENCIL_FACE;
-+
-+static inline int
-+Ps4WddmUsesSrc1(const PS4_3D_BLEND_DESC *Blend)
-+{
-+    return Ps4WddmIsSrc1BlendFactor(Blend->SrcBlend) ||
-+           Ps4WddmIsSrc1BlendFactor(Blend->DestBlend) ||
-+           Ps4WddmIsSrc1BlendFactor(Blend->SrcBlendAlpha) ||
-+           Ps4WddmIsSrc1BlendFactor(Blend->DestBlendAlpha);
-+}
-+
-+typedef struct _PS4_3D_RTV_BINDING
-+{
-+    ULONGLONG   Address;        /* Patched slab phys addr (256B aligned) */
-+    ULONG       Format;         /* PS4_3D_FMT_UNKNOWN when unbound */
-+    ULONG       Width;
-+    ULONG       Height;
-+    ULONG       PitchBytes;
-+    ULONG       ColorWriteMask;
-+    ULONG       BlendEnable;
-+    PS4_3D_BLEND_DESC Blend;
-+} PS4_3D_RTV_BINDING;
-+
-+#define PS4_3D_MRT_VOLUME_MIPS     1UL
-+
-+typedef struct _PS4_3D_MRT_DRAW
-+{
-+    ULONG       ExportMask;     /* Logical RTV indices for shader exports */
-+    ULONG       Fp16Mask;       /* Subset of ExportMask using FP16_ABGR */
-+    ULONG       Flags;         /* PS4_3D_MRT_* */
-+    ULONG       Reserved;
-+    PS4_3D_RTV_BINDING Rtvs[PS4_3D_MAX_RTVS - 1UL];
-+} PS4_3D_MRT_DRAW;
-+
-+typedef struct _PS4_3D_SO_TARGET
-+{
-+    ULONGLONG BufferAddress;
-+    ULONGLONG CursorAddress;
-+    ULONG BufferBytes;
-+    ULONG StrideBytes;
-+    ULONG OffsetBytes;
-+    ULONG Enabled;
-+} PS4_3D_SO_TARGET;
-+
-+typedef struct _PS4_3D_GS_SO_DRAW
-+{
-+    PS4_3D_POINT_GS_DRAW Geometry;
-+    PS4_3D_SO_TARGET Targets[PS4_3D_SO_SLOTS];
-+    ULONG Streams[PS4_3D_SO_SLOTS];
-+    ULONG RasterizedStream; /* UINT_MAX disables rasterization. */
-+    ULONG GeometryPresent;
-+    ULONG Reserved;
-+} PS4_3D_GS_SO_DRAW;
-+
-+typedef struct _PS4_3D_DRAW_AUTO_DRAW
-+{
-+    ULONGLONG CursorAddress;
-+    ULONG OffsetBytes;
-+    ULONG StrideBytes;
-+    ULONG BufferBytes;
-+    ULONG Reserved;
-+} PS4_3D_DRAW_AUTO_DRAW;
-+
-+/* ============================================================================
-+ * Main WDDM 3D Command Record (Fixed size, all address fields 8-byte aligned)
-+ *
-+ * Fits comfortably inside d3dumdrt's 64 KiB command buffer (multiple draws per
-+ * pfnRenderCb submission!).
-+ * ============================================================================ */
-+
-+typedef struct _PS4_WDDM_3D_CMD
-+{
-+    /* Common header (16 bytes) */
-+    ULONG       Magic;          /* PS4_WDDM_3D_CMD_MAGIC */
-+    ULONG       Version;        /* PS4_WDDM_3D_CMD_VERSION */
-+    ULONG       Op;             /* PS4_3D_OP_* */
-+    ULONG       Size;           /* sizeof(PS4_WDDM_3D_CMD) */
-+
-+    /* Render Target (RTV0) */
-+    ULONGLONG   RtvAddress;     /* Patched slab phys addr (0 = none) */
-+    ULONG       RtvFormat;      /* PS4_3D_FORMAT */
-+    ULONG       RtvWidth;
-+    ULONG       RtvHeight;
-+    ULONG       RtvPitchBytes;  /* Row pitch in bytes (must be multiple of 8*bpp) */
-+
-+    /* Depth/Stencil Target (DSV) */
-+    ULONGLONG   DsvAddress;     /* Patched slab phys addr (0 = none) */
-+    ULONG       DsvFormat;      /* PS4_3D_FORMAT */
-+    ULONG       DsvWidth;
-+    ULONG       DsvHeight;
-+    ULONG       DsvPitchBytes;
-+
-+    /* Clear / Copy / Blt parameters */
-+    union
-+    {
-+        float ClearColor[4];          /* RGBA float for CLEAR_RTV */
-+        PS4_3D_STENCIL_FACE BackStencil; /* DRAW with TWO_SIDED_STENCIL */
-+    };
-+    float       ClearDepth;     /* 0.0..1.0 for CLEAR_DSV */
-+    ULONG       ClearStencil;   /* 8-bit stencil for CLEAR_DSV */
-+    ULONG       ClearFlags;     /* PS4_3D_CLEAR_* */
-+    ULONG       CopyFormat;     /* PS4_3D_FORMAT for COPY_2D / BLT_CONVERT */
-+
-+    union
-+    {
-+        ULONGLONG SrcAddress;  /* Patched slab phys addr for COPY_2D/COPY_LINEAR/BLT */
-+        ULONGLONG PipelineStatsAddress; /* Writable result for DRAW/DISPATCH with PIPELINE_STATS. */
-+    };
-+    ULONGLONG   DstAddress;     /* Patched slab phys addr for COPY/BLT or occlusion DRAW */
-+    union
-+    {
-+        struct
-+        {
-+            ULONG SrcPitchBytes;
-+            ULONG DstPitchBytes;
-+        };
-+        ULONGLONG PredicateAddress; /* Read one normalized DWORD: 0 = skip, 1 = execute. */
-+    };
-+    ULONG       SrcWidth;
-+    ULONG       SrcHeight;
-+    ULONG       DstWidth;
-+    ULONG       DstHeight;
-+    LONG        SrcX;
-+    LONG        SrcY;
-+    LONG        SrcRight;       /* Exclusive right for BLT_CONVERT stretch */
-+    LONG        SrcBottom;      /* Exclusive bottom for BLT_CONVERT stretch */
-+    LONG        DstX;
-+    LONG        DstY;
-+    LONG        DstRight;       /* Exclusive right for BLT_CONVERT stretch */
-+    LONG        DstBottom;      /* Exclusive bottom for BLT_CONVERT stretch */
-+    union
-+    {
-+        ULONG   CopyWidth;      /* Pixels (COPY_2D) or Bytes (COPY_LINEAR) */
-+        ULONG   RtvSampleMask;  /* Raster mask for DRAW with either MSAA attachment flag. */
-+    };
-+    ULONG       CopyHeight;     /* Rows (COPY_2D) or 1 (COPY_LINEAR) */
-+    union
-+    {
-+        ULONG   CopyBpp;        /* Bytes per pixel for COPY_2D; samples for RESOLVE_RGBA8 */
-+        ULONG   RtvSampleCount; /* Raster sample count for DRAW or CLEAR with MSAA attachments. */
-+    };
-+    ULONG       BltLinearFilter;/* 1 = linear, 0 = point for BLT_CONVERT */
-+
-+    /* Draw call parameters */
-+    ULONG       DrawFlags;      /* PS4_3D_DRAW_* */
-+    ULONG       Topology;       /* PS4_3D_TOPO_* */
-+    ULONG       VertexOrIndexCount;
-+    ULONG       InstanceCount;
-+    ULONG       StartVertexOrIndex;
-+    LONG        BaseVertexLocation;
-+    ULONG       StartInstanceLocation;
-+    ULONG       IndexBufferByteSize;
-+    union
-+    {
-+        ULONGLONG IndexBufferAddress; /* Patched slab phys addr (0 if non-indexed) */
-+        ULONGLONG ResourcePredicateAddress; /* Clear/blit: normalized DWORD at this address. */
-+    };
-+
-+    /* Viewport & Scissor */
-+    float       ViewportX;
-+    float       ViewportY;
-+    float       ViewportWidth;
-+    float       ViewportHeight;
-+    float       ViewportMinDepth;
-+    float       ViewportMaxDepth;
-+    LONG        ScissorLeft;
-+    LONG        ScissorTop;
-+    LONG        ScissorRight;
-+    LONG        ScissorBottom;
-+
-+    /* Rasterizer / Blend / Depth-Stencil State */
-+    ULONG       CullMode;       /* PS4_3D_CULL_* */
-+    ULONG       ColorWriteMask; /* bits [3:0] = RGBA */
-+    union
-+    {
-+        PS4_3D_BLEND_DESC Blend;
-+        struct
-+        {
-+            ULONG   SrcBlend;
-+            ULONG   DestBlend;
-+            ULONG   BlendOp;
-+            ULONG   SrcBlendAlpha;
-+            ULONG   DestBlendAlpha;
-+            ULONG   BlendOpAlpha;
-+        };
-+    };
-+    float       BlendFactor[4]; /* RGBA */
-+    ULONG       DepthFunc;      /* PS4_3D_CMP_* */
-+    ULONG       StencilRef;
-+    ULONG       StencilReadMask;
-+    ULONG       StencilWriteMask;
-+    union
-+    {
-+        PS4_3D_STENCIL_FACE FrontStencil;
-+        struct
-+        {
-+            ULONG StencilFunc;
-+            ULONG StencilFailOp;
-+            ULONG StencilDepthFailOp;
-+            ULONG StencilPassOp;
-+        };
-+    };
-+
-+    /* Shaders & Resource Bindings */
-+    union
-+    {
-+        PS4_3D_SHADER_BINDING Vs;
-+        PS4_3D_CS_COUNTER_BINDINGS CsCounters; /* Version 6 DISPATCH only. */
-+    };
-+    PS4_3D_SHADER_BINDING   Ps;
-+    PS4_3D_BUFFER_BINDING   Vbs[PS4_3D_MAX_VBS];
-+    PS4_3D_BUFFER_BINDING   VsCbs[PS4_3D_MAX_VS_CBS];
-+    PS4_3D_BUFFER_BINDING   PsCbs[PS4_3D_MAX_PS_CBS];     /* Also CS CBs for OP_DISPATCH */
-+    PS4_3D_SRV_BINDING      PsSrvs[PS4_3D_MAX_PS_SRVS];   /* Also CS SRVs for OP_DISPATCH */
-+    PS4_3D_SAMPLER_DESC     PsSamplers[PS4_3D_MAX_PS_SAMPLERS]; /* Also CS samplers */
-+    PS4_3D_SAMPLER_DESC     VsSamplers[PS4_3D_MAX_PS_SAMPLERS];
-+
-+    /* Compute Shader (OP_DISPATCH), UAV Clear (OP_CLEAR_UAV), & Indirect Buffer */
-+    ULONGLONG               IndirectBufferAddress;        /* Patched slab phys addr (0 if direct) */
-+    ULONG                   IndirectBufferByteSize;       /* Valid bytes from IndirectBufferAddress */
-+    ULONG                   DispatchFlags;                /* PS4_3D_DISPATCH_* */
-+    union
-+    {
-+        ULONG               DispatchGroups[3];            /* Direct dispatch X, Y, Z */
-+        struct
-+        {
-+            ULONG           SrcDepth;
-+            ULONG           DstDepth;
-+            ULONG           DstSlice;
-+        } BltVolume;
-+    };
-+    union
-+    {
-+        ULONG               ThreadGroupSize[3];          /* CS numthreads X, Y, Z */
-+        struct
-+        {
-+            LONG            Constant;
-+            float           Slope;
-+            float           Clamp;
-+        } DepthBias;                                     /* DRAW with DEPTH_BIAS */
-+    };
-+    ULONG                   ClearUavUint[4];              /* Raw uint32 (or float bits) clear value */
-+    ULONG                   ClearUavIsFloat;              /* 1 = float clear, 0 = uint clear */
-+    ULONG                   CsReserved;
-+    union
-+    {
-+        struct
-+        {
-+            PS4_3D_SHADER_BINDING Cs;                     /* CS shader (ParamCount = LDS bytes) */
-+            PS4_3D_SRV_BINDING CsUavs[PS4_3D_MAX_CS_UAVS]; /* Also CLEAR_UAV and PS UAVs for v10 DRAW. */
-+        };
-+        PS4_3D_MRT_DRAW Mrt; /* Version 5 DRAW only; overlays unused compute bindings. */
-+        PS4_3D_SRV_BINDING VsSrvs[PS4_3D_MAX_VS_SRVS]; /* Version 7 DRAW only. */
-+        struct
-+        {
-+            ULONGLONG BufferAddress;
-+            ULONGLONG CursorAddress;
-+            ULONG BufferBytes;
-+            ULONG StrideBytes;
-+            ULONG OffsetBytes; /* PS4_3D_SO_APPEND: restore cursor (saved in bytes). */
-+        } So; /* Version 8 DRAW only. */
-+        PS4_3D_SO_TARGET SoSlots[4]; /* Version 13 DRAW only. */
-+        PS4_3D_GS_SO_DRAW GsSo; /* Version 15 DRAW only. */
-+        PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16 DRAW only. */
-+        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14 DRAW only. */
-+        PS4_3D_TESS_TRI_DRAW TessTri; /* Version 12 DRAW only. */
-+    };
-+} PS4_WDDM_3D_CMD, *PPS4_WDDM_3D_CMD;
-+
-+static __inline ULONG
-+Ps4WddmPointGsInputVertices(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS
-+        ? 1UL : Cmd->PointGs.InputVertices;
-+}
-+
-+static __inline ULONG
-+Ps4WddmPointGsInstances(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS
-+        ? 1UL : (Cmd->PointGs.Instances ? Cmd->PointGs.Instances : 1UL);
-+}
-+
-+static __inline int
-+Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
-+                            int PointGsQualified, int GeometryGsQualified)
-+{
-+    if (!Cmd || !PointGsQualified)
-+        return 0;
-+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
-+           (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS &&
-+            GeometryGsQualified);
-+}
-+
-+static __inline int
-+Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    ULONG EsGsBytes, GsVsBytes, RingBytes;
-+    ULONG InputVertices;
-+    ULONG Disallowed = PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_OCCLUSION |
-+        PS4_3D_DRAW_PS_DEPTH_EXPORT;
-+
-+    if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
-+        !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ||
-+        Cmd->RtvAddress == 0ULL ||
-+        Cmd->Vs.CodeAddress == 0ULL || Cmd->Vs.CodeSizeBytes == 0UL ||
-+        Cmd->Ps.CodeAddress == 0ULL || Cmd->Ps.CodeSizeBytes == 0UL ||
-+        Cmd->VertexOrIndexCount == 0UL ||
-+        Cmd->InstanceCount != 1UL || Cmd->StartInstanceLocation != 0UL ||
-+        (Cmd->DrawFlags & Disallowed) != 0UL ||
-+        Cmd->PointGs.Gs.CodeAddress == 0ULL || Cmd->PointGs.Gs.CodeSizeBytes == 0UL ||
-+        Cmd->PointGs.GsCopyVs.CodeAddress == 0ULL ||
-+        Cmd->PointGs.GsCopyVs.CodeSizeBytes == 0UL ||
-+        Cmd->PointGs.OutputPrimitive > 2UL ||
-+        Ps4WddmPointGsInstances(Cmd) > 32UL ||
-+        Cmd->PointGs.RingAddress == 0ULL ||
-+        !(InputVertices = Ps4WddmPointGsInputVertices(Cmd)) ||
-+        (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS &&
-+         Cmd->PointGs.InputVertices > 1UL) ||
-+        !Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) ||
-+        !Ps4WddmGeometryGsRingSizes(InputVertices, Cmd->PointGs.EsItemDwords,
-+                                    Cmd->PointGs.GsVertexDwords,
-+                                    Cmd->PointGs.MaxVertices,
-+                                    &EsGsBytes, &GsVsBytes, &RingBytes) ||
-+        Cmd->PointGs.RingBytes != RingBytes ||
-+        (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) != 0UL)
-+        return 0;
-+    return 1;
-+}
-+
-+static __inline int
-+Ps4WddmValidTessTriDraw(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
-+        !PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) ||
-+        Cmd->RtvAddress == 0ULL || Cmd->Ps.CodeAddress == 0ULL ||
-+        Cmd->Ps.CodeSizeBytes == 0UL ||
-+        Cmd->Topology != PS4_3D_TOPO_PATCHLIST_TRI ||
-+        Cmd->VertexOrIndexCount != 3UL || Cmd->InstanceCount == 0UL ||
-+        Cmd->StartInstanceLocation != 0UL || Cmd->StartVertexOrIndex != 0UL ||
-+        Cmd->Vbs[0].Address == 0ULL || Cmd->Vbs[0].Stride != 16UL ||
-+        Cmd->Vbs[0].ByteSize < 3UL * 16UL ||
-+        (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT |
-+                           PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_PS_DEPTH_EXPORT)) != 0UL ||
-+        Cmd->TessTri.Ls.CodeAddress == 0ULL || Cmd->TessTri.Ls.CodeSizeBytes == 0UL ||
-+        Cmd->TessTri.Hs.CodeAddress == 0ULL || Cmd->TessTri.Hs.CodeSizeBytes == 0UL ||
-+        Cmd->TessTri.Ds.CodeAddress == 0ULL || Cmd->TessTri.Ds.CodeSizeBytes == 0UL ||
-+        Cmd->TessTri.RingAddress == 0ULL ||
-+        Cmd->TessTri.Config != Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL) ||
-+        Cmd->TessTri.RingBytes != PS4_GFX7_TESS_TRI_RING_BYTES ||
-+        (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) != 0UL)
-+        return 0;
-+    return 1;
-+}
-+
-+#define PS4_3D_VS_SRV_PATCH_OFFSET(i) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, VsSrvs) + (i) * sizeof(PS4_3D_SRV_BINDING) + \
-+     FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
-+
-+#define PS4_3D_SO_BUFFER_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, So.BufferAddress)
-+#define PS4_3D_SO_CURSOR_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, So.CursorAddress)
-+#define PS4_3D_SO_SLOTS_BUFFER_PATCH_OFFSET(i) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, SoSlots) + (i) * sizeof(((PS4_WDDM_3D_CMD *)0)->SoSlots[0]))
-+#define PS4_3D_SO_SLOTS_CURSOR_PATCH_OFFSET(i) \
-+    (PS4_3D_SO_SLOTS_BUFFER_PATCH_OFFSET(i) + FIELD_OFFSET(PS4_3D_SO_TARGET, CursorAddress))
-+#define PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(i) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Targets) + (i) * sizeof(PS4_3D_SO_TARGET) + \
-+     FIELD_OFFSET(PS4_3D_SO_TARGET, BufferAddress))
-+#define PS4_3D_GS_SO_CURSOR_PATCH_OFFSET(i) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Targets) + (i) * sizeof(PS4_3D_SO_TARGET) + \
-+     FIELD_OFFSET(PS4_3D_SO_TARGET, CursorAddress))
-+#define PS4_3D_POINT_GS_CODE_PATCH_OFFSET \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.Gs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-+#define PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.GsCopyVs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-+#define PS4_3D_POINT_GS_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.RingAddress)
-+#define PS4_3D_TESS_TRI_LS_PATCH_OFFSET \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.Ls) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-+#define PS4_3D_TESS_TRI_HS_PATCH_OFFSET \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.Hs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-+#define PS4_3D_TESS_TRI_DS_PATCH_OFFSET \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.Ds) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-+#define PS4_3D_TESS_TRI_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.RingAddress)
-+#define PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, DrawAuto.CursorAddress)
-+#define PS4_3D_SO_APPEND ((ULONG)~0UL)
-+
-+static __inline int
-+Ps4WddmSoTopologyValid(ULONG Topology)
-+{
-+    return Topology >= PS4_3D_TOPO_POINTLIST && Topology <= PS4_3D_TOPO_TRISTRIP_ADJ;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmValidSoDraw(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    ULONG i;
-+    ULONG Active = 0UL, RasterBound = 0UL;
-+    ULONG LayoutVersion = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
-+    if (!PS4_WDDM_3D_CMD_HAS_SO(Cmd) || !Ps4WddmSoTopologyValid(Cmd->Topology) ||
-+        !Cmd->InstanceCount || !Cmd->VertexOrIndexCount ||
-+        !Cmd->Vs.CodeSizeBytes || Cmd->Vs.PgmRsrc2 == 0UL)
-+        return FALSE;
-+    if (LayoutVersion == PS4_WDDM_3D_CMD_VERSION_SO)
-+        return Cmd->Topology == PS4_3D_TOPO_POINTLIST && Cmd->InstanceCount == 1UL &&
-+               Cmd->DrawFlags == 0UL && Cmd->Ps.CodeSizeBytes == 0UL &&
-+               Cmd->Vs.PgmRsrc2 == 0x1120UL &&
-+               Cmd->So.BufferBytes >= sizeof(ULONG) && (Cmd->So.BufferBytes & 3UL) == 0UL &&
-+               Cmd->So.StrideBytes && Cmd->So.StrideBytes <= 2048UL &&
-+               (Cmd->So.StrideBytes & 3UL) == 0UL &&
-+               Cmd->So.StrideBytes <= Cmd->So.BufferBytes &&
-+               (Cmd->So.OffsetBytes == PS4_3D_SO_APPEND ||
-+                ((Cmd->So.OffsetBytes & 3UL) == 0UL &&
-+                 Cmd->So.OffsetBytes <= Cmd->So.BufferBytes));
-+    if (LayoutVersion == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS &&
-+        Cmd->Topology == PS4_3D_TOPO_POINTLIST && Cmd->InstanceCount == 1UL &&
-+        Cmd->DrawFlags == 0UL && Cmd->Ps.CodeSizeBytes == 0UL &&
-+        (Cmd->Vs.PgmRsrc2 & 0x1f20UL) == 0x1f20UL)
-+    {
-+        for (i = 0; i < 4UL; ++i)
-+        {
-+            const PS4_3D_SO_TARGET *Target = &Cmd->SoSlots[i];
-+            if (Target->Enabled > 1UL)
-+                return FALSE;
-+            if (!Target->Enabled)
-+            {
-+                if (Target->BufferBytes || Target->StrideBytes || Target->OffsetBytes ||
-+                    Target->BufferAddress || Target->CursorAddress)
-+                    return FALSE;
-+                continue;
-+            }
-+            if (!Target->BufferBytes || (Target->BufferBytes & 3UL) ||
-+                !Target->StrideBytes || Target->StrideBytes > 2048UL ||
-+                (Target->StrideBytes & 3UL) || Target->StrideBytes > Target->BufferBytes ||
-+                (Target->OffsetBytes != PS4_3D_SO_APPEND &&
-+                 ((Target->OffsetBytes & 3UL) || Target->OffsetBytes > Target->BufferBytes)))
-+                return FALSE;
-+            ++Active;
-+        }
-+        return Active != 0UL;
-+    }
-+    if (LayoutVersion != PS4_WDDM_3D_CMD_VERSION_GS_SO ||
-+        Cmd->GsSo.Reserved || Cmd->GsSo.GeometryPresent > 1UL ||
-+        (Cmd->GsSo.RasterizedStream > 3UL &&
-+        Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL))
-+        return FALSE;
-+    if (Cmd->DrawFlags & ~(PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT |
-+                            PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDIRECT) ||
-+        ((Cmd->DrawFlags & PS4_3D_DRAW_INDEX_32BIT) &&
-+         !(Cmd->DrawFlags & PS4_3D_DRAW_INDEXED)) ||
-+        ((Cmd->GsSo.RasterizedStream == 0xFFFFFFFFUL) !=
-+         (Cmd->Ps.CodeSizeBytes == 0UL)) ||
-+        (!Cmd->GsSo.GeometryPresent &&
-+         (Cmd->Vs.PgmRsrc2 & 0x1f20UL) != 0x1f20UL))
-+        return FALSE;
-+    for (i = 0; i < 4UL; ++i)
-+    {
-+        const PS4_3D_SO_TARGET *Target = &Cmd->GsSo.Targets[i];
-+        if (Target->Enabled > 1UL)
-+            return FALSE;
-+        if (!Target->Enabled)
-+        {
-+            if (Target->BufferBytes || Target->StrideBytes || Target->OffsetBytes ||
-+                Target->BufferAddress || Target->CursorAddress || Cmd->GsSo.Streams[i])
-+                return FALSE;
-+            continue;
-+        }
-+        if (Cmd->GsSo.Streams[i] >= 4UL ||
-+            !Target->BufferBytes || (Target->BufferBytes & 3UL) ||
-+            !Target->StrideBytes || Target->StrideBytes > 2048UL ||
-+            (Target->StrideBytes & 3UL) || Target->StrideBytes > Target->BufferBytes ||
-+            (Target->OffsetBytes != PS4_3D_SO_APPEND &&
-+             ((Target->OffsetBytes & 3UL) || Target->OffsetBytes > Target->BufferBytes)))
-+            return FALSE;
-+        ++Active;
-+        if (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL &&
-+            Cmd->GsSo.RasterizedStream == Cmd->GsSo.Streams[i])
-+            RasterBound = 1UL;
-+    }
-+    if (!Active || (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL && !RasterBound))
-+        return FALSE;
-+    if (!Cmd->GsSo.GeometryPresent)
-+        return Cmd->GsSo.Geometry.Gs.CodeAddress == 0ULL &&
-+               Cmd->GsSo.Geometry.Gs.CodeSizeBytes == 0UL &&
-+               Cmd->GsSo.Geometry.GsCopyVs.CodeAddress == 0ULL &&
-+               Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes == 0UL &&
-+               Cmd->GsSo.Geometry.RingAddress == 0ULL &&
-+               Cmd->GsSo.Geometry.RingBytes == 0UL;
-+    {
-+        ULONG EsGsBytes, GsVsBytes, RingBytes;
-+        ULONG InputVertices = Cmd->GsSo.Geometry.InputVertices;
-+        return Cmd->GsSo.Geometry.Gs.CodeAddress != 0ULL &&
-+               Cmd->GsSo.Geometry.Gs.CodeSizeBytes != 0UL &&
-+               Cmd->GsSo.Geometry.GsCopyVs.CodeAddress != 0ULL &&
-+               Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes != 0UL &&
-+               Cmd->GsSo.Geometry.RingAddress != 0ULL &&
-+               InputVertices != 0UL &&
-+               Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) &&
-+               Ps4WddmGeometryGsRingSizes(InputVertices,
-+                   Cmd->GsSo.Geometry.EsItemDwords,
-+                   Cmd->GsSo.Geometry.GsVertexDwords,
-+                   Cmd->GsSo.Geometry.MaxVertices,
-+                   &EsGsBytes, &GsVsBytes, &RingBytes) &&
-+               Cmd->GsSo.Geometry.RingBytes == RingBytes;
-+    }
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmSoHasAppend(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    ULONG i;
-+    if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO)
-+        return Cmd->So.OffsetBytes == PS4_3D_SO_APPEND;
-+    if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS)
-+    {
-+        for (i = 0; i < 4UL; ++i)
-+            if (Cmd->SoSlots[i].Enabled && Cmd->SoSlots[i].OffsetBytes == PS4_3D_SO_APPEND)
-+                return TRUE;
-+    }
-+    else if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO)
-+    {
-+        for (i = 0; i < 4UL; ++i)
-+            if (Cmd->GsSo.Targets[i].Enabled && Cmd->GsSo.Targets[i].OffsetBytes == PS4_3D_SO_APPEND)
-+                return TRUE;
-+    }
-+    return FALSE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmSoVertexCount(ULONG CursorBytes, ULONG StartBytes, ULONG LimitBytes, ULONG StrideBytes, ULONG *Count)
-+{
-+    ULONG Written;
-+    if (!StrideBytes || (StrideBytes & 3UL) || (StartBytes & 3UL) ||
-+        CursorBytes < StartBytes || CursorBytes > LimitBytes)
-+        return FALSE;
-+    Written = CursorBytes - StartBytes;
-+    if (Written % StrideBytes)
-+        return FALSE;
-+    *Count = Written / StrideBytes;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmValidDrawAuto(const PS4_WDDM_3D_CMD *Cmd)
-+{
-+    return PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) &&
-+           Ps4WddmSoTopologyValid(Cmd->Topology) &&
-+           Cmd->Vs.CodeSizeBytes != 0UL && Cmd->Vbs[0].Address != 0ULL &&
-+           Cmd->Vbs[0].ByteSize != 0UL &&
-+           Cmd->Vbs[0].Stride == Cmd->DrawAuto.StrideBytes &&
-+           Cmd->VertexOrIndexCount == 0UL && Cmd->InstanceCount == 1UL &&
-+           Cmd->StartInstanceLocation == 0UL && Cmd->BaseVertexLocation == 0 &&
-+           (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT)) == 0UL &&
-+           Cmd->DrawAuto.CursorAddress != 0ULL &&
-+           Cmd->DrawAuto.BufferBytes == Cmd->Vbs[0].ByteSize &&
-+           Cmd->DrawAuto.StrideBytes != 0UL &&
-+           (Cmd->DrawAuto.StrideBytes & 3UL) == 0UL &&
-+           Cmd->DrawAuto.StrideBytes <= 2048UL &&
-+           (Cmd->DrawAuto.OffsetBytes & 3UL) == 0UL &&
-+           Cmd->DrawAuto.OffsetBytes <= Cmd->DrawAuto.BufferBytes &&
-+           Cmd->DrawAuto.OffsetBytes % Cmd->DrawAuto.StrideBytes == 0UL &&
-+           Cmd->DrawAuto.Reserved == 0UL;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmSeparateSrvSpan(const PS4_3D_SRV_BINDING *Srv, ULONGLONG *Span)
-+{
-+    if (Srv->Flags != 0UL || Srv->Format != PS4_3D_FMT_R8G8B8A8_UNORM ||
-+        Srv->DepthOrArray != 1UL || Srv->MipLevels != 1UL ||
-+        Srv->Width == 0UL || Srv->Width > 16384UL ||
-+        Srv->Height == 0UL || Srv->Height > 16384UL ||
-+        (Srv->PitchBytes & 3UL) || Srv->PitchBytes < Srv->Width * 4UL ||
-+        Srv->PitchBytes > 16384UL * 4UL)
-+        return FALSE;
-+    *Span = (ULONGLONG)Srv->PitchBytes * Srv->Height;
-+    return *Span <= Srv->ByteSize;
-+}
-+
-+static __inline ULONG
-+Ps4WddmFloatToClearInteger(float Value, ULONG Bits, BOOLEAN Signed)
-+{
-+    const long long Limit = 1LL << (Bits - (Signed ? 1UL : 0UL));
-+    const long long Min = Signed ? -Limit : 0;
-+    const long long Max = Limit - 1;
-+    const double Exact = Value;
-+    long long Integer;
-+    double Fraction;
-+
-+    if (Exact != Exact)
-+        return 0;
-+    if (Exact <= (double)Min)
-+        return (ULONG)Min;
-+    if (Exact >= (double)Max)
-+        return (ULONG)Max;
-+
-+    Integer = (long long)Exact;
-+    Fraction = Exact - (double)Integer;
-+    if (Fraction > 0.5 || (Fraction == 0.5 && Integer % 2 != 0))
-+        ++Integer;
-+    else if (Fraction < -0.5 || (Fraction == -0.5 && Integer % 2 != 0))
-+        --Integer;
-+    return (ULONG)Integer;
-+}
-+
-+static __inline ULONG
-+Ps4WddmMsaaResolveBpp(ULONG Format)
-+{
-+    switch (Format)
-+    {
-+        case PS4_3D_FMT_R8_UNORM:
-+            return 1UL;
-+        case PS4_3D_FMT_R8G8_UNORM:
-+        case PS4_3D_FMT_R16_UNORM:
-+        case PS4_3D_FMT_R16_FLOAT:
-+            return 2UL;
-+        case PS4_3D_FMT_R8G8B8A8_UNORM:
-+        case PS4_3D_FMT_R8G8B8A8_SRGB:
-+        case PS4_3D_FMT_B8G8R8A8_UNORM:
-+        case PS4_3D_FMT_R10G10B10A2_UNORM:
-+        case PS4_3D_FMT_R11G11B10_FLOAT:
-+        case PS4_3D_FMT_R16G16_UNORM:
-+        case PS4_3D_FMT_R16G16_FLOAT:
-+        case PS4_3D_FMT_R32_FLOAT:
-+            return 4UL;
-+        case PS4_3D_FMT_R16G16B16A16_UNORM:
-+        case PS4_3D_FMT_R16G16B16A16_FLOAT:
-+        case PS4_3D_FMT_R32G32_FLOAT:
-+            return 8UL;
-+        case PS4_3D_FMT_R32G32B32A32_FLOAT:
-+            return 16UL;
-+        default:
-+            return 0UL;
-+    }
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmIsMsaaIntegerFormat(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_R8G8B8A8_UINT || Format == PS4_3D_FMT_R8G8B8A8_SINT;
-+}
-+
-+static __inline ULONG
-+Ps4WddmMsaaColorBpp(ULONG Format)
-+{
-+    switch (Format)
-+    {
-+        case PS4_3D_FMT_B8G8R8A8_SRGB:
-+        case PS4_3D_FMT_R8G8B8A8_UINT:
-+        case PS4_3D_FMT_R8G8B8A8_SINT:
-+            return 4UL;
-+        default:
-+            return Ps4WddmMsaaResolveBpp(Format);
-+    }
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmIsMsaaColorFormat(ULONG Format)
-+{
-+    return Ps4WddmMsaaColorBpp(Format) != 0UL;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7Rgba8SrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
-+                      PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
-+{
-+    PS4_GFX7_MSAA_COLOR_LAYOUT Out;
-+    ULONG Log = PS4_3D_SRV_MSAA_LOG(Srv->Flags);
-+    ULONG Bpp = Ps4WddmMsaaColorBpp(Srv->Format);
-+    BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
-+    const ULONGLONG PageMask = (1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL;
-+    if ((Cmd->Op != PS4_3D_OP_DRAW && Cmd->Op != PS4_3D_OP_DISPATCH) ||
-+        !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV) ||
-+        (Srv->Flags & ~(PS4_3D_SRV_MSAA_CENTER | PS4_3D_SRV_MSAA_ARRAY)) !=
-+            (Log << PS4_3D_SRV_MSAA_SHIFT) ||
-+        ((Srv->Format == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Srv->Format)) &&
-+         (Srv->Flags & PS4_3D_SRV_MSAA_CENTER)) ||
-+        (Log != 2UL && Log != 3UL) ||
-+        Srv->MipLevels != 1UL ||
-+        !Ps4Gfx7LiverpoolColorMsaaLayout(Srv->Width, Srv->Height, 1UL << Log, Bpp, &Out) ||
-+        Srv->PitchBytes != Out.Color.Pitch * Bpp)
-+        return FALSE;
-+    if (Array)
-+    {
-+        ULONGLONG Stride = ((ULONGLONG)Out.AllocationBytes + PageMask) & ~PageMask;
-+        if ((Srv->Format != PS4_3D_FMT_R8G8B8A8_UNORM && Srv->Format != PS4_3D_FMT_B8G8R8A8_UNORM) ||
-+            !Srv->DepthOrArray || Srv->DepthOrArray > 2048UL ||
-+            Stride * Srv->DepthOrArray != Srv->ByteSize)
-+            return FALSE;
-+    }
-+    else if (Srv->DepthOrArray != 1UL || Srv->ByteSize != Out.AllocationBytes)
-+        return FALSE;
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7ColorSrvPatchSpan(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
-+                         ULONG AllocationOffset, ULONGLONG *Span)
-+{
-+    PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-+    if (!Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
-+        ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) &&
-+         AllocationOffset % (Srv->ByteSize / Srv->DepthOrArray)))
-+        return FALSE;
-+    *Span = Srv->ByteSize;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7PlaceColorSrv(const PS4_3D_SRV_BINDING *Srv, const PS4_GFX7_MSAA_COLOR_LAYOUT *Layout,
-+                    ULONGLONG Raw, ULONGLONG *First, ULONG *Metadata)
-+{
-+    ULONG Stride;
-+    ULONGLONG Last, LastBase;
-+    if (!(Srv->Flags & PS4_3D_SRV_MSAA_ARRAY))
-+        return Ps4Gfx7PlaceRgba8Msaa(Raw, Layout->AllocationBytes, Layout, First);
-+
-+    /* The layout validator has checked a whole number of page-rounded reservations. */
-+    if (!Srv->DepthOrArray || (Raw & ((1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL)) ||
-+        !Ps4Gfx7PlaceMsaa(Raw, Srv->ByteSize, Layout->Bytes, First))
-+        return FALSE;
-+    Stride = Srv->ByteSize / Srv->DepthOrArray;
-+    Last = Raw + (ULONGLONG)(Srv->DepthOrArray - 1UL) * Stride;
-+    if (!Ps4Gfx7PlaceMsaa(Last, Stride, Layout->Bytes, &LastBase))
-+        return FALSE;
-+    if (Metadata)
-+        *Metadata |= ((Stride >> PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) << PS4_GFX7_MSAA_SLICE_STRIDE_SHIFT) |
-+                     ((ULONG)((*First - Raw) >> PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) << PS4_GFX7_MSAA_SLICE_PAD_SHIFT);
-+    return TRUE;
-+}
-+
-+static __inline ULONG
-+Ps4WddmMsaaDepthSrvBpp(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_D16_UNORM ? 2UL :
-+           Format == PS4_3D_FMT_D32_FLOAT || Format == PS4_3D_FMT_MSAA_D32S8_Z ? 4UL :
-+           Format == PS4_3D_FMT_MSAA_D32S8_S ? 1UL : 0UL;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmIsMsaaD32S8Srv(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_MSAA_D32S8_Z || Format == PS4_3D_FMT_MSAA_D32S8_S;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7DepthSrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
-+                      PS4_GFX7_MSAA_DEPTH_LAYOUT *Layout)
-+{
-+    PS4_GFX7_MSAA_DEPTH_LAYOUT Out;
-+    ULONG Log = PS4_3D_SRV_MSAA_LOG(Srv->Flags);
-+    ULONG Bpp = Ps4WddmMsaaDepthSrvBpp(Srv->Format);
-+    BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
-+    BOOLEAN Stencil = Srv->Format == PS4_3D_FMT_MSAA_D32S8_S;
-+    if ((Cmd->Op != PS4_3D_OP_DRAW && Cmd->Op != PS4_3D_OP_DISPATCH) ||
-+        !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV) ||
-+        !Bpp || (Log != 2UL && Log != 3UL) ||
-+        Srv->Flags != (Log << PS4_3D_SRV_MSAA_SHIFT) || Srv->DepthOrArray != 1UL || Srv->MipLevels != 1UL ||
-+        !Ps4Gfx7LiverpoolDsvMsaaLayout(Srv->Width, Srv->Height, 1UL << Log, Split ? 4UL : Bpp, Split, &Out) ||
-+        Srv->PitchBytes != (Stencil ? Out.Stencil.Pitch : Out.Z.Pitch * Bpp) ||
-+        Srv->ByteSize != Out.AllocationBytes)
-+        return FALSE;
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7PlaceD32S8Srv(ULONGLONG AllocationBase, const PS4_GFX7_MSAA_DEPTH_LAYOUT *Layout,
-+                     ULONG Format, ULONGLONG *Plane)
-+{
-+    ULONGLONG Base;
-+    if (!Ps4WddmIsMsaaD32S8Srv(Format) || !Layout->StencilOffset ||
-+        !Ps4Gfx7PlaceMsaa(AllocationBase, Layout->AllocationBytes, Layout->Bytes, &Base))
-+        return FALSE;
-+    *Plane = Base + (Format == PS4_3D_FMT_MSAA_D32S8_S ? Layout->StencilOffset : 0UL);
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7DepthSrvPatchSpan(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
-+                         ULONG AllocationOffset, ULONGLONG *Span)
-+{
-+    PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
-+    if (AllocationOffset || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout))
-+        return FALSE;
-+    *Span = Layout.AllocationBytes;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4WddmIsMsaaDepthFormat(ULONG Format)
-+{
-+    return Format == PS4_3D_FMT_D16_UNORM || Format == PS4_3D_FMT_D32_FLOAT ||
-+           Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7DsvMsaaLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT *Layout)
-+{
-+    PS4_GFX7_MSAA_DEPTH_LAYOUT Out;
-+    ULONG Bpp = Cmd->DsvFormat == PS4_3D_FMT_D16_UNORM ? 2UL : 4UL;
-+    if (!PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ||
-+        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) != PS4_WDDM_3D_CMD_VERSION ||
-+        (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
-+        !Ps4WddmIsMsaaDepthFormat(Cmd->DsvFormat) ||
-+        !Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd->DsvWidth, Cmd->DsvHeight, Cmd->RtvSampleCount, Bpp,
-+                                      Cmd->DsvFormat == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Out) ||
-+        Cmd->DsvPitchBytes != Out.Z.Pitch * Bpp)
-+        return FALSE;
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7DsvMsaaCopyLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT *Layout)
-+{
-+    PS4_GFX7_MSAA_DEPTH_LAYOUT Out;
-+    ULONG Bpp = Cmd->CopyFormat == PS4_3D_FMT_D16_UNORM ? 2UL : 4UL;
-+    if (Cmd->Op != PS4_3D_OP_COPY_MSAA_RGBA8 || !Ps4WddmIsMsaaDepthFormat(Cmd->CopyFormat) ||
-+        Cmd->SrcWidth != Cmd->DstWidth || Cmd->SrcHeight != Cmd->DstHeight ||
-+        Cmd->SrcPitchBytes != Cmd->DstPitchBytes ||
-+        !Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd->SrcWidth, Cmd->SrcHeight, Cmd->CopyBpp, Bpp,
-+                                      Cmd->CopyFormat == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Out) ||
-+        Cmd->SrcPitchBytes != Out.Z.Pitch * Bpp)
-+        return FALSE;
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7Rgba8TargetLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
-+{
-+    PS4_GFX7_MSAA_COLOR_LAYOUT Out;
-+    ULONG Bpp = Ps4WddmMsaaColorBpp(Cmd->RtvFormat);
-+    if (!PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ||
-+        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) != PS4_WDDM_3D_CMD_VERSION ||
-+        (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
-+        ((Cmd->RtvFormat == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Cmd->RtvFormat)) &&
-+         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)) ||
-+        !Ps4Gfx7LiverpoolColorMsaaLayout(Cmd->RtvWidth, Cmd->RtvHeight, Cmd->RtvSampleCount, Bpp, &Out) ||
-+        Cmd->RtvPitchBytes != Out.Color.Pitch * Bpp)
-+        return FALSE;
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7Rgba8TransferLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT *Layout, ULONGLONG *DstSize)
-+{
-+    PS4_GFX7_MSAA_COLOR_LAYOUT Out;
-+    ULONG Bpp = Cmd->Op == PS4_3D_OP_RESOLVE_RGBA8 ? Ps4WddmMsaaResolveBpp(Cmd->CopyFormat) :
-+                                                   Ps4WddmMsaaColorBpp(Cmd->CopyFormat);
-+    if ((Cmd->Op != PS4_3D_OP_RESOLVE_RGBA8 && Cmd->Op != PS4_3D_OP_COPY_MSAA_RGBA8) ||
-+        Cmd->SrcWidth != Cmd->DstWidth || Cmd->SrcHeight != Cmd->DstHeight ||
-+        !Ps4Gfx7LiverpoolColorMsaaLayout(Cmd->SrcWidth, Cmd->SrcHeight, Cmd->CopyBpp, Bpp, &Out) ||
-+        Cmd->SrcPitchBytes != Out.Color.Pitch * Bpp)
-+        return FALSE;
-+    if (Cmd->Op == PS4_3D_OP_COPY_MSAA_RGBA8)
-+    {
-+        if (Cmd->DstPitchBytes != Cmd->SrcPitchBytes)
-+            return FALSE;
-+        *DstSize = Out.AllocationBytes;
-+    }
-+    else
-+    {
-+        if (Cmd->DstPitchBytes < Cmd->DstWidth * Bpp || Cmd->DstPitchBytes > 16384UL * Bpp ||
-+            (Cmd->DstPitchBytes & (Bpp - 1UL)))
-+            return FALSE;
-+        *DstSize = (ULONGLONG)Cmd->DstHeight * Cmd->DstPitchBytes;
-+    }
-+    *Layout = Out;
-+    return TRUE;
-+}
-+
-+static __inline BOOLEAN
-+Ps4Gfx7MsaaTransferSpans(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG *SrcSize, ULONGLONG *DstSize)
-+{
-+    if (Ps4WddmIsMsaaDepthFormat(Cmd->CopyFormat))
-+    {
-+        PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
-+        if (!Ps4Gfx7DsvMsaaCopyLayout(Cmd, &Layout))
-+            return FALSE;
-+        *SrcSize = *DstSize = Layout.AllocationBytes;
-+    }
-+    else
-+    {
-+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-+        if (!Ps4Gfx7Rgba8TransferLayout(Cmd, &Layout, DstSize))
-+            return FALSE;
-+        *SrcSize = Layout.AllocationBytes;
-+    }
-+    return TRUE;
-+}
-+
-+#define PS4_3D_MRT_PATCH_OFFSET(Index) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, Mrt.Rtvs) + (Index) * sizeof(PS4_3D_RTV_BINDING) + \
-+     FIELD_OFFSET(PS4_3D_RTV_BINDING, Address))
-+
-+#define PS4_3D_CS_COUNTER_PATCH_OFFSET(Index) \
-+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, CsCounters.Addresses) + (Index) * sizeof(ULONGLONG))
-+
-+typedef struct _PS4_3D_COPY_RECT
-+{
-+    ULONGLONG SrcStart, DstStart, SrcEnd, DstEnd; /* Relative to the allocation base. */
-+    ULONG RowBytes;
-+} PS4_3D_COPY_RECT;
-+
-+static __inline BOOLEAN
-+Ps4WddmCopyRectLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_3D_COPY_RECT *Out)
-+{
-+    const ULONG Width = Cmd->CopyWidth, Height = Cmd->CopyHeight, Bpp = Cmd->CopyBpp;
-+    const ULONGLONG RowBytes = (ULONGLONG)Width * Bpp;
-+    ULONG SrcX, SrcY, DstX, DstY;
-+
-+    if (!Width || !Height || (Bpp != 1UL && Bpp != 2UL && Bpp != 4UL && Bpp != 8UL && Bpp != 16UL) ||
-+        Cmd->SrcX < 0 || Cmd->SrcY < 0 || Cmd->DstX < 0 || Cmd->DstY < 0)
-+        return FALSE;
-+    SrcX = (ULONG)Cmd->SrcX; SrcY = (ULONG)Cmd->SrcY;
-+    DstX = (ULONG)Cmd->DstX; DstY = (ULONG)Cmd->DstY;
-+    if ((ULONGLONG)SrcX + Width > Cmd->SrcWidth || (ULONGLONG)SrcY + Height > Cmd->SrcHeight ||
-+        (ULONGLONG)DstX + Width > Cmd->DstWidth || (ULONGLONG)DstY + Height > Cmd->DstHeight ||
-+        (ULONGLONG)Cmd->SrcWidth * Bpp > Cmd->SrcPitchBytes ||
-+        (ULONGLONG)Cmd->DstWidth * Bpp > Cmd->DstPitchBytes)
-+        return FALSE;
-+    Out->RowBytes = (ULONG)RowBytes;
-+    Out->SrcStart = (ULONGLONG)SrcY * Cmd->SrcPitchBytes + (ULONGLONG)SrcX * Bpp;
-+    Out->DstStart = (ULONGLONG)DstY * Cmd->DstPitchBytes + (ULONGLONG)DstX * Bpp;
-+    Out->SrcEnd = Out->SrcStart + (ULONGLONG)(Height - 1UL) * Cmd->SrcPitchBytes + RowBytes;
-+    Out->DstEnd = Out->DstStart + (ULONGLONG)(Height - 1UL) * Cmd->DstPitchBytes + RowBytes;
-+    return TRUE;
-+}
-+
-+#ifdef __cplusplus
-+}
-+#endif
 diff --git a/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h b/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
-index baa7f02bf9a..cd721d240d6 100644
+index baa7f02bf9..cd721d240d 100644
 --- a/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
 +++ b/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
 @@ -38,6 +38,33 @@
@@ -45609,7 +43662,7 @@ index baa7f02bf9a..cd721d240d6 100644
   * They are the generic compact-allocation prefix consumed by dxgkrnl before
 diff --git a/sdk/include/libernt/drivers/ps4icc.h b/sdk/include/libernt/drivers/ps4icc.h
 new file mode 100644
-index 00000000000..32f2d64c272
+index 0000000000..32f2d64c27
 --- /dev/null
 +++ b/sdk/include/libernt/drivers/ps4icc.h
 @@ -0,0 +1,149 @@
@@ -45763,7 +43816,7 @@ index 00000000000..32f2d64c272
 +
 +#endif /* _PS4ICC_H_ */
 diff --git a/sdk/include/libernt/dxgi_dcomp.h b/sdk/include/libernt/dxgi_dcomp.h
-index f1dd5d9ba59..cdd9b6ef551 100644
+index f1dd5d9ba5..cdd9b6ef55 100644
 --- a/sdk/include/libernt/dxgi_dcomp.h
 +++ b/sdk/include/libernt/dxgi_dcomp.h
 @@ -17,6 +17,7 @@ struct reactos_dxgi_composition_target
@@ -45775,7 +43828,7 @@ index f1dd5d9ba59..cdd9b6ef551 100644
  
  static const GUID GUID_ReactOSDXGICompositionWindow =
 diff --git a/sdk/include/libernt/kdboot.h b/sdk/include/libernt/kdboot.h
-index 5322f4be7ff..935e680f40c 100644
+index 5322f4be7f..935e680f40 100644
 --- a/sdk/include/libernt/kdboot.h
 +++ b/sdk/include/libernt/kdboot.h
 @@ -15,6 +15,32 @@ typedef enum _KD_BOOT_DEBUGGER
@@ -45812,7 +43865,7 @@ index 5322f4be7ff..935e680f40c 100644
  KdBootDebugger(PCSTR Options)
  {
 diff --git a/sdk/include/libernt/libs/sound/mmebuddy.h b/sdk/include/libernt/libs/sound/mmebuddy.h
-index 25c5b95d376..11ba1cca84e 100644
+index 25c5b95d37..11ba1cca84 100644
 --- a/sdk/include/libernt/libs/sound/mmebuddy.h
 +++ b/sdk/include/libernt/libs/sound/mmebuddy.h
 @@ -323,6 +323,8 @@ typedef struct _SOUND_DEVICE_INSTANCE
@@ -45825,7 +43878,7 @@ index 25c5b95d376..11ba1cca84e 100644
      HANDLE hStopEvent;
      HANDLE hResetEvent;
 diff --git a/sdk/include/libernt/rddm/rxgkioctl.h b/sdk/include/libernt/rddm/rxgkioctl.h
-index 0bcada45ba7..0cdd8c29611 100644
+index 0bcada45ba..0cdd8c2961 100644
 --- a/sdk/include/libernt/rddm/rxgkioctl.h
 +++ b/sdk/include/libernt/rddm/rxgkioctl.h
 @@ -154,14 +154,16 @@ typedef enum _RXGK_PUBLIC_OPERATION
@@ -45849,10 +43902,10 @@ index 0bcada45ba7..0cdd8c29611 100644
  typedef struct _RXGK_OUTPUTDUPL_PACKET
 diff --git a/sdk/include/libernt/rddm/rxgkvidmmtransfer.h b/sdk/include/libernt/rddm/rxgkvidmmtransfer.h
 new file mode 100644
-index 00000000000..2d8c200b4c8
+index 0000000000..59e0bd3f6b
 --- /dev/null
 +++ b/sdk/include/libernt/rddm/rxgkvidmmtransfer.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,64 @@
 +/*
 + * PROJECT:     LiberNT WDDM
 + * LICENSE:     GPL-3.0-or-later
@@ -45863,7 +43916,6 @@ index 00000000000..2d8c200b4c8
 +
 +#define RXGK_VIDMM_TRANSFER_VERSION 3
 +#define RXGK_VIDMM_DIRECT_TRANSFER_VERSION 4
-+#define RXGK_PS4_VIDMM_DIRECT_UPLOAD_MAX_BYTES (3UL * 1024 * 1024)
 +static const GUID g_RxgkVidMmTransferGuid =
 +    {0x7dde5bf0, 0x7367, 0x4369, {0x9e, 0x18, 0x27, 0xc6, 0x95, 0xa4, 0x70, 0x0d}};
 +
@@ -45919,7 +43971,7 @@ index 00000000000..2d8c200b4c8
 +    PRXGK_VIDMM_UPLOAD_FROM_MDL UploadFromMdl;
 +} RXGK_VIDMM_DIRECT_TRANSFER_INTERFACE, *PRXGK_VIDMM_DIRECT_TRANSFER_INTERFACE;
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c
-index 968f1a5ca02..fef6ba500ec 100644
+index 968f1a5ca0..fef6ba500e 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.c
 @@ -3568,6 +3568,8 @@ struct vkd3d_string_buffer *hlsl_modifiers_to_string(struct hlsl_ctx *ctx, uint3
@@ -45951,7 +44003,7 @@ index 968f1a5ca02..fef6ba500ec 100644
  
      VKD3D_ASSERT(load->load_type < ARRAY_SIZE(type_names));
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h
-index d996f635648..5482ae9e4dd 100644
+index d996f63564..5482ae9e4d 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.h
 @@ -432,13 +432,14 @@ struct hlsl_attribute
@@ -46012,7 +44064,7 @@ index d996f635648..5482ae9e4dd 100644
          unsigned int index);
  unsigned int hlsl_type_get_component_offset(struct hlsl_ctx *ctx, struct hlsl_type *type,
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y
-index 88f99f03e5f..cb467f407da 100644
+index 88f99f03e5..cb467f407d 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl.y
 @@ -446,6 +446,10 @@ static uint32_t add_modifiers(struct hlsl_ctx *ctx, uint32_t modifiers, uint32_t
@@ -46310,7 +44362,7 @@ index 88f99f03e5f..cb467f407da 100644
                  hlsl_error(ctx, &@1, VKD3D_SHADER_ERROR_HLSL_UNKNOWN_MODIFIER,
                          "Unknown modifier %s.", debugstr_a($1));
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
-index c46e00ab515..2e98efbc415 100644
+index c46e00ab51..2e98efbc41 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
 @@ -144,7 +144,7 @@ static unsigned int hlsl_type_get_packed_alignment(const struct hlsl_type *type)
@@ -46600,7 +44652,7 @@ index c46e00ab515..2e98efbc415 100644
      if (profile->type == VKD3D_SHADER_TYPE_GEOMETRY)
          validate_max_output_size(ctx, semantic_vars, output_reg_count, &entry_func->loc);
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c
-index e1bbcac7589..94036be2729 100644
+index e1bbcac758..94036be272 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c
 @@ -1491,6 +1491,12 @@ struct hlsl_ir_node *hlsl_fold_constant_exprs(struct hlsl_ctx *ctx,
@@ -46617,7 +44669,7 @@ index e1bbcac7589..94036be2729 100644
              success = fold_abs(ctx, &res, instr->data_type, arg1);
              break;
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c
-index de4fddafee9..bee0c1ea6c1 100644
+index de4fddafee..bee0c1ea6c 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/ir.c
 @@ -283,6 +283,7 @@ const char *vsir_opcode_get_name(enum vkd3d_shader_opcode op, const char *error)
@@ -46645,7 +44697,7 @@ index de4fddafee9..bee0c1ea6c1 100644
          case VSIR_OP_EXPP:
          case VSIR_OP_F16TOF32:
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c
-index 079e7b5730f..6e2022eb616 100644
+index 079e7b5730..6e2022eb61 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/spirv.c
 @@ -8706,7 +8706,8 @@ static void spirv_compiler_emit_lod(struct spirv_compiler *compiler,
@@ -46708,7 +44760,7 @@ index 079e7b5730f..6e2022eb616 100644
              break;
          case VSIR_OP_SYNC:
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c
-index b54ac45229c..485789f4c1f 100644
+index b54ac45229..485789f4c1 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/tpf.c
 @@ -357,6 +357,7 @@ enum vkd3d_sm4_opcode
@@ -46812,7 +44864,7 @@ index b54ac45229c..485789f4c1f 100644
          case VSIR_OP_SQRT:
          case VSIR_OP_STORE_RAW:
 diff --git a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h
-index 23e0f783df9..155af82c88f 100644
+index 23e0f783df..155af82c88 100644
 --- a/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h
 +++ b/sdk/lib/3rdparty/vkd3d/libs/vkd3d-shader/vkd3d_shader_private.h
 @@ -443,6 +443,7 @@ enum vkd3d_shader_opcode
@@ -46824,7 +44876,7 @@ index 23e0f783df9..155af82c88f 100644
      VSIR_OP_EXPP,
      VSIR_OP_F16TOF32,
 diff --git a/sdk/lib/CMakeLists.txt b/sdk/lib/CMakeLists.txt
-index dc7230a122b..3b0b58e8682 100644
+index dc7230a122..3b0b58e868 100644
 --- a/sdk/lib/CMakeLists.txt
 +++ b/sdk/lib/CMakeLists.txt
 @@ -77,6 +77,9 @@ if(((REACTOS_USE_WDDM AND (REACTOS_WDDM_TARGET_LEVEL GREATER_EQUAL 2000)) OR MES
@@ -46838,7 +44890,7 @@ index dc7230a122b..3b0b58e8682 100644
  add_subdirectory(vcstartup)
  add_subdirectory(wine2ros)
 diff --git a/sdk/lib/dwmprof/README.md b/sdk/lib/dwmprof/README.md
-index 1cd1a5454fd..fffd5b776a6 100644
+index 1cd1a5454f..fffd5b776a 100644
 --- a/sdk/lib/dwmprof/README.md
 +++ b/sdk/lib/dwmprof/README.md
 @@ -92,6 +92,62 @@ Each domain records its own start/stop QPC boundaries and frequency. Boundaries
@@ -46918,7 +44970,7 @@ index 1cd1a5454fd..fffd5b776a6 100644
  An epoch protects reset/restart from old completions. This is low overhead, not
  zero overhead; host timing tests are not Pi performance measurements.
 diff --git a/submodules/ffmpeg.cmake b/submodules/ffmpeg.cmake
-index 841f95f4456..c413519d5af 100644
+index 841f95f445..c413519d5a 100644
 --- a/submodules/ffmpeg.cmake
 +++ b/submodules/ffmpeg.cmake
 @@ -9,13 +9,22 @@
@@ -46976,7 +45028,7 @@ index 841f95f4456..c413519d5af 100644
 +set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_FILES ${FFMPEG_SYSTEM_FILES})
 +
 diff --git a/submodules/host-tests/CMakeLists.txt b/submodules/host-tests/CMakeLists.txt
-index 8f35b5c9a05..44a2d49a22e 100644
+index 8f35b5c9a0..44a2d49a22 100644
 --- a/submodules/host-tests/CMakeLists.txt
 +++ b/submodules/host-tests/CMakeLists.txt
 @@ -34,6 +34,8 @@ option(HOST_TEST_EXT4 "Build native ext4 driver core tests" ON)
@@ -47007,7 +45059,7 @@ index 8f35b5c9a05..44a2d49a22e 100644
      add_subdirectory(bootloader)
  endif()
 diff --git a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
-index 51bd14235e4..5f256618b39 100644
+index 51bd14235e..5f256618b3 100644
 --- a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 +++ b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 @@ -914,7 +914,9 @@ D3DKMTQueryAdapterInfo(
@@ -47070,7 +45122,7 @@ index 51bd14235e4..5f256618b39 100644
  NTSTATUS
  APIENTRY
 diff --git a/subsystems/win/win32k/gdi/ntgdi/bitblt.c b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
-index 0b9b49bfbf4..5ad43f8906c 100644
+index 0b9b49bfbf..5ad43f8906 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/bitblt.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
 @@ -259,6 +259,17 @@ IntGdiBlackOutExcludedPlg(
@@ -47174,7 +45226,7 @@ index 0b9b49bfbf4..5ad43f8906c 100644
      /* Lock the DC */
      pdc = DC_LockDc(hdc);
 diff --git a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
-index 43a0ecba0ee..40307345658 100644
+index 43a0ecba0e..4030734565 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
 @@ -2321,7 +2321,7 @@ APIENTRY
@@ -47187,7 +45239,7 @@ index 43a0ecba0ee..40307345658 100644
  
  NTSTATUS
 diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
-index ad081e2f584..49d72adc2da 100644
+index ad081e2f58..49d72adc2d 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.c
 +++ b/subsystems/win/win32k/user/ntuser/composition.c
 @@ -625,46 +625,121 @@ IntCompositionScreenReadServed(_In_ ULONG Request)
@@ -47358,7 +45410,7 @@ index ad081e2f584..49d72adc2da 100644
          Frame.ScreenReadRequest = (ULONG)g_ScreenReadRequest;
      {
 diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
-index 1055e608fea..dfb6f02bce5 100644
+index 1055e608fe..dfb6f02bce 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.h
 +++ b/subsystems/win/win32k/user/ntuser/composition.h
 @@ -185,7 +185,8 @@ VOID IntCompositionOnDisplayChangeEnd(VOID);
@@ -47372,7 +45424,7 @@ index 1055e608fea..dfb6f02bce5 100644
  VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
  VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
 diff --git a/subsystems/win/win32k/user/ntuser/keyboard.c b/subsystems/win/win32k/user/ntuser/keyboard.c
-index 2e9817634d0..e5c7036e614 100644
+index 2e9817634d..e5c7036e61 100644
 --- a/subsystems/win/win32k/user/ntuser/keyboard.c
 +++ b/subsystems/win/win32k/user/ntuser/keyboard.c
 @@ -8,6 +8,7 @@
