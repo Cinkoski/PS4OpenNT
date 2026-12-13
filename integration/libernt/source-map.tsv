@@ -12,6 +12,7 @@ drivers/wifi/mt7668	drivers/network/dd/mt7668
 drivers/bluetooth/btmtksdio	drivers/bluetooth/btmtksdio
 drivers/icc/ps4icc	drivers/platform/ps4icc
 drivers/icc/ps4ctl	base/applications/cmdutils/ps4ctl
+drivers/icc/include/ps4icc.h	sdk/include/libernt/drivers/ps4icc.h
 drivers/ethernet/ps4gbe.inf	media/inf/ps4gbe.inf
 drivers/icc/ps4icc.inf	media/inf/ps4icc.inf
 platform/ps4/ps4sb.inf	media/inf/ps4sb.inf
