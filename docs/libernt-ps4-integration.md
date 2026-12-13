@@ -47,21 +47,27 @@ The full output is below `<work-dir>/LiberNT/output-Clang-amd64-release/`. The c
 | --- | --- | --- |
 | Boot/HAL/PCI | Yes | Needed to reach and enumerate the PS4 hardware. |
 | AHCI, USB/xHCI, SDHCI | Yes | Shared LiberNT drivers modified in-tree by the integration patch. |
-| GPU, D3D11, OpenGL | Yes for accelerated graphics | PS4-owned sources plus changes to WDDM, DWM and graphics runtimes. |
+| GPU, D3D11, OpenGL | Yes for accelerated graphics | PS4-owned engine and UMD sources plus minimal WDDM/VidMm lifetime contracts. |
 | Baikal GbE, MT7668 Wi-Fi, Bluetooth | Device-specific | Can fail independently without blocking basic boot. Wi-Fi and GPU microcode are external inputs. |
 | ICC/`ps4ctl` | Yes for monitoring and power tests | Keep fan and reset controls bounded by the driver safety checks. |
 | HDAudio bridge | Optional until audio acceptance | Patches generic audio modules and the PS4 HDMI bridge path. |
 
 ## Integration map
 
-The patch is intentionally the only modification source for existing LiberNT files. New PS4-owned trees are copied from their dedicated directories. `source-map.tsv` records the destination in LiberNT and the corresponding source in this repository. Parent CMake files, INF/image registration, shared driver fixes, Win32k/DWM, WDDM, video and audio integration remain in the patch.
+The patch is intentionally the only modification source for retained existing
+LiberNT files. New PS4-owned trees, private ABIs, UVD backends, diagnostics,
+and driver-owned libraries are copied from their dedicated directories.
+`source-map.tsv` records their destinations. Parent CMake registration,
+unavoidable platform integration, and generic WDDM/VidMm contracts remain in
+the patch.
 
 `patch-audit.tsv` classifies every patched file by ownership and proposed
 destination. Regenerate it with `tools/audit-libernt-patch.py` whenever the
 integration patch changes, and run `tools/audit-libernt-patch.py --check` in
 validation. A retained PS4-specific change in a shared LiberNT file must have
 an explicit reason that the existing driver/system contract cannot implement
-the behavior.
+the behavior. See `integration/libernt/PATCH-BOUNDARY.md` for the retention and
+reintroduction rules.
 
 ## Verification
 
