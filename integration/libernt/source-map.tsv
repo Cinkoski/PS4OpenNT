@@ -1,6 +1,8 @@
 drivers/gpu/ps4gpu	drivers/directx/ps4gpu
 drivers/gpu/ps4softgpu	drivers/directx/ps4softgpu
 drivers/gpu/ps4d3d11	dll/directx/ps4d3d11
+drivers/gpu/ps4d3d11/native_ps4video.inl	dll/directx/wine/d3d11/native_ps4video.inl
+drivers/gpu/ps4d3d11/softgpuum_ps4video.c	dll/directx/softgpuum/softgpuum_ps4video.c
 drivers/gpu/ps4ogl	dll/opengl/ps4ogl
 drivers/gpu/ps4kmt	sdk/lib/ps4kmt
 drivers/gpu/include	sdk/include/ps4
