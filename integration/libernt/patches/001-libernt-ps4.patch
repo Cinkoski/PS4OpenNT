@@ -1203,7 +1203,7 @@ index 9c9b16b627..3845a94cac 100644
  #else
      FIXME("stub\n");
 diff --git a/dll/win32/mmdevapi/libernt_wdmaud.c b/dll/win32/mmdevapi/libernt_wdmaud.c
-index e45bdbfae8..ae593098f2 100644
+index e45bdbfae8..1d86362039 100644
 --- a/dll/win32/mmdevapi/libernt_wdmaud.c
 +++ b/dll/win32/mmdevapi/libernt_wdmaud.c
 @@ -32,6 +32,7 @@
@@ -1383,7 +1383,7 @@ index e45bdbfae8..ae593098f2 100644
      UINT32 first_frames;
  
      EnterCriticalSection(&stream->lock);
-@@ -2945,20 +2993,31 @@ static BOOL shared_render_transport_queue_frames(void *transport,
+@@ -2945,20 +2993,33 @@ static BOOL shared_render_transport_queue_frames(void *transport,
          return FALSE;
      }
  
@@ -1406,7 +1406,8 @@ index e45bdbfae8..ae593098f2 100644
 +        CopyMemory(destination, data, (SIZE_T)first_frames * stream->frame_size);
 +        if (stream->software_volume_filter)
 +            LiberNTApplySoftwareVolume(&volume, destination, first_frames, stream->format.Format.nChannels,
-+                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample);
++                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample,
++                                      IsEqualGUID(&stream->format.SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
      }
      if (frames > first_frames)
      {
@@ -1415,7 +1416,8 @@ index e45bdbfae8..ae593098f2 100644
                     (SIZE_T)(frames - first_frames) * stream->frame_size);
 +        if (stream->software_volume_filter)
 +            LiberNTApplySoftwareVolume(&volume, stream->render_ring, frames - first_frames, stream->format.Format.nChannels,
-+                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample);
++                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample,
++                                      IsEqualGUID(&stream->format.SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
      }
      stream->render_ring_write_frame =
          (stream->render_ring_write_frame + frames) % stream->buffer_frames;
@@ -1432,7 +1434,7 @@ index 965ca9563d..2efb44207f 100644
  
  extern BOOL reactos_audio_driver_init(DriverFuncs *driver);
 diff --git a/dll/win32/wdmaud.drv/mmixer.c b/dll/win32/wdmaud.drv/mmixer.c
-index 4fdfcd8f80..0014734c7a 100644
+index 4fdfcd8f80..54c3a01238 100644
 --- a/dll/win32/wdmaud.drv/mmixer.c
 +++ b/dll/win32/wdmaud.drv/mmixer.c
 @@ -12,6 +12,7 @@
@@ -1528,7 +1530,7 @@ index 4fdfcd8f80..0014734c7a 100644
 +        ASSERT(Length % Format->nBlockAlign == 0);
 +        LiberNTApplySoftwareVolume(State, Data, Length / Format->nBlockAlign,
 +                                   Format->nChannels, Format->wBitsPerSample,
-+                                   Instance->SoftwareVolumeValidBits);
++                                   Instance->SoftwareVolumeValidBits, FALSE);
 +    }
 +}
 +

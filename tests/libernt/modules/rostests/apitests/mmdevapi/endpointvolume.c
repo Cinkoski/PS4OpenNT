@@ -136,19 +136,28 @@ static void test_software_pcm_gain(void)
     SHORT stereo[] = {10000, -10000, -20000, 20000};
     BYTE unsigned_pcm[] = {0, 255, 128};
     LONG padded_pcm[] = {256000, -256000};
+    float floating_pcm[] = {1.0f, -1.0f, -0.5f, 0.5f};
 
-    LiberNTApplySoftwareVolume(&state, (BYTE *)stereo, 2, 2, 16, 16);
+    LiberNTApplySoftwareVolume(&state, (BYTE *)stereo, 2, 2, 16, 16, FALSE);
     ok(stereo[0] == 1000 && stereo[1] == -10000 && stereo[2] == -2000 && stereo[3] == 20000,
        "Stereo software gain: %d %d %d %d\n", stereo[0], stereo[1], stereo[2], stereo[3]);
 
     state.Level[1] = LIBERNT_SOFTWARE_VOLUME_MIN;
-    LiberNTApplySoftwareVolume(&state, (BYTE *)padded_pcm, 1, 2, 32, 24);
+    LiberNTApplySoftwareVolume(&state, (BYTE *)padded_pcm, 1, 2, 32, 24, FALSE);
     ok(padded_pcm[0] == 25600 && !padded_pcm[1], "Padded PCM gain: %ld %ld\n", padded_pcm[0], padded_pcm[1]);
 
     state.Muted = TRUE;
-    LiberNTApplySoftwareVolume(&state, unsigned_pcm, ARRAY_SIZE(unsigned_pcm), 1, 8, 8);
+    LiberNTApplySoftwareVolume(&state, unsigned_pcm, ARRAY_SIZE(unsigned_pcm), 1, 8, 8, FALSE);
     ok(unsigned_pcm[0] == 128 && unsigned_pcm[1] == 128 && unsigned_pcm[2] == 128,
        "Unsigned PCM silence: %u %u %u\n", unsigned_pcm[0], unsigned_pcm[1], unsigned_pcm[2]);
+
+    state.Muted = FALSE;
+    state.Level[1] = 0;
+    LiberNTApplySoftwareVolume(&state, (BYTE *)floating_pcm, 2, 2, 32, 32, TRUE);
+    ok(fabsf(floating_pcm[0] - 0.1f) < 0.0001f && floating_pcm[1] == -1.0f &&
+       fabsf(floating_pcm[2] + 0.05f) < 0.0001f && floating_pcm[3] == 0.5f,
+       "IEEE float software gain: %.6f %.6f %.6f %.6f\n",
+       floating_pcm[0], floating_pcm[1], floating_pcm[2], floating_pcm[3]);
 }
 
 static LONG get_level(const struct volume_node *n, LONG channel)

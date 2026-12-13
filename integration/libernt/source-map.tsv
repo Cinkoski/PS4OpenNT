@@ -42,6 +42,7 @@ tests/host/ps4d3d11/tess-tri-lowering-test.c	submodules/host-tests/ps4d3d11/tess
 tests/host/ps4d3d11/tess-tri-lowering-test.py	submodules/host-tests/ps4d3d11/tess-tri-lowering-test.py
 tests/host/ps4gpu-dma/CMakeLists.txt	submodules/host-tests/ps4gpu-dma/CMakeLists.txt
 tests/host/ps4gpu-dma/bo-retirement-test.py	submodules/host-tests/ps4gpu-dma/bo-retirement-test.py
+tests/host/ps4gpu-dma/audio-float-volume-test.py	submodules/host-tests/ps4gpu-dma/audio-float-volume-test.py
 tests/host/ps4gpu-dma/dce-timeout-test.py	submodules/host-tests/ps4gpu-dma/dce-timeout-test.py
 tests/host/ps4gpu-dma/dma-order-test.c	submodules/host-tests/ps4gpu-dma/dma-order-test.c
 tests/host/ps4gpu-dma/dma-order-test.py	submodules/host-tests/ps4gpu-dma/dma-order-test.py

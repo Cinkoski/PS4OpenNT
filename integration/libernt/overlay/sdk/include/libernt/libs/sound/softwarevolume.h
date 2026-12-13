@@ -58,7 +58,7 @@ LiberNTReadSoftwareVolume(HANDLE Filter, LIBERNT_SOFTWARE_VOLUME *State)
 
 static inline VOID
 LiberNTApplySoftwareVolume(const LIBERNT_SOFTWARE_VOLUME *State, BYTE *Data, SIZE_T Frames,
-                           WORD Channels, WORD Bits, WORD ValidBits)
+                           WORD Channels, WORD Bits, WORD ValidBits, BOOLEAN FloatingPoint)
 {
     double Gain[2], Master;
     ULONG Width = Bits / 8, PaddingScale;
@@ -66,7 +66,7 @@ LiberNTApplySoftwareVolume(const LIBERNT_SOFTWARE_VOLUME *State, BYTE *Data, SIZ
     ULONG Channel, Byte;
 
     if (!Channels || (Bits != 8 && Bits != 16 && Bits != 24 && Bits != 32) ||
-        !ValidBits || ValidBits > Bits)
+        !ValidBits || ValidBits > Bits || (FloatingPoint && Bits != 32))
         return;
 
     for (Channel = 0; Channel < 2; ++Channel)
@@ -91,6 +91,14 @@ LiberNTApplySoftwareVolume(const LIBERNT_SOFTWARE_VOLUME *State, BYTE *Data, SIZ
 
             if (Scale == 1.0)
                 continue;
+            if (FloatingPoint)
+            {
+                float Value;
+                RtlCopyMemory(&Value, Data, sizeof(Value));
+                Value *= (float)Scale;
+                RtlCopyMemory(Data, &Value, sizeof(Value));
+                continue;
+            }
             for (Byte = 0; Byte < Width; ++Byte)
                 Raw |= (ULONG)Data[Byte] << (Byte * 8);
             if (Bits == 8)
