@@ -94,35 +94,35 @@ drivers/wdm/audio/hdaudbus/hdaudbus.inf	mixed audio	PS4 audio and HDA	PS4 HDA bo
 drivers/wdm/audio/hdaudbus/hdaudio.cpp	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	22	13	9	0	18089,18098,18111,18125,18135,18144,18161,18173,18184
 drivers/wdm/audio/hdaudbus/regfuncs.h	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	44	1	3	0	18198,18209,18223
 hal/halx86/apic/rtctimer.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	18269
-hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	216	4	6	16	18283,18293,18477,18485,18511,18523
-hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	55	2	4	1	18550,18581,18605,18625
-hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	18642,18652,18663
-hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	18679,18689,19306,19318
-hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	19342
-media/inf/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	3	19355
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	19369
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	19385,19399
-ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	19412,19421
-ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	19435,19443,19462,19470,19491
-ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	19505
-ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	19522,19530
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	19543
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	34	2	6	0	19555,19569,19577,19591,19600,19619
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	19649,19658,19666,19675
-sdk/cmake/compat_runtime_targets.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	1	0	1	0	19700
-sdk/cmake/wow64.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	24	1	4	7	19712,19727,19745,19753
-sdk/include/libernt/drivers/directx/dxgmms2.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	4	0	19769,19818,19838,19850
-sdk/include/libernt/drivers/directx/softgpu_2d_shared.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	27	0	1	0	19865
-sdk/include/libernt/dxgi_dcomp.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	1	0	1	0	19903
-sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	19915
-sdk/include/libernt/libs/sound/mmebuddy.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	2	0	1	0	19952
-sdk/include/libernt/rddm/rxgkioctl.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	4	2	1	0	19965
-sdk/include/libernt/rddm/rxgkvidmmtransfer.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	1	0	19989
-sdk/lib/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	1	20058
-sdk/lib/dwmprof/README.md	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	60	3	2	0	20072,20135
-subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	20152,20163
-subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	25	10	9	0	20215,20233,20243,20253,20263,20272,20281,20291,20305
-subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	20319
-subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	30	3	0	20332,20477,20485
-subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	20503
-subsystems/win/win32k/user/ntuser/keyboard.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	36	10	4	0	20517,20525,20576,20594
+hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	229	4	6	20	18283,18293,18490,18498,18524,18536
+hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	55	2	4	1	18563,18594,18618,18638
+hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	18655,18665,18676
+hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	18692,18702,19319,19331
+hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	19355
+media/inf/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	3	19368
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	19382
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	19398,19412
+ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	19425,19434
+ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	19448,19456,19475,19483,19504
+ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	19518
+ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	19535,19543
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	19556
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	34	2	6	0	19568,19582,19590,19604,19613,19632
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	19662,19671,19679,19688
+sdk/cmake/compat_runtime_targets.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	1	0	1	0	19713
+sdk/cmake/wow64.cmake	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	24	1	4	7	19725,19740,19758,19766
+sdk/include/libernt/drivers/directx/dxgmms2.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	4	0	19782,19831,19851,19863
+sdk/include/libernt/drivers/directx/softgpu_2d_shared.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	27	0	1	0	19878
+sdk/include/libernt/dxgi_dcomp.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	1	0	1	0	19916
+sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	19928
+sdk/include/libernt/libs/sound/mmebuddy.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	2	0	1	0	19965
+sdk/include/libernt/rddm/rxgkioctl.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	4	2	1	0	19978
+sdk/include/libernt/rddm/rxgkvidmmtransfer.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	64	0	1	0	20002
+sdk/lib/CMakeLists.txt	registration	build and image	source-map, overlay, or PS4-gated LiberNT	Retain only component registration and platform-gated image integration.	3	0	1	1	20071
+sdk/lib/dwmprof/README.md	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	60	3	2	0	20085,20148
+subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	20165,20176
+subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	25	10	9	0	20228,20246,20256,20266,20276,20285,20294,20304,20318
+subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	20332
+subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	30	3	0	20345,20490,20498
+subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	20516
+subsystems/win/win32k/user/ntuser/keyboard.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	36	10	4	0	20530,20538,20589,20607
