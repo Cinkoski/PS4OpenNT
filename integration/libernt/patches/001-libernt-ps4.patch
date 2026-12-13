@@ -1995,10 +1995,10 @@ index 5a0c4101ed..8a54752492 100644
  
 diff --git a/drivers/bus/pci/ps4.c b/drivers/bus/pci/ps4.c
 new file mode 100644
-index 0000000000..521e07e579
+index 0000000000..0e22d1f073
 --- /dev/null
 +++ b/drivers/bus/pci/ps4.c
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,414 @@
 +/*
 + * PROJECT:     LiberNT PCI bus driver
 + * LICENSE:     GPL-3.0-or-later
@@ -2050,6 +2050,7 @@ index 0000000000..521e07e579
 +#define PS4_VIEW_AHCI  3
 +
 +static LONG PciPs4State; /* 0 unknown, 1 PS4, -1 other */
++static volatile LONG PciPs4CommandState[3] = {-1, -1, -1};
 +#ifndef PCI_PS4_TEST_QEMU_XHCI
 +static volatile LONG PciPs4AliasProbed[8]; /* 256 bus-0 (dev,fn) slots */
 +static volatile LONG PciPs4AliasSony[8];
@@ -2172,6 +2173,57 @@ index 0000000000..521e07e579
 +#endif
 +}
 +
++static USHORT
++PciPs4GetCommand(
++    _In_ ULONG View,
++    _In_ ULONG RealSlot)
++{
++    LONG State = InterlockedCompareExchange(&PciPs4CommandState[View - 1], 0, 0);
++
++    if (State < 0)
++    {
++        USHORT Command = 0;
++
++        if (View == PS4_VIEW_XHCI0)
++            HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot,
++                                  &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command),
++                                  sizeof(Command));
++        State = InterlockedCompareExchange(&PciPs4CommandState[View - 1],
++                                           (LONG)Command, -1);
++        if (State == -1)
++            State = Command;
++    }
++    return (USHORT)State;
++}
++
++static USHORT
++PciPs4SetCommand(
++    _In_ ULONG View,
++    _In_ ULONG RealSlot,
++    _In_ USHORT Command)
++{
++    ULONG Index;
++    USHORT Physical = 0;
++
++    InterlockedExchange(&PciPs4CommandState[View - 1], (LONG)Command);
++    for (Index = 0; Index < RTL_NUMBER_OF(PciPs4CommandState); ++Index)
++    {
++        LONG State = InterlockedCompareExchange(&PciPs4CommandState[Index], 0, 0);
++
++        if (State < 0)
++        {
++            if (Index + 1 == PS4_VIEW_XHCI0)
++                State = PciPs4GetCommand(Index + 1, RealSlot);
++            else
++                State = 0;
++        }
++        Physical |= (USHORT)State;
++    }
++    HalSetBusDataByOffset(PCIConfiguration, 0, RealSlot, &Physical,
++                          FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Physical));
++    return Physical;
++}
++
 +/* Register of the real function behind a view register, or -1 if hidden */
 +static LONG
 +PciPs4MapReg(
@@ -2246,7 +2298,12 @@ index 0000000000..521e07e579
 +        ULONG Reg = Offset + i;
 +        LONG Real = PciPs4MapReg(View, Reg);
 +
-+        if (Reg == 0x06)
++        if (Reg == 0x04 || Reg == 0x05)
++        {
++            USHORT Command = PciPs4GetCommand(View, RealSlot);
++            Bytes[i] = (UCHAR)(Command >> ((Reg - 0x04) * 8));
++        }
++        else if (Reg == 0x06)
 +            Bytes[i] &= ~PCI_STATUS_CAPABILITIES_LIST;
 +        else if (Reg == 0x09)
 +            Bytes[i] = (View == PS4_VIEW_AHCI) ? 0x01 : 0x30;
@@ -2279,6 +2336,8 @@ index 0000000000..521e07e579
 +    const UCHAR *Bytes = Buffer;
 +    UCHAR Run[PCI_COMMON_HDR_LENGTH];
 +    ULONG View, RealSlot, i, RunStart = 0, RunLength = 0;
++    USHORT Command;
++    BOOLEAN CommandWrite = FALSE;
 +
 +    if (BusNumber != 0 || Length == 0)
 +        return FALSE;
@@ -2297,6 +2356,27 @@ index 0000000000..521e07e579
 +    if (View == PS4_VIEW_XHCI0 && Offset > 0x04 && (Offset >= 0x28 || Offset + Length <= 0x18))
 +        return FALSE;
 +
++    if (Offset <= FIELD_OFFSET(PCI_COMMON_CONFIG, Command) + sizeof(Command) &&
++        Offset + Length > FIELD_OFFSET(PCI_COMMON_CONFIG, Command))
++    {
++        Command = PciPs4GetCommand(View, RealSlot);
++        for (i = 0; i < Length; ++i)
++        {
++            ULONG Reg = Offset + i;
++
++            if (Reg == FIELD_OFFSET(PCI_COMMON_CONFIG, Command) ||
++                Reg == FIELD_OFFSET(PCI_COMMON_CONFIG, Command) + 1)
++            {
++                ULONG Shift = (Reg - FIELD_OFFSET(PCI_COMMON_CONFIG, Command)) * 8;
++                Command = (USHORT)((Command & ~(0xFF << Shift)) |
++                                   ((USHORT)Bytes[i] << Shift));
++                CommandWrite = TRUE;
++            }
++        }
++        if (CommandWrite)
++            PciPs4SetCommand(View, RealSlot, Command);
++    }
++
 +    /* Header bytes in runs of consecutive real registers */
 +    for (i = 0; i <= Length; i++)
 +    {
@@ -2309,8 +2389,9 @@ index 0000000000..521e07e579
 +            Value = Bytes[i];
 +            if (View == PS4_VIEW_AHCI && Offset + i == 0x3C)
 +                Real = -1;
-+            else if (Offset + i == FIELD_OFFSET(PCI_COMMON_CONFIG, Command))
-+                Value |= PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER;
++            else if (Offset + i == FIELD_OFFSET(PCI_COMMON_CONFIG, Command) ||
++                     Offset + i == FIELD_OFFSET(PCI_COMMON_CONFIG, Command) + 1)
++                Real = -1;
 +        }
 +        if (RunLength && (Real < 0 || (ULONG)Real != RunStart + RunLength || RunLength == sizeof(Run)))
 +        {

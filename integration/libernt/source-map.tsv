@@ -79,6 +79,7 @@ tests/host/usb/CMakeLists.txt	submodules/host-tests/usb/CMakeLists.txt
 tests/host/ps4d3d11/bc-array-layout-test.c	submodules/host-tests/ps4d3d11/bc-array-layout-test.c
 tests/host/ps4d3d11/deferred-command-list-test.py	submodules/host-tests/ps4d3d11/deferred-command-list-test.py
 tests/host/ps4d3d11/stage-bindings-test.c.in	submodules/host-tests/ps4d3d11/stage-bindings-test.c.in
+tests/host/ps4gpu-dma/pci-command-shadow-test.py	submodules/host-tests/ps4gpu-dma/pci-command-shadow-test.py
 tests/host/ps4gpu-dma/scheduler-preemption-test.py	submodules/host-tests/ps4gpu-dma/scheduler-preemption-test.py
 tests/host/ps4gpu-dma/sdio-interrupt-policy-test.py	submodules/host-tests/ps4gpu-dma/sdio-interrupt-policy-test.py
 tests/host/ps4gpu-dma/sdma-startup-reset-test.py	submodules/host-tests/ps4gpu-dma/sdma-startup-reset-test.py
