@@ -126,4 +126,3 @@ subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	gene
 subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	20432
 subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	30	3	0	20445,20590,20598
 subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	20616
-subsystems/win/win32k/user/ntuser/keyboard.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	36	10	4	0	20630,20638,20689,20707
