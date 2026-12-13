@@ -14895,7 +14895,7 @@ index 6fe65a8806..21685d36fb 100644
          add_subdirectory(it8613sensor)
      endif()
 diff --git a/drivers/storage/port/storahci/storahci.c b/drivers/storage/port/storahci/storahci.c
-index 32e514d298..0673b505f1 100644
+index 32e514d298..17661306ec 100644
 --- a/drivers/storage/port/storahci/storahci.c
 +++ b/drivers/storage/port/storahci/storahci.c
 @@ -10,6 +10,8 @@
@@ -15983,7 +15983,7 @@ index 32e514d298..0673b505f1 100644
              RtlCopyMemory(&Bar5, &Config[AHCI_PCI_ABAR_OFFSET], sizeof(Bar5));
              Bar5 &= ~0xFu;
          }
-@@ -1681,22 +2312,38 @@ AhciHwFindAdapter(
+@@ -1681,22 +2312,40 @@ AhciHwFindAdapter(
      if (Adapter->BusCount == 0)
          return SP_RETURN_NOT_FOUND;
  
@@ -15992,6 +15992,8 @@ index 32e514d298..0673b505f1 100644
 +                          (Adapter->DeviceId == AHCI_PS4_BAIKAL_AHCI_ID ||
 +                           Adapter->DeviceId == AHCI_PS4_BAIKAL_AHCI0_ID));
 +    Adapter->Polled = Adapter->Ps4Baikal;
++    if (Adapter->Polled)
++        ConfigInfo->ExtendedFlags1 |= STORPORT_EXTENDED_FLAG_POLLED_ADAPTER;
 +    Adapter->ReadOnly = Adapter->Ps4Baikal;
 +    Adapter->Dma64 = !Adapter->Ps4Baikal &&
 +                     (Adapter->Capabilities & AHCI_CAP_S64A) &&
@@ -16025,7 +16027,7 @@ index 32e514d298..0673b505f1 100644
      ConfigInfo->InterruptSynchronizationMode = InterruptSynchronizeAll;
  
      Count = 0;
-@@ -1724,7 +2371,10 @@ AhciHwFindAdapter(
+@@ -1724,7 +2373,10 @@ AhciHwFindAdapter(
  
          Address = StorPortGetPhysicalAddress(Adapter, NULL, Base, &Length);
          if (Length < AHCI_PORT_DMA_SIZE || (Address.QuadPart & (AHCI_COMMAND_LIST_SIZE - 1)) != 0 ||
@@ -16037,7 +16039,7 @@ index 32e514d298..0673b505f1 100644
          {
              return SP_RETURN_ERROR;
          }
-@@ -1749,6 +2399,10 @@ AhciHwFindAdapter(
+@@ -1749,6 +2401,10 @@ AhciHwFindAdapter(
          ASSERT(Offset <= AHCI_PORT_DMA_SIZE);
          ASSERT((Port->ReceivedFisAddress.QuadPart & (AHCI_RECEIVED_FIS_SIZE - 1)) == 0);
          ASSERT((Port->CommandTableAddress.QuadPart & 0x7F) == 0);
@@ -16129,16 +16131,18 @@ index 9830e5fb81..c28a16267f 100644
      AHCI_PORT Ports[AHCI_MAX_PORTS];
  } AHCI_ADAPTER, *PAHCI_ADAPTER;
 diff --git a/drivers/storage/port/storport/fdo.c b/drivers/storage/port/storport/fdo.c
-index ab3e097753..9f50240f00 100644
+index ab3e097753..9ca2151444 100644
 --- a/drivers/storage/port/storport/fdo.c
 +++ b/drivers/storage/port/storport/fdo.c
-@@ -167,6 +167,14 @@ PortFdoConnectInterrupt(
+@@ -167,6 +167,16 @@ PortFdoConnectInterrupt(
                                        &Affinity);
      if (!NT_SUCCESS(Status))
      {
-+        if (Status == STATUS_NOT_FOUND)
++        if (Status == STATUS_NOT_FOUND &&
++            (DeviceExtension->Miniport.PortConfig.ExtendedFlags1 &
++             STORPORT_EXTENDED_FLAG_POLLED_ADAPTER) != 0)
 +        {
-+            DPRINT1("StorPort: no interrupt resource for adapter %p, continuing in polled mode\n",
++            DPRINT1("StorPort: polled miniport adapter %p has no interrupt resource\n",
 +                    DeviceExtension);
 +            DeviceExtension->Interrupt = NULL;
 +            DeviceExtension->InterruptIrql = 0;
@@ -16147,7 +16151,7 @@ index ab3e097753..9f50240f00 100644
          DPRINT1("GetResourceListInterrupt() failed (Status 0x%08lx)\n", Status);
          return Status;
      }
-@@ -2833,6 +2841,9 @@ PortFdoPower(
+@@ -2833,6 +2843,9 @@ PortFdoPower(
          DPRINT1("Storport: adapter %p to D%u: requests drained, timeouts stopped, stopping the miniport\n",
                  DeviceExtension->Device, NewState - PowerDeviceD0);
          MiniportAdapterControl(&DeviceExtension->Miniport, ScsiStopAdapter, NULL);
@@ -19775,6 +19779,19 @@ index 4666c25637..22df7c4d76 100644
  
  if(MSVC)
      list(APPEND _wow64_i386_cmake_args -DLTCG:BOOL=${LTCG})
+diff --git a/sdk/include/ddk/storport.h b/sdk/include/ddk/storport.h
+index f61658564f..46776d4eda 100644
+--- a/sdk/include/ddk/storport.h
++++ b/sdk/include/ddk/storport.h
+@@ -3410,6 +3410,8 @@ typedef struct _PORT_CONFIGURATION_INFORMATION {
+ #endif
+ } PORT_CONFIGURATION_INFORMATION, *PPORT_CONFIGURATION_INFORMATION;
+ 
++#define STORPORT_EXTENDED_FLAG_POLLED_ADAPTER                0x00000001UL
++
+ #define STOR_ADAPTER_FEATURE_DEVICE_TELEMETRY               0x00000001
+ 
+ #define STOR_ADAPTER_FEATURE_STOP_UNIT_DURING_POWER_DOWN    0x00000002
 diff --git a/sdk/include/libernt/drivers/directx/dxgmms2.h b/sdk/include/libernt/drivers/directx/dxgmms2.h
 index d8c7c976e9..5f547a67a1 100644
 --- a/sdk/include/libernt/drivers/directx/dxgmms2.h

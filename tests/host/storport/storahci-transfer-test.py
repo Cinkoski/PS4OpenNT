@@ -20,6 +20,15 @@ source = (subprocess.check_output(["git", "show", f"{args.revision}:{directory}/
                                   cwd=args.root, text=True)
           if args.revision else (args.root / directory / "storahci.c").read_text())
 header = (args.root / directory / "storahci.h").read_text()
+fdo_source = (subprocess.check_output(
+    ["git", "show", f"{args.revision}:drivers/storage/port/storport/fdo.c"],
+    cwd=args.root, text=True)
+    if args.revision else
+    (args.root / "drivers/storage/port/storport/fdo.c").read_text())
+
+assert "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" in source
+assert "Status == STATUS_NOT_FOUND &&" in fdo_source
+assert "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" in fdo_source
 
 stubs = r"""
 #include <assert.h>
