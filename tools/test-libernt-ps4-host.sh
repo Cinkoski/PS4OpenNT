@@ -9,6 +9,8 @@ fi
 TREE="$(cd "$1" && pwd)"
 BUILD="$TREE/output-host-tests"
 
+"$(dirname "$0")/check-libernt-latest.py" "$TREE"
+
 cmake -S "$TREE/submodules/host-tests" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DHOST_TEST_MMCC=OFF \

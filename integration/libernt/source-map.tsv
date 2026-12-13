@@ -1,8 +1,6 @@
 drivers/gpu/ps4gpu	drivers/directx/ps4gpu
 drivers/gpu/ps4softgpu	drivers/directx/ps4softgpu
 drivers/gpu/ps4d3d11	dll/directx/ps4d3d11
-drivers/gpu/ps4d3d11/native_ps4video.inl	dll/directx/wine/d3d11/native_ps4video.inl
-drivers/gpu/ps4d3d11/softgpuum_ps4video.c	dll/directx/softgpuum/softgpuum_ps4video.c
 drivers/gpu/ps4ogl	dll/opengl/ps4ogl
 drivers/gpu/ps4kmt	sdk/lib/ps4kmt
 drivers/gpu/include	sdk/include/ps4
@@ -16,6 +14,7 @@ drivers/icc/include/ps4icc.h	sdk/include/libernt/drivers/ps4icc.h
 drivers/ethernet/ps4gbe.inf	media/inf/ps4gbe.inf
 drivers/icc/ps4icc.inf	media/inf/ps4icc.inf
 platform/ps4/ps4sb.inf	media/inf/ps4sb.inf
+platform/ps4/ps4pci.c	drivers/bus/pci/ps4.c
 platform/ps4/ps4restart.c	ntos/ke/amd64/ps4restart.c
 platform/ps4/ps4restart.h	sdk/include/libernt/drivers/ps4restart.h
 platform/ps4/ps4warmdma.h	sdk/include/libernt/drivers/ps4warmdma.h

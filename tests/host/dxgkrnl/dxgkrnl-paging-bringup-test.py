@@ -630,6 +630,16 @@ typedef struct {
     ULONG FirstPage, PageCount;
     PVOID Va;
 } DXGKVMM_HOST_APERTURE_RUN, *PDXGKVMM_HOST_APERTURE_RUN;
+typedef struct _DXGK_HOST_APERTURE_RUN_RECORD {
+    LIST_ENTRY ListEntry;
+    ULONG FirstPage, PageCount;
+    ULONGLONG FirstSegmentPage;
+    HANDLE hAllocation;
+} DXGK_HOST_APERTURE_RUN_RECORD, *PDXGK_HOST_APERTURE_RUN_RECORD;
+typedef struct {
+    LIST_ENTRY Runs;
+    ULONG RunCount;
+} DXGK_HOST_APERTURE_REGISTRY, *PDXGK_HOST_APERTURE_REGISTRY;
 typedef struct {
     BOOLEAN Valid, Zero;
     ULONG Segment;
@@ -641,6 +651,7 @@ typedef struct {
     BOOLEAN HostAperture;
     LARGE_INTEGER HostApertureBase;
     RTL_BITMAP HostApertureMap;
+    DXGK_HOST_APERTURE_REGISTRY HostApertureRuns;
     struct { BOOLEAN PitchAlignment, SupportsCachedCpuHostAperture; } Flags;
 } DXGKRNL_SEGMENT, *PDXGKRNL_SEGMENT;
 typedef struct {
@@ -671,6 +682,35 @@ static ULONG HostMapCalls, HostUnmapCalls, HostUnmapFailAt, HostVaUnmaps, HostAl
 static NTSTATUS HostMapStatus;
 static BOOLEAN HostVaMapFails, HostAlias;
 static unsigned char HostWindow[4 * PAGE_SIZE];
+static void DxgkHostApertureCoreInsert(PDXGK_HOST_APERTURE_REGISTRY Registry,
+                                       PDXGK_HOST_APERTURE_RUN_RECORD Record)
+{
+    if (Registry->Runs.Flink == NULL)
+        InitializeListHead(&Registry->Runs);
+    InsertTailList(&Registry->Runs, &Record->ListEntry);
+    Registry->RunCount++;
+}
+static PDXGK_HOST_APERTURE_RUN_RECORD
+DxgkHostApertureCoreRemove(PDXGK_HOST_APERTURE_REGISTRY Registry, ULONG FirstPage)
+{
+    PLIST_ENTRY Entry, Next;
+
+    if (Registry->Runs.Flink == NULL || IsListEmpty(&Registry->Runs))
+        return NULL;
+    for (Entry = Registry->Runs.Flink; Entry != &Registry->Runs; Entry = Next)
+    {
+        PDXGK_HOST_APERTURE_RUN_RECORD Record =
+            CONTAINING_RECORD(Entry, DXGK_HOST_APERTURE_RUN_RECORD, ListEntry);
+        Next = Entry->Flink;
+        if (Record->FirstPage == FirstPage)
+        {
+            RemoveEntryList(Entry);
+            Registry->RunCount--;
+            return Record;
+        }
+    }
+    return NULL;
+}
 static NTSTATUS DxgkVidMmReserveApertureRange(PDXGKRNL_ADAPTER adapter, ULONG segment, PVOID va,
                                                ULONG size, ULONG alignment, ULONGLONG cookie,
                                                PULONGLONG offset, PMDL *mdl)
@@ -2046,6 +2086,11 @@ static BOOLEAN DxgkpVidMmRoundUpPageSize(SIZE_T size, SIZE_T *rounded)
 static PVOID DxgkpVidMmAllocateBacking(PDXGKVMM_ALLOCATION allocation, SIZE_T size)
 {
     return NULL;
+}
+static VOID DxgkpVidMmPrepareBacking(PDXGKVMM_ALLOCATION allocation, SIZE_T size)
+{
+    (void)allocation;
+    (void)size;
 }
 static NTSTATUS DxgkpVidMmTransferAllocationContent(PDXGKRNL_ADAPTER adapter,
                                                     PDXGKVMM_ALLOCATION allocation, BOOLEAN upload)

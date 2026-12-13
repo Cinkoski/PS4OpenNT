@@ -1,0 +1,2 @@
+integration/libernt/patches/*.patch -whitespace
+drivers/gpu/ps4gpu/ps4gpu.inf -whitespace

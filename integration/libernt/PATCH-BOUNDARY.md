@@ -23,9 +23,7 @@ test. Device policy belongs in PS4GPU even when it is used by the same path.
 
 - SoftGPU platform engine: `drivers/gpu/ps4softgpu/`
 - GPU KMD/UMD ABI: `drivers/gpu/include/ps4_wddm_3d.h`
-- PS4 UVD runtime implementations:
-  `drivers/gpu/ps4d3d11/native_ps4video.inl` and
-  `drivers/gpu/ps4d3d11/softgpuum_ps4video.c`
+- PS4 UVD runtime implementation: `drivers/gpu/ps4d3d11/ps4d3d11.c`
 - ICC control ABI: `drivers/icc/include/ps4icc.h`
 - PS4 diagnostics and LiberNT-integrated tests: `tests/libernt/`
 - PS4 GPU design notes: `docs/ps4-gpu/`
@@ -36,14 +34,13 @@ stored as additions to `001-libernt-ps4.patch`.
 
 ## Removed as unnecessary for PS4 integration
 
-The integration no longer patches the following shared runtime areas used by
-official vendor drivers:
+The integration no longer patches the following shared runtime areas:
 
 - D3D8/D3D9
-- DXGI/DirectComposition
+- DXGI and the legacy DirectComposition HWND ABI
 - WineD3D
 - WineGStreamer
-- DXVA/FFmpeg
+- the legacy SoftGPU/FFmpeg video path
 - vkd3d shader compilation
 - D3D UMD runtime status translation
 - Win32k keyboard/window-snap behavior
@@ -85,10 +82,10 @@ into a miniport. A WDDM fix remains only while:
 
 ### User-mode bridge
 
-D3D11 and SoftGPU UMD contain only optional bridge points. The PS4 UVD
-implementation is PS4-owned and PS4KMT policies are not generic runtime
-defaults. Audio retains a generic software-volume contract; the PS4 HDA
-controller and codec behavior remain hardware gated.
+D3D11 contains only an optional linkage bridge. The PS4 UVD implementation is
+PS4-owned, and PS4KMT policies are not generic runtime defaults. Audio retains
+a generic software-volume contract; the PS4 HDA controller and codec behavior
+remain hardware gated.
 
 ## Reintroducing a shared patch
 

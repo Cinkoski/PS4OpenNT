@@ -103,10 +103,11 @@ fi
 )
 
 targets=(
-    pci usbport usbxhci sdbus mt7668 btmtksdio
-    storport storahci ps4gbe ps4icc ps4ctl
-    ps4gpu ps4ogl ps4d3d11 d3dwine dxgkrnl
-    hdaudbus hdaudio
+    pci usbport usbxhci usbhub usbstor sdbus mt7668 btmtksdio
+    storport storahci ps4gbe ps4icc ps4ctl ps4liveupdate ps4videocaps
+    ps4gpu ps4ogl ps4d3d11 d3dwine dxgkrnl dxgmms2
+    hdaudbus hdaudio mmdevapi wdmaud dwmcore win32k
+    hal/halx86/hal.dll ntos/ntoskrnl.exe
 )
 
 if ((DRIVER_ONLY)); then

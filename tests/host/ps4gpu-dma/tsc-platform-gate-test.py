@@ -49,9 +49,10 @@ typedef int32_t INT;
 #define OUT
 #define TRUE 1
 #define FALSE 0
+#define _In_
+#define _Out_
 
 static ULONG Ps4PciId;
-static ULONG64 Pstate;
 
 static void TestCpuid(INT result[4], INT leaf)
 {
@@ -68,14 +69,7 @@ static void TestCpuid(INT result[4], INT leaf)
     }
 }
 
-static ULONG64 TestReadMsr(ULONG address)
-{
-    (void)address;
-    return Pstate;
-}
-
 #define __cpuid TestCpuid
-#define __readmsr TestReadMsr
 #define PULONG ULONG *
 #define WRITE_PORT_ULONG(address, value) ((void)(address), (void)(value))
 #define READ_PORT_ULONG(address) ((void)(address), Ps4PciId)
@@ -86,23 +80,17 @@ int main(void)
 {
     ULONG64 frequency;
 
-    Pstate = 0;
     Ps4PciId = 0x12341022;
-    assert(!HalpReadAmdPstateFrequency(&frequency));
+    assert(!HalpReadPs4PstateFrequency(&frequency));
 
     Ps4PciId = 0x90A1104D;
-    assert(HalpReadAmdPstateFrequency(&frequency));
+    assert(HalpReadPs4PstateFrequency(&frequency));
     assert(frequency == 1600000000ULL);
 
     Ps4PciId = 0x90CC104D;
-    assert(HalpReadAmdPstateFrequency(&frequency));
+    assert(HalpReadPs4PstateFrequency(&frequency));
     Ps4PciId = 0x90DB104D;
-    assert(HalpReadAmdPstateFrequency(&frequency));
-
-    Pstate = (1ULL << 63);
-    Ps4PciId = 0x12341022;
-    assert(HalpReadAmdPstateFrequency(&frequency));
-    assert(frequency == 1600000000ULL);
+    assert(HalpReadPs4PstateFrequency(&frequency));
     return 0;
 }
 '''
@@ -110,7 +98,7 @@ int main(void)
 implementation = "\n\n".join(
     (
         "static BOOLEAN HalpIsPs4Southbridge(VOID);",
-        extract("HalpReadAmdPstateFrequency"),
+        extract("HalpReadPs4PstateFrequency"),
         extract("HalpPs4PciRead"),
         extract("HalpIsPs4Southbridge"),
     )

@@ -158,7 +158,10 @@ static void check_transfer(AHCI_OPERATION operation, ULONG expected, ULONG actua
     AhciCommandDone(&adapter, &port);
     assert(srb.SrbStatus == status && srb.DataTransferLength == bytes);
     assert(flushed == flushes && completed == (status != 0));
-    assert(port.ActiveKind == AhciCommandIdle && port.ActiveSrb == NULL);
+    if (operation == AhciOperationWriteThenFlush && status == 0)
+        assert(port.ActiveKind == AhciCommandSrb && port.ActiveSrb == &srb);
+    else
+        assert(port.ActiveKind == AhciCommandIdle && port.ActiveSrb == NULL);
 }
 """
 
