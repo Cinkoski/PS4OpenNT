@@ -27,8 +27,53 @@ fdo_source = (subprocess.check_output(
     (args.root / "drivers/storage/port/storport/fdo.c").read_text())
 
 assert "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" in source
+assert "Range = AhciFindAbarRange(Adapter, ConfigInfo);" in source
+assert "RtlCopyMemory(&Bar5, &Config[AHCI_PCI_ABAR_OFFSET], sizeof(Bar5));" in source
+find_adapter = re.search(
+    r"static\s+ULONG\s+NTAPI\s+AhciHwFindAdapter\((.*?)^}",
+    source,
+    re.MULTILINE | re.DOTALL,
+)
+if not find_adapter:
+    raise RuntimeError("could not find AhciHwFindAdapter")
+find_adapter = find_adapter.group(1)
+assert find_adapter.index("AhciFindAbarRange") < find_adapter.index("StorPortGetDeviceBase")
+assert "Adapter->Polled = Adapter->Ps4Baikal;" in find_adapter
+assert "Adapter->ReadOnly = Adapter->Ps4Baikal;" in find_adapter
 assert "Status == STATUS_NOT_FOUND &&" in fdo_source
 assert "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" in fdo_source
+query_relations = re.search(
+    r"PortFdoQueryBusRelations\((.*?)^}",
+    fdo_source,
+    re.MULTILINE | re.DOTALL,
+)
+if not query_relations:
+    raise RuntimeError("could not find PortFdoQueryBusRelations")
+query_relations = query_relations.group(1)
+assert "DeviceExtension->BusRescanPending = FALSE;" in query_relations
+assert query_relations.index("DeviceExtension->BusRescanPending = FALSE;") < (
+    query_relations.index("PortFdoScanBus(DeviceExtension)")
+)
+start_io = re.search(
+    r"static\s+BOOLEAN\s+NTAPI\s+AhciHwStartIo\((.*?)^}",
+    source,
+    re.MULTILINE | re.DOTALL,
+)
+if not start_io:
+    raise RuntimeError("could not find AhciHwStartIo")
+start_io = start_io.group(1)
+assert "StorPortAcquireSpinLock(Adapter, InterruptLock" in start_io
+assert "if (Adapter->Polled && Port->DeviceType != AhciDeviceNone)" in start_io
+assert "if (Adapter->ReadOnly" not in start_io
+passive_init = re.search(
+    r"static\s+BOOLEAN\s+NTAPI\s+AhciPassiveInitialize\((.*?)^}",
+    source,
+    re.MULTILINE | re.DOTALL,
+)
+if not passive_init:
+    raise RuntimeError("could not find AhciPassiveInitialize")
+passive_init = passive_init.group(1)
+assert "AhciStartPorts(DeviceExtension, TRUE)" in passive_init
 
 stubs = r"""
 #include <assert.h>
@@ -50,8 +95,8 @@ stubs = r"""
 #define SCSI_SENSE_ILLEGAL_REQUEST 5
 #define SCSI_ADSENSE_ILLEGAL_BLOCK 0x21
 typedef bool BOOLEAN;
-typedef uint8_t UCHAR, *PUCHAR;
-typedef uint32_t ULONG, *PULONG;
+typedef uint8_t *PUCHAR;
+typedef uint32_t *PULONG;
 typedef uint64_t ULONGLONG;
 typedef struct { UCHAR Cdb[16], CdbLength, SrbStatus; ULONG DataTransferLength; }
     SCSI_REQUEST_BLOCK, *PSCSI_REQUEST_BLOCK;

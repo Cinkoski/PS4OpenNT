@@ -208,10 +208,9 @@ PciPs4GetCommand(
     {
         USHORT Command = 0;
 
-        if (View == PS4_VIEW_XHCI0)
-            HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot,
-                                  &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command),
-                                  sizeof(Command));
+        HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot,
+                              &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command),
+                              sizeof(Command));
         State = InterlockedCompareExchange(&PciPs4CommandState[View - 1],
                                            (LONG)Command, -1);
         if (State == -1)
@@ -309,9 +308,9 @@ PciPs4FilterRead(
 
     ULONG BarBase = (View == PS4_VIEW_AHCI) ? 0x18 : 0x20;
 
+    Size = HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot, Buffer, Offset, Size);
     if (View == PS4_VIEW_XHCI1 || View == PS4_VIEW_AHCI)
     {
-        Size = HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot, Buffer, Offset, Size);
         RtlFillMemory(Bar, sizeof(Bar), 0);
         if (Offset < 0x18 && Offset + Size > 0x10)
             HalGetBusDataByOffset(PCIConfiguration, 0, RealSlot, Bar, BarBase, sizeof(Bar));

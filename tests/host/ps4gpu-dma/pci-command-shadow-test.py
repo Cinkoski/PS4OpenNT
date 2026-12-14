@@ -22,6 +22,9 @@ fdo_source = (args.root / "drivers/bus/pci/fdo.c").read_text()
 assert "PciPs4ScanFunctions" in source
 assert "PciPs4ScanFunctions(" in pci_header
 assert "PciPs4ScanFunctions(Bus, SlotNumber.u.AsULONG)" in fdo_source
+filter_read = source.index("PciPs4FilterRead(")
+filter_read_end = source.index("\nBOOLEAN\nPciPs4FilterWrite(", filter_read)
+assert "Size = HalGetBusDataByOffset" in source[filter_read:filter_read_end]
 
 
 def extract(name):
@@ -177,6 +180,13 @@ static ULONG HalSetBusDataByOffset(int type, ULONG bus, ULONG slot, const void *
 int main(void)
 {
     InitialPhysical = 0x0006;
+    assert(PciPs4GetCommand(PS4_VIEW_XHCI0, 0) == 0x0006);
+    assert(PciPs4GetCommand(2, 0) == 0x0006);
+    assert(PciPs4GetCommand(3, 0) == 0x0006);
+
+    for (int View = PS4_VIEW_XHCI0; View <= 3; ++View)
+        PciPs4CommandState[View - 1] = -1;
+
     assert(PciPs4SetCommand(PS4_VIEW_XHCI0, 0, 0) == 0);
     assert(WrittenPhysical == 0);
 

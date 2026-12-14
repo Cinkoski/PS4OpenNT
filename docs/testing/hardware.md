@@ -39,4 +39,13 @@ python3 install-usb.py /path/to/LiberNT-usb.img \
   --dry-run
 ```
 
-The non-dry-run form is the destructive action and must be treated as deployment, not validation.
+Run the same command with `sudo` and without `--dry-run` to deploy. The installer
+unmounts the target partitions, clears stale partition metadata at both ends of
+the disk, writes and reads back the whole image, waits for UDisks to republish
+the new partitions, expands NTFS, and restores the `UTNL` MBR signature. If an
+earlier run completed the write but failed during resize, rerun the command: it
+detects the verified write and resumes finalization without rewriting the disk.
+
+The non-dry-run form is the destructive action and must be treated as
+deployment, not validation. The image directory must be outside the target
+SSD, and must contain both `SHA256SUMS.txt` and `build-known_hosts`.
