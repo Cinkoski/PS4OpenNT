@@ -33,7 +33,8 @@ typedef unsigned short USHORT;
 typedef unsigned int ULONG, UINT;
 typedef int LONG, NTSTATUS;
 typedef long long LONG64, LONGLONG;
-typedef unsigned long long ULONGLONG, ULONG64, SIZE_T, ULONG_PTR;
+typedef unsigned long long ULONG64;
+typedef unsigned long long ULONGLONG, SIZE_T, ULONG_PTR;
 typedef void VOID, *PVOID;
 typedef const char *PCSTR;
 typedef ULONG D3DKMT_HANDLE, D3DDDI_VIDEO_PRESENT_SOURCE_ID;
@@ -42,10 +43,13 @@ typedef PVOID HANDLE;
 #define FALSE 0
 #define NULL ((void *)0)
 #define _In_
+#define _Out_
 #define _In_opt_
 #define _Inout_
 #define _In_reads_opt_(x)
-#define _Out_
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define DWM_PRESENT_MAX_MOVES 8u
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define RtlZeroMemory(p, n) memset((p), 0, (n))
 #define STATUS_SUCCESS ((NTSTATUS)0)
@@ -56,22 +60,19 @@ typedef PVOID HANDLE;
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184)
 #define STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE ((NTSTATUS)0xC023002E)
 #define STATUS_GRAPHICS_PRESENT_OCCLUDED ((NTSTATUS)0x401E0006)
+#define STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE ((NTSTATUS)0xC01E0342)
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
 #define D3DDDI_FLIPINTERVAL_IMMEDIATE 0
 #define DXGK_DIRTY_RECT_SLOTS 16
 #define DXGK_PRESENT_TRACE_LOG_LIMIT 32
 #define DXGK_PRESENT_TRACE_SLOW_US 20000ULL
-#define DWM_PRESENT_MAX_MOVES 8u
-#define min(a, b) ((a) < (b) ? (a) : (b))
-#define max(a, b) ((a) > (b) ? (a) : (b))
 #define DXGKRNL_TRACE(...) ((void)0)
 static int Failures;
 #define ASSERT(x) do { if (!(x)) { printf("assertion failed: %s\n", #x); Failures++; } } while (0)
 typedef struct { LONG left, top, right, bottom; } RECT, RECTL;
-typedef struct { LONG x, y; } POINT, POINTL;
-typedef struct { POINTL SourcePoint; RECTL DestRect; } DWM_MOVE_RECT;
-typedef struct { POINT SourcePoint; RECT DestRect; } D3DKMT_MOVE_RECT;
-typedef struct { BOOLEAN UseDodLayout, IsDisplayOnlyDriver; } MINIPORT_CONTEXT;
+typedef struct { LONG x, y; } POINTL;
+typedef struct { POINTL SourcePoint; RECTL DestRect; } DWM_MOVE_RECT, D3DKMT_MOVE_RECT;
+typedef struct { BOOLEAN UseDodLayout; BOOLEAN IsDisplayOnlyDriver; } MINIPORT_CONTEXT;
 typedef struct { MINIPORT_CONTEXT *MiniportContext; } DXGKRNL_ADAPTER, *PDXGKRNL_ADAPTER;
 typedef struct
 {
@@ -126,13 +127,14 @@ static BOOLEAN DxgkpBootLogHoldsDisplay(void) { return FALSE; }
 static NTSTATUS DxgkpAcquireSharedSurfaceSnapshot(PDXGKRNL_ADAPTER a, PDXGKRNL_SHARED_SURFACE_SNAPSHOT s) { (void)a; *s = Current; return STATUS_SUCCESS; }
 static void DxgkpReleaseSharedSurfaceSnapshot(PDXGKRNL_SHARED_SURFACE_SNAPSHOT s) { (void)s; }
 static NTSTATUS DxgkpCallMiniportShadowPresent(PDXGKRNL_ADAPTER a, DXGKARG_PRESENT_DISPLAYONLY *p, BOOLEAN *h) { (void)a; (void)p; MiniportPresents++; *h = FALSE; return STATUS_NOT_SUPPORTED; }
-static NTSTATUS DxgkpPresentDisplayOnlyToSharedPrimary(PDXGKRNL_ADAPTER a, PDXGKRNL_SHARED_SURFACE_SNAPSHOT s, DXGKARG_PRESENT_DISPLAYONLY *p, ULONGLONG g) { (void)a; (void)s; (void)p; (void)g; SharedPrimaryPresents++; return STATUS_SUCCESS; }
+static NTSTATUS DxgkpPresentDisplayOnlyToSharedPrimary(PDXGKRNL_ADAPTER a, PDXGKRNL_SHARED_SURFACE_SNAPSHOT s, DXGKARG_PRESENT_DISPLAYONLY *p, ULONG64 g) { (void)a; (void)s; (void)p; (void)g; SharedPrimaryPresents++; return STATUS_SUCCESS; }
+static ULONG64 DxgkVidPnGetCompositorGeneration(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID id) { (void)a; (void)id; return 0; }
 static NTSTATUS DxgkpBlitShadowToGop(PDXGKRNL_ADAPTER a, PDXGKRNL_SHARED_SURFACE_SNAPSHOT s, RECT *r) { (void)a; (void)s; (void)r; GopBlits++; return STATUS_SUCCESS; }
+static BOOLEAN DxgkPostDisplayCoreFirmwareScanout(BOOLEAN DisplayOnlyDriver, BOOLEAN VidPnCommitted) { return DisplayOnlyDriver || !VidPnCommitted; }
 static void DxgkPresentAccountFrame(PDXGKRNL_ADAPTER a, ULONG id) { (void)a; (void)id; }
 static NTSTATUS DxgkVidPnAcquireScanoutLease(PDXGKRNL_ADAPTER a, PVOID d, ULONG id, PVOID w, ULONGLONG g, BOOLEAN *p) { (void)a; (void)d; (void)id; (void)w; (void)g; Leases++; *p = FALSE; return STATUS_SUCCESS; }
 static void DxgkVidPnReleaseScanoutLease(void) { }
 static NTSTATUS DxgkVidMmReferenceAllocation(HANDLE h, PDXGKRNL_ADAPTER a, PVOID d, PVOID *o) { (void)a; (void)d; *o = h; return STATUS_SUCCESS; }
-static ULONGLONG DxgkVidPnGetCompositorGeneration(PDXGKRNL_ADAPTER a, D3DDDI_VIDEO_PRESENT_SOURCE_ID id) { (void)a; (void)id; return 0; }
 '''
 
 harness = r'''
@@ -200,7 +202,6 @@ int main(void)
 '''
 
 program = fixture
-program += 'static ' + extract('postdisplay_core.h', 'DxgkPostDisplayCoreFirmwareScanout', '')
 program += extract('display.c', 'DxgkpClipMove')
 program += extract('display.c', 'DxgkpPresentSourceRects')
 program += extract('present.c', 'DxgkpPrepareDetachedDesktopPresent')

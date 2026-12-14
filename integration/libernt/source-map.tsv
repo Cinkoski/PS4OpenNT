@@ -22,8 +22,11 @@ tests/host/dxgkrnl/CMakeLists.txt	submodules/host-tests/dxgkrnl/CMakeLists.txt
 tests/host/dxgkrnl/dxgkrnl-detached-desktop-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-detached-desktop-test.py
 tests/host/dxgkrnl/dxgkrnl-paging-bringup-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-paging-bringup-test.py
 tests/host/dxgkrnl/dxgkrnl-physical-reclaim-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-physical-reclaim-test.py
+tests/host/dxgkrnl/dxgkrnl-present-mapping-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-present-mapping-test.py
 tests/host/dxgkrnl/dxgkrnl-present-gpuva-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-present-gpuva-test.py
 tests/host/dxgkrnl/dxgkrnl-primary-placement-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-primary-placement-test.py
+tests/host/dxgkrnl/dxgkrnl-boot-window-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-boot-window-test.py
+tests/host/dxgkrnl/vidsch-fault-reset-test.py	submodules/host-tests/dxgkrnl/vidsch-fault-reset-test.py
 tests/host/dxgkrnl/dxgkrnl-vidmm-wc-copy-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-vidmm-wc-copy-test.py
 tests/host/dxva2/CMakeLists.txt	submodules/host-tests/dxva2/CMakeLists.txt
 tests/host/dxva2/copy_nv12_test.c.in	submodules/host-tests/dxva2/copy_nv12_test.c.in
@@ -91,6 +94,8 @@ tests/host/ps4gpu-dto-test.py	submodules/host-tests/ps4gpu-dto-test.py
 tests/host/ps4gpu-hpd-test.py	submodules/host-tests/ps4gpu-hpd-test.py
 tests/host/storport/storahci-transfer-test.py	submodules/host-tests/storport/storahci-transfer-test.py
 tests/host/usb/usbstor-csw-test.py	submodules/host-tests/usb/usbstor-csw-test.py
+tests/host/usb/xhci-dma-mapping-test.py	submodules/host-tests/usb/xhci-dma-mapping-test.py
+tests/host/usb/usbport-shutdown-resume-test.py	submodules/host-tests/usb/usbport-shutdown-resume-test.py
 tests/libernt/base/applications/cmdutils/CMakeLists.txt	base/applications/cmdutils/CMakeLists.txt
 tests/libernt/base/applications/cmdutils/d3dfeat/d3dfeat.c	base/applications/cmdutils/d3dfeat/d3dfeat.c
 tests/libernt/base/applications/cmdutils/wddmuitest/damage_probe.h	base/applications/cmdutils/wddmuitest/damage_probe.h

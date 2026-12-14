@@ -16,6 +16,12 @@ parser.add_argument("--cc", required=True)
 args = parser.parse_args()
 
 source = (args.root / "drivers/bus/pci/ps4.c").read_text()
+pci_header = (args.root / "drivers/bus/pci/pci.h").read_text()
+fdo_source = (args.root / "drivers/bus/pci/fdo.c").read_text()
+
+assert "PciPs4ScanFunctions" in source
+assert "PciPs4ScanFunctions(" in pci_header
+assert "PciPs4ScanFunctions(Bus, SlotNumber.u.AsULONG)" in fdo_source
 
 
 def extract(name):
@@ -25,6 +31,85 @@ def extract(name):
         raise RuntimeError(f"could not find {name}")
     return match.group()
 
+
+read_start = pci_header.index("static __inline ULONG\nPciHalReadConfig(")
+read_end = pci_header.index("\nstatic __inline ULONG\nPciHalWriteConfig(", read_start)
+read_implementation = pci_header[read_start:read_end]
+
+read_fixture = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef uint16_t USHORT;
+typedef uint32_t ULONG;
+typedef void *PVOID;
+
+#define _In_
+#define _Out_writes_bytes_(x)
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define PCIConfiguration 0
+
+static ULONG HalReadLength;
+static unsigned HalReads;
+static unsigned FilterReads;
+static ULONG FilterBus;
+static ULONG FilterSlot;
+static ULONG FilterSize;
+
+static ULONG
+HalGetBusDataByOffset(int type, ULONG bus, ULONG slot, PVOID buffer,
+                      ULONG offset, ULONG length)
+{
+    (void)type;
+    (void)bus;
+    (void)slot;
+    (void)offset;
+    ++HalReads;
+    assert(length == 4);
+    memset(buffer, 0xA5, length);
+    return HalReadLength;
+}
+
+static ULONG
+PciPs4FilterRead(ULONG bus, ULONG slot, PVOID buffer, ULONG offset, ULONG size)
+{
+    (void)offset;
+    ++FilterReads;
+    FilterBus = bus;
+    FilterSlot = slot;
+    FilterSize = size;
+    assert(size <= 4);
+    if (size)
+        assert(*(uint8_t *)buffer == 0xA5);
+    memset(buffer, 0x5A, size);
+    return size;
+}
+
+/* READ_IMPLEMENTATION */
+
+int main(void)
+{
+    uint32_t value = 0;
+
+    HalReadLength = 4;
+    assert(PciHalReadConfig(1, 7, 11, &value, 16, sizeof(value)) == 4);
+    assert(HalReads == 1 && FilterReads == 1);
+    assert(FilterBus == 7 && FilterSlot == 11 && FilterSize == 4);
+    assert(value == 0x5A5A5A5A);
+
+    HalReadLength = 2;
+    assert(PciHalReadConfig(0, 9, 13, &value, 20, sizeof(value)) == 2);
+    assert(HalReads == 2 && FilterReads == 2);
+    assert(FilterBus == 9 && FilterSlot == 13 && FilterSize == 2);
+
+    HalReadLength = 0;
+    assert(PciHalReadConfig(0, 0, 1, &value, 0, sizeof(value)) == 0);
+    assert(HalReads == 3 && FilterReads == 3 && FilterSize == 0);
+    return 0;
+}
+'''
 
 fixture = r'''
 #include <assert.h>
@@ -106,6 +191,18 @@ int main(void)
 implementation = "\n\n".join((extract("PciPs4GetCommand"),
                               extract("PciPs4SetCommand")))
 with tempfile.TemporaryDirectory() as directory:
+    read_path = Path(directory) / "pci-config-read.c"
+    read_binary = Path(directory) / "pci-config-read"
+    read_path.write_text(
+        read_fixture.replace("/* READ_IMPLEMENTATION */", read_implementation)
+    )
+    subprocess.run(
+        [args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+         str(read_path), "-o", str(read_binary)],
+        check=True,
+    )
+    subprocess.run([str(read_binary)], check=True)
+
     source_path = Path(directory) / "pci-command-shadow.c"
     binary_path = Path(directory) / "pci-command-shadow"
     source_path.write_text(fixture.replace("/* IMPLEMENTATION */", implementation))
@@ -117,4 +214,4 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([str(binary_path)], check=True)
 
 assert "Value |= PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER" not in source
-print("PASS: virtual PCI command states publish the union of active views")
+print("PASS: PCI reads pass through HAL and virtual commands share active views")

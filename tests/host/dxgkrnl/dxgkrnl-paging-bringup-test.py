@@ -1314,30 +1314,30 @@ static void TestPresentMappingPins(void)
     InitializeListHead(&Process.GpuVaPinList);
     InsertTailList(&Process.GpuVaRangeList, &Ranges[0].RangeListEntry);
     InsertTailList(&Process.GpuVaRangeList, &Ranges[1].RangeListEntry);
-    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, &Logical, &Backing, TRUE, &Address) &&
+    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, 0, &Logical, &Backing, TRUE, &Address) &&
           Address == 0 && IsListEmpty(&Process.GpuVaPinList),
           "a destination may not borrow a span with a read-only tail");
-    Check(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, &Logical, &Backing, FALSE, &Address) &&
+    Check(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, 0, &Logical, &Backing, FALSE, &Address) &&
           Address == 0x1000 && DxgkGpuVaAllocationHasTrackedPins(&Process, &Logical),
           "a source can borrow a contiguous split mapping and retains its logical identity");
     DxgkGpuVaUnpinTrackedRange(&Process, Address, Backing.Size);
     Ranges[1].Protection.Write = TRUE;
     Ranges[1].Binding = &Bindings[1];
-    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, &Logical, &Backing, TRUE, &Address),
+    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, 0, &Logical, &Backing, TRUE, &Address),
           "a cached address cannot mix logical aliases even with the same handle and backing");
     Ranges[1].Binding = &Bindings[2];
-    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, &Logical, &Backing, TRUE, &Address),
+    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, 0, &Logical, &Backing, TRUE, &Address),
           "a cached address cannot include a slice remapped onto another backing");
     Ranges[1].Binding = &Bindings[0];
     Ranges[1].AllocationOffset = 0;
-    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, &Logical, &Backing, TRUE, &Address) &&
+    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, 0, &Logical, &Backing, TRUE, &Address) &&
           IsListEmpty(&Process.GpuVaPinList),
           "a repeating offset is not a linear mapping and failure leaves no partial pins");
     Ranges[1].AllocationOffset = 0x1000;
-    Check(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, &Logical, &Backing, TRUE, &Address),
+    Check(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, 0, &Logical, &Backing, TRUE, &Address),
           "a complete writable mapping is accepted at the cached address");
     Logical.Destroying = TRUE;
-    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, &Logical, &Backing, TRUE, &Address) &&
+    Check(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x1000, 0, &Logical, &Backing, TRUE, &Address) &&
           DxgkGpuVaAllocationHasTrackedPins(&Process, &Logical),
           "destruction blocks new Present pins but observes the pending pass");
     DxgkGpuVaUnpinTrackedRange(&Process, 0x1000, Backing.Size);

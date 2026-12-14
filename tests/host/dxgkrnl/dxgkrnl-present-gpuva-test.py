@@ -107,6 +107,7 @@ typedef struct TestAllocation {
     HANDLE MiniportDeviceHandle;
     D3DKMT_HANDLE Handle;
     ULONGLONG Size;
+    D3DGPU_VIRTUAL_ADDRESS CreationGpuVirtualAddress;
     FAST_MUTEX ResidencyLock;
     PVOID ResidencyTransactionOwner;
     struct TestAllocation *BackingAllocation;
@@ -399,7 +400,7 @@ int main(void)
     FlushStatus = WriteStatus = STATUS_SUCCESS;
     assert(DxgkVidMmMapVirtualPresentAllocation(&Backing, &Logical, &Physical, (HANDLE)1, TRUE, &Address) == STATUS_SUCCESS);
     assert(Backing.DataMappingCount == 1 && !Backing.DataMappings[0].Borrowed && !Backing.DataMappings[0].Retiring);
-    assert(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, &Logical, &Physical, TRUE, &Base));
+    assert(!DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0, 0, &Logical, &Physical, TRUE, &Base));
     DxgkVidMmUnpinVirtualDmaBufferMappings(&Backing);
     assert(DxgkGpuVaInvalidateAllocation(&Adapter, &Process, &Logical) == STATUS_SUCCESS);
     FirstSequence = Process.GpuVaDetachSequence;
@@ -455,7 +456,7 @@ int main(void)
     Reset();
     MakePublic(0x2000, Physical.Size, &Logical);
     MakePublic(0x4000, Physical.Size, &Alias);
-    assert(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x4000, &Alias, &Physical, FALSE, &Address));
+    assert(DxgkGpuVaPinPresentMapping(&Adapter, &Process, 0x4000, 0, &Alias, &Physical, FALSE, &Address));
     Logical.Destroying = TRUE;
     ClearStatus = STATUS_IO_TIMEOUT;
     assert(DxgkGpuVaInvalidateAllocation(&Adapter, &Process, &Logical) == STATUS_IO_TIMEOUT);

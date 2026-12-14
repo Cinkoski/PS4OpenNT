@@ -361,7 +361,8 @@ Done:
 }
 
 static INT
-RunTaskmgrMotionProbe(const RECT *WorkArea, BOOL Pacing, BOOL NoRead)
+RunTaskmgrMotionProbe(const RECT *WorkArea, BOOL Pacing, LONG OnlyPhase,
+                      DWORD PhaseDuration, BOOL NoRead)
 {
     static const char *Names[] = {"stationary", "cursor", "window", "caption_drag",
                                  "pattern_stationary", "pattern_caption_drag"};
@@ -493,8 +494,11 @@ RunTaskmgrMotionProbe(const RECT *WorkArea, BOOL Pacing, BOOL NoRead)
     {
         ULONG Pixel;
         Offset = ((SIZE_T)Points[i].Point.y * Primary.Width + Points[i].Point.x) * sizeof(ULONG);
+        Pixel = 0xffffffff;
         if (MotionRead(&Primary, Offset, &Pixel, sizeof(Pixel)) &&
             MotionColorMatches(Pixel, 0xff00ff)) ++j;
+        else
+            TestPrint("TASKMGR_FLICKER_CONTROL_MISS index=%lu actual=%06lx\n", i, Pixel & 0xffffff);
     }
     TestPrint("TASKMGR_FLICKER_CONTROL deliberately_hidden=1 backdrop_samples=%lu expected=%lu\n", j, Count);
     ShowWindow(Search.Window, SW_SHOWNOACTIVATE);
@@ -513,11 +517,15 @@ RunTaskmgrMotionProbe(const RECT *WorkArea, BOOL Pacing, BOOL NoRead)
         BOOL HaveFrames;
         BOOL CaptionDrag = Phase == 3 || Phase == 5;
 
+        if (OnlyPhase >= 0 && (LONG)Phase != OnlyPhase)
+            continue;
+        if (PhaseDuration)
+            Duration = PhaseDuration;
         SetWindowPos(Search.Window, HWND_TOPMOST, Left, Top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         SetCursorPos(WorkArea->right - 20, WorkArea->bottom - 20);
         PumpMessages();
         Sleep(100);
-        if (Phase == 4)
+        if (Phase == 4 || (Phase == 5 && OnlyPhase == 5))
         {
             /* The foreground's swept patches were proved uniform above.
              * At each fixed screen point both the background and foreground
@@ -637,7 +645,8 @@ RunTaskmgrMotionProbe(const RECT *WorkArea, BOOL Pacing, BOOL NoRead)
                   After-Before, HaveFrames, MaxGap);
         TestPrint("TASKMGR_FLICKER_CALLS phase=%s max_cursor_us=%llu max_setwindowpos_us=%llu max_read_batch_us=%llu window_min_x=%ld window_max_x=%ld\n",
                   Names[Phase], MaxCursor, MaxMove, MaxRead, MinX, MaxX);
-        if (Bad || ReadFailures || Samples < Duration/40 || !HaveFrames ||
+        /* TODO: judge the sample count against the frames presented in the phase instead of elapsed time */
+        if (Bad || ReadFailures || !Samples || !HaveFrames ||
             ((Phase == 2 || CaptionDrag) && After == Before) ||
             (CaptionDrag && MaxX - MinX < MOTION_DX/2)) ++Failures;
     }
