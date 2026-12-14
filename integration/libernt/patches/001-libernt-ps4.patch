@@ -1055,7 +1055,7 @@ diff --git a/drivers/bus/pci/pci.h b/drivers/bus/pci/pci.h
 index e0646cfda7..27d518ee65 100644
 --- a/drivers/bus/pci/pci.h
 +++ b/drivers/bus/pci/pci.h
-@@ -261,6 +261,28 @@ PciIsBusInRange(
+@@ -261,6 +261,33 @@ PciIsBusInRange(
      return TRUE;
  }
  
@@ -1067,6 +1067,11 @@ index e0646cfda7..27d518ee65 100644
 +    _Inout_updates_bytes_(Size) PVOID Buffer,
 +    _In_ ULONG Offset,
 +    _In_ ULONG Size);
++
++BOOLEAN
++PciPs4ScanFunctions(
++    _In_ ULONG BusNumber,
++    _In_ ULONG SlotNumber);
 +
 +BOOLEAN
 +PciPs4FilterWrite(
@@ -1084,7 +1089,7 @@ index e0646cfda7..27d518ee65 100644
  static __inline ULONG
  PciHalReadConfig(
      _In_ USHORT Segment,
-@@ -279,12 +301,7 @@ PciHalReadConfig(
+@@ -279,12 +306,15 @@ PciHalReadConfig(
                                         Length);
  #else
      UNREFERENCED_PARAMETER(Segment);
@@ -1094,11 +1099,19 @@ index e0646cfda7..27d518ee65 100644
 -                                 Buffer,
 -                                 Offset,
 -                                 Length);
-+    return PciPs4FilterRead(BusNumber, SlotNumber, Buffer, Offset, Length);
++    ULONG Size;
++
++    Size = HalGetBusDataByOffset(PCIConfiguration,
++                                 BusNumber,
++                                 SlotNumber,
++                                 Buffer,
++                                 Offset,
++                                 Length);
++    return PciPs4FilterRead(BusNumber, SlotNumber, Buffer, Offset, Size);
  #endif
  }
  
-@@ -306,6 +323,8 @@ PciHalWriteConfig(
+@@ -306,6 +331,8 @@ PciHalWriteConfig(
                                         Length);
  #else
      UNREFERENCED_PARAMETER(Segment);
@@ -1107,6 +1120,19 @@ index e0646cfda7..27d518ee65 100644
      return HalSetBusDataByOffset(PCIConfiguration,
                                   BusNumber,
                                   SlotNumber,
+diff --git a/drivers/bus/pci/fdo.c b/drivers/bus/pci/fdo.c
+--- a/drivers/bus/pci/fdo.c
++++ b/drivers/bus/pci/fdo.c
+@@ -187,7 +187,8 @@ FdoEnumerateDevices(
+ 
+             /* Skip to next device if the current one is not a multifunction device */
+             if ((FunctionNumber == 0) &&
+-                ((PciConfig.HeaderType & 0x80) == 0))
++                ((PciConfig.HeaderType & 0x80) == 0) &&
++                !PciPs4ScanFunctions(Bus, SlotNumber.u.AsULONG))
+             {
+                 break;
+             }
 diff --git a/drivers/bus/pci/pcidef.h b/drivers/bus/pci/pcidef.h
 index b67e02d570..660b5c4399 100644
 --- a/drivers/bus/pci/pcidef.h
@@ -4084,7 +4110,7 @@ index 338b1cf206..4e50a1c381 100644
  NTSTATUS
  DxgkGpuVaPlanMap(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PDXGKRNL_PROCESS Process, _In_opt_ PDXGKVMM_ALLOCATION Allocation, _In_ ULONGLONG AllocationOffset, _In_ D3DGPU_VIRTUAL_ADDRESS BaseAddress, _In_ D3DGPU_VIRTUAL_ADDRESS MinAddress, _In_ D3DGPU_VIRTUAL_ADDRESS MaxAddress, _In_ ULONGLONG SizeInBytes, _In_ D3DDDIGPUVIRTUALADDRESS_PROTECTION_TYPE Protection, _Out_ D3DGPU_VIRTUAL_ADDRESS *OutAddress);
  
-@@ -3123,31 +3185,51 @@ DxgkGpuVaPinRange(
+@@ -3123,31 +3185,52 @@ DxgkGpuVaPinRange(
      _In_ ULONGLONG Size);
  
  BOOLEAN
@@ -4138,6 +4164,7 @@ index 338b1cf206..4e50a1c381 100644
 -    _In_ ULONGLONG Size,
 -    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
++    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ PDXGKVMM_ALLOCATION Logical,
 +    _In_ PDXGKVMM_ALLOCATION Backing,
 +    _In_ BOOLEAN Write,
@@ -6177,7 +6204,7 @@ index b6b0385e88..a9370f90d7 100644
      if (Pinned != NULL)
          *Pinned = Valid;
      ExReleaseFastMutex(&Process->GpuVaLock);
-@@ -5579,76 +6050,281 @@ DxgkGpuVaPinRange(
+@@ -5579,76 +6050,293 @@ DxgkGpuVaPinRange(
  }
  
  /* Some miniports interpret Commands using their private command payload.
@@ -6414,6 +6441,7 @@ index b6b0385e88..a9370f90d7 100644
 +    _In_ PDXGKRNL_ADAPTER Adapter,
 +    _In_ PDXGKRNL_PROCESS Process,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
++    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ PDXGKVMM_ALLOCATION Logical,
 +    _In_ PDXGKVMM_ALLOCATION Backing,
 +    _In_ BOOLEAN Write,
@@ -6421,6 +6449,7 @@ index b6b0385e88..a9370f90d7 100644
 +{
 +    PLIST_ENTRY Head;
 +    PLIST_ENTRY Entry;
++    D3DGPU_VIRTUAL_ADDRESS FallbackAddress = 0;
 +
 +    PAGED_CODE();
 +    *OutAddress = 0;
@@ -6441,9 +6470,19 @@ index b6b0385e88..a9370f90d7 100644
 +                continue;
 +            if (!GpuVaPresentMappingMatches(Head, Entry, Range->GpuVirtualAddress, Logical, Backing, Write))
 +                continue;
++            if (Address == 0 && Range->GpuVirtualAddress == CreationAddress)
++            {
++                FallbackAddress = Range->GpuVirtualAddress;
++                continue;
++            }
 +            if (GpuVaPinAcquire(Process, Range->GpuVirtualAddress, Backing->Size, TRUE))
 +                *OutAddress = Range->GpuVirtualAddress;
 +            break;
++        }
++        if (*OutAddress == 0 && FallbackAddress != 0 &&
++            GpuVaPinAcquire(Process, FallbackAddress, Backing->Size, TRUE))
++        {
++            *OutAddress = FallbackAddress;
 +        }
 +    }
 +    ExReleaseFastMutex(&Process->GpuVaLock);
@@ -8531,7 +8570,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status;
      ULONG Index;
  
-@@ -1746,32 +1818,42 @@ DxgkVidMmMapVirtualPresentAllocation(
+@@ -1746,32 +1818,44 @@ DxgkVidMmMapVirtualPresentAllocation(
          Allocation == NULL || OutAddress == NULL)
          return STATUS_INVALID_PARAMETER;
  
@@ -8546,7 +8585,9 @@ index c546a0692d..d1600b2385 100644
 +        NT_SUCCESS(DxgkVidMmAcquireGpuVaBindingReferences(UserAllocationHandle, Device->Adapter, Device->ProcessRecord, &UserLogical, &UserBacking)))
 +    {
 +        if (UserBacking == Allocation)
-+            (VOID)DxgkGpuVaPinPresentMapping(Device->Adapter, Device->ProcessRecord, 0, UserLogical, Allocation, Write, &UserAddress);
++            (VOID)DxgkGpuVaPinPresentMapping(Device->Adapter, Device->ProcessRecord, 0,
++                                             Allocation->CreationGpuVirtualAddress,
++                                             UserLogical, Allocation, Write, &UserAddress);
 +        DxgkVidMmDereferenceAllocation(UserBacking);
 +        DxgkVidMmDereferenceLogicalAllocation(UserLogical);
 +    }

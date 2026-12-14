@@ -96,6 +96,21 @@ PciPs4IsPs4(VOID)
     return State > 0;
 }
 
+BOOLEAN
+PciPs4ScanFunctions(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber)
+{
+    PCI_SLOT_NUMBER Slot;
+
+    Slot.u.AsULONG = SlotNumber;
+    return BusNumber == 0 &&
+           Slot.u.bits.DeviceNumber == PS4_SB_DEVICE &&
+           Slot.u.bits.FunctionNumber == 0 &&
+           PciPs4IsPs4() &&
+           PciPs4RawId(0, PciPs4Slot(PS4_SB_DEVICE, PS4_SB_XHCI_FUNCTION)) == PS4_SB_XHCI_ID;
+}
+
 static BOOLEAN
 PciPs4IsSonyAlias(
     _In_ ULONG BusNumber,
