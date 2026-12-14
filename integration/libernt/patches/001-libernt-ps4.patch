@@ -1,5 +1,5 @@
 diff --git a/base/system/dwm/dwm.c b/base/system/dwm/dwm.c
-index 1f2a05f7de..4726b06e63 100644
+index 1f2a05f7ded..4726b06e637 100644
 --- a/base/system/dwm/dwm.c
 +++ b/base/system/dwm/dwm.c
 @@ -5118,6 +5118,7 @@ DwmComposeLoop(HANDLE hStopEvent)
@@ -71,7 +71,7 @@ index 1f2a05f7de..4726b06e63 100644
                          continue;
                      }
 diff --git a/base/system/dwm/dxsurface.c b/base/system/dwm/dxsurface.c
-index 4edd9b654b..8107cd4610 100644
+index 4edd9b654be..8107cd46106 100644
 --- a/base/system/dwm/dxsurface.c
 +++ b/base/system/dwm/dxsurface.c
 @@ -782,9 +782,6 @@ DwmDxHoldFrames(const DWM_WIN *Windows, ULONG Count)
@@ -85,7 +85,7 @@ index 4edd9b654b..8107cd4610 100644
      {
          const DWM_WIN *Window = &Windows[Index];
 diff --git a/base/system/dwm/gpucomp.c b/base/system/dwm/gpucomp.c
-index a888e522d7..2e0cebed69 100644
+index a888e522d75..2e0cebed69a 100644
 --- a/base/system/dwm/gpucomp.c
 +++ b/base/system/dwm/gpucomp.c
 @@ -1579,6 +1579,18 @@ DwmGpuComposeClientCopiesRetired(void)
@@ -108,7 +108,7 @@ index a888e522d7..2e0cebed69 100644
  DwmGpuComposeSupportsPointer(void)
  {
 diff --git a/base/system/dwm/gpucomp.h b/base/system/dwm/gpucomp.h
-index 80a6981cad..1e180c29c2 100644
+index 80a6981cad5..1e180c29c29 100644
 --- a/base/system/dwm/gpucomp.h
 +++ b/base/system/dwm/gpucomp.h
 @@ -109,6 +109,8 @@ BOOL DwmGpuComposeOutline(const struct _DWM_WIN *Window, LONG OriginX, LONG Orig
@@ -121,7 +121,7 @@ index 80a6981cad..1e180c29c2 100644
  /* The pointer of a display device without one in hardware; Direct3D path only. */
  BOOL DwmGpuComposeSupportsPointer(void);
 diff --git a/base/system/dwm/gpud3d.cpp b/base/system/dwm/gpud3d.cpp
-index c13fc9d2dc..99564fb29e 100644
+index c13fc9d2dca..99564fb29ee 100644
 --- a/base/system/dwm/gpud3d.cpp
 +++ b/base/system/dwm/gpud3d.cpp
 @@ -32,6 +32,7 @@
@@ -345,7 +345,7 @@ index c13fc9d2dc..99564fb29e 100644
      State.PreviousRepair = State.Repair;
      State.PresentedBuffers = min(State.PresentedBuffers + 1, 2u);
 diff --git a/base/system/dwm/gpud3d.h b/base/system/dwm/gpud3d.h
-index df5a03c0bf..8ab3938b50 100644
+index df5a03c0bf9..8ab3938b50c 100644
 --- a/base/system/dwm/gpud3d.h
 +++ b/base/system/dwm/gpud3d.h
 @@ -29,6 +29,8 @@ void DwmD3dScene(const DWM_WIN *Windows, ULONG Count, const RECTL *BlurRects,
@@ -358,7 +358,7 @@ index df5a03c0bf..8ab3938b50 100644
                   BOOL RefreshBackdrop, const RECT *Damage, ULONG DamageCount);
  BOOL DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
 diff --git a/base/system/dwm/gpud3dshader.h b/base/system/dwm/gpud3dshader.h
-index 6257df7407..d635ec1840 100644
+index 6257df74073..d635ec1840b 100644
 --- a/base/system/dwm/gpud3dshader.h
 +++ b/base/system/dwm/gpud3dshader.h
 @@ -4,6 +4,17 @@
@@ -380,7 +380,7 @@ index 6257df7407..d635ec1840 100644
  static const char DwmD3dShaderSource[] =
      "cbuffer State : register(b0) {\n"
 diff --git a/base/system/dwm/gpuretry.h b/base/system/dwm/gpuretry.h
-index 403bbec995..be3b944012 100644
+index 403bbec9951..be3b9440121 100644
 --- a/base/system/dwm/gpuretry.h
 +++ b/base/system/dwm/gpuretry.h
 @@ -1,13 +1,16 @@
@@ -422,7 +422,7 @@ index 403bbec995..be3b944012 100644
 +    return Status == DXGI_STATUS_OCCLUDED ? DWM_GPU_DEFERRED : DWM_GPU_COMPLETE;
 +}
 diff --git a/dll/directx/CMakeLists.txt b/dll/directx/CMakeLists.txt
-index d5457e4f2e..5bc53a352f 100644
+index d5457e4f2e6..5bc53a352f7 100644
 --- a/dll/directx/CMakeLists.txt
 +++ b/dll/directx/CMakeLists.txt
 @@ -2,6 +2,9 @@
@@ -436,7 +436,7 @@ index d5457e4f2e..5bc53a352f 100644
          add_subdirectory(rpi3vc4um)
      endif()
 diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
-index e55f91aa17..61650cf0d6 100644
+index e55f91aa172..61650cf0d6d 100644
 --- a/dll/directx/wine/d3d11/native.cpp
 +++ b/dll/directx/wine/d3d11/native.cpp
 @@ -20,6 +20,7 @@
@@ -527,7 +527,7 @@ index e55f91aa17..61650cf0d6 100644
      return S_OK;
  }
 diff --git a/dll/opengl/CMakeLists.txt b/dll/opengl/CMakeLists.txt
-index 450509d034..44582cb5d7 100644
+index 450509d034d..44582cb5d76 100644
 --- a/dll/opengl/CMakeLists.txt
 +++ b/dll/opengl/CMakeLists.txt
 @@ -17,3 +17,6 @@ endif()
@@ -538,7 +538,7 @@ index 450509d034..44582cb5d7 100644
 +    add_subdirectory(ps4ogl)
 +endif()
 diff --git a/dll/win32/mmdevapi/audiovolume.c b/dll/win32/mmdevapi/audiovolume.c
-index 9c9b16b627..3845a94cac 100644
+index 9c9b16b627a..3845a94cac6 100644
 --- a/dll/win32/mmdevapi/audiovolume.c
 +++ b/dll/win32/mmdevapi/audiovolume.c
 @@ -691,9 +691,13 @@ static HRESULT WINAPI AEV_QueryHardwareSupport(IAudioEndpointVolumeEx *iface, DW
@@ -559,7 +559,7 @@ index 9c9b16b627..3845a94cac 100644
  #else
      FIXME("stub\n");
 diff --git a/dll/win32/mmdevapi/libernt_wdmaud.c b/dll/win32/mmdevapi/libernt_wdmaud.c
-index ac339e7248..a7f800f435 100644
+index ac339e7248e..a7f800f4357 100644
 --- a/dll/win32/mmdevapi/libernt_wdmaud.c
 +++ b/dll/win32/mmdevapi/libernt_wdmaud.c
 @@ -32,6 +32,7 @@
@@ -722,7 +722,7 @@ index ac339e7248..a7f800f435 100644
      stream->render_ring_write_frame =
          (stream->render_ring_write_frame + frames) % stream->buffer_frames;
 diff --git a/dll/win32/mmdevapi/mmdevapi_private.h b/dll/win32/mmdevapi/mmdevapi_private.h
-index 6f244c9742..e5f71f5821 100644
+index 6f244c9742f..e5f71f5821d 100644
 --- a/dll/win32/mmdevapi/mmdevapi_private.h
 +++ b/dll/win32/mmdevapi/mmdevapi_private.h
 @@ -186,6 +186,7 @@ struct reactos_endpoint_volume_state
@@ -734,7 +734,7 @@ index 6f244c9742..e5f71f5821 100644
  
  extern BOOL reactos_audio_driver_init(DriverFuncs *driver);
 diff --git a/dll/win32/wdmaud.drv/mmixer.c b/dll/win32/wdmaud.drv/mmixer.c
-index 4fdfcd8f80..54c3a01238 100644
+index 4fdfcd8f803..54c3a012385 100644
 --- a/dll/win32/wdmaud.drv/mmixer.c
 +++ b/dll/win32/wdmaud.drv/mmixer.c
 @@ -12,6 +12,7 @@
@@ -1010,7 +1010,7 @@ index 4fdfcd8f80..54c3a01238 100644
  
              SoundDeviceInstance->RTStreamingBufferOffset = 0;
 diff --git a/drivers/bluetooth/CMakeLists.txt b/drivers/bluetooth/CMakeLists.txt
-index 5843d5927f..7ecc4d593f 100644
+index 5843d5927fb..7ecc4d593fe 100644
 --- a/drivers/bluetooth/CMakeLists.txt
 +++ b/drivers/bluetooth/CMakeLists.txt
 @@ -30,6 +30,7 @@ endif()
@@ -1022,7 +1022,7 @@ index 5843d5927f..7ecc4d593f 100644
  add_subdirectory(hidavrcp)
  add_subdirectory(hidbth)
 diff --git a/drivers/bus/pci/CMakeLists.txt b/drivers/bus/pci/CMakeLists.txt
-index e004bc7c01..3f8f110375 100644
+index e004bc7c01e..3f8f1103756 100644
 --- a/drivers/bus/pci/CMakeLists.txt
 +++ b/drivers/bus/pci/CMakeLists.txt
 @@ -11,6 +11,7 @@ list(APPEND SOURCE
@@ -1033,8 +1033,22 @@ index e004bc7c01..3f8f110375 100644
      pci.h)
  
  add_library(pci MODULE ${SOURCE} pci.rc)
+diff --git a/drivers/bus/pci/fdo.c b/drivers/bus/pci/fdo.c
+index cc08fc82076..06513fa3e57 100644
+--- a/drivers/bus/pci/fdo.c
++++ b/drivers/bus/pci/fdo.c
+@@ -187,7 +187,8 @@ FdoEnumerateDevices(
+ 
+             /* Skip to next device if the current one is not a multifunction device */
+             if ((FunctionNumber == 0) &&
+-                ((PciConfig.HeaderType & 0x80) == 0))
++                ((PciConfig.HeaderType & 0x80) == 0) &&
++                !PciPs4ScanFunctions(Bus, SlotNumber.u.AsULONG))
+             {
+                 break;
+             }
 diff --git a/drivers/bus/pci/intrconn.c b/drivers/bus/pci/intrconn.c
-index c5630ae2cd..06144e744c 100644
+index c5630ae2cde..06144e744c5 100644
 --- a/drivers/bus/pci/intrconn.c
 +++ b/drivers/bus/pci/intrconn.c
 @@ -90,6 +90,13 @@ PciProgramMsiMessages(
@@ -1052,7 +1066,7 @@ index c5630ae2cd..06144e744c 100644
      PciWriteDeviceConfig(Device, &MsiControl, CapOffset + PCI_MSI_FLAGS, sizeof(USHORT));
  
 diff --git a/drivers/bus/pci/pci.h b/drivers/bus/pci/pci.h
-index e0646cfda7..27d518ee65 100644
+index e0646cfda73..a14548ef268 100644
 --- a/drivers/bus/pci/pci.h
 +++ b/drivers/bus/pci/pci.h
 @@ -261,6 +261,33 @@ PciIsBusInRange(
@@ -1094,24 +1108,19 @@ index e0646cfda7..27d518ee65 100644
  #else
      UNREFERENCED_PARAMETER(Segment);
 -    return HalGetBusDataByOffset(PCIConfiguration,
--                                 BusNumber,
--                                 SlotNumber,
--                                 Buffer,
--                                 Offset,
--                                 Length);
 +    ULONG Size;
 +
 +    Size = HalGetBusDataByOffset(PCIConfiguration,
-+                                 BusNumber,
-+                                 SlotNumber,
-+                                 Buffer,
-+                                 Offset,
-+                                 Length);
+                                  BusNumber,
+                                  SlotNumber,
+                                  Buffer,
+                                  Offset,
+                                  Length);
 +    return PciPs4FilterRead(BusNumber, SlotNumber, Buffer, Offset, Size);
  #endif
  }
  
-@@ -306,6 +331,8 @@ PciHalWriteConfig(
+@@ -306,6 +336,8 @@ PciHalWriteConfig(
                                         Length);
  #else
      UNREFERENCED_PARAMETER(Segment);
@@ -1120,21 +1129,8 @@ index e0646cfda7..27d518ee65 100644
      return HalSetBusDataByOffset(PCIConfiguration,
                                   BusNumber,
                                   SlotNumber,
-diff --git a/drivers/bus/pci/fdo.c b/drivers/bus/pci/fdo.c
---- a/drivers/bus/pci/fdo.c
-+++ b/drivers/bus/pci/fdo.c
-@@ -187,7 +187,8 @@ FdoEnumerateDevices(
- 
-             /* Skip to next device if the current one is not a multifunction device */
-             if ((FunctionNumber == 0) &&
--                ((PciConfig.HeaderType & 0x80) == 0))
-+                ((PciConfig.HeaderType & 0x80) == 0) &&
-+                !PciPs4ScanFunctions(Bus, SlotNumber.u.AsULONG))
-             {
-                 break;
-             }
 diff --git a/drivers/bus/pci/pcidef.h b/drivers/bus/pci/pcidef.h
-index b67e02d570..660b5c4399 100644
+index b67e02d570c..660b5c4399a 100644
 --- a/drivers/bus/pci/pcidef.h
 +++ b/drivers/bus/pci/pcidef.h
 @@ -286,6 +286,8 @@
@@ -1147,7 +1143,7 @@ index b67e02d570..660b5c4399 100644
  /* MSI-X registers */
  #define PCI_MSIX_FLAGS          2
 diff --git a/drivers/bus/pci/pdo.c b/drivers/bus/pci/pdo.c
-index 0a4642b635..270e1fd349 100644
+index 0a4642b6358..270e1fd3493 100644
 --- a/drivers/bus/pci/pdo.c
 +++ b/drivers/bus/pci/pdo.c
 @@ -486,6 +486,20 @@ PciPdoShouldUseDefaultMessageInterrupts(
@@ -1216,7 +1212,7 @@ index 0a4642b635..270e1fd349 100644
      }
  
 diff --git a/drivers/bus/sd/fdo.c b/drivers/bus/sd/fdo.c
-index 682fc52e4f..9b70aa2b0d 100644
+index 682fc52e4f2..9b70aa2b0d7 100644
 --- a/drivers/bus/sd/fdo.c
 +++ b/drivers/bus/sd/fdo.c
 @@ -551,7 +551,7 @@ SdBusInitializeController(
@@ -1307,7 +1303,7 @@ index 682fc52e4f..9b70aa2b0d 100644
      if (FdoExtension->RegistersMapped && FdoExtension->HostType == SdBusHostSdhci)
      {
 diff --git a/drivers/bus/sd/hardware.c b/drivers/bus/sd/hardware.c
-index 3a42525d70..2d5806b710 100644
+index 3a42525d701..ab7ce64e09c 100644
 --- a/drivers/bus/sd/hardware.c
 +++ b/drivers/bus/sd/hardware.c
 @@ -539,6 +539,109 @@ static const SDBUS_HARDWARE_OPS SdBusBcm2847Ops =
@@ -1428,12 +1424,13 @@ index 3a42525d70..2d5806b710 100644
      PDEVICE_OBJECT Pdo;
      ULONG SupportedModes = 0;
      NTSTATUS Status;
-@@ -942,6 +1046,17 @@ SdBusHardwareAttach(
+@@ -942,6 +1046,18 @@ SdBusHardwareAttach(
              SdBusGl9755ApplyPlatformConfig(FdoExtension);
      }
  
 +    if (SdBusDeviceMatchesAnyId(Pdo, SonyBaikalIds, RTL_NUMBER_OF(SonyBaikalIds)))
 +    {
++        FdoExtension->DwordWritesOnly = TRUE;
 +        FdoExtension->PollInterrupts = TRUE;
 +        FdoExtension->PowerUpDelayMs = SDBUS_BAIKAL_POWER_UP_DELAY_MS;
 +        FdoExtension->DmaHighestAddress = SDBUS_BAIKAL_DMA_HIGHEST;
@@ -1447,7 +1444,7 @@ index 3a42525d70..2d5806b710 100644
      {
          return SdBusK1xAttach(FdoExtension);
 diff --git a/drivers/bus/sd/hotplug.c b/drivers/bus/sd/hotplug.c
-index 60baaac9f5..dcd98d072d 100644
+index 60baaac9f57..dcd98d072d9 100644
 --- a/drivers/bus/sd/hotplug.c
 +++ b/drivers/bus/sd/hotplug.c
 @@ -17,6 +17,7 @@ typedef struct _SDBUS_CALLBACK_SNAPSHOT
@@ -1823,7 +1820,7 @@ index 60baaac9f5..dcd98d072d 100644
      if (!(FdoExtension->PendingInterruptStatus &
            (SDHCI_INT_CARD_INSERTION | SDHCI_INT_CARD_REMOVAL |
 diff --git a/drivers/bus/sd/interface.c b/drivers/bus/sd/interface.c
-index d5b6642c67..f8f65006df 100644
+index d5b6642c674..f8f65006df4 100644
 --- a/drivers/bus/sd/interface.c
 +++ b/drivers/bus/sd/interface.c
 @@ -167,6 +167,13 @@ SdBusInterfaceDereference(
@@ -1903,7 +1900,7 @@ index d5b6642c67..f8f65006df 100644
  }
  
 diff --git a/drivers/bus/sd/power.c b/drivers/bus/sd/power.c
-index 0f7e1b5bb3..d2eaa846bf 100644
+index 0f7e1b5bb34..d2eaa846bf8 100644
 --- a/drivers/bus/sd/power.c
 +++ b/drivers/bus/sd/power.c
 @@ -300,7 +300,7 @@ SdBusRestoreControllerState(
@@ -1948,7 +1945,7 @@ index 0f7e1b5bb3..d2eaa846bf 100644
                  }
  
 diff --git a/drivers/bus/sd/request.c b/drivers/bus/sd/request.c
-index 2b3b587203..6f378b9769 100644
+index 2b3b587203c..6f378b97690 100644
 --- a/drivers/bus/sd/request.c
 +++ b/drivers/bus/sd/request.c
 @@ -19,7 +19,6 @@
@@ -2161,7 +2158,7 @@ index 2b3b587203..6f378b9769 100644
  
  static
 diff --git a/drivers/bus/sd/sdbus.c b/drivers/bus/sd/sdbus.c
-index 0d8ae3ff5e..a2d2c9dd65 100644
+index 0d8ae3ff5e2..a2d2c9dd657 100644
 --- a/drivers/bus/sd/sdbus.c
 +++ b/drivers/bus/sd/sdbus.c
 @@ -261,6 +261,11 @@ SdBusAddDevice(
@@ -2177,10 +2174,18 @@ index 0d8ae3ff5e..a2d2c9dd65 100644
      Fdo->Flags |= FdoExtension->LowerDevice->Flags &
                    (DO_DIRECT_IO | DO_BUFFERED_IO);
 diff --git a/drivers/bus/sd/sdbus.h b/drivers/bus/sd/sdbus.h
-index 404c52e731..b5e72205b5 100644
+index 404c52e731a..2a4e4e8a295 100644
 --- a/drivers/bus/sd/sdbus.h
 +++ b/drivers/bus/sd/sdbus.h
-@@ -101,6 +101,17 @@ typedef struct _FDO_EXTENSION {
+@@ -77,6 +77,7 @@ typedef struct _FDO_EXTENSION {
+     BOOLEAN NonRemovable;
+     BOOLEAN DisableWriteProtect;
+     BOOLEAN DwordReadsOnly;
++    BOOLEAN DwordWritesOnly;
+ 
+     /* Controller register model; the BCM2835 SDHost backend lives in sdhost.c */
+     SDBUS_HOST_TYPE HostType;
+@@ -101,6 +102,17 @@ typedef struct _FDO_EXTENSION {
      KDPC CardDetectDpc;
      volatile LONG PendingInterruptStatus;
  
@@ -2198,7 +2203,7 @@ index 404c52e731..b5e72205b5 100644
      /* Command/data completion (interrupt-driven) */
      KDPC CommandDpc;                            /* DPC to signal CommandEvent from ISR */
      KEVENT CommandEvent;                        /* SynchronizationEvent, auto-reset */
-@@ -533,6 +544,29 @@ SdBusInterruptService(
+@@ -533,6 +545,29 @@ SdBusInterruptService(
  
  KDEFERRED_ROUTINE SdBusCommandCompletionDpc;
  KDEFERRED_ROUTINE SdBusCardDetectDpc;
@@ -2228,7 +2233,7 @@ index 404c52e731..b5e72205b5 100644
  
  NTSTATUS
  SdBusEnumerateInsertedCard(
-@@ -793,6 +827,16 @@ SdBusSetSdioFunctionEnabledAdmitted(
+@@ -793,6 +828,16 @@ SdBusSetSdioFunctionEnabledAdmitted(
      _In_ PPDO_EXTENSION PdoExtension,
      _In_ BOOLEAN Enable);
  
@@ -2245,7 +2250,7 @@ index 404c52e731..b5e72205b5 100644
  VOID
  SdBusProcessPendingSdioEnables(
      _In_ PFDO_EXTENSION FdoExtension);
-@@ -967,6 +1011,15 @@ SdBusUpdateInterruptSignalEnable(
+@@ -967,6 +1012,15 @@ SdBusUpdateInterruptSignalEnable(
                                 SdBusUpdateInterruptSignalEnableSynchronized,
                                 &Update);
      }
@@ -2261,7 +2266,7 @@ index 404c52e731..b5e72205b5 100644
      else
      {
          SdBusUpdateInterruptSignalEnableSynchronized(&Update);
-@@ -975,6 +1028,24 @@ SdBusUpdateInterruptSignalEnable(
+@@ -975,6 +1029,24 @@ SdBusUpdateInterruptSignalEnable(
      return Update.Value;
  }
  
@@ -2286,8 +2291,44 @@ index 404c52e731..b5e72205b5 100644
  /**
   * @brief Read a 16-bit SDHCI register.
   *
+@@ -1006,6 +1078,17 @@ SdBusWriteReg16(
+     _In_ USHORT Register,
+     _In_ USHORT Value)
+ {
++    if (FdoExtension->DwordWritesOnly)
++    {
++        ULONG Aligned = Register & ~3UL;
++        ULONG Shift = (Register & 3UL) * 8;
++        ULONG Mask = 0xFFFFUL << Shift;
++        ULONG Dword = SDHCI_READ32(FdoExtension->RegisterBase, Aligned);
++
++        Dword = (Dword & ~Mask) | ((ULONG)Value << Shift);
++        SDHCI_WRITE32(FdoExtension->RegisterBase, Aligned, Dword);
++        return;
++    }
+     SDHCI_WRITE16(FdoExtension->RegisterBase, Register, Value);
+ }
+ 
+@@ -1040,6 +1123,17 @@ SdBusWriteReg8(
+     _In_ ULONG Register,
+     _In_ UCHAR Value)
+ {
++    if (FdoExtension->DwordWritesOnly)
++    {
++        ULONG Aligned = Register & ~3UL;
++        ULONG Shift = (Register & 3UL) * 8;
++        ULONG Mask = 0xFFUL << Shift;
++        ULONG Dword = SDHCI_READ32(FdoExtension->RegisterBase, Aligned);
++
++        Dword = (Dword & ~Mask) | ((ULONG)Value << Shift);
++        SDHCI_WRITE32(FdoExtension->RegisterBase, Aligned, Dword);
++        return;
++    }
+     SDHCI_WRITE8(FdoExtension->RegisterBase, Register, Value);
+ }
+ 
 diff --git a/drivers/bus/sd/sdio.c b/drivers/bus/sd/sdio.c
-index fc3ec1dda1..07d60ed154 100644
+index fc3ec1dda15..07d60ed154c 100644
 --- a/drivers/bus/sd/sdio.c
 +++ b/drivers/bus/sd/sdio.c
 @@ -47,6 +47,7 @@
@@ -2707,7 +2748,7 @@ index fc3ec1dda1..07d60ed154 100644
 +    return Status;
  }
 diff --git a/drivers/directx/CMakeLists.txt b/drivers/directx/CMakeLists.txt
-index e61e374775..73955aaf2a 100644
+index e61e3747750..73955aaf2aa 100644
 --- a/drivers/directx/CMakeLists.txt
 +++ b/drivers/directx/CMakeLists.txt
 @@ -15,6 +15,7 @@ add_subdirectory(qemuvga)
@@ -2719,7 +2760,7 @@ index e61e374775..73955aaf2a 100644
  if(ARCH STREQUAL "amd64" OR ARCH STREQUAL "i386")
      add_subdirectory(hdgfx)
 diff --git a/drivers/directx/dxgkrnl/CMakeLists.txt b/drivers/directx/dxgkrnl/CMakeLists.txt
-index 92e2fadaba..aa3debff15 100644
+index 92e2fadaba5..aa3debff150 100644
 --- a/drivers/directx/dxgkrnl/CMakeLists.txt
 +++ b/drivers/directx/dxgkrnl/CMakeLists.txt
 @@ -63,6 +63,12 @@ list(APPEND SOURCE
@@ -2736,7 +2777,7 @@ index 92e2fadaba..aa3debff15 100644
      list(APPEND SOURCE feature_query_core.c)
  endif()
 diff --git a/drivers/directx/dxgkrnl/adapter.c b/drivers/directx/dxgkrnl/adapter.c
-index a21d285b26..22b1cdb38e 100644
+index a21d285b26b..22b1cdb38e7 100644
 --- a/drivers/directx/dxgkrnl/adapter.c
 +++ b/drivers/directx/dxgkrnl/adapter.c
 @@ -77,6 +77,9 @@
@@ -3416,7 +3457,7 @@ index a21d285b26..22b1cdb38e 100644
      KeInitializeSpinLock(&Adapter->AdvancedColorLock);
      KeInitializeMutex(&Adapter->CddPresentMutex, 0);
 diff --git a/drivers/directx/dxgkrnl/context.c b/drivers/directx/dxgkrnl/context.c
-index 2b7196149d..798604fd56 100644
+index 2b7196149d6..798604fd562 100644
 --- a/drivers/directx/dxgkrnl/context.c
 +++ b/drivers/directx/dxgkrnl/context.c
 @@ -922,6 +922,8 @@ DxgkpAcquireProcessRecordKind(
@@ -3579,7 +3620,7 @@ index 2b7196149d..798604fd56 100644
      Device = Adapter->PagingSystemDevice;
      if (Context != NULL)
 diff --git a/drivers/directx/dxgkrnl/d3dkmt.c b/drivers/directx/dxgkrnl/d3dkmt.c
-index bce7bf91ff..d587957f9a 100644
+index bce7bf91ffd..d587957f9a2 100644
 --- a/drivers/directx/dxgkrnl/d3dkmt.c
 +++ b/drivers/directx/dxgkrnl/d3dkmt.c
 @@ -36,7 +36,9 @@
@@ -3813,7 +3854,7 @@ index bce7bf91ff..d587957f9a 100644
          case IOCTL_DXGKRNL_GET_DOD_INIT_ENTRY:
          case IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY:
 diff --git a/drivers/directx/dxgkrnl/dma.c b/drivers/directx/dxgkrnl/dma.c
-index 3ccff40b1d..bee78dddeb 100644
+index 3ccff40b1d2..bee78dddebd 100644
 --- a/drivers/directx/dxgkrnl/dma.c
 +++ b/drivers/directx/dxgkrnl/dma.c
 @@ -289,6 +289,8 @@ DxgkRender(
@@ -3883,7 +3924,7 @@ index 3ccff40b1d..bee78dddeb 100644
  
      if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl.c b/drivers/directx/dxgkrnl/dxgkrnl.c
-index b8595ee185..ad9cb7876e 100644
+index b8595ee1856..ad9cb7876e6 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl.c
 +++ b/drivers/directx/dxgkrnl/dxgkrnl.c
 @@ -978,20 +978,23 @@ TdrResetFromTimeout(
@@ -3919,7 +3960,7 @@ index b8595ee185..ad9cb7876e 100644
      PresentResetStarted = TRUE;
      SchedulerStatus = VidSchPrepareAdapterReset(Adapter);
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl_private.h b/drivers/directx/dxgkrnl/dxgkrnl_private.h
-index 338b1cf206..4e50a1c381 100644
+index 338b1cf206f..9fd3a2c8624 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl_private.h
 +++ b/drivers/directx/dxgkrnl/dxgkrnl_private.h
 @@ -260,6 +260,7 @@ typedef struct _DXGKRNL_DMA_BUFFER
@@ -4162,16 +4203,15 @@ index 338b1cf206..4e50a1c381 100644
      _In_ PDXGKRNL_PROCESS Process,
 -    _In_ HANDLE AllocationHandle,
 -    _In_ ULONGLONG Size,
--    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
-+    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
+     _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ PDXGKVMM_ALLOCATION Logical,
 +    _In_ PDXGKVMM_ALLOCATION Backing,
 +    _In_ BOOLEAN Write,
      _Out_ D3DGPU_VIRTUAL_ADDRESS *OutAddress);
  
  NTSTATUS
-@@ -3176,7 +3258,7 @@ DxgkGpuVaUnmapFencePage(
+@@ -3176,7 +3259,7 @@ DxgkGpuVaUnmapFencePage(
      _In_ PDXGKRNL_PROCESS       Process,
      _In_ D3DGPU_VIRTUAL_ADDRESS Address);
  
@@ -4180,7 +4220,7 @@ index 338b1cf206..4e50a1c381 100644
  DxgkGpuVaInvalidateAllocation(
      _In_ PDXGKRNL_ADAPTER Adapter,
      _In_ PDXGKRNL_PROCESS Process,
-@@ -3241,9 +3323,10 @@ NTSTATUS
+@@ -3241,9 +3324,10 @@ NTSTATUS
  DxgkGpuVaRestorePagingProcess(
      _In_ PDXGKRNL_ADAPTER Adapter);
  
@@ -4193,7 +4233,7 @@ index 338b1cf206..4e50a1c381 100644
  
  NTSTATUS
  DxgkGpuVaQueryNodeGpuMmuSupport(
-@@ -3431,6 +3514,11 @@ VOID
+@@ -3431,6 +3515,11 @@ VOID
  DxgkDereferenceProcessRecord(
      _In_opt_ PDXGKRNL_PROCESS ProcessRecord);
  
@@ -4205,7 +4245,7 @@ index 338b1cf206..4e50a1c381 100644
  VOID
  DxgkDereferenceContext(
      _In_ PDXGKRNL_CONTEXT Context);
-@@ -3650,6 +3738,16 @@ DxgkOutputDuplFrameAccess(
+@@ -3650,6 +3739,16 @@ DxgkOutputDuplFrameAccess(
      _In_ D3DKMT_HANDLE hAdapter,
      _In_ D3DDDI_VIDEO_PRESENT_SOURCE_ID VidPnSourceId);
  
@@ -4222,7 +4262,7 @@ index 338b1cf206..4e50a1c381 100644
  VOID
  DxgkOutputDuplProcessCleanup(
      _In_ PEPROCESS Process);
-@@ -4571,6 +4669,8 @@ DxgkpWaitForFlagClear(
+@@ -4571,6 +4670,8 @@ DxgkpWaitForFlagClear(
      }
  }
  
@@ -4231,7 +4271,7 @@ index 338b1cf206..4e50a1c381 100644
  /* Tracker reservation arguments: zero-init, then set what applies.
   * DmaBuffer is mandatory; tracked submits stamp the fence after this. */
  typedef struct _DXGKRNL_TRACK_DMA_ARGS
-@@ -4624,6 +4724,7 @@ typedef struct _DXGKRNL_TRACK_DMA_ARGS
+@@ -4624,6 +4725,7 @@ typedef struct _DXGKRNL_TRACK_DMA_ARGS
      const BOOLEAN                  *AllocationWriteOperations;
      PDXGKVMM_ALLOCATION const      *LifetimeAllocationReferences;
      UINT                            LifetimeAllocationReferenceCount;
@@ -4239,7 +4279,7 @@ index 338b1cf206..4e50a1c381 100644
  } DXGKRNL_TRACK_DMA_ARGS, *PDXGKRNL_TRACK_DMA_ARGS;
  
  /* ========================================================================
-@@ -4747,16 +4848,14 @@ DxgkPagingExecuteBatch(
+@@ -4747,16 +4849,14 @@ DxgkPagingExecuteBatch(
      _In_ D3DKMT_HANDLE hSignalSyncObject,
      _In_ ULONG64 SignalFenceValue,
      _Out_opt_ PULONG OutPagingFenceId,
@@ -4263,7 +4303,7 @@ index 338b1cf206..4e50a1c381 100644
  
  NTSTATUS
  DxgkGpuVaFlushPageTableUpdates(
-@@ -4778,7 +4877,7 @@ DxgkGpuVaWaitForKmdResetBoundary(
+@@ -4778,7 +4878,7 @@ DxgkGpuVaWaitForKmdResetBoundary(
      _In_ PDXGKRNL_ADAPTER Adapter,
      _In_opt_ PDXGKRNL_DEVICE SubmissionDevice);
  
@@ -4272,7 +4312,7 @@ index 338b1cf206..4e50a1c381 100644
  BOOLEAN
  DxgkGpuVaPagingScratchAvailable(
      _In_ PDXGKRNL_ADAPTER Adapter);
-@@ -4793,7 +4892,7 @@ DxgkGpuVaMapPagingScratch(
+@@ -4793,7 +4893,7 @@ DxgkGpuVaMapPagingScratch(
      _Out_ D3DGPU_VIRTUAL_ADDRESS *OutVa,
      _Out_ D3DGPU_VIRTUAL_ADDRESS *OutPageTableVa);
  
@@ -4281,7 +4321,7 @@ index 338b1cf206..4e50a1c381 100644
  DxgkGpuVaUnmapPagingScratch(
      _In_ PDXGKRNL_ADAPTER Adapter,
      _In_ D3DGPU_VIRTUAL_ADDRESS Address);
-@@ -4848,18 +4947,22 @@ DxgkPagingExecuteSynchronous(
+@@ -4848,18 +4948,22 @@ DxgkPagingExecuteSynchronous(
      _In_opt_ PDXGKRNL_DEVICE Device,
      _In_ CONST DXGKRNL_PAGING_OP *Op);
  
@@ -4310,7 +4350,7 @@ index 338b1cf206..4e50a1c381 100644
  
  NTSTATUS
  DxgkPagingWaitForFence(
-@@ -4867,30 +4970,21 @@ DxgkPagingWaitForFence(
+@@ -4867,30 +4971,21 @@ DxgkPagingWaitForFence(
      _In_ ULONG PagingFenceId,
      _In_ ULONG TimeoutMs);
  
@@ -4347,7 +4387,7 @@ index 338b1cf206..4e50a1c381 100644
  NTSTATUS
  DxgkDeviceWorkCreate(
      _In_ PDXGKRNL_DEVICE Device,
-@@ -5084,7 +5178,7 @@ DxgkAdoptTrackedDmaBuffer(
+@@ -5084,7 +5179,7 @@ DxgkAdoptTrackedDmaBuffer(
  /* The scheduler refused an adopted submission: its device work goes back to the submitter. */
  VOID
  NTAPI
@@ -4357,7 +4397,7 @@ index 338b1cf206..4e50a1c381 100644
  
  NTSTATUS
 diff --git a/drivers/directx/dxgkrnl/dxgmms2_client.c b/drivers/directx/dxgkrnl/dxgmms2_client.c
-index a3dbf908ac..db6e39fe90 100644
+index a3dbf908ac4..db6e39fe90b 100644
 --- a/drivers/directx/dxgkrnl/dxgmms2_client.c
 +++ b/drivers/directx/dxgkrnl/dxgmms2_client.c
 @@ -380,6 +380,7 @@ NTSTATUS DxgkpMms2QueryVidMmInterface(_In_ DXGMMS2_ADAPTER_HANDLE Mms2Adapter, _
@@ -4411,7 +4451,7 @@ index a3dbf908ac..db6e39fe90 100644
      *VidMmInterface = Buffer.Interface;
      return STATUS_SUCCESS;
 diff --git a/drivers/directx/dxgkrnl/gpuva.c b/drivers/directx/dxgkrnl/gpuva.c
-index b6b0385e88..a9370f90d7 100644
+index b6b0385e886..0ddb682a2f5 100644
 --- a/drivers/directx/dxgkrnl/gpuva.c
 +++ b/drivers/directx/dxgkrnl/gpuva.c
 @@ -220,6 +220,8 @@ GpuVaCreateBinding(
@@ -5720,7 +5760,7 @@ index b6b0385e88..a9370f90d7 100644
              ExReleaseFastMutex(&Process->GpuVaLock);
 -            return STATUS_INVALID_PARAMETER;
 +            return STATUS_DEVICE_BUSY;
-+        }
+         }
 +        if (Range->AllocationInvalidated && Range->Binding != NULL &&
 +            !Process->Adapter->MiniportDeviceStopped)
 +        {
@@ -5753,7 +5793,7 @@ index b6b0385e88..a9370f90d7 100644
 +            GpuVaFreeList(&WorkingHead);
 +            ExReleaseFastMutex(&Process->GpuVaLock);
 +            return Status;
-         }
++        }
 +        GpuVaFreeList(&Process->GpuVaRangeList);
 +        GpuVaMoveList(&Process->GpuVaRangeList, &WorkingHead);
 +        Process->GpuVaRangeCount = WorkingCount;
@@ -5913,7 +5953,7 @@ index b6b0385e88..a9370f90d7 100644
 +        Address = Range->GpuVirtualAddress;
 +        Size = Range->SizeInBytes;
 +        break;
-+    }
+     }
 +    ExReleaseFastMutex(&Process->GpuVaLock);
 +    if (Address == 0)
 +        return;
@@ -5943,7 +5983,9 @@ index b6b0385e88..a9370f90d7 100644
 +    PDXGKRNL_GPUVA_RANGE Range;
 +    D3DGPU_VIRTUAL_ADDRESS Address;
 +    NTSTATUS Status;
-+
+ 
+-    GpuVaFreeList(&Process->GpuVaRangeList);
+-    while (!IsListEmpty(&WorkingHead))
 +    PAGED_CODE();
 +    *OutAddress = 0;
 +    if (Owner == NULL || Process == NULL || Backing->Size == 0 ||
@@ -5961,18 +6003,19 @@ index b6b0385e88..a9370f90d7 100644
 +        goto Fail;
 +    Range->Binding = Binding;
 +    if (Binding->LogicalAllocation != Logical || Binding->BackingAllocation != Backing)
-+    {
+     {
+-        PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(RemoveHeadList(&WorkingHead), DXGKRNL_GPUVA_RANGE, RangeListEntry);
 +        Status = STATUS_INVALID_HANDLE;
 +        goto Fail;
-     }
++    }
 +    Status = DxgkVidMmAcquireSubmissionResidencyPinEx(Backing, Device->Adapter, NULL, FALSE);
 +    if (Status != STATUS_SUCCESS)
 +        goto Fail;
 +    InterlockedIncrement(&Backing->GpuVaMappingPinCount);
 +    Binding->PlacementPinned = TRUE;
  
--    GpuVaFreeList(&Process->GpuVaRangeList);
--    while (!IsListEmpty(&WorkingHead))
+-        InitializeListHead(&Range->RangeListEntry);
+-        InsertTailList(&Process->GpuVaRangeList, &Range->RangeListEntry);
 +    ExAcquireFastMutex(&Process->GpuVaLock);
 +    if (InterlockedCompareExchange(&Logical->Destroying, 0, 0) != 0)
 +        Status = STATUS_DELETE_PENDING;
@@ -5987,8 +6030,7 @@ index b6b0385e88..a9370f90d7 100644
 +                                  GpuVaAddressSpaceEnd(Process), Backing->Size,
 +                                  GPUVA_RESERVATION_ALIGNMENT);
 +    if (Address == 0)
-     {
--        PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(RemoveHeadList(&WorkingHead), DXGKRNL_GPUVA_RANGE, RangeListEntry);
++    {
 +        Status = STATUS_NO_MEMORY;
 +        goto Unlock;
 +    }
@@ -6005,9 +6047,7 @@ index b6b0385e88..a9370f90d7 100644
 +    Process->GpuVaRangeCount++;
 +    Process->GpuVaTotalReserved += Backing->Size;
 +    *OutAddress = Address;
- 
--        InitializeListHead(&Range->RangeListEntry);
--        InsertTailList(&Process->GpuVaRangeList, &Range->RangeListEntry);
++
 +    Status = GpuVaWritePteSpan(Process, Address, Backing->Size, Backing, 0, Range->Protection);
 +    if (Status == STATUS_SUCCESS)
 +    {
@@ -6251,14 +6291,11 @@ index b6b0385e88..a9370f90d7 100644
 +
 +static BOOLEAN
 +GpuVaCommandPtesMatch(
-     _In_ PDXGKRNL_PROCESS Process,
--    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
--    _In_ ULONGLONG Size)
++    _In_ PDXGKRNL_PROCESS Process,
 +    _In_ PDXGKRNL_GPUVA_RANGE Range,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS Start,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS End)
- {
--    return DxgkpGpuVaPinRange(Adapter, Process, Address, Size, FALSE, FALSE, NULL);
++{
 +    D3DGPU_VIRTUAL_ADDRESS Page = Start & ~(GPUVA_PAGE_SIZE - 1ULL);
 +    D3DGPU_VIRTUAL_ADDRESS LastPage = (End - 1) & ~(GPUVA_PAGE_SIZE - 1ULL);
 +    PDXGKVMM_ALLOCATION Allocation = Range->Binding->BackingAllocation;
@@ -6283,35 +6320,27 @@ index b6b0385e88..a9370f90d7 100644
 +        if (Page == LastPage)
 +            return TRUE;
 +    }
- }
- 
--BOOLEAN
--DxgkGpuVaFindAllocationMapping(
++}
++
 +/* Requires the tracked range pin. The flush mutex also excludes a snapshot
 + * whose entries are no longer dirty in software but have not retired. */
 +NTSTATUS
 +DxgkGpuVaPinCommandBacking(
      _In_ PDXGKRNL_PROCESS Process,
--    _In_ HANDLE AllocationHandle,
-+    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
-     _In_ ULONGLONG Size,
--    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
--    _Out_ D3DGPU_VIRTUAL_ADDRESS *OutAddress)
+     _In_ D3DGPU_VIRTUAL_ADDRESS Address,
+-    _In_ ULONGLONG Size)
++    _In_ ULONGLONG Size,
 +    _Out_ PDXGKRNL_GPUVA_COMMAND_BACKING *OutBacking)
  {
+-    return DxgkpGpuVaPinRange(Adapter, Process, Address, Size, FALSE, FALSE, NULL);
 +    LARGE_INTEGER NoWait = {0};
 +    PDXGKRNL_GPUVA_COMMAND_BACKING Backing = NULL;
 +    D3DGPU_VIRTUAL_ADDRESS End, Cursor;
 +    PLIST_ENTRY Head = &Process->GpuVaRangeList;
-     PLIST_ENTRY Entry;
--    BOOLEAN Found = FALSE;
--    BOOLEAN CreationFound = FALSE;
++    PLIST_ENTRY Entry;
 +    NTSTATUS Status;
- 
-     PAGED_CODE();
--    if (Process == NULL || AllocationHandle == NULL || Size == 0 || OutAddress == NULL)
--        return FALSE;
--    *OutAddress = 0;
++
++    PAGED_CODE();
 +    *OutBacking = NULL;
 +    if (!GpuVaGetRangeEnd(Address, Size, &End))
 +        return STATUS_INVALID_PARAMETER;
@@ -6320,10 +6349,7 @@ index b6b0385e88..a9370f90d7 100644
 +    if (Status != STATUS_SUCCESS)
 +        return Status == STATUS_TIMEOUT ? STATUS_DEVICE_BUSY : Status;
 +
-     ExAcquireFastMutex(&Process->GpuVaLock);
--    for (Entry = Process->GpuVaRangeList.Flink;
--         Entry != &Process->GpuVaRangeList;
--         Entry = Entry->Flink)
++    ExAcquireFastMutex(&Process->GpuVaLock);
 +    Cursor = Address;
 +    if (!Process->RootPageTableProgrammed ||
 +        (Process->PageTableUpdatePending &&
@@ -6333,14 +6359,11 @@ index b6b0385e88..a9370f90d7 100644
 +        goto Unlock;
 +    }
 +    for (Entry = Head->Flink; Entry != Head && Cursor < End; Entry = Entry->Flink)
-     {
-         PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(Entry, DXGKRNL_GPUVA_RANGE, RangeListEntry);
++    {
++        PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(Entry, DXGKRNL_GPUVA_RANGE, RangeListEntry);
 +        PDXGKRNL_GPUVA_COMMAND_BACKING Pin;
 +        D3DGPU_VIRTUAL_ADDRESS RangeEnd;
- 
--        if (Range->State != GpuVaStateMapped || Range->Binding == NULL ||
--            Range->hAllocation != AllocationHandle || Range->AllocationOffset != 0 ||
--            Range->SizeInBytes < Size || Range->Protection.SystemUseOnly ||
++
 +        Status = STATUS_GRAPHICS_INVALID_ALLOCATION_USAGE;
 +        if (!GpuVaGetRangeEnd(Range->GpuVirtualAddress, Range->SizeInBytes, &RangeEnd))
 +            goto Unlock;
@@ -6348,28 +6371,21 @@ index b6b0385e88..a9370f90d7 100644
 +            continue;
 +        if (Range->GpuVirtualAddress > Cursor || Range->State != GpuVaStateMapped ||
 +            Range->Binding == NULL || Range->Protection.SystemUseOnly ||
-             Range->Protection.Zero || Range->Protection.NoAccess)
++            Range->Protection.Zero || Range->Protection.NoAccess)
 +            goto Unlock;
 +
 +        Pin = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Pin), TAG_DXGK_GPUVA);
 +        if (Pin == NULL)
-         {
--            continue;
++        {
 +            Status = STATUS_INSUFFICIENT_RESOURCES;
 +            goto Unlock;
-         }
--        if (CreationAddress != 0 && Range->GpuVirtualAddress == CreationAddress)
++        }
 +        Status = DxgkVidMmTryPinGpuVaPlacement(Range->Binding->BackingAllocation);
 +        if (Status != STATUS_SUCCESS)
-         {
--            CreationFound = TRUE;
--            continue;
++        {
 +            ExFreePoolWithTag(Pin, TAG_DXGK_GPUVA);
 +            goto Unlock;
-         }
--        *OutAddress = Range->GpuVirtualAddress;
--        Found = TRUE;
--        break;
++        }
 +        if (!GpuVaReferenceBinding(Range->Binding))
 +        {
 +            DxgkVidMmUnpinGpuVaPlacement(Range->Binding->BackingAllocation);
@@ -6387,8 +6403,7 @@ index b6b0385e88..a9370f90d7 100644
 +            goto Unlock;
 +        }
 +        Cursor = RangeEnd;
-     }
--    if (!Found && CreationFound)
++    }
 +    Status = Cursor == End ? STATUS_SUCCESS : STATUS_GRAPHICS_INVALID_ALLOCATION_USAGE;
 +
 +Unlock:
@@ -6399,8 +6414,8 @@ index b6b0385e88..a9370f90d7 100644
 +    else
 +        DxgkGpuVaUnpinCommandBacking(Backing);
 +    return Status;
-+}
-+
+ }
+ 
 +static BOOLEAN
 +GpuVaPresentMappingMatches(
 +    _In_ PLIST_ENTRY Head,
@@ -6436,34 +6451,49 @@ index b6b0385e88..a9370f90d7 100644
 +
 +/* A zero Address looks for a borrowed mapping. Validate the full linear
 + * backing and acquire the destruction-visible pin under the same lock. */
-+BOOLEAN
+ BOOLEAN
+-DxgkGpuVaFindAllocationMapping(
 +DxgkGpuVaPinPresentMapping(
 +    _In_ PDXGKRNL_ADAPTER Adapter,
-+    _In_ PDXGKRNL_PROCESS Process,
+     _In_ PDXGKRNL_PROCESS Process,
+-    _In_ HANDLE AllocationHandle,
+-    _In_ ULONGLONG Size,
 +    _In_ D3DGPU_VIRTUAL_ADDRESS Address,
-+    _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
+     _In_ D3DGPU_VIRTUAL_ADDRESS CreationAddress,
 +    _In_ PDXGKVMM_ALLOCATION Logical,
 +    _In_ PDXGKVMM_ALLOCATION Backing,
 +    _In_ BOOLEAN Write,
-+    _Out_ D3DGPU_VIRTUAL_ADDRESS *OutAddress)
-+{
+     _Out_ D3DGPU_VIRTUAL_ADDRESS *OutAddress)
+ {
 +    PLIST_ENTRY Head;
-+    PLIST_ENTRY Entry;
+     PLIST_ENTRY Entry;
+-    BOOLEAN Found = FALSE;
+-    BOOLEAN CreationFound = FALSE;
 +    D3DGPU_VIRTUAL_ADDRESS FallbackAddress = 0;
-+
-+    PAGED_CODE();
-+    *OutAddress = 0;
+ 
+     PAGED_CODE();
+-    if (Process == NULL || AllocationHandle == NULL || Size == 0 || OutAddress == NULL)
+-        return FALSE;
+     *OutAddress = 0;
 +    if (!DxgkGpuVaPageTableReady(Adapter, Process))
 +        return FALSE;
 +
-+    ExAcquireFastMutex(&Process->GpuVaLock);
+     ExAcquireFastMutex(&Process->GpuVaLock);
+-    for (Entry = Process->GpuVaRangeList.Flink;
+-         Entry != &Process->GpuVaRangeList;
+-         Entry = Entry->Flink)
 +    Head = &Process->GpuVaRangeList;
 +    if (InterlockedCompareExchange(&Logical->Destroying, 0, 0) == 0)
      {
--        *OutAddress = CreationAddress;
--        Found = TRUE;
+-        PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(Entry, DXGKRNL_GPUVA_RANGE, RangeListEntry);
+-
+-        if (Range->State != GpuVaStateMapped || Range->Binding == NULL ||
+-            Range->hAllocation != AllocationHandle || Range->AllocationOffset != 0 ||
+-            Range->SizeInBytes < Size || Range->Protection.SystemUseOnly ||
+-            Range->Protection.Zero || Range->Protection.NoAccess)
 +        for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
-+        {
+         {
+-            continue;
 +            PDXGKRNL_GPUVA_RANGE Range = CONTAINING_RECORD(Entry, DXGKRNL_GPUVA_RANGE, RangeListEntry);
 +
 +            if (Address != 0 && Range->GpuVirtualAddress != Address)
@@ -6478,13 +6508,20 @@ index b6b0385e88..a9370f90d7 100644
 +            if (GpuVaPinAcquire(Process, Range->GpuVirtualAddress, Backing->Size, TRUE))
 +                *OutAddress = Range->GpuVirtualAddress;
 +            break;
-+        }
+         }
+-        if (CreationAddress != 0 && Range->GpuVirtualAddress == CreationAddress)
 +        if (*OutAddress == 0 && FallbackAddress != 0 &&
 +            GpuVaPinAcquire(Process, FallbackAddress, Backing->Size, TRUE))
-+        {
+         {
+-            CreationFound = TRUE;
+-            continue;
 +            *OutAddress = FallbackAddress;
-+        }
-+    }
+         }
+-        *OutAddress = Range->GpuVirtualAddress;
+-        Found = TRUE;
+-        break;
+     }
+-    if (!Found && CreationFound)
 +    ExReleaseFastMutex(&Process->GpuVaLock);
 +    return *OutAddress != 0;
 +}
@@ -6512,7 +6549,9 @@ index b6b0385e88..a9370f90d7 100644
 +        Range->Binding->BackingAllocation == Backing &&
 +        (!Write || Range->Protection.Write) &&
 +        InterlockedCompareExchange(&Logical->Destroying, 0, 0) == 0)
-+    {
+     {
+-        *OutAddress = CreationAddress;
+-        Found = TRUE;
 +        Pinned = GpuVaPinAcquire(Process, Address, Backing->Size, TRUE);
      }
      ExReleaseFastMutex(&Process->GpuVaLock);
@@ -6537,7 +6576,7 @@ index b6b0385e88..a9370f90d7 100644
  }
  
  VOID
-@@ -5657,11 +6333,46 @@ DxgkGpuVaUnpinRange(
+@@ -5657,11 +6345,46 @@ DxgkGpuVaUnpinRange(
      _In_ D3DGPU_VIRTUAL_ADDRESS Address,
      _In_ ULONGLONG Size)
  {
@@ -6587,7 +6626,7 @@ index b6b0385e88..a9370f90d7 100644
  }
  
  static NTSTATUS
-@@ -5730,35 +6441,13 @@ DxgkpGpuVaUpdateWorker(
+@@ -5730,35 +6453,13 @@ DxgkpGpuVaUpdateWorker(
          ULONGLONG Size;
          ULONGLONG ReservationSize;
  
@@ -6626,7 +6665,7 @@ index b6b0385e88..a9370f90d7 100644
          {
              Status = STATUS_CONFLICTING_ADDRESSES;
              goto ValidationDone;
-@@ -5779,7 +6468,7 @@ DxgkpGpuVaUpdateWorker(
+@@ -5779,7 +6480,7 @@ DxgkpGpuVaUpdateWorker(
              D3DGPU_VIRTUAL_ADDRESS SourceReservationBase;
              ULONGLONG SourceReservationSize;
  
@@ -6635,7 +6674,7 @@ index b6b0385e88..a9370f90d7 100644
              {
                  Status = STATUS_CONFLICTING_ADDRESSES;
                  goto ValidationDone;
-@@ -5796,6 +6485,15 @@ DxgkpGpuVaUpdateWorker(
+@@ -5796,6 +6497,15 @@ DxgkpGpuVaUpdateWorker(
              }
          }
  
@@ -6652,7 +6691,7 @@ index b6b0385e88..a9370f90d7 100644
          {
              case D3DDDI_UPDATEGPUVIRTUALADDRESS_MAP:
 diff --git a/drivers/directx/dxgkrnl/outputdupl.c b/drivers/directx/dxgkrnl/outputdupl.c
-index f8d10c55ce..c15dbae26e 100644
+index f8d10c55ce8..c15dbae26ea 100644
 --- a/drivers/directx/dxgkrnl/outputdupl.c
 +++ b/drivers/directx/dxgkrnl/outputdupl.c
 @@ -188,12 +188,65 @@ DxgkOutputDuplFrameAccess(
@@ -6723,7 +6762,7 @@ index f8d10c55ce..c15dbae26e 100644
  DxgkOutputDuplProcessCleanup(
      _In_ PEPROCESS Process)
 diff --git a/drivers/directx/dxgkrnl/paging.c b/drivers/directx/dxgkrnl/paging.c
-index 6a0dd7cbc4..f4b8937637 100644
+index 6a0dd7cbc4e..f4b89376375 100644
 --- a/drivers/directx/dxgkrnl/paging.c
 +++ b/drivers/directx/dxgkrnl/paging.c
 @@ -12,11 +12,8 @@
@@ -7608,7 +7647,7 @@ index 6a0dd7cbc4..f4b8937637 100644
 -
  /* EOF */
 diff --git a/drivers/directx/dxgkrnl/present.c b/drivers/directx/dxgkrnl/present.c
-index e4bcaa9f30..7ace35e0b4 100644
+index e4bcaa9f307..7ace35e0b44 100644
 --- a/drivers/directx/dxgkrnl/present.c
 +++ b/drivers/directx/dxgkrnl/present.c
 @@ -2539,6 +2539,15 @@ DxgkpCaptureDesktop(
@@ -7754,7 +7793,7 @@ index e4bcaa9f30..7ace35e0b4 100644
          else
          {
 diff --git a/drivers/directx/dxgkrnl/presenttrace.c b/drivers/directx/dxgkrnl/presenttrace.c
-index 8c2e0fdae0..ae28b04a08 100644
+index 8c2e0fdae0c..ae28b04a086 100644
 --- a/drivers/directx/dxgkrnl/presenttrace.c
 +++ b/drivers/directx/dxgkrnl/presenttrace.c
 @@ -3,6 +3,8 @@
@@ -8118,7 +8157,7 @@ index 8c2e0fdae0..ae28b04a08 100644
      InterlockedExchange(&PacketControl, 0);
      return Result;
 diff --git a/drivers/directx/dxgkrnl/presenttrace.h b/drivers/directx/dxgkrnl/presenttrace.h
-index 816e46ed35..2dd31c5b72 100644
+index 816e46ed356..2dd31c5b72c 100644
 --- a/drivers/directx/dxgkrnl/presenttrace.h
 +++ b/drivers/directx/dxgkrnl/presenttrace.h
 @@ -4,16 +4,69 @@
@@ -8193,7 +8232,7 @@ index 816e46ed35..2dd31c5b72 100644
  VOID DxgPresentTraceContextEnd(DPT_SCOPE Scope, ULONG Node, ULONG Kind);
  LONG DxgPresentTraceControl(const DPT_REQUEST *Request, DPT_DOMAIN *Output, ULONG Bytes);
 diff --git a/drivers/directx/dxgkrnl/process_lifetime_core.h b/drivers/directx/dxgkrnl/process_lifetime_core.h
-index 2fe38ae9c4..2b0a9f65bd 100644
+index 2fe38ae9c45..2b0a9f65bd0 100644
 --- a/drivers/directx/dxgkrnl/process_lifetime_core.h
 +++ b/drivers/directx/dxgkrnl/process_lifetime_core.h
 @@ -18,7 +18,8 @@ typedef enum _DXGK_PROCESS_LIFETIME_STATE
@@ -8268,7 +8307,7 @@ index 2fe38ae9c4..2b0a9f65bd 100644
  BOOLEAN
  DxgkProcessLifetimeStorageUnpinned(
 diff --git a/drivers/directx/dxgkrnl/tracked_work_core.c b/drivers/directx/dxgkrnl/tracked_work_core.c
-index 52f1f3fd9a..5c6d07cdc7 100644
+index 52f1f3fd9a5..5c6d07cdc79 100644
 --- a/drivers/directx/dxgkrnl/tracked_work_core.c
 +++ b/drivers/directx/dxgkrnl/tracked_work_core.c
 @@ -90,6 +90,17 @@ BOOLEAN DxgkTrackedWorkCoreClaimExternalCleanup(_Inout_ PDXGK_TRACKED_WORK_CORE
@@ -8290,7 +8329,7 @@ index 52f1f3fd9a..5c6d07cdc7 100644
  {
      KIRQL OldIrql;
 diff --git a/drivers/directx/dxgkrnl/tracked_work_core.h b/drivers/directx/dxgkrnl/tracked_work_core.h
-index e106ac89ff..17a8424655 100644
+index e106ac89ff8..17a84246553 100644
 --- a/drivers/directx/dxgkrnl/tracked_work_core.h
 +++ b/drivers/directx/dxgkrnl/tracked_work_core.h
 @@ -47,6 +47,7 @@ BOOLEAN DxgkTrackedWorkCoreClaimDeviceWork(_Inout_ PDXGK_TRACKED_WORK_CORE Core)
@@ -8302,7 +8341,7 @@ index e106ac89ff..17a8424655 100644
  BOOLEAN DxgkTrackedWorkCoreRetire(_Inout_ PDXGK_TRACKED_WORK_CORE Core);
  BOOLEAN DxgkTrackedWorkCoreCancel(_Inout_ PDXGK_TRACKED_WORK_CORE Core);
 diff --git a/drivers/directx/dxgkrnl/vidmm.c b/drivers/directx/dxgkrnl/vidmm.c
-index c546a0692d..d1600b2385 100644
+index c546a0692d0..9d41be4e803 100644
 --- a/drivers/directx/dxgkrnl/vidmm.c
 +++ b/drivers/directx/dxgkrnl/vidmm.c
 @@ -62,6 +62,8 @@
@@ -8632,7 +8671,7 @@ index c546a0692d..d1600b2385 100644
          break;
      }
      /* Make room by retiring an idle mapping of another binding, borrowed first: only an owned one costs a page-table update. */
-@@ -1788,56 +1870,58 @@ DxgkVidMmMapVirtualPresentAllocation(
+@@ -1788,56 +1872,58 @@ DxgkVidMmMapVirtualPresentAllocation(
              if (Backing->DataMappings[Index].Borrowed)
                  break;
          }
@@ -8724,7 +8763,7 @@ index c546a0692d..d1600b2385 100644
      return STATUS_SUCCESS;
  }
  
-@@ -1853,7 +1937,6 @@ DxgkVidMmCreateVirtualDmaBufferBacking(
+@@ -1853,7 +1939,6 @@ DxgkVidMmCreateVirtualDmaBufferBacking(
      PDXGKRNL_ADAPTER Adapter;
      PDXGKVMM_VIRTUAL_DMA_BACKING Backing;
      DXGK_ALLOCATIONINFO Info;
@@ -8732,7 +8771,7 @@ index c546a0692d..d1600b2385 100644
      HANDLE Handle;
      ULONG Index;
      ULONG ApertureSet = 0;
-@@ -1913,23 +1996,20 @@ DxgkVidMmCreateVirtualDmaBufferBacking(
+@@ -1913,23 +1998,20 @@ DxgkVidMmCreateVirtualDmaBufferBacking(
          ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
          Backing->Allocation->Initializing = FALSE;
          ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
@@ -8760,7 +8799,7 @@ index c546a0692d..d1600b2385 100644
      }
      *OutAllocation = Backing->Allocation;
      *OutAddress = Backing->Address;
-@@ -3200,7 +3280,7 @@ DxgkVidMmQueryAllocationResidencyStates(
+@@ -3200,7 +3282,7 @@ DxgkVidMmQueryAllocationResidencyStates(
          if (!NT_SUCCESS(Status))
              break;
          Adapter = Allocation->Adapter;
@@ -8769,7 +8808,7 @@ index c546a0692d..d1600b2385 100644
              ResidencyStates[Index] = D3DKMT_ALLOCATIONRESIDENCYSTATUS_NOTRESIDENT;
          else if (Adapter == NULL || Adapter->Segments == NULL || Allocation->SegmentId == 0 || Allocation->SegmentId > Adapter->SegmentCount)
              Status = STATUS_INVALID_DEVICE_STATE;
-@@ -4331,7 +4411,9 @@ DxgkVidMmGetCaptureAddress(
+@@ -4331,7 +4413,9 @@ DxgkVidMmGetCaptureAddress(
          KernelMode,
          FALSE,
          NULL);
@@ -8780,7 +8819,7 @@ index c546a0692d..d1600b2385 100644
      {
          Status = STATUS_GRAPHICS_ALLOCATION_BUSY;
      }
-@@ -4496,6 +4578,7 @@ static VOID
+@@ -4496,6 +4580,7 @@ static VOID
  DxgkpVidMmReleaseSystemBacking(
      _In_ PDXGKVMM_ALLOCATION Allocation)
  {
@@ -8788,7 +8827,7 @@ index c546a0692d..d1600b2385 100644
      /* A dormant D3DKMTLock mapping must not outlive its backing pages. */
      (VOID)DxgkpVidMmUnmapUserMappings(Allocation, TRUE);
      Allocation->SysMem64KBacking = FALSE;
-@@ -4593,6 +4676,20 @@ DxgkpVidMmFinalizeAllocation(
+@@ -4593,6 +4678,20 @@ DxgkpVidMmFinalizeAllocation(
                 NULL,
                 NULL) == NULL);
  
@@ -8809,7 +8848,7 @@ index c546a0692d..d1600b2385 100644
      /* Handle retirement may precede this worker by an arbitrary interval.
       * Keep CPU mappings discoverable to process cleanup throughout that
       * interval. Hold the registry lock until unmapping completes: an exiting
-@@ -4623,12 +4720,11 @@ DxgkpVidMmFinalizeAllocation(
+@@ -4623,12 +4722,11 @@ DxgkpVidMmFinalizeAllocation(
      }
      else
      {
@@ -8827,7 +8866,7 @@ index c546a0692d..d1600b2385 100644
          (VOID)DxgkpVidMmUnmapUserMappings(Allocation, TRUE);
          if (Allocation->CpuAddress != NULL)
              DxgkVidMmUnmapAllocationCpu(Allocation);
-@@ -5119,7 +5215,8 @@ DxgkpVidMmMapHostApertureRun(
+@@ -5119,7 +5217,8 @@ DxgkpVidMmMapHostApertureRun(
      _In_opt_ HANDLE hAllocation,
      _In_ ULONGLONG SegmentOffset,
      _In_ ULONGLONG Size,
@@ -8837,7 +8876,7 @@ index c546a0692d..d1600b2385 100644
  {
      ULONG PageSize = Segment->HostAperturePageSize;
      ULONGLONG FirstSegmentPage = SegmentOffset / PageSize;
-@@ -5131,6 +5228,7 @@ DxgkpVidMmMapHostApertureRun(
+@@ -5131,6 +5230,7 @@ DxgkpVidMmMapHostApertureRun(
      PVOID Va = NULL;
      ULONG First, Count, Index;
      NTSTATUS Status = STATUS_SUCCESS;
@@ -8845,7 +8884,7 @@ index c546a0692d..d1600b2385 100644
  
      RtlZeroMemory(Run, sizeof(*Run));
      if (Count64 == 0 || Count64 > Segment->HostAperturePages)
-@@ -5162,17 +5260,19 @@ DxgkpVidMmMapHostApertureRun(
+@@ -5162,17 +5262,19 @@ DxgkpVidMmMapHostApertureRun(
      }
      if (NT_SUCCESS(Status))
      {
@@ -8867,7 +8906,7 @@ index c546a0692d..d1600b2385 100644
              Status = STATUS_NO_MEMORY;
          }
      }
-@@ -5180,7 +5280,9 @@ DxgkpVidMmMapHostApertureRun(
+@@ -5180,7 +5282,9 @@ DxgkpVidMmMapHostApertureRun(
          ExFreePoolWithTag(SegmentPages, TAG_VIDMM_SEGMENT);
      if (AperturePages != NULL)
          ExFreePoolWithTag(AperturePages, TAG_VIDMM_SEGMENT);
@@ -8878,7 +8917,7 @@ index c546a0692d..d1600b2385 100644
      {
          RtlClearBits(&Segment->HostApertureMap, First, Count);
          ExFreePoolWithTag(Record, TAG_VIDMM_SEGMENT);
-@@ -5195,24 +5297,26 @@ DxgkpVidMmMapHostApertureRun(
+@@ -5195,24 +5299,26 @@ DxgkpVidMmMapHostApertureRun(
      Run->FirstPage = First;
      Run->PageCount = Count;
      Run->Va = Va;
@@ -8911,7 +8950,7 @@ index c546a0692d..d1600b2385 100644
  {
      UINT32 AperturePages[DXGKP_HOST_APERTURE_UNMAP_CHUNK];
      PDXGK_HOST_APERTURE_RUN_RECORD Record;
-@@ -5220,29 +5324,29 @@ DxgkpVidMmUnmapHostApertureRun(
+@@ -5220,29 +5326,29 @@ DxgkpVidMmUnmapHostApertureRun(
      NTSTATUS Status;
  
      if (Run->PageCount == 0)
@@ -8952,7 +8991,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  typedef struct _DXGKP_HOST_APERTURE_REMAP_CONTEXT
-@@ -5345,18 +5449,29 @@ DxgkpVidMmMapHostAperture(
+@@ -5345,18 +5451,29 @@ DxgkpVidMmMapHostAperture(
          return STATUS_INVALID_PARAMETER;
  
      (VOID)KeWaitForSingleObject(&Segment->HostApertureLock, Executive, KernelMode, FALSE, NULL);
@@ -8984,7 +9023,7 @@ index c546a0692d..d1600b2385 100644
      }
      KeReleaseMutex(&Segment->HostApertureLock, FALSE);
      if (!NT_SUCCESS(Status))
-@@ -5371,42 +5486,68 @@ DxgkpVidMmMapHostAperture(
+@@ -5371,42 +5488,68 @@ DxgkpVidMmMapHostAperture(
   * DxgkpVidMmUnmapHostAperture
   *
   * Takes the placement's run out of the window before the placement goes
@@ -9072,7 +9111,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  /*
-@@ -6125,6 +6266,7 @@ DxgkpVidMmRetireOwnerLedger(
+@@ -6125,6 +6268,7 @@ DxgkpVidMmRetireOwnerLedger(
      /* Clear validity first so nothing can place into a ledger being retired. */
      InterlockedExchange(&Adapter->Mms2VidMmValid, 0);
      VidMm->Stop(VidMm->VidMmHandle);
@@ -9080,7 +9119,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  VOID
-@@ -6197,6 +6339,13 @@ DxgkVidMmTeardownAdapter(
+@@ -6197,6 +6341,13 @@ DxgkVidMmTeardownAdapter(
              if (Straggler == NULL)
                  break;
              DPRINT1("DxgkVidMmTeardownAdapter: releasing allocation %p still placed in segment %lu\n", Straggler, Seg->SegmentId);
@@ -9094,7 +9133,7 @@ index c546a0692d..d1600b2385 100644
              DxgkpVidMmReleaseSegmentPlacement(Straggler);
          }
      }
-@@ -6575,61 +6724,16 @@ DxgkpVidMmCreateAllocationTracked(
+@@ -6575,61 +6726,16 @@ DxgkpVidMmCreateAllocationTracked(
      if (Adapter->Segments != NULL)
      {
          PDXGKRNL_SEGMENT Segments = ADAPTER_SEGMENTS(Adapter);
@@ -9163,7 +9202,7 @@ index c546a0692d..d1600b2385 100644
              if (!VidMmAllocationSupportsSegment(Alloc, Seg->SegmentId))
                  continue;
  
-@@ -6700,7 +6804,16 @@ DxgkpVidMmCreateAllocationTracked(
+@@ -6700,7 +6806,16 @@ DxgkpVidMmCreateAllocationTracked(
      /* A fresh memory-segment placement is cleared before anyone sees it;
       * the allocation is not published yet, so no GPU work can use it. */
      if (Placed && Alloc->SystemMemory == NULL)
@@ -9181,7 +9220,7 @@ index c546a0692d..d1600b2385 100644
  
  #if defined(REACTOS_WDDM_TARGET_LEVEL) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
      if (Placed && Device != NULL && Device->OwnerProcess != NULL)
-@@ -6736,15 +6849,16 @@ DxgkpVidMmCreateAllocationTracked(
+@@ -6736,15 +6851,16 @@ DxgkpVidMmCreateAllocationTracked(
  
  FailTrackedAllocation:
  FailMiniportAllocation:
@@ -9201,7 +9240,7 @@ index c546a0692d..d1600b2385 100644
              RollbackBatch->MiniportResourceHandle = CreateArgs.hResource;
              RollbackBatch->DestroyResource = CreateFlags.Resource && ResourceHandle == NULL;
              RollbackAllocations[0] = Alloc;
-@@ -7373,6 +7487,70 @@ DxgkpVidMmCompleteRetiredBatch(
+@@ -7373,6 +7489,70 @@ DxgkpVidMmCompleteRetiredBatch(
      return Status;
  }
  
@@ -9272,7 +9311,7 @@ index c546a0692d..d1600b2385 100644
  static VOID
  NTAPI
  DxgkpVidMmDestroyBatchWorker(
-@@ -7395,43 +7573,50 @@ DxgkpVidMmDestroyBatchWorker(
+@@ -7395,43 +7575,50 @@ DxgkpVidMmDestroyBatchWorker(
      KeResetEvent(&Batch->WorkerIdleEvent);
      if (Resource != NULL)
          (VOID)KeWaitForSingleObject(&Resource->MiniportResourceLock, Executive, KernelMode, FALSE, NULL);
@@ -9354,7 +9393,7 @@ index c546a0692d..d1600b2385 100644
          if (DXGK_CB_FULL(Adapter, DxgkDdiDestroyAllocation) == NULL)
          {
              Status = STATUS_NOT_SUPPORTED;
-@@ -7549,7 +7734,10 @@ DxgkpVidMmForceQuarantinedDestroyBatches(
+@@ -7549,7 +7736,10 @@ DxgkpVidMmForceQuarantinedDestroyBatches(
          PDXGKVMM_DESTROY_BATCH Batch = CONTAINING_RECORD(Entry, DXGKVMM_DESTROY_BATCH, QuarantineEntry);
  
          Entry = Entry->Flink;
@@ -9366,7 +9405,7 @@ index c546a0692d..d1600b2385 100644
          {
              RemoveEntryList(&Batch->QuarantineEntry);
              InsertTailList(&ForcedBatches, &Batch->QuarantineEntry);
-@@ -7611,7 +7799,16 @@ DxgkpVidMmForceQuarantinedDestroyBatches(
+@@ -7611,7 +7801,16 @@ DxgkpVidMmForceQuarantinedDestroyBatches(
          for (Index = 0; Index < Batch->AllocationCount; ++Index)
              DxgkpVidMmDropLogicalHandleReference(Batch->Allocations[Index]);
          for (Index = 0; Index < Batch->AllocationCount; ++Index)
@@ -9384,7 +9423,7 @@ index c546a0692d..d1600b2385 100644
          if (!DxgkpVidMmTryCommitDestroyBatch(Batch))
              continue;
          Batch->ForceLocalRelease = TRUE;
-@@ -7676,6 +7873,9 @@ DxgkpVidMmWaitForAllocationReferences(
+@@ -7676,6 +7875,9 @@ DxgkpVidMmWaitForAllocationReferences(
      _In_ ULONG TimeoutMs,
      _In_opt_ CONST DXGKVMM_RETIRE_SNAPSHOT *Snapshot)
  {
@@ -9394,7 +9433,7 @@ index c546a0692d..d1600b2385 100644
      LARGE_INTEGER Interval;
      ULONGLONG StartTime;
      ULONG SubmittedAtDestroy[DXGK_MAX_TRACKED_NODES];
-@@ -7756,12 +7956,24 @@ DxgkpVidMmWaitForAllocationReferences(
+@@ -7756,12 +7958,24 @@ DxgkpVidMmWaitForAllocationReferences(
              }
          }
          KeReleaseSpinLock(&Adapter->SubmitDmaLock, OldIrql);
@@ -9424,7 +9463,7 @@ index c546a0692d..d1600b2385 100644
          KeDelayExecutionThread(KernelMode, FALSE, &Interval);
      }
  
-@@ -7803,6 +8015,30 @@ DxgkpVidMmFlushRetiredDevice(
+@@ -7803,6 +8017,30 @@ DxgkpVidMmFlushRetiredDevice(
      }
  }
  
@@ -9455,7 +9494,7 @@ index c546a0692d..d1600b2385 100644
  static VOID
  DxgkpVidMmRetireBatch(
      _In_ PDXGKVMM_DESTROY_BATCH Batch)
-@@ -7834,18 +8070,13 @@ DxgkpVidMmRetireBatch(
+@@ -7834,18 +8072,13 @@ DxgkpVidMmRetireBatch(
          }
      }
  
@@ -9480,7 +9519,7 @@ index c546a0692d..d1600b2385 100644
          for (Index = 0; Index < Batch->AllocationCount; ++Index)
          {
              PDXGKRNL_DEVICE Device = Batch->Allocations[Index]->Device;
-@@ -7857,21 +8088,27 @@ DxgkpVidMmRetireBatch(
+@@ -7857,21 +8090,27 @@ DxgkpVidMmRetireBatch(
                      break;
              if (OtherIndex != Index)
                  continue;
@@ -9511,7 +9550,7 @@ index c546a0692d..d1600b2385 100644
          DxgkpVidMmPoisonDestroyBatchResource(Batch);
          DxgkpVidMmQuarantineDestroyBatch(Batch);
          DXGKRNL_WARN("Allocation retirement failed with 0x%08lx; "
-@@ -8222,13 +8459,9 @@ DxgkpVidMmDestroyAllocationList(
+@@ -8222,13 +8461,9 @@ DxgkpVidMmDestroyAllocationList(
      if (!NT_SUCCESS(Status))
          goto QuarantineGpuVaBatch;
  
@@ -9528,7 +9567,7 @@ index c546a0692d..d1600b2385 100644
      for (Index = 0; Index < AllocationCount; ++Index)
      {
          PDXGKRNL_PROCESS Process = Batch->Allocations[Index]->Device != NULL ? Batch->Allocations[Index]->Device->ProcessRecord : NULL;
-@@ -8244,22 +8477,28 @@ DxgkpVidMmDestroyAllocationList(
+@@ -8244,22 +8479,28 @@ DxgkpVidMmDestroyAllocationList(
              }
              if (OtherIndex == Index)
              {
@@ -9559,7 +9598,7 @@ index c546a0692d..d1600b2385 100644
          DxgkpVidMmQuarantineDestroyBatch(Batch);
          if (ResourceOperationLockAcquired)
          {
-@@ -9588,7 +9827,35 @@ DxgkpCreateAllocationCaptured(
+@@ -9588,7 +9829,35 @@ DxgkpCreateAllocationCaptured(
                   DxgkAllocInfo.PrivateDriverDataSize < 32 &&
                   DxgkAllocInfo.pPrivateDriverData != NULL)
          {
@@ -9596,7 +9635,7 @@ index c546a0692d..d1600b2385 100644
              {
                  UINT Dimensions[3];
  
-@@ -9625,7 +9892,8 @@ DxgkpCreateAllocationCaptured(
+@@ -9625,7 +9894,8 @@ DxgkpCreateAllocationCaptured(
                      }
                  }
              }
@@ -9606,7 +9645,7 @@ index c546a0692d..d1600b2385 100644
              {
                  UINT Size = 0;
  
-@@ -10539,23 +10807,60 @@ DxgkpVidMmInsertSegmentEntryLocked(
+@@ -10539,23 +10809,60 @@ DxgkpVidMmInsertSegmentEntryLocked(
      InsertTailList(InsertBefore, &Allocation->SegmentEntry);
  }
  
@@ -9677,7 +9716,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status;
  
      ASSERT(Segment != NULL);
-@@ -10566,54 +10871,20 @@ DxgkVidMmTryPlaceInSegment(
+@@ -10566,54 +10873,20 @@ DxgkVidMmTryPlaceInSegment(
      VidMm = DxgkpVidMmOwner(Allocation->Adapter);
      if (VidMm == NULL)
          return STATUS_DEVICE_NOT_READY;
@@ -9741,7 +9780,7 @@ index c546a0692d..d1600b2385 100644
      return STATUS_SUCCESS;
  }
  
-@@ -10668,6 +10939,8 @@ DxgkpVidMmReleaseSegmentPlacement(
+@@ -10668,6 +10941,8 @@ DxgkpVidMmReleaseSegmentPlacement(
      if (Allocation == NULL || !Allocation->Resident)
          return;
  
@@ -9750,7 +9789,7 @@ index c546a0692d..d1600b2385 100644
      DxgkpVidMmDropSegmentCpuMapping(Allocation);
      ASSERT(Allocation->SegmentCpuMapping == NULL);
  
-@@ -10697,17 +10970,15 @@ DxgkpVidMmReleaseSegmentPlacement(
+@@ -10697,17 +10972,15 @@ DxgkpVidMmReleaseSegmentPlacement(
  
      Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
      DxgkpVidMmReleaseSwizzleRange(Allocation);
@@ -9770,7 +9809,7 @@ index c546a0692d..d1600b2385 100644
  
      Allocation->Resident = FALSE;
      Allocation->SegmentId = 0;
-@@ -10719,17 +10990,8 @@ DxgkpVidMmReleaseSegmentPlacement(
+@@ -10719,17 +10992,8 @@ DxgkpVidMmReleaseSegmentPlacement(
  /* EVICTION AND RESIDENCY *****************************************************/
  
  /*
@@ -9790,7 +9829,7 @@ index c546a0692d..d1600b2385 100644
   */
  static NTSTATUS
  DxgkpVidMmPrepareEvictionOwned(
-@@ -10744,6 +11006,9 @@ DxgkpVidMmPrepareEvictionOwned(
+@@ -10744,6 +11008,9 @@ DxgkpVidMmPrepareEvictionOwned(
      *OutApertureUnmapRequired = FALSE;
      DPRINT("DxgkVidMmEvict: Alloc=%p seg=%lu offset=0x%I64x\n", Allocation, Allocation->SegmentId, Allocation->SegmentOffset);
  
@@ -9800,7 +9839,7 @@ index c546a0692d..d1600b2385 100644
      if (!Allocation->Resident)
      {
          DXGKRNL_WARN("DxgkVidMmEvict: allocation %p is not resident\n", Allocation);
-@@ -10778,7 +11043,10 @@ DxgkpVidMmPrepareEvictionOwned(
+@@ -10778,7 +11045,10 @@ DxgkpVidMmPrepareEvictionOwned(
      {
          if (Allocation->SystemMemory == NULL)
              return STATUS_INVALID_DEVICE_STATE;
@@ -9812,7 +9851,7 @@ index c546a0692d..d1600b2385 100644
          return STATUS_SUCCESS;
      }
  
-@@ -10796,19 +11064,21 @@ DxgkpVidMmPrepareEvictionOwned(
+@@ -10796,19 +11066,21 @@ DxgkpVidMmPrepareEvictionOwned(
      }
  
      Status = DxgkpVidMmTransferAllocationContent(Adapter, Allocation, FALSE);
@@ -9841,7 +9880,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->CpuAddress != NULL &&
          Allocation->CpuAddress != Allocation->SystemMemory)
      {
-@@ -10822,32 +11092,46 @@ DxgkpVidMmCommitPreparedEvictionOwned(
+@@ -10822,32 +11094,46 @@ DxgkpVidMmCommitPreparedEvictionOwned(
  }
  
  static NTSTATUS
@@ -9908,7 +9947,7 @@ index c546a0692d..d1600b2385 100644
      Status = DxgkpVidMmPrepareEvictionOwned(
                   Allocation,
                   &ApertureUnmapRequired);
-@@ -10860,32 +11144,40 @@ DxgkpVidMmEvictOwned(
+@@ -10860,32 +11146,40 @@ DxgkpVidMmEvictOwned(
                                                        &Op);
          if (NT_SUCCESS(Status))
          {
@@ -9967,7 +10006,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  /*
-@@ -11975,7 +12267,6 @@ DxgkVidMmInvalidateReferencedAllocationCache(
+@@ -11975,7 +12269,6 @@ DxgkVidMmInvalidateReferencedAllocationCache(
      PDXGKRNL_SEGMENT Segment = NULL;
      ULONGLONG CurrentOffset;
      ULONGLONG Remaining;
@@ -9975,7 +10014,7 @@ index c546a0692d..d1600b2385 100644
      BOOLEAN CachedBacking = FALSE;
      NTSTATUS Status;
  
-@@ -11985,36 +12276,12 @@ DxgkVidMmInvalidateReferencedAllocationCache(
+@@ -11985,36 +12278,12 @@ DxgkVidMmInvalidateReferencedAllocationCache(
          return STATUS_INVALID_PARAMETER;
      Adapter = Allocation->Adapter;
  
@@ -10018,7 +10057,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->ContentLost)
      {
          Status = STATUS_GRAPHICS_ALLOCATION_CONTENT_LOST;
-@@ -12494,27 +12761,9 @@ DxgkVidMmUpdateAllocationProperty(
+@@ -12494,27 +12763,9 @@ DxgkVidMmUpdateAllocationProperty(
      if (!NT_SUCCESS(Status))
          goto CleanupBinding;
  
@@ -10048,7 +10087,7 @@ index c546a0692d..d1600b2385 100644
  
      ExAcquireFastMutex(&DxgkVidMmPolicyLock);
      Offered = Allocation->Offered;
-@@ -12608,27 +12857,6 @@ DxgkVidMmUpdateAllocationProperty(
+@@ -12608,27 +12859,6 @@ DxgkVidMmUpdateAllocationProperty(
          Status = DxgkpVidMmEvictOwned(Allocation);
          if (!NT_SUCCESS(Status))
              goto CleanupTransaction;
@@ -10076,7 +10115,7 @@ index c546a0692d..d1600b2385 100644
      }
  
      Status = KeWaitForSingleObject(
-@@ -12759,6 +12987,29 @@ VidMmFindLowestPriorityResident(
+@@ -12759,6 +12989,29 @@ VidMmFindLowestPriorityResident(
   *   Pass 2: for each full segment, evict the lowest-priority resident
   *           (if its priority is lower than ours) and retry placement.
   */
@@ -10106,7 +10145,7 @@ index c546a0692d..d1600b2385 100644
  static NTSTATUS
  DxgkpVidMmCompleteResidencyOwned(
      _In_ PDXGKVMM_ALLOCATION Allocation,
-@@ -12767,6 +13018,7 @@ DxgkpVidMmCompleteResidencyOwned(
+@@ -12767,6 +13020,7 @@ DxgkpVidMmCompleteResidencyOwned(
      _Out_opt_ PBOOLEAN OutAperturePagingRequired)
  {
      PDXGKRNL_SEGMENT Segment;
@@ -10114,7 +10153,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status = STATUS_SUCCESS;
  
      if (OutAperturePagingRequired != NULL)
-@@ -12774,6 +13026,7 @@ DxgkpVidMmCompleteResidencyOwned(
+@@ -12774,6 +13028,7 @@ DxgkpVidMmCompleteResidencyOwned(
      if (!Allocation->Resident || Allocation->SegmentId < 1 || Allocation->SegmentId > Adapter->SegmentCount)
          return STATUS_INVALID_DEVICE_STATE;
      Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
@@ -10122,7 +10161,7 @@ index c546a0692d..d1600b2385 100644
  
      if (VidMmSegmentIsAperture(Segment) &&
          Allocation->AccessedPhysically)
-@@ -12785,27 +13038,18 @@ DxgkpVidMmCompleteResidencyOwned(
+@@ -12785,27 +13040,18 @@ DxgkpVidMmCompleteResidencyOwned(
                  *OutAperturePagingRequired = !Allocation->ApertureMapped;
          }
          else if (NT_SUCCESS(Status) && !Allocation->ApertureMapped)
@@ -10155,7 +10194,7 @@ index c546a0692d..d1600b2385 100644
      {
          if (!Allocation->ApertureMapped && Allocation->ApertureMdl != NULL)
          {
-@@ -13175,16 +13419,372 @@ DxgkpVidMmPlaceWithApertureEviction(
+@@ -13175,16 +13421,372 @@ DxgkpVidMmPlaceWithApertureEviction(
      }
  }
  
@@ -10530,7 +10569,7 @@ index c546a0692d..d1600b2385 100644
      BOOLEAN Placed = FALSE;
      BOOLEAN UserMapped;
  
-@@ -13193,6 +13793,8 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13193,6 +13795,8 @@ DxgkpVidMmMakeResidentOwned(
      if (OutAperturePagingRequired != NULL)
          *OutAperturePagingRequired = FALSE;
      DPRINT("DxgkVidMmMakeResident: Alloc=%p size=%Iu\n", Allocation, Allocation->Size);
@@ -10539,7 +10578,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->Resident)
      {
          DXGKRNL_WARN("DxgkVidMmMakeResident: alloc %p is already resident\n", Allocation);
-@@ -13218,9 +13820,13 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13218,9 +13822,13 @@ DxgkpVidMmMakeResidentOwned(
      }
  
      Segments = ADAPTER_SEGMENTS(Adapter);
@@ -10555,7 +10594,7 @@ index c546a0692d..d1600b2385 100644
  
          if (!VidMmAllocationSupportsSegment(Allocation, Seg->SegmentId))
              continue;
-@@ -13228,7 +13834,27 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13228,7 +13836,27 @@ DxgkpVidMmMakeResidentOwned(
              continue;
          if (UserMapped && !VidMmSegmentIsAperture(Seg))
              continue;
@@ -10583,7 +10622,7 @@ index c546a0692d..d1600b2385 100644
          if (NT_SUCCESS(Status))
          {
              Placed = TRUE;
-@@ -13266,9 +13892,9 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13266,9 +13894,9 @@ DxgkpVidMmMakeResidentOwned(
          goto Cleanup;
      }
  
@@ -10595,7 +10634,7 @@ index c546a0692d..d1600b2385 100644
          PDXGKVMM_ALLOCATION Victim;
          BOOLEAN VictimOffered;
          ULONG VictimPriority;
-@@ -13279,6 +13905,30 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13279,6 +13907,30 @@ DxgkpVidMmMakeResidentOwned(
              continue;
          if (VidMmSegmentIsAperture(Seg) || UserMapped)
              continue;
@@ -10626,7 +10665,7 @@ index c546a0692d..d1600b2385 100644
          ExAcquireFastMutex(&Seg->Lock);
          Victim = VidMmFindLowestPriorityResident(Seg);
          if (Victim != NULL && !DxgkpVidMmTryReferencePhysicalAllocation(Victim))
-@@ -13316,6 +13966,7 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13316,6 +13968,7 @@ DxgkpVidMmMakeResidentOwned(
              continue;
          }
          DxgkVidMmDereferenceAllocation(Victim);
@@ -10634,7 +10673,7 @@ index c546a0692d..d1600b2385 100644
          Status = DxgkVidMmTryPlaceInSegment(Seg, Allocation);
          if (NT_SUCCESS(Status))
          {
-@@ -13324,15 +13975,16 @@ DxgkpVidMmMakeResidentOwned(
+@@ -13324,15 +13977,16 @@ DxgkpVidMmMakeResidentOwned(
          }
      }
  
@@ -10653,7 +10692,7 @@ index c546a0692d..d1600b2385 100644
          Status = DxgkpVidMmPlaceWithApertureCompaction(Seg, Allocation);
          if (!NT_SUCCESS(Status))
              Status = DxgkpVidMmPlaceWithApertureEviction(Seg, Allocation);
-@@ -13397,6 +14049,7 @@ DxgkVidMmMakeResident(
+@@ -13397,6 +14051,7 @@ DxgkVidMmMakeResident(
      Status = DxgkpVidMmMakeResidentOwned(Allocation,
                                          Adapter,
                                          FALSE,
@@ -10661,7 +10700,7 @@ index c546a0692d..d1600b2385 100644
                                          NULL);
      DxgkpVidMmEndResidencyTransaction(Allocation, &OwnerToken);
      return Status;
-@@ -13841,7 +14494,8 @@ DxgkpVidMmRollbackMakeResidentBatchEntry(
+@@ -13841,7 +14496,8 @@ DxgkpVidMmRollbackMakeResidentBatchEntry(
       */
      if (DxgkResidencyCoreShouldRollbackPlacement(
              Entry->PlacementOwned,
@@ -10671,7 +10710,7 @@ index c546a0692d..d1600b2385 100644
      {
          if (!Allocation->ApertureMapped && Allocation->ApertureMdl != NULL)
          {
-@@ -13888,6 +14542,7 @@ DxgkVidMmMakeResidentBatch(
+@@ -13888,6 +14544,7 @@ DxgkVidMmMakeResidentBatch(
      ULONG PagingFenceId = 0;
      ULONG64 PagingFenceValue = 0;
      BOOLEAN PagingQueued = FALSE;
@@ -10679,7 +10718,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status = STATUS_SUCCESS;
  
      PAGED_CODE();
-@@ -13974,6 +14629,12 @@ DxgkVidMmMakeResidentBatch(
+@@ -13974,6 +14631,12 @@ DxgkVidMmMakeResidentBatch(
          if (!NT_SUCCESS(Status))
              goto Rollback;
          ASSERT(Allocation->ResidencyTransactionOwner == &OwnerToken);
@@ -10692,7 +10731,7 @@ index c546a0692d..d1600b2385 100644
          Entries[EntryIndex].WasResident = Allocation->Resident;
          Status = DxgkpVidMmAcquireDeviceResidencyReferencesLocked(
                       Allocation,
-@@ -14007,7 +14668,8 @@ DxgkVidMmMakeResidentBatch(
+@@ -14007,7 +14670,8 @@ DxgkVidMmMakeResidentBatch(
                       Entries[EntryIndex].Allocation,
                       Adapter,
                       TRUE,
@@ -10702,7 +10741,7 @@ index c546a0692d..d1600b2385 100644
          if (!NT_SUCCESS(Status))
          {
              DPRINT1("DxgkVidMm: placement of allocation %p (handle 0x%X, size %I64u, segment %lu) failed 0x%08lx\n",
-@@ -14093,6 +14755,12 @@ DxgkVidMmMakeResidentBatch(
+@@ -14093,6 +14757,12 @@ DxgkVidMmMakeResidentBatch(
              OperationIndex++;
          }
  
@@ -10715,7 +10754,7 @@ index c546a0692d..d1600b2385 100644
          PagingFenceValue =
              (ULONG64)InterlockedIncrement64(PagingFenceCounter);
          Status = DxgkPagingExecuteBatch(Adapter,
-@@ -14104,9 +14772,18 @@ DxgkVidMmMakeResidentBatch(
+@@ -14104,9 +14774,18 @@ DxgkVidMmMakeResidentBatch(
                                          hPagingSyncObject,
                                          PagingFenceValue,
                                          &PagingFenceId,
@@ -10736,7 +10775,7 @@ index c546a0692d..d1600b2385 100644
  
          for (EntryIndex = 0; EntryIndex < UniqueCount; ++EntryIndex)
          {
-@@ -14115,14 +14792,10 @@ DxgkVidMmMakeResidentBatch(
+@@ -14115,14 +14794,10 @@ DxgkVidMmMakeResidentBatch(
  
              if (!Entries[EntryIndex].AperturePagingRequired)
                  continue;
@@ -10754,7 +10793,7 @@ index c546a0692d..d1600b2385 100644
          }
          *OutPagingFenceValue = PagingFenceValue;
          *OutPagingQueued = PagingQueued;
-@@ -14165,6 +14838,8 @@ Cleanup:
+@@ -14165,6 +14840,8 @@ Cleanup:
          ExFreePoolWithTag(PagingOperations, TAG_VIDMM_ALLOC);
      if (PagingAllocations != NULL)
          ExFreePoolWithTag(PagingAllocations, TAG_VIDMM_ALLOC);
@@ -10763,7 +10802,7 @@ index c546a0692d..d1600b2385 100644
      if (Entries != NULL)
          ExFreePoolWithTag(Entries, TAG_VIDMM_ALLOC);
  #if defined(REACTOS_WDDM_TARGET_LEVEL) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
-@@ -14203,8 +14878,6 @@ DxgkVidMmEvictBatch(
+@@ -14203,8 +14880,6 @@ DxgkVidMmEvictBatch(
      ULONG UniqueCount;
      ULONG EntryIndex;
      ULONG PagingOperationCount = 0;
@@ -10772,7 +10811,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status = STATUS_SUCCESS;
  
      PAGED_CODE();
-@@ -14266,6 +14939,12 @@ DxgkVidMmEvictBatch(
+@@ -14266,6 +14941,12 @@ DxgkVidMmEvictBatch(
          if (!NT_SUCCESS(Status))
              goto Cleanup;
          ASSERT(Allocation->ResidencyTransactionOwner == &OwnerToken);
@@ -10785,7 +10824,7 @@ index c546a0692d..d1600b2385 100644
          DeviceReferences =
              DxgkpVidMmQueryDeviceResidencyReferenceCountLocked(Allocation,
                                                                 Device);
-@@ -14368,16 +15047,11 @@ DxgkVidMmEvictBatch(
+@@ -14368,16 +15049,11 @@ DxgkVidMmEvictBatch(
                  Entries[EntryIndex].Allocation;
              OperationIndex++;
          }
@@ -10807,7 +10846,7 @@ index c546a0692d..d1600b2385 100644
          if (!NT_SUCCESS(Status))
              goto Cleanup;
      }
-@@ -14431,14 +15105,6 @@ DxgkVidMmEvictBatch(
+@@ -14431,14 +15107,6 @@ DxgkVidMmEvictBatch(
          {
              ASSERT(ReachedZero);
              DxgkpVidMmCommitPreparedEvictionOwned(Allocation);
@@ -10822,7 +10861,7 @@ index c546a0692d..d1600b2385 100644
              DxgkpVidMmCompleteOfferedEvictionOwned(Allocation);
          }
      }
-@@ -14651,6 +15317,8 @@ DxgkpVidMmPrepareAllocationApertureMappingOwned(
+@@ -14651,6 +15319,8 @@ DxgkpVidMmPrepareAllocationApertureMappingOwned(
  
      if (Allocation == NULL)
          return STATUS_INVALID_PARAMETER;
@@ -10831,7 +10870,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->ContentLost)
          return STATUS_GRAPHICS_ALLOCATION_CONTENT_LOST;
      if (!Allocation->Resident)
-@@ -14764,7 +15432,6 @@ DxgkpVidMmEnsureAllocationApertureMapped(
+@@ -14764,7 +15434,6 @@ DxgkpVidMmEnsureAllocationApertureMapped(
      _In_ BOOLEAN ReferencedBacking)
  {
      ULONG OwnerToken;
@@ -10839,7 +10878,7 @@ index c546a0692d..d1600b2385 100644
      NTSTATUS Status;
  
      if (Allocation == NULL)
-@@ -14775,20 +15442,14 @@ DxgkpVidMmEnsureAllocationApertureMapped(
+@@ -14775,20 +15444,14 @@ DxgkpVidMmEnsureAllocationApertureMapped(
      if (!NT_SUCCESS(Status))
          return Status;
  
@@ -10864,7 +10903,7 @@ index c546a0692d..d1600b2385 100644
      DxgkpVidMmEndResidencyTransaction(Allocation, &OwnerToken);
      return Status;
  }
-@@ -14928,7 +15589,6 @@ ReleasePlacement:
+@@ -14928,7 +15591,6 @@ ReleasePlacement:
  NTSTATUS
  DxgkVidMmMapPageTableSegment(
      _In_ PDXGKRNL_ADAPTER Adapter,
@@ -10872,7 +10911,7 @@ index c546a0692d..d1600b2385 100644
      _In_ ULONG SegmentId,
      _In_ PVOID KernelVa,
      _In_ ULONG Size,
-@@ -14948,8 +15608,9 @@ DxgkVidMmMapPageTableSegment(
+@@ -14948,8 +15610,9 @@ DxgkVidMmMapPageTableSegment(
          return STATUS_INVALID_PARAMETER;
      *OutSegmentOffset = 0;
      *OutMdl = NULL;
@@ -10884,7 +10923,7 @@ index c546a0692d..d1600b2385 100644
      Status = DxgkVidMmReserveApertureRange(Adapter,
                                             SegmentId,
                                             KernelVa,
-@@ -14963,22 +15624,16 @@ DxgkVidMmMapPageTableSegment(
+@@ -14963,22 +15626,16 @@ DxgkVidMmMapPageTableSegment(
  
      RtlZeroMemory(&Op, sizeof(Op));
      Op.Type = DxgkPagingOpMapAperture;
@@ -10910,7 +10949,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  BOOLEAN
-@@ -15080,14 +15735,17 @@ DxgkVidMmPlaceLocalPageTable(
+@@ -15080,14 +15737,17 @@ DxgkVidMmPlaceLocalPageTable(
      else if (CpuAccess)
      {
          (VOID)KeWaitForSingleObject(&Segment->HostApertureLock, Executive, KernelMode, FALSE, NULL);
@@ -10930,7 +10969,7 @@ index c546a0692d..d1600b2385 100644
          return Status;
      }
  
-@@ -15104,25 +15762,28 @@ DxgkVidMmPlaceLocalPageTable(
+@@ -15104,25 +15764,28 @@ DxgkVidMmPlaceLocalPageTable(
   *
   * IRQL: PASSIVE_LEVEL
   */
@@ -10966,7 +11005,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  NTSTATUS
-@@ -15176,69 +15837,71 @@ DxgkVidMmReserveSegmentRange(
+@@ -15176,69 +15839,71 @@ DxgkVidMmReserveSegmentRange(
      return STATUS_SUCCESS;
  }
  
@@ -11063,7 +11102,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  LARGE_INTEGER
-@@ -15281,6 +15944,50 @@ DxgkVidMmGetAllocationPrimaryAddress(
+@@ -15281,6 +15946,50 @@ DxgkVidMmGetAllocationPrimaryAddress(
   * Must be called while the allocation's SegmentId/SegmentOffset placement
   * is still valid.
   */
@@ -11114,7 +11153,7 @@ index c546a0692d..d1600b2385 100644
  /*
   * DxgkpVidMmSubmitTransferPagingPacket
   *
-@@ -15305,7 +16012,8 @@ DxgkpVidMmTransferVirtual(
+@@ -15305,7 +16014,8 @@ DxgkpVidMmTransferVirtual(
      _In_ PDXGKRNL_ADAPTER Adapter,
      _In_ PDXGKVMM_ALLOCATION Allocation,
      _In_ PMDL Mdl,
@@ -11124,7 +11163,7 @@ index c546a0692d..d1600b2385 100644
  {
      D3DGPU_VIRTUAL_ADDRESS SegmentVa = 0, SegmentTable = 0;
      D3DGPU_VIRTUAL_ADDRESS SystemVa = 0, SystemTable = 0;
-@@ -15313,6 +16021,7 @@ DxgkpVidMmTransferVirtual(
+@@ -15313,6 +16023,7 @@ DxgkpVidMmTransferVirtual(
      DXGKRNL_PAGING_OP Op;
      NTSTATUS Status;
  
@@ -11132,7 +11171,7 @@ index c546a0692d..d1600b2385 100644
      if (!DxgkPagingOperationSupported(Adapter, DxgkPagingOpTransferVirtual) ||
          !DxgkGpuVaPagingScratchAvailable(Adapter) ||
          Adapter->PagingSystemDevice->hMiniportDevice == NULL ||
-@@ -15322,15 +16031,24 @@ DxgkpVidMmTransferVirtual(
+@@ -15322,15 +16033,24 @@ DxgkpVidMmTransferVirtual(
      }
      Status = DxgkGpuVaMapPagingScratch(Adapter, Allocation->SegmentId, Allocation->SegmentOffset,
                                         NULL, Allocation->Size, &SegmentVa, &SegmentTable);
@@ -11163,7 +11202,7 @@ index c546a0692d..d1600b2385 100644
      }
  
      RtlZeroMemory(&Op, sizeof(Op));
-@@ -15363,17 +16081,10 @@ DxgkpVidMmTransferVirtual(
+@@ -15363,17 +16083,10 @@ DxgkpVidMmTransferVirtual(
          Op.SourcePageTableVa = 0;
          Op.DestinationPageTableVa = 0;
      }
@@ -11185,7 +11224,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  static NTSTATUS
-@@ -15386,8 +16097,10 @@ DxgkpVidMmSubmitTransferPagingPacket(
+@@ -15386,8 +16099,10 @@ DxgkpVidMmSubmitTransferPagingPacket(
      DXGKRNL_PAGING_OP Op;
      PMDL Mdl;
      NTSTATUS Status;
@@ -11197,7 +11236,7 @@ index c546a0692d..d1600b2385 100644
          return STATUS_NOT_SUPPORTED;
      if (Allocation->SystemMemory == NULL || Allocation->Size == 0 || Allocation->Size > MAXULONG)
          return STATUS_NOT_SUPPORTED;
-@@ -15398,12 +16111,20 @@ DxgkpVidMmSubmitTransferPagingPacket(
+@@ -15398,12 +16113,20 @@ DxgkpVidMmSubmitTransferPagingPacket(
          return STATUS_NOT_SUPPORTED;
      if (InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
          return STATUS_NOT_SUPPORTED;
@@ -11219,7 +11258,7 @@ index c546a0692d..d1600b2385 100644
      MmBuildMdlForNonPagedPool(Mdl);
  
      /* GpuMmu moves run virtually in the paging process.  A layout change
-@@ -15411,12 +16132,10 @@ DxgkpVidMmSubmitTransferPagingPacket(
+@@ -15411,12 +16134,10 @@ DxgkpVidMmSubmitTransferPagingPacket(
      if (!(Allocation->Swizzled &&
            (ToSegment ? Allocation->BackingLinear : Allocation->UnswizzleOnEvict)))
      {
@@ -11235,7 +11274,7 @@ index c546a0692d..d1600b2385 100644
      }
  
      RtlZeroMemory(&Op, sizeof(Op));
-@@ -15445,8 +16164,14 @@ DxgkpVidMmSubmitTransferPagingPacket(
+@@ -15445,8 +16166,14 @@ DxgkpVidMmSubmitTransferPagingPacket(
          Op.DestinationMdl = Mdl;
      }
  
@@ -11252,7 +11291,7 @@ index c546a0692d..d1600b2385 100644
      return Status;
  }
  
-@@ -15469,6 +16194,7 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15469,6 +16196,7 @@ DxgkpVidMmZeroFillPlacement(
      DXGKRNL_PAGING_OP Op;
      PDXGKRNL_SEGMENT Segment;
      NTSTATUS Status;
@@ -11260,7 +11299,7 @@ index c546a0692d..d1600b2385 100644
  
      if (!Allocation->Resident || Adapter->Segments == NULL ||
          Allocation->SegmentId < 1 || Allocation->SegmentId > Adapter->SegmentCount)
-@@ -15478,6 +16204,37 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15478,6 +16206,37 @@ DxgkpVidMmZeroFillPlacement(
      Segment = &ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1];
      if (DxgkPagingCorePlacementClearOperation(Segment->Flags) == DxgkPagingCoreOpNone)
          return STATUS_SUCCESS;
@@ -11298,7 +11337,7 @@ index c546a0692d..d1600b2385 100644
      if (Adapter->KmdExclusiveOwnerThread == PsGetCurrentThread() ||
          InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
      {
-@@ -15485,6 +16242,8 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15485,6 +16244,8 @@ DxgkpVidMmZeroFillPlacement(
          return STATUS_SUCCESS;
      }
  
@@ -11307,7 +11346,7 @@ index c546a0692d..d1600b2385 100644
      RtlZeroMemory(&Op, sizeof(Op));
      Op.Allocation = Allocation;
      Op.hMiniportAllocation = Allocation->MiniportHandle;
-@@ -15493,16 +16252,27 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15493,16 +16254,27 @@ DxgkpVidMmZeroFillPlacement(
      Status = STATUS_NOT_SUPPORTED;
      if (DxgkPagingOperationSupported(Adapter, DxgkPagingOpFillVirtual) &&
          DxgkGpuVaPagingScratchAvailable(Adapter) &&
@@ -11344,7 +11383,7 @@ index c546a0692d..d1600b2385 100644
      }
      if (Status == STATUS_NOT_SUPPORTED && DxgkPagingOperationSupported(Adapter, DxgkPagingOpFill))
      {
-@@ -15511,8 +16281,12 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15511,8 +16283,12 @@ DxgkpVidMmZeroFillPlacement(
          Op.DestinationGpuVirtualAddress = 0;
          Op.DestinationSegmentId = Allocation->SegmentId;
          Op.DestinationSegmentAddress.QuadPart = (LONGLONG)Allocation->SegmentOffset;
@@ -11358,7 +11397,7 @@ index c546a0692d..d1600b2385 100644
      if (!NT_SUCCESS(Status))
      {
          DPRINT1("DxgkpVidMmZeroFillPlacement: alloc %p segment %lu not cleared 0x%08lx\n",
-@@ -15521,6 +16295,184 @@ DxgkpVidMmZeroFillPlacement(
+@@ -15521,6 +16297,184 @@ DxgkpVidMmZeroFillPlacement(
      return Status;
  }
  
@@ -11543,7 +11582,7 @@ index c546a0692d..d1600b2385 100644
  static NTSTATUS
  DxgkpVidMmTransferAllocationContent(
      _In_ PDXGKRNL_ADAPTER Adapter,
-@@ -15551,18 +16503,36 @@ DxgkpVidMmTransferAllocationContent(
+@@ -15551,18 +16505,36 @@ DxgkpVidMmTransferAllocationContent(
      LayoutChange = Allocation->Swizzled &&
                     (ToSegment ? Allocation->BackingLinear : Allocation->UnswizzleOnEvict);
  
@@ -11585,7 +11624,7 @@ index c546a0692d..d1600b2385 100644
              {
                  SegmentVa = (PUCHAR)Segment->CpuBase + Allocation->SegmentOffset;
              }
-@@ -15579,12 +16549,39 @@ DxgkpVidMmTransferAllocationContent(
+@@ -15579,12 +16551,39 @@ DxgkpVidMmTransferAllocationContent(
          {
              if (ToSegment)
              {
@@ -11627,7 +11666,7 @@ index c546a0692d..d1600b2385 100644
              }
              Status = STATUS_SUCCESS;
          }
-@@ -15683,6 +16680,26 @@ DxgkpVidMmForgetApertureMapping(
+@@ -15683,6 +16682,26 @@ DxgkpVidMmForgetApertureMapping(
          Allocation->ApertureMdl = NULL;
      }
      Allocation->ApertureMapped = FALSE;
@@ -11654,7 +11693,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  static NTSTATUS
-@@ -15694,6 +16711,23 @@ DxgkpVidMmRecoverAllocationOwned(
+@@ -15694,6 +16713,23 @@ DxgkpVidMmRecoverAllocationOwned(
      NTSTATUS Status = STATUS_SUCCESS;
      NTSTATUS CleanupStatus;
  
@@ -11678,7 +11717,7 @@ index c546a0692d..d1600b2385 100644
      DxgkpVidMmForgetApertureMapping(Allocation);
      if (!Allocation->Resident)
          return STATUS_SUCCESS;
-@@ -15727,6 +16761,15 @@ DxgkpVidMmRecoverAllocationOwned(
+@@ -15727,6 +16763,15 @@ DxgkpVidMmRecoverAllocationOwned(
      {
          return Status;
      }
@@ -11694,7 +11733,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->CpuAddress != NULL && Allocation->CpuAddress != Allocation->SystemMemory)
          DxgkVidMmUnmapAllocationCpu(Allocation);
      Allocation->ContentLost = TRUE;
-@@ -15737,7 +16780,8 @@ DxgkpVidMmRecoverAllocationOwned(
+@@ -15737,7 +16782,8 @@ DxgkpVidMmRecoverAllocationOwned(
  static NTSTATUS
  DxgkpVidMmPrepareForIdle(
      _In_ PDXGKRNL_ADAPTER Adapter,
@@ -11704,7 +11743,7 @@ index c546a0692d..d1600b2385 100644
  {
      DXGKVMM_ALLOCATION_SNAPSHOT Snapshot;
      NTSTATUS Status;
-@@ -15757,6 +16801,7 @@ DxgkpVidMmPrepareForIdle(
+@@ -15757,6 +16803,7 @@ DxgkpVidMmPrepareForIdle(
      {
          PDXGKVMM_ALLOCATION Allocation = Snapshot.Entries[Index].Allocation;
          ULONG ScanoutPins = PreserveScanout ? DxgkPresentGetScanoutPinCount(Adapter, Allocation) : 0;
@@ -11712,7 +11751,7 @@ index c546a0692d..d1600b2385 100644
  
          Status = DxgkpVidMmLockResidencyForExternalOperation(Allocation);
          if (!NT_SUCCESS(Status))
-@@ -15764,7 +16809,7 @@ DxgkpVidMmPrepareForIdle(
+@@ -15764,7 +16811,7 @@ DxgkpVidMmPrepareForIdle(
              FirstFailure = Status;
              break;
          }
@@ -11721,7 +11760,7 @@ index c546a0692d..d1600b2385 100644
              FirstFailure = STATUS_DEVICE_BUSY;
          else if (ScanoutPins == 0 && Allocation->Resident && Adapter->Segments != NULL && Allocation->SegmentId >= 1 && Allocation->SegmentId <= Adapter->SegmentCount && !VidMmSegmentIsAperture(&ADAPTER_SEGMENTS(Adapter)[Allocation->SegmentId - 1]) && InterlockedCompareExchange(&Allocation->UserModeMappingCount, 0, 0) != 0)
              FirstFailure = STATUS_DEVICE_BUSY;
-@@ -15786,6 +16831,8 @@ DxgkpVidMmPrepareForIdle(
+@@ -15786,6 +16833,8 @@ DxgkpVidMmPrepareForIdle(
               * succeeds. Other residency pins continue to reject stop above. */
              if (PreserveScanout && DxgkPresentGetScanoutPinCount(Adapter, Allocation) != 0)
                  continue;
@@ -11730,7 +11769,7 @@ index c546a0692d..d1600b2385 100644
              Status = DxgkpVidMmLockResidencyForExternalOperation(Allocation);
              if (!NT_SUCCESS(Status))
              {
-@@ -15797,10 +16844,27 @@ DxgkpVidMmPrepareForIdle(
+@@ -15797,10 +16846,27 @@ DxgkpVidMmPrepareForIdle(
              ReleaseAperture =
                  Allocation->ApertureMapped ||
                  Allocation->ApertureMdl != NULL;
@@ -11758,7 +11797,7 @@ index c546a0692d..d1600b2385 100644
              }
              else if (ReleaseAperture)
              {
-@@ -15832,7 +16896,7 @@ NTSTATUS
+@@ -15832,7 +16898,7 @@ NTSTATUS
  DxgkVidMmPrepareForIdle(
      _In_ PDXGKRNL_ADAPTER Adapter)
  {
@@ -11767,7 +11806,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  NTSTATUS
-@@ -15845,14 +16909,14 @@ DxgkVidMmPrepareForStop(
+@@ -15845,14 +16911,14 @@ DxgkVidMmPrepareForStop(
      {
          return STATUS_INVALID_DEVICE_STATE;
      }
@@ -11784,7 +11823,7 @@ index c546a0692d..d1600b2385 100644
  }
  
  NTSTATUS
-@@ -15869,6 +16933,17 @@ DxgkVidMmRecoverFromTimeout(
+@@ -15869,6 +16935,17 @@ DxgkVidMmRecoverFromTimeout(
          return STATUS_INVALID_PARAMETER;
      if (InterlockedCompareExchange(&Adapter->VidMmDestroyQueuesBlocked, 0, 0) == 0 || Adapter->KmdExclusiveOwnerThread != PsGetCurrentThread())
          return STATUS_INVALID_DEVICE_STATE;
@@ -11802,7 +11841,7 @@ index c546a0692d..d1600b2385 100644
      Status = DxgkpVidMmCaptureAdapterAllocations(Adapter, TRUE, &Snapshot);
      if (!NT_SUCCESS(Status))
          return Status;
-@@ -16048,27 +17123,150 @@ DxgkpVidMmTryAddHeldSubmissionPin(
+@@ -16048,27 +17125,150 @@ DxgkpVidMmTryAddHeldSubmissionPin(
  
  #define DXGKP_VIDMM_PIN_PAGE_IN_ATTEMPTS 3
  
@@ -11960,7 +11999,7 @@ index c546a0692d..d1600b2385 100644
      }
      /* Eviction, relocation and idle preparation all refuse a pinned
       * allocation, so while another pin is held the placement it validated
-@@ -16084,46 +17282,14 @@ DxgkVidMmAcquireSubmissionResidencyPinExImpl(
+@@ -16084,46 +17284,14 @@ DxgkVidMmAcquireSubmissionResidencyPinExImpl(
          }
          return STATUS_SUCCESS;
      }
@@ -12011,7 +12050,7 @@ index c546a0692d..d1600b2385 100644
      KeReleaseMutex(&Allocation->ResidencyLock, FALSE);
      return Status;
  }
-@@ -16135,27 +17301,60 @@ DxgkVidMmAcquireSubmissionResidencyPinEx(
+@@ -16135,27 +17303,60 @@ DxgkVidMmAcquireSubmissionResidencyPinEx(
      _Out_opt_ DXGK_ALLOCATIONLIST *ListEntry,
      _In_ BOOLEAN CpuDirty)
  {
@@ -12078,7 +12117,7 @@ index c546a0692d..d1600b2385 100644
      DptEnd(&g_DxgPresentTrace, Trace, NT_SUCCESS(Status), 0);
      return Status;
  }
-@@ -16183,6 +17382,72 @@ DxgkVidMmReleaseSubmissionResidencyPin(
+@@ -16183,6 +17384,72 @@ DxgkVidMmReleaseSubmissionResidencyPin(
      ASSERT(Released);
  }
  
@@ -12151,7 +12190,7 @@ index c546a0692d..d1600b2385 100644
  NTSTATUS
  DxgkVidMmAcquireTrackedSubmissionResidencyPin(
      _In_ PDXGKVMM_ALLOCATION Allocation,
-@@ -16489,6 +17754,8 @@ DxgkVidMmMapAllocationUser(
+@@ -16489,6 +17756,8 @@ DxgkVidMmMapAllocationUser(
      *OutVa = NULL;
      Process = PsGetCurrentProcess();
  
@@ -12160,7 +12199,7 @@ index c546a0692d..d1600b2385 100644
      if (!InterlockedCompareExchange(&Allocation->UserModeMappingRegistered, 0, 0))
      {
          ExAcquireFastMutex(&DxgkVidMmUserMappingListLock);
-@@ -16522,6 +17789,11 @@ DxgkVidMmMapAllocationUser(
+@@ -16522,6 +17791,11 @@ DxgkVidMmMapAllocationUser(
      Status = DxgkpVidMmLockResidencyForExternalOperation(Allocation);
      if (!NT_SUCCESS(Status))
          return Status;
@@ -12172,7 +12211,7 @@ index c546a0692d..d1600b2385 100644
  
      (VOID)KeWaitForSingleObject(&Allocation->UserModeLock,
                                  Executive,
-@@ -17038,6 +18310,8 @@ DxgkVidMmMapAllocationCpu(
+@@ -17038,6 +18312,8 @@ DxgkVidMmMapAllocationCpu(
  
      *OutVa = NULL;
  
@@ -12181,7 +12220,7 @@ index c546a0692d..d1600b2385 100644
      if (Allocation->ContentLost)
          return STATUS_GRAPHICS_ALLOCATION_CONTENT_LOST;
  
-@@ -17129,12 +18403,26 @@ DxgkVidMmMapAllocationCpu(
+@@ -17129,12 +18405,26 @@ DxgkVidMmMapAllocationCpu(
      /* Case D: local memory the CPU reaches through the host aperture. */
      if (Segment->HostAperture)
      {
@@ -12213,7 +12252,7 @@ index c546a0692d..d1600b2385 100644
      }
  
      /* Case A: VRAM, CPU-visible via PCI BAR. */
-@@ -17515,6 +18803,8 @@ DxgkVidMmCleanupDeviceAllocations(
+@@ -17515,6 +18805,8 @@ DxgkVidMmCleanupDeviceAllocations(
          return STATUS_INVALID_PARAMETER;
      Adapter = Device->Adapter;
      MiniportDeviceHandle = Device->hMiniportDevice;
@@ -12223,7 +12262,7 @@ index c546a0692d..d1600b2385 100644
      {
          if (!Adapter->MiniportDeviceStopped || InterlockedCompareExchange(&Adapter->MiniportCallbacksValid, 0, 0) != 0 || InterlockedCompareExchange(&Adapter->VidMmDestroyQueuesBlocked, 0, 0) == 0)
 diff --git a/drivers/directx/dxgkrnl/vidmm.h b/drivers/directx/dxgkrnl/vidmm.h
-index 120e9f921a..48fbfae0d2 100644
+index 120e9f921a8..48fbfae0d28 100644
 --- a/drivers/directx/dxgkrnl/vidmm.h
 +++ b/drivers/directx/dxgkrnl/vidmm.h
 @@ -4,15 +4,21 @@
@@ -12360,92 +12399,8 @@ index 120e9f921a..48fbfae0d2 100644
  
  /*
   * DxgkVidMmCreatePreMappedAllocation
-diff --git a/drivers/directx/dxgkrnl/vidmm_wc_copy.c b/drivers/directx/dxgkrnl/vidmm_wc_copy.c
-new file mode 100644
-index 0000000000..742faccc91
---- /dev/null
-+++ b/drivers/directx/dxgkrnl/vidmm_wc_copy.c
-@@ -0,0 +1,13 @@
-+/* SPDX-License-Identifier: GPL-3.0-or-later */
-+#include "dxgkrnl_private.h"
-+#include "vidmm.h"
-+
-+SIZE_T
-+DxgkpVidMmCopyFromWriteCombined(
-+    _Out_writes_bytes_(Length) PVOID Destination,
-+    _In_reads_bytes_(Length) const VOID *Source,
-+    _In_ SIZE_T Length)
-+{
-+    RtlCopyMemory(Destination, Source, Length);
-+    return 0;
-+}
-diff --git a/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c b/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c
-new file mode 100644
-index 0000000000..634a06c767
---- /dev/null
-+++ b/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c
-@@ -0,0 +1,59 @@
-+/* SPDX-License-Identifier: GPL-3.0-or-later */
-+#include "dxgkrnl_private.h"
-+#include "vidmm.h"
-+#include <smmintrin.h>
-+
-+#if defined(__GNUC__) || defined(__clang__)
-+__attribute__((target("sse4.1")))
-+#endif
-+static DECLSPEC_NOINLINE VOID
-+DxgkpVidMmStreamWriteCombinedLines(
-+    _Out_writes_bytes_(Length) PUCHAR Destination,
-+    _In_reads_bytes_(Length) const UCHAR *Source,
-+    _In_ SIZE_T Length)
-+{
-+    ASSERT(Length != 0 && (Length & 63) == 0 && ((ULONG_PTR)Source & 63) == 0);
-+    do
-+    {
-+        /* Consume the entire WC line before moving on to the next one. */
-+        __m128i A = _mm_stream_load_si128((__m128i *)Source);
-+        __m128i B = _mm_stream_load_si128((__m128i *)(Source + 16));
-+        __m128i C = _mm_stream_load_si128((__m128i *)(Source + 32));
-+        __m128i D = _mm_stream_load_si128((__m128i *)(Source + 48));
-+
-+        _mm_storeu_si128((__m128i *)Destination, A);
-+        _mm_storeu_si128((__m128i *)(Destination + 16), B);
-+        _mm_storeu_si128((__m128i *)(Destination + 32), C);
-+        _mm_storeu_si128((__m128i *)(Destination + 48), D);
-+        Source += 64;
-+        Destination += 64;
-+        Length -= 64;
-+    } while (Length != 0);
-+}
-+
-+SIZE_T
-+DxgkpVidMmCopyFromWriteCombined(
-+    _Out_writes_bytes_(Length) PVOID Destination,
-+    _In_reads_bytes_(Length) const VOID *Source,
-+    _In_ SIZE_T Length)
-+{
-+    XSTATE_SAVE XState;
-+    SIZE_T Streamed = 0;
-+
-+    if (Length >= PAGE_SIZE && ((ULONG_PTR)Source & 63) == 0 &&
-+        KeGetCurrentIrql() <= APC_LEVEL &&
-+        ExIsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) &&
-+        RtlGetEnabledExtendedFeatures(XSTATE_MASK_LEGACY_SSE) != 0 &&
-+        NT_SUCCESS(KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY_SSE, &XState)))
-+    {
-+        Streamed = Length & ~(SIZE_T)63;
-+        DxgkpVidMmStreamWriteCombinedLines(Destination, Source, Streamed);
-+        KeRestoreExtendedProcessorState(&XState);
-+        Destination = (PUCHAR)Destination + Streamed;
-+        Source = (const UCHAR *)Source + Streamed;
-+        Length -= Streamed;
-+    }
-+    if (Length != 0)
-+        RtlCopyMemory(Destination, Source, Length);
-+    return Streamed;
-+}
 diff --git a/drivers/directx/dxgkrnl/vidsch.c b/drivers/directx/dxgkrnl/vidsch.c
-index 921ee4d4f4..19cd19f9f9 100644
+index 921ee4d4f4a..19cd19f9f93 100644
 --- a/drivers/directx/dxgkrnl/vidsch.c
 +++ b/drivers/directx/dxgkrnl/vidsch.c
 @@ -670,7 +670,18 @@ VidSchDumpEngineDiagnostics(
@@ -12785,7 +12740,7 @@ index 921ee4d4f4..19cd19f9f9 100644
          }
          KeReleaseSpinLock(&Engine->QueueLock, OldIrql);
 diff --git a/drivers/directx/dxgkrnl/vidsch.h b/drivers/directx/dxgkrnl/vidsch.h
-index bd9a6fe244..982b708857 100644
+index bd9a6fe244d..982b7088575 100644
 --- a/drivers/directx/dxgkrnl/vidsch.h
 +++ b/drivers/directx/dxgkrnl/vidsch.h
 @@ -129,6 +129,7 @@ typedef struct _VIDSCH_DMA_PACKET
@@ -12813,7 +12768,7 @@ index bd9a6fe244..982b708857 100644
      volatile LONG               FaultCleanupQueued;
      volatile LONG               CancelFaultedDevicePackets;
 diff --git a/drivers/directx/dxgmms2/vidmm.c b/drivers/directx/dxgmms2/vidmm.c
-index 80d7ca6282..60c80492c8 100644
+index 80d7ca62829..60c80492c88 100644
 --- a/drivers/directx/dxgmms2/vidmm.c
 +++ b/drivers/directx/dxgmms2/vidmm.c
 @@ -256,6 +256,97 @@ Dxgmms2VidMmRelocatePlacement(
@@ -12946,7 +12901,7 @@ index 80d7ca6282..60c80492c8 100644
      Dxgmms2DereferenceAdapterContext(Context);
      return STATUS_SUCCESS;
 diff --git a/drivers/directx/dxgmms2/vidmm_core.c b/drivers/directx/dxgmms2/vidmm_core.c
-index e20301beb3..b025d33cf4 100644
+index e20301beb32..b025d33cf41 100644
 --- a/drivers/directx/dxgmms2/vidmm_core.c
 +++ b/drivers/directx/dxgmms2/vidmm_core.c
 @@ -86,13 +86,129 @@ Dxgmms2VidMmSegment(
@@ -13632,7 +13587,7 @@ index e20301beb3..b025d33cf4 100644
          Segment->BumpOffset = Candidate + Range->AlignedSize;
      *OutOffset = Candidate;
 diff --git a/drivers/directx/dxgmms2/vidmm_core.h b/drivers/directx/dxgmms2/vidmm_core.h
-index 679eae253e..3f9317d0d7 100644
+index 679eae253e1..3f9317d0d7c 100644
 --- a/drivers/directx/dxgmms2/vidmm_core.h
 +++ b/drivers/directx/dxgmms2/vidmm_core.h
 @@ -22,7 +22,7 @@
@@ -13668,7 +13623,7 @@ index 679eae253e..3f9317d0d7 100644
  ULONG Dxgmms2VidMmCoreReleaseAll(_Inout_ PDXGMMS2_VIDMM_CORE Core, _Out_writes_to_(Capacity, return) PULONGLONG OwnerCookies, _In_ ULONG Capacity);
  NTSTATUS Dxgmms2VidMmCoreSetRangeState(_Inout_ PDXGMMS2_VIDMM_CORE Core, _In_ ULONG SegmentIndex, _In_ ULONGLONG OwnerCookie, _In_ LONG Priority, _In_ ULONG Flags);
 diff --git a/drivers/network/dd/CMakeLists.txt b/drivers/network/dd/CMakeLists.txt
-index 57d1092d38..2941d6a682 100644
+index 57d1092d38b..2941d6a6820 100644
 --- a/drivers/network/dd/CMakeLists.txt
 +++ b/drivers/network/dd/CMakeLists.txt
 @@ -18,6 +18,9 @@ if(_E1000E_NT_NUM GREATER_EQUAL 1536)
@@ -13692,7 +13647,7 @@ index 57d1092d38..2941d6a682 100644
      add_subdirectory(cyw43455sdio)
      add_subdirectory(cyw43455)
 diff --git a/drivers/platform/CMakeLists.txt b/drivers/platform/CMakeLists.txt
-index 2e21a86caa..d5ed2d8a72 100644
+index 2e21a86caaf..d5ed2d8a726 100644
 --- a/drivers/platform/CMakeLists.txt
 +++ b/drivers/platform/CMakeLists.txt
 @@ -3,6 +3,7 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
@@ -13704,7 +13659,7 @@ index 2e21a86caa..d5ed2d8a72 100644
          add_subdirectory(it8613sensor)
      endif()
 diff --git a/drivers/storage/port/storahci/storahci.c b/drivers/storage/port/storahci/storahci.c
-index c4dacfcf21..a5f9d10512 100644
+index c4dacfcf214..a5f9d10512b 100644
 --- a/drivers/storage/port/storahci/storahci.c
 +++ b/drivers/storage/port/storahci/storahci.c
 @@ -10,6 +10,8 @@
@@ -14846,7 +14801,7 @@ index c4dacfcf21..a5f9d10512 100644
      }
  
 diff --git a/drivers/storage/port/storahci/storahci.h b/drivers/storage/port/storahci/storahci.h
-index dcb8bca20c..204a6b9e41 100644
+index dcb8bca20c4..204a6b9e41c 100644
 --- a/drivers/storage/port/storahci/storahci.h
 +++ b/drivers/storage/port/storahci/storahci.h
 @@ -19,6 +19,12 @@
@@ -14939,7 +14894,7 @@ index dcb8bca20c..204a6b9e41 100644
      AHCI_PORT Ports[AHCI_MAX_PORTS];
  } AHCI_ADAPTER, *PAHCI_ADAPTER;
 diff --git a/drivers/storage/port/storport/fdo.c b/drivers/storage/port/storport/fdo.c
-index b1c05a06bb..1059640222 100644
+index b1c05a06bbb..10596402226 100644
 --- a/drivers/storage/port/storport/fdo.c
 +++ b/drivers/storage/port/storport/fdo.c
 @@ -167,6 +167,16 @@ PortFdoConnectInterrupt(
@@ -14960,7 +14915,7 @@ index b1c05a06bb..1059640222 100644
          return Status;
      }
 diff --git a/drivers/storage/port/storport/pdo.c b/drivers/storage/port/storport/pdo.c
-index 14fc57d37d..ab3e21be13 100644
+index 14fc57d37de..ab3e21be133 100644
 --- a/drivers/storage/port/storport/pdo.c
 +++ b/drivers/storage/port/storport/pdo.c
 @@ -1685,6 +1685,7 @@ PortPdoPnp(
@@ -14991,7 +14946,7 @@ index 14fc57d37d..ab3e21be13 100644
              Status = STATUS_SUCCESS;
              break;
 diff --git a/drivers/usb/usbhub/power.c b/drivers/usb/usbhub/power.c
-index edfed6fe29..5377b8f3f6 100644
+index edfed6fe291..5377b8f3f61 100644
 --- a/drivers/usb/usbhub/power.c
 +++ b/drivers/usb/usbhub/power.c
 @@ -517,6 +517,22 @@ USBH_FdoDeferPoRequestCompletion(IN PDEVICE_OBJECT DeviceObject,
@@ -15093,7 +15048,7 @@ index edfed6fe29..5377b8f3f6 100644
            else
            {
 diff --git a/drivers/usb/usbhub/usbhub.h b/drivers/usb/usbhub/usbhub.h
-index 2f2f6aaa59..82fd6e3d7f 100644
+index 2f2f6aaa597..82fd6e3d7f1 100644
 --- a/drivers/usb/usbhub/usbhub.h
 +++ b/drivers/usb/usbhub/usbhub.h
 @@ -231,6 +231,7 @@ typedef struct _USBHUB_FDO_EXTENSION {
@@ -15105,7 +15060,7 @@ index 2f2f6aaa59..82fd6e3d7f 100644
    USB_DEVICE_DESCRIPTOR HubDeviceDescriptor;
    USHORT Port;
 diff --git a/drivers/usb/usbport/pnp.c b/drivers/usb/usbport/pnp.c
-index 33262783f7..9165ebec66 100644
+index 33262783f70..9165ebec663 100644
 --- a/drivers/usb/usbport/pnp.c
 +++ b/drivers/usb/usbport/pnp.c
 @@ -1234,8 +1234,21 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
@@ -15168,7 +15123,7 @@ index 33262783f7..9165ebec66 100644
          ULONG FallbackVector = UsbPortResources->InterruptVector;
          KIRQL FallbackLevel = UsbPortResources->InterruptLevel;
 diff --git a/drivers/usb/usbport/power.c b/drivers/usb/usbport/power.c
-index 50deaa0711..8d560af5ba 100644
+index 50deaa07117..8d560af5baa 100644
 --- a/drivers/usb/usbport/power.c
 +++ b/drivers/usb/usbport/power.c
 @@ -10,8 +10,8 @@
@@ -15353,7 +15308,7 @@ index 50deaa0711..8d560af5ba 100644
            else
            {
 diff --git a/drivers/usb/usbport/queue.c b/drivers/usb/usbport/queue.c
-index 76ac4ad2af..e732de5b4f 100644
+index 76ac4ad2af9..e732de5b4ff 100644
 --- a/drivers/usb/usbport/queue.c
 +++ b/drivers/usb/usbport/queue.c
 @@ -1320,13 +1320,18 @@ USBPORT_KillEndpointActiveTransfers(IN PDEVICE_OBJECT FdoDevice,
@@ -15408,7 +15363,7 @@ index 76ac4ad2af..e732de5b4f 100644
      USBPORT_FlushCancelList(Endpoint);
  
 diff --git a/drivers/usb/usbport/usbport.c b/drivers/usb/usbport/usbport.c
-index 7700e760d9..288431bfe5 100644
+index 7700e760d91..288431bfe55 100644
 --- a/drivers/usb/usbport/usbport.c
 +++ b/drivers/usb/usbport/usbport.c
 @@ -3322,6 +3322,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
@@ -15420,7 +15375,7 @@ index 7700e760d9..288431bfe5 100644
      InitializeListHead(&FdoExtension->EndpointList);
      InitializeListHead(&FdoExtension->DoneTransferList);
 diff --git a/drivers/usb/usbport/usbport.h b/drivers/usb/usbport/usbport.h
-index 531f49a65d..0a86c1b0ef 100644
+index 531f49a65df..0a86c1b0efe 100644
 --- a/drivers/usb/usbport/usbport.h
 +++ b/drivers/usb/usbport/usbport.h
 @@ -588,6 +588,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
@@ -15440,7 +15395,7 @@ index 531f49a65d..0a86c1b0ef 100644
    };
  #endif
 diff --git a/drivers/usb/usbstor/scsi.c b/drivers/usb/usbstor/scsi.c
-index e6522bdfd0..e7d6638375 100644
+index e6522bdfd09..e7d6638375f 100644
 --- a/drivers/usb/usbstor/scsi.c
 +++ b/drivers/usb/usbstor/scsi.c
 @@ -151,6 +151,14 @@ USBSTOR_IsCSWValid(
@@ -15484,7 +15439,7 @@ index e6522bdfd0..e7d6638375 100644
          if (Request != FDODeviceExtension->ActiveSrb)
          {
 diff --git a/drivers/usb/usbxhci/usbxhci.c b/drivers/usb/usbxhci/usbxhci.c
-index 3b47e9b843..d6fd86abf3 100644
+index 3b47e9b8435..d6fd86abf3f 100644
 --- a/drivers/usb/usbxhci/usbxhci.c
 +++ b/drivers/usb/usbxhci/usbxhci.c
 @@ -249,7 +249,10 @@ static MPSTATUS NTAPI XHCI_SubmitTransfer(PVOID MiniPortExtension,
@@ -15896,7 +15851,7 @@ index 3b47e9b843..d6fd86abf3 100644
              Status = XHCI_PrepareBounceBuffer(Extension,
                                                Transfer,
 diff --git a/drivers/usb/usbxhci/usbxhci.h b/drivers/usb/usbxhci/usbxhci.h
-index 4a03cf0674..cc1df93be8 100644
+index 4a03cf06740..cc1df93be81 100644
 --- a/drivers/usb/usbxhci/usbxhci.h
 +++ b/drivers/usb/usbxhci/usbxhci.h
 @@ -56,6 +56,10 @@ typedef struct _XHCI_ISO_PACKET_CONTEXT XHCI_ISO_PACKET_CONTEXT, *PXHCI_ISO_PACK
@@ -15929,7 +15884,7 @@ index 4a03cf0674..cc1df93be8 100644
     * xHCI MFINDEX is only 14 bits and wraps every ~2 seconds.
     * USBPORT expects a monotonically increasing 32-bit value. */
 diff --git a/drivers/wdm/audio/drivers/hdaudio/common.cpp b/drivers/wdm/audio/drivers/hdaudio/common.cpp
-index e75e8b5a51..978e01e381 100644
+index e75e8b5a516..978e01e3816 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/common.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/common.cpp
 @@ -142,6 +142,16 @@ CAdapterCommon::GetResourceInformation()
@@ -16015,7 +15970,7 @@ index e75e8b5a51..978e01e381 100644
              ULONG AssociatedPinCount = 0;
              PULONG AssociatedPins = NULL;
 diff --git a/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp b/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
-index dc32640cb8..8d759b78cf 100644
+index dc32640cb85..8d759b78cf3 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/functiongroupnode.cpp
 @@ -785,6 +785,7 @@ CFunctionGroupNode::EnableUnsolicitedResponse(
@@ -16155,7 +16110,7 @@ index dc32640cb8..8d759b78cf 100644
  NTAPI
  CFunctionGroupNode::SetConnectionSelect(
 diff --git a/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h b/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
-index e96dc319fb..a6e2ee2dfb 100644
+index e96dc319fbb..a6e2ee2dfb5 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/hda_verbs.h
 @@ -105,6 +105,17 @@ enum {
@@ -16177,7 +16132,7 @@ index e96dc319fb..a6e2ee2dfb 100644
    * Parameter IDs
    */
 diff --git a/drivers/wdm/audio/drivers/hdaudio/private.h b/drivers/wdm/audio/drivers/hdaudio/private.h
-index c3446c3d67..a5343e11ae 100644
+index c3446c3d67a..a5343e11ae9 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/private.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/private.h
 @@ -14,6 +14,7 @@
@@ -16298,7 +16253,7 @@ index c3446c3d67..a5343e11ae 100644
      KMUTEX m_LevelLock;
  };
 diff --git a/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp b/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
-index ba90a8f926..4add93439d 100644
+index ba90a8f9266..4add93439d6 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/prophnd.cpp
 @@ -208,6 +208,15 @@ HdaGetMasterAmps(
@@ -16554,7 +16509,7 @@ index ba90a8f926..4add93439d 100644
      return Status;
  }
 diff --git a/drivers/wdm/audio/drivers/hdaudio/stream.cpp b/drivers/wdm/audio/drivers/hdaudio/stream.cpp
-index 159dfcdedb..69cf6d923c 100644
+index 159dfcdedbe..69cf6d923cf 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/stream.cpp
 +++ b/drivers/wdm/audio/drivers/hdaudio/stream.cpp
 @@ -164,19 +164,34 @@ CMiniportWaveRTStream::SetState(
@@ -16593,7 +16548,7 @@ index 159dfcdedb..69cf6d923c 100644
          Status = m_Interface.SetDmaEngineState(m_Interface.Context, RunState, 1, Handles);
          if (NT_SUCCESS(Status))
 diff --git a/drivers/wdm/audio/drivers/hdaudio/tables.h b/drivers/wdm/audio/drivers/hdaudio/tables.h
-index 11adaa8674..3901569ac7 100644
+index 11adaa8674e..3901569ac73 100644
 --- a/drivers/wdm/audio/drivers/hdaudio/tables.h
 +++ b/drivers/wdm/audio/drivers/hdaudio/tables.h
 @@ -14,9 +14,12 @@ NTSTATUS NTAPI PropertyHandler_ChannelConfig(IN PPCPROPERTY_REQUEST PropertyRequ
@@ -16628,7 +16583,7 @@ index 11adaa8674..3901569ac7 100644
  };
  
 diff --git a/drivers/wdm/audio/hdaudbus/fdo.cpp b/drivers/wdm/audio/hdaudbus/fdo.cpp
-index 63cbf5e3c6..bef3fe7523 100644
+index 63cbf5e3c6a..bef3fe75234 100644
 --- a/drivers/wdm/audio/hdaudbus/fdo.cpp
 +++ b/drivers/wdm/audio/hdaudbus/fdo.cpp
 @@ -401,6 +401,25 @@ Fdo_EvtInterruptDisable(
@@ -16723,7 +16678,7 @@ index 63cbf5e3c6..bef3fe7523 100644
      nodeCount = (nodeCount & 0x7FFF);
  
 diff --git a/drivers/wdm/audio/hdaudbus/hdac_controller.cpp b/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
-index a61b8d8b22..54c9255c01 100644
+index a61b8d8b220..54c9255c017 100644
 --- a/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdac_controller.cpp
 @@ -66,13 +66,65 @@ NTSTATUS ResetHDAController(PFDO_CONTEXT fdoCtx, BOOLEAN wakeup) {
@@ -16865,7 +16820,7 @@ index a61b8d8b22..54c9255c01 100644
  
  	udelay(1000);
 diff --git a/drivers/wdm/audio/hdaudbus/hdac_stream.cpp b/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
-index 95be35d19a..8f69a45318 100644
+index 95be35d19a7..8f69a45318e 100644
 --- a/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdac_stream.cpp
 @@ -165,8 +165,9 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
@@ -16881,7 +16836,7 @@ index 95be35d19a..8f69a45318 100644
  		hda_write32(stream->FdoContext, DPLBASE, posbufAddr.LowPart | HDA_DPLBASE_ENABLE);
  	}
 diff --git a/drivers/wdm/audio/hdaudbus/hdaudbus.inf b/drivers/wdm/audio/hdaudbus/hdaudbus.inf
-index 3210d872bc..17c1e204cb 100644
+index 3210d872bc3..17c1e204cb7 100644
 --- a/drivers/wdm/audio/hdaudbus/hdaudbus.inf
 +++ b/drivers/wdm/audio/hdaudbus/hdaudbus.inf
 @@ -24,6 +24,7 @@ ExcludeFromSelect = PCI\CC_0403
@@ -16918,7 +16873,7 @@ index 3210d872bc..17c1e204cb 100644
  ;-------------- Service installation
  [HDAudio_Device.NT.Services]
 diff --git a/drivers/wdm/audio/hdaudbus/hdaudio.cpp b/drivers/wdm/audio/hdaudbus/hdaudio.cpp
-index 34842258d6..df1cd2e835 100644
+index 34842258d6a..df1cd2e8355 100644
 --- a/drivers/wdm/audio/hdaudbus/hdaudio.cpp
 +++ b/drivers/wdm/audio/hdaudbus/hdaudio.cpp
 @@ -120,6 +120,8 @@ HDA_TransferCodecVerbs(
@@ -17027,7 +16982,7 @@ index 34842258d6..df1cd2e835 100644
      PVOID dmaBuf = MmAllocateContiguousMemory(RequestedBufferSize, maxAddr);
      if (!dmaBuf) {
 diff --git a/drivers/wdm/audio/hdaudbus/regfuncs.h b/drivers/wdm/audio/hdaudbus/regfuncs.h
-index b05b100453..173abe7f54 100644
+index b05b100453e..173abe7f54b 100644
 --- a/drivers/wdm/audio/hdaudbus/regfuncs.h
 +++ b/drivers/wdm/audio/hdaudbus/regfuncs.h
 @@ -26,6 +26,10 @@ static inline void pci_read_cfg_byte(PBUS_INTERFACE_STANDARD pciInterface, UINT
@@ -17098,7 +17053,7 @@ index b05b100453..173abe7f54 100644
  	(AC_FMT_BASE_##base##K | (((mult) - 1) << AC_FMT_MULT_SHIFT) | \
  	 (((div) - 1) << AC_FMT_DIV_SHIFT))
 diff --git a/hal/halx86/apic/tsc.c b/hal/halx86/apic/tsc.c
-index 81ab6c6642..bf4bbbe172 100644
+index 81ab6c66429..bf4bbbe172b 100644
 --- a/hal/halx86/apic/tsc.c
 +++ b/hal/halx86/apic/tsc.c
 @@ -240,6 +240,172 @@ HalpCalibrateTscWithHpet(OUT PULONG64 Frequency)
@@ -17300,7 +17255,7 @@ index 81ab6c6642..bf4bbbe172 100644
                  HalpCpuClockFrequency.QuadPart);
          __writeeflags(Flags);
 diff --git a/hal/halx86/generic/cmos.c b/hal/halx86/generic/cmos.c
-index 774d0cd961..f085fbe784 100644
+index 774d0cd961a..f085fbe7848 100644
 --- a/hal/halx86/generic/cmos.c
 +++ b/hal/halx86/generic/cmos.c
 @@ -17,6 +17,9 @@
@@ -17354,7 +17309,7 @@ index 774d0cd961..f085fbe784 100644
  
      /* Set the time data */
 diff --git a/hal/halx86/generic/halinit.c b/hal/halx86/generic/halinit.c
-index 7ff48bf5fc..255421eb64 100644
+index 7ff48bf5fca..255421eb64d 100644
 --- a/hal/halx86/generic/halinit.c
 +++ b/hal/halx86/generic/halinit.c
 @@ -9,6 +9,9 @@
@@ -17391,7 +17346,7 @@ index 7ff48bf5fc..255421eb64 100644
          HalInitializeBios(1, LoaderBlock);
      }
 diff --git a/hal/halx86/generic/reboot.c b/hal/halx86/generic/reboot.c
-index 1843d1b2e9..aaf26663d5 100644
+index 1843d1b2e93..aaf26663d5e 100644
 --- a/hal/halx86/generic/reboot.c
 +++ b/hal/halx86/generic/reboot.c
 @@ -11,6 +11,9 @@
@@ -18054,7 +18009,7 @@ index 1843d1b2e9..aaf26663d5 100644
  
          case HalRestartRoutine:
 diff --git a/hal/halx86/include/halp.h b/hal/halx86/include/halp.h
-index f4f2f15ba9..6d637bd95a 100644
+index f4f2f15ba9f..6d637bd95ad 100644
 --- a/hal/halx86/include/halp.h
 +++ b/hal/halx86/include/halp.h
 @@ -486,6 +486,8 @@ HalpInitializeCmos(
@@ -18067,7 +18022,7 @@ index f4f2f15ba9..6d637bd95a 100644
  UCHAR
  NTAPI
 diff --git a/media/inf/CMakeLists.txt b/media/inf/CMakeLists.txt
-index 56a84d6f24..cd4112f676 100644
+index 56a84d6f24b..cd4112f6760 100644
 --- a/media/inf/CMakeLists.txt
 +++ b/media/inf/CMakeLists.txt
 @@ -29,6 +29,9 @@ list(APPEND INF_FILES
@@ -18081,7 +18036,7 @@ index 56a84d6f24..cd4112f676 100644
      shortcuts.inf
      umpass.inf
 diff --git a/ntos/include/internal/amd64/ke.h b/ntos/include/internal/amd64/ke.h
-index 0ed59a3bba..0a6160e70e 100644
+index 0ed59a3bbae..0a6160e70ec 100644
 --- a/ntos/include/internal/amd64/ke.h
 +++ b/ntos/include/internal/amd64/ke.h
 @@ -13,6 +13,11 @@
@@ -18097,7 +18052,7 @@ index 0ed59a3bba..0a6160e70e 100644
  #define KI_DPC_NORMAL_DPC_PRESENT          0x00000010L
  #define KI_DPC_THREAD_ACTIVE               0x00010000L
 diff --git a/ntos/include/internal/po.h b/ntos/include/internal/po.h
-index 213ebe55da..850e757d80 100644
+index 213ebe55dad..850e757d802 100644
 --- a/ntos/include/internal/po.h
 +++ b/ntos/include/internal/po.h
 @@ -37,6 +37,13 @@ C_ASSERT(FIELD_OFFSET(DEVICE_OBJECT_POWER_EXTENSION, BusyReference) == 0x8);
@@ -18124,7 +18079,7 @@ index 213ebe55da..850e757d80 100644
  PopFlushVolumes(
      _In_ BOOLEAN ShuttingDown);
 diff --git a/ntos/kd64/kdexception.c b/ntos/kd64/kdexception.c
-index 308732aeda..23864fac05 100644
+index 308732aedac..23864fac053 100644
 --- a/ntos/kd64/kdexception.c
 +++ b/ntos/kd64/kdexception.c
 @@ -309,7 +309,7 @@ KdpStub(
@@ -18147,7 +18102,7 @@ index 308732aeda..23864fac05 100644
                                      Level,
                                      Output.Buffer,
 diff --git a/ntos/kd64/kdoutput.c b/ntos/kd64/kdoutput.c
-index c0d6a6dff6..68448ce180 100644
+index c0d6a6dff65..68448ce1807 100644
 --- a/ntos/kd64/kdoutput.c
 +++ b/ntos/kd64/kdoutput.c
 @@ -41,6 +41,7 @@ static CHAR KdpDprintfBuffer[KDP_TIMESTAMP_BYTES + KDP_MSG_BUFFER_SIZE];
@@ -18217,7 +18172,7 @@ index c0d6a6dff6..68448ce180 100644
       * The providers are local: a serial line, the screen and the log file show
       * what is printed whether or not a host ever answers, so the string is
 diff --git a/ntos/kd64/kdpriv.h b/ntos/kd64/kdpriv.h
-index 9a9f0ae2bc..46761eec6e 100644
+index 9a9f0ae2bc2..46761eec6e0 100644
 --- a/ntos/kd64/kdpriv.h
 +++ b/ntos/kd64/kdpriv.h
 @@ -32,6 +32,12 @@ typedef struct _KDP_WAIT_RESULT
@@ -18234,7 +18189,7 @@ index 9a9f0ae2bc..46761eec6e 100644
  
  BOOLEAN
 diff --git a/ntos/kd64/kdstartup.c b/ntos/kd64/kdstartup.c
-index 20d694a1e9..153353cb23 100644
+index 20d694a1e92..153353cb238 100644
 --- a/ntos/kd64/kdstartup.c
 +++ b/ntos/kd64/kdstartup.c
 @@ -6,6 +6,7 @@
@@ -18255,7 +18210,7 @@ index 20d694a1e9..153353cb23 100644
      if (Options == NULL)
      {
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 52982e79a6..4113ac9664 100644
+index 52982e79a61..4113ac9664c 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
 @@ -495,6 +495,7 @@ elseif(ARCH STREQUAL "amd64")
@@ -18267,7 +18222,7 @@ index 52982e79a6..4113ac9664 100644
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/thrdini.c
      ${REACTOS_SOURCE_DIR}/ntos/ps/amd64/psarchctx.c
 diff --git a/ntos/po/poshutdown.c b/ntos/po/poshutdown.c
-index cff8ed31db..0615ce4b5d 100644
+index cff8ed31dba..0615ce4b5d9 100644
 --- a/ntos/po/poshutdown.c
 +++ b/ntos/po/poshutdown.c
 @@ -23,9 +23,13 @@ typedef struct _POP_SHUTDOWN_WAIT_ENTRY
@@ -18361,7 +18316,7 @@ index cff8ed31db..0615ce4b5d 100644
      PopGracefulShutdown(NULL);
      return STATUS_SUCCESS;
 diff --git a/ntos/po/povolumes.c b/ntos/po/povolumes.c
-index e526702999..7f5229ddc4 100644
+index e5267029990..7f5229ddc44 100644
 --- a/ntos/po/povolumes.c
 +++ b/ntos/po/povolumes.c
 @@ -126,7 +126,7 @@ PoRemoveVolumeDevice(
@@ -18412,7 +18367,7 @@ index e526702999..7f5229ddc4 100644
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
 diff --git a/sdk/cmake/wow64.cmake b/sdk/cmake/wow64.cmake
-index bb9dcf3c39..62ee6cbef0 100644
+index bb9dcf3c39e..62ee6cbef0c 100644
 --- a/sdk/cmake/wow64.cmake
 +++ b/sdk/cmake/wow64.cmake
 @@ -10,6 +10,14 @@ include("${REACTOS_SOURCE_DIR}/sdk/cmake/wow64_targets.cmake")
@@ -18469,7 +18424,7 @@ index bb9dcf3c39..62ee6cbef0 100644
  if(MSVC)
      list(APPEND _wow64_i386_cmake_args -DLTCG:BOOL=${LTCG})
 diff --git a/sdk/include/ddk/storport.h b/sdk/include/ddk/storport.h
-index f61658564f..2b54e5b275 100644
+index f61658564f6..2b54e5b275f 100644
 --- a/sdk/include/ddk/storport.h
 +++ b/sdk/include/ddk/storport.h
 @@ -3410,6 +3410,7 @@ typedef struct _PORT_CONFIGURATION_INFORMATION {
@@ -18481,7 +18436,7 @@ index f61658564f..2b54e5b275 100644
  
  #define STOR_ADAPTER_FEATURE_STOP_UNIT_DURING_POWER_DOWN    0x00000002
 diff --git a/sdk/include/libernt/drivers/directx/dxgmms2.h b/sdk/include/libernt/drivers/directx/dxgmms2.h
-index d8c7c976e9..5f547a67a1 100644
+index d8c7c976e9b..5f547a67a16 100644
 --- a/sdk/include/libernt/drivers/directx/dxgmms2.h
 +++ b/sdk/include/libernt/drivers/directx/dxgmms2.h
 @@ -605,6 +605,48 @@ typedef struct _DXGMMS2_PROVIDER_INTERFACE_V4
@@ -18577,7 +18532,7 @@ index d8c7c976e9..5f547a67a1 100644
  
  #define DXGMMS2_PROVIDER_INTERFACE_V4_SIZE              ((ULONG)sizeof(DXGMMS2_PROVIDER_INTERFACE_V4))
 diff --git a/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h b/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
-index 0d37b2c73b..01aaff53b7 100644
+index 0d37b2c73bd..01aaff53b79 100644
 --- a/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
 +++ b/sdk/include/libernt/drivers/directx/softgpu_2d_shared.h
 @@ -38,6 +38,33 @@
@@ -18615,7 +18570,7 @@ index 0d37b2c73b..01aaff53b7 100644
   * Width, Height, and BitsPerPixel are intentionally the first three UINTs.
   * They are the generic compact-allocation prefix consumed by dxgkrnl before
 diff --git a/sdk/include/libernt/kdboot.h b/sdk/include/libernt/kdboot.h
-index 5322f4be7f..935e680f40 100644
+index 5322f4be7ff..935e680f40c 100644
 --- a/sdk/include/libernt/kdboot.h
 +++ b/sdk/include/libernt/kdboot.h
 @@ -15,6 +15,32 @@ typedef enum _KD_BOOT_DEBUGGER
@@ -18652,7 +18607,7 @@ index 5322f4be7f..935e680f40 100644
  KdBootDebugger(PCSTR Options)
  {
 diff --git a/sdk/include/libernt/libs/sound/mmebuddy.h b/sdk/include/libernt/libs/sound/mmebuddy.h
-index 25c5b95d37..11ba1cca84 100644
+index 25c5b95d376..11ba1cca84e 100644
 --- a/sdk/include/libernt/libs/sound/mmebuddy.h
 +++ b/sdk/include/libernt/libs/sound/mmebuddy.h
 @@ -323,6 +323,8 @@ typedef struct _SOUND_DEVICE_INSTANCE
@@ -18665,7 +18620,7 @@ index 25c5b95d37..11ba1cca84 100644
      HANDLE hStopEvent;
      HANDLE hResetEvent;
 diff --git a/sdk/include/libernt/rddm/rxgkioctl.h b/sdk/include/libernt/rddm/rxgkioctl.h
-index 3cde8a950b..3caf8d3b06 100644
+index 3cde8a950bd..3caf8d3b06c 100644
 --- a/sdk/include/libernt/rddm/rxgkioctl.h
 +++ b/sdk/include/libernt/rddm/rxgkioctl.h
 @@ -156,14 +156,16 @@ typedef enum _RXGK_PUBLIC_OPERATION
@@ -18687,78 +18642,8 @@ index 3cde8a950b..3caf8d3b06 100644
  } RXGK_OUTPUTDUPL_OPERATION;
  
  typedef struct _RXGK_OUTPUTDUPL_PACKET
-diff --git a/sdk/include/libernt/rddm/rxgkvidmmtransfer.h b/sdk/include/libernt/rddm/rxgkvidmmtransfer.h
-new file mode 100644
-index 0000000000..59e0bd3f6b
---- /dev/null
-+++ b/sdk/include/libernt/rddm/rxgkvidmmtransfer.h
-@@ -0,0 +1,64 @@
-+/*
-+ * PROJECT:     LiberNT WDDM
-+ * LICENSE:     GPL-3.0-or-later
-+ * PURPOSE:     Internal, synchronous VidMm segment transfer interface
-+ */
-+
-+#pragma once
-+
-+#define RXGK_VIDMM_TRANSFER_VERSION 3
-+#define RXGK_VIDMM_DIRECT_TRANSFER_VERSION 4
-+static const GUID g_RxgkVidMmTransferGuid =
-+    {0x7dde5bf0, 0x7367, 0x4369, {0x9e, 0x18, 0x27, 0xc6, 0x95, 0xa4, 0x70, 0x0d}};
-+
-+typedef SIZE_T (*PRXGK_VIDMM_COPY_FROM_BACKING)(
-+    _Out_writes_bytes_(Size) PVOID Destination,
-+    _In_reads_bytes_(Size) const VOID *Source,
-+    _In_ SIZE_T Size);
-+
-+/* Both calls require PASSIVE_LEVEL KMD admission and are serialized by VidMm.
-+ * The caller owns the placement and holds its ledger range in either direction.
-+ * DmaPending means that the miniport still owns GPU access to the range:
-+ * the caller must not recycle it until Retire returns TRUE. The miniport
-+ * must not give the GPU access to the caller's backing pointer. An optional
-+ * upload copy routine selects the caller's cache-aware CPU copy; do not retain
-+ * it after Transfer returns. It returns the number of bytes read by streaming. */
-+typedef NTSTATUS (NTAPI *PRXGK_VIDMM_TRANSFER)(
-+    _In_ PVOID Context,
-+    _In_ ULONG SegmentId,
-+    _In_ ULONGLONG SegmentOffset,
-+    _Inout_updates_bytes_(Size) PVOID Backing,
-+    _In_ SIZE_T Size,
-+    _In_ BOOLEAN ToSegment,
-+    _In_opt_ PRXGK_VIDMM_COPY_FROM_BACKING CopyFromBacking,
-+    _Out_ PBOOLEAN DmaPending);
-+
-+typedef BOOLEAN (NTAPI *PRXGK_VIDMM_TRANSFER_RETIRE)(_In_ PVOID Context);
-+
-+typedef struct _RXGK_VIDMM_TRANSFER_INTERFACE
-+{
-+    INTERFACE Header;
-+    PRXGK_VIDMM_TRANSFER Transfer;
-+    PRXGK_VIDMM_TRANSFER_RETIRE Retire;
-+} RXGK_VIDMM_TRANSFER_INTERFACE, *PRXGK_VIDMM_TRANSFER_INTERFACE;
-+
-+/* UploadFromMdl borrows an existing WC MDL from a VidMm-owned backing store;
-+ * the caller serializes access and owns both operands. Pending quarantines
-+ * the allocation and its backing until adapter stop. Retire (in either
-+ * version) must confirm DMA retirement and detach the borrowed mapping
-+ * before releasing the transfer's ledger hold; it does not publish data.
-+ * NOT_SUPPORTED is a fallback only when Pending is clear and the destination
-+ * is untouched. The staging Transfer contract is unchanged in v4. */
-+typedef NTSTATUS (NTAPI *PRXGK_VIDMM_UPLOAD_FROM_MDL)(
-+    _In_ PVOID Context,
-+    _In_ ULONG SegmentId,
-+    _In_ ULONGLONG SegmentOffset,
-+    _In_ PMDL Source,
-+    _In_ SIZE_T Size,
-+    _Out_ PBOOLEAN Pending);
-+
-+typedef struct _RXGK_VIDMM_DIRECT_TRANSFER_INTERFACE
-+{
-+    RXGK_VIDMM_TRANSFER_INTERFACE Staging;
-+    PRXGK_VIDMM_UPLOAD_FROM_MDL UploadFromMdl;
-+} RXGK_VIDMM_DIRECT_TRANSFER_INTERFACE, *PRXGK_VIDMM_DIRECT_TRANSFER_INTERFACE;
 diff --git a/sdk/lib/CMakeLists.txt b/sdk/lib/CMakeLists.txt
-index 8df2fbdf54..36f7160d2f 100644
+index 8df2fbdf545..36f7160d2f6 100644
 --- a/sdk/lib/CMakeLists.txt
 +++ b/sdk/lib/CMakeLists.txt
 @@ -34,6 +34,9 @@ add_subdirectory(dmoguids)
@@ -18772,7 +18657,7 @@ index 8df2fbdf54..36f7160d2f 100644
  add_subdirectory(epsapi)
  add_subdirectory(evtlib)
 diff --git a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
-index e7e72bb64f..da6382de4b 100644
+index e7e72bb64f3..da6382de4b1 100644
 --- a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 +++ b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 @@ -915,7 +915,9 @@ D3DKMTQueryAdapterInfo(
@@ -18835,7 +18720,7 @@ index e7e72bb64f..da6382de4b 100644
  NTSTATUS
  APIENTRY
 diff --git a/subsystems/win/win32k/gdi/ntgdi/bitblt.c b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
-index 0bb61d01af..02731cd520 100644
+index 0bb61d01af8..02731cd520f 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/bitblt.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
 @@ -259,6 +259,17 @@ IntGdiBlackOutExcludedPlg(
@@ -18939,7 +18824,7 @@ index 0bb61d01af..02731cd520 100644
      /* Lock the DC */
      pdc = DC_LockDc(hdc);
 diff --git a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
-index 43a0ecba0e..4030734565 100644
+index 43a0ecba0ee..40307345658 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
 @@ -2321,7 +2321,7 @@ APIENTRY
@@ -18952,7 +18837,7 @@ index 43a0ecba0e..4030734565 100644
  
  NTSTATUS
 diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
-index 210d13d76a..dbf0138b94 100644
+index 210d13d76a8..dbf0138b94d 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.c
 +++ b/subsystems/win/win32k/user/ntuser/composition.c
 @@ -936,57 +936,121 @@ IntCompositionScreenReadServed(_In_ ULONG Request)
@@ -19134,7 +19019,7 @@ index 210d13d76a..dbf0138b94 100644
          Frame.ScreenReadRequest = (ULONG)g_ScreenReadRequest;
      {
 diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
-index ed75da7c71..948cccab19 100644
+index ed75da7c71b..948cccab19f 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.h
 +++ b/subsystems/win/win32k/user/ntuser/composition.h
 @@ -190,7 +190,8 @@ VOID IntCompositionOnDisplayChangeEnd(VOID);
