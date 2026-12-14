@@ -2,9 +2,9 @@
 # bcd-usbroot.sh [--debug] [--sig HEX] [--part-start SECTORS] IN OUT [load_options]
 # Patch the LiberNT BCD for a persistent USB NTFS installation (MBR partition 2):
 #   - bootmgr timeout = 0s
-#   - ApplicationDevice (11000001) = boot (keeps \EFI\LiberNT\Boot\winload.efi from initramfs)
+#   - ApplicationDevice (11000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
 #   - OSDevice (21000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
-#   - WinPEMode (26000022) = 0x00 (disable MININT so full installed OS boots persistently)
+#   - WinPEMode (26000022) = 0x00 when the BCD exposes that element
 #   - LoadOptionsString (12000030) = KDWATCHDOG=0 (or with DEBUG DEBUGPORT=COM1 SOS)
 #   - with --debug: also enable bootmgr DebuggerEnabled (16000010 = 0x01)
 set -euo pipefail
@@ -61,16 +61,18 @@ PY
 )
 
 cp "$in" "$out.tmp"
+has_winpe=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\nls\n' |
+    hivexsh "$out.tmp" | grep -c '^26000022$' || true)
 {
     cat <<EOF
-cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\21000001
+cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\11000001
 setval 1
 Element
 hex:3:$osdev_hex
-cd ..\\26000022
+cd ..\\21000001
 setval 1
 Element
-hex:3:00
+hex:3:$osdev_hex
 cd ..\\12000030
 setval 1
 Element
@@ -80,6 +82,14 @@ setval 1
 Element
 hex:3:00,00,00,00,00,00,00,00
 EOF
+    if [ "$has_winpe" -ne 0 ]; then
+        cat <<'EOF'
+cd \Objects\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\Elements\26000022
+setval 1
+Element
+hex:3:00
+EOF
+    fi
     if [ "$debug" -eq 1 ]; then
         cat <<'EOF'
 cd \Objects\{9dea862c-5cdd-4e70-acc1-f32b344d4795}\Elements\16000010
@@ -98,8 +108,15 @@ b = struct.pack("<I", int(sys.argv[1], 16))
 print(",".join(f"{x:02x}" for x in b))
 PY
 )
-printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\26000022\nlsval\n' |
-    hivexsh "$out.tmp" | grep -qF 'hex(3):00'
+appdev=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\11000001\nlsval\n' |
+    hivexsh "$out.tmp")
+osdev=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\21000001\nlsval\n' |
+    hivexsh "$out.tmp")
+[ "$appdev" = "$osdev" ]
+if [ "$has_winpe" -ne 0 ]; then
+    printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\26000022\nlsval\n' |
+        hivexsh "$out.tmp" | grep -qF 'hex(3):00'
+fi
 printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\12000030\nlsval\n' |
     hivexsh "$out.tmp" | grep -qF "$opts"
 printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\21000001\nlsval\n' |
