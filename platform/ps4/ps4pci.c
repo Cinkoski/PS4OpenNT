@@ -67,7 +67,17 @@ PciPs4RawId(
     return Id;
 }
 
-#ifndef PCI_PS4_TEST_QEMU_XHCI
+#ifdef PCI_PS4_TEST_QEMU_XHCI
+BOOLEAN
+PciPs4ScanFunctions(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber)
+{
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(SlotNumber);
+    return FALSE;
+}
+#else
 static ULONG
 PciPs4Slot(
     _In_ ULONG Device,
