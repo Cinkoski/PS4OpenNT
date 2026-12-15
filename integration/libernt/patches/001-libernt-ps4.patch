@@ -15060,7 +15060,7 @@ index 2f2f6aaa597..82fd6e3d7f1 100644
    USB_DEVICE_DESCRIPTOR HubDeviceDescriptor;
    USHORT Port;
 diff --git a/drivers/usb/usbport/pnp.c b/drivers/usb/usbport/pnp.c
-index 33262783f70..9165ebec663 100644
+index 33262783f70..3ed28f18413 100644
 --- a/drivers/usb/usbport/pnp.c
 +++ b/drivers/usb/usbport/pnp.c
 @@ -1234,8 +1234,21 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
@@ -15122,6 +15122,34 @@ index 33262783f70..9165ebec663 100644
      {
          ULONG FallbackVector = UsbPortResources->InterruptVector;
          KIRQL FallbackLevel = UsbPortResources->InterruptLevel;
+@@ -2530,6 +2552,9 @@ Exit:
+ 
+                 ObReferenceObject(FdoExtension->RootHubPdo);
+                 Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
++                Irp->IoStatus.Status = STATUS_SUCCESS;
++                IoCompleteRequest(Irp, IO_NO_INCREMENT);
++                return STATUS_SUCCESS;
+             }
+             else
+             {
+@@ -2542,7 +2567,8 @@ Exit:
+             }
+ 
+             Irp->IoStatus.Status = Status;
+-            goto ForwardIrp;
++            IoCompleteRequest(Irp, IO_NO_INCREMENT);
++            return Status;
+ 
+         case IRP_MN_QUERY_INTERFACE:
+             DPRINT("IRP_MN_QUERY_INTERFACE\n");
+@@ -2798,7 +2824,6 @@ USBPORT_PdoPnP(IN PDEVICE_OBJECT PdoDevice,
+     switch (Minor)
+     {
+         case IRP_MN_START_DEVICE:
+-            DPRINT("IRP_MN_START_DEVICE\n");
+ 
+             Status = USBPORT_RootHubCreateDevice(FdoDevice, PdoDevice);
+ 
 diff --git a/drivers/usb/usbport/power.c b/drivers/usb/usbport/power.c
 index 50deaa07117..8d560af5baa 100644
 --- a/drivers/usb/usbport/power.c
@@ -15363,10 +15391,152 @@ index 76ac4ad2af9..e732de5b4ff 100644
      USBPORT_FlushCancelList(Endpoint);
  
 diff --git a/drivers/usb/usbport/usbport.c b/drivers/usb/usbport/usbport.c
-index 7700e760d91..288431bfe55 100644
+index 7700e760d91..903200f3f80 100644
 --- a/drivers/usb/usbport/usbport.c
 +++ b/drivers/usb/usbport/usbport.c
-@@ -3322,6 +3322,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
+@@ -888,16 +888,100 @@ USBPORT_USBDStatusToNtStatus(IN PURB Urb,
+     return Status;
+ }
+ 
++static VOID USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice);
++
+ NTSTATUS
+ NTAPI
+ USBPORT_Wait(IN PVOID MiniPortExtension,
+              IN ULONG Milliseconds)
+ {
+-    LARGE_INTEGER Interval = {{0, 0}};
++    PDEVICE_OBJECT FdoDevice = MiniPortExtension;
++    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
++    LARGE_INTEGER Interval;
++    KIRQL Irql = KeGetCurrentIrql();
++
++    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) ||
++        Irql > DISPATCH_LEVEL)
++    {
++        Interval.QuadPart = -(LONGLONG)Milliseconds * 10000 -
++                            (KeQueryTimeIncrement() - 1);
++        return KeDelayExecutionThread(KernelMode, FALSE, &Interval);
++    }
++
++    while (Milliseconds)
++    {
++        KIRQL OldIrql;
++        ULONG Current = min(Milliseconds, 1);
++
++        KeStallExecutionProcessor(Current * 1000);
++        Milliseconds -= Current;
++
++        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
++        USBPORT_PollMiniport(FdoDevice);
++        KeLowerIrql(OldIrql);
++    }
++
++    return STATUS_SUCCESS;
++}
++
++static
++VOID
++USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice)
++{
++    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
++    PUSBPORT_REGISTRATION_PACKET Packet =
++        &FdoExtension->MiniPortInterface->Packet;
++    KIRQL OldIrql;
++
++    if (!Packet->PollController)
++        return;
++
++    KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
++    Packet->PollController(FdoExtension->MiniPortExt);
++    KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
++
++    USBPORT_IsrDpcHandler(FdoDevice, FALSE);
++}
++
++NTSTATUS
++NTAPI
++USBPORT_WaitForEvent(IN PDEVICE_OBJECT FdoDevice,
++                     IN PKEVENT Event,
++                     IN ULONG Milliseconds)
++{
++    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
++    LARGE_INTEGER Interval;
++    ULONGLONG Deadline;
++    NTSTATUS Status;
+ 
+-    DPRINT("USBPORT_Wait: Milliseconds - %x\n", Milliseconds);
+-    Interval.QuadPart -= 10000 * Milliseconds + (KeQueryTimeIncrement() - 1);
+-    return KeDelayExecutionThread(KernelMode, FALSE, &Interval);
++    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
++    {
++        Interval.QuadPart = -(LONGLONG)Milliseconds * 10000;
++        return KeWaitForSingleObject(Event,
++                                     Executive,
++                                     KernelMode,
++                                     FALSE,
++                                     &Interval);
++    }
++
++    Deadline = KeQueryInterruptTime() + (ULONGLONG)Milliseconds * 10000;
++
++    do
++    {
++        Interval.QuadPart = -10000;
++        Status = KeWaitForSingleObject(Event,
++                                       Executive,
++                                       KernelMode,
++                                       FALSE,
++                                       &Interval);
++        if (Status == STATUS_SUCCESS)
++            return Status;
++
++        USBPORT_PollMiniport(FdoDevice);
++    }
++    while (KeQueryInterruptTime() < Deadline);
++
++    return KeReadStateEvent(Event) ? STATUS_SUCCESS : STATUS_TIMEOUT;
+ }
+ 
+ VOID
+@@ -2553,7 +2637,8 @@ USBPORT_WorkerThread(IN PVOID StartContext)
+         KeReleaseSpinLock(&FdoExtension->WorkerThreadEventSpinLock, OldIrql);
+         DPRINT_CORE("USBPORT_WorkerThread: run\n");
+ 
+-        if (FdoExtension->MiniPortFlags & USBPORT_MPFLAG_INTERRUPTS_ENABLED)
++        if ((FdoExtension->MiniPortFlags & USBPORT_MPFLAG_INTERRUPTS_ENABLED) ||
++            (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
+         {
+             if (FdoExtension->Flags & USBPORT_FLAG_RH_INIT_CALLBACK)
+             {
+@@ -2958,14 +3043,11 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
+ 
+     if (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING)
+     {
+-        KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+-    USBPORT_TIMER_TRACE("USBPORT_TimerDpc: calling PollController (MiniPortExt=%p) [polling]\n",
+-                        FdoExtension->MiniPortExt);
+-        Packet->PollController(FdoExtension->MiniPortExt);
+-        KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
++        USBPORT_PollMiniport(FdoDevice);
+     }
+ 
+-    USBPORT_IsrDpcHandler(FdoDevice, FALSE);
++    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
++        USBPORT_IsrDpcHandler(FdoDevice, FALSE);
+ 
+     USBPORT_TimeoutAllEndpoints(FdoDevice);
+     DPRINT_TIMER("USBPORT_TimerDpc: USBPORT_CheckIdleEndpoints UNIMPLEMENTED.\n");
+@@ -3045,6 +3127,8 @@ USBPORT_StartTimer(IN PDEVICE_OBJECT FdoDevice,
+            Time);
+ 
+     FdoExtension = FdoDevice->DeviceExtension;
++    if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) && Time > 1)
++        Time = 1;
+ 
+     TimeIncrement = KeQueryTimeIncrement();
+ 
+@@ -3322,6 +3406,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
  
      KeInitializeSemaphore(&FdoExtension->DeviceSemaphore, 1, 1);
      KeInitializeSemaphore(&FdoExtension->ControllerSemaphore, 1, 1);
@@ -15375,9 +15545,18 @@ index 7700e760d91..288431bfe55 100644
      InitializeListHead(&FdoExtension->EndpointList);
      InitializeListHead(&FdoExtension->DoneTransferList);
 diff --git a/drivers/usb/usbport/usbport.h b/drivers/usb/usbport/usbport.h
-index 531f49a65df..0a86c1b0efe 100644
+index 531f49a65df..9c19e572311 100644
 --- a/drivers/usb/usbport/usbport.h
 +++ b/drivers/usb/usbport/usbport.h
+@@ -524,7 +524,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
+   KSPIN_LOCK FlushTransferSpinLock;
+   KSPIN_LOCK FlushPendingTransferSpinLock;
+   /* Timer */
+-  ULONG TimerValue; // Timer period (500) msec. default
++  ULONG TimerValue; /* 500 ms normally, 1 ms for an IRQ-less controller. */
+   ULONG TimerFlags;
+   KTIMER TimerObject;
+   KDPC TimerDpc;
 @@ -588,6 +588,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
        PVOID DumpContext;
        PUSBPORT_TT_CLEAR_RUNDOWN TtClearRundown;
@@ -15394,6 +15573,33 @@ index 531f49a65df..0a86c1b0efe 100644
      } Aux;
    };
  #endif
+@@ -868,6 +870,13 @@ USBPORT_Wait(
+   IN PVOID MiniPortExtension,
+   IN ULONG Milliseconds);
+ 
++NTSTATUS
++NTAPI
++USBPORT_WaitForEvent(
++  IN PDEVICE_OBJECT FdoDevice,
++  IN PKEVENT Event,
++  IN ULONG Milliseconds);
++
+ VOID
+ NTAPI
+ USBPORT_TransferFlushDpc(
+@@ -939,6 +948,12 @@ USBPORT_IsrDpc(
+   IN PVOID SystemArgument1,
+   IN PVOID SystemArgument2);
+ 
++VOID
++NTAPI
++USBPORT_IsrDpcHandler(
++  IN PDEVICE_OBJECT FdoDevice,
++  IN BOOLEAN IsForDpc);
++
+ VOID
+ USBPORT_StartIsrDpcRundown(
+   IN PUSBPORT_DEVICE_EXTENSION FdoExtension);
 diff --git a/drivers/usb/usbstor/scsi.c b/drivers/usb/usbstor/scsi.c
 index e6522bdfd09..e7d6638375f 100644
 --- a/drivers/usb/usbstor/scsi.c
@@ -19032,3 +19238,129 @@ index ed75da7c71b..948cccab19f 100644
  VOID IntCompositionScreenReadServed(_In_ ULONG Request);
  VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
  VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
+diff --git a/drivers/usb/usbport/device.c b/drivers/usb/usbport/device.c
+index 5711670a5f1..0ac2f528c88 100644
+--- a/drivers/usb/usbport/device.c
++++ b/drivers/usb/usbport/device.c
+@@ -19,6 +19,11 @@ static
+ VOID
+ USBPORT_ComputeLpmPolicy(IN PUSBPORT_DEVICE_HANDLE DeviceHandle);
+ 
++VOID
++NTAPI
++USBPORT_AbortTransfers(IN PDEVICE_OBJECT FdoDevice,
++                       IN PUSBPORT_DEVICE_HANDLE DeviceHandle);
++
+ NTSTATUS
+ NTAPI
+ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
+@@ -119,7 +124,20 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
+ 
+                 /* The transfer core owns the deadline and cancellation. Keep
+                  * caller-owned storage alive until hardware retirement completes. */
+-                KeWaitForSingleObject(&Event, Suspended, KernelMode, FALSE, NULL);
++                Status = USBPORT_WaitForEvent(
++                    FdoDevice,
++                    &Event,
++                    USBPORT_CONTROL_TRANSFER_TIMEOUT + 1000);
++                if (Status == STATUS_TIMEOUT)
++                {
++                    DPRINT1("USBPORT_SendSetupPacket: control transfer timed out\n");
++                    USBPORT_AbortTransfers(FdoDevice, DeviceHandle);
++                    KeWaitForSingleObject(&Event,
++                                          Executive,
++                                          KernelMode,
++                                          FALSE,
++                                          NULL);
++                }
+                 USBDStatus = Urb->UrbHeader.Status;
+             }
+ 
+@@ -1500,9 +1518,6 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
+     PUSBPORT_REGISTRATION_PACKET Packet;
+     NTSTATUS Status;
+ 
+-    DPRINT("USBPORT_CreateDevice: PortStatus - %p, Port - %x\n",
+-           PortStatus,
+-           Port);
+ 
+     FdoExtension = FdoDevice->DeviceExtension;
+     Packet = &FdoExtension->MiniPortInterface->Packet;
+@@ -1545,7 +1560,6 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
+         !(PortStatus & USB_PORT_STATUS_HIGH_SPEED))
+     {
+         DPRINT1("USBPORT_CreateDevice: USB1 device connected to USB2 port\n");
+-
+         TtExtension = USBPORT_GetTt(FdoDevice,
+                                     HubDeviceHandle,
+                                     &port,
+@@ -1933,7 +1947,6 @@ PostDescriptor:
+             }
+         }
+     }
+-
+     DPRINT1("USBPORT_CreateDevice: ERROR!!! TransferedLen - %x, Status - %lx\n",
+             TransferedLen,
+             Status);
+diff --git a/drivers/usb/usbport/endpoint.c b/drivers/usb/usbport/endpoint.c
+index e4bd89f14b9..07cdb8f978c 100644
+--- a/drivers/usb/usbport/endpoint.c
++++ b/drivers/usb/usbport/endpoint.c
+@@ -1255,7 +1255,6 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
+      * failed earlier. */
+     if (!(FdoExtension->Flags & USBPORT_FLAG_HC_STARTED))
+     {
+-        DPRINT1("USBPORT_OpenPipe: HC not started, refusing to open pipe\n");
+         if (UsbdStatus)
+             *UsbdStatus = USBD_STATUS_DEVICE_GONE;
+         return USBPORT_USBDStatusToNtStatus(NULL, USBD_STATUS_DEVICE_GONE);
+@@ -1287,7 +1286,6 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
+ 
+     if (!Endpoint)
+     {
+-        DPRINT1("USBPORT_OpenPipe: Not allocated Endpoint!\n");
+         Status = STATUS_INSUFFICIENT_RESOURCES;
+         return Status;
+     }
+@@ -1623,13 +1621,6 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
+             }
+             else
+             {
+-                DPRINT1("USBPORT_OpenPipe: MiniportOpenEndpoint FAILED MpStatus=%lx "
+-                        "Type=%lu Dir=%lu Speed=%u MaxPacket=%lu\n",
+-                        MpStatus,
+-                        EndpointProperties->TransferType,
+-                        EndpointProperties->Direction,
+-                        DeviceHandle->DeviceSpeed,
+-                        EndpointProperties->MaxPacketSize);
+             }
+         }
+         else
+@@ -1760,7 +1751,6 @@ ExitWithError:
+         }
+     }
+ 
+-    DPRINT1("USBPORT_OpenPipe: Status - %lx\n", Status);
+     USBPORT_ASSERT_PASSIVE("USBPORT_OpenPipe exit failure");
+     USBPORT_LOG_IRQL("OpenPipe exit failure");
+     return Status;
+diff --git a/drivers/usb/usbport/iface.c b/drivers/usb/usbport/iface.c
+index cf8ec7fa3a3..d31d4c1b2a3 100644
+--- a/drivers/usb/usbport/iface.c
++++ b/drivers/usb/usbport/iface.c
+@@ -445,7 +445,6 @@ USBHI_CreateUsbDevice(IN PVOID BusContext,
+     PUSB_DEVICE_HANDLE deviceHandle = NULL;
+     NTSTATUS Status;
+ 
+-    DPRINT("USBHI_CreateUsbDevice: ...\n");
+ 
+     PdoDevice = BusContext;
+     PdoExtension = PdoDevice->DeviceExtension;
+@@ -456,6 +455,7 @@ USBHI_CreateUsbDevice(IN PVOID BusContext,
+                                   PortStatus,
+                                   PortNumber);
+ 
++
+     *UsbdDeviceHandle = deviceHandle;
+ 
+     return Status;
