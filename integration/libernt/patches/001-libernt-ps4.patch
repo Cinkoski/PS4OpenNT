@@ -1212,10 +1212,26 @@ index 0a4642b6358..270e1fd3493 100644
      }
  
 diff --git a/drivers/bus/sd/fdo.c b/drivers/bus/sd/fdo.c
-index 682fc52e4f2..9b70aa2b0d7 100644
+index 682fc52e4f2..c6a88d0ff40 100644
 --- a/drivers/bus/sd/fdo.c
 +++ b/drivers/bus/sd/fdo.c
-@@ -551,7 +551,7 @@ SdBusInitializeController(
+@@ -440,6 +440,15 @@ SdBusInitializeController(
+            Caps, Caps2,
+            FdoExtension->MaxClockFrequency);
+ 
++    if (FdoExtension->FirmwareOwnsController)
++    {
++        FdoExtension->UseAdma2 = FALSE;
++        FdoExtension->UseSdma = FALSE;
++        FdoExtension->CurrentBusWidth = 1;
++        DPRINT1("SDHCI: firmware owns controller programming; skipping host reset and initialization\n");
++        return STATUS_SUCCESS;
++    }
++
+     HasMemoryAbove4Gb = SdBusHasMemoryAbove4Gb();
+     NeedDmaMappingForAdma2 = FdoExtension->Adma2ViaAdapter || (HasMemoryAbove4Gb && !FdoExtension->Adma2Use64);
+     FdoExtension->UseDmaMappingForAdma2 = FALSE;
+@@ -551,7 +560,7 @@ SdBusInitializeController(
      }
      SdBusWriteReg8(FdoExtension, SDHCI_POWER_CONTROL, PowerControl);
  
@@ -1224,7 +1240,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
      KeDelayExecutionThread(KernelMode, FALSE, &Delay);
  
      /* Set data timeout to maximum */
-@@ -642,6 +642,11 @@ SdBusInitializeController(
+@@ -642,6 +651,11 @@ SdBusInitializeController(
          PHYSICAL_ADDRESS BoundaryMultiple;
  
          HighestAcceptable.QuadPart = FdoExtension->Adma2Use64 ? (LONGLONG)-1 : 0xFFFFFFFF;
@@ -1236,7 +1252,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
          LowestAcceptable.QuadPart = 0;
          BoundaryMultiple.QuadPart = 0;
  
-@@ -690,6 +695,11 @@ SdBusInitializeController(
+@@ -690,6 +704,11 @@ SdBusInitializeController(
          PHYSICAL_ADDRESS LowestAcceptable;
          PHYSICAL_ADDRESS BoundaryMultiple;
          HighestAcceptable.QuadPart = 0xFFFFFFFF; /* 32-bit addressable */
@@ -1248,7 +1264,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
          LowestAcceptable.QuadPart = 0;
          BoundaryMultiple.QuadPart = 0;
  
-@@ -875,7 +885,13 @@ SdBusFdoStartDevice(
+@@ -875,7 +894,13 @@ SdBusFdoStartDevice(
      (VOID)SdBusHardwareAttach(FdoExtension);
  
      /* The polled SDHost backend does not use its interrupt resource. */
@@ -1263,7 +1279,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
      {
          Status = IoConnectInterrupt(&FdoExtension->InterruptObject,
                                      SdBusInterruptService,
-@@ -939,6 +955,14 @@ SdBusFdoStartDevice(
+@@ -939,6 +964,14 @@ SdBusFdoStartDevice(
          return Status;
      }
  
@@ -1278,7 +1294,20 @@ index 682fc52e4f2..9b70aa2b0d7 100644
      {
          ULONG PresentState = SDHCI_PS_CARD_INSERTED | SDHCI_PS_CARD_STATE_STABLE;
          ULONG SettleWait = 100;
-@@ -1157,6 +1181,7 @@ SdBusFdoStopDevice(
+@@ -964,7 +997,11 @@ SdBusFdoStartDevice(
+                     SettleWait);
+         }
+ 
+-        if ((PresentState & SDHCI_PS_CARD_INSERTED) || FdoExtension->NonRemovable)
++        if (FdoExtension->FirmwareOwnsController)
++        {
++            DPRINT1("SdBusFdoStartDevice: firmware-owned controller enumeration deferred\n");
++        }
++        else if ((PresentState & SDHCI_PS_CARD_INSERTED) || FdoExtension->NonRemovable)
+         {
+             if (FdoExtension->ChildPdoCount != 0)
+             {
+@@ -1157,6 +1194,7 @@ SdBusFdoStopDevice(
      InterlockedExchange(&FdoExtension->RequestsBlocked, 1);
      SdBusTearDownRequestQueue(FdoExtension);
      FdoExtension->Common.DeviceState = SdBusDeviceStateStopped;
@@ -1286,7 +1315,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
  
      /* Disable all interrupts */
      if (FdoExtension->RegistersMapped && FdoExtension->HostType == SdBusHostSdhci)
-@@ -1211,6 +1236,7 @@ SdBusFdoRemoveDevice(
+@@ -1211,6 +1249,7 @@ SdBusFdoRemoveDevice(
  
      InterlockedExchange(&FdoExtension->RequestsBlocked, 1);
      FdoExtension->Common.DeviceState = SdBusDeviceStateRemoved;
@@ -1294,7 +1323,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
  
      /* Disable all interrupts and disconnect */
      if (FdoExtension->RegistersMapped && FdoExtension->HostType == SdBusHostSdhci)
-@@ -1284,6 +1310,7 @@ SdBusFdoSurpriseRemoval(
+@@ -1284,6 +1323,7 @@ SdBusFdoSurpriseRemoval(
  {
      InterlockedExchange(&FdoExtension->RequestsBlocked, 1);
      FdoExtension->Common.DeviceState = SdBusDeviceStateSurpriseRemoved;
@@ -1303,7 +1332,7 @@ index 682fc52e4f2..9b70aa2b0d7 100644
      if (FdoExtension->RegistersMapped && FdoExtension->HostType == SdBusHostSdhci)
      {
 diff --git a/drivers/bus/sd/hardware.c b/drivers/bus/sd/hardware.c
-index 3a42525d701..ab7ce64e09c 100644
+index 3a42525d701..c78525d2398 100644
 --- a/drivers/bus/sd/hardware.c
 +++ b/drivers/bus/sd/hardware.c
 @@ -539,6 +539,109 @@ static const SDBUS_HARDWARE_OPS SdBusBcm2847Ops =
@@ -1424,13 +1453,14 @@ index 3a42525d701..ab7ce64e09c 100644
      PDEVICE_OBJECT Pdo;
      ULONG SupportedModes = 0;
      NTSTATUS Status;
-@@ -942,6 +1046,18 @@ SdBusHardwareAttach(
+@@ -942,6 +1046,19 @@ SdBusHardwareAttach(
              SdBusGl9755ApplyPlatformConfig(FdoExtension);
      }
  
 +    if (SdBusDeviceMatchesAnyId(Pdo, SonyBaikalIds, RTL_NUMBER_OF(SonyBaikalIds)))
 +    {
 +        FdoExtension->DwordWritesOnly = TRUE;
++        FdoExtension->FirmwareOwnsController = TRUE;
 +        FdoExtension->PollInterrupts = TRUE;
 +        FdoExtension->PowerUpDelayMs = SDBUS_BAIKAL_POWER_UP_DELAY_MS;
 +        FdoExtension->DmaHighestAddress = SDBUS_BAIKAL_DMA_HIGHEST;
@@ -2174,18 +2204,19 @@ index 0d8ae3ff5e2..a2d2c9dd657 100644
      Fdo->Flags |= FdoExtension->LowerDevice->Flags &
                    (DO_DIRECT_IO | DO_BUFFERED_IO);
 diff --git a/drivers/bus/sd/sdbus.h b/drivers/bus/sd/sdbus.h
-index 404c52e731a..2a4e4e8a295 100644
+index 404c52e731a..d8cf7d1a094 100644
 --- a/drivers/bus/sd/sdbus.h
 +++ b/drivers/bus/sd/sdbus.h
-@@ -77,6 +77,7 @@ typedef struct _FDO_EXTENSION {
+@@ -77,6 +77,8 @@ typedef struct _FDO_EXTENSION {
      BOOLEAN NonRemovable;
      BOOLEAN DisableWriteProtect;
      BOOLEAN DwordReadsOnly;
 +    BOOLEAN DwordWritesOnly;
++    BOOLEAN FirmwareOwnsController;
  
      /* Controller register model; the BCM2835 SDHost backend lives in sdhost.c */
      SDBUS_HOST_TYPE HostType;
-@@ -101,6 +102,17 @@ typedef struct _FDO_EXTENSION {
+@@ -101,6 +103,17 @@ typedef struct _FDO_EXTENSION {
      KDPC CardDetectDpc;
      volatile LONG PendingInterruptStatus;
  
@@ -2203,7 +2234,7 @@ index 404c52e731a..2a4e4e8a295 100644
      /* Command/data completion (interrupt-driven) */
      KDPC CommandDpc;                            /* DPC to signal CommandEvent from ISR */
      KEVENT CommandEvent;                        /* SynchronizationEvent, auto-reset */
-@@ -533,6 +545,29 @@ SdBusInterruptService(
+@@ -533,6 +546,29 @@ SdBusInterruptService(
  
  KDEFERRED_ROUTINE SdBusCommandCompletionDpc;
  KDEFERRED_ROUTINE SdBusCardDetectDpc;
@@ -2233,7 +2264,7 @@ index 404c52e731a..2a4e4e8a295 100644
  
  NTSTATUS
  SdBusEnumerateInsertedCard(
-@@ -793,6 +828,16 @@ SdBusSetSdioFunctionEnabledAdmitted(
+@@ -793,6 +829,16 @@ SdBusSetSdioFunctionEnabledAdmitted(
      _In_ PPDO_EXTENSION PdoExtension,
      _In_ BOOLEAN Enable);
  
@@ -2250,7 +2281,7 @@ index 404c52e731a..2a4e4e8a295 100644
  VOID
  SdBusProcessPendingSdioEnables(
      _In_ PFDO_EXTENSION FdoExtension);
-@@ -967,6 +1012,15 @@ SdBusUpdateInterruptSignalEnable(
+@@ -967,6 +1013,15 @@ SdBusUpdateInterruptSignalEnable(
                                 SdBusUpdateInterruptSignalEnableSynchronized,
                                 &Update);
      }
@@ -2266,7 +2297,7 @@ index 404c52e731a..2a4e4e8a295 100644
      else
      {
          SdBusUpdateInterruptSignalEnableSynchronized(&Update);
-@@ -975,6 +1029,24 @@ SdBusUpdateInterruptSignalEnable(
+@@ -975,6 +1030,24 @@ SdBusUpdateInterruptSignalEnable(
      return Update.Value;
  }
  
@@ -2291,7 +2322,7 @@ index 404c52e731a..2a4e4e8a295 100644
  /**
   * @brief Read a 16-bit SDHCI register.
   *
-@@ -1006,6 +1078,17 @@ SdBusWriteReg16(
+@@ -1006,6 +1079,17 @@ SdBusWriteReg16(
      _In_ USHORT Register,
      _In_ USHORT Value)
  {
@@ -2309,7 +2340,7 @@ index 404c52e731a..2a4e4e8a295 100644
      SDHCI_WRITE16(FdoExtension->RegisterBase, Register, Value);
  }
  
-@@ -1040,6 +1123,17 @@ SdBusWriteReg8(
+@@ -1040,6 +1124,17 @@ SdBusWriteReg8(
      _In_ ULONG Register,
      _In_ UCHAR Value)
  {

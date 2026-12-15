@@ -49,6 +49,29 @@ baikal = re.search(
 if not baikal:
     raise RuntimeError("could not find Sony Baikal attach policy")
 assert "FdoExtension->DwordWritesOnly = TRUE;" in baikal.group(0)
+assert "FdoExtension->FirmwareOwnsController = TRUE;" in baikal.group(0)
+
+fdo_source = (args.root / "drivers/bus/sd/fdo.c").read_text()
+init = re.search(
+    r"(?ms)^static NTSTATUS\nSdBusInitializeController\(.*?^\}",
+    fdo_source,
+)
+if not init:
+    raise RuntimeError("could not find SdBusInitializeController")
+assert "if (FdoExtension->FirmwareOwnsController)" in init.group(0)
+assert init.group(0).index("FirmwareOwnsController") < init.group(0).index(
+    "SdBusHasMemoryAbove4Gb()"
+)
+assert "return STATUS_SUCCESS;" in init.group(0)
+start = re.search(
+    r"(?ms)^static NTSTATUS\nSdBusFdoStartDevice\(.*?^\}",
+    fdo_source,
+)
+if not start:
+    raise RuntimeError("could not find SdBusFdoStartDevice")
+assert start.group(0).index("FirmwareOwnsController") < start.group(0).index(
+    "SdBusEnumerateInsertedCard"
+)
 
 for name in ("SdBusWriteReg16", "SdBusWriteReg8"):
     match = re.search(
