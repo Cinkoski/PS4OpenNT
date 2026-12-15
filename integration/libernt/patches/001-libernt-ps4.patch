@@ -15645,7 +15645,7 @@ index e6522bdfd09..e7d6638375f 100644
          if (Request != FDODeviceExtension->ActiveSrb)
          {
 diff --git a/drivers/usb/usbxhci/usbxhci.c b/drivers/usb/usbxhci/usbxhci.c
-index 3b47e9b8435..d6fd86abf3f 100644
+index 3b47e9b8435..1348b234670 100644
 --- a/drivers/usb/usbxhci/usbxhci.c
 +++ b/drivers/usb/usbxhci/usbxhci.c
 @@ -249,7 +249,10 @@ static MPSTATUS NTAPI XHCI_SubmitTransfer(PVOID MiniPortExtension,
@@ -15660,7 +15660,15 @@ index 3b47e9b8435..d6fd86abf3f 100644
  static MPSTATUS XHCI_PrepareBounceBuffer(PXHCI_EXTENSION Extension,
                                           PXHCI_TRANSFER Transfer,
                                           ULONG Length,
-@@ -839,7 +842,6 @@ static ULONG XHCI_CalculateAverageTrbLength(PUSBPORT_ENDPOINT_PROPERTIES Endpoin
+@@ -327,7 +330,6 @@ static PXHCI_TRB XHCI_LocateCommandTrb(PXHCI_EXTENSION Extension,
+ static VOID XHCI_LogEventRingSnapshot(PXHCI_EXTENSION Extension, ULONG EntriesToDump);
+ static VOID XHCI_LogCommandTimeoutDetails(PXHCI_EXTENSION Extension,
+                                           PXHCI_COMMAND_CONTEXT CommandContext);
+-static VOID XHCI_LogInterrupterState(PXHCI_EXTENSION Extension, PCSTR Reason);
+ static VOID XHCI_DumpAddressDeviceContext(PXHCI_EXTENSION Extension,
+                                           PXHCI_DEVICE_SLOT Slot,
+                                           UCHAR EndpointId,
+@@ -839,7 +841,6 @@ static ULONG XHCI_CalculateAverageTrbLength(PUSBPORT_ENDPOINT_PROPERTIES Endpoin
                                              ULONG EndpointType,
                                              ULONG MaxPacketSize);
  static MEMORY_CACHING_TYPE XHCI_GetDmaCacheType(PXHCI_EXTENSION Extension);
@@ -15668,7 +15676,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  static PXHCI_DEVICE_SLOT XHCI_FindSlotByAddress(PXHCI_EXTENSION Extension, USHORT DeviceAddress);
  static PXHCI_DEVICE_SLOT XHCI_FindSlotByPort(PXHCI_EXTENSION Extension, USHORT PortNumber);
  static PXHCI_DEVICE_SLOT XHCI_FindSlotByTopology(PXHCI_EXTENSION Extension, PUSBPORT_ENDPOINT_PROPERTIES EndpointProperties);
-@@ -2989,7 +2991,7 @@ XHCI_AllocateStreamResources(
+@@ -2989,7 +2990,7 @@ XHCI_AllocateStreamResources(
  
          LowAddress.QuadPart = 0;
          BoundaryAddress.QuadPart = 0;
@@ -15677,7 +15685,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  
          StreamCtxBuffer = MmAllocateContiguousMemorySpecifyCache(AllocationSize,
                                                                  LowAddress,
-@@ -3000,6 +3002,21 @@ XHCI_AllocateStreamResources(
+@@ -3000,6 +3001,21 @@ XHCI_AllocateStreamResources(
      if (!StreamCtxBuffer)
          return MP_STATUS_NO_RESOURCES;
  
@@ -15699,7 +15707,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      /* Verify 64-byte alignment (should be guaranteed by BoundaryAddress) */
      if (((ULONG_PTR)StreamCtxBuffer & 0x3F) != 0)
      {
-@@ -3134,26 +3151,6 @@ XHCI_GetDmaCacheType(
+@@ -3134,26 +3150,6 @@ XHCI_GetDmaCacheType(
      return MmCached;
  }
  
@@ -15726,7 +15734,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  static MPSTATUS
  XHCI_AllocateTransferRing(
      _In_ PXHCI_EXTENSION Extension,
-@@ -3193,7 +3190,7 @@ XHCI_AllocateTransferRing(
+@@ -3193,7 +3189,7 @@ XHCI_AllocateTransferRing(
  
      LowAddress.QuadPart = 0;
      SkipBytes.QuadPart = 0;
@@ -15735,7 +15743,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  
      XHCI_ASSERT_PASSIVE("XHCI_AllocateTransferRing before MmAllocateContiguousMemorySpecifyCache");
      XHCI_LOG_IRQL("AllocateTransferRing before MmAllocateContiguousMemorySpecifyCache");
-@@ -3210,10 +3207,25 @@ XHCI_AllocateTransferRing(
+@@ -3210,10 +3206,25 @@ XHCI_AllocateTransferRing(
      if (!Buffer)
          return MP_STATUS_NO_RESOURCES;
  
@@ -15762,7 +15770,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  
      LinkTrb = &Ring->Base[TrbCount - 1];
      LinkTrb->Parameter1 = (ULONG)(Ring->PhysicalAddress.QuadPart & 0xFFFFFFFF);
-@@ -4598,7 +4610,24 @@ XHCI_Requires32BitDma(
+@@ -4598,7 +4609,24 @@ XHCI_Requires32BitDma(
          return FALSE;
  
      return (!Extension->Supports64Bit ||
@@ -15788,7 +15796,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  }
  
  static
-@@ -4617,14 +4646,18 @@ XHCI_ForcesControlBounce(
+@@ -4617,14 +4645,18 @@ XHCI_ForcesControlBounce(
  static
  BOOLEAN
  XHCI_SgListHasHighAddress(
@@ -15807,7 +15815,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      for (Index = 0; Index < SgList->SgElementCount; Index++)
      {
          ULONGLONG Address = SgList->SgElement[Index].SgPhysicalAddress.QuadPart;
-@@ -4642,10 +4675,10 @@ XHCI_SgListHasHighAddress(
+@@ -4642,10 +4674,10 @@ XHCI_SgListHasHighAddress(
              return TRUE;
          }
  
@@ -15820,7 +15828,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
              return TRUE;
          }
      }
-@@ -4921,7 +4954,7 @@ XHCI_PrepareBounceBuffer(
+@@ -4921,7 +4953,7 @@ XHCI_PrepareBounceBuffer(
      }
  
      Lowest.QuadPart = 0;
@@ -15829,7 +15837,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      Boundary.QuadPart = 0;
  
      CacheType = XHCI_GetDmaCacheType(Extension);
-@@ -4947,11 +4980,13 @@ XHCI_PrepareBounceBuffer(
+@@ -4947,11 +4979,13 @@ XHCI_PrepareBounceBuffer(
      if (DataIn)
          RtlZeroMemory(Buffer, Length);
  
@@ -15846,7 +15854,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
          XHCI_ReleaseBounceBuffer(Transfer);
          return MP_STATUS_NO_RESOURCES;
      }
-@@ -5125,7 +5160,7 @@ XHCI_InitBouncePool(
+@@ -5125,7 +5159,7 @@ XHCI_InitBouncePool(
      KeInitializeSpinLock(&Extension->BounceBufferLock);
  
      Low.QuadPart = 0;
@@ -15855,7 +15863,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      Boundary.QuadPart = 0;
      CacheType = XHCI_GetDmaCacheType(Extension);
  
-@@ -5137,8 +5172,9 @@ XHCI_InitBouncePool(
+@@ -5137,8 +5171,9 @@ XHCI_InitBouncePool(
                                                                         Boundary,
                                                                         CacheType);
      if (Extension->BouncePoolBase && XHCI_Requires32BitDma(Extension) &&
@@ -15867,7 +15875,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      {
          MmFreeContiguousMemory(Extension->BouncePoolBase);
          Extension->BouncePoolBase = NULL;
-@@ -5148,7 +5184,7 @@ XHCI_InitBouncePool(
+@@ -5148,7 +5183,7 @@ XHCI_InitBouncePool(
          PHYSICAL_ADDRESS Base = MmGetPhysicalAddress(Extension->BouncePoolBase);
  
          ASSERT((ULONGLONG)Base.QuadPart + (ULONGLONG)Extension->BounceBufferSize * XHCI_BOUNCE_POOL_SLOTS - 1 <=
@@ -15876,7 +15884,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
  
          for (Index = 0; Index < XHCI_BOUNCE_POOL_SLOTS; Index++)
          {
-@@ -5181,11 +5217,14 @@ XHCI_InitBouncePool(
+@@ -5181,11 +5216,14 @@ XHCI_InitBouncePool(
          }
  
          Physical = MmGetPhysicalAddress(Buffer);
@@ -15894,7 +15902,44 @@ index 3b47e9b8435..d6fd86abf3f 100644
              MmFreeContiguousMemory(Buffer);
              break;
          }
-@@ -6647,15 +6686,23 @@ XHCI_PollForWork(
+@@ -6259,10 +6297,13 @@ XHCI_ServiceEventRing(
+     ULONG ResetIndex;
+     BOOLEAN Frozen;
+ 
++
+     if (!Extension || !Extension->RuntimeRegisters ||
+         !Extension->EventRing || Extension->EventRingTrbCount == 0 ||
+         !Extension->EventTicketOnCpu || Extension->FatalError)
++    {
+         return;
++    }
+ 
+     PassiveResets.Count = 0;
+     KeAcquireSpinLock(&Extension->EventRingLock, &OldIrql);
+@@ -6299,6 +6340,7 @@ XHCI_ServiceEventRing(
+         Cycle = *(volatile ULONG *)&EventTrb->Control & XHCI_TRB_CYCLE;
+         KeMemoryBarrier();
+ 
++
+         if (Cycle != Extension->EventRingCycleState)
+             break;
+ 
+@@ -6440,9 +6482,13 @@ XHCI_ServiceEventRing(
+     {
+         ULONG ErdpLow;
+         BOOLEAN SetBusy = (Processed != 0) || AcknowledgeInterrupt;
++        ULONG Segment = Extension->EventRingDequeueIndex /
++                        XHCI_EVENT_RING_SEGMENT_TRBS;
+ 
++        ASSERT(Segment < Extension->ErstEntryCount);
+         Interrupter = &Extension->RuntimeRegisters->Interrupter[0];
+-        ErdpLow = (ULONG)(Extension->EventRingDequeuePointer & 0xFFFFFFFF);
++        ErdpLow = (ULONG)(Extension->EventRingDequeuePointer & 0xFFFFFFFF) |
++                  Segment;
+         if (SetBusy)
+             ErdpLow |= XHCI_ERDP_BUSY;
+ 
+@@ -6647,15 +6693,23 @@ XHCI_PollForWork(
  
          if (!DidWork)
          {
@@ -15926,7 +15971,84 @@ index 3b47e9b8435..d6fd86abf3f 100644
              }
          }
  
-@@ -10009,6 +10056,12 @@ XHCI_DetectHardwareQuirks(
+@@ -6851,68 +6905,6 @@ XHCI_LogCommandTimeoutDetails(
+     }
+ }
+ 
+-static
+-VOID
+-XHCI_LogInterrupterState(
+-    _In_ PXHCI_EXTENSION Extension,
+-    _In_z_ PCSTR Reason)
+-{
+-    PXHCI_OPERATIONAL_REGISTERS Ops;
+-    PXHCI_INTERRUPTER_REGISTER_SET Interrupter;
+-    ULONG UsbCmd, UsbSts, Config;
+-    ULONGLONG Crcr;
+-    ULONG Doorbell0 = 0;
+-
+-    if (!Extension || !Extension->OperationalRegisters)
+-        return;
+-
+-    Ops = Extension->OperationalRegisters;
+-    UsbCmd = XHCI_READ_REGISTER_ULONG(&Ops->UsbCmd);
+-    UsbSts = XHCI_READ_REGISTER_ULONG(&Ops->UsbSts);
+-    Config = XHCI_READ_REGISTER_ULONG(&Ops->Config);
+-    Crcr = ((ULONGLONG)XHCI_READ_REGISTER_ULONG(&Ops->CrCrHigh) << 32) |
+-           XHCI_READ_REGISTER_ULONG(&Ops->CrCrLow);
+-
+-    if (Extension->DoorbellArray)
+-    {
+-        Doorbell0 = XHCI_READ_REGISTER_ULONG(&Extension->DoorbellArray->Doorbell[0]);
+-    }
+-
+-    Interrupter = (Extension->RuntimeRegisters) ?
+-                  &Extension->RuntimeRegisters->Interrupter[0] : NULL;
+-
+-    if (Interrupter)
+-    {
+-        ULONG Iman = XHCI_READ_REGISTER_ULONG(&Interrupter->Iman);
+-        ULONG Imod = XHCI_READ_REGISTER_ULONG(&Interrupter->Imod);
+-        ULONG ErstSize = XHCI_READ_REGISTER_ULONG(&Interrupter->ErstSize);
+-        ULONGLONG Erdp = ((ULONGLONG)XHCI_READ_REGISTER_ULONG(&Interrupter->ErdpHigh) << 32) |
+-                         XHCI_READ_REGISTER_ULONG(&Interrupter->ErdpLow);
+-        ULONGLONG ErstBase = ((ULONGLONG)XHCI_READ_REGISTER_ULONG(&Interrupter->ErstBaseHigh) << 32) |
+-                             XHCI_READ_REGISTER_ULONG(&Interrupter->ErstBaseLow);
+-
+-        DPRINT("usbxhci: %s IMAN=%08lx IMOD=%08lx ERSTSZ=%lu ERSTBA=%08lx:%08lx "
+-                "ERDP=%08lx:%08lx\n",
+-                Reason,
+-                Iman,
+-                Imod,
+-                ErstSize,
+-                (ULONG)(ErstBase >> 32),
+-                (ULONG)(ErstBase & 0xFFFFFFFF),
+-                (ULONG)(Erdp >> 32),
+-                (ULONG)(Erdp & 0xFFFFFFFF));
+-    }
+-
+-    DPRINT("usbxhci: %s USBCMD=%08lx USBSTS=%08lx CONFIG=%08lx CRCR=%08lx:%08lx DOORBELL0=%08lx\n",
+-            Reason,
+-            UsbCmd,
+-            UsbSts,
+-            Config,
+-            (ULONG)(Crcr >> 32),
+-            (ULONG)(Crcr & 0xFFFFFFFF),
+-            Doorbell0);
+-}
+-
+ #if DBG
+ static VOID
+ XHCI_TraceCommandRingState(
+@@ -9703,6 +9695,7 @@ XHCI_BringupDefaultControlEndpoint(
+     PXHCI_DEVICE_SLOT Slot;
+     BOOLEAN Adopted;
+ 
++
+     if (!Extension || !Endpoint || !EndpointProperties)
+         return MP_STATUS_ERROR;
+ 
+@@ -10009,6 +10002,12 @@ XHCI_DetectHardwareQuirks(
                                   XHCI_QUIRK_QEMU_PORT_RESET;
              DPRINT("usbxhci: detected qemu-xhci, enabling QEMU quirks\n");
          }
@@ -15939,7 +16061,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      }
      else if (Extension->Resources && Extension->Resources->IoSpaceLength >= XHCI_DWC3_GSNPSID + sizeof(ULONG))
      {
-@@ -10031,6 +10084,12 @@ XHCI_DetectHardwareQuirks(
+@@ -10031,6 +10030,12 @@ XHCI_DetectHardwareQuirks(
      if (Extension->Resources && (Extension->Resources->Reserved & USBPORT_RES_DMA_NONCOHERENT))
          Extension->Quirks |= XHCI_QUIRK_NON_COHERENT_DMA;
  
@@ -15952,7 +16074,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      /* Non-coherent DMA override */
      if (g_XhciNonCoherentDmaOverrideValid)
      {
-@@ -10359,13 +10418,14 @@ XHCI_BuildCommonBufferLayout(
+@@ -10359,13 +10364,14 @@ XHCI_BuildCommonBufferLayout(
  
      {
          BOOLEAN NeedCommonBufferAlloc = FALSE;
@@ -15969,7 +16091,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
          {
              NeedCommonBufferAlloc = TRUE;
          }
-@@ -10376,7 +10436,7 @@ XHCI_BuildCommonBufferLayout(
+@@ -10376,7 +10382,7 @@ XHCI_BuildCommonBufferLayout(
              MEMORY_CACHING_TYPE CacheType = XHCI_GetDmaCacheType(Extension);
  
              Low.QuadPart = 0;
@@ -15978,7 +16100,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
              Skip.QuadPart = 0;
  
              /*
-@@ -10392,8 +10452,8 @@ XHCI_BuildCommonBufferLayout(
+@@ -10392,8 +10398,8 @@ XHCI_BuildCommonBufferLayout(
                  return MP_STATUS_NO_RESOURCES;
  
              BasePa = (ULONGLONG)MmGetPhysicalAddress(BaseVa).QuadPart;
@@ -15989,7 +16111,82 @@ index 3b47e9b8435..d6fd86abf3f 100644
              {
                  MmFreeContiguousMemory(BaseVa);
                  return MP_STATUS_NO_RESOURCES;
-@@ -12667,7 +12727,7 @@ XHCI_SubmitControlTransfer(
+@@ -11012,10 +11018,6 @@ XHCI_SendCommand(
+     _Out_opt_ PUCHAR SlotIdOut,
+     _Out_opt_ PULONG CompletionCodeOut)
+ {
+-    XHCI_DBG(XHCI_TRACE_COMMANDS,
+-             "XHCI_SendCommand: Type=%lu Timeout=%lu\n",
+-             TrbType,
+-             TimeoutMs);
+     ULONG Attempts;
+     MPSTATUS Status = MP_STATUS_ERROR;
+     MPSTATUS RecoveryStatus;
+@@ -11134,24 +11136,6 @@ XHCI_SendCommand(
+             break;
+         }
+ 
+-        if (TrbType == XHCI_TRB_TYPE_ENABLE_SLOT ||
+-            TrbType == XHCI_TRB_TYPE_ADDRESS_DEV ||
+-            TrbType == XHCI_TRB_TYPE_CONFIG_EP)
+-        {
+-            XHCI_TraceCommandRingState(Extension,
+-                                       "SendCommand queued",
+-                                       CommandContext->CommandPointer,
+-                                       TrbType);
+-            if (TrbType == XHCI_TRB_TYPE_ENABLE_SLOT)
+-            {
+-                XHCI_LogInterrupterState(Extension, "EnableSlot queued");
+-            }
+-            if (TrbType == XHCI_TRB_TYPE_CONFIG_EP)
+-            {
+-                DPRINT("usbxhci: CONFIG_EP queued, waiting for completion...\n");
+-            }
+-        }
+-
+         Status = XHCI_WaitForCommandCompletion(Extension,
+                                                EffectiveTimeout,
+                                                CommandContext,
+@@ -11233,11 +11217,14 @@ XHCI_WaitForCommandCompletion(
+         return MP_STATUS_HW_ERROR;
+ 
+     Irql = KeGetCurrentIrql();
+-    if (Irql <= APC_LEVEL)
++    if (Irql <= APC_LEVEL && Extension->InterruptsEnabled)
+     {
+         UseEventWait = TRUE;
+         Interval.QuadPart = -(LONGLONG)XHCI_COMMAND_EVENT_WAIT_MS * 10000;
+     }
++    else if (Irql <= APC_LEVEL)
++    {
++    }
+ 
+     /*
+      * Calculate bounded iteration count for polling.
+@@ -11927,6 +11914,10 @@ XHCI_SubmitTransfer(PVOID MiniPortExtension,
+              TransferParameters->SetupPacket.bmRequestType.B,
+              TransferParameters->SetupPacket.bRequest);
+ 
++    if (Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_CONTROL)
++    {
++    }
++
+     if (Extension->FatalError)
+         return MP_STATUS_HW_ERROR;
+ 
+@@ -11960,7 +11951,10 @@ XHCI_SubmitTransfer(PVOID MiniPortExtension,
+     switch (Endpoint->EndpointProperties.TransferType)
+     {
+         case USBPORT_TRANSFER_TYPE_CONTROL:
+-            return XHCI_SubmitControlTransfer(Extension, Endpoint, Transfer);
++        {
++            MPSTATUS Status = XHCI_SubmitControlTransfer(Extension, Endpoint, Transfer);
++            return Status;
++        }
+ 
+         case USBPORT_TRANSFER_TYPE_BULK:
+         case USBPORT_TRANSFER_TYPE_INTERRUPT:
+@@ -12667,7 +12661,7 @@ XHCI_SubmitControlTransfer(
          (ForceBounce ||
           XHCI_UsesNonCoherentBounce(Extension, SgList) ||
           (XHCI_Requires32BitDma(Extension) &&
@@ -15998,7 +16195,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      {
          if (ForceBounce)
          {
-@@ -13296,7 +13356,7 @@ XHCI_SubmitSgTransfer(
+@@ -13296,7 +13290,7 @@ XHCI_SubmitSgTransfer(
          !(TransferParameters->TransferFlags & USBPORT_TRANSFER_FLAG_DUMP) &&
          (XHCI_UsesNonCoherentBounce(Extension, SgList) ||
           (XHCI_Requires32BitDma(Extension) &&
@@ -16007,7 +16204,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      {
          DPRINT("usbxhci: sg DMA bounce (pa=%I64x len=%lu)\n",
                  HighAddress,
-@@ -14596,17 +14656,18 @@ XHCI_StartController(PVOID MiniPortExtension,
+@@ -14596,17 +14590,18 @@ XHCI_StartController(PVOID MiniPortExtension,
      if (Status != MP_STATUS_SUCCESS)
          return Status;
  
@@ -16030,7 +16227,17 @@ index 3b47e9b8435..d6fd86abf3f 100644
                      Extension->Quirks);
              return MP_STATUS_NOT_SUPPORTED;
          }
-@@ -15216,7 +15277,15 @@ XHCI_EnableInterrupts(PVOID MiniPortExtension)
+@@ -15196,7 +15191,8 @@ XHCI_EnableInterrupts(PVOID MiniPortExtension)
+     /* Publish before unmasking. An ISR on another CPU can disable the
+      * hardware as soon as INTE is set; do not overwrite its FALSE afterward
+      * or the next DPC will skip rearming the interrupt source. */
+-    Extension->InterruptsEnabled = TRUE;
++    Extension->InterruptsEnabled =
++        (Extension->Quirks & XHCI_QUIRK_NO_INTERRUPT) == 0;
+     KeMemoryBarrier();
+ 
+     if (Extension->RuntimeRegisters)
+@@ -15216,7 +15212,15 @@ XHCI_EnableInterrupts(PVOID MiniPortExtension)
  
      /* Enable the global interrupt gate after the interrupter is armed. */
      Command = XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbCmd);
@@ -16047,7 +16254,7 @@ index 3b47e9b8435..d6fd86abf3f 100644
      XHCI_WRITE_REGISTER_ULONG(&Extension->OperationalRegisters->UsbCmd, Command);
      CommandAfter = XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbCmd);
  
-@@ -15413,7 +15482,7 @@ XHCI_SubmitIsochronousTransfer(
+@@ -15413,7 +15417,7 @@ XHCI_SubmitIsochronousTransfer(
  
          if (XHCI_UsesNonCoherentBounce(Extension, SgList) ||
              (XHCI_Requires32BitDma(Extension) &&
