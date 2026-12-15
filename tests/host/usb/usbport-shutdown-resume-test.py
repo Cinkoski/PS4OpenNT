@@ -17,6 +17,33 @@ args = parser.parse_args()
 root = pathlib.Path(args.root) / 'drivers/usb/usbport'
 sources = {name: (root / name).read_text() for name in ('power.c', 'usbport.c', 'queue.c', 'endpoint.c', 'pnp.c',
                                                         'roothub.c', 'urb.c', 'iface.c', 'ioctl.c', 'device.c')}
+timer = re.search(
+    r'(?ms)^BOOLEAN\s+NTAPI\nUSBPORT_StartTimer\(.*?^\}',
+    sources['usbport.c'])
+assert timer, 'USBPORT_StartTimer not found'
+assert 'USBPORT_FLAG_HC_POLLING' in timer.group(0)
+assert re.search(r'if \(.*USBPORT_FLAG_HC_POLLING.*\)\s+Time = 1;', timer.group(0))
+poll_wait = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_WaitForEvent\(.*?^\}',
+    sources['usbport.c'])
+assert poll_wait, 'USBPORT_WaitForEvent not found'
+assert 'USBPORT_PollMiniport(FdoDevice);' in poll_wait.group(0)
+setup_packet = sources['device.c']
+assert 'USBPORT_WaitForEvent(' in setup_packet
+assert 'USBPORT_AbortTransfers(FdoDevice, DeviceHandle);' in setup_packet
+worker = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_WorkerThread\(.*?^}',
+    sources['usbport.c'])
+assert worker, 'USBPORT_WorkerThread not found'
+assert 'USBPORT_MPFLAG_INTERRUPTS_ENABLED' in worker.group(0)
+assert 'USBPORT_FLAG_HC_POLLING' in worker.group(0)
+relations = re.search(
+    r'(?ms)case IRP_MN_QUERY_DEVICE_RELATIONS:.*?case IRP_MN_QUERY_INTERFACE:',
+    sources['pnp.c'])
+assert relations, 'USBPORT FDO relation query not found'
+assert relations.group(0).count('return STATUS_SUCCESS;') >= 1
+assert relations.group(0).index('IoCompleteRequest(Irp, IO_NO_INCREMENT)') < relations.group(0).index(
+    'case IRP_MN_QUERY_INTERFACE:')
 failures = 0
 
 
