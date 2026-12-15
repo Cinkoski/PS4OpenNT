@@ -20,6 +20,7 @@ platform/ps4/ps4restart.h	sdk/include/libernt/drivers/ps4restart.h
 platform/ps4/ps4warmdma.h	sdk/include/libernt/drivers/ps4warmdma.h
 tests/host/dxgkrnl/CMakeLists.txt	submodules/host-tests/dxgkrnl/CMakeLists.txt
 tests/libernt/drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c	drivers/directx/dxgkrnl/vidmm_wc_copy_amd64.c
+tests/libernt/drivers/directx/dxgkrnl/vidmm_wc_copy.c	drivers/directx/dxgkrnl/vidmm_wc_copy.c
 tests/host/dxgkrnl/dxgkrnl-detached-desktop-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-detached-desktop-test.py
 tests/host/dxgkrnl/dxgkrnl-paging-bringup-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-paging-bringup-test.py
 tests/host/dxgkrnl/dxgkrnl-physical-reclaim-test.py	submodules/host-tests/dxgkrnl/dxgkrnl-physical-reclaim-test.py
