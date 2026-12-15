@@ -27,6 +27,7 @@ BLOCK = SERVICE + ".Block"
 OBJECTS = "/org/freedesktop/UDisks2/block_devices/"
 CHUNK = 4 * 1024 * 1024
 METADATA_WIPE_BYTES = 4 * 1024 * 1024
+MAX_PARTITION_ALIGNMENT_BYTES = 16 * 1024 * 1024
 UDEV_TIMEOUT = 30
 DBUS_TIMEOUT = 20
 
@@ -148,10 +149,9 @@ def open_device(bus, device, mode):
         return os.fdopen(fd, mode)
 
     access = {"rb": "r", "wb": "w", "r+b": "rw"}[mode]
-    requested = GLib.Variant("i", flags)
     reply, fds = bus.call_with_unix_fd_list_sync(
         SERVICE, OBJECTS + device.name, BLOCK, "OpenDevice",
-        GLib.Variant("(sa{sv})", (access, {"flags": requested})),
+        GLib.Variant("(sa{sv})", (access, {})),
         GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 180_000,
     )
     fd = fds.get(reply.unpack()[0])
@@ -243,7 +243,7 @@ def expand_ntfs(bus, disk):
     part = Path(parts[1]["path"]).resolve(strict=True)
     sysfs = Path("/sys/class/block") / part.name
     part_bytes = int((sysfs / "size").read_text()) * SECTOR_BYTES
-    if not max_bytes - 1024**2 <= part_bytes <= max_bytes:
+    if not max_bytes - MAX_PARTITION_ALIGNMENT_BYTES <= part_bytes <= max_bytes:
         raise RuntimeError("the NTFS partition did not grow to the end of the disk")
     resize_ntfs(bus, part, resize)
     wait_for_ntfs_size(bus, part, part_bytes)
