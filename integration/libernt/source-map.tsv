@@ -90,6 +90,7 @@ tests/host/ps4gpu-dma/sdio-interrupt-policy-test.py	submodules/host-tests/ps4gpu
 tests/host/ps4gpu-dma/sdma-startup-reset-test.py	submodules/host-tests/ps4gpu-dma/sdma-startup-reset-test.py
 tests/host/ps4gpu-dma/tdr-softgpu-ring-reset-test.py	submodules/host-tests/ps4gpu-dma/tdr-softgpu-ring-reset-test.py
 tests/host/ps4gpu-dma/tsc-platform-gate-test.py	submodules/host-tests/ps4gpu-dma/tsc-platform-gate-test.py
+tests/host/ps4gpu-dma/cmos-clock-selection-test.py	submodules/host-tests/ps4gpu-dma/cmos-clock-selection-test.py
 tests/host/ps4gpu-dma/virtual-submit-lifecycle-test.py	submodules/host-tests/ps4gpu-dma/virtual-submit-lifecycle-test.py
 tests/host/ps4gpu-dma/wddm-state-core-test.c	submodules/host-tests/ps4gpu-dma/wddm-state-core-test.c
 tests/host/ps4gpu-dto-test.py	submodules/host-tests/ps4gpu-dto-test.py

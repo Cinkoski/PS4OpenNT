@@ -18793,6 +18793,20 @@ index b05b100453e..173abe7f54b 100644
  #define HDA_RATE(base, mult, div) \
  	(AC_FMT_BASE_##base##K | (((mult) - 1) << AC_FMT_MULT_SHIFT) | \
  	 (((div) - 1) << AC_FMT_DIV_SHIFT))
+diff --git a/hal/halx86/acpi/halacpi.c b/hal/halx86/acpi/halacpi.c
+index d31f42ec358..55bd4572ecf 100644
+--- a/hal/halx86/acpi/halacpi.c
++++ b/hal/halx86/acpi/halacpi.c
+@@ -68,6 +68,9 @@ HalpIsCmosRtcPresent(VOID)
+ {
+     PFADT Fadt = &HalpFixedAcpiDescTable;
+ 
++    if (HalpCmosAbsent)
++        return FALSE;
++
+     if (Fadt->Header.Length < RTL_SIZEOF_THROUGH_FIELD(FADT, boot_arch))
+         return TRUE;
+     return !(Fadt->boot_arch & CMOS_RTC_NOT_PRESENT);
 diff --git a/hal/halx86/apic/tsc.c b/hal/halx86/apic/tsc.c
 index 81ab6c66429..bf4bbbe172b 100644
 --- a/hal/halx86/apic/tsc.c
