@@ -74,6 +74,9 @@ int main(void)
     if (now < 1000000 || now > 1312500) fprintf(stderr, "controller waited %llu 100ns units\n", (unsigned long long)now);
     assert(now >= 1000000 && now <= 1312500 && polls > 0);
     now = polls = waits = 0;
+    assert(USBPORT_WaitForController(&dev, 1) == STATUS_SUCCESS);
+    assert(now >= 10000 && now <= 12500 && polls > 0);
+    now = polls = waits = 0;
     assert(USBPORT_WaitForEvent(&dev, &event, 100) == STATUS_TIMEOUT);
     if (now < 1000000 || now > 1312500) fprintf(stderr, "event waited %llu 100ns units\n", (unsigned long long)now);
     assert(now >= 1000000 && now <= 1312500 && polls > 0);

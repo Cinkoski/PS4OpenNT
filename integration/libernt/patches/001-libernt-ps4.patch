@@ -16128,7 +16128,7 @@ index 34051650439..ed1f6c45f49 100644
      }
  
 diff --git a/drivers/usb/usbport/usbport.c b/drivers/usb/usbport/usbport.c
-index 7700e760d91..2459cc4a6eb 100644
+index 7700e760d91..f4f27ac26d5 100644
 --- a/drivers/usb/usbport/usbport.c
 +++ b/drivers/usb/usbport/usbport.c
 @@ -895,11 +895,117 @@ USBPORT_Wait(IN PVOID MiniPortExtension,
@@ -16166,7 +16166,7 @@ index 7700e760d91..2459cc4a6eb 100644
 +    {
 +        LARGE_INTEGER Interval;
 +
-+        if (Irql <= PASSIVE_LEVEL)
++        if (Irql <= PASSIVE_LEVEL && Milliseconds > 1)
 +        {
 +            Interval.QuadPart = -10000LL - (KeQueryTimeIncrement() - 1);
 +            KeDelayExecutionThread(KernelMode, FALSE, &Interval);
