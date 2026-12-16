@@ -15,20 +15,26 @@ parser.add_argument("--root", type=Path, required=True)
 parser.add_argument("--cc", required=True)
 parser.add_argument("--revision")
 args = parser.parse_args()
-path = "drivers/usb/usbstor/scsi.c"
-source = (subprocess.check_output(["git", "show", f"{args.revision}:{path}"],
-                                  cwd=args.root, text=True)
-          if args.revision else (args.root / path).read_text())
+def read_source(path):
+    return (subprocess.check_output(["git", "show", f"{args.revision}:{path}"],
+                                    cwd=args.root, text=True)
+            if args.revision else (args.root / path).read_text())
+
+
+source = read_source("drivers/usb/usbstor/scsi.c")
+pdo_source = read_source("drivers/usb/usbstor/pdo.c")
 
 stubs = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #define NTAPI
+#define IN
 #define ASSERT assert
 #define DPRINT(...)
-#define DPRINT1(...)
+#define DPRINT1(...) host_debug(__VA_ARGS__)
 #define TRUE true
 #define FALSE false
 #define NT_SUCCESS(s) ((s) >= 0)
@@ -40,11 +46,17 @@ stubs = r"""
 #define STATUS_MORE_PROCESSING_REQUIRED 1
 #define STATUS_CONTINUE_COMPLETION 0
 #define STATUS_IO_DEVICE_ERROR (-2)
+#define IO_NO_INCREMENT 0
 typedef bool BOOLEAN;
 typedef int NTSTATUS;
 typedef uint8_t UCHAR;
 typedef uint32_t ULONG;
 typedef void *PDEVICE_OBJECT, *PVOID;
+typedef int KEVENT, *PKEVENT;
+static void host_debug(const char *format, ...)
+{
+    (void)format;
+}
 enum { CSW_STATUS_COMMAND_PASSED, CSW_STATUS_COMMAND_FAILED, CSW_STATUS_PHASE_ERROR };
 enum { SRB_STATUS_SUCCESS = 1, SRB_STATUS_ERROR = 4, SRB_STATUS_DATA_OVERRUN = 0x12,
        SRB_STATUS_BUS_RESET = 0x0e, SRB_STATUS_AUTOSENSE_VALID = 0x80,
@@ -71,6 +83,12 @@ typedef struct { IRP_CONTEXT CurrentIrpContext; PSCSI_REQUEST_BLOCK ActiveSrb; l
 #define InterlockedExchange(p, v) (*(p) = (v))
 #define USBSTOR_QueueResetPipe(fdo) assert(false)
 #define USBSTOR_IssueRequestSense(fdo, irp) assert(false)
+static bool event_set;
+static void KeSetEvent(PKEVENT event, int increment, BOOLEAN wait)
+{
+    *event = 1;
+    event_set = true;
+}
 static bool USBSTOR_IsSenseDataValid(PSCSI_REQUEST_BLOCK request)
 {
     return request->DataTransferLength >= 8;
@@ -136,6 +154,16 @@ static void check_autosense(void)
     assert(irp.Stack.Parameters.Scsi.Srb == &original);
     assert(original.SrbStatus == SRB_STATUS_ERROR && original.SenseInfoBufferLength == 0);
 }
+static void check_sync_completion(void)
+{
+    IRP irp = {0};
+    KEVENT event = 0;
+    irp.Stack.Parameters.Scsi.Srb = (void *)3;
+    event_set = false;
+    assert(USBSTOR_SyncCompletionRoutine(NULL, &irp, &event) ==
+           STATUS_MORE_PROCESSING_REQUIRED);
+    assert(event_set && event == 1);
+}
 int main(void)
 {
     check(SRB_FLAGS_DATA_OUT, 512, 0, SRB_STATUS_SUCCESS, 512, 0, false);
@@ -144,15 +172,19 @@ int main(void)
     check(0x40, 256, 128, SRB_STATUS_DATA_OVERRUN, 256, -1, false);
     check(0x40, 512, 513, SRB_STATUS_BUS_RESET, 0, STATUS_IO_DEVICE_ERROR, true);
     check_autosense();
+    check_sync_completion();
     return 0;
 }
 """
 
 names = ("USBSTOR_IsCSWValid", "USBSTOR_CSWCompletionRoutine")
 functions = [re.search(r"(?m)^" + name + r"\(\n.*?^\}", source, re.S)[0] for name in names]
+sync_completion = re.search(
+    r"(?m)^USBSTOR_SyncCompletionRoutine\(\n.*?^\}", pdo_source, re.S)[0]
 with tempfile.TemporaryDirectory() as work:
     exe = str(Path(work) / "usbstor-csw")
-    program = stubs + "static BOOLEAN\n" + functions[0] + "\nNTSTATUS NTAPI\n" + functions[1] + tests
+    program = (stubs + "static BOOLEAN\n" + functions[0] + "\nNTSTATUS NTAPI\n" +
+               functions[1] + "\nNTSTATUS NTAPI\n" + sync_completion + tests)
     subprocess.run([args.cc, "-std=c99", "-Werror", "-x", "c", "-", "-o", exe],
                    input=program, text=True, check=True)
     subprocess.run([exe], check=True, cwd=work)

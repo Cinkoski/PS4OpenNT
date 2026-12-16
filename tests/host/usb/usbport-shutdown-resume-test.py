@@ -16,7 +16,13 @@ parser.add_argument('--cc', required=True)
 args = parser.parse_args()
 root = pathlib.Path(args.root) / 'drivers/usb/usbport'
 sources = {name: (root / name).read_text() for name in ('power.c', 'usbport.c', 'queue.c', 'endpoint.c', 'pnp.c',
-                                                        'roothub.c', 'urb.c', 'iface.c', 'ioctl.c', 'device.c')}
+                                                        'roothub.c', 'urb.c', 'iface.c', 'ioctl.c', 'device.c',
+                                                        'usbport.h')}
+root_hub_worker = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_RootHubEndpointWorker\(.*?^\}',
+    sources['roothub.c'])
+assert root_hub_worker, 'USBPORT_RootHubEndpointWorker not found'
+assert 'USBPORT_RootHubEndpointWorker:' not in root_hub_worker.group(0)
 timer = re.search(
     r'(?ms)^BOOLEAN\s+NTAPI\nUSBPORT_StartTimer\(.*?^\}',
     sources['usbport.c'])
@@ -28,9 +34,201 @@ poll_wait = re.search(
     sources['usbport.c'])
 assert poll_wait, 'USBPORT_WaitForEvent not found'
 assert 'USBPORT_PollMiniport(FdoDevice);' in poll_wait.group(0)
+assert 'KeStallExecutionProcessor(250);' in poll_wait.group(0)
+poll_miniport = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_PollMiniport\(.*?^\}',
+    sources['usbport.c'])
+assert poll_miniport, 'USBPORT_PollMiniport not found'
+assert poll_miniport.group(0).index('KeRaiseIrql(DISPATCH_LEVEL') < \
+       poll_miniport.group(0).index('USBPORT_IsrDpcHandler')
+assert re.search(
+    r'USBPORT_IsrDpcHandler\(FdoDevice, FALSE\);\s*'
+    r'USBPORT_FlushDoneTransfers\(FdoDevice\);\s*'
+    r'KeLowerIrql\(EntryIrql\);',
+    poll_miniport.group(0))
+queue_done = re.search(
+    r'(?ms)^BOOLEAN\s+NTAPI\nUSBPORT_QueueDoneTransfer\(.*?^\}',
+    sources['usbport.c'])
+assert queue_done, 'USBPORT_QueueDoneTransfer not found'
+assert queue_done.group(0).count('USBPORT_FlushDoneTransfers(FdoDevice);') == 0
+assert 'KeInsertQueueDpc(&FdoExtension->TransferFlushDpc' in queue_done.group(0)
+poll_branch = poll_wait.group(0).split('if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))', 1)[1]
+wait_branch, poll_loop = poll_branch.split('PollCount =', 1)
+assert 'KeWaitForSingleObject' in wait_branch
+assert 'KeWaitForSingleObject' not in poll_loop
+wait = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_Wait\(.*?^\}',
+    sources['usbport.c'])
+assert wait, 'USBPORT_Wait not found'
+assert 'KeDelayExecutionThread' in wait.group(0)
+assert 'DeviceExtension' not in wait.group(0)
+controller_wait = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_WaitForController\(.*?^\}',
+    sources['usbport.c'])
+assert controller_wait, 'USBPORT_WaitForController not found'
+assert 'USBPORT_PollMiniport(FdoDevice);' in controller_wait.group(0)
+timer_dpc = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_TimerDpc\(.*?^\}',
+    sources['usbport.c'])
+assert timer_dpc, 'USBPORT_TimerDpc not found'
+assert 'Packet->CheckController(FdoExtension->MiniPortExt);' in timer_dpc.group(0)
+assert 'USBPORT_PollMiniport(FdoDevice);' in timer_dpc.group(0)
+assert re.search(
+    r'if \(\(FdoExtension->Flags & USBPORT_FLAG_RH_STOPPED\) &&\s*'
+    r'!\(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING\)\)',
+    timer_dpc.group(0),
+    re.S)
 setup_packet = sources['device.c']
 assert 'USBPORT_WaitForEvent(' in setup_packet
 assert 'USBPORT_AbortTransfers(FdoDevice, DeviceHandle);' in setup_packet
+assert re.search(
+    r'USBPORT_AbortTransfers\(FdoDevice, DeviceHandle\);.*?'
+    r'do\s*\{.*?USBPORT_WaitForEvent\(FdoDevice, &Event, 1000\);.*?\}\s*while \(Status == STATUS_TIMEOUT\);',
+    setup_packet,
+    re.S)
+initialize_device = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_InitializeDevice\(.*?^}',
+    setup_packet)
+assert initialize_device, 'USBPORT_InitializeDevice not found'
+reopen_then_descriptor = re.search(
+    r'Status = USBPORT_ReopenPipe\(FdoDevice, Endpoint\);.*?'
+    r'CtrlSetup\.bRequest = USB_REQUEST_GET_DESCRIPTOR;',
+    initialize_device.group(0),
+    re.S)
+assert reopen_then_descriptor, 'USBPORT_InitializeDevice descriptor sequence not found'
+assert 'USBPORT_Wait(' not in reopen_then_descriptor.group(0)
+submit_urb = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_HandleSubmitURB\(.*?^\}',
+    sources['urb.c'])
+assert submit_urb, 'USBPORT_HandleSubmitURB not found'
+assert 'USBPORT_FLAG_HC_POLLING' in submit_urb.group(0)
+assert re.search(
+    r'USBPORT_FLAG_HC_POLLING.*?KeGetCurrentIrql\(\) <= DISPATCH_LEVEL',
+    submit_urb.group(0),
+    re.S)
+assert re.search(
+    r'USBPORT_FLAG_HC_POLLING.*?!FdoExtension->DoneTransferFlushActive.*?'
+    r'KeGetCurrentIrql\(\) <= DISPATCH_LEVEL',
+    submit_urb.group(0),
+    re.S)
+assert re.search(
+    r'EndpointProperties\.TransferType !=\s*USBPORT_TRANSFER_TYPE_INTERRUPT',
+    submit_urb.group(0))
+assert 'USBPORT_PollMiniport(FdoDevice);' in submit_urb.group(0)
+assert 'KeStallExecutionProcessor(250);' in submit_urb.group(0)
+assert 'ULONG PollCount = 4;' in submit_urb.group(0)
+queue_transfer = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_QueueTransferUrb\(.*?^\}',
+    sources['queue.c'])
+assert queue_transfer, 'USBPORT_QueueTransferUrb not found'
+assert queue_transfer.group(0).count('USBPORT_FlushPendingTransfers(Endpoint);') == 1
+assert 'DoneTransferFlushActive' not in queue_transfer.group(0)
+assert 'DeferDispatch' not in queue_transfer.group(0)
+flush_done = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_FlushDoneTransfers\(.*?^\}',
+    sources['usbport.c'])
+assert flush_done, 'USBPORT_FlushDoneTransfers not found'
+assert re.search(
+    r'CompletionEvent = Transfer->Event;\s*'
+    r'Transfer->Event = NULL;\s*'
+    r'.*?USBPORT_DoneTransfer\(Transfer\);'
+    r'.*?KeSetEvent\(CompletionEvent, EVENT_INCREMENT, FALSE\);',
+    flush_done.group(0),
+    re.S)
+assert 'DeferredCompletionEvent' not in sources['usbport.c']
+assert 'DeferredCompletionEvent' not in sources['usbport.h']
+deferred_worker_exits = re.findall(
+    r'DoneTransferFlushActive = FALSE;'
+    r'.*?HasDeferredWorkers = !IsListEmpty\(&FdoExtension->WorkerList\);'
+    r'.*?KeInsertQueueDpc\(&FdoExtension->WorkerRequestDpc, NULL, NULL\);',
+    flush_done.group(0),
+    re.S)
+assert len(deferred_worker_exits) == 2
+allocate_common = re.search(
+    r'(?ms)^PUSBPORT_COMMON_BUFFER_HEADER\s*\nNTAPI\nUSBPORT_AllocateCommonBuffer\(.*?^\}',
+    sources['usbport.c'])
+assert allocate_common, 'USBPORT_AllocateCommonBuffer not found'
+assert 'CommonBufferMaxPhysicalAddress' in allocate_common.group(0)
+assert 'MmAllocateContiguousMemorySpecifyCache' in allocate_common.group(0)
+assert 'ContiguousMemory = TRUE' in allocate_common.group(0)
+free_common = re.search(
+    r'(?ms)^VOID\s*\nNTAPI\nUSBPORT_FreeCommonBuffer\(.*?^\}',
+    sources['usbport.c'])
+assert free_common, 'USBPORT_FreeCommonBuffer not found'
+assert 'MmFreeContiguousMemorySpecifyCache' in free_common.group(0)
+assert 'DmaOperations->FreeCommonBuffer' in free_common.group(0)
+isr_dpc_handler = re.search(
+    r'(?ms)^VOID\s+NTAPI\nUSBPORT_IsrDpcHandler\(.*?^\}',
+    sources['usbport.c'])
+assert isr_dpc_handler, 'USBPORT_IsrDpcHandler not found'
+assert re.search(
+    r'if \(!\(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING\)\)\s*'
+    r'USBPORT_QueueIsrDpc\(FdoExtension, NULL, NULL\);',
+    isr_dpc_handler.group(0))
+start_device = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_StartDevice\(.*?^\}',
+    sources['pnp.c'])
+assert start_device, 'USBPORT_StartDevice not found'
+assert re.search(
+    r'USBPORT_MiniportInterrupts\(FdoDevice, TRUE\);.*?'
+    r'if \(\(FdoExtension->Flags & USBPORT_FLAG_INT_CONNECTED\) &&',
+    start_device.group(0),
+    re.S)
+assert start_device.group(0).count('USBPORT_MiniportInterrupts(FdoDevice, TRUE)') == 1
+assert 'USBPORT_QueryPciPlatformInterruptInterface(FdoDevice)' in start_device.group(0)
+assert re.search(
+    r'DmaAddressWidth.*?CommonBufferMaxPhysicalAddress',
+    start_device.group(0),
+    re.S)
+assert re.search(
+    r'if \(!NT_SUCCESS\(Status\) && IsBaikalXhci\).*?'
+    r'STATUS_DEVICE_CONFIGURATION_ERROR;',
+    start_device.group(0),
+    re.S)
+assert re.search(
+    r'if \(!\(UsbPortResources->ResourcesTypes & USBPORT_RESOURCES_INTERRUPT\)\).*?'
+    r'USBPORT_FLAG_HC_POLLING.*?Status = STATUS_SUCCESS;',
+    start_device.group(0),
+    re.S)
+platform_query = re.search(
+    r'(?ms)^static\s*\nNTSTATUS\s*\nUSBPORT_QueryPciPlatformInterruptInterface\(.*?^\}',
+    sources['pnp.c'])
+assert platform_query, 'USBPORT_QueryPciPlatformInterruptInterface not found'
+assert 'GUID_PCI_PLATFORM_INTERRUPT_INTERFACE' in platform_query.group(0)
+assert 'PCI_PLATFORM_INTERRUPT_INTERFACE_VERSION' in platform_query.group(0)
+stop_device = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_StopDevice\(.*?^\}',
+    sources['pnp.c'])
+assert stop_device, 'USBPORT_StopDevice not found'
+assert re.search(
+    r'UnregisterInterruptHandler.*?'
+    r'PlatformInterruptInterface\.InterfaceDereference.*?'
+    r'RtlZeroMemory\(&FdoExtension->PlatformInterruptInterface',
+    stop_device.group(0),
+    re.S)
+interrupt_service = re.search(
+    r'(?ms)^static\s*\nBOOLEAN\s*\nUSBPORT_ServiceInterrupt\(.*?^\}',
+    sources['usbport.c'])
+assert interrupt_service, 'USBPORT_InterruptService not found'
+miniport_isr = interrupt_service.group(0).index(
+    'Packet->InterruptService(FdoExtension->MiniPortExt)')
+platform_ack = interrupt_service.group(0).index(
+    'PlatformInterruptInterface.AcknowledgeInterrupt')
+queue_dpc = interrupt_service.group(0).index(
+    'USBPORT_QueueIsrDpc(FdoExtension, NULL, NULL)')
+assert miniport_isr < platform_ack < queue_dpc
+message_isr = re.search(
+    r'(?ms)^BOOLEAN\s+NTAPI\nUSBPORT_MessageInterruptService\(.*?^\}',
+    sources['usbport.c'])
+assert message_isr and 'DispatchInterrupt' in message_isr.group(0)
+assert '<libernt/drivers/pciinterrupt.h>' in sources['usbport.h']
+assert 'PCI_PLATFORM_INTERRUPT_INTERFACE PlatformInterruptInterface;' in sources['usbport.h']
+resume = re.search(
+    r'(?ms)^NTSTATUS\s*\nUSBPORT_ResumeControllerHardware\(.*?^\}',
+    sources['power.c'])
+assert resume, 'USBPORT_ResumeControllerHardware not found'
+assert 'USBPORT_MiniportInterrupts(FdoDevice, FALSE);' in resume.group(0)
+assert 'USBPORT_MiniportInterrupts(FdoDevice, TRUE);' in resume.group(0)
 worker = re.search(
     r'(?ms)^VOID\s+NTAPI\nUSBPORT_WorkerThread\(.*?^}',
     sources['usbport.c'])
