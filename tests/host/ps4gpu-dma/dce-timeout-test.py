@@ -34,6 +34,18 @@ if "return STATUS_IO_TIMEOUT;" not in mode or "return STATUS_IO_TIMEOUT;" not in
     raise RuntimeError("DCE enable timeout is not surfaced to the caller")
 
 platform = (args.root / "drivers/directx/ps4gpu/platform_ps4gpu.c").read_text()
+initialize_timing = re.search(
+    r"^VOID\nSoftGpuPlatformInitializeTiming\(.*?^\}", platform, re.MULTILINE | re.DOTALL
+)
+if not initialize_timing:
+    raise RuntimeError("Could not extract platform timing initialization")
+if not re.search(
+    r"if \(!Ps4IhHasDeliveredVblankIrqs\(Context->Dce8.Ih\)\).*?return;",
+    initialize_timing.group(),
+    re.DOTALL,
+):
+    raise RuntimeError("VBlank polling must fall back when no IRQ cadence exists")
+
 mode_call = re.search(
     r"Status = Ps4Dce8SetMode\(&Context->Dce8,.*?if \(!NT_SUCCESS\(Status\)\)",
     platform,

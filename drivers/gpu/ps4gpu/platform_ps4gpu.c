@@ -5689,6 +5689,12 @@ SoftGpuPlatformInitializeTiming(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (Context == NULL || !Context->Dce8.Initialized)
         return;
+    if (!Ps4IhHasDeliveredVblankIrqs(Context->Dce8.Ih))
+    {
+        Ps4GpuLog(Ps4GpuLogTrace,
+                  "PS4GPU: VBlank IRQ cadence unavailable; using timer fallback\n");
+        return;
+    }
 
     if (!Ps4Dce8WaitForVBlank(&Context->Dce8, PS4GPU_VBLANK_TIMEOUT_MS))
         return;
