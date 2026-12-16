@@ -40,6 +40,8 @@ find_adapter = find_adapter.group(1)
 assert find_adapter.index("AhciFindAbarRange") < find_adapter.index("StorPortGetDeviceBase")
 assert "Adapter->Polled = Adapter->Ps4Baikal;" in find_adapter
 assert "Adapter->ReadOnly = Adapter->Ps4Baikal;" in find_adapter
+assert re.search(r"SynchronizationModel\s*=\s*Adapter->Polled\s*\?\s*"
+                 r"StorSynchronizeHalfDuplex\s*:\s*StorSynchronizeFullDuplex", find_adapter)
 assert "Status == STATUS_NOT_FOUND &&" in fdo_source
 assert "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" in fdo_source
 query_relations = re.search(
@@ -342,3 +344,134 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([args.cc, "-std=c99", "-Werror", "-x", "c", "-", "-o", exe],
                    input=program, text=True, check=True)
     subprocess.run([exe], check=True, cwd=work)
+
+if not args.revision:
+    port_header = (args.root / "drivers/storage/port/storport/precomp.h").read_text()
+    miniport_source = (args.root / "drivers/storage/port/storport/miniport.c").read_text()
+
+    def port_function(text, name):
+        match = re.search(r"(?m)^" + name + r"\(\n.*?^\}", text, re.S)
+        if not match:
+            raise ValueError(f"{name} not found")
+        return "static BOOLEAN\n" + match[0] + "\n"
+
+    lock_fixture = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define _In_
+#define TRUE true
+#define FALSE false
+#define NULL ((void *)0)
+#define DISPATCH_LEVEL 2
+#define ASSERT assert
+#define DPRINT(...)
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define AHCI_MAX_PORTS 1
+#define SRB_FUNCTION_EXECUTE_SCSI 0
+#define SRB_FUNCTION_FLUSH 1
+#define SRB_FUNCTION_SHUTDOWN 2
+#define SRB_FUNCTION_RESET_DEVICE 3
+#define SRB_FUNCTION_RESET_LOGICAL_UNIT 4
+#define SRB_FUNCTION_PNP 5
+#define SRB_FUNCTION_POWER 6
+#define SRB_FUNCTION_ABORT_COMMAND 7
+#define SRB_STATUS_BUSY 8
+#define SRB_STATUS_SUCCESS 9
+#define SRB_STATUS_ERROR 10
+#define SRB_STATUS_BUS_RESET 11
+#define SRB_STATUS_INVALID_REQUEST 12
+#define AhciDeviceNone 0
+#define AhciDeviceAta 1
+#define AhciCommandIdle 0
+#define AhciRecoveryIdle 0
+#define AhciRecoveryFailed 1
+#define AhciRecoveryStopEngine 2
+typedef bool BOOLEAN;
+typedef unsigned char UCHAR;
+typedef unsigned int ULONG;
+typedef void *PVOID;
+typedef struct { int DeviceType, ActiveKind, RecoveryState, RecoveryDeadline; void *ResetSrb; } AHCI_PORT, *PAHCI_PORT;
+typedef struct { BOOLEAN Polled, ReadOnly, Stopped; ULONG PortsImplemented; AHCI_PORT Ports[1]; } AHCI_ADAPTER, *PAHCI_ADAPTER;
+typedef struct { UCHAR Function, PathId; ULONG Length; UCHAR SrbStatus; } SCSI_REQUEST_BLOCK, *PSCSI_REQUEST_BLOCK;
+typedef enum { StartIoLock, InterruptLock } STOR_SPINLOCK;
+typedef struct { STOR_SPINLOCK Lock; } STOR_LOCK_HANDLE;
+typedef enum { StorSynchronizeHalfDuplex, StorSynchronizeFullDuplex } STOR_SYNCHRONIZATION_MODEL;
+typedef struct { BOOLEAN VirtualDevice; STOR_SYNCHRONIZATION_MODEL SynchronizationModel; } PORT_CONFIGURATION_INFORMATION;
+typedef struct { AHCI_ADAPTER HwDeviceExtension; } MINIPORT_EXTENSION;
+struct _FDO_DEVICE_EXTENSION;
+typedef struct { BOOLEAN (*HwStartIo)(PVOID, PSCSI_REQUEST_BLOCK); } HW_INITIALIZATION_DATA;
+typedef struct {
+    struct _FDO_DEVICE_EXTENSION *DeviceExtension;
+    HW_INITIALIZATION_DATA *InitData;
+    MINIPORT_EXTENSION *MiniportExtension;
+    PORT_CONFIGURATION_INFORMATION PortConfig;
+} MINIPORT, *PMINIPORT;
+typedef struct _FDO_DEVICE_EXTENSION {
+    BOOLEAN DumpMode;
+    ULONG PerfConcurrentChannels;
+    int ChannelLock;
+    MINIPORT Miniport;
+} FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
+static int InterruptHeld, StartHeld, ChannelHeld, InterruptAcquires, Calls;
+static ULONG KeGetCurrentIrql(void) { return DISPATCH_LEVEL; }
+static void PortAcquireSpinLock(PFDO_DEVICE_EXTENSION fdo, STOR_SPINLOCK lock, PVOID context, STOR_LOCK_HANDLE *handle)
+{
+    (void)fdo; (void)context; handle->Lock = lock;
+    if (lock == InterruptLock) { assert(!InterruptHeld); InterruptHeld = 1; InterruptAcquires++; }
+    else { assert(!StartHeld); StartHeld = 1; }
+}
+static void PortReleaseSpinLock(PFDO_DEVICE_EXTENSION fdo, STOR_LOCK_HANDLE *handle)
+{
+    (void)fdo;
+    if (handle->Lock == InterruptLock) { assert(InterruptHeld); InterruptHeld = 0; }
+    else { assert(StartHeld); StartHeld = 0; }
+}
+static FDO_DEVICE_EXTENSION *CurrentFdo;
+static void StorPortAcquireSpinLock(PAHCI_ADAPTER a, STOR_SPINLOCK l, PVOID c, STOR_LOCK_HANDLE *h)
+{ (void)a; PortAcquireSpinLock(CurrentFdo, l, c, h); }
+static void StorPortReleaseSpinLock(PAHCI_ADAPTER a, STOR_LOCK_HANDLE *h)
+{ (void)a; PortReleaseSpinLock(CurrentFdo, h); }
+static void ExAcquireSpinLockSharedAtDpcLevel(int *lock) { (void)lock; assert(!ChannelHeld); ChannelHeld = 1; }
+static void ExReleaseSpinLockSharedFromDpcLevel(int *lock) { (void)lock; assert(ChannelHeld); ChannelHeld = 0; }
+static void PortFdoStartRequestIo(PFDO_DEVICE_EXTENSION fdo, PSCSI_REQUEST_BLOCK srb) { (void)fdo; (void)srb; }
+static void AhciExecuteScsi(PAHCI_ADAPTER a, PSCSI_REQUEST_BLOCK s) { (void)a; (void)s; assert(InterruptHeld); Calls++; }
+static void AhciCompleteSrb(PAHCI_ADAPTER a, PSCSI_REQUEST_BLOCK s, UCHAR status) { (void)a; s->SrbStatus = status; assert(InterruptHeld); Calls++; }
+static void AhciAtaFlush(PAHCI_ADAPTER a, PAHCI_PORT p, PSCSI_REQUEST_BLOCK s) { (void)a; (void)p; (void)s; }
+static void AhciBeginPolledRecovery(PAHCI_ADAPTER a, PAHCI_PORT p, UCHAR s, ULONG t) { (void)a; (void)p; (void)s; (void)t; }
+static void AhciRecoverPort(PAHCI_ADAPTER a, PAHCI_PORT p, BOOLEAN b) { (void)a; (void)p; (void)b; }
+"""
+    lock_fixture += port_function(port_header, "PortStartIoSerialized")
+    lock_fixture += port_function(port_header, "PortHalfDuplex")
+    lock_fixture += extract("AhciHwStartIo", "BOOLEAN")
+    lock_fixture += port_function(miniport_source, "MiniportStartIo")
+    lock_fixture += r"""
+static void run(BOOLEAN polled)
+{
+    FDO_DEVICE_EXTENSION fdo = {0};
+    MINIPORT_EXTENSION hw = {0};
+    HW_INITIALIZATION_DATA init = { .HwStartIo = AhciHwStartIo };
+    SCSI_REQUEST_BLOCK srb = { .Function = SRB_FUNCTION_EXECUTE_SCSI };
+    hw.HwDeviceExtension.Polled = polled;
+    fdo.PerfConcurrentChannels = 1;
+    fdo.Miniport.DeviceExtension = &fdo;
+    fdo.Miniport.InitData = &init;
+    fdo.Miniport.MiniportExtension = &hw;
+    fdo.Miniport.PortConfig.SynchronizationModel = polled ? StorSynchronizeHalfDuplex : StorSynchronizeFullDuplex;
+    CurrentFdo = &fdo;
+    Calls = InterruptAcquires = 0;
+    assert(MiniportStartIo(&fdo.Miniport, &srb));
+    assert(Calls == 1 && InterruptAcquires == 1);
+    assert(!InterruptHeld && !StartHeld && !ChannelHeld);
+    srb.Function = 0xff;
+    assert(MiniportStartIo(&fdo.Miniport, &srb));
+    assert(Calls == 2 && InterruptAcquires == 2 && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST);
+    assert(!InterruptHeld && !StartHeld && !ChannelHeld);
+}
+int main(void) { run(TRUE); run(FALSE); return 0; }
+"""
+    with tempfile.TemporaryDirectory() as work:
+        exe = str(Path(work) / "storahci-locking")
+        subprocess.run([args.cc, "-std=c99", "-Werror", "-x", "c", "-", "-o", exe],
+                       input=lock_fixture, text=True, check=True)
+        subprocess.run([exe], check=True, cwd=work)

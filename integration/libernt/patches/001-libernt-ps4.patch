@@ -13690,7 +13690,7 @@ index 2e21a86caaf..d5ed2d8a726 100644
          add_subdirectory(it8613sensor)
      endif()
 diff --git a/drivers/storage/port/storahci/storahci.c b/drivers/storage/port/storahci/storahci.c
-index c4dacfcf214..a5f9d10512b 100644
+index c4dacfcf214..c85d8a436ee 100644
 --- a/drivers/storage/port/storahci/storahci.c
 +++ b/drivers/storage/port/storahci/storahci.c
 @@ -10,6 +10,8 @@
@@ -14602,6 +14602,17 @@ index c4dacfcf214..a5f9d10512b 100644
              break;
  
          default:
+@@ -1667,8 +2231,8 @@ AhciHwStartIo(
+     PAHCI_PORT Port;
+     STOR_LOCK_HANDLE LockHandle;
+ 
+-    /* In full-duplex mode start-I/O runs beside the ISR, which holds the interrupt lock */
+-    StorPortAcquireSpinLock(Adapter, InterruptLock, NULL, &LockHandle);
++    if (!Adapter->Polled)
++        StorPortAcquireSpinLock(Adapter, InterruptLock, NULL, &LockHandle);
+ 
+     switch (Srb->Function)
+     {
 @@ -1678,7 +2242,8 @@ AhciHwStartIo(
  
          case SRB_FUNCTION_FLUSH:
@@ -14638,7 +14649,17 @@ index c4dacfcf214..a5f9d10512b 100644
                  if (Port->ActiveKind == AhciCommandIdle && Port->DeviceType != AhciDeviceNone)
                      AhciRecoverPort(Adapter, Port, TRUE);
              }
-@@ -1735,9 +2319,17 @@ AhciHwResetBus(
+@@ -1716,7 +2300,8 @@ AhciHwStartIo(
+             break;
+     }
+ 
+-    StorPortReleaseSpinLock(Adapter, &LockHandle);
++    if (!Adapter->Polled)
++        StorPortReleaseSpinLock(Adapter, &LockHandle);
+     return TRUE;
+ }
+ 
+@@ -1735,9 +2320,17 @@ AhciHwResetBus(
          return TRUE;
  
      Port = &Adapter->Ports[PathId];
@@ -14656,7 +14677,7 @@ index c4dacfcf214..a5f9d10512b 100644
  
      if (Port->DeviceType != AhciDeviceNone && AhciStopCommandEngine(Adapter, Port, 500 * 1000))
      {
-@@ -1755,8 +2347,16 @@ VOID
+@@ -1755,8 +2348,16 @@ VOID
  AhciStopAdapter(
      _In_ PAHCI_ADAPTER Adapter)
  {
@@ -14673,7 +14694,7 @@ index c4dacfcf214..a5f9d10512b 100644
      AhciWrite(Adapter, AHCI_HBA_GHC, AhciRead(Adapter, AHCI_HBA_GHC) & ~AHCI_GHC_IE);
      for (i = 0; i < AHCI_MAX_PORTS; i++)
      {
-@@ -1768,10 +2368,51 @@ AhciStopAdapter(
+@@ -1768,10 +2369,51 @@ AhciStopAdapter(
          /* A port still starting stops there: its next tick sees no start and arms no other */
          Port->StartState = AhciStartIdle;
          AhciPortWrite(Adapter, Port, AHCI_PX_IE, 0);
@@ -14729,7 +14750,7 @@ index c4dacfcf214..a5f9d10512b 100644
      }
  }
  
-@@ -1780,6 +2421,7 @@ VOID
+@@ -1780,6 +2422,7 @@ VOID
  AhciRestartAdapter(
      _In_ PAHCI_ADAPTER Adapter)
  {
@@ -14737,7 +14758,7 @@ index c4dacfcf214..a5f9d10512b 100644
      ULONG i;
  
      /* TODO: bring the ports back on the start timers; a restart still waits for each link and device in turn */
-@@ -1811,8 +2453,12 @@ AhciRestartAdapter(
+@@ -1811,8 +2454,12 @@ AhciRestartAdapter(
          AhciPortWrite(Adapter, Port, AHCI_PX_IE, AHCI_PX_IE_DEFAULT);
      }
  
@@ -14751,7 +14772,7 @@ index c4dacfcf214..a5f9d10512b 100644
  }
  
  static
-@@ -1882,6 +2528,8 @@ AhciFindAbarRange(
+@@ -1882,6 +2529,8 @@ AhciFindAbarRange(
          if (StorPortGetBusData(Adapter, PCIConfiguration, ConfigInfo->SystemIoBusNumber, ConfigInfo->SlotNumber,
                                 Config, sizeof(Config)) == sizeof(Config))
          {
@@ -14760,7 +14781,7 @@ index c4dacfcf214..a5f9d10512b 100644
              RtlCopyMemory(&Bar5, &Config[AHCI_PCI_ABAR_OFFSET], sizeof(Bar5));
              Bar5 &= ~0xFu;
          }
-@@ -1963,22 +2611,43 @@ AhciHwFindAdapter(
+@@ -1963,22 +2612,43 @@ AhciHwFindAdapter(
      if (Adapter->BusCount == 0)
          return SP_RETURN_NOT_FOUND;
  
@@ -14808,7 +14829,7 @@ index c4dacfcf214..a5f9d10512b 100644
      ConfigInfo->InterruptSynchronizationMode = InterruptSynchronizeAll;
  
      Count = 0;
-@@ -2008,7 +2677,10 @@ AhciHwFindAdapter(
+@@ -2008,7 +2678,10 @@ AhciHwFindAdapter(
  
          Address = StorPortGetPhysicalAddress(Adapter, NULL, Base, &Length);
          if (Length < AHCI_PORT_DMA_SIZE || (Address.QuadPart & (AHCI_COMMAND_LIST_SIZE - 1)) != 0 ||
@@ -14820,7 +14841,7 @@ index c4dacfcf214..a5f9d10512b 100644
          {
              return SP_RETURN_ERROR;
          }
-@@ -2033,6 +2705,10 @@ AhciHwFindAdapter(
+@@ -2033,6 +2706,10 @@ AhciHwFindAdapter(
          ASSERT(Offset <= AHCI_PORT_DMA_SIZE);
          ASSERT((Port->ReceivedFisAddress.QuadPart & (AHCI_RECEIVED_FIS_SIZE - 1)) == 0);
          ASSERT((Port->CommandTableAddress.QuadPart & 0x7F) == 0);
