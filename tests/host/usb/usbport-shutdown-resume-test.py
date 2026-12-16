@@ -53,7 +53,7 @@ assert queue_done, 'USBPORT_QueueDoneTransfer not found'
 assert queue_done.group(0).count('USBPORT_FlushDoneTransfers(FdoDevice);') == 0
 assert 'KeInsertQueueDpc(&FdoExtension->TransferFlushDpc' in queue_done.group(0)
 poll_branch = poll_wait.group(0).split('if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))', 1)[1]
-wait_branch, poll_loop = poll_branch.split('PollCount =', 1)
+wait_branch, poll_loop = poll_branch.split('StartTime =', 1)
 assert 'KeWaitForSingleObject' in wait_branch
 assert 'KeWaitForSingleObject' not in poll_loop
 wait = re.search(
@@ -180,11 +180,75 @@ assert re.search(
     r'DmaAddressWidth.*?CommonBufferMaxPhysicalAddress',
     start_device.group(0),
     re.S)
-assert re.search(
-    r'if \(!NT_SUCCESS\(Status\) && IsBaikalXhci\).*?'
-    r'STATUS_DEVICE_CONFIGURATION_ERROR;',
+route_check = re.search(
+    r'Status = USBPORT_QueryPciPlatformInterruptInterface\(FdoDevice\);.*?'
+    r'if \(!NT_SUCCESS\(Status\)\)\s*Status = STATUS_SUCCESS;',
     start_device.group(0),
     re.S)
+assert route_check, 'platform interrupt route check not found'
+add_device = re.search(
+    r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_AddDevice\(.*?^\}',
+    sources['usbport.c'])
+assert add_device, 'USBPORT_AddDevice not found'
+for initialization in (
+    'KeInitializeSpinLock(&FdoExtension->TimerFlagsSpinLock)',
+    'KeInitializeSpinLock(&FdoExtension->MapTransferSpinLock)',
+    'KeInitializeSpinLock(&FdoExtension->WorkerThreadEventSpinLock)',
+    'KeInitializeSpinLock(&FdoExtension->Aux.TransportListSpinLock)',
+    'KeInitializeSpinLock(&FdoExtension->Aux.TimeSyncSpinLock)',
+    'KeInitializeEvent(&FdoExtension->TimerDpcEvent, NotificationEvent, TRUE)',
+    'KeInitializeEvent(&FdoExtension->IsrDpcRundownEvent, NotificationEvent, TRUE)',
+    'KeInitializeDpc(&FdoExtension->IsrDpc, USBPORT_IsrDpc, DeviceObject)',
+    'FdoExtension->IsrDpcRundownState = USBPORT_ISR_DPC_RUNDOWN_STOPPING',
+):
+    assert initialization in add_device.group(0), initialization
+
+route_fixture = r'''
+#include <assert.h>
+typedef int NTSTATUS;
+typedef struct { int ResourcesTypes; } RESOURCES;
+#define STATUS_SUCCESS 0
+#define STATUS_NOT_SUPPORTED (-1)
+#define STATUS_NOT_IMPLEMENTED (-2)
+#define STATUS_UNSUCCESSFUL (-3)
+#define USBPORT_RESOURCES_INTERRUPT 1
+#define NT_SUCCESS(Status) ((Status) >= 0)
+#define DPRINT1(...) ((void)0)
+static int Result;
+static int USBPORT_QueryPciPlatformInterruptInterface(void *Device)
+{
+    (void)Device;
+    return Result;
+}
+static int check_route(int IsBaikalXhci, int HasInterrupt, int QueryStatus)
+{
+    RESOURCES Resources = { HasInterrupt };
+    RESOURCES *UsbPortResources = &Resources;
+    void *FdoDevice = 0;
+    NTSTATUS Status;
+    Result = QueryStatus;
+''' + route_check.group(0) + r'''
+    return Status;
+ExitWithError:
+    return Status;
+}
+int main(void)
+{
+    assert(check_route(1, 0, STATUS_NOT_SUPPORTED) == STATUS_SUCCESS);
+    assert(check_route(1, 0, STATUS_NOT_IMPLEMENTED) == STATUS_SUCCESS);
+    assert(check_route(1, 1, STATUS_NOT_SUPPORTED) == STATUS_NOT_SUPPORTED);
+    assert(check_route(1, 0, STATUS_UNSUCCESSFUL) == STATUS_UNSUCCESSFUL);
+    assert(check_route(1, 1, STATUS_SUCCESS) == STATUS_SUCCESS);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as temp:
+    route_source = pathlib.Path(temp) / 'route.c'
+    route_binary = pathlib.Path(temp) / 'route'
+    route_source.write_text(route_fixture)
+    subprocess.run([args.cc, '-std=c99', '-Wall', '-Wextra', '-Werror',
+                    '-o', str(route_binary), str(route_source)], check=True)
+    subprocess.run([str(route_binary)], check=True)
 assert re.search(
     r'if \(!\(UsbPortResources->ResourcesTypes & USBPORT_RESOURCES_INTERRUPT\)\).*?'
     r'USBPORT_FLAG_HC_POLLING.*?Status = STATUS_SUCCESS;',

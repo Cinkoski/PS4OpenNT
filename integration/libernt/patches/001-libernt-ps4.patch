@@ -15411,7 +15411,7 @@ index e4bd89f14b9..beb051e8bfe 100644
  
          MiniportCloseEndpoint(FdoDevice, Endpoint);
 diff --git a/drivers/usb/usbport/pnp.c b/drivers/usb/usbport/pnp.c
-index 33262783f70..158828140d9 100644
+index 33262783f70..ef80936c61c 100644
 --- a/drivers/usb/usbport/pnp.c
 +++ b/drivers/usb/usbport/pnp.c
 @@ -726,6 +726,62 @@ USBPORT_QueryPciBusInterface(IN PDEVICE_OBJECT FdoDevice)
@@ -15513,7 +15513,7 @@ index 33262783f70..158828140d9 100644
      ULONG LegacyBIOS;
      ULONG MiniportFlags;
      ULONG ix;
-@@ -1228,14 +1306,43 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1228,14 +1306,50 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
          FdoExtension->BaseClass = 0;
      }
  
@@ -15525,10 +15525,17 @@ index 33262783f70..158828140d9 100644
 +    Status = USBPORT_QueryPciPlatformInterruptInterface(FdoDevice);
 +    if (!NT_SUCCESS(Status) && IsBaikalXhci)
 +    {
-+        DPRINT1("USBPORT_StartDevice: Baikal xHCI has no platform interrupt route (0x%lx)\n",
-+                Status);
-+        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-+        goto ExitWithError;
++        if ((Status == STATUS_NOT_SUPPORTED || Status == STATUS_NOT_IMPLEMENTED) &&
++            !(UsbPortResources->ResourcesTypes & USBPORT_RESOURCES_INTERRUPT))
++        {
++            DPRINT1("USBPORT_StartDevice: Baikal xHCI has no platform interrupt route; using polling\n");
++        }
++        else
++        {
++            DPRINT1("USBPORT_StartDevice: Baikal xHCI has no usable platform interrupt route (0x%lx)\n",
++                    Status);
++            goto ExitWithError;
++        }
 +    }
 +    if (!NT_SUCCESS(Status))
 +        Status = STATUS_SUCCESS;
@@ -15558,7 +15565,7 @@ index 33262783f70..158828140d9 100644
          DeviceDescription.Dma32BitAddresses = FALSE;
          DeviceDescription.Dma64BitAddresses = TRUE;
          DeviceDescription.DmaWidth = Width64Bits;
-@@ -1286,6 +1393,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1286,6 +1400,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
              AdapterInfo.V1.DmaAddressWidth < 64)
          {
              UsbPortResources->Reserved |= (ULONG_PTR)AdapterInfo.V1.DmaAddressWidth << USBPORT_RES_DMA_WIDTH_SHIFT;
@@ -15567,7 +15574,43 @@ index 33262783f70..158828140d9 100644
          }
      }
  
-@@ -1470,7 +1579,18 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1333,15 +1449,10 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+     KeInitializeSpinLock(&FdoExtension->DeviceHandleSpinLock);
+     KeInitializeSpinLock(&FdoExtension->IdleIoCsqSpinLock);
+     KeInitializeSpinLock(&FdoExtension->BadRequestIoCsqSpinLock);
+-    KeInitializeSpinLock(&FdoExtension->MapTransferSpinLock);
+     KeInitializeSpinLock(&FdoExtension->FlushTransferSpinLock);
+     KeInitializeSpinLock(&FdoExtension->FlushPendingTransferSpinLock);
+     KeInitializeSpinLock(&FdoExtension->DoneTransferSpinLock);
+-    KeInitializeSpinLock(&FdoExtension->WorkerThreadEventSpinLock);
+     KeInitializeSpinLock(&FdoExtension->MiniportSpinLock);
+-    KeInitializeSpinLock(&FdoExtension->TimerFlagsSpinLock);
+-    KeInitializeEvent(&FdoExtension->TimerDpcEvent, NotificationEvent, TRUE);
+-    KeInitializeEvent(&FdoExtension->IsrDpcRundownEvent, NotificationEvent, TRUE);
+     ASSERT(FdoExtension->Aux.TtClearRundown == NULL);
+     TtClearRundown = ExAllocatePoolWithTag(NonPagedPool,
+                                            sizeof(*TtClearRundown),
+@@ -1361,11 +1472,6 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+     KeInitializeSpinLock(&FdoExtension->SetPowerD0SpinLock);
+     KeInitializeSpinLock(&FdoExtension->RootHubCallbackSpinLock);
+     KeInitializeSpinLock(&FdoExtension->TtSpinLock);
+-    KeInitializeSpinLock(&FdoExtension->Aux.TransportListSpinLock);
+-    KeInitializeSpinLock(&FdoExtension->Aux.TimeSyncSpinLock);
+-
+-    KeInitializeDpc(&FdoExtension->IsrDpc, USBPORT_IsrDpc, FdoDevice);
+-
+     KeInitializeDpc(&FdoExtension->TransferFlushDpc,
+                     USBPORT_TransferFlushDpc,
+                     FdoDevice);
+@@ -1400,7 +1506,6 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+ 
+     FdoExtension->IsrDpcCounter = -1;
+     FdoExtension->IsrDpcHandlerCounter = -1;
+-    FdoExtension->IsrDpcRundownState = USBPORT_ISR_DPC_RUNDOWN_STOPPING;
+     FdoExtension->IdleLockCounter = -1;
+     FdoExtension->BadRequestLockCounter = -1;
+     FdoExtension->ChirpRootPortLock = -1;
+@@ -1470,7 +1575,18 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
                                          &Limit2GB,
                                          sizeof(Limit2GB));
  
@@ -15587,7 +15630,7 @@ index 33262783f70..158828140d9 100644
  
      if (FdoExtension->BaseClass == PCI_CLASS_SERIAL_BUS_CTLR &&
          FdoExtension->SubClass == PCI_SUBCLASS_SB_USB  &&
-@@ -1555,7 +1675,48 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1555,7 +1671,48 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
      USBPORT_EnsureInterruptApis();
      USBPORT_SetLineInterruptDisable(FdoExtension, TRUE);
  
@@ -15637,7 +15680,7 @@ index 33262783f70..158828140d9 100644
          UsbPortResources->InterruptMessageCount != 0 &&
          UsbPortIoConnectInterruptEx)
      {
-@@ -1580,6 +1741,20 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1580,6 +1737,20 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
          Status = UsbPortIoConnectInterruptEx(&ConnectParameters);
          if (NT_SUCCESS(Status) && ConnectParameters.Version == CONNECT_LINE_BASED)
          {
@@ -15658,7 +15701,7 @@ index 33262783f70..158828140d9 100644
              FdoExtension->InterruptObject = (PKINTERRUPT)FdoExtension->InterruptMessageInfo;
              FdoExtension->InterruptMessageInfo = NULL;
              FdoExtension->MessageInterruptsEnabled = FALSE;
-@@ -1625,7 +1800,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1625,7 +1796,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
          Status = STATUS_NOT_SUPPORTED;
      }
  
@@ -15668,20 +15711,21 @@ index 33262783f70..158828140d9 100644
      {
          ULONG FallbackVector = UsbPortResources->InterruptVector;
          KIRQL FallbackLevel = UsbPortResources->InterruptLevel;
-@@ -1702,6 +1878,12 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1702,6 +1874,13 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
          RtlZeroMemory(FdoExtension->MiniPortExt, Packet->MiniPortExtensionSize);
      }
  
 +    if (IsBaikalXhci)
 +    {
 +        FdoExtension->Flags |= USBPORT_FLAG_HC_POLLING;
-+        DPRINT1("USBPORT_StartDevice: Baikal xHCI uses ACK-only MSI with timer polling\n");
++        if (UsbPortResources->ResourcesTypes & USBPORT_RESOURCES_INTERRUPT)
++            DPRINT1("USBPORT_StartDevice: Baikal xHCI uses ACK-only MSI with timer polling\n");
 +    }
 +
      if (Packet->MiniPortResourcesSize)
      {
          HeaderBuffer = USBPORT_AllocateCommonBuffer(FdoDevice,
-@@ -1829,7 +2011,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
+@@ -1829,7 +2008,8 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
          USBPORT_StartIsrDpcRundown(FdoExtension);
          FdoExtension->MiniPortFlags |= USBPORT_MPFLAG_INTERRUPTS_ENABLED;
          USBPORT_MiniportInterrupts(FdoDevice, TRUE);
@@ -15691,7 +15735,7 @@ index 33262783f70..158828140d9 100644
              USBPORT_SetLineInterruptDisable(FdoExtension, FALSE);
      }
  
-@@ -2530,6 +2713,9 @@ Exit:
+@@ -2530,6 +2710,9 @@ Exit:
  
                  ObReferenceObject(FdoExtension->RootHubPdo);
                  Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
@@ -15701,7 +15745,7 @@ index 33262783f70..158828140d9 100644
              }
              else
              {
-@@ -2542,7 +2728,8 @@ Exit:
+@@ -2542,7 +2725,8 @@ Exit:
              }
  
              Irp->IoStatus.Status = Status;
@@ -15711,7 +15755,7 @@ index 33262783f70..158828140d9 100644
  
          case IRP_MN_QUERY_INTERFACE:
              DPRINT("IRP_MN_QUERY_INTERFACE\n");
-@@ -2798,7 +2985,6 @@ USBPORT_PdoPnP(IN PDEVICE_OBJECT PdoDevice,
+@@ -2798,7 +2982,6 @@ USBPORT_PdoPnP(IN PDEVICE_OBJECT PdoDevice,
      switch (Minor)
      {
          case IRP_MN_START_DEVICE:
@@ -16084,10 +16128,10 @@ index 34051650439..ed1f6c45f49 100644
      }
  
 diff --git a/drivers/usb/usbport/usbport.c b/drivers/usb/usbport/usbport.c
-index 7700e760d91..59e2c2a5eec 100644
+index 7700e760d91..2459cc4a6eb 100644
 --- a/drivers/usb/usbport/usbport.c
 +++ b/drivers/usb/usbport/usbport.c
-@@ -895,11 +895,112 @@ USBPORT_Wait(IN PVOID MiniPortExtension,
+@@ -895,11 +895,117 @@ USBPORT_Wait(IN PVOID MiniPortExtension,
  {
      LARGE_INTEGER Interval = {{0, 0}};
  
@@ -16104,6 +16148,7 @@ index 7700e760d91..59e2c2a5eec 100644
 +{
 +    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
 +    KIRQL Irql = KeGetCurrentIrql();
++    ULONGLONG StartTime, Counter, Duration;
 +
 +    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
 +    {
@@ -16115,13 +16160,15 @@ index 7700e760d91..59e2c2a5eec 100644
 +        return STATUS_SUCCESS;
 +    }
 +
-+    while (Milliseconds--)
++    StartTime = KeQueryInterruptTimePrecise(&Counter);
++    Duration = (ULONGLONG)Milliseconds * 10000;
++    while (KeQueryInterruptTimePrecise(&Counter) - StartTime < Duration)
 +    {
 +        LARGE_INTEGER Interval;
 +
 +        if (Irql <= PASSIVE_LEVEL)
 +        {
-+            Interval.QuadPart = -10000 - (KeQueryTimeIncrement() - 1);
++            Interval.QuadPart = -10000LL - (KeQueryTimeIncrement() - 1);
 +            KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 +        }
 +        else
@@ -16164,7 +16211,7 @@ index 7700e760d91..59e2c2a5eec 100644
 +{
 +    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
 +    LARGE_INTEGER Interval;
-+    ULONG PollCount;
++    ULONGLONG StartTime, Counter, Duration;
 +
 +    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
 +    {
@@ -16176,8 +16223,9 @@ index 7700e760d91..59e2c2a5eec 100644
 +                                     &Interval);
 +    }
 +
-+    PollCount = Milliseconds ? Milliseconds * 4 : 1;
-+    while (PollCount--)
++    StartTime = KeQueryInterruptTimePrecise(&Counter);
++    Duration = (ULONGLONG)Milliseconds * 10000;
++    for (;;)
 +    {
 +        USBPORT_PollMiniport(FdoDevice);
 +        if (KeReadStateEvent(Event))
@@ -16185,22 +16233,23 @@ index 7700e760d91..59e2c2a5eec 100644
 +            return STATUS_SUCCESS;
 +        }
 +
++        if (KeQueryInterruptTimePrecise(&Counter) - StartTime >= Duration)
++            return STATUS_TIMEOUT;
++
 +        if (KeGetCurrentIrql() == PASSIVE_LEVEL)
 +        {
-+            Interval.QuadPart = -2500 - (KeQueryTimeIncrement() - 1);
++            Interval.QuadPart = -2500LL - (KeQueryTimeIncrement() - 1);
 +            KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 +        }
 +        else
 +            KeStallExecutionProcessor(250);
 +    }
-+
-+    return STATUS_TIMEOUT;
 +}
 +
  VOID
  NTAPI
  USBPORT_MiniportInterrupts(IN PDEVICE_OBJECT FdoDevice,
-@@ -981,9 +1082,14 @@ USBPORT_QueueIsrDpc(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+@@ -981,9 +1087,14 @@ USBPORT_QueueIsrDpc(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
                      IN PVOID SystemArgument2)
  {
      if (!USBPORT_AcquireIsrDpcRundown(FdoExtension))
@@ -16216,7 +16265,7 @@ index 7700e760d91..59e2c2a5eec 100644
          return TRUE;
  
      USBPORT_ReleaseIsrDpcRundown(FdoExtension);
-@@ -1334,9 +1440,7 @@ if (!Urb)
+@@ -1334,9 +1445,7 @@ if (!Urb)
      DPRINT_CORE("USBPORT_DoneTransfer: exit\n");
  }
  
@@ -16227,7 +16276,7 @@ index 7700e760d91..59e2c2a5eec 100644
  #define USBPORT_MAX_DONE_TRANSFERS_PER_DPC 16
  
  VOID
-@@ -1353,7 +1457,7 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -1353,7 +1462,7 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
      BOOLEAN IsHasTransfers;
      BOOLEAN IsFlushOwner = FALSE;
      ULONG Iterations = 0;
@@ -16236,7 +16285,7 @@ index 7700e760d91..59e2c2a5eec 100644
      DPRINT_CORE("USBPORT_FlushDoneTransfers: ...\n");
  
      FdoExtension = FdoDevice->DeviceExtension;
-@@ -1386,6 +1490,11 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -1386,6 +1495,11 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
          {
              FdoExtension->DoneTransferFlushActive = FALSE;
              KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
@@ -16248,7 +16297,7 @@ index 7700e760d91..59e2c2a5eec 100644
              KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL);
              KeLowerIrql(EntryIrql);
              return;
-@@ -1407,8 +1516,17 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -1407,8 +1521,17 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
  
          if (Transfer)
          {
@@ -16266,7 +16315,7 @@ index 7700e760d91..59e2c2a5eec 100644
              /*
               * Remove from TransferList under EndpointSpinLock. The transfer
               * was left on TransferList by QueueDoneTransfer to avoid a race
-@@ -1448,6 +1566,9 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -1448,6 +1571,9 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
                  USBPORT_DoneTransfer(Transfer);
              }
  
@@ -16276,7 +16325,7 @@ index 7700e760d91..59e2c2a5eec 100644
              TransferCount = 0;
              IsHasTransfers = USBPORT_EndpointHasQueuedTransfers(FdoDevice,
                                                                  Endpoint,
-@@ -1477,6 +1598,11 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -1477,6 +1603,11 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
  
      FdoExtension->DoneTransferFlushActive = FALSE;
      KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
@@ -16288,7 +16337,7 @@ index 7700e760d91..59e2c2a5eec 100644
      KeLowerIrql(EntryIrql);
  }
  
-@@ -1700,7 +1826,8 @@ USBPORT_IsrDpcHandler(IN PDEVICE_OBJECT FdoDevice,
+@@ -1700,7 +1831,8 @@ USBPORT_IsrDpcHandler(IN PDEVICE_OBJECT FdoDevice,
  
      if (InterlockedIncrement(&FdoExtension->IsrDpcHandlerCounter))
      {
@@ -16298,7 +16347,7 @@ index 7700e760d91..59e2c2a5eec 100644
          InterlockedDecrement(&FdoExtension->IsrDpcHandlerCounter);
          return;
      }
-@@ -1827,10 +1954,11 @@ USBPORT_IsrDpc(IN PRKDPC Dpc,
+@@ -1827,10 +1959,11 @@ USBPORT_IsrDpc(IN PRKDPC Dpc,
      USBPORT_ReleaseIsrDpcRundown(FdoExtension);
  }
  
@@ -16313,7 +16362,7 @@ index 7700e760d91..59e2c2a5eec 100644
  {
      PDEVICE_OBJECT FdoDevice;
      PUSBPORT_DEVICE_EXTENSION FdoExtension;
-@@ -1852,6 +1980,16 @@ USBPORT_InterruptService(IN PKINTERRUPT Interrupt,
+@@ -1852,6 +1985,16 @@ USBPORT_InterruptService(IN PKINTERRUPT Interrupt,
  
          if (Result)
          {
@@ -16330,7 +16379,7 @@ index 7700e760d91..59e2c2a5eec 100644
              /*
               * Level-triggered controllers can keep the interrupt line asserted
               * until the miniport DPC drains the hardware source, so mask their
-@@ -1870,13 +2008,40 @@ USBPORT_InterruptService(IN PKINTERRUPT Interrupt,
+@@ -1870,13 +2013,40 @@ USBPORT_InterruptService(IN PKINTERRUPT Interrupt,
      return Result;
  }
  
@@ -16371,7 +16420,7 @@ index 7700e760d91..59e2c2a5eec 100644
      return USBPORT_InterruptService(Interrupt, ServiceContext);
  }
  
-@@ -2496,11 +2661,11 @@ USBPORT_SynchronizeRootHubCallback(IN PDEVICE_OBJECT FdoDevice,
+@@ -2496,11 +2666,11 @@ USBPORT_SynchronizeRootHubCallback(IN PDEVICE_OBJECT FdoDevice,
      {
          Usb2FdoExtension = Usb2FdoDevice->DeviceExtension;
  
@@ -16385,7 +16434,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
              Usb2FdoExtension->Flags |= USBPORT_FLAG_RH_INIT_CALLBACK;
              USBPORT_SignalWorkerThread(Usb2FdoDevice);
-@@ -2553,7 +2718,8 @@ USBPORT_WorkerThread(IN PVOID StartContext)
+@@ -2553,7 +2723,8 @@ USBPORT_WorkerThread(IN PVOID StartContext)
          KeReleaseSpinLock(&FdoExtension->WorkerThreadEventSpinLock, OldIrql);
          DPRINT_CORE("USBPORT_WorkerThread: run\n");
  
@@ -16395,7 +16444,7 @@ index 7700e760d91..59e2c2a5eec 100644
          {
              if (FdoExtension->Flags & USBPORT_FLAG_RH_INIT_CALLBACK)
              {
-@@ -2908,7 +3074,8 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
+@@ -2908,7 +3079,8 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
  
      Packet = &FdoExtension->MiniPortInterface->Packet;
  
@@ -16405,7 +16454,7 @@ index 7700e760d91..59e2c2a5eec 100644
      {
          USBPORT_TIMER_TRACE("USBPORT_TimerDpc: root hub stopped, skipping DPC\n");
          goto Exit;
-@@ -2958,14 +3125,11 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
+@@ -2958,14 +3130,11 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
  
      if (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING)
      {
@@ -16423,7 +16472,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
      USBPORT_TimeoutAllEndpoints(FdoDevice);
      DPRINT_TIMER("USBPORT_TimerDpc: USBPORT_CheckIdleEndpoints UNIMPLEMENTED.\n");
-@@ -3045,6 +3209,8 @@ USBPORT_StartTimer(IN PDEVICE_OBJECT FdoDevice,
+@@ -3045,6 +3214,8 @@ USBPORT_StartTimer(IN PDEVICE_OBJECT FdoDevice,
             Time);
  
      FdoExtension = FdoDevice->DeviceExtension;
@@ -16432,7 +16481,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
      TimeIncrement = KeQueryTimeIncrement();
  
-@@ -3082,6 +3248,7 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
+@@ -3082,6 +3253,7 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
      ULONG_PTR BaseVA;
      ULONG_PTR StartBufferVA;
      ULONGLONG StartBufferPA;
@@ -16440,7 +16489,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
      DPRINT("USBPORT_AllocateCommonBuffer: FdoDevice - %p, BufferLength - %p\n",
             FdoDevice,
-@@ -3092,25 +3259,49 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
+@@ -3092,25 +3264,49 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
  
      FdoExtension = FdoDevice->DeviceExtension;
  
@@ -16504,7 +16553,7 @@ index 7700e760d91..59e2c2a5eec 100644
      if (!BaseVA)
          goto Exit;
  
-@@ -3128,6 +3319,7 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
+@@ -3128,6 +3324,7 @@ USBPORT_AllocateCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
      HeaderBuffer->BufferLength = BufferLength + LengthPadded;
      HeaderBuffer->VirtualAddress = StartBufferVA;
      HeaderBuffer->PhysicalAddress = StartBufferPA;
@@ -16512,7 +16561,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
      RtlZeroMemory((PVOID)StartBufferVA, BufferLength + LengthPadded);
  
-@@ -3148,14 +3340,23 @@ USBPORT_FreeCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
+@@ -3148,14 +3345,23 @@ USBPORT_FreeCommonBuffer(IN PDEVICE_OBJECT FdoDevice,
  
      FdoExtension = FdoDevice->DeviceExtension;
  
@@ -16543,15 +16592,25 @@ index 7700e760d91..59e2c2a5eec 100644
  }
  
  PUSBPORT_MINIPORT_INTERFACE
-@@ -3322,6 +3523,7 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
+@@ -3322,6 +3528,17 @@ USBPORT_AddDevice(IN PDRIVER_OBJECT DriverObject,
  
      KeInitializeSemaphore(&FdoExtension->DeviceSemaphore, 1, 1);
      KeInitializeSemaphore(&FdoExtension->ControllerSemaphore, 1, 1);
 +    ExInitializeRundownProtection(&FdoExtension->Aux.ResumeRundown);
++
++    KeInitializeSpinLock(&FdoExtension->TimerFlagsSpinLock);
++    KeInitializeSpinLock(&FdoExtension->MapTransferSpinLock);
++    KeInitializeSpinLock(&FdoExtension->WorkerThreadEventSpinLock);
++    KeInitializeSpinLock(&FdoExtension->Aux.TransportListSpinLock);
++    KeInitializeSpinLock(&FdoExtension->Aux.TimeSyncSpinLock);
++    KeInitializeEvent(&FdoExtension->TimerDpcEvent, NotificationEvent, TRUE);
++    KeInitializeEvent(&FdoExtension->IsrDpcRundownEvent, NotificationEvent, TRUE);
++    KeInitializeDpc(&FdoExtension->IsrDpc, USBPORT_IsrDpc, DeviceObject);
++    FdoExtension->IsrDpcRundownState = USBPORT_ISR_DPC_RUNDOWN_STOPPING;
  
      InitializeListHead(&FdoExtension->EndpointList);
      InitializeListHead(&FdoExtension->DoneTransferList);
-@@ -4172,9 +4374,7 @@ SkipDmaCleanup:
+@@ -4172,9 +4389,7 @@ SkipDmaCleanup:
      Event = Transfer->Event;
  
      if (Event)
@@ -16561,7 +16620,7 @@ index 7700e760d91..59e2c2a5eec 100644
  
      /*
       * For successful interrupt IN transfers, cache the transfer structure
-@@ -4600,7 +4800,6 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
+@@ -4600,7 +4815,6 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
      }
  
      Status = USBPORT_SubmitMapTransfer(FdoDevice);
