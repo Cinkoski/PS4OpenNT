@@ -99,6 +99,7 @@ tests/host/storport/storahci-transfer-test.py	submodules/host-tests/storport/sto
 tests/host/usb/usbstor-csw-test.py	submodules/host-tests/usb/usbstor-csw-test.py
 tests/host/usb/xhci-dma-mapping-test.py	submodules/host-tests/usb/xhci-dma-mapping-test.py
 tests/host/usb/usbport-shutdown-resume-test.py	submodules/host-tests/usb/usbport-shutdown-resume-test.py
+tests/host/usb/usbhub-config-status-test.py	submodules/host-tests/usb/usbhub-config-status-test.py
 tests/libernt/base/applications/cmdutils/CMakeLists.txt	base/applications/cmdutils/CMakeLists.txt
 tests/libernt/base/applications/cmdutils/d3dfeat/d3dfeat.c	base/applications/cmdutils/d3dfeat/d3dfeat.c
 tests/libernt/base/applications/cmdutils/wddmuitest/damage_probe.h	base/applications/cmdutils/wddmuitest/damage_probe.h

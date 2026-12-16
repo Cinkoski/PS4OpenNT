@@ -15100,7 +15100,7 @@ index edfed6fe291..5377b8f3f61 100644
            else
            {
 diff --git a/drivers/usb/usbhub/usbhub.c b/drivers/usb/usbhub/usbhub.c
-index aabe48c8dfb..c6720add34b 100644
+index aabe48c8dfb..c0739635079 100644
 --- a/drivers/usb/usbhub/usbhub.c
 +++ b/drivers/usb/usbhub/usbhub.c
 @@ -816,9 +816,7 @@ USBH_SyncResetPort(IN PUSBHUB_FDO_EXTENSION HubExtension,
@@ -15143,6 +15143,61 @@ index aabe48c8dfb..c6720add34b 100644
          if (!NT_SUCCESS(Status) ||
              ResetElapsed >= USBHUB_RESET_PORT_TIMEOUT_MS)
          {
+@@ -1336,6 +1326,10 @@ USBH_SyncGetDeviceConfigurationDescriptor(IN PDEVICE_OBJECT DeviceObject,
+         Status = USBH_SyncSubmitUrb(DeviceObject, (PURB)Urb);
+     }
+ 
++    if (!NT_SUCCESS(Status))
++        DPRINT1("usbhub: configuration URB status=%08lx usbd=%08lx length=%lu\n",
++                Status, Urb->Hdr.Status, Urb->TransferBufferLength);
++
+     if (OutLength)
+     {
+         *OutLength = Urb->TransferBufferLength;
+@@ -1355,12 +1349,13 @@ USBH_GetConfigurationDescriptor(IN PDEVICE_OBJECT DeviceObject,
+                                 IN PUSB_CONFIGURATION_DESCRIPTOR * OutDescriptor)
+ {
+     PUSB_CONFIGURATION_DESCRIPTOR ConfigDescriptor;
+-    ULONG ReturnedLen;
++    ULONG ReturnedLen = 0;
+     SIZE_T DescriptorLen;
+     NTSTATUS Status;
+ 
+     DPRINT("USBH_GetConfigurationDescriptor: ... \n");
+ 
++    *OutDescriptor = NULL;
+     DescriptorLen = MAXUCHAR;
+ 
+     while (TRUE)
+@@ -1380,11 +1375,17 @@ USBH_GetConfigurationDescriptor(IN PDEVICE_OBJECT DeviceObject,
+                                                            DescriptorLen,
+                                                            &ReturnedLen);
+ 
+-        if (ReturnedLen < sizeof(USB_CONFIGURATION_DESCRIPTOR))
++        if (!NT_SUCCESS(Status))
++        {
++            DPRINT1("usbhub: configuration descriptor request failed status=%08lx requested=%Iu returned=%lu\n",
++                    Status, DescriptorLen, ReturnedLen);
++        }
++        else if (ReturnedLen < sizeof(USB_CONFIGURATION_DESCRIPTOR))
+         {
++            DPRINT1("usbhub: short configuration descriptor requested=%Iu returned=%lu\n",
++                    DescriptorLen, ReturnedLen);
+             Status = STATUS_DEVICE_DATA_ERROR;
+         }
+-
+         if (!NT_SUCCESS(Status))
+         {
+             break;
+@@ -1407,6 +1408,8 @@ USBH_GetConfigurationDescriptor(IN PDEVICE_OBJECT DeviceObject,
+     {
+         if (ReturnedLen < ConfigDescriptor->wTotalLength)
+         {
++            DPRINT1("usbhub: incomplete configuration descriptor requested=%Iu returned=%lu total=%u\n",
++                    DescriptorLen, ReturnedLen, ConfigDescriptor->wTotalLength);
+             Status = STATUS_DEVICE_DATA_ERROR;
+         }
+ 
 diff --git a/drivers/usb/usbhub/usbhub.h b/drivers/usb/usbhub/usbhub.h
 index 2f2f6aaa597..82fd6e3d7f1 100644
 --- a/drivers/usb/usbhub/usbhub.h
