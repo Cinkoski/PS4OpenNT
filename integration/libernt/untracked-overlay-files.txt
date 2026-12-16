@@ -2,6 +2,8 @@ base/applications/cmdutils/ps4liveupdate/CMakeLists.txt
 base/applications/cmdutils/ps4liveupdate/ps4liveupdate.c
 base/applications/cmdutils/ps4videocaps/CMakeLists.txt
 base/applications/cmdutils/ps4videocaps/ps4videocaps.c
+drivers/bus/pci/ps4_msi.h
 modules/rostests/tests/usbport/run-hub-power-host.py
+sdk/include/libernt/drivers/pciinterrupt.h
 sdk/include/libernt/rddm/rxgkvidmmtransfer.h
 sdk/include/libernt/libs/sound/softwarevolume.h
