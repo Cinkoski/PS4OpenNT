@@ -10,6 +10,8 @@ BASE = "1ade5009aa9b3f3d5735a828e712846a5befcaf9"
 DIRECTORY_MAPS = (
     ("drivers/directx/ps4gpu", "drivers/gpu/ps4gpu"),
     ("dll/directx/ps4d3d11", "drivers/gpu/ps4d3d11"),
+    ("dll/directx/ps4d3d9", "drivers/gpu/ps4d3d9"),
+    ("dll/directx/ps4mft", "drivers/gpu/ps4mft"),
     ("dll/opengl/ps4ogl", "drivers/gpu/ps4ogl"),
     ("sdk/lib/ps4kmt", "drivers/gpu/ps4kmt"),
     ("sdk/include/ps4", "drivers/gpu/include"),
@@ -27,10 +29,12 @@ FILE_MAPS = (
     ("ntos/ke/amd64/ps4restart.c", "platform/ps4/ps4restart.c"),
     ("sdk/include/libernt/drivers/ps4restart.h", "platform/ps4/ps4restart.h"),
     ("sdk/include/libernt/drivers/ps4warmdma.h", "platform/ps4/ps4warmdma.h"),
+    ("tools/ps4gpu-package-manifest.py", "tools/ps4gpu-package-manifest.py"),
 )
 
 HOST_TEST_PREFIXES = (
     "submodules/host-tests/ps4d3d11/",
+    "submodules/host-tests/ps4d3d9/",
     "submodules/host-tests/ps4gpu-dma/",
     "submodules/host-tests/ps4ogl/",
     "submodules/host-tests/ps4video/",
@@ -44,6 +48,7 @@ HOST_TEST_PREFIXES = (
 HOST_TEST_FILES = (
     "submodules/host-tests/ps4gpu-dto-test.py",
     "submodules/host-tests/ps4gpu-hpd-test.py",
+    "submodules/host-tests/ps4gpu-package-manifest-test.py",
 )
 
 

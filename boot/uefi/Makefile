@@ -312,7 +312,7 @@ $(PS4_USB)/debugfix/bootargs.txt: FORCE
 # build/ps4/usbtest/ (make test-usb): debugfix with pci-qemutest.sys, which
 # treats qemu-xhci like the PS4 xHCI and QEMU sdhci-pci like the 90DA host.
 USB_SYS := bundle/usb/pci.sys bundle/usb/usbport.sys bundle/usb/usbxhci.sys bundle/usb/sdbus.sys bundle/usb/mt7668.sys bundle/usb/btmtksdio.sys bundle/usb/storport.sys bundle/usb/storahci.sys bundle/ps4gbe.sys bundle/hwmon/ps4icc.sys bundle/ps4gpu.sys bundle/dxgkrnl.sys bundle/hdaudbus.sys bundle/hdaudio.sys
-PS4_BIN := bundle/hwmon/ps4ctl.exe bundle/ps4ogl.dll bundle/ps4d3d11.dll bundle/d3dwine.dll
+PS4_BIN := bundle/hwmon/ps4ctl.exe bundle/ps4ogl.dll bundle/ps4d3d9.dll bundle/ps4d3d11.dll bundle/ps4mft.dll bundle/d3dwine.dll
 PS4_INF := bundle/ps4sb.inf bundle/ps4gpu.inf bundle/netmt7668.inf bundle/btmtksdio.inf bundle/hdaudbus.inf bundle/ps4gbe.inf bundle/ps4icc.inf
 MT7668_FW ?= $(HOME)/fw-ps4
 MT7668_BT_FW ?= $(HOME)/linux/extra_firmware/mediatek

@@ -105,15 +105,53 @@ fi
 targets=(
     pci usbport usbxhci usbhub usbstor sdbus mt7668 btmtksdio
     storport storahci ps4gbe ps4icc ps4ctl ps4liveupdate ps4videocaps
-    ps4gpu ps4ogl ps4d3d11 d3dwine dxgkrnl dxgmms2
+    ps4gpu ps4ogl ps4d3d9 ps4d3d11 ps4mft d3d9 d3dwine dxgkrnl dxgmms2
     hdaudbus hdaudio mmdevapi wdmaud dwmcore win32k
     hal/halx86/hal.dll ntos/ntoskrnl.exe
 )
 
 if ((DRIVER_ONLY)); then
     ninja -C "$BUILD" -j"$JOBS" "${targets[@]}"
+    ninja -C "$BUILD" -j"$JOBS" wow64_i386_configure
+    ninja -C "$BUILD/_wow64_i386" -j"$JOBS" ps4ogl ps4d3d9 ps4d3d11 ps4mft
 else
     ninja -C "$BUILD" -j"$JOBS" liberntimg
+fi
+
+native_modules=(
+    "$BUILD/drivers/directx/ps4gpu/ps4gpu.sys"
+    "$BUILD/dll/opengl/ps4ogl/ps4ogl.dll"
+    "$BUILD/dll/directx/ps4d3d9/ps4d3d9.dll"
+    "$BUILD/dll/directx/ps4d3d11/ps4d3d11.dll"
+    "$BUILD/dll/directx/ps4mft/ps4mft.dll"
+)
+wow64_modules=(
+    "$BUILD/_wow64_i386/dll/opengl/ps4ogl/ps4ogl.dll"
+    "$BUILD/_wow64_i386/dll/directx/ps4d3d9/ps4d3d9.dll"
+    "$BUILD/_wow64_i386/dll/directx/ps4d3d11/ps4d3d11.dll"
+    "$BUILD/_wow64_i386/dll/directx/ps4mft/ps4mft.dll"
+)
+for module in "${native_modules[@]}" "${wow64_modules[@]}"; do
+    [[ -s "$module" ]] || {
+        echo "Missing built PS4 module: $module" >&2
+        exit 1
+    }
+done
+if command -v objdump >/dev/null 2>&1; then
+    for module in "${native_modules[@]}"; do
+        objdump -f "$module" | grep -q 'file format pei-x86-64$' &&
+        objdump -f "$module" | grep -q '^architecture: i386:x86-64,' || {
+            echo "Native PS4 module is not AMD64: $module" >&2
+            exit 1
+        }
+    done
+    for module in "${wow64_modules[@]}"; do
+        objdump -f "$module" | grep -q 'file format pei-i386$' &&
+        objdump -f "$module" | grep -q '^architecture: i386,' || {
+            echo "WoW64 PS4 module is not i386: $module" >&2
+            exit 1
+        }
+    done
 fi
 
 echo "LiberNT tree: $TREE"

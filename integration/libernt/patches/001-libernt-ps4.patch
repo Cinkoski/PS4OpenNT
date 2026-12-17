@@ -422,19 +422,104 @@ index 403bbec9951..be3b9440121 100644
 +    return Status == DXGI_STATUS_OCCLUDED ? DWM_GPU_DEFERRED : DWM_GPU_COMPLETE;
 +}
 diff --git a/dll/directx/CMakeLists.txt b/dll/directx/CMakeLists.txt
-index d5457e4f2e6..5bc53a352f7 100644
+index d5457e4f2e6..0f3f9dc1044 100644
 --- a/dll/directx/CMakeLists.txt
 +++ b/dll/directx/CMakeLists.txt
-@@ -2,6 +2,9 @@
+@@ -2,6 +2,11 @@
  add_subdirectory(d3d8thk)
  if(REACTOS_USE_WDDM)
      add_subdirectory(d3dumdrt)
 +    if(ARCH STREQUAL "amd64" OR (ARCH STREQUAL "i386" AND WOW64_I386_PS4_D3D11))
++        add_subdirectory(ps4d3d9)
 +        add_subdirectory(ps4d3d11)
++        add_subdirectory(ps4mft)
 +    endif()
      if((ARCH STREQUAL "arm64" OR ARCH STREQUAL "arm") AND RPI3_SUPPORT)
          add_subdirectory(rpi3vc4um)
      endif()
+diff --git a/dll/directx/d3dumdrt/d3dumdrt.c b/dll/directx/d3dumdrt/d3dumdrt.c
+index 44abeec5e98..adcb910e2df 100644
+--- a/dll/directx/d3dumdrt/d3dumdrt.c
++++ b/dll/directx/d3dumdrt/d3dumdrt.c
+@@ -3570,10 +3570,29 @@ D3DUmdRtCreateDeviceCallbacksEx(
+     UINT AllocationInfoVersion,
+     D3DDDI_DEVICECALLBACKS *pCallbacks,
+     HANDLE *phRuntimeDevice)
++{
++    return D3DUmdRtCreateDeviceCallbacksEx2(
++        hAdapter, hDevice, AllocationInfoVersion,
++        pCallbacks == NULL ? 0u : sizeof(*pCallbacks),
++        pCallbacks, phRuntimeDevice);
++}
++
++HRESULT WINAPI
++D3DUmdRtCreateDeviceCallbacksEx2(
++    D3DKMT_HANDLE hAdapter,
++    D3DKMT_HANDLE hDevice,
++    UINT AllocationInfoVersion,
++    UINT CallbackTableSize,
++    D3DDDI_DEVICECALLBACKS *pCallbacks,
++    HANDLE *phRuntimeDevice)
+ {
+     PD3DUMDRT_DEVICE Device;
++    D3DDDI_DEVICECALLBACKS FullCallbacks;
++    D3DDDI_DEVICECALLBACKS *OutputCallbacks = pCallbacks;
+ 
+-    if (pCallbacks == NULL || phRuntimeDevice == NULL)
++    if (pCallbacks == NULL || phRuntimeDevice == NULL ||
++        CallbackTableSize == 0 ||
++        CallbackTableSize > sizeof(FullCallbacks))
+         return E_INVALIDARG;
+     if (hAdapter == 0 || hDevice == 0)
+         return E_INVALIDARG;
+@@ -3586,6 +3605,7 @@ D3DUmdRtCreateDeviceCallbacksEx(
+         (AllocationInfoVersion == D3DUMDRT_ALLOCATION_INFO_VERSION_2 && pfnCreateAllocation2 == NULL))
+         return E_NOINTERFACE;
+ 
++    pCallbacks = &FullCallbacks;
+     Device = (PD3DUMDRT_DEVICE)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Device));
+     if (Device == NULL)
+         return E_OUTOFMEMORY;
+@@ -3688,6 +3708,8 @@ D3DUmdRtCreateDeviceCallbacksEx(
+         D3DUmdRtReleaseResourceCb;
+ #endif
+ 
++    ZeroMemory(OutputCallbacks, CallbackTableSize);
++    CopyMemory(OutputCallbacks, &FullCallbacks, CallbackTableSize);
+     *phRuntimeDevice = (HANDLE)Device;
+     return S_OK;
+ }
+diff --git a/dll/directx/d3dumdrt/d3dumdrt.h b/dll/directx/d3dumdrt/d3dumdrt.h
+index 31cb6db5374..66ba867ad96 100644
+--- a/dll/directx/d3dumdrt/d3dumdrt.h
++++ b/dll/directx/d3dumdrt/d3dumdrt.h
+@@ -42,6 +42,15 @@ D3DUmdRtCreateDeviceCallbacksEx(
+     D3DDDI_DEVICECALLBACKS *pCallbacks,
+     HANDLE *phRuntimeDevice);
+ 
++HRESULT WINAPI
++D3DUmdRtCreateDeviceCallbacksEx2(
++    D3DKMT_HANDLE hAdapter,
++    D3DKMT_HANDLE hDevice,
++    UINT AllocationInfoVersion,
++    UINT CallbackTableSize,
++    D3DDDI_DEVICECALLBACKS *pCallbacks,
++    HANDLE *phRuntimeDevice);
++
+ /*
+  * Release the runtime device.  Refuses with E_FAIL while resources, contexts,
+  * synchronization objects, or paging queues created through the table are
+diff --git a/dll/directx/d3dumdrt/d3dumdrt.spec b/dll/directx/d3dumdrt/d3dumdrt.spec
+index 3484474f8fb..70e45f745a7 100644
+--- a/dll/directx/d3dumdrt/d3dumdrt.spec
++++ b/dll/directx/d3dumdrt/d3dumdrt.spec
+@@ -1,5 +1,6 @@
+ @ stdcall D3DUmdRtCreateDeviceCallbacks(long long ptr ptr)
+ @ stdcall D3DUmdRtCreateDeviceCallbacksEx(long long long ptr ptr)
++@ stdcall D3DUmdRtCreateDeviceCallbacksEx2(long long long long ptr ptr)
+ @ stdcall D3DUmdRtDestroyDeviceCallbacks(ptr)
+ @ stdcall D3DUmdRtRegisterResource(ptr ptr long ptr long)
+ @ stdcall D3DUmdRtGetResourceHandles(ptr ptr ptr ptr)
 diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
 index e55f91aa172..61650cf0d6d 100644
 --- a/dll/directx/wine/d3d11/native.cpp
@@ -530,11 +615,13 @@ diff --git a/dll/opengl/CMakeLists.txt b/dll/opengl/CMakeLists.txt
 index 450509d034d..44582cb5d76 100644
 --- a/dll/opengl/CMakeLists.txt
 +++ b/dll/opengl/CMakeLists.txt
-@@ -17,3 +17,6 @@ endif()
+@@ -17,3 +17,8 @@ endif()
  if((ARCH STREQUAL "arm64") AND RPI5_SUPPORT)
      add_subdirectory(rpi5vc4ogl)
  endif()
-+if(REACTOS_USE_WDDM AND (ARCH STREQUAL "amd64"))
++if(REACTOS_USE_WDDM AND
++   ((ARCH STREQUAL "amd64") OR
++    (ARCH STREQUAL "i386" AND WOW64_I386_PS4_OPENGL)))
 +    add_subdirectory(ps4ogl)
 +endif()
 diff --git a/dll/win32/mmdevapi/audiovolume.c b/dll/win32/mmdevapi/audiovolume.c
@@ -20977,27 +21064,53 @@ diff --git a/sdk/cmake/wow64.cmake b/sdk/cmake/wow64.cmake
 index bb9dcf3c39e..62ee6cbef0c 100644
 --- a/sdk/cmake/wow64.cmake
 +++ b/sdk/cmake/wow64.cmake
-@@ -10,6 +10,14 @@ include("${REACTOS_SOURCE_DIR}/sdk/cmake/wow64_targets.cmake")
+@@ -10,6 +10,30 @@ include("${REACTOS_SOURCE_DIR}/sdk/cmake/wow64_targets.cmake")
  set(WOW64_I386_BINARY_DIR "${REACTOS_BINARY_DIR}/_wow64_i386")
  set(WOW64_I386_TARGETS ${WOW64_I386_MODULES} ${WOW64_I386_AUXILIARY_MODULES} ${WOW64_I386_EXECUTABLES})
  
-+# D3D11 loads the adapter's UMD by name; it is not a link dependency.
++# D3D9/11 load the adapter's UMD by name; they are not link dependencies.
 +if(TARGET ps4d3d11)
++    list(APPEND WOW64_I386_TARGETS ps4d3d9)
 +    list(APPEND WOW64_I386_TARGETS ps4d3d11)
 +    set(WOW64_I386_PS4_D3D11 ON)
 +else()
 +    set(WOW64_I386_PS4_D3D11 OFF)
 +endif()
++if(TARGET ps4mft)
++    list(APPEND WOW64_I386_TARGETS ps4mft)
++    set(WOW64_I386_PS4_MFT ON)
++else()
++    set(WOW64_I386_PS4_MFT OFF)
++endif()
++
++# opengl32 resolves the PS4 ICD inside the i386 process. Keep both names
++# identical and package the child-built module explicitly.
++if(TARGET ps4ogl)
++    list(APPEND WOW64_I386_TARGETS ps4ogl)
++    set(WOW64_I386_PS4_OPENGL ON)
++else()
++    set(WOW64_I386_PS4_OPENGL OFF)
++endif()
 +
  # The 32-bit OpenGL loader resolves its ICD from SysWOW64.  Build the matching
  # i386 Mesa target whenever the native image includes Mesa; the native and
  # ARM64EC ICDs cannot be loaded into an i386 process.
-@@ -155,6 +163,17 @@ foreach(_target IN LISTS WOW64_I386_MODULES WOW64_I386_EXECUTABLES)
+@@ -155,6 +179,27 @@ foreach(_target IN LISTS WOW64_I386_MODULES WOW64_I386_EXECUTABLES)
      _wow64_get_target_file("${_target}" _file)
      list(APPEND WOW64_I386_FILES "${_file}")
  endforeach()
 +if(WOW64_I386_PS4_D3D11)
++    _wow64_get_target_file(ps4d3d9 _file)
++    list(APPEND WOW64_I386_FILES "${_file}")
 +    _wow64_get_target_file(ps4d3d11 _file)
++    list(APPEND WOW64_I386_FILES "${_file}")
++endif()
++if(WOW64_I386_PS4_MFT)
++    _wow64_get_target_file(ps4mft _file)
++    list(APPEND WOW64_I386_FILES "${_file}")
++endif()
++if(WOW64_I386_PS4_OPENGL)
++    _wow64_get_target_file(ps4ogl _file)
 +    list(APPEND WOW64_I386_FILES "${_file}")
 +endif()
 +get_property(_wow64_ffmpeg_from_source GLOBAL PROPERTY FFMPEG_BUILT_FROM_SOURCE)
@@ -21010,15 +21123,18 @@ index bb9dcf3c39e..62ee6cbef0c 100644
  set(WOW64_I386_OPTIONAL_FILES)
  set(WOW64_I386_DATA_FILES)
  if(WOW64_I386_DXILCONV_FILE)
-@@ -217,6 +236,7 @@ set(_wow64_i386_cmake_args
+@@ -217,6 +262,10 @@ set(_wow64_i386_cmake_args
      -DOARCH:STRING=i686
      -DENABLE_WOW64:BOOL=OFF
      -DWOW64_I386_RUNTIME:BOOL=ON
 +    -DWOW64_I386_PS4_D3D11:BOOL=${WOW64_I386_PS4_D3D11}
++    -DWOW64_I386_PS4_MFT:BOOL=${WOW64_I386_PS4_MFT}
++    -DWOW64_I386_PS4_OPENGL:BOOL=${WOW64_I386_PS4_OPENGL}
++    -DREACTOS_USE_WDDM:BOOL=${REACTOS_USE_WDDM}
      -DNVS:BOOL=ON
      -DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}
      -DCMAKE_TOOLCHAIN_FILE:FILEPATH=${_wow64_toolchain}
-@@ -236,7 +256,10 @@ set(_wow64_i386_cmake_args
+@@ -236,7 +285,10 @@ set(_wow64_i386_cmake_args
      -DUSE_DUMMY_PSEH:BOOL=${USE_DUMMY_PSEH}
      -DWITH_DEBUG_SYMBOLS:BOOL=${WITH_DEBUG_SYMBOLS}
      -DENABLE_ROSTESTS:BOOL=${ENABLE_ROSTESTS}
@@ -21639,3 +21755,66 @@ index ed75da7c71b..948cccab19f 100644
  VOID IntCompositionScreenReadServed(_In_ ULONG Request);
  VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
  VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
+diff --git a/dll/directx/wine/d3d9/CMakeLists.txt b/dll/directx/wine/d3d9/CMakeLists.txt
+index 3463b7a4ea6..8019be210e8 100644
+--- a/dll/directx/wine/d3d9/CMakeLists.txt
++++ b/dll/directx/wine/d3d9/CMakeLists.txt
+@@ -5,6 +5,7 @@ add_definitions(
+ spec2def(d3d9.dll d3d9.spec ADD_IMPORTLIB)
+ 
+ list(APPEND SOURCE
++    ps4d3d9_dispatch.c
+     buffer.c
+     d3d9_main.c
+     device.c
+diff --git a/dll/directx/wine/d3d9/d3d9_main.c b/dll/directx/wine/d3d9/d3d9_main.c
+index 0e200bb9f93..fa02ba8f5bd 100644
+--- a/dll/directx/wine/d3d9/d3d9_main.c
++++ b/dll/directx/wine/d3d9/d3d9_main.c
+@@ -23,6 +23,7 @@
+ 
+ #include "initguid.h"
+ #include "d3d9_private.h"
++#include "ps4d3d9_dispatch.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(d3d9);
+ 
+@@ -35,9 +36,15 @@ void WINAPI DebugSetMute(void) {
+ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
+ {
+     struct d3d9 *object;
++    IDirect3D9Ex *native = NULL;
++    HRESULT hr;
+ 
+     TRACE("sdk_version %#x.\n", sdk_version);
+ 
++    hr = d3d9_try_native_create(sdk_version, FALSE, FALSE, &native);
++    if (hr != S_FALSE)
++        return SUCCEEDED(hr) ? (IDirect3D9 *)native : NULL;
++
+     if (!(object = calloc(1, sizeof(*object))))
+         return NULL;
+ 
+@@ -56,9 +63,22 @@ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
+ HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9Ex(UINT sdk_version, IDirect3D9Ex **d3d9ex)
+ {
+     struct d3d9 *object;
++    IDirect3D9Ex *native = NULL;
++    HRESULT hr;
+ 
+     TRACE("sdk_version %#x, d3d9ex %p.\n", sdk_version, d3d9ex);
+ 
++    if (d3d9ex == NULL)
++        return E_POINTER;
++    *d3d9ex = NULL;
++    hr = d3d9_try_native_create(sdk_version, TRUE, FALSE, &native);
++    if (hr != S_FALSE)
++    {
++        if (SUCCEEDED(hr))
++            *d3d9ex = native;
++        return SUCCEEDED(hr) ? S_OK : hr;
++    }
++
+     if (!(object = calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
+ 

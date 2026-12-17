@@ -36,7 +36,7 @@ stored as additions to `001-libernt-ps4.patch`.
 
 The integration no longer patches the following shared runtime areas:
 
-- D3D8/D3D9
+- D3D8 and the disabled XPDDM/DirectDraw D3D9 implementation
 - DXGI and the legacy DirectComposition HWND ABI
 - WineD3D
 - WineGStreamer
@@ -86,6 +86,12 @@ D3D11 contains only an optional linkage bridge. The PS4 UVD implementation is
 PS4-owned, and PS4KMT policies are not generic runtime defaults. Audio retains
 a generic software-volume contract; the PS4 HDA controller and codec behavior
 remain hardware gated.
+
+The active Wine D3D9 runtime contains one PS4-specific dispatch bridge: it
+queries the DX9 UMD slot and hands the adapter to `ps4d3d9.dll` before
+WineD3D is initialized. A registered `ps4d3d9.dll` that cannot load or open
+fails explicitly; it never falls through to an apparent software or WineD3D
+hardware result.
 
 ## Reintroducing a shared patch
 
