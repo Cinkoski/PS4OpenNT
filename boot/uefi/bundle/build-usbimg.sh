@@ -66,6 +66,10 @@ fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/libernt-usbimg.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+case " $CMDLINE " in
+    *" warmboot "*) ;;
+    *) CMDLINE="${CMDLINE:+$CMDLINE }warmboot" ;;
+esac
 
 fatpart="$tmp/partition1.fat32"
 fatlist="$tmp/fatfiles.lst"

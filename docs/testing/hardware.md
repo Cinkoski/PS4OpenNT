@@ -24,7 +24,12 @@ After a warmboot, collect fresh boot/UART and GPU logs, verify actually loaded f
 
 ## Warmboot gate
 
-`ps4ctl warmboot status` must report protocol 1. A GPU run is complete only after the miniport confirms DMA/fence quiescence. Record `boot-log` and UART offsets, then issue `ps4ctl warmboot restart` once. A timeout or SSH disconnect after the command is expected; do not retry it. A cold reboot requires separate approval.
+`build-usbimg.sh` adds the stub's `warmboot` command-line option unless it is
+already present. Without that option the EFI stub does not publish
+`LiberNTWarmBoot`, and `ps4ctl warmboot status` reports error 203 after a valid
+boot. A newly staged bootargs change is consumed only by the next boot.
+
+`ps4ctl warmboot status` must report protocol 1. A GPU run is complete only after the miniport confirms DMA/fence quiescence. Record `boot-log` and UART offsets, then issue `ps4ctl warmboot restart` once. If KDGPU mode has no `C:\lastboot.log`, live staging records that fact from the UART/SSH evidence instead of treating it as a failed deployment. A timeout or SSH disconnect after the command is expected; do not retry it. A cold reboot requires separate approval.
 
 After reconnecting, UART must show entry into the warmboot stub without a hardware reset, bridge reset, and unmute. A stale log, SSH, HDMI signal, or successful GPU query is not by itself evidence of all three. If the system does not return or logs a halt, stop; preserve the logs and restore only from offline media.
 
