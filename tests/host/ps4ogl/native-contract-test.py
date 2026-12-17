@@ -67,6 +67,9 @@ assert "#define PS4OGL_SUPPORTED_MINOR_VERSION  1" in main
 assert "Pending.Flags = 0;" in main
 assert "State->Scissor.Width = (GLsizei)Width;" in read(ogl / "ps4ogl_native.c")
 assert "State->Scissor.Height = (GLsizei)Height;" in read(ogl / "ps4ogl_native.c")
+assert "State->Color.DitherEnabled = GL_TRUE;" in read(ogl / "ps4ogl_native.c")
+assert "case GL_DITHER:" in main
+assert "Context->Native.Color.DitherEnabled" in main
 
 fbo = read(ogl / "ps4ogl_fbo.c")
 assert "for (Level = 0; Level < levels; Level++)" in fbo

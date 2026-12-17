@@ -194,6 +194,7 @@ RunGlPrimaryProbe(const RECT *WorkArea, BOOL MixedGdi)
     SET_SWAP_INTERVAL SetSwapInterval;
     ULONG Phase, Checks = 0, Failures = 0;
     BOOL Complete = FALSE;
+    BOOL CursorHidden = FALSE;
     LONG Left = WorkArea->left + 80, Top = WorkArea->top + 96;
     LONG ParentLeft = Left - 32, ParentTop = Top - 32;
 
@@ -248,6 +249,8 @@ RunGlPrimaryProbe(const RECT *WorkArea, BOOL MixedGdi)
     SetSwapInterval = (SET_SWAP_INTERVAL)wglGetProcAddress("wglSwapIntervalEXT");
     if (SetSwapInterval)
         SetSwapInterval(0);
+    (VOID)ShowCursor(FALSE);
+    CursorHidden = TRUE;
     ShowWindow(Window, SW_SHOWNOACTIVATE);
     glDisable(GL_DITHER);
     for (Phase = 0; Phase < 9; ++Phase)
@@ -314,6 +317,8 @@ RunGlPrimaryProbe(const RECT *WorkArea, BOOL MixedGdi)
     }
     Complete = TRUE;
 Cleanup:
+    if (CursorHidden)
+        (VOID)ShowCursor(TRUE);
     if (Context)
     {
         wglMakeCurrent(NULL, NULL);

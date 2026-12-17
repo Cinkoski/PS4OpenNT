@@ -53,6 +53,7 @@ Ps4OglNativeInitializeState(
     State->Color.BlendDstAlpha = GL_ZERO;
     State->Color.BlendEquationRgb = GL_FUNC_ADD;
     State->Color.BlendEquationAlpha = GL_FUNC_ADD;
+    State->Color.DitherEnabled = GL_TRUE;
     State->Depth.Mask = GL_TRUE;
     State->Depth.Func = GL_LESS;
     State->Depth.Clear = 1.0;

@@ -83,6 +83,7 @@ typedef struct _PS4OGL_NATIVE_STATE
         GLboolean AlphaEnabled;
         GLboolean ColorLogicOpEnabled;
         GLboolean IndexLogicOpEnabled;
+        GLboolean DitherEnabled;
         GLenum BlendEquationRgb;
         GLenum BlendEquationAlpha;
         GLfloat BlendColor[4];

@@ -8949,6 +8949,9 @@ Ps4OglApiSetEnable(GLenum Cap, BOOL Enable)
         case GL_DEPTH_TEST:
             Context->Native.Depth.Test = Enable ? GL_TRUE : GL_FALSE;
             break;
+        case GL_DITHER:
+            Context->Native.Color.DitherEnabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
         case GL_FOG:
             Context->Native.Fog.Enabled = Enable ? GL_TRUE : GL_FALSE;
             break;
@@ -9013,6 +9016,7 @@ Ps4OglApiIsEnabled(GLenum Cap)
         case GL_INDEX_LOGIC_OP: return Context->Native.Color.IndexLogicOpEnabled;
         case GL_CULL_FACE: return Context->Native.Polygon.CullFlag;
         case GL_DEPTH_TEST: return Context->Native.Depth.Test;
+        case GL_DITHER: return Context->Native.Color.DitherEnabled;
         case GL_FOG: return Context->Native.Fog.Enabled;
         case GL_LIGHTING: return Context->Native.Light.Enabled;
         case GL_SCISSOR_TEST: return Context->Native.Scissor.Enabled;
