@@ -44,6 +44,14 @@ class LiveDeploymentTest(unittest.TestCase):
             self.assertEqual(
                 deployment.drive(ssd, None),
                 r"C:\Windows\system32\drivers\GpuVaRootWalkerV14-20261211\ps4gpu.sys")
+            self.assertEqual(
+                DEPLOY.normalize_service_image_path(
+                    r"system32\drivers\dxgkrnl.sys"),
+                r"C:\Windows\system32\drivers\dxgkrnl.sys")
+            self.assertEqual(
+                DEPLOY.normalize_service_image_path(
+                    r"\SystemRoot\system32\drivers\dxgmms2.sys"),
+                r"C:\Windows\system32\drivers\dxgmms2.sys")
 
     def test_remote_hashes_require_complete_exact_report(self):
         manifest = {"files": [
@@ -76,6 +84,32 @@ class LiveDeploymentTest(unittest.TestCase):
             replies["vol D:"] = "Volume Serial Number is DEAD-BEEF\n"
             with self.assertRaisesRegex(ValueError, "Wrong live fat"):
                 deployment.check_volumes(manifest)
+
+    def test_activate_allows_missing_boot_log(self):
+        manifest = {"files": [
+            {"volume": "ssd", "path": "Windows/system32/test.sys",
+             "before": "1" * 64, "after": "2" * 64},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = Path(directory) / "recovery"
+            recovery.mkdir()
+            deployment = self.deployment(recovery)
+            deployment.check_recovery = lambda: manifest
+            deployment.remote_hashes = lambda *_args, **_kwargs: {}
+
+            def remote_cmd(command, **_kwargs):
+                if command == "boot-log":
+                    raise ValueError("missing lastboot.log")
+                if command == "gpu-log":
+                    return "GPU_OK\n"
+                if "ps4liveupdate.exe queue" in command:
+                    return "QUEUE_READY entries=1\n"
+                raise AssertionError(command)
+
+            deployment.remote_cmd = remote_cmd
+            deployment.activate()
+            self.assertIn("boot-log unavailable", (
+                recovery / "boot-before.log").read_text())
 
 
 if __name__ == "__main__":

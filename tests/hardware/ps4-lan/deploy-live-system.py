@@ -40,6 +40,15 @@ def quote_cmd(path):
     return '"' + str(path).replace('"', '""') + '"'
 
 
+def normalize_service_image_path(path):
+    path = path.strip()
+    if path.lower().startswith("\\systemroot\\"):
+        path = "C:\\Windows" + path[len("\\systemroot"):]
+    elif path.lower().startswith("system32\\"):
+        path = "C:\\Windows\\" + path
+    return path
+
+
 class LiveDeployment:
     def __init__(self, args):
         self.args = args
@@ -268,10 +277,7 @@ class LiveDeployment:
                               result.stdout, re.M | re.I)
             if not match:
                 continue
-            path = match.group(1).strip()
-            path = re.sub(r"^\\SystemRoot\\",
-                          lambda _match: "C:\\Windows\\", path,
-                          flags=re.I)
+            path = normalize_service_image_path(match.group(1))
             key = f"windows/system32/drivers/{service}.sys"
             overrides[key] = path
         self.path_overrides = overrides
@@ -323,8 +329,11 @@ class LiveDeployment:
     def activate(self, reboot=False):
         manifest = self.check_recovery()
         self.remote_hashes(manifest, "before")
-        (self.recovery / "boot-before.log").write_text(
-            self.remote_cmd("boot-log", timeout=180), errors="ignore")
+        try:
+            boot_log = self.remote_cmd("boot-log", timeout=180)
+        except (ValueError, subprocess.SubprocessError, OSError) as error:
+            boot_log = f"boot-log unavailable: {error}\n"
+        (self.recovery / "boot-before.log").write_text(boot_log, errors="ignore")
         (self.recovery / "gpu-before.log").write_text(self.remote_cmd("gpu-log"))
         output = self.remote_cmd(
             f"{self.remote_root['ssd']}\\ps4liveupdate.exe queue "
