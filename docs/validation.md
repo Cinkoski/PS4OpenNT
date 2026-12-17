@@ -3,41 +3,46 @@
 ## Current offline GPU audit
 
 Validation performed on 2026-12-17 against LiberNT pin
-`1ade5009aa9b3f3d5735a828e712846a5befcaf9`.
+`1ade5009aa9b3f3d5735a828e712846a5befcaf9` with the USBPORT and D3D9 fixes
+from `3e7f90509fda7f4542e5e3d5aaf58a8819122fae` and
+`06e730b469014cc685e2b3940a6bb6da76877003`.
 
 - AMD64 Release built `ps4gpu`, `ps4d3d9`, `ps4d3d11`, `ps4ogl`, `ps4mft`,
   `ps4kmt`, SoftGPU, DXGKRNL and the final `LiberNT.img`.
 - I386 Release built PE32 `ps4d3d9.dll`, `ps4d3d11.dll`, `ps4ogl.dll` and
   `ps4mft.dll`.
-- The freshly prepared release host command selected 115 tests: 113 passed and
+- The freshly prepared release host command selected 116 tests: 114 passed and
   two were skipped as expected (external firmware validation and H.264
-  reference input). The broader
-  139-test run had 135 passes, the same two expected skips and two unrelated
-  pre-existing USB LeakSanitizer failures.
+  reference input).
 - The final AMD64 image contains the KMD/UMD/ICD/MFT set in `Windows\system32`,
   all four client DLLs in `SysWOW64`, and `ps4gpu.inf` with native/WoW64 MFT
   COM and Media Foundation registrations.
 - Final `LiberNT.img`: 1,610,612,736 bytes, SHA-256
-  `0bb901381d79a850dca9d013a92c1f010bbb8d7e6e465a0dd7cde307dcda3659`.
+  `0b8682dc0d92dca86261c7be091cf665ee51361653aadbf1dcb02bda97765add`.
 - Final module SHA-256 values:
-  - `ps4gpu.sys`: `4346806a72a9db04b11a251c13f28694d987924f64e94815c7e3b3560874b5f7`
-  - AMD64 `ps4d3d9.dll`: `c0390cc02cd83f716badd50de8efeb730d2b2d54cba44ccafb5f2e160a38fc09`
-  - AMD64 `ps4d3d11.dll`: `92808e6cdef2120f4ada5aecf74d8d68e937659ebe25a7d51b6342e090b86ed7`
-  - AMD64 `ps4ogl.dll`: `9d91b263ec2b1d0ca696facbe5d0ff6243c300adb655526eff08c885b00d964a`
-  - AMD64 `ps4mft.dll`: `2e154a65ecd065616d902cd8eb55478bb994b05495aae26e80ed59df5f5781ee`
-  - I386 `ps4d3d9.dll`: `498b7408aa9aa936bb4a1a08518e7befa6c3c18cf714448c39d7097ca6906767`
-  - I386 `ps4d3d11.dll`: `743f9cce9194189604a22360b186aa8f6eaef831bc2b939145b03cf8452d38c1`
-  - I386 `ps4ogl.dll`: `406d8a578d68803473f2cdcd4042c988bc508e4acfc0e617f54719965fb2b077`
-  - I386 `ps4mft.dll`: `ecece12a9b8656e352b9d9eb1da17e0cb19f2b202cc197977d3f728cde27a983`
+  - AMD64 `usbport.sys`: `10318f060458351f41e0a5e11da43b5248cd453f6022d960c7dfaf8416d13653`
+  - `ps4gpu.sys`: `2c879b745771f59befc0c660c589e253c9cf26bf5bb5abb2c3433bfa992321bc`
+  - AMD64 `ps4d3d9.dll`: `c527b5b84b97a0f9bd69a78db45c3bce0b990d574d04ee33210fa26971ea54d4`
+  - AMD64 `ps4d3d11.dll`: `61ee0c6d8110762bfecfcf93a3505bc39ec6960901578703855b8fab1b32c8b4`
+  - AMD64 `ps4ogl.dll`: `2431bbb3d09f0ae63d0f01fce2ddf2be0f9f07cb12e3f1b941db6d7367e48a7a`
+  - AMD64 `ps4mft.dll`: `3795a6625bb3aff5be610616da5efe184156dfc6df5e53587cb120d2f0da8759`
+  - I386 `ps4d3d9.dll`: `d1d3b119770d3fc23d4af8fea73ddf5d6daefcc15d8f582daaeb5be6e09b36a5`
+  - I386 `ps4d3d11.dll`: `e427446fdd440ca64f72c877389438b3e6a78a65aaceda17c8998254672aa472`
+  - I386 `ps4ogl.dll`: `fa2a4405b7b14f5a4a0fb7c9d7964950425e0f90c92f323651a2d38617f69acc`
+  - I386 `ps4mft.dll`: `3de92724ae1c14ad1acd2695d91dbbb7a2a6c41a88d21154d6dbc54b1c63504f`
 - Verified package manifests for 9923 and 9924:
-  `1944442a6a07835ab17845721d782b867a36b1bb3b54d13e3936c0017eb43320` and
-  `3c9d682bdf5380a4014ccc693bf9bcd32bfda6fc6d02d01ab02bfc6fa223c73a`.
+  `64ecb2005bcbc95130a63376498abc8a7a4dfc072ccde4d58abfbe0179b7c0ef` and
+  `c178043d679fb13334a1ae74fa1592f951c098e3003104a7c43664d23b5fc4f5`.
   These are artifact-only manifests: no external firmware file was available,
   so the `firmware` array is empty and deployment remains gated on separately
   supplied, legally cleared and pinned UVD/VCE firmware.
 
-No PS4 reboot, active driver replacement, or SSD deployment was performed by
-this offline pass.
+The offline SSD received the new AMD64 `usbport.sys` and native/WoW64
+`ps4d3d9.dll` files with read-back SHA-256 verification, then was synced and
+safely unmounted. The existing `ps4gpu.sys`
+(`4346806a72a9db04b11a251c13f28694d987924f64e94815c7e3b3560874b5f7`) was
+preserved. Physical cold-boot, D3D9 clear/draw readback and final S5/restart
+validation remain pending.
 
 Validation performed on 2026-12-13 against a disposable LiberNT checkout at `91c7e6b878e3b7ee6f662af0395003d0da617428`.
 
