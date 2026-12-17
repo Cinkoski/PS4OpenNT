@@ -56,6 +56,31 @@ assert "DeviceExtension->BusRescanPending = FALSE;" in query_relations
 assert query_relations.index("DeviceExtension->BusRescanPending = FALSE;") < (
     query_relations.index("PortFdoScanBus(DeviceExtension)")
 )
+power = re.search(
+    r"^NTSTATUS\nNTAPI\nPortFdoPower\((.*?)^\}", fdo_source,
+    re.MULTILINE | re.DOTALL,
+)
+if not power:
+    raise RuntimeError("could not find PortFdoPower")
+power = power.group(1)
+if "DeviceExtension->SystemPowerState == PowerSystemShutdown" not in power:
+    raise RuntimeError("StorPort power-down must distinguish terminal shutdown")
+if "STORPORT_EXTENDED_FLAG_POLLED_ADAPTER" not in power:
+    raise RuntimeError("terminal drain ordering must be limited to polled adapters")
+hold_closed = power.index("PortFdoHoldRequests(DeviceExtension, FALSE);")
+hold = power.index("PortFdoHoldRequests(DeviceExtension, TRUE);")
+first_stop = power.index("MiniportAdapterControl(")
+if not hold_closed < first_stop < hold:
+    raise RuntimeError("polled terminal shutdown must stop before draining requests")
+if "AdapterControlStatus != ScsiAdapterControlSuccess" not in power:
+    raise RuntimeError("polled terminal shutdown must avoid stopping the miniport twice")
+stop_adapter = re.search(
+    r"^AhciStopAdapter\((.*?)^\}", source, re.MULTILINE | re.DOTALL,
+)
+if not stop_adapter:
+    raise RuntimeError("could not find AhciStopAdapter")
+stop_adapter = stop_adapter.group(1)
+assert "AhciCompletePolledCommand(Adapter, Port, SRB_STATUS_BUS_RESET);" in stop_adapter
 start_io = re.search(
     r"static\s+BOOLEAN\s+NTAPI\s+AhciHwStartIo\((.*?)^}",
     source,

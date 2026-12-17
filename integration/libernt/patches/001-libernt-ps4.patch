@@ -15750,7 +15750,7 @@ index dcb8bca20c4..204a6b9e41c 100644
      AHCI_PORT Ports[AHCI_MAX_PORTS];
  } AHCI_ADAPTER, *PAHCI_ADAPTER;
 diff --git a/drivers/storage/port/storport/fdo.c b/drivers/storage/port/storport/fdo.c
-index b1c05a06bbb..10596402226 100644
+index b1c05a06bbb..c9f1253179f 100644
 --- a/drivers/storage/port/storport/fdo.c
 +++ b/drivers/storage/port/storport/fdo.c
 @@ -167,6 +167,16 @@ PortFdoConnectInterrupt(
@@ -15770,6 +15770,44 @@ index b1c05a06bbb..10596402226 100644
          DPRINT1("GetResourceListInterrupt() failed (Status 0x%08lx)\n", Status);
          return Status;
      }
+@@ -2795,6 +2805,7 @@ PortFdoPower(
+ {
+     PFDO_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
++    SCSI_ADAPTER_CONTROL_STATUS AdapterControlStatus = ScsiAdapterControlUnsuccessful;
+     DEVICE_POWER_STATE NewState;
+ 
+     if (Stack->MinorFunction != IRP_MN_SET_POWER || DeviceExtension->PnpState != dsStarted)
+@@ -2835,12 +2846,28 @@ PortFdoPower(
+     if (DeviceExtension->DevicePowerState == PowerDeviceD0 ||
+         DeviceExtension->DevicePowerState == PowerDeviceUnspecified)
+     {
++        if (DeviceExtension->SystemPowerState == PowerSystemShutdown &&
++            (DeviceExtension->Miniport.PortConfig.ExtendedFlags1 &
++             STORPORT_EXTENDED_FLAG_POLLED_ADAPTER))
++        {
++            /*
++             * A polled miniport completes its active command from its stop
++             * path. Stop it before waiting for a terminal drain, otherwise a
++             * wedged no-interrupt command can hold the shutdown power IRP
++             * forever.
++             */
++            PortFdoHoldRequests(DeviceExtension, FALSE);
++            AdapterControlStatus = MiniportAdapterControl(
++                &DeviceExtension->Miniport, ScsiStopAdapter, NULL);
++            KeFlushQueuedDpcs();
++        }
+         PortFdoHoldRequests(DeviceExtension, TRUE);
+         PortFdoStopTimeouts(DeviceExtension);
+         ASSERT(DeviceExtension->TimeoutsStopped && (KeReadStateEvent(&DeviceExtension->ResetIdle) != 0));
+         DPRINT1("Storport: adapter %p to D%u: requests drained, timeouts stopped, stopping the miniport\n",
+                 DeviceExtension->Device, NewState - PowerDeviceD0);
+-        MiniportAdapterControl(&DeviceExtension->Miniport, ScsiStopAdapter, NULL);
++        if (AdapterControlStatus != ScsiAdapterControlSuccess)
++            MiniportAdapterControl(&DeviceExtension->Miniport, ScsiStopAdapter, NULL);
+     }
+ 
+     DeviceExtension->DevicePowerState = NewState;
 diff --git a/drivers/storage/port/storport/pdo.c b/drivers/storage/port/storport/pdo.c
 index 14fc57d37de..ab3e21be133 100644
 --- a/drivers/storage/port/storport/pdo.c
