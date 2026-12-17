@@ -1,0 +1,145 @@
+/*
+ * PROJECT:     LiberNT PlayStation 4 Native D3D9 WDDM User-Mode Driver
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Host-testable PS4 D3D9 capability and resource policy
+ * COPYRIGHT:   Copyright 2026 LiberNT Project
+ */
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PS4D3D9_PAGE_SIZE             4096u
+#define PS4D3D9_SURFACE_ALIGNMENT     256u
+#define PS4D3D9_MAX_RESOURCE_BYTES    (256u * 1024u * 1024u)
+#define PS4D3D9_MAX_TEXTURE_DIMENSION 4096u
+#define PS4D3D9_MAX_RENDER_DIMENSION  4096u
+#define PS4D3D9_MAX_SUBRESOURCES      32u
+#define PS4D3D9_MAX_PATCHES           64u
+#define PS4D3D9_MAX_VERTEX_STREAMS    4u
+
+typedef struct _PS4D3D9_RESOURCE_LAYOUT
+{
+    uint32_t BytesPerPixel;
+    uint32_t RowPitch;
+    uint32_t SlicePitch;
+    uint32_t StorageBytes;
+    uint32_t SubresourceBytes;
+} PS4D3D9_RESOURCE_LAYOUT;
+
+static inline int
+Ps4D3d9DeviceIdSupported(uint32_t VendorId, uint32_t DeviceId)
+{
+    return VendorId == 0x1002u &&
+           (DeviceId == 0x9923u || DeviceId == 0x9924u);
+}
+
+static inline int
+Ps4D3d9AlignUp(uint32_t Value, uint32_t Alignment, uint32_t *Out)
+{
+    uint32_t Add;
+
+    if (Out == NULL || Alignment == 0 ||
+        (Alignment & (Alignment - 1u)) != 0)
+        return 0;
+    Add = Alignment - 1u;
+    if (Value > UINT32_MAX - Add)
+        return 0;
+    *Out = (Value + Add) & ~Add;
+    return 1;
+}
+
+static inline int
+Ps4D3d9RangeValid(
+    uint32_t Offset,
+    uint32_t Count,
+    uint32_t Stride,
+    uint32_t ByteSize)
+{
+    uint64_t Range;
+
+    if (Stride == 0 || Offset > ByteSize)
+        return 0;
+    Range = (uint64_t)Count * Stride;
+    return Range <= ByteSize - Offset;
+}
+
+static inline int
+Ps4D3d9PlanResource(
+    uint32_t Width,
+    uint32_t Height,
+    uint32_t Depth,
+    uint32_t BytesPerPixel,
+    uint32_t Mips,
+    int BlockCompressed,
+    int RenderTarget,
+    PS4D3D9_RESOURCE_LAYOUT *Out)
+{
+    uint32_t MaxDimension = RenderTarget ?
+        PS4D3D9_MAX_RENDER_DIMENSION : PS4D3D9_MAX_TEXTURE_DIMENSION;
+    uint32_t Total = 0, Mip;
+    uint64_t Pitch, Slice;
+    uint32_t BlockWidth, BlockHeight, BlockBytes, Alignment;
+
+    if (Out == NULL || Width == 0 || Height == 0 || Depth == 0 ||
+        Mips == 0 || Mips > PS4D3D9_MAX_SUBRESOURCES ||
+        Width > MaxDimension || Height > MaxDimension ||
+        Depth > MaxDimension || BytesPerPixel == 0)
+        return 0;
+
+    BlockWidth = BlockCompressed ? 4u : 1u;
+    BlockHeight = BlockCompressed ? 4u : 1u;
+    BlockBytes = BytesPerPixel;
+    Alignment = RenderTarget ? PS4D3D9_SURFACE_ALIGNMENT :
+                              PS4D3D9_PAGE_SIZE;
+
+    for (Mip = 0; Mip < Mips; ++Mip)
+    {
+        uint32_t BlocksX = (Width + BlockWidth - 1u) / BlockWidth;
+        uint32_t BlocksY = (Height + BlockHeight - 1u) / BlockHeight;
+        uint32_t AlignedPitch;
+        uint64_t Level;
+
+        Pitch = (uint64_t)BlocksX * BlockBytes;
+        if (Pitch == 0 || Pitch > UINT32_MAX)
+            return 0;
+        if (!Ps4D3d9AlignUp((uint32_t)Pitch, Alignment, &AlignedPitch))
+            return 0;
+        Slice = (uint64_t)AlignedPitch * BlocksY;
+        Level = Slice * Depth;
+        if (Level > UINT32_MAX || Level > UINT32_MAX - Total)
+            return 0;
+        Total += (uint32_t)Level;
+        if (Total > PS4D3D9_MAX_RESOURCE_BYTES)
+            return 0;
+
+        if (Width > 1u)
+            Width >>= 1;
+        if (Height > 1u)
+            Height >>= 1;
+        if (Depth > 1u)
+            Depth >>= 1;
+        if (Mip == 0)
+        {
+            Out->RowPitch = AlignedPitch;
+            Out->SlicePitch = Slice <= UINT32_MAX ? (uint32_t)Slice : 0;
+            Out->SubresourceBytes =
+                Level <= UINT32_MAX ? (uint32_t)Level : 0;
+        }
+    }
+
+    if (!Ps4D3d9AlignUp(Total, PS4D3D9_PAGE_SIZE, &Total))
+        return 0;
+    Out->BytesPerPixel = BytesPerPixel;
+    Out->StorageBytes = Total;
+    return Total <= PS4D3D9_MAX_RESOURCE_BYTES;
+}
+
+#ifdef __cplusplus
+}
+#endif
