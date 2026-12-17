@@ -1038,7 +1038,14 @@ Ps4UvdReleaseLiverpoolBootBuffers(
     if (Buffers->Ring.Domain == PS4_GPU_ALLOC_DOMAIN_VRAM)
         Ps4Gmc7VramFree(Gmc, &Buffers->Ring);
     else
+    {
         Ps4Gmc7GttFree(Gmc, &Buffers->Ring);
+        if (Buffers->Ring.Size != 0)
+        {
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD ring GART invalidation unconfirmed; retaining boot buffers\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
     Ps4Gmc7VramFree(Gmc, &Buffers->Vcpu);
     RtlZeroMemory(Buffers, sizeof(*Buffers));
     return STATUS_SUCCESS;
@@ -2123,10 +2130,15 @@ Ps4UvdPublishLiverpoolBatch(
     NTSTATUS Status;
 
     NT_ASSERT(Buffers->DmaState == Ps4UvdDmaArmed);
+    if (!Ps4Gmc7AcquireDmaAdmission(Buffers->Gmc))
+        return STATUS_DEVICE_NOT_READY;
     Status = Ps4UvdStageLiverpoolBatch(Batch, Buffers->Ring.CpuVa,
                                       PS4_UVD_LIVERPOOL_RING_DWORDS, WritePointer, WritePointer, Next);
     if (!NT_SUCCESS(Status))
+    {
+        Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
         return Status;
+    }
 
     KeMemoryBarrier();
     Ps4Gmc7FlushHdp(Buffers->Gmc);
@@ -2135,9 +2147,11 @@ Ps4UvdPublishLiverpoolBatch(
     WRITE_REGISTER_ULONG(Registers + PS4_UVD_RBC_RB_WPTR, *Next);
     if (READ_REGISTER_ULONG(Registers + PS4_UVD_RBC_RB_WPTR) != *Next)
     {
+        Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD Liverpool WPTR write not confirmed; drain required\n");
         return STATUS_IO_DEVICE_ERROR;
     }
+    Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
     return STATUS_SUCCESS;
 }
 
@@ -2685,7 +2699,14 @@ Ps4UvdReleaseLiverpoolH264Workspace(
     if (Workspace->Upload.Domain == PS4_GPU_ALLOC_DOMAIN_VRAM)
         Ps4Gmc7VramFree(Gmc, &Workspace->Upload);
     else
+    {
         Ps4Gmc7GttFree(Gmc, &Workspace->Upload);
+        if (Workspace->Upload.Size != 0)
+        {
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD upload GART invalidation unconfirmed; retaining workspace\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
     Ps4Gmc7VramFree(Gmc, &Workspace->Target);
     Ps4Gmc7VramFree(Gmc, &Workspace->Dpb);
     if (Owner->ActiveSession == &Workspace->Session)

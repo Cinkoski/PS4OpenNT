@@ -820,6 +820,18 @@ Ps4HdmiInferVic(
 }
 
 static BOOLEAN
+Ps4HdmiVicMatchesMode(
+    _In_ UCHAR Vic,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG RefreshHz)
+{
+    UCHAR InferredVic = Ps4HdmiInferVic(Width, Height, RefreshHz);
+
+    return InferredVic != 0 && Vic == InferredVic;
+}
+
+static BOOLEAN
 Ps4HdmiIsModeAllowed(
     _In_ UCHAR Vic,
     _In_ ULONG PixelClockKhz)
@@ -1528,6 +1540,12 @@ Ps4HdmiConfigureMode(
     Ps4HdmiEnsureDetected();
 
     EffectiveVic = Vic ? Vic : Ps4HdmiInferVic(Width, Height, RefreshHz);
+    if (Vic != 0 && !Ps4HdmiVicMatchesMode(Vic, Width, Height, RefreshHz))
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI VIC %u does not match mode %lux%lu@%luHz\n",
+                  Vic, Width, Height, RefreshHz);
+        return STATUS_INVALID_PARAMETER;
+    }
     if (EffectiveVic == 0 || !Ps4HdmiIsModeAllowed(EffectiveVic, PixelClockKhz))
     {
         Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI mode %lux%lu@%luHz (%lu kHz, VIC %u) unsupported by bridge\n",

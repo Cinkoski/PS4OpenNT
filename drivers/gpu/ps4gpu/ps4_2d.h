@@ -28,6 +28,8 @@ typedef struct _PS4_2D_STATE
 
     KMUTEX          Lock;
     PS4_GPU_ALLOC   StagingAlloc;       /* Persistent GTT staging for sysmem -> VRAM copies */
+    ULONGLONG       StagingFence;       /* Last SDMA0 use, protected by Lock */
+    ULONGLONG       ScanoutFence;       /* Last SDMA0 scanout use, protected by Lock */
 
     /* Telemetry counters */
     volatile LONG64 PresentCalls;
@@ -38,6 +40,16 @@ typedef struct _PS4_2D_STATE
     volatile LONG64 CpuFallbacks;
 } PS4_2D_STATE, *PPS4_2D_STATE;
 
+VOID
+Ps4_2dPublishScanoutFence(
+    _Inout_ PPS4_2D_STATE Engine2d,
+    _In_ ULONGLONG Fence);
+
+NTSTATUS
+Ps4_2dWaitScanoutFence(
+    _Inout_ PPS4_2D_STATE Engine2d,
+    _In_ ULONG TimeoutMs);
+
 NTSTATUS
 Ps4_2dInit(
     _Out_ PPS4_2D_STATE Engine2d,
@@ -45,7 +57,7 @@ Ps4_2dInit(
     _Inout_ PPS4_SDMA_STATE Sdma,
     _In_ PPS4_DCE8_STATE Dce8);
 
-VOID
+NTSTATUS
 Ps4_2dShutdown(
     _Inout_ PPS4_2D_STATE Engine2d);
 
@@ -53,7 +65,9 @@ Ps4_2dShutdown(
  * Hardware-accelerated WDDM PresentDisplayOnly using sDMA v2.4.
  * Copies dirty rectangles from system-memory source via persistent GTT staging
  * into live VRAM scanout (or VRAM-to-VRAM for scroll/move rects).
- * Returns STATUS_NOT_SUPPORTED cleanly if CPU fallback should handle it.
+ * Returns STATUS_NOT_SUPPORTED if the attempt has no known pending staging
+ * or newly published work. Other failures must be returned to the caller.
+ * Pending scanout fences are shared with direct SetPrimary and BO present paths.
  */
 NTSTATUS
 Ps4_2dPresentDisplayOnly(
@@ -92,7 +106,7 @@ Ps4_2dExecuteBlt(
     _In_ BOOLEAN WaitIdle,
     _Out_opt_ PULONGLONG OutFence);
 
-/* BO-to-BO linear/2D copy or solid 32-bit fill via sDMA v2.4 with optional GPU-side fence wait */
+/* A nonzero OutFence identifies published work even when the call fails. */
 NTSTATUS
 Ps4_2dExecuteBltEx(
     _Inout_ PPS4_2D_STATE Engine2d,
@@ -135,6 +149,7 @@ Ps4_2dPresentBo(
 /*
  * Extended BO presentation supporting optional GPU-side GFX7->sDMA fence poll
  * (WaitMemGpuAddr/WaitMemRef) and asynchronous return without CPU fence stall.
+ * A nonzero OutFence identifies published work even when the call fails.
  */
 NTSTATUS
 Ps4_2dPresentBoEx(

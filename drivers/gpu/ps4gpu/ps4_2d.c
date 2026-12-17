@@ -80,7 +80,7 @@ Ps4_2dRecordSdmaStatusLocked(
         {
             Engine2d->FallbackDisabled = TRUE;
             Engine2d->Enabled = FALSE;
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: 2D sDMA present auto-disabled after %lu consecutive timeouts; using CPU fallback\n",
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: 2D sDMA present auto-disabled after %lu consecutive timeouts\n",
                       Engine2d->ConsecutiveTimeouts);
         }
     }
@@ -128,6 +128,72 @@ Ps4_2dValidateRectBounds(
     }
 
     return TRUE;
+}
+
+static NTSTATUS
+Ps4_2dRetireStagingLocked(
+    _Inout_ PPS4_2D_STATE Engine2d)
+{
+    NTSTATUS Status;
+
+    if (Engine2d->StagingFence == 0)
+        return STATUS_SUCCESS;
+
+    Status = Ps4SdmaWaitFence(Engine2d->Sdma, Engine2d->StagingFence, 0);
+    if (NT_SUCCESS(Status))
+        Engine2d->StagingFence = 0;
+    return Status;
+}
+
+static NTSTATUS
+Ps4_2dWaitScanoutFenceLocked(
+    _Inout_ PPS4_2D_STATE Engine2d,
+    _In_ ULONG TimeoutMs)
+{
+    NTSTATUS Status;
+
+    if (Engine2d->ScanoutFence == 0)
+        return STATUS_SUCCESS;
+
+    Status = Ps4SdmaWaitFence(Engine2d->Sdma,
+                              Engine2d->ScanoutFence,
+                              TimeoutMs);
+    if (NT_SUCCESS(Status))
+        Engine2d->ScanoutFence = 0;
+    return Status;
+}
+
+VOID
+Ps4_2dPublishScanoutFence(
+    _Inout_ PPS4_2D_STATE Engine2d,
+    _In_ ULONGLONG Fence)
+{
+    if (Engine2d == NULL || !Engine2d->Initialized || Fence == 0)
+        return;
+
+    (VOID)KeWaitForSingleObject(&Engine2d->Lock, Executive, KernelMode, FALSE, NULL);
+    if (Engine2d->Initialized && Fence > Engine2d->ScanoutFence)
+        Engine2d->ScanoutFence = Fence;
+    (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+}
+
+NTSTATUS
+Ps4_2dWaitScanoutFence(
+    _Inout_ PPS4_2D_STATE Engine2d,
+    _In_ ULONG TimeoutMs)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Engine2d == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (!Engine2d->Initialized && Engine2d->ScanoutFence == 0)
+        return STATUS_SUCCESS;
+
+    (VOID)KeWaitForSingleObject(&Engine2d->Lock, Executive, KernelMode, FALSE, NULL);
+    if (Engine2d->ScanoutFence != 0)
+        Status = Ps4_2dWaitScanoutFenceLocked(Engine2d, TimeoutMs);
+    (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+    return Status;
 }
 
 /*
@@ -212,6 +278,13 @@ Ps4_2dCopyGpuRectLocked(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    if (*StageUsedBytes == 0)
+    {
+        Status = Ps4_2dRetireStagingLocked(Engine2d);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
     {
         ULONGLONG StagePitch = Ps4_2dAlignUp64(RowBytes, 4ULL);
         ULONG MaxBandRows;
@@ -268,6 +341,8 @@ Ps4_2dCopyGpuRectLocked(
                 return Status;
             }
 
+            *LastFence = MidFence;
+            Engine2d->StagingFence = MidFence;
             /* Wait for VRAM -> staging before reading staging back to overlapping dst */
             Status = Ps4SdmaWaitFence(Sdma, MidFence, TimeoutMs);
             if (!NT_SUCCESS(Status))
@@ -292,6 +367,7 @@ Ps4_2dCopyGpuRectLocked(
             {
                 return Status;
             }
+            Engine2d->StagingFence = *LastFence;
 
             RemainingRows -= BandRows;
 
@@ -348,6 +424,13 @@ Ps4_2dStageAndUploadRectLocked(
     if (Width == 0UL || Height == 0UL)
     {
         return STATUS_SUCCESS;
+    }
+
+    if (*StageUsedBytes == 0)
+    {
+        Status = Ps4_2dRetireStagingLocked(Engine2d);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
 
     if (RowBytes > StageSize || RowBytes > (ULONGLONG)MAXULONG)
@@ -455,6 +538,7 @@ Ps4_2dStageAndUploadRectLocked(
             return Status;
         }
 
+        Engine2d->StagingFence = *LastFence;
         *StageUsedBytes = Ps4_2dAlignUp64(StageOff + BandBytes, PS4_2D_STAGE_ALIGN_BYTES);
         if (*StageUsedBytes > StageSize)
         {
@@ -523,25 +607,49 @@ Ps4_2dInit(
     return STATUS_SUCCESS;
 }
 
-VOID
+NTSTATUS
 Ps4_2dShutdown(
     _Inout_ PPS4_2D_STATE Engine2d)
 {
+    NTSTATUS Status;
+
     if (Engine2d == NULL || !Engine2d->Initialized)
     {
-        return;
+        return STATUS_SUCCESS;
     }
 
     (VOID)KeWaitForSingleObject(&Engine2d->Lock, Executive, KernelMode, FALSE, NULL);
+    Status = Ps4_2dRetireStagingLocked(Engine2d);
+    if (!NT_SUCCESS(Status))
+    {
+        (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: 2D shutdown retained staging with unretired SDMA fence\n");
+        return Status;
+    }
+    Status = Ps4_2dWaitScanoutFenceLocked(Engine2d, PS4_2D_BLT_TIMEOUT_MS);
+    if (!NT_SUCCESS(Status))
+    {
+        (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: 2D shutdown retained unretired scanout SDMA fence\n");
+        return Status;
+    }
     Engine2d->Enabled = FALSE;
-    Engine2d->Initialized = FALSE;
 
     if (Engine2d->Gmc != NULL && Engine2d->StagingAlloc.CpuVa != NULL)
     {
         Ps4Gmc7GttFree(Engine2d->Gmc, &Engine2d->StagingAlloc);
+        if (Engine2d->StagingAlloc.CpuVa != NULL ||
+            Engine2d->StagingAlloc.Size != 0)
+        {
+            (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: 2D shutdown retained quarantined staging allocation\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
     }
+    Engine2d->Initialized = FALSE;
 
     (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -623,8 +731,8 @@ Ps4_2dPresentDisplayOnly(
             LONG ClipTop = (Dst->top < 0) ? 0 : Dst->top;
             LONG ClipRight = (Dst->right > (LONG)ScanoutWidth) ? (LONG)ScanoutWidth : Dst->right;
             LONG ClipBottom = (Dst->bottom > (LONG)ScanoutHeight) ? (LONG)ScanoutHeight : Dst->bottom;
-            LONG SrcX;
-            LONG SrcY;
+            LONGLONG SrcX;
+            LONGLONG SrcY;
             ULONG RectW;
             ULONG RectH;
 
@@ -635,12 +743,14 @@ Ps4_2dPresentDisplayOnly(
 
             RectW = (ULONG)(ClipRight - ClipLeft);
             RectH = (ULONG)(ClipBottom - ClipTop);
-            SrcX = MoveList[i].SourcePoint.x + (ClipLeft - Dst->left);
-            SrcY = MoveList[i].SourcePoint.y + (ClipTop - Dst->top);
+            SrcX = (LONGLONG)MoveList[i].SourcePoint.x +
+                   ((LONGLONG)ClipLeft - (LONGLONG)Dst->left);
+            SrcY = (LONGLONG)MoveList[i].SourcePoint.y +
+                   ((LONGLONG)ClipTop - (LONGLONG)Dst->top);
 
             if (SrcX >= 0 && SrcY >= 0 &&
-                ((ULONGLONG)(ULONG)SrcX + (ULONGLONG)RectW) <= (ULONGLONG)ScanoutWidth &&
-                ((ULONGLONG)(ULONG)SrcY + (ULONGLONG)RectH) <= (ULONGLONG)ScanoutHeight)
+                ((ULONGLONG)SrcX + (ULONGLONG)RectW) <= (ULONGLONG)ScanoutWidth &&
+                ((ULONGLONG)SrcY + (ULONGLONG)RectH) <= (ULONGLONG)ScanoutHeight)
             {
                 Status = Ps4_2dCopyGpuRectLocked(Engine2d,
                                                  ScanoutMcBase,
@@ -736,17 +846,26 @@ Ps4_2dPresentDisplayOnly(
         }
     }
 
+    if (LastFence != 0ULL && LastFence > Engine2d->ScanoutFence)
+        Engine2d->ScanoutFence = LastFence;
+
     /* Wait for final sDMA fence so scanout is updated and staging can be reused safely */
     if (NT_SUCCESS(Status) && LastFence != 0ULL)
     {
         Status = Ps4SdmaWaitFence(Engine2d->Sdma, LastFence, PS4_2D_PRESENT_TIMEOUT_MS);
+        if (NT_SUCCESS(Status) && Engine2d->ScanoutFence == LastFence)
+            Engine2d->ScanoutFence = 0;
     }
 
     Ps4_2dRecordSdmaStatusLocked(Engine2d, Status);
 
     if (!NT_SUCCESS(Status))
     {
+        BOOLEAN PublishedWorkMayRemain = (LastFence != 0ULL || Engine2d->StagingFence != 0ULL);
+
         (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
+        if (PublishedWorkMayRemain)
+            return (Status == STATUS_NOT_SUPPORTED) ? STATUS_DEVICE_NOT_READY : Status;
         InterlockedIncrement64(&Engine2d->CpuFallbacks);
         return STATUS_NOT_SUPPORTED;
     }
@@ -861,6 +980,8 @@ Ps4_2dExecuteBltEx(
 
             if (!NT_SUCCESS(Status))
             {
+                if (OutFence != NULL)
+                    *OutFence = Fence;
                 return Status;
             }
 
@@ -923,6 +1044,8 @@ Ps4_2dExecuteBltEx(
 
             if (!NT_SUCCESS(Status))
             {
+                if (OutFence != NULL)
+                    *OutFence = Fence;
                 return Status;
             }
 
@@ -983,6 +1106,8 @@ Ps4_2dExecuteBltEx(
 
                 if (!NT_SUCCESS(Status))
                 {
+                    if (OutFence != NULL)
+                        *OutFence = Fence;
                     return Status;
                 }
 
@@ -1036,27 +1161,58 @@ Ps4_2dExecuteBltEx(
                 }
                 else
                 {
-                    /* Sub-rectangle fill: pipeline per-row fills on sDMA, wait once at end */
-                    ULONGLONG RowAddr = DstMcAddr +
-                                        ((ULONGLONG)DstY * (ULONGLONG)DstPitchBytes) +
-                                        ((ULONGLONG)DstX * (ULONGLONG)Bpp);
-                    ULONG Row;
+                    PS4_SDMA_BATCH Batch;
+                    BOOLEAN BatchFallback = FALSE;
 
-                    Status = STATUS_SUCCESS;
-                    for (Row = 0UL; Row < Height; Row++)
+                    Status = Ps4SdmaBatchBegin(Sdma, &Batch);
+                    if (NT_SUCCESS(Status) && WaitMemGpuAddr != 0ULL)
                     {
-                        Status = Ps4SdmaFillWithWait(Sdma,
-                                                     RowAddr,
-                                                     FillColor32,
-                                                     (ULONG)RowBytes,
-                                                     (Row == 0UL) ? WaitMemGpuAddr : 0ULL,
-                                                     (Row == 0UL) ? WaitMemRef : 0UL,
-                                                     &Fence);
-                        if (!NT_SUCCESS(Status))
+                        Status = Ps4SdmaBatchPollMemGe(&Batch,
+                                                        WaitMemGpuAddr,
+                                                        WaitMemRef,
+                                                        TRUE);
+                    }
+                    if (NT_SUCCESS(Status))
+                    {
+                        Status = Ps4SdmaBatchFill2D(&Batch,
+                                                    DstMcAddr,
+                                                    DstPitchBytes,
+                                                    DstX,
+                                                    DstY,
+                                                    Width,
+                                                    Height,
+                                                    FillColor32,
+                                                    TRUE);
+                    }
+                    if (NT_SUCCESS(Status))
+                        Status = Ps4SdmaBatchCommit(&Batch, TRUE, &Fence);
+                    else if (Batch.Active)
+                        Ps4SdmaBatchAbort(&Batch);
+
+                    BatchFallback = (Status == STATUS_DEVICE_BUSY ||
+                                     Status == STATUS_BUFFER_TOO_SMALL);
+                    if (BatchFallback)
+                    {
+                        ULONGLONG RowAddr = DstMcAddr +
+                            ((ULONGLONG)DstY * (ULONGLONG)DstPitchBytes) +
+                            ((ULONGLONG)DstX * (ULONGLONG)Bpp);
+                        ULONG Row;
+
+                        Status = STATUS_SUCCESS;
+                        for (Row = 0UL; Row < Height; Row++)
                         {
-                            break;
+                            Status = Ps4SdmaFillWithWait(
+                                         Sdma,
+                                         RowAddr,
+                                         FillColor32,
+                                         (ULONG)RowBytes,
+                                         (Row == 0UL) ? WaitMemGpuAddr : 0ULL,
+                                         (Row == 0UL) ? WaitMemRef : 0UL,
+                                         &Fence);
+                            if (!NT_SUCCESS(Status))
+                                break;
+                            RowAddr += DstPitchBytes;
                         }
-                        RowAddr += DstPitchBytes;
                     }
                 }
 
@@ -1070,6 +1226,8 @@ Ps4_2dExecuteBltEx(
 
                 if (!NT_SUCCESS(Status))
                 {
+                    if (OutFence != NULL)
+                        *OutFence = Fence;
                     return Status;
                 }
 
@@ -1247,9 +1405,14 @@ Ps4_2dPresentBoEx(
                                      &StageUsedBytes,
                                      &Fence);
 
+    if (Fence != 0ULL && Fence > Engine2d->ScanoutFence)
+        Engine2d->ScanoutFence = Fence;
+
     if (NT_SUCCESS(Status) && (!Async || StageUsedBytes != 0ULL) && Fence != 0ULL)
     {
         Status = Ps4SdmaWaitFence(Engine2d->Sdma, Fence, PS4_2D_BLT_TIMEOUT_MS);
+        if (NT_SUCCESS(Status) && Engine2d->ScanoutFence == Fence)
+            Engine2d->ScanoutFence = 0;
     }
 
     Ps4_2dRecordSdmaStatusLocked(Engine2d, Status);
@@ -1265,13 +1428,10 @@ Ps4_2dPresentBoEx(
         InterlockedIncrement64(&Engine2d->PresentCalls);
         InterlockedIncrement64(&Engine2d->PresentRects);
         InterlockedExchangeAdd64(&Engine2d->BytesTransferred, (LONG64)TotalBytes);
-
-        if (OutFence != NULL)
-        {
-            *OutFence = Fence;
-        }
     }
 
+    if (OutFence != NULL)
+        *OutFence = Fence;
     (VOID)KeReleaseMutex(&Engine2d->Lock, FALSE);
     return Status;
 }

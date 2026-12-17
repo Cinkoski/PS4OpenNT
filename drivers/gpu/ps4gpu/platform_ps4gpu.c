@@ -887,6 +887,7 @@ typedef struct _PS4GPU_TEARDOWN_SYNC_CTX
 {
     PSOFTGPU_DEVICE Device;
     PPS4GPU_CONTEXT Context;
+    BOOLEAN Detach;
 } PS4GPU_TEARDOWN_SYNC_CTX, *PPS4GPU_TEARDOWN_SYNC_CTX;
 
 static BOOLEAN
@@ -897,11 +898,12 @@ Ps4GpuTeardownSyncRoutine(
     PPS4GPU_TEARDOWN_SYNC_CTX SyncCtx = (PPS4GPU_TEARDOWN_SYNC_CTX)SynchronizeContext;
 
     SyncCtx->Context->Hw.Ih.Enabled = FALSE;
-    SyncCtx->Device->PlatformContext = NULL;
+    if (SyncCtx->Detach)
+        SyncCtx->Device->PlatformContext = NULL;
     return TRUE;
 }
 
-static VOID
+static NTSTATUS
 Ps4GpuStopAndReleaseUvdProbe(
     _Inout_ PPS4GPU_CONTEXT Context,
     _In_ BOOLEAN SkipBar4)
@@ -921,7 +923,7 @@ Ps4GpuStopAndReleaseUvdProbe(
                 break;
             }
         if (!Allocated)
-            return;
+            return STATUS_SUCCESS;
     }
 
     __cpuid(CpuId, 1);
@@ -936,6 +938,14 @@ Ps4GpuStopAndReleaseUvdProbe(
     if (Status == STATUS_SUCCESS && Buffers->DmaState != Ps4UvdDmaStopped &&
         Buffers->DmaState != Ps4UvdDmaUnarmed)
         Status = STATUS_INVALID_DEVICE_STATE;
+    if (Status != STATUS_SUCCESS &&
+        Buffers->DmaState != Ps4UvdDmaStopped &&
+        Buffers->DmaState != Ps4UvdDmaUnarmed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: UVD cannot prove DMA stop (0x%08lx); halting before adapter teardown\n",
+                  (ULONG)Status);
+        KeBugCheckEx(0x116, (ULONG_PTR)Context, 'DVU4', (ULONG_PTR)Status, Buffers->DmaState);
+    }
     for (ULONG Index = 0; Status == STATUS_SUCCESS &&
          Index < PS4_HW_MAX_UVD_RESERVATIONS; ++Index)
     {
@@ -944,19 +954,23 @@ Ps4GpuStopAndReleaseUvdProbe(
             continue;
         Buffers->Workspace = Workspace;
         Status = Ps4UvdReleaseLiverpoolH264Workspace(Buffers, Workspace);
-        *Ps4GpuUvdOwnerDevice(Context, Index) = NULL;
-        *Ps4GpuUvdOwnerProcess(Context, Index) = NULL;
+        if (Status == STATUS_SUCCESS)
+        {
+            *Ps4GpuUvdOwnerDevice(Context, Index) = NULL;
+            *Ps4GpuUvdOwnerProcess(Context, Index) = NULL;
+        }
     }
     if (Status == STATUS_SUCCESS && Buffers->Gmc != NULL)
         Status = Ps4UvdReleaseLiverpoolBootBuffers(Buffers);
     if (Status != STATUS_SUCCESS)
     {
-        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: UVD cannot prove stop or release ownership (0x%08lx); halting before adapter teardown\n",
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: UVD stopped but backing release is quarantined (0x%08lx); retaining ownership\n",
                   (ULONG)Status);
-        KeBugCheckEx(0x116, (ULONG_PTR)Context, 'DVU4', (ULONG_PTR)Status, Buffers->DmaState);
+        return Status;
     }
     if (Started)
         Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: UVD stop verified\n");
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS
@@ -998,7 +1012,11 @@ Ps4GpuCloseUvdSessions(
     if (Requested == 0)
         return Status;
     if (Device == NULL || Status != STATUS_SUCCESS || Ps4GpuUvdActiveSessions(Context) == 0)
-        Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+    {
+        NTSTATUS ReleaseStatus = Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+        if (Status == STATUS_SUCCESS)
+            Status = ReleaseStatus;
+    }
     return Status;
 }
 
@@ -1008,6 +1026,7 @@ Ps4GpuCleanupContext(
 {
     PPS4GPU_CONTEXT Context;
     PDXGK_INTERFACE DxgkIf = NULL;
+    BOOLEAN IhWasInitialized;
     NTSTATUS Status;
 
     if (Device == NULL || Device->PlatformContext == NULL)
@@ -1016,19 +1035,27 @@ Ps4GpuCleanupContext(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
     Context->UvdEnabled = FALSE;
-    Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+    Status = Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
     KeReleaseMutex(&Context->UvdLock, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     Status = Ps4WddmDmaShutdown(&Context->WddmDma, &Context->Hw.Gfx, &Context->Hw.Sdma);
     if (!NT_SUCCESS(Status))
         return Status;
+    if (Context->Hw.Gmc.GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: stop blocked by GART quarantine\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     /*
      * Mask GPU interrupt generation in hardware BEFORE detaching PlatformContext
      * and synchronize with DIRQL ISR + drain queued DPCs so neither the ISR nor
      * Ps4IhDpc can touch Context or BAR5 MMIO after teardown begins.
      */
-    if (Context->Hw.Ih.Initialized)
+    IhWasInitialized = Context->Hw.Ih.Initialized;
+    if (IhWasInitialized)
         Ps4IhDisableInterrupts(&Context->Hw.Ih);
 
     if (Device->DxgkInterface.DxgkCbSynchronizeExecution != NULL &&
@@ -1049,20 +1076,63 @@ Ps4GpuCleanupContext(
 
         SyncCtx.Device = Device;
         SyncCtx.Context = Context;
-        (VOID)DxgkIf->DxgkCbSynchronizeExecution(DxgkIf->DeviceHandle,
-                                                 Ps4GpuTeardownSyncRoutine,
-                                                 &SyncCtx,
-                                                 0,
-                                                 &SyncRet);
+        SyncCtx.Detach = FALSE;
+        Status = DxgkIf->DxgkCbSynchronizeExecution(DxgkIf->DeviceHandle,
+                                                   Ps4GpuTeardownSyncRoutine,
+                                                   &SyncCtx,
+                                                   0,
+                                                   &SyncRet);
+        if (Status != STATUS_SUCCESS || !SyncRet)
+        {
+            Context->StartupDmaQuarantined = TRUE;
+            Ps4GpuLog(Ps4GpuLogError, "PS4GPU: stop could not synchronize the ISR\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+    else if (IhWasInitialized)
+    {
+        Context->StartupDmaQuarantined = TRUE;
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: stop has no ISR synchronization callback\n");
+        return STATUS_DEVICE_NOT_READY;
     }
 
-    /* Guarantee detach even if DxgkCbSynchronizeExecution was unavailable or failed */
+    /* Close ISR admission before draining DPCs and stopping the engines. */
     Context->Hw.Ih.Enabled = FALSE;
-    Device->PlatformContext = NULL;
     Device->PlatformDirectScanout = FALSE;
     Device->PlatformHardwarePointer = FALSE;
 
     KeFlushQueuedDpcs();
+    Ps4Dce8AttachIh(&Context->Dce8, NULL);
+
+    Status = Ps4HwShutdown(&Context->Hw);
+    if (!NT_SUCCESS(Status))
+    {
+        Context->StartupDmaQuarantined = TRUE;
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: stop retained hardware context (0x%08lx)\n", (ULONG)Status);
+        return Status;
+    }
+
+    if (DxgkIf != NULL)
+    {
+        PS4GPU_TEARDOWN_SYNC_CTX SyncCtx = {Device, Context, TRUE};
+        BOOLEAN SyncRet = FALSE;
+
+        Status = DxgkIf->DxgkCbSynchronizeExecution(DxgkIf->DeviceHandle,
+                                                   Ps4GpuTeardownSyncRoutine,
+                                                   &SyncCtx,
+                                                   0,
+                                                   &SyncRet);
+        if (Status != STATUS_SUCCESS || !SyncRet)
+        {
+            Device->PlatformContext = Context;
+            Context->StartupDmaQuarantined = TRUE;
+            Ps4GpuLog(Ps4GpuLogError, "PS4GPU: stop could not detach the ISR\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+    Device->PlatformContext = NULL;
+    KeFlushQueuedDpcs();
+
     if (Device->LocalMemory != NULL)
     {
         MmUnmapIoSpace(Device->LocalMemory, Device->LocalMemorySize);
@@ -1071,9 +1141,6 @@ Ps4GpuCleanupContext(
         Device->LocalMemoryPhysical.QuadPart = 0;
     }
 
-    Ps4Dce8AttachIh(&Context->Dce8, NULL);
-
-    Ps4HwShutdown(&Context->Hw);
     Ps4WddmDmaReleaseVidMmTransfer(&Context->WddmDma);
 #if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
     if (Context->NativeTableTracking != NULL)
@@ -1290,6 +1357,7 @@ Ps4GpuEnsureDriverRegistryValues(
     static const WCHAR OpenGlDriverNameWow[] = L"mesa_gallium.dll";
     static const ULONG OpenGlVersion = 1UL;
     static const ULONG OpenGlFlags = 2UL;
+    static const ULONG UvdEnableExperimental = 1UL;
     static const WCHAR InstalledDisplayDrivers[] = L"framebuf\0";
     static const ULONG VgaCompatible = 0UL;
     static const WCHAR UserModeDriverName[] =
@@ -1329,6 +1397,10 @@ Ps4GpuEnsureDriverRegistryValues(
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"OpenGLFlags", REG_DWORD,
                                          &OpenGlFlags, sizeof(OpenGlFlags)))
         Written++;
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UvdEnableExperimental", REG_DWORD,
+                                         &UvdEnableExperimental,
+                                         sizeof(UvdEnableExperimental)))
+        Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"InstalledDisplayDrivers", REG_MULTI_SZ,
                                          InstalledDisplayDrivers, sizeof(InstalledDisplayDrivers)))
         Written++;
@@ -1363,7 +1435,7 @@ Ps4GpuEnsureDriverRegistryValues(
 
     if (Written != 0UL)
     {
-        Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: populated %lu missing driver registry value(s) (OpenGLDriverName=ps4ogl.dll)\n",
+        Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: populated %lu missing driver registry value(s) (OpenGLDriverName=ps4ogl.dll, UvdEnableExperimental=1)\n",
                   Written);
     }
 }
@@ -2033,7 +2105,9 @@ Ps4GpuRunLiverpoolAliasAndStop(_In_ PVOID ProbeContext, _In_ ULONGLONG RingAddre
         if (NT_SUCCESS(Status))
             Status = Ps4UvdRunLiverpoolAliasEcho(Context->PciVendorId, (ULONG)CpuId[0],
                                                Buffers, RingAddress, Phase == 0 ? 0 : VmId);
-        Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+        NTSTATUS ReleaseStatus = Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+        if (Status == STATUS_SUCCESS)
+            Status = ReleaseStatus;
         if (!NT_SUCCESS(Status))
             return Status;
     }
@@ -2157,7 +2231,9 @@ Ps4GpuRunLiverpoolProbeCycle(
                                                   Context->Bar4IoBase, Context->Bar4IoSize, Buffers->DmaState);
         Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: UVD one-shot SRBM reset result=0x%08lx\n", (ULONG)Status);
     }
-    Ps4GpuStopAndReleaseUvdProbe(Context, SkipBar4);
+    const NTSTATUS ReleaseStatus = Ps4GpuStopAndReleaseUvdProbe(Context, SkipBar4);
+    if (Status == STATUS_SUCCESS)
+        Status = ReleaseStatus;
     return Status;
 }
 
@@ -2775,7 +2851,6 @@ Fail:
     return Status;
 }
 
-#ifdef PS4GPU_ENABLE_VIDMM_VRAM
 static VOID
 Ps4GpuQuarantineStartupDma(
     _Inout_ PPS4GPU_CONTEXT Context,
@@ -2793,7 +2868,6 @@ Ps4GpuQuarantineStartupDma(
     }
     Ps4GpuLog(Ps4GpuLogError, "PS4GPU: startup DMA quarantined (%s); hardware submissions disabled\n", Reason);
 }
-#endif
 
 NTSTATUS
 SoftGpuPlatformStartScanout(
@@ -2811,6 +2885,8 @@ SoftGpuPlatformStartScanout(
         return STATUS_INVALID_PARAMETER;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+    if (Context->Hw.Gmc.GartMdlInvalidationFailed && !Context->StartupDmaQuarantined)
+        Ps4GpuQuarantineStartupDma(Context, "GART invalidation unconfirmed");
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
     TransferProbe = Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"VidMmSdmaTransfer", 9);
 #endif
@@ -2951,6 +3027,8 @@ SoftGpuPlatformStartScanout(
                                              &Context->Hw.Gfx,
                                              &Context->Hw.Gfx3d,
                                              &Context->Hw.Ih);
+        if (Context->Hw.Gmc.GartMdlInvalidationFailed)
+            Ps4GpuQuarantineStartupDma(Context, "WDDM GART mapping unconfirmed");
         if (!NT_SUCCESS(WddmStatus))
         {
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4WddmDmaInit failed (0x%08lx), using software WDDM DMA\n",
@@ -2964,6 +3042,8 @@ SoftGpuPlatformStartScanout(
         !Ps4Gfx7StartupAdmissionBlocked(&Context->Hw.Gfx))
     {
         NTSTATUS SmokeStatus = Ps4Gfx3dSmokeTest(&Context->Hw.Gfx3d, NULL);
+        if (Context->Hw.Gmc.GartMdlInvalidationFailed)
+            Ps4GpuQuarantineStartupDma(Context, "GFX3D GART mapping unconfirmed");
         if (!NT_SUCCESS(SmokeStatus))
         {
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: StartScanout GFX3D smoke test returned 0x%08lx (render=0x%08lx compute=0x%08lx)\n",
@@ -3186,6 +3266,8 @@ Ps4GpuQuiesceForWarmRestart(_In_ PVOID OpaqueContext)
 
     Status = Ps4WddmDmaQuiesceForWarmRestart(&Context->WddmDma, &Context->Hw.Gfx,
                                             &Context->Hw.Sdma);
+    if (Status == STATUS_SUCCESS && Context->Hw.Gmc.GartMdlInvalidationFailed)
+        Status = STATUS_DEVICE_NOT_READY;
     Ps4GpuLog(Status == STATUS_SUCCESS ? Ps4GpuLogProbe : Ps4GpuLogError,
               "PS4GPU: warm restart MEC quiesce status=0x%08lx published=%u\n",
               (ULONG)Status, Context->Hw.Gfx.ComputeQueuePublished);
@@ -5056,11 +5138,22 @@ NTSTATUS
 SoftGpuPlatformStopScanout(
     _Inout_ PSOFTGPU_DEVICE Device)
 {
+    NTSTATUS Status;
+
     if (Device == NULL)
         return STATUS_SUCCESS;
 
     if (InterlockedCompareExchange(&Ps4WarmDmaSealed, 0, 0) != 0)
         return STATUS_DEVICE_NOT_READY;
+
+    if (Device->PlatformContext != NULL)
+    {
+        Status = Ps4_2dWaitScanoutFence(
+            &((PPS4GPU_CONTEXT)Device->PlatformContext)->Hw.Engine2d,
+            2000UL);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
 
     InterlockedExchange(&Device->ScanoutVBlankAvailable, 0);
     return Ps4GpuCleanupContext(Device);
@@ -5086,6 +5179,9 @@ SoftGpuPlatformSetPrimary(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (!Context->Dce8.Initialized)
         return STATUS_DEVICE_NOT_READY;
+    Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (!Visible)
     {
@@ -5098,6 +5194,7 @@ SoftGpuPlatformSetPrimary(
         KeReleaseSpinLock(&Device->ScanoutLock, OldIrql);
 
         if (!Context->StartupDmaQuarantined &&
+            Context->Hw.Engine2d.Initialized &&
             Context->Hw.Sdma.Initialized &&
             Context->ScanoutMcAddr != 0 &&
             ClearBytes != 0 &&
@@ -5112,7 +5209,10 @@ SoftGpuPlatformSetPrimary(
                                  (ULONG)ClearBytes,
                                  &Fence);
             if (NT_SUCCESS(Status))
-                return Ps4SdmaWaitFence(&Context->Hw.Sdma, Fence, 200UL);
+            {
+                Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
+                return Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+            }
         }
 
         if (Device->Scanout != NULL && ClearBytes != 0)
@@ -5224,6 +5324,7 @@ SoftGpuPlatformSetPrimary(
         }
 
         if (Context->WddmDma.Enabled &&
+            Context->Hw.Engine2d.Initialized &&
             Context->Hw.Sdma.Initialized &&
             Context->ScanoutMcAddr != 0 &&
             (Pitch & 3UL) == 0 &&
@@ -5263,7 +5364,8 @@ SoftGpuPlatformSetPrimary(
             if (NT_SUCCESS(Status))
             {
                 /* The source and fixed scanout remain in use until SDMA retires. */
-                Status = Ps4SdmaWaitFence(&Context->Hw.Sdma, Fence, 200UL);
+                Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
+                Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
                 if (NT_SUCCESS(Status))
                     Ps4WddmDmaKickRetire(&Context->WddmDma);
                 return Status;
@@ -5383,12 +5485,15 @@ SoftGpuPlatformPresentDisplayOnly(
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Fall back to CPU composite path when software cursor compositing is required */
-    if (!Device->PlatformHardwarePointer)
-        return STATUS_NOT_SUPPORTED;
-
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (!Context->Dce8.Initialized)
+        return STATUS_NOT_SUPPORTED;
+    Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Fall back to CPU composite path when software cursor compositing is required */
+    if (!Device->PlatformHardwarePointer)
         return STATUS_NOT_SUPPORTED;
 
     /*
@@ -5492,6 +5597,8 @@ SoftGpuPlatformPresentDisplayOnly(
                                           PresentDisplayOnly->pDirtyRect);
         if (NT_SUCCESS(Status))
             return STATUS_SUCCESS;
+        if (Status != STATUS_NOT_SUPPORTED)
+            return Status;
     }
 
     /*
@@ -5569,7 +5676,7 @@ SoftGpuPlatformPresentDisplayOnly(
         return STATUS_SUCCESS;
     }
 
-    /* Any hardware/staging failure seamlessly falls back to softgpu's CPU path */
+    /* Delegate unsupported acceleration to softgpu's CPU path. */
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -5983,10 +6090,10 @@ SoftGpuPlatformNotifyAcpiEvent(
 }
 #endif
 
-static VOID
+static NTSTATUS
 Ps4GpuCloseLiveUvd(PPS4GPU_CONTEXT Context)
 {
-    Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
+    return Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
 }
 
 static NTSTATUS
@@ -6057,7 +6164,7 @@ Ps4GpuStartLiveUvd(PPS4GPU_CONTEXT Context, ULONG CpuSignature,
     {
         if (StartedBoot || Buffers->DmaState == Ps4UvdDmaDrainRequired ||
             Buffers->DmaState == Ps4UvdDmaStopUnproven)
-            Ps4GpuCloseLiveUvd(Context);
+            (VOID)Ps4GpuCloseLiveUvd(Context);
         else
             Buffers->Workspace = NULL;
     }
@@ -6127,7 +6234,14 @@ Ps4GpuDispatchLiveUvd(PPS4GPU_CONTEXT Context, const DXGKARG_ESCAPE *Escape, HAN
         else if (Status == STATUS_SUCCESS && Header->Status == STATUS_SUCCESS && !Frame)
         {
             if (Ps4GpuUvdActiveSessions(Context) == 1)
-                Ps4GpuCloseLiveUvd(Context);
+            {
+                NTSTATUS CloseStatus = Ps4GpuCloseLiveUvd(Context);
+                if (!NT_SUCCESS(CloseStatus))
+                {
+                    Header->Status = CloseStatus;
+                    Status = CloseStatus;
+                }
+            }
             else
             {
                 PS4_UVD_SESSION_COMMAND Scratch;
@@ -6141,11 +6255,22 @@ Ps4GpuDispatchLiveUvd(PPS4GPU_CONTEXT Context, const DXGKARG_ESCAPE *Escape, HAN
                     *Ps4GpuUvdOwnerProcess(Context, Slot) = NULL;
                 }
                 else
-                    Ps4GpuCloseLiveUvd(Context);
+                {
+                    NTSTATUS CloseStatus = Ps4GpuCloseLiveUvd(Context);
+                    if (!NT_SUCCESS(CloseStatus))
+                        Status = CloseStatus;
+                }
             }
         }
         else if (Frame && Owns && Context->UvdBoot.DmaState == Ps4UvdDmaDrainRequired)
-            Ps4GpuCloseLiveUvd(Context);
+        {
+            NTSTATUS CloseStatus = Ps4GpuCloseLiveUvd(Context);
+            if (!NT_SUCCESS(CloseStatus))
+            {
+                Header->Status = CloseStatus;
+                Status = CloseStatus;
+            }
+        }
         else if (Frame && Status == STATUS_SUCCESS && Header->Status == STATUS_NOT_SUPPORTED)
             Header->Status = STATUS_DEVICE_NOT_READY;
         if (Frame && Context->UvdBoot.DmaState == Ps4UvdDmaArmed)
@@ -6331,6 +6456,35 @@ SoftGpuPlatformEscape(
     ScreenWidth = Device->Width ? Device->Width : Context->Dce8.ActiveWidth;
     ScreenHeight = Device->Height ? Device->Height : Context->Dce8.ActiveHeight;
     ScreenPitch = Device->ScanoutPitch ? Device->ScanoutPitch : Context->Dce8.ActivePitchBytes;
+
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_PRESENT_BO)
+    {
+        NTSTATUS Status;
+
+        if (!ExAcquireRundownProtection(&Device->ScanoutRundown))
+            return STATUS_DELETE_PENDING;
+        Status = KeWaitForSingleObject(&Device->ScanoutMutex,
+                                       Executive, KernelMode, FALSE, NULL);
+        if (NT_SUCCESS(Status))
+        {
+            if (InterlockedCompareExchange(&Device->Stopped, 0, 0) != 0)
+                Status = STATUS_DELETE_PENDING;
+            else
+                Status = Ps4HwHandleEscape(&Context->Hw,
+                                           NULL,
+                                           Escape->hDevice,
+                                           PsGetCurrentProcessId(),
+                                           DisplayCaps,
+                                           ScreenWidth,
+                                           ScreenHeight,
+                                           ScreenPitch,
+                                           Escape->pPrivateDriverData,
+                                           Escape->PrivateDriverDataSize);
+            KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+        }
+        ExReleaseRundownProtection(&Device->ScanoutRundown);
+        return Status;
+    }
 
     return Ps4HwHandleEscape(&Context->Hw,
                              NULL,
@@ -8265,7 +8419,7 @@ SoftGpuPlatformDpcRoutine(
         return;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
-    if (Context->Hw.Ih.Initialized)
+    if (Context->Hw.Ih.Initialized && Context->Hw.Ih.Enabled)
         Vsync = Ps4IhDpc(&Context->Hw.Ih);
 
     if (Vsync)
