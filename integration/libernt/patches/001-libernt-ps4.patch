@@ -3650,8 +3650,102 @@ index 2b7196149d6..798604fd562 100644
      Context = Adapter->PagingSystemContext;
      Device = Adapter->PagingSystemDevice;
      if (Context != NULL)
+diff --git a/drivers/directx/dxgkrnl/context_order.c b/drivers/directx/dxgkrnl/context_order.c
+index 5a8dadbc51f..5dc97a63932 100644
+--- a/drivers/directx/dxgkrnl/context_order.c
++++ b/drivers/directx/dxgkrnl/context_order.c
+@@ -20,6 +20,22 @@
+ #define DXGK_CONTEXT_ORDER_MAX_RETIRE_SIGNALS   4
+ 
+ typedef struct _DXGK_CONTEXT_ORDER_OPERATION DXGK_CONTEXT_ORDER_OPERATION, *PDXGK_CONTEXT_ORDER_OPERATION;
++static volatile LONG DxgkpContextOrderPendingCompletions;
++static volatile LONG DxgkpContextOrderWorkerStage;
++
++ULONG
++DxgkContextOrderGetPendingCompletions(
++    VOID)
++{
++    return (ULONG)InterlockedCompareExchange(&DxgkpContextOrderPendingCompletions, 0, 0);
++}
++
++ULONG
++DxgkContextOrderGetWorkerStage(
++    VOID)
++{
++    return (ULONG)InterlockedCompareExchange(&DxgkpContextOrderWorkerStage, 0, 0);
++}
+ 
+ typedef struct _DXGK_CONTEXT_ORDER_MARKER
+ {
+@@ -285,6 +301,7 @@ DxgkpContextOrderReleaseCompletion(
+ {
+     PVOID CallbackContext = Operation->Payload;
+ 
++    InterlockedDecrement(&DxgkpContextOrderPendingCompletions);
+     Operation->Payload = NULL;
+     if (CallbackContext != NULL && Operation->CompletionReleaseRoutine != NULL)
+     {
+@@ -427,22 +444,26 @@ static VOID NTAPI DxgkpContextOrderWorker(_In_ PVOID Parameter)
+     ULONG WakeIndex;
+ 
+ ContinueWorker:
++    InterlockedExchange(&DxgkpContextOrderWorkerStage, 60);
+     (VOID)KeWaitForSingleObject(&Context->StreamAdmissionMutex, Executive, KernelMode, FALSE, NULL);
+     Status = DxgkpContextOrderCaptureInterface(Context, FALSE, &Interface);
+     if (!NT_SUCCESS(Status))
+         goto ReleaseWorker;
+     for (;;)
+     {
++        InterlockedExchange(&DxgkpContextOrderWorkerStage, 61);
+         Status = DxgkpContextOrderDrainRetirements(Context, &Interface);
+         if (!NT_SUCCESS(Status))
+             break;
+         if (DxgkpContextOrderCompleteOneWork(Context, &Interface))
+             continue;
++        InterlockedExchange(&DxgkpContextOrderWorkerStage, 62);
+         if (DxgkpContextOrderResubmitOneWork(Context))
+             break;
+         RtlZeroMemory(&Snapshot, sizeof(Snapshot));
+         Snapshot.Size = DXGMMS2_CONTEXT_STREAM_SNAPSHOT_V1_SIZE;
+         Snapshot.Version = DXGMMS2_CONTEXT_STREAM_VERSION_1;
++        InterlockedExchange(&DxgkpContextOrderWorkerStage, 63);
+         Status = Interface.QueryContextStream(Interface.AdapterHandle, Context->Mms2ContextStream, &Snapshot);
+         if (!NT_SUCCESS(Status) || Snapshot.LastSubmittedSequence == Snapshot.LastAdmittedSequence)
+             break;
+@@ -473,6 +494,7 @@ ContinueWorker:
+         Action.Size = DXGMMS2_CONTEXT_ACTION_V1_SIZE;
+         Action.Version = DXGMMS2_CONTEXT_STREAM_VERSION_1;
+         Status = Interface.ClaimNextAction(Interface.AdapterHandle, Context->Mms2ContextStream, &Action);
++        InterlockedExchange(&DxgkpContextOrderWorkerStage, 64);
+         /* A pending signal has no claim until its preceding work completes. */
+         if (Status != STATUS_SUCCESS)
+             break;
+@@ -505,6 +527,7 @@ ContinueWorker:
+         }
+         if (Operation->Type == DXGK_CONTEXT_ORDER_TYPE_COMPLETION)
+         {
++            InterlockedExchange(&DxgkpContextOrderWorkerStage, 65);
+             if (Action.Type != Dxgmms2ContextActionSignal ||
+                 Operation->Payload == NULL ||
+                 Operation->CompletionRoutine == NULL)
+@@ -590,6 +613,7 @@ ContinueWorker:
+     }
+ 
+ ReleaseWorker:
++    InterlockedExchange(&DxgkpContextOrderWorkerStage, 0);
+     KeReleaseMutex(&Context->StreamAdmissionMutex, FALSE);
+     if (InterlockedCompareExchange(&Context->StreamWorkerQueued, 0, 1) == 1)
+     {
+@@ -1063,6 +1087,7 @@ DxgkContextOrderAdmitCompletion(
+                     DxgkpContextOrderReleaseCompletion);
+     if (Operation == NULL)
+         return STATUS_INSUFFICIENT_RESOURCES;
++    InterlockedIncrement(&DxgkpContextOrderPendingCompletions);
+     Operation->CompletionRoutine = CompletionRoutine;
+     Operation->CompletionReleaseRoutine = ReleaseRoutine;
+ 
 diff --git a/drivers/directx/dxgkrnl/d3dkmt.c b/drivers/directx/dxgkrnl/d3dkmt.c
-index bce7bf91ffd..d587957f9a2 100644
+index bce7bf91ffd..e15ad5f4f0e 100644
 --- a/drivers/directx/dxgkrnl/d3dkmt.c
 +++ b/drivers/directx/dxgkrnl/d3dkmt.c
 @@ -36,7 +36,9 @@
@@ -3836,7 +3930,123 @@ index bce7bf91ffd..d587957f9a2 100644
          case RxgkPublicOutputDuplPresentToHwQueue:
              return STATUS_INVALID_PARAMETER;
  
-@@ -13784,6 +13905,9 @@ DxgkpDispatchBufferedIoctlWorker(
+@@ -12477,6 +12598,15 @@ typedef struct _DXGKP_KMT_INFLIGHT
+     ULONG       Operation;
+     ULONGLONG   Enter100ns;
+     ULONG       ReportedSeconds;
++    ULONG       Stage;
++    ULONG       PresentLimit;
++    ULONG       PresentReserved;
++    ULONG       PresentQueueCount;
++    ULONG       MmioQueueCount;
++    ULONG       VsyncQueued;
++    ULONG       VsyncPending;
++    ULONG       VblankGap;
++    ULONG       HeadFlipInterval;
+ } DXGKP_KMT_INFLIGHT;
+ static DXGKP_KMT_INFLIGHT DxgkpKmtInFlight[DXGKP_KMT_INFLIGHT_SLOTS];
+ 
+@@ -12498,6 +12628,15 @@ DxgkpKmtEnterInFlight(
+         Slot->IoControlCode = IoControlCode;
+         Slot->Operation = Operation;
+         Slot->ReportedSeconds = 0;
++        Slot->Stage = 0;
++        Slot->PresentLimit = 0;
++        Slot->PresentReserved = 0;
++        Slot->PresentQueueCount = 0;
++        Slot->MmioQueueCount = 0;
++        Slot->VsyncQueued = 0;
++        Slot->VsyncPending = 0;
++        Slot->VblankGap = 0;
++        Slot->HeadFlipInterval = 0;
+         KeMemoryBarrier();
+         Slot->Enter100ns = KeQueryInterruptTime();
+         return Slot;
+@@ -12519,6 +12658,58 @@ DxgkKmtIoctlsInFlight(VOID)
+ }
+ 
+ /* DISPATCH_LEVEL, from the TDR tick. */
++VOID
++DxgkKmtSetInFlightStage(
++    _In_ ULONG Stage)
++{
++    PETHREAD Thread = PsGetCurrentThread();
++    ULONG Index;
++
++    for (Index = 0; Index < DXGKP_KMT_INFLIGHT_SLOTS; Index++)
++    {
++        DXGKP_KMT_INFLIGHT *Slot = &DxgkpKmtInFlight[Index];
++
++        if (InterlockedCompareExchangePointer(&Slot->Thread, NULL, NULL) == Thread)
++        {
++            InterlockedExchange((PLONG)&Slot->Stage, (LONG)Stage);
++            return;
++        }
++    }
++}
++
++VOID
++DxgkKmtSetInFlightPresentState(
++    _In_ ULONG Limit,
++    _In_ ULONG Reserved,
++    _In_ ULONG QueueCount,
++    _In_ ULONG MmioCount,
++    _In_ ULONG VsyncQueued,
++    _In_ ULONG VsyncPending,
++    _In_ ULONG VblankGap,
++    _In_ ULONG HeadFlipInterval)
++{
++    PETHREAD Thread = PsGetCurrentThread();
++    ULONG Index;
++
++    for (Index = 0; Index < DXGKP_KMT_INFLIGHT_SLOTS; Index++)
++    {
++        DXGKP_KMT_INFLIGHT *Slot = &DxgkpKmtInFlight[Index];
++
++        if (InterlockedCompareExchangePointer(&Slot->Thread, NULL, NULL) == Thread)
++        {
++            InterlockedExchange((PLONG)&Slot->PresentLimit, (LONG)Limit);
++            InterlockedExchange((PLONG)&Slot->PresentReserved, (LONG)Reserved);
++            InterlockedExchange((PLONG)&Slot->PresentQueueCount, (LONG)QueueCount);
++            InterlockedExchange((PLONG)&Slot->MmioQueueCount, (LONG)MmioCount);
++            InterlockedExchange((PLONG)&Slot->VsyncQueued, (LONG)VsyncQueued);
++            InterlockedExchange((PLONG)&Slot->VsyncPending, (LONG)VsyncPending);
++            InterlockedExchange((PLONG)&Slot->VblankGap, (LONG)VblankGap);
++            InterlockedExchange((PLONG)&Slot->HeadFlipInterval, (LONG)HeadFlipInterval);
++            return;
++        }
++    }
++}
++
+ VOID
+ DxgkKmtReportStuckIoctls(
+     _In_ ULONGLONG Now100ns)
+@@ -12537,8 +12728,22 @@ DxgkKmtReportStuckIoctls(
+         if (Seconds < DXGKP_KMT_STUCK_SECONDS || Seconds < Slot->ReportedSeconds + 30)
+             continue;
+         Slot->ReportedSeconds = Seconds;
+-        DXGKRNL_ERR("DxgkKmt: ioctl 0x%08lx op=%lu on thread %p pid=%p in flight for %lu s\n",
+-                    Slot->IoControlCode, Slot->Operation, Slot->Thread, Slot->ProcessId, Seconds);
++        DXGKRNL_ERR("DxgkKmt: ioctl 0x%08lx op=%lu stage=%lu worker=%lu mmio=%lu order_pending=%lu order_worker=%lu limit=%lu/%lu queued=%lu mmio_queued=%lu vsync=%lu/%lu vblank_gap=%lu flip=%lu on thread %p pid=%p in flight for %lu s\n",
++                    Slot->IoControlCode, Slot->Operation,
++                    InterlockedCompareExchange((PLONG)&Slot->Stage, 0, 0),
++                    DxgkPresentGetWorkerStage(),
++                    DxgkPresentGetMmioFlipWorkerStage(),
++                    DxgkContextOrderGetPendingCompletions(),
++                    DxgkContextOrderGetWorkerStage(),
++                    InterlockedCompareExchange((PLONG)&Slot->PresentLimit, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->PresentReserved, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->PresentQueueCount, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->MmioQueueCount, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->VsyncQueued, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->VsyncPending, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->VblankGap, 0, 0),
++                    InterlockedCompareExchange((PLONG)&Slot->HeadFlipInterval, 0, 0),
++                    Slot->Thread, Slot->ProcessId, Seconds);
+     }
+ }
+ 
+@@ -13784,6 +13989,9 @@ DxgkpDispatchBufferedIoctlWorker(
                  }
              }
  
@@ -3846,7 +4056,7 @@ index bce7bf91ffd..d587957f9a2 100644
              {
                  D3DDDIGPUVIRTUALADDRESS_PROTECTION_TYPE Protection;
                  NTSTATUS FlushStatus;
-@@ -13915,12 +14039,6 @@ DxgkpDispatchBufferedIoctlWorker(
+@@ -13915,12 +14123,6 @@ DxgkpDispatchBufferedIoctlWorker(
                  return Status;
              }
              Status = DxgkGpuVaFree(ProcessRecord, pFree->BaseAddress, pFree->Size);
@@ -3859,7 +4069,7 @@ index bce7bf91ffd..d587957f9a2 100644
              DxgkDereferenceProcessRecord(ProcessRecord);
              DxgkDereferenceAdapter(Adapter);
              return Status;
-@@ -16224,6 +16342,24 @@ DxgkDispatchDeviceControl(
+@@ -16224,6 +16426,24 @@ DxgkDispatchDeviceControl(
  
      switch (Stack->Parameters.DeviceIoControl.IoControlCode)
      {
@@ -3884,8 +4094,109 @@ index bce7bf91ffd..d587957f9a2 100644
          case IOCTL_DXGKRNL_GET_LEGACY_FULL_INIT_ENTRY:
          case IOCTL_DXGKRNL_GET_DOD_INIT_ENTRY:
          case IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY:
+diff --git a/drivers/directx/dxgkrnl/display.c b/drivers/directx/dxgkrnl/display.c
+index 9eb9309572c..2d60c1208a8 100644
+--- a/drivers/directx/dxgkrnl/display.c
++++ b/drivers/directx/dxgkrnl/display.c
+@@ -4689,6 +4689,27 @@ DxgkDisplayPresentRect(
+     return DxgkpPresentShadowFbInternal(Adapter, DirtyRect, "dod");
+ }
+ 
++static BOOLEAN
++DxgkpPresentTimerNeedsSyntheticVblank(
++    _In_ BOOLEAN QueueWaiting,
++    _In_ LONG64 NowQpc,
++    _In_ LONG64 LastVblankQpc,
++    _In_ LONG64 Frequency,
++    _In_ ULONG StaleMs)
++{
++    ULONGLONG Delta;
++
++    if (!QueueWaiting || Frequency <= 0 || StaleMs == 0)
++        return FALSE;
++    if (LastVblankQpc == 0 || NowQpc <= LastVblankQpc)
++        return TRUE;
++
++    Delta = (ULONGLONG)(NowQpc - LastVblankQpc);
++    if (Delta > MAXULONGLONG / 1000ULL)
++        return TRUE;
++    return (Delta * 1000ULL) / (ULONGLONG)Frequency >= StaleMs;
++}
++
+ static VOID
+ NTAPI
+ DxgkpPresentTimerDpc(
+@@ -4698,6 +4719,10 @@ DxgkpPresentTimerDpc(
+     _In_opt_ PVOID SystemArgument2)
+ {
+     PDXGKRNL_ADAPTER Adapter = (PDXGKRNL_ADAPTER)DeferredContext;
++    PDXGKRNL_PRESENT_QUEUE Queues;
++    LARGE_INTEGER Frequency, Now;
++    ULONG Index;
++    BOOLEAN DisplayOnly;
+ 
+     UNREFERENCED_PARAMETER(Dpc);
+     UNREFERENCED_PARAMETER(SystemArgument1);
+@@ -4710,9 +4735,46 @@ DxgkpPresentTimerDpc(
+ 
+     /* Display-only miniports need a software VBlank source when they expose no
+      * CRTC interrupt.  This timer represents the primary scanout cadence. */
+-    if (Adapter->MiniportContext != NULL && Adapter->MiniportContext->IsDisplayOnlyDriver)
++    DisplayOnly = Adapter->MiniportContext != NULL &&
++                  Adapter->MiniportContext->IsDisplayOnlyDriver;
++    if (DisplayOnly)
++    {
+         DxgkpNotifyVSync(Adapter, 0);
++        return;
++    }
++
++    if (Adapter->PresentQueues == NULL || Adapter->PresentQueueCount == 0)
++        return;
++
++    Now = KeQueryPerformanceCounter(&Frequency);
++    if (Frequency.QuadPart <= 0)
++        return;
++    Queues = (PDXGKRNL_PRESENT_QUEUE)Adapter->PresentQueues;
++    for (Index = 0; Index < Adapter->PresentQueueCount; ++Index)
++    {
++        PDXGKRNL_PRESENT_QUEUE Queue = &Queues[Index];
++        KIRQL OldIrql;
++        BOOLEAN QueueWaiting;
++        LONG64 LastVblank;
++
++        KeAcquireSpinLock(&Queue->QueueLock, &OldIrql);
++        QueueWaiting = Queue->Count != 0;
++        KeReleaseSpinLock(&Queue->QueueLock, OldIrql);
++        if (!QueueWaiting)
++            continue;
+ 
++        LastVblank = InterlockedCompareExchange64(&Queue->LastVBlankQpc, 0, 0);
++        if (DxgkpPresentTimerNeedsSyntheticVblank(
++                QueueWaiting,
++                Now.QuadPart,
++                LastVblank,
++                Frequency.QuadPart,
++                25))
++        {
++            DxgkpNotifyVSync(Adapter,
++                            (D3DDDI_VIDEO_PRESENT_SOURCE_ID)Index);
++        }
++    }
+ }
+ 
+ /* ========================================================================
+@@ -4741,8 +4803,7 @@ DxgkpStartPresentTimer(
+         return;
+     }
+ 
+-    if (Adapter->MiniportContext != NULL &&
+-        Adapter->MiniportContext->IsDisplayOnlyDriver)
++    if (Adapter->MiniportContext != NULL)
+     {
+         KeInitializeTimer(&Adapter->PresentTimer);
+         KeInitializeDpc(&Adapter->PresentDpc, DxgkpPresentTimerDpc, Adapter);
 diff --git a/drivers/directx/dxgkrnl/dma.c b/drivers/directx/dxgkrnl/dma.c
-index 3ccff40b1d2..bee78dddebd 100644
+index 3ccff40b1d2..06d501dde59 100644
 --- a/drivers/directx/dxgkrnl/dma.c
 +++ b/drivers/directx/dxgkrnl/dma.c
 @@ -289,6 +289,8 @@ DxgkRender(
@@ -3954,6 +4265,72 @@ index 3ccff40b1d2..bee78dddebd 100644
      }
  
      if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
+@@ -1312,6 +1314,7 @@ DxgkpPresent(
+ 
+     PAGED_CODE();
+ 
++    DxgkKmtSetInFlightStage(1);
+     if (pPresent == NULL)
+         return STATUS_INVALID_PARAMETER;
+ 
+@@ -1343,6 +1346,7 @@ DxgkpPresent(
+             return STATUS_INVALID_PARAMETER;
+         }
+     }
++    DxgkKmtSetInFlightStage(2);
+ 
+     Entry.Context = Context;
+     Entry.Device = Device;
+@@ -1358,6 +1362,7 @@ DxgkpPresent(
+         DxgkpReleasePresentEntry(&Entry);
+         return Status;
+     }
++    DxgkKmtSetInFlightStage(3);
+ 
+     /* --- Build the present entry ---------------------------------------- */
+ 
+@@ -1566,6 +1571,7 @@ DxgkpPresent(
+             return Status;
+         }
+     }
++    DxgkKmtSetInFlightStage(4);
+ 
+     if (Entry.hDestination != 0)
+     {
+@@ -1584,6 +1590,7 @@ DxgkpPresent(
+                 return Status;
+             }
+         }
++        DxgkKmtSetInFlightStage(5);
+     }
+ 
+     /* A hidden, minimized, or empty window has no destination pixels. Query
+@@ -1622,6 +1629,7 @@ DxgkpPresent(
+             DxgkpReleasePresentEntry(&Entry);
+             return Status;
+         }
++        DxgkKmtSetInFlightStage(6);
+         if (!Adapter->MiniportContext->IsDisplayOnlyDriver &&
+             DXGK_CB_FULL(Adapter, DxgkDdiPresent) != NULL)
+         {
+@@ -1640,6 +1648,7 @@ DxgkpPresent(
+             }
+             WindowTargetIssued = TRUE;
+         }
++        DxgkKmtSetInFlightStage(7);
+     }
+ 
+     if (Entry.Type == DxgkPresentTypeBlt && !WindowTargetIssued && pPresent->Flags.RedirectedBlt &&
+@@ -1780,7 +1789,9 @@ DxgkpPresent(
+ 
+     /* --- Submit to the present queue ----------------------------------- */
+ 
++    DxgkKmtSetInFlightStage(8);
+     Status = DxgkpQueuePresent(Adapter, &Entry, &PresentId);
++    DxgkKmtSetInFlightStage(14);
+ 
+     if (!NT_SUCCESS(Status) && Status != STATUS_DEVICE_BUSY)
+     {
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl.c b/drivers/directx/dxgkrnl/dxgkrnl.c
 index b8595ee1856..ad9cb7876e6 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl.c
@@ -3991,7 +4368,7 @@ index b8595ee1856..ad9cb7876e6 100644
      PresentResetStarted = TRUE;
      SchedulerStatus = VidSchPrepareAdapterReset(Adapter);
 diff --git a/drivers/directx/dxgkrnl/dxgkrnl_private.h b/drivers/directx/dxgkrnl/dxgkrnl_private.h
-index 338b1cf206f..9fd3a2c8624 100644
+index 338b1cf206f..44e1ceed26b 100644
 --- a/drivers/directx/dxgkrnl/dxgkrnl_private.h
 +++ b/drivers/directx/dxgkrnl/dxgkrnl_private.h
 @@ -260,6 +260,7 @@ typedef struct _DXGKRNL_DMA_BUFFER
@@ -4427,6 +4804,19 @@ index 338b1cf206f..9fd3a2c8624 100644
      _In_ PDXGKRNL_SUBMIT_DMA_BUFFER Entry);
  
  NTSTATUS
+@@ -5163,6 +5258,12 @@ NTAPI
+ DxgkDebugInit(VOID);
+ 
+ VOID DxgkDumpRecentKmtIoctls(VOID);
++VOID DxgkKmtSetInFlightStage(_In_ ULONG Stage);
++VOID DxgkKmtSetInFlightPresentState(_In_ ULONG Limit, _In_ ULONG Reserved, _In_ ULONG QueueCount, _In_ ULONG MmioCount, _In_ ULONG VsyncQueued, _In_ ULONG VsyncPending, _In_ ULONG VblankGap, _In_ ULONG HeadFlipInterval);
++ULONG DxgkPresentGetWorkerStage(VOID);
++ULONG DxgkPresentGetMmioFlipWorkerStage(VOID);
++ULONG DxgkContextOrderGetPendingCompletions(VOID);
++ULONG DxgkContextOrderGetWorkerStage(VOID);
+ VOID DxgkKmtReportStuckIoctls(_In_ ULONGLONG Now100ns);
+ BOOLEAN DxgkKmtIoctlsInFlight(VOID);
+ VOID DxgkVidMmNoteApertureOp(_In_ PDXGKRNL_ADAPTER Adapter, _In_ BOOLEAN Map, _In_ ULONG SegmentId, _In_ ULONGLONG OffsetInPages, _In_ ULONGLONG Pages, _In_opt_ HANDLE hAllocation, _In_opt_ PVOID Allocation);
 diff --git a/drivers/directx/dxgkrnl/dxgmms2_client.c b/drivers/directx/dxgkrnl/dxgmms2_client.c
 index a3dbf908ac4..db6e39fe90b 100644
 --- a/drivers/directx/dxgkrnl/dxgmms2_client.c
@@ -7678,10 +8068,45 @@ index 6a0dd7cbc4e..f4b89376375 100644
 -
  /* EOF */
 diff --git a/drivers/directx/dxgkrnl/present.c b/drivers/directx/dxgkrnl/present.c
-index e4bcaa9f307..7ace35e0b44 100644
+index e4bcaa9f307..4d47684aefe 100644
 --- a/drivers/directx/dxgkrnl/present.c
 +++ b/drivers/directx/dxgkrnl/present.c
-@@ -2539,6 +2539,15 @@ DxgkpCaptureDesktop(
+@@ -86,6 +86,34 @@ typedef struct _DXGKRNL_VBLANK_WAITER
+ static VOID NTAPI DxgkpVSyncWorker(_In_ PVOID Context);
+ static VOID DxgkpDeliverMpoPostPresent(_In_ PDXGKRNL_ADAPTER Adapter, _Inout_ PDXGKRNL_PRESENT_QUEUE Queue);
+ static NTSTATUS DxgkpExecuteFullPresent(_In_ PDXGKRNL_ADAPTER Adapter, _In_ PDXGKRNL_PRESENT_ENTRY Entry);
++static volatile LONG DxgkpPresentWorkerStage;
++static PVOID volatile DxgkpPresentWorkerThread;
++static volatile LONG DxgkpMmioFlipWorkerStage;
++
++static VOID
++DxgkpSetPresentWorkerStage(
++    _In_ ULONG Stage)
++{
++    if (InterlockedCompareExchangePointer(&DxgkpPresentWorkerThread, NULL, NULL) ==
++        PsGetCurrentThread())
++    {
++        InterlockedExchange(&DxgkpPresentWorkerStage, (LONG)Stage);
++    }
++}
++
++ULONG
++DxgkPresentGetWorkerStage(
++    VOID)
++{
++    return (ULONG)InterlockedCompareExchange(&DxgkpPresentWorkerStage, 0, 0);
++}
++
++ULONG
++DxgkPresentGetMmioFlipWorkerStage(
++    VOID)
++{
++    return (ULONG)InterlockedCompareExchange(&DxgkpMmioFlipWorkerStage, 0, 0);
++}
+ static NTSTATUS DxgkpSelectPresentNode(_In_ PDXGKRNL_ADAPTER Adapter, _In_ DXGKRNL_PRESENT_TYPE PresentType, _Out_ PULONG OutNode);
+ static NTSTATUS DxgkpSelectCddPresentEngine(_In_ PDXGKRNL_ADAPTER Adapter, _Out_ PULONG OutNode, _Out_ PUINT OutEngineAffinity);
+ static NTSTATUS NTAPI DxgkpExecuteOrderedMmioFlip(_Inout_ PVOID CallbackContext);
+@@ -2539,6 +2567,15 @@ DxgkpCaptureDesktop(
          Capture->Flags = DXGK_DESKTOP_CAPTURE_NEEDS_COMPOSITOR;
          goto Cleanup;
      }
@@ -7697,7 +8122,7 @@ index e4bcaa9f307..7ace35e0b44 100644
      if (SharedSurface.PrimaryAllocation == NULL ||
          SharedSurface.PrimaryWidth < Capture->Width ||
          SharedSurface.PrimaryHeight < Capture->Height ||
-@@ -4201,7 +4210,7 @@ DxgkpPresentAcquireDmaPass(
+@@ -4201,7 +4238,7 @@ DxgkpPresentAcquireDmaPass(
          PresentAllocationInfo[DXGK_PRESENT_DESTINATION_INDEX].hDeviceSpecificAllocation = DestinationDeviceSpecificHandle;
          if (SourcePresentBinding != NULL)
          {
@@ -7706,7 +8131,7 @@ index e4bcaa9f307..7ace35e0b44 100644
              if (!NT_SUCCESS(Status))
                  return Status;
          }
-@@ -4264,7 +4273,7 @@ DxgkpExecuteFullPresentMeasured(
+@@ -4264,7 +4301,7 @@ DxgkpExecuteFullPresentMeasured(
      DXGK_PRESENTALLOCATIONINFO PresentAllocationInfo[DXGK_PRESENT_MAX_INDEX + 1];
      PDXGKVMM_ALLOCATION SourcePresentBinding = NULL;
      PDXGKVMM_ALLOCATION DestinationPresentBinding = NULL;
@@ -7715,7 +8140,7 @@ index e4bcaa9f307..7ace35e0b44 100644
      D3DDDI_PATCHLOCATIONLIST PatchLocationList[VIDSCH_INLINE_PATCHES];
      DXGK_PRESENT_DMA_GEOMETRY DmaGeometry;
      RECT DstSubRect;
-@@ -4288,7 +4297,7 @@ DxgkpExecuteFullPresentMeasured(
+@@ -4288,7 +4325,7 @@ DxgkpExecuteFullPresentMeasured(
      SIZE_T PresentAllocationListBytes = 0;
      ULONG SubmissionFenceId = 0;
      UINT DmaBytesUsed = 0;
@@ -7724,7 +8149,55 @@ index e4bcaa9f307..7ace35e0b44 100644
      UINT PresentPass;
      BOOLEAN RefreshSharedPrimaryOnRetire = FALSE;
      ULONGLONG BackpressureDeadline = 0;
-@@ -4757,8 +4766,10 @@ DxgkpExecuteFullPresentMeasured(
+@@ -4300,6 +4337,7 @@ DxgkpExecuteFullPresentMeasured(
+     BOOLEAN Handled;
+     BOOLEAN KmdTransaction = FALSE;
+ 
++    DxgkpSetPresentWorkerStage(30);
+     Device = Entry->Device;
+     if (Device == NULL || Device->Adapter != Adapter)
+     {
+@@ -4315,6 +4353,7 @@ DxgkpExecuteFullPresentMeasured(
+     Status = DxgkpWaitForPresentWrites(Entry, FALSE);
+     if (!NT_SUCCESS(Status))
+         goto PresentCleanup;
++    DxgkpSetPresentWorkerStage(31);
+     /*
+      * A miniport that implements DxgkDdiPresent copies on the GPU; only a
+      * display-only miniport, which has no present DDI at all, needs the port
+@@ -4443,6 +4482,7 @@ DxgkpExecuteFullPresentMeasured(
+ 
+         goto PresentCleanup;
+     }
++    DxgkpSetPresentWorkerStage(32);
+ 
+     Status = DxgkPresentDmaCoreAllocationListBytes(
+                  DmaGeometry.AllocationListSize,
+@@ -4557,6 +4597,7 @@ DxgkpExecuteFullPresentMeasured(
+         PresentAllocationList[DXGK_PRESENT_DESTINATION_INDEX].WriteOperation = 1;
+ 
+     }
++    DxgkpSetPresentWorkerStage(33);
+ 
+     TraceSeq = InterlockedIncrement(&g_PresentOpenTraceCount);
+     if (DxgkpShouldTraceOrdinal(TraceSeq))
+@@ -4643,6 +4684,7 @@ DxgkpExecuteFullPresentMeasured(
+         goto PresentCleanup;
+     }
+     KmdTransaction = TRUE;
++    DxgkpSetPresentWorkerStage(34);
+     if (InterlockedCompareExchange(&Device->ExecutionState, 0, 0) !=
+         D3DKMT_DEVICEEXECUTION_ACTIVE)
+     {
+@@ -4678,6 +4720,7 @@ DxgkpExecuteFullPresentMeasured(
+         else
+             Status = DXGK_CB_FULL(Adapter, DxgkDdiPresent)(MiniportPresentContext, &PresentArgs);
+         DxgkReleaseKmdCall(Adapter);
++        DxgkpSetPresentWorkerStage(35);
+         if (Status != STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
+             break;
+ 
+@@ -4757,8 +4800,10 @@ DxgkpExecuteFullPresentMeasured(
              RtlZeroMemory(&PassTrack, sizeof(PassTrack));
              PassTrack.Device = Device;
              PassTrack.Context = Context;
@@ -7737,7 +8210,7 @@ index e4bcaa9f307..7ace35e0b44 100644
              PassTrack.AllocationReferences = SubmissionAllocations;
              PassTrack.AllocationReferenceCount = SubmissionAllocationCount;
              PassTrack.AllocationCpuDirty = SubmissionAllocationCpuDirty;
-@@ -4803,10 +4814,7 @@ RetryPassSubmit:
+@@ -4803,10 +4848,7 @@ RetryPassSubmit:
                               "submitted 0x%08lX\n", PresentPass, Status);
                  goto PresentCleanup;
              }
@@ -7749,7 +8222,7 @@ index e4bcaa9f307..7ace35e0b44 100644
          }
          else
          {
-@@ -4816,6 +4824,11 @@ RetryPassSubmit:
+@@ -4816,6 +4858,11 @@ RetryPassSubmit:
          DmaBufferPrivateData = NULL;
          DmaBufferOwnsPrivateData = FALSE;
  
@@ -7761,7 +8234,7 @@ index e4bcaa9f307..7ace35e0b44 100644
          Status = DxgkpPresentAcquireDmaPass(Adapter, Device, Entry, VirtualPresent,
                                              &DmaGeometry, DmaBufferPrivateDataSize,
                                              SourcePresentBinding, DestinationPresentBinding,
-@@ -4826,6 +4839,22 @@ RetryPassSubmit:
+@@ -4826,6 +4873,22 @@ RetryPassSubmit:
                                              &DmaBufferOwnsPrivateData);
          if (!NT_SUCCESS(Status))
              goto PresentCleanup;
@@ -7784,7 +8257,15 @@ index e4bcaa9f307..7ace35e0b44 100644
      }
  
      /* The miniport no longer recognises the device-specific handles of the
-@@ -5040,7 +5069,7 @@ RetryTrackedSubmit:
+@@ -4903,6 +4966,7 @@ RetryPassSubmit:
+ 
+     if (NT_SUCCESS(Status) && DmaBytesUsed > 0)
+     {
++        DxgkpSetPresentWorkerStage(36);
+         DXGK_SUBMITCOMMANDFLAGS SubmitFlags;
+         ULONG VidSchFence = 0;
+         UINT PatchEntries;
+@@ -5040,7 +5104,7 @@ RetryTrackedSubmit:
              SubmissionFenceId = VidSchFence;
              Entry->DeviceWork = NULL;
              DmaBuffer = NULL;
@@ -7793,7 +8274,7 @@ index e4bcaa9f307..7ace35e0b44 100644
              RefreshSharedPrimaryOnRetire = TrackRefresh;
              goto PresentSubmissionDone;
          }
-@@ -5058,7 +5087,7 @@ RetryTrackedSubmit:
+@@ -5058,10 +5122,11 @@ RetryTrackedSubmit:
              goto PresentSubmissionDone;
          Entry->DeviceWork = NULL;
          DmaBuffer = NULL;
@@ -7802,7 +8283,18 @@ index e4bcaa9f307..7ace35e0b44 100644
          RefreshSharedPrimaryOnRetire = TrackRefresh;
  
  PresentSubmissionDone:
-@@ -5130,6 +5159,11 @@ PresentCleanup:
++        DxgkpSetPresentWorkerStage(37);
+         if (NT_SUCCESS(Status) && SubmissionFenceId != 0)
+         {
+             Entry->SubmissionFenceId = SubmissionFenceId;
+@@ -5124,12 +5189,18 @@ PresentSubmissionDone:
+     }
+ 
+ PresentCleanup:
++    DxgkpSetPresentWorkerStage(38);
+     if (!NT_SUCCESS(Status))
+     {
+         DXGKRNL_WARN("DxgkpExecuteFullPresent: present failed "
                       "0x%08lX\n", Status);
      }
  
@@ -7814,7 +8306,7 @@ index e4bcaa9f307..7ace35e0b44 100644
      if (DmaBuffer != NULL)
          DxgkFreeDmaBuffer(DmaBuffer);
      if (DmaBufferPrivateData != NULL && !DmaBufferOwnsPrivateData)
-@@ -5149,7 +5183,7 @@ PresentCleanup:
+@@ -5149,7 +5220,7 @@ PresentCleanup:
          NTSTATUS BindingStatus;
  
          PresentBindingReferenceCount--;
@@ -7823,6 +8315,231 @@ index e4bcaa9f307..7ace35e0b44 100644
              DxgkVidMmDereferenceLogicalAllocation(PresentBindingReferences[PresentBindingReferenceCount]);
          else
          {
+@@ -6021,6 +6092,7 @@ DxgkpExecuteMmioFlip(
+     NTSTATUS Status;
+ 
+     PAGED_CODE();
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 43);
+     if (Queue->VidPnSourceId >= RTL_NUMBER_OF(Adapter->VsyncScanoutAddress) ||
+         Allocation == NULL || Entry->hDestination != 0 ||
+         Allocation->MiniportHandle == NULL ||
+@@ -6036,8 +6108,10 @@ DxgkpExecuteMmioFlip(
+     Status = DxgkpWaitForPresentWrites(Entry, FALSE);
+     if (!NT_SUCCESS(Status))
+         return Status;
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 44);
+ 
+     KeWaitForSingleObject(&Queue->MmioPresentMutex, Executive, KernelMode, FALSE, NULL);
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 45);
+     Binding = Entry->MmioFlipBinding;
+     Entry->MmioFlipBinding = NULL;
+     Status = Queue->MmioFailureStatus;
+@@ -6108,6 +6182,7 @@ DxgkpExecuteMmioFlip(
+         goto Cleanup;
+     }
+     KmdTransaction = TRUE;
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 46);
+     if (InterlockedCompareExchange(&Adapter->PresentQueueStopping, 0, 0) != 0 ||
+         InterlockedCompareExchange(&Adapter->VBlankResetActive, 0, 0) != 0 ||
+         InterlockedCompareExchange64(&Adapter->VBlankResetGeneration, 0, 0) != ResetGeneration ||
+@@ -6160,6 +6235,7 @@ DxgkpExecuteMmioFlip(
+     if (!HdrOutput && !Queue->HdrMetadataFromFlip)
+         Queue->HdrMetadataApplied = FALSE;
+ 
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 47);
+     if (UseMpo ? DxgkMpo3Supported(Adapter) : DxgkpMmioFlipUsesMpo3(Adapter))
+     {
+ #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)
+@@ -6316,6 +6392,7 @@ DxgkpExecuteMmioFlip(
+         if (NT_SUCCESS(Status))
+             Status = OverlayCall.Status;
+     }
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 48);
+     if (!NT_SUCCESS(Status))
+         goto Cleanup;
+     DxgkEndKmdTransaction(Adapter);
+@@ -6328,7 +6405,9 @@ DxgkpExecuteMmioFlip(
+     }
+     else
+     {
++        InterlockedExchange(&DxgkpMmioFlipWorkerStage, 49);
+         Status = DxgkpWaitForMmioScanout(Queue, Entry, ResetGeneration, FlipCall.ArmSequence + 1, TRUE, Address, WaitPresentId, &ObservedSequence);
++        InterlockedExchange(&DxgkpMmioFlipWorkerStage, 50);
+     }
+     if (NT_SUCCESS(Status))
+     {
+@@ -6360,6 +6439,7 @@ DxgkpExecuteMmioFlip(
+     }
+ 
+ Cleanup:
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 51);
+     if (KmdTransaction)
+         DxgkEndKmdTransaction(Adapter);
+     if (!NT_SUCCESS(Status) && DriverCalled)
+@@ -6394,6 +6474,7 @@ Cleanup:
+         DxgkVidPnReleaseScanoutLease();
+     KeReleaseMutex(&Queue->MmioPresentMutex, FALSE);
+     DxgkpDeliverMpoPostPresent(Adapter, Queue);
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 0);
+     return Status;
+ }
+ 
+@@ -6422,6 +6503,7 @@ DxgkpMmioFlipWorker(
+     KIRQL OldIrql;
+     NTSTATUS Status;
+ 
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 40);
+     for (;;)
+     {
+         KeAcquireSpinLock(&Queue->MmioFlipLock, &OldIrql);
+@@ -6442,7 +6524,9 @@ DxgkpMmioFlipWorker(
+             return;
+         QueuesHeld = TRUE;
+ 
++        InterlockedExchange(&DxgkpMmioFlipWorkerStage, 41);
+         Status = DxgkpExecuteMmioFlip(Adapter, Queue, Entry);
++        InterlockedExchange(&DxgkpMmioFlipWorkerStage, 42);
+         DxgkDeviceCompletePresent(Entry->Device, Entry->DeviceWork, Status);
+         if (!NT_SUCCESS(Status) &&
+             Status != STATUS_GRAPHICS_PRESENT_OCCLUDED &&
+@@ -6453,6 +6537,7 @@ DxgkpMmioFlipWorker(
+         }
+         DxgkpDereferenceOrderedMmioFlip(Entry);
+     }
++    InterlockedExchange(&DxgkpMmioFlipWorkerStage, 0);
+ }
+ 
+ static NTSTATUS NTAPI
+@@ -6619,6 +6704,7 @@ DxgkpQueuePresent(
+         DxgkpReleasePresentEntry(Entry);
+         return STATUS_DELETE_PENDING;
+     }
++    DxgkKmtSetInFlightStage(9);
+ 
+     if (Adapter->State != DxgkAdapterStateStarted || InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
+     {
+@@ -6664,6 +6750,7 @@ DxgkpQueuePresent(
+         DxgkpReleasePresentEntry(Entry);
+         return Status;
+     }
++    DxgkKmtSetInFlightStage(10);
+ 
+     /*
+      * For display-only adapters, execute the present immediately and
+@@ -6721,9 +6808,42 @@ DxgkpQueuePresent(
+             Status = STATUS_DEVICE_BUSY;
+             goto RejectPresent;
+         }
++        {
++            KIRQL StateIrql;
++            ULONG QueueCount, MmioCount = 0;
++            ULONG VblankGap, HeadFlipInterval = 0;
++            PLIST_ENTRY Link;
++
++            KeAcquireSpinLock(&Queue->QueueLock, &StateIrql);
++            QueueCount = Queue->Count;
++            VblankGap = (ULONG)(Queue->VBlankCount >= Queue->LastPresentVBlank ?
++                Queue->VBlankCount - Queue->LastPresentVBlank : 0);
++            if (QueueCount != 0)
++                HeadFlipInterval = Queue->Entries[Queue->Head].FlipInterval;
++            KeReleaseSpinLock(&Queue->QueueLock, StateIrql);
++            KeAcquireSpinLock(&Queue->MmioFlipLock, &StateIrql);
++            for (Link = Queue->MmioFlipList.Flink;
++                 Link != &Queue->MmioFlipList;
++                 Link = Link->Flink)
++            {
++                MmioCount++;
++            }
++            KeReleaseSpinLock(&Queue->MmioFlipLock, StateIrql);
++            DxgkKmtSetInFlightPresentState(
++                DxgkPresentLimitCoreGetLimit(&Entry->Device->PresentLimit),
++                DxgkPresentLimitCoreGetReserved(&Entry->Device->PresentLimit),
++                QueueCount,
++                MmioCount,
++                (ULONG)InterlockedCompareExchange(&Queue->VSyncWorkQueued, 0, 0),
++                (ULONG)InterlockedCompareExchange(&Queue->PendingVBlanks, 0, 0),
++                VblankGap,
++                HeadFlipInterval);
++        }
++        DxgkKmtSetInFlightStage(11);
+         KeWaitForMultipleObjects(ARRAYSIZE(WaitObjects), WaitObjects, WaitAny, Executive, KernelMode, FALSE, &WaitTimeout, NULL);
+     }
+     Entry->PresentLimitReservationOwned = TRUE;
++    DxgkKmtSetInFlightStage(12);
+ 
+     if (DxgkpIsMmioFlip(Adapter, Entry))
+     {
+@@ -6800,12 +6920,14 @@ DxgkpQueuePresent(
+             Status = STATUS_DEVICE_BUSY;
+             goto RejectPresent;
+         }
++        DxgkKmtSetInFlightStage(13);
+         KeWaitForMultipleObjects(ARRAYSIZE(WaitObjects), WaitObjects, WaitAny, Executive, KernelMode, FALSE, &WaitTimeout, NULL);
+     }
+ 
+     if (InterlockedCompareExchange(&Entry->Device->Destroying, 0, 0) != 0 || InterlockedCompareExchange(&Entry->Device->ExecutionState, 0, 0) != D3DKMT_DEVICEEXECUTION_ACTIVE || (Entry->Context != NULL && InterlockedCompareExchange(&Entry->Context->Destroying, 0, 0) != 0))
+     {
+         KeReleaseSpinLock(&Queue->QueueLock, OldIrql);
++        DxgkKmtSetInFlightStage(14);
+         DxgkDeviceWorkDestroy(DeviceWork);
+         DxgkpReleasePresentQueues(Adapter);
+         DxgkpReleasePresentEntry(Entry);
+@@ -6905,9 +7027,15 @@ DxgkpProcessPresentQueueLocked(_In_ PVOID Context)
+ 
+     /* Admission may have closed while this caller waited for the executor. */
+ 
++    InterlockedExchangePointer(&DxgkpPresentWorkerThread, PsGetCurrentThread());
++    DxgkpSetPresentWorkerStage(20);
+     ASSERT(Context != NULL);
+     if (InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
++    {
++        DxgkpSetPresentWorkerStage(0);
++        InterlockedExchangePointer(&DxgkpPresentWorkerThread, NULL);
+         return STATUS_DELETE_PENDING;
++    }
+ 
+     /* --- Dequeue the head entry under the spinlock ---------------------- */
+ 
+@@ -6916,6 +7044,8 @@ DxgkpProcessPresentQueueLocked(_In_ PVOID Context)
+     if (Queue->Count == 0)
+     {
+         KeReleaseSpinLock(&Queue->QueueLock, OldIrql);
++        DxgkpSetPresentWorkerStage(0);
++        InterlockedExchangePointer(&DxgkpPresentWorkerThread, NULL);
+         return STATUS_NO_MORE_ENTRIES;
+     }
+ 
+@@ -6935,6 +7065,8 @@ DxgkpProcessPresentQueueLocked(_In_ PVOID Context)
+             {
+                 /* Not time yet — leave the entry queued. */
+                 KeReleaseSpinLock(&Queue->QueueLock, OldIrql);
++                DxgkpSetPresentWorkerStage(0);
++                InterlockedExchangePointer(&DxgkpPresentWorkerThread, NULL);
+                 return STATUS_PENDING;
+             }
+         }
+@@ -6958,10 +7090,12 @@ DxgkpProcessPresentQueueLocked(_In_ PVOID Context)
+     }
+     else if (Adapter->MiniportContext->IsDisplayOnlyDriver)
+     {
++        DxgkpSetPresentWorkerStage(22);
+         Status = DxgkpExecuteDodPresent(Adapter, &Entry);
+     }
+     else
+     {
++        DxgkpSetPresentWorkerStage(23);
+         Status = DxgkpExecuteFullPresent(Adapter, &Entry);
+ 
+         /*
+@@ -7005,6 +7139,8 @@ DxgkpProcessPresentQueueLocked(_In_ PVOID Context)
+     }
+ 
+     DxgkpReleasePresentEntry(&Entry);
++    DxgkpSetPresentWorkerStage(0);
++    InterlockedExchangePointer(&DxgkpPresentWorkerThread, NULL);
+ 
+     return Status;
+ }
 diff --git a/drivers/directx/dxgkrnl/presenttrace.c b/drivers/directx/dxgkrnl/presenttrace.c
 index 8c2e0fdae0c..ae28b04a086 100644
 --- a/drivers/directx/dxgkrnl/presenttrace.c
