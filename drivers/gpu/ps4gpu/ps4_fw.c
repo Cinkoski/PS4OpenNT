@@ -200,7 +200,7 @@ Ps4FwLoadExpected(
     /* Validate AMD common_firmware_header layout with overflow-safe bounds checks. */
     Hdr = (const PS4_COMMON_FW_HEADER *)RawBuffer;
     if (Hdr->SizeBytes < sizeof(PS4_COMMON_FW_HEADER) ||
-        Hdr->SizeBytes > RawSize ||
+        Hdr->SizeBytes != RawSize ||
         Hdr->HeaderSizeBytes < sizeof(PS4_COMMON_FW_HEADER) ||
         Hdr->HeaderSizeBytes > RawSize ||
         Hdr->HeaderVersionMajor != 1 ||

@@ -17,12 +17,132 @@
 #define PS4_GART_BMP_POOL_TAG                   0x62473450UL /* 'bG4P' */
 #define PS4_GTT_POOL_TAG                        0x74473450UL /* 'tG4P' */
 #define PS4_VM_POOL_TAG                         0x6D563450UL /* 'mV4P' */
+#define PS4_GMC7_DMA_ADMISSION_SEALED           0x80000000UL
+#define PS4_GMC7_DMA_ADMISSION_COUNT            0x7FFFFFFFUL
 
 /* Sony PS4 AMD APU PCI device IDs. */
 #define PS4_PCI_DEV_LIVERPOOL_0                 0x9920U
 #define PS4_PCI_DEV_LIVERPOOL_2                 0x9922U
 #define PS4_PCI_DEV_LIVERPOOL_3                 0x9923U
 #define PS4_PCI_DEV_GLADIUS                     0x9924U
+
+BOOLEAN
+Ps4Gmc7AcquireDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    LONG Previous;
+
+    if (Gmc == NULL || Gmc->GartMdlInvalidationFailed)
+        return FALSE;
+
+    for (;;)
+    {
+        Previous = InterlockedCompareExchange(&Gmc->DmaAdmissionState, 0, 0);
+        if (((ULONG)Previous & PS4_GMC7_DMA_ADMISSION_SEALED) != 0 ||
+            ((ULONG)Previous & PS4_GMC7_DMA_ADMISSION_COUNT) ==
+                PS4_GMC7_DMA_ADMISSION_COUNT)
+        {
+            return FALSE;
+        }
+        if (InterlockedCompareExchange(&Gmc->DmaAdmissionState,
+                                       Previous + 1,
+                                       Previous) == Previous)
+        {
+            KeMemoryBarrier();
+            if (Gmc->GartMdlInvalidationFailed)
+            {
+                Ps4Gmc7ReleaseDmaAdmission(Gmc);
+                return FALSE;
+            }
+            return TRUE;
+        }
+    }
+}
+
+VOID
+Ps4Gmc7ReleaseDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    LONG Previous = InterlockedCompareExchange(
+        &Gmc->DmaAdmissionState, 0, 0);
+
+    ASSERT(((ULONG)Previous & PS4_GMC7_DMA_ADMISSION_COUNT) != 0);
+    KeMemoryBarrier();
+    (VOID)InterlockedDecrement(&Gmc->DmaAdmissionState);
+}
+
+BOOLEAN
+Ps4Gmc7SealDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    LARGE_INTEGER Delay;
+    ULONGLONG Deadline;
+    LONG Previous;
+
+    if (Gmc == NULL || Gmc->GartMdlInvalidationFailed ||
+        KeGetCurrentIrql() != PASSIVE_LEVEL)
+    {
+        return FALSE;
+    }
+
+    for (;;)
+    {
+        Previous = InterlockedCompareExchange(&Gmc->DmaAdmissionState, 0, 0);
+        if (((ULONG)Previous & PS4_GMC7_DMA_ADMISSION_SEALED) != 0)
+            return FALSE;
+        if (InterlockedCompareExchange(
+                &Gmc->DmaAdmissionState,
+                (LONG)((ULONG)Previous | PS4_GMC7_DMA_ADMISSION_SEALED),
+                Previous) == Previous)
+        {
+            break;
+        }
+    }
+
+    Deadline = KeQueryInterruptTime() + 10000000ULL;
+    Delay.QuadPart = -1000LL;
+    for (;;)
+    {
+        ULONG Count = (ULONG)InterlockedCompareExchange(
+                          &Gmc->DmaAdmissionState, 0, 0) &
+                      PS4_GMC7_DMA_ADMISSION_COUNT;
+        if (Count == 0)
+        {
+            KeMemoryBarrier();
+            return TRUE;
+        }
+        if (KeQueryInterruptTime() >= Deadline)
+        {
+            Gmc->GartMdlInvalidationFailed = TRUE;
+            KeMemoryBarrier();
+            Ps4GpuLog(Ps4GpuLogError,
+                      "ps4gpu: DMA admission did not drain before GART mutation\n");
+            return FALSE;
+        }
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+}
+
+VOID
+Ps4Gmc7UnsealDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    LONG Previous = InterlockedCompareExchange(
+        &Gmc->DmaAdmissionState, 0, 0);
+
+    ASSERT((ULONG)Previous == PS4_GMC7_DMA_ADMISSION_SEALED);
+    ASSERT(!Gmc->GartMdlInvalidationFailed);
+    KeMemoryBarrier();
+    if (InterlockedCompareExchange(&Gmc->DmaAdmissionState,
+                                   0,
+                                   (LONG)PS4_GMC7_DMA_ADMISSION_SEALED) !=
+        (LONG)PS4_GMC7_DMA_ADMISSION_SEALED)
+    {
+        Gmc->GartMdlInvalidationFailed = TRUE;
+        Ps4GpuLog(Ps4GpuLogError,
+                  "ps4gpu: DMA admission state changed while GART mutation completed\n");
+    }
+}
 
 /* GMC v7.0 address space and allocator constants. */
 #define PS4_GMC7_MIN_MMIO_LENGTH                0x6000UL
@@ -1525,8 +1645,10 @@ Ps4Gmc7GttAlloc(
     ULONGLONG BasePhys = 0;
     BOOLEAN IsContiguous = FALSE;
     ULONG FirstPage = 0;
+    ULONG Response = 0;
     volatile ULONGLONG *GartPt;
     ULONG p;
+    NTSTATUS Status;
 
     if (Gmc == NULL || Alloc == NULL || Size == 0)
         return STATUS_INVALID_PARAMETER;
@@ -1543,6 +1665,14 @@ Ps4Gmc7GttAlloc(
     PageCount = (ULONG)(AllocSize >> PAGE_SHIFT);
     if (PageCount == 0 || PageCount > PS4_GMC7_GART_PAGE_COUNT)
         return STATUS_INSUFFICIENT_RESOURCES;
+
+    KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
+    if (Gmc->GartMdlInvalidationFailed || (Gmc->GartReady && Gmc->MmioBase == NULL))
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    KeReleaseMutex(&Gmc->AllocLock, FALSE);
 
     if (AllocSize <= PS4_GMC7_GTT_CONTIG_THRESHOLD)
     {
@@ -1609,14 +1739,21 @@ Ps4Gmc7GttAlloc(
 
     KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
 
+    if (Gmc->GartMdlInvalidationFailed || (Gmc->GartReady && Gmc->MmioBase == NULL))
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+        goto FreeUnmapped;
+    }
+    if (!Ps4Gmc7SealDmaAdmission(Gmc))
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+        goto FreeUnmapped;
+    }
     if (!Ps4GartAllocPagesLocked(Gmc, PageCount, &FirstPage))
     {
-        KeReleaseMutex(&Gmc->AllocLock, FALSE);
-        if (IsContiguous)
-            MmFreeContiguousMemorySpecifyCache(CpuVa, (SIZE_T)AllocSize, MmCached);
-        else
-            ExFreePoolWithTag(CpuVa, PS4_GTT_POOL_TAG);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Ps4Gmc7UnsealDmaAdmission(Gmc);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto FreeUnmapped;
     }
 
     GartPt = (volatile ULONGLONG *)Gmc->GartPtVa;
@@ -1641,8 +1778,31 @@ Ps4Gmc7GttAlloc(
     }
 
     if (Gmc->GartReady)
-        Ps4Gmc7FlushGartTlbLocked(Gmc);
+    {
+        Status = Ps4Gmc7InvalidateTlbFresh(Gmc, 1UL, &Response);
+        if (!NT_SUCCESS(Status))
+        {
+            Gmc->GartQuarantinedAlloc.Domain = PS4_GPU_ALLOC_DOMAIN_GTT;
+            Gmc->GartQuarantinedAlloc.Size = AllocSize;
+            Gmc->GartQuarantinedAlloc.CpuPhys = IsContiguous ? BasePhys : 0ULL;
+            Gmc->GartQuarantinedAlloc.GpuMcAddr =
+                Gmc->GartMcBase + ((ULONGLONG)FirstPage << PAGE_SHIFT);
+            Gmc->GartQuarantinedAlloc.CpuVa = CpuVa;
+            Gmc->GartQuarantinedAlloc.GartStartPage = FirstPage;
+            Gmc->GartQuarantinedAlloc.PageCount = PageCount;
+            Gmc->GartQuarantinedAlloc.CpuVaMapped = TRUE;
+            Gmc->GartMdlInvalidationFailed = TRUE;
+            for (p = 0; p < PageCount; p++)
+                GartPt[FirstPage + p] = Ps4Gmc7MakeDummyPte(Gmc->DummyPagePhys);
+            Ps4Gmc7FlushHdp(Gmc);
+            KeReleaseMutex(&Gmc->AllocLock, FALSE);
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GTT allocation quarantined: response=0x%08lx status=0x%08lx\n",
+                      Response, (ULONG)Status);
+            return Status;
+        }
+    }
 
+    Ps4Gmc7UnsealDmaAdmission(Gmc);
     KeReleaseMutex(&Gmc->AllocLock, FALSE);
 
     Alloc->Domain        = PS4_GPU_ALLOC_DOMAIN_GTT;
@@ -1655,6 +1815,14 @@ Ps4Gmc7GttAlloc(
     Alloc->CpuVaMapped   = TRUE;
 
     return STATUS_SUCCESS;
+
+FreeUnmapped:
+    KeReleaseMutex(&Gmc->AllocLock, FALSE);
+    if (IsContiguous)
+        MmFreeContiguousMemorySpecifyCache(CpuVa, (SIZE_T)AllocSize, MmCached);
+    else
+        ExFreePoolWithTag(CpuVa, PS4_GTT_POOL_TAG);
+    return Status;
 }
 
 VOID
@@ -1668,6 +1836,8 @@ Ps4Gmc7GttFree(
     ULONG FirstPage;
     ULONG PageCount;
     ULONG p;
+    ULONG Response = 0;
+    NTSTATUS Status;
 
     if (Gmc == NULL || Alloc == NULL ||
         Alloc->Domain != PS4_GPU_ALLOC_DOMAIN_GTT ||
@@ -1684,6 +1854,21 @@ Ps4Gmc7GttFree(
 
     KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
 
+    if (Gmc->GartMdlInvalidationFailed || (Gmc->GartReady && Gmc->MmioBase == NULL))
+    {
+        Gmc->GartMdlInvalidationFailed = TRUE;
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GTT free quarantined: GART invalidation unavailable\n");
+        return;
+    }
+
+    if (!Ps4Gmc7SealDmaAdmission(Gmc))
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GTT free quarantined: DMA admission unavailable\n");
+        return;
+    }
+
     if (Gmc->GartBitmap != NULL &&
         Gmc->GartPtVa != NULL &&
         PageCount > 0 &&
@@ -1694,17 +1879,34 @@ Ps4Gmc7GttFree(
         ULONGLONG DummyPte = Ps4Gmc7MakeDummyPte(Gmc->DummyPagePhys);
 
         for (p = 0; p < PageCount; p++)
-        {
             GartPt[FirstPage + p] = DummyPte;
-            Ps4GartBitClear(Gmc->GartBitmap, FirstPage + p);
-        }
-        ASSERT(Gmc->GartUsedPages >= PageCount);
-        Gmc->GartUsedPages -= PageCount;
 
         if (Gmc->GartReady)
-            Ps4Gmc7FlushGartTlbLocked(Gmc);
+        {
+            Status = Ps4Gmc7InvalidateTlbFresh(Gmc, 1UL, &Response);
+            if (!NT_SUCCESS(Status))
+            {
+                Gmc->GartMdlInvalidationFailed = TRUE;
+                KeReleaseMutex(&Gmc->AllocLock, FALSE);
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GTT free quarantined: response=0x%08lx status=0x%08lx\n",
+                          Response, (ULONG)Status);
+                return;
+            }
+        }
+        for (p = 0; p < PageCount; p++)
+            Ps4GartBitClear(Gmc->GartBitmap, FirstPage + p);
+        ASSERT(Gmc->GartUsedPages >= PageCount);
+        Gmc->GartUsedPages -= PageCount;
+    }
+    else if (Gmc->GartReady)
+    {
+        Gmc->GartMdlInvalidationFailed = TRUE;
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GTT free quarantined: invalid GART allocation\n");
+        return;
     }
 
+    Ps4Gmc7UnsealDmaAdmission(Gmc);
     KeReleaseMutex(&Gmc->AllocLock, FALSE);
 
     if (CpuVa != NULL)
@@ -1726,7 +1928,7 @@ Ps4Gmc7GartMapExternalPages(
     _In_ ULONG PageCount,
     _In_ BOOLEAN Writable,
     _Out_ PPS4_GPU_ALLOC Alloc,
-    _Out_opt_ PBOOLEAN RetainBacking)
+    _Out_ PBOOLEAN RetainBacking)
 {
     ULONG FirstPage = 0;
     volatile ULONGLONG *GartPt;
@@ -1760,13 +1962,19 @@ Ps4Gmc7GartMapExternalPages(
 
     KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
 
-    if (Pfns != NULL && (Gmc->MmioBase == NULL || Gmc->GartMdlInvalidationFailed))
+    if (Gmc->MmioBase == NULL || Gmc->GartMdlInvalidationFailed)
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (!Ps4Gmc7SealDmaAdmission(Gmc))
     {
         KeReleaseMutex(&Gmc->AllocLock, FALSE);
         return STATUS_DEVICE_NOT_READY;
     }
     if (!Ps4GartAllocPagesLocked(Gmc, PageCount, &FirstPage))
     {
+        Ps4Gmc7UnsealDmaAdmission(Gmc);
         KeReleaseMutex(&Gmc->AllocLock, FALSE);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -1785,7 +1993,6 @@ Ps4Gmc7GartMapExternalPages(
         GartPt[FirstPage + p] = Pte;
     }
 
-    if (Pfns != NULL)
     {
         ULONG Response;
 
@@ -1794,20 +2001,18 @@ Ps4Gmc7GartMapExternalPages(
         {
             /* Don't publish an address or reuse its slots after an unconfirmed invalidate. */
             Gmc->GartMdlInvalidationFailed = TRUE;
-            ASSERT(RetainBacking != NULL);
             *RetainBacking = TRUE;
             for (p = 0; p < PageCount; ++p)
                 GartPt[FirstPage + p] = Ps4Gmc7MakeDummyPte(Gmc->DummyPagePhys);
             Ps4Gmc7FlushHdp(Gmc);
             KeReleaseMutex(&Gmc->AllocLock, FALSE);
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GART MDL map quarantined: response=0x%08lx status=0x%08lx\n",
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GART external map quarantined: response=0x%08lx status=0x%08lx\n",
                       Response, (ULONG)Status);
             return Status;
         }
     }
-    else if (Gmc->GartReady)
-        Ps4Gmc7FlushGartTlbLocked(Gmc);
 
+    Ps4Gmc7UnsealDmaAdmission(Gmc);
     KeReleaseMutex(&Gmc->AllocLock, FALSE);
 
     Alloc->Domain        = PS4_GPU_ALLOC_DOMAIN_GTT;
@@ -1827,8 +2032,12 @@ Ps4Gmc7GartMapExternalContiguous(
     _Inout_ PPS4_GMC7_STATE Gmc,
     _In_ ULONGLONG BasePhys,
     _In_ ULONGLONG Size,
-    _Out_ PPS4_GPU_ALLOC Alloc)
+    _Out_ PPS4_GPU_ALLOC Alloc,
+    _Out_ PBOOLEAN RetainBacking)
 {
+    if (RetainBacking == NULL)
+        return STATUS_INVALID_PARAMETER;
+    *RetainBacking = FALSE;
     if (Alloc == NULL)
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(Alloc, sizeof(*Alloc));
@@ -1837,7 +2046,7 @@ Ps4Gmc7GartMapExternalContiguous(
     if (Size > PS4_GMC7_GART_SIZE_BYTES)
         return STATUS_INSUFFICIENT_RESOURCES;
     return Ps4Gmc7GartMapExternalPages(Gmc, BasePhys, NULL,
-                                      (ULONG)((Size + PAGE_SIZE - 1) >> PAGE_SHIFT), TRUE, Alloc, NULL);
+                                      (ULONG)((Size + PAGE_SIZE - 1) >> PAGE_SHIFT), TRUE, Alloc, RetainBacking);
 }
 
 NTSTATUS
@@ -1903,6 +2112,11 @@ Ps4Gmc7GartUnmapExternal(
         KeReleaseMutex(&Gmc->AllocLock, FALSE);
         return STATUS_DEVICE_NOT_READY;
     }
+    if (!Ps4Gmc7SealDmaAdmission(Gmc))
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
     GartPt = (volatile ULONGLONG *)Gmc->GartPtVa;
     DummyPte = Ps4Gmc7MakeDummyPte(Gmc->DummyPagePhys);
     for (ULONG p = 0; p < Count; ++p)
@@ -1922,6 +2136,8 @@ Ps4Gmc7GartUnmapExternal(
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GART external unmap quarantined: response=0x%08lx status=0x%08lx\n",
                   Response, (ULONG)Status);
     }
+    if (NT_SUCCESS(Status))
+        Ps4Gmc7UnsealDmaAdmission(Gmc);
     KeReleaseMutex(&Gmc->AllocLock, FALSE);
     return Status;
 }
@@ -3529,8 +3745,22 @@ Ps4Gmc7Shutdown(
     if (Gmc == NULL)
         return;
 
+    if (Gmc->GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GMC shutdown blocked by GART quarantine\n");
+        return;
+    }
+
     if (Gmc->WbAlloc.Size != 0)
+    {
         Ps4Gmc7GttFree(Gmc, &Gmc->WbAlloc);
+        if (Gmc->WbAlloc.Size != 0)
+        {
+            Gmc->GartMdlInvalidationFailed = TRUE;
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GMC shutdown retained writeback backing\n");
+            return;
+        }
+    }
     Gmc->WbVa      = NULL;
     Gmc->WbGpuAddr = 0;
     RtlZeroMemory(Gmc->WbUsedMask, sizeof(Gmc->WbUsedMask));

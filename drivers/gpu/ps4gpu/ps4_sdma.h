@@ -43,6 +43,7 @@ typedef struct _PS4_SDMA_BATCH
     PPS4_SDMA_ENGINE        Eng;
     KIRQL                   SavedIrql;
     ULONG                   SavedWptrBytes;
+    BOOLEAN                 DmaAdmissionAcquired;
     BOOLEAN                 Active;
 } PS4_SDMA_BATCH, *PPS4_SDMA_BATCH;
 

@@ -1476,28 +1476,16 @@ Ps4Gfx3dShutdown(
             Ps4Gmc7GttFree(Gfx3d->Gmc, &Gfx3d->SmokeDstBo);
 
         if (Gfx3d->ResolveProbeBo.Size != 0)
-        {
             Ps4Gmc7GttFree(Gfx3d->Gmc, &Gfx3d->ResolveProbeBo);
-            RtlZeroMemory(&Gfx3d->ResolveProbeBo, sizeof(Gfx3d->ResolveProbeBo));
-        }
 
         if (Gfx3d->VboBo.Size != 0)
-        {
             Ps4Gmc7GttFree(Gfx3d->Gmc, &Gfx3d->VboBo);
-            RtlZeroMemory(&Gfx3d->VboBo, sizeof(Gfx3d->VboBo));
-        }
 
         if (Gfx3d->IbBo.Size != 0)
-        {
             Ps4Gmc7GttFree(Gfx3d->Gmc, &Gfx3d->IbBo);
-            RtlZeroMemory(&Gfx3d->IbBo, sizeof(Gfx3d->IbBo));
-        }
 
         if (Gfx3d->ShaderBo.Size != 0)
-        {
             Ps4Gmc7GttFree(Gfx3d->Gmc, &Gfx3d->ShaderBo);
-            RtlZeroMemory(&Gfx3d->ShaderBo, sizeof(Gfx3d->ShaderBo));
-        }
     }
 }
 
@@ -2093,7 +2081,8 @@ Ps4Gfx3dComputeMadInternal(
     _In_ BOOLEAN ForceGfxRing,
     _In_ ULONGLONG StoreProbeWbMcAddr,
     _Out_opt_ PULONGLONG OutFence,
-    _Out_opt_ PULONG OutDurationUs)
+    _Out_opt_ PULONG OutDurationUs,
+    _Out_opt_ PBOOLEAN OutIsCompute)
 {
     const BOOLEAN StoreProbe = StoreProbeWbMcAddr != 0;
     BOOLEAN UseComputeRing;
@@ -2115,6 +2104,8 @@ Ps4Gfx3dComputeMadInternal(
         *OutFence = 0;
     if (OutDurationUs != NULL)
         *OutDurationUs = 0;
+    if (OutIsCompute != NULL)
+        *OutIsCompute = FALSE;
 
     if (Gfx3d == NULL || !Gfx3d->Initialized || Gfx3d->Gmc == NULL || Gfx3d->Gfx == NULL)
         return STATUS_DEVICE_NOT_READY;
@@ -2306,6 +2297,8 @@ Ps4Gfx3dComputeMadInternal(
         *OutFence = Fence;
     if (OutDurationUs != NULL)
         *OutDurationUs = Ps4ElapsedUs(Start, End, Freq);
+    if (OutIsCompute != NULL && Fence != 0)
+        *OutIsCompute = UseComputeRing;
 
     return Status;
 }
@@ -2320,7 +2313,8 @@ Ps4Gfx3dComputeMad(
     _In_ float Bias,
     _In_ BOOLEAN WaitIdle,
     _Out_opt_ PULONGLONG OutFence,
-    _Out_opt_ PULONG OutDurationUs)
+    _Out_opt_ PULONG OutDurationUs,
+    _Out_opt_ PBOOLEAN OutIsCompute)
 {
     return Ps4Gfx3dComputeMadInternal(Gfx3d,
                                       SrcMcAddr,
@@ -2332,7 +2326,8 @@ Ps4Gfx3dComputeMad(
                                       FALSE,
                                       0ULL,
                                       OutFence,
-                                      OutDurationUs);
+                                      OutDurationUs,
+                                      OutIsCompute);
 }
 
 /* ============================================================================
@@ -2385,7 +2380,7 @@ Ps4Gfx3dLogStoreProbe(
     KeInvalidateRangeAllCaches(Dst->CpuVa, 2 * sizeof(ULONG));
     Status = Ps4Gfx3dComputeMadInternal(Gfx3d, Src->GpuMcAddr, Dst->GpuMcAddr,
                                        1UL, 0.0f, 0.0f, TRUE, ForceGfxRing,
-                                       WbMcAddr, &Fence, NULL);
+                                       WbMcAddr, &Fence, NULL, NULL);
     Unretired = !NT_SUCCESS(Status) && Fence != 0;
     if (NT_SUCCESS(Status))
     {
@@ -2457,7 +2452,8 @@ Ps4Gfx3dSmokeTest(
         return STATUS_DEVICE_NOT_READY;
 
     KeWaitForSingleObject(&Gfx3d->SmokeLock, Executive, KernelMode, FALSE, NULL);
-    if (Gfx3d->SmokeRenderBo.Size != 0 || Gfx3d->SmokeDstBo.Size != 0)
+    if (Gfx3d->SmokeRenderBo.Size != 0 || Gfx3d->SmokeSrcBo.Size != 0 ||
+        Gfx3d->SmokeDstBo.Size != 0)
     {
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX3D smoke skipped: previous probe backing retained\n");
         KeReleaseMutex(&Gfx3d->SmokeLock, FALSE);
@@ -2550,6 +2546,15 @@ Ps4Gfx3dSmokeTest(
         }
 
         Ps4Gmc7GttFree(Gfx3d->Gmc, &RtBo);
+        if (RtBo.Size != 0)
+        {
+            Gfx3d->SmokeRenderBo = RtBo;
+            if (NT_SUCCESS(RenderStatus))
+                RenderStatus = STATUS_DEVICE_NOT_READY;
+            ComputeStatus = STATUS_DEVICE_NOT_READY;
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX3D render smoke retained target after unconfirmed GART invalidate\n");
+            goto Report;
+        }
     }
 
     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX3D 3D smoke test %s (status=0x%08lX corner=0x%08lX center=0x%08lX fence=%I64u time=%lu us)\n",
@@ -2603,7 +2608,8 @@ Ps4Gfx3dSmokeTest(
                                                        FALSE,
                                                        0ULL,
                                                        &ComputeFence,
-                                                       &ComputeDurationUs);
+                                                       &ComputeDurationUs,
+                                                       NULL);
 
             ComputePending = !NT_SUCCESS(ComputeStatus) && ComputeFence != 0;
 
@@ -2657,7 +2663,8 @@ Ps4Gfx3dSmokeTest(
                                                        TRUE,
                                                        0ULL,
                                                        &GfxFence,
-                                                       &GfxDurUs);
+                                                       &GfxDurUs,
+                                                       NULL);
                 ComputePending = !NT_SUCCESS(GfxStatus) && GfxFence != 0;
 
                 if (NT_SUCCESS(GfxStatus))
@@ -2717,6 +2724,14 @@ Ps4Gfx3dSmokeTest(
                 Ps4Gmc7GttFree(Gfx3d->Gmc, &DstBo);
             if (SrcBo.Size != 0)
                 Ps4Gmc7GttFree(Gfx3d->Gmc, &SrcBo);
+            if (DstBo.Size != 0 || SrcBo.Size != 0)
+            {
+                Gfx3d->SmokeSrcBo = SrcBo;
+                Gfx3d->SmokeDstBo = DstBo;
+                if (NT_SUCCESS(ComputeStatus))
+                    ComputeStatus = STATUS_DEVICE_NOT_READY;
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX3D compute smoke retained backing after unconfirmed GART invalidate\n");
+            }
         }
 
         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX3D compute smoke test %s (status=0x%08lX elems=%lu errors=%lu dst0=0x%08lX exp0=0x%08lX ring=%s fence=%I64u time=%lu us)\n",
@@ -6022,7 +6037,8 @@ Release:
     if (!InFlight)
     {
         Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
-        RtlZeroMemory(Bo, sizeof(*Bo));
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
     }
 Done:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
@@ -6298,7 +6314,8 @@ Release:
     if (!InFlight)
     {
         Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
-        RtlZeroMemory(Bo, sizeof(*Bo));
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
     }
 Done:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
@@ -6719,7 +6736,8 @@ ReleaseRaster:
     if (!InFlight)
     {
         Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
-        RtlZeroMemory(Bo, sizeof(*Bo));
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
     }
 DoneRaster:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
@@ -7003,7 +7021,8 @@ ReleaseDepth:
     if (!InFlight)
     {
         Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
-        RtlZeroMemory(Bo, sizeof(*Bo));
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
     }
 DoneDepth:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
@@ -7322,7 +7341,8 @@ ReleaseDepthSrv:
     if (!InFlight)
     {
         Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
-        RtlZeroMemory(Bo, sizeof(*Bo));
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
     }
 DoneDepthSrv:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);

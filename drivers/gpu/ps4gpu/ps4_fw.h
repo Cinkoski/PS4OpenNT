@@ -67,8 +67,8 @@ typedef struct _PS4_FW_IMAGE
 
 /*
  * Load an AMD firmware blob from \SystemRoot\System32\drivers\amdgpu\<FileName>
- * at PASSIVE_LEVEL, validate common_firmware_header bounds, and return the
- * parsed PS4_FW_IMAGE. Caller releases with Ps4FwFree().
+ * at PASSIVE_LEVEL, validate common_firmware_header bounds and declared file
+ * size, and return the parsed PS4_FW_IMAGE. Caller releases with Ps4FwFree().
  */
 NTSTATUS
 Ps4FwLoad(

@@ -90,6 +90,7 @@ typedef struct _PS4_GMC7_STATE
     BOOLEAN         Initialized;
     BOOLEAN         GartReady;
     BOOLEAN         GartMdlInvalidationFailed;
+    volatile LONG   DmaAdmissionState;
     BOOLEAN         ClkUnlocked;
     ULONG           SclkMhz;
 
@@ -118,6 +119,7 @@ typedef struct _PS4_GMC7_STATE
     ULONG           GartPeakUsedPages;
     ULONG           GartPeakEndPage;
     ULONG           GartFailedFits;
+    PS4_GPU_ALLOC   GartQuarantinedAlloc; /* Failed GTT allocation retained under AllocLock. */
 
     /* Dummy scratch page for unmapped GART PTEs and VM fault defaults */
     PVOID           DummyPageVa;
@@ -145,6 +147,22 @@ typedef struct _PS4_GMC7_STATE
     PS4_GPU_ALLOC   UvdAliasDirectory;
     BOOLEAN         UvdAliasVmidReserved; /* Protected by AllocLock. */
 } PS4_GMC7_STATE, *PPS4_GMC7_STATE;
+
+BOOLEAN
+Ps4Gmc7AcquireDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc);
+
+VOID
+Ps4Gmc7ReleaseDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc);
+
+BOOLEAN
+Ps4Gmc7SealDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc);
+
+VOID
+Ps4Gmc7UnsealDmaAdmission(
+    _Inout_ PPS4_GMC7_STATE Gmc);
 
 /* Serializes alternate access to the shared MM_INDEX/MM_DATA pair. */
 VOID
@@ -263,15 +281,16 @@ Ps4Gmc7GttFree(
     _Inout_ PPS4_GMC7_STATE Gmc,
     _Inout_ PPS4_GPU_ALLOC Alloc);
 
-/* External contiguous physical memory mapping into VMID 0 GART (caller retains memory ownership) */
+/* Caller owns the backing; a failed map may require retaining it. */
 NTSTATUS
 Ps4Gmc7GartMapExternalContiguous(
     _Inout_ PPS4_GMC7_STATE Gmc,
     _In_ ULONGLONG BasePhys,
     _In_ ULONGLONG Size,
-    _Out_ PPS4_GPU_ALLOC Alloc);
+    _Out_ PPS4_GPU_ALLOC Alloc,
+    _Out_ PBOOLEAN RetainBacking);
 
-/* Retain backing through successful unmap, or through GMC shutdown if a failed map sets RetainBacking. */
+/* Retain backing through successful unmap, or if a failed map sets RetainBacking. */
 NTSTATUS
 Ps4Gmc7GartMapExternalMdl(
     _Inout_ PPS4_GMC7_STATE Gmc,

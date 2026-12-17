@@ -23,6 +23,8 @@
 #define PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH 64UL
 #define PS4_WDDM_WATCHDOG_MS                16UL
 #define PS4_WDDM_PUMP_MS                    1UL
+#define PS4_WDDM_DPC_MAX_RETIRES            64UL
+#define PS4_WDDM_DPC_MAX_STEPS              32UL
 #define PS4_WDDM_RESET_FENCE_TIMEOUT_MS     100UL
 #define PS4_WDDM_VIDMM_PROBE_BYTES         PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES
 #define PS4_WDDM_VIDMM_STAGING_MAX_BYTES   (32UL * 1024 * 1024)
@@ -2708,6 +2710,19 @@ Ps4WddmFailLocked(
 }
 
 static BOOLEAN
+Ps4WddmFailOnGartQuarantineLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONG FenceId)
+{
+    if (Wddm->FaultedFence != 0 || Wddm->Gmc == NULL ||
+        !Wddm->Gmc->GartMdlInvalidationFailed)
+        return FALSE;
+
+    Ps4WddmFailLocked(Wddm, FenceId, STATUS_DEVICE_NOT_READY);
+    return TRUE;
+}
+
+static BOOLEAN
 Ps4WddmSoftGpuEngineBusyLocked(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _In_ const SOFTGPU_DEVICE *Device)
@@ -2940,7 +2955,8 @@ Ps4WddmDmaInit(
         Gmc,
         (ULONGLONG)Device->FrameBufferPhys.QuadPart,
         Device->FrameBufferSize,
-        &Wddm->SlabGart);
+        &Wddm->SlabGart,
+        &Wddm->SlabMapUncertain);
     if (!NT_SUCCESS(Status))
     {
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: GartMapExternalContiguous(phys=0x%I64x sz=%I64u MiB) failed 0x%08lX\n",
@@ -2984,7 +3000,7 @@ Ps4WddmDmaInit(
             (SIZE_T)PoolSlots * PS4_WDDM_GFX_IB_SLOT_SIZE,
             TRUE,
             &Wddm->GfxIbPool);
-        if (!NT_SUCCESS(Status))
+        if (!NT_SUCCESS(Status) && !Gmc->GartMdlInvalidationFailed)
         {
             PoolSlots = PS4_WDDM_GFX_IB_FALLBACK;
             Status = Ps4Gmc7GttAlloc(
@@ -3007,6 +3023,12 @@ Ps4WddmDmaInit(
             Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: GFX7 IB pool GTT alloc failed 0x%08lX (WDDM 3D disabled)\n",
                       (ULONG)Status);
         }
+    }
+
+    if (Gmc->GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: initialization blocked by GART quarantine\n");
+        return STATUS_DEVICE_NOT_READY;
     }
 
     Wddm->Initialized = TRUE;
@@ -4127,11 +4149,23 @@ Ps4WddmDmaQuiesceForWarmRestart(
     NTSTATUS Status;
 
     Ps4WddmDmaCloseAdmission(Wddm);
-    if (Wddm->VidMmDirectSource.Size != 0 || Wddm->VidMmDirectMapUncertain)
+    if (Wddm->SlabMapUncertain ||
+        Wddm->VidMmDirectSource.Size != 0 || Wddm->VidMmDirectMapUncertain)
         return STATUS_DEVICE_BUSY;
+    if (Wddm->Gmc != NULL && Wddm->Gmc->GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: warm restart blocked by GART quarantine\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
     Status = Ps4WddmDrainEngines(Gfx, Sdma, 500UL);
     if (Status == STATUS_SUCCESS && Gfx->ComputeQueuePublished)
         Status = Ps4Gfx7StopComputeQueue(Gfx);
+    if (Status == STATUS_SUCCESS && Wddm->Gmc != NULL &&
+        Wddm->Gmc->GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: warm restart blocked by GART quarantine\n");
+        Status = STATUS_DEVICE_NOT_READY;
+    }
 
     /* Even on success the stub still needs all ring, writeback and GART backing. */
     return Status;
@@ -4148,8 +4182,9 @@ Ps4WddmDmaResumeAfterPower(
         return STATUS_SUCCESS;
 
     KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
-    if (Wddm->Resetting || Wddm->FaultedFence != 0 ||
+    if (Wddm->Resetting || Wddm->FaultedFence != 0 || Wddm->SlabMapUncertain ||
         Wddm->VidMmDirectMapUncertain ||
+        (Wddm->Gmc != NULL && Wddm->Gmc->GartMdlInvalidationFailed) ||
         (Wddm->Gfx != NULL && Wddm->Gfx->ResetQuarantined))
     {
         Status = STATUS_DEVICE_NOT_READY;
@@ -4189,7 +4224,14 @@ Ps4WddmDmaShutdown(
                   (ULONG)Status);
         return Status;
     }
+    if (Wddm->Gmc != NULL && Wddm->Gmc->GartMdlInvalidationFailed)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: stop blocked by GART quarantine\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
 
+    if (Wddm->SlabMapUncertain)
+        return STATUS_DEVICE_NOT_READY;
     if (!Wddm->Initialized)
         return STATUS_SUCCESS;
 
@@ -4226,6 +4268,11 @@ Ps4WddmDmaShutdown(
     if (Wddm->Gfx3dReady && Wddm->Gmc != NULL)
     {
         Ps4Gmc7GttFree(Wddm->Gmc, &Wddm->GfxIbPool);
+        if (Wddm->GfxIbPool.Size != 0)
+        {
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: stop retained the GTT command pool\n");
+            return STATUS_DEVICE_NOT_READY;
+        }
         Wddm->Gfx3dReady = FALSE;
         Wddm->GfxIbSlotCount = 0;
     }
@@ -4495,6 +4542,13 @@ Ps4WddmDmaRestartFromTimeout(
         KeReleaseMutex(&Wddm->VidMmTransferLock, FALSE);
         return STATUS_INVALID_DEVICE_STATE;
     }
+    if (Wddm->Gmc != NULL && Wddm->Gmc->GartMdlInvalidationFailed)
+    {
+        KeReleaseSpinLock(&Wddm->Lock, WddmIrql);
+        KeReleaseMutex(&Wddm->VidMmTransferLock, FALSE);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_DMA: restart blocked by GART quarantine\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
     Wddm->RestartReady = FALSE;
     Wddm->Resetting = FALSE;
     Wddm->Preempting = FALSE;
@@ -4574,6 +4628,14 @@ Ps4WddmDmaSubmitCommand(
     if (Wddm->FaultedFence != 0)
     {
         Engine->CurrentFence = SubmitCommand->SubmissionFenceId;
+        KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+        return STATUS_SUCCESS;
+    }
+
+    if (Ps4WddmFailOnGartQuarantineLocked(Wddm, SubmitCommand->SubmissionFenceId))
+    {
+        Engine->CurrentFence = SubmitCommand->SubmissionFenceId;
+        Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
         KeReleaseSpinLock(&Wddm->Lock, OldIrql);
         return STATUS_SUCCESS;
     }
@@ -5115,6 +5177,8 @@ Ps4WddmDmaProcessDpc(
     KIRQL WddmIrql;
     BOOLEAN NeedNotifyDpc = FALSE;
     BOOLEAN NeedRetryTimer = FALSE;
+    BOOLEAN RetireNotificationPending = FALSE;
+    BOOLEAN NeedPumpDpc = FALSE;
     ULONG RetryDelayMs = PS4_WDDM_PUMP_MS;
 
     if (Wddm == NULL || !Wddm->Enabled || Device == NULL)
@@ -5151,7 +5215,8 @@ Ps4WddmDmaProcessDpc(
         ULONG RetiredCount = 0;
         ULONG Scan = Wddm->PendingHead;
         PPS4_WDDM_PENDING_SLOT PartialDoneSlot = NULL;
-        while (Scan != Wddm->PendingTail)
+        while (Scan != Wddm->PendingTail &&
+               RetiredCount < PS4_WDDM_DPC_MAX_RETIRES)
         {
             PPS4_WDDM_PENDING_SLOT Slot =
                 &Wddm->PendingRing[Scan % PS4_WDDM_PENDING_RING_SIZE];
@@ -5167,6 +5232,11 @@ Ps4WddmDmaProcessDpc(
             MaxCompletedWddmFence = Slot->WddmFenceId;
             RetiredCount++;
             Scan++;
+        }
+        if (RetiredCount == PS4_WDDM_DPC_MAX_RETIRES &&
+            Scan != Wddm->PendingTail)
+        {
+            NeedPumpDpc = TRUE;
         }
 
         if (RetiredCount != 0)
@@ -5186,6 +5256,7 @@ Ps4WddmDmaProcessDpc(
             {
                 /* Leave head intact and retry in 1 ms so no fence is lost */
                 NeedRetryTimer = TRUE;
+                RetireNotificationPending = TRUE;
                 RetryDelayMs = PS4_WDDM_PUMP_MS;
                 PartialDoneSlot = NULL;
             }
@@ -5200,6 +5271,13 @@ Ps4WddmDmaProcessDpc(
         }
     }
 
+    if (!NeedRetryTimer && Wddm->PendingHead != Wddm->PendingTail)
+    {
+        const PPS4_WDDM_PENDING_SLOT Head =
+            &Wddm->PendingRing[Wddm->PendingHead % PS4_WDDM_PENDING_RING_SIZE];
+        (VOID)Ps4WddmFailOnGartQuarantineLocked(Wddm, Head->WddmFenceId);
+    }
+
     /* Phase 2: pump queued entries once preceding work has cleared, strictly
      * preserving cross-engine FIFO ordering between sDMA0, GFX7, and SoftGpu. */
     if (Wddm->FaultedFence == 0 && !NeedRetryTimer &&
@@ -5210,10 +5288,19 @@ Ps4WddmDmaProcessDpc(
         if (!SoftGpuBusy)
         {
             ULONG Scan = Wddm->PendingHead;
+            ULONG DpcSteps = 0;
+            ULONG Phase2Progress = 0;
             PS4_WDDM_ENGINE ActiveEngine = Ps4WddmEngineNone;
 
             while (Scan != Wddm->PendingTail)
             {
+                if (DpcSteps >= PS4_WDDM_DPC_MAX_STEPS)
+                {
+                    if (Phase2Progress != 0)
+                        NeedPumpDpc = TRUE;
+                    break;
+                }
+                DpcSteps++;
                 PPS4_WDDM_PENDING_SLOT Slot =
                     &Wddm->PendingRing[Scan % PS4_WDDM_PENDING_RING_SIZE];
 
@@ -5259,6 +5346,7 @@ Ps4WddmDmaProcessDpc(
                             Slot->State = Ps4WddmSlotFree;
                             *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                             Wddm->PendingHead++;
+                            Phase2Progress++;
                             /* Wait for SoftGpu DPC before pumping newer slots */
                             if (Wddm->PendingHead != Wddm->PendingTail)
                             {
@@ -5314,6 +5402,7 @@ Ps4WddmDmaProcessDpc(
                              * continue pumping the remainder of this same slot immediately. */
                             Slot->StartOffset = NextOffset;
                             Slot->NextOffset = NextOffset;
+                            Phase2Progress++;
                             continue;
                         }
 
@@ -5322,6 +5411,7 @@ Ps4WddmDmaProcessDpc(
                         Slot->HwFence = HwFence;
                         Slot->NextOffset = NextOffset;
                         InterlockedIncrement64(&Wddm->QueuedHwPumps);
+                        Phase2Progress++;
 
                         if (EmitEngine == Ps4WddmEngineNone && NextOffset >= Slot->EndOffset)
                         {
@@ -5335,6 +5425,7 @@ Ps4WddmDmaProcessDpc(
                                 Wddm->PendingHead++;
                                 NeedNotifyDpc = TRUE;
                                 Scan = Wddm->PendingHead;
+                                Phase2Progress++;
                                 continue;
                             }
                             Scan++;
@@ -5382,6 +5473,7 @@ Ps4WddmDmaProcessDpc(
                         Slot->State = Ps4WddmSlotFree;
                         *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                         Wddm->PendingHead++;
+                        Phase2Progress++;
                         if (Wddm->PendingHead != Wddm->PendingTail)
                         {
                             NeedRetryTimer = TRUE;
@@ -5413,13 +5505,13 @@ Finish:
 
     if (Wddm->FaultedFence != 0)
     {
-        if (!Wddm->FaultReported)
+        if (!Wddm->FaultReported && !RetireNotificationPending)
         {
             Wddm->FaultReported = Ps4WddmNotifyFenceLocked(Device, Wddm->FaultedFence,
                                                            Wddm->FaultStatus);
             NeedNotifyDpc |= Wddm->FaultReported;
         }
-        NeedRetryTimer = !Wddm->FaultReported;
+        NeedRetryTimer = RetireNotificationPending || !Wddm->FaultReported;
         RetryDelayMs = PS4_WDDM_PUMP_MS;
     }
 
@@ -5442,6 +5534,9 @@ Finish:
 
     KeReleaseSpinLock(&Wddm->Lock, WddmIrql);
     KeReleaseSpinLock(&Device->FenceLock, FenceIrql);
+
+    if (NeedPumpDpc && !NeedRetryTimer)
+        Ps4WddmDmaKickRetire(Wddm);
 
     /*
      * MSDN WDDM contract: DxgkCbNotifyDpc MUST be called OUTSIDE all miniport

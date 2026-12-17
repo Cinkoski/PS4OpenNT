@@ -1880,6 +1880,11 @@ Ps4SdmaCopyLinearInternal(
 
         if (NT_SUCCESS(Status))
         {
+            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+                Status = STATUS_DEVICE_NOT_READY;
+        }
+        if (NT_SUCCESS(Status))
+        {
             BOOLEAN Paused = FALSE, Published = FALSE;
             ULONGLONG PreviousFence = Eng->LastSubmittedFence;
 
@@ -1909,6 +1914,7 @@ Ps4SdmaCopyLinearInternal(
             {
                 *OutFence = Fence;
             }
+            Ps4Gmc7ReleaseDmaAdmission(Sdma->Gmc);
             return STATUS_SUCCESS;
         }
 
@@ -2070,12 +2076,18 @@ Ps4SdmaCopy2DWithWait(
 
         if (NT_SUCCESS(Status))
         {
+            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+                Status = STATUS_DEVICE_NOT_READY;
+        }
+        if (NT_SUCCESS(Status))
+        {
             Ps4SdmaCommitRingLocked(Sdma->Gmc, Eng);
             KeReleaseSpinLock(&Eng->RingLock, OldIrql);
             if (OutFence != NULL)
             {
                 *OutFence = Fence;
             }
+            Ps4Gmc7ReleaseDmaAdmission(Sdma->Gmc);
             return STATUS_SUCCESS;
         }
 
@@ -2207,12 +2219,18 @@ Ps4SdmaFillWithWait(
 
         if (NT_SUCCESS(Status))
         {
+            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+                Status = STATUS_DEVICE_NOT_READY;
+        }
+        if (NT_SUCCESS(Status))
+        {
             Ps4SdmaCommitRingLocked(Sdma->Gmc, Eng);
             KeReleaseSpinLock(&Eng->RingLock, OldIrql);
             if (OutFence != NULL)
             {
                 *OutFence = Fence;
             }
+            Ps4Gmc7ReleaseDmaAdmission(Sdma->Gmc);
             return STATUS_SUCCESS;
         }
 
@@ -2391,9 +2409,15 @@ Ps4SdmaSubmitIbInternal(
 
         if (NT_SUCCESS(Status))
         {
+            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+                Status = STATUS_DEVICE_NOT_READY;
+        }
+        if (NT_SUCCESS(Status))
+        {
             Ps4SdmaCommitRingLocked(Sdma->Gmc, Eng);
             KeReleaseSpinLock(&Eng->RingLock, OldIrql);
             *OutFence = Fence;
+            Ps4Gmc7ReleaseDmaAdmission(Sdma->Gmc);
             return STATUS_SUCCESS;
         }
 
@@ -2451,9 +2475,16 @@ Ps4SdmaBatchBegin(
         return STATUS_DEVICE_NOT_READY;
     }
 
+    if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+    {
+        KeReleaseSpinLock(&Eng->RingLock, Batch->SavedIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
     Batch->Sdma = Sdma;
     Batch->Eng = Eng;
     Batch->SavedWptrBytes = Eng->WptrBytes;
+    Batch->DmaAdmissionAcquired = TRUE;
     Batch->Active = TRUE;
     return STATUS_SUCCESS;
 }
@@ -2608,6 +2639,11 @@ Ps4SdmaBatchCommit(
     {
         Ps4SdmaCommitRingLocked(Batch->Sdma->Gmc, Batch->Eng);
         Batch->Active = FALSE;
+        if (Batch->DmaAdmissionAcquired)
+        {
+            Ps4Gmc7ReleaseDmaAdmission(Batch->Sdma->Gmc);
+            Batch->DmaAdmissionAcquired = FALSE;
+        }
         KeReleaseSpinLock(&Batch->Eng->RingLock, Batch->SavedIrql);
         if (OutFence != NULL)
         {
@@ -2618,6 +2654,11 @@ Ps4SdmaBatchCommit(
 
     Batch->Eng->WptrBytes = Batch->SavedWptrBytes;
     Batch->Active = FALSE;
+    if (Batch->DmaAdmissionAcquired)
+    {
+        Ps4Gmc7ReleaseDmaAdmission(Batch->Sdma->Gmc);
+        Batch->DmaAdmissionAcquired = FALSE;
+    }
     KeReleaseSpinLock(&Batch->Eng->RingLock, Batch->SavedIrql);
     return Status;
 }
@@ -2633,6 +2674,11 @@ Ps4SdmaBatchAbort(
 
     Batch->Eng->WptrBytes = Batch->SavedWptrBytes;
     Batch->Active = FALSE;
+    if (Batch->DmaAdmissionAcquired)
+    {
+        Ps4Gmc7ReleaseDmaAdmission(Batch->Sdma->Gmc);
+        Batch->DmaAdmissionAcquired = FALSE;
+    }
     KeReleaseSpinLock(&Batch->Eng->RingLock, Batch->SavedIrql);
 }
 

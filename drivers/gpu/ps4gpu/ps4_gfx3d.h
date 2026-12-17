@@ -274,7 +274,8 @@ VOID
 Ps4Gfx3dInvalidateState(
     _Inout_ PPS4_GFX3D_STATE Gfx3d);
 
-/* Dispatch GCN 1.1 compute shader: Dst[i] = Src[i] * Scale + Bias (32-bit float) */
+/* A nonzero OutFence identifies published work even on failure; OutIsCompute
+ * identifies its ring. */
 NTSTATUS
 Ps4Gfx3dComputeMad(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
@@ -285,7 +286,8 @@ Ps4Gfx3dComputeMad(
     _In_ float Bias,
     _In_ BOOLEAN WaitIdle,
     _Out_opt_ PULONGLONG OutFence,
-    _Out_opt_ PULONG OutDurationUs);
+    _Out_opt_ PULONG OutDurationUs,
+    _Out_opt_ PBOOLEAN OutIsCompute);
 
 /* Internal hardware 3D Gouraud triangle rasterization + compute sanity check */
 NTSTATUS

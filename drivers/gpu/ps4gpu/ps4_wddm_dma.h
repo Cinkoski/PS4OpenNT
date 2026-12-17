@@ -82,6 +82,7 @@ typedef struct _PS4_WDDM_DMA_STATE
 
     /* Contiguous allocation slab (Device->FrameBufferPhys) mapped into VMID 0 GART */
     PS4_GPU_ALLOC           SlabGart;
+    BOOLEAN                 SlabMapUncertain;
     ULONGLONG               SlabPhysBase;
     SIZE_T                  SlabSize;
     PVOID                   SlabCpuVa;

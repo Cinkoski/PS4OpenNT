@@ -61,6 +61,7 @@ typedef struct _PS4_HW_UVD_RESERVATION
 typedef struct _PS4_HW_STATE
 {
     BOOLEAN         Initialized;
+    BOOLEAN         Stopping;       /* BO admission closed under BoLock */
     NTSTATUS        InitStatus;
     USHORT          PciVendorId;
     USHORT          PciDeviceId;
@@ -102,7 +103,7 @@ Ps4HwInit(
     _In_ BOOLEAN InterruptIsMsi,
     _In_opt_ PPS4_DCE8_STATE Dce8);
 
-VOID
+NTSTATUS
 Ps4HwShutdown(
     _Inout_ PPS4_HW_STATE Hw);
 

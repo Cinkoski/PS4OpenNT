@@ -266,6 +266,34 @@ Ps4HwUnmapBoMapping(
         ObDereferenceObject(Process);
 }
 
+static NTSTATUS
+Ps4HwFinishRetiredBo(
+    _Inout_ PPS4_HW_STATE Hw,
+    _Inout_ PPS4_HW_BO_ENTRY Entry)
+{
+    PS4_GPU_ALLOC Alloc = Entry->Alloc;
+
+    /* DestroyPending plus the reserved reference keeps the slot stable outside BoLock. */
+    Ps4HwUnmapBoMapping(Entry->UserMdl, Entry->UserVa, Entry->UserMapProcess);
+    Ps4HwFreeAlloc(&Hw->Gmc, &Alloc);
+
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    if (Alloc.Size == 0)
+    {
+        RtlZeroMemory(Entry, sizeof(*Entry));
+    }
+    else
+    {
+        Entry->UserMdl = NULL;
+        Entry->UserVa = NULL;
+        Entry->UserMapProcess = NULL;
+        Entry->RefCount = 0;
+    }
+    KeReleaseMutex(&Hw->BoLock, FALSE);
+
+    return Alloc.Size == 0 ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
+}
+
 NTSTATUS
 Ps4HwPrepareWaitGfxForSdma(
     _Inout_ PPS4_HW_STATE Hw,
@@ -366,7 +394,11 @@ Ps4HwAcquireBoFences(
 
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
     Entry = Ps4HwFindBoLocked(Hw, BoHandle);
-    if (Entry == NULL || Entry->DestroyPending ||
+    if (Hw->Stopping || !Hw->Initialized || Hw->Gmc.GartMdlInvalidationFailed)
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+    }
+    else if (Entry == NULL || Entry->DestroyPending ||
         Entry->Alloc.GpuMcAddr == 0 || Entry->Alloc.Size == 0)
     {
         Status = STATUS_INVALID_HANDLE;
@@ -427,17 +459,11 @@ Ps4HwReleaseBo(
     _In_ ULONGLONG Fence)
 {
     PPS4_HW_BO_ENTRY Entry;
-    PS4_GPU_ALLOC AllocToFree;
-    PMDL MdlToFree = NULL;
-    PVOID VaToUnmap = NULL;
-    PEPROCESS MapProcess = NULL;
     BOOLEAN ShouldFree = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (Hw == NULL || !Hw->Initialized || BoHandle == 0)
         return;
-
-    RtlZeroMemory(&AllocToFree, sizeof(AllocToFree));
 
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
     Entry = Ps4HwFindBoLocked(Hw, BoHandle);
@@ -464,11 +490,7 @@ Ps4HwReleaseBo(
                                      Entry->LastSdmaFence);
             if (NT_SUCCESS(Status))
             {
-                AllocToFree = Entry->Alloc;
-                MdlToFree = Entry->UserMdl;
-                VaToUnmap = Entry->UserVa;
-                MapProcess = Entry->UserMapProcess;
-                RtlZeroMemory(Entry, sizeof(*Entry));
+                Entry->RefCount = 1;
                 ShouldFree = TRUE;
             }
         }
@@ -476,13 +498,10 @@ Ps4HwReleaseBo(
     KeReleaseMutex(&Hw->BoLock, FALSE);
 
     if (ShouldFree)
+        Status = Ps4HwFinishRetiredBo(Hw, Entry);
+    if (!NT_SUCCESS(Status))
     {
-        Ps4HwUnmapBoMapping(MdlToFree, VaToUnmap, MapProcess);
-        Ps4HwFreeAlloc(&Hw->Gmc, &AllocToFree);
-    }
-    else if (!NT_SUCCESS(Status))
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: BO %lu retained after release fence wait (0x%08lx)\n",
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: BO %lu retained after release (0x%08lx)\n",
                   BoHandle, (ULONG)Status);
     }
 }
@@ -496,10 +515,6 @@ Ps4HwDestroyBoInternal(
     _In_ BOOLEAN ForCleanup)
 {
     PPS4_HW_BO_ENTRY Entry;
-    PS4_GPU_ALLOC AllocToFree;
-    PMDL MdlToFree = NULL;
-    PVOID VaToUnmap = NULL;
-    PEPROCESS MapProcess = NULL;
     BOOLEAN FreeNow = FALSE;
     ULONG VmId;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -510,9 +525,12 @@ Ps4HwDestroyBoInternal(
     if (BoHandle == 0)
         return STATUS_INVALID_HANDLE;
 
-    RtlZeroMemory(&AllocToFree, sizeof(AllocToFree));
-
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    if (Hw->Stopping)
+    {
+        KeReleaseMutex(&Hw->BoLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
     Entry = Ps4HwFindBoLocked(Hw, BoHandle);
     if (Entry == NULL)
     {
@@ -544,11 +562,7 @@ Ps4HwDestroyBoInternal(
                                      Entry->LastSdmaFence);
             if (NT_SUCCESS(Status))
             {
-                AllocToFree = Entry->Alloc;
-                MdlToFree = Entry->UserMdl;
-                VaToUnmap = Entry->UserVa;
-                MapProcess = Entry->UserMapProcess;
-                RtlZeroMemory(Entry, sizeof(*Entry));
+                Entry->RefCount = 1;
                 FreeNow = TRUE;
             }
         }
@@ -559,10 +573,7 @@ Ps4HwDestroyBoInternal(
         KeReleaseMutex(&Hw->BoLock, FALSE);
 
         if (FreeNow)
-        {
-            Ps4HwUnmapBoMapping(MdlToFree, VaToUnmap, MapProcess);
-            Ps4HwFreeAlloc(&Hw->Gmc, &AllocToFree);
-        }
+            Status = Ps4HwFinishRetiredBo(Hw, Entry);
         return Status;
     }
 
@@ -612,21 +623,14 @@ Ps4HwDestroyBoInternal(
                                  Entry->LastSdmaFence);
         if (NT_SUCCESS(Status))
         {
-            AllocToFree = Entry->Alloc;
-            MdlToFree = Entry->UserMdl;
-            VaToUnmap = Entry->UserVa;
-            MapProcess = Entry->UserMapProcess;
-            RtlZeroMemory(Entry, sizeof(*Entry));
+            Entry->RefCount = 1;
             FreeNow = TRUE;
         }
     }
     KeReleaseMutex(&Hw->BoLock, FALSE);
 
     if (FreeNow)
-    {
-        Ps4HwUnmapBoMapping(MdlToFree, VaToUnmap, MapProcess);
-        Ps4HwFreeAlloc(&Hw->Gmc, &AllocToFree);
-    }
+        Status = Ps4HwFinishRetiredBo(Hw, Entry);
     else if (NT_SUCCESS(Status) && ForCleanup)
     {
         ULONG WaitMs;
@@ -860,6 +864,8 @@ Ps4HwInit(
 
     /* Step 2: sDMA v2.4 engine bring-up and self-test (non-fatal if firmware absent) */
     SdmaStatus = Ps4SdmaInit(&Hw->Sdma, &Hw->Gmc);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
     if (NT_SUCCESS(SdmaStatus))
     {
         SdmaTestStatus = Ps4SdmaRunStartupSelfTest(&Hw->Sdma);
@@ -875,9 +881,13 @@ Ps4HwInit(
         Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4SdmaInit failed (0x%08lx); continuing to GFX7 init\n",
                 (ULONG)SdmaStatus);
     }
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
 
     /* Step 3: GFX v7.1 (RLC + CP + MEC) bring-up and PM4 self-test (non-fatal) */
     GfxStatus = Ps4Gfx7Init(&Hw->Gfx, &Hw->Gmc);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
     if (NT_SUCCESS(GfxStatus) && Ps4Gfx7StartupAdmissionBlocked(&Hw->Gfx))
     {
         Hw->Gfx.SelfTestStatus = STATUS_DEVICE_NOT_READY;
@@ -898,11 +908,15 @@ Ps4HwInit(
         Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4Gfx7Init failed (0x%08lx); GMC7 remains active\n",
                 (ULONG)GfxStatus);
     }
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
 
     /* Step 4 (Phase 3): Best-effort CIK Interrupt Handler (IH v2.4) bring-up.
      * Kept disabled until SoftGpuPlatformStartScanout so self-tests run cleanly
      * via polling and Device->DxgkInterface is guaranteed populated before IRQ 1. */
     IhStatus = Ps4IhInit(&Hw->Ih, &Hw->Gmc, InterruptIsMsi);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
     if (NT_SUCCESS(IhStatus))
     {
         Hw->Sdma.Ih = &Hw->Ih;
@@ -925,6 +939,8 @@ Ps4HwInit(
                     (ULONG)Engine2dStatus);
         }
     }
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
 
     /* Step 6 (Phase 3): Best-effort GFX3D + Compute pipeline bring-up */
     if (Hw->Gfx.Initialized && Hw->Gfx.GfxRing.Ready && !Ps4Gfx7StartupAdmissionBlocked(&Hw->Gfx))
@@ -938,6 +954,8 @@ Ps4HwInit(
                     (ULONG)Gfx3dStatus);
         }
     }
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        goto GartQuarantined;
 
     Hw->Initialized = TRUE;
     Hw->InitStatus = STATUS_SUCCESS;
@@ -962,41 +980,81 @@ Ps4HwInit(
             (ULONG)Hw->Gfx3d.Initialized);
 
     return STATUS_SUCCESS;
+
+GartQuarantined:
+    Hw->InitStatus = STATUS_DEVICE_NOT_READY;
+    Ps4GpuLog(Ps4GpuLogError, "PS4GPU: hardware initialization stopped by GART quarantine\n");
+    return Hw->InitStatus;
 }
 
-VOID
+NTSTATUS
 Ps4HwShutdown(
     _Inout_ PPS4_HW_STATE Hw)
 {
     ULONG Index;
+    NTSTATUS Status;
 
     if (Hw == NULL)
-        return;
+        return STATUS_INVALID_PARAMETER;
+
+    if (Hw->NextBoHandle != 0)
+    {
+        KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+        Hw->Stopping = TRUE;
+        for (Index = 0; Index < PS4_HW_MAX_BO_HANDLES; Index++)
+        {
+            if (Hw->Bos[Index].InUse && Hw->Bos[Index].RefCount != 0)
+            {
+                KeReleaseMutex(&Hw->BoLock, FALSE);
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: shutdown blocked by referenced BO at slot %lu\n",
+                          Index);
+                return STATUS_DEVICE_BUSY;
+            }
+        }
+        KeReleaseMutex(&Hw->BoLock, FALSE);
+    }
+
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     if (!Hw->Initialized && !Hw->Gmc.Initialized &&
         !Hw->Sdma.Initialized && !Hw->Gfx.Initialized &&
         !Hw->Ih.Initialized && !Hw->Engine2d.Initialized &&
         !Hw->Gfx3d.Initialized)
     {
-        return;
+        return STATUS_SUCCESS;
     }
 
     /* Tear down Phase 3 pipelines and disable IH before halting GFX7/sDMA/GMC7 */
     if (Hw->Gfx3d.Initialized)
         Ps4Gfx3dShutdown(&Hw->Gfx3d);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     if (Hw->Engine2d.Initialized)
-        Ps4_2dShutdown(&Hw->Engine2d);
+    {
+        Status = Ps4_2dShutdown(&Hw->Engine2d);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     if (Hw->Ih.Initialized)
         Ps4IhShutdown(&Hw->Ih);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     /* Halt GFX7 and sDMA rings before freeing BOs referenced by the GPU */
     if (Hw->Gfx.Initialized)
         Ps4Gfx7Shutdown(&Hw->Gfx);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     if (Hw->Sdma.Initialized)
         Ps4SdmaShutdown(&Hw->Sdma);
+    if (Hw->Gmc.GartMdlInvalidationFailed)
+        return STATUS_DEVICE_NOT_READY;
 
     if (Hw->NextBoHandle != 0 && Hw->Gmc.Initialized)
     {
@@ -1013,11 +1071,22 @@ Ps4HwShutdown(
             KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
             if (Hw->Bos[Index].InUse)
             {
+                if (Hw->Bos[Index].RefCount != 0)
+                {
+                    KeReleaseMutex(&Hw->BoLock, FALSE);
+                    Ps4GpuLog(Ps4GpuLogError, "ps4gpu: shutdown retained referenced BO at slot %lu\n",
+                              Index);
+                    return STATUS_DEVICE_BUSY;
+                }
+                Hw->Bos[Index].DestroyPending = TRUE;
+                Hw->Bos[Index].RefCount = 1;
                 AllocToFree = Hw->Bos[Index].Alloc;
                 MdlToFree = Hw->Bos[Index].UserMdl;
                 VaToUnmap = Hw->Bos[Index].UserVa;
                 MapProcess = Hw->Bos[Index].UserMapProcess;
-                RtlZeroMemory(&Hw->Bos[Index], sizeof(Hw->Bos[Index]));
+                Hw->Bos[Index].UserMdl = NULL;
+                Hw->Bos[Index].UserVa = NULL;
+                Hw->Bos[Index].UserMapProcess = NULL;
                 Found = TRUE;
             }
             KeReleaseMutex(&Hw->BoLock, FALSE);
@@ -1026,6 +1095,18 @@ Ps4HwShutdown(
             {
                 Ps4HwUnmapBoMapping(MdlToFree, VaToUnmap, MapProcess);
                 Ps4HwFreeAlloc(&Hw->Gmc, &AllocToFree);
+                KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+                if (AllocToFree.Size == 0)
+                    RtlZeroMemory(&Hw->Bos[Index], sizeof(Hw->Bos[Index]));
+                else
+                    Hw->Bos[Index].RefCount = 0;
+                KeReleaseMutex(&Hw->BoLock, FALSE);
+                if (AllocToFree.Size != 0 || Hw->Gmc.GartMdlInvalidationFailed)
+                {
+                    Ps4GpuLog(Ps4GpuLogError, "ps4gpu: shutdown retained BO backing at slot %lu\n",
+                              Index);
+                    return STATUS_DEVICE_NOT_READY;
+                }
             }
         }
     }
@@ -1033,6 +1114,8 @@ Ps4HwShutdown(
     if (Hw->Gmc.Initialized)
     {
         Ps4Gmc7Shutdown(&Hw->Gmc);
+        if (Hw->Gmc.GartMdlInvalidationFailed)
+            return STATUS_DEVICE_NOT_READY;
         /* These private rings stay resident while the GFX engine can use them. */
         if (!Hw->Gfx3d.AdvancedProbePending)
         {
@@ -1056,6 +1139,7 @@ Ps4HwShutdown(
 
     Hw->Dce8 = NULL;
     Hw->Initialized = FALSE;
+    return STATUS_SUCCESS;
 }
 
 static BOOLEAN
@@ -1248,8 +1332,10 @@ Ps4HwHandleBoCreate(
     _Inout_ PPS4GPU_ESCAPE_BO_CREATE Req)
 {
     PS4_GPU_ALLOC Alloc;
+    PPS4_HW_BO_ENTRY Entry;
     ULONGLONG Alignment;
     NTSTATUS Status;
+    NTSTATUS ReleaseStatus;
     ULONG Slot;
     ULONG Handle;
 
@@ -1280,16 +1366,48 @@ Ps4HwHandleBoCreate(
             Alignment = PAGE_SIZE;
     }
 
+    if (Req->Domain == PS4GPU_BO_DOMAIN_GTT && !Hw->Gmc.GartReady)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    if (Hw->Stopping || !Hw->Initialized || !Hw->Gmc.Initialized ||
+        Hw->Gmc.GartMdlInvalidationFailed)
+    {
+        KeReleaseMutex(&Hw->BoLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    for (Slot = 0; Slot < PS4_HW_MAX_BO_HANDLES; Slot++)
+    {
+        if (!Hw->Bos[Slot].InUse)
+            break;
+    }
+
+    if (Slot >= PS4_HW_MAX_BO_HANDLES ||
+        (Handle = Ps4HwAllocHandleLocked(Hw)) == 0)
+    {
+        KeReleaseMutex(&Hw->BoLock, FALSE);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Entry = &Hw->Bos[Slot];
+    RtlZeroMemory(Entry, sizeof(*Entry));
+    Entry->InUse = TRUE;
+    Entry->DestroyPending = TRUE;
+    Entry->RefCount = 1;
+    Entry->Handle = Handle;
+    Entry->Flags = Req->Flags;
+    Entry->OwnerPid = OwnerPid;
+    Entry->OwnerDevice = OwnerDevice;
+    KeReleaseMutex(&Hw->BoLock, FALSE);
+
     RtlZeroMemory(&Alloc, sizeof(Alloc));
     if (Req->Domain == PS4GPU_BO_DOMAIN_VRAM)
     {
         BOOLEAN MapCpu = (Req->Flags & PS4GPU_BO_FLAG_CPU_ACCESS) != 0;
 
         Status = Ps4Gmc7VramAlloc(&Hw->Gmc, Req->Size, Alignment, MapCpu, &Alloc);
-        if (!NT_SUCCESS(Status))
-            return Status;
-
-        if ((Req->Flags & PS4GPU_BO_FLAG_ZERO_INIT) != 0 && Alloc.CpuVa != NULL)
+        if (NT_SUCCESS(Status) &&
+            (Req->Flags & PS4GPU_BO_FLAG_ZERO_INIT) != 0 && Alloc.CpuVa != NULL)
         {
             RtlZeroMemory(Alloc.CpuVa, (SIZE_T)Alloc.Size);
             Ps4Gmc7FlushHdp(&Hw->Gmc);
@@ -1299,43 +1417,42 @@ Ps4HwHandleBoCreate(
     {
         BOOLEAN ZeroInit = (Req->Flags & PS4GPU_BO_FLAG_ZERO_INIT) != 0;
 
-        if (!Hw->Gmc.GartReady)
-            return STATUS_DEVICE_NOT_READY;
-
         Status = Ps4Gmc7GttAlloc(&Hw->Gmc, Req->Size, ZeroInit, &Alloc);
-        if (!NT_SUCCESS(Status))
-            return Status;
     }
 
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
-    for (Slot = 0; Slot < PS4_HW_MAX_BO_HANDLES; Slot++)
+    if (!NT_SUCCESS(Status) && Alloc.Size == 0)
     {
-        if (!Hw->Bos[Slot].InUse)
-            break;
-    }
-
-    if (Slot >= PS4_HW_MAX_BO_HANDLES)
-    {
+        RtlZeroMemory(Entry, sizeof(*Entry));
         KeReleaseMutex(&Hw->BoLock, FALSE);
-        Ps4HwFreeAlloc(&Hw->Gmc, &Alloc);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        return Status;
     }
 
-    Handle = Ps4HwAllocHandleLocked(Hw);
-    if (Handle == 0)
+    Entry->Alloc = Alloc;
+    if (!NT_SUCCESS(Status) ||
+        Hw->Stopping || !Hw->Initialized || !Hw->Gmc.Initialized ||
+        Hw->Gmc.GartMdlInvalidationFailed ||
+        (Req->Domain == PS4GPU_BO_DOMAIN_GTT && !Hw->Gmc.GartReady) ||
+        Entry->OwnerPid != OwnerPid || Entry->OwnerDevice != OwnerDevice)
     {
+        if (NT_SUCCESS(Status))
+        {
+            Status = (Entry->OwnerPid != OwnerPid || Entry->OwnerDevice != OwnerDevice) ?
+                     STATUS_DELETE_PENDING : STATUS_DEVICE_NOT_READY;
+        }
         KeReleaseMutex(&Hw->BoLock, FALSE);
-        Ps4HwFreeAlloc(&Hw->Gmc, &Alloc);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        ReleaseStatus = Ps4HwFinishRetiredBo(Hw, Entry);
+        if (!NT_SUCCESS(ReleaseStatus))
+        {
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: BO %lu creation backing retained (0x%08lx)\n",
+                      Handle, (ULONG)ReleaseStatus);
+            return ReleaseStatus;
+        }
+        return Status;
     }
 
-    RtlZeroMemory(&Hw->Bos[Slot], sizeof(Hw->Bos[Slot]));
-    Hw->Bos[Slot].InUse = TRUE;
-    Hw->Bos[Slot].Handle = Handle;
-    Hw->Bos[Slot].Flags = Req->Flags;
-    Hw->Bos[Slot].OwnerPid = OwnerPid;
-    Hw->Bos[Slot].OwnerDevice = OwnerDevice;
-    Hw->Bos[Slot].Alloc = Alloc;
+    Entry->DestroyPending = FALSE;
+    Entry->RefCount = 0;
     KeReleaseMutex(&Hw->BoLock, FALSE);
 
     Req->BoHandle = Handle;
@@ -1524,6 +1641,11 @@ Ps4HwHandleBoUnmap(
         return STATUS_INVALID_HANDLE;
 
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    if (Hw->Stopping)
+    {
+        KeReleaseMutex(&Hw->BoLock, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
     Entry = Ps4HwFindBoLocked(Hw, Req->BoHandle);
     if (Entry == NULL || Entry->DestroyPending)
     {
@@ -2213,8 +2335,8 @@ Ps4HwHandleBlt2d(
 
 Release:
     if (HasSrc)
-        Ps4HwReleaseBo(Hw, Req->SrcBoHandle, PS4_HW_RING_SDMA, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
-    Ps4HwReleaseBo(Hw, Req->DstBoHandle, PS4_HW_RING_SDMA, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+        Ps4HwReleaseBo(Hw, Req->SrcBoHandle, PS4_HW_RING_SDMA, Req->Fence);
+    Ps4HwReleaseBo(Hw, Req->DstBoHandle, PS4_HW_RING_SDMA, Req->Fence);
     return Status;
 }
 
@@ -2297,7 +2419,7 @@ Ps4HwHandleGfx3dClear(
                              &Req->Fence);
 
 Release:
-    Ps4HwReleaseBo(Hw, Req->TargetBoHandle, RingUsed, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+    Ps4HwReleaseBo(Hw, Req->TargetBoHandle, RingUsed, Req->Fence);
     return Status;
 }
 
@@ -2418,8 +2540,8 @@ Ps4HwHandleGfx3dDraw(
 
 Release:
     if (HasTex)
-        Ps4HwReleaseBo(Hw, Req->TextureBoHandle, PS4_HW_RING_GFX, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
-    Ps4HwReleaseBo(Hw, Req->TargetBoHandle, PS4_HW_RING_GFX, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+        Ps4HwReleaseBo(Hw, Req->TextureBoHandle, PS4_HW_RING_GFX, Req->Fence);
+    Ps4HwReleaseBo(Hw, Req->TargetBoHandle, PS4_HW_RING_GFX, Req->Fence);
     return Status;
 }
 
@@ -2624,10 +2746,10 @@ Ps4HwHandleGfx3dDrawBoCommon(
 
 Release:
     if (HasVertex)
-        Ps4HwReleaseBo(Hw, VertexBoHandle, PS4_HW_RING_GFX, NT_SUCCESS(Status) ? *OutFence : 0ULL);
+        Ps4HwReleaseBo(Hw, VertexBoHandle, PS4_HW_RING_GFX, *OutFence);
     if (HasTex)
-        Ps4HwReleaseBo(Hw, TextureBoHandle, PS4_HW_RING_GFX, NT_SUCCESS(Status) ? *OutFence : 0ULL);
-    Ps4HwReleaseBo(Hw, TargetBoHandle, PS4_HW_RING_GFX, NT_SUCCESS(Status) ? *OutFence : 0ULL);
+        Ps4HwReleaseBo(Hw, TextureBoHandle, PS4_HW_RING_GFX, *OutFence);
+    Ps4HwReleaseBo(Hw, TargetBoHandle, PS4_HW_RING_GFX, *OutFence);
     return Status;
 }
 
@@ -3176,8 +3298,9 @@ Ps4HwHandleGfx3dCompute(
     PS4_GPU_ALLOC SrcAlloc;
     PS4_GPU_ALLOC DstAlloc;
     BOOLEAN HasDst = FALSE;
+    BOOLEAN IsCompute = FALSE;
     ULONGLONG ByteLength;
-    PS4_HW_RING_TYPE RingUsed;
+    PS4_HW_RING_TYPE RingUsed = PS4_HW_RING_NONE;
     NTSTATUS Status;
 
     Req->Fence = 0;
@@ -3209,8 +3332,6 @@ Ps4HwHandleGfx3dCompute(
         goto Release;
     }
 
-    RingUsed = Hw->Gfx.ComputeRing.Ready ? PS4_HW_RING_COMPUTE : PS4_HW_RING_GFX;
-
     Status = Ps4Gfx3dComputeMad(&Hw->Gfx3d,
                                 SrcAlloc.GpuMcAddr,
                                 DstAlloc.GpuMcAddr,
@@ -3219,16 +3340,17 @@ Ps4HwHandleGfx3dCompute(
                                 Req->Bias,
                                 Req->WaitIdle != 0,
                                 &Req->Fence,
-                                &Req->DurationUs);
+                                &Req->DurationUs,
+                                &IsCompute);
+    if (Req->Fence != 0)
+        RingUsed = IsCompute ? PS4_HW_RING_COMPUTE : PS4_HW_RING_GFX;
 
 Release:
     if (HasDst)
         Ps4HwReleaseBo(Hw, Req->DstBoHandle,
-                       NT_SUCCESS(Status) ? RingUsed : PS4_HW_RING_NONE,
-                       NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+                       RingUsed, Req->Fence);
     Ps4HwReleaseBo(Hw, Req->SrcBoHandle,
-                   NT_SUCCESS(Status) ? RingUsed : PS4_HW_RING_NONE,
-                   NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+                   RingUsed, Req->Fence);
     return Status;
 }
 
@@ -3327,7 +3449,7 @@ Ps4HwHandlePresentBo(
                                &Req->Fence);
 
 Release:
-    Ps4HwReleaseBo(Hw, Req->SrcBoHandle, PS4_HW_RING_SDMA, NT_SUCCESS(Status) ? Req->Fence : 0ULL);
+    Ps4HwReleaseBo(Hw, Req->SrcBoHandle, PS4_HW_RING_SDMA, Req->Fence);
     return Status;
 }
 
@@ -3352,7 +3474,12 @@ Ps4HwUvdReservation(
 
     NTSTATUS Status;
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
-    if (Request->Header.Op == PS4GPU_ESCAPE_OP_UVD_H264_RESERVE)
+    if (Request->Header.Op == PS4GPU_ESCAPE_OP_UVD_H264_RESERVE &&
+        (Hw->Stopping || Hw->Gmc.GartMdlInvalidationFailed))
+    {
+        Status = STATUS_DEVICE_NOT_READY;
+    }
+    else if (Request->Header.Op == PS4GPU_ESCAPE_OP_UVD_H264_RESERVE)
     {
         PS4_HW_UVD_RESERVATION *Slot = Ps4HwFindUvdReservationLocked(Hw, 0);
         if (Slot == NULL || Hw->LastUvdSession == MAXULONG)
@@ -3408,7 +3535,9 @@ Ps4HwHandleUvdFrame(
 
     KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
     const PS4_HW_UVD_RESERVATION *Session = Ps4HwFindUvdReservationLocked(Hw, Frame->Session);
-    if (Session == NULL)
+    if (Hw->Stopping || !Hw->Initialized || Hw->Gmc.GartMdlInvalidationFailed)
+        Status = STATUS_DEVICE_NOT_READY;
+    else if (Session == NULL)
         Status = STATUS_INVALID_HANDLE;
     else if (Session->OwnerDevice != OwnerDevice || Session->OwnerPid != OwnerPid)
         Status = STATUS_ACCESS_DENIED;
@@ -3429,7 +3558,9 @@ Ps4HwHandleUvdFrame(
             Status = STATUS_INVALID_ADDRESS;
         else if (Bo->Alloc.Size < Sizes[Index])
             Status = STATUS_BUFFER_TOO_SMALL;
-        else if (Uvd && Bo->RefCount == MAXLONG)
+        else if (Uvd &&
+                 (Bo->RefCount == MAXLONG ||
+                  (Index != 0 && Bo == Bos[0] && Bo->RefCount == MAXLONG - 1)))
             Status = STATUS_INSUFFICIENT_RESOURCES;
         Bos[Index] = Bo;
     }

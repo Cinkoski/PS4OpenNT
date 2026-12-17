@@ -2025,10 +2025,7 @@ Ps4Gfx7FreeRingResources(
     }
 
     if (Ring->RingAlloc.Size != 0)
-    {
         Ps4Gmc7GttFree(Gmc, &Ring->RingAlloc);
-        RtlZeroMemory(&Ring->RingAlloc, sizeof(Ring->RingAlloc));
-    }
 }
 
 static NTSTATUS
@@ -2311,6 +2308,11 @@ Ps4Gfx7InitCpGfx(
         HasSpace = Ps4Gfx7RingHasSpaceLocked(Gfx, FALSE, 960UL);
         if (HasSpace)
         {
+            if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+            {
+                KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+                return STATUS_DEVICE_NOT_READY;
+            }
             ULONG ExtIdx;
 
             /* Initialize 32 KiB CE RAM partitions (required on CIK before DE/CE use) */
@@ -2368,6 +2370,7 @@ Ps4Gfx7InitCpGfx(
             }
             else
                 Ps4Gfx7RingCommit(Gfx, FALSE, 0);
+            Ps4Gmc7ReleaseDmaAdmission(Gmc);
         }
 
         KeReleaseSpinLock(&Ring->RingLock, OldIrql);
@@ -2904,16 +2907,10 @@ Ps4Gfx7FreeComputeResources(
     Ps4Gfx7FreeRingResources(Gfx, &Gfx->ComputeRing);
 
     if (Gfx->MecHqdAlloc.Size != 0)
-    {
         Ps4Gmc7GttFree(Gmc, &Gfx->MecHqdAlloc);
-        RtlZeroMemory(&Gfx->MecHqdAlloc, sizeof(Gfx->MecHqdAlloc));
-    }
 
     if (Gfx->MecEopAlloc.Size != 0)
-    {
         Ps4Gmc7GttFree(Gmc, &Gfx->MecEopAlloc);
-        RtlZeroMemory(&Gfx->MecEopAlloc, sizeof(Gfx->MecEopAlloc));
-    }
 }
 
 static VOID
@@ -3149,8 +3146,17 @@ Ps4Gfx7InitMec(
      * first using direct mmCP_HQD_PQ_WPTR writes, then fallback to WPTR poll.
      */
     FenceGpu = Ps4Gmc7WbGpuAddr(Gmc, Ring->FenceWbSlot);
-    Ps4Gfx7EmitFence(Ring, TRUE, FenceGpu, 1ULL, FALSE);
-    Ps4Gfx7RingCommit(Gfx, TRUE, 1ULL);
+    if (Ps4Gmc7AcquireDmaAdmission(Gmc))
+    {
+        Ps4Gfx7EmitFence(Ring, TRUE, FenceGpu, 1ULL, FALSE);
+        Ps4Gfx7RingCommit(Gfx, TRUE, 1ULL);
+        Ps4Gmc7ReleaseDmaAdmission(Gmc);
+    }
+    else
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX7 compute probe blocked by GART quarantine\n");
+        return;
+    }
 
     for (WaitedUs = 0; WaitedUs < 25000UL; WaitedUs += 50)
     {
@@ -3871,6 +3877,11 @@ Ps4Gfx7SubmitIbWithWait(
 
             if (Ps4Gfx7RingHasSpaceLocked(Gfx, IsCompute, 80UL))
             {
+                if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+                {
+                    KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+                    return STATUS_DEVICE_NOT_READY;
+                }
                 Ps4Gfx7EmitHdpFlush(Ring, IsCompute);
 
                 if (WaitMemGpuAddr != 0ULL)
@@ -3896,6 +3907,7 @@ Ps4Gfx7SubmitIbWithWait(
 
                 Ps4Gfx7RingCommit(Gfx, IsCompute, Fence);
                 KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+                Ps4Gmc7ReleaseDmaAdmission(Gmc);
                 Submitted = TRUE;
                 break;
             }
@@ -3967,6 +3979,11 @@ Ps4Gfx7SubmitIbNonBlocking(
         return STATUS_DEVICE_BUSY;
     }
 
+    if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+    {
+        KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
     Ps4Gfx7EmitHdpFlush(Ring, FALSE);
     Ps4Gfx7EmitIb(Ring, FALSE, IbMcAddr, IbDwords, 0UL);
     Ps4Gfx7EmitSurfaceSync(Ring, FALSE);
@@ -3982,6 +3999,7 @@ Ps4Gfx7SubmitIbNonBlocking(
     Ps4Gfx7RingCommit(Gfx, FALSE, Fence);
 
     KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+    Ps4Gmc7ReleaseDmaAdmission(Gmc);
 
     *FenceValue = Fence;
     return STATUS_SUCCESS;
@@ -4063,6 +4081,13 @@ Ps4Gfx7SelfTest(
 
             if (Ps4Gfx7RingHasSpaceLocked(Gfx, FALSE, 32UL))
             {
+                if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+                {
+                    KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+                    Ps4Gmc7WbFree(Gmc, SentinelSlot);
+                    Status = STATUS_DEVICE_NOT_READY;
+                    goto Exit;
+                }
                 /* Emit WRITE_DATA(0xCAFEBABE -> SentinelSlot) followed by EVENT_WRITE_EOP fence */
                 Ps4Gfx7EmitWriteMem32(Ring, SentinelGpuAddr, 0xCAFEBABEUL);
 
@@ -4071,6 +4096,7 @@ Ps4Gfx7SelfTest(
                 Ps4Gfx7RingCommit(Gfx, FALSE, Fence);
 
                 KeReleaseSpinLock(&Ring->RingLock, OldIrql);
+                Ps4Gmc7ReleaseDmaAdmission(Gmc);
                 Submitted = TRUE;
                 break;
             }
