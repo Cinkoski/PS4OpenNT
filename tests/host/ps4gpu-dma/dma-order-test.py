@@ -36,6 +36,7 @@ functions = {
         "Ps4WddmDmaQueryState",
         "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",
         "Ps4WddmDmaRestartFromTimeout",
+        "Ps4WddmFailOnGartQuarantineLocked",
         "Ps4WddmDmaRetireVidMmTransfer", "Ps4WddmDmaVidMmTime100ns",
         "Ps4WddmDmaSubmitVidMmCopy", "Ps4WddmDmaUploadVidMmMdl",
         "Ps4WddmDmaTransferThroughStagingLocked", "Ps4WddmDmaTransferPlacement",
@@ -144,6 +145,11 @@ for filename, names in functions.items():
     path = filename if "/" in filename else f"drivers/directx/ps4gpu/{filename}"
     source = (args.root / path).read_text()
     if filename == "ps4_wddm_dma.c":
+        process_dpc = re.search(
+            r"^VOID\nPs4WddmDmaProcessDpc\(.*?^\}", source,
+            re.MULTILINE | re.DOTALL).group()
+        assert "Phase2Progress" in process_dpc
+        assert "NeedPumpDpc && !NeedRetryTimer" in process_dpc
         body.extend(re.findall(r"^#define PS4_WDDM_(?:RESET_FENCE_TIMEOUT_MS|VIDMM_PROBE_(?:BYTES|CANARY))\s+.*$",
                                source, re.MULTILINE))
     if filename == "ps4_gfx3d.c":
@@ -228,6 +234,92 @@ with tempfile.TemporaryDirectory() as temp:
                     "-I", str(args.root / "sdk/include"),
                     "-I", str(args.root / "drivers/directx/ps4gpu"),
                     str(generated), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
+
+dma_source = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.c").read_text()
+submit = re.search(r"^NTSTATUS\nPs4WddmDmaSubmitCommand\(.*?^\}$",
+                   dma_source, re.MULTILINE | re.DOTALL)
+gart_gate = re.search(r"^static BOOLEAN\nPs4WddmFailOnGartQuarantineLocked\(.*?^\}$",
+                      dma_source, re.MULTILINE | re.DOTALL)
+if not submit or not gart_gate or "    PendingCount =" not in submit.group():
+    raise RuntimeError("Could not extract WDDM submit admission")
+# Exercise the unmodified admission prefix; the rest of the submit path is a stub.
+submit_prefix = submit.group().split("    PendingCount =", 1)[0]
+submit_fixture = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef bool BOOLEAN;
+typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONGLONG;
+typedef int NTSTATUS, KIRQL;
+#define _In_
+#define _Inout_
+#define TRUE true
+#define FALSE false
+#define STATUS_SUCCESS 0
+#define STATUS_NOT_SUPPORTED (-1)
+#define STATUS_DEVICE_NOT_READY (-2)
+#define SOFTGPU_NODE_3D 0
+#define SOFTGPU_KMD_DEVICE_MAGIC 123
+#define PS4_WDDM_PUMP_MS 1
+typedef enum { Ps4WddmEngineNone } PS4_WDDM_ENGINE;
+typedef struct { BOOLEAN GartMdlInvalidationFailed; } GMC;
+typedef struct { ULONG CurrentFence; } SOFTGPU_ENGINE, *PSOFTGPU_ENGINE;
+typedef struct { int unused; } SOFTGPU_PROCESS, *PSOFTGPU_PROCESS;
+typedef struct { ULONG Magic; PSOFTGPU_PROCESS Process; } SOFTGPU_KMD_DEVICE, *PSOFTGPU_KMD_DEVICE;
+typedef struct { int unused; } SLOT, *PPS4_WDDM_PENDING_SLOT;
+typedef struct {
+    BOOLEAN Enabled, Resetting, TimerArmed;
+    ULONG FaultedFence;
+    NTSTATUS FaultStatus;
+    GMC *Gmc;
+    int Lock;
+} PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
+typedef struct { SOFTGPU_ENGINE Engines[1]; } SOFTGPU_DEVICE, *PSOFTGPU_DEVICE;
+typedef struct {
+    ULONG NodeOrdinal, EngineOrdinal, SubmissionFenceId;
+    struct { BOOLEAN NullRendering; } Flags;
+    struct { int64_t QuadPart; } DmaBufferPhysicalAddress;
+    ULONG DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
+    void *hDevice;
+} DXGKARG_SUBMITCOMMAND;
+static void KeAcquireSpinLock(int *lock, KIRQL *irql) { assert(!*lock); *lock = 1; *irql = 0; }
+static void KeReleaseSpinLock(int *lock, KIRQL irql) { (void)irql; assert(*lock); *lock = 0; }
+static void Ps4WddmFailLocked(PPS4_WDDM_DMA_STATE w, ULONG fence, NTSTATUS status)
+{ assert(w->Lock && !w->FaultedFence); w->FaultedFence = fence; w->FaultStatus = status; }
+static void Ps4WddmArmTimerLocked(PPS4_WDDM_DMA_STATE w, ULONG delay)
+{ assert(w->Lock && delay == PS4_WDDM_PUMP_MS); w->TimerArmed = TRUE; }
+""" + gart_gate.group() + "\n" + submit_prefix + r"""
+    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+    return STATUS_NOT_SUPPORTED;
+}
+int main(void)
+{
+    GMC gmc = {0};
+    PS4_WDDM_DMA_STATE w = {.Enabled=TRUE, .Gmc=&gmc};
+    SOFTGPU_DEVICE device = {0};
+    DXGKARG_SUBMITCOMMAND command = {.SubmissionFenceId=40, .Flags.NullRendering=TRUE};
+    assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_NOT_SUPPORTED);
+    assert(!w.FaultedFence && !w.TimerArmed && !w.Lock);
+    gmc.GartMdlInvalidationFailed = TRUE;
+    assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_SUCCESS);
+    assert(w.FaultedFence == 40 && w.FaultStatus == STATUS_DEVICE_NOT_READY);
+    assert(w.TimerArmed && !w.Lock && device.Engines[0].CurrentFence == 40);
+    command.SubmissionFenceId = 41;
+    assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_SUCCESS);
+    assert(w.FaultedFence == 40 && device.Engines[0].CurrentFence == 41 && !w.Lock);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as temp:
+    source = Path(temp) / "submit-admission.c"
+    executable = source.with_suffix("")
+    source.write_text(submit_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-variable", "-Wno-unused-but-set-variable",
+                    str(source), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 
     llvm_mc, llvm_objcopy = shutil.which("llvm-mc"), shutil.which("llvm-objcopy")

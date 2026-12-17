@@ -30,7 +30,7 @@ static ULONGLONG BootGartPtes[PS4_GMC7_GART_PAGE_COUNT];
 static const ULONGLONG BootRingPhys = UINT64_C(0x12345000);
 static PS4_GMC7_STATE BootGmc;
 static ULONGLONG RingMcAddress;
-static BOOLEAN FailFirmwareLoad, FailRingAlloc;
+static BOOLEAN FailFirmwareLoad, FailRingAlloc, FailGttFree;
 static BOOLEAN FirmwareOpen, VcpuAllocated, RingAllocated, DmaBarrier, HdpFlushed;
 static ULONG VcpuAllocs, RingAllocs;
 static enum { ReadbackOk, BadPayload, BadVcpuTail, BadRing } ReadbackFault;
@@ -259,6 +259,8 @@ void
 Ps4Gmc7GttFree(PPS4_GMC7_STATE Gmc, PPS4_GPU_ALLOC Alloc)
 {
     CHECK(Gmc == &BootGmc && VcpuAllocated && RingAllocated && Alloc->CpuVa == BootRing);
+    if (FailGttFree)
+        return;
     if (Alloc->GartStartPage < RTL_NUMBER_OF(BootGartPtes))
         BootGartPtes[Alloc->GartStartPage] = 0;
     RingAllocated = FALSE;
@@ -2325,6 +2327,25 @@ CheckBootBuffers(void)
     Buffers.DmaState = Ps4UvdDmaArmed;
     CHECK(Quiesce(&Buffers.DmaState) == STATUS_SUCCESS);
     StopTestActive = FALSE;
+    FailGttFree = TRUE;
+    {
+        PS4_UVD_H264_WORKSPACE Workspace = {0};
+        Workspace.Owner = &Buffers;
+        Workspace.Upload = Buffers.Ring;
+        Workspace.Session.DpbAllocation = &Workspace.Dpb;
+        Buffers.Workspace = &Workspace;
+        Buffers.ActiveSession = &Workspace.Session;
+        CHECK(Ps4UvdReleaseLiverpoolH264Workspace(&Buffers, &Workspace) == STATUS_DEVICE_NOT_READY);
+        CHECK(Buffers.Workspace == &Workspace && Buffers.ActiveSession == &Workspace.Session &&
+              Workspace.Owner == &Buffers && Workspace.Upload.Size != 0 &&
+              VcpuAllocated && RingAllocated);
+        Buffers.Workspace = NULL;
+        Buffers.ActiveSession = NULL;
+    }
+    CHECK(Ps4UvdReleaseLiverpoolBootBuffers(&Buffers) == STATUS_DEVICE_NOT_READY);
+    CHECK(Buffers.Gmc == &BootGmc && Buffers.Ring.Size != 0 &&
+          VcpuAllocated && RingAllocated);
+    FailGttFree = FALSE;
     CHECK(Ps4UvdReleaseLiverpoolBootBuffers(&Buffers) == STATUS_SUCCESS);
     CHECK(Buffers.Gmc == NULL && Buffers.DmaState == Ps4UvdDmaUnarmed && !VcpuAllocated && !RingAllocated);
 

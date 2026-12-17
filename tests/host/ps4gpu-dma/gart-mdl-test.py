@@ -18,6 +18,7 @@ assert "mmCP_VMID_RESET" not in gfx_source
 assert not re.search(r"Ps4Gfx7Write32\([^;]*mmCP_VMID_PREEMPT", gfx_source, re.S)
 gfx3d_source = (driver / "ps4_gfx3d.c").read_text()
 platform = (driver / "platform_ps4gpu.c").read_text()
+driver_inf = (driver / "ps4gpu.inf").read_text()
 state_core = (driver / "ps4_wddm_state_core.h").read_text()
 wddm2 = (args.root / "drivers/directx/ps4softgpu/wddm2.c").read_text()
 vidsch = (args.root / "drivers/directx/dxgkrnl/vidsch.c").read_text()
@@ -29,6 +30,23 @@ uapi = (args.root / "sdk/include/ps4/ps4gpu_uapi.h").read_text()
 kmt_headers = (args.root / "sdk/include/psdk/d3dukmdt.h").read_text()
 ddi_headers = (args.root / "sdk/include/ddk/d3dkmddi.h").read_text()
 softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
+uvd_stop = re.search(
+    r"^static NTSTATUS\nPs4GpuStopAndReleaseUvdProbe\(.*?^\}",
+    platform, re.M | re.S).group()
+assert uvd_stop.count("KeBugCheckEx") == 1
+assert re.search(
+    r"Status != STATUS_SUCCESS[^}]*Buffers->DmaState != Ps4UvdDmaStopped"
+    r"[^}]*Buffers->DmaState != Ps4UvdDmaUnarmed[^}]*KeBugCheckEx",
+    uvd_stop, re.S)
+assert "return Status;" in uvd_stop
+assert "UVD stopped but backing release is quarantined" in uvd_stop
+
+assert "UserModeDriverName,%REG_MULTI_SZ%,\"<>\",ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
+assert "UserModeDriverNameWow,%REG_MULTI_SZ%,\"<>\",ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
+assert "softgpuum.dll" not in driver_inf and "softgpuum.dll" not in platform
+assert "UvdEnableExperimental,%REG_DWORD%,1" in driver_inf
+assert "L\"<>\\0ps4d3d11.dll\\0ps4d3d11.dll\\0<>\\0\"" in platform
+assert "Ps4GpuSetDriverRegValueIfMissing(DriverKey, L\"UvdEnableExperimental\"" in platform
 
 root_publish = re.search(
     r"^VOID\nAPIENTRY\nSoftGpuDdiSetRootPageTable\(.*?^\}", wddm2,
@@ -157,6 +175,7 @@ typedef struct {
 } PS4_GPU_VM, *PPS4_GPU_VM;
 typedef struct {
     int Initialized, GartReady, AllocLock, GartMdlInvalidationFailed;
+    volatile LONG DmaAdmissionState;
     ULONG PciDeviceId;
     void *GartBitmap;
     ULONG GartUsedPages, GartPeakUsedPages, GartPeakEndPage, GartFailedFits;
@@ -169,7 +188,7 @@ typedef struct {
     PS4_GPU_ALLOC IdleVmPageDir;
     PS4_GPU_ALLOC SdmaSelfTestVram, SdmaSelfTestResult;
     PS4_GPU_ALLOC SdmaVmProbeVram, SdmaVmProbeResult;
-    PS4_GPU_ALLOC GartPtAlloc, WddmVmProbeGart;
+    PS4_GPU_ALLOC GartPtAlloc, WddmVmProbeGart, GartQuarantinedAlloc;
     PVOID WddmVmProbeSystemPage;
     BOOLEAN UvdAliasVmidReserved;
     PS4_VRAM_RESERVATION WddmVramReserve;
@@ -578,6 +597,12 @@ static void Ps4Gmc7FlushHdp(PPS4_GMC7_STATE gmc)
     }
     ++Flushes;
 }
+static BOOLEAN Ps4Gmc7AcquireDmaAdmission(PPS4_GMC7_STATE gmc)
+{ return gmc != NULL && !gmc->GartMdlInvalidationFailed; }
+static void Ps4Gmc7ReleaseDmaAdmission(PPS4_GMC7_STATE gmc) { (void)gmc; }
+static BOOLEAN Ps4Gmc7SealDmaAdmission(PPS4_GMC7_STATE gmc)
+{ return gmc != NULL && !gmc->GartMdlInvalidationFailed; }
+static void Ps4Gmc7UnsealDmaAdmission(PPS4_GMC7_STATE gmc) { (void)gmc; }
 static ULONGLONG Ps4Gmc7MakeDummyPte(ULONGLONG phys) { return phys | 1; }
 static void Ps4GartBitClear(void *bits, ULONG page)
 {
@@ -872,6 +897,8 @@ static ULONG RtlFindLongestRunClear(const RTL_BITMAP *bitmap, ULONG *start)
     return longest;
 }
 enum { MmCached };
+#define PS4_GTT_POOL_TAG 1
+#define PS4_GMC7_GTT_CONTIG_THRESHOLD (64ULL * 1024ULL)
 static PVOID MmAllocateContiguousMemorySpecifyCache(size_t bytes, PHYSICAL_ADDRESS low,
                                                    PHYSICAL_ADDRESS high, PHYSICAL_ADDRESS boundary,
                                                    int cacheType)
@@ -889,7 +916,12 @@ static void MmFreeContiguousMemorySpecifyCache(PVOID page, size_t bytes, int cac
     free(page);
     ProbeSystemIb = NULL;
 }
-
+"""
+fixture += re.search(r"^NTSTATUS\nPs4Gmc7GttAlloc\(.*?^\}", source, re.M | re.S).group().replace(
+    "Ps4Gmc7GttAlloc(", "RealGttAlloc(", 1) + "\n"
+fixture += re.search(r"^VOID\nPs4Gmc7GttFree\(.*?^\}", source, re.M | re.S).group().replace(
+    "Ps4Gmc7GttFree(", "RealGttFree(", 1) + "\n"
+fixture += r"""
 static NTSTATUS Ps4Gmc7GttAlloc(PPS4_GMC7_STATE gmc, ULONGLONG bytes, BOOLEAN zero, PPS4_GPU_ALLOC alloc)
 {
     assert(gmc->AllocLock == 0 && zero);
@@ -1521,7 +1553,7 @@ typedef struct {
     ULONGLONG RenderTestFence, ComputeTestFence;
     PS4_GPU_ALLOC *Allocations[3];
     unsigned Allocs, Frees, Draws, MadCalls, StoreCalls;
-    unsigned TimeoutDraw, TimeoutMad, TimeoutStore;
+    unsigned TimeoutDraw, TimeoutMad, TimeoutStore, FailFreeAt;
     BOOLEAN MecMadPasses, WbUnavailable, RejectStore, WbLive;
     unsigned WbAllocs, WbFrees, WbReads;
     ULONG GpuResult[1024];
@@ -1580,6 +1612,8 @@ static NTSTATUS SmokeAlloc(PPS4_GMC7_STATE gmc, ULONGLONG size, BOOLEAN zero, PP
 static void SmokeFree(PPS4_GMC7_STATE gmc, PPS4_GPU_ALLOC alloc)
 {
     ++Smoke->Frees;
+    if (Smoke->FailFreeAt && Smoke->Frees >= Smoke->FailFreeAt)
+        return;
     Ps4Gmc7GttFree(gmc, alloc);
 }
 static void KeInvalidateRangeAllCaches(PVOID address, ULONG size)
@@ -1625,8 +1659,10 @@ static NTSTATUS Ps4Gfx3dDraw(PPS4_GFX3D_STATE gfx, ULONGLONG addr, ULONG width, 
 }
 static NTSTATUS Ps4Gfx3dComputeMadInternal(PPS4_GFX3D_STATE gfx, ULONGLONG src, ULONGLONG dst,
                                           ULONG count, float scale, float bias, BOOLEAN wait,
-                                          BOOLEAN force, ULONGLONG control, PULONGLONG fence, PULONG time)
+                                          BOOLEAN force, ULONGLONG control, PULONGLONG fence, PULONG time,
+                                          PBOOLEAN isCompute)
 {
+    assert(isCompute == NULL);
     assert(gfx == Smoke && src == 2 && dst == 3 && wait && fence);
     float *input = gfx->Allocations[src - 1]->CpuVa;
     PULONG result = gfx->GpuResult;
@@ -2348,13 +2384,14 @@ static void TestSmokeDoesNotReuseUnretiredBuffers(void)
     ULONG wb[PS4_GMC7_WB_SLOTS] = {0};
     PS4_GMC7_STATE gmc = {.Initialized = TRUE, .PciDeviceId = PS4_PCI_DEV_LIVERPOOL_3,
         .MmioBase = GfxRegisters, .MmioLength = sizeof(GfxRegisters), .WbVa = wb};
-    for (unsigned phase = 0; phase < 8; ++phase)
+    for (unsigned phase = 0; phase < 11; ++phase)
     {
         PS4_GFX7_STATE gfx = {.Initialized = TRUE, .ComputeQueuePublished = TRUE, .Gmc = &gmc,
             .GfxRing.Ready = TRUE, .ComputeRing = {.Ready = TRUE, .RingAlloc.GpuMcAddr = 0xf40032000ULL}};
         PS4_GFX3D_STATE gfx3d = {.Initialized = TRUE, .Gmc = &gmc, .Gfx = &gfx,
             .TimeoutDraw = phase == 0, .TimeoutMad = phase == 1 ? 1 : 0, .TimeoutStore = phase == 2,
-            .MecMadPasses = phase == 5, .WbUnavailable = phase == 6, .RejectStore = phase == 7};
+            .MecMadPasses = phase == 5 || phase >= 8, .WbUnavailable = phase == 6, .RejectStore = phase == 7,
+            .FailFreeAt = phase >= 8 ? phase - 7 : 0};
         PS4GPU_ESCAPE_GFX3D_TEST report;
         wb[SMOKE_WB_SLOT] = PS4_GFX3D_STORE_PROBE_WB_VALUE; /* Must not count as the next IB's write. */
         Smoke = &gfx3d;
@@ -2378,13 +2415,28 @@ static void TestSmokeDoesNotReuseUnretiredBuffers(void)
             Ps4Gmc7GttFree(&gmc, &gfx3d.SmokeSrcBo);
             Ps4Gmc7GttFree(&gmc, &gfx3d.SmokeDstBo);
         }
-        else
+        else if (phase < 8)
         {
             assert(status == STATUS_SUCCESS && gfx3d.MadCalls == (phase == 5 ? 1U : 2U) && gfx3d.Frees == 3);
             assert(gfx3d.StoreCalls == (phase != 5 && phase != 6));
             assert(gfx.ComputeQueuePublished == (phase != 4) && gfx.ComputeRing.Ready == (phase != 4));
         }
-        assert(gfx3d.WbAllocs == (phase == 2 || phase == 3 || phase == 4 || phase >= 6));
+        else
+        {
+            assert(status == STATUS_DEVICE_NOT_READY);
+            assert(gfx3d.SmokeRenderBo.Size == (phase == 8 ? 64 * 64 * sizeof(ULONG) : 0));
+            assert(!!gfx3d.SmokeSrcBo.Size == (phase == 9 || phase == 10));
+            assert(!!gfx3d.SmokeDstBo.Size == (phase == 9));
+            assert(gfx3d.MadCalls == (phase == 8 ? 0U : 1U));
+            assert(Ps4Gfx3dSmokeTest(&gfx3d, &report) == STATUS_DEVICE_BUSY);
+            if (gfx3d.SmokeRenderBo.Size)
+                Ps4Gmc7GttFree(&gmc, &gfx3d.SmokeRenderBo);
+            if (gfx3d.SmokeSrcBo.Size)
+                Ps4Gmc7GttFree(&gmc, &gfx3d.SmokeSrcBo);
+            if (gfx3d.SmokeDstBo.Size)
+                Ps4Gmc7GttFree(&gmc, &gfx3d.SmokeDstBo);
+        }
+        assert(gfx3d.WbAllocs == (phase == 2 || phase == 3 || phase == 4 || phase == 6 || phase == 7));
         assert(gfx3d.WbFrees == (phase == 3 || phase == 4 || phase == 7));
         assert(gfx3d.WbReads == (phase == 3 || phase == 4));
         assert(gfx3d.WbLive == (phase == 2));
@@ -3897,13 +3949,16 @@ static void TestContiguousGartDetach(void)
         .MmioBase = ptes, .MmioLength = 4096, .GartMcBase = 0xf40000000ULL, .DummyPagePhys = 0x2000
     };
     typeof(*((PPS4_GPU_ALLOC)0)) slab;
+    BOOLEAN retain;
     ULONG freed = Freed;
 
-    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, 2 * PAGE_SIZE, &slab) == STATUS_SUCCESS);
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, 2 * PAGE_SIZE, &slab, &retain) == STATUS_SUCCESS);
+    assert(!retain);
     assert(Ps4Gmc7ConfirmGartTlb(&gmc) == STATUS_SUCCESS);
     assert(Ps4Gmc7GartUnmapExternal(&gmc, &slab) == STATUS_SUCCESS);
     assert(Freed == freed + 2 && slab.GpuMcAddr == 0 && gmc.GartUsedPages == 0);
-    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, 2 * PAGE_SIZE, &slab) == STATUS_SUCCESS);
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, 2 * PAGE_SIZE, &slab, &retain) == STATUS_SUCCESS);
+    assert(!retain);
     ULONGLONG address = slab.GpuMcAddr;
     InvalidateFails = 1;
     assert(Ps4Gmc7GartUnmapExternal(&gmc, &slab) == STATUS_IO_TIMEOUT);
@@ -3919,6 +3974,136 @@ static void TestContiguousGartDetach(void)
     TlbResponse = 3; /* A late response cannot release the quarantined slab. */
     assert(Ps4Gmc7GartUnmapExternal(&gmc, &slab) == STATUS_DEVICE_NOT_READY);
     assert(Freed == freed + 2 && slab.GpuMcAddr == address && TlbRequests == requests);
+}
+
+static void TestContiguousGartMapFailure(void)
+{
+    ULONGLONG ptes[PS4_GMC7_GART_PAGE_COUNT] = {0};
+    PS4_GMC7_STATE gmc = {
+        .Initialized = TRUE, .GartReady = TRUE, .GartBitmap = ptes, .GartPtVa = ptes,
+        .MmioBase = ptes, .MmioLength = 4096, .DummyPagePhys = 0x2000
+    };
+    PS4_GPU_ALLOC slab;
+    BOOLEAN retain;
+    ULONG reserved = Reserves;
+
+    TlbResponse = 0;
+    InvalidateFails = TRUE;
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE, &slab, &retain) == STATUS_IO_TIMEOUT);
+    assert(retain && gmc.GartMdlInvalidationFailed && slab.Size == 0 &&
+           gmc.GartUsedPages == 1 && ptes[1] == 0x2001 && Reserves == reserved + 1);
+    InvalidateFails = FALSE;
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE, &slab, &retain) == STATUS_DEVICE_NOT_READY);
+    assert(!retain && gmc.GartUsedPages == 1 && Reserves == reserved + 1);
+    gmc.GartMdlInvalidationFailed = FALSE;
+    gmc.MmioBase = NULL;
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE, &slab, &retain) == STATUS_DEVICE_NOT_READY);
+    assert(!retain && gmc.GartUsedPages == 1 && Reserves == reserved + 1);
+}
+
+static void TestGttAllocInvalidation(void)
+{
+    ULONGLONG ptes[PS4_GMC7_GART_PAGE_COUNT] = {0};
+    PS4_GMC7_STATE gmc = {
+        .GartReady = TRUE, .GartBitmap = ptes, .GartPtVa = ptes,
+        .MmioBase = ptes, .MmioLength = 4096, .DummyPagePhys = 0x2000
+    };
+    PS4_GPU_ALLOC alloc;
+    ULONG reserved = Reserves;
+
+    TlbResponse = InvalidateFails = 0;
+    assert(RealGttAlloc(&gmc, PAGE_SIZE, TRUE, &alloc) == STATUS_SUCCESS);
+    assert(alloc.CpuVa == ProbeSystemIb && alloc.Size == PAGE_SIZE && gmc.GartUsedPages == 1);
+    RealGttFree(&gmc, &alloc);
+    assert(!ProbeSystemIb && !gmc.GartUsedPages);
+
+    InvalidateFails = TRUE;
+    assert(RealGttAlloc(&gmc, PAGE_SIZE, TRUE, &alloc) == STATUS_IO_TIMEOUT);
+    assert(gmc.GartMdlInvalidationFailed && alloc.Size == 0 &&
+           ProbeSystemIb != NULL && ptes[1] == 0x2001 && gmc.GartUsedPages == 1);
+    assert(gmc.GartQuarantinedAlloc.CpuVa == ProbeSystemIb &&
+           gmc.GartQuarantinedAlloc.Size == PAGE_SIZE &&
+           gmc.GartQuarantinedAlloc.GartStartPage == 1 &&
+           gmc.GartQuarantinedAlloc.PageCount == 1 &&
+           gmc.GartQuarantinedAlloc.Domain == PS4_GPU_ALLOC_DOMAIN_GTT);
+    assert(Reserves == reserved + 2);
+    InvalidateFails = FALSE;
+    assert(RealGttAlloc(&gmc, PAGE_SIZE, TRUE, &alloc) == STATUS_DEVICE_NOT_READY);
+    assert(Reserves == reserved + 2 && gmc.GartUsedPages == 1);
+    free(ProbeSystemIb);
+    ProbeSystemIb = NULL;
+    memset(&gmc.GartQuarantinedAlloc, 0, sizeof(gmc.GartQuarantinedAlloc));
+
+    gmc.GartMdlInvalidationFailed = FALSE;
+    gmc.GartUsedPages = 0;
+    gmc.MmioBase = NULL;
+    assert(RealGttAlloc(&gmc, PAGE_SIZE, TRUE, &alloc) == STATUS_DEVICE_NOT_READY);
+    assert(!ProbeSystemIb && Reserves == reserved + 2);
+    gmc.GartReady = FALSE;
+    assert(RealGttAlloc(&gmc, PAGE_SIZE, TRUE, &alloc) == STATUS_SUCCESS);
+    RealGttFree(&gmc, &alloc);
+    assert(!ProbeSystemIb && !gmc.GartUsedPages);
+}
+
+static void TestGttFreeInvalidation(void)
+{
+    ULONGLONG ptes[PS4_GMC7_GART_PAGE_COUNT] = {0};
+    PS4_GMC7_STATE gmc = {
+        .GartReady = TRUE, .GartBitmap = ptes, .GartPtVa = ptes,
+        .MmioBase = ptes, .MmioLength = 4096, .DummyPagePhys = 0x2000, .GartUsedPages = 1
+    };
+    PS4_GPU_ALLOC alloc = {
+        .Domain = PS4_GPU_ALLOC_DOMAIN_GTT, .Size = PAGE_SIZE,
+        .CpuPhys = 0x12000, .GartStartPage = 1, .PageCount = 1
+    };
+    ULONG freed = Freed;
+
+    ProbeSystemIb = malloc(PAGE_SIZE);
+    assert(ProbeSystemIb != NULL);
+    alloc.CpuVa = ProbeSystemIb;
+    TlbResponse = InvalidateFails = 0;
+    RealGttFree(&gmc, &alloc);
+    assert(ProbeSystemIb == NULL && Freed == freed + 1 &&
+           gmc.GartUsedPages == 0 && alloc.Size == 0 && ptes[1] == 0x2001);
+
+    ProbeSystemIb = malloc(PAGE_SIZE);
+    assert(ProbeSystemIb != NULL);
+    alloc = (PS4_GPU_ALLOC){.Domain = PS4_GPU_ALLOC_DOMAIN_GTT, .Size = PAGE_SIZE,
+                            .CpuPhys = 0x12000, .CpuVa = ProbeSystemIb,
+                            .GartStartPage = 1, .PageCount = 1};
+    gmc.GartUsedPages = 1;
+    ptes[1] = 0x12001;
+    InvalidateFails = 1;
+    RealGttFree(&gmc, &alloc);
+    assert(ProbeSystemIb != NULL && Freed == freed + 1 && gmc.GartUsedPages == 1 &&
+           gmc.GartMdlInvalidationFailed && alloc.CpuVa == ProbeSystemIb &&
+           alloc.Size == PAGE_SIZE && ptes[1] == 0x2001 && !gmc.AllocLock);
+    InvalidateFails = 0;
+    ULONG requests = TlbRequests;
+    RealGttFree(&gmc, &alloc);
+    assert(TlbRequests == requests && ProbeSystemIb != NULL &&
+           Freed == freed + 1 && gmc.GartUsedPages == 1 && alloc.Size == PAGE_SIZE);
+    free(ProbeSystemIb);
+
+    ProbeSystemIb = malloc(PAGE_SIZE);
+    assert(ProbeSystemIb != NULL);
+    alloc.CpuVa = ProbeSystemIb;
+    gmc.GartMdlInvalidationFailed = FALSE;
+    gmc.MmioBase = NULL;
+    ptes[1] = 0x12001;
+    RealGttFree(&gmc, &alloc);
+    assert(gmc.GartMdlInvalidationFailed && ProbeSystemIb != NULL &&
+           Freed == freed + 1 && ptes[1] == 0x12001 && alloc.Size == PAGE_SIZE);
+
+    gmc.GartReady = FALSE;
+    RealGttFree(&gmc, &alloc);
+    assert(ProbeSystemIb != NULL && Freed == freed + 1 &&
+           gmc.GartUsedPages == 1 && alloc.Size == PAGE_SIZE);
+    gmc.GartMdlInvalidationFailed = FALSE; /* Exercise the non-quarantined stop path. */
+    RealGttFree(&gmc, &alloc);
+    assert(ProbeSystemIb == NULL && Freed == freed + 2 &&
+           gmc.GartUsedPages == 0 && alloc.Size == 0);
+    ProbeSystemIb = NULL;
 }
 
 int main(void)
@@ -3948,7 +4133,8 @@ int main(void)
     assert(Ps4Gmc7GartMapExternalMdl(&gmc, &mdl, mdl.ByteCount - 1, 2, TRUE, &alloc, &dma, &retain) == STATUS_INVALID_PARAMETER);
     mdl.MdlFlags |= MDL_IO_SPACE;
     assert(Ps4Gmc7GartMapExternalMdl(&gmc, &mdl, 0, 1, TRUE, &alloc, &dma, &retain) == STATUS_INVALID_PARAMETER);
-    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE + 1, &alloc) == STATUS_SUCCESS);
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE + 1, &alloc, &retain) == STATUS_SUCCESS);
+    assert(!retain);
     assert(alloc.CpuPhys == 0x12000 && alloc.PageCount == 2);
     assert((ptes[1] & PS4_GMC7_PAGE_ADDR_MASK) == 0x12000 &&
            (ptes[2] & PS4_GMC7_PAGE_ADDR_MASK) == 0x13000);
@@ -4016,7 +4202,10 @@ int main(void)
     TestSdmaDrainChecksPublishedPointer();
     TestSdmaSelfTestLifetime();
     TestContiguousGartDetach();
+    TestContiguousGartMapFailure();
     TestGartHeadroom();
+    TestGttAllocInvalidation();
+    TestGttFreeInvalidation();
     return 0;
 }
 """
@@ -4025,6 +4214,7 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "gart-mdl.c"
     binary = Path(directory) / "gart-mdl"
     path.write_text(fixture)
-    subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(path),
+    subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    "-Wno-unused-function", str(path),
                     "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

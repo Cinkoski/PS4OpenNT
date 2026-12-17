@@ -53,3 +53,20 @@ mode_call = re.search(
 )
 if not mode_call:
     raise RuntimeError("Platform mode-set call no longer propagates DCE status")
+
+hdmi = (args.root / "drivers/directx/ps4gpu/ps4_hdmi.c").read_text()
+match_vic = re.search(
+    r"^static BOOLEAN\nPs4HdmiVicMatchesMode\(.*?^\}", hdmi,
+    re.MULTILINE | re.DOTALL)
+configure_hdmi = re.search(
+    r"^NTSTATUS\nPs4HdmiConfigureMode\(.*?^\}", hdmi,
+    re.MULTILINE | re.DOTALL)
+if not match_vic or not configure_hdmi:
+    raise RuntimeError("Could not extract HDMI VIC validation")
+if "Ps4HdmiInferVic(Width, Height, RefreshHz)" not in match_vic.group():
+    raise RuntimeError("Explicit HDMI VIC is not checked against the requested timing")
+configure = configure_hdmi.group()
+vic_check = configure.index("Ps4HdmiVicMatchesMode(Vic, Width, Height, RefreshHz)")
+mode_allowed = configure.index("Ps4HdmiIsModeAllowed(EffectiveVic, PixelClockKhz)")
+if vic_check > mode_allowed or "return STATUS_INVALID_PARAMETER;" not in configure[vic_check:mode_allowed]:
+    raise RuntimeError("HDMI VIC mismatch must fail before bridge programming")

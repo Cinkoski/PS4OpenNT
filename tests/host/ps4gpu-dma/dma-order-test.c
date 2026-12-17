@@ -50,6 +50,8 @@
 #define NT_SUCCESS(status) ((status) >= 0)
 #define PS4_WDDM_PENDING_RING_SIZE 4u
 #define PS4_WDDM_PUMP_MS 1u
+#define PS4_WDDM_DPC_MAX_RETIRES 2u
+#define PS4_WDDM_DPC_MAX_STEPS 32u
 #define WATCHDOG_MS 16u
 #define PS4_GFX3D_RING_SLOTS 4u
 #define PS4_GFX3D_IB_SLOT_BYTES (8192u + 256u)
@@ -263,6 +265,7 @@ typedef struct
     SIZE_T SlabSize;
     PPS4_GFX3D_STATE Gfx3d;
     PS4_GPU_ALLOC GfxIbPool, BounceVram, SlabGart;
+    BOOLEAN SlabMapUncertain;
     ULONG GfxIbSlotCount, SwHandoffFence;
     ULONGLONG GfxIbSlotFence[2];
     PPS4_WDDM_PENDING_SLOT PendingRing;
@@ -328,7 +331,7 @@ typedef struct
     ULONGLONG SlabAddress, SystemAddress, ByteCount;
     ULONG Flags, Color;
 } SOFTGPU_CMD;
-typedef struct { BOOLEAN Initialized, Vsync; } IH_STATE;
+typedef struct { BOOLEAN Initialized, Enabled, Vsync; } IH_STATE;
 typedef struct
 {
     struct { IH_STATE Ih; } Hw;
@@ -358,6 +361,7 @@ static unsigned PreemptNoticeCount;
 static BOOLEAN NotifySucceeds;
 static NTSTATUS EmitStatus;
 static NTSTATUS DrainGfxStatus, DrainSdmaStatus, StopMecStatus;
+static BOOLEAN GartFailureDuringMecStop;
 static NTSTATUS GfxResetEngineStatus;
 static unsigned StopMecAttempts;
 static unsigned GfxResetEngineAttempts;
@@ -853,6 +857,8 @@ static NTSTATUS Ps4Gfx7StopComputeQueue(PPS4_GFX7_STATE gfx)
     CHECK(!LockDepth && gfx == &Gfx && gfx->ComputeQueuePublished);
     CHECK(!FixtureDma->Enabled && !ResourceReleases && !FixtureTransferOutstanding);
     ++StopMecAttempts;
+    if (GartFailureDuringMecStop)
+        FixtureDma->Gmc->GartMdlInvalidationFailed = TRUE;
     gfx->ComputeRing.Ready = FALSE;
     if (StopMecStatus == STATUS_SUCCESS)
         gfx->ComputeQueuePublished = FALSE;
@@ -923,7 +929,17 @@ static void ReleaseDmaResource(void)
     ResourceReleases++;
 }
 
-#define Ps4Gmc7GttFree(gmc, alloc) ReleaseDmaResource()
+static BOOLEAN RetainGttFree;
+static void TestGttFree(PPS4_GMC7_STATE gmc, PPS4_GPU_ALLOC alloc)
+{
+    CHECK(gmc == FixtureDma->Gmc);
+    if (!RetainGttFree)
+    {
+        ReleaseDmaResource();
+        memset(alloc, 0, sizeof(*alloc));
+    }
+}
+#define Ps4Gmc7GttFree(gmc, alloc) TestGttFree((gmc), (alloc))
 static NTSTATUS SlabDetachStatus;
 static NTSTATUS TestDetachWddmSlab(PPS4_GMC7_STATE gmc, PPS4_GPU_ALLOC mapping)
 {
@@ -1018,8 +1034,10 @@ static void Reset(ULONG head)
 {
     memset(&Pending, 0, sizeof(Pending));
     Gfx = Sdma = (HW_RING){.Initialized = TRUE};
-    Device = (SOFTGPU_DEVICE){.PlatformContext = &Context, .DxgkInterface = {&Device, QueueDpc, NotifyDpc}};
-    Context.Hw.Ih = (IH_STATE){.Initialized = TRUE};
+    Device = (SOFTGPU_DEVICE){.PlatformContext = &Context,
+        .DxgkInterface = {.DeviceHandle = &Device, .DxgkCbQueueDpc = QueueDpc,
+                          .DxgkCbNotifyDpc = NotifyDpc}};
+    Context.Hw.Ih = (IH_STATE){.Initialized = TRUE, .Enabled = TRUE};
     *FixtureDma = (PS4_WDDM_DMA_STATE){.Enabled = TRUE, .TimerInitialized = TRUE, .Gfx = &Gfx, .Sdma = &Sdma,
         .PendingHead = head, .PendingTail = head, .PendingRing = Pending.Slots};
     Attempts = Queues = Drains = NoticeCount = HandOffs = Emits = FenceReads = RetryMs = 0;
@@ -1034,6 +1052,7 @@ static void Reset(ULONG head)
     SdmaRecoveryAttempts = 0;
     GartConfirmationStatus = STATUS_SUCCESS;
     SlabDetachStatus = STATUS_SUCCESS;
+    RetainGttFree = FALSE;
     DrainTime = ResourceReleases = 0;
     FixtureTransferOutstanding = FALSE;
     NotifySucceeds = TRUE;
@@ -1104,6 +1123,23 @@ static void Pump(void)
     CHECK(!LockDepth);
 }
 
+static void TestDpcRetireBudget(void)
+{
+    Reset(0);
+    for (ULONG i = 0; i < PS4_WDDM_DPC_MAX_RETIRES + 1; ++i)
+        AddSlot(i + 1, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx,
+                i + 1, 16, TRUE);
+    Gfx.Done = PS4_WDDM_DPC_MAX_RETIRES + 1;
+    Sdma.Done = PS4_WDDM_DPC_MAX_RETIRES + 1;
+    VsyncPulses = 1;
+
+    Pump();
+
+    CHECK(FixtureDma->PendingHead == PS4_WDDM_DPC_MAX_RETIRES);
+    CHECK(FixtureDma->PendingTail == PS4_WDDM_DPC_MAX_RETIRES + 1);
+    CHECK(NoticeCount == 1 && RetireKicks == 1);
+}
+
 static void TestFailedDrainRetainsOwnership(void)
 {
     PS4_GMC7_STATE gmc = {.Initialized = TRUE};
@@ -1171,6 +1207,42 @@ static void TestFailedSlabDetachRetainsOwnership(void)
     CHECK(FixtureDma->SlabGart.GpuMcAddr == 0x1000 && FixtureDma->PendingRing == Pending.Slots);
 }
 
+static void TestFailedGttFreeRetainsOwnership(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE};
+    Reset(0);
+    FixtureDma->Initialized = TRUE;
+    FixtureDma->Gmc = &gmc;
+    FixtureDma->Gfx3dReady = FixtureDma->BounceAllocated = TRUE;
+    FixtureDma->GfxIbPool.Size = 4096;
+    Device.Stopped = TRUE;
+    RetainGttFree = TRUE;
+
+    CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->Initialized && FixtureDma->Gfx3dReady &&
+          FixtureDma->BounceAllocated && FixtureDma->GfxIbPool.Size == 4096 &&
+          FixtureDma->PendingRing == Pending.Slots && !ResourceReleases);
+}
+
+static void TestGartQuarantineBlocksShutdown(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE, .GartMdlInvalidationFailed = TRUE};
+    Reset(0);
+    FixtureDma->Initialized = TRUE;
+    FixtureDma->Gmc = &gmc;
+    FixtureDma->BounceAllocated = TRUE;
+    CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->Initialized && FixtureDma->BounceAllocated &&
+          FixtureDma->PendingRing == Pending.Slots && !ResourceReleases);
+
+    gmc.GartMdlInvalidationFailed = FALSE;
+    FixtureDma->Initialized = FALSE;
+    FixtureDma->SlabMapUncertain = TRUE;
+    CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
+    CHECK(Ps4WddmDmaQuiesceForWarmRestart(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_BUSY);
+    CHECK(FixtureDma->SlabMapUncertain && !ResourceReleases);
+}
+
 static void TestWarmRestartKeepsDmaBacking(void)
 {
     for (unsigned trial = 0; trial < 4; ++trial)
@@ -1202,6 +1274,27 @@ static void TestWarmRestartKeepsDmaBacking(void)
     }
 }
 
+static void TestWarmRestartRejectsGartQuarantine(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE, .GartMdlInvalidationFailed = TRUE};
+    Reset(0);
+    FixtureDma->Initialized = TRUE;
+    FixtureDma->Gmc = &gmc;
+    FixtureDma->RestartReady = TRUE;
+    CHECK(Ps4WddmDmaQuiesceForWarmRestart(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
+    CHECK(!FixtureDma->Enabled && !FixtureDma->RestartReady && !ResourceReleases);
+
+    Reset(0);
+    gmc.GartMdlInvalidationFailed = FALSE;
+    FixtureDma->Initialized = TRUE;
+    FixtureDma->Gmc = &gmc;
+    Gfx.ComputeQueuePublished = Gfx.ComputeRing.Ready = TRUE;
+    GartFailureDuringMecStop = TRUE;
+    CHECK(Ps4WddmDmaQuiesceForWarmRestart(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
+    CHECK(gmc.GartMdlInvalidationFailed && !FixtureDma->Enabled && !ResourceReleases);
+    GartFailureDuringMecStop = FALSE;
+}
+
 static void TestSuccessfulDrainAllowsSingleRestart(void)
 {
     PS4_GMC7_STATE gmc = {.Initialized = TRUE};
@@ -1218,6 +1311,10 @@ static void TestSuccessfulDrainAllowsSingleRestart(void)
     CHECK(FixtureDma->VidMmTransferCompletedDirections == 0);
     CHECK(FixtureDma->PendingHead == 0 && FixtureDma->PendingTail == 0);
     CHECK(FixtureDma->GfxIbSlotFence[0] == 0 && !ResourceReleases);
+    gmc.GartMdlInvalidationFailed = TRUE;
+    CHECK(Ps4WddmDmaRestartFromTimeout(FixtureDma) == STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->Resetting && FixtureDma->RestartReady);
+    gmc.GartMdlInvalidationFailed = FALSE;
     CHECK(Ps4WddmDmaRestartFromTimeout(FixtureDma) == STATUS_SUCCESS);
     CHECK(!FixtureDma->Resetting && !FixtureDma->RestartReady);
     CHECK(Ps4WddmDmaRestartFromTimeout(FixtureDma) == STATUS_INVALID_DEVICE_STATE);
@@ -1271,9 +1368,15 @@ static void TestFailedGfxResetRetainsOwnership(void)
 
 static void TestResumeAfterPower(void)
 {
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE};
     Reset(0);
     FixtureDma->Initialized = TRUE;
+    FixtureDma->Gmc = &gmc;
     FixtureDma->Enabled = FALSE;
+    gmc.GartMdlInvalidationFailed = TRUE;
+    CHECK(Ps4WddmDmaResumeAfterPower(FixtureDma) == STATUS_DEVICE_NOT_READY);
+    CHECK(!FixtureDma->Enabled);
+    gmc.GartMdlInvalidationFailed = FALSE;
     CHECK(Ps4WddmDmaResumeAfterPower(FixtureDma) == STATUS_SUCCESS);
     CHECK(FixtureDma->Enabled);
 
@@ -1468,6 +1571,13 @@ static void TestVblankWithPendingDma(void)
     Gfx.Done = 10;
     SoftGpuPlatformDpcRoutine(&Device);
     CHECK(VsyncPulses == 0 && RetireKicks == 0 && NoticeCount == 1 && Notices[0].Fence == 43);
+
+    Reset(0);
+    Context.Hw.Ih.Enabled = FALSE;
+    Context.Hw.Ih.Vsync = TRUE;
+    FixtureDma->Enabled = FALSE;
+    SoftGpuPlatformDpcRoutine(&Device);
+    CHECK(VsyncPulses == 0 && RetireKicks == 0 && NoticeCount == 0);
 }
 
 static ULONG Reclaim(void)
@@ -1579,6 +1689,98 @@ static void TestFaultAndResetGate(void)
     CHECK(Pending.Slots[1].State == Ps4WddmSlotHwInFlight && Pending.Flags[1]);
     Pump();
     CHECK(NoticeCount == 2 && Drains == 1);
+}
+
+static void TestGartQuarantineStopsQueuedWork(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE, .GartMdlInvalidationFailed = TRUE};
+
+    Reset(0);
+    FixtureDma->Gmc = &gmc;
+    AddSlot(20, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 1, 16, TRUE);
+    AddSlot(21, Ps4WddmSlotQueuedHw, Ps4WddmEngineNone, 0, 8, TRUE);
+    Gfx.Done = 1;
+    NotifySucceeds = FALSE;
+    Pump();
+    CHECK(FixtureDma->PendingHead == 0 && FixtureDma->FaultedFence == 0);
+    CHECK(Emits == 0 && HandOffs == 0 && NoticeCount == 0);
+    NotifySucceeds = TRUE;
+    Pump();
+    CheckNotice(0, 20, STATUS_SUCCESS);
+    CheckNotice(1, 21, STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->PendingHead == 1 && FixtureDma->PendingTail == 2);
+    CHECK(Emits == 0 && HandOffs == 0 && Pending.Slots[1].State == Ps4WddmSlotQueuedHw);
+
+    Reset(0);
+    FixtureDma->Gmc = &gmc;
+    AddSlot(30, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 2, 8, TRUE);
+    AddSlot(31, Ps4WddmSlotQueuedSoftGpu, Ps4WddmEngineNone, 0, 8, FALSE);
+    Pump();
+    CheckNotice(0, 30, STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->PendingHead == 0 && FixtureDma->PendingTail == 2);
+    CHECK(Emits == 0 && HandOffs == 0 &&
+          Pending.Slots[0].State == Ps4WddmSlotHwInFlight && Pending.Slots[0].HwFence == 2);
+
+    Reset(0);
+    FixtureDma->Gmc = &gmc;
+    AddSlot(35, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 3, 8, TRUE);
+    Gfx.Done = 3;
+    Pump();
+    CheckNotice(0, 35, STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->PendingHead == 0 && FixtureDma->PendingTail == 1 && Emits == 0);
+    CHECK(Pending.Slots[0].State == Ps4WddmSlotQueuedHw && Pending.Slots[0].StartOffset == 8);
+}
+
+static void TestGartQuarantineAdmission(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE};
+    KIRQL fence_irql, wddm_irql;
+    Reset(0);
+    FixtureDma->Gmc = &gmc;
+    KeAcquireSpinLock(&Device.FenceLock, &fence_irql);
+    KeAcquireSpinLock(&FixtureDma->Lock, &wddm_irql);
+    CHECK(!Ps4WddmFailOnGartQuarantineLocked(FixtureDma, 40));
+    gmc.GartMdlInvalidationFailed = TRUE;
+    CHECK(Ps4WddmFailOnGartQuarantineLocked(FixtureDma, 40));
+    CHECK(!Ps4WddmFailOnGartQuarantineLocked(FixtureDma, 41));
+    KeReleaseSpinLock(&FixtureDma->Lock, wddm_irql);
+    KeReleaseSpinLock(&Device.FenceLock, fence_irql);
+    Pump();
+    CheckNotice(0, 40, STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->FaultedFence == 40 && Emits == 0 && HandOffs == 0);
+}
+
+static void TestFaultWaitsForPriorCompletionNotification(void)
+{
+    Reset(0);
+    AddSlot(50, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 1, 16, TRUE);
+    Gfx.Done = 1;
+    FixtureDma->FaultedFence = 51;
+    FixtureDma->FaultStatus = STATUS_DEVICE_NOT_READY;
+    NotifySucceeds = FALSE;
+    Pump();
+    CHECK(Attempts == 1 && NoticeCount == 0 && !FixtureDma->FaultReported);
+    CHECK(FixtureDma->PendingHead == 0 && RetryMs == PS4_WDDM_PUMP_MS);
+    NotifySucceeds = TRUE;
+    Pump();
+    CheckNotice(0, 50, STATUS_SUCCESS);
+    CheckNotice(1, 51, STATUS_DEVICE_NOT_READY);
+    CHECK(FixtureDma->PendingHead == 1 && FixtureDma->FaultReported);
+
+    Reset(0);
+    AddSlot(60, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 2, 16, TRUE);
+    FixtureDma->FaultedFence = 61;
+    FixtureDma->FaultStatus = STATUS_DEVICE_NOT_READY;
+    Pump();
+    CheckNotice(0, 61, STATUS_DEVICE_NOT_READY);
+    Gfx.Done = 2;
+    NotifySucceeds = FALSE;
+    Pump();
+    CHECK(FixtureDma->PendingHead == 0 && RetryMs == PS4_WDDM_PUMP_MS);
+    NotifySucceeds = TRUE;
+    Pump();
+    CheckNotice(1, 60, STATUS_SUCCESS);
+    CHECK(FixtureDma->PendingHead == 1 && NoticeCount == 2);
 }
 
 static void TestPartialEmitFault(void)
@@ -5901,9 +6103,13 @@ int main(void)
     TestVidMmSdmaPendingFenceProbe(Ps4SdmaVidMmAfterPrefix);
     TestVidMmSdmaRam();
     TestQueryWddmState();
+    TestDpcRetireBudget();
     TestFailedDrainRetainsOwnership();
     TestFailedSlabDetachRetainsOwnership();
+    TestFailedGttFreeRetainsOwnership();
+    TestGartQuarantineBlocksShutdown();
     TestWarmRestartKeepsDmaBacking();
+    TestWarmRestartRejectsGartQuarantine();
     TestSuccessfulDrainAllowsSingleRestart();
     TestFailedGfxDrainUsesEngineReset();
     TestFailedGfxResetRetainsOwnership();
@@ -5918,6 +6124,9 @@ int main(void)
     TestFifoAndRetry();
     TestPartialAndHandoff();
     TestFaultAndResetGate();
+    TestGartQuarantineStopsQueuedWork();
+    TestGartQuarantineAdmission();
+    TestFaultWaitsForPriorCompletionNotification();
     TestPartialEmitFault();
     TestPrivateSlotRetry();
     TestVblankWithPendingDma();
