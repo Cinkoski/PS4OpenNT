@@ -10,8 +10,6 @@
 #include <ntstatus.h>
 #define WIN32_NO_STATUS
 #include <windows.h>
-#undef D3D_UMD_INTERFACE_VERSION
-#define D3D_UMD_INTERFACE_VERSION 0x5002
 #include <d3d9.h>
 #include <d3dkmthk.h>
 #include <d3dumddi.h>
@@ -36,6 +34,7 @@ extern "C" {
 #define PS4_D3D9_QUERY_MAGIC    0x44394351UL
 #define PS4_D3D9_MAX_RESOURCES  4096u
 #define PS4_D3D9_MAX_QUERIES    1024u
+#define PS4_D3D9_DDI_INTERFACE_VERSION 0x5002u
 
 typedef struct _PS4_D3D9_RUNTIME_DEVICE PS4_D3D9_RUNTIME_DEVICE;
 typedef struct _PS4_D3D9_RESOURCE PS4_D3D9_RESOURCE;

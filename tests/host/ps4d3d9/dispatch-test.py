@@ -62,10 +62,13 @@ assert "Ps4GpuSetDriverRegValueIfMissing(DriverKey, L\"UserModeDriverName\"" not
 assert "pfnRenderCb" in umd and "pfnPresentCb" in umd
 assert "Ps4KmtCsSubmit" not in umd
 assert "Ps4KmtBoCreate" not in umd
-assert "D3D_UMD_INTERFACE_VERSION == 0x5002" in umd
+assert "PS4_D3D9_DDI_INTERFACE_VERSION == 0x5002" in umd
+assert "D3D_UMD_INTERFACE_VERSION == D3D_UMD_INTERFACE_VERSION_WDDM2_1_4" in umd
 assert "DXGKDDI_INTERFACE_VERSION == 0x11007" in umd
 assert "sizeof(PS4_WDDM_3D_CMD) == 4376" in umd
 assert "D3DUmdRtCreateDeviceCallbacksEx2" in runtime
+assert "D3DUmdRtCreateDeviceCallbacksEx" in runtime
+assert "CreateCallbacksEx2 != NULL ?" in runtime
 assert "(UINT)sizeof(Device->Callbacks)" in runtime
 assert "D3DUmdRtCreateDeviceCallbacksEx2" in d3dumdrt
 assert "CallbackTableSize > sizeof(FullCallbacks)" in d3dumdrt
@@ -81,6 +84,10 @@ assert "Ps4UvdExecuteDxvaH264" in video
 assert "pfnCreateDecodeDevice" in video
 assert 'PciDeviceId == 0x9923u' in umd
 assert "pfnPresent1" in umd
+
+new_command = function(umd, "Ps4D3d9NewCommand")
+assert "Op == PS4_3D_OP_DRAW" in new_command
+assert "? PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS : 0UL" in new_command
 
 # Lifetime regressions: execute no code from a module while unloading it,
 # preserve wrappers after failed DDI teardown, and mirror all shader bindings.

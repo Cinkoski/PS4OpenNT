@@ -11,7 +11,8 @@
 #include <string.h>
 
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == 0x11007);
-C_ASSERT(D3D_UMD_INTERFACE_VERSION == 0x5002);
+C_ASSERT(D3D_UMD_INTERFACE_VERSION == D3D_UMD_INTERFACE_VERSION_WDDM2_1_4);
+C_ASSERT(PS4_D3D9_DDI_INTERFACE_VERSION == 0x5002);
 C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 
 static CRITICAL_SECTION Ps4D3d9ObjectLock;
@@ -690,7 +691,8 @@ Ps4D3d9NewCommand(
     ZeroMemory(Command, sizeof(*Command));
     Command->Magic = PS4_WDDM_3D_CMD_MAGIC;
     Command->Version = PS4_WDDM_3D_CMD_VERSION |
-                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+        (Op == PS4_3D_OP_DRAW
+         ? PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS : 0UL);
     Command->Op = Op;
     Command->Size = sizeof(*Command);
     return Command;
@@ -2258,8 +2260,8 @@ Ps4D3d9CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *Args)
 
     if (Adapter == NULL || Args == NULL ||
         Args->pCallbacks == NULL || Args->pDeviceFuncs == NULL ||
-        Args->Interface != D3D_UMD_INTERFACE_VERSION ||
-        Args->Version != D3D_UMD_INTERFACE_VERSION)
+        Args->Interface != PS4_D3D9_DDI_INTERFACE_VERSION ||
+        Args->Version != PS4_D3D9_DDI_INTERFACE_VERSION)
         return E_INVALIDARG;
     if (Args->pCallbacks->pfnAllocateCb == NULL ||
         Args->pCallbacks->pfnDeallocateCb == NULL ||
@@ -2409,8 +2411,8 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
 
     if (Args == NULL || Args->pAdapterFuncs == NULL)
         return E_INVALIDARG;
-    if (Args->Interface != D3D_UMD_INTERFACE_VERSION ||
-        Args->Version != D3D_UMD_INTERFACE_VERSION)
+    if (Args->Interface != PS4_D3D9_DDI_INTERFACE_VERSION ||
+        Args->Version != PS4_D3D9_DDI_INTERFACE_VERSION)
         return D3DERR_NOTAVAILABLE;
     Adapter = (PS4_D3D9_ADAPTER *)HeapAlloc(
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Adapter));
@@ -2419,7 +2421,7 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
     Adapter->Magic = PS4_D3D9_ADAPTER_MAGIC;
     Adapter->hRTAdapter = (D3DKMT_HANDLE)(ULONG_PTR)Args->hAdapter;
     Adapter->Interface = Args->Interface;
-    Adapter->DriverVersion = D3D_UMD_INTERFACE_VERSION;
+    Adapter->DriverVersion = PS4_D3D9_DDI_INTERFACE_VERSION;
     if (Args->pAdapterCallbacks != NULL)
         Adapter->Callbacks = *Args->pAdapterCallbacks;
     ZeroMemory(Args->pAdapterFuncs, sizeof(*Args->pAdapterFuncs));
@@ -2427,7 +2429,7 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
     Args->pAdapterFuncs->pfnCreateDevice = Ps4D3d9CreateDevice;
     Args->pAdapterFuncs->pfnCloseAdapter = Ps4D3d9CloseAdapter;
     Args->hAdapter = (HANDLE)Adapter;
-    Args->DriverVersion = D3D_UMD_INTERFACE_VERSION;
+    Args->DriverVersion = PS4_D3D9_DDI_INTERFACE_VERSION;
     if (Ps4D3d9LockReady)
     {
         EnterCriticalSection(&Ps4D3d9ObjectLock);

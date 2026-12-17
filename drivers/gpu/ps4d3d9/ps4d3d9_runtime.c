@@ -519,8 +519,12 @@ Ps4D3d9CreateRuntimeDeviceObject(
     typedef HRESULT (WINAPI *CREATE_CALLBACKS_EX2)(
         D3DKMT_HANDLE, D3DKMT_HANDLE, UINT, UINT,
         D3DDDI_DEVICECALLBACKS *, HANDLE *);
+    typedef HRESULT (WINAPI *CREATE_CALLBACKS_EX)(
+        D3DKMT_HANDLE, D3DKMT_HANDLE, UINT,
+        D3DDDI_DEVICECALLBACKS *, HANDLE *);
     typedef HRESULT (WINAPI *DESTROY_CALLBACKS)(HANDLE);
     CREATE_CALLBACKS_EX2 CreateCallbacksEx2;
+    CREATE_CALLBACKS_EX CreateCallbacksEx;
     NTSTATUS Status;
     HRESULT Hr;
 
@@ -572,24 +576,31 @@ Ps4D3d9CreateRuntimeDeviceObject(
     }
     CreateCallbacksEx2 = (CREATE_CALLBACKS_EX2)GetProcAddress(
         Device->RuntimeModule, "D3DUmdRtCreateDeviceCallbacksEx2");
+    CreateCallbacksEx = (CREATE_CALLBACKS_EX)GetProcAddress(
+        Device->RuntimeModule, "D3DUmdRtCreateDeviceCallbacksEx");
     Device->DestroyCallbacks = (DESTROY_CALLBACKS)GetProcAddress(
         Device->RuntimeModule, "D3DUmdRtDestroyDeviceCallbacks");
-    if (CreateCallbacksEx2 == NULL || Device->DestroyCallbacks == NULL)
+    if ((CreateCallbacksEx2 == NULL && CreateCallbacksEx == NULL) ||
+        Device->DestroyCallbacks == NULL)
     {
         Hr = E_NOINTERFACE;
         goto FailModule;
     }
-    Hr = CreateCallbacksEx2(
-        Runtime->hAdapter, Device->hKmDevice,
-        1u, (UINT)sizeof(Device->Callbacks),
-        &Device->Callbacks, &Device->hRuntimeDevice);
+    Hr = CreateCallbacksEx2 != NULL ?
+        CreateCallbacksEx2(
+            Runtime->hAdapter, Device->hKmDevice,
+            1u, (UINT)sizeof(Device->Callbacks),
+            &Device->Callbacks, &Device->hRuntimeDevice) :
+        CreateCallbacksEx(
+            Runtime->hAdapter, Device->hKmDevice, 1u,
+            &Device->Callbacks, &Device->hRuntimeDevice);
     if (FAILED(Hr))
         goto FailModule;
 
     ZeroMemory(&Ddi, sizeof(Ddi));
     Ddi.hDevice = Device->hRuntimeDevice;
-    Ddi.Interface = D3D_UMD_INTERFACE_VERSION;
-    Ddi.Version = D3D_UMD_INTERFACE_VERSION;
+    Ddi.Interface = PS4_D3D9_DDI_INTERFACE_VERSION;
+    Ddi.Version = PS4_D3D9_DDI_INTERFACE_VERSION;
     Ddi.pCallbacks = &Device->Callbacks;
     Ddi.pDeviceFuncs = &Device->Funcs;
     if (Runtime->AdapterFuncs.pfnCreateDevice == NULL)
@@ -5254,8 +5265,8 @@ Ps4D3d9CreateRuntime(PS4_D3D9_RUNTIME_CREATE_ARGS *Args)
 
     ZeroMemory(&Open, sizeof(Open));
     Open.hAdapter = (HANDLE)(ULONG_PTR)Runtime->hAdapter;
-    Open.Interface = D3D_UMD_INTERFACE_VERSION;
-    Open.Version = D3D_UMD_INTERFACE_VERSION;
+    Open.Interface = PS4_D3D9_DDI_INTERFACE_VERSION;
+    Open.Version = PS4_D3D9_DDI_INTERFACE_VERSION;
     Open.pAdapterCallbacks = &Runtime->AdapterCallbacks;
     Open.pAdapterFuncs = &Runtime->AdapterFuncs;
     Hr = OpenAdapter(&Open);
