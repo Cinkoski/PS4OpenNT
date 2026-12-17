@@ -161,6 +161,13 @@ assert "Ps4D3d9DeclarationBindRelease(Previous)" in function(
     runtime, "Ps4D3d9DeviceSetFVF"
 )
 
+render_target_data = function(
+    runtime, "Ps4D3d9DeviceGetRenderTargetData"
+)
+assert render_target_data.index(
+    "Ps4D3d9DeviceCopySurface("
+) < render_target_data.index("Ps4D3d9Flush(Device->DriverDevice)")
+
 initial_device = function(runtime, "Ps4D3d9CreateRuntimeDeviceObject")
 assert "Ps4D3d9ResourceBindAddRef(SwapChain->BackBuffer)" in initial_device
 assert "TeardownLock" in initial_device

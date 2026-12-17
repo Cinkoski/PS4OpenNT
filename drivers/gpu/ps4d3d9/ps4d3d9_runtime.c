@@ -3280,10 +3280,15 @@ Ps4D3d9DeviceGetRenderTargetData(
     IDirect3DSurface9 *RenderTarget,
     IDirect3DSurface9 *Destination)
 {
-    return Ps4D3d9DeviceCopySurface(
-        Ps4D3d9RuntimeDeviceFrom(Iface),
+    PS4_D3D9_RUNTIME_DEVICE *Device =
+        Ps4D3d9RuntimeDeviceFrom(Iface);
+    HRESULT Hr = Ps4D3d9DeviceCopySurface(
+        Device,
         (PS4_D3D9_RT_RESOURCE *)RenderTarget, NULL,
         (PS4_D3D9_RT_RESOURCE *)Destination, NULL, FALSE);
+    if (FAILED(Hr))
+        return Hr;
+    return Ps4D3d9Flush(Device->DriverDevice);
 }
 
 static HRESULT WINAPI
