@@ -12,6 +12,7 @@
 #include "ps4_hw.h"
 #include "ps4_log.h"
 #include "ps4_uvd.h"
+#include "ps4_vce.h"
 #include <pseh/pseh2.h>
 
 #define NDEBUG
@@ -23,6 +24,7 @@
 #define PS4_HW_MAX_WAIT_TIMEOUT_MS      5000UL
 #define PS4_HW_MAX_SURFACE_DIM          16384UL
 #define PS4_HW_UVD_TRANSFER_TAG        'tV4P'
+#define PS4_HW_VCE_TRANSFER_TAG        'eV4P'
 
 static PPS4_HW_BO_ENTRY
 Ps4HwFindBoLocked(
@@ -747,6 +749,9 @@ Ps4HwCleanupDeviceResources(
         for (Index = 0; Index < RTL_NUMBER_OF(Hw->UvdReservations); ++Index)
             if (Hw->UvdReservations[Index].OwnerDevice == OwnerDevice)
                 RtlZeroMemory(&Hw->UvdReservations[Index], sizeof(Hw->UvdReservations[Index]));
+        for (Index = 0; Index < RTL_NUMBER_OF(Hw->VceReservations); ++Index)
+            if (Hw->VceReservations[Index].OwnerDevice == OwnerDevice)
+                RtlZeroMemory(&Hw->VceReservations[Index], sizeof(Hw->VceReservations[Index]));
     }
     for (Index = 0; Index < PS4_HW_MAX_BO_HANDLES; Index++)
     {
@@ -779,6 +784,58 @@ Ps4HwCleanupDeviceResources(
             Ps4GpuLog(Ps4GpuLogError, "ps4gpu: BO %lu retained after device teardown (0x%08lx)\n",
                       BoHandles[Index], (ULONG)Status);
     }
+}
+
+VOID
+Ps4HwForgetUvdReservation(
+    _Inout_ PPS4_HW_STATE Hw,
+    _In_ PVOID OwnerDevice,
+    _In_ HANDLE OwnerPid,
+    _In_ ULONG Session)
+{
+    if (Hw == NULL || !Hw->Initialized || OwnerDevice == NULL ||
+        OwnerPid == NULL || Session == 0)
+        return;
+
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    for (ULONG Index = 0; Index < RTL_NUMBER_OF(Hw->UvdReservations); ++Index)
+    {
+        PS4_HW_UVD_RESERVATION *Reservation = &Hw->UvdReservations[Index];
+        if (Reservation->Session == Session &&
+            Reservation->OwnerDevice == OwnerDevice &&
+            Reservation->OwnerPid == OwnerPid)
+        {
+            RtlZeroMemory(Reservation, sizeof(*Reservation));
+            break;
+        }
+    }
+    KeReleaseMutex(&Hw->BoLock, FALSE);
+}
+
+VOID
+Ps4HwForgetVceReservation(
+    _Inout_ PPS4_HW_STATE Hw,
+    _In_ PVOID OwnerDevice,
+    _In_ HANDLE OwnerPid,
+    _In_ ULONG Session)
+{
+    if (Hw == NULL || !Hw->Initialized || OwnerDevice == NULL ||
+        OwnerPid == NULL || Session == 0)
+        return;
+
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    for (ULONG Index = 0; Index < RTL_NUMBER_OF(Hw->VceReservations); ++Index)
+    {
+        PS4_HW_VCE_RESERVATION *Reservation = &Hw->VceReservations[Index];
+        if (Reservation->Session == Session &&
+            Reservation->OwnerDevice == OwnerDevice &&
+            Reservation->OwnerPid == OwnerPid)
+        {
+            RtlZeroMemory(Reservation, sizeof(*Reservation));
+            break;
+        }
+    }
+    KeReleaseMutex(&Hw->BoLock, FALSE);
 }
 
 NTSTATUS
@@ -3647,6 +3704,146 @@ Ps4HwRunUvdFrameProbe(PPS4_HW_STATE Hw, const PS4_HW_UVD_EXECUTION *Uvd, PVOID O
     return Status;
 }
 
+static PS4_HW_VCE_RESERVATION *
+Ps4HwFindVceReservationLocked(PPS4_HW_STATE Hw, ULONG Session)
+{
+    for (ULONG Index = 0; Index < RTL_NUMBER_OF(Hw->VceReservations); ++Index)
+        if (Hw->VceReservations[Index].Session == Session)
+            return &Hw->VceReservations[Index];
+    return NULL;
+}
+
+static NTSTATUS
+Ps4HwVceReservation(
+    PPS4_HW_STATE Hw,
+    PVOID OwnerDevice,
+    HANDLE OwnerPid,
+    PS4GPU_ESCAPE_VCE_H264_SESSION *Request)
+{
+    NTSTATUS Status;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !Hw->Initialized)
+        return STATUS_DEVICE_NOT_READY;
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    if (Request->Header.Op == PS4GPU_ESCAPE_OP_VCE_H264_RESERVE)
+    {
+        PS4_HW_VCE_RESERVATION *Slot = Ps4HwFindVceReservationLocked(Hw, 0);
+        if (Hw->Stopping || Hw->Gmc.GartMdlInvalidationFailed ||
+            Slot == NULL || Hw->LastVceSession == MAXULONG)
+            Status = STATUS_DEVICE_NOT_READY;
+        else
+        {
+            Request->Session = ++Hw->LastVceSession;
+            *Slot = (PS4_HW_VCE_RESERVATION){
+                .Session = Request->Session,
+                .OwnerPid = OwnerPid,
+                .OwnerDevice = OwnerDevice,
+                .Config = Request->Config
+            };
+            Status = STATUS_SUCCESS;
+        }
+    }
+    else
+    {
+        PS4_HW_VCE_RESERVATION *Slot =
+            Ps4HwFindVceReservationLocked(Hw, Request->Session);
+        if (Slot == NULL)
+            Status = STATUS_INVALID_HANDLE;
+        else if (Slot->OwnerDevice != OwnerDevice || Slot->OwnerPid != OwnerPid)
+            Status = STATUS_ACCESS_DENIED;
+        else
+        {
+            RtlZeroMemory(Slot, sizeof(*Slot));
+            Status = STATUS_SUCCESS;
+        }
+    }
+    KeReleaseMutex(&Hw->BoLock, FALSE);
+    return Status;
+}
+
+static NTSTATUS
+Ps4HwHandleVceFrame(
+    PPS4_HW_STATE Hw,
+    const PS4_HW_UVD_EXECUTION *Execution,
+    PVOID OwnerDevice,
+    HANDLE OwnerPid,
+    PS4_VCE_H264_FRAME_TRANSFER *Frame)
+{
+    const ULONG Handles[] = {Frame->Nv12Bo, Frame->BitstreamBo};
+    const ULONG InputBytes = Ps4VceGetPackedNv12Bytes(
+        Execution && Execution->VceOwner && Execution->VceOwner->Workspace ?
+            Execution->VceOwner->Workspace->Config.CodedWidth : 0,
+        Execution && Execution->VceOwner && Execution->VceOwner->Workspace ?
+            Execution->VceOwner->Workspace->Config.CodedHeight : 0);
+    ULONG OutputBytes = 0;
+    PPS4_HW_BO_ENTRY Bos[RTL_NUMBER_OF(Handles)];
+    const PS4_HW_VCE_RESERVATION *Session;
+    UCHAR *Snapshot = NULL;
+    PS4_VCE_COMMAND_IMAGE *Scratch = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!Execution || !Execution->VceOwner || !Execution->VceOwner->Workspace ||
+        !InputBytes)
+        return STATUS_NOT_SUPPORTED;
+    KeWaitForSingleObject(&Hw->BoLock, Executive, KernelMode, FALSE, NULL);
+    Session = Ps4HwFindVceReservationLocked(Hw, Frame->Session);
+    if (Hw->Stopping || Hw->Gmc.GartMdlInvalidationFailed)
+        Status = STATUS_DEVICE_NOT_READY;
+    else if (Session == NULL)
+        Status = STATUS_INVALID_HANDLE;
+    else if (Session->OwnerDevice != OwnerDevice || Session->OwnerPid != OwnerPid)
+        Status = STATUS_ACCESS_DENIED;
+    else if (RtlCompareMemory(&Session->Config,
+                              &Execution->VceOwner->Workspace->Config,
+                              sizeof(Session->Config)) != sizeof(Session->Config))
+        Status = STATUS_INVALID_PARAMETER;
+    for (ULONG Index = 0; Status == STATUS_SUCCESS && Index < RTL_NUMBER_OF(Handles); ++Index)
+    {
+        PPS4_HW_BO_ENTRY Bo = Ps4HwFindBoLocked(Hw, Handles[Index]);
+        if (Bo == NULL || Bo->DestroyPending)
+            Status = STATUS_INVALID_HANDLE;
+        else if (Bo->OwnerPid != OwnerPid || Bo->OwnerDevice != OwnerDevice)
+            Status = STATUS_ACCESS_DENIED;
+        else if (Bo->Alloc.Domain != PS4_GPU_ALLOC_DOMAIN_GTT ||
+                 !Bo->Alloc.CpuVaMapped || Bo->Alloc.CpuVa == NULL)
+            Status = STATUS_INVALID_ADDRESS;
+        else if (Index == 0 ? Bo->Alloc.Size < InputBytes :
+                 Bo->Alloc.Size < Session->Config.MaxBitstreamBytes)
+            Status = STATUS_BUFFER_TOO_SMALL;
+        Bos[Index] = Bo;
+    }
+    if (Status == STATUS_SUCCESS)
+    {
+        ++Bos[0]->RefCount;
+        ++Bos[1]->RefCount;
+        OutputBytes = (ULONG)Bos[1]->Alloc.Size;
+    }
+    KeReleaseMutex(&Hw->BoLock, FALSE);
+    if (Status != STATUS_SUCCESS)
+        return Status;
+
+    Snapshot = ExAllocatePoolWithTag(PagedPool, InputBytes, PS4_HW_VCE_TRANSFER_TAG);
+    Scratch = ExAllocatePoolWithTag(PagedPool, sizeof(*Scratch), PS4_HW_VCE_TRANSFER_TAG);
+    if (Snapshot && Scratch)
+    {
+        RtlCopyMemory(Snapshot, Bos[0]->Alloc.CpuVa, InputBytes);
+        Status = Ps4VceEncodeH264Packed(
+            Hw->PciVendorId, Hw->PciDeviceId, Execution->VceOwner,
+            Execution->VceOwner->Workspace, &Frame->Picture,
+            Snapshot, InputBytes, Bos[1]->Alloc.CpuVa, OutputBytes,
+            &Frame->EncodedBytes, Scratch);
+    }
+    else
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    if (Scratch)
+        ExFreePoolWithTag(Scratch, PS4_HW_VCE_TRANSFER_TAG);
+    if (Snapshot)
+        ExFreePoolWithTag(Snapshot, PS4_HW_VCE_TRANSFER_TAG);
+    Ps4HwReleaseBo(Hw, Handles[1], PS4_HW_RING_NONE, 0);
+    Ps4HwReleaseBo(Hw, Handles[0], PS4_HW_RING_NONE, 0);
+    return Status;
+}
+
 NTSTATUS
 Ps4HwHandleEscape(
     _Inout_ PPS4_HW_STATE Hw,
@@ -3956,6 +4153,40 @@ Ps4HwHandleEscape(
                 return STATUS_INVALID_PARAMETER;
 
             OpStatus = Ps4HwUvdReservation(Hw, OwnerDevice, OwnerPid, Request);
+            break;
+        }
+
+        case PS4GPU_ESCAPE_OP_VCE_H264_FRAME:
+        {
+            PS4GPU_ESCAPE_VCE_H264_FRAME *Request = Data;
+            ExpectedSize = sizeof(*Request);
+            if (Hdr->Size != ExpectedSize || DataSize != ExpectedSize)
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if (Hdr->Reserved != 0 || OwnerDevice == NULL ||
+                !Ps4VceValidFrameTransfer(&Request->Frame))
+                return STATUS_INVALID_PARAMETER;
+            OpStatus = Ps4HwHandleVceFrame(Hw, Uvd, OwnerDevice, OwnerPid, &Request->Frame);
+            break;
+        }
+
+        case PS4GPU_ESCAPE_OP_VCE_H264_RESERVE:
+        case PS4GPU_ESCAPE_OP_VCE_H264_RELEASE:
+        {
+            PS4GPU_ESCAPE_VCE_H264_SESSION *Request = Data;
+            const BOOLEAN Reserve =
+                Hdr->Op == PS4GPU_ESCAPE_OP_VCE_H264_RESERVE;
+            const PS4_VCE_H264_CONFIG Zero = {0};
+            ExpectedSize = sizeof(*Request);
+            if (Hdr->Size != ExpectedSize || DataSize != ExpectedSize)
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if (Hdr->Reserved != 0 || OwnerDevice == NULL)
+                return STATUS_INVALID_PARAMETER;
+            if (Reserve ?
+                    (Request->Session != 0 || !Ps4VceValidH264Config(&Request->Config)) :
+                    (Request->Session == 0 ||
+                     RtlCompareMemory(&Request->Config, &Zero, sizeof(Zero)) != sizeof(Zero)))
+                return STATUS_INVALID_PARAMETER;
+            OpStatus = Ps4HwVceReservation(Hw, OwnerDevice, OwnerPid, Request);
             break;
         }
 

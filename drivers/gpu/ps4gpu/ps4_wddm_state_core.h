@@ -22,6 +22,58 @@ typedef enum _PS4_WDDM_TABLE_OWNERSHIP
     Ps4WddmTableOwnershipInitialized
 } PS4_WDDM_TABLE_OWNERSHIP;
 
+typedef enum _PS4_WDDM_SLOT_STATE
+{
+    Ps4WddmSlotFree = 0,
+    Ps4WddmSlotHwInFlight,
+    Ps4WddmSlotQueuedHw,
+    Ps4WddmSlotQueuedSoftGpu
+} PS4_WDDM_SLOT_STATE;
+
+static __inline BOOLEAN
+Ps4WddmSlotTransitionAllowed(
+    _In_ PS4_WDDM_SLOT_STATE Current,
+    _In_ PS4_WDDM_SLOT_STATE Next)
+{
+    if (Current == Next)
+        return TRUE;
+
+    switch (Current)
+    {
+    case Ps4WddmSlotFree:
+        return Next == Ps4WddmSlotHwInFlight ||
+               Next == Ps4WddmSlotQueuedHw ||
+               Next == Ps4WddmSlotQueuedSoftGpu;
+
+    case Ps4WddmSlotQueuedHw:
+        return Next == Ps4WddmSlotHwInFlight ||
+               Next == Ps4WddmSlotQueuedSoftGpu ||
+               Next == Ps4WddmSlotFree;
+
+    case Ps4WddmSlotQueuedSoftGpu:
+        return Next == Ps4WddmSlotFree;
+
+    case Ps4WddmSlotHwInFlight:
+        return Next == Ps4WddmSlotQueuedHw ||
+               Next == Ps4WddmSlotFree;
+
+    default:
+        return FALSE;
+    }
+}
+
+static __inline BOOLEAN
+Ps4WddmSetSlotState(
+    _Inout_ PS4_WDDM_SLOT_STATE *State,
+    _In_ PS4_WDDM_SLOT_STATE Next)
+{
+    if (State == NULL || !Ps4WddmSlotTransitionAllowed(*State, Next))
+        return FALSE;
+
+    *State = Next;
+    return TRUE;
+}
+
 static __inline PS4_WDDM_TABLE_OWNERSHIP
 Ps4WddmClassifyTableOwnership(
     _In_ const PS4_WDDM_TABLE_OWNER *Owners,

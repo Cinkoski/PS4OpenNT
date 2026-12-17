@@ -8,6 +8,7 @@
 #pragma once
 
 #include <ntddk.h>
+#include "ps4_fw_hash.h"
 
 #define PS4_FW_DIR_PATH L"\\SystemRoot\\System32\\drivers\\amdgpu\\"
 #define PS4_FW_IP_VERSION_ANY       0xFFFFU
@@ -65,6 +66,24 @@ typedef struct _PS4_FW_IMAGE
     ULONG  FeatureVersion;
 } PS4_FW_IMAGE, *PPS4_FW_IMAGE;
 
+typedef struct _PS4_FW_PIN
+{
+    PCWSTR FileName;
+    USHORT ExpectedIpVersionMajor;
+    USHORT ExpectedIpVersionMinor;
+    ULONG ExpectedUcodeVersion;
+    ULONG ExpectedFileBytes;
+    ULONG ExpectedPayloadOffset;
+    ULONG ExpectedPayloadBytes;
+    ULONG ExpectedPayloadCrc32;
+    UCHAR Sha256[PS4_FW_SHA256_BYTES];
+} PS4_FW_PIN, *PPS4_FW_PIN;
+
+extern const PS4_FW_PIN Ps4FwPinUvdLiverpool;
+extern const PS4_FW_PIN Ps4FwPinUvdGladius;
+extern const PS4_FW_PIN Ps4FwPinVceLiverpool;
+extern const PS4_FW_PIN Ps4FwPinVceGladius;
+
 /*
  * Load an AMD firmware blob from \SystemRoot\System32\drivers\amdgpu\<FileName>
  * at PASSIVE_LEVEL, validate common_firmware_header bounds and declared file
@@ -81,6 +100,15 @@ Ps4FwLoadExpected(
     _In_ USHORT ExpectedIpVersionMajor,
     _In_ USHORT ExpectedIpVersionMinor,
     _In_ ULONG ExpectedUcodeVersion,
+    _Out_ PPS4_FW_IMAGE Image);
+
+/* The caller must establish redistribution/use consent before this function
+ * is allowed to open the external file. A missing or mismatched full-file hash
+ * is a hard failure and no bytes are returned to the caller. */
+NTSTATUS
+Ps4FwLoadPinned(
+    _In_ const PS4_FW_PIN *Pin,
+    _In_ BOOLEAN LegalConsentGranted,
     _Out_ PPS4_FW_IMAGE Image);
 
 VOID

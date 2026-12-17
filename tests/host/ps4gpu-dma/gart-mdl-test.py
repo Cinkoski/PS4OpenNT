@@ -27,6 +27,7 @@ softgpu_dma = (args.root / "drivers/directx/ps4softgpu/dma.c").read_text()
 reservation = (driver / "ps4_vram_reservation.h").read_text()
 registers = (driver / "ps4_gmc7.h").read_text()
 uapi = (args.root / "sdk/include/ps4/ps4gpu_uapi.h").read_text()
+model = (args.root / "sdk/include/ps4/ps4gpu_model.h").read_text()
 kmt_headers = (args.root / "sdk/include/psdk/d3dukmdt.h").read_text()
 ddi_headers = (args.root / "sdk/include/ddk/d3dkmddi.h").read_text()
 softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
@@ -41,11 +42,11 @@ assert re.search(
 assert "return Status;" in uvd_stop
 assert "UVD stopped but backing release is quarantined" in uvd_stop
 
-assert "UserModeDriverName,%REG_MULTI_SZ%,\"<>\",ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
-assert "UserModeDriverNameWow,%REG_MULTI_SZ%,\"<>\",ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
+assert "UserModeDriverName,%REG_MULTI_SZ%,ps4d3d9.dll,ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
+assert "UserModeDriverNameWow,%REG_MULTI_SZ%,ps4d3d9.dll,ps4d3d11.dll,ps4d3d11.dll,\"<>\"" in driver_inf
 assert "softgpuum.dll" not in driver_inf and "softgpuum.dll" not in platform
 assert "UvdEnableExperimental,%REG_DWORD%,1" in driver_inf
-assert "L\"<>\\0ps4d3d11.dll\\0ps4d3d11.dll\\0<>\\0\"" in platform
+assert "L\"ps4d3d9.dll\\0ps4d3d11.dll\\0ps4d3d11.dll\\0<>\\0\"" in platform
 assert "Ps4GpuSetDriverRegValueIfMissing(DriverKey, L\"UvdEnableExperimental\"" in platform
 
 root_publish = re.search(
@@ -101,6 +102,16 @@ assert re.search(
     handled_platform, re.S), "invalid virtual DMA address leaks the device fence lock"
 
 query_start = re.search(r"^NTSTATUS\nSoftGpuPlatformQueryStart\(.*?^\}", platform, re.M | re.S).group()
+pci_read = re.search(r"^static BOOLEAN\nPs4GpuReadPciIds\(.*?^\}", platform, re.M | re.S).group()
+assert "Context->PciVendorId = 0;" in pci_read and "Context->PciDeviceId = 0;" in pci_read
+assert "Ps4GpuCoreLookupPciProfile" in pci_read
+assert "hardware acceleration disabled" in pci_read
+assert re.search(
+    r"if \(!VerifiedPciId \|\|\s*!Ps4GpuCoreIsLiberntTarget"
+    r"\(Context->PciVendorId,\s*Context->PciDeviceId\)\).*?"
+    r"HwStatus = STATUS_DEVICE_NOT_READY;.*?"
+    r"else.*?Ps4HwInit",
+    query_start, re.S), "hardware init must require a verified LiberNT target"
 start_scanout = re.search(r"^NTSTATUS\nSoftGpuPlatformStartScanout\(.*?^\}", platform, re.M | re.S).group()
 reset_opt_in = 'Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"WddmGfxResetProbe", 1)'
 assert platform.count(reset_opt_in) == 1
@@ -119,6 +130,9 @@ assert (start_scanout.index(transfer_opt_in) <
         start_scanout.index("Ps4WddmDmaInitializeVidMmTransfer(")), "consume transfer opt-in even when scanout or WDDM is unavailable"
 
 fixture = "\n".join(re.findall(
+    r"^#define PS4GPU_PCI_(?:VENDOR_AMD|DEVICE_(?:LIVERPOOL_FAT|LIVERPOOL_PLUS|LIVERPOOL_REFRESH|GLADIUS))\b.*$",
+    model, re.M))
+fixture += "\n" + "\n".join(re.findall(
     r"^#define (?:mm(?:SRBM_GFX_CNTL|CP_HQD_PQ_(?:BASE|BASE_HI|RPTR|WPTR|DOORBELL_CONTROL)|"
     r"CP_HQD_(?:ACTIVE|DEQUEUE_REQUEST)|CP_PQ_WPTR_POLL_CNTL|CP_RB0_(?:RPTR|WPTR)|GRBM_STATUS|"
     r"CP_CPF_(?:BUSY_STAT|STALLED_STAT1)|CP_ROQ_IB[12]_STAT|CP_VMID_PREEMPT)\b|"

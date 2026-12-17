@@ -14,9 +14,12 @@
 #include "ps4_hdmi.h"
 #include "ps4_hw.h"
 #include "ps4_uvd.h"
+#include "ps4_vce.h"
+#include "ps4_fw.h"
 #include "ps4_uvd_test_idr.h"
 #include "ps4_wddm_dma.h"
 #include "ps4_wddm_state_core.h"
+#include <ps4/ps4gpu_model.h>
 #include <libernt/drivers/ps4warmdma.h>
 #include <libernt/rddm/rxgkvidmmtransfer.h>
 #include <intrin.h>
@@ -66,6 +69,13 @@ typedef struct _PS4GPU_UVD_EXTRA_SESSION
     PVOID Device;
     HANDLE Process;
 } PS4GPU_UVD_EXTRA_SESSION, *PPS4GPU_UVD_EXTRA_SESSION;
+
+typedef struct _PS4GPU_VCE_EXTRA_SESSION
+{
+    PS4_VCE_H264_WORKSPACE Workspace;
+    PVOID Device;
+    HANDLE Process;
+} PS4GPU_VCE_EXTRA_SESSION, *PPS4GPU_VCE_EXTRA_SESSION;
 
 typedef struct _PS4GPU_CONTEXT
 {
@@ -120,6 +130,17 @@ typedef struct _PS4GPU_CONTEXT
     PVOID               UvdDevice;
     HANDLE              UvdProcess;
     BOOLEAN             UvdEnabled;
+
+    PS4_VCE_BOOT_BUFFERS VceBoot;
+    PS4_VCE_H264_WORKSPACE VceWorkspace;
+    PS4GPU_VCE_EXTRA_SESSION VceExtra[PS4_HW_MAX_VCE_RESERVATIONS - 1];
+    KMUTEX              VceLock;
+    PVOID               VceDevice;
+    HANDLE              VceProcess;
+    BOOLEAN             VceEnabled;
+    BOOLEAN             VideoFirmwareLegalConsent;
+    BOOLEAN             UvdHardwareQualified;
+    BOOLEAN             VceHardwareQualified;
 
     /* Supported display modes indexed by SOFTGPU_DISPLAY_MODE.PlatformMode */
     ULONG               ModeCount;
@@ -178,6 +199,65 @@ Ps4GpuUvdActiveSessions(_In_ const PPS4GPU_CONTEXT Context)
     ULONG Active = 0;
     for (ULONG Index = 0; Index < PS4_HW_MAX_UVD_RESERVATIONS; ++Index)
         if ((Index == 0 ? Context->UvdDevice : Context->UvdExtra[Index - 1].Device) != NULL)
+            ++Active;
+    return Active;
+}
+
+static PS4_VCE_H264_WORKSPACE *
+Ps4GpuVceWorkspace(_In_ PPS4GPU_CONTEXT Context, _In_ ULONG Index)
+{
+    return Index == 0 ? &Context->VceWorkspace :
+        &Context->VceExtra[Index - 1].Workspace;
+}
+
+static PVOID *
+Ps4GpuVceOwnerDevice(_In_ PPS4GPU_CONTEXT Context, _In_ ULONG Index)
+{
+    return Index == 0 ? &Context->VceDevice :
+        &Context->VceExtra[Index - 1].Device;
+}
+
+static HANDLE *
+Ps4GpuVceOwnerProcess(_In_ PPS4GPU_CONTEXT Context, _In_ ULONG Index)
+{
+    return Index == 0 ? &Context->VceProcess :
+        &Context->VceExtra[Index - 1].Process;
+}
+
+static ULONG
+Ps4GpuFindVceSlot(_In_ const PPS4GPU_CONTEXT Context, _In_ ULONG Session)
+{
+    for (ULONG Index = 0; Index < PS4_HW_MAX_VCE_RESERVATIONS; ++Index)
+    {
+        const PS4_VCE_H264_WORKSPACE *Workspace = Index == 0 ?
+            &Context->VceWorkspace : &Context->VceExtra[Index - 1].Workspace;
+        const PVOID Device = Index == 0 ?
+            Context->VceDevice : Context->VceExtra[Index - 1].Device;
+        if (Device != NULL && Workspace->Owner != NULL && Workspace->Handle == Session)
+            return Index;
+    }
+    return PS4_HW_MAX_VCE_RESERVATIONS;
+}
+
+static ULONG
+Ps4GpuFindFreeVceSlot(_In_ const PPS4GPU_CONTEXT Context)
+{
+    for (ULONG Index = 0; Index < PS4_HW_MAX_VCE_RESERVATIONS; ++Index)
+    {
+        const PS4_VCE_H264_WORKSPACE *Workspace = Index == 0 ?
+            &Context->VceWorkspace : &Context->VceExtra[Index - 1].Workspace;
+        if (Workspace->Owner == NULL)
+            return Index;
+    }
+    return PS4_HW_MAX_VCE_RESERVATIONS;
+}
+
+static ULONG
+Ps4GpuVceActiveSessions(_In_ const PPS4GPU_CONTEXT Context)
+{
+    ULONG Active = 0;
+    for (ULONG Index = 0; Index < PS4_HW_MAX_VCE_RESERVATIONS; ++Index)
+        if ((Index == 0 ? Context->VceDevice : Context->VceExtra[Index - 1].Device) != NULL)
             ++Active;
     return Active;
 }
@@ -281,7 +361,7 @@ Ps4GpuFindResources(
     if (DxgkInterface->DxgkCbGetDeviceInformation == NULL)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
-    if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923)
+    if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH)
     {
         Status = DxgkInterface->DxgkCbReadDeviceSpace(DxgkInterface->DeviceHandle,
                                                      DXGK_WHICHSPACE_CONFIG, &IoBar,
@@ -390,14 +470,15 @@ Ps4GpuReadPciIds(
     _In_ PDXGK_INTERFACE DxgkInterface,
     _Inout_ PPS4GPU_CONTEXT Context)
 {
+    PS4GPU_CORE_PCI_PROFILE Profile;
     USHORT Ids[2] = { 0, 0 };
     ULONG BytesRead = 0;
     NTSTATUS Status;
 
     PAGED_CODE();
 
-    Context->PciVendorId = 0x1002;
-    Context->PciDeviceId = 0x9923;
+    Context->PciVendorId = 0;
+    Context->PciDeviceId = 0;
 
     if (DxgkInterface == NULL || DxgkInterface->DxgkCbReadDeviceSpace == NULL)
         return FALSE;
@@ -414,17 +495,31 @@ Ps4GpuReadPciIds(
     {
         Context->PciVendorId = Ids[0];
         Context->PciDeviceId = Ids[1];
-        Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: PCI ID from config space: %04X:%04X\n",
-                (ULONG)Context->PciVendorId,
-                (ULONG)Context->PciDeviceId);
+        if (!Ps4GpuCoreLookupPciProfile(Context->PciVendorId,
+                                        Context->PciDeviceId,
+                                        &Profile))
+        {
+            Ps4GpuLog(Ps4GpuLogError,
+                      "PS4GPU: unsupported PCI ID %04X:%04X; hardware acceleration disabled\n",
+                      (ULONG)Context->PciVendorId,
+                      (ULONG)Context->PciDeviceId);
+            return FALSE;
+        }
+        Ps4GpuLog(Ps4GpuLogTrace,
+                  "PS4GPU: PCI ID from config space: %04X:%04X (model=%u firmware=%u target=%u)\n",
+                  (ULONG)Context->PciVendorId,
+                  (ULONG)Context->PciDeviceId,
+                  (ULONG)Profile.Model,
+                  (ULONG)Profile.FirmwareFamily,
+                  (ULONG)Ps4GpuCoreIsLiberntTarget(Context->PciVendorId,
+                                                   Context->PciDeviceId));
         return TRUE;
     }
 
-    Ps4GpuLog(Ps4GpuLogError, "PS4GPU: PCI config read unavailable (0x%08lx, bytes=%lu), defaulting to %04X:%04X\n",
+    Ps4GpuLog(Ps4GpuLogError,
+              "PS4GPU: PCI config read unavailable (0x%08lx, bytes=%lu); hardware acceleration disabled\n",
             (ULONG)Status,
-            BytesRead,
-            (ULONG)Context->PciVendorId,
-            (ULONG)Context->PciDeviceId);
+            BytesRead);
     return FALSE;
 }
 
@@ -890,6 +985,9 @@ typedef struct _PS4GPU_TEARDOWN_SYNC_CTX
     BOOLEAN Detach;
 } PS4GPU_TEARDOWN_SYNC_CTX, *PPS4GPU_TEARDOWN_SYNC_CTX;
 
+static NTSTATUS Ps4GpuStopAndReleaseVce(PPS4GPU_CONTEXT Context);
+static NTSTATUS Ps4GpuCloseVceSessions(PPS4GPU_CONTEXT Context, PVOID Device, HANDLE Process);
+
 static BOOLEAN
 NTAPI
 Ps4GpuTeardownSyncRoutine(
@@ -952,10 +1050,15 @@ Ps4GpuStopAndReleaseUvdProbe(
         PS4_UVD_H264_WORKSPACE *Workspace = Ps4GpuUvdWorkspace(Context, Index);
         if (Workspace->Owner == NULL)
             continue;
+        const ULONG Session = Workspace->Session.Description.Handle;
+        PVOID OwnerDevice = *Ps4GpuUvdOwnerDevice(Context, Index);
+        HANDLE OwnerProcess = *Ps4GpuUvdOwnerProcess(Context, Index);
         Buffers->Workspace = Workspace;
         Status = Ps4UvdReleaseLiverpoolH264Workspace(Buffers, Workspace);
         if (Status == STATUS_SUCCESS)
         {
+            Ps4HwForgetUvdReservation(&Context->Hw, OwnerDevice,
+                                      OwnerProcess, Session);
             *Ps4GpuUvdOwnerDevice(Context, Index) = NULL;
             *Ps4GpuUvdOwnerProcess(Context, Index) = NULL;
         }
@@ -1033,12 +1136,25 @@ Ps4GpuCleanupContext(
         return STATUS_SUCCESS;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+#ifdef PS4GPU_ENABLE_VCE
+    KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
+    Ps4GpuCloseVceSessions(Context, NULL, NULL);
+    KeReleaseMutex(&Context->VceLock, FALSE);
+#endif
     KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
     Context->UvdEnabled = FALSE;
     Status = Ps4GpuStopAndReleaseUvdProbe(Context, FALSE);
     KeReleaseMutex(&Context->UvdLock, FALSE);
     if (!NT_SUCCESS(Status))
         return Status;
+#ifdef PS4GPU_ENABLE_VCE
+    KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
+    Context->VceEnabled = FALSE;
+    Status = Ps4GpuStopAndReleaseVce(Context);
+    KeReleaseMutex(&Context->VceLock, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+#endif
 
     Status = Ps4WddmDmaShutdown(&Context->WddmDma, &Context->Hw.Gfx, &Context->Hw.Sdma);
     if (!NT_SUCCESS(Status))
@@ -1346,22 +1462,23 @@ Ps4GpuSetDriverRegValueIfMissing(
  * Auto-populate ps4gpu.inf software-key values on pre-existing hives where
  * the PnP INF AddReg section was not re-run (e.g. upgraded USB images).
  * Missing OpenGLDriverName causes KMTQAITYPE_UMOPENGLINFO to return
- * STATUS_OBJECT_NAME_NOT_FOUND and forces OpenGL + WineD3D (D3D7/8/9/DDraw)
- * onto CPU mesa_llvmpipe.dll instead of hardware ps4ogl.dll.
+ * STATUS_OBJECT_NAME_NOT_FOUND and prevents OpenGL + WineD3D (D3D7/8/9/DDraw)
+ * from selecting the hardware ICD.
  */
 static VOID
 Ps4GpuEnsureDriverRegistryValues(
     _In_ PDEVICE_OBJECT PhysicalDeviceObject)
 {
     static const WCHAR OpenGlDriverName[] = L"ps4ogl.dll";
-    static const WCHAR OpenGlDriverNameWow[] = L"mesa_gallium.dll";
+    static const WCHAR OpenGlDriverNameWow[] = L"ps4ogl.dll";
     static const ULONG OpenGlVersion = 1UL;
     static const ULONG OpenGlFlags = 2UL;
+    static const ULONG VideoDisabled = 0UL;
     static const ULONG UvdEnableExperimental = 1UL;
     static const WCHAR InstalledDisplayDrivers[] = L"framebuf\0";
     static const ULONG VgaCompatible = 0UL;
     static const WCHAR UserModeDriverName[] =
-        L"<>\0ps4d3d11.dll\0ps4d3d11.dll\0<>\0";
+        L"ps4d3d9.dll\0ps4d3d11.dll\0ps4d3d11.dll\0<>\0";
     static const WCHAR DriverDesc[] = L"LiberNT PlayStation 4 GPU Display Driver";
     static const WCHAR HwAdapterString[] = L"AMD PlayStation 4 GPU (WDDM)";
     static const WCHAR HwChipType[] = L"AMD Liverpool2 (GFX7)";
@@ -1370,6 +1487,9 @@ Ps4GpuEnsureDriverRegistryValues(
     HANDLE DriverKey = NULL;
     ULONG Written = 0;
     NTSTATUS Status;
+    UNICODE_STRING OpenGlDriverNameWowValue;
+    UNICODE_STRING UserModeDriverNameValue;
+    UNICODE_STRING UserModeDriverNameWowValue;
 
     if (PhysicalDeviceObject == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
@@ -1388,8 +1508,13 @@ Ps4GpuEnsureDriverRegistryValues(
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"OpenGLDriverName", REG_SZ,
                                          OpenGlDriverName, sizeof(OpenGlDriverName)))
         Written++;
-    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"OpenGLDriverNameWow", REG_SZ,
-                                         OpenGlDriverNameWow, sizeof(OpenGlDriverNameWow)))
+    RtlInitUnicodeString(&OpenGlDriverNameWowValue, L"OpenGLDriverNameWow");
+    if (NT_SUCCESS(ZwSetValueKey(DriverKey,
+                                 &OpenGlDriverNameWowValue,
+                                 0,
+                                 REG_SZ,
+                                 (PVOID)OpenGlDriverNameWow,
+                                 sizeof(OpenGlDriverNameWow))))
         Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"OpenGLVersion", REG_DWORD,
                                          &OpenGlVersion, sizeof(OpenGlVersion)))
@@ -1401,17 +1526,39 @@ Ps4GpuEnsureDriverRegistryValues(
                                          &UvdEnableExperimental,
                                          sizeof(UvdEnableExperimental)))
         Written++;
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"VceEnableExperimental", REG_DWORD,
+                                         &VideoDisabled, sizeof(VideoDisabled)))
+        Written++;
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"VideoFirmwareLegalConsent", REG_DWORD,
+                                         &VideoDisabled, sizeof(VideoDisabled)))
+        Written++;
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UvdHardwareQualified", REG_DWORD,
+                                         &VideoDisabled, sizeof(VideoDisabled)))
+        Written++;
+    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"VceHardwareQualified", REG_DWORD,
+                                         &VideoDisabled, sizeof(VideoDisabled)))
+        Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"InstalledDisplayDrivers", REG_MULTI_SZ,
                                          InstalledDisplayDrivers, sizeof(InstalledDisplayDrivers)))
         Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"VgaCompatible", REG_DWORD,
                                          &VgaCompatible, sizeof(VgaCompatible)))
         Written++;
-    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UserModeDriverName", REG_MULTI_SZ,
-                                         UserModeDriverName, sizeof(UserModeDriverName)))
+    RtlInitUnicodeString(&UserModeDriverNameValue, L"UserModeDriverName");
+    if (NT_SUCCESS(ZwSetValueKey(DriverKey,
+                                 &UserModeDriverNameValue,
+                                 0,
+                                 REG_MULTI_SZ,
+                                 (PVOID)UserModeDriverName,
+                                 sizeof(UserModeDriverName))))
         Written++;
-    if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"UserModeDriverNameWow", REG_MULTI_SZ,
-                                         UserModeDriverName, sizeof(UserModeDriverName)))
+    RtlInitUnicodeString(&UserModeDriverNameWowValue, L"UserModeDriverNameWow");
+    if (NT_SUCCESS(ZwSetValueKey(DriverKey,
+                                 &UserModeDriverNameWowValue,
+                                 0,
+                                 REG_MULTI_SZ,
+                                 (PVOID)UserModeDriverName,
+                                 sizeof(UserModeDriverName))))
         Written++;
     if (Ps4GpuSetDriverRegValueIfMissing(DriverKey, L"Device Description", REG_SZ,
                                          DriverDesc, sizeof(DriverDesc)))
@@ -1435,7 +1582,7 @@ Ps4GpuEnsureDriverRegistryValues(
 
     if (Written != 0UL)
     {
-        Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: populated %lu missing driver registry value(s) (OpenGLDriverName=ps4ogl.dll, UvdEnableExperimental=1)\n",
+        Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: populated %lu display driver registry value(s); native video remains opt-in\n",
                   Written);
     }
 }
@@ -2370,6 +2517,7 @@ SoftGpuPlatformQueryStart(
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(Context, sizeof(*Context));
     KeInitializeMutex(&Context->UvdLock, 0);
+    KeInitializeMutex(&Context->VceLock, 0);
     RtlCopyMemory(&Context->DxgkInterface,
                   DxgkInterface,
                   min((SIZE_T)DxgkInterface->Size, sizeof(Context->DxgkInterface)));
@@ -2539,17 +2687,28 @@ SoftGpuPlatformQueryStart(
                 (ULONGLONG)Context->VramSlabPhys.QuadPart - (ULONGLONG)Context->Bar0Phys.QuadPart;
         }
 
-        HwStatus = Ps4HwInit(&Context->Hw,
-                             (volatile UCHAR *)Context->Mmio,
-                             Context->Bar5Size,
-                             Context->PciVendorId,
-                             Context->PciDeviceId,
-                             (ULONGLONG)Context->Bar0Phys.QuadPart,
-                             Context->Bar0Size,
-                             ReservedDisplayOffset,
-                             Context->VramSlabSize,
-                             Context->InterruptIsMsi,
-                             &Context->Dce8);
+        if (!VerifiedPciId ||
+            !Ps4GpuCoreIsLiberntTarget(Context->PciVendorId,
+                                       Context->PciDeviceId))
+        {
+            Ps4GpuLog(Ps4GpuLogError,
+                      "PS4GPU: Phase 2/3 disabled without a qualified LiberNT PCI target\n");
+            HwStatus = STATUS_DEVICE_NOT_READY;
+        }
+        else
+        {
+            HwStatus = Ps4HwInit(&Context->Hw,
+                                 (volatile UCHAR *)Context->Mmio,
+                                 Context->Bar5Size,
+                                 Context->PciVendorId,
+                                 Context->PciDeviceId,
+                                 (ULONGLONG)Context->Bar0Phys.QuadPart,
+                                 Context->Bar0Size,
+                                 ReservedDisplayOffset,
+                                 Context->VramSlabSize,
+                                 Context->InterruptIsMsi,
+                                 &Context->Dce8);
+        }
         if (!NT_SUCCESS(HwStatus))
         {
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Phase 2/3 Ps4HwInit returned 0x%08lx (non-fatal; Phase 1 display active)\n",
@@ -2604,7 +2763,7 @@ SoftGpuPlatformQueryStart(
                 Ps4GpuProbeLiverpoolOnce(Context, Device->PhysicalDeviceObject, L"UvdTimeoutProbeOnce", TRUE, FALSE, TRUE, Ps4UvdProbeTimeoutBar4, 2);
             else if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce"))
                 Ps4GpuProbeLiverpoolOnce(Context, Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce", TRUE, FALSE, TRUE, Ps4UvdProbeTimeoutBar5, 2);
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, FALSE);
@@ -2627,7 +2786,7 @@ SoftGpuPlatformQueryStart(
                     }
                 }
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, TRUE, FALSE);
@@ -2639,14 +2798,14 @@ SoftGpuPlatformQueryStart(
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA sRGB raster/copy/load probe status=0x%08lx\n", (ULONG)ProbeStatus);
                 }
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D32_FLOAT);
                 Context->Hw.Gfx3d.MsaaDepthSrvProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D32 SRV probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaDepthProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe"))
             {
@@ -2654,7 +2813,7 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.MsaaD16SrvProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D16 SRV probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaDepthProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe"))
             {
@@ -2664,20 +2823,20 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.MsaaD32S8SrvsProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D32S8 SRVs probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaDepthProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaZ24Probe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepth(&Context->Hw.Gfx3d, TRUE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA native Z24 probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaArrayProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaArray(&Context->Hw.Gfx3d, FALSE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA array probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaArrayFmaskProbe"))
             {
                 NTSTATUS ProbeStatus;
@@ -2685,49 +2844,49 @@ SoftGpuPlatformQueryStart(
                 ProbeStatus = Ps4Gfx3dProbeMsaaArray(&Context->Hw.Gfx3d, TRUE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA array FMASK probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaArrayRtvProbe"))
             {
                 Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MSAA array RTV boot probe disabled after a GFX ring stall\n");
             }
             Context->Hw.Gfx3d.ExperimentalMsaaArrayEnabled =
-                VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+                VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaSliceSrvEnable");
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, TRUE);
                 Context->Hw.Gfx3d.MsaaIntegerProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer clear/draw/load/copy probe status=0x%08lx\n", (ULONG)ProbeStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxStreamOutputProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeStreamOutputCounters(&Context->Hw.Gfx3d);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: stream output counter probe status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxVsStreamOutputProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeVsStreamOutput(&Context->Hw.Gfx3d, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: VS stream output probe status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxVsSoDxbcProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeVsStreamOutput(&Context->Hw.Gfx3d, TRUE);
                 Context->Hw.Gfx3d.CompiledVsSoProbePassed = NT_SUCCESS(HwStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled VS stream output probe status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDrawAutoProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeDrawAuto(&Context->Hw.Gfx3d);
                 Context->Hw.Gfx3d.DrawAutoProbePassed = NT_SUCCESS(HwStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: DrawAuto probe status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxSeparateVsSrvProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeSeparateVsSrvs(&Context->Hw.Gfx3d);
@@ -2788,7 +2947,7 @@ SoftGpuPlatformQueryStart(
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 predicated dispatch probe status=0x%08lx\n", (ULONG)HwStatus);
                 }
             }
-            if (VerifiedPciId && Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923)
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH)
             {
                 if (Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxPointGsProbe"))
                 {
@@ -2811,6 +2970,15 @@ SoftGpuPlatformQueryStart(
         }
     }
 
+    Context->VideoFirmwareLegalConsent =
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"VideoFirmwareLegalConsent");
+    Context->UvdHardwareQualified =
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdHardwareQualified");
+    Context->VceHardwareQualified =
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"VceHardwareQualified");
+    Context->UvdBoot.FirmwareLegalConsent = Context->VideoFirmwareLegalConsent;
+    Context->VceBoot.FirmwareLegalConsent = Context->VideoFirmwareLegalConsent;
+    Context->VceBoot.HardwareQualified = Context->VceHardwareQualified;
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
     Context->GfxResetProbeArmed =
         Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"WddmGfxResetProbe", 1) != 0;
@@ -2819,18 +2987,34 @@ SoftGpuPlatformQueryStart(
     {
         Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: suppressing experimental UVD for the isolated GFX reset probe\n");
     }
-    else if (VerifiedPciId && Context->PciDeviceId == 0x9923 && Context->Hw.Initialized &&
-        Context->Hw.Gfx.Initialized && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdEnableExperimental"))
+    else if (VerifiedPciId &&
+             Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+             Context->Hw.Initialized && Context->Hw.Gfx.Initialized &&
+             Context->VideoFirmwareLegalConsent && Context->UvdHardwareQualified &&
+             Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdEnableExperimental"))
     {
         int CpuId[4];
         ULONG Srbm, Reset;
         __cpuid(CpuId, 1);
         Status = Ps4GpuRequireUvdCrashPolicy();
         if (Status == STATUS_SUCCESS)
-            Status = Ps4UvdReadLiverpoolSrbmViaIo(Context->PciVendorId, Context->PciDeviceId, (ULONG)CpuId[0],
-                                                 Context->Bar4IoBase, Context->Bar4IoSize, &Srbm, &Reset);
+            Status = Ps4UvdReadLiverpoolSrbmViaIo(
+                Context->PciVendorId, Context->PciDeviceId, (ULONG)CpuId[0],
+                Context->Bar4IoBase, Context->Bar4IoSize, &Srbm, &Reset);
         Context->UvdEnabled = Status == STATUS_SUCCESS;
-        Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: experimental UVD availability=0x%08lx\n", (ULONG)Status);
+        Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: qualified UVD availability=0x%08lx\n",
+                  (ULONG)Status);
+    }
+    if (!Context->GfxResetProbeArmed && VerifiedPciId &&
+        (Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH ||
+         Context->PciDeviceId == PS4GPU_PCI_DEVICE_GLADIUS) &&
+        Context->Hw.Initialized && Context->Hw.Gfx.Initialized &&
+        Context->VideoFirmwareLegalConsent && Context->VceHardwareQualified &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"VceEnableExperimental"))
+    {
+        Context->VceEnabled = TRUE;
+        Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: VCE %04x candidate enabled behind consent/qualification gates\n",
+                  (UINT)Context->PciDeviceId);
     }
 
     Ps4GpuLog(Ps4GpuLogBoot, "PS4GPU: QueryStart ready: %lux%lu (pitch=%lu), %lu modes, EdidLen=%lu, HwCursor=%u\n",
@@ -3179,7 +3363,7 @@ SoftGpuPlatformStartScanout(
         Context->Hw.Gfx3d.ExperimentalTimestampHz = 0UL;
     }
     Context->Hw.Gfx3d.ExperimentalPsUavsEnabled = Context->PciIdsVerified &&
-        Context->PciVendorId == 0x1002 && Context->PciDeviceId == 0x9923 &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
@@ -6097,6 +6281,175 @@ Ps4GpuCloseLiveUvd(PPS4GPU_CONTEXT Context)
 }
 
 static NTSTATUS
+Ps4GpuStopAndReleaseVce(_Inout_ PPS4GPU_CONTEXT Context)
+{
+    PS4_VCE_BOOT_BUFFERS *Buffers = &Context->VceBoot;
+    int CpuId[4];
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Buffers->Gmc == NULL)
+        return STATUS_SUCCESS;
+    __cpuid(CpuId, 1);
+    if (Buffers->DmaState != Ps4VceDmaStopped &&
+        Buffers->DmaState != Ps4VceDmaUnarmed)
+    {
+        Status = Ps4VceStop(Context->PciVendorId, Context->PciDeviceId, (ULONG)CpuId[0],
+                            Context->Bar4IoBase, Context->Bar4IoSize, Buffers);
+    }
+    if (!NT_SUCCESS(Status) || (Buffers->DmaState != Ps4VceDmaStopped &&
+                               Buffers->DmaState != Ps4VceDmaUnarmed))
+    {
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: VCE DMA stop unproven (0x%08lx); retaining all video backing\n",
+                  (ULONG)Status);
+        Context->VceEnabled = FALSE;
+        return NT_SUCCESS(Status) ? STATUS_INVALID_DEVICE_STATE : Status;
+    }
+    if (Buffers->DmaState == Ps4VceDmaStopped)
+        Ps4VideoQueueReset(&Buffers->Queue);
+    for (ULONG Index = 0; Index < PS4_HW_MAX_VCE_RESERVATIONS; ++Index)
+    {
+        PS4_VCE_H264_WORKSPACE *Workspace = Ps4GpuVceWorkspace(Context, Index);
+        if (Workspace->Owner == NULL)
+            continue;
+        const ULONG Session = Workspace->Handle;
+        PVOID OwnerDevice = *Ps4GpuVceOwnerDevice(Context, Index);
+        HANDLE OwnerProcess = *Ps4GpuVceOwnerProcess(Context, Index);
+        Buffers->Workspace = Workspace;
+        Status = Ps4VceReleaseH264Workspace(Buffers, Workspace);
+        Buffers->Workspace = NULL;
+        if (!NT_SUCCESS(Status))
+        {
+            Context->VceEnabled = FALSE;
+            return Status;
+        }
+        Ps4HwForgetVceReservation(&Context->Hw, OwnerDevice,
+                                  OwnerProcess, Session);
+        *Ps4GpuVceOwnerDevice(Context, Index) = NULL;
+        *Ps4GpuVceOwnerProcess(Context, Index) = NULL;
+    }
+    Status = Ps4VceReleaseBootBuffers(Buffers);
+    if (!NT_SUCCESS(Status))
+        Context->VceEnabled = FALSE;
+    return Status;
+}
+
+static NTSTATUS
+Ps4GpuCloseVceSessions(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_opt_ PVOID Device,
+    _In_opt_ HANDLE Process)
+{
+    PS4_VCE_COMMAND_IMAGE Scratch;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Matched = 0;
+
+    for (ULONG Index = 0; Index < PS4_HW_MAX_VCE_RESERVATIONS; ++Index)
+    {
+        PVOID Owner = *Ps4GpuVceOwnerDevice(Context, Index);
+        HANDLE Pid = *Ps4GpuVceOwnerProcess(Context, Index);
+        PS4_VCE_H264_WORKSPACE *Workspace = Ps4GpuVceWorkspace(Context, Index);
+        if (Owner == NULL || (Device != NULL && Owner != Device) ||
+            (Process != NULL && Pid != Process))
+            continue;
+        ++Matched;
+        if (Workspace->State == Ps4VceSessionOpen)
+        {
+            Context->VceBoot.Workspace = Workspace;
+            Status = Ps4VceDestroyH264Session(
+                Context->PciVendorId, Context->PciDeviceId,
+                &Context->VceBoot, Workspace, &Scratch);
+            Context->VceBoot.Workspace = NULL;
+            if (!NT_SUCCESS(Status))
+                break;
+        }
+        if (Workspace->State == Ps4VceSessionClosed ||
+            Context->VceBoot.DmaState == Ps4VceDmaStopped)
+        {
+            const ULONG Session = Workspace->Handle;
+            Status = Ps4VceReleaseH264Workspace(&Context->VceBoot, Workspace);
+            if (!NT_SUCCESS(Status))
+                break;
+            Ps4HwForgetVceReservation(&Context->Hw, Owner, Pid, Session);
+            *Ps4GpuVceOwnerDevice(Context, Index) = NULL;
+            *Ps4GpuVceOwnerProcess(Context, Index) = NULL;
+        }
+    }
+    if (Matched && (Device == NULL || !NT_SUCCESS(Status) ||
+                    Ps4GpuVceActiveSessions(Context) == 0))
+    {
+        NTSTATUS Stop = Ps4GpuStopAndReleaseVce(Context);
+        if (NT_SUCCESS(Status))
+            Status = Stop;
+    }
+    return Status;
+}
+
+static NTSTATUS
+Ps4GpuStartLiveVce(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ ULONG CpuSignature,
+    _In_ const PS4GPU_ESCAPE_VCE_H264_SESSION *Request,
+    _In_ PVOID Device,
+    _In_ HANDLE Process,
+    _Out_ PULONG SlotOut)
+{
+    PS4_VCE_BOOT_BUFFERS *Buffers = &Context->VceBoot;
+    PS4_VCE_H264_WORKSPACE *Workspace = NULL;
+    PS4_VCE_COMMAND_IMAGE Scratch;
+    const BOOLEAN StartedBoot = Buffers->Gmc == NULL;
+    ULONG Slot;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    Buffers->Interrupts = &Context->Hw.Ih;
+    Buffers->FirmwareLegalConsent = Context->VideoFirmwareLegalConsent;
+    Buffers->HardwareQualified = Context->VceHardwareQualified;
+    if (Buffers->Gmc == NULL)
+    {
+        Status = Ps4VcePrepareBootBuffers(
+            Context->PciVendorId, Context->PciDeviceId, &Context->Hw.Gmc,
+            Context->VideoFirmwareLegalConsent, Buffers);
+        if (Status == STATUS_SUCCESS)
+            Status = Ps4VceStart(
+                Context->PciVendorId, Context->PciDeviceId, CpuSignature,
+                Context->Bar4IoBase, Context->Bar4IoSize, Buffers);
+    }
+    Slot = Ps4GpuFindFreeVceSlot(Context);
+    if (Status == STATUS_SUCCESS && Slot == PS4_HW_MAX_VCE_RESERVATIONS)
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    if (Status == STATUS_SUCCESS)
+    {
+        Workspace = Ps4GpuVceWorkspace(Context, Slot);
+        Status = Ps4VcePrepareH264Workspace(
+            Buffers, Request->Session, &Request->Config, Workspace);
+    }
+    if (Status == STATUS_SUCCESS)
+        Status = Ps4VceCreateH264Session(
+            Context->PciVendorId, Context->PciDeviceId,
+            Buffers, Workspace, &Scratch);
+    if (Status == STATUS_SUCCESS)
+    {
+        *Ps4GpuVceOwnerDevice(Context, Slot) = Device;
+        *Ps4GpuVceOwnerProcess(Context, Slot) = Process;
+        Buffers->Workspace = NULL;
+        *SlotOut = Slot;
+    }
+    else if (StartedBoot || Buffers->DmaState == Ps4VceDmaDrainRequired ||
+             Buffers->DmaState == Ps4VceDmaStopUnproven)
+    {
+        (VOID)Ps4GpuStopAndReleaseVce(Context);
+    }
+    else if (Workspace != NULL && Workspace->Owner == Buffers &&
+             Buffers->DmaState == Ps4VceDmaArmed &&
+             Ps4VceWorkspaceMayRelease(Workspace->State, Buffers->DmaState))
+    {
+        NTSTATUS Release = Ps4VceReleaseH264Workspace(Buffers, Workspace);
+        if (!NT_SUCCESS(Release))
+            Status = Release;
+    }
+    return Status;
+}
+
+static NTSTATUS
 Ps4GpuStartLiveUvd(PPS4GPU_CONTEXT Context, ULONG CpuSignature,
                    const PS4GPU_ESCAPE_UVD_H264_SESSION *Request,
                    PVOID Device, HANDLE Process, PULONG SlotOut)
@@ -6108,6 +6461,8 @@ Ps4GpuStartLiveUvd(PPS4GPU_CONTEXT Context, ULONG CpuSignature,
     NTSTATUS Status = Ps4GpuRequireUvdCrashPolicy();
     const BOOLEAN StartedBoot = Buffers->Gmc == NULL;
 
+    Buffers->FirmwareLegalConsent = Context->VideoFirmwareLegalConsent;
+    Buffers->Interrupts = &Context->Hw.Ih;
     if (Status == STATUS_SUCCESS && Buffers->Gmc == NULL)
     {
         Status = Ps4UvdPrepareLiverpoolBootBuffers(Context->PciVendorId, CpuSignature, &Context->Hw.Gmc,
@@ -6280,6 +6635,129 @@ Ps4GpuDispatchLiveUvd(PPS4GPU_CONTEXT Context, const DXGKARG_ESCAPE *Escape, HAN
     return Status;
 }
 
+static NTSTATUS
+Ps4GpuDispatchLiveVce(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ const DXGKARG_ESCAPE *Escape,
+    _In_ HANDLE Process)
+{
+    PS4GPU_ESCAPE_HEADER *Header = Escape->pPrivateDriverData;
+    PS4GPU_ESCAPE_VCE_H264_SESSION *Session = Escape->pPrivateDriverData;
+    PS4GPU_ESCAPE_VCE_H264_CONTROL *Control = Escape->pPrivateDriverData;
+    const BOOLEAN Frame = Header->Op == PS4GPU_ESCAPE_OP_VCE_H264_FRAME;
+    const BOOLEAN Reserve = Header->Op == PS4GPU_ESCAPE_OP_VCE_H264_RESERVE;
+    const BOOLEAN VideoControl = Header->Op == PS4GPU_ESCAPE_OP_VCE_H264_CONTROL;
+    const ULONG Size = Frame ? sizeof(PS4GPU_ESCAPE_VCE_H264_FRAME) :
+        VideoControl ? sizeof(*Control) : sizeof(*Session);
+    int CpuId[4];
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Slot;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Escape->hDevice == NULL ||
+        Escape->PrivateDriverDataSize != Size || Header->Size != Size ||
+        Header->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION || Header->Reserved != 0 ||
+        (Frame && !Escape->Flags.HardwareAccess))
+        return STATUS_INVALID_PARAMETER;
+
+    __cpuid(CpuId, 1);
+    KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
+    const ULONG SessionId = Frame ?
+        ((PS4GPU_ESCAPE_VCE_H264_FRAME *)Escape->pPrivateDriverData)->Frame.Session :
+        VideoControl ? Control->Session : Session->Session;
+    Slot = Reserve ? PS4_HW_MAX_VCE_RESERVATIONS :
+        Ps4GpuFindVceSlot(Context, SessionId);
+    const BOOLEAN Owns = Slot < PS4_HW_MAX_VCE_RESERVATIONS &&
+        *Ps4GpuVceOwnerDevice(Context, Slot) == Escape->hDevice &&
+        *Ps4GpuVceOwnerProcess(Context, Slot) == Process;
+
+    if (!Context->VceEnabled)
+        Header->Status = STATUS_NOT_SUPPORTED;
+    else if (!Reserve && !Owns)
+        Header->Status = STATUS_ACCESS_DENIED;
+    else if (VideoControl)
+    {
+        PS4_VCE_H264_WORKSPACE *Workspace = Ps4GpuVceWorkspace(Context, Slot);
+        PS4_VCE_COMMAND_IMAGE Scratch;
+        if (Control->Action == PS4GPU_VIDEO_CONTROL_FLUSH)
+            Header->Status = Workspace->State == Ps4VceSessionOpen &&
+                Context->VceBoot.DmaState == Ps4VceDmaArmed &&
+                Context->VceBoot.Queue.Count == 0 ? STATUS_SUCCESS :
+                STATUS_DEVICE_NOT_READY;
+        else if (Control->Action == PS4GPU_VIDEO_CONTROL_RESET)
+        {
+            Header->Status = Ps4VceDestroyH264Session(
+                Context->PciVendorId, Context->PciDeviceId, &Context->VceBoot,
+                Workspace, &Scratch);
+            if (NT_SUCCESS(Header->Status))
+                Header->Status = Ps4VceCreateH264Session(
+                    Context->PciVendorId, Context->PciDeviceId, &Context->VceBoot,
+                    Workspace, &Scratch);
+        }
+        else
+            Header->Status = STATUS_INVALID_PARAMETER;
+        if (!NT_SUCCESS(Header->Status) &&
+            Context->VceBoot.DmaState != Ps4VceDmaArmed)
+            (VOID)Ps4GpuStopAndReleaseVce(Context);
+    }
+    else
+    {
+        const PS4_HW_UVD_EXECUTION Execution =
+        {
+            .Owner = NULL,
+            .VceOwner = &Context->VceBoot,
+            .CpuSignature = (ULONG)CpuId[0]
+        };
+        if (Frame)
+            Context->VceBoot.Workspace = Ps4GpuVceWorkspace(Context, Slot);
+        Status = Ps4HwHandleEscape(
+            &Context->Hw, Frame ? &Execution : NULL, Escape->hDevice, Process,
+            0, 0, 0, 0, Header, Size);
+        if (Status == STATUS_SUCCESS && Header->Status == STATUS_SUCCESS && Reserve)
+        {
+            Header->Status = Ps4GpuStartLiveVce(
+                Context, (ULONG)CpuId[0], Session,
+                Escape->hDevice, Process, &Slot);
+            if (!NT_SUCCESS(Header->Status))
+            {
+                PS4GPU_ESCAPE_VCE_H264_SESSION Rollback =
+                {
+                    .Header =
+                    {
+                        .Magic = PS4GPU_ESCAPE_MAGIC,
+                        .Op = PS4GPU_ESCAPE_OP_VCE_H264_RELEASE,
+                        .Size = sizeof(Rollback),
+                        .AbiVersion = PS4GPU_ESCAPE_ABI_VERSION
+                    },
+                    .Session = Session->Session
+                };
+                (VOID)Ps4HwHandleEscape(
+                    &Context->Hw, NULL, Escape->hDevice, Process,
+                    0, 0, 0, 0, &Rollback, sizeof(Rollback));
+                Session->Session = 0;
+            }
+        }
+        else if (Status == STATUS_SUCCESS &&
+                 Header->Status == STATUS_SUCCESS && !Frame)
+        {
+            Header->Status = Ps4GpuCloseVceSessions(
+                Context, Escape->hDevice, Process);
+            if (!NT_SUCCESS(Header->Status))
+                Status = Header->Status;
+        }
+        else if (Frame && !NT_SUCCESS(Header->Status) &&
+                 Context->VceBoot.DmaState != Ps4VceDmaArmed)
+        {
+            NTSTATUS Stop = Ps4GpuStopAndReleaseVce(Context);
+            if (!NT_SUCCESS(Stop))
+                Status = Stop;
+        }
+        if (Frame && Context->VceBoot.DmaState == Ps4VceDmaArmed)
+            Context->VceBoot.Workspace = NULL;
+    }
+    KeReleaseMutex(&Context->VceLock, FALSE);
+    return Status;
+}
+
 NTSTATUS
 SoftGpuPlatformEscape(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -6379,6 +6857,7 @@ SoftGpuPlatformEscape(
             return STATUS_INVALID_PARAMETER;
         }
         KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
         Caps.Header.Magic = PS4GPU_ESCAPE_MAGIC;
         Caps.Header.Op = PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS;
         Caps.Header.Size = sizeof(Caps);
@@ -6388,13 +6867,20 @@ SoftGpuPlatformEscape(
         Caps.FirmwareVersion = PS4_UVD_LIVERPOOL_UCODE_VER;
         Caps.MaxActiveSessions = PS4_HW_MAX_UVD_RESERVATIONS;
         Caps.ActiveSessions = Ps4GpuUvdActiveSessions(Context);
+        Caps.StateFlags = PS4GPU_VIDEO_STATE_FIRMWARE_PINNED;
+        if (Context->VideoFirmwareLegalConsent)
+            Caps.StateFlags |= PS4GPU_VIDEO_STATE_LEGAL_CONSENT;
+        if (Context->UvdHardwareQualified)
+            Caps.StateFlags |= PS4GPU_VIDEO_STATE_HARDWARE_QUALIFIED;
         if (Context->UvdEnabled)
         {
             Caps.CodecCaps = PS4GPU_VIDEO_CODEC_H264;
             Caps.FormatCaps = PS4GPU_VIDEO_FORMAT_NV12;
             Caps.MaxWidth = PS4_UVD_H264_HD_WIDTH;
             Caps.MaxHeight = PS4_UVD_H264_HD_CODED_HEIGHT;
-            Caps.StateFlags = PS4GPU_VIDEO_STATE_ENABLED | PS4GPU_VIDEO_STATE_EXPERIMENTAL;
+            Caps.StateFlags |= PS4GPU_VIDEO_STATE_ENABLED |
+                               PS4GPU_VIDEO_STATE_EXPERIMENTAL |
+                               PS4GPU_VIDEO_STATE_HARDWARE_ACTIVE;
             Caps.MaxBitstreamBytes = PS4_UVD_H264_MAX_TRANSFER_BYTES;
             if (NT_SUCCESS(Ps4UvdGetLiverpoolH264Layout(Caps.MaxWidth, Caps.MaxHeight,
                                                         Caps.MaxBitstreamBytes, &Layout)))
@@ -6406,7 +6892,38 @@ SoftGpuPlatformEscape(
             Caps.StateFlags |= PS4GPU_VIDEO_STATE_DMA_UNPROVEN |
                                 PS4GPU_VIDEO_STATE_RECOVERY_REQUIRED;
         }
+        Caps.EncodeMaxWidth = PS4_VCE_H264_MAX_DIMENSION;
+        Caps.EncodeMaxHeight = PS4_VCE_H264_MAX_CODED_HEIGHT;
+        Caps.EncodeMaxActiveSessions = PS4_HW_MAX_VCE_RESERVATIONS;
+        Caps.EncodeActiveSessions = Ps4GpuVceActiveSessions(Context);
+        Caps.EncodeDmaState = (ULONG)Context->VceBoot.DmaState;
+        Caps.EncodeFirmwareVersion =
+            Context->PciDeviceId == 0x9924 ?
+                Ps4FwPinVceGladius.ExpectedUcodeVersion :
+                Ps4FwPinVceLiverpool.ExpectedUcodeVersion;
+        Caps.EncodeStateFlags = PS4GPU_VIDEO_STATE_FIRMWARE_PINNED;
+        if (Context->VideoFirmwareLegalConsent)
+            Caps.EncodeStateFlags |= PS4GPU_VIDEO_STATE_LEGAL_CONSENT;
+        if (Context->VceHardwareQualified)
+            Caps.EncodeStateFlags |= PS4GPU_VIDEO_STATE_HARDWARE_QUALIFIED;
+        if (Context->VceEnabled)
+        {
+            Caps.CodecCaps |= PS4GPU_VIDEO_CODEC_H264_ENCODE;
+            Caps.FormatCaps |= PS4GPU_VIDEO_FORMAT_NV12;
+            Caps.EncodeMaxBitstreamBytes = PS4_VCE_H264_MAX_TRANSFER_BYTES;
+            Caps.EncodeStateFlags |= PS4GPU_VIDEO_STATE_ENABLED |
+                                     PS4GPU_VIDEO_STATE_EXPERIMENTAL;
+            if (Context->VceBoot.DmaState == Ps4VceDmaArmed)
+                Caps.EncodeStateFlags |= PS4GPU_VIDEO_STATE_HARDWARE_ACTIVE;
+        }
+        if (Context->VceBoot.DmaState == Ps4VceDmaDrainRequired ||
+            Context->VceBoot.DmaState == Ps4VceDmaStopUnproven)
+        {
+            Caps.EncodeStateFlags |= PS4GPU_VIDEO_STATE_DMA_UNPROVEN |
+                                     PS4GPU_VIDEO_STATE_RECOVERY_REQUIRED;
+        }
         RtlCopyMemory(Output, &Caps, sizeof(Caps));
+        KeReleaseMutex(&Context->VceLock, FALSE);
         KeReleaseMutex(&Context->UvdLock, FALSE);
         return STATUS_SUCCESS;
     }
@@ -6442,6 +6959,11 @@ SoftGpuPlatformEscape(
         if (Context->UvdEnabled)
             return Ps4GpuDispatchLiveUvd(Context, Escape, PsGetCurrentProcessId());
     }
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_VCE_H264_RESERVE ||
+        Hdr->Op == PS4GPU_ESCAPE_OP_VCE_H264_RELEASE ||
+        Hdr->Op == PS4GPU_ESCAPE_OP_VCE_H264_FRAME ||
+        Hdr->Op == PS4GPU_ESCAPE_OP_VCE_H264_CONTROL)
+        return Ps4GpuDispatchLiveVce(Context, Escape, PsGetCurrentProcessId());
 
     DisplayCaps = 0;
     if (Context->UvdEnabled)
@@ -6516,6 +7038,9 @@ SoftGpuPlatformDestroyDevice(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (Context->Hw.Initialized)
     {
+        KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
+        Ps4GpuCloseVceSessions(Context, KmdDevice, PsGetCurrentProcessId());
+        KeReleaseMutex(&Context->VceLock, FALSE);
         KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
         Ps4GpuCloseUvdSessions(Context, KmdDevice, PsGetCurrentProcessId());
         Ps4HwCleanupDeviceResources(&Context->Hw, KmdDevice, PsGetCurrentProcessId());
@@ -6665,10 +7190,12 @@ Ps4IsValid3dPatchSlot(
                 return TRUE;
             }
         }
-        if (RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, So) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Ps.CodeAddress))
+        if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, So) &&
+             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
+            (Cmd->GsSo.RasterizedStream == 0xFFFFFFFFUL &&
+             (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress) ||
+              RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress) ||
+              RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Ps.CodeAddress))))
             return FALSE;
     }
 
@@ -6682,7 +7209,8 @@ Ps4IsValid3dPatchSlot(
             *IsWriteTarget = TRUE;
             return TRUE;
         }
-        if (RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs))
+        if (RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs) &&
+            RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs))
             return FALSE;
     }
 
@@ -6697,7 +7225,8 @@ Ps4IsValid3dPatchSlot(
             *IsWriteTarget = TRUE;
             return TRUE;
         }
-        if (RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri) ||
+        if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri) &&
+             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
             RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress) ||
             RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress))
             return FALSE;
@@ -6758,10 +7287,9 @@ Ps4IsValid3dPatchSlot(
         return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
+        if (RecordOffset == PS4_3D_VB_PATCH_OFFSET(i) +
                             FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
         {
             return TRUE;
@@ -6879,8 +7407,8 @@ Ps4Zero3dCmdAddresses(
         Cmd->Vs.CodeAddress = 0ULL;
     Cmd->Ps.CodeAddress = 0ULL;
 
-    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
-        Cmd->Vbs[i].Address = 0ULL;
+    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
+        Ps4WddmVbMutable(Cmd, i)->Address = 0ULL;
     for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
         Cmd->VsCbs[i].Address = 0ULL;
     for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
@@ -6956,11 +7484,17 @@ Ps4Compute3dPatchSpan(
     _Out_ PULONGLONG OutSpan)
 {
     const PS4_3D_SRV_BINDING *SeparateSrv = Ps4SeparateSrvPatchTarget(Cmd, RecordOffset);
+    ULONGLONG SoSpan;
     UINT i;
 
     *OutSpan = 0ULL;
     if (SeparateSrv != NULL)
         return (AllocationOffset & 255U) == 0 && Ps4WddmSeparateSrvSpan(SeparateSrv, OutSpan);
+    if (Ps4WddmSoPatchSpan(Cmd, RecordOffset, AllocationOffset, &SoSpan))
+    {
+        *OutSpan = SoSpan;
+        return TRUE;
+    }
 
     if (Cmd->Op == PS4_3D_OP_RESOLVE_RGBA8 || Cmd->Op == PS4_3D_OP_COPY_MSAA_RGBA8)
     {
@@ -7043,71 +7577,6 @@ Ps4Compute3dPatchSpan(
         return TRUE;
     }
 
-    if (PS4_WDDM_3D_CMD_HAS_SO(Cmd) &&
-        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO &&
-        (RecordOffset == PS4_3D_SO_BUFFER_PATCH_OFFSET || RecordOffset == PS4_3D_SO_CURSOR_PATCH_OFFSET))
-    {
-        if (!Ps4WddmValidSoDraw(Cmd) || (AllocationOffset & 3UL))
-            return FALSE;
-        *OutSpan = RecordOffset == PS4_3D_SO_BUFFER_PATCH_OFFSET ? Cmd->So.BufferBytes : sizeof(ULONG);
-        return TRUE;
-    }
-    if (PS4_WDDM_3D_CMD_HAS_SO(Cmd) &&
-        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS)
-    {
-        for (ULONG i = 0UL; i < 4UL; ++i)
-        {
-            if (RecordOffset == PS4_3D_SO_SLOTS_BUFFER_PATCH_OFFSET(i) ||
-                RecordOffset == PS4_3D_SO_SLOTS_CURSOR_PATCH_OFFSET(i))
-            {
-                if (!Ps4WddmValidSoDraw(Cmd) || (AllocationOffset & 3UL) ||
-                    !Cmd->SoSlots[i].Enabled)
-                    return FALSE;
-                *OutSpan = RecordOffset == PS4_3D_SO_SLOTS_BUFFER_PATCH_OFFSET(i)
-                    ? Cmd->SoSlots[i].BufferBytes : sizeof(ULONG);
-                return TRUE;
-            }
-        }
-        if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
-        {
-            for (ULONG i = 0UL; i < 4UL; ++i)
-            {
-                if (RecordOffset == PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(i) ||
-                    RecordOffset == PS4_3D_GS_SO_CURSOR_PATCH_OFFSET(i))
-                {
-                    if (!Ps4WddmValidSoDraw(Cmd) || (AllocationOffset & 3UL) ||
-                        !Cmd->GsSo.Targets[i].Enabled)
-                        return FALSE;
-                    *OutSpan = RecordOffset == PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(i)
-                        ? Cmd->GsSo.Targets[i].BufferBytes : sizeof(ULONG);
-                    return TRUE;
-                }
-            }
-            if (Cmd->GsSo.GeometryPresent &&
-                (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.Gs.CodeAddress) ||
-                 RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.GsCopyVs.CodeAddress) ||
-                 RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.RingAddress)))
-            {
-                if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.Gs.CodeAddress))
-                    *OutSpan = Cmd->GsSo.Geometry.Gs.CodeSizeBytes;
-                else if (RecordOffset ==
-                         FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.GsCopyVs.CodeAddress))
-                    *OutSpan = Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes;
-                else
-                    *OutSpan = Cmd->GsSo.Geometry.RingBytes;
-                return TRUE;
-            }
-        }
-
-        if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) &&
-            RecordOffset == PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET)
-        {
-            if (!Ps4WddmValidDrawAuto(Cmd) || (AllocationOffset & 3UL))
-                return FALSE;
-            *OutSpan = sizeof(ULONG);
-            return TRUE;
-        }
-    }
 
     if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress))
     {
@@ -7366,13 +7835,13 @@ Ps4Compute3dPatchSpan(
         return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
+        const PS4_3D_BUFFER_BINDING *Binding = Ps4WddmVb(Cmd, i);
+        if (RecordOffset == PS4_3D_VB_PATCH_OFFSET(i) +
                             FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
         {
-            *OutSpan = (ULONGLONG)Cmd->Vbs[i].ByteSize;
+            *OutSpan = (ULONGLONG)Binding->ByteSize;
             return TRUE;
         }
     }
@@ -8001,10 +8470,10 @@ SoftGpuPlatformRender(
                 !Context->Hw.Gfx3d.MultiSlotSoProbePassed)
                 return STATUS_NOT_SUPPORTED;
             if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
-                (Cmd->GsSo.GeometryPresent || Cmd->GsSo.RasterizedStream != UINT_MAX) &&
+                (Cmd->GsSo.GeometryPresent || Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL) &&
                 !Context->Hw.Gfx3d.GsSoProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (!Ps4WddmValidSoDraw(Cmd))
+            if (!Ps4WddmValidSoDrawShape(Cmd, FALSE))
                 return STATUS_INVALID_PARAMETER;
         }
         if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
@@ -8013,7 +8482,7 @@ SoftGpuPlatformRender(
             if (Context == NULL || !Context->WddmDma.Enabled ||
                 !Context->Hw.Gfx3d.DrawAutoProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (!Ps4WddmValidDrawAuto(Cmd))
+            if (!Ps4WddmValidDrawAutoShape(Cmd, FALSE))
                 return STATUS_INVALID_PARAMETER;
         }
         if (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd))
@@ -8441,15 +8910,25 @@ SoftGpuPlatformResetFromTimeout(
     _Inout_ PSOFTGPU_DEVICE Device)
 {
     PPS4GPU_CONTEXT Context;
+    NTSTATUS Status;
 
     if (Device == NULL || Device->PlatformContext == NULL ||
         InterlockedCompareExchange(&Ps4WarmDmaSealed, 0, 0) != 0)
         return STATUS_DEVICE_NOT_READY;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+#ifdef PS4GPU_ENABLE_VCE
+    KeWaitForSingleObject(&Context->VceLock, Executive, KernelMode, FALSE, NULL);
+    Status = Ps4GpuCloseVceSessions(Context, NULL, NULL);
+    KeReleaseMutex(&Context->VceLock, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+#endif
     KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
-    Ps4GpuCloseUvdSessions(Context, NULL, NULL);
+    Status = Ps4GpuCloseUvdSessions(Context, NULL, NULL);
     KeReleaseMutex(&Context->UvdLock, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
     return Ps4WddmDmaResetFromTimeout(&Context->WddmDma, Device,
                                      &Context->Hw.Gfx, &Context->Hw.Sdma);
 }

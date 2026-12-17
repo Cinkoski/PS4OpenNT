@@ -15,6 +15,7 @@
 #include "ps4_gfx7.h"
 #include "ps4_gfx3d.h"
 #include "ps4_ih.h"
+#include "ps4_wddm_state_core.h"
 #include <ps4/ps4gpu_uapi.h>
 
 #define PS4_WDDM_PENDING_RING_SIZE  1024UL
@@ -32,14 +33,6 @@ typedef enum _PS4_WDDM_ENGINE
     Ps4WddmEngineGfx
 } PS4_WDDM_ENGINE;
 
-typedef enum _PS4_WDDM_SLOT_STATE
-{
-    Ps4WddmSlotFree = 0,
-    Ps4WddmSlotHwInFlight,
-    Ps4WddmSlotQueuedHw,
-    Ps4WddmSlotQueuedSoftGpu
-} PS4_WDDM_SLOT_STATE;
-
 typedef struct _PS4_WDDM_PENDING_SLOT
 {
     PS4_WDDM_SLOT_STATE State;
@@ -47,6 +40,8 @@ typedef struct _PS4_WDDM_PENDING_SLOT
     ULONG               WddmFenceId;
     ULONGLONG           HwFence;
     PHYSICAL_ADDRESS    DmaPhys;
+    ULONGLONG           DmaGpuVa;
+    BOOLEAN             VirtualAddressing;
     ULONG               StartOffset;
     ULONG               NextOffset;
     ULONG               EndOffset;

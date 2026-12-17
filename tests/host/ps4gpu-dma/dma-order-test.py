@@ -26,6 +26,7 @@ functions = {
         "SoftGpuExecutePage", "SoftGpuExecuteFillLinear",
     ),
     "ps4_wddm_dma.c": (
+        "Ps4WddmTransitionSlotLocked",
         "Ps4WddmDmaTranslateSlabAddr", "Ps4WddmTranslateResourceAddr",
         "Ps4WddmReleaseVirtualDmaCopyLocked",
         "Ps4WddmSlotIsPs43dPtr", "Ps4WddmHeadEngineLocked", "Ps4WddmSlotHwDone",
@@ -51,7 +52,10 @@ functions = {
         "Ps4WddmRangesOverlap",
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
-    "ps4_gfx3d.h": ("Ps4Gfx3dMsaaSrvFormatQualified",),
+    "ps4_gfx3d.h": (
+        "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4Gfx3dResetVsDrawTable",
+        "Ps4Gfx3dHasSoTarget",
+    ),
     "ps4_gfx3d.c": (
         "Ps4Gfx3dAcquireSlotLocked", "Ps4WddmMapImgFormat", "Ps4Gfx3dVolumeBlitSpans",
         "Ps4Gfx3dFormatBytesPerPixel", "Ps4Gfx3dFormatIsBlockCompressed",
@@ -91,6 +95,13 @@ functions = {
 }
 body = []
 state_core = (args.root / "drivers/directx/ps4gpu/ps4_wddm_state_core.h").read_text()
+for symbol in ("Ps4WddmSlotTransitionAllowed", "Ps4WddmSetSlotState"):
+    declaration = re.search(
+        rf"^static __inline BOOLEAN\n{symbol}\(.*?^\}}$",
+        state_core, re.MULTILINE | re.DOTALL)
+    if not declaration:
+        raise RuntimeError(f"Could not extract {symbol} from WDDM state core")
+    body.append(declaration.group())
 take_copy = re.search(
     r"^static __inline PVOID\nPs4WddmTakeVirtualDmaCopy\(.*?^\}$",
     state_core, re.MULTILINE | re.DOTALL)
@@ -114,6 +125,9 @@ if not query_state:
     raise RuntimeError("Could not extract PS4GPU_ESCAPE_QUERY_WDDM_STATE")
 body.append(query_state.group())
 ps4_wddm = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.h").read_text()
+dma_implementation = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.c").read_text()
+assert "ASSERT(Ps4WddmSetSlotState" not in dma_implementation
+assert "Ps4WddmTransitionSlotLocked" in dma_implementation
 body.append(re.search(r"^#define PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES .*$",
                       ps4_wddm, re.MULTILINE).group())
 local_segment = (args.root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
@@ -139,11 +153,21 @@ body.append(qualification.group())
 for name, pattern in (
         ("ps4_gcn_shaders.h", r"^#define PS4_GCN_(?:SHADER_ALIGN_BYTES|CS_(?:RESOLVE[48]|SRGB_RESOLVE|MSAA_SAMPLE|FMASK_SAMPLE|MSAA_ARRAY|FMASK_ARRAY)_OFFSET|RSRC1_CS_RESOLVE|RSRC1_CS_OCCLUSION_PROBE) .*$"),
         ("ps4_wddm_dma.h", r"^#define PS4_WDDM_VIDMM_(?:SDMA_INSTANCE|LARGE_UPLOAD_BYTES) .*$"),
-        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
+        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
     body.extend(re.findall(pattern, (args.root / "drivers/directx/ps4gpu" / name).read_text(), re.MULTILINE))
 for filename, names in functions.items():
     path = filename if "/" in filename else f"drivers/directx/ps4gpu/{filename}"
     source = (args.root / path).read_text()
+    if filename == "platform_ps4gpu.c":
+        if "if (!Ps4WddmValidSoDrawShape(Cmd, FALSE))" not in source:
+            raise RuntimeError("SO pre-patch validation is not address-independent")
+        if "if (!Ps4WddmValidDrawAutoShape(Cmd, FALSE))" not in source:
+            raise RuntimeError("DrawAuto pre-patch validation is not address-independent")
+    if filename == "ps4_wddm_dma.c":
+        if "if (!Ps4WddmValidSoDraw(Cmd))" not in source:
+            raise RuntimeError("SO post-relocation validation was removed")
+        if "!Ps4WddmValidDrawAuto(Cmd)" not in source:
+            raise RuntimeError("DrawAuto post-relocation validation was removed")
     if filename == "ps4_wddm_dma.c":
         process_dpc = re.search(
             r"^VOID\nPs4WddmDmaProcessDpc\(.*?^\}", source,
@@ -153,6 +177,8 @@ for filename, names in functions.items():
         body.extend(re.findall(r"^#define PS4_WDDM_(?:RESET_FENCE_TIMEOUT_MS|VIDMM_PROBE_(?:BYTES|CANARY))\s+.*$",
                                source, re.MULTILINE))
     if filename == "ps4_gfx3d.c":
+        if "if (StreamOutput)\n                HasSoTarget = Ps4Gfx3dHasSoTarget(Addrs);" not in source:
+            raise RuntimeError("Rasterized SO target detection is still conditional")
         z24_cases = re.search(r"^static const struct\n\{[^}]*\} Ps4Z24ProbeCases\[\] = \{.*?^\};",
                               source, re.MULTILINE | re.DOTALL)
         if not z24_cases:

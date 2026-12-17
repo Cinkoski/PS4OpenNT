@@ -1588,9 +1588,13 @@ SoftGpuDdiCancelCommand(
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
     PSOFTGPU_ENGINE Engine;
-    PHYSICAL_ADDRESS Physical;
+    PSOFTGPU_CONTEXT Context;
+    PSOFTGPU_PROCESS Process;
+    PHYSICAL_ADDRESS Physical = {0};
+    HANDLE DxgkProcessHandle = NULL;
     KIRQL OldIrql;
     ULONG Scan;
+    BOOLEAN VirtualAddressing;
 #if defined(SOFTGPU_PLATFORM_CANCEL_COMMAND)
     NTSTATUS Status;
 #endif
@@ -1601,13 +1605,28 @@ SoftGpuDdiCancelCommand(
     {
         return STATUS_INVALID_PARAMETER;
     }
-    if (CancelCommand->pDmaBuffer == NULL)
-        return STATUS_NOT_SUPPORTED;
-
-    Physical = MmGetPhysicalAddress(
-        (PUCHAR)CancelCommand->pDmaBuffer);
-    if (Physical.QuadPart <= 0)
-        return STATUS_INVALID_ADDRESS;
+    VirtualAddressing = CancelCommand->DmaBufferVirtualAddress != 0;
+    if (VirtualAddressing)
+    {
+        Context = (PSOFTGPU_CONTEXT)CancelCommand->hContext;
+        Process = Context != NULL ? Context->Process : NULL;
+        if (Context == NULL || Context->Magic != SOFTGPU_CONTEXT_MAGIC ||
+            Process == NULL || Process->Magic != SOFTGPU_PROCESS_MAGIC ||
+            Process->Adapter != Device)
+        {
+            return STATUS_INVALID_HANDLE;
+        }
+        DxgkProcessHandle = Process->hDxgkProcess;
+    }
+    else
+    {
+        if (CancelCommand->pDmaBuffer == NULL)
+            return STATUS_NOT_SUPPORTED;
+        Physical = MmGetPhysicalAddress(
+            (PUCHAR)CancelCommand->pDmaBuffer);
+        if (Physical.QuadPart <= 0)
+            return STATUS_INVALID_ADDRESS;
+    }
 
 #if defined(SOFTGPU_PLATFORM_CANCEL_COMMAND)
     Status = SoftGpuPlatformCancelCommand(Device, CancelCommand);
@@ -1622,8 +1641,12 @@ SoftGpuDdiCancelCommand(
         PSOFTGPU_SUBMIT Entry =
             &Engine->SubmitRing[Scan % SOFTGPU_SUBMIT_RING_SIZE];
 
-        if (Entry->DmaPhys.QuadPart ==
-                Physical.QuadPart &&
+        if (Entry->VirtualAddressing == VirtualAddressing &&
+            (VirtualAddressing
+                 ? Entry->DmaGpuVa ==
+                       CancelCommand->DmaBufferVirtualAddress &&
+                       Entry->DxgkProcessHandle == DxgkProcessHandle
+                 : Entry->DmaPhys.QuadPart == Physical.QuadPart) &&
             Entry->StartOffset ==
                 CancelCommand->DmaBufferSubmissionStartOffset &&
             Entry->EndOffset ==

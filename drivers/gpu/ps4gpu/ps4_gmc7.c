@@ -9,6 +9,7 @@
 #include "ps4_gmc7.h"
 #include "ps4_log.h"
 #include <ps4gpu_uapi.h>
+#include <ps4/ps4gpu_model.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -20,11 +21,10 @@
 #define PS4_GMC7_DMA_ADMISSION_SEALED           0x80000000UL
 #define PS4_GMC7_DMA_ADMISSION_COUNT            0x7FFFFFFFUL
 
-/* Sony PS4 AMD APU PCI device IDs. */
-#define PS4_PCI_DEV_LIVERPOOL_0                 0x9920U
-#define PS4_PCI_DEV_LIVERPOOL_2                 0x9922U
-#define PS4_PCI_DEV_LIVERPOOL_3                 0x9923U
-#define PS4_PCI_DEV_GLADIUS                     0x9924U
+#define PS4_PCI_DEV_LIVERPOOL_0 PS4GPU_PCI_DEVICE_LIVERPOOL_FAT
+#define PS4_PCI_DEV_LIVERPOOL_2 PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS
+#define PS4_PCI_DEV_LIVERPOOL_3 PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH
+#define PS4_PCI_DEV_GLADIUS     PS4GPU_PCI_DEVICE_GLADIUS
 
 BOOLEAN
 Ps4Gmc7AcquireDmaAdmission(

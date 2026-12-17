@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ps4/ps4gpu_model.h>
 #include "ps4_vs_so_dxbc_probe.h"
 
 #define _In_
@@ -54,7 +55,7 @@
 #define PS4_WDDM_DPC_MAX_STEPS 32u
 #define WATCHDOG_MS 16u
 #define PS4_GFX3D_RING_SLOTS 4u
-#define PS4_GFX3D_IB_SLOT_BYTES (8192u + 256u)
+#define PS4_GFX3D_IB_SLOT_BYTES (12288u + 256u)
 #define PS4_GFX3D_FENCE_TIMEOUT_MS 250u
 #define PS4_GFX3D_MAX_DIM 8192u
 #define CIK_SPI_SHADER_32_R 1u
@@ -139,7 +140,8 @@ typedef struct
     PS4_WDDM_SLOT_STATE State;
     PS4_WDDM_ENGINE Engine;
     ULONG WddmFenceId;
-    ULONGLONG HwFence, DmaPhys;
+    ULONGLONG HwFence, DmaPhys, DmaGpuVa;
+    BOOLEAN VirtualAddressing;
     ULONG StartOffset, NextOffset, EndOffset;
     BOOLEAN NullRendering;
     PVOID VirtualDmaCopy;
@@ -338,9 +340,11 @@ typedef struct
     PS4_WDDM_DMA_STATE WddmDma;
 } PS4GPU_CONTEXT, *PPS4GPU_CONTEXT;
 typedef struct { ULONG Fence; NTSTATUS Status; } NOTICE;
+static unsigned VirtualCopyReleases;
 static void MmFreeContiguousMemory(void *Memory)
 {
     CHECK(Memory != NULL);
+    VirtualCopyReleases++;
 }
 typedef struct { ULONG PreemptionFence, LastCompletedFence; } PREEMPT_NOTICE;
 
@@ -1054,6 +1058,7 @@ static void Reset(ULONG head)
     SlabDetachStatus = STATUS_SUCCESS;
     RetainGttFree = FALSE;
     DrainTime = ResourceReleases = 0;
+    VirtualCopyReleases = 0;
     FixtureTransferOutstanding = FALSE;
     NotifySucceeds = TRUE;
     EmitStatus = STATUS_SUCCESS;
@@ -1129,6 +1134,12 @@ static void TestDpcRetireBudget(void)
     for (ULONG i = 0; i < PS4_WDDM_DPC_MAX_RETIRES + 1; ++i)
         AddSlot(i + 1, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx,
                 i + 1, 16, TRUE);
+    for (ULONG i = 0; i < PS4_WDDM_DPC_MAX_RETIRES; ++i)
+    {
+        Pending.Slots[i].VirtualDmaCopy =
+            (PVOID)(uintptr_t)(0x1000UL + i);
+        Pending.Slots[i].VirtualDmaCopySize = 0x100;
+    }
     Gfx.Done = PS4_WDDM_DPC_MAX_RETIRES + 1;
     Sdma.Done = PS4_WDDM_DPC_MAX_RETIRES + 1;
     VsyncPulses = 1;
@@ -1138,6 +1149,10 @@ static void TestDpcRetireBudget(void)
     CHECK(FixtureDma->PendingHead == PS4_WDDM_DPC_MAX_RETIRES);
     CHECK(FixtureDma->PendingTail == PS4_WDDM_DPC_MAX_RETIRES + 1);
     CHECK(NoticeCount == 1 && RetireKicks == 1);
+    CHECK(VirtualCopyReleases == PS4_WDDM_DPC_MAX_RETIRES);
+    CHECK(Pending.Slots[0].VirtualDmaCopy == NULL &&
+          Pending.Slots[1].VirtualDmaCopy == NULL);
+    CHECK(Pending.Slots[2].VirtualDmaCopy == NULL);
 }
 
 static void TestFailedDrainRetainsOwnership(void)
@@ -1931,6 +1946,49 @@ static void TestMrtDraw(void)
     CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
 }
 
+static void TestExtendedVertexBindings(void)
+{
+    PS4_WDDM_3D_CMD cmd = {
+        .Magic = PS4_WDDM_3D_CMD_MAGIC,
+        .Size = sizeof(cmd),
+        .Version = PS4_WDDM_3D_CMD_VERSION,
+        .Op = PS4_3D_OP_DRAW
+    };
+    const ULONG Slot = PS4_3D_MAX_WDDM_VBS - 1UL;
+    const ULONG Patch = PS4_3D_VB_PATCH_OFFSET(Slot) +
+                        FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address);
+    BOOLEAN write, dsv;
+
+    CHECK(!Ps4IsValid3dPatchSlot(&cmd, Patch, &write, &dsv));
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+    Ps4WddmVbMutable(&cmd, Slot)->ByteSize = 4096;
+    Ps4WddmVbMutable(&cmd, Slot)->Stride = 32;
+    CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
+          Ps4WddmVbCount(&cmd) == PS4_3D_MAX_WDDM_VBS);
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, Patch, &write, &dsv) && !write && !dsv);
+    CHECK(Ps4WddmVb(&cmd, Slot)->ByteSize == 4096 &&
+          Ps4WddmVb(&cmd, Slot)->Stride == 32);
+    Ps4WddmVbMutable(&cmd, Slot)->Address = 0x10000;
+    Ps4Zero3dCmdAddresses(&cmd);
+    CHECK(Ps4WddmVb(&cmd, Slot)->Address == 0 &&
+          Ps4WddmVb(&cmd, Slot)->ByteSize == 4096);
+
+    {
+        ULONG table[PS4_GFX3D_IB_SLOT_BYTES / sizeof(ULONG)];
+        Ps4Gfx3dResetVsDrawTable(table + PS4_WDDM_3D_SLOT_VS_TBL_OFF);
+        for (ULONG i = 0; i < RTL_NUMBER_OF(table); ++i)
+            table[i] = 0xa5a5a5a5UL;
+        table[PS4_WDDM_3D_SLOT_VS_TBL_OFF / sizeof(ULONG)] = 1;
+        Ps4Gfx3dResetVsDrawTable(table + PS4_WDDM_3D_SLOT_VS_TBL_OFF);
+        CHECK(!table[PS4_WDDM_3D_SLOT_VS_TBL_OFF / sizeof(ULONG)]);
+        CHECK(table[PS4_WDDM_3D_SLOT_PS_UAV_OFF / sizeof(ULONG)] == 0xa5a5a5a5UL);
+        CHECK(table[(PS4_3D_VS_SRV_TABLE_OFFSET + 32UL) / sizeof(ULONG)] == 0xa5a5a5a5UL);
+        CHECK(table[PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF / sizeof(ULONG)] == 0xa5a5a5a5UL);
+        CHECK(!table[PS4_3D_VS_TBL_VB_EXT_OFFSET / sizeof(ULONG)]);
+        CHECK(!table[PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET / sizeof(ULONG)]);
+    }
+}
+
 static void TestPixelUavTable(void)
 {
     PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_DRAW, .Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS};
@@ -1942,7 +2000,7 @@ static void TestPixelUavTable(void)
     const UINT last = first + 7 * sizeof(raw);
     BOOLEAN write, dsv;
 
-    _Static_assert(sizeof(cmd) == 3928, "P43D record size changed");
+    _Static_assert(sizeof(cmd) == 4376, "P43D record size changed");
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && !PS4_WDDM_3D_CMD_HAS_MRT(&cmd));
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, first, &write, &dsv));
     CHECK(Ps4IsValid3dPatchSlot(&cmd, last, &write, &dsv) && write && !dsv);
@@ -2009,9 +2067,10 @@ static void TestSeparateVsSrvs(void)
     const UINT vsPatch = PS4_3D_VS_SRV_PATCH_OFFSET(vsSlot);
     BOOLEAN write, dsv;
 
-    _Static_assert(sizeof(cmd) == 3928, "P43D DMA record size changed");
-    _Static_assert(PS4_3D_VS_SRV_TABLE_OFFSET == PS4_WDDM_3D_SLOT_IB_OFF &&
-                   PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <= PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF,
+    _Static_assert(sizeof(cmd) == 4376, "P43D DMA record size changed");
+    _Static_assert(PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <=
+                       PS4_3D_VS_TBL_VB_EXT_OFFSET &&
+                   PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF == PS4_WDDM_3D_SLOT_IB_OFF,
                    "Separate VS table overlaps the IB layout");
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     cmd.Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
@@ -2153,7 +2212,7 @@ static void TestCsCounterBindings(void)
     PS4_WDDM_3D_ADDRS addrs = {0};
     BOOLEAN write, dsv;
 
-    _Static_assert(sizeof(cmd) == 3928, "P43D DMA record size changed");
+    _Static_assert(sizeof(cmd) == 4376, "P43D DMA record size changed");
     cmd.CsCounters.Flags = PS4_3D_CS_COUNTER_VOLUME_MIPS;
     cmd.CsCounters.Mask = 0xff;
     for (UINT i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
@@ -4121,7 +4180,7 @@ static void TestV8StreamOutput(void)
     cmd.So.BufferBytes = 96;
     cmd.So.StrideBytes = 16;
     cmd.So.OffsetBytes = 8;
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && Ps4WddmValidSoDraw(&cmd));
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && Ps4WddmValidSoDraw(&cmd));
     CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_SO_BUFFER_PATCH_OFFSET, &write, &dsv) && write && !dsv);
     CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_SO_CURSOR_PATCH_OFFSET, &write, &dsv) && write && !dsv);
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, So.StrideBytes), &write, &dsv));
@@ -4136,6 +4195,14 @@ static void TestV8StreamOutput(void)
     CHECK(!Ps4WddmTranslateSo(FixtureDma, &cmd, &addrs));
     cmd.So.OffsetBytes = MAXULONG;
     CHECK(Ps4WddmValidSoDraw(&cmd));
+    {
+        PS4_WDDM_3D_ADDRS target = addrs;
+        target.SoBuffers[0] = 0x50000;
+        target.SoCursors[0] = 0x51000;
+        CHECK(Ps4Gfx3dHasSoTarget(&target));
+        target.SoCursors[0] = 0;
+        CHECK(!Ps4Gfx3dHasSoTarget(&target));
+    }
     cmd.So.OffsetBytes = 6;
     CHECK(!Ps4WddmValidSoDraw(&cmd));
     cmd.Version |= PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
@@ -4181,7 +4248,7 @@ static void TestV13StreamOutput(void)
         cmd.SoSlots[i].BufferAddress = 0x10000 + (i == 3 ? 2 : i) * 0x1000;
         cmd.SoSlots[i].CursorAddress = 0x13000 + i * 0x400;
     }
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
           Ps4WddmValidSoDraw(&cmd) && Ps4WddmSoHasAppend(&cmd));
     for (ULONG i = 0; i < 4; ++i)
         if (cmd.SoSlots[i].Enabled)
@@ -4224,6 +4291,7 @@ static void TestV15AndDrawAutoRecords(void)
     PS4_WDDM_3D_ADDRS addrs = {0};
     BOOLEAN write, dsv;
     ULONG es, gs, ring;
+    ULONGLONG patch_span;
     UINT i;
 
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_GS_SO;
@@ -4245,7 +4313,7 @@ static void TestV15AndDrawAutoRecords(void)
         cmd.GsSo.Targets[i].CursorAddress = 0x13000 + i * 0x400;
         cmd.GsSo.Streams[i] = i;
     }
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     CHECK(Ps4WddmValidSoDraw(&cmd) && Ps4WddmSoHasAppend(&cmd));
     CHECK(Ps4WddmTranslateSo(FixtureDma, &cmd, &addrs));
     {
@@ -4269,9 +4337,28 @@ static void TestV15AndDrawAutoRecords(void)
         CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_GS_SO_CURSOR_PATCH_OFFSET(i), &write, &dsv) &&
               write && !dsv);
     }
+    CHECK(Ps4WddmSoPatchSpan(
+                &cmd, PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(0), 0, &patch_span) &&
+          patch_span == 256);
     cmd.GsSo.RasterizedStream = 2;
     cmd.Ps.CodeSizeBytes = 128;
+    cmd.RtvAddress = 0x40000;
+    cmd.DsvAddress = 0x41000;
+    cmd.Ps.CodeAddress = 0x42000;
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+    Ps4WddmVbMutable(&cmd, PS4_3D_MAX_WDDM_VBS - 1)->ByteSize = 512;
     CHECK(Ps4WddmValidSoDraw(&cmd));
+    CHECK(Ps4WddmGsSoRasterizes(&cmd) && Ps4Gfx3dHasSoTarget(&addrs));
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress),
+                                &write, &dsv) && write && !dsv);
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress),
+                                &write, &dsv) && write && dsv);
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, Ps.CodeAddress),
+                                &write, &dsv) && !write && !dsv);
+    CHECK(Ps4IsValid3dPatchSlot(
+              &cmd, PS4_3D_VB_PATCH_OFFSET(PS4_3D_MAX_WDDM_VBS - 1) +
+                    FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+              &write, &dsv) && !write && !dsv);
     cmd.GsSo.Targets[2].Enabled = 0;
     cmd.GsSo.Targets[2].BufferBytes = cmd.GsSo.Targets[2].StrideBytes =
         cmd.GsSo.Targets[2].OffsetBytes = 0;
@@ -4286,6 +4373,8 @@ static void TestV15AndDrawAutoRecords(void)
     cmd.GsSo.Streams[2] = 2;
     cmd.GsSo.RasterizedStream = UINT32_MAX;
     cmd.Ps.CodeSizeBytes = 0;
+    CHECK(!Ps4IsValid3dPatchSlot(
+              &cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress), &write, &dsv));
     cmd.GsSo.GeometryPresent = 1;
     cmd.GsSo.Geometry.Gs.CodeAddress = 0x20000;
     cmd.GsSo.Geometry.Gs.CodeSizeBytes = 256;
@@ -4305,6 +4394,17 @@ static void TestV15AndDrawAutoRecords(void)
     Ps4Zero3dCmdAddresses(&cmd);
     CHECK(!cmd.GsSo.Targets[0].BufferAddress &&
           !cmd.GsSo.Geometry.Gs.CodeAddress && !cmd.GsSo.Geometry.RingAddress);
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    CHECK(Ps4WddmValidSoDrawShape(&cmd, FALSE));
+    CHECK(Ps4WddmSoPatchSpan(
+              &cmd, PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(0), 0, &patch_span) &&
+          patch_span == 256);
+    CHECK(Ps4WddmSoPatchSpan(
+              &cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.Gs.CodeAddress),
+              0, &patch_span) && patch_span == 256);
+    CHECK(Ps4WddmSoPatchSpan(
+              &cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.RingAddress),
+              0, &patch_span) && patch_span == ring);
 
     RtlZeroMemory(&cmd, sizeof(cmd));
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO;
@@ -4322,11 +4422,19 @@ static void TestV15AndDrawAutoRecords(void)
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && Ps4WddmValidDrawAuto(&cmd));
     CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET,
                                 &write, &dsv) && !write && !dsv);
+    CHECK(Ps4WddmSoPatchSpan(
+              &cmd, PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET, 0, &patch_span) &&
+          patch_span == sizeof(ULONG));
     cmd.DrawAuto.OffsetBytes = 33;
     CHECK(!Ps4WddmValidDrawAuto(&cmd));
     cmd.DrawAuto.OffsetBytes = 32;
     Ps4Zero3dCmdAddresses(&cmd);
     CHECK(!cmd.DrawAuto.CursorAddress && cmd.DrawAuto.StrideBytes == 16);
+    CHECK(!Ps4WddmValidDrawAuto(&cmd));
+    CHECK(Ps4WddmValidDrawAutoShape(&cmd, FALSE));
+    CHECK(Ps4WddmSoPatchSpan(
+              &cmd, PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET, 0, &patch_span) &&
+          patch_span == sizeof(ULONG));
 }
 
 static void TestVsStreamOutputProbePackets(void)
@@ -5026,7 +5134,7 @@ static void TestV11PointGs(void)
     cmd.PointGs.RingBytes = 2785280;
     cmd.PointGs.InputVertices = 1;
 
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
           Ps4WddmValidPointGsDraw(&cmd));
     cmd.DrawFlags |= PS4_3D_DRAW_INDEXED;
     CHECK(Ps4WddmValidPointGsDraw(&cmd));
@@ -5136,7 +5244,7 @@ static void TestV12TessTri(void)
     cmd.TessTri.RingBytes = PS4_GFX7_TESS_TRI_RING_BYTES;
     cmd.TessTri.Config = Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL);
 
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
           Ps4WddmValidTessTriDraw(&cmd));
     cmd.InstanceCount = 7;
     CHECK(Ps4WddmValidTessTriDraw(&cmd));
@@ -6133,6 +6241,7 @@ int main(void)
     TestVolumeBlitSpans();
     TestVolumeMipLayout();
     TestMrtDraw();
+    TestExtendedVertexBindings();
     TestSeparateVsSrvs();
     TestPixelUavTable();
     TestSeparateVsSrvsProbe();

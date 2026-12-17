@@ -8,6 +8,7 @@
 
 #include "ps4_hdmi.h"
 #include "ps4_log.h"
+#include <ps4/ps4gpu_model.h>
 #include <ps4/ps4icc_kif.h>
 
 #define NDEBUG
@@ -40,12 +41,12 @@
 #define PS4_I2C_READ_DATA_OFFSET        8UL
 
 /* PCI IDs for bridge variant selection */
-#define PS4_PCI_VENDOR_AMD              0x1002
+#define PS4_PCI_VENDOR_AMD              PS4GPU_PCI_VENDOR_AMD
 #define PS4_PCI_VENDOR_SONY             0x104D
-#define PS4_GPU_DEV_CUH_11XX            0x9920
-#define PS4_GPU_DEV_CUH_12XX            0x9922
-#define PS4_GPU_DEV_CUH_2XXX            0x9923
-#define PS4_GPU_DEV_CUH_7XXX            0x9924
+#define PS4_GPU_DEV_CUH_11XX            PS4GPU_PCI_DEVICE_LIVERPOOL_FAT
+#define PS4_GPU_DEV_CUH_12XX            PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS
+#define PS4_GPU_DEV_CUH_2XXX            PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH
+#define PS4_GPU_DEV_CUH_7XXX            PS4GPU_PCI_DEVICE_GLADIUS
 #define PS4_SB_DEV_AEOLIA               0x90A1
 #define PS4_SB_DEV_BELIZE               0x90CC
 #define PS4_SB_DEV_BAIKAL               0x90DB

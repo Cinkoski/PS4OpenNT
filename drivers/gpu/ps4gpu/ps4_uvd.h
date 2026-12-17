@@ -8,6 +8,7 @@
 #pragma once
 
 #include "ps4_gmc7.h"
+#include "ps4_video_queue.h"
 
 #define PS4_UVD_LIVERPOOL_VCPU_BYTES 0x2B3000UL
 #define PS4_UVD_LIVERPOOL_UCODE_OFFSET 256UL
@@ -93,6 +94,7 @@ typedef enum _PS4_UVD_DMA_STATE
 
 struct _PS4_UVD_H264_LIVE_SESSION;
 struct _PS4_UVD_H264_WORKSPACE;
+struct _PS4_IH_STATE;
 
 typedef struct _PS4_UVD_BOOT_BUFFERS
 {
@@ -107,6 +109,9 @@ typedef struct _PS4_UVD_BOOT_BUFFERS
     struct _PS4_UVD_H264_WORKSPACE *Workspace;
     BOOLEAN ProbeMcTraffic;
     BOOLEAN ProbeSrbmTraffic;
+    BOOLEAN FirmwareLegalConsent;
+    PS4_VIDEO_FENCE_QUEUE Queue;
+    struct _PS4_IH_STATE *Interrupts;
 } PS4_UVD_BOOT_BUFFERS;
 
 typedef struct _PS4_UVD_REGISTER_VALUE

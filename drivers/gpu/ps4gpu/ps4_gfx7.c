@@ -11,6 +11,7 @@
 #include "ps4_ih.h"
 #include "ps4_log.h"
 #include "ps4_fw.h"
+#include <ps4/ps4gpu_model.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -19,10 +20,10 @@
  * PCI Device IDs & Hardware Constants
  * ============================================================================ */
 
-#define PS4_PCI_DEV_LIVERPOOL_0             0x9920
-#define PS4_PCI_DEV_LIVERPOOL_2             0x9922
-#define PS4_PCI_DEV_LIVERPOOL_3             0x9923
-#define PS4_PCI_DEV_GLADIUS                 0x9924
+#define PS4_PCI_DEV_LIVERPOOL_0 PS4GPU_PCI_DEVICE_LIVERPOOL_FAT
+#define PS4_PCI_DEV_LIVERPOOL_2 PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS
+#define PS4_PCI_DEV_LIVERPOOL_3 PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH
+#define PS4_PCI_DEV_GLADIUS     PS4GPU_PCI_DEVICE_GLADIUS
 
 #define PS4_GFX7_INVALID_WB_SLOT            0xFFFFFFFFUL
 #define PS4_GFX7_RING_ALIGN_MASK            0xFFUL  /* 256-DWORD fetch alignment */

@@ -4,7 +4,11 @@
 
 - **Dekoder** przyjmuje skompresowany strumień i zwraca powierzchnie obrazu. `dll/win32/dxva2/decoder.c` pobiera profile, formaty i konfiguracje z UMD danego adaptera i deleguje dekodowanie do jego DDI; samo udostępnienie DXVA2 nie oznacza obsługi na PS4. D3D11 Video to osobne wejście do tego rodzaju funkcji. Backend Vulkan w `dll/directx/wine/wined3d/decoder.c` nie jest dowodem działania natywnego sterownika `dll/directx/ps4d3d11`.
 - **Ścieżka CPU:** `dll/win32/msmpeg2vdec/main.c` rejestruje synchroniczny MFT dekodera H.264, a `dll/win32/msmpeg2vdec/ffmpeg.c` otwiera programowy dekoder FFmpeg, jeśli wymagane biblioteki są dostępne. Nie jest to wewnętrzny fallback DXVA2 ani akceleracja. Programowe przetwarzanie obrazu w DXVA2 (np. skalowanie) również nie dekoduje bitstreamu.
-- **Enkoder** przyjmuje klatki i zwraca skompresowany strumień. Osobną ścieżką dla aplikacji może być sprzętowy MFT Media Foundation, jeśli backend i kontrakt są potwierdzone. Nie stwierdzono działającej ścieżki sprzętowego enkodera PS4 w bieżącym sterowniku. Aplikacja może wybrać dostępny enkoder programowy; nie zakładamy, że system dostarcza taki MFT ani że ponowienie podczas awarii nastąpi automatycznie.
+- **Enkoder** przyjmuje klatki i zwraca skompresowany strumień. `ps4mft.dll`
+  zawiera natywny MFT H.264 NV12→H.264 dla VCE, ale rejestracja hardware
+  pozostaje zależna od możliwości, zgody na firmware, kwalifikacji konkretnego
+  modelu i wyniku próby. Implementacja i build nie są dowodem jakości obrazu,
+  jakości bitstreamu ani odzyskiwania po awarii.
 
 ## Bramka 0: dowody dla konkretnej płyty
 
@@ -1891,19 +1895,16 @@ H.264→NV12 oraz liczbę profili D3D12 Video. Samo uruchomienie narzędzia nie
 tworzy sesji dekodera, nie wysyła klatki i nie uruchamia UVD.
 
 Natywny D3D11 udostępnia `ID3D11VideoDevice1` tylko wtedy, gdy transport UVD
-i format NV12 zostały potwierdzone przez miniport. `ps4d3d11.dll` i `ps4kmt`
-są budowane dla System32 oraz SysWOW64. DXVA2/D3D9 wymaga dodatkowo
-`softgpuum.dll` z tą samą obsługą UVD w obu katalogach systemowych:
-bieżąca mapa źródeł PS4OpenNT nie zawiera pełnego źródła tej biblioteki,
-więc sam `UserModeDriverName` nie zastępuje weryfikacji wersji i hasha
-istniejącego pliku przed wdrożeniem.
+i format NV12 zostały potwierdzone przez miniport. `ps4d3d11.dll` oraz
+`ps4kmt` są budowane dla System32 i SysWOW64. Natywny `ps4d3d9.dll` rejestruje
+DXVA2 H.264 w tym samym modelu capability, bez zależności od `softgpuum.dll`.
 
-Systemowy MFT H.264 używa libavcodec. Gdy `IMFDXGIDeviceManager` przekazuje
-urządzenie D3D11, transform próbuje D3D11VA; nieudane otwarcie hardware
-uruchamia jawny dekoder CPU. Zbudowany MFT jest rejestrowany przez zwykły
-`MFTEnumEx`, więc nie wymaga DLL obok programu. Konfigurator używa
-opublikowanego payloadu FFmpeg, a przy jego braku i obecnym feedzie buduje
-przypiętą wersję LGPL ze źródła.
+`ps4mft.dll` rejestruje osobne transformy dekodera H.264→NV12 i enkodera
+NV12→H.264. Obie działają przez wersjonowany transport PS4KMT; nie są
+proniesieniem libavcodec ani cichym fallbackiem CPU. Kody H.264 nie przechodzą
+przez High: implementacja obsługuje wyłącznie jawnie zaakceptowane konfiguracje
+Baseline/Main. Rejestracja w `MFTEnumEx`, handshake i compile-test nie uzasadniają
+raportowania jakości ani legalności użycia firmware.
 
 Miniport szereguje jedno hardware submission w UVD, ale utrzymuje osobny
 firmware session i DPB dla każdej aktywnej aplikacji do limitu 16

@@ -1424,11 +1424,12 @@ Ps4WddmTranslate3dAddrs(
         return FALSE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VBS; i++)
+    for (i = 0; i < Ps4WddmVbCount(Cmd); i++)
     {
+        const PS4_3D_BUFFER_BINDING *Binding = Ps4WddmVb(Cmd, i);
         if (!Ps4WddmTranslateOptAddr(
-                Wddm, Cmd->Vbs[i].Address,
-                (ULONGLONG)Cmd->Vbs[i].ByteSize,
+                Wddm, Binding->Address,
+                (ULONGLONG)Binding->ByteSize,
                 &OutAddrs->Vbs[i]))
         {
             return FALSE;
@@ -1459,12 +1460,15 @@ Ps4WddmTranslate3dAddrs(
                     continue;
                 BufferSize = Cmd->So.BufferBytes;
             }
-            for (j = 0; j < PS4_3D_MAX_VBS; ++j)
+            for (j = 0; j < Ps4WddmVbCount(Cmd); ++j)
+            {
+                const PS4_3D_BUFFER_BINDING *Binding = Ps4WddmVb(Cmd, j);
                 if (Ps4WddmRangesOverlap(OutAddrs->SoBuffers[i], BufferSize,
-                                        OutAddrs->Vbs[j], Cmd->Vbs[j].ByteSize) ||
+                                        OutAddrs->Vbs[j], Binding->ByteSize) ||
                     Ps4WddmRangesOverlap(OutAddrs->SoCursors[i], sizeof(ULONG),
-                                        OutAddrs->Vbs[j], Cmd->Vbs[j].ByteSize))
+                                        OutAddrs->Vbs[j], Binding->ByteSize))
                     return FALSE;
+            }
             if (Ps4WddmRangesOverlap(OutAddrs->SoBuffers[i], BufferSize,
                                      OutAddrs->VsCode, Cmd->Vs.CodeSizeBytes) ||
                 Ps4WddmRangesOverlap(OutAddrs->SoCursors[i], sizeof(ULONG),
@@ -1474,7 +1478,7 @@ Ps4WddmTranslate3dAddrs(
     }
     if (DrawAuto &&
         (Ps4WddmRangesOverlap(OutAddrs->DrawAutoCursor, sizeof(ULONG),
-                              OutAddrs->Vbs[0], Cmd->Vbs[0].ByteSize) ||
+                              OutAddrs->Vbs[0], Ps4WddmVb(Cmd, 0)->ByteSize) ||
          Ps4WddmRangesOverlap(OutAddrs->DrawAutoCursor, sizeof(ULONG),
                               OutAddrs->VsCode, Cmd->Vs.CodeSizeBytes)))
         return FALSE;
@@ -1624,8 +1628,8 @@ Ps4WddmCopyDirectBo3dAddrs(
         OutAddrs->TessRing = Cmd->TessTri.RingAddress;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VBS; i++)
-        OutAddrs->Vbs[i] = Cmd->Vbs[i].Address;
+    for (i = 0; i < Ps4WddmVbCount(Cmd); i++)
+        OutAddrs->Vbs[i] = Ps4WddmVb(Cmd, i)->Address;
     for (i = 0; i < PS4_3D_MAX_VS_CBS; i++)
         OutAddrs->VsCbs[i] = Cmd->VsCbs[i].Address;
     for (i = 0; i < PS4_3D_MAX_PS_CBS; i++)
@@ -2710,6 +2714,27 @@ Ps4WddmFailLocked(
 }
 
 static BOOLEAN
+Ps4WddmTransitionSlotLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4_WDDM_PENDING_SLOT Slot,
+    _In_ ULONG FenceId,
+    _In_ PS4_WDDM_SLOT_STATE Next)
+{
+    PS4_WDDM_SLOT_STATE Current = Slot->State;
+
+    if (Ps4WddmSetSlotState(&Slot->State, Next))
+        return TRUE;
+
+    ASSERT(FALSE);
+    Ps4GpuLog(Ps4GpuLogError,
+              "ps4gpu: WDDM_DMA: invalid slot transition %lu -> %lu for fence %lu\n",
+              (ULONG)Current, (ULONG)Next, FenceId);
+    if (Wddm->FaultedFence == 0)
+        Ps4WddmFailLocked(Wddm, FenceId, STATUS_INVALID_DEVICE_STATE);
+    return FALSE;
+}
+
+static BOOLEAN
 Ps4WddmFailOnGartQuarantineLocked(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _In_ ULONG FenceId)
@@ -2765,7 +2790,11 @@ Ps4WddmEnqueueToSoftGpuLocked(
 
     Entry = &Engine->SubmitRing[Engine->SubmitRingTail % SOFTGPU_SUBMIT_RING_SIZE];
     RtlZeroMemory(Entry, sizeof(*Entry));
-    Entry->DmaPhys = Slot->DmaPhys;
+    Entry->VirtualAddressing = Slot->VirtualAddressing;
+    if (Entry->VirtualAddressing)
+        Entry->DmaGpuVa = Slot->DmaGpuVa;
+    else
+        Entry->DmaPhys = Slot->DmaPhys;
     Entry->StartOffset = Slot->StartOffset;
     Entry->EndOffset = Slot->EndOffset;
     Entry->Fence = Slot->WddmFenceId;
@@ -2779,6 +2808,21 @@ Ps4WddmEnqueueToSoftGpuLocked(
 
     KeInsertQueueDpc(&Engine->DpcObject, NULL, NULL);
     return TRUE;
+}
+
+static VOID
+Ps4WddmSnapshotSubmissionOwner(
+    _Out_ PPS4_WDDM_PENDING_SLOT Slot,
+    _In_opt_ PSOFTGPU_PROCESS Process)
+{
+    if (Process == NULL || Process->Magic != SOFTGPU_PROCESS_MAGIC)
+        return;
+
+    SoftGpuGpuVaSubmissionSnapshot(
+        &Process->Root,
+        Process->hDxgkProcess,
+        &Slot->Root,
+        &Slot->DxgkProcessHandle);
 }
 
 static BOOLEAN
@@ -2879,9 +2923,10 @@ Ps4WddmReclaimCompletedHeadLocked(
         PPS4_WDDM_PENDING_SLOT Slot =
             &Wddm->PendingRing[Wddm->PendingHead %
                                PS4_WDDM_PENDING_RING_SIZE];
+        if (!Ps4WddmTransitionSlotLocked(
+                Wddm, Slot, Slot->WddmFenceId, Ps4WddmSlotFree))
+            return Reclaimed;
         Ps4WddmReleaseVirtualDmaCopyLocked(Slot);
-        Slot->State =
-            Ps4WddmSlotFree;
         *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
         Wddm->PendingHead++;
         Reclaimed++;
@@ -4680,15 +4725,26 @@ Ps4WddmDmaSubmitCommand(
                 Slot = &Wddm->PendingRing[Wddm->PendingTail %
                                          PS4_WDDM_PENDING_RING_SIZE];
                 RtlZeroMemory(Slot, sizeof(*Slot));
-                Slot->State = Ps4WddmSlotHwInFlight;
-                Slot->Engine = Ps4WddmEngineGfx;
                 Slot->WddmFenceId = SubmitCommand->SubmissionFenceId;
+                if (!Ps4WddmTransitionSlotLocked(
+                        Wddm, Slot, Slot->WddmFenceId, Ps4WddmSlotHwInFlight))
+                {
+                    Engine->CurrentFence = Slot->WddmFenceId;
+                    Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
+                    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+                    return STATUS_SUCCESS;
+                }
+                Slot->Engine = Ps4WddmEngineGfx;
                 Slot->HwFence = HwFence;
                 Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+                Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
+                Slot->VirtualAddressing =
+                    SubmitCommand->DmaBufferVirtualAddress != 0;
                 Slot->StartOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
                 Slot->NextOffset = SubmitCommand->DmaBufferSubmissionEndOffset;
                 Slot->EndOffset = SubmitCommand->DmaBufferSubmissionEndOffset;
                 Slot->NullRendering = NullRendering;
+                Ps4WddmSnapshotSubmissionOwner(Slot, Process);
                 *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingTail) = TRUE;
                 Wddm->PendingTail++;
                 Wddm->GfxIbSlotFence[SlotIdx] = HwFence;
@@ -4727,15 +4783,26 @@ Ps4WddmDmaSubmitCommand(
         {
             Slot = &Wddm->PendingRing[Wddm->PendingTail % PS4_WDDM_PENDING_RING_SIZE];
             RtlZeroMemory(Slot, sizeof(*Slot));
-            Slot->State = Ps4WddmSlotHwInFlight;
-            Slot->Engine = EmitEngine;
             Slot->WddmFenceId = SubmitCommand->SubmissionFenceId;
+            if (!Ps4WddmTransitionSlotLocked(
+                    Wddm, Slot, Slot->WddmFenceId, Ps4WddmSlotHwInFlight))
+            {
+                Engine->CurrentFence = Slot->WddmFenceId;
+                Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
+                KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+                return STATUS_SUCCESS;
+            }
+            Slot->Engine = EmitEngine;
             Slot->HwFence = HwFence;
             Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+            Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
+            Slot->VirtualAddressing =
+                SubmitCommand->DmaBufferVirtualAddress != 0;
             Slot->StartOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
             Slot->NextOffset = NextOffset;
             Slot->EndOffset = SubmitCommand->DmaBufferSubmissionEndOffset;
             Slot->NullRendering = NullRendering;
+            Ps4WddmSnapshotSubmissionOwner(Slot, Process);
             *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingTail) = IsPs43d;
             Wddm->PendingTail++;
             Engine->CurrentFence = SubmitCommand->SubmissionFenceId;
@@ -4751,7 +4818,13 @@ Ps4WddmDmaSubmitCommand(
             {
                 /* Skipped a leading unknown/no-op record; pump rest in DPC */
                 Slot->StartOffset = NextOffset;
-                Slot->State = Ps4WddmSlotQueuedHw;
+                if (!Ps4WddmTransitionSlotLocked(
+                        Wddm, Slot, Slot->WddmFenceId, Ps4WddmSlotQueuedHw))
+                {
+                    Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
+                    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+                    return STATUS_SUCCESS;
+                }
                 if (Device->DxgkInterface.DxgkCbQueueDpc != NULL)
                     Device->DxgkInterface.DxgkCbQueueDpc(Device->DxgkInterface.DeviceHandle);
                 Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
@@ -4796,26 +4869,30 @@ Ps4WddmDmaSubmitCommand(
          */
         Slot = &Wddm->PendingRing[Wddm->PendingTail % PS4_WDDM_PENDING_RING_SIZE];
         RtlZeroMemory(Slot, sizeof(*Slot));
-        Slot->State = (EmitStatus == STATUS_DEVICE_BUSY)
-            ? Ps4WddmSlotQueuedHw
-            : Ps4WddmSlotQueuedSoftGpu;
-        Slot->Engine = Ps4WddmEngineNone;
         Slot->WddmFenceId = SubmitCommand->SubmissionFenceId;
+        if (!Ps4WddmTransitionSlotLocked(
+                Wddm, Slot, Slot->WddmFenceId,
+                EmitStatus == STATUS_DEVICE_BUSY
+                    ? Ps4WddmSlotQueuedHw
+                    : Ps4WddmSlotQueuedSoftGpu))
+        {
+            Engine->CurrentFence = Slot->WddmFenceId;
+            Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
+            KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+            return STATUS_SUCCESS;
+        }
+        Slot->Engine = Ps4WddmEngineNone;
         Slot->HwFence = 0;
         Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+        Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
+        Slot->VirtualAddressing =
+            SubmitCommand->DmaBufferVirtualAddress != 0;
         Slot->StartOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
         Slot->NextOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
         Slot->EndOffset = SubmitCommand->DmaBufferSubmissionEndOffset;
         Slot->NullRendering = NullRendering;
         *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingTail) = IsPs43d;
-        if (Process != NULL && Process->Magic == SOFTGPU_PROCESS_MAGIC)
-        {
-            SoftGpuGpuVaSubmissionSnapshot(
-                &Process->Root,
-                Process->hDxgkProcess,
-                &Slot->Root,
-                &Slot->DxgkProcessHandle);
-        }
+        Ps4WddmSnapshotSubmissionOwner(Slot, Process);
         Wddm->PendingTail++;
         Engine->CurrentFence = SubmitCommand->SubmissionFenceId;
         if (Slot->State == Ps4WddmSlotQueuedSoftGpu)
@@ -4833,11 +4910,21 @@ Ps4WddmDmaSubmitCommand(
      */
     Slot = &Wddm->PendingRing[Wddm->PendingTail % PS4_WDDM_PENDING_RING_SIZE];
     RtlZeroMemory(Slot, sizeof(*Slot));
-    Slot->State = Ps4WddmSlotQueuedHw;
-    Slot->Engine = Ps4WddmEngineNone;
     Slot->WddmFenceId = SubmitCommand->SubmissionFenceId;
+    if (!Ps4WddmTransitionSlotLocked(
+            Wddm, Slot, Slot->WddmFenceId, Ps4WddmSlotQueuedHw))
+    {
+        Engine->CurrentFence = Slot->WddmFenceId;
+        Ps4WddmArmTimerLocked(Wddm, PS4_WDDM_PUMP_MS);
+        KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+        return STATUS_SUCCESS;
+    }
+    Slot->Engine = Ps4WddmEngineNone;
     Slot->HwFence = 0;
     Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+    Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
+    Slot->VirtualAddressing =
+        SubmitCommand->DmaBufferVirtualAddress != 0;
     Slot->StartOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
     Slot->NextOffset = SubmitCommand->DmaBufferSubmissionStartOffset;
     Slot->EndOffset = SubmitCommand->DmaBufferSubmissionEndOffset;
@@ -4848,14 +4935,7 @@ Ps4WddmDmaSubmitCommand(
         SubmitCommand->DmaBufferSubmissionStartOffset,
         SubmitCommand->DmaBufferSubmissionEndOffset,
         NullRendering);
-    if (Process != NULL && Process->Magic == SOFTGPU_PROCESS_MAGIC)
-    {
-        SoftGpuGpuVaSubmissionSnapshot(
-            &Process->Root,
-            Process->hDxgkProcess,
-            &Slot->Root,
-            &Slot->DxgkProcessHandle);
-    }
+    Ps4WddmSnapshotSubmissionOwner(Slot, Process);
     Wddm->PendingTail++;
     Engine->CurrentFence = SubmitCommand->SubmissionFenceId;
 
@@ -4881,7 +4961,11 @@ Ps4WddmDmaSubmitCommandVirtual(
     NTSTATUS Status;
 
     if (Wddm == NULL || Device == NULL || Context == NULL || Root == NULL ||
-        SubmitCommand == NULL || SubmitCommand->DmaBufferSize == 0)
+        SubmitCommand == NULL || SubmitCommand->DmaBufferSize == 0 ||
+        Context->Process == NULL ||
+        Context->Process->Magic != SOFTGPU_PROCESS_MAGIC ||
+        (!SubmitCommand->Flags.NullRendering &&
+         (Root->PhysicalAddress == 0 || Root->EntryCount == 0)))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -4953,6 +5037,8 @@ Ps4WddmDmaSubmitCommandVirtual(
             Slot->DmaPhys.QuadPart ==
                 PhysicalSubmit.DmaBufferPhysicalAddress.QuadPart)
         {
+            SoftGpuGpuVaRootSnapshot(Root, &Slot->Root);
+            Slot->DxgkProcessHandle = Context->Process->hDxgkProcess;
             Ps4WddmClaimVirtualDmaCopy(&Slot->VirtualDmaCopy,
                                        &Slot->VirtualDmaCopySize,
                                        &Copy,
@@ -5110,19 +5196,38 @@ Ps4WddmDmaCancelCommand(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _In_ const DXGKARG_CANCELCOMMAND *CancelCommand)
 {
-    PHYSICAL_ADDRESS Physical;
+    PHYSICAL_ADDRESS Physical = {0};
+    PSOFTGPU_CONTEXT Context;
+    HANDLE DxgkProcessHandle = NULL;
     KIRQL OldIrql;
     ULONG Scan;
     NTSTATUS Status = STATUS_NOT_FOUND;
+    BOOLEAN VirtualAddressing;
 
-    if (Wddm == NULL || CancelCommand == NULL ||
-        CancelCommand->pDmaBuffer == NULL)
+    if (Wddm == NULL || CancelCommand == NULL)
     {
         return STATUS_INVALID_PARAMETER;
     }
-    Physical = MmGetPhysicalAddress(CancelCommand->pDmaBuffer);
-    if (Physical.QuadPart <= 0)
-        return STATUS_INVALID_ADDRESS;
+    VirtualAddressing = CancelCommand->DmaBufferVirtualAddress != 0;
+    if (VirtualAddressing)
+    {
+        Context = (PSOFTGPU_CONTEXT)CancelCommand->hContext;
+        if (Context == NULL || Context->Magic != SOFTGPU_CONTEXT_MAGIC ||
+            Context->Process == NULL ||
+            Context->Process->Magic != SOFTGPU_PROCESS_MAGIC)
+        {
+            return STATUS_INVALID_HANDLE;
+        }
+        DxgkProcessHandle = Context->Process->hDxgkProcess;
+    }
+    else
+    {
+        if (CancelCommand->pDmaBuffer == NULL)
+            return STATUS_NOT_SUPPORTED;
+        Physical = MmGetPhysicalAddress(CancelCommand->pDmaBuffer);
+        if (Physical.QuadPart <= 0)
+            return STATUS_INVALID_ADDRESS;
+    }
 
     KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
     for (Scan = Wddm->PendingHead; Scan != Wddm->PendingTail; ++Scan)
@@ -5130,9 +5235,21 @@ Ps4WddmDmaCancelCommand(
         PPS4_WDDM_PENDING_SLOT Slot =
             &Wddm->PendingRing[Scan % PS4_WDDM_PENDING_RING_SIZE];
 
-        if (Slot->DmaPhys.QuadPart != Physical.QuadPart ||
+        if (Slot->VirtualAddressing != VirtualAddressing ||
             Slot->StartOffset != CancelCommand->DmaBufferSubmissionStartOffset ||
             Slot->EndOffset != CancelCommand->DmaBufferSubmissionEndOffset)
+        {
+            continue;
+        }
+        if (VirtualAddressing)
+        {
+            if (Slot->DmaGpuVa != CancelCommand->DmaBufferVirtualAddress ||
+                Slot->DxgkProcessHandle != DxgkProcessHandle)
+            {
+                continue;
+            }
+        }
+        else if (Slot->DmaPhys.QuadPart != Physical.QuadPart)
         {
             continue;
         }
@@ -5245,8 +5362,18 @@ Ps4WddmDmaProcessDpc(
             {
                 while (Wddm->PendingHead != Scan)
                 {
-                    Wddm->PendingRing[Wddm->PendingHead % PS4_WDDM_PENDING_RING_SIZE].State =
-                        Ps4WddmSlotFree;
+                    PPS4_WDDM_PENDING_SLOT CompletedSlot =
+                        &Wddm->PendingRing[
+                            Wddm->PendingHead % PS4_WDDM_PENDING_RING_SIZE];
+
+                    if (!Ps4WddmTransitionSlotLocked(
+                            Wddm, CompletedSlot, CompletedSlot->WddmFenceId,
+                            Ps4WddmSlotFree))
+                    {
+                        NeedRetryTimer = TRUE;
+                        goto Finish;
+                    }
+                    Ps4WddmReleaseVirtualDmaCopyLocked(CompletedSlot);
                     *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                     Wddm->PendingHead++;
                 }
@@ -5265,7 +5392,10 @@ Ps4WddmDmaProcessDpc(
         if (PartialDoneSlot != NULL && Wddm->FaultedFence == 0)
         {
             PartialDoneSlot->StartOffset = PartialDoneSlot->NextOffset;
-            PartialDoneSlot->State = Ps4WddmSlotQueuedHw;
+            if (!Ps4WddmTransitionSlotLocked(
+                    Wddm, PartialDoneSlot, PartialDoneSlot->WddmFenceId,
+                    Ps4WddmSlotQueuedHw))
+                goto Finish;
             PartialDoneSlot->Engine = Ps4WddmEngineNone;
             PartialDoneSlot->HwFence = 0ULL;
         }
@@ -5342,8 +5472,11 @@ Ps4WddmDmaProcessDpc(
                     {
                         if (Ps4WddmEnqueueToSoftGpuLocked(Wddm, Device, Slot))
                         {
+                            if (!Ps4WddmTransitionSlotLocked(
+                                    Wddm, Slot, Slot->WddmFenceId,
+                                    Ps4WddmSlotFree))
+                                goto Finish;
                             Ps4WddmReleaseVirtualDmaCopyLocked(Slot);
-                            Slot->State = Ps4WddmSlotFree;
                             *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                             Wddm->PendingHead++;
                             Phase2Progress++;
@@ -5406,7 +5539,10 @@ Ps4WddmDmaProcessDpc(
                             continue;
                         }
 
-                        Slot->State = Ps4WddmSlotHwInFlight;
+                        if (!Ps4WddmTransitionSlotLocked(
+                                Wddm, Slot, Slot->WddmFenceId,
+                                Ps4WddmSlotHwInFlight))
+                            goto Finish;
                         Slot->Engine = EmitEngine;
                         Slot->HwFence = HwFence;
                         Slot->NextOffset = NextOffset;
@@ -5419,8 +5555,11 @@ Ps4WddmDmaProcessDpc(
                             if (Scan == Wddm->PendingHead &&
                                 Ps4WddmNotifyRetireLocked(Device, Slot->WddmFenceId))
                             {
+                                if (!Ps4WddmTransitionSlotLocked(
+                                        Wddm, Slot, Slot->WddmFenceId,
+                                        Ps4WddmSlotFree))
+                                    goto Finish;
                                 Ps4WddmReleaseVirtualDmaCopyLocked(Slot);
-                                Slot->State = Ps4WddmSlotFree;
                                 *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                                 Wddm->PendingHead++;
                                 NeedNotifyDpc = TRUE;
@@ -5464,13 +5603,19 @@ Ps4WddmDmaProcessDpc(
 
                     /* Non-P43D packet (STATUS_NOT_SUPPORTED or other non-busy failure):
                      * reclassify as QueuedSoftGpu and hand off to SoftGpu DPC. */
-                    Slot->State = Ps4WddmSlotQueuedSoftGpu;
+                    if (!Ps4WddmTransitionSlotLocked(
+                            Wddm, Slot, Slot->WddmFenceId,
+                            Ps4WddmSlotQueuedSoftGpu))
+                        goto Finish;
                     InterlockedIncrement64(&Wddm->DeferredSoftGpu);
                     if (Scan == Wddm->PendingHead &&
                         Ps4WddmEnqueueToSoftGpuLocked(Wddm, Device, Slot))
                     {
+                        if (!Ps4WddmTransitionSlotLocked(
+                                Wddm, Slot, Slot->WddmFenceId,
+                                Ps4WddmSlotFree))
+                            goto Finish;
                         Ps4WddmReleaseVirtualDmaCopyLocked(Slot);
-                        Slot->State = Ps4WddmSlotFree;
                         *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingHead) = FALSE;
                         Wddm->PendingHead++;
                         Phase2Progress++;

@@ -20,7 +20,7 @@
 #define PS4_GFX3D_RING_SLOTS        16UL
 #define PS4_WDDM_BORDER_TABLE_ALIGN 256UL
 #define PS4_WDDM_BORDER_TABLE_BYTES 512UL /* 16 VS + 16 PS/CS sampler border entries */
-#define PS4_GFX3D_IB_SLOT_BYTES     (8192UL + PS4_WDDM_BORDER_TABLE_ALIGN)
+#define PS4_GFX3D_IB_SLOT_BYTES     (12288UL + PS4_WDDM_BORDER_TABLE_ALIGN)
 #define PS4_GFX3D_VBO_SLOT_BYTES    4096UL
 #define PS4_GFX3D_IB_BYTES          (PS4_GFX3D_RING_SLOTS * PS4_GFX3D_IB_SLOT_BYTES)
 #define PS4_GFX3D_VBO_BYTES         (PS4_GFX3D_RING_SLOTS * PS4_GFX3D_VBO_SLOT_BYTES) /* 64 KiB (16 x 4 KiB VBO slots) */
@@ -441,7 +441,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   PointGsRing;
     ULONGLONG   PsCode;
     ULONGLONG   CsCode;
-    ULONGLONG   Vbs[PS4_3D_MAX_VBS];
+    ULONGLONG   Vbs[PS4_3D_MAX_WDDM_VBS];
     ULONGLONG   VsCbs[PS4_3D_MAX_VS_CBS];
     ULONGLONG   PsCbs[PS4_3D_MAX_PS_CBS];
     ULONGLONG   PsSrvs[PS4_3D_MAX_PS_SRVS];
@@ -479,11 +479,38 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate);
 #define PS4_WDDM_3D_SLOT_PS_UAV_OFF         (PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_UAV_TBL_OFFSET)
 #define PS4_WDDM_3D_SLOT_SCRATCH_OFF        0xA00UL /* 256B scratch vertices */
 #define PS4_WDDM_3D_SLOT_CS_TBL_OFF         0x000UL
-#define PS4_WDDM_3D_SLOT_IB_OFF             0xB00UL /* PM4 indirect buffer */
-#define PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF      0xE00UL /* PM4 for P43D v7 */
-#define PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF     0xB00UL /* PM4 for P43D v10 */
-#define PS4_WDDM_3D_SLOT_VOLUME_IB_OFF      (PS4_WDDM_3D_SLOT_IB_OFF + PS4_3D_VOLUME_TABLE_SIZE)
+#define PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF    (PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET)
+#define PS4_WDDM_3D_SLOT_IB_OFF             0x1A00UL /* PM4 after all descriptor overlays */
+#define PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF      0x1A00UL /* PM4 for P43D v7 */
+#define PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF      0x1A00UL /* PM4 for P43D v10 */
+#define PS4_WDDM_3D_SLOT_VOLUME_IB_OFF      0x1A00UL /* PM4 after volume + extended VB data */
 #define PS4_WDDM_3D_SLOT_MIN_BYTES          0x700UL
+
+static __inline VOID
+Ps4Gfx3dResetVsDrawTable(PULONG Table)
+{
+    ULONG i;
+    ULONG ExtendedEnd = PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET / sizeof(ULONG) +
+                        PS4_3D_EXTENDED_VBS;
+
+    for (i = 0; i < PS4_3D_VS_TBL_SIZE / sizeof(ULONG); ++i)
+        Table[i] = 0UL;
+    for (i = PS4_3D_VS_TBL_VB_EXT_OFFSET / sizeof(ULONG); i < ExtendedEnd; ++i)
+        Table[i] = 0UL;
+}
+
+static __inline BOOLEAN
+Ps4Gfx3dHasSoTarget(_In_ const PS4_WDDM_3D_ADDRS *Addrs)
+{
+    ULONG i;
+
+    if (Addrs == NULL)
+        return FALSE;
+    for (i = 0; i < PS4_3D_SO_SLOTS; ++i)
+        if (Addrs->SoBuffers[i] != 0ULL && Addrs->SoCursors[i] != 0ULL)
+            return TRUE;
+    return FALSE;
+}
 
 ULONG
 Ps4Gfx3dFormatBytesPerPixel(

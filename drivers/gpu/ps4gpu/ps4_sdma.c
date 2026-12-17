@@ -9,6 +9,7 @@
 #include "ps4_ih.h"
 #include "ps4_log.h"
 #include "ps4_fw.h"
+#include <ps4/ps4gpu_model.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -16,10 +17,10 @@
 /*
  * PS4 AMD Liverpool / Gladius PCI device IDs (CIK / GFX7 / OSS 2.0).
  */
-#define PS4_PCI_DEV_LIVERPOOL_0                     0x9920U
-#define PS4_PCI_DEV_LIVERPOOL_1                     0x9922U
-#define PS4_PCI_DEV_LIVERPOOL_2                     0x9923U
-#define PS4_PCI_DEV_GLADIUS                         0x9924U
+#define PS4_PCI_DEV_LIVERPOOL_0 PS4GPU_PCI_DEVICE_LIVERPOOL_FAT
+#define PS4_PCI_DEV_LIVERPOOL_1 PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS
+#define PS4_PCI_DEV_LIVERPOOL_2 PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH
+#define PS4_PCI_DEV_GLADIUS     PS4GPU_PCI_DEVICE_GLADIUS
 
 /*
  * AMD CIK (OSS 2.0) DWORD register indices -- passed directly to Ps4RegRead32/Write32.
@@ -232,13 +233,22 @@ Ps4SdmaSelectFirmwareName(
     _In_ USHORT PciDeviceId,
     _In_ ULONG Instance)
 {
-    if (PciDeviceId == PS4_PCI_DEV_GLADIUS)
+    PS4GPU_CORE_PCI_PROFILE Profile;
+
+    if (!Ps4GpuCoreLookupPciProfile(PS4GPU_PCI_VENDOR_AMD,
+                                    PciDeviceId,
+                                    &Profile))
+        return NULL;
+
+    if (Profile.FirmwareFamily == Ps4GpuCoreFirmwareFamilyGladius)
     {
         return (Instance == 0UL) ? L"gladius_sdma.bin" : L"gladius_sdma1.bin";
     }
 
-    /* Liverpool (0x9920 / 0x9922 / 0x9923) and default PS4 fallback. */
-    return (Instance == 0UL) ? L"liverpool_sdma.bin" : L"liverpool_sdma1.bin";
+    if (Profile.FirmwareFamily == Ps4GpuCoreFirmwareFamilyLiverpool)
+        return (Instance == 0UL) ? L"liverpool_sdma.bin" : L"liverpool_sdma1.bin";
+
+    return NULL;
 }
 
 static NTSTATUS
@@ -252,6 +262,13 @@ Ps4SdmaLoadMicrocode(
     NTSTATUS Status;
 
     FwName = Ps4SdmaSelectFirmwareName(Gmc->PciDeviceId, Instance);
+    if (FwName == NULL)
+    {
+        Ps4GpuLog(Ps4GpuLogError,
+                  "ps4gpu: unsupported PCI device 0x%04x for SDMA firmware selection\n",
+                  (unsigned int)Gmc->PciDeviceId);
+        return STATUS_NOT_SUPPORTED;
+    }
     Status = Ps4FwLoadExpected(FwName, 2, 1, 0x4cUL, Image);
     if (!NT_SUCCESS(Status))
     {

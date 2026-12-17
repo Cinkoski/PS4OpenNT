@@ -10,9 +10,10 @@
 
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4uvd_h264.h>
+#include <ps4/ps4vce_h264.h>
 
 #define PS4GPU_ESCAPE_MAGIC          0x50533447UL /* "PS4G" */
-#define PS4GPU_ESCAPE_ABI_VERSION    2UL
+#define PS4GPU_ESCAPE_ABI_VERSION    3UL
 
 /* Phase 2 Escape opcodes (v1 compatible) */
 #define PS4GPU_ESCAPE_OP_QUERY_INFO      1UL
@@ -50,6 +51,10 @@
 #define PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE 31UL
 #define PS4GPU_ESCAPE_OP_ARM_PREEMPT_PROBE 32UL
 #define PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS 33UL
+#define PS4GPU_ESCAPE_OP_VCE_H264_RESERVE 34UL
+#define PS4GPU_ESCAPE_OP_VCE_H264_RELEASE 35UL
+#define PS4GPU_ESCAPE_OP_VCE_H264_FRAME   36UL
+#define PS4GPU_ESCAPE_OP_VCE_H264_CONTROL 37UL
 
 /* Capability flags reported in PS4GPU_ESCAPE_QUERY_INFO.Caps */
 #define PS4GPU_CAP_DCE8_DISPLAY          (1UL << 0)
@@ -121,11 +126,19 @@
 #define PS4GPU_INFO_PRIVATE_GEOMETRY_GS     (1UL << 31) /* Qualified P43D v14 line/triangle GS. */
 
 #define PS4GPU_VIDEO_CODEC_H264              (1UL << 0)
+#define PS4GPU_VIDEO_CODEC_H264_ENCODE       (1UL << 1)
 #define PS4GPU_VIDEO_FORMAT_NV12             (1UL << 0)
 #define PS4GPU_VIDEO_STATE_ENABLED           (1UL << 0)
 #define PS4GPU_VIDEO_STATE_EXPERIMENTAL      (1UL << 1)
 #define PS4GPU_VIDEO_STATE_DMA_UNPROVEN      (1UL << 2)
 #define PS4GPU_VIDEO_STATE_RECOVERY_REQUIRED  (1UL << 3)
+#define PS4GPU_VIDEO_STATE_FIRMWARE_PINNED    (1UL << 4)
+#define PS4GPU_VIDEO_STATE_LEGAL_CONSENT      (1UL << 5)
+#define PS4GPU_VIDEO_STATE_HARDWARE_QUALIFIED (1UL << 6)
+#define PS4GPU_VIDEO_STATE_HARDWARE_ACTIVE    (1UL << 7)
+
+#define PS4GPU_VIDEO_CONTROL_FLUSH            1UL
+#define PS4GPU_VIDEO_CONTROL_RESET            2UL
 
 /* Private programmable-draw SRV flag. Not a regular WDDM command flag. */
 #define PS4GPU_SRV_NATIVE_MIP2D          (1UL << 6)
@@ -202,6 +215,27 @@ typedef struct _PS4GPU_ESCAPE_UVD_H264_SESSION
     ULONG MaxBitstreamBytes;
 } PS4GPU_ESCAPE_UVD_H264_SESSION;
 
+typedef struct _PS4GPU_ESCAPE_VCE_H264_SESSION
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    ULONG Session;
+    PS4_VCE_H264_CONFIG Config;
+} PS4GPU_ESCAPE_VCE_H264_SESSION;
+
+typedef struct _PS4GPU_ESCAPE_VCE_H264_FRAME
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    PS4_VCE_H264_FRAME_TRANSFER Frame;
+} PS4GPU_ESCAPE_VCE_H264_FRAME;
+
+typedef struct _PS4GPU_ESCAPE_VCE_H264_CONTROL
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    ULONG Session;
+    ULONG Action;
+    ULONG Reserved[2];
+} PS4GPU_ESCAPE_VCE_H264_CONTROL;
+
 typedef struct _PS4GPU_ESCAPE_QUERY_INFO
 {
     PS4GPU_ESCAPE_HEADER Header;
@@ -251,7 +285,15 @@ typedef struct _PS4GPU_ESCAPE_QUERY_VIDEO_CAPS
     ULONG FirmwareVersion;
     ULONG DpbBytes1080p;
     ULONG MaxBitstreamBytes;
-    ULONG Reserved[5];
+    ULONG EncodeMaxWidth;
+    ULONG EncodeMaxHeight;
+    ULONG EncodeMaxActiveSessions;
+    ULONG EncodeActiveSessions;
+    ULONG EncodeStateFlags;
+    ULONG EncodeDmaState;
+    ULONG EncodeFirmwareVersion;
+    ULONG EncodeMaxBitstreamBytes;
+    ULONG Reserved[8];
 } PS4GPU_ESCAPE_QUERY_VIDEO_CAPS, *PPS4GPU_ESCAPE_QUERY_VIDEO_CAPS;
 
 typedef struct _PS4GPU_ESCAPE_BO_CREATE

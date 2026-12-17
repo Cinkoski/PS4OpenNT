@@ -15,7 +15,9 @@ typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
 typedef int BOOLEAN;
 
+#ifndef NULL
 #define NULL ((void *)0)
+#endif
 #define TRUE 1
 #define FALSE 0
 #define _In_
@@ -26,13 +28,96 @@ typedef int BOOLEAN;
 #define __inline inline
 
 #include "ps4_wddm_state_core.h"
+#include "ps4gpu_model.h"
 
 int main(void)
 {
     int ProcessA, ProcessB;
     PS4_WDDM_TABLE_OWNER Owners[2] = {{0}};
+    PS4_WDDM_SLOT_STATE SlotState = Ps4WddmSlotFree;
+    PS4GPU_CORE_BUILD_TARGET BuildTarget;
+    PS4GPU_CORE_PCI_PROFILE Profile;
     PVOID Copy, Stored = NULL;
     SIZE_T StoredSize = 0;
+
+    assert(Ps4GpuCoreGetBuildTarget(&BuildTarget));
+    assert(BuildTarget.WddmLevel == PS4GPU_CORE_LIBERNT_WDDM_LEVEL);
+    assert(BuildTarget.WddmDdiVersion ==
+           PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION);
+    assert(BuildTarget.AdapterKind == PS4GPU_CORE_ADAPTER_LIBERNT);
+    assert((BuildTarget.ClientArchMask & PS4GPU_CORE_CLIENT_ARCH_AMD64) != 0);
+    assert((BuildTarget.ClientArchMask &
+            PS4GPU_CORE_CLIENT_ARCH_I386_WOW64) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_D3D9) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_D3D10) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_D3D11) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_OPENGL3) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_H264_DECODE) != 0);
+    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_H264_ENCODE) != 0);
+    assert(!Ps4GpuCoreGetBuildTarget(NULL));
+
+    assert(Ps4GpuCoreLookupPciProfile(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH,
+               &Profile));
+    assert(Profile.Model == Ps4GpuCoreModelLiverpoolRefresh);
+    assert(Profile.FirmwareFamily == Ps4GpuCoreFirmwareFamilyLiverpool);
+    assert(Profile.RequiresCpuSignature);
+    assert(Profile.RequiresExternalFirmware);
+    assert(Ps4GpuCoreProfileMatchesCpu(
+               &Profile, PS4GPU_CPU_SIGNATURE_LIVERPOOL_REFRESH));
+    assert(!Ps4GpuCoreProfileMatchesCpu(
+               &Profile, PS4GPU_CPU_SIGNATURE_LIVERPOOL_REFRESH + 1u));
+    assert(Ps4GpuCoreIsLiberntTarget(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH));
+
+    assert(Ps4GpuCoreLookupPciProfile(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_GLADIUS,
+               &Profile));
+    assert(Profile.Model == Ps4GpuCoreModelGladius);
+    assert(Profile.FirmwareFamily == Ps4GpuCoreFirmwareFamilyGladius);
+    assert(!Profile.RequiresCpuSignature);
+    assert(Profile.RequiresExternalFirmware);
+    assert(Ps4GpuCoreProfileMatchesCpu(&Profile, 0));
+    assert(Ps4GpuCoreIsLiberntTarget(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_GLADIUS));
+
+    assert(!Ps4GpuCoreLookupPciProfile(
+               0x8086, PS4GPU_PCI_DEVICE_GLADIUS, &Profile));
+    assert(!Ps4GpuCoreLookupPciProfile(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_GLADIUS,
+               NULL));
+    assert(!Ps4GpuCoreLookupPciProfile(
+               PS4GPU_PCI_VENDOR_AMD, 0x9999, &Profile));
+    assert(Profile.Model == Ps4GpuCoreModelUnknown);
+    assert(Profile.FirmwareFamily == Ps4GpuCoreFirmwareFamilyUnknown);
+    assert(!Profile.RequiresCpuSignature);
+    assert(!Profile.RequiresExternalFirmware);
+    assert(!Ps4GpuCoreIsLiberntTarget(
+               PS4GPU_PCI_VENDOR_AMD,
+               PS4GPU_PCI_DEVICE_LIVERPOOL_FAT));
+
+    assert(Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotQueuedHw));
+    assert(Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotHwInFlight));
+    assert(!Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotQueuedSoftGpu));
+    assert(SlotState == Ps4WddmSlotHwInFlight);
+    assert(Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotQueuedHw));
+    assert(Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotQueuedSoftGpu));
+    assert(!Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotQueuedHw));
+    assert(Ps4WddmSetSlotState(
+               &SlotState, Ps4WddmSlotFree));
+    assert(!Ps4WddmSetSlotState(
+               NULL, Ps4WddmSlotQueuedHw));
 
     assert(Ps4WddmClassifyTableOwnership(
                Owners, 2, &ProcessA, FALSE, 0x400000) ==

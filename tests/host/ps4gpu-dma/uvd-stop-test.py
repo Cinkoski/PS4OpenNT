@@ -53,6 +53,11 @@ typedef enum {
 } PS4_UVD_DMA_STATE;
 typedef struct {
     PVOID Owner;
+    struct {
+        struct {
+            ULONG Handle;
+        } Description;
+    } Session;
 } PS4_UVD_H264_WORKSPACE;
 typedef struct {
     PS4_UVD_H264_WORKSPACE Workspace;
@@ -63,6 +68,10 @@ typedef struct {
     PS4_UVD_H264_WORKSPACE *Workspace;
 } PS4_UVD_BOOT_BUFFERS;
 typedef struct {
+    int Reserved;
+} PS4_HW_STATE;
+typedef struct {
+    PS4_HW_STATE Hw;
     PS4_UVD_BOOT_BUFFERS UvdBoot;
     PS4_UVD_H264_WORKSPACE UvdWorkspace;
     PS4GPU_UVD_EXTRA_SESSION UvdExtra[1];
@@ -73,6 +82,7 @@ typedef struct {
     PVOID Mmio;
 } PPS4GPU_CONTEXT_STORAGE, *PPS4GPU_CONTEXT;
 static int Bugchecks, WorkspaceReleaseCalls, BootReleaseCalls, QuiesceCalls;
+static int ReservationForgetCalls;
 static NTSTATUS QuiesceStatus, WorkspaceReleaseStatus, BootReleaseStatus;
 static PS4_UVD_H264_WORKSPACE *Ps4GpuUvdWorkspace(PPS4GPU_CONTEXT c, ULONG index)
 { return index == 0 ? &c->UvdWorkspace : &c->UvdExtra[index - 1].Workspace; }
@@ -109,6 +119,15 @@ static NTSTATUS Ps4UvdReleaseLiverpoolBootBuffers(PS4_UVD_BOOT_BUFFERS *buffers)
         buffers->Gmc = NULL;
     return BootReleaseStatus;
 }
+static void Ps4HwForgetUvdReservation(PVOID Hw, PVOID OwnerDevice,
+                                      HANDLE OwnerProcess, ULONG Session)
+{
+    (void)Hw;
+    assert(OwnerDevice == (PVOID)2);
+    assert(OwnerProcess == (PVOID)3);
+    assert(Session == 11);
+    ++ReservationForgetCalls;
+}
 static void KeBugCheckEx(ULONG code, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c, ULONG_PTR d)
 { (void)code; (void)a; (void)b; (void)c; (void)d; ++Bugchecks; }
 """ + stop.group() + r"""
@@ -118,10 +137,12 @@ static void Reset(PPS4GPU_CONTEXT c)
     c->UvdBoot.Gmc = (PVOID)1;
     c->UvdBoot.DmaState = Ps4UvdDmaStopped;
     c->UvdWorkspace.Owner = &c->UvdBoot;
+    c->UvdWorkspace.Session.Description.Handle = 11;
     c->UvdDevice[0] = (PVOID)2;
     c->UvdProcess[0] = (PVOID)3;
     QuiesceStatus = WorkspaceReleaseStatus = BootReleaseStatus = STATUS_SUCCESS;
     Bugchecks = WorkspaceReleaseCalls = BootReleaseCalls = QuiesceCalls = 0;
+    ReservationForgetCalls = 0;
 }
 int main(void)
 {
@@ -133,11 +154,13 @@ int main(void)
     assert(Ps4GpuStopAndReleaseUvdProbe(c, FALSE) == STATUS_DEVICE_NOT_READY);
     assert(Bugchecks == 0 && WorkspaceReleaseCalls == 1 && BootReleaseCalls == 0);
     assert(c->UvdWorkspace.Owner == &c->UvdBoot && c->UvdDevice[0] == (PVOID)2);
+    assert(ReservationForgetCalls == 0);
 
     Reset(c);
     assert(Ps4GpuStopAndReleaseUvdProbe(c, FALSE) == STATUS_SUCCESS);
     assert(Bugchecks == 0 && c->UvdWorkspace.Owner == NULL &&
            c->UvdDevice[0] == NULL && BootReleaseCalls == 1);
+    assert(ReservationForgetCalls == 1);
 
     Reset(c);
     c->UvdBoot.DmaState = Ps4UvdDmaStopUnproven;

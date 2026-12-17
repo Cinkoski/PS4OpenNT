@@ -34,6 +34,11 @@ add_library(ps4gpu MODULE
     ps4_dce8.c
     ps4_hdmi.c
     ps4_fw.c
+    ps4_fw_hash.c
+    ps4_fw_pins.c
+    ps4_video_queue.c
+    ps4_vce_sps.c
+    ps4_vce.c
     ps4_uvd.c
     ps4_gmc7.c
     ps4_sdma.c
@@ -50,7 +55,8 @@ add_library(ps4gpu MODULE
 set_module_type(ps4gpu kernelmodedriver)
 target_compile_definitions(ps4gpu PRIVATE
     SOFTGPU_PLATFORM_RESET_HOOK=1
-    SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1)
+    SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1
+    PS4GPU_ENABLE_VCE=1)
 option(PS4GPU_RESERVE_WDDM_VRAM "Reserve a private VRAM range for future VidMm use (does not expose a segment)" OFF)
 option(PS4GPU_ENABLE_VIDMM_VRAM "Expose the experimental PS4 VRAM segment to VidMm" OFF)
 set(PS4GPU_WDDM_VRAM_MIB "16" CACHE STRING "PS4 WDDM VRAM reservation size (16, 32, 320 or 512 MiB)")

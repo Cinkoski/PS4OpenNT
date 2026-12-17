@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT WDDM Null/Software GPU Miniport
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Private header for softgpu.sys — WDDM 2.0 ABI miniport with a
+ * PURPOSE:     Private header for softgpu.sys — WDDM 3.2 ABI miniport with a
  *              physical/software engine and no GPU MMU, targeting QEMU STD
  *              VGA (PCI VEN_1234&DEV_1111) or the firmware framebuffer.
  * COPYRIGHT:   Copyright 2024 LiberNT WDDM Team
@@ -15,11 +15,11 @@
  * ABI contract (CRITICAL)
  * =======================
  * softgpu and dxgkrnl compile against the same SDK <dispmprt.h> layout.  The
- * header may include newer ABI tails, while softgpu deliberately declares
- * DXGKDDI_INTERFACE_VERSION_WDDM2_0 (0x5023) in InitData.Version.  Keeping the
- * compile-time layout identical is mandatory, not cosmetic:
+ * header may include newer ABI tails, while the LiberNT build deliberately
+ * declares DXGKDDI_INTERFACE_VERSION_WDDM3_2 (0x11007) in InitData.Version.
+ * Keeping the compile-time layout identical is mandatory, not cosmetic:
  *
- *   - dxgkrnl's DxgkInitialize() derives the readable WDDM 2.0 prefix from
+ *   - dxgkrnl's DxgkInitialize() derives the readable WDDM 3.2 prefix from
  *     InitData.Version and copies exactly that prefix.  The compile-time table
  *     may be larger, but its newer zeroed tail is neither read nor advertised.
  *
@@ -39,12 +39,12 @@
 
 #pragma once
 
-/* ---- WDDM DDI interface version: WDDM 2.0 (Win10) ----------------------- *
- * CMakeLists.txt passes -DDXGKDDI_INTERFACE_VERSION=0x5023; default it here
+/* ---- WDDM DDI interface version: WDDM 3.2 ------------------------------- *
+ * The LiberNT CMake target passes -DDXGKDDI_INTERFACE_VERSION=0x11007; default it here
  * defensively so the WDDM2 DRIVER_INITIALIZATION_DATA / DXGKARG_* fields are
  * visible even if the command-line define is ever dropped. */
 #ifndef DXGKDDI_INTERFACE_VERSION
-#define DXGKDDI_INTERFACE_VERSION 0x5023 /* DXGKDDI_INTERFACE_VERSION_WDDM2_0 */
+#define DXGKDDI_INTERFACE_VERSION 0x11007 /* DXGKDDI_INTERFACE_VERSION_WDDM3_2 */
 #endif
 
 /*
@@ -53,7 +53,7 @@
  * selected menuconfig level.
  */
 #ifndef REACTOS_WDDM_TARGET_LEVEL
-#define REACTOS_WDDM_TARGET_LEVEL 2000
+#define REACTOS_WDDM_TARGET_LEVEL 3200
 #endif
 
 /* ---- Kernel / WDM headers ---------------------------------------------- */

@@ -273,6 +273,57 @@ Ps4FwLoadExpected(
 }
 
 NTSTATUS
+Ps4FwLoadPinned(
+    _In_ const PS4_FW_PIN *Pin,
+    _In_ BOOLEAN LegalConsentGranted,
+    _Out_ PPS4_FW_IMAGE Image)
+{
+    UCHAR Digest[PS4_FW_SHA256_BYTES];
+    NTSTATUS Status;
+
+    if (Image != NULL)
+        RtlZeroMemory(Image, sizeof(*Image));
+    if (Pin == NULL || Pin->FileName == NULL || Image == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (!LegalConsentGranted)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: external firmware '%ws' is blocked without explicit legal consent\n",
+                  Pin->FileName);
+        return STATUS_ACCESS_DENIED;
+    }
+
+    Status = Ps4FwLoadExpected(Pin->FileName,
+                               Pin->ExpectedIpVersionMajor,
+                               Pin->ExpectedIpVersionMinor,
+                               Pin->ExpectedUcodeVersion,
+                               Image);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Image->RawSize != Pin->ExpectedFileBytes ||
+        Image->Header->UcodeArrayOffsetBytes != Pin->ExpectedPayloadOffset ||
+        Image->PayloadSize != Pin->ExpectedPayloadBytes ||
+        Image->Header->Crc32 != Pin->ExpectedPayloadCrc32)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: pinned firmware '%ws' metadata does not match\n",
+                  Pin->FileName);
+        Ps4FwFree(Image);
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+
+    Ps4FwSha256(Image->RawBuffer, Image->RawSize, Digest);
+    if (RtlCompareMemory(Digest, Pin->Sha256, sizeof(Digest)) != sizeof(Digest))
+    {
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: pinned firmware '%ws' SHA-256 does not match\n",
+                  Pin->FileName);
+        RtlSecureZeroMemory(Digest, sizeof(Digest));
+        Ps4FwFree(Image);
+        return STATUS_CRC_ERROR;
+    }
+    RtlSecureZeroMemory(Digest, sizeof(Digest));
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
 Ps4FwLoad(
     _In_ PCWSTR FileName,
     _Out_ PPS4_FW_IMAGE Image)

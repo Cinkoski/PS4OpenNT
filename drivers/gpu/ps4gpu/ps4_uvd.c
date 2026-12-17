@@ -10,13 +10,14 @@
 #include <ndk/rtlfuncs.h>
 #endif
 #include "ps4_uvd.h"
+#ifndef UNIT_TEST
+#include "ps4_ih.h"
+#endif
+#include <ps4/ps4gpu_model.h>
 #include <ps4/ps4uvd_h264_bits.h>
 #include "ps4_fw.h"
 #include "ps4_log.h"
 
-#define PS4_UVD_LIVERPOOL_PCI_VENDOR   0x1002U
-#define PS4_UVD_LIVERPOOL_PCI_DEVICE   0x9923U
-#define PS4_UVD_LIVERPOOL_CPU_SIG      0x00710FC0UL
 #define PS4_UVD_SRBM_STATUS            0x0394UL
 #define PS4_UVD_SRBM_SOFT_RESET        0x0398UL
 #define PS4_UVD_SRBM_BUSY              0x00080000UL
@@ -155,9 +156,11 @@ Ps4UvdIsLiverpoolRefresh(
     _In_ USHORT PciDeviceId,
     _In_ ULONG CpuSignature)
 {
-    return PciVendorId == PS4_UVD_LIVERPOOL_PCI_VENDOR &&
-           PciDeviceId == PS4_UVD_LIVERPOOL_PCI_DEVICE &&
-           CpuSignature == PS4_UVD_LIVERPOOL_CPU_SIG;
+    PS4GPU_CORE_PCI_PROFILE Profile;
+
+    return Ps4GpuCoreLookupPciProfile(PciVendorId, PciDeviceId, &Profile) &&
+           Profile.Model == Ps4GpuCoreModelLiverpoolRefresh &&
+           Ps4GpuCoreProfileMatchesCpu(&Profile, CpuSignature);
 }
 
 NTSTATUS
@@ -909,7 +912,12 @@ Ps4UvdPrepareLiverpoolBootBuffers(
     _Inout_ PS4_UVD_BOOT_BUFFERS *Buffers)
 {
     PS4_FW_IMAGE Image;
-    PS4_UVD_BOOT_BUFFERS Prepared = {0};
+    const BOOLEAN FirmwareLegalConsent = Buffers != NULL && Buffers->FirmwareLegalConsent;
+    PS4_UVD_BOOT_BUFFERS Prepared =
+    {
+        .FirmwareLegalConsent = FirmwareLegalConsent,
+        .Interrupts = Buffers != NULL ? Buffers->Interrupts : NULL
+    };
     const UCHAR *Payload;
     NTSTATUS Status;
 
@@ -933,11 +941,13 @@ Ps4UvdPrepareLiverpoolBootBuffers(
         return STATUS_DEVICE_NOT_READY;
     }
 
+#ifdef UNIT_TEST
     Status = Ps4FwLoadExpected(L"liverpool_refresh_uvd.bin",
-                               5,
-                               0,
-                               PS4_UVD_LIVERPOOL_UCODE_VER,
+                               5, 0, PS4_UVD_LIVERPOOL_UCODE_VER,
                                &Image);
+#else
+    Status = Ps4FwLoadPinned(&Ps4FwPinUvdLiverpool, FirmwareLegalConsent, &Image);
+#endif
     if (!NT_SUCCESS(Status))
     {
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD Liverpool firmware load failed (0x%08lx)\n", (ULONG)Status);
@@ -995,6 +1005,7 @@ Ps4UvdPrepareLiverpoolBootBuffers(
         goto FreeRing;
 
     Prepared.Gmc = Gmc;
+    Ps4VideoQueueReset(&Prepared.Queue);
     *Buffers = Prepared;
     Ps4FwFree(&Image);
     return STATUS_SUCCESS;
@@ -2130,13 +2141,21 @@ Ps4UvdPublishLiverpoolBatch(
     NTSTATUS Status;
 
     NT_ASSERT(Buffers->DmaState == Ps4UvdDmaArmed);
+#ifndef UNIT_TEST
+    if (Buffers->Interrupts != NULL && Buffers->Interrupts->Initialized && Buffers->Interrupts->Enabled)
+        KeClearEvent(&Buffers->Interrupts->UvdEvent);
+#endif
+#ifndef UNIT_TEST
     if (!Ps4Gmc7AcquireDmaAdmission(Buffers->Gmc))
         return STATUS_DEVICE_NOT_READY;
+#endif
     Status = Ps4UvdStageLiverpoolBatch(Batch, Buffers->Ring.CpuVa,
                                       PS4_UVD_LIVERPOOL_RING_DWORDS, WritePointer, WritePointer, Next);
     if (!NT_SUCCESS(Status))
     {
+#ifndef UNIT_TEST
         Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
+#endif
         return Status;
     }
 
@@ -2147,11 +2166,15 @@ Ps4UvdPublishLiverpoolBatch(
     WRITE_REGISTER_ULONG(Registers + PS4_UVD_RBC_RB_WPTR, *Next);
     if (READ_REGISTER_ULONG(Registers + PS4_UVD_RBC_RB_WPTR) != *Next)
     {
+#ifndef UNIT_TEST
         Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
+#endif
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD Liverpool WPTR write not confirmed; drain required\n");
         return STATUS_IO_DEVICE_ERROR;
     }
+#ifndef UNIT_TEST
     Ps4Gmc7ReleaseDmaAdmission(Buffers->Gmc);
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -2513,7 +2536,40 @@ Ps4UvdWaitLiverpoolFence(
             KeMemoryBarrier();
             return STATUS_SUCCESS;
         }
-        Status = Ps4UvdWaitLiverpoolPoll(Deadline);
+#ifndef UNIT_TEST
+        if (Owner->Interrupts != NULL && Owner->Interrupts->Initialized && Owner->Interrupts->Enabled)
+        {
+            LARGE_INTEGER Timeout;
+            ULONGLONG Wait100ns;
+            if (!Ps4VideoGetWaitInterval(KeQueryInterruptTime(), Deadline,
+                                         PS4_UVD_WAIT_STEP_100NS * 10, &Wait100ns))
+            {
+                Status = STATUS_IO_TIMEOUT;
+                break;
+            }
+            Timeout.QuadPart = -(LONGLONG)Wait100ns;
+            Status = KeWaitForSingleObject(&Owner->Interrupts->UvdEvent,
+                                           Executive, KernelMode, FALSE, &Timeout);
+            Status = Ps4VideoResolveWaitTimeout(
+                KeQueryInterruptTime(), Deadline, Status);
+            if (Status == STATUS_IO_TIMEOUT)
+                break;
+            if (Status == STATUS_TIMEOUT)
+            {
+                if (!Ps4VideoGetWaitInterval(KeQueryInterruptTime(), Deadline,
+                                             PS4_UVD_WAIT_STEP_100NS * 10, &Wait100ns))
+                {
+                    Status = STATUS_IO_TIMEOUT;
+                    break;
+                }
+                Status = STATUS_SUCCESS;
+            }
+            else if (Status == STATUS_SUCCESS)
+                KeClearEvent(&Owner->Interrupts->UvdEvent);
+        }
+        else
+#endif
+            Status = Ps4UvdWaitLiverpoolPoll(Deadline);
         if (Status == STATUS_IO_TIMEOUT)
             break;
         if (Status != STATUS_SUCCESS)
@@ -3068,14 +3124,15 @@ Ps4UvdGetWorkspaceTokens(
     }
 
     PS4_UVD_H264_WORKSPACE *Active = Owner->Workspace;
-    if (Active->LastFence == ~(ULONG)0 || (Feedback != NULL && Active->LastFeedback == ~(ULONG)0))
+    if (Active->LastFence == ~(ULONG)0 ||
+        (Feedback != NULL && Active->LastFeedback == ~(ULONG)0) ||
+        !Ps4VideoQueueSubmit(&Owner->Queue, Fence))
     {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD H.264 completion tokens exhausted; stop before starting a new workspace\n");
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: UVD H.264 completion queue is exhausted or quarantined\n");
         return STATUS_INVALID_DEVICE_STATE;
     }
 
     *Workspace = Active;
-    *Fence = Active->LastFence + 1;
     if (Feedback != NULL)
         *Feedback = Active->LastFeedback + 1;
     return STATUS_SUCCESS;
@@ -3097,8 +3154,18 @@ Ps4UvdCommandLiverpoolH264Workspace(
         return Status;
     Status = Ps4UvdSubmitLiverpoolH264Session(PciVendorId, CpuSignature, Owner, Operation, &Workspace->Session,
                                              &Workspace->Upload, Fence, Scratch);
+    if (!NT_SUCCESS(Status) && Owner->DmaState == Ps4UvdDmaArmed)
+    {
+        if (!Ps4VideoQueueCancel(&Owner->Queue, Fence))
+            Ps4VideoQueueQuarantine(&Owner->Queue,
+                                    PS4_VIDEO_FENCE_STATUS_QUARANTINED);
+    }
+    else if (!Ps4VideoQueueComplete(&Owner->Queue, Fence, Status))
+        Ps4VideoQueueQuarantine(&Owner->Queue, PS4_VIDEO_FENCE_STATUS_QUARANTINED);
     if (Status == STATUS_SUCCESS || Owner->DmaState == Ps4UvdDmaDrainRequired)
         Workspace->LastFence = Fence;
+    if (Owner->DmaState == Ps4UvdDmaDrainRequired || Status == STATUS_IO_TIMEOUT)
+        Ps4VideoQueueQuarantine(&Owner->Queue, Status);
     return Status;
 }
 
@@ -3122,11 +3189,21 @@ Ps4UvdDecodeLiverpoolH264Workspace(
     Status = Ps4UvdSubmitLiverpoolH264Decode(PciVendorId, CpuSignature, Owner, &Workspace->Session, Picture,
                                             Slice, SliceBytes, &Workspace->Upload, &Workspace->Target,
                                             Feedback, Fence, Readback, Scratch);
+    if (!NT_SUCCESS(Status) && Owner->DmaState == Ps4UvdDmaArmed)
+    {
+        if (!Ps4VideoQueueCancel(&Owner->Queue, Fence))
+            Ps4VideoQueueQuarantine(&Owner->Queue,
+                                    PS4_VIDEO_FENCE_STATUS_QUARANTINED);
+    }
+    else if (!Ps4VideoQueueComplete(&Owner->Queue, Fence, Status))
+        Ps4VideoQueueQuarantine(&Owner->Queue, PS4_VIDEO_FENCE_STATUS_QUARANTINED);
     if (Status == STATUS_SUCCESS || Owner->DmaState == Ps4UvdDmaDrainRequired)
     {
         Workspace->LastFence = Fence;
         Workspace->LastFeedback = Feedback;
     }
+    if (Owner->DmaState == Ps4UvdDmaDrainRequired || Status == STATUS_IO_TIMEOUT)
+        Ps4VideoQueueQuarantine(&Owner->Queue, Status);
     return Status;
 }
 

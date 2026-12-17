@@ -22,6 +22,7 @@
 
 #define PS4_HW_MAX_BO_HANDLES           256UL
 #define PS4_HW_MAX_UVD_RESERVATIONS      16UL
+#define PS4_HW_MAX_VCE_RESERVATIONS      PS4_VCE_H264_MAX_SESSIONS
 
 typedef enum _PS4_HW_RING_TYPE
 {
@@ -58,6 +59,14 @@ typedef struct _PS4_HW_UVD_RESERVATION
     ULONG CodedWidth, CodedHeight, MaxBitstreamBytes;
 } PS4_HW_UVD_RESERVATION;
 
+typedef struct _PS4_HW_VCE_RESERVATION
+{
+    ULONG Session;
+    HANDLE OwnerPid;
+    PVOID OwnerDevice;
+    PS4_VCE_H264_CONFIG Config;
+} PS4_HW_VCE_RESERVATION;
+
 typedef struct _PS4_HW_STATE
 {
     BOOLEAN         Initialized;
@@ -79,6 +88,8 @@ typedef struct _PS4_HW_STATE
     PS4_HW_BO_ENTRY Bos[PS4_HW_MAX_BO_HANDLES];
     ULONG           LastUvdSession;
     PS4_HW_UVD_RESERVATION UvdReservations[PS4_HW_MAX_UVD_RESERVATIONS];
+    ULONG           LastVceSession;
+    PS4_HW_VCE_RESERVATION VceReservations[PS4_HW_MAX_VCE_RESERVATIONS];
 } PS4_HW_STATE, *PPS4_HW_STATE;
 
 /*
@@ -160,13 +171,29 @@ Ps4HwCleanupDeviceResources(
     _In_opt_ PVOID OwnerDevice,
     _In_opt_ HANDLE OwnerPid);
 
+VOID
+Ps4HwForgetUvdReservation(
+    _Inout_ PPS4_HW_STATE Hw,
+    _In_ PVOID OwnerDevice,
+    _In_ HANDLE OwnerPid,
+    _In_ ULONG Session);
+
+VOID
+Ps4HwForgetVceReservation(
+    _Inout_ PPS4_HW_STATE Hw,
+    _In_ PVOID OwnerDevice,
+    _In_ HANDLE OwnerPid,
+    _In_ ULONG Session);
+
 struct _PS4_UVD_BOOT_BUFFERS;
+struct _PS4_VCE_BOOT_BUFFERS;
 
 /* Non-null only for a live workspace whose lifetime and submission are
  * serialized by the platform. This does not transfer DMA ownership. */
 typedef struct _PS4_HW_UVD_EXECUTION
 {
     struct _PS4_UVD_BOOT_BUFFERS *Owner;
+    struct _PS4_VCE_BOOT_BUFFERS *VceOwner;
     ULONG CpuSignature;
 } PS4_HW_UVD_EXECUTION;
 

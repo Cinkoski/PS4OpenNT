@@ -114,6 +114,8 @@ typedef struct _PS4_IH_DRAIN_SUMMARY
     BOOLEAN   SignalComputeEop;
     BOOLEAN   SignalSdma;
     BOOLEAN   SignalVblank;
+    BOOLEAN   SignalUvd;
+    BOOLEAN   SignalVce;
     BOOLEAN   OverflowDetected;
     ULONG     OverflowOldRptr;
     ULONG     OverflowNewRptr;
@@ -447,6 +449,20 @@ Ps4IhHandleIvEntryLocked(
             break;
         }
 
+        case PS4_IV_SRCID_UVD_SYSTEM:
+        {
+            InterlockedIncrement64(&Ih->IrqUvdCount);
+            Summary->SignalUvd = TRUE;
+            break;
+        }
+
+        case PS4_IV_SRCID_VCE_TRAP:
+        {
+            InterlockedIncrement64(&Ih->IrqVceCount);
+            Summary->SignalVce = TRUE;
+            break;
+        }
+
         case PS4_IV_SRCID_GFX_VM_FAULT:
         case PS4_IV_SRCID_MC_VM_FAULT:
         {
@@ -575,6 +591,11 @@ Ps4IhDispatchPostDrain(
         (VOID)KeSetEvent(&Ih->VblankEvent, IO_NO_INCREMENT, FALSE);
     }
 
+    if (Summary->SignalUvd)
+        (VOID)KeSetEvent(&Ih->UvdEvent, IO_NO_INCREMENT, FALSE);
+    if (Summary->SignalVce)
+        (VOID)KeSetEvent(&Ih->VceEvent, IO_NO_INCREMENT, FALSE);
+
     if (Summary->OverflowDetected)
     {
         Ps4GpuLog(Ps4GpuLogError, "ps4gpu: IH ring overflow (wptr=0x%05lx old_rptr=0x%05lx new_rptr=0x%05lx)\n",
@@ -650,6 +671,8 @@ Ps4IhInit(
     KeInitializeEvent(&Ih->ComputeEopEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&Ih->SdmaEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&Ih->VblankEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&Ih->UvdEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&Ih->VceEvent, NotificationEvent, FALSE);
 
     /* Allocate coherent 64 KiB GTT ring buffer (4096 * 16-byte IV entries) */
     Status = Ps4Gmc7GttAlloc(Gmc, PS4_IH_RING_SIZE_BYTES, TRUE, &Ih->RingAlloc);

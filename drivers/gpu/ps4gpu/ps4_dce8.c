@@ -8,6 +8,7 @@
 #include "ps4_dce8.h"
 #include "ps4_ih.h"
 #include "ps4_log.h"
+#include <ps4/ps4gpu_model.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -1682,7 +1683,10 @@ Ps4Dce8ParseGpuPllVco(
     if (Pcir > Size - 8 || RtlCompareMemory(Rom + Pcir, "PCIR\x02\x10", 6) != 6)
         return 0;
     DeviceId = *(const UNALIGNED USHORT *)(Rom + Pcir + 6);
-    if (DeviceId != 0x9920 && DeviceId != 0x9922 && DeviceId != 0x9923 && DeviceId != 0x9924)
+    if (DeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_FAT &&
+        DeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS &&
+        DeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        DeviceId != PS4GPU_PCI_DEVICE_GLADIUS)
         return 0;
 
     Header = *(const UNALIGNED USHORT *)(Rom + 0x48);

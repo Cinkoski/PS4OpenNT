@@ -15,6 +15,7 @@
 #include "ps4_vs_srv_probe_shaders.h"
 #include "ps4_vs_so_dxbc_probe.h"
 #include "ps4_log.h"
+#include <ps4/ps4gpu_model.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 
@@ -23,7 +24,7 @@
 
 /* Vertex shader multiplies vertex_id by 48 bytes (sizeof(PS4GPU_VERTEX)) */
 C_ASSERT(sizeof(PS4GPU_VERTEX) == 48);
-C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 3928);
+C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, VsSrvs) == FIELD_OFFSET(PS4_WDDM_3D_CMD, Mrt));
 C_ASSERT((PS4_3D_VS_SRV_PATCH_OFFSET(0) & 7UL) == 0);
 C_ASSERT(PS4_3D_MAX_RTVS == PS4GPU_MRT_MAX_TARGETS);
@@ -44,7 +45,7 @@ C_ASSERT((sizeof(PS4_3D_RTV_BINDING) & 7) == 0);
  * Constants & Buffer Layout
  * ============================================================================ */
 
-#define PS4_PCI_DEV_GLADIUS                 0x9924
+#define PS4_PCI_DEV_GLADIUS                 PS4GPU_PCI_DEVICE_GLADIUS
 
 #define PS4_GFX3D_IB_SLOT_DWORDS            (PS4_GFX3D_IB_SLOT_BYTES / sizeof(ULONG))
 #define PS4_GFX3D_STORE_PROBE_CP_VALUE      0x51A7C0DEUL
@@ -92,8 +93,10 @@ C_ASSERT(PS4_3D_PS_TBL_SRV_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 32UL ==
 C_ASSERT(PS4_3D_PS_TBL_DIM_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 16UL ==
          PS4_3D_PS_TBL_SIZE);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET == PS4_WDDM_3D_SLOT_IB_OFF);
-C_ASSERT(PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_VOLUME_OFFSET == PS4_WDDM_3D_SLOT_IB_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET ==
+         PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_VOLUME_OFFSET ==
+         PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_VOLUME_IB_OFF + PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3D_IB_SLOT_BYTES);
 
 #define PS4_GFX3D_MAX_DIM                   8192UL
@@ -111,8 +114,17 @@ C_ASSERT(PS4_WDDM_3D_SLOT_VOLUME_IB_OFF + PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3
 
 C_ASSERT(2UL * PS4_3D_MAX_PS_SAMPLERS * 4UL * sizeof(ULONG) <= PS4_WDDM_BORDER_TABLE_BYTES);
 C_ASSERT((PS4_WDDM_3D_SLOT_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
-C_ASSERT(PS4_3D_VS_SRV_TABLE_OFFSET == PS4_WDDM_3D_SLOT_IB_OFF);
-C_ASSERT(PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <= PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET +
+         PS4_3D_VOLUME_TABLE_SIZE == PS4_3D_VS_TBL_VB_EXT_OFFSET);
+C_ASSERT(PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <=
+         PS4_3D_VS_TBL_VB_EXT_OFFSET);
+C_ASSERT(PS4_3D_VS_TBL_VB_EXT_OFFSET +
+         PS4_3D_EXTENDED_VBS * sizeof(PS4_3D_BUFFER_BINDING) ==
+         PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET);
+C_ASSERT(PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET +
+         PS4_3D_EXTENDED_VBS * sizeof(ULONG) < PS4_WDDM_3D_SLOT_VOLUME_IB_OFF);
+C_ASSERT(PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <=
+         PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF);
 C_ASSERT((PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_OFF < PS4_WDDM_3D_SLOT_IB_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_OFF + PS4_3D_MAX_CS_UAVS * 32UL <= PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF);
@@ -7646,7 +7658,7 @@ Ps4Gfx3dBuildWddmCmdIb(
         IbOffset = PS4_WDDM_3D_SLOT_VOLUME_IB_OFF;
         if (SlotSizeBytes < IbOffset + PS4_WDDM_3D_SLOT_MIN_BYTES)
             return STATUS_BUFFER_TOO_SMALL;
-        VolumeMips = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_IB_OFF);
+        VolumeMips = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
         RtlZeroMemory(VolumeMips, PS4_3D_VOLUME_TABLE_SIZE);
     }
     if ((D3dDraw && Cmd->Op == PS4_3D_OP_DRAW) || Cmd->Op == PS4_3D_OP_DISPATCH)
@@ -8022,6 +8034,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             BOOLEAN PointGs = PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd);
             BOOLEAN GsSo = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
                            Cmd->GsSo.GeometryPresent;
+            BOOLEAN RasterizedGsSo = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
+                           Cmd->GsSo.RasterizedStream != UINT_MAX;
             BOOLEAN TessTri = PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd);
             BOOLEAN ProbeDrawAuto = Addrs->ProbeDrawAutoCounter != 0ULL;
             BOOLEAN DrawAuto = PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd);
@@ -8092,15 +8106,15 @@ Ps4Gfx3dBuildWddmCmdIb(
             BOOLEAN HasSoTarget = FALSE;
 
             if (StreamOutput)
-                for (i = 0UL; i < 4UL; ++i)
-                    HasSoTarget |= Addrs->SoBuffers[i] && Addrs->SoCursors[i];
+                HasSoTarget = Ps4Gfx3dHasSoTarget(Addrs);
 
             if ((DepthBias && !D3dDraw) ||
                 (Predicated && (!D3dDraw || !Ps4ValidPredicateAddress(Addrs->Predicate))) ||
                 (ProbeDrawAuto && (!D3dDraw || Indexed || Indirect || Predicated)) ||
                 (DrawAuto && (!D3dDraw || !Ps4WddmValidDrawAuto(Cmd) ||
                               Addrs->DrawAutoCursor == 0ULL)) ||
-                (StreamOutput && (!D3dDraw || !Ps4WddmValidSoDraw(Cmd) || HasRtv || HasDsv || HasUserPs ||
+                (StreamOutput && (!D3dDraw || !Ps4WddmValidSoDraw(Cmd) ||
+                                  (!RasterizedGsSo && (HasRtv || HasDsv || HasUserPs)) ||
                                   !HasSoTarget ||
                                   ProbeVsSoPass || ProbeDrawAuto)) ||
                 (ProbeVsSoPass && (!D3dDraw || Indexed || Indirect || Predicated || ProbeDrawAuto ||
@@ -8305,7 +8319,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
 
             /* Build VS Resource Descriptor Table at Slot + 0x000. */
-            RtlZeroMemory(VsTbl, PS4_3D_VS_TBL_SIZE);
+            Ps4Gfx3dResetVsDrawTable(VsTbl);
             for (i = 0; i < PS4_3D_MAX_VS_CBS; i++)
             {
                 ULONG Offset = i < 4UL
@@ -8315,11 +8329,19 @@ Ps4Gfx3dBuildWddmCmdIb(
                 if (Addrs->VsCbs[i] != 0ULL && Cmd->VsCbs[i].ByteSize > 0)
                     Ps4Gfx3dBuildBufDesc(Addrs->VsCbs[i], Cmd->VsCbs[i].ByteSize, TRUE, Dst);
             }
-            for (i = 0; i < PS4_3D_MAX_VBS; i++)
+            for (i = 0; i < Ps4WddmVbCount(Cmd); i++)
             {
-                PULONG Dst = VsTbl + (PS4_3D_VS_TBL_VB_OFFSET / 4UL) + (i * 4UL);
-                if (Addrs->Vbs[i] != 0ULL && Cmd->Vbs[i].ByteSize > 0)
-                    Ps4Gfx3dBuildBufDesc(Addrs->Vbs[i], Cmd->Vbs[i].ByteSize, TRUE, Dst);
+                const PS4_3D_BUFFER_BINDING *Binding = Ps4WddmVb(Cmd, i);
+                ULONG Offset = i < PS4_3D_MAX_VBS
+                    ? PS4_3D_VS_TBL_VB_OFFSET + i * 16UL
+                    : PS4_3D_VS_TBL_VB_EXT_OFFSET +
+                      (i - PS4_3D_MAX_VBS) * 16UL;
+                PULONG Dst = VsTbl + Offset / 4UL;
+                if (Addrs->Vbs[i] != 0ULL && Binding->ByteSize > 0)
+                    Ps4Gfx3dBuildBufDesc(Addrs->Vbs[i], Binding->ByteSize, TRUE, Dst);
+                if (i >= PS4_3D_MAX_VBS)
+                    VsTbl[PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET / 4UL +
+                          i - PS4_3D_MAX_VBS] = Binding->Stride;
             }
             BaseOrStartVtx = Indexed ? (ULONG)Cmd->BaseVertexLocation : Cmd->StartVertexOrIndex;
             {
@@ -9541,7 +9563,8 @@ Ps4Gfx3dBuildTessTriProbeIb(PPS4_GFX3D_STATE Gfx3d, PS4_GFX7_TESS_TRI_BACKING *B
     if (!Gfx3d || !Gfx3d->Gmc || !Gfx3d->Gfx || !Backing || !Backing->Bo.CpuVa ||
         !Backing->Bo.Size || Backing->GpuReferenced || !Gfx3d->Initialized ||
         !Gfx3d->ShaderBo.GpuMcAddr ||
-        Gfx3d->Gmc->PciDeviceId != 0x9923 || Gfx3d->Gfx->Config.NumShaderEngines != 2UL ||
+        Gfx3d->Gmc->PciDeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH ||
+        Gfx3d->Gfx->Config.NumShaderEngines != 2UL ||
         Backing->FactorDwords != 0x6000UL || Backing->OffchipParam != 254UL ||
         Backing->Ls.Rsrc2 != 0UL)
         return STATUS_NOT_SUPPORTED;
@@ -9718,7 +9741,8 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
 
     PAGED_CODE();
     if (!Gfx3d || !Gfx3d->Initialized || !Gfx3d->Gmc || !Gfx3d->Gfx ||
-        Gfx3d->Gmc->PciDeviceId != 0x9923 || Gfx3d->Gfx->Config.NumShaderEngines != 2UL)
+        Gfx3d->Gmc->PciDeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH ||
+        Gfx3d->Gfx->Config.NumShaderEngines != 2UL)
         return STATUS_NOT_SUPPORTED;
 
     Probe.Tessellate = Tessellate;

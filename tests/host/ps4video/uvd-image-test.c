@@ -36,6 +36,8 @@ static ULONG VcpuAllocs, RingAllocs;
 static enum { ReadbackOk, BadPayload, BadVcpuTail, BadRing } ReadbackFault;
 static BOOLEAN CorruptEcho;
 static ULONG AliasEchoBarriers;
+static BOOLEAN DmaAdmissionActive;
+static ULONG DmaAdmissionAcquires, DmaAdmissionReleases;
 static BOOLEAN PreparingAliasEcho;
 static ULONG SrbmMmio[0x399];
 static unsigned int RegisterReads;
@@ -146,6 +148,23 @@ Ps4FwFree(PPS4_FW_IMAGE Image)
     CHECK(FirmwareOpen && Image->RawBuffer == Firmware);
     FirmwareOpen = FALSE;
     memset(Image, 0, sizeof(*Image));
+}
+
+BOOLEAN
+Ps4Gmc7AcquireDmaAdmission(PPS4_GMC7_STATE Gmc)
+{
+    CHECK(Gmc == &BootGmc && !DmaAdmissionActive);
+    DmaAdmissionActive = TRUE;
+    ++DmaAdmissionAcquires;
+    return TRUE;
+}
+
+VOID
+Ps4Gmc7ReleaseDmaAdmission(PPS4_GMC7_STATE Gmc)
+{
+    CHECK(Gmc == &BootGmc && DmaAdmissionActive);
+    DmaAdmissionActive = FALSE;
+    ++DmaAdmissionReleases;
 }
 
 NTSTATUS
@@ -2894,5 +2913,7 @@ main(int Argc, char **Argv)
     Firmware[sizeof(Firmware) - 1] ^= 1;
     Irql = 2;
     CheckRejected(sizeof(Firmware), sizeof(Vcpu), STATUS_INVALID_DEVICE_STATE);
+    CHECK(!DmaAdmissionActive);
+    CHECK(DmaAdmissionAcquires == DmaAdmissionReleases);
     return EXIT_SUCCESS;
 }
