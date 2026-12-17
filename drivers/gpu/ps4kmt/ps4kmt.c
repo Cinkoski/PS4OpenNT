@@ -1751,6 +1751,18 @@ Ps4KmtEnsureRenderContextLocked(
     return STATUS_SUCCESS;
 }
 
+static BOOLEAN
+Ps4KmtValidateSharedSurfaceDimensions(
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    return Width != 0 &&
+           Height != 0 &&
+           Width <= MAXLONG &&
+           Height <= MAXLONG &&
+           Width <= 0x3FFFFFFFUL;
+}
+
 static LONG
 Ps4KmtOpenSharedSurfaceEntryLocked(
     _Inout_ PPS4KMT_DEVICE Device,
@@ -1768,7 +1780,11 @@ Ps4KmtOpenSharedSurfaceEntryLocked(
     LONG Status;
     ULONG DstWidth = FallbackWidth;
     ULONG DstHeight = FallbackHeight;
-    ULONG DstPitchBytes = FallbackWidth * 4u;
+    ULONG DstPitchBytes;
+
+    if (!Ps4KmtValidateSharedSurfaceDimensions(FallbackWidth, FallbackHeight))
+        return STATUS_INVALID_PARAMETER;
+    DstPitchBytes = FallbackWidth * 4u;
 
     ZeroMemory(OutEntry, sizeof(*OutEntry));
 
@@ -1858,7 +1874,7 @@ Ps4KmtOpenSharedSurfaceEntryLocked(
                 (const SOFTGPU_ALLOCATION_PRIVATE_DATA *)AllocInfos[0].pPrivateDriverData;
 
             if (Priv->Magic == SOFTGPU_ALLOCATION_PRIVATE_MAGIC &&
-                Priv->Width > 0 && Priv->Height > 0 &&
+                Ps4KmtValidateSharedSurfaceDimensions(Priv->Width, Priv->Height) &&
                 Priv->BitsPerPixel == 32u)
             {
                 DstWidth = Priv->Width;
@@ -1872,7 +1888,8 @@ Ps4KmtOpenSharedSurfaceEntryLocked(
         {
             const ULONG *Prefix = (const ULONG *)AllocInfos[0].pPrivateDriverData;
 
-            if (Prefix[0] > 0 && Prefix[1] > 0 && Prefix[2] == 32u)
+            if (Ps4KmtValidateSharedSurfaceDimensions(Prefix[0], Prefix[1]) &&
+                Prefix[2] == 32u)
             {
                 DstWidth = Prefix[0];
                 DstHeight = Prefix[1];
@@ -1973,7 +1990,8 @@ Ps4KmtPresentBoToSharedSurface(
 
     if (Device == NULL || Device->DeviceHandle == 0 ||
         SrcBoHandle == 0 || SharedSurface == NULL ||
-        Width == 0 || Height == 0 || SrcPitchBytes < Width * 4u)
+        !Ps4KmtValidateSharedSurfaceDimensions(Width, Height) ||
+        (ULONGLONG)SrcPitchBytes < ((ULONGLONG)Width * 4ULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -2009,7 +2027,9 @@ Ps4KmtPresentBoToSharedSurface(
         if (!NT_SUCCESS(Status))
             break;
 
-        if (Slot->Width == 0 || Slot->Height == 0 || Slot->PitchBytes < 4u)
+        if (!Ps4KmtValidateSharedSurfaceDimensions(Slot->Width, Slot->Height) ||
+            (ULONGLONG)Slot->PitchBytes <
+                ((ULONGLONG)Slot->Width * 4ULL))
         {
             Ps4KmtCloseSharedSurfaceEntryLocked(Device, Slot);
             Status = STATUS_INVALID_PARAMETER;
