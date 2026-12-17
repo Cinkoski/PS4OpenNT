@@ -249,6 +249,15 @@ SoftGpuDdiSetPointerPosition(
 
     if (!Device->PlatformHardwarePointer)
     {
+        Status = KeWaitForSingleObject(&Device->ScanoutMutex, Executive, KernelMode, FALSE, NULL);
+        if (!NT_SUCCESS(Status))
+            goto CleanupMutex;
+        if (InterlockedCompareExchange(&Device->Stopped, 0, 0) != 0)
+        {
+            KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+            Status = STATUS_DELETE_PENDING;
+            goto CleanupMutex;
+        }
         KeAcquireSpinLock(&Device->PointerLock, &OldIrql);
         SoftGpuPointerRestoreLocked(Device);
         Device->PointerX = SetPointerPosition->X;
@@ -257,6 +266,7 @@ SoftGpuDdiSetPointerPosition(
         SoftGpuPointerDrawLocked(Device);
         KeMemoryBarrier();
         KeReleaseSpinLock(&Device->PointerLock, OldIrql);
+        KeReleaseMutex(&Device->ScanoutMutex, FALSE);
         Status = STATUS_SUCCESS;
         goto CleanupMutex;
     }
@@ -315,12 +325,22 @@ SoftGpuDdiSetPointerShape(
 
     if (!Device->PlatformHardwarePointer)
     {
+        Status = KeWaitForSingleObject(&Device->ScanoutMutex, Executive, KernelMode, FALSE, NULL);
+        if (!NT_SUCCESS(Status))
+            goto CleanupMutex;
+        if (InterlockedCompareExchange(&Device->Stopped, 0, 0) != 0)
+        {
+            KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+            Status = STATUS_DELETE_PENDING;
+            goto CleanupMutex;
+        }
         KeAcquireSpinLock(&Device->PointerLock, &OldIrql);
         SoftGpuPointerRestoreLocked(Device);
         SoftGpuPointerStoreShape(Device, SetPointerShape);
         SoftGpuPointerDrawLocked(Device);
         KeMemoryBarrier();
         KeReleaseSpinLock(&Device->PointerLock, OldIrql);
+        KeReleaseMutex(&Device->ScanoutMutex, FALSE);
         Status = STATUS_SUCCESS;
         goto CleanupMutex;
     }
@@ -364,6 +384,23 @@ SoftGpuPointerSetPlatformHardware(
         goto CleanupMutex;
     }
 
+    if (!!Device->PlatformHardwarePointer == !!Hardware)
+    {
+        Status = Hardware ? SoftGpuPlatformUpdatePointer(Device) : STATUS_SUCCESS;
+        goto CleanupMutex;
+    }
+
+    Status = KeWaitForSingleObject(&Device->ScanoutMutex, Executive, KernelMode, FALSE, NULL);
+    if (!NT_SUCCESS(Status))
+        goto CleanupMutex;
+    if (InterlockedCompareExchange(&Device->Stopped, 0, 0) != 0)
+    {
+        Device->PlatformHardwarePointer = Hardware;
+        KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+        Status = STATUS_SUCCESS;
+        goto CleanupMutex;
+    }
+
     KeAcquireSpinLock(&Device->PointerLock, &OldIrql);
     if (Hardware)
     {
@@ -377,6 +414,7 @@ SoftGpuPointerSetPlatformHardware(
     }
     KeMemoryBarrier();
     KeReleaseSpinLock(&Device->PointerLock, OldIrql);
+    KeReleaseMutex(&Device->ScanoutMutex, FALSE);
 
     Status = Hardware ? SoftGpuPlatformUpdatePointer(Device) : STATUS_SUCCESS;
 

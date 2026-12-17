@@ -617,15 +617,34 @@ SoftGpuResolveSlabFence(
  * pages, so callers must not turn the first translation into one large
  * MmMapIoSpace mapping.
  */
-BOOLEAN
-SoftGpuReadGpuVa(
+typedef struct _SOFTGPU_GPUVA_READ_CACHE
+{
+    ULONGLONG PhysicalPage;
+    PVOID Mapping;
+} SOFTGPU_GPUVA_READ_CACHE, *PSOFTGPU_GPUVA_READ_CACHE;
+
+static VOID
+SoftGpuGpuVaReadCacheRelease(
+    _Inout_ PSOFTGPU_GPUVA_READ_CACHE Cache)
+{
+    if (Cache->Mapping != NULL)
+    {
+        MmUnmapIoSpace(Cache->Mapping, PAGE_SIZE);
+        Cache->Mapping = NULL;
+        Cache->PhysicalPage = 0;
+    }
+}
+
+static BOOLEAN
+SoftGpuReadGpuVaCached(
     _In_ PSOFTGPU_DEVICE Device,
     _In_ CONST SOFTGPU_GPUVA_ROOT *Root,
     _In_ ULONGLONG GpuVa,
     _Out_writes_bytes_(Size) PVOID Buffer,
     _In_ SIZE_T Size,
     _Out_opt_ PULONGLONG FaultGpuVa,
-    _Out_opt_ PULONG FaultLevel)
+    _Out_opt_ PULONG FaultLevel,
+    _Inout_ PSOFTGPU_GPUVA_READ_CACHE Cache)
 {
     PUCHAR Destination = (PUCHAR)Buffer;
     SIZE_T Remaining = Size;
@@ -639,6 +658,7 @@ SoftGpuReadGpuVa(
         Root->EntryCount == 0 ||
         Buffer == NULL ||
         Size == 0 ||
+        Cache == NULL ||
         GpuVa >= SOFTGPU_GPUVA_LIMIT ||
         (ULONGLONG)Size > SOFTGPU_GPUVA_LIMIT - GpuVa)
     {
@@ -650,9 +670,9 @@ SoftGpuReadGpuVa(
         SIZE_T PageOffset = (SIZE_T)(GpuVa & (PAGE_SIZE - 1));
         SIZE_T Chunk = min(Remaining, PAGE_SIZE - PageOffset);
         ULONGLONG Physical;
+        ULONGLONG PhysicalPage;
         BOOLEAN ZeroPage;
         PHYSICAL_ADDRESS PageAddress;
-        PVOID Mapping;
 
         if (FaultGpuVa != NULL)
             *FaultGpuVa = GpuVa;
@@ -669,24 +689,47 @@ SoftGpuReadGpuVa(
             return FALSE;
         }
 
-        PageAddress.QuadPart =
-            (LONGLONG)(Physical & ~(ULONGLONG)(PAGE_SIZE - 1));
-        Mapping = MmMapIoSpace(PageAddress, PAGE_SIZE, MmCached);
-        if (Mapping == NULL)
-            return FALSE;
+        PhysicalPage = Physical & ~(ULONGLONG)(PAGE_SIZE - 1);
+        if (Cache->Mapping == NULL ||
+            Cache->PhysicalPage != PhysicalPage)
+        {
+            SoftGpuGpuVaReadCacheRelease(Cache);
+            PageAddress.QuadPart = (LONGLONG)PhysicalPage;
+            Cache->Mapping = MmMapIoSpace(PageAddress, PAGE_SIZE, MmCached);
+            if (Cache->Mapping == NULL)
+                return FALSE;
+            Cache->PhysicalPage = PhysicalPage;
+        }
 
         RtlCopyMemory(Destination,
-                      (PUCHAR)Mapping +
+                      (PUCHAR)Cache->Mapping +
                           (SIZE_T)(Physical & (PAGE_SIZE - 1)),
                       Chunk);
-        MmUnmapIoSpace(Mapping, PAGE_SIZE);
-
         Destination += Chunk;
         GpuVa += Chunk;
         Remaining -= Chunk;
     }
 
     return TRUE;
+}
+
+BOOLEAN
+SoftGpuReadGpuVa(
+    _In_ PSOFTGPU_DEVICE Device,
+    _In_ CONST SOFTGPU_GPUVA_ROOT *Root,
+    _In_ ULONGLONG GpuVa,
+    _Out_writes_bytes_(Size) PVOID Buffer,
+    _In_ SIZE_T Size,
+    _Out_opt_ PULONGLONG FaultGpuVa,
+    _Out_opt_ PULONG FaultLevel)
+{
+    SOFTGPU_GPUVA_READ_CACHE Cache = {0};
+    BOOLEAN Status;
+
+    Status = SoftGpuReadGpuVaCached(Device, Root, GpuVa, Buffer, Size,
+                                    FaultGpuVa, FaultLevel, &Cache);
+    SoftGpuGpuVaReadCacheRelease(&Cache);
+    return Status;
 }
 
 typedef enum _SOFTGPU_EXECUTION_OUTCOME
@@ -743,6 +786,7 @@ SoftGpuExecuteDmaBuffer(
     _Out_ PSOFTGPU_EXECUTION_RESULT Result)
 {
     PUCHAR MapVa = NULL;
+    SOFTGPU_GPUVA_READ_CACHE GpuVaReadCache = {0};
     ULONG Offset;
 
     RtlZeroMemory(Result, sizeof(*Result));
@@ -814,13 +858,14 @@ SoftGpuExecuteDmaBuffer(
             ULONGLONG FaultGpuVa;
             ULONG FaultLevel;
 
-            if (!SoftGpuReadGpuVa(Device,
-                                  &Submit->Root,
-                                  Submit->DmaGpuVa + Offset,
-                                  &VirtualCommand,
-                                  sizeof(VirtualCommand),
-                                  &FaultGpuVa,
-                                  &FaultLevel))
+            if (!SoftGpuReadGpuVaCached(Device,
+                                        &Submit->Root,
+                                        Submit->DmaGpuVa + Offset,
+                                        &VirtualCommand,
+                                        sizeof(VirtualCommand),
+                                        &FaultGpuVa,
+                                        &FaultLevel,
+                                        &GpuVaReadCache))
             {
                 Result->ResumeOffset = Offset;
                 SoftGpuSetExecutionFault(Result,
@@ -1062,6 +1107,7 @@ SoftGpuExecuteDmaBuffer(
     }
     if (MapVa != NULL)
         MmUnmapIoSpace(MapVa, Submit->EndOffset);
+    SoftGpuGpuVaReadCacheRelease(&GpuVaReadCache);
 }
 
 VOID

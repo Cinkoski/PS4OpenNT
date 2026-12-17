@@ -1866,19 +1866,16 @@ SoftGpuDdiPresentDisplayOnly(
         return STATUS_INVALID_PARAMETER;
     }
 
-    if ((ULONG)PresentDisplayOnly->Pitch <
-            Device->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL ||
-        Device->Height >
-            MAXULONG_PTR / (ULONG)PresentDisplayOnly->Pitch)
-    {
-        return STATUS_INVALID_BUFFER_SIZE;
-    }
-    SourceSize =
-        (SIZE_T)(ULONG)PresentDisplayOnly->Pitch * Device->Height;
-
     if (PresentDisplayOnly->NumMoves == 0 &&
         PresentDisplayOnly->NumDirtyRects == 0)
     {
+        if ((ULONG)PresentDisplayOnly->Pitch <
+                Device->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL ||
+            Device->Height >
+                MAXULONG_PTR / (ULONG)PresentDisplayOnly->Pitch)
+        {
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
         return STATUS_SUCCESS;
     }
     if (!ExAcquireRundownProtection(&Device->ScanoutRundown))
@@ -1897,6 +1894,16 @@ SoftGpuDdiPresentDisplayOnly(
         Status = STATUS_DELETE_PENDING;
         goto CleanupMutex;
     }
+    if ((ULONG)PresentDisplayOnly->Pitch <
+            Device->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL ||
+        Device->Height >
+            MAXULONG_PTR / (ULONG)PresentDisplayOnly->Pitch)
+    {
+        Status = STATUS_INVALID_BUFFER_SIZE;
+        goto CleanupMutex;
+    }
+    SourceSize =
+        (SIZE_T)(ULONG)PresentDisplayOnly->Pitch * Device->Height;
     if (Device->PlatformDirectScanout || !Device->ScanoutShadowed)
     {
         Status = SoftGpuPlatformPresentDisplayOnly(Device,
