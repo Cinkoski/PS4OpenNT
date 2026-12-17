@@ -15,10 +15,6 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <limits.h>
-#include "context.h"
-#include "macros.h"
-#include "blend.h"
-#include "stencil.h"
 #include "ps4ogl_gl3.h"
 #include "ps4ogl_fbo.h"
 #include "glsl_gcn.h"
@@ -688,7 +684,6 @@ typedef struct _PS4OGL_GL3_SYNC_OBJ
 
 struct _PS4OGL_GL3_STATE
 {
-    GLcontext *MesaContext;
     PVOID KmtDevice;
     BOOL CoreProfile;
 
@@ -742,17 +737,16 @@ Ps4Gl3SetError(
     _In_ GLenum Error,
     _In_ LPCSTR Where)
 {
-    GLcontext *Mesa = State != NULL ? Ps4OglGetCurrentMesaContext() : NULL;
-    if (Mesa != NULL)
-        gl_error(Mesa, Error, Where);
+    if (State != NULL)
+        Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), Error, Where);
 }
 
 static BOOL
 Ps4Gl3InsideBeginEnd(
     _In_opt_ PPS4OGL_GL3_STATE State)
 {
-    GLcontext *Mesa = State != NULL ? Ps4OglGetCurrentMesaContext() : NULL;
-    return Mesa != NULL && INSIDE_BEGIN_END(Mesa);
+    PPS4OGL_NATIVE_STATE Native = State != NULL ? Ps4OglGetCurrentNativeState() : NULL;
+    return Native != NULL && Native->InsideBeginEnd;
 }
 
 static VOID
@@ -960,6 +954,114 @@ VOID
 Ps4OglGl3ReleaseTextureBuffer(struct _PS4OGL_GL3_BUFFER *Buffer)
 {
     Ps4Gl3ReleaseBuffer(Buffer);
+}
+
+BOOL
+Ps4OglGl3CaptureClientArrayBuffer(
+    _In_opt_ const GLvoid *Pointer,
+    _Out_ struct _PS4OGL_GL3_BUFFER **Buffer,
+    _Out_ SIZE_T *Offset)
+{
+    PPS4OGL_GL3_INPUT_STATE Input = Ps4OglGetCurrentGl3InputState();
+    PPS4OGL_GL3_BUFFER ArrayBuffer;
+    SIZE_T RawOffset = (SIZE_T)(UINT_PTR)Pointer;
+
+    *Buffer = NULL;
+    *Offset = 0u;
+    if (Input == NULL || Input->Buffers[Ps4Gl3ArrayBuffer] == NULL)
+        return TRUE;
+    ArrayBuffer = Input->Buffers[Ps4Gl3ArrayBuffer];
+    if (RawOffset > ArrayBuffer->Size)
+        return FALSE;
+    InterlockedIncrement(&ArrayBuffer->RefCount);
+    *Buffer = ArrayBuffer;
+    *Offset = RawOffset;
+    return TRUE;
+}
+
+BOOL
+Ps4OglGl3ResolveClientArray(
+    _In_ const PS4OGL_NATIVE_CLIENT_ARRAY *Array,
+    _In_ SIZE_T ComponentBytes,
+    _Out_ const UCHAR **Base,
+    _Out_ SIZE_T *MaxIndex)
+{
+    SIZE_T Offset, Stride;
+
+    *Base = NULL;
+    *MaxIndex = ~(SIZE_T)0;
+    if (Array == NULL || ComponentBytes == 0u || Array->Size <= 0)
+        return FALSE;
+    Stride = Array->StrideB > 0
+        ? (SIZE_T)Array->StrideB
+        : ComponentBytes;
+    if (Stride < ComponentBytes)
+        return FALSE;
+
+    if (Array->Buffer != NULL)
+    {
+        PPS4OGL_GL3_BUFFER Buffer = Array->Buffer;
+        Offset = (SIZE_T)(UINT_PTR)Array->Pointer;
+        if (Buffer->Mapped || Buffer->Data == NULL ||
+            Offset > Buffer->Size || ComponentBytes > Buffer->Size - Offset)
+        {
+            return FALSE;
+        }
+        *Base = Buffer->Data + Offset;
+        *MaxIndex = (Buffer->Size - Offset - ComponentBytes) / Stride;
+        return TRUE;
+    }
+    if (Array->Pointer == NULL)
+        return FALSE;
+    *Base = (const UCHAR *)Array->Pointer;
+    return TRUE;
+}
+
+static PPS4OGL_GL3_VAO Ps4Gl3CurrentVao(PPS4OGL_GL3_STATE State);
+
+BOOL
+Ps4OglGl3ResolveElementArray(
+    _In_opt_ const GLvoid *Pointer,
+    _In_ GLsizei Count,
+    _In_ GLenum Type,
+    _Out_ const UCHAR **Base,
+    _Out_ SIZE_T *ByteCount)
+{
+    PPS4OGL_GL3_VAO Vao;
+    PPS4OGL_GL3_BUFFER Buffer;
+    SIZE_T ElementSize, Offset;
+
+    *Base = NULL;
+    *ByteCount = 0u;
+    if (Count < 0)
+        return FALSE;
+    switch (Type)
+    {
+        case GL_UNSIGNED_BYTE: ElementSize = 1u; break;
+        case GL_UNSIGNED_SHORT: ElementSize = 2u; break;
+        case GL_UNSIGNED_INT: ElementSize = 4u; break;
+        default: return FALSE;
+    }
+    if ((SIZE_T)Count > (SIZE_T)-1 / ElementSize)
+        return FALSE;
+    *ByteCount = (SIZE_T)Count * ElementSize;
+    Vao = Ps4Gl3CurrentVao(Ps4OglGetCurrentGl3State());
+    Buffer = Vao != NULL ? Vao->ElementBuffer : NULL;
+    if (Buffer != NULL)
+    {
+        Offset = (SIZE_T)(UINT_PTR)Pointer;
+        if (Buffer->Mapped || Buffer->Data == NULL ||
+            Offset > Buffer->Size || *ByteCount > Buffer->Size - Offset)
+        {
+            return FALSE;
+        }
+        *Base = Buffer->Data + Offset;
+        return TRUE;
+    }
+    if (Pointer == NULL && Count != 0)
+        return FALSE;
+    *Base = (const UCHAR *)Pointer;
+    return TRUE;
 }
 
 const UCHAR *
@@ -3181,7 +3283,7 @@ Ps4Gl3SubmitDrawExOrFallback(
         return TRUE;
 
     /* On Default FB, fall back cleanly through Ps4OglBeginClipVerticesEx (SW/HW path)
-     * instead of returning FALSE to _mesa_DrawArrays which ignores GL3 VAOs/shaders. */
+     * instead of falling through to the compatibility draw path, which cannot consume GL3 VAOs/shaders. */
     if (!FboBound && !Textured && VertCount >= 3u &&
         !Ps4OglFboDrawsFrontColor(Ps4OglGetCurrentFboState()))
     {
@@ -3322,7 +3424,7 @@ Ps4Gl3FillBuiltinUniforms(
     _In_ PPS4OGL_GL3_STATE State,
     _Inout_ PPS4OGL_GL3_PROGRAM Program)
 {
-    GLcontext *Mesa = State->MesaContext;
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
     GLfloat Identity[16];
     GLfloat Mvp[16];
     GLfloat MvInv[16];
@@ -3357,8 +3459,8 @@ Ps4Gl3FillBuiltinUniforms(
                 {
                     if (!HaveMvp)
                     {
-                        if (Mesa != NULL)
-                            Ps4Gl3MulMat4Mat4(Mesa->ProjectionMatrix, Mesa->ModelViewMatrix, Mvp);
+                        if (Native != NULL)
+                            Ps4Gl3MulMat4Mat4(Native->ProjectionMatrix, Native->ModelViewMatrix, Mvp);
                         else
                             CopyMemory(Mvp, Identity, sizeof(Mvp));
                         HaveMvp = TRUE;
@@ -3369,12 +3471,12 @@ Ps4Gl3FillBuiltinUniforms(
 
             case GLSL_BUILTIN_MV_MATRIX:
                 if (G->CbOffset + 64u <= Program->Gcn.Cb0Bytes)
-                    CopyMemory(Dst, (Mesa != NULL) ? Mesa->ModelViewMatrix : Identity, 64u);
+                    CopyMemory(Dst, (Native != NULL) ? Native->ModelViewMatrix : Identity, 64u);
                 break;
 
             case GLSL_BUILTIN_PROJ_MATRIX:
                 if (G->CbOffset + 64u <= Program->Gcn.Cb0Bytes)
-                    CopyMemory(Dst, (Mesa != NULL) ? Mesa->ProjectionMatrix : Identity, 64u);
+                    CopyMemory(Dst, (Native != NULL) ? Native->ProjectionMatrix : Identity, 64u);
                 break;
 
             case GLSL_BUILTIN_MV_INV_MATRIX:
@@ -3382,8 +3484,8 @@ Ps4Gl3FillBuiltinUniforms(
                 {
                     if (!HaveMvInv)
                     {
-                        if (Mesa != NULL)
-                            Ps4Gl3InvertMat4(Mesa->ModelViewMatrix, MvInv);
+                        if (Native != NULL)
+                            Ps4Gl3InvertMat4(Native->ModelViewMatrix, MvInv);
                         else
                             CopyMemory(MvInv, Identity, sizeof(MvInv));
                         HaveMvInv = TRUE;
@@ -3397,8 +3499,8 @@ Ps4Gl3FillBuiltinUniforms(
                 {
                     if (!HaveProjInv)
                     {
-                        if (Mesa != NULL)
-                            Ps4Gl3InvertMat4(Mesa->ProjectionMatrix, ProjInv);
+                        if (Native != NULL)
+                            Ps4Gl3InvertMat4(Native->ProjectionMatrix, ProjInv);
                         else
                             CopyMemory(ProjInv, Identity, sizeof(ProjInv));
                         HaveProjInv = TRUE;
@@ -3413,8 +3515,8 @@ Ps4Gl3FillBuiltinUniforms(
                     ULONG Col, Row;
                     if (!HaveMvInv)
                     {
-                        if (Mesa != NULL)
-                            Ps4Gl3InvertMat4(Mesa->ModelViewMatrix, MvInv);
+                        if (Native != NULL)
+                            Ps4Gl3InvertMat4(Native->ModelViewMatrix, MvInv);
                         else
                             CopyMemory(MvInv, Identity, sizeof(MvInv));
                         HaveMvInv = TRUE;
@@ -3430,7 +3532,7 @@ Ps4Gl3FillBuiltinUniforms(
 
             case GLSL_BUILTIN_TEX_MATRIX_0:
                 if (G->CbOffset + 64u <= Program->Gcn.Cb0Bytes)
-                    CopyMemory(Dst, (Mesa != NULL) ? Mesa->TextureMatrix : Identity, 64u);
+                    CopyMemory(Dst, (Native != NULL) ? Native->TextureMatrix : Identity, 64u);
                 break;
 
             case GLSL_BUILTIN_TEX_MATRIX_1:
@@ -3447,8 +3549,8 @@ Ps4Gl3FillBuiltinUniforms(
             case GLSL_BUILTIN_DEPTH_RANGE:
                 if (G->CbOffset + 16u <= Program->Gcn.Cb0Bytes)
                 {
-                    GLfloat NearV = (Mesa != NULL) ? (GLfloat)Mesa->Viewport.Near : 0.0f;
-                    GLfloat FarV = (Mesa != NULL) ? (GLfloat)Mesa->Viewport.Far : 1.0f;
+                    GLfloat NearV = (Native != NULL) ? (GLfloat)Native->Viewport.Near : 0.0f;
+                    GLfloat FarV = (Native != NULL) ? (GLfloat)Native->Viewport.Far : 1.0f;
                     Dst[0] = NearV;
                     Dst[1] = FarV;
                     Dst[2] = FarV - NearV;
@@ -3563,7 +3665,7 @@ Ps4Gl3ResolveProgAttrib(
     static const GLfloat DefNormal[4]  = { 0.0f, 0.0f, 1.0f, 0.0f };
     static const GLfloat DefColor[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
     const GLfloat *DefVec = DefZeroOne;
-    GLcontext *Mesa = State->MesaContext;
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
 
     if (Desc->BuiltIn == GLSL_ATTRIB_GL_NORMAL)
         DefVec = DefNormal;
@@ -3577,101 +3679,132 @@ Ps4Gl3ResolveProgAttrib(
         return Ps4Gl3ResolveAttrib(Vao, Desc->Location, DefVec, Out);
     }
 
-    /* Compatibility built-in attributes backed by Mesa GL 1.1 client arrays or Current state. */
-    if (Desc->BuiltIn != GLSL_ATTRIB_GENERIC && Mesa != NULL)
+    /* Compatibility built-ins backed by native GL 1.1 client/current state. */
+    if (Desc->BuiltIn != GLSL_ATTRIB_GENERIC && Native != NULL)
     {
         ZeroMemory(Out, sizeof(*Out));
         CopyMemory(Out->DefaultVal, DefVec, sizeof(Out->DefaultVal));
         switch (Desc->BuiltIn)
         {
             case GLSL_ATTRIB_GL_VERTEX:
-                if (Mesa->Array.VertexEnabled && Mesa->Array.VertexPtr != NULL &&
-                    Mesa->Array.VertexSize >= 2 && Mesa->Array.VertexSize <= 4)
+                if (Native->Array.Vertex.Enabled &&
+                    Native->Array.Vertex.Size >= 2 && Native->Array.Vertex.Size <= 4)
                 {
+                    const UCHAR *Base;
+                    SIZE_T MaxIndex;
+                    SIZE_T ComponentBytes =
+                        (SIZE_T)Native->Array.Vertex.Size *
+                        Ps4Gl3TypeSize(Native->Array.Vertex.Type);
+                    if (!Ps4OglGl3ResolveClientArray(
+                            &Native->Array.Vertex, ComponentBytes, &Base, &MaxIndex))
+                        return FALSE;
                     Out->IsArray = TRUE;
-                    Out->Base = (const UCHAR *)Mesa->Array.VertexPtr;
-                    Out->Size = Mesa->Array.VertexSize;
-                    Out->Type = Mesa->Array.VertexType;
+                    Out->Base = Base;
+                    Out->Size = Native->Array.Vertex.Size;
+                    Out->Type = Native->Array.Vertex.Type;
                     Out->CompSize = Ps4Gl3TypeSize(Out->Type);
-                    Out->Stride = (Mesa->Array.VertexStrideB > 0)
-                        ? (SIZE_T)Mesa->Array.VertexStrideB
+                    Out->Stride = (Native->Array.Vertex.StrideB > 0)
+                        ? (SIZE_T)Native->Array.Vertex.StrideB
                         : ((SIZE_T)Out->Size * Out->CompSize);
                     Out->Normalized = GL_FALSE;
-                    Out->HasBounds = FALSE;
-                    Out->MaxIndex = ~(SIZE_T)0;
+                    Out->HasBounds = Native->Array.Vertex.Buffer != NULL;
+                    Out->MaxIndex = MaxIndex;
                     return (Out->CompSize > 0);
                 }
                 break;
 
             case GLSL_ATTRIB_GL_NORMAL:
-                if (Mesa->Array.NormalEnabled && Mesa->Array.NormalPtr != NULL)
+                if (Native->Array.Normal.Enabled)
                 {
+                    const UCHAR *Base;
+                    SIZE_T MaxIndex;
+                    if (!Ps4OglGl3ResolveClientArray(
+                            &Native->Array.Normal,
+                            3u * Ps4Gl3TypeSize(Native->Array.Normal.Type),
+                            &Base, &MaxIndex))
+                        return FALSE;
                     Out->IsArray = TRUE;
-                    Out->Base = (const UCHAR *)Mesa->Array.NormalPtr;
+                    Out->Base = Base;
                     Out->Size = 3;
-                    Out->Type = Mesa->Array.NormalType;
+                    Out->Type = Native->Array.Normal.Type;
                     Out->CompSize = Ps4Gl3TypeSize(Out->Type);
-                    Out->Stride = (Mesa->Array.NormalStrideB > 0)
-                        ? (SIZE_T)Mesa->Array.NormalStrideB
+                    Out->Stride = (Native->Array.Normal.StrideB > 0)
+                        ? (SIZE_T)Native->Array.Normal.StrideB
                         : (3u * Out->CompSize);
                     Out->Normalized = (Out->Type != GL_FLOAT && Out->Type != GL_DOUBLE) ? GL_TRUE : GL_FALSE;
-                    Out->HasBounds = FALSE;
-                    Out->MaxIndex = ~(SIZE_T)0;
+                    Out->HasBounds = Native->Array.Normal.Buffer != NULL;
+                    Out->MaxIndex = MaxIndex;
                     return (Out->CompSize > 0);
                 }
                 Out->IsArray = FALSE;
-                Out->ConstVal[0] = Mesa->Current.Normal[0];
-                Out->ConstVal[1] = Mesa->Current.Normal[1];
-                Out->ConstVal[2] = Mesa->Current.Normal[2];
+                Out->ConstVal[0] = Native->Current.Normal[0];
+                Out->ConstVal[1] = Native->Current.Normal[1];
+                Out->ConstVal[2] = Native->Current.Normal[2];
                 Out->ConstVal[3] = 0.0f;
                 return TRUE;
 
             case GLSL_ATTRIB_GL_COLOR:
-                if (Mesa->Array.ColorEnabled && Mesa->Array.ColorPtr != NULL &&
-                    (Mesa->Array.ColorSize == 3 || Mesa->Array.ColorSize == 4))
+                if (Native->Array.Color.Enabled &&
+                    (Native->Array.Color.Size == 3 || Native->Array.Color.Size == 4))
                 {
+                    const UCHAR *Base;
+                    SIZE_T MaxIndex;
+                    if (!Ps4OglGl3ResolveClientArray(
+                            &Native->Array.Color,
+                            (SIZE_T)Native->Array.Color.Size *
+                                Ps4Gl3TypeSize(Native->Array.Color.Type),
+                            &Base, &MaxIndex))
+                        return FALSE;
                     Out->IsArray = TRUE;
-                    Out->Base = (const UCHAR *)Mesa->Array.ColorPtr;
-                    Out->Size = Mesa->Array.ColorSize;
-                    Out->Type = Mesa->Array.ColorType;
+                    Out->Base = Base;
+                    Out->Size = Native->Array.Color.Size;
+                    Out->Type = Native->Array.Color.Type;
                     Out->CompSize = Ps4Gl3TypeSize(Out->Type);
-                    Out->Stride = (Mesa->Array.ColorStrideB > 0)
-                        ? (SIZE_T)Mesa->Array.ColorStrideB
+                    Out->Stride = (Native->Array.Color.StrideB > 0)
+                        ? (SIZE_T)Native->Array.Color.StrideB
                         : ((SIZE_T)Out->Size * Out->CompSize);
                     Out->Normalized = (Out->Type != GL_FLOAT && Out->Type != GL_DOUBLE) ? GL_TRUE : GL_FALSE;
-                    Out->HasBounds = FALSE;
-                    Out->MaxIndex = ~(SIZE_T)0;
+                    Out->HasBounds = Native->Array.Color.Buffer != NULL;
+                    Out->MaxIndex = MaxIndex;
                     return (Out->CompSize > 0);
                 }
                 Out->IsArray = FALSE;
-                Out->ConstVal[0] = (GLfloat)Mesa->Current.ByteColor[0] * (1.0f / 255.0f);
-                Out->ConstVal[1] = (GLfloat)Mesa->Current.ByteColor[1] * (1.0f / 255.0f);
-                Out->ConstVal[2] = (GLfloat)Mesa->Current.ByteColor[2] * (1.0f / 255.0f);
-                Out->ConstVal[3] = (GLfloat)Mesa->Current.ByteColor[3] * (1.0f / 255.0f);
+                Out->ConstVal[0] = (GLfloat)Native->Current.ByteColor[0] * (1.0f / 255.0f);
+                Out->ConstVal[1] = (GLfloat)Native->Current.ByteColor[1] * (1.0f / 255.0f);
+                Out->ConstVal[2] = (GLfloat)Native->Current.ByteColor[2] * (1.0f / 255.0f);
+                Out->ConstVal[3] = (GLfloat)Native->Current.ByteColor[3] * (1.0f / 255.0f);
                 return TRUE;
 
             case GLSL_ATTRIB_GL_TEXCOORD0:
-                if (Mesa->Array.TexCoordEnabled && Mesa->Array.TexCoordPtr != NULL &&
-                    Mesa->Array.TexCoordSize >= 1 && Mesa->Array.TexCoordSize <= 4)
+                if (Native->Array.TexCoord.Enabled &&
+                    Native->Array.TexCoord.Size >= 1 && Native->Array.TexCoord.Size <= 4)
                 {
+                    const UCHAR *Base;
+                    SIZE_T MaxIndex;
+                    if (!Ps4OglGl3ResolveClientArray(
+                            &Native->Array.TexCoord,
+                            (SIZE_T)Native->Array.TexCoord.Size *
+                                Ps4Gl3TypeSize(Native->Array.TexCoord.Type),
+                            &Base, &MaxIndex))
+                        return FALSE;
                     Out->IsArray = TRUE;
-                    Out->Base = (const UCHAR *)Mesa->Array.TexCoordPtr;
-                    Out->Size = Mesa->Array.TexCoordSize;
-                    Out->Type = Mesa->Array.TexCoordType;
+                    Out->Base = Base;
+                    Out->Size = Native->Array.TexCoord.Size;
+                    Out->Type = Native->Array.TexCoord.Type;
                     Out->CompSize = Ps4Gl3TypeSize(Out->Type);
-                    Out->Stride = (Mesa->Array.TexCoordStrideB > 0)
-                        ? (SIZE_T)Mesa->Array.TexCoordStrideB
+                    Out->Stride = (Native->Array.TexCoord.StrideB > 0)
+                        ? (SIZE_T)Native->Array.TexCoord.StrideB
                         : ((SIZE_T)Out->Size * Out->CompSize);
                     Out->Normalized = GL_FALSE;
-                    Out->HasBounds = FALSE;
-                    Out->MaxIndex = ~(SIZE_T)0;
+                    Out->HasBounds = Native->Array.TexCoord.Buffer != NULL;
+                    Out->MaxIndex = MaxIndex;
                     return (Out->CompSize > 0);
                 }
                 Out->IsArray = FALSE;
-                Out->ConstVal[0] = Mesa->Current.TexCoord[0];
-                Out->ConstVal[1] = Mesa->Current.TexCoord[1];
-                Out->ConstVal[2] = Mesa->Current.TexCoord[2];
-                Out->ConstVal[3] = Mesa->Current.TexCoord[3];
+                Out->ConstVal[0] = Native->Current.TexCoord[0];
+                Out->ConstVal[1] = Native->Current.TexCoord[1];
+                Out->ConstVal[2] = Native->Current.TexCoord[2];
+                Out->ConstVal[3] = Native->Current.TexCoord[3];
                 return TRUE;
 
             default:
@@ -5217,15 +5350,6 @@ Ps4Gl3SubmitIndexedDraw(
 }
 
 VOID
-Ps4OglGl3SetMesaContext(
-    _In_opt_ PPS4OGL_GL3_STATE State,
-    _In_opt_ GLcontext *MesaContext)
-{
-    if (State != NULL)
-        State->MesaContext = MesaContext;
-}
-
-VOID
 Ps4OglGl3SetKmtDevice(
     _In_opt_ PPS4OGL_GL3_STATE State,
     _In_opt_ PVOID KmtDevice)
@@ -5234,18 +5358,8 @@ Ps4OglGl3SetKmtDevice(
         State->KmtDevice = KmtDevice;
 }
 
-VOID
-Ps4OglGl3ClearMesaContextIf(
-    _In_opt_ PPS4OGL_GL3_STATE State,
-    _In_opt_ GLcontext *MesaContext)
-{
-    if (State != NULL && State->MesaContext == MesaContext)
-        State->MesaContext = NULL;
-}
-
 PPS4OGL_GL3_STATE
 Ps4OglGl3CreateState(
-    _In_ GLcontext *MesaContext,
     _In_ BOOL CoreProfile)
 {
     PPS4OGL_GL3_STATE State;
@@ -5254,7 +5368,6 @@ Ps4OglGl3CreateState(
     if (State == NULL)
         return NULL;
 
-    State->MesaContext = MesaContext;
     State->CoreProfile = CoreProfile;
     State->NextBufferId = 1;
     InitializeSRWLock(&State->BufferLock);
@@ -5846,6 +5959,7 @@ Ps4OglGl3HandleGetIntegerv(
 {
     PPS4OGL_GL3_INPUT_STATE Input = Ps4OglGetCurrentGl3InputState();
     PPS4OGL_GL3_VAO Vao;
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
     INT Major = 3, Minor = 3;
     BOOL Core = FALSE;
 
@@ -5855,18 +5969,17 @@ Ps4OglGl3HandleGetIntegerv(
     Ps4OglGetCurrentProfile(&Major, &Minor, &Core);
     Vao = Ps4Gl3CurrentVao(State);
 
-    if (State->MesaContext != NULL && !INSIDE_BEGIN_END(State->MesaContext))
+    if (Native != NULL && !Native->InsideBeginEnd)
     {
-        const struct gl_stencil_attrib *Stencil = &State->MesaContext->Stencil;
         switch (Pname)
         {
-            case GL_STENCIL_BACK_FUNC:             *Params = Stencil->BackFunction; return TRUE;
-            case GL_STENCIL_BACK_REF:              *Params = Stencil->BackRef; return TRUE;
-            case GL_STENCIL_BACK_VALUE_MASK:       *Params = Stencil->BackValueMask; return TRUE;
-            case GL_STENCIL_BACK_WRITEMASK:         *Params = Stencil->BackWriteMask; return TRUE;
-            case GL_STENCIL_BACK_FAIL:             *Params = Stencil->BackFailFunc; return TRUE;
-            case GL_STENCIL_BACK_PASS_DEPTH_FAIL:  *Params = Stencil->BackZFailFunc; return TRUE;
-            case GL_STENCIL_BACK_PASS_DEPTH_PASS:  *Params = Stencil->BackZPassFunc; return TRUE;
+            case GL_STENCIL_BACK_FUNC:             *Params = (GLint)Native->Stencil.BackFunction; return TRUE;
+            case GL_STENCIL_BACK_REF:              *Params = Native->Stencil.BackRef; return TRUE;
+            case GL_STENCIL_BACK_VALUE_MASK:       *Params = (GLint)Native->Stencil.BackValueMask; return TRUE;
+            case GL_STENCIL_BACK_WRITEMASK:         *Params = (GLint)Native->Stencil.BackWriteMask; return TRUE;
+            case GL_STENCIL_BACK_FAIL:             *Params = (GLint)Native->Stencil.BackFailFunc; return TRUE;
+            case GL_STENCIL_BACK_PASS_DEPTH_FAIL:  *Params = (GLint)Native->Stencil.BackZFailFunc; return TRUE;
+            case GL_STENCIL_BACK_PASS_DEPTH_PASS:  *Params = (GLint)Native->Stencil.BackZPassFunc; return TRUE;
             default: break;
         }
     }
@@ -5883,7 +5996,7 @@ Ps4OglGl3HandleGetIntegerv(
             *Params = Core ? GL_CONTEXT_CORE_PROFILE_BIT : GL_CONTEXT_COMPATIBILITY_PROFILE_BIT;
             return TRUE;
         case GL_CONTEXT_FLAGS:
-            *Params = 0;
+            *Params = Ps4OglGetCurrentContextFlags();
             return TRUE;
         case GL_RASTERIZER_DISCARD:
             *Params = Ps4OglIsRasterizerDiscardEnabled();
@@ -5969,9 +6082,11 @@ Ps4OglGl3HandleGetIntegerv(
             *Params = PS4OGL_FBO_MAX_VOLUME_DIM;
             return TRUE;
         case GL_MAX_TEXTURE_IMAGE_UNITS:
+            *Params = 16;
+            return TRUE;
         case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
         case GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS:
-            *Params = 16;
+            *Params = 0;
             return TRUE;
         case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:
             *Params = PS4OGL_MAX_COMBINED_TEX_UNITS;
@@ -5985,8 +6100,10 @@ Ps4OglGl3HandleGetIntegerv(
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
         case GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
-        case GL_MAX_GEOMETRY_UNIFORM_COMPONENTS:
             *Params = 4096;
+            return TRUE;
+        case GL_MAX_GEOMETRY_UNIFORM_COMPONENTS:
+            *Params = 0;
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_VECTORS:
         case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
@@ -6032,8 +6149,10 @@ Ps4OglGl3HandleGetIntegerv(
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_BLOCKS:
         case GL_MAX_FRAGMENT_UNIFORM_BLOCKS:
-        case GL_MAX_GEOMETRY_UNIFORM_BLOCKS:
             *Params = 12;
+            return TRUE;
+        case GL_MAX_GEOMETRY_UNIFORM_BLOCKS:
+            *Params = 0;
             return TRUE;
         case GL_MAX_COMBINED_UNIFORM_BLOCKS:
             *Params = 24;
@@ -10103,9 +10222,7 @@ Ps4Gl3SyncGetPoint(
 static void
 Ps4Gl3SyncError(GLenum Error, const char *Where)
 {
-    GLcontext *Mesa = Ps4OglGetCurrentMesaContext();
-    if (Mesa != NULL)
-        gl_error(Mesa, Error, Where);
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), Error, Where);
 }
 
 static GLsync APIENTRY
@@ -10204,9 +10321,7 @@ Ps4Gl3_glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout)
         return;
     }
 
-    /* Until the backend can queue a cross-ring dependency, wait here rather
-     * than allowing later GL commands to overtake the producing context. */
-    if (Ps4OglWaitSyncPoint(&Point, PS4OGL_MAX_SERVER_WAIT_NS) == GL_WAIT_FAILED)
+    if (!Ps4OglQueueSyncPoint(&Point))
         Ps4Gl3SyncError(GL_INVALID_OPERATION, "glWaitSync");
 }
 
@@ -10309,15 +10424,18 @@ Ps4Gl3_glGetInteger64v(GLenum pname, GLint64 *data)
 
     if (State == NULL || data == NULL)
         return;
-    if (State->MesaContext != NULL && INSIDE_BEGIN_END(State->MesaContext))
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+    if (Native != NULL && Native->InsideBeginEnd)
     {
-        gl_error(State->MesaContext, GL_INVALID_OPERATION, "glGetInteger64v");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glGetInteger64v");
         return;
     }
     if (pname == GL_BLEND_COLOR && Ps4OglGl3GetBlendColor(State, Color))
     {
         for (ULONG I = 0; I < ARRAYSIZE(Color); ++I)
-            data[I] = FLOAT_TO_INT(Color[I]);
+            data[I] = Color[I] >= 1.0f ? INT64_MAX :
+                      Color[I] <= -1.0f ? INT64_MIN :
+                      (GLint64)((GLdouble)Color[I] * 2147483647.0);
         return;
     }
     if (pname == GL_MAX_SERVER_WAIT_TIMEOUT)
@@ -10376,6 +10494,11 @@ Ps4Gl3_glBlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
     State->BlendColor[1] = Ps4Gl3ClampBlendColor(green);
     State->BlendColor[2] = Ps4Gl3ClampBlendColor(blue);
     State->BlendColor[3] = Ps4Gl3ClampBlendColor(alpha);
+    {
+        PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+        if (Native != NULL)
+            CopyMemory(Native->Color.BlendColor, State->BlendColor, sizeof(State->BlendColor));
+    }
 }
 
 BOOL
@@ -10407,6 +10530,14 @@ Ps4Gl3SetBlendEquation(GLenum ModeRgb, GLenum ModeAlpha, const char *Where)
     }
     State->BlendEquationRgb = ModeRgb;
     State->BlendEquationAlpha = ModeAlpha;
+    {
+        PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+        if (Native != NULL)
+        {
+            Native->Color.BlendEquationRgb = ModeRgb;
+            Native->Color.BlendEquationAlpha = ModeAlpha;
+        }
+    }
 }
 
 static void APIENTRY
@@ -10456,25 +10587,24 @@ Ps4Gl3SetBlendFactors(PPS4OGL_GL3_STATE State,
     GLenum dfactorAlpha,
     const char *Where)
 {
-    if (State->CoreProfile)
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+    if (!Ps4Gl3ValidBlendFactor(sfactorRGB, TRUE) ||
+        !Ps4Gl3ValidBlendFactor(dfactorRGB, FALSE) ||
+        !Ps4Gl3ValidBlendFactor(sfactorAlpha, TRUE) ||
+        !Ps4Gl3ValidBlendFactor(dfactorAlpha, FALSE))
     {
-        if (!Ps4Gl3ValidBlendFactor(sfactorRGB, TRUE) ||
-            !Ps4Gl3ValidBlendFactor(dfactorRGB, FALSE) ||
-            !Ps4Gl3ValidBlendFactor(sfactorAlpha, TRUE) ||
-            !Ps4Gl3ValidBlendFactor(dfactorAlpha, FALSE))
-        {
-            Ps4Gl3SetError(State, GL_INVALID_ENUM, Where);
-            return;
-        }
-        if (State->MesaContext != NULL)
-        {
-            State->MesaContext->Color.BlendSrc = sfactorRGB;
-            State->MesaContext->Color.BlendDst = dfactorRGB;
-            State->MesaContext->NewState |= NEW_RASTER_OPS;
-        }
+        Ps4Gl3SetError(State, GL_INVALID_ENUM, Where);
+        return;
     }
-    else if (State->MesaContext != NULL)
-        gl_BlendFunc(State->MesaContext, sfactorRGB, dfactorRGB);
+    if (Native != NULL)
+    {
+        Native->Color.BlendSrc = sfactorRGB;
+        Native->Color.BlendDst = dfactorRGB;
+        Native->Color.BlendSrcAlpha = sfactorAlpha;
+        Native->Color.BlendDstAlpha = dfactorAlpha;
+        Native->Color.BlendEquationRgb = State->BlendEquationRgb;
+        Native->Color.BlendEquationAlpha = State->BlendEquationAlpha;
+    }
 
     State->BlendSrcRgb = sfactorRGB;
     State->BlendDstRgb = dfactorRGB;
@@ -10485,7 +10615,7 @@ Ps4Gl3SetBlendFactors(PPS4OGL_GL3_STATE State,
 BOOL
 Ps4OglGl3HandleBlendFunc(PPS4OGL_GL3_STATE State, GLenum Src, GLenum Dst)
 {
-    if (State == NULL || !State->CoreProfile)
+    if (State == NULL)
         return FALSE;
     Ps4Gl3SetBlendFactors(State, Src, Dst, Src, Dst, "glBlendFunc");
     return TRUE;
@@ -10600,24 +10730,70 @@ static void APIENTRY
 Ps4Gl3_glStencilFuncSeparate(GLenum face, GLenum func, GLint ref, GLuint mask)
 {
     PPS4OGL_GL3_STATE State = Ps4OglGetCurrentGl3State();
-    if (State != NULL && State->MesaContext != NULL)
-        gl_StencilFuncSeparate(State->MesaContext, face, func, ref, mask);
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+    if (State == NULL || Native == NULL)
+        return;
+    if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK)
+        Ps4Gl3SetError(State, GL_INVALID_ENUM, "glStencilFuncSeparate");
+    else
+    {
+        if (face == GL_FRONT || face == GL_FRONT_AND_BACK)
+        {
+            Native->Stencil.Function = func;
+            Native->Stencil.Ref = ref;
+            Native->Stencil.ValueMask = mask;
+        }
+        if (face == GL_BACK || face == GL_FRONT_AND_BACK)
+        {
+            Native->Stencil.BackFunction = func;
+            Native->Stencil.BackRef = ref;
+            Native->Stencil.BackValueMask = mask;
+        }
+    }
 }
 
 static void APIENTRY
 Ps4Gl3_glStencilOpSeparate(GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass)
 {
     PPS4OGL_GL3_STATE State = Ps4OglGetCurrentGl3State();
-    if (State != NULL && State->MesaContext != NULL)
-        gl_StencilOpSeparate(State->MesaContext, face, sfail, dpfail, dppass);
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+    if (State == NULL || Native == NULL)
+        return;
+    if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK)
+        Ps4Gl3SetError(State, GL_INVALID_ENUM, "glStencilOpSeparate");
+    else
+    {
+        if (face == GL_FRONT || face == GL_FRONT_AND_BACK)
+        {
+            Native->Stencil.FailFunc = sfail;
+            Native->Stencil.ZFailFunc = dpfail;
+            Native->Stencil.ZPassFunc = dppass;
+        }
+        if (face == GL_BACK || face == GL_FRONT_AND_BACK)
+        {
+            Native->Stencil.BackFailFunc = sfail;
+            Native->Stencil.BackZFailFunc = dpfail;
+            Native->Stencil.BackZPassFunc = dppass;
+        }
+    }
 }
 
 static void APIENTRY
 Ps4Gl3_glStencilMaskSeparate(GLenum face, GLuint mask)
 {
     PPS4OGL_GL3_STATE State = Ps4OglGetCurrentGl3State();
-    if (State != NULL && State->MesaContext != NULL)
-        gl_StencilMaskSeparate(State->MesaContext, face, mask);
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
+    if (State == NULL || Native == NULL)
+        return;
+    if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK)
+        Ps4Gl3SetError(State, GL_INVALID_ENUM, "glStencilMaskSeparate");
+    else
+    {
+        if (face == GL_FRONT || face == GL_FRONT_AND_BACK)
+            Native->Stencil.WriteMask = mask;
+        if (face == GL_BACK || face == GL_FRONT_AND_BACK)
+            Native->Stencil.BackWriteMask = mask;
+    }
 }
 
 static void APIENTRY

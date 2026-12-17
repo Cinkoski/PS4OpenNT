@@ -81,7 +81,10 @@ typedef struct
 {
     GLuint BoundVaoId;
 } GL_INPUT, *PPS4OGL_GL3_INPUT_STATE;
-typedef GL_STATE GLcontext;
+typedef struct
+{
+    BOOL InsideBeginEnd;
+} PS4OGL_NATIVE_STATE, *PPS4OGL_NATIVE_STATE;
 
 static BOOL Core, RestartEnabled, FailSubmit;
 static PPS4OGL_GL3_STATE Current;
@@ -116,9 +119,18 @@ static PPS4OGL_GL3_STATE Ps4OglGetCurrentGl3State(void)
     return Current;
 }
 
-#define Ps4OglGetCurrentMesaContext Ps4OglGetCurrentGl3State
-#define gl_error Ps4Gl3SetError
-#define INSIDE_BEGIN_END Ps4Gl3InsideBeginEnd
+static PS4OGL_NATIVE_STATE NativeState;
+
+static PPS4OGL_NATIVE_STATE Ps4OglGetCurrentNativeState(void)
+{
+    return Current != NULL ? &NativeState : NULL;
+}
+
+static void Ps4OglNativeSetError(PPS4OGL_NATIVE_STATE state, GLenum error, const char *function)
+{
+    CHECK(state == &NativeState && function != NULL && Current != NULL);
+    Current->Error = error;
+}
 
 static PPS4OGL_GL3_PROGRAM Ps4Gl3CurrentProgram(void)
 {

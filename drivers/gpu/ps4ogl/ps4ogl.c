@@ -1,9 +1,8 @@
 /*
  * PROJECT:     LiberNT Sony PS4 OpenGL ICD
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Native WGL / OpenGL 1.1 + 3.3 Core ICD backed by Sony PS4
- *              AMD Liverpool/Gladius GFX7 hardware (via ps4kmt) with seamless
- *              in-tree Mesa 2.6 fallback.
+ * PURPOSE:     Native WGL / OpenGL 1.x + 3.3 ICD backed by Sony PS4
+ *              AMD Liverpool/Gladius GFX7 hardware through ps4kmt.
  */
 
 #include <ntstatus.h>
@@ -14,22 +13,14 @@
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <d3dkmthk.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 
 #include <ps4/ps4gpu_uapi.h>
+#include <ps4/ps4gpu_model.h>
 #include <ps4/ps4kmt.h>
-
-#include <context.h>
-#include <depth.h>
-#include <enable.h>
-#include <macros.h>
-#include <masking.h>
-#include <matrix.h>
-#include <misc.h>
-#include <triangle.h>
-#include <vb.h>
 
 #include "ps4ogl_gl3.h"
 #include "ps4ogl_fbo.h"
@@ -38,6 +29,9 @@
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) ((NTSTATUS)(Status) >= 0)
 #endif
+
+typedef GLuint GLdepth;
+#define MAX_DEPTH 0xFFFFFFFFu
 
 #ifndef WGL_SWAP_MAIN_PLANE
 #define WGL_SWAP_MAIN_PLANE 0x00000001
@@ -157,6 +151,10 @@
 #define PS4OGL_CONTEXT_SIGNATURE        '4GsP'
 #define PS4OGL_ICD_ENTRY_COUNT          336
 #define PS4OGL_PIXEL_FORMAT_COUNT       2
+/* Keep the base claim below the incomplete GL 2.x/3.x compatibility contract.
+ * Exported extension procedures are not a substitute for mandatory core state. */
+#define PS4OGL_SUPPORTED_MAJOR_VERSION  1
+#define PS4OGL_SUPPORTED_MINOR_VERSION  1
 #define PS4OGL_HW_CHUNK_MAX_VERTS       63u /* 21 tris <= PS4GPU_GFX3D_MAX_VERTICES (64) */
 #define PS4OGL_TARGET_RING_COUNT        3u
 #define PS4OGL_VTX_RING_REGIONS         4u
@@ -267,6 +265,7 @@ typedef struct _PS4OGL_PENDING_ATTRIBS
     INT MajorVersion;
     INT MinorVersion;
     BOOL CoreProfile;
+    INT Flags;
 } PS4OGL_PENDING_ATTRIBS, *PPS4OGL_PENDING_ATTRIBS;
 
 typedef struct _PS4OGL_TARGET_SLOT
@@ -327,6 +326,7 @@ typedef struct _PS4OGL_CONTEXT
     INT MajorVersion;
     INT MinorVersion;
     BOOL CoreProfile;
+    INT ContextFlags;
     ULONG Gl3CapMask;
     GLuint PrimitiveRestartIndex;
     BOOL HasIndexedColorMasks;
@@ -334,15 +334,13 @@ typedef struct _PS4OGL_CONTEXT
     BOOL HasIndexedBlendEnables;
     ULONG ExtraBlendEnables;
 
-    GLvisual *Visual;
-    GLframebuffer *FrameBuffer;
-    GLcontext *MesaContext;
+    PS4OGL_NATIVE_STATE Native;
     PPS4OGL_SHARED_STATE SharedState;
     PPS4OGL_GL3_STATE Gl3State;
     PPS4OGL_GL3_INPUT_STATE Gl3Input;
     PPS4OGL_FBO_STATE FboState;
 
-    /* CPU bottom-up 32bpp BGRA (0xAARRGGBB) backbuffer for Mesa & GDI present */
+    /* CPU bottom-up 32bpp BGRA (0xAARRGGBB) backbuffer for readback/present. */
     ULONG Width;
     ULONG Height;
     ULONG Stride;
@@ -416,6 +414,8 @@ typedef struct _PS4OGL_CONTEXT
     BOOL SwDirty;
     ULONGLONG LastHwFence;
     ULONGLONG LastGlSdmaFence;
+    BOOL PendingServerSync;
+    PS4OGL_SYNC_POINT PendingSyncPoint;
     ULONG HwBatchFlags;
     BOOL HwBatchUseMvp;
     float HwBatchMvp[16];
@@ -462,39 +462,35 @@ typedef struct _PS4OGL_CONTEXT
     ULONGLONG SwTriangles;
 } PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
 
-/* Required by mesa/glfuncs.h extern declarations */
-extern void APIENTRY _mesa_CopyTexSubImage3D(
-    GLenum Target, GLint Level, GLint XOffset, GLint YOffset, GLint ZOffset,
-    GLint X, GLint Y, GLsizei Width, GLsizei Height);
-extern void APIENTRY _mesa_TexImage3D(
-    GLenum Target, GLint Level, GLint InternalFormat, GLsizei Width,
-    GLsizei Height, GLsizei Depth, GLint Border, GLenum Format, GLenum Type,
-    const GLvoid *Pixels);
-extern void APIENTRY _mesa_TexSubImage3D(
-    GLenum Target, GLint Level, GLint XOffset, GLint YOffset, GLint ZOffset,
-    GLsizei Width, GLsizei Height, GLsizei Depth, GLenum Format, GLenum Type,
-    const GLvoid *Pixels);
+static VOID
+Ps4OglUnsupportedDispatch(
+    _In_ LPCSTR Where)
+{
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_OPERATION, Where);
+}
 
 #define USE_GL_FUNC(Name, Prototype, Arguments, Offset, Stack) \
-    extern void APIENTRY _mesa_##Name Prototype;
+    static void APIENTRY Ps4OglUnsupported##Name Prototype \
+    { Ps4OglUnsupportedDispatch("gl" #Name); }
 #define USE_GL_FUNC_RET(Name, ReturnType, Prototype, Arguments, Offset, Stack) \
-    extern ReturnType APIENTRY _mesa_##Name Prototype;
+    static ReturnType APIENTRY Ps4OglUnsupported##Name Prototype \
+    { Ps4OglUnsupportedDispatch("gl" #Name); return (ReturnType)0; }
 #include "glfuncs.h"
 #undef USE_GL_FUNC_RET
 #undef USE_GL_FUNC
 
-static const PROC Ps4OglMesaDispatchEntries[] =
+static const PROC Ps4OglNativeDispatchEntries[] =
 {
 #define USE_GL_FUNC(Name, Prototype, Arguments, Offset, Stack) \
-    (PROC)_mesa_##Name,
+    (PROC)Ps4OglUnsupported##Name,
 #define USE_GL_FUNC_RET(Name, ReturnType, Prototype, Arguments, Offset, Stack) \
-    (PROC)_mesa_##Name,
+    (PROC)Ps4OglUnsupported##Name,
 #include "glfuncs.h"
 #undef USE_GL_FUNC_RET
 #undef USE_GL_FUNC
 };
 
-C_ASSERT(RTL_NUMBER_OF(Ps4OglMesaDispatchEntries) == PS4OGL_ICD_ENTRY_COUNT);
+C_ASSERT(RTL_NUMBER_OF(Ps4OglNativeDispatchEntries) == PS4OGL_ICD_ENTRY_COUNT);
 C_ASSERT(GLSL_GCN_DRAW_PS_TBL_FROM_VS_DW * sizeof(ULONG) == 0x300UL &&
          GLSL_GCN_DRAW_PS_TBL_FROM_VS_DW * sizeof(ULONG) >= PS4_3D_VS_TBL_SIZE);
 C_ASSERT(GLSL_GCN_MAX_SAMPLERS <= PS4_3D_MAX_PS_SRVS);
@@ -519,7 +515,6 @@ static const LPCSTR Ps4OglExtensionList[] =
     "GL_ARB_framebuffer_object",
     "GL_EXT_framebuffer_object",
     "GL_EXT_framebuffer_blit",
-    "GL_EXT_framebuffer_multisample",
     "GL_EXT_packed_depth_stencil",
     "GL_ARB_pixel_buffer_object",
     "GL_EXT_pixel_buffer_object",
@@ -543,8 +538,6 @@ static const LPCSTR Ps4OglExtensionList[] =
     "GL_ARB_instanced_arrays",
     "GL_ARB_draw_instanced",
     "GL_ARB_draw_buffers",
-    "GL_ARB_occlusion_query",
-    "GL_ARB_provoking_vertex",
     "GL_ARB_color_buffer_float",
     "GL_ARB_shader_objects",
     "GL_ARB_vertex_shader",
@@ -555,7 +548,6 @@ static const LPCSTR Ps4OglExtensionList[] =
     "GL_ARB_depth_clamp",
     "GL_ARB_fragment_coord_conventions",
     "GL_ARB_explicit_attrib_location",
-    "GL_ARB_blend_func_extended",
     "GL_ARB_framebuffer_sRGB",
     "GL_EXT_framebuffer_sRGB",
     "GL_EXT_texture_sRGB",
@@ -576,7 +568,6 @@ static const CHAR Ps4OglExtensionsString[] =
     "GL_ARB_framebuffer_object "
     "GL_EXT_framebuffer_object "
     "GL_EXT_framebuffer_blit "
-    "GL_EXT_framebuffer_multisample "
     "GL_EXT_packed_depth_stencil "
     "GL_ARB_pixel_buffer_object "
     "GL_EXT_pixel_buffer_object "
@@ -600,8 +591,6 @@ static const CHAR Ps4OglExtensionsString[] =
     "GL_ARB_instanced_arrays "
     "GL_ARB_draw_instanced "
     "GL_ARB_draw_buffers "
-    "GL_ARB_occlusion_query "
-    "GL_ARB_provoking_vertex "
     "GL_ARB_color_buffer_float "
     "GL_ARB_shader_objects "
     "GL_ARB_vertex_shader "
@@ -612,7 +601,6 @@ static const CHAR Ps4OglExtensionsString[] =
     "GL_ARB_depth_clamp "
     "GL_ARB_fragment_coord_conventions "
     "GL_ARB_explicit_attrib_location "
-    "GL_ARB_blend_func_extended "
     "GL_ARB_framebuffer_sRGB "
     "GL_EXT_framebuffer_sRGB "
     "GL_EXT_texture_sRGB "
@@ -637,10 +625,10 @@ static const CHAR Ps4OglWglExtensionsString[] =
     "WGL_ARB_pbuffer "
     "WGL_EXT_swap_control";
 
-static VOID Ps4OglSetupDriver(_Inout_ GLcontext *Mesa);
 static BOOL Ps4OglFlushHwBatch(_Inout_ PPS4OGL_CONTEXT Context, _In_ BOOL WaitIdle);
 static VOID Ps4OglSyncHwToBackBuffer(_Inout_ PPS4OGL_CONTEXT Context);
 static BOOL Ps4OglIsFrontDrawBuffer(_In_ const PS4OGL_CONTEXT *Context);
+static BOOL Ps4OglSatisfyQueuedSync(_Inout_ PPS4OGL_CONTEXT Context);
 
 static __inline ULONG
 Ps4OglPackArgb(
@@ -702,11 +690,11 @@ Ps4OglCurrentContext(VOID)
     return Context;
 }
 
-GLcontext *
-gl_get_thread_context(VOID)
+PPS4OGL_NATIVE_STATE
+Ps4OglGetCurrentNativeState(VOID)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    return Context != NULL ? Context->MesaContext : NULL;
+    return Context != NULL ? &Context->Native : NULL;
 }
 
 static VOID
@@ -1559,13 +1547,12 @@ Ps4OglRefreshDrawableForHdcEx(
         Context->CachedDrawableHdc == EffectiveHdc)
     {
         BOOL ViewportMatches = TRUE;
-        if (Context->MesaContext != NULL &&
-            (Context->FboState == NULL || Ps4OglFboGetDrawBinding(Context->FboState) == 0u))
+        if (Context->FboState == NULL || Ps4OglFboGetDrawBinding(Context->FboState) == 0u)
         {
-            if (Context->MesaContext->Viewport.X != 0 ||
-                Context->MesaContext->Viewport.Y != 0 ||
-                (ULONG)Context->MesaContext->Viewport.Width != Context->Width ||
-                (ULONG)Context->MesaContext->Viewport.Height != Context->Height)
+            if (Context->Native.Viewport.X != 0 ||
+                Context->Native.Viewport.Y != 0 ||
+                (ULONG)Context->Native.Viewport.Width != Context->Width ||
+                (ULONG)Context->Native.Viewport.Height != Context->Height)
             {
                 ViewportMatches = FALSE;
             }
@@ -1588,8 +1575,7 @@ Ps4OglRefreshDrawableForHdcEx(
     }
     if (!Ps4OglResizeBackBuffer(Context, W, H))
         return FALSE;
-    if (Context->MesaContext != NULL)
-        gl_ResizeBuffersMESA(Context->MesaContext);
+    Ps4OglNativeEnsureDepthBuffer(&Context->Native, W, H);
     Context->CachedDrawableHdc = EffectiveHdc;
     Context->CachedDrawableTickMs = GetTickCount();
     Context->CachedDrawableValid = TRUE;
@@ -1674,30 +1660,30 @@ Ps4OglUploadBackBufferToBo(PPS4OGL_CONTEXT Context)
 
 static __inline ULONG
 Ps4OglGetColorWriteMask(
-    _In_opt_ const GLcontext *Mesa)
+    _In_opt_ const PS4OGL_NATIVE_STATE *State)
 {
     ULONG Mask = 0;
-    if (Mesa == NULL || Mesa->Color.ColorMask == 0x0Fu)
+    if (State == NULL || State->Color.ColorMask == 0x0Fu)
         return 0xFFFFFFFFu;
-    if (Mesa->Color.ColorMask & 0x8u) Mask |= 0x00FF0000u; /* R */
-    if (Mesa->Color.ColorMask & 0x4u) Mask |= 0x0000FF00u; /* G */
-    if (Mesa->Color.ColorMask & 0x2u) Mask |= 0x000000FFu; /* B */
-    if (Mesa->Color.ColorMask & 0x1u) Mask |= 0xFF000000u; /* A */
+    if (State->Color.ColorMask & 0x8u) Mask |= 0x00FF0000u; /* R */
+    if (State->Color.ColorMask & 0x4u) Mask |= 0x0000FF00u; /* G */
+    if (State->Color.ColorMask & 0x2u) Mask |= 0x000000FFu; /* B */
+    if (State->Color.ColorMask & 0x1u) Mask |= 0xFF000000u; /* A */
     return Mask;
 }
 
-/* Convert Mesa RGBA mask (bit3=R..bit0=A) to GFX7 CB_TARGET_MASK (bit0=R..bit3=A). */
+/* Convert GL RGBA mask (bit3=R..bit0=A) to GFX7 CB_TARGET_MASK (bit0=R..bit3=A). */
 static __inline ULONG
 Ps4OglGetHwColorMask(
-    _In_opt_ const GLcontext *Mesa)
+    _In_opt_ const PS4OGL_NATIVE_STATE *State)
 {
     ULONG Mask = 0;
-    if (Mesa == NULL || Mesa->Color.ColorMask == 0x0Fu)
+    if (State == NULL || State->Color.ColorMask == 0x0Fu)
         return 0x0Fu;
-    if (Mesa->Color.ColorMask & 0x8u) Mask |= 0x1u; /* R */
-    if (Mesa->Color.ColorMask & 0x4u) Mask |= 0x2u; /* G */
-    if (Mesa->Color.ColorMask & 0x2u) Mask |= 0x4u; /* B */
-    if (Mesa->Color.ColorMask & 0x1u) Mask |= 0x8u; /* A */
+    if (State->Color.ColorMask & 0x8u) Mask |= 0x1u; /* R */
+    if (State->Color.ColorMask & 0x4u) Mask |= 0x2u; /* G */
+    if (State->Color.ColorMask & 0x2u) Mask |= 0x4u; /* B */
+    if (State->Color.ColorMask & 0x1u) Mask |= 0x8u; /* A */
     return Mask;
 }
 
@@ -1884,6 +1870,7 @@ Ps4OglEvalBlendFactor(
     _In_ GLenum Factor,
     _In_ float Sr, _In_ float Sg, _In_ float Sb, _In_ float Sa,
     _In_ float Dr, _In_ float Dg, _In_ float Db, _In_ float Da,
+    _In_reads_(4) const GLfloat BlendColor[4],
     _Out_ float *Fr, _Out_ float *Fg, _Out_ float *Fb, _Out_ float *Fa)
 {
     switch (Factor)
@@ -1925,9 +1912,43 @@ Ps4OglEvalBlendFactor(
             *Fa = 1.0f;
             break;
         }
+        case GL_CONSTANT_COLOR:
+            *Fr = BlendColor[0]; *Fg = BlendColor[1]; *Fb = BlendColor[2]; *Fa = BlendColor[3];
+            break;
+        case GL_ONE_MINUS_CONSTANT_COLOR:
+            *Fr = 1.0f - BlendColor[0]; *Fg = 1.0f - BlendColor[1];
+            *Fb = 1.0f - BlendColor[2]; *Fa = 1.0f - BlendColor[3];
+            break;
+        case GL_CONSTANT_ALPHA:
+            *Fr = *Fg = *Fb = *Fa = BlendColor[3];
+            break;
+        case GL_ONE_MINUS_CONSTANT_ALPHA:
+            *Fr = *Fg = *Fb = *Fa = 1.0f - BlendColor[3];
+            break;
         default:
             *Fr = *Fg = *Fb = *Fa = 1.0f;
             break;
+    }
+}
+
+static __inline float
+Ps4OglBlendChannel(
+    _In_ GLenum Equation,
+    _In_ float Source,
+    _In_ float Destination,
+    _In_ float SourceFactor,
+    _In_ float DestinationFactor)
+{
+    switch (Equation)
+    {
+        case GL_MIN: return min(Source, Destination);
+        case GL_MAX: return max(Source, Destination);
+        case GL_FUNC_SUBTRACT:
+            return Source * SourceFactor - Destination * DestinationFactor;
+        case GL_FUNC_REVERSE_SUBTRACT:
+            return Destination * DestinationFactor - Source * SourceFactor;
+        default:
+            return Source * SourceFactor + Destination * DestinationFactor;
     }
 }
 
@@ -1959,7 +1980,7 @@ Ps4OglSoftwareRasterizeClipTriangle(
     _In_ const PS4GPU_VERTEX *InV2,
     _In_ BOOL ForceAlphaBlend)
 {
-    GLcontext *Mesa = Context->MesaContext;
+    PPS4OGL_NATIVE_STATE Native;
     PS4GPU_VERTEX PolyA[9];
     PS4GPU_VERTEX PolyB[9];
     ULONG PolyCount;
@@ -1974,6 +1995,8 @@ Ps4OglSoftwareRasterizeClipTriangle(
     BOOL UseBlend = ForceAlphaBlend;
     GLenum BlendSrc = GL_SRC_ALPHA;
     GLenum BlendDst = GL_ONE_MINUS_SRC_ALPHA;
+    GLenum BlendSrcAlpha = GL_SRC_ALPHA;
+    GLenum BlendDstAlpha = GL_ONE_MINUS_SRC_ALPHA;
     INT ClipMinX = 0;
     INT ClipMinY = 0;
     INT ClipMaxX;
@@ -1981,54 +2004,47 @@ Ps4OglSoftwareRasterizeClipTriangle(
 
     if (Context->BackBuffer == NULL || Context->Width == 0 || Context->Height == 0)
         return;
+    Native = &Context->Native;
 
     ClipMaxX = (INT)Context->Width - 1;
     ClipMaxY = (INT)Context->Height - 1;
 
-    WriteMask = Ps4OglGetColorWriteMask(Mesa);
+    WriteMask = Ps4OglGetColorWriteMask(Native);
 
-    if (Mesa != NULL)
+    if (Native->Scissor.Enabled)
     {
-        if (Mesa->Scissor.Enabled)
-        {
-            INT Sx0 = Mesa->Scissor.X;
-            INT Sy0 = Mesa->Scissor.Y;
-            LONGLONG Sx1 = (LONGLONG)Sx0 + Mesa->Scissor.Width - 1;
-            LONGLONG Sy1 = (LONGLONG)Sy0 + Mesa->Scissor.Height - 1;
-            if (Sx0 > ClipMinX) ClipMinX = Sx0;
-            if (Sy0 > ClipMinY) ClipMinY = Sy0;
-            if (ClipMinX > min(Sx1, ClipMaxX) || ClipMinY > min(Sy1, ClipMaxY))
-                return;
-            if (Sx1 < ClipMaxX) ClipMaxX = (INT)Sx1;
-            if (Sy1 < ClipMaxY) ClipMaxY = (INT)Sy1;
-        }
+        INT Sx0 = Native->Scissor.X;
+        INT Sy0 = Native->Scissor.Y;
+        LONGLONG Sx1 = (LONGLONG)Sx0 + Native->Scissor.Width - 1;
+        LONGLONG Sy1 = (LONGLONG)Sy0 + Native->Scissor.Height - 1;
+        if (Sx0 > ClipMinX) ClipMinX = Sx0;
+        if (Sy0 > ClipMinY) ClipMinY = Sy0;
+        if (ClipMinX > min(Sx1, ClipMaxX) || ClipMinY > min(Sy1, ClipMaxY))
+            return;
+        if (Sx1 < ClipMaxX) ClipMaxX = (INT)Sx1;
+        if (Sy1 < ClipMaxY) ClipMaxY = (INT)Sy1;
+    }
 
-        if (Mesa->Depth.Test)
+    if (Native->Depth.Test)
+    {
+        if (Ps4OglNativeEnsureDepthBuffer(Native, Context->Width, Context->Height))
         {
-            if (Mesa->Buffer != NULL && Mesa->Buffer->Depth == NULL &&
-                Mesa->Visual != NULL && Mesa->Visual->DepthBits > 0)
-            {
-                gl_alloc_depth_buffer(Mesa);
-            }
-            if (Mesa->Buffer != NULL && Mesa->Buffer->Depth != NULL &&
-                Mesa->Buffer->Width == (GLint)Context->Width &&
-                Mesa->Buffer->Height == (GLint)Context->Height)
-            {
-                UseDepth = TRUE;
-                DepthWrite = Mesa->Depth.Mask ? TRUE : FALSE;
-                DepthFunc = Mesa->Depth.Func;
-                DepthNear = Mesa->Viewport.Near;
-                DepthFar = Mesa->Viewport.Far;
-                DepthBuf = Mesa->Buffer->Depth;
-            }
+            UseDepth = TRUE;
+            DepthWrite = Native->Depth.Mask ? TRUE : FALSE;
+            DepthFunc = Native->Depth.Func;
+            DepthNear = (float)Native->Viewport.Near;
+            DepthFar = (float)Native->Viewport.Far;
+            DepthBuf = Native->Depth.Buffer;
         }
+    }
 
-        if (Mesa->Color.BlendEnabled)
-        {
-            UseBlend = TRUE;
-            BlendSrc = Mesa->Color.BlendSrc;
-            BlendDst = Mesa->Color.BlendDst;
-        }
+    if (Native->Color.BlendEnabled)
+    {
+        UseBlend = TRUE;
+        BlendSrc = Native->Color.BlendSrc;
+        BlendDst = Native->Color.BlendDst;
+        BlendSrcAlpha = Native->Color.BlendSrcAlpha;
+        BlendDstAlpha = Native->Color.BlendDstAlpha;
     }
 
     if (WriteMask == 0 && (!UseDepth || !DepthWrite))
@@ -2084,12 +2100,12 @@ Ps4OglSoftwareRasterizeClipTriangle(
         if (fabsf(Area) < 1e-5f)
             continue;
 
-        if (Mesa != NULL && Mesa->Polygon.CullFlag)
+        if (Native->Polygon.CullFlag)
         {
-            BOOL IsFront = (Mesa->Polygon.FrontFace == GL_CW) ? (Area < 0.0f) : (Area > 0.0f);
-            if (Mesa->Polygon.CullFaceMode == GL_FRONT_AND_BACK ||
-                (Mesa->Polygon.CullFaceMode == GL_BACK && !IsFront) ||
-                (Mesa->Polygon.CullFaceMode == GL_FRONT && IsFront))
+            BOOL IsFront = (Native->Polygon.FrontFace == GL_CW) ? (Area < 0.0f) : (Area > 0.0f);
+            if (Native->Polygon.CullFaceMode == GL_FRONT_AND_BACK ||
+                (Native->Polygon.CullFaceMode == GL_BACK && !IsFront) ||
+                (Native->Polygon.CullFaceMode == GL_FRONT && IsFront))
             {
                 continue;
             }
@@ -2171,15 +2187,28 @@ Ps4OglSoftwareRasterizeClipTriangle(
                         float Da = (float)((DstPx >> 24) & 0xFFu) / 255.0f;
                         float Sfr, Sfg, Sfb, Sfa;
                         float Dfr, Dfg, Dfb, Dfa;
+                        float SrA[4], DrA[4];
 
                         Ps4OglEvalBlendFactor(BlendSrc, R, G, B, A, Dr, Dg, Db, Da,
+                                              Native->Color.BlendColor,
                                               &Sfr, &Sfg, &Sfb, &Sfa);
                         Ps4OglEvalBlendFactor(BlendDst, R, G, B, A, Dr, Dg, Db, Da,
+                                              Native->Color.BlendColor,
                                               &Dfr, &Dfg, &Dfb, &Dfa);
-                        R = R * Sfr + Dr * Dfr;
-                        G = G * Sfg + Dg * Dfg;
-                        B = B * Sfb + Db * Dfb;
-                        A = A * Sfa + Da * Dfa;
+                        Ps4OglEvalBlendFactor(BlendSrcAlpha, R, G, B, A, Dr, Dg, Db, Da,
+                                              Native->Color.BlendColor,
+                                              &SrA[0], &SrA[1], &SrA[2], &Sfa);
+                        Ps4OglEvalBlendFactor(BlendDstAlpha, R, G, B, A, Dr, Dg, Db, Da,
+                                              Native->Color.BlendColor,
+                                              &DrA[0], &DrA[1], &DrA[2], &Dfa);
+                        R = Ps4OglBlendChannel(Native->Color.BlendEquationRgb,
+                                               R, Dr, Sfr, Dfr);
+                        G = Ps4OglBlendChannel(Native->Color.BlendEquationRgb,
+                                               G, Dg, Sfg, Dfg);
+                        B = Ps4OglBlendChannel(Native->Color.BlendEquationRgb,
+                                               B, Db, Sfb, Dfb);
+                        A = Ps4OglBlendChannel(Native->Color.BlendEquationAlpha,
+                                               A, Da, Sfa, Dfa);
                     }
 
                     OutPx = Ps4OglPackArgb(Ps4OglFloatToByte(R),
@@ -2231,18 +2260,18 @@ Ps4OglApplyViewportToClip(
     _In_ const PS4OGL_CONTEXT *Context,
     _Inout_ PPS4GPU_VERTEX V)
 {
-    GLcontext *Mesa = Context->MesaContext;
+    const PS4OGL_NATIVE_STATE *Native = &Context->Native;
     GLint Vx, Vy;
     GLsizei Vw, Vh;
     float W, H, Sx, Sy, Tx, Ty;
 
-    if (Mesa == NULL || Context->Width == 0 || Context->Height == 0)
+    if (Context->Width == 0 || Context->Height == 0)
         return;
 
-    Vx = Mesa->Viewport.X;
-    Vy = Mesa->Viewport.Y;
-    Vw = Mesa->Viewport.Width;
-    Vh = Mesa->Viewport.Height;
+    Vx = Native->Viewport.X;
+    Vy = Native->Viewport.Y;
+    Vw = Native->Viewport.Width;
+    Vh = Native->Viewport.Height;
     if (Vw <= 0 || Vh <= 0)
         return;
 
@@ -2305,22 +2334,22 @@ Ps4OglFoldViewportIntoMvp(
     _In_reads_(16) const float *InMvp,
     _Out_writes_(16) float *OutMvp)
 {
-    GLcontext *Mesa = Context->MesaContext;
+    const PS4OGL_NATIVE_STATE *Native = &Context->Native;
     GLint Vx, Vy;
     GLsizei Vw, Vh;
     float W, H, Sx, Sy, Tx, Ty;
     ULONG Col;
 
-    if (Mesa == NULL || Context->Width == 0 || Context->Height == 0)
+    if (Context->Width == 0 || Context->Height == 0)
     {
         CopyMemory(OutMvp, InMvp, 16u * sizeof(float));
         return;
     }
 
-    Vx = Mesa->Viewport.X;
-    Vy = Mesa->Viewport.Y;
-    Vw = Mesa->Viewport.Width;
-    Vh = Mesa->Viewport.Height;
+    Vx = Native->Viewport.X;
+    Vy = Native->Viewport.Y;
+    Vw = Native->Viewport.Width;
+    Vh = Native->Viewport.Height;
     if (Vw <= 0 || Vh <= 0 ||
         (Vx == 0 && Vy == 0 &&
          (ULONG)Vw == Context->Width &&
@@ -2462,6 +2491,9 @@ Ps4OglFlushHwBatch(
         }
         return TRUE;
     }
+
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
 
     if (!Context->HasHwGfx3d || !Ps4OglEnsureTargetBo(Context))
     {
@@ -3771,6 +3803,8 @@ Ps4OglPresentEx(
 
     if (Context == NULL || TargetHdc == NULL)
         return FALSE;
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
 
     if (!Ps4OglRefreshDrawableForHdc(Context, TargetHdc))
         return FALSE;
@@ -3873,8 +3907,9 @@ Ps4OglMaybePresentFrontBuffer(
     {
         if (Ps4OglPresentFrontColor(Context))
             Context->FrontColorDirty = FALSE;
-        else if (Context->MesaContext)
-            gl_error(Context->MesaContext, GL_INVALID_OPERATION, "default front buffer present");
+        else
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION,
+                                  "default front buffer present");
         return;
     }
     if (Ps4OglFboDrawsFrontColor(Context->FboState) ||
@@ -3891,7 +3926,7 @@ Ps4OglMaybePresentFrontBuffer(
 
 static BOOL
 Ps4OglGetHwDrawFlags(
-    _In_opt_ const GLcontext *Mesa,
+    _In_opt_ const PS4OGL_NATIVE_STATE *State,
     _In_ BOOL IsGl3,
     _Out_opt_ PULONG OutFlags)
 {
@@ -3899,21 +3934,26 @@ Ps4OglGetHwDrawFlags(
 
     if (OutFlags != NULL)
         *OutFlags = 0;
-    if (Mesa == NULL)
+    if (State == NULL)
         return FALSE;
-    if (Mesa->RenderMode != GL_RENDER)
+    if (State->RenderMode != GL_RENDER || State->InsideDisplayList)
         return FALSE;
-    if (Mesa->CompileFlag)
+    if (State->Color.DrawBuffer != GL_BACK && State->Color.DrawBuffer != GL_FRONT)
         return FALSE;
-    if (Mesa->Color.DrawBuffer != GL_BACK && Mesa->Color.DrawBuffer != GL_FRONT)
-        return FALSE;
-    if (Mesa->Color.ColorMask != 0x0Fu)
+    if (State->Color.ColorMask != 0x0Fu)
         return FALSE;
 
-    if (Mesa->Color.BlendEnabled)
+    if (State->Color.BlendEnabled)
     {
-        if (Mesa->Color.BlendSrc == GL_SRC_ALPHA &&
-            Mesa->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
+        if (State->Color.BlendEquationRgb != GL_FUNC_ADD ||
+            State->Color.BlendEquationAlpha != GL_FUNC_ADD ||
+            State->Color.BlendSrcAlpha != State->Color.BlendSrc ||
+            State->Color.BlendDstAlpha != State->Color.BlendDst)
+        {
+            return FALSE;
+        }
+        if (State->Color.BlendSrc == GL_SRC_ALPHA &&
+            State->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
         {
             Flags |= PS4GPU_DRAW_FLAG_ALPHA_BLEND;
         }
@@ -3923,36 +3963,35 @@ Ps4OglGetHwDrawFlags(
         }
     }
 
-    if (Mesa->Color.AlphaEnabled ||
-        Mesa->Color.ColorLogicOpEnabled ||
-        Mesa->Color.IndexLogicOpEnabled)
+    if (State->Color.AlphaEnabled ||
+        State->Color.ColorLogicOpEnabled ||
+        State->Color.IndexLogicOpEnabled)
     {
         return FALSE;
     }
 
-    if (Mesa->Depth.Test ||
-        Mesa->Stencil.Enabled ||
-        Mesa->Scissor.Enabled ||
-        Mesa->Transform.AnyClip)
+    if (State->Depth.Test ||
+        State->Stencil.Enabled ||
+        State->Scissor.Enabled ||
+        State->Transform.AnyClip)
     {
         return FALSE;
     }
 
     if (!IsGl3)
     {
-        if (Mesa->Texture.Enabled ||
-            Mesa->Light.Enabled ||
-            Mesa->Fog.Enabled)
+        if (State->Light.Enabled ||
+            State->Fog.Enabled)
         {
             return FALSE;
         }
     }
 
-    if (Mesa->Polygon.CullFlag ||
-        Mesa->Polygon.Unfilled ||
-        Mesa->Polygon.OffsetAny ||
-        Mesa->Polygon.SmoothFlag ||
-        Mesa->Polygon.StippleFlag)
+    if (State->Polygon.CullFlag ||
+        State->Polygon.Unfilled ||
+        State->Polygon.OffsetAny ||
+        State->Polygon.SmoothFlag ||
+        State->Polygon.StippleFlag)
     {
         return FALSE;
     }
@@ -3963,25 +4002,18 @@ Ps4OglGetHwDrawFlags(
 }
 
 static BOOL
-Ps4OglHwStateSupported(
-    _In_ const GLcontext *Mesa)
-{
-    return Ps4OglGetHwDrawFlags(Mesa, FALSE, NULL);
-}
-
-static BOOL
 Ps4OglNeedsViewportTransform(
     _In_ const PS4OGL_CONTEXT *Context)
 {
-    GLcontext *Mesa = Context->MesaContext;
-    if (Mesa == NULL || Context->Width == 0 || Context->Height == 0)
+    const PS4OGL_NATIVE_STATE *Native = &Context->Native;
+    if (Context->Width == 0 || Context->Height == 0)
         return FALSE;
-    if (Mesa->Viewport.Width <= 0 || Mesa->Viewport.Height <= 0)
+    if (Native->Viewport.Width <= 0 || Native->Viewport.Height <= 0)
         return FALSE;
-    return !(Mesa->Viewport.X == 0 &&
-             Mesa->Viewport.Y == 0 &&
-             (ULONG)Mesa->Viewport.Width == Context->Width &&
-             (ULONG)Mesa->Viewport.Height == Context->Height);
+    return !(Native->Viewport.X == 0 &&
+             Native->Viewport.Y == 0 &&
+             (ULONG)Native->Viewport.Width == Context->Width &&
+             (ULONG)Native->Viewport.Height == Context->Height);
 }
 
 static PPS4GPU_VERTEX
@@ -4001,6 +4033,8 @@ Ps4OglBeginHwDrawVertices(
         *OutGpuMvpActive = FALSE;
 
     if (Context == NULL || VertexCount < 3u)
+        return NULL;
+    if (!Ps4OglSatisfyQueuedSync(Context))
         return NULL;
 
     Context->PendingDraw.Active = FALSE;
@@ -4250,11 +4284,8 @@ Ps4OglBeginClipVerticesEx(
     if (Context == NULL || VertexCount < 3u)
         return NULL;
 
-    if (Context->MesaContext != NULL && Context->MesaContext->NewState)
-        gl_update_state(Context->MesaContext);
-
     UseHw = Context->HasHwGfx3d &&
-            Ps4OglGetHwDrawFlags(Context->MesaContext, TRUE, &DesiredFlags);
+            Ps4OglGetHwDrawFlags(&Context->Native, TRUE, &DesiredFlags);
 
     return Ps4OglBeginHwDrawVertices(Context,
                                      VertexCount,
@@ -4368,7 +4399,9 @@ Ps4OglFboHost_GetDefaultFb(
     OutDesc->Height = Context->TargetBoHeight;
     OutDesc->PitchPixels = Context->TargetBoPitchPixels;
     OutDesc->IsDefaultFb = TRUE;
-    OutDesc->InternalFormat = Context->CoreProfile ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+    OutDesc->InternalFormat = Ps4OglIsFramebufferSrgbEnabled()
+        ? GL_SRGB8_ALPHA8
+        : GL_RGBA8;
     if (Context->ActiveTargetSlot < Context->TargetRingCount)
     {
         const PS4OGL_TARGET_SLOT *Slot = &Context->TargetRing[Context->ActiveTargetSlot];
@@ -4453,7 +4486,9 @@ Ps4OglFboHost_GetFrontColorReadback(
     ZeroMemory(Desc, sizeof(*Desc));
     Desc->Width = Context->Width;
     Desc->Height = Context->Height;
-    Desc->InternalFormat = GL_SRGB8_ALPHA8;
+    Desc->InternalFormat = Ps4OglIsFramebufferSrgbEnabled()
+        ? GL_SRGB8_ALPHA8
+        : GL_RGBA8;
     Desc->IsDefaultFb = TRUE;
     *Pixels = NULL;
     if (!Ps4OglFrontColorMatchesDrawable(Context))
@@ -4781,19 +4816,18 @@ Ps4OglHandleDefaultDepthClear(
     _In_ GLfloat DepthVal,
     _In_ GLuint StencilVal)
 {
-    GLcontext *Mesa;
+    PPS4OGL_NATIVE_STATE Native;
     BOOL UseScissor = FALSE;
     LONG ScLeft = 0, ScTop = 0, ScRight = 0, ScBottom = 0;
     PS4OGL_HW_SURFACE_DESC DefDesc;
 
     if (Context == NULL || !Context->HasHwGfx3d || Context->KmtDevice == NULL)
         return;
+    Native = &Context->Native;
 
-    Mesa = Context->MesaContext;
-    if (Mesa != NULL)
     {
-        UCHAR StencilMask = (UCHAR)Mesa->Stencil.WriteMask;
-        if (ClearDepth && !Mesa->Depth.Mask)
+        UCHAR StencilMask = (UCHAR)Native->Stencil.WriteMask;
+        if (ClearDepth && !Native->Depth.Mask)
             ClearDepth = FALSE;
         if (ClearStencil && StencilMask == 0u)
             ClearStencil = FALSE;
@@ -4805,12 +4839,12 @@ Ps4OglHandleDefaultDepthClear(
                 goto failed;
             Right = DefDesc.Width;
             Bottom = DefDesc.Height;
-            if (Mesa->Scissor.Enabled)
+            if (Native->Scissor.Enabled)
             {
-                Left = max(0, Mesa->Scissor.X);
-                Right = min(Right, (LONGLONG)Mesa->Scissor.X + Mesa->Scissor.Width);
-                Top = max(0, Bottom - ((LONGLONG)Mesa->Scissor.Y + Mesa->Scissor.Height));
-                Bottom = min(Bottom, Bottom - (LONGLONG)Mesa->Scissor.Y);
+                Left = max(0, Native->Scissor.X);
+                Right = min(Right, (LONGLONG)Native->Scissor.X + Native->Scissor.Width);
+                Top = max(0, Bottom - ((LONGLONG)Native->Scissor.Y + Native->Scissor.Height));
+                Bottom = min(Bottom, Bottom - (LONGLONG)Native->Scissor.Y);
             }
             if (Left < Right && Top < Bottom)
             {
@@ -4819,7 +4853,7 @@ Ps4OglHandleDefaultDepthClear(
                             (UCHAR)StencilVal, StencilMask);
                 if (Error != GL_NO_ERROR)
                 {
-                    gl_error(Mesa, Error, "default stencil clear");
+                    Ps4OglNativeSetError(Native, Error, "default stencil clear");
                     return;
                 }
             }
@@ -4827,7 +4861,7 @@ Ps4OglHandleDefaultDepthClear(
         }
         if (!ClearDepth && !ClearStencil)
             return;
-        if (Mesa->Scissor.Enabled)
+        if (Native->Scissor.Enabled)
             UseScissor = TRUE;
     }
 
@@ -4858,12 +4892,12 @@ Ps4OglHandleDefaultDepthClear(
         goto failed;
     }
 
-    if (UseScissor && Mesa != NULL)
+    if (UseScissor)
     {
-        LONGLONG X0 = Mesa->Scissor.X;
-        LONGLONG Y0 = Mesa->Scissor.Y;
-        LONGLONG X1 = X0 + Mesa->Scissor.Width;
-        LONGLONG Y1 = Y0 + Mesa->Scissor.Height;
+        LONGLONG X0 = Native->Scissor.X;
+        LONGLONG Y0 = Native->Scissor.Y;
+        LONGLONG X1 = X0 + Native->Scissor.Width;
+        LONGLONG Y1 = Y0 + Native->Scissor.Height;
 
         if (X0 < 0) X0 = 0;
         if (Y0 < 0) Y0 = 0;
@@ -4903,8 +4937,8 @@ Ps4OglHandleDefaultDepthClear(
     return;
 
 failed:
-    if (Context->CoreProfile && Mesa != NULL)
-        gl_error(Mesa, GL_INVALID_OPERATION, "default depth/stencil clear");
+    if (Context->CoreProfile)
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "default depth/stencil clear");
 }
 
 static VOID
@@ -4916,8 +4950,8 @@ Ps4OglFboHost_GetClearColor(
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
 
     *OutArgb = Context != NULL ? Context->ClearColorArgb : 0xFF000000u;
-    if (Context && Context->MesaContext)
-        memcpy(OutLinear, Context->MesaContext->Color.ClearColor, 4u * sizeof(GLfloat));
+    if (Context)
+        memcpy(OutLinear, Context->Native.Color.ClearColor, 4u * sizeof(GLfloat));
     else
         ZeroMemory(OutLinear, 4u * sizeof(GLfloat));
 }
@@ -4931,16 +4965,16 @@ Ps4OglFboHost_GetClearDepthStencil(
     _Out_ ULONG *OutStencilWriteMask)
 {
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
-    GLcontext *Mesa = (Context != NULL) ? Context->MesaContext : NULL;
+    PPS4OGL_NATIVE_STATE Native = Context != NULL ? &Context->Native : NULL;
 
     if (OutDepth != NULL)
-        *OutDepth = (Mesa != NULL) ? (GLfloat)Mesa->Depth.Clear : 1.0f;
+        *OutDepth = (Native != NULL) ? (GLfloat)Native->Depth.Clear : 1.0f;
     if (OutStencil != NULL)
-        *OutStencil = (Mesa != NULL) ? (GLuint)(Mesa->Stencil.Clear & 0xFFu) : 0u;
+        *OutStencil = (Native != NULL) ? (GLuint)(Native->Stencil.Clear & 0xFFu) : 0u;
     if (OutDepthMask != NULL)
-        *OutDepthMask = (Mesa != NULL) ? (Mesa->Depth.Mask != GL_FALSE) : TRUE;
+        *OutDepthMask = (Native != NULL) ? (Native->Depth.Mask != GL_FALSE) : TRUE;
     if (OutStencilWriteMask != NULL)
-        *OutStencilWriteMask = (Mesa != NULL) ? (ULONG)(Mesa->Stencil.WriteMask & 0xFFu) : 0xFFu;
+        *OutStencilWriteMask = (Native != NULL) ? (ULONG)(Native->Stencil.WriteMask & 0xFFu) : 0xFFu;
 }
 
 static VOID
@@ -4965,12 +4999,12 @@ Ps4OglFboHost_GetViewport(
     _Out_ GLsizei *OutH)
 {
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
-    if (Context != NULL && Context->MesaContext != NULL)
+    if (Context != NULL)
     {
-        *OutX = Context->MesaContext->Viewport.X;
-        *OutY = Context->MesaContext->Viewport.Y;
-        *OutW = Context->MesaContext->Viewport.Width;
-        *OutH = Context->MesaContext->Viewport.Height;
+        *OutX = Context->Native.Viewport.X;
+        *OutY = Context->Native.Viewport.Y;
+        *OutW = Context->Native.Viewport.Width;
+        *OutH = Context->Native.Viewport.Height;
     }
     else
     {
@@ -4990,12 +5024,12 @@ Ps4OglFboHost_GetScissor(
     _Out_ GLsizei *OutH)
 {
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
-    if (Context != NULL && Context->MesaContext != NULL && Context->MesaContext->Scissor.Enabled)
+    if (Context != NULL && Context->Native.Scissor.Enabled)
     {
-        *OutX = Context->MesaContext->Scissor.X;
-        *OutY = Context->MesaContext->Scissor.Y;
-        *OutW = Context->MesaContext->Scissor.Width;
-        *OutH = Context->MesaContext->Scissor.Height;
+        *OutX = Context->Native.Scissor.X;
+        *OutY = Context->Native.Scissor.Y;
+        *OutW = Context->Native.Scissor.Width;
+        *OutH = Context->Native.Scissor.Height;
         return TRUE;
     }
     *OutX = 0;
@@ -5013,7 +5047,7 @@ Ps4OglFboHost_GetColorMask(
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
     if (Context != NULL && Context->HasIndexedColorMasks && Index != 0u)
         return Context->ExtraColorMasks[Index - 1u];
-    return Ps4OglGetHwColorMask(Context != NULL ? Context->MesaContext : NULL);
+    return Ps4OglGetHwColorMask(Context != NULL ? &Context->Native : NULL);
 }
 
 ULONG
@@ -5050,8 +5084,15 @@ static VOID
 Ps4OglFboHost_SetError(PVOID Ctx, GLenum Error, LPCSTR Where)
 {
     PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
-    if (Context != NULL && Context->MesaContext != NULL)
-        gl_error(Context->MesaContext, Error, Where);
+    if (Context != NULL)
+        Ps4OglNativeSetError(&Context->Native, Error, Where);
+}
+
+static BOOL
+Ps4OglFboHost_SatisfyServerSync(PVOID Ctx)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
+    return Context != NULL && Ps4OglSatisfyQueuedSync(Context);
 }
 
 static BOOL
@@ -5084,6 +5125,8 @@ Ps4OglFboHost_SubmitQuadEx2(
     {
         return FALSE;
     }
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
 
     if (Dst->IsDefaultFb)
     {
@@ -5312,42 +5355,93 @@ Ps4OglWaitSyncPoint(
 }
 
 BOOL
+Ps4OglQueueSyncPoint(
+    _In_ const PS4OGL_SYNC_POINT *Point)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    if (Context == NULL || Point == NULL)
+        return FALSE;
+    if (Context->PendingServerSync)
+    {
+        if (Point->GfxFence > Context->PendingSyncPoint.GfxFence)
+            Context->PendingSyncPoint.GfxFence = Point->GfxFence;
+        if (Point->SdmaFence > Context->PendingSyncPoint.SdmaFence)
+            Context->PendingSyncPoint.SdmaFence = Point->SdmaFence;
+    }
+    else
+        Context->PendingSyncPoint = *Point;
+    Context->PendingServerSync = TRUE;
+    return TRUE;
+}
+
+static BOOL
+Ps4OglSatisfyQueuedSync(
+    _Inout_ PPS4OGL_CONTEXT Context)
+{
+    LONG Status;
+
+    if (Context == NULL || !Context->PendingServerSync)
+        return TRUE;
+    for (;;)
+    {
+        ULONGLONG StartMs = GetTickCount64();
+        Status = Ps4OglWaitSyncRing(
+            Context, PS4GPU_RING_GFX, Context->PendingSyncPoint.GfxFence, StartMs, 1000u);
+        if (Status == STATUS_IO_TIMEOUT || Status == STATUS_TIMEOUT)
+            continue;
+        if (Status != STATUS_SUCCESS)
+            break;
+
+        StartMs = GetTickCount64();
+        Status = Ps4OglWaitSyncRing(
+            Context, PS4GPU_RING_SDMA0, Context->PendingSyncPoint.SdmaFence, StartMs, 1000u);
+        if (Status == STATUS_IO_TIMEOUT || Status == STATUS_TIMEOUT)
+            continue;
+        break;
+    }
+    if (Status != STATUS_SUCCESS)
+    {
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "queued glWaitSync");
+        return FALSE;
+    }
+    Context->PendingServerSync = FALSE;
+    ZeroMemory(&Context->PendingSyncPoint, sizeof(Context->PendingSyncPoint));
+    return TRUE;
+}
+
+BOOL
 Ps4OglDefaultFbNeedsDrawEx(VOID)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa;
+    PPS4OGL_NATIVE_STATE Native;
 
     if (Context == NULL || !Context->HasHwGfx3d || Context->KmtDevice == NULL)
         return FALSE;
     if (Context->FboState != NULL && Ps4OglFboGetDrawBinding(Context->FboState) != 0u)
         return TRUE;
 
-    Mesa = Context->MesaContext;
-    if (Mesa == NULL)
-        return FALSE;
-    if (Mesa->NewState)
-        gl_update_state(Mesa);
-    if (Mesa->RenderMode != GL_RENDER || Mesa->CompileFlag)
+    Native = &Context->Native;
+    if (Native->RenderMode != GL_RENDER || Native->InsideDisplayList)
         return FALSE;
 
     if (Ps4OglFboDrawsFrontColor(Context->FboState) ||
         Ps4OglFboDefaultColorWritesDisabled(Context->FboState))
         return TRUE;
 
-    if (Mesa->Depth.Test || Mesa->Stencil.Enabled || Mesa->Color.AlphaEnabled ||
-        Mesa->Color.ColorLogicOpEnabled || Mesa->Transform.AnyClip ||
-        Mesa->Polygon.CullFlag || Mesa->Polygon.Unfilled)
+    if (Native->Depth.Test || Native->Stencil.Enabled || Native->Color.AlphaEnabled ||
+        Native->Color.ColorLogicOpEnabled || Native->Transform.AnyClip ||
+        Native->Polygon.CullFlag || Native->Polygon.Unfilled)
     {
         return FALSE;
     }
 
-    if (Mesa->Scissor.Enabled)
+    if (Native->Scissor.Enabled)
         return TRUE;
-    if (Ps4OglGetHwColorMask(Mesa) != 0x0Fu)
+    if (Ps4OglGetHwColorMask(Native) != 0x0Fu)
         return TRUE;
-    if (Mesa->Color.BlendEnabled &&
-        Mesa->Color.BlendSrc == GL_ONE &&
-        Mesa->Color.BlendDst == GL_ZERO)
+    if (Native->Color.BlendEnabled &&
+        Native->Color.BlendSrc == GL_ONE &&
+        Native->Color.BlendDst == GL_ZERO)
     {
         return TRUE;
     }
@@ -5367,7 +5461,7 @@ Ps4OglBeginGl3DrawEx(
     _Out_ PPS4OGL_GL3_DRAW_EX_TOKEN OutToken)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa;
+    PPS4OGL_NATIVE_STATE Native;
     PS4OGL_HW_SURFACE_DESC Dst;
     PS4OGL_HW_SURFACE_DESC Tex;
     BOOL HasTex = FALSE;
@@ -5392,6 +5486,8 @@ Ps4OglBeginGl3DrawEx(
     {
         return NULL;
     }
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return NULL;
 
     MaxBoVerts = IsStrip
         ? (PS4GPU_GFX3D_MAX_BO_VERTICES & ~1u)
@@ -5399,11 +5495,8 @@ Ps4OglBeginGl3DrawEx(
     if (VertexCount > MaxBoVerts)
         return NULL;
 
-    Mesa = Context->MesaContext;
-    if (Mesa != NULL && Mesa->NewState)
-        gl_update_state(Mesa);
-
-    if (Mesa != NULL && (Mesa->RenderMode != GL_RENDER || Mesa->CompileFlag))
+    Native = &Context->Native;
+    if (Native->RenderMode != GL_RENDER || Native->InsideDisplayList)
         return NULL;
 
     if (Ps4OglFboDefaultColorWritesDisabled(Context->FboState))
@@ -5425,9 +5518,9 @@ Ps4OglBeginGl3DrawEx(
             return NULL;
     }
 
-    if (Mesa != NULL)
+    if (Native != NULL)
     {
-        HwColorMask = Ps4OglGetHwColorMask(Mesa);
+        HwColorMask = Ps4OglGetHwColorMask(Native);
         if (HwColorMask == 0u)
         {
             OutToken->NoOp = TRUE;
@@ -5436,15 +5529,15 @@ Ps4OglBeginGl3DrawEx(
         if (HwColorMask != 0x0Fu)
             BaseFlags |= PS4GPU_DRAW_FLAG_COLOR_MASK;
 
-        if (Mesa->Color.BlendEnabled)
+        if (Native->Color.BlendEnabled)
         {
-            if (Mesa->Color.BlendSrc == GL_SRC_ALPHA &&
-                Mesa->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
+            if (Native->Color.BlendSrc == GL_SRC_ALPHA &&
+                Native->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
             {
                 BaseFlags |= PS4GPU_DRAW_FLAG_ALPHA_BLEND;
             }
-            else if (Mesa->Color.BlendSrc == GL_ONE &&
-                     Mesa->Color.BlendDst == GL_ZERO)
+            else if (Native->Color.BlendSrc == GL_ONE &&
+                     Native->Color.BlendDst == GL_ZERO)
             {
                 /* Identity blend == opaque write */
             }
@@ -5459,19 +5552,19 @@ Ps4OglBeginGl3DrawEx(
         }
 
         if (Dst.IsDefaultFb && !Textured &&
-            (Mesa->Depth.Test || Mesa->Stencil.Enabled || Mesa->Color.AlphaEnabled ||
-             Mesa->Color.ColorLogicOpEnabled || Mesa->Transform.AnyClip ||
-             Mesa->Polygon.CullFlag || Mesa->Polygon.Unfilled))
+            (Native->Depth.Test || Native->Stencil.Enabled || Native->Color.AlphaEnabled ||
+             Native->Color.ColorLogicOpEnabled || Native->Transform.AnyClip ||
+             Native->Polygon.CullFlag || Native->Polygon.Unfilled))
         {
             return NULL;
         }
 
-        if (Mesa->Scissor.Enabled)
+        if (Native->Scissor.Enabled)
         {
-            LONGLONG X0 = Mesa->Scissor.X;
-            LONGLONG Y0 = Mesa->Scissor.Y;
-            LONGLONG X1 = X0 + Mesa->Scissor.Width;
-            LONGLONG Y1 = Y0 + Mesa->Scissor.Height;
+            LONGLONG X0 = Native->Scissor.X;
+            LONGLONG Y0 = Native->Scissor.Y;
+            LONGLONG X1 = X0 + Native->Scissor.Width;
+            LONGLONG Y1 = Y0 + Native->Scissor.Height;
 
             if (X0 < 0) X0 = 0;
             if (Y0 < 0) Y0 = 0;
@@ -5490,22 +5583,22 @@ Ps4OglBeginGl3DrawEx(
             BaseFlags |= PS4GPU_DRAW_FLAG_SCISSOR;
         }
 
-        if (Mesa->Viewport.Width <= 0 || Mesa->Viewport.Height <= 0)
+        if (Native->Viewport.Width <= 0 || Native->Viewport.Height <= 0)
         {
             OutToken->NoOp = TRUE;
             return NULL;
         }
 
-        if (Mesa->Viewport.X != 0 || Mesa->Viewport.Y != 0 ||
-            (ULONG)Mesa->Viewport.Width != Dst.Width ||
-            (ULONG)Mesa->Viewport.Height != Dst.Height)
+        if (Native->Viewport.X != 0 || Native->Viewport.Y != 0 ||
+            (ULONG)Native->Viewport.Width != Dst.Width ||
+            (ULONG)Native->Viewport.Height != Dst.Height)
         {
-            VpX = Mesa->Viewport.X;
-            VpW = (ULONG)Mesa->Viewport.Width;
-            VpH = (ULONG)Mesa->Viewport.Height;
+            VpX = Native->Viewport.X;
+            VpW = (ULONG)Native->Viewport.Width;
+            VpH = (ULONG)Native->Viewport.Height;
             VpY = Dst.IsDefaultFb
-                ? ((LONG)Dst.Height - (Mesa->Viewport.Y + Mesa->Viewport.Height))
-                : Mesa->Viewport.Y;
+                ? ((LONG)Dst.Height - (Native->Viewport.Y + Native->Viewport.Height))
+                : Native->Viewport.Y;
             UseCustomVp = TRUE;
             BaseFlags |= PS4GPU_DRAW_FLAG_VIEWPORT;
         }
@@ -5704,7 +5797,7 @@ Ps4OglSubmitGl3DrawEx(
     _In_ ULONG ExtraFlags)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa;
+    PPS4OGL_NATIVE_STATE Native;
     PS4OGL_HW_SURFACE_DESC Dst;
     PS4OGL_HW_SURFACE_DESC Tex;
     BOOL HasTex = FALSE;
@@ -5725,12 +5818,11 @@ Ps4OglSubmitGl3DrawEx(
     {
         return FALSE;
     }
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
 
-    Mesa = Context->MesaContext;
-    if (Mesa != NULL && Mesa->NewState)
-        gl_update_state(Mesa);
-
-    if (Mesa != NULL && (Mesa->RenderMode != GL_RENDER || Mesa->CompileFlag))
+    Native = &Context->Native;
+    if (Native->RenderMode != GL_RENDER || Native->InsideDisplayList)
         return FALSE;
 
     if (Ps4OglFboDefaultColorWritesDisabled(Context->FboState))
@@ -5758,23 +5850,23 @@ Ps4OglSubmitGl3DrawEx(
         ClearColorArgb = Context->PendingClearArgb;
     }
 
-    if (Mesa != NULL)
+    if (Native != NULL)
     {
-        HwColorMask = Ps4OglGetHwColorMask(Mesa);
+        HwColorMask = Ps4OglGetHwColorMask(Native);
         if (HwColorMask == 0u)
             return TRUE;
         if (HwColorMask != 0x0Fu)
             BaseFlags |= PS4GPU_DRAW_FLAG_COLOR_MASK;
 
-        if (Mesa->Color.BlendEnabled)
+        if (Native->Color.BlendEnabled)
         {
-            if (Mesa->Color.BlendSrc == GL_SRC_ALPHA &&
-                Mesa->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
+            if (Native->Color.BlendSrc == GL_SRC_ALPHA &&
+                Native->Color.BlendDst == GL_ONE_MINUS_SRC_ALPHA)
             {
                 BaseFlags |= PS4GPU_DRAW_FLAG_ALPHA_BLEND;
             }
-            else if (Mesa->Color.BlendSrc == GL_ONE &&
-                     Mesa->Color.BlendDst == GL_ZERO)
+            else if (Native->Color.BlendSrc == GL_ONE &&
+                     Native->Color.BlendDst == GL_ZERO)
             {
                 /* Identity blend == opaque write */
             }
@@ -5790,19 +5882,19 @@ Ps4OglSubmitGl3DrawEx(
         }
 
         if (Dst.IsDefaultFb && !Textured &&
-            (Mesa->Depth.Test || Mesa->Stencil.Enabled || Mesa->Color.AlphaEnabled ||
-             Mesa->Color.ColorLogicOpEnabled || Mesa->Transform.AnyClip ||
-             Mesa->Polygon.CullFlag || Mesa->Polygon.Unfilled))
+            (Native->Depth.Test || Native->Stencil.Enabled || Native->Color.AlphaEnabled ||
+             Native->Color.ColorLogicOpEnabled || Native->Transform.AnyClip ||
+             Native->Polygon.CullFlag || Native->Polygon.Unfilled))
         {
             return FALSE;
         }
 
-        if (Mesa->Scissor.Enabled)
+        if (Native->Scissor.Enabled)
         {
-            LONGLONG X0 = Mesa->Scissor.X;
-            LONGLONG Y0 = Mesa->Scissor.Y;
-            LONGLONG X1 = X0 + Mesa->Scissor.Width;
-            LONGLONG Y1 = Y0 + Mesa->Scissor.Height;
+            LONGLONG X0 = Native->Scissor.X;
+            LONGLONG Y0 = Native->Scissor.Y;
+            LONGLONG X1 = X0 + Native->Scissor.Width;
+            LONGLONG Y1 = Y0 + Native->Scissor.Height;
 
             if (X0 < 0) X0 = 0;
             if (Y0 < 0) Y0 = 0;
@@ -5818,19 +5910,19 @@ Ps4OglSubmitGl3DrawEx(
             BaseFlags |= PS4GPU_DRAW_FLAG_SCISSOR;
         }
 
-        if (Mesa->Viewport.Width <= 0 || Mesa->Viewport.Height <= 0)
+        if (Native->Viewport.Width <= 0 || Native->Viewport.Height <= 0)
             return TRUE;
 
-        if (Mesa->Viewport.X != 0 || Mesa->Viewport.Y != 0 ||
-            (ULONG)Mesa->Viewport.Width != Dst.Width ||
-            (ULONG)Mesa->Viewport.Height != Dst.Height)
+        if (Native->Viewport.X != 0 || Native->Viewport.Y != 0 ||
+            (ULONG)Native->Viewport.Width != Dst.Width ||
+            (ULONG)Native->Viewport.Height != Dst.Height)
         {
-            VpX = Mesa->Viewport.X;
-            VpW = (ULONG)Mesa->Viewport.Width;
-            VpH = (ULONG)Mesa->Viewport.Height;
+            VpX = Native->Viewport.X;
+            VpW = (ULONG)Native->Viewport.Width;
+            VpH = (ULONG)Native->Viewport.Height;
             VpY = Dst.IsDefaultFb
-                ? ((LONG)Dst.Height - (Mesa->Viewport.Y + Mesa->Viewport.Height))
-                : Mesa->Viewport.Y;
+                ? ((LONG)Dst.Height - (Native->Viewport.Y + Native->Viewport.Height))
+                : Native->Viewport.Y;
             UseCustomVp = TRUE;
             BaseFlags |= PS4GPU_DRAW_FLAG_VIEWPORT;
         }
@@ -6227,7 +6319,6 @@ Ps4OglCreateShaderBo(
     {
         return FALSE;
     }
-
     PsOffset = (VsBytes + 255u) & ~255u;
     PsBlendOffset = (PsOffset + PsBytes + 255u) & ~255u;
     TotalBytes = (PsBlendOffset + PsBlend->CodeBytes + 255u) & ~255u;
@@ -6333,7 +6424,7 @@ Ps4OglSubmitGl3ProgDrawInternal(
     _Inout_ PS4OGL_BUFFER_TEXTURE_VIEW *BufferTextures)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa;
+    PPS4OGL_NATIVE_STATE Native;
     PS4OGL_HW_SURFACE_DESC Dst;
     PS4OGL_HW_SURFACE_DESC Front;
     PS4OGL_HW_SURFACE_DESC Dsv;
@@ -6380,6 +6471,8 @@ Ps4OglSubmitGl3ProgDrawInternal(
     {
         return FALSE;
     }
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
 
     UseMrt = Ps4OglSupportsMrt();
     FramebufferSrgb = Ps4OglIsFramebufferSrgbEnabled();
@@ -6394,11 +6487,8 @@ Ps4OglSubmitGl3ProgDrawInternal(
     if ((Context->Gl3CapMask & PS4OGL_CAP_DEPTH_CLAMP) != 0u)
         DrawFlags |= PS4_3D_DRAW_DEPTH_CLIP_DISABLE;
 
-    Mesa = Context->MesaContext;
-    if (Mesa != NULL && Mesa->NewState)
-        gl_update_state(Mesa);
-
-    if (Mesa != NULL && (Mesa->RenderMode != GL_RENDER || Mesa->CompileFlag))
+    Native = &Context->Native;
+    if (Native->RenderMode != GL_RENDER || Native->InsideDisplayList)
         return FALSE;
     BlendOn = Ps4OglIsDrawBufferBlendEnabled(0u);
 
@@ -6524,35 +6614,35 @@ Ps4OglSubmitGl3ProgDrawInternal(
     VpW = (float)TargetWidth;
     VpH = (float)TargetHeight;
 
-    if (Mesa != NULL)
+    if (Native != NULL)
     {
-        HwColorMask = Ps4OglGetHwColorMask(Mesa);
-        DepthTest = (Mesa->Depth.Test != GL_FALSE);
-        DepthWrite = DepthTest && (Mesa->Depth.Mask != GL_FALSE);
-        StencilOn = (Mesa->Stencil.Enabled != GL_FALSE);
+        HwColorMask = Ps4OglGetHwColorMask(Native);
+        DepthTest = (Native->Depth.Test != GL_FALSE);
+        DepthWrite = DepthTest && (Native->Depth.Mask != GL_FALSE);
+        StencilOn = (Native->Stencil.Enabled != GL_FALSE);
 
-        if (Mesa->Polygon.CullFlag)
+        if (Native->Polygon.CullFlag)
         {
-            if (Mesa->Polygon.CullFaceMode == GL_FRONT)
+            if (Native->Polygon.CullFaceMode == GL_FRONT)
                 CullMode = PS4_3D_CULL_FRONT;
-            else if (Mesa->Polygon.CullFaceMode == GL_BACK)
+            else if (Native->Polygon.CullFaceMode == GL_BACK)
                 CullMode = PS4_3D_CULL_BACK;
-            else if (Mesa->Polygon.CullFaceMode == GL_FRONT_AND_BACK &&
+            else if (Native->Polygon.CullFaceMode == GL_FRONT_AND_BACK &&
                      (Desc->Topology == PS4_3D_TOPO_TRILIST || Desc->Topology == PS4_3D_TOPO_TRISTRIP))
                 return TRUE;
         }
 
-        if (Mesa->Polygon.FrontFace == GL_CCW)
+        if (Native->Polygon.FrontFace == GL_CCW)
             DrawFlags |= PS4_3D_DRAW_FRONT_CCW;
-        if (Mesa->Polygon.FrontMode == GL_LINE || Mesa->Polygon.BackMode == GL_LINE)
+        if (Native->Polygon.FrontMode == GL_LINE || Native->Polygon.BackMode == GL_LINE)
             DrawFlags |= PS4_3D_DRAW_WIREFRAME;
 
-        if (Mesa->Scissor.Enabled)
+        if (Native->Scissor.Enabled)
         {
-            LONGLONG X0 = Mesa->Scissor.X;
-            LONGLONG Y0 = Mesa->Scissor.Y;
-            LONGLONG X1 = X0 + Mesa->Scissor.Width;
-            LONGLONG Y1 = Y0 + Mesa->Scissor.Height;
+            LONGLONG X0 = Native->Scissor.X;
+            LONGLONG Y0 = Native->Scissor.Y;
+            LONGLONG X1 = X0 + Native->Scissor.Width;
+            LONGLONG Y1 = Y0 + Native->Scissor.Height;
 
             if (X0 < 0) X0 = 0;
             if (Y0 < 0) Y0 = 0;
@@ -6576,17 +6666,17 @@ Ps4OglSubmitGl3ProgDrawInternal(
             DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
         }
 
-        if (Mesa->Viewport.Width <= 0 || Mesa->Viewport.Height <= 0)
+        if (Native->Viewport.Width <= 0 || Native->Viewport.Height <= 0)
             return TRUE;
 
-        VpX = (float)Mesa->Viewport.X;
-        VpW = (float)Mesa->Viewport.Width;
-        VpH = (float)Mesa->Viewport.Height;
+        VpX = (float)Native->Viewport.X;
+        VpW = (float)Native->Viewport.Width;
+        VpH = (float)Native->Viewport.Height;
         VpY = Dst.IsDefaultFb
-            ? (float)((LONG)Dst.Height - (Mesa->Viewport.Y + Mesa->Viewport.Height))
-            : (float)Mesa->Viewport.Y;
-        VpMinZ = (float)Mesa->Viewport.Near;
-        VpMaxZ = (float)Mesa->Viewport.Far;
+            ? (float)((LONG)Dst.Height - (Native->Viewport.Y + Native->Viewport.Height))
+            : (float)Native->Viewport.Y;
+        VpMinZ = (float)Native->Viewport.Near;
+        VpMaxZ = (float)Native->Viewport.Far;
     }
     else
     {
@@ -6641,8 +6731,8 @@ Ps4OglSubmitGl3ProgDrawInternal(
                                             Context->PendingHwDepthClear && Context->PendingHwStencilClear) ||
                 !Ps4OglFlushDefaultDepthClear(Context))
             {
-                if (Context->CoreProfile && Mesa != NULL)
-                    gl_error(Mesa, GL_INVALID_OPERATION, "draw depth/stencil storage");
+                if (Context->CoreProfile && Native != NULL)
+                    Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "draw depth/stencil storage");
                 return FALSE;
             }
             Dsv.BoHandle = Context->DefaultDepthBoHandle;
@@ -7108,9 +7198,9 @@ Ps4OglSubmitGl3ProgDrawInternal(
     if (BlendOn || AnyExtraBlend)
     {
         BOOL UseSeparate = Desc->HasGl3Blend &&
-            (Mesa == NULL ||
-             (Mesa->Color.BlendSrc == Desc->BlendSrcRgb &&
-              Mesa->Color.BlendDst == Desc->BlendDstRgb));
+            (Native == NULL ||
+             (Native->Color.BlendSrc == Desc->BlendSrcRgb &&
+              Native->Color.BlendDst == Desc->BlendDstRgb));
         BOOL NativeConstantAlpha = (Context->GpuInfo.Caps & PS4GPU_CAP_GFX3D_CONSTANT_ALPHA) != 0u;
         BOOL Packed = TRUE;
 
@@ -7122,12 +7212,12 @@ Ps4OglSubmitGl3ProgDrawInternal(
                                                Desc->BlendSrcAlpha, Desc->BlendDstAlpha,
                                                Desc->BlendColor, NativeConstantAlpha);
         }
-        else if (Mesa != NULL)
+        else if (Native != NULL)
         {
             Req.Cmd.BlendOp = Desc->HasGl3Blend ? Ps4OglGlBlendOpToPs43d(Desc->BlendEqRgb) : PS4_3D_BLEND_OP_ADD;
             Req.Cmd.BlendOpAlpha = Desc->HasGl3Blend ? Ps4OglGlBlendOpToPs43d(Desc->BlendEqAlpha) : PS4_3D_BLEND_OP_ADD;
-            Packed = Ps4OglPackProgBlendFactors(&Req.Cmd, Mesa->Color.BlendSrc, Mesa->Color.BlendDst,
-                                               Mesa->Color.BlendSrc, Mesa->Color.BlendDst,
+            Packed = Ps4OglPackProgBlendFactors(&Req.Cmd, Native->Color.BlendSrc, Native->Color.BlendDst,
+                                               Native->Color.BlendSrc, Native->Color.BlendDst,
                                                Desc->HasGl3Blend ? Desc->BlendColor : NULL,
                                                NativeConstantAlpha);
         }
@@ -7138,16 +7228,16 @@ Ps4OglSubmitGl3ProgDrawInternal(
         }
     }
 
-    if (Mesa != NULL)
+    if (Native != NULL)
     {
-        Req.Cmd.DepthFunc = Ps4OglGlCompareFuncToPs43d(Mesa->Depth.Func);
-        Req.Cmd.StencilRef = (ULONG)(Mesa->Stencil.Ref & 0xFFu);
-        Req.Cmd.StencilReadMask = (ULONG)(Mesa->Stencil.ValueMask & 0xFFu);
-        Req.Cmd.StencilWriteMask = (ULONG)(Mesa->Stencil.WriteMask & 0xFFu);
-        Req.Cmd.StencilFunc = Ps4OglGlCompareFuncToPs43d(Mesa->Stencil.Function);
-        Req.Cmd.StencilFailOp = Ps4OglGlStencilOpToPs43d(Mesa->Stencil.FailFunc);
-        Req.Cmd.StencilDepthFailOp = Ps4OglGlStencilOpToPs43d(Mesa->Stencil.ZFailFunc);
-        Req.Cmd.StencilPassOp = Ps4OglGlStencilOpToPs43d(Mesa->Stencil.ZPassFunc);
+        Req.Cmd.DepthFunc = Ps4OglGlCompareFuncToPs43d(Native->Depth.Func);
+        Req.Cmd.StencilRef = (ULONG)(Native->Stencil.Ref & 0xFFu);
+        Req.Cmd.StencilReadMask = (ULONG)(Native->Stencil.ValueMask & 0xFFu);
+        Req.Cmd.StencilWriteMask = (ULONG)(Native->Stencil.WriteMask & 0xFFu);
+        Req.Cmd.StencilFunc = Ps4OglGlCompareFuncToPs43d(Native->Stencil.Function);
+        Req.Cmd.StencilFailOp = Ps4OglGlStencilOpToPs43d(Native->Stencil.FailFunc);
+        Req.Cmd.StencilDepthFailOp = Ps4OglGlStencilOpToPs43d(Native->Stencil.ZFailFunc);
+        Req.Cmd.StencilPassOp = Ps4OglGlStencilOpToPs43d(Native->Stencil.ZPassFunc);
     }
     else
     {
@@ -7618,6 +7708,24 @@ Ps4OglMulMat4Vec4(
     Out[3] = W;
 }
 
+static SIZE_T Ps4OglNativeGlTypeSize(GLenum Type);
+static BOOL Ps4OglProjectImmediate(
+    PPS4OGL_CONTEXT Context,
+    const PS4GPU_VERTEX *Vertex,
+    GLint *OutX,
+    GLint *OutY,
+    GLfloat *OutDepth);
+static void Ps4OglWriteImmediatePixel(
+    PPS4OGL_CONTEXT Context,
+    GLint X,
+    GLint Y,
+    GLfloat Depth,
+    const PS4GPU_VERTEX *Vertex);
+static void Ps4OglRasterImmediateSegment(
+    PPS4OGL_CONTEXT Context,
+    const PS4GPU_VERTEX *A,
+    const PS4GPU_VERTEX *B);
+
 static VOID
 Ps4OglMulMat4Mat4(
     _In_reads_(16) const GLfloat *A,
@@ -7640,38 +7748,46 @@ Ps4OglMulMat4Mat4(
 
 static BOOL
 Ps4OglReadGl1Vertex(
-    _In_ const GLcontext *Mesa,
+    _In_ const PS4OGL_NATIVE_STATE *Native,
     _In_reads_(16) const GLfloat *Mvp,
     _In_ BOOL SkipMvp,
     _In_ ULONG Index,
     _Out_ PPS4GPU_VERTEX OutVert)
 {
-    const UCHAR *PosBase = (const UCHAR *)Mesa->Array.VertexPtr;
+    const UCHAR *PosBase;
+    SIZE_T PosMaxIndex;
     GLfloat Pos[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     GLfloat Clip[4];
+    GLfloat TexCoord[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    GLfloat TexClip[4];
     GLfloat Col[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     INT C;
 
-    if (PosBase == NULL || Mesa->Array.VertexSize < 2 || Mesa->Array.VertexSize > 4)
+    if (Native->Array.Vertex.Size < 2 || Native->Array.Vertex.Size > 4 ||
+        !Ps4OglGl3ResolveClientArray(&Native->Array.Vertex,
+            (SIZE_T)Native->Array.Vertex.Size *
+                Ps4OglNativeGlTypeSize(Native->Array.Vertex.Type),
+            &PosBase, &PosMaxIndex) ||
+        Index > PosMaxIndex)
         return FALSE;
 
-    PosBase += (SIZE_T)Index * (SIZE_T)Mesa->Array.VertexStrideB;
-    switch (Mesa->Array.VertexType)
+    PosBase += (SIZE_T)Index * (SIZE_T)Native->Array.Vertex.StrideB;
+    switch (Native->Array.Vertex.Type)
     {
         case GL_FLOAT:
-            for (C = 0; C < Mesa->Array.VertexSize; C++)
+            for (C = 0; C < Native->Array.Vertex.Size; C++)
                 Pos[C] = ((const GLfloat *)PosBase)[C];
             break;
         case GL_DOUBLE:
-            for (C = 0; C < Mesa->Array.VertexSize; C++)
+            for (C = 0; C < Native->Array.Vertex.Size; C++)
                 Pos[C] = (GLfloat)((const GLdouble *)PosBase)[C];
             break;
         case GL_INT:
-            for (C = 0; C < Mesa->Array.VertexSize; C++)
+            for (C = 0; C < Native->Array.Vertex.Size; C++)
                 Pos[C] = (GLfloat)((const GLint *)PosBase)[C];
             break;
         case GL_SHORT:
-            for (C = 0; C < Mesa->Array.VertexSize; C++)
+            for (C = 0; C < Native->Array.Vertex.Size; C++)
                 Pos[C] = (GLfloat)((const GLshort *)PosBase)[C];
             break;
         default:
@@ -7690,19 +7806,28 @@ Ps4OglReadGl1Vertex(
         Ps4OglMulMat4Vec4(Mvp, Pos, Clip);
     }
 
-    if (Mesa->Array.ColorEnabled && Mesa->Array.ColorPtr != NULL &&
-        (Mesa->Array.ColorSize == 3 || Mesa->Array.ColorSize == 4))
+    if (Native->Array.Color.Enabled &&
+        (Native->Array.Color.Size == 3 || Native->Array.Color.Size == 4))
     {
-        const UCHAR *ColBase = (const UCHAR *)Mesa->Array.ColorPtr +
-                               (SIZE_T)Index * (SIZE_T)Mesa->Array.ColorStrideB;
-        if (Mesa->Array.ColorType == GL_FLOAT)
+        const UCHAR *ColBase;
+        SIZE_T ColMaxIndex;
+        if (!Ps4OglGl3ResolveClientArray(&Native->Array.Color,
+                (SIZE_T)Native->Array.Color.Size *
+                    Ps4OglNativeGlTypeSize(Native->Array.Color.Type),
+                &ColBase, &ColMaxIndex) ||
+            Index > ColMaxIndex)
         {
-            for (C = 0; C < Mesa->Array.ColorSize; C++)
+            return FALSE;
+        }
+        ColBase += (SIZE_T)Index * (SIZE_T)Native->Array.Color.StrideB;
+        if (Native->Array.Color.Type == GL_FLOAT)
+        {
+            for (C = 0; C < Native->Array.Color.Size; C++)
                 Col[C] = ((const GLfloat *)ColBase)[C];
         }
-        else if (Mesa->Array.ColorType == GL_UNSIGNED_BYTE)
+        else if (Native->Array.Color.Type == GL_UNSIGNED_BYTE)
         {
-            for (C = 0; C < Mesa->Array.ColorSize; C++)
+            for (C = 0; C < Native->Array.Color.Size; C++)
                 Col[C] = (GLfloat)ColBase[C] / 255.0f;
         }
         else
@@ -7712,10 +7837,10 @@ Ps4OglReadGl1Vertex(
     }
     else
     {
-        Col[0] = (GLfloat)Mesa->Current.ByteColor[0] / 255.0f;
-        Col[1] = (GLfloat)Mesa->Current.ByteColor[1] / 255.0f;
-        Col[2] = (GLfloat)Mesa->Current.ByteColor[2] / 255.0f;
-        Col[3] = (GLfloat)Mesa->Current.ByteColor[3] / 255.0f;
+        Col[0] = (GLfloat)Native->Current.ByteColor[0] / 255.0f;
+        Col[1] = (GLfloat)Native->Current.ByteColor[1] / 255.0f;
+        Col[2] = (GLfloat)Native->Current.ByteColor[2] / 255.0f;
+        Col[3] = (GLfloat)Native->Current.ByteColor[3] / 255.0f;
     }
 
     OutVert->X = Clip[0];
@@ -7726,8 +7851,48 @@ Ps4OglReadGl1Vertex(
     OutVert->G = Col[1];
     OutVert->B = Col[2];
     OutVert->A = Col[3];
-    OutVert->U = 0.0f;
-    OutVert->V = 0.0f;
+    if (Native->Array.TexCoord.Enabled)
+    {
+        const UCHAR *TexBase;
+        SIZE_T TexMaxIndex, TexBytes;
+        TexBytes = (SIZE_T)Native->Array.TexCoord.Size *
+                   Ps4OglNativeGlTypeSize(Native->Array.TexCoord.Type);
+        if (!Ps4OglGl3ResolveClientArray(
+                &Native->Array.TexCoord, TexBytes, &TexBase, &TexMaxIndex) ||
+            Index > TexMaxIndex)
+        {
+            return FALSE;
+        }
+        TexBase += (SIZE_T)Index * (SIZE_T)Native->Array.TexCoord.StrideB;
+        switch (Native->Array.TexCoord.Type)
+        {
+            case GL_FLOAT:
+                for (C = 0; C < Native->Array.TexCoord.Size; C++)
+                    TexCoord[C] = ((const GLfloat *)TexBase)[C];
+                break;
+            case GL_DOUBLE:
+                for (C = 0; C < Native->Array.TexCoord.Size; C++)
+                    TexCoord[C] = (GLfloat)((const GLdouble *)TexBase)[C];
+                break;
+            case GL_INT:
+                for (C = 0; C < Native->Array.TexCoord.Size; C++)
+                    TexCoord[C] = (GLfloat)((const GLint *)TexBase)[C];
+                break;
+            case GL_SHORT:
+                for (C = 0; C < Native->Array.TexCoord.Size; C++)
+                    TexCoord[C] = (GLfloat)((const GLshort *)TexBase)[C];
+                break;
+            default:
+                return FALSE;
+        }
+    }
+    else
+    {
+        CopyMemory(TexCoord, Native->Current.TexCoord, sizeof(TexCoord));
+    }
+    Ps4OglMulMat4Vec4(Native->TextureMatrix, TexCoord, TexClip);
+    OutVert->U = TexClip[0] / (TexClip[3] != 0.0f ? TexClip[3] : 1.0f);
+    OutVert->V = TexClip[1] / (TexClip[3] != 0.0f ? TexClip[3] : 1.0f);
     OutVert->Pad0 = 0;
     OutVert->Pad1 = 0;
     return TRUE;
@@ -7772,13 +7937,146 @@ Ps4OglFillFastGl1Vert(
 }
 
 static BOOL
+Ps4OglTryGl1PrimitiveDraw(
+    _Inout_ PPS4OGL_CONTEXT Context,
+    _In_ GLenum Mode,
+    _In_ GLint First,
+    _In_ GLsizei Count)
+{
+    const PS4OGL_NATIVE_STATE *Native = &Context->Native;
+    PS4GPU_VERTEX FirstVertex, Vertex, Previous;
+    GLfloat Mvp[16];
+    ULONG I;
+
+    if (!Ps4OglSatisfyQueuedSync(Context) || !Ps4OglRefreshDrawable(Context))
+        return FALSE;
+    Ps4OglMulMat4Mat4(Native->ProjectionMatrix, Native->ModelViewMatrix, Mvp);
+    if (Native->Texture.Enabled && Native->Texture.Target != GL_TEXTURE_2D)
+    {
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
+
+    if (Native->Texture.Enabled)
+    {
+        ULONG SubmitCount = (ULONG)Count + (Mode == GL_LINE_LOOP && Count > 1 ? 1u : 0u);
+        ULONG SubmitTopology =
+            Mode == GL_POINTS ? PS4_3D_TOPO_POINTLIST :
+            Mode == GL_LINES ? PS4_3D_TOPO_LINELIST : PS4_3D_TOPO_LINESTRIP;
+        PS4OGL_GL3_BLEND_DESC BlendDesc;
+        BOOL Submitted;
+
+        if (!Context->HasHwGfx3d)
+        {
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+            return TRUE;
+        }
+        Ps4OglFlushHwBatch(Context, FALSE);
+        if (!Ps4OglEnsureHwVertCapacity(Context, SubmitCount))
+            return FALSE;
+        for (I = 0u; I < (ULONG)Count; I++)
+        {
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First + I,
+                                     &Context->HwVerts[I]))
+            {
+                Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+                return TRUE;
+            }
+        }
+        if (Mode == GL_LINE_LOOP && Count > 1)
+            Context->HwVerts[SubmitCount - 1u] = Context->HwVerts[0];
+        BlendDesc.BlendEqRgb = Native->Color.BlendEquationRgb;
+        BlendDesc.BlendEqAlpha = Native->Color.BlendEquationAlpha;
+        BlendDesc.BlendSrcRgb = Native->Color.BlendSrc;
+        BlendDesc.BlendDstRgb = Native->Color.BlendDst;
+        BlendDesc.BlendSrcAlpha = Native->Color.BlendSrcAlpha;
+        BlendDesc.BlendDstAlpha = Native->Color.BlendDstAlpha;
+        CopyMemory(BlendDesc.BlendColor, Native->Color.BlendColor,
+                   sizeof(BlendDesc.BlendColor));
+        Submitted = Ps4OglSubmitBuiltinTexDraw(
+            SubmitTopology,
+            NULL,
+            Ps4OglFboGetActiveTextureUnit(Context->FboState),
+            Context->HwVerts,
+            SubmitCount,
+            &BlendDesc);
+        if (!Submitted)
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
+
+    Ps4OglSyncHwToBackBuffer(Context);
+    switch (Mode)
+    {
+        case GL_POINTS:
+            for (I = 0u; I < (ULONG)Count; I++)
+            {
+                GLint X, Y, Dx, Dy;
+                GLfloat Depth;
+                GLint Radius = max(0, (GLint)(Native->Polygon.PointSize * 0.5f));
+                if (!Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First + I, &Vertex))
+                {
+                    Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+                    return TRUE;
+                }
+                if (!Ps4OglProjectImmediate(Context, &Vertex, &X, &Y, &Depth))
+                    continue;
+                for (Dy = -Radius; Dy <= Radius; Dy++)
+                    for (Dx = -Radius; Dx <= Radius; Dx++)
+                        Ps4OglWriteImmediatePixel(Context, X + Dx, Y + Dy, Depth, &Vertex);
+            }
+            return TRUE;
+
+        case GL_LINES:
+            for (I = 0u; I + 1u < (ULONG)Count; I += 2u)
+            {
+                if (!Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First + I, &Previous) ||
+                    !Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First + I + 1u, &Vertex))
+                {
+                    Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+                    return TRUE;
+                }
+                Ps4OglRasterImmediateSegment(Context, &Previous, &Vertex);
+            }
+            return TRUE;
+
+        case GL_LINE_STRIP:
+        case GL_LINE_LOOP:
+            if (Count == 0)
+                return TRUE;
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First, &FirstVertex))
+            {
+                Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+                return TRUE;
+            }
+            Previous = FirstVertex;
+            for (I = 1u; I < (ULONG)Count; I++)
+            {
+                if (!Ps4OglReadGl1Vertex(Native, Mvp, FALSE, (ULONG)First + I, &Vertex))
+                {
+                    Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+                    return TRUE;
+                }
+                Ps4OglRasterImmediateSegment(Context, &Previous, &Vertex);
+                Previous = Vertex;
+            }
+            if (Mode == GL_LINE_LOOP && Count > 1)
+                Ps4OglRasterImmediateSegment(Context, &Previous, &FirstVertex);
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
 Ps4OglTryGl1DrawArraysHw(
     _Inout_ PPS4OGL_CONTEXT Context,
     _In_ GLenum Mode,
     _In_ GLint First,
     _In_ GLsizei Count)
 {
-    GLcontext *Mesa = Context->MesaContext;
+    PPS4OGL_NATIVE_STATE Native = &Context->Native;
     GLfloat Mvp[16];
     BOOL IsIdentity;
     BOOL GpuMvpActive = FALSE;
@@ -7792,48 +8090,108 @@ Ps4OglTryGl1DrawArraysHw(
     INT ColSize = 0;
     GLenum ColType = 0;
     SIZE_T ColStride = 0;
+    const UCHAR *ResolvedPosBase = NULL;
+    const UCHAR *ResolvedColBase = NULL;
+    SIZE_T PosMaxIndex = 0u, ColMaxIndex = 0u;
     float ConstR, ConstG, ConstB, ConstA;
     PPS4GPU_VERTEX OutBuf;
     ULONG OutVerts = 0;
     ULONG I;
+    BOOL UseHw;
+    BOOL Textured;
+    PS4OGL_GL3_BLEND_DESC BlendDesc;
 
-    if (!Context->HasHwGfx3d || Mesa == NULL)
+    if (Context == NULL)
         return FALSE;
-    if (INSIDE_BEGIN_END(Mesa))
+    Native = &Context->Native;
+    if (Native->InsideBeginEnd)
         return FALSE;
     if (!Ps4OglRefreshDrawable(Context))
         return FALSE;
-    if (Mesa->NewState)
-        gl_update_state(Mesa);
-    if (First < 0 || Count < 3)
+    if (First < 0 || Count < 0)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glDrawArrays");
+        return TRUE;
+    }
+    if (Mode != GL_POINTS && Mode != GL_LINES && Mode != GL_LINE_STRIP &&
+        Mode != GL_LINE_LOOP && Mode != GL_TRIANGLES && Mode != GL_TRIANGLE_STRIP &&
+        Mode != GL_TRIANGLE_FAN && Mode != GL_QUADS && Mode != GL_POLYGON)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glDrawArrays");
+        return TRUE;
+    }
+    if (Count == 0)
+        return TRUE;
+    if (Mode == GL_POINTS || Mode == GL_LINES ||
+        Mode == GL_LINE_STRIP || Mode == GL_LINE_LOOP)
+        return Ps4OglTryGl1PrimitiveDraw(Context, Mode, First, Count);
+    if (Count < 3)
+    {
+        if (Mode == GL_TRIANGLES || Mode == GL_TRIANGLE_STRIP ||
+            Mode == GL_TRIANGLE_FAN || Mode == GL_POLYGON)
+            return TRUE;
         return FALSE;
+    }
     if ((ULONGLONG)(ULONG)First + (ULONGLONG)(ULONG)Count > 0xFFFFFFFFULL)
         return FALSE;
-    if (!Mesa->Array.VertexEnabled || Mesa->Array.VertexPtr == NULL)
+    if (!Native->Array.Vertex.Enabled)
         return FALSE;
-    if (!Ps4OglGetHwDrawFlags(Mesa, FALSE, &DesiredFlags))
-        return FALSE;
+    if (Native->Texture.Enabled && Native->Texture.Target != GL_TEXTURE_2D)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
+    Textured = Native->Texture.Enabled != GL_FALSE;
+    if (Textured && (Native->Light.Enabled || Native->Fog.Enabled))
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
+    UseHw = Textured
+        ? Context->HasHwGfx3d
+        : (Context->HasHwGfx3d &&
+           Ps4OglGetHwDrawFlags(Native, FALSE, &DesiredFlags));
+    if (Textured && !UseHw)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
 
-    PosSize = Mesa->Array.VertexSize;
-    PosType = Mesa->Array.VertexType;
-    PosStride = (SIZE_T)Mesa->Array.VertexStrideB;
+    PosSize = Native->Array.Vertex.Size;
+    PosType = Native->Array.Vertex.Type;
+    PosStride = (SIZE_T)Native->Array.Vertex.StrideB;
     if (PosSize < 2 || PosSize > 4 ||
         (PosType != GL_FLOAT && PosType != GL_DOUBLE &&
          PosType != GL_INT && PosType != GL_SHORT))
     {
         return FALSE;
     }
+    if (!Ps4OglGl3ResolveClientArray(&Native->Array.Vertex,
+            (SIZE_T)PosSize * Ps4OglNativeGlTypeSize(PosType),
+            &ResolvedPosBase, &PosMaxIndex) ||
+        (SIZE_T)First + (SIZE_T)Count - 1u > PosMaxIndex)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+        return TRUE;
+    }
 
-    UseColorArr = (Mesa->Array.ColorEnabled &&
-                   Mesa->Array.ColorPtr != NULL &&
-                   (Mesa->Array.ColorSize == 3 || Mesa->Array.ColorSize == 4));
+    UseColorArr = (Native->Array.Color.Enabled &&
+                   (Native->Array.Color.Size == 3 || Native->Array.Color.Size == 4));
     if (UseColorArr)
     {
-        ColSize = Mesa->Array.ColorSize;
-        ColType = Mesa->Array.ColorType;
-        ColStride = (SIZE_T)Mesa->Array.ColorStrideB;
+        ColSize = Native->Array.Color.Size;
+        ColType = Native->Array.Color.Type;
+        ColStride = (SIZE_T)Native->Array.Color.StrideB;
         if (ColType != GL_FLOAT && ColType != GL_UNSIGNED_BYTE)
             return FALSE;
+        if (!Ps4OglGl3ResolveClientArray(&Native->Array.Color,
+                (SIZE_T)ColSize * Ps4OglNativeGlTypeSize(ColType),
+                &ResolvedColBase, &ColMaxIndex) ||
+            (SIZE_T)First + (SIZE_T)Count - 1u > ColMaxIndex)
+        {
+            Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+            return TRUE;
+        }
     }
 
     switch (Mode)
@@ -7843,6 +8201,7 @@ Ps4OglTryGl1DrawArraysHw(
             break;
         case GL_TRIANGLE_STRIP:
         case GL_TRIANGLE_FAN:
+        case GL_POLYGON:
             if ((ULONG)Count - 2u > (0xFFFFFFFFu / 3u))
                 return FALSE;
             NeededVerts = ((ULONG)Count - 2u) * 3u;
@@ -7858,29 +8217,20 @@ Ps4OglTryGl1DrawArraysHw(
     if (NeededVerts < 3u)
         return FALSE;
 
-    IsIdentity = (!Mesa->NewModelViewMatrix &&
-                  !Mesa->NewProjectionMatrix &&
-                  Mesa->ModelViewMatrixType == MATRIX_IDENTITY &&
-                  Mesa->ProjectionMatrixType == MATRIX_IDENTITY);
-    if (!IsIdentity)
-    {
-        Ps4OglMulMat4Mat4(Mesa->ProjectionMatrix, Mesa->ModelViewMatrix, Mvp);
-        if (Ps4OglIsIdentityMat4(Mvp))
-            IsIdentity = TRUE;
-    }
+    Ps4OglMulMat4Mat4(Native->ProjectionMatrix, Native->ModelViewMatrix, Mvp);
+    IsIdentity = Ps4OglIsIdentityMat4(Mvp);
 
     /* Zero-loop WDDM programmable fast path for tightly interleaved float4 pos + float4 col
      * (32-byte stride, e.g. GL1Test D3DTEST_CLIP_VERTEX). Submits directly via D3DKMTRender
      * without CPU vertex repacking or 48-byte PS4GPU_VERTEX expansion. */
-    if ((Mode == GL_TRIANGLES || Mode == GL_TRIANGLE_STRIP) &&
+    if (UseHw && !Textured &&
+        (Mode == GL_TRIANGLES || Mode == GL_TRIANGLE_STRIP) &&
         PosType == GL_FLOAT && PosSize == 4 &&
         UseColorArr && ColType == GL_FLOAT && ColSize == 4 &&
         PosStride == 32u && ColStride == 32u)
     {
-        const UCHAR *PosBase = (const UCHAR *)Mesa->Array.VertexPtr +
-                               (SIZE_T)(ULONG)First * PosStride;
-        const UCHAR *ColBase = (const UCHAR *)Mesa->Array.ColorPtr +
-                               (SIZE_T)(ULONG)First * ColStride;
+        const UCHAR *PosBase = ResolvedPosBase + (SIZE_T)(ULONG)First * PosStride;
+        const UCHAR *ColBase = ResolvedColBase + (SIZE_T)(ULONG)First * ColStride;
         if (ColBase == PosBase + 16u)
         {
             ULONG BuiltinTopo = (Mode == GL_TRIANGLE_STRIP)
@@ -7900,31 +8250,40 @@ Ps4OglTryGl1DrawArraysHw(
         }
     }
 
-    OutBuf = Ps4OglBeginHwDrawVertices(Context,
-                                       NeededVerts,
-                                       DesiredFlags,
-                                       IsIdentity ? NULL : Mvp,
-                                       TRUE,
-                                       &GpuMvpActive);
-    if (OutBuf == NULL)
-        return FALSE;
+    if (Textured)
+    {
+        Ps4OglFlushHwBatch(Context, FALSE);
+        if (!Ps4OglEnsureHwVertCapacity(Context, NeededVerts))
+            return FALSE;
+        OutBuf = Context->HwVerts;
+    }
+    else
+    {
+        OutBuf = Ps4OglBeginHwDrawVertices(Context,
+                                           NeededVerts,
+                                           DesiredFlags,
+                                           IsIdentity ? NULL : Mvp,
+                                           UseHw,
+                                           &GpuMvpActive);
+        if (OutBuf == NULL)
+            return FALSE;
+    }
 
-    SkipCpuMvp = (IsIdentity || GpuMvpActive);
-    ConstR = (float)Mesa->Current.ByteColor[0] / 255.0f;
-    ConstG = (float)Mesa->Current.ByteColor[1] / 255.0f;
-    ConstB = (float)Mesa->Current.ByteColor[2] / 255.0f;
-    ConstA = (float)Mesa->Current.ByteColor[3] / 255.0f;
+    SkipCpuMvp = (Textured || IsIdentity || GpuMvpActive);
+    ConstR = (float)Native->Current.ByteColor[0] / 255.0f;
+    ConstG = (float)Native->Current.ByteColor[1] / 255.0f;
+    ConstB = (float)Native->Current.ByteColor[2] / 255.0f;
+    ConstA = (float)Native->Current.ByteColor[3] / 255.0f;
 
     /* Tight zero-copy fast path for float3/float4 positions + float4/float3/constant color. */
-    if (SkipCpuMvp &&
+    if (!Textured && SkipCpuMvp &&
         PosType == GL_FLOAT &&
         (PosSize == 4 || PosSize == 3) &&
         (!UseColorArr || ColType == GL_FLOAT))
     {
-        const UCHAR *PosBase = (const UCHAR *)Mesa->Array.VertexPtr +
-                               (SIZE_T)(ULONG)First * PosStride;
+        const UCHAR *PosBase = ResolvedPosBase + (SIZE_T)(ULONG)First * PosStride;
         const UCHAR *ColBase = UseColorArr
-            ? ((const UCHAR *)Mesa->Array.ColorPtr + (SIZE_T)(ULONG)First * ColStride)
+            ? (ResolvedColBase + (SIZE_T)(ULONG)First * ColStride)
             : NULL;
 
         if (Mode == GL_TRIANGLES)
@@ -7993,6 +8352,27 @@ Ps4OglTryGl1DrawArraysHw(
                                       ConstR, ConstG, ConstB, ConstA);
                 OutVerts += 3u;
             }
+            if (Textured)
+            {
+                BlendDesc.BlendEqRgb = Native->Color.BlendEquationRgb;
+                BlendDesc.BlendEqAlpha = Native->Color.BlendEquationAlpha;
+                BlendDesc.BlendSrcRgb = Native->Color.BlendSrc;
+                BlendDesc.BlendDstRgb = Native->Color.BlendDst;
+                BlendDesc.BlendSrcAlpha = Native->Color.BlendSrcAlpha;
+                BlendDesc.BlendDstAlpha = Native->Color.BlendDstAlpha;
+                CopyMemory(BlendDesc.BlendColor, Native->Color.BlendColor,
+                           sizeof(BlendDesc.BlendColor));
+                BOOL Submitted = Ps4OglSubmitBuiltinTexDraw(
+                    PS4_3D_TOPO_TRILIST,
+                    IsIdentity ? NULL : Mvp,
+                    Ps4OglFboGetActiveTextureUnit(Context->FboState),
+                    OutBuf,
+                    OutVerts,
+                    &BlendDesc);
+                if (!Submitted)
+                    Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glDrawArrays");
+                return TRUE;
+            }
             return Ps4OglCommitHwDrawVertices(Context, OutVerts);
         }
     }
@@ -8001,7 +8381,7 @@ Ps4OglTryGl1DrawArraysHw(
     {
         for (I = 0; I < NeededVerts; I++)
         {
-            if (!Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, (ULONG)First + I, &OutBuf[I]))
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, (ULONG)First + I, &OutBuf[I]))
             {
                 Ps4OglCommitHwDrawVertices(Context, 0);
                 return FALSE;
@@ -8017,9 +8397,9 @@ Ps4OglTryGl1DrawArraysHw(
             ULONG I0 = (ULONG)First + I;
             ULONG I1 = (ULONG)First + ((I & 1u) ? (I + 2u) : (I + 1u));
             ULONG I2 = (ULONG)First + ((I & 1u) ? (I + 1u) : (I + 2u));
-            if (!Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, I0, &OutBuf[OutVerts + 0u]) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, I1, &OutBuf[OutVerts + 1u]) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, I2, &OutBuf[OutVerts + 2u]))
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, I0, &OutBuf[OutVerts + 0u]) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, I1, &OutBuf[OutVerts + 1u]) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, I2, &OutBuf[OutVerts + 2u]))
             {
                 Ps4OglCommitHwDrawVertices(Context, 0);
                 return FALSE;
@@ -8027,11 +8407,11 @@ Ps4OglTryGl1DrawArraysHw(
             OutVerts += 3u;
         }
     }
-    else if (Mode == GL_TRIANGLE_FAN)
+    else if (Mode == GL_TRIANGLE_FAN || Mode == GL_POLYGON)
     {
         ULONG Tris = (ULONG)Count - 2u;
         PS4GPU_VERTEX V0;
-        if (!Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, (ULONG)First, &V0))
+        if (!Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, (ULONG)First, &V0))
         {
             Ps4OglCommitHwDrawVertices(Context, 0);
             return FALSE;
@@ -8039,8 +8419,8 @@ Ps4OglTryGl1DrawArraysHw(
         for (I = 0; I < Tris; I++)
         {
             OutBuf[OutVerts + 0u] = V0;
-            if (!Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, (ULONG)First + I + 1u, &OutBuf[OutVerts + 1u]) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, (ULONG)First + I + 2u, &OutBuf[OutVerts + 2u]))
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, (ULONG)First + I + 1u, &OutBuf[OutVerts + 1u]) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, (ULONG)First + I + 2u, &OutBuf[OutVerts + 2u]))
             {
                 Ps4OglCommitHwDrawVertices(Context, 0);
                 return FALSE;
@@ -8055,10 +8435,10 @@ Ps4OglTryGl1DrawArraysHw(
         {
             ULONG B = (ULONG)First + I * 4u;
             PS4GPU_VERTEX V0, V1, V2, V3;
-            if (!Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, B + 0u, &V0) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, B + 1u, &V1) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, B + 2u, &V2) ||
-                !Ps4OglReadGl1Vertex(Mesa, Mvp, SkipCpuMvp, B + 3u, &V3))
+            if (!Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, B + 0u, &V0) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, B + 1u, &V1) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, B + 2u, &V2) ||
+                !Ps4OglReadGl1Vertex(Native, Mvp, SkipCpuMvp, B + 3u, &V3))
             {
                 Ps4OglCommitHwDrawVertices(Context, 0);
                 return FALSE;
@@ -8081,598 +8461,211 @@ Ps4OglTryGl1DrawArraysHw(
     return Ps4OglCommitHwDrawVertices(Context, OutVerts);
 }
 
-static const char *
-Ps4OglRendererString(void)
+static BOOL
+Ps4OglReadLegacyIndex(
+    const GLvoid *Indices,
+    GLenum Type,
+    ULONG Position,
+    ULONG *Out)
 {
-    return "PS4-GFX7";
-}
-
-static void
-Ps4OglClearIndex(GLcontext *Mesa, GLuint Index)
-{
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(Index);
-}
-
-static void
-Ps4OglClearColor(
-    GLcontext *Mesa,
-    GLubyte Red,
-    GLubyte Green,
-    GLubyte Blue,
-    GLubyte Alpha)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context != NULL)
-        Context->ClearColorArgb = Ps4OglPackArgb(Red, Green, Blue, Alpha);
-}
-
-static void
-Ps4OglClear(
-    GLcontext *Mesa,
-    GLboolean All,
-    GLint X,
-    GLint Y,
-    GLint Width,
-    GLint Height)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLint Row, Col;
-    ULONG ClearColor;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-
-    ClearColor = Context->ClearColorArgb;
-    if (Context->CoreProfile && Ps4OglFboGetDrawBinding(Context->FboState) == 0u &&
-        Ps4OglIsFramebufferSrgbEnabled())
+    const UCHAR *Raw = (const UCHAR *)Indices;
+    switch (Type)
     {
-        ClearColor = Ps4OglFboEncodeClearSrgb(ClearColor, Mesa->Color.ClearColor);
+        case GL_UNSIGNED_BYTE:
+            *Out = Raw[Position];
+            return TRUE;
+        case GL_UNSIGNED_SHORT:
+            *Out = ((const USHORT *)Raw)[Position];
+            return TRUE;
+        case GL_UNSIGNED_INT:
+            *Out = ((const UINT *)Raw)[Position];
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
+Ps4OglTryGl1DrawElementsNative(
+    PPS4OGL_CONTEXT Context,
+    GLenum Mode,
+    GLsizei Count,
+    GLenum Type,
+    const GLvoid *Indices)
+{
+    PPS4OGL_NATIVE_STATE State = &Context->Native;
+    GLfloat Mvp[16];
+    ULONG OutCount, I, Index, Written = 0u;
+    ULONG Flags = 0u;
+    const UCHAR *ResolvedIndices;
+    SIZE_T IndexBytes;
+    BOOL UseHw;
+    PPS4GPU_VERTEX Out;
+    BOOL Textured = State->Texture.Enabled != GL_FALSE;
+    PS4OGL_GL3_BLEND_DESC BlendDesc;
+
+    if (State->Texture.Enabled && State->Texture.Target != GL_TEXTURE_2D)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+        return TRUE;
     }
 
-    if (All &&
-        Mesa->Color.ColorMask == 0x0Fu &&
-        !Mesa->Scissor.Enabled)
+    if (Count == 0)
+        return TRUE;
+    if (Count < 0)
     {
-        /* Defer full-screen clear so hardware GFX3D merges PS4GPU_DRAW_FLAG_CLEAR_FIRST. */
-        Context->HwVertCount = 0;
-        Context->HwBatchUseMvp = FALSE;
-        if (Context->MappedBatchActive)
-        {
-            Context->VertexUploadBoWriteOffset = Context->MappedBatchOffset;
-            Context->MappedBatchActive = FALSE;
-            Context->MappedBatchCount = 0;
-            Context->MappedBatchUseMvp = FALSE;
-        }
-        Context->HwRenderedToBo = FALSE;
-        Context->SwDirty = FALSE;
-        Context->PendingHwClear = TRUE;
-        Context->PendingClearArgb = ClearColor;
-        return;
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glDrawElements");
+        return TRUE;
     }
-
-    Ps4OglSyncHwToBackBuffer(Context);
-
-    if (All)
+    if (Type != GL_UNSIGNED_BYTE && Type != GL_UNSIGNED_SHORT && Type != GL_UNSIGNED_INT)
     {
-        X = 0;
-        Y = 0;
-        Width = (GLint)Context->Width;
-        Height = (GLint)Context->Height;
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glDrawElements");
+        return TRUE;
     }
-    if (X < 0) { Width += X; X = 0; }
-    if (Y < 0) { Height += Y; Y = 0; }
-    if (X + Width > (GLint)Context->Width) Width = (GLint)Context->Width - X;
-    if (Y + Height > (GLint)Context->Height) Height = (GLint)Context->Height - Y;
-    if (Width <= 0 || Height <= 0)
-        return;
-
+    if (!Ps4OglGl3ResolveElementArray(Indices, Count, Type,
+                                      &ResolvedIndices, &IndexBytes))
     {
-        ULONG WriteMask = Ps4OglGetColorWriteMask(Mesa);
-        if (WriteMask == 0)
-            return;
-        if (WriteMask == 0xFFFFFFFFu)
-        {
-            for (Row = Y; Row < Y + Height; Row++)
-            {
-                ULONG *Dst = Context->BackBuffer + (SIZE_T)Row * Context->Width + X;
-                for (Col = 0; Col < Width; Col++)
-                    Dst[Col] = ClearColor;
-            }
-        }
-        else
-        {
-            ULONG MaskedClear = ClearColor & WriteMask;
-            ULONG KeepMask = ~WriteMask;
-            for (Row = Y; Row < Y + Height; Row++)
-            {
-                ULONG *Dst = Context->BackBuffer + (SIZE_T)Row * Context->Width + X;
-                for (Col = 0; Col < Width; Col++)
-                    Dst[Col] = (Dst[Col] & KeepMask) | MaskedClear;
-            }
-        }
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+        return TRUE;
     }
-    Context->SwDirty = TRUE;
-}
-
-static void
-Ps4OglSetIndex(GLcontext *Mesa, GLuint Index)
-{
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(Index);
-}
-
-static void
-Ps4OglSetColor(
-    GLcontext *Mesa,
-    GLubyte Red,
-    GLubyte Green,
-    GLubyte Blue,
-    GLubyte Alpha)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context != NULL)
-        Context->CurrentColorArgb = Ps4OglPackArgb(Red, Green, Blue, Alpha);
-}
-
-static GLboolean
-Ps4OglSetBuffer(GLcontext *Mesa, GLenum Mode)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context == NULL)
-        return GL_FALSE;
-    if (Mode == GL_FRONT || Mode == GL_BACK)
+    UNREFERENCED_PARAMETER(IndexBytes);
+    switch (Mode)
     {
-        Context->BufferMode = Mode;
-        return GL_TRUE;
+        case GL_TRIANGLES:
+            OutCount = ((ULONG)Count / 3u) * 3u;
+            break;
+        case GL_TRIANGLE_STRIP:
+        case GL_TRIANGLE_FAN:
+        case GL_POLYGON:
+            OutCount = Count >= 3 ? ((ULONG)Count - 2u) * 3u : 0u;
+            break;
+        case GL_QUADS:
+            OutCount = ((ULONG)Count / 4u) * 6u;
+            break;
+        default:
+            Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glDrawElements");
+            return TRUE;
     }
-    return GL_FALSE;
-}
-
-static void
-Ps4OglGetBufferSize(GLcontext *Mesa, GLuint *Width, GLuint *Height)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context != NULL)
+    if (OutCount == 0u || !State->Array.Vertex.Enabled)
     {
-        *Width = Context->Width;
-        *Height = Context->Height;
+        if (OutCount != 0u)
+            Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+        return TRUE;
+    }
+    if (!Ps4OglRefreshDrawable(Context))
+        return FALSE;
+    Ps4OglMulMat4Mat4(State->ProjectionMatrix, State->ModelViewMatrix, Mvp);
+    UseHw = Textured
+        ? Context->HasHwGfx3d
+        : (Context->HasHwGfx3d && Ps4OglGetHwDrawFlags(State, FALSE, &Flags));
+    if (Textured && !UseHw)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+        return TRUE;
+    }
+    if (Textured)
+    {
+        Ps4OglFlushHwBatch(Context, FALSE);
+        if (!Ps4OglEnsureHwVertCapacity(Context, OutCount))
+            return FALSE;
+        Out = Context->HwVerts;
     }
     else
     {
-        *Width = 1;
-        *Height = 1;
+        Out = Ps4OglBeginHwDrawVertices(Context, OutCount, Flags, NULL, UseHw, NULL);
+        if (Out == NULL)
+            return FALSE;
     }
-}
 
-static void
-Ps4OglWriteColorSpan(
-    GLcontext *Mesa,
-    GLuint N,
-    GLint X,
-    GLint Y,
-    const GLubyte Red[],
-    const GLubyte Green[],
-    const GLubyte Blue[],
-    const GLubyte Alpha[],
-    const GLubyte Mask[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-    ULONG *Row;
+#define PS4OGL_EMIT_LEGACY_INDEX(Position)                                      \
+    do {                                                                        \
+        if (!Ps4OglReadLegacyIndex(ResolvedIndices, Type, (Position), &Index) ||\
+            !Ps4OglReadGl1Vertex(State, Mvp, FALSE, Index, &Out[Written++]))    \
+            goto Invalid;                                                       \
+    } while (0)
 
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-    if (Y < 0 || Y >= (GLint)Context->Height)
-        return;
-
-    Row = Context->BackBuffer + (SIZE_T)Y * Context->Width;
-    for (I = 0; I < N; I++)
+    if (Mode == GL_TRIANGLES)
     {
-        GLint Px = X + (GLint)I;
-        if (Px < 0 || Px >= (GLint)Context->Width)
-            continue;
-        if (Mask != NULL && !Mask[I])
-            continue;
-        Row[Px] = Ps4OglPackArgb(Red[I], Green[I], Blue[I],
-                                 Alpha != NULL ? Alpha[I] : 255);
-    }
-    Context->SwDirty = TRUE;
-}
-
-static void
-Ps4OglWriteMonoSpan(
-    GLcontext *Mesa,
-    GLuint N,
-    GLint X,
-    GLint Y,
-    const GLubyte Mask[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-    ULONG *Row;
-    ULONG Color;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-    if (Y < 0 || Y >= (GLint)Context->Height)
-        return;
-
-    Row = Context->BackBuffer + (SIZE_T)Y * Context->Width;
-    Color = Context->CurrentColorArgb;
-    for (I = 0; I < N; I++)
-    {
-        GLint Px = X + (GLint)I;
-        if (Px < 0 || Px >= (GLint)Context->Width)
-            continue;
-        if (Mask != NULL && !Mask[I])
-            continue;
-        Row[Px] = Color;
-    }
-    Context->SwDirty = TRUE;
-}
-
-static void
-Ps4OglWriteColorPixels(
-    GLcontext *Mesa,
-    GLuint N,
-    const GLint X[],
-    const GLint Y[],
-    const GLubyte Red[],
-    const GLubyte Green[],
-    const GLubyte Blue[],
-    const GLubyte Alpha[],
-    const GLubyte Mask[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-
-    for (I = 0; I < N; I++)
-    {
-        if (Mask != NULL && !Mask[I])
-            continue;
-        if (X[I] < 0 || X[I] >= (GLint)Context->Width ||
-            Y[I] < 0 || Y[I] >= (GLint)Context->Height)
-            continue;
-        Context->BackBuffer[(SIZE_T)Y[I] * Context->Width + X[I]] =
-            Ps4OglPackArgb(Red[I], Green[I], Blue[I],
-                           Alpha != NULL ? Alpha[I] : 255);
-    }
-    Context->SwDirty = TRUE;
-}
-
-static void
-Ps4OglWriteMonoPixels(
-    GLcontext *Mesa,
-    GLuint N,
-    const GLint X[],
-    const GLint Y[],
-    const GLubyte Mask[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-    ULONG Color;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-
-    Color = Context->CurrentColorArgb;
-    for (I = 0; I < N; I++)
-    {
-        if (Mask != NULL && !Mask[I])
-            continue;
-        if (X[I] < 0 || X[I] >= (GLint)Context->Width ||
-            Y[I] < 0 || Y[I] >= (GLint)Context->Height)
-            continue;
-        Context->BackBuffer[(SIZE_T)Y[I] * Context->Width + X[I]] = Color;
-    }
-    Context->SwDirty = TRUE;
-}
-
-static void
-Ps4OglWriteIndexSpan(
-    GLcontext *Mesa,
-    GLuint N,
-    GLint X,
-    GLint Y,
-    const GLuint Index[],
-    const GLubyte Mask[])
-{
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(N);
-    UNREFERENCED_PARAMETER(X);
-    UNREFERENCED_PARAMETER(Y);
-    UNREFERENCED_PARAMETER(Index);
-    UNREFERENCED_PARAMETER(Mask);
-}
-
-static void
-Ps4OglWriteIndexPixels(
-    GLcontext *Mesa,
-    GLuint N,
-    const GLint X[],
-    const GLint Y[],
-    const GLuint Index[],
-    const GLubyte Mask[])
-{
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(N);
-    UNREFERENCED_PARAMETER(X);
-    UNREFERENCED_PARAMETER(Y);
-    UNREFERENCED_PARAMETER(Index);
-    UNREFERENCED_PARAMETER(Mask);
-}
-
-static void
-Ps4OglReadIndexSpan(
-    GLcontext *Mesa,
-    GLuint N,
-    GLint X,
-    GLint Y,
-    GLuint Index[])
-{
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(X);
-    UNREFERENCED_PARAMETER(Y);
-    ZeroMemory(Index, N * sizeof(GLuint));
-}
-
-static void
-Ps4OglReadIndexPixels(
-    GLcontext *Mesa,
-    GLuint N,
-    const GLint X[],
-    const GLint Y[],
-    GLuint Index[],
-    const GLubyte Mask[])
-{
-    GLuint I;
-    UNREFERENCED_PARAMETER(Mesa);
-    UNREFERENCED_PARAMETER(X);
-    UNREFERENCED_PARAMETER(Y);
-    for (I = 0; I < N; I++)
-    {
-        if (Mask == NULL || Mask[I])
-            Index[I] = 0;
-    }
-}
-
-static void
-Ps4OglReadColorSpan(
-    GLcontext *Mesa,
-    GLuint N,
-    GLint X,
-    GLint Y,
-    GLubyte Red[],
-    GLubyte Green[],
-    GLubyte Blue[],
-    GLubyte Alpha[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-
-    for (I = 0; I < N; I++)
-    {
-        GLint Px = X + (GLint)I;
-        ULONG Pixel = 0;
-        if (Y >= 0 && Y < (GLint)Context->Height &&
-            Px >= 0 && Px < (GLint)Context->Width)
+        for (I = 0u; I + 2u < (ULONG)Count; I += 3u)
         {
-            Pixel = Context->BackBuffer[(SIZE_T)Y * Context->Width + Px];
+            PS4OGL_EMIT_LEGACY_INDEX(I);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 1u);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 2u);
         }
-        Red[I]   = (GLubyte)((Pixel >> 16) & 0xFFu);
-        Green[I] = (GLubyte)((Pixel >> 8) & 0xFFu);
-        Blue[I]  = (GLubyte)(Pixel & 0xFFu);
-        Alpha[I] = (GLubyte)((Pixel >> 24) & 0xFFu);
     }
-}
-
-static void
-Ps4OglReadColorPixels(
-    GLcontext *Mesa,
-    GLuint N,
-    const GLint X[],
-    const GLint Y[],
-    GLubyte Red[],
-    GLubyte Green[],
-    GLubyte Blue[],
-    GLubyte Alpha[],
-    const GLubyte Mask[])
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    GLuint I;
-
-    if (Context == NULL || Context->BackBuffer == NULL)
-        return;
-    Ps4OglSyncHwToBackBuffer(Context);
-
-    for (I = 0; I < N; I++)
+    else if (Mode == GL_TRIANGLE_STRIP)
     {
-        ULONG Pixel = 0;
-        if (Mask != NULL && !Mask[I])
-            continue;
-        if (X[I] >= 0 && X[I] < (GLint)Context->Width &&
-            Y[I] >= 0 && Y[I] < (GLint)Context->Height)
+        for (I = 0u; I + 2u < (ULONG)Count; I++)
         {
-            Pixel = Context->BackBuffer[(SIZE_T)Y[I] * Context->Width + X[I]];
+            PS4OGL_EMIT_LEGACY_INDEX(I);
+            PS4OGL_EMIT_LEGACY_INDEX(I + ((I & 1u) ? 2u : 1u));
+            PS4OGL_EMIT_LEGACY_INDEX(I + ((I & 1u) ? 1u : 2u));
         }
-        Red[I]   = (GLubyte)((Pixel >> 16) & 0xFFu);
-        Green[I] = (GLubyte)((Pixel >> 8) & 0xFFu);
-        Blue[I]  = (GLubyte)(Pixel & 0xFFu);
-        Alpha[I] = (GLubyte)((Pixel >> 24) & 0xFFu);
     }
-}
-
-static void
-Ps4OglDriverFinish(GLcontext *Mesa)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context != NULL)
-        Ps4OglFlushHwBatch(Context, TRUE);
-}
-
-static void
-Ps4OglDriverFlush(GLcontext *Mesa)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    if (Context != NULL)
-        Ps4OglFlushHwBatch(Context, FALSE);
-}
-
-static void
-Ps4OglSoftwareTriangleFallback(
-    GLcontext *Mesa,
-    GLuint V0,
-    GLuint V1,
-    GLuint V2,
-    GLuint Pv)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    triangle_func DriverTri = Mesa->Driver.TriangleFunc;
-    triangle_func SwTri;
-
-    if (Context != NULL)
+    else if (Mode == GL_TRIANGLE_FAN || Mode == GL_POLYGON)
     {
-        Ps4OglSyncHwToBackBuffer(Context);
-        Context->SwTriangles++;
+        for (I = 1u; I + 1u < (ULONG)Count; I++)
+        {
+            PS4OGL_EMIT_LEGACY_INDEX(0u);
+            PS4OGL_EMIT_LEGACY_INDEX(I);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 1u);
+        }
     }
-
-    Mesa->Driver.TriangleFunc = NULL;
-    gl_set_triangle_function(Mesa);
-    SwTri = Mesa->Driver.TriangleFunc;
-    Mesa->Driver.TriangleFunc = DriverTri;
-    if (SwTri != NULL && SwTri != DriverTri)
-        SwTri(Mesa, V0, V1, V2, Pv);
-}
-
-static void
-Ps4OglMesaHwTriangle(
-    GLcontext *Mesa,
-    GLuint V0,
-    GLuint V1,
-    GLuint V2,
-    GLuint Pv)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-    struct vertex_buffer *VB = Mesa->VB;
-    GLuint Idx[3];
-    PS4GPU_VERTEX Tri[3];
-    ULONG DesiredFlags = 0;
-    ULONG I;
-    float InvW, InvH;
-
-    if (Context == NULL || !Context->HasHwGfx3d || VB == NULL || VB->Color == NULL ||
-        Context->Width == 0 || Context->Height == 0 ||
-        V0 >= VB_SIZE || V1 >= VB_SIZE || V2 >= VB_SIZE || Pv >= VB_SIZE ||
-        !Ps4OglGetHwDrawFlags(Mesa, FALSE, &DesiredFlags))
+    else
     {
-        Ps4OglSoftwareTriangleFallback(Mesa, V0, V1, V2, Pv);
-        return;
+        for (I = 0u; I + 3u < (ULONG)Count; I += 4u)
+        {
+            PS4OGL_EMIT_LEGACY_INDEX(I);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 1u);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 2u);
+            PS4OGL_EMIT_LEGACY_INDEX(I);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 2u);
+            PS4OGL_EMIT_LEGACY_INDEX(I + 3u);
+        }
     }
+#undef PS4OGL_EMIT_LEGACY_INDEX
 
-    if (Context->MappedBatchActive)
-        Ps4OglFlushHwBatch(Context, FALSE);
-
-    if (Context->HwVertCount > 0 &&
-        (Context->HwBatchFlags != DesiredFlags || Context->HwBatchUseMvp))
+    if (Textured)
     {
-        Ps4OglFlushHwBatch(Context, FALSE);
+        BOOL Submitted;
+        BlendDesc.BlendEqRgb = State->Color.BlendEquationRgb;
+        BlendDesc.BlendEqAlpha = State->Color.BlendEquationAlpha;
+        BlendDesc.BlendSrcRgb = State->Color.BlendSrc;
+        BlendDesc.BlendDstRgb = State->Color.BlendDst;
+        BlendDesc.BlendSrcAlpha = State->Color.BlendSrcAlpha;
+        BlendDesc.BlendDstAlpha = State->Color.BlendDstAlpha;
+        CopyMemory(BlendDesc.BlendColor, State->Color.BlendColor,
+                   sizeof(BlendDesc.BlendColor));
+        Submitted = Ps4OglSubmitBuiltinTexDraw(
+            PS4_3D_TOPO_TRILIST,
+            NULL,
+            Ps4OglFboGetActiveTextureUnit(Context->FboState),
+            Out,
+            Written,
+            &BlendDesc);
+        if (!Submitted)
+            Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+        return TRUE;
     }
-    Context->HwBatchFlags = DesiredFlags;
-    Context->HwBatchUseMvp = FALSE;
+    return Ps4OglCommitHwDrawVertices(Context, Written);
 
-    Idx[0] = V0;
-    Idx[1] = V1;
-    Idx[2] = V2;
-    InvW = 2.0f / (float)Context->Width;
-    InvH = 2.0f / (float)Context->Height;
-
-    for (I = 0; I < 3; I++)
-    {
-        GLuint Vi = Idx[I];
-        GLuint Ci = (Mesa->Light.ShadeModel == GL_FLAT) ? Pv : Vi;
-        ZeroMemory(&Tri[I], sizeof(Tri[I]));
-        Tri[I].X = VB->Win[Vi][0] * InvW - 1.0f;
-        Tri[I].Y = VB->Win[Vi][1] * InvH - 1.0f;
-        Tri[I].Z = 0.0f;
-        Tri[I].W = 1.0f;
-        Tri[I].R = (float)VB->Color[Ci][0] / 255.0f;
-        Tri[I].G = (float)VB->Color[Ci][1] / 255.0f;
-        Tri[I].B = (float)VB->Color[Ci][2] / 255.0f;
-        Tri[I].A = (float)VB->Color[Ci][3] / 255.0f;
-    }
-
-    if (!Ps4OglEnsureHwVertCapacity(Context, Context->HwVertCount + 3u))
-    {
-        Ps4OglSoftwareTriangleFallback(Mesa, V0, V1, V2, Pv);
-        return;
-    }
-    Context->HwVerts[Context->HwVertCount++] = Tri[0];
-    Context->HwVerts[Context->HwVertCount++] = Tri[1];
-    Context->HwVerts[Context->HwVertCount++] = Tri[2];
-}
-
-static VOID
-Ps4OglSetupDriver(
-    _Inout_ GLcontext *Mesa)
-{
-    PPS4OGL_CONTEXT Context = (PPS4OGL_CONTEXT)Mesa->DriverCtx;
-
-    Mesa->Driver.RendererString = Ps4OglRendererString;
-    Mesa->Driver.UpdateState = Ps4OglSetupDriver;
-    Mesa->Driver.ClearIndex = Ps4OglClearIndex;
-    Mesa->Driver.ClearColor = Ps4OglClearColor;
-    Mesa->Driver.Clear = Ps4OglClear;
-    Mesa->Driver.ClearColorAndDepth = NULL;
-    Mesa->Driver.Index = Ps4OglSetIndex;
-    Mesa->Driver.Color = Ps4OglSetColor;
-    Mesa->Driver.SetBuffer = Ps4OglSetBuffer;
-    Mesa->Driver.GetBufferSize = Ps4OglGetBufferSize;
-    Mesa->Driver.WriteColorSpan = Ps4OglWriteColorSpan;
-    Mesa->Driver.WriteMonocolorSpan = Ps4OglWriteMonoSpan;
-    Mesa->Driver.WriteMonoindexSpan = Ps4OglWriteMonoSpan;
-    Mesa->Driver.WriteColorPixels = Ps4OglWriteColorPixels;
-    Mesa->Driver.WriteMonocolorPixels = Ps4OglWriteMonoPixels;
-    Mesa->Driver.WriteMonoindexPixels = Ps4OglWriteMonoPixels;
-    Mesa->Driver.WriteIndexSpan = Ps4OglWriteIndexSpan;
-    Mesa->Driver.WriteIndexPixels = Ps4OglWriteIndexPixels;
-    Mesa->Driver.ReadIndexSpan = Ps4OglReadIndexSpan;
-    Mesa->Driver.ReadColorSpan = Ps4OglReadColorSpan;
-    Mesa->Driver.ReadIndexPixels = Ps4OglReadIndexPixels;
-    Mesa->Driver.ReadColorPixels = Ps4OglReadColorPixels;
-    Mesa->Driver.Finish = Ps4OglDriverFinish;
-    Mesa->Driver.Flush = Ps4OglDriverFlush;
-    Mesa->Driver.PointsFunc = NULL;
-    Mesa->Driver.LineFunc = NULL;
-    Mesa->Driver.TriangleFunc = NULL;
-    Mesa->Driver.QuadFunc = NULL;
-    Mesa->Driver.RectFunc = NULL;
-
-    if (Context != NULL && Context->HasHwGfx3d && Ps4OglHwStateSupported(Mesa))
-        Mesa->Driver.TriangleFunc = Ps4OglMesaHwTriangle;
+Invalid:
+#undef PS4OGL_EMIT_LEGACY_INDEX
+    Ps4OglCommitHwDrawVertices(Context, 0);
+    Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glDrawElements");
+    return TRUE;
 }
 
 static const GLubyte *
-Ps4OglMesaGetString(
-    GLcontext *Mesa,
+Ps4OglNativeGetString(
     GLenum Name)
 {
-    PPS4OGL_CONTEXT Context = (Mesa != NULL) ? (PPS4OGL_CONTEXT)Mesa->DriverCtx : NULL;
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    PPS4OGL_NATIVE_STATE Native = Context != NULL ? &Context->Native : NULL;
 
-    if (Mesa != NULL && INSIDE_BEGIN_END(Mesa))
+    if (Native != NULL && Native->InsideBeginEnd)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, "glGetString");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glGetString");
         return NULL;
     }
 
@@ -8683,31 +8676,55 @@ Ps4OglMesaGetString(
         case GL_RENDERER:
             if (Context != NULL && Context->KmtDevice != NULL)
             {
-                if (Context->GpuInfo.PciDeviceId == 0x9924u)
+                if (Context->GpuInfo.PciDeviceId == PS4GPU_PCI_DEVICE_GLADIUS)
                     return (const GLubyte *)"AMD Gladius GFX7 (PS4 Pro GPU)";
                 return (const GLubyte *)"AMD Liverpool GFX7 (PS4 GPU)";
             }
             return (const GLubyte *)"AMD Liverpool GFX7 (PS4 GPU)";
         case GL_VERSION:
-            if (Context != NULL && Context->MajorVersion == 3 && Context->MinorVersion == 2)
-                return (const GLubyte *)"3.2.0 LiberNT PS4-GFX7";
-            if (Context != NULL && Context->MajorVersion >= 3)
-                return (const GLubyte *)"3.3.0 LiberNT PS4-GFX7";
-            return (const GLubyte *)"2.1.0 LiberNT PS4-GFX7";
+            if (Context == NULL)
+                return NULL;
+            switch (Context->MajorVersion * 10 + Context->MinorVersion)
+            {
+                case 11: return (const GLubyte *)"1.1.0 LiberNT PS4-GFX7";
+                case 12: return (const GLubyte *)"1.2.0 LiberNT PS4-GFX7";
+                case 13: return (const GLubyte *)"1.3.0 LiberNT PS4-GFX7";
+                case 14: return (const GLubyte *)"1.4.0 LiberNT PS4-GFX7";
+                case 15: return (const GLubyte *)"1.5.0 LiberNT PS4-GFX7";
+                case 20: return (const GLubyte *)"2.0.0 LiberNT PS4-GFX7";
+                case 21: return (const GLubyte *)"2.1.0 LiberNT PS4-GFX7";
+                case 30: return (const GLubyte *)"3.0.0 LiberNT PS4-GFX7";
+                case 31: return (const GLubyte *)"3.1.0 LiberNT PS4-GFX7";
+                case 32: return (const GLubyte *)"3.2.0 LiberNT PS4-GFX7";
+                case 33: return (const GLubyte *)"3.3.0 LiberNT PS4-GFX7";
+                default: break;
+            }
+            return NULL;
         case GL_SHADING_LANGUAGE_VERSION:
-            if (Context != NULL && Context->MajorVersion == 3 && Context->MinorVersion == 2)
-                return (const GLubyte *)"1.50 LiberNT PS4-GFX7";
-            if (Context != NULL && Context->MajorVersion >= 3)
-                return (const GLubyte *)"3.30 LiberNT PS4-GFX7";
-            return (const GLubyte *)"1.20 LiberNT PS4-GFX7";
+            if (Context == NULL)
+                return NULL;
+            switch (Context->MajorVersion * 10 + Context->MinorVersion)
+            {
+                case 11:
+                case 12:
+                case 13:
+                case 14:
+                case 15:
+                case 20: return (const GLubyte *)"1.10 LiberNT PS4-GFX7";
+                case 21: return (const GLubyte *)"1.20 LiberNT PS4-GFX7";
+                case 30: return (const GLubyte *)"1.30 LiberNT PS4-GFX7";
+                case 31: return (const GLubyte *)"1.40 LiberNT PS4-GFX7";
+                case 32: return (const GLubyte *)"1.50 LiberNT PS4-GFX7";
+                case 33: return (const GLubyte *)"3.30 LiberNT PS4-GFX7";
+                default: return NULL;
+            }
         case GL_EXTENSIONS:
             if (Context == NULL || !Context->CoreProfile)
                 return (const GLubyte *)Ps4OglExtensionsString;
-            gl_error(Mesa, GL_INVALID_ENUM, "glGetString");
+            Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glGetString");
             return NULL;
         default:
-            if (Mesa != NULL)
-                gl_error(Mesa, GL_INVALID_ENUM, "glGetString");
+            Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glGetString");
             return NULL;
     }
 }
@@ -8718,7 +8735,7 @@ Ps4OglApiGetString(GLenum Name)
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     if (Context == NULL)
         return NULL;
-    return Ps4OglMesaGetString(Context->MesaContext, Name);
+    return Ps4OglNativeGetString(Name);
 }
 
 static ULONG
@@ -8748,7 +8765,7 @@ Ps4OglIsFramebufferSrgbEnabled(VOID)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
 
-    return Context != NULL && Context->CoreProfile &&
+    return Context != NULL &&
            (Context->Gl3CapMask & PS4OGL_CAP_FRAMEBUFFER_SRGB) != 0u;
 }
 
@@ -8792,25 +8809,26 @@ VOID
 Ps4OglSetDrawBufferColorMask(GLuint Index, GLboolean Red, GLboolean Green, GLboolean Blue, GLboolean Alpha)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa = Context != NULL ? Context->MesaContext : NULL;
+    PPS4OGL_NATIVE_STATE Native = Context != NULL ? &Context->Native : NULL;
 
-    if (Mesa == NULL)
+    if (Native == NULL || Index >= PS4OGL_FBO_MAX_COLOR_ATTACH)
         return;
-    if (INSIDE_BEGIN_END(Mesa))
+    if (Native->InsideBeginEnd)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, "glColorMaski");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glColorMaski");
         return;
     }
 
     if (!Context->HasIndexedColorMasks)
     {
         FillMemory(Context->ExtraColorMasks, sizeof(Context->ExtraColorMasks),
-                   (UCHAR)Ps4OglGetHwColorMask(Mesa));
+                   (UCHAR)Ps4OglGetHwColorMask(Native));
         Context->HasIndexedColorMasks = TRUE;
     }
 
     if (Index == 0u)
-        gl_ColorMask(Mesa, !!Red, !!Green, !!Blue, !!Alpha);
+        Native->Color.ColorMask =
+            (Red ? 8u : 0u) | (Green ? 4u : 0u) | (Blue ? 2u : 0u) | (Alpha ? 1u : 0u);
     else
         Context->ExtraColorMasks[Index - 1u] =
             (Red ? 1u : 0u) | (Green ? 2u : 0u) | (Blue ? 4u : 0u) | (Alpha ? 8u : 0u);
@@ -8820,58 +8838,65 @@ static void APIENTRY
 Ps4OglApiBlendFunc(GLenum Src, GLenum Dst)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    if (Context == NULL || !Ps4OglGl3HandleBlendFunc(Context->Gl3State, Src, Dst))
-        _mesa_BlendFunc(Src, Dst);
+    if (Context == NULL)
+        return;
+    if (Ps4OglGl3HandleBlendFunc(Context->Gl3State, Src, Dst))
+        return;
+    Context->Native.Color.BlendSrc = Context->Native.Color.BlendSrcAlpha = Src;
+    Context->Native.Color.BlendDst = Context->Native.Color.BlendDstAlpha = Dst;
 }
 
 static void APIENTRY
 Ps4OglApiColorMask(GLboolean Red, GLboolean Green, GLboolean Blue, GLboolean Alpha)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa = Context != NULL ? Context->MesaContext : NULL;
-
-    _mesa_ColorMask(!!Red, !!Green, !!Blue, !!Alpha);
-    if (Mesa != NULL && !INSIDE_BEGIN_END(Mesa) && (!Mesa->CompileFlag || Mesa->ExecuteFlag))
+    if (Context == NULL)
+        return;
+    if (!Context->Native.InsideBeginEnd)
+    {
+        Context->Native.Color.ColorMask =
+            (Red ? 8u : 0u) | (Green ? 4u : 0u) | (Blue ? 2u : 0u) | (Alpha ? 1u : 0u);
         Context->HasIndexedColorMasks = FALSE;
+    }
+    else
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glColorMask");
 }
 
 BOOL
 Ps4OglIsDrawBufferBlendEnabled(GLuint Index)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    if (Context == NULL || Context->MesaContext == NULL)
+    if (Context == NULL || Index >= PS4OGL_FBO_MAX_COLOR_ATTACH)
         return FALSE;
     if (Index != 0u && Context->HasIndexedBlendEnables)
         return (Context->ExtraBlendEnables & (1u << Index)) != 0u;
-    return Context->MesaContext->Color.BlendEnabled != GL_FALSE;
+    return Context->Native.Color.BlendEnabled != GL_FALSE;
 }
 
 VOID
 Ps4OglSetDrawBufferBlendEnable(GLuint Index, BOOL Enable)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    GLcontext *Mesa = Context != NULL ? Context->MesaContext : NULL;
+    PPS4OGL_NATIVE_STATE Native = Context != NULL ? &Context->Native : NULL;
 
-    if (Mesa == NULL)
+    if (Native == NULL || Index >= PS4OGL_FBO_MAX_COLOR_ATTACH)
         return;
-    if (INSIDE_BEGIN_END(Mesa))
+    if (Native->InsideBeginEnd)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, Enable ? "glEnablei" : "glDisablei");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION,
+                              Enable ? "glEnablei" : "glDisablei");
         return;
     }
 
     if (!Context->HasIndexedBlendEnables)
     {
-        Context->ExtraBlendEnables = Mesa->Color.BlendEnabled ? ~0u : 0u;
+        Context->ExtraBlendEnables = Native->Color.BlendEnabled ? ~0u : 0u;
         Context->HasIndexedBlendEnables = TRUE;
     }
 
     if (Index == 0u)
     {
-        if (Enable)
-            gl_Enable(Mesa, GL_BLEND);
-        else
-            gl_Disable(Mesa, GL_BLEND);
+        Native->Color.BlendEnabled = Enable ? GL_TRUE : GL_FALSE;
     }
     else if (Enable)
         Context->ExtraBlendEnables |= 1u << Index;
@@ -8895,15 +8920,65 @@ Ps4OglApiSetEnable(GLenum Cap, BOOL Enable)
         }
         return;
     }
-    if (Enable)
-        _mesa_Enable(Cap);
-    else
-        _mesa_Disable(Cap);
-    if (Cap == GL_BLEND && Context != NULL && Context->MesaContext != NULL)
+    if (Context == NULL)
+        return;
+    if (Context->Native.InsideBeginEnd)
     {
-        GLcontext *Mesa = Context->MesaContext;
-        if (!INSIDE_BEGIN_END(Mesa) && (!Mesa->CompileFlag || Mesa->ExecuteFlag))
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION,
+                             Enable ? "glEnable" : "glDisable");
+        return;
+    }
+    switch (Cap)
+    {
+        case GL_ALPHA_TEST:
+            Context->Native.Color.AlphaEnabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_BLEND:
+            Context->Native.Color.BlendEnabled = Enable ? GL_TRUE : GL_FALSE;
             Context->HasIndexedBlendEnables = FALSE;
+            break;
+        case GL_COLOR_LOGIC_OP:
+            Context->Native.Color.ColorLogicOpEnabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_INDEX_LOGIC_OP:
+            Context->Native.Color.IndexLogicOpEnabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_CULL_FACE:
+            Context->Native.Polygon.CullFlag = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_DEPTH_TEST:
+            Context->Native.Depth.Test = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_FOG:
+            Context->Native.Fog.Enabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_LIGHTING:
+            Context->Native.Light.Enabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_SCISSOR_TEST:
+            Context->Native.Scissor.Enabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_STENCIL_TEST:
+            Context->Native.Stencil.Enabled = Enable ? GL_TRUE : GL_FALSE;
+            break;
+        case GL_TEXTURE_1D:
+        case GL_TEXTURE_2D:
+        case GL_TEXTURE_3D:
+        case GL_TEXTURE_CUBE_MAP:
+            if (Enable)
+            {
+                Context->Native.Texture.Enabled = GL_TRUE;
+                Context->Native.Texture.Target = Cap;
+            }
+            else if (Context->Native.Texture.Target == Cap)
+            {
+                Context->Native.Texture.Enabled = GL_FALSE;
+            }
+            break;
+        default:
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_ENUM,
+                                 Enable ? "glEnable" : "glDisable");
+            break;
     }
 }
 
@@ -8928,29 +9003,141 @@ Ps4OglApiIsEnabled(GLenum Cap)
     {
         return (Context != NULL && (Context->Gl3CapMask & Bit) != 0u) ? GL_TRUE : GL_FALSE;
     }
-    return _mesa_IsEnabled(Cap);
+    if (Context == NULL)
+        return GL_FALSE;
+    switch (Cap)
+    {
+        case GL_ALPHA_TEST: return Context->Native.Color.AlphaEnabled;
+        case GL_BLEND: return Context->Native.Color.BlendEnabled;
+        case GL_COLOR_LOGIC_OP: return Context->Native.Color.ColorLogicOpEnabled;
+        case GL_INDEX_LOGIC_OP: return Context->Native.Color.IndexLogicOpEnabled;
+        case GL_CULL_FACE: return Context->Native.Polygon.CullFlag;
+        case GL_DEPTH_TEST: return Context->Native.Depth.Test;
+        case GL_FOG: return Context->Native.Fog.Enabled;
+        case GL_LIGHTING: return Context->Native.Light.Enabled;
+        case GL_SCISSOR_TEST: return Context->Native.Scissor.Enabled;
+        case GL_STENCIL_TEST: return Context->Native.Stencil.Enabled;
+        case GL_TEXTURE_1D:
+        case GL_TEXTURE_2D:
+        case GL_TEXTURE_3D:
+        case GL_TEXTURE_CUBE_MAP:
+            return Context->Native.Texture.Enabled &&
+                   Context->Native.Texture.Target == Cap;
+        default:
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_ENUM, "glIsEnabled");
+            return GL_FALSE;
+    }
+}
+
+static void
+Ps4OglClearDefaultColorNative(PPS4OGL_CONTEXT Context)
+{
+    PPS4OGL_NATIVE_STATE State = &Context->Native;
+    ULONG WriteMask = Ps4OglGetColorWriteMask(State);
+    GLint X0 = 0, Y0 = 0;
+    GLint X1 = (GLint)Context->Width, Y1 = (GLint)Context->Height;
+
+    if (WriteMask == 0u)
+        return;
+    if (State->Scissor.Enabled)
+    {
+        X0 = max(0, State->Scissor.X);
+        Y0 = max(0, State->Scissor.Y);
+        X1 = min((GLint)Context->Width, State->Scissor.X + State->Scissor.Width);
+        Y1 = min((GLint)Context->Height, State->Scissor.Y + State->Scissor.Height);
+    }
+    if (X0 >= X1 || Y0 >= Y1)
+        return;
+
+    if (WriteMask == 0xFFFFFFFFu && X0 == 0 && Y0 == 0 &&
+        (ULONG)X1 == Context->Width && (ULONG)Y1 == Context->Height &&
+        Context->HasHwGfx3d)
+    {
+        Context->HwVertCount = 0;
+        Context->HwBatchUseMvp = FALSE;
+        Context->MappedBatchActive = FALSE;
+        Context->MappedBatchCount = 0;
+        Context->PendingHwClear = TRUE;
+        Context->PendingClearArgb = Context->ClearColorArgb;
+        Context->HwRenderedToBo = FALSE;
+        Context->SwDirty = FALSE;
+        return;
+    }
+
+    Ps4OglSyncHwToBackBuffer(Context);
+    for (GLint Y = Y0; Y < Y1; Y++)
+    {
+        for (GLint X = X0; X < X1; X++)
+        {
+            ULONG *Pixel = &Context->BackBuffer[(SIZE_T)Y * Context->Width + X];
+            *Pixel = (*Pixel & ~WriteMask) | (Context->ClearColorArgb & WriteMask);
+        }
+    }
+    Context->SwDirty = TRUE;
+}
+
+static VOID
+Ps4OglClearNativeDepth(
+    _Inout_ PPS4OGL_CONTEXT Context)
+{
+    if (Context == NULL || !Context->Native.Depth.Mask ||
+        !Ps4OglNativeEnsureDepthBuffer(
+            &Context->Native, Context->Width, Context->Height))
+    {
+        return;
+    }
+
+    {
+        GLuint ClearDepth =
+            (GLuint)(Context->Native.Depth.Clear * (GLdouble)0xFFFFFFFFu);
+        GLsizei X0 = 0, Y0 = 0;
+        GLsizei X1 = (GLsizei)Context->Width, Y1 = (GLsizei)Context->Height;
+        if (Context->Native.Scissor.Enabled)
+        {
+            LONGLONG ScissorX1 =
+                (LONGLONG)Context->Native.Scissor.X + Context->Native.Scissor.Width;
+            LONGLONG ScissorY1 =
+                (LONGLONG)Context->Native.Scissor.Y + Context->Native.Scissor.Height;
+            X0 = (GLsizei)max((LONGLONG)0, (LONGLONG)Context->Native.Scissor.X);
+            Y0 = (GLsizei)max((LONGLONG)0, (LONGLONG)Context->Native.Scissor.Y);
+            X1 = (GLsizei)min((LONGLONG)Context->Width, ScissorX1);
+            Y1 = (GLsizei)min((LONGLONG)Context->Height, ScissorY1);
+        }
+        if (X0 < X1 && Y0 < Y1)
+        {
+            GLsizei Width = X1 - X0;
+            for (GLsizei Y = Y0; Y < Y1; Y++)
+            {
+                GLuint *Row = Context->Native.Depth.Buffer +
+                    (SIZE_T)Y * Context->Width + X0;
+                for (GLsizei X = 0; X < Width; X++)
+                    Row[X] = ClearDepth;
+            }
+        }
+    }
 }
 
 static void APIENTRY
 Ps4OglApiClear(GLbitfield Mask)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    if (Context != NULL && Context->MesaContext != NULL &&
-        !INSIDE_BEGIN_END(Context->MesaContext))
+    if (Context == NULL || !Ps4OglSatisfyQueuedSync(Context))
+        return;
+    if (Context != NULL && !Context->Native.InsideBeginEnd)
     {
         GLbitfield ValidMask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
         if (!Context->CoreProfile)
             ValidMask |= GL_ACCUM_BUFFER_BIT;
         if ((Mask & ~ValidMask) != 0u)
         {
-            gl_error(Context->MesaContext, GL_INVALID_VALUE, "glClear");
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_VALUE, "glClear");
             return;
         }
         if ((Context->Gl3CapMask & PS4OGL_CAP_RASTERIZER_DISCARD) != 0u ||
             Ps4OglGl3SkipConditionalDraw(Context->Gl3Input))
         {
             if (Ps4OglFboCheckFramebufferStatus(Context->FboState, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                gl_error(Context->MesaContext, GL_INVALID_FRAMEBUFFER_OPERATION, "glClear");
+                Ps4OglNativeSetError(&Context->Native, GL_INVALID_FRAMEBUFFER_OPERATION, "glClear");
             return;
         }
         if (Context->FboState != NULL &&
@@ -8965,8 +9152,8 @@ Ps4OglApiClear(GLbitfield Mask)
                 Context,
                 (Mask & GL_DEPTH_BUFFER_BIT) != 0u,
                 (Mask & GL_STENCIL_BUFFER_BIT) != 0u,
-                (GLfloat)Context->MesaContext->Depth.Clear,
-                (GLuint)(Context->MesaContext->Stencil.Clear & 0xFFu));
+                (GLfloat)Context->Native.Depth.Clear,
+                (GLuint)(Context->Native.Stencil.Clear & 0xFFu));
         }
         if ((Mask & GL_COLOR_BUFFER_BIT) != 0u &&
             (Mask & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) == 0u)
@@ -8975,23 +9162,33 @@ Ps4OglApiClear(GLbitfield Mask)
                 Ps4OglFboHasExtraDefaultDrawBuffers(Context->FboState))
             {
                 Ps4OglFboClearDefaultColor(Context->FboState, Context->ClearColorArgb,
-                                          Context->MesaContext->Color.ClearColor, "glClear");
+                                          Context->Native.Color.ClearColor, "glClear");
                 Mask &= ~GL_COLOR_BUFFER_BIT;
             }
             else if (Ps4OglFboDefaultColorWritesDisabled(Context->FboState))
                 Mask &= ~GL_COLOR_BUFFER_BIT;
         }
+        if ((Mask & GL_COLOR_BUFFER_BIT) != 0u)
+        {
+            Ps4OglClearDefaultColorNative(Context);
+            Mask &= ~GL_COLOR_BUFFER_BIT;
+        }
     }
-    _mesa_Clear(Mask);
+    else if (Context != NULL)
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glClear");
+
+    if (Context != NULL && (Mask & GL_DEPTH_BUFFER_BIT) != 0u)
+        Ps4OglClearNativeDepth(Context);
 }
 
 static void APIENTRY
 Ps4OglApiFinish(void)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    _mesa_Finish();
+    if (Context == NULL || !Ps4OglSatisfyQueuedSync(Context))
+        return;
     if (Context != NULL &&
-        (Context->MesaContext == NULL || !INSIDE_BEGIN_END(Context->MesaContext)))
+        !Context->Native.InsideBeginEnd)
     {
         Ps4OglFlushHwForSync(TRUE);
         Ps4OglMaybePresentFrontBuffer(Context, TRUE);
@@ -9002,9 +9199,8 @@ static void APIENTRY
 Ps4OglApiFlush(void)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    _mesa_Flush();
     if (Context != NULL &&
-        (Context->MesaContext == NULL || !INSIDE_BEGIN_END(Context->MesaContext)))
+        !Context->Native.InsideBeginEnd)
     {
         if (Context->FboState != NULL)
             Ps4OglFboFlushDrawPendingClear(Context->FboState);
@@ -9109,7 +9305,7 @@ Ps4OglReadHwDepthStencil(
     _In_ GLenum Type,
     _In_ GLvoid *Pixels)
 {
-    GLcontext *Mesa = Context->MesaContext;
+    PPS4OGL_NATIVE_STATE Native = &Context->Native;
     const SIZE_T MaxSize = (SIZE_T)-1;
     SIZE_T RowBytes, LastRow, LastRowBytes;
     ULONG Bytes, X0, X1, Y0, Y1, TileX, BandSamples, BandY, Row;
@@ -9125,16 +9321,16 @@ Ps4OglReadHwDepthStencil(
     PS4OGL_SYNC_POINT Point = {0};
     BOOL ReadOk = TRUE;
 
-    if (Mesa == NULL || (!NamedFbo && !Context->CoreProfile))
+    if (!NamedFbo && (Context->KmtDevice == NULL || !Context->HasHwGfx3d))
         return FALSE;
-    if (INSIDE_BEGIN_END(Mesa))
+    if (Native->InsideBeginEnd)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth)");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth)");
         return TRUE;
     }
     if (Width < 0 || Height < 0)
     {
-        gl_error(Mesa, GL_INVALID_VALUE, "glReadPixels(depth)");
+        Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glReadPixels(depth)");
         return TRUE;
     }
     if (Packed)
@@ -9145,7 +9341,7 @@ Ps4OglReadHwDepthStencil(
             Bytes = 8;
         else
         {
-            gl_error(Mesa, GL_INVALID_ENUM, "glReadPixels(depth/stencil type)");
+            Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glReadPixels(depth/stencil type)");
             return TRUE;
         }
     }
@@ -9154,7 +9350,7 @@ Ps4OglReadHwDepthStencil(
         GLenum Error = Ps4OglDepthStencilScalarType(Type, &Bytes);
         if (Error != GL_NO_ERROR)
         {
-            gl_error(Mesa, Error, "glReadPixels(depth type)");
+            Ps4OglNativeSetError(Native, Error, "glReadPixels(depth type)");
             return TRUE;
         }
     }
@@ -9163,23 +9359,17 @@ Ps4OglReadHwDepthStencil(
         GLenum Error = Ps4OglFboGetReadDepthStencilSurface(Context->FboState, Format, &Surface);
         if (Error != GL_NO_ERROR)
         {
-            gl_error(Mesa, Error, "glReadPixels(depth/stencil attachment)");
+            Ps4OglNativeSetError(Native, Error, "glReadPixels(depth/stencil attachment)");
             return TRUE;
         }
     }
     else
     {
-        if ((NeedDepth && Mesa->Visual->DepthBits == 0) ||
-            (NeedStencil && Mesa->Visual->StencilBits == 0))
-        {
-            gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth/stencil buffer)");
-            return TRUE;
-        }
         if (Width == 0 || Height == 0)
             return TRUE;
         if (!Ps4OglFboHost_GetDefaultDepthStencil(Context, &Surface))
         {
-            gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth/stencil storage)");
+            Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth/stencil storage)");
             return TRUE;
         }
     }
@@ -9187,14 +9377,14 @@ Ps4OglReadHwDepthStencil(
     if (Width == 0 || Height == 0)
         return TRUE;
 
-    RowBytes = (SIZE_T)(Mesa->Pack.RowLength > 0 ? Mesa->Pack.RowLength : Width) * Bytes;
-    RowBytes = (RowBytes + (SIZE_T)Mesa->Pack.Alignment - 1u) &
-               ~((SIZE_T)Mesa->Pack.Alignment - 1u);
-    LastRow = (SIZE_T)Mesa->Pack.SkipRows + (SIZE_T)Height - 1u;
-    LastRowBytes = ((SIZE_T)Mesa->Pack.SkipPixels + (SIZE_T)Width) * Bytes;
+    RowBytes = (SIZE_T)(Native->Pack.RowLength > 0 ? Native->Pack.RowLength : Width) * Bytes;
+    RowBytes = (RowBytes + (SIZE_T)Native->Pack.Alignment - 1u) &
+               ~((SIZE_T)Native->Pack.Alignment - 1u);
+    LastRow = (SIZE_T)Native->Pack.SkipRows + (SIZE_T)Height - 1u;
+    LastRowBytes = ((SIZE_T)Native->Pack.SkipPixels + (SIZE_T)Width) * Bytes;
     if (LastRow > (MaxSize - LastRowBytes) / RowBytes)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth pack size)");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth pack size)");
         return TRUE;
     }
 
@@ -9206,7 +9396,7 @@ Ps4OglReadHwDepthStencil(
             Ps4OglGl3GetPboPtr(Context->Gl3Input, FALSE, Offset, LastRow * RowBytes + LastRowBytes) : NULL;
         if (Dest == NULL)
         {
-            gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth pack buffer)");
+            Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth pack buffer)");
             return TRUE;
         }
     }
@@ -9228,7 +9418,7 @@ Ps4OglReadHwDepthStencil(
         Point.GfxFence = Surface.LastFence;
     if (Ps4OglWaitSyncPoint(&Point, 2000000000ULL) != GL_CONDITION_SATISFIED)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth fence)");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth fence)");
         return TRUE;
     }
 
@@ -9238,7 +9428,7 @@ Ps4OglReadHwDepthStencil(
                       ((NeedDepth ? sizeof(GLfloat) : 0u) + (NeedStencil ? 1u : 0u)));
     if (Tiles == NULL)
     {
-        gl_error(Mesa, GL_OUT_OF_MEMORY, "glReadPixels(depth tiles)");
+        Ps4OglNativeSetError(Native, GL_OUT_OF_MEMORY, "glReadPixels(depth tiles)");
         return TRUE;
     }
     DepthTiles = NeedDepth ? (GLfloat *)Tiles : NULL;
@@ -9249,8 +9439,8 @@ Ps4OglReadHwDepthStencil(
     {
         ULONG MemY = Surface.IsDefaultFb ? Surface.Height - 1u - Row : Row;
         ULONG Col;
-        UCHAR *Out = Dest + ((SIZE_T)Mesa->Pack.SkipRows + (SIZE_T)((LONGLONG)Row - Y)) * RowBytes +
-                     ((SIZE_T)Mesa->Pack.SkipPixels + (SIZE_T)((LONGLONG)X0 - X)) * Bytes;
+        UCHAR *Out = Dest + ((SIZE_T)Native->Pack.SkipRows + (SIZE_T)((LONGLONG)Row - Y)) * RowBytes +
+                     ((SIZE_T)Native->Pack.SkipPixels + (SIZE_T)((LONGLONG)X0 - X)) * Bytes;
 
         if (BandY != MemY / 8u)
         {
@@ -9272,14 +9462,191 @@ Ps4OglReadHwDepthStencil(
         for (Col = X0; Col < X1; Col++, Out += Bytes)
         {
             ULONG Index = (Col / 8u - TileX) * 64u + Ps4OglFboDepthMicrotileIndex(Col, MemY);
-            Ps4OglPackDepthStencilSample(Out, Bytes, Format, Type, Mesa->Pack.SwapBytes,
+            Ps4OglPackDepthStencilSample(Out, Bytes, Format, Type, Native->Pack.SwapBytes,
                                          DepthTiles != NULL ? DepthTiles[Index] : 0.0f,
                                          StencilTiles != NULL ? StencilTiles[Index] : 0u);
         }
     }
     HeapFree(GetProcessHeap(), 0, Tiles);
     if (!ReadOk)
-        gl_error(Mesa, GL_INVALID_OPERATION, "glReadPixels(depth transfer)");
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels(depth transfer)");
+    return TRUE;
+}
+
+static BOOL
+Ps4OglReadDefaultPixelsNative(
+    _Inout_ PPS4OGL_CONTEXT Context,
+    _In_ GLint X,
+    _In_ GLint Y,
+    _In_ GLsizei Width,
+    _In_ GLsizei Height,
+    _In_ GLenum Format,
+    _In_ GLenum Type,
+    _Out_opt_ GLvoid *Pixels)
+{
+    PPS4OGL_NATIVE_STATE Native = &Context->Native;
+    ULONG Components;
+    ULONG ComponentBytes = 0u;
+    ULONG BytesPerPixel = 0u;
+    SIZE_T RowBytes, LastRow;
+    UCHAR *Dest = (UCHAR *)Pixels;
+
+    if (Context == NULL || Native->InsideBeginEnd)
+    {
+        if (Context != NULL)
+            Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels");
+        return FALSE;
+    }
+    if (Width < 0 || Height < 0)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glReadPixels");
+        return TRUE;
+    }
+    switch (Format)
+    {
+        case GL_ALPHA: Components = 1u; break;
+        case GL_LUMINANCE:
+        case GL_RED:
+        case GL_STENCIL_INDEX:
+        case GL_DEPTH_COMPONENT: Components = 1u; break;
+        case GL_RGB:
+        case GL_BGR: Components = 3u; break;
+        case GL_RGBA:
+        case GL_BGRA: Components = 4u; break;
+        case GL_DEPTH_STENCIL:
+            Components = 2u;
+            break;
+        default:
+            Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glReadPixels");
+            return TRUE;
+    }
+    switch (Type)
+    {
+        case GL_UNSIGNED_BYTE:
+            ComponentBytes = 1u;
+            break;
+        case GL_FLOAT:
+            ComponentBytes = 4u;
+            break;
+        case GL_UNSIGNED_INT_24_8:
+            if (Format != GL_DEPTH_STENCIL)
+            {
+                Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels");
+                return TRUE;
+            }
+            Components = 1u;
+            ComponentBytes = 4u;
+            break;
+        default:
+            Ps4OglNativeSetError(Native, GL_INVALID_ENUM, "glReadPixels");
+            return TRUE;
+    }
+    BytesPerPixel = Components * ComponentBytes;
+    if (BytesPerPixel == 0u)
+        return TRUE;
+
+    RowBytes = (SIZE_T)(Native->Pack.RowLength > 0 ? Native->Pack.RowLength : Width) *
+               BytesPerPixel;
+    RowBytes = (RowBytes + (SIZE_T)Native->Pack.Alignment - 1u) &
+               ~((SIZE_T)Native->Pack.Alignment - 1u);
+    LastRow = (SIZE_T)Native->Pack.SkipRows + (SIZE_T)Height;
+
+    if (Ps4OglGl3IsPboBound(Context->Gl3Input, FALSE))
+    {
+        SIZE_T Offset = (SIZE_T)(UINT_PTR)Pixels;
+        SIZE_T Needed = LastRow * RowBytes +
+                        (SIZE_T)Native->Pack.SkipPixels * BytesPerPixel +
+                        (SIZE_T)Width * BytesPerPixel;
+        Dest = Ps4OglGl3GetPboPtr(Context->Gl3Input, FALSE, Offset, Needed);
+        if (Dest == NULL)
+            Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels");
+    }
+    else if (Dest == NULL)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glReadPixels");
+    }
+    if (Dest == NULL || Width == 0 || Height == 0)
+        return TRUE;
+
+    for (GLint Row = 0; Row < Height; Row++)
+    {
+        UCHAR *Out = Dest + ((SIZE_T)Native->Pack.SkipRows + (SIZE_T)Row) * RowBytes +
+                     (SIZE_T)Native->Pack.SkipPixels * BytesPerPixel;
+        GLint Py = Y + Row;
+        for (GLint Col = 0; Col < Width; Col++)
+        {
+            GLint Px = X + Col;
+            ULONG Pixel = 0u;
+            GLfloat R = 0.0f, G = 0.0f, B = 0.0f, A = 0.0f;
+            if (Px >= 0 && Py >= 0 && Px < (GLint)Context->Width && Py < (GLint)Context->Height)
+            {
+                Pixel = Context->BackBuffer[(SIZE_T)Py * Context->Width + (SIZE_T)Px];
+                R = (GLfloat)((Pixel >> 16) & 0xFFu) / 255.0f;
+                G = (GLfloat)((Pixel >> 8) & 0xFFu) / 255.0f;
+                B = (GLfloat)(Pixel & 0xFFu) / 255.0f;
+                A = (GLfloat)((Pixel >> 24) & 0xFFu) / 255.0f;
+            }
+            if (Format == GL_DEPTH_COMPONENT)
+            {
+                if (Px >= 0 && Py >= 0 && Px < (GLint)Context->Width && Py < (GLint)Context->Height &&
+                    Native->Depth.Buffer != NULL)
+                {
+                    R = (GLfloat)Native->Depth.Buffer[(SIZE_T)Py * Native->Depth.Width + (SIZE_T)Px] /
+                        4294967295.0f;
+                }
+                else
+                    R = 1.0f;
+            }
+            if (Type == GL_FLOAT)
+            {
+                GLfloat *F = (GLfloat *)Out;
+                if (Format == GL_RGBA || Format == GL_BGRA)
+                {
+                    F[0] = (Format == GL_BGRA) ? B : R;
+                    F[1] = G;
+                    F[2] = (Format == GL_BGRA) ? R : B;
+                    F[3] = A;
+                }
+                else if (Format == GL_RGB || Format == GL_BGR)
+                {
+                    F[0] = (Format == GL_BGR) ? B : R;
+                    F[1] = G;
+                    F[2] = (Format == GL_BGR) ? R : B;
+                }
+                else if (Format == GL_ALPHA)
+                    F[0] = A;
+                else
+                    F[0] = R;
+            }
+            else
+            {
+                if (Type == GL_UNSIGNED_INT_24_8)
+                {
+                    *(GLuint *)Out = ((GLuint)(min(max(R, 0.0f), 1.0f) * 16777215.0f) << 8);
+                }
+                else if (Format == GL_RGBA || Format == GL_BGRA)
+                {
+                    Out[0] = Ps4OglFloatToByte((Format == GL_BGRA) ? B : R);
+                    Out[1] = Ps4OglFloatToByte(G);
+                    Out[2] = Ps4OglFloatToByte((Format == GL_BGRA) ? R : B);
+                    Out[3] = Ps4OglFloatToByte(A);
+                }
+                else if (Format == GL_RGB || Format == GL_BGR)
+                {
+                    Out[0] = Ps4OglFloatToByte((Format == GL_BGR) ? B : R);
+                    Out[1] = Ps4OglFloatToByte(G);
+                    Out[2] = Ps4OglFloatToByte((Format == GL_BGR) ? R : B);
+                }
+                else if (Format == GL_ALPHA)
+                    Out[0] = Ps4OglFloatToByte(A);
+                else if (Format == GL_STENCIL_INDEX)
+                    Out[0] = 0;
+                else
+                    Out[0] = Ps4OglFloatToByte(R);
+            }
+            Out += BytesPerPixel;
+        }
+    }
     return TRUE;
 }
 
@@ -9294,6 +9661,8 @@ Ps4OglApiReadPixels(
     GLvoid *Pixels)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    if (Context == NULL || !Ps4OglSatisfyQueuedSync(Context))
+        return;
     if (Context != NULL &&
         (Format == GL_DEPTH_COMPONENT || Format == GL_STENCIL_INDEX || Format == GL_DEPTH_STENCIL) &&
         Ps4OglReadHwDepthStencil(Context, X, Y, Width, Height, Format, Type, Pixels))
@@ -9307,7 +9676,8 @@ Ps4OglApiReadPixels(
     }
     if (Context != NULL)
         Ps4OglSyncHwToBackBuffer(Context);
-    _mesa_ReadPixels(X, Y, Width, Height, Format, Type, Pixels);
+    if (Context != NULL)
+        Ps4OglReadDefaultPixelsNative(Context, X, Y, Width, Height, Format, Type, Pixels);
 }
 
 static BOOL
@@ -9343,12 +9713,170 @@ Ps4OglHandleExtraFloatv(
     }
 }
 
+static BOOL
+Ps4OglHandleNativeStatev(
+    _In_ const PS4OGL_NATIVE_STATE *Native,
+    _In_ GLenum Pname,
+    _Out_writes_to_(16, *OutCount) GLdouble *OutVals,
+    _Out_ ULONG *OutCount)
+{
+    const GLfloat *Matrix = NULL;
+    ULONG I;
+
+    *OutCount = 0u;
+    if (Native == NULL)
+        return FALSE;
+    switch (Pname)
+    {
+        case GL_COLOR_CLEAR_VALUE:
+            for (I = 0u; I < 4u; I++) OutVals[I] = Native->Color.ClearColor[I];
+            *OutCount = 4u;
+            return TRUE;
+        case GL_CURRENT_COLOR:
+            for (I = 0u; I < 4u; I++) OutVals[I] = Native->Current.Color[I];
+            *OutCount = 4u;
+            return TRUE;
+        case GL_CURRENT_NORMAL:
+            for (I = 0u; I < 3u; I++) OutVals[I] = Native->Current.Normal[I];
+            *OutCount = 3u;
+            return TRUE;
+        case GL_CURRENT_TEXTURE_COORDS:
+            for (I = 0u; I < 4u; I++) OutVals[I] = Native->Current.TexCoord[I];
+            *OutCount = 4u;
+            return TRUE;
+        case GL_COLOR_WRITEMASK:
+            OutVals[0] = (Native->Color.ColorMask & 8u) != 0u;
+            OutVals[1] = (Native->Color.ColorMask & 4u) != 0u;
+            OutVals[2] = (Native->Color.ColorMask & 2u) != 0u;
+            OutVals[3] = (Native->Color.ColorMask & 1u) != 0u;
+            *OutCount = 4u;
+            return TRUE;
+        case GL_DEPTH_RANGE:
+            OutVals[0] = Native->Viewport.Near;
+            OutVals[1] = Native->Viewport.Far;
+            *OutCount = 2u;
+            return TRUE;
+        case GL_VIEWPORT:
+            OutVals[0] = Native->Viewport.X;
+            OutVals[1] = Native->Viewport.Y;
+            OutVals[2] = Native->Viewport.Width;
+            OutVals[3] = Native->Viewport.Height;
+            *OutCount = 4u;
+            return TRUE;
+        case GL_SCISSOR_BOX:
+            OutVals[0] = Native->Scissor.X;
+            OutVals[1] = Native->Scissor.Y;
+            OutVals[2] = Native->Scissor.Width;
+            OutVals[3] = Native->Scissor.Height;
+            *OutCount = 4u;
+            return TRUE;
+        case GL_MATRIX_MODE:
+            OutVals[0] = Native->MatrixMode;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_MODELVIEW_MATRIX: Matrix = Native->ModelViewMatrix; break;
+        case GL_PROJECTION_MATRIX: Matrix = Native->ProjectionMatrix; break;
+        case GL_TEXTURE_MATRIX: Matrix = Native->TextureMatrix; break;
+        case GL_COLOR_MATRIX: Matrix = Native->ColorMatrix; break;
+        case GL_DEPTH_WRITEMASK:
+            OutVals[0] = Native->Depth.Mask;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_DEPTH_CLEAR_VALUE:
+            OutVals[0] = Native->Depth.Clear;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_DEPTH_FUNC:
+            OutVals[0] = Native->Depth.Func;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_STENCIL_CLEAR_VALUE:
+            OutVals[0] = Native->Stencil.Clear;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_STENCIL_REF:
+            OutVals[0] = Native->Stencil.Ref;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_STENCIL_WRITEMASK:
+            OutVals[0] = Native->Stencil.WriteMask;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_STENCIL_FUNC:
+            OutVals[0] = Native->Stencil.Function;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_BLEND_SRC:
+            OutVals[0] = Native->Color.BlendSrc;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_BLEND_DST:
+            OutVals[0] = Native->Color.BlendDst;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_DRAW_BUFFER:
+            OutVals[0] = Native->Color.DrawBuffer;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_READ_BUFFER:
+            OutVals[0] = Native->Color.ReadBuffer;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_LINE_WIDTH:
+            OutVals[0] = Native->Polygon.LineWidth;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_POINT_SIZE:
+            OutVals[0] = Native->Polygon.PointSize;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_PACK_ALIGNMENT:
+            OutVals[0] = Native->Pack.Alignment;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_PACK_ROW_LENGTH:
+            OutVals[0] = Native->Pack.RowLength;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_PACK_SKIP_ROWS:
+            OutVals[0] = Native->Pack.SkipRows;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_PACK_SKIP_PIXELS:
+            OutVals[0] = Native->Pack.SkipPixels;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_UNPACK_ALIGNMENT:
+            OutVals[0] = Native->Unpack.Alignment;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_UNPACK_ROW_LENGTH:
+            OutVals[0] = Native->Unpack.RowLength;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_UNPACK_SKIP_ROWS:
+            OutVals[0] = Native->Unpack.SkipRows;
+            *OutCount = 1u;
+            return TRUE;
+        case GL_UNPACK_SKIP_PIXELS:
+            OutVals[0] = Native->Unpack.SkipPixels;
+            *OutCount = 1u;
+            return TRUE;
+        default:
+            return FALSE;
+    }
+    for (I = 0u; I < 16u; I++)
+        OutVals[I] = Matrix[I];
+    *OutCount = 16u;
+    return TRUE;
+}
+
 static void APIENTRY
 Ps4OglApiGetIntegerv(GLenum Pname, GLint *Params)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     GLfloat Color[4];
-    GLdouble Extra[2];
+    GLdouble Extra[16];
     ULONG ExtraCount = 0u;
 
     if (Context != NULL && Params != NULL)
@@ -9356,7 +9884,9 @@ Ps4OglApiGetIntegerv(GLenum Pname, GLint *Params)
         if (Pname == GL_BLEND_COLOR && Ps4OglGl3GetBlendColor(Context->Gl3State, Color))
         {
             for (ULONG I = 0; I < ARRAYSIZE(Color); ++I)
-                Params[I] = FLOAT_TO_INT(Color[I]);
+                Params[I] = Color[I] >= 1.0f ? INT_MAX :
+                            Color[I] <= -1.0f ? INT_MIN :
+                            (GLint)((GLdouble)Color[I] * 2147483647.0);
             return;
         }
         if (Context->FboState != NULL &&
@@ -9377,7 +9907,17 @@ Ps4OglApiGetIntegerv(GLenum Pname, GLint *Params)
             return;
         }
     }
-    _mesa_GetIntegerv(Pname, Params);
+    if (Context != NULL && Params != NULL &&
+        Ps4OglHandleNativeStatev(&Context->Native, Pname, Extra, &ExtraCount))
+    {
+        for (ULONG I = 0u; I < ExtraCount; I++)
+        {
+            Params[I] = Extra[I] >= INT_MAX ? INT_MAX :
+                        Extra[I] <= INT_MIN ? INT_MIN : (GLint)Extra[I];
+        }
+        return;
+    }
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_ENUM, "glGetIntegerv");
 }
 
 static void APIENTRY
@@ -9385,7 +9925,7 @@ Ps4OglApiGetFloatv(GLenum Pname, GLfloat *Params)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     GLint Val = 0;
-    GLdouble Extra[2];
+    GLdouble Extra[16];
     ULONG ExtraCount = 0u;
 
     if (Context != NULL && Params != NULL)
@@ -9412,7 +9952,14 @@ Ps4OglApiGetFloatv(GLenum Pname, GLfloat *Params)
             return;
         }
     }
-    _mesa_GetFloatv(Pname, Params);
+    if (Context != NULL && Params != NULL &&
+        Ps4OglHandleNativeStatev(&Context->Native, Pname, Extra, &ExtraCount))
+    {
+        for (ULONG I = 0u; I < ExtraCount; I++)
+            Params[I] = (GLfloat)Extra[I];
+        return;
+    }
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_ENUM, "glGetFloatv");
 }
 
 static void APIENTRY
@@ -9421,7 +9968,7 @@ Ps4OglApiGetDoublev(GLenum Pname, GLdouble *Params)
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     GLfloat Color[4];
     GLint Val = 0;
-    GLdouble Extra[2];
+    GLdouble Extra[16];
     ULONG ExtraCount = 0u;
 
     if (Context != NULL && Params != NULL)
@@ -9452,7 +9999,13 @@ Ps4OglApiGetDoublev(GLenum Pname, GLdouble *Params)
             return;
         }
     }
-    _mesa_GetDoublev(Pname, Params);
+    if (Context != NULL && Params != NULL &&
+        Ps4OglHandleNativeStatev(&Context->Native, Pname, Extra, &ExtraCount))
+    {
+        CopyMemory(Params, Extra, ExtraCount * sizeof(GLdouble));
+        return;
+    }
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_ENUM, "glGetDoublev");
 }
 
 static void APIENTRY
@@ -9483,28 +10036,74 @@ Ps4OglApiGetBooleanv(GLenum Pname, GLboolean *Params)
             return;
         }
     }
-    _mesa_GetBooleanv(Pname, Params);
+    if (Context != NULL && Params != NULL)
+    {
+        GLdouble NativeValues[16];
+        ULONG Count = 0u;
+        if (Ps4OglHandleNativeStatev(&Context->Native, Pname, NativeValues, &Count))
+        {
+            for (ULONG I = 0u; I < Count; I++)
+                Params[I] = NativeValues[I] != 0.0 ? GL_TRUE : GL_FALSE;
+            return;
+        }
+    }
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_ENUM, "glGetBooleanv");
 }
 
 static void APIENTRY
 Ps4OglApiPixelStorei(GLenum Pname, GLint Param)
 {
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
     Ps4OglFbo_glPixelStorei(Pname, Param);
+    if (Native == NULL)
+        return;
+    if (Native->InsideBeginEnd)
+    {
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, "glPixelStorei");
+        return;
+    }
     switch (Pname)
     {
-        case GL_UNPACK_SWAP_BYTES:
-        case GL_UNPACK_LSB_FIRST:
+        case GL_UNPACK_SWAP_BYTES: Native->Unpack.SwapBytes = Param != 0; break;
         case GL_UNPACK_ROW_LENGTH:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Unpack.RowLength = Param;
+            break;
         case GL_UNPACK_SKIP_ROWS:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Unpack.SkipRows = Param;
+            break;
         case GL_UNPACK_SKIP_PIXELS:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Unpack.SkipPixels = Param;
+            break;
         case GL_UNPACK_ALIGNMENT:
-        case GL_PACK_SWAP_BYTES:
-        case GL_PACK_LSB_FIRST:
+            if (Param == 1 || Param == 2 || Param == 4 || Param == 8)
+                Native->Unpack.Alignment = Param;
+            else
+                Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            break;
+        case GL_PACK_SWAP_BYTES: Native->Pack.SwapBytes = Param != 0; break;
         case GL_PACK_ROW_LENGTH:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Pack.RowLength = Param;
+            break;
         case GL_PACK_SKIP_ROWS:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Pack.SkipRows = Param;
+            break;
         case GL_PACK_SKIP_PIXELS:
+            if (Param < 0) Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            else Native->Pack.SkipPixels = Param;
+            break;
         case GL_PACK_ALIGNMENT:
-            _mesa_PixelStorei(Pname, Param);
+            if (Param == 1 || Param == 2 || Param == 4 || Param == 8)
+                Native->Pack.Alignment = Param;
+            else
+                Ps4OglNativeSetError(Native, GL_INVALID_VALUE, "glPixelStorei");
+            break;
+        case GL_UNPACK_LSB_FIRST:
+        case GL_PACK_LSB_FIRST:
             break;
         default:
             break;
@@ -9539,7 +10138,9 @@ Ps4OglApiDrawBuffer(GLenum Mode)
             Mode == GL_FRONT_AND_BACK || Mode == GL_LEFT || Mode == GL_RIGHT)
         {
             Context->BufferMode = Mode;
-            _mesa_DrawBuffer(Mode);
+            Context->Native.Color.DrawBuffer = Mode;
+            Context->HasIndexedColorMasks = FALSE;
+            Context->HasIndexedBlendEnables = FALSE;
         }
     }
 }
@@ -9562,7 +10163,7 @@ Ps4OglApiReadBuffer(GLenum Mode)
         }
         if (Mode == GL_FRONT || Mode == GL_BACK || Mode == GL_LEFT || Mode == GL_RIGHT)
         {
-            _mesa_ReadBuffer(Mode);
+            Context->Native.Color.ReadBuffer = Mode;
         }
     }
 }
@@ -9603,18 +10204,12 @@ Ps4OglApiDrawArrays(GLenum Mode, GLint First, GLsizei Count)
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     if (Context != NULL)
     {
-        GLcontext *Mesa = Context->MesaContext;
-        if (Mesa != NULL)
+        if (Context->Native.InsideBeginEnd)
         {
-            if (INSIDE_BEGIN_END(Mesa))
-            {
-                gl_error(Mesa, GL_INVALID_OPERATION, "glDrawArrays");
-                return;
-            }
-            Ps4OglRefreshDrawable(Context);
-            if (Mesa->NewState)
-                gl_update_state(Mesa);
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
+            return;
         }
+        Ps4OglRefreshDrawable(Context);
         if (Context->Gl3State != NULL &&
             Ps4OglGl3HandleDrawArrays(Context->Gl3State, Mode, First, Count))
         {
@@ -9625,7 +10220,8 @@ Ps4OglApiDrawArrays(GLenum Mode, GLint First, GLsizei Count)
         if (Ps4OglTryGl1DrawArraysHw(Context, Mode, First, Count))
             return;
     }
-    _mesa_DrawArrays(Mode, First, Count);
+    if (Context != NULL)
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawArrays");
 }
 
 static void APIENTRY
@@ -9634,18 +10230,12 @@ Ps4OglApiDrawElements(GLenum Mode, GLsizei Count, GLenum Type, const GLvoid *Ind
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     if (Context != NULL)
     {
-        GLcontext *Mesa = Context->MesaContext;
-        if (Mesa != NULL)
+        if (Context->Native.InsideBeginEnd)
         {
-            if (INSIDE_BEGIN_END(Mesa))
-            {
-                gl_error(Mesa, GL_INVALID_OPERATION, "glDrawElements");
-                return;
-            }
-            Ps4OglRefreshDrawable(Context);
-            if (Mesa->NewState)
-                gl_update_state(Mesa);
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawElements");
+            return;
         }
+        Ps4OglRefreshDrawable(Context);
         if (Context->Gl3State != NULL &&
             Ps4OglGl3HandleDrawElements(Context->Gl3State, Mode, Count, Type, Indices))
         {
@@ -9653,33 +10243,36 @@ Ps4OglApiDrawElements(GLenum Mode, GLsizei Count, GLenum Type, const GLvoid *Ind
         }
         if (Context->CoreProfile)
             return;
+        if (Ps4OglTryGl1DrawElementsNative(Context, Mode, Count, Type, Indices))
+            return;
     }
-    _mesa_DrawElements(Mode, Count, Type, Indices);
+    if (Context != NULL)
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glDrawElements");
 }
 
 BOOL
 Ps4OglValidateMultiDraw(
     GLsizei DrawCount, const GLsizei *Count, const GLvoid *Ranges, LPCSTR Where)
 {
-    GLcontext *Mesa = Ps4OglGetCurrentMesaContext();
+    PPS4OGL_NATIVE_STATE Native = Ps4OglGetCurrentNativeState();
     GLsizei I;
-    if (Mesa == NULL)
+    if (Native == NULL)
         return FALSE;
-    if (INSIDE_BEGIN_END(Mesa))
+    if (Native->InsideBeginEnd)
     {
-        gl_error(Mesa, GL_INVALID_OPERATION, Where);
+        Ps4OglNativeSetError(Native, GL_INVALID_OPERATION, Where);
         return FALSE;
     }
     if (DrawCount < 0 || (DrawCount > 0 && (Count == NULL || Ranges == NULL)))
     {
-        gl_error(Mesa, GL_INVALID_VALUE, Where);
+        Ps4OglNativeSetError(Native, GL_INVALID_VALUE, Where);
         return FALSE;
     }
     for (I = 0; I < DrawCount; ++I)
     {
         if (Count[I] < 0)
         {
-            gl_error(Mesa, GL_INVALID_VALUE, Where);
+            Ps4OglNativeSetError(Native, GL_INVALID_VALUE, Where);
             return FALSE;
         }
     }
@@ -9728,9 +10321,1521 @@ Ps4OglApiMultiDrawElements(
 static void
 Ps4OglRejectRemovedCoreCommand(const char *Where)
 {
-    GLcontext *Mesa = Ps4OglGetCurrentMesaContext();
-    if (Mesa != NULL)
-        gl_error(Mesa, GL_INVALID_OPERATION, Where);
+    Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_OPERATION, Where);
+}
+
+static BOOL
+Ps4OglCurrentCanChangeState(
+    _Out_ PPS4OGL_NATIVE_STATE *OutState,
+    _In_ LPCSTR Where)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    *OutState = State;
+    if (State == NULL)
+        return FALSE;
+    if (State->InsideBeginEnd)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, Where);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void APIENTRY
+Ps4OglApiClearColor(GLclampf Red, GLclampf Green, GLclampf Blue, GLclampf Alpha)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glClearColor"))
+        return;
+    State->Color.ClearColor[0] = Red < 0.0f ? 0.0f : Red > 1.0f ? 1.0f : Red;
+    State->Color.ClearColor[1] = Green < 0.0f ? 0.0f : Green > 1.0f ? 1.0f : Green;
+    State->Color.ClearColor[2] = Blue < 0.0f ? 0.0f : Blue > 1.0f ? 1.0f : Blue;
+    State->Color.ClearColor[3] = Alpha < 0.0f ? 0.0f : Alpha > 1.0f ? 1.0f : Alpha;
+    {
+        PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+        Context->ClearColorArgb = Ps4OglPackArgb(
+            Ps4OglFloatToByte(State->Color.ClearColor[0]),
+            Ps4OglFloatToByte(State->Color.ClearColor[1]),
+            Ps4OglFloatToByte(State->Color.ClearColor[2]),
+            Ps4OglFloatToByte(State->Color.ClearColor[3]));
+    }
+}
+
+static void APIENTRY
+Ps4OglApiClearDepth(GLclampd Depth)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glClearDepth"))
+        State->Depth.Clear = Depth < 0.0 ? 0.0 : Depth > 1.0 ? 1.0 : Depth;
+}
+
+static void APIENTRY
+Ps4OglApiClearStencil(GLint S)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glClearStencil"))
+        State->Stencil.Clear = S;
+}
+
+static void APIENTRY
+Ps4OglApiDepthMask(GLboolean Flag)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glDepthMask"))
+        State->Depth.Mask = Flag;
+}
+
+static void APIENTRY
+Ps4OglApiStencilMask(GLuint Mask)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glStencilMask"))
+        return;
+    State->Stencil.WriteMask = Mask;
+    State->Stencil.BackWriteMask = Mask;
+}
+
+static BOOL
+Ps4OglValidDepthFunc(GLenum Func)
+{
+    return Func == GL_NEVER || Func == GL_LESS || Func == GL_EQUAL ||
+           Func == GL_LEQUAL || Func == GL_GREATER || Func == GL_NOTEQUAL ||
+           Func == GL_GEQUAL || Func == GL_ALWAYS;
+}
+
+static void APIENTRY
+Ps4OglApiDepthFunc(GLenum Func)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glDepthFunc"))
+        return;
+    if (!Ps4OglValidDepthFunc(Func))
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glDepthFunc");
+    else
+        State->Depth.Func = Func;
+}
+
+static void APIENTRY
+Ps4OglApiStencilFunc(GLenum Func, GLint Ref, GLuint Mask)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glStencilFunc"))
+        return;
+    if (!Ps4OglValidDepthFunc(Func))
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glStencilFunc");
+        return;
+    }
+    State->Stencil.Function = State->Stencil.BackFunction = Func;
+    State->Stencil.Ref = State->Stencil.BackRef = Ref;
+    State->Stencil.ValueMask = State->Stencil.BackValueMask = Mask;
+}
+
+static BOOL
+Ps4OglValidStencilOp(GLenum Op)
+{
+    return Op == GL_KEEP || Op == GL_ZERO || Op == GL_REPLACE || Op == GL_INCR ||
+           Op == GL_DECR || Op == GL_INVERT || Op == GL_INCR_WRAP || Op == GL_DECR_WRAP;
+}
+
+static void APIENTRY
+Ps4OglApiStencilOp(GLenum Fail, GLenum ZFail, GLenum ZPass)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glStencilOp"))
+        return;
+    if (!Ps4OglValidStencilOp(Fail) || !Ps4OglValidStencilOp(ZFail) ||
+        !Ps4OglValidStencilOp(ZPass))
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glStencilOp");
+        return;
+    }
+    State->Stencil.FailFunc = State->Stencil.BackFailFunc = Fail;
+    State->Stencil.ZFailFunc = State->Stencil.BackZFailFunc = ZFail;
+    State->Stencil.ZPassFunc = State->Stencil.BackZPassFunc = ZPass;
+}
+
+static void APIENTRY
+Ps4OglApiScissor(GLint X, GLint Y, GLsizei Width, GLsizei Height)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glScissor"))
+        return;
+    if (Width < 0 || Height < 0)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glScissor");
+        return;
+    }
+    State->Scissor.X = X;
+    State->Scissor.Y = Y;
+    State->Scissor.Width = Width;
+    State->Scissor.Height = Height;
+}
+
+static void APIENTRY
+Ps4OglApiViewport(GLint X, GLint Y, GLsizei Width, GLsizei Height)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glViewport"))
+        return;
+    if (Width < 0 || Height < 0)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glViewport");
+        return;
+    }
+    State->Viewport.X = X;
+    State->Viewport.Y = Y;
+    State->Viewport.Width = Width;
+    State->Viewport.Height = Height;
+}
+
+static void APIENTRY
+Ps4OglApiDepthRange(GLclampd Near, GLclampd Far)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glDepthRange"))
+        return;
+    State->Viewport.Near = Near < 0.0 ? 0.0 : Near > 1.0 ? 1.0 : Near;
+    State->Viewport.Far = Far < 0.0 ? 0.0 : Far > 1.0 ? 1.0 : Far;
+}
+
+static void APIENTRY
+Ps4OglApiCullFace(GLenum Mode)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glCullFace"))
+        return;
+    if (Mode != GL_FRONT && Mode != GL_BACK && Mode != GL_FRONT_AND_BACK)
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glCullFace");
+    else
+        State->Polygon.CullFaceMode = Mode;
+}
+
+static void APIENTRY
+Ps4OglApiFrontFace(GLenum Mode)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glFrontFace"))
+        return;
+    if (Mode != GL_CW && Mode != GL_CCW)
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glFrontFace");
+    else
+        State->Polygon.FrontFace = Mode;
+}
+
+static void APIENTRY
+Ps4OglApiPolygonMode(GLenum Face, GLenum Mode)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glPolygonMode"))
+        return;
+    if ((Face != GL_FRONT && Face != GL_BACK && Face != GL_FRONT_AND_BACK) ||
+        (Mode != GL_POINT && Mode != GL_LINE && Mode != GL_FILL))
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glPolygonMode");
+        return;
+    }
+    if (Face == GL_FRONT || Face == GL_FRONT_AND_BACK)
+        State->Polygon.FrontMode = Mode;
+    if (Face == GL_BACK || Face == GL_FRONT_AND_BACK)
+        State->Polygon.BackMode = Mode;
+    State->Polygon.Unfilled =
+        State->Polygon.FrontMode != GL_FILL || State->Polygon.BackMode != GL_FILL;
+}
+
+static void APIENTRY
+Ps4OglApiPointSize(GLfloat Size)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glPointSize"))
+        return;
+    if (Size <= 0.0f)
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glPointSize");
+    else
+        State->Polygon.PointSize = Size;
+}
+
+static void APIENTRY
+Ps4OglApiLineWidth(GLfloat Width)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glLineWidth"))
+        return;
+    if (Width <= 0.0f)
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glLineWidth");
+    else
+        State->Polygon.LineWidth = Width;
+}
+
+static void APIENTRY
+Ps4OglApiPolygonOffset(GLfloat Factor, GLfloat Units)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glPolygonOffset"))
+        return;
+    State->Polygon.OffsetFactor = Factor;
+    State->Polygon.OffsetUnits = Units;
+    State->Polygon.OffsetAny = Factor != 0.0f || Units != 0.0f;
+}
+
+static void APIENTRY
+Ps4OglApiShadeModel(GLenum Mode)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glShadeModel"))
+        return;
+    if (Mode != GL_FLAT && Mode != GL_SMOOTH)
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glShadeModel");
+    else
+        State->Light.ShadeModel = Mode;
+}
+
+static void APIENTRY
+Ps4OglApiMatrixMode(GLenum Mode)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glMatrixMode"))
+        return;
+    if (Mode != GL_MODELVIEW && Mode != GL_PROJECTION &&
+        Mode != GL_TEXTURE && Mode != GL_COLOR)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glMatrixMode");
+        return;
+    }
+    State->MatrixMode = Mode;
+}
+
+static void
+Ps4OglLoadIdentityMatrix(GLfloat *Matrix)
+{
+    ZeroMemory(Matrix, 16u * sizeof(GLfloat));
+    Matrix[0] = Matrix[5] = Matrix[10] = Matrix[15] = 1.0f;
+}
+
+static void APIENTRY
+Ps4OglApiLoadIdentity(void)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glLoadIdentity"))
+        Ps4OglLoadIdentityMatrix(Ps4OglNativeCurrentMatrix(State));
+}
+
+static void APIENTRY
+Ps4OglApiLoadMatrixf(const GLfloat *Matrix)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glLoadMatrixf"))
+        return;
+    if (Matrix == NULL)
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glLoadMatrixf");
+    else
+        CopyMemory(Ps4OglNativeCurrentMatrix(State), Matrix, 16u * sizeof(GLfloat));
+}
+
+static void APIENTRY
+Ps4OglApiLoadMatrixd(const GLdouble *Matrix)
+{
+    GLfloat FloatMatrix[16];
+    ULONG I;
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glLoadMatrixd") || Matrix == NULL)
+    {
+        if (Matrix == NULL)
+            Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(), GL_INVALID_VALUE, "glLoadMatrixd");
+        return;
+    }
+    for (I = 0u; I < 16u; I++) FloatMatrix[I] = (GLfloat)Matrix[I];
+    CopyMemory(Ps4OglNativeCurrentMatrix(State), FloatMatrix, sizeof(FloatMatrix));
+}
+
+static void APIENTRY
+Ps4OglApiMultMatrixf(const GLfloat *Matrix)
+{
+    PPS4OGL_NATIVE_STATE State;
+    if (!Ps4OglCurrentCanChangeState(&State, "glMultMatrixf"))
+        return;
+    if (Matrix == NULL)
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glMultMatrixf");
+    else
+        Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiMultMatrixd(const GLdouble *Matrix)
+{
+    GLfloat FloatMatrix[16];
+    PPS4OGL_NATIVE_STATE State;
+    ULONG I;
+    if (!Ps4OglCurrentCanChangeState(&State, "glMultMatrixd"))
+        return;
+    if (Matrix == NULL)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glMultMatrixd");
+        return;
+    }
+    for (I = 0u; I < 16u; I++) FloatMatrix[I] = (GLfloat)Matrix[I];
+    Ps4OglNativeMultiplyMatrix(State, FloatMatrix);
+}
+
+static void
+Ps4OglApiTranslatefImpl(GLfloat X, GLfloat Y, GLfloat Z)
+{
+    GLfloat Matrix[16] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        X, Y, Z, 1.0f
+    };
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glTranslatef"))
+        Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiTranslatef(GLfloat X, GLfloat Y, GLfloat Z)
+{
+    Ps4OglApiTranslatefImpl(X, Y, Z);
+}
+
+static void APIENTRY
+Ps4OglApiTranslated(GLdouble X, GLdouble Y, GLdouble Z)
+{
+    Ps4OglApiTranslatefImpl((GLfloat)X, (GLfloat)Y, (GLfloat)Z);
+}
+
+static void
+Ps4OglApiScalefImpl(GLfloat X, GLfloat Y, GLfloat Z)
+{
+    GLfloat Matrix[16] = {
+        X, 0.0f, 0.0f, 0.0f,
+        0.0f, Y, 0.0f, 0.0f,
+        0.0f, 0.0f, Z, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+    PPS4OGL_NATIVE_STATE State;
+    if (Ps4OglCurrentCanChangeState(&State, "glScalef"))
+        Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiScalef(GLfloat X, GLfloat Y, GLfloat Z)
+{
+    Ps4OglApiScalefImpl(X, Y, Z);
+}
+
+static void APIENTRY
+Ps4OglApiScaled(GLdouble X, GLdouble Y, GLdouble Z)
+{
+    Ps4OglApiScalefImpl((GLfloat)X, (GLfloat)Y, (GLfloat)Z);
+}
+
+static void
+Ps4OglApiRotatefImpl(GLfloat Angle, GLfloat X, GLfloat Y, GLfloat Z)
+{
+    GLfloat Length = sqrtf(X * X + Y * Y + Z * Z);
+    GLfloat C, S, Nc, Matrix[16];
+    PPS4OGL_NATIVE_STATE State;
+
+    if (!Ps4OglCurrentCanChangeState(&State, "glRotatef"))
+        return;
+    if (Length == 0.0f)
+        return;
+    X /= Length; Y /= Length; Z /= Length;
+    Angle *= 3.14159265358979323846f / 180.0f;
+    C = cosf(Angle);
+    S = sinf(Angle);
+    Nc = 1.0f - C;
+    Matrix[0] = X * X * Nc + C;
+    Matrix[1] = Y * X * Nc + Z * S;
+    Matrix[2] = X * Z * Nc - Y * S;
+    Matrix[3] = 0.0f;
+    Matrix[4] = X * Y * Nc - Z * S;
+    Matrix[5] = Y * Y * Nc + C;
+    Matrix[6] = Y * Z * Nc + X * S;
+    Matrix[7] = 0.0f;
+    Matrix[8] = X * Z * Nc + Y * S;
+    Matrix[9] = Y * Z * Nc - X * S;
+    Matrix[10] = Z * Z * Nc + C;
+    Matrix[11] = 0.0f;
+    Matrix[12] = Matrix[13] = Matrix[14] = 0.0f;
+    Matrix[15] = 1.0f;
+    Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiRotatef(GLfloat Angle, GLfloat X, GLfloat Y, GLfloat Z)
+{
+    Ps4OglApiRotatefImpl(Angle, X, Y, Z);
+}
+
+static void APIENTRY
+Ps4OglApiRotated(GLdouble Angle, GLdouble X, GLdouble Y, GLdouble Z)
+{
+    Ps4OglApiRotatefImpl((GLfloat)Angle, (GLfloat)X, (GLfloat)Y, (GLfloat)Z);
+}
+
+static void APIENTRY
+Ps4OglApiOrtho(GLdouble Left, GLdouble Right, GLdouble Bottom, GLdouble Top,
+               GLdouble NearVal, GLdouble FarVal)
+{
+    GLfloat Matrix[16] = {0};
+    PPS4OGL_NATIVE_STATE State;
+    GLdouble Rl, Tb, Fn;
+    if (!Ps4OglCurrentCanChangeState(&State, "glOrtho"))
+        return;
+    Rl = Right - Left; Tb = Top - Bottom; Fn = FarVal - NearVal;
+    if (Rl == 0.0 || Tb == 0.0 || Fn == 0.0)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glOrtho");
+        return;
+    }
+    Matrix[0] = (GLfloat)(2.0 / Rl);
+    Matrix[5] = (GLfloat)(2.0 / Tb);
+    Matrix[10] = (GLfloat)(-2.0 / Fn);
+    Matrix[12] = (GLfloat)(-(Right + Left) / Rl);
+    Matrix[13] = (GLfloat)(-(Top + Bottom) / Tb);
+    Matrix[14] = (GLfloat)(-(FarVal + NearVal) / Fn);
+    Matrix[15] = 1.0f;
+    Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiFrustum(GLdouble Left, GLdouble Right, GLdouble Bottom, GLdouble Top,
+                 GLdouble NearVal, GLdouble FarVal)
+{
+    GLfloat Matrix[16] = {0};
+    PPS4OGL_NATIVE_STATE State;
+    GLdouble Rl, Tb, Fn;
+    if (!Ps4OglCurrentCanChangeState(&State, "glFrustum"))
+        return;
+    Rl = Right - Left; Tb = Top - Bottom; Fn = FarVal - NearVal;
+    if (NearVal <= 0.0 || FarVal <= 0.0 || Rl == 0.0 || Tb == 0.0 || Fn == 0.0)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glFrustum");
+        return;
+    }
+    Matrix[0] = (GLfloat)(2.0 * NearVal / Rl);
+    Matrix[5] = (GLfloat)(2.0 * NearVal / Tb);
+    Matrix[8] = (GLfloat)((Right + Left) / Rl);
+    Matrix[9] = (GLfloat)((Top + Bottom) / Tb);
+    Matrix[10] = (GLfloat)(-(FarVal + NearVal) / Fn);
+    Matrix[11] = -1.0f;
+    Matrix[14] = (GLfloat)(-2.0 * FarVal * NearVal / Fn);
+    Ps4OglNativeMultiplyMatrix(State, Matrix);
+}
+
+static void APIENTRY
+Ps4OglApiPushMatrix(void)
+{
+    PPS4OGL_NATIVE_STATE State;
+    GLfloat *Matrix;
+    ULONG *Depth, Limit;
+    GLfloat (*Stack)[16];
+    if (!Ps4OglCurrentCanChangeState(&State, "glPushMatrix"))
+        return;
+    switch (State->MatrixMode)
+    {
+        case GL_PROJECTION:
+            Matrix = State->ProjectionMatrix; Stack = State->ProjectionStack;
+            Depth = &State->ProjectionStackDepth; Limit = PS4OGL_NATIVE_PROJECTION_STACK; break;
+        case GL_TEXTURE:
+            Matrix = State->TextureMatrix; Stack = State->TextureStack;
+            Depth = &State->TextureStackDepth; Limit = PS4OGL_NATIVE_TEXTURE_STACK; break;
+        case GL_COLOR:
+            Matrix = State->ColorMatrix; Stack = State->ColorStack;
+            Depth = &State->ColorStackDepth; Limit = PS4OGL_NATIVE_COLOR_STACK; break;
+        default:
+            Matrix = State->ModelViewMatrix; Stack = State->ModelViewStack;
+            Depth = &State->ModelViewStackDepth; Limit = PS4OGL_NATIVE_MODELVIEW_STACK; break;
+    }
+    if (*Depth >= Limit)
+    {
+        Ps4OglNativeSetError(State, GL_STACK_OVERFLOW, "glPushMatrix");
+        return;
+    }
+    CopyMemory(Stack[*Depth], Matrix, 16u * sizeof(GLfloat));
+    (*Depth)++;
+}
+
+static void APIENTRY
+Ps4OglApiPopMatrix(void)
+{
+    PPS4OGL_NATIVE_STATE State;
+    GLfloat *Matrix;
+    ULONG *Depth;
+    GLfloat (*Stack)[16];
+    if (!Ps4OglCurrentCanChangeState(&State, "glPopMatrix"))
+        return;
+    switch (State->MatrixMode)
+    {
+        case GL_PROJECTION:
+            Matrix = State->ProjectionMatrix; Stack = State->ProjectionStack;
+            Depth = &State->ProjectionStackDepth; break;
+        case GL_TEXTURE:
+            Matrix = State->TextureMatrix; Stack = State->TextureStack;
+            Depth = &State->TextureStackDepth; break;
+        case GL_COLOR:
+            Matrix = State->ColorMatrix; Stack = State->ColorStack;
+            Depth = &State->ColorStackDepth; break;
+        default:
+            Matrix = State->ModelViewMatrix; Stack = State->ModelViewStack;
+            Depth = &State->ModelViewStackDepth; break;
+    }
+    if (*Depth == 0u)
+    {
+        Ps4OglNativeSetError(State, GL_STACK_UNDERFLOW, "glPopMatrix");
+        return;
+    }
+    (*Depth)--;
+    CopyMemory(Matrix, Stack[*Depth], 16u * sizeof(GLfloat));
+}
+
+static void
+Ps4OglSetCurrentColor4(
+    GLfloat Red,
+    GLfloat Green,
+    GLfloat Blue,
+    GLfloat Alpha)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State == NULL)
+        return;
+    Red = Red < 0.0f ? 0.0f : Red > 1.0f ? 1.0f : Red;
+    Green = Green < 0.0f ? 0.0f : Green > 1.0f ? 1.0f : Green;
+    Blue = Blue < 0.0f ? 0.0f : Blue > 1.0f ? 1.0f : Blue;
+    Alpha = Alpha < 0.0f ? 0.0f : Alpha > 1.0f ? 1.0f : Alpha;
+    State->Current.Color[0] = Red;
+    State->Current.Color[1] = Green;
+    State->Current.Color[2] = Blue;
+    State->Current.Color[3] = Alpha;
+    State->Current.ByteColor[0] = Ps4OglFloatToByte(Red);
+    State->Current.ByteColor[1] = Ps4OglFloatToByte(Green);
+    State->Current.ByteColor[2] = Ps4OglFloatToByte(Blue);
+    State->Current.ByteColor[3] = Ps4OglFloatToByte(Alpha);
+}
+
+static __inline GLfloat Ps4OglNormalizedB(GLbyte V) { return V < 0 ? (GLfloat)V / 128.0f : (GLfloat)V / 127.0f; }
+static __inline GLfloat Ps4OglNormalizedS(GLshort V) { return V < 0 ? (GLfloat)V / 32768.0f : (GLfloat)V / 32767.0f; }
+static __inline GLfloat Ps4OglNormalizedI(GLint V) { return V < 0 ? (GLdouble)V / 2147483648.0 : (GLdouble)V / 2147483647.0; }
+static __inline GLfloat Ps4OglNormalizedUb(GLubyte V) { return (GLfloat)V / 255.0f; }
+static __inline GLfloat Ps4OglNormalizedUs(GLushort V) { return (GLfloat)V / 65535.0f; }
+static __inline GLfloat Ps4OglNormalizedUi(GLuint V) { return (GLdouble)V / 4294967295.0; }
+
+#define PS4OGL_DEFINE_COLOR3(Name, Type, Convert) \
+    static void APIENTRY Ps4OglApi##Name(Type R, Type G, Type B) \
+    { Ps4OglSetCurrentColor4(Convert(R), Convert(G), Convert(B), 1.0f); }
+#define PS4OGL_DEFINE_COLOR3V(Name, Type, Convert) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSetCurrentColor4(Convert(V[0]), Convert(V[1]), Convert(V[2]), 1.0f); }
+#define PS4OGL_DEFINE_COLOR4(Name, Type, Convert) \
+    static void APIENTRY Ps4OglApi##Name(Type R, Type G, Type B, Type A) \
+    { Ps4OglSetCurrentColor4(Convert(R), Convert(G), Convert(B), Convert(A)); }
+#define PS4OGL_DEFINE_COLOR4V(Name, Type, Convert) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSetCurrentColor4(Convert(V[0]), Convert(V[1]), Convert(V[2]), Convert(V[3])); }
+
+#define PS4OGL_COLOR_RAW(V) ((GLfloat)(V))
+PS4OGL_DEFINE_COLOR3(Color3b, GLbyte, Ps4OglNormalizedB)
+PS4OGL_DEFINE_COLOR3V(Color3bv, GLbyte, Ps4OglNormalizedB)
+PS4OGL_DEFINE_COLOR3(Color3d, GLdouble, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR3V(Color3dv, GLdouble, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR3(Color3f, GLfloat, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR3V(Color3fv, GLfloat, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR3(Color3i, GLint, Ps4OglNormalizedI)
+PS4OGL_DEFINE_COLOR3V(Color3iv, GLint, Ps4OglNormalizedI)
+PS4OGL_DEFINE_COLOR3(Color3s, GLshort, Ps4OglNormalizedS)
+PS4OGL_DEFINE_COLOR3V(Color3sv, GLshort, Ps4OglNormalizedS)
+PS4OGL_DEFINE_COLOR3(Color3ub, GLubyte, Ps4OglNormalizedUb)
+PS4OGL_DEFINE_COLOR3V(Color3ubv, GLubyte, Ps4OglNormalizedUb)
+PS4OGL_DEFINE_COLOR3(Color3ui, GLuint, Ps4OglNormalizedUi)
+PS4OGL_DEFINE_COLOR3V(Color3uiv, GLuint, Ps4OglNormalizedUi)
+PS4OGL_DEFINE_COLOR3(Color3us, GLushort, Ps4OglNormalizedUs)
+PS4OGL_DEFINE_COLOR3V(Color3usv, GLushort, Ps4OglNormalizedUs)
+PS4OGL_DEFINE_COLOR4(Color4b, GLbyte, Ps4OglNormalizedB)
+PS4OGL_DEFINE_COLOR4V(Color4bv, GLbyte, Ps4OglNormalizedB)
+PS4OGL_DEFINE_COLOR4(Color4d, GLdouble, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR4V(Color4dv, GLdouble, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR4(Color4f, GLfloat, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR4V(Color4fv, GLfloat, PS4OGL_COLOR_RAW)
+PS4OGL_DEFINE_COLOR4(Color4i, GLint, Ps4OglNormalizedI)
+PS4OGL_DEFINE_COLOR4V(Color4iv, GLint, Ps4OglNormalizedI)
+PS4OGL_DEFINE_COLOR4(Color4s, GLshort, Ps4OglNormalizedS)
+PS4OGL_DEFINE_COLOR4V(Color4sv, GLshort, Ps4OglNormalizedS)
+PS4OGL_DEFINE_COLOR4(Color4ub, GLubyte, Ps4OglNormalizedUb)
+PS4OGL_DEFINE_COLOR4V(Color4ubv, GLubyte, Ps4OglNormalizedUb)
+PS4OGL_DEFINE_COLOR4(Color4ui, GLuint, Ps4OglNormalizedUi)
+PS4OGL_DEFINE_COLOR4V(Color4uiv, GLuint, Ps4OglNormalizedUi)
+PS4OGL_DEFINE_COLOR4(Color4us, GLushort, Ps4OglNormalizedUs)
+PS4OGL_DEFINE_COLOR4V(Color4usv, GLushort, Ps4OglNormalizedUs)
+
+#undef PS4OGL_DEFINE_COLOR4V
+#undef PS4OGL_DEFINE_COLOR4
+#undef PS4OGL_DEFINE_COLOR3V
+#undef PS4OGL_DEFINE_COLOR3
+#undef PS4OGL_COLOR_RAW
+
+static void
+Ps4OglSetCurrentNormal(GLfloat X, GLfloat Y, GLfloat Z)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+    {
+        GLfloat Length = sqrtf(X * X + Y * Y + Z * Z);
+        if (Length != 0.0f)
+        {
+            State->Current.Normal[0] = X / Length;
+            State->Current.Normal[1] = Y / Length;
+            State->Current.Normal[2] = Z / Length;
+        }
+        else
+        {
+            State->Current.Normal[0] = State->Current.Normal[1] = State->Current.Normal[2] = 0.0f;
+        }
+    }
+}
+
+#define PS4OGL_DEFINE_NORMAL3(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type X, Type Y, Type Z) \
+    { Ps4OglSetCurrentNormal((GLfloat)X, (GLfloat)Y, (GLfloat)Z); }
+#define PS4OGL_DEFINE_NORMAL3V(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSetCurrentNormal((GLfloat)V[0], (GLfloat)V[1], (GLfloat)V[2]); }
+PS4OGL_DEFINE_NORMAL3(Normal3b, GLbyte)
+PS4OGL_DEFINE_NORMAL3V(Normal3bv, GLbyte)
+PS4OGL_DEFINE_NORMAL3(Normal3d, GLdouble)
+PS4OGL_DEFINE_NORMAL3V(Normal3dv, GLdouble)
+PS4OGL_DEFINE_NORMAL3(Normal3f, GLfloat)
+PS4OGL_DEFINE_NORMAL3V(Normal3fv, GLfloat)
+PS4OGL_DEFINE_NORMAL3(Normal3i, GLint)
+PS4OGL_DEFINE_NORMAL3V(Normal3iv, GLint)
+PS4OGL_DEFINE_NORMAL3(Normal3s, GLshort)
+PS4OGL_DEFINE_NORMAL3V(Normal3sv, GLshort)
+#undef PS4OGL_DEFINE_NORMAL3V
+#undef PS4OGL_DEFINE_NORMAL3
+
+static void
+Ps4OglSetCurrentTexCoord(GLfloat S, GLfloat T, GLfloat R, GLfloat Q)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+    {
+        State->Current.TexCoord[0] = S;
+        State->Current.TexCoord[1] = T;
+        State->Current.TexCoord[2] = R;
+        State->Current.TexCoord[3] = Q;
+    }
+}
+
+#define PS4OGL_DEFINE_TEXCOORD1(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type S) \
+    { Ps4OglSetCurrentTexCoord((GLfloat)S, 0.0f, 0.0f, 1.0f); }
+#define PS4OGL_DEFINE_TEXCOORD2(N, Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type S, Type T) \
+    { Ps4OglSetCurrentTexCoord((GLfloat)S, (GLfloat)T, 0.0f, 1.0f); }
+#define PS4OGL_DEFINE_TEXCOORD3(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type S, Type T, Type R) \
+    { Ps4OglSetCurrentTexCoord((GLfloat)S, (GLfloat)T, (GLfloat)R, 1.0f); }
+#define PS4OGL_DEFINE_TEXCOORD4(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type S, Type T, Type R, Type Q) \
+    { Ps4OglSetCurrentTexCoord((GLfloat)S, (GLfloat)T, (GLfloat)R, (GLfloat)Q); }
+#define PS4OGL_DEFINE_TEXCOORDV(N, Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { GLfloat C[4] = {0.0f, 0.0f, 0.0f, 1.0f}; \
+      if (V != NULL) { ULONG I; for (I = 0u; I < N; I++) C[I] = (GLfloat)V[I]; \
+      Ps4OglSetCurrentTexCoord(C[0], C[1], C[2], C[3]); } }
+PS4OGL_DEFINE_TEXCOORD1(TexCoord1d, GLdouble)
+PS4OGL_DEFINE_TEXCOORDV(1, TexCoord1dv, GLdouble)
+PS4OGL_DEFINE_TEXCOORD1(TexCoord1f, GLfloat)
+PS4OGL_DEFINE_TEXCOORDV(1, TexCoord1fv, GLfloat)
+PS4OGL_DEFINE_TEXCOORD1(TexCoord1i, GLint)
+PS4OGL_DEFINE_TEXCOORDV(1, TexCoord1iv, GLint)
+PS4OGL_DEFINE_TEXCOORD1(TexCoord1s, GLshort)
+PS4OGL_DEFINE_TEXCOORDV(1, TexCoord1sv, GLshort)
+PS4OGL_DEFINE_TEXCOORD2(2, TexCoord2d, GLdouble)
+PS4OGL_DEFINE_TEXCOORDV(2, TexCoord2dv, GLdouble)
+PS4OGL_DEFINE_TEXCOORD2(2, TexCoord2f, GLfloat)
+PS4OGL_DEFINE_TEXCOORDV(2, TexCoord2fv, GLfloat)
+PS4OGL_DEFINE_TEXCOORD2(2, TexCoord2i, GLint)
+PS4OGL_DEFINE_TEXCOORDV(2, TexCoord2iv, GLint)
+PS4OGL_DEFINE_TEXCOORD2(2, TexCoord2s, GLshort)
+PS4OGL_DEFINE_TEXCOORDV(2, TexCoord2sv, GLshort)
+PS4OGL_DEFINE_TEXCOORD3(TexCoord3d, GLdouble)
+PS4OGL_DEFINE_TEXCOORDV(3, TexCoord3dv, GLdouble)
+PS4OGL_DEFINE_TEXCOORD3(TexCoord3f, GLfloat)
+PS4OGL_DEFINE_TEXCOORDV(3, TexCoord3fv, GLfloat)
+PS4OGL_DEFINE_TEXCOORD3(TexCoord3i, GLint)
+PS4OGL_DEFINE_TEXCOORDV(3, TexCoord3iv, GLint)
+PS4OGL_DEFINE_TEXCOORD3(TexCoord3s, GLshort)
+PS4OGL_DEFINE_TEXCOORDV(3, TexCoord3sv, GLshort)
+PS4OGL_DEFINE_TEXCOORD4(TexCoord4d, GLdouble)
+PS4OGL_DEFINE_TEXCOORDV(4, TexCoord4dv, GLdouble)
+PS4OGL_DEFINE_TEXCOORD4(TexCoord4f, GLfloat)
+PS4OGL_DEFINE_TEXCOORDV(4, TexCoord4fv, GLfloat)
+PS4OGL_DEFINE_TEXCOORD4(TexCoord4i, GLint)
+PS4OGL_DEFINE_TEXCOORDV(4, TexCoord4iv, GLint)
+PS4OGL_DEFINE_TEXCOORD4(TexCoord4s, GLshort)
+PS4OGL_DEFINE_TEXCOORDV(4, TexCoord4sv, GLshort)
+#undef PS4OGL_DEFINE_TEXCOORDV
+#undef PS4OGL_DEFINE_TEXCOORD4
+#undef PS4OGL_DEFINE_TEXCOORD3
+#undef PS4OGL_DEFINE_TEXCOORD2
+#undef PS4OGL_DEFINE_TEXCOORD1
+
+static BOOL
+Ps4OglEnsureImmediateCapacity(PPS4OGL_NATIVE_STATE State, ULONG Needed)
+{
+    ULONG NewCapacity;
+    PS4GPU_VERTEX *Vertices;
+    if (Needed <= State->ImmediateVertexCapacity)
+        return TRUE;
+    NewCapacity = State->ImmediateVertexCapacity == 0 ? 64u : State->ImmediateVertexCapacity;
+    while (NewCapacity < Needed)
+        NewCapacity *= 2u;
+    Vertices = State->ImmediateVertices == NULL
+        ? (PS4GPU_VERTEX *)HeapAlloc(GetProcessHeap(), 0, NewCapacity * sizeof(PS4GPU_VERTEX))
+        : (PS4GPU_VERTEX *)HeapReAlloc(GetProcessHeap(), 0, State->ImmediateVertices,
+                                      NewCapacity * sizeof(PS4GPU_VERTEX));
+    if (Vertices == NULL)
+    {
+        Ps4OglNativeSetError(State, GL_OUT_OF_MEMORY, "immediate vertex");
+        return FALSE;
+    }
+    State->ImmediateVertices = Vertices;
+    State->ImmediateVertexCapacity = NewCapacity;
+    return TRUE;
+}
+
+static void
+Ps4OglSubmitImmediateVertex(GLfloat X, GLfloat Y, GLfloat Z, GLfloat W)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    GLfloat Mvp[16], Position[4] = {X, Y, Z, W}, Clip[4], Tex[4];
+    PS4GPU_VERTEX *Dst;
+    if (State == NULL)
+        return;
+    if (!State->InsideBeginEnd)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glVertex");
+        return;
+    }
+    if (!Ps4OglEnsureImmediateCapacity(State, State->ImmediateVertexCount + 1u))
+        return;
+    Ps4OglMulMat4Mat4(State->ProjectionMatrix, State->ModelViewMatrix, Mvp);
+    Ps4OglMulMat4Vec4(Mvp, Position, Clip);
+    Ps4OglMulMat4Vec4(State->TextureMatrix, State->Current.TexCoord, Tex);
+    Dst = &State->ImmediateVertices[State->ImmediateVertexCount++];
+    Dst->X = Clip[0]; Dst->Y = Clip[1]; Dst->Z = Clip[2]; Dst->W = Clip[3];
+    Dst->R = State->Current.Color[0];
+    Dst->G = State->Current.Color[1];
+    Dst->B = State->Current.Color[2];
+    Dst->A = State->Current.Color[3];
+    Dst->U = Tex[0]; Dst->V = Tex[1];
+    Dst->Pad0 = Dst->Pad1 = 0;
+}
+
+#define PS4OGL_DEFINE_VERTEX2(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type X, Type Y) \
+    { Ps4OglSubmitImmediateVertex((GLfloat)X, (GLfloat)Y, 0.0f, 1.0f); }
+#define PS4OGL_DEFINE_VERTEX2V(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSubmitImmediateVertex((GLfloat)V[0], (GLfloat)V[1], 0.0f, 1.0f); }
+#define PS4OGL_DEFINE_VERTEX3(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type X, Type Y, Type Z) \
+    { Ps4OglSubmitImmediateVertex((GLfloat)X, (GLfloat)Y, (GLfloat)Z, 1.0f); }
+#define PS4OGL_DEFINE_VERTEX3V(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSubmitImmediateVertex((GLfloat)V[0], (GLfloat)V[1], (GLfloat)V[2], 1.0f); }
+#define PS4OGL_DEFINE_VERTEX4(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(Type X, Type Y, Type Z, Type W) \
+    { Ps4OglSubmitImmediateVertex((GLfloat)X, (GLfloat)Y, (GLfloat)Z, (GLfloat)W); }
+#define PS4OGL_DEFINE_VERTEX4V(Name, Type) \
+    static void APIENTRY Ps4OglApi##Name(const Type *V) \
+    { if (V != NULL) Ps4OglSubmitImmediateVertex((GLfloat)V[0], (GLfloat)V[1], (GLfloat)V[2], (GLfloat)V[3]); }
+PS4OGL_DEFINE_VERTEX2(Vertex2d, GLdouble) PS4OGL_DEFINE_VERTEX2V(Vertex2dv, GLdouble)
+PS4OGL_DEFINE_VERTEX2(Vertex2f, GLfloat) PS4OGL_DEFINE_VERTEX2V(Vertex2fv, GLfloat)
+PS4OGL_DEFINE_VERTEX2(Vertex2i, GLint) PS4OGL_DEFINE_VERTEX2V(Vertex2iv, GLint)
+PS4OGL_DEFINE_VERTEX2(Vertex2s, GLshort) PS4OGL_DEFINE_VERTEX2V(Vertex2sv, GLshort)
+PS4OGL_DEFINE_VERTEX3(Vertex3d, GLdouble) PS4OGL_DEFINE_VERTEX3V(Vertex3dv, GLdouble)
+PS4OGL_DEFINE_VERTEX3(Vertex3f, GLfloat) PS4OGL_DEFINE_VERTEX3V(Vertex3fv, GLfloat)
+PS4OGL_DEFINE_VERTEX3(Vertex3i, GLint) PS4OGL_DEFINE_VERTEX3V(Vertex3iv, GLint)
+PS4OGL_DEFINE_VERTEX3(Vertex3s, GLshort) PS4OGL_DEFINE_VERTEX3V(Vertex3sv, GLshort)
+PS4OGL_DEFINE_VERTEX4(Vertex4d, GLdouble) PS4OGL_DEFINE_VERTEX4V(Vertex4dv, GLdouble)
+PS4OGL_DEFINE_VERTEX4(Vertex4f, GLfloat) PS4OGL_DEFINE_VERTEX4V(Vertex4fv, GLfloat)
+PS4OGL_DEFINE_VERTEX4(Vertex4i, GLint) PS4OGL_DEFINE_VERTEX4V(Vertex4iv, GLint)
+PS4OGL_DEFINE_VERTEX4(Vertex4s, GLshort) PS4OGL_DEFINE_VERTEX4V(Vertex4sv, GLshort)
+#undef PS4OGL_DEFINE_VERTEX4V
+#undef PS4OGL_DEFINE_VERTEX4
+#undef PS4OGL_DEFINE_VERTEX3V
+#undef PS4OGL_DEFINE_VERTEX3
+#undef PS4OGL_DEFINE_VERTEX2V
+#undef PS4OGL_DEFINE_VERTEX2
+
+static void APIENTRY
+Ps4OglApiBegin(GLenum Mode)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    if (Context == NULL)
+        return;
+    if (Context->Native.InsideBeginEnd)
+    {
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glBegin");
+        return;
+    }
+    switch (Mode)
+    {
+        case GL_POINTS: case GL_LINES: case GL_LINE_STRIP: case GL_LINE_LOOP:
+        case GL_TRIANGLES: case GL_TRIANGLE_STRIP: case GL_TRIANGLE_FAN:
+        case GL_QUADS: case GL_QUAD_STRIP: case GL_POLYGON:
+            break;
+        default:
+            Ps4OglNativeSetError(&Context->Native, GL_INVALID_ENUM, "glBegin");
+            return;
+    }
+    Context->Native.InsideBeginEnd = TRUE;
+    Context->Native.BeginMode = Mode;
+    Context->Native.ImmediateVertexCount = 0;
+}
+
+static BOOL
+Ps4OglSubmitImmediateTriangles(PPS4OGL_CONTEXT Context)
+{
+    PPS4OGL_NATIVE_STATE State = &Context->Native;
+    ULONG OutCount = 0u, I;
+    BOOL UseHw;
+    BOOL Textured = State->Texture.Enabled != GL_FALSE;
+    PS4OGL_GL3_BLEND_DESC BlendDesc;
+    ULONG DesiredFlags = 0u;
+    PPS4GPU_VERTEX Out;
+
+    if (State->Texture.Enabled && State->Texture.Target != GL_TEXTURE_2D)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glEnd");
+        return TRUE;
+    }
+
+    switch (State->BeginMode)
+    {
+        case GL_TRIANGLES:
+            OutCount = (State->ImmediateVertexCount / 3u) * 3u;
+            break;
+        case GL_TRIANGLE_STRIP:
+        case GL_TRIANGLE_FAN:
+            OutCount = State->ImmediateVertexCount >= 3u
+                ? (State->ImmediateVertexCount - 2u) * 3u : 0u;
+            break;
+        case GL_QUAD_STRIP:
+            OutCount = State->ImmediateVertexCount >= 4u
+                ? ((State->ImmediateVertexCount - 2u) / 2u) * 6u : 0u;
+            break;
+        case GL_QUADS:
+            OutCount = (State->ImmediateVertexCount / 4u) * 6u;
+            break;
+        case GL_POLYGON:
+            OutCount = State->ImmediateVertexCount >= 3u
+                ? (State->ImmediateVertexCount - 2u) * 3u : 0u;
+            break;
+        default:
+            break;
+    }
+    if (OutCount < 3u)
+        return TRUE;
+
+    UseHw = Context->HasHwGfx3d &&
+            Ps4OglGetHwDrawFlags(State, FALSE, &DesiredFlags);
+    if (Textured && !UseHw)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glEnd");
+        return TRUE;
+    }
+    if (Textured)
+    {
+        Ps4OglFlushHwBatch(Context, FALSE);
+        if (!Ps4OglEnsureHwVertCapacity(Context, OutCount))
+            return FALSE;
+        Out = Context->HwVerts;
+    }
+    else
+    {
+        Out = Ps4OglBeginHwDrawVertices(Context, OutCount, DesiredFlags, NULL, UseHw, NULL);
+        if (Out == NULL)
+        {
+            Ps4OglNativeSetError(State, GL_OUT_OF_MEMORY, "glEnd");
+            return FALSE;
+        }
+    }
+    I = 0u;
+    switch (State->BeginMode)
+    {
+        case GL_TRIANGLES:
+            CopyMemory(Out, State->ImmediateVertices, OutCount * sizeof(PS4GPU_VERTEX));
+            break;
+        case GL_TRIANGLE_STRIP:
+            for (ULONG T = 0u; T < State->ImmediateVertexCount - 2u; T++)
+            {
+                Out[I++] = State->ImmediateVertices[T];
+                Out[I++] = State->ImmediateVertices[T + ((T & 1u) ? 2u : 1u)];
+                Out[I++] = State->ImmediateVertices[T + ((T & 1u) ? 1u : 2u)];
+            }
+            break;
+        case GL_TRIANGLE_FAN:
+        case GL_POLYGON:
+            for (ULONG T = 1u; T + 1u < State->ImmediateVertexCount; T++)
+            {
+                Out[I++] = State->ImmediateVertices[0];
+                Out[I++] = State->ImmediateVertices[T];
+                Out[I++] = State->ImmediateVertices[T + 1u];
+            }
+            break;
+        case GL_QUADS:
+            for (ULONG Q = 0u; Q + 3u < State->ImmediateVertexCount; Q += 4u)
+            {
+                Out[I++] = State->ImmediateVertices[Q];
+                Out[I++] = State->ImmediateVertices[Q + 1u];
+                Out[I++] = State->ImmediateVertices[Q + 2u];
+                Out[I++] = State->ImmediateVertices[Q];
+                Out[I++] = State->ImmediateVertices[Q + 2u];
+                Out[I++] = State->ImmediateVertices[Q + 3u];
+            }
+            break;
+        case GL_QUAD_STRIP:
+            for (ULONG Q = 0u; Q + 3u < State->ImmediateVertexCount; Q += 2u)
+            {
+                Out[I++] = State->ImmediateVertices[Q];
+                Out[I++] = State->ImmediateVertices[Q + 1u];
+                Out[I++] = State->ImmediateVertices[Q + 2u];
+                Out[I++] = State->ImmediateVertices[Q + 1u];
+                Out[I++] = State->ImmediateVertices[Q + 3u];
+                Out[I++] = State->ImmediateVertices[Q + 2u];
+            }
+            break;
+        default:
+            break;
+    }
+    if (Textured)
+    {
+        BlendDesc.BlendEqRgb = State->Color.BlendEquationRgb;
+        BlendDesc.BlendEqAlpha = State->Color.BlendEquationAlpha;
+        BlendDesc.BlendSrcRgb = State->Color.BlendSrc;
+        BlendDesc.BlendDstRgb = State->Color.BlendDst;
+        BlendDesc.BlendSrcAlpha = State->Color.BlendSrcAlpha;
+        BlendDesc.BlendDstAlpha = State->Color.BlendDstAlpha;
+        CopyMemory(BlendDesc.BlendColor, State->Color.BlendColor,
+                   sizeof(BlendDesc.BlendColor));
+        BOOL Submitted = Ps4OglSubmitBuiltinTexDraw(
+            PS4_3D_TOPO_TRILIST,
+            NULL,
+            Ps4OglFboGetActiveTextureUnit(Context->FboState),
+            Out,
+            OutCount,
+            &BlendDesc);
+        if (!Submitted)
+            Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glEnd");
+        return TRUE;
+    }
+    return Ps4OglCommitHwDrawVertices(Context, OutCount);
+}
+
+static BOOL
+Ps4OglProjectImmediate(
+    PPS4OGL_CONTEXT Context,
+    const PS4GPU_VERTEX *Vertex,
+    GLint *OutX,
+    GLint *OutY,
+    GLfloat *OutDepth)
+{
+    PS4GPU_VERTEX Clip = *Vertex;
+    GLfloat InvW, X, Y, Z;
+    Ps4OglApplyViewportToClip(Context, &Clip);
+    if (Clip.W <= 1e-6f)
+        return FALSE;
+    InvW = 1.0f / Clip.W;
+    X = ((Clip.X * InvW) * 0.5f + 0.5f) * (GLfloat)Context->Width;
+    Y = ((Clip.Y * InvW) * 0.5f + 0.5f) * (GLfloat)Context->Height;
+    Z = (Clip.Z * InvW) * 0.5f + 0.5f;
+    *OutX = (GLint)floorf(X);
+    *OutY = (GLint)floorf(Y);
+    *OutDepth = Z;
+    return TRUE;
+}
+
+static void
+Ps4OglWriteImmediatePixel(
+    PPS4OGL_CONTEXT Context,
+    GLint X,
+    GLint Y,
+    GLfloat Depth,
+    const PS4GPU_VERTEX *Vertex)
+{
+    PPS4OGL_NATIVE_STATE State = &Context->Native;
+    ULONG WriteMask = Ps4OglGetColorWriteMask(State);
+    ULONG Dst, Out;
+    GLfloat R = Vertex->R, G = Vertex->G, B = Vertex->B, A = Vertex->A;
+    GLuint DepthValue;
+
+    if (X < 0 || Y < 0 || X >= (GLint)Context->Width || Y >= (GLint)Context->Height)
+        return;
+    if (State->Scissor.Enabled &&
+        (X < State->Scissor.X || Y < State->Scissor.Y ||
+         X >= State->Scissor.X + State->Scissor.Width ||
+         Y >= State->Scissor.Y + State->Scissor.Height))
+    {
+        return;
+    }
+    if (State->Depth.Test)
+    {
+        if (!Ps4OglNativeEnsureDepthBuffer(State, Context->Width, Context->Height))
+            return;
+        Depth = Depth < 0.0f ? 0.0f : Depth > 1.0f ? 1.0f : Depth;
+        DepthValue = (GLuint)(Depth * 4294967295.0f);
+        if (!Ps4OglDepthTestPass(State->Depth.Func, DepthValue,
+                State->Depth.Buffer[(SIZE_T)Y * Context->Width + X]))
+            return;
+        if (State->Depth.Mask)
+            State->Depth.Buffer[(SIZE_T)Y * Context->Width + X] = DepthValue;
+    }
+    if (WriteMask == 0u)
+        return;
+    Dst = Context->BackBuffer[(SIZE_T)Y * Context->Width + X];
+    if (State->Color.BlendEnabled)
+    {
+        GLfloat Dr = (GLfloat)((Dst >> 16) & 0xFFu) / 255.0f;
+        GLfloat Dg = (GLfloat)((Dst >> 8) & 0xFFu) / 255.0f;
+        GLfloat Db = (GLfloat)(Dst & 0xFFu) / 255.0f;
+        GLfloat Da = (GLfloat)((Dst >> 24) & 0xFFu) / 255.0f;
+        GLfloat Sfr, Sfg, Sfb, Sfa, Dfr, Dfg, Dfb, Dfa;
+        GLfloat SrA[4], DrA[4];
+        Ps4OglEvalBlendFactor(State->Color.BlendSrc, R, G, B, A, Dr, Dg, Db, Da,
+                              State->Color.BlendColor,
+                              &Sfr, &Sfg, &Sfb, &Sfa);
+        Ps4OglEvalBlendFactor(State->Color.BlendDst, R, G, B, A, Dr, Dg, Db, Da,
+                              State->Color.BlendColor,
+                              &Dfr, &Dfg, &Dfb, &Dfa);
+        Ps4OglEvalBlendFactor(State->Color.BlendSrcAlpha,
+                              R, G, B, A, Dr, Dg, Db, Da, State->Color.BlendColor,
+                              &SrA[0], &SrA[1], &SrA[2], &Sfa);
+        Ps4OglEvalBlendFactor(State->Color.BlendDstAlpha,
+                              R, G, B, A, Dr, Dg, Db, Da, State->Color.BlendColor,
+                              &DrA[0], &DrA[1], &DrA[2], &Dfa);
+        R = Ps4OglBlendChannel(State->Color.BlendEquationRgb, R, Dr, Sfr, Dfr);
+        G = Ps4OglBlendChannel(State->Color.BlendEquationRgb, G, Dg, Sfg, Dfg);
+        B = Ps4OglBlendChannel(State->Color.BlendEquationRgb, B, Db, Sfb, Dfb);
+        A = Ps4OglBlendChannel(State->Color.BlendEquationAlpha, A, Da, Sfa, Dfa);
+    }
+    Out = Ps4OglPackArgb(Ps4OglFloatToByte(R), Ps4OglFloatToByte(G),
+                         Ps4OglFloatToByte(B), Ps4OglFloatToByte(A));
+    Context->BackBuffer[(SIZE_T)Y * Context->Width + X] =
+        (Dst & ~WriteMask) | (Out & WriteMask);
+    Context->SwDirty = TRUE;
+}
+
+static void
+Ps4OglRasterImmediateSegment(
+    PPS4OGL_CONTEXT Context,
+    const PS4GPU_VERTEX *A,
+    const PS4GPU_VERTEX *B)
+{
+    GLint X0, Y0, X1, Y1, Dx, Dy, Sx, Sy, Err, E2;
+    GLfloat Z0, Z1, OriginalDx, OriginalDy, Steps = 0.0f, Step = 0.0f;
+    if (!Ps4OglProjectImmediate(Context, A, &X0, &Y0, &Z0) ||
+        !Ps4OglProjectImmediate(Context, B, &X1, &Y1, &Z1))
+        return;
+    Dx = abs(X1 - X0);
+    Dy = -abs(Y1 - Y0);
+    Sx = X0 < X1 ? 1 : -1;
+    Sy = Y0 < Y1 ? 1 : -1;
+    Err = Dx + Dy;
+    OriginalDx = (GLfloat)Dx;
+    OriginalDy = (GLfloat)-Dy;
+    for (;;)
+    {
+        GLfloat T = Step / max(1.0f, max(OriginalDx, OriginalDy));
+        Ps4OglWriteImmediatePixel(Context, X0, Y0, Z0 + (Z1 - Z0) * T, B);
+        if (X0 == X1 && Y0 == Y1)
+            break;
+        E2 = 2 * Err;
+        if (E2 >= Dy) { Err += Dy; X0 += Sx; Steps++; }
+        if (E2 <= Dx) { Err += Dx; Y0 += Sy; Steps++; }
+        Step = max(Step, Steps / 2.0f);
+    }
+}
+
+static BOOL
+Ps4OglSubmitImmediatePointsAndLines(PPS4OGL_CONTEXT Context)
+{
+    PPS4OGL_NATIVE_STATE State = &Context->Native;
+    ULONG Count = State->ImmediateVertexCount;
+    ULONG I;
+
+    if (!Ps4OglSatisfyQueuedSync(Context))
+        return FALSE;
+    if (State->Texture.Enabled)
+    {
+        ULONG SubmitCount = Count + (State->BeginMode == GL_LINE_LOOP && Count > 1u ? 1u : 0u);
+        ULONG Topology = State->BeginMode == GL_POINTS ? PS4_3D_TOPO_POINTLIST :
+                         State->BeginMode == GL_LINES ? PS4_3D_TOPO_LINELIST :
+                                                       PS4_3D_TOPO_LINESTRIP;
+        PS4OGL_GL3_BLEND_DESC BlendDesc;
+        BOOL Submitted;
+
+        if (!Context->HasHwGfx3d)
+        {
+            Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glEnd");
+            return TRUE;
+        }
+        if (SubmitCount == 0u)
+            return TRUE;
+        if (!Ps4OglEnsureImmediateCapacity(State, SubmitCount))
+            return FALSE;
+        if (State->BeginMode == GL_LINE_LOOP && Count > 1u)
+            State->ImmediateVertices[Count] = State->ImmediateVertices[0];
+        BlendDesc.BlendEqRgb = State->Color.BlendEquationRgb;
+        BlendDesc.BlendEqAlpha = State->Color.BlendEquationAlpha;
+        BlendDesc.BlendSrcRgb = State->Color.BlendSrc;
+        BlendDesc.BlendDstRgb = State->Color.BlendDst;
+        BlendDesc.BlendSrcAlpha = State->Color.BlendSrcAlpha;
+        BlendDesc.BlendDstAlpha = State->Color.BlendDstAlpha;
+        CopyMemory(BlendDesc.BlendColor, State->Color.BlendColor,
+                   sizeof(BlendDesc.BlendColor));
+        Ps4OglFlushHwBatch(Context, FALSE);
+        Submitted = Ps4OglSubmitBuiltinTexDraw(
+            Topology,
+            NULL,
+            Ps4OglFboGetActiveTextureUnit(Context->FboState),
+            State->ImmediateVertices,
+            SubmitCount,
+            &BlendDesc);
+        if (!Submitted)
+            Ps4OglNativeSetError(State, GL_INVALID_OPERATION, "glEnd");
+        return TRUE;
+    }
+    Ps4OglSyncHwToBackBuffer(Context);
+    if (State->BeginMode == GL_POINTS)
+    {
+        for (I = 0u; I < Count; I++)
+        {
+            GLint X, Y, Dx, Dy;
+            GLfloat Depth;
+            GLint Radius = max(0, (GLint)(State->Polygon.PointSize * 0.5f));
+            if (!Ps4OglProjectImmediate(Context, &State->ImmediateVertices[I], &X, &Y, &Depth))
+                continue;
+            for (Dy = -Radius; Dy <= Radius; Dy++)
+                for (Dx = -Radius; Dx <= Radius; Dx++)
+                    Ps4OglWriteImmediatePixel(Context, X + Dx, Y + Dy, Depth,
+                                              &State->ImmediateVertices[I]);
+        }
+        return TRUE;
+    }
+
+    if (State->BeginMode == GL_LINES)
+    {
+        for (I = 0u; I + 1u < Count; I += 2u)
+            Ps4OglRasterImmediateSegment(Context, &State->ImmediateVertices[I],
+                                         &State->ImmediateVertices[I + 1u]);
+        return TRUE;
+    }
+    for (I = 1u; I < Count; I++)
+    {
+        Ps4OglRasterImmediateSegment(Context, &State->ImmediateVertices[I - 1u],
+                                     &State->ImmediateVertices[I]);
+    }
+    if (State->BeginMode == GL_LINE_LOOP && Count > 1u)
+        Ps4OglRasterImmediateSegment(Context, &State->ImmediateVertices[Count - 1u],
+                                     &State->ImmediateVertices[0]);
+    return TRUE;
+}
+
+static void APIENTRY
+Ps4OglApiEnd(void)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    if (Context == NULL)
+        return;
+    if (!Context->Native.InsideBeginEnd)
+    {
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glEnd");
+        return;
+    }
+    Context->Native.InsideBeginEnd = FALSE;
+    if (Context->Native.BeginMode == GL_POINTS || Context->Native.BeginMode == GL_LINES ||
+        Context->Native.BeginMode == GL_LINE_STRIP || Context->Native.BeginMode == GL_LINE_LOOP)
+    {
+        Ps4OglSubmitImmediatePointsAndLines(Context);
+        return;
+    }
+    Ps4OglSubmitImmediateTriangles(Context);
+}
+
+static void
+Ps4OglRectImpl(GLdouble X1, GLdouble Y1, GLdouble X2, GLdouble Y2)
+{
+    Ps4OglApiBegin(GL_QUADS);
+    Ps4OglSubmitImmediateVertex((GLfloat)X1, (GLfloat)Y1, 0.0f, 1.0f);
+    Ps4OglSubmitImmediateVertex((GLfloat)X2, (GLfloat)Y1, 0.0f, 1.0f);
+    Ps4OglSubmitImmediateVertex((GLfloat)X2, (GLfloat)Y2, 0.0f, 1.0f);
+    Ps4OglSubmitImmediateVertex((GLfloat)X1, (GLfloat)Y2, 0.0f, 1.0f);
+    Ps4OglApiEnd();
+}
+
+static void APIENTRY Ps4OglApiRectd(GLdouble X1, GLdouble Y1, GLdouble X2, GLdouble Y2)
+{ Ps4OglRectImpl(X1, Y1, X2, Y2); }
+static void APIENTRY Ps4OglApiRectdv(const GLdouble *V1, const GLdouble *V2)
+{ if (V1 != NULL && V2 != NULL) Ps4OglRectImpl(V1[0], V1[1], V2[0], V2[1]); }
+static void APIENTRY Ps4OglApiRectf(GLfloat X1, GLfloat Y1, GLfloat X2, GLfloat Y2)
+{ Ps4OglRectImpl(X1, Y1, X2, Y2); }
+static void APIENTRY Ps4OglApiRectfv(const GLfloat *V1, const GLfloat *V2)
+{ if (V1 != NULL && V2 != NULL) Ps4OglRectImpl(V1[0], V1[1], V2[0], V2[1]); }
+static void APIENTRY Ps4OglApiRecti(GLint X1, GLint Y1, GLint X2, GLint Y2)
+{ Ps4OglRectImpl(X1, Y1, X2, Y2); }
+static void APIENTRY Ps4OglApiRectiv(const GLint *V1, const GLint *V2)
+{ if (V1 != NULL && V2 != NULL) Ps4OglRectImpl(V1[0], V1[1], V2[0], V2[1]); }
+static void APIENTRY Ps4OglApiRects(GLshort X1, GLshort Y1, GLshort X2, GLshort Y2)
+{ Ps4OglRectImpl(X1, Y1, X2, Y2); }
+static void APIENTRY Ps4OglApiRectsv(const GLshort *V1, const GLshort *V2)
+{ if (V1 != NULL && V2 != NULL) Ps4OglRectImpl(V1[0], V1[1], V2[0], V2[1]); }
+
+static SIZE_T
+Ps4OglNativeGlTypeSize(GLenum Type)
+{
+    switch (Type)
+    {
+        case GL_BYTE:
+        case GL_UNSIGNED_BYTE: return 1u;
+        case GL_SHORT:
+        case GL_UNSIGNED_SHORT:
+        case GL_2_BYTES:
+        case GL_HALF_FLOAT: return 2u;
+        case GL_INT:
+        case GL_UNSIGNED_INT:
+        case GL_FLOAT:
+        case GL_4_BYTES: return 4u;
+        case GL_DOUBLE: return 8u;
+        case GL_3_BYTES: return 3u;
+        default: return 0u;
+    }
+}
+
+static BOOL
+Ps4OglSetClientArray(
+    PPS4OGL_NATIVE_CLIENT_ARRAY Array,
+    GLint Size,
+    GLenum Type,
+    GLsizei Stride,
+    const GLvoid *Pointer,
+    LPCSTR Where)
+{
+    PPS4OGL_NATIVE_STATE State;
+    SIZE_T TypeSize = Ps4OglNativeGlTypeSize(Type);
+    struct _PS4OGL_GL3_BUFFER *NewBuffer = NULL;
+    SIZE_T Offset = 0u;
+    if (!Ps4OglCurrentCanChangeState(&State, Where))
+        return FALSE;
+    if (TypeSize == 0u || Size <= 0 || Size > 4 || Stride < 0)
+    {
+        Ps4OglNativeSetError(State, TypeSize == 0u ? GL_INVALID_ENUM : GL_INVALID_VALUE, Where);
+        return FALSE;
+    }
+    if (!Ps4OglGl3CaptureClientArrayBuffer(Pointer, &NewBuffer, &Offset))
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_OPERATION, Where);
+        return FALSE;
+    }
+    UNREFERENCED_PARAMETER(Offset);
+    Ps4OglGl3ReleaseTextureBuffer(Array->Buffer);
+    Array->Buffer = NewBuffer;
+    Array->Size = Size;
+    Array->Type = Type;
+    Array->StrideB = Stride != 0 ? Stride : (GLsizei)((SIZE_T)Size * TypeSize);
+    Array->Pointer = Pointer;
+    return TRUE;
+}
+
+static void APIENTRY
+Ps4OglApiVertexPointer(GLint Size, GLenum Type, GLsizei Stride, const GLvoid *Pointer)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+        Ps4OglSetClientArray(&State->Array.Vertex, Size, Type, Stride, Pointer, "glVertexPointer");
+}
+
+static void APIENTRY
+Ps4OglApiNormalPointer(GLenum Type, GLsizei Stride, const GLvoid *Pointer)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+        Ps4OglSetClientArray(&State->Array.Normal, 3, Type, Stride, Pointer, "glNormalPointer");
+}
+
+static void APIENTRY
+Ps4OglApiColorPointer(GLint Size, GLenum Type, GLsizei Stride, const GLvoid *Pointer)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+        Ps4OglSetClientArray(&State->Array.Color, Size, Type, Stride, Pointer, "glColorPointer");
+}
+
+static void APIENTRY
+Ps4OglApiTexCoordPointer(GLint Size, GLenum Type, GLsizei Stride, const GLvoid *Pointer)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State != NULL)
+        Ps4OglSetClientArray(&State->Array.TexCoord, Size, Type, Stride, Pointer, "glTexCoordPointer");
+}
+
+static void APIENTRY
+Ps4OglApiInterleavedArrays(GLenum Format, GLsizei Stride, const GLvoid *Pointer)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    ULONG Size = 0u, VOffset = 0u, VSize = 0u, VType = GL_FLOAT;
+    ULONG NOffset = 0u, COffset = 0u, CSize = 0u, CType = 0u, TOffset = 0u, TSize = 0u;
+
+    if (State == NULL)
+        return;
+    if (Stride < 0)
+    {
+        Ps4OglNativeSetError(State, GL_INVALID_VALUE, "glInterleavedArrays");
+        return;
+    }
+    switch (Format)
+    {
+        case GL_V2F: Size = 8u; VSize = 2u; break;
+        case GL_V3F: Size = 12u; VSize = 3u; break;
+        case GL_C4UB_V2F: Size = 12u; CSize = 4u; CType = GL_UNSIGNED_BYTE; VOffset = 4u; VSize = 2u; break;
+        case GL_C4UB_V3F: Size = 16u; CSize = 4u; CType = GL_UNSIGNED_BYTE; VOffset = 4u; VSize = 3u; break;
+        case GL_C3F_V3F: Size = 24u; CSize = 3u; CType = GL_FLOAT; VOffset = 12u; VSize = 3u; break;
+        case GL_N3F_V3F: Size = 24u; NOffset = 0u; VOffset = 12u; VSize = 3u; break;
+        case GL_C4F_N3F_V3F: Size = 40u; CSize = 4u; CType = GL_FLOAT; NOffset = 16u; VOffset = 28u; VSize = 3u; break;
+        case GL_T2F_V3F: Size = 20u; TSize = 2u; VOffset = 8u; VSize = 3u; break;
+        case GL_T4F_V4F: Size = 32u; TSize = 4u; VOffset = 16u; VSize = 4u; break;
+        case GL_T2F_C4UB_V3F: Size = 24u; TSize = 2u; COffset = 8u; CSize = 4u; CType = GL_UNSIGNED_BYTE; VOffset = 12u; VSize = 3u; break;
+        case GL_T2F_C3F_V3F: Size = 32u; TSize = 2u; COffset = 8u; CSize = 3u; CType = GL_FLOAT; VOffset = 20u; VSize = 3u; break;
+        case GL_T2F_N3F_V3F: Size = 32u; TSize = 2u; NOffset = 8u; VOffset = 20u; VSize = 3u; break;
+        case GL_T2F_C4F_N3F_V3F: Size = 48u; TSize = 2u; COffset = 8u; CSize = 4u; CType = GL_FLOAT; NOffset = 24u; VOffset = 36u; VSize = 3u; break;
+        case GL_T4F_C4F_N3F_V4F: Size = 60u; TSize = 4u; COffset = 16u; CSize = 4u; CType = GL_FLOAT; NOffset = 32u; VOffset = 44u; VSize = 4u; break;
+        default:
+            Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glInterleavedArrays");
+            return;
+    }
+    if (Stride == 0)
+        Stride = (GLsizei)Size;
+    if (!Ps4OglSetClientArray(
+            &State->Array.Vertex, VSize, VType, Stride,
+            (const GLvoid *)((UINT_PTR)Pointer + VOffset), "glInterleavedArrays"))
+        return;
+    State->Array.Vertex.Enabled = GL_TRUE;
+    State->Array.Normal.Enabled = GL_FALSE;
+    State->Array.Color.Enabled = GL_FALSE;
+    State->Array.TexCoord.Enabled = GL_FALSE;
+    if (Format == GL_N3F_V3F || Format == GL_C4F_N3F_V3F ||
+        Format == GL_T2F_N3F_V3F || Format == GL_T2F_C4F_N3F_V3F ||
+        Format == GL_T4F_C4F_N3F_V4F)
+    {
+        if (!Ps4OglSetClientArray(
+                &State->Array.Normal, 3, GL_FLOAT, Stride,
+                (const GLvoid *)((UINT_PTR)Pointer + NOffset), "glInterleavedArrays"))
+            return;
+        State->Array.Normal.Enabled = GL_TRUE;
+    }
+    if (CSize != 0u)
+    {
+        if (!Ps4OglSetClientArray(
+                &State->Array.Color, CSize, CType, Stride,
+                (const GLvoid *)((UINT_PTR)Pointer + COffset), "glInterleavedArrays"))
+            return;
+        State->Array.Color.Enabled = GL_TRUE;
+    }
+    if (TSize != 0u)
+    {
+        if (!Ps4OglSetClientArray(
+                &State->Array.TexCoord, TSize, GL_FLOAT, Stride,
+                (const GLvoid *)((UINT_PTR)Pointer + TOffset), "glInterleavedArrays"))
+            return;
+        State->Array.TexCoord.Enabled = GL_TRUE;
+    }
+}
+
+static void
+Ps4OglSetClientState(GLenum Array, BOOL Enable)
+{
+    PPS4OGL_NATIVE_STATE State;
+    PS4OGL_NATIVE_CLIENT_ARRAY *ClientArray;
+    if (!Ps4OglCurrentCanChangeState(&State, Enable ? "glEnableClientState" : "glDisableClientState"))
+        return;
+    switch (Array)
+    {
+        case GL_VERTEX_ARRAY: ClientArray = &State->Array.Vertex; break;
+        case GL_NORMAL_ARRAY: ClientArray = &State->Array.Normal; break;
+        case GL_COLOR_ARRAY: ClientArray = &State->Array.Color; break;
+        case GL_TEXTURE_COORD_ARRAY: ClientArray = &State->Array.TexCoord; break;
+        default:
+            Ps4OglNativeSetError(State, GL_INVALID_ENUM,
+                                 Enable ? "glEnableClientState" : "glDisableClientState");
+            return;
+    }
+    ClientArray->Enabled = Enable ? GL_TRUE : GL_FALSE;
+}
+
+static void APIENTRY
+Ps4OglApiEnableClientState(GLenum Array)
+{
+    Ps4OglSetClientState(Array, TRUE);
+}
+
+static void APIENTRY
+Ps4OglApiDisableClientState(GLenum Array)
+{
+    Ps4OglSetClientState(Array, FALSE);
+}
+
+static void APIENTRY
+Ps4OglApiArrayElement(GLint I)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    PS4GPU_VERTEX Vertex;
+    GLfloat Mvp[16] = {0};
+    if (Context == NULL || I < 0)
+    {
+        Ps4OglNativeSetError(Ps4OglGetCurrentNativeState(),
+                             I < 0 ? GL_INVALID_VALUE : GL_INVALID_OPERATION,
+                             "glArrayElement");
+        return;
+    }
+    if (!Ps4OglReadGl1Vertex(&Context->Native, Mvp, TRUE, (ULONG)I, &Vertex))
+    {
+        Ps4OglNativeSetError(&Context->Native, GL_INVALID_OPERATION, "glArrayElement");
+        return;
+    }
+    Ps4OglSetCurrentColor4(Vertex.R, Vertex.G, Vertex.B, Vertex.A);
+    Ps4OglSubmitImmediateVertex(Vertex.X, Vertex.Y, Vertex.Z, Vertex.W);
+}
+
+static void APIENTRY
+Ps4OglApiGetPointerv(GLenum Pname, GLvoid **Params)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    if (State == NULL || Params == NULL)
+        return;
+    switch (Pname)
+    {
+        case GL_VERTEX_ARRAY_POINTER: *Params = (GLvoid *)State->Array.Vertex.Pointer; return;
+        case GL_NORMAL_ARRAY_POINTER: *Params = (GLvoid *)State->Array.Normal.Pointer; return;
+        case GL_COLOR_ARRAY_POINTER: *Params = (GLvoid *)State->Array.Color.Pointer; return;
+        case GL_TEXTURE_COORD_ARRAY_POINTER: *Params = (GLvoid *)State->Array.TexCoord.Pointer; return;
+        default:
+            Ps4OglNativeSetError(State, GL_INVALID_ENUM, "glGetPointerv");
+            return;
+    }
+}
+
+static GLenum APIENTRY
+Ps4OglApiGetError(void)
+{
+    PPS4OGL_NATIVE_STATE State = Ps4OglGetCurrentNativeState();
+    GLenum Error;
+    if (State == NULL)
+        return GL_NO_ERROR;
+    Error = State->Error;
+    State->Error = GL_NO_ERROR;
+    return Error;
 }
 
 #define USE_GL_FUNC(Name, Args, CallArgs, Offset, Stack) \
@@ -9769,8 +11874,161 @@ Ps4OglInitializeProcTable(VOID)
 {
     Ps4OglProcTable.EntryCount = PS4OGL_ICD_ENTRY_COUNT;
     CopyMemory(Ps4OglProcTable.Entries,
-               Ps4OglMesaDispatchEntries,
-               sizeof(Ps4OglMesaDispatchEntries));
+               Ps4OglNativeDispatchEntries,
+               sizeof(Ps4OglNativeDispatchEntries));
+
+    Ps4OglProcTable.Entries[7]   = (PROC)Ps4OglApiBegin;
+    Ps4OglProcTable.Entries[9]   = (PROC)Ps4OglApiColor3b;
+    Ps4OglProcTable.Entries[10]  = (PROC)Ps4OglApiColor3bv;
+    Ps4OglProcTable.Entries[11]  = (PROC)Ps4OglApiColor3d;
+    Ps4OglProcTable.Entries[12]  = (PROC)Ps4OglApiColor3dv;
+    Ps4OglProcTable.Entries[13]  = (PROC)Ps4OglApiColor3f;
+    Ps4OglProcTable.Entries[14]  = (PROC)Ps4OglApiColor3fv;
+    Ps4OglProcTable.Entries[15]  = (PROC)Ps4OglApiColor3i;
+    Ps4OglProcTable.Entries[16]  = (PROC)Ps4OglApiColor3iv;
+    Ps4OglProcTable.Entries[17]  = (PROC)Ps4OglApiColor3s;
+    Ps4OglProcTable.Entries[18]  = (PROC)Ps4OglApiColor3sv;
+    Ps4OglProcTable.Entries[19]  = (PROC)Ps4OglApiColor3ub;
+    Ps4OglProcTable.Entries[20]  = (PROC)Ps4OglApiColor3ubv;
+    Ps4OglProcTable.Entries[21]  = (PROC)Ps4OglApiColor3ui;
+    Ps4OglProcTable.Entries[22]  = (PROC)Ps4OglApiColor3uiv;
+    Ps4OglProcTable.Entries[23]  = (PROC)Ps4OglApiColor3us;
+    Ps4OglProcTable.Entries[24]  = (PROC)Ps4OglApiColor3usv;
+    Ps4OglProcTable.Entries[25]  = (PROC)Ps4OglApiColor4b;
+    Ps4OglProcTable.Entries[26]  = (PROC)Ps4OglApiColor4bv;
+    Ps4OglProcTable.Entries[27]  = (PROC)Ps4OglApiColor4d;
+    Ps4OglProcTable.Entries[28]  = (PROC)Ps4OglApiColor4dv;
+    Ps4OglProcTable.Entries[29]  = (PROC)Ps4OglApiColor4f;
+    Ps4OglProcTable.Entries[30]  = (PROC)Ps4OglApiColor4fv;
+    Ps4OglProcTable.Entries[31]  = (PROC)Ps4OglApiColor4i;
+    Ps4OglProcTable.Entries[32]  = (PROC)Ps4OglApiColor4iv;
+    Ps4OglProcTable.Entries[33]  = (PROC)Ps4OglApiColor4s;
+    Ps4OglProcTable.Entries[34]  = (PROC)Ps4OglApiColor4sv;
+    Ps4OglProcTable.Entries[35]  = (PROC)Ps4OglApiColor4ub;
+    Ps4OglProcTable.Entries[36]  = (PROC)Ps4OglApiColor4ubv;
+    Ps4OglProcTable.Entries[37]  = (PROC)Ps4OglApiColor4ui;
+    Ps4OglProcTable.Entries[38]  = (PROC)Ps4OglApiColor4uiv;
+    Ps4OglProcTable.Entries[39]  = (PROC)Ps4OglApiColor4us;
+    Ps4OglProcTable.Entries[40]  = (PROC)Ps4OglApiColor4usv;
+    Ps4OglProcTable.Entries[43]  = (PROC)Ps4OglApiEnd;
+    Ps4OglProcTable.Entries[52]  = (PROC)Ps4OglApiNormal3b;
+    Ps4OglProcTable.Entries[53]  = (PROC)Ps4OglApiNormal3bv;
+    Ps4OglProcTable.Entries[54]  = (PROC)Ps4OglApiNormal3d;
+    Ps4OglProcTable.Entries[55]  = (PROC)Ps4OglApiNormal3dv;
+    Ps4OglProcTable.Entries[56]  = (PROC)Ps4OglApiNormal3f;
+    Ps4OglProcTable.Entries[57]  = (PROC)Ps4OglApiNormal3fv;
+    Ps4OglProcTable.Entries[58]  = (PROC)Ps4OglApiNormal3i;
+    Ps4OglProcTable.Entries[59]  = (PROC)Ps4OglApiNormal3iv;
+    Ps4OglProcTable.Entries[60]  = (PROC)Ps4OglApiNormal3s;
+    Ps4OglProcTable.Entries[61]  = (PROC)Ps4OglApiNormal3sv;
+    Ps4OglProcTable.Entries[86]  = (PROC)Ps4OglApiRectd;
+    Ps4OglProcTable.Entries[87]  = (PROC)Ps4OglApiRectdv;
+    Ps4OglProcTable.Entries[88]  = (PROC)Ps4OglApiRectf;
+    Ps4OglProcTable.Entries[89]  = (PROC)Ps4OglApiRectfv;
+    Ps4OglProcTable.Entries[90]  = (PROC)Ps4OglApiRecti;
+    Ps4OglProcTable.Entries[91]  = (PROC)Ps4OglApiRectiv;
+    Ps4OglProcTable.Entries[92]  = (PROC)Ps4OglApiRects;
+    Ps4OglProcTable.Entries[93]  = (PROC)Ps4OglApiRectsv;
+    Ps4OglProcTable.Entries[94]  = (PROC)Ps4OglApiTexCoord1d;
+    Ps4OglProcTable.Entries[95]  = (PROC)Ps4OglApiTexCoord1dv;
+    Ps4OglProcTable.Entries[96]  = (PROC)Ps4OglApiTexCoord1f;
+    Ps4OglProcTable.Entries[97]  = (PROC)Ps4OglApiTexCoord1fv;
+    Ps4OglProcTable.Entries[98]  = (PROC)Ps4OglApiTexCoord1i;
+    Ps4OglProcTable.Entries[99]  = (PROC)Ps4OglApiTexCoord1iv;
+    Ps4OglProcTable.Entries[100] = (PROC)Ps4OglApiTexCoord1s;
+    Ps4OglProcTable.Entries[101] = (PROC)Ps4OglApiTexCoord1sv;
+    Ps4OglProcTable.Entries[102] = (PROC)Ps4OglApiTexCoord2d;
+    Ps4OglProcTable.Entries[103] = (PROC)Ps4OglApiTexCoord2dv;
+    Ps4OglProcTable.Entries[104] = (PROC)Ps4OglApiTexCoord2f;
+    Ps4OglProcTable.Entries[105] = (PROC)Ps4OglApiTexCoord2fv;
+    Ps4OglProcTable.Entries[106] = (PROC)Ps4OglApiTexCoord2i;
+    Ps4OglProcTable.Entries[107] = (PROC)Ps4OglApiTexCoord2iv;
+    Ps4OglProcTable.Entries[108] = (PROC)Ps4OglApiTexCoord2s;
+    Ps4OglProcTable.Entries[109] = (PROC)Ps4OglApiTexCoord2sv;
+    Ps4OglProcTable.Entries[110] = (PROC)Ps4OglApiTexCoord3d;
+    Ps4OglProcTable.Entries[111] = (PROC)Ps4OglApiTexCoord3dv;
+    Ps4OglProcTable.Entries[112] = (PROC)Ps4OglApiTexCoord3f;
+    Ps4OglProcTable.Entries[113] = (PROC)Ps4OglApiTexCoord3fv;
+    Ps4OglProcTable.Entries[114] = (PROC)Ps4OglApiTexCoord3i;
+    Ps4OglProcTable.Entries[115] = (PROC)Ps4OglApiTexCoord3iv;
+    Ps4OglProcTable.Entries[116] = (PROC)Ps4OglApiTexCoord3s;
+    Ps4OglProcTable.Entries[117] = (PROC)Ps4OglApiTexCoord3sv;
+    Ps4OglProcTable.Entries[118] = (PROC)Ps4OglApiTexCoord4d;
+    Ps4OglProcTable.Entries[119] = (PROC)Ps4OglApiTexCoord4dv;
+    Ps4OglProcTable.Entries[120] = (PROC)Ps4OglApiTexCoord4f;
+    Ps4OglProcTable.Entries[121] = (PROC)Ps4OglApiTexCoord4fv;
+    Ps4OglProcTable.Entries[122] = (PROC)Ps4OglApiTexCoord4i;
+    Ps4OglProcTable.Entries[123] = (PROC)Ps4OglApiTexCoord4iv;
+    Ps4OglProcTable.Entries[124] = (PROC)Ps4OglApiTexCoord4s;
+    Ps4OglProcTable.Entries[125] = (PROC)Ps4OglApiTexCoord4sv;
+    Ps4OglProcTable.Entries[126] = (PROC)Ps4OglApiVertex2d;
+    Ps4OglProcTable.Entries[127] = (PROC)Ps4OglApiVertex2dv;
+    Ps4OglProcTable.Entries[128] = (PROC)Ps4OglApiVertex2f;
+    Ps4OglProcTable.Entries[129] = (PROC)Ps4OglApiVertex2fv;
+    Ps4OglProcTable.Entries[130] = (PROC)Ps4OglApiVertex2i;
+    Ps4OglProcTable.Entries[131] = (PROC)Ps4OglApiVertex2iv;
+    Ps4OglProcTable.Entries[132] = (PROC)Ps4OglApiVertex2s;
+    Ps4OglProcTable.Entries[133] = (PROC)Ps4OglApiVertex2sv;
+    Ps4OglProcTable.Entries[134] = (PROC)Ps4OglApiVertex3d;
+    Ps4OglProcTable.Entries[135] = (PROC)Ps4OglApiVertex3dv;
+    Ps4OglProcTable.Entries[136] = (PROC)Ps4OglApiVertex3f;
+    Ps4OglProcTable.Entries[137] = (PROC)Ps4OglApiVertex3fv;
+    Ps4OglProcTable.Entries[138] = (PROC)Ps4OglApiVertex3i;
+    Ps4OglProcTable.Entries[139] = (PROC)Ps4OglApiVertex3iv;
+    Ps4OglProcTable.Entries[140] = (PROC)Ps4OglApiVertex3s;
+    Ps4OglProcTable.Entries[141] = (PROC)Ps4OglApiVertex3sv;
+    Ps4OglProcTable.Entries[142] = (PROC)Ps4OglApiVertex4d;
+    Ps4OglProcTable.Entries[143] = (PROC)Ps4OglApiVertex4dv;
+    Ps4OglProcTable.Entries[144] = (PROC)Ps4OglApiVertex4f;
+    Ps4OglProcTable.Entries[145] = (PROC)Ps4OglApiVertex4fv;
+    Ps4OglProcTable.Entries[146] = (PROC)Ps4OglApiVertex4i;
+    Ps4OglProcTable.Entries[147] = (PROC)Ps4OglApiVertex4iv;
+    Ps4OglProcTable.Entries[148] = (PROC)Ps4OglApiVertex4s;
+    Ps4OglProcTable.Entries[149] = (PROC)Ps4OglApiVertex4sv;
+    Ps4OglProcTable.Entries[152] = (PROC)Ps4OglApiCullFace;
+    Ps4OglProcTable.Entries[157] = (PROC)Ps4OglApiFrontFace;
+    Ps4OglProcTable.Entries[168] = (PROC)Ps4OglApiLineWidth;
+    Ps4OglProcTable.Entries[173] = (PROC)Ps4OglApiPointSize;
+    Ps4OglProcTable.Entries[174] = (PROC)Ps4OglApiPolygonMode;
+    Ps4OglProcTable.Entries[176] = (PROC)Ps4OglApiScissor;
+    Ps4OglProcTable.Entries[177] = (PROC)Ps4OglApiShadeModel;
+    Ps4OglProcTable.Entries[206] = (PROC)Ps4OglApiClearColor;
+    Ps4OglProcTable.Entries[207] = (PROC)Ps4OglApiClearStencil;
+    Ps4OglProcTable.Entries[208] = (PROC)Ps4OglApiClearDepth;
+    Ps4OglProcTable.Entries[209] = (PROC)Ps4OglApiStencilMask;
+    Ps4OglProcTable.Entries[211] = (PROC)Ps4OglApiDepthMask;
+    Ps4OglProcTable.Entries[243] = (PROC)Ps4OglApiStencilFunc;
+    Ps4OglProcTable.Entries[244] = (PROC)Ps4OglApiStencilOp;
+    Ps4OglProcTable.Entries[245] = (PROC)Ps4OglApiDepthFunc;
+    Ps4OglProcTable.Entries[261] = (PROC)Ps4OglApiGetError;
+    Ps4OglProcTable.Entries[288] = (PROC)Ps4OglApiDepthRange;
+    Ps4OglProcTable.Entries[289] = (PROC)Ps4OglApiFrustum;
+    Ps4OglProcTable.Entries[290] = (PROC)Ps4OglApiLoadIdentity;
+    Ps4OglProcTable.Entries[291] = (PROC)Ps4OglApiLoadMatrixf;
+    Ps4OglProcTable.Entries[292] = (PROC)Ps4OglApiLoadMatrixd;
+    Ps4OglProcTable.Entries[293] = (PROC)Ps4OglApiMatrixMode;
+    Ps4OglProcTable.Entries[294] = (PROC)Ps4OglApiMultMatrixf;
+    Ps4OglProcTable.Entries[295] = (PROC)Ps4OglApiMultMatrixd;
+    Ps4OglProcTable.Entries[296] = (PROC)Ps4OglApiOrtho;
+    Ps4OglProcTable.Entries[297] = (PROC)Ps4OglApiPopMatrix;
+    Ps4OglProcTable.Entries[298] = (PROC)Ps4OglApiPushMatrix;
+    Ps4OglProcTable.Entries[299] = (PROC)Ps4OglApiRotated;
+    Ps4OglProcTable.Entries[300] = (PROC)Ps4OglApiRotatef;
+    Ps4OglProcTable.Entries[301] = (PROC)Ps4OglApiScaled;
+    Ps4OglProcTable.Entries[302] = (PROC)Ps4OglApiScalef;
+    Ps4OglProcTable.Entries[303] = (PROC)Ps4OglApiTranslated;
+    Ps4OglProcTable.Entries[304] = (PROC)Ps4OglApiTranslatef;
+    Ps4OglProcTable.Entries[305] = (PROC)Ps4OglApiViewport;
+    Ps4OglProcTable.Entries[306] = (PROC)Ps4OglApiArrayElement;
+    Ps4OglProcTable.Entries[308] = (PROC)Ps4OglApiColorPointer;
+    Ps4OglProcTable.Entries[309] = (PROC)Ps4OglApiDisableClientState;
+    Ps4OglProcTable.Entries[313] = (PROC)Ps4OglApiEnableClientState;
+    Ps4OglProcTable.Entries[318] = (PROC)Ps4OglApiNormalPointer;
+    Ps4OglProcTable.Entries[317] = (PROC)Ps4OglApiInterleavedArrays;
+    Ps4OglProcTable.Entries[319] = (PROC)Ps4OglApiPolygonOffset;
+    Ps4OglProcTable.Entries[320] = (PROC)Ps4OglApiTexCoordPointer;
+    Ps4OglProcTable.Entries[321] = (PROC)Ps4OglApiVertexPointer;
+    Ps4OglProcTable.Entries[329] = (PROC)Ps4OglApiGetPointerv;
 
     Ps4OglProcTable.Entries[PS4OGL_IDX_TEX_PARAMETERF]            = (PROC)Ps4OglFbo_glTexParameterf;
     Ps4OglProcTable.Entries[PS4OGL_IDX_TEX_PARAMETERFV]           = (PROC)Ps4OglFbo_glTexParameterfv;
@@ -9841,18 +12099,18 @@ Ps4OglGetCurrentGl3InputState(VOID)
     return Context != NULL ? Context->Gl3Input : NULL;
 }
 
-GLcontext *
-Ps4OglGetCurrentMesaContext(VOID)
-{
-    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
-    return (Context != NULL) ? Context->MesaContext : NULL;
-}
-
 BOOL
 Ps4OglIsCurrentCoreProfile(VOID)
 {
     PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
     return Context != NULL && Context->CoreProfile;
+}
+
+INT
+Ps4OglGetCurrentContextFlags(VOID)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
+    return Context != NULL ? Context->ContextFlags : 0;
 }
 
 VOID
@@ -10275,7 +12533,27 @@ Ps4OglWglMakeContextCurrentARB(
 {
     HMODULE Opengl32;
     PFN_WGL_MAKE_CURRENT MakeCurrent;
+    INT DrawFormat, ReadFormat;
     BOOL Ok;
+
+    if (hglrc != NULL && (hDrawDC == NULL || hReadDC == NULL))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (hglrc != NULL)
+    {
+        DrawFormat = GetPixelFormat(hDrawDC);
+        ReadFormat = GetPixelFormat(hReadDC);
+        if (DrawFormat > 0 && ReadFormat > 0 && DrawFormat != ReadFormat)
+        {
+#ifndef ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB
+#define ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB 0x2054
+#endif
+            SetLastError(ERROR_INCOMPATIBLE_DEVICE_CONTEXTS_ARB);
+            return FALSE;
+        }
+    }
 
     Opengl32 = GetModuleHandleW(L"opengl32.dll");
     if (Opengl32 == NULL)
@@ -10335,8 +12613,15 @@ Ps4OglWglCreatePbufferARB(
         INT I = 0;
         while (piAttribList[I] != 0)
         {
-            if (piAttribList[I] == WGL_PBUFFER_LARGEST_ARB)
-                Largest = (piAttribList[I + 1] != 0);
+            switch (piAttribList[I])
+            {
+                case WGL_PBUFFER_LARGEST_ARB:
+                    Largest = (piAttribList[I + 1] != 0);
+                    break;
+                default:
+                    SetLastError(ERROR_INVALID_PARAMETER);
+                    return NULL;
+            }
             I += 2;
         }
     }
@@ -10412,6 +12697,11 @@ Ps4OglWglReleasePbufferDCARB(HANDLE hPbuffer, HDC Hdc)
         SetLastError(ERROR_INVALID_HANDLE);
         return 0;
     }
+    if (!Pbuf->DcActive)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
     Pbuf->DcActive = FALSE;
     return 1;
 }
@@ -10423,6 +12713,11 @@ Ps4OglWglDestroyPbufferARB(HANDLE hPbuffer)
     if (Pbuf == NULL || Pbuf->Magic != PS4OGL_PBUFFER_MAGIC)
     {
         SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (Pbuf->DcActive)
+    {
+        SetLastError(ERROR_BUSY);
         return FALSE;
     }
     Pbuf->Magic = 0;
@@ -10476,6 +12771,7 @@ Ps4OglWglCreateContextAttribsARB(
     Pending.MajorVersion = 1;
     Pending.MinorVersion = 1;
     Pending.CoreProfile = FALSE;
+    Pending.Flags = 0;
 
     if (AttribList != NULL)
     {
@@ -10507,7 +12803,20 @@ Ps4OglWglCreateContextAttribsARB(
                     }
                     break;
                 case WGL_CONTEXT_FLAGS_ARB:
+                    if ((Val & ~(WGL_CONTEXT_DEBUG_BIT_ARB |
+                                 WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB)) != 0)
+                    {
+                        SetLastError(ERROR_INVALID_PARAMETER);
+                        return NULL;
+                    }
+                    Pending.Flags = Val;
+                    break;
                 case WGL_CONTEXT_LAYER_PLANE_ARB:
+                    if (Val != 0)
+                    {
+                        SetLastError(ERROR_INVALID_PARAMETER);
+                        return NULL;
+                    }
                     break;
                 default:
                     SetLastError(ERROR_INVALID_PARAMETER);
@@ -10516,11 +12825,12 @@ Ps4OglWglCreateContextAttribsARB(
         }
     }
 
-    if (Pending.MajorVersion < 1 || Pending.MajorVersion > 3 ||
+    if (Pending.MajorVersion < 1 ||
+        Pending.MajorVersion > PS4OGL_SUPPORTED_MAJOR_VERSION ||
         Pending.MinorVersion < 0 ||
         (Pending.MajorVersion == 1 && Pending.MinorVersion > 5) ||
-        (Pending.MajorVersion == 2 && Pending.MinorVersion > 1) ||
-        (Pending.MajorVersion == 3 && Pending.MinorVersion > 3))
+        (Pending.MajorVersion == PS4OGL_SUPPORTED_MAJOR_VERSION &&
+         Pending.MinorVersion > PS4OGL_SUPPORTED_MINOR_VERSION))
     {
         SetLastError(ERROR_INVALID_VERSION_ARB);
         return NULL;
@@ -10656,14 +12966,17 @@ DrvCopyContext(
 
     if (Src == NULL || Dst == NULL)
         return FALSE;
-    gl_copy_context(Src->MesaContext, Dst->MesaContext, Mask);
+    if (Mask != 0u)
+    {
+        Ps4OglNativeSetError(&Dst->Native, GL_INVALID_OPERATION, "wglCopyContext");
+        return FALSE;
+    }
     return TRUE;
 }
 
 static PPS4OGL_SHARED_STATE
 Ps4OglCreateSharedState(
     _In_ HDC Hdc,
-    _In_ GLcontext *MesaContext,
     _In_ BOOL CoreProfile)
 {
     PPS4OGL_SHARED_STATE Shared;
@@ -10693,7 +13006,7 @@ Ps4OglCreateSharedState(
         }
     }
 
-    Shared->Gl3State = Ps4OglGl3CreateState(MesaContext, CoreProfile);
+    Shared->Gl3State = Ps4OglGl3CreateState(CoreProfile);
     if (Shared->Gl3State == NULL)
     {
         if (Shared->KmtDevice != NULL)
@@ -10725,6 +13038,7 @@ Ps4OglCreateSharedState(
     Host.GetPboPtr = Ps4OglFboHost_GetPboPtr;
     Host.IsPboBound = Ps4OglFboHost_IsPboBound;
     Host.SetError = Ps4OglFboHost_SetError;
+    Host.SatisfyServerSync = Ps4OglFboHost_SatisfyServerSync;
     Host.SubmitQuadEx2 = Ps4OglFboHost_SubmitQuadEx2;
 
     Shared->FboShare = Ps4OglFboCreateShareGroup(&Host);
@@ -10797,41 +13111,15 @@ DrvCreateContext(
             Context->MajorVersion = Pending->MajorVersion;
             Context->MinorVersion = Pending->MinorVersion;
             Context->CoreProfile = Pending->CoreProfile;
+            Context->ContextFlags = Pending->Flags;
         }
     }
 
-    Context->Visual = gl_create_visual(GL_TRUE,
-                                       GL_FALSE,
-                                       Context->DoubleBuffered ? GL_TRUE : GL_FALSE,
-                                       24,
-                                       8,
-                                       0,
-                                       0,
-                                       255.0f,
-                                       255.0f,
-                                       255.0f,
-                                       255.0f,
-                                       8,
-                                       8,
-                                       8,
-                                       8);
-    if (Context->Visual == NULL)
-        goto Failure;
+    Ps4OglGetDrawableSize(Hdc, &Width, &Height);
+    Ps4OglNativeInitializeState(&Context->Native, Width, Height);
+    Context->Native.Color.DrawBuffer = Context->DoubleBuffered ? GL_BACK : GL_FRONT;
 
-    Context->FrameBuffer = gl_create_framebuffer(Context->Visual);
-    if (Context->FrameBuffer == NULL)
-        goto Failure;
-
-    Context->MesaContext = gl_create_context(Context->Visual, NULL, Context);
-    if (Context->MesaContext == NULL)
-        goto Failure;
-
-    Context->MesaContext->AllowNpotTextures = GL_TRUE;
-    Context->MesaContext->API.GetString = Ps4OglMesaGetString;
-    Context->MesaContext->Exec.GetString = Ps4OglMesaGetString;
-    Context->MesaContext->Save.GetString = Ps4OglMesaGetString;
-
-    Context->SharedState = Ps4OglCreateSharedState(Hdc, Context->MesaContext, Context->CoreProfile);
+    Context->SharedState = Ps4OglCreateSharedState(Hdc, Context->CoreProfile);
     if (Context->SharedState == NULL)
         goto Failure;
     Context->KmtDevice = Context->SharedState->KmtDevice;
@@ -10846,7 +13134,6 @@ DrvCreateContext(
     if (Context->Gl3Input == NULL)
         goto Failure;
 
-    Ps4OglGetDrawableSize(Hdc, &Width, &Height);
     if (!Ps4OglResizeBackBuffer(Context, Width, Height))
         goto Failure;
 
@@ -10865,12 +13152,7 @@ Failure:
     Ps4OglGl3DestroyInputState(Context->Gl3State, Context->Gl3Input);
     Ps4OglFboDestroyState(Context->FboState);
     Ps4OglReleaseSharedState(Context->SharedState);
-    if (Context->MesaContext != NULL)
-        gl_destroy_context(Context->MesaContext);
-    if (Context->FrameBuffer != NULL)
-        gl_destroy_framebuffer(Context->FrameBuffer);
-    if (Context->Visual != NULL)
-        gl_destroy_visual(Context->Visual);
+    Ps4OglNativeDestroyState(&Context->Native);
     if (Context->BackBuffer != NULL)
         HeapFree(GetProcessHeap(), 0, Context->BackBuffer);
     if (Context->HwReadbackBuf != NULL)
@@ -10903,12 +13185,8 @@ DrvDeleteContext(
 
     if (Ps4OglCurrentContext() == Context)
     {
-        gl_make_current(NULL, NULL);
         Ps4OglSetCurrentContextPtr(NULL);
     }
-
-    if (Context->Gl3State != NULL)
-        Ps4OglGl3ClearMesaContextIf(Context->Gl3State, Context->MesaContext);
 
     /* Free per-context BOs while SharedState->KmtDevice is still alive. */
     Ps4OglDestroyAllBuiltinProgs(Context);
@@ -10924,12 +13202,7 @@ DrvDeleteContext(
     Context->Gl3State = NULL;
     Context->FboState = NULL;
 
-    if (Context->MesaContext != NULL)
-        gl_destroy_context(Context->MesaContext);
-    if (Context->FrameBuffer != NULL)
-        gl_destroy_framebuffer(Context->FrameBuffer);
-    if (Context->Visual != NULL)
-        gl_destroy_visual(Context->Visual);
+    Ps4OglNativeDestroyState(&Context->Native);
     if (Context->BackBuffer != NULL)
         HeapFree(GetProcessHeap(), 0, Context->BackBuffer);
     if (Context->FrontColorPixels != NULL)
@@ -11094,7 +13367,6 @@ DrvReleaseContext(
     Ps4OglFlushHwBatch(Context, TRUE);
     if (Ps4OglCurrentContext() == Context)
     {
-        gl_make_current(NULL, NULL);
         Ps4OglSetCurrentContextPtr(NULL);
     }
     return TRUE;
@@ -11131,17 +13403,14 @@ DrvSetContext(
         return NULL;
 
     Ps4OglSetCurrentContextPtr(Context);
-    Ps4OglGl3SetMesaContext(Context->Gl3State, Context->MesaContext);
-    gl_make_current(Context->MesaContext, Context->FrameBuffer);
-    Ps4OglSetupDriver(Context->MesaContext);
-
-    if (Context->MesaContext->Viewport.Width == 0 &&
-        Context->MesaContext->Viewport.Height == 0)
+    if (Context->Native.Viewport.Width == 0 &&
+        Context->Native.Viewport.Height == 0)
     {
-        gl_Viewport(Context->MesaContext, 0, 0,
-                    (GLsizei)Context->Width, (GLsizei)Context->Height);
+        Context->Native.Viewport.X = 0;
+        Context->Native.Viewport.Y = 0;
+        Context->Native.Viewport.Width = (GLsizei)Context->Width;
+        Context->Native.Viewport.Height = (GLsizei)Context->Height;
     }
-    gl_ResizeBuffersMESA(Context->MesaContext);
 
     return Context->CoreProfile ? &Ps4OglCoreProcTable : &Ps4OglProcTable;
 }

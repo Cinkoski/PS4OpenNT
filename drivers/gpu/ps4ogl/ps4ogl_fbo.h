@@ -301,6 +301,12 @@ extern "C" {
 #ifndef GL_TEXTURE_MAX_LEVEL
 #define GL_TEXTURE_MAX_LEVEL                            0x813D
 #endif
+#ifndef GL_TEXTURE_IMMUTABLE_FORMAT
+#define GL_TEXTURE_IMMUTABLE_FORMAT                     0x912F
+#endif
+#ifndef GL_TEXTURE_IMMUTABLE_LEVELS
+#define GL_TEXTURE_IMMUTABLE_LEVELS                     0x82DF
+#endif
 #ifndef GL_TEXTURE_WRAP_R
 #define GL_TEXTURE_WRAP_R                               0x8072
 #endif
@@ -457,6 +463,7 @@ typedef struct _PS4OGL_FBO_HOST
     UCHAR *(*GetPboPtr)(PVOID Ctx, BOOL IsUnpack, SIZE_T Offset, SIZE_T Size);
     BOOL (*IsPboBound)(PVOID Ctx, BOOL IsUnpack);
     VOID (*SetError)(PVOID Ctx, GLenum Error, LPCSTR Where);
+    BOOL (*SatisfyServerSync)(PVOID Ctx);
 
     /* Draw a textured quad on GFX7 using EX2 (used by glBlitFramebuffer for stretch/Y-flip) */
     BOOL (*SubmitQuadEx2)(

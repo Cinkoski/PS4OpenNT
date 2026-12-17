@@ -55,7 +55,7 @@ typedef enum _GLSL_SAMPLER_DIM
 /* The extended draw slot places the PS table after the full VS binding table. */
 #define GLSL_GCN_DRAW_PS_TBL_FROM_VS_DW 0xC0u
 
-/* Synthetic built-in uniform IDs auto-populated by ps4ogl from Mesa GL state */
+/* Synthetic built-in uniform IDs auto-populated by ps4ogl from native GL state */
 typedef enum _GLSL_BUILTIN_UNIFORM
 {
     GLSL_BUILTIN_NONE = 0,

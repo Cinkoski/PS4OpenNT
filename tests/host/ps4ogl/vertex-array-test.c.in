@@ -33,6 +33,7 @@ typedef unsigned int ULONG;
 typedef unsigned char UCHAR;
 typedef int BOOL, LONG, SRWLOCK;
 typedef size_t SIZE_T;
+typedef uintptr_t UINT_PTR;
 typedef void VOID;
 typedef uint64_t ULONGLONG;
 typedef const char *LPCSTR;
@@ -54,6 +55,16 @@ typedef struct
 @input_binding_types@
 @query_type@
 @input_types@
+
+typedef struct
+{
+    GLboolean Enabled;
+    GLint Size;
+    GLenum Type;
+    GLsizei StrideB;
+    const GLvoid *Pointer;
+    struct _PS4OGL_GL3_BUFFER *Buffer;
+} PS4OGL_NATIVE_CLIENT_ARRAY, *PPS4OGL_NATIVE_CLIENT_ARRAY;
 
 typedef struct
 {
@@ -186,6 +197,9 @@ static void Ps4Gl3ReleaseOcclusionBo(PPS4OGL_GL3_QUERY query)
 @require_vao@
 @create_input@
 @get_buffer_slot@
+@capture_client_array@
+@resolve_client_array@
+@resolve_element_array@
 @gen_buffers@
 @delete_buffers@
 @bind_buffer@
@@ -261,7 +275,10 @@ int main(void)
 {
     GLuint names[2], buffer, reused, otherVao;
     PPS4OGL_GL3_INPUT_STATE producer, consumer;
-    PPS4OGL_GL3_BUFFER old;
+    PPS4OGL_GL3_BUFFER old, captured;
+    PS4OGL_NATIVE_CLIENT_ARRAY client_array = {0};
+    const UCHAR *base;
+    SIZE_T offset, max_index, index_bytes;
     size_t live;
     const float vertex[3] = {0, 0, 0};
 
@@ -310,13 +327,30 @@ int main(void)
     CHECK(Ps4Gl3_glIsBuffer(buffer));
     old = Input->Buffers[Ps4Gl3ArrayBuffer];
     CHECK(old != NULL);
-    old->Data = HeapAlloc(GetProcessHeap(), 0, 1);
+    old->Data = HeapAlloc(GetProcessHeap(), 0, 128);
+    old->Size = 128;
     old->Data[0] = 0x5a;
     Ps4Gl3_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, NULL);
     Ps4Gl3_glEnableVertexAttribArray(0);
     Ps4Gl3_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
     CheckBinding(names[0], 0);
     CHECK(Input->Vaos[0].Attribs[0].Buffer == old && Input->Vaos[0].Attribs[0].Enabled);
+    CHECK(Ps4OglGl3CaptureClientArrayBuffer(NULL, &captured, &offset));
+    CHECK(captured == old && offset == 0);
+    client_array.Enabled = GL_TRUE;
+    client_array.Size = 3;
+    client_array.Type = GL_FLOAT;
+    client_array.StrideB = 16;
+    client_array.Pointer = NULL;
+    client_array.Buffer = captured;
+    CHECK(Ps4OglGl3ResolveClientArray(&client_array, 12, &base, &max_index));
+    CHECK(base == old->Data && max_index == 7);
+    CHECK(Ps4OglGl3ResolveElementArray((const void *)(uintptr_t)4, 3,
+                                       GL_UNSIGNED_SHORT, &base, &index_bytes));
+    CHECK(base == old->Data + 4 && index_bytes == 6);
+    CHECK(!Ps4OglGl3ResolveElementArray((const void *)(uintptr_t)126, 2,
+                                        GL_UNSIGNED_SHORT, &base, &index_bytes));
+    Ps4Gl3ReleaseBuffer(captured);
 
     Input = consumer;
     CHECK(!Ps4Gl3_glIsVertexArray(names[0]) && Ps4Gl3_glIsBuffer(buffer));

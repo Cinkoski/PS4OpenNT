@@ -10,9 +10,9 @@
 #include <windef.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
-#include "types.h"
 #include <ps4/ps4gpu_uapi.h>
 #include "ps4ogl_fbo.h"
+#include "ps4ogl_native.h"
 
 /* WGL_ARB_create_context / WGL_ARB_create_context_profile constants */
 #ifndef WGL_CONTEXT_MAJOR_VERSION_ARB
@@ -216,6 +216,21 @@ typedef struct _PS4OGL_GL3_INPUT_STATE PS4OGL_GL3_INPUT_STATE, *PPS4OGL_GL3_INPU
 BOOL Ps4OglGl3AcquireTextureBuffer(GLuint Name, struct _PS4OGL_GL3_BUFFER **Out);
 VOID Ps4OglGl3RetainTextureBuffer(struct _PS4OGL_GL3_BUFFER *Buffer);
 VOID Ps4OglGl3ReleaseTextureBuffer(struct _PS4OGL_GL3_BUFFER *Buffer);
+BOOL Ps4OglGl3CaptureClientArrayBuffer(
+    _In_opt_ const GLvoid *Pointer,
+    _Out_ struct _PS4OGL_GL3_BUFFER **Buffer,
+    _Out_ SIZE_T *Offset);
+BOOL Ps4OglGl3ResolveClientArray(
+    _In_ const PS4OGL_NATIVE_CLIENT_ARRAY *Array,
+    _In_ SIZE_T ComponentBytes,
+    _Out_ const UCHAR **Base,
+    _Out_ SIZE_T *MaxIndex);
+BOOL Ps4OglGl3ResolveElementArray(
+    _In_opt_ const GLvoid *Pointer,
+    _In_ GLsizei Count,
+    _In_ GLenum Type,
+    _Out_ const UCHAR **Base,
+    _Out_ SIZE_T *ByteCount);
 const UCHAR *Ps4OglGl3GetTextureBufferData(
     const struct _PS4OGL_GL3_BUFFER *Buffer, SIZE_T *Size, BOOL *Mapped, GLuint *Name);
 
@@ -226,12 +241,12 @@ PPS4OGL_GL3_INPUT_STATE Ps4OglGl3CreateInputState(VOID);
 VOID Ps4OglGl3DestroyInputState(
     _In_opt_ PPS4OGL_GL3_STATE State,
     _In_opt_ PPS4OGL_GL3_INPUT_STATE Input);
-GLcontext *Ps4OglGetCurrentMesaContext(VOID);
 ULONG Ps4OglGetDrawBufferColorMask(GLuint Index);
 VOID Ps4OglSetDrawBufferColorMask(GLuint Index, GLboolean Red, GLboolean Green, GLboolean Blue, GLboolean Alpha);
 BOOL Ps4OglIsDrawBufferBlendEnabled(GLuint Index);
 VOID Ps4OglSetDrawBufferBlendEnable(GLuint Index, BOOL Enable);
 BOOL Ps4OglIsCurrentCoreProfile(VOID);
+INT Ps4OglGetCurrentContextFlags(VOID);
 VOID Ps4OglGetCurrentProfile(
     _Out_ INT *MajorVersion,
     _Out_ INT *MinorVersion,
@@ -300,6 +315,8 @@ VOID Ps4OglCaptureSyncPoint(_Out_ PS4OGL_SYNC_POINT *Point);
 GLenum Ps4OglWaitSyncPoint(
     _In_ const PS4OGL_SYNC_POINT *Point,
     _In_ GLuint64 TimeoutNs);
+BOOL Ps4OglQueueSyncPoint(
+    _In_ const PS4OGL_SYNC_POINT *Point);
 BOOL Ps4OglGetPrimitiveRestartIndex(_Out_ GLuint *Index);
 VOID Ps4OglSetPrimitiveRestartIndex(_In_ GLuint Index);
 BOOL Ps4OglValidateMultiDraw(
@@ -418,17 +435,10 @@ BOOL Ps4OglSubmitBuiltinTexDraw(
 
 /* GL 3.3 state lifecycle and dispatch implemented in ps4ogl_gl3.c */
 PPS4OGL_GL3_STATE Ps4OglGl3CreateState(
-    _In_ GLcontext *MesaContext,
     _In_ BOOL CoreProfile);
 VOID Ps4OglGl3SetKmtDevice(
     _In_opt_ PPS4OGL_GL3_STATE State,
     _In_opt_ PVOID KmtDeviceOpaque);
-VOID Ps4OglGl3SetMesaContext(
-    _In_opt_ PPS4OGL_GL3_STATE State,
-    _In_opt_ GLcontext *MesaContext);
-VOID Ps4OglGl3ClearMesaContextIf(
-    _In_opt_ PPS4OGL_GL3_STATE State,
-    _In_opt_ GLcontext *MesaContext);
 VOID Ps4OglGl3DestroyState(
     _In_opt_ PPS4OGL_GL3_STATE State);
 PROC Ps4OglGl3GetProcAddress(

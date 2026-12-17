@@ -1,0 +1,110 @@
+#undef NDEBUG
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+#define _Inout_
+#define VOID void
+#define BOOL int
+#define TRUE 1
+#define FALSE 0
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+
+typedef int32_t GLint, GLsizei;
+typedef int64_t LONGLONG;
+typedef uint32_t GLuint, ULONG;
+typedef double GLclampd;
+typedef double GLdouble;
+typedef size_t SIZE_T;
+
+typedef struct
+{
+    struct
+    {
+        BOOL Enabled;
+        GLint X, Y;
+        GLsizei Width, Height;
+    } Scissor;
+    struct
+    {
+        BOOL Mask;
+        GLclampd Clear;
+        GLuint *Buffer;
+        ULONG Width, Height;
+    } Depth;
+} PS4OGL_NATIVE_STATE, *PPS4OGL_NATIVE_STATE;
+
+typedef struct
+{
+    ULONG Width, Height;
+    PS4OGL_NATIVE_STATE Native;
+} PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
+
+static unsigned ensure_calls;
+
+static BOOL
+Ps4OglNativeEnsureDepthBuffer(PPS4OGL_NATIVE_STATE State, ULONG Width, ULONG Height)
+{
+    (void)Width;
+    (void)Height;
+    ++ensure_calls;
+    return State->Depth.Buffer != NULL;
+}
+
+@clear_native_depth@
+
+static void Reset(GLuint *Depth)
+{
+    for (GLuint I = 0; I < 12; ++I)
+        Depth[I] = 0x11223344u;
+}
+
+int main(void)
+{
+    GLuint Depth[12];
+    PS4OGL_CONTEXT Context = {
+        .Width = 4,
+        .Height = 3,
+        .Native = {
+            .Depth = { .Mask = TRUE, .Clear = 0.5, .Buffer = Depth,
+                       .Width = 4, .Height = 3 },
+        },
+    };
+    const GLuint Clear = (GLuint)(0.5 * (double)0xFFFFFFFFu);
+
+    Reset(Depth);
+    Context.Native.Depth.Mask = FALSE;
+    Ps4OglClearNativeDepth(&Context);
+    assert(ensure_calls == 0);
+    for (GLuint I = 0; I < 12; ++I)
+        assert(Depth[I] == 0x11223344u);
+
+    Context.Native.Depth.Mask = TRUE;
+    Context.Native.Scissor.Enabled = TRUE;
+    Context.Native.Scissor.X = 1;
+    Context.Native.Scissor.Y = 1;
+    Context.Native.Scissor.Width = 2;
+    Context.Native.Scissor.Height = 1;
+    Ps4OglClearNativeDepth(&Context);
+    assert(ensure_calls == 1);
+    for (GLuint Y = 0; Y < 3; ++Y)
+    {
+        for (GLuint X = 0; X < 4; ++X)
+        {
+            BOOL Expected = Y == 1 && (X == 1 || X == 2);
+            assert(Depth[Y * 4 + X] ==
+                   (Expected ? Clear : 0x11223344u));
+        }
+    }
+
+    Reset(Depth);
+    Context.Native.Scissor.Enabled = FALSE;
+    Ps4OglClearNativeDepth(&Context);
+    assert(ensure_calls == 2);
+    for (GLuint I = 0; I < 12; ++I)
+        assert(Depth[I] == Clear);
+
+    return 0;
+}

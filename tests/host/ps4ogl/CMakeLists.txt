@@ -69,6 +69,9 @@ ps4ogl_extract_function(gl3 Ps4Gl3UnbindContextBuffers "static VOID" unbind_cont
 ps4ogl_extract_function(gl3 Ps4OglGl3CreateInputState "PPS4OGL_GL3_INPUT_STATE" create_input)
 ps4ogl_extract_function(gl3 Ps4OglGl3DestroyInputState "VOID" destroy_input)
 ps4ogl_extract_function(gl3 Ps4Gl3GetBufferBindingSlot "static PPS4OGL_GL3_BUFFER *" get_buffer_slot)
+ps4ogl_extract_function(gl3 Ps4OglGl3CaptureClientArrayBuffer "BOOL" capture_client_array)
+ps4ogl_extract_function(gl3 Ps4OglGl3ResolveClientArray "BOOL" resolve_client_array)
+ps4ogl_extract_function(gl3 Ps4OglGl3ResolveElementArray "BOOL" resolve_element_array)
 ps4ogl_extract_function(gl3 Ps4Gl3_glGenBuffers "static void APIENTRY" gen_buffers)
 ps4ogl_extract_function(gl3 Ps4Gl3_glDeleteBuffers "static void APIENTRY" delete_buffers)
 ps4ogl_extract_function(gl3 Ps4Gl3_glBindBuffer "static void APIENTRY" bind_buffer)
@@ -123,6 +126,8 @@ ps4ogl_extract_function(gl3 Ps4Gl3ValidBlendEquation "static BOOL" valid_blend_e
 ps4ogl_extract_function(gl3 Ps4Gl3SetBlendEquation "static void" set_blend_equation)
 ps4ogl_extract_function(gl3 Ps4Gl3_glBlendEquation "static void APIENTRY" blend_equation)
 ps4ogl_extract_function(gl3 Ps4Gl3_glBlendEquationSeparate "static void APIENTRY" blend_equation_separate)
+ps4ogl_extract_function(wgl Ps4OglEvalBlendFactor "static __inline VOID" eval_blend_factor)
+ps4ogl_extract_function(wgl Ps4OglBlendChannel "static __inline float" blend_channel)
 ps4ogl_extract_function(wgl Ps4OglApiBlendFunc "static void APIENTRY" api_blend_func)
 ps4ogl_extract_function(wgl Ps4OglApiGetFloatv "static void APIENTRY" api_get_float)
 configure_file(blend-state-test.c.in blend-state-test.c @ONLY)
@@ -161,6 +166,8 @@ add_test(NAME ps4ogl.dwm_present COMMAND ps4ogl_dwm_present_test)
 
 ps4ogl_extract_function(wgl Ps4OglWaitSyncRing "static LONG" wait_sync_ring)
 ps4ogl_extract_function(wgl Ps4OglWaitSyncPoint "GLenum" wait_sync_point)
+ps4ogl_extract_function(wgl Ps4OglQueueSyncPoint "BOOL" queue_sync_point)
+ps4ogl_extract_function(wgl Ps4OglSatisfyQueuedSync "static BOOL" satisfy_queued_sync)
 ps4ogl_extract_function(gl3 Ps4Gl3ReleaseOcclusionBo "static VOID" release_occlusion_bo)
 ps4ogl_extract_function(gl3 Ps4Gl3AddOcclusionSamples "static BOOL" add_occlusion_samples)
 ps4ogl_extract_function(gl3 Ps4Gl3CollectOcclusion "static GLenum" collect_occlusion)
@@ -200,10 +207,16 @@ ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferfv "static void APIENTRY" clear_
 ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferiv "static void APIENTRY" clear_iv)
 ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferuiv "static void APIENTRY" clear_uiv)
 ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferfi "static void APIENTRY" clear_fi)
+ps4ogl_extract_function(wgl Ps4OglClearNativeDepth "static VOID" clear_native_depth)
 configure_file(clear-buffer-test.c.in clear-buffer-test.c @ONLY)
 add_executable(ps4ogl_clear_buffer_test "${CMAKE_CURRENT_BINARY_DIR}/clear-buffer-test.c")
 target_compile_features(ps4ogl_clear_buffer_test PRIVATE c_std_99)
 add_test(NAME ps4ogl.clear_buffer COMMAND ps4ogl_clear_buffer_test)
+
+configure_file(depth-clear-state-test.c.in depth-clear-state-test.c @ONLY)
+add_executable(ps4ogl_depth_clear_state_test "${CMAKE_CURRENT_BINARY_DIR}/depth-clear-state-test.c")
+target_compile_features(ps4ogl_depth_clear_state_test PRIVATE c_std_99)
+add_test(NAME ps4ogl.depth_clear_state COMMAND ps4ogl_depth_clear_state_test)
 
 set(gfx_source "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu/ps4_gfx3d.c")
 set(hw_source "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu/ps4_hw.c")
@@ -257,3 +270,11 @@ add_executable(ps4ogl_native_mip2d_test "${CMAKE_CURRENT_BINARY_DIR}/native-mip2
 target_include_directories(ps4ogl_native_mip2d_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4ogl_native_mip2d_test PRIVATE c_std_99)
 add_test(NAME ps4ogl.native_mip2d COMMAND ps4ogl_native_mip2d_test)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(
+        NAME ps4ogl.native_contract
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native-contract-test.py"
+                "${REACTOS_HOST_SOURCE_ROOT}")
+endif()

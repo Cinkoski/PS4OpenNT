@@ -1,10 +1,21 @@
-# PS4: plan zgodności OpenGL i WGL
+# PS4: natywny OpenGL/WGL w LiberNT
 
-Zakres: `dll/opengl/ps4ogl`, od OpenGL 1.x do 3.3, z osobną oceną profili core
-i compatibility oraz osobną oceną WGL. To audyt lokalnego drzewa `ps4-hal`,
-nie deklaracja zgodności. Poniżej opisano wykonane przyrosty i pozostałe
-kryteria odbioru. Dla przyrostu 3.2 nie zmieniono WineD3D, ABI P43D ani
-zgłaszanych wersji; zmiana KMD nie została uruchomiona na konsoli.
+Zakres: PS4-owned `dll/opengl/ps4ogl`, jego rejestracja WGL oraz testy hosta.
+Ścieżka PS4 korzysta z WDDM 3.2 LiberNT (ceiling UMD `0x6003`, DDI `0x11007`)
+i natywnego renderowania przez `ps4kmt`. Nie jest zależna od `mesa` jako
+backendu ICD; Mesa pozostaje wyłącznie osobnym adapterem oprogramowania dla
+innych urządzeń.
+
+## Stan bramy zgłaszania wersji
+
+ICD zgłasza najwyżej OpenGL 1.1 jako bazowy profil. Funkcje i rozszerzenia
+programowalne pozostają dostępne do kwalifikacji, ale
+`wglCreateContextAttribsARB` nie tworzy kontekstów 2.x/3.x, dopóki pełny
+kontrakt FFP, geometry shader, transform feedback i zapytania nie są kompletne.
+To blokuje zgłaszanie bazowego 2.0–3.3 nawet wtedy, gdy nazwa GL/WGL jest
+zwracana przez `DrvGetProcAddress`. Geometria i stream output istnieją w ABI
+P43D używanym przez D3D11, ale nie są jeszcze skompilowane ani przesyłane z
+GLSL przez ps4ogl.
 
 ## Stan wynikający z kodu
 
@@ -14,11 +25,11 @@ wszystkie jej operacje działają na sprzęcie.
 
 | Zakres | Dowód i ograniczenie |
 | --- | --- |
-| **OpenGL 1.x / fixed-function** | `ps4ogl.c`: `Ps4OglInitializeProcTable` bierze bazową tablicę z Mesa i podmienia m.in. rysowanie z tablic, tekstury, clear i readback. `Ps4OglSetupDriver` podpina sprzętowe trójkąty pod warunkiem `Ps4OglHwStateSupported`; `Ps4OglSoftwareTriangleFallback` synchronizuje obraz z GPU przed rysowaniem CPU. Macierze, oświetlenie, mgłę, teksturowanie, listy i tryb `Begin/End` trzeba ocenić osobno od ścieżek programowalnych; nie każda kombinacja stanu FFP trafia na GPU. |
-| **OpenGL 2.0–2.1** | `ps4ogl_gl3.c`: `Ps4Gl3_glCompileShader` analizuje niepuste źródło, a `Ps4Gl3_glLinkProgram` łączy źródła VS/FS i próbuje kompilacji GCN. Profil legacy nadal dopuszcza zastępczą ścieżkę WineD3D, ale zachowuje diagnostykę kompilatora w logu programu. Statusy GL, log, uniformy, tekstury i uzyskany obraz trzeba sprawdzić niezależnie od testu `GlslGcnLinkProgram`. |
+| **OpenGL 1.x / fixed-function** | `ps4ogl.c` ma własną tabelę 336 wejść ICD, stan natywny, macierze, kolory/tekstury, tablice i `Begin/End`. Rysowanie trójkątów trafia przez P43D do GFX7 albo przez driver-owned rasteryzator CPU; nie istnieje fallback `_mesa_*`. Listy wyświetlania, oświetlenie/mgła i bitmapy nadal wymagają osobnego testu wyniku oraz brakujących implementacji. |
+| **OpenGL 2.0–2.1** | `ps4ogl_gl3.c`: `Ps4Gl3_glCompileShader` analizuje źródło, a `Ps4Gl3_glLinkProgram` kompiluje parę VS/FS do GCN. Stan uniformów, tablic, tekstur, FBO i draw jest własnością ps4ogl. WineD3D jest klientem WGL, nie rendererem. Statusy GL, log, uniformy, tekstury i uzyskany obraz wymagają walidacji hardware-only niezależnie od testu `GlslGcnLinkProgram`. |
 | **OpenGL 3.0–3.1** | `ps4ogl_fbo.c` i `ps4ogl_gl3.c` mają wejścia dla FBO/MRT, VAO, mapowania zakresów, UBO i transform feedback. Sterownik odrzuca żądania przechwytywania transform feedback, ponieważ nie obsługuje zapisu wyników. Należy oddzielić przyrosty 3.0 i 3.1 oraz sprawdzić zachowanie legacy, w tym warunki `ARB_compatibility` dla 3.1, zamiast stosować do nich reguły profili z 3.2. |
-| **OpenGL 3.2–3.3 core** | `DrvSetContext` wybiera tabelę ICD core lub legacy. Tabela core odrzuca usunięte operacje GL 1.1, a ścieżka programowalna sprawdza VAO i źródła danych w buforach. VAO, powiązania buforów, bieżący program, FBO, PixelStore, aktywna jednostka tekstury, powiązania obrazów i samplerów oraz zapytania należą do kontekstu. Kompilacja geometry shadera kończy się błędem z diagnostyką: backend wykonuje tylko VS i FS. |
-| **OpenGL 3.2–3.3 compatibility** | Kontekst nadal tworzy Mesa, a ścieżka GCN bierze także wbudowane atrybuty i uniformy compatibility (`glsl_gcn.h`, `ps4ogl_gl3.c`). Istnieją hostowe przypadki GLSL 1.20 legacy i wzorzec shaderów WineD3D, ale nie sprawdzają one przełączania w tym samym kontekście między FFP i programem 3.x ani współdzielenia obiektów. |
+| **OpenGL 3.2–3.3 core** | Kod ma własną tabelę core, VAO/VBO/EBO, PBO/UBO, FBO i GLSL VS/FS. Kontekst 3.2/3.3 jest blokowany, ponieważ geometria GLSL i transform feedback nie wykonują się przez backend. Eksport samej procedury nie podnosi wersji kontekstu. |
+| **OpenGL 3.2–3.3 compatibility** | Model kompatybilności nie tworzy kontekstu Mesa. Wbudowane atrybuty i uniformy są czytane z `PS4OGL_NATIVE_STATE`; nadal brak geometry/transform feedback blokuje przyjęcie profilu 3.x. |
 
 | Obszar | Dowód i ograniczenie |
 | --- | --- |
@@ -28,7 +39,7 @@ wszystkie jej operacje działają na sprzęcie.
 | **FBO / RBO** | `Ps4OglFboCheckFramebufferStatus` bada m.in. istnienie i formaty załączników. Na PS4 potwierdzono czyszczenie, programowalne rysowanie, odczyt i blit pojedynczej warstwy koloru poziomu 0 oraz kopiowanie z załączonej warstwy innego poziomu. To nie jest renderowanie do całego obrazu warstwowego. `Ps4Fbo_glRenderbufferStorageMultisample` przyjmuje tylko `samples=0`, bo nie ma rzeczywistego magazynu MSAA. Zgodność próbek, MRT i resolve nadal wymagają osobnych prób. |
 | **Tekstury i samplery** | `ps4ogl_fbo.c` obsługuje definiowanie, transfery i generowanie mipmap RGB(A) dla 2D, 3D i 2D array. Refleksja GLSL wybiera właściwą teksturę i deskryptor GPU, ale do sprzętu trafia tylko wybrany poziom bazowy. `Ps4Fbo_glTexStorage*` nadal używa tylko poziomu 0, a ścieżki `CompressedTex*` pomijają dane lub są puste. Pozostają m.in. próbkowanie łańcucha mipmap, generowanie mipmap dla pozostałych celów, pełne filtrowanie 3D, cube, sRGB oraz formaty float/integer. |
 | **Sync / zapytania** | Fence zapamiętuje zgłoszone operacje GFX i sDMA; uchwyt jest dostępny we współdzielonych kontekstach. `glWaitSync` czeka po stronie klienta zamiast kolejkować zależność po stronie GPU. `GL_PRIMITIVES_GENERATED` liczy prymitywy przed rasteryzacją w core. `GL_SAMPLES_PASSED` zgłasza 32 bity w core tylko z miniportem udostępniającym `PS4GPU_CAP_GFX3D_OCCLUSION`, a bez niego zero. `GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN` nadal zgłasza zero. Weryfikacja rzeczywistych wyników `ZPASS_DONE` na ścieżce ICD czeka na rozruch z dopasowanym miniportem. |
-| **Caps / rozszerzenia** | `Ps4OglMesaGetString` wybiera napisy wersji 2.1/3.2/3.3 i zwraca listę rozszerzeń tylko poza core. `Ps4OglGl3HandleGetIntegerv` zwraca wersję zapisaną w kontekście, więc np. dla żądania 3.0 wyniki liczbowe i tekstowe mogą się różnić. `glGetStringi` czyta osobną tablicę w `ps4ogl.c`. Zgłaszane `GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS=16` trzeba zestawić z odrzuceniem próbkowania VS w kompilatorze; `GL_ARB_sync`, `GL_ARB_occlusion_query` i `GL_ARB_texture_storage` z faktycznym zachowaniem, nie z samą nazwą lub niepustym adresem. |
+| **Caps / rozszerzenia** | `Ps4OglNativeGetString` zgłasza faktycznie przyjętą wersję kontekstu i listę rozszerzeń. `glGetStringi` korzysta z tej samej logicznej listy w `ps4ogl.c`. Limity VS geometry/texture i rozszerzenia zależne od niespełnionych etapów są zerowane lub niezgłaszane; sam niepusty adres procedury nie podnosi capability. |
 
 ### WGL – osobny kontrakt
 
@@ -62,7 +73,7 @@ wszystkie jej operacje działają na sprzęcie.
   dopasowane do jego shaderów pomocniczych, FFP i blitów. Poprawny obraz na
   takiej ścieżce nie zastępuje testu ogólnego GL, a poprawny shader testowy nie
   dowodzi zgodności z WineD3D.
-- **WDDM/KMD.** `Ps4OglCreateSharedState` otwiera adapter przez `ps4kmt`.
+- **WDDM 3.2/KMD.** `Ps4OglCreateSharedState` otwiera adapter przez `ps4kmt`.
   BO, fence GFX/sDMA, blit i present idą przez ten interfejs. Na przykład
   [`Ps4KmtGfx3dProgDraw`](../../../sdk/lib/ps4kmt/ps4kmt.c) wypełnia
   nagłówek P43D i wysyła żądanie przez escape; to nie dowód, że każde draw
@@ -70,13 +81,15 @@ wszystkie jej operacje działają na sprzęcie.
   [`ps4_wddm_3d.h`](../../../sdk/include/libernt/drivers/directx/ps4_wddm_3d.h)
   pozostaje bez zmian.
 - **WoW64.** [`dll/opengl/CMakeLists.txt`](../../../dll/opengl/CMakeLists.txt)
-  buduje ps4ogl tylko dla `amd64` z WDDM. `KMTQAITYPE_UMOPENGLINFO`
+  buduje ps4ogl dla `amd64` i dla dedykowanego i386 child builda z flagą
+  `WOW64_I386_PS4_OPENGL`. `KMTQAITYPE_UMOPENGLINFO`
   w [`d3dkmt.c`](../../../drivers/directx/dxgkrnl/d3dkmt.c) wybiera wpis
   `OpenGLDriverName` lub `OpenGLDriverNameWow` na podstawie bitowości klienta.
   [`ps4gpu.inf`](../../../drivers/directx/ps4gpu/ps4gpu.inf) wskazuje
-  odpowiednio `ps4ogl.dll` i `mesa_gallium.dll`. Weryfikacja WoW64 wymaga
-  osobnego sprawdzenia pakietu i faktycznie wybranego ICD; amd64 ps4ogl nie
-  stanowi dowodu, że 32-bitowy GL używa sprzętu PS4.
+  `ps4ogl.dll` dla obu bitowości. Warstwa build sprawdza, że binarium i386
+  zostaje zbudowane przez child, ma PE `i386` i trafia do SysWOW64. Nadal
+  wymagana jest na konsoli sonda faktycznie załadowanego modułu; build nie
+  zastępuje testu loadera OpenGL.
 
 ## Inkrementy i kryteria odbioru
 
@@ -1341,6 +1354,18 @@ diagnostyki. Powyższe wyniki pochodzą sprzed wymiany systemowego sterownika.
 
 ## Stan po rozruchu CombinedPair i plan
 
+**2026-12-17, integracja hostowa.** `ps4ogl.dll` nie zawiera już tabeli,
+funkcji `GLcontext` ani fallbacku Mesa. Ten sam kod zbudowano dla AMD64 i dla
+childa WoW64 i386; oba obrazy nie importują Mesa DLL. W INF i migracji klucza
+sterownika obie wartości `OpenGLDriverName*` wskazują `ps4ogl.dll`. Testy
+hosta `ps4ogl.*` sprawdzają stan buforów, VAO, blend, draw, sync, DWM, pakowanie
+depth/stencil, MRT, natywne mipy oraz kontrakt źródłowy/bramy WoW64.
+
+Ta zmiana nie kwalifikuje GL 2.x/3.x. Wersja jest celowo ograniczona do 1.1 do
+czasu wykonania geometry shadera, transform feedback i jego zapytań. Braki
+hardware-only obejmują render/present, rytm DWM, rzeczywiste sample storage/
+resolve, sRGB RTV, P43D geometry/SO i wynik occlusion query na 9923 oraz 9924.
+
 **2026-12-07, PS4 Slim.** Po wymianie systemowych `ps4gpu.sys` i
 `ps4ogl.dll` oraz ręcznym restarcie LiberNT uruchomił pulpit. Ścisła sonda
 `paired` dała **866/868** z zainstalowanym ICD i **1099/1101** z nowszym
@@ -1380,12 +1405,11 @@ W razie problemu przywrócić offline oba pliki z
    startową a działającą próbą na pulpicie. Potwierdzić wynik po zimnym
    rozruchu i ponownie przez D3D11; nie maskować błędu testu.
 3. **Domknąć braki OpenGL osobnymi przyrostami.** Dodać sprzętowe MSAA
-   (magazyn, maski i resolve), dwustronny stencil, geometry shadery,
-   transform feedback, renderowanie warstwowe z `gl_Layer`, rzeczywiste
-   serwerowe `glWaitSync` i łańcuchy mipów 3D oraz tablic. Osobno
-   zweryfikować izolację kontekstów, typy samplerów, limity zasobów
-   i semantykę GLSL. Nie podnosić deklarowanej zgodności na podstawie
-   samych sond regresji.
+   (magazyn, maski i resolve), geometry shadery, transform feedback wraz
+   z zapytaniami, renderowanie warstwowe z `gl_Layer` oraz łańcuchy mipów 3D
+   i tablic. Osobno zweryfikować izolację kontekstów, typy samplerów, limity
+   zasobów i semantykę GLSL. Brama 1.1 ma pozostać aktywna do czasu pełnego
+   wykonania każdego obowiązkowego kontraktu GL 3.0–3.3.
 4. **Sprawdzić końcowy obraz i prezentację.** Zmierzyć kolory na fizycznym
    HDMI i odstępy między prezentowanymi klatkami z DWM; odczyt framebufferu
    i czas `SwapBuffers` tego nie potwierdzają. Powtórzyć próbę tekstu

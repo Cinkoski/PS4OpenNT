@@ -1,11 +1,12 @@
 include_directories(BEFORE
-    ${REACTOS_SOURCE_DIR}/dll/opengl/mesa
     ${REACTOS_SOURCE_DIR}/dll/opengl/opengl32)
 
 spec2def(ps4ogl.dll ps4ogl.spec)
 
 add_library(ps4ogl MODULE
     ps4ogl.c
+    ps4ogl_native.c
+    ps4ogl_native.h
     ps4ogl_fbo.c
     ps4ogl_fbo.h
     ps4ogl_gl3.c
@@ -23,8 +24,7 @@ target_compile_definitions(ps4ogl PRIVATE
 target_link_libraries(ps4ogl
     ps4kmt
     wine
-    ${PSEH_LIB}
-    mesa)
+    ${PSEH_LIB})
 
 set_module_type(ps4ogl win32dll UNICODE ENTRYPOINT DllMain 12)
 add_importlibs(ps4ogl opengl32 gdi32 user32 msvcrt kernel32 ntdll)

@@ -16,6 +16,10 @@
 #include "ps4ogl_fbo.h"
 #include "ps4ogl_gl3.h"
 
+#ifndef STATUS_DEVICE_NOT_READY
+#define STATUS_DEVICE_NOT_READY ((LONG)0xC00000A3L)
+#endif
+
 #ifndef GL_READ_ONLY
 #define GL_READ_ONLY 0x88B8
 #endif
@@ -530,6 +534,10 @@ typedef struct _PS4OGL_TEXTURE_OBJ
     GLfloat                 BorderColor[4];
     GLint                   SrgbDecode;
     GLboolean               GenerateMipmap;
+    BOOL                    Immutable;
+    BOOL                    DefiningImmutable;
+    GLsizei                 ImmutableLevels;
+    GLenum                  ImmutableFormat;
     PS4OGL_BUFFER_TEXTURE   BufferTexture;
     PS4OGL_SURFACE_STORAGE  Level0;
     PS4OGL_SURFACE_STORAGE *Mips; /* Levels 1 and up, six images per cube level */
@@ -1079,6 +1087,14 @@ Ps4FboGetKmt(PPS4OGL_FBO_STATE State)
     return State->Host.GetKmtDevice(State->Host.Context);
 }
 
+static BOOL
+Ps4FboSatisfyServerSync(PPS4OGL_FBO_STATE State)
+{
+    return State != NULL &&
+           (State->Host.SatisfyServerSync == NULL ||
+            State->Host.SatisfyServerSync(State->Host.Context));
+}
+
 static VOID
 Ps4FboRecordFence(PPS4OGL_FBO_STATE State, ULONGLONG Fence, ULONG Ring)
 {
@@ -1089,7 +1105,10 @@ Ps4FboRecordFence(PPS4OGL_FBO_STATE State, ULONGLONG Fence, ULONG Ring)
 static LONG
 Ps4FboBlt2d(PPS4OGL_FBO_STATE State, PPS4KMT_DEVICE Kmt, PPS4GPU_ESCAPE_BLT_2D Req)
 {
-    LONG Status = Ps4KmtBlt2d(Kmt, Req);
+    LONG Status;
+    if (!Ps4FboSatisfyServerSync(State))
+        return STATUS_DEVICE_NOT_READY;
+    Status = Ps4KmtBlt2d(Kmt, Req);
     if (Status == 0 && !Req->WaitIdle)
         Ps4FboRecordFence(State, Req->Fence, PS4GPU_RING_SDMA0);
     return Status;
@@ -1137,6 +1156,11 @@ Ps4FboFlushPendingClear(PPS4OGL_FBO_STATE State, PPS4OGL_SURFACE_STORAGE S)
     Kmt = Ps4FboGetKmt(State);
     if (S->BoHandle != 0u && Kmt)
     {
+        if (!Ps4FboSatisfyServerSync(State))
+        {
+            State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glClear sync");
+            return;
+        }
         PS4GPU_ESCAPE_GFX3D_CLEAR Clr;
         ZeroMemory(&Clr, sizeof(Clr));
         Clr.TargetBoHandle = S->BoHandle;
@@ -4270,10 +4294,10 @@ Ps4OglFboHandleClear(
 
 typedef struct _PS4OGL_VOLUME_PIXELS
 {
-    SIZE_T RowStride;
-    SIZE_T SliceStride;
-    SIZE_T Skip;
-    SIZE_T Span;
+    size_t RowStride;
+    size_t SliceStride;
+    size_t Skip;
+    size_t Span;
 } PS4OGL_VOLUME_PIXELS;
 
 static BOOL
@@ -4283,13 +4307,13 @@ Ps4FboVolumePixelLayout(
 {
     BOOL Volume = Ps4FboIsVolumeTexture(Target);
     BOOL OneDim = Target == GL_TEXTURE_1D;
-    SIZE_T RowLength = OneDim ? 0u : (Unpack ? State->UnpackRowLength : State->PackRowLength);
-    SIZE_T ImageHeight = Volume ? (Unpack ? State->UnpackImageHeight : State->PackImageHeight) : 0u;
-    SIZE_T Alignment = OneDim ? 1u : (Unpack ? State->UnpackAlignment : State->PackAlignment);
-    SIZE_T SkipPixels = Unpack ? State->UnpackSkipPixels : State->PackSkipPixels;
-    SIZE_T SkipRows = OneDim ? 0u : (Unpack ? State->UnpackSkipRows : State->PackSkipRows);
-    SIZE_T SkipImages = Volume ? (Unpack ? State->UnpackSkipImages : State->PackSkipImages) : 0u;
-    SIZE_T Raw, Rows, Slices, RowBytes;
+    size_t RowLength = OneDim ? 0u : (Unpack ? State->UnpackRowLength : State->PackRowLength);
+    size_t ImageHeight = Volume ? (Unpack ? State->UnpackImageHeight : State->PackImageHeight) : 0u;
+    size_t Alignment = OneDim ? 1u : (Unpack ? State->UnpackAlignment : State->PackAlignment);
+    size_t SkipPixels = Unpack ? State->UnpackSkipPixels : State->PackSkipPixels;
+    size_t SkipRows = OneDim ? 0u : (Unpack ? State->UnpackSkipRows : State->PackSkipRows);
+    size_t SkipImages = Volume ? (Unpack ? State->UnpackSkipImages : State->PackSkipImages) : 0u;
+    size_t Raw, Rows, Slices, RowBytes;
 
     if (FAILED(SizeTMult(RowLength != 0 ? RowLength : W, Bpp, &Raw)) ||
         FAILED(SizeTAdd(Raw, Alignment - 1u, &Raw)))
@@ -4407,7 +4431,7 @@ Ps4OglFboHandleReadPixels(
     BOOL IsDefault, UsePbo, DefaultClient, ReadFront = FALSE;
     ULONG Bpp, Unit;
     ULONG ReadMask = ~0u, ReadFill = 0u;
-    SIZE_T Offset, End, RowBytes, NativeBytes, AllocBytes;
+    size_t Offset, End, RowBytes, NativeBytes, AllocBytes;
     ULONG SurfW = 0u, SurfH = 0u, BaseRow = 0u;
     ULONG *TmpBgra;
     const ULONG *Drawable = NULL;
@@ -4940,7 +4964,7 @@ Ps4OglFbo_glIsTexture(GLuint texture)
 typedef struct _PS4OGL_UNPACK_SOURCE
 {
     const UCHAR *Data;
-    SIZE_T RowStride, RowBytes;
+    size_t RowStride, RowBytes;
     ULONG SwapUnit;
 } PS4OGL_UNPACK_SOURCE;
 
@@ -4950,7 +4974,7 @@ Ps4FboGetUnpackSource(
     GLenum Type, const GLvoid *Pixels, PS4OGL_UNPACK_SOURCE *Source)
 {
     PS4OGL_VOLUME_PIXELS Layout;
-    SIZE_T Offset, End;
+    size_t Offset, End;
     ULONG Bpp = Ps4FboBytesPerPixel(Format, Type);
     ULONG Unit = Ps4FboBytesPerPixel(GL_RED, Type);
     BOOL UsePbo = State->Host.IsPboBound && State->Host.IsPboBound(State->Host.Context, TRUE);
@@ -5083,7 +5107,7 @@ Ps4FboUploadSubImage(
     /* Fallback: convert to scratch buffer + Ps4KmtBoWrite / CpuFallback */
     {
         ULONG *TmpBgra;
-        SIZE_T NativeBytes;
+        size_t NativeBytes;
         if (FAILED(SizeTMult(Width, sizeof(*TmpBgra), &NativeBytes)) ||
             FAILED(SizeTMult(NativeBytes, Height, &NativeBytes)) ||
             !(TmpBgra = HeapAlloc(GetProcessHeap(), 0, NativeBytes)))
@@ -5262,7 +5286,7 @@ Ps4FboTransferMip(
 {
     PS4OGL_VOLUME_PIXELS Layout;
     ULONG Bpp, Unit, Slice, Row, ReadMask = ~0u, ReadFill = 0u;
-    SIZE_T Offset, End, RowBytes, NativeRowBytes;
+    size_t Offset, End, RowBytes, NativeRowBytes;
     UCHAR *Client, *Scratch, *Base;
     ULONG *Native;
     PPS4KMT_DEVICE Kmt = NULL;
@@ -5742,6 +5766,8 @@ Ps4FboDefineFlatMip(
     Tex = Ps4FboGetBoundTexForTarget(State, Target);
     if (!Tex)
         return GL_INVALID_OPERATION;
+    if (Tex->Immutable && !Tex->DefiningImmutable)
+        return GL_INVALID_OPERATION;
 
     if (Width == 0 || Height == 0)
     {
@@ -5822,6 +5848,17 @@ Ps4OglFbo_glTexImage2D(
 
     if (!State)
         return;
+    if (target != GL_PROXY_TEXTURE_1D && target != GL_PROXY_TEXTURE_2D &&
+        target != GL_PROXY_TEXTURE_CUBE_MAP && target != GL_PROXY_TEXTURE_1D_ARRAY &&
+        target != GL_PROXY_TEXTURE_3D && target != GL_PROXY_TEXTURE_2D_ARRAY)
+    {
+        PPS4OGL_TEXTURE_OBJ ImmutableTex = Ps4FboGetBoundTexForTarget(State, target);
+        if (ImmutableTex != NULL && ImmutableTex->Immutable && !ImmutableTex->DefiningImmutable)
+        {
+            State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexImage2D");
+            return;
+        }
+    }
 
     if (Ps4FboIsMultisampleTexture(target) || Ps4FboIsMultisampleProxy(target) ||
         (State->CoreProfile && (target == GL_TEXTURE_1D || target == GL_PROXY_TEXTURE_1D ||
@@ -6032,7 +6069,7 @@ Ps4OglFbo_glGetTexImage(
     PPS4OGL_SURFACE_STORAGE S;
     PS4OGL_VOLUME_PIXELS Pack;
     BOOL UsePbo;
-    SIZE_T Offset, End, RowBytes;
+    size_t Offset, End, RowBytes;
     ULONG Bpp, Unit, SrcPitch, Row;
     ULONG ReadMask = ~0u, ReadFill = 0u;
     ULONG *TmpBgra = NULL, *MaskedRow = NULL;
@@ -6158,7 +6195,7 @@ Ps4OglFbo_glGetTexImage(
 
     if (Src == NULL)
     {
-        SIZE_T NativeBytes;
+        size_t NativeBytes;
         if (FAILED(SizeTMult(S->Width, sizeof(*TmpBgra), &NativeBytes)) ||
             FAILED(SizeTMult(NativeBytes, S->Height, &NativeBytes)) ||
             !(TmpBgra = HeapAlloc(GetProcessHeap(), 0, NativeBytes)))
@@ -6610,6 +6647,8 @@ Ps4OglFbo_glGetTexParameteriv(GLenum target, GLenum pname, GLint *params)
         case GL_TEXTURE_WRAP_R: *params = (GLint)Tex->WrapR; break;
         case GL_TEXTURE_BASE_LEVEL: *params = Tex->BaseLevel; break;
         case GL_TEXTURE_MAX_LEVEL: *params = Tex->MaxLevel; break;
+        case GL_TEXTURE_IMMUTABLE_FORMAT: *params = Tex->Immutable ? GL_TRUE : GL_FALSE; break;
+        case GL_TEXTURE_IMMUTABLE_LEVELS: *params = Tex->ImmutableLevels; break;
         case GL_TEXTURE_SWIZZLE_R: *params = Tex->Swizzle[0]; break;
         case GL_TEXTURE_SWIZZLE_G: *params = Tex->Swizzle[1]; break;
         case GL_TEXTURE_SWIZZLE_B: *params = Tex->Swizzle[2]; break;
@@ -9343,6 +9382,11 @@ Ps4Fbo_glTexImage3D(
         State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexImage3D");
         return;
     }
+    if (Tex->Immutable && !Tex->DefiningImmutable)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexImage3D");
+        return;
+    }
     if (width == 0 || height == 0 || depth == 0)
     {
         NewStorage.Width = width;
@@ -9453,7 +9497,7 @@ Ps4FboCopyImageSub(
     PPS4OGL_SURFACE_STORAGE Src = NULL;
     PS4OGL_HW_SURFACE_DESC Default = {0};
     const ULONG *Drawable = NULL;
-    SIZE_T Bytes;
+    size_t Bytes;
     ULONG SrcBaseRow = 0u, DstBaseRow = DstZ * Dst->Height;
     ULONG SrcWidth, SrcHeight, SrcX, SrcY, Row, ReadMask = ~0u, ReadFill = 0u;
     LONGLONG EndX, EndY;
@@ -9619,24 +9663,249 @@ Ps4Fbo_glCopyTexSubImage3D(
 }
 
 static void APIENTRY
+Ps4Fbo_glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
+
+static GLsizei
+Ps4FboStorageLevelCount(GLsizei Width, GLsizei Height, GLsizei Depth);
+
+static void APIENTRY
 Ps4Fbo_glTexStorage1D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)
 {
-    (void)levels;
-    Ps4OglFbo_glTexImage2D(target, 0, (GLint)internalformat, width, (width > 0) ? 1 : 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    PPS4OGL_TEXTURE_OBJ Tex;
+    GLsizei Level, MaxLevels;
+    BOOL Ok = TRUE;
+    GLenum Format = GL_RGBA, Type = GL_UNSIGNED_BYTE;
+
+    if (State == NULL)
+        return;
+    if (target != GL_TEXTURE_1D)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM, "glTexStorage1D");
+        return;
+    }
+    MaxLevels = Ps4FboStorageLevelCount(width, 1, 1);
+    if (levels < 1 || levels > MaxLevels || width < 1)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_VALUE, "glTexStorage1D");
+        return;
+    }
+    Tex = Ps4FboGetBoundTexForTarget(State, target);
+    if (Tex == NULL || Tex->Immutable)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexStorage1D");
+        return;
+    }
+    if (levels > 1 && !Ps4FboEnsureMips(Tex))
+    {
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage1D");
+        return;
+    }
+    if (Ps4FboIsDepthOrStencilFormat(internalformat))
+    {
+        Format = GL_DEPTH_COMPONENT;
+        Type = GL_FLOAT;
+    }
+    Tex->DefiningImmutable = TRUE;
+    for (Level = 0; Level < levels; Level++)
+    {
+        GLsizei W = max(1, width >> Level);
+        PPS4OGL_SURFACE_STORAGE S;
+        Ps4OglFbo_glTexImage1D(target, Level, (GLint)internalformat, W, 0,
+                               Format, Type, NULL);
+        S = Ps4FboMipStorage(Tex, Level);
+        if (S == NULL || S->InternalFormat != internalformat)
+        {
+            Ok = FALSE;
+            break;
+        }
+    }
+    Tex->DefiningImmutable = FALSE;
+    if (!Ok)
+    {
+        Ps4FboFreeTextureStorage(State, Tex);
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage1D");
+        return;
+    }
+    Tex->Immutable = TRUE;
+    Tex->ImmutableLevels = levels;
+    Tex->ImmutableFormat = internalformat;
+    Tex->BaseLevel = 0;
+    Tex->MaxLevel = levels - 1;
+}
+
+static GLsizei
+Ps4FboStorageLevelCount(GLsizei Width, GLsizei Height, GLsizei Depth)
+{
+    GLsizei Max = 1;
+    ULONG W = Width > 0 ? (ULONG)Width : 1u;
+    ULONG H = Height > 0 ? (ULONG)Height : 1u;
+    ULONG D = Depth > 0 ? (ULONG)Depth : 1u;
+    while (W > 1u || H > 1u || D > 1u)
+    {
+        W = (W + 1u) >> 1;
+        H = (H + 1u) >> 1;
+        D = (D + 1u) >> 1;
+        Max++;
+    }
+    return Max;
 }
 
 static void APIENTRY
 Ps4Fbo_glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height)
 {
-    (void)levels;
-    Ps4OglFbo_glTexImage2D(target, 0, (GLint)internalformat, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    PPS4OGL_TEXTURE_OBJ Tex;
+    GLsizei Level, MaxLevels;
+    GLenum Format = GL_RGBA, Type = GL_UNSIGNED_BYTE;
+    BOOL Ok = TRUE;
+
+    if (State == NULL)
+        return;
+    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP &&
+        target != GL_TEXTURE_1D_ARRAY && target != GL_TEXTURE_RECTANGLE)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM, "glTexStorage2D");
+        return;
+    }
+    MaxLevels = Ps4FboStorageLevelCount(width, height, 1);
+    if (levels < 1 || levels > MaxLevels || width < 1 || height < 1)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_VALUE, "glTexStorage2D");
+        return;
+    }
+    if (target == GL_TEXTURE_RECTANGLE && levels != 1)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_VALUE, "glTexStorage2D");
+        return;
+    }
+    if (target == GL_TEXTURE_CUBE_MAP && width != height)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_VALUE, "glTexStorage2D");
+        return;
+    }
+    Tex = Ps4FboGetBoundTexForTarget(State, target);
+    if (Tex == NULL || Tex->Immutable)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexStorage2D");
+        return;
+    }
+    if (levels > 1 && !Ps4FboEnsureMips(Tex))
+    {
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage2D");
+        return;
+    }
+    Tex->DefiningImmutable = TRUE;
+    if (Ps4FboIsDepthOrStencilFormat(internalformat))
+    {
+        Format = GL_DEPTH_COMPONENT;
+        Type = GL_FLOAT;
+    }
+    for (Level = 0; Level < levels; Level++)
+    {
+        GLsizei W = max(1, width >> Level);
+        GLsizei H = max(1, height >> Level);
+        ULONG Face, FaceCount = target == GL_TEXTURE_CUBE_MAP ? PS4OGL_CUBE_FACES : 1u;
+        for (Face = 0u; Face < FaceCount; Face++)
+        {
+            GLenum ImageTarget = target == GL_TEXTURE_CUBE_MAP
+                ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + Face
+                : target;
+            PPS4OGL_SURFACE_STORAGE S;
+            Ps4OglFbo_glTexImage2D(
+                ImageTarget, Level, (GLint)internalformat, W, H, 0,
+                Format, Type, NULL);
+            S = Ps4FboImageMipStorage(Tex, ImageTarget, Level, FALSE);
+            if (S == NULL || S->InternalFormat != internalformat)
+            {
+                Ok = FALSE;
+                break;
+            }
+        }
+        if (!Ok)
+            break;
+    }
+    Tex->DefiningImmutable = FALSE;
+    if (!Ok)
+    {
+        Ps4FboFreeTextureStorage(State, Tex);
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage2D");
+        return;
+    }
+    Tex->Immutable = TRUE;
+    Tex->ImmutableLevels = levels;
+    Tex->ImmutableFormat = internalformat;
+    Tex->BaseLevel = 0;
+    Tex->MaxLevel = levels - 1;
 }
 
 static void APIENTRY
 Ps4Fbo_glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth)
 {
-    (void)levels;
-    Ps4Fbo_glTexImage3D(target, 0, (GLint)internalformat, width, height, depth, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    PPS4OGL_TEXTURE_OBJ Tex;
+    GLsizei Level, MaxLevels;
+    BOOL Ok = TRUE;
+    GLenum Format = GL_RGBA, Type = GL_UNSIGNED_BYTE;
+
+    if (State == NULL)
+        return;
+    if (target != GL_TEXTURE_2D_ARRAY && target != GL_TEXTURE_3D)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM, "glTexStorage3D");
+        return;
+    }
+    MaxLevels = Ps4FboStorageLevelCount(width, height,
+                                        target == GL_TEXTURE_3D ? depth : 1);
+    if (levels < 1 || levels > MaxLevels || width < 1 || height < 1 || depth < 1)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_VALUE, "glTexStorage3D");
+        return;
+    }
+    Tex = Ps4FboGetBoundTexForTarget(State, target);
+    if (Tex == NULL || Tex->Immutable)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glTexStorage3D");
+        return;
+    }
+    if (levels > 1 && !Ps4FboEnsureMips(Tex))
+    {
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage3D");
+        return;
+    }
+    if (Ps4FboIsDepthOrStencilFormat(internalformat))
+    {
+        Format = GL_DEPTH_COMPONENT;
+        Type = GL_FLOAT;
+    }
+    Tex->DefiningImmutable = TRUE;
+    for (Level = 0; Level < levels; Level++)
+    {
+        GLsizei W = max(1, width >> Level);
+        GLsizei H = max(1, height >> Level);
+        GLsizei D = target == GL_TEXTURE_2D_ARRAY ? depth : max(1, depth >> Level);
+        PPS4OGL_SURFACE_STORAGE S;
+        Ps4Fbo_glTexImage3D(target, Level, (GLint)internalformat, W, H, D, 0,
+                            Format, Type, NULL);
+        S = Ps4FboMipStorage(Tex, Level);
+        if (S == NULL || S->InternalFormat != internalformat)
+        {
+            Ok = FALSE;
+            break;
+        }
+    }
+    Tex->DefiningImmutable = FALSE;
+    if (!Ok)
+    {
+        Ps4FboFreeTextureStorage(State, Tex);
+        State->Host.SetError(State->Host.Context, GL_OUT_OF_MEMORY, "glTexStorage3D");
+        return;
+    }
+    Tex->Immutable = TRUE;
+    Tex->ImmutableLevels = levels;
+    Tex->ImmutableFormat = internalformat;
+    Tex->BaseLevel = 0;
+    Tex->MaxLevel = levels - 1;
 }
 
 static void
@@ -9687,11 +9956,18 @@ Ps4Fbo_glCompressedTexImage2D(
     GLenum target, GLint level, GLenum internalformat,
     GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const GLvoid *data)
 {
-    (void)border;
-    (void)imageSize;
-    (void)data;
-    if (level == 0 && width > 0 && height > 0)
-        Ps4OglFbo_glTexImage2D(target, 0, (GLint)internalformat, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    UNREFERENCED_PARAMETER(border);
+    UNREFERENCED_PARAMETER(imageSize);
+    UNREFERENCED_PARAMETER(data);
+    UNREFERENCED_PARAMETER(target);
+    UNREFERENCED_PARAMETER(level);
+    UNREFERENCED_PARAMETER(internalformat);
+    UNREFERENCED_PARAMETER(width);
+    UNREFERENCED_PARAMETER(height);
+    if (State != NULL)
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM,
+                             "glCompressedTexImage2D");
 }
 
 static void APIENTRY
@@ -9699,8 +9975,15 @@ Ps4Fbo_glCompressedTexSubImage2D(
     GLenum target, GLint level, GLint xoffset, GLint yoffset,
     GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const GLvoid *data)
 {
-    (void)target; (void)level; (void)xoffset; (void)yoffset;
-    (void)width; (void)height; (void)format; (void)imageSize; (void)data;
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    UNREFERENCED_PARAMETER(target); UNREFERENCED_PARAMETER(level);
+    UNREFERENCED_PARAMETER(xoffset); UNREFERENCED_PARAMETER(yoffset);
+    UNREFERENCED_PARAMETER(width); UNREFERENCED_PARAMETER(height);
+    UNREFERENCED_PARAMETER(format); UNREFERENCED_PARAMETER(imageSize);
+    UNREFERENCED_PARAMETER(data);
+    if (State != NULL)
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM,
+                             "glCompressedTexSubImage2D");
 }
 
 static void APIENTRY
@@ -9709,11 +9992,15 @@ Ps4Fbo_glCompressedTexImage3D(
     GLsizei width, GLsizei height, GLsizei depth, GLint border,
     GLsizei imageSize, const GLvoid *data)
 {
-    (void)border;
-    (void)imageSize;
-    (void)data;
-    if (level == 0 && width > 0 && height > 0 && depth > 0)
-        Ps4Fbo_glTexImage3D(target, 0, (GLint)internalformat, width, height, depth, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    UNREFERENCED_PARAMETER(target); UNREFERENCED_PARAMETER(level);
+    UNREFERENCED_PARAMETER(internalformat); UNREFERENCED_PARAMETER(border);
+    UNREFERENCED_PARAMETER(width); UNREFERENCED_PARAMETER(height);
+    UNREFERENCED_PARAMETER(depth); UNREFERENCED_PARAMETER(imageSize);
+    UNREFERENCED_PARAMETER(data);
+    if (State != NULL)
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM,
+                             "glCompressedTexImage3D");
 }
 
 static void APIENTRY
@@ -9722,14 +10009,27 @@ Ps4Fbo_glCompressedTexSubImage3D(
     GLsizei width, GLsizei height, GLsizei depth,
     GLenum format, GLsizei imageSize, const GLvoid *data)
 {
-    (void)target; (void)level; (void)xoffset; (void)yoffset; (void)zoffset;
-    (void)width; (void)height; (void)depth; (void)format; (void)imageSize; (void)data;
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    UNREFERENCED_PARAMETER(target); UNREFERENCED_PARAMETER(level);
+    UNREFERENCED_PARAMETER(xoffset); UNREFERENCED_PARAMETER(yoffset);
+    UNREFERENCED_PARAMETER(zoffset); UNREFERENCED_PARAMETER(width);
+    UNREFERENCED_PARAMETER(height); UNREFERENCED_PARAMETER(depth);
+    UNREFERENCED_PARAMETER(format); UNREFERENCED_PARAMETER(imageSize);
+    UNREFERENCED_PARAMETER(data);
+    if (State != NULL)
+        State->Host.SetError(State->Host.Context, GL_INVALID_ENUM,
+                             "glCompressedTexSubImage3D");
 }
 
 static void APIENTRY
 Ps4Fbo_glGetCompressedTexImage(GLenum target, GLint level, GLvoid *img)
 {
-    (void)target; (void)level; (void)img;
+    PPS4OGL_FBO_STATE State = Ps4OglGetCurrentFboState();
+    UNREFERENCED_PARAMETER(target); UNREFERENCED_PARAMETER(level);
+    UNREFERENCED_PARAMETER(img);
+    if (State != NULL)
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION,
+                             "glGetCompressedTexImage");
 }
 
 static void APIENTRY
@@ -9808,6 +10108,12 @@ Ps4FboClearDefaultColorTarget(PPS4OGL_FBO_STATE State, PPS4KMT_DEVICE Kmt,
     ULONG X = 0u, Y = 0u, W = Desc->Width, H = Desc->Height;
     LONG Status;
     ULONGLONG Fence;
+
+    if (!Ps4FboSatisfyServerSync(State))
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glClear sync");
+        return FALSE;
+    }
 
     Scissor = State->Host.GetScissor &&
         State->Host.GetScissor(State->Host.Context, &ScX, &ScY, &ScW, &ScH);

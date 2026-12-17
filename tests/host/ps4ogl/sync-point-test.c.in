@@ -15,6 +15,7 @@
 #define _Inout_
 #define APIENTRY
 #define min(a, b) ((a) < (b) ? (a) : (b))
+#define ZeroMemory(p, n) memset((p), 0, (n))
 #define STATUS_SUCCESS 0
 #define STATUS_TIMEOUT 0x102
 #define STATUS_IO_TIMEOUT ((LONG)0xc00000b5)
@@ -60,8 +61,15 @@ typedef struct
 } PS4OGL_SYNC_POINT;
 typedef struct
 {
+    GLenum Error;
+} PS4OGL_NATIVE_STATE, *PPS4OGL_NATIVE_STATE;
+typedef struct
+{
     void *KmtDevice;
     ULONGLONG LastGlSdmaFence, CompletedGfxFence;
+    BOOL PendingServerSync;
+    PS4OGL_SYNC_POINT PendingSyncPoint;
+    PS4OGL_NATIVE_STATE Native;
 } PS4OGL_CONTEXT, *PPS4OGL_CONTEXT;
 typedef struct
 {
@@ -104,8 +112,18 @@ static void Ps4OglOnGfxFenceCompleted(PPS4OGL_CONTEXT Ctx, ULONGLONG Completed)
     Ctx->CompletedGfxFence = Completed;
 }
 
+static void Ps4OglNativeSetError(PPS4OGL_NATIVE_STATE State,
+                                 GLenum Value, const char *Where)
+{
+    CHECK(State == &Context.Native && Where != NULL);
+    if (State->Error == GL_NO_ERROR)
+        State->Error = Value;
+}
+
 @wait_sync_ring@
 @wait_sync_point@
+@queue_sync_point@
+@satisfy_queued_sync@
 
 #define HeapAlloc(heap, flags, bytes) malloc(bytes)
 #define HeapFree(heap, flags, memory) free(memory)
@@ -257,6 +275,30 @@ static void TestConditional(void)
           Input.ConditionalQuerySlot == 0 && !Input.ConditionalRenderDiscard);
 }
 
+static void TestQueuedSync(void)
+{
+    const PS4OGL_SYNC_POINT First = {12, 47};
+    const PS4OGL_SYNC_POINT Second = {20, 31};
+    const WAIT Ready[] = {
+        {PS4GPU_RING_GFX, 1000, 0, 20, 19, STATUS_IO_TIMEOUT},
+        {PS4GPU_RING_GFX, 1000, 0, 20, 20, STATUS_SUCCESS},
+        {PS4GPU_RING_SDMA0, 1000, 0, 47, 47, STATUS_SUCCESS}
+    };
+
+    Context.PendingServerSync = FALSE;
+    Context.Native.Error = GL_NO_ERROR;
+    CHECK(Ps4OglQueueSyncPoint(&First) && Context.PendingServerSync);
+    CHECK(Ps4OglQueueSyncPoint(&Second) &&
+          Context.PendingSyncPoint.GfxFence == 20 &&
+          Context.PendingSyncPoint.SdmaFence == 47);
+    Calls = 0;
+    ExpectedCalls = 3;
+    Waits = Ready;
+    CHECK(Ps4OglSatisfyQueuedSync(&Context) && !Context.PendingServerSync &&
+          Context.Native.Error == GL_NO_ERROR && Calls == 3);
+    CHECK(Ps4OglSatisfyQueuedSync(&Context) && Calls == 3);
+}
+
 int main(void)
 {
     const PS4OGL_SYNC_POINT Point = {12, 31}, Empty = {0, 0};
@@ -284,6 +326,7 @@ int main(void)
              LongWait, sizeof(LongWait) / sizeof(*LongWait));
     CHECK(Context.LastGlSdmaFence == 0);
     TestWait(&Point, 0, GL_WAIT_FAILED, Failed, sizeof(Failed) / sizeof(*Failed));
+    TestQueuedSync();
     TestOcclusion();
     TestConditional();
     return 0;
