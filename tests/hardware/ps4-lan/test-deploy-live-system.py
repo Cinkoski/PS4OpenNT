@@ -111,6 +111,35 @@ class LiveDeploymentTest(unittest.TestCase):
             self.assertIn("boot-log unavailable", (
                 recovery / "boot-before.log").read_text())
 
+    def test_wait_for_ssh_bounds_hung_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deployment = self.deployment(Path(directory) / "recovery")
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                if len(calls) == 1:
+                    raise DEPLOY.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                return DEPLOY.subprocess.CompletedProcess(
+                    argv, 0, stdout="PS4_SSH_READY\r\n", stderr=None)
+
+            original_run = DEPLOY.subprocess.run
+            original_sleep = DEPLOY.time.sleep
+            DEPLOY.subprocess.run = run
+            DEPLOY.time.sleep = lambda _seconds: None
+            try:
+                deployment.wait_for_ssh()
+            finally:
+                DEPLOY.subprocess.run = original_run
+                DEPLOY.time.sleep = original_sleep
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][1]["timeout"], 8)
+            self.assertIs(calls[0][1]["stdin"], DEPLOY.subprocess.DEVNULL)
+            self.assertIn("ConnectionAttempts=1", calls[0][0])
+            self.assertIn("ServerAliveInterval=2", calls[0][0])
+            self.assertIn("ServerAliveCountMax=1", calls[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()

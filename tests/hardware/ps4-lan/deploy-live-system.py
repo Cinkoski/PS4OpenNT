@@ -56,7 +56,9 @@ class LiveDeployment:
         self.approved = args.approve
         self.ssh = [
             "ssh", "-F", str(args.ssh_config), "-o", f"HostName={args.console}",
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "ps4-libernt",
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "ConnectionAttempts=1", "-o", "ServerAliveInterval=2",
+            "-o", "ServerAliveCountMax=1", "ps4-libernt",
         ]
         self.sftp = [
             "sftp", "-b", "-", "-F", str(args.ssh_config),
@@ -301,10 +303,14 @@ class LiveDeployment:
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             try:
-                output = self.remote_cmd("help", timeout=10)
-                if "Windows cmd.exe" in output:
+                result = subprocess.run(
+                    [*self.ssh, "echo PS4_SSH_READY"], text=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, timeout=8)
+                if (result.returncode == 0 and
+                    "PS4_SSH_READY" in result.stdout.splitlines()):
                     return
-            except (ValueError, subprocess.SubprocessError, OSError):
+            except (subprocess.SubprocessError, OSError):
                 time.sleep(3)
         raise ValueError("PS4 did not restore SSH after warmboot")
 
