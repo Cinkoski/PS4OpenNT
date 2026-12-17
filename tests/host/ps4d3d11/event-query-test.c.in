@@ -34,6 +34,7 @@
 typedef void VOID;
 typedef int BOOL, HRESULT;
 typedef unsigned int UINT, D3DKMT_HANDLE;
+typedef UINT D3D10DDI_QUERY;
 typedef uint64_t UINT64;
 typedef unsigned char BYTE;
 typedef uint32_t ULONG;
@@ -61,7 +62,8 @@ enum
 {
     D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
     D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT, D3D10DDI_QUERY_PIPELINESTATS,
-    D3D11DDI_QUERY_PIPELINESTATS
+    D3D11DDI_QUERY_PIPELINESTATS, D3D10DDI_QUERY_SO_STATISTICS,
+    D3D10DDI_QUERY_SO_OVERFLOWPREDICATE
 };
 typedef struct { UINT64 Frequency; BOOL Disjoint; } D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT;
 typedef struct { UINT64 IAVertices, IAPrimitives, VSInvocations, GSInvocations, GSPrimitives,
@@ -232,6 +234,7 @@ static void OutputDebugStringA(const char *msg) { (void)msg; }
 @Ps4EnsureCommandSpace@
 @Ps4IsOcclusionQuery@
 @Ps4IsBatchFencedQuery@
+@Ps4QueryTypeSupported@
 @Ps4GetQueryStream@
 @Ps4UnlinkSampleQuery@
 @Ps4AcquireQueryPage@
@@ -658,6 +661,14 @@ int main(void)
     CheckQueryPageSlices();
     CheckPredicateReduction();
     CheckPredicateLifecycle();
+    CHECK(Ps4QueryTypeSupported(D3D10DDI_QUERY_EVENT));
+    CHECK(Ps4QueryTypeSupported(D3D11DDI_QUERY_PIPELINESTATS));
+    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_STATISTICS));
+    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_OVERFLOWPREDICATE));
+    Reset();
+    Queries[0].Type = D3D10DDI_QUERY_SO_STATISTICS;
+    Begin(0);
+    CHECK(Error == E_NOTIMPL && !Queries[0].Active);
     Reset();
     return 0;
 }

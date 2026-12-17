@@ -2546,6 +2546,7 @@ run_synth_vs_input_layout(void)
 {
     SM4_BUF b;
     VERIFY_STATS st;
+    PS4_GCN_PROGRAM meta;
     uint32_t s;
     PS4_GCN_SIG_ENTRY isgn[5] = {
         { PS4_SV_UNDEFINED, 0, 0x7, 0, 0 }, /* POSITION float3 */
@@ -2563,7 +2564,7 @@ run_synth_vs_input_layout(void)
         { 0,  0,  6, 0, 0, 0 }, /* R32G32B32_FLOAT */
         { 0, 12, 28, 1, 0, 0 }, /* R8G8B8A8_UNORM */
         { 0, 16, 16, 2, 0, 0 }, /* R32G32_FLOAT */
-        { 1,  0, 11, 3, 0, 0 }  /* R16G16B16A16_UNORM on VB1 */
+        { 31, 0, 11, 3, 0, 0 }  /* R16G16B16A16_UNORM on the final VB slot */
     };
 
     sm4_init(&b, 1u, 5u, 0u);
@@ -2600,8 +2601,14 @@ run_synth_vs_input_layout(void)
 
     if (compile_and_verify_ex("Synth_VS_InputLayout_MVP", b.Data, 0u,
                               isgn, 5u, osgn, 3u, layout, 4u, 0, 0, 0,
-                              NULL, &st) != 0)
+                              &meta, &st) != 0)
         return -1;
+    if (meta.UsedVbMask != ((1u << 0) | (1u << 31)))
+    {
+        fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: missing VB31 usage mask 0x%08x\n",
+                meta.UsedVbMask);
+        return -1;
+    }
     if (!st.HasAddS10V0)
     {
         fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: expected BaseVertex s10 + v0 addition for VB fetch\n");

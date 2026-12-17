@@ -31,6 +31,7 @@ typedef uint8_t UCHAR;
 #define PS4_D3D11_PS_CNTL_USE_DEFAULT 0x20UL
 #define RTL_NUMBER_OF(a) (sizeof(a) / sizeof((a)[0]))
 #define S_OK 0
+#define MAXUINT UINT32_MAX
 #define E_NOTIMPL ((HRESULT)0x80004001u)
 #define E_INVALIDARG ((HRESULT)0x80070057u)
 #define E_FAIL ((HRESULT)0x80004005u)
@@ -46,6 +47,7 @@ typedef uint8_t UCHAR;
 #define D3D10_DDI_USAGE_DEFAULT 0
 #define D3D10_DDI_BIND_STREAM_OUTPUT 0x10
 #define PS4_D3D11_MAX_RTVS PS4_3D_MAX_RTVS
+#define PS4_D3D11_MAX_VBS PS4_3D_MAX_WDDM_VBS
 #define PS4_D3D11_MAX_UAVS PS4_3D_MAX_CS_UAVS
 #define OutputDebugStringA(s) ((void)(s))
 #include <ps4/ps4gfx7_bc.h>
@@ -64,6 +66,17 @@ typedef struct
     PS4_3D_FORMAT Ps4Format;
     BOOL DynamicRingEnabled, IsShared, IsOpened, IsMapped;
 } PS4_D3D11_RESOURCE;
+typedef struct
+{
+    PS4_D3D11_RESOURCE *Resource;
+    UINT Stride, Offset;
+} PS4_D3D11_VERTEX_STREAM;
+typedef struct
+{
+    UINT NumElements;
+    UINT64 LayoutHash;
+    PS4_GCN_INPUT_ELEMENT Elements[PS4_GCN_MAX_INPUT_ELEMENTS];
+} PS4_D3D11_ELEMENT_LAYOUT;
 @uav_type@
 @srv_type@
 @split_srv_type@
@@ -85,7 +98,11 @@ typedef struct
 {
     PS4_GCN_LINKAGE_SIGNATURE LinkageSignature;
     BOOL IsSupportedStage;
+    BOOL HasVertexInputs;
+    BOOL IsSoGeometry;
+    UINT SoRasterizedStream;
     const PS4_GCN_SO_ENTRY *SoEntries;
+    UINT SoEntryCount;
     PS4_D3D11_SHADER_VARIANT GsCopyVsVariant;
     PS4_D3D11_SHADER_VARIANT Variants[4];
     UINT NextEvictSlot;
@@ -97,7 +114,9 @@ typedef struct
     PS4_D3D11_SAMPLER_STATE DefaultSamplerState;
     BOOL HasPrivateVsSrvs, HasHardwareResourceMinLod;
     BOOL HasPrivateSo;
+    BOOL HasPrivateDrawAuto;
     BOOL HasPrivateSoSlots;
+    BOOL HasPrivateGsSo;
     BOOL HasExperimentalPsUavs;
     PS4_D3D11_UAV *PsUavs[PS4_D3D11_MAX_UAVS], *CsUavs[PS4_D3D11_MAX_UAVS];
     PS4_D3D11_RTV *Rtvs[PS4_D3D11_MAX_RTVS];
@@ -105,18 +124,35 @@ typedef struct
     UINT NumRtvs;
     PS4_D3D11_SHADER *Vs, *Ps;
     PS4_D3D11_SHADER *Gs;
+    PS4_D3D11_ELEMENT_LAYOUT *InputLayout;
     PS4_D3D11_SHADER_VARIANT PsTemplate;
     UINT Compilations;
     UINT Count;
-    PS4_D3D11_RESOURCE *SoTargets[PS4_GCN_SO_SLOTS], *VertexBuffers[1];
+    PS4_D3D11_RESOURCE *SoTargets[PS4_GCN_SO_SLOTS],
+        *VertexBuffers[PS4_D3D11_MAX_VBS];
     PS4_D3D11_RESOURCE *DrawAutoSource;
-    UINT SoOffsetBytes[PS4_GCN_SO_SLOTS], VertexOffsets[1], VertexStrides[1];
+    UINT SoOffsetBytes[PS4_GCN_SO_SLOTS], VertexOffsets[PS4_D3D11_MAX_VBS],
+        VertexStrides[PS4_D3D11_MAX_VBS];
     HRESULT SoWriteError, Error;
     ULONG Cursor, AutoCount, AutoStep, AutoFirst;
+    UINT CounterResets, CounterValue;
     struct { UINT offset, handle, allocationOffset; } patches[PS4_3D_MAX_VS_SRVS + PS4_3D_MAX_PS_SRVS];
 } PS4_D3D11_DEVICE;
 
 static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr) { dev->Error = hr; }
+static UINT64 Ps4HashInputElements(const PS4_GCN_INPUT_ELEMENT *elements, UINT count)
+{
+    (void)elements; (void)count;
+    return 1;
+}
+@Ps4ResolveVertexStreams@
+static BOOL Ps4QueueCounterReset(PS4_D3D11_DEVICE *dev, PS4_D3D11_UAV *uav, UINT value)
+{
+    CHECK(dev && uav && uav->hCounterAllocation);
+    ++dev->CounterResets;
+    dev->CounterValue = value;
+    return TRUE;
+}
 
 @Ps4SetRenderTargets@
 @Ps4FillUavBinding@
@@ -184,6 +220,20 @@ static void TestPixelUavOmBindings(void)
     CHECK(dev.PsUavs[1] == &ps);
     Ps4SetRenderTargets(device, rtvs, 2, 6, dsv, NULL, NULL, 2, 0, 2, 6);
     CHECK(dev.PsUavs[1] == NULL && dev.Error == S_OK);
+    dev.PsUavs[7] = &ps;
+    Ps4SetRenderTargets(device, rtvs, 2, 6, dsv, NULL, NULL, 2, 0, 2, 6);
+    CHECK(dev.PsUavs[7] == NULL && dev.CsUavs[7] == &cs);
+    ps.hCounterAllocation = 19;
+    {
+        UINT count = 41;
+        Ps4SetRenderTargets(device, rtvs, 1, 7, dsv, &handle, &count, 7, 1, 7, 1);
+    }
+    CHECK(dev.PsUavs[7] == &ps && dev.CounterResets == 1 && dev.CounterValue == 41);
+    {
+        UINT count = ~0U;
+        Ps4SetRenderTargets(device, rtvs, 1, 7, dsv, &handle, &count, 7, 1, 7, 1);
+    }
+    CHECK(dev.CounterResets == 1);
 }
 static HRESULT Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res)
 {
@@ -218,7 +268,8 @@ static void Ps4EmitDraw(PS4_D3D11_DEVICE *dev, BOOL indexed, UINT count, UINT in
 
 static void TestSoBinding(void)
 {
-    PS4_D3D11_DEVICE dev = {.HasPrivateSo = TRUE, .HasPrivateSoSlots = TRUE};
+    PS4_D3D11_DEVICE dev = {
+        .HasPrivateSo = TRUE, .HasPrivateDrawAuto = TRUE, .HasPrivateSoSlots = TRUE};
     const D3D10DDI_HDEVICE device = {&dev};
     PS4_D3D11_RESOURCE a = {.hAllocation = 1, .Dimension = D3D10DDIRESOURCE_BUFFER,
         .BindFlags = D3D10_DDI_BIND_STREAM_OUTPUT, .ByteSize = 96};
@@ -268,6 +319,30 @@ static void TestSoBinding(void)
     CHECK(dev.AutoStep == 1 && dev.AutoCount == 1 && dev.Error == S_OK);
 }
 
+static void TestVertexSlot31(void)
+{
+    PS4_D3D11_DEVICE dev = {0};
+    PS4_D3D11_SHADER shader = {.HasVertexInputs = TRUE};
+    PS4_D3D11_ELEMENT_LAYOUT layout = {.NumElements = 1};
+    PS4_D3D11_RESOURCE buffer = {.hAllocation = 31, .TotalAllocBytes = 64};
+    PS4_D3D11_ELEMENT_LAYOUT remapped = {0};
+    PS4_D3D11_VERTEX_STREAM streams[PS4_D3D11_MAX_VBS] = {0};
+    const PS4_D3D11_ELEMENT_LAYOUT *resolved = NULL;
+
+    layout.Elements[0].InputSlot = 31;
+    layout.Elements[0].AlignedByteOffset = 4;
+    layout.Elements[0].DxgiFormat = DXGI_FORMAT_R32_UINT;
+    dev.Vs = &shader;
+    dev.InputLayout = &layout;
+    dev.VertexBuffers[31] = &buffer;
+    dev.VertexStrides[31] = 8;
+    dev.VertexOffsets[31] = 8;
+    CHECK(Ps4ResolveVertexStreams(&dev, &resolved, &remapped, streams) == S_OK);
+    CHECK(resolved == &layout && streams[31].Resource == &buffer &&
+          streams[31].Stride == 8 && streams[31].Offset == 8 &&
+          remapped.NumElements == 0);
+}
+
 static HRESULT Ps4CompileShaderVariant(PS4_D3D11_DEVICE *dev, PS4_D3D11_SHADER *shader,
     const PS4_GCN_INPUT_ELEMENT *elements, UINT count, UINT64 hash, UINT64 options,
     BOOL separate, const PS4_GCN_PS_LANES *lanes, PS4_D3D11_SHADER_VARIANT *out)
@@ -313,6 +388,42 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4EmitSeparateDrawSrvs@
 @Ps4ResolvePsVariant@
 @Ps4LinkDrawInterpolators@
+@Ps4DrawMayBeElided@
+@Ps4SelectSoCommandVersion@
+
+static void TestSoCommandLayout(void)
+{
+    const PS4_GCN_SO_ENTRY entry = {0};
+    PS4_D3D11_SHADER so = {
+        .SoRasterizedStream = UINT_MAX, .SoEntries = &entry, .SoEntryCount = 1};
+    PS4_D3D11_DEVICE dev = {0};
+    ULONG version = 0;
+    BOOL full = FALSE;
+
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+          version == PS4_WDDM_3D_CMD_VERSION_SO && !full);
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, TRUE, PS4_3D_TOPO_POINTLIST, &version, &full) == E_NOTIMPL);
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_TRILIST, &version, &full) == E_NOTIMPL);
+    dev.HasPrivateSoSlots = TRUE;
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_TRILIST, &version, &full) == S_OK &&
+          version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
+    so.IsSoGeometry = TRUE;
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == E_NOTIMPL);
+    dev.HasPrivateGsSo = TRUE;
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+          version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
+    so.IsSoGeometry = FALSE;
+    so.SoRasterizedStream = 0;
+    CHECK(Ps4SelectSoCommandVersion(
+              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+          version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
+}
 
 static void TestPackedInterpolators(void)
 {
@@ -359,6 +470,11 @@ static void TestPackedInterpolators(void)
 
 int main(void)
 {
+    TestVertexSlot31();
+    TestSoCommandLayout();
+    CHECK(Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, FALSE));
+    CHECK(!Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, TRUE));
+    CHECK(!Ps4DrawMayBeElided(TRUE, TRUE, FALSE, FALSE, FALSE));
     TestPixelUavOmBindings();
     TestPixelBufferUavView();
     TestSoBinding();
@@ -456,7 +572,7 @@ int main(void)
     CHECK(Ps4PrepareSeparateDrawSrvs(&dev, &vs, dev.VsSrvs, splitVs));
     CHECK(Ps4PrepareSeparateDrawSrvs(&dev, &ps, dev.PsSrvs, splitPs));
     Ps4EmitSeparateDrawSrvs(&dev, &cmd, cmdOff, splitVs, splitPs);
-    CHECK(sizeof(cmd) == 3928 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && dev.Count == 9 && ninth.Queued == 1);
+    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && dev.Count == 9 && ninth.Queued == 1);
     CHECK(dev.patches[7].offset == cmdOff + PS4_3D_VS_SRV_PATCH_OFFSET(last) &&
           dev.patches[7].handle == 9 && dev.patches[7].allocationOffset == 256 && cmd.VsSrvs[last].Width == 1);
     for (i = 0; i <= last; ++i)

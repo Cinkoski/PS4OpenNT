@@ -45,6 +45,17 @@ extern "C" {
 #define PS4_D3D11_PAGE_SIZE             4096U
 #define PS4_D3D11_SURFACE_ALIGN         256U
 
+#if defined(PS4D3D11_ADVERTISE_FEATURE_LEVEL_11)
+#define PS4_D3D11_MAX_TEXTURE_DIMENSION 16384U
+#define PS4_D3D11_MAX_TEXTURE_ARRAY     2048U
+#define PS4_D3D11_MAX_BUFFER_BYTES      0x7FFFFFFFU
+#else
+#define PS4_D3D11_MAX_TEXTURE_DIMENSION 8192U
+#define PS4_D3D11_MAX_TEXTURE_ARRAY     512U
+#define PS4_D3D11_MAX_BUFFER_BYTES      0x08000000U
+#endif
+#define PS4_D3D11_MAX_TEXTURE3D_DIMENSION 2048U
+
 static __inline UINT
 Ps4AlignUpU32(UINT Value, UINT Alignment)
 {
@@ -240,6 +251,7 @@ typedef struct _PS4_D3D11_SHADER_VARIANT
 {
     BOOL Valid;
     BOOL IsPointEs;
+    UINT64 PointGsLayoutHash;
     UINT64 LayoutHash;
     UINT64 CompileOptions;
     UINT ElementCount;
@@ -573,6 +585,9 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasPrivateSoSlots;
     BOOL HasPrivatePointGs;
     BOOL HasPrivateGeometryGs;
+    BOOL HasPrivateGsSo;
+    BOOL HasPrivateDrawAuto;
+    BOOL HasHardwareCompute;
     PS4_D3D11_SHADER *SoVariantVs;
     PS4_D3D11_SHADER_VARIANT SoVariant;
     PS4_D3D11_RESOURCE *SoTargets[PS4_GCN_SO_SLOTS];

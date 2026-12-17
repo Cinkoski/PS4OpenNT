@@ -107,7 +107,7 @@ main(void)
                   PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     cmd.Op = PS4_3D_OP_DRAW;
     cmd.Size = sizeof(cmd);
-    CHECK(sizeof(cmd) == 3928);
+    CHECK(sizeof(cmd) == 4376);
     CHECK(PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd));
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS |

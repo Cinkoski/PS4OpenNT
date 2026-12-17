@@ -7,16 +7,18 @@ set(umd_source "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11/ps4d3d11.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${umd_source}")
 file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
-foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
+foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
+              Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
-              Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
+              Ps4QueryTypeSupported Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
               Ps4SetPredication
               Ps4QueuePredicateResult Ps4PatchDrawPredicate Ps4ReadQueryFence Ps4QueryGetData
               Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
-              Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
-              Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs
+              Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
+              Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
+              Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4LinkDrawInterpolators
               Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
@@ -25,6 +27,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4FlushIfResourceQu
               Ps4GsSetConstantBuffers Ps4GsSetShaderResources Ps4GsSetSamplers
               Ps4HsSetConstantBuffers Ps4HsSetShaderResources Ps4HsSetSamplers
               Ps4DsSetConstantBuffers Ps4DsSetShaderResources Ps4DsSetSamplers
+              Ps4CreateGeometryShaderWithStreamOutput10
               Ps4GsSetShader Ps4HsSetShader Ps4DsSetShader)
     string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
@@ -106,6 +109,11 @@ add_executable(ps4d3d11_bc_array_layout_test bc-array-layout-test.c)
 target_include_directories(ps4d3d11_bc_array_layout_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_bc_array_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.bc_array_layout COMMAND ps4d3d11_bc_array_layout_test)
+
+add_executable(ps4d3d11_so_contract_test so-contract-test.c)
+target_include_directories(ps4d3d11_so_contract_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_so_contract_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.so_contract COMMAND ps4d3d11_so_contract_test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)

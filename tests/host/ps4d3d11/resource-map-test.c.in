@@ -26,9 +26,17 @@
 #define PS4_D3D11_DYNAMIC_RING_SIZE 4
 #define D3D10DDIRESOURCE_BUFFER 1
 #define D3D11DDIRESOURCE_BUFFEREX 2
+#define D3D10DDIRESOURCE_TEXTURE1D 3
+#define D3D10DDIRESOURCE_TEXTURE2D 4
+#define D3D10DDIRESOURCE_TEXTURE3D 5
+#define D3D10DDIRESOURCE_TEXTURECUBE 6
 #define D3D10_DDI_BIND_DEPTH_STENCIL 64
 #define DXGI_FORMAT_NV12 103
 #define MAXUINT UINT32_MAX
+#define PS4_D3D11_MAX_TEXTURE_DIMENSION 8192U
+#define PS4_D3D11_MAX_TEXTURE3D_DIMENSION 2048U
+#define PS4_D3D11_MAX_TEXTURE_ARRAY 512U
+#define PS4_D3D11_MAX_BUFFER_BYTES 0x08000000U
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
@@ -44,6 +52,15 @@ typedef uint64_t ULONGLONG;
 typedef uint64_t UINT64;
 typedef uint16_t USHORT;
 typedef BOOL BOOLEAN;
+typedef struct
+{
+    UINT TexelWidth, TexelHeight, TexelDepth, PhysicalWidth;
+} D3D10DDI_MIPINFO;
+typedef struct
+{
+    const D3D10DDI_MIPINFO *pMipInfoList;
+    UINT ResourceDimension, MipLevels, ArraySize;
+} D3D11DDIARG_CREATERESOURCE;
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
@@ -197,6 +214,7 @@ static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *predic
 }
 
 @Ps4QueueClearUav@
+@Ps4ResourceDimensionsSupported@
 
 static void Reset(void)
 {
@@ -427,6 +445,40 @@ static void TestMsaaLinearClearRejected(void)
     CHECK(cmd.CsUavs[0].Format == binding.Format && memcmp(cmd.ClearUavUint, bits, sizeof(bits)) == 0);
 }
 
+static void TestResourceDimensions(void)
+{
+    D3D10DDI_MIPINFO mip = {.TexelWidth = 8192, .TexelHeight = 8192, .TexelDepth = 1};
+    D3D11DDIARG_CREATERESOURCE create = {
+        .pMipInfoList = &mip, .ResourceDimension = D3D10DDIRESOURCE_TEXTURE2D,
+        .MipLevels = 14, .ArraySize = 512};
+
+    CHECK(Ps4ResourceDimensionsSupported(&create));
+    create.ArraySize = 513;
+    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    create.ArraySize = 1;
+    ++mip.TexelWidth;
+    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    mip.TexelWidth = 4096;
+    create.ResourceDimension = D3D10DDIRESOURCE_TEXTURE3D;
+    mip.TexelHeight = 2048;
+    mip.TexelDepth = 2048;
+    CHECK(Ps4ResourceDimensionsSupported(&create));
+    ++mip.TexelDepth;
+    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    create.ResourceDimension = D3D10DDIRESOURCE_TEXTURECUBE;
+    mip.TexelWidth = mip.TexelHeight = 1024;
+    create.ArraySize = 6 * 512;
+    CHECK(Ps4ResourceDimensionsSupported(&create));
+    ++create.ArraySize;
+    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    mip.TexelWidth = 128U * 1024U * 1024U;
+    create.ResourceDimension = D3D10DDIRESOURCE_BUFFER;
+    create.MipLevels = create.ArraySize = 1;
+    CHECK(Ps4ResourceDimensionsSupported(&create));
+    ++mip.TexelWidth;
+    CHECK(!Ps4ResourceDimensionsSupported(&create));
+}
+
 int main(void)
 {
     CheckPredicatedUpload();
@@ -441,6 +493,7 @@ int main(void)
     TestUpload(S_OK);
     TestMsaaCpuAccessRejected();
     TestMsaaLinearClearRejected();
+    TestResourceDimensions();
     puts("PASS: failed submission preserves CPU-visible resources; successful map and upload still work");
     return 0;
 }

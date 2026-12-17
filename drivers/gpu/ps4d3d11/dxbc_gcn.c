@@ -23,6 +23,11 @@
 
 #define PS4_PGM_RSRC1_BASE              0x002C0000u /* FLOAT_MODE=0xC0, DX10_CLAMP=1 */
 #define PS4_PGM_RSRC2_USER_SGPR_16      0x00000020u /* USER_SGPR [5:1] = 16 */
+#define PS4_3D_MAX_VBS                  4u
+#define PS4_3D_MAX_WDDM_VBS             32u
+#define PS4_3D_VS_TBL_VB_OFFSET         0x040u
+#define PS4_3D_VS_TBL_VB_EXT_OFFSET     0x1700u
+#define PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET 0x18C0u
 #define PS4_PGM_RSRC2_VS_SO_SLOT0       ((1u << 8) | (1u << 12)) /* SO_BASE0_EN | SO_EN */
 #define PS4_PGM_RSRC2_VS_SO_SLOTS       ((0xfu << 8) | (1u << 12))
 
@@ -42,7 +47,11 @@
 #define PS4_PS_CNTL_FLAT_SHADE          (1u << 10)
 
 /* SMRD DWORD offsets inside VS/PS/CS Resource Descriptor Tables (s[0:1]) */
-#define PS4_VS_TBL_VB_DW(slot)          (0x10u + ((slot) * 4u))   /* +0x040: VB0..VB3 */
+#define PS4_VS_TBL_VB_BYTES(slot)       ((slot) < PS4_3D_MAX_VBS \
+    ? PS4_3D_VS_TBL_VB_OFFSET + (slot) * 16u \
+    : PS4_3D_VS_TBL_VB_EXT_OFFSET + ((slot) - PS4_3D_MAX_VBS) * 16u)
+#define PS4_VS_TBL_VB_STRIDE_BYTES(slot) \
+    (PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET + ((slot) - PS4_3D_MAX_VBS) * 4u)
 #define PS4_PS_TBL_SRV_DW(slot)         (0x10u + ((slot) * 8u))   /* +0x040: SRV0..SRV7 */
 #define PS4_PS_TBL_SAMP_DW(slot)        (0x50u + ((slot) * 4u))   /* +0x140: SAMP0..SAMP3 */
 #define PS4_PS_TBL_DIM_DW(slot)         (0x60u + ((slot) * 4u))   /* +0x180: SRV_DIM0..7 */
@@ -3486,7 +3495,7 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
         for (i = 0u; i < c->InputElementCount; ++i)
         {
             const PS4_GCN_INPUT_ELEMENT *el = &c->InputLayout[i];
-            if (el->InputSlot < 4u)
+            if (el->InputSlot < PS4_3D_MAX_WDDM_VBS)
                 c->UsedVbMask |= (1u << el->InputSlot);
             if (el->InputSlotClass != 0u)
                 c->UsesInstanceId = 1u;
@@ -3914,11 +3923,19 @@ get_vb_sgpr(GCN_CTX *c, uint32_t slot)
 {
     if (slot == 0u)
         return SGPR_VB0_ALIGNED;
-    if (slot < 4u)
+    if (slot < PS4_3D_MAX_VBS)
     {
         c->CachedCbSlot = UINT32_MAX;
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, SGPR_TBL_PTR, 1u, PS4_VS_TBL_VB_DW(slot));
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, SGPR_TBL_PTR, 1u,
+                  PS4_VS_TBL_VB_BYTES(slot) / 4u);
         emit_waitcnt(c, WAITCNT_LGKM0);
+        return SGPR_TMP_DESC4;
+    }
+    if (slot < PS4_3D_MAX_WDDM_VBS)
+    {
+        c->CachedCbSlot = UINT32_MAX;
+        load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4,
+                       PS4_VS_TBL_VB_BYTES(slot));
         return SGPR_TMP_DESC4;
     }
     return SGPR_VB0_ALIGNED;
@@ -4085,7 +4102,8 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
     uint32_t t1 = c->ScratchAddr[1];
     uint32_t i;
 
-    if (reg >= MAX_IO_REGS || c->Inputs[reg].VgprBase < 0 || slot >= 4u)
+    if (reg >= MAX_IO_REGS || c->Inputs[reg].VgprBase < 0 ||
+        slot >= PS4_3D_MAX_WDDM_VBS)
         return;
     if (c->Inputs[reg].SysVal == PS4_SV_VERTEX_ID ||
         c->Inputs[reg].SysVal == PS4_SV_INSTANCE_ID)
@@ -4102,7 +4120,11 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
          * add BaseVertexLocation/StartVertexLocation (s10) for VB fetch only. */
         uint32_t vidx = c->ScratchAux[3];
         emit_vop2(c, VOP2_ADD_I32, vidx, SGPR_VS_BASE_VERTEX, c->VsVertexIdVgpr);
-        emit_vop3(c, VOP3_MUL_LO_U32, voff, SGPR_VS_VB_STRIDE0 + slot,
+        if (slot >= PS4_3D_MAX_VBS)
+            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4,
+                           PS4_VS_TBL_VB_STRIDE_BYTES(slot));
+        emit_vop3(c, VOP3_MUL_LO_U32, voff,
+                  slot < PS4_3D_MAX_VBS ? SGPR_VS_VB_STRIDE0 + slot : SGPR_TMP_SAMP4,
                   GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
     }
     else
@@ -4117,7 +4139,11 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
             emit_udiv_scalar_by_const(c, vidx, c->VsInstanceIdVgpr, el->InstanceStepRate);
             emit_vop2(c, VOP2_ADD_I32, vidx, SGPR_VS_START_INSTANCE, vidx);
         }
-        emit_vop3(c, VOP3_MUL_LO_U32, voff, SGPR_VS_VB_STRIDE0 + slot,
+        if (slot >= PS4_3D_MAX_VBS)
+            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4,
+                           PS4_VS_TBL_VB_STRIDE_BYTES(slot));
+        emit_vop3(c, VOP3_MUL_LO_U32, voff,
+                  slot < PS4_3D_MAX_VBS ? SGPR_VS_VB_STRIDE0 + slot : SGPR_TMP_SAMP4,
                   GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
     }
 
