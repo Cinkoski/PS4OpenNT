@@ -3,6 +3,7 @@
 ## Implemented
 
 `ps4icc.sys` provides the serialized EMC ICC transport. `ps4ctl.exe` exposes diagnostics, temperature/fan/LED controls, warmboot protocol status and restart commands.
+`ps4ctl gpu state` reports pending/faulted fence, ring, VM and reset counters without submitting GPU work.
 
 ## Works
 

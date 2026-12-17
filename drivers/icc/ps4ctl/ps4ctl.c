@@ -86,6 +86,7 @@ PrintUsage(VOID)
     wprintf(L"  ps4ctl gpu [test]             Show PS4 GPU hardware info, clocks, memory, and rings;\n");
     wprintf(L"                                with 'test', run sDMA/GFX7 self-tests and BO smoke test\n");
     wprintf(L"  ps4ctl gpu gfx3d-test         Run the render and compute data-integrity probes\n");
+    wprintf(L"  ps4ctl gpu state              Show WDDM pending/fault/fence and VM state\n");
     wprintf(L"  ps4ctl gpu gart [samples]     Sample GART usage every 250 ms (1-1200 samples)\n");
     wprintf(L"  ps4ctl warmboot status        Check experimental software restart availability\n");
     wprintf(L"  ps4ctl warmboot restart       Restart LiberNT without resetting the console\n");
@@ -1036,6 +1037,51 @@ RunGartQuery(INT argc, PWSTR *argv)
 }
 
 static INT
+RunWddmState(
+    _In_ PS4GPU_SESSION *Session)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_STATE Query = {0};
+    NTSTATUS Status;
+
+    Query.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+    Query.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE;
+    Query.Header.Size = sizeof(Query);
+    Query.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Query.Header.Status = STATUS_NOT_SUPPORTED;
+    Status = Ps4GpuEscape(Session, &Query, sizeof(Query));
+    if (Status != STATUS_SUCCESS || Query.Header.Status != STATUS_SUCCESS)
+    {
+        fwprintf(stderr, L"ps4ctl: WDDM state query failed (escape=0x%08lX op=0x%08lX)\n",
+                 (ULONG)Status, (ULONG)Query.Header.Status);
+        return 1;
+    }
+
+    wprintf(L"PS4_WDDM_STATE version=%lu flags=0x%08lx pending=%lu/%lu:%lu "
+            L"faulted=%lu status=0x%08lx head_state=%lu head_engine=%lu "
+            L"head_wddm=%lu head_hw=%I64u sw_handoff=%lu\n",
+            Query.Version, Query.StateFlags, Query.PendingHead, Query.PendingTail,
+            Query.PendingCount, Query.FaultedFence, (ULONG)Query.FaultStatus,
+            Query.HeadState, Query.HeadEngine, Query.HeadWddmFence,
+            Query.HeadHwFence, Query.SwHandoffFence);
+    wprintf(L"PS4_WDDM_FENCES last_sdma=%I64u last_gfx=%I64u gfx=%I64u/%I64u "
+            L"sdma=%I64u/%I64u vidmm=%I64u directions=0x%lx\n",
+            Query.LastSdmaFence, Query.LastGfxFence,
+            Query.GfxRingNextFence, Query.GfxRingCompletedFence,
+            Query.SdmaNextFence, Query.SdmaCompletedFence,
+            Query.VidMmUnretiredFence, Query.VidMmCompletedDirections);
+    wprintf(L"PS4_WDDM_FAULT vm_address=0x%I64x vm_status=0x%08lx vm_client=%lu "
+            L"vm_faults=%I64u ih_overflows=%I64u\n",
+            Query.LastVmFaultAddress, Query.LastVmFaultStatus,
+            Query.LastVmFaultClient, Query.VmFaultCount, Query.IhOverflowCount);
+    wprintf(L"PS4_WDDM_COUNTS submits=%I64u pumps=%I64u softgpu=%I64u virtual=%I64u "
+            L"watchdogs=%I64u faults=%I64u tdrs=%I64u preempts=%I64u/%I64u\n",
+            Query.HwSubmits, Query.QueuedHwPumps, Query.DeferredSoftGpu,
+            Query.VirtualSubmits, Query.WatchdogTicks, Query.DmaFaults,
+            Query.TdrResets, Query.PreemptionRequests, Query.PreemptionsCompleted);
+    return 0;
+}
+
+static INT
 CmdGpu(
     _In_ INT argc,
     _In_ PWSTR *argv)
@@ -1044,6 +1090,7 @@ CmdGpu(
     PS4GPU_ESCAPE_QUERY_INFO Info;
     BOOL RunTest = FALSE;
     BOOL RunGfx3d = FALSE;
+    BOOL QueryState = FALSE;
 
     if (argc >= 3)
     {
@@ -1059,6 +1106,10 @@ CmdGpu(
         {
             RunGfx3d = TRUE;
         }
+        else if (_wcsicmp(argv[2], L"state") == 0)
+        {
+            QueryState = TRUE;
+        }
         else if (_wcsicmp(argv[2], L"info") != 0 && _wcsicmp(argv[2], L"status") != 0)
         {
             fwprintf(stderr, L"ps4ctl: unknown gpu subcommand '%ls'\n", argv[2]);
@@ -1073,6 +1124,12 @@ CmdGpu(
     if (RunGfx3d)
     {
         INT Result = RunGfx3dTest(&Session);
+        Ps4GpuClose(&Session);
+        return Result;
+    }
+    if (QueryState)
+    {
+        INT Result = RunWddmState(&Session);
         Ps4GpuClose(&Session);
         return Result;
     }

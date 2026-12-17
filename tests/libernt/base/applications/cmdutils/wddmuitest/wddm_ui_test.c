@@ -141,6 +141,30 @@ ElapsedMicroseconds(
 }
 
 static INT
+RunPresentStatsProbe(VOID)
+{
+    DXGK_PRESENT_STATS Stats;
+
+    if (!QueryPresentStats(&Stats))
+    {
+        TestPrint("WDDM_PRESENT_STATS_ERROR unavailable\n");
+        return 1;
+    }
+    TestPrint("WDDM_PRESENT_STATS requests=%lu scanout=%lu pending=%lu calls=%lu "
+              "total_us=%llu max_us=%llu queue=%lu/%lu queued=%lu completed=%lu "
+              "failed=%lu rejected=%lu synchronous=%lu pointer=%lu/%lu/%lu\n",
+              Stats.DirtyRectRequests, Stats.ScanoutCopies,
+              Stats.PendingDirtyRect, Stats.PresentCalls,
+              Stats.PresentTotalUs, Stats.PresentMaxUs,
+              Stats.PresentQueueDepth, Stats.PresentQueueHighWatermark,
+              Stats.PresentQueued, Stats.PresentCompleted,
+              Stats.PresentFailed, Stats.PresentRejected,
+              Stats.PresentSynchronous, Stats.PointerShapeCalls,
+              Stats.PointerPositionCalls, Stats.PointerFailures);
+    return Stats.PresentQueueDepth != 0;
+}
+
+static INT
 RunVsyncProbe(
     _In_ BOOLEAN KeepDisplayAwake)
 {
@@ -1981,6 +2005,8 @@ main(int argc, char **argv)
         TestPrint("Usage: wddmuitest --gpustats [--ps4-hw]\n");
         return 1;
     }
+    if (argc == 2 && !strcmp(argv[1], "--presentstats"))
+        return RunPresentStatsProbe();
     if (argc > 1 && !strcmp(argv[1], "--vsync"))
     {
         if (argc == 2 || (argc == 3 && !strcmp(argv[2], "--keep-display-awake")))
