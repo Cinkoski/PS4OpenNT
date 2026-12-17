@@ -1658,10 +1658,14 @@ nie zgłaszać `PS4GPU_CAP_UVD_H264` poza jawnym trybem eksperymentalnym.
 Kolejne udane przerwanie
 poprawnej klatki przez SRBM nie rozstrzyga tego przypadku.
 
-Eksperymentalny `UvdEnableExperimental=1` dopuszcza jedną
-sesję na PS4 Slim po potwierdzeniu BAR4 i polityki bez dumpów
-i automatycznego restartu. Sesja jest związana z procesem i
-urządzeniem; operacje i zatrzymanie są serializowane. UVD
+Aktualny INF i migracja brakującej wartości ustawiają
+`UvdEnableExperimental=1` systemowo. Jawny wpis `0` pozostaje
+nienaruszony. Na PS4 Slim funkcja przechodzi dalej przez potwierdzenie
+BAR4 i politykę bez dumpów oraz automatycznego restartu; jej brak
+pozostawia capability wyłączone. Kod rezerwuje do 16 sesji związanych
+z procesem i urządzeniem, natomiast sprzętowo i pod względem pamięci
+kwalifikowano dotąd tylko pojedynczą sesję. Operacje na wspólnym UVD
+oraz zatrzymanie są serializowane. UVD
 jest zatrzymywany przy zamknięciu, błędzie po publikacji
 lub TDR. Zatrzymanie niepotwierdzone oznacza zatrzymanie
 systemu przed zwolnieniem mapowań, nie odzyskanie DMA.
@@ -1671,8 +1675,8 @@ KMT i dwie oddzielne sesje publicznego DXVA2 zwróciły po
 DXVA2 klatki Main IDR z SPS/PPS w Annex B. Zamknięcie przez BAR4
 i VSync przeszły. Nie jest to walidacja dowolnego odtwarzacza
 ani sprzętowy dowód odcięcia dla trwałego zastoju GMC.
-Po sprzątaniu `UvdEnableExperimental=1` pozostało jedyną
-flagą UVD. Usunięto pomocnicze próby startowe i ich znacznik,
+Po sprzątaniu `UvdEnableExperimental` pozostało jedynym
+przełącznikiem UVD. Usunięto pomocnicze próby startowe i ich znacznik,
 bez podmiany sterownika lub DLL. Publiczna sonda DXVA2 i VSync
 ponownie przeszły. Kopie do wycofania i sondy pozostawiono na SSD.
 
@@ -1690,9 +1694,10 @@ i przyjmuje parzyste wymiary do 1920×1088 po zaokrągleniu do
 makrobloków. Dotyczy to obu publicznych API AMD64. Dla 1920×1088
 prywatny DPB firmware zajmuje około 76,5 MiB VRAM, a cel NV12
 około 3,2 MiB; tekstury aplikacji i bufory staging to osobne wydatki.
-Limit VCL to nadal 1 MiB na obraz. Wymagania `UvdEnableExperimental=1`,
-`AutoReboot=0` i `CrashDumpEnabled=0`, limit jednej sesji na adapter
-i polityka zatrzymania DMA nie zmieniły się.
+Limit VCL to nadal 1 MiB na obraz. Wymagania
+`UvdEnableExperimental=1`, `AutoReboot=0` i `CrashDumpEnabled=0`
+oraz polityka zatrzymania DMA nie zmieniły się. Limit 16 jest limitem
+wewnętrznym rezerwacji, nie deklaracją jednoczesnej kwalifikacji 16 aplikacji.
 
 Natywne D3D11 Video używa sesji KMT przypisanej do urządzenia
 aplikacji i tego samego translatora krótkich buforów H.264 co DXVA2.
@@ -1885,10 +1890,13 @@ miniportu UVD, DXVA2, `ID3D11VideoDevice`, `ID3D11VideoDevice1`, MFT
 H.264→NV12 oraz liczbę profili D3D12 Video. Samo uruchomienie narzędzia nie
 tworzy sesji dekodera, nie wysyła klatki i nie uruchamia UVD.
 
-Native D3D11 udostępnia `ID3D11VideoDevice1` tylko wtedy, gdy transport UVD
-i format NV12 zostały potwierdzone przez miniport. Ten sam `ps4kmt` i UMD
-są budowane dla System32 oraz SysWOW64; `softgpuum.dll` jest częścią obrazu
-WoW64, aby DXVA2 w procesach i386 odnalazło DDI dekodera.
+Natywny D3D11 udostępnia `ID3D11VideoDevice1` tylko wtedy, gdy transport UVD
+i format NV12 zostały potwierdzone przez miniport. `ps4d3d11.dll` i `ps4kmt`
+są budowane dla System32 oraz SysWOW64. DXVA2/D3D9 wymaga dodatkowo
+`softgpuum.dll` z tą samą obsługą UVD w obu katalogach systemowych:
+bieżąca mapa źródeł PS4OpenNT nie zawiera pełnego źródła tej biblioteki,
+więc sam `UserModeDriverName` nie zastępuje weryfikacji wersji i hasha
+istniejącego pliku przed wdrożeniem.
 
 Systemowy MFT H.264 używa libavcodec. Gdy `IMFDXGIDeviceManager` przekazuje
 urządzenie D3D11, transform próbuje D3D11VA; nieudane otwarcie hardware
@@ -1902,3 +1910,10 @@ firmware session i DPB dla każdej aktywnej aplikacji do limitu 16
 zarezerwowanych sesji lub wyczerpania pamięci. Zamknięcie jednej aplikacji
 niszczy jej firmware session bez zatrzymywania pozostałych. Nieudowodnione
 zatrzymanie DMA nadal przechodzi do kwarantanny i blokuje zwolnienie mapowań.
+
+Po zatrzymaniu UVD niepotwierdzone unieważnienie GART przy zwalnianiu bufora
+ring lub upload kończy zwalnianie błędem i zachowuje opis bufora oraz
+pozostałą pamięć właściciela. Nie oznacza to kwalifikacji odzyskiwania po
+awarii. Miniport nie wywołuje bugchecka wyłącznie z powodu niepotwierdzonego
+zwolnienia GART po udanym zatrzymaniu UVD; zachowuje backing, propaguje
+błąd i pozostawia adapter w kwarantannie.

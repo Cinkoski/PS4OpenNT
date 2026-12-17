@@ -1,5 +1,28 @@
 # Export validation
 
+## Current offline GPU audit
+
+Validation performed on 2026-12-17 against LiberNT pin
+`1ade5009aa9b3f3d5735a828e712846a5befcaf9`.
+
+- AMD64 Release built `ps4gpu`, `softgpu`, `ps4kmt`, `ps4d3d11` and `ps4ogl`.
+- I386 Release with `WOW64_I386_PS4_D3D11=ON` built `ps4kmt` and
+  `ps4d3d11.dll`.
+- All 56 selected GPU/UMD/video tests passed or skipped as expected: firmware,
+  H.264 reference input and the deferred-command-list hardware probe remain
+  skipped. All 38 dxgkrnl host contracts passed.
+- The complete 126-test host suite had 121 passes, 3 expected skips and the two
+  unrelated pre-existing USB LeakSanitizer failures
+  `usb.config_total_length` and `usb.hidusb_hid_descriptor`.
+- Final AMD64 `ps4gpu.sys` SHA-256:
+  `7790b07b57adc1043433278feea34eff05f494413d8b92082257100530d0922a`.
+- Current pin intentionally has no buildable `softgpuum.dll`; DXVA2/D3D9 must
+  not be claimed available from registration alone. D3D11 Video and the
+  system MFT path use the built `ps4d3d11.dll`.
+
+No PS4 reboot, active driver replacement, or SSD deployment was performed by
+this offline pass.
+
 Validation performed on 2026-12-13 against a disposable LiberNT checkout at `91c7e6b878e3b7ee6f662af0395003d0da617428`.
 
 ## Build
