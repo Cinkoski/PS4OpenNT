@@ -1262,6 +1262,21 @@ Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
                 Device->VertexConstants[Row][Column] =
                     Combined.m[Row][Column];
     }
+    else if (Device->VertexShader == NULL)
+    {
+        FLOAT Width = (FLOAT)Device->Viewport.Width;
+        FLOAT Height = (FLOAT)Device->Viewport.Height;
+        FLOAT X = (FLOAT)Device->Viewport.X;
+        FLOAT Y = (FLOAT)Device->Viewport.Y;
+
+        Device->VertexConstants[0][0] = 2.0f / Width;
+        Device->VertexConstants[0][1] = -2.0f / Height;
+        Device->VertexConstants[0][2] = -1.0f - 2.0f * X / Width;
+        Device->VertexConstants[0][3] = 1.0f + 2.0f * Y / Height;
+        Device->VertexConstants[1][0] =
+            Device->Viewport.MaxZ - Device->Viewport.MinZ;
+        Device->VertexConstants[1][3] = Device->Viewport.MinZ;
+    }
 
     Hr = Ps4D3d9LockAllocation(
         Device, Device->hVertexConstants, FALSE, FALSE, &Vertex);

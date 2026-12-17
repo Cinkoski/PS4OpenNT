@@ -629,6 +629,7 @@ Ps4D3d9CreateRuntimeDeviceObject(
     Device->SwapChainCount = 1;
     {
         D3DDDIARG_SETRENDERTARGET Target;
+        D3DDDIARG_VIEWPORTINFO Viewport;
         ZeroMemory(&Target, sizeof(Target));
         Target.hRenderTarget = SwapChain->BackBuffer->hDriverResource;
         if (Device->Funcs.pfnSetRenderTarget != NULL)
@@ -638,6 +639,21 @@ Ps4D3d9CreateRuntimeDeviceObject(
             goto FailSwapchain;
         Ps4D3d9ResourceBindAddRef(SwapChain->BackBuffer);
         Device->RenderTarget = SwapChain->BackBuffer;
+        Device->DriverDevice->Viewport = Device->Viewport;
+        ZeroMemory(&Viewport, sizeof(Viewport));
+        Viewport.X = Device->Viewport.X;
+        Viewport.Y = Device->Viewport.Y;
+        Viewport.Width = Device->Viewport.Width;
+        Viewport.Height = Device->Viewport.Height;
+        if (Device->Funcs.pfnSetViewport == NULL)
+        {
+            Hr = E_NOINTERFACE;
+            goto FailSwapchain;
+        }
+        Hr = Device->Funcs.pfnSetViewport(
+            Device->DriverDeviceHandle, &Viewport);
+        if (FAILED(Hr))
+            goto FailSwapchain;
     }
     InterlockedIncrement(&Runtime->DeviceCount);
     *Out = &Device->IDirect3DDevice9Ex_iface;

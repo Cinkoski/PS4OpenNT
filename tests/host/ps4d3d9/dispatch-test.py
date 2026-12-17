@@ -168,8 +168,24 @@ assert render_target_data.index(
     "Ps4D3d9DeviceCopySurface("
 ) < render_target_data.index("Ps4D3d9Flush(Device->DriverDevice)")
 
+shader = (root / "dll/directx/ps4d3d9/ps4d3d9_shader.c").read_text()
+fixed_shaders = function(shader, "Ps4D3d9CreateFixedShaders")
+assert "VertexRhwPlain" in fixed_shaders
+assert "VertexRhwTextured" in fixed_shaders
+assert "D3DSIO_RCP" in fixed_shaders
+assert "D3DSP_REPLICATEALPHA" in fixed_shaders
+upload_constants = function(umd, "Ps4D3d9UploadConstants")
+assert "Device->VertexShader == NULL" in upload_constants
+assert "Device->VertexConstants[0][0] = 2.0f / Width" in upload_constants
+assert "Device->Viewport.MaxZ - Device->Viewport.MinZ" in upload_constants
+
 initial_device = function(runtime, "Ps4D3d9CreateRuntimeDeviceObject")
 assert "Ps4D3d9ResourceBindAddRef(SwapChain->BackBuffer)" in initial_device
+assert initial_device.index(
+    "Device->DriverDevice->Viewport = Device->Viewport"
+) < initial_device.index(
+    "Device->Funcs.pfnSetViewport("
+)
 assert "TeardownLock" in initial_device
 
 resource_add = function(runtime, "Ps4D3d9ResourceAddRef")
