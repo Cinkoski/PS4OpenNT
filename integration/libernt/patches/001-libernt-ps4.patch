@@ -16568,7 +16568,7 @@ index 33262783f70..ef80936c61c 100644
              Status = USBPORT_RootHubCreateDevice(FdoDevice, PdoDevice);
  
 diff --git a/drivers/usb/usbport/power.c b/drivers/usb/usbport/power.c
-index 50deaa07117..45997ac3cd0 100644
+index 50deaa07117..12ad8ebc73c 100644
 --- a/drivers/usb/usbport/power.c
 +++ b/drivers/usb/usbport/power.c
 @@ -10,8 +10,8 @@
@@ -16622,7 +16622,7 @@ index 50deaa07117..45997ac3cd0 100644
  {
      PUSBPORT_DEVICE_EXTENSION  FdoExtension;
      PUSBPORT_REGISTRATION_PACKET Packet;
-@@ -118,10 +150,23 @@ USBPORT_SuspendController(IN PDEVICE_OBJECT FdoDevice)
+@@ -118,11 +150,24 @@ USBPORT_SuspendController(IN PDEVICE_OBJECT FdoDevice)
      FdoExtension = FdoDevice->DeviceExtension;
      Packet = &FdoExtension->MiniPortInterface->Packet;
  
@@ -16638,14 +16638,16 @@ index 50deaa07117..45997ac3cd0 100644
      FdoExtension->TimerFlags |= USBPORT_TMFLAG_RH_SUSPENDED;
      KeReleaseSpinLock(&FdoExtension->TimerFlagsSpinLock, OldIrql);
  
+-    USBPORT_FlushController(FdoDevice);
 +    if (FinalShutdown && (FdoExtension->Flags & USBPORT_FLAG_HC_SUSPEND))
 +    {
 +        return;
 +    }
 +
-     USBPORT_FlushController(FdoDevice);
++    USBPORT_FlushController(FdoDevice, FinalShutdown);
  
      if (FdoExtension->Flags & USBPORT_FLAG_HC_SUSPEND)
+     {
 @@ -137,16 +182,16 @@ USBPORT_SuspendController(IN PDEVICE_OBJECT FdoDevice)
      {
          FdoExtension->MiniPortFlags |= USBPORT_MPFLAG_SUSPENDED;
@@ -16782,7 +16784,7 @@ index 50deaa07117..45997ac3cd0 100644
            else
            {
 diff --git a/drivers/usb/usbport/queue.c b/drivers/usb/usbport/queue.c
-index 76ac4ad2af9..4ea4ff89630 100644
+index 76ac4ad2af9..53a76a23da3 100644
 --- a/drivers/usb/usbport/queue.c
 +++ b/drivers/usb/usbport/queue.c
 @@ -1320,13 +1320,18 @@ USBPORT_KillEndpointActiveTransfers(IN PDEVICE_OBJECT FdoDevice,
@@ -16836,8 +16838,22 @@ index 76ac4ad2af9..4ea4ff89630 100644
      USBPORT_FlushPendingTransfers(Endpoint);
      USBPORT_FlushCancelList(Endpoint);
  
-@@ -1417,7 +1430,7 @@ USBPORT_FlushController(IN PDEVICE_OBJECT FdoDevice)
-         if (!KilledTransfers)
+@@ -1354,7 +1367,8 @@ USBPORT_KillEndpointActiveTransfers(IN PDEVICE_OBJECT FdoDevice,
+ 
+ VOID
+ NTAPI
+-USBPORT_FlushController(IN PDEVICE_OBJECT FdoDevice)
++USBPORT_FlushController(IN PDEVICE_OBJECT FdoDevice,
++                        IN BOOLEAN FinalShutdown)
+ {
+     PUSBPORT_DEVICE_EXTENSION  FdoExtension;
+     PLIST_ENTRY Entry;
+@@ -1414,10 +1428,10 @@ USBPORT_FlushController(IN PDEVICE_OBJECT FdoDevice)
+             InterlockedDecrement(&Endpoint->LockCounter);
+         }
+ 
+-        if (!KilledTransfers)
++        if (!KilledTransfers || FinalShutdown)
              break;
  
 -        USBPORT_Wait(FdoDevice, 100);
@@ -17433,7 +17449,7 @@ index 7700e760d91..f4f27ac26d5 100644
      return Status;
  }
 diff --git a/drivers/usb/usbport/usbport.h b/drivers/usb/usbport/usbport.h
-index 531f49a65df..60ef8cf32fc 100644
+index 531f49a65df..86bb37ab6e9 100644
 --- a/drivers/usb/usbport/usbport.h
 +++ b/drivers/usb/usbport/usbport.h
 @@ -24,6 +24,7 @@
@@ -17556,6 +17572,16 @@ index 531f49a65df..60ef8cf32fc 100644
  VOID
  NTAPI
  USBPORT_SignalWorkerThread(
+@@ -1685,7 +1721,8 @@ USBPORT_QueueActiveUrbToEndpoint(
+ VOID
+ NTAPI
+ USBPORT_FlushController(
+-  IN PDEVICE_OBJECT FdoDevice);
++  IN PDEVICE_OBJECT FdoDevice,
++  IN BOOLEAN FinalShutdown);
+ 
+ VOID
+ NTAPI
 diff --git a/drivers/usb/usbstor/scsi.c b/drivers/usb/usbstor/scsi.c
 index e6522bdfd09..e7d6638375f 100644
 --- a/drivers/usb/usbstor/scsi.c

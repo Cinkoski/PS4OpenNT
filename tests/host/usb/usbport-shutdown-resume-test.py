@@ -344,6 +344,30 @@ for name, body in callers.items():
 worker = re.search(r'(?ms)^USBPORT_WorkerThread\(.*?^\}\n', sources['usbport.c'])
 check(worker is not None, 'USBPORT_WorkerThread found')
 
+flush = re.search(
+    r'(?ms)^USBPORT_FlushController\(.*?^\}\n',
+    sources['queue.c'])
+check(flush is not None, 'USBPORT_FlushController found')
+if flush is not None:
+    check('IN BOOLEAN FinalShutdown' in flush.group(0),
+          'controller flush distinguishes terminal shutdown')
+    check(re.search(r'if \(!KilledTransfers \|\| FinalShutdown\)\s+break;',
+                    flush.group(0)) is not None,
+          'terminal shutdown does not retry an uncompleted queued transfer forever')
+
+suspend = re.search(
+    r'(?ms)^USBPORT_SuspendController\(.*?^\}\n',
+    sources['power.c'])
+check(suspend is not None, 'USBPORT_SuspendController found')
+if suspend is not None:
+    check('USBPORT_FlushController(FdoDevice, FinalShutdown);' in suspend.group(0),
+          'controller suspend passes final-shutdown policy to flush')
+check(re.search(
+    r'USBPORT_FlushController\(\s*IN PDEVICE_OBJECT FdoDevice,\s*'
+    r'IN BOOLEAN FinalShutdown\)',
+    sources['usbport.h'], re.S) is not None,
+    'USBPORT flush header matches final-shutdown signature')
+
 setpower = re.search(r'(?ms)^USBPORT_DoSetPowerD0\(.*?^\}\n', sources['power.c'])
 if worker is not None and setpower is not None and 'USBPORT_DoSetPowerD0(FdoDevice)' in worker.group(0):
     fixture = r'''
