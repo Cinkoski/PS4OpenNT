@@ -9,6 +9,26 @@ typedef VOID (*PPS4_RESET_SYSTEM)(ULONG, ULONG_PTR, ULONG_PTR, PVOID);
 static const GUID Ps4WarmGuid = PS4_WARMBOOT_GUID;
 static PPS4_RESET_SYSTEM Ps4WarmResetSystem;
 
+static
+BOOLEAN
+KiPs4PinWarmRestartToBsp(VOID)
+{
+    LARGE_INTEGER Interval;
+    ULONG Attempt;
+
+    KeSetSystemAffinityThreadEx(1);
+    Interval.QuadPart = -10000LL;
+
+    for (Attempt = 0;
+         KeGetCurrentProcessorNumber() != 0 && Attempt < 100;
+         Attempt++)
+    {
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    }
+
+    return KeGetCurrentProcessorNumber() == 0;
+}
+
 static NTSTATUS
 KiPs4RequestWarmDma(_In_ ULONG Ioctl)
 {
@@ -79,7 +99,16 @@ KiPs4PrepareWarmRestart(
         return STATUS_INVALID_PARAMETER;
     *Requested = Request.ProcessId == HandleToULong(PsGetCurrentProcessId()) &&
                  Request.ThreadId == HandleToULong(PsGetCurrentThreadId());
-    return *Requested ? KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY) : STATUS_SUCCESS;
+    if (!*Requested)
+        return STATUS_SUCCESS;
+    if (!KiPs4PinWarmRestartToBsp())
+    {
+        DbgPrint("PS4 warm restart: could not move the shutdown thread to BSP\n");
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    DbgPrint("PS4 warm restart: shutdown thread pinned to BSP\n");
+    return KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY);
 }
 
 static
@@ -98,9 +127,16 @@ KiPs4EnterWarmRestart(
     }
     else
     {
-        KeSetSystemAffinityThreadEx(1);
-        ASSERT(KeGetCurrentProcessorNumber() == 0);
+        if (KeGetCurrentProcessorNumber() != 0)
+        {
+            DbgPrint("PS4 warm restart: shutdown entered firmware handoff off BSP; halting\n");
+            KeFreezeExecution(NULL, NULL);
+            for (;;)
+                HalHaltSystem();
+        }
+
         RtlCopyMemory(Data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID));
+        DbgPrint("PS4 warm restart: freezing processors from BSP\n");
         KeFreezeExecution(NULL, NULL);
         if (!KiHasFreezeFailure())
             Ps4WarmResetSystem(EFI_RESET_PLATFORM_SPECIFIC, 0, sizeof(Data), Data);

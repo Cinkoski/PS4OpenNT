@@ -17,6 +17,32 @@ sleep = (args.root / "ntos/po/sleep.c").read_text()
 power = (args.root / "ntos/po/posystem.c").read_text()
 ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
 
+pin_restart = re.search(
+    r"^static\nBOOLEAN\nKiPs4PinWarmRestartToBsp\(.*?^\}", restart, re.M | re.S
+)
+if not pin_restart:
+    raise RuntimeError("Could not extract warm restart BSP pin")
+pin = pin_restart.group()
+prepare_restart = re.search(
+    r"^static\nNTSTATUS\nNTAPI\nKiPs4PrepareWarmRestart\(.*?^\}", restart, re.M | re.S
+)
+if not prepare_restart:
+    raise RuntimeError("Could not extract warm restart preparation")
+prepare = prepare_restart.group()
+if prepare.index("KiPs4PinWarmRestartToBsp()") > prepare.index(
+    "KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY)"
+):
+    raise RuntimeError("Warm restart does not pin BSP before querying the miniport")
+enter_restart = re.search(
+    r"^static\nVOID\nNTAPI\nKiPs4EnterWarmRestart\(.*?^\}", restart, re.M | re.S
+)
+if not enter_restart:
+    raise RuntimeError("Could not extract warm restart entry")
+if "KeSetSystemAffinityThreadEx(1)" in enter_restart.group():
+    raise RuntimeError("Warm restart still changes affinity at the firmware handoff")
+if "KeGetCurrentProcessorNumber() != 0" not in enter_restart.group():
+    raise RuntimeError("Warm restart accepts a non-BSP firmware handoff")
+
 try_adapter = re.search(
     r"^static BOOL\nPs4GpuTryAdapter\(.*?^\}", ps4ctl, re.M | re.S
 )
@@ -148,7 +174,6 @@ static void IoShutdownSystem(int phase) { assert(Held == (phase != 0)); }
 static void KeFreezeExecution(void *a, void *b) { assert(!a && !b); Frozen = TRUE; }
 static int KeGetCurrentIrql(void) { return 0; }
 static int KeGetCurrentProcessorNumber(void) { return 0; }
-static void KeSetSystemAffinityThreadEx(int affinity) { assert(affinity == 1); }
 static BOOLEAN KiHasFreezeFailure(void) { return FreezeFailed; }
 static NTSTATUS PopFlushVolumes(BOOLEAN shutdown) { assert(Held && shutdown); return VolumeStatus; }
 static NTSTATUS PopShutdownSendDevices(POWER_ACTION action)
@@ -280,6 +305,63 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "warmboot-shutdown.c"
     binary = path.with_suffix("")
     path.write_text(fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+pin_fixture = r"""
+#include <assert.h>
+
+typedef int BOOLEAN;
+typedef void VOID;
+typedef unsigned int ULONG;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+#define FALSE 0
+#define TRUE 1
+#define KernelMode 0
+static int CurrentProcessor;
+static int DelayCalls;
+
+static void KeSetSystemAffinityThreadEx(unsigned int affinity)
+{
+    assert(affinity == 1);
+}
+
+static int KeGetCurrentProcessorNumber(void)
+{
+    return CurrentProcessor;
+}
+
+static void KeDelayExecutionThread(int Mode, int Alertable, LARGE_INTEGER *Interval)
+{
+    assert(Mode == KernelMode && !Alertable);
+    assert(Interval->QuadPart == -10000LL);
+    DelayCalls++;
+    if (DelayCalls == 2)
+        CurrentProcessor = 0;
+}
+
+""" + pin + r"""
+
+int main(void)
+{
+    CurrentProcessor = 6;
+    DelayCalls = 0;
+    assert(KiPs4PinWarmRestartToBsp());
+    assert(CurrentProcessor == 0 && DelayCalls == 2);
+
+    CurrentProcessor = 0;
+    DelayCalls = 0;
+    assert(KiPs4PinWarmRestartToBsp());
+    assert(DelayCalls == 0);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "warmboot-bsp-pin.c"
+    binary = path.with_suffix("")
+    path.write_text(pin_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
