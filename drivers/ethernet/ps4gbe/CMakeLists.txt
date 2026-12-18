@@ -1,11 +1,10 @@
-add_definitions(
-    -DNDIS_MINIPORT_DRIVER
-    -DNDIS630_MINIPORT=1)
+cmake_minimum_required(VERSION 3.22)
 
-add_library(ps4gbe MODULE
-    ps4gbe.c
-    ps4gbe.rc)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(ps4gbe C RC)
+include(Ps4OpenNT)
 
-set_module_type(ps4gbe kernelmodedriver)
-add_importlibs(ps4gbe ndis hal ntoskrnl)
-add_cd_file(TARGET ps4gbe DESTINATION reactos/system32/drivers FOR all)
+ps4_add_kernel_driver(ps4gbe
+    SOURCES ps4gbe.c ps4gbe.rc
+    IMPORTS ndis hal ntoskrnl
+    DEFINITIONS NDIS_MINIPORT_DRIVER NDIS630_MINIPORT=1)

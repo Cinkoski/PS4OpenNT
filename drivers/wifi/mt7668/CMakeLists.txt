@@ -9,10 +9,8 @@
 # %SystemRoot%\System32\drivers\mediatek\.
 #
 
-add_definitions(
-    -DNDIS620_MINIPORT
-    -DNDIS_MINIPORT_DRIVER
-    -DNDIS_LEGACY_DRIVER=1)
+
+cmake_minimum_required(VERSION 3.22)
 
 list(APPEND SOURCE
     mt7668.c
@@ -25,9 +23,15 @@ list(APPEND SOURCE
     fw.h
     mt7668.h)
 
-add_library(mt7668 MODULE ${SOURCE} mt7668.rc)
-set_module_type(mt7668 kernelmodedriver)
-target_link_libraries(mt7668 sdbuslib)
-add_importlibs(mt7668 ndis ntoskrnl hal)
-add_cd_file(TARGET mt7668 DESTINATION reactos/system32/drivers NO_CAB FOR all)
-add_driver_inf(mt7668 netmt7668.inf)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(mt7668 C RC)
+include(Ps4OpenNT)
+
+ps4_add_kernel_driver(mt7668
+    SOURCES ${SOURCE} mt7668.rc
+    IMPORTS ndis ntoskrnl hal
+    STATIC sdbuslib
+    DEFINITIONS
+        NDIS620_MINIPORT
+        NDIS_MINIPORT_DRIVER
+        NDIS_LEGACY_DRIVER=1)

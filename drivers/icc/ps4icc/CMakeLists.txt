@@ -1,8 +1,14 @@
 # Copyright 2026 LiberNT Project
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-add_library(ps4icc MODULE ps4icc.c ps4icc.rc)
-set_module_type(ps4icc kernelmodedriver)
-target_link_libraries(ps4icc wdmguid)
-add_importlibs(ps4icc ntoskrnl hal)
-add_cd_file(TARGET ps4icc DESTINATION reactos/system32/drivers FOR all)
+
+cmake_minimum_required(VERSION 3.22)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(ps4icc C RC)
+include(Ps4OpenNT)
+
+ps4_add_kernel_driver(ps4icc
+    SOURCES ps4icc.c ps4icc.rc
+    IMPORTS ntoskrnl hal
+    STATIC wdmguid)

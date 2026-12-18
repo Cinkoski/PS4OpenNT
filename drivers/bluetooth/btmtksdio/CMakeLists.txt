@@ -8,15 +8,20 @@
 # part of the tree; place it in %SystemRoot%\System32\drivers\mediatek\.
 #
 
+cmake_minimum_required(VERSION 3.22)
+
 list(APPEND SOURCE
     btmtksdio.c
     btmtksdio_hw.c
     btmtksdio_log.c
     btmtksdio.h)
 
-add_library(btmtksdio MODULE ${SOURCE} btmtksdio.rc)
-set_module_type(btmtksdio kernelmodedriver)
-target_link_libraries(btmtksdio sdbuslib wdmguid)
-add_importlibs(btmtksdio ntoskrnl hal)
-add_cd_file(TARGET btmtksdio DESTINATION reactos/system32/drivers NO_CAB FOR all)
-add_driver_inf(btmtksdio btmtksdio.inf)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(btmtksdio C RC)
+include(Ps4OpenNT)
+
+ps4_add_kernel_driver(btmtksdio
+    SOURCES ${SOURCE} btmtksdio.rc
+    IMPORTS ntoskrnl hal
+    STATIC sdbuslib wdmguid)
