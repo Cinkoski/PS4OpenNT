@@ -1205,6 +1205,9 @@ Ps4Dce8WaitForVBlank(
 {
     ULONG Pipe;
     ULONG StartFrame;
+    BOOLEAN StartInVblank;
+    BOOLEAN SawActive;
+    BOOLEAN InVblank;
     PPS4_IH_STATE Ih;
 
     if (State == NULL || !State->Initialized)
@@ -1224,6 +1227,9 @@ Ps4Dce8WaitForVBlank(
 
     StartFrame = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS_FRAME_COUNT) &
                  PS4_DCE8_CRTC_FRAME_COUNT_MASK;
+    StartInVblank = (Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS) &
+                     PS4_DCE8_CRTC_STATUS_V_BLANK) != 0;
+    SawActive = FALSE;
 
     Ih = State->Ih;
     if (Ps4IhHasDeliveredVblankIrqs(Ih) &&
@@ -1237,14 +1243,18 @@ Ps4Dce8WaitForVBlank(
         for (;;)
         {
             ULONGLONG Now;
-            ULONG CurFrame;
+            LONG64 CurIrq;
 
             (VOID)KeResetEvent(&Ih->VblankEvent);
-            CurFrame = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS_FRAME_COUNT) &
-                       PS4_DCE8_CRTC_FRAME_COUNT_MASK;
-            if (CurFrame != StartFrame ||
-                InterlockedCompareExchange64(&Ih->IrqVblankCount, 0, 0) != StartIrq)
+            InVblank = (Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS) &
+                        PS4_DCE8_CRTC_STATUS_V_BLANK) != 0;
+            CurIrq = InterlockedCompareExchange64(&Ih->IrqVblankCount, 0, 0);
+            if (!InVblank)
+                SawActive = TRUE;
+            else if ((!StartInVblank || SawActive) && CurIrq != StartIrq)
                 return TRUE;
+            if (CurIrq != StartIrq)
+                StartIrq = CurIrq;
 
             Now = KeQueryInterruptTimePrecise(&Qpc);
             if (Now >= Deadline)
@@ -1263,12 +1273,14 @@ Ps4Dce8WaitForVBlank(
         if (Ih != NULL && Ih->Enabled && !Ps4IhHasDeliveredIrqs(Ih) && StartFrame >= 8UL)
             Ps4IhLogZeroIrqDiagnosticOnce(Ih, "dce8_vblank");
 
-        Interval.QuadPart = -10000LL; /* 1 ms */
+        Interval.QuadPart = -1000LL; /* 100 us */
         for (;;)
         {
-            ULONG CurFrame = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS_FRAME_COUNT) &
-                             PS4_DCE8_CRTC_FRAME_COUNT_MASK;
-            if (CurFrame != StartFrame)
+            InVblank = (Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS) &
+                        PS4_DCE8_CRTC_STATUS_V_BLANK) != 0;
+            if (!InVblank)
+                SawActive = TRUE;
+            else if (!StartInVblank || SawActive)
                 return TRUE;
 
             if (KeQueryInterruptTime() >= Deadline)
@@ -1287,9 +1299,11 @@ Ps4Dce8WaitForVBlank(
 
         for (;;)
         {
-            ULONG CurFrame = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS_FRAME_COUNT) &
-                             PS4_DCE8_CRTC_FRAME_COUNT_MASK;
-            if (CurFrame != StartFrame)
+            InVblank = (Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_STATUS) &
+                        PS4_DCE8_CRTC_STATUS_V_BLANK) != 0;
+            if (!InVblank)
+                SawActive = TRUE;
+            else if (!StartInVblank || SawActive)
                 return TRUE;
 
             if (ElapsedUs >= MaxUs)

@@ -33,7 +33,41 @@ if power.count("if (!Ps4Dce8WaitForMasterState(State, Pipe, TRUE, 10UL))") != 1:
 if "return STATUS_IO_TIMEOUT;" not in mode or "return STATUS_IO_TIMEOUT;" not in power:
     raise RuntimeError("DCE enable timeout is not surfaced to the caller")
 
+wait_vblank = re.search(
+    r"^BOOLEAN\nPs4Dce8WaitForVBlank\(.*?^\}", source,
+    re.MULTILINE | re.DOTALL
+)
+if not wait_vblank:
+    raise RuntimeError("Could not extract VBlank wait function")
+wait = wait_vblank.group()
+if wait.count("PS4_DCE8_CRTC_STATUS_V_BLANK") < 3:
+    raise RuntimeError("VBlank wait must qualify interrupt and polling returns by phase")
+if "CurFrame != StartFrame" in wait:
+    raise RuntimeError("Frame count is not a VBlank-edge qualification signal")
+if "Interval.QuadPart = -1000LL;" not in wait:
+    raise RuntimeError("Fallback VBlank polling must not skip a short blank interval")
+
+vsync = (args.root / "drivers/directx/ps4softgpu/vsync_policy_core.h").read_text()
+assert "SoftGpuVsyncInPublishedBlank" in vsync
+assert "SOFTGPU_VSYNC_SCANLINE_GRACE_100NS 20000ULL" in vsync
+
 platform = (args.root / "drivers/directx/ps4gpu/platform_ps4gpu.c").read_text()
+scan_line = re.search(
+    r"^NTSTATUS\nSoftGpuPlatformQueryScanLine\(.*?^\}", platform,
+    re.MULTILINE | re.DOTALL
+)
+if not scan_line:
+    raise RuntimeError("Could not extract platform scanline query")
+if "SoftGpuVsyncInPublishedBlank(LastHardwareVsync, Now)" not in scan_line.group():
+    raise RuntimeError("Published VBlank phase must qualify scanline reads")
+notify = re.search(
+    r"^VOID\nSoftGpuPlatformNotifyVsync\(.*?^\}", platform,
+    re.MULTILINE | re.DOTALL
+)
+if not notify:
+    raise RuntimeError("Could not extract platform VSync notification")
+if "if (Status == STATUS_UNSUCCESSFUL)" not in notify.group():
+    raise RuntimeError("Hardware VSync must use direct publication when synchronization is unavailable")
 initialize_timing = re.search(
     r"^VOID\nSoftGpuPlatformInitializeTiming\(.*?^\}", platform, re.MULTILINE | re.DOTALL
 )

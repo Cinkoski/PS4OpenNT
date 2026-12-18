@@ -10,6 +10,7 @@
 #include <ntddk.h>
 
 #define SOFTGPU_VSYNC_PERIOD_100NS 166667ULL
+#define SOFTGPU_VSYNC_SCANLINE_GRACE_100NS 20000ULL
 
 typedef enum _SOFTGPU_VSYNC_POLICY_STATE
 {
@@ -88,6 +89,17 @@ SoftGpuVsyncPreparePulse(
 
     return CanDeliver &&
            (*LastHardware == 0 || Now - *LastHardware >= 4 * SOFTGPU_VSYNC_PERIOD_100NS);
+}
+
+FORCEINLINE
+BOOLEAN
+SoftGpuVsyncInPublishedBlank(
+    _In_ ULONGLONG LastHardware,
+    _In_ ULONGLONG Now)
+{
+    return LastHardware != 0 &&
+           Now >= LastHardware &&
+           Now - LastHardware <= SOFTGPU_VSYNC_SCANLINE_GRACE_100NS;
 }
 
 #endif /* _SOFTGPU_VSYNC_POLICY_CORE_H_ */

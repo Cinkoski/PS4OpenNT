@@ -6090,7 +6090,7 @@ SoftGpuPlatformNotifyVsync(
         if (Interface->DxgkCbSynchronizeExecution != NULL)
             Status = Interface->DxgkCbSynchronizeExecution(Interface->DeviceHandle,
                          Ps4GpuPublishVsync, &Pulse, 0, &Published);
-        if (!Hardware && Status == STATUS_UNSUCCESSFUL)
+        if (Status == STATUS_UNSUCCESSFUL)
             Published = Ps4GpuPublishVsync(&Pulse);
 
         if (Published)
@@ -6120,6 +6120,8 @@ SoftGpuPlatformQueryScanLine(
     _Inout_ PDXGKARG_GETSCANLINE GetScanLine)
 {
     PPS4GPU_CONTEXT Context;
+    ULONGLONG LastHardwareVsync;
+    ULONGLONG Now;
     ULONG ScanLine = 0;
     BOOLEAN InVBlank = FALSE;
     NTSTATUS Status;
@@ -6134,6 +6136,16 @@ SoftGpuPlatformQueryScanLine(
     Status = Ps4Dce8QueryScanLine(&Context->Dce8, &ScanLine, &InVBlank);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    LastHardwareVsync = (ULONGLONG)InterlockedCompareExchange64(
+        (volatile LONG64 *)&Context->LastHardwareVsync, 0, 0);
+    Now = KeQueryInterruptTimePrecise(NULL);
+    if (Context->VsyncOnHardware &&
+        SoftGpuVsyncInPublishedBlank(LastHardwareVsync, Now))
+    {
+        ScanLine = 0;
+        InVBlank = TRUE;
+    }
 
     GetScanLine->InVerticalBlank = InVBlank;
     GetScanLine->ScanLine = ScanLine;
