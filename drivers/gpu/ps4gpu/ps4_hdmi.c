@@ -89,6 +89,7 @@
 #define PS4_VMUTECNT_LINEWIDTH_90       0x10
 #define PS4_VMUTECNT_MUTE_NORMAL        0x02
 #define PS4_VMUTECNT_MUTE_MASK          0x03
+#define PS4_VMUTECNT_CCVMUTE            0x80
 
 #define PS4_REG_CSCMOD                  0x70C0
 #define PS4_REG_C420SET                 0x70C2
@@ -876,7 +877,8 @@ Ps4HdmiIsLiveLinkMatching(
 
     if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, PS4_REG_VMUTECNT, &MuteCtrl, 1)))
         return FALSE;
-    if ((MuteCtrl & PS4_VMUTECNT_MUTE_MASK) != 0)
+    if ((MuteCtrl & (PS4_VMUTECNT_MUTE_MASK |
+                     PS4_VMUTECNT_CCVMUTE)) != 0)
         return FALSE;
 
     if (g_BridgeVariant == PS4_BRIDGE_MN86471A)
@@ -1375,6 +1377,50 @@ Ps4HdmiProbeAndReadEdid(
             NT_SUCCESS(MuteStatus) &&
             (MuteCtrl & 0x0F) == 0)
         {
+            if ((MuteCtrl & PS4_VMUTECNT_CCVMUTE) != 0)
+            {
+                UCHAR Unmuted = 0xFF;
+
+                Ps4GpuLog(Ps4GpuLogBoot,
+                          "ps4gpu: HDMI live link has stale CCVMUTE "
+                          "(VMUTECNT=0x%02X); clearing without AKESRST\n",
+                          MuteCtrl);
+                Ps4I2cQueueInit(Queue, 4);
+                Ps4I2cAddWriteReg(Queue,
+                                  PS4_REG_VMUTECNT,
+                                  PS4_VMUTECNT_LINEWIDTH_90);
+                Status = Ps4I2cQueueExec(Queue);
+                if (!NT_SUCCESS(Status))
+                {
+                    Ps4GpuLog(Ps4GpuLogError,
+                              "ps4gpu: HDMI CCVMUTE clear failed "
+                              "(0x%08lX)\n",
+                              Status);
+                    goto Cleanup;
+                }
+                Status = Ps4I2cReadRegs(Queue,
+                                        PS4_REG_VMUTECNT,
+                                        &Unmuted,
+                                        1);
+                if (!NT_SUCCESS(Status) ||
+                    (Unmuted & (PS4_VMUTECNT_MUTE_MASK |
+                                PS4_VMUTECNT_CCVMUTE)) != 0)
+                {
+                    Ps4GpuLog(Ps4GpuLogError,
+                              "ps4gpu: HDMI CCVMUTE clear unconfirmed "
+                              "(status=0x%08lX VMUTECNT=0x%02X)\n",
+                              Status,
+                              Unmuted);
+                    if (NT_SUCCESS(Status))
+                        Status = STATUS_DEVICE_NOT_READY;
+                    goto Cleanup;
+                }
+                MuteCtrl = Unmuted;
+                Ps4GpuLog(Ps4GpuLogBoot,
+                          "ps4gpu: HDMI live link unmuted "
+                          "(VMUTECNT=0x%02X)\n",
+                          MuteCtrl);
+            }
             Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI bridge live (TSYSCTRL=0x%02X VMUTECNT=0x%02X); "
                      "preserving UEFI HDMI link (skipping AKESRST EDID reset)\n",
                      SysCtrl, MuteCtrl);

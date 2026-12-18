@@ -38,6 +38,8 @@
 #define VMUTECNT 0x705f
 #define VMUTECNT_LINEWIDTH_90 (1 << 4)
 #define VMUTECNT_VMUTE_MUTE_NORMAL 2
+#define VMUTECNT_VMUTE_MASK 0x03
+#define VMUTECNT_CCVMUTE BIT(7)
 
 #define CSCMOD 0x70c0
 #define C420SET 0x70c2
@@ -545,6 +547,8 @@ int bridge_enable(const struct disp_mode *m)
             r = BRIDGE_E_VIDEO_B;
         }
     }
+    if (!r)
+        r = bridge_unmute();
     enabled = !r;
     dprintf("bridge: enable %s\n", r ? "failed" : "ok");
     return r;
@@ -618,8 +622,15 @@ int bridge_unmute(void)
         dlog("bridge: unmute failed\n");
         return BRIDGE_E_VIDEO_B;
     }
-    icc_i2c_read(&cq, VMUTECNT, &v, 1, TMO);
+    if (icc_i2c_read(&cq, VMUTECNT, &v, 1, TMO) < 0) {
+        dlog("bridge: unmute readback failed\n");
+        return BRIDGE_E_VIDEO_B;
+    }
     dprintf("bridge: unmute: VMUTECNT=%02x\n", v);
+    if (v & (VMUTECNT_VMUTE_MASK | VMUTECNT_CCVMUTE)) {
+        dlog("bridge: unmute readback still muted\n");
+        return BRIDGE_E_VIDEO_B;
+    }
     return 0;
 }
 
