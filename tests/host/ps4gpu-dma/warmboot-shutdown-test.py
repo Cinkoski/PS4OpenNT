@@ -53,10 +53,21 @@ sleep_devices = re.search(
 if not sleep_devices:
     raise RuntimeError("Could not extract S5 device traversal")
 devices = sleep_devices.group()
-if "ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG)" not in devices:
-    raise RuntimeError("Timed S5 traversal still uses a stack-owned completion context")
-if "Status != STATUS_IO_TIMEOUT && AllocatedTraverse" not in devices:
-    raise RuntimeError("Timed-out S5 traversal frees memory owned by pending completions")
+shutdown_loop = devices.split(
+    "terminal-only traversal alive while lower", 1
+)[1].split("Status = PopSleepSendToPowerDevice(&StackTraverse);", 1)[0]
+if "ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG)" not in shutdown_loop:
+    raise RuntimeError("Timed S5 levels do not own independent completion storage")
+if "RtlCopyMemory(Traverse, &StackTraverse, sizeof(*Traverse))" not in shutdown_loop:
+    raise RuntimeError("Timed S5 levels do not inherit the terminal power request")
+if "if (Status == STATUS_IO_TIMEOUT)" not in shutdown_loop:
+    raise RuntimeError("Terminal S5 traversal does not distinguish a timed-out level")
+if "continuing S5 teardown below timed-out level" not in shutdown_loop:
+    raise RuntimeError("Terminal S5 traversal stops instead of draining lower levels")
+if shutdown_loop.index("if (Status == STATUS_IO_TIMEOUT)") > shutdown_loop.index(
+    "ExFreePoolWithTag(Traverse, POP_SLEEP_TAG)"
+):
+    raise RuntimeError("Timed-out S5 completion storage is freed before IRPs finish")
 
 ask_context = re.search(
     r"^typedef struct _POP_ASK_DEVICE_CONTEXT.*?PPOP_ASK_DEVICE_CONTEXT;",

@@ -21236,7 +21236,7 @@ index e5267029990..7f5229ddc44 100644
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
 diff --git a/ntos/po/sleep.c b/ntos/po/sleep.c
-index 2889e8791d2..ffc7f3ff222 100644
+index 2889e8791d2..1edf100cb5e 100644
 --- a/ntos/po/sleep.c
 +++ b/ntos/po/sleep.c
 @@ -48,6 +48,7 @@ typedef struct _POP_SLEEP_DISABLE
@@ -21295,18 +21295,18 @@ index 2889e8791d2..ffc7f3ff222 100644
  }
  static
  NTSTATUS
-@@ -615,18 +639,28 @@ PopSleepSendDevices(
+@@ -615,18 +639,20 @@ PopSleepSendDevices(
      _In_ SYSTEM_POWER_STATE SystemState,
      _In_ POWER_ACTION PowerAction)
  {
 -    POP_SLEEP_TRAVERSE Traverse;
 +    POP_SLEEP_TRAVERSE StackTraverse;
-+    PPOP_SLEEP_TRAVERSE Traverse = &StackTraverse;
++    PPOP_SLEEP_TRAVERSE Traverse;
      DEVICETREE_TRAVERSE_CONTEXT Context;
      ULONG DeepestLevel = 0;
      ULONG Level;
-     NTSTATUS Status;
-+    BOOLEAN AllocatedTraverse = FALSE;
+-    NTSTATUS Status;
++    NTSTATUS Status, FinalStatus = STATUS_SUCCESS;
  
 -    Traverse.SystemState = SystemState;
 -    Traverse.PowerAction = PowerAction;
@@ -21314,24 +21314,17 @@ index 2889e8791d2..ffc7f3ff222 100644
 -    Traverse.MinorFunction = MinorFunction;
 -    Traverse.Status = STATUS_SUCCESS;
 -    KeInitializeEvent(&Traverse.Event, NotificationEvent, FALSE);
-+    if (SystemState == PowerSystemShutdown)
-+    {
-+        Traverse = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG);
-+        if (Traverse == NULL)
-+            return STATUS_INSUFFICIENT_RESOURCES;
-+        AllocatedTraverse = TRUE;
-+    }
-+
-+    Traverse->SystemState = SystemState;
-+    Traverse->PowerAction = PowerAction;
-+    Traverse->PowerDevice = PowerDevice;
-+    Traverse->MinorFunction = MinorFunction;
-+    Traverse->Status = STATUS_SUCCESS;
-+    KeInitializeEvent(&Traverse->Event, NotificationEvent, FALSE);
++    RtlZeroMemory(&StackTraverse, sizeof(StackTraverse));
++    StackTraverse.SystemState = SystemState;
++    StackTraverse.PowerAction = PowerAction;
++    StackTraverse.PowerDevice = PowerDevice;
++    StackTraverse.MinorFunction = MinorFunction;
++    StackTraverse.Status = STATUS_SUCCESS;
++    Traverse = &StackTraverse;
  
      IopInitDeviceTreeTraverseContext(&Context,
                                       IopRootDeviceNode,
-@@ -636,23 +670,44 @@ PopSleepSendDevices(
+@@ -636,23 +662,79 @@ PopSleepSendDevices(
  
      if (SystemState == PowerSystemWorking)
      {
@@ -21345,6 +21338,7 @@ index 2889e8791d2..ffc7f3ff222 100644
          for (Level = 1; Level <= DeepestLevel; Level++)
 -            PopSleepSendToLevel(&Traverse, Level);
 +        {
++            KeInitializeEvent(&Traverse->Event, NotificationEvent, FALSE);
 +            Status = PopSleepSendToLevel(Traverse, Level);
 +            if (!NT_SUCCESS(Status))
 +                return Status;
@@ -21354,34 +21348,68 @@ index 2889e8791d2..ffc7f3ff222 100644
 +        return Traverse->Status;
      }
  
++    if (SystemState != PowerSystemShutdown)
++    {
++        for (Level = DeepestLevel; Level > 0; Level--)
++        {
++            KeInitializeEvent(&Traverse->Event, NotificationEvent, FALSE);
++            Status = PopSleepSendToLevel(Traverse, Level);
++            if (!NT_SUCCESS(Status))
++                return Status;
++        }
++        if (!NT_SUCCESS(Traverse->Status))
++            return Traverse->Status;
++        return PopSleepSendToPowerDevice(Traverse);
++    }
++
++    /*
++     * A timed-out level still owns pending IRP completion contexts. Keep that
++     * terminal-only traversal alive while lower device levels suspend their
++     * buses/controllers and create an opportunity for the outstanding IRPs
++     * to complete. The next boot reclaims any terminal traversal left behind.
++     */
      for (Level = DeepestLevel; Level > 0; Level--)
 -        PopSleepSendToLevel(&Traverse, Level);
 +    {
-+        Status = PopSleepSendToLevel(Traverse, Level);
-+        if (!NT_SUCCESS(Status))
++        Traverse = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG);
++        if (Traverse == NULL)
 +        {
-+            /* Pending completions still own the terminal-shutdown traversal. */
-+            if (Status != STATUS_IO_TIMEOUT && AllocatedTraverse)
-+                ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
-+            return Status;
++            if (NT_SUCCESS(FinalStatus))
++                FinalStatus = STATUS_INSUFFICIENT_RESOURCES;
++            continue;
 +        }
-+    }
++
++        RtlCopyMemory(Traverse, &StackTraverse, sizeof(*Traverse));
++        KeInitializeEvent(&Traverse->Event, NotificationEvent, FALSE);
++
++        Status = PopSleepSendToLevel(Traverse, Level);
++        if (Status == STATUS_IO_TIMEOUT)
++        {
++            if (NT_SUCCESS(FinalStatus))
++                FinalStatus = Status;
++            DPRINT1("Shutdown: continuing S5 teardown below timed-out level %lu\n", Level);
++            continue;
++        }
  
 -    if (!NT_SUCCESS(Traverse.Status))
 -        return Traverse.Status;
-+    if (!NT_SUCCESS(Traverse->Status))
-+    {
-+        Status = Traverse->Status;
-+        if (AllocatedTraverse)
-+            ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
-+        return Status;
++        if (!NT_SUCCESS(Status))
++        {
++            if (NT_SUCCESS(FinalStatus))
++                FinalStatus = Status;
++        }
++        else if (!NT_SUCCESS(Traverse->Status) && NT_SUCCESS(FinalStatus))
++        {
++            FinalStatus = Traverse->Status;
++        }
++        ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
 +    }
  
 -    return PopSleepSendToPowerDevice(&Traverse);
-+    Status = PopSleepSendToPowerDevice(Traverse);
-+    if (AllocatedTraverse)
-+        ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
-+    return Status;
++    Status = PopSleepSendToPowerDevice(&StackTraverse);
++    if (!NT_SUCCESS(Status) && NT_SUCCESS(FinalStatus))
++        FinalStatus = Status;
++    return FinalStatus;
  }
  
  /* Win32k lives in session space, which a thread outside the console session reaches only through a process of that session */
