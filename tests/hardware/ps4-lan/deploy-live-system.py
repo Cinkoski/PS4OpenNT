@@ -306,12 +306,13 @@ class LiveDeployment:
                 result = subprocess.run(
                     [*self.ssh, "echo PS4_SSH_READY"], text=True,
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, timeout=8)
+                    stderr=subprocess.STDOUT, timeout=6)
                 if (result.returncode == 0 and
                     "PS4_SSH_READY" in result.stdout.splitlines()):
                     return
             except (subprocess.SubprocessError, OSError):
-                time.sleep(3)
+                pass
+            time.sleep(1)
         raise ValueError("PS4 did not restore SSH after warmboot")
 
     def warmboot(self):

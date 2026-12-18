@@ -134,7 +134,7 @@ class LiveDeploymentTest(unittest.TestCase):
                 DEPLOY.time.sleep = original_sleep
 
             self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0][1]["timeout"], 8)
+            self.assertEqual(calls[0][1]["timeout"], 6)
             self.assertIs(calls[0][1]["stdin"], DEPLOY.subprocess.DEVNULL)
             self.assertIn("ConnectionAttempts=1", calls[0][0])
             self.assertIn("ServerAliveInterval=2", calls[0][0])
