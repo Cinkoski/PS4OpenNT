@@ -1,6 +1,6 @@
 // UNIT-MODULES: gop.c
 /* test_gop.c - essential Blt checks (gop.c): bounds, overflow, overlapping copies. */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 #define W     40
 #define H     30

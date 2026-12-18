@@ -8,7 +8,8 @@ CFLAGS  := --target=x86_64-unknown-none-elf -ffreestanding -fno-builtin -fno-sta
 	-O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,--build-id=none
 HEAD    := ../hdmi/head.S
 LD      := ../hdmi/hdmi.ld
-CHECK   := ../../test/check-bzimage.sh
+CHECK   := ../../tools/check-bzimage.sh
+RUN     := ../../../../tests/emulator/run.sh
 D       := ../disp
 DSRCS   := $(D)/isr.S $(D)/idt.c $(D)/icc.c $(D)/icc_i2c.c $(D)/util.c $(D)/atom.c \
 	$(D)/gpu.c $(D)/atomdisp.c $(D)/dce8.c $(D)/dp.c $(D)/disp.c $(D)/bridge.c $(D)/uart.c \
@@ -26,9 +27,9 @@ $(B)/disp-test.bin: $(DEPS)
 
 # QEMU (test/run.sh + ps4sim): no GPU and no ICC there, must end cleanly.
 test: all
-	../../test/run.sh -p $(CURDIR)/$(B)/disp-test.bin -n -s 60 -q -e 'DISPTEST done' -f 'EXCEPTION'
-	../../test/run.sh -p $(CURDIR)/$(B)/disp-test.bin -n -s 120 -q -a icctest -e 'DISPTEST done' -f 'EXCEPTION'
-	../../test/run.sh -p $(CURDIR)/$(B)/disp-test.bin -n -s 60 -q -a fault -e 'DISPTEST stopped after a CPU exception'
+	$(RUN) -t -p $(CURDIR)/$(B)/disp-test.bin -n -s 60 -q -e 'DISPTEST done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/disp-test.bin -n -s 120 -q -a icctest -e 'DISPTEST done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/disp-test.bin -n -s 60 -q -a fault -e 'DISPTEST stopped after a CPU exception'
 
 clean:
 	rm -rf $(B)

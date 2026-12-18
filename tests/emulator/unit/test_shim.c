@@ -1,6 +1,6 @@
 // UNIT-MODULES:
 /* Self-test of the unit-test shim (no stub modules linked). */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 static const EFI_GUID g_a = { 1, 2, 3, { 4, 5, 6, 7, 8, 9, 10, 11 } };
 static const EFI_GUID g_b = { 9, 9, 9, { 9, 9, 9, 9, 9, 9, 9, 9 } };

@@ -14,8 +14,9 @@
 # Exit status: number of failed cases (0 = all passed or skipped).
 set -uo pipefail
 
-dir=$(cd "$(dirname "$0")" && pwd)
-out=$dir/../build/test
+script_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$script_dir/../../boot/uefi" && pwd)
+out=$root/build/test
 jobs=$(nproc) dump=1
 while getopts "j:k" o; do
 	case $o in j) jobs=$OPTARG ;; k) dump=0 ;; *) sed -n '2,13p' "$0"; exit 255 ;; esac
@@ -45,14 +46,14 @@ try:
     args = shlex.split(options)
 except ValueError as exc:
     sys.exit(f"Invalid case options: {exc}")
-os.execv(runner, [runner, "-q", "-f", "ps4sim: (FATAL|WARNING)", "-l", log, *args])
-' "$dir/run.sh" "$out/$name.log" "$rest" > "$out/$name.out" 2>&1
+os.execv(runner, [runner, "-q", "-t", "-f", "ps4sim: (FATAL|WARNING)", "-l", log, *args])
+' "$script_dir/run.sh" "$out/$name.log" "$rest" > "$out/$name.out" 2>&1
 	rc=$?
 	echo $((SECONDS - t0)) > "$out/$name.time"
 	echo $rc > "$out/$name.rc"
 }
 
-accel=TCG; [ -r /dev/kvm ] && [ -w /dev/kvm ] && accel=KVM
+accel=TCG
 echo "matrix: ${#names[@]} cases, $jobs parallel, $accel"
 start=$SECONDS
 for i in "${!names[@]}"; do

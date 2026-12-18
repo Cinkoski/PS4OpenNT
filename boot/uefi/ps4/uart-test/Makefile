@@ -9,8 +9,8 @@ CFLAGS  := --target=x86_64-unknown-none-elf -ffreestanding -fno-builtin -fno-sta
 	-O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,--build-id=none
 HEAD    := ../hdmi/head.S
 LD      := ../hdmi/hdmi.ld
-CHECK   := ../../test/check-bzimage.sh
-RUN     := ../../test/run.sh
+CHECK   := ../../tools/check-bzimage.sh
+RUN     := ../../../../tests/emulator/run.sh
 D       := ../disp
 C       := ../common
 DSRCS   := $(D)/isr.S $(D)/idt.c $(D)/icc.c $(D)/icc_i2c.c $(D)/util.c $(D)/atom.c \
@@ -35,11 +35,11 @@ $(B)/shell.in: Makefile
 	printf '\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\r\rhelp\rpci\rcfg 0 0 0 0\rcfg 0 99\rrd 0xfd000000 6\rrd zz\rwr 0x1000000000000 1\rgpu\ri2c rd 0x7005\rbogus 1 2\rdisp mode=720\ropts\rhalt\r' > $@
 
 test: all $(B)/shell.in
-	$(RUN) -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q -e 'VARIANTS .*1 of 1 run, 0 OK' -f 'stopped after'
-	$(RUN) -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q \
+	$(RUN) -t -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q -e 'VARIANTS .*1 of 1 run, 0 OK' -f 'stopped after'
+	$(RUN) -t -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q \
 		-a 'variants=base;testfault;testhang;mode=720,rate=270000 stagetimeout=2000' \
 		-e 'VARIANTS .*4 of 4 run, 0 OK .*, 2 FAIL, 1 EXCEPTION, 1 TIMEOUT' -f 'stopped after'
-	$(RUN) -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q -a 'variants=base' -I $(CURDIR)/$(B)/shell.in \
+	$(RUN) -t -p $(CURDIR)/$(B)/uart-test.bin -n -s 120 -q -a 'variants=base' -I $(CURDIR)/$(B)/shell.in \
 		-e 'SHELL halt' -f 'stopped after'
 
 clean:

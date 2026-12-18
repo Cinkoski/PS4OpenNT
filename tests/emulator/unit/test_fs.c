@@ -6,7 +6,7 @@
  * compressed magics, corruption), and fuzzing (truncations + byte flips).
  */
 #define _GNU_SOURCE
-#include "test/unit/shim.h"
+#include "shim.h"
 
 #define W(s) ((CHAR16 *)u"" s)
 #define RW  (EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE)

@@ -24,7 +24,9 @@
 set -euo pipefail
 
 dir=$(cd "$(dirname "$0")" && pwd)
-seconds=900 bundle=../build/ps4 usb=0 power= out=$(cd "$dir/.." && pwd)/build/test
+root=$(cd "$dir/../../boot/uefi" && pwd)
+test_dir=$root/test
+seconds=900 bundle=../build/ps4 usb=0 power= out=$root/build/test
 while getopts "s:d:uo:P:" o; do
 	case $o in s) seconds=$OPTARG ;; d) bundle=$OPTARG ;; u) usb=1 ;; o) out=$(realpath -m "$OPTARG") ;;
 	P) power=$OPTARG ;; *) sed -n '2,24p' "$0"; exit 2 ;; esac
@@ -32,7 +34,7 @@ done
 shift $((OPTIND - 1))
 display=("$@")
 bootargs=()
-[ ! -f "$(cd "$dir" && realpath -m "$bundle")/bootargs.txt" ] || bootargs=(-b "$bundle/bootargs.txt")
+[ ! -f "$(realpath -m "$test_dir/$bundle")/bootargs.txt" ] || bootargs=(-b "$bundle/bootargs.txt")
 [ ${#display[@]} -gt 0 ] || display=(-vga none -device bochs-display)
 case $power in "") ;; off|reboot) seconds=$((seconds + 600)) ;; *) echo "-P off|reboot" >&2; exit 2 ;; esac
 
@@ -69,7 +71,7 @@ desktop() {
 }
 
 payload=../build/ps4/bzImage
-case $bundle in /*) b=$bundle ;; *) b=$dir/$bundle ;; esac
+case $bundle in /*) b=$bundle ;; *) b=$test_dir/$bundle ;; esac
 [ -f "$b/bzImage" ] && payload=$bundle/bzImage
 "$dir/run.sh" -t -q -m 4G -s "$seconds" -p "$payload" -c "$bundle/initramfs.cpio.gz" "${bootargs[@]}" -l "$log" \
 	-f 'ps4sim: (FATAL|WARNING)|[Pp]anic|PANIC|EXCEPTION|RAM disk source was not found' \

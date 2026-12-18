@@ -3,7 +3,7 @@
  * test_acpi.c - acpi_hide_s5() (probe.c): the PS4 \_S5 rename in the DSDT
  * and SSDTs, only NameOp definitions, with valid checksums afterwards.
  */
-#include "test/unit/shim.h"
+#include "shim.h"
 #include "acpi.h"
 
 static UINT8 rsdp[36], xsdt[36 + 16], fadt[244], dsdt[64], ssdt[64];

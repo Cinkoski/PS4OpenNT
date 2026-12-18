@@ -11,7 +11,7 @@
 set -uo pipefail
 set -f              # option strings are split on blanks, never globbed
 dir=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$dir/.." && pwd)
+root=$(cd "$dir/../../boot/uefi" && pwd)
 out=$root/build/test
 st=$root/build/screentext
 keep=0

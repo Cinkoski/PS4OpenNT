@@ -26,7 +26,8 @@
 # Exit: 0 pass/finished, 1 expect missing or fail pattern, 2 usage.
 set -euo pipefail
 
-dir=$(cd "$(dirname "$0")" && pwd)
+script_dir=$(cd "$(dirname "$0")" && pwd)
+dir="$(cd "$script_dir/../../boot/uefi" && pwd)/test"
 payload=../build/stub.bin cpio=../build/boot.cpio nocpio=0 append=console=uart
 seconds=60 log=../build/serial.log mem=2G interactive=0 tcg=0 gdb=0 quiet=0
 expect='' failre='' input='' bootargs=''
@@ -41,7 +42,7 @@ while getopts "p:c:b:na:s:l:e:f:m:I:igtq" o; do
 done
 shift $((OPTIND - 1))
 
-resolve() { case $1 in /*) echo "$1" ;; *) echo "$dir/$1" ;; esac; }
+resolve() { case $1 in /*) echo "$1" ;; *) realpath -m "$dir/$1" ;; esac; }
 
 kernel=$(resolve ../build/ps4sim.elf)
 modules=$(resolve "$payload")

@@ -8,7 +8,8 @@ CFLAGS  := --target=x86_64-unknown-none-elf -ffreestanding -fno-builtin -fno-sta
 	-O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,--build-id=none
 HEAD    := ../hdmi/head.S
 LD      := ../hdmi/hdmi.ld
-CHECK   := ../../test/check-bzimage.sh
+CHECK   := ../../tools/check-bzimage.sh
+RUN     := ../../../../tests/emulator/run.sh
 BEACONS := halt fault fault20
 
 all: $(B)/diag.bin $(BEACONS:%=$(B)/beacon-%.bin)
@@ -34,12 +35,12 @@ $(B)/beacon-%.bin: $(HEAD) $(LD) Makefile
 
 # QEMU (test/run.sh + ps4sim): no ICC there, everything must end cleanly.
 test: all
-	../../test/run.sh -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -e 'DIAG done' -f 'EXCEPTION'
-	../../test/run.sh -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -a icctest -e 'DIAG done' -f 'EXCEPTION'
-	../../test/run.sh -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -a fault -e 'DIAG stopped after a CPU exception'
-	../../test/run.sh -p $(CURDIR)/$(B)/beacon-halt.bin -n -s 5 -q
-	../../test/run.sh -p $(CURDIR)/$(B)/beacon-fault.bin -n -s 10 -q
-	../../test/run.sh -p $(CURDIR)/$(B)/beacon-fault20.bin -n -s 60 -q
+	$(RUN) -t -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -e 'DIAG done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -a icctest -e 'DIAG done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/diag.bin -n -s 60 -q -a fault -e 'DIAG stopped after a CPU exception'
+	$(RUN) -t -p $(CURDIR)/$(B)/beacon-halt.bin -n -s 5 -q
+	$(RUN) -t -p $(CURDIR)/$(B)/beacon-fault.bin -n -s 10 -q
+	$(RUN) -t -p $(CURDIR)/$(B)/beacon-fault20.bin -n -s 60 -q
 
 clean:
 	rm -rf $(B)

@@ -2,7 +2,7 @@
  * shim.c - weak fakes for everything in stub.h, so a unit test links only the
  * modules it lists. Real module definitions (strong) override these.
  */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 #pragma clang diagnostic ignored "-Wunused-parameter"
 

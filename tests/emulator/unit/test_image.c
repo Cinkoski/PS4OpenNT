@@ -5,7 +5,7 @@
  * synthetic PEs carry hand-assembled entry code that runs natively (the
  * shim's pages are RWX). Malformed and fuzzed images must fail cleanly.
  */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 static EFI_HANDLE self;
 

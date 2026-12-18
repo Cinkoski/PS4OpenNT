@@ -1,7 +1,7 @@
 // UNIT-MODULES: bs.c
 /* Host tests for bs.c: handle database, device paths, protocol notify, events/timers/TPL,
  * configuration tables, misc. services and ExitBootServices. */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 #define GET_PROTOCOL  0x02
 #define BY_DRIVER     0x10

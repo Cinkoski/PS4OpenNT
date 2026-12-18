@@ -372,7 +372,7 @@ static void test_bridge_audio_error_does_not_replace_video_result(void)
 
     CHECK_EQ(bridge_detect(), BRIDGE_MN864729);
     CHECK_EQ(bridge_enable(&m), 0);
-    CHECK_EQ(icc_calls, 6);  /* both later audio queues still ran */
+    CHECK_EQ(icc_calls, 8);  /* detect, video, four audio queues and unmute */
     CHECK_EQ(bridge_audio_err, ICC_I2C_E_STATUS);
     CHECK_EQ(bridge_cq_err, 0);
     CHECK_EQ(bridge_cq_st[0] | bridge_cq_st[1], 0);

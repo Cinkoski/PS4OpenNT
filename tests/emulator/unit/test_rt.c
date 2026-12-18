@@ -5,7 +5,7 @@
  * ResetSystem, and SetVirtualAddressMap/ConvertPointer, including calls
  * through the converted pointers into a copy of the image at another address.
  */
-#include "test/unit/shim.h"
+#include "shim.h"
 #include <fcntl.h>
 #include <setjmp.h>
 

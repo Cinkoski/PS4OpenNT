@@ -5,9 +5,9 @@
 #                     plain-text bootargs.txt, XPRESS boot.wim, debugfix/)
 #   make ps4-usb-lite adds lite XPRESS boot.wim in build/ps4-usb/lite/boot.wim
 #   make ps4          legacy scatter PS4 bundle in build/ps4/ (bzImage, initramfs.cpio.gz, bootargs.txt)
-#   make unit         host unit tests (ASan/UBSan, test/unit/test_*.c, parallel)
-#   make -j24 test    unit tests, parallel QEMU/KVM test matrix (test/cases.txt) and
-#                     on-screen console test (test/screen.sh, QMP screendumps)
+#   make unit         host unit tests (ASan/UBSan, tests/emulator/unit/, parallel)
+#   make -j24 test    unit tests, parallel QEMU matrix (tests/emulator/cases.txt)
+#                     and on-screen console test (QMP screendumps)
 #   make test-screen  on-screen console test only
 #   make test-wim     long test with boot.wim (full LiberNT ramdisk)
 #   make test-desktop PS4 bundle booted to the LiberNT desktop (TCG, screendump check)
@@ -24,6 +24,10 @@ CC       := clang
 LD       := ld.lld
 OBJCOPY  := llvm-objcopy
 JOBS     ?= $(shell nproc)
+TESTS    := $(abspath $(CURDIR)/../../tests/emulator)
+LIBERNT_SRC ?= $(HOME)/libernt-ps4
+LIBERNT_BUILD ?= $(LIBERNT_SRC)/output-Clang-amd64-release
+PS4_HAL ?= $(LIBERNT_BUILD)/hal/halx86/hal.dll
 
 $(shell for f in $$(git ls-files -co --exclude-standard 2>/dev/null | grep -E '\.(c|h|S|ld|sh|txt|md)$$|Makefile$$'); do \
 	grep -q $$'\r' "$$f" 2>/dev/null && sed -i 's/\r$$//' "$$f"; done)
@@ -46,7 +50,7 @@ STUB_CFLAGS := --target=x86_64-unknown-none-elf -ffreestanding -fno-stack-protec
 STUB_ASFLAGS := --target=x86_64-unknown-none-elf -fPIE -g -Wall -Werror -MMD -MP
 STUB_LDFLAGS := -T linker.ld --no-pie -static --build-id=none -z noexecstack --gc-sections
 
-.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit test test-screen test-wim test-desktop test-usb test-power check-gcc gdb clean FORCE
+.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit unit-images test test-screen test-wim test-desktop test-usb test-power check-gcc gdb clean FORCE
 all: stub harness images
 
 stub: $(B)/stub.bin
@@ -56,9 +60,9 @@ $(B)/obj/objlist: FORCE | $(B)/obj
 	@echo '$(STUB_OBJ)' | cmp -s - $@ || echo '$(STUB_OBJ)' > $@
 $(B)/stub.elf: $(STUB_OBJ) linker.ld $(B)/obj/objlist
 	$(LD) $(STUB_LDFLAGS) -o $@ $(STUB_OBJ)
-$(B)/stub.bin: $(B)/stub.elf test/check-bzimage.sh
+$(B)/stub.bin: $(B)/stub.elf tools/check-bzimage.sh
 	$(OBJCOPY) -O binary $< $@
-	test/check-bzimage.sh $@ $<
+	tools/check-bzimage.sh $@ $<
 else
 $(B)/stub.bin:
 	@echo "stub: no sources yet"
@@ -88,15 +92,15 @@ HARNESS_CFLAGS := --target=i686-unknown-none-elf -march=i686 -ffreestanding -fno
 
 harness: $(B)/ps4sim.elf $(B)/hello.bin
 
-$(B)/ps4sim.elf: test/ps4sim.S test/ps4sim.c test/ps4sim.h test/ps4sim.ld | $(B)
-	$(CC) $(HARNESS_CFLAGS) -Wl,-T,test/ps4sim.ld -o $@ test/ps4sim.S test/ps4sim.c
+$(B)/ps4sim.elf: $(TESTS)/ps4sim.S $(TESTS)/ps4sim.c $(TESTS)/ps4sim.h $(TESTS)/ps4sim.ld | $(B)
+	$(CC) $(HARNESS_CFLAGS) -Wl,-T,$(TESTS)/ps4sim.ld -o $@ $(TESTS)/ps4sim.S $(TESTS)/ps4sim.c
 	@od -An -tx4 -N8192 -w4 $@ | grep -q 1badb002 || { echo "no multiboot header"; exit 1; }
 
-$(B)/hello.bin: test/hello.S test/hello.ld | $(B)/obj
+$(B)/hello.bin: $(TESTS)/hello.S $(TESTS)/hello.ld | $(B)/obj
 	$(CC) --target=x86_64-unknown-none-elf -nostdlib -static -fno-pic -fno-pie -fuse-ld=lld \
-		-Wl,-T,test/hello.ld -Wl,--build-id=none -Wl,--entry=startup_64 -o $(B)/obj/hello.elf $<
+		-Wl,-T,$(TESTS)/hello.ld -Wl,--build-id=none -Wl,--entry=startup_64 -o $(B)/obj/hello.elf $<
 	$(OBJCOPY) -O binary $(B)/obj/hello.elf $@
-	test/check-bzimage.sh $@
+	tools/check-bzimage.sh $@
 
 # --------------------------------------------------------------- images ----
 # newc, uncompressed, root-owned, sorted, parents first (what the stub's SFS reads).
@@ -170,13 +174,12 @@ $(B)/boot_xpress_lite.wim: $(ISO)/boot.wim | $(B)
 
 .PRECIOUS: $(B)/boot_%_fix.wim $(B)/boot_%_fix.cpio.xz
 
-# The PS4 HAL: hal.dll built from LiberNT + bundle/libernt-hal-ps4.patch (no
-# hangs without a CMOS RTC: bounded waits, APIC timer clock, TSC from the PS4
-# EMC timer or the AMD P-state MSR). bundle/hal-ps4.dll is that build (release,
-# same exports/imports). boot_none_fix.wim (full) and boot_lite_fix.wim (lite).
-$(B)/boot_%_fix.wim: $(B)/boot_%.wim bundle/hal-ps4.dll
+# The PS4 HAL comes from the residual LiberNT base build: bounded waits,
+# APIC timer clock and TSC from the PS4 EMC timer or AMD P-state MSR.
+# boot_none_fix.wim (full) and boot_lite_fix.wim (lite).
+$(B)/boot_%_fix.wim: $(B)/boot_%.wim $(PS4_HAL)
 	rm -f $@ && cp $< $@.tmp
-	printf 'add bundle/hal-ps4.dll /Windows/system32/hal.dll\n' | wimlib-imagex update $@.tmp 1 > /dev/null
+	printf 'add %s /Windows/system32/hal.dll\n' "$(PS4_HAL)" | wimlib-imagex update $@.tmp 1 > /dev/null
 	mv $@.tmp $@
 $(B)/boot_%_fix.cpio.xz: $(B)/root.stamp $(B)/boot_%_fix.wim
 	rm -rf $(B)/$*fixxzroot && mkdir -p $(B)/$*fixxzroot && ln -f $(B)/boot_$*_fix.wim $(B)/$*fixxzroot/boot.wim
@@ -188,8 +191,8 @@ EFI_APP := $(CC) --target=x86_64-unknown-windows -ffreestanding -fno-stack-prote
 	-mgeneral-regs-only -nostdlib -O2 -Wall -Wextra -Werror -fuse-ld=lld \
 	-Wl,-subsystem:efi_application -Wl,-entry:efi_main
 define fault_app
-$(B)/$(1).efi: test/fault.c | $(B)/obj
-	$(EFI_APP) $(2) -o $$@ $$<
+$(B)/$(1).efi: $(TESTS)/fault.c | $(B)/obj
+	$(EFI_APP) $(2) -o $$@ $(TESTS)/fault.c
 	rm -f $(B)/$(1).lib
 $(B)/$(1).cpio: $(B)/$(1).efi
 	rm -rf $(B)/$(1)root && install -D -m644 $$< $(B)/$(1)root/EFI/BOOT/BOOTX64.EFI
@@ -198,10 +201,10 @@ endef
 $(eval $(call fault_app,fault,))
 $(eval $(call fault_app,fault_ebs,-DAFTER_EBS))
 
-$(B)/screentext: test/screentext.c ps4/hdmi/font8x8.h | $(B)
+$(B)/screentext: $(TESTS)/screentext.c ps4/hdmi/font8x8.h | $(B)
 	$(CC) -O2 -Wall -Wextra -Werror -o $@ $<
 
-$(B)/warmboot-test.efi: test/warmboot.c | $(B)/obj
+$(B)/warmboot-test.efi: $(TESTS)/warmboot.c | $(B)/obj
 	$(EFI_APP) -o $@ $<
 
 $(B)/warmboot-test.cpio: $(B)/warmboot-test.efi
@@ -210,10 +213,10 @@ $(B)/warmboot-test.cpio: $(B)/warmboot-test.efi
 
 .PHONY: test-warmboot
 test-warmboot: stub harness $(B)/warmboot-test.cpio
-	test/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
 		-a 'uart=io tsc=1600 nogop usbroot' -s 10 -l ../$(B)/warmboot-test.log \
 		-e 'warmboot test: capability absent' -f 'warmboot test: failed|PANIC'
-	test/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
 		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
 		-f 'warmboot test: failed|stopping before reusing memory|PANIC' -- -smp 4
 	awk '/warmboot test: refused invalid reset status/ { expected = 1 } \
@@ -222,11 +225,11 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 
 .PHONY: test-quiet-uart
 test-quiet-uart: stub harness $(B)/warmboot-test.cpio
-	test/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
 		-a 'uart=io tsc=1600 nogop usbroot warmboot quietuart' -s 10 -l ../$(B)/quiet-uart.log \
 		-e 'warmboot: entered the stub without a hardware reset' -f 'warmboot test: failed|PANIC'
 	! grep -Eq '^RAM:|^TSC:|^Loading |^initramfs:|^fs: [0-9]' $(B)/quiet-uart.log
-	test/run.sh -q -p ../$(B)/stub.bin -n -a 'uart=io quietuart' -s 10 -l ../$(B)/quiet-uart-fatal.log \
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -n -a 'uart=io quietuart' -s 10 -l ../$(B)/quiet-uart-fatal.log \
 		-e 'System halted'
 	grep -q 'No initramfs passed' $(B)/quiet-uart-fatal.log
 
@@ -299,21 +302,20 @@ $(PS4_USB)/debugfix/initramfs.cpio.gz: $(B)/boot_debug.cpio
 $(PS4_USB)/debugfix/bootargs.txt: FORCE
 	mkdir -p $(@D) && printf '%s\n' "$(PS4_CMDLINE)" > $@
 
-# USB: every PS4 variant gets LiberNT pci.sys, usbport.sys, usbxhci.sys and
-# sdbus.sys from bundle/usb/ (bundle/build-usb-drivers.sh, sources: LiberNT
-# branch ps4-hal = bundle/libernt-usb-ps4.patch): both xHCI controllers of the
-# PS4 USB function and the SD host 104D:90DA (Wi-Fi SDIO card) polled, without
-# interrupts. bundle/ps4sb.inf (LiberNT media/inf, branch ps4-hal) binds 90DA
-# to sdbus.sys and names the other Baikal functions 104D:90D7-90DD and the
-# IOMMU 1022:1437, bundle/ps4gpu.inf the GPU 1002:992x (the screen stays on the
-# GOP framebuffer; bundle/ps4gpu-drvdb.hivexsh keeps the kernel DriverDatabase
-# from binding BasicDisplay to it first; needs hivexsh, apt libhivex-bin); those
-# are installed without a driver.
+# Every PS4 variant consumes binaries and INF files from the standalone package.
+# ps4sb.inf binds 90DA to sdbus.sys and names the other Baikal functions and
+# IOMMU; ps4gpu.inf names the GPU while the GOP framebuffer remains active.
 # build/ps4/usbtest/ (make test-usb): debugfix with pci-qemutest.sys, which
 # treats qemu-xhci like the PS4 xHCI and QEMU sdhci-pci like the 90DA host.
-USB_SYS := bundle/usb/pci.sys bundle/usb/usbport.sys bundle/usb/usbxhci.sys bundle/usb/sdbus.sys bundle/usb/mt7668.sys bundle/usb/btmtksdio.sys bundle/usb/storport.sys bundle/usb/storahci.sys bundle/ps4gbe.sys bundle/hwmon/ps4icc.sys bundle/ps4gpu.sys bundle/dxgkrnl.sys bundle/hdaudbus.sys bundle/hdaudio.sys
-PS4_BIN := bundle/hwmon/ps4ctl.exe bundle/ps4ogl.dll bundle/ps4d3d9.dll bundle/ps4d3d11.dll bundle/ps4mft.dll bundle/d3dwine.dll
-PS4_INF := bundle/ps4sb.inf bundle/ps4gpu.inf bundle/netmt7668.inf bundle/btmtksdio.inf bundle/hdaudbus.inf bundle/ps4gbe.inf bundle/ps4icc.inf
+PS4_PACKAGE ?= $(abspath $(CURDIR)/../../out/package)
+PS4_SYS_DIR := $(PS4_PACKAGE)/Windows/System32/drivers
+PS4_BIN_DIR := $(PS4_PACKAGE)/Windows/System32
+PS4_BIN32_DIR := $(PS4_PACKAGE)/Windows/SysWOW64
+PS4_INF_DIR := $(PS4_PACKAGE)/Windows/INF
+USB_SYS := $(addprefix $(PS4_SYS_DIR)/,pci.sys usbport.sys usbxhci.sys usbhub.sys usbstor.sys sdbus.sys mt7668.sys btmtksdio.sys storport.sys storahci.sys ps4gbe.sys ps4icc.sys ps4gpu.sys dxgmms2.sys dxgkrnl.sys hdaudbus.sys hdaudio.sys)
+PS4_BIN := $(addprefix $(PS4_BIN_DIR)/,ps4ctl.exe ps4ogl.dll ps4d3d9.dll ps4d3d11.dll ps4mft.dll) $(LIBERNT_BUILD)/dll/directx/wine/wined3d/d3dwine.dll
+PS4_BIN32 := $(addprefix $(PS4_BIN32_DIR)/,ps4ogl.dll ps4d3d9.dll ps4d3d11.dll ps4mft.dll)
+PS4_INF := $(abspath ../../platform/ps4/ps4sb.inf) $(addprefix $(PS4_INF_DIR)/,ps4gpu.inf netmt7668.inf btmtksdio.inf hdaudbus.inf ps4gbe.inf ps4icc.inf)
 MT7668_FW ?= $(HOME)/fw-ps4
 MT7668_BT_FW ?= $(HOME)/linux/extra_firmware/mediatek
 MT7668_BIN := $(wildcard $(addprefix $(MT7668_FW)/,mt7668_patch_e1_hdr.bin mt7668_patch_e2_hdr.bin WIFI_RAM_CODE_MT7668.bin WIFI_RAM_CODE2_SDIO_MT7668.bin EEPROM_MT7668_e1.bin EEPROM_MT7668.bin)) $(wildcard $(MT7668_BT_FW)/mt7668pr2h.bin)
@@ -324,8 +326,6 @@ SYSTEM_HIVE := /Windows/system32/config/system
 # Pre-installed NTFS RAM disk bundle (build/ps4-usb-ramimg/): boots LiberNT
 # directly into a full installed OS (no MININT / WinPE, writable NTFS X: in RAM)
 # using boot.wim image 2 + PS4 overlays packaged into LiberNT-ram.img.
-LIBERNT_SRC ?= $(HOME)/libernt-ps4
-LIBERNT_BUILD ?= $(LIBERNT_SRC)/output-Clang-amd64-release
 FATTEN ?= $(LIBERNT_BUILD)/host-tools/bin/fatten
 NTFSIMG ?= $(LIBERNT_BUILD)/host-tools/bin/ntfsimg
 MKDISKIMG ?= $(LIBERNT_BUILD)/host-tools/bin/mkdiskimg
@@ -346,14 +346,14 @@ $(B)/boot_ramimg_debug.cpio: $(B)/root.stamp bundle/bcd-ramimg.sh
 	rm -rf $(B)/root_ramimg_debug && cp -a $(B)/root $(B)/root_ramimg_debug
 	bash bundle/bcd-ramimg.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_ramimg_debug/EFI/LiberNT/Boot/BCD
 	($(call mkcpio,$(B)/root_ramimg_debug)) > $@
-$(B)/LiberNT-ram.img: $(ISO)/boot.wim bundle/hal-ps4.dll $(USB_SYS) $(PS4_BIN) $(PS4_INF) \
+$(B)/LiberNT-ram.img: $(ISO)/boot.wim $(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
 		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-ramimg.sh | $(B)
 	bash bundle/build-ramimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
-		--hal bundle/hal-ps4.dll --drvdb bundle/ps4gpu-drvdb.hivexsh \
+		--hal $(PS4_HAL) --drvdb bundle/ps4gpu-drvdb.hivexsh \
 		--free-mb $(RAMIMG_FREE_MB) \
-		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --inf "$(PS4_INF)" \
+		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --bin32 "$(PS4_BIN32)" --inf "$(PS4_INF)" \
 		--mt7668 "$(MT7668_BIN)" --amdgpu "$(AMDGPU_BIN)"
 $(PS4_USB_RAMIMG)/bzImage: $(B)/stub.bin
 	mkdir -p $(@D) && cp $< $@
@@ -388,17 +388,17 @@ $(B)/boot_usbroot_debug.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
 	bash bundle/bcd-usbroot.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_usbroot_debug/EFI/LiberNT/Boot/BCD
 	($(call mkcpio,$(B)/root_usbroot_debug)) > $@
 $(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio $(B)/boot_usbroot_debug.cpio \
-		bundle/hal-ps4.dll $(USB_SYS) $(PS4_BIN) $(PS4_INF) \
+		$(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
 		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-usbimg.sh | $(B)
 	bash bundle/build-usbimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--fatten $(FATTEN) --ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
-		--hal bundle/hal-ps4.dll --drvdb bundle/ps4gpu-drvdb.hivexsh \
+		--hal $(PS4_HAL) --drvdb bundle/ps4gpu-drvdb.hivexsh \
 		--bzimage $(B)/stub.bin --initramfs $(B)/boot_usbroot.cpio \
 		--initramfs-dbg $(B)/boot_usbroot_debug.cpio \
 		--cmdline "$(PS4_CMDLINE) usbroot" --efi-root $(B)/root_usbroot \
 		--free-mb $(USBIMG_FREE_MB) \
-		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --inf "$(PS4_INF)" \
+		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --bin32 "$(PS4_BIN32)" --inf "$(PS4_INF)" \
 		--mt7668 "$(MT7668_BIN)" --amdgpu "$(AMDGPU_BIN)"
 $(PS4_USB_PERSIST)/bzImage: $(B)/stub.bin
 	mkdir -p $(@D) && cp $< $@
@@ -415,20 +415,22 @@ $(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz: $(B)/boot_usbroot_debug.cpio
 $(PS4_USB_PERSIST)/debugfix/bootargs.txt: FORCE
 	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
 .PRECIOUS: $(B)/boot_%usb.wim $(B)/boot_%usbtest.wim
-$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN)
+$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN)
 	rm -rf $@ $@.hv && cp $< $@.tmp && mkdir -p $@.hv
 	wimlib-imagex extract $@.tmp 1 $(SYSTEM_HIVE) --dest-dir=$@.hv --no-acls > /dev/null
 	hivexsh -w $@.hv/system < bundle/ps4gpu-drvdb.hivexsh
 	{ for f in $(USB_SYS); do printf 'add %s /Windows/system32/drivers/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_BIN); do printf 'add %s /Windows/system32/%s\n' $$f $${f##*/}; done; \
+		for f in $(PS4_BIN32); do printf 'add %s /Windows/SysWOW64/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_INF); do printf 'add %s /Windows/inf/%s\n' $$f $${f##*/}; done; \
 		for f in $(MT7668_BIN); do printf 'add %s /Windows/system32/drivers/mediatek/%s\n' $$f $${f##*/}; done; \
 		for f in $(AMDGPU_BIN); do printf 'add %s /Windows/system32/drivers/amdgpu/%s\n' $$f $${f##*/}; done; \
 		printf 'add %s %s\n' $@.hv/system $(SYSTEM_HIVE); } | wimlib-imagex update $@.tmp 1 > /dev/null
 	rm -rf $@.hv && mv $@.tmp $@
-$(B)/boot_%usbtest.wim: $(B)/boot_%usb.wim bundle/usb/pci-qemutest.sys
+PS4_PCI_QEMU ?= $(abspath $(CURDIR)/../../out/components/ps4pci-qemutest-amd64/pci-qemutest.sys)
+$(B)/boot_%usbtest.wim: $(B)/boot_%usb.wim $(PS4_PCI_QEMU)
 	rm -f $@ && cp $< $@.tmp
-	printf 'add bundle/usb/pci-qemutest.sys /Windows/system32/drivers/pci.sys\n' | wimlib-imagex update $@.tmp 1 > /dev/null
+	printf 'add %s /Windows/system32/drivers/pci.sys\n' "$(PS4_PCI_QEMU)" | wimlib-imagex update $@.tmp 1 > /dev/null
 	mv $@.tmp $@
 $(PS4)/usbtest/bzImage: $(B)/stub.bin
 	mkdir -p $(@D) && cp $< $@
@@ -438,37 +440,40 @@ $(PS4)/usbtest/bootargs.txt: $(B)/boot_liteusbtest_fix.cpio.xz $(B)/mkscatter
 	mkdir -p $(@D) && $(B)/mkscatter "$(PS4_CMDLINE)" $< $@
 
 # ---------------------------------------------------------------- tests ----
-unit: images
-	test/unit.sh $(UNIT)
+unit:
+	$(TESTS)/unit.sh $(UNIT)
+
+unit-images: images
+	REQUIRE_UNIT_IMAGES=1 $(TESTS)/unit.sh
 
 test: all unit $(SCREEN_DEPS)
-	test/matrix.sh -j $(JOBS) test/cases.txt
-	test/screen.sh
+	$(TESTS)/matrix.sh -j $(JOBS) $(TESTS)/cases.txt
+	$(TESTS)/screen.sh
 
 # On-screen console only: text read back from QMP screendumps.
 test-screen: all $(SCREEN_DEPS)
-	test/screen.sh
+	$(TESTS)/screen.sh
 
 test-wim: all $(B)/boot_wim.cpio
-	test/matrix.sh -j 1 test/cases-wim.txt
+	$(TESTS)/matrix.sh -j 1 $(TESTS)/cases-wim.txt
 
 # Full boot of the PS4 bundle to the LiberNT desktop under TCG, checked with a QMP screendump.
 test-desktop: all ps4
-	test/desktop.sh
+	$(TESTS)/desktop.sh
 
 # Desktop, then power-off (ACPI power button) and restart (shutdown -r) from
 # LiberNT; QEMU is no PS4, so these are the PC paths of the HAL and the stub.
 test-power: all ps4
-	test/desktop.sh -o $(B)/test/power-off -P off & p=$$!; \
-	test/desktop.sh -o $(B)/test/power-reboot -P reboot; r=$$?; wait $$p && exit $$r
+	$(TESTS)/desktop.sh -o $(B)/test/power-off -P off & p=$$!; \
+	$(TESTS)/desktop.sh -o $(B)/test/power-reboot -P reboot; r=$$?; wait $$p && exit $$r
 
 # The USB bundle with qemu-xhci shown as the PS4 xHCI: desktop, then input on the USB keyboard/mouse.
 test-usb: all $(PS4)/usbtest/bzImage $(PS4)/usbtest/initramfs.cpio.gz $(PS4)/usbtest/bootargs.txt
-	test/desktop.sh -u -d ../build/ps4/usbtest -- -vga none -device bochs-display \
+	$(TESTS)/desktop.sh -u -d ../build/ps4/usbtest -- -vga none -device bochs-display \
 		-device qemu-xhci,id=xhci -device usb-kbd,id=ukbd -device usb-mouse,id=umouse
 
 gdb: all
-	test/run.sh -g -p ../$(B)/stub.bin -c ../$(B)/boot.cpio -a debug -s 3600 -l ../$(B)/gdb-serial.log & \
+	../../tests/emulator/run.sh -g -p ../$(B)/stub.bin -c ../$(B)/boot.cpio -a debug -s 3600 -l ../$(B)/gdb-serial.log & \
 	sleep 1; gdb -q $(B)/stub.elf -ex 'target remote :1234' -ex 'hbreak *0x6000200'; kill %1 2>/dev/null
 
 $(B) $(B)/obj $(B)/obj/disp $(B)/obj/xz:

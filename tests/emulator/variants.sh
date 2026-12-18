@@ -5,7 +5,7 @@
 # Output: build/var/<name>/bzImage, plus initramfs.cpio.gz and bootargs.txt of
 # build/ps4 so the directory is a bundle for test/desktop.sh -d. Run make first.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../../boot/uefi"
 CFLAGS=$(make -s -p -n stub 2>/dev/null | sed -n 's/^STUB_CFLAGS := //p' | head -1)
 [ -n "$CFLAGS" ] && [ -f build/obj/objlist ] || { echo "run make first" >&2; exit 1; }
 while [ $# -ge 2 ]; do
@@ -16,7 +16,7 @@ while [ $# -ge 2 ]; do
 	objs=$(sed "s#build/obj/ps4.o#$d/ps4.o#" build/obj/objlist)
 	ld.lld -T linker.ld --no-pie -static --build-id=none -z noexecstack -o "$d/stub.elf" $objs
 	llvm-objcopy -O binary "$d/stub.elf" "$d/bzImage"
-	test/check-bzimage.sh "$d/bzImage" "$d/stub.elf" > /dev/null
+	tools/check-bzimage.sh "$d/bzImage" "$d/stub.elf" > /dev/null
 	for f in initramfs.cpio.gz bootargs.txt; do
 		[ ! -f build/ps4/$f ] || ln -f build/ps4/$f "$d/$f" 2>/dev/null || cp build/ps4/$f "$d/$f"
 	done

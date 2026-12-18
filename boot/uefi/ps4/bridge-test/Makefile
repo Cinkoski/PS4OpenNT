@@ -8,7 +8,8 @@ CFLAGS  := --target=x86_64-unknown-none-elf -ffreestanding -fno-builtin -fno-sta
 	-O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,--build-id=none
 HEAD    := ../hdmi/head.S
 LD      := ../hdmi/hdmi.ld
-CHECK   := ../../test/check-bzimage.sh
+CHECK   := ../../tools/check-bzimage.sh
+RUN     := ../../../../tests/emulator/run.sh
 D       := ../disp
 SRCS    := $(HEAD) $(D)/isr.S $(D)/idt.c $(D)/icc.c $(D)/icc_i2c.c $(D)/bridge.c $(D)/util.c $(D)/uart.c ../common/report.c ../common/bridgechk.c bridge_test.c
 HDRS    := $(D)/dint.h $(D)/icc.h $(D)/icc_i2c.h $(D)/bridge.h $(D)/disp.h $(D)/idt.h $(D)/uart.h ../common/report.h ../common/checks.h
@@ -23,8 +24,8 @@ $(B)/bridge-test.bin: $(SRCS) $(HDRS) $(LD) Makefile
 
 # QEMU (test/run.sh + ps4sim): no ICC there, everything must end cleanly.
 test: all
-	../../test/run.sh -p $(CURDIR)/$(B)/bridge-test.bin -n -s 60 -q -e 'BTEST done' -f 'EXCEPTION'
-	../../test/run.sh -p $(CURDIR)/$(B)/bridge-test.bin -n -s 120 -q -a 'icctest devid=0x9923' -e 'BTEST done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/bridge-test.bin -n -s 60 -q -e 'BTEST done' -f 'EXCEPTION'
+	$(RUN) -t -p $(CURDIR)/$(B)/bridge-test.bin -n -s 120 -q -a 'icctest devid=0x9923' -e 'BTEST done' -f 'EXCEPTION'
 
 clean:
 	rm -rf $(B)

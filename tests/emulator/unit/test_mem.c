@@ -6,7 +6,7 @@
  * real mmap()ed region at a fixed host address; memory above 4 GiB is only
  * bookkept (page allocations there are never dereferenced).
  */
-#include "test/unit/shim.h"
+#include "shim.h"
 
 #define MiB     0x100000ULL
 #define GiB     0x40000000ULL

@@ -6,12 +6,12 @@
 # Usage:
 #   build-ramimg.sh --wim PATH --out PATH --ntfsimg PATH --mkdiskimg PATH \
 #       --security PATH --hal PATH --drvdb PATH [--free-mb N] [--qemutest PATH] \
-#       --sys "..." --bin "..." --inf "..." --mt7668 "..." --amdgpu "..."
+#       --sys "..." --bin "..." --bin32 "..." --inf "..." --mt7668 "..." --amdgpu "..."
 set -euo pipefail
 
 WIM="" OUT="" NTFSIMG="" MKDISKIMG="" SECURITY="" HAL="" DRVDB="" QEMUTEST=""
 FREE_MB=256
-SYS_LIST="" BIN_LIST="" INF_LIST="" MT7668_LIST="" AMDGPU_LIST=""
+SYS_LIST="" BIN_LIST="" BIN32_LIST="" INF_LIST="" MT7668_LIST="" AMDGPU_LIST=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
         --qemutest) QEMUTEST=$2; shift 2 ;;
         --sys)      SYS_LIST=$2; shift 2 ;;
         --bin)      BIN_LIST=$2; shift 2 ;;
+        --bin32)    BIN32_LIST=$2; shift 2 ;;
         --inf)      INF_LIST=$2; shift 2 ;;
         --mt7668)   MT7668_LIST=$2; shift 2 ;;
         --amdgpu)   AMDGPU_LIST=$2; shift 2 ;;
@@ -61,6 +62,9 @@ if [ -n "$QEMUTEST" ]; then
 fi
 for f in $BIN_LIST; do
     install -D -m 644 "$f" "$stage/Windows/system32/$(basename "$f")"
+done
+for f in $BIN32_LIST; do
+    install -D -m 644 "$f" "$stage/Windows/SysWOW64/$(basename "$f")"
 done
 for f in $INF_LIST; do
     install -D -m 644 "$f" "$stage/Windows/inf/$(basename "$f")"

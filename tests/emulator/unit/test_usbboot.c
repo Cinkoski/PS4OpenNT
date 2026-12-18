@@ -1,4 +1,4 @@
-#include "test/unit/shim.h"
+#include "shim.h"
 
 enum reset_fault { RESET_OK, STUCK_RUNNING, STUCK_HCRST, STUCK_CNR };
 static struct {
