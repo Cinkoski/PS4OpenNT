@@ -15,8 +15,8 @@
 #include <winbase.h>
 #include <wingdi.h>
 #include <d3dkmthk.h>
-#include <libernt/drivers/directx/softgpu_2d_shared.h>
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/softgpu_2d_shared.h>
+#include <ps4/ps4_wddm_3d.h>
 #include <ps4/ps4gpu_model.h>
 #include <ps4/ps4gpu_uapi.h>
 #include <ps4/ps4kmt.h>

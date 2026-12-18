@@ -13,12 +13,12 @@
 #include <d3d9.h>
 #include <d3dkmthk.h>
 #include <d3dumddi.h>
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d.h>
 #include <ps4/ps4gpu_uapi.h>
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_dxva.h>
 #include <ps4/ps4d3d9_runtime.h>
-#include <libernt/drivers/directx/softgpu_2d_shared.h>
+#include <ps4/softgpu_2d_shared.h>
 
 #include "ps4d3d9_policy.h"
 #include "sm1_gcn.h"

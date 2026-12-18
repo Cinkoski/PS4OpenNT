@@ -117,7 +117,7 @@ static LONG64 InterlockedCompareExchange64(volatile LONG64 *Value, LONG64 Exchan
     (void)Comparand;
     return __atomic_load_n(Value, __ATOMIC_ACQUIRE);
 }
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 #include "ps4_vram_reservation.h"

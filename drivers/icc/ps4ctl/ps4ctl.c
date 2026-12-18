@@ -10,8 +10,8 @@
 #define WIN32_NO_STATUS
 #include <windows.h>
 #include <d3dkmthk.h>
-#include <libernt/drivers/ps4icc.h>
-#include <libernt/drivers/ps4restart.h>
+#include <ps4/ps4icc.h>
+#include <ps4/ps4restart.h>
 #include <ndk/exfuncs.h>
 #include <ps4/ps4gpu_uapi.h>
 #include <stdio.h>

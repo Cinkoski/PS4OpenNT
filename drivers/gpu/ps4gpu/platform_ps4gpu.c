@@ -20,8 +20,8 @@
 #include "ps4_wddm_dma.h"
 #include "ps4_wddm_state_core.h"
 #include <ps4/ps4gpu_model.h>
-#include <libernt/drivers/ps4warmdma.h>
-#include <libernt/rddm/rxgkvidmmtransfer.h>
+#include <ps4/ps4warmdma.h>
+#include <ps4/rxgkvidmmtransfer.h>
 #include <intrin.h>
 
 #define PS4GPU_TAG                      'G4SP'

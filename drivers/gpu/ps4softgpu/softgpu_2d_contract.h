@@ -6,4 +6,4 @@
 
 #pragma once
 
-#include <libernt/drivers/directx/softgpu_2d_shared.h>
+#include <ps4/softgpu_2d_shared.h>

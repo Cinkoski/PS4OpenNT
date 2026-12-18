@@ -9,7 +9,7 @@
 #include <ntddk.h>
 #include <initguid.h>
 #include <poclass.h>
-#include <libernt/drivers/ps4icc.h>
+#include <ps4/ps4icc.h>
 #include <ps4/ps4icc_kif.h>
 
 #define NDEBUG

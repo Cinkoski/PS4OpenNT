@@ -12,7 +12,7 @@
 #include <windef.h>
 #include <dispmprt.h>
 #include <ps4/ps4gpu_uapi.h>
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d.h>
 #include "ps4_gmc7.h"
 #include "ps4_gfx7.h"
 #include "ps4_sdma.h"

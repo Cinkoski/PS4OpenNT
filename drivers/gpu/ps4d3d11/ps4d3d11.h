@@ -14,8 +14,8 @@
 #include <d3dumddi.h>
 #include <dxgiddi.h>
 #include <d3d10umddi.h>
-#include <libernt/drivers/directx/softgpu_2d_shared.h>
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/softgpu_2d_shared.h>
+#include <ps4/ps4_wddm_3d.h>
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_dxva.h>
 #include "dxbc_gcn.h"

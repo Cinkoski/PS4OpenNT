@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d.h>
 #include <ps4/ps4uvd_h264.h>
 #include <ps4/ps4vce_h264.h>
 

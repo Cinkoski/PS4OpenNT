@@ -1,6 +1,6 @@
 #include <ntoskrnl.h>
-#include <libernt/drivers/ps4restart.h>
-#include <libernt/drivers/ps4warmdma.h>
+#include <ps4/ps4restart.h>
+#include <ps4/ps4warmdma.h>
 
 #define EFI_RESET_PLATFORM_SPECIFIC 3
 

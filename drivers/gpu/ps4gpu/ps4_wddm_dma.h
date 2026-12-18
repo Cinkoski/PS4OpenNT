@@ -8,8 +8,8 @@
 #pragma once
 
 #include "softgpu.h"
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
-#include <libernt/rddm/rxgkvidmmtransfer.h>
+#include <ps4/ps4_wddm_3d.h>
+#include <ps4/rxgkvidmmtransfer.h>
 #include "ps4_gmc7.h"
 #include "ps4_sdma.h"
 #include "ps4_gfx7.h"

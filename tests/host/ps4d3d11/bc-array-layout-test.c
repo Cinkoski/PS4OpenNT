@@ -22,8 +22,8 @@ typedef struct { LONG left, top, right, bottom; } RECT;
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 
 #include <ps4/ps4gfx7_bc.h>
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
-#include <libernt/drivers/directx/softgpu_2d_shared.h>
+#include <ps4/ps4_wddm_3d.h>
+#include <ps4/softgpu_2d_shared.h>
 
 #define CHECK(expr) do { \
     if (!(expr)) { \

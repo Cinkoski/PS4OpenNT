@@ -21,7 +21,7 @@ typedef uint32_t ULONG, UINT;
 typedef uint64_t ULONGLONG;
 typedef uint8_t UCHAR;
 
-#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d.h>
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
