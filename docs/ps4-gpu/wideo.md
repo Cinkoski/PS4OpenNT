@@ -10,6 +10,13 @@
   modelu i wyniku próby. Implementacja i build nie są dowodem jakości obrazu,
   jakości bitstreamu ani odzyskiwania po awarii.
 
+18 grudnia 2026 finalny obraz PS4 Slim 9923 zarejestrował klasy MFT dekodera
+i enkodera w AMD64/WoW64; `ps4videocaps` widział jeden decoder MFT, ale nadal
+raportował `codecs=0 formats=0`, brak profili DXVA2 i `D3D11_VIDEO_SUPPORT`.
+Nie ustawiono `VideoFirmwareLegalConsent`, `UvdHardwareQualified` ani
+`VceHardwareQualified`, więc obecny wynik potwierdza tylko rejestrację
+i fail-closed capability, nie sprzętowe UVD/VCE.
+
 ## Bramka 0: dowody dla konkretnej płyty
 
 Prowadzić osobne karty dowodowe dekodera i enkodera dla każdej rewizji: model CUH, rewizja płyty i SoC, identyfikatory urządzenia i badanego wariantu IP, źródło dokumentacji oraz wersja startowego firmware. Identyfikator PCI i potwierdzona praca GFX/SDMA nie identyfikują silnika wideo. Ścieżki desktopowego CIK nie stanowią dowodu dla PS4; dokumentacja, sterownik Linux albo EDK II muszą dotyczyć tego samego układu lub mieć udokumentowaną zgodność konkretnego IP.

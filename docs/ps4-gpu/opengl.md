@@ -71,7 +71,11 @@ wszystkie jej operacje działają na sprzęcie.
   Po zaklasyfikowaniu chwilowego zamknięcia DMA admission jako `DEVICE_BUSY`
   te same dziesięć przebiegów GL/GDI zakończyło się bez TDR, faultu DMA
   i zwrotu `STATUS_DEVICE_NOT_READY`; damage przeszedł 39/39, blur bez błędu,
-  a kolejny warmboot zachował puste kolejki i `faults=0 tdrs=0`.
+  a kolejny warmboot zachował puste kolejki i `faults=0 tdrs=0`. Po aktywacji
+  finalnej pary KMD/UMD (`a45e9059…`) wynik odtworzono jeszcze raz: 10/10
+  mixed po 54/54, trzy próby VBlank 120/120 i dwa powroty warmboot. Systemowy
+  proces PE32 przeszedł primary 36/36 oraz trzy kolejne mixed 54/54. To
+  kwalifikuje GL 1.1 i publikację DWM dla 9923, nie GL 2.x/3.x.
 
 ### Granice integracji
 

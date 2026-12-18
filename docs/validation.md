@@ -1,5 +1,53 @@
 # Export validation
 
+## PS4 Slim hardware qualification — 2026-12-18
+
+The live candidate used LiberNT pin
+`1ade5009aa9b3f3d5735a828e712846a5befcaf9` and was activated on PS4 Slim
+`1002:9923` as one KMD/UMD pair. The loaded files were:
+
+| File | SHA-256 |
+| --- | --- |
+| `System32\drivers\ps4gpu.sys` | `a45e9059c3aba9262430edf7149805c8efe6faa8c1e989d402e930824f7a3f8a` |
+| AMD64 `System32\ps4d3d9.dll` | `5a83bf836fe5659d71d1586f1ded02ff61954169ef1b13883eab4cfc1a02c281` |
+| i386 `SysWOW64\ps4d3d9.dll` | `6524d994520486bfe55eca452cfb8921572d51191acff505dde0f688c1aae90e` |
+
+- Host: 116 selected tests passed (two expected firmware/H.264-reference skips).
+  Fresh Release builds produced the paired KMD, AMD64 UMD and PE32 UMD.
+- TDR/presentation: ten consecutive mixed GL/GDI runs completed 54/54 pixels
+  with no TDR, `SubmitIbNonBlocking` error or post-reset IOCTL. Three VBlank
+  runs reported 120/120 blank and 120/120 near-edge samples at 59.862 Hz.
+  Damage was 39/39; blur, blur cache and overlap passed. The latest UMD pair
+  was activated by warmboot. After one transient boot-menu stop on the first
+  activation attempt, a console start and the subsequent controlled warmboot
+  both restored SSH. The live KMD/AMD64/PE32 hashes matched each build,
+  `gpu-log` stayed clean, and the post-warmboot timed GL/GDI run completed
+  54/54 without a TDR.
+- D3D9: native AMD64 and WoW64 processes loaded the System32/SysWOW64 modules,
+  drew the same 128×128 triangle and returned `ff423f7e` from readback.
+  `createflags` was 56/56, `exmodes` 11/11 and `presentparams` 19/19 on both
+  architectures. Those API selectors and readback were repeated after the
+  latest UMD hashes above became active. Scoped D3D9Ex QI, display-mode
+  validation, D24S8, user-memory texture/surface, L8 and subrectangle lock
+  paths passed; this is not full conformance for reset, device-loss/occlusion,
+  alpha test, all shader tokens, additional swapchains or fullscreen Ex.
+- D3D10/11: the native and WoW64 system paths reported FL 10.1, rendered
+  `0xff00ff00`, completed the fence and shared-resource probes, and passed the
+  selected AMD64/WoW64 D3D11/DXGI core matrix. The 133-selector DXGI matrix had
+  six nonzero selectors: composition-damage/DWM, query ordering, shader-LOD
+  compile, and the software adapter; feature-gated or skipped tests do not
+  qualify FL 11, compute, MSAA or video caps.
+- Memory: the 192 MiB RAM/GART segment placed and restored a 3 MiB allocation
+  with full byte comparison and no GART `failed_fits`. The console has no
+  dedicated VidMm VRAM segment in this candidate, so VRAM pressure, local
+  eviction and VRAM recovery remain unqualified.
+- Video: `ps4mft.dll` registered the decoder/encoder MFT classes AMD64/WoW64,
+  but `ps4videocaps` still reported zero codecs/formats and the registry did not
+  assert legal consent or hardware qualification. UVD/VCE publication and
+  current decode/encode hardware tests remain blocked on those explicit gates.
+- Model scope: only PS4 Slim `9923` was physically available. PS4 Pro `9924`
+  remains unqualified.
+
 ## Current offline GPU audit
 
 Validation performed on 2026-12-17 against LiberNT pin

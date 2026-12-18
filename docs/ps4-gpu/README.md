@@ -1,6 +1,11 @@
 # LiberNT na PS4: plan implementacji GPU offline
 
-Zakres to DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL do 3.3 oraz sprzętowe dekodowanie i enkodowanie wideo w granicach udokumentowanych możliwości danego modelu PS4. Prace są lokalne: bez uruchamiania na PS4, wdrażania na USB i modyfikowania obrazów systemu. Historyczne logi służą do ustalania punktu wyjścia, nie do zatwierdzania nowych zmian.
+Zakres to DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL do 3.3
+oraz sprzętowe dekodowanie i enkodowanie wideo w granicach udokumentowanych
+możliwości danego modelu PS4. Wyniki fizyczne trzeba odróżniać od planu źródeł:
+aktualny rekord PS4 Slim 9923 z 2026-12-18 jest w
+[`docs/validation.md`](../validation.md). Nie obejmuje PS4 Pro 9924 ani wygaszonych
+branek video/VRAM.
 
 | Tor | Moduły | Kolejność w obrębie toru |
 |---|---|---|
@@ -48,7 +53,11 @@ Zakres to DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL do 3.3 or
 | Wideo | DXVA2 `VideoProcessBlt` przekazuje błędy D3D9 dla niepustej pracy i przerywa dalsze kopie. Nie zmieniono dekodera, enkodera ani zgłaszanych profili. | Regresja hosta FAIL → PASS, 6/6 z GCC i Clang pod ASan/UBSan. Zbudowano `dxva2` AMD64. |
 | Wideo H.264 | Wektory Annex B z klatkami I oraz I/P/B, wzorce NV12 i osobne walidatory wyników UVD i VCE. | `ps4video.h264_reference` używa FFmpeg na hoście. Nie uruchamia żadnego silnika ani nie włącza profili. |
 
-P0 pozostaje otwarte: kwalifikacja pakietów P43D oraz bezpieczne zatrzymanie i ponowne uruchomienie silników przy awarii. Test kolejki nie sprawdza realnych przerwań, resetu ani zakończenia dostępu sprzętu do pamięci.
+P0 ma częściowe dowody na 9923: finalny kandydat przeszedł 10 kolejnych
+GL/GDI, dwa warmbooty, start KMD/GFX/SDMA, 3× VBlank i RAM compare bez TDR,
+quarantine lub niepotwierdzonego fence. Nie kwalifikuje to zatrzymania aktywnego
+UVD/VCE, resetu przy pracy innego silnika ani odzyskania po prawdziwie
+zawieszonym GFX; te próby pozostają jawnie otwarte.
 
 Uzupełniający audyt offline domknął kilka konkretnych ścieżek, nadal bez kwalifikacji sprzętowej: publikacja GFX, SDMA i UVD jest atomowo odrzucana po uszczelnieniu admission GART; DPC ma ograniczony budżet pracy; `PresentBo`, `PresentDisplayOnly` i `SetPrimary` zachowują fence scanoutu przed zapisem CPU lub teardownem. Kursor programowy i walidacja trybu działają pod `ScanoutMutex`, a kursor sprzętowy pozostaje poza nią. Podprostokątne fill'e SDMA są wysyłane partią, GPUVA ponownie używa jednej strony mapowanej przy odczycie kolejnych komend, a 32-bitowe wymiary shared-surface nie zawijają pitcha. VIC HDMI musi odpowiadać rzeczywistemu trybowi. Powiązane regresje przechodzą hostowo; nie mierzy to rzeczywistego opóźnienia PS4 ani nie uzasadnia zwiększenia caps D3D/OpenGL.
 
