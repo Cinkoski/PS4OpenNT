@@ -3845,6 +3845,7 @@ Ps4Gfx7SubmitIbWithWait(
     PPS4_GFX7_RING Ring;
     ULONGLONG FenceGpuAddr;
     ULONGLONG Fence;
+    NTSTATUS AdmissionStatus;
 
     if (OutFence != NULL)
         *OutFence = 0;
@@ -3878,10 +3879,11 @@ Ps4Gfx7SubmitIbWithWait(
 
             if (Ps4Gfx7RingHasSpaceLocked(Gfx, IsCompute, 80UL))
             {
-                if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+                AdmissionStatus = Ps4Gmc7AcquireDmaAdmissionStatus(Gmc);
+                if (!NT_SUCCESS(AdmissionStatus))
                 {
                     KeReleaseSpinLock(&Ring->RingLock, OldIrql);
-                    return STATUS_DEVICE_NOT_READY;
+                    return AdmissionStatus;
                 }
                 Ps4Gfx7EmitHdpFlush(Ring, IsCompute);
 
@@ -3955,6 +3957,7 @@ Ps4Gfx7SubmitIbNonBlocking(
     ULONGLONG Fence;
     ULONGLONG FenceGpuAddr;
     KIRQL OldIrql;
+    NTSTATUS Status;
 
     if (Gfx == NULL || Gfx->Gmc == NULL || FenceValue == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -3980,10 +3983,11 @@ Ps4Gfx7SubmitIbNonBlocking(
         return STATUS_DEVICE_BUSY;
     }
 
-    if (!Ps4Gmc7AcquireDmaAdmission(Gmc))
+    Status = Ps4Gmc7AcquireDmaAdmissionStatus(Gmc);
+    if (!NT_SUCCESS(Status))
     {
         KeReleaseSpinLock(&Ring->RingLock, OldIrql);
-        return STATUS_DEVICE_NOT_READY;
+        return Status;
     }
     Ps4Gfx7EmitHdpFlush(Ring, FALSE);
     Ps4Gfx7EmitIb(Ring, FALSE, IbMcAddr, IbDwords, 0UL);

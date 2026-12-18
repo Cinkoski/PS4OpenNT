@@ -613,6 +613,13 @@ static void Ps4Gmc7FlushHdp(PPS4_GMC7_STATE gmc)
 }
 static BOOLEAN Ps4Gmc7AcquireDmaAdmission(PPS4_GMC7_STATE gmc)
 { return gmc != NULL && !gmc->GartMdlInvalidationFailed; }
+static NTSTATUS Ps4Gmc7AcquireDmaAdmissionStatus(PPS4_GMC7_STATE gmc)
+{
+    if (Ps4Gmc7AcquireDmaAdmission(gmc))
+        return STATUS_SUCCESS;
+    return gmc != NULL && !gmc->GartMdlInvalidationFailed
+        ? STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY;
+}
 static void Ps4Gmc7ReleaseDmaAdmission(PPS4_GMC7_STATE gmc) { (void)gmc; }
 static BOOLEAN Ps4Gmc7SealDmaAdmission(PPS4_GMC7_STATE gmc)
 { return gmc != NULL && !gmc->GartMdlInvalidationFailed; }

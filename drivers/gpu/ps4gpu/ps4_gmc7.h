@@ -152,6 +152,18 @@ BOOLEAN
 Ps4Gmc7AcquireDmaAdmission(
     _Inout_ PPS4_GMC7_STATE Gmc);
 
+static __inline NTSTATUS
+Ps4Gmc7AcquireDmaAdmissionStatus(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    if (Ps4Gmc7AcquireDmaAdmission(Gmc))
+        return STATUS_SUCCESS;
+
+    return Gmc != NULL && !Gmc->GartMdlInvalidationFailed
+        ? STATUS_DEVICE_BUSY
+        : STATUS_DEVICE_NOT_READY;
+}
+
 VOID
 Ps4Gmc7ReleaseDmaAdmission(
     _Inout_ PPS4_GMC7_STATE Gmc);

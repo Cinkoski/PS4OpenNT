@@ -13,6 +13,7 @@ args = parser.parse_args()
 
 driver = args.root / "drivers/directx/ps4gpu"
 gmc = (driver / "ps4_gmc7.c").read_text()
+gmc_header = (driver / "ps4_gmc7.h").read_text()
 sdma = (driver / "ps4_sdma.c").read_text()
 gfx = (driver / "ps4_gfx7.c").read_text()
 uvd = (driver / "ps4_uvd.c").read_text()
@@ -42,7 +43,7 @@ for function in ("Ps4SdmaCopyLinearInternal", "Ps4SdmaCopy2DWithWait",
         sdma,
         re.MULTILINE | re.DOTALL,
     ).group()
-    assert "Ps4Gmc7AcquireDmaAdmission" in body
+    assert "Ps4Gmc7AcquireDmaAdmissionStatus" in body
     assert "Ps4Gmc7ReleaseDmaAdmission" in body
 batch_begin = re.search(
     r"^NTSTATUS\nPs4SdmaBatchBegin\(.*?^\}", sdma, re.MULTILINE | re.DOTALL
@@ -53,7 +54,7 @@ batch_commit = re.search(
 batch_abort = re.search(
     r"^VOID\nPs4SdmaBatchAbort\(.*?^\}", sdma, re.MULTILINE | re.DOTALL
 ).group()
-assert "Ps4Gmc7AcquireDmaAdmission" in batch_begin
+assert "Ps4Gmc7AcquireDmaAdmissionStatus" in batch_begin
 assert "Ps4Gmc7ReleaseDmaAdmission" in batch_commit
 assert "Ps4Gmc7ReleaseDmaAdmission" in batch_abort
 
@@ -68,8 +69,15 @@ gfx_nonblock = re.search(
     re.MULTILINE | re.DOTALL,
 ).group()
 for body in (gfx_submit, gfx_nonblock):
-    assert "Ps4Gmc7AcquireDmaAdmission" in body
+    assert "Ps4Gmc7AcquireDmaAdmissionStatus" in body
     assert "Ps4Gmc7ReleaseDmaAdmission" in body
+
+admission_status = re.search(
+    r"^static __inline NTSTATUS\n"
+    r"Ps4Gmc7AcquireDmaAdmissionStatus\(.*?^\}",
+    gmc_header,
+    re.MULTILINE | re.DOTALL,
+).group()
 
 uvd_publish = re.search(
     r"^static NTSTATUS\nPs4UvdPublishLiverpoolBatch\(.*?^\}",
@@ -108,6 +116,9 @@ fixture = r"""
 #define ULONG uint32_t
 #define ULONGLONG uint64_t
 #define NTSTATUS int
+#define STATUS_SUCCESS 0
+#define STATUS_DEVICE_BUSY (-2)
+#define STATUS_DEVICE_NOT_READY (-3)
 #define PASSIVE_LEVEL 0
 #define KernelMode 0
 #define Ps4GpuLog(...) ((void)0)
@@ -148,7 +159,7 @@ static void KeDelayExecutionThread(int mode, int alertable, LARGE_INTEGER *delay
     nanosleep(&wait, NULL);
 }
 static VOID Ps4Gmc7ReleaseDmaAdmission(PPS4_GMC7_STATE Gmc);
-""" + "\n".join(functions) + r"""
+""" + "\n".join(functions) + "\n" + admission_status + r"""
 typedef struct { PS4_GMC7_STATE *gmc; int entered; int done; } seal_args;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
@@ -191,12 +202,14 @@ int main(void)
     assert(args.done);
     assert((ULONG)gmc.DmaAdmissionState == PS4_GMC7_DMA_ADMISSION_SEALED);
     assert(!Ps4Gmc7AcquireDmaAdmission(&gmc));
+    assert(Ps4Gmc7AcquireDmaAdmissionStatus(&gmc) == STATUS_DEVICE_BUSY);
     Ps4Gmc7UnsealDmaAdmission(&gmc);
-    assert(Ps4Gmc7AcquireDmaAdmission(&gmc));
+    assert(Ps4Gmc7AcquireDmaAdmissionStatus(&gmc) == STATUS_SUCCESS);
     Ps4Gmc7ReleaseDmaAdmission(&gmc);
 
     gmc.GartMdlInvalidationFailed = 1;
     assert(!Ps4Gmc7AcquireDmaAdmission(&gmc));
+    assert(Ps4Gmc7AcquireDmaAdmissionStatus(&gmc) == STATUS_DEVICE_NOT_READY);
     assert(!Ps4Gmc7SealDmaAdmission(&gmc));
     return 0;
 }

@@ -1897,8 +1897,7 @@ Ps4SdmaCopyLinearInternal(
 
         if (NT_SUCCESS(Status))
         {
-            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
-                Status = STATUS_DEVICE_NOT_READY;
+            Status = Ps4Gmc7AcquireDmaAdmissionStatus(Sdma->Gmc);
         }
         if (NT_SUCCESS(Status))
         {
@@ -2093,8 +2092,7 @@ Ps4SdmaCopy2DWithWait(
 
         if (NT_SUCCESS(Status))
         {
-            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
-                Status = STATUS_DEVICE_NOT_READY;
+            Status = Ps4Gmc7AcquireDmaAdmissionStatus(Sdma->Gmc);
         }
         if (NT_SUCCESS(Status))
         {
@@ -2236,8 +2234,7 @@ Ps4SdmaFillWithWait(
 
         if (NT_SUCCESS(Status))
         {
-            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
-                Status = STATUS_DEVICE_NOT_READY;
+            Status = Ps4Gmc7AcquireDmaAdmissionStatus(Sdma->Gmc);
         }
         if (NT_SUCCESS(Status))
         {
@@ -2426,8 +2423,7 @@ Ps4SdmaSubmitIbInternal(
 
         if (NT_SUCCESS(Status))
         {
-            if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
-                Status = STATUS_DEVICE_NOT_READY;
+            Status = Ps4Gmc7AcquireDmaAdmissionStatus(Sdma->Gmc);
         }
         if (NT_SUCCESS(Status))
         {
@@ -2471,6 +2467,7 @@ Ps4SdmaBatchBegin(
     _Out_ PPS4_SDMA_BATCH Batch)
 {
     PPS4_SDMA_ENGINE Eng;
+    NTSTATUS Status;
 
     if (Batch == NULL)
     {
@@ -2492,10 +2489,10 @@ Ps4SdmaBatchBegin(
         return STATUS_DEVICE_NOT_READY;
     }
 
-    if (!Ps4Gmc7AcquireDmaAdmission(Sdma->Gmc))
+    if (!NT_SUCCESS((Status = Ps4Gmc7AcquireDmaAdmissionStatus(Sdma->Gmc))))
     {
         KeReleaseSpinLock(&Eng->RingLock, Batch->SavedIrql);
-        return STATUS_DEVICE_NOT_READY;
+        return Status;
     }
 
     Batch->Sdma = Sdma;
