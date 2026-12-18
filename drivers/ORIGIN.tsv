@@ -1,0 +1,13 @@
+repository_path	libernt_source_path	libernt_revision	license_scope
+platform/ps4pci	drivers/bus/pci	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+sdhci/sdbus	drivers/bus/sd	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+ahci/storport	drivers/storage/port/storport	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+ahci/storahci	drivers/storage/port/storahci	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+usb-xhci/usbport	drivers/usb/usbport	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+usb-xhci/usbxhci	drivers/usb/usbxhci	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+usb-xhci/usbhub	drivers/usb/usbhub	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+usb-xhci/usbstor	drivers/usb/usbstor	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+hdmi-audio/hdaudbus	drivers/wdm/audio/hdaudbus	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+hdmi-audio/hdaudio	drivers/wdm/audio/drivers/hdaudio	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+gpu/ps4dxgmms2	drivers/directx/dxgmms2	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
+gpu/ps4dxgkrnl	drivers/directx/dxgkrnl	1ade5009aa9b3f3d5735a828e712846a5befcaf9	see per-file headers
