@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write and verify a deterministic LiberNT PS4 GPU package manifest."""
+"""Write and verify the deterministic PS4OpenNT GPU package manifest."""
 
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ import sys
 
 
 DEFAULT_COMPONENTS = {
-    "kmd-amd64": ("amd64", "drivers/directx/ps4gpu/ps4gpu.sys"),
-    "d3d9-amd64": ("amd64", "dll/directx/ps4d3d9/ps4d3d9.dll"),
-    "d3d11-amd64": ("amd64", "dll/directx/ps4d3d11/ps4d3d11.dll"),
-    "opengl-amd64": ("amd64", "dll/opengl/ps4ogl/ps4ogl.dll"),
-    "video-mft-amd64": ("amd64", "dll/directx/ps4mft/ps4mft.dll"),
-    "d3d9-i386": ("i386", "dll/directx/ps4d3d9/ps4d3d9.dll"),
-    "d3d11-i386": ("i386", "dll/directx/ps4d3d11/ps4d3d11.dll"),
-    "opengl-i386": ("i386", "dll/opengl/ps4ogl/ps4ogl.dll"),
-    "video-mft-i386": ("i386", "dll/directx/ps4mft/ps4mft.dll"),
+    "kmd-amd64": ("ps4gpu", "amd64"),
+    "d3d9-amd64": ("ps4d3d9", "amd64"),
+    "d3d11-amd64": ("ps4d3d11", "amd64"),
+    "opengl-amd64": ("ps4ogl", "amd64"),
+    "video-mft-amd64": ("ps4mft", "amd64"),
+    "d3d9-i386": ("ps4d3d9", "i386"),
+    "d3d11-i386": ("ps4d3d11", "i386"),
+    "opengl-i386": ("ps4ogl", "i386"),
+    "video-mft-i386": ("ps4mft", "i386"),
 }
 
 
@@ -45,7 +45,7 @@ def require_define(header: str, name: str) -> str:
 
 def repository_metadata(root: Path) -> dict[str, str]:
     pin = (root / "integration/libernt/LIBERNT_REVISION").read_text().strip()
-    model = (root / "drivers/gpu/include/ps4gpu_model.h").read_text()
+    model = (root / "sdk/include/ps4/ps4gpu_model.h").read_text()
     return {
         "libernt_revision": pin,
         "wddm_level": require_define(model, "PS4GPU_CORE_LIBERNT_WDDM_LEVEL"),
@@ -57,17 +57,37 @@ def repository_metadata(root: Path) -> dict[str, str]:
 
 
 def component(
-    root: Path, role: str, architecture: str, relative: str
+    components: list[dict[str, object]],
+    package_root: Path,
+    role: str,
+    component_id: str,
+    architecture: str,
 ) -> dict[str, object]:
-    path = root / relative
+    matches = [
+        item
+        for item in components
+        if item.get("id") == component_id and item.get("arch") == architecture
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"expected one {component_id}-{architecture} component, found {len(matches)}"
+        )
+    record = matches[0]
+    install = record.get("install")
+    artifacts = record.get("artifacts")
+    if not install or not isinstance(artifacts, list) or len(artifacts) != 1:
+        raise ValueError(f"invalid package component {component_id}-{architecture}")
+    relative = Path(str(install)) / str(artifacts[0]["name"])
+    path = package_root / relative
     if not path.is_file():
         raise ValueError(f"missing {role}: {path}")
     return {
         "role": role,
         "architecture": architecture,
-        "path": f"{architecture}/{relative}",
+        "path": relative.as_posix(),
         "size": path.stat().st_size,
         "sha256": sha256(path),
+        "component_sha256": artifacts[0]["sha256"],
     }
 
 
@@ -91,13 +111,13 @@ def firmware_component(path: Path, firmware_root: Path) -> dict[str, object]:
 
 def build_manifest(args: argparse.Namespace) -> dict[str, object]:
     root = args.repo.resolve()
-    amd64 = args.amd64_build.resolve()
-    i386 = args.i386_build.resolve()
+    package_root = args.package_root.resolve()
+    components = json.loads(args.components_manifest.read_text())["components"]
     metadata = repository_metadata(root)
-    artifacts = []
-    for role, (architecture, relative) in DEFAULT_COMPONENTS.items():
-        base = amd64 if architecture == "amd64" else i386
-        artifacts.append(component(base, role, architecture, relative))
+    artifacts = [
+        component(components, package_root, role, component_id, architecture)
+        for role, (component_id, architecture) in DEFAULT_COMPONENTS.items()
+    ]
 
     firmware = []
     if args.firmware:
@@ -111,9 +131,9 @@ def build_manifest(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("at least one --firmware is required")
 
     return {
-        "schema": 1,
+        "schema": 2,
         "model": args.model,
-        "target": "LiberNT",
+        "target": "PS4OpenNT",
         **metadata,
         "artifacts": artifacts,
         "firmware": firmware,
@@ -127,7 +147,7 @@ def verify_manifest(manifest_path: Path, base: Path) -> list[str]:
         return [f"cannot read manifest: {error}"]
 
     failures = []
-    if manifest.get("schema") != 1 or manifest.get("target") != "LiberNT":
+    if manifest.get("schema") != 2 or manifest.get("target") != "PS4OpenNT":
         failures.append("manifest schema or target is unsupported")
     for group in ("artifacts", "firmware"):
         entries = manifest.get(group)
@@ -147,11 +167,9 @@ def verify_manifest(manifest_path: Path, base: Path) -> list[str]:
             if not path.is_file():
                 failures.append(f"missing {group} file: {path}")
                 continue
-            actual_size = path.stat().st_size
-            actual_hash = sha256(path)
-            if actual_size != entry.get("size"):
+            if path.stat().st_size != entry.get("size"):
                 failures.append(f"size mismatch: {path}")
-            if actual_hash != entry.get("sha256"):
+            if sha256(path) != entry.get("sha256"):
                 failures.append(f"sha256 mismatch: {path}")
     return failures
 
@@ -163,8 +181,8 @@ def parse_args() -> argparse.Namespace:
     write = subcommands.add_parser("write")
     write.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     write.add_argument("--model", choices=("9923", "9924"), required=True)
-    write.add_argument("--amd64-build", type=Path, required=True)
-    write.add_argument("--i386-build", type=Path, required=True)
+    write.add_argument("--components-manifest", type=Path, required=True)
+    write.add_argument("--package-root", type=Path, required=True)
     write.add_argument("--firmware-root", type=Path)
     write.add_argument("--firmware", type=Path, action="append", default=[])
     write.add_argument("--require-firmware", action="store_true")
@@ -181,7 +199,7 @@ def main() -> int:
     if args.command == "write":
         try:
             manifest = build_manifest(args)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, json.JSONDecodeError) as error:
             print(error, file=sys.stderr)
             return 1
         args.output.parent.mkdir(parents=True, exist_ok=True)

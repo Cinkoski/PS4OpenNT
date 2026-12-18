@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import re
 import sys
+import json
 from pathlib import Path
 
 
@@ -87,11 +88,10 @@ assert 'OpenGlDriverNameWow[] = L"ps4ogl.dll"' in platform
 assert "mesa_gallium.dll" not in platform
 
 opengl_cmake = read(root / "dll/opengl/CMakeLists.txt")
-wow64 = read(root / "sdk/cmake/wow64.cmake")
-assert "WOW64_I386_PS4_OPENGL" in opengl_cmake
-assert "list(APPEND WOW64_I386_TARGETS ps4ogl)" in wow64
-assert '_wow64_get_target_file(ps4ogl _file)' in wow64
-assert "-DWOW64_I386_PS4_OPENGL:BOOL=${WOW64_I386_PS4_OPENGL}" in wow64
-assert "-DREACTOS_USE_WDDM:BOOL=${REACTOS_USE_WDDM}" in wow64
+package = json.loads(read(root / "package/components.json"))
+component = next(item for item in package["components"] if item["id"] == "ps4ogl")
+assert component["architectures"] == ["amd64", "i386"]
+assert "WOW64_I386_PS4_OPENGL" not in opengl_cmake
+assert "ps4_add_win32_dll(ps4ogl" in cmake
 
 print("native OpenGL/WGL integration contract: ok")

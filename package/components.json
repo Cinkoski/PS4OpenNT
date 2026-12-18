@@ -1,0 +1,205 @@
+{
+  "format": 1,
+  "components": [
+    {
+      "id": "ps4pci",
+      "source": "drivers/platform/ps4pci",
+      "architectures": ["amd64"],
+      "artifacts": ["pci.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "ps4pci-qemutest",
+      "source": "drivers/platform/ps4pci",
+      "architectures": ["amd64"],
+      "artifacts": ["pci-qemutest.sys"],
+      "install": null,
+      "cmake": ["-DPS4PCI_TEST_QEMU_XHCI=ON"]
+    },
+    {
+      "id": "sdbus",
+      "source": "drivers/sdhci/sdbus",
+      "architectures": ["amd64"],
+      "artifacts": ["sdbus.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "storport",
+      "source": "drivers/ahci/storport",
+      "architectures": ["amd64"],
+      "artifacts": ["storport.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "storahci",
+      "source": "drivers/ahci/storahci",
+      "architectures": ["amd64"],
+      "artifacts": ["storahci.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "usbport",
+      "source": "drivers/usb-xhci/usbport",
+      "architectures": ["amd64"],
+      "artifacts": ["usbport.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "usbxhci",
+      "source": "drivers/usb-xhci/usbxhci",
+      "architectures": ["amd64"],
+      "artifacts": ["usbxhci.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "usbhub",
+      "source": "drivers/usb-xhci/usbhub",
+      "architectures": ["amd64"],
+      "artifacts": ["usbhub.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "usbstor",
+      "source": "drivers/usb-xhci/usbstor",
+      "architectures": ["amd64"],
+      "artifacts": ["usbstor.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "hdaudbus",
+      "source": "drivers/hdmi-audio/hdaudbus",
+      "architectures": ["amd64"],
+      "artifacts": ["hdaudbus.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/hdmi-audio/hdaudbus/hdaudbus.inf"
+    },
+    {
+      "id": "hdaudio",
+      "source": "drivers/hdmi-audio/hdaudio",
+      "architectures": ["amd64"],
+      "artifacts": ["hdaudio.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "ps4gbe",
+      "source": "drivers/ethernet/ps4gbe",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4gbe.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/ethernet/ps4gbe.inf"
+    },
+    {
+      "id": "mt7668",
+      "source": "drivers/wifi/mt7668",
+      "architectures": ["amd64"],
+      "artifacts": ["mt7668.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/wifi/mt7668/netmt7668.inf"
+    },
+    {
+      "id": "btmtksdio",
+      "source": "drivers/bluetooth/btmtksdio",
+      "architectures": ["amd64"],
+      "artifacts": ["btmtksdio.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/bluetooth/btmtksdio/btmtksdio.inf"
+    },
+    {
+      "id": "ps4icc",
+      "source": "drivers/icc/ps4icc",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4icc.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/icc/ps4icc.inf"
+    },
+    {
+      "id": "ps4ctl",
+      "source": "drivers/icc/ps4ctl",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4ctl.exe"],
+      "install": "Windows/System32"
+    },
+    {
+      "id": "ps4liveupdate",
+      "source": "drivers/icc/ps4liveupdate",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4liveupdate.exe"],
+      "install": "Windows/System32"
+    },
+    {
+      "id": "ps4gpu",
+      "source": "drivers/gpu/ps4gpu",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4gpu.sys"],
+      "install": "Windows/System32/drivers",
+      "inf": "drivers/gpu/ps4gpu/ps4gpu.inf"
+    },
+    {
+      "id": "dxgmms2",
+      "source": "drivers/gpu/ps4dxgmms2",
+      "architectures": ["amd64"],
+      "artifacts": ["dxgmms2.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "dxgkrnl",
+      "source": "drivers/gpu/ps4dxgkrnl",
+      "architectures": ["amd64"],
+      "artifacts": ["dxgkrnl.sys"],
+      "install": "Windows/System32/drivers"
+    },
+    {
+      "id": "ps4kmt",
+      "source": "drivers/gpu/ps4kmt",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4kmt.a"],
+      "install": null
+    },
+    {
+      "id": "ps4softgpu",
+      "source": "drivers/gpu/ps4softgpu",
+      "architectures": ["amd64"],
+      "artifacts": ["softgpu_engine.a"],
+      "install": null
+    },
+    {
+      "id": "ps4d3d11",
+      "source": "drivers/gpu/ps4d3d11",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4d3d11.dll"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4d3d9",
+      "source": "drivers/gpu/ps4d3d9",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4d3d9.dll"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4ogl",
+      "source": "drivers/gpu/ps4ogl",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4ogl.dll"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4mft",
+      "source": "drivers/gpu/ps4mft",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4mft.dll"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4videocaps",
+      "source": "drivers/gpu/ps4videocaps",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4videocaps.exe"],
+      "install": "Windows/System32"
+    }
+  ]
+}

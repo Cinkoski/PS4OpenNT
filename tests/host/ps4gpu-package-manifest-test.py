@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Verify deterministic PS4 GPU package hashing and tamper detection."""
+"""Verify standalone PS4 GPU package hashing and tamper detection."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -9,42 +10,62 @@ import tempfile
 
 script = Path(__file__).resolve().parents[2] / "tools/ps4gpu-package-manifest.py"
 components = (
-    "drivers/directx/ps4gpu/ps4gpu.sys",
-    "dll/directx/ps4d3d9/ps4d3d9.dll",
-    "dll/directx/ps4d3d11/ps4d3d11.dll",
-    "dll/opengl/ps4ogl/ps4ogl.dll",
-    "dll/directx/ps4mft/ps4mft.dll",
+    ("ps4gpu", "amd64", "ps4gpu.sys", "Windows/System32/drivers"),
+    ("ps4d3d9", "amd64", "ps4d3d9.dll", "Windows/System32"),
+    ("ps4d3d11", "amd64", "ps4d3d11.dll", "Windows/System32"),
+    ("ps4ogl", "amd64", "ps4ogl.dll", "Windows/System32"),
+    ("ps4mft", "amd64", "ps4mft.dll", "Windows/System32"),
+    ("ps4d3d9", "i386", "ps4d3d9.dll", "Windows/SysWOW64"),
+    ("ps4d3d11", "i386", "ps4d3d11.dll", "Windows/SysWOW64"),
+    ("ps4ogl", "i386", "ps4ogl.dll", "Windows/SysWOW64"),
+    ("ps4mft", "i386", "ps4mft.dll", "Windows/SysWOW64"),
 )
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     repo = root / "repo"
-    amd64 = root / "package/amd64"
-    i386 = root / "package/i386"
     package = root / "package"
-    firmware = root / "firmware"
+    firmware = package / "firmware"
     (repo / "integration/libernt").mkdir(parents=True)
-    (repo / "drivers/gpu/include").mkdir(parents=True)
+    (repo / "sdk/include/ps4").mkdir(parents=True)
     (repo / "integration/libernt/LIBERNT_REVISION").write_text(
         "1ade5009aa9b3f3d5735a828e712846a5befcaf9\n"
     )
-    (repo / "drivers/gpu/include/ps4gpu_model.h").write_text(
+    (repo / "sdk/include/ps4/ps4gpu_model.h").write_text(
         "#define PS4GPU_CORE_MODEL_ABI_VERSION 1u\n"
         "#define PS4GPU_CORE_LIBERNT_WDDM_LEVEL 3200u\n"
         "#define PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION 0x11007u\n"
     )
-    for index, relative in enumerate(components):
-        for architecture, base in (("amd64", amd64), ("i386", i386)):
-            if relative == "drivers/directx/ps4gpu/ps4gpu.sys":
-                if architecture == "i386":
-                    continue
-            path = base / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(bytes((index, architecture == "i386")) * 64)
+
+    records = []
+    for index, (component_id, architecture, name, install) in enumerate(components):
+        path = package / install / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes((index, architecture == "i386")) * 64)
+        records.append(
+            {
+                "id": component_id,
+                "arch": architecture,
+                "install": install,
+                "artifacts": [
+                    {
+                        "name": name,
+                        "path": f"{component_id}-{architecture}/{name}",
+                        "sha256": sha256(path),
+                    }
+                ],
+            }
+        )
     firmware.mkdir()
     firmware_file = firmware / "liverpool_refresh_uvd.bin"
     firmware_file.write_bytes(b"firmware")
+    component_manifest = root / "components.json"
+    component_manifest.write_text(json.dumps({"components": records}))
     manifest = root / "manifest.json"
 
     subprocess.run(
@@ -55,10 +76,10 @@ with tempfile.TemporaryDirectory() as directory:
             str(repo),
             "--model",
             "9923",
-            "--amd64-build",
-            str(amd64),
-            "--i386-build",
-            str(i386),
+            "--components-manifest",
+            str(component_manifest),
+            "--package-root",
+            str(package),
             "--firmware-root",
             str(firmware),
             "--firmware",
@@ -70,11 +91,8 @@ with tempfile.TemporaryDirectory() as directory:
         check=True,
     )
     data = json.loads(manifest.read_text())
-    assert data["target"] == "LiberNT" and data["wddm_level"] == "3200"
+    assert data["target"] == "PS4OpenNT" and data["wddm_level"] == "3200"
     assert len(data["artifacts"]) == 9 and len(data["firmware"]) == 1
-    staged_firmware = package / "firmware"
-    staged_firmware.mkdir(parents=True)
-    (staged_firmware / firmware_file.name).write_bytes(firmware_file.read_bytes())
     subprocess.run(
         [
             str(script),
@@ -87,7 +105,7 @@ with tempfile.TemporaryDirectory() as directory:
         check=True,
     )
 
-    (amd64 / "dll/opengl/ps4ogl/ps4ogl.dll").write_bytes(b"tampered")
+    (package / "Windows/System32/ps4ogl.dll").write_bytes(b"tampered")
     result = subprocess.run(
         [
             str(script),
@@ -122,4 +140,4 @@ with tempfile.TemporaryDirectory() as directory:
     )
     assert result.returncode != 0 and "invalid artifacts path" in result.stderr
 
-print("PASS: PS4 GPU package manifest records and detects byte changes")
+print("PASS: standalone PS4 GPU package detects byte changes")
