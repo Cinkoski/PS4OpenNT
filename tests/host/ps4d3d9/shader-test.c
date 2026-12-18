@@ -17,7 +17,7 @@
      (((uint32_t)(Type) & 0x18u) << 8) | \
      ((uint32_t)(Mask) << 16) | (Index))
 #define SM_INST(Op, Count) \
-    ((uint32_t)(Op) | ((uint32_t)(Count) << 24))
+    ((uint32_t)(Op) | (((uint32_t)(Count) - 1u) << 24))
 
 #define CHECK(Condition) \
     do { if (!(Condition)) { \

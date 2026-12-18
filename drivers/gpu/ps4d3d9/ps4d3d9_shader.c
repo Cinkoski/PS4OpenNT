@@ -21,7 +21,7 @@
 #define PS4_SM_SRC_SWIZZLE(Type, Index, Swizzle) \
     (PS4_SM_REGTYPE(Type) | (Swizzle) | (Index))
 #define PS4_SM_INST(Op, Count) \
-    ((UINT)(Op) | ((UINT)(Count) << D3DSI_INSTLENGTH_SHIFT))
+    ((UINT)(Op) | (((UINT)(Count) - 1u) << D3DSI_INSTLENGTH_SHIFT))
 
 static UINT
 Ps4D3d9DxgiInputFormat(BYTE Type)
@@ -50,21 +50,8 @@ Ps4D3d9DxgiInputFormat(BYTE Type)
 static UINT
 Ps4D3d9InputRegister(const D3DVERTEXELEMENT9 *Element, UINT Fallback)
 {
-    switch (Element->Usage)
-    {
-        case D3DDECLUSAGE_POSITION:
-            return 0;
-        case D3DDECLUSAGE_COLOR:
-            return Element->UsageIndex == 0 ? 1u : 2u;
-        case D3DDECLUSAGE_TEXCOORD:
-            return 3u + Element->UsageIndex;
-        case D3DDECLUSAGE_NORMAL:
-            return 8u;
-        case D3DDECLUSAGE_PSIZE:
-            return 9u;
-        default:
-            return Fallback;
-    }
+    (VOID)Element;
+    return Fallback;
 }
 
 static HRESULT
@@ -367,9 +354,12 @@ static HRESULT
 Ps4D3d9CreateFixedShaders(
     PS4_D3D9_DEVICE *Device,
     BOOL Textured,
-    BOOL Pretransformed)
+    BOOL Pretransformed,
+    BOOL HasColor,
+    UINT ColorInput,
+    UINT TextureInput)
 {
-    static const UINT VertexRhwPlain[] =
+    UINT VertexRhwPlain[] =
     {
         D3DVS_VERSION(1, 1),
         PS4_SM_INST(D3DSIO_RCP, 3),
@@ -410,7 +400,7 @@ Ps4D3d9CreateFixedShaders(
         PS4_SM_SRC(D3DSPR_INPUT, 1),
         0x0000ffffu
     };
-    static const UINT VertexRhwTextured[] =
+    UINT VertexRhwTextured[] =
     {
         D3DVS_VERSION(1, 1),
         PS4_SM_INST(D3DSIO_RCP, 3),
@@ -451,10 +441,10 @@ Ps4D3d9CreateFixedShaders(
         PS4_SM_SRC(D3DSPR_INPUT, 1),
         PS4_SM_INST(D3DSIO_MOV, 3),
         PS4_SM_DEST(D3DSPR_TEXCRDOUT, 0),
-        PS4_SM_SRC(D3DSPR_INPUT, 2),
+        PS4_SM_SRC(D3DSPR_INPUT, 3),
         0x0000ffffu
     };
-    static const UINT VertexTransformed[] =
+    UINT VertexTransformed[] =
     {
         D3DVS_VERSION(2, 0),
         PS4_SM_INST(D3DSIO_DP4, 4),
@@ -502,7 +492,34 @@ Ps4D3d9CreateFixedShaders(
         PS4_SM_SRC(D3DSPR_INPUT, 0),
         0x0000ffffu
     };
+    UINT Index;
     HRESULT Hr;
+
+    for (Index = 0; Index < ARRAYSIZE(VertexRhwPlain); ++Index)
+        if (VertexRhwPlain[Index] == PS4_SM_SRC(D3DSPR_INPUT, 1))
+            VertexRhwPlain[Index] = HasColor ?
+                PS4_SM_SRC(D3DSPR_INPUT, ColorInput) :
+                PS4_SM_SRC(D3DSPR_CONST, 2);
+    for (Index = 0; Index < ARRAYSIZE(VertexRhwTextured); ++Index)
+    {
+        if (VertexRhwTextured[Index] == PS4_SM_SRC(D3DSPR_INPUT, 1))
+            VertexRhwTextured[Index] = HasColor ?
+                PS4_SM_SRC(D3DSPR_INPUT, ColorInput) :
+                PS4_SM_SRC(D3DSPR_CONST, 2);
+        if (VertexRhwTextured[Index] == PS4_SM_SRC(D3DSPR_INPUT, 3))
+            VertexRhwTextured[Index] =
+                PS4_SM_SRC(D3DSPR_INPUT, TextureInput);
+    }
+    for (Index = 0; Index < ARRAYSIZE(VertexTransformed); ++Index)
+    {
+        if (VertexTransformed[Index] == PS4_SM_SRC(D3DSPR_INPUT, 1))
+            VertexTransformed[Index] = HasColor ?
+                PS4_SM_SRC(D3DSPR_INPUT, ColorInput) :
+                PS4_SM_SRC(D3DSPR_CONST, 2);
+        if (VertexTransformed[Index] == PS4_SM_SRC(D3DSPR_INPUT, 3))
+            VertexTransformed[Index] =
+                PS4_SM_SRC(D3DSPR_INPUT, TextureInput);
+    }
 
     Hr = Ps4D3d9CreateShader(
         Device, PS4_GCN_STAGE_VS,
@@ -536,6 +553,8 @@ Ps4D3d9SetFvf(PS4_D3D9_DEVICE *Device, DWORD Fvf)
     UINT Count = 0;
     BOOL Textured;
     BOOL Pretransformed;
+    BOOL HasColor = FALSE;
+    UINT ColorInput = 1u, TextureInput = 1u, Index;
     HRESULT Hr;
 
     if (Device == NULL)
@@ -545,6 +564,20 @@ Ps4D3d9SetFvf(PS4_D3D9_DEVICE *Device, DWORD Fvf)
         &Textured, &Pretransformed);
     if (FAILED(Hr))
         return Hr;
+    for (Index = 0; Index + 1u < Count; ++Index)
+    {
+        if (Elements[Index].Usage == D3DDECLUSAGE_COLOR &&
+            Elements[Index].UsageIndex == 0)
+        {
+            HasColor = TRUE;
+            ColorInput = Index;
+        }
+        else if (Elements[Index].Usage == D3DDECLUSAGE_TEXCOORD &&
+                 Elements[Index].UsageIndex == 0)
+        {
+            TextureInput = Index;
+        }
+    }
     if (FAILED(Hr = Ps4D3d9SetVertexLayout(
             Device, Elements, Count)))
         return Hr;
@@ -560,7 +593,8 @@ Ps4D3d9SetFvf(PS4_D3D9_DEVICE *Device, DWORD Fvf)
         Device->FixedVertexShader = NULL;
     }
     return Ps4D3d9CreateFixedShaders(
-        Device, Textured, Pretransformed);
+        Device, Textured, Pretransformed,
+        HasColor, ColorInput, TextureInput);
 }
 
 HRESULT

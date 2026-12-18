@@ -5104,6 +5104,34 @@ static void TestBcTiledSrv(void)
     CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
 }
 
+static void TestLuminanceSrv(void)
+{
+    PS4_3D_SRV_BINDING srv = {
+        .Format = PS4_3D_FMT_R8_UNORM,
+        .Width = 33,
+        .Height = 33,
+        .DepthOrArray = 1,
+        .PitchBytes = 64,
+        .ByteSize = 64 * 33,
+        .MipLevels = 1,
+        .Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D),
+    };
+    ULONG desc[8], x, y, z;
+
+    Ps4WddmBuildSrvDesc(0x100000ULL, &srv, desc);
+    x = desc[3] & 7UL;
+    y = (desc[3] >> 3) & 7UL;
+    z = (desc[3] >> 6) & 7UL;
+    CHECK(y != x || z != x);
+
+    srv.Flags |= PS4_3D_SRV_FLAG_LUMINANCE;
+    Ps4WddmBuildSrvDesc(0x100000ULL, &srv, desc);
+    x = desc[3] & 7UL;
+    y = (desc[3] >> 3) & 7UL;
+    z = (desc[3] >> 6) & 7UL;
+    CHECK(y == x && z == x);
+}
+
 static void TestV11PointGs(void)
 {
     PS4_WDDM_3D_CMD cmd = {0};
@@ -6301,6 +6329,7 @@ int main(void)
     TestCustomBorderSampler();
     TestNativeMip2dSrv();
     TestBcTiledSrv();
+    TestLuminanceSrv();
     TestStencilSrv();
     TestBgrxSrgbSrv();
     TestRgb32BufferSrv();

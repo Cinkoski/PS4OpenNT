@@ -23,6 +23,28 @@ extern "C" {
 #define PS4D3D9_MAX_PATCHES           64u
 #define PS4D3D9_MAX_VERTEX_STREAMS    4u
 
+#define PS4D3D9_CREATE_FPU_PRESERVE            0x00000002u
+#define PS4D3D9_CREATE_MULTITHREADED           0x00000004u
+#define PS4D3D9_CREATE_PUREDEVICE              0x00000010u
+#define PS4D3D9_CREATE_SOFTWARE_VERTEX         0x00000020u
+#define PS4D3D9_CREATE_HARDWARE_VERTEX         0x00000040u
+#define PS4D3D9_CREATE_MIXED_VERTEX            0x00000080u
+#define PS4D3D9_CREATE_INVALID_MASK            0x0fff1009u
+#define PS4D3D9_CREATE_VERTEX_MASK ( \
+    PS4D3D9_CREATE_SOFTWARE_VERTEX | \
+    PS4D3D9_CREATE_HARDWARE_VERTEX | \
+    PS4D3D9_CREATE_MIXED_VERTEX)
+#define PS4D3D9_PRESENT_LOCKABLE_BACKBUFFER       0x00000001u
+#define PS4D3D9_PRESENT_DISCARD_DEPTHSTENCIL      0x00000002u
+#define PS4D3D9_PRESENT_DEVICECLIP                0x00000004u
+#define PS4D3D9_PRESENT_VIDEO                     0x00000010u
+#define PS4D3D9_PRESENT_NOAUTOROTATE              0x00000020u
+#define PS4D3D9_PRESENT_UNPRUNED_MODE             0x00000040u
+#define PS4D3D9_PRESENT_KNOWN_FLAGS               0x00000ff7u
+#define PS4D3D9_PRESENT_INTERVAL_DEFAULT          0x00000000u
+#define PS4D3D9_PRESENT_INTERVAL_ONE              0x00000001u
+#define PS4D3D9_PRESENT_INTERVAL_IMMEDIATE        0x80000000u
+
 typedef struct _PS4D3D9_RESOURCE_LAYOUT
 {
     uint32_t BytesPerPixel;
@@ -37,6 +59,46 @@ Ps4D3d9DeviceIdSupported(uint32_t VendorId, uint32_t DeviceId)
 {
     return VendorId == 0x1002u &&
            (DeviceId == 0x9923u || DeviceId == 0x9924u);
+}
+
+static inline int
+Ps4D3d9CreateFlagsValid(uint32_t Flags)
+{
+    uint32_t Vertex = Flags & PS4D3D9_CREATE_VERTEX_MASK;
+
+    if ((Flags & PS4D3D9_CREATE_INVALID_MASK) != 0)
+        return 0;
+    if (Vertex != PS4D3D9_CREATE_SOFTWARE_VERTEX &&
+        Vertex != PS4D3D9_CREATE_HARDWARE_VERTEX &&
+        Vertex != PS4D3D9_CREATE_MIXED_VERTEX)
+        return 0;
+    return (Flags & PS4D3D9_CREATE_PUREDEVICE) == 0 ||
+           Vertex == PS4D3D9_CREATE_HARDWARE_VERTEX;
+}
+
+static inline int
+Ps4D3d9PresentParametersValid(
+    uint32_t Flags,
+    int Windowed,
+    int AutoDepthStencil,
+    uint32_t PresentationInterval,
+    uint32_t FullScreenRefresh)
+{
+    if ((Flags & ~PS4D3D9_PRESENT_KNOWN_FLAGS) != 0)
+        return 0;
+    if ((Flags & PS4D3D9_PRESENT_DISCARD_DEPTHSTENCIL) != 0 &&
+        !AutoDepthStencil)
+        return 0;
+    if (Windowed)
+    {
+        if ((Flags & PS4D3D9_PRESENT_NOAUTOROTATE) != 0 ||
+            FullScreenRefresh != 0 ||
+            (PresentationInterval != PS4D3D9_PRESENT_INTERVAL_DEFAULT &&
+             PresentationInterval != PS4D3D9_PRESENT_INTERVAL_ONE &&
+             PresentationInterval != PS4D3D9_PRESENT_INTERVAL_IMMEDIATE))
+            return 0;
+    }
+    return 1;
 }
 
 static inline int
@@ -67,6 +129,43 @@ Ps4D3d9RangeValid(
         return 0;
     Range = (uint64_t)Count * Stride;
     return Range <= ByteSize - Offset;
+}
+
+static inline int
+Ps4D3d9DepthStencilBytes(
+    uint32_t Pitch,
+    uint32_t Height,
+    int HasStencil,
+    uint32_t *Out)
+{
+    uint64_t HeightAligned;
+    uint64_t DepthBytes;
+    uint64_t DepthAligned;
+    uint64_t StencilBytes = 0;
+    uint64_t Total;
+
+    if (Out == NULL || Pitch == 0 || Height == 0)
+        return 0;
+    HeightAligned = ((uint64_t)Height + 7u) & ~7ULL;
+    DepthBytes = (uint64_t)Pitch * HeightAligned;
+    DepthAligned = (DepthBytes + 255u) & ~255ULL;
+    if (HasStencil)
+    {
+        StencilBytes =
+            (((uint64_t)Pitch + 3u) / 4u) * HeightAligned;
+        if (DepthAligned > UINT32_MAX ||
+            StencilBytes > UINT32_MAX - DepthAligned)
+            return 0;
+    }
+    else if (DepthAligned > UINT32_MAX)
+    {
+        return 0;
+    }
+    Total = DepthAligned + StencilBytes;
+    if (Total == 0 || Total > UINT32_MAX)
+        return 0;
+    *Out = (uint32_t)Total;
+    return 1;
 }
 
 static inline int

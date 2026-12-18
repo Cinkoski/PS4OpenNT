@@ -93,7 +93,8 @@ Ps4SmInstructionLength(const uint32_t *Token, uint32_t Remaining)
     }
     if (Op == D3DSIO_END)
         return 1;
-    Length = (*Token & D3DSI_INSTLENGTH_MASK) >> D3DSI_INSTLENGTH_SHIFT;
+    Length = ((*Token & D3DSI_INSTLENGTH_MASK) >>
+              D3DSI_INSTLENGTH_SHIFT) + 1u;
     return Length != 0 && Length <= Remaining ? Length : 0;
 }
 

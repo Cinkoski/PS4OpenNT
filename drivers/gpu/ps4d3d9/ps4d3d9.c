@@ -30,6 +30,7 @@ static const FORMATOP Ps4D3d9Formats[] =
     {D3DDDIFMT_R5G6B5, FORMATOP_TEXTURE | FORMATOP_OFFSCREEN_RENDERTARGET |
         FORMATOP_DISPLAYMODE | FORMATOP_3DACCELERATION | FORMATOP_OFFSCREENPLAIN,
         1, 1, 0},
+    {D3DDDIFMT_L8, FORMATOP_TEXTURE | FORMATOP_3DACCELERATION, 1, 1, 0},
     {D3DDDIFMT_D24S8, FORMATOP_ZSTENCIL | FORMATOP_3DACCELERATION, 1, 1, 0},
     {D3DDDIFMT_D16, FORMATOP_ZSTENCIL | FORMATOP_3DACCELERATION, 1, 1, 0},
     {D3DDDIFMT_DXT1, FORMATOP_TEXTURE | FORMATOP_3DACCELERATION, 0, 0, 0},
@@ -247,6 +248,10 @@ Ps4D3d9MapFormat(D3DDDIFORMAT Format, UINT *BytesPerPixel, BOOL *BlockCompressed
         case D3DDDIFMT_R5G6B5:
             Result = PS4_3D_FMT_B5G6R5_UNORM;
             Bytes = 2;
+            break;
+        case D3DDDIFMT_L8:
+            Result = PS4_3D_FMT_R8_UNORM;
+            Bytes = 1;
             break;
         case D3DDDIFMT_A8:
             Result = PS4_3D_FMT_A8_UNORM;
@@ -799,7 +804,7 @@ Ps4D3d9CreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *Args)
     D3DDDICB_ALLOCATE Allocate;
     D3DDDICB_DEALLOCATE Deallocate;
     UINT Index, BytesPerPixel, TotalBytes = 0;
-    BOOL BlockCompressed, LinearResource;
+    BOOL BlockCompressed, LinearResource, DisplayPrivate;
     HRESULT Hr = E_INVALIDARG;
 
     if (Device == NULL || Args == NULL || Args->pSurfList == NULL ||
@@ -858,6 +863,12 @@ Ps4D3d9CreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *Args)
     Resource->IsVolume = Args->Flags.Volume;
     Resource->Priority = 0x7fffffffUL;
     LinearResource = Args->Flags.VertexBuffer || Args->Flags.IndexBuffer;
+    DisplayPrivate =
+        Args->Format == D3DDDIFMT_A8R8G8B8 ||
+        Args->Format == D3DDDIFMT_X8R8G8B8 ||
+        Args->Format == SOFTGPU_D3DDDIFMT_NV12 ||
+        (Args->Format >= D3DDDIFMT_DXVACOMPBUFFER_BASE &&
+         Args->Format <= D3DDDIFMT_DXVA_RESERVED31);
 
     for (Index = 0; Index < Args->SurfCount; ++Index)
     {
@@ -878,6 +889,21 @@ Ps4D3d9CreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *Args)
             Hr = E_OUTOFMEMORY;
             goto Cleanup;
         }
+        if (Args->Format == D3DDDIFMT_D24S8)
+        {
+            UINT DepthStencilBytes;
+            if (!Ps4D3d9DepthStencilBytes(
+                    Subresource->Layout.RowPitch, Height, TRUE,
+                    &DepthStencilBytes) ||
+                !Ps4D3d9AlignUp(
+                    DepthStencilBytes, PS4D3D9_PAGE_SIZE,
+                    &Subresource->Layout.StorageBytes))
+            {
+                Hr = E_OUTOFMEMORY;
+                goto Cleanup;
+            }
+            Subresource->Layout.SubresourceBytes = DepthStencilBytes;
+        }
         if (TotalBytes > PS4D3D9_MAX_RESOURCE_BYTES -
                          Subresource->Layout.StorageBytes)
         {
@@ -885,7 +911,7 @@ Ps4D3d9CreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *Args)
             goto Cleanup;
         }
         TotalBytes += Subresource->Layout.StorageBytes;
-        if (LinearResource)
+        if (LinearResource || !DisplayPrivate)
         {
             UINT Aligned;
             if (!Ps4D3d9AlignUp(Subresource->Layout.StorageBytes,
@@ -895,8 +921,9 @@ Ps4D3d9CreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *Args)
                 goto Cleanup;
             }
             Linear[Index].Size = Aligned;
-            Allocations[Index].pPrivateDriverData = &Linear[Index];
-            Allocations[Index].PrivateDriverDataSize = sizeof(Linear[Index]);
+            Allocations[Index].pPrivateDriverData = &Linear[Index].Size;
+            Allocations[Index].PrivateDriverDataSize =
+                sizeof(Linear[Index].Size);
         }
         else
         {
@@ -1277,6 +1304,13 @@ Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
             Device->Viewport.MaxZ - Device->Viewport.MinZ;
         Device->VertexConstants[1][3] = Device->Viewport.MinZ;
     }
+    if (Device->VertexShader == NULL)
+    {
+        Device->VertexConstants[2][0] = 1.0f;
+        Device->VertexConstants[2][1] = 1.0f;
+        Device->VertexConstants[2][2] = 1.0f;
+        Device->VertexConstants[2][3] = 1.0f;
+    }
 
     Hr = Ps4D3d9LockAllocation(
         Device, Device->hVertexConstants, FALSE, FALSE, &Vertex);
@@ -1573,6 +1607,9 @@ Ps4D3d9Draw(
         Command->PsSrvs[Index].Flags =
             PS4_3D_SRV_FLAG_SET_DIM(Texture->IsVolume ?
                 PS4_3D_SRV_DIM_3D : PS4_3D_SRV_DIM_2D);
+        if (Texture->Format == D3DDDIFMT_L8)
+            Command->PsSrvs[Index].Flags |=
+                PS4_3D_SRV_FLAG_LUMINANCE;
         if (FAILED(Ps4D3d9AddPatch(Device, Offset,
                 FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
                     Index * sizeof(Command->PsSrvs[0]) +

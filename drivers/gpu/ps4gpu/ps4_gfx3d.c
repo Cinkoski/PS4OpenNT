@@ -3984,6 +3984,12 @@ Ps4WddmBuildSrvDesc(
 
     if (Srv->Width == 0 || Srv->Height == 0 || !Ps4WddmMapImgFormat(Srv->Format, &ImgFmt))
         return;
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_LUMINANCE) != 0UL &&
+        Srv->Format == PS4_3D_FMT_R8_UNORM)
+    {
+        ImgFmt.SelY = ImgFmt.SelX;
+        ImgFmt.SelZ = ImgFmt.SelX;
+    }
 
     if (ImgFmt.BlockCompressed)
     {

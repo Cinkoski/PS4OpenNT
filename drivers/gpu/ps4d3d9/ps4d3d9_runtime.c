@@ -107,6 +107,10 @@ typedef struct _PS4_D3D9_RT_RESOURCE
     D3DTEXTUREFILTERTYPE AutoFilter;
     DWORD Lod;
     HANDLE SharedHandle;
+    VOID *SystemMemory;
+    UINT SystemMemoryPitch;
+    BOOL SystemMemoryLocked;
+    BOOL SystemMemoryReadOnly;
     BOOL ParentOwned;
     volatile LONG BindingReferences;
     volatile LONG OwnsDeviceReference;
@@ -171,6 +175,19 @@ static HRESULT Ps4D3d9CreateSwapChain(
     D3DPRESENT_PARAMETERS *Parameters,
     BOOL ParentOwned,
     PS4_D3D9_RT_SWAPCHAIN **Out);
+static HRESULT WINAPI Ps4D3d9DeviceCreateDepthStencilSurface(
+    IDirect3DDevice9Ex *Iface,
+    UINT Width,
+    UINT Height,
+    D3DFORMAT Format,
+    D3DMULTISAMPLE_TYPE MultiSample,
+    DWORD MultiSampleQuality,
+    BOOL Discard,
+    IDirect3DSurface9 **Surface,
+    HANDLE *SharedHandle);
+static HRESULT WINAPI Ps4D3d9DeviceSetDepthStencil(
+    IDirect3DDevice9Ex *Iface,
+    IDirect3DSurface9 *Surface);
 static ULONG Ps4D3d9ResourceBindAddRef(
     PS4_D3D9_RT_RESOURCE *Resource);
 static ULONG Ps4D3d9ResourceBindRelease(
@@ -516,6 +533,7 @@ Ps4D3d9CreateRuntimeDeviceObject(
     D3DKMT_CREATEDEVICE CreateDevice;
     D3DDDIARG_CREATEDEVICE Ddi;
     PS4_D3D9_RT_SWAPCHAIN *SwapChain = NULL;
+    IDirect3DSurface9 *DepthStencil = NULL;
     typedef HRESULT (WINAPI *CREATE_CALLBACKS_EX2)(
         D3DKMT_HANDLE, D3DKMT_HANDLE, UINT, UINT,
         D3DDDI_DEVICECALLBACKS *, HANDLE *);
@@ -532,7 +550,12 @@ Ps4D3d9CreateRuntimeDeviceObject(
         *Out = NULL;
     if (Adapter != 0 || Type != D3DDEVTYPE_HAL ||
         Parameters == NULL || Out == NULL ||
-        (Flags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 ||
+        !Ps4D3d9CreateFlagsValid(Flags) ||
+        !Ps4D3d9PresentParametersValid(
+            Parameters->Flags, Parameters->Windowed,
+            Parameters->EnableAutoDepthStencil,
+            Parameters->PresentationInterval,
+            Parameters->FullScreen_RefreshRateInHz) ||
         Runtime == NULL || Runtime->DeviceCount >= 64)
         return D3DERR_INVALIDCALL;
     Device = (PS4_D3D9_RUNTIME_DEVICE *)HeapAlloc(
@@ -548,6 +571,8 @@ Ps4D3d9CreateRuntimeDeviceObject(
     Device->Creation.DeviceType = Type;
     Device->Creation.hFocusWindow = FocusWindow;
     Device->Creation.BehaviorFlags = Flags;
+    Device->SoftwareVertexProcessing =
+        (Flags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0;
     Device->MaxFrameLatency = 3;
     Device->Viewport.Width = max(Parameters->BackBufferWidth, 1u);
     Device->Viewport.Height = max(Parameters->BackBufferHeight, 1u);
@@ -655,11 +680,36 @@ Ps4D3d9CreateRuntimeDeviceObject(
         if (FAILED(Hr))
             goto FailSwapchain;
     }
+    if (Parameters->EnableAutoDepthStencil)
+    {
+        Hr = Ps4D3d9DeviceCreateDepthStencilSurface(
+            &Device->IDirect3DDevice9Ex_iface,
+            SwapChain->Parameters.BackBufferWidth,
+            SwapChain->Parameters.BackBufferHeight,
+            Parameters->AutoDepthStencilFormat,
+            Parameters->MultiSampleType,
+            Parameters->MultiSampleQuality,
+            FALSE, &DepthStencil, NULL);
+        if (FAILED(Hr))
+            goto FailSwapchain;
+        Hr = Ps4D3d9DeviceSetDepthStencil(
+            &Device->IDirect3DDevice9Ex_iface, DepthStencil);
+        if (FAILED(Hr))
+            goto FailSwapchain;
+    }
     InterlockedIncrement(&Runtime->DeviceCount);
     *Out = &Device->IDirect3DDevice9Ex_iface;
+    if (DepthStencil != NULL)
+        IDirect3DSurface9_Release(DepthStencil);
     return S_OK;
 
 FailSwapchain:
+    if (DepthStencil != NULL)
+    {
+        (VOID)Ps4D3d9DeviceSetDepthStencil(
+            &Device->IDirect3DDevice9Ex_iface, NULL);
+        IDirect3DSurface9_Release(DepthStencil);
+    }
     IDirect3DSwapChain9Ex_Release(Device->ImplicitSwapChain);
     Device->ImplicitSwapChain = NULL;
 FailDdi:
@@ -726,8 +776,11 @@ Ps4D3d9RuntimeGetAdapterModeCountEx(
     IDirect3D9Ex *Iface, UINT Adapter,
     const D3DDISPLAYMODEFILTER *Filter)
 {
-    (VOID)Iface; (VOID)Filter;
-    return Adapter == 0 ? 1u : 0u;
+    (VOID)Iface;
+    return Adapter == 0 && Filter != NULL &&
+           Filter->Size == sizeof(*Filter) &&
+           (Filter->Format == D3DFMT_X8R8G8B8 ||
+            Filter->Format == D3DFMT_R5G6B5) ? 1u : 0u;
 }
 
 static HRESULT WINAPI
@@ -864,6 +917,7 @@ Ps4D3d9CreateRuntimeResource(
     D3DPOOL Pool,
     UINT Fvf,
     D3DVERTEXELEMENT9 *Unused,
+    BOOL Primary,
     PS4_D3D9_RT_RESOURCE **Out)
 {
     PS4_D3D9_RT_RESOURCE *Resource;
@@ -943,10 +997,7 @@ Ps4D3d9CreateRuntimeResource(
     Args.Flags.VertexBuffer = Kind == PS4_RT_RESOURCE_VERTEX_BUFFER;
     Args.Flags.IndexBuffer = Kind == PS4_RT_RESOURCE_INDEX_BUFFER;
     Args.Flags.Dynamic = (Usage & D3DUSAGE_DYNAMIC) != 0;
-    Args.Flags.Primary = Resource->Kind == PS4_RT_RESOURCE_SURFACE &&
-                         (Usage & D3DUSAGE_RENDERTARGET) != 0 &&
-                         Width == Device->Present.BackBufferWidth &&
-                         Height == Device->Present.BackBufferHeight;
+    Args.Flags.Primary = Primary;
     Args.Rotation = D3DDDI_ROTATION_IDENTITY;
     Args.VidPnSourceId = Device->Runtime->VidPnSourceId;
     Hr = Device->Funcs.pfnCreateResource(
@@ -1214,6 +1265,73 @@ Ps4D3d9ResourceGetType(void *Iface)
 }
 
 static HRESULT
+Ps4D3d9UploadSystemMemory(PS4_D3D9_RT_RESOURCE *Resource)
+{
+    PS4_D3D9_RT_RESOURCE *Owner = Resource->Owner != NULL ?
+        Resource->Owner : Resource;
+    D3DDDIARG_LOCK Lock;
+    UINT BytesPerPixel, Row;
+    BOOL BlockCompressed;
+    HRESULT Hr;
+
+    if (Owner->SystemMemory == NULL)
+        return S_OK;
+    if (Ps4D3d9MapFormat(
+            (D3DDDIFORMAT)Owner->Format,
+            &BytesPerPixel, &BlockCompressed) ==
+            PS4_3D_FMT_UNKNOWN ||
+        BlockCompressed ||
+        Owner->SubresourceCount != 1u ||
+        Owner->Device->Funcs.pfnLock == NULL ||
+        Owner->Device->Funcs.pfnUnlock == NULL)
+        return D3DERR_INVALIDCALL;
+    ZeroMemory(&Lock, sizeof(Lock));
+    Lock.hResource = Owner->hDriverResource;
+    Lock.SubResourceIndex = 0;
+    Hr = Owner->Device->Funcs.pfnLock(
+        Owner->Device->DriverDeviceHandle, &Lock);
+    if (FAILED(Hr))
+        return Hr;
+    for (Row = 0; Row < Owner->Height; ++Row)
+        CopyMemory(
+            (BYTE *)Lock.pSurfData + (SIZE_T)Row * Lock.Pitch,
+            (const BYTE *)Owner->SystemMemory +
+                (SIZE_T)Row * Owner->SystemMemoryPitch,
+            (SIZE_T)Owner->Width * BytesPerPixel);
+    {
+        D3DDDIARG_UNLOCK Unlock = {0};
+        Unlock.hResource = Owner->hDriverResource;
+        Unlock.SubResourceIndex = 0;
+        Hr = Owner->Device->Funcs.pfnUnlock(
+            Owner->Device->DriverDeviceHandle, &Unlock);
+    }
+    return Hr;
+}
+
+static HRESULT
+Ps4D3d9BindSystemMemory(
+    PS4_D3D9_RT_RESOURCE *Resource,
+    HANDLE Memory)
+{
+    UINT BytesPerPixel;
+    BOOL BlockCompressed;
+
+    if (Resource == NULL || Memory == NULL ||
+        Resource->SubresourceCount != 1u ||
+        Resource->Pool != D3DPOOL_SYSTEMMEM ||
+        Ps4D3d9MapFormat(
+            (D3DDDIFORMAT)Resource->Format,
+            &BytesPerPixel, &BlockCompressed) ==
+            PS4_3D_FMT_UNKNOWN ||
+        BlockCompressed ||
+        Resource->Width > UINT_MAX / BytesPerPixel)
+        return D3DERR_INVALIDCALL;
+    Resource->SystemMemory = (VOID *)(ULONG_PTR)Memory;
+    Resource->SystemMemoryPitch = Resource->Width * BytesPerPixel;
+    return Ps4D3d9UploadSystemMemory(Resource);
+}
+
+static HRESULT
 Ps4D3d9ResourceLock(
     PS4_D3D9_RT_RESOURCE *Resource,
     UINT Subresource,
@@ -1222,12 +1340,34 @@ Ps4D3d9ResourceLock(
     UINT *Pitch,
     UINT *SlicePitch)
 {
+    PS4_D3D9_RT_RESOURCE *Owner;
     D3DDDIARG_LOCK Lock;
     HRESULT Hr;
 
     if (Resource == NULL || Subresource >= Resource->SubresourceCount ||
         Data == NULL || Resource->Device->Funcs.pfnLock == NULL)
         return E_INVALIDARG;
+    Owner = Resource->Owner != NULL ? Resource->Owner : Resource;
+    if (Owner->SystemMemory != NULL)
+    {
+        EnterCriticalSection(&Owner->Device->TeardownLock);
+        if (Subresource != 0 || Owner->SystemMemoryLocked)
+        {
+            LeaveCriticalSection(&Owner->Device->TeardownLock);
+            return D3DERR_INVALIDCALL;
+        }
+        Owner->SystemMemoryLocked = TRUE;
+        Owner->SystemMemoryReadOnly =
+            (Flags & D3DLOCK_READONLY) != 0;
+        *Data = Owner->SystemMemory;
+        if (Pitch != NULL)
+            *Pitch = Owner->SystemMemoryPitch;
+        if (SlicePitch != NULL)
+            *SlicePitch = Owner->SystemMemoryPitch *
+                          Owner->Height;
+        LeaveCriticalSection(&Owner->Device->TeardownLock);
+        return S_OK;
+    }
     ZeroMemory(&Lock, sizeof(Lock));
     Lock.hResource = Resource->hDriverResource;
     Lock.SubResourceIndex = Subresource;
@@ -1250,10 +1390,31 @@ Ps4D3d9ResourceLock(
 static HRESULT
 Ps4D3d9ResourceUnlock(PS4_D3D9_RT_RESOURCE *Resource, UINT Subresource)
 {
+    PS4_D3D9_RT_RESOURCE *Owner;
     D3DDDIARG_UNLOCK Unlock;
     if (Resource == NULL || Resource->Device->Funcs.pfnUnlock == NULL ||
         Subresource >= Resource->SubresourceCount)
         return E_INVALIDARG;
+    Owner = Resource->Owner != NULL ? Resource->Owner : Resource;
+    if (Owner->SystemMemory != NULL)
+    {
+        HRESULT Hr = S_OK;
+        EnterCriticalSection(&Owner->Device->TeardownLock);
+        if (Subresource != 0 || !Owner->SystemMemoryLocked)
+        {
+            LeaveCriticalSection(&Owner->Device->TeardownLock);
+            return D3DERR_INVALIDCALL;
+        }
+        if (!Owner->SystemMemoryReadOnly)
+            Hr = Ps4D3d9UploadSystemMemory(Owner);
+        if (SUCCEEDED(Hr))
+        {
+            Owner->SystemMemoryLocked = FALSE;
+            Owner->SystemMemoryReadOnly = FALSE;
+        }
+        LeaveCriticalSection(&Owner->Device->TeardownLock);
+        return Hr;
+    }
     ZeroMemory(&Unlock, sizeof(Unlock));
     Unlock.hResource = Resource->hDriverResource;
     Unlock.SubResourceIndex = Subresource;
@@ -1325,12 +1486,35 @@ Ps4D3d9SurfaceLockRect(
 {
     PS4_D3D9_RT_RESOURCE *Resource = (PS4_D3D9_RT_RESOURCE *)Iface;
     HRESULT Hr;
-    (VOID)Rect;
-    if (Locked == NULL || Rect != NULL)
+    UINT BytesPerPixel, LevelWidth, LevelHeight;
+    BOOL BlockCompressed;
+    if (Locked == NULL)
         return D3DERR_INVALIDCALL;
     Hr = Ps4D3d9ResourceLock(
         Resource, Resource->Subresource, Flags,
         (void **)&Locked->pBits, (UINT *)&Locked->Pitch, NULL);
+    if (SUCCEEDED(Hr) && Rect != NULL)
+    {
+        LevelWidth = max(Resource->Width >> Resource->Subresource, 1u);
+        LevelHeight = max(Resource->Height >> Resource->Subresource, 1u);
+        if (Rect->left < 0 || Rect->top < 0 ||
+            Rect->right > (LONG)LevelWidth ||
+            Rect->bottom > (LONG)LevelHeight ||
+            Ps4D3d9MapFormat(
+                (D3DDDIFORMAT)Resource->Format,
+                &BytesPerPixel, &BlockCompressed) ==
+                PS4_3D_FMT_UNKNOWN ||
+            BlockCompressed)
+        {
+            (VOID)Ps4D3d9ResourceUnlock(
+                Resource, Resource->Subresource);
+            return D3DERR_INVALIDCALL;
+        }
+        Locked->pBits =
+            (BYTE *)Locked->pBits +
+            (SIZE_T)Rect->top * (SIZE_T)Locked->Pitch +
+            (SIZE_T)Rect->left * BytesPerPixel;
+    }
     return Hr;
 }
 
@@ -1510,11 +1694,36 @@ Ps4D3d9TextureLockRect(
     DWORD Flags)
 {
     PS4_D3D9_RT_RESOURCE *Resource = (PS4_D3D9_RT_RESOURCE *)Iface;
-    if (Locked == NULL || Rect != NULL || Level >= Resource->SubresourceCount)
+    HRESULT Hr;
+    UINT BytesPerPixel, LevelWidth, LevelHeight;
+    BOOL BlockCompressed;
+    if (Locked == NULL || Level >= Resource->SubresourceCount)
         return D3DERR_INVALIDCALL;
-    return Ps4D3d9ResourceLock(
+    Hr = Ps4D3d9ResourceLock(
         Resource, Level, Flags, (void **)&Locked->pBits,
         (UINT *)&Locked->Pitch, NULL);
+    if (SUCCEEDED(Hr) && Rect != NULL)
+    {
+        LevelWidth = max(Resource->Width >> Level, 1u);
+        LevelHeight = max(Resource->Height >> Level, 1u);
+        if (Rect->left < 0 || Rect->top < 0 ||
+            Rect->right > (LONG)LevelWidth ||
+            Rect->bottom > (LONG)LevelHeight ||
+            Ps4D3d9MapFormat(
+                (D3DDDIFORMAT)Resource->Format,
+                &BytesPerPixel, &BlockCompressed) ==
+                PS4_3D_FMT_UNKNOWN ||
+            BlockCompressed)
+        {
+            (VOID)Ps4D3d9ResourceUnlock(Resource, Level);
+            return D3DERR_INVALIDCALL;
+        }
+        Locked->pBits =
+            (BYTE *)Locked->pBits +
+            (SIZE_T)Rect->top * (SIZE_T)Locked->Pitch +
+            (SIZE_T)Rect->left * BytesPerPixel;
+    }
+    return Hr;
 }
 
 static HRESULT WINAPI
@@ -2229,7 +2438,8 @@ Ps4D3d9SwapChainQueryInterface(
         return E_POINTER;
     if (IsEqualGUID(Iid, &IID_IUnknown) ||
         IsEqualGUID(Iid, &IID_IDirect3DSwapChain9) ||
-        IsEqualGUID(Iid, &IID_IDirect3DSwapChain9Ex))
+        (SwapChain->Device->Runtime->Extended &&
+         IsEqualGUID(Iid, &IID_IDirect3DSwapChain9Ex)))
     {
         InterlockedIncrement(&SwapChain->References);
         *Out = Iface;
@@ -2416,8 +2626,10 @@ Ps4D3d9SwapChainGetDisplayModeEx(
     D3DDISPLAYMODE Display;
     HRESULT Hr = Ps4D3d9GetDisplayMode(
         SwapChain->Device->Runtime, &Display);
-    if (FAILED(Hr) || Mode == NULL || Mode->Size != sizeof(*Mode))
+    if (FAILED(Hr))
         return Hr;
+    if (Mode == NULL || Mode->Size != sizeof(*Mode))
+        return D3DERR_INVALIDCALL;
     Mode->Width = Display.Width;
     Mode->Height = Display.Height;
     Mode->RefreshRate = Display.RefreshRate;
@@ -2513,7 +2725,7 @@ Ps4D3d9CreateSwapChain(
         Device, PS4_RT_RESOURCE_SURFACE, D3DRTYPE_SURFACE,
         Width, Height, 1, 1, D3DUSAGE_RENDERTARGET,
         SwapChain->Parameters.BackBufferFormat, D3DPOOL_DEFAULT,
-        0, NULL, &SwapChain->BackBuffer);
+        0, NULL, ParentOwned, &SwapChain->BackBuffer);
     if (FAILED(Hr))
     {
         HeapFree(GetProcessHeap(), 0, SwapChain);
@@ -2544,7 +2756,8 @@ Ps4D3d9DeviceQueryInterface(
         return E_POINTER;
     if (IsEqualGUID(Iid, &IID_IUnknown) ||
         IsEqualGUID(Iid, &IID_IDirect3DDevice9) ||
-        IsEqualGUID(Iid, &IID_IDirect3DDevice9Ex))
+        (Device->Runtime->Extended &&
+         IsEqualGUID(Iid, &IID_IDirect3DDevice9Ex)))
     {
         InterlockedIncrement(&Device->References);
         *Out = Iface;
@@ -3011,14 +3224,24 @@ Ps4D3d9DeviceCreateTexture(
     HANDLE *SharedHandle)
 {
     PS4_D3D9_RT_RESOURCE *Resource;
+    UINT BytesPerPixel;
+    BOOL BlockCompressed;
+    VOID *SystemMemory = NULL;
     HRESULT Hr;
     if (Texture == NULL)
         return E_POINTER;
     *Texture = NULL;
-    if (SharedHandle != NULL)
+    if (SharedHandle != NULL && *SharedHandle != NULL)
     {
-        *SharedHandle = NULL;
-        return D3DERR_NOTAVAILABLE;
+        if (Pool != D3DPOOL_SYSTEMMEM || Levels != 1 ||
+            Ps4D3d9MapFormat(
+                (D3DDDIFORMAT)Format,
+                &BytesPerPixel, &BlockCompressed) ==
+                PS4_3D_FMT_UNKNOWN ||
+            BlockCompressed ||
+            Width > UINT_MAX / BytesPerPixel)
+            return D3DERR_INVALIDCALL;
+        SystemMemory = (VOID *)(ULONG_PTR)*SharedHandle;
     }
     if (Levels == 0)
         Levels = 1;
@@ -3028,9 +3251,21 @@ Ps4D3d9DeviceCreateTexture(
         Ps4D3d9RuntimeDeviceFrom(Iface),
         PS4_RT_RESOURCE_TEXTURE, D3DRTYPE_TEXTURE,
         Width, Height, 1, Levels, Usage, Format, Pool,
-        0, NULL, &Resource);
+        0, NULL, FALSE, &Resource);
     if (SUCCEEDED(Hr))
+    {
+        Resource->SystemMemory = SystemMemory;
+        Resource->SystemMemoryPitch =
+            Width * (SystemMemory != NULL ? BytesPerPixel : 0u);
+        if (SystemMemory != NULL)
+            Hr = Ps4D3d9UploadSystemMemory(Resource);
+        if (FAILED(Hr))
+        {
+            Ps4D3d9ResourceRelease(Resource);
+            return Hr;
+        }
         *Texture = (IDirect3DTexture9 *)Resource;
+    }
     return Hr;
 }
 
@@ -3050,15 +3285,12 @@ Ps4D3d9DeviceCreateVertexBuffer(
         return E_POINTER;
     *Buffer = NULL;
     if (SharedHandle != NULL)
-    {
-        *SharedHandle = NULL;
         return D3DERR_NOTAVAILABLE;
-    }
     Hr = Ps4D3d9CreateRuntimeResource(
         Ps4D3d9RuntimeDeviceFrom(Iface),
         PS4_RT_RESOURCE_VERTEX_BUFFER, D3DRTYPE_VERTEXBUFFER,
         Length, 1, 1, 1, Usage, D3DFMT_VERTEXDATA, Pool,
-        Fvf, NULL, &Resource);
+        Fvf, NULL, FALSE, &Resource);
     if (SUCCEEDED(Hr))
         *Buffer = (IDirect3DVertexBuffer9 *)Resource;
     return Hr;
@@ -3080,17 +3312,14 @@ Ps4D3d9DeviceCreateIndexBuffer(
         return E_POINTER;
     *Buffer = NULL;
     if (SharedHandle != NULL)
-    {
-        *SharedHandle = NULL;
         return D3DERR_NOTAVAILABLE;
-    }
     if (Format != D3DFMT_INDEX16 && Format != D3DFMT_INDEX32)
         return D3DERR_INVALIDCALL;
     Hr = Ps4D3d9CreateRuntimeResource(
         Ps4D3d9RuntimeDeviceFrom(Iface),
         PS4_RT_RESOURCE_INDEX_BUFFER, D3DRTYPE_INDEXBUFFER,
         Length, 1, 1, 1, Usage, Format, Pool,
-        0, NULL, &Resource);
+        0, NULL, FALSE, &Resource);
     if (SUCCEEDED(Hr))
         *Buffer = (IDirect3DIndexBuffer9 *)Resource;
     return Hr;
@@ -3111,7 +3340,7 @@ Ps4D3d9DeviceCreateSurface(
     Hr = Ps4D3d9CreateRuntimeResource(
         Device, PS4_RT_RESOURCE_SURFACE, D3DRTYPE_SURFACE,
         Width, Height, 1, 1, Usage, Format, Pool,
-        0, NULL, &Resource);
+        0, NULL, FALSE, &Resource);
     if (SUCCEEDED(Hr))
         *Surface = (IDirect3DSurface9 *)Resource;
     return Hr;
@@ -3134,10 +3363,7 @@ Ps4D3d9DeviceCreateRenderTarget(
         return E_POINTER;
     *Surface = NULL;
     if (SharedHandle != NULL)
-    {
-        *SharedHandle = NULL;
         return D3DERR_NOTAVAILABLE;
-    }
     if (MultiSample != D3DMULTISAMPLE_NONE || MultiSampleQuality != 0)
         return D3DERR_NOTAVAILABLE;
     return Ps4D3d9DeviceCreateSurface(
@@ -3163,10 +3389,7 @@ Ps4D3d9DeviceCreateDepthStencilSurface(
         return E_POINTER;
     *Surface = NULL;
     if (SharedHandle != NULL)
-    {
-        *SharedHandle = NULL;
         return D3DERR_NOTAVAILABLE;
-    }
     if (MultiSample != D3DMULTISAMPLE_NONE || MultiSampleQuality != 0)
         return D3DERR_NOTAVAILABLE;
     return Ps4D3d9DeviceCreateSurface(
@@ -3188,14 +3411,20 @@ Ps4D3d9DeviceCreateOffscreenPlainSurface(
     if (Surface == NULL)
         return E_POINTER;
     *Surface = NULL;
-    if (SharedHandle != NULL)
-    {
-        *SharedHandle = NULL;
-        return D3DERR_NOTAVAILABLE;
-    }
-    return Ps4D3d9DeviceCreateSurface(
+    HRESULT Hr = Ps4D3d9DeviceCreateSurface(
         Ps4D3d9RuntimeDeviceFrom(Iface),
         Width, Height, Format, 0, Pool, Surface);
+    if (SUCCEEDED(Hr) && SharedHandle != NULL && *SharedHandle != NULL)
+    {
+        Hr = Ps4D3d9BindSystemMemory(
+            (PS4_D3D9_RT_RESOURCE *)*Surface, *SharedHandle);
+        if (FAILED(Hr))
+        {
+            IDirect3DSurface9_Release(*Surface);
+            *Surface = NULL;
+        }
+    }
+    return Hr;
 }
 
 static HRESULT
@@ -3298,10 +3527,24 @@ Ps4D3d9DeviceGetRenderTargetData(
 {
     PS4_D3D9_RUNTIME_DEVICE *Device =
         Ps4D3d9RuntimeDeviceFrom(Iface);
-    HRESULT Hr = Ps4D3d9DeviceCopySurface(
-        Device,
-        (PS4_D3D9_RT_RESOURCE *)RenderTarget, NULL,
-        (PS4_D3D9_RT_RESOURCE *)Destination, NULL, FALSE);
+    PS4_D3D9_RT_RESOURCE *Source =
+        (PS4_D3D9_RT_RESOURCE *)RenderTarget;
+    PS4_D3D9_RT_RESOURCE *Target =
+        (PS4_D3D9_RT_RESOURCE *)Destination;
+    HRESULT Hr;
+
+    if (Source == NULL || Target == NULL ||
+        Source->Device != Device || Target->Device != Device ||
+        Source->Kind != PS4_RT_RESOURCE_SURFACE ||
+        Target->Kind != PS4_RT_RESOURCE_SURFACE ||
+        (Source->Usage & D3DUSAGE_RENDERTARGET) == 0 ||
+        Target->Pool != D3DPOOL_SYSTEMMEM ||
+        Source->Width != Target->Width ||
+        Source->Height != Target->Height ||
+        Source->Format != Target->Format)
+        return D3DERR_INVALIDCALL;
+    Hr = Ps4D3d9DeviceCopySurface(
+        Device, Source, NULL, Target, NULL, FALSE);
     if (FAILED(Hr))
         return Hr;
     return Ps4D3d9Flush(Device->DriverDevice);
@@ -3330,13 +3573,45 @@ Ps4D3d9DeviceStretchRect(
     const RECT *DestinationRect,
     D3DTEXTUREFILTERTYPE Filter)
 {
+    PS4_D3D9_RUNTIME_DEVICE *Device =
+        Ps4D3d9RuntimeDeviceFrom(Iface);
+    PS4_D3D9_RT_RESOURCE *Src =
+        (PS4_D3D9_RT_RESOURCE *)Source;
+    PS4_D3D9_RT_RESOURCE *Dst =
+        (PS4_D3D9_RT_RESOURCE *)Destination;
+    BOOL SrcDepth, DstDepth;
+
     if (Filter != D3DTEXF_NONE && Filter != D3DTEXF_POINT &&
         Filter != D3DTEXF_LINEAR)
         return D3DERR_INVALIDCALL;
+    if (Src == NULL || Dst == NULL ||
+        Src->Device != Device || Dst->Device != Device ||
+        Src->Format != Dst->Format)
+        return D3DERR_INVALIDCALL;
+    SrcDepth = (Src->Usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    DstDepth = (Dst->Usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    if (SrcDepth || DstDepth)
+    {
+        if (!SrcDepth || !DstDepth || Filter != D3DTEXF_NONE ||
+            (SourceRect != NULL &&
+             (SourceRect->left != 0 || SourceRect->top != 0 ||
+              SourceRect->right != (LONG)Src->Width ||
+              SourceRect->bottom != (LONG)Src->Height)) ||
+            (DestinationRect != NULL &&
+             (DestinationRect->left != 0 ||
+              DestinationRect->top != 0 ||
+              DestinationRect->right != (LONG)Dst->Width ||
+              DestinationRect->bottom != (LONG)Dst->Height)))
+            return D3DERR_INVALIDCALL;
+    }
+    else if ((Src->Usage & D3DUSAGE_RENDERTARGET) == 0 ||
+             ((Dst->Usage & D3DUSAGE_RENDERTARGET) == 0 &&
+              Dst->Pool != D3DPOOL_SYSTEMMEM))
+    {
+        return D3DERR_INVALIDCALL;
+    }
     return Ps4D3d9DeviceCopySurface(
-        Ps4D3d9RuntimeDeviceFrom(Iface),
-        (PS4_D3D9_RT_RESOURCE *)Source, SourceRect,
-        (PS4_D3D9_RT_RESOURCE *)Destination, DestinationRect,
+        Device, Src, SourceRect, Dst, DestinationRect,
         Filter == D3DTEXF_LINEAR);
 }
 
@@ -3530,7 +3805,7 @@ Ps4D3d9DeviceClear(
     PS4_D3D9_RUNTIME_DEVICE *Device =
         Ps4D3d9RuntimeDeviceFrom(Iface);
     D3DDDIARG_CLEAR Args;
-    if (Device->Funcs.pfnClear == NULL || !Device->InScene)
+    if (Device->Funcs.pfnClear == NULL)
         return D3DERR_INVALIDCALL;
     ZeroMemory(&Args, sizeof(Args));
     Args.Flags = Flags;
@@ -3786,9 +4061,17 @@ static HRESULT WINAPI
 Ps4D3d9DeviceSetSoftwareVertexProcessing(
     IDirect3DDevice9Ex *Iface, BOOL Software)
 {
-    if (Software)
+    PS4_D3D9_RUNTIME_DEVICE *Device =
+        Ps4D3d9RuntimeDeviceFrom(Iface);
+    DWORD Flags = Device->Creation.BehaviorFlags;
+
+    if (Software && !(Flags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) &&
+        !(Flags & D3DCREATE_MIXED_VERTEXPROCESSING))
         return D3DERR_INVALIDCALL;
-    Ps4D3d9RuntimeDeviceFrom(Iface)->SoftwareVertexProcessing = FALSE;
+    if (!Software && !(Flags & D3DCREATE_HARDWARE_VERTEXPROCESSING) &&
+        !(Flags & D3DCREATE_MIXED_VERTEXPROCESSING))
+        return D3DERR_INVALIDCALL;
+    Device->SoftwareVertexProcessing = Software;
     return S_OK;
 }
 
@@ -4075,8 +4358,8 @@ Ps4D3d9BytecodeSize(const DWORD *Bytecode)
             Length = 1u + ((Token & D3DSI_COMMENTSIZE_MASK) >>
                             D3DSI_COMMENTSIZE_SHIFT);
         else
-            Length = (Token & D3DSI_INSTLENGTH_MASK) >>
-                     D3DSI_INSTLENGTH_SHIFT;
+            Length = 1u + ((Token & D3DSI_INSTLENGTH_MASK) >>
+                           D3DSI_INSTLENGTH_SHIFT);
         if (Length == 0 || Length > PS4D3D9_MAX_SHADER_DWORDS - Position)
             return 0;
         Position += Length;
@@ -5097,7 +5380,8 @@ Ps4D3d9DeviceCreateOffscreenPlainSurfaceEx(
     UINT Width, UINT Height, D3DFORMAT Format, D3DPOOL Pool,
     IDirect3DSurface9 **Surface, HANDLE *SharedHandle, DWORD Usage)
 {
-    (VOID)Usage;
+    if ((Usage & ~D3DUSAGE_RESTRICTED_CONTENT) != 0)
+        return D3DERR_INVALIDCALL;
     return Ps4D3d9DeviceCreateOffscreenPlainSurface(
         Iface, Width, Height, Format, Pool, Surface, SharedHandle);
 }
@@ -5109,10 +5393,21 @@ Ps4D3d9DeviceCreateDepthStencilSurfaceEx(
     D3DMULTISAMPLE_TYPE MultiSample, DWORD Quality, BOOL Discard,
     IDirect3DSurface9 **Surface, HANDLE *SharedHandle, DWORD Usage)
 {
-    (VOID)Usage;
-    return Ps4D3d9DeviceCreateDepthStencilSurface(
-        Iface, Width, Height, Format, MultiSample, Quality,
-        Discard, Surface, SharedHandle);
+    (VOID)Discard;
+    if (Surface == NULL)
+        return E_POINTER;
+    if ((Usage & ~D3DUSAGE_RESTRICTED_CONTENT) != 0)
+        return D3DERR_INVALIDCALL;
+    *Surface = NULL;
+    if (SharedHandle != NULL)
+        return D3DERR_NOTAVAILABLE;
+    if (MultiSample != D3DMULTISAMPLE_NONE || Quality != 0)
+        return D3DERR_NOTAVAILABLE;
+    return Ps4D3d9DeviceCreateSurface(
+        Ps4D3d9RuntimeDeviceFrom(Iface),
+        Width, Height, Format,
+        D3DUSAGE_DEPTHSTENCIL | Usage,
+        D3DPOOL_DEFAULT, Surface);
 }
 
 static struct IDirect3DDevice9ExVtbl Ps4D3d9DeviceVtbl =
