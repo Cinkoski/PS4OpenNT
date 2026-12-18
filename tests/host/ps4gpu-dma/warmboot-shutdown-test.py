@@ -13,6 +13,46 @@ parser.add_argument("--cc", required=True)
 args = parser.parse_args()
 source = (args.root / "ntos/po/poshutdown.c").read_text()
 restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
+sleep = (args.root / "ntos/po/sleep.c").read_text()
+power = (args.root / "ntos/po/posystem.c").read_text()
+
+sleep_level = re.search(
+    r"^static\nNTSTATUS\nPopSleepSendToLevel\(.*?^\}", sleep, re.M | re.S
+)
+if not sleep_level:
+    raise RuntimeError("Could not extract S5 device-level wait")
+level = sleep_level.group()
+if "Traverse->SystemState == PowerSystemShutdown" not in level:
+    raise RuntimeError("S5 device power wait is not scoped to terminal shutdown")
+if "STATUS_IO_TIMEOUT" not in level or "WaitTimeout" not in level:
+    raise RuntimeError("S5 device power wait cannot time out")
+
+sleep_devices = re.search(
+    r"^static\nNTSTATUS\nPopSleepSendDevices\(.*?^\}", sleep, re.M | re.S
+)
+if not sleep_devices:
+    raise RuntimeError("Could not extract S5 device traversal")
+devices = sleep_devices.group()
+if "ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG)" not in devices:
+    raise RuntimeError("Timed S5 traversal still uses a stack-owned completion context")
+if "Status != STATUS_IO_TIMEOUT && AllocatedTraverse" not in devices:
+    raise RuntimeError("Timed-out S5 traversal frees memory owned by pending completions")
+
+ask_context = re.search(
+    r"^typedef struct _POP_ASK_DEVICE_CONTEXT.*?PPOP_ASK_DEVICE_CONTEXT;",
+    power,
+    re.M | re.S,
+)
+if not ask_context:
+    raise RuntimeError("Could not extract system power completion context")
+ask_device = re.search(r"^static\nNTSTATUS\nPopAskDevice\(.*?^\}", power, re.M | re.S)
+if not ask_device:
+    raise RuntimeError("Could not extract system power device request")
+ask = ask_device.group()
+if "ExAllocatePoolWithTag(NonPagedPool" not in ask:
+    raise RuntimeError("System power request still stores terminal completion state on the stack")
+if "WaitStatus == STATUS_TIMEOUT" not in ask or "STATUS_IO_TIMEOUT" not in ask:
+    raise RuntimeError("System power request cannot time out")
 
 fixture = r"""
 #include <assert.h>
@@ -30,6 +70,7 @@ typedef void VOID, *PVOID;
 #define TRUE 1
 #define STATUS_SUCCESS 0
 #define STATUS_NOT_SUPPORTED (-1)
+#define STATUS_IO_TIMEOUT (-6)
 #define NT_SUCCESS(status) ((status) >= 0)
 #define NTAPI
 #define _In_
@@ -175,6 +216,10 @@ int main(void)
     VolumeStatus = 0;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
     assert(HandoffStatus == DeviceStatus);
+    DeviceStatus = STATUS_IO_TIMEOUT;
+    RunShutdown(PowerActionShutdownReset, WarmRestart);
+    assert(HandoffStatus == STATUS_SUCCESS);
+    DeviceStatus = 0;
     PopQuiesceWarmRestart = NULL;
     ExpectQuiesce = FALSE;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
@@ -204,6 +249,356 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "warmboot-shutdown.c"
     binary = path.with_suffix("")
     path.write_text(fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+level_fixture = r"""
+#include <assert.h>
+#include <stddef.h>
+
+typedef int BOOLEAN, LONG, NTSTATUS, ULONG, SYSTEM_POWER_STATE;
+typedef void VOID, *PVOID;
+typedef struct { long long QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
+typedef struct { int Signaled; } KEVENT, *PKEVENT;
+typedef NTSTATUS (*PDEVICE_TRAVERSE_CALLBACK)(PVOID, PVOID);
+typedef struct _POP_SLEEP_TRAVERSE
+{
+    SYSTEM_POWER_STATE SystemState;
+    ULONG Level;
+    NTSTATUS Status;
+    volatile LONG Pending;
+    KEVENT Event;
+} POP_SLEEP_TRAVERSE, *PPOP_SLEEP_TRAVERSE;
+typedef struct _DEVICETREE_TRAVERSE_CONTEXT
+{
+    PPOP_SLEEP_TRAVERSE Traverse;
+} DEVICETREE_TRAVERSE_CONTEXT;
+
+#define FALSE 0
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 1
+#define STATUS_IO_TIMEOUT (-6)
+#define Executive 0
+#define KernelMode 0
+#define _In_
+#define _Inout_
+#define POP_SHUTDOWN_DEVICE_TIMEOUT_100NS (10LL * 1000 * 10000LL)
+#define DPRINT1(...) ConsumeDebug(__VA_ARGS__)
+
+enum
+{
+    PowerSystemWorking,
+    PowerSystemSleeping1,
+    PowerSystemSleeping2,
+    PowerSystemSleeping3,
+    PowerSystemHibernate,
+    PowerSystemShutdown
+};
+
+static PVOID IopRootDeviceNode;
+static NTSTATUS WaitStatus;
+static BOOLEAN WaitCalled, WaitTimed;
+static long long WaitTicks;
+
+static VOID ConsumeDebug(const char *Format, ...)
+{
+    (void)Format;
+}
+
+static LONG InterlockedIncrement(volatile LONG *Value)
+{
+    return ++*Value;
+}
+
+static LONG InterlockedDecrement(volatile LONG *Value)
+{
+    return --*Value;
+}
+
+static LONG InterlockedCompareExchange(volatile LONG *Value, LONG Exchange, LONG Comparand)
+{
+    LONG Old = *Value;
+    if (Old == Comparand)
+        *Value = Exchange;
+    return Old;
+}
+
+static VOID KeClearEvent(PKEVENT Event)
+{
+    Event->Signaled = 0;
+}
+
+static NTSTATUS KeWaitForSingleObject(PVOID Object, int WaitReason, int Mode,
+                                      BOOLEAN Alertable, PLARGE_INTEGER Timeout)
+{
+    (void)Object;
+    (void)WaitReason;
+    (void)Mode;
+    (void)Alertable;
+    WaitCalled = 1;
+    WaitTimed = Timeout != 0;
+    WaitTicks = WaitTimed ? Timeout->QuadPart : 0;
+    return WaitStatus;
+}
+
+static NTSTATUS PopSleepDeviceTraverse(PVOID Node, PVOID Context)
+{
+    (void)Node;
+    (void)Context;
+    return STATUS_SUCCESS;
+}
+
+static VOID IopInitDeviceTreeTraverseContext(
+    DEVICETREE_TRAVERSE_CONTEXT *Context,
+    PVOID Root,
+    PDEVICE_TRAVERSE_CALLBACK Callback,
+    PVOID UserContext)
+{
+    (void)Root;
+    (void)Callback;
+    Context->Traverse = UserContext;
+}
+
+static VOID IopTraverseDeviceTree(DEVICETREE_TRAVERSE_CONTEXT *Context)
+{
+    InterlockedIncrement(&Context->Traverse->Pending);
+}
+
+""" + level + r"""
+
+int main(void)
+{
+    POP_SLEEP_TRAVERSE Traverse = {0};
+
+    Traverse.SystemState = PowerSystemShutdown;
+    WaitStatus = STATUS_TIMEOUT;
+    assert(PopSleepSendToLevel(&Traverse, 7) == STATUS_IO_TIMEOUT);
+    assert(WaitCalled && WaitTimed);
+    assert(WaitTicks == -POP_SHUTDOWN_DEVICE_TIMEOUT_100NS);
+
+    WaitCalled = WaitTimed = 0;
+    Traverse.SystemState = PowerSystemSleeping3;
+    WaitStatus = STATUS_SUCCESS;
+    assert(PopSleepSendToLevel(&Traverse, 6) == STATUS_SUCCESS);
+    assert(WaitCalled && !WaitTimed);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "shutdown-power-timeout.c"
+    binary = path.with_suffix("")
+    path.write_text(level_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+ask_fixture = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef int BOOLEAN, LONG, NTSTATUS, POWER_ACTION, SYSTEM_POWER_STATE;
+typedef unsigned char UCHAR;
+typedef unsigned long ULONG;
+typedef void VOID, *PVOID;
+typedef struct { long long QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
+typedef struct { int Signaled; } KEVENT, *PKEVENT;
+typedef struct { NTSTATUS Status; ULONG Information; } IO_STATUS_BLOCK;
+typedef struct { PVOID Unused; } DEVICE_OBJECT, *PDEVICE_OBJECT;
+typedef struct
+{
+    UCHAR MajorFunction;
+    UCHAR MinorFunction;
+    struct
+    {
+        struct
+        {
+            ULONG Type;
+            union { SYSTEM_POWER_STATE SystemState; } State;
+            POWER_ACTION ShutdownType;
+        } Power;
+    } Parameters;
+} IO_STACK_LOCATION, *PIO_STACK_LOCATION;
+typedef struct _IRP
+{
+    IO_STACK_LOCATION Stack;
+} IRP, *PIRP;
+
+#define FALSE 0
+#define TRUE 1
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 1
+#define STATUS_PENDING 3
+#define STATUS_INSUFFICIENT_RESOURCES (-1)
+#define STATUS_IO_TIMEOUT (-6)
+#define IRP_MJ_FLUSH_BUFFERS 0x1b
+#define IRP_MJ_POWER 0x16
+#define IRP_MN_SET_POWER 2
+#define SystemPowerState 1
+#define NonPagedPool 0
+#define NotificationEvent 0
+#define Executive 0
+#define KernelMode 0
+#define _In_
+#define PAGED_CODE() ((void)0)
+#define POP_ASK_DEVICE_TAG 0x61506f50UL
+#define POP_SYSTEM_POWER_TIMEOUT_100NS (10LL * 1000 * 10000LL)
+#define DPRINT1(...) ((void)0)
+
+enum
+{
+    PowerSystemWorking,
+    PowerSystemSleeping1,
+    PowerSystemSleeping2,
+    PowerSystemSleeping3,
+    PowerSystemHibernate,
+    PowerSystemShutdown
+};
+enum
+{
+    PowerActionShutdownOff = 5
+};
+
+""" + ask_context.group() + r"""
+
+static NTSTATUS DriverStatus;
+static NTSTATUS WaitStatus;
+static NTSTATUS CompletionStatus;
+static BOOLEAN WaitCalled, WaitTimed;
+static long long WaitTicks;
+static ULONG PoolAllocations, PoolFrees, Dereferences;
+static PVOID LastAllocation;
+static PKEVENT LastEvent;
+static IO_STATUS_BLOCK *LastIoStatus;
+static IRP PendingIrp;
+
+static PDEVICE_OBJECT IoGetAttachedDeviceReference(PDEVICE_OBJECT DeviceObject)
+{
+    return DeviceObject;
+}
+
+static VOID ObDereferenceObject(PVOID Object)
+{
+    (void)Object;
+    Dereferences++;
+}
+
+static PVOID ExAllocatePoolWithTag(int PoolType, ULONG Size, ULONG Tag)
+{
+    (void)PoolType;
+    (void)Tag;
+    PoolAllocations++;
+    LastAllocation = malloc(Size);
+    return LastAllocation;
+}
+
+static VOID ExFreePoolWithTag(PVOID Pointer, ULONG Tag)
+{
+    (void)Tag;
+    PoolFrees++;
+    free(Pointer);
+}
+
+static VOID KeInitializeEvent(PKEVENT Event, int Type, BOOLEAN State)
+{
+    (void)Type;
+    Event->Signaled = State;
+}
+
+static PIRP IoBuildSynchronousFsdRequest(
+    ULONG MajorFunction,
+    PDEVICE_OBJECT DeviceObject,
+    PVOID Buffer,
+    ULONG Length,
+    PLARGE_INTEGER StartingOffset,
+    PKEVENT Event,
+    IO_STATUS_BLOCK *IoStatus)
+{
+    (void)MajorFunction;
+    (void)DeviceObject;
+    (void)Buffer;
+    (void)Length;
+    (void)StartingOffset;
+    LastEvent = Event;
+    LastIoStatus = IoStatus;
+    return &PendingIrp;
+}
+
+static PIO_STACK_LOCATION IoGetNextIrpStackLocation(PIRP Irp)
+{
+    return &Irp->Stack;
+}
+
+static NTSTATUS IoCallDriver(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    (void)DeviceObject;
+    (void)Irp;
+    return DriverStatus;
+}
+
+static NTSTATUS KeWaitForSingleObject(PVOID Object, int WaitReason, int Mode,
+                                      BOOLEAN Alertable, PLARGE_INTEGER Timeout)
+{
+    (void)Object;
+    (void)WaitReason;
+    (void)Mode;
+    (void)Alertable;
+    WaitCalled = TRUE;
+    WaitTimed = Timeout != NULL;
+    WaitTicks = WaitTimed ? Timeout->QuadPart : 0;
+    if (WaitStatus == STATUS_SUCCESS)
+        LastIoStatus->Status = CompletionStatus;
+    return WaitStatus;
+}
+
+""" + ask + r"""
+
+int main(void)
+{
+    DEVICE_OBJECT Device = {0};
+
+    DriverStatus = STATUS_PENDING;
+    WaitStatus = STATUS_TIMEOUT;
+    assert(PopAskDevice(&Device,
+                        IRP_MN_SET_POWER,
+                        PowerSystemShutdown,
+                        PowerActionShutdownOff) == STATUS_IO_TIMEOUT);
+    assert(WaitCalled && WaitTimed);
+    assert(WaitTicks == -POP_SYSTEM_POWER_TIMEOUT_100NS);
+    assert(PoolAllocations == 1 && PoolFrees == 0 && Dereferences == 0);
+    assert(LastEvent != NULL && LastIoStatus != NULL);
+    LastIoStatus->Status = STATUS_SUCCESS;
+    free(LastAllocation);
+
+    WaitCalled = WaitTimed = FALSE;
+    PoolAllocations = PoolFrees = Dereferences = 0;
+    WaitStatus = STATUS_SUCCESS;
+    CompletionStatus = STATUS_SUCCESS;
+    assert(PopAskDevice(&Device,
+                        IRP_MN_SET_POWER,
+                        PowerSystemShutdown,
+                        PowerActionShutdownOff) == STATUS_SUCCESS);
+    assert(WaitTimed);
+    assert(PoolAllocations == 1 && PoolFrees == 1 && Dereferences == 1);
+
+    WaitCalled = WaitTimed = FALSE;
+    PoolAllocations = PoolFrees = Dereferences = 0;
+    assert(PopAskDevice(&Device,
+                        IRP_MN_SET_POWER,
+                        PowerSystemSleeping3,
+                        PowerActionShutdownOff) == STATUS_SUCCESS);
+    assert(WaitCalled && !WaitTimed);
+    assert(PoolAllocations == 0 && PoolFrees == 0 && Dereferences == 1);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "shutdown-system-power-timeout.c"
+    binary = path.with_suffix("")
+    path.write_text(ask_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

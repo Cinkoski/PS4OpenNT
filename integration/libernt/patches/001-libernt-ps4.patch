@@ -20980,7 +20980,7 @@ index 52982e79a61..4113ac9664c 100644
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/thrdini.c
      ${REACTOS_SOURCE_DIR}/ntos/ps/amd64/psarchctx.c
 diff --git a/ntos/po/poshutdown.c b/ntos/po/poshutdown.c
-index cff8ed31dba..0615ce4b5d9 100644
+index cff8ed31dba..715db8e65ce 100644
 --- a/ntos/po/poshutdown.c
 +++ b/ntos/po/poshutdown.c
 @@ -23,9 +23,13 @@ typedef struct _POP_SHUTDOWN_WAIT_ENTRY
@@ -21028,12 +21028,17 @@ index cff8ed31dba..0615ce4b5d9 100644
  
      DPRINT1("Shutdown: notifying the file systems\n");
      IoShutdownSystem(1);
-@@ -365,11 +377,17 @@ PopGracefulShutdown(
+@@ -365,11 +377,22 @@ PopGracefulShutdown(
          Action = PowerActionShutdownOff;
  
      DPRINT1("Shutdown: powering the devices down for action %d\n", Action);
 -    PopShutdownSendDevices(Action);
 +    DeviceStatus = PopShutdownSendDevices(Action);
++    if (DeviceStatus == STATUS_IO_TIMEOUT)
++    {
++        DPRINT1("Shutdown: device power timed out; continuing to firmware\n");
++        DeviceStatus = STATUS_SUCCESS;
++    }
  
      DPRINT1("Shutdown: handing the machine to the firmware\n");
      if (Action == PowerActionShutdownReset)
@@ -21047,7 +21052,7 @@ index cff8ed31dba..0615ce4b5d9 100644
          HalReturnToFirmware(HalRebootRoutine);
      }
      else
-@@ -385,11 +403,25 @@ NTAPI
+@@ -385,11 +408,25 @@ NTAPI
  PopShutdownSystem(
      _In_ POWER_ACTION SystemAction)
  {
@@ -21073,6 +21078,112 @@ index cff8ed31dba..0615ce4b5d9 100644
      PopShutdownAction = SystemAction;
      PopGracefulShutdown(NULL);
      return STATUS_SUCCESS;
+diff --git a/ntos/po/posystem.c b/ntos/po/posystem.c
+--- a/ntos/po/posystem.c
++++ b/ntos/po/posystem.c
+@@ -53,6 +53,16 @@
+ static ULONG64 PopIdlenessIdleTicks;
+ static ULONG PopIdleness;
+ 
++/* Keep terminal-shutdown completion storage off the caller's stack. */
++typedef struct _POP_ASK_DEVICE_CONTEXT
++{
++    KEVENT Done;
++    IO_STATUS_BLOCK IoStatus;
++} POP_ASK_DEVICE_CONTEXT, *PPOP_ASK_DEVICE_CONTEXT;
++
++#define POP_ASK_DEVICE_TAG 'aPoP'
++#define POP_SYSTEM_POWER_TIMEOUT_100NS (10LL * 1000 * 10000LL)
++
+ /* PRIVATE FUNCTIONS **********************************************************/
+ 
+ /*
+@@ -67,29 +77,47 @@
+     _In_ SYSTEM_POWER_STATE SystemState,
+     _In_ POWER_ACTION PowerAction)
+ {
+-    IO_STATUS_BLOCK IoStatusBlock;
++    POP_ASK_DEVICE_CONTEXT StackContext;
++    PPOP_ASK_DEVICE_CONTEXT Context = &StackContext;
+     PIO_STACK_LOCATION Stack;
+     PDEVICE_OBJECT Top;
+-    KEVENT Done;
+     PIRP Irp;
+-    NTSTATUS Status;
++    LARGE_INTEGER Timeout;
++    PLARGE_INTEGER WaitTimeout = NULL;
++    NTSTATUS Status, WaitStatus;
++    BOOLEAN AllocatedContext = FALSE;
+ 
+     PAGED_CODE();
+ 
+     Top = IoGetAttachedDeviceReference(DeviceObject);
+ 
+-    KeInitializeEvent(&Done, NotificationEvent, FALSE);
++    if (SystemState == PowerSystemShutdown)
++    {
++        Context = ExAllocatePoolWithTag(NonPagedPool,
++                                        sizeof(*Context),
++                                        POP_ASK_DEVICE_TAG);
++        if (Context == NULL)
++        {
++            ObDereferenceObject(Top);
++            return STATUS_INSUFFICIENT_RESOURCES;
++        }
++        AllocatedContext = TRUE;
++    }
++
++    KeInitializeEvent(&Context->Done, NotificationEvent, FALSE);
+ 
+     Irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS,
+                                        Top,
+                                        NULL,
+                                        0,
+                                        NULL,
+-                                       &Done,
+-                                       &IoStatusBlock);
++                                       &Context->Done,
++                                       &Context->IoStatus);
+     if (Irp == NULL)
+     {
+         ObDereferenceObject(Top);
++        if (AllocatedContext)
++            ExFreePoolWithTag(Context, POP_ASK_DEVICE_TAG);
+         return STATUS_INSUFFICIENT_RESOURCES;
+     }
+ 
+@@ -104,11 +132,29 @@
+ 
+     if (Status == STATUS_PENDING)
+     {
+-        KeWaitForSingleObject(&Done, Executive, KernelMode, FALSE, NULL);
+-        Status = IoStatusBlock.Status;
++        if (SystemState == PowerSystemShutdown)
++        {
++            Timeout.QuadPart = -POP_SYSTEM_POWER_TIMEOUT_100NS;
++            WaitTimeout = &Timeout;
++        }
++
++        WaitStatus = KeWaitForSingleObject(&Context->Done,
++                                           Executive,
++                                           KernelMode,
++                                           FALSE,
++                                           WaitTimeout);
++        if (WaitStatus == STATUS_TIMEOUT)
++        {
++            DPRINT1("Shutdown: system power device request timed out\n");
++            /* The pending request still owns this context and the device reference. */
++            return STATUS_IO_TIMEOUT;
++        }
++        Status = Context->IoStatus.Status;
+     }
+ 
+     ObDereferenceObject(Top);
++    if (AllocatedContext)
++        ExFreePoolWithTag(Context, POP_ASK_DEVICE_TAG);
+     return Status;
+ }
+ 
 diff --git a/ntos/po/povolumes.c b/ntos/po/povolumes.c
 index e5267029990..7f5229ddc44 100644
 --- a/ntos/po/povolumes.c
@@ -21124,6 +21235,156 @@ index e5267029990..7f5229ddc44 100644
  }
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
+diff --git a/ntos/po/sleep.c b/ntos/po/sleep.c
+index 2889e8791d2..ffc7f3ff222 100644
+--- a/ntos/po/sleep.c
++++ b/ntos/po/sleep.c
+@@ -48,6 +48,7 @@ typedef struct _POP_SLEEP_DISABLE
+ } POP_SLEEP_DISABLE, *PPOP_SLEEP_DISABLE;
+ 
+ #define POP_SLEEP_TAG 'lSoP'
++#define POP_SHUTDOWN_DEVICE_TIMEOUT_100NS (10LL * 1000 * 10000LL)
+ 
+ static POWER_STATE_HANDLER PopStateHandlers[PowerStateMaximum];
+ static KGUARDED_MUTEX PopStateHandlerLock;
+@@ -563,12 +564,15 @@ PopSleepDeviceTraverse(
+ }
+ 
+ static
+-VOID
++NTSTATUS
+ PopSleepSendToLevel(
+     _Inout_ PPOP_SLEEP_TRAVERSE Traverse,
+     _In_ ULONG Level)
+ {
+     DEVICETREE_TRAVERSE_CONTEXT Context;
++    LARGE_INTEGER Timeout;
++    PLARGE_INTEGER WaitTimeout = NULL;
++    NTSTATUS Status;
+ 
+     Traverse->Level = Level;
+     Traverse->Pending = 1;
+@@ -579,8 +583,28 @@ PopSleepSendToLevel(
+                                      Traverse);
+     IopTraverseDeviceTree(&Context);
+ 
+-    if (InterlockedDecrement(&Traverse->Pending) != 0)
+-        KeWaitForSingleObject(&Traverse->Event, Executive, KernelMode, FALSE, NULL);
++    if (InterlockedDecrement(&Traverse->Pending) == 0)
++        return STATUS_SUCCESS;
++
++    if (Traverse->SystemState == PowerSystemShutdown)
++    {
++        Timeout.QuadPart = -POP_SHUTDOWN_DEVICE_TIMEOUT_100NS;
++        WaitTimeout = &Timeout;
++    }
++
++    Status = KeWaitForSingleObject(&Traverse->Event,
++                                   Executive,
++                                   KernelMode,
++                                   FALSE,
++                                   WaitTimeout);
++    if (Status == STATUS_TIMEOUT)
++    {
++        DPRINT1("Shutdown: device power level %lu timed out with %ld pending S5 IRP(s)\n",
++                Level, InterlockedCompareExchange(&Traverse->Pending, 0, 0));
++        return STATUS_IO_TIMEOUT;
++    }
++
++    return STATUS_SUCCESS;
+ }
+ static
+ NTSTATUS
+@@ -615,18 +639,28 @@ PopSleepSendDevices(
+     _In_ SYSTEM_POWER_STATE SystemState,
+     _In_ POWER_ACTION PowerAction)
+ {
+-    POP_SLEEP_TRAVERSE Traverse;
++    POP_SLEEP_TRAVERSE StackTraverse;
++    PPOP_SLEEP_TRAVERSE Traverse = &StackTraverse;
+     DEVICETREE_TRAVERSE_CONTEXT Context;
+     ULONG DeepestLevel = 0;
+     ULONG Level;
+     NTSTATUS Status;
++    BOOLEAN AllocatedTraverse = FALSE;
+ 
+-    Traverse.SystemState = SystemState;
+-    Traverse.PowerAction = PowerAction;
+-    Traverse.PowerDevice = PowerDevice;
+-    Traverse.MinorFunction = MinorFunction;
+-    Traverse.Status = STATUS_SUCCESS;
+-    KeInitializeEvent(&Traverse.Event, NotificationEvent, FALSE);
++    if (SystemState == PowerSystemShutdown)
++    {
++        Traverse = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Traverse), POP_SLEEP_TAG);
++        if (Traverse == NULL)
++            return STATUS_INSUFFICIENT_RESOURCES;
++        AllocatedTraverse = TRUE;
++    }
++
++    Traverse->SystemState = SystemState;
++    Traverse->PowerAction = PowerAction;
++    Traverse->PowerDevice = PowerDevice;
++    Traverse->MinorFunction = MinorFunction;
++    Traverse->Status = STATUS_SUCCESS;
++    KeInitializeEvent(&Traverse->Event, NotificationEvent, FALSE);
+ 
+     IopInitDeviceTreeTraverseContext(&Context,
+                                      IopRootDeviceNode,
+@@ -636,23 +670,44 @@ PopSleepSendDevices(
+ 
+     if (SystemState == PowerSystemWorking)
+     {
+-        Status = PopSleepSendToPowerDevice(&Traverse);
+-        if (!NT_SUCCESS(Status) && NT_SUCCESS(Traverse.Status))
+-            Traverse.Status = Status;
++        Status = PopSleepSendToPowerDevice(Traverse);
++        if (!NT_SUCCESS(Status) && NT_SUCCESS(Traverse->Status))
++            Traverse->Status = Status;
+ 
+         for (Level = 1; Level <= DeepestLevel; Level++)
+-            PopSleepSendToLevel(&Traverse, Level);
++        {
++            Status = PopSleepSendToLevel(Traverse, Level);
++            if (!NT_SUCCESS(Status))
++                return Status;
++        }
+ 
+-        return Traverse.Status;
++        return Traverse->Status;
+     }
+ 
+     for (Level = DeepestLevel; Level > 0; Level--)
+-        PopSleepSendToLevel(&Traverse, Level);
++    {
++        Status = PopSleepSendToLevel(Traverse, Level);
++        if (!NT_SUCCESS(Status))
++        {
++            /* Pending completions still own the terminal-shutdown traversal. */
++            if (Status != STATUS_IO_TIMEOUT && AllocatedTraverse)
++                ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
++            return Status;
++        }
++    }
+ 
+-    if (!NT_SUCCESS(Traverse.Status))
+-        return Traverse.Status;
++    if (!NT_SUCCESS(Traverse->Status))
++    {
++        Status = Traverse->Status;
++        if (AllocatedTraverse)
++            ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
++        return Status;
++    }
+ 
+-    return PopSleepSendToPowerDevice(&Traverse);
++    Status = PopSleepSendToPowerDevice(Traverse);
++    if (AllocatedTraverse)
++        ExFreePoolWithTag(Traverse, POP_SLEEP_TAG);
++    return Status;
+ }
+ 
+ /* Win32k lives in session space, which a thread outside the console session reaches only through a process of that session */
 diff --git a/sdk/cmake/wow64.cmake b/sdk/cmake/wow64.cmake
 index bb9dcf3c39e..62ee6cbef0c 100644
 --- a/sdk/cmake/wow64.cmake
