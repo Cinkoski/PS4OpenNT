@@ -24,10 +24,14 @@
 
 typedef NTSTATUS (APIENTRY *PFN_D3DKMTOpenAdapterFromGdiDisplayName)(
     D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME *);
+typedef NTSTATUS (APIENTRY *PFN_D3DKMTOpenAdapterFromHdc)(
+    D3DKMT_OPENADAPTERFROMHDC *);
 typedef NTSTATUS (APIENTRY *PFN_D3DKMTCreateDevice)(D3DKMT_CREATEDEVICE *);
 typedef NTSTATUS (APIENTRY *PFN_D3DKMTEscape)(const D3DKMT_ESCAPE *);
 typedef NTSTATUS (APIENTRY *PFN_D3DKMTDestroyDevice)(const D3DKMT_DESTROYDEVICE *);
 typedef NTSTATUS (APIENTRY *PFN_D3DKMTCloseAdapter)(const D3DKMT_CLOSEADAPTER *);
+typedef HDC (WINAPI *PFN_GET_DC)(HWND);
+typedef INT (WINAPI *PFN_RELEASE_DC)(HWND, HDC);
 
 typedef struct _PS4GPU_SESSION
 {
@@ -576,10 +580,71 @@ Ps4GpuEscape(
 }
 
 static BOOL
+Ps4GpuTryAdapter(
+    _Inout_ PS4GPU_SESSION *Session,
+    _In_ D3DKMT_HANDLE hAdapter,
+    _In_ PCWSTR DisplayName,
+    _Out_opt_ PS4GPU_ESCAPE_QUERY_INFO *InitialInfo)
+{
+    D3DKMT_CREATEDEVICE CreateDev;
+    D3DKMT_DESTROYDEVICE DestroyDev;
+    D3DKMT_CLOSEADAPTER CloseAd;
+    PS4GPU_ESCAPE_QUERY_INFO Query;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&CreateDev, sizeof(CreateDev));
+    CreateDev.hAdapter = hAdapter;
+    Status = Session->pCreateDevice(&CreateDev);
+    if (!NT_SUCCESS(Status) || CreateDev.hDevice == 0)
+    {
+        RtlZeroMemory(&CloseAd, sizeof(CloseAd));
+        CloseAd.hAdapter = hAdapter;
+        (VOID)Session->pCloseAdapter(&CloseAd);
+        return FALSE;
+    }
+
+    Session->hAdapter = hAdapter;
+    Session->hDevice = CreateDev.hDevice;
+    wcscpy(Session->DisplayName, DisplayName);
+
+    RtlZeroMemory(&Query, sizeof(Query));
+    Query.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+    Query.Header.Op = PS4GPU_ESCAPE_OP_QUERY_INFO;
+    Query.Header.Size = sizeof(Query);
+    Query.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Query.Header.Status = STATUS_NOT_SUPPORTED;
+
+    Status = Ps4GpuEscape(Session, &Query, sizeof(Query));
+    if (NT_SUCCESS(Status) &&
+        Query.Header.Magic == PS4GPU_ESCAPE_MAGIC &&
+        NT_SUCCESS(Query.Header.Status))
+    {
+        if (InitialInfo != NULL)
+            *InitialInfo = Query;
+        return TRUE;
+    }
+
+    RtlZeroMemory(&DestroyDev, sizeof(DestroyDev));
+    DestroyDev.hDevice = Session->hDevice;
+    (VOID)Session->pDestroyDevice(&DestroyDev);
+    Session->hDevice = 0;
+
+    RtlZeroMemory(&CloseAd, sizeof(CloseAd));
+    CloseAd.hAdapter = Session->hAdapter;
+    (VOID)Session->pCloseAdapter(&CloseAd);
+    Session->hAdapter = 0;
+    return FALSE;
+}
+
+static BOOL
 Ps4GpuOpen(
     _Out_ PS4GPU_SESSION *Session,
     _Out_opt_ PS4GPU_ESCAPE_QUERY_INFO *InitialInfo)
 {
+    PFN_D3DKMTOpenAdapterFromHdc OpenAdapterFromHdc;
+    PFN_GET_DC GetDc;
+    PFN_RELEASE_DC ReleaseDc;
+    HMODULE User32;
     ULONG DisplayIdx;
 
     RtlZeroMemory(Session, sizeof(*Session));
@@ -619,8 +684,6 @@ Ps4GpuOpen(
     for (DisplayIdx = 1; DisplayIdx <= 4; DisplayIdx++)
     {
         D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME OpenData;
-        D3DKMT_CREATEDEVICE CreateDev;
-        PS4GPU_ESCAPE_QUERY_INFO Query;
         NTSTATUS Status;
 
         RtlZeroMemory(&OpenData, sizeof(OpenData));
@@ -631,58 +694,45 @@ Ps4GpuOpen(
         if (!NT_SUCCESS(Status) || OpenData.hAdapter == 0)
             continue;
 
-        RtlZeroMemory(&CreateDev, sizeof(CreateDev));
-        CreateDev.hAdapter = OpenData.hAdapter;
-        Status = Session->pCreateDevice(&CreateDev);
-        if (!NT_SUCCESS(Status) || CreateDev.hDevice == 0)
-        {
-            D3DKMT_CLOSEADAPTER CloseAd;
-            RtlZeroMemory(&CloseAd, sizeof(CloseAd));
-            CloseAd.hAdapter = OpenData.hAdapter;
-            (VOID)Session->pCloseAdapter(&CloseAd);
-            continue;
-        }
-
-        Session->hAdapter = OpenData.hAdapter;
-        Session->hDevice = CreateDev.hDevice;
-        wcscpy(Session->DisplayName, OpenData.DeviceName);
-
-        RtlZeroMemory(&Query, sizeof(Query));
-        Query.Header.Magic = PS4GPU_ESCAPE_MAGIC;
-        Query.Header.Op = PS4GPU_ESCAPE_OP_QUERY_INFO;
-        Query.Header.Size = sizeof(Query);
-        Query.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
-        Query.Header.Status = STATUS_NOT_SUPPORTED;
-
-        Status = Ps4GpuEscape(Session, &Query, sizeof(Query));
-        if (NT_SUCCESS(Status) &&
-            Query.Header.Magic == PS4GPU_ESCAPE_MAGIC &&
-            NT_SUCCESS(Query.Header.Status))
-        {
-            if (InitialInfo != NULL)
-                *InitialInfo = Query;
+        if (Ps4GpuTryAdapter(Session, OpenData.hAdapter,
+                             OpenData.DeviceName, InitialInfo))
             return TRUE;
-        }
-
-        /* Not a PS4GPU adapter; release handles before probing next display */
-        {
-            D3DKMT_DESTROYDEVICE DestroyDev;
-            D3DKMT_CLOSEADAPTER CloseAd;
-
-            RtlZeroMemory(&DestroyDev, sizeof(DestroyDev));
-            DestroyDev.hDevice = Session->hDevice;
-            (VOID)Session->pDestroyDevice(&DestroyDev);
-            Session->hDevice = 0;
-
-            RtlZeroMemory(&CloseAd, sizeof(CloseAd));
-            CloseAd.hAdapter = Session->hAdapter;
-            (VOID)Session->pCloseAdapter(&CloseAd);
-            Session->hAdapter = 0;
-        }
     }
 
+    OpenAdapterFromHdc =
+        (PFN_D3DKMTOpenAdapterFromHdc)GetProcAddress(
+            Session->hGdi32, "D3DKMTOpenAdapterFromHdc");
+    User32 = LoadLibraryW(L"user32.dll");
+    GetDc = User32 != NULL ? (PFN_GET_DC)GetProcAddress(User32, "GetDC") : NULL;
+    ReleaseDc = User32 != NULL ?
+                (PFN_RELEASE_DC)GetProcAddress(User32, "ReleaseDC") : NULL;
+    if (OpenAdapterFromHdc != NULL && GetDc != NULL && ReleaseDc != NULL)
+    {
+        D3DKMT_OPENADAPTERFROMHDC OpenData;
+        HDC ScreenDc = GetDc(NULL);
+
+        if (ScreenDc != NULL)
+        {
+            NTSTATUS Status;
+
+            RtlZeroMemory(&OpenData, sizeof(OpenData));
+            OpenData.hDc = ScreenDc;
+            Status = OpenAdapterFromHdc(&OpenData);
+            (VOID)ReleaseDc(NULL, ScreenDc);
+            if (NT_SUCCESS(Status) && OpenData.hAdapter != 0 &&
+                Ps4GpuTryAdapter(Session, OpenData.hAdapter,
+                                 L"primary display", InitialInfo))
+            {
+                FreeLibrary(User32);
+                return TRUE;
+            }
+        }
+    }
+    if (User32 != NULL)
+        FreeLibrary(User32);
+
     fwprintf(stderr,
-             L"ps4ctl: no PS4GPU WDDM adapter responded on \\\\.\\DISPLAY1..4. Is ps4gpu.sys loaded?\n");
+             L"ps4ctl: no PS4GPU WDDM adapter responded on \\\\.\\DISPLAY1..4 or the primary display. Is ps4gpu.sys loaded?\n");
     Ps4GpuClose(Session);
     return FALSE;
 }

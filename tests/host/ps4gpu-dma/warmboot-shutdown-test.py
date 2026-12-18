@@ -15,6 +15,26 @@ source = (args.root / "ntos/po/poshutdown.c").read_text()
 restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
 sleep = (args.root / "ntos/po/sleep.c").read_text()
 power = (args.root / "ntos/po/posystem.c").read_text()
+ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
+
+try_adapter = re.search(
+    r"^static BOOL\nPs4GpuTryAdapter\(.*?^\}", ps4ctl, re.M | re.S
+)
+if not try_adapter:
+    raise RuntimeError("Could not extract PS4GPU adapter verifier")
+if "Ps4GpuEscape(Session, &Query, sizeof(Query))" not in try_adapter.group():
+    raise RuntimeError("PS4GPU fallback does not verify the private query ABI")
+
+open_gpu = re.search(r"^static BOOL\nPs4GpuOpen\(.*?^\}", ps4ctl, re.M | re.S)
+if not open_gpu:
+    raise RuntimeError("Could not extract PS4GPU adapter discovery")
+open_source = open_gpu.group()
+if 'GetProcAddress(\n            Session->hGdi32, "D3DKMTOpenAdapterFromHdc")' not in open_source:
+    raise RuntimeError("PS4GPU adapter discovery has no HDC fallback")
+if "GetDc(NULL)" not in open_source or "ReleaseDc(NULL, ScreenDc)" not in open_source:
+    raise RuntimeError("PS4GPU adapter discovery does not safely use the primary HDC")
+if open_source.count("Ps4GpuTryAdapter(") < 2:
+    raise RuntimeError("PS4GPU display and HDC paths do not share ABI verification")
 
 sleep_level = re.search(
     r"^static\nNTSTATUS\nPopSleepSendToLevel\(.*?^\}", sleep, re.M | re.S
