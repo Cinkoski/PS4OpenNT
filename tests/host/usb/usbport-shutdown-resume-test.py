@@ -285,7 +285,7 @@ message_isr = re.search(
     r'(?ms)^BOOLEAN\s+NTAPI\nUSBPORT_MessageInterruptService\(.*?^\}',
     sources['usbport.c'])
 assert message_isr and 'DispatchInterrupt' in message_isr.group(0)
-assert '<libernt/drivers/pciinterrupt.h>' in sources['usbport.h']
+assert '<ps4/pciinterrupt.h>' in sources['usbport.h']
 assert 'PCI_PLATFORM_INTERRUPT_INTERFACE PlatformInterruptInterface;' in sources['usbport.h']
 resume = re.search(
     r'(?ms)^NTSTATUS\s*\nUSBPORT_ResumeControllerHardware\(.*?^\}',

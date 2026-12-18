@@ -1,6 +1,6 @@
 # USB xHCI status
 
-The PS4 Baikal xHCI changes are integration patches to LiberNT PCI, `usbport` and `usbxhci`; the source is not duplicated here. The design supplies polled operation for PS4 controllers and USB boot/input support.
+The PS4 Baikal xHCI stack is source-owned under `drivers/platform/ps4pci/` and `drivers/usb-xhci/`. `pci.sys`, `usbport.sys`, `usbxhci.sys`, `usbhub.sys` and `usbstor.sys` build as independent replacements from the staged LiberNT SDK.
 
 Console evidence covers keyboard/mouse and USB-root boot paths. Power, hub and storage edge cases need fresh regression runs against the final tree.
 
