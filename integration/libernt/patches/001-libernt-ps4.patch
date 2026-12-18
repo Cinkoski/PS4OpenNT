@@ -121,7 +121,7 @@ index 80a6981cad5..1e180c29c29 100644
  /* The pointer of a display device without one in hardware; Direct3D path only. */
  BOOL DwmGpuComposeSupportsPointer(void);
 diff --git a/base/system/dwm/gpud3d.cpp b/base/system/dwm/gpud3d.cpp
-index c13fc9d2dca..99564fb29ee 100644
+index c13fc9d2dca..904bd3293e2 100644
 --- a/base/system/dwm/gpud3d.cpp
 +++ b/base/system/dwm/gpud3d.cpp
 @@ -32,6 +32,7 @@
@@ -158,6 +158,15 @@ index c13fc9d2dca..99564fb29ee 100644
  
  struct ConstantBuffer
  {
+@@ -143,7 +138,7 @@ struct ConstantBuffer
+     ConstantBuffer *Next;
+ };
+ 
+-enum Shader { Solid, Copy, Window, Filter, Shadow, BlurCopy, PointerSprite, Visual, ShaderCount };
++enum Shader { Solid, Copy, Window, Material, Filter, Shadow, BlurCopy, PointerSprite, Visual, ShaderCount };
+ 
+ /* The DirectComposition visual draws' transform and clip planes, register b1 of VisualVS and VisualPS. */
+ struct VisualConstants
 @@ -218,7 +213,7 @@ struct Compositor
      RECT OutputRect;
      ExtraOutput Extras[DWM_MAX_GPU_OUTPUTS - 1];
@@ -176,6 +185,15 @@ index c13fc9d2dca..99564fb29ee 100644
      /* Clip is the canvas region this frame draws, its Repair grown over the
       * captures it touches; Draw bounds it. The back buffer also lacks the
       * previous frame's repair. */
+@@ -714,7 +709,7 @@ BOOL CreateShaders()
+     CompileProc Compile = (CompileProc)GetProcAddress(State.Compiler, "D3DCompile");
+     if (Compile == NULL)
+         return FALSE;
+-    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "FilterPS", "ShadowPS", "BlurCopyPS", "PointerPS",
++    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "MaterialPS", "FilterPS", "ShadowPS", "BlurCopyPS", "PointerPS",
+                              "VisualPS", "VisualVS"};
+     static_assert(ARRAYSIZE(Entries) == ShaderCount + 2, "one entry per shader");
+     for (ULONG Index = 0; Index < ARRAYSIZE(Entries); ++Index)
 @@ -1456,10 +1451,42 @@ ClientSource *ImportClientSource(const DWM_WIN *Window)
          Destination->SurfaceId = Window->SurfaceId;
          Destination->Share = Window->DxGlobalShare;
@@ -248,7 +266,29 @@ index c13fc9d2dca..99564fb29ee 100644
          if (Slot->Share != Share || Slot->Generation != Generation || Slot->UpdateId != Window->DxUpdateId)
          {
              if (!EnsureTexture(Slot->Image, Width, Height, FALSE, (DXGI_FORMAT)Format))
-@@ -2359,6 +2392,45 @@ DwmD3dNeedsSurfacePixels(const DWM_WIN *Window)
+@@ -1822,8 +1855,9 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
+     }
+     if (Image == NULL)
+         return FALSE;
+-    BOOL Glass = Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropRegion != 0 &&
+-        Window->BackdropOpacity < 255 && (!Client || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
++    BOOL Material = Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropRegion != 0 &&
++        (!Client || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
++    BOOL Glass = Material && Window->BackdropOpacity < 255;
+     RECT Capture = {};
+     BlurTarget *Blur = NULL;
+     if (Glass)
+@@ -1912,7 +1946,8 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
+     Data.Extra[3] = (FLOAT)Premultiplied;
+     BOOL Blend = Alpha < 1.0f || Data.SourceSize[3] != 0 || Data.Flags[2] != 0 || Premultiplied;
+     /* An opaque layer without glass or colour key is its source unchanged. */
+-    Shader Program = !Blend && !Glass && !Frame && Data.Flags[3] == 0 ? Copy : Shader::Window;
++    Shader Program = Material && Premultiplied ? Shader::Material :
++        !Blend && !Frame && Data.Flags[3] == 0 ? Copy : Shader::Window;
+     ULONGLONG TexelsX = Client ? (Data.SourceScale[0] != 0 ? Window->DxSourceWidth : Window->DxWidth) :
+                         Program == Copy ? Window->BaseWidth : (ULONGLONG)Window->cx;
+     ULONGLONG TexelsY = Client ? (Data.SourceScale[0] != 0 ? Window->DxSourceHeight : Window->DxHeight) :
+@@ -2359,6 +2394,45 @@ DwmD3dNeedsSurfacePixels(const DWM_WIN *Window)
      return !SurfaceCurrent(Slot, Window) || Slot->UpdateId != Window->BaseUpdateId;
  }
  
@@ -294,7 +334,7 @@ index c13fc9d2dca..99564fb29ee 100644
  /* A published client drawn without blending, glass, colour key or animation
   * overwrites its whole client rectangle. */
  static BOOL
-@@ -2571,6 +2643,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
+@@ -2571,6 +2645,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
      State.NextConstants = State.ConstantsHead;
      ++State.Frame;
      State.BlurOwnerValid = FALSE;
@@ -302,7 +342,7 @@ index c13fc9d2dca..99564fb29ee 100644
      /* Copy new client publications before the canvas has pending draws, so
       * the fence ending here flushes only these copies. Their producers can
       * then reuse the shared buffers while the frame renders and waits for
-@@ -2699,6 +2772,12 @@ DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG Origi
+@@ -2699,6 +2774,12 @@ DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG Origi
          Client = Import(Window, TRUE);
          DptEnd(&g_DwmPresentTrace, Trace, Client != NULL, 0);
      }
@@ -315,7 +355,7 @@ index c13fc9d2dca..99564fb29ee 100644
      if (!(Window->LayerFlags & DWM_WINDOW_SHAPED))
          return DrawWindowLayers(Window, Pixels, OriginX, OriginY, Client);
      RepairSet Clip = State.Clip;
-@@ -3154,18 +3233,20 @@ DwmD3dEnd(void)
+@@ -3154,18 +3235,20 @@ DwmD3dEnd(void)
          for (ULONG Index = 0; Index < State.OverlayCount; ++Index)
              State.PreviousOverlays[Index] = State.Overlays[Index].Client;
      }
@@ -358,7 +398,7 @@ index df5a03c0bf9..8ab3938b50c 100644
                   BOOL RefreshBackdrop, const RECT *Damage, ULONG DamageCount);
  BOOL DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
 diff --git a/base/system/dwm/gpud3dshader.h b/base/system/dwm/gpud3dshader.h
-index 6257df74073..d635ec1840b 100644
+index 6257df74073..6da49661c6a 100644
 --- a/base/system/dwm/gpud3dshader.h
 +++ b/base/system/dwm/gpud3dshader.h
 @@ -4,6 +4,17 @@
@@ -379,6 +419,23 @@ index 6257df74073..d635ec1840b 100644
  /* Coordinates and shared textures use top-down D3D window space. */
  static const char DwmD3dShaderSource[] =
      "cbuffer State : register(b0) {\n"
+@@ -131,6 +142,16 @@ static const char DwmD3dShaderSource[] =
+     "  s.rgb = saturate(s.rgb+rim);\n"
+     "  return float4(extra.w != 0 ? s.rgb*sourceSize.z*coverage : s.rgb, alpha*(flags.z != 0 ? s.a : 1));\n"
+     "}\n"
++    "float4 MaterialPS(Vertex v) : SV_Target {\n"
++    "  float3 base = brush.rgb;\n"
++    "  if (extra.x < 1) base = backdrop.Sample(linearClamp,extentUV((v.position.xy-captureRect.xy)/captureRect.zw)).rgb;\n"
++    "  float2 p = v.uv * sourceSize.xy; float coverage = 1;\n"
++    "  float4 s = layerSample(sourceOrigin.z > 0 ? (sourceOrigin.xy+p)/sourceOrigin.zw : v.uv);\n"
++    "  if (sourceSize.w > 0) { float2 q; coverage = saturate(0.5-roundRect(p, sourceSize.w, q)); }\n"
++    "  float3 material = lerp(brush.rgb, base, 1-extra.x);\n"
++    "  float alpha = sourceSize.z*coverage;\n"
++    "  return float4((s.rgb + material*(1-s.a))*alpha, alpha);\n"
++    "}\n"
+     "float4 filterTap(float2 uv) { return source.Sample(linearClamp,clamp(uv,sampleOrigin.zw,sampleExtent.zw)); }\n"
+     "float4 FilterPS(Vertex v) : SV_Target {\n"
+     "  float2 uv = sampleOrigin.xy+v.uv*sampleExtent.xy;\n"
 diff --git a/base/system/dwm/gpuretry.h b/base/system/dwm/gpuretry.h
 index 403bbec9951..be3b9440121 100644
 --- a/base/system/dwm/gpuretry.h

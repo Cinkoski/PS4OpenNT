@@ -1834,7 +1834,7 @@ powtórzono próby przez SSH:
 | D3D9, D3D11 i WDDM | Dwie próby D3D9 zwróciły oczekiwane kolory. D3D11 FL 11_0 poprawnie odczytał 64 piksele z własnego celu. Obie fazy testu nakładających się okien WDDM przeszły. |
 | Powierzchnia DXVA2 NV12 | D3D9 HAL utworzył cel 64×64 o kroku 64 bajtów. Zapis i odczyt przez `LockRect` potwierdziły 4096 bajtów Y i 2048 bajtów CbCr bez różnic. Wzorzec zapisał CPU, nie dekoder. |
 | Interfejsy dekodowania | DXVA2 `GetDecoderDeviceGuids` zwrócił `E_NOTIMPL`; D3D11 `QueryInterface(ID3D11VideoDevice)` zwrócił `E_NOINTERFACE`. Zgłaszany format NV12 nie oznacza dostępności dekodera. |
-| Kompozycja DWM/OpenGL | Damage: 37/37 błędnych próbek, wszystkie czarne także po powtórzeniu. Blur: 13 błędów; blur-cache: 3. WGL zgłosił renderer Liverpool, ale próby odczytu ekranu GL i GL/GDI nie zaliczyły odpowiednio 36/36 i 54/54 próbek. Nie rozstrzyga to, co wyświetlił monitor. |
+| Kompozycja DWM/OpenGL | 18 grudnia 2026 kandydat `dwmcore.dll` `fe984a79…` przeszedł 39/39 damage, 13/13 blur i 3/3 faz blur-cache z aktywnym cache. GL primary zaliczył 36/36, a GL/GDI 54/54 w dziesięciu kolejnych uruchomieniach testu po synchronizacji `glFinish()` przed odczytem GDI. Okno `ps4-lan-tests.exe` zostało przed próbami zminimalizowane. |
 
 Na hoście przeszło 16 z 17 wybranych regresji GPU, UVD, DirectX i
 DXGKRNL. Jedyny wyjątek, `dxgkrnl.detached_desktop`, nie kompiluje się
