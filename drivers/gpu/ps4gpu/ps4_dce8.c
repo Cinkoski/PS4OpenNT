@@ -1173,7 +1173,7 @@ Ps4Dce8QueryScanLine(
     VBlankReg = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_CRTC_V_BLANK_START_END);
 
     VBlank = (StatusReg & PS4_DCE8_CRTC_STATUS_V_BLANK) != 0;
-    VertCount = PosReg & PS4_DCE8_CRTC_VERT_COUNT_MASK;
+    VertCount = (PosReg >> 16) & PS4_DCE8_CRTC_VERT_COUNT_MASK;
     VBlankStart = VBlankReg & PS4_DCE8_CRTC_TIMING_MASK;
     VBlankEnd = (VBlankReg >> 16) & PS4_DCE8_CRTC_TIMING_MASK;
 

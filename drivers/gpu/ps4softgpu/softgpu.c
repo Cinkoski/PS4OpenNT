@@ -3572,13 +3572,14 @@ SoftGpuSetVsyncState(
     SOFTGPU_VSYNC_POLICY Policy;
     KIRQL OldIrql;
 
-    if (!Device->VsyncTimerInitialized ||
-        !SoftGpuVsyncEvaluatePolicy((ULONG)VsyncState, &Policy))
+    if (!SoftGpuVsyncEvaluatePolicy((ULONG)VsyncState, &Policy))
     {
-        return !Device->VsyncTimerInitialized
-                   ? STATUS_INVALID_DEVICE_STATE
-                   : STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
     }
+#if !defined(SOFTGPU_PLATFORM_VSYNC)
+    if (!Device->VsyncTimerInitialized)
+        return STATUS_INVALID_DEVICE_STATE;
+#endif
 
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
     InterlockedExchange(
@@ -3772,7 +3773,8 @@ SoftGpuDdiControlInterrupt3(
 
     if (InterruptControl->InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
-        if (InterruptControl->VidPnSourceId != 0)
+        if (InterruptControl->VidPnSourceId != 0 &&
+            InterruptControl->VidPnSourceId != D3DDDI_ID_ALL)
             return STATUS_INVALID_PARAMETER;
         return SoftGpuSetVsyncState(Device, InterruptControl->CrtcVsyncState);
     }

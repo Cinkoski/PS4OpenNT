@@ -47,6 +47,15 @@ if "CurFrame != StartFrame" in wait:
 if "Interval.QuadPart = -1000LL;" not in wait:
     raise RuntimeError("Fallback VBlank polling must not skip a short blank interval")
 
+query_scanline = re.search(
+    r"^NTSTATUS\nPs4Dce8QueryScanLine\(.*?^\}", source,
+    re.MULTILINE | re.DOTALL
+)
+if not query_scanline:
+    raise RuntimeError("Could not extract DCE scanline query")
+if "(PosReg >> 16) & PS4_DCE8_CRTC_VERT_COUNT_MASK" not in query_scanline.group():
+    raise RuntimeError("CRTC status position must read V-count from bits 16:28")
+
 vsync = (args.root / "drivers/directx/ps4softgpu/vsync_policy_core.h").read_text()
 assert "SoftGpuVsyncInPublishedBlank" in vsync
 assert "SOFTGPU_VSYNC_SCANLINE_GRACE_100NS 20000ULL" in vsync
@@ -68,6 +77,28 @@ if not notify:
     raise RuntimeError("Could not extract platform VSync notification")
 if "if (Status == STATUS_UNSUCCESSFUL)" not in notify.group():
     raise RuntimeError("Hardware VSync must use direct publication when synchronization is unavailable")
+softgpu = (args.root / "drivers/directx/ps4softgpu/softgpu.c").read_text()
+control3 = re.search(
+    r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiControlInterrupt3\(.*?^\}", softgpu,
+    re.MULTILINE | re.DOTALL
+)
+if not control3:
+    raise RuntimeError("Could not extract ControlInterrupt3")
+if ("InterruptControl->VidPnSourceId != D3DDDI_ID_ALL" not in
+        control3.group()):
+    raise RuntimeError("Single-source VSync must accept D3DDDI_ID_ALL")
+set_vsync = re.search(
+    r"^static NTSTATUS\nSoftGpuSetVsyncState\(.*?^\}", softgpu,
+    re.MULTILINE | re.DOTALL
+)
+if not set_vsync:
+    raise RuntimeError("Could not extract VSync state control")
+timer_guard = set_vsync.group().index(
+    "if (!Device->VsyncTimerInitialized)")
+if "SOFTGPU_PLATFORM_VSYNC" not in set_vsync.group() or (
+        set_vsync.group().index("#if !defined(SOFTGPU_PLATFORM_VSYNC)") >
+        timer_guard):
+    raise RuntimeError("Hardware VSync must not depend on the software timer")
 initialize_timing = re.search(
     r"^VOID\nSoftGpuPlatformInitializeTiming\(.*?^\}", platform, re.MULTILINE | re.DOTALL
 )
