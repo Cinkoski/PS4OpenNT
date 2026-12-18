@@ -30,14 +30,17 @@ def main() -> int:
     tree = args.tree.resolve()
 
     failures: list[str] = []
-    for line in (root / "integration/libernt/source-map.tsv").read_text().splitlines():
+    residual_map = root / "integration/libernt/residual-source-map.tsv"
+    for line in residual_map.read_text().splitlines():
         if not line:
             continue
         source, destination = line.split("\t", 1)
         if any(destination.startswith(prefix) for prefix in REMOVED_DESTINATIONS):
-            failures.append(f"source-map still targets removed LiberNT path: {destination}")
+            failures.append(
+                f"residual-source-map still targets removed LiberNT path: {destination}"
+            )
         if not (root / source).exists():
-            failures.append(f"missing source-map source: {source}")
+            failures.append(f"missing residual source: {source}")
 
     patch = (root / "integration/libernt/patches/001-libernt-ps4.patch").read_text()
     for prefix in REMOVED_DESTINATIONS:
@@ -47,7 +50,7 @@ def main() -> int:
     active_files = (
         root / "drivers/gpu/ps4gpu/ps4gpu.inf",
         root / "drivers/gpu/ps4gpu/platform_ps4gpu.c",
-        root / "integration/libernt/source-map.tsv",
+        residual_map,
     )
     for path in active_files:
         text = path.read_text(errors="replace")

@@ -5,41 +5,58 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PIN="$(tr -d '\r\n' < "$ROOT/integration/libernt/LIBERNT_REVISION")"
 LIBERNT_SOURCE="${LIBERNT_SOURCE:-https://github.com/LiberNT/LiberNT.git}"
 WORK_DIR="$ROOT/out/libernt-build"
-DRIVER_ONLY=0
+SDK_ROOT="${LIBERNT_SDK_ROOT:-$ROOT/out/libernt-sdk}"
 PREPARE_ONLY=0
+BASE_IMAGE=0
 JOBS="${JOBS:-$(nproc)}"
+ARCHES=(amd64 i386)
 
 usage() {
     cat <<'EOF'
 Usage: tools/build-libernt-ps4.sh [options]
 
 Options:
-  --work-dir PATH      Disposable checkout and build output (default: out/libernt-build)
-  --libernt-source X   Local LiberNT checkout or Git URL
-  --driver-only        Build PS4 targets without building LiberNT.img
-  --prepare-only       Apply the integration series and copy PS4 sources only
-  --jobs N             Ninja parallelism
+  --work-dir PATH      Disposable component, package and residual-base output
+  --sdk-root PATH      Staged LiberNT SDK (default: out/libernt-sdk)
+  --libernt-source X   LiberNT checkout or Git URL used to prepare the SDK/base
+  --prepare-only       Prepare only the residual LiberNT base checkout
+  --base-image         Also build the residual LiberNT base image
+  --driver-only        Compatibility alias; build standalone components only
+  --arch ARCH          Build amd64 or i386; repeatable (default: both)
+  --jobs N             Ninja/CMake parallelism
   -h, --help
 EOF
 }
 
+args=()
 while (($#)); do
     case "$1" in
         --work-dir)
             WORK_DIR="$2"
             shift 2
             ;;
+        --sdk-root)
+            SDK_ROOT="$2"
+            shift 2
+            ;;
         --libernt-source)
             LIBERNT_SOURCE="$2"
             shift 2
             ;;
-        --driver-only)
-            DRIVER_ONLY=1
-            shift
-            ;;
         --prepare-only)
             PREPARE_ONLY=1
             shift
+            ;;
+        --base-image)
+            BASE_IMAGE=1
+            shift
+            ;;
+        --driver-only)
+            shift
+            ;;
+        --arch)
+            args+=("$2")
+            shift 2
             ;;
         --jobs)
             JOBS="$2"
@@ -51,109 +68,107 @@ while (($#)); do
             ;;
         *)
             echo "Unknown argument: $1" >&2
-            usage >&2
+            usage
             exit 2
             ;;
     esac
 done
 
-WORK_DIR="$(mkdir -p "$WORK_DIR" && cd "$WORK_DIR" && pwd)"
-TREE="$WORK_DIR/LiberNT"
-BUILD="$TREE/output-Clang-amd64-release"
-
-if [[ -e "$TREE" ]]; then
-    echo "Refusing to reuse existing checkout: $TREE" >&2
-    exit 1
+if ((${#args[@]})); then
+    ARCHES=("${args[@]}")
 fi
-
-git clone --no-checkout "$LIBERNT_SOURCE" "$TREE"
-git -C "$TREE" checkout --detach "$PIN"
-
-if [[ -n "$(git -C "$TREE" status --porcelain)" ]]; then
-    echo "LiberNT checkout is not clean" >&2
-    exit 1
-fi
-
-git -C "$TREE" apply --check "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
-git -C "$TREE" apply "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
-
-while IFS=$'\t' read -r exported original; do
-    [[ -n "$exported" ]] || continue
-    src="$ROOT/$exported"
-    dst="$TREE/$original"
-    [[ -e "$src" ]] || {
-        echo "Missing export source: $src" >&2
-        exit 1
-    }
-    rm -rf "$dst"
-    mkdir -p "$(dirname "$dst")"
-    cp -a "$src" "$dst"
-done < "$ROOT/integration/libernt/source-map.tsv"
-
-cp -a "$ROOT/integration/libernt/overlay/." "$TREE/"
-
-if ((PREPARE_ONLY)); then
-    echo "Integrated LiberNT tree: $TREE"
-    exit 0
-fi
-
-(
-    cd "$TREE"
-    ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF
-)
-
-targets=(
-    pci usbport usbxhci usbhub usbstor sdbus mt7668 btmtksdio
-    storport storahci ps4gbe ps4icc ps4ctl ps4liveupdate ps4videocaps
-    ps4gpu ps4ogl ps4d3d9 ps4d3d11 ps4mft d3d9 d3dwine dxgkrnl dxgmms2
-    hdaudbus hdaudio mmdevapi wdmaud dwmcore win32k
-    hal/halx86/hal.dll ntos/ntoskrnl.exe
-)
-
-if ((DRIVER_ONLY)); then
-    ninja -C "$BUILD" -j"$JOBS" "${targets[@]}"
-    ninja -C "$BUILD" -j"$JOBS" wow64_i386_configure
-    ninja -C "$BUILD/_wow64_i386" -j"$JOBS" ps4ogl ps4d3d9 ps4d3d11 ps4mft
-else
-    ninja -C "$BUILD" -j"$JOBS" liberntimg
-fi
-
-native_modules=(
-    "$BUILD/drivers/directx/ps4gpu/ps4gpu.sys"
-    "$BUILD/dll/opengl/ps4ogl/ps4ogl.dll"
-    "$BUILD/dll/directx/ps4d3d9/ps4d3d9.dll"
-    "$BUILD/dll/directx/ps4d3d11/ps4d3d11.dll"
-    "$BUILD/dll/directx/ps4mft/ps4mft.dll"
-)
-wow64_modules=(
-    "$BUILD/_wow64_i386/dll/opengl/ps4ogl/ps4ogl.dll"
-    "$BUILD/_wow64_i386/dll/directx/ps4d3d9/ps4d3d9.dll"
-    "$BUILD/_wow64_i386/dll/directx/ps4d3d11/ps4d3d11.dll"
-    "$BUILD/_wow64_i386/dll/directx/ps4mft/ps4mft.dll"
-)
-for module in "${native_modules[@]}" "${wow64_modules[@]}"; do
-    [[ -s "$module" ]] || {
-        echo "Missing built PS4 module: $module" >&2
-        exit 1
-    }
+for arch in "${ARCHES[@]}"; do
+    case "$arch" in
+        amd64|i386) ;;
+        *) echo "Unsupported architecture: $arch" >&2; exit 2 ;;
+    esac
 done
-if command -v objdump >/dev/null 2>&1; then
-    for module in "${native_modules[@]}"; do
-        objdump -f "$module" | grep -q 'file format pei-x86-64$' &&
-        objdump -f "$module" | grep -q '^architecture: i386:x86-64,' || {
-            echo "Native PS4 module is not AMD64: $module" >&2
+
+WORK_DIR="$(mkdir -p "$WORK_DIR" && cd "$WORK_DIR" && pwd)"
+SDK_ROOT="$(mkdir -p "$(dirname "$SDK_ROOT")" && cd "$(dirname "$SDK_ROOT")" && pwd)/$(basename "$SDK_ROOT")"
+
+prepare_residual_tree() {
+    local tree="$WORK_DIR/LiberNT"
+    if [[ -e "$tree" ]]; then
+        echo "Refusing to reuse existing checkout: $tree" >&2
+        exit 1
+    fi
+    git clone --no-checkout "$LIBERNT_SOURCE" "$tree"
+    git -C "$tree" checkout --detach "$PIN"
+    if [[ -n "$(git -C "$tree" status --porcelain)" ]]; then
+        echo "LiberNT checkout is not clean" >&2
+        exit 1
+    fi
+    git -C "$tree" apply --check "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
+    git -C "$tree" apply "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
+
+    while IFS=$'\t' read -r exported original; do
+        [[ -n "$exported" ]] || continue
+        local src="$ROOT/$exported"
+        local dst="$tree/$original"
+        [[ -e "$src" ]] || {
+            echo "Missing residual source: $src" >&2
             exit 1
         }
-    done
-    for module in "${wow64_modules[@]}"; do
-        objdump -f "$module" | grep -q 'file format pei-i386$' &&
-        objdump -f "$module" | grep -q '^architecture: i386,' || {
-            echo "WoW64 PS4 module is not i386: $module" >&2
-            exit 1
-        }
-    done
+        rm -rf "$dst"
+        mkdir -p "$(dirname "$dst")"
+        cp -a "$src" "$dst"
+    done < "$ROOT/integration/libernt/residual-source-map.tsv"
+    PREPARED_TREE="$tree"
+}
+
+if ((PREPARE_ONLY || BASE_IMAGE)); then
+    prepare_residual_tree
+    TREE="$PREPARED_TREE"
+    echo "Residual LiberNT tree: $TREE"
+    if ((PREPARE_ONLY)); then
+        exit 0
+    fi
 fi
 
-echo "LiberNT tree: $TREE"
-echo "Build output: $BUILD"
+missing_sdk=0
+for arch in "${ARCHES[@]}"; do
+    [[ -f "$SDK_ROOT/$arch/manifest.json" ]] || missing_sdk=1
+done
+if ((missing_sdk)); then
+    if [[ -e "$WORK_DIR/sdk-work" ]]; then
+        echo "Refusing to reuse SDK work directory: $WORK_DIR/sdk-work" >&2
+        exit 1
+    fi
+    sdk_args=(
+        --libernt-source "$LIBERNT_SOURCE"
+        --work-dir "$WORK_DIR/sdk-work"
+        --output "$SDK_ROOT"
+        --jobs "$JOBS"
+    )
+    for arch in "${ARCHES[@]}"; do
+        [[ -f "$SDK_ROOT/$arch/manifest.json" ]] || sdk_args+=(--arch "$arch")
+    done
+    "$ROOT/tools/prepare-libernt-sdk.py" "${sdk_args[@]}"
+fi
 
+component_args=(
+    --sdk-root "$SDK_ROOT"
+    --output-root "$WORK_DIR/components"
+    --jobs "$JOBS"
+)
+for arch in "${ARCHES[@]}"; do
+    component_args+=(--arch "$arch")
+done
+"$ROOT/tools/build-ps4-components.py" "${component_args[@]}"
+"$ROOT/tools/package-ps4-components.py" \
+    --components-root "$WORK_DIR/components" \
+    --output "$WORK_DIR/package" \
+    --force
+
+if ((BASE_IMAGE)); then
+    (
+        cd "$TREE"
+        ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF
+    )
+    ninja -C "$TREE/output-Clang-amd64-release" -j"$JOBS" liberntimg
+    echo "Residual base image: $TREE/output-Clang-amd64-release/LiberNT.img"
+fi
+
+echo "Component output: $WORK_DIR/components"
+echo "Staged PS4 package: $WORK_DIR/package"
