@@ -1,79 +1,116 @@
-# LiberNT integration and build
+# LiberNT SDK integration and build
 
 ## Pinned dependency
 
-The integration is based on LiberNT revision `1ade5009aa9b3f3d5735a828e712846a5befcaf9`. The exact revision is stored in `integration/libernt/LIBERNT_REVISION`.
+The integration uses LiberNT revision
+`1ade5009aa9b3f3d5735a828e712846a5befcaf9`, stored in
+`integration/libernt/LIBERNT_REVISION`.
 
-`tools/build-libernt-ps4.sh` performs these operations in a new disposable directory:
+LiberNT source is not modified for component builds. The SDK preparation step
+clones or copies the pin into a disposable directory, verifies that it is
+clean, configures Release outputs and exports headers, generated headers,
+import libraries and host tools.
 
-1. Clone the selected LiberNT source and check out the pin.
-2. Apply `integration/libernt/patches/001-libernt-ps4.patch`.
-3. Copy the PS4-owned components according to `integration/libernt/source-map.tsv`.
-4. Copy the small set of new integration files from `integration/libernt/overlay/`.
-5. Configure an AMD64 Release build.
-6. Build the PS4 targets, or the full `LiberNT.img`.
-
-The script refuses an existing checkout directory. It never writes to the supplied source repository.
-Pass `--prepare-only` to stop after applying the patch, source map, and overlay.
-
-## Host requirements
-
-Use Linux x86-64, Git, CMake, Ninja, Clang/RosBE, Flex, Bison, Python 3, `glslangValidator`, and the Python `mako`, `yaml`, and `packaging` modules. The full image also needs the tools and external source feeds required by LiberNT. A full image uses the LiberNT-packaged Mesa payload; this PS4 project builds the PS4-owned graphics modules from source.
-
-## Build commands
+## SDK
 
 ```sh
-# PS4 modules only
-./tools/build-libernt-ps4.sh --driver-only \
+./tools/prepare-libernt-sdk.py \
   --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/drivers"
-
-# Prepare an integrated tree without building
-./tools/build-libernt-ps4.sh --prepare-only \
-  --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/audit"
-
-# Full AMD64 release image
-./tools/build-libernt-ps4.sh \
-  --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/full"
+  --work-dir "$PWD/out/libernt-sdk-work" \
+  --output "$PWD/out/libernt-sdk" \
+  --arch amd64 \
+  --arch i386
 ```
 
-The full output is below `<work-dir>/LiberNT/output-Clang-amd64-release/`. The command builds files only. It does not install, flash, deploy, or reboot.
+The resulting SDK roots are:
 
-## Component classes
+- `out/libernt-sdk/amd64`
+- `out/libernt-sdk/i386`
 
-| Class | Required | Notes |
-| --- | --- | --- |
-| Boot/HAL/PCI | Yes | Needed to reach and enumerate the PS4 hardware. |
-| AHCI, USB/xHCI, SDHCI | Yes | Shared LiberNT drivers modified in-tree by the integration patch. |
-| GPU, D3D11, OpenGL | Yes for accelerated graphics | PS4-owned engine and UMD sources plus minimal WDDM/VidMm lifetime contracts. |
-| Baikal GbE, MT7668 Wi-Fi, Bluetooth | Device-specific | Can fail independently without blocking basic boot. Wi-Fi and GPU microcode are external inputs. |
-| ICC/`ps4ctl` | Yes for monitoring and power tests | Keep fan and reset controls bounded by the driver safety checks. |
-| HDAudio bridge | Optional until audio acceptance | Patches generic audio modules and the PS4 HDMI bridge path. |
+Each root is self-contained. Static archives are repacked as normal archives,
+so a component link does not depend on object files left in a LiberNT build
+tree.
 
-## Integration map
+## Standalone components
 
-The patch is intentionally the only modification source for retained existing
-LiberNT files. New PS4-owned trees, private ABIs, UVD backends, diagnostics,
-and driver-owned libraries are copied from their dedicated directories.
-`source-map.tsv` records their destinations. Parent CMake registration,
-unavoidable platform integration, and generic WDDM/VidMm contracts remain in
-the patch.
+Configure a driver in its own directory:
 
-`patch-audit.tsv` classifies every patched file by ownership and proposed
-destination. Regenerate it with `tools/audit-libernt-patch.py` whenever the
-integration patch changes, and run `tools/audit-libernt-patch.py --check` in
-validation. A retained PS4-specific change in a shared LiberNT file must have
-an explicit reason that the existing driver/system contract cannot implement
-the behavior. See `integration/libernt/PATCH-BOUNDARY.md` for the retention and
-reintroduction rules.
+```sh
+cmake -S drivers/platform/ps4pci \
+  -B out/components/ps4pci-amd64 \
+  -G Ninja \
+  -DLIBERNT_SDK_ROOT="$PWD/out/libernt-sdk/amd64"
+cmake --build out/components/ps4pci-amd64
+```
+
+Build the complete registered matrix:
+
+```sh
+./tools/build-ps4-components.py --arch amd64
+./tools/build-ps4-components.py --arch i386
+./tools/package-ps4-components.py
+```
+
+`package/components.json` is the source of truth for component source
+directories, architectures, artifact names, INF files and package paths.
+The output is staged under `out/package/` and does not flash or deploy.
+
+Replacement system modules are source-owned here under `drivers/platform`,
+`drivers/sdhci`, `drivers/ahci`, `drivers/usb-xhci`, `drivers/hdmi-audio` and
+the WDDM folders in `drivers/gpu`. Their origin is recorded in
+`drivers/ORIGIN.tsv`.
+
+## Residual shared-system patch
+
+HAL, NTOS, DWM, Win32k and selected user-mode runtime contracts remain in the
+residual patch because they cannot be replaced by an ordinary driver. Prepare
+that base separately:
+
+```sh
+./tools/build-libernt-ps4.sh --prepare-only \
+  --libernt-source /path/to/LiberNT \
+  --work-dir "$PWD/out/residual-base"
+```
+
+`residual-source-map.tsv` adds only the small runtime/boot exceptions required
+by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
+extracted driver or ABI from returning.
+
+## UEFI
+
+The main stub and each payload compile from their own directories:
+
+```sh
+make -C boot/uefi stub
+make -C boot/uefi/ps4/hdmi
+make -C boot/uefi/ps4/bridge-test
+make -C boot/uefi/ps4/disp-test
+make -C boot/uefi/ps4/diag
+make -C boot/uefi/ps4/uart-test
+```
+
+Image and WIM targets consume `PS4_PACKAGE` and binaries produced by
+`LIBERNT_BUILD`; they are packaging targets, not component source builds.
+
+## Host tests
+
+Prepare a symlinked source view over a residual LiberNT checkout, then run the
+host suite from PS4OpenNT test sources:
+
+```sh
+./tools/prepare-ps4-test-view.py \
+  --base-tree out/residual-base/LiberNT \
+  --output out/host-test-view
+./tools/test-libernt-ps4-host.sh out/host-test-view
+```
+
+The view exists only for tests that use historical LiberNT-relative paths.
+It does not mutate the base checkout and is not used by production component
+builds.
 
 ## Verification
 
-After a build, verify that the output contains `pci.sys`, `usbxhci.sys`, `sdbus.sys`, `storport.sys`, `storahci.sys`, `ps4gbe.sys`, `mt7668.sys`, `btmtksdio.sys`, `ps4icc.sys`, `ps4gpu.sys`, `hdaudbus.sys`, `hdaudio.sys`, `ps4d3d11.dll`, `ps4ogl.dll`, and `ps4ctl.exe`. Check the generated image manifest and INF registration, not just the standalone binaries.
-
-## Rollback model
-
-Deployment tooling is deliberately separate from building. A real-media deployment must first record hashes and backups, stage a complete set, validate every file, and only then switch the active set. Kernel, driver and catalog/library files are one atomic set; never activate a partial combination. Hardware reboot and restore procedures are in `docs/testing/hardware.md`.
-
+Before packaging, verify the architecture, exports/imports, service names and
+INF of every artifact. Component builds must also work after the original
+LiberNT checkout is unavailable; only the staged SDK is a valid dependency.
+See `SDK-BOUNDARY.md` for the residual-hunk admission policy.

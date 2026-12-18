@@ -1,16 +1,25 @@
 # PS4OpenNT
 
-PS4OpenNT is a source-only PS4 port layered on a pinned LiberNT revision. It contains the PS4-specific drivers, user-mode graphics components, UEFI boot stub, integration patches, build tooling, and host/hardware tests. LiberNT itself is not copied into this repository.
+PS4OpenNT is a source-only PS4 port layered on a pinned LiberNT revision. It contains the PS4-specific drivers, replacement PS4 system modules, user-mode graphics components, UEFI boot stub, build tooling, and host/hardware tests. LiberNT is consumed as a clean SDK and base OS; normal component sources are not copied into a LiberNT checkout.
 
 The export supports AMD64 PS4 Slim/Pro-oriented hardware paths. Current evidence is strongest for PS4 Slim CUH-2216A; Pro and older bridge variants remain qualification targets. A component's `STATUS.md` distinguishes host-tested, console-verified, opt-in, and unresolved behavior.
 
 ```sh
-./tools/build-libernt-ps4.sh \
+./tools/prepare-libernt-sdk.py \
   --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/clean-build"
+  --work-dir "$PWD/out/libernt-sdk-work" \
+  --output "$PWD/out/libernt-sdk" \
+  --arch amd64 \
+  --arch i386
+./tools/build-ps4-components.py --arch amd64
+./tools/build-ps4-components.py --arch i386
+./tools/package-ps4-components.py
 ```
 
-This creates a disposable LiberNT checkout, applies the integration series, builds all PS4 targets, and produces `LiberNT.img`. Use `--driver-only` to stop after the drivers and user-mode modules. It does not flash a disk or reboot hardware.
+Each driver and UEFI payload also has a local entry point. The package is staged
+under `out/package/`; it does not flash a disk or reboot hardware. A separate,
+minimal residual patch covers only shared HAL/NTOS/runtime contracts that cannot
+be replaced by an ordinary module.
 
 ## Layout
 
@@ -19,13 +28,13 @@ This creates a disposable LiberNT checkout, applies the integration series, buil
 | `drivers/` | PS4-owned GPU, network, Bluetooth, platform, and graphics components |
 | `platform/` | PS4 HAL/kernel/INF integration retained as source |
 | `boot/uefi/` | Freestanding boot stub and PS4 display/bridge boot path |
-| `integration/libernt/` | Pin, patch series, overlays, and source map for LiberNT |
+| `integration/libernt/` | LiberNT pin, extracted-module audit, and residual system patch |
 | `tests/host/` | Native compiler, graphics, memory, storage, and USB tests |
 | `tests/emulator/` | Stub unit tests, QEMU harness, and simulator cases |
 | `tests/hardware/` | LAN/SSH probes and guarded deployment tooling |
 | `docs/` | Integration, known issues, plans, test runbooks, and status summaries |
 
-Start with [integration and build](docs/libernt-ps4-integration.md), then review [known LiberNT issues](docs/libernt-known-issues.md) and the relevant component plan.
+Start with [integration and build](docs/libernt-ps4-integration.md), then review [known LiberNT issues](docs/libernt-known-issues.md), [the SDK boundary](integration/libernt/SDK-BOUNDARY.md), and the relevant component plan.
 
 ## External inputs
 
