@@ -1,20 +1,27 @@
-spec2def(ps4d3d9.dll ps4d3d9.spec)
+cmake_minimum_required(VERSION 3.22)
 
-add_library(ps4d3d9 MODULE
+set(PS4D3D9_SOURCES
     ps4d3d9.c
     ps4d3d9_shader.c
     ps4d3d9_runtime.c
     ps4d3d9_video.c
     sm1_gcn.c
     ../ps4d3d11/dxbc_gcn.c
-    ps4d3d9.rc
-    ${CMAKE_CURRENT_BINARY_DIR}/ps4d3d9.def)
+    ps4d3d9.rc)
 
-set_module_type(ps4d3d9 win32dll ENTRYPOINT DllMain 12)
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(ps4d3d9 C RC)
+include(Ps4OpenNT)
+
+ps4_add_ps4kmt(ps4kmt)
+ps4_add_win32_dll(ps4d3d9 HOSTBOUND ENTRYPOINT DllMain
+    SOURCES ${PS4D3D9_SOURCES}
+    IMPORTS user32 gdi32 msvcrt kernel32 ntdll
+    LOCAL ps4kmt)
+ps4_generate_module_definition(ps4d3d9
+    MODULE ps4d3d9.dll
+    SPEC ps4d3d9.spec)
+
 target_include_directories(ps4d3d9 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../ps4d3d11)
-add_importlibs(ps4d3d9 user32 gdi32 msvcrt kernel32 ntdll)
-target_link_libraries(ps4d3d9 ps4kmt)
-add_dependencies(ps4d3d9 psdk d3d_idl_headers d3dumdrt)
-add_cd_file(TARGET ps4d3d9 DESTINATION reactos/system32 FOR all)

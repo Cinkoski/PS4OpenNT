@@ -1,6 +1,13 @@
-add_executable(ps4videocaps ps4videocaps.c)
-set_module_type(ps4videocaps win32cui)
-target_link_libraries(ps4videocaps ps4kmt dxguid uuid mfuuid)
-add_importlibs(ps4videocaps d3d9 d3d11 d3d12 dxva2 mfplat user32 ole32 msvcrt kernel32)
-add_dependencies(ps4videocaps d3d_idl_headers)
-add_cd_file(TARGET ps4videocaps DESTINATION reactos/system32 FOR all)
+cmake_minimum_required(VERSION 3.22)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(ps4videocaps C)
+include(Ps4OpenNT)
+
+ps4_add_ps4kmt(ps4kmt)
+ps4_add_console(ps4videocaps
+    SOURCES ps4videocaps.c
+    IMPORTS
+        d3d9 d3d11 d3d12 dxva2 mfplat user32 ole32 msvcrt kernel32
+    STATIC dxguid uuid mfuuid
+    LOCAL ps4kmt)

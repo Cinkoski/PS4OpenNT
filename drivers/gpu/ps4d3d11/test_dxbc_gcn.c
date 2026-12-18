@@ -12,7 +12,7 @@
 
 #include "dxbc_gcn.h"
 #include "test_tessellation_shex.h"
-#include "../../../drivers/directx/ps4gpu/ps4_vs_so_dxbc_probe.h"
+#include "../ps4gpu/ps4_vs_so_dxbc_probe.h"
 
 #include <stdint.h>
 #include <stdio.h>

@@ -48,8 +48,10 @@ assert "d3d9_init" not in dispatch
 assert "ps4d3d9_dispatch.c" in (
     root / "dll/directx/wine/d3d9/CMakeLists.txt"
 ).read_text()
-assert "add_subdirectory(ps4d3d9)" in cmake
-assert "#add_subdirectory(d3d9)" in cmake
+assert "add_subdirectory(ps4d3d9)" not in cmake
+component_cmake = (root / "dll/directx/ps4d3d9/CMakeLists.txt").read_text()
+assert "ps4_add_win32_dll(ps4d3d9" in component_cmake
+assert "ps4_generate_module_definition(ps4d3d9" in component_cmake
 
 umd_entry = "UserModeDriverName,%REG_MULTI_SZ%,ps4d3d9.dll,ps4d3d11.dll,ps4d3d11.dll,\"<>\""
 assert umd_entry in inf

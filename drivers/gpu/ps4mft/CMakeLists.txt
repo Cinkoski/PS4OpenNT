@@ -2,14 +2,22 @@
 # LICENSE:     GPL-3.0-or-later
 # PURPOSE:     Build native UVD/VCE H.264 MFTs
 
-spec2def(ps4mft.dll ps4mft.spec)
 
-add_library(ps4mft MODULE
-    ps4mft.c
-    ps4mft_nv12.c
-    ${CMAKE_CURRENT_BINARY_DIR}/ps4mft.def)
-add_idl_reg_scripts(ps4mft registry ps4mft.idl)
-set_module_type(ps4mft win32dll)
-target_link_libraries(ps4mft ps4kmt mfuuid uuid dxguid wine_dll_register)
-add_importlibs(ps4mft mfplat combase oleaut32 msvcrt kernel32 ntdll d3d11)
-add_cd_file(TARGET ps4mft DESTINATION reactos/system32 FOR all)
+cmake_minimum_required(VERSION 3.22)
+
+set(PS4MFT_SOURCES ps4mft.c ps4mft_nv12.c)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
+project(ps4mft C RC)
+include(Ps4OpenNT)
+
+ps4_add_ps4kmt(ps4kmt)
+ps4_add_win32_dll(ps4mft
+    SOURCES ${PS4MFT_SOURCES}
+    IMPORTS mfplat combase oleaut32 msvcrt kernel32 ntdll d3d11
+    STATIC mfuuid uuid dxguid wine_dll_register
+    LOCAL ps4kmt)
+ps4_generate_module_definition(ps4mft
+    MODULE ps4mft.dll
+    SPEC ps4mft.spec)
+ps4_add_idl_registry(ps4mft SOURCES ps4mft.idl)
