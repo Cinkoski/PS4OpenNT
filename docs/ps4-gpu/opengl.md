@@ -64,6 +64,14 @@ wszystkie jej operacje działają na sprzęcie.
   `opengl32` przekazuje `SyncType` na ścieżce współdzielonej powierzchni
   systemowej, ale preferowana ścieżka tekstury GPU DWM nie używa tej wartości.
   Nie potwierdzono więc sterowania rytmem prezentacji we wszystkich trybach.
+  18 grudnia 2026 fizyczna próba OpenGL 1.1 zaliczyła 36/36 próbek okna
+  głównego i 54/54 próbek GL/GDI w dziesięciu kolejnych przebiegach. Test
+  synchronizuje ostatni `SwapBuffers` przez `glFinish()` przed odczytem ekranu
+  GDI; wynik potwierdza rendering i publikację, nie pełne tempo swap-control.
+  Po zaklasyfikowaniu chwilowego zamknięcia DMA admission jako `DEVICE_BUSY`
+  te same dziesięć przebiegów GL/GDI zakończyło się bez TDR, faultu DMA
+  i zwrotu `STATUS_DEVICE_NOT_READY`; damage przeszedł 39/39, blur bez błędu,
+  a kolejny warmboot zachował puste kolejki i `faults=0 tdrs=0`.
 
 ### Granice integracji
 

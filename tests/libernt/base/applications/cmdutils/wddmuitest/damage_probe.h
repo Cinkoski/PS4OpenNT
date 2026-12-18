@@ -260,6 +260,7 @@ RunGlPrimaryProbe(const RECT *WorkArea, BOOL MixedGdi)
         COLORREF Base = Colors[Phase % 3];
         COLORREF Patch = Colors[(Phase + 1) % 3];
         ULONG Repeat;
+        BOOL Published = FALSE;
         if (!SetWindowPos(Window, MixedGdi ? HWND_TOP : HWND_TOPMOST,
                          MixedGdi ? X - ParentLeft : X,
                          MixedGdi ? Y - ParentTop : Y,
@@ -289,11 +290,18 @@ RunGlPrimaryProbe(const RECT *WorkArea, BOOL MixedGdi)
                          GetBValue(Patch) / 255.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             glDisable(GL_SCISSOR_TEST);
-            if (glGetError() != GL_NO_ERROR || !SwapBuffers(Dc))
+            GLenum Error = glGetError();
+            if (Error != GL_NO_ERROR)
                 goto Cleanup;
+            if (SwapBuffers(Dc))
+                Published = TRUE;
             PumpMessages();
             Sleep(100);
         }
+        if (!Published)
+            goto Cleanup;
+        /* SwapBuffers does not imply that the last GL surface is ready for GDI readback. */
+        glFinish();
         BlurProbeSettle();
 #define GL_PRIMARY_CHECK(Px, Py, Expected) do { \
     COLORREF Actual; POINT Position = {(Px), (Py)}; BOOL Match; \
