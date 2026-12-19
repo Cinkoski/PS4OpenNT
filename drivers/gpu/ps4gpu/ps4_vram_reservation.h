@@ -7,11 +7,6 @@
 
 #pragma once
 
-#ifndef PS4GPU_WDDM_VRAM_MIB
-#define PS4GPU_WDDM_VRAM_MIB 16
-#endif
-#define PS4_WDDM_VRAM_RESERVE_BYTES (PS4GPU_WDDM_VRAM_MIB * (1ULL << 20))
-
 typedef struct _PS4_VRAM_RESERVATION
 {
     ULONGLONG Offset;
@@ -85,33 +80,39 @@ Ps4VramPlanReservation(
     _In_ ULONGLONG GartBase,
     _In_ ULONGLONG GartSize,
     _In_ ULONGLONG AddressLimit,
-    _In_ ULONGLONG BootSize,
-    _In_ ULONGLONG DisplayOffset,
-    _In_ ULONGLONG DisplaySize,
+    _In_ ULONGLONG ReservationOffset,
+    _In_ ULONGLONG ReservationSize,
     _Out_ PS4_VRAM_RESERVATION *Range)
 {
-    ULONGLONG Offset;
+    ULONGLONG CpuEnd;
+    ULONGLONG McEnd;
+    ULONGLONG GartEnd;
 
-    if (CpuBase == 0 || CpuBase >= AddressLimit || CpuSize > AddressLimit - CpuBase ||
-        McBase >= AddressLimit || McSize > AddressLimit - McBase ||
-        GartBase >= AddressLimit || GartSize == 0 || GartSize > AddressLimit - GartBase ||
-        CpuSize != McSize || CpuSize <= PS4_WDDM_VRAM_RESERVE_BYTES ||
-        ((CpuBase | McBase | CpuSize | DisplayOffset | DisplaySize) & (PAGE_SIZE - 1ULL)) != 0 ||
-        (GartBase < McBase + McSize && McBase < GartBase + GartSize))
+    if (Range == NULL || CpuBase == 0 || CpuBase >= AddressLimit ||
+        McBase >= AddressLimit || GartBase >= AddressLimit || GartSize == 0 ||
+        ReservationSize == 0 || ReservationOffset >= CpuSize ||
+        ReservationSize > CpuSize - ReservationOffset ||
+        ReservationOffset + ReservationSize != CpuSize ||
+        ReservationOffset >= McSize || ReservationSize > McSize - ReservationOffset ||
+        CpuSize > AddressLimit - CpuBase || McSize > AddressLimit - McBase ||
+        GartSize > AddressLimit - GartBase ||
+        ((CpuBase | McBase | CpuSize | McSize |
+          ReservationOffset | ReservationSize) & (PAGE_SIZE - 1ULL)) != 0)
     {
         return FALSE;
     }
 
-    Offset = CpuSize - PS4_WDDM_VRAM_RESERVE_BYTES;
-    if (Offset <= BootSize || DisplaySize == 0 ||
-        DisplayOffset >= Offset || DisplaySize > Offset - DisplayOffset)
-    {
+    CpuEnd = CpuBase + CpuSize;
+    McEnd = McBase + McSize;
+    GartEnd = GartBase + GartSize;
+    if (GartBase < McEnd && McBase < GartEnd)
         return FALSE;
-    }
 
-    Range->Offset = Offset;
-    Range->Size = PS4_WDDM_VRAM_RESERVE_BYTES;
-    Range->CpuPhys = CpuBase + Offset;
-    Range->GpuMcAddr = McBase + Offset;
+    Range->Offset = ReservationOffset;
+    Range->Size = ReservationSize;
+    Range->CpuPhys = CpuBase + ReservationOffset;
+    Range->GpuMcAddr = McBase + ReservationOffset;
+    if (Range->CpuPhys >= CpuEnd || Range->GpuMcAddr >= McEnd)
+        return FALSE;
     return TRUE;
 }

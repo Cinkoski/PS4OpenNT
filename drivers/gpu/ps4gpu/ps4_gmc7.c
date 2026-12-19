@@ -1531,6 +1531,123 @@ Ps4Gmc7VramFree(
     RtlZeroMemory(Alloc, sizeof(*Alloc));
 }
 
+#ifdef PS4GPU_RESERVE_WDDM_VRAM
+NTSTATUS
+Ps4Gmc7ReserveWddmVram(
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    PS4_VRAM_RESERVATION Planned;
+    PPHYSICAL_MEMORY_RANGE Ram;
+    ULONGLONG TailOffset = 0;
+    ULONGLONG TailSize = 0;
+    ULONG FbOffset;
+    ULONG Index;
+    SIZE_T MappableTailSize;
+    BOOLEAN Found = FALSE;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+    if (Gmc == NULL || !Gmc->Initialized)
+        return STATUS_INVALID_DEVICE_STATE;
+
+    KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
+    if (Gmc->WddmVramReserve.Size != 0)
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        return STATUS_SUCCESS;
+    }
+
+    for (Index = 0; Index < Gmc->VramBlockCount; ++Index)
+    {
+        const PS4_VRAM_BLOCK *Block = &Gmc->VramBlocks[Index];
+
+        if (!Block->InUse && Block->Size != 0 &&
+            Block->Offset <= Gmc->VramSize &&
+            Block->Size == Gmc->VramSize - Block->Offset)
+        {
+            TailOffset = Block->Offset;
+            TailSize = Block->Size;
+            Found = TRUE;
+            break;
+        }
+    }
+    KeReleaseMutex(&Gmc->AllocLock, FALSE);
+
+    if (!Found)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    MappableTailSize = (SIZE_T)TailSize;
+    if ((ULONGLONG)MappableTailSize != TailSize)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    FbOffset = Ps4RegRead32(Gmc->MmioBase, Gmc->MmioLength,
+                            mmMC_VM_FB_OFFSET);
+    if (FbOffset == MAXULONG ||
+        ((ULONGLONG)(FbOffset & 0x3FFFFUL) << 22) !=
+            Gmc->VramPhysBase)
+    {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (!Ps4VramPlanReservation(Gmc->VramPhysBase, Gmc->VramSize,
+                                Gmc->McFbBase, Gmc->McFbSize,
+                                Gmc->GartMcBase, Gmc->GartSize,
+                                PS4_GMC7_MC_ADDR_LIMIT,
+                                TailOffset, TailSize, &Planned))
+    {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    Ram = MmGetPhysicalMemoryRanges();
+    if (Ram == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (!Ps4VramRangeIsDisjointFromRam(&Planned, Ram))
+        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    ExFreePool(Ram);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    KeWaitForSingleObject(&Gmc->AllocLock, Executive, KernelMode, FALSE, NULL);
+    if (Gmc->WddmVramReserve.Size != 0)
+    {
+        KeReleaseMutex(&Gmc->AllocLock, FALSE);
+        return STATUS_SUCCESS;
+    }
+    Found = FALSE;
+    for (Index = 0; Index < Gmc->VramBlockCount; ++Index)
+    {
+        PS4_VRAM_BLOCK *Block = &Gmc->VramBlocks[Index];
+
+        if (!Block->InUse &&
+            Block->Offset == TailOffset && Block->Size == TailSize)
+        {
+            if (TailSize > Gmc->VramFreeBytes)
+            {
+                Status = STATUS_INVALID_DEVICE_STATE;
+            }
+            else
+            {
+                Block->InUse = TRUE;
+                Gmc->VramFreeBytes -= TailSize;
+                Gmc->WddmVramReserve = Planned;
+                Found = TRUE;
+            }
+            break;
+        }
+    }
+    if (NT_SUCCESS(Status) && !Found)
+        Status = STATUS_DEVICE_BUSY;
+    KeReleaseMutex(&Gmc->AllocLock, FALSE);
+
+    if (NT_SUCCESS(Status))
+    {
+        Ps4GpuLog(Ps4GpuLogTrace,
+                  "ps4gpu: private WDDM VRAM tail: CPU=0x%I64x MC=0x%I64x "
+                  "size=0x%I64x (%I64u MiB)\n",
+                  Planned.CpuPhys, Planned.GpuMcAddr, Planned.Size,
+                  Planned.Size >> 20);
+    }
+    return Status;
+}
+#endif
+
 /* -------------------------------------------------------------------------
  * GTT / GART Allocator (system RAM mapped into VMID 0 GART aperture)
  * ------------------------------------------------------------------------- */
@@ -3517,8 +3634,8 @@ Ps4Gmc7Init(
     ULONG FbLoc;
     ULONGLONG FbStart;
     ULONGLONG FbEnd;
+    ULONGLONG ApertureSize;
     ULONGLONG GartCandidate;
-    ULONGLONG AllocatorSize = VramSize;
     PHYSICAL_ADDRESS LowAddr;
     PHYSICAL_ADDRESS HighAddr;
     PHYSICAL_ADDRESS BoundaryAddr;
@@ -3543,18 +3660,17 @@ Ps4Gmc7Init(
     FbLoc   = Ps4RegRead32(Gmc->MmioBase, Gmc->MmioLength, mmMC_VM_FB_LOCATION);
     FbStart = (ULONGLONG)(FbLoc & 0xFFFFUL) << 24;
     FbEnd   = (((ULONGLONG)((FbLoc >> 16) & 0xFFFFUL)) + 1ULL) << 24;
-    if (FbEnd > FbStart)
+    if (FbLoc == 0 || FbLoc == MAXULONG ||
+        FbStart == 0 || FbEnd <= FbStart)
     {
-        ULONGLONG ApertureSize = FbEnd - FbStart;
-        Gmc->McFbBase = FbStart;
-        Gmc->McFbSize = (ApertureSize < VramSize) ? ApertureSize : VramSize;
+        Ps4GpuLog(Ps4GpuLogError,
+                  "ps4gpu: invalid MC_VM_FB_LOCATION=0x%08lx\n", FbLoc);
+        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto Fail;
     }
-    else
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: unexpected MC_VM_FB_LOCATION=0x%08lx; assuming 0xF00000000\n", FbLoc);
-        Gmc->McFbBase = 0x0000000F00000000ULL;
-        Gmc->McFbSize = VramSize;
-    }
+    ApertureSize = FbEnd - FbStart;
+    Gmc->McFbBase = FbStart;
+    Gmc->McFbSize = (ApertureSize < VramSize) ? ApertureSize : VramSize;
 
     /* Place 256 MiB GART immediately above VRAM (or below if near 40-bit top). */
     Gmc->GartSize = PS4_GMC7_GART_SIZE_BYTES;
@@ -3574,54 +3690,12 @@ Ps4Gmc7Init(
         goto Fail;
     }
 
-#ifdef PS4GPU_RESERVE_WDDM_VRAM
-    {
-        ULONG FbOffset = Ps4RegRead32(MmioBase, MmioLength, mmMC_VM_FB_OFFSET);
-        PPHYSICAL_MEMORY_RANGE Ram;
-        BOOLEAN Disjoint;
-
-        if (FbLoc == 0 || FbLoc == MAXULONG || FbEnd <= FbStart ||
-            FbOffset == MAXULONG || ((ULONGLONG)(FbOffset & 0x3FFFFUL) << 22) != VramPhysBase ||
-            !Ps4VramPlanReservation(VramPhysBase, VramSize, FbStart, FbEnd - FbStart,
-                                    Gmc->GartMcBase, Gmc->GartSize, PS4_GMC7_MC_ADDR_LIMIT,
-                                    PS4_GMC7_BOOT_RESERVE_BYTES, ReservedDisplayOffset,
-                                    ReservedDisplaySize, &Gmc->WddmVramReserve))
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: cannot prove a disjoint WDDM VRAM reservation\n");
-            Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-            goto Fail;
-        }
-
-        Ram = MmGetPhysicalMemoryRanges();
-        if (Ram == NULL)
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: cannot query system RAM for WDDM VRAM reservation\n");
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Fail;
-        }
-        Disjoint = Ps4VramRangeIsDisjointFromRam(&Gmc->WddmVramReserve, Ram);
-        ExFreePool(Ram);
-        if (!Disjoint)
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM VRAM reservation not proven disjoint from system RAM\n");
-            Status = STATUS_DEVICE_CONFIGURATION_ERROR;
-            goto Fail;
-        }
-
-        AllocatorSize = Gmc->WddmVramReserve.Offset;
-        ASSERT(AllocatorSize + Gmc->WddmVramReserve.Size == VramSize);
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: private WDDM VRAM reservation: CPU=0x%I64x MC=0x%I64x size=0x%I64x\n",
-                  Gmc->WddmVramReserve.CpuPhys, Gmc->WddmVramReserve.GpuMcAddr,
-                  Gmc->WddmVramReserve.Size);
-    }
-#endif
-
     /* Seed VRAM allocator and protect boot scratch + Phase 1 DCE8 scanout slab. */
     Gmc->VramBlocks[0].Offset = 0ULL;
-    Gmc->VramBlocks[0].Size   = AllocatorSize;
+    Gmc->VramBlocks[0].Size   = VramSize;
     Gmc->VramBlocks[0].InUse  = FALSE;
     Gmc->VramBlockCount       = 1UL;
-    Gmc->VramFreeBytes        = AllocatorSize;
+    Gmc->VramFreeBytes        = VramSize;
 
     Status = Ps4Gmc7VramReserveRangeLocked(Gmc, 0ULL, PS4_GMC7_BOOT_RESERVE_BYTES);
     if (!NT_SUCCESS(Status))

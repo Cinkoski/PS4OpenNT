@@ -891,7 +891,8 @@ Ps4HwInit(
           Dce8->ActivePitchBytes == 0 || Dce8->ActiveHeight == 0 ||
           (ULONGLONG)Dce8->ActivePitchBytes * Dce8->ActiveHeight > ReservedDisplaySize)))
     {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: cannot prove boot scanout fits the display slab for WDDM VRAM reservation\n");
+        Ps4GpuLog(Ps4GpuLogError,
+                  "ps4gpu: cannot prove boot scanout fits the display slab for WDDM VRAM reservation\n");
         Hw->InitStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
         return Hw->InitStatus;
     }

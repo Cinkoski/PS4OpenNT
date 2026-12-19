@@ -517,7 +517,7 @@ Ps4Dce8Init(
     FbEnd = (((ULONGLONG)((FbLoc >> 16) & 0xFFFFUL)) + 1ULL) << 24;
     if (FbLoc == 0 || FbLoc == 0xFFFFFFFFUL || FbEnd <= FbStart)
     {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: DCE8 invalid MC_VM_FB_LOCATION=0x%08lx, falling back to BAR0 size\n",
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: DCE8 invalid MC_VM_FB_LOCATION=0x%08lx, CPU aperture remains unmapped to MC\n",
                 FbLoc);
         State->McFbBase = 0;
         State->McFbSize = Bar0Size;

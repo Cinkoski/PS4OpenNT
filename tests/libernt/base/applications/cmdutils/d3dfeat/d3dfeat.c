@@ -4471,9 +4471,10 @@ FeatLocalVram(IDXGIAdapter1 *Adapter, const DXGI_ADAPTER_DESC1 *Description, BOO
 {
     const UINT BufferSize = 1U << 20;
     const UINT EvictionSize = Pressure ? BufferSize : 3U * BufferSize;
-    UINT ExpectedMiB = 16;
+    const ULONGLONG MaximumBytes = ~(ULONGLONG)0;
+    ULONGLONG ExpectedMiB = 0;
     ULONGLONG ExpectedVram;
-    CHAR VramMiB[4];
+    CHAR VramMiB[32];
     DWORD VramMiBLength;
     ID3D11Device *Device = NULL;
     ID3D11DeviceContext *Context = NULL;
@@ -4493,22 +4494,54 @@ FeatLocalVram(IDXGIAdapter1 *Adapter, const DXGI_ADAPTER_DESC1 *Description, BOO
     VramMiBLength = GetEnvironmentVariableA("D3DFEAT_PS4_VRAM_MIB", VramMiB, sizeof(VramMiB));
     if (VramMiBLength != 0)
     {
-        if (VramMiBLength >= sizeof(VramMiB) ||
-            (strcmp(VramMiB, "16") != 0 && strcmp(VramMiB, "32") != 0 && strcmp(VramMiB, "320") != 0))
+        if (VramMiBLength >= sizeof(VramMiB))
         {
             FeatPrint("D3DFEAT_VRAM invalid D3DFEAT_PS4_VRAM_MIB result=fail\n");
             return FALSE;
         }
-        if (strcmp(VramMiB, "32") == 0)
-            ExpectedMiB = 32;
-        else if (strcmp(VramMiB, "320") == 0)
-            ExpectedMiB = 320;
+        for (DWORD Index = 0; Index < VramMiBLength; ++Index)
+        {
+            DWORD Digit;
+
+            if (VramMiB[Index] < '0' || VramMiB[Index] > '9')
+            {
+                ExpectedMiB = 0;
+                break;
+            }
+            Digit = VramMiB[Index] - '0';
+            if (ExpectedMiB > (MaximumBytes - Digit) / 10)
+            {
+                ExpectedMiB = 0;
+                break;
+            }
+            ExpectedMiB = ExpectedMiB * 10 + Digit;
+        }
+        if (ExpectedMiB == 0)
+        {
+            FeatPrint("D3DFEAT_VRAM invalid D3DFEAT_PS4_VRAM_MIB result=fail\n");
+            return FALSE;
+        }
     }
-    ExpectedVram = (ULONGLONG)ExpectedMiB << 20;
+    if (ExpectedMiB != 0)
+    {
+        if (ExpectedMiB > (MaximumBytes >> 20))
+        {
+            FeatPrint("D3DFEAT_VRAM invalid D3DFEAT_PS4_VRAM_MIB result=fail\n");
+            return FALSE;
+        }
+        ExpectedVram = ExpectedMiB << 20;
+    }
+    else
+        ExpectedVram = Description->DedicatedVideoMemory;
+    if (ExpectedVram == 0 || (ExpectedVram & ((1ULL << 12) - 1ULL)) != 0)
+    {
+        FeatPrint("D3DFEAT_VRAM reported_bytes=%I64u result=fail\n", ExpectedVram);
+        return FALSE;
+    }
     if (Description->DedicatedVideoMemory != ExpectedVram)
     {
-        FeatPrint("D3DFEAT_VRAM expected_mib=%u reported_bytes=%Iu result=fail\n",
-                  ExpectedMiB, Description->DedicatedVideoMemory);
+        FeatPrint("D3DFEAT_VRAM expected_mib=%I64u reported_bytes=%I64u result=fail\n",
+                  ExpectedMiB, (ULONGLONG)Description->DedicatedVideoMemory);
         return FALSE;
     }
     Query = (PFND3DKMT_QUERYSTATISTICS)GetProcAddress(GetModuleHandleW(L"gdi32.dll"),

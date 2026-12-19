@@ -281,6 +281,12 @@ Ps4Gmc7VramFree(
     _Inout_ PPS4_GMC7_STATE Gmc,
     _Inout_ PPS4_GPU_ALLOC Alloc);
 
+#ifdef PS4GPU_RESERVE_WDDM_VRAM
+NTSTATUS
+Ps4Gmc7ReserveWddmVram(
+    _Inout_ PPS4_GMC7_STATE Gmc);
+#endif
+
 NTSTATUS
 Ps4Gmc7GttAlloc(
     _Inout_ PPS4_GMC7_STATE Gmc,

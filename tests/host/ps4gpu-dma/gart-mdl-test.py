@@ -809,13 +809,11 @@ static PHYSICAL_ADDRESS MmGetPhysicalAddress(void *addr)
     return (PHYSICAL_ADDRESS){addr == Noncontiguous ? 0x31000 : LastPhysical};
 }
 """
-fixture += re.search(r"^#ifndef PS4GPU_WDDM_VRAM_MIB\n.*?^#define PS4_WDDM_VRAM_RESERVE_BYTES [^\n]+",
-                     reservation, re.M | re.S).group() + "\n"
 fixture += "typedef void VOID;\n"
-fixture += re.search(r"^#define PS4_WDDM_TABLE_SLOTS .*$",
-                     platform, re.M).group() + "\n"
 fixture += state_core + "\n"
 fixture += re.search(r"^typedef struct _PS4_WDDM_TABLE_TRACKING.*?^} PS4_WDDM_TABLE_TRACKING;",
+                     platform, re.M | re.S).group() + "\n"
+fixture += re.search(r"^static NTSTATUS\nPs4GpuCreateNativeTableTracking\(.*?^\}",
                      platform, re.M | re.S).group() + "\n"
 defines = (
     "PAGE_ADDR_MASK", "VM_PTE_VALID", "VM_PTE_SYSTEM",

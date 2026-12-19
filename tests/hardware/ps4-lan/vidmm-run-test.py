@@ -185,6 +185,29 @@ class RunnerTest(unittest.TestCase):
         instance.physical()
         self.assertEqual(instance.status["physical"], "pass")
 
+    def test_full_physical_uses_reported_vram_by_default(self):
+        instance = runner.Run.__new__(runner.Run)
+        instance.args = SimpleNamespace(profile="full", remote_dir="C:\\PS4-Tests",
+                                        vram_mib=None, owned_reclaim=False)
+        instance.status = {}
+        instance.record_timing = lambda *_: None
+        phases = ("ram_evict", "vram_evict", "local_reclaim", "ram_fallback",
+                  "pressure_discard", "vsync", "gpustats", "damageprobe",
+                  "glprimaryprobe", "blurprobe", "overlapprobe")
+
+        def remote(_, command, *, on_line, **kwargs):
+            self.assertEqual(
+                command,
+                r'set "D3DFEAT_PS4_VRAM_MIB=" && C:\PS4-Tests\vidmm-qualification.cmd full')
+            for phase in phases:
+                for event in ("start", "end"):
+                    on_line(f"VIDMM_TIMER name={phase} event={event}".encode())
+            return "VIDMM_QUALIFICATION failed=0\n", 0
+
+        instance.remote = remote
+        instance.physical()
+        self.assertEqual(instance.status["physical"], "pass")
+
     def test_cleanup_rescans_new_test_children_without_killing_other_processes(self):
         instance = runner.Run.__new__(runner.Run)
         snapshots = iter((

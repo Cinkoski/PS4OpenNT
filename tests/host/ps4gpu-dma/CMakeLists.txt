@@ -7,11 +7,6 @@ add_executable(ps4gpu-vram-reservation-test vram-reservation-test.c)
 target_include_directories(ps4gpu-vram-reservation-test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
 add_test(NAME ps4gpu.vram_reservation COMMAND ps4gpu-vram-reservation-test)
-add_executable(ps4gpu-vram-reservation-32-test vram-reservation-test.c)
-target_include_directories(ps4gpu-vram-reservation-32-test PRIVATE
-    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
-target_compile_definitions(ps4gpu-vram-reservation-32-test PRIVATE PS4GPU_WDDM_VRAM_MIB=32)
-add_test(NAME ps4gpu.vram_reservation_32 COMMAND ps4gpu-vram-reservation-32-test)
 add_executable(ps4gpu-wddm-state-core-test wddm-state-core-test.c)
 target_include_directories(ps4gpu-wddm-state-core-test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu"

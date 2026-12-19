@@ -10,12 +10,13 @@
 cmake_minimum_required(VERSION 3.22)
 
 option(PS4GPU_ENABLE_WDDM_PREEMPTION
-    "Advertise PS4 WDDM preemption/per-engine reset after hardware qualification" OFF)
+    "Advertise PS4 WDDM preemption/per-engine reset" ON)
 option(PS4GPU_ENABLE_PUBLIC_GPUVA
-    "Advertise native PS4 WDDM GPUVA command-buffer execution" OFF)
-option(PS4GPU_RESERVE_WDDM_VRAM "Reserve a private VRAM range for future VidMm use (does not expose a segment)" OFF)
-option(PS4GPU_ENABLE_VIDMM_VRAM "Expose the experimental PS4 VRAM segment to VidMm" OFF)
-set(PS4GPU_WDDM_VRAM_MIB "16" CACHE STRING "PS4 WDDM VRAM reservation size (16, 32, 320 or 512 MiB)")
+    "Advertise native PS4 WDDM GPUVA command-buffer execution" ON)
+option(PS4GPU_RESERVE_WDDM_VRAM
+    "Reserve the free tail of the CPU-visible VRAM aperture" ON)
+option(PS4GPU_ENABLE_VIDMM_VRAM
+    "Expose the CPU-visible PS4 VRAM segment to VidMm" ON)
 set(PS4GPU_WDDM_RAM_MIB "192" CACHE STRING "Preferred PS4 WDDM RAM slab size (192 or 208 MiB)")
 
 set(PS4GPU_SOURCES
@@ -62,11 +63,7 @@ endif()
 if(PS4GPU_ENABLE_PUBLIC_GPUVA)
     list(APPEND PS4GPU_SOFTGPU_DEFINITIONS SOFTGPU_PLATFORM_VIRTUAL_SUBMIT=1)
 endif()
-set_property(CACHE PS4GPU_WDDM_VRAM_MIB PROPERTY STRINGS 16 32 320 512)
 set_property(CACHE PS4GPU_WDDM_RAM_MIB PROPERTY STRINGS 192 208)
-if(NOT PS4GPU_WDDM_VRAM_MIB MATCHES "^(16|32|320|512)$")
-    message(FATAL_ERROR "PS4GPU_WDDM_VRAM_MIB must be 16, 32, 320 or 512")
-endif()
 if(NOT PS4GPU_WDDM_RAM_MIB STREQUAL "192" AND NOT PS4GPU_WDDM_RAM_MIB STREQUAL "208")
     message(FATAL_ERROR "PS4GPU_WDDM_RAM_MIB must be 192 or 208")
 endif()
@@ -100,8 +97,7 @@ endif()
 target_compile_definitions(ps4gpu PRIVATE PS4GPU_WDDM_RAM_MIB=${PS4GPU_WDDM_RAM_MIB})
 if(PS4GPU_RESERVE_WDDM_VRAM OR PS4GPU_ENABLE_VIDMM_VRAM)
     target_compile_definitions(ps4gpu PRIVATE
-        PS4GPU_RESERVE_WDDM_VRAM=1
-        PS4GPU_WDDM_VRAM_MIB=${PS4GPU_WDDM_VRAM_MIB})
+        PS4GPU_RESERVE_WDDM_VRAM=1)
 endif()
 if(PS4GPU_ENABLE_VIDMM_VRAM)
     target_compile_definitions(ps4gpu PRIVATE PS4GPU_ENABLE_VIDMM_VRAM=1)

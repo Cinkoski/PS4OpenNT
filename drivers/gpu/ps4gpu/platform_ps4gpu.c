@@ -13,6 +13,7 @@
 #include "ps4_dce8.h"
 #include "ps4_hdmi.h"
 #include "ps4_hw.h"
+#include "ps4_vram_window.h"
 #include "ps4_uvd.h"
 #include "ps4_vce.h"
 #include "ps4_fw.h"
@@ -30,6 +31,10 @@
 #define PS4GPU_MIN_VRAM_BAR_SIZE        (64ULL * 1024ULL * 1024ULL)
 #define PS4GPU_MIN_MMIO_BAR_SIZE        (64UL * 1024UL)
 #define PS4GPU_MAX_MMIO_BAR_SIZE        (1024UL * 1024UL)
+
+#define PS4GPU_MC_VM_FB_LOCATION_REG    0x0809UL
+#define PS4GPU_MC_VM_FB_OFFSET_REG      0x081AUL
+#define PS4GPU_CONFIG_MEMSIZE_REG       0x150AUL
 
 /* VRAM reservation & hardware cursor geometry (64x64 ARGB8888 = 16 KiB) */
 #define PS4GPU_VRAM_SLAB_LARGE          (64ULL * 1024ULL * 1024ULL)
@@ -53,11 +58,13 @@
 #define PS4GPU_VBLANK_MAX_PERIOD_US     50000ULL
 
 #if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
-#define PS4_WDDM_TABLE_SLOTS (PS4_WDDM_VRAM_RESERVE_BYTES / PAGE_SIZE)
 typedef struct _PS4_WDDM_TABLE_TRACKING
 {
-    PS4_WDDM_TABLE_OWNER Owners[PS4_WDDM_TABLE_SLOTS];
-    ULONG SeenChildren[PS4_WDDM_TABLE_SLOTS / 32];
+    ULONG SlotCount;
+    ULONG SeenChildWordCount;
+    PS4_WDDM_TABLE_OWNER *Owners;
+    PULONG SeenChildren;
+    UCHAR Storage[1];
 } PS4_WDDM_TABLE_TRACKING;
 
 static BOOLEAN Ps4GpuCanPublishVramAfterGpuVaProbe(_Inout_ PSOFTGPU_DEVICE Device, _In_ ULONG Mode);
@@ -146,6 +153,51 @@ typedef struct _PS4GPU_CONTEXT
     ULONG               ModeCount;
     PS4_DCE8_MODE       Modes[SOFTGPU_MAX_DISPLAY_MODES];
 } PS4GPU_CONTEXT, *PPS4GPU_CONTEXT;
+
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+static NTSTATUS
+Ps4GpuCreateNativeTableTracking(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ ULONGLONG ReservationSize)
+{
+    PS4_WDDM_TABLE_TRACKING *Tracking;
+    ULONGLONG SlotCount64;
+    SIZE_T OwnerBytes;
+    SIZE_T SeenBytes;
+    SIZE_T AllocationBytes;
+    ULONG SlotCount;
+    ULONG SeenChildWordCount;
+
+    if (ReservationSize == 0 || (ReservationSize & (PAGE_SIZE - 1ULL)) != 0)
+        return STATUS_INVALID_PARAMETER;
+
+    SlotCount64 = ReservationSize >> PAGE_SHIFT;
+    if (SlotCount64 > MAXULONG)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    SlotCount = (ULONG)SlotCount64;
+    SeenChildWordCount = (ULONG)(((SIZE_T)SlotCount + 31U) / 32U);
+    OwnerBytes = (SIZE_T)SlotCount * sizeof(PS4_WDDM_TABLE_OWNER);
+    if (OwnerBytes / sizeof(PS4_WDDM_TABLE_OWNER) != SlotCount)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    SeenBytes = (SIZE_T)SeenChildWordCount * sizeof(ULONG);
+    if (OwnerBytes > MAXULONG_PTR - SeenBytes ||
+        OwnerBytes + SeenBytes > MAXULONG_PTR - sizeof(PS4_WDDM_TABLE_TRACKING))
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    AllocationBytes = sizeof(PS4_WDDM_TABLE_TRACKING) + OwnerBytes + SeenBytes;
+    Tracking = ExAllocatePoolZero(NonPagedPoolNx, AllocationBytes, PS4GPU_TAG);
+    if (Tracking == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Tracking->SlotCount = SlotCount;
+    Tracking->SeenChildWordCount = SeenChildWordCount;
+    Tracking->Owners = (PS4_WDDM_TABLE_OWNER *)(PVOID)Tracking->Storage;
+    Tracking->SeenChildren = (PULONG)(Tracking->Storage + OwnerBytes);
+    Context->NativeTableTracking = Tracking;
+    return STATUS_SUCCESS;
+}
+#endif
 
 static PS4_UVD_H264_WORKSPACE *
 Ps4GpuUvdWorkspace(_In_ PPS4GPU_CONTEXT Context, _In_ ULONG Index)
@@ -350,6 +402,8 @@ Ps4GpuFindResources(
     PCM_FULL_RESOURCE_DESCRIPTOR Full;
     PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor;
     BOOLEAN Bar5NonPrefetch = FALSE;
+    BOOLEAN ExactBar0 = FALSE;
+    BOOLEAN ExactBar5 = FALSE;
     ULONG MemResourceIndex = 0;
     ULONG FullIndex;
     ULONG Index;
@@ -391,11 +445,28 @@ Ps4GpuFindResources(
             PHYSICAL_ADDRESS Start;
             ULONGLONG Length;
             BOOLEAN Prefetchable;
+            ULONG BarIndex = MAXULONG;
 
             Descriptor = &Full->PartialResourceList.PartialDescriptors[Index];
-            if (IoBar != 0 && Descriptor->Type == CmResourceTypePort &&
+            if (Index + 1UL < Full->PartialResourceList.Count)
+            {
+                const CM_PARTIAL_RESOURCE_DESCRIPTOR *Private =
+                    &Full->PartialResourceList.PartialDescriptors[Index + 1UL];
+
+                if (Private->Type == CmResourceTypeDevicePrivate &&
+                    Private->u.DevicePrivate.Data[0] == 1 &&
+                    Private->u.DevicePrivate.Data[1] < PCI_TYPE0_ADDRESSES)
+                {
+                    BarIndex = Private->u.DevicePrivate.Data[1];
+                }
+            }
+
+            if ((BarIndex == 4 ||
+                 (BarIndex == MAXULONG && IoBar != 0)) &&
+                Descriptor->Type == CmResourceTypePort &&
                 (Descriptor->Flags & CM_RESOURCE_PORT_IO) != 0 &&
-                Descriptor->u.Port.Start.QuadPart == (IoBar & PCI_ADDRESS_IO_ADDRESS_MASK) &&
+                (BarIndex == 4 ||
+                 Descriptor->u.Port.Start.QuadPart == (IoBar & PCI_ADDRESS_IO_ADDRESS_MASK)) &&
                 Descriptor->u.Port.Length >= 2 * sizeof(ULONG))
             {
                 Context->Bar4IoBase = (ULONG)Descriptor->u.Port.Start.QuadPart;
@@ -427,20 +498,28 @@ Ps4GpuFindResources(
                     (ULONG)Descriptor->Type);
             MemResourceIndex++;
 
-            if (Length >= PS4GPU_MIN_VRAM_BAR_SIZE && Length > Context->Bar0Size)
+            if ((BarIndex == 0 && Length != 0) ||
+                (BarIndex == MAXULONG && !ExactBar0 &&
+                 Length >= PS4GPU_MIN_VRAM_BAR_SIZE &&
+                 Length > Context->Bar0Size))
             {
                 Context->Bar0Phys = Start;
                 Context->Bar0Size = Length;
+                ExactBar0 = BarIndex == 0;
             }
-            else if (Length >= PS4GPU_MIN_MMIO_BAR_SIZE &&
-                     Length <= PS4GPU_MAX_MMIO_BAR_SIZE)
+            else if ((BarIndex == 5 && Length != 0 && Length <= MAXULONG) ||
+                     (BarIndex == MAXULONG && !ExactBar5 &&
+                      Length >= PS4GPU_MIN_MMIO_BAR_SIZE &&
+                      Length <= PS4GPU_MAX_MMIO_BAR_SIZE))
             {
                 /* Prefer a non-prefetchable register BAR if more than one small BAR exists. */
-                if (Context->Bar5Size == 0 || (!Prefetchable && !Bar5NonPrefetch))
+                if (BarIndex == 5 || Context->Bar5Size == 0 ||
+                    (!Prefetchable && !Bar5NonPrefetch))
                 {
                     Context->Bar5Phys = Start;
                     Context->Bar5Size = (ULONG)Length;
                     Bar5NonPrefetch = !Prefetchable;
+                    ExactBar5 = BarIndex == 5;
                 }
             }
         }
@@ -457,7 +536,7 @@ Ps4GpuFindResources(
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: selected BAR0 VRAM=0x%I64x (%I64u MiB), BAR5 MMIO=0x%I64x (%lu KiB)\n",
+    Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: PCI BAR0 candidate=0x%I64x (%I64u MiB), BAR5 MMIO=0x%I64x (%lu KiB)\n",
             (ULONGLONG)Context->Bar0Phys.QuadPart,
             Context->Bar0Size / (1024ULL * 1024ULL),
             (ULONGLONG)Context->Bar5Phys.QuadPart,
@@ -2545,43 +2624,45 @@ SoftGpuPlatformQueryStart(
         Ps4GpuProbeLiverpoolRegisters(Context, "handoff");
 
     /*
-     * On PS4 AMD Liverpool/Gladius APUs, ps4-kexec carves out full GDDR5 VRAM
-     * at MC_VM_FB_OFFSET << 22 (typically 0x100000000, 1-2 GiB) while PCI BAR0
-     * may expose only a smaller legacy aperture or different base. Resolve the
-     * full CPU-visible APU VRAM window before DCE8 init and slab partitioning.
+     * Liverpool/Gladius PCI BAR0 is a legacy aperture. MC_VM_FB_OFFSET and
+     * MC_VM_FB_LOCATION describe the CPU-visible APU VRAM window, including
+     * the part outside that BAR. Prefer the MC window whenever both registers
+     * are valid; the PCI resource remains the fallback.
      */
     {
-        ULONG FbOffsetReg = READ_REGISTER_ULONG((volatile ULONG *)((volatile UCHAR *)Context->Mmio + 0x2068UL));
-        ULONG FbLocReg    = READ_REGISTER_ULONG((volatile ULONG *)((volatile UCHAR *)Context->Mmio + 0x2024UL));
-        ULONG CfgMemMb    = READ_REGISTER_ULONG((volatile ULONG *)((volatile UCHAR *)Context->Mmio + 0x5428UL));
-        ULONGLONG ApuVramPhys = ((ULONGLONG)(FbOffsetReg & 0x3FFFFUL)) << 22;
-        ULONGLONG McFbStart   = ((ULONGLONG)(FbLocReg & 0xFFFFUL)) << 24;
-        ULONGLONG McFbEnd     = (((ULONGLONG)((FbLocReg >> 16) & 0xFFFFUL)) + 1ULL) << 24;
-        ULONGLONG ApuVramSize = (FbLocReg != 0 && FbLocReg != 0xFFFFFFFFUL && McFbEnd > McFbStart)
-                                    ? (McFbEnd - McFbStart) : 0;
+        const ULONGLONG PciBarBase =
+            (ULONGLONG)Context->Bar0Phys.QuadPart;
+        const ULONGLONG PciBarSize = Context->Bar0Size;
+        ULONG FbOffsetReg = Ps4RegRead32(Context->Mmio, Context->Bar5Size,
+                                         PS4GPU_MC_VM_FB_OFFSET_REG);
+        ULONG FbLocReg = Ps4RegRead32(Context->Mmio, Context->Bar5Size,
+                                      PS4GPU_MC_VM_FB_LOCATION_REG);
+        ULONG CfgMemMb = Ps4RegRead32(Context->Mmio, Context->Bar5Size,
+                                      PS4GPU_CONFIG_MEMSIZE_REG);
+        PS4_VRAM_WINDOW VramWindow;
+        PS4_VRAM_WINDOW_SOURCE VramSource;
 
-        if (CfgMemMb != 0 && CfgMemMb != 0xFFFFFFFFUL)
+        if (!Ps4VramResolveCpuWindow(
+                PciBarBase, PciBarSize, FbOffsetReg, FbLocReg, CfgMemMb,
+                (ULONGLONG)PS4GPU_CURSOR_BUFFER_SIZE + PAGE_SIZE,
+                &VramWindow, &VramSource))
         {
-            ULONGLONG CfgBytes = (ULONGLONG)CfgMemMb * 1024ULL * 1024ULL;
-            if (ApuVramSize == 0 || CfgBytes < ApuVramSize)
-                ApuVramSize = CfgBytes;
+            Ps4GpuLog(Ps4GpuLogError,
+                      "PS4GPU: no usable VRAM window (BAR=0x%I64x+0x%I64x "
+                      "FB_OFFSET=0x%08lx FB_LOCATION=0x%08lx CONFIG_MEMSIZE=%lu)\n",
+                      PciBarBase, PciBarSize, FbOffsetReg, FbLocReg, CfgMemMb);
+            Status = STATUS_DEVICE_CONFIGURATION_ERROR;
+            goto Fail;
         }
-
-        if (ApuVramPhys != 0 && ApuVramSize >= PS4GPU_MIN_VRAM_BAR_SIZE &&
-            (Context->Bar0Size == 0 ||
-             ApuVramSize > Context->Bar0Size ||
-             (ULONGLONG)Context->Bar0Phys.QuadPart != ApuVramPhys))
-        {
-            Ps4GpuLog(Ps4GpuLogTrace, "PS4GPU: APU VRAM via MC_VM_FB_OFFSET=0x%08lx -> phys=0x%I64x (%I64u MiB) "
-                    "(PCI BAR0 was 0x%I64x, %I64u MiB)\n",
-                    FbOffsetReg,
-                    ApuVramPhys,
-                    ApuVramSize / (1024ULL * 1024ULL),
-                    (ULONGLONG)Context->Bar0Phys.QuadPart,
-                    Context->Bar0Size / (1024ULL * 1024ULL));
-            Context->Bar0Phys.QuadPart = (LONGLONG)ApuVramPhys;
-            Context->Bar0Size = ApuVramSize;
-        }
+        Context->Bar0Phys.QuadPart = (LONGLONG)VramWindow.CpuBase;
+        Context->Bar0Size = VramWindow.Size;
+        Ps4GpuLog(Ps4GpuLogTrace,
+                  "PS4GPU: resolved %s VRAM window CPU=0x%I64x+0x%I64x "
+                  "MC=0x%I64x (%I64u MiB); PCI BAR0=0x%I64x+0x%I64x\n",
+                  VramSource == Ps4VramWindowMcFramebuffer ? "MC" : "PCI",
+                  VramWindow.CpuBase, VramWindow.Size, VramWindow.McBase,
+                  VramWindow.Size / (1024ULL * 1024ULL),
+                  PciBarBase, PciBarSize);
     }
 
     if (Context->Bar0Size == 0)
@@ -3237,6 +3318,21 @@ SoftGpuPlatformStartScanout(
         }
     }
 
+#ifdef PS4GPU_RESERVE_WDDM_VRAM
+    if (Context->Hw.Gmc.Initialized &&
+        Context->Hw.Gmc.WddmVramReserve.Size == 0)
+    {
+        NTSTATUS ReserveStatus = Ps4Gmc7ReserveWddmVram(&Context->Hw.Gmc);
+
+        if (!NT_SUCCESS(ReserveStatus))
+        {
+            Ps4GpuLog(Ps4GpuLogError,
+                      "PS4GPU: cannot reserve WDDM VRAM tail of BAR (0x%08lx)\n",
+                      (ULONG)ReserveStatus);
+        }
+    }
+#endif
+
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
     if (Ps4Gfx7StartupAdmissionBlocked(&Context->Hw.Gfx) ||
         Context->Hw.Gfx3d.SmokeRenderBo.Size != 0 || Context->Hw.Gfx3d.SmokeDstBo.Size != 0)
@@ -3752,7 +3848,7 @@ Ps4GpuRelinkNativeRootLeaves(
     const PS4_WDDM_TABLE_OWNER *Owners = Tracking->Owners;
     ULONG Slot;
 
-    for (Slot = 0; Slot < PS4_WDDM_TABLE_SLOTS; ++Slot)
+    for (Slot = 0; Slot < Tracking->SlotCount; ++Slot)
     {
         const PS4_WDDM_TABLE_OWNER *Owner = &Owners[Slot];
         ULONGLONG LeafMc, Entry;
@@ -3915,8 +4011,12 @@ Ps4GpuWriteNativePageTable(
 
     FirstSlot = (ULONG)((Mc - Vram->GpuMcAddr) >> PAGE_SHIFT);
     SlotCount = TableBytes >> PAGE_SHIFT;
-    ASSERT(SlotCount != 0 && TableBytes % PAGE_SIZE == 0);
-    ASSERT(FirstSlot < PS4_WDDM_TABLE_SLOTS && SlotCount <= PS4_WDDM_TABLE_SLOTS - FirstSlot);
+    if (SlotCount == 0 || TableBytes % PAGE_SIZE != 0 ||
+        FirstSlot >= Tracking->SlotCount ||
+        SlotCount > Tracking->SlotCount - FirstSlot)
+    {
+        return STATUS_INVALID_ADDRESS;
+    }
     PS4_WDDM_TABLE_OWNERSHIP Ownership =
         Ps4WddmClassifyTableOwnership(
             &Owners[FirstSlot], SlotCount, Process, Directory, Coverage);
@@ -3983,7 +4083,8 @@ Ps4GpuWriteNativePageTable(
                       Current, Mc);
             return STATUS_INVALID_ADDRESS;
         }
-        RtlZeroMemory(SeenChildren, sizeof(Tracking->SeenChildren));
+        RtlZeroMemory(SeenChildren,
+                      (SIZE_T)Tracking->SeenChildWordCount * sizeof(ULONG));
     }
 
     /* VidMm supplies an immutable descriptor snapshot, separate from the table. */
@@ -4006,13 +4107,31 @@ Ps4GpuWriteNativePageTable(
         }
         if (Directory && Native != 0)
         {
-            ULONG Slot = (ULONG)(((Native & ~PS4_GMC7_VM_PTE_VALID) - Vram->GpuMcAddr) >> PAGE_SHIFT);
-            ULONG Mask = 1UL << (Slot % 32);
-            SIZE_T ChildOffset = (SIZE_T)Slot << PAGE_SHIFT;
-            const PS4_WDDM_TABLE_OWNER *Child = &Owners[Slot];
+            ULONGLONG ChildMc = Native & ~PS4_GMC7_VM_PTE_VALID;
+            ULONGLONG ChildOffset64;
+            ULONG Slot;
+            ULONG Mask;
+            SIZE_T ChildOffset;
+            const PS4_WDDM_TABLE_OWNER *Child;
             D3DGPU_VIRTUAL_ADDRESS ChildCoverage = Update->FirstPteVirtualAddress + Index * EntryVaBytes;
 
-            ASSERT(Slot < PS4_WDDM_TABLE_SLOTS);
+            if (ChildMc < Vram->GpuMcAddr)
+                return STATUS_INVALID_ADDRESS;
+            ChildOffset64 = ChildMc - Vram->GpuMcAddr;
+            if ((ChildOffset64 & (PAGE_SIZE - 1ULL)) != 0 ||
+                ChildOffset64 >= Vram->Size ||
+                ChildOffset64 >> PAGE_SHIFT > MAXULONG)
+            {
+                return STATUS_INVALID_ADDRESS;
+            }
+            Slot = (ULONG)(ChildOffset64 >> PAGE_SHIFT);
+            if (Slot >= Tracking->SlotCount)
+                return STATUS_INVALID_ADDRESS;
+            Mask = 1UL << (Slot % 32);
+            ChildOffset = (SIZE_T)ChildOffset64;
+            if ((ULONGLONG)ChildOffset != ChildOffset64)
+                return STATUS_INVALID_ADDRESS;
+            Child = &Owners[Slot];
             if (ChildOffset >= Device->LocalMemorySize || PAGE_SIZE > Device->LocalMemorySize - ChildOffset ||
                 (Slot >= FirstSlot && Slot < FirstSlot + SlotCount) ||
                 (SeenChildren[Slot / 32] & Mask) != 0 ||
@@ -4027,7 +4146,7 @@ Ps4GpuWriteNativePageTable(
     {
         /* A parent-first update must not make stale VRAM PTEs visible.
          * Keep the leaf uninitialized until VidMm writes its full contents. */
-        for (ULONG Word = 0; Word < RTL_NUMBER_OF(Tracking->SeenChildren); ++Word)
+        for (ULONG Word = 0; Word < Tracking->SeenChildWordCount; ++Word)
         {
             ULONG Bits = SeenChildren[Word];
 
@@ -4197,15 +4316,18 @@ SoftGpuPlatformUpdatePageTable(
         !Process->PagingProcess)
         return STATUS_NOT_SUPPORTED;
 #endif
-    if (Context->Hw.Gmc.WddmVramReserve.Size > PS4_WDDM_VRAM_RESERVE_BYTES)
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
     KeWaitForSingleObject(&Context->Hw.Gmc.AllocLock, Executive, KernelMode, FALSE, NULL);
     if (Context->NativeTableTracking == NULL)
-        Context->NativeTableTracking = ExAllocatePoolZero(NonPagedPoolNx,
-            sizeof(*Context->NativeTableTracking), PS4GPU_TAG);
-    if (Context->NativeTableTracking == NULL)
-        Status = STATUS_INSUFFICIENT_RESOURCES;
+        Status = Ps4GpuCreateNativeTableTracking(
+            Context, Context->Hw.Gmc.WddmVramReserve.Size);
+    else if ((ULONGLONG)Context->NativeTableTracking->SlotCount !=
+             Context->Hw.Gmc.WddmVramReserve.Size >> PAGE_SHIFT)
+        Status = STATUS_DEVICE_CONFIGURATION_ERROR;
     else
+        Status = STATUS_SUCCESS;
+    if (Context->NativeTableTracking == NULL)
+        Status = !NT_SUCCESS(Status) ? Status : STATUS_INSUFFICIENT_RESOURCES;
+    if (NT_SUCCESS(Status))
         Status = Ps4GpuWriteNativePageTable(Device, &Context->Hw.Gmc, Context->NativeTableTracking, Process, Update);
     KeReleaseMutex(&Context->Hw.Gmc.AllocLock, FALSE);
     if (!NT_SUCCESS(Status))
@@ -4257,7 +4379,7 @@ SoftGpuPlatformReleaseProcessPageTables(
     KeWaitForSingleObject(&Context->Hw.Gmc.AllocLock, Executive, KernelMode, FALSE, NULL);
     if (Context->NativeTableTracking != NULL)
     {
-        for (Index = 0; Index < PS4_WDDM_TABLE_SLOTS; ++Index)
+        for (Index = 0; Index < Context->NativeTableTracking->SlotCount; ++Index)
         {
             PS4_WDDM_TABLE_OWNER *Owner = &Context->NativeTableTracking->Owners[Index];
 

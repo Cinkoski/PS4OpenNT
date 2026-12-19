@@ -250,7 +250,9 @@ class Run:
             else:
                 raise RuntimeError(f"invalid physical timing markers: {name}")
 
-        command = (f'set "D3DFEAT_PS4_VRAM_MIB={self.args.vram_mib}" && ' +
+        expected_vram = (f'D3DFEAT_PS4_VRAM_MIB={self.args.vram_mib}'
+                         if self.args.vram_mib is not None else 'D3DFEAT_PS4_VRAM_MIB=')
+        command = (f'set "{expected_vram}" && ' +
                    self.args.remote_dir + rf"\vidmm-qualification.cmd {self.args.profile}")
         reclaim = "local_reclaim"
         if self.args.owned_reclaim:
@@ -268,7 +270,8 @@ class Run:
         self.status["physical"] = "pass" if passed else "fail"
 
     def pressure(self, name, animation_path=None):
-        textures = 120 if animation_path is None and self.args.vram_mib >= 32 else MIXED_TEXTURES
+        textures = 120 if animation_path is None and self.args.vram_mib is not None \
+            and self.args.vram_mib >= 32 else MIXED_TEXTURES
         start = now()
         text, rc = self.remote(name, f"{self.args.pressure} {textures} low", timeout=65, ok=(0, 1, 2, 3))
         end = now()
@@ -369,8 +372,8 @@ def main():
     parser.add_argument("--bind", type=IPv4Address, help="host LAN address (required for apps)")
     parser.add_argument("--ssh-config", type=Path, default=Path("~/.ssh/ps4-libernt/build-config").expanduser())
     parser.add_argument("--remote-dir", default=r"C:\PS4-Tests\VidMmRunner")
-    parser.add_argument("--vram-mib", type=int, choices=(16, 32, 320), default=16,
-                        help="expected local VRAM size; 32/320 use 120 isolated DirectComposition textures")
+    parser.add_argument("--vram-mib", type=int,
+                        help="optional expected local VRAM MiB; by default use the runtime-resolved value")
     parser.add_argument("--owned-reclaim", action="store_true",
                         help="run controlled owned-victim reclaim instead of the natural reclaim probe")
     parser.add_argument("--pressure", default=r"C:\PS4-Tests\PresentRecovery\Trace\Pressure\pressure.exe",
@@ -380,6 +383,8 @@ def main():
     args = parser.parse_args()
     if args.profile == "smoke" and args.only == "apps":
         parser.error("apps require full")
+    if args.vram_mib is not None and args.vram_mib <= 0:
+        parser.error("--vram-mib must be positive")
     if args.owned_reclaim and (args.profile != "full" or args.only == "apps" or args.vram_mib != 32):
         parser.error("--owned-reclaim requires full physical tests with --vram-mib 32")
     apps = args.profile == "full" and args.only != "physical"
