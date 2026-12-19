@@ -1597,6 +1597,31 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
                 USBPORT_InvalidateEndpointHandler(FdoDevice,
                                                   Endpoint,
                                                   INVALIDATE_ENDPOINT_WORKER_DPC);
+
+                if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
+                    Endpoint->EndpointProperties.TransferType !=
+                        USBPORT_TRANSFER_TYPE_INTERRUPT)
+                {
+                    ULONG PollBudgetUs = 1000;
+
+                    for (;;)
+                    {
+                        BOOLEAN Completed;
+
+                        USBPORT_PollMiniport(FdoDevice);
+
+                        KeAcquireSpinLock(&FdoExtension->DoneTransferSpinLock,
+                                          &OldIrql);
+                        Completed = !IsListEmpty(DoneTransferList);
+                        KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock,
+                                          OldIrql);
+                        if (Completed || PollBudgetUs == 0)
+                            break;
+
+                        KeStallExecutionProcessor(100);
+                        PollBudgetUs -= 100;
+                    }
+                }
             }
         }
     }

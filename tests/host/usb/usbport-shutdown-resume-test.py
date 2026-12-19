@@ -115,8 +115,16 @@ assert re.search(
     r'EndpointProperties\.TransferType !=\s*USBPORT_TRANSFER_TYPE_INTERRUPT',
     submit_urb.group(0))
 assert 'USBPORT_PollMiniport(FdoDevice);' in submit_urb.group(0)
-assert 'KeStallExecutionProcessor(250);' in submit_urb.group(0)
-assert 'ULONG PollCount = 4;' in submit_urb.group(0)
+assert 'ULONG PollBudgetUs = 1000;' in submit_urb.group(0)
+assert re.search(
+    r'TransferBufferLength <= 64 \* 1024\s*\?\s*100\s*:\s*250',
+    submit_urb.group(0))
+assert 'ULONG IntervalUs = min(PollBudgetUs, PollIntervalUs);' in submit_urb.group(0)
+assert 'KeStallExecutionProcessor(IntervalUs);' in submit_urb.group(0)
+assert submit_urb.group(0).index('USBPORT_PollMiniport(FdoDevice);') < \
+       submit_urb.group(0).index('if (PollBudgetUs == 0)')
+assert submit_urb.group(0).count('InterlockedCompareExchangePointer(') == 2
+assert 'PollBudgetUs -= IntervalUs;' in submit_urb.group(0)
 queue_transfer = re.search(
     r'(?ms)^VOID\s+NTAPI\nUSBPORT_QueueTransferUrb\(.*?^\}',
     sources['queue.c'])
@@ -135,6 +143,15 @@ assert re.search(
     r'.*?KeSetEvent\(CompletionEvent, EVENT_INCREMENT, FALSE\);',
     flush_done.group(0),
     re.S)
+chained_poll = re.search(
+    r'USBPORT_FlushPendingTransfers\(Endpoint\);.*?'
+    r'USBPORT_FLAG_HC_POLLING.*?'
+    r'USBPORT_PollMiniport\(FdoDevice\);.*?'
+    r'Completed = !IsListEmpty\(DoneTransferList\);.*?'
+    r'KeStallExecutionProcessor\(100\);',
+    flush_done.group(0),
+    re.S)
+assert chained_poll, 'polled transfer-chain drain not found'
 assert 'DeferredCompletionEvent' not in sources['usbport.c']
 assert 'DeferredCompletionEvent' not in sources['usbport.h']
 deferred_worker_exits = re.findall(

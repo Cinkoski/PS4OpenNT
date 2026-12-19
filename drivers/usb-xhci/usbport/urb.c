@@ -1371,8 +1371,9 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
     {
         /*
          * Give an IRQ-less controller a single millisecond to retire work that
-         * completed during submission. Sustained progress belongs to the
-         * controller timer/worker rather than a long DISPATCH_LEVEL spin.
+         * completed during submission. Sample more often than the 125 us xHCI
+         * event moderation window, so a BOT request does not wait for the next
+         * 1 ms controller tick after every short phase.
          */
         if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
             !FdoExtension->DoneTransferFlushActive &&
@@ -1383,16 +1384,39 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
                 Endpoint->EndpointProperties.TransferType !=
                     USBPORT_TRANSFER_TYPE_INTERRUPT)
         {
-            ULONG PollCount = 4;
+            PUSBPORT_TRANSFER Transfer =
+                (PUSBPORT_TRANSFER)Urb->UrbControlTransfer.hca.Reserved8[0];
+            ULONG PollBudgetUs = 1000;
+            ULONG PollIntervalUs =
+                Transfer->TransferParameters.TransferBufferLength <= 64 * 1024
+                    ? 100
+                    : 250;
 
-            while (PollCount-- &&
-                   InterlockedCompareExchangePointer(
-                       (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
-                       NULL,
-                       NULL))
+            for (;;)
             {
+                if (!InterlockedCompareExchangePointer(
+                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
+                        NULL,
+                        NULL))
+                {
+                    break;
+                }
+
                 USBPORT_PollMiniport(FdoDevice);
-                KeStallExecutionProcessor(250);
+                if (!InterlockedCompareExchangePointer(
+                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
+                        NULL,
+                        NULL))
+                {
+                    break;
+                }
+                if (PollBudgetUs == 0)
+                    break;
+
+                ULONG IntervalUs = min(PollBudgetUs, PollIntervalUs);
+
+                KeStallExecutionProcessor(IntervalUs);
+                PollBudgetUs -= IntervalUs;
             }
         }
 

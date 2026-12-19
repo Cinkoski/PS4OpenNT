@@ -12,3 +12,5 @@ The USB SSD bridge (174c:235c) enumerated. The USB 2.0 hub (2109:2811) initially
 
 Polling waits now use elapsed time and signed relative delay intervals. The previous unsigned interval expressions could become absolute deadlines in the past, so their iteration limits did not guarantee the intended duration. Host tests exercise a coarse clock; the corrected waits need a console boot.
 
+The IRQ-less Baikal path now samples short (`<= 64 KiB`) bulk/control transfers every 100 us during a bounded 1 ms completion window. Transfers queued by a BOT completion callback are drained in the same completion flush instead of waiting for the next 1 ms controller tick. On PS4, three 256-read runs averaged about 0.44 ms (8.8 MiB/s) for uncached 4 KiB reads, down from the 1.14 ms baseline (3.4 MiB/s); 64 KiB and 1 MiB throughput remained stable at about 13 MiB/s and 31 MiB/s.
+
