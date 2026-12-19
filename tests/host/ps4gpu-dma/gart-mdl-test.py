@@ -68,6 +68,8 @@ assert ".PreemptionCaps.GraphicsPreemptionGranularity =\n" \
        "        D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY" in softgpu_caps
 assert ".PreemptionCaps.ComputePreemptionGranularity =\n" \
        "        D3DKMDT_COMPUTE_PREEMPTION_NONE" in softgpu_caps
+assert "GpuMmuCaps->NoExecuteMemorySupported = 0;" in softgpu_caps, \
+       "PS4 native PTEs must not advertise execute permissions they cannot encode"
 preempt_ddi = re.search(
     r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiPreemptCommand\(.*?^\}",
     softgpu_dma, re.M | re.S)
@@ -3064,11 +3066,13 @@ static void TestWddmNativePageTable(void)
     assert(SoftGpuPlatformUpdatePageTable(&device, &update) == STATUS_INVALID_PARAMETER);
     update.FirstPteVirtualAddress += PAGE_SIZE;
     ptes[1].Zero = 1;
-    assert(SoftGpuPlatformUpdatePageTable(&device, &update) == STATUS_NOT_SUPPORTED);
+    ptes[1].PageAddress = 0;
+    assert(SoftGpuPlatformUpdatePageTable(&device, &update) == STATUS_SUCCESS);
+    assert(leaf[511] == 0);
     ptes[1].Zero = 0;
     ptes[1].NoExecute = 1;
     assert(SoftGpuPlatformUpdatePageTable(&device, &update) == STATUS_NOT_SUPPORTED);
-    assert(Flushes == flushes + 1);
+    assert(Flushes == flushes + 2);
 
     DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE physicalLeaf = initLeaf;
     physicalLeaf.UpdateMode = DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;

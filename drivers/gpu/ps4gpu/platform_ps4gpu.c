@@ -3663,12 +3663,15 @@ Ps4GpuEncodeWddmPte(
     UINT LocalSegment = SoftGpuLocalMemorySegmentId(Device);
 
     *Native = 0;
-    if (Pte->Zero || Pte->NoExecute || Pte->LargePage || Pte->PhysicalAdapterIndex ||
+    if (Pte->NoExecute || Pte->LargePage || Pte->PhysicalAdapterIndex ||
         Pte->PageTablePageSize != DXGK_PTE_PAGE_TABLE_PAGE_4KB ||
         (Directory && Pte->Valid && (Pte->ReadOnly || Pte->CacheCoherent)))
         return STATUS_NOT_SUPPORTED;
     if (!Pte->Valid)
         return STATUS_SUCCESS;
+    if (Pte->Zero)
+        return Pte->Segment == 0 && Pte->PageAddress == 0
+            ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
     if (Pte->PageAddress > (MAXULONGLONG >> PAGE_SHIFT))
         return STATUS_INVALID_ADDRESS;
 

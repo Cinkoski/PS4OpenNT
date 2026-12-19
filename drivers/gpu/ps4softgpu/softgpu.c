@@ -1884,7 +1884,12 @@ SoftGpuDdiQueryAdapterInfo(
         GpuMmuCaps = (DXGK_GPUMMUCAPS *)pQueryAdapterInfo->pOutputData;
         RtlZeroMemory(GpuMmuCaps, sizeof(*GpuMmuCaps));
         GpuMmuCaps->ReadOnlyMemorySupported = 1;
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
+        /* PS4 GMC7 has no native execute-permission bit. */
+        GpuMmuCaps->NoExecuteMemorySupported = 0;
+#else
         GpuMmuCaps->NoExecuteMemorySupported = 1;
+#endif
         GpuMmuCaps->ZeroInPteSupported = 1;
         GpuMmuCaps->CacheCoherentMemorySupported = 1;
         GpuMmuCaps->CachedPageTables = 1;
