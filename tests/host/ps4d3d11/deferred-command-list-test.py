@@ -39,6 +39,14 @@ for description, pattern in required.items():
     if not re.search(pattern, runtime, re.MULTILINE):
         raise RuntimeError(f"missing {description}")
 
+copy_region = re.search(
+    r"void NativeContext::CopyRegion\(.*?^\}",
+    context,
+    re.MULTILINE | re.DOTALL,
+)
+if not copy_region or "if (deferred)" not in copy_region.group():
+    raise RuntimeError("CopyRegion does not handle deferred contexts")
+
 for method in (
     "Draw",
     "DrawInstanced",
@@ -62,7 +70,8 @@ for method in (
         "DrawInstanced",
         "DrawIndexed",
         "DrawIndexedInstanced",
-    ):
+    ) and not (method == "CopySubresourceRegion" and
+               "CopyRegion(" in function.group()):
         raise RuntimeError(f"{method} does not handle deferred contexts")
 
 indirect = re.search(

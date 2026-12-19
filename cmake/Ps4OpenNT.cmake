@@ -49,6 +49,7 @@ function(_ps4_configure_target _target _kind)
         "${PS4OPENNT_ROOT}/sdk/include/ps4"
         "${LIBERNT_SDK_INCLUDE_DIRS}")
     target_compile_definitions(${_target} PRIVATE
+        __LIBERNT__
         __REACTOS__
         DBG=0
         USE_COMPILER_EXCEPTIONS
@@ -383,6 +384,7 @@ function(ps4_add_idl_registry _target)
             OUTPUT "${_idl_res}"
             COMMAND "${LIBERNT_SDK_WIDL}"
                 ${_idl_inputs}
+                -D__LIBERNT__
                 -D__REACTOS__
                 -DDBG=0
                 -DWINVER=0x0A00

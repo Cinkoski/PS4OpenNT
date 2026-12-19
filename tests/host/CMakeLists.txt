@@ -11,6 +11,15 @@ endif()
 get_filename_component(REACTOS_HOST_SOURCE_ROOT
     "${REACTOS_HOST_SOURCE_ROOT}" ABSOLUTE)
 
+function(ps4_add_python_test _name _script)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_script}")
+        message(STATUS "Skipping upstream host test removed in this LiberNT revision: ${_script}")
+        return()
+    endif()
+    add_test(NAME "${_name}" COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/${_script}" ${ARGN})
+endfunction()
+
 if(BUILD_TESTING)
     add_subdirectory(dxgkrnl)
     add_subdirectory(storport)

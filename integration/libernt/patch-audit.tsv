@@ -1,43 +1,34 @@
 path	category	owner	proposed_destination	review_rationale	additions	deletions	hunks	ps4_added_lines	patch_lines
-base/system/dwm/dwm.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	16	6	5	0	5,13,23,32,64
-base/system/dwm/dxsurface.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	0	3	1	0	77
-base/system/dwm/gpucomp.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	12	0	1	0	91
-base/system/dwm/gpucomp.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	0	1	0	114
-base/system/dwm/gpud3d.cpp	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	110	27	16	0	127,135,144,161,170,179,188,197,240,260,269,281,291,337,345,358
-base/system/dwm/gpud3d.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	0	1	0	391
-base/system/dwm/gpud3dshader.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	21	0	2	0	404,422
-base/system/dwm/gpuretry.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	20	1	2	0	443,461
-dll/directx/d3dumdrt/d3dumdrt.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	23	1	3	0	485,516,524
-dll/directx/d3dumdrt/d3dumdrt.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	9	0	1	0	537
-dll/directx/d3dumdrt/d3dumdrt.spec	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	0	557
-dll/directx/wine/d3d11/native.cpp	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	22	2	9	7	568,576,584,593,603,612,622,630,645
-dll/win32/mmdevapi/audiovolume.c	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	7	3	1	0	659
-dll/win32/mmdevapi/libernt_wdmaud.c	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	64	7	11	0	680,688,696,704,716,729,765,774,783,792,801
-dll/win32/mmdevapi/mmdevapi_private.h	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	1	0	1	0	843
-dll/win32/wdmaud.drv/mmixer.c	mixed audio	PS4 audio and HDA	PS4 HDA boundary plus generic audio fixes	Move codec, HDMI, and transport policy into PS4 audio; retain API contracts.	148	12	15	1	855,863,962,982,991,1003,1012,1020,1028,1039,1056,1069,1080,1090,1101
-hal/halx86/acpi/halacpi.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	1131
-hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	181	1	2	27	1145,1318
-hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	1347,1357,1381
-hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	1401,1411,1422
-hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	1438,1448,2065,2077
-hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	2101
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	2114
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	2130,2144
-ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	2157,2166
-ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	2180,2188,2207,2215,2236
-ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	2250
-ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	2267,2275
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	2288
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	39	2	6	0	2300,2314,2322,2336,2345,2369
-ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	2398,2415,2469
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	2505,2514,2522,2531
-ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	2556,2564,2581,2612,2641
-sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	2734
-sdk/include/libernt/libs/sound/mmebuddy.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	2	0	1	0	2771
-subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	2784,2795
-subsystems/win/win32k/gdi/ntgdi/bitblt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	25	10	9	0	2847,2865,2875,2885,2895,2904,2913,2923,2937
-subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	2951
-subsystems/win/win32k/user/ntuser/composition.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	99	41	3	0	2964,3120,3128
-subsystems/win/win32k/user/ntuser/composition.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	1	1	0	3146
-dll/directx/wine/d3d9/CMakeLists.txt	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	1	3160
-dll/directx/wine/d3d9/d3d9_main.c	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	20	0	3	1	3172,3180,3196
+base/system/dwm/dwm.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	15	3	5	0	5,13,23,32,60
+base/system/dwm/dxsurface.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	0	3	1	0	73
+base/system/dwm/gpucomp.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	12	0	1	0	87
+base/system/dwm/gpucomp.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	4	1	3	0	110,118,127
+base/system/dwm/gpud3d.cpp	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	63	10	9	0	140,148,157,166,175,184,230,238,251
+base/system/dwm/gpud3d.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	2	0	1	0	284
+base/system/dwm/gpuretry.h	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	19	0	2	0	297,309
+dll/directx/d3dumdrt/d3dumdrt.c	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	23	1	3	0	336,367,375
+dll/directx/d3dumdrt/d3dumdrt.h	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	9	0	1	0	388
+dll/directx/d3dumdrt/d3dumdrt.spec	mixed graphics runtime	PS4 UMD	LiberNT runtime after proof	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	0	408
+dll/directx/wine/d3d11/native.cpp	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	22	2	9	7	419,427,435,444,454,463,473,481,496
+dll/directx/wine/d3d9/CMakeLists.txt	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	1	0	1	1	510
+dll/directx/wine/d3d9/d3d9_main.c	mixed graphics runtime	PS4 UMD	PS4 UMD plus generic runtime fixes	Move PS4KMT/UVD and device policy into the UMD; retain standard API fixes.	20	0	3	1	522,530,546
+hal/halx86/acpi/halacpi.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	573
+hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	181	1	2	27	587,760
+hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	789,799,823
+hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	843,853,864
+hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	880,890,1507,1519
+hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	1543
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	1556
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	1572,1586
+ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	1599,1608
+ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	1622,1630,1649,1657,1678
+ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	1692
+ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	1709,1717
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	1730
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	39	2	6	0	1742,1756,1764,1778,1787,1811
+ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	1841,1858,1912
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	1948,1957,1965,1974
+ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1999,2007,2024,2055,2084
+sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	2177
+subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	43	2	2	0	2214,2225
+subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic or mixed	LiberNT subsystem	generic LiberNT fix after reproduction	Require an independent reproduction before retaining this hunk.	1	1	1	0	2277

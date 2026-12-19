@@ -1,16 +1,16 @@
 diff --git a/base/system/dwm/dwm.c b/base/system/dwm/dwm.c
-index 1f2a05f7ded..4726b06e637 100644
+index 1218611e22c..349b17cb9f2 100644
 --- a/base/system/dwm/dwm.c
 +++ b/base/system/dwm/dwm.c
-@@ -5118,6 +5118,7 @@ DwmComposeLoop(HANDLE hStopEvent)
-     ULONG screenCaptureProbes = 0;
+@@ -1114,6 +1114,7 @@ DwmComposeLoop(HANDLE hStopEvent)
      LONG screenMirrorNeeded = 0;
+     BOOL screenMirrorPrimed = FALSE;
      BOOL gpuDeferred = FALSE;
 +    BOOL gpuRetainScanout = FALSE;
      BOOL occludedService = FALSE;
+     DWORD occludedComposeLast = 0;
      DWORD gpuLastOutputCheck = 0;
-     DWORD gpuRetryLast = GetTickCount();
-@@ -5406,6 +5407,9 @@ DwmComposeLoop(HANDLE hStopEvent)
+@@ -1427,6 +1428,9 @@ DwmComposeLoop(HANDLE hStopEvent)
                  wins[i].ShapeRectCount = 0;
              }
          }
@@ -20,61 +20,57 @@ index 1f2a05f7ded..4726b06e637 100644
          DwmDxHoldFrames(wins, hdr->Count);
          DwmDxSweepSurfaces(wins, hdr->Count);
          for (i = 0; i < hdr->Count; ++i)
-@@ -5711,6 +5715,8 @@ DwmComposeLoop(HANDLE hStopEvent)
-                             !DwmGpuComposeVisualTree(&wins[i], FALSE, g_originX, g_originY) ||
-                             !DwmGpuComposeVisualTree(&wins[i], TRUE, g_originX, g_originY))
-                         {
-+                            if (DwmGpuComposeClientPublicationStale())
-+                                gpuStale = TRUE;
-                             gpuFrame = FALSE;
+@@ -1870,6 +1874,8 @@ DwmComposeLoop(HANDLE hStopEvent)
+                             DwmGpuComposeCommitStableWindow(&wins[i]);
                          }
                      }
-@@ -5741,23 +5747,25 @@ DwmComposeLoop(HANDLE hStopEvent)
-                     {
-                         AckTrace = DptBegin(&g_DwmPresentTrace, DPT_ACK);
-                         for (i = 0; i < hdr->Count; ++i)
--                            DwmDxAcknowledgeSurface(&wins[i]);
-+                            if (DwmGpuComposeClientPublicationReady(&wins[i]))
-+                                DwmDxAcknowledgeSurface(&wins[i]);
-                         DptEnd(&g_DwmPresentTrace, AckTrace, TRUE, 0);
-                     }
++                    if (!gpuFrame && DwmGpuComposeClientPublicationStale())
++                        gpuStale = TRUE;
+                 }
  
-                     gpuResult = gpuFrame ? DwmGpuComposeEnd() :
-                                 gpuStale ? DwmGpuComposeRetry() : DwmGpuComposeAbort();
-+                    gpuRetainScanout = gpuResult == DWM_GPU_RETRY;
-                     if (FrameTrace.Epoch) TracePresentEnd = DptNow();
-                     if (gpuResult == DWM_GPU_COMPLETE ||
--                        gpuResult == DWM_GPU_DEFERRED)
-+                        gpuResult == DWM_GPU_DEFERRED ||
-+                        (gpuFrame && gpuResult == DWM_GPU_RETRY))
-                     {
-                         DwmStatCounter(&statPresentEnd);
--                        /* A deferred present has still completed the GPU
--                         * copies into DWM-owned textures. Release those client
--                         * publications without claiming output was displayed. */
-+                        /* Client copies can retire even if the frame did not flip. */
-                         AckTrace = DptBegin(&g_DwmPresentTrace, DPT_ACK);
-                         for (i = 0; i < hdr->Count; ++i)
--                            DwmDxAcknowledgeSurface(&wins[i]);
-+                            if (DwmGpuComposeClientPublicationReady(&wins[i]))
-+                                DwmDxAcknowledgeSurface(&wins[i]);
-                         DwmVisualTreeAcknowledge(dcompBatchSeq);
-                         DptEnd(&g_DwmPresentTrace, AckTrace, TRUE, 0);
-                     }
-@@ -5800,6 +5808,8 @@ DwmComposeLoop(HANDLE hStopEvent)
-                          * before its OpenResource. Preserve the last complete
-                          * scanout and pull current metadata before retrying. */
-                         DwmVisualTreeAcknowledge(dcompBatchSeq);
-+                        if (gpuFrame)
-+                            g_lastFrameQpc = (ULONGLONG)statFrameStart.QuadPart;
-                         forceFull = TRUE;
-                         continue;
-                     }
+                 if (gpuFrame && (screenRead != 0 || (screenMirrorNeeded != 0 && !screenMirrorPrimed)))
+@@ -1900,20 +1906,24 @@ DwmComposeLoop(HANDLE hStopEvent)
+                 {
+                     AckTrace = DptBegin(&g_DwmPresentTrace, DPT_ACK);
+                     for (i = 0; i < hdr->Count; ++i)
+-                        DwmDxAcknowledgeSurface(&wins[i]);
++                        if (DwmGpuComposeClientPublicationReady(&wins[i]))
++                            DwmDxAcknowledgeSurface(&wins[i]);
+                     DptEnd(&g_DwmPresentTrace, AckTrace, TRUE, 0);
+                 }
+ 
+                 gpuResult = gpuFrame ? DwmGpuComposeEnd() :
+                             gpuStale ? DwmGpuComposeRetry() : DwmGpuComposeAbort();
++                gpuRetainScanout = gpuResult == DWM_GPU_RETRY;
+                 if (FrameTrace.Epoch)
+                     TracePresentEnd = DptNow();
+-                if (gpuResult == DWM_GPU_COMPLETE || gpuResult == DWM_GPU_DEFERRED)
++                if (gpuResult == DWM_GPU_COMPLETE || gpuResult == DWM_GPU_DEFERRED ||
++                    (gpuFrame && gpuResult == DWM_GPU_RETRY))
+                 {
+                     DwmStatCounter(&statPresentEnd);
+                     AckTrace = DptBegin(&g_DwmPresentTrace, DPT_ACK);
+                     for (i = 0; i < hdr->Count; ++i)
+-                        DwmDxAcknowledgeSurface(&wins[i]);
++                        if (DwmGpuComposeClientPublicationReady(&wins[i]))
++                            DwmDxAcknowledgeSurface(&wins[i]);
+                     DwmVisualTreeAcknowledge(dcompBatchSeq);
+                     DptEnd(&g_DwmPresentTrace, AckTrace, TRUE, 0);
+                 }
+@@ -1945,6 +1955,8 @@ DwmComposeLoop(HANDLE hStopEvent)
+                 if (gpuResult == DWM_GPU_RETRY)
+                 {
+                     DwmVisualTreeAcknowledge(dcompBatchSeq);
++                    if (gpuFrame)
++                        g_lastFrameQpc = (ULONGLONG)statFrameStart.QuadPart;
+                     forceFull = TRUE;
+                     continue;
+                 }
 diff --git a/base/system/dwm/dxsurface.c b/base/system/dwm/dxsurface.c
-index 4edd9b654be..8107cd46106 100644
+index 0091ab5c5f5..4795bcf534e 100644
 --- a/base/system/dwm/dxsurface.c
 +++ b/base/system/dwm/dxsurface.c
-@@ -782,9 +782,6 @@ DwmDxHoldFrames(const DWM_WIN *Windows, ULONG Count)
+@@ -790,9 +790,6 @@ DwmDxHoldFrames(const DWM_WIN *Windows, ULONG Count)
      if ((Count != 0 && Windows == NULL) || Count > DWM_MAX_WINDOWS)
          return;
  
@@ -85,10 +81,10 @@ index 4edd9b654be..8107cd46106 100644
      {
          const DWM_WIN *Window = &Windows[Index];
 diff --git a/base/system/dwm/gpucomp.c b/base/system/dwm/gpucomp.c
-index a888e522d75..2e0cebed69a 100644
+index 843aae456d0..163279c6622 100644
 --- a/base/system/dwm/gpucomp.c
 +++ b/base/system/dwm/gpucomp.c
-@@ -1579,6 +1579,18 @@ DwmGpuComposeClientCopiesRetired(void)
+@@ -263,6 +263,18 @@ DwmGpuComposeClientCopiesRetired(void)
      return DwmD3dIsActive() && DwmD3dClientCopiesRetired();
  }
  
@@ -108,10 +104,27 @@ index a888e522d75..2e0cebed69a 100644
  DwmGpuComposeSupportsPointer(void)
  {
 diff --git a/base/system/dwm/gpucomp.h b/base/system/dwm/gpucomp.h
-index 80a6981cad5..1e180c29c29 100644
+index 79649ac8009..fa631521850 100644
 --- a/base/system/dwm/gpucomp.h
 +++ b/base/system/dwm/gpucomp.h
-@@ -109,6 +109,8 @@ BOOL DwmGpuComposeOutline(const struct _DWM_WIN *Window, LONG OriginX, LONG Orig
+@@ -8,7 +8,6 @@
+ #pragma once
+ 
+ #include <windows.h>
+-#include "gpuretry.h"
+ 
+ struct _DWM_WIN;
+ 
+@@ -20,6 +19,8 @@ typedef enum _DWM_GPU_RESULT
+     DWM_GPU_RETRY
+ } DWM_GPU_RESULT;
+ 
++#include "gpuretry.h"
++
+ #ifdef __cplusplus
+ extern "C"
+ #endif
+@@ -87,6 +88,8 @@ BOOL DwmGpuComposeOutline(const struct _DWM_WIN *Window, LONG OriginX, LONG Orig
  /* TRUE when the frame's copies of new client publications have completed on
   * the GPU, so they may be acknowledged before the frame is presented. */
  BOOL DwmGpuComposeClientCopiesRetired(void);
@@ -121,18 +134,18 @@ index 80a6981cad5..1e180c29c29 100644
  /* The pointer of a display device without one in hardware; Direct3D path only. */
  BOOL DwmGpuComposeSupportsPointer(void);
 diff --git a/base/system/dwm/gpud3d.cpp b/base/system/dwm/gpud3d.cpp
-index c13fc9d2dca..904bd3293e2 100644
+index 4389ae36fa1..45594e2a771 100644
 --- a/base/system/dwm/gpud3d.cpp
 +++ b/base/system/dwm/gpud3d.cpp
-@@ -32,6 +32,7 @@
+@@ -44,6 +44,7 @@
+ #include "gpurepair.h"
  #include "gpuscenecache.h"
  #include "gpuquery.h"
- #include "compinfo.h"
 +#include "gpuretry.h"
+ #include "visualtree.h"
  
  extern "C" {
- #include "presenttrace.h"
-@@ -98,6 +99,8 @@ struct ClientSource
+@@ -146,6 +147,8 @@ struct ClientSource
      ID3D11Texture2D *Resource;
      Texture Sampled; /* views Resource for a retained frame; owns no resource */
      ULONG SurfaceId, Share, LastFrame;
@@ -141,42 +154,16 @@ index c13fc9d2dca..904bd3293e2 100644
  
      void Reset()
      {
-@@ -127,15 +130,7 @@ struct BlurTarget
-     }
- };
- 
--struct Constants
--{
--    FLOAT Rectangle[4], TargetSize[4], SourceSize[4], ClientRect[4], CaptureRect[4];
--    FLOAT Brush[4], Colorization[4], ColorKey[4], Flags[4], Extra[4], Shadow[4], Filter[4];
--    FLOAT SampleExtent[4], SampleOrigin[4];
--    FLOAT FrameKey[4], FrameClient[4], FrameButtons[4], SourceOrigin[4];
--    FLOAT Taps[33][4];
--    FLOAT SourceScale[4];
--};
-+using Constants = DwmD3dConstants;
- 
- struct ConstantBuffer
- {
-@@ -143,7 +138,7 @@ struct ConstantBuffer
-     ConstantBuffer *Next;
- };
- 
--enum Shader { Solid, Copy, Window, Filter, Shadow, BlurCopy, PointerSprite, Visual, ShaderCount };
-+enum Shader { Solid, Copy, Window, Material, Filter, Shadow, BlurCopy, PointerSprite, Visual, ShaderCount };
- 
- /* The DirectComposition visual draws' transform and clip planes, register b1 of VisualVS and VisualPS. */
- struct VisualConstants
-@@ -218,7 +213,7 @@ struct Compositor
-     RECT OutputRect;
+@@ -251,7 +254,7 @@ struct Compositor
+     WCHAR OutputDevice[CCHDEVICENAME];
      ExtraOutput Extras[DWM_MAX_GPU_OUTPUTS - 1];
      ULONG ExtraCount;
--    BOOL Registered, Active, FrameValid, WorkPending;
-+    BOOL Registered, Active, FrameValid, WorkPending, ClientPublicationStale;
+-    BOOL Registered, Active, FrameValid, WorkPending, Software;
++    BOOL Registered, Active, FrameValid, WorkPending, Software, ClientPublicationStale;
      LONG Width, Height;
      char Renderer[160];
      LUID AdapterLuid;
-@@ -272,7 +267,7 @@ struct Compositor
+@@ -319,7 +322,7 @@ struct Compositor
      DWM_WIN BlurOwner;
      ULONGLONG BlurOwnerBase, BlurOwnerClient;
      BOOL BlurOwnerValid;
@@ -185,16 +172,7 @@ index c13fc9d2dca..904bd3293e2 100644
      /* Clip is the canvas region this frame draws, its Repair grown over the
       * captures it touches; Draw bounds it. The back buffer also lacks the
       * previous frame's repair. */
-@@ -714,7 +709,7 @@ BOOL CreateShaders()
-     CompileProc Compile = (CompileProc)GetProcAddress(State.Compiler, "D3DCompile");
-     if (Compile == NULL)
-         return FALSE;
--    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "FilterPS", "ShadowPS", "BlurCopyPS", "PointerPS",
-+    const char *Entries[] = {"QuadVS", "SolidPS", "CopyPS", "WindowPS", "MaterialPS", "FilterPS", "ShadowPS", "BlurCopyPS", "PointerPS",
-                              "VisualPS", "VisualVS"};
-     static_assert(ARRAYSIZE(Entries) == ShaderCount + 2, "one entry per shader");
-     for (ULONG Index = 0; Index < ARRAYSIZE(Entries); ++Index)
-@@ -1456,10 +1451,42 @@ ClientSource *ImportClientSource(const DWM_WIN *Window)
+@@ -1760,6 +1763,8 @@ ClientSource *ImportClientSource(const DWM_WIN *Window)
          Destination->SurfaceId = Window->SurfaceId;
          Destination->Share = Window->DxGlobalShare;
      }
@@ -203,92 +181,7 @@ index c13fc9d2dca..904bd3293e2 100644
      Destination->LastFrame = State.Frame;
      return Destination;
  }
- 
-+static ClientSource *LastClientSource(const DWM_WIN *Window)
-+{
-+    ClientSource *Latest = NULL;
-+
-+    for (ULONG Index = 0; Index < ARRAYSIZE(State.ClientSources); ++Index)
-+    {
-+        ClientSource *Source = &State.ClientSources[Index];
-+        if (Source->Resource != NULL && Source->Sampled.View != NULL &&
-+            Source->SurfaceId == Window->SurfaceId &&
-+            (Latest == NULL || Latest->LastFrame < Source->LastFrame))
-+            Latest = Source;
-+    }
-+    return Latest;
-+}
-+
-+static Texture *LastClientSurface(const DWM_WIN *Window)
-+{
-+    Surface *Latest = NULL;
-+
-+    for (ULONG Index = 0; Index < ARRAYSIZE(State.Surfaces); ++Index)
-+    {
-+        Surface *Slot = &State.Surfaces[Index];
-+        if (Slot->Image.Resource != NULL && Slot->Client &&
-+            Slot->SurfaceId == Window->SurfaceId && !Slot->Replaced &&
-+            (Latest == NULL || Latest->LastFrame < Slot->LastFrame))
-+            Latest = Slot;
-+    }
-+    return Latest != NULL ? &Latest->Image : NULL;
-+}
-+
- void PruneClientSources(const DWM_WIN *Windows, ULONG Count)
- {
-     if (State.WorkPending)
-@@ -1532,11 +1559,17 @@ Texture *ImportRetained(const DWM_WIN *Window)
-         return NULL;
-     ClientSource *Source = ImportClientSource(Window);
-     if (Source == NULL)
--        return NULL;
-+    {
-+        ClientSource *Previous = LastClientSource(Window);
-+        return Previous != NULL ? &Previous->Sampled : NULL;
-+    }
-     if (Source->Sampled.View == NULL &&
-         !Result(State.Device->CreateShaderResourceView(Source->Resource, NULL, &Source->Sampled.View),
-                 "CreateShaderResourceView client"))
--        return NULL;
-+    {
-+        ClientSource *Previous = LastClientSource(Window);
-+        return Previous != NULL && Previous != Source ? &Previous->Sampled : NULL;
-+    }
-     return &Source->Sampled;
- }
- 
-@@ -1567,7 +1600,7 @@ Texture *Import(const DWM_WIN *Window, BOOL Client)
-             return NULL;
-         ClientSource *Source = ImportClientSource(Window);
-         if (Source == NULL)
--            return NULL;
-+            return LastClientSurface(Window);
-         if (Slot->Share != Share || Slot->Generation != Generation || Slot->UpdateId != Window->DxUpdateId)
-         {
-             if (!EnsureTexture(Slot->Image, Width, Height, FALSE, (DXGI_FORMAT)Format))
-@@ -1822,8 +1855,9 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
-     }
-     if (Image == NULL)
-         return FALSE;
--    BOOL Glass = Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropRegion != 0 &&
--        Window->BackdropOpacity < 255 && (!Client || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
-+    BOOL Material = Window->BackdropType == DWM_BACKDROP_TRANSIENT && Window->BackdropRegion != 0 &&
-+        (!Client || Window->BackdropRegion == DWM_BACKDROP_REGION_WINDOW);
-+    BOOL Glass = Material && Window->BackdropOpacity < 255;
-     RECT Capture = {};
-     BlurTarget *Blur = NULL;
-     if (Glass)
-@@ -1912,7 +1946,8 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
-     Data.Extra[3] = (FLOAT)Premultiplied;
-     BOOL Blend = Alpha < 1.0f || Data.SourceSize[3] != 0 || Data.Flags[2] != 0 || Premultiplied;
-     /* An opaque layer without glass or colour key is its source unchanged. */
--    Shader Program = !Blend && !Glass && !Frame && Data.Flags[3] == 0 ? Copy : Shader::Window;
-+    Shader Program = Material && Premultiplied ? Shader::Material :
-+        !Blend && !Frame && Data.Flags[3] == 0 ? Copy : Shader::Window;
-     ULONGLONG TexelsX = Client ? (Data.SourceScale[0] != 0 ? Window->DxSourceWidth : Window->DxWidth) :
-                         Program == Copy ? Window->BaseWidth : (ULONGLONG)Window->cx;
-     ULONGLONG TexelsY = Client ? (Data.SourceScale[0] != 0 ? Window->DxSourceHeight : Window->DxHeight) :
-@@ -2359,6 +2394,45 @@ DwmD3dNeedsSurfacePixels(const DWM_WIN *Window)
+@@ -3446,6 +3451,45 @@ DwmD3dNeedsSurfacePixels(const DWM_WIN *Window)
      return !SurfaceCurrent(Slot, Window) || Slot->UpdateId != Window->BaseUpdateId;
  }
  
@@ -331,20 +224,20 @@ index c13fc9d2dca..904bd3293e2 100644
 +    return State.Active && State.ClientPublicationStale;
 +}
 +
- /* A published client drawn without blending, glass, colour key or animation
-  * overwrites its whole client rectangle. */
- static BOOL
-@@ -2571,6 +2645,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
+ BOOL
+ DwmD3dHasClosedWindow(const DWM_WIN *Window)
+ {
+@@ -3757,6 +3801,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
      State.NextConstants = State.ConstantsHead;
      ++State.Frame;
      State.BlurOwnerValid = FALSE;
 +    State.ClientPublicationStale = FALSE;
-     /* Copy new client publications before the canvas has pending draws, so
-      * the fence ending here flushes only these copies. Their producers can
-      * then reuse the shared buffers while the frame renders and waits for
-@@ -2699,6 +2774,12 @@ DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG Origi
-         Client = Import(Window, TRUE);
-         DptEnd(&g_DwmPresentTrace, Trace, Client != NULL, 0);
+     /* Flatten pre-animation window snapshots while State.Surfaces still holds
+      * the previous frame's intact Base and DX textures. */
+     PrepareAnimationSnapshots();
+@@ -3951,6 +3996,12 @@ DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG Origi
+         if (State.PixelsPending)
+             return FALSE;
      }
 +    if (Window->DxGlobalShare != 0 && Window->DxUpdateId != 0 &&
 +        (Client == NULL || !DwmD3dClientPublicationReady(Window)))
@@ -354,8 +247,8 @@ index c13fc9d2dca..904bd3293e2 100644
 +    }
      if (!(Window->LayerFlags & DWM_WINDOW_SHAPED))
          return DrawWindowLayers(Window, Pixels, OriginX, OriginY, Client);
-     RepairSet Clip = State.Clip;
-@@ -3154,18 +3235,20 @@ DwmD3dEnd(void)
+     DWM_REPAIR_SET Clip = State.Clip;
+@@ -5581,18 +5632,20 @@ DwmD3dEnd(void)
          for (ULONG Index = 0; Index < State.OverlayCount; ++Index)
              State.PreviousOverlays[Index] = State.Overlays[Index].Client;
      }
@@ -385,68 +278,23 @@ index c13fc9d2dca..904bd3293e2 100644
      State.PreviousRepair = State.Repair;
      State.PresentedBuffers = min(State.PresentedBuffers + 1, 2u);
 diff --git a/base/system/dwm/gpud3d.h b/base/system/dwm/gpud3d.h
-index df5a03c0bf9..8ab3938b50c 100644
+index f7455cf27cb..a9cd10b660f 100644
 --- a/base/system/dwm/gpud3d.h
 +++ b/base/system/dwm/gpud3d.h
-@@ -29,6 +29,8 @@ void DwmD3dScene(const DWM_WIN *Windows, ULONG Count, const RECTL *BlurRects,
+@@ -28,6 +28,8 @@ void DwmD3dScene(const DWM_WIN *Windows, ULONG Count, const RECTL *BlurRects,
                   BOOL RefreshBackdrop, ULONG BlurRadius, const RECT *ShadowMargins);
  void DwmD3dPrepareWindow(const DWM_WIN *Window, ULONG Index);
  BOOL DwmD3dNeedsSurfacePixels(const DWM_WIN *Window);
 +BOOL DwmD3dClientPublicationReady(const DWM_WIN *Window);
 +BOOL DwmD3dClientPublicationStale(void);
+ BOOL DwmD3dKeepClosedWindow(DWM_WIN *Window, ULONG KeptId);
+ BOOL DwmD3dHasClosedWindow(const DWM_WIN *Window);
  BOOL DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels,
-                  BOOL RefreshBackdrop, const RECT *Damage, ULONG DamageCount);
- BOOL DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY);
-diff --git a/base/system/dwm/gpud3dshader.h b/base/system/dwm/gpud3dshader.h
-index 6257df74073..6da49661c6a 100644
---- a/base/system/dwm/gpud3dshader.h
-+++ b/base/system/dwm/gpud3dshader.h
-@@ -4,6 +4,17 @@
- 
- #include "material.h"
- 
-+/* Matches cbuffer State below. */
-+struct DwmD3dConstants
-+{
-+    FLOAT Rectangle[4], TargetSize[4], SourceSize[4], ClientRect[4], CaptureRect[4];
-+    FLOAT Brush[4], Colorization[4], ColorKey[4], Flags[4], Extra[4], Shadow[4], Filter[4];
-+    FLOAT SampleExtent[4], SampleOrigin[4];
-+    FLOAT FrameKey[4], FrameClient[4], FrameButtons[4], SourceOrigin[4];
-+    FLOAT Taps[33][4];
-+    FLOAT SourceScale[4];
-+};
-+
- /* Coordinates and shared textures use top-down D3D window space. */
- static const char DwmD3dShaderSource[] =
-     "cbuffer State : register(b0) {\n"
-@@ -131,6 +142,16 @@ static const char DwmD3dShaderSource[] =
-     "  s.rgb = saturate(s.rgb+rim);\n"
-     "  return float4(extra.w != 0 ? s.rgb*sourceSize.z*coverage : s.rgb, alpha*(flags.z != 0 ? s.a : 1));\n"
-     "}\n"
-+    "float4 MaterialPS(Vertex v) : SV_Target {\n"
-+    "  float3 base = brush.rgb;\n"
-+    "  if (extra.x < 1) base = backdrop.Sample(linearClamp,extentUV((v.position.xy-captureRect.xy)/captureRect.zw)).rgb;\n"
-+    "  float2 p = v.uv * sourceSize.xy; float coverage = 1;\n"
-+    "  float4 s = layerSample(sourceOrigin.z > 0 ? (sourceOrigin.xy+p)/sourceOrigin.zw : v.uv);\n"
-+    "  if (sourceSize.w > 0) { float2 q; coverage = saturate(0.5-roundRect(p, sourceSize.w, q)); }\n"
-+    "  float3 material = lerp(brush.rgb, base, 1-extra.x);\n"
-+    "  float alpha = sourceSize.z*coverage;\n"
-+    "  return float4((s.rgb + material*(1-s.a))*alpha, alpha);\n"
-+    "}\n"
-     "float4 filterTap(float2 uv) { return source.Sample(linearClamp,clamp(uv,sampleOrigin.zw,sampleExtent.zw)); }\n"
-     "float4 FilterPS(Vertex v) : SV_Target {\n"
-     "  float2 uv = sampleOrigin.xy+v.uv*sampleExtent.xy;\n"
 diff --git a/base/system/dwm/gpuretry.h b/base/system/dwm/gpuretry.h
-index 403bbec9951..be3b9440121 100644
+index 16079b53f54..3a2987f2f08 100644
 --- a/base/system/dwm/gpuretry.h
 +++ b/base/system/dwm/gpuretry.h
-@@ -1,13 +1,16 @@
- /*
-  * PROJECT:     LiberNT Desktop Window Manager
-  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-- * PURPOSE:     Paces the attempts to bring back a Direct3D compositor that failed to start
-+ * PURPOSE:     Direct3D compositor recovery policy
-  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
+@@ -6,8 +6,11 @@
   */
  #pragma once
  
@@ -455,14 +303,13 @@ index 403bbec9951..be3b9440121 100644
  #define DWM_GPU_RETRY_FIRST_MS 200u
  #define DWM_GPU_RETRY_MAX_DOUBLINGS 6u
 +#define DWM_GPU_PRESENT_RETRY_LIMIT 8u
+ #define DWM_GPU_START_MAX_FAILURES 4u
  
- static __inline DWORD
- DwmGpuRetryDelay(ULONG Failures)
-@@ -20,3 +23,19 @@ DwmGpuRetryDue(DWORD Now, DWORD Last, ULONG Failures)
- {
+ typedef enum _DWM_GPU_INITIALIZE_RESULT
+@@ -45,6 +48,22 @@ DwmGpuRetryDue(DWORD Now, DWORD Last, ULONG Failures)
      return Now - Last >= DwmGpuRetryDelay(Failures);
  }
-+
+ 
 +static __inline DWM_GPU_RESULT
 +DwmGpuPresentOutcome(HRESULT Status, BOOL ReadsRetired, ULONG *BusyRetries)
 +{
@@ -478,11 +325,15 @@ index 403bbec9951..be3b9440121 100644
 +        return DWM_GPU_FAILED;
 +    return Status == DXGI_STATUS_OCCLUDED ? DWM_GPU_DEFERRED : DWM_GPU_COMPLETE;
 +}
++
+ static __inline BOOL
+ DwmGpuStartContinues(DWM_GPU_START *Start, DWM_GPU_INITIALIZE_RESULT Result, DWORD Now)
+ {
 diff --git a/dll/directx/d3dumdrt/d3dumdrt.c b/dll/directx/d3dumdrt/d3dumdrt.c
-index 44abeec5e98..adcb910e2df 100644
+index 482415b0bbe..455eb1a4ea7 100644
 --- a/dll/directx/d3dumdrt/d3dumdrt.c
 +++ b/dll/directx/d3dumdrt/d3dumdrt.c
-@@ -3570,10 +3570,29 @@ D3DUmdRtCreateDeviceCallbacksEx(
+@@ -3700,10 +3700,29 @@ D3DUmdRtCreateDeviceCallbacksEx(
      UINT AllocationInfoVersion,
      D3DDDI_DEVICECALLBACKS *pCallbacks,
      HANDLE *phRuntimeDevice)
@@ -513,7 +364,7 @@ index 44abeec5e98..adcb910e2df 100644
          return E_INVALIDARG;
      if (hAdapter == 0 || hDevice == 0)
          return E_INVALIDARG;
-@@ -3586,6 +3605,7 @@ D3DUmdRtCreateDeviceCallbacksEx(
+@@ -3716,6 +3735,7 @@ D3DUmdRtCreateDeviceCallbacksEx(
          (AllocationInfoVersion == D3DUMDRT_ALLOCATION_INFO_VERSION_2 && pfnCreateAllocation2 == NULL))
          return E_NOINTERFACE;
  
@@ -521,7 +372,7 @@ index 44abeec5e98..adcb910e2df 100644
      Device = (PD3DUMDRT_DEVICE)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Device));
      if (Device == NULL)
          return E_OUTOFMEMORY;
-@@ -3688,6 +3708,8 @@ D3DUmdRtCreateDeviceCallbacksEx(
+@@ -3818,6 +3838,8 @@ D3DUmdRtCreateDeviceCallbacksEx(
          D3DUmdRtReleaseResourceCb;
  #endif
  
@@ -562,18 +413,18 @@ index 3484474f8fb..70e45f745a7 100644
  @ stdcall D3DUmdRtRegisterResource(ptr ptr long ptr long)
  @ stdcall D3DUmdRtGetResourceHandles(ptr ptr ptr ptr)
 diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
-index e55f91aa172..61650cf0d6d 100644
+index 01210a8dc4e..14e1f61689f 100644
 --- a/dll/directx/wine/d3d11/native.cpp
 +++ b/dll/directx/wine/d3d11/native.cpp
-@@ -20,6 +20,7 @@
- #include <dwmframe.h>
+@@ -22,6 +22,7 @@
+ #include <dwmoutput.h>
  #include <dwmoverlay.h>
  #include <dxgi_dcomp.h>
 +#include <ps4/ps4d3d11_linkage.h>
+ #include <d3d11guard.h>
  #include <vkd3d_shader.h>
  #include <wine/debug.h>
- #include <float.h>
-@@ -271,6 +272,7 @@ public:
+@@ -274,6 +275,7 @@ public:
      D3DKMT_HANDLE km_device = 0;
      HANDLE runtime_device = NULL;
      HMODULE umd = NULL;
@@ -581,7 +432,7 @@ index e55f91aa172..61650cf0d6d 100644
      HMODULE runtime = NULL;
      HRESULT (WINAPI *destroy_callbacks)(HANDLE) = NULL;
      HRESULT (WINAPI *register_resource)(HANDLE, HANDLE, D3DKMT_CREATEALLOCATIONFLAGS, const void *, UINT) = NULL;
-@@ -2565,6 +2567,8 @@ HRESULT NativeDevice::Initialize(IDXGIAdapter *selected_adapter, UINT creation_f
+@@ -2700,6 +2702,8 @@ HRESULT NativeDevice::Initialize(IDXGIAdapter *selected_adapter, UINT creation_f
      args.pAdapterCallbacks = reinterpret_cast<const D3DDDI_ADAPTERCALLBACKS *>(&adapter_callbacks);
      args.pAdapterFuncs_2 = &adapter_functions;
      if (FAILED(hr = open_adapter(&args))) return hr;
@@ -590,7 +441,7 @@ index e55f91aa172..61650cf0d6d 100644
      driver_adapter = args.hAdapter;
      if (!adapter_functions.pfnGetSupportedVersions || !adapter_functions.pfnGetCaps
              || !adapter_functions.pfnCalcPrivateDeviceSize || !adapter_functions.pfnCreateDevice
-@@ -5114,8 +5118,7 @@ HRESULT STDMETHODCALLTYPE NativeDevice::CheckFeatureSupport(D3D11_FEATURE featur
+@@ -5520,8 +5524,7 @@ HRESULT STDMETHODCALLTYPE NativeDevice::CheckFeatureSupport(D3D11_FEATURE featur
              if (!NativeFeatureData(data, size, sizeof(D3D11_FEATURE_DATA_THREADING))) return E_INVALIDARG;
              D3D11_FEATURE_DATA_THREADING *caps = static_cast<D3D11_FEATURE_DATA_THREADING *>(data);
              caps->DriverConcurrentCreates = !!(threading_caps & D3D11DDICAPS_FREETHREADED);
@@ -600,7 +451,7 @@ index e55f91aa172..61650cf0d6d 100644
              return S_OK;
          }
          case D3D11_FEATURE_DOUBLES:
-@@ -6204,6 +6207,8 @@ class NativeShaderBytecode
+@@ -6995,6 +6998,8 @@ class NativeShaderBytecode
      const BYTE *output_signature = NULL;
      UINT output_signature_size = 0, output_signature_stride = 0;
      bool output_signature_streams = false;
@@ -609,7 +460,7 @@ index e55f91aa172..61650cf0d6d 100644
  public:
      const UINT *tokens = NULL;
      bool interfaces = false;
-@@ -6252,6 +6257,9 @@ public:
+@@ -7042,6 +7047,9 @@ public:
          }
          if (kind == 0)
          {
@@ -619,7 +470,7 @@ index e55f91aa172..61650cf0d6d 100644
              HeapFree(GetProcessHeap(), 0, signatures.pInputSignature);
              signatures.pInputSignature = entries;
              signatures.NumInputSignatureEntries = count;
-@@ -6263,6 +6271,7 @@ public:
+@@ -7053,6 +7061,7 @@ public:
          {
              output_signature = data;
              output_signature_size = size;
@@ -627,7 +478,7 @@ index e55f91aa172..61650cf0d6d 100644
              output_signature_stride = stride;
              output_signature_streams = stream;
              HeapFree(GetProcessHeap(), 0, signatures.pOutputSignature);
-@@ -6327,6 +6336,14 @@ public:
+@@ -7138,6 +7147,14 @@ public:
          modern_tessellation.NumOutputSignatureEntries = modern_signatures.NumOutputSignatureEntries;
          return tokens || (shader_type == ~0u && output_signature) ? S_OK : E_INVALIDARG;
      }
@@ -642,7 +493,7 @@ index e55f91aa172..61650cf0d6d 100644
      const D3D11_1DDIARG_SIGNATURE_ENTRY2 *FindOutput(const char *semantic, UINT index, UINT stream) const
      {
          for (UINT i = 0; i < modern_signatures.NumOutputSignatureEntries; ++i)
-@@ -6444,6 +6461,9 @@ static HRESULT CreateNativeShader(NativeDevice *device, const void *code, SIZE_T
+@@ -7256,6 +7273,9 @@ static HRESULT CreateNativeShader(NativeDevice *device, const void *code, SIZE_T
      hr = device->operation_error;
      if (FAILED(hr)) { shader->Release(); return hr; }
      shader->created = true;
@@ -652,478 +503,69 @@ index e55f91aa172..61650cf0d6d 100644
      *out = shader;
      return S_OK;
  }
-diff --git a/dll/win32/mmdevapi/audiovolume.c b/dll/win32/mmdevapi/audiovolume.c
-index 9c9b16b627a..3845a94cac6 100644
---- a/dll/win32/mmdevapi/audiovolume.c
-+++ b/dll/win32/mmdevapi/audiovolume.c
-@@ -691,9 +691,13 @@ static HRESULT WINAPI AEV_QueryHardwareSupport(IAudioEndpointVolumeEx *iface, DW
-     if (!mask)
-         return E_POINTER;
- #ifdef __REACTOS__
--    *mask = ENDPOINT_HARDWARE_SUPPORT_VOLUME;
--    if (This->endpoint.mute_supported)
--        *mask |= ENDPOINT_HARDWARE_SUPPORT_MUTE;
-+    *mask = 0;
-+    if (!This->endpoint.software_volume)
-+    {
-+        *mask = ENDPOINT_HARDWARE_SUPPORT_VOLUME;
-+        if (This->endpoint.mute_supported)
-+            *mask |= ENDPOINT_HARDWARE_SUPPORT_MUTE;
-+    }
-     return S_OK;
- #else
-     FIXME("stub\n");
-diff --git a/dll/win32/mmdevapi/libernt_wdmaud.c b/dll/win32/mmdevapi/libernt_wdmaud.c
-index ac339e7248e..a7f800f4357 100644
---- a/dll/win32/mmdevapi/libernt_wdmaud.c
-+++ b/dll/win32/mmdevapi/libernt_wdmaud.c
-@@ -32,6 +32,7 @@
- #include "ksmedia.h"
- #include "interface.h"
- #include "wavefmt.h"
-+#include "softwarevolume.h"
+diff --git a/dll/directx/wine/d3d9/CMakeLists.txt b/dll/directx/wine/d3d9/CMakeLists.txt
+index 3463b7a4ea6..8019be210e8 100644
+--- a/dll/directx/wine/d3d9/CMakeLists.txt
++++ b/dll/directx/wine/d3d9/CMakeLists.txt
+@@ -5,6 +5,7 @@ add_definitions(
+ spec2def(d3d9.dll d3d9.spec ADD_IMPORTLIB)
  
- #include "wine/debug.h"
+ list(APPEND SOURCE
++    ps4d3d9_dispatch.c
+     buffer.c
+     d3d9_main.c
+     device.c
+diff --git a/dll/directx/wine/d3d9/d3d9_main.c b/dll/directx/wine/d3d9/d3d9_main.c
+index 0e200bb9f93..fa02ba8f5bd 100644
+--- a/dll/directx/wine/d3d9/d3d9_main.c
++++ b/dll/directx/wine/d3d9/d3d9_main.c
+@@ -23,6 +23,7 @@
  
-@@ -108,6 +109,7 @@ struct reactos_stream
-     HANDLE pin;
-     HANDLE user_pin;
-     HANDLE io_handle;
-+    HANDLE software_volume_filter;
-     HANDLE event;
-     BOOL owns_event;
-     HANDLE rt_event;
-@@ -830,6 +832,7 @@ HRESULT reactos_endpoint_volume_initialize(
-     const GUID *guid, struct reactos_endpoint_volume_state *state)
+ #include "initguid.h"
+ #include "d3d9_private.h"
++#include "ps4d3d9_dispatch.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(d3d9);
+ 
+@@ -35,9 +36,15 @@ void WINAPI DebugSetMute(void) {
+ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
  {
-     KSMULTIPLE_ITEM *nodes = NULL, *connections = NULL;
-+    LIBERNT_SOFTWARE_VOLUME software_volume;
-     EDataFlow flow;
-     HANDLE filter;
-     char *device;
-@@ -845,10 +848,8 @@ HRESULT reactos_endpoint_volume_initialize(
-     free(device);
-     if (FAILED(hr = reactos_wave_connector(guid, &state->path, &pin)))
-         return hr == E_NOTFOUND ? E_NOINTERFACE : hr;
--    if (state->path[0] == '\\' && state->path[1] == '?' && state->path[2] == '?' && state->path[3] == '\\')
--        state->path[1] = '\\';
-     /* No handle stays open on the filter: one would keep its device from being removed */
--    filter = open_volume_filter(state);
-+    filter = LiberNTOpenVolumeFilter(state->path);
-     if (filter == INVALID_HANDLE_VALUE)
-     {
-         hr = wdmaud_error_hresult();
-@@ -868,6 +869,12 @@ HRESULT reactos_endpoint_volume_initialize(
-         hr = E_NOINTERFACE;
-     else
-         hr = query_volume_range(filter, state);
-+    if (SUCCEEDED(hr) && flow == eRender)
-+    {
-+        state->software_volume = LiberNTReadSoftwareVolume(filter, &software_volume);
-+        if (!state->software_volume && !LiberNTSoftwareVolumeUnsupported(GetLastError()))
-+            hr = wdmaud_error_hresult();
-+    }
-     CloseHandle(filter);
-     if (FAILED(hr))
-     {
-@@ -3115,6 +3122,35 @@ static const struct reactos_capture_transport_ops shared_capture_transport_ops =
-     start_shared_capture_transport,
- };
- 
-+static HRESULT open_shared_render_volume_filter(DWORD index, HANDLE *filter)
-+{
-+    LIBERNT_SOFTWARE_VOLUME state;
-+    WCHAR *path;
-+    ULONG pin;
-+    HANDLE handle;
+     struct d3d9 *object;
++    IDirect3D9Ex *native = NULL;
 +    HRESULT hr;
-+    DWORD error;
+ 
+     TRACE("sdk_version %#x.\n", sdk_version);
+ 
++    hr = d3d9_try_native_create(sdk_version, FALSE, FALSE, &native);
++    if (hr != S_FALSE)
++        return SUCCEEDED(hr) ? (IDirect3D9 *)native : NULL;
 +
-+    hr = wave_connector(eRender, index, &path, &pin);
-+    if (hr == E_NOTFOUND)
-+        return S_OK;
-+    if (FAILED(hr))
-+        return hr;
-+
-+    handle = LiberNTOpenVolumeFilter(path);
-+    free(path);
-+    if (handle == INVALID_HANDLE_VALUE)
-+        return wdmaud_error_hresult();
-+    if (LiberNTReadSoftwareVolume(handle, &state))
-+    {
-+        *filter = handle;
-+        return S_OK;
-+    }
-+    error = GetLastError();
-+    CloseHandle(handle);
-+    return LiberNTSoftwareVolumeUnsupported(error) ? S_OK : HRESULT_FROM_WIN32(error);
-+}
-+
- static HRESULT create_shared_render_transport(
-     DWORD endpoint_index, const WAVEFORMATEXTENSIBLE *format, HANDLE completion_event,
-     void **transport)
-@@ -3153,6 +3189,8 @@ static HRESULT create_shared_render_transport(
-     }
-     if (FAILED(hr = open_stream_pin(stream)))
-         goto failed;
-+    if (FAILED(hr = open_shared_render_volume_filter(endpoint_index, &stream->software_volume_filter)))
-+        goto failed;
-     if (stream->rt_enabled)
-         stream->buffer_frames = stream->rt_buffer_frames;
-     if (!initialize_render_queue(stream))
-@@ -3171,6 +3209,8 @@ static HRESULT create_shared_render_transport(
- failed:
-     cleanup_render_queue(stream);
-     close_stream_pin(stream);
-+    if (stream->software_volume_filter)
-+        CloseHandle(stream->software_volume_filter);
-     if (stream->stop_event)
-         CloseHandle(stream->stop_event);
-     DeleteCriticalSection(&stream->lock);
-@@ -3189,6 +3229,8 @@ static void destroy_shared_render_transport(void *transport)
-     set_stream_state(stream, KSSTATE_STOP);
-     cleanup_render_queue(stream);
-     close_stream_pin(stream);
-+    if (stream->software_volume_filter)
-+        CloseHandle(stream->software_volume_filter);
-     if (stream->stop_event)
-         CloseHandle(stream->stop_event);
-     DeleteCriticalSection(&stream->lock);
-@@ -3251,6 +3293,8 @@ static BOOL shared_render_transport_queue_frames(void *transport,
-                                                  UINT32 frames)
+     if (!(object = calloc(1, sizeof(*object))))
+         return NULL;
+ 
+@@ -56,9 +63,22 @@ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
+ HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9Ex(UINT sdk_version, IDirect3D9Ex **d3d9ex)
  {
-     struct reactos_stream *stream = transport;
-+    LIBERNT_SOFTWARE_VOLUME volume;
-+    BYTE *destination;
-     UINT32 first_frames;
+     struct d3d9 *object;
++    IDirect3D9Ex *native = NULL;
++    HRESULT hr;
  
-     EnterCriticalSection(&stream->lock);
-@@ -3261,20 +3305,33 @@ static BOOL shared_render_transport_queue_frames(void *transport,
-         return FALSE;
-     }
+     TRACE("sdk_version %#x, d3d9ex %p.\n", sdk_version, d3d9ex);
  
-+    if (stream->software_volume_filter && !LiberNTReadSoftwareVolume(stream->software_volume_filter, &volume))
++    if (d3d9ex == NULL)
++        return E_POINTER;
++    *d3d9ex = NULL;
++    hr = d3d9_try_native_create(sdk_version, TRUE, FALSE, &native);
++    if (hr != S_FALSE)
 +    {
-+        WARN("Cannot read render endpoint %lu software volume: %lu.\n", stream->index, GetLastError());
-+        LeaveCriticalSection(&stream->lock);
-+        return FALSE;
++        if (SUCCEEDED(hr))
++            *d3d9ex = native;
++        return SUCCEEDED(hr) ? S_OK : hr;
 +    }
 +
-     first_frames = min(frames, stream->buffer_frames -
-                                stream->render_ring_write_frame);
-     if (first_frames)
-     {
--        CopyMemory(stream->render_ring +
--                       (SIZE_T)stream->render_ring_write_frame *
--                           stream->frame_size,
--                   data, (SIZE_T)first_frames * stream->frame_size);
-+        destination = stream->render_ring + (SIZE_T)stream->render_ring_write_frame * stream->frame_size;
-+        CopyMemory(destination, data, (SIZE_T)first_frames * stream->frame_size);
-+        if (stream->software_volume_filter)
-+            LiberNTApplySoftwareVolume(&volume, destination, first_frames, stream->format.Format.nChannels,
-+                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample,
-+                                      IsEqualGUID(&stream->format.SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
-     }
-     if (frames > first_frames)
-     {
-         CopyMemory(stream->render_ring,
-                    data + (SIZE_T)first_frames * stream->frame_size,
-                    (SIZE_T)(frames - first_frames) * stream->frame_size);
-+        if (stream->software_volume_filter)
-+            LiberNTApplySoftwareVolume(&volume, stream->render_ring, frames - first_frames, stream->format.Format.nChannels,
-+                                      stream->format.Format.wBitsPerSample, stream->format.Samples.wValidBitsPerSample,
-+                                      IsEqualGUID(&stream->format.SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
-     }
-     stream->render_ring_write_frame =
-         (stream->render_ring_write_frame + frames) % stream->buffer_frames;
-diff --git a/dll/win32/mmdevapi/mmdevapi_private.h b/dll/win32/mmdevapi/mmdevapi_private.h
-index 6f244c9742f..e5f71f5821d 100644
---- a/dll/win32/mmdevapi/mmdevapi_private.h
-+++ b/dll/win32/mmdevapi/mmdevapi_private.h
-@@ -186,6 +186,7 @@ struct reactos_endpoint_volume_state
-     float increment_db;
-     float *levels;
-     BOOL mute_supported;
-+    BOOL software_volume;
- };
+     if (!(object = calloc(1, sizeof(*object))))
+         return E_OUTOFMEMORY;
  
- extern BOOL reactos_audio_driver_init(DriverFuncs *driver);
-diff --git a/dll/win32/wdmaud.drv/mmixer.c b/dll/win32/wdmaud.drv/mmixer.c
-index 4fdfcd8f803..54c3a012385 100644
---- a/dll/win32/wdmaud.drv/mmixer.c
-+++ b/dll/win32/wdmaud.drv/mmixer.c
-@@ -12,6 +12,7 @@
- #include <winreg.h>
- #include <setupapi.h>
- #include <mmixer.h>
-+#include <softwarevolume.h>
- #define NTOS_MODE_USER
- #include <ndk/rtlfuncs.h>
- #include <ndk/iofuncs.h>
-@@ -729,6 +730,98 @@ WdmAudQueryWaveFormatSupportByMMixer(
-     return WAVERR_BADFORMAT;
- }
- 
-+static MMRESULT
-+WdmAudOpenSoftwareVolume(PSOUND_DEVICE_INSTANCE Instance, DWORD DeviceId,
-+                         const WAVEFORMATEX *Format, DWORD FormatSize)
-+{
-+    LIBERNT_SOFTWARE_VOLUME State;
-+    LPWSTR Path;
-+    ULONG Pin;
-+    DWORD Error;
-+    HANDLE Filter;
-+    MIXER_STATUS Status;
-+    WORD ValidBits = Format->wBitsPerSample;
-+    static const GUID PcmSubtype = {STATIC_KSDATAFORMAT_SUBTYPE_PCM};
-+
-+    Status = MMixerGetWaveConnector(&MixerContext, DeviceId, FALSE, &Path, &Pin);
-+    if (Status == MM_STATUS_UNSUCCESSFUL)
-+        return MMSYSERR_NOERROR; /* No topology connector. */
-+    if (Status != MM_STATUS_SUCCESS)
-+        return Status == MM_STATUS_NO_MEMORY ? MMSYSERR_NOMEM : MMSYSERR_ERROR;
-+
-+    Filter = LiberNTOpenVolumeFilter(Path);
-+    Error = GetLastError();
-+    Free(Path);
-+    if (Filter == INVALID_HANDLE_VALUE)
-+    {
-+        DPRINT1("Cannot open render topology for software volume: %lu\n", Error);
-+        return MMSYSERR_ERROR;
-+    }
-+    if (!LiberNTReadSoftwareVolume(Filter, &State))
-+    {
-+        Error = GetLastError();
-+        CloseHandle(Filter);
-+        if (LiberNTSoftwareVolumeUnsupported(Error))
-+            return MMSYSERR_NOERROR;
-+        DPRINT1("Cannot query render topology software volume: %lu\n", Error);
-+        return MMSYSERR_ERROR;
-+    }
-+
-+    if (Format->wFormatTag != WAVE_FORMAT_PCM)
-+    {
-+        const WAVEFORMATEXTENSIBLE *Ext = (const WAVEFORMATEXTENSIBLE *)Format;
-+        if (Format->wFormatTag != WAVE_FORMAT_EXTENSIBLE || FormatSize < sizeof(*Ext) ||
-+            !IsEqualGUID(&Ext->SubFormat, &PcmSubtype))
-+        {
-+            CloseHandle(Filter);
-+            return WAVERR_BADFORMAT;
-+        }
-+        ValidBits = Ext->Samples.wValidBitsPerSample;
-+    }
-+    if (!Format->nBlockAlign)
-+    {
-+        CloseHandle(Filter);
-+        return WAVERR_BADFORMAT;
-+    }
-+    Instance->WaveFormatEx = *Format;
-+    Instance->SoftwareVolumeFilter = Filter;
-+    Instance->SoftwareVolumeValidBits = ValidBits;
-+    return MMSYSERR_NOERROR;
-+}
-+
-+static BOOL
-+WdmAudReadSoftwareVolume(PSOUND_DEVICE_INSTANCE Instance, LIBERNT_SOFTWARE_VOLUME *State)
-+{
-+    if (!Instance->SoftwareVolumeFilter ||
-+        LiberNTReadSoftwareVolume(Instance->SoftwareVolumeFilter, State))
-+        return TRUE;
-+
-+    DPRINT1("Cannot read render topology software volume: %lu\n", GetLastError());
-+    return FALSE;
-+}
-+
-+static VOID
-+WdmAudApplySoftwareVolume(PSOUND_DEVICE_INSTANCE Instance, const LIBERNT_SOFTWARE_VOLUME *State,
-+                         BYTE *Data, DWORD Length)
-+{
-+    const WAVEFORMATEX *Format = &Instance->WaveFormatEx;
-+
-+    if (Instance->SoftwareVolumeFilter && Length)
-+    {
-+        ASSERT(Length % Format->nBlockAlign == 0);
-+        LiberNTApplySoftwareVolume(State, Data, Length / Format->nBlockAlign,
-+                                   Format->nChannels, Format->wBitsPerSample,
-+                                   Instance->SoftwareVolumeValidBits, FALSE);
-+    }
-+}
-+
-+static VOID
-+WdmAudSilenceRTBuffer(PSOUND_DEVICE_INSTANCE Instance, BYTE *Data, DWORD Length)
-+{
-+    RtlFillMemory(Data, Length, Instance->SoftwareVolumeFilter &&
-+                  Instance->WaveFormatEx.wBitsPerSample == 8 ? 128 : 0);
-+}
-+
- MMRESULT
- WdmAudSetWaveDeviceFormatByMMixer(
-     IN  PSOUND_DEVICE_INSTANCE Instance,
-@@ -757,7 +850,18 @@ WdmAudSetWaveDeviceFormatByMMixer(
- 
-     if (MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, NULL, NULL, &Instance->Handle) == MM_STATUS_SUCCESS)
-     {
--        MIXER_STATUS MixerStatus = WdmAudInitializeRTStreamingBuffer(
-+        MIXER_STATUS MixerStatus;
-+
-+        if (!bWaveIn)
-+        {
-+            Result = WdmAudOpenSoftwareVolume(Instance, DeviceId, WaveFormat, WaveFormatSize);
-+            if (!MMSUCCESS(Result))
-+            {
-+                WdmAudCloseHandle(&Instance->Handle);
-+                return Result;
-+            }
-+        }
-+        MixerStatus = WdmAudInitializeRTStreamingBuffer(
-             Instance->Handle,
-             PAGE_SIZE * 8,
-             2,
-@@ -770,7 +874,7 @@ WdmAudSetWaveDeviceFormatByMMixer(
-             Instance->RTStreamingBufferLength);
- 
-             /* Clear buffer */
--            RtlZeroMemory(Instance->RTStreamingBuffer, Instance->RTStreamingBufferLength);
-+            WdmAudSilenceRTBuffer(Instance, Instance->RTStreamingBuffer, Instance->RTStreamingBufferLength);
-             /* Set offset */
-             Instance->RTStreamingBufferOffset = 0;
-             Instance->hNotifyRTStreamingEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-@@ -817,6 +921,11 @@ WdmAudSetWaveDeviceFormatByMMixer(
-             Instance->LegacyStreaming = FALSE;
-             Instance->RTStreamingEnabled = TRUE;
-         }
-+        else if (Instance->SoftwareVolumeFilter)
-+        {
-+            DPRINT1("Software volume requires a WaveRT buffer: %x\n", MixerStatus);
-+            goto FailedRTStreamingSetup;
-+        }
-         else
-             Instance->LegacyStreaming = TRUE;
- 
-@@ -842,6 +951,8 @@ FailedRTStreamingSetup:
-         Instance->RTStreamingBuffer = NULL;
-         Instance->RTStreamingBufferLength = 0;
-         Instance->RTStreamingNotificationCount = 0;
-+        WdmAudCloseHandle(&Instance->SoftwareVolumeFilter);
-+        WdmAudCloseHandle(&Instance->Handle);
-         return MMSYSERR_ERROR;
-     }
-     return MMSYSERR_ERROR;
-@@ -941,6 +1052,7 @@ WdmAudCloseSoundDeviceByMMixer(
-             SoundDeviceInstance->RTStreamingShadowBufferLength = 0;
-             WdmAudCloseRTStreamingEvents(SoundDeviceInstance);
-         }
-+        WdmAudCloseHandle(&SoundDeviceInstance->SoftwareVolumeFilter);
-         CloseHandle(Handle);
-         return MMSYSERR_NOERROR;
-     }
-@@ -1102,6 +1214,7 @@ WdmAudSetWaveStateByMMixer(
-                     InterlockedExchange(&SoundDeviceInstance->RTStreamingPacketError, 0);
- 
-                     for (PacketNumber = 0;
-+                         !SoundDeviceInstance->SoftwareVolumeFilter &&
-                          PacketNumber < SoundDeviceInstance->RTStreamingNotificationCount;
-                          ++PacketNumber)
-                     {
-@@ -1192,8 +1305,8 @@ WdmAudResetStreamByMMixer(
-             InterlockedExchange(&SoundDeviceInstance->RTStreamingPacketError, 0);
-             InterlockedExchange(&SoundDeviceInstance->RTStreamingUnderrunCount, 0);
-             InterlockedExchange(&SoundDeviceInstance->RTStreamingUnderrunBytes, 0);
--            RtlZeroMemory(SoundDeviceInstance->RTStreamingBuffer,
--                          SoundDeviceInstance->RTStreamingBufferLength);
-+            WdmAudSilenceRTBuffer(SoundDeviceInstance, SoundDeviceInstance->RTStreamingBuffer,
-+                                  SoundDeviceInstance->RTStreamingBufferLength);
-             RtlZeroMemory(SoundDeviceInstance->RTStreamingShadowBuffer,
-                           SoundDeviceInstance->RTStreamingShadowBufferLength);
-             MemoryBarrier();
-@@ -1571,9 +1684,16 @@ RTStreamingThreadProc(
-                 LONG PacketNumber;
-                 ULONG PacketIndex;
-                 MIXER_STATUS MixerStatus;
-+                LIBERNT_SOFTWARE_VOLUME Volume;
-                 UCHAR *PeriodBuffer =
-                     SoundDeviceInstance->RTStreamingBuffer;
- 
-+                if (!WdmAudReadSoftwareVolume(SoundDeviceInstance, &Volume))
-+                {
-+                    InterlockedExchange(&SoundDeviceInstance->RTStreamingPacketError, 1);
-+                    break;
-+                }
-+
-                 PacketNumber = InterlockedIncrement(
-                     &SoundDeviceInstance->RTStreamingNextPacketNumber) - 1;
-                 PacketIndex = (ULONG)PacketNumber %
-@@ -1583,10 +1703,10 @@ RTStreamingThreadProc(
-                 BytesCopied = RTStreamingRingRead(SoundDeviceInstance,
-                                                   PeriodBuffer,
-                                                   Length);
-+                WdmAudApplySoftwareVolume(SoundDeviceInstance, &Volume, PeriodBuffer, BytesCopied);
-                 if (BytesCopied < Length)
-                 {
--                    RtlZeroMemory(PeriodBuffer + BytesCopied,
--                                  Length - BytesCopied);
-+                    WdmAudSilenceRTBuffer(SoundDeviceInstance, PeriodBuffer + BytesCopied, Length - BytesCopied);
-                     InterlockedIncrement(&SoundDeviceInstance->RTStreamingUnderrunCount);
-                     InterlockedExchangeAdd(&SoundDeviceInstance->RTStreamingUnderrunBytes,
-                                            Length - BytesCopied);
-@@ -1598,6 +1718,10 @@ RTStreamingThreadProc(
-                     SoundDeviceInstance->RTStreamingBufferLength;
- 
-                 MemoryBarrier();
-+                /* PS4 HDA uses a cyclic buffer and has no set-write-packet DDI. */
-+                if (SoundDeviceInstance->SoftwareVolumeFilter)
-+                    continue;
-+
-                 MixerStatus = MMixerSetRTStreamingWritePacket(
-                     &MixerContext,
-                     SoundDeviceInstance->Handle,
-@@ -1622,7 +1746,8 @@ RTStreamingThreadProc(
-             }
-         }
-     }
--    RtlZeroMemory(SoundDeviceInstance->RTStreamingBuffer, SoundDeviceInstance->RTStreamingBufferLength);
-+    WdmAudSilenceRTBuffer(SoundDeviceInstance, SoundDeviceInstance->RTStreamingBuffer,
-+                          SoundDeviceInstance->RTStreamingBufferLength);
-     DPRINT("Exiting thread\n");
-     SoundDeviceInstance->RTStreamingStarted = FALSE;
-     return 0;
-@@ -1704,6 +1829,10 @@ WdmAudCommitWaveBufferByMMixer(
- 
-     if (SoundDeviceInstance->RTStreamingEnabled)
-     {
-+        if (SoundDeviceInstance->SoftwareVolumeFilter &&
-+            Length % SoundDeviceInstance->WaveFormatEx.nBlockAlign)
-+            return MMSYSERR_INVALPARAM;
-+
-         Context = AllocateMemory(sizeof(*Context));
-         if (!Context)
-             return MMSYSERR_NOMEM;
-@@ -1717,13 +1846,20 @@ WdmAudCommitWaveBufferByMMixer(
-             DWORD PrefillLength = min(Length,
-                                       SoundDeviceInstance->RTStreamingBufferLength);
- 
--            RtlCopyMemory(SoundDeviceInstance->RTStreamingBuffer,
--                          OffsetPtr,
--                          PrefillLength);
-+            LIBERNT_SOFTWARE_VOLUME Volume;
-+
-+            if (!WdmAudReadSoftwareVolume(SoundDeviceInstance, &Volume))
-+            {
-+                FreeMemory(Context);
-+                return MMSYSERR_ERROR;
-+            }
-+            RtlCopyMemory(SoundDeviceInstance->RTStreamingBuffer, OffsetPtr, PrefillLength);
-+            WdmAudApplySoftwareVolume(SoundDeviceInstance, &Volume,
-+                                      SoundDeviceInstance->RTStreamingBuffer, PrefillLength);
-             if (PrefillLength < SoundDeviceInstance->RTStreamingBufferLength)
-             {
--                RtlZeroMemory(SoundDeviceInstance->RTStreamingBuffer + PrefillLength,
--                              SoundDeviceInstance->RTStreamingBufferLength - PrefillLength);
-+                WdmAudSilenceRTBuffer(SoundDeviceInstance, SoundDeviceInstance->RTStreamingBuffer + PrefillLength,
-+                                      SoundDeviceInstance->RTStreamingBufferLength - PrefillLength);
-             }
- 
-             SoundDeviceInstance->RTStreamingBufferOffset = 0;
 diff --git a/hal/halx86/acpi/halacpi.c b/hal/halx86/acpi/halacpi.c
 index d31f42ec358..55bd4572ecf 100644
 --- a/hal/halx86/acpi/halacpi.c
@@ -1395,7 +837,7 @@ index 774d0cd961a..f085fbe7848 100644
  
      /* Set the time data */
 diff --git a/hal/halx86/generic/halinit.c b/hal/halx86/generic/halinit.c
-index 7ff48bf5fca..255421eb64d 100644
+index 5ecc8ee4896..87c5365d36d 100644
 --- a/hal/halx86/generic/halinit.c
 +++ b/hal/halx86/generic/halinit.c
 @@ -9,6 +9,9 @@
@@ -2108,7 +1550,7 @@ index f4f2f15ba9f..6d637bd95ad 100644
  UCHAR
  NTAPI
 diff --git a/ntos/include/internal/amd64/ke.h b/ntos/include/internal/amd64/ke.h
-index 0ed59a3bbae..0a6160e70ec 100644
+index 0ef8ff00f44..2d2a1af14ad 100644
 --- a/ntos/include/internal/amd64/ke.h
 +++ b/ntos/include/internal/amd64/ke.h
 @@ -13,6 +13,11 @@
@@ -2124,7 +1566,7 @@ index 0ed59a3bbae..0a6160e70ec 100644
  #define KI_DPC_NORMAL_DPC_PRESENT          0x00000010L
  #define KI_DPC_THREAD_ACTIVE               0x00010000L
 diff --git a/ntos/include/internal/po.h b/ntos/include/internal/po.h
-index 213ebe55dad..850e757d802 100644
+index c2c123c1f71..1b6a95b89aa 100644
 --- a/ntos/include/internal/po.h
 +++ b/ntos/include/internal/po.h
 @@ -37,6 +37,13 @@ C_ASSERT(FIELD_OFFSET(DEVICE_OBJECT_POWER_EXTENSION, BusyReference) == 0x8);
@@ -2282,10 +1724,10 @@ index 20d694a1e92..153353cb238 100644
      if (Options == NULL)
      {
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 52982e79a61..4113ac9664c 100644
+index 5976f9c0ca2..43770284ca9 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -495,6 +495,7 @@ elseif(ARCH STREQUAL "amd64")
+@@ -509,6 +509,7 @@ elseif(ARCH STREQUAL "amd64")
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/irql.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/kiinit.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/krnlinit.c
@@ -2393,9 +1835,10 @@ index cff8ed31dba..715db8e65ce 100644
      PopGracefulShutdown(NULL);
      return STATUS_SUCCESS;
 diff --git a/ntos/po/posystem.c b/ntos/po/posystem.c
+index a6be4ba43ef..6fceb6122f5 100644
 --- a/ntos/po/posystem.c
 +++ b/ntos/po/posystem.c
-@@ -53,6 +53,16 @@
+@@ -53,6 +53,16 @@ static ULONG64 PopIdlenessTime;
  static ULONG64 PopIdlenessIdleTicks;
  static ULONG PopIdleness;
  
@@ -2412,7 +1855,7 @@ diff --git a/ntos/po/posystem.c b/ntos/po/posystem.c
  /* PRIVATE FUNCTIONS **********************************************************/
  
  /*
-@@ -67,29 +77,47 @@
+@@ -67,29 +77,47 @@ PopAskDevice(
      _In_ SYSTEM_POWER_STATE SystemState,
      _In_ POWER_ACTION PowerAction)
  {
@@ -2466,7 +1909,7 @@ diff --git a/ntos/po/posystem.c b/ntos/po/posystem.c
          return STATUS_INSUFFICIENT_RESOURCES;
      }
  
-@@ -104,11 +132,29 @@
+@@ -104,11 +132,29 @@ PopAskDevice(
  
      if (Status == STATUS_PENDING)
      {
@@ -2550,7 +1993,7 @@ index e5267029990..7f5229ddc44 100644
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
 diff --git a/ntos/po/sleep.c b/ntos/po/sleep.c
-index 2889e8791d2..1edf100cb5e 100644
+index 7759afd7688..ac5a647a6e9 100644
 --- a/ntos/po/sleep.c
 +++ b/ntos/po/sleep.c
 @@ -48,6 +48,7 @@ typedef struct _POP_SLEEP_DISABLE
@@ -2561,7 +2004,7 @@ index 2889e8791d2..1edf100cb5e 100644
  
  static POWER_STATE_HANDLER PopStateHandlers[PowerStateMaximum];
  static KGUARDED_MUTEX PopStateHandlerLock;
-@@ -563,12 +564,15 @@ PopSleepDeviceTraverse(
+@@ -559,12 +560,15 @@ PopSleepDeviceTraverse(
  }
  
  static
@@ -2578,7 +2021,7 @@ index 2889e8791d2..1edf100cb5e 100644
  
      Traverse->Level = Level;
      Traverse->Pending = 1;
-@@ -579,8 +583,28 @@ PopSleepSendToLevel(
+@@ -575,8 +579,28 @@ PopSleepSendToLevel(
                                       Traverse);
      IopTraverseDeviceTree(&Context);
  
@@ -2609,7 +2052,7 @@ index 2889e8791d2..1edf100cb5e 100644
  }
  static
  NTSTATUS
-@@ -615,18 +639,20 @@ PopSleepSendDevices(
+@@ -611,18 +635,20 @@ PopSleepSendDevices(
      _In_ SYSTEM_POWER_STATE SystemState,
      _In_ POWER_ACTION PowerAction)
  {
@@ -2638,7 +2081,7 @@ index 2889e8791d2..1edf100cb5e 100644
  
      IopInitDeviceTreeTraverseContext(&Context,
                                       IopRootDeviceNode,
-@@ -636,23 +662,79 @@ PopSleepSendDevices(
+@@ -632,23 +658,79 @@ PopSleepSendDevices(
  
      if (SystemState == PowerSystemWorking)
      {
@@ -2764,21 +2207,8 @@ index 5322f4be7ff..935e680f40c 100644
  static inline KD_BOOT_DEBUGGER
  KdBootDebugger(PCSTR Options)
  {
-diff --git a/sdk/include/libernt/libs/sound/mmebuddy.h b/sdk/include/libernt/libs/sound/mmebuddy.h
-index 25c5b95d376..11ba1cca84e 100644
---- a/sdk/include/libernt/libs/sound/mmebuddy.h
-+++ b/sdk/include/libernt/libs/sound/mmebuddy.h
-@@ -323,6 +323,8 @@ typedef struct _SOUND_DEVICE_INSTANCE
-     DWORD FrameSize;
-     DWORD BufferCount;
-     WAVEFORMATEX WaveFormatEx;
-+    HANDLE SoftwareVolumeFilter;
-+    WORD SoftwareVolumeValidBits;
-     HANDLE hNotifyEvent;
-     HANDLE hStopEvent;
-     HANDLE hResetEvent;
 diff --git a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
-index e7e72bb64f3..da6382de4b1 100644
+index 5f0ba7c7c93..800dcceecd4 100644
 --- a/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 +++ b/subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c
 @@ -915,7 +915,9 @@ D3DKMTQueryAdapterInfo(
@@ -2792,7 +2222,7 @@ index e7e72bb64f3..da6382de4b1 100644
          !(Status == STATUS_INVALID_PARAMETER &&
            (Captured.Type == KMTQAITYPE_ADAPTERADDRESS ||
             Captured.Type == KMTQAITYPE_PHYSICALADAPTERDEVICEIDS ||
-@@ -6192,7 +6194,46 @@ D3dkmtOutputDuplFrameAccess(_In_ CONST VOID *pData)
+@@ -6227,7 +6229,46 @@ D3dkmtOutputDuplFrameAccess(_In_ CONST VOID *pData)
  NTSTATUS APIENTRY D3DKMTOutputDuplGetFrameInfo(_Inout_ D3DKMT_OUTPUTDUPL_GET_FRAMEINFO *pData) { return D3dkmtOutputDuplFrameAccess(pData); }
  NTSTATUS APIENTRY D3DKMTOutputDuplGetMetaData(_Inout_ D3DKMT_OUTPUTDUPL_METADATA *pData) { return D3dkmtOutputDuplFrameAccess(pData); }
  NTSTATUS APIENTRY D3DKMTOutputDuplGetPointerShapeData(_Inout_ D3DKMT_OUTPUTDUPL_GET_POINTER_SHAPE_DATA *pData) { return D3dkmtOutputDuplFrameAccess(pData); }
@@ -2840,115 +2270,11 @@ index e7e72bb64f3..da6382de4b1 100644
  
  NTSTATUS
  APIENTRY
-diff --git a/subsystems/win/win32k/gdi/ntgdi/bitblt.c b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
-index 0bb61d01af8..02731cd520f 100644
---- a/subsystems/win/win32k/gdi/ntgdi/bitblt.c
-+++ b/subsystems/win/win32k/gdi/ntgdi/bitblt.c
-@@ -259,6 +259,17 @@ IntGdiBlackOutExcludedPlg(
-     }
- }
- 
-+static BOOL
-+IntGdiPrepareScreenRead(HDC Source)
-+{
-+    NTSTATUS Status = IntCompositionPrepareScreenRead(Source);
-+
-+    if (Status == STATUS_SUCCESS)
-+        return TRUE;
-+    SetLastNtError(Status);
-+    return FALSE;
-+}
-+
- static
- BOOL
- IntGdiAlphaBlend(
-@@ -286,7 +297,8 @@ IntGdiAlphaBlend(
-     BLENDOBJ BlendObj;
-     BlendObj.BlendFunction = BlendFunc;
- 
--    IntCompositionPrepareScreenRead(hDCSrc);
-+    if (!IntGdiPrepareScreenRead(hDCSrc))
-+        return FALSE;
- 
-     if (WidthDest < 0 || HeightDest < 0 || WidthSrc < 0 || HeightSrc < 0)
-     {
-@@ -486,9 +498,6 @@ NtGdiBitBlt(
-     IN DWORD crBackColor,
-     IN FLONG fl)
- {
--
--    IntCompositionPrepareScreenRead(hDCSrc);
--
-     BOOL bRtlDest = FALSE;
-     PDC pdcPeek;
- 
-@@ -561,7 +570,8 @@ IntGdiTransparentBlt(
-     BOOL Ret = FALSE;
-     EXLATEOBJ exlo;
- 
--    IntCompositionPrepareScreenRead(hdcSrc);
-+    if (!IntGdiPrepareScreenRead(hdcSrc))
-+        return FALSE;
- 
-     if ((hdcDst == NULL) || (hdcSrc == NULL))
-     {
-@@ -710,8 +720,6 @@ IntGdiMaskBlt(
-     BOOL UsesSource, UsesPattern;
-     ROP4 rop4;
- 
--    IntCompositionPrepareScreenRead(hdcSrc);
--
-     rop4 = WIN32_ROP4_TO_ENG_ROP4(dwRop4);
- 
-     if (!hdcDest)
-@@ -723,6 +731,8 @@ IntGdiMaskBlt(
-     UsesPattern = ROP4_USES_PATTERN(rop4);
-     if (!hdcSrc && (UsesSource || UsesPattern))
-         return FALSE;
-+    if (UsesSource && !IntGdiPrepareScreenRead(hdcSrc))
-+        return FALSE;
- 
-     /* Check if we need a mask and have a mask bitmap */
-     if (ROP4_USES_MASK(rop4) && (hbmMask != NULL))
-@@ -1002,7 +1012,8 @@ IntGdiPlgBlt(
-     BOOL XlateInitialized = FALSE;
-     ULONG Index;
- 
--    IntCompositionPrepareScreenRead(hdcSrc);
-+    if (!IntGdiPrepareScreenRead(hdcSrc))
-+        return FALSE;
- 
-     MinimumLong = -((LONGLONG)MAXLONG) - 1;
-     SourceRight = (LONGLONG)xSrc + cxSrc;
-@@ -1762,9 +1773,12 @@ NtGdiStretchBlt(
-     PREGION prgnExcluded = NULL;
-     BOOL Ret;
- 
--    IntCompositionPrepareScreenRead(hDCSrc);
-     if (IntRop3UsesSource(dwRop3 & 0x00FF0000))
-+    {
-+        if (!IntGdiPrepareScreenRead(hDCSrc))
-+            return FALSE;
-         prgnExcluded = UserCaptureExcludedRegion(hDCSrc);
-+    }
- 
-     dwRop3 = dwRop3 & ~(NOMIRRORBITMAP|CAPTUREBLT);
- 
-@@ -2527,7 +2541,8 @@ IntGdiGetPixel(
-     RECT rcDest;
-     PSURFACE psurfSrc, psurfDest;
- 
--    IntCompositionPrepareScreenRead(hdc);
-+    if (!IntGdiPrepareScreenRead(hdc))
-+        return CLR_INVALID;
- 
-     /* Lock the DC */
-     pdc = DC_LockDc(hdc);
 diff --git a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
-index 43a0ecba0ee..40307345658 100644
+index bdf25c98f95..e8013356abb 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/d3dkmt.c
-@@ -2321,7 +2321,7 @@ APIENTRY
+@@ -2340,7 +2340,7 @@ APIENTRY
  NtGdiDdDDIOutputDuplPresent(_In_ const struct _D3DKMT_OUTPUTDUPLPRESENT* unnamedParam1)
  {
      RETURN_STATUS_IF_NULL(unnamedParam1);
@@ -2957,262 +2283,3 @@ index 43a0ecba0ee..40307345658 100644
  }
  
  NTSTATUS
-diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
-index 210d13d76a8..dbf0138b94d 100644
---- a/subsystems/win/win32k/user/ntuser/composition.c
-+++ b/subsystems/win/win32k/user/ntuser/composition.c
-@@ -936,57 +936,121 @@ IntCompositionScreenReadServed(_In_ ULONG Request)
-     KeSetEvent(g_ScreenReadEvent, IO_NO_INCREMENT, FALSE);
- }
- 
-+static ULONG
-+IntCompositionRequestScreenRead(VOID)
-+{
-+    ULONG Target = (ULONG)InterlockedIncrement(&g_ScreenReadRequest);
-+
-+    if (Target == 0)
-+        Target = (ULONG)InterlockedIncrement(&g_ScreenReadRequest);
-+    IntCompositionDwmWake();
-+    return Target;
-+}
-+
-+static NTSTATUS
-+IntCompositionWaitForScreenRead(_In_ ULONG Target)
-+{
-+    PKEVENT Event = g_ScreenReadEvent;
-+    /* An uncached mirror can include GPU paging and a full desktop readback. */
-+    ULONGLONG Deadline = KeQueryInterruptTime() + 500 * 10000ULL;
-+
-+    ASSERT(!UserIsEntered());
-+    for (;;)
-+    {
-+        ULONGLONG Now;
-+        LARGE_INTEGER Timeout;
-+        NTSTATUS Status;
-+
-+        KeClearEvent(Event);
-+        if ((LONG)((ULONG)g_ScreenReadServed - Target) >= 0)
-+            return STATUS_SUCCESS;
-+        Now = KeQueryInterruptTime();
-+        if (Now >= Deadline)
-+            return STATUS_IO_TIMEOUT;
-+        Timeout.QuadPart = -(LONGLONG)(Deadline - Now);
-+        Status = KeWaitForSingleObject(Event, Executive, KernelMode, FALSE, &Timeout);
-+        if (Status != STATUS_SUCCESS && Status != STATUS_TIMEOUT)
-+            return Status;
-+    }
-+}
-+
-+NTSTATUS
-+IntCompositionPrepareSnapshot(_Out_ PBOOL UseMirror)
-+{
-+    PEPROCESS Compositor;
-+    ULONG Target;
-+    NTSTATUS Status;
-+
-+    ASSERT(UserIsEnteredExclusive());
-+    *UseMirror = FALSE;
-+    if (!g_DwmScreenMirror)
-+        return STATUS_SUCCESS;
-+    if (g_ScreenReadEvent == NULL || g_DwmProcess == NULL || IntCompositionIsAttachedProcess())
-+        return STATUS_DEVICE_NOT_READY;
-+
-+    Compositor = g_DwmProcess;
-+    ObReferenceObject(Compositor);
-+    Target = IntCompositionRequestScreenRead();
-+
-+    /* DWM needs USER to fetch the request. In a recursive USER entry we cannot wait. */
-+    UserLeaveCo();
-+    Status = UserIsEntered() ? STATUS_INVALID_DEVICE_STATE : IntCompositionWaitForScreenRead(Target);
-+    UserEnterCo();
-+
-+    if (!g_DwmScreenMirror || g_DwmProcess != Compositor)
-+        Status = STATUS_DEVICE_NOT_READY;
-+    ObDereferenceObject(Compositor);
-+    *UseMirror = (Status == STATUS_SUCCESS);
-+    return Status;
-+}
-+
- /* A driver that cannot capture the composed desktop reads dwm's copy instead: have dwm refresh it before a screen read. */
--VOID
-+NTSTATUS
- IntCompositionPrepareScreenRead(_In_opt_ HDC hDC)
- {
--    static ULONGLONG s_MirroredFrame = MAXULONGLONG;
--    LARGE_INTEGER Timeout;
--    NTSTATUS Status;
--    PKEVENT Event;
--    LONG Target;
-+    PEPROCESS Compositor;
-+    ULONG Target;
-     PDC pdc;
-     BOOL Screen;
-+    NTSTATUS Status;
- 
--    if (!g_DwmScreenMirror || g_ScreenReadEvent == NULL || hDC == NULL || ExGetPreviousMode() != UserMode ||
-+    if (!g_DwmScreenMirror || hDC == NULL || ExGetPreviousMode() != UserMode ||
-         UserIsEntered() || IntCompositionIsAttachedProcess())
-     {
--        return;
-+        return STATUS_SUCCESS;
-     }
-     pdc = DC_LockDc(hDC);
-     if (pdc == NULL)
--        return;
-+        return STATUS_SUCCESS;
-     Screen = pdc->dctype == DCTYPE_DIRECT && pdc->ppdev != NULL &&
-              pdc->dclevel.pSurface != NULL && pdc->dclevel.pSurface == pdc->ppdev->pSurface;
-     DC_UnlockDc(pdc);
--    /* dwm's copy is current as long as it fetched no newer frame and no damage waits for one; an occluded
--     * output composes for the read. */
--    if (!Screen ||
--        (s_MirroredFrame == g_DwmFrameIssued && InterlockedCompareExchange(&g_CompositionDamaged, FALSE, FALSE) == FALSE))
--        return;
-+    if (!Screen)
-+        return STATUS_SUCCESS;
- 
--    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
--    Event = g_ScreenReadEvent;
--    ASSERT(Event != NULL);
--    Target = InterlockedIncrement(&g_ScreenReadRequest);
--    IntCompositionDwmWake();
--    Timeout.QuadPart = -100 * 10000LL;
--    for (;;)
-+    UserEnterShared();
-+    if (!g_DwmScreenMirror)
-     {
--        ASSERT(g_ScreenReadEvent == Event);
--        KeClearEvent(Event);
--        if ((LONG)(g_ScreenReadServed - Target) >= 0)
--        {
--            s_MirroredFrame = g_DwmFrameIssued;
--            return;
--        }
--        if (!g_DwmAttached || !g_DwmScreenMirror)
--            return;
--        /* The timeout only recovers a wakeup another reader's clear consumed. */
--        Status = KeWaitForSingleObject(Event, Executive, KernelMode, FALSE, &Timeout);
--        ASSERT(Status == STATUS_SUCCESS || Status == STATUS_TIMEOUT);
--        DBG_UNREFERENCED_LOCAL_VARIABLE(Status);
-+        UserLeave();
-+        return STATUS_SUCCESS;
-+    }
-+    if (g_ScreenReadEvent == NULL || g_DwmProcess == NULL)
-+    {
-+        UserLeave();
-+        return STATUS_DEVICE_NOT_READY;
-     }
-+    Compositor = g_DwmProcess;
-+    ObReferenceObject(Compositor);
-+    Target = IntCompositionRequestScreenRead();
-+    UserLeave();
-+
-+    Status = IntCompositionWaitForScreenRead(Target);
-+    UserEnterShared();
-+    if (g_DwmProcess != Compositor || !g_DwmScreenMirror)
-+        Status = STATUS_DEVICE_NOT_READY;
-+    UserLeave();
-+    ObDereferenceObject(Compositor);
-+    return Status;
- }
- 
- static BOOL IntCompositionPaintOpen(_In_ REDIRECT_ENTRY *Entry, _In_ LONGLONG Now);
-@@ -1332,7 +1396,6 @@ IntCompositionTopLevel(_In_ PWND Wnd)
- 
-     if (Wnd == NULL || desktop == NULL || IntCompositionIsDying(Wnd))
-         return NULL;
--
-     while (ancestor->spwndParent != NULL && ancestor->spwndParent != desktop)
-     {
-         ancestor = ancestor->spwndParent;
-@@ -4053,12 +4116,7 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
-     Frame.Magic = DWM_FRAME_MAGIC;
-     IntCompositionUpdateCursorSuppression(Input.PointerComposed != 0);
-     g_DwmScreenMirror = Input.ScreenMirror != 0;
--    if (Input.ScreenReadServed != 0)
--    {
--        InterlockedExchange(&g_ScreenReadServed, (LONG)Input.ScreenReadServed);
--        ASSERT(g_ScreenReadEvent != NULL);
--        KeSetEvent(g_ScreenReadEvent, IO_NO_INCREMENT, FALSE);
--    }
-+    /* Acknowledge only from the successful mirror escape, not from GETFRAME. */
-     if (g_ScreenReadRequest != g_ScreenReadServed)
-         Frame.ScreenReadRequest = (ULONG)g_ScreenReadRequest;
-     {
-diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
-index ed75da7c71b..948cccab19f 100644
---- a/subsystems/win/win32k/user/ntuser/composition.h
-+++ b/subsystems/win/win32k/user/ntuser/composition.h
-@@ -190,7 +190,8 @@ VOID IntCompositionOnDisplayChangeEnd(VOID);
- /* Damage: a window (NULL = the whole frame) changed — schedule a recompose. */
- VOID IntCompositionDamageWindow(_In_opt_ PWND Wnd);
- VOID IntCompositionPointerChanged(VOID);
--VOID IntCompositionPrepareScreenRead(_In_opt_ HDC hDC);
-+NTSTATUS IntCompositionPrepareScreenRead(_In_opt_ HDC hDC);
-+NTSTATUS IntCompositionPrepareSnapshot(_Out_ PBOOL UseMirror);
- VOID IntCompositionScreenReadServed(_In_ ULONG Request);
- VOID IntCompositionAnimateMove(_In_opt_ PWND Wnd, _In_opt_ const RECTL *From);
- VOID IntCompositionDamageWindowMetadata(_In_opt_ PWND Wnd);
-diff --git a/dll/directx/wine/d3d9/CMakeLists.txt b/dll/directx/wine/d3d9/CMakeLists.txt
-index 3463b7a4ea6..8019be210e8 100644
---- a/dll/directx/wine/d3d9/CMakeLists.txt
-+++ b/dll/directx/wine/d3d9/CMakeLists.txt
-@@ -5,6 +5,7 @@ add_definitions(
- spec2def(d3d9.dll d3d9.spec ADD_IMPORTLIB)
- 
- list(APPEND SOURCE
-+    ps4d3d9_dispatch.c
-     buffer.c
-     d3d9_main.c
-     device.c
-diff --git a/dll/directx/wine/d3d9/d3d9_main.c b/dll/directx/wine/d3d9/d3d9_main.c
-index 0e200bb9f93..fa02ba8f5bd 100644
---- a/dll/directx/wine/d3d9/d3d9_main.c
-+++ b/dll/directx/wine/d3d9/d3d9_main.c
-@@ -23,6 +23,7 @@
- 
- #include "initguid.h"
- #include "d3d9_private.h"
-+#include "ps4d3d9_dispatch.h"
- 
- WINE_DEFAULT_DEBUG_CHANNEL(d3d9);
- 
-@@ -35,9 +36,15 @@ void WINAPI DebugSetMute(void) {
- IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
- {
-     struct d3d9 *object;
-+    IDirect3D9Ex *native = NULL;
-+    HRESULT hr;
- 
-     TRACE("sdk_version %#x.\n", sdk_version);
- 
-+    hr = d3d9_try_native_create(sdk_version, FALSE, FALSE, &native);
-+    if (hr != S_FALSE)
-+        return SUCCEEDED(hr) ? (IDirect3D9 *)native : NULL;
-+
-     if (!(object = calloc(1, sizeof(*object))))
-         return NULL;
- 
-@@ -56,9 +63,22 @@ IDirect3D9 * WINAPI DECLSPEC_HOTPATCH Direct3DCreate9(UINT sdk_version)
- HRESULT WINAPI DECLSPEC_HOTPATCH Direct3DCreate9Ex(UINT sdk_version, IDirect3D9Ex **d3d9ex)
- {
-     struct d3d9 *object;
-+    IDirect3D9Ex *native = NULL;
-+    HRESULT hr;
- 
-     TRACE("sdk_version %#x, d3d9ex %p.\n", sdk_version, d3d9ex);
- 
-+    if (d3d9ex == NULL)
-+        return E_POINTER;
-+    *d3d9ex = NULL;
-+    hr = d3d9_try_native_create(sdk_version, TRUE, FALSE, &native);
-+    if (hr != S_FALSE)
-+    {
-+        if (SUCCEEDED(hr))
-+            *d3d9ex = native;
-+        return SUCCEEDED(hr) ? S_OK : hr;
-+    }
-+
-     if (!(object = calloc(1, sizeof(*object))))
-         return E_OUTOFMEMORY;
- 

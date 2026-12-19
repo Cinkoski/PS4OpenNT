@@ -15,85 +15,85 @@ add_executable(v3d42_vidpn_test v3d42-vidpn-test.c)
 add_test(NAME dxgkrnl.v3d42_vidpn COMMAND v3d42_vidpn_test)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME dxgkrnl.boot_window COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-boot-window-test.py
+    ps4_add_python_test(dxgkrnl.boot_window dxgkrnl-boot-window-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.child_status COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-child-status-test.py
+    ps4_add_python_test(dxgkrnl.child_status dxgkrnl-child-status-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.desktop_settings COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-desktop-settings-test.py
+    ps4_add_python_test(dxgkrnl.desktop_settings dxgkrnl-desktop-settings-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_discovery COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-discovery-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_discovery v3d42-discovery-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_context COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-context-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_context v3d42-context-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_map COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-map-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_map v3d42-map-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_submit COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-submit-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_submit v3d42-submit-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_vc4kmt_caps COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-vc4kmt-caps-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_vc4kmt_caps v3d42-vc4kmt-caps-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     if(EXISTS "${REACTOS_HOST_SOURCE_ROOT}/submodules/mesa/src/gallium/winsys/v3d/d3dkmt/v3d_d3dkmt_winsys.c")
-        add_test(NAME dxgkrnl.v3d42_mesa_caps COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-vc4kmt-caps-test.py
+        ps4_add_python_test(dxgkrnl.v3d42_mesa_caps v3d42-vc4kmt-caps-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER} --mesa)
     endif()
-    add_test(NAME dxgkrnl.v3d42_power COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-power-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_power v3d42-power-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     find_program(V3D42_LLVM_READOBJ NAMES llvm-readobj)
     set(V3D42_MINIPORT "${REACTOS_HOST_SOURCE_ROOT}/output-Clang-arm64-debug/drivers/directx/rpi4v3d/rpi4v3d.sys")
     if(V3D42_LLVM_READOBJ AND EXISTS "${V3D42_MINIPORT}")
-        add_test(NAME dxgkrnl.v3d42_mailbox_load COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-mailbox-load-test.py --root ${REACTOS_HOST_SOURCE_ROOT}
+        ps4_add_python_test(dxgkrnl.v3d42_mailbox_load v3d42-mailbox-load-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT}
             --cc ${CMAKE_C_COMPILER} --readobj ${V3D42_LLVM_READOBJ} --binary ${V3D42_MINIPORT}
             --provider "${REACTOS_HOST_SOURCE_ROOT}/output-Clang-arm64-debug/drivers/platform/rpi3winsync/drivers/mailbox/bcm2836/rpimbox.sys"
             --rpiq "${REACTOS_HOST_SOURCE_ROOT}/output-Clang-arm64-debug/drivers/platform/rpi3winsync/drivers/mailbox/bcm2836/rpiq.sys")
     endif()
-    add_test(NAME dxgkrnl.v3d42_resources COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-resources-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_resources v3d42-resources-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_fault COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-fault-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_fault v3d42-fault-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_virtual COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-virtual-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_virtual v3d42-virtual-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_present COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-present-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_present v3d42-present-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.vidsch_fault_reset COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vidsch-fault-reset-test.py
+    ps4_add_python_test(dxgkrnl.vidsch_fault_reset vidsch-fault-reset-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.composition_pointer COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/composition-pointer-test.py
+    ps4_add_python_test(dxgkrnl.composition_pointer composition-pointer-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.v3d42_package COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/v3d42-package-test.py
+    ps4_add_python_test(dxgkrnl.v3d42_package v3d42-package-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT})
-    add_test(NAME dxgkrnl.detached_desktop COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-detached-desktop-test.py
+    ps4_add_python_test(dxgkrnl.detached_desktop dxgkrnl-detached-desktop-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.detached_ownership COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-detached-ownership-test.py
+    ps4_add_python_test(dxgkrnl.detached_ownership dxgkrnl-detached-ownership-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.backing_prepare COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-backing-prepare-test.py
+    ps4_add_python_test(dxgkrnl.backing_prepare dxgkrnl-backing-prepare-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.display_gate COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-display-gate-test.py
+    ps4_add_python_test(dxgkrnl.display_gate dxgkrnl-display-gate-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.vsync_fallback COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-vsync-fallback-test.py
+    ps4_add_python_test(dxgkrnl.vsync_fallback dxgkrnl-vsync-fallback-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.map_memory COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-map-memory-test.py
+    ps4_add_python_test(dxgkrnl.map_memory dxgkrnl-map-memory-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.paging_bringup COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-paging-bringup-test.py
+    ps4_add_python_test(dxgkrnl.paging_bringup dxgkrnl-paging-bringup-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.physical_reclaim COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-physical-reclaim-test.py
+    ps4_add_python_test(dxgkrnl.physical_reclaim dxgkrnl-physical-reclaim-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.present_gpuva COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-present-gpuva-test.py
+    ps4_add_python_test(dxgkrnl.present_gpuva dxgkrnl-present-gpuva-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.present_destroy COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-present-destroy-test.py
+    ps4_add_python_test(dxgkrnl.present_destroy dxgkrnl-present-destroy-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.present_mapping COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-present-mapping-test.py
+    ps4_add_python_test(dxgkrnl.present_mapping dxgkrnl-present-mapping-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.primary_placement COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-primary-placement-test.py
+    ps4_add_python_test(dxgkrnl.primary_placement dxgkrnl-primary-placement-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.render_driver COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-render-driver-test.py
+    ps4_add_python_test(dxgkrnl.render_driver dxgkrnl-render-driver-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.submit_backpressure COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-submit-backpressure-test.py
+    ps4_add_python_test(dxgkrnl.submit_backpressure dxgkrnl-submit-backpressure-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.zero_reservation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-zero-reservation-test.py
+    ps4_add_python_test(dxgkrnl.zero_reservation dxgkrnl-zero-reservation-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME dxgkrnl.vidpn_targets COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-vidpn-targets-test.py
+    ps4_add_python_test(dxgkrnl.vidpn_targets dxgkrnl-vidpn-targets-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-        add_test(NAME dxgkrnl.vidmm_wc_copy COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dxgkrnl-vidmm-wc-copy-test.py
+        ps4_add_python_test(dxgkrnl.vidmm_wc_copy dxgkrnl-vidmm-wc-copy-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     endif()
 endif()

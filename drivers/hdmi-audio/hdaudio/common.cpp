@@ -912,7 +912,7 @@ CAdapterCommon::BuildWaveFormat(
         else if (FormatAC3Supported)
         {
             DPRINT("AC3\n");
-            DataRange[AudioFormatIndex].DataRange.SubFormat = {KSDATAFORMAT_SUBTYPE_DOLBY_AC3_SPDIF};
+            DataRange[AudioFormatIndex].DataRange.SubFormat = {KSDATAFORMAT_SUBTYPE_IEC61937_DOLBY_DIGITAL};
             FormatAC3Supported = FALSE;
         }
         else if (FormatFloatSupported)
