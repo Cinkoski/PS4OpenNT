@@ -20,4 +20,13 @@ NTSTATUS DxgkAcquireKeyedMutex2(_Inout_ D3DKMT_ACQUIREKEYEDMUTEX2 *pData, _In_ K
 NTSTATUS DxgkReleaseKeyedMutex(_Inout_ D3DKMT_RELEASEKEYEDMUTEX *pData);
 NTSTATUS DxgkReleaseKeyedMutex2(_Inout_ D3DKMT_RELEASEKEYEDMUTEX2 *pData, _In_ KPROCESSOR_MODE AccessMode);
 
+NTSTATUS DxgkKeyedMutexReferenceForSharing(
+    _In_ D3DKMT_HANDLE Handle,
+    _Out_ PVOID *Object,
+    _Out_ D3DKMT_HANDLE *SharedHandle);
+NTSTATUS DxgkKeyedMutexOpenShared(
+    _In_ PVOID Object,
+    _Out_ D3DKMT_HANDLE *Handle);
+VOID DxgkKeyedMutexDereferenceShared(_In_opt_ PVOID Object);
+
 VOID DxgkKeyedMutexProcessCleanup(_In_ PEPROCESS Process);

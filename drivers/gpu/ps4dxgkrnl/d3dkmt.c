@@ -71,6 +71,8 @@ C_ASSERT(FIELD_OFFSET(RXGK_SHAREOBJECTS_PACKET, RootDirectory) == 56);
 C_ASSERT(FIELD_OFFSET(RXGK_SHAREOBJECTS_PACKET, ObjectName) == 64);
 C_ASSERT(sizeof(RXGK_RESOLVESHAREDRESOURCENTHANDLE_PACKET) ==
          RXGK_RESOLVESHAREDRESOURCENTHANDLE_PACKET_V1_SIZE);
+C_ASSERT(sizeof(RXGK_OPENSHAREDBUNDLE_PACKET) ==
+         RXGK_OPENSHAREDBUNDLE_PACKET_V1_SIZE);
 C_ASSERT(sizeof(RXGK_VALIDATESHAREDRESOURCEOWNER_PACKET) == RXGK_VALIDATESHAREDRESOURCEOWNER_PACKET_V1_SIZE);
 C_ASSERT(sizeof(RXGK_SETCOMPOSITORSOURCEOWNER_PACKET) == RXGK_SETCOMPOSITORSOURCEOWNER_PACKET_V1_SIZE);
 C_ASSERT(FIELD_OFFSET(RXGK_SETCOMPOSITORSOURCEOWNER_PACKET, Action) == 8);
@@ -312,6 +314,9 @@ typedef struct _DXGKRNL_FILE_CONTEXT
 typedef struct _DXGKRNL_SHARED_RESOURCE_OBJECT
 {
     PDXGKVMM_RESOURCE Resource;
+    PVOID KeyedMutex;
+    PDXGKRNL_SYNC_OBJECT SyncObject;
+    ACCESS_MASK DesiredAccess;
 } DXGKRNL_SHARED_RESOURCE_OBJECT, *PDXGKRNL_SHARED_RESOURCE_OBJECT;
 
 static POBJECT_TYPE DxgkSharedResourceObjectType;
@@ -327,6 +332,16 @@ DxgkpDeleteSharedResourceObject(
     {
         DxgkVidMmDereferenceResource(SharedObject->Resource);
         SharedObject->Resource = NULL;
+    }
+    if (SharedObject->KeyedMutex != NULL)
+    {
+        DxgkKeyedMutexDereferenceShared(SharedObject->KeyedMutex);
+        SharedObject->KeyedMutex = NULL;
+    }
+    if (SharedObject->SyncObject != NULL)
+    {
+        DxgkpDereferenceSyncObject(SharedObject->SyncObject);
+        SharedObject->SyncObject = NULL;
     }
 }
 
@@ -425,16 +440,18 @@ DxgkpShareObjects(
     PDXGKRNL_SHARED_RESOURCE_OBJECT SharedObject;
     OBJECT_ATTRIBUTES ObjectAttributes;
     PDXGKVMM_RESOURCE Resource;
+    PVOID KeyedMutex = NULL;
+    PDXGKRNL_SYNC_OBJECT SyncObject = NULL;
     HANDLE SharedNtHandle;
+    ULONG Index;
     NTSTATUS Status;
 
     if (Packet == NULL ||
         Packet->Size != RXGK_SHAREOBJECTS_PACKET_V3_SIZE ||
         Packet->Version != RXGK_SHAREOBJECTS_PACKET_VERSION_3 ||
-        Packet->ObjectCount != 1 ||
+        Packet->ObjectCount == 0 ||
+        Packet->ObjectCount > D3DKMT_MAX_OBJECTS_PER_HANDLE ||
         Packet->ObjectHandles[0] == 0 ||
-        Packet->ObjectHandles[1] != 0 ||
-        Packet->ObjectHandles[2] != 0 ||
         Packet->ObjectAttributesPresent != 1 ||
         Packet->SharedNtHandle != 0 ||
         (Packet->Attributes & ~(OBJ_INHERIT | OBJ_EXCLUSIVE | OBJ_CASE_INSENSITIVE | OBJ_OPENIF)) != 0 ||
@@ -445,6 +462,9 @@ DxgkpShareObjects(
     {
         return STATUS_INVALID_PARAMETER;
     }
+    for (Index = Packet->ObjectCount; Index < D3DKMT_MAX_OBJECTS_PER_HANDLE; ++Index)
+        if (Packet->ObjectHandles[Index] != 0)
+            return STATUS_INVALID_PARAMETER;
     if (DxgkSharedResourceObjectType == NULL)
         return STATUS_DEVICE_NOT_READY;
     InitializeObjectAttributes(&ObjectAttributes,
@@ -459,9 +479,13 @@ DxgkpShareObjects(
                                         &Resource);
     if (!NT_SUCCESS(Status))
     {
-        Status = DxgkSyncShareNtObject(Packet->ObjectHandles[0], Packet->DesiredAccess, &ObjectAttributes, &SharedNtHandle);
-        if (NT_SUCCESS(Status))
-            Packet->SharedNtHandle = (ULONGLONG)(ULONG_PTR)SharedNtHandle;
+        if (Packet->ObjectCount == 1)
+        {
+            Status = DxgkSyncShareNtObject(Packet->ObjectHandles[0], Packet->DesiredAccess, &ObjectAttributes, &SharedNtHandle);
+            if (NT_SUCCESS(Status))
+                Packet->SharedNtHandle = (ULONGLONG)(ULONG_PTR)SharedNtHandle;
+            return Status;
+        }
         return Status;
     }
     if (Resource->Device == NULL ||
@@ -472,6 +496,46 @@ DxgkpShareObjects(
     {
         DxgkVidMmDereferenceResource(Resource);
         return STATUS_INVALID_PARAMETER;
+    }
+    for (Index = 1; Index < Packet->ObjectCount; ++Index)
+    {
+        D3DKMT_HANDLE SharedHandle;
+        PVOID Object = NULL;
+        PDXGKRNL_SYNC_OBJECT CandidateSync = NULL;
+        NTSTATUS SyncStatus;
+
+        if (KeyedMutex == NULL &&
+            NT_SUCCESS(DxgkKeyedMutexReferenceForSharing(
+                           Packet->ObjectHandles[Index],
+                           &Object,
+                           &SharedHandle)))
+        {
+            KeyedMutex = Object;
+            continue;
+        }
+
+        SyncStatus = DxgkpReferenceSyncObjectView(
+                         Packet->ObjectHandles[Index],
+                         PsGetCurrentProcess(),
+                         &CandidateSync,
+                         NULL,
+                         NULL);
+        if (SyncObject != NULL ||
+            !NT_SUCCESS(SyncStatus) ||
+            CandidateSync == NULL ||
+            !CandidateSync->Flags.NtSecuritySharing)
+        {
+            if (Object != NULL)
+                DxgkKeyedMutexDereferenceShared(Object);
+            if (CandidateSync != NULL)
+                DxgkpDereferenceSyncObject(CandidateSync);
+            DxgkKeyedMutexDereferenceShared(KeyedMutex);
+            if (SyncObject != NULL)
+                DxgkpDereferenceSyncObject(SyncObject);
+            DxgkVidMmDereferenceResource(Resource);
+            return STATUS_NOT_SUPPORTED;
+        }
+        SyncObject = CandidateSync;
     }
 
     Status = ObCreateObject(KernelMode,
@@ -485,11 +549,17 @@ DxgkpShareObjects(
                             (PVOID *)&SharedObject);
     if (!NT_SUCCESS(Status))
     {
+        DxgkKeyedMutexDereferenceShared(KeyedMutex);
+        if (SyncObject != NULL)
+            DxgkpDereferenceSyncObject(SyncObject);
         DxgkVidMmDereferenceResource(Resource);
         return Status;
     }
     RtlZeroMemory(SharedObject, sizeof(*SharedObject));
     SharedObject->Resource = Resource;
+    SharedObject->KeyedMutex = KeyedMutex;
+    SharedObject->SyncObject = SyncObject;
+    SharedObject->DesiredAccess = Packet->DesiredAccess;
 
     Status = ObInsertObject(SharedObject,
                             NULL,
@@ -550,6 +620,94 @@ DxgkpResolveSharedResourceNtHandle(
     }
 
     ObDereferenceObject(SharedObject);
+    return Status;
+}
+
+static NTSTATUS
+DxgkpOpenSharedBundle(
+    _Inout_ PRXGK_OPENSHAREDBUNDLE_PACKET Packet)
+{
+    PDXGKRNL_SHARED_RESOURCE_OBJECT SharedObject = NULL;
+    PDXGKRNL_ADAPTER Adapter = NULL;
+    PDXGKRNL_DEVICE Device = NULL;
+    PDXGKVMM_RESOURCE Resource;
+    PVOID KeyedMutex = NULL;
+    NTSTATUS Status;
+
+    if (Packet == NULL ||
+        Packet->Size != RXGK_OPENSHAREDBUNDLE_PACKET_V1_SIZE ||
+        Packet->Version != RXGK_WDDM_PACKET_VERSION_1 ||
+        Packet->NtHandle == 0 ||
+        Packet->NtHandle > (ULONGLONG)(ULONG_PTR)-1 ||
+        Packet->hDevice == 0 ||
+        Packet->hKeyedMutex != 0 ||
+        Packet->hSyncObject != 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (DxgkSharedResourceObjectType == NULL)
+        return STATUS_DEVICE_NOT_READY;
+    if (Packet->PrivateRuntimeData != 0 ||
+        Packet->PrivateRuntimeDataSize != 0)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Device = DxgkLookupDeviceByHandle(Packet->hDevice, &Adapter);
+    if (Device == NULL || Adapter == NULL)
+        return STATUS_INVALID_HANDLE;
+
+    Status = ObReferenceObjectByHandle(
+                 (HANDLE)(ULONG_PTR)Packet->NtHandle,
+                 0,
+                 DxgkSharedResourceObjectType,
+                 UserMode,
+                 (PVOID *)&SharedObject,
+                 NULL);
+    if (NT_SUCCESS(Status))
+    {
+        Resource = SharedObject->Resource;
+        if (Resource == NULL ||
+            Resource->Adapter != Adapter ||
+            !Resource->Shareable ||
+            !Resource->NtSecuritySharing ||
+            Resource->GlobalShareHandle == 0)
+        {
+            Status = STATUS_INVALID_HANDLE;
+        }
+        else
+        {
+            KeyedMutex = SharedObject->KeyedMutex;
+            if (KeyedMutex != NULL)
+                Status = DxgkKeyedMutexOpenShared(
+                             KeyedMutex,
+                             &Packet->hKeyedMutex);
+            Packet->hSyncObject = 0;
+            if (KeyedMutex == NULL)
+                Status = STATUS_SUCCESS;
+            if (NT_SUCCESS(Status) &&
+                SharedObject->SyncObject != NULL)
+            {
+                Status = DxgkSyncOpenShared(
+                             SharedObject->SyncObject,
+                             Packet->hDevice,
+                             SharedObject->DesiredAccess,
+                             &Packet->hSyncObject);
+                if (!NT_SUCCESS(Status) &&
+                    Packet->hKeyedMutex != 0)
+                {
+                    D3DKMT_DESTROYKEYEDMUTEX Destroy = {0};
+
+                    Destroy.hKeyedMutex = Packet->hKeyedMutex;
+                    (VOID)DxgkDestroyKeyedMutex(&Destroy);
+                    Packet->hKeyedMutex = 0;
+                }
+            }
+        }
+        ObDereferenceObject(SharedObject);
+    }
+
+    DxgkDereferenceDevice(Device);
     return Status;
 }
 
@@ -693,6 +851,7 @@ DxgkpKmtIoctlMinimumConfiguredLevel(
         case IOCTL_D3DKMT_GETSHAREDRESOURCEADAPTERLUID:
         case IOCTL_D3DKMT_SHAREOBJECTS:
         case IOCTL_RXGK_RESOLVESHAREDRESOURCENTHANDLE:
+        case IOCTL_RXGK_OPENSHAREDBUNDLE:
         case IOCTL_RXGK_OUTPUTDUPL:
         case IOCTL_RXGK_SWAPCHAIN:
         case IOCTL_RXGK_COMPOSITIONSURFACE:
@@ -14790,6 +14949,30 @@ DxgkpDispatchBufferedIoctlWorker(
             return Status;
         }
 
+        case IOCTL_RXGK_OPENSHAREDBUNDLE:
+        {
+            PRXGK_OPENSHAREDBUNDLE_PACKET Packet;
+
+            if (!KmtRequest->Internal ||
+                KmtRequest->RequestorMode != KernelMode)
+            {
+                return STATUS_ACCESS_DENIED;
+            }
+            if (InputLength != RXGK_OPENSHAREDBUNDLE_PACKET_V1_SIZE ||
+                OutputLength != RXGK_OPENSHAREDBUNDLE_PACKET_V1_SIZE ||
+                SystemBuffer == NULL)
+            {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+
+            Packet = (PRXGK_OPENSHAREDBUNDLE_PACKET)SystemBuffer;
+            Status = DxgkpOpenSharedBundle(Packet);
+            if (NT_SUCCESS(Status))
+                KmtRequest->Information =
+                    RXGK_OPENSHAREDBUNDLE_PACKET_V1_SIZE;
+            return Status;
+        }
+
         case IOCTL_RXGK_VALIDATESHAREDRESOURCEOWNER:
         {
             PRXGK_VALIDATESHAREDRESOURCEOWNER_PACKET Packet;
@@ -16169,6 +16352,7 @@ DxgkpIsBufferedKmtIoctl(
         case IOCTL_RXGK_SWAPCHAIN:
         case IOCTL_RXGK_COMPOSITIONSURFACE:
         case IOCTL_RXGK_RESOLVESHAREDRESOURCENTHANDLE:
+        case IOCTL_RXGK_OPENSHAREDBUNDLE:
         case IOCTL_RXGK_VALIDATESHAREDRESOURCEOWNER:
         case IOCTL_RXGK_SETCOMPOSITORSOURCEOWNER:
         case IOCTL_RXGK_REGISTERDWMPROCESS:

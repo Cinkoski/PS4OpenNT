@@ -231,6 +231,52 @@ DxgkpReferenceKeyedMutexByHandle(
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+DxgkKeyedMutexReferenceForSharing(
+    _In_ D3DKMT_HANDLE Handle,
+    _Out_ PVOID *Object,
+    _Out_ D3DKMT_HANDLE *SharedHandle)
+{
+    PDXGKRNL_KEYED_MUTEX Mutex;
+    NTSTATUS Status;
+
+    *Object = NULL;
+    *SharedHandle = 0;
+    Status = DxgkpReferenceKeyedMutexByHandle(Handle, &Mutex, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *Object = Mutex;
+    *SharedHandle = Mutex->SharedHandle;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+DxgkKeyedMutexOpenShared(
+    _In_ PVOID Object,
+    _Out_ D3DKMT_HANDLE *Handle)
+{
+    PDXGKRNL_KEYED_MUTEX Mutex = Object;
+    NTSTATUS Status;
+
+    *Handle = 0;
+    if (Mutex == NULL || !DxgkpReferenceKeyedMutex(Mutex))
+        return STATUS_DEVICE_REMOVED;
+
+    Status = DxgkpPublishKeyedMutexHandle(Mutex, Handle);
+    if (!NT_SUCCESS(Status))
+        DxgkpDereferenceKeyedMutex(Mutex);
+    return Status;
+}
+
+VOID
+DxgkKeyedMutexDereferenceShared(
+    _In_opt_ PVOID Object)
+{
+    if (Object != NULL)
+        DxgkpDereferenceKeyedMutex(Object);
+}
+
 static NTSTATUS
 DxgkpCaptureKeyedMutexPrivateData(
     _In_opt_ PVOID UserBuffer,

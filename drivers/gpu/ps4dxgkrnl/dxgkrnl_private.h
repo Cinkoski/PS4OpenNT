@@ -3774,6 +3774,13 @@ DxgkSyncOpenFromNtHandle2(
     _Out_ PVOID *CpuVa,
     _Out_ D3DGPU_VIRTUAL_ADDRESS *GpuVa);
 
+NTSTATUS
+DxgkSyncOpenShared(
+    _In_ PDXGKRNL_SYNC_OBJECT SyncObj,
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ ACCESS_MASK DesiredAccess,
+    _Out_ D3DKMT_HANDLE *hSyncObject);
+
 VOID
 DxgkpDereferenceSyncObject(
     _In_ PDXGKRNL_SYNC_OBJECT SyncObj);

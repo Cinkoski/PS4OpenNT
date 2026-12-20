@@ -29,6 +29,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.v3d42_submit v3d42-submit-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(dxgkrnl.shared_bundle dxgkrnl-shared-bundle-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT})
     ps4_add_python_test(dxgkrnl.v3d42_vc4kmt_caps v3d42-vc4kmt-caps-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     if(EXISTS "${REACTOS_HOST_SOURCE_ROOT}/submodules/mesa/src/gallium/winsys/v3d/d3dkmt/v3d_d3dkmt_winsys.c")

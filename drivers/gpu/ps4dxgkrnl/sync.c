@@ -2740,6 +2740,55 @@ DxgkSyncOpenFromNtHandle2(
     return DxgkpSyncCreateView(SyncObj, Device, Flags, FALSE, hSyncObject, CpuVa, GpuVa);
 }
 
+NTSTATUS
+DxgkSyncOpenShared(
+    _In_ PDXGKRNL_SYNC_OBJECT SyncObj,
+    _In_ D3DKMT_HANDLE hDevice,
+    _In_ ACCESS_MASK DesiredAccess,
+    _Out_ D3DKMT_HANDLE *hSyncObject)
+{
+    D3DDDI_SYNCHRONIZATIONOBJECT_FLAGS Flags;
+    PDXGKRNL_ADAPTER Adapter;
+    PDXGKRNL_DEVICE Device;
+    NTSTATUS Status;
+
+    *hSyncObject = 0;
+    if (SyncObj == NULL)
+        return STATUS_INVALID_HANDLE;
+    Status = DxgkReferenceOwnedDeviceByHandle(
+                 hDevice,
+                 PsGetCurrentProcess(),
+                 &Adapter,
+                 &Device);
+    if (!NT_SUCCESS(Status))
+        return STATUS_INVALID_PARAMETER;
+    if (!DxgkpReferenceSyncObject(SyncObj))
+    {
+        DxgkDereferenceDevice(Device);
+        return STATUS_DELETE_PENDING;
+    }
+
+    Flags = SyncObj->Flags;
+    Flags.Shared = 0;
+    Flags.NoSignal = (DesiredAccess & D3DDDI_SYNC_OBJECT_SIGNAL) == 0;
+    Flags.NoWait = (DesiredAccess & D3DDDI_SYNC_OBJECT_WAIT) == 0;
+    if (!DxgkSyncObjectOnAdapter(SyncObj, Adapter) ||
+        SyncObj->PublicType == D3DDDI_PERIODIC_MONITORED_FENCE)
+    {
+        DxgkpDereferenceSyncObject(SyncObj);
+        DxgkDereferenceDevice(Device);
+        return STATUS_INVALID_PARAMETER;
+    }
+    return DxgkpSyncCreateView(
+               SyncObj,
+               Device,
+               Flags,
+               FALSE,
+               hSyncObject,
+               NULL,
+               NULL);
+}
+
 /*
  * DxgkpSyncResolveShared
  *
