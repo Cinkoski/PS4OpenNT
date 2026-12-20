@@ -185,7 +185,7 @@ typedef struct {
     DXGK_ALLOCATIONLIST *pAllocationList;
     UINT AllocationListSize;
     UINT MultipassOffset;
-} DXGKARG_RENDERGDI, *PDXGKARG_RENDERGDI;
+} DXGKARG_RENDERGDI;
 
 static ULONGLONG SourceGpuVa = 0x100000;
 static ULONGLONG DestinationGpuVa = 0x200000;

@@ -1229,7 +1229,7 @@ NTSTATUS
 APIENTRY
 SoftGpuDdiRenderGdi(
     _In_ PVOID hContext,
-    _Inout_ PDXGKARG_RENDERGDI pRenderGdi);
+    _Inout_ DXGKARG_RENDERGDI *pRenderGdi);
 #endif
 
 BOOLEAN
