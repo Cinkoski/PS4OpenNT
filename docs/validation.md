@@ -1,5 +1,29 @@
 # Export validation
 
+## PS4 Slim shared-resource and UI validation — 2026-12-20
+
+The live console now boots `dxgkrnl.sys`
+`8fa4169975f21ab2cf493908dea60c6f03b1dfe46ca25f33186a48781edb0256` and
+`win32k.sys`
+`f4494b290e1930c0a394dd4a44189e4eb7210ae1b714e2c6ecb6ca7c0484b923` from
+their default system paths. The service `ImagePath` values were restored after
+candidate testing.
+
+- Shared bundles: regular NT-handle and keyed/synchronization NT-handle
+  `CreateSharedHandle` / `OpenSharedResource1` probes all returned `S_OK`.
+  Chrome no longer entered its shared-image GPU crash loop, and Firefox stopped
+  spending its startup profile in the same fallback/retry path.
+- Win32k: DWM redirection buffers stay in cacheable system sections and publish
+  by exchanging completed views. Brush objects use the existing GDI lookaside,
+  solid brushes keep their attribute in-kernel, and transient menu/frame/snap
+  drawing uses the stock `DC_BRUSH` instead of allocating and deleting brushes.
+- Live smoke: cursor movement reached 61–94 us p95 in the 300-frame UI probes;
+  the final six-move, two-submenu smoke had no blank, settle or selection
+  failures. GPU state reported no faults, TDRs, invalidation overflows or
+  pending frames. The synthetic probe's full-dirty paint p95 remains about
+  37–40 ms because that program deliberately creates a new solid brush on
+  every frame; the menu path no longer uses that temporary-brush pattern.
+
 ## PS4 Slim hardware qualification — 2026-12-18
 
 The live candidate used LiberNT pin
