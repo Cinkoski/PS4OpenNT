@@ -100,6 +100,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.virtual_submit_lifecycle
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/virtual-submit-lifecycle-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.qualification_probe_contract
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/qualification-probe-contract-test.py)
 
     find_program(PS4GPU_LLVM_MC llvm-mc)
     find_program(PS4GPU_LLVM_OBJCOPY llvm-objcopy)
