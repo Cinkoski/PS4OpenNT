@@ -99,8 +99,18 @@ prepare_residual_tree() {
         echo "LiberNT checkout is not clean" >&2
         exit 1
     fi
-    git -C "$tree" apply --check "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
-    git -C "$tree" apply "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
+    patches=(
+        "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
+        "$ROOT/integration/libernt/patches/002-libernt-dwm-copy.patch"
+        "$ROOT/integration/libernt/patches/003-libernt-gdi-brush.patch"
+        "$ROOT/integration/libernt/patches/004-libernt-ui-brush.patch"
+    )
+    for patch in "${patches[@]}"; do
+        git -C "$tree" apply --check "$patch"
+    done
+    for patch in "${patches[@]}"; do
+        git -C "$tree" apply "$patch"
+    done
 
     while IFS=$'\t' read -r exported original; do
         [[ -n "$exported" ]] || continue

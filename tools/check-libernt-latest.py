@@ -42,10 +42,15 @@ def main() -> int:
         if not (root / source).exists():
             failures.append(f"missing residual source: {source}")
 
-    patch = (root / "integration/libernt/patches/001-libernt-ps4.patch").read_text()
-    for prefix in REMOVED_DESTINATIONS:
-        if f"diff --git a/{prefix}" in patch:
-            failures.append(f"patch still modifies removed LiberNT path: {prefix}")
+    for patch_path in sorted(
+        (root / "integration/libernt/patches").glob("*.patch")
+    ):
+        patch = patch_path.read_text()
+        for prefix in REMOVED_DESTINATIONS:
+            if f"diff --git a/{prefix}" in patch:
+                failures.append(
+                    f"{patch_path.name} still modifies removed LiberNT path: {prefix}"
+                )
 
     active_files = (
         root / "drivers/gpu/ps4gpu/ps4gpu.inf",
