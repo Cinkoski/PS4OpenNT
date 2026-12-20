@@ -1,0 +1,254 @@
+diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
+index c09657e1f45..a57fabeb119 100644
+--- a/subsystems/win/win32k/user/ntuser/composition.c
++++ b/subsystems/win/win32k/user/ntuser/composition.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <win32k.h>
++#include <smmintrin.h>
+ #include "composition.h"
+ #include "dcomposition.h"
+ #include <libernt/dwmframe.h>
+@@ -1822,20 +1823,6 @@ static ULONGLONG g_DxUpdateSequence = 0;
+ static ULONGLONG g_GdiUpdateSequence = 0;
+ static ULONGLONG g_BaseUpdateSequence = 0;
+ 
+-static BOOL
+-IntCompositionDeviceBuffers(VOID)
+-{
+-    ULONG Index;
+-
+-    for (Index = 0; Index < DWM_MAX_GPU_OUTPUTS; ++Index)
+-    {
+-        if (InterlockedCompareExchangePointer(
+-                (PVOID volatile *)&g_DwmGpuOutputs[Index].Window, NULL, NULL) != NULL)
+-            return TRUE;
+-    }
+-    return FALSE;
+-}
+-
+ static VOID
+ IntCompositionExpandVirtualClientDamage(_In_ const WND_REDIRECT *Redirect,
+                                         _In_ const RECTL *Client,
+@@ -2108,8 +2095,15 @@ IntCompositionEnsureSurface(_In_ PWND Wnd, _Inout_ PWND_REDIRECT r)
+         return r->psurf;
+     }
+ 
++    /*
++     * GDI repeatedly writes and re-reads its redirection buffers while USER is
++     * held.  A PS4 CPU-visible GPU allocation is write-combined, so publishing
++     * through it can stall the whole input lock for tens of milliseconds.
++     * Keep both buffers in cacheable system sections and exchange completed
++     * views instead of copying between surfaces.
++     */
+     psurfNew = IntCompositionCreateSharedBuffer(BackCx, BackCy,
+-                                                IntCompositionDeviceBuffers(),
++                                                FALSE,
+                                                 &hbmpNew,
+                                                 &pBackSectionNew,
+                                                 &pBackViewNew,
+@@ -2127,7 +2121,7 @@ IntCompositionEnsureSurface(_In_ PWND Wnd, _Inout_ PWND_REDIRECT r)
+     if (!bHold && !NoRedirection)
+     {
+         psurfNewFront = IntCompositionCreateSharedBuffer(cx, cy,
+-                                                         IntCompositionDeviceBuffers(),
++                                                         FALSE,
+                                                          &hbmpNewFront,
+                                                          &pFrontSectionNew,
+                                                          &pFrontViewNew,
+@@ -3985,7 +3979,7 @@ IntCompositionPublishHeld(_Inout_ REDIRECT_ENTRY *Entry, _In_ LONGLONG Now,
+ 
+     RtlZeroMemory(&New, sizeof(New));
+     New.psurfFront = IntCompositionCreateSharedBuffer(FrontCx, FrontCy,
+-                                                      IntCompositionDeviceBuffers(),
++                                                      FALSE,
+                                                       &New.hbmpFront,
+                                                       &New.FrontSection,
+                                                       &New.FrontView,
+@@ -4263,6 +4257,142 @@ IntCompositionCopyRect(_Inout_ PWND_REDIRECT r, _In_ const RECTL *prc)
+                  NULL, NULL, NULL, ROP4_SRCCOPY);
+ }
+ 
++#if defined(__GNUC__) || defined(__clang__)
++__attribute__((target("sse4.1")))
++#endif
++static VOID
++IntCompositionStreamCopyLines(
++    _Out_writes_bytes_(Length) PUCHAR Destination,
++    _In_reads_bytes_(Length) const UCHAR *Source,
++    _In_ SIZE_T Length,
++    _In_ BOOLEAN SourceWriteCombined,
++    _In_ BOOLEAN DestinationWriteCombined)
++{
++    ASSERT(Length != 0 && (Length & 63) == 0);
++    do
++    {
++        __m128i A = SourceWriteCombined ?
++            _mm_stream_load_si128((const __m128i *)Source) :
++            _mm_load_si128((const __m128i *)Source);
++        __m128i B = SourceWriteCombined ?
++            _mm_stream_load_si128((const __m128i *)(Source + 16)) :
++            _mm_load_si128((const __m128i *)(Source + 16));
++        __m128i C = SourceWriteCombined ?
++            _mm_stream_load_si128((const __m128i *)(Source + 32)) :
++            _mm_load_si128((const __m128i *)(Source + 32));
++        __m128i D = SourceWriteCombined ?
++            _mm_stream_load_si128((const __m128i *)(Source + 48)) :
++            _mm_load_si128((const __m128i *)(Source + 48));
++
++        if (DestinationWriteCombined)
++        {
++            _mm_stream_si128((__m128i *)Destination, A);
++            _mm_stream_si128((__m128i *)(Destination + 16), B);
++            _mm_stream_si128((__m128i *)(Destination + 32), C);
++            _mm_stream_si128((__m128i *)(Destination + 48), D);
++        }
++        else
++        {
++            _mm_store_si128((__m128i *)Destination, A);
++            _mm_store_si128((__m128i *)(Destination + 16), B);
++            _mm_store_si128((__m128i *)(Destination + 32), C);
++            _mm_store_si128((__m128i *)(Destination + 48), D);
++        }
++        Source += 64;
++        Destination += 64;
++        Length -= 64;
++    } while (Length != 0);
++}
++
++static BOOL
++IntCompositionCopyLinearRect(
++    _In_ PSURFACE Destination,
++    _In_ PSURFACE Source,
++    _In_ const RECTL *Rect,
++    _In_ BOOLEAN SourceWriteCombined,
++    _In_ BOOLEAN DestinationWriteCombined)
++{
++    XSTATE_SAVE XState;
++    PUCHAR SourceBits;
++    PUCHAR DestinationBits;
++    LONG SourceStride;
++    LONG DestinationStride;
++    LONG Row;
++    LONG Height;
++    SIZE_T RowBytes;
++    BOOL Streamed;
++
++    if (Destination == NULL || Source == NULL || Rect == NULL ||
++        Destination->SurfObj.iBitmapFormat != BMF_32BPP ||
++        Source->SurfObj.iBitmapFormat != BMF_32BPP ||
++        Destination->SurfObj.pvScan0 == NULL ||
++        Source->SurfObj.pvScan0 == NULL ||
++        Destination->SurfObj.lDelta <= 0 ||
++        Source->SurfObj.lDelta <= 0 ||
++        Rect->left < 0 || Rect->top < 0 ||
++        Rect->left >= Rect->right || Rect->top >= Rect->bottom ||
++        Rect->right > Destination->SurfObj.sizlBitmap.cx ||
++        Rect->right > Source->SurfObj.sizlBitmap.cx ||
++        Rect->bottom > Destination->SurfObj.sizlBitmap.cy ||
++        Rect->bottom > Source->SurfObj.sizlBitmap.cy)
++    {
++        return FALSE;
++    }
++
++    RowBytes = (SIZE_T)(Rect->right - Rect->left) * sizeof(ULONG);
++    SourceStride = Source->SurfObj.lDelta;
++    DestinationStride = Destination->SurfObj.lDelta;
++    if (RowBytes == 0 || RowBytes > (SIZE_T)SourceStride ||
++        RowBytes > (SIZE_T)DestinationStride)
++    {
++        return FALSE;
++    }
++
++    SourceBits = (PUCHAR)Source->SurfObj.pvScan0 +
++                 ((SIZE_T)Rect->top * (SIZE_T)SourceStride) +
++                 ((SIZE_T)Rect->left * sizeof(ULONG));
++    DestinationBits = (PUCHAR)Destination->SurfObj.pvScan0 +
++                      ((SIZE_T)Rect->top * (SIZE_T)DestinationStride) +
++                      ((SIZE_T)Rect->left * sizeof(ULONG));
++    Height = Rect->bottom - Rect->top;
++    Streamed = (SourceWriteCombined || DestinationWriteCombined) &&
++               (RowBytes & 63) == 0 &&
++               ((ULONG_PTR)SourceBits & 63) == 0 &&
++               ((ULONG_PTR)DestinationBits & 63) == 0 &&
++               ((ULONG_PTR)SourceStride & 63) == 0 &&
++               ((ULONG_PTR)DestinationStride & 63) == 0 &&
++               KeGetCurrentIrql() <= APC_LEVEL &&
++               ExIsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) &&
++               RtlGetEnabledExtendedFeatures(XSTATE_MASK_LEGACY_SSE) != 0 &&
++               NT_SUCCESS(KeSaveExtendedProcessorState(
++                   XSTATE_MASK_LEGACY_SSE,
++                   &XState));
++    for (Row = 0; Row < Height; Row++)
++    {
++        if (Streamed)
++        {
++            IntCompositionStreamCopyLines(DestinationBits,
++                                          SourceBits,
++                                          RowBytes,
++                                          SourceWriteCombined,
++                                          DestinationWriteCombined);
++        }
++        else
++        {
++            RtlCopyMemory(DestinationBits, SourceBits, RowBytes);
++        }
++        SourceBits += SourceStride;
++        DestinationBits += DestinationStride;
++    }
++    if (Streamed)
++    {
++        if (DestinationWriteCombined)
++            _mm_sfence();
++        KeRestoreExtendedProcessorState(&XState);
++    }
++    return TRUE;
++}
++
+ static VOID
+ IntCompositionExchangeBuffers(_Inout_ PWND_REDIRECT r)
+ {
+@@ -4620,11 +4750,12 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
+                     DeferredDamage = TRUE;
+                 }
+                 else if (!e->Redirect.Virtual &&
+-                         InterlockedCompareExchange(&e->BackComplete, FALSE, TRUE) &&
+-                         IntCompositionIsGLWindow(w) &&
+-                         !IntCompositionHasVisibleChild(w) &&
+                          e->Redirect.BackGlobalShare == 0 &&
+-                         e->Redirect.FrontGlobalShare == 0)
++                         e->Redirect.FrontGlobalShare == 0 &&
++                         (!IntCompositionIsGLWindow(w) ||
++                          (InterlockedCompareExchange(
++                               &e->BackComplete, FALSE, TRUE) &&
++                           !IntCompositionHasVisibleChild(w))))
+                 {
+                     IntCompositionExchangeBuffers(&e->Redirect);
+                     BackingPublished = TRUE;
+@@ -4636,11 +4767,20 @@ IntCompositionDwmGetFrame(_In_ PVOID pUser)
+                         PublishedBounds = e->Redirect.BackDirtyRect;
+                     Source.x = PublishedBounds.left;
+                     Source.y = PublishedBounds.top;
+-                    BackingPublished = IntEngBitBlt(
+-                        &e->Redirect.psurfFront->SurfObj,
+-                        &e->Redirect.psurf->SurfObj,
+-                        NULL, NULL, NULL, &PublishedBounds, &Source,
+-                        NULL, NULL, NULL, ROP4_SRCCOPY);
++                    BackingPublished = IntCompositionCopyLinearRect(
++                        e->Redirect.psurfFront,
++                        e->Redirect.psurf,
++                        &PublishedBounds,
++                        e->Redirect.BackGlobalShare != 0,
++                        e->Redirect.FrontGlobalShare != 0);
++                    if (!BackingPublished)
++                    {
++                        BackingPublished = IntEngBitBlt(
++                            &e->Redirect.psurfFront->SurfObj,
++                            &e->Redirect.psurf->SurfObj,
++                            NULL, NULL, NULL, &PublishedBounds, &Source,
++                            NULL, NULL, NULL, ROP4_SRCCOPY);
++                    }
+                     if (BackingPublished)
+                         InterlockedExchange(&e->BackComplete, FALSE);
+                 }
