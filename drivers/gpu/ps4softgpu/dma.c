@@ -350,6 +350,67 @@ SoftGpuValidateGpuVaRange(
     return TRUE;
 }
 
+BOOLEAN
+SoftGpuResolveGpuVaContiguousRange(
+    _In_ PSOFTGPU_DEVICE Device,
+    _In_ const SOFTGPU_GPUVA_ROOT *Root,
+    _In_ ULONGLONG GpuVa,
+    _In_ ULONGLONG SizeInBytes,
+    _In_ SOFTGPU_GPUVA_ACCESS Access,
+    _Out_ PULONGLONG Address)
+{
+    ULONGLONG Offset = 0;
+    ULONGLONG FirstAddress = 0;
+    ULONGLONG ExpectedAddress = 0;
+
+    if (Address == NULL)
+        return FALSE;
+    *Address = 0;
+    if (Root == NULL ||
+        Root->PhysicalAddress == 0 ||
+        Root->EntryCount == 0 ||
+        SizeInBytes == 0 ||
+        GpuVa >= SOFTGPU_GPUVA_LIMIT ||
+        SizeInBytes > SOFTGPU_GPUVA_LIMIT - GpuVa)
+    {
+        return FALSE;
+    }
+
+    while (Offset < SizeInBytes)
+    {
+        ULONGLONG CurrentVa = GpuVa + Offset;
+        ULONGLONG PhysicalAddress;
+        ULONGLONG PageOffset = CurrentVa & (PAGE_SIZE - 1ULL);
+        ULONGLONG Chunk = min(SizeInBytes - Offset,
+                              (ULONGLONG)PAGE_SIZE - PageOffset);
+        BOOLEAN ZeroPage;
+
+        if (!SoftGpuWalkGpuVaPage(Device,
+                                  Root->PhysicalAddress,
+                                  Root->EntryCount,
+                                  CurrentVa,
+                                  Access,
+                                  &PhysicalAddress,
+                                  &ZeroPage,
+                                  NULL) ||
+            ZeroPage ||
+            PhysicalAddress > MAXULONGLONG - Chunk)
+        {
+            return FALSE;
+        }
+        if (Offset == 0)
+            FirstAddress = PhysicalAddress;
+        else if (PhysicalAddress != ExpectedAddress)
+            return FALSE;
+
+        ExpectedAddress = PhysicalAddress + Chunk;
+        Offset += Chunk;
+    }
+
+    *Address = FirstAddress;
+    return TRUE;
+}
+
 static BOOLEAN
 SoftGpuGetAllocationMemory(
     _In_ const SOFTGPU_DEVICE *Device,
@@ -2491,6 +2552,251 @@ SoftGpuDdiRender(
 
     return STATUS_SUCCESS;
 }
+
+#if (REACTOS_WDDM_TARGET_LEVEL >= 2000) && \
+    defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
+/*
+ * SoftGpuDdiRenderGdi
+ *
+ * Translates virtual-addressing GDI SRCCOPY commands into resident
+ * SOFTGPU_CMD records. GPU page tables supply the physical placement, while
+ * the open allocation binding supplies geometry and ownership validation.
+ *
+ * IRQL: PASSIVE_LEVEL
+ */
+NTSTATUS
+APIENTRY
+SoftGpuDdiRenderGdi(
+    _In_ PVOID hContext,
+    _Inout_ PDXGKARG_RENDERGDI pRenderGdi)
+{
+    const DXGK_RENDERKM_COMMAND *Command;
+    const DXGK_GDIARG_BITBLT *BitBlt;
+    const RECT *SubRects;
+    PSOFTGPU_CONTEXT Context;
+    PSOFTGPU_KMD_DEVICE KmdDevice;
+    PSOFTGPU_DEVICE Device;
+    PSOFTGPU_OPENALLOC SourceOpen;
+    PSOFTGPU_OPENALLOC DestinationOpen;
+    SOFTGPU_GPUVA_ROOT Root;
+    const DXGK_ALLOCATIONLIST *SourceAllocation;
+    const DXGK_ALLOCATIONLIST *DestinationAllocation;
+    PSOFTGPU_CMD Commands;
+    ULONGLONG SourceAddress;
+    ULONGLONG DestinationAddress;
+    ULONG_PTR CommandStart;
+    ULONG_PTR SubRectStart;
+    ULONG SubRectStartOffset;
+    ULONGLONG SubRectBytes;
+    UINT Capacity;
+    UINT CommandCount;
+    UINT CommandIndex;
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    if (hContext == NULL ||
+        pRenderGdi == NULL ||
+        pRenderGdi->pCommand == NULL ||
+        pRenderGdi->pDmaBuffer == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Context = (PSOFTGPU_CONTEXT)hContext;
+    if (Context->Magic != SOFTGPU_CONTEXT_MAGIC)
+        return STATUS_INVALID_HANDLE;
+    Status = SoftGpuResolveDmaOwner(hContext, &KmdDevice, &Device);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Device->Stopped)
+        return STATUS_DELETE_PENDING;
+    if (pRenderGdi->DmaBufferGpuVirtualAddress == 0 ||
+        pRenderGdi->CommandLength < sizeof(*Command))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Command = (const DXGK_RENDERKM_COMMAND *)pRenderGdi->pCommand;
+    if (Command->OpCode != DXGK_GDIOP_BITBLT)
+        return STATUS_NOT_SUPPORTED;
+    if (Command->CommandSize != pRenderGdi->CommandLength ||
+        Command->CommandSize < sizeof(*Command))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    BitBlt = &Command->Command.BitBlt;
+    if (BitBlt->Rop != DXGK_GDIROP_SRCCOPY ||
+        BitBlt->NumSubRects == 0 ||
+        BitBlt->pSubRects == NULL ||
+        BitBlt->SrcAllocationIndex >= pRenderGdi->AllocationListSize ||
+        BitBlt->DstAllocationIndex >= pRenderGdi->AllocationListSize ||
+        pRenderGdi->pAllocationList == NULL ||
+        pRenderGdi->MultipassOffset > BitBlt->NumSubRects)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (BitBlt->NumSubRects > MAXUINT / sizeof(RECT))
+        return STATUS_INTEGER_OVERFLOW;
+
+    CommandStart = (ULONG_PTR)pRenderGdi->pCommand;
+    SubRectStart = (ULONG_PTR)BitBlt->pSubRects;
+    if (CommandStart > MAXULONG_PTR - pRenderGdi->CommandLength ||
+        SubRectStart < CommandStart + sizeof(*Command) ||
+        SubRectStart - CommandStart > pRenderGdi->CommandLength)
+    {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+    SubRectStartOffset = (ULONG)(SubRectStart - CommandStart);
+    SubRectBytes = (ULONGLONG)BitBlt->NumSubRects * sizeof(RECT);
+    if (SubRectBytes >
+        (ULONGLONG)pRenderGdi->CommandLength - SubRectStartOffset)
+    {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+    if (pRenderGdi->MultipassOffset == BitBlt->NumSubRects)
+        return STATUS_INVALID_PARAMETER;
+
+    SourceAllocation =
+        &pRenderGdi->pAllocationList[BitBlt->SrcAllocationIndex];
+    DestinationAllocation =
+        &pRenderGdi->pAllocationList[BitBlt->DstAllocationIndex];
+    SourceOpen = (PSOFTGPU_OPENALLOC)
+        SourceAllocation->hDeviceSpecificAllocation;
+    DestinationOpen = (PSOFTGPU_OPENALLOC)
+        DestinationAllocation->hDeviceSpecificAllocation;
+    Status = SoftGpuValidateSurfaceOpen(KmdDevice, SourceOpen);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = SoftGpuValidateSurfaceOpen(KmdDevice, DestinationOpen);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (BitBlt->SrcPitch != SourceOpen->Pitch ||
+        BitBlt->DstPitch != DestinationOpen->Pitch ||
+        BitBlt->SrcRect.left < 0 ||
+        BitBlt->SrcRect.top < 0 ||
+        BitBlt->SrcRect.left >= BitBlt->SrcRect.right ||
+        BitBlt->SrcRect.top >= BitBlt->SrcRect.bottom ||
+        BitBlt->SrcRect.right > (LONG)SourceOpen->Width ||
+        BitBlt->SrcRect.bottom > (LONG)SourceOpen->Height ||
+        BitBlt->DstRect.left < 0 ||
+        BitBlt->DstRect.top < 0 ||
+        BitBlt->DstRect.left >= BitBlt->DstRect.right ||
+        BitBlt->DstRect.top >= BitBlt->DstRect.bottom ||
+        BitBlt->DstRect.right > (LONG)DestinationOpen->Width ||
+        BitBlt->DstRect.bottom > (LONG)DestinationOpen->Height ||
+        BitBlt->SrcRect.right - BitBlt->SrcRect.left !=
+            BitBlt->DstRect.right - BitBlt->DstRect.left ||
+        BitBlt->SrcRect.bottom - BitBlt->SrcRect.top !=
+            BitBlt->DstRect.bottom - BitBlt->DstRect.top ||
+        !DestinationAllocation->WriteOperation ||
+        SourceAllocation->VirtualAddress == 0 ||
+        DestinationAllocation->VirtualAddress == 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Capacity = pRenderGdi->DmaSize / sizeof(SOFTGPU_CMD);
+    if (Capacity == 0)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    CommandCount = BitBlt->NumSubRects - pRenderGdi->MultipassOffset;
+    if (CommandCount > Capacity)
+        CommandCount = Capacity;
+
+    KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+    SoftGpuGpuVaRootSnapshot(&Context->Root, &Root);
+    KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+    if (!SoftGpuResolveGpuVaContiguousRange(
+            Device,
+            &Root,
+            SourceAllocation->VirtualAddress,
+            (ULONGLONG)SourceOpen->Size,
+            SoftGpuGpuVaRead,
+            &SourceAddress) ||
+        !SoftGpuResolveGpuVaContiguousRange(
+            Device,
+            &Root,
+            DestinationAllocation->VirtualAddress,
+            (ULONGLONG)DestinationOpen->Size,
+            SoftGpuGpuVaWrite,
+            &DestinationAddress))
+    {
+        return STATUS_GRAPHICS_ALLOCATION_BUSY;
+    }
+
+    SubRects = BitBlt->pSubRects;
+    Commands = (PSOFTGPU_CMD)pRenderGdi->pDmaBuffer;
+    RtlZeroMemory(Commands,
+                  (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD));
+    for (CommandIndex = 0; CommandIndex < CommandCount; ++CommandIndex)
+    {
+        PSOFTGPU_CMD Cmd = &Commands[CommandIndex];
+        RECT DestinationRect =
+            SubRects[pRenderGdi->MultipassOffset + CommandIndex];
+        RECT SourceRect;
+        SIZE_T RectOffset;
+        SIZE_T RowBytes;
+        SIZE_T Span;
+
+        if (DestinationRect.left < BitBlt->DstRect.left ||
+            DestinationRect.top < BitBlt->DstRect.top ||
+            DestinationRect.right > BitBlt->DstRect.right ||
+            DestinationRect.bottom > BitBlt->DstRect.bottom ||
+            DestinationRect.left >= DestinationRect.right ||
+            DestinationRect.top >= DestinationRect.bottom)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        SourceRect.left = BitBlt->SrcRect.left +
+            (DestinationRect.left - BitBlt->DstRect.left);
+        SourceRect.top = BitBlt->SrcRect.top +
+            (DestinationRect.top - BitBlt->DstRect.top);
+        SourceRect.right = SourceRect.left +
+            (DestinationRect.right - DestinationRect.left);
+        SourceRect.bottom = SourceRect.top +
+            (DestinationRect.bottom - DestinationRect.top);
+
+        if (!NT_SUCCESS(SoftGpu2dRectRange(
+                SourceOpen->Size,
+                BitBlt->SrcPitch,
+                &SourceRect,
+                &RectOffset,
+                &RowBytes,
+                &Span)) ||
+            !NT_SUCCESS(SoftGpu2dRectRange(
+                DestinationOpen->Size,
+                BitBlt->DstPitch,
+                &DestinationRect,
+                &RectOffset,
+                &RowBytes,
+                &Span)))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Cmd->Magic = SOFTGPU_CMD_MAGIC;
+        Cmd->Size = sizeof(*Cmd);
+        Cmd->Op = SOFTGPU_CMD_OP_BLT;
+        Cmd->SrcAddress = SourceAddress;
+        Cmd->DstAddress = DestinationAddress;
+        Cmd->SrcRect = SourceRect;
+        Cmd->DstRect = DestinationRect;
+        Cmd->SrcPitch = BitBlt->SrcPitch;
+        Cmd->DstPitch = BitBlt->DstPitch;
+    }
+
+    pRenderGdi->pDmaBuffer =
+        (PUCHAR)pRenderGdi->pDmaBuffer +
+        (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD);
+    pRenderGdi->MultipassOffset += CommandCount;
+    if (pRenderGdi->MultipassOffset < BitBlt->NumSubRects)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+
+    pRenderGdi->MultipassOffset = 0;
+    return STATUS_SUCCESS;
+}
+#endif
 
 
 /* =========================================================================

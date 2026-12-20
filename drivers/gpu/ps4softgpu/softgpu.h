@@ -1223,6 +1223,15 @@ SoftGpuDdiPresent(
     _In_    PVOID            hContext,
     _Inout_ DXGKARG_PRESENT *pPresent);
 
+#if (REACTOS_WDDM_TARGET_LEVEL >= 2000) && \
+    defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
+NTSTATUS
+APIENTRY
+SoftGpuDdiRenderGdi(
+    _In_ PVOID hContext,
+    _Inout_ PDXGKARG_RENDERGDI pRenderGdi);
+#endif
+
 BOOLEAN
 SoftGpuValidateGpuVaRange(
     _In_ struct _SOFTGPU_DEVICE *Device,
@@ -1231,6 +1240,15 @@ SoftGpuValidateGpuVaRange(
     _In_ ULONGLONG Va,
     _In_ ULONGLONG SizeInBytes,
     _In_ SOFTGPU_GPUVA_ACCESS Access);
+
+BOOLEAN
+SoftGpuResolveGpuVaContiguousRange(
+    _In_ PSOFTGPU_DEVICE Device,
+    _In_ const SOFTGPU_GPUVA_ROOT *Root,
+    _In_ ULONGLONG GpuVa,
+    _In_ ULONGLONG SizeInBytes,
+    _In_ SOFTGPU_GPUVA_ACCESS Access,
+    _Out_ PULONGLONG Address);
 
 BOOLEAN
 SoftGpuReadGpuVa(

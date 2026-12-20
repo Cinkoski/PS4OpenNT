@@ -527,10 +527,9 @@ DriverEntry(
     /* --- WDDM 2.x additions ---------------------------------------------- *
      * The GPU virtual-addressing DDIs (CreateProcess, DestroyProcess,
      * GetRootPageTableSize, SetRootPageTable, and Map/Unmap CPU host aperture)
-     * are the ones dxgkrnl's gpuva.c invokes. RenderGdi remains NULL because
-     * this driver does not advertise or implement GDI hardware command-buffer
-     * acceleration; returning success without translating the command would
-     * lose drawing.
+     * are the ones dxgkrnl's gpuva.c invokes. Hardware virtual-submit
+     * platforms also translate RenderGdi SRCCOPY commands into their native
+     * 2D command stream.
      *
      * At 2.2, regular monitored-fence interrupts are implemented by the
      * paging-buffer signal opcode and the type-11 completion handoff. This
@@ -546,6 +545,10 @@ DriverEntry(
     InitData.DxgkDdiMapCpuHostAperture             = SoftGpuDdiMapCpuHostAperture;
     InitData.DxgkDdiUnmapCpuHostAperture           = SoftGpuDdiUnmapCpuHostAperture;
     InitData.DxgkDdiSubmitCommandVirtual           = SoftGpuDdiSubmitCommandVirtual;
+#endif
+#if (REACTOS_WDDM_TARGET_LEVEL >= 2000) && \
+    defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
+    InitData.DxgkDdiRenderGdi                       = SoftGpuDdiRenderGdi;
 #endif
 #if (REACTOS_WDDM_TARGET_LEVEL >= 2100)
     InitData.DxgkDdiValidateUpdateAllocationProperty =
