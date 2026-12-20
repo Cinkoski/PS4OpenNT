@@ -72,6 +72,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.vsync_fallback dxgkrnl-vsync-fallback-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(dxgkrnl.lock_busy dxgkrnl-lock-busy-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.map_memory dxgkrnl-map-memory-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.paging_bringup dxgkrnl-paging-bringup-test.py

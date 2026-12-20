@@ -6576,7 +6576,11 @@ DxgkpBeginSynchronizedLock(
                                                           DoNotWait,
                                                           WriteOnlySync);
             if (!NT_SUCCESS(Status))
+            {
+                if (DoNotWait && Status == STATUS_GRAPHICS_ALLOCATION_BUSY)
+                    return STATUS_DEVICE_BUSY;
                 return Status;
+            }
         }
 
         if (!DxgkBeginKmdTransactionPastMonitorPower(Adapter))
@@ -6601,7 +6605,11 @@ DxgkpBeginSynchronizedLock(
 
         DxgkEndKmdTransaction(Adapter);
         if (DoNotWait || Status != STATUS_GRAPHICS_ALLOCATION_BUSY)
+        {
+            if (DoNotWait && Status == STATUS_GRAPHICS_ALLOCATION_BUSY)
+                return STATUS_DEVICE_BUSY;
             return Status;
+        }
     }
 }
 
