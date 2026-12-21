@@ -10,7 +10,7 @@ LayoutFile=layout.inf
 Class=Display
 ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/01/2026,1.0.0.0
+DriverVer=12/21/2026,10.0.26100.1
 CatalogFile.NTamd64=ps4gpu.cat
 DriverPackageType=PlugAndPlay
 
@@ -37,12 +37,6 @@ ps4mft-i386.dll=1
 [Manufacturer]
 %AmdMfg%=AmdMfg,NTamd64
 
-[AmdMfg]
-%Ps4Gpu.9920.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9920
-%Ps4Gpu.9922.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9922
-%Ps4Gpu.9923.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9923
-%Ps4Gpu.9924.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9924
-
 [AmdMfg.NTamd64]
 %Ps4Gpu.9920.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9920
 %Ps4Gpu.9922.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9922
@@ -50,11 +44,6 @@ ps4mft-i386.dll=1
 %Ps4Gpu.9924.DeviceDesc%=Ps4Gpu_Install,PCI\VEN_1002&DEV_9924
 
 [Ps4Gpu_Install.NTamd64]
-CopyFiles=Ps4Gpu_Miniport.Copy,Ps4Gpu_UserMode.Copy,Ps4Gpu_UserMode.Wow.Copy
-AddReg=Ps4Gpu_SoftwareSettings
-FeatureScore=F8
-
-[Ps4Gpu_Install]
 CopyFiles=Ps4Gpu_Miniport.Copy,Ps4Gpu_UserMode.Copy,Ps4Gpu_UserMode.Wow.Copy
 AddReg=Ps4Gpu_SoftwareSettings
 FeatureScore=F8
@@ -89,7 +78,7 @@ HKR,,VideoFirmwareLegalConsent,%REG_DWORD%,0
 HKR,,UvdHardwareQualified,%REG_DWORD%,0
 HKR,,VceHardwareQualified,%REG_DWORD%,0
 HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}","",%REG_SZ%,"PS4 UVD H.264 Decoder"
-HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","",%REG_EXPAND_SZ%,"%SystemRoot%\System32\ps4mft.dll"
+HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\ps4mft.dll"
 HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","",%REG_SZ%,"PS4 UVD H.264 Decoder"
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
@@ -97,7 +86,7 @@ HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","MFTFlags",%REG_DWORD%,5
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\Categories\d6c02d4b-6833-45b4-971a-05a4b04bab91\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","",0x00000010
 HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}","",%REG_SZ%,"PS4 UVD H.264 Decoder"
-HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","",%REG_EXPAND_SZ%,"%SystemRoot%\SysWOW64\ps4mft.dll"
+HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\SysWOW64\ps4mft.dll"
 HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","",%REG_SZ%,"PS4 UVD H.264 Decoder"
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
@@ -105,7 +94,7 @@ HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","MFTFlags",%REG_DWORD%,5
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\Categories\d6c02d4b-6833-45b4-971a-05a4b04bab91\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","",0x00000010
 HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%SystemRoot%\System32\ps4mft.dll"
+HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\ps4mft.dll"
 HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",%REG_SZ%,"PS4 VCE H.264 Encoder"
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
@@ -113,7 +102,7 @@ HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","MFTFlags",%REG_DWORD%,5
 HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\Categories\f79eac7d-e545-4387-bdee-d647d7bde42a\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",0x00000010
 HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%SystemRoot%\SysWOW64\ps4mft.dll"
+HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\SysWOW64\ps4mft.dll"
 HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",%REG_SZ%,"PS4 VCE H.264 Encoder"
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
@@ -128,9 +117,6 @@ HKR,,"HardwareInformation.DacType",%REG_BINARY%,49,00,6E,00,74,00,65,00,72,00,6E
 HKR,,"HardwareInformation.BiosString",%REG_BINARY%,50,00,53,00,34,00,20,00,44,00,43,00,45,00,38,00,2F,00,47,00,46,00,58,00,37,00,00,00
 
 [Ps4Gpu_Install.NTamd64.Services]
-AddService=ps4gpu,0x00000002,Ps4Gpu_Service
-
-[Ps4Gpu_Install.Services]
 AddService=ps4gpu,0x00000002,Ps4Gpu_Service
 
 [Ps4Gpu_Service]
