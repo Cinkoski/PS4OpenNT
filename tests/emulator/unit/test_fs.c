@@ -1,6 +1,6 @@
 // UNIT-MODULES: fs.c unxz.c xz/xz_crc32.c xz/xz_dec_stream.c xz/xz_dec_lzma2.c xz/xz_dec_bcj.c
 /*
- * test_fs.c - fs.c: the initramfs cpio as a read-only SimpleFileSystem.
+ * test_fs.c - fs.c: the initramfs cpio as an in-memory SimpleFileSystem.
  * Real images (build/boot*.cpio, compared byte-exactly with $ISO), a
  * synthetic cpio (hardlinks, duplicates, concatenated archives, symlinks,
  * compressed magics, corruption), and fuzzing (truncations + byte flips).
@@ -232,9 +232,9 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
     UINT8 buf[64];
 
     /* write/create modes, invalid modes, missing files */
-    CHECK_ST(open_st(root, W("\\EFI\\BOOT\\BOOTX64.EFI"), RW), EFI_WRITE_PROTECTED);
-    CHECK_ST(open_st(root, W("\\EFI\\BOOT\\new.txt"), RWC), EFI_WRITE_PROTECTED);
-    CHECK_ST(open_st(root, W("\\bootlog.txt"), RWC), EFI_WRITE_PROTECTED);
+    CHECK_ST(open_st(root, W("\\EFI\\BOOT\\BOOTX64.EFI"), RW), EFI_SUCCESS);
+    CHECK_ST(open_st(root, W("\\EFI\\BOOT\\new.txt"), RWC), EFI_SUCCESS);
+    CHECK_ST(open_st(root, W("\\bootlog.txt"), RWC), EFI_SUCCESS);
     CHECK_ST(open_st(root, W("\\EFI\\BOOT\\BOOTX64.EFI"), EFI_FILE_MODE_WRITE), EFI_INVALID_PARAMETER);
     CHECK_ST(open_st(root, W("\\EFI\\BOOT\\BOOTX64.EFI"), EFI_FILE_MODE_READ | EFI_FILE_MODE_CREATE),
              EFI_INVALID_PARAMETER);
@@ -256,6 +256,38 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
     CHECK_ST(open_st(root, W("\\"), EFI_FILE_MODE_READ), EFI_SUCCESS);
     CHECK_ST(open_st(root, W(".."), EFI_FILE_MODE_READ), EFI_SUCCESS);
 
+    /* Copy-on-write, rename, truncate and delete in the in-memory volume. */
+    h = NULL;
+    CHECK_ST(root->Open(root, &h, W("\\EFI\\BOOT\\new.txt"), RW, 0), EFI_SUCCESS);
+    if (h) {
+        UINT64 raw[20] = { 0 };
+        EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+        static const CHAR16 renamed[] = u"renamed.txt";
+        n = 5;
+        CHECK_ST(h->Write(h, &n, "hello"), EFI_SUCCESS);
+        CHECK_EQ(n, 5);
+        CHECK_ST(h->SetPosition(h, 0), EFI_SUCCESS);
+        n = sizeof buf;
+        CHECK_ST(h->Read(h, &n, buf), EFI_SUCCESS);
+        CHECK(n == 5 && !memcmp(buf, "hello", 5));
+        info->Size = 80 + ARRAY_SIZE(renamed) * 2;
+        info->FileSize = 3;
+        memcpy(info->FileName, renamed, ARRAY_SIZE(renamed) * 2);
+        CHECK_ST(h->SetInfo(h, (EFI_GUID *)&gFileInfoGuid, info->Size, info), EFI_SUCCESS);
+        CHECK_ST(h->Close(h), EFI_SUCCESS);
+        h = op(root, W("\\EFI\\BOOT\\renamed.txt"));
+        CHECK(h != NULL);
+        if (h) {
+            n = sizeof buf;
+            CHECK_ST(h->Read(h, &n, buf), EFI_SUCCESS);
+            CHECK(n == 3 && !memcmp(buf, "hel", 3));
+            CHECK_ST(h->Close(h), EFI_SUCCESS);
+        }
+        CHECK_ST(root->Open(root, &h, W("\\EFI\\BOOT\\renamed.txt"), RW, 0), EFI_SUCCESS);
+        CHECK_ST(h->Delete(h), EFI_SUCCESS);
+        CHECK_ST(open_st(root, W("\\EFI\\BOOT\\renamed.txt"), EFI_FILE_MODE_READ), EFI_NOT_FOUND);
+    }
+
     /* file handle: Write/SetInfo/Flush/positions/GetInfo */
     orig = unit_read_file(unit_path("ISO", "efi/boot/bootx64.efi"), &osz);
     f = op(root, W("\\EFI\\BOOT\\BOOTX64.EFI"));
@@ -263,7 +295,7 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
     if (f) {
         n = 4;
         CHECK_ST(f->Write(f, &n, buf), EFI_WRITE_PROTECTED);
-        CHECK_ST(f->SetInfo(f, (EFI_GUID *)&gFileInfoGuid, 0, buf), EFI_WRITE_PROTECTED);
+        CHECK_ST(f->SetInfo(f, (EFI_GUID *)&gFileInfoGuid, 0, buf), EFI_INVALID_PARAMETER);
         CHECK_ST(f->Flush(f), EFI_SUCCESS);
         EFI_FILE_INFO *fi = get_info(f);
         char a[64];
@@ -271,7 +303,7 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         CHECK(!strcmp(a, "BOOTX64.EFI"));
         CHECK_EQ(fi->FileSize, osz);
         CHECK_EQ(fi->PhysicalSize, (osz + 511) & ~511ULL);
-        CHECK_EQ(fi->Attribute, EFI_FILE_READ_ONLY);
+        CHECK_EQ(fi->Attribute, 0);
         CHECK(fi->ModificationTime.Year >= 2024 && fi->ModificationTime.Month >= 1 &&
               fi->ModificationTime.Month <= 12);
         n = 10;
@@ -329,9 +361,9 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         int cnt = list_dir(d, names, attr, size, 16);
         CHECK_EQ(cnt, 4);
         int i;
-        CHECK((i = find_name(names, cnt, ".")) >= 0 && attr[i] == (EFI_FILE_DIRECTORY | EFI_FILE_READ_ONLY));
-        CHECK((i = find_name(names, cnt, "..")) >= 0 && attr[i] == (EFI_FILE_DIRECTORY | EFI_FILE_READ_ONLY));
-        CHECK((i = find_name(names, cnt, "BCD")) >= 0 && attr[i] == EFI_FILE_READ_ONLY && size[i] == 16384);
+        CHECK((i = find_name(names, cnt, ".")) >= 0 && attr[i] == EFI_FILE_DIRECTORY);
+        CHECK((i = find_name(names, cnt, "..")) >= 0 && attr[i] == EFI_FILE_DIRECTORY);
+        CHECK((i = find_name(names, cnt, "BCD")) >= 0 && attr[i] == 0 && size[i] == 16384);
         CHECK(find_name(names, cnt, "winload.efi") >= 0);
         n = sizeof buf;
         CHECK_ST(d->Read(d, &n, buf), EFI_SUCCESS);     /* still at the end */
@@ -346,7 +378,7 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         char a[64];
         w2a(fi->FileName, a, sizeof a);
         CHECK(!strcmp(a, "Boot"));
-        CHECK_EQ(fi->Attribute, EFI_FILE_DIRECTORY | EFI_FILE_READ_ONLY);
+        CHECK_EQ(fi->Attribute, EFI_FILE_DIRECTORY);
         /* ".." from here */
         h = op(d, W(".."));
         CHECK(h != NULL);
@@ -365,11 +397,11 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         EFI_FILE_INFO *fi = get_info(root);
         CHECK_EQ(fi->FileName[0], 0);
         CHECK_EQ(fi->Size, 82);
-        CHECK_EQ(fi->Attribute, EFI_FILE_DIRECTORY | EFI_FILE_READ_ONLY);
+        CHECK_EQ(fi->Attribute, EFI_FILE_DIRECTORY);
         CHECK_ST(root->SetPosition(root, 0), EFI_SUCCESS);
         int cnt = list_dir(root, names, attr, NULL, 16);
         int i = find_name(names, cnt, "EFI");
-        CHECK(i >= 0 && attr[i] == (EFI_FILE_DIRECTORY | EFI_FILE_READ_ONLY));
+        CHECK(i >= 0 && attr[i] == EFI_FILE_DIRECTORY);
         CHECK(find_name(names, cnt, ".") < 0 && find_name(names, cnt, "..") < 0);
         CHECK_ST(root->SetPosition(root, 0), EFI_SUCCESS);
     }
@@ -385,10 +417,10 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         EFI_FILE_SYSTEM_INFO *fs = (EFI_FILE_SYSTEM_INFO *)fb;
         char a[64];
         CHECK_EQ(fs->Size, n);
-        CHECK_EQ(fs->ReadOnly, 1);
+        CHECK_EQ(fs->ReadOnly, 0);
         if (!memmem(cpio, cpio_size, "\xFD" "7zXZ", 5))   /* xz: the decompressed size */
             CHECK_EQ(fs->VolumeSize, cpio_size);
-        CHECK_EQ(fs->FreeSpace, 0);
+        CHECK(fs->FreeSpace > 0);
         CHECK_EQ(fs->BlockSize, 512);
         w2a(fs->VolumeLabel, a, sizeof a);
         CHECK(!strcmp(a, "INITRAMFS"));
@@ -398,7 +430,7 @@ static void test_api(EFI_FILE_PROTOCOL *root, const UINT8 *cpio, UINTN cpio_size
         CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsLabelGuid, &n, fb), EFI_SUCCESS);
         w2a((CHAR16 *)fb, a, sizeof a);
         CHECK(!strcmp(a, "INITRAMFS"));
-        CHECK_ST(root->SetInfo(root, (EFI_GUID *)&gFsLabelGuid, n, fb), EFI_WRITE_PROTECTED);
+        CHECK_ST(root->SetInfo(root, (EFI_GUID *)&gFsLabelGuid, n, fb), EFI_UNSUPPORTED);
     }
     (void)cpio;
 }
@@ -637,6 +669,50 @@ static void test_features(void)
         CHECK(d && n == sizeof big && !memcmp(d, big, n));
         free(d);
     }
+    {
+        UINT8 raw[128] = { 0 };
+        EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+        EFI_FILE_PROTOCOL *file = NULL;
+        UINTN n = 1;
+        static const CHAR16 name[] = u"big";
+
+        CHECK_ST(root->Open(root, &file, W("big"), RW, 0), EFI_SUCCESS);
+        if (file) {
+            CHECK_ST(file->Write(file, &n, "X"), EFI_SUCCESS);
+            CHECK_EQ(n, 1);
+            CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+            UINT8 check[5000];
+            n = sizeof(check);
+            CHECK_ST(file->Read(file, &n, check), EFI_SUCCESS);
+            CHECK(n == sizeof(check) && check[0] == 'X' &&
+                  !memcmp(check + 1, big + 1, sizeof(big) - 1));
+            static const CHAR16 duplicate[] = u"dup.txt";
+            memset(raw, 0, sizeof(raw));
+            info->Size = offsetof(EFI_FILE_INFO, FileName) + ARRAY_SIZE(duplicate) *
+                                                               sizeof(CHAR16);
+            info->FileSize = 3;
+            memcpy(info->FileName, duplicate, sizeof(duplicate));
+            CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, info->Size, info),
+                     EFI_ALREADY_STARTED);
+            CHECK_ST(file->GetInfo(file, (EFI_GUID *)&gFileInfoGuid, &n, raw), EFI_SUCCESS);
+            CHECK_EQ(((EFI_FILE_INFO *)raw)->FileSize, sizeof(big));
+            memset(raw, 0, sizeof(raw));
+            info->Size = offsetof(EFI_FILE_INFO, FileName) + ARRAY_SIZE(name) * sizeof(CHAR16);
+            info->FileSize = 3;
+            memcpy(info->FileName, name, sizeof(name));
+            CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, info->Size, info),
+                     EFI_SUCCESS);
+            CHECK_ST(file->Close(file), EFI_SUCCESS);
+            file = op(root, W("big"));
+            CHECK(file != NULL);
+            if (file) {
+                n = 16;
+                CHECK_ST(file->Read(file, &n, check), EFI_SUCCESS);
+                CHECK(n == 3 && !memcmp(check, "X", 1) && !memcmp(check + 1, big + 1, 2));
+                CHECK_ST(file->Close(file), EFI_SUCCESS);
+            }
+        }
+    }
     EFI_STATUS st;
     op_st(root, W("\\e\\f\\sub"), &st);
     CHECK_ST(st, EFI_NOT_FOUND);
@@ -698,7 +774,7 @@ static void test_features(void)
         int cnt = list_dir(root, names, attr, size, 64), i;
         CHECK(find_name(names, cnt, "bad") < 0 && find_name(names, cnt, "l1") < 0 &&
               find_name(names, cnt, "self") < 0 && find_name(names, cnt, "fifo") < 0);
-        CHECK((i = find_name(names, cnt, "lnk")) >= 0 && size[i] == 4 && attr[i] == EFI_FILE_READ_ONLY);
+        CHECK((i = find_name(names, cnt, "lnk")) >= 0 && size[i] == 4 && attr[i] == 0);
         CHECK((i = find_name(names, cnt, "dl")) >= 0 && (attr[i] & EFI_FILE_DIRECTORY));
         CHECK(find_name(names, cnt, "??.txt") >= 0);
         CHECK(find_name(names, cnt, "dup.txt") >= 0 && find_name(names, cnt, "DUP.TXT") < 0);
@@ -706,9 +782,10 @@ static void test_features(void)
         CHECK_EQ(cnt, 22);
     }
     root->Close(root);
-    CHECK_EQ(unit_pool_outstanding(), pool0);
+    CHECK_EQ(unit_pool_outstanding(), pool0 + 1);
 out:
     fs_init(NULL, 0);
+    CHECK_EQ(unit_pool_outstanding(), 0);
     free(img);
     free(o.b);
 }

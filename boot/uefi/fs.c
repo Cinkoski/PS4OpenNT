@@ -1,6 +1,6 @@
 /*
  * fs.c - the initramfs (one or more concatenated newc cpio archives) as a
- * read-only UEFI SimpleFileSystem volume.
+ * writable-in-memory UEFI SimpleFileSystem volume.
  *
  * LiberNT's bootmgr/winload read every file (BCD, winload.efi, \boot.wim)
  * through SimpleFileSystem on the boot volume (LoadedImage->DeviceHandle, or
@@ -40,11 +40,14 @@ struct node {
     const UINT8 *name;      /* last path component, not NUL-terminated */
     const char *path;       /* full cpio name of the defining entry (for messages) */
     const UINT8 *data;      /* file data / symlink target */
+    UINT8 *owned_data;      /* copied-on-write file data */
     UINT64 size;
+    UINT64 capacity;
     UINT64 seq;             /* entry number, orders hardlink members */
     UINT32 name_len, mtime;
     UINT32 ino, dmaj, dmin, link_arch;  /* link_arch != 0: hardlink member of that archive */
-    UINT8 type;
+    UINT32 open_count;
+    UINT8 type, read_only;
 };
 
 #define CHUNK_NODES 128
@@ -67,6 +70,7 @@ typedef struct {
     const node_t *named;    /* node whose name GetInfo reports (symlink or node) */
     node_t *cursor;         /* directory read: next child */
     UINT64 pos;
+    UINT64 mode;
 } fh_t;
 
 typedef struct { int left; } wctx_t;
@@ -92,6 +96,7 @@ static pathbuf_t *g_paths;
 static UINT64 g_seq, g_vol_size;
 
 static EFI_STATUS EFIAPI sfs_open_volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *This, EFI_FILE_PROTOCOL **Root);
+static EFI_STATUS lookup16(fh_t *f, const CHAR16 *p, node_t **out, const node_t **named);
 static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL g_sfs = { 0x00010000ULL, sfs_open_volume };
 
 /* ---------------------------------------------------------------- helpers */
@@ -227,6 +232,10 @@ static node_t *walk8(node_t *cur, const UINT8 *p, UINT64 n, wctx_t *c, int depth
 
 static void fs_reset(void)
 {
+    for (chunk_t *c = g_chunks; c; c = c->next)
+        for (UINT32 i = 0; i < c->used; i++)
+            if (c->n[i].owned_data)
+                efi_free_pool(c->n[i].owned_data);
     while (g_chunks) {
         chunk_t *c = g_chunks;
         g_chunks = c->next;
@@ -584,6 +593,10 @@ EFI_STATUS fs_add_file(const char *path, const UINT8 *data, UINT64 size)
     g_paths = pb;
     if (n->type == N_REG && g_vol_size >= n->size)
         g_vol_size -= n->size;
+    if (n->owned_data)
+        efi_free_pool(n->owned_data);
+    n->owned_data = NULL;
+    n->capacity = 0;
     n->type = N_REG;
     n->path = pb->s;
     n->data = data;
@@ -639,8 +652,10 @@ static fh_t *fh_new(node_t *node, const node_t *named)
     f->magic = FH_MAGIC;
     f->node = node;
     f->named = named;
+    node->open_count++;
     f->cursor = node->child;
     f->dots = node == &g_root ? 2 : 0;
+    f->mode = EFI_FILE_MODE_READ;
     return f;
 }
 
@@ -653,6 +668,115 @@ static EFI_STATUS EFIAPI sfs_open_volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *This, 
     if (!(f = fh_new(&g_root, &g_root))) return EFI_OUT_OF_RESOURCES;
     *Root = &f->p;
     DBG2("fs: OpenVolume\n");
+    return EFI_SUCCESS;
+}
+
+static int name_code16(const CHAR16 **pp, UINT32 *cp)
+{
+    const CHAR16 *p = *pp;
+    UINT32 a = *p++;
+
+    if (a >= 0xD800 && a <= 0xDBFF && *p >= 0xDC00 && *p <= 0xDFFF) {
+        a = 0x10000 + ((a - 0xD800) << 10) + (*p++ - 0xDC00);
+    } else if (a >= 0xD800 && a <= 0xDFFF) {
+        return 0;
+    }
+    *pp = p;
+    *cp = a;
+    return 1;
+}
+
+static EFI_STATUS copy_name8(const CHAR16 *name, UINTN length, pathbuf_t **out)
+{
+    const CHAR16 *p = name, *end = name + length;
+    pathbuf_t *path;
+    UINT8 *d;
+    UINTN need = 1;
+
+    while (p < end) {
+        UINT32 cp;
+        if (!name_code16(&p, &cp))
+            return EFI_INVALID_PARAMETER;
+        need += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        if (need > NAME_MAX_LEN)
+            return EFI_INVALID_PARAMETER;
+    }
+    path = bs_alloc(sizeof(*path) + need);
+    if (!path)
+        return EFI_OUT_OF_RESOURCES;
+    d = (UINT8 *)path->s;
+    p = name;
+    while (p < end) {
+        UINT32 cp;
+        name_code16(&p, &cp);
+        if (cp < 0x80) {
+            *d++ = (UINT8)cp;
+        } else if (cp < 0x800) {
+            *d++ = (UINT8)(0xC0 | cp >> 6);
+            *d++ = (UINT8)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            *d++ = (UINT8)(0xE0 | cp >> 12);
+            *d++ = (UINT8)(0x80 | (cp >> 6 & 0x3F));
+            *d++ = (UINT8)(0x80 | (cp & 0x3F));
+        } else {
+            *d++ = (UINT8)(0xF0 | cp >> 18);
+            *d++ = (UINT8)(0x80 | (cp >> 12 & 0x3F));
+            *d++ = (UINT8)(0x80 | (cp >> 6 & 0x3F));
+            *d++ = (UINT8)(0x80 | (cp & 0x3F));
+        }
+    }
+    *d = 0;
+    *out = path;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS create16(fh_t *parent, CHAR16 *name, UINT64 attributes, node_t **out)
+{
+    CHAR16 *prefix = NULL;
+    UINTN length = wcslen(name), last = length;
+    node_t *dir = parent->node;
+    const node_t *named;
+    node_t *node;
+    pathbuf_t *saved;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    while (last && !issep(name[last - 1]))
+        last--;
+    if (!length || issep(name[length - 1]))
+        return EFI_INVALID_PARAMETER;
+    if (last) {
+        if (mm_alloc_pool(EfiBootServicesData, (last + 1) * sizeof(CHAR16), (void **)&prefix))
+            return EFI_OUT_OF_RESOURCES;
+        memcpy(prefix, name, last * sizeof(CHAR16));
+        prefix[last] = 0;
+        st = lookup16(parent, prefix, &dir, &named);
+        efi_free_pool(prefix);
+        if (EFI_ERROR(st))
+            return st;
+    }
+    if (dir->type != N_DIR)
+        return EFI_INVALID_PARAMETER;
+    if (length - last == 1 && name[last] == '.')
+        return EFI_INVALID_PARAMETER;
+    if (length - last == 2 && name[last] == '.' && name[last + 1] == '.')
+        return EFI_INVALID_PARAMETER;
+    if (find16(dir, name + last, length - last))
+        return EFI_ALREADY_STARTED;
+    st = copy_name8(name + last, length - last, &saved);
+    if (EFI_ERROR(st))
+        return st;
+    node = node_new(dir, (const UINT8 *)saved->s, (UINT32)strlen(saved->s));
+    if (!node) {
+        efi_free_pool(saved);
+        return EFI_OUT_OF_RESOURCES;
+    }
+    saved->next = g_paths;
+    g_paths = saved;
+    node->type = attributes & EFI_FILE_DIRECTORY ? N_DIR : N_REG;
+    node->path = saved->s;
+    node->read_only = (attributes & EFI_FILE_READ_ONLY) != 0;
+    node->seq = ++g_seq;
+    *out = node;
     return EFI_SUCCESS;
 }
 
@@ -696,11 +820,20 @@ static EFI_STATUS EFIAPI f_open(EFI_FILE_PROTOCOL *This, EFI_FILE_PROTOCOL **New
     if (OpenMode != EFI_FILE_MODE_READ && OpenMode != (EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE) &&
         OpenMode != (EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE))
         st = EFI_INVALID_PARAMETER;
-    else if (OpenMode & EFI_FILE_MODE_WRITE)
-        st = EFI_WRITE_PROTECTED;
-    else if (!(st = lookup16(f, FileName, &node, &named))) {
-        if ((nf = fh_new(node, named))) *NewHandle = &nf->p;
-        else st = EFI_OUT_OF_RESOURCES;
+    else {
+        st = lookup16(f, FileName, &node, &named);
+        if (st == EFI_NOT_FOUND && (OpenMode & EFI_FILE_MODE_CREATE)) {
+            st = create16(f, FileName, Attributes, &node);
+            named = node;
+        }
+        if (!st) {
+            if ((nf = fh_new(node, named))) {
+                nf->mode = OpenMode;
+                *NewHandle = &nf->p;
+            } else {
+                st = EFI_OUT_OF_RESOURCES;
+            }
+        }
     }
     if (!st && node->type == N_REG)
         DBG("fs: Open(%pW) = %s, %lu bytes\n", FileName, st_str(st), node->size);
@@ -713,16 +846,64 @@ static EFI_STATUS EFIAPI f_close(EFI_FILE_PROTOCOL *This)
 {
     fh_t *f = FH(This);
     if (!f) return EFI_INVALID_PARAMETER;
+    if (f->node->open_count)
+        f->node->open_count--;
+    if (!f->node->open_count && f->node->type == 0 && f->node->owned_data) {
+        efi_free_pool(f->node->owned_data);
+        f->node->owned_data = NULL;
+        f->node->capacity = 0;
+    }
     f->magic = 0;
     efi_free_pool(f);
     return EFI_SUCCESS;
 }
 
+static void detach_node(node_t *node)
+{
+    node_t **link = &node->parent->child;
+
+    while (*link && *link != node)
+        link = &(*link)->next;
+    if (*link)
+        *link = node->next;
+    if (node->parent->last == node) {
+        node_t *last = node->parent->child;
+        if (last)
+            while (last->next)
+                last = last->next;
+        node->parent->last = last;
+    }
+    node->next = NULL;
+}
+
 static EFI_STATUS EFIAPI f_delete(EFI_FILE_PROTOCOL *This)
 {
-    EFI_STATUS st = f_close(This);
-    DBG("fs: Delete = %s\n", st ? st_str(st) : "Warning Delete Failure (read-only volume)");
-    return st ? st : EFI_WARN_DELETE_FAILURE;
+    fh_t *f = FH(This);
+    node_t *node;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    if (!f)
+        return EFI_INVALID_PARAMETER;
+    node = f->node;
+    if (node == &g_root || !(f->mode & EFI_FILE_MODE_WRITE) || node->read_only ||
+        (node->type == N_DIR && node->child) ||
+        node->open_count > 1) {
+        st = EFI_WARN_DELETE_FAILURE;
+        goto close;
+    }
+    detach_node(node);
+    if (g_vol_size >= node->size)
+        g_vol_size -= node->size;
+    node->type = 0;
+    node->size = 0;
+close:
+    {
+        EFI_STATUS close = f_close(This);
+        if (EFI_ERROR(close) && !EFI_ERROR(st))
+            st = close;
+    }
+    DBG("fs: Delete(%s) = %s\n", node->path ? node->path : "", st_str(st));
+    return st;
 }
 
 static void unix_to_efi(UINT32 t, EFI_TIME *e)
@@ -755,7 +936,8 @@ static EFI_STATUS put_info(const node_t *n, const UINT8 *name, UINT64 nlen, UINT
     h.PhysicalSize = (h.FileSize + 511) & ~(UINT64)511;
     unix_to_efi(n->mtime, &h.ModificationTime);
     h.CreateTime = h.LastAccessTime = h.ModificationTime;
-    h.Attribute = EFI_FILE_READ_ONLY | (n->type == N_DIR ? EFI_FILE_DIRECTORY : 0);
+    h.Attribute = (n->type == N_DIR ? EFI_FILE_DIRECTORY : 0) |
+                  (n->read_only ? EFI_FILE_READ_ONLY : 0);
     memcpy(buf, &h, INFO_HDR);
     put_name((UINT8 *)buf + INFO_HDR, name, nlen);
     *bs = need;
@@ -778,6 +960,8 @@ static EFI_STATUS read_dir(fh_t *f, UINTN *bs, void *buf)
         return st;
     }
 }
+
+static EFI_STATUS own_file_data(node_t *node, UINT64 needed);
 
 static EFI_STATUS EFIAPI f_read(EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void *Buffer)
 {
@@ -807,10 +991,39 @@ static EFI_STATUS EFIAPI f_read(EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void
 static EFI_STATUS EFIAPI f_write(EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void *Buffer)
 {
     fh_t *f = FH(This);
-    (void)BufferSize, (void)Buffer;
-    if (!f) return EFI_INVALID_PARAMETER;
-    DBG("fs: Write(%s) refused (read-only volume)\n", f->node->path);
-    return f->node->type == N_DIR ? EFI_UNSUPPORTED : EFI_WRITE_PROTECTED;
+    node_t *node;
+    UINT64 end;
+    EFI_STATUS st;
+
+    if (!f || !BufferSize || (*BufferSize && !Buffer))
+        return EFI_INVALID_PARAMETER;
+    node = f->node;
+    if (node->type == N_DIR)
+        return EFI_UNSUPPORTED;
+    if (!(f->mode & EFI_FILE_MODE_WRITE) || node->read_only)
+        return EFI_WRITE_PROTECTED;
+    if (!*BufferSize)
+        return EFI_SUCCESS;
+    end = f->pos + *BufferSize;
+    if (end < f->pos)
+        return EFI_VOLUME_FULL;
+    if (end > node->size && end - node->size > ~0ULL - g_vol_size)
+        return EFI_VOLUME_FULL;
+    st = own_file_data(node, MAX(node->size, end));
+    if (EFI_ERROR(st))
+        return st;
+    if (f->pos > node->size)
+        memset(node->owned_data + node->size, 0, (UINTN)(f->pos - node->size));
+    if (*BufferSize)
+        memcpy(node->owned_data + f->pos, Buffer, *BufferSize);
+    if (end > node->size) {
+        g_vol_size += end - node->size;
+        node->size = end;
+    }
+    f->pos += *BufferSize;
+    DBG2("fs: Write(%s, pos %lu, %lu) = Success\n", node->path,
+         f->pos - *BufferSize, *BufferSize);
+    return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI f_getpos(EFI_FILE_PROTOCOL *This, UINT64 *Position)
@@ -840,33 +1053,33 @@ static EFI_STATUS EFIAPI f_setpos(EFI_FILE_PROTOCOL *This, UINT64 Position)
 static EFI_STATUS EFIAPI f_getinfo(EFI_FILE_PROTOCOL *This, EFI_GUID *Type, UINTN *BufferSize, void *Buffer)
 {
     fh_t *f = FH(This);
-    UINTN lab = sizeof g_label, need;
+    UINTN lab = sizeof(g_label) - 1, need;
     EFI_STATUS st;
     if (!f || !Type || !BufferSize) return EFI_INVALID_PARAMETER;
     if (guid_eq(Type, &gFileInfoGuid)) {
         st = put_info(f->node, f->named->name, f->named->name_len, BufferSize, Buffer);
     } else if (guid_eq(Type, &gFsInfoGuid)) {
         EFI_FILE_SYSTEM_INFO h;
-        need = FSINFO_HDR + lab * 2;
+        need = FSINFO_HDR + (lab + 1) * 2;
         if (*BufferSize < need) { *BufferSize = need; st = EFI_BUFFER_TOO_SMALL; }
         else if (!Buffer) st = EFI_INVALID_PARAMETER;
         else {
             memset(&h, 0, sizeof h);
             h.Size = need;
-            h.ReadOnly = 1;
+            h.ReadOnly = 0;
             h.VolumeSize = g_vol_size;
-            h.FreeSpace = 0;
+            h.FreeSpace = ~0ULL - g_vol_size;
             h.BlockSize = 512;
             memcpy(Buffer, &h, FSINFO_HDR);
-            put_name((UINT8 *)Buffer + FSINFO_HDR, (const UINT8 *)g_label, lab - 1);
+            put_name((UINT8 *)Buffer + FSINFO_HDR, (const UINT8 *)g_label, lab);
             *BufferSize = need;
             st = EFI_SUCCESS;
         }
     } else if (guid_eq(Type, &gFsLabelGuid)) {
-        need = lab * 2;
+        need = (lab + 1) * 2;
         if (*BufferSize < need) { *BufferSize = need; st = EFI_BUFFER_TOO_SMALL; }
         else if (!Buffer) st = EFI_INVALID_PARAMETER;
-        else { put_name(Buffer, (const UINT8 *)g_label, lab - 1); *BufferSize = need; st = EFI_SUCCESS; }
+        else { put_name(Buffer, (const UINT8 *)g_label, lab); *BufferSize = need; st = EFI_SUCCESS; }
     } else {
         st = EFI_UNSUPPORTED;
     }
@@ -874,10 +1087,127 @@ static EFI_STATUS EFIAPI f_getinfo(EFI_FILE_PROTOCOL *This, EFI_GUID *Type, UINT
     return st;
 }
 
+static EFI_STATUS own_file_data(node_t *node, UINT64 needed)
+{
+    UINT8 *data;
+    UINT64 cap, copy_size = MIN(node->size, needed);
+
+    if (node->owned_data && needed <= node->capacity)
+        return EFI_SUCCESS;
+    cap = node->owned_data ? node->capacity : MAX((UINT64)64, MAX(needed, node->size));
+    while (cap < needed) {
+        if (cap > ~(UINT64)0 / 2) {
+            cap = needed;
+            break;
+        }
+        cap *= 2;
+    }
+    if (cap > ~(UINTN)0)
+        return EFI_OUT_OF_RESOURCES;
+
+    if (EFI_ERROR(mm_alloc_pool(EfiBootServicesData, (UINTN)cap, (void **)&data)))
+        return EFI_OUT_OF_RESOURCES;
+    memset(data, 0, (UINTN)cap);
+    if (copy_size)
+        memcpy(data, node->data, (UINTN)copy_size);
+    if (node->owned_data)
+        efi_free_pool(node->owned_data);
+    node->owned_data = data;
+    node->data = data;
+    node->capacity = cap;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS resize_file(node_t *node, UINT64 size)
+{
+    EFI_STATUS st;
+    UINT64 old = node->size;
+
+    st = own_file_data(node, size);
+    if (EFI_ERROR(st))
+        return st;
+    if (size > old && size - old > ~0ULL - g_vol_size)
+        return EFI_VOLUME_FULL;
+    if (size > old)
+        memset(node->owned_data + old, 0, (UINTN)(size - old));
+    node->size = size;
+    if (size >= old)
+        g_vol_size += size - old;
+    else if (g_vol_size >= old - size)
+        g_vol_size -= old - size;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS prepare_node_name(node_t *node, const CHAR16 *name, UINTN length,
+                                    pathbuf_t **saved)
+{
+    if (node == &g_root || !length)
+        return EFI_INVALID_PARAMETER;
+    for (UINTN i = 0; i < length; i++)
+        if (issep(name[i]))
+            return EFI_INVALID_PARAMETER;
+    if (length == 1 && name[0] == '.')
+        return EFI_INVALID_PARAMETER;
+    if (length == 2 && name[0] == '.' && name[1] == '.')
+        return EFI_INVALID_PARAMETER;
+    node_t *collision = find16(node->parent, name, length);
+    if (collision && collision != node)
+        return EFI_ALREADY_STARTED;
+    return copy_name8(name, length, saved);
+}
+
+static void commit_node_name(node_t *node, pathbuf_t *saved)
+{
+    saved->next = g_paths;
+    g_paths = saved;
+    node->name = (const UINT8 *)saved->s;
+    node->name_len = (UINT32)strlen(saved->s);
+    node->path = saved->s;
+}
+
 static EFI_STATUS EFIAPI f_setinfo(EFI_FILE_PROTOCOL *This, EFI_GUID *Type, UINTN BufferSize, void *Buffer)
 {
-    (void)Type, (void)BufferSize, (void)Buffer;
-    return FH(This) ? EFI_WRITE_PROTECTED : EFI_INVALID_PARAMETER;
+    fh_t *f = FH(This);
+    EFI_FILE_INFO *info = Buffer;
+    UINTN available, length = 0;
+    pathbuf_t *saved = NULL;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    if (!f || !Type || !Buffer || BufferSize < INFO_HDR)
+        return EFI_INVALID_PARAMETER;
+    if (!guid_eq(Type, &gFileInfoGuid))
+        return EFI_UNSUPPORTED;
+    if (!(f->mode & EFI_FILE_MODE_WRITE))
+        return EFI_WRITE_PROTECTED;
+    if (info->Size < INFO_HDR + sizeof(CHAR16) || info->Size > BufferSize)
+        return EFI_INVALID_PARAMETER;
+    if (((info->Attribute & EFI_FILE_DIRECTORY) != 0) != (f->node->type == N_DIR))
+        return EFI_INVALID_PARAMETER;
+    available = (info->Size - INFO_HDR) / sizeof(CHAR16);
+    while (length < available && info->FileName[length])
+        length++;
+    if (length == available)
+        return EFI_INVALID_PARAMETER;
+    if (length &&
+        (length != u16_units(f->node->name, f->node->name_len) ||
+         !name_eq16(f->node, info->FileName, length))) {
+        st = prepare_node_name(f->node, info->FileName, length, &saved);
+        if (EFI_ERROR(st))
+            return st;
+    }
+    if (f->node->type != N_DIR && info->FileSize != f->node->size) {
+        st = resize_file(f->node, info->FileSize);
+        if (EFI_ERROR(st)) {
+            if (saved)
+                efi_free_pool(saved);
+            return st;
+        }
+    }
+    if (saved)
+        commit_node_name(f->node, saved);
+    if (!EFI_ERROR(st))
+        f->node->read_only = (info->Attribute & EFI_FILE_READ_ONLY) != 0;
+    return st;
 }
 
 static EFI_STATUS EFIAPI f_flush(EFI_FILE_PROTOCOL *This)
