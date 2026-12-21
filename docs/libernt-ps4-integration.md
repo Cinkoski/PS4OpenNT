@@ -69,6 +69,9 @@ DXGKRNL/DXGMMS2 replacements:
 
 The Windows package requires the Microsoft WDK `displib.lib`; the sibling
 `BufferOverflowK.lib` and `ntoskrnl.lib` are linked from the same directory.
+The WDK 28000 `displib` requires the revised WDDM 3.2 selector `0x11008`;
+WDK-linked builds advertise that selector while retaining the same KMD table
+layout, and LiberNT-private builds continue to advertise `0x11007`.
 The post-link step marks the WDK CFG guard sections as readable so LiberNT
 can map the complete image. The build records the displib SHA-256, and
 packaging independently verifies the PE architecture, section access, imports,

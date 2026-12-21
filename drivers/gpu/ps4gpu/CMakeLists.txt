@@ -105,6 +105,8 @@ if(PS4GPU_USE_WDK_DISPLIB)
         "${PS4GPU_WDK_DISPLIB}"
         "${PS4GPU_WDK_BUFFER_OVERFLOW}"
         "${PS4GPU_WDK_NTOSKRNL}")
+    target_compile_definitions(ps4gpu_softgpu PRIVATE
+        PS4GPU_USE_WDK_DISPLIB=1)
 else()
     list(APPEND PS4GPU_KERNEL_STATIC displib)
 endif()

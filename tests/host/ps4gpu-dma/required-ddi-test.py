@@ -56,5 +56,10 @@ assert "PS4GPU_USE_WDK_DISPLIB" in cmake
 assert "PS4GPU_WDK_DISPLIB" in cmake
 assert "BufferOverflowK.lib" in cmake
 assert "ntoskrnl.lib" in cmake
+assert "PS4GPU_USE_WDK_DISPLIB=1" in cmake
+assert "DXGKDDI_INTERFACE_VERSION_WDDM3_2_WDK_28000 0x11008" in softgpu
+assert "#elif defined(PS4GPU_USE_WDK_DISPLIB)" in softgpu
+assert "SOFTGPU_DECLARED_INTERFACE_VERSION == 0x11008" in softgpu
+assert "DxgkInitialize selector=0x%08lx" in softgpu
 
 print("PASS: required WDDM miniport callbacks and capabilities are registered")
