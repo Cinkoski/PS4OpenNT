@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove patches for modules fully materialized in PS4OpenNT."""
+"""Remove patches for materialized modules and excluded UI subsystems."""
 
 from __future__ import annotations
 
@@ -12,6 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIFF_HEADER = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
+EXCLUDED_UI_PATHS = (
+    "base/system/dwm/",
+    "subsystems/win/win32k/",
+)
 
 
 def extracted_paths(manifest: Path) -> list[str]:
@@ -74,19 +78,19 @@ def main() -> int:
 
     filtered, removed = filter_patch(
         args.patch.read_text(encoding="utf-8"),
-        extracted_paths(args.manifest),
+        extracted_paths(args.manifest) + list(EXCLUDED_UI_PATHS),
     )
     if args.check:
         if removed:
             print(
-                f"patch still contains {len(removed)} extracted files",
+                f"patch still contains {len(removed)} excluded files",
                 file=sys.stderr,
             )
             return 1
         return 0
     output = args.output or args.patch
     output.write_text(filtered, encoding="utf-8")
-    print(f"removed {len(removed)} extracted files from {output}")
+    print(f"removed {len(removed)} excluded files from {output}")
     return 0
 
 

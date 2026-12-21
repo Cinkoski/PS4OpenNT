@@ -1,28 +1,19 @@
 path	category	owner	proposed_destination	review_rationale	additions	deletions	hunks	ps4_added_lines	patch_lines
-base/system/dwm/dwm.c	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	15	3	5	0	5,13,23,32,60
-base/system/dwm/dxsurface.c	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	0	3	1	0	73
-base/system/dwm/gpucomp.c	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	12	0	1	0	87
-base/system/dwm/gpucomp.h	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	4	1	3	0	110,118,127
-base/system/dwm/gpud3d.cpp	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	63	10	9	0	140,148,157,166,175,184,230,238,251
-base/system/dwm/gpud3d.h	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	2	0	1	0	284
-base/system/dwm/gpuretry.h	generic LiberNT bug fix	LiberNT DWM	LiberNT base	Retain generic present-retry and client-publication lifetime fixes.	19	0	2	0	297,309
-hal/halx86/acpi/halacpi.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	336
-hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	181	1	2	27	350,523
-hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	552,562,586
-hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	606,616,627
-hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	643,653,1270,1282
-hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	1306
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	1319
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	1335,1349
-ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	1362,1371
-ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	1385,1393,1412,1420,1441
-ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	1455
-ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	1472,1480
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	1493
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	39	2	6	0	1505,1519,1527,1541,1550,1574
-ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	1604,1621,1675
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	1711,1720,1728,1737
-ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1762,1770,1787,1818,1847
-sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	1940
-subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c	generic LiberNT bug fix	LiberNT Win32k WDDM	LiberNT base	Retain standard D3DKMT query and output-duplication contract fixes.	43	2	2	0	1977,1988
-subsystems/win/win32k/gdi/ntgdi/d3dkmt.c	generic LiberNT bug fix	LiberNT Win32k WDDM	LiberNT base	Retain standard D3DKMT query and output-duplication contract fixes.	1	1	1	0	2040
+hal/halx86/acpi/halacpi.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	5
+hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	181	1	2	27	19,192
+hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	221,231,255
+hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	275,285,296
+hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	312,322,939,951
+hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	975
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	988
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	1004,1018
+ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	1031,1040
+ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	1054,1062,1081,1089,1110
+ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	1124
+ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	1141,1149
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	1162
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	39	2	6	0	1174,1188,1196,1210,1219,1243
+ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	1273,1290,1344
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	4	4	0	1380,1389,1397,1406
+ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1431,1439,1456,1487,1516
+sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	1609

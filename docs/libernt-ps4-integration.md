@@ -90,9 +90,10 @@ the WDDM folders in `drivers/gpu`. Their origin is recorded in
 
 ## Residual shared-system patch
 
-HAL, NTOS, DWM and Win32k contracts remain in the residual patch because they
-cannot be replaced by an ordinary driver. PS4 D3D user-mode runtime selection
-is deliberately absent. Prepare that base separately:
+HAL and NTOS contracts remain in the residual patch because they cannot be
+replaced by an ordinary driver. DWM and Win32k/GDI are consumed unchanged from
+the pinned LiberNT source and are excluded from the patch. PS4 D3D user-mode
+runtime selection is deliberately absent. Prepare that base separately:
 
 ```sh
 ./tools/build-libernt-ps4.sh --prepare-only \
@@ -104,17 +105,17 @@ is deliberately absent. Prepare that base separately:
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.
 
-No PS4 UMD source is injected into `d3d9`, `d3d11` or `d3dumdrt`. The remaining
-graphics hunks in `001-libernt-ps4.patch` are generic DWM/Win32k correctness
-fixes. D3D loader selection, shader metadata, command-list capability and
-runtime callback tables belong to the OS runtime or the standard PS4 UMD DDI,
-not to a PS4-specific patch.
+No PS4 UMD source is injected into `d3d9`, `d3d11` or `d3dumdrt`.
+`001-libernt-ps4.patch` contains no DWM, Win32k or GDI hunks. D3D loader
+selection, shader metadata, command-list capability and runtime callback
+tables belong to the OS runtime or the standard PS4 UMD DDI, not to a
+PS4-specific patch.
 
 The supported residual stack also includes
 `005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4
 user-mode PE files to the kernel-owned Code Integrity catalog when building
-the full image. Composition, DWM, GDI brush and UI tuning patches are not
-required for the PS4 boot contract and are deliberately not applied.
+the full image. DWM, Win32k, GDI and other UI patches are not part of the PS4
+integration and are deliberately not applied.
 
 ## UEFI
 

@@ -59,12 +59,15 @@ license scope inherited from each file.
 
 A hunk may remain in `001-libernt-ps4.patch` only when:
 
-1. the contract belongs to HAL, NTOS, DWM, Win32k or another shared runtime;
+1. the contract belongs to HAL, NTOS or another non-UI shared runtime;
 2. a public SDK DDI cannot express the behavior;
 3. the full output binary cannot be replaced by a standalone module;
 4. an independent regression test demonstrates the system-owned failure;
 5. the hunk is capability- or hardware-gated;
 6. the owning hunk has an explicit removal trigger.
+
+DWM and Win32k/GDI are explicitly outside this exception and must be consumed
+unchanged from the pinned LiberNT source.
 
 Reintroducing a shared hunk requires:
 
