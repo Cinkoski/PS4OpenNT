@@ -15,6 +15,7 @@
 #define MAX_EXIT_DATA   (1ULL << 20)
 #define MAX_DP_SIZE     (1ULL << 20)
 #define MAX_PATH_CHARS  32764            /* one FILEPATH node: 4 + 2 * (32764 + 1) <= 0xFFFF */
+#define MAX_LOAD_OPTIONS (1ULL << 20)
 #define MAX_SECTIONS    96
 #define MAX_SECT_ALIGN  (2ULL << 20)
 #define SIZE_SLACK      (16ULL << 20)    /* SizeOfImage beyond the last section */
@@ -93,6 +94,8 @@ typedef struct image {
     EFI_STATUS exit_status;
     UINTN exit_size;
     CHAR16 *exit_data;
+    UINT32 load_options_size;
+    void *load_options;
     jmp_buf_t jb;
     char name[64];
 } image_t;
@@ -495,6 +498,7 @@ static void free_image(image_t *img)
     image_t **pp = &g_images;
     UINTN n = 0;
 
+    close_protocols_for_agent(img->handle);
     if (img->handle) {
         efi_uninstall_protocol(img->handle, (EFI_GUID *)&gLoadedImageGuid, &img->li);
         efi_uninstall_protocol(img->handle, (EFI_GUID *)&gLoadedImageDpGuid, img->dp);
@@ -504,6 +508,7 @@ static void free_image(image_t *img)
     free_pool(img->dp);
     free_pool(img->file);
     free_pool(img->exit_data);
+    free_pool(img->load_options);
     while (*pp && *pp != img && n++ < MAX_WALK)
         pp = &(*pp)->next;
     if (*pp == img)
@@ -618,6 +623,34 @@ EFI_STATUS EFIAPI efi_load_image(BOOLEAN policy, EFI_HANDLE parent, EFI_DEVICE_P
     DBG("IMG: LoadImage(%u, parent %s, dp %p, src %p, 0x%lx) -> %p %s\n", policy, img_name(parent), dp, src,
         size, !st ? *ih : NULL, st_str(st));
     return st;
+}
+
+EFI_STATUS image_set_load_options(EFI_HANDLE ih, const void *data, UINTN size)
+{
+    image_t *img = find_image(ih);
+    void *copy = NULL;
+
+    if (!img || img->self || img->started)
+        return EFI_INVALID_PARAMETER;
+    if (!size) {
+        free_pool(img->load_options);
+        img->load_options = NULL;
+        img->load_options_size = 0;
+        img->li.LoadOptions = NULL;
+        img->li.LoadOptionsSize = 0;
+        return EFI_SUCCESS;
+    }
+    if (!data || size > MAX_LOAD_OPTIONS || size > 0xFFFFFFFFULL)
+        return EFI_INVALID_PARAMETER;
+    copy = dup_pool(data, size);
+    if (!copy)
+        return EFI_OUT_OF_RESOURCES;
+    free_pool(img->load_options);
+    img->load_options = copy;
+    img->load_options_size = (UINT32)size;
+    img->li.LoadOptions = copy;
+    img->li.LoadOptionsSize = img->load_options_size;
+    return EFI_SUCCESS;
 }
 
 EFI_STATUS EFIAPI efi_start_image(EFI_HANDLE ih, UINTN *exit_size, CHAR16 **exit_data)

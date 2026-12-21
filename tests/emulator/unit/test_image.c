@@ -644,6 +644,8 @@ static void test_params(void)
     UINTN base_pool = unit_pool_outstanding();
     UINT8 pe[F_LEN], dp[64];
     EFI_HANDLE h = NULL;
+    EFI_LOADED_IMAGE_PROTOCOL *li;
+    static const CHAR16 options[] = u"kernel.efi --unit";
 
     build_pe(pe, 10, NULL, 0);
     CHECK_ST(efi_load_image(FALSE, self, NULL, pe, F_LEN, NULL), EFI_INVALID_PARAMETER);
@@ -670,6 +672,18 @@ static void test_params(void)
     CHECK(image_init_self() == self);
     CHECK(li_of(self) && li_of(self)->Revision == 0x1000 && li_of(self)->SystemTable == &g_st);
     CHECK_EQ(unit_pool_outstanding(), base_pool);
+
+    CHECK_ST(load_copy(pe, F_LEN, &h), EFI_SUCCESS);
+    li = li_of(h);
+    CHECK(li != NULL);
+    CHECK_ST(image_set_load_options(h, options, sizeof(options)), EFI_SUCCESS);
+    CHECK_EQ(li->LoadOptionsSize, sizeof(options));
+    CHECK(li->LoadOptions != options && li->LoadOptions != NULL);
+    CHECK(!memcmp(li->LoadOptions, options, sizeof(options)));
+    CHECK_ST(image_set_load_options(h, NULL, 1), EFI_INVALID_PARAMETER);
+    CHECK_ST(image_set_load_options(h, NULL, 0), EFI_SUCCESS);
+    CHECK(li->LoadOptions == NULL && li->LoadOptionsSize == 0);
+    CHECK_ST(efi_unload_image(h), EFI_SUCCESS);
 }
 
 /* One field change on the synthetic PE; returns the LoadImage status (image unloaded). */
