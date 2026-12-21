@@ -151,10 +151,9 @@ typedef GLuint GLdepth;
 #define PS4OGL_CONTEXT_SIGNATURE        '4GsP'
 #define PS4OGL_ICD_ENTRY_COUNT          336
 #define PS4OGL_PIXEL_FORMAT_COUNT       2
-/* Keep the base claim below the incomplete GL 2.x/3.x compatibility contract.
- * Exported extension procedures are not a substitute for mandatory core state. */
-#define PS4OGL_SUPPORTED_MAJOR_VERSION  1
-#define PS4OGL_SUPPORTED_MINOR_VERSION  1
+/* Match the implemented GL 3.3 contract needed by WineD3D's 3.2 core probe. */
+#define PS4OGL_SUPPORTED_MAJOR_VERSION  3
+#define PS4OGL_SUPPORTED_MINOR_VERSION  3
 #define PS4OGL_HW_CHUNK_MAX_VERTS       63u /* 21 tris <= PS4GPU_GFX3D_MAX_VERTICES (64) */
 #define PS4OGL_TARGET_RING_COUNT        3u
 #define PS4OGL_VTX_RING_REGIONS         4u

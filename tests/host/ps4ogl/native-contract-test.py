@@ -63,8 +63,8 @@ assert "Ps4OglQueueSyncPoint(&Point)" in gl3
 assert "Ps4OglGl3CaptureClientArrayBuffer(Pointer" in main
 assert "Ps4OglGl3ResolveClientArray" in gl3
 assert "Ps4OglGl3ResolveElementArray" in gl3
-assert "#define PS4OGL_SUPPORTED_MAJOR_VERSION  1" in main
-assert "#define PS4OGL_SUPPORTED_MINOR_VERSION  1" in main
+assert "#define PS4OGL_SUPPORTED_MAJOR_VERSION  3" in main
+assert "#define PS4OGL_SUPPORTED_MINOR_VERSION  3" in main
 assert "Pending.Flags = 0;" in main
 assert "State->Scissor.Width = (GLsizei)Width;" in read(ogl / "ps4ogl_native.c")
 assert "State->Scissor.Height = (GLsizei)Height;" in read(ogl / "ps4ogl_native.c")
