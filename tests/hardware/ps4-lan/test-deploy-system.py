@@ -39,6 +39,25 @@ def pe(rdata):
     return bytes(image) + rdata
 
 
+class VolumeIdentityTest(unittest.TestCase):
+    def test_accepts_direct_kernel_ntfs3_mount(self):
+        root = Path("/run/media/user/LiberNT")
+        findmnt = json.dumps({
+            "filesystems": [{
+                "target": str(root),
+                "source": "/dev/sdb2",
+                "fstype": "ntfs3",
+                "options": "rw,nosuid,nodev",
+            }]
+        })
+        with patch.object(
+                deploy.subprocess, "check_output",
+                side_effect=(findmnt, "0123456789ABCDEF ntfs sdb part\n")):
+            self.assertEqual(
+                deploy.volume_identity(root, "ssd"),
+                ("0123456789ABCDEF", "sdb"))
+
+
 class DeploymentTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()

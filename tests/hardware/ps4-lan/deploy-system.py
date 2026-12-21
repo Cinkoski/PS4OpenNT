@@ -129,7 +129,9 @@ def volume_identity(root, volume):
          "--output", "TARGET,SOURCE,FSTYPE,OPTIONS"], text=True))
     (entry,) = data["filesystems"]
     require(entry["target"] == str(root) and not entry.get("children")
-            and entry["fstype"] in ({"fuseblk", "ntfs-3g"} if volume == "ssd" else {"vfat"})
+            and entry["fstype"] in (
+                {"fuseblk", "ntfs-3g", "ntfs3"}
+                if volume == "ssd" else {"vfat"})
             and "rw" in entry["options"].split(",") and entry["source"].startswith("/dev/"),
             f"Expected a writable direct {volume} mount without nested mounts: {root}")
     uuid, fstype, parent, kind = subprocess.check_output(
