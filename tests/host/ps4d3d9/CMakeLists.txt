@@ -1,6 +1,6 @@
 # PROJECT:     LiberNT host-native tests
 # LICENSE:     GPL-3.0-or-later
-# PURPOSE:     Native PS4 D3D9 dispatch, policy and shader regressions
+# PURPOSE:     Native PS4 D3D9 portability, policy and shader regressions
 
 set(driver_dir "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d9")
 set(gcn_dir "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11")
@@ -20,7 +20,7 @@ add_test(NAME ps4d3d9.shader COMMAND ps4d3d9_shader_test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME ps4d3d9.dispatch
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dispatch-test.py
+    add_test(NAME ps4d3d9.portability
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/portability-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT})
 endif()

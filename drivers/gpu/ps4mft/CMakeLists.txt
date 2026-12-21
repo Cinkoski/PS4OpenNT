@@ -12,7 +12,7 @@ project(ps4mft C RC)
 include(Ps4OpenNT)
 
 ps4_add_ps4kmt(ps4kmt)
-ps4_add_win32_dll(ps4mft
+ps4_add_win32_dll(ps4mft ENTRYPOINT DllMain
     SOURCES ${PS4MFT_SOURCES}
     IMPORTS mfplat combase oleaut32 msvcrt kernel32 ntdll d3d11
     STATIC mfuuid uuid dxguid wine_dll_register

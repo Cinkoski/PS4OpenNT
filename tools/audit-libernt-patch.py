@@ -62,6 +62,23 @@ def classify(path: str, ps4_added_lines: int) -> tuple[str, str, str, str]:
             "source-map or PS4OpenNT tests",
             "Keep only tests for PS4 behavior or a retained generic LiberNT fix.",
         )
+    if path.startswith("base/system/dwm/"):
+        return (
+            "generic LiberNT bug fix",
+            "LiberNT DWM",
+            "LiberNT base",
+            "Retain generic present-retry and client-publication lifetime fixes.",
+        )
+    if path in (
+        "subsystems/win/win32k/drivers/wddm/d3dkmt_stubs.c",
+        "subsystems/win/win32k/gdi/ntgdi/d3dkmt.c",
+    ):
+        return (
+            "generic LiberNT bug fix",
+            "LiberNT Win32k WDDM",
+            "LiberNT base",
+            "Retain standard D3DKMT query and output-duplication contract fixes.",
+        )
     if path.startswith("media/doc/"):
         return (
             "documentation",

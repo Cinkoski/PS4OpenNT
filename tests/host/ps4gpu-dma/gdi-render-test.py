@@ -30,7 +30,7 @@ if not contiguous or not render:
     raise RuntimeError("Could not extract GDI GPUVA translation")
 
 registration = re.search(
-    r"#if \(REACTOS_WDDM_TARGET_LEVEL >= 2000\).*?"
+    r"#if \(PS4GPU_WDDM_TARGET_LEVEL >= 2000\).*?"
     r"InitData\.DxgkDdiRenderGdi\s*=\s*SoftGpuDdiRenderGdi;",
     softgpu,
     re.DOTALL,
@@ -62,7 +62,7 @@ typedef uint8_t KIRQL;
 #define _Out_
 #define _Out_opt_
 #define CONST const
-#define REACTOS_WDDM_TARGET_LEVEL 3200
+#define PS4GPU_WDDM_TARGET_LEVEL 3200
 #define SOFTGPU_PLATFORM_VIRTUAL_SUBMIT 1
 #define PAGE_SIZE 4096ULL
 #define SOFTGPU_GPUVA_LIMIT (1ULL << 30)

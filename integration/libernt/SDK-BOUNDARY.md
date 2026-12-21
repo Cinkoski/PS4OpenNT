@@ -22,6 +22,21 @@ A normal component must:
 5. avoid `REACTOS_SOURCE_DIR`, in-tree source injection and LiberNT-private
    source paths.
 
+PS4 GPU components additionally have a runtime boundary:
+
+1. user-mode drivers use their own `DllMain` and standard UMD exports
+   (`OpenAdapter`, `OpenAdapter10`, `OpenAdapter10_2`);
+2. they do not load `d3dumdrt.dll`, require host-product checks, or export
+   runtime-selection callbacks consumed by a patched D3D frontend;
+3. the miniport uses the public WDDM DDI and communicates with its own UMD
+   through standard runtime callbacks or a KMD-private escape;
+4. `dxgkrnl.sys`, `dxgmms2.sys`, D3D runtimes and DWM are operating-system
+   components, not part of the PS4 GPU driver contract.
+
+Optional LiberNT build and scheduling extensions are queried through
+`DxgkDdiQueryInterface` and must degrade to `STATUS_NOT_SUPPORTED` without
+changing the standard submission, paging or presentation path.
+
 The shared CMake implementation is in `cmake/Ps4OpenNT.cmake`. LiberNT SDK
 export is performed by `tools/prepare-libernt-sdk.py`; this step requires a
 clean checkout at `LIBERNT_REVISION`.

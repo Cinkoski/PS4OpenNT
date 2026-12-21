@@ -189,25 +189,14 @@ function(ps4_add_console _target)
 endfunction()
 
 function(ps4_add_win32_dll _target)
-    cmake_parse_arguments(_dll "HOSTBOUND" "ENTRYPOINT"
+    cmake_parse_arguments(_dll "" "ENTRYPOINT"
         "SOURCES;IMPORTS;STATIC;LOCAL" ${ARGN})
     if(NOT _dll_ENTRYPOINT)
         set(_dll_ENTRYPOINT DllMainCRTStartup)
     endif()
     add_library(${_target} MODULE ${_dll_SOURCES})
     _ps4_configure_target(${_target} user)
-    if(_dll_HOSTBOUND)
-        target_sources(${_target} PRIVATE
-            "${LIBERNT_SDK_HOSTENTRY_SOURCE}"
-            "${LIBERNT_SDK_HOSTCHECK_SOURCE}")
-        target_compile_definitions(${_target} PRIVATE
-            "LIBERNT_HOST_ENTRY=${_dll_ENTRYPOINT}")
-        if(LIBERNT_SDK_ARCH STREQUAL "i386")
-            set(_dll_ENTRYPOINT "___libernt_host_entry@12")
-        else()
-            set(_dll_ENTRYPOINT __libernt_host_entry)
-        endif()
-    elseif(LIBERNT_SDK_ARCH STREQUAL "i386")
+    if(LIBERNT_SDK_ARCH STREQUAL "i386")
         set(_dll_ENTRYPOINT "_${_dll_ENTRYPOINT}@12")
     endif()
     if(LIBERNT_SDK_ARCH STREQUAL "i386")
@@ -305,10 +294,14 @@ function(ps4_add_softgpu_engine _target)
             "${_softgpu_dir}/wddm2.c"
         DEFINITIONS
             ${_softgpu_DEFINITIONS}
+            PS4GPU_WDDM_TARGET_LEVEL=3200
+            PS4GPU_WDDM_DDI_VERSION=0x11007
             REACTOS_WDDM_TARGET_LEVEL=3200
             REACTOS_WDDM_TARGET_INTERFACE_VERSION=0x11007)
     target_compile_definitions(${_target} PUBLIC
         ${_softgpu_DEFINITIONS}
+        PS4GPU_WDDM_TARGET_LEVEL=3200
+        PS4GPU_WDDM_DDI_VERSION=0x11007
         REACTOS_WDDM_TARGET_LEVEL=3200
         REACTOS_WDDM_TARGET_INTERFACE_VERSION=0x11007)
     target_include_directories(${_target} PUBLIC "${_softgpu_dir}")

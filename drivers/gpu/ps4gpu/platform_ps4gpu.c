@@ -57,7 +57,7 @@
 #define PS4GPU_VBLANK_MIN_PERIOD_US     4000ULL
 #define PS4GPU_VBLANK_MAX_PERIOD_US     50000ULL
 
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 typedef struct _PS4_WDDM_TABLE_TRACKING
 {
     ULONG SlotCount;
@@ -127,7 +127,7 @@ typedef struct _PS4GPU_CONTEXT
     PS4_WDDM_DMA_STATE  WddmDma;
     BOOLEAN             StartupDmaQuarantined;
     BOOLEAN             GfxResetProbeArmed;
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     PS4_WDDM_TABLE_TRACKING *NativeTableTracking; /* Protected by Hw.Gmc.AllocLock. */
 #endif
     PS4_UVD_BOOT_BUFFERS UvdBoot;
@@ -154,7 +154,7 @@ typedef struct _PS4GPU_CONTEXT
     PS4_DCE8_MODE       Modes[SOFTGPU_MAX_DISPLAY_MODES];
 } PS4GPU_CONTEXT, *PPS4GPU_CONTEXT;
 
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 static NTSTATUS
 Ps4GpuCreateNativeTableTracking(
     _Inout_ PPS4GPU_CONTEXT Context,
@@ -1337,7 +1337,7 @@ Ps4GpuCleanupContext(
     }
 
     Ps4WddmDmaReleaseVidMmTransfer(&Context->WddmDma);
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     if (Context->NativeTableTracking != NULL)
         ExFreePoolWithTag(Context->NativeTableTracking, PS4GPU_TAG);
 #endif
@@ -3384,7 +3384,7 @@ SoftGpuPlatformStartScanout(
             Device->LocalMemoryPhysical = Physical;
             Device->LocalMemorySize = (SIZE_T)Range->Size;
             Device->LocalMemory = Mapping;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
             if (GfxResetProbe == 0)
                 GpuVaProbe = Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"WddmGpuVaProbe", 22);
             if (!Ps4GpuCanPublishVramAfterGpuVaProbe(Device, GpuVaProbe))
@@ -3612,7 +3612,7 @@ SoftGpuPlatformQueryInterface(
     return STATUS_SUCCESS;
 }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 SIZE_T
 SoftGpuPlatformGetRootPageTableSize(
     _Inout_ DXGKARG_GETROOTPAGETABLESIZE *Args)

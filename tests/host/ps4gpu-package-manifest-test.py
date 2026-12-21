@@ -38,8 +38,8 @@ with tempfile.TemporaryDirectory() as directory:
     )
     (repo / "sdk/include/ps4/ps4gpu_model.h").write_text(
         "#define PS4GPU_CORE_MODEL_ABI_VERSION 1u\n"
-        "#define PS4GPU_CORE_LIBERNT_WDDM_LEVEL 3200u\n"
-        "#define PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION 0x11007u\n"
+        "#define PS4GPU_CORE_WDDM_LEVEL 3200u\n"
+        "#define PS4GPU_CORE_WDDM_DDI_VERSION 0x11007u\n"
     )
 
     records = []

@@ -22,8 +22,13 @@ threading = re.search(
 )
 if not threading:
     raise RuntimeError("D3D11 threading capability is missing")
-if not re.search(r"caps->DriverCommandLists\s*=\s*TRUE", threading.group()):
-    raise RuntimeError("runtime command-list support is not advertised")
+if not re.search(
+    r"caps->DriverCommandLists\s*=\s*!!\(threading_caps.*?"
+    r"D3D11DDICAPS_COMMANDLISTS_BUILD_2",
+    threading.group(),
+    re.MULTILINE | re.DOTALL,
+):
+    raise RuntimeError("runtime command-list support ignores the UMD capability")
 if not re.search(r"caps->DriverConcurrentCreates\s*=\s*!!", threading.group()):
     raise RuntimeError("concurrent-create capability lost its UMD gating")
 
@@ -93,4 +98,4 @@ for marker in (
     if marker not in probe:
         print(f"NOTE: hardware pixel qualification marker is missing: {marker}")
 
-print("PASS: native D3D11 deferred contexts own, record, validate and execute command lists")
+print("PASS: native D3D11 deferred contexts follow the advertised UMD command-list capability")

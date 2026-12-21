@@ -40,7 +40,7 @@
 #pragma once
 
 /* ---- WDDM DDI interface version: WDDM 3.2 ------------------------------- *
- * The LiberNT CMake target passes -DDXGKDDI_INTERFACE_VERSION=0x11007; default it here
+ * The PS4OpenNT CMake target passes -DDXGKDDI_INTERFACE_VERSION=0x11007; default it here
  * defensively so the WDDM2 DRIVER_INITIALIZATION_DATA / DXGKARG_* fields are
  * visible even if the command-line define is ever dropped. */
 #ifndef DXGKDDI_INTERFACE_VERSION
@@ -52,8 +52,18 @@
  * through this driver's CMake target.  The target overrides this with the
  * selected menuconfig level.
  */
+#ifndef PS4GPU_WDDM_TARGET_LEVEL
+#define PS4GPU_WDDM_TARGET_LEVEL 3200
+#endif
+#ifndef PS4GPU_WDDM_DDI_VERSION
+#define PS4GPU_WDDM_DDI_VERSION 0x11007
+#endif
+
 #ifndef REACTOS_WDDM_TARGET_LEVEL
-#define REACTOS_WDDM_TARGET_LEVEL 3200
+#define REACTOS_WDDM_TARGET_LEVEL PS4GPU_WDDM_TARGET_LEVEL
+#endif
+#ifndef REACTOS_WDDM_TARGET_INTERFACE_VERSION
+#define REACTOS_WDDM_TARGET_INTERFACE_VERSION PS4GPU_WDDM_DDI_VERSION
 #endif
 
 /* ---- Kernel / WDM headers ---------------------------------------------- */
@@ -71,7 +81,7 @@
  * argument struct, the WDDM2 DDI typedefs and the DxgkInitialize prototype.
  * It is the same header dxgkrnl is built against, guaranteeing matching ABI. */
 #include <dispmprt.h>
-#include <libernt/rddm/rxgkpresent.h>
+#include <ps4/rxgkpresent.h>
 
 /* ---- Debug helpers ------------------------------------------------------- */
 #define NDEBUG
@@ -379,7 +389,7 @@ typedef struct _SOFTGPU_DEVICE
     KSPIN_LOCK          FenceLock;
     volatile LONG       Stopped;
     volatile LONG       Resetting;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     LIST_ENTRY          ProcessList; /* Protected by FenceLock. */
 #endif
 
@@ -399,10 +409,10 @@ typedef struct _SOFTGPU_DEVICE
      * to DxgkDdiStartDevice (full WDDM2 dispmprt.h layout).
      */
     DXGK_INTERFACE      DxgkInterface;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
     BOOLEAN             KmdSignalCpuEventEnabled;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
     /*
      * A successful feature-interface query owns one reference until the
      * consumer calls InterfaceDereference. StopDevice closes the admission
@@ -559,7 +569,7 @@ SoftGpuPlatformQueryInterface(
     _Inout_ PQUERY_INTERFACE QueryInterface);
 #endif
 
-#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 SIZE_T
 SoftGpuPlatformGetRootPageTableSize(
     _Inout_ DXGKARG_GETROOTPAGETABLESIZE *Args);
@@ -855,7 +865,7 @@ typedef struct _SOFTGPU_PROCESS
     SOFTGPU_GPUVA_ROOT  Root;
 } SOFTGPU_PROCESS, *PSOFTGPU_PROCESS;
 
-#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 VOID
 SoftGpuPlatformReleaseProcessPageTables(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -922,7 +932,7 @@ SoftGpuPlatformDestroyDevice(
     _Inout_ PSOFTGPU_KMD_DEVICE KmdDevice);
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
 #define SOFTGPU_CPU_EVENT_MAGIC 0x45434753UL /* 'SGCE' */
 
 typedef struct _SOFTGPU_CPU_EVENT
@@ -1003,7 +1013,7 @@ APIENTRY
 SoftGpuDdiDestroyDevice(
     _In_ PVOID MiniportDeviceContext);
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
 NTSTATUS
 APIENTRY
 SoftGpuDdiCreateCpuEvent(
@@ -1017,7 +1027,7 @@ SoftGpuDdiDestroyCpuEvent(
     _In_ HANDLE KmdCpuEvent);
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000) || \
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000) || \
     defined(SOFTGPU_PLATFORM_PRIVATE_ESCAPE)
 NTSTATUS
 APIENTRY
@@ -1134,7 +1144,7 @@ SoftGpuDdiControlInterrupt(
     _In_ CONST DXGK_INTERRUPT_TYPE InterruptType,
     _In_ BOOLEAN                   EnableInterrupt);
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1300)
 NTSTATUS
 APIENTRY
 SoftGpuDdiControlInterrupt2(
@@ -1142,7 +1152,7 @@ SoftGpuDdiControlInterrupt2(
     _In_ CONST DXGKARG_CONTROLINTERRUPT2 InterruptControl);
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2600)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2600)
 NTSTATUS
 APIENTRY
 SoftGpuDdiCollectDiagnosticInfo(
@@ -1150,7 +1160,7 @@ SoftGpuDdiCollectDiagnosticInfo(
     INOUT_PDXGKARG_COLLECTDIAGNOSTICINFO CollectDiagnosticInfo);
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2700)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2700)
 NTSTATUS
 APIENTRY
 SoftGpuDdiControlInterrupt3(
@@ -1223,7 +1233,7 @@ SoftGpuDdiPresent(
     _In_    PVOID            hContext,
     _Inout_ DXGKARG_PRESENT *pPresent);
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000) && \
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000) && \
     defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
 NTSTATUS
 APIENTRY
@@ -1354,7 +1364,7 @@ APIENTRY
 SoftGpuDdiDestroyContext(
     _In_ PVOID MiniportDeviceContext);
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2100)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2100)
 NTSTATUS
 APIENTRY
 SoftGpuDdiValidateUpdateAllocationProperty(
@@ -1404,7 +1414,7 @@ SoftGpuDdiCommitVidPn(
     _In_ PVOID                      MiniportDeviceContext,
     _In_ CONST DXGKARG_COMMITVIDPN *CommitVidPn);
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2300)
 NTSTATUS
 APIENTRY
 SoftGpuDdiSetTimingsFromVidPn(

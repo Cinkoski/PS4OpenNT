@@ -1465,6 +1465,45 @@ Ps4GcnReadLinkageSignature(const uint8_t *Chunk, uint32_t Size, uint32_t Tag,
     return 0;
 }
 
+int
+Ps4GcnReadDxbcLinkageSignature(const uint8_t *Dxbc, uint32_t Size,
+                               PS4_GCN_STAGE Stage,
+                               PS4_GCN_LINKAGE_SIGNATURE *Out)
+{
+    uint32_t ChunkCount, ChunkTableEnd, ContainerSize, Index;
+
+    Out->Valid = Out->Count = 0u;
+    if (Dxbc == NULL || Size < 36u || read_u32_le(Dxbc) != FOURCC_DXBC)
+        return -1;
+    ContainerSize = read_u32_le(Dxbc + 24u);
+    ChunkCount = read_u32_le(Dxbc + 28u);
+    if (ContainerSize < 36u || ContainerSize > Size ||
+        ChunkCount > (ContainerSize - 32u) / 4u)
+        return -1;
+    ChunkTableEnd = 32u + ChunkCount * 4u;
+    for (Index = 0; Index < ChunkCount; ++Index)
+    {
+        uint32_t ChunkOffset = read_u32_le(Dxbc + 32u + Index * 4u);
+        uint32_t ChunkSize, Tag;
+
+        if (ChunkOffset < ChunkTableEnd || ChunkOffset > ContainerSize - 8u)
+            return -1;
+        Tag = read_u32_le(Dxbc + ChunkOffset);
+        ChunkSize = read_u32_le(Dxbc + ChunkOffset + 4u);
+        if (ChunkSize > ContainerSize - ChunkOffset - 8u)
+            return -1;
+        if (Stage == PS4_GCN_STAGE_VS ?
+            Tag != FOURCC_OSGN && Tag != FOURCC_OSG5 && Tag != FOURCC_OSG1 :
+            Stage != PS4_GCN_STAGE_PS || (Tag != FOURCC_ISGN && Tag != FOURCC_ISG1))
+            continue;
+        if (!Ps4GcnReadLinkageSignature(
+                Dxbc + ChunkOffset + 8u, ChunkSize, Tag, Stage, Out))
+            return 0;
+    }
+    Out->Valid = Out->Count = 0u;
+    return -1;
+}
+
 static const PS4_GCN_LINKAGE_ENTRY *
 find_linkage_output(const PS4_GCN_LINKAGE_SIGNATURE *Vs, const PS4_GCN_LINKAGE_ENTRY *Input)
 {

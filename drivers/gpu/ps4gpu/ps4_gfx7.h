@@ -149,7 +149,7 @@ Ps4Gfx7SubmitIb(
     _In_ ULONG Vmid,
     _Out_ PULONGLONG OutFence);
 
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 NTSTATUS
 Ps4Gfx7ProbeCopyIb(
     _Inout_ PPS4_GFX7_STATE Gfx,

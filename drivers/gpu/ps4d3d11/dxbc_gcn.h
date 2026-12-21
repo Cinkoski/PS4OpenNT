@@ -254,6 +254,9 @@ typedef struct _PS4_GCN_LINKAGE_SIGNATURE
 
 int Ps4GcnReadLinkageSignature(const uint8_t *Chunk, uint32_t Size, uint32_t Tag,
                               PS4_GCN_STAGE Stage, PS4_GCN_LINKAGE_SIGNATURE *Out);
+int Ps4GcnReadDxbcLinkageSignature(const uint8_t *Dxbc, uint32_t Size,
+                                  PS4_GCN_STAGE Stage,
+                                  PS4_GCN_LINKAGE_SIGNATURE *Out);
 typedef enum _PS4_GCN_COMPONENT_LINKAGE_RESULT
 {
     PS4_GCN_COMPONENT_LINKAGE_LEGACY,

@@ -1083,7 +1083,7 @@ typedef struct _PS4_3D_DRAW_AUTO_DRAW
 /* ============================================================================
  * Main WDDM 3D Command Record (Fixed size, all address fields 8-byte aligned)
  *
- * Fits comfortably inside d3dumdrt's 64 KiB command buffer (multiple draws per
+ * Fits comfortably inside the runtime's 64 KiB command buffer (multiple draws per
  * pfnRenderCb submission!).
  * ============================================================================ */
 

@@ -48,9 +48,9 @@ def repository_metadata(root: Path) -> dict[str, str]:
     model = (root / "sdk/include/ps4/ps4gpu_model.h").read_text()
     return {
         "libernt_revision": pin,
-        "wddm_level": require_define(model, "PS4GPU_CORE_LIBERNT_WDDM_LEVEL"),
+        "wddm_level": require_define(model, "PS4GPU_CORE_WDDM_LEVEL"),
         "wddm_ddi_version": require_define(
-            model, "PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION"
+            model, "PS4GPU_CORE_WDDM_DDI_VERSION"
         ),
         "model_abi_version": require_define(model, "PS4GPU_CORE_MODEL_ABI_VERSION"),
     }

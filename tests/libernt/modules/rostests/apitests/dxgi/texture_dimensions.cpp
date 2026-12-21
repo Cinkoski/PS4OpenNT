@@ -6138,7 +6138,7 @@ START_TEST(multisample)
     const DXGI_FORMAT formats[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
     const UINT sample_counts[] = {4, 8};
     WCHAR opt_in[2];
-    const bool experimental_rtv = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", opt_in,
+    const bool experimental_rtv = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", opt_in,
         ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
     const bool require_msaa = GetEnvironmentVariableW(L"LIBERNT_TEST_PS4_MSAA_UNORM8", opt_in,
         ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
@@ -6240,7 +6240,7 @@ START_TEST(multisample_rtv_copy)
     RunFeatureLevel11Test([](ID3D11Device *device, ID3D11DeviceContext *context)
     {
         WCHAR opt_in[2];
-        const bool experimental = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", opt_in,
+        const bool experimental = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", opt_in,
             ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
         const UINT sample_counts[] = {4, 8};
         const DXGI_FORMAT formats[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
@@ -6376,7 +6376,7 @@ START_TEST(multisample_rtv_array)
             const UINT sample_counts[] = {4, 8};
             const DXGI_FORMAT formats[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
             WCHAR opt_in[2];
-            const bool experimental = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", opt_in,
+            const bool experimental = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", opt_in,
                 ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
             for (auto format : formats)
             for (UINT samples : sample_counts)
@@ -6639,7 +6639,7 @@ static void RunMultisampleDepthTargets(ID3D11Device *device, ID3D11DeviceContext
         const DXGI_FORMAT formats[] = {DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT};
         const UINT sample_counts[] = {4, 8};
         WCHAR opt_in[2];
-        const bool experimental = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", opt_in,
+        const bool experimental = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", opt_in,
             ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
         for (UINT samples : sample_counts)
         {
@@ -7006,7 +7006,7 @@ START_TEST(multisample_dsv_load)
     {
         const UINT counts[] = {4, 8};
         WCHAR enable[2];
-        const bool experimental = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", enable,
+        const bool experimental = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", enable,
             ARRAYSIZE(enable)) == 1 && enable[0] == L'1';
         UINT caps = 0;
         HRESULT hr = device->CheckFormatSupport(DXGI_FORMAT_R32_FLOAT, &caps);
@@ -7154,7 +7154,7 @@ START_TEST(multisample_packed_color)
             DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_FLOAT};
         const UINT sample_counts[] = {4, 8};
         WCHAR opt_in[2];
-        const bool experimental = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA", opt_in,
+        const bool experimental = GetEnvironmentVariableW(L"PS4_D3D11_MSAA", opt_in,
             ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
         for (auto format : formats)
         for (UINT samples : sample_counts)
@@ -7249,9 +7249,9 @@ static void CheckTypedSrgbResolve(ID3D11Device *device, ID3D11DeviceContext *con
 START_TEST(multisample_typed_color)
 {
     WCHAR opt_in[2];
-    const bool required = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_COLOR_FORMAT_TEST", opt_in,
+    const bool required = GetEnvironmentVariableW(L"PS4_D3D11_MSAA_COLOR_FORMAT_TEST", opt_in,
         ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
-    const bool integer_required = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_INTEGER_FORMAT_TEST", opt_in,
+    const bool integer_required = GetEnvironmentVariableW(L"PS4_D3D11_MSAA_INTEGER_FORMAT_TEST", opt_in,
         ARRAYSIZE(opt_in)) == 1 && opt_in[0] == L'1';
     bool ran = false;
     RunFeatureLevel11Test([&](ID3D11Device *device, ID3D11DeviceContext *context)

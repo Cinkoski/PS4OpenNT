@@ -10,7 +10,7 @@ project(ps4d3d11 C RC)
 include(Ps4OpenNT)
 
 ps4_add_ps4kmt(ps4kmt)
-ps4_add_win32_dll(ps4d3d11 HOSTBOUND ENTRYPOINT DllMain
+ps4_add_win32_dll(ps4d3d11 ENTRYPOINT DllMain
     SOURCES ps4d3d11.c dxbc_gcn.c ps4d3d11.rc
     IMPORTS msvcrt kernel32 ntdll
     LOCAL ps4kmt)

@@ -4160,7 +4160,7 @@ Exit:
     return Status;
 }
 
-#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if defined(PS4GPU_ENABLE_VIDMM_VRAM) && (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
 static VOID
 Ps4Gfx7LogProbeFrontend(
     _In_ PPS4_GMC7_STATE Gmc,

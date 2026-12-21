@@ -992,7 +992,7 @@ static void RunQuerySuite(QuerySuite Suite)
     HRESULT Hr;
     WCHAR Enable[2];
     const bool RequireGpu = Suite == QuerySuite::Ordering &&
-        GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_TIMESTAMP", Enable, ARRAYSIZE(Enable)) == 1 &&
+        GetEnvironmentVariableW(L"PS4_D3D11_TIMESTAMP", Enable, ARRAYSIZE(Enable)) == 1 &&
         Enable[0] == L'1';
 
     if (!Module)

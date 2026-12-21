@@ -41,10 +41,10 @@ int main(void)
     SIZE_T StoredSize = 0;
 
     assert(Ps4GpuCoreGetBuildTarget(&BuildTarget));
-    assert(BuildTarget.WddmLevel == PS4GPU_CORE_LIBERNT_WDDM_LEVEL);
+    assert(BuildTarget.WddmLevel == PS4GPU_CORE_WDDM_LEVEL);
     assert(BuildTarget.WddmDdiVersion ==
-           PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION);
-    assert(BuildTarget.AdapterKind == PS4GPU_CORE_ADAPTER_LIBERNT);
+           PS4GPU_CORE_WDDM_DDI_VERSION);
+    assert(BuildTarget.AdapterKind == PS4GPU_CORE_ADAPTER_WDDM);
     assert((BuildTarget.ClientArchMask & PS4GPU_CORE_CLIENT_ARCH_AMD64) != 0);
     assert((BuildTarget.ClientArchMask &
             PS4GPU_CORE_CLIENT_ARCH_I386_WOW64) != 0);

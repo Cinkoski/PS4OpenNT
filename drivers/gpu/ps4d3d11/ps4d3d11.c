@@ -13,7 +13,6 @@
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 #include <ps4/ps4gpu_uapi.h>
-#include <ps4/ps4d3d11_linkage.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -5350,17 +5349,12 @@ Ps4InitShaderBytecode(
     Shader->CodeDwords = Dwords;
 
     Ps4CopySignatures(pSignatures, Shader);
-}
-
-VOID APIENTRY
-Ps4D3d11SetLinkageSignatureV1(D3D10DDI_HSHADER hShader, UINT Tag, const BYTE *Data, UINT Size)
-{
-    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-
-    if (Shader == NULL || !Shader->IsSupportedStage || Shader->CodeCopy == NULL)
-        return;
-    if (Ps4GcnReadLinkageSignature(Data, Size, Tag, Shader->Stage, &Shader->LinkageSignature) != 0)
-        OutputDebugStringA("ps4d3d11: incomplete shader linkage signature, using register linkage\n");
+    if (pCode[0] == 0x43425844U)
+        (VOID)Ps4GcnReadDxbcLinkageSignature(
+            (const uint8_t *)pCode,
+            (uint32_t)(Dwords * sizeof(UINT)),
+            Stage,
+            &Shader->LinkageSignature);
 }
 
 static VOID APIENTRY
@@ -11016,7 +11010,7 @@ Ps4DxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pRotate
 
     /*
      * Left-rotate backing identities: res[i] <- old res[(i + 1) % N], matching
-     * D3DUmdRtRotateResourceIdentities in d3dumdrt.c. hRTResource stays bound
+     * The runtime rotate-identity callback keeps hRTResource bound
      * to each wrapper while its underlying WDDM allocation rotates.
      */
     FirstRes = (PS4_D3D11_RESOURCE *)(ULONG_PTR)pRotateData->pResources[0];
@@ -12472,28 +12466,28 @@ Ps4CreateDevice(
                 WCHAR Enable[2];
                 Dev->HasPrivateGsSo =
                     Dev->HasPrivateSoSlots && Dev->HasPrivateGeometryGs &&
-                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_GS_SO", Enable, ARRAYSIZE(Enable)) ==
+                    GetEnvironmentVariableW(L"PS4_D3D11_GS_SO", Enable, ARRAYSIZE(Enable)) ==
                         1U && Enable[0] == L'1';
                 Dev->HasPrivateDrawAuto =
                     Dev->HasPrivateSo &&
-                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_DRAW_AUTO", Enable, ARRAYSIZE(Enable)) ==
+                    GetEnvironmentVariableW(L"PS4_D3D11_DRAW_AUTO", Enable, ARRAYSIZE(Enable)) ==
                         1U && Enable[0] == L'1';
             }
             Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
             if (!IsD3D10 && (Info.Header.Reserved & MsaaCaps) == MsaaCaps)
             {
                 WCHAR Enable[2];
-                const BOOL ExperimentalMsaa = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA",
+                const BOOL ExperimentalMsaa = GetEnvironmentVariableW(L"PS4_D3D11_MSAA",
                     Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
                 Dev->HasMsaaRgba8 = TRUE;
                 Dev->HasMsaaBgra8 = (Info.Header.Reserved & PS4GPU_INFO_MSAA_BGRA8) != 0;
                 Dev->HasExperimentalMsaaSrgb = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_SRGB) != 0 &&
-                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_SRGB", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    GetEnvironmentVariableW(L"PS4_D3D11_MSAA_SRGB", Enable, ARRAYSIZE(Enable)) == 1U &&
                     Enable[0] == L'1';
                 Dev->HasExperimentalMsaaInteger = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_INTEGER) != 0 &&
-                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_MSAA_INTEGER", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    GetEnvironmentVariableW(L"PS4_D3D11_MSAA_INTEGER", Enable, ARRAYSIZE(Enable)) == 1U &&
                     Enable[0] == L'1';
                 Dev->HasExperimentalMsaaPackedColor = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_PACKED_COLOR) != 0;
@@ -12525,7 +12519,7 @@ Ps4CreateDevice(
             if (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_DRAW_DISPATCH)
             {
                 WCHAR Enable[2];
-                Dev->HasGpuPredication = GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_PREDICATION",
+                Dev->HasGpuPredication = GetEnvironmentVariableW(L"PS4_D3D11_PREDICATION",
                     Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
                 Dev->HasGpuPredicatedClear = Dev->HasGpuPredication &&
                     (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_CLEAR) != 0;
@@ -12540,7 +12534,7 @@ Ps4CreateDevice(
                 Dev->HasPrivateTessTri =
                     !IsD3D10 &&
                     (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_TESS_TRI) != 0 &&
-                    GetEnvironmentVariableW(L"LIBERNT_PS4_D3D11_TESS_TRI", Enable, ARRAYSIZE(Enable)) == 1U &&
+                    GetEnvironmentVariableW(L"PS4_D3D11_TESS_TRI", Enable, ARRAYSIZE(Enable)) == 1U &&
                     Enable[0] == L'1';
             }
         }

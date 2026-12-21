@@ -24,6 +24,15 @@
 #define PS4MFT_BACKEND_NONE     0UL
 #define PS4MFT_BACKEND_HARDWARE 1UL
 
+BOOL WINAPI
+DllMain(HINSTANCE Instance, DWORD Reason, LPVOID Reserved)
+{
+    (void)Reserved;
+    if (Reason == DLL_PROCESS_ATTACH)
+        DisableThreadLibraryCalls(Instance);
+    return TRUE;
+}
+
 static const CLSID CLSID_Ps4H264DecoderMFT =
     {0x829b9f63, 0x4b6d, 0x4c0b, {0x95, 0x87, 0x6e, 0xea, 0x8a, 0x6e, 0x94, 0x11}};
 static const CLSID CLSID_Ps4H264EncoderMFT =

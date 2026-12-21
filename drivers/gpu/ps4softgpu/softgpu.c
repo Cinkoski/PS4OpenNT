@@ -76,11 +76,11 @@
 #define DXGKDDI_INTERFACE_VERSION_WDDM3_2 0x11007
 #endif
 
-#ifndef REACTOS_WDDM_TARGET_LEVEL
-#define REACTOS_WDDM_TARGET_LEVEL 3200
+#ifndef PS4GPU_WDDM_TARGET_LEVEL
+#define PS4GPU_WDDM_TARGET_LEVEL 3200
 #endif
-#ifndef REACTOS_WDDM_TARGET_INTERFACE_VERSION
-#define REACTOS_WDDM_TARGET_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM3_2
+#ifndef PS4GPU_WDDM_DDI_VERSION
+#define PS4GPU_WDDM_DDI_VERSION DXGKDDI_INTERFACE_VERSION_WDDM3_2
 #endif
 
 /*
@@ -90,65 +90,65 @@
  * Optional feature families remain independently negotiated and may be
  * disabled even when their declaration tail is present.
  */
-#if (REACTOS_WDDM_TARGET_LEVEL < 2000)
-#define SOFTGPU_DECLARED_INTERFACE_VERSION REACTOS_WDDM_TARGET_INTERFACE_VERSION
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2100)
+#if (PS4GPU_WDDM_TARGET_LEVEL < 2000)
+#define SOFTGPU_DECLARED_INTERFACE_VERSION PS4GPU_WDDM_DDI_VERSION
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2100)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_0
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2200)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2200)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_1
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2300)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2300)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_2
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2400)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2400)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_3
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2500)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2500)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_4
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2600)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2600)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_5
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2700)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2700)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_6
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2800)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2800)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_7
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2900)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2900)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_8
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3000)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3000)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM2_9
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3100)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3100)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM3_0
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3200)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3200)
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM3_1
 #else
 #define SOFTGPU_DECLARED_INTERFACE_VERSION DXGKDDI_INTERFACE_VERSION_WDDM3_2
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL < 1200)
+#if (PS4GPU_WDDM_TARGET_LEVEL < 1200)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv1_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 1300)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 1300)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv1_2_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2000)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2000)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv1_3_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2100)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2100)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2200)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2200)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_1_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2300)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2300)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_2_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2400)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2400)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_3_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2500)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2500)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_4_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2600)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2600)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_5_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2700)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2700)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_6_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2800)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2800)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_7_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 2900)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 2900)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_8_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3000)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3000)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv2_9_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3100)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3100)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv3_0_ENUM
-#elif (REACTOS_WDDM_TARGET_LEVEL < 3200)
+#elif (PS4GPU_WDDM_TARGET_LEVEL < 3200)
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv3_1_ENUM
 #else
 #define SOFTGPU_DECLARED_WDDM_VERSION DXGKDDI_WDDMv3_2_ENUM
@@ -435,7 +435,7 @@ DriverEntry(
     InitData.DxgkDdiQueryChildRelations             = SoftGpuDdiQueryChildRelations;
     InitData.DxgkDdiQueryChildStatus                = SoftGpuDdiQueryChildStatus;
     InitData.DxgkDdiQueryDeviceDescriptor           = SoftGpuDdiQueryDeviceDescriptor;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1300)
     InitData.DxgkDdiGetNodeMetadata                 = SoftGpuDdiGetNodeMetadata;
 #endif
 
@@ -463,7 +463,7 @@ DriverEntry(
     InitData.DxgkDdiSubmitCommand                   = SoftGpuDdiSubmitCommand;
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
     InitData.DxgkDdiPreemptCommand                  = SoftGpuDdiPreemptCommand;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1200)
     InitData.DxgkDdiQueryDependentEngineGroup       = SoftGpuDdiQueryDependentEngineGroup;
     InitData.DxgkDdiQueryEngineStatus               = SoftGpuDdiQueryEngineStatus;
     InitData.DxgkDdiResetEngine                     = SoftGpuDdiResetEngine;
@@ -513,14 +513,14 @@ DriverEntry(
 
     /* --- Interrupt control ----------------------------------------------- */
     InitData.DxgkDdiControlInterrupt                = SoftGpuDdiControlInterrupt;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1300)
     InitData.DxgkDdiControlInterrupt2               = SoftGpuDdiControlInterrupt2;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2600)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2600)
     InitData.DxgkDdiCollectDiagnosticInfo           =
         SoftGpuDdiCollectDiagnosticInfo;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2700)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2700)
     InitData.DxgkDdiControlInterrupt3               = SoftGpuDdiControlInterrupt3;
 #endif
 
@@ -537,7 +537,7 @@ DriverEntry(
      * periodic-frame, MPO, post-composition, or advanced display-control
      * features, so their callbacks remain NULL and their capability bits zero.
      */
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     InitData.DxgkDdiCreateProcess                   = SoftGpuDdiCreateProcess;
     InitData.DxgkDdiDestroyProcess                  = SoftGpuDdiDestroyProcess;
     InitData.DxgkDdiGetRootPageTableSize            = SoftGpuDdiGetRootPageTableSize;
@@ -546,23 +546,23 @@ DriverEntry(
     InitData.DxgkDdiUnmapCpuHostAperture           = SoftGpuDdiUnmapCpuHostAperture;
     InitData.DxgkDdiSubmitCommandVirtual           = SoftGpuDdiSubmitCommandVirtual;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000) && \
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000) && \
     defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
     InitData.DxgkDdiRenderGdi                       = SoftGpuDdiRenderGdi;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2100)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2100)
     InitData.DxgkDdiValidateUpdateAllocationProperty =
         SoftGpuDdiValidateUpdateAllocationProperty;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2300)
     InitData.DxgkDdiSetTimingsFromVidPn =
         SoftGpuDdiSetTimingsFromVidPn;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000) || \
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000) || \
     defined(SOFTGPU_PLATFORM_PRIVATE_ESCAPE)
     InitData.DxgkDdiEscape                         = SoftGpuDdiEscape;
 #endif
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
     InitData.DxgkDdiCreateCpuEvent                 =
         SoftGpuDdiCreateCpuEvent;
     InitData.DxgkDdiDestroyCpuEvent                =
@@ -641,14 +641,14 @@ SoftGpuDdiAddDevice(
     Device->PhysicalDeviceObject = PhysicalDeviceObject;
 
     KeInitializeSpinLock(&Device->FenceLock);
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     InitializeListHead(&Device->ProcessList);
 #endif
     KeInitializeSpinLock(&Device->ShadowPresentInterfaceLock);
     KeInitializeEvent(&Device->ShadowPresentInterfaceZeroEvent,
                       NotificationEvent,
                       TRUE);
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
     KeInitializeEvent(&Device->FeatureInterfaceZeroEvent,
                       NotificationEvent,
                       TRUE);
@@ -735,7 +735,7 @@ SoftGpuShadowPresentInterfaceDereference(
     KeReleaseSpinLock(&Device->ShadowPresentInterfaceLock, OldIrql);
 }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
 static const GUID SoftGpuWddmFeatureInterfaceGuid =
 {
     0x94bb3993, 0xc6c3, 0x4da7,
@@ -958,7 +958,7 @@ SoftGpuDdiQueryInterface(
         return STATUS_SUCCESS;
     }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
     if (RtlEqualMemory(QueryInterface->InterfaceType,
                        &SoftGpuWddmFeatureInterfaceGuid,
                        sizeof(SoftGpuWddmFeatureInterfaceGuid)))
@@ -1366,7 +1366,7 @@ SoftGpuStartDevice(
         goto CleanupStart;
 
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
     {
         BOOLEAN FeatureStateResolved = FALSE;
 
@@ -1378,7 +1378,7 @@ SoftGpuStartDevice(
                     sizeof(DxgkInterface->DxgkCbSignalEvent) &&
             DxgkInterface->DxgkCbSignalEvent != NULL)
         {
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
             InterlockedExchange(
                 &Device->FeatureNegotiationActive, 1);
             if (DxgkInterface->Size >=
@@ -1439,7 +1439,7 @@ SoftGpuStartDevice(
                 &Device->FeatureNegotiationActive, 0);
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL < 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL < 3200)
             if (!FeatureStateResolved &&
                 DxgkInterface->Size >=
                     FIELD_OFFSET(DXGK_INTERFACE,
@@ -1613,7 +1613,7 @@ SoftGpuDdiStopDevice(
      * closed, remove queued work and wait for any running callback to return. */
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
     Device->Stopped = 1;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
     Device->FeatureNegotiationActive = 0;
 #endif
     KeReleaseSpinLock(&Device->FenceLock, OldIrql);
@@ -1667,7 +1667,7 @@ SoftGpuDdiStopDevice(
     Status = SoftGpuPlatformStopScanout(Device);
     if (Status != STATUS_SUCCESS)
         return NT_SUCCESS(Status) ? STATUS_DEVICE_NOT_READY : Status;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     SoftGpuRetireStoppedProcesses(Device);
 #endif
     RtlZeroMemory(&Device->DxgkInterface, sizeof(Device->DxgkInterface));
@@ -1722,7 +1722,7 @@ SoftGpuDdiRemoveDevice(
     Status = SoftGpuDdiStopDevice(Device);
     if (!NT_SUCCESS(Status))
         return Status;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
     {
         KIRQL OldIrql;
 
@@ -1779,7 +1779,7 @@ SoftGpuDdiGetNodeMetadata(
     RtlZeroMemory(GetNodeMetadata, sizeof(*GetNodeMetadata));
     SoftGpuPlatformFillNodeMetadata(NodeOrdinalAndAdapterIndex & 0xFFFF,
                                     GetNodeMetadata);
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     GetNodeMetadata->GpuMmuSupported = SOFTGPU_GPUMMU_END_TO_END;
     GetNodeMetadata->IoMmuSupported = FALSE;
 #endif
@@ -1866,7 +1866,7 @@ SoftGpuDdiQueryAdapterInfo(
         }
         return STATUS_SUCCESS;
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     case DXGKQAITYPE_GPUMMUCAPS:
     {
         /*
@@ -1971,7 +1971,7 @@ SoftGpuDdiQueryAdapterInfo(
     }
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2600)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2600)
     case DXGKQAITYPE_WDDMDEVICECAPS:
         if (pQueryAdapterInfo->pOutputData == NULL)
             return STATUS_INVALID_PARAMETER;
@@ -2079,7 +2079,7 @@ SoftGpuDdiQueryAdapterInfo(
         return STATUS_SUCCESS;
     }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     case DXGKQAITYPE_QUERYSEGMENT4:
     {
         /* WDDM 2.0 flavour: stride-addressed descriptor array. */
@@ -2117,7 +2117,7 @@ SoftGpuDdiQueryAdapterInfo(
     }
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1200)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1200)
     case DXGKQAITYPE_QUERYSEGMENT3:
     {
         /* WDDM 2.x flavour of QUERYSEGMENT (distinct descriptor layout). */
@@ -2187,7 +2187,7 @@ SoftGpuDdiCreateDevice(
     Flags = CreateDevice->Flags;
     CreateDevice->pInfo = NULL;
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     Process = (PSOFTGPU_PROCESS)CreateDevice->hKmdProcess;
     if ((!Flags.SystemDevice && Process == NULL) ||
         (Process != NULL &&
@@ -2254,7 +2254,7 @@ SoftGpuDdiDestroyDevice(
     return STATUS_SUCCESS;
 }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 3000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3000)
 NTSTATUS
 APIENTRY
 SoftGpuDdiCreateCpuEvent(
@@ -2415,7 +2415,7 @@ SoftGpuDdiEscape(
 }
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL < 3000) && \
+#if (PS4GPU_WDDM_TARGET_LEVEL < 3000) && \
     defined(SOFTGPU_PLATFORM_PRIVATE_ESCAPE)
 NTSTATUS
 APIENTRY
@@ -2898,7 +2898,7 @@ SoftGpuDdiDestroyAllocation(
     return STATUS_SUCCESS;
 }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2100)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2100)
 NTSTATUS
 APIENTRY
 SoftGpuDdiValidateUpdateAllocationProperty(
@@ -3074,7 +3074,7 @@ SoftGpuDdiOpenAllocation(
     Device = KmdDevice->Adapter;
     if (Device == NULL || Device->Magic != SOFTGPU_DEVICE_MAGIC)
         return STATUS_INVALID_HANDLE;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     if (KmdDevice->Process == NULL ||
         KmdDevice->Process->Magic != SOFTGPU_PROCESS_MAGIC ||
         KmdDevice->Process->Adapter != Device)
@@ -3248,7 +3248,7 @@ SoftGpuDdiCloseAllocation(
     Device = KmdDevice->Adapter;
     if (Device == NULL || Device->Magic != SOFTGPU_DEVICE_MAGIC)
         return STATUS_INVALID_HANDLE;
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2000)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     if (KmdDevice->Process == NULL ||
         KmdDevice->Process->Magic != SOFTGPU_PROCESS_MAGIC ||
         KmdDevice->Process->Adapter != Device)
@@ -3649,7 +3649,7 @@ SoftGpuDdiControlInterrupt(
                    : DXGK_INTERRUPT_DISABLE);
 }
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 1300)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1300)
 NTSTATUS
 APIENTRY
 SoftGpuDdiControlInterrupt2(
@@ -3670,7 +3670,7 @@ SoftGpuDdiControlInterrupt2(
 }
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2600)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2600)
 NTSTATUS
 APIENTRY
 SoftGpuDdiCollectDiagnosticInfo(
@@ -3714,7 +3714,7 @@ SoftGpuDdiCollectDiagnosticInfo(
             break;
 
         case DXGK_DI_BLACKSCREEN:
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2700)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2700)
             Bucket = "softgpu_blackscreen";
             Description = "softgpu_scanout_failure_state";
             BucketSize = sizeof("softgpu_blackscreen") - 1;
@@ -3755,7 +3755,7 @@ SoftGpuDdiCollectDiagnosticInfo(
     RtlZeroMemory(&Payload, sizeof(Payload));
     Payload.Size = sizeof(Payload);
     Payload.Version = SOFTGPU_DIAGNOSTIC_PAYLOAD_VERSION;
-    Payload.TargetLevel = REACTOS_WDDM_TARGET_LEVEL;
+    Payload.TargetLevel = PS4GPU_WDDM_TARGET_LEVEL;
     Payload.Type = CollectDiagnosticInfo->Type;
     Payload.AdapterContextAvailable = (Device != NULL);
     RtlCopyMemory(CollectDiagnosticInfo->pBuffer, &Payload, sizeof(Payload));
@@ -3764,7 +3764,7 @@ SoftGpuDdiCollectDiagnosticInfo(
 }
 #endif
 
-#if (REACTOS_WDDM_TARGET_LEVEL >= 2700)
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 2700)
 NTSTATUS
 APIENTRY
 SoftGpuDdiControlInterrupt3(

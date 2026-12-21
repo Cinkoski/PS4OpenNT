@@ -17,7 +17,6 @@
 #include <ps4/ps4gpu_uapi.h>
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_dxva.h>
-#include <ps4/ps4d3d9_runtime.h>
 #include <ps4/softgpu_2d_shared.h>
 
 #include "ps4d3d9_policy.h"
@@ -190,7 +189,6 @@ typedef struct _PS4_D3D9_DEVICE
 
 HRESULT APIENTRY OpenAdapter(D3DDDIARG_OPENADAPTER *Args);
 BOOL WINAPI DllMain(HINSTANCE Instance, DWORD Reason, LPVOID Reserved);
-HRESULT WINAPI Ps4D3d9CreateRuntime(PS4_D3D9_RUNTIME_CREATE_ARGS *Args);
 
 PS4_3D_FORMAT Ps4D3d9MapFormat(D3DDDIFORMAT Format, UINT *BytesPerPixel,
                                BOOL *BlockCompressed);

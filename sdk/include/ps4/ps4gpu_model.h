@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PS4 GPU shared hardware model contract
  * LICENSE:     GPL-3.0-or-later
- * PURPOSE:     Shared PCI, target and firmware-family identity for LiberNT
+ * PURPOSE:     Shared PCI, target and firmware-family identity for PS4OpenNT
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */
 
@@ -18,22 +18,22 @@
 
 #define PS4GPU_CPU_SIGNATURE_LIVERPOOL_REFRESH 0x00710FC0u
 
-#define PS4GPU_CORE_LIBERNT_WDDM_LEVEL       3200u
-#define PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION 0x11007u
+#define PS4GPU_CORE_WDDM_LEVEL       3200u
+#define PS4GPU_CORE_WDDM_DDI_VERSION 0x11007u
 
-#if defined(REACTOS_WDDM_TARGET_LEVEL) && \
-    (REACTOS_WDDM_TARGET_LEVEL != PS4GPU_CORE_LIBERNT_WDDM_LEVEL)
-#error "PS4GPU model and LiberNT WDDM target level disagree"
+#if defined(PS4GPU_WDDM_TARGET_LEVEL) && \
+    (PS4GPU_WDDM_TARGET_LEVEL != PS4GPU_CORE_WDDM_LEVEL)
+#error "PS4GPU model and WDDM target level disagree"
 #endif
-#if defined(REACTOS_WDDM_TARGET_INTERFACE_VERSION) && \
-    (REACTOS_WDDM_TARGET_INTERFACE_VERSION != PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION)
-#error "PS4GPU model and LiberNT WDDM DDI version disagree"
+#if defined(PS4GPU_WDDM_DDI_VERSION) && \
+    (PS4GPU_WDDM_DDI_VERSION != PS4GPU_CORE_WDDM_DDI_VERSION)
+#error "PS4GPU model and WDDM DDI version disagree"
 #endif
 
 typedef enum _PS4GPU_CORE_ADAPTER_KIND
 {
     PS4GPU_CORE_ADAPTER_NONE = 0,
-    PS4GPU_CORE_ADAPTER_LIBERNT = 1
+    PS4GPU_CORE_ADAPTER_WDDM = 1
 } PS4GPU_CORE_ADAPTER_KIND;
 
 typedef enum _PS4GPU_CORE_CLIENT_ARCH
@@ -99,9 +99,9 @@ Ps4GpuCoreGetBuildTarget(
     if (Target == 0)
         return 0;
 
-    Target->WddmLevel = PS4GPU_CORE_LIBERNT_WDDM_LEVEL;
-    Target->WddmDdiVersion = PS4GPU_CORE_LIBERNT_WDDM_DDI_VERSION;
-    Target->AdapterKind = PS4GPU_CORE_ADAPTER_LIBERNT;
+    Target->WddmLevel = PS4GPU_CORE_WDDM_LEVEL;
+    Target->WddmDdiVersion = PS4GPU_CORE_WDDM_DDI_VERSION;
+    Target->AdapterKind = PS4GPU_CORE_ADAPTER_WDDM;
     Target->ClientArchMask = PS4GPU_CORE_CLIENT_ARCH_AMD64 |
                              PS4GPU_CORE_CLIENT_ARCH_I386_WOW64;
     Target->ApiMask =

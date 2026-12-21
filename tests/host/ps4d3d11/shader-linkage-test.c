@@ -14,6 +14,7 @@
 #define OSGN 0x4e47534fu
 #define ISGN 0x4e475349u
 #define ISG1 0x31475349u
+#define DXBC 0x43425844u
 
 static void write_dword(uint8_t *data, uint32_t value)
 {
@@ -81,6 +82,7 @@ static int test_component_linkage(void)
 int main(void)
 {
     uint8_t vs[128] = {3, 0, 0, 0, 8}, ps[128] = {2, 0, 0, 0, 8};
+    uint8_t vs_container[176] = {0}, ps_container[176] = {0};
     PS4_GCN_LINKAGE_SIGNATURE vs_sig, ps_sig;
     PS4_GCN_COMPONENT_LINKAGE plan;
 
@@ -91,6 +93,26 @@ int main(void)
     entry(ps, 44, 81, 1, 0, 1, 15, "TEXCOORD");
     CHECK(!Ps4GcnReadLinkageSignature(vs, sizeof(vs), OSGN, PS4_GCN_STAGE_VS, &vs_sig));
     CHECK(!Ps4GcnReadLinkageSignature(ps, sizeof(ps), ISG1, PS4_GCN_STAGE_PS, &ps_sig));
+    write_dword(vs_container, DXBC);
+    write_dword(vs_container + 20, 1);
+    write_dword(vs_container + 24, 44 + sizeof(vs));
+    write_dword(vs_container + 28, 1);
+    write_dword(vs_container + 32, 36);
+    write_dword(vs_container + 36, OSGN);
+    write_dword(vs_container + 40, sizeof(vs));
+    memcpy(vs_container + 44, vs, sizeof(vs));
+    write_dword(ps_container, DXBC);
+    write_dword(ps_container + 20, 1);
+    write_dword(ps_container + 24, 44 + sizeof(ps));
+    write_dword(ps_container + 28, 1);
+    write_dword(ps_container + 32, 36);
+    write_dword(ps_container + 36, ISG1);
+    write_dword(ps_container + 40, sizeof(ps));
+    memcpy(ps_container + 44, ps, sizeof(ps));
+    CHECK(!Ps4GcnReadDxbcLinkageSignature(
+        vs_container, 44 + sizeof(vs), PS4_GCN_STAGE_VS, &vs_sig));
+    CHECK(!Ps4GcnReadDxbcLinkageSignature(
+        ps_container, 44 + sizeof(ps), PS4_GCN_STAGE_PS, &ps_sig));
     CHECK(Ps4GcnPlanComponentLinkage(&vs_sig, &ps_sig, 0, &plan) == PS4_GCN_COMPONENT_LINKAGE_DIRECT &&
           plan.SourceRegister[0] == 1);
     CHECK(Ps4GcnPlanComponentLinkage(&vs_sig, &ps_sig, 1, &plan) == PS4_GCN_COMPONENT_LINKAGE_DIRECT &&
@@ -130,6 +152,9 @@ int main(void)
     CHECK(Ps4GcnReadLinkageSignature(ps, 75, ISG1, PS4_GCN_STAGE_PS, &ps_sig) != 0);
     CHECK(Ps4GcnPlanComponentLinkage(&vs_sig, &ps_sig, 0, &plan) == PS4_GCN_COMPONENT_LINKAGE_LEGACY);
     CHECK(Ps4GcnReadLinkageSignature(ps, sizeof(ps), ISGN, PS4_GCN_STAGE_VS, &vs_sig) != 0);
+    write_dword(ps_container + 32, 180);
+    CHECK(Ps4GcnReadDxbcLinkageSignature(
+        ps_container, 44 + sizeof(ps), PS4_GCN_STAGE_PS, &ps_sig) != 0);
     puts("PASS PS4 semantic linkage: shifted registers, name/index, masks, and missing metadata");
     return test_component_linkage();
 }
