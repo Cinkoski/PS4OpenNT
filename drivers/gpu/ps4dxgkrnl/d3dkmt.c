@@ -23,6 +23,7 @@
 
 #include "dxgkrnl_private.h"
 #include "presenttrace.h"
+#include "escape_core.h"
 #include <ntimage.h>
 #include <ndk/ldrfuncs.h>
 #include <ndk/obfuncs.h>
@@ -6805,6 +6806,21 @@ DxgkpEscapeCaptured(
 
     if (pEscape == NULL)
         return STATUS_INVALID_PARAMETER;
+
+    if (DxgkEscapeCoreIsWinePresentRect(
+            (ULONG_PTR)pEscape->hAdapter,
+            (ULONG_PTR)pEscape->hDevice,
+            (ULONG_PTR)pEscape->hContext,
+            (ULONG)pEscape->Type,
+            pEscape->pPrivateDriverData != NULL,
+            (SIZE_T)pEscape->PrivateDriverDataSize,
+            sizeof(RECT)))
+    {
+        DXGKRNL_VERBOSE(
+            "DxgkEscape: recognized unsupported adapterless Wine "
+            "present-rect hint\n");
+        return STATUS_NOT_SUPPORTED;
+    }
 
     if (pEscape->Type == D3DKMT_ESCAPE_VIDMM || pEscape->Type == D3DKMT_ESCAPE_VIDSCH ||
         pEscape->Type == D3DKMT_ESCAPE_PROCESS_VERIFIER_OPTION ||
