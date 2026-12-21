@@ -27,6 +27,20 @@ typedef enum _DXGK_PRESENT_GDI_COMMAND_DDI
     DxgkPresentGdiCommandDdiRenderGdi,
 } DXGK_PRESENT_GDI_COMMAND_DDI;
 
+/*
+ * Shared-primary publication belongs to the display system, not to the
+ * application that produced the last blit.  Source flips retain their device
+ * lease so exclusive/full-screen ownership still controls scanout.
+ */
+FORCEINLINE
+BOOLEAN
+DxgkPresentCoreUsesSystemScanoutLease(
+    _In_ BOOLEAN SharedPrimaryRefresh,
+    _In_ BOOLEAN CddPresent)
+{
+    return SharedPrimaryRefresh || CddPresent;
+}
+
 /* A surface the graphics kernel created without a device gets its creating open from the CDD device that owns it;
  * any other binding opens an allocation that already has its creator. */
 FORCEINLINE

@@ -3101,7 +3101,7 @@ DxgkpRefreshSharedPrimaryScanout(
     }
 
     Status = DxgkpProgramSharedPrimaryScanout(Adapter, Allocation, Entry->SharedSurface.VidPnSourceId, Entry->hSource, Entry->PresentId, Entry->FlipInterval,
-                 Entry->CddPresent ? NULL : Entry->Device, Entry->Window, Entry->CompositorGeneration, FALSE);
+                 NULL, Entry->Window, Entry->CompositorGeneration, FALSE);
 
     return Status;
 }
@@ -3820,7 +3820,7 @@ DxgkpExecuteCpuPresent(
         if (Entry->DestinationIsSharedPrimary)
         {
             Status = DxgkpProgramSharedPrimaryScanout(Adapter, DestinationAllocation, Entry->SharedSurface.VidPnSourceId, Entry->hDestination, Entry->PresentId, Entry->FlipInterval,
-                         Entry->CddPresent ? NULL : Entry->Device, Entry->Window, Entry->CompositorGeneration, FALSE);
+                         NULL, Entry->Window, Entry->CompositorGeneration, FALSE);
             if (!NT_SUCCESS(Status))
             {
                 DXGKRNL_WARN("DxgkpExecuteCpuPresent: shared-primary scanout "

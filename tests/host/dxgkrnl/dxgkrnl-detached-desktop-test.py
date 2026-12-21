@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT host-native tests
 # LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-# PURPOSE:     A detached desktop never presents into the shared primary of a source without a VidPN path
+# PURPOSE:     Detached desktop and shared-primary scanout ownership contracts
 # COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
 import argparse
 import pathlib
@@ -22,6 +22,17 @@ def extract(path, name, prefix=r'static[ \t]+'):
     match = re.search(r'(?ms)^' + prefix + r'\w+[ \t]*\n' + name + r'\(.*?^\}\n', source)
     if not match:
         raise RuntimeError(name + ' not found in ' + path)
+    return match.group(0) + '\n'
+
+
+def extract_contract(name):
+    source = (root / 'present_contract_core.h').read_text()
+    match = re.search(
+        r'(?ms)^FORCEINLINE[ \t]*\nBOOLEAN[ \t]*\n' + name + r'\(.*?^\}\n',
+        source,
+    )
+    if not match:
+        raise RuntimeError(name + ' not found in present_contract_core.h')
     return match.group(0) + '\n'
 
 
@@ -51,6 +62,7 @@ typedef PVOID HANDLE;
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define DWM_PRESENT_MAX_MOVES 8u
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
+#define FORCEINLINE static __inline
 #define RtlZeroMemory(p, n) memset((p), 0, (n))
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001)
@@ -190,6 +202,10 @@ static void Flip(BOOLEAN Headless, ULONGLONG Generation, NTSTATUS Expected)
 
 int main(void)
 {
+    ASSERT(!DxgkPresentCoreUsesSystemScanoutLease(FALSE, FALSE));
+    ASSERT(DxgkPresentCoreUsesSystemScanoutLease(TRUE, FALSE));
+    ASSERT(DxgkPresentCoreUsesSystemScanoutLease(FALSE, TRUE));
+    ASSERT(DxgkPresentCoreUsesSystemScanoutLease(TRUE, TRUE));
     Present(TRUE, FALSE, STATUS_SUCCESS, 1);
     Present(FALSE, TRUE, STATUS_SUCCESS, 0);
     Present(FALSE, FALSE, STATUS_UNSUCCESSFUL, 0);
@@ -202,6 +218,7 @@ int main(void)
 '''
 
 program = fixture
+program += extract_contract('DxgkPresentCoreUsesSystemScanoutLease')
 program += extract('display.c', 'DxgkpClipMove')
 program += extract('display.c', 'DxgkpPresentSourceRects')
 program += extract('present.c', 'DxgkpPrepareDetachedDesktopPresent')
