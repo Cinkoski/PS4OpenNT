@@ -158,6 +158,12 @@ static void test_handles(void)
     CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER), EFI_SUCCESS);
     CHECK(p == &ifA);
     CHECK_ST(g_bs.CloseProtocol(h, &gA, h, h2), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER | 0x20), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h2, h, BY_DRIVER), EFI_ACCESS_DENIED);
+    CHECK_ST(g_bs.OpenProtocolInformation(h, &gA, &info, &n), EFI_SUCCESS);
+    CHECK(n == 1 && ((EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)info)->OpenCount == 1);
+    CHECK_ST(g_bs.FreePool(info), EFI_SUCCESS);
+    CHECK_ST(g_bs.CloseProtocol(h, &gA, h, h2), EFI_SUCCESS);
     CHECK_ST(g_bs.CloseProtocol(h, &gA, NULL, NULL), EFI_INVALID_PARAMETER);
     CHECK_ST(g_bs.CloseProtocol(h, &gA, h, bogus), EFI_INVALID_PARAMETER);
     CHECK_ST(g_bs.CloseProtocol(h, &gC, h, NULL), EFI_NOT_FOUND);

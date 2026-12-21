@@ -52,10 +52,17 @@ typedef struct {
 #define EFI_NO_MEDIA             EFIERR(12)
 #define EFI_MEDIA_CHANGED        EFIERR(13)
 #define EFI_NOT_FOUND            EFIERR(14)
+#define EFI_ACCESS_DENIED        EFIERR(15)
+#define EFI_ALREADY_STARTED       EFIERR(20)
 #define EFI_NO_MAPPING           EFIERR(17)
 #define EFI_TIMEOUT              EFIERR(18)
+#define EFI_NOT_STARTED          EFIERR(19)
 #define EFI_ABORTED              EFIERR(21)
+#define EFI_VOLUME_CORRUPTED     EFIERR(10)
+#define EFI_VOLUME_FULL          EFIERR(11)
+#define EFI_SECURITY_VIOLATION    EFIERR(26)
 #define EFI_WARN_DELETE_FAILURE  2ULL
+#define EFI_WARN_WRITE_FAILURE   3ULL
 
 /* Memory */
 #define EFI_PAGE_SIZE 4096ULL
@@ -317,6 +324,83 @@ struct EFI_BLOCK_IO_PROTOCOL {
                                      UINTN BufferSize, void *Buffer);
     EFI_STATUS (EFIAPI *FlushBlocks)(EFI_BLOCK_IO_PROTOCOL *This);
 };
+
+typedef struct EFI_DISK_IO_PROTOCOL EFI_DISK_IO_PROTOCOL;
+struct EFI_DISK_IO_PROTOCOL {
+    UINT64 Revision;
+    EFI_STATUS (EFIAPI *ReadDisk)(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Offset,
+                                  UINTN BufferSize, void *Buffer);
+    EFI_STATUS (EFIAPI *WriteDisk)(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Offset,
+                                   UINTN BufferSize, void *Buffer);
+};
+
+#define EFI_DISK_IO_PROTOCOL_REVISION 0x00010000ULL
+
+typedef struct __attribute__((packed)) {
+    UINT8 BootIndicator;
+    UINT8 StartHead;
+    UINT8 StartSector;
+    UINT8 StartTrack;
+    UINT8 OSType;
+    UINT8 EndHead;
+    UINT8 EndSector;
+    UINT8 EndTrack;
+    UINT32 StartingLBA;
+    UINT32 SizeInLBA;
+} EFI_PARTITION_ENTRY_MBR;
+
+typedef struct __attribute__((packed)) {
+    EFI_GUID PartitionTypeGUID;
+    EFI_GUID UniquePartitionGUID;
+    UINT64 StartingLBA;
+    UINT64 EndingLBA;
+    UINT64 Attributes;
+    CHAR16 PartitionName[36];
+} EFI_PARTITION_ENTRY_GPT;
+
+#define EFI_PARTITION_TYPE_OTHER 0
+#define EFI_PARTITION_TYPE_MBR   1
+#define EFI_PARTITION_TYPE_GPT   2
+
+typedef struct {
+    UINT32 Revision;
+    UINT32 Type;
+    UINT8 System;
+    UINT8 Reserved[7];
+    union {
+        EFI_PARTITION_ENTRY_MBR Mbr;
+        EFI_PARTITION_ENTRY_GPT Gpt;
+    } Info;
+} EFI_PARTITION_INFO_PROTOCOL;
+
+#define EFI_PARTITION_INFO_PROTOCOL_REVISION 0x00001000U
+
+typedef struct EFI_DRIVER_BINDING_PROTOCOL EFI_DRIVER_BINDING_PROTOCOL;
+struct EFI_DRIVER_BINDING_PROTOCOL {
+    EFI_STATUS (EFIAPI *Supported)(EFI_DRIVER_BINDING_PROTOCOL *This, EFI_HANDLE ControllerHandle,
+                                   EFI_DEVICE_PATH *RemainingDevicePath);
+    EFI_STATUS (EFIAPI *Start)(EFI_DRIVER_BINDING_PROTOCOL *This, EFI_HANDLE ControllerHandle,
+                               EFI_DEVICE_PATH *RemainingDevicePath);
+    EFI_STATUS (EFIAPI *Stop)(EFI_DRIVER_BINDING_PROTOCOL *This, EFI_HANDLE ControllerHandle,
+                              UINTN NumberOfChildren, EFI_HANDLE *ChildHandleBuffer);
+    UINT32 Version;
+    EFI_HANDLE ImageHandle;
+    EFI_HANDLE DriverBindingHandle;
+};
+
+typedef struct {
+    EFI_HANDLE AgentHandle;
+    EFI_HANDLE ControllerHandle;
+    UINT32 Attributes;
+    UINT32 OpenCount;
+} EFI_OPEN_PROTOCOL_INFORMATION_ENTRY;
+
+#define EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL 0x01
+#define EFI_OPEN_PROTOCOL_GET_PROTOCOL       0x02
+#define EFI_OPEN_PROTOCOL_TEST_PROTOCOL      0x04
+#define EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER 0x08
+#define EFI_OPEN_PROTOCOL_BY_DRIVER           0x10
+#define EFI_OPEN_PROTOCOL_EXCLUSIVE           0x20
 
 /* Loaded image */
 typedef struct EFI_SYSTEM_TABLE EFI_SYSTEM_TABLE;

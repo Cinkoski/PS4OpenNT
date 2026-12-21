@@ -28,16 +28,15 @@ typedef __builtin_va_list va_list;
 #define RTDATA          __attribute__((section(".data.rt")))
 
 /* Status codes and GUIDs not in efi.h */
-#define EFI_ALREADY_STARTED   EFIERR(20)
-#define EFI_ACCESS_DENIED     EFIERR(15)
-#define EFI_SECURITY_VIOLATION EFIERR(26)
-#define EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL 0x01
 #define EFI_OPTIONAL_PTR      0x1
 
 #define GUID_LOADED_IMAGE   {0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
 #define GUID_LOADED_IMAGE_DP {0xbc62157e, 0x3e33, 0x4fec, {0x99, 0x20, 0x2d, 0x3b, 0x36, 0xd7, 0x50, 0xdf}}
 #define GUID_DEVICE_PATH    {0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
 #define GUID_BLOCK_IO       {0x964e5b21, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
+#define GUID_DISK_IO       {0xce345171, 0xba0b, 0x11d2, {0x8e, 0x4f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
+#define GUID_DRIVER_BINDING {0x18a031ab, 0xb443, 0x4d1a, {0xa5, 0xc0, 0x0c, 0x09, 0x26, 0x1e, 0x9f, 0x71}}
+#define GUID_PARTITION_INFO {0x8cf2f62c, 0xbc9b, 0x4821, {0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0}}
 #define GUID_SFS            {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
 #define GUID_FILE_INFO      {0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
 #define GUID_FS_INFO        {0x09576e93, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}}
@@ -57,8 +56,9 @@ typedef __builtin_va_list va_list;
 #define GUID_PS4_CPIO       {0x7a2a6f1d, 0x3c55, 0x4b5e, {0x9e, 0x1f, 0x50, 0x53, 0x34, 0x43, 0x50, 0x49}}
 #define GUID_PS4_USB_DISK   {0x7a2a6f1e, 0x3c55, 0x4b5e, {0x9e, 0x1f, 0x50, 0x53, 0x34, 0x55, 0x53, 0x42}}
 
-extern const EFI_GUID gLoadedImageGuid, gLoadedImageDpGuid, gDevicePathGuid, gBlockIoGuid, gSfsGuid,
-    gFileInfoGuid, gFsInfoGuid, gFsLabelGuid, gTextInGuid, gTextOutGuid, gSerialIoGuid;
+extern const EFI_GUID gLoadedImageGuid, gLoadedImageDpGuid, gDevicePathGuid, gBlockIoGuid, gDiskIoGuid,
+    gDriverBindingGuid, gPartitionInfoGuid, gSfsGuid, gFileInfoGuid, gFsInfoGuid, gFsLabelGuid,
+    gTextInGuid, gTextOutGuid, gSerialIoGuid;
 
 /* ---- CPU helpers ---- */
 static inline UINT8 inb(UINT16 p) { UINT8 v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
@@ -180,6 +180,7 @@ EFI_STATUS EFIAPI efi_install_config_table(EFI_GUID *g, void *table);
 EFI_STATUS EFIAPI efi_create_event(UINT32 type, EFI_TPL tpl, EFI_EVENT_NOTIFY fn, void *ctx, EFI_EVENT *ev);
 EFI_STATUS EFIAPI efi_signal_event(EFI_EVENT ev);
 EFI_STATUS EFIAPI efi_free_pool(void *buf);
+void close_protocols_for_agent(EFI_HANDLE agent);
 int handle_valid(EFI_HANDLE h);
 void *handle_find(EFI_HANDLE h, const EFI_GUID *g);
 void events_poll(void);
@@ -193,6 +194,7 @@ EFI_STATUS EFIAPI efi_load_image(BOOLEAN policy, EFI_HANDLE parent, EFI_DEVICE_P
 EFI_STATUS EFIAPI efi_start_image(EFI_HANDLE ih, UINTN *exit_size, CHAR16 **exit_data);
 EFI_STATUS EFIAPI efi_exit(EFI_HANDLE ih, EFI_STATUS st, UINTN size, CHAR16 *data);
 EFI_STATUS EFIAPI efi_unload_image(EFI_HANDLE ih);
+EFI_STATUS image_set_load_options(EFI_HANDLE ih, const void *data, UINTN size);
 EFI_HANDLE image_init_self(void);
 const char *image_name_for(UINT64 addr, UINT64 *off);
 UINTN dp_size(const EFI_DEVICE_PATH *dp);    /* including the end node */
@@ -262,6 +264,14 @@ struct blkdev {
 EFI_STATUS fatfs_load_wim(blkdev_t *dev, const char *const *paths,
                           UINT8 **out_buf, UINT64 *out_size,
                           const char **out_matched_path);
+EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_DISK_IO_PROTOCOL *disk);
+EFI_STATUS fat_sfs_uninstall(EFI_HANDLE handle);
+EFI_STATUS storage_init(EFI_HANDLE image_handle);
+EFI_STATUS storage_connect_all(void);
+EFI_STATUS bootmgr_run_variable_entries(EFI_HANDLE parent, UINTN *attempted);
+EFI_STATUS bootmgr_run_filesystem_fallback(EFI_HANDLE parent, const char *path,
+                                           const void *load_options, UINTN load_options_size,
+                                           UINTN *attempted);
 
 /* ---- rt.c ---- */
 extern EFI_RUNTIME_SERVICES g_rt;

@@ -6,9 +6,11 @@
 #include "stub.h"
 
 const EFI_GUID gLoadedImageGuid = GUID_LOADED_IMAGE, gLoadedImageDpGuid = GUID_LOADED_IMAGE_DP,
-    gDevicePathGuid = GUID_DEVICE_PATH, gBlockIoGuid = GUID_BLOCK_IO, gSfsGuid = GUID_SFS,
-    gFileInfoGuid = GUID_FILE_INFO, gFsInfoGuid = GUID_FS_INFO, gFsLabelGuid = GUID_FS_LABEL,
-    gTextInGuid = GUID_TEXT_IN, gTextOutGuid = GUID_TEXT_OUT, gSerialIoGuid = GUID_SERIAL_IO;
+    gDevicePathGuid = GUID_DEVICE_PATH, gBlockIoGuid = GUID_BLOCK_IO, gDiskIoGuid = GUID_DISK_IO,
+    gDriverBindingGuid = GUID_DRIVER_BINDING, gPartitionInfoGuid = GUID_PARTITION_INFO,
+    gSfsGuid = GUID_SFS, gFileInfoGuid = GUID_FILE_INFO, gFsInfoGuid = GUID_FS_INFO,
+    gFsLabelGuid = GUID_FS_LABEL, gTextInGuid = GUID_TEXT_IN, gTextOutGuid = GUID_TEXT_OUT,
+    gSerialIoGuid = GUID_SERIAL_IO;
 static const EFI_GUID ebs_group = GUID_EVT_EBS, vac_group = GUID_EVT_VAC;
 
 EFI_SYSTEM_TABLE g_st;
@@ -23,9 +25,8 @@ static EFI_CONFIGURATION_TABLE g_cfg[32];
 /* Names of well-known protocol GUIDs for the debug trace. */
 static const EFI_GUID known_guids[] = {
     GUID_LOADED_IMAGE, GUID_LOADED_IMAGE_DP, GUID_DEVICE_PATH, GUID_SFS, GUID_TEXT_IN, GUID_TEXT_OUT,
-    GUID_SERIAL_IO, GUID_ACPI20, GUID_ACPI10, GUID_SMBIOS, GUID_SMBIOS3,
-    {0x964e5b21, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}},
-    {0xce345171, 0xba0b, 0x11d2, {0x8e, 0x4f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}},
+    GUID_SERIAL_IO, GUID_ACPI20, GUID_ACPI10, GUID_SMBIOS, GUID_SMBIOS3, GUID_BLOCK_IO, GUID_DISK_IO,
+    GUID_DRIVER_BINDING, GUID_PARTITION_INFO,
     {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}},
     {0xdd9e7534, 0x7762, 0x4698, {0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa}},
     {0xa19832b9, 0xac25, 0x11d3, {0x9a, 0x2d, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}},
@@ -36,7 +37,7 @@ static const EFI_GUID known_guids[] = {
 };
 static const char known_names[] =
     "LoadedImage\0LoadedImageDevicePath\0DevicePath\0SimpleFileSystem\0SimpleTextIn\0SimpleTextOut\0"
-    "SerialIo\0ACPI20\0ACPI10\0SMBIOS\0SMBIOS3\0BlockIo\0DiskIo\0GraphicsOutput\0SimpleTextInEx\0"
+    "SerialIo\0ACPI20\0ACPI10\0SMBIOS\0SMBIOS3\0BlockIo\0DiskIo\0DriverBinding\0PartitionInfo\0GraphicsOutput\0SimpleTextInEx\0"
     "SimpleNetwork\0LoadFile\0LoadFile2\0DevicePathToText\0DxeServicesTable\0";
 
 static void trace_guid(const char *fn, EFI_HANDLE h, const EFI_GUID *g, EFI_STATUS st)
@@ -82,6 +83,8 @@ void table_crc(EFI_TABLE_HEADER *h, UINTN size)
 #define MAX_NOTIFY   16
 #define NOTIFY_MAGIC 0x6669744EU        /* "Ntif" */
 #define NOTIFY_Q     16
+#define MAX_OPENS    256
+#define OPEN_MAGIC   0x6E654F50U        /* "POen" */
 
 typedef struct {
     EFI_GUID guid;
@@ -100,9 +103,17 @@ typedef struct {                        /* RegisterProtocolNotify() registration
     EFI_HANDLE q[NOTIFY_Q];
 } notify_t;
 
+typedef struct {
+    UINT32 magic;
+    EFI_HANDLE handle, agent, controller;
+    EFI_GUID protocol;
+    UINT32 attributes, count;
+} open_t;
+
 static handle_t g_handles[MAX_HANDLES];
 static UINTN g_next_handle;
 static notify_t g_notify[MAX_NOTIFY];
+static open_t g_opens[MAX_OPENS];
 
 int handle_valid(EFI_HANDLE h)
 {
@@ -196,6 +207,9 @@ static EFI_STATUS uninstall(EFI_HANDLE hh, const EFI_GUID *g, void *iface)
     p = proto_on(h, g);
     if (!p || p->iface != iface)
         return EFI_NOT_FOUND;
+    for (UINTN i = 0; i < MAX_OPENS; i++)
+        if (g_opens[i].magic == OPEN_MAGIC && g_opens[i].handle == hh && guid_eq(&g_opens[i].protocol, g))
+            g_opens[i].magic = 0;
     memmove(p, p + 1, (UINTN)(h->p + h->n - (p + 1)) * sizeof(*p));
     if (!--h->n)
         h->magic = 0;           /* the last protocol is gone: destroy the handle */
@@ -326,19 +340,83 @@ static EFI_STATUS EFIAPI uninstall_multiple(EFI_HANDLE h, ...)
     return EFI_SUCCESS;
 }
 
+static open_t *open_find(EFI_HANDLE h, const EFI_GUID *g, EFI_HANDLE agent, EFI_HANDLE ctrl)
+{
+    for (UINTN i = 0; i < MAX_OPENS; i++)
+        if (g_opens[i].magic == OPEN_MAGIC && g_opens[i].handle == h &&
+            guid_eq(&g_opens[i].protocol, g) && g_opens[i].agent == agent &&
+            g_opens[i].controller == ctrl)
+            return &g_opens[i];
+    return NULL;
+}
+
+static int protocol_attr_valid(UINT32 attr)
+{
+    return attr == EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL ||
+           attr == EFI_OPEN_PROTOCOL_GET_PROTOCOL ||
+           attr == EFI_OPEN_PROTOCOL_TEST_PROTOCOL ||
+           attr == EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER ||
+           attr == EFI_OPEN_PROTOCOL_BY_DRIVER ||
+           attr == (EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE);
+}
+
+static int protocol_attr_tracks(UINT32 attr)
+{
+    return attr & (EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER | EFI_OPEN_PROTOCOL_BY_DRIVER |
+                   EFI_OPEN_PROTOCOL_EXCLUSIVE);
+}
+
 static EFI_STATUS EFIAPI open_protocol(EFI_HANDLE h, EFI_GUID *g, void **iface, EFI_HANDLE agent, EFI_HANDLE ctrl,
                                        UINT32 attr)
 {
     proto_t *p = NULL;
+    open_t *o;
     EFI_STATUS st;
 
-    (void)agent;
-    (void)ctrl;
-    if (!handle_valid(h) || !g || (!iface && attr != EFI_OPEN_PROTOCOL_TEST_PROTOCOL) || !attr || attr > 0x3F) {
+    if (!handle_valid(h) || !g || (!iface && attr != EFI_OPEN_PROTOCOL_TEST_PROTOCOL) ||
+        !protocol_attr_valid(attr) ||
+        ((attr & (EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER | EFI_OPEN_PROTOCOL_BY_DRIVER)) &&
+         (!handle_valid(agent) || !handle_valid(ctrl)))) {
         st = EFI_INVALID_PARAMETER;
     } else {
         p = proto_on(h, g);
         st = p ? EFI_SUCCESS : EFI_UNSUPPORTED;
+        if (!st && protocol_attr_tracks(attr)) {
+            for (UINTN i = 0; i < MAX_OPENS; i++) {
+                open_t *q = &g_opens[i];
+                if (q->magic != OPEN_MAGIC || q->handle != h || !guid_eq(&q->protocol, g) ||
+                    (q->agent == agent && q->controller == ctrl && q->attributes == attr))
+                    continue;
+                if ((attr & EFI_OPEN_PROTOCOL_EXCLUSIVE) ||
+                    (q->attributes & EFI_OPEN_PROTOCOL_EXCLUSIVE)) {
+                    st = EFI_ACCESS_DENIED;
+                    break;
+                }
+            }
+        }
+        if (!st && protocol_attr_tracks(attr)) {
+            if ((o = open_find(h, g, agent, ctrl))) {
+                if (o->attributes != attr)
+                    st = EFI_ALREADY_STARTED;
+                else
+                    o->count++;
+            } else {
+                for (o = g_opens; o < g_opens + MAX_OPENS && o->magic == OPEN_MAGIC; o++)
+                    ;
+                if (o == g_opens + MAX_OPENS) {
+                    st = EFI_OUT_OF_RESOURCES;
+                } else {
+                    memset(o, 0, sizeof(*o));
+                    o->magic = OPEN_MAGIC;
+                    o->handle = h;
+                    o->agent = agent;
+                    o->controller = ctrl;
+                    o->protocol = *g;
+                    o->attributes = attr;
+                    o->count = 1;
+                }
+            }
+        }
         if (iface && attr != EFI_OPEN_PROTOCOL_TEST_PROTOCOL)
             *iface = p ? p->iface : NULL;
     }
@@ -353,21 +431,54 @@ EFI_STATUS EFIAPI efi_handle_protocol(EFI_HANDLE h, EFI_GUID *g, void **iface)
 
 static EFI_STATUS EFIAPI close_protocol(EFI_HANDLE h, EFI_GUID *g, EFI_HANDLE agent, EFI_HANDLE ctrl)
 {
-    EFI_STATUS st = !handle_valid(h) || !g || !handle_valid(agent) || (ctrl && !handle_valid(ctrl))
-                        ? EFI_INVALID_PARAMETER
-                        : proto_on(h, g) ? EFI_SUCCESS : EFI_NOT_FOUND;
+    open_t *o;
+    EFI_STATUS st;
+
+    if (!handle_valid(h) || !g || !handle_valid(agent) || (ctrl && !handle_valid(ctrl))) {
+        st = EFI_INVALID_PARAMETER;
+    } else if (!proto_on(h, g)) {
+        st = EFI_NOT_FOUND;
+    } else if ((o = open_find(h, g, agent, ctrl))) {
+        if (--o->count == 0)
+            o->magic = 0;
+        st = EFI_SUCCESS;
+    } else {
+        st = EFI_NOT_FOUND;
+    }
     trace_guid("CloseProtocol", h, g, st);
     return st;
 }
 
-/* Opens are not tracked, so there is never any open information. */
+/* GET_PROTOCOL and the legacy HandleProtocol path intentionally do not create open records. */
 static EFI_STATUS EFIAPI open_protocol_info(EFI_HANDLE h, EFI_GUID *g, void **buf, UINTN *count)
 {
-    EFI_STATUS st = !handle_valid(h) || !g || !buf || !count ? EFI_INVALID_PARAMETER
-                    : !proto_on(h, g)                       ? EFI_NOT_FOUND
-                                                            : mm_alloc_pool(EfiBootServicesData, 1, buf);
-    if (!EFI_ERROR(st))
-        *count = 0;
+    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *out;
+    UINTN n = 0;
+    EFI_STATUS st;
+
+    if (!handle_valid(h) || !g || !buf || !count) {
+        st = EFI_INVALID_PARAMETER;
+    } else if (!proto_on(h, g)) {
+        st = EFI_NOT_FOUND;
+    } else {
+        for (UINTN i = 0; i < MAX_OPENS; i++)
+            n += g_opens[i].magic == OPEN_MAGIC && g_opens[i].handle == h &&
+                 guid_eq(&g_opens[i].protocol, g);
+        st = mm_alloc_pool(EfiBootServicesData, n ? n * sizeof(*out) : 1, (void **)&out);
+        if (!st) {
+            UINTN k = 0;
+            for (UINTN i = 0; i < MAX_OPENS; i++) {
+                open_t *o = &g_opens[i];
+                if (o->magic != OPEN_MAGIC || o->handle != h || !guid_eq(&o->protocol, g))
+                    continue;
+                out[k++] = (EFI_OPEN_PROTOCOL_INFORMATION_ENTRY){
+                    o->agent, o->controller, o->attributes, o->count
+                };
+            }
+            *buf = out;
+            *count = n;
+        }
+    }
     trace_guid("OpenProtocolInformation", h, g, st);
     return st;
 }
@@ -551,21 +662,124 @@ EFI_STATUS EFIAPI efi_locate_device_path(EFI_GUID *g, EFI_DEVICE_PATH **dpp, EFI
     return st;
 }
 
+static int driver_selected(EFI_HANDLE image, EFI_HANDLE *filter)
+{
+    if (!filter)
+        return 1;
+    for (UINTN i = 0; i < MAX_HANDLES && filter[i]; i++)
+        if (filter[i] == image)
+            return 1;
+    return 0;
+}
+
+static EFI_STATUS connect_one(EFI_HANDLE controller, EFI_HANDLE *drivers, EFI_DEVICE_PATH *remaining,
+                              UINTN *started)
+{
+    EFI_STATUS first = EFI_NOT_FOUND;
+    UINTN handles = 0;
+    EFI_HANDLE stack[MAX_HANDLES];
+
+    for (UINTN i = 0; i < MAX_HANDLES; i++)
+        if (g_handles[i].magic == HANDLE_MAGIC &&
+            proto_on(&g_handles[i], &gDriverBindingGuid))
+            stack[handles++] = &g_handles[i];
+    for (UINTN i = 0; i < handles; i++) {
+        EFI_DRIVER_BINDING_PROTOCOL *binding = handle_find(stack[i], &gDriverBindingGuid);
+        EFI_STATUS st;
+
+        if (!binding || !driver_selected(binding->ImageHandle, drivers))
+            continue;
+        st = binding->Supported(binding, controller, remaining);
+        if (EFI_ERROR(st)) {
+            if (first == EFI_NOT_FOUND && st != EFI_UNSUPPORTED && st != EFI_ALREADY_STARTED)
+                first = st;
+            continue;
+        }
+        st = binding->Start(binding, controller, remaining);
+        if (!EFI_ERROR(st)) {
+            (*started)++;
+            continue;
+        }
+        if (st != EFI_UNSUPPORTED && st != EFI_ALREADY_STARTED &&
+            (first == EFI_NOT_FOUND || first == EFI_UNSUPPORTED))
+            first = st;
+    }
+    return *started ? EFI_SUCCESS : first;
+}
+
 static EFI_STATUS EFIAPI connect_controller(EFI_HANDLE h, EFI_HANDLE *drv, EFI_DEVICE_PATH *rem, BOOLEAN rec)
 {
-    (void)drv;
-    (void)rem;
-    (void)rec;
-    T("ConnectController(%p)\n", h);
-    return handle_valid(h) ? EFI_SUCCESS : EFI_INVALID_PARAMETER;
+    EFI_HANDLE queue[MAX_HANDLES];
+    EFI_DEVICE_PATH *parent_dp;
+    UINTN head = 0, tail = 0, started = 0;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    T("ConnectController(%p, recursive %u)\n", h, rec);
+    if (!handle_valid(h))
+        return EFI_INVALID_PARAMETER;
+    queue[tail++] = h;
+    parent_dp = handle_find(h, &gDevicePathGuid);
+    while (head < tail) {
+        EFI_HANDLE controller = queue[head++];
+        UINTN before = started;
+        EFI_STATUS one = connect_one(controller, drv, controller == h ? rem : NULL, &started);
+
+        if (EFI_ERROR(one) && before == started && st == EFI_SUCCESS)
+            st = one;
+        if (!rec || !parent_dp)
+            continue;
+        UINTN plen = dp_size(parent_dp) - 4;
+        for (UINTN i = 0; i < MAX_HANDLES; i++) {
+            handle_t *child = &g_handles[i];
+            EFI_DEVICE_PATH *child_dp;
+            int seen = 0;
+            if (child->magic != HANDLE_MAGIC || child == h)
+                continue;
+            child_dp = handle_find(child, &gDevicePathGuid);
+            if (!child_dp || !dp_prefix(child_dp, parent_dp, plen))
+                continue;
+            for (UINTN k = 0; k < tail; k++)
+                if (queue[k] == child) {
+                    seen = 1;
+                    break;
+                }
+            if (!seen && tail < MAX_HANDLES)
+                queue[tail++] = child;
+        }
+    }
+    if (started)
+        return EFI_SUCCESS;
+    if (st != EFI_NOT_FOUND && st != EFI_UNSUPPORTED && st != EFI_ALREADY_STARTED)
+        return st;
+    /* A controller with no applicable binding is still connected in this
+     * minimal firmware; UEFI clients use Supported() to discover drivers. */
+    return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI disconnect_controller(EFI_HANDLE h, EFI_HANDLE drv, EFI_HANDLE child)
 {
-    (void)drv;
-    (void)child;
+    EFI_HANDLE children = child;
+    EFI_STATUS st = EFI_SUCCESS;
+    UINTN stopped = 0;
+
     T("DisconnectController(%p)\n", h);
-    return handle_valid(h) ? EFI_SUCCESS : EFI_INVALID_PARAMETER;
+    if (!handle_valid(h) || (drv && !handle_valid(drv)) || (child && !handle_valid(child)))
+        return EFI_INVALID_PARAMETER;
+    for (UINTN i = 0; i < MAX_HANDLES; i++) {
+        EFI_DRIVER_BINDING_PROTOCOL *binding;
+        EFI_STATUS one;
+        if (g_handles[i].magic != HANDLE_MAGIC)
+            continue;
+        binding = handle_find(&g_handles[i], &gDriverBindingGuid);
+        if (!binding || (drv && binding->ImageHandle != drv))
+            continue;
+        one = binding->Stop(binding, h, child ? 1 : 0, child ? &children : NULL);
+        if (!EFI_ERROR(one))
+            stopped++;
+        else if (one != EFI_UNSUPPORTED && one != EFI_NOT_STARTED && st == EFI_SUCCESS)
+            st = one;
+    }
+    return stopped ? EFI_SUCCESS : st;
 }
 
 /* ------------------------------------------------ events and timers ---- */
@@ -896,6 +1110,15 @@ EFI_STATUS EFIAPI efi_free_pool(void *buf)
     else
         T2("FreePool(%p)\n", buf);
     return st;
+}
+
+void close_protocols_for_agent(EFI_HANDLE agent)
+{
+    if (!agent)
+        return;
+    for (UINTN i = 0; i < MAX_OPENS; i++)
+        if (g_opens[i].magic == OPEN_MAGIC && g_opens[i].agent == agent)
+            g_opens[i].magic = 0;
 }
 
 EFI_STATUS EFIAPI efi_install_config_table(EFI_GUID *g, void *table)

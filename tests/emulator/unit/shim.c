@@ -42,9 +42,11 @@ WEAK char isr_base[32 * 16];
 WEAK char entry64[16], __bss_start[16], __bss_end[16], _pm_end[16], stack_bottom[16];
 
 WEAK const EFI_GUID gLoadedImageGuid = GUID_LOADED_IMAGE, gLoadedImageDpGuid = GUID_LOADED_IMAGE_DP,
-    gDevicePathGuid = GUID_DEVICE_PATH, gBlockIoGuid = GUID_BLOCK_IO, gSfsGuid = GUID_SFS, gFileInfoGuid = GUID_FILE_INFO,
-    gFsInfoGuid = GUID_FS_INFO, gFsLabelGuid = GUID_FS_LABEL, gTextInGuid = GUID_TEXT_IN,
-    gTextOutGuid = GUID_TEXT_OUT, gSerialIoGuid = GUID_SERIAL_IO;
+    gDevicePathGuid = GUID_DEVICE_PATH, gBlockIoGuid = GUID_BLOCK_IO, gDiskIoGuid = GUID_DISK_IO,
+    gDriverBindingGuid = GUID_DRIVER_BINDING, gPartitionInfoGuid = GUID_PARTITION_INFO,
+    gSfsGuid = GUID_SFS, gFileInfoGuid = GUID_FILE_INFO, gFsInfoGuid = GUID_FS_INFO,
+    gFsLabelGuid = GUID_FS_LABEL, gTextInGuid = GUID_TEXT_IN, gTextOutGuid = GUID_TEXT_OUT,
+    gSerialIoGuid = GUID_SERIAL_IO;
 
 __attribute__((constructor)) static void unit_ctor(void)
 {
@@ -292,6 +294,10 @@ UNEXP(EFI_STATUS fs_init(const UINT8 *cpio, UINT64 size))
 UNEXP(EFI_STATUS fs_add_file(const char *path, const UINT8 *data, UINT64 size))
 UNEXP(int fs_exists(const char *path))
 UNEXP(EFI_STATUS fatfs_load_wim(blkdev_t *dev, const char *const *paths, UINT8 **out_buf, UINT64 *out_size, const char **out_matched_path))
+UNEXP(EFI_STATUS fat_sfs_install(EFI_HANDLE h, EFI_BLOCK_IO_PROTOCOL *b, EFI_DISK_IO_PROTOCOL *d))
+UNEXP(EFI_STATUS fat_sfs_uninstall(EFI_HANDLE h))
+UNEXP(EFI_STATUS storage_init(EFI_HANDLE h))
+UNEXP(EFI_STATUS storage_connect_all(void))
 UNEXP(UINTN usb_xhci_list(const xhci_ctrl_t **out))
 UNEXP(EFI_STATUS usbboot_load_wim(const char *wim_path))
 UNEXP(EFI_STATUS usbboot_load_image(const char *path, int ramimg))
@@ -374,6 +380,8 @@ WEAK int handle_valid(EFI_HANDLE h)
         if (u == h) return 1;
     return 0;
 }
+
+WEAK void close_protocols_for_agent(EFI_HANDLE agent) { (void)agent; }
 
 WEAK void *handle_find(EFI_HANDLE h, const EFI_GUID *g)
 {
