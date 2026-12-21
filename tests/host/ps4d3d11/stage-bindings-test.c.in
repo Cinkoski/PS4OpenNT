@@ -4,6 +4,7 @@
  * PURPOSE:     GS/HS/DS state must be retained instead of being discarded
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,12 +73,18 @@ typedef struct
 {
     PS4_D3D11_SHADER *Gs, *Hs, *Ds, *SoVariantVs;
     PS4_D3D11_RESOURCE *GsConstantBuffers[PS4_D3D11_MAX_CBS];
+    UINT GsConstantFirst[PS4_D3D11_MAX_CBS];
+    UINT GsConstantCount[PS4_D3D11_MAX_CBS];
     PS4_D3D11_SRV *GsSrvs[PS4_D3D11_MAX_SRVS];
     PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_D3D11_MAX_SAMPLERS];
     PS4_D3D11_RESOURCE *HsConstantBuffers[PS4_D3D11_MAX_CBS];
+    UINT HsConstantFirst[PS4_D3D11_MAX_CBS];
+    UINT HsConstantCount[PS4_D3D11_MAX_CBS];
     PS4_D3D11_SRV *HsSrvs[PS4_D3D11_MAX_SRVS];
     PS4_D3D11_SAMPLER_STATE *HsSamplers[PS4_D3D11_MAX_SAMPLERS];
     PS4_D3D11_RESOURCE *DsConstantBuffers[PS4_D3D11_MAX_CBS];
+    UINT DsConstantFirst[PS4_D3D11_MAX_CBS];
+    UINT DsConstantCount[PS4_D3D11_MAX_CBS];
     PS4_D3D11_SRV *DsSrvs[PS4_D3D11_MAX_SRVS];
     PS4_D3D11_SAMPLER_STATE *DsSamplers[PS4_D3D11_MAX_SAMPLERS];
 } PS4_D3D11_DEVICE;
@@ -147,12 +154,18 @@ main(void)
     Ps4DsSetSamplers(hdevice, 10, 2, hsamplers);
 
     CHECK(device.GsConstantBuffers[2] == &resources[0]);
+    CHECK(device.GsConstantFirst[2] == 0 &&
+          device.GsConstantCount[2] == UINT_MAX);
     CHECK(device.GsSrvs[4] == &srvs[1]);
     CHECK(device.GsSamplers[5] == &samplers[1]);
     CHECK(device.HsConstantBuffers[6] == &resources[1]);
+    CHECK(device.HsConstantFirst[6] == 0 &&
+          device.HsConstantCount[6] == UINT_MAX);
     CHECK(device.HsSrvs[7] == &srvs[1]);
     CHECK(device.HsSamplers[8] == &samplers[1]);
     CHECK(device.DsConstantBuffers[9] == &resources[1]);
+    CHECK(device.DsConstantFirst[9] == 0 &&
+          device.DsConstantCount[9] == UINT_MAX);
     CHECK(device.DsSrvs[10] == &srvs[1]);
     CHECK(device.DsSamplers[11] == &samplers[1]);
 

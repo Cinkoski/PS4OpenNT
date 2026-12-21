@@ -1754,8 +1754,6 @@ Ps4WddmFloatToClearInteger(float Value, ULONG Bits, BOOLEAN Signed)
     const long long Min = Signed ? -Limit : 0;
     const long long Max = Limit - 1;
     const double Exact = Value;
-    long long Integer;
-    double Fraction;
 
     if (Exact != Exact)
         return 0;
@@ -1764,13 +1762,7 @@ Ps4WddmFloatToClearInteger(float Value, ULONG Bits, BOOLEAN Signed)
     if (Exact >= (double)Max)
         return (ULONG)Max;
 
-    Integer = (long long)Exact;
-    Fraction = Exact - (double)Integer;
-    if (Fraction > 0.5 || (Fraction == 0.5 && Integer % 2 != 0))
-        ++Integer;
-    else if (Fraction < -0.5 || (Fraction == -0.5 && Integer % 2 != 0))
-        --Integer;
-    return (ULONG)Integer;
+    return (ULONG)(long long)Exact;
 }
 
 static __inline ULONG

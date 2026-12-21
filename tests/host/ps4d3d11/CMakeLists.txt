@@ -115,8 +115,16 @@ target_include_directories(ps4d3d11_so_contract_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_so_contract_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.so_contract COMMAND ps4d3d11_so_contract_test)
 
+add_executable(ps4d3d11_clear_conversion_test clear-conversion-test.c)
+target_include_directories(ps4d3d11_clear_conversion_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_clear_conversion_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.clear_conversion COMMAND ps4d3d11_clear_conversion_test)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME ps4d3d11.portability
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/portability-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
     add_test(NAME ps4d3d11.deferred_command_list
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/deferred-command-list-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT})
