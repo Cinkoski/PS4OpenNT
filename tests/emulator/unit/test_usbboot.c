@@ -188,6 +188,16 @@ static void test_pending_block_io(void)
     discard_pending(&hc);
 }
 
+static void test_idempotent_exposure(void)
+{
+    xhci_hc_t hc = { .name = "live" };
+    g_live_hcs[0] = &hc;
+    g_live_hc_count = 1;
+    CHECK_ST(usbboot_expose_block_io(), EFI_SUCCESS);
+    g_live_hcs[0] = NULL;
+    g_live_hc_count = 0;
+}
+
 static void test_ep0_diagnostics(void)
 {
     xhci_trb_t ep0[RING_TRBS] = { 0 }, events[ER_TRBS] = { 0 };
@@ -306,6 +316,7 @@ int main(void)
     test_dma_handoff();
     test_port_readiness();
     test_pending_block_io();
+    test_idempotent_exposure();
     test_ep0_diagnostics();
     test_failed_recovery();
     return unit_report();

@@ -1689,6 +1689,8 @@ done:
 
 EFI_STATUS usbboot_expose_block_io(void)
 {
+    if (g_live_hc_count)
+        return EFI_SUCCESS;
     return usbboot_scan(NULL, 0, 1);
 }
 

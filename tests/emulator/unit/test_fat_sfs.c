@@ -1,0 +1,559 @@
+// UNIT-MODULES: fat_sfs.c
+/*
+ * FAT12/16/32 UEFI filesystem read/write lifecycle over an in-memory disk.
+ */
+#include "shim.h"
+
+typedef struct {
+    UINT8 *data;
+    UINT64 blocks;
+    UINT32 block_size;
+} disk_t;
+
+static disk_t disk;
+#ifdef UNIT_TEST
+extern UINT64 fat_unit_chain_steps, fat_unit_fat_cache_misses;
+#endif
+
+static UINT16 rd16(const UINT8 *p) { return (UINT16)p[0] | (UINT16)p[1] << 8; }
+static void wr16(UINT8 *p, UINT16 v) { p[0] = (UINT8)v; p[1] = (UINT8)(v >> 8); }
+static void wr32(UINT8 *p, UINT32 v)
+{
+    p[0] = (UINT8)v;
+    p[1] = (UINT8)(v >> 8);
+    p[2] = (UINT8)(v >> 16);
+    p[3] = (UINT8)(v >> 24);
+}
+
+static EFI_STATUS EFIAPI mem_reset(EFI_BLOCK_IO_PROTOCOL *This, BOOLEAN Extended)
+{
+    (void)This;
+    (void)Extended;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI mem_blocks(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Lba,
+                                    UINTN BufferSize, void *Buffer, BOOLEAN write)
+{
+    if (!This || MediaId != This->Media->MediaId || BufferSize % disk.block_size ||
+        Lba > disk.blocks || BufferSize / disk.block_size > disk.blocks - Lba)
+        return EFI_INVALID_PARAMETER;
+    if (!Buffer && BufferSize)
+        return EFI_INVALID_PARAMETER;
+    if (write)
+        memcpy(disk.data + Lba * disk.block_size, Buffer, BufferSize);
+    else
+        memcpy(Buffer, disk.data + Lba * disk.block_size, BufferSize);
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI mem_read(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Lba,
+                                  UINTN BufferSize, void *Buffer)
+{
+    return mem_blocks(This, MediaId, Lba, BufferSize, Buffer, FALSE);
+}
+
+static EFI_STATUS EFIAPI mem_write(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Lba,
+                                   UINTN BufferSize, void *Buffer)
+{
+    return mem_blocks(This, MediaId, Lba, BufferSize, Buffer, TRUE);
+}
+
+static EFI_STATUS EFIAPI mem_flush(EFI_BLOCK_IO_PROTOCOL *This)
+{
+    (void)This;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI mem_disk(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Offset,
+                                  UINTN BufferSize, void *Buffer, BOOLEAN write)
+{
+    (void)This;
+    (void)MediaId;
+    if (Offset > disk.blocks * disk.block_size ||
+        BufferSize > disk.blocks * disk.block_size - Offset)
+        return EFI_INVALID_PARAMETER;
+    if (write)
+        memcpy(disk.data + Offset, Buffer, BufferSize);
+    else
+        memcpy(Buffer, disk.data + Offset, BufferSize);
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI mem_disk_read(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Offset,
+                                       UINTN BufferSize, void *Buffer)
+{
+    return mem_disk(This, MediaId, Offset, BufferSize, Buffer, FALSE);
+}
+
+static EFI_STATUS EFIAPI mem_disk_write(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Offset,
+                                        UINTN BufferSize, void *Buffer)
+{
+    return mem_disk(This, MediaId, Offset, BufferSize, Buffer, TRUE);
+}
+
+static EFI_BLOCK_IO_MEDIA media;
+static EFI_BLOCK_IO_PROTOCOL block = {
+    EFI_BLOCK_IO_PROTOCOL_REVISION, &media, mem_reset, mem_read, mem_write, mem_flush
+};
+static EFI_DISK_IO_PROTOCOL diskio = {
+    EFI_DISK_IO_PROTOCOL_REVISION, mem_disk_read, mem_disk_write
+};
+
+static void build_fat16(void)
+{
+    const UINT32 sectors = 10000, bps = 512, reserved = 1, fats = 2, root_entries = 512;
+    const UINT32 fat_sectors = 40, root_sectors = root_entries * 32 / bps;
+    const UINT32 data_sector = reserved + fats * fat_sectors + root_sectors;
+    UINT8 *vbr;
+
+    disk.block_size = bps;
+    disk.blocks = sectors;
+    disk.data = calloc(sectors, bps);
+    CHECK(disk.data != NULL);
+    vbr = disk.data;
+    vbr[0] = 0xEB;
+    vbr[1] = 0x58;
+    vbr[2] = 0x90;
+    memcpy(vbr + 3, "PS4FAT16", 8);
+    wr16(vbr + 11, bps);
+    vbr[13] = 1;
+    wr16(vbr + 14, reserved);
+    vbr[16] = fats;
+    wr16(vbr + 17, root_entries);
+    wr16(vbr + 19, sectors);
+    vbr[21] = 0xF8;
+    wr16(vbr + 22, fat_sectors);
+    vbr[38] = 0x29;
+    memcpy(vbr + 43, "EFI TEST   ", 11);
+    memcpy(vbr + 54, "FAT16   ", 8);
+    vbr[510] = 0x55;
+    vbr[511] = 0xAA;
+    for (UINT32 i = 0; i < fats; i++) {
+        UINT8 *fat = disk.data + (reserved + i * fat_sectors) * bps;
+        wr16(fat, 0xFFF8);
+        wr16(fat + 2, 0xFFFF);
+        wr16(fat + 4, 0xFFFF);
+        wr16(fat + 11 * 2, 12);
+        wr16(fat + 12 * 2, 13);
+        wr16(fat + 13 * 2, 0xFFFF);
+    }
+    UINT8 *root = disk.data + (reserved + fats * fat_sectors) * bps;
+    memcpy(root, "HELLO   TXT", 11);
+    root[11] = 0x20;
+    wr16(root + 26, 2);
+    wr32(root + 28, 5);
+    memcpy(disk.data + (data_sector + 0) * bps, "world", 5);
+    memcpy(root + 32, "SEQ     BIN", 11);
+    root[32 + 11] = 0x20;
+    wr16(root + 32 + 26, 11);
+    wr32(root + 32 + 28, 3 * bps);
+    for (UINT32 i = 0; i < 3; i++)
+        memset(disk.data + (data_sector + 11 - 2 + i) * bps, (int)('A' + i), bps);
+    media = (EFI_BLOCK_IO_MEDIA){
+        .MediaId = 7, .RemovableMedia = TRUE, .MediaPresent = TRUE,
+        .LogicalPartition = TRUE, .BlockSize = bps, .IoAlign = 1, .LastBlock = sectors - 1
+    };
+}
+
+static void build_fat32(void)
+{
+    const UINT32 sectors = 70000, bps = 512, reserved = 32, fats = 2, fat_sectors = 600;
+    const UINT32 data_sector = reserved + fats * fat_sectors;
+    UINT8 *vbr;
+
+    disk.block_size = bps;
+    disk.blocks = sectors;
+    disk.data = calloc(sectors, bps);
+    CHECK(disk.data != NULL);
+    vbr = disk.data;
+    vbr[0] = 0xEB;
+    vbr[1] = 0x58;
+    vbr[2] = 0x90;
+    memcpy(vbr + 3, "PS4FAT32", 8);
+    wr16(vbr + 11, bps);
+    vbr[13] = 1;
+    wr16(vbr + 14, reserved);
+    vbr[16] = fats;
+    wr32(vbr + 32, sectors);
+    wr32(vbr + 36, fat_sectors);
+    wr32(vbr + 44, 2);
+    vbr[66] = 0x29;
+    memcpy(vbr + 71, "EFI TEST   ", 11);
+    memcpy(vbr + 82, "FAT32   ", 8);
+    vbr[510] = 0x55;
+    vbr[511] = 0xAA;
+    for (UINT32 i = 0; i < fats; i++) {
+        UINT8 *fat = disk.data + (reserved + i * fat_sectors) * bps;
+        wr32(fat, 0x0FFFFFF8);
+        wr32(fat + 4, 0x0FFFFFFF);
+        wr32(fat + 8, 0x0FFFFFFF);
+        wr32(fat + 12, 0x0FFFFFFF);
+    }
+    UINT8 *root = disk.data + data_sector * bps;
+    memcpy(root, "HELLO   TXT", 11);
+    root[11] = 0x20;
+    wr16(root + 26, 3);
+    wr32(root + 28, 5);
+    memcpy(root + bps, "world", 5);
+    media = (EFI_BLOCK_IO_MEDIA){
+        .MediaId = 7, .RemovableMedia = TRUE, .MediaPresent = TRUE,
+        .LogicalPartition = TRUE, .BlockSize = bps, .IoAlign = 1, .LastBlock = sectors - 1
+    };
+}
+
+static void build_fat12(void)
+{
+    const UINT32 sectors = 2048, bps = 512, reserved = 1, fats = 2, fat_sectors = 8;
+    const UINT32 root_entries = 224, root_sectors = root_entries * 32 / bps;
+    const UINT32 data_sector = reserved + fats * fat_sectors + root_sectors;
+    UINT8 *vbr;
+
+    disk.block_size = bps;
+    disk.blocks = sectors;
+    disk.data = calloc(sectors, bps);
+    CHECK(disk.data != NULL);
+    vbr = disk.data;
+    vbr[0] = 0xEB;
+    vbr[1] = 0x58;
+    vbr[2] = 0x90;
+    memcpy(vbr + 3, "PS4FAT12", 8);
+    wr16(vbr + 11, bps);
+    vbr[13] = 1;
+    wr16(vbr + 14, reserved);
+    vbr[16] = fats;
+    wr16(vbr + 17, root_entries);
+    wr16(vbr + 19, sectors);
+    vbr[21] = 0xF8;
+    wr16(vbr + 22, fat_sectors);
+    vbr[38] = 0x29;
+    memcpy(vbr + 43, "EFI TEST   ", 11);
+    memcpy(vbr + 54, "FAT12   ", 8);
+    vbr[510] = 0x55;
+    vbr[511] = 0xAA;
+    for (UINT32 i = 0; i < fats; i++) {
+        UINT8 *fat = disk.data + (reserved + i * fat_sectors) * bps;
+        fat[0] = 0xF8; fat[1] = 0xFF; fat[2] = 0xFF;
+        fat[3] = 0xFF; fat[4] = 0x0F;
+    }
+    UINT8 *root = disk.data + (reserved + fats * fat_sectors) * bps;
+    memcpy(root, "HELLO   TXT", 11);
+    root[11] = 0x20;
+    wr16(root + 26, 2);
+    wr32(root + 28, 5);
+    memcpy(disk.data + data_sector * bps, "world", 5);
+    media = (EFI_BLOCK_IO_MEDIA){
+        .MediaId = 7, .RemovableMedia = TRUE, .MediaPresent = TRUE,
+        .LogicalPartition = TRUE, .BlockSize = bps, .IoAlign = 1, .LastBlock = sectors - 1
+    };
+}
+
+static EFI_FILE_PROTOCOL *root_volume(EFI_HANDLE handle)
+{
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *sfs;
+    EFI_FILE_PROTOCOL *root = NULL;
+    CHECK_ST(efi_handle_protocol(handle, (EFI_GUID *)&gSfsGuid, (void **)&sfs), EFI_SUCCESS);
+    CHECK_ST(sfs->OpenVolume(sfs, &root), EFI_SUCCESS);
+    return root;
+}
+
+static EFI_FILE_PROTOCOL *open_file(EFI_FILE_PROTOCOL *root, const CHAR16 *path, UINT64 mode,
+                                    EFI_STATUS expected)
+{
+    EFI_FILE_PROTOCOL *file = NULL;
+    CHECK_ST(root->Open(root, &file, (CHAR16 *)path, mode, 0), expected);
+    return file;
+}
+
+static void read_equals(EFI_FILE_PROTOCOL *file, const char *expected)
+{
+    UINT8 buffer[128] = { 0 };
+    UINTN size = sizeof(buffer);
+    CHECK_ST(file->Read(file, &size, buffer), EFI_SUCCESS);
+    CHECK_EQ(size, strlen(expected));
+    CHECK(!memcmp(buffer, expected, size));
+}
+
+static void test_lifecycle(EFI_HANDLE handle)
+{
+    EFI_FILE_PROTOCOL *root = root_volume(handle), *file, *dir, *nested;
+    UINT8 info[256];
+    EFI_FILE_INFO *fi = (EFI_FILE_INFO *)info;
+    UINTN size;
+    UINT64 position;
+    static const CHAR16 new_name[] = u"created-long-name.bin";
+    static const CHAR16 rename_name[] = u"renamed.bin";
+    static const CHAR16 first_name[] = u"first-slot.txt";
+    static const CHAR16 long_name[] =
+        u"one-hundred-thirty-character-directory-entry-name-that-crosses-the-allocated-FAT-cluster-boundary-with-one-very-long-file.bin";
+    static const CHAR16 *const extra[] = {
+        u"folder\\f01.bin", u"folder\\f02.bin", u"folder\\f03.bin", u"folder\\f04.bin",
+        u"folder\\f05.bin", u"folder\\f06.bin", u"folder\\f07.bin", u"folder\\f08.bin",
+        u"folder\\f09.bin", u"folder\\f10.bin", u"folder\\f11.bin", u"folder\\f12.bin",
+        u"folder\\f13.bin", u"folder\\f14.bin"
+    };
+
+    CHECK(root != NULL);
+    file = open_file(root, u"\\HELLO.TXT", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    read_equals(file, "world");
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    file = open_file(root, u"\\HELLO.TXT", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    memset(info, 0, sizeof(info));
+    fi->Size = offsetof(EFI_FILE_INFO, FileName) + ARRAY_SIZE(first_name) * sizeof(CHAR16);
+    fi->FileSize = 5;
+    fi->Attribute = 0x20;
+    memcpy(fi->FileName, first_name, ARRAY_SIZE(first_name) * sizeof(CHAR16));
+    CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, fi->Size, fi), EFI_SUCCESS);
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    file = open_file(root, first_name, EFI_FILE_MODE_READ, EFI_SUCCESS);
+    read_equals(file, "world");
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+
+    file = open_file(root, new_name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                     EFI_SUCCESS);
+    size = 5;
+    CHECK_ST(file->Write(file, &size, "first"), EFI_SUCCESS);
+    CHECK_EQ(size, 5);
+    CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+    read_equals(file, "first");
+    CHECK_ST(file->SetPosition(file, ~0ULL), EFI_SUCCESS);
+    CHECK_ST(file->GetPosition(file, &position), EFI_SUCCESS);
+    CHECK_EQ(position, 5);
+
+    memset(info, 0, sizeof(info));
+    fi->Size = offsetof(EFI_FILE_INFO, FileName) + (ARRAY_SIZE(rename_name) - 1 + 1) * sizeof(CHAR16);
+    fi->FileSize = 11;
+    fi->Attribute = 0x20;
+    memcpy(fi->FileName, rename_name, ARRAY_SIZE(rename_name) * sizeof(CHAR16));
+    CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, fi->Size, fi), EFI_SUCCESS);
+    CHECK_ST(file->SetPosition(file, 5), EFI_SUCCESS);
+    size = 6;
+    CHECK_ST(file->Write(file, &size, "second"), EFI_SUCCESS);
+    CHECK_EQ(size, 6);
+    CHECK_ST(file->Flush(file), EFI_SUCCESS);
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+
+    file = open_file(root, rename_name, EFI_FILE_MODE_READ, EFI_SUCCESS);
+    read_equals(file, "firstsecond");
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK(open_file(root, new_name, EFI_FILE_MODE_READ, EFI_NOT_FOUND) == NULL);
+    file = open_file(root, first_name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    memset(info, 0, sizeof(info));
+    fi->Size = offsetof(EFI_FILE_INFO, FileName) + ARRAY_SIZE(rename_name) * sizeof(CHAR16);
+    fi->FileSize = 1;
+    fi->Attribute = EFI_FILE_DIRECTORY;
+    memcpy(fi->FileName, rename_name, sizeof(rename_name));
+    CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, fi->Size, fi), EFI_INVALID_PARAMETER);
+    fi->Attribute = 0x20;
+    CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, fi->Size, fi), EFI_ALREADY_STARTED);
+    fi->FileName[0] = '.';
+    fi->FileName[1] = '.';
+    fi->FileName[2] = 0;
+    fi->Size = offsetof(EFI_FILE_INFO, FileName) + 3 * sizeof(CHAR16);
+    CHECK_ST(file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, fi->Size, fi), EFI_INVALID_PARAMETER);
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    file = open_file(root, first_name, EFI_FILE_MODE_READ, EFI_SUCCESS);
+    read_equals(file, "world");
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+
+    dir = NULL;
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"bad:name",
+                        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0),
+             EFI_INVALID_PARAMETER);
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"folder",
+                        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                        EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    dir = NULL;
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"folder2",
+                        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                        EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    dir = NULL;
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"slashdir\\",
+                        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0),
+             EFI_SUCCESS);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    dir = open_file(root, u"slashdir", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    CHECK(dir != NULL);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+
+    nested = NULL;
+    CHECK_ST(root->Open(root, &nested, (CHAR16 *)u"folder\\child.bin",
+                       EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0), EFI_SUCCESS);
+    CHECK_ST(nested->Close(nested), EFI_SUCCESS);
+    for (UINTN i = 0; i < 5; i++) {
+        nested = open_file(root, extra[i],
+                           EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                           EFI_SUCCESS);
+        CHECK_ST(nested->Close(nested), EFI_SUCCESS);
+    }
+    nested = NULL;
+    EFI_FILE_PROTOCOL *long_file = NULL;
+    dir = open_file(root, u"folder", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    CHECK_ST(dir->Open(dir, &long_file, (CHAR16 *)long_name,
+                       EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0),
+             EFI_SUCCESS);
+    CHECK_ST(long_file->Close(long_file), EFI_SUCCESS);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    for (UINTN i = 5; i < ARRAY_SIZE(extra); i++) {
+        nested = open_file(root, extra[i],
+                           EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                           EFI_SUCCESS);
+        CHECK_ST(nested->Close(nested), EFI_SUCCESS);
+    }
+
+    size = sizeof(info);
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &size, info), EFI_SUCCESS);
+    CHECK(!((EFI_FILE_SYSTEM_INFO *)info)->ReadOnly);
+    CHECK(((EFI_FILE_SYSTEM_INFO *)info)->FreeSpace > 0);
+
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_ACCESS_DENIED);
+    dir = open_file(root, u"folder", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    CHECK_ST(dir->Delete(dir), EFI_WARN_DELETE_FAILURE);
+    nested = open_file(root, u"folder\\child.bin", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
+                       EFI_SUCCESS);
+    CHECK_ST(nested->Delete(nested), EFI_SUCCESS);
+    for (UINTN i = 0; i < ARRAY_SIZE(extra); i++) {
+        nested = open_file(root, extra[i], EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+        CHECK_ST(nested->Delete(nested), EFI_SUCCESS);
+    }
+    dir = open_file(root, u"folder", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    long_file = open_file(dir, long_name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    CHECK_ST(long_file->Delete(long_file), EFI_SUCCESS);
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    dir = open_file(root, u"folder", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, EFI_SUCCESS);
+    CHECK_ST(dir->Delete(dir), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+}
+
+static void test_cached_io(EFI_HANDLE handle)
+{
+    EFI_FILE_PROTOCOL *root = root_volume(handle), *file;
+    UINT8 buffer[37];
+    UINT64 position = 0;
+    UINTN n;
+    UINT8 info_buf[256];
+    EFI_FILE_SYSTEM_INFO *info = (EFI_FILE_SYSTEM_INFO *)info_buf;
+    UINTN info_size = sizeof(info_buf);
+
+    fat_unit_chain_steps = 0;
+    fat_unit_fat_cache_misses = 0;
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &info_size, info), EFI_SUCCESS);
+    CHECK(fat_unit_fat_cache_misses <= 2);
+    file = open_file(root, u"SEQ.BIN", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    fat_unit_chain_steps = 0;
+    if (file) {
+        while (position < 3 * disk.block_size) {
+            UINTN wanted = MIN((UINTN)sizeof(buffer), 3 * disk.block_size - position);
+            n = wanted;
+            CHECK_ST(file->Read(file, &n, buffer), EFI_SUCCESS);
+            CHECK_EQ(n, wanted);
+            for (UINTN i = 0; i < n; i++)
+                CHECK_EQ(buffer[i], 'A' + (position + i) / disk.block_size);
+            position += n;
+        }
+        CHECK(fat_unit_chain_steps <= 2);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+}
+
+static void test_read(EFI_HANDLE handle)
+{
+    EFI_FILE_PROTOCOL *root = root_volume(handle);
+    EFI_FILE_PROTOCOL *file = open_file(root, u"\\HELLO.TXT", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    CHECK(file != NULL);
+    if (file) {
+        read_equals(file, "world");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+}
+
+static void test_short_fat_rejected(EFI_HANDLE handle)
+{
+    build_fat16();
+    wr16(disk.data + 22, 1);
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_NOT_FOUND);
+    free(disk.data);
+    build_fat32();
+    wr32(disk.data + 36, 1);
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_NOT_FOUND);
+    free(disk.data);
+    build_fat12();
+    wr16(disk.data + 22, 1);
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_NOT_FOUND);
+    free(disk.data);
+}
+
+static void test_partial_growth_rollback(EFI_HANDLE handle)
+{
+    const UINT32 reserved = 1, fat_sectors = 40, fats = 2, bps = 512;
+    UINT64 clusters;
+    EFI_FILE_PROTOCOL *root, *file;
+    UINT8 data[3 * 512] = { 0 };
+    UINTN size = sizeof(data);
+
+    build_fat16();
+    clusters = (disk.blocks - (reserved + fats * fat_sectors + 32));
+    for (UINT32 fat = 0; fat < fats; fat++) {
+        UINT8 *table = disk.data + (reserved + fat * fat_sectors) * bps;
+        for (UINT32 cluster = 2; cluster <= clusters + 1; cluster++)
+            wr16(table + cluster * 2, 0xFFFF);
+        wr16(table, 0xFFF8);
+        wr16(table + 2, 0xFFFF);
+        wr16(table + 2 * 11, 12);
+        wr16(table + 2 * 12, 13);
+        wr16(table + 2 * 13, 0xFFFF);
+        wr16(table + 2 * 100, 0);
+        wr16(table + 2 * 101, 0);
+    }
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    file = open_file(root, u"almost.bin",
+                     EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                     EFI_SUCCESS);
+    CHECK_ST(file->Write(file, &size, data), EFI_VOLUME_FULL);
+    for (UINT32 fat = 0; fat < fats; fat++) {
+        UINT8 *table = disk.data + (reserved + fat * fat_sectors) * bps;
+        CHECK_EQ(rd16(table + 2 * 100), 0);
+        CHECK_EQ(rd16(table + 2 * 101), 0);
+    }
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+int main(void)
+{
+    EFI_HANDLE handle = NULL;
+    UINTN pool = 0;
+
+    setenv("UNIT_QUIET", "1", 1);
+    unit_setup_bs();
+    pool = unit_pool_outstanding();
+    build_fat16();
+    CHECK_ST(efi_install_protocol(&handle, (EFI_GUID *)&gBlockIoGuid, 0, &block), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    test_cached_io(handle);
+    test_lifecycle(handle);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+    build_fat32();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    test_read(handle);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+    build_fat12();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    test_read(handle);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+    test_short_fat_rejected(handle);
+    test_partial_growth_rollback(handle);
+    CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
+    CHECK_EQ(unit_pool_outstanding(), pool);
+    return unit_report();
+}
