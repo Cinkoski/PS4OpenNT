@@ -44,7 +44,7 @@ assert caps
 assert ".SupportPerEngineTDR" in caps.group()
 assert ".SupportNonVGA = 1" in caps.group()
 assert ".SupportDirectFlip = 1" in caps.group()
-assert ".FlipCaps.FlipOnVSyncMmIo = 1" in caps.group()
+assert ".FlipCaps.FlipOnVSyncMmIo = 0" in caps.group()
 
 assert "SoftGpuDdiDescribeAllocation(" in softgpu
 assert "STATUS_INVALID_HANDLE" in softgpu

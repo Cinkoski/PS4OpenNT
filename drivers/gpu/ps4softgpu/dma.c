@@ -3670,9 +3670,9 @@ SoftGpuPresentSurfacePitch(
  * Build one command per destination sub-rectangle. Source coordinates are
  * translated by the source/destination rectangle origins, and pitches come
  * from the allocation metadata produced by the standard-allocation callback.
- * Destination-less blits and flips are ordered no-ops in the command stream.
- * dxgkrnl programs a flip source through SetVidPnSourceAddress only after the
- * submitted fence retires.
+ * Destination-less blits and flips are ordered no-ops in the DMA command
+ * stream. The PS4 miniport does not advertise MMIO flips because its composed
+ * scanout update runs at PASSIVE_LEVEL.
  */
 NTSTATUS
 APIENTRY
@@ -3706,10 +3706,8 @@ SoftGpuDdiPresent(
         return OwnerStatus;
     if (Device->Stopped)
         return STATUS_DELETE_PENDING;
-    if (pPresent == NULL || pPresent->pDmaBuffer == NULL)
+    if (pPresent == NULL)
         return STATUS_INVALID_PARAMETER;
-    if (pPresent->DmaSize < sizeof(SOFTGPU_CMD))
-        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     if (pPresent->Flags.Flip && pPresent->FlipInterval > D3DDDI_FLIPINTERVAL_FOUR)
         return STATUS_INVALID_PARAMETER;
 
@@ -3742,6 +3740,11 @@ SoftGpuDdiPresent(
         if (!NT_SUCCESS(OwnerStatus))
             return OwnerStatus;
     }
+
+    if (pPresent->pDmaBuffer == NULL)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    if (pPresent->DmaSize < sizeof(SOFTGPU_CMD))
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
 
     CommandCount = PatchesPerCommand != 0 ?
                        pPresent->SubRectCnt :

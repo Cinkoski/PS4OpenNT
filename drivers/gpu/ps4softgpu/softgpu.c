@@ -402,7 +402,8 @@ static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS =
     .MaxAllocationListSlotId    = 255,
     .ApertureSegmentCommitLimit = 0,
     /* PresentationCaps.Value = 0 */
-    .FlipCaps.FlipOnVSyncMmIo = 1,
+    /* PS4 moves composed frames at PASSIVE_LEVEL; this is not a DIRQL flip. */
+    .FlipCaps.FlipOnVSyncMmIo = 0,
     .FlipCaps.FlipInterval = 1,
     .FlipCaps.DdiPresentForIFlip = 1,
     .MaxQueuedFlipOnVSync = 1,
