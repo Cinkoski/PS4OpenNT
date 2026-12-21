@@ -22,3 +22,9 @@ diff hunks because their complete replacement sources live in PS4OpenNT.
 `001-libernt-ps4.patch` is therefore a residual shared-system patch, not an
 application patch for PS4 components. `patch-audit.tsv` classifies every
 remaining file and `SDK-BOUNDARY.md` records the retention policy.
+
+`005-libernt-ps4-ci-catalog.patch` is the only other supported LiberNT patch.
+It lets the full base-image build add the packaged PS4 user-mode PE files to
+the Code Integrity catalog; it is required for those components to load from
+the resulting image. Win32k composition and GDI tuning patches are not part
+of the supported PS4 integration stack.

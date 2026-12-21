@@ -1,0 +1,16 @@
+diff --git a/sdk/cmake/ci.cmake b/sdk/cmake/ci.cmake
+index 15f89c5f00e..b8af94e5cf1 100644
+--- a/sdk/cmake/ci.cmake
++++ b/sdk/cmake/ci.cmake
+@@ -4,6 +4,11 @@
+ # Kernel-owned catalog of the system DLLs produced by this build. No runtime
+ # pathname is a trust decision, and changes to a DLL regenerate the catalog.
++if(PS4OPENNT_CI_SYSTEM_FILES)
++    list(REMOVE_DUPLICATES PS4OPENNT_CI_SYSTEM_FILES)
++    set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_FILES
++        ${PS4OPENNT_CI_SYSTEM_FILES})
++endif()
+ find_program(CI_PYTHON_EXECUTABLE NAMES python3 python REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+ get_property(_ci_targets GLOBAL PROPERTY CI_SYSTEM_TARGETS)
+ list(REMOVE_DUPLICATES _ci_targets)
+ list(SORT _ci_targets)

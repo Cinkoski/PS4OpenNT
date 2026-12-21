@@ -76,6 +76,12 @@ that base separately:
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.
 
+The supported residual stack also includes
+`005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4
+user-mode PE files to the kernel-owned Code Integrity catalog when building
+the full image. Composition, DWM, GDI brush and UI tuning patches are not
+required for the PS4 boot contract and are deliberately not applied.
+
 ## UEFI
 
 The main stub and each payload compile from their own directories:

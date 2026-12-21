@@ -101,9 +101,7 @@ prepare_residual_tree() {
     fi
     patches=(
         "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
-        "$ROOT/integration/libernt/patches/002-libernt-dwm-copy.patch"
-        "$ROOT/integration/libernt/patches/003-libernt-gdi-brush.patch"
-        "$ROOT/integration/libernt/patches/004-libernt-ui-brush.patch"
+        "$ROOT/integration/libernt/patches/005-libernt-ps4-ci-catalog.patch"
     )
     for patch in "${patches[@]}"; do
         git -C "$tree" apply --check "$patch"
@@ -172,9 +170,31 @@ done
     --force
 
 if ((BASE_IMAGE)); then
+    mapfile -t CATALOG_FILES < <(
+        python3 - "$WORK_DIR/package/manifest.json" "$WORK_DIR/package" <<'PY'
+import json
+import pathlib
+import sys
+
+manifest_path = pathlib.Path(sys.argv[1])
+package_root = pathlib.Path(sys.argv[2])
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+for record in manifest["files"]:
+    path = pathlib.Path(record["path"])
+    if path.suffix.lower() in {".dll", ".exe"}:
+        print((package_root / path).resolve())
+PY
+    )
+    if ((${#CATALOG_FILES[@]} == 0)); then
+        echo "No PS4 user-mode PE components available for the CI catalog" >&2
+        exit 1
+    fi
+    printf -v CATALOG_FILE_LIST '%s;' "${CATALOG_FILES[@]}"
+    CATALOG_FILE_LIST="${CATALOG_FILE_LIST%;}"
     (
         cd "$TREE"
-        ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF
+        ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF \
+            "-DPS4OPENNT_CI_SYSTEM_FILES=${CATALOG_FILE_LIST}"
     )
     ninja -C "$TREE/output-Clang-amd64-release" -j"$JOBS" liberntimg
     echo "Residual base image: $TREE/output-Clang-amd64-release/LiberNT.img"
