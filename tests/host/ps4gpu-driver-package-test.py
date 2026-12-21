@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,21 +36,60 @@ with tempfile.TemporaryDirectory() as temporary:
     components_root = root / "components"
     output = root / "driver-package"
     components_root.mkdir()
+    clang = shutil.which("clang")
+    assert clang is not None
+    fixture_source = root / "fixture.c"
+    fixture_source.write_text("void Entry(void) {}\n")
+    pe_images = {}
+    for arch, target in (
+        ("amd64", "x86_64-w64-mingw32"),
+        ("i386", "i686-w64-mingw32"),
+    ):
+        image = root / f"fixture-{arch}.dll"
+        subprocess.run(
+            [
+                clang,
+                f"--target={target}",
+                "-nostdlib",
+                "-shared",
+                "-Wl,--entry,Entry",
+                "-Wl,--subsystem,console",
+                str(fixture_source),
+                "-o",
+                str(image),
+            ],
+            check=True,
+            stderr=subprocess.DEVNULL,
+        )
+        pe_images[arch] = image.read_bytes()
     components = []
-    for index, (component, arch, artifact_name, package_name) in enumerate(REQUIRED):
+    for component, arch, artifact_name, package_name in REQUIRED:
         build = components_root / f"{component}-{arch}"
         build.mkdir()
         artifact = build / artifact_name
-        artifact.write_bytes(bytes((index, 0x5A, 0xA5)) * 32)
+        artifact.write_bytes(pe_images[arch])
         components.append(
             {
                 "id": component,
                 "arch": arch,
+                **(
+                    {
+                        "runtime_binding": "windows-wdk",
+                        "wdk_displib_sha256": "0" * 64,
+                    }
+                    if component == "ps4gpu"
+                    else {}
+                ),
                 "artifacts": [
                     {
                         "name": artifact_name,
                         "path": artifact.relative_to(components_root).as_posix(),
                         "sha256": sha256(artifact),
+                        "machine": (
+                            "pei-x86-64"
+                            if arch == "amd64"
+                            else "pei-i386"
+                        ),
                     }
                 ],
             }
@@ -73,6 +113,8 @@ with tempfile.TemporaryDirectory() as temporary:
     assert package_manifest["target"] == "Windows 11 x64"
     assert package_manifest["os_graphics_replacements"] == []
     assert package_manifest["catalog_present"] is False
+    assert package_manifest["files"][0]["runtime_binding"] == "windows-wdk"
+    assert package_manifest["files"][0]["wdk_displib_sha256"] == "0" * 64
     assert sorted(path.name for path in output.iterdir()) == sorted(
         ["manifest.json", "ps4gpu.inf", *[item[3] for item in REQUIRED]]
     )
@@ -97,5 +139,78 @@ with tempfile.TemporaryDirectory() as temporary:
         assert "ps4_add_win32_dll" in cmake
         assert "ENTRYPOINT DllMain" in cmake
         assert "HOSTBOUND" not in cmake
+    builder = (ROOT / "tools/build-ps4-components.py").read_text()
+    assert '"-DPS4GPU_USE_WDK_DISPLIB=ON"' in builder
+    assert '"-DPS4GPU_USE_WDK_DISPLIB=OFF"' in builder
+
+    for component in components:
+        if component["id"] == "ps4gpu":
+            component.pop("runtime_binding", None)
+    (components_root / "manifest.json").write_text(
+        json.dumps({"format": 1, "components": components})
+    )
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--components-root",
+            str(components_root),
+            "--output",
+            str(root / "rejected-package"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "requires ps4gpu built with --wdk-displib" in rejected.stderr
+
+    for component in components:
+        if component["id"] == "ps4gpu":
+            component["runtime_binding"] = "windows-wdk"
+            component.pop("wdk_displib_sha256")
+    (components_root / "manifest.json").write_text(
+        json.dumps({"format": 1, "components": components})
+    )
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--components-root",
+            str(components_root),
+            "--output",
+            str(root / "missing-provenance"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "requires the WDK displib SHA-256" in rejected.stderr
+
+    for component in components:
+        if component["id"] == "ps4gpu":
+            component["wdk_displib_sha256"] = "0" * 64
+        else:
+            component["artifacts"][0]["machine"] = ""
+            break
+    (components_root / "manifest.json").write_text(
+        json.dumps({"format": 1, "components": components})
+    )
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--components-root",
+            str(components_root),
+            "--output",
+            str(root / "missing-machine"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "missing or invalid PE machine metadata" in rejected.stderr
 
 print("PASS: Windows PS4 GPU package contains only KMD/UMD/MFT payloads")

@@ -30,7 +30,7 @@ def pe_machine(path: Path, arch: str) -> str:
         return ""
     objdump = shutil.which("objdump")
     if not objdump:
-        return ""
+        raise RuntimeError("objdump is required to record component PE architectures")
     headers = subprocess.check_output(
         [objdump, "-f", str(path)], text=True, stderr=subprocess.STDOUT
     )
@@ -61,6 +61,11 @@ def main() -> int:
     )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument(
+        "--wdk-displib",
+        type=Path,
+        help="link ps4gpu against the Microsoft WDK displib.lib",
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help="discard existing build directories before configuring",
@@ -78,6 +83,9 @@ def main() -> int:
     unknown = sorted(selected - known)
     if unknown:
         parser.error("unknown components: " + ", ".join(unknown))
+    wdk_displib = args.wdk_displib.resolve() if args.wdk_displib else None
+    if wdk_displib is not None and not wdk_displib.is_file():
+        parser.error(f"WDK displib not found: {wdk_displib}")
 
     built: list[dict[str, object]] = []
     for component in components:
@@ -106,6 +114,20 @@ def main() -> int:
             if args.fresh:
                 configure.insert(1, "--fresh")
             configure.extend(component.get("cmake", []))
+            if component_id == "ps4gpu" and wdk_displib is not None:
+                configure.extend(
+                    (
+                        "-DPS4GPU_USE_WDK_DISPLIB=ON",
+                        f"-DPS4GPU_WDK_DISPLIB={wdk_displib}",
+                    )
+                )
+            elif component_id == "ps4gpu":
+                configure.extend(
+                    (
+                        "-DPS4GPU_USE_WDK_DISPLIB=OFF",
+                        "-DPS4GPU_WDK_DISPLIB=",
+                    )
+                )
             subprocess.run(configure, cwd=ROOT, check=True)
             subprocess.run(
                 ["cmake", "--build", str(build), "--parallel", str(args.jobs)],
@@ -135,6 +157,14 @@ def main() -> int:
                 "artifacts": artifacts,
                 "install": install_key,
             }
+            if component_id == "ps4gpu":
+                record["runtime_binding"] = (
+                    "windows-wdk"
+                    if wdk_displib is not None
+                    else "libernt-private"
+                )
+                if wdk_displib is not None:
+                    record["wdk_displib_sha256"] = sha256(wdk_displib)
             if component.get("inf"):
                 inf = ROOT / component["inf"]
                 if not inf.is_file():

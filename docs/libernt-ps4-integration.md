@@ -61,10 +61,17 @@ DXGKRNL/DXGMMS2 replacements:
 ```sh
 ./tools/build-ps4-components.py --arch amd64 --arch i386 \
   --component ps4gpu --component ps4d3d9 --component ps4d3d11 \
-  --component ps4ogl --component ps4mft
+  --component ps4ogl --component ps4mft \
+  --wdk-displib /path/to/Windows-Kits/Lib/<version>/km/x64/displib.lib
 ./tools/package-ps4-gpu-driver.py \
   --output "$PWD/out/ps4-gpu-driver"
 ```
+
+The Windows package requires the Microsoft WDK `displib.lib`; the sibling
+`BufferOverflowK.lib` and `ntoskrnl.lib` are linked from the same directory.
+The build records the displib SHA-256, and packaging independently verifies
+the PE architecture, imports, forbidden runtime markers and artifact hashes
+with `objdump`.
 
 `ps4gpu.inf` copies the AMD64 KMD and UMDs to `System32`, copies the PE32
 UMDs to `SysWOW64`, and installs `ps4gpu.sys` in `System32\drivers`. The

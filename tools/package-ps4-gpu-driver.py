@@ -34,9 +34,11 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_pe(path: Path, component: str) -> None:
+def verify_pe(path: Path, component: str, architecture: str) -> None:
     forbidden_markers = (
         b"__libernt_host",
+        b"DisplibConnectDxgkrnl",
+        b"IOCTL_DXGKRNL_GET_FULL_INIT_ENTRY",
         b"d3dumdrt.dll",
         b"Ps4D3d11SetLinkageSignatureV1",
         b"Ps4D3d9CreateRuntime",
@@ -49,6 +51,20 @@ def verify_pe(path: Path, component: str) -> None:
     objdump = shutil.which("objdump")
     if objdump is None:
         raise RuntimeError("objdump is required to verify PS4 GPU PE imports")
+    expected_machine = (
+        "pei-x86-64" if architecture == "amd64" else "pei-i386"
+    )
+    headers = subprocess.run(
+        [objdump, "-f", str(path)],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ).stdout
+    if f"file format {expected_machine}" not in headers:
+        raise RuntimeError(
+            f"{path} is not a {architecture} PE image"
+        )
     output = subprocess.run(
         [objdump, "-p", str(path)],
         check=True,
@@ -112,6 +128,27 @@ def main() -> int:
             raise RuntimeError(
                 f"missing required component {component_id}-{architecture}"
             )
+        if component_id == "ps4gpu" and (
+            component.get("runtime_binding") != "windows-wdk"
+        ):
+            raise RuntimeError(
+                "Windows package requires ps4gpu built with --wdk-displib; "
+                "the LiberNT-private DxgkInitialize binding is not portable"
+            )
+        if component_id == "ps4gpu":
+            displib_sha256 = component.get("wdk_displib_sha256")
+            if (
+                not isinstance(displib_sha256, str)
+                or len(displib_sha256) != 64
+                or any(
+                    character not in "0123456789abcdef"
+                    for character in displib_sha256
+                )
+            ):
+                raise RuntimeError(
+                    "Windows package requires the WDK displib SHA-256 "
+                    "recorded by the component build"
+                )
         artifact = next(
             (
                 item
@@ -127,19 +164,30 @@ def main() -> int:
         source = components_root / artifact["path"]
         if not source.is_file() or sha256(source) != artifact["sha256"]:
             raise RuntimeError(f"component artifact hash mismatch: {source}")
-        if artifact.get("machine"):
-            verify_pe(source, component_id)
+        expected_machine = (
+            "pei-x86-64" if architecture == "amd64" else "pei-i386"
+        )
+        if artifact.get("machine") != expected_machine:
+            raise RuntimeError(
+                f"{component_id}-{architecture}: missing or invalid "
+                "PE machine metadata"
+            )
+        verify_pe(source, component_id, architecture)
         destination = output / package_name
         shutil.copy2(source, destination)
-        files.append(
-            {
-                "component": component_id,
-                "arch": architecture,
-                "source": package_name,
-                "sha256": sha256(destination),
-                "installed_name": artifact_name,
-            }
-        )
+        packaged_file = {
+            "component": component_id,
+            "arch": architecture,
+            "source": package_name,
+            "sha256": sha256(destination),
+            "installed_name": artifact_name,
+        }
+        if component_id == "ps4gpu":
+            packaged_file["runtime_binding"] = component["runtime_binding"]
+            packaged_file["wdk_displib_sha256"] = component[
+                "wdk_displib_sha256"
+            ]
+        files.append(packaged_file)
 
     inf_source = ROOT / "drivers/gpu/ps4gpu/ps4gpu.inf"
     inf_destination = output / "ps4gpu.inf"
