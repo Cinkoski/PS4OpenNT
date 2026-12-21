@@ -36,7 +36,12 @@ render_km = re.search(
     dma,
     re.MULTILINE | re.DOTALL,
 )
-if not contiguous or not render or not render_km_surface or not render_km:
+render_gdi_rect = re.search(
+    r"^static NTSTATUS\nSoftGpuResolveRenderGdiRect\(.*?^\}$",
+    dma,
+    re.MULTILINE | re.DOTALL,
+)
+if not contiguous or not render or not render_gdi_rect or not render_km_surface or not render_km:
     raise RuntimeError("Could not extract GDI GPUVA translation")
 
 registration = re.search(
@@ -326,6 +331,7 @@ static NTSTATUS SoftGpu2dRectRange(
 
 fixture += render_km_surface.group()
 fixture += render_km.group()
+fixture += render_gdi_rect.group()
 fixture += render.group()
 
 fixture += r"""
@@ -349,7 +355,7 @@ static void PrepareCommand(GDI_BUFFER *Buffer)
     Buffer->Command.Command.BitBlt.Rop = DXGK_GDIROP_SRCCOPY;
     Buffer->Command.Command.BitBlt.SrcPitch = 256;
     Buffer->Command.Command.BitBlt.DstPitch = 256;
-    Buffer->SubRects[0] = (RECT){30, 20, 35, 25};
+    Buffer->SubRects[0] = (RECT){30, 20, 35, 30};
     Buffer->SubRects[1] = (RECT){35, 25, 40, 30};
 }
 
@@ -365,7 +371,7 @@ static void PrepareColorFill(GDI_BUFFER *Buffer)
     Buffer->Command.Command.ColorFill.pSubRects = Buffer->SubRects;
     Buffer->Command.Command.ColorFill.Color = 0xa1b2c3d4;
     Buffer->Command.Command.ColorFill.Rop = DXGK_GDIROPCF_PATCOPY;
-    Buffer->SubRects[0] = (RECT){30, 20, 35, 25};
+    Buffer->SubRects[0] = (RECT){30, 20, 35, 30};
     Buffer->SubRects[1] = (RECT){35, 25, 40, 30};
 }
 
@@ -416,18 +422,24 @@ int main(void)
     assert(Args.MultipassOffset == 1);
     assert(Args.pDmaBuffer == (unsigned char *)&FirstPass + sizeof(FirstPass));
     assert(FirstPass.Op == SOFTGPU_CMD_OP_BLT);
-    assert(FirstPass.SrcAddress == 0x40000000);
-    assert(FirstPass.DstAddress == 0x50000000);
-    assert(FirstPass.SrcRect.left == 10 && FirstPass.SrcRect.top == 10);
-    assert(FirstPass.DstRect.left == 30 && FirstPass.DstRect.top == 20);
+    assert(FirstPass.SrcAddress == 0x40000a28);
+    assert(FirstPass.DstAddress == 0x50001478);
+    assert(FirstPass.SrcRect.left == 0 && FirstPass.SrcRect.top == 0);
+    assert(FirstPass.SrcRect.right == 5 && FirstPass.SrcRect.bottom == 10);
+    assert(FirstPass.DstRect.left == 0 && FirstPass.DstRect.top == 0);
+    assert(FirstPass.DstRect.right == 5 && FirstPass.DstRect.bottom == 10);
 
     Args.pDmaBuffer = &SecondPass;
     Args.DmaSize = sizeof(SecondPass);
     Status = SoftGpuDdiRenderGdi(&Context, &Args);
     assert(Status == STATUS_SUCCESS);
     assert(Args.MultipassOffset == 0);
-    assert(SecondPass.SrcRect.left == 15 && SecondPass.SrcRect.top == 15);
-    assert(SecondPass.DstRect.left == 35 && SecondPass.DstRect.top == 25);
+    assert(SecondPass.SrcAddress == 0x40000f3c);
+    assert(SecondPass.DstAddress == 0x5000198c);
+    assert(SecondPass.SrcRect.left == 0 && SecondPass.SrcRect.top == 0);
+    assert(SecondPass.SrcRect.right == 5 && SecondPass.SrcRect.bottom == 5);
+    assert(SecondPass.DstRect.left == 0 && SecondPass.DstRect.top == 0);
+    assert(SecondPass.DstRect.right == 5 && SecondPass.DstRect.bottom == 5);
 
     ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
     Buffer.Command.Command.BitBlt.Rop = DXGK_GDIROP_INVALID;
@@ -438,6 +450,11 @@ int main(void)
     Allocations[2].WriteOperation = 0;
     assert(SoftGpuDdiRenderGdi(&Context, &Args) == STATUS_INVALID_PARAMETER);
     Allocations[2].WriteOperation = 1;
+
+    ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
+    DiscontinuousVa = SourceGpuVa + 3 * PAGE_SIZE;
+    assert(SoftGpuDdiRenderGdi(&Context, &Args) ==
+           STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
 
     ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
     DiscontinuousVa = SourceGpuVa + PAGE_SIZE;
@@ -452,9 +469,11 @@ int main(void)
     assert(Args.MultipassOffset == 1);
     assert(FirstPass.Op == SOFTGPU_CMD_OP_FILL);
     assert(FirstPass.Color == 0xa1b2c3d4);
-    assert(FirstPass.DstAddress == 0x50000000);
-    assert(FirstPass.DstRect.left == 30 &&
-           FirstPass.DstRect.top == 20);
+    assert(FirstPass.DstAddress == 0x50001478);
+    assert(FirstPass.DstRect.left == 0 &&
+           FirstPass.DstRect.top == 0);
+    assert(FirstPass.DstRect.right == 5 &&
+           FirstPass.DstRect.bottom == 10);
 
     Args.pDmaBuffer = &SecondPass;
     Args.DmaSize = sizeof(SecondPass);
@@ -462,8 +481,11 @@ int main(void)
     assert(Status == STATUS_SUCCESS);
     assert(Args.MultipassOffset == 0);
     assert(SecondPass.Op == SOFTGPU_CMD_OP_FILL);
-    assert(SecondPass.DstRect.left == 35 &&
-           SecondPass.DstRect.top == 25);
+    assert(SecondPass.DstAddress == 0x5000198c);
+    assert(SecondPass.DstRect.left == 0 &&
+           SecondPass.DstRect.top == 0);
+    assert(SecondPass.DstRect.right == 5 &&
+           SecondPass.DstRect.bottom == 5);
 
     Buffer.Command.Command.ColorFill.Rop = DXGK_GDIROP_INVALID;
     ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
