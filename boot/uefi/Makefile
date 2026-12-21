@@ -50,7 +50,7 @@ STUB_CFLAGS := --target=x86_64-unknown-none-elf -ffreestanding -fno-stack-protec
 STUB_ASFLAGS := --target=x86_64-unknown-none-elf -fPIE -g -Wall -Werror -MMD -MP
 STUB_LDFLAGS := -T linker.ld --no-pie -static --build-id=none -z noexecstack --gc-sections
 
-.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit unit-images test test-screen test-wim test-desktop test-usb test-power check-gcc gdb clean FORCE
+.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit unit-images test test-screen test-wim test-desktop test-usb test-power test-efi-usb test-efi-usb-fallback test-efi-usb-corrupt check-gcc gdb clean FORCE
 all: stub harness images
 
 stub: $(B)/stub.bin
@@ -234,6 +234,64 @@ test-quiet-uart: stub harness $(B)/warmboot-test.cpio
 	grep -q 'No initramfs passed' $(B)/quiet-uart-fatal.log
 
 SCREEN_DEPS := $(B)/screentext $(B)/fault.cpio $(B)/fault_ebs.cpio
+
+$(B)/efi-probe.efi: $(TESTS)/efi_probe.c | $(B)/obj
+	$(EFI_APP) -o $@ $<
+	rm -f $(B)/efi-probe.lib
+
+$(B)/efi-probe.cpio: $(B)/efi-probe.efi
+	rm -rf $(B)/efi-proberoot && install -D -m644 $< $(B)/efi-proberoot/EFI/BOOT/BOOTX64.EFI
+	($(call mkcpio,$(B)/efi-proberoot)) > $@
+
+$(B)/efi-probe-usb.img: $(B)/efi-probe.efi | $(B)
+	truncate -s 64M $@
+	parted -s $@ mklabel msdos mkpart primary fat16 1MiB 100%
+	truncate -s 63M $@.part
+	mkfs.fat -F 16 -n EFI-TEST $@.part
+	printf USB > $(B)/probe.txt
+	mcopy -i $@.part $(B)/probe.txt ::probe.txt
+	mmd -i $@.part ::EFI ::EFI/BOOT
+	mcopy -i $@.part $< ::EFI/BOOT/BOOTX64.EFI
+	dd if=$@.part of=$@ bs=1M seek=1 conv=notrunc status=none
+	rm -f $@.part $(B)/probe.txt
+
+test-efi-usb: stub harness $(B)/efi-probe.cpio $(B)/efi-probe-usb.img
+	$(TESTS)/run.sh -q -t -c ../$(B)/efi-probe.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot bootopts=qemu-probe' -s 60 \
+		-l ../$(B)/efi-usb.log -e 'generic EFI probe: USB FAT SFS write ok' \
+		-f 'generic EFI probe: (load options missing|USB FAT SFS not found)|EXCEPTION|PANIC' \
+		-- -device qemu-xhci,id=ps4xhci \
+		-drive if=none,id=ps4usb,file=$(abspath $(B)/efi-probe-usb.img),format=raw \
+		-device usb-storage,bus=ps4xhci.0,drive=ps4usb
+
+$(B)/efi-empty.cpio: | $(B)
+		rm -rf $(B)/efi-emptyroot && mkdir -p $(B)/efi-emptyroot
+		printf EFI-free > $(B)/efi-emptyroot/marker.txt
+		($(call mkcpio,$(B)/efi-emptyroot)) > $@
+
+$(B)/efi-corrupt.cpio: | $(B)
+		rm -rf $(B)/efi-corruptroot
+		install -D -m644 /dev/null $(B)/efi-corruptroot/EFI/BOOT/BOOTX64.EFI
+		printf 'not an EFI image' >> $(B)/efi-corruptroot/EFI/BOOT/BOOTX64.EFI
+		($(call mkcpio,$(B)/efi-corruptroot)) > $@
+
+test-efi-usb-fallback: stub harness $(B)/efi-empty.cpio $(B)/efi-probe-usb.img
+		$(TESTS)/run.sh -q -t -c ../$(B)/efi-empty.cpio \
+			-a 'uart=io tsc=1600 nogop bootopts=qemu-probe' -s 60 \
+			-l ../$(B)/efi-usb-fallback.log -e 'generic EFI probe: USB FAT SFS write ok' \
+			-f 'generic EFI probe: (load options missing|USB FAT SFS not found)|EXCEPTION|PANIC' \
+			-- -device qemu-xhci,id=ps4xhci \
+			-drive if=none,id=ps4usb,file=$(abspath $(B)/efi-probe-usb.img),format=raw \
+			-device usb-storage,bus=ps4xhci.0,drive=ps4usb
+
+test-efi-usb-corrupt: stub harness $(B)/efi-corrupt.cpio $(B)/efi-probe-usb.img
+	$(TESTS)/run.sh -q -t -c ../$(B)/efi-corrupt.cpio \
+			-a 'uart=io tsc=1600 nogop bootopts=qemu-probe' -s 60 \
+			-l ../$(B)/efi-usb-corrupt.log -e 'generic EFI probe: USB FAT SFS write ok' \
+			-f 'generic EFI probe: (load options missing|USB FAT SFS not found)|EXCEPTION|PANIC' \
+			-- -device qemu-xhci,id=ps4xhci \
+			-drive if=none,id=ps4usb,file=$(abspath $(B)/efi-probe-usb.img),format=raw \
+			-device usb-storage,bus=ps4xhci.0,drive=ps4usb
 
 # ------------------------------------------------------- PS4 bundle -----
 # build/ps4/: the files for the USB stick of a ps4-kexec Linux loader.

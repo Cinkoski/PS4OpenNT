@@ -2,7 +2,7 @@
  * stub.c - PS4 fake-UEFI stub: entry, platform setup, boot manager launch.
  *
  * A minimal UEFI 2.x environment (boot + runtime services, serial console,
- * read-only file system over the initramfs, GOP) packaged as a Linux bzImage,
+ * writable in-memory file system plus FAT volumes over USB, and GOP), packaged as a Linux bzImage,
  * so that ps4-kexec can start a UEFI boot manager (LiberNT bootmgr) on a
  * PlayStation 4. All console output goes to the PS4 UART and, until
  * ExitBootServices(), to the screen (scr.c).
@@ -22,6 +22,7 @@
  *          tsc=MHz       TSC frequency (default: EMC timer / AMD P0 / PIT)
  *          boot=\p\x.efi application to start (default: \EFI\LiberNT\Boot\
  *                        bootmgfw.efi, then \EFI\BOOT\BOOTX64.EFI)
+ *          bootopts=text command-line data passed as UTF-16 LoadOptions
  *          debug[=2]     hardware register dumps and UEFI service traces (2: verbose traces)
  *          ascii         7-bit console output (box drawing -> +-|)
  *          nogop         no GraphicsOutput protocol (leave the display alone;
@@ -36,7 +37,8 @@
  *                        (default: vertical resolution / 540, 2 at 1080p)
  *          wim=\p\x.wim  load boot.wim (or .img RAM disk) from this path on USB
  *          ramimg        load LiberNT-ram.img instead of boot.wim from USB
- *          usbroot       expose USB MSC disks via EFI_BLOCK_IO_PROTOCOL (persistent USB boot)
+ *          usbroot       expose USB MSC disks even if the initramfs has an EFI image
+ *                        (otherwise they are exposed automatically as the fallback)
  *          warmboot      reserve a software restart path for usbroot (experimental)
  *          nousbboot     skip direct USB xHCI image loading
  *          Anything else is ignored.
@@ -47,6 +49,7 @@
 static UINT8 g_bp[4096] __attribute__((aligned(16)));    /* copy of boot_params */
 static char g_cmdline[4096];
 static char g_boot_path[256];
+static char g_boot_options[1024];
 static char g_wim_path[256];
 static int g_ramimg;
 static int g_usbroot;
@@ -121,6 +124,10 @@ static void parse_cmdline(void)
             UINTN n = MIN((UINTN)(p - val), sizeof(g_boot_path) - 1);
             memcpy(g_boot_path, val, n);
             g_boot_path[n] = 0;
+        } else if (opt_is(w, len, "bootopts") && val) {
+            UINTN n = MIN((UINTN)(p - val), sizeof(g_boot_options) - 1);
+            memcpy(g_boot_options, val, n);
+            g_boot_options[n] = 0;
         } else if (opt_is(w, len, "debug")) {
             g_debug = val ? (int)parse_num(val, NULL) : 1;
         } else if (opt_is(w, len, "quietuart") && !val) {
@@ -458,35 +465,104 @@ static void wait_key(void)
     g_conin.ReadKeyStroke(&g_conin, &key);
 }
 
+static UINTN boot_load_options(CHAR16 *options, UINTN capacity)
+{
+    UINTN size = 0;
+
+    memset(options, 0, capacity);
+    if (!g_boot_options[0])
+        return 0;
+    for (UINTN i = 0; g_boot_options[i] && i + 1 < capacity / sizeof(CHAR16); i++) {
+        options[i] = (UINT8)g_boot_options[i];
+        size = (i + 1) * sizeof(CHAR16);
+    }
+    if (size < capacity) {
+        options[size / sizeof(CHAR16)] = 0;
+        size += sizeof(CHAR16);
+    }
+    return size;
+}
+
+static EFI_STATUS start_path(EFI_HANDLE self, const char *path)
+{
+    EFI_DEVICE_PATH *dp = file_dp(path);
+    EFI_HANDLE ih = NULL;
+    CHAR16 *exit_data = NULL;
+    CHAR16 options[sizeof(g_boot_options)] = { 0 };
+    UINTN option_size = boot_load_options(options, sizeof(options)), exit_size = 0;
+    EFI_STATUS st;
+
+    if (!dp)
+        return EFI_OUT_OF_RESOURCES;
+    BOOT_INFO("Loading %s\n", path);
+    st = efi_load_image(FALSE, self, dp, NULL, 0, &ih);
+    if (!EFI_ERROR(st) && option_size)
+        st = image_set_load_options(ih, options, option_size);
+    if (EFI_ERROR(st)) {
+        kprintf("LoadImage(%s) failed: %s\n", path, st_str(st));
+        if (ih)
+            efi_unload_image(ih);
+    } else {
+        BOOT_INFO("Starting %s\n", path);
+        st = efi_start_image(ih, &exit_size, &exit_data);
+        if (!g_bs_active) {
+            kputs("Boot services were exited but the application returned.\n");
+            halt_forever();
+        }
+        kprintf("\r\n%s returned: %s\n", path, st_str(st));
+        if (exit_data && exit_size)
+            kprintf("Exit data: %pW\n", exit_data);
+        if (exit_data)
+            efi_free_pool(exit_data);
+        storage_connect_all();
+    }
+    efi_free_pool(dp);
+    return st;
+}
+
+static EFI_STATUS start_filesystem_fallback(EFI_HANDLE self, const char *path)
+{
+    CHAR16 options[sizeof(g_boot_options)];
+    UINTN option_size = boot_load_options(options, sizeof(options)), attempts = 0;
+    EFI_STATUS st = EFI_SUCCESS, fallback;
+
+    if (!g_nousbboot) {
+        st = usbboot_expose_block_io();
+        if (st == EFI_DEVICE_ERROR)
+            return st;
+    }
+    st = storage_connect_all();
+    fallback = bootmgr_run_filesystem_fallback(self, path, options, option_size, &attempts);
+    return attempts ? fallback : EFI_ERROR(st) ? st : fallback;
+}
+
 static NORETURN void boot_loop(EFI_HANDLE self)
 {
     for (;;) {
-        const char *path = pick_boot_path();
-        EFI_DEVICE_PATH *dp = file_dp(path);
-        EFI_HANDLE ih = NULL;
-        CHAR16 *exit_data = NULL;
-        UINTN exit_size = 0;
-        EFI_STATUS st;
+        UINTN variable_attempts = 0;
+        EFI_STATUS st = storage_connect_all();
 
-        BOOT_INFO("Loading %s\n", path);
-        st = efi_load_image(FALSE, self, dp, NULL, 0, &ih);
-        if (EFI_ERROR(st)) {
-            kprintf("LoadImage(%s) failed: %s\n", path, st_str(st));
-        } else {
-            BOOT_INFO("Starting %s\n", path);
-            st = efi_start_image(ih, &exit_size, &exit_data);
+        if (EFI_ERROR(st))
+            kprintf("Storage connection failed: %s\n", st_str(st));
+        if (!g_boot_path[0])
+            st = bootmgr_run_variable_entries(self, &variable_attempts);
+        if (!g_bs_active) {
+            kputs("Boot services were exited but the application returned.\n");
+            halt_forever();
+        }
+        if (g_boot_path[0] || EFI_ERROR(st)) {
+            const char *path = pick_boot_path();
+            st = start_path(self, path);
+            if (EFI_ERROR(st)) {
+                st = start_filesystem_fallback(self, path);
+                if (EFI_ERROR(st))
+                    kprintf("Filesystem fallback failed: %s\n", st_str(st));
+            }
             if (!g_bs_active) {
                 kputs("Boot services were exited but the application returned.\n");
                 halt_forever();
             }
-            kprintf("\r\n%s returned: %s\n", path, st_str(st));
-            if (exit_data && exit_size)
-                kprintf("Exit data: %pW\n", exit_data);
-            if (exit_data)
-                efi_free_pool(exit_data);
         }
-        if (dp)
-            efi_free_pool(dp);
         kputs("Press any key to start it again.\n");
         wait_key();
     }
@@ -609,12 +685,14 @@ void stub_main(const UINT8 *bp, int warm)
     con_init();         /* also fills g_st.ConIn/ConOut/StdErr + handles */
     gop_install();
     self = image_init_self();
+    if (EFI_ERROR(storage_init(self)))
+        kputs("ERROR: cannot install the UEFI storage driver binding\n");
     publish_firmware_tables();
     if (EFI_ERROR(fs_init((const UINT8 *)rd, rd_size)))
         halt_forever();
     if (!g_nousbboot) {
         st = EFI_SUCCESS;
-        if (g_usbroot) {
+        if (g_usbroot || !fs_exists(pick_boot_path())) {
             st = usbboot_expose_block_io();
         } else {
             int want_img = g_ramimg || (g_wim_path[0] && path_ends_img(g_wim_path));
