@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,42 @@ def verify_pe(path: Path, component: str, architecture: str) -> None:
     for marker in forbidden_markers:
         if marker in data:
             raise RuntimeError(f"{path}: forbidden runtime marker {marker!r}")
+    if len(data) < 0x40:
+        raise RuntimeError(f"{path}: truncated PE image")
+    pe_offset, = struct.unpack_from("<I", data, 0x3C)
+    if (
+        pe_offset > len(data) - 24
+        or data[pe_offset:pe_offset + 4] != b"PE\0\0"
+    ):
+        raise RuntimeError(f"{path}: invalid PE header")
+    section_count, optional_size = struct.unpack_from(
+        "<H", data, pe_offset + 6
+    )[0], struct.unpack_from("<H", data, pe_offset + 20)[0]
+    section_table = pe_offset + 24 + optional_size
+    if section_table + section_count * 40 > len(data):
+        raise RuntimeError(f"{path}: truncated PE section table")
+    memory_access = 0xE0000000
+    for index in range(section_count):
+        section = data[
+            section_table + index * 40:
+            section_table + (index + 1) * 40
+        ]
+        name = section[:8].split(b"\0", 1)[0].decode(
+            "ascii", errors="replace"
+        )
+        virtual_size, raw_size, characteristics = (
+            struct.unpack_from("<I", section, 8)[0],
+            struct.unpack_from("<I", section, 16)[0],
+            struct.unpack_from("<I", section, 36)[0],
+        )
+        if (
+            virtual_size != 0
+            and raw_size != 0
+            and characteristics & memory_access == 0
+        ):
+            raise RuntimeError(
+                f"{path}: section {name!r} has no memory access flag"
+            )
 
     objdump = shutil.which("objdump")
     if objdump is None:

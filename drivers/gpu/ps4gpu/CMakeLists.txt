@@ -117,6 +117,14 @@ ps4_add_kernel_driver(ps4gpu
         SOFTGPU_PLATFORM_RESET_HOOK=1
         SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1
         PS4GPU_ENABLE_VCE=1)
+if(PS4GPU_USE_WDK_DISPLIB AND LIBERNT_SDK_PEFIXUP)
+    add_custom_command(TARGET ps4gpu POST_BUILD
+        COMMAND "${LIBERNT_SDK_PEFIXUP}"
+            "--section:_guard_c,IR"
+            "--section:_guard_d,IR"
+            "$<TARGET_FILE:ps4gpu>"
+        VERBATIM)
+endif()
 ps4_generate_module_definition(ps4gpu
     MODULE ps4gpu.sys
     SPEC ../ps4softgpu/softgpu.spec)

@@ -69,9 +69,10 @@ DXGKRNL/DXGMMS2 replacements:
 
 The Windows package requires the Microsoft WDK `displib.lib`; the sibling
 `BufferOverflowK.lib` and `ntoskrnl.lib` are linked from the same directory.
-The build records the displib SHA-256, and packaging independently verifies
-the PE architecture, imports, forbidden runtime markers and artifact hashes
-with `objdump`.
+The post-link step marks the WDK CFG guard sections as readable so LiberNT
+can map the complete image. The build records the displib SHA-256, and
+packaging independently verifies the PE architecture, section access, imports,
+forbidden runtime markers and artifact hashes with `objdump`.
 
 `ps4gpu.inf` copies the AMD64 KMD and UMDs to `System32`, copies the PE32
 UMDs to `SysWOW64`, and installs `ps4gpu.sys` in `System32\drivers`. The

@@ -142,6 +142,9 @@ with tempfile.TemporaryDirectory() as temporary:
     builder = (ROOT / "tools/build-ps4-components.py").read_text()
     assert '"-DPS4GPU_USE_WDK_DISPLIB=ON"' in builder
     assert '"-DPS4GPU_USE_WDK_DISPLIB=OFF"' in builder
+    kmd_cmake = (ROOT / "drivers/gpu/ps4gpu/CMakeLists.txt").read_text()
+    assert "--section:_guard_c,IR" in kmd_cmake
+    assert "--section:_guard_d,IR" in kmd_cmake
 
     for component in components:
         if component["id"] == "ps4gpu":
@@ -212,5 +215,51 @@ with tempfile.TemporaryDirectory() as temporary:
     )
     assert rejected.returncode != 0
     assert "missing or invalid PE machine metadata" in rejected.stderr
+
+    for component in components:
+        if component["id"] != "ps4gpu":
+            artifact = component["artifacts"][0]
+            component["artifacts"][0]["machine"] = (
+                "pei-x86-64"
+                if component["arch"] == "amd64"
+                else "pei-i386"
+            )
+            image = components_root / artifact["path"]
+            data = bytearray(image.read_bytes())
+            pe_offset = int.from_bytes(data[0x3C:0x40], "little")
+            sections = int.from_bytes(
+                data[pe_offset + 6:pe_offset + 8], "little"
+            )
+            optional = int.from_bytes(
+                data[pe_offset + 20:pe_offset + 22], "little"
+            )
+            section = pe_offset + 24 + optional
+            characteristics = section + (sections - 1) * 40 + 36
+            data[characteristics:characteristics + 4] = (
+                int.from_bytes(
+                    data[characteristics:characteristics + 4], "little"
+                ) & ~0xE0000000
+            ).to_bytes(4, "little")
+            image.write_bytes(data)
+            artifact["sha256"] = sha256(image)
+            break
+    (components_root / "manifest.json").write_text(
+        json.dumps({"format": 1, "components": components})
+    )
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--components-root",
+            str(components_root),
+            "--output",
+            str(root / "unreadable-section"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "has no memory access flag" in rejected.stderr
 
 print("PASS: Windows PS4 GPU package contains only KMD/UMD/MFT payloads")
