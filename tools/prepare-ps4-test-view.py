@@ -81,6 +81,7 @@ def main() -> int:
             replace_with_link(child, target)
     for name in (
         "ps4gpu-package-manifest-test.py",
+        "ps4gpu-driver-package-test.py",
         "ps4gpu-dto-test.py",
         "ps4gpu-hpd-test.py",
     ):

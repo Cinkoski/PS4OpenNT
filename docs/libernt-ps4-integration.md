@@ -55,6 +55,23 @@ Build the complete registered matrix:
 directories, architectures, artifact names, INF files and package paths.
 The output is staged under `out/package/` and does not flash or deploy.
 
+Build a Windows PnP driver payload separately; do not include the LiberNT
+DXGKRNL/DXGMMS2 replacements:
+
+```sh
+./tools/build-ps4-components.py --arch amd64 --arch i386 \
+  --component ps4gpu --component ps4d3d9 --component ps4d3d11 \
+  --component ps4ogl --component ps4mft
+./tools/package-ps4-gpu-driver.py \
+  --output "$PWD/out/ps4-gpu-driver"
+```
+
+`ps4gpu.inf` copies the AMD64 KMD and UMDs to `System32`, copies the PE32
+UMDs to `SysWOW64`, and installs `ps4gpu.sys` in `System32\drivers`. The
+payload is unsigned; for normal Windows 11 installation, supply the generated
+`ps4gpu.cat` with `--catalog` after catalog generation and signing. The
+`manifest.json` reports that no replacement OS graphics component is included.
+
 Replacement system modules are source-owned here under `drivers/platform`,
 `drivers/sdhci`, `drivers/ahci`, `drivers/usb-xhci`, `drivers/hdmi-audio` and
 the WDDM folders in `drivers/gpu`. Their origin is recorded in
@@ -62,9 +79,9 @@ the WDDM folders in `drivers/gpu`. Their origin is recorded in
 
 ## Residual shared-system patch
 
-HAL, NTOS, DWM, Win32k and selected user-mode runtime contracts remain in the
-residual patch because they cannot be replaced by an ordinary driver. Prepare
-that base separately:
+HAL, NTOS, DWM and Win32k contracts remain in the residual patch because they
+cannot be replaced by an ordinary driver. PS4 D3D user-mode runtime selection
+is deliberately absent. Prepare that base separately:
 
 ```sh
 ./tools/build-libernt-ps4.sh --prepare-only \
@@ -75,6 +92,12 @@ that base separately:
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.
+
+No PS4 UMD source is injected into `d3d9`, `d3d11` or `d3dumdrt`. The remaining
+graphics hunks in `001-libernt-ps4.patch` are generic DWM/Win32k correctness
+fixes. D3D loader selection, shader metadata, command-list capability and
+runtime callback tables belong to the OS runtime or the standard PS4 UMD DDI,
+not to a PS4-specific patch.
 
 The supported residual stack also includes
 `005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4

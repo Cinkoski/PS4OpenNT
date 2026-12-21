@@ -12,6 +12,8 @@ target_include_directories(ps4gpu-wddm-state-core-test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu"
     "${REACTOS_HOST_SOURCE_ROOT}/sdk/include/ps4")
 target_compile_definitions(ps4gpu-wddm-state-core-test PRIVATE
+    PS4GPU_WDDM_TARGET_LEVEL=3200
+    PS4GPU_WDDM_DDI_VERSION=0x11007
     REACTOS_WDDM_TARGET_LEVEL=3200
     REACTOS_WDDM_TARGET_INTERFACE_VERSION=0x11007)
 add_test(NAME ps4gpu.wddm_state_core COMMAND ps4gpu-wddm-state-core-test)
@@ -21,6 +23,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.package_manifest
         COMMAND ${Python3_EXECUTABLE}
             ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/ps4gpu-package-manifest-test.py)
+    add_test(NAME ps4gpu.driver_package
+        COMMAND ${Python3_EXECUTABLE}
+            ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/ps4gpu-driver-package-test.py)
     add_test(NAME ps4gpu.gart_mdl
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gart-mdl-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
