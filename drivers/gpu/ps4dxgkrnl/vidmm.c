@@ -9530,13 +9530,14 @@ DxgkpCreateDwmRedirectionAllocation(
     _Out_ PNTSTATUS CreateStatus)
 {
     CONST DWM_DX_SHARED_SURFACE_INFO *RuntimeInfo;
-    D3DDDI_ALLOCATIONINFO *AllocationInfo;
+    DXGKP_ALLOCATION_INFO_VIEW AllocationInfo;
     DXGK_REDIRECTION_SURFACE_CREATE CreateSurface;
     UINT Dimensions[3];
     UINT RawFlags;
 
     *CreateStatus = STATUS_SUCCESS;
-    if (InfoVersion != DxgkpAllocationInfoVersion1 ||
+    if ((InfoVersion != DxgkpAllocationInfoVersion1 &&
+         InfoVersion != DxgkpAllocationInfoVersion2) ||
         CreateAllocation->PrivateRuntimeDataSize != sizeof(*RuntimeInfo) ||
         CreateAllocation->pPrivateRuntimeData == NULL)
     {
@@ -9552,7 +9553,7 @@ DxgkpCreateDwmRedirectionAllocation(
         return FALSE;
 
     RtlCopyMemory(&RawFlags, &CreateAllocation->Flags, sizeof(RawFlags));
-    AllocationInfo = CreateAllocation->pAllocationInfo;
+    DxgkpReadAllocationInfo(CreateAllocation, InfoVersion, 0, &AllocationInfo);
     if (RuntimeInfo->Width == 0 || RuntimeInfo->Height == 0 ||
         RuntimeInfo->Format != DWM_DX_FORMAT_B8G8R8A8_UNORM ||
         RuntimeInfo->Width > MAXULONG / sizeof(ULONG) ||
@@ -9563,17 +9564,17 @@ DxgkpCreateDwmRedirectionAllocation(
         CreateAllocation->hResource != 0 ||
         CreateAllocation->NumAllocations != 1 ||
         CreateAllocation->PrivateDriverDataSize != 0 ||
-        AllocationInfo == NULL || AllocationInfo->pSystemMem != NULL ||
-        AllocationInfo->Flags.Value != 0 ||
-        AllocationInfo->pPrivateDriverData == NULL ||
-        AllocationInfo->PrivateDriverDataSize != sizeof(Dimensions))
+        AllocationInfo.pSystemMem != NULL ||
+        AllocationInfo.Flags != 0 ||
+        AllocationInfo.pPrivateDriverData == NULL ||
+        AllocationInfo.PrivateDriverDataSize != sizeof(Dimensions))
     {
         *CreateStatus = STATUS_INVALID_PARAMETER;
         return TRUE;
     }
 
     RtlCopyMemory(Dimensions,
-                  AllocationInfo->pPrivateDriverData,
+                  AllocationInfo.pPrivateDriverData,
                   sizeof(Dimensions));
     if (Dimensions[0] != RuntimeInfo->Width ||
         Dimensions[1] != RuntimeInfo->Height ||
@@ -9599,8 +9600,11 @@ DxgkpCreateDwmRedirectionAllocation(
                                                   &CreateSurface);
     if (NT_SUCCESS(*CreateStatus))
     {
-        AllocationInfo->hAllocation =
-            (D3DKMT_HANDLE)(ULONG_PTR)CreateSurface.AllocationHandle;
+        DxgkpSetAllocationHandle(
+            CreateAllocation,
+            InfoVersion,
+            0,
+            (D3DKMT_HANDLE)(ULONG_PTR)CreateSurface.AllocationHandle);
         CreateAllocation->hResource = CreateSurface.ResourceHandle;
         CreateAllocation->hGlobalShare = CreateSurface.GlobalShare;
     }
