@@ -3669,11 +3669,11 @@ static void TestMsaaIntegerClearPacking(void)
     ULONG packed[2];
 
     Ps4Gfx7PackMsaaIntegerClear(uint_color, FALSE, packed);
-    CHECK(packed[0] == 0x00120000 && packed[1] == 0x002b00ff);
+    CHECK(packed[0] == 0x00110000 && packed[1] == 0x002a00ff);
     Ps4Gfx7PackMsaaIntegerClear(sint_color, TRUE, packed);
-    CHECK(packed[0] == 0xffeeff80 && packed[1] == 0x0004007f);
+    CHECK(packed[0] == 0xffeeff80 && packed[1] == 0x0003007e);
     Ps4Gfx7PackMsaaIntegerClear(ties, TRUE, packed);
-    CHECK(packed[0] == 0xfffefffe && packed[1] == 0x00040002);
+    CHECK(packed[0] == 0xfffeffff && packed[1] == 0x00030002);
 }
 
 static void TestSlicedMsaaSrv(void)

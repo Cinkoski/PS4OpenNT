@@ -2288,6 +2288,288 @@ SoftGpuValidateRenderFenceReference(
  *
  * IRQL: PASSIVE_LEVEL
  */
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
+static NTSTATUS
+SoftGpuRenderKmGdiSurface(
+    _In_ PSOFTGPU_KMD_DEVICE KmdDevice,
+    _In_ DXGK_ALLOCATIONLIST *AllocationList,
+    _In_ UINT AllocationListSize,
+    _In_ UINT AllocationIndex,
+    _Out_ PSOFTGPU_OPENALLOC *OpenAllocation,
+    _Out_ PULONGLONG PhysicalAddress)
+{
+    const DXGK_ALLOCATIONLIST *Allocation;
+    PSOFTGPU_OPENALLOC Open;
+    NTSTATUS Status;
+
+    *OpenAllocation = NULL;
+    *PhysicalAddress = 0;
+    if (AllocationList == NULL ||
+        AllocationIndex >= AllocationListSize)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    Allocation = &AllocationList[AllocationIndex];
+    Open = (PSOFTGPU_OPENALLOC)
+        Allocation->hDeviceSpecificAllocation;
+    Status = SoftGpuValidateSurfaceOpen(KmdDevice, Open);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Allocation->PhysicalAddress.QuadPart == 0)
+        return STATUS_INVALID_PARAMETER;
+    *OpenAllocation = Open;
+    *PhysicalAddress =
+        (ULONGLONG)Allocation->PhysicalAddress.QuadPart;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+APIENTRY
+SoftGpuDdiRenderKm(
+    _In_ PVOID hContext,
+    _Inout_ PDXGKARG_RENDER pRender)
+{
+    const DXGK_RENDERKM_COMMAND *Command;
+    PSOFTGPU_KMD_DEVICE KmdDevice;
+    PSOFTGPU_DEVICE Device;
+    PSOFTGPU_OPENALLOC SourceOpen = NULL;
+    PSOFTGPU_OPENALLOC DestinationOpen;
+    PSOFTGPU_CMD Commands;
+    const RECT *SubRects;
+    ULONGLONG SourceAddress = 0;
+    ULONGLONG DestinationAddress;
+    ULONG_PTR CommandStart;
+    ULONG_PTR SubRectStart;
+    ULONGLONG SubRectBytes;
+    ULONG SubRectStartOffset;
+    UINT Capacity;
+    UINT CommandCount;
+    UINT CommandIndex;
+    UINT NumSubRects;
+    UINT SrcIndex;
+    UINT DstIndex;
+    ULONG DstPitch;
+    ULONG SrcPitch = 0;
+    RECT SrcRect = {0};
+    RECT DstRect;
+    ULONG Color = 0;
+    NTSTATUS Status;
+
+    Status = SoftGpuResolveDmaOwner(
+        hContext, &KmdDevice, &Device);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Device->Stopped)
+        return STATUS_DELETE_PENDING;
+    if (pRender == NULL || pRender->pCommand == NULL ||
+        pRender->pDmaBuffer == NULL ||
+        pRender->CommandLength < sizeof(*Command))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Command = (const DXGK_RENDERKM_COMMAND *)pRender->pCommand;
+    if (Command->CommandSize != pRender->CommandLength ||
+        Command->CommandSize < sizeof(*Command))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    CommandStart = (ULONG_PTR)pRender->pCommand;
+
+    switch (Command->OpCode)
+    {
+        case DXGK_GDIOP_BITBLT:
+            if (Command->Command.BitBlt.Rop !=
+                    DXGK_GDIROP_SRCCOPY)
+                return STATUS_NOT_SUPPORTED;
+            SrcRect = Command->Command.BitBlt.SrcRect;
+            DstRect = Command->Command.BitBlt.DstRect;
+            SrcIndex = Command->Command.BitBlt.SrcAllocationIndex;
+            DstIndex = Command->Command.BitBlt.DstAllocationIndex;
+            NumSubRects = Command->Command.BitBlt.NumSubRects;
+            SubRects = Command->Command.BitBlt.pSubRects;
+            SrcPitch = Command->Command.BitBlt.SrcPitch;
+            DstPitch = Command->Command.BitBlt.DstPitch;
+            break;
+
+        case DXGK_GDIOP_COLORFILL:
+            if (Command->Command.ColorFill.Rop !=
+                    DXGK_GDIROPCF_PATCOPY)
+                return STATUS_NOT_SUPPORTED;
+            DstRect = Command->Command.ColorFill.DstRect;
+            DstIndex = Command->Command.ColorFill.DstAllocationIndex;
+            NumSubRects = Command->Command.ColorFill.NumSubRects;
+            SubRects = Command->Command.ColorFill.pSubRects;
+            Color = Command->Command.ColorFill.Color;
+            DstPitch = 0;
+            break;
+
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+
+    if (NumSubRects == 0 || SubRects == NULL ||
+        pRender->MultipassOffset > NumSubRects ||
+        NumSubRects > MAXUINT / sizeof(RECT))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    SubRectStart = (ULONG_PTR)SubRects;
+    if (CommandStart > MAXULONG_PTR - pRender->CommandLength ||
+        SubRectStart < CommandStart + sizeof(*Command) ||
+        SubRectStart - CommandStart > pRender->CommandLength)
+    {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+    SubRectStartOffset = (ULONG)(SubRectStart - CommandStart);
+    SubRectBytes = (ULONGLONG)NumSubRects * sizeof(RECT);
+    if (SubRectBytes >
+        (ULONGLONG)pRender->CommandLength - SubRectStartOffset)
+    {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+    if (pRender->MultipassOffset == NumSubRects)
+        return STATUS_INVALID_PARAMETER;
+
+    if (Command->OpCode == DXGK_GDIOP_BITBLT)
+    {
+        Status = SoftGpuRenderKmGdiSurface(
+            KmdDevice,
+            pRender->pAllocationList,
+            pRender->AllocationListSize,
+            SrcIndex,
+            &SourceOpen,
+            &SourceAddress);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    Status = SoftGpuRenderKmGdiSurface(
+        KmdDevice,
+        pRender->pAllocationList,
+        pRender->AllocationListSize,
+        DstIndex,
+        &DestinationOpen,
+        &DestinationAddress);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (DstPitch == 0)
+        DstPitch = DestinationOpen->Pitch;
+    if (DstPitch != DestinationOpen->Pitch ||
+        (SourceOpen != NULL && SrcPitch != SourceOpen->Pitch) ||
+        !pRender->pAllocationList[DstIndex].WriteOperation ||
+        DstRect.left < 0 || DstRect.top < 0 ||
+        DstRect.left >= DstRect.right ||
+        DstRect.top >= DstRect.bottom ||
+        DstRect.right > (LONG)DestinationOpen->Width ||
+        DstRect.bottom > (LONG)DestinationOpen->Height)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (SourceOpen != NULL &&
+        (SrcRect.left < 0 || SrcRect.top < 0 ||
+         SrcRect.left >= SrcRect.right ||
+         SrcRect.top >= SrcRect.bottom ||
+         SrcRect.right > (LONG)SourceOpen->Width ||
+         SrcRect.bottom > (LONG)SourceOpen->Height ||
+         SrcRect.right - SrcRect.left !=
+             DstRect.right - DstRect.left ||
+         SrcRect.bottom - SrcRect.top !=
+             DstRect.bottom - DstRect.top))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Capacity = pRender->DmaSize / sizeof(SOFTGPU_CMD);
+    if (Capacity == 0)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    CommandCount = NumSubRects - pRender->MultipassOffset;
+    if (CommandCount > Capacity)
+        CommandCount = Capacity;
+    Commands = (PSOFTGPU_CMD)pRender->pDmaBuffer;
+    RtlZeroMemory(
+        Commands, (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD));
+
+    for (CommandIndex = 0; CommandIndex < CommandCount; ++CommandIndex)
+    {
+        PSOFTGPU_CMD Output = &Commands[CommandIndex];
+        RECT DestinationRect =
+            SubRects[pRender->MultipassOffset + CommandIndex];
+        RECT SourceRect;
+        SIZE_T RectOffset;
+        SIZE_T RowBytes;
+        SIZE_T Span;
+
+        if (DestinationRect.left < DstRect.left ||
+            DestinationRect.top < DstRect.top ||
+            DestinationRect.right > DstRect.right ||
+            DestinationRect.bottom > DstRect.bottom ||
+            DestinationRect.left >= DestinationRect.right ||
+            DestinationRect.top >= DestinationRect.bottom)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (!NT_SUCCESS(SoftGpu2dRectRange(
+                DestinationOpen->Size,
+                DestinationOpen->Pitch,
+                &DestinationRect,
+                &RectOffset,
+                &RowBytes,
+                &Span)))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        Output->Magic = SOFTGPU_CMD_MAGIC;
+        Output->Size = sizeof(*Output);
+        Output->DstAddress = DestinationAddress;
+        Output->DstRect = DestinationRect;
+        Output->DstPitch = DstPitch;
+        if (Command->OpCode == DXGK_GDIOP_COLORFILL)
+        {
+            Output->Op = SOFTGPU_CMD_OP_FILL;
+            Output->Color = Color;
+        }
+        else
+        {
+            SourceRect.left = SrcRect.left +
+                (DestinationRect.left - DstRect.left);
+            SourceRect.top = SrcRect.top +
+                (DestinationRect.top - DstRect.top);
+            SourceRect.right = SourceRect.left +
+                (DestinationRect.right - DestinationRect.left);
+            SourceRect.bottom = SourceRect.top +
+                (DestinationRect.bottom - DestinationRect.top);
+            if (SourceRect.left < 0 || SourceRect.top < 0 ||
+                SourceRect.right > (LONG)SourceOpen->Width ||
+                SourceRect.bottom > (LONG)SourceOpen->Height ||
+                !NT_SUCCESS(SoftGpu2dRectRange(
+                    SourceOpen->Size,
+                    SourceOpen->Pitch,
+                    &SourceRect,
+                    &RectOffset,
+                    &RowBytes,
+                    &Span)))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Output->Op = SOFTGPU_CMD_OP_BLT;
+            Output->SrcAddress = SourceAddress;
+            Output->SrcRect = SourceRect;
+            Output->SrcPitch = SrcPitch;
+        }
+    }
+
+    pRender->pDmaBuffer =
+        (PUCHAR)pRender->pDmaBuffer +
+        (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD);
+    pRender->MultipassOffset += CommandCount;
+    if (pRender->MultipassOffset < NumSubRects)
+        return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+    pRender->MultipassOffset = 0;
+    return STATUS_SUCCESS;
+}
+#endif
+
 NTSTATUS
 APIENTRY
 SoftGpuDdiRender(
@@ -2572,6 +2854,7 @@ SoftGpuDdiRenderGdi(
 {
     const DXGK_RENDERKM_COMMAND *Command;
     const DXGK_GDIARG_BITBLT *BitBlt;
+    const DXGK_GDIARG_COLORFILL *ColorFill;
     const RECT *SubRects;
     PSOFTGPU_CONTEXT Context;
     PSOFTGPU_KMD_DEVICE KmdDevice;
@@ -2617,13 +2900,159 @@ SoftGpuDdiRenderGdi(
     }
 
     Command = (const DXGK_RENDERKM_COMMAND *)pRenderGdi->pCommand;
-    if (Command->OpCode != DXGK_GDIOP_BITBLT)
-        return STATUS_NOT_SUPPORTED;
     if (Command->CommandSize != pRenderGdi->CommandLength ||
         Command->CommandSize < sizeof(*Command))
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    if (Command->OpCode == DXGK_GDIOP_COLORFILL)
+    {
+        ColorFill = &Command->Command.ColorFill;
+        if (ColorFill->Rop != DXGK_GDIROPCF_PATCOPY ||
+            ColorFill->NumSubRects == 0 ||
+            ColorFill->pSubRects == NULL ||
+            pRenderGdi->pAllocationList == NULL ||
+            ColorFill->DstAllocationIndex >=
+                pRenderGdi->AllocationListSize ||
+            pRenderGdi->MultipassOffset >
+                ColorFill->NumSubRects)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (ColorFill->NumSubRects > MAXUINT / sizeof(RECT))
+            return STATUS_INTEGER_OVERFLOW;
+
+        CommandStart = (ULONG_PTR)pRenderGdi->pCommand;
+        SubRectStart = (ULONG_PTR)ColorFill->pSubRects;
+        if (CommandStart > MAXULONG_PTR - pRenderGdi->CommandLength ||
+            SubRectStart < CommandStart + sizeof(*Command) ||
+            SubRectStart - CommandStart > pRenderGdi->CommandLength)
+        {
+            return STATUS_INVALID_USER_BUFFER;
+        }
+        SubRectStartOffset =
+            (ULONG)(SubRectStart - CommandStart);
+        SubRectBytes =
+            (ULONGLONG)ColorFill->NumSubRects * sizeof(RECT);
+        if (SubRectBytes >
+            (ULONGLONG)pRenderGdi->CommandLength -
+                SubRectStartOffset)
+        {
+            return STATUS_INVALID_USER_BUFFER;
+        }
+        if (pRenderGdi->MultipassOffset ==
+            ColorFill->NumSubRects)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        DestinationAllocation =
+            &pRenderGdi->pAllocationList[
+                ColorFill->DstAllocationIndex];
+        DestinationOpen = (PSOFTGPU_OPENALLOC)
+            DestinationAllocation->hDeviceSpecificAllocation;
+        Status = SoftGpuValidateSurfaceOpen(
+            KmdDevice, DestinationOpen);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (ColorFill->DstRect.left < 0 ||
+            ColorFill->DstRect.top < 0 ||
+            ColorFill->DstRect.left >= ColorFill->DstRect.right ||
+            ColorFill->DstRect.top >= ColorFill->DstRect.bottom ||
+            ColorFill->DstRect.right >
+                (LONG)DestinationOpen->Width ||
+            ColorFill->DstRect.bottom >
+                (LONG)DestinationOpen->Height ||
+            DestinationAllocation->VirtualAddress == 0 ||
+            !DestinationAllocation->WriteOperation)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Capacity = pRenderGdi->DmaSize / sizeof(SOFTGPU_CMD);
+        if (Capacity == 0)
+            return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+        CommandCount =
+            ColorFill->NumSubRects -
+            pRenderGdi->MultipassOffset;
+        if (CommandCount > Capacity)
+            CommandCount = Capacity;
+
+        KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+        SoftGpuGpuVaRootSnapshot(&Context->Root, &Root);
+        KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+        if (!SoftGpuResolveGpuVaContiguousRange(
+                Device,
+                &Root,
+                DestinationAllocation->VirtualAddress,
+                (ULONGLONG)DestinationOpen->Size,
+                SoftGpuGpuVaWrite,
+                &DestinationAddress))
+        {
+            return STATUS_GRAPHICS_ALLOCATION_BUSY;
+        }
+
+        Commands = (PSOFTGPU_CMD)pRenderGdi->pDmaBuffer;
+        RtlZeroMemory(
+            Commands, (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD));
+        for (CommandIndex = 0;
+             CommandIndex < CommandCount;
+             ++CommandIndex)
+        {
+            PSOFTGPU_CMD Output = &Commands[CommandIndex];
+            RECT DestinationRect =
+                ColorFill->pSubRects[
+                    pRenderGdi->MultipassOffset + CommandIndex];
+            SIZE_T RectOffset;
+            SIZE_T RowBytes;
+            SIZE_T Span;
+
+            if (DestinationRect.left <
+                    ColorFill->DstRect.left ||
+                DestinationRect.top < ColorFill->DstRect.top ||
+                DestinationRect.right >
+                    ColorFill->DstRect.right ||
+                DestinationRect.bottom >
+                    ColorFill->DstRect.bottom ||
+                DestinationRect.left >=
+                    DestinationRect.right ||
+                DestinationRect.top >=
+                    DestinationRect.bottom ||
+                !NT_SUCCESS(SoftGpu2dRectRange(
+                    DestinationOpen->Size,
+                    DestinationOpen->Pitch,
+                    &DestinationRect,
+                    &RectOffset,
+                    &RowBytes,
+                    &Span)))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+            Output->Magic = SOFTGPU_CMD_MAGIC;
+            Output->Size = sizeof(*Output);
+            Output->Op = SOFTGPU_CMD_OP_FILL;
+            Output->Color = ColorFill->Color;
+            Output->DstAddress = DestinationAddress;
+            Output->DstRect = DestinationRect;
+            Output->DstPitch = DestinationOpen->Pitch;
+        }
+
+        pRenderGdi->pDmaBuffer =
+            (PUCHAR)pRenderGdi->pDmaBuffer +
+            (SIZE_T)CommandCount * sizeof(SOFTGPU_CMD);
+        pRenderGdi->MultipassOffset += CommandCount;
+        if (pRenderGdi->MultipassOffset <
+            ColorFill->NumSubRects)
+        {
+            return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+        }
+        pRenderGdi->MultipassOffset = 0;
+        return STATUS_SUCCESS;
+    }
+
+    if (Command->OpCode != DXGK_GDIOP_BITBLT)
+        return STATUS_NOT_SUPPORTED;
 
     BitBlt = &Command->Command.BitBlt;
     if (BitBlt->Rop != DXGK_GDIROP_SRCCOPY ||

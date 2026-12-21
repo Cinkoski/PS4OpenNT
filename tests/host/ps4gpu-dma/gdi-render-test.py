@@ -26,7 +26,17 @@ render = re.search(
     dma,
     re.MULTILINE | re.DOTALL,
 )
-if not contiguous or not render:
+render_km_surface = re.search(
+    r"^static NTSTATUS\nSoftGpuRenderKmGdiSurface\(.*?^\}$",
+    dma,
+    re.MULTILINE | re.DOTALL,
+)
+render_km = re.search(
+    r"^NTSTATUS\nAPIENTRY\nSoftGpuDdiRenderKm\(.*?^\}$",
+    dma,
+    re.MULTILINE | re.DOTALL,
+)
+if not contiguous or not render or not render_km_surface or not render_km:
     raise RuntimeError("Could not extract GDI GPUVA translation")
 
 registration = re.search(
@@ -83,7 +93,8 @@ typedef uint8_t KIRQL;
 #define SOFTGPU_KMD_DEVICE_MAGIC 0x444b4753UL
 #define SOFTGPU_DEVICE_MAGIC 0x44564753UL
 #define SOFTGPU_CMD_MAGIC 0x434D4753UL
-#define SOFTGPU_CMD_OP_BLT 1
+#define SOFTGPU_CMD_OP_BLT 2
+#define SOFTGPU_CMD_OP_FILL 3
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define RtlZeroMemory(ptr, size) memset((ptr), 0, (size))
 
@@ -129,12 +140,16 @@ typedef struct {
     PVOID hDeviceSpecificAllocation;
     UINT WriteOperation : 1;
     ULONGLONG VirtualAddress;
+    union {
+        ULONGLONG QuadPart;
+    } PhysicalAddress;
 } DXGK_ALLOCATIONLIST;
 
 typedef struct {
     ULONG Magic;
     ULONG Size;
     ULONG Op;
+    ULONG Color;
     ULONGLONG SrcAddress;
     ULONGLONG DstAddress;
     RECT SrcRect;
@@ -153,6 +168,10 @@ typedef enum {
     DXGK_GDIROP_SRCCOPY = 1
 } DXGK_GDIROP_BITBLT;
 
+typedef enum {
+    DXGK_GDIROPCF_PATCOPY = 1
+} DXGK_GDIROP_COLORFILL;
+
 typedef struct {
     RECT SrcRect;
     RECT DstRect;
@@ -167,10 +186,21 @@ typedef struct {
 } DXGK_GDIARG_BITBLT;
 
 typedef struct {
+    RECT DstRect;
+    UINT DstAllocationIndex;
+    UINT NumSubRects;
+    RECT *pSubRects;
+    UINT Color;
+    uint16_t Rop;
+    uint16_t Rop3;
+} DXGK_GDIARG_COLORFILL;
+
+typedef struct {
     DXGK_RENDERKM_OPERATION OpCode;
     UINT CommandSize;
     union {
         DXGK_GDIARG_BITBLT BitBlt;
+        DXGK_GDIARG_COLORFILL ColorFill;
     } Command;
 } DXGK_RENDERKM_COMMAND;
 
@@ -186,6 +216,16 @@ typedef struct {
     UINT AllocationListSize;
     UINT MultipassOffset;
 } DXGKARG_RENDERGDI;
+
+typedef struct {
+    const void *pCommand;
+    UINT CommandLength;
+    void *pDmaBuffer;
+    UINT DmaSize;
+    DXGK_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    UINT MultipassOffset;
+} DXGKARG_RENDER, *PDXGKARG_RENDER;
 
 static ULONGLONG SourceGpuVa = 0x100000;
 static ULONGLONG DestinationGpuVa = 0x200000;
@@ -284,6 +324,8 @@ static NTSTATUS SoftGpu2dRectRange(
 }
 """
 
+fixture += render_km_surface.group()
+fixture += render_km.group()
 fixture += render.group()
 
 fixture += r"""
@@ -311,6 +353,22 @@ static void PrepareCommand(GDI_BUFFER *Buffer)
     Buffer->SubRects[1] = (RECT){35, 25, 40, 30};
 }
 
+static void PrepareColorFill(GDI_BUFFER *Buffer)
+{
+    memset(Buffer, 0, sizeof(*Buffer));
+    Buffer->Command.OpCode = DXGK_GDIOP_COLORFILL;
+    Buffer->Command.CommandSize = sizeof(*Buffer);
+    Buffer->Command.Command.ColorFill.DstRect =
+        (RECT){30, 20, 40, 30};
+    Buffer->Command.Command.ColorFill.DstAllocationIndex = 2;
+    Buffer->Command.Command.ColorFill.NumSubRects = 2;
+    Buffer->Command.Command.ColorFill.pSubRects = Buffer->SubRects;
+    Buffer->Command.Command.ColorFill.Color = 0xa1b2c3d4;
+    Buffer->Command.Command.ColorFill.Rop = DXGK_GDIROPCF_PATCOPY;
+    Buffer->SubRects[0] = (RECT){30, 20, 35, 25};
+    Buffer->SubRects[1] = (RECT){35, 25, 40, 30};
+}
+
 static void ResetArgs(
     DXGKARG_RENDERGDI *Args, void *Dma, UINT DmaSize)
 {
@@ -333,7 +391,16 @@ int main(void)
         0x4f504753, &KmdDevice, 64 * 256, 64, 64, 256
     };
     DXGK_ALLOCATIONLIST Allocations[3] = {
-        {0}, {&Source, 0, SourceGpuVa}, {&Destination, 1, DestinationGpuVa}
+        {0},
+        {
+            .hDeviceSpecificAllocation = &Source,
+            .VirtualAddress = SourceGpuVa,
+        },
+        {
+            .hDeviceSpecificAllocation = &Destination,
+            .WriteOperation = 1,
+            .VirtualAddress = DestinationGpuVa,
+        },
     };
     GDI_BUFFER Buffer;
     SOFTGPU_CMD FirstPass, SecondPass;
@@ -376,6 +443,82 @@ int main(void)
     DiscontinuousVa = SourceGpuVa + PAGE_SIZE;
     assert(SoftGpuDdiRenderGdi(&Context, &Args) ==
            STATUS_GRAPHICS_ALLOCATION_BUSY);
+
+    DiscontinuousVa = 0;
+    PrepareColorFill(&Buffer);
+    ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
+    Status = SoftGpuDdiRenderGdi(&Context, &Args);
+    assert(Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
+    assert(Args.MultipassOffset == 1);
+    assert(FirstPass.Op == SOFTGPU_CMD_OP_FILL);
+    assert(FirstPass.Color == 0xa1b2c3d4);
+    assert(FirstPass.DstAddress == 0x50000000);
+    assert(FirstPass.DstRect.left == 30 &&
+           FirstPass.DstRect.top == 20);
+
+    Args.pDmaBuffer = &SecondPass;
+    Args.DmaSize = sizeof(SecondPass);
+    Status = SoftGpuDdiRenderGdi(&Context, &Args);
+    assert(Status == STATUS_SUCCESS);
+    assert(Args.MultipassOffset == 0);
+    assert(SecondPass.Op == SOFTGPU_CMD_OP_FILL);
+    assert(SecondPass.DstRect.left == 35 &&
+           SecondPass.DstRect.top == 25);
+
+    Buffer.Command.Command.ColorFill.Rop = DXGK_GDIROP_INVALID;
+    ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
+    assert(SoftGpuDdiRenderGdi(&Context, &Args) ==
+           STATUS_INVALID_PARAMETER);
+
+    PrepareColorFill(&Buffer);
+    Allocations[2].WriteOperation = 0;
+    ResetArgs(&Args, &FirstPass, sizeof(FirstPass));
+    assert(SoftGpuDdiRenderGdi(&Context, &Args) ==
+           STATUS_INVALID_PARAMETER);
+
+    PrepareCommand(&Buffer);
+    Allocations[1].PhysicalAddress.QuadPart = 0x40000000;
+    Allocations[2].PhysicalAddress.QuadPart = 0x50000000;
+    Allocations[2].WriteOperation = 1;
+    DXGKARG_RENDER KmArgs = {
+        .pCommand = &Buffer,
+        .CommandLength = sizeof(Buffer),
+        .pDmaBuffer = &FirstPass,
+        .DmaSize = sizeof(FirstPass),
+        .pAllocationList = Allocations,
+        .AllocationListSize = 3,
+        .MultipassOffset = 0,
+    };
+    Status = SoftGpuDdiRenderKm(&Context, &KmArgs);
+    assert(Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
+    assert(KmArgs.MultipassOffset == 1);
+    assert(FirstPass.Op == SOFTGPU_CMD_OP_BLT);
+    assert(FirstPass.SrcRect.left == 10 &&
+           FirstPass.SrcRect.top == 10);
+
+    KmArgs.pDmaBuffer = &SecondPass;
+    KmArgs.DmaSize = sizeof(SecondPass);
+    assert(SoftGpuDdiRenderKm(&Context, &KmArgs) == STATUS_SUCCESS);
+    assert(SecondPass.SrcRect.left == 15 &&
+           SecondPass.SrcRect.top == 15);
+
+    PrepareCommand(&Buffer);
+    Buffer.Command.Command.BitBlt.SrcRect.right = 19;
+    KmArgs.pDmaBuffer = &FirstPass;
+    KmArgs.DmaSize = sizeof(FirstPass);
+    KmArgs.MultipassOffset = 0;
+    assert(SoftGpuDdiRenderKm(&Context, &KmArgs) ==
+           STATUS_INVALID_PARAMETER);
+
+    PrepareCommand(&Buffer);
+    Buffer.Command.Command.BitBlt.SrcRect.left = -1;
+    assert(SoftGpuDdiRenderKm(&Context, &KmArgs) ==
+           STATUS_INVALID_PARAMETER);
+
+    PrepareCommand(&Buffer);
+    Allocations[2].WriteOperation = 0;
+    assert(SoftGpuDdiRenderKm(&Context, &KmArgs) ==
+           STATUS_INVALID_PARAMETER);
 
     return 0;
 }

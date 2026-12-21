@@ -978,6 +978,15 @@ APIENTRY
 SoftGpuDdiStopDevice(
     _In_ PVOID MiniportDeviceContext);
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+NTSTATUS
+APIENTRY
+SoftGpuDdiStopDeviceAndReleasePostDisplayOwnership(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo);
+#endif
+
 NTSTATUS
 APIENTRY
 SoftGpuDdiRemoveDevice(
@@ -1051,6 +1060,12 @@ SoftGpuDdiCreateAllocation(
 
 NTSTATUS
 APIENTRY
+SoftGpuDdiDescribeAllocation(
+    _In_ PVOID MiniportDeviceContext,
+    _Inout_ PDXGKARG_DESCRIBEALLOCATION DescribeAllocation);
+
+NTSTATUS
+APIENTRY
 SoftGpuDdiDestroyAllocation(
     _In_ PVOID                             MiniportDeviceContext,
     _In_ CONST DXGKARG_DESTROYALLOCATION  *DestroyAllocation);
@@ -1067,6 +1082,14 @@ APIENTRY
 SoftGpuDdiRender(
     _In_    PVOID           hContext,
     _Inout_ DXGKARG_RENDER *pRender);
+
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
+NTSTATUS
+APIENTRY
+SoftGpuDdiRenderKm(
+    _In_ PVOID hContext,
+    _Inout_ PDXGKARG_RENDER pRender);
+#endif
 
 NTSTATUS
 APIENTRY
@@ -1143,6 +1166,12 @@ SoftGpuDdiControlInterrupt(
     _In_ PVOID                     MiniportDeviceContext,
     _In_ CONST DXGK_INTERRUPT_TYPE InterruptType,
     _In_ BOOLEAN                   EnableInterrupt);
+
+NTSTATUS
+APIENTRY
+SoftGpuDdiCollectDbgInfo(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ IN_CONST_PDXGKARG_COLLECTDBGINFO CollectDbgInfo);
 
 #if (PS4GPU_WDDM_TARGET_LEVEL >= 1300)
 NTSTATUS

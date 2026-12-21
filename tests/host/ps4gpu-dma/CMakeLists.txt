@@ -20,6 +20,9 @@ add_test(NAME ps4gpu.wddm_state_core COMMAND ps4gpu-wddm-state-core-test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME ps4gpu.required_ddi
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/required-ddi-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT})
     add_test(NAME ps4gpu.package_manifest
         COMMAND ${Python3_EXECUTABLE}
             ${REACTOS_HOST_SOURCE_ROOT}/submodules/host-tests/ps4gpu-package-manifest-test.py)

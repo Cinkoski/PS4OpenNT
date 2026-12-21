@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+import argparse
+import re
+from pathlib import Path
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--root", required=True, type=Path)
+root = parser.parse_args().root.resolve()
+
+softgpu = (root / "drivers/directx/ps4softgpu/softgpu.c").read_text()
+header = (root / "drivers/directx/ps4softgpu/softgpu.h").read_text()
+cmake = (root / "drivers/directx/ps4gpu/CMakeLists.txt").read_text()
+
+required = (
+    "DxgkDdiDescribeAllocation",
+    "DxgkDdiCollectDbgInfo",
+    "DxgkDdiGetNodeMetadata",
+    "DxgkDdiResetFromTimeout",
+    "DxgkDdiRestartFromTimeout",
+    "DxgkDdiStopDeviceAndReleasePostDisplayOwnership",
+    "DxgkDdiRenderKm",
+    "DxgkDdiRenderGdi",
+    "DxgkDdiQueryAdapterInfo",
+)
+for field in required:
+    assert f"InitData.{field}" in softgpu, field
+
+for function in (
+    "SoftGpuDdiDescribeAllocation",
+    "SoftGpuDdiCollectDbgInfo",
+    "SoftGpuDdiStopDeviceAndReleasePostDisplayOwnership",
+    "SoftGpuDdiRenderKm",
+):
+    assert function in softgpu
+    assert function in header
+
+caps = re.search(
+    r"static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS.*?^};",
+    softgpu,
+    re.MULTILINE | re.DOTALL,
+)
+assert caps
+assert ".SupportPerEngineTDR" in caps.group()
+assert ".SupportNonVGA = 1" in caps.group()
+assert ".SupportDirectFlip = 1" in caps.group()
+assert ".FlipCaps.FlipOnVSyncMmIo = 1" in caps.group()
+
+assert "SoftGpuDdiDescribeAllocation(" in softgpu
+assert "STATUS_INVALID_HANDLE" in softgpu
+assert "SoftGpuDdiCollectDbgInfo(" in softgpu
+assert "SoftGpuBuildDiagnosticPayload" in softgpu
+assert "SoftGpuDdiStopDeviceAndReleasePostDisplayOwnership(" in softgpu
+assert "return SoftGpuDdiStopDevice(Device)" in softgpu
+assert "PS4GPU_USE_WDK_DISPLIB" in cmake
+assert "PS4GPU_WDK_DISPLIB" in cmake
+assert "BufferOverflowK.lib" in cmake
+assert "ntoskrnl.lib" in cmake
+
+print("PASS: required WDDM miniport callbacks and capabilities are registered")

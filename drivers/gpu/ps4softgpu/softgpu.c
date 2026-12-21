@@ -161,7 +161,7 @@
 #else
 #define SOFTGPU_GPUMMU_END_TO_END 1
 #endif
-#define SOFTGPU_DIAGNOSTIC_PAYLOAD_VERSION 1
+#define SOFTGPU_DIAGNOSTIC_PAYLOAD_VERSION 2
 
 static const GUID g_RxgkShadowPresentInterfaceGuid =
     RXGK_SHADOW_PRESENT_INTERFACE_GUID_INIT;
@@ -181,7 +181,43 @@ typedef struct _SOFTGPU_DIAGNOSTIC_PAYLOAD
     ULONG TargetLevel;
     ULONG Type;
     ULONG AdapterContextAvailable;
+    ULONG Stopped;
+    ULONG Resetting;
+    ULONG EngineCount;
+    ULONG CurrentFence;
+    ULONG CompletedFence;
+    ULONG NotifiedFence;
+    ULONG Active;
 } SOFTGPU_DIAGNOSTIC_PAYLOAD, *PSOFTGPU_DIAGNOSTIC_PAYLOAD;
+
+static VOID
+SoftGpuBuildDiagnosticPayload(
+    _In_opt_ PSOFTGPU_DEVICE Device,
+    _In_ ULONG Type,
+    _Out_ PSOFTGPU_DIAGNOSTIC_PAYLOAD Payload)
+{
+    const PSOFTGPU_ENGINE Engine =
+        Device != NULL ? &Device->Engines[0] : NULL;
+
+    RtlZeroMemory(Payload, sizeof(*Payload));
+    Payload->Size = sizeof(*Payload);
+    Payload->Version = SOFTGPU_DIAGNOSTIC_PAYLOAD_VERSION;
+    Payload->TargetLevel = PS4GPU_WDDM_TARGET_LEVEL;
+    Payload->Type = Type;
+    Payload->AdapterContextAvailable = Device != NULL;
+    if (Device == NULL)
+        return;
+    Payload->Stopped = InterlockedCompareExchange(&Device->Stopped, 0, 0);
+    Payload->Resetting = InterlockedCompareExchange(&Device->Resetting, 0, 0);
+    Payload->EngineCount = SOFTGPU_ENGINE_COUNT;
+    if (Engine != NULL)
+    {
+        Payload->CurrentFence = Engine->CurrentFence;
+        Payload->CompletedFence = Engine->CompletedFence;
+        Payload->NotifiedFence = Engine->NotifiedFence;
+        Payload->Active = Engine->EngineActive;
+    }
+}
 
 static FAST_MUTEX SoftGpuSlabHandoffLock;
 static SOFTGPU_SLAB_HANDOFF SoftGpuSlabHandoff;
@@ -358,6 +394,10 @@ static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS =
     .MaxAllocationListSlotId    = 255,
     .ApertureSegmentCommitLimit = 0,
     /* PresentationCaps.Value = 0 */
+    .FlipCaps.FlipOnVSyncMmIo = 1,
+    .FlipCaps.FlipInterval = 1,
+    .FlipCaps.DdiPresentForIFlip = 1,
+    .MaxQueuedFlipOnVSync = 1,
     .MaxOverlays                = SOFTGPU_MAX_OVERLAYS,
     .GammaRampCaps.Value        = 0,
     .SchedulingCaps.VSyncPowerSaveAware = 1,
@@ -378,6 +418,8 @@ static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS =
 #else
         0,
 #endif
+    .SupportNonVGA = 1,
+    .SupportDirectFlip = 1,
     .MemoryManagementCaps.Value = 0,
     .GpuEngineTopology.NbAsymetricProcessingNodes = SOFTGPU_ENGINE_COUNT,
     .WDDMVersion                = SOFTGPU_DECLARED_WDDM_VERSION,
@@ -419,6 +461,10 @@ DriverEntry(
     InitData.DxgkDdiAddDevice                       = SoftGpuDdiAddDevice;
     InitData.DxgkDdiStartDevice                     = SoftGpuDdiStartDevice;
     InitData.DxgkDdiStopDevice                      = SoftGpuDdiStopDevice;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    InitData.DxgkDdiStopDeviceAndReleasePostDisplayOwnership =
+        SoftGpuDdiStopDeviceAndReleasePostDisplayOwnership;
+#endif
     InitData.DxgkDdiRemoveDevice                    = SoftGpuDdiRemoveDevice;
     InitData.DxgkDdiResetDevice                     = SoftGpuDdiResetDevice;
     InitData.DxgkDdiDispatchIoRequest               = SoftGpuDdiDispatchIoRequest;
@@ -450,6 +496,7 @@ DriverEntry(
     /* --- Memory management ----------------------------------------------- */
     InitData.DxgkDdiCreateAllocation                = SoftGpuDdiCreateAllocation;
     InitData.DxgkDdiDestroyAllocation               = SoftGpuDdiDestroyAllocation;
+    InitData.DxgkDdiDescribeAllocation              = SoftGpuDdiDescribeAllocation;
     InitData.DxgkDdiOpenAllocation                  = SoftGpuDdiOpenAllocation;
     InitData.DxgkDdiCloseAllocation                 = SoftGpuDdiCloseAllocation;
     InitData.DxgkDdiGetStandardAllocationDriverData =
@@ -475,6 +522,8 @@ DriverEntry(
     InitData.DxgkDdiQueryCurrentFence               = SoftGpuDdiQueryCurrentFence;
     InitData.DxgkDdiResetFromTimeout                = SoftGpuDdiResetFromTimeout;
     InitData.DxgkDdiRestartFromTimeout              = SoftGpuDdiRestartFromTimeout;
+    InitData.DxgkDdiCollectDbgInfo                  =
+        SoftGpuDdiCollectDbgInfo;
 
     /* --- VidPN management ----------------------------------------------- */
     InitData.DxgkDdiIsSupportedVidPn                = SoftGpuDdiIsSupportedVidPn;
@@ -545,6 +594,9 @@ DriverEntry(
     InitData.DxgkDdiMapCpuHostAperture             = SoftGpuDdiMapCpuHostAperture;
     InitData.DxgkDdiUnmapCpuHostAperture           = SoftGpuDdiUnmapCpuHostAperture;
     InitData.DxgkDdiSubmitCommandVirtual           = SoftGpuDdiSubmitCommandVirtual;
+#endif
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN7)
+    InitData.DxgkDdiRenderKm                       = SoftGpuDdiRenderKm;
 #endif
 #if (PS4GPU_WDDM_TARGET_LEVEL >= 2000) && \
     defined(SOFTGPU_PLATFORM_VIRTUAL_SUBMIT)
@@ -1693,6 +1745,50 @@ SoftGpuDdiStopDevice(
     return STATUS_SUCCESS;
 }
 
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+NTSTATUS
+APIENTRY
+SoftGpuDdiStopDeviceAndReleasePostDisplayOwnership(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+    _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
+{
+    PSOFTGPU_DEVICE Device =
+        (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    KIRQL OldIrql;
+
+    if (Device == NULL || Device->Magic != SOFTGPU_DEVICE_MAGIC ||
+        DisplayInfo == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (TargetId != SOFTGPU_CHILD_UID || !Device->PlatformSystemDisplay)
+        return STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
+    KeAcquireSpinLock(&Device->ScanoutLock, &OldIrql);
+    DisplayInfo->Width = Device->Width;
+    DisplayInfo->Height = Device->Height;
+    DisplayInfo->Pitch = Device->ScanoutPitch;
+    DisplayInfo->ColorFormat = D3DDDIFMT_X8R8G8B8;
+    DisplayInfo->PhysicAddress = Device->ScanoutPhys;
+    DisplayInfo->TargetId = TargetId;
+    DisplayInfo->AcpiId = 0;
+    KeReleaseSpinLock(&Device->ScanoutLock, OldIrql);
+
+    if (DisplayInfo->Width == 0 || DisplayInfo->Height == 0 ||
+        DisplayInfo->Pitch < DisplayInfo->Width *
+            SOFTGPU_DISPLAY_BYTES_PER_PIXEL ||
+        DisplayInfo->PhysicAddress.QuadPart == 0)
+    {
+        RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    return SoftGpuDdiStopDevice(Device);
+}
+#endif
+
 
 /* =========================================================================
  * DxgkDdiRemoveDevice
@@ -1866,6 +1962,28 @@ SoftGpuDdiQueryAdapterInfo(
         }
         return STATUS_SUCCESS;
 
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 1200)
+    case DXGKQAITYPE_NUMPOWERCOMPONENTS:
+    {
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(UINT))
+            return STATUS_BUFFER_TOO_SMALL;
+        *(PUINT)pQueryAdapterInfo->pOutputData = 0;
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_PREFERREDGPUNODE:
+    {
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(UINT))
+            return STATUS_BUFFER_TOO_SMALL;
+        *(PUINT)pQueryAdapterInfo->pOutputData = 0;
+        return STATUS_SUCCESS;
+    }
+#endif
+
 #if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     case DXGKQAITYPE_GPUMMUCAPS:
     {
@@ -1969,6 +2087,17 @@ SoftGpuDdiQueryAdapterInfo(
         Caps->Flags.GpuMmuSupported = SOFTGPU_GPUMMU_END_TO_END;
         return STATUS_SUCCESS;
     }
+
+    case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize <
+                sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(
+            pQueryAdapterInfo->pOutputData,
+            sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION));
+        return STATUS_SUCCESS;
 #endif
 
 #if (PS4GPU_WDDM_TARGET_LEVEL >= 2600)
@@ -2018,6 +2147,196 @@ SoftGpuDdiQueryAdapterInfo(
             Caps->MaxPointerHeight = 0;
         }
         return STATUS_SUCCESS;
+
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3100)
+    case DXGKQAITYPE_NATIVE_FENCE_CAPS:
+    {
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize <
+                sizeof(DXGK_NATIVE_FENCE_CAPS))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(
+            pQueryAdapterInfo->pOutputData,
+            sizeof(DXGK_NATIVE_FENCE_CAPS));
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_USERMODESUBMISSION_CAPS:
+    {
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize <
+                sizeof(DXGK_USERMODESUBMISSION_CAPS))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(
+            pQueryAdapterInfo->pOutputData,
+            sizeof(DXGK_USERMODESUBMISSION_CAPS));
+        return STATUS_SUCCESS;
+    }
+#endif
+
+#if (PS4GPU_WDDM_TARGET_LEVEL >= 3200)
+    case DXGKQAITYPE_DIRTYBITTRACKINGCAPS:
+    {
+        DXGK_DIRTY_BIT_TRACKING_CAPS *Caps;
+
+        if (pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Caps))
+            return STATUS_BUFFER_TOO_SMALL;
+        Caps = (DXGK_DIRTY_BIT_TRACKING_CAPS *)
+            pQueryAdapterInfo->pOutputData;
+        RtlZeroMemory(Caps, sizeof(*Caps));
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_QUERYPAGINGBUFFERINFO:
+    {
+        DXGK_QUERYPAGINGBUFFERINFOOUT *Output =
+            (DXGK_QUERYPAGINGBUFFERINFOOUT *)
+                pQueryAdapterInfo->pOutputData;
+
+        if (Output == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(Output, sizeof(*Output));
+        Output->PagingBufferSize = 64 * 1024;
+        Output->PagingBufferPrivateDataSize = 0;
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_QUERYSEGMENTCOUNT:
+    {
+        const DXGK_QUERYSEGMENTCOUNTIN *Input =
+            (const DXGK_QUERYSEGMENTCOUNTIN *)
+                pQueryAdapterInfo->pInputData;
+        DXGK_QUERYSEGMENTCOUNTOUT *Output =
+            (DXGK_QUERYSEGMENTCOUNTOUT *)
+                pQueryAdapterInfo->pOutputData;
+
+        if (Input == NULL || Output == NULL ||
+            pQueryAdapterInfo->InputDataSize < sizeof(*Input))
+            return STATUS_INVALID_PARAMETER;
+        if (Input->PhysicalAdapterIndex != 0)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(Output, sizeof(*Output));
+        Output->SegmentCount = (UINT16)SOFTGPU_SEGMENT_COUNT(Device);
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_QUERYSEGMENT5:
+    {
+        const DXGK_QUERYSEGMENTIN5 *Input =
+            (const DXGK_QUERYSEGMENTIN5 *)
+                pQueryAdapterInfo->pInputData;
+        DXGK_QUERYSEGMENTOUT5 *Output =
+            (DXGK_QUERYSEGMENTOUT5 *)
+                pQueryAdapterInfo->pOutputData;
+
+        if (Input == NULL || Output == NULL ||
+            Output->SegmentDescriptors == NULL ||
+            pQueryAdapterInfo->InputDataSize < sizeof(*Input))
+            return STATUS_INVALID_PARAMETER;
+        if (Input->PhysicalAdapterIndex != 0)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        for (SegmentIndex = 0;
+             SegmentIndex < SOFTGPU_SEGMENT_COUNT(Device);
+             ++SegmentIndex)
+        {
+            DXGK_SEGMENTDESCRIPTOR5 *Descriptor =
+                &Output->SegmentDescriptors[SegmentIndex];
+            const BOOLEAN Local =
+                SegmentIndex + 1 == SoftGpuLocalMemorySegmentId(Device);
+
+            RtlZeroMemory(Descriptor, sizeof(*Descriptor));
+            Descriptor->SegmentType = Local ?
+                DXGK_SEGMENTTYPE_LOCAL : DXGK_SEGMENTTYPE_SYSMEM;
+            Descriptor->Flags.CpuVisible = 1;
+            Descriptor->Flags.PopulatedFromSystemMemory = !Local;
+            Descriptor->Flags.LocalBudgetGroup = Local;
+            Descriptor->Flags.CacheCoherent =
+                SegmentIndex == 0 &&
+                Device->FrameBufferCacheType == MmCached;
+            Descriptor->BaseAddress = Local ?
+                Device->LocalMemoryPhysical :
+                (SegmentIndex == 0 ?
+                    Device->FrameBufferPhys :
+                    Device->DmaWorkspacePhysical);
+            Descriptor->CpuTranslatedAddress = Descriptor->BaseAddress;
+            Descriptor->Size = Local ?
+                Device->LocalMemorySize :
+                (SegmentIndex == 0 ?
+                    Device->FrameBufferSize :
+                    Device->DmaWorkspaceSize);
+            Descriptor->SlabSize = DXGK_PAGESIZE_4KB;
+        }
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_QUERYMMUCOUNT:
+    {
+        const DXGK_QUERYMMUCOUNTIN *Input =
+            (const DXGK_QUERYMMUCOUNTIN *)
+                pQueryAdapterInfo->pInputData;
+        DXGK_QUERYMMUCOUNTOUT *Output =
+            (DXGK_QUERYMMUCOUNTOUT *)
+                pQueryAdapterInfo->pOutputData;
+
+        if (Input == NULL || Output == NULL ||
+            pQueryAdapterInfo->InputDataSize < sizeof(*Input))
+            return STATUS_INVALID_PARAMETER;
+        if (Input->PhysicalAdapterIndex != 0)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(Output, sizeof(*Output));
+        Output->MmuCount = SOFTGPU_GPUMMU_END_TO_END ? 1 : 0;
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_QUERYMMUS:
+    {
+        const DXGK_QUERYMMUSIN *Input =
+            (const DXGK_QUERYMMUSIN *)
+                pQueryAdapterInfo->pInputData;
+        DXGK_QUERYMMUSOUT *Output =
+            (DXGK_QUERYMMUSOUT *)pQueryAdapterInfo->pOutputData;
+
+        if (Input == NULL || Output == NULL ||
+            pQueryAdapterInfo->InputDataSize < sizeof(*Input) ||
+            Input->PhysicalAdapterIndex != 0)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(Output, sizeof(*Output));
+        if (!SOFTGPU_GPUMMU_END_TO_END ||
+            Output->MmuDescriptors == NULL)
+            return STATUS_SUCCESS;
+        Output->MmuDescriptors[0].Flags.Value = 0;
+        Output->MmuDescriptors[0].Size =
+            SOFTGPU_GPUVA_LIMIT;
+        Output->DisplayMmuId = 0;
+        return STATUS_SUCCESS;
+    }
+
+    case DXGKQAITYPE_PAGINGPROCESSGPUVASIZE:
+    {
+        PUINT Output = (PUINT)pQueryAdapterInfo->pOutputData;
+
+        if (Output == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (pQueryAdapterInfo->OutputDataSize < sizeof(*Output))
+            return STATUS_BUFFER_TOO_SMALL;
+        *Output = 0;
+        return STATUS_SUCCESS;
+    }
+#endif
 
     case DXGKQAITYPE_QUERYSEGMENT:
     {
@@ -2843,6 +3162,49 @@ Rollback:
     return Status;
 }
 
+NTSTATUS
+APIENTRY
+SoftGpuDdiDescribeAllocation(
+    _In_ PVOID MiniportDeviceContext,
+    _Inout_ PDXGKARG_DESCRIBEALLOCATION DescribeAllocation)
+{
+    PSOFTGPU_DEVICE Device =
+        (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    PSOFTGPU_ALLOC Allocation;
+
+    if (Device == NULL || Device->Magic != SOFTGPU_DEVICE_MAGIC ||
+        DescribeAllocation == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Allocation = (PSOFTGPU_ALLOC)DescribeAllocation->hAllocation;
+    if (Allocation == NULL || Allocation->Magic != SOFTGPU_ALLOC_MAGIC)
+        return STATUS_INVALID_HANDLE;
+    if (Allocation->Width == 0 || Allocation->Height == 0 ||
+        Allocation->Width > SOFTGPU_MAX_DISPLAY_WIDTH ||
+        Allocation->Height > SOFTGPU_MAX_DISPLAY_HEIGHT)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    DescribeAllocation->Width = Allocation->Width;
+    DescribeAllocation->Height = Allocation->Height;
+    DescribeAllocation->Format = Allocation->Format;
+    RtlZeroMemory(
+        &DescribeAllocation->MultisampleMethod,
+        sizeof(DescribeAllocation->MultisampleMethod));
+    RtlZeroMemory(
+        &DescribeAllocation->RefreshRate,
+        sizeof(DescribeAllocation->RefreshRate));
+    DescribeAllocation->PrivateFormatAttribute = 0;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WIN8)
+    DescribeAllocation->Flags.Value = 0;
+    DescribeAllocation->Rotation = D3DDDI_ROTATION_IDENTITY;
+#endif
+    return STATUS_SUCCESS;
+}
+
 /*
  * SoftGpuDdiDestroyAllocation
  *
@@ -3453,6 +3815,46 @@ SoftGpuDdiRestartFromTimeout(
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+APIENTRY
+SoftGpuDdiCollectDbgInfo(
+    _In_ PVOID MiniportDeviceContext,
+    _In_ IN_CONST_PDXGKARG_COLLECTDBGINFO CollectDbgInfo)
+{
+    PSOFTGPU_DEVICE Device =
+        (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    SOFTGPU_DIAGNOSTIC_PAYLOAD Payload;
+
+    if (CollectDbgInfo == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (CollectDbgInfo->BufferSize != 0 &&
+        CollectDbgInfo->pBuffer == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Device == NULL || Device->Magic != SOFTGPU_DEVICE_MAGIC)
+        return STATUS_INVALID_HANDLE;
+
+    SoftGpuBuildDiagnosticPayload(
+        Device, CollectDbgInfo->Reason, &Payload);
+    if (CollectDbgInfo->pExtension != NULL)
+    {
+        RtlZeroMemory(
+            CollectDbgInfo->pExtension,
+            sizeof(*CollectDbgInfo->pExtension));
+        CollectDbgInfo->pExtension->CurrentDmaBufferOffset = 0;
+    }
+    if (CollectDbgInfo->pBuffer != NULL &&
+        CollectDbgInfo->BufferSize >= sizeof(Payload))
+    {
+        RtlCopyMemory(
+            CollectDbgInfo->pBuffer,
+            &Payload,
+            sizeof(Payload));
+    }
+    return STATUS_SUCCESS;
+}
+
 VOID
 APIENTRY
 SoftGpuDdiResetDevice(
@@ -3752,12 +4154,8 @@ SoftGpuDdiCollectDiagnosticInfo(
     if (CollectDiagnosticInfo->BufferSizeIn < sizeof(Payload))
         return STATUS_SUCCESS;
 
-    RtlZeroMemory(&Payload, sizeof(Payload));
-    Payload.Size = sizeof(Payload);
-    Payload.Version = SOFTGPU_DIAGNOSTIC_PAYLOAD_VERSION;
-    Payload.TargetLevel = PS4GPU_WDDM_TARGET_LEVEL;
-    Payload.Type = CollectDiagnosticInfo->Type;
-    Payload.AdapterContextAvailable = (Device != NULL);
+    SoftGpuBuildDiagnosticPayload(
+        Device, CollectDiagnosticInfo->Type, &Payload);
     RtlCopyMemory(CollectDiagnosticInfo->pBuffer, &Payload, sizeof(Payload));
     CollectDiagnosticInfo->BufferSizeOut = sizeof(Payload);
     return STATUS_SUCCESS;

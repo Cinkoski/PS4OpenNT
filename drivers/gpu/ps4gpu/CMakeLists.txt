@@ -17,6 +17,10 @@ option(PS4GPU_RESERVE_WDDM_VRAM
     "Reserve the free tail of the CPU-visible VRAM aperture" ON)
 option(PS4GPU_ENABLE_VIDMM_VRAM
     "Expose the CPU-visible PS4 VRAM segment to VidMm" ON)
+option(PS4GPU_USE_WDK_DISPLIB
+    "Link DxgkInitialize from the Microsoft WDK displib.lib" OFF)
+set(PS4GPU_WDK_DISPLIB "" CACHE FILEPATH
+    "Path to the Microsoft WDK displib.lib")
 set(PS4GPU_WDDM_RAM_MIB "192" CACHE STRING "Preferred PS4 WDDM RAM slab size (192 or 208 MiB)")
 
 set(PS4GPU_SOURCES
@@ -74,11 +78,41 @@ include(Ps4OpenNT)
 
 ps4_add_softgpu_engine(ps4gpu_softgpu
     DEFINITIONS ${PS4GPU_SOFTGPU_DEFINITIONS})
+set(PS4GPU_KERNEL_STATIC pseh)
+set(PS4GPU_KERNEL_LOCAL ps4gpu_softgpu)
+if(PS4GPU_USE_WDK_DISPLIB)
+    if(NOT PS4GPU_WDK_DISPLIB)
+        message(FATAL_ERROR "PS4GPU_USE_WDK_DISPLIB requires PS4GPU_WDK_DISPLIB")
+    endif()
+    if(NOT EXISTS "${PS4GPU_WDK_DISPLIB}")
+        message(FATAL_ERROR "WDK displib not found: ${PS4GPU_WDK_DISPLIB}")
+    endif()
+    get_filename_component(PS4GPU_WDK_KM_DIR
+        "${PS4GPU_WDK_DISPLIB}" DIRECTORY)
+    set(PS4GPU_WDK_BUFFER_OVERFLOW
+        "${PS4GPU_WDK_KM_DIR}/BufferOverflowK.lib")
+    set(PS4GPU_WDK_NTOSKRNL
+        "${PS4GPU_WDK_KM_DIR}/ntoskrnl.lib")
+    foreach(required_lib IN ITEMS
+            "${PS4GPU_WDK_BUFFER_OVERFLOW}"
+            "${PS4GPU_WDK_NTOSKRNL}")
+        if(NOT EXISTS "${required_lib}")
+            message(FATAL_ERROR
+                "WDK displib support library not found: ${required_lib}")
+        endif()
+    endforeach()
+    list(APPEND PS4GPU_KERNEL_LOCAL
+        "${PS4GPU_WDK_DISPLIB}"
+        "${PS4GPU_WDK_BUFFER_OVERFLOW}"
+        "${PS4GPU_WDK_NTOSKRNL}")
+else()
+    list(APPEND PS4GPU_KERNEL_STATIC displib)
+endif()
 ps4_add_kernel_driver(ps4gpu
     SOURCES ${PS4GPU_SOURCES}
     IMPORTS ntoskrnl hal
-    STATIC displib pseh
-    LOCAL ps4gpu_softgpu
+    STATIC ${PS4GPU_KERNEL_STATIC}
+    LOCAL ${PS4GPU_KERNEL_LOCAL}
     DEFINITIONS
         SOFTGPU_PLATFORM_RESET_HOOK=1
         SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1
