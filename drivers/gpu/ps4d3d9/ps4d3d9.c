@@ -12,7 +12,6 @@
 
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == 0x11007);
 C_ASSERT(D3D_UMD_INTERFACE_VERSION == D3D_UMD_INTERFACE_VERSION_WDDM2_1_4);
-C_ASSERT(PS4_D3D9_DDI_INTERFACE_VERSION == 0x5002);
 C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 
 static CRITICAL_SECTION Ps4D3d9ObjectLock;
@@ -2189,6 +2188,199 @@ Ps4D3d9FlushDdi(HANDLE hDevice)
 }
 
 static HRESULT APIENTRY
+Ps4D3d9Flush1(HANDLE hDevice, UINT FlushFlags)
+{
+    if ((FlushFlags & ~D3DDDI_TRIM_MEMORY) != 0)
+        return E_INVALIDARG;
+    return Ps4D3d9Flush(Ps4D3d9Device(hDevice));
+}
+
+static HRESULT APIENTRY
+Ps4D3d9CheckCounterInfo(
+    HANDLE hDevice,
+    D3DDDIARG_COUNTER_INFO *CounterInfo)
+{
+    if (Ps4D3d9Device(hDevice) == NULL || CounterInfo == NULL)
+        return E_INVALIDARG;
+    ZeroMemory(CounterInfo, sizeof(*CounterInfo));
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4D3d9CheckDirectFlipSupport(
+    HANDLE hDevice,
+    D3DDDIARG_CHECKDIRECTFLIPSUPPORT *Args)
+{
+    PS4_D3D9_DEVICE *Device = Ps4D3d9Device(hDevice);
+    PS4_D3D9_RESOURCE *Application;
+    PS4_D3D9_RESOURCE *Dwm;
+
+    if (Device == NULL || Args == NULL)
+        return E_INVALIDARG;
+    Args->Supported = FALSE;
+    Application =
+        Ps4D3d9Resource(Device, Args->hAppSwapchainResource);
+    Dwm = Ps4D3d9Resource(Device, Args->hDWMSwapchainResource);
+    if (Args->CheckDirectFlipFlags != 0 ||
+        Application == NULL || Dwm == NULL ||
+        Application->SubresourceCount != 1 ||
+        Dwm->SubresourceCount != 1 ||
+        !Application->Flags.Primary ||
+        !Dwm->Flags.Primary ||
+        Application->Format != Dwm->Format ||
+        (Application->Format != D3DDDIFMT_A8R8G8B8 &&
+         Application->Format != D3DDDIFMT_X8R8G8B8) ||
+        Application->Width != Dwm->Width ||
+        Application->Height != Dwm->Height ||
+        Application->Subresources[0].Layout.RowPitch !=
+            Dwm->Subresources[0].Layout.RowPitch ||
+        Application->Subresources[0].hAllocation == 0 ||
+        Dwm->Subresources[0].hAllocation == 0 ||
+        Application->BytesPerPixel !=
+            SOFTGPU_DISPLAY_BYTES_PER_PIXEL ||
+        Dwm->BytesPerPixel !=
+            SOFTGPU_DISPLAY_BYTES_PER_PIXEL)
+    {
+        return S_OK;
+    }
+
+    Args->Supported = TRUE;
+    return S_OK;
+}
+
+static HRESULT APIENTRY
+Ps4D3d9UpdateSubresourceUP(
+    HANDLE hDevice,
+    CONST D3DDDIARG_UPDATESUBRESOURCEUP *Args)
+{
+    PS4_D3D9_DEVICE *Device = Ps4D3d9Device(hDevice);
+    PS4_D3D9_RESOURCE *Resource;
+    PS4_D3D9_SUBRESOURCE *Subresource;
+    UINT Left, Top, Right, Bottom, Front, Back;
+    UINT Width, Height, Depth, RowPitch, DepthPitch;
+    UINT64 RequiredRowBytes, RequiredSourceBytes;
+    UINT BlockBytes, CopyBytes, CopyRows, CopyDepth;
+    UINT Row, Slice;
+    BOOL BlockCompressed;
+    BYTE *Destination = NULL;
+    const BYTE *Source;
+    HRESULT Hr;
+
+    if (Device == NULL || Args == NULL ||
+        Args->hResource == NULL || Args->pSysMemUP == NULL ||
+        (Args->Flags.Value & ~0x01000003u) != 0)
+    {
+        return E_INVALIDARG;
+    }
+    Resource = Ps4D3d9Resource(Device, Args->hResource);
+    if (Resource == NULL ||
+        Args->SubResourceIndex >= Resource->SubresourceCount)
+        return E_INVALIDARG;
+    Subresource = &Resource->Subresources[Args->SubResourceIndex];
+    if (Subresource->Locked)
+        return E_FAIL;
+
+    (VOID)Ps4D3d9MapFormat(
+        Resource->Format, &BlockBytes, &BlockCompressed);
+    if (BlockBytes == 0)
+        return D3DERR_NOTAVAILABLE;
+    Width = Subresource->Surface.Width;
+    Height = max(Subresource->Surface.Height, 1u);
+    Depth = max(Subresource->Surface.Depth, 1u);
+    if (Args->Flags.BoxValid)
+    {
+        Left = Args->DstBox.Left;
+        Top = Args->DstBox.Top;
+        Right = Args->DstBox.Right;
+        Bottom = Args->DstBox.Bottom;
+        Front = Args->DstBox.Front;
+        Back = Args->DstBox.Back;
+        if (Left >= Right || Top >= Bottom || Front >= Back ||
+            Right > Width || Bottom > Height || Back > Depth)
+            return E_INVALIDARG;
+    }
+    else
+    {
+        Left = 0;
+        Top = 0;
+        Right = Width;
+        Bottom = Height;
+        Front = 0;
+        Back = Depth;
+    }
+
+    if (BlockCompressed)
+    {
+        if ((Left & 3u) != 0 || (Top & 3u) != 0)
+            return E_INVALIDARG;
+        Left /= 4u;
+        Top /= 4u;
+        Right = (Right + 3u) / 4u;
+        Bottom = (Bottom + 3u) / 4u;
+        Width = (Width + 3u) / 4u;
+        Height = (Height + 3u) / 4u;
+    }
+    CopyRows = Bottom - Top;
+    CopyDepth = Back - Front;
+    CopyBytes = (Right - Left) * BlockBytes;
+    RowPitch = Args->RowPitch != 0 ? Args->RowPitch : CopyBytes;
+    RequiredRowBytes =
+        (UINT64)RowPitch * (UINT64)CopyRows;
+    if (Args->DepthPitch == 0 &&
+        RequiredRowBytes > UINT_MAX)
+        return E_INVALIDARG;
+    DepthPitch = Args->DepthPitch != 0 ?
+        Args->DepthPitch : (UINT)RequiredRowBytes;
+    RequiredSourceBytes =
+        RequiredRowBytes +
+        (CopyDepth > 1U ?
+            (UINT64)(CopyDepth - 1U) * DepthPitch : 0ULL);
+    if (RowPitch < CopyBytes ||
+        (CopyDepth > 1 &&
+         (UINT64)DepthPitch < RequiredRowBytes) ||
+        Right > Width || Bottom > Height ||
+        RequiredSourceBytes > (UINT64)(SIZE_T)-1)
+        return E_INVALIDARG;
+
+    Hr = Ps4D3d9Flush(Device);
+    if (FAILED(Hr))
+        return Hr;
+    Hr = Ps4D3d9LockAllocation(
+        Device, Subresource->hAllocation, FALSE, FALSE,
+        (VOID **)&Destination);
+    if (FAILED(Hr))
+        return Hr;
+    if (Destination == NULL)
+    {
+        Ps4D3d9UnlockAllocation(Device, Subresource->hAllocation);
+        return E_FAIL;
+    }
+
+    Source = (const BYTE *)Args->pSysMemUP;
+    for (Slice = 0; Slice < CopyDepth; ++Slice)
+    {
+        const BYTE *SourceSlice =
+            Source + (SIZE_T)Slice * DepthPitch;
+        BYTE *DestinationSlice =
+            Destination + (SIZE_T)(Front + Slice) *
+                Subresource->Layout.SlicePitch;
+        for (Row = 0; Row < CopyRows; ++Row)
+        {
+            BYTE *DestinationRow =
+                DestinationSlice +
+                (SIZE_T)(Top + Row) * Subresource->Layout.RowPitch +
+                (SIZE_T)Left * BlockBytes;
+            RtlCopyMemory(
+                DestinationRow,
+                SourceSlice + (SIZE_T)Row * RowPitch,
+                CopyBytes);
+        }
+    }
+    Ps4D3d9UnlockAllocation(Device, Subresource->hAllocation);
+    return S_OK;
+}
+
+static HRESULT APIENTRY
 Ps4D3d9DestroyDevice(HANDLE hDevice)
 {
     PS4_D3D9_DEVICE *Device = Ps4D3d9Device(hDevice);
@@ -2274,6 +2466,11 @@ Ps4D3d9PopulateDeviceFuncs(D3DDDI_DEVICEFUNCS *Funcs)
     Funcs->pfnPresent = Ps4D3d9Present;
     Funcs->pfnPresent1 = Ps4D3d9Present1;
     Funcs->pfnFlush = Ps4D3d9FlushDdi;
+    Funcs->pfnFlush1 = Ps4D3d9Flush1;
+    Funcs->pfnCheckCounterInfo = Ps4D3d9CheckCounterInfo;
+    Funcs->pfnUpdateSubresourceUP = Ps4D3d9UpdateSubresourceUP;
+    Funcs->pfnCheckDirectFlipSupport =
+        Ps4D3d9CheckDirectFlipSupport;
     Funcs->pfnBlt = Ps4D3d9Blt;
     Funcs->pfnClear = Ps4D3d9Clear;
     Funcs->pfnSetRenderTarget = Ps4D3d9SetRenderTarget;
@@ -2311,9 +2508,8 @@ Ps4D3d9CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *Args)
     HRESULT Hr;
 
     if (Adapter == NULL || Args == NULL ||
-        Args->pCallbacks == NULL || Args->pDeviceFuncs == NULL ||
-        Args->Interface != PS4_D3D9_DDI_INTERFACE_VERSION ||
-        Args->Version != PS4_D3D9_DDI_INTERFACE_VERSION)
+        Args->Interface != 9 ||
+        Args->pCallbacks == NULL || Args->pDeviceFuncs == NULL)
         return E_INVALIDARG;
     if (Args->pCallbacks->pfnAllocateCb == NULL ||
         Args->pCallbacks->pfnDeallocateCb == NULL ||
@@ -2461,11 +2657,9 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
 {
     PS4_D3D9_ADAPTER *Adapter;
 
-    if (Args == NULL || Args->pAdapterFuncs == NULL)
+    if (Args == NULL || Args->Interface != 9 ||
+        Args->pAdapterFuncs == NULL)
         return E_INVALIDARG;
-    if (Args->Interface != PS4_D3D9_DDI_INTERFACE_VERSION ||
-        Args->Version != PS4_D3D9_DDI_INTERFACE_VERSION)
-        return D3DERR_NOTAVAILABLE;
     Adapter = (PS4_D3D9_ADAPTER *)HeapAlloc(
         GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Adapter));
     if (Adapter == NULL)
@@ -2473,7 +2667,7 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
     Adapter->Magic = PS4_D3D9_ADAPTER_MAGIC;
     Adapter->hRTAdapter = (D3DKMT_HANDLE)(ULONG_PTR)Args->hAdapter;
     Adapter->Interface = Args->Interface;
-    Adapter->DriverVersion = PS4_D3D9_DDI_INTERFACE_VERSION;
+    Adapter->DriverVersion = D3D_UMD_INTERFACE_VERSION;
     if (Args->pAdapterCallbacks != NULL)
         Adapter->Callbacks = *Args->pAdapterCallbacks;
     ZeroMemory(Args->pAdapterFuncs, sizeof(*Args->pAdapterFuncs));
@@ -2481,7 +2675,7 @@ OpenAdapter(D3DDDIARG_OPENADAPTER *Args)
     Args->pAdapterFuncs->pfnCreateDevice = Ps4D3d9CreateDevice;
     Args->pAdapterFuncs->pfnCloseAdapter = Ps4D3d9CloseAdapter;
     Args->hAdapter = (HANDLE)Adapter;
-    Args->DriverVersion = PS4_D3D9_DDI_INTERFACE_VERSION;
+    Args->DriverVersion = D3D_UMD_INTERFACE_VERSION;
     if (Ps4D3d9LockReady)
     {
         EnterCriticalSection(&Ps4D3d9ObjectLock);
