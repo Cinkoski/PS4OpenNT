@@ -2119,6 +2119,71 @@ Ps4ResolvePsVariant(PS4_D3D11_DEVICE *Dev, UINT64 Options, const PS4_GCN_PS_LANE
     return Hr;
 }
 
+/* Raw DDI SHDR carries no DXBC semantic names. Match user entries by ordinal,
+ * excluding system values such as SV_Position. */
+static PS4_GCN_COMPONENT_LINKAGE_RESULT
+Ps4PlanDdiComponentLinkage(const PS4_D3D11_SHADER *Vs,
+                           const PS4_D3D11_SHADER *Ps,
+                           UINT PsRegister,
+                           PS4_GCN_COMPONENT_LINKAGE *Out)
+{
+    PS4_GCN_COMPONENT_LINKAGE Plan =
+        {0u, {0xffu, 0xffu, 0xffu, 0xffu},
+             {0xffu, 0xffu, 0xffu, 0xffu}};
+    UINT FirstRegister = PS4_GCN_MAX_SIG_ENTRIES;
+    UINT PsOrdinal = 0, PsMatches = 0, i;
+    BOOL Remap = FALSE;
+
+    for (i = 0; i < Ps->InputSigCount; ++i)
+    {
+        const PS4_GCN_SIG_ENTRY *Input = &Ps->InputSig[i];
+        const PS4_GCN_SIG_ENTRY *Output = NULL;
+        UINT VsOrdinal = 0, j, Dst, Src = 0;
+
+        if (Input->SystemValue != PS4_SV_UNDEFINED)
+            continue;
+        if (Input->Register == PsRegister)
+        {
+            for (j = 0; j < Vs->OutputSigCount; ++j)
+            {
+                if (Vs->OutputSig[j].SystemValue == PS4_SV_UNDEFINED &&
+                    VsOrdinal++ == PsOrdinal)
+                {
+                    Output = &Vs->OutputSig[j];
+                    break;
+                }
+            }
+            if (Output == NULL || !Input->Mask || !Output->Mask ||
+                (Plan.PsMask & Input->Mask))
+                return PS4_GCN_COMPONENT_LINKAGE_DEFAULT;
+            if (FirstRegister == PS4_GCN_MAX_SIG_ENTRIES)
+                FirstRegister = Output->Register;
+            Remap |= Output->Register != FirstRegister;
+            for (Dst = 0; Dst < 4; ++Dst)
+            {
+                if (!(Input->Mask & (1U << Dst)))
+                    continue;
+                while (Src < 4 && !(Output->Mask & (1U << Src)))
+                    ++Src;
+                if (Src == 4)
+                    return PS4_GCN_COMPONENT_LINKAGE_DEFAULT;
+                Plan.SourceRegister[Dst] = (UCHAR)Output->Register;
+                Plan.SourceLane[Dst] = (UCHAR)Src;
+                Remap |= Dst != Src;
+                ++Src;
+            }
+            Plan.PsMask |= (UCHAR)Input->Mask;
+            ++PsMatches;
+        }
+        ++PsOrdinal;
+    }
+    if (PsMatches == 0)
+        return PS4_GCN_COMPONENT_LINKAGE_LEGACY;
+    *Out = Plan;
+    return Remap ? PS4_GCN_COMPONENT_LINKAGE_REMAP :
+                   PS4_GCN_COMPONENT_LINKAGE_DIRECT;
+}
+
 static HRESULT
 Ps4LinkDrawInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *Vs,
                         PS4_D3D11_SHADER_VARIANT **Ps, ULONG *Controls, UINT *Count)
@@ -2156,6 +2221,12 @@ Ps4LinkDrawInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *
         if (WantedReg != PS4_GCN_PARAM_PRIMITIVE_ID)
             Result = Ps4GcnPlanComponentLinkage(&InputShader->LinkageSignature,
                                                &Dev->Ps->LinkageSignature, WantedReg, &Plan);
+        if (WantedReg != PS4_GCN_PARAM_PRIMITIVE_ID &&
+            (!InputShader->LinkageSignature.Valid ||
+             !Dev->Ps->LinkageSignature.Valid) &&
+            Result == PS4_GCN_COMPONENT_LINKAGE_LEGACY)
+            Result = Ps4PlanDdiComponentLinkage(
+                InputShader, Dev->Ps, WantedReg, &Plan);
         Linked = Result == PS4_GCN_COMPONENT_LINKAGE_DIRECT || Result == PS4_GCN_COMPONENT_LINKAGE_REMAP;
         for (Lane = 0; Lane < 4U; ++Lane)
         {

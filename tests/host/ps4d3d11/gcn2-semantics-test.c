@@ -1,0 +1,1815 @@
+/*
+ * PROJECT:     PS4 OpenNT host tests
+ * LICENSE:     GPL-3.0-or-later
+ * PURPOSE:     End-to-end DXBC -> GFX7/Liverpool semantic verification
+ */
+
+#include "dxbc_gcn.h"
+#include "gcn2-semantic-vm.h"
+#include "test_tessellation_shex.h"
+
+#include <inttypes.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define ACTIVE_LANES  8u
+#define CHECK(test, condition)                                                \
+    do {                                                                      \
+        if (!(condition)) {                                                   \
+            fprintf(stderr, "FAIL [%s] line %d: %s\n", test, __LINE__,        \
+                    #condition);                                              \
+            return -1;                                                        \
+        }                                                                     \
+    } while (0)
+
+typedef struct _SM4_BUF
+{
+    uint32_t Data[8192];
+    uint32_t Len;
+} SM4_BUF;
+
+static const uint32_t g_PositionOutput[4] = {
+    0x00000000u, 0x00000000u, 0x00000000u, 0x3f800000u
+};
+
+static void
+sm4_push(SM4_BUF *builder, uint32_t value)
+{
+    if (builder->Len >= ARRAY_SIZE(builder->Data))
+    {
+        fprintf(stderr, "synthetic DXBC builder overflow\n");
+        exit(2);
+    }
+    builder->Data[builder->Len++] = value;
+}
+
+static void
+sm4_init(SM4_BUF *builder, uint32_t stage)
+{
+    builder->Len = 0;
+    sm4_push(builder, (stage << 16) | 0x50u);
+    sm4_push(builder, 0u);
+}
+
+static uint32_t
+sm4_begin(SM4_BUF *builder, uint32_t opcode)
+{
+    uint32_t offset = builder->Len;
+    sm4_push(builder, opcode);
+    return offset;
+}
+
+static void
+sm4_end(SM4_BUF *builder, uint32_t offset)
+{
+    uint32_t length = builder->Len - offset;
+    builder->Data[offset] =
+        (builder->Data[offset] & 0x80ffffffu) | ((length & 0x7fu) << 24);
+}
+
+static uint32_t
+sm4_token(uint32_t opcode, int saturated, int nonzero)
+{
+    return (opcode & 0x7ffu) | (saturated ? (4u << 11) : 0u) |
+           (nonzero ? (1u << 18) : 0u);
+}
+
+static uint32_t
+sm4_swizzle(uint32_t x, uint32_t y, uint32_t z, uint32_t w)
+{
+    return x | (y << 2) | (z << 4) | (w << 6);
+}
+
+static void
+sm4_finish(SM4_BUF *builder)
+{
+    builder->Data[1] = builder->Len;
+}
+
+static void
+sm4_destination(SM4_BUF *builder, uint32_t type, uint32_t index,
+                uint32_t mask)
+{
+    if (type == 0x0du)
+    {
+        sm4_push(builder, type << 12);
+        return;
+    }
+    sm4_push(builder, 2u | ((mask & 15u) << 4) | (type << 12) |
+                      (1u << 20));
+    sm4_push(builder, index);
+}
+
+static void
+sm4_source(SM4_BUF *builder, uint32_t type, uint32_t index,
+           uint32_t swizzle)
+{
+    sm4_push(builder, 2u | (1u << 2) | ((swizzle & 0xffu) << 4) |
+                      (type << 12) | (1u << 20));
+    sm4_push(builder, index);
+}
+
+static void
+sm4_source_scalar(SM4_BUF *builder, uint32_t type, uint32_t index,
+                  uint32_t component)
+{
+    sm4_push(builder, 2u | (2u << 2) | ((component & 3u) << 4) |
+                      (type << 12) | (1u << 20));
+    sm4_push(builder, index);
+}
+
+static void
+sm4_immediate_scalar(SM4_BUF *builder, uint32_t value)
+{
+    sm4_push(builder, 1u | (4u << 12));
+    sm4_push(builder, value);
+}
+
+static void
+sm4_immediate4(SM4_BUF *builder, uint32_t x, uint32_t y,
+               uint32_t z, uint32_t w)
+{
+    sm4_push(builder, 2u | (4u << 12));
+    sm4_push(builder, x);
+    sm4_push(builder, y);
+    sm4_push(builder, z);
+    sm4_push(builder, w);
+}
+
+static void
+sm4_constant_buffer(SM4_BUF *builder, uint32_t slot,
+                    uint32_t vector, uint32_t swizzle)
+{
+    sm4_push(builder, 2u | (1u << 2) | ((swizzle & 0xffu) << 4) |
+                      (8u << 12) | (2u << 20));
+    sm4_push(builder, slot);
+    sm4_push(builder, vector);
+}
+
+static void
+sm5_system_declaration(SM4_BUF *builder, uint32_t type, uint32_t mask)
+{
+    sm4_push(builder, 2u | ((mask & 0xfu) << 4) | (type << 12));
+}
+
+static void
+sm5_system_source(SM4_BUF *builder, uint32_t type, uint32_t swizzle)
+{
+    sm4_push(builder, 2u | (1u << 2) | ((swizzle & 0xffu) << 4) |
+                      (type << 12));
+}
+
+static void
+sm5_system_source_scalar(SM4_BUF *builder, uint32_t type,
+                         uint32_t component)
+{
+    sm4_push(builder, 2u | (2u << 2) | ((component & 3u) << 4) |
+                      (type << 12));
+}
+
+static void
+sm5_resource_operand(SM4_BUF *builder, uint32_t type, uint32_t slot,
+                     uint32_t selection, int destination)
+{
+    sm4_push(builder, 2u | (destination ? 0u : (1u << 2)) |
+                      (selection << 4) | (type << 12) | (1u << 20));
+    sm4_push(builder, slot);
+}
+
+static void
+sm4_instruction0(SM4_BUF *builder, uint32_t opcode)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    sm4_end(builder, start);
+}
+
+static void
+sm4_destination_declaration(SM4_BUF *builder, uint32_t opcode,
+                             uint32_t index, uint32_t mask,
+                             int system_value, uint32_t value)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    uint32_t type = opcode == 0x60u || opcode == 0x61u ||
+                    opcode == 0x62u || opcode == 0x63u ||
+                    opcode == 0x64u ? 1u : 2u;
+    sm4_destination(builder, type, index, mask);
+    if (!system_value)
+        sm4_end(builder, start);
+    else
+    {
+        sm4_push(builder, value);
+        sm4_end(builder, start);
+    }
+}
+
+static void
+sm4_decl_outputs(SM4_BUF *builder, uint32_t count)
+{
+    uint32_t i;
+    sm4_destination_declaration(builder, 0x67u, 0u, 15u, 1, PS4_SV_POSITION);
+    for (i = 1u; i < count; ++i)
+    {
+        uint32_t start = sm4_begin(builder, 0x65u);
+        sm4_destination(builder, 2u, i, 15u);
+        sm4_end(builder, start);
+    }
+}
+
+static void
+sm4_decl_temps(SM4_BUF *builder, uint32_t count)
+{
+    uint32_t start = sm4_begin(builder, 0x68u);
+    sm4_push(builder, count);
+    sm4_end(builder, start);
+}
+
+static void
+sm4_mov(SM4_BUF *builder, uint32_t destination_type,
+        uint32_t destination_index, uint32_t mask,
+        uint32_t source_type, uint32_t source_index, uint32_t swizzle)
+{
+    uint32_t start = sm4_begin(builder, 0x36u);
+    sm4_destination(builder, destination_type, destination_index, mask);
+    sm4_source(builder, source_type, source_index, swizzle);
+    sm4_end(builder, start);
+}
+
+static uint32_t
+f32_bits(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static float
+bits_f32(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static void
+sm4_binary(SM4_BUF *builder, uint32_t opcode,
+           uint32_t destination_type, uint32_t destination_index,
+           uint32_t mask, uint32_t left_type, uint32_t left_index,
+           uint32_t left_swizzle, uint32_t right_type,
+           uint32_t right_index, uint32_t right_swizzle)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    sm4_destination(builder, destination_type, destination_index, mask);
+    sm4_source(builder, left_type, left_index, left_swizzle);
+    sm4_source(builder, right_type, right_index, right_swizzle);
+    sm4_end(builder, start);
+}
+
+static void
+sm4_binary_imm(SM4_BUF *builder, uint32_t opcode,
+               uint32_t destination_type, uint32_t destination_index,
+               uint32_t mask, uint32_t source_type,
+               uint32_t source_index, uint32_t source_swizzle,
+               uint32_t immediate)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    sm4_destination(builder, destination_type, destination_index, mask);
+    sm4_source(builder, source_type, source_index, source_swizzle);
+    sm4_immediate_scalar(builder, immediate);
+    sm4_end(builder, start);
+}
+
+static void
+sm4_unary(SM4_BUF *builder, uint32_t opcode,
+          uint32_t destination_type, uint32_t destination_index,
+          uint32_t mask, uint32_t source_type,
+          uint32_t source_index, uint32_t swizzle)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    sm4_destination(builder, destination_type, destination_index, mask);
+    sm4_source(builder, source_type, source_index, swizzle);
+    sm4_end(builder, start);
+}
+
+static uint32_t
+export_target(const PS4_GCN_PROGRAM *program, uint32_t output)
+{
+    uint32_t param;
+
+    if (output == 0u)
+        return 12u;
+    for (param = 0u; param < program->ParamCount; ++param)
+        if (program->ParamRegMap[param] == (uint8_t)output)
+            return 32u + param;
+    return UINT32_MAX;
+}
+
+static int
+compile_and_run(const char *name, const SM4_BUF *builder, uint64_t lane_mask,
+                PS4_GCN_PROGRAM *program, GCN2_SEM_VM *vm)
+{
+    uint32_t lane;
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder->Data, builder->Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  program));
+    Gcn2SemInit(vm, program->Code, program->CodeDwords, lane_mask);
+    for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
+        if (lane_mask & (UINT64_C(1) << lane))
+        {
+            Gcn2SemSetLaneVgpr(vm, 0u, lane, lane);
+            Gcn2SemSetLaneVgpr(vm, 1u, lane, lane + 64u);
+            Gcn2SemSetLaneVgpr(vm, 2u, lane, lane + 128u);
+            Gcn2SemSetLaneVgpr(vm, 3u, lane, lane + 192u);
+        }
+    if (Gcn2SemRun(vm))
+    {
+        fprintf(stderr, "FAIL [%s]: GCN2 semantic VM: %s\n",
+                name, Gcn2SemError(vm));
+        return -1;
+    }
+    return 0;
+}
+
+static int
+check_export_u32(const char *name, const GCN2_SEM_VM *vm,
+                 const PS4_GCN_PROGRAM *program, uint32_t output,
+                 uint32_t component, uint32_t lane, uint32_t expected)
+{
+    uint32_t target = export_target(program, output);
+    if (target == UINT32_MAX ||
+        vm->Exports[target][lane][component] != expected)
+    {
+        fprintf(stderr,
+                "FAIL [%s]: o%u.%c lane %u = 0x%08" PRIx32
+                ", expected 0x%08" PRIx32 " (target=%u)\n",
+                name, output, "xyzw"[component], lane,
+                target == UINT32_MAX ? 0u
+                                     : vm->Exports[target][lane][component],
+                expected, target);
+        return -1;
+    }
+    return 0;
+}
+
+static uint32_t
+popcount_u32(uint32_t value)
+{
+    uint32_t count = 0;
+    while (value)
+    {
+        value &= value - 1u;
+        ++count;
+    }
+    return count;
+}
+
+static uint32_t
+reverse_u32(uint32_t value)
+{
+    uint32_t result = 0;
+    uint32_t bit;
+    for (bit = 0; bit < 32u; ++bit)
+        result |= ((value >> (31u - bit)) & 1u) << bit;
+    return result;
+}
+
+static int
+test_integer_alu(void)
+{
+    const char *name = "DXBC integer ALU and wave divergence";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 10u);
+    sm4_decl_temps(&builder, 8u);
+    sm4_mov(&builder, 0u, 0u, 15u, 1u, 0u, 0x00u);
+
+    sm4_binary_imm(&builder, 0x1eu, 2u, 1u, 1u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 7u);
+    sm4_binary_imm(&builder, 0x24u, 2u, 1u, 2u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), UINT32_MAX - 2u);
+    sm4_binary_imm(&builder, 0x25u, 2u, 1u, 4u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), UINT32_MAX - 2u);
+    start = sm4_begin(&builder, 0x23u);
+    sm4_destination(&builder, 2u, 1u, 8u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 3u);
+    sm4_immediate_scalar(&builder, 5u);
+    sm4_end(&builder, start);
+
+    sm4_binary_imm(&builder, 0x29u, 2u, 2u, 1u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 3u);
+    sm4_binary_imm(&builder, 0x2au, 2u, 2u, 2u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 1u);
+    sm4_binary_imm(&builder, 0x55u, 2u, 2u, 4u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 1u);
+    start = sm4_begin(&builder, 0x28u);
+    sm4_destination(&builder, 2u, 2u, 8u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+
+    sm4_binary_imm(&builder, 0x01u, 2u, 3u, 1u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 5u);
+    sm4_binary_imm(&builder, 0x3cu, 2u, 3u, 2u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 8u);
+    sm4_binary_imm(&builder, 0x57u, 2u, 3u, 4u, 1u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 0xaau);
+    start = sm4_begin(&builder, 0x3bu);
+    sm4_destination(&builder, 2u, 3u, 8u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+
+    start = sm4_begin(&builder, 0x86u);
+    sm4_destination(&builder, 2u, 4u, 1u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x87u);
+    sm4_destination(&builder, 2u, 4u, 2u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x88u);
+    sm4_destination(&builder, 2u, 4u, 4u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x8du);
+    sm4_destination(&builder, 2u, 4u, 8u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+
+    start = sm4_begin(&builder, 0x84u);
+    sm4_destination(&builder, 2u, 5u, 1u);
+    sm4_destination(&builder, 2u, 5u, 2u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_immediate_scalar(&builder, UINT32_MAX);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x26u);
+    sm4_destination(&builder, 2u, 5u, 4u);
+    sm4_destination(&builder, 2u, 5u, 8u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_immediate_scalar(&builder, UINT32_MAX - 2u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x8au);
+    sm4_destination(&builder, 2u, 8u, 1u);
+    sm4_immediate_scalar(&builder, 8u);
+    sm4_immediate_scalar(&builder, 4u);
+    sm4_immediate_scalar(&builder, 0xa5a55a5au);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x8bu);
+    sm4_destination(&builder, 2u, 8u, 2u);
+    sm4_immediate_scalar(&builder, 8u);
+    sm4_immediate_scalar(&builder, 0u);
+    sm4_immediate_scalar(&builder, 0x000000a5u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x8cu);
+    sm4_destination(&builder, 2u, 8u, 4u);
+    sm4_immediate_scalar(&builder, 8u);
+    sm4_immediate_scalar(&builder, 0u);
+    sm4_immediate_scalar(&builder, 0x12345678u);
+    sm4_immediate_scalar(&builder, 0xdeadbeefu);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xd5u);
+    sm4_destination(&builder, 2u, 8u, 8u);
+    sm4_immediate_scalar(&builder, 0x01020304u);
+    sm4_immediate_scalar(&builder, 0x04030201u);
+    sm4_immediate_scalar(&builder, 5u);
+    sm4_end(&builder, start);
+    sm4_binary_imm(&builder, 0x1eu, 0u, 2u, 1u, 1u, 0u, 0u, 7u);
+    start = sm4_begin(&builder, 0x4eu);
+    sm4_destination(&builder, 2u, 7u, 1u);
+    sm4_destination(&builder, 2u, 7u, 2u);
+    sm4_source_scalar(&builder, 0u, 2u, 0u);
+    sm4_immediate_scalar(&builder, 3u);
+    sm4_end(&builder, start);
+
+    start = sm4_begin(&builder, sm4_token(0x22u, 0, 0));
+    sm4_destination(&builder, 0u, 1u, 15u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 4u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, sm4_token(0x1fu, 0, 1));
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 2u, 6u, 15u);
+    sm4_immediate_scalar(&builder, 0x11111111u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x12u);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 2u, 6u, 15u);
+    sm4_immediate_scalar(&builder, 0x22222222u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x15u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (compile_and_run(name, &builder, lanes, &program, &vm))
+        goto done;
+    CHECK(name, program.ParamCount == 9u);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        uint64_t product = (uint64_t)(int64_t)(int32_t)lane *
+                           (int64_t)(int32_t)(UINT32_MAX - 2u);
+        uint32_t high = (uint32_t)(product >> 32);
+        uint32_t low = (uint32_t)product;
+        uint64_t sum = (uint64_t)lane + UINT32_MAX;
+        if (check_export_u32(name, &vm, &program, 0u, 0u, lane,
+                             g_PositionOutput[0]) ||
+            check_export_u32(name, &vm, &program, 1u, 0u, lane, lane + 7u) ||
+            check_export_u32(name, &vm, &program, 1u, 1u, lane,
+                             lane) ||
+            check_export_u32(name, &vm, &program, 1u, 2u, lane,
+                             UINT32_MAX - 2u) ||
+            check_export_u32(name, &vm, &program, 1u, 3u, lane,
+                             (uint32_t)(lane * 3u + 5u)) ||
+            check_export_u32(name, &vm, &program, 2u, 0u, lane, lane << 3) ||
+            check_export_u32(name, &vm, &program, 2u, 1u, lane, lane >> 1) ||
+            check_export_u32(name, &vm, &program, 2u, 2u, lane,
+                             lane >> 1) ||
+            check_export_u32(name, &vm, &program, 2u, 3u, lane,
+                             (uint32_t)-(int32_t)lane) ||
+            check_export_u32(name, &vm, &program, 3u, 0u, lane, lane & 5u) ||
+            check_export_u32(name, &vm, &program, 3u, 1u, lane, lane | 8u) ||
+            check_export_u32(name, &vm, &program, 3u, 2u, lane,
+                             lane ^ 0xaau) ||
+            check_export_u32(name, &vm, &program, 3u, 3u, lane, ~lane) ||
+            check_export_u32(name, &vm, &program, 4u, 0u, lane,
+                             popcount_u32(lane)) ||
+            check_export_u32(name, &vm, &program, 4u, 1u, lane,
+                             lane ? 31u - __builtin_clz(lane) : UINT32_MAX) ||
+            check_export_u32(name, &vm, &program, 4u, 2u, lane,
+                             lane ? __builtin_ctz(lane) : UINT32_MAX) ||
+            check_export_u32(name, &vm, &program, 4u, 3u, lane,
+                             reverse_u32(lane)) ||
+            check_export_u32(name, &vm, &program, 5u, 0u, lane,
+                             (uint32_t)sum) ||
+            check_export_u32(name, &vm, &program, 5u, 1u, lane,
+                             sum > UINT32_MAX) ||
+            check_export_u32(name, &vm, &program, 5u, 2u, lane, high) ||
+            check_export_u32(name, &vm, &program, 5u, 3u, lane, low) ||
+            check_export_u32(name, &vm, &program, 6u, 0u, lane,
+                             lane < 4u ? 0x11111111u : 0x22222222u) ||
+            check_export_u32(name, &vm, &program, 7u, 0u, lane,
+                             (lane + 7u) / 3u) ||
+            check_export_u32(name, &vm, &program, 7u, 1u, lane,
+                             (lane + 7u) % 3u) ||
+            check_export_u32(name, &vm, &program, 8u, 0u, lane, 0xa5u) ||
+            check_export_u32(name, &vm, &program, 8u, 1u, lane,
+                             UINT32_C(0xffffffa5)) ||
+            check_export_u32(name, &vm, &program, 8u, 2u, lane,
+                             0xdeadbe78u) ||
+            check_export_u32(name, &vm, &program, 8u, 3u, lane, 13u))
+            goto done;
+    }
+    CHECK(name, vm.InstructionCounts[7][0x23u] == 0u);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+check_float_bits(const char *name, uint32_t actual, float expected,
+                  float tolerance, uint32_t lane, uint32_t output,
+                  uint32_t component)
+{
+    float a = 0.0f, error;
+    memcpy(&a, &actual, sizeof(a));
+    error = fabsf(a - expected);
+    if (isnan(a) != isnan(expected) || error > tolerance)
+    {
+        fprintf(stderr,
+                "FAIL [%s]: o%u.%c lane %u = %g (0x%08" PRIx32
+                "), expected %g +/- %g\n",
+                name, output, "xyzw"[component], lane, a, actual,
+                expected, tolerance);
+        return -1;
+    }
+    return 0;
+}
+
+static int
+test_float_control_flow(void)
+{
+    const char *name = "DXBC float ALU and SIMD control flow";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 6u);
+    sm4_decl_temps(&builder, 4u);
+
+    start = sm4_begin(&builder, 0x2bu);
+    sm4_destination(&builder, 0u, 0u, 1u);
+    sm4_source_scalar(&builder, 1u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_binary_imm(&builder, 0x00u, 2u, 1u, 1u, 0u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 0x3f000000u);
+    sm4_binary_imm(&builder, 0x38u, 2u, 1u, 2u, 0u, 0u,
+                   sm4_swizzle(0, 0, 0, 0), 0x40000000u);
+    start = sm4_begin(&builder, 0x32u);
+    sm4_destination(&builder, 2u, 1u, 4u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 0x40000000u);
+    sm4_immediate_scalar(&builder, 0x3f800000u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x0eu);
+    sm4_destination(&builder, 2u, 1u, 8u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 0x40400000u);
+    sm4_end(&builder, start);
+
+    sm4_binary_imm(&builder, 0x0fu, 2u, 2u, 1u, 0u, 0u, 0xe4u,
+                   0x40000000u);
+    sm4_binary_imm(&builder, 0x10u, 2u, 2u, 2u, 0u, 0u, 0xe4u,
+                   0x3fc00000u);
+    sm4_binary_imm(&builder, 0x11u, 2u, 2u, 4u, 0u, 0u, 0xe4u,
+                   0x40800000u);
+    for (start = 0u; start < 2u; ++start)
+    {
+        uint32_t opcode = start ? 0x45u : 0x31u;
+        (void)opcode;
+    }
+
+    start = sm4_begin(&builder, sm4_token(0x22u, 0, 0));
+    sm4_destination(&builder, 0u, 1u, 1u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 0x40800000u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, sm4_token(0x1fu, 0, 1));
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 2u, 3u, 15u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x12u);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 2u, 3u, 15u);
+    sm4_immediate_scalar(&builder, 0xbf800000u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x15u);
+
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 2u, 4u, 15u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (compile_and_run(name, &builder, lanes, &program, &vm))
+        goto done;
+    CHECK(name, program.ParamCount == 5u);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        float x = (float)lane;
+        uint32_t target3 = export_target(&program, 3u);
+        uint32_t target4 = export_target(&program, 4u);
+        if (check_float_bits(name, vm.Exports[export_target(&program, 1u)][lane][0],
+                             x + 0.5f, 0.0f, lane, 1u, 0u) ||
+            check_float_bits(name, vm.Exports[export_target(&program, 1u)][lane][1],
+                             x * 2.0f, 0.0f, lane, 1u, 1u) ||
+            check_float_bits(name, vm.Exports[export_target(&program, 1u)][lane][2],
+                             x * 2.0f + 1.0f, 0.0f, lane, 1u, 2u) ||
+            check_float_bits(name, vm.Exports[export_target(&program, 1u)][lane][3],
+                             x / 3.0f, 1.0e-6f, lane, 1u, 3u) ||
+            check_float_bits(name, vm.Exports[target3][lane][0],
+                             lane < 4u ? x : -1.0f, 0.0f, lane, 3u, 0u) ||
+            check_float_bits(name, vm.Exports[target4][lane][0], x,
+                             0.0f, lane, 4u, 0u))
+        {
+            goto done;
+        }
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+test_float_math_and_conversion(void)
+{
+    const char *name = "DXBC float math, dot products and conversions";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane, component;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1,
+                                PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 9u);
+    sm4_decl_temps(&builder, 4u);
+
+    sm4_unary(&builder, 0x2bu, 0u, 0u, 1u, 1u, 0u, 0u);
+    sm4_binary_imm(&builder, 0x00u, 0u, 0u, 1u, 0u, 0u, 0u,
+                   0x3f800000u);
+    sm4_unary(&builder, 0x81u, 2u, 1u, 1u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x44u, 2u, 1u, 2u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x4bu, 2u, 1u, 4u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x19u, 2u, 1u, 8u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x2fu, 2u, 2u, 1u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x1au, 2u, 2u, 2u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x40u, 2u, 2u, 4u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x42u, 2u, 2u, 8u, 0u, 0u, 0u);
+
+    start = sm4_begin(&builder, 0x4du);
+    sm4_destination(&builder, 2u, 3u, 1u);
+    sm4_destination(&builder, 2u, 3u, 2u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_unary(&builder, 0x82u, 2u, 4u, 1u, 0u, 0u, 0u);
+    sm4_unary(&builder, 0x83u, 2u, 4u, 2u, 2u, 4u, 0u);
+
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 0u, 1u, 15u);
+    sm4_immediate4(&builder, 0x3f800000u, 0x40000000u,
+                   0x40400000u, 0x40800000u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x0fu);
+    sm4_destination(&builder, 2u, 5u, 1u);
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(0, 1, 0, 0));
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(2, 3, 0, 0));
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x10u);
+    sm4_destination(&builder, 2u, 5u, 2u);
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(0, 1, 2, 0));
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(3, 2, 1, 0));
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x11u);
+    sm4_destination(&builder, 2u, 5u, 4u);
+    sm4_source(&builder, 0u, 1u, 0xe4u);
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(3, 2, 1, 0));
+    sm4_end(&builder, start);
+    sm4_binary_imm(&builder, sm4_token(0x00u, 1, 0), 2u, 6u, 1u,
+                   0u, 0u, 0u, 0xbf800000u);
+
+    sm4_binary(&builder, 0x18u, 2u, 7u, 1u,
+               0u, 0u, 0u, 0u, 0u, sm4_swizzle(1, 1, 1, 1));
+    start = sm4_begin(&builder, 0x37u);
+    sm4_destination(&builder, 2u, 7u, 2u);
+    sm4_source_scalar(&builder, 2u, 7u, 0u);
+    sm4_immediate_scalar(&builder, 0x3f000000u);
+    sm4_immediate_scalar(&builder, 0xbf800000u);
+    sm4_end(&builder, start);
+    for (component = 0; component < 4u; ++component)
+    {
+        static const uint32_t opcode[4] = {0x18u, 0x39u, 0x31u, 0x1du};
+        start = sm4_begin(&builder, opcode[component]);
+        sm4_destination(&builder, 2u, 8u, 1u << component);
+        sm4_immediate_scalar(&builder, 0x7fc00000u);
+        sm4_immediate_scalar(&builder, 0u);
+        sm4_end(&builder, start);
+    }
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (compile_and_run(name, &builder, lanes, &program, &vm))
+        goto done;
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        float value = (float)lane + 1.0f;
+        uint32_t half;
+        uint32_t target1 = export_target(&program, 1u);
+        uint32_t target2 = export_target(&program, 2u);
+        uint32_t target3 = export_target(&program, 3u);
+        uint32_t target4 = export_target(&program, 4u);
+        uint32_t target5 = export_target(&program, 5u);
+        uint32_t target6 = export_target(&program, 6u);
+        uint32_t target7 = export_target(&program, 7u);
+        if (check_float_bits(name, vm.Exports[target1][lane][0],
+                             1.0f / value, 5.0e-5f, lane, 1u, 0u) ||
+            check_float_bits(name, vm.Exports[target1][lane][1],
+                             1.0f / sqrtf(value), 5.0e-5f, lane, 1u, 1u) ||
+            check_float_bits(name, vm.Exports[target1][lane][2],
+                             sqrtf(value), 5.0e-5f, lane, 1u, 2u) ||
+            check_float_bits(name, vm.Exports[target1][lane][3],
+                             exp2f(value), 5.0e-3f, lane, 1u, 3u) ||
+            check_float_bits(name, vm.Exports[target2][lane][0],
+                             log2f(value), 5.0e-5f, lane, 2u, 0u) ||
+            check_float_bits(name, vm.Exports[target2][lane][1],
+                             value - floorf(value), 0.0f, lane, 2u, 1u) ||
+            check_float_bits(name, vm.Exports[target2][lane][2],
+                             nearbyintf(value), 0.0f, lane, 2u, 2u) ||
+            check_float_bits(name, vm.Exports[target2][lane][3],
+                             ceilf(value), 0.0f, lane, 2u, 3u) ||
+            check_float_bits(name, vm.Exports[target3][lane][0],
+                             sinf(value), 2.0e-5f, lane, 3u, 0u) ||
+            check_float_bits(name, vm.Exports[target3][lane][1],
+                             cosf(value), 2.0e-5f, lane, 3u, 1u) ||
+            check_float_bits(name, vm.Exports[target4][lane][1],
+                             value, 1.0f, lane, 4u, 1u) ||
+            check_float_bits(name, vm.Exports[target5][lane][0],
+                             11.0f, 0.0f, lane, 5u, 0u) ||
+            check_float_bits(name, vm.Exports[target5][lane][1],
+                             16.0f, 0.0f, lane, 5u, 1u) ||
+            check_float_bits(name, vm.Exports[target5][lane][2],
+                             20.0f, 0.0f, lane, 5u, 2u) ||
+            check_float_bits(name, vm.Exports[target6][lane][0],
+                             lane ? 1.0f : 0.0f, 0.0f,
+                             lane, 6u, 0u) ||
+            check_export_u32(name, &vm, &program, 7u, 0u, lane,
+                             0u) ||
+            check_float_bits(name, vm.Exports[target7][lane][1],
+                             -1.0f, 0.0f,
+                             lane, 7u, 1u) ||
+            check_export_u32(name, &vm, &program, 8u, 0u, lane, 0u) ||
+            check_export_u32(name, &vm, &program, 8u, 1u, lane, UINT32_MAX) ||
+            check_export_u32(name, &vm, &program, 8u, 2u, lane, 0u) ||
+            check_export_u32(name, &vm, &program, 8u, 3u, lane, 0u))
+            goto done;
+        half = vm.Exports[target4][lane][0];
+        CHECK(name, half < 0x10000u);
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+test_vertex_fetch_and_constant_buffer(void)
+{
+    const char *name = "DXBC VS vertex fetch and CB0 ABI";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    const uint64_t vb_base = UINT64_C(0x100000);
+    const uint64_t cb_base = UINT64_C(0x200000);
+    float vertices[ACTIVE_LANES][4];
+    float constants[4] = {10.0f, 20.0f, 30.0f, 40.0f};
+    uint32_t vb_desc[4] = {(uint32_t)vb_base, 0u, sizeof(vertices), 0u};
+    uint32_t cb_desc[4] = {(uint32_t)cb_base, 0u, sizeof(constants), 0u};
+    const PS4_GCN_INPUT_ELEMENT input = {
+        0u, 0u, 2u, 0u, 0u, 0u
+    };
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane, component;
+    int result = -1;
+
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        for (component = 0; component < 4u; ++component)
+            vertices[lane][component] =
+                (float)(100u * lane + component);
+
+    sm4_init(&builder, 1u);
+    start = sm4_begin(&builder, 0x59u);
+    sm4_constant_buffer(&builder, 0u, 1u, 0xe4u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x5fu);
+    sm4_destination(&builder, 1u, 0u, 15u);
+    sm4_end(&builder, start);
+    sm4_decl_outputs(&builder, 2u);
+    sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0xe4u);
+    start = sm4_begin(&builder, 0x00u);
+    sm4_destination(&builder, 2u, 1u, 15u);
+    sm4_source(&builder, 1u, 0u, 0xe4u);
+    sm4_constant_buffer(&builder, 0u, 0u, 0xe4u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, &input, 1u, 0u,
+                                  &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    Gcn2SemSetSgprs(&vm, 2u, cb_desc, 4u);
+    Gcn2SemSetSgprs(&vm, 6u, vb_desc, 4u);
+    vm.Sgprs[12] = 16u;
+    for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, lane);
+    CHECK(name, !Gcn2SemMapMemory(&vm, vb_base, vertices,
+                                  sizeof(vertices), 0));
+    CHECK(name, !Gcn2SemMapMemory(&vm, cb_base, constants,
+                                  sizeof(constants), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        for (component = 0; component < 4u; ++component)
+        {
+            float vertex = vertices[lane][component];
+            if (check_float_bits(
+                    name, vm.Exports[12][lane][component],
+                    vertex, 0.0f, lane, 0u, component) ||
+                check_export_u32(name, &vm, &program, 1u, component,
+                                 lane,
+                                 f32_bits(vertex + constants[component])))
+                goto done;
+        }
+    CHECK(name, vm.InstructionCounts[9][0x0eu] != 0u);
+    CHECK(name, vm.InstructionCounts[3][0x08u] != 0u);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+test_compute_memory_and_atomics(void)
+{
+    const char *name = "DXBC CS memory, LDS and atomics";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    const uint64_t memory_base = UINT64_C(0x1000000);
+    const uint64_t table_base = UINT64_C(0x2000000);
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t memory[128] = {0};
+    uint32_t table[0x200] = {0};
+    uint32_t descriptor[4] = {0};
+    uint32_t start, lane;
+    int result = -1;
+
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        memory[lane] = 0x100u + lane;
+    memory[32] = 0x33u;
+
+    sm4_init(&builder, 5u);
+    start = sm4_begin(&builder, 0x9bu);
+    sm4_push(&builder, ACTIVE_LANES);
+    sm4_push(&builder, 1u);
+    sm4_push(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x9du);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x9du);
+    sm5_resource_operand(&builder, 0x1eu, 1u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x9fu);
+    sm5_resource_operand(&builder, 0x1fu, 0u, 0u, 1);
+    sm4_push(&builder, 256u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x5fu);
+    sm5_system_declaration(&builder, 0x22u, 7u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 5u);
+
+    start = sm4_begin(&builder, 0x29u);
+    sm4_destination(&builder, 0u, 0u, 1u);
+    sm5_system_source_scalar(&builder, 0x22u, 0u);
+    sm4_immediate_scalar(&builder, 2u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa5u);
+    sm4_destination(&builder, 0u, 1u, 15u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm5_resource_operand(&builder, 0x1eu, 1u, 0xe4u, 0);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa6u);
+    sm5_resource_operand(&builder, 0x1fu, 0u, 1u, 1);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0xbeu | (3u << 11));
+
+    start = sm4_begin(&builder, 0xb4u);
+    sm4_destination(&builder, 0u, 2u, 1u);
+    sm5_resource_operand(&builder, 0x1fu, 0u, 1u, 1);
+    sm4_immediate_scalar(&builder, 0u);
+    sm4_immediate_scalar(&builder, 1u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0xbeu | (3u << 11));
+    start = sm4_begin(&builder, 0xadu);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 1u, 1);
+    sm4_immediate_scalar(&builder, 128u);
+    sm4_immediate_scalar(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x1eu);
+    sm4_destination(&builder, 0u, 1u, 1u);
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm5_system_source_scalar(&builder, 0x22u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa6u);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 1u, 1);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm4_end(&builder, start);
+
+    start = sm4_begin(&builder, 0xa5u);
+    sm4_destination(&builder, 0u, 3u, 1u);
+    sm4_immediate_scalar(&builder, 0u);
+    sm5_resource_operand(&builder, 0x1fu, 0u, 0xe4u, 0);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x1eu);
+    sm4_destination(&builder, 0u, 4u, 1u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 256u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa6u);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 1u, 1);
+    sm4_source_scalar(&builder, 0u, 4u, 0u);
+    sm4_source_scalar(&builder, 0u, 3u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    descriptor[0] = (uint32_t)memory_base;
+    descriptor[1] = (uint32_t)(memory_base >> 32);
+    descriptor[2] = sizeof(memory);
+    memcpy(&table[0x88u], descriptor, sizeof(descriptor));
+    Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){(uint32_t)table_base,
+                                                (uint32_t)(table_base >> 32)},
+                    2u);
+    Gcn2SemSetSgprs(&vm, 6u, descriptor, 4u);
+    Gcn2SemSetSgprs(&vm, 10u, (const uint32_t[]){ACTIVE_LANES, 1u, 1u},
+                    3u);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, lane);
+        Gcn2SemSetLaneVgpr(&vm, 1u, lane, 0u);
+        Gcn2SemSetLaneVgpr(&vm, 2u, lane, 0u);
+    }
+    CHECK(name, !Gcn2SemMapMemory(&vm, memory_base, memory, sizeof(memory), 1));
+    CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: GCN2 semantic VM: %s\n",
+                name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        CHECK(name, memory[lane] == 0x100u + 2u * lane);
+        CHECK(name, memory[64u + lane] == 0x100u + ACTIVE_LANES);
+    }
+    CHECK(name, memory[32] == 0x33u + ACTIVE_LANES);
+    CHECK(name, vm.InstructionCounts[8][0x20u] != 0u);
+    CHECK(name, vm.InstructionCounts[8][0x0du] != 0u);
+    CHECK(name, vm.InstructionCounts[9][0x32u] != 0u);
+    CHECK(name, vm.InstructionCounts[3][0x02u] != 0u);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+test_pixel_interpolation(void)
+{
+    const char *name = "DXBC PS perspective and flat interpolation";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    uint32_t flat, lane, component;
+
+    for (flat = 0; flat < 2u; ++flat)
+    {
+        SM4_BUF builder;
+        PS4_GCN_PROGRAM program = {0};
+        GCN2_SEM_VM vm;
+        uint32_t start;
+
+        sm4_init(&builder, 0u);
+        start = sm4_begin(&builder, 0x62u | (flat << 11));
+        sm4_destination(&builder, 1u, 0u, 15u);
+        sm4_end(&builder, start);
+        start = sm4_begin(&builder, 0x65u);
+        sm4_destination(&builder, 2u, 0u, 15u);
+        sm4_end(&builder, start);
+        sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0xe4u);
+        sm4_instruction0(&builder, 0x3eu);
+        sm4_finish(&builder);
+
+        CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                      NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                      &program));
+        Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+        for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        {
+            float i = (float)(lane % 4u) * 0.2f;
+            float j = (float)(lane / 4u) * 0.3f;
+            uint32_t i_bits, j_bits;
+            memcpy(&i_bits, &i, sizeof(i_bits));
+            memcpy(&j_bits, &j, sizeof(j_bits));
+            Gcn2SemSetLaneVgpr(&vm, 0u, lane, i_bits);
+            Gcn2SemSetLaneVgpr(&vm, 1u, lane, j_bits);
+            for (component = 0; component < 4u; ++component)
+            {
+                float p0 = (float)(component + 1u);
+                float p1 = p0 + 4.0f;
+                float p2 = p0 + 8.0f;
+                uint32_t bits;
+                memcpy(&bits, &p0, sizeof(bits));
+                Gcn2SemSetInterpPlane(&vm, 0u, component, 0u, lane, bits);
+                memcpy(&bits, &p1, sizeof(bits));
+                Gcn2SemSetInterpPlane(&vm, 0u, component, 1u, lane, bits);
+                memcpy(&bits, &p2, sizeof(bits));
+                Gcn2SemSetInterpPlane(&vm, 0u, component, 2u, lane, bits);
+            }
+        }
+        if (Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+            Ps4GcnFreeProgram(&program);
+            return -1;
+        }
+        for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        {
+            float i = (float)(lane % 4u) * 0.2f;
+            float j = (float)(lane / 4u) * 0.3f;
+            for (component = 0; component < 4u; ++component)
+            {
+                float expected = (float)(component + 1u);
+                if (!flat)
+                    expected += 4.0f * i + 8.0f * j;
+                CHECK(name, !check_float_bits(
+                    name, vm.Exports[0][lane][component], expected,
+                    1.0e-5f, lane, 0u, component));
+            }
+        }
+        CHECK(name, vm.InstructionCounts[4][flat ? 2u : 0u] > 0u);
+        if (!flat)
+            CHECK(name, vm.InstructionCounts[4][1u] > 0u);
+        Ps4GcnFreeProgram(&program);
+    }
+    return 0;
+}
+
+static int
+test_quad_derivatives(void)
+{
+    const char *name = "DXBC quad fine/coarse derivatives";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane, component;
+
+    sm4_init(&builder, 0u);
+    start = sm4_begin(&builder, 0x62u);
+    sm4_destination(&builder, 1u, 0u, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x65u);
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 1u);
+    for (component = 0; component < 4u; ++component)
+    {
+        uint32_t opcode = component == 0u ? 0x7au :
+                          component == 1u ? 0x7cu :
+                          component == 2u ? 0x7bu : 0x7du;
+        start = sm4_begin(&builder, opcode);
+        sm4_destination(&builder, 0u, 0u, 1u << component);
+        sm4_source_scalar(&builder, 1u, 0u, 0u);
+        sm4_end(&builder, start);
+    }
+    sm4_mov(&builder, 2u, 0u, 15u, 0u, 0u, 0xe4u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        static const float i[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+        static const float j[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        uint32_t plane, bits;
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, f32_bits(i[lane & 3u]));
+        Gcn2SemSetLaneVgpr(&vm, 1u, lane, f32_bits(j[lane & 3u]));
+        for (plane = 0; plane < 3u; ++plane)
+        {
+            float value = plane == 0u ? 0.0f :
+                          plane == 1u ? 4.0f : 8.0f;
+            memcpy(&bits, &value, sizeof(bits));
+            Gcn2SemSetInterpPlane(&vm, 0u, 0u, plane, lane, bits);
+        }
+    }
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        Ps4GcnFreeProgram(&program);
+        return -1;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        CHECK(name, !check_float_bits(
+            name, vm.Exports[0][lane][0], 4.0f, 0.0f, lane, 0u, 0u));
+        CHECK(name, !check_float_bits(
+            name, vm.Exports[0][lane][1], 8.0f, 0.0f, lane, 0u, 1u));
+        CHECK(name, !check_float_bits(
+            name, vm.Exports[0][lane][2], 4.0f, 0.0f, lane, 0u, 2u));
+        CHECK(name, !check_float_bits(
+            name, vm.Exports[0][lane][3], 8.0f, 0.0f, lane, 0u, 3u));
+    }
+    CHECK(name, vm.InstructionCounts[8][0x35u] >= 8u);
+    Ps4GcnFreeProgram(&program);
+    return 0;
+}
+
+static int
+test_pixel_discard_mask(void)
+{
+    const char *name = "DXBC pixel discard restores export EXEC";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane, expected_lane;
+
+    sm4_init(&builder, 0u);
+    start = sm4_begin(&builder, 0x62u);
+    sm4_destination(&builder, 1u, 0u, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x65u);
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 1u);
+    sm4_binary_imm(&builder, 0x31u, 0u, 0u, 1u,
+                   1u, 0u, 0u, 0x3f000000u);
+    start = sm4_begin(&builder, sm4_token(0x0du, 0, 1));
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        float value = lane < 4u ? 0.25f : 0.75f;
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        Gcn2SemSetInterpPlane(&vm, 0u, 0u, 0u, lane, bits);
+        Gcn2SemSetInterpPlane(&vm, 0u, 0u, 1u, lane, bits);
+        Gcn2SemSetInterpPlane(&vm, 0u, 0u, 2u, lane, bits);
+    }
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        Ps4GcnFreeProgram(&program);
+        return -1;
+    }
+    expected_lane = 0xf0u;
+    CHECK(name, vm.ExportExec[0] == expected_lane);
+    CHECK(name, vm.ExportMask[0] == 15u);
+    for (lane = 4u; lane < ACTIVE_LANES; ++lane)
+        CHECK(name, !check_float_bits(
+            name, vm.Exports[0][lane][0], 0.75f, 0.0f, lane, 0u, 0u));
+    Ps4GcnFreeProgram(&program);
+    return 0;
+}
+
+static int
+test_texture_sampling(void)
+{
+    const char *name = "DXBC texture T#/S# sampling";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    const uint64_t texture_base = UINT64_C(0x1001000);
+    const uint64_t table_base = UINT64_C(0x2000000);
+    const uint32_t width = 4u, height = 2u;
+    float texture[8][4] = {{0}};
+    uint32_t table[0x80] = {0};
+    uint32_t descriptor[8] = {0};
+    uint32_t sampler[4] = {2u | (2u << 3) | (2u << 6), 0u, 0u, 0u};
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    uint32_t filter, start, lane, component;
+    int result = -1;
+
+    for (component = 0; component < height * width; ++component)
+    {
+        texture[component][0] = (float)(component % width + component / width * 10u);
+        texture[component][1] = texture[component][0] + 100.0f;
+        texture[component][2] = texture[component][0] + 200.0f;
+        texture[component][3] = texture[component][0] + 300.0f;
+    }
+    descriptor[0] = (uint32_t)(texture_base >> 8);
+    descriptor[1] = (uint32_t)((texture_base >> 40) & 0xffu) |
+                    (0x0eu << 20) | (7u << 26);
+    descriptor[2] = (width - 1u) | ((height - 1u) << 14);
+    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) |
+                    (8u << 28);
+    descriptor[4] = (width - 1u) << 13;
+
+    sm4_init(&builder, 0u);
+    start = sm4_begin(&builder, 0x5au);
+    sm5_resource_operand(&builder, 6u, 0u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x58u | (3u << 11));
+    sm5_resource_operand(&builder, 7u, 0u, 0u, 1);
+    sm4_push(&builder, 0x5555u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x62u);
+    sm4_destination(&builder, 1u, 0u, 3u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x65u);
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x45u);
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_source(&builder, 1u, 0u, sm4_swizzle(0, 1, 0, 0));
+    sm5_resource_operand(&builder, 7u, 0u, 0xe4u, 0);
+    sm5_resource_operand(&builder, 6u, 0u, 0u, 0);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  &program));
+    for (filter = 0; filter < 2u; ++filter)
+    {
+        GCN2_SEM_VM vm;
+        sampler[2] = (filter << 20) | (filter << 22);
+        memcpy(&table[0x50u], sampler, sizeof(sampler));
+        Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+        Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){(uint32_t)table_base,
+                                                    (uint32_t)(table_base >> 32)},
+                        2u);
+        Gcn2SemSetSgprs(&vm, 6u, descriptor, 8u);
+        CHECK(name, !Gcn2SemMapMemory(&vm, texture_base, texture,
+                                      sizeof(texture), 0));
+        CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table,
+                                      sizeof(table), 0));
+        for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        {
+            float i = 0.0f, j = 0.0f;
+            float u = (lane == 0u ? 0.125f :
+                       lane == 1u ? 0.25f :
+                       lane == 2u ? 0.375f :
+                       lane == 3u ? 0.5f :
+                       lane == 4u ? 0.625f :
+                       lane == 5u ? 0.75f :
+                       lane == 6u ? 0.875f : 0.0f);
+            float v = lane == 7u ? 0.75f : 0.25f;
+            uint32_t bits;
+            (void)i;
+            (void)j;
+            Gcn2SemSetLaneVgpr(&vm, 0u, lane, 0u);
+            Gcn2SemSetLaneVgpr(&vm, 1u, lane, 0u);
+            memcpy(&bits, &u, sizeof(bits));
+            Gcn2SemSetInterpPlane(&vm, 0u, 0u, 0u, lane, bits);
+            Gcn2SemSetInterpPlane(&vm, 0u, 0u, 1u, lane, bits);
+            Gcn2SemSetInterpPlane(&vm, 0u, 0u, 2u, lane, bits);
+            memcpy(&bits, &v, sizeof(bits));
+            Gcn2SemSetInterpPlane(&vm, 0u, 1u, 0u, lane, bits);
+            Gcn2SemSetInterpPlane(&vm, 0u, 1u, 1u, lane, bits);
+            Gcn2SemSetInterpPlane(&vm, 0u, 1u, 2u, lane, bits);
+        }
+        if (Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s filter=%u]: %s\n",
+                    name, filter, Gcn2SemError(&vm));
+            goto done;
+        }
+        for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        {
+            static const float uv[][2] = {
+                {0.125f, 0.25f}, {0.25f, 0.25f},
+                {0.375f, 0.25f}, {0.5f, 0.25f},
+                {0.625f, 0.25f}, {0.75f, 0.25f},
+                {0.875f, 0.25f}, {0.0f, 0.75f}
+            };
+            float sample_x = uv[lane][0] * width;
+            float sample_y = uv[lane][1] * height;
+            int raw_x0 = (int)floorf(sample_x - (filter ? 0.5f : 0.0f));
+            int raw_y0 = (int)floorf(sample_y - (filter ? 0.5f : 0.0f));
+            uint32_t x0 = raw_x0 < 0 ? 0u :
+                raw_x0 >= (int)width ? width - 1u : (uint32_t)raw_x0;
+            uint32_t y0 = raw_y0 < 0 ? 0u :
+                raw_y0 >= (int)height ? height - 1u : (uint32_t)raw_y0;
+            int raw_x1 = raw_x0 + 1;
+            int raw_y1 = raw_y0 + 1;
+            uint32_t x1 = raw_x1 < 0 ? 0u :
+                raw_x1 >= (int)width ? width - 1u : (uint32_t)raw_x1;
+            uint32_t y1 = raw_y1 < 0 ? 0u :
+                raw_y1 >= (int)height ? height - 1u : (uint32_t)raw_y1;
+            float fx = filter ? sample_x - 0.5f - (float)raw_x0 : 0.0f;
+            float fy = filter ? sample_y - 0.5f - (float)raw_y0 : 0.0f;
+            float expected =
+                texture[y0 * width + x0][0] * (1.0f - fx) * (1.0f - fy) +
+                texture[y0 * width + x1][0] * fx * (1.0f - fy) +
+                texture[y1 * width + x0][0] * (1.0f - fx) * fy +
+                texture[y1 * width + x1][0] * fx * fy;
+            CHECK(name, !check_float_bits(name, vm.Exports[0][lane][0],
+                                          expected, 1.0e-5f,
+                                          lane, 0u, 0u));
+        }
+        CHECK(name, vm.InstructionCounts[10][0x20u] != 0u);
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
+test_image_store_and_atomic(void)
+{
+    const char *name = "DXBC typed UAV image store and atomic";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    const uint64_t image_base_address = UINT64_C(0x3000000);
+    const uint64_t table_base_address = UINT64_C(0x4000000);
+    uint32_t pixels[16][4] = {{0}};
+    uint32_t table[0x100] = {0};
+    uint32_t descriptor[8] = {0};
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane;
+    int result = -1;
+
+    descriptor[0] = (uint32_t)(image_base_address >> 8);
+    descriptor[1] = (uint32_t)((image_base_address >> 40) & 0xffu) |
+                    (0x0eu << 20) | (4u << 26);
+    descriptor[2] = 7u | (1u << 14);
+    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) |
+                    (8u << 28);
+    descriptor[4] = 7u << 13;
+    memcpy(&table[0x80u], descriptor, sizeof(descriptor));
+
+    sm4_init(&builder, 5u);
+    start = sm4_begin(&builder, 0x9bu);
+    sm4_push(&builder, ACTIVE_LANES);
+    sm4_push(&builder, 1u);
+    sm4_push(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x9cu | (3u << 11));
+    sm5_resource_operand(&builder, 0x1eu, 0u, 0u, 1);
+    sm4_push(&builder, 0x4444u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x5fu);
+    sm5_system_declaration(&builder, 0x20u, 7u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 2u);
+    start = sm4_begin(&builder, 0xa4u);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 15u, 1);
+    sm5_system_source(&builder, 0x20u,
+                       sm4_swizzle(0u, 1u, 0u, 0u));
+    sm5_system_source(&builder, 0x20u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xadu);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 1u, 1);
+    sm5_system_source(&builder, 0x20u,
+                       sm4_swizzle(0u, 1u, 0u, 0u));
+    sm4_immediate_scalar(&builder, 3u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa3u);
+    sm4_destination(&builder, 0u, 0u, 1u);
+    sm5_system_source(&builder, 0x20u,
+                       sm4_swizzle(0u, 1u, 0u, 0u));
+    sm5_resource_operand(&builder, 0x1eu, 0u, 0xe4u, 0);
+    sm4_end(&builder, start);
+    sm4_mov(&builder, 0u, 1u, 1u, 0x20u, 0u, 0u);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 0u, 1u, 2u);
+    sm4_immediate_scalar(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa4u);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 15u, 1);
+    sm4_source(&builder, 0u, 1u, sm4_swizzle(0u, 1u, 0u, 0u));
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
+                                  NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                  &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){
+        (uint32_t)table_base_address,
+        (uint32_t)(table_base_address >> 32)}, 2u);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, lane);
+        Gcn2SemSetLaneVgpr(&vm, 1u, lane, 0u);
+        Gcn2SemSetLaneVgpr(&vm, 2u, lane, 0u);
+    }
+    CHECK(name, !Gcn2SemMapMemory(&vm, image_base_address, pixels,
+                                  sizeof(pixels), 1));
+    CHECK(name, !Gcn2SemMapMemory(&vm, table_base_address, table,
+                                  sizeof(table), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+    {
+        if (pixels[lane][0] != lane + 3u)
+        {
+            fprintf(stderr,
+                    "FAIL [%s]: pixel[%u].x = %u, expected %u\n",
+                    name, lane, pixels[lane][0], lane + 3u);
+            goto done;
+        }
+        if (pixels[8u + lane][0] != lane + 3u)
+        {
+            fprintf(stderr,
+                    "FAIL [%s]: loaded pixel[%u].x = %u, expected %u\n",
+                    name, lane + 8u, pixels[8u + lane][0], lane + 3u);
+            goto done;
+        }
+    }
+    CHECK(name, vm.InstructionCounts[10][0x00u] != 0u);
+    CHECK(name, vm.InstructionCounts[10][0x08u] != 0u);
+    CHECK(name, vm.InstructionCounts[10][0x11u] != 0u);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static void
+set_buffer_descriptor(uint32_t descriptor[4], uint64_t base,
+                      uint32_t bytes)
+{
+    descriptor[0] = (uint32_t)base;
+    descriptor[1] = (uint32_t)(base >> 32);
+    descriptor[2] = bytes;
+    descriptor[3] = 0u;
+}
+
+static int
+test_triangle_tessellation_pipeline(void)
+{
+    const char *name = "DXBC canonical triangle tessellation LS/HS/DS";
+    const uint64_t input_base = UINT64_C(0x5000000);
+    const uint64_t factors_base = UINT64_C(0x6000000);
+    const uint64_t offchip_base = UINT64_C(0x7000000);
+    float input[3][4] = {
+        {1.0f, 2.0f, 3.0f, 4.0f},
+        {5.0f, 6.0f, 7.0f, 8.0f},
+        {9.0f, 10.0f, 11.0f, 12.0f}
+    };
+    uint32_t factors[8] = {0};
+    uint32_t offchip[16] = {0};
+    uint32_t input_desc[4], factors_desc[4], offchip_desc[4];
+    PS4_GCN_TESS_TRI_PROGRAM program = {0};
+    GCN2_SEM_VM ls_vm, hs_vm, ds_vm;
+    uint32_t lane, component;
+    int result = -1;
+
+    CHECK(name, !Ps4GcnCompileTessTri(
+        tri_hs_shex, (uint32_t)ARRAY_SIZE(tri_hs_shex),
+        tri_ds_shex, (uint32_t)ARRAY_SIZE(tri_ds_shex), &program));
+    set_buffer_descriptor(input_desc, input_base, sizeof(input));
+    set_buffer_descriptor(factors_desc, factors_base, sizeof(factors));
+    set_buffer_descriptor(offchip_desc, offchip_base, sizeof(offchip));
+
+    Gcn2SemInit(&ls_vm, program.Ls.Code, program.Ls.Dwords, 7u);
+    Gcn2SemSetSgprs(&ls_vm, 0u, input_desc, 4u);
+    for (lane = 0; lane < 3u; ++lane)
+    {
+        Gcn2SemSetLaneVgpr(&ls_vm, 0u, lane, lane);
+        Gcn2SemSetLaneVgpr(&ls_vm, 1u, lane, lane);
+    }
+    CHECK(name, !Gcn2SemMapMemory(&ls_vm, input_base, input,
+                                  sizeof(input), 0));
+    CHECK(name, !Gcn2SemRun(&ls_vm));
+
+    Gcn2SemInit(&hs_vm, program.Hs.Code, program.Hs.Dwords, 7u);
+    Gcn2SemSetSgprs(&hs_vm, 0u, factors_desc, 4u);
+    Gcn2SemSetSgprs(&hs_vm, 4u, offchip_desc, 4u);
+    hs_vm.Sgprs[8] = 0u;
+    hs_vm.Sgprs[9] = 0u;
+    memcpy(hs_vm.Lds, ls_vm.Lds, sizeof(hs_vm.Lds));
+    for (lane = 0; lane < 3u; ++lane)
+        Gcn2SemSetLaneVgpr(&hs_vm, 1u, lane, lane << 8);
+    CHECK(name, !Gcn2SemMapMemory(&hs_vm, factors_base, factors,
+                                  sizeof(factors), 1));
+    CHECK(name, !Gcn2SemMapMemory(&hs_vm, offchip_base, offchip,
+                                  sizeof(offchip), 1));
+    if (Gcn2SemRun(&hs_vm))
+    {
+        fprintf(stderr, "FAIL [%s]: HS %s\n", name, Gcn2SemError(&hs_vm));
+        goto done;
+    }
+    for (lane = 0; lane < 3u; ++lane)
+        for (component = 0; component < 4u; ++component)
+            CHECK(name, offchip[lane * 4u + component] ==
+                        f32_bits(input[lane][component]));
+    CHECK(name, offchip[12] == f32_bits(input[0][3]));
+    CHECK(name, factors[0] == 0x80000000u);
+    if (factors[1] != 0x40000000u || factors[2] != 0x40400000u ||
+        factors[3] != 0x40800000u || factors[4] != 0x40400000u)
+    {
+        fprintf(stderr,
+                "FAIL [%s]: factors = 0x%08x 0x%08x 0x%08x 0x%08x\n",
+                name, factors[1], factors[2], factors[3], factors[4]);
+        goto done;
+    }
+
+    Gcn2SemInit(&ds_vm, program.Ds.Code, program.Ds.Dwords, 7u);
+    Gcn2SemSetSgprs(&ds_vm, 0u, offchip_desc, 4u);
+    ds_vm.Sgprs[4] = 0u;
+    for (lane = 0; lane < 3u; ++lane)
+    {
+        uint32_t u = f32_bits(lane == 0u ? 0.0f :
+                              lane == 1u ? 0.5f : 1.0f);
+        uint32_t v = f32_bits(lane == 2u ? 0.25f : 0.0f);
+        Gcn2SemSetLaneVgpr(&ds_vm, 0u, lane, u);
+        Gcn2SemSetLaneVgpr(&ds_vm, 1u, lane, v);
+    }
+    CHECK(name, !Gcn2SemMapMemory(&ds_vm, offchip_base, offchip,
+                                  sizeof(offchip), 0));
+    if (Gcn2SemRun(&ds_vm))
+    {
+        fprintf(stderr, "FAIL [%s]: DS %s\n", name, Gcn2SemError(&ds_vm));
+        goto done;
+    }
+    for (lane = 0; lane < 3u; ++lane)
+    {
+        CHECK(name, bits_f32(ds_vm.Exports[12][lane][0]) ==
+                    input[0][0] +
+                    bits_f32(ds_vm.Vgprs[0][lane]));
+        CHECK(name, bits_f32(ds_vm.Exports[12][lane][1]) ==
+                    input[0][1] +
+                    bits_f32(ds_vm.Vgprs[1][lane]));
+        if (check_float_bits(name, ds_vm.Exports[12][lane][2], 7.0f,
+                             0.0f, lane, 0u, 2u) ||
+            check_float_bits(name, ds_vm.Exports[12][lane][3], 4.0f,
+                             0.0f, lane, 0u, 3u))
+            goto done;
+    }
+    result = 0;
+done:
+    Ps4GcnFreeTessTri(&program);
+    return result;
+}
+
+static int
+test_point_geometry_shader(void)
+{
+    static const uint32_t gs[] = {
+        0x00020040u, 23u, 0x0100085du, 0x0100085cu, 0x0200005eu, 1u,
+        0x05000061u, 0x002010f2u, 1u, 3u, 1u, 0x04000067u, 0x001020f2u,
+        0u, 1u, 0x06000036u, 0x001020f2u, 0u, 0x00201e46u, 0u, 3u,
+        0x01000014u, 0x0100003eu
+    };
+    const char *name = "DXBC point geometry shader ESGS/GSVS ring";
+    const uint64_t input_base = UINT64_C(0x8000000);
+    const uint64_t output_base = UINT64_C(0x9000000);
+    uint32_t input[256] = {0};
+    uint32_t output[16] = {0};
+    uint32_t copy_ring[256] = {0};
+    const uint64_t copy_base = UINT64_C(0xa000000);
+    uint32_t input_desc[4], output_desc[4];
+    uint32_t copy_desc[4];
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    GCN2_SEM_VM vm;
+    uint32_t component;
+    int result = -1;
+
+    input[0] = 0x3f800000u;
+    input[64] = 0x40000000u;
+    input[128] = 0x40400000u;
+    input[192] = 0x40800000u;
+    CHECK(name, !Ps4GcnCompileDxbcPointGs(
+        gs, (uint32_t)ARRAY_SIZE(gs), &layout, &geometry, &copy_vs));
+    CHECK(name, layout.EsItemDwords == 4u &&
+                layout.GsVertexDwords == 4u);
+    set_buffer_descriptor(input_desc, input_base, sizeof(input));
+    set_buffer_descriptor(output_desc, output_base, sizeof(output));
+    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
+    Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
+    vm.Sgprs[8] = 0u;
+    vm.Sgprs[9] = 0u;
+    Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
+    Gcn2SemSetLaneVgpr(&vm, 1u, 0u, 0u);
+    Gcn2SemSetLaneVgpr(&vm, 2u, 0u, 0u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0));
+    CHECK(name, !Gcn2SemMapMemory(&vm, output_base, output,
+                                  sizeof(output), 1));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (component = 0; component < 4u; ++component)
+        CHECK(name, output[component] == input[component * 64u]);
+
+    for (component = 0; component < 4u; ++component)
+        copy_ring[component * 16u] = output[component];
+    set_buffer_descriptor(copy_desc, copy_base, sizeof(copy_ring));
+    Gcn2SemInit(&vm, copy_vs.Code, copy_vs.CodeDwords, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, copy_desc, 4u);
+    Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, copy_base, copy_ring,
+                                  sizeof(copy_ring), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s copy VS]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (component = 0; component < 4u; ++component)
+        if (vm.Exports[12][0][component] != output[component])
+        {
+            fprintf(stderr,
+                    "FAIL [%s copy VS]: position.%c = %08x, expected %08x\n",
+                    name, "xyzw"[component],
+                    vm.Exports[12][0][component], output[component]);
+            goto done;
+        }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
+static int
+test_wave64_divergent_loop(void)
+{
+    const char *name = "DXBC divergent loop across wave64 high lanes";
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1,
+                                PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 2u);
+    sm4_decl_temps(&builder, 2u);
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 0u, 0u, 1u);
+    sm4_immediate_scalar(&builder, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x30u);
+    sm4_binary_imm(&builder, 0x1eu, 0u, 0u, 1u, 0u, 0u, 0u, 1u);
+    sm4_binary(&builder, 0x4fu, 0u, 1u, 1u,
+               0u, 0u, 0u, 1u, 0u, 0u);
+    start = sm4_begin(&builder, 0x03u);
+    sm4_source_scalar(&builder, 0u, 1u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x16u);
+    sm4_mov(&builder, 2u, 1u, 15u, 0u, 0u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (compile_and_run(name, &builder, UINT64_MAX, &program, &vm))
+        goto done;
+    for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
+    {
+        uint32_t expected = lane ? lane : 1u;
+        if (check_export_u32(name, &vm, &program, 1u, 0u, lane, expected))
+            goto done;
+    }
+    CHECK(name, vm.InstructionCounts[0][0x09u] != 0u);
+    CHECK(name, vm.InstructionCounts[1][0x04u] != 0u);
+    CHECK(name, vm.InstructionCounts[7][0xc1u] != 0u);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+int
+main(void)
+{
+    int failures = 0;
+
+    failures += test_integer_alu() != 0;
+    failures += test_float_control_flow() != 0;
+    failures += test_float_math_and_conversion() != 0;
+    failures += test_vertex_fetch_and_constant_buffer() != 0;
+    failures += test_compute_memory_and_atomics() != 0;
+    failures += test_pixel_interpolation() != 0;
+    failures += test_quad_derivatives() != 0;
+    failures += test_pixel_discard_mask() != 0;
+    failures += test_texture_sampling() != 0;
+    failures += test_image_store_and_atomic() != 0;
+    failures += test_triangle_tessellation_pipeline() != 0;
+    failures += test_point_geometry_shader() != 0;
+    failures += test_wave64_divergent_loop() != 0;
+    if (failures)
+    {
+        fprintf(stderr, "=== %d GCN2 semantic suite failure(s) ===\n",
+                failures);
+        return 1;
+    }
+    puts("=== GCN2 semantic suite: compiler outputs matched wave64 reference ===");
+    return 0;
+}

@@ -97,6 +97,8 @@ typedef struct
 typedef struct
 {
     PS4_GCN_LINKAGE_SIGNATURE LinkageSignature;
+    PS4_GCN_SIG_ENTRY InputSig[PS4_GCN_MAX_SIG_ENTRIES], OutputSig[PS4_GCN_MAX_SIG_ENTRIES];
+    UINT InputSigCount, OutputSigCount;
     BOOL IsSupportedStage;
     BOOL HasVertexInputs;
     BOOL IsSoGeometry;
@@ -387,6 +389,7 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4PrepareSeparateDrawSrvs@
 @Ps4EmitSeparateDrawSrvs@
 @Ps4ResolvePsVariant@
+@Ps4PlanDdiComponentLinkage@
 @Ps4LinkDrawInterpolators@
 @Ps4DrawMayBeElided@
 @Ps4SelectSoCommandVersion@
@@ -468,6 +471,57 @@ static void TestPackedInterpolators(void)
           !memcmp(out->PsLanes.Input[1], "\0\0\1\1", 4));
 }
 
+static void TestDdiSignatureInterpolators(void)
+{
+    PS4_D3D11_SHADER vs = {
+        .OutputSigCount = 3,
+        .OutputSig = {
+            {.SystemValue = PS4_SV_POSITION, .Register = 0, .Mask = 15},
+            {.Register = 1, .Mask = 15},
+            {.Register = 2, .Mask = 15}
+        }
+    };
+    PS4_D3D11_SHADER ps = {
+        .InputSigCount = 2,
+        .InputSig = {
+            {.Register = 0, .Mask = 15},
+            {.Register = 1, .Mask = 15}
+        }
+    };
+    PS4_D3D11_DEVICE dev = {.Vs = &vs, .Ps = &ps, .PsTemplate = {
+        .CompileOptions = 0, .ParamCount = 2, .ParamRegMap = {0, 1},
+        .PsInputCntl = {0, 1}}};
+    PS4_D3D11_SHADER_VARIANT producer = {
+        .ParamCount = 2, .ParamRegMap = {1, 2}};
+    PS4_D3D11_SHADER_VARIANT *out = &dev.PsTemplate;
+    ULONG controls[PS4_GCN_MAX_INTERP_PARAMS];
+    UINT count;
+
+    CHECK(Ps4LinkDrawInterpolators(
+              &dev, &producer, &out, controls, &count) == S_OK);
+    CHECK(count == 2 && controls[0] == 0 && controls[1] == 1);
+    CHECK(out == &dev.PsTemplate && dev.Compilations == 0);
+
+    vs.OutputSig[1] = (PS4_GCN_SIG_ENTRY){
+        .Register = 9, .Mask = 12};
+    vs.OutputSig[2] = (PS4_GCN_SIG_ENTRY){
+        .Register = 2, .Mask = 3};
+    ps.InputSig[0] = (PS4_GCN_SIG_ENTRY){
+        .Register = 0, .Mask = 3};
+    ps.InputSig[1] = (PS4_GCN_SIG_ENTRY){
+        .Register = 0, .Mask = 12};
+    producer = (PS4_D3D11_SHADER_VARIANT){
+        .ParamCount = 2, .ParamRegMap = {9, 2}};
+    dev.PsTemplate = (PS4_D3D11_SHADER_VARIANT){
+        .ParamCount = 1, .ParamRegMap = {0}, .PsInputCntl = {0}};
+    out = &dev.PsTemplate;
+    CHECK(Ps4LinkDrawInterpolators(
+              &dev, &producer, &out, controls, &count) == S_OK);
+    CHECK(count == 2 && controls[0] == 0 && controls[1] == 1);
+    CHECK(out != &dev.PsTemplate && out->PsLanes.Xor[0] == 0xaa &&
+          !memcmp(out->PsLanes.Input[0], "\0\0\2\2", 4));
+}
+
 int main(void)
 {
     TestVertexSlot31();
@@ -489,6 +543,7 @@ int main(void)
     UINT i;
 
     TestPackedInterpolators();
+    TestDdiSignatureInterpolators();
     memset(vs.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(vs.SrvSlots));
     memset(ps.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(ps.SrvSlots));
     memset(vs.SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(vs.SamplerSlots));

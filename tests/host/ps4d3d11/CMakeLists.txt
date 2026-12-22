@@ -20,7 +20,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
               Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
-              Ps4ResolvePsVariant Ps4LinkDrawInterpolators
+              Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
               Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
               Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAuto
               Ps4SetConstantBuffers Ps4SetShaderResources Ps4SetSamplers
@@ -29,7 +29,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4DsSetConstantBuffers Ps4DsSetShaderResources Ps4DsSetSamplers
               Ps4CreateGeometryShaderWithStreamOutput10
               Ps4GsSetShader Ps4HsSetShader Ps4DsSetShader)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -94,6 +94,16 @@ target_compile_features(ps4d3d11_msaa_array_descriptor_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.msaa_array_descriptor COMMAND ps4d3d11_msaa_array_descriptor_test)
 
 set(gcn_dir "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11")
+add_executable(ps4d3d11_gcn2_semantics_test
+    gcn2-semantics-test.c gcn2-semantic-vm.c "${gcn_dir}/dxbc_gcn.c")
+target_include_directories(ps4d3d11_gcn2_semantics_test PRIVATE
+    "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_gcn2_semantics_test PRIVATE c_std_99)
+target_link_libraries(ps4d3d11_gcn2_semantics_test PRIVATE m)
+add_test(NAME ps4d3d11.gcn2_semantics
+    COMMAND ps4d3d11_gcn2_semantics_test)
+
 add_executable(ps4d3d11_shader_linkage_test shader-linkage-test.c "${gcn_dir}/dxbc_gcn.c")
 target_include_directories(ps4d3d11_shader_linkage_test PRIVATE "${gcn_dir}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_shader_linkage_test PRIVATE c_std_99)
@@ -143,7 +153,8 @@ if(Python3_Interpreter_FOUND AND PS4D3D11_LLVM_MC AND PS4D3D11_LLVM_OBJCOPY)
             --llvm-mc ${PS4D3D11_LLVM_MC} --llvm-objcopy ${PS4D3D11_LLVM_OBJCOPY})
 endif()
 
-# The ISA round-trip harness uses the system llvm-mc for Bonaire.
+# The legacy ISA round-trip harness checks exercised encodings with llvm-mc.
+# Semantic execution is covered by ps4d3d11.gcn2_semantics without llvm-mc.
 if(EXISTS "/usr/bin/llvm-mc")
     add_executable(ps4d3d11_dxbc_gcn_test "${gcn_dir}/test_dxbc_gcn.c" "${gcn_dir}/dxbc_gcn.c")
     target_include_directories(ps4d3d11_dxbc_gcn_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")

@@ -3,10 +3,11 @@
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Host verification suite for the DXBC SM4/SM5 -> AMD GCN 1.1
  *              (Sea Islands / CIK / Bonaire / gfx704) shader compiler.
- *              Compiles all 8 real LiberNT DWM shaders plus synthetic SM4/SM5
- *              test shaders, disassembles every instruction, checks ABI rules
- *              and branch boundaries, and round-trip verifies 100% bit-exact
- *              machine code equality against `/usr/bin/llvm-mc --mcpu=bonaire`.
+ *              Compiles real LiberNT DWM shaders plus synthetic SM4/SM5
+ *              fixtures, checks ABI/branch structure, and round-trips the
+ *              exercised machine encodings through `/usr/bin/llvm-mc
+ *              --mcpu=bonaire`. This is an encoding check, not proof of shader
+ *              semantics; host execution is in gcn2-semantics-test.c.
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */
 
