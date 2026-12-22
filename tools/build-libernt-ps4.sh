@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PIN="$(tr -d '\r\n' < "$ROOT/integration/libernt/LIBERNT_REVISION")"
 LIBERNT_SOURCE="${LIBERNT_SOURCE:-https://github.com/LiberNT/LiberNT.git}"
-WORK_DIR="$ROOT/out/libernt-build"
+WORK_DIR="$ROOT/out/libernt-$PIN"
 SDK_ROOT="${LIBERNT_SDK_ROOT:-$ROOT/out/libernt-sdk}"
 PREPARE_ONLY=0
 BASE_IMAGE=0
@@ -16,7 +16,7 @@ usage() {
 Usage: tools/build-libernt-ps4.sh [options]
 
 Options:
-  --work-dir PATH      Disposable component, package and residual-base output
+  --work-dir PATH      Pin-keyed component, package and residual-base cache
   --sdk-root PATH      Staged LiberNT SDK (default: out/libernt-sdk)
   --libernt-source X   LiberNT checkout or Git URL used to prepare the SDK/base
   --prepare-only       Prepare only the residual LiberNT base checkout
@@ -87,12 +87,132 @@ done
 WORK_DIR="$(mkdir -p "$WORK_DIR" && cd "$WORK_DIR" && pwd)"
 SDK_ROOT="$(mkdir -p "$(dirname "$SDK_ROOT")" && cd "$(dirname "$SDK_ROOT")" && pwd)/$(basename "$SDK_ROOT")"
 
+residual_fingerprint() {
+    python3 - "$ROOT" <<'PY'
+import hashlib
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+digest = hashlib.sha256()
+
+paths = [
+    root / "integration/libernt/patches/001-libernt-ps4.patch",
+    root / "integration/libernt/patches/005-libernt-ps4-ci-catalog.patch",
+    root / "integration/libernt/residual-source-map.tsv",
+]
+for line in (root / "integration/libernt/residual-source-map.tsv").read_text(
+    encoding="utf-8"
+).splitlines():
+    if not line:
+        continue
+    source, _destination = line.split("\t", 1)
+    paths.append(root / source)
+
+for path in paths:
+    if not path.is_file():
+        raise SystemExit(f"Missing residual build input: {path}")
+    relative = path.relative_to(root).as_posix().encode("utf-8")
+    digest.update(len(relative).to_bytes(4, "big"))
+    digest.update(relative)
+    data = path.read_bytes()
+    digest.update(len(data).to_bytes(8, "big"))
+    digest.update(data)
+print(digest.hexdigest())
+PY
+}
+
+residual_marker_current() {
+    local tree="$1"
+    local fingerprint="$2"
+    python3 - "$tree" "$PIN" "$fingerprint" <<'PY'
+import json
+import pathlib
+import sys
+
+tree = pathlib.Path(sys.argv[1])
+revision = sys.argv[2]
+fingerprint = sys.argv[3]
+marker = tree / ".ps4opennt-residual-cache.json"
+try:
+    data = json.loads(marker.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    raise SystemExit(1)
+raise SystemExit(
+    0
+    if data.get("revision") == revision
+    and data.get("fingerprint") == fingerprint
+    else 1
+)
+PY
+}
+
+sdk_manifest_current() {
+    local manifest="$1"
+    local arch="$2"
+    python3 - "$manifest" "$PIN" "$arch" <<'PY'
+import json
+import pathlib
+import sys
+
+manifest = pathlib.Path(sys.argv[1])
+revision = sys.argv[2]
+arch = sys.argv[3]
+try:
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    raise SystemExit(1)
+raise SystemExit(
+    0
+    if data.get("revision") == revision
+    and data.get("arch") == arch
+    else 1
+)
+PY
+}
+
+base_image_current() {
+    local marker="$1"
+    local image="$2"
+    local residual_fingerprint="$3"
+    local catalog_digest="$4"
+    python3 - "$marker" "$image" "$PIN" "$residual_fingerprint" "$catalog_digest" <<'PY'
+import json
+import pathlib
+import sys
+
+marker = pathlib.Path(sys.argv[1])
+image = pathlib.Path(sys.argv[2])
+try:
+    data = json.loads(marker.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    raise SystemExit(1)
+raise SystemExit(
+    0
+    if image.is_file()
+    and data.get("revision") == sys.argv[3]
+    and data.get("residual_fingerprint") == sys.argv[4]
+    and data.get("catalog_digest") == sys.argv[5]
+    else 1
+)
+PY
+}
+
 prepare_residual_tree() {
-    local tree="$WORK_DIR/LiberNT"
+    local tree="$WORK_DIR/residual/LiberNT"
+    local fingerprint
+    fingerprint="$(residual_fingerprint)"
     if [[ -e "$tree" ]]; then
-        echo "Refusing to reuse existing checkout: $tree" >&2
-        exit 1
+        if [[ "$(git -C "$tree" rev-parse HEAD)" == "$PIN" ]] &&
+           residual_marker_current "$tree" "$fingerprint"; then
+            PREPARED_TREE="$tree"
+            echo "Reusing residual LiberNT cache: $tree"
+            return
+        fi
+        echo "Refreshing residual LiberNT cache: $tree"
+        rm -rf "$tree"
     fi
+    mkdir -p "$(dirname "$tree")"
     git clone --no-checkout "$LIBERNT_SOURCE" "$tree"
     git -C "$tree" checkout --detach "$PIN"
     if [[ -n "$(git -C "$tree" status --porcelain)" ]]; then
@@ -122,6 +242,26 @@ prepare_residual_tree() {
         mkdir -p "$(dirname "$dst")"
         cp -a "$src" "$dst"
     done < "$ROOT/integration/libernt/residual-source-map.tsv"
+    python3 - "$tree" "$PIN" "$fingerprint" <<'PY'
+import json
+import pathlib
+import sys
+
+tree = pathlib.Path(sys.argv[1])
+marker = tree / ".ps4opennt-residual-cache.json"
+marker.write_text(
+    json.dumps(
+        {
+            "revision": sys.argv[2],
+            "fingerprint": sys.argv[3],
+        },
+        indent=2,
+        sort_keys=True,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+PY
     PREPARED_TREE="$tree"
 }
 
@@ -136,13 +276,12 @@ fi
 
 missing_sdk=0
 for arch in "${ARCHES[@]}"; do
-    [[ -f "$SDK_ROOT/$arch/manifest.json" ]] || missing_sdk=1
+    if [[ ! -f "$SDK_ROOT/$arch/manifest.json" ]] ||
+       ! sdk_manifest_current "$SDK_ROOT/$arch/manifest.json" "$arch"; then
+        missing_sdk=1
+    fi
 done
 if ((missing_sdk)); then
-    if [[ -e "$WORK_DIR/sdk-work" ]]; then
-        echo "Refusing to reuse SDK work directory: $WORK_DIR/sdk-work" >&2
-        exit 1
-    fi
     sdk_args=(
         --libernt-source "$LIBERNT_SOURCE"
         --work-dir "$WORK_DIR/sdk-work"
@@ -150,7 +289,10 @@ if ((missing_sdk)); then
         --jobs "$JOBS"
     )
     for arch in "${ARCHES[@]}"; do
-        [[ -f "$SDK_ROOT/$arch/manifest.json" ]] || sdk_args+=(--arch "$arch")
+        if [[ ! -f "$SDK_ROOT/$arch/manifest.json" ]] ||
+           ! sdk_manifest_current "$SDK_ROOT/$arch/manifest.json" "$arch"; then
+            sdk_args+=(--arch "$arch")
+        fi
     done
     "$ROOT/tools/prepare-libernt-sdk.py" "${sdk_args[@]}"
 fi
@@ -189,15 +331,65 @@ PY
         echo "No PS4 user-mode PE components available for the CI catalog" >&2
         exit 1
     fi
-    printf -v CATALOG_FILE_LIST '%s;' "${CATALOG_FILES[@]}"
-    CATALOG_FILE_LIST="${CATALOG_FILE_LIST%;}"
-    (
-        cd "$TREE"
-        ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF \
-            "-DPS4OPENNT_CI_SYSTEM_FILES=${CATALOG_FILE_LIST}"
+    CATALOG_DIGEST="$(
+        python3 - "$WORK_DIR/package/manifest.json" "${CATALOG_FILES[@]}" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+manifest = pathlib.Path(sys.argv[1])
+digest = hashlib.sha256()
+digest.update(manifest.read_bytes())
+for value in sys.argv[2:]:
+    path = pathlib.Path(value)
+    digest.update(path.resolve().as_posix().encode("utf-8"))
+    digest.update(path.read_bytes())
+print(digest.hexdigest())
+PY
+    )"
+    RESIDUAL_FINGERPRINT="$(residual_fingerprint)"
+    IMAGE="$TREE/output-Clang-amd64-release/LiberNT.img"
+    IMAGE_MARKER="$TREE/.ps4opennt-base-image.json"
+    if base_image_current "$IMAGE_MARKER" "$IMAGE" \
+       "$RESIDUAL_FINGERPRINT" "$CATALOG_DIGEST"; then
+        echo "Reusing residual LiberNT image: $IMAGE"
+    else
+        printf -v CATALOG_FILE_LIST '%s;' "${CATALOG_FILES[@]}"
+        CATALOG_FILE_LIST="${CATALOG_FILE_LIST%;}"
+        (
+            cd "$TREE"
+            ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF \
+                "-DPS4OPENNT_CI_SYSTEM_FILES=${CATALOG_FILE_LIST}"
+        )
+        ninja -C "$TREE/output-Clang-amd64-release" -j"$JOBS" liberntimg
+        python3 - "$IMAGE_MARKER" "$IMAGE" "$PIN" "$RESIDUAL_FINGERPRINT" "$CATALOG_DIGEST" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+marker = pathlib.Path(sys.argv[1])
+image = pathlib.Path(sys.argv[2])
+if not image.is_file():
+    raise SystemExit(f"Missing LiberNT image: {image}")
+marker.write_text(
+    json.dumps(
+        {
+            "revision": sys.argv[3],
+            "residual_fingerprint": sys.argv[4],
+            "catalog_digest": sys.argv[5],
+            "image_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+        },
+        indent=2,
+        sort_keys=True,
     )
-    ninja -C "$TREE/output-Clang-amd64-release" -j"$JOBS" liberntimg
-    echo "Residual base image: $TREE/output-Clang-amd64-release/LiberNT.img"
+    + "\n",
+    encoding="utf-8",
+)
+PY
+        echo "Residual base image: $IMAGE"
+    fi
 fi
 
 echo "Component output: $WORK_DIR/components"

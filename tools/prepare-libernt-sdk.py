@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -114,6 +116,31 @@ def output_name(arch: str) -> str:
     return f"output-Clang-{arch}-release"
 
 
+def parse_cache(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" not in line or "=" not in line:
+            continue
+        key, rest = line.split(":", 1)
+        _, _, value = rest.partition("=")
+        values[key] = value
+    return values
+
+
+def cache_markers_current(work: Path, source: Path) -> bool:
+    marker = work / ".ps4opennt-libernt-cache.json"
+    if not marker.is_file():
+        return True
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return (
+            data.get("revision") == PIN
+            and Path(data.get("source", "")).resolve() == source.resolve()
+        )
+    except (OSError, json.JSONDecodeError):
+        return True
+
+
 def import_library_targets(build: Path, imports: tuple[str, ...]) -> list[str]:
     graph = subprocess.check_output(
         ["ninja", "-C", str(build), "-t", "targets", "all"], text=True
@@ -145,7 +172,7 @@ def main() -> int:
         ),
     )
     parser.add_argument(
-        "--work-dir", type=Path, default=ROOT / "out/libernt-sdk-work"
+        "--work-dir", type=Path, default=ROOT / f"out/libernt-{PIN}"
     )
     parser.add_argument(
         "--output", type=Path, default=ROOT / "out/libernt-sdk"
@@ -157,34 +184,80 @@ def main() -> int:
         help="SDK architecture; repeat for both (default: amd64)",
     )
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="re-export SDK directories even when their manifest already matches the pin",
+    )
     args = parser.parse_args()
 
     work = args.work_dir.resolve()
     source = work / "LiberNT"
     sdk_output = args.output.resolve()
-    if work.exists():
-        parser.error(f"refusing to reuse existing work directory: {work}")
     architectures = args.arch or ["amd64"]
     if sdk_output.exists() and not sdk_output.is_dir():
         parser.error(f"SDK output is not a directory: {sdk_output}")
-    for arch in architectures:
-        if (sdk_output / arch).exists():
-            parser.error(f"refusing to reuse existing SDK: {sdk_output / arch}")
     work.mkdir(parents=True)
     sdk_output.mkdir(parents=True, exist_ok=True)
-    run(["git", "clone", "--no-checkout", args.libernt_source, str(source)])
-    run(["git", "-C", str(source), "checkout", "--detach", PIN])
-    if subprocess.check_output(
-        ["git", "-C", str(source), "status", "--porcelain"], text=True
-    ).strip():
-        raise RuntimeError("fresh LiberNT checkout is not clean")
+    if not cache_markers_current(work, source):
+        raise RuntimeError(
+            f"refusing to reuse stale LiberNT cache: {work}; "
+            "remove it or select a pin-specific work directory"
+        )
+    if source.exists():
+        actual = run(["git", "-C", str(source), "rev-parse", "HEAD"])
+        if actual != PIN:
+            raise RuntimeError(
+                f"LiberNT cache HEAD is {actual}, expected pinned revision {PIN}"
+            )
+        if subprocess.check_output(
+            ["git", "-C", str(source), "status", "--porcelain"], text=True
+        ).strip():
+            raise RuntimeError(
+                f"LiberNT SDK source cache is dirty: {source}"
+            )
+    else:
+        run(["git", "clone", "--no-checkout", args.libernt_source, str(source)])
+        run(["git", "-C", str(source), "checkout", "--detach", PIN])
+        if subprocess.check_output(
+            ["git", "-C", str(source), "status", "--porcelain"], text=True
+        ).strip():
+            raise RuntimeError("fresh LiberNT checkout is not clean")
+
+    marker = work / ".ps4opennt-libernt-cache.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "revision": PIN,
+                "source": str(source),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     for arch in architectures:
-        run(
-            ["./configure.sh", "-a", arch, "--release"],
-            cwd=source,
-        )
         build = source / output_name(arch)
+        cache_path = build / "CMakeCache.txt"
+        if cache_path.is_file():
+            cache = parse_cache(cache_path)
+            cached_source = Path(cache.get("CMAKE_HOME_DIRECTORY", "")).resolve()
+            cached_arch = cache.get("ARCH", "")
+            cache_valid = (
+                cached_source == source.resolve()
+                and cached_arch == arch
+            )
+        else:
+            cache_valid = False
+        if not cache_valid:
+            if build.exists():
+                shutil.rmtree(build)
+            run(
+                ["./configure.sh", "-a", arch, "--release"],
+                cwd=source,
+            )
         targets = list(COMMON_SDK_TARGETS)
         imports = COMMON_IMPORTS
         if arch == "amd64":
@@ -205,19 +278,38 @@ def main() -> int:
             ],
             cwd=ROOT,
         )
-        run(
-            [
+        sdk_arch_output = sdk_output / arch
+        sdk_current = False
+        manifest_path = sdk_arch_output / "manifest.json"
+        if manifest_path.is_file() and not args.force:
+            try:
+                manifest = json.loads(
+                    manifest_path.read_text(encoding="utf-8")
+                )
+                sdk_current = (
+                    manifest.get("revision") == PIN
+                    and manifest.get("arch") == arch
+                )
+            except (OSError, json.JSONDecodeError):
+                sdk_current = False
+        if not sdk_current:
+            export_args = [
                 sys.executable,
                 str(ROOT / "tools/export-libernt-sdk.py"),
                 "--build-dir",
                 str(build),
                 "--output",
-                str(sdk_output / arch),
-            ],
-            cwd=ROOT,
-        )
+                str(sdk_arch_output),
+            ]
+            if sdk_arch_output.exists():
+                export_args.append("--force")
+            run(export_args, cwd=ROOT)
+        else:
+            print(f"reused LiberNT SDK {PIN} ({arch}) at {sdk_arch_output}")
 
-    print(f"prepared clean LiberNT SDKs under {sdk_output}")
+    print(
+        f"prepared clean LiberNT SDK cache {PIN} under {sdk_output}"
+    )
     return 0
 
 

@@ -145,13 +145,6 @@ def main() -> int:
     manifest_path = components_root / "manifest.json"
     if not manifest_path.is_file():
         parser.error(f"missing component manifest: {manifest_path}")
-    if output.exists():
-        if not args.force:
-            parser.error(f"refusing to reuse output directory: {output}")
-        if output in {Path("/"), Path.home(), ROOT}:
-            raise RuntimeError(f"unsafe package output: {output}")
-        shutil.rmtree(output)
-    output.mkdir(parents=True)
 
     source_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     records = {
@@ -159,6 +152,7 @@ def main() -> int:
         for component in source_manifest["components"]
     }
     files = []
+    operations: list[tuple[Path, Path]] = []
     for component_id, architecture, artifact_name, package_name in REQUIRED:
         component = records.get((component_id, architecture))
         if component is None:
@@ -210,13 +204,11 @@ def main() -> int:
                 "PE machine metadata"
             )
         verify_pe(source, component_id, architecture)
-        destination = output / package_name
-        shutil.copy2(source, destination)
         packaged_file = {
             "component": component_id,
             "arch": architecture,
             "source": package_name,
-            "sha256": sha256(destination),
+            "sha256": sha256(source),
             "installed_name": artifact_name,
         }
         if component_id == "ps4gpu":
@@ -225,34 +217,33 @@ def main() -> int:
                 "wdk_displib_sha256"
             ]
         files.append(packaged_file)
+        operations.append((source, Path(package_name)))
 
     inf_source = ROOT / "drivers/gpu/ps4gpu/ps4gpu.inf"
-    inf_destination = output / "ps4gpu.inf"
-    shutil.copy2(inf_source, inf_destination)
     files.append(
         {
             "component": "ps4gpu",
             "arch": "amd64",
             "source": "ps4gpu.inf",
-            "sha256": sha256(inf_destination),
+            "sha256": sha256(inf_source),
         }
     )
+    operations.append((inf_source, Path("ps4gpu.inf")))
 
     catalog_present = args.catalog is not None
     if args.catalog is not None:
         catalog = args.catalog.resolve()
         if not catalog.is_file() or catalog.name.lower() != "ps4gpu.cat":
             raise RuntimeError("--catalog must name an existing ps4gpu.cat")
-        destination = output / "ps4gpu.cat"
-        shutil.copy2(catalog, destination)
         files.append(
             {
                 "component": "ps4gpu",
                 "arch": "amd64",
                 "source": "ps4gpu.cat",
-                "sha256": sha256(destination),
+                "sha256": sha256(catalog),
             }
         )
+        operations.append((catalog, Path("ps4gpu.cat")))
 
     payload = {
         "format": 1,
@@ -261,6 +252,56 @@ def main() -> int:
         "catalog_present": catalog_present,
         "files": files,
     }
+
+    def package_current() -> bool:
+        if not output.is_dir():
+            return False
+        existing_manifest = output / "manifest.json"
+        if not existing_manifest.is_file():
+            return False
+        try:
+            existing = json.loads(
+                existing_manifest.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            return False
+        if existing != payload:
+            return False
+        desired_files = {
+            "manifest.json",
+            *(str(record["source"]) for record in files),
+        }
+        actual_files = {
+            path.relative_to(output).as_posix()
+            for path in output.rglob("*")
+            if path.is_file()
+        }
+        if actual_files != desired_files:
+            return False
+        for record in files:
+            destination = output / str(record["source"])
+            if not destination.is_file():
+                return False
+            if sha256(destination) != record["sha256"]:
+                return False
+        return True
+
+    if output.exists():
+        if package_current():
+            print(
+                f"reused unchanged PS4 GPU driver package at {output}"
+            )
+            return 0
+        if not args.force:
+            parser.error(f"refusing to reuse stale output directory: {output}")
+        if output in {Path("/"), Path.home(), ROOT}:
+            raise RuntimeError(f"unsafe package output: {output}")
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+
+    for source, destination_relative in operations:
+        destination = output / destination_relative
+        shutil.copy2(source, destination)
     (output / "manifest.json").write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",

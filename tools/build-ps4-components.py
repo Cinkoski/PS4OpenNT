@@ -15,6 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "package/components.json"
+PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
+    encoding="ascii"
+).strip()
 
 
 def sha256(path: Path) -> str:
@@ -38,6 +41,26 @@ def pe_machine(path: Path, arch: str) -> str:
     if f"file format {expected}" not in headers:
         raise RuntimeError(f"{path} is not a {arch} PE image")
     return expected
+
+
+def build_key(
+    component: dict[str, object],
+    arch: str,
+    sdk: Path,
+    wdk_displib: Path | None,
+    configure_extra: list[str],
+) -> dict[str, object]:
+    sdk_manifest = sdk / "manifest.json"
+    key: dict[str, object] = {
+        "component": component["id"],
+        "source": component["source"],
+        "arch": arch,
+        "sdk_manifest_sha256": sha256(sdk_manifest),
+        "cmake": configure_extra,
+    }
+    if wdk_displib is not None:
+        key["wdk_displib_sha256"] = sha256(wdk_displib)
+    return key
 
 
 def main() -> int:
@@ -98,6 +121,14 @@ def main() -> int:
             sdk = sdk_root / arch
             if not (sdk / "manifest.json").is_file():
                 raise RuntimeError(f"missing {arch} SDK: {sdk}")
+            sdk_manifest = json.loads(
+                (sdk / "manifest.json").read_text(encoding="utf-8")
+            )
+            if sdk_manifest.get("revision") != PIN:
+                raise RuntimeError(
+                    f"{sdk} is for LiberNT revision "
+                    f"{sdk_manifest.get('revision')}, expected {PIN}"
+                )
             build = output_root / f"{component_id}-{arch}"
             configure = [
                 "cmake",
@@ -111,28 +142,52 @@ def main() -> int:
                 f"-DLIBERNT_SDK_ROOT={sdk}",
                 "-DCMAKE_BUILD_TYPE=Release",
             ]
+            configure_extra = list(component.get("cmake", []))
             if args.fresh:
                 configure.insert(1, "--fresh")
-            configure.extend(component.get("cmake", []))
+            configure.extend(configure_extra)
             if component_id == "ps4gpu" and wdk_displib is not None:
-                configure.extend(
-                    (
-                        "-DPS4GPU_USE_WDK_DISPLIB=ON",
-                        f"-DPS4GPU_WDK_DISPLIB={wdk_displib}",
-                    )
-                )
+                wdk_extra = [
+                    "-DPS4GPU_USE_WDK_DISPLIB=ON",
+                    f"-DPS4GPU_WDK_DISPLIB={wdk_displib}",
+                ]
+                configure_extra.extend(wdk_extra)
+                configure.extend(wdk_extra)
             elif component_id == "ps4gpu":
-                configure.extend(
-                    (
-                        "-DPS4GPU_USE_WDK_DISPLIB=OFF",
-                        "-DPS4GPU_WDK_DISPLIB=",
+                wdk_extra = [
+                    "-DPS4GPU_USE_WDK_DISPLIB=OFF",
+                    "-DPS4GPU_WDK_DISPLIB=",
+                ]
+                configure_extra.extend(wdk_extra)
+                configure.extend(wdk_extra)
+            key_path = build / ".ps4opennt-build.json"
+            key = build_key(
+                component,
+                arch,
+                sdk,
+                wdk_displib if component_id == "ps4gpu" else None,
+                configure_extra,
+            )
+            configure_current = False
+            if (build / "CMakeCache.txt").is_file() and key_path.is_file():
+                try:
+                    configure_current = (
+                        json.loads(
+                            key_path.read_text(encoding="utf-8")
+                        ) == key
                     )
-                )
-            subprocess.run(configure, cwd=ROOT, check=True)
+                except (OSError, json.JSONDecodeError):
+                    configure_current = False
+            if args.fresh or not configure_current:
+                subprocess.run(configure, cwd=ROOT, check=True)
             subprocess.run(
                 ["cmake", "--build", str(build), "--parallel", str(args.jobs)],
                 cwd=ROOT,
                 check=True,
+            )
+            key_path.write_text(
+                json.dumps(key, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
             )
             artifacts: list[dict[str, str]] = []
             for name in component["artifacts"]:

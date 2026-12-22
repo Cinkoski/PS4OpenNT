@@ -38,17 +38,11 @@ def main() -> int:
     manifest_path = components_root / "manifest.json"
     if not manifest_path.is_file():
         parser.error(f"missing component manifest: {manifest_path}")
-    if output.exists():
-        if not args.force:
-            parser.error(f"refusing to reuse output directory: {output}")
-        if output == Path("/") or output == Path.home() or output == ROOT:
-            raise RuntimeError(f"unsafe package output: {output}")
-        shutil.rmtree(output)
-    output.mkdir(parents=True)
-
     source_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files: list[dict[str, object]] = []
+
+    operations: list[tuple[Path, Path, dict[str, object]]] = []
     destinations: dict[str, str] = {}
+    files: list[dict[str, object]] = []
     for component in source_manifest["components"]:
         install = component.get("install")
         for artifact in component["artifacts"]:
@@ -65,17 +59,14 @@ def main() -> int:
                     f"artifact collision at {key}: {previous} and {component['id']}"
                 )
             destinations[key] = component["id"]
-            destination = output / destination_relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-            files.append(
-                {
-                    "component": component["id"],
-                    "arch": component["arch"],
-                    "path": key,
-                    "sha256": sha256(destination),
-                }
-            )
+            record = {
+                "component": component["id"],
+                "arch": component["arch"],
+                "path": key,
+                "sha256": sha256(source),
+            }
+            files.append(record)
+            operations.append((source, destination_relative, record))
         inf = component.get("inf")
         if inf and install:
             source_inf = ROOT / inf
@@ -84,24 +75,74 @@ def main() -> int:
             previous = destinations.get(key)
             if previous is not None and previous != component["id"]:
                 raise RuntimeError(f"INF collision at {key}")
-            destination = output / destination_relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_inf, destination)
-            destinations[key] = component["id"]
-            files.append(
-                {
-                    "component": component["id"],
-                    "arch": component["arch"],
-                    "path": key,
-                    "sha256": sha256(destination),
-                }
-            )
+            destination_key = key
+            destinations[destination_key] = component["id"]
+            record = {
+                "component": component["id"],
+                "arch": component["arch"],
+                "path": key,
+                "sha256": sha256(source_inf),
+            }
+            files.append(record)
+            operations.append((source_inf, destination_relative, record))
 
     package_manifest = {
         "format": 1,
         "files": files,
         "component_manifest_sha256": sha256(manifest_path),
     }
+
+    def package_current() -> bool:
+        if not output.is_dir():
+            return False
+        existing_manifest = output / "manifest.json"
+        if not existing_manifest.is_file():
+            return False
+        try:
+            existing = json.loads(
+                existing_manifest.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            return False
+        if existing != package_manifest:
+            return False
+        desired_files = {
+            "manifest.json",
+            *(record["path"] for record in files),
+        }
+        actual_files = {
+            path.relative_to(output).as_posix()
+            for path in output.rglob("*")
+            if path.is_file()
+        }
+        if actual_files != desired_files:
+            return False
+        for record in files:
+            destination = output / str(record["path"])
+            if not destination.is_file():
+                return False
+            if sha256(destination) != record["sha256"]:
+                return False
+        return True
+
+    if output.exists():
+        if not args.force:
+            if package_current():
+                print(f"reused unchanged package at {output}")
+                return 0
+            parser.error(f"refusing to reuse stale output directory: {output}")
+        if package_current():
+            print(f"reused unchanged package at {output}")
+            return 0
+        if output in {Path("/"), Path.home(), ROOT}:
+            raise RuntimeError(f"unsafe package output: {output}")
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+
+    for source, destination_relative, _record in operations:
+        destination = output / destination_relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
     (output / "manifest.json").write_text(
         json.dumps(package_manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
