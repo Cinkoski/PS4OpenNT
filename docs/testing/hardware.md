@@ -22,6 +22,29 @@ Use `net`, `boot-log`, `gpu-log`, `d3d9-log`, `vsync`, and `gpustats` as support
 
 After a warmboot, collect fresh boot/UART and GPU logs, verify actually loaded file hashes, and run the agreed probe. A console image mismatch, missing trust catalog entry or wrong architecture is a failed activation even if SSH starts.
 
+## Live driver update
+
+For a driver-only release, use the combined live-update action:
+
+```sh
+python3 tests/hardware/ps4-lan/deploy-live-system.py update \
+  --console <console-ipv4> \
+  --recovery <recovery-directory> \
+  --approve <manifest-sha256> \
+  --bundle <approved-bundle> \
+  --helper <ps4liveupdate-exe> \
+  --reboot
+```
+
+The action stages, queues all changed files, temporarily binds boot-start
+service `ImagePath` values to the staged files, issues one warmboot, verifies
+the disk hashes, and restores the original service paths after reconnect. It
+does not require a second warmboot for normal driver/UMD updates.
+
+The live action refuses any changed FAT boot file or SSD kernel/HAL image.
+Those boot-critical changes still require the offline `deploy-system.py`
+procedure and separate media approval.
+
 ## Warmboot gate
 
 `build-usbimg.sh` adds the stub's `warmboot` command-line option unless it is
