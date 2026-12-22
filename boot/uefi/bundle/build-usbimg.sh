@@ -10,6 +10,9 @@
 #                + free space (default 1024 MiB; safely expandable to full USB capacity)
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+
 WIM="" OUT="" FATTEN="" NTFSIMG="" MKDISKIMG="" SECURITY="" HAL="" DRVDB="" QEMUTEST=""
 NATIVE_DRVDB=0
 BZIMAGE="" INITRAMFS="" INITRAMFS_DBG="" CMDLINE="" EFI_ROOT=""
@@ -121,73 +124,27 @@ echo "usbimg: populating FAT32 boot partition..."
 "$FATTEN" "$fatpart" -addfiles "$fatlist" > /dev/null
 
 # ---- Partition 2: persistent NTFS LiberNT partition ----
-echo "usbimg: extracting image 2 from $WIM..."
-wimlib-imagex extract "$WIM" 2 --dest-dir="$stage" --no-acls > /dev/null
-
-# Overlay PS4 HAL, drivers, user-mode binaries, INFs, and firmware.
-install -D -m 644 "$HAL" "$stage/Windows/system32/hal.dll"
-for f in $SYS_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/system32/drivers/$(basename "$f")"
-done
-if [ -n "$QEMUTEST" ]; then
-    install -D -m 644 "$QEMUTEST" "$stage/Windows/system32/drivers/pci.sys"
-fi
-for f in $BIN_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/system32/$(basename "$f")"
-done
-for f in $BIN32_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/SysWOW64/$(basename "$f")"
-done
-for f in $INF_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/inf/$(basename "$f")"
-done
-for f in $MT7668_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/system32/drivers/mediatek/$(basename "$f")"
-done
-for f in $AMDGPU_LIST; do
-    install -D -m 644 "$f" "$stage/Windows/system32/drivers/amdgpu/$(basename "$f")"
-done
-
-# Patch DriverDatabase in system hive so BasicDisplay does not claim PS4 GPU before ps4gpu.inf.
-if [ "$NATIVE_DRVDB" -eq 0 ]; then
-    hivexsh -w "$stage/Windows/system32/config/system" < "$DRVDB"
-fi
-
-part_mb=$(python3 - "$stage" "$ntfslist" "$FREE_MB" <<'PY'
-import os, sys
-
-stage = os.path.abspath(sys.argv[1])
-flist = sys.argv[2]
-free_mb = int(sys.argv[3])
-cluster = 8 * 512  # 4 KiB clusters
-
-entries = []
-dirs = set()
-total_bytes = 0
-
-for root, subdirs, files in os.walk(stage):
-    subdirs.sort()
-    files.sort()
-    rel_root = os.path.relpath(root, stage).replace(os.sep, "/")
-    if rel_root != ".":
-        dirs.add(rel_root)
-    if not subdirs and not files and rel_root != ".":
-        entries.append((rel_root, root))
-    for fn in files:
-        full = os.path.join(root, fn)
-        rel = fn if rel_root == "." else f"{rel_root}/{fn}"
-        sz = os.path.getsize(full)
-        total_bytes += ((sz + cluster - 1) // cluster) * cluster + 1024
-        entries.append((rel, full))
-
-with open(flist, "w", encoding="utf-8") as out:
-    for rel, src in entries:
-        out.write(f"{rel}={src}\n")
-
-mb = (total_bytes + len(dirs) * 8192) // (1024 * 1024) + 64 + free_mb
-print(mb)
-PY
+overlay_args=(
+    --wim "$WIM"
+    --stage "$stage"
+    --hal "$HAL"
+    --qemutest "$QEMUTEST"
+    --sys "$SYS_LIST"
+    --bin "$BIN_LIST"
+    --bin32 "$BIN32_LIST"
+    --inf "$INF_LIST"
+    --mt7668 "$MT7668_LIST"
+    --amdgpu "$AMDGPU_LIST"
 )
+if [[ "$NATIVE_DRVDB" -eq 1 ]]; then
+    overlay_args+=(--native-drvdb)
+else
+    overlay_args+=(--drvdb "$DRVDB")
+fi
+"$SCRIPT_DIR/stage-wim-overlay.sh" "${overlay_args[@]}"
+
+part_mb=$(python3 "$REPO_ROOT/tools/calculate-ntfs-image-size.py" \
+    "$stage" "$ntfslist" "$FREE_MB")
 
 sectors=$((part_mb * 2048))
 echo "usbimg: formatting ${part_mb} MiB NTFS partition (${FREE_MB} MiB free, start sector $PART2_START)..."
