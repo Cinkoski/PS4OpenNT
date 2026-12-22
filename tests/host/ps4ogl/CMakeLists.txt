@@ -8,6 +8,20 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gl3_source}")
 file(READ "${gl3_source}" gl3)
 string(REPLACE "\r\n" "\n" gl3 "${gl3}")
 
+set(glsl_gcn_dir "${REACTOS_HOST_SOURCE_ROOT}/dll/opengl/ps4ogl")
+add_executable(ps4ogl_glsl_gcn_semantics_test
+    glsl-gcn-semantics-test.c
+    ../ps4d3d11/gcn2-semantic-vm.c
+    "${glsl_gcn_dir}/glsl_gcn_parse.c"
+    "${glsl_gcn_dir}/glsl_gcn_codegen.c")
+target_include_directories(ps4ogl_glsl_gcn_semantics_test PRIVATE
+    "${glsl_gcn_dir}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ps4d3d11")
+target_compile_features(ps4ogl_glsl_gcn_semantics_test PRIVATE c_std_99)
+target_link_libraries(ps4ogl_glsl_gcn_semantics_test PRIVATE m)
+add_test(NAME ps4ogl.glsl_gcn_semantics
+    COMMAND ps4ogl_glsl_gcn_semantics_test)
+
 function(ps4ogl_extract_function source name declaration result)
     string(FIND "${${source}}" "\n${declaration}\n${name}(" start)
     if(start LESS 0)

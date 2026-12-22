@@ -11,7 +11,9 @@
  *   3. Disassembles every emitted VS and PS instruction with an independent
  *      GCN 1.1 (CIK) decoder and re-assembles the output with
  *      `/usr/bin/llvm-mc -triple=amdgcn-- -mcpu=bonaire -filetype=obj`,
- *      asserting 100% byte-for-byte identity of the ELF `.text` section.
+ *      checking byte-for-byte identity for the ELF `.text` exercised here.
+ *      This is an encoding check; shader semantics are executed by the host
+ *      tests/host/ps4ogl/glsl-gcn-semantics-test.c suite.
  *   4. Validates CIK ABI invariants (VS v0+s10, s11+v3 instancing, exp pos0 done,
  *      PS m0=s16, WQM before v_interp_*, EXEC restore before MRT/MRTZ export,
  *      branch target alignment, register bounds, descriptor alignment).
