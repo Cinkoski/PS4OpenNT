@@ -65,3 +65,7 @@ python3 -m unittest -v \
 
 The deployment tests use temporary directories and mocked devices. They do not write a real disk.
 
+For an approved one-warmboot driver update, use
+`deploy-live-system.py update --reboot`; kernel, HAL or FAT boot changes are
+refused by that path and remain offline deployment cases.
+

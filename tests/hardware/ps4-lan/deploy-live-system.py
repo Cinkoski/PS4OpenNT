@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and activate an approved LiberNT system update through SSH."""
+"""Stage and activate an approved LiberNT update through SSH in one warmboot."""
 
 import argparse
 import hashlib
@@ -42,9 +42,18 @@ def quote_cmd(path):
 
 def normalize_service_image_path(path):
     path = path.strip()
-    if path.lower().startswith("\\systemroot\\"):
+    lower = path.lower()
+    if lower.startswith("\\systemroot\\"):
         path = "C:\\Windows" + path[len("\\systemroot"):]
-    elif path.lower().startswith("system32\\"):
+    elif lower.startswith("systemroot\\"):
+        path = "C:\\Windows\\" + path[len("systemroot\\"):]
+    elif lower.startswith("\\??\\"):
+        path = path[len("\\??\\"):]
+    elif lower.startswith("%systemroot%\\"):
+        path = "C:\\Windows\\" + path[len("%systemroot%\\"):]
+    elif lower.startswith("%windir%\\"):
+        path = "C:\\Windows\\" + path[len("%windir%\\"):]
+    elif lower.startswith("system32\\"):
         path = "C:\\Windows\\" + path
     return path
 
@@ -70,6 +79,8 @@ class LiveDeployment:
             "fat": r"D:\LiberNTLiveDeploy-" + self.approved[:20],
         }
         self.path_overrides = {}
+        self.service_registry = {}
+        self.shadowed_services = []
 
     def remote_cmd(self, command, *, timeout=90):
         result = subprocess.run([*self.ssh, command], text=True,
@@ -122,6 +133,11 @@ class LiveDeployment:
                 "Staging did not finish")
         paths = self.recovery / "service-paths.json"
         self.path_overrides = json.loads(paths.read_text()) if paths.exists() else {}
+        registry = self.recovery / "service-registry.json"
+        self.service_registry = json.loads(registry.read_text()) if registry.exists() else {}
+        require(isinstance(self.path_overrides, dict)
+                and isinstance(self.service_registry, dict),
+                "Invalid live deployment service state")
         manifest = self.manifest()
         require(hashlib.sha256((self.recovery / "manifest.json").read_bytes()).hexdigest()
                 == self.approved, "Recovery manifest approval changed")
@@ -252,7 +268,7 @@ class LiveDeployment:
         self.check_help()
         self.check_volumes(manifest)
         self.recovery.mkdir(parents=True, mode=0o700)
-        self.load_service_paths()
+        self.load_service_paths(manifest)
         (self.recovery / "manifest.json").write_bytes(raw)
         self.snapshot(manifest)
         self.check_bundle_catalog(bundle, manifest)
@@ -264,9 +280,18 @@ class LiveDeployment:
         require("Windows cmd.exe (shell and exec) and SFTP" in output,
                 "PS4 does not advertise full shell/SFTP access")
 
-    def load_service_paths(self):
+    def load_service_paths(self, manifest=None):
         overrides = {}
-        for service in ("ps4gpu", "dxgkrnl", "dxgmms2"):
+        registry = {}
+        services = {"ps4gpu", "dxgkrnl", "dxgmms2"}
+        if manifest is not None:
+            for item in self.entries(manifest):
+                if item["before"] == item["after"] or item["volume"] != "ssd":
+                    continue
+                path = PureWindowsPath(item["path"])
+                if path.suffix.lower() == ".sys":
+                    services.add(path.stem.lower())
+        for service in sorted(services):
             result = subprocess.run(
                 [*self.ssh,
                  f'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Services\\{service}" '
@@ -275,16 +300,78 @@ class LiveDeployment:
                 timeout=30)
             if result.returncode != 0:
                 continue
-            match = re.search(r"ImagePath\s+REG_\w+\s+(.+?)\s*$",
+            match = re.search(r"ImagePath\s+(REG_[A-Z0-9_]+)\s+(.+?)\s*$",
                               result.stdout, re.M | re.I)
             if not match:
                 continue
-            path = normalize_service_image_path(match.group(1))
+            type_name = match.group(1).upper()
+            raw_value = match.group(2).strip()
+            require(type_name in ("REG_SZ", "REG_EXPAND_SZ"),
+                    f"Unsupported ImagePath type for {service}: {type_name}")
+            normalized = normalize_service_image_path(raw_value)
+            for item in manifest["files"] if manifest is not None else []:
+                item_path = PureWindowsPath(item["path"])
+                if item_path.stem.lower() == service:
+                    overrides[item["path"].replace("\\", "/").lower()] = normalized
             key = f"windows/system32/drivers/{service}.sys"
-            overrides[key] = path
+            overrides.setdefault(key, normalized)
+            registry[service] = {
+                "type": type_name,
+                "value": raw_value,
+                "normalized": normalized,
+            }
         self.path_overrides = overrides
+        self.service_registry = registry
         self.recovery.joinpath("service-paths.json").write_text(
             json.dumps(overrides, sort_keys=True, indent=2))
+        self.recovery.joinpath("service-registry.json").write_text(
+            json.dumps(registry, sort_keys=True, indent=2))
+
+    def check_single_reboot(self, manifest):
+        boot_critical = set()
+        for item in self.entries(manifest):
+            if item["before"] == item["after"]:
+                continue
+            path = item["path"].replace("\\", "/").lower()
+            if item["volume"] == "fat":
+                boot_critical.add(path)
+                continue
+            if path in (
+                    "windows/system32/ntoskrnl.exe",
+                    "windows/system32/ntkrnlpa.exe",
+                    "windows/system32/ntkrnlmp.exe",
+                    "windows/system32/hal.dll"):
+                boot_critical.add(path)
+        require(not boot_critical,
+                "Single warmboot cannot activate boot-critical files; "
+                "use the offline deployment procedure: "
+                + ", ".join(sorted(boot_critical)))
+
+    def prepare_shadow_services(self, pairs):
+        self.shadowed_services = []
+        for item, source, _destination in pairs:
+            stem = PureWindowsPath(item["path"]).stem.lower()
+            state = self.service_registry.get(stem)
+            if state is None:
+                continue
+            key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{stem}"
+            command = (
+                f'reg add "{key}" /v ImagePath /t {state["type"]} '
+                f"/d {quote_cmd(source)} /f /reg:64")
+            self.remote_cmd(command)
+            self.shadowed_services.append(stem)
+
+    def restore_shadow_services(self):
+        for stem in reversed(self.shadowed_services):
+            state = self.service_registry.get(stem)
+            require(state is not None,
+                    f"Missing original ImagePath state for {stem}")
+            key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{stem}"
+            command = (
+                f'reg add "{key}" /v ImagePath /t {state["type"]} '
+                f"/d {quote_cmd(state['value'])} /f /reg:64")
+            self.remote_cmd(command)
+        self.shadowed_services = []
 
     def check_warmboot(self):
         output = self.remote_cmd("ps4ctl warmboot status")
@@ -335,6 +422,8 @@ class LiveDeployment:
 
     def activate(self, reboot=False):
         manifest = self.check_recovery()
+        if reboot:
+            self.check_single_reboot(manifest)
         self.remote_hashes(manifest, "before")
         try:
             boot_log = self.remote_cmd("boot-log", timeout=180)
@@ -351,11 +440,22 @@ class LiveDeployment:
                 f"Remote queue did not report all replacements:\n{output}")
         if not reboot:
             return
-        self.warmboot()
-        self.remote_hashes(manifest, "after")
-        # Boot-start drivers and ntoskrnl are opened before Session Manager
-        # consumes PendingFileRenameOperations; load the already-swapped set.
-        self.warmboot()
+        pairs = [
+            (item, self.remote_stage_path(item), self.drive(item, None))
+            for item in self.entries(manifest)
+            if item["before"] != item["after"]
+        ]
+        try:
+            self.prepare_shadow_services(pairs)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            self.restore_shadow_services()
+            raise
+        try:
+            self.warmboot()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            self.restore_shadow_services()
+            raise
+        self.restore_shadow_services()
         self.remote_hashes(manifest, "after")
 
     def verify(self):
@@ -364,10 +464,13 @@ class LiveDeployment:
 
     def rollback(self, reboot=False):
         manifest = self.check_recovery()
+        if reboot:
+            self.check_single_reboot(manifest)
         rollback_root = r"C:\PS4-Tests\LiberNTLiveDeploy-rollback-" + self.approved[:20]
         mkdirs = {rollback_root}
         uploads = []
         pairs = []
+        shadow_pairs = []
         for item in self.entries(manifest):
             if item["before"] == item["after"]:
                 continue
@@ -379,6 +482,7 @@ class LiveDeployment:
             uploads.append(f"put {quote_sftp(self.before_local(item))} "
                            f"{quote_sftp(self.sftp_path(source))}")
             pairs.append(f"{source}\t{self.drive(item, None)}")
+            shadow_pairs.append((item, source, self.drive(item, None)))
         self.remote_cmd(" && ".join("mkdir " + quote_cmd(path)
                                     for path in sorted(mkdirs, key=len)))
         pair_file = self.recovery / "rollback-pairs.txt"
@@ -395,15 +499,24 @@ class LiveDeployment:
         require(f"QUEUE_READY entries={len(pairs)}" in output,
                 f"Rollback queue failed:\n{output}")
         if reboot:
-            self.warmboot()
-            self.remote_hashes(manifest, "before")
-            self.warmboot()
+            try:
+                self.prepare_shadow_services(shadow_pairs)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                self.restore_shadow_services()
+                raise
+            try:
+                self.warmboot()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                self.restore_shadow_services()
+                raise
+            self.restore_shadow_services()
             self.remote_hashes(manifest, "before")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("stage", "activate", "verify", "rollback"))
+    parser.add_argument("action",
+                        choices=("stage", "update", "activate", "verify", "rollback"))
     parser.add_argument("--console", required=True, help="PS4 IPv4 address")
     parser.add_argument("--ssh-config", type=Path,
                         default=Path("~/.ssh/ps4-libernt/build-config").expanduser())
@@ -413,12 +526,18 @@ def main():
     parser.add_argument("--helper", type=Path, required=True)
     parser.add_argument("--reboot", action="store_true")
     args = parser.parse_args()
-    require((args.action == "stage") == (args.bundle is not None),
-            "--bundle is required only for stage")
+    require((args.action in ("stage", "update")) == (args.bundle is not None),
+            "--bundle is required only for stage and update")
+    require(args.action != "update" or args.reboot,
+            "--reboot is required for update")
     require(OFFLINE.digest(args.approve), "Expected a lowercase SHA-256 approval")
     deployment = LiveDeployment(args)
     if args.action == "stage":
         deployment.stage(args.bundle)
+    elif args.action == "update":
+        deployment.stage(args.bundle)
+        deployment.activate(reboot=True)
+        deployment.verify()
     else:
         getattr(deployment, args.action)(args.reboot) if args.action in (
             "activate", "rollback") else getattr(deployment, args.action)()

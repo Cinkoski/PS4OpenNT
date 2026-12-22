@@ -52,6 +52,14 @@ class LiveDeploymentTest(unittest.TestCase):
                 DEPLOY.normalize_service_image_path(
                     r"\SystemRoot\system32\drivers\dxgmms2.sys"),
                 r"C:\Windows\system32\drivers\dxgmms2.sys")
+            self.assertEqual(
+                DEPLOY.normalize_service_image_path(
+                    r"\??\C:\Windows\system32\drivers\ps4gpu.sys"),
+                r"C:\Windows\system32\drivers\ps4gpu.sys")
+            self.assertEqual(
+                DEPLOY.normalize_service_image_path(
+                    r"%SystemRoot%\system32\drivers\dxgkrnl.sys"),
+                r"C:\Windows\system32\drivers\dxgkrnl.sys")
 
     def test_remote_hashes_require_complete_exact_report(self):
         manifest = {"files": [
@@ -110,6 +118,105 @@ class LiveDeploymentTest(unittest.TestCase):
             deployment.activate()
             self.assertIn("boot-log unavailable", (
                 recovery / "boot-before.log").read_text())
+
+    def test_activate_reboots_once_and_restores_shadow_service(self):
+        manifest = {"files": [
+            {"volume": "ssd", "path": "Windows/System32/drivers/ps4gpu.sys",
+             "before": "1" * 64, "after": "2" * 64},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = Path(directory) / "recovery"
+            recovery.mkdir()
+            deployment = self.deployment(recovery)
+            deployment.check_recovery = lambda: manifest
+            deployment.remote_hashes = lambda *_args, **_kwargs: {}
+            deployment.service_registry = {
+                "ps4gpu": {
+                    "type": "REG_EXPAND_SZ",
+                    "value": r"\SystemRoot\system32\drivers\ps4gpu.sys",
+                    "normalized": r"C:\Windows\system32\drivers\ps4gpu.sys",
+                },
+            }
+            warmboot_calls = []
+            deployment.warmboot = lambda: warmboot_calls.append(True)
+            commands = []
+
+            def remote_cmd(command, **_kwargs):
+                commands.append(command)
+                if command == "boot-log":
+                    raise ValueError("missing lastboot.log")
+                if command == "gpu-log":
+                    return "GPU_OK\n"
+                if "ps4liveupdate.exe queue" in command:
+                    return "QUEUE_READY entries=1\n"
+                if command.startswith("reg add"):
+                    return "The operation completed successfully.\n"
+                raise AssertionError(command)
+
+            deployment.remote_cmd = remote_cmd
+            deployment.activate(reboot=True)
+            self.assertEqual(warmboot_calls, [True])
+            self.assertTrue(any(
+                r"LiberNTLiveDeploy-" in command and "ps4gpu" in command
+                for command in commands))
+            self.assertTrue(any(
+                r"\SystemRoot\system32\drivers\ps4gpu.sys" in command
+                for command in commands))
+            self.assertEqual(deployment.shadowed_services, [])
+
+    def test_activate_reboot_blocks_boot_critical_files(self):
+        manifest = {"files": [
+            {"volume": "ssd", "path": "Windows/System32/ntoskrnl.exe",
+             "before": "1" * 64, "after": "2" * 64},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = Path(directory) / "recovery"
+            recovery.mkdir()
+            deployment = self.deployment(recovery)
+            deployment.check_recovery = lambda: manifest
+            with self.assertRaisesRegex(
+                    ValueError, "boot-critical|offline deployment"):
+                deployment.activate(reboot=True)
+
+    def test_rollback_reboots_once_and_restores_shadow_service(self):
+        manifest = {"files": [
+            {"volume": "ssd", "path": "Windows/System32/drivers/ps4gpu.sys",
+             "before": "1" * 64, "after": "2" * 64},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = Path(directory) / "recovery"
+            recovery.mkdir()
+            deployment = self.deployment(recovery)
+            deployment.check_recovery = lambda: manifest
+            deployment.remote_hashes = lambda *_args, **_kwargs: {}
+            deployment.sftp_batch = lambda *_args, **_kwargs: ""
+            deployment.service_registry = {
+                "ps4gpu": {
+                    "type": "REG_EXPAND_SZ",
+                    "value": r"\SystemRoot\system32\drivers\ps4gpu.sys",
+                    "normalized": r"C:\Windows\system32\drivers\ps4gpu.sys",
+                },
+            }
+            warmboot_calls = []
+            deployment.warmboot = lambda: warmboot_calls.append(True)
+            commands = []
+
+            def remote_cmd(command, **_kwargs):
+                commands.append(command)
+                if "ps4liveupdate.exe queue" in command:
+                    return "QUEUE_READY entries=1\n"
+                if command.startswith("reg add"):
+                    return "The operation completed successfully.\n"
+                if "mkdir " in command:
+                    return ""
+                raise AssertionError(command)
+
+            deployment.remote_cmd = remote_cmd
+            deployment.rollback(reboot=True)
+            self.assertEqual(warmboot_calls, [True])
+            self.assertTrue(any(
+                r"LiberNTLiveDeploy-rollback-" in command
+                for command in commands))
 
     def test_wait_for_ssh_bounds_hung_attempts(self):
         with tempfile.TemporaryDirectory() as directory:
