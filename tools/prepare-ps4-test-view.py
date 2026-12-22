@@ -84,6 +84,7 @@ def main() -> int:
         "ps4gpu-driver-package-test.py",
         "ps4gpu-dto-test.py",
         "ps4gpu-hpd-test.py",
+        "build-tools-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
     replace_with_link(

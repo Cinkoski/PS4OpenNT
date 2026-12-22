@@ -16,7 +16,7 @@ import libraries and host tools.
 ```sh
 ./tools/prepare-libernt-sdk.py \
   --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/libernt-sdk-work" \
+  --work-dir "$PWD/out/libernt-<pinned-revision>" \
   --output "$PWD/out/libernt-sdk" \
   --arch amd64 \
   --arch i386
@@ -26,6 +26,11 @@ The resulting SDK roots are:
 
 - `out/libernt-sdk/amd64`
 - `out/libernt-sdk/i386`
+
+The default SDK work directory is `out/libernt-<pinned-revision>/`. It is a
+pin-owned build cache: the clean LiberNT checkout and configured Ninja trees
+are reused until the pinned revision changes. SDK exports are skipped when the
+existing manifest already matches the pin.
 
 Each root is self-contained. Static archives are repacked as normal archives,
 so a component link does not depend on object files left in a LiberNT build
@@ -54,6 +59,10 @@ Build the complete registered matrix:
 `package/components.json` is the source of truth for component source
 directories, architectures, artifact names, INF files and package paths.
 The output is staged under `out/package/` and does not flash or deploy.
+Component CMake/Ninja build directories are reused incrementally. CMake
+reconfiguration is skipped while the SDK/WDK binding is unchanged, and package
+restaging is skipped when every output hash and the component manifest still
+match.
 
 Build a Windows PnP driver payload separately; do not include the LiberNT
 DXGKRNL/DXGMMS2 replacements:
@@ -101,6 +110,12 @@ runtime selection is deliberately absent. Prepare that base separately:
   --work-dir "$PWD/out/residual-base"
 ```
 
+The default work directory is `out/libernt-<pinned-revision>/`. Residual
+checkouts and base images are reused when the pin, residual patch/source inputs,
+and packaged PS4 component catalog are unchanged. Component-only changes rebuild
+only the selected standalone components; they do not clone or rebuild the whole
+LiberNT base unless `--base-image` is explicitly used.
+
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.
@@ -132,6 +147,9 @@ make -C boot/uefi/ps4/uart-test
 
 Image and WIM targets consume `PS4_PACKAGE` and binaries produced by
 `LIBERNT_BUILD`; they are packaging targets, not component source builds.
+RAM and USB image builders share `boot/uefi/bundle/stage-wim-overlay.sh`. It
+caches extraction of LiberNT image 2 under `out/wim-cache/<WIM-SHA256>/` and
+copies that base into each disposable staging tree before PS4 overlays.
 
 ## Host tests
 

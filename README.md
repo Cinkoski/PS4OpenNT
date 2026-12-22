@@ -21,6 +21,11 @@ under `out/package/`; it does not flash a disk or reboot hardware. A separate,
 minimal residual patch covers only shared HAL/NTOS/runtime contracts that cannot
 be replaced by an ordinary module.
 
+LiberNT SDK/build caches are pin-keyed under `out/libernt-<revision>/`. Repeating
+the same build reuses the existing configured build and only runs changed
+Ninja/CMake targets. Component build directories and staged packages are also
+reused when their SDK and artifacts have not changed.
+
 ## Layout
 
 | Path | Purpose |

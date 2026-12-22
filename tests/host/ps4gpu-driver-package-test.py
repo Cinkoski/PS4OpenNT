@@ -119,6 +119,29 @@ with tempfile.TemporaryDirectory() as temporary:
         ["manifest.json", "ps4gpu.inf", *[item[3] for item in REQUIRED]]
     )
 
+    before_mtimes = {
+        path: path.stat().st_mtime_ns
+        for path in output.iterdir()
+        if path.is_file()
+    }
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--components-root",
+            str(components_root),
+            "--output",
+            str(output),
+        ],
+        check=True,
+    )
+    after_mtimes = {
+        path: path.stat().st_mtime_ns
+        for path in output.iterdir()
+        if path.is_file()
+    }
+    assert after_mtimes == before_mtimes
+
     inf = (output / "ps4gpu.inf").read_text()
     assert "DriverPackageType=PlugAndPlay" in inf
     assert "CatalogFile.NTamd64=ps4gpu.cat" in inf

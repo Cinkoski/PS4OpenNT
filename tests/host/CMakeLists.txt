@@ -20,6 +20,11 @@ function(ps4_add_python_test _name _script)
         "${CMAKE_CURRENT_SOURCE_DIR}/${_script}" ${ARGN})
 endfunction()
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    ps4_add_python_test(ps4.build_tools build-tools-test.py)
+endif()
+
 if(BUILD_TESTING)
     add_subdirectory(dxgkrnl)
     add_subdirectory(storport)
