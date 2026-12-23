@@ -8,7 +8,6 @@ WORK_DIR="$ROOT/out/libernt-$PIN"
 SDK_ROOT="${LIBERNT_SDK_ROOT:-$ROOT/out/libernt-sdk}"
 PREPARE_ONLY=0
 BASE_IMAGE=0
-JOBS="${JOBS:-$(nproc)}"
 ARCHES=(amd64 i386)
 
 usage() {
@@ -23,7 +22,6 @@ Options:
   --base-image         Also build the residual LiberNT base image
   --driver-only        Compatibility alias; build standalone components only
   --arch ARCH          Build amd64 or i386; repeatable (default: both)
-  --jobs N             Ninja/CMake parallelism
   -h, --help
 EOF
 }
@@ -56,10 +54,6 @@ while (($#)); do
             ;;
         --arch)
             args+=("$2")
-            shift 2
-            ;;
-        --jobs)
-            JOBS="$2"
             shift 2
             ;;
         -h|--help)
@@ -286,7 +280,6 @@ if ((missing_sdk)); then
         --libernt-source "$LIBERNT_SOURCE"
         --work-dir "$WORK_DIR/sdk-work"
         --output "$SDK_ROOT"
-        --jobs "$JOBS"
     )
     for arch in "${ARCHES[@]}"; do
         if [[ ! -f "$SDK_ROOT/$arch/manifest.json" ]] ||
@@ -300,7 +293,6 @@ fi
 component_args=(
     --sdk-root "$SDK_ROOT"
     --output-root "$WORK_DIR/components"
-    --jobs "$JOBS"
 )
 for arch in "${ARCHES[@]}"; do
     component_args+=(--arch "$arch")
@@ -362,7 +354,7 @@ PY
             ./configure.sh -a amd64 --release -DMESA_GALLIUM_FROM_SOURCE=OFF \
                 "-DPS4OPENNT_CI_SYSTEM_FILES=${CATALOG_FILE_LIST}"
         )
-        ninja -C "$TREE/output-Clang-amd64-release" -j"$JOBS" liberntimg
+        ninja -C "$TREE/output-Clang-amd64-release" liberntimg
         python3 - "$IMAGE_MARKER" "$IMAGE" "$PIN" "$RESIDUAL_FINGERPRINT" "$CATALOG_DIGEST" <<'PY'
 import hashlib
 import json

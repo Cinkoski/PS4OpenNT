@@ -105,7 +105,7 @@ A cold reboot, hardware reset, or separate boot-critical deployment requires exp
 Whole-disk deployment is destructive. Begin with a dry run:
 
 ```sh
-python3 install-usb.py /path/to/LiberNT-usb.img \
+python3 tests/hardware/ps4-lan/install-usb.py /path/to/LiberNT-usb.img \
   --disk /dev/disk/by-id/<exact-device> \
   --serial <expected-serial> \
   --dry-run

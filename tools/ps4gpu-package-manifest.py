@@ -146,6 +146,11 @@ def verify_manifest(manifest_path: Path, base: Path) -> list[str]:
     except (OSError, json.JSONDecodeError) as error:
         return [f"cannot read manifest: {error}"]
 
+    try:
+        package_root = base.resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        return [f"cannot resolve package root: {error}"]
+
     failures = []
     if manifest.get("schema") != 2 or manifest.get("target") != "PS4OpenNT":
         failures.append("manifest schema or target is unsupported")
@@ -163,7 +168,20 @@ def verify_manifest(manifest_path: Path, base: Path) -> list[str]:
                     ".." in relative.parts):
                 failures.append(f"invalid {group} path: {relative}")
                 continue
-            path = base / relative
+            path = package_root / relative
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError, ValueError) as error:
+                failures.append(
+                    f"cannot resolve {group} path {relative}: {error}"
+                )
+                continue
+            try:
+                resolved.relative_to(package_root)
+            except ValueError:
+                failures.append(f"{group} path escapes package root: {relative}")
+                continue
+            path = resolved
             if not path.is_file():
                 failures.append(f"missing {group} file: {path}")
                 continue

@@ -14,8 +14,6 @@
 #   make check-gcc    extra warning pass of the stub sources with gcc
 #   make gdb          QEMU paused with gdbstub on :1234 + gdb with stub symbols
 #   make clean
-#
-# Sources edited from Windows get CRLF; they are normalized to LF on every run.
 
 SHELL    := /bin/bash
 ISO      ?= $(HOME)/ps4-iso
@@ -28,9 +26,6 @@ TESTS    := $(abspath $(CURDIR)/../../tests/emulator)
 LIBERNT_SRC ?= $(HOME)/libernt-ps4
 LIBERNT_BUILD ?= $(LIBERNT_SRC)/output-Clang-amd64-release
 PS4_HAL ?= $(LIBERNT_BUILD)/hal/halx86/hal.dll
-
-$(shell for f in $$(git ls-files -co --exclude-standard 2>/dev/null | grep -E '\.(c|h|S|ld|sh|txt|md)$$|Makefile$$'); do \
-	grep -q $$'\r' "$$f" 2>/dev/null && sed -i 's/\r$$//' "$$f"; done)
 
 # ---------------------------------------------------------------- stub -----
 STUB_C   := $(wildcard *.c)

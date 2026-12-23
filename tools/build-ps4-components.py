@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -82,7 +81,6 @@ def main() -> int:
         action="append",
         help="build only this component id; repeatable",
     )
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument(
         "--wdk-displib",
         type=Path,
@@ -181,7 +179,7 @@ def main() -> int:
             if args.fresh or not configure_current:
                 subprocess.run(configure, cwd=ROOT, check=True)
             subprocess.run(
-                ["cmake", "--build", str(build), "--parallel", str(args.jobs)],
+                ["cmake", "--build", str(build)],
                 cwd=ROOT,
                 check=True,
             )

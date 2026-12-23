@@ -16,6 +16,6 @@ cmake -S "$TREE/submodules/host-tests" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DREACTOS_HOST_SOURCE_ROOT="$TREE"
 
-cmake --build "$BUILD" --parallel
+cmake --build "$BUILD"
 ctest --test-dir "$BUILD" --output-on-failure \
     -R '^(ps4|dxgkrnl\.|dxva2\.|storport\.storahci_transfer|usb\.(xhci_|usbport_|usbstor_|rndis_|usbccgp_))'

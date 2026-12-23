@@ -183,7 +183,6 @@ def main() -> int:
         choices=("amd64", "i386"),
         help="SDK architecture; repeat for both (default: amd64)",
     )
-    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument(
         "--force",
         action="store_true",
@@ -263,17 +262,12 @@ def main() -> int:
         if arch == "amd64":
             targets.extend(AMD64_SDK_TARGETS)
             imports += AMD64_IMPORTS
-        run(
-            ["ninja", "-C", str(build), "-j", str(args.jobs), *targets],
-            cwd=ROOT,
-        )
+        run(["ninja", "-C", str(build), *targets], cwd=ROOT)
         run(
             [
                 "ninja",
                 "-C",
                 str(build),
-                "-j",
-                str(args.jobs),
                 *import_library_targets(build, imports),
             ],
             cwd=ROOT,

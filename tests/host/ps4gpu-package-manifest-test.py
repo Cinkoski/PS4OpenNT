@@ -105,7 +105,9 @@ with tempfile.TemporaryDirectory() as directory:
         check=True,
     )
 
-    (package / "Windows/System32/ps4ogl.dll").write_bytes(b"tampered")
+    opengl = package / "Windows/System32/ps4ogl.dll"
+    original_opengl = opengl.read_bytes()
+    opengl.write_bytes(b"tampered")
     result = subprocess.run(
         [
             str(script),
@@ -120,6 +122,54 @@ with tempfile.TemporaryDirectory() as directory:
         text=True,
     )
     assert result.returncode != 0 and "mismatch" in result.stderr
+    opengl.write_bytes(original_opengl)
+
+    safe_link = package / "Windows/System32/drivers/ps4gpu-link.sys"
+    safe_link.symlink_to(package / "Windows/System32/drivers/ps4gpu.sys")
+    safe = json.loads(manifest.read_text())
+    safe["artifacts"][0]["path"] = (
+        "Windows/System32/drivers/ps4gpu-link.sys"
+    )
+    safe_manifest = root / "safe-link.json"
+    safe_manifest.write_text(json.dumps(safe))
+    subprocess.run(
+        [
+            str(script),
+            "verify",
+            "--manifest",
+            str(safe_manifest),
+            "--package-root",
+            str(package),
+        ],
+        check=True,
+    )
+
+    outside = root / "outside.sys"
+    outside.write_bytes(
+        (package / "Windows/System32/drivers/ps4gpu.sys").read_bytes()
+    )
+    escaping_link = package / "Windows/System32/drivers/ps4gpu-escape.sys"
+    escaping_link.symlink_to(outside)
+    hostile = json.loads(manifest.read_text())
+    hostile["artifacts"][0]["path"] = (
+        "Windows/System32/drivers/ps4gpu-escape.sys"
+    )
+    hostile_manifest = root / "escaping-link.json"
+    hostile_manifest.write_text(json.dumps(hostile))
+    result = subprocess.run(
+        [
+            str(script),
+            "verify",
+            "--manifest",
+            str(hostile_manifest),
+            "--package-root",
+            str(package),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert result.returncode != 0 and "escapes package root" in result.stderr
 
     hostile = json.loads(manifest.read_text())
     hostile["artifacts"][0]["path"] = "../outside.sys"
