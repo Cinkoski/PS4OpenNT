@@ -3,7 +3,7 @@
 ## Pinned dependency
 
 The integration uses LiberNT revision
-`379c37702c10fe4c26567f719a137feb33aadda4`, stored in
+`8620efc247d0258023e4676688656b8bda894d17`, stored in
 `integration/libernt/LIBERNT_REVISION`.
 
 LiberNT source is not modified for component builds. The SDK preparation step
