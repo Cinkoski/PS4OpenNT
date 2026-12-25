@@ -19,7 +19,7 @@ through ps4ogl.
 
 ## Status derived from code
 
-Paths in the tables are relative to [`dll/opengl/ps4ogl`](../../../dll/opengl/ps4ogl).
+Paths in the tables are relative to [`drivers/gpu/ps4ogl`](../../drivers/gpu/ps4ogl).
 The presence of an implementation means that there is a path to verify, not that
 all of its operations work on hardware.
 
@@ -45,7 +45,7 @@ all of its operations work on hardware.
 
 - `ps4ogl.spec` exports `Drv*`; `DrvGetProcAddress` returns WGL extensions,
   followed by GL entries from the GL3 and FBO tables. Classic `wgl*` calls are
-  handled by [`opengl32/wgl.c`](../../../dll/opengl/opengl32/wgl.c) with the ICD table
+  handled by [`opengl32/wgl.c`](https://github.com/LiberNT/libernt/blob/8620efc247d0258023e4676688656b8bda894d17/dll/opengl/opengl32/wgl.c) with the ICD table
   obtained from `DrvSetContext`.
 - `Ps4OglWglCreateContextAttribsARB` passes the version/profile to
   `DrvCreateContext` through TLS and ignores the flags/layer-plane values.
@@ -80,24 +80,24 @@ all of its operations work on hardware.
 ### Integration boundaries
 
 - **WineD3D is a client, not the ICD backend.** `adapter_gl.c` and `context_gl.c`
-  in [`dll/directx/wine/wined3d`](../../../dll/directx/wine/wined3d) create
+  in [`dll/directx/wine/wined3d`](https://github.com/LiberNT/libernt/tree/8620efc247d0258023e4676688656b8bda894d17/dll/directx/wine/wined3d) create
   a context through WGL and probe versions, extensions, and addresses. ps4ogl has
   paths tailored to its helper shaders, FFP, and blits. A correct image on
   such a path does not replace a general GL test, and a correct test shader does
   not prove compatibility with WineD3D.
 - **WDDM 3.2/KMD.** `Ps4OglCreateSharedState` opens the adapter through `ps4kmt`.
   BOs, GFX/sDMA fences, blit, and present go through this interface. For example,
-  [`Ps4KmtGfx3dProgDraw`](../../../sdk/lib/ps4kmt/ps4kmt.c) fills
+  [`Ps4KmtGfx3dProgDraw`](../../drivers/gpu/ps4kmt/ps4kmt.c) fills
   the P43D header and submits the request through an escape; this is not proof that every draw
   goes through the WDDM scheduler. The shared
-  [`ps4_wddm_3d.h`](../../../sdk/include/libernt/drivers/directx/ps4_wddm_3d.h)
+  [`ps4_wddm_3d.h`](../../sdk/include/ps4/ps4_wddm_3d.h)
   remains unchanged.
-- **WoW64.** [`dll/opengl/CMakeLists.txt`](../../../dll/opengl/CMakeLists.txt)
+- **WoW64.** [`dll/opengl/CMakeLists.txt`](https://github.com/LiberNT/libernt/blob/8620efc247d0258023e4676688656b8bda894d17/dll/opengl/CMakeLists.txt)
   builds ps4ogl for `amd64` and for a dedicated i386 child build with the
   `WOW64_I386_PS4_OPENGL` flag. `KMTQAITYPE_UMOPENGLINFO`
-  in [`d3dkmt.c`](../../../drivers/directx/dxgkrnl/d3dkmt.c) selects the
+  in [`d3dkmt.c`](../../drivers/gpu/ps4dxgkrnl/d3dkmt.c) selects the
   `OpenGLDriverName` or `OpenGLDriverNameWow` entry according to the client's bitness.
-  [`ps4gpu.inf`](../../../drivers/directx/ps4gpu/ps4gpu.inf) points to
+  [`ps4gpu.inf`](../../drivers/gpu/ps4gpu/ps4gpu.inf) points to
   `ps4ogl.dll` for both bitnesses. The build layer verifies that the i386 binary
   is built by the child, is PE `i386`, and lands in SysWOW64. A probe on the console
   of the module actually loaded is still required; the build does not
