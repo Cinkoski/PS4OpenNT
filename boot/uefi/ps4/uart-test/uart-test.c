@@ -8,7 +8,7 @@
  *   PART 3  display bring-up (as ../disp-test), by default only "base"
  *           (works on the PS4 Slim; the DP link status read through the
  *           bridge stays 0 there, so a failed link check is only a WARN:
- *           "obraz niezweryfikowany programowo"). The picture is left on
+ *           "picture not verified by software"). The picture is left on
  *           screen: full-screen colour bars + "LiberNT PS4 HDMI OK" + mode.
  *           With variants=... a list is tried, one full STAGE log each;
  *           a variant whose link the sink confirms ends the sweep
@@ -184,7 +184,7 @@ static const char *vres(const struct var *v)
         if (v->r)
             n = d_snprintf(b, sizeof(b), "FAIL at stage %d %s, err %d", v->stage, dr_stage_name(v->stage), v->err);
         else if (v->bridge && v->unverified)
-            n = d_snprintf(b, sizeof(b), "OK (obraz niezweryfikowany programowo): bridge up, link WARN, %ux%u",
+            n = d_snprintf(b, sizeof(b), "OK (picture not verified by software): bridge up, link WARN, %ux%u",
                            v->fb.width, v->fb.height);
         else if (v->bridge)
             n = d_snprintf(b, sizeof(b), "OK: link + bridge up, %ux%u", v->fb.width, v->fb.height);
@@ -371,7 +371,7 @@ static void sweep(void)
                   winner + 1, vars[winner].opts);
     else if (cand >= 0)
         rep_check("DISPLAY", REP_WARN, "variant %d [%s]: bridge up, DP link not confirmed by DPCD - picture "
-                  "expected but NOT verified by software (obraz niezweryfikowany programowo)",
+                  "expected but NOT verified by software",
                   cand + 1, vars[cand].opts);
     else if (partial >= 0)
         rep_check("DISPLAY", 0, "no variant set up the bridge; variant %d [%s] trained the link (left running)",
@@ -765,6 +765,6 @@ void uarttest_main(u8 *bp)
     con_render();
     rep_extra = variant_table;
     rep_idle(winner >= 0 ? "done: display up" : shown >= 0 && vars[shown].unverified ?
-             "done: display up (obraz niezweryfikowany programowo - check the TV)" : "done: display NOT up",
+             "done: display up (picture not verified by software - check the TV)" : "done: display NOT up",
              d_opt("noshell", 0) ? 0 : shell_poll);
 }
