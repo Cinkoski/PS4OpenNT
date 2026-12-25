@@ -1,50 +1,48 @@
 /*
- * icc_i2c.h - I2C command queue of the PS4 EMC, tunnelled through ICC
- * (command 0x10:0), as used by linux drivers/gpu/drm/amd/amdgpu/ps4_bridge.c
- * to program the DP->HDMI bridge. Built on icc_cmd() (icc.c).
+ * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Request: code(1) length(2, LE, whole request) count(1) + <count> commands,
- * each: major(1) length(1, whole command) minor(1) count(1) + <count> items.
- * Consecutive items of the same kind share one command header.
- * Reply: res1 res2 unk1 unk2 count + data; res1/res2 != 0 is an I2C error;
- * the data of a single read starts at reply offset 8.
+ * icc_i2c.h - command queues for the I2C master of the EMC, carried in one
+ * ICC message each. Build a queue with the cq_* functions, then cq_exec() it.
  */
 #ifndef DISP_ICC_I2C_H
 #define DISP_ICC_I2C_H
 
 #include "dint.h"
 
-#define ICC_I2C_SERVICE     0x10
-#define ICC_I2C_MAX         0x7e4       /* ICC_MAX_SIZE - ICC_HDR_SIZE */
-#define ICC_I2C_READ_DATA   8           /* reply offset of single-read data */
-#define ICC_I2C_TIMEOUT_MS  15000       /* linux ICC_TIMEOUT (15 s) */
+#define ICC_I2C_TIMEOUT_MS  15000
 
-/* cq_exec() / icc_i2c_read() errors */
-#define ICC_I2C_E_ICC       -1  /* ICC down, request busy or reply timeout */
-#define ICC_I2C_E_SHORT     -2  /* reply shorter than expected */
-#define ICC_I2C_E_STATUS    -3  /* EMC reported an I2C error (q->st[0..1]) */
-#define ICC_I2C_E_OVERFLOW  -4  /* queue does not fit one ICC message */
+#define ICC_I2C_E_ICC       (-1)    /* ICC down, busy or reply timeout */
+#define ICC_I2C_E_SHORT     (-2)    /* reply shorter than required */
+#define ICC_I2C_E_STATUS    (-3)    /* non-zero status, see st[] */
+#define ICC_I2C_E_OVERFLOW  (-4)    /* queue exceeded a size limit, not sent */
 
+#define ICC_I2C_MSG_MAX     0x7e4   /* bytes, request and reply */
+
+/* About 4 KiB: prefer static storage. */
 struct icc_i2c_q {
-    u8 req[ICC_I2C_MAX];
-    u8 reply[ICC_I2C_MAX];
-    u8 *p, *cmd;
-    int overflow;
-    u8 st[2];           /* res1/res2 of this execution, zero without a complete reply header */
+    u8 st[2];                   /* status bytes of the latest execution */
+    u8 overflow;                /* sticky until cq_init() */
+    u8 ncmds;
+    u32 used;                   /* request bytes, header included */
+    u32 open;                   /* offset of the newest command, 0 = none */
+    u8 req[ICC_I2C_MSG_MAX];
+    u8 rsp[ICC_I2C_MSG_MAX];
 };
 
 void cq_init(struct icc_i2c_q *q, u8 code);
-void cq_cmd(struct icc_i2c_q *q, u8 major, u8 minor);
-void cq_read(struct icc_i2c_q *q, u16 addr, u8 count);
+
+/* Each appends one operation. Waits and delays run on the EMC. */
+void cq_readreg(struct icc_i2c_q *q, u16 addr, u8 count);
 void cq_writereg(struct icc_i2c_q *q, u16 addr, u8 data);
-void cq_mask(struct icc_i2c_q *q, u16 addr, u8 value, u8 mask);
-void cq_delay(struct icc_i2c_q *q, u16 ms);
-void cq_wait_set(struct icc_i2c_q *q, u16 addr, u8 mask);
-void cq_wait_clear(struct icc_i2c_q *q, u16 addr, u8 mask);
-/* Sends the queue; returns the reply length (>= 5), 0 if empty, or ICC_I2C_E_*. */
+void cq_writebits(struct icc_i2c_q *q, u16 addr, u8 data, u8 mask);
+void cq_pause(struct icc_i2c_q *q, u16 ms);
+void cq_until_set(struct icc_i2c_q *q, u16 addr, u8 mask);
+void cq_until_clear(struct icc_i2c_q *q, u16 addr, u8 mask);
+
+/* Reply length, 0 for an empty queue, or ICC_I2C_E_*. */
 int cq_exec(struct icc_i2c_q *q, u32 timeout_ms);
 
-/* One register read (n bytes from addr) as a queue of its own. */
+/* Read n bytes at addr in a queue of its own; negative ICC_I2C_E_* on error. */
 int icc_i2c_read(struct icc_i2c_q *q, u16 addr, u8 *buf, u8 n, u32 timeout_ms);
 
 #endif
