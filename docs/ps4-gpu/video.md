@@ -911,7 +911,7 @@ After booting LiberNT, save `gpu-log` over SSH. Compare the two phases from one
 boot with the PS4 reference:
 
 ```sh
-python3 sources/libernt-ps4/submodules/host-tests/ps4video/compare_uvd_boot.py \
+python3 tests/host/ps4video/compare_uvd_boot.py \
   ps4-linux-uvd-boot.log libernt-gpu.log
 ```
 

@@ -1439,7 +1439,6 @@ Changed in this increment:
 - `dll/opengl/ps4ogl/glsl_gcn_parse.c` — base and digit validation for `uint`.
 - `dll/opengl/ps4ogl/test_glsl_gcn.c` — comparison of PS code for
   `00u, 010u, 017U, 0x10u` and `0u, 8u, 15u, 16u`; negative `08u` case.
-- `media/doc/ps4-gpu/opengl.md` — audit, plan, and results.
 
 Linux x86_64, GCC 11.4.0, LLVM MC 14.0.0 (`bonaire`):
 
@@ -1448,9 +1447,6 @@ Linux x86_64, GCC 11.4.0, LLVM MC 14.0.0 (`bonaire`):
 | No new regression and no fix | 17 passed, 0 failed; exit code 0. |
 | New regression, old parser | 16 passed, 2 failed; exit code 1. PS code for equivalent constants differed, and the shader containing `08u` was not rejected. |
 | New regression, corrected parser | 18 passed, 0 failed; exit code 0. Identical PS code, `08u` rejected; prior ISA cases matched LLVM MC byte for byte. |
-
-Whitespace in the three changed files, eight local links,
-and removal of working files were checked: no errors.
 
 Reproduction command from the repository directory (path substitution only on
 the compiler input because the existing harness has them hard-coded):
@@ -1473,5 +1469,4 @@ and `glLinkProgram`. The host test does not load the Windows ICD, check WGL,
 WoW64, or the WineD3D client, or execute code on Liverpool/Gladius.
 It does not prove conformance of the surface/descriptor layout, cache and
 GPU-memory behavior, pixel results, GFX/sDMA ordering, occlusion, presentation,
-or VSync. No system build (the shared Ninja belongs to
-the coordinator) or Windows 11 test was performed; the system, image, and PS4 were not run.
+or VSync. No system build or Windows 11 test was performed; the system, image, and PS4 were not run.

@@ -15,7 +15,7 @@
 
 - Repeated Chrome/Steam composition can still reject presentation batches and restart GPU processes.
 - Residency reclamation can exceed application timing expectations; SDMA-isolated recovery is not a released default.
-- AMD/Gladius variants, all API feature combinations and current uncommitted working-tree changes require fresh qualification.
+- AMD/Gladius variants, all API feature combinations require fresh qualification.
 - External CP/RLC/SDMA/MEC/UVD firmware is not included.
 
 ## Evidence
