@@ -1,157 +1,167 @@
 /*
- * icc_i2c.c - EMC I2C command queue over ICC 0x10:0, see icc_i2c.h.
- * Port of the cq_* helpers of linux ps4_bridge.c.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * icc_i2c.c - builds and executes I2C command queues of the EMC.
+ *
+ * Request: { code, length (LE16), command count } then the commands, each
+ * { major, command length, minor, item count } followed by equal-sized items.
  */
-#include "icc.h"
 #include "icc_i2c.h"
+#include "icc.h"
 
-#define CMD_READ        1, 1
-#define CMD_WRITE       2, 2
-#define CMD_MASK        2, 3
-#define CMD_DELAY       3, 1
-#define CMD_WAIT_SET    3, 2
-#define CMD_WAIT_CLEAR  3, 3
+#define ICC_MAJOR_I2C   0x10
+#define QUEUE_CODE      4
+
+#define REQ_HDR         4       /* request header */
+#define CMD_HDR         4       /* command header */
+#define CMD_MAX         255     /* the command length is one byte */
+#define RSP_MIN         5       /* status[2], two unknown bytes, count */
+#define RSP_DATA        8       /* data of a single read */
+
+/* Byte offsets inside a command header. */
+enum { CMD_MAJOR, CMD_LEN, CMD_MINOR, CMD_ITEMS };
+
+/* Operation type: major in the high byte, minor in the low byte. */
+enum {
+    OP_READ        = 0x0101,
+    OP_WRITE       = 0x0202,
+    OP_WRITE_BITS  = 0x0203,
+    OP_PAUSE       = 0x0301,
+    OP_UNTIL_SET   = 0x0302,
+    OP_UNTIL_CLEAR = 0x0303,
+};
 
 void cq_init(struct icc_i2c_q *q, u8 code)
 {
+    d_memset(q->req, 0, REQ_HDR);
     q->req[0] = code;
-    q->req[3] = 0;
-    q->p = q->req + 4;
-    q->cmd = 0;
+    q->used = REQ_HDR;
+    q->open = 0;
+    q->ncmds = 0;
     q->overflow = 0;
 }
 
-/* Room for a command header plus n item bytes? */
-static int cq_room(struct icc_i2c_q *q, u32 n)
+/* Append an item, extending the newest command if it has the same type. */
+static void put_item(struct icc_i2c_q *q, u32 op, const u8 *item, u32 size)
 {
-    if (q->p + 4 + n > q->req + sizeof(q->req)) {
-        q->overflow = 1;
-        return 0;
-    }
-    return 1;
-}
+    u8 major = (u8)(op >> 8), minor = (u8)op;
+    u8 *cmd = &q->req[q->open];
+    int extend = q->open && cmd[CMD_MAJOR] == major && cmd[CMD_MINOR] == minor;
+    u32 need = extend ? size : CMD_HDR + size;
 
-static void cq_close(struct icc_i2c_q *q)
-{
-    u64 len = (u64)(q->p - q->cmd);
-
-    if (len > 0xff)
-        q->overflow = 1;
-    q->cmd[1] = (u8)len;
-}
-
-void cq_cmd(struct icc_i2c_q *q, u8 major, u8 minor)
-{
-    if (!q->cmd || q->cmd[0] != major || q->cmd[2] != minor) {
-        if (q->cmd)
-            cq_close(q);
-        q->cmd = q->p;
-        q->cmd[0] = major;
-        q->cmd[1] = 0;
-        q->cmd[2] = minor;
-        q->cmd[3] = 1;
-        q->req[3]++;
-        q->p += 4;
-    } else {
-        q->cmd[3]++;
-    }
-}
-
-static void cq_item(struct icc_i2c_q *q, u8 major, u8 minor, const u8 *b, u32 n)
-{
-    if (q->overflow || !cq_room(q, n))
+    if (q->overflow)
         return;
-    cq_cmd(q, major, minor);
-    for (u32 i = 0; i < n; i++)
-        *q->p++ = b[i];
+    if (q->used + need > sizeof(q->req) || (extend && cmd[CMD_LEN] + size > CMD_MAX)) {
+        q->overflow = 1;
+        return;
+    }
+    if (!extend) {
+        q->open = q->used;
+        q->used += CMD_HDR;
+        q->ncmds++;
+        cmd = &q->req[q->open];
+        cmd[CMD_MAJOR] = major;
+        cmd[CMD_LEN] = CMD_HDR;
+        cmd[CMD_MINOR] = minor;
+        cmd[CMD_ITEMS] = 0;
+    }
+    d_memcpy(&q->req[q->used], item, size);
+    q->used += size;
+    cmd[CMD_LEN] = (u8)(cmd[CMD_LEN] + size);
+    cmd[CMD_ITEMS]++;
 }
 
-void cq_read(struct icc_i2c_q *q, u16 addr, u8 count)
+/* Every register operation: a lead byte, the address (high byte first), then
+ * one byte, or two for a masked write. */
+static void put_reg_op(struct icc_i2c_q *q, u32 op, u8 lead, u16 addr, u8 b3, u8 b4)
 {
-    u8 b[4] = { count, (u8)(addr >> 8), (u8)addr, 0 };
-    cq_item(q, CMD_READ, b, 4);
+    u8 item[5] = { lead, (u8)(addr >> 8), (u8)addr, b3, b4 };
+
+    put_item(q, op, item, op == OP_WRITE_BITS ? 5 : 4);
+}
+
+void cq_readreg(struct icc_i2c_q *q, u16 addr, u8 count)
+{
+    put_reg_op(q, OP_READ, count, addr, 0, 0);
 }
 
 void cq_writereg(struct icc_i2c_q *q, u16 addr, u8 data)
 {
-    u8 b[4] = { 1, (u8)(addr >> 8), (u8)addr, data };
-    cq_item(q, CMD_WRITE, b, 4);
+    put_reg_op(q, OP_WRITE, 1, addr, data, 0);
 }
 
-void cq_mask(struct icc_i2c_q *q, u16 addr, u8 value, u8 mask)
+void cq_writebits(struct icc_i2c_q *q, u16 addr, u8 data, u8 mask)
 {
-    u8 b[5] = { 1, (u8)(addr >> 8), (u8)addr, value, mask };
-    cq_item(q, CMD_MASK, b, 5);
+    put_reg_op(q, OP_WRITE_BITS, 1, addr, data, mask);
 }
 
-void cq_delay(struct icc_i2c_q *q, u16 ms)
+void cq_until_set(struct icc_i2c_q *q, u16 addr, u8 mask)
 {
-    u8 b[4] = { 0, (u8)ms, (u8)(ms >> 8), 0 };
-    cq_item(q, CMD_DELAY, b, 4);
+    put_reg_op(q, OP_UNTIL_SET, 0, addr, mask, 0);
 }
 
-void cq_wait_set(struct icc_i2c_q *q, u16 addr, u8 mask)
+void cq_until_clear(struct icc_i2c_q *q, u16 addr, u8 mask)
 {
-    u8 b[4] = { 0, (u8)(addr >> 8), (u8)addr, mask };
-    cq_item(q, CMD_WAIT_SET, b, 4);
+    put_reg_op(q, OP_UNTIL_CLEAR, 0, addr, mask, 0);
 }
 
-void cq_wait_clear(struct icc_i2c_q *q, u16 addr, u8 mask)
+void cq_pause(struct icc_i2c_q *q, u16 ms)
 {
-    u8 b[4] = { 0, (u8)(addr >> 8), (u8)addr, mask };
-    cq_item(q, CMD_WAIT_CLEAR, b, 4);
+    /* Unlike an address, the time goes low byte first. */
+    u8 item[4] = { 0, (u8)ms, (u8)(ms >> 8), 0 };
+
+    put_item(q, OP_PAUSE, item, sizeof(item));
 }
 
 int cq_exec(struct icc_i2c_q *q, u32 timeout_ms)
 {
-    u32 len;
-    int res;
+    const u8 *r = q->rsp;
+    int len;
 
     q->st[0] = q->st[1] = 0;
-    if (!q->cmd)
+    if (!q->ncmds)
         return 0;
-    cq_close(q);
     if (q->overflow) {
-        dlog("icc-i2c: queue overflow\n");
+        dprintf("icc-i2c: queue too large, not sent (%u bytes)\n", q->used);
         return ICC_I2C_E_OVERFLOW;
     }
-    len = (u32)(q->p - q->req);
-    q->req[1] = (u8)len;
-    q->req[2] = (u8)(len >> 8);
 
-    res = icc_cmd(ICC_I2C_SERVICE, 0, q->req, len, q->reply, sizeof(q->reply), timeout_ms);
-    if (res < 0) {
-        dlog("icc-i2c: icc command failed\n");
+    q->req[1] = (u8)q->used;
+    q->req[2] = (u8)(q->used >> 8);
+    q->req[3] = q->ncmds;
+    len = icc_cmd(ICC_MAJOR_I2C, 0, q->req, q->used, q->rsp, sizeof(q->rsp), timeout_ms);
+    if (len < 0) {
+        dprintf("icc-i2c: no reply to a queue of %u commands\n", q->ncmds);
         return ICC_I2C_E_ICC;
     }
-    if (res < 5) {
-        dprintf("icc-i2c: short reply: %d\n", res);
+    if (len < RSP_MIN) {
+        dprintf("icc-i2c: truncated reply, %dB\n", len);
         return ICC_I2C_E_SHORT;
     }
-    q->st[0] = q->reply[0];
-    q->st[1] = q->reply[1];
-    if (q->st[0] || q->st[1]) {
+
+    q->st[0] = r[0];
+    q->st[1] = r[1];
+    if (r[0] || r[1]) {
         dprintf("icc-i2c: queue status %02x %02x, hdr[2..4] %02x %02x %02x, %dB\n",
-                q->st[0], q->st[1], q->reply[2], q->reply[3], q->reply[4], res);
+                r[0], r[1], r[2], r[3], r[4], len);
         return ICC_I2C_E_STATUS;
     }
-    return res;
+    return len;
 }
 
 int icc_i2c_read(struct icc_i2c_q *q, u16 addr, u8 *buf, u8 n, u32 timeout_ms)
 {
-    int res;
+    int len;
 
-    cq_init(q, 4);
-    cq_read(q, addr, n);
-    res = cq_exec(q, timeout_ms);
-    if (res < 0)
-        return res;
-    if (res < ICC_I2C_READ_DATA + n) {
-        dprintf("icc-i2c: read %#x: short reply %d\n", addr, res);
+    cq_init(q, QUEUE_CODE);
+    cq_readreg(q, addr, n);
+    len = cq_exec(q, timeout_ms);
+    if (len < 0)
+        return len;
+    if (len < RSP_DATA + n) {
+        dprintf("icc-i2c: read %04x: only %dB in the reply\n", addr, len);
         return ICC_I2C_E_SHORT;
     }
-    for (u32 i = 0; i < n; i++)
-        buf[i] = q->reply[ICC_I2C_READ_DATA + i];
-    return res;
+    d_memcpy(buf, &q->rsp[RSP_DATA], n);
+    return len;
 }
