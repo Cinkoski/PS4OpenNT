@@ -1,5 +1,12 @@
 # Agent instructions
 
+## Language
+
+- Write all code, including identifiers, comments, and messages, in English.
+- Write all instructions, documentation, commit messages, and pull request
+  titles and descriptions in English.
+- This applies without exception, even when the user writes in another language.
+
 ## Commits
 
 - Write commit subjects in English as `[COMPONENT, UPPERCASE] short name`.
