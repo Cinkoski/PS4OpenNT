@@ -12,9 +12,10 @@
   independent LiberNT fixes in one commit.
 - Run the narrowest relevant validation and mention skipped or unavailable
   validation in the commit description.
-- Include `Co-authored-by: Copilot App
-  <223556219+Copilot@users.noreply.github.com>` unless the user explicitly asks
-  not to include it.
+- Include a `Co-authored-by` trailer naming the agent that made the change,
+  unless the user explicitly asks not to include it. Copilot uses
+  `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`;
+  Claude uses its own default attribution, never the Copilot trailer.
 - Do not commit without an explicit user request.
 - Never amend, squash, rebase, force-push, stash, reset, or rewrite shared
   history unless the user explicitly requests it.
