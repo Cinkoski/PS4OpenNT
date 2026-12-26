@@ -108,7 +108,8 @@ mkcpio = cd $(1) && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort | \
 
 images: $(B)/boot.cpio $(B)/boot_fw.cpio $(B)/boot_fw_xz.cpio $(B)/boot.cpio.gz $(B)/boot_mgfw.cpio
 
-$(B)/root.stamp: | $(B)
+# The sources are prerequisites, so a rebuilt LiberNT refreshes the loader and BCD.
+$(B)/root.stamp: $(foreach p,$(BOOT_FILES),$(ISO)/$(firstword $(subst :, ,$(p)))) | $(B)
 	rm -rf $(B)/root && mkdir -p $(B)/root
 	for p in $(BOOT_FILES); do install -D -m644 "$(ISO)/$${p%%:*}" "$(B)/root/$${p#*:}"; done
 	find $(B)/root -type d -exec chmod 755 {} +
@@ -376,6 +377,8 @@ MT7668_BIN := $(wildcard $(addprefix $(MT7668_FW)/,mt7668_patch_e1_hdr.bin mt766
 AMDGPU_FW ?= $(HOME)/linux/extra_firmware/amdgpu
 AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin))
 SYSTEM_HIVE := /Windows/system32/config/system
+# Without ps4gpu in the image, use --native-drvdb: BasicDisplay then keeps the GPU.
+USBIMG_DRVDB ?= --drvdb bundle/ps4gpu-drvdb.hivexsh
 
 # Pre-installed NTFS RAM disk bundle (build/ps4-usb-ramimg/): boots LiberNT
 # directly into a full installed OS (no MININT / WinPE, writable NTFS X: in RAM)
@@ -447,7 +450,7 @@ $(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio $(B)/
 	bash bundle/build-usbimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--fatten $(FATTEN) --ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
-		--hal $(PS4_HAL) --drvdb bundle/ps4gpu-drvdb.hivexsh \
+		--hal $(PS4_HAL) $(USBIMG_DRVDB) \
 		--bzimage $(B)/stub.bin --initramfs $(B)/boot_usbroot.cpio \
 		--initramfs-dbg $(B)/boot_usbroot_debug.cpio \
 		--cmdline "$(PS4_CMDLINE) usbroot" --efi-root $(B)/root_usbroot \
