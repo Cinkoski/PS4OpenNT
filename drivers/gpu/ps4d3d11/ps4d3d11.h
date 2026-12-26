@@ -19,6 +19,7 @@
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_dxva.h>
 #include "dxbc_gcn.h"
+#include "fl11_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -98,6 +99,7 @@ typedef struct _PS4_D3D11_ADAPTER
     D3D10DDI_HRTADAPTER hRTAdapter;
     UINT Interface;
     UINT Version;
+    ULONG Fl11HardwareQualified;
     D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
 } PS4_D3D11_ADAPTER;
 
