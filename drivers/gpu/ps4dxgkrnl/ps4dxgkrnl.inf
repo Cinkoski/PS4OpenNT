@@ -1,0 +1,39 @@
+; PROJECT:     PS4OpenNT
+; PURPOSE:     Install the WDDM port driver
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+DriverVer=12/26/2026,10.0.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+dxgkrnl.sys=1
+
+; A port or support library has no devices; install DefaultInstall.
+[DefaultInstall.NTamd64]
+CopyFiles=Driver_CopyFiles
+AddReg=Driver_Registry
+
+[Driver_CopyFiles]
+dxgkrnl.sys
+
+[Driver_Registry]
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","Group",0x00000000,"Video Init"
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","ImagePath",0x00020000,"system32\drivers\dxgkrnl.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\dxgkrnl","Tag",0x00010001,0x00000002
+
+[Strings]
+ProviderName="PS4OpenNT Project"
+DiskName="PS4OpenNT driver files"
