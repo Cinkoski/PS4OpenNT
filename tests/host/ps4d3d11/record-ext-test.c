@@ -1,0 +1,148 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     See COPYING in the top-level directory
+ * PURPOSE:     P43D variable-length record validation
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TRUE true
+#define FALSE false
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+typedef bool BOOL, BOOLEAN;
+typedef int32_t LONG;
+typedef uint32_t ULONG, UINT;
+typedef uint64_t ULONGLONG;
+typedef uint8_t UCHAR;
+
+#include <ps4/ps4_wddm_3d_ext.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAIL: %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+#define CAPACITY 65536U
+
+typedef struct
+{
+    ULONG Stage, FirstSlot, Count;
+} SECTION;
+
+static ULONG
+Build(UCHAR *Buffer, ULONG Op, const SECTION *Sections, ULONG SectionCount)
+{
+    PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Buffer;
+    PS4_3D_EXT_HEADER *Header;
+    ULONG Offset = sizeof(*Cmd), i;
+
+    memset(Buffer, 0, CAPACITY);
+    Cmd->Op = Op;
+    if (SectionCount != 0)
+    {
+        Header = (PS4_3D_EXT_HEADER *)(Buffer + Offset);
+        Header->Magic = PS4_3D_EXT_MAGIC;
+        Header->SectionCount = SectionCount;
+        Offset += sizeof(*Header);
+    }
+    for (i = 0; i < SectionCount; ++i)
+    {
+        PS4_3D_EXT_SECTION *Section = (PS4_3D_EXT_SECTION *)(Buffer + Offset);
+
+        Section->Stage = Sections[i].Stage;
+        Section->FirstSlot = Sections[i].FirstSlot;
+        Section->Count = Sections[i].Count;
+        Offset += sizeof(*Section) + Sections[i].Count * sizeof(PS4_3D_SRV_BINDING);
+    }
+    Cmd->Size = Offset;
+    return Offset;
+}
+
+static ULONG
+Check(UCHAR *Buffer, ULONG Op, const SECTION *Sections, ULONG SectionCount)
+{
+    Build(Buffer, Op, Sections, SectionCount);
+    return Ps4WddmRecordSize((const PS4_WDDM_3D_CMD *)Buffer, CAPACITY);
+}
+
+int
+main(void)
+{
+    static ULONGLONG Storage[CAPACITY / sizeof(ULONGLONG)];
+    UCHAR *Buffer = (UCHAR *)Storage;
+    PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Buffer;
+    const SECTION Draw[] = {
+        {PS4_3D_EXT_STAGE_VS, 16, 1}, {PS4_3D_EXT_STAGE_VS, 127, 1},
+        {PS4_3D_EXT_STAGE_PS, 16, 112}};
+    const SECTION Compute[] = {{PS4_3D_EXT_STAGE_CS, 20, 4}};
+    const SECTION Overlap[] = {{PS4_3D_EXT_STAGE_PS, 16, 4}, {PS4_3D_EXT_STAGE_PS, 19, 1}};
+    const SECTION Unordered[] = {{PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_VS, 16, 1}};
+    const SECTION Low[] = {{PS4_3D_EXT_STAGE_PS, 15, 1}};
+    const SECTION Past[] = {{PS4_3D_EXT_STAGE_PS, 127, 2}};
+    const SECTION Empty[] = {{PS4_3D_EXT_STAGE_PS, 16, 0}};
+    const SECTION Stage[] = {{PS4_3D_EXT_STAGES, 16, 1}};
+    ULONG Size, i, Seed = 1;
+
+    CHECK(sizeof(PS4_WDDM_3D_CMD) == 4376);
+    CHECK(sizeof(PS4_3D_EXT_HEADER) == 8 && sizeof(PS4_3D_EXT_SECTION) == 16);
+    CHECK((sizeof(PS4_3D_SRV_BINDING) & 7) == 0);
+
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, NULL, 0) == sizeof(*Cmd));
+    Size = Check(Buffer, PS4_3D_OP_DRAW, Draw, 3);
+    CHECK(Size == Cmd->Size && Size > sizeof(*Cmd));
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, Compute, 1) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Compute, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, Draw, 3) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_CLEAR_RTV, Draw, 3) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Overlap, 2) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Unordered, 2) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Low, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Past, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Empty, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Stage, 1) == 0);
+
+    /* Truncated, padded and misaligned sizes. */
+    Size = Build(Buffer, PS4_3D_OP_DRAW, Draw, 3);
+    CHECK(Ps4WddmRecordSize(Cmd, Size - 1) == 0);
+    CHECK(Ps4WddmRecordSize(Cmd, sizeof(*Cmd) - 1) == 0);
+    Cmd->Size = Size - 8;
+    CHECK(Ps4WddmRecordSize(Cmd, CAPACITY) == 0);
+    Cmd->Size = Size + 8;
+    CHECK(Ps4WddmRecordSize(Cmd, CAPACITY) == 0);
+    Cmd->Size = sizeof(*Cmd) + 4;
+    CHECK(Ps4WddmRecordSize(Cmd, CAPACITY) == 0);
+    Cmd->Size = sizeof(*Cmd) - 8;
+    CHECK(Ps4WddmRecordSize(Cmd, CAPACITY) == 0);
+
+    /* Corrupt random extension words: an accepted record must stay in bounds.
+     * ASan catches any read past the exact-size allocation. */
+    for (i = 0; i < 200000; ++i)
+    {
+        UCHAR *Exact;
+        ULONG Available, Word, Result;
+
+        Size = Build(Buffer, PS4_3D_OP_DRAW, Draw, 3);
+        Seed = Seed * 1103515245U + 12345U;
+        Word = sizeof(*Cmd) / 4 + (Seed >> 8) % ((Size - sizeof(*Cmd)) / 4);
+        ((ULONG *)Buffer)[Word] = (Seed & 1) ? Seed >> 16 : (Seed >> 16) % 200;
+        Seed = Seed * 1103515245U + 12345U;
+        if (Seed & 0x10000)
+            Cmd->Size = sizeof(*Cmd) + (Seed >> 17) % 8192;
+        Available = Cmd->Size < sizeof(*Cmd) ? sizeof(*Cmd) : Cmd->Size;
+        Exact = malloc(Available);
+        CHECK(Exact != NULL);
+        memcpy(Exact, Buffer, Available);
+        Result = Ps4WddmRecordSize((const PS4_WDDM_3D_CMD *)Exact, Available);
+        CHECK(Result == 0 || Result == Cmd->Size);
+        free(Exact);
+    }
+    return EXIT_SUCCESS;
+}
