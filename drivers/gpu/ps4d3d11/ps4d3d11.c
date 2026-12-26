@@ -14137,7 +14137,7 @@ Ps4GetCaps(
     D3D10DDI_HADAPTER hAdapter,
     const D3D10_2DDIARG_GETCAPS *pData)
 {
-    (VOID)hAdapter;
+    PS4_D3D11_ADAPTER *Adapter = (PS4_D3D11_ADAPTER *)hAdapter.pDrvPrivate;
     if (pData == NULL || pData->pData == NULL)
         return E_INVALIDARG;
 
@@ -14150,7 +14150,11 @@ Ps4GetCaps(
                 D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0) |
                 D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1)
 #if defined(PS4D3D11_ADVERTISE_FEATURE_LEVEL_11)
-                | D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0)
+                | (Ps4D3d11CanAdvertiseFl11(
+                       PS4D3D11_FL11_OFFLINE_QUALIFIED_MASK,
+                       Adapter != NULL ? Adapter->Fl11HardwareQualified : 0UL)
+                    ? D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0)
+                    : 0U)
 #endif
                 ;
             return S_OK;
@@ -14204,6 +14208,28 @@ Ps4GetCaps(
     }
 }
 
+static VOID
+Ps4QueryUmdPrivateInfo(
+    PS4_D3D11_ADAPTER *Adapter)
+{
+    PS4GPU_UMD_PRIVATE_INFO Info = {0};
+    D3DDDICB_QUERYADAPTERINFO Query = {0};
+
+    if (Adapter == NULL ||
+        Adapter->AdapterCallbacks.pfnQueryAdapterInfoCb == NULL)
+        return;
+    Query.pPrivateDriverData = &Info;
+    Query.PrivateDriverDataSize = sizeof(Info);
+    if (FAILED(Adapter->AdapterCallbacks.pfnQueryAdapterInfoCb(
+            Adapter->hRTAdapter.handle, &Query)) ||
+        Info.Magic != PS4GPU_UMD_PRIVATE_MAGIC ||
+        Info.Version != PS4GPU_UMD_PRIVATE_VERSION ||
+        Info.Fl11HardwareRequired != PS4GPU_FL11_HARDWARE_REQUIRED_MASK)
+        return;
+    Adapter->Fl11HardwareQualified =
+        Info.Fl11HardwareQualified & Info.Fl11HardwareRequired;
+}
+
 HRESULT APIENTRY
 OpenAdapter10(D3D10DDIARG_OPENADAPTER *pOpenData)
 {
@@ -14221,6 +14247,7 @@ OpenAdapter10(D3D10DDIARG_OPENADAPTER *pOpenData)
     Adapter->Version = pOpenData->Version;
     if (pOpenData->pAdapterCallbacks != NULL)
         Adapter->AdapterCallbacks = *pOpenData->pAdapterCallbacks;
+    Ps4QueryUmdPrivateInfo(Adapter);
 
     pOpenData->hAdapter.pDrvPrivate = Adapter;
     pOpenData->pAdapterFuncs->pfnCalcPrivateDeviceSize = Ps4CalcPrivateDeviceSize;
@@ -14246,6 +14273,7 @@ OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *pOpenData)
     Adapter->Version = pOpenData->Version;
     if (pOpenData->pAdapterCallbacks != NULL)
         Adapter->AdapterCallbacks = *pOpenData->pAdapterCallbacks;
+    Ps4QueryUmdPrivateInfo(Adapter);
 
     pOpenData->hAdapter.pDrvPrivate = Adapter;
     pOpenData->pAdapterFuncs_2->pfnCalcPrivateDeviceSize = Ps4CalcPrivateDeviceSize;

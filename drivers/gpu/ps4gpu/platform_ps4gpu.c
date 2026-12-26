@@ -6078,6 +6078,22 @@ SoftGpuPlatformFillNodeMetadata(
     RtlCopyMemory(GetNodeMetadata->FriendlyName, FriendlyName, sizeof(FriendlyName));
 }
 
+VOID
+SoftGpuPlatformFillUmdPrivateData(
+    _Inout_updates_bytes_(Size) PVOID Data,
+    _In_ ULONG Size)
+{
+    PPS4GPU_UMD_PRIVATE_INFO Info = (PPS4GPU_UMD_PRIVATE_INFO)Data;
+
+    if (Size < sizeof(*Info))
+        return;
+    Info->Magic = PS4GPU_UMD_PRIVATE_MAGIC;
+    Info->Version = PS4GPU_UMD_PRIVATE_VERSION;
+    Info->Fl11HardwareRequired = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
+    /* No area has console evidence yet. */
+    Info->Fl11HardwareQualified = 0UL;
+}
+
 ULONG
 SoftGpuPlatformDmaBufferPrivateDataSize(VOID)
 {

@@ -1968,15 +1968,16 @@ SoftGpuDdiQueryAdapterInfo(
     {
     case DXGKQAITYPE_UMDRIVERPRIVATE:
         /*
-         * User-mode driver private data.  softgpu has no UMD, so we return
-         * a zero buffer.  The output size is determined by the UMD; since we
-         * have none, just zero whatever dxgkrnl provided.
+         * User-mode driver private data.  The output size is determined by
+         * the UMD: zero the buffer, then let the platform fill what it knows.
          */
         if (pQueryAdapterInfo->pOutputData != NULL &&
             pQueryAdapterInfo->OutputDataSize > 0)
         {
             RtlZeroMemory(pQueryAdapterInfo->pOutputData,
                           pQueryAdapterInfo->OutputDataSize);
+            SoftGpuPlatformFillUmdPrivateData(pQueryAdapterInfo->pOutputData,
+                                              pQueryAdapterInfo->OutputDataSize);
         }
         return STATUS_SUCCESS;
 
