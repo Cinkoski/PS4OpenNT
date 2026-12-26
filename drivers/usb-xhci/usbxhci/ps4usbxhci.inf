@@ -1,0 +1,65 @@
+; PROJECT:     PS4OpenNT
+; PURPOSE:     Install the PS4 xHCI miniport
+
+[Version]
+Signature="$Windows NT$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%ProviderName%
+DriverVer=12/26/2026,10.0.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+usbxhci.sys=1
+
+[Manufacturer]
+%ProviderName%=Models,NTamd64
+
+[Models.NTamd64]
+%DeviceDesc%=Driver_Inst,PCI\VEN_104D&DEV_90DE&CC_0C0330
+%DeviceDesc%=Driver_Inst,PCI\CC_0C0330
+
+[Driver_Inst.NT]
+CopyFiles=Driver_CopyFiles
+
+[Driver_Inst.NT.HW]
+AddReg=Driver_HwAddReg
+
+[Driver_HwAddReg]
+HKR,Interrupt Management,,0x00000010
+HKR,Interrupt Management\MessageSignaledInterruptProperties,,0x00000010
+HKR,Interrupt Management\MessageSignaledInterruptProperties,MSISupported,0x00010001,1
+
+[Driver_Inst.NT.Services]
+AddService=usbxhci,0x00000002,Driver_Service
+
+[DefaultInstall.NTamd64]
+CopyFiles=Driver_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService=usbxhci,0x00000000,Driver_Service
+
+[Driver_CopyFiles]
+usbxhci.sys
+
+[Driver_Service]
+ServiceType=1
+StartType=0
+ErrorControl=1
+ServiceBinary=%12%\usbxhci.sys
+AddReg=Driver_ServiceReg
+
+[Driver_ServiceReg]
+HKR,,Group,0x00000000,"Boot Bus Extender"
+HKR,,BootFlags,0x00010001,0x00000010
+
+[Strings]
+ProviderName="PS4OpenNT Project"
+DiskName="PS4OpenNT driver files"
+DeviceDesc="PS4 USB xHCI controller"
