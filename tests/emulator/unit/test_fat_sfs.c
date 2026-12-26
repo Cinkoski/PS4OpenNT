@@ -974,6 +974,77 @@ static void test_free_count(EFI_HANDLE handle)
     free(disk.data);
 }
 
+/* Twenty LFN slots hold 260 characters: longer than any valid name. */
+static void test_overlong_name(EFI_HANDLE handle)
+{
+    static const UINT8 sfn[] = "LONG    TXT";
+    UINT8 raw[1024], sum = 0;
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+    EFI_FILE_PROTOCOL *root, *file;
+    UINTN size = sizeof(raw);
+    UINT8 *slot;
+
+    build_fat16();
+    slot = FAT16_ROOT;
+    memset(slot, 0, 64);
+    for (UINTN i = 0; i < 11; i++)
+        sum = (UINT8)(((sum & 1) << 7) + (sum >> 1) + sfn[i]);
+    for (UINT32 seq = 20; seq; seq--, slot += 32) {
+        memset(slot, 'a', 32);
+        slot[0] = (UINT8)(seq | (seq == 20 ? 0x40 : 0));
+        slot[11] = 0x0F;
+        slot[12] = slot[26] = slot[27] = 0;
+        slot[13] = sum;
+    }
+    memcpy(slot, sfn, 11);
+    slot[11] = 0x20;
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    CHECK_ST(root->Read(root, &size, raw), EFI_SUCCESS);
+    CHECK_EQ(size, offsetof(EFI_FILE_INFO, FileName) + 9 * sizeof(CHAR16));
+    CHECK(!memcmp(info->FileName, u"LONG.TXT", 9 * sizeof(CHAR16)));
+    file = open_file(root, u"long.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+/* ".." in the middle of a path, with a parent that is not the root. */
+static void test_dotdot_path(EFI_HANDLE handle)
+{
+    for (UINT32 bits = 16; bits <= 32; bits += 16) {
+        EFI_FILE_PROTOCOL *root, *file = NULL;
+
+        if (bits == 16)
+            build_fat16();
+        else
+            build_fat32();
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        CHECK_ST(root->Open(root, &file, (CHAR16 *)u"a", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_ST(root->Open(root, &file, (CHAR16 *)u"a\\b", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(root, u"a\\f.txt", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "nested");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(root, u"a\\b\\..\\f.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+        if (file) {
+            read_equals(file, "nested");
+            CHECK_ST(file->Close(file), EFI_SUCCESS);
+        }
+        file = open_file(root, u"a\\b\\..\\..\\hello.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+        if (file) {
+            read_equals(file, "world");
+            CHECK_ST(file->Close(file), EFI_SUCCESS);
+        }
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(disk.data);
+    }
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -1008,6 +1079,8 @@ int main(void)
     test_merged_io(handle);
     test_fat_batching(handle);
     test_free_count(handle);
+    test_overlong_name(handle);
+    test_dotdot_path(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
