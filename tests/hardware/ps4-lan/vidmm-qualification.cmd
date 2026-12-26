@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-License-Identifier: GPL-3.0-or-later
 setlocal EnableExtensions DisableDelayedExpansion
 set "failed=0"
 set "d3dfeat=%~dp0d3dfeat.exe"

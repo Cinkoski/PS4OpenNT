@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host unit tests: build every test/unit/test_*.c (or the names given as
 # arguments) with ASan/UBSan against shim.c + the modules on its
 # "// UNIT-MODULES:" line, then run all binaries in parallel.

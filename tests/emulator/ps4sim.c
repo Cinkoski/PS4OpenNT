@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4sim.c - emulate the fail0verflow ps4-kexec Linux hand-off under QEMU.
  *

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Test builds of the stub with built-in options (PS4_BUILTIN_OPTS, appended to
 # the command line), for hardware experiments without editing bootargs.txt:
 #   test/variants.sh name "options" [name "options"...]

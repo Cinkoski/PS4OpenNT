@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fat_sfs.c - FAT12/16/32 UEFI SimpleFileSystem over BlockIo + DiskIo.
  *

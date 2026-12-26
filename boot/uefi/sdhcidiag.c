@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sdhcidiag.c - SD host (Wi-Fi) report, run once before the OS loader.
  *

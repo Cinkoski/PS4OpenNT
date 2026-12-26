@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * stub.h - shared declarations of the PS4 fake-UEFI stub.
  */

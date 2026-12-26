@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.22)
 
 option(SOFTGPU_PHYSICAL_ADDRESSING "Run the BasicDisplay engine nodes in WDDM 2.0 physical mode" OFF)

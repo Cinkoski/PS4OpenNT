@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 bridge test payload: ICC-i2c reads of the DP->HDMI bridge, result as text
 # on the UART; load with ps4-kexec like a bzImage. See README.txt.
 B       := build

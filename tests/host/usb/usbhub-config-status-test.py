@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PURPOSE: Exercise configuration reads and descriptor failure handling.
 import argparse
 import pathlib

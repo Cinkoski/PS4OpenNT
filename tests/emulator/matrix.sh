@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # matrix.sh [-j jobs] [-k] CASES... - run test/run.sh cases in parallel.
 #
 # Case file: one case per line, "#" comments, blank lines ignored:

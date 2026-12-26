@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef STUB_ACPI_H
 #define STUB_ACPI_H
 

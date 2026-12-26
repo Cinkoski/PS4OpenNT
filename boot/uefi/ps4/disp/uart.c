@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * uart.c - polled 8250/16550 console shared by all PS4 payloads.
  *

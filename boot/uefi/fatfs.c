@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fatfs.c - read-only GPT / MBR / superfloppy + FAT32 & exFAT WIM loader.
  *

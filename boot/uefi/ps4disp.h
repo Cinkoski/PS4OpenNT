@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4disp.h - the stub links the PS4 display and UART drivers of ps4/disp.
  * The Makefile force-includes this header into those objects (and ps4.c

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Audit the separation between PS4 components and the LiberNT SDK."""
 
 from __future__ import annotations

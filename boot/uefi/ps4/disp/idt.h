@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * idt.h - IDT for bare-metal payloads (all 256 vectors, see isr.S).
  *

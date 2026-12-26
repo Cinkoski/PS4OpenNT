@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ps4d3d9_policy.h"
 
 #include <stdio.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * diag.c - PS4 diagnostic payload for ps4-kexec (bzImage), text over UART.
  *

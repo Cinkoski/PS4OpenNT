@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 @ stdcall DrvCopyContext(ptr ptr long)
 @ stdcall DrvCreateContext(ptr)
 @ stdcall DrvCreateLayerContext(ptr long)

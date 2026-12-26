@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #define COBJMACROS
 #define WIDL_C_INLINE_WRAPPERS
 

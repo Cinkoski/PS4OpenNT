@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * isr.S - IDT stubs. Vectors 0-31 (exceptions): push a dummy error code when
  * the CPU does not, the vector and rax..r15, switch to a private stack and

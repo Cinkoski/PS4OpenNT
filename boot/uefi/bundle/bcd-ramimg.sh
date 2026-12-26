@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # bcd-ramimg.sh [--debug] IN OUT [load_options]
 # Patch the LiberNT BCD for a pre-installed NTFS RAM disk image (\LiberNT-ram.img):
 #   - bootmgr timeout = 0s

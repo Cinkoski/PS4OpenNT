@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * uart-test.c - all-in-one PS4 test payload for ps4-kexec (bzImage) that
  * reports only over the UART (PS4 -> PC; PS4: Baikal mmio32 0xC890E000

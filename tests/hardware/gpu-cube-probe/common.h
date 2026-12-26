@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef GPU_CUBE_PROBE_COMMON_H
 #define GPU_CUBE_PROBE_COMMON_H
 

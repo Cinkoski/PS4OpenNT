@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * checks.h - diagnostics shared by the PS4 test payloads; every function
  * logs its details and records CHECK lines through report.h.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * icc.c - minimal polled ICC (EMC mailbox) client, bare metal, no IRQs.
  * Protocol from linux drivers/ps4/sb-icc.c + ps4sb.h:

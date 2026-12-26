@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage PS4OpenNT artifacts without modifying a LiberNT source tree."""
 
 from __future__ import annotations

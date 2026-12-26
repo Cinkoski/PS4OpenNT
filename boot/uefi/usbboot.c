@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * usbboot.c - polled xHCI + USB Mass Storage BOT driver for direct boot.wim loading.
  *

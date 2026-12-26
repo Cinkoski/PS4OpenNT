@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bs.c - UEFI boot services: system table, handle/protocol database,
  * events/timers/TPL, configuration tables and ExitBootServices.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4mon.c - option "mon": a CPU hidden from the OS watches memory after
  * ExitBootServices(), to find who paints the coloured band into the PS4

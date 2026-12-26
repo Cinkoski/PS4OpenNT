@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: fatfs.c
 /*
  * test_fatfs.c - Unit tests for GPT/MBR/superfloppy + FAT32 & exFAT WIM loader.

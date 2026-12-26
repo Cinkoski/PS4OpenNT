@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 fake-UEFI stub: build, harness and parallel test matrix (WSL/Linux).
 #
 #   make              stub (build/stub.bin) + harness + cpio images
