@@ -160,6 +160,9 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define mmSPI_SHADER_PGM_RSRC1_VS           0x2C4AUL
 #define mmSPI_SHADER_PGM_RSRC2_VS           0x2C4BUL
 #define mmSPI_SHADER_USER_DATA_VS_0         0x2C4CUL
+#define mmSPI_SHADER_PGM_RSRC3_GS           0x2C87UL
+#define mmSPI_SHADER_PGM_RSRC3_ES           0x2CC7UL
+#define mmSPI_SHADER_PGM_LO_ES              0x2CC8UL
 #define mmSPI_SHADER_USER_DATA_ES_0         0x2CCCUL
 
 #define mmCOMPUTE_START_X                   0x2E04UL
@@ -7481,6 +7484,92 @@ Ps4WddmBuildVsSrvTable(
     }
 }
 
+/* The D3D vertex shader, which runs as hardware VS or as ES ahead of a GS. */
+static VOID
+Ps4WddmVertexStage(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _Out_ PS4_GFX7_STAGE *Stage)
+{
+    Stage->Address = Addrs->VsCode;
+    Stage->Rsrc1 = Cmd->Vs.PgmRsrc1;
+    if ((Cmd->DrawFlags & PS4_3D_DRAW_VS_INSTANCED) != 0)
+        Stage->Rsrc1 = (Stage->Rsrc1 & ~(3UL << 24)) | (3UL << 24); /* VGPR_COMP_CNT [25:24] = 3 -> v3 = InstanceID */
+    else if ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0)
+        Stage->Rsrc1 = (Stage->Rsrc1 & ~(3UL << 24)) | (2UL << 24); /* v2 = VSPrimID */
+    Stage->Rsrc2 = Cmd->Vs.PgmRsrc2;
+    if (((Stage->Rsrc2 >> 1) & 0x1FUL) == 0)
+        Stage->Rsrc2 |= (PS4_3D_VS_USER_SGPRS << 1);
+}
+
+/* Program address, RSRC1/2 and the 16 USER_DATA SGPRs of the frozen ps4_wddm_3d.h
+ * ABI. The VS and ES banks use the same register layout. */
+static VOID
+Ps4WddmEmitVertexStage(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ ULONG PgmLo,
+    _In_ ULONGLONG VsTblMc,
+    _In_ const ULONG *VsTbl)
+{
+    PS4_GFX7_STAGE Stage;
+    ULONG i;
+
+    Ps4WddmVertexStage(Cmd, Addrs, &Stage);
+    Ps4IbSetShRegSeq(Ib, PgmLo, 4UL + PS4_3D_VS_USER_SGPRS, FALSE);
+    Ps4IbWrite(Ib, (ULONG)(Stage.Address >> 8));
+    Ps4IbWrite(Ib, (ULONG)(Stage.Address >> 40));
+    Ps4IbWrite(Ib, Stage.Rsrc1);
+    Ps4IbWrite(Ib, Stage.Rsrc2);
+    Ps4IbWrite(Ib, (ULONG)(VsTblMc & 0xFFFFFFFFULL));                /* s0 */
+    Ps4IbWrite(Ib, (ULONG)(VsTblMc >> 32));                          /* s1 */
+    for (i = 0; i < 4; i++)
+        Ps4IbWrite(Ib, VsTbl[PS4_3D_VS_TBL_CB_OFFSET / 4UL + i]);    /* s[2:5] */
+    for (i = 0; i < 4; i++)
+        Ps4IbWrite(Ib, VsTbl[PS4_3D_VS_TBL_VB_OFFSET / 4UL + i]);    /* s[6:9] */
+    Ps4IbWrite(Ib, (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) != 0 ?
+               (ULONG)Cmd->BaseVertexLocation : Cmd->StartVertexOrIndex); /* s10 */
+    Ps4IbWrite(Ib, Cmd->StartInstanceLocation);                      /* s11 */
+    for (i = 0; i < 4; i++)
+        Ps4IbWrite(Ib, Cmd->Vbs[i].Stride);                          /* s[12:15] */
+}
+
+/* Replaces the hardware VS with the copy shader and enables ES and GS. */
+static BOOLEAN
+Ps4WddmEmitGeometryDraw(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ const PS4_3D_POINT_GS_DRAW *Geometry,
+    _In_ ULONG InputVertices,
+    _In_ ULONG Instances,
+    _Inout_ PULONG VsTbl)
+{
+    PS4_GFX7_STAGE Es, Gs, GsCopyVs;
+
+    if (Addrs->VsCode == 0ULL || Addrs->GsCode == 0ULL ||
+        Addrs->GsCopyVsCode == 0ULL || Addrs->PointGsRing == 0ULL)
+        return FALSE;
+    Ps4WddmVertexStage(Cmd, Addrs, &Es);
+    Gs.Address = Addrs->GsCode;
+    Gs.Rsrc1 = Geometry->Gs.PgmRsrc1;
+    Gs.Rsrc2 = Geometry->Gs.PgmRsrc2;
+    GsCopyVs.Address = Addrs->GsCopyVsCode;
+    GsCopyVs.Rsrc1 = Geometry->GsCopyVs.PgmRsrc1;
+    GsCopyVs.Rsrc2 = Geometry->GsCopyVs.PgmRsrc2;
+    Ps4IbSetShReg(Ib, mmSPI_SHADER_PGM_RSRC3_ES, PS4_GCN_RSRC3_CU_EN_ALL, FALSE);
+    Ps4IbSetShReg(Ib, mmSPI_SHADER_PGM_RSRC3_GS, PS4_GCN_RSRC3_CU_EN_ALL, FALSE);
+    if (Geometry->OutputPrimitive == 1UL)
+        Ps4IbSetContextReg(Ib, mmPA_SU_LINE_CNTL, CIK_LINE_WIDTH_ONE_PIXEL);
+    return Ps4Gfx7EmitGeometryGsPipeline(
+        Ib, &Es, &Gs, &GsCopyVs, InputVertices,
+        Geometry->EsItemDwords, Geometry->GsVertexDwords,
+        Geometry->MaxVertices, Instances, Geometry->OutputPrimitive,
+        Addrs->PointGsRing, Geometry->RingBytes,
+        VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
+}
+
 static BOOLEAN
 Ps4Gfx3dEmitPointGsDraw(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -7488,30 +7577,12 @@ Ps4Gfx3dEmitPointGsDraw(
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _Inout_ PULONG VsTbl)
 {
-    PS4_GFX7_STAGE Es, Gs, GsCopyVs;
-
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
-        !Ps4WddmValidPointGsDraw(Cmd) ||
-        Addrs->VsCode == 0ULL || Addrs->GsCode == 0ULL ||
-        Addrs->GsCopyVsCode == 0ULL || Addrs->PointGsRing == 0ULL)
+        !Ps4WddmValidPointGsDraw(Cmd))
         return FALSE;
-    Es.Address = Addrs->VsCode;
-    Es.Rsrc1 = Cmd->Vs.PgmRsrc1;
-    Es.Rsrc2 = Cmd->Vs.PgmRsrc2;
-    Gs.Address = Addrs->GsCode;
-    Gs.Rsrc1 = Cmd->PointGs.Gs.PgmRsrc1;
-    Gs.Rsrc2 = Cmd->PointGs.Gs.PgmRsrc2;
-    GsCopyVs.Address = Addrs->GsCopyVsCode;
-    GsCopyVs.Rsrc1 = Cmd->PointGs.GsCopyVs.PgmRsrc1;
-    GsCopyVs.Rsrc2 = Cmd->PointGs.GsCopyVs.PgmRsrc2;
-    return Ps4Gfx7EmitGeometryGsPipeline(
-        Ib, &Es, &Gs, &GsCopyVs,
-        Ps4WddmPointGsInputVertices(Cmd),
-        Cmd->PointGs.EsItemDwords, Cmd->PointGs.GsVertexDwords,
-        Cmd->PointGs.MaxVertices, Ps4WddmPointGsInstances(Cmd),
-        Cmd->PointGs.OutputPrimitive, Addrs->PointGsRing,
-        Cmd->PointGs.RingBytes,
-        VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
+    return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->PointGs,
+                                   Ps4WddmPointGsInputVertices(Cmd),
+                                   Ps4WddmPointGsInstances(Cmd), VsTbl);
 }
 
 static BOOLEAN
@@ -7521,29 +7592,13 @@ Ps4Gfx3dEmitGsSoDraw(
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _Inout_ PULONG VsTbl)
 {
-    const PS4_3D_POINT_GS_DRAW *Geometry = &Cmd->GsSo.Geometry;
-    PS4_GFX7_STAGE Es, Gs, GsCopyVs;
-
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
-        !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) || !Geometry->MaxVertices ||
-        Addrs->VsCode == 0ULL || Addrs->GsCode == 0ULL ||
-        Addrs->GsCopyVsCode == 0ULL || Addrs->PointGsRing == 0ULL)
+        !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) || !Cmd->GsSo.Geometry.MaxVertices)
         return FALSE;
-    Es.Address = Addrs->VsCode;
-    Es.Rsrc1 = Cmd->Vs.PgmRsrc1;
-    Es.Rsrc2 = Cmd->Vs.PgmRsrc2;
-    Gs.Address = Addrs->GsCode;
-    Gs.Rsrc1 = Geometry->Gs.PgmRsrc1;
-    Gs.Rsrc2 = Geometry->Gs.PgmRsrc2;
-    GsCopyVs.Address = Addrs->GsCopyVsCode;
-    GsCopyVs.Rsrc1 = Geometry->GsCopyVs.PgmRsrc1;
-    GsCopyVs.Rsrc2 = Geometry->GsCopyVs.PgmRsrc2;
-    return Ps4Gfx7EmitGeometryGsPipeline(
-        Ib, &Es, &Gs, &GsCopyVs, Geometry->InputVertices,
-        Geometry->EsItemDwords, Geometry->GsVertexDwords,
-        Geometry->MaxVertices, Geometry->Instances ? Geometry->Instances : 1UL,
-        Geometry->OutputPrimitive, Addrs->PointGsRing, Geometry->RingBytes,
-        VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
+    return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->GsSo.Geometry,
+                                   Cmd->GsSo.Geometry.InputVertices,
+                                   Cmd->GsSo.Geometry.Instances ?
+                                       Cmd->GsSo.Geometry.Instances : 1UL, VsTbl);
 }
 
 static BOOLEAN
@@ -8091,8 +8146,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONG ColorExportFormat = CIK_SPI_SHADER_32_ABGR;
             ULONG ColorShaderMask = 0UL;
             ULONG DbShaderCntl;
-            ULONG VsRsrc1;
-            ULONG VsRsrc2;
+            ULONG VsPgmLo;
             ULONG PsRsrc1;
             ULONG PsRsrc2;
             ULONG BaseOrStartVtx;
@@ -8101,8 +8155,6 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONGLONG PsTblMc = SlotMcBase + PS4_WDDM_3D_SLOT_PS_TBL_OFF;
             PULONG VsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_VS_TBL_OFF);
             PULONG PsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
-            ULONG VsCb0[4];
-            ULONG Vb0[4];
             ULONG PsCb0[4];
             ULONG PsSrv0[8];
             PS4_GFX7_SO_BUFFER SoBuffers[4] = {{0}};
@@ -8175,8 +8227,10 @@ Ps4Gfx3dBuildWddmCmdIb(
                 if ((VsDistanceMasks & ~0xFFFFUL) || (Clip & Cull) ||
                     Slots == 0UL || (Slots & (Slots + 1UL)))
                     return STATUS_INVALID_PARAMETER;
-                VsDistanceMasks = Ps4WddmVsDistanceMasksForTopology(
-                    VsDistanceMasks, Cmd->Topology);
+                /* A GS copy shader already folded the distances of point output. */
+                if (!PointGs && !GsSo)
+                    VsDistanceMasks = Ps4WddmVsDistanceMasksForTopology(
+                        VsDistanceMasks, Cmd->Topology);
             }
             if (NativeMrt && (Addrs->Mrt == NULL || Cmd->Ps.Mrt0Export != 0UL || DualSourceBlend))
                 return STATUS_INVALID_PARAMETER;
@@ -8361,8 +8415,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                 Meta[6] = 0UL;
                 Meta[7] = 0UL;
             }
-            RtlCopyMemory(VsCb0, VsTbl + (PS4_3D_VS_TBL_CB_OFFSET / 4UL), sizeof(VsCb0));
-            RtlCopyMemory(Vb0,   VsTbl + (PS4_3D_VS_TBL_VB_OFFSET / 4UL), sizeof(Vb0));
             for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
             {
                 PULONG Dst = VsTbl + PS4_3D_VS_TBL_SAMP_OFFSET / 4UL + i * 4UL;
@@ -8614,36 +8666,10 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             Ps4WddmEmitPixelInterpolation(&Ib, Cmd, HasUserPs);
 
-            /* VS program + 16 USER_DATA SGPRs per frozen ps4_wddm_3d.h ABI */
-            VsRsrc1 = Cmd->Vs.PgmRsrc1;
-            if ((Cmd->DrawFlags & PS4_3D_DRAW_VS_INSTANCED) != 0)
-                VsRsrc1 = (VsRsrc1 & ~(3UL << 24)) | (3UL << 24); /* VGPR_COMP_CNT [25:24] = 3 -> v3 = InstanceID */
-            else if (PrimitiveId)
-                VsRsrc1 = (VsRsrc1 & ~(3UL << 24)) | (2UL << 24); /* v2 = VSPrimID */
-            VsRsrc2 = Cmd->Vs.PgmRsrc2;
-            if (((VsRsrc2 >> 1) & 0x1FUL) == 0)
-                VsRsrc2 |= (PS4_3D_VS_USER_SGPRS << 1);
-
+            /* A GS moves the vertex shader to ES; its copy shader takes the VS bank below. */
+            VsPgmLo = PointGs || GsSo ? mmSPI_SHADER_PGM_LO_ES : mmSPI_SHADER_PGM_LO_VS;
             if (!TessTri)
-            {
-                Ps4IbSetShRegSeq(&Ib, mmSPI_SHADER_PGM_LO_VS, 4UL + PS4_3D_VS_USER_SGPRS, FALSE);
-                Ps4IbWrite(&Ib, (ULONG)(Addrs->VsCode >> 8));
-                Ps4IbWrite(&Ib, (ULONG)(Addrs->VsCode >> 40));
-                Ps4IbWrite(&Ib, VsRsrc1);
-                Ps4IbWrite(&Ib, VsRsrc2);
-                Ps4IbWrite(&Ib, (ULONG)(VsTblMc & 0xFFFFFFFFULL));       /* s0 */
-                Ps4IbWrite(&Ib, (ULONG)(VsTblMc >> 32));                 /* s1 */
-                for (i = 0; i < 4; i++)
-                    Ps4IbWrite(&Ib, VsCb0[i]);                           /* s[2:5] */
-                for (i = 0; i < 4; i++)
-                    Ps4IbWrite(&Ib, Vb0[i]);                             /* s[6:9] */
-                Ps4IbWrite(&Ib, BaseOrStartVtx);                         /* s10 */
-                Ps4IbWrite(&Ib, Cmd->StartInstanceLocation);             /* s11 */
-                Ps4IbWrite(&Ib, Cmd->Vbs[0].Stride);                     /* s12 */
-                Ps4IbWrite(&Ib, Cmd->Vbs[1].Stride);                     /* s13 */
-                Ps4IbWrite(&Ib, Cmd->Vbs[2].Stride);                     /* s14 */
-                Ps4IbWrite(&Ib, Cmd->Vbs[3].Stride);                     /* s15 */
-            }
+                Ps4WddmEmitVertexStage(&Ib, Cmd, Addrs, VsPgmLo, VsTblMc, VsTbl);
 
             if (ProbeVsSoPass)
             {
@@ -8809,8 +8835,9 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             else if (Indirect)
             {
-                const ULONG BaseVtxLoc = (mmSPI_SHADER_USER_DATA_VS_0 + 10UL) - PM4_SET_SH_REG_START;
-                const ULONG StartInstLoc = (mmSPI_SHADER_USER_DATA_VS_0 + 11UL) - PM4_SET_SH_REG_START;
+                /* USER_DATA_0 follows PGM_LO/HI and RSRC1/2; s10 and s11 are the draw offsets. */
+                const ULONG BaseVtxLoc = (VsPgmLo + 4UL + 10UL) - PM4_SET_SH_REG_START;
+                const ULONG StartInstLoc = (VsPgmLo + 4UL + 11UL) - PM4_SET_SH_REG_START;
 
                 /* Ensure prior CS/UAV/sDMA writes to indirect args buffer are visible to PFP/ME */
                 Ps4IbSurfaceSync(&Ib, PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA);

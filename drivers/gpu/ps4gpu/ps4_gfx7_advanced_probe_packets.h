@@ -40,8 +40,8 @@ Ps4Gfx7EmitAdvancedProbeDraw(PPS4_IB_BUILDER Ib, const PS4_GFX7_ADVANCED_PROBE *
                                        Probe->RingMc, Probe->RingBytes,
                                        VsTbl + PS4_PROBE_ES_RING_DESC_OFFSET / sizeof(ULONG)))
             return FALSE;
-        Ps4IbSetShReg(Ib, 0x2CC7UL, PS4_GCN_RSRC3_CU_EN_ALL, FALSE); /* ES */
-        Ps4IbSetShReg(Ib, 0x2C87UL, PS4_GCN_RSRC3_CU_EN_ALL, FALSE); /* GS */
+        Ps4IbSetShReg(Ib, mmSPI_SHADER_PGM_RSRC3_ES, PS4_GCN_RSRC3_CU_EN_ALL, FALSE);
+        Ps4IbSetShReg(Ib, mmSPI_SHADER_PGM_RSRC3_GS, PS4_GCN_RSRC3_CU_EN_ALL, FALSE);
         Ps4IbSetShRegSeq(Ib, mmSPI_SHADER_USER_DATA_ES_0, 2UL, FALSE);
         Ps4IbWrite(Ib, (ULONG)VsTblMc);
         Ps4IbWrite(Ib, (ULONG)(VsTblMc >> 32));
