@@ -88,7 +88,8 @@ functions = {
         "Ps4WddmEmitOcclusionReduction",
         "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d", "Ps4Gfx3dProbeSeparateVsSrvs",
         "Ps4WddmVertexStage", "Ps4WddmEmitVertexStage", "Ps4WddmEmitGeometryDraw",
-        "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
+        "Ps4WddmPsTableCbOffset", "Ps4WddmPsTableSamplerOffset", "Ps4WddmPsTableSrvOffset",
+        "Ps4WddmPsTableDimOffset", "Ps4WddmBuildGsTable", "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
     ),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
