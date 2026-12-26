@@ -4933,12 +4933,13 @@ Ps4WddmEmitDsv(
 
 /* PA_CL_VS_OUT_CNTL and SPI_SHADER_POS_FORMAT of the hardware vertex stage.
  * GFX7 position exports are consecutive: POS0, the misc vector of a GS copy
- * shader that writes a layer, then each live distance vector. */
+ * shader that writes a layer or viewport index, then each live distance vector. */
 static VOID
 Ps4WddmPositionExports(
     _In_ ULONG DistanceMasks,
     _In_ BOOLEAN MiscVector,
     _In_ BOOLEAN UseLayer,
+    _In_ BOOLEAN UseViewport,
     _Out_ PULONG VsOutCntl,
     _Out_ PULONG PosFormat)
 {
@@ -4952,6 +4953,8 @@ Ps4WddmPositionExports(
         *VsOutCntl |= (1UL << 21) | (1UL << 24); /* VS_OUT_MISC_VEC_ENA, MISC_SIDE_BUS_ENA */
         if (UseLayer)
             *VsOutCntl |= 1UL << 18; /* USE_VTX_RENDER_TARGET_INDX */
+        if (UseViewport)
+            *VsOutCntl |= 1UL << 19; /* USE_VTX_VIEWPORT_INDX */
         *PosFormat |= CIK_SPI_SHADER_4COMP << (Shift += 4UL);
     }
     if (DistanceSlots != 0UL)
@@ -4977,9 +4980,66 @@ Ps4WddmEmitGsOutputState(
     ULONG VsOutCntl, PosFormat;
 
     /* Without a second slice, D3D11 sends every layer index to the first one. */
-    Ps4WddmPositionExports(DistanceMasks, TRUE, Ps4WddmLayers(Cmd) > 1UL, &VsOutCntl, &PosFormat);
+    Ps4WddmPositionExports(DistanceMasks, TRUE, Ps4WddmLayers(Cmd) > 1UL,
+                           Ps4WddmUsesViewportArray(Cmd) != 0, &VsOutCntl, &PosFormat);
     Ps4IbSetContextReg(Ib, mmPA_CL_VS_OUT_CNTL, VsOutCntl);
     Ps4IbSetContextReg(Ib, mmSPI_SHADER_POS_FORMAT, PosFormat);
+}
+
+/* Programs all 16 viewports and scissors. The common context has already set
+ * slot 0, but it also narrowed the generic scissor to that slot. */
+static VOID
+Ps4WddmEmitViewportArray(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG TargetWidth,
+    _In_ ULONG TargetHeight)
+{
+    ULONG Slot;
+
+    Ps4IbSetContextRegSeq(Ib, mmPA_SC_GENERIC_SCISSOR_TL, 2UL);
+    Ps4IbWrite(Ib, 1UL << 31);
+    Ps4IbWrite(Ib, ((TargetHeight & 0x7FFFUL) << 16) | (TargetWidth & 0x7FFFUL));
+
+    Ps4IbSetContextRegSeq(Ib, mmPA_SC_VPORT_SCISSOR_0_TL + 2UL, 2UL * (PS4_3D_MAX_VIEWPORTS - 1UL));
+    for (Slot = 1UL; Slot < PS4_3D_MAX_VIEWPORTS; ++Slot)
+    {
+        const ULONG *Rect = Ps4WddmGsScissor(Cmd, Slot);
+        ULONG Left = Rect[0] & 0xFFFFUL, Top = Rect[0] >> 16;
+        ULONG Right = min(Rect[1] & 0xFFFFUL, TargetWidth), Bottom = min(Rect[1] >> 16, TargetHeight);
+
+        if (Left >= Right || Top >= Bottom)
+            Left = Top = Right = Bottom = 0UL;
+        Ps4IbWrite(Ib, (1UL << 31) | (Top << 16) | Left);
+        Ps4IbWrite(Ib, (Bottom << 16) | Right);
+    }
+
+    Ps4IbSetContextRegSeq(Ib, mmPA_SC_VPORT_ZMIN_0 + 2UL, 2UL * (PS4_3D_MAX_VIEWPORTS - 1UL));
+    for (Slot = 1UL; Slot < PS4_3D_MAX_VIEWPORTS; ++Slot)
+    {
+        const PS4_3D_VIEWPORT *Vp = &Cmd->ExtraViewports[Slot - 1UL];
+
+        Ps4IbWrite(Ib, Ps4FloatToBits(min(Vp->MinDepth, Vp->MaxDepth)));
+        Ps4IbWrite(Ib, Ps4FloatToBits(max(Vp->MinDepth, Vp->MaxDepth)));
+    }
+
+    Ps4IbSetContextRegSeq(Ib, mmPA_CL_VPORT_XSCALE + 6UL, 6UL * (PS4_3D_MAX_VIEWPORTS - 1UL));
+    for (Slot = 1UL; Slot < PS4_3D_MAX_VIEWPORTS; ++Slot)
+    {
+        const PS4_3D_VIEWPORT *Vp = &Cmd->ExtraViewports[Slot - 1UL];
+        float HalfW = Vp->Width * 0.5f;
+        float HalfH = Vp->Height * 0.5f;
+
+        Ps4IbWrite(Ib, Ps4FloatToBits(HalfW));
+        Ps4IbWrite(Ib, Ps4FloatToBits(Vp->X + HalfW));
+        Ps4IbWrite(Ib, Ps4FloatToBits(-HalfH));
+        Ps4IbWrite(Ib, Ps4FloatToBits(Vp->Y + HalfH));
+        Ps4IbWrite(Ib, Ps4FloatToBits(Vp->MaxDepth - Vp->MinDepth));
+        Ps4IbWrite(Ib, Ps4FloatToBits(Vp->MinDepth));
+    }
+
+    /* A vertex reused by a primitive in another viewport needs a second transform. */
+    Ps4IbSetContextReg(Ib, mmVGT_REUSE_OFF, 1UL);
 }
 
 static BOOLEAN
@@ -5169,7 +5229,7 @@ Ps4WddmEmitCommonContext(
     Ps4IbWrite(Ib, SuScModeCntl);
     Ps4IbWrite(Ib, 0x0000043FUL); /* PA_CL_VTE_CNTL: XYZ scale+offset + VTX_W0_FMT */
 
-    Ps4WddmPositionExports(VsDistanceMasks, FALSE, FALSE, &VsOutCntl, &PosFormat);
+    Ps4WddmPositionExports(VsDistanceMasks, FALSE, FALSE, FALSE, &VsOutCntl, &PosFormat);
     Ps4IbSetContextReg(Ib, mmPA_CL_VS_OUT_CNTL, VsOutCntl);
 
     Ps4IbSetContextRegSeq(Ib, mmPA_SC_MODE_CNTL_0, 2UL);
@@ -8461,9 +8521,10 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             else if (!Ps4WddmComputeScissor(Cmd, TargetW, TargetH, &ScissorTl, &ScissorBr))
             {
-                if (PipelineStats != 0ULL)
+                if (PipelineStats != 0ULL || Ps4WddmUsesViewportArray(Cmd))
                 {
-                    /* Rasterization is empty, but the front end still has work to count. */
+                    /* Viewport 0 is empty, but the front end still has work to count
+                     * and the geometry shader may select another viewport. */
                     ScissorTl = 1UL << 31;
                     ScissorBr = 0UL;
                 }
@@ -8653,6 +8714,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                                          Addrs->ProbeTessTri != NULL || Addrs->ProbeAdvanced != NULL);
                 if (PointGs && Cmd->PointGs.OutputFlags != 0U)
                     Ps4WddmEmitGsOutputState(&Ib, Cmd, VsDistanceMasks);
+                if (Ps4WddmUsesViewportArray(Cmd))
+                    Ps4WddmEmitViewportArray(&Ib, Cmd, TargetW, TargetH);
                 if (Cmd->Topology == PS4_3D_TOPO_POINTLIST ||
                     (PointGs && Cmd->PointGs.OutputPrimitive == 0UL) ||
                     (GsSo && Cmd->GsSo.GeometryPresent &&
