@@ -73,6 +73,9 @@ python3 install-usb.py /path/to/LiberNT-usb.img \
   --dry-run
 ```
 
+The expected size defaults to the 1 TB qualification SSD; pass `--bytes <size>`
+for another disk.
+
 Run the same command with `sudo` and without `--dry-run` to deploy. The installer
 unmounts the target partitions, clears stale partition metadata at both ends of
 the disk, writes and reads back the whole image, waits for UDisks to republish
