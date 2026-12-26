@@ -181,7 +181,7 @@ static EFI_STATUS active_fat_bytes(fat_volume_t *v, UINT64 relative, UINTN size,
     if (relative > v->fat_bytes || size > v->fat_bytes - relative)
         return EFI_VOLUME_CORRUPTED;
     if (v->fat_cache_size && relative >= v->fat_cache_offset &&
-        size <= v->fat_cache_offset + v->fat_cache_size - relative) {
+        relative + size <= v->fat_cache_offset + v->fat_cache_size) {
         *bytes = v->fat_cache + (relative - v->fat_cache_offset);
         return EFI_SUCCESS;
     }

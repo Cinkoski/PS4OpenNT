@@ -594,25 +594,41 @@ static EFI_STATUS resize_file(EFI_FILE_PROTOCOL *file, UINT64 bytes)
 static void test_write_failures(EFI_HANDLE handle)
 {
     static UINT8 data[5 * 512];
-    for (UINT32 op = 0; op < 4; op++) {
+    for (UINT32 op = 0; op < 10; op++) {
+        /* The chain is contiguous, or crosses the 16 KiB FAT windows. */
+        BOOLEAN spread = op >= 5;
         EFI_STATUS st = EFI_DEVICE_ERROR;
         for (UINT64 budget = 0; EFI_ERROR(st) && budget < 200; budget++) {
             EFI_FILE_PROTOCOL *root, *file = NULL;
             UINTN size = sizeof(data);
+            UINT32 before;
             build_fat16();
+            for (UINT32 fat = 0; spread && fat < 2; fat++) {
+                for (UINT32 c = 14; c < 8190; c++)
+                    wr16(FAT16_FAT(fat) + c * 2, 0xFFFF);
+                wr16(FAT16_FAT(fat) + 11 * 2, 9000);
+                wr16(FAT16_FAT(fat) + 9000 * 2, 13);
+                wr16(FAT16_FAT(fat) + 12 * 2, 0);
+            }
+            before = fat16_used();
             CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
             root = root_volume(handle);
             file = open_file(root, u"SEQ.BIN", FILE_RW, EFI_SUCCESS);
             write_budget = budget;
-            if (op == 0) {
+            if (op % 5 == 0) {
                 st = file->Delete(file);
                 file = NULL;
-            } else if (op == 3) {
+            } else if (op % 5 == 4) {
+                EFI_FILE_PROTOCOL *dir = NULL;
+                st = root->Open(root, &dir, (CHAR16 *)u"new-directory", FILE_RWC, EFI_FILE_DIRECTORY);
+                if (dir)
+                    dir->Close(dir);
+            } else if (op % 5 == 3) {
                 st = file->SetPosition(file, 3 * 512);
                 if (!EFI_ERROR(st))
                     st = file->Write(file, &size, data);
             } else {
-                st = resize_file(file, op == 1 ? 0 : 512);
+                st = resize_file(file, op % 5 == 1 ? 0 : 512);
             }
             write_budget = ~0ULL;
             check_fat16_disk();
@@ -621,8 +637,8 @@ static void test_write_failures(EFI_HANDLE handle)
             CHECK_ST(root->Close(root), EFI_SUCCESS);
             CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
             if (!EFI_ERROR(st)) {
-                static const UINT32 used[] = { 1, 1, 2, 9 };
-                CHECK_EQ(fat16_used(), used[op]);
+                static const INT32 change[] = { -3, -3, -2, 5, 1 };
+                CHECK_EQ(fat16_used(), before + change[op % 5]);
                 CHECK(!memcmp(FAT16_FAT(0), FAT16_FAT(1), 40 * 512));
             }
             free(disk.data);
