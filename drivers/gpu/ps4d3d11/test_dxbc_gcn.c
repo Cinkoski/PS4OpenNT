@@ -4550,6 +4550,26 @@ run_point_gs(void)
         goto done;
     Ps4GcnFreeProgram(&other_gs);
     Ps4GcnFreeProgram(&other_copy);
+    /* Five output scalars allow 204 vertices; past 64 the dynamic overflow
+     * check needs the limit in a VGPR. */
+    sm4[5] = control_gs[5] = 204u;
+    if (Ps4GcnCompileDxbcPointGs(control_gs, control_gs[1], &layout,
+                                  &other_gs, &other_copy) ||
+        layout.MaxVertices != 204u || !other_gs.Code || !other_copy.Code ||
+        verify_point_program("LargeDynamicGS", &other_gs) ||
+        verify_point_program("LargeCopyVS", &other_copy))
+        goto done;
+    for (i = 0u, moved = 0u; i + 1u < other_gs.CodeDwords; ++i)
+        moved += (other_gs.Code[i] & 0xfe01ffffu) == 0x7e0002ffu &&
+                 other_gs.Code[i + 1u] == 204u;
+    if (!moved)
+        goto done;
+    Ps4GcnFreeProgram(&other_gs);
+    Ps4GcnFreeProgram(&other_copy);
+    sm4[5] = 205u;
+    if (!Ps4GcnCompileDxbcPointGs(sm4, sm4[1], &layout, &other_gs, &other_copy) ||
+        other_gs.Code || other_copy.Code)
+        goto done;
     sm4[5] = 16u;
     sm4[22] = 0x060000ffu; /* genuinely unsupported opcode */
     if (!Ps4GcnCompileDxbcPointGs(sm4, sm4[1], &layout, &other_gs, &other_copy) ||
