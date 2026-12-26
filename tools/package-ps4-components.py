@@ -111,6 +111,11 @@ def main() -> int:
     )
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
+        "--component",
+        action="append",
+        help="package only this built component id; repeatable (default: all)",
+    )
+    parser.add_argument(
         "--require-all-drivers",
         action="store_true",
         help="fail when any per-driver folder cannot be produced",
@@ -123,6 +128,15 @@ def main() -> int:
     if not manifest_path.is_file():
         parser.error(f"missing component manifest: {manifest_path}")
     source_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if args.component:
+        # The component manifest is cumulative over every earlier build.
+        selected = set(args.component)
+        missing = selected - {item["id"] for item in source_manifest["components"]}
+        if missing:
+            parser.error("components not built: " + ", ".join(sorted(missing)))
+        source_manifest["components"] = [
+            item for item in source_manifest["components"] if item["id"] in selected
+        ]
 
     operations: list[tuple[Path | bytes, Path, dict[str, object]]] = []
     destinations: dict[str, str] = {}
