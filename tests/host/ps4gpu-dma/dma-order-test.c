@@ -5218,9 +5218,21 @@ static void TestV11PointGs(void)
     cmd.DsvAddress = 0x200000ULL;
     CHECK(Ps4WddmValidPointGsDraw(&cmd));
     cmd.DsvAddress = 0ULL;
-    cmd.DrawFlags |= PS4_3D_DRAW_PS_DEPTH_EXPORT;
+    /* The pixel side is independent of the geometry stages: depth export,
+     * occlusion counting, predication, no color target and no pixel shader. */
+    cmd.DrawFlags |= PS4_3D_DRAW_PS_DEPTH_EXPORT | PS4_3D_DRAW_OCCLUSION;
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
+    cmd.RtvAddress = 0ULL;
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.DrawFlags &= ~(PS4_3D_DRAW_PS_DEPTH_EXPORT | PS4_3D_DRAW_OCCLUSION);
+    cmd.Version &= ~PS4_WDDM_3D_CMD_VERSION_PREDICATE;
+    cmd.Ps.CodeAddress = 0ULL;
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
-    cmd.DrawFlags &= ~PS4_3D_DRAW_PS_DEPTH_EXPORT;
+    cmd.Ps.CodeSizeBytes = 0;
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.RtvAddress = 0x100000ULL;
+    cmd.Ps.CodeAddress = 0x200ULL;
+    cmd.Ps.CodeSizeBytes = 128;
 
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS |
                   PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;

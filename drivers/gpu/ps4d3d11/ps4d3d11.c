@@ -9515,14 +9515,13 @@ Ps4EmitDraw(
     if (PointGs &&
         (!Ps4WddmGeometryGsTopologyValid(
              Dev->Gs->PointGsLayout.InputVertices, Topology) ||
-         !PsVar || PsUavMask || SeparateSrvs || Dev->Gs->PointGsLayout.OutputFlags ||
+         PsUavMask || SeparateSrvs || Dev->Gs->PointGsLayout.OutputFlags ||
          !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (PointGs && !GsSo &&
-        (Dev->NumRtvs != 1U || !HasRtv || Mrt))
+    if (PointGs && !GsSo && Mrt)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
