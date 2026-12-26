@@ -6,7 +6,7 @@
  * 64-byte contexts, AC64=0 31-bit < 2 GiB DMA, 1 scratchpad, PPC=1) and
  * generic/QEMU PCI xHCI controllers (CSZ=0 32-byte contexts, 0 scratchpads).
  * Handles USB 3.0 SuperSpeed (auto-enabled U0) and USB 2.0 High/Full-Speed
- * (Port Reset), 64 KiB-aligned < 2 GiB DMA bounce transfers, ring wrap via
+ * (Port Reset), 1 MiB < 2 GiB DMA bounce transfers in 64 KiB TRBs, ring wrap via
  * Link TRBs, BOT STALL recovery, per-device recovery from timeouts (a controller
  * is given up only when that fails), and always leaves every controller stopped
  * and HCRST-reset so LiberNT's usbxhci.sys receives clean hardware.
@@ -20,7 +20,9 @@
 #define ENUM_TRIES         3
 #define SPINUP_US          20000000ULL     /* hard disks need up to 15-20 s from standstill */
 #define DMA_MAX_ADDR       0x7FFFFFFFULL   /* Baikal 31-bit (< 2 GiB) DMA ceiling */
-#define BOUNCE_BYTES       65536U          /* 64 KiB: max single Normal TRB, no 64K boundary crossing */
+#define TRB_MAX_BYTES      65536U          /* max Normal TRB; its buffer must not cross 64 KiB */
+#define BOUNCE_BYTES       0x100000U       /* max transfer per SCSI command: one TD of 16 TRBs */
+#define USB2_MAX_BYTES     (120U * 1024U)  /* older USB 2 bridges fail above this, as in Linux */
 
 #define USBCMD_RUN         (1U << 0)
 #define USBCMD_HCRST       (1U << 1)
@@ -48,6 +50,7 @@
 /* xHCI TRB control bits */
 #define TRB_TC             (1U << 1)
 #define TRB_ISP            (1U << 2)
+#define TRB_CHAIN          (1U << 4)
 #define TRB_IOC            (1U << 5)
 #define TRB_IDT            (1U << 6)
 #define TRB_BSR            (1U << 9)
@@ -120,7 +123,7 @@ typedef struct usb_pending_device usb_pending_device_t;
 typedef struct {
     const char *name;
     UINT64 base, op, rt, ir0, db;
-    UINT32 max_ports, slots_en, sp_cnt, csz, ppc, ctx_sz;
+    UINT32 max_ports, slots_en, sp_cnt, csz, ppc, ctx_sz, version;
 
     UINT64 dcbaa_phys;
     UINT64 *dcbaa;
@@ -169,6 +172,7 @@ typedef struct {
     xhci_ring_t in_ring, out_ring;
     UINT32 cbw_tag;
     UINT8 lun;
+    UINT8 small_io;     /* a read or write failed: keep commands small */
     UINT8 failed;       /* BOT reset recovery failed; BlockIo Reset() may retry */
 } usb_msc_t;
 
@@ -250,7 +254,8 @@ static int ring_init(xhci_hc_t *hc, xhci_ring_t *r)
     return 0;
 }
 
-static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl_no_cycle)
+/* Bit 0 of ctrl withholds the TRB from the controller until its cycle bit is flipped. */
+static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl)
 {
     UINT32 idx = r->enq;
     xhci_trb_t *t = &r->trbs[idx];
@@ -259,7 +264,7 @@ static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl
     t->param = param;
     t->status = status;
     __asm__ volatile("" ::: "memory");
-    t->ctrl = (ctrl_no_cycle & ~1U) | r->pcs;
+    t->ctrl = ctrl ^ r->pcs;
 
     r->enq++;
     if (r->enq == RING_TRBS - 1) {
@@ -267,7 +272,8 @@ static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl
         link->param = r->phys;
         link->status = 0;
         __asm__ volatile("" ::: "memory");
-        link->ctrl = TRB_TYPE(TRB_LINK) | TRB_TC | r->pcs;
+        /* A Link inside a TD carries the chain bit too (xHCI 4.11.5.1). */
+        link->ctrl = TRB_TYPE(TRB_LINK) | TRB_TC | (ctrl & TRB_CHAIN) | r->pcs;
         r->enq = 0;
         r->pcs ^= 1U;
     }
@@ -455,6 +461,7 @@ static EFI_STATUS xhci_init(xhci_hc_t *hc, const char *name, UINT64 base)
     hcs2 = rd32(base + 8);
     hcc1 = rd32(base + 0x10);
 
+    hc->version = cap >> 16;
     hc->op = base + (cap & 0xFFU);
     hc->db = base + (rd32(base + 0x14) & ~3U);
     hc->rt = base + (rd32(base + 0x18) & ~0x1FU);
@@ -478,7 +485,7 @@ static EFI_STATUS xhci_init(xhci_hc_t *hc, const char *name, UINT64 base)
     hc->erst_phys = dma_alloc_low(hc, 1);
     hc->in_ctx_phys = dma_alloc_low(hc, 1);
     hc->ctrl_phys = dma_alloc_low(hc, 1);
-    UINT64 raw_bounce = dma_alloc_low(hc, 32);
+    UINT64 raw_bounce = dma_alloc_low(hc, (BOUNCE_BYTES + TRB_MAX_BYTES) >> 12);
     if (!hc->dcbaa_phys || !hc->er_phys || !hc->erst_phys ||
         !hc->in_ctx_phys || !hc->ctrl_phys || !raw_bounce ||
         ring_init(hc, &hc->cmd) != 0)
@@ -490,7 +497,7 @@ static EFI_STATUS xhci_init(xhci_hc_t *hc, const char *name, UINT64 base)
     hc->er_ccs = 1;
     hc->in_ctx = (UINT8 *)(UINTN)hc->in_ctx_phys;
     hc->ctrl_buf = (UINT8 *)(UINTN)hc->ctrl_phys;
-    hc->bounce_phys = ALIGN_UP(raw_bounce, (UINT64)BOUNCE_BYTES);
+    hc->bounce_phys = ALIGN_UP(raw_bounce, (UINT64)TRB_MAX_BYTES);
     hc->bounce_buf = (UINT8 *)(UINTN)hc->bounce_phys;
 
     /* Scratchpad buffers required by Baikal (sp=1) and spec-compliant HCs. */
@@ -685,18 +692,29 @@ static int xhci_ctrl_xfer(usb_msc_t *dev, UINT8 bmReqType, UINT8 bReq, UINT16 wV
     return -1;
 }
 
+/* One TD for up to BOUNCE_BYTES; a buffer longer than one TRB must be 64 KiB aligned. */
 static int xhci_bulk_xfer(usb_msc_t *dev, int is_in, UINT64 buf_phys, UINT32 len,
                           UINT32 *cc_out, UINT32 *actual_out, UINT64 timeout_ms)
 {
     xhci_hc_t *hc = dev->hc;
     xhci_ring_t *r = is_in ? &dev->in_ring : &dev->out_ring;
     UINT32 dci = is_in ? dev->dci_in : dev->dci_out;
-    UINT32 ctrl = TRB_TYPE(TRB_NORMAL) | TRB_IOC | (is_in ? TRB_ISP : 0U);
-    UINT64 trb_phys;
+    UINT32 mps = is_in ? dev->ep_in_mps : dev->ep_out_mps;
 
     if (dev_gone(dev) || len > BOUNCE_BYTES)
         return -1;
-    trb_phys = ring_push(r, buf_phys, len, ctrl);
+    UINT32 first = r->enq, off = 0;
+    do {
+        UINT32 n = MIN(len - off, TRB_MAX_BYTES), left = len - off - n;
+        /* TD Size: packets after this TRB, or KiB including it before xHCI 1.0. */
+        UINT32 td_size = !left ? 0 : hc->version >= 0x100 ? (left + mps - 1) / mps : (len - off) >> 10;
+        ring_push(r, buf_phys + off, n | (MIN(td_size, 31U) << 17),
+                  TRB_TYPE(TRB_NORMAL) | (is_in ? TRB_ISP : 0U) | (left ? TRB_CHAIN : TRB_IOC) | !off);
+        off += n;
+    } while (off < len);
+    /* Hand over the first TRB last: the controller must never see half a TD. */
+    __asm__ volatile("" ::: "memory");
+    r->trbs[first].ctrl ^= 1U;
     ring_doorbell(hc, dev->slot_id, dci);
 
     UINT64 end = deadline_ms(timeout_ms);
@@ -707,14 +725,18 @@ static int xhci_bulk_xfer(usb_msc_t *dev, int is_in, UINT64 buf_phys, UINT32 len
         UINT32 edci = (ev.ctrl >> 16) & 0x1FU;
         if (type != TRB_EV_XFER || slot != dev->slot_id || edci != dci)
             continue;
-        if (ev.param != trb_phys)
+        /* The event names the TRB that ended the transfer; those before it are complete. */
+        UINT64 idx = (ev.param - r->phys) / sizeof(xhci_trb_t);
+        if (idx >= RING_TRBS - 1)
             continue;
-        UINT32 cc = (ev.status >> 24) & 0xFFU;
-        UINT32 res = ev.status & 0xFFFFFFU;
+        UINT32 start = (((UINT32)idx + RING_TRBS - 1 - first) % (RING_TRBS - 1)) * TRB_MAX_BYTES;
+        if (start && start >= len)
+            continue;       /* late second event of an earlier short TD */
+        UINT32 n = MIN(len - start, TRB_MAX_BYTES), res = ev.status & 0xFFFFFFU;
         if (cc_out)
-            *cc_out = cc;
+            *cc_out = (ev.status >> 24) & 0xFFU;
         if (actual_out)
-            *actual_out = len >= res ? len - res : 0;
+            *actual_out = start + (n >= res ? n - res : 0);
         return 0;
     }
     kprintf("usbboot: %s: root port %u: bulk %s transfer timed out\n", hc->name, dev->port,
@@ -899,17 +921,23 @@ static int scsi_request_sense(usb_msc_t *dev, UINT8 sense[18])
     return 0;
 }
 
-static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT32 max_blocks,
-                         UINT64 lba, UINT32 count, void *buf, int is_write)
+static UINT32 usb_max_bytes(const usb_msc_t *dev)
+{
+    return dev->small_io ? TRB_MAX_BYTES : dev->speed >= 4 ? BOUNCE_BYTES : USB2_MAX_BYTES;
+}
+
+static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT64 lba, UINT32 count,
+                         void *buf, int is_write)
 {
     UINT8 *ptr = buf;
 
     while (count > 0) {
-        UINT32 n = MIN(count, max_blocks);
-        UINT32 bytes = n * block_size;
+        UINT32 n = 0, bytes = 0;
         int ok = 0;
 
         for (int tries = 0; tries < 3 && !dev_gone(dev); tries++) {
+            n = MIN(count, usb_max_bytes(dev) / block_size);
+            bytes = n * block_size;
             UINT8 st = 1;
             int r;
             if (lba + n <= 0xFFFFFFFFULL) {
@@ -938,6 +966,7 @@ static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT32 max_blocks,
                 if (scsi_request_sense(dev, sense) == 0 && (sense[2] & 0x0FU) == 0x06)
                     continue;   /* Unit Attention: retry */
             }
+            dev->small_io = 1;      /* some bridges cannot take large transfers */
             if (!dev_gone(dev))
                 udelay(20000);
         }
@@ -952,7 +981,7 @@ static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT32 max_blocks,
 
 static int usb_read_blocks(blkdev_t *bdev, UINT64 lba, UINT32 count, void *buf)
 {
-    return usb_rw_blocks(bdev->ctx, bdev->block_size, bdev->max_blocks, lba, count, buf, 0);
+    return usb_rw_blocks(bdev->ctx, bdev->block_size, lba, count, buf, 0);
 }
 
 static int usb_flush_blocks(usb_msc_t *dev)
@@ -1111,7 +1140,7 @@ static int probe_lun_and_load(usb_msc_t *dev, const char *wim_path, int ramimg)
     blkdev_t bdev = {
         .block_count = block_count,
         .block_size = block_size,
-        .max_blocks = BOUNCE_BYTES / block_size,
+        .max_blocks = usb_max_bytes(dev) / block_size,
         .read_blocks = usb_read_blocks,
         .ctx = dev,
     };
@@ -1423,7 +1452,6 @@ typedef struct {
     usb_disk_dp_t dp;
     usb_msc_t *dev;
     UINT8 lun;
-    UINT32 max_blocks;
 } usb_blkio_disk_t;
 
 struct usb_pending_device {
@@ -1483,7 +1511,7 @@ static EFI_STATUS blkio_rw(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 L
     d->dev->lun = d->lun;
     while (count > 0) {
         UINT32 n = (UINT32)MIN(count, 0xFFFFFFFFULL);
-        if (usb_rw_blocks(d->dev, bs, d->max_blocks, Lba, n, ptr, is_write) != 0)
+        if (usb_rw_blocks(d->dev, bs, Lba, n, ptr, is_write) != 0)
             return EFI_DEVICE_ERROR;
         Lba += n;
         count -= n;
@@ -1519,7 +1547,7 @@ static int register_blkio_disk(usb_msc_t *dev, UINT8 lun, UINT64 block_count, UI
                                BOOLEAN read_only)
 {
     static const EFI_GUID disk_guid = GUID_PS4_USB_DISK;
-    if (!block_count || !block_size || block_size > BOUNCE_BYTES)
+    if (!block_count || !block_size || block_size > TRB_MAX_BYTES)
         return 0;
     usb_blkio_disk_t *d = bs_alloc(sizeof(*d));
     if (!d) {
@@ -1557,7 +1585,6 @@ static int register_blkio_disk(usb_msc_t *dev, UINT8 lun, UINT64 block_count, UI
 
     d->dev = dev;
     d->lun = lun;
-    d->max_blocks = BOUNCE_BYTES / block_size;
 
     EFI_HANDLE h = NULL;
     EFI_STATUS st = g_bs.InstallMultipleProtocolInterfaces(&h, &gBlockIoGuid, &d->proto,
