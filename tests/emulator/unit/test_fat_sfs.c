@@ -929,6 +929,51 @@ static void test_fat_batching(EFI_HANDLE handle)
     }
 }
 
+static UINT64 free_space(EFI_FILE_PROTOCOL *root)
+{
+    UINT8 raw[256];
+    UINTN size = sizeof(raw);
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &size, raw), EFI_SUCCESS);
+    return ((EFI_FILE_SYSTEM_INFO *)raw)->FreeSpace;
+}
+
+/* The FAT is scanned once, not for a size query, and the count follows changes. */
+static void test_free_count(EFI_HANDLE handle)
+{
+    static UINT8 data[20 * 512];
+    EFI_FILE_PROTOCOL *root, *file, *dir = NULL;
+    UINTN size = 0;
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    disk_reads = 0;
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &size, NULL), EFI_BUFFER_TOO_SMALL);
+    CHECK_EQ(disk_reads, 0);
+#define FREE_NOW ((FAT16_CLUSTERS - 2 - fat16_used()) * 512ULL)
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK(disk_reads > 0);
+    disk_reads = 0;
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_EQ(disk_reads, 0);
+
+    file = open_file(root, u"file", FILE_RWC, EFI_SUCCESS);
+    size = sizeof(data);
+    CHECK_ST(file->Write(file, &size, data), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(resize_file(file, 700), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(resize_file(file, disk.blocks * 512), EFI_VOLUME_FULL);
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"dir", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(dir->Delete(dir), EFI_SUCCESS);
+    CHECK_ST(file->Delete(file), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -962,6 +1007,7 @@ int main(void)
     test_end_marker(handle);
     test_merged_io(handle);
     test_fat_batching(handle);
+    test_free_count(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();

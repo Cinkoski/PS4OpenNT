@@ -57,7 +57,7 @@ struct fat_volume {
     UINT32 fat_sectors, root_cluster, fat_bits, active_fat;
     UINT64 fat_bytes, data_sector, root_sector, root_bytes;
     UINT64 cluster_bytes, cluster_count, max_cluster;
-    UINT64 next_free;
+    UINT64 next_free, free_clusters;        /* free_clusters: ~0 until counted */
     fat_node_t *nodes;
     UINT64 fat_cache_offset, sector_cache_lba;
     UINT32 fat_cache_size, fat_dirty_start, fat_dirty_end;    /* dirty: end != 0 */
@@ -262,14 +262,18 @@ static EFI_STATUS fat_set(fat_volume_t *v, UINT32 cluster, UINT32 value)
     UINT8 *bytes;
     UINTN size;
     UINT64 relative = fat_entry_relative_offset(v, cluster, &size);
-    UINT32 at;
+    UINT32 at, old;
     EFI_STATUS st;
 
-    if (cluster < 2 || cluster > v->max_cluster)
+    if (cluster < 2)
         return EFI_VOLUME_CORRUPTED;
-    st = active_fat_bytes(v, relative, size, &bytes);
+    st = fat_get(v, cluster, &old);
+    if (!EFI_ERROR(st))
+        st = active_fat_bytes(v, relative, size, &bytes);
     if (EFI_ERROR(st))
         return st;
+    if (v->free_clusters != ~0ULL)
+        v->free_clusters += (UINT64)!value - !old;
     if (v->fat_bits == 12) {
         UINT16 x = rd16(bytes);
         if (cluster & 1)
@@ -545,19 +549,21 @@ static EFI_STATUS zero_cluster(fat_volume_t *v, UINT32 cluster)
     return EFI_SUCCESS;
 }
 
-static EFI_STATUS fat_free_space(fat_volume_t *v, UINT64 *bytes)
+/* Counts the free clusters once; fat_set keeps the count. */
+static EFI_STATUS fat_count_free(fat_volume_t *v)
 {
-    UINT64 free_clusters = 0;
+    UINT64 count = 0;
 
+    if (v->free_clusters != ~0ULL)
+        return EFI_SUCCESS;
     for (UINT32 c = 2; c <= v->max_cluster; c++) {
         UINT32 x;
         EFI_STATUS st = fat_get(v, c, &x);
         if (EFI_ERROR(st))
             return st;
-        if (!x)
-            free_clusters++;
+        count += !x;
     }
-    *bytes = free_clusters * v->cluster_bytes;
+    v->free_clusters = count;
     return EFI_SUCCESS;
 }
 
@@ -1151,7 +1157,7 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
 static EFI_STATUS validate_resize(fat_volume_t *v, const fat_entry_t *entry, UINT64 size)
 {
     UINT64 old_clusters = div_up_u64(entry->size, v->cluster_bytes);
-    UINT64 clusters = div_up_u64(size, v->cluster_bytes), free_bytes;
+    UINT64 clusters = div_up_u64(size, v->cluster_bytes);
     UINT32 cluster = entry->cluster;
     UINT64 seen = 0;
     EFI_STATUS st;
@@ -1167,10 +1173,10 @@ static EFI_STATUS validate_resize(fat_volume_t *v, const fat_entry_t *entry, UIN
     if (seen != old_clusters)
         return EFI_VOLUME_CORRUPTED;
     if (clusters > old_clusters) {
-        st = fat_free_space(v, &free_bytes);
+        st = fat_count_free(v);
         if (EFI_ERROR(st))
             return st;
-        if (clusters - old_clusters > free_bytes / v->cluster_bytes)
+        if (clusters - old_clusters > v->free_clusters)
             return EFI_VOLUME_FULL;
     }
     return EFI_SUCCESS;
@@ -1584,24 +1590,23 @@ static EFI_STATUS EFIAPI fat_file_get_info(EFI_FILE_PROTOCOL *This, EFI_GUID *Ty
         return fat_put_info(&file->node->entry, BufferSize, Buffer);
     if (guid_eq(Type, &gFsInfoGuid)) {
         EFI_FILE_SYSTEM_INFO info;
-        UINT64 free_bytes;
-        UINTN need;
-        EFI_STATUS st = fat_free_space(file->volume, &free_bytes);
-        if (EFI_ERROR(st))
-            return st;
-        need = offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel) +
-               (file->volume->label_len + 1) * sizeof(CHAR16);
+        UINTN need = offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel) +
+                     (file->volume->label_len + 1) * sizeof(CHAR16);
+        EFI_STATUS st;
         if (*BufferSize < need) {
             *BufferSize = need;
             return EFI_BUFFER_TOO_SMALL;
         }
         if (!Buffer)
             return EFI_INVALID_PARAMETER;
+        st = fat_count_free(file->volume);
+        if (EFI_ERROR(st))
+            return st;
         memset(&info, 0, sizeof(info));
         info.Size = need;
         info.ReadOnly = file->volume->read_only;
         info.VolumeSize = file->volume->cluster_bytes * file->volume->cluster_count;
-        info.FreeSpace = free_bytes;
+        info.FreeSpace = file->volume->free_clusters * file->volume->cluster_bytes;
         info.BlockSize = file->volume->cluster_bytes;
         memcpy(Buffer, &info, offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel));
         memcpy((UINT8 *)Buffer + offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel), file->volume->label,
@@ -1775,6 +1780,7 @@ EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_
     v->cluster_count = clusters;
     v->max_cluster = clusters + 1;
     v->next_free = 2;
+    v->free_clusters = ~0ULL;
     v->read_only = block->Media->ReadOnly;
     if (clusters < 4085) {
         v->fat_bits = 12;
