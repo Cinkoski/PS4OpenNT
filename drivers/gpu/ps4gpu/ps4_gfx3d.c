@@ -95,6 +95,11 @@ C_ASSERT(PS4_3D_PS_TBL_SRV_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 32UL ==
 C_ASSERT(PS4_3D_PS_TBL_DIM_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 16UL ==
          PS4_3D_PS_TBL_SIZE);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + 0x100UL <= PS4_3D_GS_TBL_OFFSET);
+C_ASSERT(PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_VS_TBL_VB_EXT_OFFSET);
+C_ASSERT(sizeof(PS4_3D_GS_BINDING_MAP) == 48);
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, CopyWidth) == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsBindings) + 48);
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, DstBottom) == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsBindings) + 44);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET ==
          PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_VOLUME_OFFSET ==
@@ -7710,6 +7715,7 @@ Ps4WddmEmitGeometryDraw(
     _In_ const PS4_3D_POINT_GS_DRAW *Geometry,
     _In_ ULONG InputVertices,
     _In_ ULONG Instances,
+    _In_ ULONGLONG GsTable,
     _Inout_ PULONG VsTbl)
 {
     PS4_GFX7_STAGE Es, Gs, GsCopyVs;
@@ -7732,8 +7738,82 @@ Ps4WddmEmitGeometryDraw(
         Ib, &Es, &Gs, &GsCopyVs, InputVertices,
         Geometry->EsItemDwords, Geometry->GsVertexDwords,
         Geometry->MaxVertices, Instances, Geometry->OutputPrimitive,
-        Addrs->PointGsRing, Geometry->RingBytes,
+        Addrs->PointGsRing, Geometry->RingBytes, GsTable,
         VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
+}
+
+static ULONG
+Ps4WddmPsTableCbOffset(_In_ ULONG Slot)
+{
+    return Slot < 4UL ? PS4_3D_PS_TBL_CB_OFFSET + Slot * 16UL
+                      : PS4_3D_PS_TBL_CB_EXT_OFFSET + (Slot - 4UL) * 16UL;
+}
+
+static ULONG
+Ps4WddmPsTableSamplerOffset(_In_ ULONG Slot)
+{
+    return Slot < 4UL ? PS4_3D_PS_TBL_SAMP_OFFSET + Slot * 16UL
+                      : PS4_3D_PS_TBL_SAMP_EXT_OFFSET + (Slot - 4UL) * 16UL;
+}
+
+static ULONG
+Ps4WddmPsTableSrvOffset(_In_ ULONG Slot)
+{
+    return Slot < 8UL ? PS4_3D_PS_TBL_SRV_OFFSET + Slot * 32UL
+                      : PS4_3D_PS_TBL_SRV_EXT_OFFSET + (Slot - 8UL) * 32UL;
+}
+
+static ULONG
+Ps4WddmPsTableDimOffset(_In_ ULONG Slot)
+{
+    return Slot < 8UL ? PS4_3D_PS_TBL_DIM_OFFSET + Slot * 16UL
+                      : PS4_3D_PS_TBL_DIM_EXT_OFFSET + (Slot - 8UL) * 16UL;
+}
+
+/* Copies the descriptors the map selects out of the finished VS and PS tables. */
+static VOID
+Ps4WddmBuildGsTable(
+    _In_ const PS4_3D_GS_BINDING_MAP *Map,
+    _In_ const UCHAR *VsTbl,
+    _In_ const UCHAR *PsTbl,
+    _Out_writes_bytes_(PS4_3D_PS_TBL_SIZE) PUCHAR GsTbl)
+{
+    ULONG i, Source;
+
+    RtlZeroMemory(GsTbl, PS4_3D_PS_TBL_SIZE);
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        Source = Map->Cbs[i];
+        if (Source == PS4_3D_GS_BINDING_UNUSED)
+            continue;
+        RtlCopyMemory(GsTbl + Ps4WddmPsTableCbOffset(i),
+                      Source >= PS4_3D_MAX_VS_CBS ?
+                          PsTbl + Ps4WddmPsTableCbOffset(Source - PS4_3D_MAX_VS_CBS) :
+                      Source < 4UL ? VsTbl + PS4_3D_VS_TBL_CB_OFFSET + Source * 16UL :
+                          VsTbl + PS4_3D_VS_TBL_CB_EXT_OFFSET + (Source - 4UL) * 16UL,
+                      16);
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        Source = Map->Samplers[i];
+        if (Source == PS4_3D_GS_BINDING_UNUSED)
+            continue;
+        RtlCopyMemory(GsTbl + Ps4WddmPsTableSamplerOffset(i),
+                      Source >= PS4_3D_MAX_PS_SAMPLERS ?
+                          PsTbl + Ps4WddmPsTableSamplerOffset(Source - PS4_3D_MAX_PS_SAMPLERS) :
+                          VsTbl + PS4_3D_VS_TBL_SAMP_OFFSET + Source * 16UL,
+                      16);
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        Source = Map->Srvs[i];
+        if (Source == PS4_3D_GS_BINDING_UNUSED)
+            continue;
+        RtlCopyMemory(GsTbl + Ps4WddmPsTableSrvOffset(i),
+                      PsTbl + Ps4WddmPsTableSrvOffset(Source), 32);
+        RtlCopyMemory(GsTbl + Ps4WddmPsTableDimOffset(i),
+                      PsTbl + Ps4WddmPsTableDimOffset(Source), 16);
+    }
 }
 
 static BOOLEAN
@@ -7741,6 +7821,7 @@ Ps4Gfx3dEmitPointGsDraw(
     _Inout_ PPS4_IB_BUILDER Ib,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ ULONGLONG GsTable,
     _Inout_ PULONG VsTbl)
 {
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
@@ -7748,7 +7829,7 @@ Ps4Gfx3dEmitPointGsDraw(
         return FALSE;
     return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->PointGs,
                                    Ps4WddmPointGsInputVertices(Cmd),
-                                   Ps4WddmPointGsInstances(Cmd), VsTbl);
+                                   Ps4WddmPointGsInstances(Cmd), GsTable, VsTbl);
 }
 
 static BOOLEAN
@@ -7756,6 +7837,7 @@ Ps4Gfx3dEmitGsSoDraw(
     _Inout_ PPS4_IB_BUILDER Ib,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ ULONGLONG GsTable,
     _Inout_ PULONG VsTbl)
 {
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
@@ -7764,7 +7846,8 @@ Ps4Gfx3dEmitGsSoDraw(
     return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->GsSo.Geometry,
                                    Cmd->GsSo.Geometry.InputVertices,
                                    Cmd->GsSo.Geometry.Instances ?
-                                       Cmd->GsSo.Geometry.Instances : 1UL, VsTbl);
+                                       Cmd->GsSo.Geometry.Instances : 1UL,
+                                   GsTable, VsTbl);
 }
 
 static BOOLEAN
@@ -7840,6 +7923,7 @@ Ps4Gfx3dBuildWddmCmdIb(
     if ((PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
          !Ps4WddmGeometryGsQualified(Cmd, Gfx3d->PointGsProbeBo.Size != 0,
                                      Gfx3d->GeometryGsProbePassed)) ||
+        (Ps4WddmDrawUsesGsTable(Cmd) && !Gfx3d->GeometryGsProbePassed) ||
         (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && Gfx3d->CompiledTessProbeBo.Size == 0))
         return STATUS_NOT_SUPPORTED;
 
@@ -8319,6 +8403,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONG InstanceCount;
             ULONGLONG VsTblMc = SlotMcBase + PS4_WDDM_3D_SLOT_VS_TBL_OFF;
             ULONGLONG PsTblMc = SlotMcBase + PS4_WDDM_3D_SLOT_PS_TBL_OFF;
+            ULONGLONG GsTblMc = 0ULL;
             PULONG VsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_VS_TBL_OFF);
             PULONG PsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
             ULONG PsCb0[4];
@@ -8589,23 +8674,14 @@ Ps4Gfx3dBuildWddmCmdIb(
             RtlZeroMemory(PsTbl, PS4_3D_PS_TBL_SIZE);
             for (i = 0; i < PS4_3D_MAX_PS_CBS; i++)
             {
-                ULONG Offset = i < 4UL
-                    ? PS4_3D_PS_TBL_CB_OFFSET + i * 16UL
-                    : PS4_3D_PS_TBL_CB_EXT_OFFSET + (i - 4UL) * 16UL;
-                PULONG Dst = PsTbl + Offset / 4UL;
+                PULONG Dst = PsTbl + Ps4WddmPsTableCbOffset(i) / 4UL;
                 if (Addrs->PsCbs[i] != 0ULL && Cmd->PsCbs[i].ByteSize > 0)
                     Ps4Gfx3dBuildBufDesc(Addrs->PsCbs[i], Cmd->PsCbs[i].ByteSize, TRUE, Dst);
             }
             for (i = 0; i < PS4_3D_MAX_PS_SRVS; i++)
             {
-                ULONG SrvOffset = i < 8UL
-                    ? PS4_3D_PS_TBL_SRV_OFFSET + i * 32UL
-                    : PS4_3D_PS_TBL_SRV_EXT_OFFSET + (i - 8UL) * 32UL;
-                ULONG DimOffset = i < 8UL
-                    ? PS4_3D_PS_TBL_DIM_OFFSET + i * 16UL
-                    : PS4_3D_PS_TBL_DIM_EXT_OFFSET + (i - 8UL) * 16UL;
-                PULONG Dst = PsTbl + SrvOffset / 4UL;
-                PULONG Dim = PsTbl + DimOffset / 4UL;
+                PULONG Dst = PsTbl + Ps4WddmPsTableSrvOffset(i) / 4UL;
+                PULONG Dim = PsTbl + Ps4WddmPsTableDimOffset(i) / 4UL;
                 if (Addrs->PsSrvs[i] != 0ULL)
                 {
                     ULONG SrvDim = PS4_3D_SRV_FLAG_GET_DIM(Cmd->PsSrvs[i].Flags);
@@ -8649,12 +8725,17 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; i++)
             {
-                ULONG Offset = i < 4UL
-                    ? PS4_3D_PS_TBL_SAMP_OFFSET + i * 16UL
-                    : PS4_3D_PS_TBL_SAMP_EXT_OFFSET + (i - 4UL) * 16UL;
-                PULONG Dst = PsTbl + Offset / 4UL;
+                PULONG Dst = PsTbl + Ps4WddmPsTableSamplerOffset(i) / 4UL;
                 Ps4WddmBuildBorderSamplerDesc(&Cmd->PsSamplers[i],
                                               PS4_3D_MAX_PS_SAMPLERS + i, BorderTable, Dst);
+            }
+            if (Ps4WddmDrawUsesGsTable(Cmd))
+            {
+                if (VolumeMips != NULL)
+                    return STATUS_NOT_SUPPORTED;
+                GsTblMc = SlotMcBase + PS4_3D_GS_TBL_OFFSET;
+                Ps4WddmBuildGsTable(&Cmd->GsBindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
+                                    SlotBytes + PS4_3D_GS_TBL_OFFSET);
             }
             RtlCopyMemory(PsCb0,  PsTbl + (PS4_3D_PS_TBL_CB_OFFSET / 4UL),  sizeof(PsCb0));
             RtlCopyMemory(PsSrv0, PsTbl + (PS4_3D_PS_TBL_SRV_OFFSET / 4UL), sizeof(PsSrv0));
@@ -8913,12 +8994,12 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             if (PointGs)
             {
-                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, VsTbl))
+                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, GsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
             else if (GsSo)
             {
-                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, VsTbl))
+                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
             else if (TessTri &&
