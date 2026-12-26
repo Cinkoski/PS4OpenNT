@@ -543,6 +543,7 @@ static void test_partial_growth_rollback(EFI_HANDLE handle)
 #define FAT16_FAT(copy)     (disk.data + (1 + (copy) * 40) * 512)
 #define FAT16_ROOT          (disk.data + 81 * 512)
 #define FAT16_CLUSTER(c)    (disk.data + (113 + (UINT64)(c) - 2) * 512)
+#define FAT32_CLUSTER(c)    (disk.data + (1232 + (UINT64)(c) - 2) * 512)
 #define FAT16_CLUSTERS      9889U    /* clusters 2..9888 */
 
 /* Live root entries must own allocated, unshared chains that hold their size. */
@@ -1026,6 +1027,12 @@ static void test_dotdot_path(EFI_HANDLE handle)
         CHECK_ST(file->Close(file), EFI_SUCCESS);
         CHECK_ST(root->Open(root, &file, (CHAR16 *)u"a\\b", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
         CHECK_ST(file->Close(file), EFI_SUCCESS);
+        if (bits == 32) {
+            /* "a" is cluster 4, "b" is 5; the root as a parent is stored as 0. */
+            CHECK(!memcmp(FAT32_CLUSTER(4) + 32, "..         ", 11));
+            CHECK_EQ(rd16(FAT32_CLUSTER(4) + 32 + 26), 0);
+            CHECK_EQ(rd16(FAT32_CLUSTER(5) + 32 + 26), 4);
+        }
         file = open_file(root, u"a\\f.txt", FILE_RWC, EFI_SUCCESS);
         write_text(file, "nested");
         CHECK_ST(file->Close(file), EFI_SUCCESS);

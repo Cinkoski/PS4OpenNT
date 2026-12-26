@@ -794,7 +794,7 @@ static EFI_STATUS dir_up(fat_volume_t *v, fat_entry_t *dir)
             return EFI_VOLUME_CORRUPTED;
         cluster = raw_cluster(v, raw);
     }
-    dir_at(v, cluster, dir);
+    dir_at(v, cluster, dir);     /* 0 is the root */
     return EFI_SUCCESS;
 }
 
@@ -1083,12 +1083,13 @@ static EFI_STATUS create_dir_entry(fat_volume_t *v, fat_entry_t *parent, const C
             st = disk_write(v, cluster_offset(v, entry->cluster), sizeof(raw), raw);
         }
         if (!EFI_ERROR(st)) {
+            /* The root is always cluster 0 here. */
+            UINT32 up = parent->cluster == v->root_cluster ? 0 : parent->cluster;
             memset(raw, 0, sizeof(raw));
             memcpy(raw, "..         ", 11);
             raw[11] = FAT_ATTR_DIRECTORY;
-            wr16(raw + 26, (UINT16)parent->cluster);
-            if (v->fat_bits == 32)
-                wr16(raw + 20, (UINT16)(parent->cluster >> 16));
+            wr16(raw + 26, (UINT16)up);
+            wr16(raw + 20, (UINT16)(up >> 16));
             st = disk_write(v, cluster_offset(v, entry->cluster) + 32, sizeof(raw), raw);
         }
         if (EFI_ERROR(st)) {
