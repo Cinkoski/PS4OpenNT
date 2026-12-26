@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check that every per-driver package INF is complete and self-consistent."""
 
 from __future__ import annotations
