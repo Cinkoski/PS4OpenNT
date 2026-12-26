@@ -17,6 +17,7 @@
 #define FAT_ATTR_ARCHIVE   0x20
 #define FAT_ATTR_LFN       0x0F
 #define FAT_MAX_CHAIN      0x100000U
+#define FAT_MAX_DIR_BYTES  0x200000U      /* 65536 slots */
 #define FAT_MAX_NAME       255U
 #define FAT_FILE_REVISION  0x00010000ULL
 #define FAT_CACHE_BYTES    16384U
@@ -949,36 +950,42 @@ static EFI_STATUS dir_extend(fat_volume_t *v, fat_entry_t *dir)
     return st;
 }
 
+/* Every slot after the first 0x00 is free, whatever it holds. */
 static EFI_STATUS find_free_slots(fat_volume_t *v, fat_entry_t *dir, UINTN slots, UINT64 *start)
 {
-    UINT64 position = 0, run_start = 0;
-    UINTN run = 0, extended = 0;
+    UINT64 position = 0;
+    UINTN run = 0;
+    BOOLEAN end = FALSE;
+    UINT8 mark;
+    EFI_STATUS st;
 
-    for (UINT64 n = 0; n < FAT_MAX_CHAIN * v->cluster_bytes / 32; n++) {
-        UINT8 raw[32];
-        EFI_STATUS st = dir_io(v, dir, position, sizeof(raw), raw, FALSE);
+    while (run < slots) {
+        if (position >= FAT_MAX_DIR_BYTES)
+            return EFI_VOLUME_FULL;
+        st = dir_io(v, dir, position, 1, &mark, FALSE);
         if (st == EFI_NOT_FOUND) {
-            if (extended || dir->fixed_root ||
-                EFI_ERROR(dir_extend(v, dir)))
-                return EFI_VOLUME_FULL;
-            extended = 1;
+            st = dir_extend(v, dir);
+            if (EFI_ERROR(st))
+                return st;
             continue;
         }
         if (EFI_ERROR(st))
             return st;
-        if (!raw[0] || raw[0] == 0xE5) {
-            if (!run++)
-                run_start = position;
-            if (run >= slots) {
-                *start = run_start;
-                return EFI_SUCCESS;
-            }
-        } else {
-            run = 0;
-        }
-        position += sizeof(raw);
+        if (!mark)
+            end = TRUE;
+        run = end || mark == 0xE5 ? run + 1 : 0;
+        position += 32;
     }
-    return EFI_VOLUME_CORRUPTED;
+    *start = position - (UINT64)slots * 32;
+    if (!end)
+        return EFI_SUCCESS;
+    /* The run replaces the end marker: put a new one after it first. */
+    st = dir_io(v, dir, position, 1, &mark, FALSE);
+    if (!EFI_ERROR(st) && mark) {
+        mark = 0;
+        st = dir_io(v, dir, position, 1, &mark, TRUE);
+    }
+    return st == EFI_NOT_FOUND ? EFI_SUCCESS : st;
 }
 
 static EFI_STATUS write_dir_slots(fat_volume_t *v, fat_entry_t *parent, UINT64 start,

@@ -731,6 +731,58 @@ static void test_shared_handles(EFI_HANDLE handle)
     free(disk.data);
 }
 
+/* Slots behind the end marker hold garbage: new entries must stay reachable
+ * and the garbage must stay hidden. */
+static void test_end_marker(EFI_HANDLE handle)
+{
+    static const CHAR16 *const names[] = { u"new.txt", u"a-name-of-several-slots-more.txt", u"x" };
+    static CHAR16 longest[256];
+    EFI_FILE_PROTOCOL *root, *dir = NULL, *file;
+    UINT8 raw[1024];
+    UINTN size, count = 0;
+
+    build_fat16();
+    for (UINT32 i = 3; i < 512; i++) {
+        memset(FAT16_ROOT + i * 32, 'Z', 32);
+        FAT16_ROOT[i * 32 + 11] = 0x20;
+    }
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    for (UINTN i = 0; i < ARRAY_SIZE(names); i++) {
+        file = open_file(root, names[i], FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(root, names[i], EFI_FILE_MODE_READ, EFI_SUCCESS);
+        read_equals(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(root->SetPosition(root, 0), EFI_SUCCESS);
+    for (;;) {
+        size = sizeof(raw);
+        CHECK_ST(root->Read(root, &size, raw), EFI_SUCCESS);
+        if (!size)
+            break;
+        count++;
+    }
+    CHECK_EQ(count, 2 + ARRAY_SIZE(names));
+
+    /* 21 slots need two more 16-slot clusters. */
+    for (UINTN i = 0; i < 255; i++)
+        longest[i] = u'n';
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"d", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    for (UINTN i = 0; i < 2; i++) {
+        longest[0] = (CHAR16)(u'a' + i);
+        file = open_file(dir, longest, FILE_RWC, EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(dir, longest, EFI_FILE_MODE_READ, EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -761,6 +813,7 @@ int main(void)
     test_write_failures(handle);
     test_delete_damaged(handle);
     test_shared_handles(handle);
+    test_end_marker(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
