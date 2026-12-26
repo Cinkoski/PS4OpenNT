@@ -17,6 +17,7 @@
 #define ER_TRBS            256U
 #define MAX_DMA_ALLOCS     128U
 #define MAX_USB_LUNS       16U
+#define ENUM_TRIES         3
 #define SPINUP_US          20000000ULL     /* hard disks need up to 15-20 s from standstill */
 #define DMA_MAX_ADDR       0x7FFFFFFFULL   /* Baikal 31-bit (< 2 GiB) DMA ceiling */
 #define BOUNCE_BYTES       65536U          /* 64 KiB: max single Normal TRB, no 64K boundary crossing */
@@ -273,6 +274,12 @@ static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl
     return phys;
 }
 
+/* Enqueue position and cycle state, as TR Dequeue Pointer fields want it. */
+static UINT64 ring_enq_ptr(const xhci_ring_t *r)
+{
+    return (r->phys + (UINT64)r->enq * sizeof(xhci_trb_t)) | r->pcs;
+}
+
 static void ring_doorbell(xhci_hc_t *hc, UINT32 slot, UINT32 target)
 {
     mb_full();
@@ -415,19 +422,21 @@ failed:
     return EFI_DEVICE_ERROR;
 }
 
-static void xhci_free_dma(xhci_hc_t *hc)
+/* Free every DMA buffer allocated after the first `keep`. */
+static void xhci_free_dma(xhci_hc_t *hc, UINTN keep)
 {
-    for (UINTN i = hc->nallocs; i-- > 0;)
-        if (EFI_ERROR(mm_free_pages(hc->allocs[i].addr, hc->allocs[i].pages)))
-            kprintf("usbboot: %s: could not free DMA buffer at 0x%lx\n", hc->name, hc->allocs[i].addr);
-    hc->nallocs = 0;
+    while (hc->nallocs > keep) {
+        const dma_alloc_t *a = &hc->allocs[--hc->nallocs];
+        if (EFI_ERROR(mm_free_pages(a->addr, a->pages)))
+            kprintf("usbboot: %s: could not free DMA buffer at 0x%lx\n", hc->name, a->addr);
+    }
 }
 
 static EFI_STATUS xhci_teardown(xhci_hc_t *hc)
 {
     EFI_STATUS st = usb_xhci_reset(hc->name, hc->op);
     if (!EFI_ERROR(st))
-        xhci_free_dma(hc);
+        xhci_free_dma(hc, 0);
     return st;
 }
 
@@ -535,7 +544,7 @@ static EFI_STATUS xhci_init(xhci_hc_t *hc, const char *name, UINT64 base)
     return EFI_SUCCESS;
 
 no_memory:
-    xhci_free_dma(hc);           /* no rings published to hardware yet */
+    xhci_free_dma(hc, 0);         /* no rings published to hardware yet */
     return EFI_OUT_OF_RESOURCES;
 }
 
@@ -594,8 +603,7 @@ static int xhci_recover_ep(usb_msc_t *dev, const xhci_ring_t *ring, UINT32 dci)
 {
     if (xhci_quiesce_ep(dev, dci))
         return -1;
-    UINT64 deq = (ring->phys + (UINT64)ring->enq * sizeof(xhci_trb_t)) | ring->pcs;
-    if (xhci_cmd(dev->hc, deq, TRB_TYPE(TRB_SET_DEQ) | (dci << 16) | (dev->slot_id << 24), NULL) != CC_SUCCESS)
+    if (xhci_cmd(dev->hc, ring_enq_ptr(ring), TRB_TYPE(TRB_SET_DEQ) | (dci << 16) | (dev->slot_id << 24), NULL) != CC_SUCCESS)
         return dev_drop(dev, "Set TR Dequeue Pointer failed");
     return 0;
 }
@@ -738,7 +746,7 @@ static int configure_bulk_eps(usb_msc_t *dev, int again)
         UINT32 *ep = (UINT32 *)(hc->in_ctx + (1U + (is_in ? dev->dci_in : dev->dci_out)) * hc->ctx_sz);
         UINT32 burst = is_in ? dev->ep_in_burst : dev->ep_out_burst;
         UINT32 mps = is_in ? dev->ep_in_mps : dev->ep_out_mps;
-        UINT64 deq = (r->phys + (UINT64)r->enq * sizeof(xhci_trb_t)) | r->pcs;
+        UINT64 deq = ring_enq_ptr(r);
         ep[1] = (3U << 1) | ((is_in ? 6U : 2U) << 3) | (burst << 8) | (mps << 16);
         ep[2] = (UINT32)deq;
         ep[3] = (UINT32)(deq >> 32);
@@ -1153,8 +1161,10 @@ static int address_device(usb_msc_t *dev, int bsr)
     sc[1] = dev->port << 16;
 
     ep0[1] = (3U << 1) | (4U << 3) | (dev->ep0_mps << 16);
-    ep0[2] = (UINT32)dev->ep0.phys | 1U;
-    ep0[3] = (UINT32)(dev->ep0.phys >> 32);
+    /* Not the ring's start: with BSR=0 after BSR=1, TRBs have already been used. */
+    UINT64 deq = ring_enq_ptr(&dev->ep0);
+    ep0[2] = (UINT32)deq;
+    ep0[3] = (UINT32)(deq >> 32);
     ep0[4] = 8U;
 
     UINT32 ctrl = TRB_TYPE(TRB_ADDR_DEV) | (dev->slot_id << 24) | (bsr ? TRB_BSR : 0U);
@@ -1177,130 +1187,97 @@ static int update_ep0_mps(usb_msc_t *dev, UINT32 new_mps)
            CC_SUCCESS ? 0 : -1;
 }
 
-static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 *max_lun_out)
+static int valid_fs_mps(UINT8 mps)
 {
-    UINT64 psc = hc->op + 0x400 + 0x10ULL * (port - 1);
-    UINT32 v = rd32(psc);
+    return mps == 8 || mps == 16 || mps == 32 || mps == 64;
+}
 
-    if (!(v & PORTSC_CCS))
-        return 0;
+/* Reset a port (warm reset for USB 3) and return its new state. */
+static UINT32 port_reset(UINT64 psc, UINT32 v)
+{
+    UINT32 speed = PORTSC_SPEED(v);
+    int ss = speed == 0 || speed >= 4;
 
-    /* Enable port if not already enabled (USB 3.0 auto-enables on U0; USB 2.0 needs PR). */
-    if (!(v & PORTSC_PED)) {
-        UINT32 spd = PORTSC_SPEED(v);
-        if (spd == 0 || spd >= 4) {
-            wr32(psc, (v & PORTSC_RO_PRESERVE) |
-                      (spd >= 4 ? PORTSC_WPR : PORTSC_PR) | PORTSC_W1C_MASK);
-            wait32(psc, PORTSC_PED, PORTSC_PED, 500);
-        } else {
-            if (v & PORTSC_CSC)
-                return 0;    /* the connection changed after the debounce check */
-            wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_PR | PORTSC_W1C_MASK);
-            wait32(psc, PORTSC_PR, 0, 500);
-            wait32(psc, PORTSC_PRC, PORTSC_PRC, 100);
-            udelay(20000);
-        }
-        v = rd32(psc);
-        if (!(v & PORTSC_CCS) || !(v & PORTSC_PED))
-            return 0;
-    }
-    wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_W1C_MASK);
+    wr32(psc, (v & PORTSC_RO_PRESERVE) | (ss ? PORTSC_WPR : PORTSC_PR) | PORTSC_W1C_MASK);
+    wait32(psc, PORTSC_PRC, PORTSC_PRC, 500);
+    wait32(psc, PORTSC_CCS | PORTSC_PED, PORTSC_CCS | PORTSC_PED, ss ? 500 : 100);
+    udelay(20000);
+    return rd32(psc);
+}
 
-    UINT32 speed = PORTSC_SPEED(rd32(psc));
-    if (speed == 2 || speed == 0)
-        return 0;   /* skip Low-Speed or unknown */
-
+/*
+ * Address and configure the device on an enabled port. Returns 1 for mass
+ * storage, 0 for another kind of device, -1 on error. Unless it returns 1, the
+ * caller disables dev->slot_id.
+ */
+static int enumerate_msc(xhci_hc_t *hc, UINT32 port, UINT32 speed, int desc_first,
+                         usb_msc_t *dev, UINT8 *max_lun_out)
+{
     UINT32 slot_id = 0;
     if (xhci_cmd(hc, 0, TRB_TYPE(TRB_ENABLE_SLOT), &slot_id) != CC_SUCCESS)
-        return 0;
-    if (!slot_id || slot_id > hc->slots_en) {
-        xhci_fault(hc, "Enable Slot returned an invalid slot");
-        return 0;
-    }
+        return -1;
+    if (!slot_id || slot_id > hc->slots_en)
+        return xhci_fault(hc, "Enable Slot returned an invalid slot");
 
-    usb_msc_t dev;
-    memset(&dev, 0, sizeof(dev));
-    dev.hc = hc;
-    dev.slot_id = slot_id;
-    dev.port = port;
-    dev.speed = speed;
-    dev.ep0_mps = speed >= 4 ? 512U : (speed == 3 ? 64U : 8U);
+    dev->hc = hc;
+    dev->slot_id = slot_id;
+    dev->port = port;
+    dev->speed = speed;
+    dev->ep0_mps = speed >= 4 ? 512U : (speed == 3 ? 64U : 8U);
 
-    dev.dev_ctx_phys = dma_alloc_low(hc, 1);
-    if (!dev.dev_ctx_phys || ring_init(hc, &dev.ep0) != 0) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
-    dev.dev_ctx = (UINT8 *)(UINTN)dev.dev_ctx_phys;
-    hc->dcbaa[slot_id] = dev.dev_ctx_phys;
-
-    if (address_device(&dev, 0) != 0) {
-        /* Fallback for picky USB 1.1/FS devices: BSR=1 -> GET_DESC(8) -> BSR=0. */
-        UINT8 d8[8];
-        UINT32 got;
-        if (hc->failed || address_device(&dev, 1) != 0 ||
-            xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, d8, 8, &got) != 0 || got < sizeof(d8)) {
-            disable_slot(hc, dev.slot_id);
-            return 0;
-        }
-        if (d8[7] >= 8)
-            dev.ep0_mps = d8[7];
-        if (address_device(&dev, 0) != 0) {
-            disable_slot(hc, dev.slot_id);
-            return 0;
-        }
-    }
+    dev->dev_ctx_phys = dma_alloc_low(hc, 1);
+    if (!dev->dev_ctx_phys || ring_init(hc, &dev->ep0) != 0)
+        return -1;
+    dev->dev_ctx = (UINT8 *)(UINTN)dev->dev_ctx_phys;
+    hc->dcbaa[slot_id] = dev->dev_ctx_phys;
 
     UINT8 ddesc[18];
     UINT32 got = 0;
+    if (desc_first) {
+        /* For picky USB 2 devices: Default state, GET_DESCRIPTOR(8), then SET_ADDRESS. */
+        if (address_device(dev, 1) != 0 ||
+            xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8)
+            return -1;
+        if (speed == 1 && valid_fs_mps(ddesc[7]))
+            dev->ep0_mps = ddesc[7];
+    }
+    if (address_device(dev, 0) != 0)
+        return -1;
+    udelay(10000);      /* USB 2.0 9.2.6.3 asks for 2 ms after SET_ADDRESS; slow devices need more */
+
     if (speed == 1) {
         /* Full-Speed: fetch 8 bytes first to learn true bMaxPacketSize0. */
-        if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8) {
-            disable_slot(hc, dev.slot_id);
-            return 0;
-        }
-        if (ddesc[7] != dev.ep0_mps && (ddesc[7] == 8 || ddesc[7] == 16 || ddesc[7] == 32 || ddesc[7] == 64) &&
-            update_ep0_mps(&dev, ddesc[7]) != 0) {
-            disable_slot(hc, dev.slot_id);
-            return 0;
-        }
+        if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8)
+            return -1;
+        if (ddesc[7] != dev->ep0_mps && valid_fs_mps(ddesc[7]) &&
+            update_ep0_mps(dev, ddesc[7]) != 0)
+            return -1;
     }
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, ddesc, 18, &got) != 0 || got < 18) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 18, &got) != 0 || got < 18)
+        return -1;
 
     UINT16 vid = le16(ddesc + 8), pid = le16(ddesc + 10);
     UINT8 dcls = ddesc[4];
     BOOT_INFO("usbboot: port %u (speed %u): %04x:%04x class %02x\n", port, speed, vid, pid, dcls);
-    if (dcls == 0x09) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (dcls == 0x09)
+        return 0;           /* hub */
 
     UINT8 cfg_hdr[9];
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0200, 0, cfg_hdr, 9, &got) != 0 || got < 9) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0200, 0, cfg_hdr, 9, &got) != 0 || got < 9)
+        return -1;
     UINT16 total = le16(cfg_hdr + 2);
     UINT8 cfg_val = cfg_hdr[5];
-    if (total < 9) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (total < 9)
+        return -1;
     if (total > 4096)
         total = 4096;
 
     UINT8 *cfg = bs_alloc(total);
-    if (!cfg) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0200, 0, cfg, total, &got) != 0 || got < 9) {
+    if (!cfg)
+        return -1;
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0200, 0, cfg, total, &got) != 0 || got < 9) {
         efi_free_pool(cfg);
-        disable_slot(hc, dev.slot_id);
-        return 0;
+        return -1;
     }
     total = (UINT16)MIN(total, got);
 
@@ -1314,9 +1291,9 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
             if (!found_msc) {
                 in_msc = (cfg[pos + 5] == 0x08 && cfg[pos + 6] == 0x06 && cfg[pos + 7] == 0x50);
                 if (in_msc) {
-                    dev.iface_num = cfg[pos + 2];
+                    dev->iface_num = cfg[pos + 2];
                     alt_set = cfg[pos + 3];
-                    dev.ep_in_addr = dev.ep_out_addr = 0;
+                    dev->ep_in_addr = dev->ep_out_addr = 0;
                 }
             }
         } else if (dtype == 5 && dlen >= 7 && in_msc && !found_msc) {
@@ -1329,17 +1306,17 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
                 burst = cfg[nxt + 2];
             if (attr == 2 && mps >= 8) {
                 if (addr & 0x80U) {
-                    dev.ep_in_addr = addr;
-                    dev.ep_in_mps = mps;
-                    dev.ep_in_burst = burst;
-                    dev.dci_in = 2U * (addr & 0x0FU) + 1U;
+                    dev->ep_in_addr = addr;
+                    dev->ep_in_mps = mps;
+                    dev->ep_in_burst = burst;
+                    dev->dci_in = 2U * (addr & 0x0FU) + 1U;
                 } else {
-                    dev.ep_out_addr = addr;
-                    dev.ep_out_mps = mps;
-                    dev.ep_out_burst = burst;
-                    dev.dci_out = 2U * (addr & 0x0FU);
+                    dev->ep_out_addr = addr;
+                    dev->ep_out_mps = mps;
+                    dev->ep_out_burst = burst;
+                    dev->dci_out = 2U * (addr & 0x0FU);
                 }
-                if (dev.ep_in_addr && dev.ep_out_addr)
+                if (dev->ep_in_addr && dev->ep_out_addr)
                     found_msc = 1;
             }
         }
@@ -1347,36 +1324,66 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
     }
     efi_free_pool(cfg);
 
-    if (!found_msc) {
-        disable_slot(hc, dev.slot_id);
+    if (!found_msc)
         return 0;
-    }
 
-    if (xhci_ctrl_xfer(&dev, 0x00, 0x09, cfg_val, 0, NULL, 0, NULL) != 0) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
-    if (alt_set && xhci_ctrl_xfer(&dev, 0x01, 0x0B, alt_set, dev.iface_num, NULL, 0, NULL) != 0) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x00, 0x09, cfg_val, 0, NULL, 0, NULL) != 0)
+        return -1;
+    if (alt_set && xhci_ctrl_xfer(dev, 0x01, 0x0B, alt_set, dev->iface_num, NULL, 0, NULL) != 0)
+        return -1;
 
-    if (ring_init(hc, &dev.in_ring) != 0 || ring_init(hc, &dev.out_ring) != 0 ||
-        configure_bulk_eps(&dev, 0) != 0) {
-        disable_slot(hc, dev.slot_id);
-        return 0;
-    }
+    if (ring_init(hc, &dev->in_ring) != 0 || ring_init(hc, &dev->out_ring) != 0 ||
+        configure_bulk_eps(dev, 0) != 0)
+        return -1;
 
     UINT8 max_lun = 0;
-    int r = xhci_ctrl_xfer(&dev, MSC_GET_MAX_LUN_TYPE, MSC_GET_MAX_LUN, 0, dev.iface_num, &max_lun, 1, &got);
-    if (dev_gone(&dev))
-        return 0;
+    int r = xhci_ctrl_xfer(dev, MSC_GET_MAX_LUN_TYPE, MSC_GET_MAX_LUN, 0, dev->iface_num, &max_lun, 1, &got);
+    if (dev_gone(dev))
+        return -1;
     if (r || got < 1 || max_lun >= MAX_USB_LUNS)
         max_lun = 0;
 
-    *dev_out = dev;
     *max_lun_out = max_lun;
     return 1;
+}
+
+static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev, UINT8 *max_lun_out)
+{
+    UINT64 psc = hc->op + 0x400 + 0x10ULL * (port - 1);
+
+    for (int tries = 0; tries < ENUM_TRIES && !hc->failed; tries++) {
+        UINT32 v = rd32(psc), speed = PORTSC_SPEED(v);
+
+        if (!(v & PORTSC_CCS))
+            return 0;
+        /* USB 3 ports enable themselves on U0; USB 2 ports need a reset. */
+        if (tries || !(v & PORTSC_PED)) {
+            if (!tries && speed && speed < 4 && (v & PORTSC_CSC))
+                return 0;    /* the connection changed after the debounce check */
+            v = port_reset(psc, v);
+            if (!(v & PORTSC_CCS) || !(v & PORTSC_PED))
+                continue;
+        }
+        wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_W1C_MASK);
+
+        speed = PORTSC_SPEED(rd32(psc));
+        if (speed == 2 || speed == 0)
+            return 0;   /* skip Low-Speed or unknown */
+
+        /* A failed Address Device leaves the slot unusable (xHCI 4.6.5): every try takes a new one. */
+        UINTN allocs = hc->nallocs;
+        memset(dev, 0, sizeof(*dev));
+        int r = enumerate_msc(hc, port, speed, tries == 1 && speed < 4, dev, max_lun_out);
+        if (r > 0)
+            return 1;
+        disable_slot(hc, dev->slot_id);
+        if (!hc->failed)
+            xhci_free_dma(hc, allocs);
+        if (!r)
+            return 0;
+        kprintf("usbboot: %s: root port %u: enumeration attempt %d failed\n", hc->name, port, tries + 1);
+    }
+    return 0;
 }
 
 static int probe_port(xhci_hc_t *hc, UINT32 port, const char *wim_path, int ramimg)

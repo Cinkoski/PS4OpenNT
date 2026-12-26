@@ -89,7 +89,7 @@ static struct {
     UINT64 dcbaa, erst, er_base;
     UINT32 er_enq, er_cycle;
     sim_ep_t cr, ep[4];
-    UINT32 slot, slots_used, addressed;
+    UINT32 slot, slots_used, slot_state, desc_read, port_resets;    /* 0 Enabled, 1 Default, 2 Addressed, 3 broken */
     /* device */
     UINT8 disk[SIM_BLOCKS * 512], sense[18];
     bot_cbw_t cbw;
@@ -98,7 +98,7 @@ static struct {
     /* faults: number of times each is still to happen */
     UINT32 hang_cmd, hang_cmds, no_abort, no_disable, no_max_lun, hang_ep, hang_xfers, stall_data, check_cond, bad_eps;
     UINT32 short_by;
-    UINT32 needs_start, no_medium;
+    UINT32 needs_start, no_medium, fail_addr, needs_desc;
     UINT64 ready_at;
 } sim;
 
@@ -160,7 +160,7 @@ static UINT32 sim_command(const xhci_trb_t *t, UINT32 type)
     if (type == TRB_ENABLE_SLOT) {
         CHECK_EQ(sim.slot, 0);
         sim.slot = ++sim.slots_used;
-        sim.addressed = 0;
+        sim.slot_state = sim.desc_read = 0;
         return CC_SUCCESS;
     }
     CHECK_EQ(t->ctrl >> 24, sim.slot);
@@ -172,10 +172,22 @@ static UINT32 sim_command(const xhci_trb_t *t, UINT32 type)
         sim.slot = 0;
         return CC_SUCCESS;
     case TRB_ADDR_DEV:
+        if (sim.slot_state >= ((t->ctrl & TRB_BSR) ? 1U : 2U))
+            return CC_CTX_STATE;
         memcpy(sim_ctx(0), in + 8, 64);
         sim_ctx(1)[0] = EP_RUNNING;
         sim_set_ep(1, *(const UINT64 *)(in + 16 + 2));
-        sim.addressed = !(t->ctrl & TRB_BSR);
+        sim.slot_state = (t->ctrl & TRB_BSR) ? 1 : 2;
+        if (sim.slot_state == 2 && (sim.fail_addr || (sim.needs_desc && !sim.desc_read))) {
+            if (sim.fail_addr)
+                sim.fail_addr--;
+            sim.slot_state = 3;
+            return 4;       /* USB Transaction Error */
+        }
+        return CC_SUCCESS;
+    case TRB_EVAL_CTX:
+        CHECK_EQ(in[1], 2);
+        sim_ctx(1)[1] = in[16 + 1];
         return CC_SUCCESS;
     case TRB_CONFIG_EP:
         for (dci = SIM_DCI_OUT; dci <= SIM_DCI_IN; dci++) {
@@ -243,7 +255,7 @@ static UINT32 sim_control(UINT64 setup, UINT8 *out)
     const UINT8 *src = NULL;
 
     switch (setup & 0xFFFFFFFFU) {
-    case 0x01000680: src = dev_desc; n = sizeof(dev_desc); break;
+    case 0x01000680: sim.desc_read = 1; src = dev_desc; n = sizeof(dev_desc); break;
     case 0x02000680: src = cfg_desc; n = sizeof(cfg_desc); break;
     case 0x0000FEA1: out[0] = 0; return 1;
     case 0x0000FF21: sim.phase = 0; sim.tag_resets++; break;
@@ -444,9 +456,12 @@ static void sim_write(UINT64 a, UINT32 v)
         break;
     case SIM_PORTSC:
         CHECK(!(v & PORTSC_PED));
-        if (v & (PORTSC_PR | PORTSC_WPR))
+        if (v & (PORTSC_PR | PORTSC_WPR)) {
+            CHECK_EQ(sim.slot, 0);
+            CHECK_EQ(!!(v & PORTSC_WPR), sim.speed >= 4);
+            sim.port_resets++;
             sim.portsc |= PORTSC_PED | PORTSC_PRC;
-        else
+        } else
             sim.portsc &= ~(v & PORTSC_W1C_MASK);
         break;
     }
@@ -735,6 +750,58 @@ static void test_device_recovery(void)
     CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
 }
 
+static void test_enumeration_retry(void)
+{
+    xhci_hc_t hc;
+    usb_msc_t dev;
+    UINT8 max_lun;
+
+    for (UINT32 speed = 1; speed <= 4; speed++) {
+        if (speed == 2)
+            continue;
+        sim_attach(&hc, &dev, speed);
+        CHECK_EQ(sim_ctx(1)[1] >> 16, speed == 4 ? 512 : 64);
+        CHECK_EQ(sim.port_resets, 0);
+        UINTN allocs = hc.nallocs;
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+
+        sim_start(&hc, speed);
+        sim.fail_addr = 2;
+        CHECK_EQ(probe_port_msc(&hc, 1, &dev, &max_lun), 1);
+        CHECK_EQ(sim.slots_used, 3);
+        CHECK_EQ(sim.port_resets, 2);
+        CHECK_EQ(hc.nallocs, allocs);       /* failed attempts give their memory back */
+        CHECK_EQ(sim_rw(&dev, 1, 8, sim_buf, 0), 0);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+
+        sim_start(&hc, speed);
+        sim.fail_addr = 100;
+        CHECK_EQ(probe_port_msc(&hc, 1, &dev, &max_lun), 0);
+        CHECK_EQ(sim.slot, 0);
+        CHECK_EQ(sim.port_resets, ENUM_TRIES - 1);
+        CHECK(!hc.failed);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+    }
+
+    /* Descriptor before SET_ADDRESS, for USB 2 only. */
+    for (UINT32 speed = 1; speed <= 3; speed += 2) {
+        sim_start(&hc, speed);
+        sim.needs_desc = 1;
+        CHECK_EQ(probe_port_msc(&hc, 1, &dev, &max_lun), 1);
+        CHECK_EQ(sim.slots_used, 2);
+        CHECK_EQ(sim_ctx(1)[1] >> 16, 64);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+    }
+
+    /* An answer lost in the middle of enumeration. */
+    sim_start(&hc, 3);
+    sim.hang_ep = 1;
+    sim.hang_xfers = 1;
+    CHECK_EQ(probe_port_msc(&hc, 1, &dev, &max_lun), 1);
+    CHECK_EQ(sim.port_resets, 1);
+    CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+}
+
 static void test_spin_up(void)
 {
     xhci_hc_t hc;
@@ -826,6 +893,7 @@ int main(void)
     test_idempotent_exposure();
     test_ep0_diagnostics();
     test_device_recovery();
+    test_enumeration_retry();
     test_spin_up();
     test_command_timeouts();
     test_command_abort();
