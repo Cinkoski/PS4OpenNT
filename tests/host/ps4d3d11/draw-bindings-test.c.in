@@ -22,7 +22,7 @@ typedef bool BOOL, BOOLEAN;
 typedef int32_t LONG, HRESULT;
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG, UINT64;
-typedef unsigned int UINT, DXGI_FORMAT, D3D10DDIRESOURCE_TYPE;
+typedef unsigned int UINT, *PUINT, DXGI_FORMAT, D3D10DDIRESOURCE_TYPE;
 typedef UINT D3DKMT_HANDLE;
 typedef void VOID;
 typedef uint8_t UCHAR;
@@ -30,6 +30,11 @@ typedef uint8_t UCHAR;
 #define PS4_D3D11_SURFACE_ALIGN 256U
 #define PS4_D3D11_PS_CNTL_USE_DEFAULT 0x20UL
 #define RTL_NUMBER_OF(a) (sizeof(a) / sizeof((a)[0]))
+#define ARRAYSIZE(a) RTL_NUMBER_OF(a)
+#define ZeroMemory(p, n) memset((p), 0, (n))
+#define FillMemory(p, n, v) memset((p), (v), (n))
+#define _In_
+#define _Out_
 #define S_OK 0
 #define MAXUINT UINT32_MAX
 #define E_NOTIMPL ((HRESULT)0x80004001u)
@@ -82,11 +87,14 @@ typedef struct
 @split_srv_type@
 
 typedef struct { PS4_3D_SAMPLER_DESC Desc; } PS4_D3D11_SAMPLER_STATE;
+@draw_cb_type@
+@gs_bindings_type@
 typedef struct
 {
     uint8_t SrvSlots[PS4_3D_MAX_PS_SRVS];
     uint8_t TextureSrvDims[PS4_3D_MAX_PS_SRVS];
     uint8_t SamplerSlots[PS4_3D_MAX_PS_SAMPLERS];
+    uint8_t CbSlots[PS4_3D_MAX_PS_CBS];
     BOOL Valid;
     UINT64 CompileOptions;
     UINT ParamCount;
@@ -113,6 +121,13 @@ typedef struct
 {
     PS4_D3D11_SRV *VsSrvs[PS4_GCN_LOGICAL_SRVS], *PsSrvs[PS4_GCN_LOGICAL_SRVS];
     const PS4_D3D11_SAMPLER_STATE *VsSamplers[PS4_GCN_LOGICAL_SAMPLERS], *PsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
+    PS4_D3D11_SRV *GsSrvs[PS4_GCN_LOGICAL_SRVS];
+    const PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
+    PS4_D3D11_RESOURCE *VsConstantBuffers[PS4_GCN_LOGICAL_CBS], *PsConstantBuffers[PS4_GCN_LOGICAL_CBS],
+        *GsConstantBuffers[PS4_GCN_LOGICAL_CBS];
+    UINT VsConstantFirst[PS4_GCN_LOGICAL_CBS], VsConstantCount[PS4_GCN_LOGICAL_CBS];
+    UINT PsConstantFirst[PS4_GCN_LOGICAL_CBS], PsConstantCount[PS4_GCN_LOGICAL_CBS];
+    UINT GsConstantFirst[PS4_GCN_LOGICAL_CBS], GsConstantCount[PS4_GCN_LOGICAL_CBS];
     PS4_D3D11_SAMPLER_STATE DefaultSamplerState;
     BOOL HasPrivateVsSrvs, HasHardwareResourceMinLod;
     BOOL HasPrivateSo;
@@ -362,8 +377,11 @@ static HRESULT Ps4CompileShaderVariant(PS4_D3D11_DEVICE *dev, PS4_D3D11_SHADER *
 static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *srv, PS4_3D_SRV_BINDING *binding, UINT *offset, BOOL minLod)
 {
     CHECK(!minLod);
+    if (!srv)
+        return FALSE;
     *binding = (PS4_3D_SRV_BINDING){.Format = srv->Ps4Format, .Width = 1, .Height = 1,
-        .PitchBytes = 256, .ByteSize = 256, .DepthOrArray = srv->ArraySize, .MipLevels = srv->MipLevels};
+        .PitchBytes = 256, .ByteSize = 256, .DepthOrArray = srv->ArraySize, .MipLevels = srv->MipLevels,
+        .Flags = srv->Ps4Format == PS4_3D_FMT_BC1_UNORM ? PS4_3D_SRV_FLAG_BC_1D : 0};
     *offset = srv->Subresource;
     return srv->Resource && srv->Resource->hAllocation;
 }
@@ -393,6 +411,98 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4LinkDrawInterpolators@
 @Ps4DrawMayBeElided@
 @Ps4SelectSoCommandVersion@
+@Ps4ResolveConstantBufferRange@
+@Ps4VariantUsesDescriptors@
+@Ps4ResolveDrawCb@
+@Ps4PlanGsBindings@
+@Ps4GsSrvsFitSoRecord@
+@Ps4EmitDrawCb@
+@Ps4EmitDrawSrv@
+@Ps4EmitGsBindings@
+
+static void ClearSlots(PS4_D3D11_SHADER_VARIANT *var)
+{
+    memset(var->SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(var->SrvSlots));
+    memset(var->SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(var->SamplerSlots));
+    memset(var->CbSlots, PS4_GCN_UNUSED_BINDING, sizeof(var->CbSlots));
+}
+
+static void TestGeometryBindings(void)
+{
+    static PS4_D3D11_DEVICE dev;
+    PS4_D3D11_SHADER_VARIANT vs = {0}, ps = {0}, gs = {0};
+    PS4_D3D11_RESOURCE buffers[3] = {{.hAllocation = 1, .ByteSize = 256},
+        {.hAllocation = 2, .ByteSize = 256}, {.hAllocation = 3, .ByteSize = 256}};
+    PS4_D3D11_RESOURCE images[2] = {{.hAllocation = 4}, {.hAllocation = 5}};
+    PS4_D3D11_SRV views[2] = {{.Resource = &images[0], .ArraySize = 1, .MipLevels = 1},
+        {.Resource = &images[1], .ArraySize = 1, .MipLevels = 1, .Subresource = 512}};
+    PS4_D3D11_SAMPLER_STATE samplers[2] = {{.Desc = {.AddressU = 1}}, {.Desc = {.AddressU = 2}}};
+    PS4_GS_DRAW_BINDINGS plan;
+    PS4_WDDM_3D_CMD cmd = {.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS, .Op = PS4_3D_OP_DRAW};
+    UINT i;
+
+    ClearSlots(&vs);
+    ClearSlots(&ps);
+    ClearSlots(&gs);
+    for (i = 0; i < PS4_GCN_LOGICAL_CBS; ++i)
+        dev.VsConstantCount[i] = dev.PsConstantCount[i] = dev.GsConstantCount[i] = UINT_MAX;
+    CHECK(!Ps4VariantUsesDescriptors(&gs));
+    gs.CbSlots[0] = 0;
+    CHECK(Ps4VariantUsesDescriptors(&gs));
+
+    /* cb0 is the VS buffer, cb1 the PS buffer, cb2 a range of its own, cb3 unbound. */
+    vs.CbSlots[0] = 0;
+    dev.VsConstantBuffers[0] = dev.GsConstantBuffers[0] = &buffers[0];
+    ps.CbSlots[3] = 5;
+    dev.PsConstantBuffers[5] = dev.GsConstantBuffers[1] = &buffers[1];
+    dev.GsConstantBuffers[2] = &buffers[0];
+    dev.GsConstantFirst[2] = 4;
+    dev.GsConstantCount[2] = 2;
+    for (i = 0; i < 4; ++i)
+        gs.CbSlots[i] = i;
+    /* t0 is shared with the PS, t1 is new; s0 is unbound, s1 is the VS sampler. */
+    ps.SrvSlots[0] = 9;
+    dev.PsSrvs[9] = dev.GsSrvs[0] = &views[0];
+    dev.GsSrvs[1] = &views[1];
+    gs.SrvSlots[0] = 0;
+    gs.SrvSlots[1] = 1;
+    gs.SrvSlots[2] = 2;
+    vs.SamplerSlots[0] = 0;
+    dev.VsSamplers[0] = dev.GsSamplers[1] = &samplers[0];
+    gs.SamplerSlots[0] = 0;
+    gs.SamplerSlots[1] = 1;
+
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+    CHECK(plan.Map.Cbs[0] == 0 && plan.Map.Cbs[1] == PS4_3D_MAX_VS_CBS + 3 && plan.Map.Cbs[2] == 1 &&
+          plan.Map.Cbs[3] == PS4_3D_GS_BINDING_UNUSED && plan.Map.Cbs[4] == PS4_3D_GS_BINDING_UNUSED);
+    CHECK(plan.Map.Srvs[0] == 0 && plan.Map.Srvs[1] == 1 && plan.Map.Srvs[2] == PS4_3D_GS_BINDING_UNUSED);
+    CHECK(plan.Map.Samplers[0] == 1 && plan.Map.Samplers[1] == 0 &&
+          plan.Map.Samplers[2] == PS4_3D_GS_BINDING_UNUSED);
+    Ps4EmitGsBindings(&dev, &cmd, sizeof(cmd), &plan);
+    CHECK(Ps4WddmValidGsBindings(&cmd) && !memcmp(&cmd.GsBindings, &plan.Map, sizeof(plan.Map)));
+    CHECK(dev.Count == 2 && buffers[0].Queued == 1 && !buffers[1].Queued && images[1].Queued == 1);
+    CHECK(cmd.VsCbs[1].ByteSize == 32 && dev.patches[0].handle == 1 && dev.patches[0].allocationOffset == 64 &&
+          dev.patches[0].offset == sizeof(cmd) + offsetof(PS4_WDDM_3D_CMD, VsCbs) + sizeof(PS4_3D_BUFFER_BINDING));
+    CHECK(cmd.PsSrvs[1].Width == 1 && dev.patches[1].handle == 5 && dev.patches[1].allocationOffset == 512 &&
+          dev.patches[1].offset == sizeof(cmd) + offsetof(PS4_WDDM_3D_CMD, PsSrvs) + sizeof(PS4_3D_SRV_BINDING));
+
+    /* A slot whose shader reads an unbound object must stay empty. */
+    vs.CbSlots[1] = 1;
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan) && plan.Map.Cbs[2] == 2);
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, NULL, &plan) && plan.Map.Srvs[0] == 0 && plan.Srvs[0] == &views[0]);
+    CHECK(Ps4GsSrvsFitSoRecord(&dev, &plan));
+    views[1].Ps4Format = PS4_3D_FMT_BC1_UNORM;
+    CHECK(!Ps4GsSrvsFitSoRecord(&dev, &plan));
+
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        ps.SrvSlots[i] = 9;
+    CHECK(!Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+    dev.GsSrvs[1] = NULL;
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan) && plan.Map.Srvs[1] == PS4_3D_GS_BINDING_UNUSED);
+    memset(vs.CbSlots, 1, sizeof(vs.CbSlots));
+    memset(ps.CbSlots, 1, sizeof(ps.CbSlots));
+    CHECK(!Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+}
 
 static void TestSoCommandLayout(void)
 {
@@ -526,6 +636,7 @@ int main(void)
 {
     TestVertexSlot31();
     TestSoCommandLayout();
+    TestGeometryBindings();
     CHECK(Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, FALSE));
     CHECK(!Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, TRUE));
     CHECK(!Ps4DrawMayBeElided(TRUE, TRUE, FALSE, FALSE, FALSE));

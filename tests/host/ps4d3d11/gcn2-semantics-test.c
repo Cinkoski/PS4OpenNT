@@ -1908,6 +1908,193 @@ done:
 }
 
 static int
+test_geometry_shader_resources(void)
+{
+    const char *name = "DXBC geometry shader constant buffers, SRVs and samplers";
+    enum { Buffers = 5, Outputs = 4 };
+    /* The PS table layout, which the GS table shares. */
+    static const uint32_t cb_slots[Buffers] = {0u, 2u, 4u, 6u, 13u};
+    static const uint32_t cb_offsets[Buffers] = {0x00u, 0x20u, 0x200u, 0x220u, 0x290u};
+    const uint64_t input_base = UINT64_C(0x8000000), output_base = UINT64_C(0x9000000);
+    const uint64_t table_base = UINT64_C(0x200000000), cb_base = UINT64_C(0x3000000);
+    const uint64_t raw_base = UINT64_C(0x4000000), texture_base = UINT64_C(0x1001000);
+    const uint32_t gsvs_offset = 64u;
+    uint32_t input[256] = {0}, output[64], table[0x4e0 / 4] = {0}, raw[8];
+    uint32_t constants[Buffers][16], ring_desc[8];
+    uint32_t table_address[2] = {(uint32_t)table_base, (uint32_t)(table_base >> 32)};
+    float texture[8][4];
+    SM4_BUF builder;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    static GCN2_SEM_VM vm;
+    uint32_t i, component, start;
+    int result = -1;
+
+    for (i = 0u; i < 8u; ++i)
+    {
+        raw[i] = 0x500u + i;
+        for (component = 0u; component < 4u; ++component)
+            texture[i][component] = (float)(10u * i + component);
+    }
+    for (i = 0u; i < Buffers * 16u; ++i)
+        constants[i / 16u][i % 16u] = 0x1000u + i;
+
+    sm4_init(&builder, 2u);
+    for (i = 0u; i < Buffers; ++i)
+    {
+        start = sm4_begin(&builder, 0x59u);
+        sm4_constant_buffer(&builder, cb_slots[i], 4u, 0xe4u);
+        sm4_end(&builder, start);
+    }
+    start = sm4_begin(&builder, 0x5au); /* s0, s5 */
+    sm5_resource_operand(&builder, 6u, 0u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x5au);
+    sm5_resource_operand(&builder, 6u, 5u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x58u | (3u << 11)); /* Texture2D t3 */
+    sm5_resource_operand(&builder, 7u, 3u, 0u, 1);
+    sm4_push(&builder, 0x5555u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa1u); /* ByteAddressBuffer t9 */
+    sm5_resource_operand(&builder, 7u, 9u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x61u);
+    sm4_input_vertex(&builder, 0xf2u, 1u, 0u);
+    sm4_push(&builder, PS4_SV_POSITION);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 1u);
+    sm4_push(&builder, 0x0100085du);
+    sm4_push(&builder, 0x0100085cu);
+    sm4_decl_outputs(&builder, Outputs);
+    sm4_push(&builder, 0x0200005eu);
+    sm4_push(&builder, 1u);
+    start = sm4_begin(&builder, 0x36u); /* r0 = v[0][0] */
+    sm4_destination(&builder, 0u, 0u, 15u);
+    sm4_input_vertex(&builder, 0xe46u, 0u, 0u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x1eu); /* o0 = cb0[1] + cb13[3] */
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_constant_buffer(&builder, 0u, 1u, 0xe4u);
+    sm4_constant_buffer(&builder, 13u, 3u, 0xe4u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x36u); /* o1 = cb4[2] */
+    sm4_destination(&builder, 2u, 1u, 15u);
+    sm4_constant_buffer(&builder, 4u, 2u, 0xe4u);
+    sm4_end(&builder, start);
+    for (i = 0u; i < 2u; ++i) /* o2 = t3.SampleLevel(s0 or s5, r0.xy, 0) */
+    {
+        start = sm4_begin(&builder, 0x48u);
+        sm4_destination(&builder, 2u, 2u, i ? 12u : 3u);
+        sm4_source(&builder, 0u, 0u, 0xe4u);
+        sm5_resource_operand(&builder, 7u, 3u, 0xe4u, 0);
+        sm5_resource_operand(&builder, 6u, i ? 5u : 0u, 0u, 0);
+        sm4_immediate_scalar(&builder, 0u);
+        sm4_end(&builder, start);
+    }
+    start = sm4_begin(&builder, 0xa5u); /* o3 = t9.Load4(r0.z) */
+    sm4_destination(&builder, 2u, 3u, 15u);
+    sm4_source_scalar(&builder, 0u, 0u, 2u);
+    sm5_resource_operand(&builder, 7u, 9u, 0xe4u, 0);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x13u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
+        return -1;
+    }
+    CHECK(name, geometry.PgmRsrc2 == PS4_GCN_GS_TABLE_USER_SGPRS << 1 && copy_vs.PgmRsrc2 == 8u);
+    for (i = 0u; i < Buffers; ++i)
+        CHECK(name, geometry.CbSlots[cb_slots[i]] == cb_slots[i] &&
+                    copy_vs.CbSlots[cb_slots[i]] == PS4_GCN_UNUSED_BINDING);
+    CHECK(name, geometry.CbSlots[1] == PS4_GCN_UNUSED_BINDING &&
+                geometry.SamplerSlots[0] == 0u && geometry.SamplerSlots[5] == 5u &&
+                geometry.SrvSlots[0] == 3u && geometry.SrvSlots[1] == 9u &&
+                geometry.TextureSrvDims[0] == 3u && geometry.TextureSrvDims[1] == 0u);
+
+    for (i = 0u; i < Buffers; ++i)
+        set_buffer_descriptor(&table[cb_offsets[i] / 4u], cb_base + i * sizeof(constants[0]),
+                              sizeof(constants[0]));
+    table[0x40 / 4] = (uint32_t)(texture_base >> 8);
+    table[0x40 / 4 + 1] = (0x0eu << 20) | (7u << 26);
+    table[0x40 / 4 + 2] = 3u | (1u << 14);
+    table[0x40 / 4 + 3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 28);
+    table[0x40 / 4 + 4] = 3u << 13;
+    set_buffer_descriptor(&table[0x60 / 4], raw_base, sizeof(raw));
+    table[0x140 / 4] = table[0x2b0 / 4] = 2u | (2u << 3) | (2u << 6);
+
+    input[0] = f32_bits(0.625f); /* Texel (2, 1) */
+    input[64] = f32_bits(0.75f);
+    input[128] = 16u;
+    set_buffer_descriptor(ring_desc, input_base, sizeof(input));
+    set_buffer_descriptor(ring_desc + 4, output_base, sizeof(output));
+    memset(output, 0xff, sizeof(output));
+    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, ring_desc, 8u);
+    Gcn2SemSetSgprs(&vm, 8u, table_address, 2u);
+    vm.Sgprs[10] = gsvs_offset;
+    vm.Sgprs[11] = 0x123u; /* Wave ID */
+    CHECK(name, !Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0) &&
+                !Gcn2SemMapMemory(&vm, output_base, output, sizeof(output), 1) &&
+                !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) &&
+                !Gcn2SemMapMemory(&vm, cb_base, constants, sizeof(constants), 0) &&
+                !Gcn2SemMapMemory(&vm, raw_base, raw, sizeof(raw), 0) &&
+                !Gcn2SemMapMemory(&vm, texture_base, texture, sizeof(texture), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    CHECK(name, vm.M0 == 0x123u && output[0] == UINT32_MAX);
+    for (component = 0u; component < 4u; ++component)
+    {
+        const uint32_t expected[Outputs] = {
+            constants[0][4u + component] + constants[4][12u + component],
+            constants[2][8u + component],
+            f32_bits(texture[6][component]),
+            raw[4u + component]
+        };
+        for (i = 0u; i < Outputs; ++i)
+            if (output[gsvs_offset / 4u + i * 4u + component] != expected[i])
+            {
+                fprintf(stderr, "FAIL [%s]: o%u.%c = %08x, expected %08x\n", name, i,
+                        "xyzw"[component], output[gsvs_offset / 4u + i * 4u + component], expected[i]);
+                goto done;
+            }
+    }
+
+    /* A UAV declaration is the FL 11_1 feature this path does not lower. */
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    sm4_init(&builder, 2u);
+    start = sm4_begin(&builder, 0x9du);
+    sm5_resource_operand(&builder, 0x1eu, 0u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x61u);
+    sm4_input_vertex(&builder, 0xf2u, 1u, 0u);
+    sm4_push(&builder, PS4_SV_POSITION);
+    sm4_end(&builder, start);
+    sm4_push(&builder, 0x0100085du);
+    sm4_push(&builder, 0x0100085cu);
+    sm4_decl_outputs(&builder, 1u);
+    sm4_push(&builder, 0x0200005eu);
+    sm4_push(&builder, 1u);
+    sm4_instruction0(&builder, 0x13u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+    CHECK(name, Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs) &&
+                !geometry.Code && !copy_vs.Code);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
+static int
 test_instanced_export_shader(void)
 {
     const char *name = "DXBC instanced vertex shader as ES";
@@ -2132,6 +2319,7 @@ main(void)
     failures += test_triangle_tessellation_pipeline() != 0;
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
+    failures += test_geometry_shader_resources() != 0;
     failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wave64_divergent_loop() != 0;
