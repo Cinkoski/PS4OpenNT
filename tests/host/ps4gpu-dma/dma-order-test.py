@@ -288,13 +288,13 @@ typedef int NTSTATUS, KIRQL;
 #define STATUS_NOT_SUPPORTED (-1)
 #define STATUS_DEVICE_NOT_READY (-2)
 #define SOFTGPU_NODE_3D 0
-#define SOFTGPU_KMD_DEVICE_MAGIC 123
+#define SOFTGPU_CONTEXT_MAGIC 123
 #define PS4_WDDM_PUMP_MS 1
 typedef enum { Ps4WddmEngineNone } PS4_WDDM_ENGINE;
 typedef struct { BOOLEAN GartMdlInvalidationFailed; } GMC;
 typedef struct { ULONG CurrentFence; } SOFTGPU_ENGINE, *PSOFTGPU_ENGINE;
 typedef struct { int unused; } SOFTGPU_PROCESS, *PSOFTGPU_PROCESS;
-typedef struct { ULONG Magic; PSOFTGPU_PROCESS Process; } SOFTGPU_KMD_DEVICE, *PSOFTGPU_KMD_DEVICE;
+typedef struct { ULONG Magic; PSOFTGPU_PROCESS Process; } SOFTGPU_CONTEXT, *PSOFTGPU_CONTEXT;
 typedef struct { int unused; } SLOT, *PPS4_WDDM_PENDING_SLOT;
 typedef struct {
     BOOLEAN Enabled, Resetting, TimerArmed;
@@ -309,7 +309,7 @@ typedef struct {
     struct { BOOLEAN NullRendering; } Flags;
     struct { int64_t QuadPart; } DmaBufferPhysicalAddress;
     ULONG DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
-    void *hDevice;
+    void *hContext;
 } DXGKARG_SUBMITCOMMAND;
 static void KeAcquireSpinLock(int *lock, KIRQL *irql) { assert(!*lock); *lock = 1; *irql = 0; }
 static void KeReleaseSpinLock(int *lock, KIRQL irql) { (void)irql; assert(*lock); *lock = 0; }
@@ -317,7 +317,9 @@ static void Ps4WddmFailLocked(PPS4_WDDM_DMA_STATE w, ULONG fence, NTSTATUS statu
 { assert(w->Lock && !w->FaultedFence); w->FaultedFence = fence; w->FaultStatus = status; }
 static void Ps4WddmArmTimerLocked(PPS4_WDDM_DMA_STATE w, ULONG delay)
 { assert(w->Lock && delay == PS4_WDDM_PUMP_MS); w->TimerArmed = TRUE; }
+static PSOFTGPU_PROCESS SubmitOwner;
 """ + gart_gate.group() + "\n" + submit_prefix + r"""
+    SubmitOwner = Process;
     KeReleaseSpinLock(&Wddm->Lock, OldIrql);
     return STATUS_NOT_SUPPORTED;
 }
@@ -326,9 +328,11 @@ int main(void)
     GMC gmc = {0};
     PS4_WDDM_DMA_STATE w = {.Enabled=TRUE, .Gmc=&gmc};
     SOFTGPU_DEVICE device = {0};
-    DXGKARG_SUBMITCOMMAND command = {.SubmissionFenceId=40, .Flags.NullRendering=TRUE};
+    SOFTGPU_PROCESS process = {0};
+    SOFTGPU_CONTEXT context = {.Magic=SOFTGPU_CONTEXT_MAGIC, .Process=&process};
+    DXGKARG_SUBMITCOMMAND command = {.SubmissionFenceId=40, .Flags.NullRendering=TRUE, .hContext=&context};
     assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_NOT_SUPPORTED);
-    assert(!w.FaultedFence && !w.TimerArmed && !w.Lock);
+    assert(!w.FaultedFence && !w.TimerArmed && !w.Lock && SubmitOwner == &process);
     gmc.GartMdlInvalidationFailed = TRUE;
     assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_SUCCESS);
     assert(w.FaultedFence == 40 && w.FaultStatus == STATUS_DEVICE_NOT_READY);

@@ -1790,6 +1790,12 @@ SoftGpuDdiInterruptRoutine(
  * =========================================================================
  */
 
+static NTSTATUS
+SoftGpuResolveDmaOwner(
+    _In_ PVOID Handle,
+    _Out_ PSOFTGPU_KMD_DEVICE *KmdDeviceOut,
+    _Out_ PSOFTGPU_DEVICE *DeviceOut);
+
 /*
  * SoftGpuDdiSubmitCommand
  *
@@ -1805,6 +1811,7 @@ SoftGpuDdiSubmitCommand(
     _In_ CONST DXGKARG_SUBMITCOMMAND *SubmitCommand)
 {
     PSOFTGPU_DEVICE     Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    PSOFTGPU_DEVICE     OwnerDevice;
     PSOFTGPU_ENGINE     Engine;
     PSOFTGPU_KMD_DEVICE KmdDevice;
     PSOFTGPU_PROCESS    Process = NULL;
@@ -1839,27 +1846,17 @@ SoftGpuDdiSubmitCommand(
         return STATUS_DELETE_PENDING;
     }
     /*
-     * softgpu does not advertise MultiEngineAware, so this union member is
-     * the per-device handle returned by DxgkDdiCreateDevice.
+     * softgpu advertises MultiEngineAware, so this union member is the
+     * context returned by DxgkDdiCreateContext.
      */
-    KmdDevice = (PSOFTGPU_KMD_DEVICE)SubmitCommand->hDevice;
-    if (KmdDevice == NULL ||
-        KmdDevice->Magic != SOFTGPU_KMD_DEVICE_MAGIC ||
-        KmdDevice->Adapter != Device)
+    if (!NT_SUCCESS(SoftGpuResolveDmaOwner(SubmitCommand->hContext,
+                                           &KmdDevice, &OwnerDevice)) ||
+        OwnerDevice != Device)
     {
         KeReleaseSpinLock(&Device->FenceLock, OldIrql);
         return STATUS_INVALID_HANDLE;
     }
-#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     Process = KmdDevice->Process;
-    if (Process == NULL ||
-        Process->Magic != SOFTGPU_PROCESS_MAGIC ||
-        Process->Adapter != Device)
-    {
-        KeReleaseSpinLock(&Device->FenceLock, OldIrql);
-        return STATUS_INVALID_HANDLE;
-    }
-#endif
 #if defined(SOFTGPU_PLATFORM_HARDWARE_3D)
     {
         NTSTATUS PlatformStatus =
@@ -3564,6 +3561,7 @@ SoftGpuDdiPatch(
     _In_ CONST DXGKARG_PATCH    *Patch)
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    PSOFTGPU_DEVICE OwnerDevice;
     PSOFTGPU_KMD_DEVICE KmdDevice;
     UINT i;
 
@@ -3571,21 +3569,12 @@ SoftGpuDdiPatch(
         Device->Magic != SOFTGPU_DEVICE_MAGIC ||
         Patch == NULL)
         return STATUS_INVALID_PARAMETER;
-    KmdDevice = (PSOFTGPU_KMD_DEVICE)Patch->hDevice;
-    if (KmdDevice == NULL ||
-        KmdDevice->Magic != SOFTGPU_KMD_DEVICE_MAGIC ||
-        KmdDevice->Adapter != Device)
+    if (!NT_SUCCESS(SoftGpuResolveDmaOwner(Patch->hContext,
+                                           &KmdDevice, &OwnerDevice)) ||
+        OwnerDevice != Device)
     {
         return STATUS_INVALID_HANDLE;
     }
-#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
-    if (KmdDevice->Process == NULL ||
-        KmdDevice->Process->Magic != SOFTGPU_PROCESS_MAGIC ||
-        KmdDevice->Process->Adapter != Device)
-    {
-        return STATUS_INVALID_HANDLE;
-    }
-#endif
     if (Patch->PatchLocationListSubmissionLength == 0)
         return STATUS_SUCCESS;
     if (Patch->pPatchLocationList == NULL || Patch->pDmaBuffer == NULL ||

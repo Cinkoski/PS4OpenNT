@@ -149,7 +149,7 @@ typedef struct _DXGKARG_SUBMITCOMMANDVIRTUAL {
     DXGK_SUBMIT_FLAGS Flags;
 } DXGKARG_SUBMITCOMMANDVIRTUAL;
 typedef struct _DXGKARG_SUBMITCOMMAND {
-    PSOFTGPU_DEVICE hDevice;
+    PSOFTGPU_CONTEXT hContext;
     PHYSICAL_ADDRESS DmaBufferPhysicalAddress;
     ULONG DmaBufferSize, DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
     PVOID pDmaBufferPrivateData;
@@ -234,6 +234,7 @@ static NTSTATUS Ps4WddmDmaSubmitCommand(PPS4_WDDM_DMA_STATE wddm,
     if (!NT_SUCCESS(submit_status)) return submit_status;
     slot = &wddm->PendingRing[wddm->PendingTail++ % PS4_WDDM_PENDING_RING_SIZE];
     memset(slot, 0, sizeof(*slot));
+    assert(submit->hContext && submit->hContext->Magic == SOFTGPU_CONTEXT_MAGIC);
     slot->WddmFenceId = submit->SubmissionFenceId;
     slot->DmaPhys = submit->DmaBufferPhysicalAddress;
     slot->StartOffset = submit->DmaBufferSubmissionStartOffset;
