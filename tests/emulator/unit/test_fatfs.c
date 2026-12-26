@@ -9,6 +9,7 @@ typedef struct {
     UINT8 *img;
     UINT64 blocks;
     UINT32 blk_size;
+    UINT32 gpt_reads;       /* reads that start at LBA 2, the partition table */
 } memdisk_t;
 
 static int mem_read(blkdev_t *dev, UINT64 lba, UINT32 count, void *buf)
@@ -16,6 +17,7 @@ static int mem_read(blkdev_t *dev, UINT64 lba, UINT32 count, void *buf)
     memdisk_t *d = (memdisk_t *)dev->ctx;
     if (lba + count > d->blocks)
         return -1;
+    d->gpt_reads += lba == 2;
     memcpy(buf, d->img + lba * d->blk_size, (size_t)count * d->blk_size);
     return 0;
 }
@@ -137,7 +139,7 @@ static void test_mbr_fat32_lfn_fragmented(void)
     memcpy(data + (6 - 2) * clus_bytes, expected + 2 * clus_bytes, clus_bytes);
     memcpy(data + (7 - 2) * clus_bytes, expected + 3 * clus_bytes, fsize - 3 * clus_bytes);
 
-    memdisk_t md = { img, total_sec, bps };
+    memdisk_t md = { .img = img, .blocks = total_sec, .blk_size = bps };
     blkdev_t blk = { .ctx = &md, .read_blocks = mem_read, .block_size = bps, .block_count = total_sec, .max_blocks = 128 };
     static const char *const paths[] = { "\\boot.wim", "\\2-libernt\\boot.wim", NULL };
 
@@ -299,7 +301,7 @@ static void test_gpt_exfat_contiguous_and_chained(void)
     UINT8 *sdir = heap + (3 - 2) * cb;
     exfat_put_entry_set(sdir, "my_long_test_image.wim", 0x20, 0x01, 12, sz2);
 
-    memdisk_t md = { img, total_sec, bps };
+    memdisk_t md = { .img = img, .blocks = total_sec, .blk_size = bps };
     blkdev_t blk = { .ctx = &md, .read_blocks = mem_read, .block_size = bps, .block_count = total_sec, .max_blocks = 128 };
 
     /* 1. Default search finds \boot.wim (NoFatChain=1) */
@@ -311,6 +313,7 @@ static void test_gpt_exfat_contiguous_and_chained(void)
     CHECK_EQ(out_sz, sz1);
     CHECK(loaded && !strcmp(loaded, "\\boot.wim"));
     CHECK(out && !memcmp(out, exp1, sz1));
+    CHECK_EQ(md.gpt_reads, 1);      /* the four entries of the table in one read */
     if (out) mm_free_pages((UINT64)(uintptr_t)out, (out_sz + 4095) / 4096);
 
     /* 2. Custom wim= path finds fragmented NoFatChain=0 file with 2-entry UTF-16 name */
@@ -393,7 +396,7 @@ static void test_superfloppy_4k_fat32(void)
     put_sfn(data + 0, "BOOT    WIM", 0x20, 3, fsize);
     memcpy(data + (3 - 2) * bps, exp, fsize);
 
-    memdisk_t md = { img, total_sec, bps };
+    memdisk_t md = { .img = img, .blocks = total_sec, .blk_size = bps };
     blkdev_t blk = { .ctx = &md, .read_blocks = mem_read, .block_size = bps, .block_count = total_sec, .max_blocks = 16 };
     static const char *const paths[] = { "\\boot.wim", NULL };
 
