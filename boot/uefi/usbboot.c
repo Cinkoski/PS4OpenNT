@@ -17,6 +17,7 @@
 #define ER_TRBS            256U
 #define MAX_DMA_ALLOCS     128U
 #define MAX_USB_LUNS       16U
+#define SPINUP_US          20000000ULL     /* hard disks need up to 15-20 s from standstill */
 #define DMA_MAX_ADDR       0x7FFFFFFFULL   /* Baikal 31-bit (< 2 GiB) DMA ceiling */
 #define BOUNCE_BYTES       65536U          /* 64 KiB: max single Normal TRB, no 64K boundary crossing */
 
@@ -979,27 +980,36 @@ static int probe_lun_ready(usb_msc_t *dev, UINT64 *block_count_out, UINT32 *bloc
     prod[16] = 0;
     BOOT_INFO("usbboot:   LUN %u: \"%s\" \"%s\"\n", dev->lun, vend, prod);
 
-    /* Wait for drive ready (handles Unit Attention & spin-up on real flash drives). */
-    int ready = 0;
-    for (int i = 0; i < 15 && !dev_gone(dev); i++) {
+    /* Unit Attention clears quickly; a disk that reports spin-up (02/04) gets much longer. */
+    int ready = 0, started = 0, no_medium = 0;
+    UINT64 t0 = rdtsc(), limit = tsc_us(1500000);
+    while (!dev_gone(dev)) {
+        UINT8 sense[18];
         st = 1;
-        if (bot_cmd(dev, cdb_tur, 6, 0, NULL, 0, &st, NULL) == 0 && st == 0) {
+        int r = bot_cmd(dev, cdb_tur, 6, 0, NULL, 0, &st, NULL);
+        if (r == 0 && st == 0) {
             ready = 1;
             break;
         }
-        if (st == 1) {
-            UINT8 sense[18];
-            if (scsi_request_sense(dev, sense) == 0) {
-                UINT8 sk = sense[2] & 0x0FU;
-                UINT8 asc = sense[12];
-                if (sk == 0x06)
-                    continue;
-                if (sk == 0x02 && asc == 0x3A && i >= 1)
-                    break;  /* Medium Not Present */
+        if (r == 0 && scsi_request_sense(dev, sense) == 0 && (sense[2] & 0x0FU) == 0x02) {
+            if (sense[12] == 0x3A && ++no_medium >= 2)
+                break;              /* Medium Not Present */
+            if (sense[12] == 0x04) {
+                if (limit < tsc_us(SPINUP_US))
+                    kprintf("usbboot:   LUN %u is becoming ready, waiting\n", dev->lun);
+                limit = tsc_us(SPINUP_US);
+                if (sense[13] == 0x02 && !started) {    /* needs an initializing command */
+                    UINT8 cdb_start[6] = { 0x1B, 1, 0, 0, 1, 0 };   /* START, IMMED */
+                    started = 1;
+                    st = 1;
+                    if (bot_cmd(dev, cdb_start, 6, 0, NULL, 0, &st, NULL) == 0 && st)
+                        (void)scsi_request_sense(dev, sense);
+                }
             }
         }
-        if (!dev_gone(dev))
-            udelay(100000);
+        if (rdtsc() - t0 >= limit)
+            break;
+        udelay(100000);
     }
     if (!ready) {
         kprintf("usbboot:   LUN %u not ready\n", dev->lun);

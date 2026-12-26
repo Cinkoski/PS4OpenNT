@@ -98,6 +98,8 @@ static struct {
     /* faults: number of times each is still to happen */
     UINT32 hang_cmd, hang_cmds, no_abort, no_disable, no_max_lun, hang_ep, hang_xfers, stall_data, check_cond, bad_eps;
     UINT32 short_by;
+    UINT32 needs_start, no_medium;
+    UINT64 ready_at;
 } sim;
 
 static UINT32 *sim_ctx(UINT32 dci)
@@ -273,18 +275,22 @@ static int sim_bulk(UINT32 dci, UINT8 *buf, UINT32 len)
     }
     if (sim.phase == 1) {
         UINT8 op = sim.cbw.cb[0];
-        UINT8 *at = sim.disk + (UINTN)be32(sim.cbw.cb + 2) * 512U;
+        UINT8 *at = sim.disk + (op == 0x28 || op == 0x2A ? (UINTN)be32(sim.cbw.cb + 2) * 512U : 0);
         sim.phase = 2;
         if (sim.stall_data) {
             sim.stall_data--;
             return -1;
         }
+        if (dci == SIM_DCI_IN)
+            memset(buf, 0, len);
         if (op == 0x2A)
             memcpy(at, buf, len);
         else if (op == 0x28)
             memcpy(buf, at, len -= sim.short_by);
         else if (op == 0x03)
             memcpy(buf, sim.sense, len);
+        else if (op == 0x25)
+            memcpy(buf, (const UINT8[8]){ 0, 0, (SIM_BLOCKS - 1) >> 8, (UINT8)(SIM_BLOCKS - 1), 0, 0, 2, 0 }, 8);
         return (int)len;
     }
     bot_csw_t csw = { 0x53425355U, sim.cbw.tag, sim.short_by, 0 };
@@ -294,6 +300,18 @@ static int sim_bulk(UINT32 dci, UINT8 *buf, UINT32 len)
     if (sim.check_cond && sim.cbw.cb[0] != 0x03) {
         sim.check_cond--;
         csw.status = 1;
+    }
+    if (sim.cbw.cb[0] == 0x1B) {
+        CHECK_EQ(sim.cbw.cb[4], 1);
+        if (sim.needs_start)
+            sim.ready_at = now + 8000000;
+        sim.needs_start = 0;
+    }
+    if (sim.cbw.cb[0] == 0x00 && (sim.no_medium || sim.needs_start || now < sim.ready_at)) {
+        csw.status = 1;
+        sim.sense[2] = 0x02;
+        sim.sense[12] = sim.no_medium ? 0x3A : 0x04;
+        sim.sense[13] = sim.no_medium ? 0 : sim.needs_start ? 2 : 1;
     }
     memcpy(buf, &csw, sizeof(csw));
     return sizeof(csw);
@@ -717,6 +735,37 @@ static void test_device_recovery(void)
     CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
 }
 
+static void test_spin_up(void)
+{
+    xhci_hc_t hc;
+    usb_msc_t dev;
+    UINT64 count, t0;
+    UINT32 size;
+    int read_only;
+
+    sim_attach(&hc, &dev, 4);
+    CHECK_EQ(probe_lun_ready(&dev, &count, &size, &read_only), 1);
+    CHECK_EQ(count, SIM_BLOCKS);
+    CHECK_EQ(size, 512);
+    CHECK_EQ(sim.scsi_count[0x1B], 0);
+
+    sim.needs_start = 1;            /* ready 8 s after START STOP UNIT */
+    CHECK_EQ(probe_lun_ready(&dev, &count, &size, &read_only), 1);
+    CHECK_EQ(sim.scsi_count[0x1B], 1);
+
+    t0 = now;
+    sim.ready_at = now + 60000000;  /* never */
+    CHECK_EQ(probe_lun_ready(&dev, &count, &size, &read_only), 0);
+    CHECK(now - t0 >= SPINUP_US && now - t0 < SPINUP_US + 1000000);
+
+    t0 = now;
+    sim.no_medium = 1;
+    CHECK_EQ(probe_lun_ready(&dev, &count, &size, &read_only), 0);
+    CHECK(now - t0 < 1500000);
+    CHECK_EQ(sim.scsi_count[0x1B], 1);
+    CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+}
+
 static void test_command_abort(void)
 {
     xhci_hc_t hc;
@@ -755,6 +804,7 @@ int main(void)
     test_idempotent_exposure();
     test_ep0_diagnostics();
     test_device_recovery();
+    test_spin_up();
     test_command_abort();
     return unit_report();
 }
