@@ -941,11 +941,24 @@ typedef struct _PS4_3D_SHADER_BINDING
     {
         ULONG   PsInputCntl[PS4_3D_MAX_INTERP_PARAMS]; /* PS: SPI_PS_INPUT_CNTL_0..15 */
         ULONG   PsInputCntlUpper[PS4_3D_MAX_INTERP_PARAMS]; /* VS binding with WIDE_INTERP: 16..31 */
+        ULONG   GsScissors[PS4_3D_MAX_INTERP_PARAMS]; /* GS and copy VS: see Ps4WddmGsScissor. */
     };
 } PS4_3D_SHADER_BINDING;
 
 #define PS4_3D_GS_WRITES_LAYER      1U
+#define PS4_3D_GS_WRITES_VIEWPORT   2U /* ExtraViewports and GsScissors are valid. */
+#define PS4_3D_MAX_VIEWPORTS        16UL
 #define PS4_3D_MAX_LAYERS           2048UL
+
+typedef struct _PS4_3D_VIEWPORT
+{
+    float X;
+    float Y;
+    float Width;
+    float Height;
+    float MinDepth;
+    float MaxDepth;
+} PS4_3D_VIEWPORT;
 
 typedef struct _PS4_3D_POINT_GS_DRAW
 {
@@ -1300,7 +1313,11 @@ typedef struct _PS4_WDDM_3D_CMD
         } GsMrt; /* Version 17 DRAW only. */
         PS4_3D_TESS_TRI_DRAW TessTri; /* Version 12 DRAW only. */
     };
-    PS4_3D_BUFFER_BINDING ExtendedVbs[PS4_3D_EXTENDED_VBS]; /* EXTENDED_VBS bit, DRAW only. */
+    union
+    {
+        PS4_3D_BUFFER_BINDING ExtendedVbs[PS4_3D_EXTENDED_VBS]; /* EXTENDED_VBS bit, DRAW only. */
+        PS4_3D_VIEWPORT ExtraViewports[PS4_3D_MAX_VIEWPORTS - 1UL]; /* 1..15, GS_WRITES_VIEWPORT. */
+    };
 } PS4_WDDM_3D_CMD, *PPS4_WDDM_3D_CMD;
 
 /* Color targets 1..7 of a PS4_WDDM_3D_CMD_HAS_MRT record. */
@@ -1362,6 +1379,33 @@ Ps4WddmPointGsInstances(const PS4_WDDM_3D_CMD *Cmd)
 {
     return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS
         ? 1UL : (Cmd->PointGs.Instances ? Cmd->PointGs.Instances : 1UL);
+}
+
+static __inline int
+Ps4WddmUsesViewportArray(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
+           (Cmd->PointGs.OutputFlags & PS4_3D_GS_WRITES_VIEWPORT) != 0U;
+}
+
+/* Scissor of viewport 1..15 as {top << 16 | left, bottom << 16 | right}; slot 0
+ * keeps the ScissorLeft..ScissorBottom fields. */
+static __inline const ULONG *
+Ps4WddmGsScissor(const PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
+{
+    return (Slot < 8UL ? Cmd->PointGs.Gs.GsScissors : Cmd->PointGs.GsCopyVs.GsScissors) +
+           2UL * (Slot & 7UL);
+}
+
+static __inline void
+Ps4WddmSetGsScissor(PS4_WDDM_3D_CMD *Cmd, ULONG Slot,
+                    ULONG Left, ULONG Top, ULONG Right, ULONG Bottom)
+{
+    ULONG *Rect = (Slot < 8UL ? Cmd->PointGs.Gs.GsScissors : Cmd->PointGs.GsCopyVs.GsScissors) +
+                  2UL * (Slot & 7UL);
+
+    Rect[0] = ((Top & 0xFFFFUL) << 16) | (Left & 0xFFFFUL);
+    Rect[1] = ((Bottom & 0xFFFFUL) << 16) | (Right & 0xFFFFUL);
 }
 
 /* Target slices the geometry shader can select; 1 for every other record. */
@@ -1426,7 +1470,11 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         Cmd->PointGs.GsCopyVs.CodeAddress == 0ULL ||
         Cmd->PointGs.GsCopyVs.CodeSizeBytes == 0UL ||
         Cmd->PointGs.OutputPrimitive > 2UL ||
-        (Cmd->PointGs.OutputFlags & ~PS4_3D_GS_WRITES_LAYER) != 0U ||
+        (Cmd->PointGs.OutputFlags & ~(PS4_3D_GS_WRITES_LAYER | PS4_3D_GS_WRITES_VIEWPORT)) != 0U ||
+        /* The extra viewports share storage with vertex buffers 4..31. */
+        ((Cmd->PointGs.OutputFlags & PS4_3D_GS_WRITES_VIEWPORT) != 0U &&
+         ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0UL ||
+          (Cmd->DrawFlags & (PS4_3D_DRAW_Y_UP | PS4_3D_DRAW_GL_CLIP_Z)) != 0UL)) ||
         Cmd->PointGs.Layers > PS4_3D_MAX_LAYERS ||
         (Cmd->PointGs.Layers > 1U &&
          ((Cmd->PointGs.OutputFlags & PS4_3D_GS_WRITES_LAYER) == 0U ||
