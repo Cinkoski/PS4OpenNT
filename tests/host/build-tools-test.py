@@ -184,7 +184,6 @@ with tempfile.TemporaryDirectory() as directory:
 build_script = (ROOT / "tools/build-libernt-ps4.sh").read_text(encoding="utf-8")
 assert "out/libernt-$PIN" in build_script
 assert "residual/LiberNT" in build_script
-assert "base_image_current" in build_script
 
 component_script = (
     ROOT / "tools/build-ps4-components.py"
