@@ -783,6 +783,75 @@ static void test_end_marker(EFI_HANDLE handle)
     free(disk.data);
 }
 
+static UINT8 pattern(UINT64 i) { return (UINT8)(i * 7 + i / 512); }
+
+/* Contiguous clusters use one transfer; fragments, offsets and errors stay right. */
+static void test_merged_io(EFI_HANDLE handle)
+{
+    static UINT8 out[64 * 512], in[64 * 512];
+    EFI_FILE_PROTOCOL *root, *file;
+    UINTN size = sizeof(out);
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    for (UINTN i = 0; i < sizeof(out); i++)
+        out[i] = pattern(i);
+    /* Clusters 3..10 and 14..69: two runs around SEQ.BIN. */
+    file = open_file(root, u"big.bin", FILE_RWC, EFI_SUCCESS);
+    CHECK_ST(file->Write(file, &size, out), EFI_SUCCESS);
+    CHECK_EQ(size, sizeof(out));
+    CHECK_EQ(rd16(FAT16_FAT(0) + 10 * 2), 14);
+    CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+    disk_reads = 0;
+    CHECK_ST(file->Read(file, &size, in), EFI_SUCCESS);
+    CHECK_EQ(disk_reads, 2);
+    CHECK_EQ(size, sizeof(in));
+    CHECK(!memcmp(in, out, sizeof(in)));
+
+    for (UINT64 at = 0; at < sizeof(out); at += 777) {
+        UINT64 back = (at * 13) % sizeof(out);
+        size = 5000;
+        CHECK_ST(file->SetPosition(file, back), EFI_SUCCESS);
+        CHECK_ST(file->Read(file, &size, in), EFI_SUCCESS);
+        CHECK_EQ(size, MIN((UINT64)5000, sizeof(out) - back));
+        CHECK(!memcmp(in, out + back, size));
+        CHECK_ST(file->SetPosition(file, back), EFI_SUCCESS);
+        CHECK_ST(file->Write(file, &size, out + back), EFI_SUCCESS);
+    }
+    CHECK(!memcmp(FAT16_CLUSTER(3), out, 8 * 512));
+    CHECK(!memcmp(FAT16_CLUSTER(14), out + 8 * 512, 56 * 512));
+
+    /* Appending does not walk the chain from its start. */
+    fat_unit_chain_steps = 0;
+    CHECK_ST(file->SetPosition(file, ~0ULL), EFI_SUCCESS);
+    for (UINTN i = 0; i < 64; i++) {
+        size = 512;
+        CHECK_ST(file->Write(file, &size, out + i * 512), EFI_SUCCESS);
+    }
+    CHECK(fat_unit_chain_steps <= 2 * 64);
+
+    /* An error in the second run reports the bytes of the first one. */
+    CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+    size = sizeof(out);
+    for (write_budget = 0; write_budget < 8; ) {
+        UINT64 budget = write_budget;
+        EFI_STATUS st = file->Write(file, &size, out);
+        if (!EFI_ERROR(st))
+            break;
+        CHECK(size == 0 || size == 8 * 512);
+        CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+        size = sizeof(out);
+        write_budget = budget + 1;
+    }
+    write_budget = ~0ULL;
+    CHECK_EQ(size, sizeof(out));
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -814,6 +883,7 @@ int main(void)
     test_delete_damaged(handle);
     test_shared_handles(handle);
     test_end_marker(handle);
+    test_merged_io(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
