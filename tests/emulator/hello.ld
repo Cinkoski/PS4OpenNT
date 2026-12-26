@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hello.ld - flat "bzImage": header at file offset 0, pm part at 0x6000000 */
 OUTPUT_FORMAT("elf64-x86-64")
 ENTRY(startup_64)

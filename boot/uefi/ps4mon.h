@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ps4mon.h - option "mon": memory watch on a CPU hidden from the OS (ps4mon.c). */
 #ifndef PS4MON_H
 #define PS4MON_H

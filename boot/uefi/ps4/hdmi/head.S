@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * head.S - bzImage header + 64-bit entry for the PS4 HDMI smoke test.
  * Same layout as test/hello.S: ps4-kexec loads the pm part at 0x6000000

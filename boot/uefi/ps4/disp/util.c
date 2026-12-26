@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * util.c - ps4/disp freestanding helpers: delays, logging, command line,
  * PCI config access and a small allocator.

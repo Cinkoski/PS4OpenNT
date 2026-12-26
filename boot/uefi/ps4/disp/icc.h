@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * icc.h - minimal polled ICC (EMC mailbox) client of the PS4 southbridge,
  * bare metal, no IRQs. See icc.c.

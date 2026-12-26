@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: bs.c rt.c image.c bootmgr.c
 /*
  * UEFI BootNext/BootOrder parsing, load options and ordered fallback.

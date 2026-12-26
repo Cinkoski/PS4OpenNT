@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4sim - shared constants for ps4sim.c / ps4sim.S
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * UEFI interoperability probe: LoadedImage options + SFS enumeration and
  * read/write on the non-boot volume. Built without a C runtime.

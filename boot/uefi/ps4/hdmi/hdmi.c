@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * hdmi.c - PS4 HDMI smoke test (payload for ps4-kexec, like test/hello.bin).
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gbediag.c - Read-only Baikal Gigabit Ethernet report, run once before the OS loader.
  *

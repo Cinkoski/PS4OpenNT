@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # build-usbimg.sh: build a flashable 2-partition persistent USB LiberNT image
 # (LiberNT-usb.img):
 #   MBR disk signature: 0x4c4e5455 (override with --sig)

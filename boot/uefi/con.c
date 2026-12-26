@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * con.c - UEFI console on the UART: Simple Text Output (UTF-8 + VT100/xterm
  * escape sequences), Simple Text Input (VT100/xterm key sequences parsed from

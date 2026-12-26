@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run an application-local D3D UMD probe on PS4 without touching system files."""
 
 import argparse

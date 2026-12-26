@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: probe.c
 /*
  * test_acpi.c - acpi_hide_s5() (probe.c): the PS4 \_S5 rename in the DSDT

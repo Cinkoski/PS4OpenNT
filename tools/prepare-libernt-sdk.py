@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prepare unmodified LiberNT SDKs for standalone PS4OpenNT component builds."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * lib.c - freestanding helpers: memory/string functions, UART driver,
  * printf, TSC calibration, PCI config access.

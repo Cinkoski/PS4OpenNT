@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES:
 /* Self-test of the unit-test shim (no stub modules linked). */
 #include "shim.h"

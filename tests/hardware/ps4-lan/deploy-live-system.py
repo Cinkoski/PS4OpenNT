@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage and activate an approved LiberNT update through SSH in one warmboot."""
 
 import argparse

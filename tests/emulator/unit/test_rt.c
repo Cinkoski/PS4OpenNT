@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: rt.c
 /*
  * rt.c: runtime services. Variable semantics, enumeration, a full arena,

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ahcidiag.c - PS4 Slim/Pro (Baikal) SATA AHCI PHY bring-up and report.
  *

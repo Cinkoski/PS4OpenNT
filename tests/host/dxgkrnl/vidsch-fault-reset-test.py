@@ -1,5 +1,5 @@
 # PROJECT:     LiberNT graphics host tests
-# LICENSE:     See COPYING in the top-level directory
+# LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
 # PURPOSE:     Check that a reset-requiring GPU page fault gets the reset it asks for
 # COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
 import argparse

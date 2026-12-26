@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bootmgr.c - volatile UEFI BootNext/BootOrder boot-manager entries.
  *

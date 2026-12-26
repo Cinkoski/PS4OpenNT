@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # bcd-timeout0.sh IN OUT: copy BCD with bootmgr timeout set to 0 seconds so
 # bootmgr launches the default entry immediately without waiting.
 set -euo pipefail

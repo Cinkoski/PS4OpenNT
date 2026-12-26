@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * shim.c - weak fakes for everything in stub.h, so a unit test links only the
  * modules it lists. Real module definitions (strong) override these.

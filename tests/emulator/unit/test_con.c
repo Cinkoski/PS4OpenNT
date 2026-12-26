@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: con.c
 /*
  * test_con.c - UART console (con.c): Simple Text Output bytes, Simple Text

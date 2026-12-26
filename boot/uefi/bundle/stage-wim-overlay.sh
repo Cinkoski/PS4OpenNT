@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Extract one LiberNT WIM once and overlay PS4 files into a disposable staging tree.
 set -euo pipefail
 

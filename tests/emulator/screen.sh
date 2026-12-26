@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # On-screen console test (part of make test; make test-screen alone): boots
 # the stub with a QEMU bochs-display, waits for a line on the serial log, takes
 # a QMP screendump and reads the text back from the pixels (build/screentext,

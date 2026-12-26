@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* pcichk.c - PCI (CF8/CFC and ECAM) and GPU register checks, see checks.h */
 #include "checks.h"
 

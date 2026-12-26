@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: gop.c
 /* test_gop.c - essential Blt checks (gop.c): bounds, overflow, overlapping copies. */
 #include "shim.h"
