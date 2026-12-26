@@ -318,7 +318,7 @@ static EFI_STATUS fat_cluster_at(fat_volume_t *v, UINT32 first, UINT64 index, UI
     }
     if (first < 2)
         return EFI_VOLUME_CORRUPTED;
-    for (UINT64 i = 0; i < index && i < FAT_MAX_CHAIN; i++) {
+    for (UINT64 i = 0; i < index; i++) {
         EFI_STATUS st = fat_next(v, c, &c);
         if (EFI_ERROR(st))
             return st;
@@ -359,7 +359,7 @@ static EFI_STATUS fat_free_chain(fat_volume_t *v, UINT32 first)
 {
     UINT32 c = first;
 
-    for (UINTN i = 0; c && i < FAT_MAX_CHAIN; i++) {
+    while (c) {      /* a loop ends at a cluster freed before */
         UINT32 next;
         EFI_STATUS st = fat_next(v, c, &next);
         if (EFI_ERROR(st))
@@ -371,7 +371,7 @@ static EFI_STATUS fat_free_chain(fat_volume_t *v, UINT32 first)
             v->next_free = c;
         c = next;
     }
-    return c ? EFI_VOLUME_CORRUPTED : EFI_SUCCESS;
+    return EFI_SUCCESS;
 }
 
 static EFI_STATUS fat_ensure_chain(fat_volume_t *v, UINT32 *first, UINT64 wanted)
@@ -428,47 +428,32 @@ static EFI_STATUS fat_ensure_chain(fat_volume_t *v, UINT32 *first, UINT64 wanted
 
 rollback:
     if (added_first) {
-        fat_free_chain(v, added_first);
-        if (old_tail)
-            fat_set(v, old_tail, fat_eoc_value(v));
-        else
+        if (!old_tail)
             *first = 0;
+        else if (EFI_ERROR(fat_set(v, old_tail, fat_eoc_value(v))))
+            return st;
+        fat_free_chain(v, added_first);
     }
     return st;
 }
 
-static EFI_STATUS fat_truncate_chain(fat_volume_t *v, UINT32 *first, UINT64 wanted)
+/* Cuts the chain before freeing its tail, so a failure only loses clusters. */
+static EFI_STATUS fat_truncate_chain(fat_volume_t *v, UINT32 first, UINT64 wanted)
 {
-    UINT32 c = *first, last = 0, next = 0;
+    UINT32 last;
+    EFI_STATUS st;
 
-    if (!wanted) {
-        EFI_STATUS st = fat_free_chain(v, *first);
+    if (wanted) {
+        st = fat_cluster_at(v, first, wanted - 1, &last);
         if (!EFI_ERROR(st))
-            *first = 0;
-        return st;
-    }
-    for (UINT64 i = 0; i < wanted; i++) {
-        EFI_STATUS st;
-        if (!c)
-            return EFI_NOT_FOUND;
-        if (i + 1 == wanted) {
-            last = c;
-            st = fat_next(v, c, &next);
-            if (EFI_ERROR(st))
-                return st;
-            break;
-        }
-        st = fat_next(v, c, &c);
+            st = fat_next(v, last, &first);
+        if (EFI_ERROR(st) || !first)
+            return st;
+        st = fat_set(v, last, fat_eoc_value(v));
         if (EFI_ERROR(st))
             return st;
     }
-    if (next) {
-        EFI_STATUS st = fat_free_chain(v, next);
-        if (EFI_ERROR(st))
-            return st;
-        return fat_set(v, last, fat_eoc_value(v));
-    }
-    return EFI_SUCCESS;
+    return fat_free_chain(v, first);
 }
 
 static void reset_chain_cursor(fat_entry_t *entry)
@@ -1107,19 +1092,31 @@ static EFI_STATUS create_dir_entry(fat_volume_t *v, fat_entry_t *parent, const C
 static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size, UINT64 zero_to)
 {
     UINT64 old_clusters = div_up_u64(entry->size, v->cluster_bytes);
-    UINT64 clusters = div_up_u64(size, v->cluster_bytes);
+    UINT64 clusters = div_up_u64(size, v->cluster_bytes), old_size = entry->size;
+    UINT32 first = entry->cluster;
     EFI_STATUS st;
 
-    if (size > 0xFFFFFFFFULL || (!entry->cluster && !clusters && size))
+    if (size > 0xFFFFFFFFULL)
         return EFI_VOLUME_FULL;
-    if (clusters > old_clusters)
+    if (clusters < old_clusters) {
+        /* The directory entry must stop using the clusters before they are freed. */
+        entry->size = size;
+        if (!clusters)
+            entry->cluster = 0;
+        st = commit_entry(v, entry);
+        if (EFI_ERROR(st)) {
+            entry->size = old_size;
+            entry->cluster = first;
+            return st;
+        }
+        reset_chain_cursor(entry);
+        return fat_truncate_chain(v, first, clusters);
+    }
+    if (clusters > old_clusters) {
         st = fat_ensure_chain(v, &entry->cluster, clusters);
-    else if (clusters < old_clusters)
-        st = fat_truncate_chain(v, &entry->cluster, clusters);
-    else
-        st = EFI_SUCCESS;
-    if (EFI_ERROR(st))
-        return st;
+        if (EFI_ERROR(st))
+            return st;
+    }
     if (entry->size < zero_to) {
         static const UINT8 zeros[4096];
         UINT64 gap = entry->size;
@@ -1136,7 +1133,10 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
     }
     entry->size = size;
     reset_chain_cursor(entry);
-    return commit_entry(v, entry);
+    st = commit_entry(v, entry);
+    if (EFI_ERROR(st))
+        entry->size = old_size;
+    return st;
 }
 
 static EFI_STATUS validate_resize(fat_volume_t *v, const fat_entry_t *entry, UINT64 size)
@@ -1415,9 +1415,9 @@ static EFI_STATUS EFIAPI fat_file_delete(EFI_FILE_PROTOCOL *This)
         if (st != EFI_NOT_FOUND)
             goto close;
     }
-    st = fat_free_chain(file->volume, file->entry.cluster);
-    if (!EFI_ERROR(st))
-        st = mark_entry_deleted(file->volume, &file->entry);
+    st = mark_entry_deleted(file->volume, &file->entry);
+    if (!EFI_ERROR(st) && file->entry.cluster)
+        st = fat_free_chain(file->volume, file->entry.cluster);
 close:
     fat_file_close(This);
     return st;
