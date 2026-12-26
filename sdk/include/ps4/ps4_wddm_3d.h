@@ -187,6 +187,8 @@ extern "C" {
 #define PS4_3D_MAX_INTERP_PARAMS    16UL
 #define PS4_3D_MAX_WIDE_INTERP_PARAMS (2UL * PS4_3D_MAX_INTERP_PARAMS)
 #define PS4_GFX7_POINT_GS_SHADER_ENGINES 2UL
+/* D3D11 limit on maxvertexcount times output components. */
+#define PS4_3D_GS_MAX_OUTPUT_DWORDS 1024UL
 
 static __inline int
 Ps4WddmGeometryGsRingSizes(ULONG InputVertices, ULONG EsItemDwords,
@@ -199,8 +201,8 @@ Ps4WddmGeometryGsRingSizes(ULONG InputVertices, ULONG EsItemDwords,
     if (InputVertices < 1UL || InputVertices > 6UL ||
         InputVertices == 5UL ||
         !EsItemDwords || EsItemDwords > 128UL || !GsVertexDwords ||
-        GsVertexDwords > 128UL || !MaxVertices || MaxVertices > 16UL ||
-        GsVertexDwords > 0xFFFFFFFFUL / MaxVertices ||
+        GsVertexDwords > 128UL || !MaxVertices ||
+        MaxVertices > PS4_3D_GS_MAX_OUTPUT_DWORDS / GsVertexDwords ||
         EsItemDwords > 0xFFFFFFFFUL / InputVertices)
         return 0;
     GsItemDwords = GsVertexDwords * MaxVertices;

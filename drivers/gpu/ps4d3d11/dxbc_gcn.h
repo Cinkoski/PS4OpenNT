@@ -67,6 +67,8 @@ enum
     PS4_GCN_PS_UAV_FLOAT
 };
 
+#define PS4_GCN_GS_MAX_OUTPUT_SCALARS 1024u
+
 typedef struct PS4_GCN_PS_UAV
 {
     uint16_t Stride;
