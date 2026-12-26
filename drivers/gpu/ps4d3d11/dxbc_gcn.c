@@ -617,6 +617,7 @@
 #define SM4_RT_IMMCONSTBUFFER           0x09u
 #define SM4_RT_LABEL                    0x0Au
 #define SM4_RT_PRIMID                   0x0Bu
+#define SM5_RT_GS_INSTANCE_ID           0x25u
 #define SM4_RT_DEPTHOUT                 0x0Cu
 #define SM4_RT_NULL                     0x0Du
 #define SM4_RT_COVERAGEOUT              0x0Fu
@@ -855,6 +856,8 @@ typedef struct _GCN_CTX
     uint32_t UsesVolumeMipLoads;
     uint32_t NeedsWqm;
     uint32_t UsesInstanceId;
+    uint32_t GsReadsPrimitiveId;
+    uint32_t GsReadsInstanceId;
     uint32_t UsesVertexId;
     uint32_t UsesEarlyRet;
     uint32_t UsesLoopContinue;
@@ -3785,6 +3788,17 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
  * VGPR & SGPR Layout Allocation
  * ============================================================================ */
 
+/* GFX6-8 legacy GS input VGPRs (Mesa radeonsi si_shader.c): vertex offsets 0
+ * and 1, primitive ID, vertex offsets 2..5, then the GS instance ID. */
+#define GS_PRIMITIVE_ID_VGPR    2u
+#define GS_INSTANCE_ID_VGPR     7u
+
+static uint32_t
+gs_vertex_offset_vgpr(uint32_t vertex)
+{
+    return vertex < 2u ? vertex : vertex + 1u;
+}
+
 static int
 allocate_registers(GCN_CTX *c)
 {
@@ -3995,7 +4009,13 @@ allocate_registers(GCN_CTX *c)
     {
         uint32_t input_vertices = c->GsInputVertices ? c->GsInputVertices : 1u;
         uint32_t vertex;
-        next_v = input_vertices;
+        /* Keep the preloaded VGPRs this shader reads. */
+        next_v = gs_vertex_offset_vgpr(input_vertices - 1u) + 1u;
+        if (c->GsReadsPrimitiveId && next_v <= GS_PRIMITIVE_ID_VGPR)
+            next_v = GS_PRIMITIVE_ID_VGPR + 1u;
+        if (c->GsReadsInstanceId)
+            next_v = GS_INSTANCE_ID_VGPR + 1u;
+        touch_vgpr(c, next_v - 1u);
         for (i = 0u; i < MAX_IO_REGS; ++i)
         {
             if (c->Inputs[i].Declared)
@@ -5580,10 +5600,24 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
             break;
         }
 
+        case SM5_RT_GS_INSTANCE_ID:
+            if (c->Stage != PS4_GCN_STAGE_GS || !c->GsReadsInstanceId)
+            {
+                ctx_fail(c, "Undeclared GS instance ID input");
+                return;
+            }
+            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(GS_INSTANCE_ID_VGPR));
+            break;
+
         case SM4_RT_PRIMID:
+            if (c->Stage == PS4_GCN_STAGE_GS && c->GsReadsPrimitiveId)
+            {
+                emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(GS_PRIMITIVE_ID_VGPR));
+                break;
+            }
             if (c->Stage != PS4_GCN_STAGE_PS || !c->PsReadsPrimitiveId)
             {
-                ctx_fail(c, "Undeclared PS primitive ID input");
+                ctx_fail(c, "Undeclared primitive ID input");
                 return;
             }
             emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(c->PsPrimitiveIdVgpr));
@@ -9934,6 +9968,17 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                 goto bad_decl;
             has_stream = 1;
         }
+        else if (opcode == SM4_OP_DCL_INPUT && len == 2u && !shape &&
+                 (stream[body + 1u] & 0x00300000u) == 0u &&
+                 (((stream[body + 1u] >> 12) & 0xffu) == SM4_RT_PRIMID ||
+                  (sm5 && ((stream[body + 1u] >> 12) & 0xffu) == SM5_RT_GS_INSTANCE_ID)))
+        {
+            /* vPrim and vGSInstanceID come from fixed VGPRs. */
+            if (((stream[body + 1u] >> 12) & 0xffu) == SM4_RT_PRIMID)
+                c.GsReadsPrimitiveId = 1u;
+            else
+                c.GsReadsInstanceId = 1u;
+        }
         else if (opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
                  opcode == SM4_OP_DCL_OUTPUT || opcode == SM4_OP_DCL_OUTPUT_SIV)
         {
@@ -10018,7 +10063,8 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
 
     for (uint32_t vertex = 0u; vertex < layout.InputVertices; ++vertex)
     {
-        emit_vop2_imm(&c, VOP2_LSHLREV_B32, c.ScratchAddr[0], 2u, vertex);
+        emit_vop2_imm(&c, VOP2_LSHLREV_B32, c.ScratchAddr[0], 2u,
+                      gs_vertex_offset_vgpr(vertex));
         item = 0u;
         for (r = 0u; r < MAX_IO_REGS; ++r)
             for (ch = 0u; ch < 4u; ++ch)
