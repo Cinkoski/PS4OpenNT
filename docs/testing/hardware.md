@@ -36,7 +36,7 @@ python3 tests/hardware/ps4-lan/deploy-live-system.py update \
   --reboot
 ```
 
-The action stages, queues all changed files, temporarily binds boot-start
+The action stages, queues all changed files, temporarily binds the
 service `ImagePath` values to the staged files, issues one warmboot, verifies
 the disk hashes, and restores the original service paths after reconnect. It
 does not require a second warmboot for normal driver/UMD updates.
@@ -44,6 +44,12 @@ does not require a second warmboot for normal driver/UMD updates.
 The live action refuses any changed FAT boot file or SSD kernel/HAL image.
 Those boot-critical changes still require the offline `deploy-system.py`
 procedure and separate media approval.
+
+It also refuses changed boot-critical drivers (`boot_critical` packages in
+`package/components.json`). The loader reads these from the system folder before
+the queued renames run and cannot follow a redirected `ImagePath`. Replace them
+offline with [`tools/ps4nt.py deploy-drivers`](../build-and-deploy.md), which
+needs one boot.
 
 ## Warmboot gate
 
