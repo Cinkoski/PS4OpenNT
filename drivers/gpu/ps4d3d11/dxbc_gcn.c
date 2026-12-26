@@ -527,6 +527,7 @@
 #define SM5_OP_HS_CONTROL_POINT_PHASE   0x72u
 #define SM5_OP_HS_FORK_PHASE            0x73u
 #define SM5_OP_HS_JOIN_PHASE            0x74u
+#define SM5_OP_FCALL                     0x78u
 #define SM5_OP_BUFINFO                  0x79u
 #define SM4_OP_DERIV_RTX_COARSE         0x7Au
 #define SM4_OP_DERIV_RTX_FINE           0x7Bu
@@ -550,6 +551,9 @@
 #define SM4_OP_BFREV                    0x8Du
 #define SM4_OP_SWAPC                    0x8Eu
 #define SM5_OP_DCL_STREAM                0x8Fu
+#define SM5_OP_DCL_FUNCTION_BODY         0x90u
+#define SM5_OP_DCL_FUNCTION_TABLE        0x91u
+#define SM5_OP_DCL_INTERFACE             0x92u
 #define SM5_OP_EMIT_STREAM               0x75u
 #define SM5_OP_CUT_STREAM                0x76u
 #define SM5_OP_EMITTHENCUT_STREAM        0x77u
@@ -618,6 +622,7 @@
 #define SM4_RT_COVERAGEOUT              0x0Fu
 #define SM4_RT_RASTERIZER               0x0Eu
 #define SM4_RT_OMASK                    0x0Fu
+#define SM5_RT_FUNCTION_POINTER         0x13u
 #define SM5_RT_UAV                      0x1Eu
 #define SM5_RT_TGSM                     0x1Fu
 #define SM5_RT_THREAD_ID                0x20u /* SV_DispatchThreadID */
@@ -771,6 +776,18 @@ typedef struct _DXBC_LABEL
 {
     uint32_t Id, Begin, End;
 } DXBC_LABEL;
+
+typedef struct _DXBC_FUNCTION_TABLE
+{
+    uint32_t Id, BodyCount;
+    uint32_t *BodyIds;
+} DXBC_FUNCTION_TABLE;
+
+typedef struct _DXBC_INTERFACE
+{
+    uint32_t Id, ArraySize, CallSiteCount, TableCount;
+    uint32_t *TableIds;
+} DXBC_INTERFACE;
 
 /* ============================================================================
  * Compiler State
@@ -931,6 +948,12 @@ typedef struct _GCN_CTX
     DXBC_LABEL *Labels;
     uint32_t LabelCount, LabelCapacity, MainEnd, InlinedInstructions;
     uint32_t CfDepth;
+    DXBC_FUNCTION_TABLE *FunctionTables;
+    uint32_t FunctionTableCount, FunctionTableCapacity;
+    DXBC_INTERFACE *Interfaces;
+    uint32_t InterfaceCount, InterfaceSlotCount, InterfaceCapacity;
+    const uint32_t *FunctionTableIds;
+    uint32_t FunctionTableIdCount;
 
     /* Input layout (VS) */
     const PS4_GCN_INPUT_ELEMENT *InputLayout;
@@ -2874,6 +2897,113 @@ record_static_label(GCN_CTX *c, uint32_t id, uint32_t label_pos, uint32_t begin,
 }
 
 static int
+record_function_table(GCN_CTX *c, const uint32_t *stream, uint32_t pos, uint32_t end)
+{
+    DXBC_FUNCTION_TABLE *table;
+    uint32_t i, id, count;
+
+    if (pos + 2u > end)
+        goto invalid;
+    id = stream[pos++];
+    count = stream[pos++];
+    if (!count || count > MAX_STATIC_LABELS || count > end - pos)
+        goto invalid;
+    if (c->FunctionTableCount == c->FunctionTableCapacity)
+    {
+        uint32_t capacity = c->FunctionTableCapacity ?
+            2u * c->FunctionTableCapacity : 8u;
+        DXBC_FUNCTION_TABLE *tables =
+            realloc(c->FunctionTables, capacity * sizeof(*tables));
+        if (!tables)
+        {
+            ctx_fail(c, "Out of memory recording DXBC function tables");
+            return -1;
+        }
+        c->FunctionTables = tables;
+        c->FunctionTableCapacity = capacity;
+    }
+    for (i = 0u; i < c->FunctionTableCount; ++i)
+        if (c->FunctionTables[i].Id == id)
+            goto invalid;
+    table = &c->FunctionTables[c->FunctionTableCount++];
+    memset(table, 0, sizeof(*table));
+    table->Id = id;
+    table->BodyCount = count;
+    table->BodyIds = malloc((size_t)count * sizeof(uint32_t));
+    if (!table->BodyIds)
+    {
+        --c->FunctionTableCount;
+        ctx_fail(c, "Out of memory recording DXBC function table bodies");
+        return -1;
+    }
+    memcpy(table->BodyIds, &stream[pos], (size_t)count * sizeof(uint32_t));
+    if (pos + count != end)
+        goto invalid;
+    return 0;
+invalid:
+    ctx_fail(c, "Invalid SM5 function table declaration");
+    return -1;
+}
+
+static int
+record_interface(GCN_CTX *c, const uint32_t *stream, uint32_t pos, uint32_t end)
+{
+    DXBC_INTERFACE *iface;
+    uint32_t id, call_sites, packed, array_size, table_count, i;
+
+    if (pos + 3u > end)
+        goto invalid;
+    id = stream[pos++];
+    call_sites = stream[pos++];
+    packed = stream[pos++];
+    array_size = packed >> 16;
+    table_count = packed & 0xFFFFu;
+    if (!array_size || array_size > PS4_GCN_MAX_INTERFACE_SLOTS ||
+        c->InterfaceSlotCount > PS4_GCN_MAX_INTERFACE_SLOTS - array_size ||
+        !call_sites || !table_count || table_count > end - pos)
+        goto invalid;
+    if (pos + table_count != end)
+        goto invalid;
+    if (c->InterfaceCount == c->InterfaceCapacity)
+    {
+        uint32_t capacity = c->InterfaceCapacity ? 2u * c->InterfaceCapacity : 8u;
+        DXBC_INTERFACE *interfaces =
+            realloc(c->Interfaces, capacity * sizeof(*interfaces));
+        if (!interfaces)
+        {
+            ctx_fail(c, "Out of memory recording DXBC interfaces");
+            return -1;
+        }
+        c->Interfaces = interfaces;
+        c->InterfaceCapacity = capacity;
+    }
+    for (i = 0u; i < c->InterfaceCount; ++i)
+        if (id < c->Interfaces[i].Id + c->Interfaces[i].ArraySize &&
+            c->Interfaces[i].Id < id + array_size)
+            goto invalid;
+    iface = &c->Interfaces[c->InterfaceCount++];
+    memset(iface, 0, sizeof(*iface));
+    iface->Id = id;
+    iface->ArraySize = array_size;
+    iface->CallSiteCount = call_sites;
+    iface->TableCount = table_count;
+    iface->TableIds = malloc((size_t)table_count * sizeof(uint32_t));
+    if (!iface->TableIds)
+    {
+        --c->InterfaceCount;
+        ctx_fail(c, "Out of memory recording DXBC interface tables");
+        return -1;
+    }
+    memcpy(iface->TableIds, &stream[pos],
+           (size_t)table_count * sizeof(uint32_t));
+    c->InterfaceSlotCount += array_size;
+    return 0;
+invalid:
+    ctx_fail(c, "Invalid SM5 interface declaration");
+    return -1;
+}
+
+static int
 prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                const PS4_GCN_SIG_ENTRY *in_sig, uint32_t in_sig_cnt,
                const PS4_GCN_SIG_ENTRY *out_sig, uint32_t out_sig_cnt)
@@ -2993,6 +3123,23 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
             }
             case SM4_OP_DCL_GLOBAL_FLAGS:
                 c->ForceEarlyDepthStencil |= (tok & SM4_GLOBAL_FORCE_EARLY_DEPTH_STENCIL) != 0u;
+                break;
+
+            case SM5_OP_DCL_FUNCTION_BODY:
+                if (pos + 1u != inst_end ||
+                    record_static_label(c, stream[pos], inst_start, inst_end,
+                                        total_dwords) != 0)
+                    return -1;
+                break;
+
+            case SM5_OP_DCL_FUNCTION_TABLE:
+                if (record_function_table(c, stream, pos, inst_end) != 0)
+                    return -1;
+                break;
+
+            case SM5_OP_DCL_INTERFACE:
+                if (record_interface(c, stream, pos, inst_end) != 0)
+                    return -1;
                 break;
 
             case SM4_OP_DCL_TEMPS:
@@ -3466,6 +3613,26 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                      opcode == SM4_OP_SAMPLE_C || opcode == SM4_OP_LOD))
                 {
                     c->NeedsWqm = 1u;
+                }
+
+                if (opcode == SM5_OP_FCALL)
+                {
+                    DXBC_OPERAND op;
+                    if (pos + 1u > inst_end)
+                    {
+                        ctx_fail(c, "Malformed SM5 interface function call");
+                        return -1;
+                    }
+                    ++pos; /* Call-site index is part of the opcode payload. */
+                    if (decode_operand(stream, inst_end, &pos, &op, c) != 0 ||
+                        pos != inst_end || op.RegType != SM5_RT_FUNCTION_POINTER ||
+                        op.Order < 1u)
+                    {
+                        ctx_fail(c, "Invalid SM5 interface function pointer operand");
+                        return -1;
+                    }
+                    note_operand_usage(c, &op, 1);
+                    break;
                 }
 
                 while (pos < inst_end)
@@ -7598,7 +7765,8 @@ translate_range(GCN_CTX *c, const uint32_t *stream, uint32_t pos, uint32_t end, 
 
 static int
 emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
-                 const DXBC_OPERAND *condition, int cond_nz)
+                 const DXBC_OPERAND *condition, int cond_nz,
+                 uint32_t selector_vgpr, uint32_t selector_value)
 {
     uint32_t i, entry_depth = c->CfDepth, skip;
     const DXBC_LABEL *label = NULL;
@@ -7638,6 +7806,13 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
                   GCN_SRC_ZERO, GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
         emit_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
     }
+    else if (selector_vgpr != UINT32_MAX)
+    {
+        emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
+                  GCN_SRC_ZERO + selector_value, GCN_VSRC(selector_vgpr),
+                  0u, 0u, 0u, 0u);
+        emit_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
+    }
     else
         emit_sop1(c, SOP1_MOV_B64, frame->SgprSaved, GCN_SRC_EXEC_LO);
     emit_sop1(c, SOP1_MOV_B64, frame->SgprAux1, GCN_SRC_EXEC_LO);
@@ -7656,6 +7831,131 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
     emit_mask_live_and_loops(c);
     c->SgprCfCursor = frame->SgprAllocEnd;
     return c->Failed ? -1 : 0;
+}
+
+static const DXBC_INTERFACE *
+find_interface(const GCN_CTX *c, uint32_t object_index)
+{
+    uint32_t i;
+    for (i = 0u; i < c->InterfaceCount; ++i)
+    {
+        const DXBC_INTERFACE *iface = &c->Interfaces[i];
+        if (object_index >= iface->Id &&
+            object_index < iface->Id + iface->ArraySize)
+            return iface;
+    }
+    return NULL;
+}
+
+static const DXBC_FUNCTION_TABLE *
+find_function_table(const GCN_CTX *c, uint32_t id)
+{
+    uint32_t i;
+    for (i = 0u; i < c->FunctionTableCount; ++i)
+        if (c->FunctionTables[i].Id == id)
+            return &c->FunctionTables[i];
+    return NULL;
+}
+
+static int
+resolve_interface_body(const GCN_CTX *c, const DXBC_INTERFACE *iface,
+                       uint32_t object_index, uint32_t call_site,
+                       uint32_t *body_id)
+{
+    const DXBC_FUNCTION_TABLE *table;
+    uint32_t selected_table, i;
+
+    if (!iface || call_site >= iface->CallSiteCount ||
+        object_index >= PS4_GCN_MAX_INTERFACE_SLOTS ||
+        object_index >= c->FunctionTableIdCount)
+        return -1;
+    selected_table = c->FunctionTableIds[object_index];
+    for (i = 0u; i < iface->TableCount; ++i)
+        if (iface->TableIds[i] == selected_table)
+            break;
+    if (i == iface->TableCount)
+        return -1;
+    table = find_function_table(c, selected_table);
+    if (!table || table->BodyCount <= call_site)
+        return -1;
+    *body_id = table->BodyIds[call_site];
+    return 0;
+}
+
+static int
+emit_interface_call(GCN_CTX *c, const uint32_t *stream,
+                    uint32_t inst_start, uint32_t inst_end, uint32_t total_dwords)
+{
+    const DXBC_INTERFACE *iface;
+    DXBC_OPERAND operand;
+    uint32_t pos = inst_start + 1u, call_site, base, i, body_id, selector;
+    int dynamic;
+
+    (void)total_dwords;
+    if ((stream[inst_start] >> 24) == 0u)
+        ++pos;
+    if ((stream[inst_start] & 0x80000000u) != 0u)
+    {
+        while (pos < inst_end)
+        {
+            uint32_t ext = stream[pos++];
+            if ((ext & 0x80000000u) == 0u)
+                break;
+        }
+    }
+    if (pos >= inst_end)
+        goto invalid;
+    call_site = stream[pos++];
+    if (decode_operand(stream, inst_end, &pos, &operand, c) != 0 ||
+        pos != inst_end || operand.RegType != SM5_RT_FUNCTION_POINTER ||
+        operand.Order < 1u || operand.Order > 2u ||
+        operand.Idx[0].HasRel || operand.Idx[0].Imm >= PS4_GCN_MAX_INTERFACE_SLOTS)
+        goto invalid;
+    if (!c->FunctionTableIds ||
+        c->FunctionTableIdCount != c->InterfaceSlotCount)
+        goto unbound;
+    base = operand.Idx[0].Imm;
+    iface = find_interface(c, base);
+    if (!iface)
+        goto invalid;
+    dynamic = operand.Order == 2u && operand.Idx[1].HasRel;
+    if (!dynamic)
+    {
+        uint32_t object = base + (operand.Order == 2u ? operand.Idx[1].Imm : 0u);
+        if (object >= iface->Id + iface->ArraySize ||
+            resolve_interface_body(c, iface, object, call_site, &body_id) != 0)
+            goto invalid;
+        return emit_static_call(c, stream, body_id, NULL, 0, UINT32_MAX, 0u);
+    }
+
+    if (operand.Idx[1].RelHasSubIdx)
+        goto invalid;
+    /* Function bodies use the scratch registers, and EXEC saves cannot keep the
+     * index, so it lives in its own VGPR. Compare operands must be inline
+     * constants, which end at 64. */
+    if (iface->ArraySize > 64u || c->SwitchVgprCursor >= 256u)
+        goto invalid;
+    selector = c->SwitchVgprCursor++;
+    resolve_rel_index_vgpr(c, &operand.Idx[1], selector);
+    for (i = 0u; i < iface->ArraySize; ++i)
+    {
+        uint32_t object = iface->Id + i;
+        if (resolve_interface_body(c, iface, object, call_site, &body_id) != 0)
+            goto invalid;
+        if (emit_static_call(c, stream, body_id, NULL, 0,
+                             selector, i) != 0)
+            return -1;
+    }
+    c->SwitchVgprCursor = selector;
+    return 0;
+
+unbound:
+    ctx_fail(c, "SM5 interface call requires %u bound class instances",
+             c->InterfaceSlotCount);
+    return -1;
+invalid:
+    ctx_fail(c, "Invalid SM5 interface call");
+    return -1;
 }
 
 static int
@@ -7707,9 +8007,15 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         } while (ext & 0x80000000u);
     }
 
+    if (opcode == SM5_OP_FCALL)
+        return emit_interface_call(c, stream, inst_start, inst_end, total_dwords);
+
     /* Skip declarations & nop */
     if ((opcode >= SM4_OP_DCL_RESOURCE && opcode <= SM4_OP_DCL_GLOBAL_FLAGS) ||
         (opcode >= SM5_OP_DCL_THREAD_GROUP && opcode <= SM5_OP_DCL_RESOURCE_STRUCTURED) ||
+        opcode == SM5_OP_DCL_FUNCTION_BODY ||
+        opcode == SM5_OP_DCL_FUNCTION_TABLE ||
+        opcode == SM5_OP_DCL_INTERFACE ||
         opcode == SM4_OP_SHADER_DATA || opcode == SM4_OP_NOP)
     {
         return 0;
@@ -8405,7 +8711,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 return -1;
             }
             return emit_static_call(c, stream, ops[index].Idx[0].Imm,
-                                    index ? &ops[0] : NULL, cond_nz);
+                                    index ? &ops[0] : NULL, cond_nz, UINT32_MAX, 0u);
         }
 
         /* ----- Pixel Discard ----- */
@@ -8785,6 +9091,18 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
     return c->Failed ? -1 : 0;
 }
 
+static void
+free_linkage_metadata(GCN_CTX *c)
+{
+    uint32_t i;
+    for (i = 0u; i < c->FunctionTableCount; ++i)
+        free(c->FunctionTables[i].BodyIds);
+    for (i = 0u; i < c->InterfaceCount; ++i)
+        free(c->Interfaces[i].TableIds);
+    free(c->FunctionTables);
+    free(c->Interfaces);
+}
+
 /* ============================================================================
  * Public Entry Points
  * ============================================================================ */
@@ -8807,6 +9125,58 @@ Ps4GcnCompileDxbc(
                                          InputElementCount, Options, 0u, pOut);
 }
 
+int
+Ps4GcnReadDynamicLinkage(const uint32_t *Code, uint32_t Dwords,
+                         uint32_t *InterfaceCount)
+{
+    GCN_CTX ctx;
+    PS4_GCN_SIG_ENTRY input[PS4_GCN_MAX_SIG_ENTRIES];
+    PS4_GCN_SIG_ENTRY output[PS4_GCN_MAX_SIG_ENTRIES];
+    const uint32_t *stream;
+    uint32_t available, input_count = 0u, output_count = 0u;
+    uint32_t pos, count = 0u;
+
+    if (!InterfaceCount)
+        return -1;
+    *InterfaceCount = 0u;
+    memset(&ctx, 0, sizeof(ctx));
+    if (extract_dxbc_streams(Code, Dwords, &stream, &available,
+                             input, &input_count, output, &output_count, &ctx) != 0 ||
+        available < 2u)
+        return -1;
+    pos = 2u;
+    while (pos < available)
+    {
+        uint32_t start = pos;
+        uint32_t token = stream[pos++];
+        uint32_t opcode = token & 0x7FFu;
+        uint32_t length = (token >> 24) & 0x7Fu;
+        if (!length)
+        {
+            if (pos >= available)
+                return -1;
+            length = stream[pos++];
+        }
+        if (!length || length > available - start)
+            return -1;
+        while ((token & 0x80000000u) && pos < start + length)
+            token = stream[pos++];
+        if (opcode == SM5_OP_DCL_INTERFACE)
+        {
+            uint32_t array_size;
+            if (pos + 3u > start + length)
+                return -1;
+            array_size = stream[pos + 2u] >> 16;
+            if (!array_size || array_size > PS4_GCN_MAX_INTERFACE_SLOTS - count)
+                return -1;
+            count += array_size;
+        }
+        pos = start + length;
+    }
+    *InterfaceCount = count;
+    return 0;
+}
+
 static int
 compile_dxbc(
     const uint32_t *pCode,
@@ -8827,6 +9197,8 @@ compile_dxbc(
     const PS4_GCN_PS_LANES *PsLanes,
     const PS4_GCN_POINT_GS_LAYOUT *EsLayout,
     uint32_t EsDescOffset,
+    const uint32_t *FunctionTableIds,
+    uint32_t FunctionTableIdCount,
     PS4_GCN_PROGRAM *pOut)
 {
     GCN_CTX ctx;
@@ -8848,6 +9220,8 @@ compile_dxbc(
     memset(pOut, 0, sizeof(*pOut));
     memset(pOut->ParamRegMap, 0xFF, sizeof(pOut->ParamRegMap));
     memset(&ctx, 0, sizeof(ctx));
+    ctx.FunctionTableIds = FunctionTableIds;
+    ctx.FunctionTableIdCount = FunctionTableIdCount;
     ctx.CachedCbSlot = UINT32_MAX;
     memset(ctx.ParamRegMap, 0xFF, sizeof(ctx.ParamRegMap));
     memset(ctx.CbSlots, PS4_GCN_UNUSED_BINDING, sizeof(ctx.CbSlots));
@@ -9140,17 +9514,63 @@ compile_dxbc(
 
     free(ctx.IcbData);
     free(ctx.Labels);
+    free_linkage_metadata(&ctx);
     return 0;
 
 fail:
     free(ctx.Code);
     free(ctx.IcbData);
     free(ctx.Labels);
+    free_linkage_metadata(&ctx);
     if (ctx.ErrorMsg[0] != '\0')
         snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg), "%s", ctx.ErrorMsg);
     else
         snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg), "DXBC compilation failed");
     return -1;
+}
+
+int
+Ps4GcnCompileDxbcLinked(
+    const uint32_t *pCode,
+    uint32_t CodeDwords,
+    const PS4_GCN_SIG_ENTRY *pInputSig,
+    uint32_t InputSigCount,
+    const PS4_GCN_SIG_ENTRY *pOutputSig,
+    uint32_t OutputSigCount,
+    const PS4_GCN_INPUT_ELEMENT *pInputLayout,
+    uint32_t InputElementCount,
+    uint64_t Options,
+    const uint32_t *FunctionTableIds,
+    uint32_t FunctionTableCount,
+    const uint32_t *PointerData,
+    uint32_t PointerDataCount,
+    const PS4_GCN_PS_LANES *Lanes,
+    PS4_GCN_PROGRAM *pOut)
+{
+    uint32_t i;
+
+    if (!pOut)
+        return -1;
+    memset(pOut, 0, sizeof(*pOut));
+    if (!PointerData || PointerDataCount != FunctionTableCount)
+    {
+        snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg),
+                 "Dynamic linkage pointer data is missing");
+        return -1;
+    }
+    for (i = 0u; i < PointerDataCount; ++i)
+    {
+        if (PointerData[i] != 0u)
+        {
+            snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg),
+                     "Dynamic linkage pointer data is unsupported");
+            return -1;
+        }
+    }
+    return compile_dxbc(
+        pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
+        pInputLayout, InputElementCount, Options, 0u, NULL, 0u, NULL, 0u, 0,
+        Lanes, NULL, 0u, FunctionTableIds, FunctionTableCount, pOut);
 }
 
 int
@@ -9169,7 +9589,7 @@ Ps4GcnCompileDxbcWithVsSrvTable(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, Options, VsSrvTableOffset, NULL, 0, NULL, 0, 0,
-                        NULL, NULL, 0u, pOut);
+                        NULL, NULL, 0u, NULL, 0u, pOut);
 }
 
 int
@@ -9185,7 +9605,7 @@ Ps4GcnCompileDxbcPsWithLanes(
     PS4_GCN_PROGRAM *pOut)
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
-                        NULL, 0, Options, 0, NULL, 0, NULL, 0, 0, Lanes, NULL, 0u, pOut);
+                        NULL, 0, Options, 0, NULL, 0, NULL, 0, 0, Lanes, NULL, 0u, NULL, 0u, pOut);
 }
 
 int
@@ -9205,7 +9625,7 @@ Ps4GcnCompileDxbcVsSo(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, 0, 0, Entries, EntryCount, &StrideBytes, 1, 1,
-                        NULL, NULL, 0u, pOut);
+                        NULL, NULL, 0u, NULL, 0u, pOut);
 }
 
 int
@@ -9226,7 +9646,7 @@ Ps4GcnCompileDxbcVsSoSlots(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, 0, 0, Entries, EntryCount,
-                        StrideBytes, StrideCount, 1, NULL, NULL, 0u, pOut);
+                        StrideBytes, StrideCount, 1, NULL, NULL, 0u, NULL, 0u, pOut);
 }
 
 void
@@ -9255,7 +9675,7 @@ Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
         return -1;
     }
     return compile_dxbc(Code, Dwords, NULL, 0u, NULL, 0u, InputLayout, InputCount,
-                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, Es);
+                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, NULL, 0u, Es);
 }
 
 /* GFX6-8 legacy ring addressing: Mesa 22.3.7 ac_nir_lower_esgs_io_to_mem.c
