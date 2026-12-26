@@ -9521,11 +9521,6 @@ Ps4EmitDraw(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (PointGs && !GsSo && Mrt)
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
     if (GsSo && (IsIndirect || Mrt || !PsVar || PsUavMask || SeparateSrvs))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -9731,21 +9726,16 @@ Ps4EmitDraw(
     }
     else if (PointGs)
     {
-        Cmd->Version = (Dev->Gs->PointGsLayout.Instances > 1U
+        Cmd->Version = (Mrt ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT :
+                        Dev->Gs->PointGsLayout.Instances > 1U
                             ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS
                             : Ps4WddmGeometryGsVersion(
                                   Dev->Gs->PointGsLayout.InputVertices)) |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     }
     else if (Mrt)
-    {
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_MRT |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
-        Cmd->Mrt.ExportMask = Exports;
-        Cmd->Mrt.Fp16Mask = Fp16;
-        if (UsesVolumeMipLoads)
-            Cmd->Mrt.Flags = PS4_3D_MRT_VOLUME_MIPS;
-    }
     else if (SeparateSrvs)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
@@ -9755,6 +9745,15 @@ Ps4EmitDraw(
     else if (UsesVolumeMipLoads)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    if (Mrt)
+    {
+        PS4_3D_MRT_DRAW *Targets = Ps4WddmMrtMutable(Cmd);
+
+        Targets->ExportMask = Exports;
+        Targets->Fp16Mask = Fp16;
+        if (UsesVolumeMipLoads)
+            Targets->Flags = PS4_3D_MRT_VOLUME_MIPS;
+    }
     if (Samples)
     {
         if (HasRtv)
@@ -9845,8 +9844,8 @@ Ps4EmitDraw(
         }
         else
         {
-            Cmd->Mrt.Rtvs[i - 1] = Rtvs[i];
-            PatchOff = PS4_3D_MRT_PATCH_OFFSET(i - 1);
+            Ps4WddmMrtMutable(Cmd)->Rtvs[i - 1] = Rtvs[i];
+            PatchOff = Ps4WddmMrtPatchOffset(Cmd, i - 1);
         }
         Ps4AddPatchAddr(Dev, CmdOff, PatchOff, Res->hAllocation, RtvOffsets[i], TRUE);
         Ps4MarkResourceQueued(Dev, Res);

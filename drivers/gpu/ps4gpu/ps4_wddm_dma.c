@@ -940,10 +940,12 @@ Ps4WddmTranslateMrt(
     ULONG BoundMask = 0UL;
     ULONG ExpectedFp16 = 0UL;
     ULONG Slot;
+    const PS4_3D_MRT_DRAW *Mrt = Ps4WddmMrt(Cmd);
 
-    if ((Cmd->Mrt.Flags & ~PS4_3D_MRT_VOLUME_MIPS) != 0UL || Cmd->Mrt.Reserved != 0UL ||
+    if ((Mrt->Flags & ~(PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ? 0UL : PS4_3D_MRT_VOLUME_MIPS)) != 0UL ||
+        Mrt->Reserved != 0UL ||
         (Cmd->DrawFlags & PS4_3D_DRAW_DUAL_SOURCE_BLEND) != 0UL || Cmd->Ps.Mrt0Export != 0UL ||
-        (Cmd->Ps.CodeAddress == 0ULL && Cmd->Mrt.ExportMask != 0UL))
+        (Cmd->Ps.CodeAddress == 0ULL && Mrt->ExportMask != 0UL))
     {
         return FALSE;
     }
@@ -953,7 +955,7 @@ Ps4WddmTranslateMrt(
     {
         ULONG Bit = 1UL << Slot;
         PS4GPU_MRT_TARGET *Out = Slot != 0UL ? &OutMrt->Rtvs[Slot - 1UL] : NULL;
-        const PS4_3D_RTV_BINDING *Rtv = Slot != 0UL ? &Cmd->Mrt.Rtvs[Slot - 1UL] : NULL;
+        const PS4_3D_RTV_BINDING *Rtv = Slot != 0UL ? &Mrt->Rtvs[Slot - 1UL] : NULL;
         ULONGLONG Address = Rtv != NULL ? Rtv->Address : Cmd->RtvAddress;
         ULONG Format = Rtv != NULL ? Rtv->Format : Cmd->RtvFormat;
         ULONG Width = Rtv != NULL ? Rtv->Width : Cmd->RtvWidth;
@@ -976,7 +978,7 @@ Ps4WddmTranslateMrt(
         }
 
         BoundMask |= Bit;
-        if ((Cmd->Mrt.ExportMask & Bit) != 0UL && BlendEnable)
+        if ((Mrt->ExportMask & Bit) != 0UL && BlendEnable)
         {
             if (Mask != 0UL && Ps4WddmUsesSrc1(Blend))
                 return FALSE;
@@ -994,13 +996,13 @@ Ps4WddmTranslateMrt(
         }
     }
 
-    if ((BoundMask & ~1UL) == 0UL || (Cmd->Mrt.ExportMask & ~BoundMask) != 0UL ||
-        Cmd->Mrt.Fp16Mask != ExpectedFp16)
+    if ((BoundMask & ~1UL) == 0UL || (Mrt->ExportMask & ~BoundMask) != 0UL ||
+        Mrt->Fp16Mask != ExpectedFp16)
     {
         return FALSE;
     }
 
-    OutMrt->ExportMask = Cmd->Mrt.ExportMask;
+    OutMrt->ExportMask = Mrt->ExportMask;
     OutAddrs->Mrt = OutMrt;
     return TRUE;
 }

@@ -1946,6 +1946,54 @@ static void TestMrtDraw(void)
     CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
 }
 
+/* Version 17 places the v5 color targets behind the v14 geometry stages. */
+static void TestGeometryMrtRecord(void)
+{
+    PS4_WDDM_3D_CMD cmd = {.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT |
+                                      PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS,
+                           .Op = PS4_3D_OP_DRAW};
+    PS4_3D_MRT_DRAW *mrt = Ps4WddmMrtMutable(&cmd);
+    PS4_WDDM_3D_ADDRS addrs = {0};
+    PS4_WDDM_3D_MRT translated;
+    BOOLEAN write, dsv;
+
+    CHECK(sizeof(cmd) == 4376 && (void *)&cmd.GsMrt.Geometry == (void *)&cmd.PointGs);
+    CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && PS4_WDDM_3D_CMD_HAS_MRT(&cmd) &&
+          PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd));
+    CHECK(!Ps4WddmGeometryGsQualified(&cmd, 1, 0) && Ps4WddmGeometryGsQualified(&cmd, 1, 1));
+    CHECK(mrt == &cmd.GsMrt.Mrt && Ps4WddmMrt(&cmd) == mrt);
+    CHECK(PS4_3D_GS_MRT_PATCH_OFFSET(6) + sizeof(PS4_3D_RTV_BINDING) <=
+          FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
+    mrt->ExportMask = 0x80;
+    for (UINT i = 0; i < RTL_NUMBER_OF(mrt->Rtvs); ++i)
+    {
+        mrt->Rtvs[i].Address = 0xabcdef;
+        CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_GS_MRT_PATCH_OFFSET(i), &write, &dsv) && write && !dsv);
+        CHECK(!Ps4IsValid3dPatchSlot(&cmd, PS4_3D_GS_MRT_PATCH_OFFSET(i) + 8, &write, &dsv));
+        CHECK(!Ps4IsValid3dPatchSlot(&cmd, PS4_3D_MRT_PATCH_OFFSET(i), &write, &dsv) ||
+              Ps4MrtPatchTarget(&cmd, PS4_3D_MRT_PATCH_OFFSET(i)) ||
+              PS4_3D_MRT_PATCH_OFFSET(i) == PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET ||
+              PS4_3D_MRT_PATCH_OFFSET(i) == PS4_3D_POINT_GS_RING_PATCH_OFFSET);
+    }
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_POINT_GS_CODE_PATCH_OFFSET, &write, &dsv) && !write);
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_POINT_GS_RING_PATCH_OFFSET, &write, &dsv) && write);
+    cmd.PointGs.Gs.CodeAddress = cmd.PointGs.GsCopyVs.CodeAddress = cmd.PointGs.RingAddress = 1;
+    Ps4Zero3dCmdAddresses(&cmd);
+    for (UINT i = 0; i < RTL_NUMBER_OF(mrt->Rtvs); ++i)
+        CHECK(mrt->Rtvs[i].Address == 0);
+    CHECK(!cmd.PointGs.Gs.CodeAddress && !cmd.PointGs.GsCopyVs.CodeAddress && !cmd.PointGs.RingAddress);
+    CHECK(mrt->ExportMask == 0x80);
+
+    cmd.Ps.CodeAddress = 0x10000;
+    mrt->Rtvs[6] = (PS4_3D_RTV_BINDING){.Address = 0x13100, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
+        .Width = 129, .Height = 5, .PitchBytes = 768, .ColorWriteMask = 6};
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(addrs.Mrt == &translated && translated.ExportMask == 0x80 &&
+          translated.Rtvs[6].Address == 0x23100 && translated.Rtvs[6].ColorWriteMask == 6);
+    mrt->Flags = PS4_3D_MRT_VOLUME_MIPS;
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+}
+
 static void TestExtendedVertexBindings(void)
 {
     PS4_WDDM_3D_CMD cmd = {
@@ -6316,6 +6364,7 @@ int main(void)
     TestVolumeBlitSpans();
     TestVolumeMipLayout();
     TestMrtDraw();
+    TestGeometryMrtRecord();
     TestExtendedVertexBindings();
     TestSeparateVsSrvs();
     TestPixelUavTable();

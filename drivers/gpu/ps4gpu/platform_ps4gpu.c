@@ -6805,8 +6805,8 @@ Ps4MrtPatchTarget(
     if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
     {
         for (UINT i = 0; i < RTL_NUMBER_OF(Cmd->Mrt.Rtvs); ++i)
-            if (RecordOffset == PS4_3D_MRT_PATCH_OFFSET(i))
-                return &Cmd->Mrt.Rtvs[i];
+            if (RecordOffset == Ps4WddmMrtPatchOffset(Cmd, i))
+                return &Ps4WddmMrt(Cmd)->Rtvs[i];
     }
     return NULL;
 }
@@ -6918,7 +6918,8 @@ Ps4IsValid3dPatchSlot(
             return TRUE;
         }
         if (RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs) &&
-            RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs))
+            RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs) &&
+            Ps4MrtPatchTarget(Cmd, RecordOffset) == NULL)
             return FALSE;
     }
 
@@ -7126,7 +7127,17 @@ Ps4Zero3dCmdAddresses(
     if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
     {
         for (i = 0; i < RTL_NUMBER_OF(Cmd->Mrt.Rtvs); ++i)
-            Cmd->Mrt.Rtvs[i].Address = 0ULL;
+            Ps4WddmMrtMutable(Cmd)->Rtvs[i].Address = 0ULL;
+    }
+    if (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd))
+    {
+        Cmd->PointGs.Gs.CodeAddress = 0ULL;
+        Cmd->PointGs.GsCopyVs.CodeAddress = 0ULL;
+        Cmd->PointGs.RingAddress = 0ULL;
+    }
+    else if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
+    {
+        /* Cleared above. */
     }
     else if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
     {
@@ -7162,12 +7173,6 @@ Ps4Zero3dCmdAddresses(
     else if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
     {
         Cmd->DrawAuto.CursorAddress = 0ULL;
-    }
-    else if (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd))
-    {
-        Cmd->PointGs.Gs.CodeAddress = 0ULL;
-        Cmd->PointGs.GsCopyVs.CodeAddress = 0ULL;
-        Cmd->PointGs.RingAddress = 0ULL;
     }
     else if (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd))
     {
