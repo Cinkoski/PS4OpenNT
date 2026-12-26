@@ -85,6 +85,7 @@ functions = {
         "Ps4Gfx3dMsaaCopyDepth", "Ps4Gfx3dMsaaTransferAddresses", "Ps4Gfx3dBuildWddmResolveIb",
         "Ps4WddmEmitOcclusionReduction",
         "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d", "Ps4Gfx3dProbeSeparateVsSrvs",
+        "Ps4WddmVertexStage", "Ps4WddmEmitVertexStage", "Ps4WddmEmitGeometryDraw",
         "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
     ),
     "platform_ps4gpu.c": (
@@ -151,7 +152,7 @@ if not qualification:
     raise RuntimeError("Could not extract MSAA qualification")
 body.append(qualification.group())
 for name, pattern in (
-        ("ps4_gcn_shaders.h", r"^#define PS4_GCN_(?:SHADER_ALIGN_BYTES|CS_(?:RESOLVE[48]|SRGB_RESOLVE|MSAA_SAMPLE|FMASK_SAMPLE|MSAA_ARRAY|FMASK_ARRAY)_OFFSET|RSRC1_CS_RESOLVE|RSRC1_CS_OCCLUSION_PROBE) .*$"),
+        ("ps4_gcn_shaders.h", r"^#define PS4_GCN_(?:SHADER_ALIGN_BYTES|CS_(?:RESOLVE[48]|SRGB_RESOLVE|MSAA_SAMPLE|FMASK_SAMPLE|MSAA_ARRAY|FMASK_ARRAY)_OFFSET|RSRC1_CS_RESOLVE|RSRC1_CS_OCCLUSION_PROBE|RSRC3_CU_EN_ALL) .*$"),
         ("ps4_wddm_dma.h", r"^#define PS4_WDDM_VIDMM_(?:SDMA_INSTANCE|LARGE_UPLOAD_BYTES) .*$"),
         ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
     body.extend(re.findall(pattern, (args.root / "drivers/directx/ps4gpu" / name).read_text(), re.MULTILINE))
@@ -214,6 +215,8 @@ for filename, names in functions.items():
                      "mmCB_BLEND0_CONTROL", "mmCB_COLOR0_INFO", "CIK_CB_MODE_DISABLE", "CIK_CB_BLEND_ENABLE",
                      "mmDB_RENDER_CONTROL", "mmDB_DEPTH_INFO", "mmDB_HTILE_SURFACE", "mmDB_STENCIL_CONTROL",
                      "mmDB_SHADER_CONTROL", "mmDB_DEPTH_CONTROL", "mmSPI_SHADER_USER_DATA_ES_0",
+                     "mmSPI_SHADER_PGM_RSRC3_GS", "mmSPI_SHADER_PGM_RSRC3_ES", "mmSPI_SHADER_PGM_LO_ES",
+                     "mmPA_SU_LINE_CNTL", "CIK_LINE_WIDTH_ONE_PIXEL",
                      "CIK_Z_16", "CIK_Z_24", "CIK_Z_32_FLOAT",
                      "CIK_STENCIL_8", "CIK_DB_Z_INFO_ZRANGE_PRECISION",
                      "mmPA_SU_POLY_OFFSET_DB_FMT_CNTL", "CIK_PA_SU_POLY_OFFSET_DB_IS_FLOAT",
