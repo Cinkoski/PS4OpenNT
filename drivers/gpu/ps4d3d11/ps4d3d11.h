@@ -312,6 +312,10 @@ typedef struct _PS4_D3D11_SHADER
     UINT SoRasterizedStream;
     BOOL IsSoGeometry;
     PS4_GCN_ADVANCED_STAGE_INFO AdvancedInfo;
+    UINT InterfaceCount;         /* dynamic linkage slots, 0 if none */
+    BOOL InterfacesBound;
+    UINT InterfaceTableIds[PS4_GCN_MAX_INTERFACE_SLOTS];
+    UINT InterfacePointerData[PS4_GCN_MAX_INTERFACE_SLOTS];
 
     /* Default compiled variant (used for PS and input-less VS) */
     PS4_D3D11_SHADER_VARIANT DefaultVariant;
