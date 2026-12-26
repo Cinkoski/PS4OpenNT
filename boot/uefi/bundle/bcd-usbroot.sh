@@ -3,7 +3,8 @@
 # bcd-usbroot.sh [--debug] [--sig HEX] [--part-start SECTORS] IN OUT [load_options]
 # Patch the LiberNT BCD for a persistent USB NTFS installation (MBR partition 2):
 #   - bootmgr timeout = 0s
-#   - ApplicationDevice (11000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
+#   - ApplicationDevice (11000001) stays the boot volume: \EFI\LiberNT\Boot\winload.efi
+#     is in the initramfs and on the FAT partition, not on the NTFS one
 #   - OSDevice (21000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
 #   - WinPEMode (26000022) = 0x00 when the BCD exposes that element
 #   - LoadOptionsString (12000030) = KDWATCHDOG=0 (or with DEBUG DEBUGPORT=COM1 SOS)
@@ -66,11 +67,7 @@ has_winpe=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements
     hivexsh "$out.tmp" | grep -c '^26000022$' || true)
 {
     cat <<EOF
-cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\11000001
-setval 1
-Element
-hex:3:$osdev_hex
-cd ..\\21000001
+cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\21000001
 setval 1
 Element
 hex:3:$osdev_hex
@@ -109,11 +106,9 @@ b = struct.pack("<I", int(sys.argv[1], 16))
 print(",".join(f"{x:02x}" for x in b))
 PY
 )
-appdev=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\11000001\nlsval\n' |
-    hivexsh "$out.tmp")
-osdev=$(printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\21000001\nlsval\n' |
-    hivexsh "$out.tmp")
-[ "$appdev" = "$osdev" ]
+# BcdDeviceBoot = type 5, after the 16-byte options GUID.
+printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\11000001\nlsval\n' |
+    hivexsh "$out.tmp" | grep -qiE '"Element"=hex\(3\):(00,){16}05,00,00,00'
 if [ "$has_winpe" -ne 0 ]; then
     printf 'cd Objects\\{354fa6e5-5e45-49af-91bf-1fd2754e470a}\\Elements\\26000022\nlsval\n' |
         hivexsh "$out.tmp" | grep -qF 'hex(3):00'
