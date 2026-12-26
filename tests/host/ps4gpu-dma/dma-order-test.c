@@ -4306,7 +4306,7 @@ static void TestGeometryAndStreamOutputPackets(void)
         CHECK(point.EsGsBytes == 0xc0000 && point.GsVsBytes == 0x40000);
         ib.Pos = 0;
         CHECK(Ps4Gfx7EmitGeometryGsPipeline(&ib, &es, &gs, &vs, 2, 8, 4, 2, 3,
-                                           0, base, 0xc0000, es_desc));
+                                           0, base, 0xc0000, 0, es_desc));
         CHECK(ReadPm4Register(&ib, 0x79, 0x240) == 0x800 &&
               ReadPm4Register(&ib, 0x79, 0x241) == 0x400 &&
               ReadPm4Register(&ib, 0x69, 0x2e4) == ((3UL << 2) | 1UL));
@@ -5369,7 +5369,7 @@ static void TestV11PointGs(void)
     addrs.GsCode = 0x3000ULL;
     addrs.GsCopyVsCode = 0x4000ULL;
     addrs.PointGsRing = 0x800000ULL;
-    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, table));
+    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
     CHECK(ib.Pos != 0UL && table[PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG)] != 0UL);
     CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0xC7) == PS4_GCN_RSRC3_CU_EN_ALL &&
           ReadPm4Register(&ib, PM4_SET_SH_REG, 0x87) == PS4_GCN_RSRC3_CU_EN_ALL);
@@ -5453,7 +5453,7 @@ static void TestV11PointGs(void)
           Ps4WddmValidPointGsDraw(&cmd));
     ib.Pos = 0;
     RtlZeroMemory(table, sizeof(table));
-    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, table));
+    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
     CHECK(ReadPm4Register(&ib, 0x79, 0x240) == 0x500 &&
           ReadPm4Register(&ib, 0x79, 0x241) == 0x2800);
     cmd.Topology = PS4_3D_TOPO_LINESTRIP;
@@ -5485,6 +5485,65 @@ static void TestV11PointGs(void)
     cmd.InstanceCount = 1;
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
     cmd.VertexOrIndexCount = 3;
+
+    /* s[8:9] and the bindings map exist only with ten GS user SGPRs. */
+    {
+        UCHAR vs_table[PS4_3D_VS_TBL_SIZE], ps_table[PS4_3D_PS_TBL_SIZE], gs_table[PS4_3D_PS_TBL_SIZE];
+        PS4_3D_GS_BINDING_MAP *map = &cmd.GsBindings;
+
+        CHECK(sizeof(*map) == 48 && !Ps4WddmDrawUsesGsTable(&cmd));
+        ib.Pos = 0;
+        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, table));
+        cmd.PointGs.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
+        CHECK(Ps4WddmDrawUsesGsTable(&cmd) && Ps4WddmValidPointGsDraw(&cmd));
+        ib.Pos = 0;
+        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
+        ib.Pos = 0;
+        CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, table));
+        CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0x8B) == PS4_3D_GS_TABLE_USER_SGPRS << 1 &&
+              ReadPm4Register(&ib, PM4_SET_SH_REG, 0x94) == 0xB00 &&
+              ReadPm4Register(&ib, PM4_SET_SH_REG, 0x95) == 5);
+
+        for (ULONG i = 0; i < sizeof(vs_table); ++i)
+            vs_table[i] = (UCHAR)(i / 16);
+        for (ULONG i = 0; i < sizeof(ps_table); ++i)
+            ps_table[i] = (UCHAR)(0x80 + i / 16);
+        RtlFillMemory(map, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved), PS4_3D_GS_BINDING_UNUSED);
+        map->Cbs[0] = 1;
+        map->Cbs[4] = 5;
+        map->Cbs[13] = PS4_3D_MAX_VS_CBS + 4;
+        map->Samplers[0] = 2;
+        map->Samplers[15] = PS4_3D_MAX_PS_SAMPLERS + 3;
+        map->Srvs[0] = 15;
+        map->Srvs[8] = 1;
+        CHECK(Ps4WddmValidPointGsDraw(&cmd));
+        Ps4WddmBuildGsTable(map, vs_table, ps_table, gs_table);
+        CHECK(gs_table[0x000] == 0x01 && gs_table[0x010] == 0 && gs_table[0x200] == 0x0C &&
+              gs_table[0x290] == 0xA0);
+        CHECK(gs_table[0x140] == 0x17 && gs_table[0x350] == 0x97);
+        CHECK(gs_table[0x040] == 0xC4 && gs_table[0x05F] == 0xC5 && gs_table[0x180] == 0xCD);
+        CHECK(gs_table[0x360] == 0x86 && gs_table[0x460] == 0x99);
+
+        map->Cbs[1] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS;
+        CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+        map->Cbs[1] = PS4_3D_GS_BINDING_UNUSED;
+        map->Samplers[1] = 2 * PS4_3D_MAX_PS_SAMPLERS;
+        CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+        map->Samplers[1] = PS4_3D_GS_BINDING_UNUSED;
+        map->Srvs[1] = PS4_3D_MAX_PS_SRVS;
+        CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+        map->Srvs[1] = PS4_3D_GS_BINDING_UNUSED;
+        map->Reserved[1] = 1;
+        CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+        map->Reserved[1] = 0;
+        cmd.Version = PS4_WDDM_3D_CMD_VERSION_POINT_GS;
+        cmd.PointGs.InputVertices = 1;
+        cmd.Topology = PS4_3D_TOPO_POINTLIST;
+        cmd.PointGs.RingBytes = 2785280;
+        CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+        cmd.PointGs.Gs.PgmRsrc2 = 16;
+        CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    }
 
     Ps4Zero3dCmdAddresses(&cmd);
     CHECK(!cmd.PointGs.Gs.CodeAddress && !cmd.PointGs.GsCopyVs.CodeAddress &&
