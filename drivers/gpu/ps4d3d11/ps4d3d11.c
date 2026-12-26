@@ -5767,8 +5767,10 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
             return;
         ZeroMemory(&GsProg, sizeof(GsProg));
         ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
+        /* Stream output records carry no layer or viewport state for the copy shader's exports. */
         if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Shader->PointGsLayout,
-                                     &GsProg, &CopyVsProg) != 0)
+                                     &GsProg, &CopyVsProg) != 0 ||
+            Shader->PointGsLayout.OutputFlags != 0U)
         {
             Ps4DumpFailedDxbc(Shader, 0, &GsProg);
             Ps4GcnFreeProgram(&GsProg);
