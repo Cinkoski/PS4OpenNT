@@ -31,8 +31,6 @@ set(PS4GPU_SOURCES
     ps4_fw_hash.c
     ps4_fw_pins.c
     ps4_video_queue.c
-    ps4_vce_sps.c
-    ps4_vce.c
     ps4_uvd.c
     ps4_gmc7.c
     ps4_sdma.c
@@ -117,8 +115,7 @@ ps4_add_kernel_driver(ps4gpu
     LOCAL ${PS4GPU_KERNEL_LOCAL}
     DEFINITIONS
         SOFTGPU_PLATFORM_RESET_HOOK=1
-        SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1
-        PS4GPU_ENABLE_VCE=1)
+        SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES=1)
 if(PS4GPU_USE_WDK_DISPLIB AND LIBERNT_SDK_PEFIXUP)
     add_custom_command(TARGET ps4gpu POST_BUILD
         COMMAND "${LIBERNT_SDK_PEFIXUP}"

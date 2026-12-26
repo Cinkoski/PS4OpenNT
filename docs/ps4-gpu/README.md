@@ -1,8 +1,9 @@
 # LiberNT on PS4: Offline GPU Implementation Plan
 
 The scope is DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL through 3.3,
-and hardware video decoding and encoding within the documented capabilities of each
-PS4 model. Physical results must be distinguished from the source plan: the current
+and hardware video decoding within the documented capabilities of each
+PS4 model. There is no hardware video encoder; see [vce.md](vce.md).
+Physical results must be distinguished from the source plan: the current
 PS4 Slim 9923 record dated 2026-12-18 is in
 [`docs/validation.md`](../validation.md). It does not cover PS4 Pro 9924 or the retired
 video/VRAM branches.
@@ -12,7 +13,7 @@ video/VRAM branches.
 | [DX7–9](dx7-9.md) | DirectDraw, D3D8, D3D9, `d3dwine` | Mode and surface lifetime → textures, FVF, and fixed function → SM1–3 shaders, queries, and reset → 9Ex, presentation, and application compatibility. |
 | [DX10–11](dx10-11.md) | `ps4d3d11`, DXBC→GCN, DXGI, P43D | 1× correctness and formats → shaders and compute → MRT, queries, and predication → MSAA, GS/SO, tessellation → feature-level reporting. |
 | [OpenGL 1–3](opengl.md) | `ps4ogl`, WGL, GLSL→GCN | Contexts and pixel formats → 1.x fixed function → 2.x GLSL and resources → 3.x profiles, FBO, VAO, UBO, and synchronization → versions/extensions from the matrix. |
-| [Video](video.md) | DXVA2, D3D11 Video, Media Foundation, UVD/VCE candidates | Evidence for the ASIC and firmware → queue and surface model → decoder and frame readback → independent encoder, bitstream, and MFT. |
+| [Video](video.md) | DXVA2, D3D11 Video, Media Foundation, UVD candidate; [VCE hardware outline](vce.md) | Evidence for the ASIC and firmware → queue and surface model → decoder and frame readback → independent encoder, bitstream, and MFT. |
 
 ## Integration Priorities
 
@@ -36,7 +37,7 @@ video/VRAM branches.
 | DX7–9 | `TIMESTAMPDISJOINT` does not overwrite the application buffer when D3D9 returns `S_FALSE`. | Host regression FAIL → PASS. AMD64 build `ddraw d3d8 d3d9 d3dwine` completed. The Windows Wine D3D9 test was not run. |
 | DX10–11 | DXBC `resinfo` applies the resource operand swizzle before writing the selected components; for example, it returns the mip count in both channels for `o0.xz` and `t0.wywx`. | Regression FAIL → PASS, 21/21 DXBC host trials, including under ASan/UBSan. Standalone AMD64 `ps4d3d11` and `ps4gpu` builds completed. |
 | OpenGL | The GLSL parser reads zero-prefixed unsigned literals in base 8 and rejects invalid digits. | Regressions FAIL → PASS, 18/18 GLSL host trials; `ps4ogl` built for AMD64. |
-| Video | Native UVD/PS4KMT/DXVA2/D3D11 Video and VCE/MFT H.264 paths, with firmware, consent, qualification, and recovery gates. | The video queue, firmware hash, SPS, NV12 copy, and VCE lifecycle are covered by host regressions; `ps4mft` has AMD64 and i386 builds. No console qualification for 9923/9924. |
+| Video | Native UVD/PS4KMT/DXVA2/D3D11 Video and decoder MFT H.264 paths, with firmware, consent, qualification, and recovery gates. The VCE encoder was removed ([outline](vce.md)). | The video queue and firmware hash are covered by host regressions; `ps4mft` has AMD64 and i386 builds. No console qualification for 9923/9924. |
 
 ## Subsequent Increments
 
@@ -57,12 +58,12 @@ video/VRAM branches.
 P0 has partial evidence on 9923: the final candidate passed 10 consecutive
 GL/GDI runs, two warmboots, KMD/GFX/SDMA startup, 3× VBlank, and a RAM compare
 without a TDR, quarantine, or unconfirmed fence. This does not qualify stoppage
-of active UVD/VCE work, reset while another engine is busy, or recovery from
+of active UVD work, reset while another engine is busy, or recovery from
 truly hung GFX; these tests remain explicitly open.
 
 A supplemental offline audit completed several concrete paths, still without hardware qualification: GFX, SDMA, and UVD publication is atomically rejected after GART admission is locked down; the DPC has a bounded work budget; `PresentBo`, `PresentDisplayOnly`, and `SetPrimary` retain the scanout fence before a CPU write or teardown. The software cursor and mode validation operate under `ScanoutMutex`, while the hardware cursor remains outside it. SDMA subrectangle fills are submitted as a batch, GPUVA reuses a single mapped page while reading subsequent commands, and 32-bit shared-surface dimensions do not wrap the pitch. The HDMI VIC must correspond to the actual mode. The associated regressions pass on the host; this does not measure actual PS4 latency or justify increasing D3D/OpenGL caps.
 
-UMD registration on the current pin natively selects `ps4d3d9.dll` and `ps4d3d11.dll`, including for WoW64; the upgrade-hive value is enforced to that set at startup. `UvdEnableExperimental=1` remains opt-in only. `VceEnableExperimental`, firmware consent, and separate UVD/VCE qualification default to zero. D3D9/DXVA2, D3D11 Video, and MFT do not raise capabilities without a completed probe, safe recovery, and qualification of the relevant model.
+UMD registration on the current pin natively selects `ps4d3d9.dll` and `ps4d3d11.dll`, including for WoW64; the upgrade-hive value is enforced to that set at startup. `UvdEnableExperimental=1` remains opt-in only. Firmware consent and UVD qualification default to zero. D3D9/DXVA2, D3D11 Video, and MFT do not raise capabilities without a completed probe, safe recovery, and qualification of the relevant model.
 
 In the GFX and 2D escape paths, a nonzero fence remains assigned to the BO even after a wait failure or partially submitted work. 2D staging is not reused or released until its final SDMA fence completes. An error after work publication or during unconfirmed staging use does not fall directly through to a CPU fallback in the same call. The software cursor and its mode switching serialize writes with CPU operations protected by `ScanoutMutex`; hardware cursor movement does not wait for that lock. `PresentDisplayOnly` checks the pitch and computes the source size for the mode after acquiring the same lock. The final SDMA fence that writes scanout is retained even after a partial error and is removed only after confirmed completion, before the next CPU path uses scanout or the platform begins teardown. The emergency `SystemDisplayEnable`/`SystemDisplayWrite` paths still require a separate contract because they cannot wait for a mutex at elevated IRQL.
 
