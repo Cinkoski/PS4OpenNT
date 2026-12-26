@@ -1,0 +1,73 @@
+# Build and deploy with one script
+
+`tools/ps4nt.py` builds drivers and complete LiberNT systems and puts them on a
+disk. It drives the existing tools and needs only Python's standard library.
+Every subcommand except `list` accepts `--dry-run`.
+
+```sh
+./tools/ps4nt.py list                                          # driver names
+./tools/ps4nt.py build-drivers storahci                        # one driver
+./tools/ps4nt.py build-drivers all                             # all drivers
+./tools/ps4nt.py build-system all --format img                 # PS4 disk image
+./tools/ps4nt.py build-system ps4gpu --format iso              # PC/VM medium
+sudo ./tools/ps4nt.py deploy-drivers storahci --target /dev/sdb2
+sudo ./tools/ps4nt.py deploy-drivers all --target /dev/sdb2
+sudo ./tools/ps4nt.py deploy-system all --disk /dev/sdb        # erases the disk
+sudo ./tools/ps4nt.py deploy-system --image out/images/LiberNT-ps4.img --disk /dev/sdb
+```
+
+Drivers are named by package or by component from `package/components.json`.
+The build needs the RosBE Clang toolchain (`LIBERNT_CLANG_ROOT`), and an IMG
+also needs `ld.lld`, `llvm-objcopy`, `cpio`, `wimlib-imagex` and `hivexsh`.
+Under `sudo`, builds still run as the user who called it.
+
+## Building
+
+`build-drivers` builds exactly the named drivers. The other commands also add
+the drivers they depend on, and an IMG always receives the boot-critical
+drivers, since a PS4 cannot reach its disk without them. `--exact` turns both
+off.
+
+Results of `build-system` are `out/images/LiberNT-ps4.img` and
+`LiberNT-ps4.iso`. **A PS4 needs the IMG.** The ISO boots PCs and virtual
+machines only: the PS4 loader reads a kernel and initramfs from a FAT volume.
+Extra LiberNT options go through `--configure-arg`, for example
+`--configure-arg=--no-feeds-update`.
+
+Firmware is not in the repository. For an IMG, set `AMDGPU_FW`, `MT7668_FW` and
+`MT7668_BT_FW` to the folders holding it. An IMG has no SSH server; the LAN
+tools need media prepared as described in [hardware testing](testing/hardware.md).
+
+## Deploying drivers to an NTFS volume
+
+`deploy-drivers` works offline: shut the console down and attach its disk to a
+Linux PC. The target is a partition, a whole disk or a mount point. The script
+saves every file it replaces, verifies what it wrote and puts the old files
+back if a write fails.
+
+```sh
+sudo ./tools/ps4nt.py restore-drivers out/driver-backups/<backup> --target /dev/sdb2
+```
+
+- **One boot activates the drivers.** The loader and kernel read the new files
+  directly. A second boot matters only when files are swapped on the running
+  system, where the rename happens after its drivers have loaded.
+- **No manifest approval or catalog is needed for drivers.** Replaced user-mode
+  DLLs are missing from the catalog compiled into `ntoskrnl.exe`. They load
+  normally, except in processes that accept only Microsoft-signed images.
+- **A changed kernel, HAL or system DLL is different.** Those belong together,
+  so use `deploy-system` or `tests/hardware/ps4-lan/deploy-system.py`.
+- A device that had no driver before may need its INF installed once with
+  `pnputil` or Device Manager. Updating an installed driver does not.
+
+## Deploying a complete system
+
+`deploy-system` erases the disk, writes the image, reads it back and grows the
+NTFS partition to the end of the disk. It always refuses a disk that holds a
+mounted system volume, swap, LVM, RAID or encrypted volume. It also refuses a
+disk that is not on USB unless `--allow-internal` is given, and asks for
+confirmation unless `--yes` is given. It checks that the disk is still the same
+device after a long build. Run it with `--dry-run` first.
+
+`tests/hardware/ps4-lan/install-usb.py` remains the stricter tool for
+qualification media, with a pinned serial number, size and checksums.
