@@ -55,20 +55,9 @@
 #define PCMD_FR         (1U << 14)
 #define PCMD_CR         (1U << 15)
 
-typedef struct {
-    UINT32 reg;
-    UINT32 mask;
-    UINT32 val;
-} phy_rmw_t;
-
 static UINT64 va(UINT64 phys) { return g_uc_alias ? g_uc_alias + phys : phys; }
 static UINT32 rd(UINT64 phys) { return mmio_read32(va(phys)); }
 static void wr(UINT64 phys, UINT32 v) { mmio_write32(va(phys), v); }
-
-static void rmw(UINT64 phys, UINT32 mask, UINT32 val)
-{
-    wr(phys, (rd(phys) & mask) | val);
-}
 
 static UINT64 read_bar64(UINT32 dev, UINT32 fn, UINT32 reg, int *is_io)
 {
@@ -132,158 +121,184 @@ static void log_state(const char *tag, UINT64 abar)
             tag, pcmd, ssts, ssts & 0xFU, (ssts >> 4) & 0xFU, (ssts >> 8) & 0xFU, tfd, sig);
 }
 
-static const phy_rmw_t k_phy_orbis[] = {
-    { 0x204CU, 0xFFC0FFFFU, 0x00200000U },
-    { 0x204CU, 0xC0FFFFFFU, 0x01000000U },
-    { 0x2054U, 0xFFFF9FFFU, 0x00002000U },
-    { 0x207CU, 0xFFFFF03FU, 0x00000880U },
-    { 0x207CU, 0xFFFC0FFFU, 0x00006000U },
-    { 0x205CU, 0xCFFFFFFFU, 0x10000000U },
-    { 0x2080U, 0xFFFFF03FU, 0x00000900U },
-    { 0x2080U, 0xFFFC0FFFU, 0x0000F000U },
-    { 0x205CU, 0x3FFFFFFFU, 0x40000000U },
-    { 0x204CU, 0xFFFFFFF0U, 0x00000005U },
-    { 0x206CU, 0xFFFFF0FFU, 0x00000200U },
-    { 0x2084U, 0xFFFFFF00U, 0x00000055U },
+/* ---- Baikal SATA PHY bring-up ---- */
+
+#define PHY_GLUE_DEV        0x14
+#define PHY_GLUE_FN         4
+#define PHY_GLUE_ID         0x90DB104DU
+#define PHY_PCI_COMMAND     0x04
+#define PHY_PCI_CMD_MEMORY  0x0002U
+#define PHY_GLUE_BAR        0x18
+#define PHY_FUSE_BAR        0x20
+#define PHY_GLUE_OFFSET     0x180000U
+#define PHY_FUSE_OFFSET     0xC000U
+#define PHY_WINDOW_SIZE     0x100U
+#define PHY_FUSE_TRIM       0x48
+#define PHY_FUSE_VALID      0x6C
+#define PHY_STATUS          0xDC    /* abar: bit 0 = PHY ready */
+#define PHY_PORT0_SSTS      0x128   /* abar: port 0 link status */
+
+struct phy_rmw {
+    UINT32 off, keep, set;
 };
 
-static const phy_rmw_t k_phy_shared[] = {
-    { 0x204CU, 0xFFC0FFFFU, 0x001E0000U },
-    { 0x204CU, 0xC0FFFFFFU, 0x00000000U },
-    { 0x2054U, 0xFFFF9FFFU, 0x00002000U },
-    { 0x207CU, 0xFFFFF03FU, 0x00000840U },
-    { 0x207CU, 0xFFFC0FFFU, 0x00002000U },
-    { 0x205CU, 0xCFFFFFFFU, 0x10000000U },
-    { 0x2080U, 0xFFFFF03FU, 0x000008C0U },
-    { 0x2080U, 0xFFFC0FFFU, 0x00007000U },
-    { 0x205CU, 0x3FFFFFFFU, 0x40000000U },
-    { 0x204CU, 0xFFFFFFF0U, 0x00000003U },
-    { 0x206CU, 0xFFFFF0FFU, 0x00000100U },
-    { 0x2084U, 0xFFFFFF00U, 0x00000043U },
+struct phy_profile {
+    UINT32 pulse, hold;         /* reset registers in the glue block */
+    UINT32 valid_bit;           /* in PHY_FUSE_VALID */
+    UINT32 trim_shift;          /* of the 16-bit field in PHY_FUSE_TRIM */
+    struct phy_rmw rmw[19];
 };
 
-static const phy_rmw_t k_phy_tail[] = {
-    { 0x2040U, 0xFFFFFFE0U, 0x00000012U },
-    { 0x2040U, 0xFFFFC0FFU, 0x00003100U },
-    { 0x2040U, 0xFFE0FFFFU, 0x000E0000U },
-    { 0x2040U, 0xFFFFFF1FU, 0x00000080U },
-    { 0x201CU, 0xFF0FFFFFU, 0x00200000U },
-    { 0x20DCU, 0xFFFFE0FFU, 0x00000400U },
-    { 0x2024U, 0xFFFFFFFFU, 0x00000030U },
+/* Index 0: profile S (trace 3 to 5), index 1: profile O (short internal trace 6). */
+static const struct phy_profile phy_profiles[2] = {
+    {
+        0x70, 0x30, 26, 16,
+        {
+            { 0x204C, 0xFFC0FFFF, 0x001E0000 },
+            { 0x204C, 0xC0FFFFFF, 0x00000000 },
+            { 0x2054, 0xFFFF9FFF, 0x00002000 },
+            { 0x207C, 0xFFFFF03F, 0x00000840 },
+            { 0x207C, 0xFFFC0FFF, 0x00002000 },
+            { 0x205C, 0xCFFFFFFF, 0x10000000 },
+            { 0x2080, 0xFFFFF03F, 0x000008C0 },
+            { 0x2080, 0xFFFC0FFF, 0x00007000 },
+            { 0x205C, 0x3FFFFFFF, 0x40000000 },
+            { 0x204C, 0xFFFFFFF0, 0x00000003 },
+            { 0x206C, 0xFFFFF0FF, 0x00000100 },
+            { 0x2084, 0xFFFFFF00, 0x00000043 },
+            { 0x2040, 0xFFFFFFE0, 0x00000012 },
+            { 0x2040, 0xFFFFC0FF, 0x00003100 },
+            { 0x2040, 0xFFE0FFFF, 0x000E0000 },
+            { 0x2040, 0xFFFFFF1F, 0x00000080 },
+            { 0x201C, 0xFF0FFFFF, 0x00200000 },
+            { 0x20DC, 0xFFFFE0FF, 0x00000400 },
+            { 0x2024, 0xFFFFFFFF, 0x00000030 },
+        },
+    },
+    {
+        0x6C, 0x2C, 18, 0,
+        {
+            { 0x204C, 0xFFC0FFFF, 0x00200000 },
+            { 0x204C, 0xC0FFFFFF, 0x01000000 },
+            { 0x2054, 0xFFFF9FFF, 0x00002000 },
+            { 0x207C, 0xFFFFF03F, 0x00000880 },
+            { 0x207C, 0xFFFC0FFF, 0x00006000 },
+            { 0x205C, 0xCFFFFFFF, 0x10000000 },
+            { 0x2080, 0xFFFFF03F, 0x00000900 },
+            { 0x2080, 0xFFFC0FFF, 0x0000F000 },
+            { 0x205C, 0x3FFFFFFF, 0x40000000 },
+            { 0x204C, 0xFFFFFFF0, 0x00000005 },
+            { 0x206C, 0xFFFFF0FF, 0x00000200 },
+            { 0x2084, 0xFFFFFF00, 0x00000055 },
+            { 0x2040, 0xFFFFFFE0, 0x00000012 },
+            { 0x2040, 0xFFFFC0FF, 0x00003100 },
+            { 0x2040, 0xFFE0FFFF, 0x000E0000 },
+            { 0x2040, 0xFFFFFF1F, 0x00000080 },
+            { 0x201C, 0xFF0FFFFF, 0x00200000 },
+            { 0x20DC, 0xFFFFE0FF, 0x00000400 },
+            { 0x2024, 0xFFFFFFFF, 0x00000030 },
+        },
+    },
 };
 
-static void phy_init_sata1(UINT64 abar, int use_orbis)
+static UINT32 phy_read(UINT64 phys)
 {
-    UINT32 gcmd, efuse0, efuse1, tune0 = 40, tune1 = 16, tune2 = 16;
-    UINT32 pulse_off, hold_off, i;
-    UINT64 bar2, bar4;
-    int io2 = 0, io4 = 0, efuse_hit = 0, ready = 0;
-    const phy_rmw_t *prof;
-    UINTN prof_len;
+    return mmio_read32(phys + g_uc_alias);
+}
 
-    if (pci_cfg_read32(0, SB_DEV, GLUE_FN, 0) != GLUE_ID) {
-        kputs("ahci: glue 0:20.4 104d:90db not found, skipping PHY init\n");
+static void phy_write(UINT64 phys, UINT32 v)
+{
+    mmio_write32(phys + g_uc_alias, v);
+}
+
+static void phy_update(UINT64 phys, UINT32 keep, UINT32 set)
+{
+    phy_write(phys, (phy_read(phys) & keep) | set);
+}
+
+/* Physical address of a window in a 64-bit memory BAR of the glue function,
+ * 0 if the BAR is unusable or the window is not mapped. */
+static UINT64 phy_window(UINT32 bar_reg, UINT32 offset)
+{
+    UINT32 lo = pci_cfg_read32(0, PHY_GLUE_DEV, PHY_GLUE_FN, bar_reg);
+    UINT32 hi = pci_cfg_read32(0, PHY_GLUE_DEV, PHY_GLUE_FN, bar_reg + 4);
+    UINT64 base = ((UINT64)hi << 32) | (lo & ~0xFU);
+
+    if ((lo & 1) || !base)
+        return 0;
+    if (base > g_map_limit || g_map_limit - base < (UINT64)offset + PHY_WINDOW_SIZE)
+        return 0;
+    return base + offset;
+}
+
+/* abar: physical base of the internal-disk AHCI block, port 0 stopped.
+ * use_orbis: 1 = profile O, 0 = profile S. */
+static void ahci_phy_bringup(UINT64 abar, int use_orbis)
+{
+    const struct phy_profile *p = &phy_profiles[use_orbis ? 1 : 0];
+    UINT32 t0 = 40, t1 = 16, t2 = 16;
+    UINT64 glue, fuse;
+    UINT32 cmd, trim, status;
+    UINTN i;
+
+    if (pci_cfg_read32(0, PHY_GLUE_DEV, PHY_GLUE_FN, 0) != PHY_GLUE_ID)
         return;
-    }
-
-    bar2 = read_bar64(SB_DEV, GLUE_FN, 0x18, &io2);
-    bar4 = read_bar64(SB_DEV, GLUE_FN, 0x20, &io4);
-    if (io2 || io4 || !bar2 || !bar4 ||
-        bar2 + GLUE_USB_OFF + 0x100ULL > g_map_limit ||
-        bar4 + GLUE_EFUSE_OFF + 0x100ULL > g_map_limit) {
-        kprintf("ahci: glue BAR2 0x%lx BAR4 0x%lx unusable\n", bar2, bar4);
+    glue = phy_window(PHY_GLUE_BAR, PHY_GLUE_OFFSET);
+    fuse = phy_window(PHY_FUSE_BAR, PHY_FUSE_OFFSET);
+    if (!glue || !fuse)
         return;
+
+    /* Upper half as 0: its status bits are write-one-to-clear. */
+    cmd = pci_cfg_read32(0, PHY_GLUE_DEV, PHY_GLUE_FN, PHY_PCI_COMMAND) & 0xFFFF;
+    if (!(cmd & PHY_PCI_CMD_MEMORY))
+        pci_cfg_write32(0, PHY_GLUE_DEV, PHY_GLUE_FN, PHY_PCI_COMMAND, cmd | PHY_PCI_CMD_MEMORY);
+
+    /* Reset, and hold the PHY while it is programmed. */
+    phy_write(glue + p->pulse, 1);
+    phy_write(glue + p->hold, 1);
+    phy_write(glue + p->pulse, 0);
+
+    /* Factory trim */
+    if (phy_read(fuse + PHY_FUSE_VALID) & (1U << p->valid_bit)) {
+        trim = phy_read(fuse + PHY_FUSE_TRIM) >> p->trim_shift;
+        t0 = trim & 0x3F;
+        t1 = (trim >> 6) & 0x1F;
+        t2 = (trim >> 11) & 0x1F;
     }
+    phy_update(abar + 0x20A0, 0xFBFF03FF, (t0 << 10) | 0x04000000);
+    phy_update(abar + 0x2014, 0xFFFFFFFF, 0x00100000);
+    phy_update(abar + 0x2054, 0xFFFFF07F, t1 << 7);
+    phy_update(abar + 0x201C, 0xFFFFFFFF, 0x00000004);
+    phy_update(abar + 0x2078, 0xFFFFFE0F, t2 << 4);
 
-    gcmd = pci_cfg_read32(0, SB_DEV, GLUE_FN, 4);
-    if (!(gcmd & 2U))
-        pci_cfg_write32(0, SB_DEV, GLUE_FN, 4, (gcmd & 0xFFFFU) | 2U);
+    for (i = 0; i < ARRAY_SIZE(p->rmw); i++)
+        phy_update(abar + p->rmw[i].off, p->rmw[i].keep, p->rmw[i].set);
 
-    if (use_orbis) {
-        pulse_off = 108U;
-        hold_off  = 44U;
-        prof      = k_phy_orbis;
-        prof_len  = sizeof(k_phy_orbis) / sizeof(k_phy_orbis[0]);
-    } else {
-        pulse_off = 112U;
-        hold_off  = 48U;
-        prof      = k_phy_shared;
-        prof_len  = sizeof(k_phy_shared) / sizeof(k_phy_shared[0]);
-    }
-
-    /* Assert PHY reset pulse and hold via southbridge glue. */
-    wr(bar2 + GLUE_USB_OFF + pulse_off, 1U);
-    wr(bar2 + GLUE_USB_OFF + hold_off,  1U);
-    wr(bar2 + GLUE_USB_OFF + pulse_off, 0U);
-
-    /* Read per-chip EFUSE tuning values (default 40/16/16 if valid bit clear). */
-    efuse0 = rd(bar4 + GLUE_EFUSE_OFF + EFUSE0_OFF);
-    efuse1 = rd(bar4 + GLUE_EFUSE_OFF + EFUSE1_OFF);
-    if (use_orbis) {
-        if (efuse1 & (1U << 18)) {
-            efuse_hit = 1;
-            tune0 = efuse0 & 0x3FU;
-            tune1 = (efuse0 >> 6) & 0x1FU;
-            tune2 = (efuse0 >> 11) & 0x1FU;
-        }
-    } else {
-        if (efuse1 & (1U << 26)) {
-            efuse_hit = 1;
-            tune0 = (efuse0 >> 16) & 0x3FU;
-            tune1 = (efuse0 >> 22) & 0x1FU;
-            tune2 = (efuse0 >> 27) & 0x1FU;
-        }
-    }
-
-    DBG("ahci:   PHY profile=%s (trace %s, glue %u/%u) EFUSE %08x/%08x (%s) tune=%u:%u:%u\n",
-            use_orbis ? "orbis" : "shared",
-            use_orbis ? "6" : "3-5",
-            pulse_off, hold_off, efuse0, efuse1,
-            efuse_hit ? "efuse" : "default", tune0, tune1, tune2);
-
-    /* Apply EFUSE tuning and profile-specific PHY parameters. */
-    rmw(abar + 0x20A0U, 0xFBFF03FFU, (tune0 << 10) | 0x04000000U);
-    rmw(abar + 0x2014U, 0xFFFFFFFFU, 0x00100000U);
-    rmw(abar + 0x2054U, 0xFFFFF07FU, tune1 << 7);
-    rmw(abar + 0x201CU, 0xFFFFFFFFU, 0x00000004U);
-    rmw(abar + 0x2078U, 0xFFFFFE0FU, tune2 << 4);
-
-    for (i = 0; i < prof_len; i++)
-        rmw(abar + prof[i].reg, prof[i].mask, prof[i].val);
-    for (i = 0; i < sizeof(k_phy_tail) / sizeof(k_phy_tail[0]); i++)
-        rmw(abar + k_phy_tail[i].reg, k_phy_tail[i].mask, k_phy_tail[i].val);
-
-    /* Release PHY hold and poll for PHY ready (ABAR+0xDC bit 0). */
-    wr(bar2 + GLUE_USB_OFF + hold_off, 0U);
-    for (i = 0; i < 100U; i++) {
-        if (rd(abar + AHCI_PHY_READY) & 1U) {
-            ready = 1;
+    phy_write(glue + p->hold, 0);
+    for (i = 0; i < 100; i++) {
+        status = phy_read(abar + PHY_STATUS);
+        if (status & 1)
             break;
-        }
         udelay(10);
     }
+    if (status & 1)
+        BOOT_INFO("ahci: PHY ready, status %08x after %u us\n", status, (UINT32)i * 10);
+    else
+        kprintf("ahci: PHY NOT ready, status %08x after %u us\n", status, (UINT32)i * 10);
 
-    /* Finalize Baikal AHCI capability, implemented port mask, and port 0 mode. */
-    rmw(abar + AHCI_CAP, 0xE7FFFFFFU, 0U);
-    wr(abar + AHCI_PI, 1U);
-    rmw(abar + AHCI_VEND_B8, 0xFFFDFFFFU, 0U);
-    rmw(abar + AHCI_P0_CMD, 0xFFE3FFFFU, 0x00040000U);
+    /* AHCI identity: capabilities, one implemented port, port 0 command */
+    phy_update(abar + 0x00, 0xE7FFFFFF, 0);
+    phy_write(abar + 0x0C, 1);
+    phy_update(abar + 0xB8, 0xFFFDFFFF, 0);
+    phy_update(abar + 0x118, 0xFFE3FFFF, 0x00040000);
     if (d_opt("ahcigen1", 0))
-        rmw(abar + AHCI_P0_SCTL, ~0xF0U, 0x10U);
+        phy_update(abar + 0x12C, 0xFFFFFF0F, 0x00000010);   /* 1.5 Gbit/s only */
 
-    if (!ready || !g_quiet_uart || g_debug)
-        kprintf("ahci:   PHY ready=%u (0xDC=%08x, %u us)%s\n", ready, rd(abar + AHCI_PHY_READY),
-                i * 10U, d_opt("ahcigen1", 0) ? " gen1-cap" : "");
+    if (!(cmd & PHY_PCI_CMD_MEMORY))
+        pci_cfg_write32(0, PHY_GLUE_DEV, PHY_GLUE_FN, PHY_PCI_COMMAND, cmd);
 
-    if (!(gcmd & 2U))
-        pci_cfg_write32(0, SB_DEV, GLUE_FN, 4, gcmd & 0xFFFFU);
-
-    /* Brief read-only wait for OOB link establishment (up to 200 ms). */
-    for (i = 0; i < 200U; i++) {
-        if ((rd(abar + AHCI_P0_SSTS) & 0xFU) == 3U)
-            break;
+    for (i = 0; i < 200 && (phy_read(abar + PHY_PORT0_SSTS) & 0xF) != 3; i++)
         udelay(1000);
-    }
 }
 
 static void report_ahci0_readonly(void)
@@ -373,7 +388,7 @@ void ahci_diag(void)
     if (d_opt("ahciorbis", 0))
         use_orbis = 1;
 
-    phy_init_sata1(abar, use_orbis);
+    ahci_phy_bringup(abar, use_orbis);
 
     /* Verify MEM+BM remain enabled after PHY init. */
     cmd = pci_cfg_read32(0, SB_DEV, XHCI_FN, 4);
