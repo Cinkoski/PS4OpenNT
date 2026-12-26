@@ -9522,8 +9522,7 @@ Ps4EmitDraw(
         return;
     }
     if (PointGs && !GsSo &&
-        (IsIndirect || InstanceCount != 1U || StartInstanceLocation != 0 ||
-         Dev->NumRtvs != 1U || !HasRtv || Mrt))
+        (Dev->NumRtvs != 1U || !HasRtv || Mrt))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;

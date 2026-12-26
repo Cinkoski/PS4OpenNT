@@ -388,7 +388,7 @@ int Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                             PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
 
 /*
- * Non-instanced VS as ES: same user SGPRs as VS, then s16 = ESGS byte offset.
+ * VS as ES: same user SGPRs and input VGPRs as VS, then s16 = ESGS byte offset.
  * The caller supplies an aligned descriptor-table byte offset for the swizzled
  * write descriptor and ensures that VS and GS semantics match register for register.
  */
