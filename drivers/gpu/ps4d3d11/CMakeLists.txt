@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.22)
 
 option(PS4D3D11_ENABLE_PUBLIC_GPUVA

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 from decimal import Decimal
 import importlib.util
 from pathlib import Path

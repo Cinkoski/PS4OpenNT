@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * efi.h - the subset of UEFI 2.x types and protocols the PS4 stub provides.
  * Layouts follow the UEFI specification for x64; every function that EFI

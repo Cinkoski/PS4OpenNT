@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fs.c - the initramfs (one or more concatenated newc cpio archives) as a
  * writable-in-memory UEFI SimpleFileSystem volume.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * rt.c - UEFI Runtime Services: time (CMOS RTC or TSC fallback), a RAM
  * variable store, SetVirtualAddressMap/ConvertPointer and ResetSystem.

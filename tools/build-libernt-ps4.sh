@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,7 +102,11 @@ for line in (root / "integration/libernt/residual-source-map.tsv").read_text(
     if not line:
         continue
     source, _destination = line.split("\t", 1)
-    paths.append(root / source)
+    entry = root / source
+    if entry.is_dir():
+        paths.extend(sorted(p for p in entry.rglob("*") if p.is_file()))
+    else:
+        paths.append(entry)
 
 for path in paths:
     if not path.is_file():
@@ -315,7 +320,7 @@ package_root = pathlib.Path(sys.argv[2])
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 for record in manifest["files"]:
     path = pathlib.Path(record["path"])
-    if path.suffix.lower() in {".dll", ".exe"}:
+    if path.parts[0] != "Drivers" and path.suffix.lower() in {".dll", ".exe"}:
         print((package_root / path).resolve())
 PY
     )

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disp.h - public API of the PS4 bare-metal display module (ps4/disp):
  * Liverpool/Gladius DCE8 scanout + DP link + DP->HDMI bridge (over ICC).

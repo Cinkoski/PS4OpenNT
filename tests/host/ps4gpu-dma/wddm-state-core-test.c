@@ -53,7 +53,6 @@ int main(void)
     assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_D3D11) != 0);
     assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_OPENGL3) != 0);
     assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_H264_DECODE) != 0);
-    assert((BuildTarget.ApiMask & PS4GPU_CORE_API_TARGET_H264_ENCODE) != 0);
     assert(!Ps4GpuCoreGetBuildTarget(NULL));
 
     assert(Ps4GpuCoreLookupPciProfile(

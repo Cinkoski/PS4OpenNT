@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dint.h - internal helpers of the PS4 bare-metal display module (ps4/disp).
  * Freestanding: no libc. The host must provide memset() and memcpy() (the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 const width = 640;
 const height = 192;
 const selectedScene = new URLSearchParams(location.search).get('scene');

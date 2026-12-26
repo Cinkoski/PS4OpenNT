@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * screentext.c - read the stub's on-screen console back from a screendump
  * (host tool for test/screen.sh).

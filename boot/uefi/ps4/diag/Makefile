@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 diagnostic payload (plain text over UART) and timing beacons; load with
 # ps4-kexec like a bzImage. See README.txt.
 B       := build

@@ -45,3 +45,9 @@ Start with [integration and build](docs/libernt-ps4-integration.md), then review
 
 The source tree intentionally contains no firmware blobs, console dumps, built `.sys/.dll/.exe`, disk images, or WIM files. MediaTek and AMD firmware must be supplied separately when a feature requires it. Missing firmware should be treated as an explicit optional-feature failure, not silently replaced with files from an active console.
 
+
+## License
+
+Unless a file says otherwise, this project is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+Files that come from LiberNT or other projects keep their own headers and licenses (for example MIT, BSD, 0BSD, LGPL and GPL-2.0-or-later). `COPYING.LIB` and `COPYING.ARM` are the texts some of those headers refer to.

@@ -1,5 +1,5 @@
 # PROJECT:     LiberNT API tests
-# LICENSE:     See COPYING in the top-level directory
+# LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
 # PURPOSE:     Run the D3D9 timestamp-disjoint GetData path without Windows or OpenGL
 # COPYRIGHT:   Copyright 2026 LiberNT contributors
 

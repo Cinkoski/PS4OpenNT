@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef _LIBERNT_DRIVERS_PCIINTERRUPT_H_
 #define _LIBERNT_DRIVERS_PCIINTERRUPT_H_
 

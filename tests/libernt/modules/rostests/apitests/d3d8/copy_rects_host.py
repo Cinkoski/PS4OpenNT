@@ -1,5 +1,5 @@
 # PROJECT:     LiberNT API tests
-# LICENSE:     See COPYING in the top-level directory
+# LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
 # PURPOSE:     Exercise the D3D8 CopyRects entry point with host-side blit failures
 # COPYRIGHT:   Copyright 2026 LiberNT contributors
 

@@ -46,6 +46,12 @@ btmtksdio.sys
 [BTMTKSDIO_Inst.NT.Services]
 AddService=btmtksdio,0x00000002,BTMTKSDIO_Service_Inst
 
+[DefaultInstall.NTamd64]
+CopyFiles=BTMTKSDIO_CopyFiles.NT
+
+[DefaultInstall.NTamd64.Services]
+AddService=btmtksdio,0x00000000,BTMTKSDIO_Service_Inst
+
 [BTMTKSDIO_Service_Inst]
 ServiceType=1
 StartType=3

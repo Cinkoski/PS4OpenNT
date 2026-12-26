@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sm1_gcn.h"
 #include "d3d9_shader_tokens.h"
 

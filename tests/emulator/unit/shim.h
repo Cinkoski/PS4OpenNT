@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * shim.h - host unit-test support for stub modules (built with -DUNIT_TEST,
  * ASan/UBSan). Include this instead of stub.h in test/unit/test_*.c.

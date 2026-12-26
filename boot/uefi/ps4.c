@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4.c - PS4 platform support on top of ps4/disp (bare-metal drivers that
  * are linked into the stub, see the Makefile):

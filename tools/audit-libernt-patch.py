@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate a deterministic ownership audit for the LiberNT integration patch."""
 
 from __future__ import annotations

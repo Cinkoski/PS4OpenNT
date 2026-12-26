@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT host-native tests
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Kernel declarations needed by the PS4 UVD image test
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */

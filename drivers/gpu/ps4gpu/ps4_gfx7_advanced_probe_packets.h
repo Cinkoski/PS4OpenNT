@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PS4 GPU miniport
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Private raster probes for compiled CIK shaders
  */
 

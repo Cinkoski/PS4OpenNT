@@ -682,7 +682,7 @@ DxgkpOpenSharedBundle(
             if (KeyedMutex != NULL)
                 Status = DxgkKeyedMutexOpenShared(
                              KeyedMutex,
-                             &Packet->hKeyedMutex);
+                             (D3DKMT_HANDLE *)&Packet->hKeyedMutex);
             Packet->hSyncObject = 0;
             if (KeyedMutex == NULL)
                 Status = STATUS_SUCCESS;
@@ -693,7 +693,7 @@ DxgkpOpenSharedBundle(
                              SharedObject->SyncObject,
                              Packet->hDevice,
                              SharedObject->DesiredAccess,
-                             &Packet->hSyncObject);
+                             (D3DKMT_HANDLE *)&Packet->hSyncObject);
                 if (!NT_SUCCESS(Status) &&
                     Packet->hKeyedMutex != 0)
                 {

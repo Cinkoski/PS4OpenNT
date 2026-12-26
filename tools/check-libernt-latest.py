@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reject stale integration targets after moving to current LiberNT."""
 
 from __future__ import annotations

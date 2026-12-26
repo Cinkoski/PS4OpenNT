@@ -22,7 +22,6 @@
 #define PS4_IV_SRCID_UVD_SYSTEM         124UL
 #define PS4_IV_SRCID_GFX_VM_FAULT       146UL
 #define PS4_IV_SRCID_MC_VM_FAULT        147UL
-#define PS4_IV_SRCID_VCE_TRAP           167UL
 #define PS4_IV_SRCID_CP_EOP_GFX         181UL
 #define PS4_IV_SRCID_CP_EOP_COMPUTE     184UL
 #define PS4_IV_SRCID_SDMA0_TRAP         224UL
@@ -48,7 +47,6 @@ typedef struct _PS4_IH_STATE
     KEVENT          SdmaEvent;
     KEVENT          VblankEvent;
     KEVENT          UvdEvent;
-    KEVENT          VceEvent;
 
     /* Live telemetry counters */
     volatile LONG64 IrqTotalCount;
@@ -57,7 +55,6 @@ typedef struct _PS4_IH_STATE
     volatile LONG64 IrqSdmaCount;
     volatile LONG64 IrqVblankCount;
     volatile LONG64 IrqUvdCount;
-    volatile LONG64 IrqVceCount;
     volatile LONG64 IrqVmFaultCount;
     ULONGLONG       RingOverflowCount;
     volatile LONG   DiagZeroIrqLogged;

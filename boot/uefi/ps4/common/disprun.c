@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disprun.c - disp_init() with one STAGE line per stage, see checks.h */
 #include "checks.h"
 #include "../disp/dpriv.h"

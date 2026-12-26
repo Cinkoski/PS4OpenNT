@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * atom_compat.h - the bits of the Linux kernel API used by atom.c (the AMD
  * ATOM BIOS interpreter copied from drivers/gpu/drm/amd/amdgpu), mapped to

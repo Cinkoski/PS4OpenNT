@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PS4 GPU miniport
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Experimental GFX7 packet builders for additional D3D11 stages
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */

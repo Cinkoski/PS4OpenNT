@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage a read-only LiberNT SDK from an unmodified LiberNT build tree."""
 
 from __future__ import annotations

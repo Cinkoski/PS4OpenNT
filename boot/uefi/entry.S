@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * entry.S - bzImage header, 64-bit entry, exception stubs, setjmp/longjmp.
  *

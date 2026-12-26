@@ -65,7 +65,8 @@ The live candidate used LiberNT pin
   with full byte comparison and no GART `failed_fits`. The console has no
   dedicated VidMm VRAM segment in this candidate, so VRAM pressure, local
   eviction and VRAM recovery remain unqualified.
-- Video: `ps4mft.dll` registered the decoder/encoder MFT classes AMD64/WoW64,
+- Video: `ps4mft.dll` registered the decoder/encoder MFT classes AMD64/WoW64
+  (the encoder was removed later, see [vce.md](ps4-gpu/vce.md)),
   but `ps4videocaps` still reported zero codecs/formats and the registry did not
   assert legal consent or hardware qualification. UVD/VCE publication and
   current decode/encode hardware tests remain blocked on those explicit gates.

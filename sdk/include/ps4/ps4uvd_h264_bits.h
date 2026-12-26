@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PS4 graphics
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Bounded AVC RBSP reads shared by the translator and miniport
  */
 

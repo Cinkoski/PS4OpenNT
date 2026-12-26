@@ -3,7 +3,7 @@
 ## Pinned dependency
 
 The integration uses LiberNT revision
-`379c37702c10fe4c26567f719a137feb33aadda4`, stored in
+`8620efc247d0258023e4676688656b8bda894d17`, stored in
 `integration/libernt/LIBERNT_REVISION`.
 
 LiberNT source is not modified for component builds. The SDK preparation step
@@ -12,6 +12,14 @@ clean, configures Release outputs and exports headers, generated headers,
 import libraries and host tools.
 
 ## SDK
+
+SDK preparation runs LiberNT's `configure.sh`, which requires a RosBE
+toolchain under `~/.local/opt/rosbe`. Install it with
+`rosbe-unix-bootstrap.sh` from
+[libernt-build-toolchain](https://github.com/LiberNT/libernt-build-toolchain).
+Component builds use `clang` from `PATH` unless `LIBERNT_CLANG_ROOT` names
+another LLVM root, for example `~/.local/opt/rosbe/llvm`. That root must also
+provide `llvm-windres`, `llvm-dlltool` and `llvm-ar` in `bin/`.
 
 ```sh
 ./tools/prepare-libernt-sdk.py \
@@ -96,6 +104,16 @@ Replacement system modules are source-owned here under `drivers/platform`,
 `drivers/sdhci`, `drivers/ahci`, `drivers/usb-xhci`, `drivers/hdmi-audio` and
 the WDDM folders in `drivers/gpu`. Their origin is recorded in
 `drivers/ORIGIN.tsv`.
+
+## Installing one driver
+
+`package-ps4-components.py` also writes one folder per driver under
+`out/package/Drivers/<id>/` with the INF, its binaries and a `README.txt`
+naming the command and the drivers to install first. PnP drivers use
+`pnputil /add-driver <inf> /install`. The StorPort, USBPort, DXGMMS2 and
+DXGKRNL libraries have no devices and use `DefaultInstall` through
+`rundll32 setupapi.dll,InstallHinfSection`. Reboot after installing. Firmware
+is not included. Installation on a console has not been tested.
 
 ## Residual shared-system patch
 

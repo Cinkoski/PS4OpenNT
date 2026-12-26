@@ -1,278 +1,449 @@
 /*
  * PROJECT:     LiberNT PlayStation 4 GPU Driver
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Clean-room Panasonic MN864729/MN86471A HDMI bridge & EDID support
- *              communicating over \Device\Ps4Icc (IOCTL_PS4ICC_TRANSACT)
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * PURPOSE:     Panasonic MN864729/MN86471A HDMI bridge and EDID interface
  * COPYRIGHT:   Copyright 2026 LiberNT Project
+ */
+
+/*
+ * The bridge sits on an I2C bus of the EMC. Register operations are collected
+ * in a queue, which the EMC executes as one ICC transaction. All entry points
+ * run at PASSIVE_LEVEL; the caller serializes them.
  */
 
 #include "ps4_hdmi.h"
 #include "ps4_log.h"
-#include <ps4/ps4gpu_model.h>
-#include <ps4/ps4icc_kif.h>
+#include "ps4/ps4icc_kif.h"
 
-#define NDEBUG
-#include <debug.h>
+#define PS4_HDMI_POOL_TAG           'mdHP'
 
-#define PS4_HDMI_POOL_TAG               'iH4P'
+/* ICC services */
+#define ICC_SERVICE_INIT            0x01
+#define ICC_SERVICE_I2C             0x10
+#define ICC_INIT_I2C_ARGUMENT       0x10
+#define ICC_INIT_REPLY_SIZE         32
 
-/* ICC service / command IDs */
-#define PS4_ICC_SVC_INIT                0x01
-#define PS4_ICC_CMD_INIT_SVC            0x0000
-#define PS4_ICC_SVC_I2C                 0x10
-#define PS4_ICC_CMD_I2C_QUEUE           0x0000
+/* I2C queue format */
+#define QUEUE_CODE                  4
+#define QUEUE_HEADER_SIZE           4
+#define QUEUE_MAX_COMMANDS          255
+#define COMMAND_HEADER_SIZE         4
+#define COMMAND_MAX_SIZE            255
+#define ITEM_MAX_SIZE               5
+#define REPLY_STATUS_SIZE           5
+#define REPLY_DATA_OFFSET           8
 
-/* EMC I2C command queue opcodes */
-#define PS4_I2C_OP_READ_MAJOR           1
-#define PS4_I2C_OP_READ_MINOR           1
-#define PS4_I2C_OP_WRITE_MAJOR          2
-#define PS4_I2C_OP_WRITE_MINOR          2
-#define PS4_I2C_OP_MASK_MAJOR           2
-#define PS4_I2C_OP_MASK_MINOR           3
-#define PS4_I2C_OP_DELAY_MAJOR          3
-#define PS4_I2C_OP_DELAY_MINOR          1
-#define PS4_I2C_OP_WAIT_SET_MAJOR       3
-#define PS4_I2C_OP_WAIT_SET_MINOR       2
-#define PS4_I2C_OP_WAIT_CLR_MAJOR       3
-#define PS4_I2C_OP_WAIT_CLR_MINOR       3
+/* Bridge registers used outside the sequence tables */
+#define REG_TSYSCTRL                0x7005
+#define REG_HOTPLUG                 0x7008
+#define REG_VMUTECNT                0x705F
+#define REG_UHD_FORMAT              0x7074
+#define REG_PKT_BUSY                0x7204
+#define REG_A_VIC                   0x7217
+#define REG_B_VIC                   0x7227
+#define REG_A_DP_STATUS             0x76E1
+#define REG_HDCPEN                  0x7A8B
+#define REG_EDID_FIFO_FIRST         0x7C00
+#define REG_EDID_FIFO_NEXT          0x7C80
+#define REG_B_UPDATE_STATUS         0x10F6
 
-/* Reply layout after ps4icc strips the 12-byte ICC header */
-#define PS4_I2C_MIN_REPLY_LEN           5UL
-#define PS4_I2C_READ_DATA_OFFSET        8UL
+#define TSYSCTRL_HDMI               0x80
+#define HOTPLUG_LEVEL               0x08
+#define VMUTE_CC                    0x80
+#define VMUTE_VIDEO                 0x03
+#define VMUTE_LINK_MODE             0x0F
+#define VMUTE_ON                    0x12
+#define VMUTE_OFF                   0x10
 
-/* PCI IDs for bridge variant selection */
-#define PS4_PCI_VENDOR_AMD              PS4GPU_PCI_VENDOR_AMD
-#define PS4_PCI_VENDOR_SONY             0x104D
-#define PS4_GPU_DEV_CUH_11XX            PS4GPU_PCI_DEVICE_LIVERPOOL_FAT
-#define PS4_GPU_DEV_CUH_12XX            PS4GPU_PCI_DEVICE_LIVERPOOL_PLUS
-#define PS4_GPU_DEV_CUH_2XXX            PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH
-#define PS4_GPU_DEV_CUH_7XXX            PS4GPU_PCI_DEVICE_GLADIUS
-#define PS4_SB_DEV_AEOLIA               0x90A1
-#define PS4_SB_DEV_BELIZE               0x90CC
-#define PS4_SB_DEV_BAIKAL               0x90DB
+/* GPU PCI device ids that select a console variant */
+#define GPU_ID_FAT                  0x9920
+#define GPU_ID_PLUS                 0x9922
+#define GPU_ID_REFRESH              0x9923
+#define GPU_ID_PRO                  0x9924
+#define GPU_ID_LAST                 0x9927
 
-/* Bridge variants */
-#define PS4_BRIDGE_UNKNOWN              0
-#define PS4_BRIDGE_MN86471A             1
-#define PS4_BRIDGE_MN864729             2
+#define MAX_HD_PIXEL_CLOCK_KHZ      297000
+#define MAX_UHD_PIXEL_CLOCK_KHZ     594000
+#define SCRAMBLE_PIXEL_CLOCK_KHZ    340000
 
-/* Panasonic MN86471A / MN864729 register definitions */
-#define PS4_REG_TSYSCTRL                0x7005
-#define PS4_TSYSCTRL_HDMI               0x80
+#define VIDEO_ATTEMPTS_B            3
+#define VIDEO_RETRY_DELAY_MS        120
 
-#define PS4_REG_TSRST                   0x7006
-#define PS4_TSRST_AVCSRST               0x01
-#define PS4_TSRST_ENCSRST               0x02
-#define PS4_TSRST_FIFOSRST              0x04
-#define PS4_TSRST_CCSRST                0x08
-#define PS4_TSRST_HDCPSRST              0x10
-#define PS4_TSRST_AUDSRST               0x40
-#define PS4_TSRST_VIFSRST               0x80
+#define EDID_BLOCK_SIZE             128
+#define EDID_READ_SIZE              8
+#define EDID_FIRST_DESCRIPTOR       54
+#define EDID_DESCRIPTOR_SIZE        18
+#define EDID_DESCRIPTOR_COUNT       4
+#define EDID_EXTENSION_COUNT        126
 
-/* PS4 Linux ps4_bridge_detect: HDMI sink HPD level, not DP link status. */
-#define PS4_REG_TMONREG                 0x7008
-#define PS4_TMONREG_HPD                 0x08
+/* The transport reports this status only when the ICC device cannot be opened. */
+#define ICC_ABSENT(Status)          ((Status) == STATUS_DEVICE_NOT_READY)
 
-#define PS4_REG_TDPCMODE                0x7009
+typedef enum _PS4_HDMI_OPCODE {
+    OpRead,
+    OpWrite,
+    OpMaskedWrite,
+    OpDelay,
+    OpWaitSet,
+    OpWaitClear
+} PS4_HDMI_OPCODE;
 
-#define PS4_REG_UPDCTRL                 0x7011
-#define PS4_UPDCTRL_CSCUPD              0x01
-#define PS4_UPDCTRL_VIFUPD              0x04
-#define PS4_UPDCTRL_CLKUPD              0x10
-#define PS4_UPDCTRL_AVIIUPD             0x40
-#define PS4_UPDCTRL_ALLUPD              0x80
+/* Condition bits of a table row; a row runs when all its bits are present. */
+#define WHEN_ALWAYS                 0x00
+#define WHEN_UHD                    0x01
+#define WHEN_HD                     0x02
+#define WHEN_HIGH_RATE              0x04
+#define WHEN_SCRAMBLED              0x08
+#define WHEN_UNSCRAMBLED            0x10
 
-#define PS4_REG_VINCNT                  0x7040
-#define PS4_VINCNT_VIF_FILEN            0x40
+/* Run-time value that is ORed into the constant of a table row. */
+typedef enum _PS4_HDMI_PARAMETER {
+    ParamNone,          /* always 0 */
+    ParamVic,
+    ParamAviVic,        /* VIC, 0 for UHD formats */
+    ParamUhdFormat,
+    ParamInfoFrames,
+    ParamPlusQuirk,
+    ParamDp0,
+    ParamDp1,
+    ParamDp2,
+    ParamCount
+} PS4_HDMI_PARAMETER;
 
-#define PS4_REG_VMUTECNT                0x705F
-#define PS4_VMUTECNT_LINEWIDTH_90       0x10
-#define PS4_VMUTECNT_MUTE_NORMAL        0x02
-#define PS4_VMUTECNT_MUTE_MASK          0x03
-#define PS4_VMUTECNT_CCVMUTE            0x80
+typedef struct _PS4_HDMI_OP {
+    UCHAR Op;
+    UCHAR When;
+    UCHAR Parameter;
+    UCHAR Mask;
+    USHORT Address;
+    USHORT Value;       /* register value or delay in ms */
+} PS4_HDMI_OP;
 
-#define PS4_REG_CSCMOD                  0x70C0
-#define PS4_REG_C420SET                 0x70C2
-#define PS4_REG_OUTWSET                 0x70C3
+typedef struct _PS4_HDMI_SEQUENCE_CONTEXT {
+    ULONG Conditions;
+    UCHAR Parameters[ParamCount];
+} PS4_HDMI_SEQUENCE_CONTEXT;
 
-#define PS4_REG_PKTENA                  0x7202
-#define PS4_REG_INFENA                  0x7203
-#define PS4_INFENA_AVIEN                0x40
-
-/* DDC / EDID / HDCP engine registers */
-#define PS4_REG_EDIDCTRL0               0x7A80
-#define PS4_REG_EDIDCTRL1               0x7A81
-#define PS4_REG_EDIDCTRL2               0x7A82
-#define PS4_REG_EDIDCTRL3               0x7A83
-#define PS4_REG_AKESTA                  0x7A84
-#define PS4_AKESTA_BUSY                 0x01
-#define PS4_AKESTA_READY_MASK           0xA0
-#define PS4_REG_AKESRST                 0x7A88
-#define PS4_REG_HDCPEN                  0x7A8B
-#define PS4_HDCPEN_ENC_DIS              0x05
-#define PS4_REG_EDIDCTRL4               0x7A9C
-#define PS4_REG_EDIDFIFO_START          0x7C00
-#define PS4_REG_EDIDFIFO_CONT           0x7C80
-
-/* Bridge clock limits (kHz) and retry parameters */
-#define PS4_HDMI_MAX_CLOCK_KHZ          297000UL
-#define PS4_HDMI_4K_MAX_CLOCK_KHZ       594000UL
-#define PS4_HDMI_SCRAMBLE_KHZ           340000UL
-#define PS4_MN864729_ENABLE_ATTEMPTS    3
-#define PS4_MN864729_RETRY_DELAY_MS     120
-
-/* EDID block geometry */
-#define PS4_EDID_BLOCK_SIZE             128UL
-#define PS4_EDID_FIFO_CHUNK_SIZE        8UL
-#define PS4_EDID_CHUNKS_PER_BLOCK       (PS4_EDID_BLOCK_SIZE / PS4_EDID_FIFO_CHUNK_SIZE)
-
-typedef struct _PS4_I2C_QUEUE {
+typedef struct _PS4_HDMI_QUEUE {
+    NTSTATUS BuildStatus;
+    BOOLEAN Quiet;              /* connection poll: no service init, no error log */
+    UCHAR LastMajor;
+    UCHAR LastMinor;
+    ULONG CommandOffset;        /* 0: no open command */
+    ULONG CommandCount;
+    ULONG Length;
+    UCHAR ReadLength;           /* byte count if the queue is a single read */
     UCHAR Request[PS4ICC_TRANSACT_MAX_DATA];
-    UCHAR Reply[PS4ICC_TRANSACT_MAX_DATA];
-    ULONG Pos;
-    ULONG CurrentCmdOffset;
-    ULONG ReplyLength;
-    BOOLEAN HasCmd;
-    BOOLEAN Overflow;
-} PS4_I2C_QUEUE, *PPS4_I2C_QUEUE;
+    PS4ICC_TRANSACT_IN In;
+    PS4ICC_TRANSACT_OUT Out;
+} PS4_HDMI_QUEUE;
 
-/* Module-local bridge tracking (PS4_HDMI_STATE layout is fixed by public header) */
-static ULONG g_BridgeVariant = PS4_BRIDGE_UNKNOWN;
-static USHORT g_GpuDeviceId = 0;
-static BOOLEAN g_IccUnavailableLogged = FALSE;
-static BOOLEAN g_IccServiceInitialized = FALSE;
-static BOOLEAN g_ModeConfigured = FALSE;
-static BOOLEAN g_AvMuted = FALSE;
-static ULONG g_ActiveWidth = 0;
-static ULONG g_ActiveHeight = 0;
-static ULONG g_ActiveRefreshHz = 0;
-static ULONG g_ActivePixelClockKhz = 0;
-static UCHAR g_ActiveVic = 0;
+typedef struct _PS4_HDMI_UHD_FORMAT {
+    UCHAR Vic;
+    UCHAR Format;
+    UCHAR InfoFrames;
+    BOOLEAN HighRate;
+} PS4_HDMI_UHD_FORMAT;
 
-static VOID
-Ps4HdmiDelayMs(
-    _In_ ULONG Milliseconds)
-{
-    LARGE_INTEGER Interval;
+typedef struct _PS4_HDMI_MODE {
+    ULONG Width;
+    ULONG Height;
+    ULONG RefreshHz;
+    ULONG PixelClockKhz;
+    UCHAR Vic;
+} PS4_HDMI_MODE;
 
-    Interval.QuadPart = -10000LL * (LONGLONG)Milliseconds;
-    (VOID)KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-}
+/* Module state */
+static ULONG Ps4HdmiGpuId;              /* 0: not detected yet */
+static BOOLEAN Ps4HdmiChipA;
+static BOOLEAN Ps4HdmiAbsentLogged;
+static BOOLEAN Ps4HdmiServiceReady;     /* a queue succeeded or the init was sent */
+static BOOLEAN Ps4HdmiEverConfigured;
+static BOOLEAN Ps4HdmiModeValid;
+static PS4_HDMI_MODE Ps4HdmiMode;
+static BOOLEAN Ps4HdmiMuted;
 
-static VOID
-Ps4HdmiLogIccUnavailableOnce(
-    _In_ PCSTR Context)
-{
-    if (!g_IccUnavailableLogged)
-    {
-        g_IccUnavailableLogged = TRUE;
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: %s: \\Device\\Ps4Icc not available yet\n", Context);
-    }
-}
+static UCHAR Ps4HdmiInferVic(ULONG Width, ULONG Height, ULONG RefreshHz);
+static BOOLEAN Ps4HdmiIsModeAllowed(UCHAR Vic, ULONG PixelClockKhz);
+
+/* ---- Register sequences ------------------------------------------------- */
+
+#define W(a, v)             { OpWrite, WHEN_ALWAYS, ParamNone, 0, a, v }
+#define W_PARAM(a, p, v)    { OpWrite, WHEN_ALWAYS, p, 0, a, v }
+#define W_IF(c, a, v)       { OpWrite, c, ParamNone, 0, a, v }
+#define W_PARAM_IF(c, a, p) { OpWrite, c, p, 0, a, 0 }
+#define M(a, v, m)          { OpMaskedWrite, WHEN_ALWAYS, ParamNone, m, a, v }
+#define M_PARAM_IF(c, a, p, m) { OpMaskedWrite, c, p, m, a, 0 }
+#define DELAY(ms)           { OpDelay, WHEN_ALWAYS, ParamNone, 0, 0, ms }
+#define DELAY_IF(c, ms)     { OpDelay, c, ParamNone, 0, 0, ms }
+#define SET(a, m)           { OpWaitSet, WHEN_ALWAYS, ParamNone, m, a, 0 }
+#define CLEAR(a, m)         { OpWaitClear, WHEN_ALWAYS, ParamNone, m, a, 0 }
+#define CLEAR_IF(c, a, m)   { OpWaitClear, c, ParamNone, m, a, 0 }
+
+/* InfoFrames off, soft resets, encryption off, authentication engine idle. */
+static const PS4_HDMI_OP Ps4HdmiSeqPrepare[] = {
+    W(0x7203, 0x00),
+    W(0x7006, 0x12),
+    W(REG_HDCPEN, 0x05),
+    W(0x7A88, 0xFF),
+    CLEAR(0x7A84, 0x01),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqVideoA[] = {
+    /* DisplayPort receiver */
+    SET(0x761E, 0x77),
+    SET(0x761F, 0x77),
+    SET(0x7669, 0x01),
+    W_PARAM(0x76D9, ParamDp0, 0x00),
+    W_PARAM(0x76DA, ParamDp1, 0x00),
+    W_PARAM(0x76DB, ParamDp2, 0x00),
+    W(0x76E4, 0x01),
+    /* HDMI output format */
+    W(REG_TSYSCTRL, 0x80),
+    W(0x7040, 0x40),
+    W(0x7071, 0x00),
+    W_PARAM(0x7062, ParamVic, 0x00),
+    W(0x765A, 0x00),
+    W_PARAM(0x7062, ParamVic, 0x80),
+    W(0x7215, 0x28),
+    W_PARAM(REG_A_VIC, ParamVic, 0x00),
+    W(0x7218, 0x00),
+    W(0x70C0, 0xDC),
+    W(0x70C2, 0xAA),
+    W(0x7009, 0x4A),
+    W(0x70C3, 0x00),
+    W(0x70C4, 0x08),
+    W(0x70C5, 0x08),
+    W(0x7096, 0xFF),
+    W(0x7027, 0x00),
+    W(0x7020, 0x20),
+    W(0x700B, 0x01),
+    W(0x7202, 0x20),
+    W(0x7096, 0xFF),
+    W(0x7203, 0x40),
+    W(0x7011, 0xD5),
+    SET(0x7096, 0x80),
+    M(0x7216, 0x00, 0x80),
+    W(0x7218, 0x00),
+    W(0x7096, 0xFF),
+    /* Mute while the output restarts */
+    W(REG_VMUTECNT, 0x12),
+    W(0x7016, 0x04),
+    W(0x7A88, 0xFF),
+    W(0x7A83, 0x88),
+    W(REG_PKT_BUSY, 0x40),
+    SET(0x7096, 0x80),
+    W(0x7006, 0x02),
+    W(0x7020, 0x21),
+    W(REG_HDCPEN, 0x00),
+    W(0x7020, 0x21),
+    W(REG_VMUTECNT, 0x10),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioA0[] = {
+    W(0x70B3, 0x00),
+    W(0x70B7, 0x0B),
+    W(0x70A8, 0x24),
+    M(0x70B9, 0x06, 0x06),
+    M(0x70B6, 0x02, 0x0F),
+    M(0x70BA, 0x40, 0x70),
+    M(0x70B2, 0x20, 0xE0),
+    M(0x7257, 0x00, 0xFF),
+    M(0x70B0, 0x01, 0x21),
+    M(0x70BA, 0x00, 0x88),
+    M(0x70B9, 0x01, 0x01),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioA1[] = {
+    W(0x7ED8, 0x01),
+    M(0x70B4, 0x00, 0x3E),
+    M(0x70B5, 0x79, 0xFF),
+    M(0x70AB, 0x00, 0xFF),
+    M(0x70B6, 0x02, 0x3F),
+    M(0x70B7, 0x0B, 0x0F),
+    M(0x70AC, 0x00, 0xFF),
+    M(0x70BD, 0x00, 0xFF),
+    W(REG_PKT_BUSY, 0x10),
+    W(0x7011, 0xA2),
+    SET(0x7096, 0x80),
+    W(0x7096, 0xFF),
+    M(0x7203, 0x10, 0x10),
+    W(0x70B1, 0xC0),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqVideoB[] = {
+    /* DisplayPort receiver */
+    M(0x6005, 0x01, 0x01),
+    DELAY(2),
+    W(0x6A03, 0x47),
+    DELAY(10),
+    SET(0x60F8, 0xFF),
+    SET(0x60F9, 0x01),
+    W(0x6A01, 0x4D),
+    SET(0x60F9, 0x1A),
+    /* Output stage off */
+    M(0x1E00, 0x00, 0x21),
+    M(0x1E02, 0x00, 0x70),
+    DELAY(300),
+    W(0x6020, 0x00),
+    DELAY(50),
+    W(0x7402, 0x1C),
+    W(0x6020, 0x04),
+    /* HDMI output format */
+    W(REG_TSYSCTRL, 0x80),
+    W(0x10C7, 0x30),
+    W(0x1E02, 0x88),
+    W(0x1E00, 0x66),
+    W(0x100C, 0x01),
+    W(REG_TSYSCTRL, 0x80),
+    W(0x7009, 0x00),
+    W(0x7040, 0x42),
+    W(0x7225, 0x28),
+    W_PARAM(REG_B_VIC, ParamAviVic, 0x00),
+    W(0x7228, 0x00),
+    W_PARAM(0x7070, ParamAviVic, 0x00),
+    W_PARAM(0x7071, ParamAviVic, 0x80),
+    W(0x7072, 0x00),
+    W(0x7073, 0x00),
+    W(REG_UHD_FORMAT, 0x00),
+    W(0x7075, 0x00),
+    W(0x70C0, 0xDC),
+    W(0x70C4, 0x08),
+    W(0x70C5, 0x08),
+    W(0x70C2, 0x00),
+    W(0x70FE, 0x12),
+    W(0x70C3, 0x00),
+    W_PARAM(0x10C5, ParamPlusQuirk, 0x00),
+    /* InfoFrames */
+    W(REG_B_UPDATE_STATUS, 0xFF),
+    W(0x7202, 0x20),
+    W_IF(WHEN_UHD, 0x7072, 0x01),
+    W_PARAM_IF(WHEN_UHD, REG_UHD_FORMAT, ParamUhdFormat),
+    W_IF(WHEN_UHD, 0x7206, 0x80),
+    W_PARAM_IF(WHEN_UHD, 0x7203, ParamInfoFrames),
+    W_IF(WHEN_HIGH_RATE, 0x7070, 0x00),
+    W_IF(WHEN_HIGH_RATE, 0x7071, 0x00),
+    W_IF(WHEN_UHD, 0x7011, 0xFF),
+    W_IF(WHEN_HD, 0x7203, 0x70),
+    W_IF(WHEN_HD, 0x7011, 0xD5),
+    SET(REG_B_UPDATE_STATUS, 0x80),
+    M_PARAM_IF(WHEN_HIGH_RATE, REG_B_VIC, ParamVic, 0xFF),
+    M(0x7226, 0x00, 0x80),
+    M(0x7228, 0x00, 0xFF),
+    W(REG_PKT_BUSY, 0x40),
+    CLEAR(REG_PKT_BUSY, 0x40),
+    DELAY(10),
+    /* Scrambling, which the sink is told about over DDC */
+    W_IF(WHEN_SCRAMBLED, 0x10C7, 0x31),
+    W(REG_HDCPEN, 0x05),
+    W_IF(WHEN_SCRAMBLED, REG_EDID_FIFO_FIRST, 0x03),
+    W_IF(WHEN_SCRAMBLED, 0x7A80, 0xA8),
+    W_IF(WHEN_SCRAMBLED, 0x7A81, 0x20),
+    W_IF(WHEN_SCRAMBLED, 0x7A82, 0x00),
+    W_IF(WHEN_SCRAMBLED, 0x7A83, 0x80),
+    CLEAR_IF(WHEN_SCRAMBLED, 0x7A84, 0x01),
+    /* Output stage on */
+    M(0x1E02, 0x70, 0x70),
+    M(0x1034, 0x02, 0x02),
+    M(0x1E00, 0x01, 0x01),
+    W(REG_VMUTECNT, 0x10),
+    DELAY_IF(WHEN_SCRAMBLED, 700),
+    DELAY_IF(WHEN_UNSCRAMBLED, 500),
+    W(REG_HDCPEN, 0x00),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioB0[] = {
+    W(0x70AA, 0x00),
+    W(0x70AF, 0x07),
+    W(0x70A9, 0x5A),
+    M(0x70AF, 0x06, 0x06),
+    M(0x70AF, 0x02, 0x0F),
+    M(0x70B3, 0x02, 0x0F),
+    M(0x70AE, 0x80, 0xE0),
+    M(0x70AE, 0x01, 0x07),
+    M(0x70AC, 0x01, 0x21),
+    M(0x70AB, 0x80, 0x88),
+    M(0x70A9, 0x01, 0x01),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioB1a[] = {
+    W(0x70B0, 0x01),
+    M(0x70B0, 0x00, 0xFF),
+    M(0x70B1, 0x79, 0xFF),
+    M(0x70B2, 0x00, 0xFF),
+    M(0x70B3, 0x02, 0xFF),
+    M(0x70B4, 0x0B, 0x0F),
+    M(0x70B5, 0x00, 0xFF),
+    M(0x70B6, 0x00, 0xFF),
+    W(REG_B_UPDATE_STATUS, 0xFF),
+    W(0x7011, 0xA2),
+    SET(REG_B_UPDATE_STATUS, 0xA2),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioB1b[] = {
+    M(0x7267, 0x00, 0xFF),
+    W(REG_PKT_BUSY, 0x10),
+    CLEAR(REG_PKT_BUSY, 0x10),
+};
+
+static const PS4_HDMI_OP Ps4HdmiSeqAudioB1c[] = {
+    W(REG_B_UPDATE_STATUS, 0xFF),
+    M(0x7203, 0x10, 0x10),
+    W(0x70A8, 0xC0),
+};
+
+/* Reset the DDC engine, then fetch 256 bytes of segment 0 into the FIFO. */
+static const PS4_HDMI_OP Ps4HdmiSeqEdidStart[] = {
+    W(0x7A88, 0xFF),
+    W(0x7A83, 0x88),
+    SET(0x7A84, 0xA0),
+    CLEAR(0x7A84, 0x01),
+    W(0x7A9C, 0x0A),
+    W(0x7A80, 0x00),
+    W(0x7A81, 0x00),
+    W(0x7A82, 0xFF),
+    W(0x7A83, 0x82),
+    SET(0x7A84, 0xA0),
+    CLEAR(0x7A84, 0x01),
+};
+
+#undef W
+#undef W_PARAM
+#undef W_IF
+#undef W_PARAM_IF
+#undef M
+#undef M_PARAM_IF
+#undef DELAY
+#undef DELAY_IF
+#undef SET
+#undef CLEAR
+#undef CLEAR_IF
+
+/* ---- ICC transport ------------------------------------------------------ */
 
 /*
- * Detects PS4 GPU/southbridge PCI IDs to select MN86471A vs MN864729.
- */
-static VOID
-Ps4HdmiEnsureDetected(VOID)
-{
-    PCI_SLOT_NUMBER Slot;
-    ULONG IdWord = 0;
-    USHORT VendorId, DeviceId;
-
-    if (g_BridgeVariant != PS4_BRIDGE_UNKNOWN)
-        return;
-
-    /* Probe primary GPU at PCI 0:1.0 */
-    Slot.u.AsULONG = 0;
-    Slot.u.bits.DeviceNumber = 1;
-    Slot.u.bits.FunctionNumber = 0;
-    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &IdWord, 0, sizeof(IdWord)) == sizeof(IdWord))
-    {
-        VendorId = (USHORT)(IdWord & 0xFFFF);
-        DeviceId = (USHORT)((IdWord >> 16) & 0xFFFF);
-        if (VendorId == PS4_PCI_VENDOR_AMD && (DeviceId & 0xFFF8) == 0x9920)
-            g_GpuDeviceId = DeviceId;
-    }
-
-    /* Fallback to Sony southbridge PCI 0:20.4 */
-    if (g_GpuDeviceId == 0)
-    {
-        IdWord = 0;
-        Slot.u.AsULONG = 0;
-        Slot.u.bits.DeviceNumber = 20;
-        Slot.u.bits.FunctionNumber = 4;
-        if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &IdWord, 0, sizeof(IdWord)) == sizeof(IdWord))
-        {
-            VendorId = (USHORT)(IdWord & 0xFFFF);
-            DeviceId = (USHORT)((IdWord >> 16) & 0xFFFF);
-            if (VendorId == PS4_PCI_VENDOR_SONY)
-            {
-                switch (DeviceId)
-                {
-                    case PS4_SB_DEV_AEOLIA:
-                        g_GpuDeviceId = PS4_GPU_DEV_CUH_11XX;
-                        break;
-                    case PS4_SB_DEV_BELIZE:
-                        g_GpuDeviceId = PS4_GPU_DEV_CUH_12XX;
-                        break;
-                    case PS4_SB_DEV_BAIKAL:
-                        g_GpuDeviceId = PS4_GPU_DEV_CUH_2XXX;
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-    }
-
-    if (g_GpuDeviceId == PS4_GPU_DEV_CUH_11XX)
-    {
-        g_BridgeVariant = PS4_BRIDGE_MN86471A;
-    }
-    else
-    {
-        if (g_GpuDeviceId == 0)
-            g_GpuDeviceId = PS4_GPU_DEV_CUH_2XXX;
-        g_BridgeVariant = PS4_BRIDGE_MN864729;
-    }
-}
-
-/*
- * Executes one synchronous kernel-only ICC transaction against \Device\Ps4Icc.
+ * Send one ICC message. On success Queue->Out.Data holds *ReplyLength valid
+ * bytes, at most ReplyCapacity.
  */
 static NTSTATUS
-Ps4HdmiIccTransact(
+Ps4HdmiTransact(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
     _In_ UCHAR Service,
-    _In_ USHORT Command,
-    _In_reads_bytes_opt_(TxLength) const UCHAR *TxData,
-    _In_ USHORT TxLength,
-    _Out_writes_bytes_opt_(RxCapacity) PUCHAR RxData,
-    _In_ ULONG RxCapacity,
-    _Out_opt_ PULONG RxLength)
+    _In_reads_bytes_(DataLength) const UCHAR *Data,
+    _In_ ULONG DataLength,
+    _In_ ULONG ReplyCapacity,
+    _Out_ PULONG ReplyLength)
 {
     UNICODE_STRING DeviceName;
-    PFILE_OBJECT FileObject = NULL;
-    PDEVICE_OBJECT DeviceObject = NULL;
-    PPS4ICC_TRANSACT_IN InBuf = NULL;
-    PPS4ICC_TRANSACT_OUT OutBuf = NULL;
-    ULONG InSize, OutSize, MaxRx;
-    KEVENT Event;
+    PFILE_OBJECT FileObject;
+    PDEVICE_OBJECT DeviceObject;
     IO_STATUS_BLOCK IoStatus;
+    KEVENT Event;
     PIRP Irp;
     NTSTATUS Status;
 
-    if (RxLength)
-        *RxLength = 0;
-
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
-
-    if (TxLength > PS4ICC_TRANSACT_MAX_DATA)
-        return STATUS_INVALID_PARAMETER;
-
-    if (TxLength > 0 && !TxData)
-        return STATUS_INVALID_PARAMETER;
+    *ReplyLength = 0;
 
     RtlInitUnicodeString(&DeviceName, PS4ICC_KERNEL_DEVICE_NAME);
     Status = IoGetDeviceObjectPointer(&DeviceName,
@@ -280,1046 +451,916 @@ Ps4HdmiIccTransact(
                                       &FileObject,
                                       &DeviceObject);
     if (!NT_SUCCESS(Status))
-        return STATUS_DEVICE_NOT_READY;
-
-    MaxRx = min(RxCapacity, (ULONG)PS4ICC_TRANSACT_MAX_DATA);
-    InSize = FIELD_OFFSET(PS4ICC_TRANSACT_IN, Data) + (ULONG)TxLength;
-    OutSize = FIELD_OFFSET(PS4ICC_TRANSACT_OUT, Data) + MaxRx;
-
-    InBuf = (PPS4ICC_TRANSACT_IN)ExAllocatePoolZero(NonPagedPoolNx, InSize, PS4_HDMI_POOL_TAG);
-    OutBuf = (PPS4ICC_TRANSACT_OUT)ExAllocatePoolZero(NonPagedPoolNx, OutSize, PS4_HDMI_POOL_TAG);
-    if (!InBuf || !OutBuf)
     {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Cleanup;
+        if (!Ps4HdmiAbsentLogged)
+        {
+            Ps4HdmiAbsentLogged = TRUE;
+            Ps4GpuLog(Ps4GpuLogBoot,
+                      "HDMI: ICC device is not available (0x%08lx)\n",
+                      Status);
+        }
+        return STATUS_DEVICE_NOT_READY;
     }
 
-    InBuf->Service = Service;
-    InBuf->Command = Command;
-    InBuf->DataLength = TxLength;
-    if (TxLength > 0)
-        RtlCopyMemory(InBuf->Data, TxData, TxLength);
+    RtlZeroMemory(&Queue->In, sizeof(Queue->In));
+    RtlZeroMemory(&Queue->Out, sizeof(Queue->Out));
+    Queue->In.Service = Service;
+    Queue->In.Command = 0;
+    Queue->In.DataLength = (USHORT)DataLength;
+    RtlCopyMemory(Queue->In.Data, Data, DataLength);
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     RtlZeroMemory(&IoStatus, sizeof(IoStatus));
-
-    Irp = IoBuildDeviceIoControlRequest(IOCTL_PS4ICC_TRANSACT,
-                                        DeviceObject,
-                                        InBuf,
-                                        InSize,
-                                        OutBuf,
-                                        OutSize,
-                                        TRUE,
-                                        &Event,
-                                        &IoStatus);
-    if (!Irp)
+    Irp = IoBuildDeviceIoControlRequest(
+        IOCTL_PS4ICC_TRANSACT,
+        DeviceObject,
+        &Queue->In,
+        FIELD_OFFSET(PS4ICC_TRANSACT_IN, Data) + DataLength,
+        &Queue->Out,
+        FIELD_OFFSET(PS4ICC_TRANSACT_OUT, Data) + ReplyCapacity,
+        TRUE,
+        &Event,
+        &IoStatus);
+    if (Irp == NULL)
     {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Cleanup;
+        ObDereferenceObject(FileObject);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     Status = IoCallDriver(DeviceObject, Irp);
     if (Status == STATUS_PENDING)
     {
-        (VOID)KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = IoStatus.Status;
     }
+    ObDereferenceObject(FileObject);
 
-    if (NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Queue->Out.ReplyLength > 0)
     {
-        ULONG CopyLen = 0;
-
-        if (OutBuf->ReplyLength > 0)
-            CopyLen = min((ULONG)OutBuf->ReplyLength, MaxRx);
-
-        if (RxData && CopyLen > 0)
-            RtlCopyMemory(RxData, OutBuf->Data, CopyLen);
-
-        if (RxLength)
-            *RxLength = CopyLen;
+        *ReplyLength = (ULONG)Queue->Out.ReplyLength;
+        if (*ReplyLength > ReplyCapacity)
+            *ReplyLength = ReplyCapacity;
     }
-
-Cleanup:
-    if (OutBuf)
-        ExFreePoolWithTag(OutBuf, PS4_HDMI_POOL_TAG);
-    if (InBuf)
-        ExFreePoolWithTag(InBuf, PS4_HDMI_POOL_TAG);
-    if (FileObject)
-        ObDereferenceObject(FileObject);
-
     return Status;
 }
 
-/*
- * EMC I2C command queue helpers (ICC service 0x10, command 0x0000).
- */
+/* ---- I2C command queue -------------------------------------------------- */
+
 static VOID
-Ps4I2cQueueInit(
-    _Out_ PPS4_I2C_QUEUE Queue,
-    _In_ UCHAR QueueCode)
+Ps4HdmiQueueReset(
+    _Inout_ PS4_HDMI_QUEUE *Queue)
 {
-    Queue->Request[0] = QueueCode;
-    Queue->Request[1] = 0;
-    Queue->Request[2] = 0;
-    Queue->Request[3] = 0;
-    Queue->Pos = 4;
-    Queue->CurrentCmdOffset = 0;
-    Queue->ReplyLength = 0;
-    Queue->HasCmd = FALSE;
-    Queue->Overflow = FALSE;
+    Queue->BuildStatus = STATUS_SUCCESS;
+    Queue->LastMajor = 0;
+    Queue->LastMinor = 0;
+    Queue->CommandOffset = 0;
+    Queue->CommandCount = 0;
+    Queue->Length = QUEUE_HEADER_SIZE;
+    Queue->ReadLength = 0;
 }
 
-static VOID
-Ps4I2cQueueCloseBlock(
-    _Inout_ PPS4_I2C_QUEUE Queue)
+static PS4_HDMI_QUEUE *
+Ps4HdmiQueueAllocate(VOID)
 {
-    ULONG BlockLen;
+    PS4_HDMI_QUEUE *Queue;
 
-    if (!Queue->HasCmd)
-        return;
-
-    BlockLen = Queue->Pos - Queue->CurrentCmdOffset;
-    if (BlockLen > 0xFFUL)
+    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
+    if (Queue != NULL)
     {
-        Queue->Overflow = TRUE;
-        return;
+        Ps4HdmiQueueReset(Queue);
     }
-
-    Queue->Request[Queue->CurrentCmdOffset + 1] = (UCHAR)BlockLen;
+    return Queue;
 }
 
 static VOID
-Ps4I2cQueueAppendItem(
-    _Inout_ PPS4_I2C_QUEUE Queue,
+Ps4HdmiQueueFree(
+    _In_ PS4_HDMI_QUEUE *Queue)
+{
+    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
+}
+
+/* Append one item, extending the open command when it has the same type. */
+static VOID
+Ps4HdmiQueueItem(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
     _In_ UCHAR Major,
     _In_ UCHAR Minor,
-    _In_reads_bytes_(ItemLen) const UCHAR *ItemData,
-    _In_ ULONG ItemLen)
+    _In_reads_bytes_(ItemSize) const UCHAR *Item,
+    _In_ ULONG ItemSize)
 {
-    BOOLEAN NeedNewBlock = TRUE;
+    PUCHAR Command;
+    BOOLEAN Extend;
+    ULONG Needed;
 
-    if (Queue->Overflow)
+    if (!NT_SUCCESS(Queue->BuildStatus))
         return;
 
-    if (Queue->HasCmd)
-    {
-        PUCHAR CmdHdr = &Queue->Request[Queue->CurrentCmdOffset];
-        ULONG CurLen = Queue->Pos - Queue->CurrentCmdOffset;
+    Extend = Queue->CommandOffset != 0 &&
+             Queue->LastMajor == Major &&
+             Queue->LastMinor == Minor &&
+             Queue->Request[Queue->CommandOffset + 1] + ItemSize <= COMMAND_MAX_SIZE;
 
-        if (CmdHdr[0] == Major &&
-            CmdHdr[2] == Minor &&
-            CmdHdr[3] < 0xFF &&
-            CurLen + ItemLen <= 0xFFUL)
-        {
-            NeedNewBlock = FALSE;
-        }
+    Needed = ItemSize + (Extend ? 0 : COMMAND_HEADER_SIZE);
+    if (Queue->Length + Needed > sizeof(Queue->Request) ||
+        (!Extend && Queue->CommandCount == QUEUE_MAX_COMMANDS))
+    {
+        Queue->BuildStatus = STATUS_BUFFER_OVERFLOW;
+        return;
     }
 
-    if (NeedNewBlock)
+    if (!Extend)
     {
-        if (Queue->Request[3] == 0xFF || Queue->Pos + 4UL + ItemLen > sizeof(Queue->Request))
-        {
-            Queue->Overflow = TRUE;
-            return;
-        }
+        Queue->CommandOffset = Queue->Length;
+        Queue->CommandCount++;
+        Queue->LastMajor = Major;
+        Queue->LastMinor = Minor;
 
-        if (Queue->HasCmd)
-            Ps4I2cQueueCloseBlock(Queue);
-
-        Queue->CurrentCmdOffset = Queue->Pos;
-        Queue->Request[Queue->Pos + 0] = Major;
-        Queue->Request[Queue->Pos + 1] = 0;
-        Queue->Request[Queue->Pos + 2] = Minor;
-        Queue->Request[Queue->Pos + 3] = 1;
-        Queue->Request[3]++;
-        Queue->Pos += 4UL;
-        Queue->HasCmd = TRUE;
-    }
-    else
-    {
-        if (Queue->Pos + ItemLen > sizeof(Queue->Request))
-        {
-            Queue->Overflow = TRUE;
-            return;
-        }
-
-        Queue->Request[Queue->CurrentCmdOffset + 3]++;
+        Command = &Queue->Request[Queue->CommandOffset];
+        Command[0] = Major;
+        Command[1] = COMMAND_HEADER_SIZE;
+        Command[2] = Minor;
+        Command[3] = 0;
+        Queue->Length += COMMAND_HEADER_SIZE;
     }
 
-    RtlCopyMemory(&Queue->Request[Queue->Pos], ItemData, ItemLen);
-    Queue->Pos += ItemLen;
+    Command = &Queue->Request[Queue->CommandOffset];
+    RtlCopyMemory(&Queue->Request[Queue->Length], Item, ItemSize);
+    Queue->Length += ItemSize;
+    Command[1] = (UCHAR)(Command[1] + ItemSize);
+    Command[3]++;
 }
 
+/* Value: register value, read byte count or delay in ms, depending on Op. */
 static VOID
-Ps4I2cAddRead(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _In_ UCHAR Count)
-{
-    UCHAR Item[4];
-
-    Item[0] = Count;
-    Item[1] = (UCHAR)(Addr >> 8);
-    Item[2] = (UCHAR)(Addr & 0xFF);
-    Item[3] = 0;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_READ_MAJOR, PS4_I2C_OP_READ_MINOR, Item, sizeof(Item));
-}
-
-static VOID
-Ps4I2cAddWriteReg(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _In_ UCHAR Value)
-{
-    UCHAR Item[4];
-
-    Item[0] = 1;
-    Item[1] = (UCHAR)(Addr >> 8);
-    Item[2] = (UCHAR)(Addr & 0xFF);
-    Item[3] = Value;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_WRITE_MAJOR, PS4_I2C_OP_WRITE_MINOR, Item, sizeof(Item));
-}
-
-static VOID
-Ps4I2cAddMaskReg(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _In_ UCHAR Value,
+Ps4HdmiQueueOp(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ UCHAR Op,
+    _In_ USHORT Address,
+    _In_ USHORT Value,
     _In_ UCHAR Mask)
 {
-    UCHAR Item[5];
+    UCHAR Item[ITEM_MAX_SIZE];
 
-    Item[0] = 1;
-    Item[1] = (UCHAR)(Addr >> 8);
-    Item[2] = (UCHAR)(Addr & 0xFF);
-    Item[3] = Value;
-    Item[4] = Mask;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_MASK_MAJOR, PS4_I2C_OP_MASK_MINOR, Item, sizeof(Item));
+    Item[1] = (UCHAR)(Address >> 8);
+    Item[2] = (UCHAR)Address;
+
+    switch (Op)
+    {
+    case OpRead:
+        Item[0] = (UCHAR)Value;
+        Item[3] = 0;
+        Ps4HdmiQueueItem(Queue, 1, 1, Item, 4);
+        break;
+    case OpWrite:
+        Item[0] = 1;
+        Item[3] = (UCHAR)Value;
+        Ps4HdmiQueueItem(Queue, 2, 2, Item, 4);
+        break;
+    case OpMaskedWrite:
+        Item[0] = 1;
+        Item[3] = (UCHAR)Value;
+        Item[4] = Mask;
+        Ps4HdmiQueueItem(Queue, 2, 3, Item, 5);
+        break;
+    case OpDelay:
+        Item[0] = 0;
+        Item[1] = (UCHAR)Value;
+        Item[2] = (UCHAR)(Value >> 8);
+        Item[3] = 0;
+        Ps4HdmiQueueItem(Queue, 3, 1, Item, 4);
+        break;
+    case OpWaitSet:
+    case OpWaitClear:
+        Item[0] = 0;
+        Item[3] = Mask;
+        Ps4HdmiQueueItem(Queue, 3, Op == OpWaitSet ? 2 : 3, Item, 4);
+        break;
+    default:
+        Queue->BuildStatus = STATUS_INVALID_PARAMETER;
+        break;
+    }
 }
 
-static VOID
-Ps4I2cAddDelayMs(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Milliseconds)
-{
-    UCHAR Item[4];
-
-    Item[0] = 0;
-    Item[1] = (UCHAR)(Milliseconds & 0xFF);
-    Item[2] = (UCHAR)(Milliseconds >> 8);
-    Item[3] = 0;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_DELAY_MAJOR, PS4_I2C_OP_DELAY_MINOR, Item, sizeof(Item));
-}
-
-static VOID
-Ps4I2cAddWaitSet(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _In_ UCHAR Mask)
-{
-    UCHAR Item[4];
-
-    Item[0] = 0;
-    Item[1] = (UCHAR)(Addr >> 8);
-    Item[2] = (UCHAR)(Addr & 0xFF);
-    Item[3] = Mask;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_WAIT_SET_MAJOR, PS4_I2C_OP_WAIT_SET_MINOR, Item, sizeof(Item));
-}
-
-static VOID
-Ps4I2cAddWaitClear(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _In_ UCHAR Mask)
-{
-    UCHAR Item[4];
-
-    Item[0] = 0;
-    Item[1] = (UCHAR)(Addr >> 8);
-    Item[2] = (UCHAR)(Addr & 0xFF);
-    Item[3] = Mask;
-    Ps4I2cQueueAppendItem(Queue, PS4_I2C_OP_WAIT_CLR_MAJOR, PS4_I2C_OP_WAIT_CLR_MINOR, Item, sizeof(Item));
-}
-
+/* Send the queue once and classify the answer. */
 static NTSTATUS
-Ps4I2cQueueExecEx(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ BOOLEAN AllowServiceInit)
+Ps4HdmiQueueSend(
+    _Inout_ PS4_HDMI_QUEUE *Queue)
 {
-    ULONG RxLen = 0;
+    const UCHAR *Reply = Queue->Out.Data;
+    ULONG ReplyLength;
     NTSTATUS Status;
 
-    if (!Queue->HasCmd)
-        return STATUS_SUCCESS;
-
-    Ps4I2cQueueCloseBlock(Queue);
-    if (Queue->Overflow)
-        return STATUS_BUFFER_OVERFLOW;
-
-    Queue->Request[1] = (UCHAR)(Queue->Pos & 0xFF);
-    Queue->Request[2] = (UCHAR)((Queue->Pos >> 8) & 0xFF);
-    Queue->ReplyLength = 0;
-
-    Status = Ps4HdmiIccTransact(PS4_ICC_SVC_I2C,
-                                PS4_ICC_CMD_I2C_QUEUE,
-                                Queue->Request,
-                                (USHORT)Queue->Pos,
-                                Queue->Reply,
-                                sizeof(Queue->Reply),
-                                &RxLen);
+    Status = Ps4HdmiTransact(Queue,
+                             ICC_SERVICE_I2C,
+                             Queue->Request,
+                             Queue->Length,
+                             PS4ICC_TRANSACT_MAX_DATA,
+                             &ReplyLength);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    if (AllowServiceInit &&
-        RxLen >= PS4_I2C_MIN_REPLY_LEN &&
-        (Queue->Reply[0] != 0 || Queue->Reply[1] != 0) &&
-        !g_IccServiceInitialized)
-    {
-        /* One-time ICC service 1:0 { 0x10 } initialization retry if EMC requires it */
-        static const UCHAR InitSvc = PS4_ICC_SVC_I2C;
-        UCHAR InitReply[32];
-        ULONG InitRx = 0;
-
-        g_IccServiceInitialized = TRUE;
-        (VOID)Ps4HdmiIccTransact(PS4_ICC_SVC_INIT,
-                                 PS4_ICC_CMD_INIT_SVC,
-                                 &InitSvc,
-                                 sizeof(InitSvc),
-                                 InitReply,
-                                 sizeof(InitReply),
-                                 &InitRx);
-
-        RxLen = 0;
-        Status = Ps4HdmiIccTransact(PS4_ICC_SVC_I2C,
-                                    PS4_ICC_CMD_I2C_QUEUE,
-                                    Queue->Request,
-                                    (USHORT)Queue->Pos,
-                                    Queue->Reply,
-                                    sizeof(Queue->Reply),
-                                    &RxLen);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    if (RxLen < PS4_I2C_MIN_REPLY_LEN)
+    if (ReplyLength < REPLY_STATUS_SIZE)
         return STATUS_DEVICE_PROTOCOL_ERROR;
 
-    if (Queue->Reply[0] != 0 || Queue->Reply[1] != 0)
+    if (Reply[0] != 0 || Reply[1] != 0)
     {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: EMC I2C queue returned status %02X %02X (%lu reply bytes)\n",
-                  Queue->Reply[0], Queue->Reply[1], RxLen);
+        Ps4GpuLog(Queue->Quiet ? Ps4GpuLogTrace : Ps4GpuLogError,
+                  "HDMI: I2C queue status %02x %02x, info %02x %02x, count %u\n",
+                  Reply[0], Reply[1], Reply[2], Reply[3], Reply[4]);
         return STATUS_IO_DEVICE_ERROR;
     }
 
-    if (AllowServiceInit)
-        g_IccServiceInitialized = TRUE;
-    Queue->ReplyLength = RxLen;
+    if (Queue->ReadLength != 0 &&
+        ReplyLength < (ULONG)REPLY_DATA_OFFSET + Queue->ReadLength)
+    {
+        return STATUS_DEVICE_PROTOCOL_ERROR;
+    }
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS
-Ps4I2cQueueExec(
-    _Inout_ PPS4_I2C_QUEUE Queue)
+Ps4HdmiQueueExecute(
+    _Inout_ PS4_HDMI_QUEUE *Queue)
 {
-    return Ps4I2cQueueExecEx(Queue, TRUE);
+    static const UCHAR InitArgument[1] = { ICC_INIT_I2C_ARGUMENT };
+    ULONG ReplyLength;
+    NTSTATUS Status;
+
+    if (!NT_SUCCESS(Queue->BuildStatus))
+        return Queue->BuildStatus;
+
+    Queue->Request[0] = QUEUE_CODE;
+    Queue->Request[1] = (UCHAR)Queue->Length;
+    Queue->Request[2] = (UCHAR)(Queue->Length >> 8);
+    Queue->Request[3] = (UCHAR)Queue->CommandCount;
+
+    Status = Ps4HdmiQueueSend(Queue);
+    if (Queue->Quiet)
+        return Status;
+
+    if (Status == STATUS_IO_DEVICE_ERROR &&
+        !Ps4HdmiServiceReady &&
+        (Queue->Out.Data[0] != 0 || Queue->Out.Data[1] != 0))
+    {
+        /* The I2C service may not have been started yet: do that once. */
+        Ps4HdmiServiceReady = TRUE;
+        (VOID)Ps4HdmiTransact(Queue,
+                              ICC_SERVICE_INIT,
+                              InitArgument,
+                              sizeof(InitArgument),
+                              ICC_INIT_REPLY_SIZE,
+                              &ReplyLength);
+        Status = Ps4HdmiQueueSend(Queue);
+    }
+
+    if (NT_SUCCESS(Status))
+        Ps4HdmiServiceReady = TRUE;
+    return Status;
 }
 
+/* Read Count consecutive bytes with a queue of its own. */
 static NTSTATUS
-Ps4I2cReadRegsEx(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _Out_writes_bytes_(Count) PUCHAR Buffer,
-    _In_ UCHAR Count,
-    _In_ BOOLEAN AllowServiceInit)
+Ps4HdmiRead(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ USHORT Address,
+    _Out_writes_bytes_(Count) PUCHAR Data,
+    _In_ UCHAR Count)
 {
     NTSTATUS Status;
 
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddRead(Queue, Addr, Count);
-    Status = Ps4I2cQueueExecEx(Queue, AllowServiceInit);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (Queue->ReplyLength < PS4_I2C_READ_DATA_OFFSET + (ULONG)Count)
-        return STATUS_DEVICE_PROTOCOL_ERROR;
-
-    RtlCopyMemory(Buffer, Queue->Reply + PS4_I2C_READ_DATA_OFFSET, Count);
-    return STATUS_SUCCESS;
+    Ps4HdmiQueueReset(Queue);
+    Ps4HdmiQueueOp(Queue, OpRead, Address, Count, 0);
+    Queue->ReadLength = Count;
+    Status = Ps4HdmiQueueExecute(Queue);
+    if (NT_SUCCESS(Status))
+        RtlCopyMemory(Data, &Queue->Out.Data[REPLY_DATA_OFFSET], Count);
+    return Status;
 }
 
+/* Write one register with a queue of its own. */
 static NTSTATUS
-Ps4I2cReadRegs(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Addr,
-    _Out_writes_bytes_(Count) PUCHAR Buffer,
-    _In_ UCHAR Count)
+Ps4HdmiWrite(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ USHORT Address,
+    _In_ UCHAR Value)
 {
-    return Ps4I2cReadRegsEx(Queue, Addr, Buffer, Count, TRUE);
+    Ps4HdmiQueueReset(Queue);
+    Ps4HdmiQueueOp(Queue, OpWrite, Address, Value, 0);
+    return Ps4HdmiQueueExecute(Queue);
 }
 
-/*
- * EDID validation and Detailed Timing Descriptor parsing.
- */
-static BOOLEAN
-Ps4HdmiValidateEdidMagic(
-    _In_reads_bytes_(PS4_EDID_BLOCK_SIZE) const UCHAR *Block)
+/* Run a sequence table as one queue. Context may be NULL for constant tables. */
+static NTSTATUS
+Ps4HdmiRunSequence(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_reads_(Count) const PS4_HDMI_OP *Sequence,
+    _In_ ULONG Count,
+    _In_opt_ const PS4_HDMI_SEQUENCE_CONTEXT *Context,
+    _In_z_ PCSTR Name)
 {
-    static const UCHAR Magic[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
-
-    return (RtlCompareMemory(Block, Magic, sizeof(Magic)) == sizeof(Magic));
-}
-
-static BOOLEAN
-Ps4HdmiValidateEdidChecksum(
-    _In_reads_bytes_(PS4_EDID_BLOCK_SIZE) const UCHAR *Block)
-{
+    ULONG Conditions = Context != NULL ? Context->Conditions : 0;
+    USHORT Value;
+    NTSTATUS Status;
     ULONG Index;
-    UCHAR Sum = 0;
 
-    for (Index = 0; Index < PS4_EDID_BLOCK_SIZE; Index++)
-        Sum = (UCHAR)(Sum + Block[Index]);
+    Ps4HdmiQueueReset(Queue);
+    for (Index = 0; Index < Count; Index++)
+    {
+        const PS4_HDMI_OP *Op = &Sequence[Index];
 
-    return (Sum == 0);
+        if ((Op->When & Conditions) != Op->When)
+            continue;
+
+        Value = Op->Value;
+        if (Context != NULL)
+            Value |= Context->Parameters[Op->Parameter];
+        Ps4HdmiQueueOp(Queue, Op->Op, Op->Address, Value, Op->Mask);
+    }
+
+    Status = Ps4HdmiQueueExecute(Queue);
+    if (!NT_SUCCESS(Status) && !ICC_ABSENT(Status))
+    {
+        Ps4GpuLog(Ps4GpuLogError,
+                  "HDMI: sequence %s failed (0x%08lx)\n",
+                  Name, Status);
+    }
+    return Status;
 }
 
-static BOOLEAN
-Ps4HdmiParseDtdSlot(
-    _In_reads_bytes_(18) const UCHAR *Dtd,
-    _Out_ PULONG Width,
-    _Out_ PULONG Height,
-    _Out_ PULONG RefreshHz,
-    _Out_ PULONG PixelClockKhz)
+#define RUN_SEQUENCE(Queue, Sequence, Context, Name) \
+    Ps4HdmiRunSequence(Queue, Sequence, RTL_NUMBER_OF(Sequence), Context, Name)
+
+/* ---- Console detection -------------------------------------------------- */
+
+static ULONG
+Ps4HdmiReadPciId(
+    _In_ ULONG Device,
+    _In_ ULONG Function)
 {
-    ULONG PixClk10Khz;
-    ULONG HActive, HBlank, VActive, VBlank;
-    ULONG HTotal, VTotal;
-    ULONGLONG TotalPixels, Refresh;
-    BOOLEAN Interlaced;
+    PCI_SLOT_NUMBER Slot;
+    ULONG Id = 0;
 
-    PixClk10Khz = (ULONG)Dtd[0] | ((ULONG)Dtd[1] << 8);
-    if (PixClk10Khz == 0)
-        return FALSE;
-
-    HActive = (ULONG)Dtd[2] | (((ULONG)(Dtd[4] & 0xF0)) << 4);
-    HBlank = (ULONG)Dtd[3] | (((ULONG)(Dtd[4] & 0x0F)) << 8);
-    VActive = (ULONG)Dtd[5] | (((ULONG)(Dtd[7] & 0xF0)) << 4);
-    VBlank = (ULONG)Dtd[6] | (((ULONG)(Dtd[7] & 0x0F)) << 8);
-    Interlaced = ((Dtd[17] & 0x80) != 0);
-
-    HTotal = HActive + HBlank;
-    VTotal = VActive + VBlank;
-    if (HActive < 320 || VActive < 200 || HTotal == 0 || VTotal == 0)
-        return FALSE;
-
-    TotalPixels = (ULONGLONG)HTotal * (ULONGLONG)VTotal;
-    Refresh = ((ULONGLONG)PixClk10Khz * 10000ULL + (TotalPixels / 2ULL)) / TotalPixels;
-
-    *Width = HActive;
-    *Height = Interlaced ? (VActive * 2UL) : VActive;
-    *PixelClockKhz = PixClk10Khz * 10UL;
-    *RefreshHz = (Refresh > 0 && Refresh <= 240) ? (ULONG)Refresh : 60UL;
-    return TRUE;
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Device;
+    Slot.u.bits.FunctionNumber = Function;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                              &Id, 0, sizeof(Id)) != sizeof(Id))
+    {
+        return 0;
+    }
+    return Id;
 }
 
 static VOID
-Ps4HdmiParsePreferredEdidTiming(
-    _In_reads_bytes_(PS4_EDID_BLOCK_SIZE) const UCHAR *Edid,
-    _Out_ PULONG Width,
-    _Out_ PULONG Height,
-    _Out_ PULONG RefreshHz,
-    _Out_ PULONG PixelClockKhz)
+Ps4HdmiDetectConsole(VOID)
 {
-    ULONG Slot;
+    ULONG GpuId = GPU_ID_REFRESH;
+    ULONG Id;
 
-    *Width = 0;
-    *Height = 0;
-    *RefreshHz = 0;
-    *PixelClockKhz = 0;
+    if (Ps4HdmiGpuId != 0)
+        return;
 
-    /* Preferred timing is DTD slot 0 (bytes 54..71); fall back to slots 1..3 if needed */
-    for (Slot = 0; Slot < 4; Slot++)
+    Id = Ps4HdmiReadPciId(1, 0);
+    if ((Id & 0xFFFF) == 0x1002 &&
+        (Id >> 16) >= GPU_ID_FAT && (Id >> 16) <= GPU_ID_LAST)
     {
-        if (Ps4HdmiParseDtdSlot(Edid + 54UL + (Slot * 18UL),
-                                Width,
-                                Height,
-                                RefreshHz,
-                                PixelClockKhz))
+        GpuId = Id >> 16;
+    }
+    else
+    {
+        /* GPU not visible: the southbridge tells the console generation. */
+        switch (Ps4HdmiReadPciId(0x14, 4))
         {
-            return;
+        case 0x90A1104D:
+            GpuId = GPU_ID_FAT;
+            break;
+        case 0x90CC104D:
+            GpuId = GPU_ID_PLUS;
+            break;
+        case 0x90DB104D:
+        default:
+            GpuId = GPU_ID_REFRESH;
+            break;
         }
     }
+
+    Ps4HdmiChipA = GpuId == GPU_ID_FAT;
+    Ps4HdmiGpuId = GpuId;
+    Ps4GpuLog(Ps4GpuLogBoot, "HDMI: GPU %04lx, bridge %s\n",
+              GpuId, Ps4HdmiChipA ? "MN86471A" : "MN864729");
 }
 
-/*
- * CEA-861 VIC helpers and 4K register lookup for MN864729.
- */
-static const UCHAR g_Bridge4kInfEnaTable[10] = {
-    0x64, 0x64, 0x64, 0x64, 0x64, 0x64, 0x60, 0x60, 0x60, 0x60
+/* ---- Modes -------------------------------------------------------------- */
+
+static const PS4_HDMI_UHD_FORMAT Ps4HdmiUhdFormats[] = {
+    {  95, 0x01, 0x64, FALSE },
+    {  94, 0x02, 0x64, FALSE },
+    {  93, 0x03, 0x64, FALSE },
+    {  98, 0x04, 0x64, FALSE },
+    {  97, 0x07, 0x60, TRUE },
+    {  96, 0x08, 0x60, TRUE },
+    { 102, 0x09, 0x60, TRUE },
+    { 101, 0x0A, 0x60, TRUE },
 };
 
-static LONG
-Ps4HdmiGet4kTableIndex(
+static const PS4_HDMI_UHD_FORMAT *
+Ps4HdmiFindUhdFormat(
     _In_ UCHAR Vic)
 {
-    switch (Vic)
+    ULONG Index;
+
+    for (Index = 0; Index < RTL_NUMBER_OF(Ps4HdmiUhdFormats); Index++)
     {
-        case 95:  return 0;
-        case 94:  return 1;
-        case 93:  return 2;
-        case 98:  return 3;
-        case 97:  return 6;
-        case 96:  return 7;
-        case 102: return 8;
-        case 101: return 9;
-        default:  return -1;
+        if (Ps4HdmiUhdFormats[Index].Vic == Vic)
+            return &Ps4HdmiUhdFormats[Index];
     }
+    return NULL;
 }
 
 static BOOLEAN
-Ps4HdmiIsVicSupported(
-    _In_ UCHAR Vic)
+Ps4HdmiVicMatchesMode(UCHAR Vic, ULONG Width, ULONG Height, ULONG RefreshHz)
 {
-    return ((Vic >= 1 && Vic <= 6) ||
-            (Vic >= 16 && Vic <= 21) ||
-            (Vic >= 31 && Vic <= 34) ||
-            (Vic >= 46 && Vic <= 49) ||
-            Vic == 63 || Vic == 64 ||
-            Vic == 96 || Vic == 97 ||
-            Vic == 101 || Vic == 102);
+    return Vic != 0 && Vic == Ps4HdmiInferVic(Width, Height, RefreshHz);
 }
 
-static UCHAR
-Ps4HdmiInferVic(
-    _In_ ULONG Width,
-    _In_ ULONG Height,
-    _In_ ULONG RefreshHz)
+static UCHAR Ps4HdmiInferVic(ULONG Width, ULONG Height, ULONG RefreshHz)
 {
     if (Width == 1920 && Height == 1080)
     {
-        if (RefreshHz == 50) return 31;
-        if (RefreshHz == 23 || RefreshHz == 24) return 32;
-        if (RefreshHz == 25) return 33;
-        if (RefreshHz == 29 || RefreshHz == 30) return 34;
-        return 16;
+        switch (RefreshHz)
+        {
+        case 23:
+        case 24:
+            return 32;
+        case 25:
+            return 33;
+        case 29:
+        case 30:
+            return 34;
+        case 50:
+            return 31;
+        default:
+            return 16;
+        }
+    }
+    if (Width == 3840 && Height == 2160)
+    {
+        switch (RefreshHz)
+        {
+        case 23:
+        case 24:
+            return 93;
+        case 25:
+            return 94;
+        case 29:
+        case 30:
+            return 95;
+        case 50:
+            return 96;
+        default:
+            return 97;
+        }
     }
     if (Width == 1280 && Height == 720)
-        return (RefreshHz == 50) ? 19 : 4;
+        return RefreshHz == 50 ? 19 : 4;
     if (Width == 720 && Height == 480)
         return 2;
     if (Width == 720 && Height == 576)
         return 17;
     if (Width == 640 && Height == 480)
         return 1;
-    if (Width == 3840 && Height == 2160)
-    {
-        if (RefreshHz == 23 || RefreshHz == 24) return 93;
-        if (RefreshHz == 25) return 94;
-        if (RefreshHz == 29 || RefreshHz == 30) return 95;
-        if (RefreshHz == 50) return 96;
-        return 97;
-    }
     return 0;
 }
 
-static BOOLEAN
-Ps4HdmiVicMatchesMode(
-    _In_ UCHAR Vic,
-    _In_ ULONG Width,
-    _In_ ULONG Height,
-    _In_ ULONG RefreshHz)
+static BOOLEAN Ps4HdmiIsModeAllowed(UCHAR Vic, ULONG PixelClockKhz)
 {
-    UCHAR InferredVic = Ps4HdmiInferVic(Width, Height, RefreshHz);
-
-    return InferredVic != 0 && Vic == InferredVic;
-}
-
-static BOOLEAN
-Ps4HdmiIsModeAllowed(
-    _In_ UCHAR Vic,
-    _In_ ULONG PixelClockKhz)
-{
-    if (Ps4HdmiGet4kTableIndex(Vic) >= 0)
+    if (Ps4HdmiFindUhdFormat(Vic) != NULL)
     {
-        if (g_GpuDeviceId != PS4_GPU_DEV_CUH_7XXX)
-            return FALSE;
-        if (PixelClockKhz > PS4_HDMI_4K_MAX_CLOCK_KHZ)
-            return FALSE;
-        return TRUE;
+        return Ps4HdmiGpuId == GPU_ID_PRO &&
+               PixelClockKhz <= MAX_UHD_PIXEL_CLOCK_KHZ;
     }
 
-    if (!Ps4HdmiIsVicSupported(Vic))
-        return FALSE;
-
-    if (PixelClockKhz > PS4_HDMI_MAX_CLOCK_KHZ)
-        return FALSE;
-
-    return TRUE;
-}
-
-/*
- * Checks (read-only) whether the live bridge is already transmitting the exact
- * requested VIC in HDMI mode without AV mute, so UEFI handoff stays glitch-free.
- */
-static BOOLEAN
-Ps4HdmiIsLiveLinkMatching(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ UCHAR TargetVic)
-{
-    UCHAR SysCtrl = 0;
-    UCHAR MuteCtrl = 0;
-    UCHAR CurrentVic = 0;
-    LONG Idx4k;
-
-    if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, PS4_REG_TSYSCTRL, &SysCtrl, 1)))
-        return FALSE;
-    if ((SysCtrl & PS4_TSYSCTRL_HDMI) == 0)
-        return FALSE;
-
-    if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, PS4_REG_VMUTECNT, &MuteCtrl, 1)))
-        return FALSE;
-    if ((MuteCtrl & (PS4_VMUTECNT_MUTE_MASK |
-                     PS4_VMUTECNT_CCVMUTE)) != 0)
-        return FALSE;
-
-    if (g_BridgeVariant == PS4_BRIDGE_MN86471A)
+    if ((Vic >= 1 && Vic <= 6) ||
+        (Vic >= 16 && Vic <= 21) ||
+        (Vic >= 31 && Vic <= 34) ||
+        (Vic >= 46 && Vic <= 49) ||
+        Vic == 63 || Vic == 64)
     {
-        if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, 0x7217, &CurrentVic, 1)))
-            return FALSE;
-        return (CurrentVic == TargetVic);
+        return PixelClockKhz <= MAX_HD_PIXEL_CLOCK_KHZ;
     }
-
-    if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, 0x7227, &CurrentVic, 1)))
-        return FALSE;
-
-    Idx4k = Ps4HdmiGet4kTableIndex(TargetVic);
-    if (Idx4k >= 0 && Idx4k < 6)
-    {
-        UCHAR VsifCode = 0;
-
-        if (CurrentVic != 0)
-            return FALSE;
-        if (!NT_SUCCESS(Ps4I2cReadRegs(Queue, 0x7074, &VsifCode, 1)))
-            return FALSE;
-        return (VsifCode == (UCHAR)(Idx4k + 1));
-    }
-
-    return (CurrentVic == TargetVic);
-}
-
-/*
- * Pre-enable reset of InfoFrames and HDCP/AKE logic before mode programming.
- */
-static NTSTATUS
-Ps4HdmiPreEnable(
-    _Inout_ PPS4_I2C_QUEUE Queue)
-{
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_INFENA, 0x00);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TSRST, PS4_TSRST_ENCSRST | PS4_TSRST_HDCPSRST);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_HDCPEN, PS4_HDCPEN_ENC_DIS);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_AKESRST, 0xFF);
-    Ps4I2cAddWaitClear(Queue, PS4_REG_AKESTA, PS4_AKESTA_BUSY);
-    return Ps4I2cQueueExec(Queue);
-}
-
-static NTSTATUS
-Ps4HdmiProgramMn86471aAudio(
-    _Inout_ PPS4_I2C_QUEUE Queue)
-{
-    NTSTATUS Status0;
-    NTSTATUS Status1;
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, 0x70B3, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x70B7, 0x0B);
-    Ps4I2cAddWriteReg(Queue, 0x70A8, 0x24);
-    Ps4I2cAddMaskReg(Queue, 0x70B9, 0x06, 0x06);
-    Ps4I2cAddMaskReg(Queue, 0x70B6, 0x02, 0x0F);
-    Ps4I2cAddMaskReg(Queue, 0x70BA, 0x40, 0x70);
-    Ps4I2cAddMaskReg(Queue, 0x70B2, 0x20, 0xE0);
-    Ps4I2cAddMaskReg(Queue, 0x7257, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B0, 0x01, 0x21);
-    Ps4I2cAddMaskReg(Queue, 0x70BA, 0x00, 0x88);
-    Ps4I2cAddMaskReg(Queue, 0x70B9, 0x01, 0x01);
-    Status0 = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status0))
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN86471A HDMI audio seq 0 failed (0x%08lX)\n", Status0);
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, 0x7ED8, 0x01);
-    Ps4I2cAddMaskReg(Queue, 0x70B4, 0x00, 0x3E);
-    Ps4I2cAddMaskReg(Queue, 0x70B5, 0x79, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70AB, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B6, 0x02, 0x3F);
-    Ps4I2cAddMaskReg(Queue, 0x70B7, 0x0B, 0x0F);
-    Ps4I2cAddMaskReg(Queue, 0x70AC, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70BD, 0x00, 0xFF);
-    Ps4I2cAddWriteReg(Queue, 0x7204, 0x10);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_UPDCTRL, 0xA2);
-    Ps4I2cAddWaitSet(Queue, 0x7096, 0x80);
-    Ps4I2cAddWriteReg(Queue, 0x7096, 0xFF);
-    Ps4I2cAddMaskReg(Queue, PS4_REG_INFENA, 0x10, 0x10);
-    Ps4I2cAddWriteReg(Queue, 0x70B1, 0xC0);
-    Status1 = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status1))
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN86471A HDMI audio seq 1 failed (0x%08lX)\n", Status1);
-
-    return NT_SUCCESS(Status0) ? Status1 : Status0;
-}
-
-/*
- * Panasonic MN86471A (CUH-10xx/11xx) video and audio programming sequence.
- */
-static NTSTATUS
-Ps4HdmiProgramMn86471a(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ UCHAR Vic,
-    _Out_ PBOOLEAN AudioOk)
-{
-    UCHAR DpStat[3];
-    NTSTATUS Status;
-
-    *AudioOk = FALSE;
-
-    Status = Ps4I2cReadRegs(Queue, 0x76E1, DpStat, sizeof(DpStat));
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWaitSet(Queue, 0x761E, 0x77);
-    Ps4I2cAddWaitSet(Queue, 0x761F, 0x77);
-    Ps4I2cAddWaitSet(Queue, 0x7669, 0x01);
-
-    Ps4I2cAddWriteReg(Queue, 0x76D9, (UCHAR)((DpStat[0] & 0x1F) | (DpStat[0] << 5)));
-    Ps4I2cAddWriteReg(Queue, 0x76DA, (UCHAR)((DpStat[1] & 0x7C) | ((DpStat[0] >> 3) & 0x03) | ((DpStat[1] << 5) & 0x80)));
-    Ps4I2cAddWriteReg(Queue, 0x76DB, (UCHAR)(0x80 | ((DpStat[1] >> 3) & 0x0F)));
-    Ps4I2cAddWriteReg(Queue, 0x76E4, 0x01);
-
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TSYSCTRL, PS4_TSYSCTRL_HDMI);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VINCNT, PS4_VINCNT_VIF_FILEN);
-    Ps4I2cAddWriteReg(Queue, 0x7071, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7062, Vic);
-    Ps4I2cAddWriteReg(Queue, 0x765A, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7062, (UCHAR)(Vic | 0x80));
-    Ps4I2cAddWriteReg(Queue, 0x7215, 0x28);
-    Ps4I2cAddWriteReg(Queue, 0x7217, Vic);
-    Ps4I2cAddWriteReg(Queue, 0x7218, 0x00);
-
-    Ps4I2cAddWriteReg(Queue, PS4_REG_CSCMOD, 0xDC);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_C420SET, 0xAA);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TDPCMODE, 0x4A);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_OUTWSET, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x70C4, 0x08);
-    Ps4I2cAddWriteReg(Queue, 0x70C5, 0x08);
-    Ps4I2cAddWriteReg(Queue, 0x7096, 0xFF);
-    Ps4I2cAddWriteReg(Queue, 0x7027, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7020, 0x20);
-    Ps4I2cAddWriteReg(Queue, 0x700B, 0x01);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_PKTENA, 0x20);
-    Ps4I2cAddWriteReg(Queue, 0x7096, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_INFENA, PS4_INFENA_AVIEN);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_UPDCTRL,
-                      PS4_UPDCTRL_ALLUPD | PS4_UPDCTRL_AVIIUPD |
-                      PS4_UPDCTRL_CLKUPD | PS4_UPDCTRL_VIFUPD | PS4_UPDCTRL_CSCUPD);
-    Ps4I2cAddWaitSet(Queue, 0x7096, 0x80);
-
-    Ps4I2cAddMaskReg(Queue, 0x7216, 0x00, 0x80);
-    Ps4I2cAddWriteReg(Queue, 0x7218, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7096, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VMUTECNT, PS4_VMUTECNT_LINEWIDTH_90 | PS4_VMUTECNT_MUTE_NORMAL);
-    Ps4I2cAddWriteReg(Queue, 0x7016, 0x04);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_AKESRST, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL3, 0x88);
-    Ps4I2cAddWriteReg(Queue, 0x7204, 0x40);
-    Ps4I2cAddWaitSet(Queue, 0x7096, 0x80);
-
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TSRST, 0x02);
-    Ps4I2cAddWriteReg(Queue, 0x7020, 0x21);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_HDCPEN, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7020, 0x21);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VMUTECNT, PS4_VMUTECNT_LINEWIDTH_90);
-
-    Status = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    /* Non-fatal HDMI audio routing setup */
-    *AudioOk = NT_SUCCESS(Ps4HdmiProgramMn86471aAudio(Queue));
-
-    return STATUS_SUCCESS;
-}
-
-/*
- * Panasonic MN864729 (Belize / Baikal Slim / Pro) video programming attempt.
- */
-static NTSTATUS
-Ps4HdmiProgramMn864729VideoOnce(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ UCHAR Vic,
-    _In_ ULONG PixelClockKhz)
-{
-    LONG Idx4k = Ps4HdmiGet4kTableIndex(Vic);
-    UCHAR AviVic = (Idx4k >= 0) ? 0 : Vic;
-    BOOLEAN Scramble = (Idx4k >= 6) || (PixelClockKhz > PS4_HDMI_SCRAMBLE_KHZ);
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddMaskReg(Queue, 0x6005, 0x01, 0x01);
-    Ps4I2cAddDelayMs(Queue, 2);
-    Ps4I2cAddWriteReg(Queue, 0x6A03, 0x47);
-    Ps4I2cAddDelayMs(Queue, 10);
-
-    Ps4I2cAddWaitSet(Queue, 0x60F8, 0xFF);
-    Ps4I2cAddWaitSet(Queue, 0x60F9, 0x01);
-    Ps4I2cAddWriteReg(Queue, 0x6A01, 0x4D);
-    Ps4I2cAddWaitSet(Queue, 0x60F9, 0x1A);
-
-    Ps4I2cAddMaskReg(Queue, 0x1E00, 0x00, 0x21);
-    Ps4I2cAddMaskReg(Queue, 0x1E02, 0x00, 0x70);
-    Ps4I2cAddDelayMs(Queue, 300);
-    Ps4I2cAddWriteReg(Queue, 0x6020, 0x00);
-    Ps4I2cAddDelayMs(Queue, 50);
-
-    Ps4I2cAddWriteReg(Queue, 0x7402, 0x1C);
-    Ps4I2cAddWriteReg(Queue, 0x6020, 0x04);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TSYSCTRL, PS4_TSYSCTRL_HDMI);
-    Ps4I2cAddWriteReg(Queue, 0x10C7, 0x30);
-    Ps4I2cAddWriteReg(Queue, 0x1E02, 0x88);
-    Ps4I2cAddWriteReg(Queue, 0x1E00, 0x66);
-    Ps4I2cAddWriteReg(Queue, 0x100C, 0x01);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TSYSCTRL, PS4_TSYSCTRL_HDMI);
-
-    Ps4I2cAddWriteReg(Queue, PS4_REG_TDPCMODE, 0x00);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VINCNT, 0x42);
-    Ps4I2cAddWriteReg(Queue, 0x7225, 0x28);
-    Ps4I2cAddWriteReg(Queue, 0x7227, AviVic);
-    Ps4I2cAddWriteReg(Queue, 0x7228, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7070, AviVic);
-    Ps4I2cAddWriteReg(Queue, 0x7071, (UCHAR)(AviVic | 0x80));
-    Ps4I2cAddWriteReg(Queue, 0x7072, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7073, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7074, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x7075, 0x00);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_CSCMOD, 0xDC);
-    Ps4I2cAddWriteReg(Queue, 0x70C4, 0x08);
-    Ps4I2cAddWriteReg(Queue, 0x70C5, 0x08);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_C420SET, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x70FE, 0x12);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_OUTWSET, 0x00);
-
-    Ps4I2cAddWriteReg(Queue, 0x10C5, (g_GpuDeviceId == PS4_GPU_DEV_CUH_12XX) ? 0x03 : 0x00);
-
-    Ps4I2cAddWriteReg(Queue, 0x10F6, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_PKTENA, 0x20);
-    if (Idx4k >= 0)
-    {
-        Ps4I2cAddWriteReg(Queue, 0x7072, 0x01);
-        Ps4I2cAddWriteReg(Queue, 0x7074, (UCHAR)(Idx4k + 1));
-        Ps4I2cAddWriteReg(Queue, 0x7206, 0x80);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_INFENA, g_Bridge4kInfEnaTable[Idx4k]);
-        if (Idx4k >= 6)
-        {
-            Ps4I2cAddWriteReg(Queue, 0x7070, 0x00);
-            Ps4I2cAddWriteReg(Queue, 0x7071, 0x00);
-        }
-        Ps4I2cAddWriteReg(Queue, PS4_REG_UPDCTRL, 0xFF);
-    }
-    else
-    {
-        Ps4I2cAddWriteReg(Queue, PS4_REG_INFENA, 0x70);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_UPDCTRL, 0xD5);
-    }
-
-    Ps4I2cAddWaitSet(Queue, 0x10F6, 0x80);
-    if (Idx4k >= 6)
-        Ps4I2cAddMaskReg(Queue, 0x7227, Vic, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x7226, 0x00, 0x80);
-    Ps4I2cAddMaskReg(Queue, 0x7228, 0x00, 0xFF);
-    Ps4I2cAddWriteReg(Queue, 0x7204, 0x40);
-    Ps4I2cAddWaitClear(Queue, 0x7204, 0x40);
-    Ps4I2cAddDelayMs(Queue, 10);
-
-    if (Scramble)
-        Ps4I2cAddWriteReg(Queue, 0x10C7, 0x31);
-
-    Ps4I2cAddWriteReg(Queue, PS4_REG_HDCPEN, PS4_HDCPEN_ENC_DIS);
-    if (Scramble)
-    {
-        /* HDMI 2.0 SCDC TMDS_Config (slave 0xA8, reg 0x20): enable scrambling & 1/40 clock ratio */
-        Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDFIFO_START, 0x03);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL0, 0xA8);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL1, 0x20);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL2, 0x00);
-        Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL3, 0x80);
-        Ps4I2cAddWaitClear(Queue, PS4_REG_AKESTA, PS4_AKESTA_BUSY);
-    }
-
-    Ps4I2cAddMaskReg(Queue, 0x1E02, 0x70, 0x70);
-    Ps4I2cAddMaskReg(Queue, 0x1034, 0x02, 0x02);
-    Ps4I2cAddMaskReg(Queue, 0x1E00, 0x01, 0x01);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VMUTECNT, PS4_VMUTECNT_LINEWIDTH_90);
-    Ps4I2cAddDelayMs(Queue, Scramble ? 700 : 500);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_HDCPEN, 0x00);
-
-    return Ps4I2cQueueExec(Queue);
+    return FALSE;
 }
 
 static VOID
-Ps4HdmiLogAudioRegister(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ USHORT Register)
+Ps4HdmiRecordMode(
+    _In_ const PS4_HDMI_MODE *Mode)
 {
+    Ps4HdmiMode = *Mode;
+    Ps4HdmiModeValid = TRUE;
+    Ps4HdmiEverConfigured = TRUE;
+    Ps4HdmiMuted = FALSE;
+}
+
+/* TRUE when the bridge already sends Vic, unmuted, in HDMI mode. */
+static BOOLEAN
+Ps4HdmiLinkSendsVic(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ UCHAR Vic)
+{
+    const PS4_HDMI_UHD_FORMAT *Uhd = Ps4HdmiFindUhdFormat(Vic);
     UCHAR Value;
-    NTSTATUS Status = Ps4I2cReadRegs(Queue, Register, &Value, 1);
 
-    if (NT_SUCCESS(Status))
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: MN864729 HDMI audio register 0x%04X = 0x%02X\n", Register, Value);
-    else
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN864729 HDMI audio register 0x%04X read failed (0x%08lX)\n", Register, Status);
+    if (!NT_SUCCESS(Ps4HdmiRead(Queue, REG_TSYSCTRL, &Value, 1)) ||
+        !(Value & TSYSCTRL_HDMI))
+    {
+        return FALSE;
+    }
+    if (!NT_SUCCESS(Ps4HdmiRead(Queue, REG_VMUTECNT, &Value, 1)) ||
+        (Value & (VMUTE_CC | VMUTE_VIDEO)))
+    {
+        return FALSE;
+    }
+
+    if (Ps4HdmiChipA)
+    {
+        return NT_SUCCESS(Ps4HdmiRead(Queue, REG_A_VIC, &Value, 1)) &&
+               Value == Vic;
+    }
+
+    if (!NT_SUCCESS(Ps4HdmiRead(Queue, REG_B_VIC, &Value, 1)))
+        return FALSE;
+    if (Uhd == NULL || Uhd->HighRate)
+        return Value == Vic;
+
+    /* The AVI InfoFrame carries no VIC for these formats. */
+    return Value == 0 &&
+           NT_SUCCESS(Ps4HdmiRead(Queue, REG_UHD_FORMAT, &Value, 1)) &&
+           Value == Uhd->Format;
 }
 
-static NTSTATUS
-Ps4HdmiProgramMn864729Audio(
-    _Inout_ PPS4_I2C_QUEUE Queue)
-{
-    NTSTATUS Status0;
-    NTSTATUS Status1a;
-    NTSTATUS Status1b;
-    NTSTATUS Status1c;
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, 0x70AA, 0x00);
-    Ps4I2cAddWriteReg(Queue, 0x70AF, 0x07);
-    Ps4I2cAddWriteReg(Queue, 0x70A9, 0x5A);
-    Ps4I2cAddMaskReg(Queue, 0x70AF, 0x06, 0x06);
-    Ps4I2cAddMaskReg(Queue, 0x70AF, 0x02, 0x0F);
-    Ps4I2cAddMaskReg(Queue, 0x70B3, 0x02, 0x0F);
-    Ps4I2cAddMaskReg(Queue, 0x70AE, 0x80, 0xE0);
-    Ps4I2cAddMaskReg(Queue, 0x70AE, 0x01, 0x07);
-    Ps4I2cAddMaskReg(Queue, 0x70AC, 0x01, 0x21);
-    Ps4I2cAddMaskReg(Queue, 0x70AB, 0x80, 0x88);
-    Ps4I2cAddMaskReg(Queue, 0x70A9, 0x01, 0x01);
-    Status0 = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status0))
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN864729 HDMI audio seq 0 failed (0x%08lX)\n", Status0);
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, 0x70B0, 0x01);
-    Ps4I2cAddMaskReg(Queue, 0x70B0, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B1, 0x79, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B2, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B3, 0x02, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B4, 0x0B, 0x0F);
-    Ps4I2cAddMaskReg(Queue, 0x70B5, 0x00, 0xFF);
-    Ps4I2cAddMaskReg(Queue, 0x70B6, 0x00, 0xFF);
-    Ps4I2cAddWriteReg(Queue, 0x10F6, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_UPDCTRL, 0xA2);
-    Ps4I2cAddWaitSet(Queue, 0x10F6, 0xA2);
-    Status1a = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status1a))
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN864729 HDMI audio seq 1a failed (0x%08lX)\n", Status1a);
-        Ps4HdmiLogAudioRegister(Queue, 0x10F6);
-    }
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddMaskReg(Queue, 0x7267, 0x00, 0xFF);
-    Ps4I2cAddWriteReg(Queue, 0x7204, 0x10);
-    Ps4I2cAddWaitClear(Queue, 0x7204, 0x10);
-    Status1b = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status1b))
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN864729 HDMI audio seq 1b failed (0x%08lX)\n", Status1b);
-        Ps4HdmiLogAudioRegister(Queue, 0x7204);
-    }
-
-    /* Attempt the final writes even after a failed queue, but preserve the first error. */
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, 0x10F6, 0xFF);
-    Ps4I2cAddMaskReg(Queue, PS4_REG_INFENA, 0x10, 0x10);
-    Ps4I2cAddWriteReg(Queue, 0x70A8, 0xC0);
-    Status1c = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status1c))
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: MN864729 HDMI audio seq 1c failed (0x%08lX)\n", Status1c);
-
-    if (!NT_SUCCESS(Status0))
-        return Status0;
-    if (!NT_SUCCESS(Status1a))
-        return Status1a;
-    if (!NT_SUCCESS(Status1b))
-        return Status1b;
-    return Status1c;
-}
+/* ---- Video and audio bring-up ------------------------------------------- */
 
 static NTSTATUS
-Ps4HdmiProgramMn864729(
-    _Inout_ PPS4_I2C_QUEUE Queue,
-    _In_ UCHAR Vic,
-    _In_ ULONG PixelClockKhz,
-    _Out_ PBOOLEAN AudioOk)
+Ps4HdmiVideoA(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ UCHAR Vic)
 {
-    NTSTATUS Status = STATUS_UNSUCCESSFUL;
-    ULONG Attempt;
+    PS4_HDMI_SEQUENCE_CONTEXT Context;
+    UCHAR Dp[3];
+    NTSTATUS Status;
 
-    *AudioOk = FALSE;
-
-    for (Attempt = 0; Attempt < PS4_MN864729_ENABLE_ATTEMPTS; Attempt++)
-    {
-        Status = Ps4HdmiProgramMn864729VideoOnce(Queue, Vic, PixelClockKhz);
-        if (NT_SUCCESS(Status))
-            break;
-        if (Status == STATUS_DEVICE_NOT_READY)
-            return Status;
-
-        if (Attempt + 1 < PS4_MN864729_ENABLE_ATTEMPTS)
-            Ps4HdmiDelayMs(PS4_MN864729_RETRY_DELAY_MS);
-    }
-
+    Status = Ps4HdmiRead(Queue, REG_A_DP_STATUS, Dp, sizeof(Dp));
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* Non-fatal audio routing after video link settles */
-    *AudioOk = NT_SUCCESS(Ps4HdmiProgramMn864729Audio(Queue));
+    RtlZeroMemory(&Context, sizeof(Context));
+    Context.Parameters[ParamVic] = Vic;
+    /* Redistribute the DisplayPort lane status over the three registers. */
+    Context.Parameters[ParamDp0] = (UCHAR)(((Dp[0] & 0x04) << 5) |
+                                           ((Dp[0] & 0x03) << 5) |
+                                           (Dp[0] & 0x1F));
+    Context.Parameters[ParamDp1] = (UCHAR)(((Dp[1] & 0x04) << 5) |
+                                           (Dp[1] & 0x7C) |
+                                           ((Dp[0] >> 3) & 0x03));
+    Context.Parameters[ParamDp2] = (UCHAR)(0x80 |
+                                           ((Dp[1] >> 3) & 0x0C) |
+                                           ((Dp[1] >> 3) & 0x03));
+
+    return RUN_SEQUENCE(Queue, Ps4HdmiSeqVideoA, &Context, "video A");
+}
+
+static NTSTATUS
+Ps4HdmiVideoB(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ UCHAR Vic,
+    _In_ ULONG PixelClockKhz)
+{
+    const PS4_HDMI_UHD_FORMAT *Uhd = Ps4HdmiFindUhdFormat(Vic);
+    BOOLEAN Scrambled = PixelClockKhz > SCRAMBLE_PIXEL_CLOCK_KHZ;
+    PS4_HDMI_SEQUENCE_CONTEXT Context;
+    LARGE_INTEGER Delay;
+    NTSTATUS Status;
+    ULONG Attempt;
+
+    RtlZeroMemory(&Context, sizeof(Context));
+    Context.Parameters[ParamVic] = Vic;
+    if (Ps4HdmiGpuId == GPU_ID_PLUS)
+        Context.Parameters[ParamPlusQuirk] = 0x03;
+
+    if (Uhd != NULL)
+    {
+        Context.Conditions |= WHEN_UHD;
+        Context.Parameters[ParamUhdFormat] = Uhd->Format;
+        Context.Parameters[ParamInfoFrames] = Uhd->InfoFrames;
+        if (Uhd->HighRate)
+        {
+            Context.Conditions |= WHEN_HIGH_RATE;
+            Scrambled = TRUE;
+        }
+    }
+    else
+    {
+        Context.Conditions |= WHEN_HD;
+        Context.Parameters[ParamAviVic] = Vic;
+    }
+    Context.Conditions |= Scrambled ? WHEN_SCRAMBLED : WHEN_UNSCRAMBLED;
+
+    for (Attempt = 1; ; Attempt++)
+    {
+        Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqVideoB, &Context, "video B");
+        if (NT_SUCCESS(Status) || ICC_ABSENT(Status) || Attempt == VIDEO_ATTEMPTS_B)
+            return Status;
+
+        Delay.QuadPart = -10000LL * VIDEO_RETRY_DELAY_MS;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+}
+
+/* Every sequence is sent; the first failure is reported. */
+static NTSTATUS
+Ps4HdmiAudio(
+    _Inout_ PS4_HDMI_QUEUE *Queue)
+{
+    NTSTATUS Result;
+    NTSTATUS Status;
+    UCHAR Value;
+
+    if (Ps4HdmiChipA)
+    {
+        Result = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioA0, NULL, "audio A0");
+        Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioA1, NULL, "audio A1");
+        return NT_SUCCESS(Result) ? Status : Result;
+    }
+
+    Result = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioB0, NULL, "audio B0");
+
+    Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioB1a, NULL, "audio B1a");
+    if (!NT_SUCCESS(Status))
+    {
+        if (NT_SUCCESS(Ps4HdmiRead(Queue, REG_B_UPDATE_STATUS, &Value, 1)))
+            Ps4GpuLog(Ps4GpuLogError, "HDMI: update status %02x\n", Value);
+        if (NT_SUCCESS(Result))
+            Result = Status;
+    }
+
+    Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioB1b, NULL, "audio B1b");
+    if (!NT_SUCCESS(Status))
+    {
+        if (NT_SUCCESS(Ps4HdmiRead(Queue, REG_PKT_BUSY, &Value, 1)))
+            Ps4GpuLog(Ps4GpuLogError, "HDMI: packet status %02x\n", Value);
+        if (NT_SUCCESS(Result))
+            Result = Status;
+    }
+
+    Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqAudioB1c, NULL, "audio B1c");
+    return NT_SUCCESS(Result) ? Status : Result;
+}
+
+/* ---- EDID --------------------------------------------------------------- */
+
+static NTSTATUS
+Ps4HdmiReadEdidBlock(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _In_ USHORT FirstAddress,
+    _Out_writes_bytes_(EDID_BLOCK_SIZE) PUCHAR Block)
+{
+    USHORT Address = FirstAddress;
+    NTSTATUS Status;
+    ULONG Offset;
+
+    for (Offset = 0; Offset < EDID_BLOCK_SIZE; Offset += EDID_READ_SIZE)
+    {
+        Status = Ps4HdmiRead(Queue, Address, &Block[Offset], EDID_READ_SIZE);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Address = REG_EDID_FIFO_NEXT;
+    }
     return STATUS_SUCCESS;
 }
 
+static BOOLEAN
+Ps4HdmiEdidChecksumValid(
+    _In_reads_bytes_(EDID_BLOCK_SIZE) const UCHAR *Block)
+{
+    UCHAR Sum = 0;
+    ULONG Index;
+
+    for (Index = 0; Index < EDID_BLOCK_SIZE; Index++)
+        Sum = (UCHAR)(Sum + Block[Index]);
+    return Sum == 0;
+}
+
+static BOOLEAN
+Ps4HdmiEdidHeaderValid(
+    _In_reads_bytes_(EDID_BLOCK_SIZE) const UCHAR *Block)
+{
+    ULONG Index;
+
+    for (Index = 1; Index < 7; Index++)
+    {
+        if (Block[Index] != 0xFF)
+            return FALSE;
+    }
+    return Block[0] == 0 && Block[7] == 0;
+}
+
+/* Use one 18-byte descriptor as preferred timing if it is a usable one. */
+static BOOLEAN
+Ps4HdmiParseDetailedTiming(
+    _Inout_ PPS4_HDMI_STATE State,
+    _In_reads_bytes_(EDID_DESCRIPTOR_SIZE) const UCHAR *Timing)
+{
+    ULONG Clock10Khz = Timing[0] | ((ULONG)Timing[1] << 8);
+    ULONG Width = Timing[2] | ((ULONG)(Timing[4] & 0xF0) << 4);
+    ULONG HTotal = Width + (Timing[3] | ((ULONG)(Timing[4] & 0x0F) << 8));
+    ULONG Height = Timing[5] | ((ULONG)(Timing[7] & 0xF0) << 4);
+    ULONG VTotal = Height + (Timing[6] | ((ULONG)(Timing[7] & 0x0F) << 8));
+    ULONG Total = HTotal * VTotal;      /* below 2^26 */
+    ULONG RefreshHz;
+
+    if (Clock10Khz == 0 || Width < 320 || Height < 200 || Total == 0)
+        return FALSE;
+
+    RefreshHz = (Clock10Khz * 10000 + Total / 2) / Total;
+    if (RefreshHz == 0 || RefreshHz > 240)
+        RefreshHz = 60;
+
+    State->PreferredWidth = Width;
+    State->PreferredHeight = (Timing[17] & 0x80) ? Height * 2 : Height;
+    State->PreferredRefreshHz = RefreshHz;
+    State->PreferredPixelClockKhz = Clock10Khz * 10;
+    return TRUE;
+}
+
+static VOID
+Ps4HdmiFindPreferredTiming(
+    _Inout_ PPS4_HDMI_STATE State)
+{
+    ULONG Index;
+
+    State->PreferredWidth = 0;
+    State->PreferredHeight = 0;
+    State->PreferredRefreshHz = 0;
+    State->PreferredPixelClockKhz = 0;
+
+    for (Index = 0; Index < EDID_DESCRIPTOR_COUNT; Index++)
+    {
+        if (Ps4HdmiParseDetailedTiming(
+                State,
+                &State->Edid[EDID_FIRST_DESCRIPTOR + Index * EDID_DESCRIPTOR_SIZE]))
+        {
+            return;
+        }
+    }
+}
+
 /*
- * Public API
+ * The firmware left a working picture: starting an EDID transfer now would
+ * break its HDCP state, so only a stale mute is removed.
  */
+static NTSTATUS
+Ps4HdmiKeepLiveLink(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _Inout_ PPS4_HDMI_STATE State,
+    _In_ UCHAR Mute)
+{
+    NTSTATUS Status;
+
+    if (Mute & VMUTE_CC)
+    {
+        Status = Ps4HdmiWrite(Queue, REG_VMUTECNT, VMUTE_OFF);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Status = Ps4HdmiRead(Queue, REG_VMUTECNT, &Mute, 1);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (Mute & (VMUTE_CC | VMUTE_VIDEO))
+        {
+            Ps4GpuLog(Ps4GpuLogError, "HDMI: mute %02x does not clear\n", Mute);
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+
+    State->EdidValid = FALSE;
+    State->EdidLength = 0;
+    State->LiveLinkPreserved = TRUE;
+    Ps4GpuLog(Ps4GpuLogBoot, "HDMI: firmware link preserved, EDID not read\n");
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+Ps4HdmiProbe(
+    _Inout_ PS4_HDMI_QUEUE *Queue,
+    _Inout_ PPS4_HDMI_STATE State)
+{
+    UCHAR Block[EDID_BLOCK_SIZE];
+    UCHAR System;
+    UCHAR Mute;
+    NTSTATUS Status;
+
+    Status = Ps4HdmiRead(Queue, REG_TSYSCTRL, &System, 1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    State->BridgeReady = TRUE;
+
+    if (NT_SUCCESS(Ps4HdmiRead(Queue, REG_VMUTECNT, &Mute, 1)) &&
+        (System & TSYSCTRL_HDMI) &&
+        !(Mute & VMUTE_LINK_MODE))
+    {
+        return Ps4HdmiKeepLiveLink(Queue, State, Mute);
+    }
+
+    Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqEdidStart, NULL, "EDID start");
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = Ps4HdmiReadEdidBlock(Queue, REG_EDID_FIFO_FIRST, Block);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!Ps4HdmiEdidHeaderValid(Block) || !Ps4HdmiEdidChecksumValid(Block))
+    {
+        State->EdidValid = FALSE;
+        State->EdidLength = 0;
+        Ps4GpuLog(Ps4GpuLogError, "HDMI: EDID block 0 is invalid\n");
+        return STATUS_DATA_ERROR;
+    }
+
+    RtlZeroMemory(State->Edid, sizeof(State->Edid));
+    RtlCopyMemory(State->Edid, Block, EDID_BLOCK_SIZE);
+    State->EdidLength = EDID_BLOCK_SIZE;
+
+    if (State->Edid[EDID_EXTENSION_COUNT] != 0 &&
+        NT_SUCCESS(Ps4HdmiReadEdidBlock(Queue, REG_EDID_FIFO_NEXT, Block)) &&
+        Ps4HdmiEdidChecksumValid(Block))
+    {
+        RtlCopyMemory(&State->Edid[EDID_BLOCK_SIZE], Block, EDID_BLOCK_SIZE);
+        State->EdidLength = 2 * EDID_BLOCK_SIZE;
+    }
+
+    (VOID)Ps4HdmiWrite(Queue, REG_HDCPEN, 0x00);
+
+    Ps4HdmiFindPreferredTiming(State);
+    State->EdidValid = TRUE;
+    Ps4GpuLog(Ps4GpuLogBoot,
+              "HDMI: EDID %lu bytes, preferred %lux%lu@%lu, %lu kHz\n",
+              State->EdidLength,
+              State->PreferredWidth,
+              State->PreferredHeight,
+              State->PreferredRefreshHz,
+              State->PreferredPixelClockKhz);
+    return STATUS_SUCCESS;
+}
+
+/* ---- Public functions --------------------------------------------------- */
+
+/* Checks shared by the entry points: required pointer first, then the IRQL. */
+static NTSTATUS
+Ps4HdmiCheckCall(
+    _In_opt_ const VOID *RequiredPointer)
+{
+    if (RequiredPointer == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_LEVEL;
+    return STATUS_SUCCESS;
+}
 
 VOID
 Ps4HdmiInit(
     _Out_ PPS4_HDMI_STATE State)
 {
-    if (!State)
+    if (State == NULL)
         return;
 
     RtlZeroMemory(State, sizeof(*State));
-    g_IccUnavailableLogged = FALSE;
+    Ps4HdmiAbsentLogged = FALSE;
 }
 
 NTSTATUS
 Ps4HdmiQueryConnection(
     _Out_ PBOOLEAN Connected)
 {
-    PPS4_I2C_QUEUE Queue;
+    PS4_HDMI_QUEUE *Queue;
     UCHAR Value;
     NTSTATUS Status;
 
-    if (!Connected)
-        return STATUS_INVALID_PARAMETER;
+    Status = Ps4HdmiCheckCall(Connected);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
-
-    Queue = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
-    if (!Queue)
+    Queue = Ps4HdmiQueueAllocate();
+    if (Queue == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    Status = Ps4I2cReadRegsEx(Queue, PS4_REG_TMONREG, &Value, 1, FALSE);
-    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
+    Queue->Quiet = TRUE;
+    Status = Ps4HdmiRead(Queue, REG_HOTPLUG, &Value, 1);
     if (NT_SUCCESS(Status))
-        *Connected = (Value & PS4_TMONREG_HPD) != 0;
+        *Connected = (Value & HOTPLUG_LEVEL) != 0;
 
+    Ps4HdmiQueueFree(Queue);
     return Status;
 }
 
@@ -1327,209 +1368,24 @@ NTSTATUS
 Ps4HdmiProbeAndReadEdid(
     _Inout_ PPS4_HDMI_STATE State)
 {
-    PPS4_I2C_QUEUE Queue;
-    UCHAR SysCtrl = 0;
-    UCHAR Block0[PS4_EDID_BLOCK_SIZE];
-    UCHAR Block1[PS4_EDID_BLOCK_SIZE];
-    ULONG Chunk;
-    ULONG EdidLen;
+    PS4_HDMI_QUEUE *Queue;
     NTSTATUS Status;
 
-    if (!State)
-        return STATUS_INVALID_PARAMETER;
-
-    if (State->LiveLinkPreserved)
+    if (State != NULL && State->LiveLinkPreserved)
         return STATUS_SUCCESS;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
+    Status = Ps4HdmiCheckCall(State);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    Ps4HdmiEnsureDetected();
-
-    Queue = (PPS4_I2C_QUEUE)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
-    if (!Queue)
+    Queue = Ps4HdmiQueueAllocate();
+    if (Queue == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    /* Step 1: Safe read-only probe of TSYSCTRL/VMUTECNT without disturbing live UEFI HDMI link */
-    Status = Ps4I2cReadRegs(Queue, PS4_REG_TSYSCTRL, &SysCtrl, 1);
-    if (!NT_SUCCESS(Status))
-    {
-        if (Status == STATUS_DEVICE_NOT_READY)
-            Ps4HdmiLogIccUnavailableOnce("Ps4HdmiProbeAndReadEdid");
-        goto Cleanup;
-    }
+    Ps4HdmiDetectConsole();
+    Status = Ps4HdmiProbe(Queue, State);
 
-    State->BridgeReady = TRUE;
-
-    {
-        UCHAR MuteCtrl = 0xFF;
-        NTSTATUS MuteStatus = Ps4I2cReadRegs(Queue, PS4_REG_VMUTECNT, &MuteCtrl, 1);
-
-        /*
-         * CRITICAL: Writing AKESRST (0x7A88) = 0xFF to fetch EDID resets the
-         * MN864729/MN86471A AKE/HDCP block mid-stream. On a live UEFI-trained
-         * HDMI link (TSYSCTRL HDMI=1, VMUTECNT unmuted), doing so without a
-         * full DP link retrain + bridge re-enable causes HDCP/TMDS desync
-         * (black screen with periodic white-noise flashes). Preserve the live
-         * link untouched and leave mode selection on the active DCE8 geometry.
-         */
-        if ((SysCtrl & PS4_TSYSCTRL_HDMI) != 0 &&
-            NT_SUCCESS(MuteStatus) &&
-            (MuteCtrl & 0x0F) == 0)
-        {
-            if ((MuteCtrl & PS4_VMUTECNT_CCVMUTE) != 0)
-            {
-                UCHAR Unmuted = 0xFF;
-
-                Ps4GpuLog(Ps4GpuLogBoot,
-                          "ps4gpu: HDMI live link has stale CCVMUTE "
-                          "(VMUTECNT=0x%02X); clearing without AKESRST\n",
-                          MuteCtrl);
-                Ps4I2cQueueInit(Queue, 4);
-                Ps4I2cAddWriteReg(Queue,
-                                  PS4_REG_VMUTECNT,
-                                  PS4_VMUTECNT_LINEWIDTH_90);
-                Status = Ps4I2cQueueExec(Queue);
-                if (!NT_SUCCESS(Status))
-                {
-                    Ps4GpuLog(Ps4GpuLogError,
-                              "ps4gpu: HDMI CCVMUTE clear failed "
-                              "(0x%08lX)\n",
-                              Status);
-                    goto Cleanup;
-                }
-                Status = Ps4I2cReadRegs(Queue,
-                                        PS4_REG_VMUTECNT,
-                                        &Unmuted,
-                                        1);
-                if (!NT_SUCCESS(Status) ||
-                    (Unmuted & (PS4_VMUTECNT_MUTE_MASK |
-                                PS4_VMUTECNT_CCVMUTE)) != 0)
-                {
-                    Ps4GpuLog(Ps4GpuLogError,
-                              "ps4gpu: HDMI CCVMUTE clear unconfirmed "
-                              "(status=0x%08lX VMUTECNT=0x%02X)\n",
-                              Status,
-                              Unmuted);
-                    if (NT_SUCCESS(Status))
-                        Status = STATUS_DEVICE_NOT_READY;
-                    goto Cleanup;
-                }
-                MuteCtrl = Unmuted;
-                Ps4GpuLog(Ps4GpuLogBoot,
-                          "ps4gpu: HDMI live link unmuted "
-                          "(VMUTECNT=0x%02X)\n",
-                          MuteCtrl);
-            }
-            Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI bridge live (TSYSCTRL=0x%02X VMUTECNT=0x%02X); "
-                     "preserving UEFI HDMI link (skipping AKESRST EDID reset)\n",
-                     SysCtrl, MuteCtrl);
-            State->EdidValid = FALSE;
-            State->EdidLength = 0;
-            State->LiveLinkPreserved = TRUE;
-            Status = STATUS_SUCCESS;
-            goto Cleanup;
-        }
-    }
-
-    /* Step 2: Kick DDC/EDID engine for E-DDC segment 0 (256 bytes = blocks 0 and 1) */
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_AKESRST, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL3, 0x88);
-    Ps4I2cAddWaitSet(Queue, PS4_REG_AKESTA, PS4_AKESTA_READY_MASK);
-    Ps4I2cAddWaitClear(Queue, PS4_REG_AKESTA, PS4_AKESTA_BUSY);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL4, 0x0A);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL0, 0x00);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL1, 0x00);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL2, 0xFF);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_EDIDCTRL3, 0x82);
-    Ps4I2cAddWaitSet(Queue, PS4_REG_AKESTA, PS4_AKESTA_READY_MASK);
-    Ps4I2cAddWaitClear(Queue, PS4_REG_AKESTA, PS4_AKESTA_BUSY);
-
-    Status = Ps4I2cQueueExec(Queue);
-    if (!NT_SUCCESS(Status))
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI DDC EDID fetch failed (0x%08lX)\n", Status);
-        goto Cleanup;
-    }
-
-    /* Read base EDID block 0 (128 bytes) in 8-byte FIFO stream chunks */
-    for (Chunk = 0; Chunk < PS4_EDID_CHUNKS_PER_BLOCK; Chunk++)
-    {
-        USHORT FifoAddr = (Chunk == 0) ? PS4_REG_EDIDFIFO_START : PS4_REG_EDIDFIFO_CONT;
-
-        Status = Ps4I2cReadRegs(Queue,
-                                FifoAddr,
-                                Block0 + (Chunk * PS4_EDID_FIFO_CHUNK_SIZE),
-                                (UCHAR)PS4_EDID_FIFO_CHUNK_SIZE);
-        if (!NT_SUCCESS(Status))
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI EDID block 0 read failed at chunk %lu (0x%08lX)\n", Chunk, Status);
-            goto Cleanup;
-        }
-    }
-
-    if (!Ps4HdmiValidateEdidMagic(Block0) || !Ps4HdmiValidateEdidChecksum(Block0))
-    {
-        State->EdidValid = FALSE;
-        State->EdidLength = 0;
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI EDID block 0 invalid (hdr=%02X %02X %02X %02X)\n",
-                Block0[0], Block0[1], Block0[2], Block0[3]);
-        Status = STATUS_DATA_ERROR;
-        goto Cleanup;
-    }
-
-    RtlCopyMemory(State->Edid, Block0, PS4_EDID_BLOCK_SIZE);
-    EdidLen = PS4_EDID_BLOCK_SIZE;
-
-    /* Read CEA extension block 1 if advertised by base block byte 126 */
-    if (Block0[126] >= 1)
-    {
-        BOOLEAN Block1Ok = TRUE;
-
-        for (Chunk = 0; Chunk < PS4_EDID_CHUNKS_PER_BLOCK; Chunk++)
-        {
-            Status = Ps4I2cReadRegs(Queue,
-                                    PS4_REG_EDIDFIFO_CONT,
-                                    Block1 + (Chunk * PS4_EDID_FIFO_CHUNK_SIZE),
-                                    (UCHAR)PS4_EDID_FIFO_CHUNK_SIZE);
-            if (!NT_SUCCESS(Status))
-            {
-                Block1Ok = FALSE;
-                break;
-            }
-        }
-
-        if (Block1Ok && Ps4HdmiValidateEdidChecksum(Block1))
-        {
-            RtlCopyMemory(State->Edid + PS4_EDID_BLOCK_SIZE, Block1, PS4_EDID_BLOCK_SIZE);
-            EdidLen = PS4_HDMI_MAX_EDID_SIZE;
-        }
-    }
-
-    /* Keep HDCP disabled after AKESRST soft reset */
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_HDCPEN, 0x00);
-    (VOID)Ps4I2cQueueExec(Queue);
-
-    Ps4HdmiParsePreferredEdidTiming(State->Edid,
-                                    &State->PreferredWidth,
-                                    &State->PreferredHeight,
-                                    &State->PreferredRefreshHz,
-                                    &State->PreferredPixelClockKhz);
-    State->EdidLength = EdidLen;
-    State->EdidValid = TRUE;
-
-    Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI EDID %lu bytes, preferred %lux%lu@%luHz\n",
-            State->EdidLength,
-            State->PreferredWidth,
-            State->PreferredHeight,
-            State->PreferredRefreshHz);
-
-    Status = STATUS_SUCCESS;
-
-Cleanup:
-    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
+    Ps4HdmiQueueFree(Queue);
     return Status;
 }
 
@@ -1540,27 +1396,23 @@ Ps4HdmiGetEdid(
     _In_ ULONG BufferSize,
     _Out_ PULONG BytesCopied)
 {
-    ULONG ToCopy;
+    ULONG Length;
 
-    if (!BytesCopied)
+    if (BytesCopied == NULL)
         return STATUS_INVALID_PARAMETER;
-
     *BytesCopied = 0;
-
-    if (!State || (BufferSize > 0 && !Buffer))
+    if (State == NULL || (Buffer == NULL && BufferSize > 0))
         return STATUS_INVALID_PARAMETER;
 
     if (!State->EdidValid && !State->LiveLinkPreserved)
         (VOID)Ps4HdmiProbeAndReadEdid(State);
-
-    if (!State->EdidValid || State->EdidLength == 0)
+    if (!State->EdidValid)
         return STATUS_DEVICE_NOT_READY;
 
-    ToCopy = min(BufferSize, State->EdidLength);
-    if (ToCopy > 0)
-        RtlCopyMemory(Buffer, State->Edid, ToCopy);
-
-    *BytesCopied = ToCopy;
+    Length = State->EdidLength < BufferSize ? State->EdidLength : BufferSize;
+    if (Length != 0)
+        RtlCopyMemory(Buffer, State->Edid, Length);
+    *BytesCopied = Length;
     return STATUS_SUCCESS;
 }
 
@@ -1573,130 +1425,85 @@ Ps4HdmiConfigureMode(
     _In_ ULONG PixelClockKhz,
     _In_ UCHAR Vic)
 {
-    PPS4_I2C_QUEUE Queue;
+    PS4_HDMI_QUEUE *Queue;
+    PS4_HDMI_MODE Mode;
     UCHAR EffectiveVic;
-    UCHAR SysCtrl = 0;
+    UCHAR Value;
     NTSTATUS Status;
 
-    if (!State)
+    Status = Ps4HdmiCheckCall(State);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Ps4HdmiDetectConsole();
+
+    EffectiveVic = Vic;
+    if (Vic == 0)
+        EffectiveVic = Ps4HdmiInferVic(Width, Height, RefreshHz);
+    else if (!Ps4HdmiVicMatchesMode(Vic, Width, Height, RefreshHz))
         return STATUS_INVALID_PARAMETER;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
-
-    Ps4HdmiEnsureDetected();
-
-    EffectiveVic = Vic ? Vic : Ps4HdmiInferVic(Width, Height, RefreshHz);
-    if (Vic != 0 && !Ps4HdmiVicMatchesMode(Vic, Width, Height, RefreshHz))
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI VIC %u does not match mode %lux%lu@%luHz\n",
-                  Vic, Width, Height, RefreshHz);
-        return STATUS_INVALID_PARAMETER;
-    }
     if (EffectiveVic == 0 || !Ps4HdmiIsModeAllowed(EffectiveVic, PixelClockKhz))
-    {
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI mode %lux%lu@%luHz (%lu kHz, VIC %u) unsupported by bridge\n",
-                Width, Height, RefreshHz, PixelClockKhz, EffectiveVic);
         return STATUS_NOT_SUPPORTED;
-    }
 
-    /* Fast path: identical mode already configured by this driver */
-    if (g_ModeConfigured &&
-        g_ActiveWidth == Width &&
-        g_ActiveHeight == Height &&
-        g_ActiveRefreshHz == RefreshHz &&
-        (PixelClockKhz == 0 || g_ActivePixelClockKhz == PixelClockKhz) &&
-        g_ActiveVic == EffectiveVic)
+    if (Ps4HdmiModeValid &&
+        Ps4HdmiMode.Width == Width &&
+        Ps4HdmiMode.Height == Height &&
+        Ps4HdmiMode.RefreshHz == RefreshHz &&
+        Ps4HdmiMode.Vic == EffectiveVic &&
+        (PixelClockKhz == 0 || Ps4HdmiMode.PixelClockKhz == PixelClockKhz))
     {
-        if (g_AvMuted)
-            return Ps4HdmiSetAvMute(State, FALSE);
-        return STATUS_SUCCESS;
+        return Ps4HdmiMuted ? Ps4HdmiSetAvMute(State, FALSE) : STATUS_SUCCESS;
     }
 
-    Queue = (PPS4_I2C_QUEUE)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
-    if (!Queue)
+    Mode.Width = Width;
+    Mode.Height = Height;
+    Mode.RefreshHz = RefreshHz;
+    Mode.PixelClockKhz = PixelClockKhz;
+    Mode.Vic = EffectiveVic;
+
+    Queue = Ps4HdmiQueueAllocate();
+    if (Queue == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    /* Probe bridge reachability first; graceful no-op if \Device\Ps4Icc isn't up yet */
-    Status = Ps4I2cReadRegs(Queue, PS4_REG_TSYSCTRL, &SysCtrl, 1);
-    if (Status == STATUS_DEVICE_NOT_READY)
-    {
-        Ps4HdmiLogIccUnavailableOnce("Ps4HdmiConfigureMode");
-        Status = STATUS_SUCCESS;
-        goto Cleanup;
-    }
+    Status = Ps4HdmiRead(Queue, REG_TSYSCTRL, &Value, 1);
     if (!NT_SUCCESS(Status))
-        goto Cleanup;
-
+        goto Exit;
     State->BridgeReady = TRUE;
 
-    /* Preserve live HDMI link if bridge is already active at this exact VIC */
-    if (!g_ModeConfigured && Ps4HdmiIsLiveLinkMatching(Queue, EffectiveVic))
+    if (!Ps4HdmiEverConfigured && Ps4HdmiLinkSendsVic(Queue, EffectiveVic))
     {
-        g_ModeConfigured = TRUE;
-        g_AvMuted = FALSE;
-        g_ActiveWidth = Width;
-        g_ActiveHeight = Height;
-        g_ActiveRefreshHz = RefreshHz;
-        g_ActivePixelClockKhz = PixelClockKhz;
-        g_ActiveVic = EffectiveVic;
-
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI link already active at %lux%lu@%luHz (VIC %u), preserving\n",
-                Width, Height, RefreshHz, EffectiveVic);
-        Status = STATUS_SUCCESS;
-        goto Cleanup;
+        Ps4HdmiRecordMode(&Mode);
+        Ps4GpuLog(Ps4GpuLogBoot, "HDMI: firmware mode kept, VIC %u\n", EffectiveVic);
+        goto Exit;
     }
 
     State->AudioConfigured = FALSE;
-    Status = Ps4HdmiPreEnable(Queue);
+    Status = RUN_SEQUENCE(Queue, Ps4HdmiSeqPrepare, NULL, "prepare");
     if (!NT_SUCCESS(Status))
-    {
-        if (Status == STATUS_DEVICE_NOT_READY)
-        {
-            Ps4HdmiLogIccUnavailableOnce("Ps4HdmiConfigureMode");
-            Status = STATUS_SUCCESS;
-        }
-        goto Cleanup;
-    }
+        goto Exit;
 
-    BOOLEAN AudioOk = FALSE;
+    /* From here on the bridge no longer sends the previous mode. */
+    Ps4HdmiModeValid = FALSE;
 
-    if (g_BridgeVariant == PS4_BRIDGE_MN86471A)
-        Status = Ps4HdmiProgramMn86471a(Queue, EffectiveVic, &AudioOk);
+    if (Ps4HdmiChipA)
+        Status = Ps4HdmiVideoA(Queue, EffectiveVic);
     else
-        Status = Ps4HdmiProgramMn864729(Queue, EffectiveVic, PixelClockKhz, &AudioOk);
+        Status = Ps4HdmiVideoB(Queue, EffectiveVic, PixelClockKhz);
+    if (!NT_SUCCESS(Status))
+        goto Exit;
 
-    if (Status == STATUS_DEVICE_NOT_READY)
-    {
-        Ps4HdmiLogIccUnavailableOnce("Ps4HdmiConfigureMode");
-        Status = STATUS_SUCCESS;
-        goto Cleanup;
-    }
+    State->AudioConfigured = NT_SUCCESS(Ps4HdmiAudio(Queue));
+    Ps4HdmiRecordMode(&Mode);
+    Ps4GpuLog(Ps4GpuLogBoot,
+              "HDMI: %lux%lu@%lu configured, VIC %u, %lu kHz, audio %s\n",
+              Width, Height, RefreshHz, EffectiveVic, PixelClockKhz,
+              State->AudioConfigured ? "on" : "off");
 
-    if (NT_SUCCESS(Status))
-    {
-        g_ModeConfigured = TRUE;
-        g_AvMuted = FALSE;
-        g_ActiveWidth = Width;
-        g_ActiveHeight = Height;
-        g_ActiveRefreshHz = RefreshHz;
-        g_ActivePixelClockKhz = PixelClockKhz;
-        g_ActiveVic = EffectiveVic;
-        State->AudioConfigured = AudioOk;
-
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI configured %lux%lu@%luHz (VIC %u, %s)\n",
-                Width, Height, RefreshHz, EffectiveVic,
-                (g_BridgeVariant == PS4_BRIDGE_MN86471A) ? "MN86471A" : "MN864729");
-    }
-    else
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: HDMI mode configure failed for VIC %u (0x%08lX)\n",
-                EffectiveVic, Status);
-    }
-
-Cleanup:
-    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
-    return Status;
+Exit:
+    Ps4HdmiQueueFree(Queue);
+    /* Without the ICC there is no bridge to program; that is not an error. */
+    return ICC_ABSENT(Status) ? STATUS_SUCCESS : Status;
 }
 
 NTSTATUS
@@ -1704,39 +1511,29 @@ Ps4HdmiSetAvMute(
     _Inout_ PPS4_HDMI_STATE State,
     _In_ BOOLEAN Mute)
 {
-    PPS4_I2C_QUEUE Queue;
-    UCHAR MuteReg;
+    PS4_HDMI_QUEUE *Queue;
     NTSTATUS Status;
 
-    if (!State)
-        return STATUS_INVALID_PARAMETER;
+    Status = Ps4HdmiCheckCall(State);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
-
-    Queue = (PPS4_I2C_QUEUE)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
-    if (!Queue)
+    Queue = Ps4HdmiQueueAllocate();
+    if (Queue == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    MuteReg = Mute ? (PS4_VMUTECNT_LINEWIDTH_90 | PS4_VMUTECNT_MUTE_NORMAL)
-                   : PS4_VMUTECNT_LINEWIDTH_90;
-
-    Ps4I2cQueueInit(Queue, 4);
-    Ps4I2cAddWriteReg(Queue, PS4_REG_VMUTECNT, MuteReg);
-    Status = Ps4I2cQueueExec(Queue);
-
-    if (Status == STATUS_DEVICE_NOT_READY)
-    {
-        Ps4HdmiLogIccUnavailableOnce("Ps4HdmiSetAvMute");
-        Status = STATUS_SUCCESS;
-    }
-    else if (NT_SUCCESS(Status))
+    Status = Ps4HdmiWrite(Queue, REG_VMUTECNT, Mute ? VMUTE_ON : VMUTE_OFF);
+    if (NT_SUCCESS(Status))
     {
         State->BridgeReady = TRUE;
-        g_AvMuted = Mute;
+        Ps4HdmiMuted = Mute != FALSE;
+    }
+    else if (ICC_ABSENT(Status))
+    {
+        Status = STATUS_SUCCESS;
     }
 
-    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
+    Ps4HdmiQueueFree(Queue);
     return Status;
 }
 
@@ -1744,63 +1541,33 @@ NTSTATUS
 Ps4HdmiConfigureAudio(
     _Inout_ PPS4_HDMI_STATE State)
 {
-    PPS4_I2C_QUEUE Queue;
-    UCHAR SysCtrl = 0;
+    PS4_HDMI_QUEUE *Queue;
+    UCHAR Value;
     NTSTATUS Status;
 
-    if (!State)
-        return STATUS_INVALID_PARAMETER;
+    Status = Ps4HdmiCheckCall(State);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return STATUS_INVALID_LEVEL;
-
-    State->AudioConfigured = FALSE;
-    Ps4HdmiEnsureDetected();
-
-    Queue = (PPS4_I2C_QUEUE)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Queue), PS4_HDMI_POOL_TAG);
-    if (!Queue)
+    Queue = Ps4HdmiQueueAllocate();
+    if (Queue == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    /* Probe bridge reachability first; never disturb video/HDCP/AKESRST. */
-    Status = Ps4I2cReadRegs(Queue, PS4_REG_TSYSCTRL, &SysCtrl, 1);
-    if (Status == STATUS_DEVICE_NOT_READY)
-    {
-        Ps4HdmiLogIccUnavailableOnce("Ps4HdmiConfigureAudio");
-        goto Cleanup;
-    }
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
+    State->AudioConfigured = FALSE;
+    Ps4HdmiDetectConsole();
 
-    State->BridgeReady = TRUE;
-
-    if ((SysCtrl & PS4_TSYSCTRL_HDMI) == 0)
-    {
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: HDMI bridge not in HDMI mode (TSYSCTRL=0x%02X); skipping bridge audio init\n",
-                  SysCtrl);
-        Status = STATUS_DEVICE_NOT_READY;
-        goto Cleanup;
-    }
-
-    if (g_BridgeVariant == PS4_BRIDGE_MN86471A)
-        Status = Ps4HdmiProgramMn86471aAudio(Queue);
-    else
-        Status = Ps4HdmiProgramMn864729Audio(Queue);
-
+    Status = Ps4HdmiRead(Queue, REG_TSYSCTRL, &Value, 1);
     if (NT_SUCCESS(Status))
     {
+        State->BridgeReady = TRUE;
+        if (Value & TSYSCTRL_HDMI)
+            Status = Ps4HdmiAudio(Queue);
+        else
+            Status = STATUS_DEVICE_NOT_READY;
+    }
+    if (NT_SUCCESS(Status))
         State->AudioConfigured = TRUE;
-        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: %s HDMI audio routing enabled (TSYSCTRL=0x%02X)\n",
-                  (g_BridgeVariant == PS4_BRIDGE_MN86471A) ? "MN86471A" : "MN864729",
-                  SysCtrl);
-    }
-    else
-    {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: %s HDMI audio routing failed (0x%08lX, TSYSCTRL=0x%02X)\n",
-                  (g_BridgeVariant == PS4_BRIDGE_MN86471A) ? "MN86471A" : "MN864729",
-                  Status, SysCtrl);
-    }
 
-Cleanup:
-    ExFreePoolWithTag(Queue, PS4_HDMI_POOL_TAG);
+    Ps4HdmiQueueFree(Queue);
     return Status;
 }

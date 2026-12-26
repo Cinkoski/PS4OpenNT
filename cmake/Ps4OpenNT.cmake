@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 include_guard(GLOBAL)
 
 if(NOT DEFINED LIBERNT_SDK_ROOT)
@@ -7,6 +8,16 @@ endif()
 find_package(LiberNTSdk CONFIG REQUIRED
     PATHS "${LIBERNT_SDK_ROOT}/cmake"
     NO_DEFAULT_PATH)
+
+# Sources disable debug output with an empty "#define NDEBUG", so give CMake's
+# command-line definition the same empty value to avoid a redefinition.
+foreach(_ps4_language IN ITEMS C CXX)
+    foreach(_ps4_config IN ITEMS RELEASE RELWITHDEBINFO MINSIZEREL)
+        string(REGEX REPLACE "-DNDEBUG( |$)" "-DNDEBUG=\\1"
+            CMAKE_${_ps4_language}_FLAGS_${_ps4_config}
+            "${CMAKE_${_ps4_language}_FLAGS_${_ps4_config}}")
+    endforeach()
+endforeach()
 
 function(ps4_link_sdk _target)
     cmake_parse_arguments(_sdk "" "" "IMPORTS;STATIC;LOCAL" ${ARGN})
@@ -87,7 +98,9 @@ function(_ps4_configure_target _target _kind)
         -Werror
         -Wall
         -Wpointer-arith
-        -Wno-error=#pragma-messages
+        "-Wno-error=#pragma-messages"
+        # The pinned LiberNT headers use anonymous tagged structs throughout.
+        -Wno-microsoft-anon-tag
         -Wno-unused-variable
         -Wno-unused-but-set-variable)
     if(_kind STREQUAL "kernel")

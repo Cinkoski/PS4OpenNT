@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # check-bzimage.sh IMAGE [ELF] - sanity-check a bzImage the way ps4-kexec reads it.
 set -euo pipefail
 img=$1 elf=${2:-}

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Remove patches for materialized modules and excluded UI subsystems."""
 
 from __future__ import annotations

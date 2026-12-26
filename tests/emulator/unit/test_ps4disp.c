@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: ps4/disp/dce8.c ps4/disp/gpu.c ps4/disp/util.c ps4/disp/bridge.c ps4/disp/icc_i2c.c -Wl,--wrap=d_pci_rd -Wl,--wrap=d_pci_wr
 /*
  * Host unit tests for PS4 DCE8 multi-pipe blender / secondary-pipe cleanup,

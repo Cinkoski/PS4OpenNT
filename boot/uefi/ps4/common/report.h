@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * report.h - plain-text results for the PS4 test payloads (UART/screen via
  * dlog): one line per check, a SUMMARY block and an idle loop that repeats

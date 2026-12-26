@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gop.c - EFI_GRAPHICS_OUTPUT_PROTOCOL over a linear 32 bpp framebuffer.
  *

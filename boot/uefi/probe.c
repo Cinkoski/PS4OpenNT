@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * probe.c - one-shot report of the legacy timer hardware an NT HAL relies on
  * (CMOS RTC, ACPI PM timer, PIT, local APIC timer features), printed before

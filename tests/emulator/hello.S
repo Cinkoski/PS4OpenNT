@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * hello.S - minimal "bzImage" used only to validate ps4sim.
  *

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
 /* Kernel-only contract between the PS4 reboot path, dxgkrnl and ps4gpu. */

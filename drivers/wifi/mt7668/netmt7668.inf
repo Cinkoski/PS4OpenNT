@@ -41,6 +41,12 @@ CopyFiles       = mt7668.CopyFiles
 [mt7668.ndi.Services]
 AddService = mt7668, 2, mt7668.Service, mt7668.EventLog
 
+[DefaultInstall.NTamd64]
+CopyFiles=mt7668.CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = mt7668, 0, mt7668.Service, mt7668.EventLog
+
 [mt7668.reg]
 HKR, ,                   *IfType,    0x00010001, 71
 HKR, ,                   *MediaType, 0x00010001, 16

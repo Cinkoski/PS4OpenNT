@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * usbdiag.c - USB state report and hand-over, run once before the OS loader.
  *

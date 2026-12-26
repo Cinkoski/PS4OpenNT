@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # bcd-usbroot.sh [--debug] [--sig HEX] [--part-start SECTORS] IN OUT [load_options]
 # Patch the LiberNT BCD for a persistent USB NTFS installation (MBR partition 2):
 #   - bootmgr timeout = 0s

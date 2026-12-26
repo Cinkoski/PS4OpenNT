@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* font8x8_basic by Daniel Hepper, public domain (github.com/dhepper/font8x8).
  * Bit 0 of each row byte is the leftmost pixel. */
 static const unsigned char font8x8_basic[128][8] = {

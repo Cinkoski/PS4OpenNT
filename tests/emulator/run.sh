@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot a bzImage under QEMU (KVM if available) the way ps4-kexec hands it over
 # on a PS4 (test/ps4sim.elf, multiboot). COM1 -> log file.
 #

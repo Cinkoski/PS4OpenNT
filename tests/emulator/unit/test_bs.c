@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: bs.c
 /* Host tests for bs.c: handle database, device paths, protocol notify, events/timers/TPL,
  * configuration tables, misc. services and ExitBootServices. */

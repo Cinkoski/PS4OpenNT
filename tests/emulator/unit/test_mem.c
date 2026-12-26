@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: mem.c
 /*
  * test_mem.c - memory map, page allocator and pool allocator (mem.c).

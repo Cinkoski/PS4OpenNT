@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # bcd-debug.sh IN OUT [options]: the LiberNT BCD with the "Debugging" startup
 # profile built in, since the stub has no keyboard to pick it from the boot
 # menu: boot manager debug output on (bootmgr {9dea862c} DebuggerEnabled), and

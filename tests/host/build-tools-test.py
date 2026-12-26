@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verify build cache and media staging entry points."""
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,8 +21,56 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_prepare_rerun(root: Path) -> None:
+    """A second SDK preparation must accept the existing work directory."""
+    spec = importlib.util.spec_from_file_location(
+        "prepare_libernt_sdk", ROOT / "tools/prepare-libernt-sdk.py"
+    )
+    prepare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prepare)
+
+    upstream = root / "upstream"
+    upstream.mkdir(parents=True)
+    configure = upstream / "configure.sh"
+    configure.write_text("#!/bin/sh\n", encoding="utf-8")
+    configure.chmod(0o755)
+    git = ["git", "-C", str(upstream)]
+    identity = ["-c", "user.name=test", "-c", "user.email=test@invalid"]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    subprocess.run([*git, "add", "configure.sh"], check=True)
+    subprocess.run(
+        [*git, *identity, "commit", "--quiet", "-m", "fixture"], check=True
+    )
+    prepare.PIN = subprocess.check_output(
+        [*git, "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    sdk = root / "sdk"
+    (sdk / "amd64").mkdir(parents=True)
+    (sdk / "amd64/manifest.json").write_text(
+        json.dumps({"revision": prepare.PIN, "arch": "amd64"}),
+        encoding="utf-8",
+    )
+    # Git runs for real; the LiberNT configure and Ninja steps do not.
+    real_run = prepare.run
+    prepare.run = lambda args, cwd=None: (
+        real_run(args, cwd) if args[0] == "git" else None
+    )
+    prepare.import_library_targets = lambda build, imports: []
+    argv = [
+        "prepare-libernt-sdk.py",
+        "--libernt-source", str(upstream),
+        "--work-dir", str(root / "work"),
+        "--output", str(sdk),
+    ]
+    with mock.patch.object(sys, "argv", argv):
+        assert prepare.main() == 0
+        assert prepare.main() == 0
+
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
+    check_prepare_rerun(root / "prepare")
     components = root / "components"
     output = root / "package"
     artifact = components / "fixture-amd64" / "fixture.sys"

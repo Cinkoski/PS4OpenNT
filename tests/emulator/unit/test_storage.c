@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: bs.c storage.c fat_sfs.c
 /*
  * MBR/GPT storage binding and recursive connection to a FAT SFS handle.

@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PlayStation 4 GPU WDDM Driver
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Liverpool Refresh UVD 5.0 bring-up primitives
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: image.c
 /*
  * test_image.c - PE32+ loader and LoadImage/StartImage/Exit/UnloadImage.

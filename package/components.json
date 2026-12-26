@@ -201,5 +201,166 @@
       "artifacts": ["ps4videocaps.exe"],
       "install": "Windows/System32"
     }
+  ],
+  "driver_packages": [
+    {
+      "id": "pci",
+      "inf": "drivers/platform/ps4pci/ps4pci.inf",
+      "install": "pnp",
+      "boot_critical": true,
+      "files": [
+        {"component": "ps4pci", "arch": "amd64", "artifact": "pci.sys"}
+      ]
+    },
+    {
+      "id": "sdbus",
+      "inf": "drivers/sdhci/sdbus/sdbus.inf",
+      "install": "pnp",
+      "boot_critical": true,
+      "files": [
+        {"component": "sdbus", "arch": "amd64", "artifact": "sdbus.sys"}
+      ]
+    },
+    {
+      "id": "storport",
+      "inf": "drivers/ahci/storport/ps4storport.inf",
+      "install": "default-install",
+      "boot_critical": true,
+      "files": [
+        {"component": "storport", "arch": "amd64", "artifact": "storport.sys"}
+      ]
+    },
+    {
+      "id": "storahci",
+      "inf": "drivers/ahci/storahci/ps4storahci.inf",
+      "install": "pnp",
+      "requires": ["storport"],
+      "boot_critical": true,
+      "files": [
+        {"component": "storahci", "arch": "amd64", "artifact": "storahci.sys"}
+      ]
+    },
+    {
+      "id": "usbport",
+      "inf": "drivers/usb-xhci/usbport/ps4usbport.inf",
+      "install": "default-install",
+      "boot_critical": true,
+      "files": [
+        {"component": "usbport", "arch": "amd64", "artifact": "usbport.sys"}
+      ]
+    },
+    {
+      "id": "usbxhci",
+      "inf": "drivers/usb-xhci/usbxhci/ps4usbxhci.inf",
+      "install": "pnp",
+      "requires": ["usbport"],
+      "boot_critical": true,
+      "files": [
+        {"component": "usbxhci", "arch": "amd64", "artifact": "usbxhci.sys"}
+      ]
+    },
+    {
+      "id": "usbhub",
+      "inf": "drivers/usb-xhci/usbhub/ps4usbhub.inf",
+      "install": "pnp",
+      "boot_critical": true,
+      "files": [
+        {"component": "usbhub", "arch": "amd64", "artifact": "usbhub.sys"}
+      ]
+    },
+    {
+      "id": "usbstor",
+      "inf": "drivers/usb-xhci/usbstor/usbstor.inf",
+      "install": "pnp",
+      "boot_critical": true,
+      "files": [
+        {"component": "usbstor", "arch": "amd64", "artifact": "usbstor.sys"}
+      ]
+    },
+    {
+      "id": "hdaudbus",
+      "inf": "drivers/hdmi-audio/hdaudbus/hdaudbus.inf",
+      "install": "pnp",
+      "files": [
+        {"component": "hdaudbus", "arch": "amd64", "artifact": "hdaudbus.sys"}
+      ]
+    },
+    {
+      "id": "hdaudio",
+      "inf": "drivers/hdmi-audio/hdaudio/hdaudio.inf",
+      "install": "pnp",
+      "requires": ["hdaudbus"],
+      "files": [
+        {"component": "hdaudio", "arch": "amd64", "artifact": "hdaudio.sys"}
+      ]
+    },
+    {
+      "id": "ps4gbe",
+      "inf": "drivers/ethernet/ps4gbe.inf",
+      "install": "pnp",
+      "files": [
+        {"component": "ps4gbe", "arch": "amd64", "artifact": "ps4gbe.sys"}
+      ]
+    },
+    {
+      "id": "mt7668",
+      "inf": "drivers/wifi/mt7668/netmt7668.inf",
+      "install": "pnp",
+      "requires": ["sdbus"],
+      "files": [
+        {"component": "mt7668", "arch": "amd64", "artifact": "mt7668.sys"}
+      ]
+    },
+    {
+      "id": "btmtksdio",
+      "inf": "drivers/bluetooth/btmtksdio/btmtksdio.inf",
+      "install": "pnp",
+      "requires": ["sdbus"],
+      "files": [
+        {"component": "btmtksdio", "arch": "amd64", "artifact": "btmtksdio.sys"}
+      ]
+    },
+    {
+      "id": "ps4icc",
+      "inf": "drivers/icc/ps4icc.inf",
+      "install": "pnp",
+      "files": [
+        {"component": "ps4icc", "arch": "amd64", "artifact": "ps4icc.sys"}
+      ]
+    },
+    {
+      "id": "dxgmms2",
+      "inf": "drivers/gpu/ps4dxgmms2/ps4dxgmms2.inf",
+      "install": "default-install",
+      "files": [
+        {"component": "dxgmms2", "arch": "amd64", "artifact": "dxgmms2.sys"}
+      ]
+    },
+    {
+      "id": "dxgkrnl",
+      "inf": "drivers/gpu/ps4dxgkrnl/ps4dxgkrnl.inf",
+      "install": "default-install",
+      "requires": ["dxgmms2"],
+      "files": [
+        {"component": "dxgkrnl", "arch": "amd64", "artifact": "dxgkrnl.sys"}
+      ]
+    },
+    {
+      "id": "ps4gpu",
+      "inf": "drivers/gpu/ps4gpu/ps4gpu.inf",
+      "install": "pnp",
+      "requires": ["dxgkrnl", "ps4icc"],
+      "files": [
+        {"component": "ps4gpu", "arch": "amd64", "artifact": "ps4gpu.sys"},
+        {"component": "ps4d3d9", "arch": "amd64", "artifact": "ps4d3d9.dll", "as": "ps4d3d9-amd64.dll"},
+        {"component": "ps4d3d11", "arch": "amd64", "artifact": "ps4d3d11.dll", "as": "ps4d3d11-amd64.dll"},
+        {"component": "ps4ogl", "arch": "amd64", "artifact": "ps4ogl.dll", "as": "ps4ogl-amd64.dll"},
+        {"component": "ps4mft", "arch": "amd64", "artifact": "ps4mft.dll", "as": "ps4mft-amd64.dll"},
+        {"component": "ps4d3d9", "arch": "i386", "artifact": "ps4d3d9.dll", "as": "ps4d3d9-i386.dll"},
+        {"component": "ps4d3d11", "arch": "i386", "artifact": "ps4d3d11.dll", "as": "ps4d3d11-i386.dll"},
+        {"component": "ps4ogl", "arch": "i386", "artifact": "ps4ogl.dll", "as": "ps4ogl-i386.dll"},
+        {"component": "ps4mft", "arch": "i386", "artifact": "ps4mft.dll", "as": "ps4mft-i386.dll"}
+      ]
+    }
   ]
 }

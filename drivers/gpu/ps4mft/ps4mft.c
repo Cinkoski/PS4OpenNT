@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT PS4 Media Foundation transforms
  * LICENSE:     GPL-3.0-or-later
- * PURPOSE:     Native UVD H.264 decode and VCE H.264 encode MFTs
+ * PURPOSE:     Native UVD H.264 decoder MFT
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */
 
@@ -18,9 +18,8 @@
 #include <initguid.h>
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_annexb.h>
-#include "ps4mft_nv12.h"
 
-#define PS4MFT_MAX_SAMPLE_BYTES PS4_VCE_H264_MAX_TRANSFER_BYTES
+#define PS4MFT_MAX_SAMPLE_BYTES PS4_UVD_H264_MAX_TRANSFER_BYTES
 #define PS4MFT_BACKEND_NONE     0UL
 #define PS4MFT_BACKEND_HARDWARE 1UL
 
@@ -35,18 +34,10 @@ DllMain(HINSTANCE Instance, DWORD Reason, LPVOID Reserved)
 
 static const CLSID CLSID_Ps4H264DecoderMFT =
     {0x829b9f63, 0x4b6d, 0x4c0b, {0x95, 0x87, 0x6e, 0xea, 0x8a, 0x6e, 0x94, 0x11}};
-static const CLSID CLSID_Ps4H264EncoderMFT =
-    {0x19f4d8aa, 0xfac3, 0x4ec2, {0xb7, 0xce, 0x6e, 0xd4, 0xc9, 0x91, 0x0f, 0x62}};
 static const GUID Ps4D3d11Texture2D =
     {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
 static const GUID PS4MFT_ATTRIBUTE_BACKEND =
     {0x8b4b8c1b, 0x8d7c, 0x48e6, {0xb2, 0x39, 0xe8, 0xe0, 0x2d, 0xd7, 0x13, 0x7b}};
-
-typedef enum _PS4MFT_KIND
-{
-    Ps4MftDecoder,
-    Ps4MftEncoder
-} PS4MFT_KIND;
 
 typedef struct _PS4_MF_LOCK
 {
@@ -72,7 +63,6 @@ typedef struct _PS4_MFT
     IMFTransform Transform;
     LONG References;
     CRITICAL_SECTION Lock;
-    PS4MFT_KIND Kind;
     IMFMediaType *InputType, *OutputType;
     IMFAttributes *Attributes;
     IUnknown *D3dManager;
@@ -80,16 +70,8 @@ typedef struct _PS4_MFT
     MFT_OUTPUT_STREAM_INFO OutputInfo;
     PPS4KMT_DEVICE Device;
     PS4KMT_UVD_DECODER Decoder;
-    PS4KMT_VCE_ENCODER Encoder;
     PS4_UVD_H264_ANNEXB_STATE AnnexB;
     UINT Width, Height, CodedWidth, CodedHeight;
-    UINT FrameRateNumerator, FrameRateDenominator;
-    UINT InputStride;
-    UINT Profile, Level;
-    UINT QpI, QpP;
-    UINT FrameNumber;
-    UINT IntraPeriod;
-    BOOL ForceKeyFrame;
     BYTE *PendingInput;
     UINT PendingInputBytes, PendingInputCapacity;
     BYTE *PendingOutput;
@@ -142,13 +124,10 @@ Ps4MftCopyType(IMFMediaType *Source, IMFMediaType **Copy)
 }
 
 static HRESULT
-Ps4MftCapabilities(PS4MFT_KIND Kind, const PS4GPU_ESCAPE_QUERY_VIDEO_CAPS *Caps)
+Ps4MftCapabilities(const PS4GPU_ESCAPE_QUERY_VIDEO_CAPS *Caps)
 {
-    ULONG Codec = Kind == Ps4MftDecoder ?
-        PS4GPU_VIDEO_CODEC_H264 : PS4GPU_VIDEO_CODEC_H264_ENCODE;
-    ULONG State = Kind == Ps4MftDecoder ?
-        Caps->StateFlags : Caps->EncodeStateFlags;
-    if ((Caps->CodecCaps & Codec) == 0 ||
+    ULONG State = Caps->StateFlags;
+    if ((Caps->CodecCaps & PS4GPU_VIDEO_CODEC_H264) == 0 ||
         (Caps->FormatCaps & PS4GPU_VIDEO_FORMAT_NV12) == 0 ||
         (State & PS4GPU_VIDEO_STATE_ENABLED) == 0 ||
         (State & PS4GPU_VIDEO_STATE_HARDWARE_QUALIFIED) == 0 ||
@@ -161,14 +140,10 @@ Ps4MftCapabilities(PS4MFT_KIND Kind, const PS4GPU_ESCAPE_QUERY_VIDEO_CAPS *Caps)
 static void
 Ps4MftDestroySessions(PS4_MFT *Mft)
 {
-    if (Mft->Kind == Ps4MftDecoder)
-        (void)Ps4KmtUvdCloseDecoder(&Mft->Decoder);
-    else
-        (void)Ps4KmtVceCloseEncoder(&Mft->Encoder);
+    (void)Ps4KmtUvdCloseDecoder(&Mft->Decoder);
     ZeroMemory(&Mft->AnnexB, sizeof(Mft->AnnexB));
     Mft->PendingInputBytes = 0;
     Mft->PendingOutputBytes = 0;
-    Mft->FrameNumber = 0;
     Mft->Draining = FALSE;
     Mft->EndOfStream = FALSE;
 }
@@ -189,7 +164,7 @@ Ps4MftOpenDevice(PS4_MFT *Mft)
     Status = Ps4KmtQueryVideoCaps(Mft->Device, &Caps);
     if (Status != STATUS_SUCCESS)
         return Ps4MftStatus(Status);
-    Hr = Ps4MftCapabilities(Mft->Kind, &Caps);
+    Hr = Ps4MftCapabilities(&Caps);
     if (SUCCEEDED(Hr))
         IMFAttributes_SetUINT32(Mft->Attributes,
                                 &PS4MFT_ATTRIBUTE_BACKEND,
@@ -224,35 +199,6 @@ Ps4MftOpenDecoder(PS4_MFT *Mft, const PS4_UVD_H264_ACCESS_UNIT *AccessUnit)
     Mft->Width = AccessUnit->VisibleWidth;
     Mft->Height = AccessUnit->VisibleHeight;
     return S_OK;
-}
-
-static HRESULT
-Ps4MftOpenEncoder(PS4_MFT *Mft)
-{
-    PS4_VCE_H264_CONFIG Config = {0};
-    LONG Status;
-    HRESULT Hr;
-
-    if (Mft->Encoder.Device != NULL)
-        return S_OK;
-    Hr = Ps4MftOpenDevice(Mft);
-    if (FAILED(Hr))
-        return Hr;
-    Config.CodedWidth = Mft->CodedWidth =
-        (Mft->Width + 15U) & ~15U;
-    Config.CodedHeight = Mft->CodedHeight =
-        (Mft->Height + 15U) & ~15U;
-    Config.VisibleWidth = Mft->Width;
-    Config.VisibleHeight = Mft->Height;
-    Config.ProfileIdc = Mft->Profile == 66 ? 66 : 77;
-    Config.LevelIdc = Mft->Level ? Mft->Level : 40;
-    Config.FrameRateNumerator = Mft->FrameRateNumerator;
-    Config.FrameRateDenominator = Mft->FrameRateDenominator;
-    Config.QpI = Mft->QpI;
-    Config.QpP = Mft->QpP;
-    Config.MaxBitstreamBytes = PS4_VCE_H264_MAX_TRANSFER_BYTES;
-    Status = Ps4KmtVceOpenEncoder(Mft->Device, &Config, &Mft->Encoder);
-    return Ps4MftStatus(Status);
 }
 
 static HRESULT
@@ -461,61 +407,6 @@ Ps4MftAcceptDecodedSample(PS4_MFT *Mft, PS4_MF_LOCK *Lock, LONGLONG Time,
     return S_OK;
 }
 
-static HRESULT
-Ps4MftAcceptNv12(PS4_MFT *Mft, PS4_MF_LOCK *Lock, LONGLONG Time,
-                 LONGLONG Duration)
-{
-    PS4_VCE_H264_PICTURE Picture = {0};
-    ULONG Encoded = 0;
-    ULONG Nv12Bytes;
-    HRESULT Hr;
-    LONG Status;
-
-    Hr = Ps4MftOpenEncoder(Mft);
-    if (FAILED(Hr))
-        return Hr;
-    Nv12Bytes = Ps4VceGetPackedNv12Bytes(Mft->CodedWidth, Mft->CodedHeight);
-    if (Lock->Pitch <= 0 || (UINT)Lock->Pitch < Mft->Width)
-        return MF_E_BUFFERTOOSMALL;
-    Hr = Ps4MftResize(&Mft->PendingInput,
-                      &Mft->PendingInputCapacity, Nv12Bytes);
-    if (FAILED(Hr))
-        return Hr;
-    if (!Ps4MftStageNv12(
-            Mft->PendingInput, Nv12Bytes,
-            Mft->CodedWidth, Mft->CodedHeight,
-            Lock->Data, Lock->Length, (ULONG)Lock->Pitch,
-            Mft->Width, Mft->Height))
-        return MF_E_BUFFERTOOSMALL;
-    Picture.FrameNumber = Mft->FrameNumber++;
-    Picture.PictureOrderCount = Picture.FrameNumber * 2;
-    Picture.PictureType = Mft->ForceKeyFrame ||
-        (Mft->IntraPeriod &&
-         Picture.FrameNumber % Mft->IntraPeriod == 0) ?
-            PS4_VCE_H264_PICTURE_IDR : PS4_VCE_H264_PICTURE_P;
-    if (Picture.FrameNumber == 0)
-        Picture.PictureType = PS4_VCE_H264_PICTURE_IDR;
-    if (Picture.PictureType == PS4_VCE_H264_PICTURE_IDR)
-        Picture.Flags |= PS4_VCE_H264_FLAG_INSERT_HEADERS;
-    Picture.Timestamp100ns = (ULONGLONG)Time;
-    Hr = Ps4MftResize(&Mft->PendingOutput, &Mft->PendingOutputCapacity,
-                      PS4_VCE_H264_MAX_TRANSFER_BYTES);
-    if (FAILED(Hr))
-        return Hr;
-    Status = Ps4KmtVceEncodeToMemory(
-        &Mft->Encoder, &Picture, Mft->PendingInput, Nv12Bytes,
-        Mft->PendingOutput, Mft->OutputInfo.cbSize, &Encoded);
-    if (Status != STATUS_SUCCESS)
-        return Ps4MftStatus(Status);
-    Mft->PendingOutputBytes = Encoded;
-    Mft->PendingPts = Time;
-    Mft->PendingDuration = Duration;
-    Mft->PendingKeyFrame =
-        Picture.PictureType == PS4_VCE_H264_PICTURE_IDR;
-    Mft->ForceKeyFrame = FALSE;
-    return S_OK;
-}
-
 static HRESULT WINAPI
 Ps4MftQueryInterface(IMFTransform *Transform, REFIID Iid, void **Object)
 {
@@ -662,8 +553,7 @@ Ps4MftCreateInputType(PS4_MFT *Mft, IMFMediaType **Type)
 {
     IMFMediaType *MediaType;
     HRESULT Hr;
-    GUID Subtype = Mft->Kind == Ps4MftDecoder ?
-        MFVideoFormat_H264 : MFVideoFormat_NV12;
+    GUID Subtype = MFVideoFormat_H264;
     if (FAILED(Hr = MFCreateMediaType(&MediaType)))
         return Hr;
     if (FAILED(Hr = IMFMediaType_SetGUID(MediaType, &MF_MT_MAJOR_TYPE,
@@ -691,16 +581,14 @@ static HRESULT
 Ps4MftCreateOutputType(PS4_MFT *Mft, IMFMediaType **Type)
 {
     IMFMediaType *MediaType;
-    GUID Subtype = Mft->Kind == Ps4MftDecoder ?
-        MFVideoFormat_NV12 : MFVideoFormat_H264;
+    GUID Subtype = MFVideoFormat_NV12;
     HRESULT Hr = MFCreateMediaType(&MediaType);
     if (FAILED(Hr))
         return Hr;
     Hr = IMFMediaType_SetGUID(MediaType, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
     if (SUCCEEDED(Hr))
         Hr = IMFMediaType_SetGUID(MediaType, &MF_MT_SUBTYPE, &Subtype);
-    if (SUCCEEDED(Hr) && Mft->Kind == Ps4MftDecoder &&
-        Mft->InputType)
+    if (SUCCEEDED(Hr) && Mft->InputType)
     {
         UINT64 Value;
         if (SUCCEEDED(IMFMediaType_GetUINT64(Mft->InputType,
@@ -758,42 +646,15 @@ Ps4MftSetInputType(IMFTransform *Transform, DWORD Stream, IMFMediaType *Type,
                    DWORD Flags)
 {
     PS4_MFT *Mft = Ps4MftFromTransform(Transform);
-    const GUID *Expected = Mft->Kind == Ps4MftDecoder ?
-        &MFVideoFormat_H264 : &MFVideoFormat_NV12;
     IMFMediaType *Copy = NULL;
-    UINT32 Mode = 0, Stride = 0;
     HRESULT Hr;
 
     if (Stream)
         return MF_E_INVALIDSTREAMNUMBER;
     if (Flags & ~MFT_SET_TYPE_TEST_ONLY || Type == NULL)
         return E_INVALIDARG;
-    if (FAILED(Hr = Ps4MftValidateVideoType(Type, Expected)))
+    if (FAILED(Hr = Ps4MftValidateVideoType(Type, &MFVideoFormat_H264)))
         return Hr;
-    if (Mft->Kind == Ps4MftDecoder)
-    {
-        GUID Actual = {0};
-        IMFMediaType_GetGUID(Type, &MF_MT_SUBTYPE, &Actual);
-    }
-    else
-    {
-        UINT Width, Height, RateNum, RateDen;
-        Hr = Ps4MftGetPair((IMFAttributes *)Type, &MF_MT_FRAME_SIZE,
-                           &Width, &Height);
-        if (SUCCEEDED(Hr))
-            Hr = Ps4MftGetPair((IMFAttributes *)Type, &MF_MT_FRAME_RATE,
-                               &RateNum, &RateDen);
-        if (FAILED(Hr) || !Width || !Height || (Width & 1) || (Height & 1) ||
-            Width > 1920 || Height > 1088 || !RateNum || !RateDen)
-            return MF_E_INVALIDMEDIATYPE;
-        if (SUCCEEDED(IMFMediaType_GetUINT32(Type, &MF_MT_DEFAULT_STRIDE,
-                                              &Stride)) &&
-            (INT)Stride < (INT)Width)
-            return MF_E_INVALIDMEDIATYPE;
-        IMFMediaType_GetUINT32(Type, &MF_MT_INTERLACE_MODE, &Mode);
-        if (Mode && Mode != MFVideoInterlace_Progressive)
-            return MF_E_INVALIDMEDIATYPE;
-    }
     if (Flags & MFT_SET_TYPE_TEST_ONLY)
         return S_OK;
     Hr = Ps4MftCopyType(Type, &Copy);
@@ -804,17 +665,6 @@ Ps4MftSetInputType(IMFTransform *Transform, DWORD Stream, IMFMediaType *Type,
     if (Mft->InputType)
         IMFMediaType_Release(Mft->InputType);
     Mft->InputType = Copy;
-    if (Mft->Kind == Ps4MftEncoder)
-    {
-        Ps4MftGetPair((IMFAttributes *)Copy, &MF_MT_FRAME_SIZE,
-                      &Mft->Width, &Mft->Height);
-        Ps4MftGetPair((IMFAttributes *)Copy, &MF_MT_FRAME_RATE,
-                      &Mft->FrameRateNumerator, &Mft->FrameRateDenominator);
-        Mft->InputStride = Stride ? Stride : Mft->Width;
-        Mft->InputInfo.dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES;
-        Mft->InputInfo.cbSize = Ps4VceGetPackedNv12Bytes(
-            (Mft->Width + 15) & ~15U, (Mft->Height + 15) & ~15U);
-    }
     LeaveCriticalSection(&Mft->Lock);
     return S_OK;
 }
@@ -824,18 +674,15 @@ Ps4MftSetOutputType(IMFTransform *Transform, DWORD Stream, IMFMediaType *Type,
                     DWORD Flags)
 {
     PS4_MFT *Mft = Ps4MftFromTransform(Transform);
-    const GUID *Expected = Mft->Kind == Ps4MftDecoder ?
-        &MFVideoFormat_NV12 : &MFVideoFormat_H264;
     IMFMediaType *Copy = NULL;
-    UINT Width, Height, RateNum, RateDen;
-    UINT Profile, Level;
+    UINT Width, Height;
     HRESULT Hr;
 
     if (Stream)
         return MF_E_INVALIDSTREAMNUMBER;
     if (Flags & ~MFT_SET_TYPE_TEST_ONLY || Type == NULL)
         return E_INVALIDARG;
-    if (FAILED(Hr = Ps4MftValidateVideoType(Type, Expected)))
+    if (FAILED(Hr = Ps4MftValidateVideoType(Type, &MFVideoFormat_NV12)))
         return Hr;
     Hr = Ps4MftGetPair((IMFAttributes *)Type, &MF_MT_FRAME_SIZE,
                        &Width, &Height);
@@ -844,23 +691,6 @@ Ps4MftSetOutputType(IMFTransform *Transform, DWORD Stream, IMFMediaType *Type,
     if (!Width && Mft->InputType)
         Ps4MftGetPair((IMFAttributes *)Mft->InputType,
                       &MF_MT_FRAME_SIZE, &Width, &Height);
-    if (Mft->Kind == Ps4MftEncoder)
-    {
-        Hr = Ps4MftGetPair((IMFAttributes *)Type, &MF_MT_FRAME_RATE,
-                           &RateNum, &RateDen);
-        if (FAILED(Hr) || !RateNum || !RateDen)
-            return MF_E_INVALIDMEDIATYPE;
-        Profile = 66;
-        if (SUCCEEDED(IMFMediaType_GetUINT32(Type, &MF_MT_MPEG2_PROFILE,
-                                              &Profile)) &&
-            Profile != 66 && Profile != 77)
-            return MF_E_INVALIDMEDIATYPE;
-        Level = 40;
-        if (SUCCEEDED(IMFMediaType_GetUINT32(Type, &MF_MT_MPEG2_LEVEL,
-                                              &Level)) &&
-            (Level < 30 || Level > 42))
-            return MF_E_INVALIDMEDIATYPE;
-    }
     if (Flags & MFT_SET_TYPE_TEST_ONLY)
         return S_OK;
     Hr = Ps4MftCopyType(Type, &Copy);
@@ -871,28 +701,15 @@ Ps4MftSetOutputType(IMFTransform *Transform, DWORD Stream, IMFMediaType *Type,
     if (Mft->OutputType)
         IMFMediaType_Release(Mft->OutputType);
     Mft->OutputType = Copy;
-    if (Mft->Kind == Ps4MftDecoder)
-    {
-        if (!Width && Mft->InputType)
-            Ps4MftGetPair((IMFAttributes *)Mft->InputType,
-                          &MF_MT_FRAME_SIZE, &Width, &Height);
-        Mft->Width = Width;
-        Mft->Height = Height;
-        Mft->OutputInfo.cbSize =
-            Mft->Width && Mft->Height ?
-                Ps4UvdGetPackedNv12Bytes(Mft->Width, Mft->Height) :
-                PS4_UVD_H264_MAX_DIMENSION * PS4_UVD_H264_MAX_DIMENSION * 3 / 2;
-    }
-    else
-    {
-        Mft->Width = Width;
-        Mft->Height = Height;
-        Mft->FrameRateNumerator = RateNum;
-        Mft->FrameRateDenominator = RateDen;
-        Mft->Profile = Profile;
-        Mft->Level = Level;
-        Mft->OutputInfo.cbSize = PS4_VCE_H264_MAX_TRANSFER_BYTES;
-    }
+    if (!Width && Mft->InputType)
+        Ps4MftGetPair((IMFAttributes *)Mft->InputType,
+                      &MF_MT_FRAME_SIZE, &Width, &Height);
+    Mft->Width = Width;
+    Mft->Height = Height;
+    Mft->OutputInfo.cbSize =
+        Mft->Width && Mft->Height ?
+            Ps4UvdGetPackedNv12Bytes(Mft->Width, Mft->Height) :
+            PS4_UVD_H264_MAX_DIMENSION * PS4_UVD_H264_MAX_DIMENSION * 3 / 2;
     Mft->OutputInfo.dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES |
                               MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
     LeaveCriticalSection(&Mft->Lock);
@@ -989,17 +806,9 @@ Ps4MftProcessMessage(IMFTransform *Transform, MFT_MESSAGE_TYPE Message,
                                     PS4MFT_BACKEND_HARDWARE);
             break;
         case MFT_MESSAGE_COMMAND_FLUSH:
-            if (Mft->Kind == Ps4MftEncoder &&
-                Mft->Encoder.Device != NULL)
-                Hr = Ps4MftStatus(Ps4KmtVceFlushEncoder(&Mft->Encoder));
-            if (FAILED(Hr))
-                goto Done;
             Ps4MftDestroySessions(Mft);
             break;
         case MFT_MESSAGE_COMMAND_DRAIN:
-            if (Mft->Kind == Ps4MftEncoder &&
-                Mft->Encoder.Device != NULL)
-                Hr = Ps4MftStatus(Ps4KmtVceFlushEncoder(&Mft->Encoder));
             Mft->Draining = TRUE;
             Mft->EndOfStream = !Mft->PendingOutputBytes && !Mft->PendingInputBytes;
             break;
@@ -1050,9 +859,7 @@ Ps4MftProcessInput(IMFTransform *Transform, DWORD Stream, IMFSample *Sample,
     Hr = Ps4MftLockSample(Sample, FALSE, &Lock);
     if (FAILED(Hr))
         goto Done;
-    Hr = Mft->Kind == Ps4MftDecoder ?
-        Ps4MftAcceptDecodedSample(Mft, &Lock, Time, Duration) :
-        Ps4MftAcceptNv12(Mft, &Lock, Time, Duration);
+    Hr = Ps4MftAcceptDecodedSample(Mft, &Lock, Time, Duration);
     Ps4MftUnlockMediaBuffer(&Lock);
 Done:
     LeaveCriticalSection(&Mft->Lock);
@@ -1066,8 +873,7 @@ Ps4MftWriteOutput(PS4_MFT *Mft, IMFSample *Sample)
     HRESULT Hr = Ps4MftLockSample(Sample, TRUE, &Lock);
     if (FAILED(Hr))
         return Hr;
-    if (Mft->Kind == Ps4MftDecoder &&
-        Mft->Width && Mft->Height && Lock.Pitch > 0)
+    if (Mft->Width && Mft->Height && Lock.Pitch > 0)
     {
         if ((ULONG)Lock.Pitch < Mft->Width ||
             Lock.Length < (DWORD)Lock.Pitch * Mft->Height * 3 / 2)
@@ -1172,7 +978,7 @@ static IMFTransformVtbl Ps4MftVtbl =
 };
 
 static HRESULT
-Ps4MftCreate(PS4MFT_KIND Kind, REFIID Iid, void **Object)
+Ps4MftCreate(REFIID Iid, void **Object)
 {
     PS4_MFT *Mft;
     HRESULT Hr;
@@ -1184,9 +990,6 @@ Ps4MftCreate(PS4MFT_KIND Kind, REFIID Iid, void **Object)
         return E_OUTOFMEMORY;
     Mft->Transform.lpVtbl = &Ps4MftVtbl;
     Mft->References = 1;
-    Mft->Kind = Kind;
-    Mft->QpI = Mft->QpP = 24;
-    Mft->IntraPeriod = 60;
     InitializeCriticalSection(&Mft->Lock);
     Hr = MFCreateAttributes(&Mft->Attributes, 4);
     if (SUCCEEDED(Hr))
@@ -1205,18 +1008,6 @@ Ps4MftCreate(PS4MFT_KIND Kind, REFIID Iid, void **Object)
     Hr = IMFTransform_QueryInterface(&Mft->Transform, Iid, Object);
     IMFTransform_Release(&Mft->Transform);
     return Hr;
-}
-
-typedef struct _PS4_MFT_FACTORY
-{
-    IClassFactory Factory;
-    PS4MFT_KIND Kind;
-} PS4_MFT_FACTORY;
-
-static PS4_MFT_FACTORY *
-Ps4MftFactory(IClassFactory *Factory)
-{
-    return CONTAINING_RECORD(Factory, PS4_MFT_FACTORY, Factory);
 }
 
 static HRESULT WINAPI
@@ -1253,9 +1044,10 @@ static HRESULT WINAPI
 Ps4MftFactoryCreate(IClassFactory *Factory, IUnknown *Outer,
                     REFIID Iid, void **Object)
 {
+    UNREFERENCED_PARAMETER(Factory);
     if (Outer)
         return CLASS_E_NOAGGREGATION;
-    return Ps4MftCreate(Ps4MftFactory(Factory)->Kind, Iid, Object);
+    return Ps4MftCreate(Iid, Object);
 }
 
 static HRESULT WINAPI
@@ -1275,10 +1067,7 @@ static IClassFactoryVtbl Ps4MftFactoryVtbl =
     Ps4MftFactoryLock
 };
 
-static PS4_MFT_FACTORY DecoderFactory =
-    {{&Ps4MftFactoryVtbl}, Ps4MftDecoder};
-static PS4_MFT_FACTORY EncoderFactory =
-    {{&Ps4MftFactoryVtbl}, Ps4MftEncoder};
+static IClassFactory DecoderFactory = {&Ps4MftFactoryVtbl};
 
 HRESULT WINAPI
 DllGetClassObject(REFCLSID ClassId, REFIID Iid, void **Object)
@@ -1287,9 +1076,7 @@ DllGetClassObject(REFCLSID ClassId, REFIID Iid, void **Object)
         return E_POINTER;
     *Object = NULL;
     if (IsEqualGUID(ClassId, &CLSID_Ps4H264DecoderMFT))
-        return IClassFactory_QueryInterface(&DecoderFactory.Factory, Iid, Object);
-    if (IsEqualGUID(ClassId, &CLSID_Ps4H264EncoderMFT))
-        return IClassFactory_QueryInterface(&EncoderFactory.Factory, Iid, Object);
+        return IClassFactory_QueryInterface(&DecoderFactory, Iid, Object);
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 
@@ -1311,15 +1098,8 @@ DllRegisterServer(void)
         MFT_CATEGORY_VIDEO_DECODER, L"PS4 UVD H.264 Decoder",
         MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_HARDWARE,
         1, &H264, 1, &Nv12, NULL);
-    if (FAILED(Hr))
-        goto Failed;
-    Hr = MFTRegister(CLSID_Ps4H264EncoderMFT,
-        MFT_CATEGORY_VIDEO_ENCODER, L"PS4 VCE H.264 Encoder",
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_HARDWARE,
-        1, &Nv12, 1, &H264, NULL);
     if (SUCCEEDED(Hr))
         return S_OK;
-Failed:
     MFTUnregister(CLSID_Ps4H264DecoderMFT);
     __wine_unregister_resources();
     return Hr;
@@ -1330,8 +1110,6 @@ DllUnregisterServer(void)
 {
     HRESULT Mft, Resources;
     Mft = MFTUnregister(CLSID_Ps4H264DecoderMFT);
-    if (FAILED(MFTUnregister(CLSID_Ps4H264EncoderMFT)) && SUCCEEDED(Mft))
-        Mft = E_FAIL;
     Resources = __wine_unregister_resources();
     return FAILED(Mft) ? Mft : Resources;
 }

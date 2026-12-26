@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 display bring-up test (ps4/disp: DCE8 + DP + HDMI bridge); load with
 # ps4-kexec like a bzImage. See README.txt.
 B       := build

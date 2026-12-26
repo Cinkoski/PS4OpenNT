@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * image.c - UEFI image services: PE32+ loader, LoadImage, StartImage, Exit,
  * UnloadImage, the stub's own LoadedImage and address -> image lookup.

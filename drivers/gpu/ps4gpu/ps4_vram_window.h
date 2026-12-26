@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PlayStation 4 GPU WDDM Driver
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Resolve the CPU-visible PS4 VRAM aperture from hardware state
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */

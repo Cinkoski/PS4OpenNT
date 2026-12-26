@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * scatter.c - initramfs data left scattered in RAM by the loader (cmdline scatter=<set id>).
  *

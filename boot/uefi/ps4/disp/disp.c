@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disp.c - disp_init(): one DP output of the Liverpool DCE8 through the
  * DP->HDMI bridge, sequenced like amdgpu's dce_v8_0 modeset

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* report.c - see report.h */
 #include "report.h"
 #include "../disp/uart.h"

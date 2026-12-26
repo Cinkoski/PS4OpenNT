@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 HDMI smoke test payload (load with ps4-kexec like a bzImage).
 B       := build
 CC      := clang

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: ps4.c -ffunction-sections -Wl,--gc-sections
 #include "shim.h"
 

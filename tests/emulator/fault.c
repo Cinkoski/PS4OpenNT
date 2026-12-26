@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fault.c - EFI application for the on-screen panic test (test/screen.sh).
  *

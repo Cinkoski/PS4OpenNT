@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <ntoskrnl.h>
 #include <ps4/ps4restart.h>
 #include <ps4/ps4warmdma.h>

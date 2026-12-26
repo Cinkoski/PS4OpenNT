@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: fs.c unxz.c xz/xz_crc32.c xz/xz_dec_stream.c xz/xz_dec_lzma2.c xz/xz_dec_bcj.c
 /*
  * test_fs.c - fs.c: the initramfs cpio as an in-memory SimpleFileSystem.

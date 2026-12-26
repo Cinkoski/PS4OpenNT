@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bridge_test.c - PS4 payload for ps4-kexec that checks the ICC-tunnelled
  * I2C path to the DP->HDMI bridge without any GPU work: ICC init,

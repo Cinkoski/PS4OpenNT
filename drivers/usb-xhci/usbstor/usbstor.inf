@@ -5,11 +5,16 @@
 [Version]
 Signature  = "$Windows NT$"
 ;Signature  = "$ReactOS$"
-LayoutFile = layout.inf
 Class      = USB
 ClassGUID  = {36FC9E60-C465-11CF-8056-444553540000}
 Provider   = %ReactOS%
-DriverVer  = 10/02/2005,1.01.0.0
+DriverVer  = 12/26/2026,10.0.0.0
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+usbstor.sys = 1
 
 [DestinationDirs]
 DefaultDestDir = 12
@@ -39,11 +44,23 @@ ServiceType   = 1
 StartType     = 0
 ErrorControl  = 1
 ServiceBinary = %12%\usbstor.sys
+AddReg        = usbstor_Service_Reg
+
+[usbstor_Service_Reg]
+HKR,,Group,0x00000000,"Primary Disk"
+HKR,,BootFlags,0x00010001,0x00000014
+
+[DefaultInstall.NTamd64]
+CopyFiles=USBBulkOnly_CopyFiles.NT
+
+[DefaultInstall.NTamd64.Services]
+AddService = usbstor, 0x00000000, usbstor_Service_Inst
 
 ;-------------------------------- STRINGS -------------------------------
 
 [Strings]
 ; Non-localizable
+DiskName = "PS4OpenNT driver files"
 ReactOS = "LiberNT Project"
 
 ; Localizable

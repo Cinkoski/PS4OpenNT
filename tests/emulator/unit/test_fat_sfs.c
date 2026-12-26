@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: fat_sfs.c
 /*
  * FAT12/16/32 UEFI filesystem read/write lifecycle over an in-memory disk.

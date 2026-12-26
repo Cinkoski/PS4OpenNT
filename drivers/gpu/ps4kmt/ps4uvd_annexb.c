@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PS4 user-mode video support
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Parse progressive H.264 Annex B access units for UVD
  */
 

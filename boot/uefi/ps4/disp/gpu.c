@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gpu.c - Liverpool register access, BAR discovery and ATOM VBIOS search.
  *

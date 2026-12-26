@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* idt.c - see idt.h */
 #include "dint.h"
 #include "idt.h"

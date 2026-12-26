@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT host-native tests
-# LICENSE:     See COPYING in the top-level directory
+# LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
 # PURPOSE:     Check the PS4 DisplayPort DTO clock and VBIOS input validation
 # COPYRIGHT:   Copyright 2026 LiberNT contributors
 

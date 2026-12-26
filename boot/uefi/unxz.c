@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * unxz.c - xz-compressed initramfs: ps4-kexec can only pass an initramfs it
  * gets as one physically contiguous Orbis kernel allocation, which fails for

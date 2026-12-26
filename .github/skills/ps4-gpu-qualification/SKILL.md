@@ -95,7 +95,7 @@ Never use a 2D or DWM pixel pass as proof of 3D feature conformance.
 
 ## Video and firmware
 
-For UVD/VCE or DXVA/MFT work:
+For UVD or DXVA/MFT work (the tree has no VCE encoder, see `docs/ps4-gpu/vce.md`):
 
 1. Identify the exact Liverpool/Gladius and board/IP revision.
 2. Verify that the firmware is legally cleared and supplied externally.
@@ -144,5 +144,5 @@ Do not extend one model or one binary result to Pro, older revisions, WARP, comp
 - [D3D7–D3D9](../../../docs/ps4-gpu/dx7-9.md)
 - [D3D10/11](../../../docs/ps4-gpu/dx10-11.md)
 - [OpenGL/WGL](../../../docs/ps4-gpu/opengl.md)
-- [Video decode and encode](../../../docs/ps4-gpu/video.md)
+- [Video decode](../../../docs/ps4-gpu/video.md)
 - [GPU status](../../../drivers/gpu/STATUS.md)

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the actual software-pointer callbacks against a busy scanout."""
 
 import argparse

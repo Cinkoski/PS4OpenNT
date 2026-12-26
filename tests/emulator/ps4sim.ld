@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ps4sim.ld - ELF32 multiboot-1 kernel loaded at 1 MiB by QEMU -kernel */
 OUTPUT_FORMAT("elf32-i386")
 OUTPUT_ARCH(i386)

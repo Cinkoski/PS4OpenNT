@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT PS4 GPU
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     D3D11 standard multisample positions shared by shaders and PM4
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */

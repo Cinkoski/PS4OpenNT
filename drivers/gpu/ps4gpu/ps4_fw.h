@@ -81,8 +81,6 @@ typedef struct _PS4_FW_PIN
 
 extern const PS4_FW_PIN Ps4FwPinUvdLiverpool;
 extern const PS4_FW_PIN Ps4FwPinUvdGladius;
-extern const PS4_FW_PIN Ps4FwPinVceLiverpool;
-extern const PS4_FW_PIN Ps4FwPinVceGladius;
 
 /*
  * Load an AMD firmware blob from \SystemRoot\System32\drivers\amdgpu\<FileName>
