@@ -12,7 +12,7 @@ import tempfile
 
 
 def extract(source, name):
-    return re.search(rf"(?m)^{name}\(\n[^{{]+\{{.*?^\}}", source, re.S).group()
+    return re.search(rf"(?m)^{name}\([^{{;]+\{{.*?^\}}", source, re.S).group()
 
 
 parser = argparse.ArgumentParser()
@@ -42,6 +42,10 @@ code = r"""
 #define NT_SUCCESS(s) ((s) >= 0)
 #define PASSIVE_LEVEL 0
 #define NonPagedPoolNx 0
+#define _In_opt_
+#define Ps4GpuLogTrace 0
+#define Ps4GpuLogError 1
+#define STATUS_DEVICE_NOT_READY -8
 #define RtlCopyMemory memcpy
 #define RtlZeroMemory(ptr, size) memset(ptr, 0, size)
 #define DPRINT(...) ((void)0)
@@ -79,35 +83,43 @@ typedef struct {
 #define STATUS_BUFFER_TOO_SMALL -7
 static int Irql, Calls;
 static UCHAR MonitorValue, QueueError;
-static BOOLEAN g_IccServiceInitialized;
 static ULONG ReplySize = 9;
+#define PS4ICC_TRANSACT_MAX_DATA 0x780
+typedef struct { UCHAR Data[PS4ICC_TRANSACT_MAX_DATA]; } PS4ICC_TRANSACT_IN, PS4ICC_TRANSACT_OUT;
+"""
+functions = {
+    "Ps4HdmiQueueReset": "static VOID", "Ps4HdmiQueueAllocate": "static PS4_HDMI_QUEUE *",
+    "Ps4HdmiQueueFree": "static VOID", "Ps4HdmiQueueItem": "static VOID", "Ps4HdmiQueueOp": "static VOID",
+    "Ps4HdmiQueueSend": "static NTSTATUS", "Ps4HdmiQueueExecute": "static NTSTATUS",
+    "Ps4HdmiRead": "static NTSTATUS", "Ps4HdmiCheckCall": "static NTSTATUS",
+    "Ps4HdmiQueryConnection": "NTSTATUS",
+}
+# Stands in for the ICC transport: checks the connection poll and fakes its reply.
+transport = r"""
+static BOOLEAN Ps4HdmiServiceReady;
 static NTSTATUS
-Ps4HdmiIccTransact(UCHAR Service, USHORT Command, const UCHAR *Tx, USHORT Length,
-                   PUCHAR Reply, ULONG Capacity, ULONG *Received)
+Ps4HdmiTransact(PS4_HDMI_QUEUE *Queue, UCHAR Service, const UCHAR *Data, ULONG Length,
+                ULONG Capacity, ULONG *Received)
 {
     const UCHAR Expected[] = {4, 12, 0, 1, 1, 8, 1, 1, 1, 0x70, 0x08, 0};
-    assert(Service == 0x10 && Command == 0 && Capacity >= ReplySize);
-    assert(Length == sizeof(Expected) && memcmp(Tx, Expected, Length) == 0);
+    assert(Service == 0x10 && Capacity >= ReplySize);
+    assert(Length == sizeof(Expected) && memcmp(Data, Expected, Length) == 0);
     ++Calls;
-    memset(Reply, 0, ReplySize);
-    Reply[0] = QueueError;
+    memset(Queue->Out.Data, 0, ReplySize);
+    Queue->Out.Data[0] = QueueError;
     if (ReplySize >= 9)
-        Reply[8] = MonitorValue;
+        Queue->Out.Data[8] = MonitorValue;
     *Received = ReplySize;
     return STATUS_SUCCESS;
 }
 """
-functions = (
-    "Ps4I2cQueueInit", "Ps4I2cQueueCloseBlock", "Ps4I2cQueueAppendItem", "Ps4I2cAddRead",
-    "Ps4I2cQueueExecEx", "Ps4I2cReadRegsEx", "Ps4HdmiQueryConnection",
-)
 if "Ps4HdmiQueryConnection(" in hdmi:
-    defines = re.findall(r"(?m)^#define PS4_(?:ICC_|I2C_|REG_TMONREG |TMONREG_HPD ).*$", hdmi)
-    queue = re.search(r"typedef struct _PS4_I2C_QUEUE \{.*?\} PS4_I2C_QUEUE, \*PPS4_I2C_QUEUE;", hdmi, re.S)
-    code += "\n".join(defines) + "\n#define PS4ICC_TRANSACT_MAX_DATA 0x780\n"
-    code += queue.group() + "\n"
-    for name in functions:
-        code += ("VOID\n" if name in functions[:4] else "NTSTATUS\n") + extract(hdmi, name) + "\n"
+    defines = re.findall(r"(?m)^#define (?:ICC|QUEUE|COMMAND|ITEM|REPLY|REG|HOTPLUG)_.*$", hdmi)
+    enum = re.search(r"typedef enum _PS4_HDMI_OPCODE \{.*?\} PS4_HDMI_OPCODE;", hdmi, re.S)
+    queue = re.search(r"typedef struct _PS4_HDMI_QUEUE \{.*?\} PS4_HDMI_QUEUE;", hdmi, re.S)
+    code += "\n".join(defines) + "\n" + enum.group() + "\n" + queue.group() + "\n" + transport
+    for name, kind in functions.items():
+        code += kind + "\n" + extract(hdmi, name) + "\n"
 else:
     code += """
     NTSTATUS Ps4HdmiQueryConnection(PBOOLEAN Connected) { *Connected = FALSE; return STATUS_SUCCESS; }
@@ -135,7 +147,7 @@ int main(void)
     MonitorValue = 0x88;
     assert(SoftGpuDdiQueryChildStatus(&Device, &Status, FALSE) == STATUS_SUCCESS);
     assert(Status.HotPlug.Connected && Calls == 2);
-    assert(!g_IccServiceInitialized);
+    assert(!Ps4HdmiServiceReady);
 
     ReplySize = 8;
     assert(SoftGpuDdiQueryChildStatus(&Device, &Status, TRUE) == STATUS_DEVICE_PROTOCOL_ERROR);
