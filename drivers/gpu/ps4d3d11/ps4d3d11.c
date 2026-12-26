@@ -8693,6 +8693,250 @@ Ps4BuildVsBindingMap(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT
     return TRUE;
 }
 
+typedef struct _PS4_DRAW_CB
+{
+    PS4_D3D11_RESOURCE *Resource;
+    UINT Offset, Bytes;
+} PS4_DRAW_CB;
+
+/* GS bindings that no VS or PS binding of the draw already provides, stored
+ * under the record slot they occupy. */
+typedef struct _PS4_GS_DRAW_BINDINGS
+{
+    PS4_3D_GS_BINDING_MAP Map;
+    PS4_DRAW_CB Cbs[PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS];
+    const PS4_D3D11_SAMPLER_STATE *Samplers[2U * PS4_3D_MAX_PS_SAMPLERS];
+    PS4_D3D11_SRV *Srvs[PS4_3D_MAX_PS_SRVS];
+} PS4_GS_DRAW_BINDINGS;
+
+static BOOL
+Ps4VariantUsesDescriptors(const PS4_D3D11_SHADER_VARIANT *Var)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
+        if (Var->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    for (i = 0; i < ARRAYSIZE(Var->SamplerSlots); ++i)
+        if (Var->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL
+Ps4ResolveDrawCb(PS4_D3D11_RESOURCE *const *Buffers, const UINT *First, const UINT *Count,
+                 UINT Slot, PS4_DRAW_CB *Out)
+{
+    ZeroMemory(Out, sizeof(*Out));
+    if (Slot == PS4_GCN_UNUSED_BINDING ||
+        !Ps4ResolveConstantBufferRange(Buffers[Slot], First[Slot], Count[Slot],
+                                       &Out->Offset, &Out->Bytes))
+        return FALSE;
+    Out->Resource = Buffers[Slot];
+    return TRUE;
+}
+
+/* The record has no GS binding arrays. GS bindings share the VS and PS slots
+ * that hold the same object, or take slots that neither shader reads. */
+static BOOL
+Ps4PlanGsBindings(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *Gs,
+                  const PS4_D3D11_SHADER_VARIANT *Vs, const PS4_D3D11_SHADER_VARIANT *Ps,
+                  PS4_GS_DRAW_BINDINGS *Out)
+{
+    PS4_DRAW_CB Cbs[ARRAYSIZE(Out->Cbs)], Cb;
+    const PS4_D3D11_SAMPLER_STATE *Samplers[ARRAYSIZE(Out->Samplers)];
+    PS4_D3D11_SRV *Srvs[ARRAYSIZE(Out->Srvs)];
+    UINT CbsUsed = 0, SamplersUsed = 0, SrvsUsed = 0;
+    UINT i, j, Slot;
+
+    ZeroMemory(Out, sizeof(*Out));
+    FillMemory(&Out->Map, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved), PS4_3D_GS_BINDING_UNUSED);
+
+    for (i = 0; i < ARRAYSIZE(Cbs); ++i)
+    {
+        BOOL Pixel = i >= PS4_3D_MAX_VS_CBS;
+
+        Slot = !Pixel ? Vs->CbSlots[i] :
+               Ps ? Ps->CbSlots[i - PS4_3D_MAX_VS_CBS] : PS4_GCN_UNUSED_BINDING;
+        CbsUsed |= (UINT)(Slot != PS4_GCN_UNUSED_BINDING) << i;
+        if (Pixel)
+            Ps4ResolveDrawCb(Dev->PsConstantBuffers, Dev->PsConstantFirst, Dev->PsConstantCount,
+                             Slot, &Cbs[i]);
+        else
+            Ps4ResolveDrawCb(Dev->VsConstantBuffers, Dev->VsConstantFirst, Dev->VsConstantCount,
+                             Slot, &Cbs[i]);
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        if (!Ps4ResolveDrawCb(Dev->GsConstantBuffers, Dev->GsConstantFirst, Dev->GsConstantCount,
+                              Gs->CbSlots[i], &Cb))
+            continue;
+        for (j = 0; j < ARRAYSIZE(Cbs); ++j)
+            if (Cbs[j].Resource == Cb.Resource && Cbs[j].Offset == Cb.Offset &&
+                Cbs[j].Bytes == Cb.Bytes)
+                break;
+        if (j == ARRAYSIZE(Cbs))
+        {
+            for (j = 0; j < ARRAYSIZE(Cbs) && (CbsUsed & (1U << j)); ++j)
+                ;
+            if (j == ARRAYSIZE(Cbs))
+                return FALSE;
+            CbsUsed |= 1U << j;
+            Cbs[j] = Out->Cbs[j] = Cb;
+        }
+        Out->Map.Cbs[i] = (UCHAR)j;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Samplers); ++i)
+    {
+        BOOL Pixel = i >= PS4_3D_MAX_PS_SAMPLERS;
+
+        Slot = !Pixel ? Vs->SamplerSlots[i] :
+               Ps ? Ps->SamplerSlots[i - PS4_3D_MAX_PS_SAMPLERS] : PS4_GCN_UNUSED_BINDING;
+        Samplers[i] = NULL;
+        if (Slot == PS4_GCN_UNUSED_BINDING)
+            continue;
+        SamplersUsed |= 1U << i;
+        Samplers[i] = Pixel ? Dev->PsSamplers[Slot] : Dev->VsSamplers[Slot];
+        if (Samplers[i] == NULL)
+            Samplers[i] = &Dev->DefaultSamplerState;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        const PS4_D3D11_SAMPLER_STATE *Sampler;
+
+        Slot = Gs->SamplerSlots[i];
+        if (Slot == PS4_GCN_UNUSED_BINDING)
+            continue;
+        Sampler = Dev->GsSamplers[Slot] ? Dev->GsSamplers[Slot] : &Dev->DefaultSamplerState;
+        for (j = 0; j < ARRAYSIZE(Samplers) && Samplers[j] != Sampler; ++j)
+            ;
+        if (j == ARRAYSIZE(Samplers))
+        {
+            for (j = 0; j < ARRAYSIZE(Samplers) && (SamplersUsed & (1U << j)); ++j)
+                ;
+            if (j == ARRAYSIZE(Samplers))
+                return FALSE;
+            SamplersUsed |= 1U << j;
+            Samplers[j] = Out->Samplers[j] = Sampler;
+        }
+        Out->Map.Samplers[i] = (UCHAR)j;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Srvs); ++i)
+    {
+        UINT VsSlot = Vs->SrvSlots[i];
+        UINT PsSlot = Ps ? Ps->SrvSlots[i] : PS4_GCN_UNUSED_BINDING;
+
+        Srvs[i] = VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
+                  PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL;
+        SrvsUsed |= (UINT)(VsSlot != PS4_GCN_UNUSED_BINDING || PsSlot != PS4_GCN_UNUSED_BINDING) << i;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        PS4_D3D11_SRV *Srv;
+
+        Slot = Gs->SrvSlots[i];
+        Srv = Slot != PS4_GCN_UNUSED_BINDING ? Dev->GsSrvs[Slot] : NULL;
+        if (Srv == NULL)
+            continue;
+        for (j = 0; j < ARRAYSIZE(Srvs) && !Ps4SameDrawSrv(Srv, Srvs[j]); ++j)
+            ;
+        if (j == ARRAYSIZE(Srvs))
+        {
+            for (j = 0; j < ARRAYSIZE(Srvs) && (SrvsUsed & (1U << j)); ++j)
+                ;
+            if (j == ARRAYSIZE(Srvs))
+                return FALSE;
+            SrvsUsed |= 1U << j;
+            Srvs[j] = Out->Srvs[j] = Srv;
+        }
+        Out->Map.Srvs[i] = (UCHAR)j;
+    }
+    return TRUE;
+}
+
+/* Stream-output records have no version bits for BC 1D and MSAA views. */
+static BOOL
+Ps4GsSrvsFitSoRecord(const PS4_D3D11_DEVICE *Dev, const PS4_GS_DRAW_BINDINGS *Gs)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Gs->Srvs); ++i)
+    {
+        PS4_3D_SRV_BINDING Binding;
+        UINT Offset = 0;
+
+        ZeroMemory(&Binding, sizeof(Binding));
+        if (Ps4FillSrvBinding(Gs->Srvs[i], &Binding, &Offset, Dev->HasHardwareResourceMinLod) &&
+            (Binding.Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static VOID
+Ps4EmitDrawCb(PS4_D3D11_DEVICE *Dev, UINT CmdOff, PS4_3D_BUFFER_BINDING *Binding,
+              UINT BindingOffset, const PS4_DRAW_CB *Cb)
+{
+    if (Cb->Resource == NULL)
+        return;
+    Binding->ByteSize = Cb->Bytes;
+    Binding->Stride = 0;
+    Ps4AddPatchAddr(Dev, CmdOff, BindingOffset + FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+                    Cb->Resource->hAllocation, Cb->Offset, FALSE);
+    Ps4MarkResourceQueued(Dev, Cb->Resource);
+}
+
+static VOID
+Ps4EmitDrawSrv(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT Slot,
+               PS4_D3D11_SRV *Srv)
+{
+    PS4_3D_SRV_BINDING *Binding = &Cmd->PsSrvs[Slot];
+    UINT AllocOff = 0;
+
+    if (!Ps4FillSrvBinding(Srv, Binding, &AllocOff, Dev->HasHardwareResourceMinLod))
+        return;
+    if ((Binding->Flags & PS4_3D_SRV_FLAG_BC_1D) != 0)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_BC_1D;
+    if (Binding->Flags & PS4_3D_SRV_MSAA_MASK)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_SRV;
+    Ps4AddPatchAddr(Dev, CmdOff,
+                    FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) + Slot * sizeof(PS4_3D_SRV_BINDING) +
+                        FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                    Srv->Resource->hAllocation, AllocOff, FALSE);
+    Ps4MarkResourceQueued(Dev, Srv->Resource);
+}
+
+/* Runs after the VS and PS bindings of the record are complete. */
+static VOID
+Ps4EmitGsBindings(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
+                  const PS4_GS_DRAW_BINDINGS *Gs)
+{
+    UINT i;
+
+    Cmd->GsBindings = Gs->Map;
+    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+        Ps4EmitDrawCb(Dev, CmdOff, &Cmd->VsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
+                      i * sizeof(PS4_3D_BUFFER_BINDING), &Gs->Cbs[i]);
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+        Ps4EmitDrawCb(Dev, CmdOff, &Cmd->PsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
+                      i * sizeof(PS4_3D_BUFFER_BINDING), &Gs->Cbs[PS4_3D_MAX_VS_CBS + i]);
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        if (Gs->Samplers[i])
+            Cmd->VsSamplers[i] = Gs->Samplers[i]->Desc;
+        if (Gs->Samplers[PS4_3D_MAX_PS_SAMPLERS + i])
+            Cmd->PsSamplers[i] = Gs->Samplers[PS4_3D_MAX_PS_SAMPLERS + i]->Desc;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        if (Gs->Srvs[i])
+            Ps4EmitDrawSrv(Dev, Cmd, CmdOff, i, Gs->Srvs[i]);
+}
+
 typedef struct _PS4_SEPARATE_DRAW_SRV
 {
     PS4_3D_SRV_BINDING Binding;
@@ -8881,7 +9125,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     UINT i, j, CmdOff, Active = 0, PatchCount;
     ULONG RingBytes = 0;
     BOOL Geometry = FALSE, Full = FALSE;
-    BOOL Multi = FALSE;
+    BOOL Multi = FALSE, GsDescriptors;
+    PS4_GS_DRAW_BINDINGS GsBindings;
     ULONG LayoutVersion;
     HRESULT Hr;
 
@@ -8939,6 +9184,12 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     Hr = Ps4ResolveSoVsVariant(Dev, So, Layout, &Var);
     if (FAILED(Hr))
         return Hr;
+    GsDescriptors = Geometry && Ps4VariantUsesDescriptors(&So->DefaultVariant);
+    if (GsDescriptors &&
+        (!Dev->HasPrivateGeometryGs ||
+         !Ps4PlanGsBindings(Dev, &So->DefaultVariant, Var, NULL, &GsBindings) ||
+         !Ps4GsSrvsFitSoRecord(Dev, &GsBindings)))
+        return E_NOTIMPL;
     if (Geometry)
     {
         Hr = Ps4EnsurePointGsRing(Dev, &So->PointGsLayout, &RingBytes);
@@ -8949,6 +9200,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     if (FAILED(Hr))
         return Hr;
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + Active * 2 + (Geometry ? 3 : 0) +
+                 (GsDescriptors ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
                  (Indexed ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), PatchCount, PatchCount))
         return E_FAIL;
@@ -9055,6 +9307,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             Ps4MarkResourceQueued(Dev, Vb);
         }
     }
+    if (GsDescriptors)
+        Ps4EmitGsBindings(Dev, Cmd, CmdOff, &GsBindings);
     if (Indexed)
     {
         Cmd->IndexBufferByteSize = Dev->IndexBuffer->ByteSize - Dev->IndexOffset;
@@ -9186,6 +9440,8 @@ Ps4EmitDraw(
     BOOL GsSo = FALSE;
     BOOL TessTri = FALSE;
     BOOL SeparateSrvs = FALSE;
+    BOOL GsDescriptors = FALSE;
+    PS4_GS_DRAW_BINDINGS GsBindings;
     UINT PsUavMask = 0;
     PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS] = {0};
     UINT PsUavOffsets[PS4_3D_MAX_CS_UAVS];
@@ -9233,8 +9489,10 @@ Ps4EmitDraw(
     }
     PointGs = Dev->Gs != NULL && Dev->Gs->IsSupportedStage &&
               (Dev->Gs->SoEntries == NULL || RasterizedSo) && Dev->HasPrivatePointGs;
+    GsDescriptors = PointGs && (Dev->Gs->SoEntries == NULL || Dev->Gs->IsSoGeometry) &&
+                    Ps4VariantUsesDescriptors(&Dev->Gs->DefaultVariant);
     if (PointGs && (Dev->Gs->PointGsLayout.InputVertices > 1U ||
-                    Dev->Gs->PointGsLayout.Instances > 1U) &&
+                    Dev->Gs->PointGsLayout.Instances > 1U || GsDescriptors) &&
         !Dev->HasPrivateGeometryGs)
         PointGs = FALSE;
     TessTri = Dev->Hs != NULL && Dev->Ds != NULL;
@@ -9779,6 +10037,15 @@ Ps4EmitDraw(
                     return;
                 }
     }
+    if (GsDescriptors &&
+        (SeparateSrvs ||
+         !Ps4PlanGsBindings(Dev, &Dev->Gs->DefaultVariant, VsVar, PsVar, &GsBindings) ||
+         (GsSo && !Ps4GsSrvsFitSoRecord(Dev, &GsBindings))))
+    {
+        OutputDebugStringA("ps4d3d11: GS bindings do not fit the P43D record\n");
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
     if (PointGs)
     {
         Hr = Ps4EnsurePointGsRing(Dev, &Dev->Gs->PointGsLayout, &PointGsRingBytes);
@@ -9828,7 +10095,7 @@ Ps4EmitDraw(
     else if (PointGs)
     {
         Cmd->Version = (Mrt ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT :
-                        Dev->Gs->PointGsLayout.Instances > 1U
+                        (Dev->Gs->PointGsLayout.Instances > 1U || GsDescriptors)
                             ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS
                             : Ps4WddmGeometryGsVersion(
                                   Dev->Gs->PointGsLayout.InputVertices)) |
@@ -10277,51 +10544,23 @@ Ps4EmitDraw(
     /* VS Constant Buffers 0..PS4_3D_MAX_VS_CBS-1 */
     for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
     {
-        UINT Slot = VsVar->CbSlots[i];
-        PS4_D3D11_RESOURCE *Cb = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->VsConstantBuffers[Slot] : NULL;
-        UINT AllocationOffset, ByteSize;
-        if (Cb != NULL && Cb->hAllocation != 0 &&
-            Ps4ResolveConstantBufferRange(
-                Cb,
-                Dev->VsConstantFirst[Slot],
-                Dev->VsConstantCount[Slot],
-                &AllocationOffset,
-                &ByteSize))
-        {
-            Cmd->VsCbs[i].ByteSize = ByteSize;
-            Cmd->VsCbs[i].Stride = 0;
-            Ps4AddPatchAddr(Dev, CmdOff,
-                            FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
-                                i * sizeof(PS4_3D_BUFFER_BINDING) +
-                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
-                            Cb->hAllocation, AllocationOffset, FALSE);
-            Ps4MarkResourceQueued(Dev, Cb);
-        }
+        PS4_DRAW_CB Cb;
+
+        Ps4ResolveDrawCb(Dev->VsConstantBuffers, Dev->VsConstantFirst, Dev->VsConstantCount,
+                         VsVar->CbSlots[i], &Cb);
+        Ps4EmitDrawCb(Dev, CmdOff, &Cmd->VsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
+                      i * sizeof(PS4_3D_BUFFER_BINDING), &Cb);
     }
 
     /* PS Constant Buffers 0..PS4_3D_MAX_PS_CBS-1 */
     for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
     {
-        UINT Slot = PsVar ? PsVar->CbSlots[i] : PS4_GCN_UNUSED_BINDING;
-        PS4_D3D11_RESOURCE *Cb = (Slot != PS4_GCN_UNUSED_BINDING) ? Dev->PsConstantBuffers[Slot] : NULL;
-        UINT AllocationOffset, ByteSize;
-        if (Cb != NULL && Cb->hAllocation != 0 &&
-            Ps4ResolveConstantBufferRange(
-                Cb,
-                Dev->PsConstantFirst[Slot],
-                Dev->PsConstantCount[Slot],
-                &AllocationOffset,
-                &ByteSize))
-        {
-            Cmd->PsCbs[i].ByteSize = ByteSize;
-            Cmd->PsCbs[i].Stride = 0;
-            Ps4AddPatchAddr(Dev, CmdOff,
-                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
-                                i * sizeof(PS4_3D_BUFFER_BINDING) +
-                                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
-                            Cb->hAllocation, AllocationOffset, FALSE);
-            Ps4MarkResourceQueued(Dev, Cb);
-        }
+        PS4_DRAW_CB Cb;
+
+        Ps4ResolveDrawCb(Dev->PsConstantBuffers, Dev->PsConstantFirst, Dev->PsConstantCount,
+                         PsVar ? PsVar->CbSlots[i] : PS4_GCN_UNUSED_BINDING, &Cb);
+        Ps4EmitDrawCb(Dev, CmdOff, &Cmd->PsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
+                      i * sizeof(PS4_3D_BUFFER_BINDING), &Cb);
     }
 
     /* V7 uses the original per-stage physical SRV slots, but still shares samplers. */
@@ -10331,23 +10570,10 @@ Ps4EmitDraw(
     {
         UINT VsSlot = VsVar->SrvSlots[i];
         UINT PsSlot = PsVar ? PsVar->SrvSlots[i] : PS4_GCN_UNUSED_BINDING;
-        PS4_D3D11_SRV *Srv = VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
-                             PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL;
-        UINT AllocOff = 0;
 
-        if (Ps4FillSrvBinding(Srv, &Cmd->PsSrvs[i], &AllocOff, Dev->HasHardwareResourceMinLod))
-        {
-            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0)
-                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_BC_1D;
-            if (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_MSAA_MASK)
-                Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_SRV;
-            Ps4AddPatchAddr(Dev, CmdOff,
-                            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
-                                i * sizeof(PS4_3D_SRV_BINDING) +
-                                FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
-                            Srv->Resource->hAllocation, AllocOff, FALSE);
-            Ps4MarkResourceQueued(Dev, Srv->Resource);
-        }
+        Ps4EmitDrawSrv(Dev, Cmd, CmdOff, i,
+                       VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
+                       PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL);
     }
 
     for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
@@ -10361,6 +10587,8 @@ Ps4EmitDraw(
         Cmd->VsSamplers[i] = VsSamp ? VsSamp->Desc : Dev->DefaultSamplerState.Desc;
         Cmd->PsSamplers[i] = PsSamp ? PsSamp->Desc : Dev->DefaultSamplerState.Desc;
     }
+    if (GsDescriptors)
+        Ps4EmitGsBindings(Dev, Cmd, CmdOff, &GsBindings);
 
     for (i = 0; PsUavMask && i < PS4_3D_MAX_CS_UAVS; ++i)
     {
