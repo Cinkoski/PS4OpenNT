@@ -1077,6 +1077,40 @@ static void test_small_fat32(EFI_HANDLE handle)
     }
 }
 
+/* The free count on the disk becomes "unknown" with the first FAT change. */
+static void test_fsinfo(EFI_HANDLE handle)
+{
+    for (UINT32 valid = 0; valid < 2; valid++) {
+        EFI_FILE_PROTOCOL *root, *file;
+        UINT8 *info, before[512];
+
+        build_fat32();
+        wr16(disk.data + 48, 1);
+        info = disk.data + 512;
+        if (valid) {
+            wr32(info, 0x41615252);
+            wr32(info + 484, 0x61417272);
+        }
+        wr32(info + 488, 12345);
+        wr32(info + 492, 3);
+        wr32(info + 508, 0xAA550000);
+        memcpy(before, info, sizeof(before));
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        test_read(handle);
+        CHECK(!memcmp(info, before, sizeof(before)));
+        root = root_volume(handle);
+        file = open_file(root, u"new", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        if (valid)
+            memset(before + 488, 0xFF, 4);
+        CHECK(!memcmp(info, before, sizeof(before)));
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(disk.data);
+    }
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -1114,6 +1148,7 @@ int main(void)
     test_overlong_name(handle);
     test_dotdot_path(handle);
     test_small_fat32(handle);
+    test_fsinfo(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();

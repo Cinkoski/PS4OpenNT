@@ -55,6 +55,7 @@ struct fat_volume {
     UINT32 media_id;
     UINT32 bytes_per_sector, reserved_sectors, fat_count;
     UINT32 fat_sectors, root_cluster, fat_bits, active_fat;
+    UINT32 fsinfo_sector;           /* 0: none, or its free count is already unknown */
     UINT64 fat_bytes, data_sector, root_sector, root_bytes;
     UINT64 cluster_bytes, cluster_count, max_cluster;
     UINT64 next_free, free_clusters;        /* free_clusters: ~0 until counted */
@@ -180,6 +181,19 @@ static EFI_STATUS fat_sync(fat_volume_t *v)
     UINT32 mask = v->bytes_per_sector - 1;
     UINT32 start = v->fat_dirty_start & ~mask, end = (v->fat_dirty_end + mask) & ~mask;
 
+    if (end && v->fsinfo_sector) {
+        /* The free count on the disk stops being right with the first change. */
+        UINT64 info = (UINT64)v->fsinfo_sector * v->bytes_per_sector;
+        UINT8 raw[8];
+        EFI_STATUS st = disk_read(v, info + 484, sizeof(raw), raw);
+        if (!EFI_ERROR(st) && rd32(raw) == 0x61417272U && rd32(raw + 4) != 0xFFFFFFFFU) {
+            wr32(raw + 4, 0xFFFFFFFFU);
+            st = disk_write(v, info + 488, 4, raw + 4);
+        }
+        if (EFI_ERROR(st))
+            return st;
+        v->fsinfo_sector = 0;
+    }
     for (UINT32 i = 0; end && i < v->fat_count; i++) {
         EFI_STATUS st;
         if (!v->mirror_fats && i != v->active_fat)
@@ -1791,6 +1805,9 @@ EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_
     } else {
         v->fat_bits = 32;
         v->root_cluster = rd32(sector + 44);
+        v->fsinfo_sector = rd16(sector + 48);
+        if (v->fsinfo_sector >= reserved)
+            v->fsinfo_sector = 0;
         if (v->root_cluster < 2 || v->root_cluster > v->max_cluster)
             goto unsupported;
     }
