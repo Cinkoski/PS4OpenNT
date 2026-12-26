@@ -1045,6 +1045,31 @@ static void test_dotdot_path(EFI_HANDLE handle)
     }
 }
 
+/* FAT32 is told apart by its layout, not by the number of clusters. */
+static void test_small_fat32(EFI_HANDLE handle)
+{
+    static const UINT32 sectors[] = { 32 + 1200 + 60000, 32 + 1200 + 3000 };
+    for (UINTN i = 0; i < ARRAY_SIZE(sectors); i++) {
+        EFI_FILE_PROTOCOL *root, *file;
+
+        build_fat32();
+        wr32(disk.data + 32, sectors[i]);
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        test_read(handle);
+        root = root_volume(handle);
+        CHECK_EQ(free_space(root), (sectors[i] - 32 - 1200 - 2) * 512ULL);
+        file = open_file(root, u"new", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_EQ(rd16(disk.data + 32 * 512 + 4 * 4 + 2), 0x0FFF);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        wr16(disk.data + 17, 512);      /* a fixed root directory is not FAT32 */
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_NOT_FOUND);
+        free(disk.data);
+    }
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -1081,6 +1106,7 @@ int main(void)
     test_free_count(handle);
     test_overlong_name(handle);
     test_dotdot_path(handle);
+    test_small_fat32(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();

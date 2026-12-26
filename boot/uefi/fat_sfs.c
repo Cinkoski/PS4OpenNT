@@ -1782,18 +1782,18 @@ EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_
     v->next_free = 2;
     v->free_clusters = ~0ULL;
     v->read_only = block->Media->ReadOnly;
-    if (clusters < 4085) {
-        v->fat_bits = 12;
-    } else if (clusters < 65525) {
-        v->fat_bits = 16;
+    /* The layout tells FAT32 apart: small FAT32 volumes have few clusters. */
+    if (fat16) {
+        v->fat_bits = clusters < 4085 ? 12 : 16;
+        if (clusters >= 65525)
+            goto unsupported;
     } else {
         v->fat_bits = 32;
         v->root_cluster = rd32(sector + 44);
         if (v->root_cluster < 2 || v->root_cluster > v->max_cluster)
             goto unsupported;
     }
-    if ((v->fat_bits < 32 && (!roots || !fat16)) ||
-        (v->fat_bits == 32 && (!fat32 || roots)))
+    if ((v->fat_bits == 32) != !roots)
         goto unsupported;
     if (v->fat_bits == 32) {
         flags = rd16(sector + 40);
