@@ -4,7 +4,16 @@ Signature   = "$Windows NT$"
 Class       = Net
 ClassGUID   = {4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider    = %LiberNT%
-DriverVer   = 04/20/2026,1.0.0.0
+DriverVer   = 12/26/2026,10.0.0.0
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+ps4gbe.sys=1
 
 [Manufacturer]
 %SonyMfg% = SonyMfg,NTamd64
@@ -16,12 +25,22 @@ DriverVer   = 04/20/2026,1.0.0.0
 %PS4GBE.DeviceDesc% = PS4GBE_Inst.ndi, PCI\VEN_104D&DEV_90D8
 
 [PS4GBE_Inst.ndi.NT]
+CopyFiles          = PS4GBE_CopyFiles
 Characteristics    = 0x84
 BusType            = 5
 *IfType            = 6
 *MediaType         = 0
 *PhysicalMediaType = 14
 AddReg             = PS4GBE_AddReg.NT
+
+[DefaultInstall.NTamd64]
+CopyFiles=PS4GBE_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = ps4gbe, 0x00000000, PS4GBE_Service_Inst
+
+[PS4GBE_CopyFiles]
+ps4gbe.sys
 
 [PS4GBE_AddReg.NT]
 HKR, Ndi,            Service,    0, "ps4gbe"
@@ -40,6 +59,7 @@ ServiceBinary  = %12%\ps4gbe.sys
 LoadOrderGroup = NDIS
 
 [Strings]
+DiskName="PS4OpenNT driver files"
 LiberNT            = "LiberNT Project"
 SonyMfg            = "Sony Interactive Entertainment"
 PS4GBE.DeviceDesc  = "Sony PS4 Baikal Gigabit Ethernet Controller"
