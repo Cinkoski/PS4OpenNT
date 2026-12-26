@@ -714,9 +714,13 @@ static EFI_STATUS fat_dir_next(fat_volume_t *v, fat_entry_t *dir, UINT64 *positi
         out->slot = this_position;
         out->lfn_slot = lfn_valid && sequence == 1 && checksum == fat_sfn_checksum(raw) ?
                         lfn_start : this_position;
-        if (lfn_valid && sequence == 1 && checksum == fat_sfn_checksum(raw)) {
+        BOOLEAN long_name = lfn_valid && sequence == 1 && checksum == fat_sfn_checksum(raw);
+        if (long_name) {
             while (lfn_length <= FAT_MAX_NAME && lfn[lfn_length] && lfn[lfn_length] != 0xFFFF)
                 lfn_length++;
+            long_name = lfn_length <= FAT_MAX_NAME;   /* longer: malformed, use the short name */
+        }
+        if (long_name) {
             out->name_len = lfn_length;
             memcpy(out->name, lfn, out->name_len * sizeof(CHAR16));
         } else {
