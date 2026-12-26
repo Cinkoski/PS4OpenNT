@@ -766,6 +766,28 @@ static void test_spin_up(void)
     CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
 }
 
+static void test_command_timeouts(void)
+{
+    static const struct { UINT8 opcode; UINT64 us; } cases[] = {
+        { 0x35, 60000000 }, { 0x2A, 30000000 }, { 0x28, 30000000 }, { 0x00, 10000000 }
+    };
+    xhci_hc_t hc;
+    usb_msc_t dev;
+
+    sim_attach(&hc, &dev, 4);
+    for (UINTN i = 0; i < ARRAY_SIZE(cases); i++) {
+        UINT8 cdb[10] = { cases[i].opcode };
+        UINT64 t0 = now;
+        sim.hang_ep = SIM_DCI_IN;   /* status stage */
+        sim.hang_xfers = 1;
+        CHECK(bot_cmd(&dev, cdb, 10, 0, NULL, 0, NULL, NULL) != 0);
+        CHECK(now - t0 >= cases[i].us && now - t0 < cases[i].us + 1000000);
+        CHECK(!dev_gone(&dev));
+    }
+    CHECK_EQ(usb_flush_blocks(&dev), 0);
+    CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+}
+
 static void test_command_abort(void)
 {
     xhci_hc_t hc;
@@ -805,6 +827,7 @@ int main(void)
     test_ep0_diagnostics();
     test_device_recovery();
     test_spin_up();
+    test_command_timeouts();
     test_command_abort();
     return unit_report();
 }

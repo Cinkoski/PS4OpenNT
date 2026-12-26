@@ -803,6 +803,20 @@ static int bot_finish_data(const bot_csw_t *csw, UINT32 len, UINT32 transferred,
     return 0;
 }
 
+/* Time for the data stage and again for the status: the device works in either one. */
+static UINT64 scsi_timeout_ms(UINT8 opcode)
+{
+    switch (opcode) {
+    case 0x35:                                      /* SYNCHRONIZE CACHE */
+        return 60000;
+    case 0x1B:                                      /* START STOP UNIT */
+    case 0x28: case 0x2A: case 0x88: case 0x8A:     /* READ, WRITE: a sleeping disk spins up */
+        return 30000;
+    default:
+        return 10000;
+    }
+}
+
 static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
                    void *data_buf, UINT32 data_len, UINT8 *csw_status, UINT32 *actual)
 {
@@ -811,6 +825,7 @@ static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
     bot_csw_t *csw = (bot_csw_t *)(hc->ctrl_buf + 64);
     UINT32 cc = 0, got = 0, data_got = 0;
     UINT32 tag;
+    UINT64 timeout = scsi_timeout_ms(cdb[0]);
 
     if (dev_gone(dev) || data_len > BOUNCE_BYTES || cdb_len > 16)
         return -1;
@@ -834,7 +849,7 @@ static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
     if (data_len > 0) {
         if (!is_in && data_buf)
             memcpy(hc->bounce_buf, data_buf, data_len);
-        if (xhci_bulk_xfer(dev, is_in, hc->bounce_phys, data_len, &cc, &data_got, 10000))
+        if (xhci_bulk_xfer(dev, is_in, hc->bounce_phys, data_len, &cc, &data_got, timeout))
             return bot_fail(dev);
         if (cc == CC_STALL) {
             data_stalled = 1;
@@ -846,11 +861,11 @@ static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
     }
 
     memset(csw, 0, sizeof(*csw));
-    if (xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, 5000))
+    if (xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, timeout))
         return bot_fail(dev);
     if (cc == CC_STALL) {
         if (bot_clear_halt(dev, 1) ||
-            xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, 5000))
+            xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, timeout))
             return bot_fail(dev);
     }
     if ((cc != CC_SUCCESS && cc != CC_SHORT_PKT) || got != sizeof(*csw) ||
