@@ -17,29 +17,17 @@ PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
     encoding="ascii"
 ).strip()
 
+# Headers, host tools and static libraries only. Import libraries come from
+# COMMON_IMPORTS/AMD64_IMPORTS; naming a module target such as ntoskrnl here
+# would build most of the operating system.
 COMMON_SDK_TARGETS = (
     "host-tools",
     "sdk_compat_headers",
     "psdk",
     "xdk",
     "d3d_idl_headers",
-    "advapi32",
-    "combase",
-    "d3d9",
-    "d3d11",
-    "d3d12",
-    "dxva2",
-    "gdi32",
-    "kernel32",
-    "mfplat",
-    "msvcrt",
-    "msvcrtex",
     "mfuuid",
-    "ntdll",
-    "ole32",
-    "oleaut32",
-    "opengl32",
-    "user32",
+    "msvcrtex",
     "uuid",
     "dxguid",
     "wine",
@@ -48,14 +36,15 @@ COMMON_SDK_TARGETS = (
     "setjmp",
     "loadconfig",
     "memcmp",
+    "sdk/lib/crt/CMakeFiles/oldnames.dir/oldnames.a",
+)
+
+I386_SDK_TARGETS = (
+    "chkstk",
 )
 
 AMD64_SDK_TARGETS = (
-    "ntoskrnl",
-    "hal",
-    "ndis",
-    "storport",
-    "usbport",
+    "libcntpr",
     "sdbuslib",
     "displib",
     "wdmguid",
@@ -264,6 +253,8 @@ def main() -> int:
         if arch == "amd64":
             targets.extend(AMD64_SDK_TARGETS)
             imports += AMD64_IMPORTS
+        else:
+            targets.extend(I386_SDK_TARGETS)
         run(["ninja", "-C", str(build), *targets], cwd=ROOT)
         run(
             [
