@@ -793,66 +793,78 @@ Ps4SetFanThresholdLocked(
 }
 
 /*
- * Encodes a verified 35-byte PS4 front-panel LED packet for ICC 0x09/0x20.
- * Wire layout: 4-byte header (03 01 00 00) + channel 0x10 (Blue, 1 op) +
- * channel 0x11 (White, 1 op) + channel 0x02 (Orange, 3 ops).
- * Only verified EMC LED opcodes are emitted so invalid commands are never sent.
+ * Build the 35-byte light bar program (ICC service 9, command 0x20) for a
+ * static or pulsing PS4_LED_* mode. The blinking modes have no program of
+ * their own: FALSE is returned and the packet is left alone.
  */
 static BOOLEAN
-Ps4EncodeLedPacket(
-    _In_ ULONG StaticMode,
-    _Out_writes_bytes_(PS4_LED_SCRIPT_LEN) PUCHAR Packet)
+Ps4BuildLedPacket(
+    _In_ ULONG Mode,
+    _Out_writes_bytes_(35) UCHAR Packet[35])
 {
-    /* Standard orange-channel 3-op tail (orange brightness at byte [26]) */
-    static const UCHAR OrangeStdTail[15] = {
-        0x01, 0x00, 0x04, 0x01, 0xBF,
-        0x02, 0x00, 0x05, 0x01, 0xFF,
-        0x02, 0x00, 0x05, 0x01, 0xFF
-    };
-    /* Solid full-orange 3-op tail */
-    static const UCHAR OrangeSolidTail[15] = {
-        0x02, 0xFF, 0x02, 0x01, 0x00,
-        0x02, 0xFF, 0x05, 0x01, 0xFF,
-        0x02, 0xFF, 0x05, 0x01, 0x00
-    };
-    /* Hardware pulsating-orange 3-op tail */
-    static const UCHAR OrangePulseTail[15] = {
-        0x01, 0xFF, 0x04, 0x01, 0x00,
-        0x02, 0xFF, 0x05, 0x01, 0xFF,
-        0x02, 0xFF, 0x05, 0x01, 0x00
-    };
-    UCHAR BlueLevel = 0, WhiteLevel = 0, OrangeLevel = 0;
-    const UCHAR *OrangeTail = OrangeStdTail;
-
-    switch (StaticMode)
+    enum { OrangeLevel, OrangeSolid, OrangePulse };
+    /* Three steps of five bytes; the second byte of a step is the level. */
+    static const UCHAR OrangeSteps[3][15] =
     {
-        case PS4_LED_OFF:          break;
-        case PS4_LED_WHITE:        WhiteLevel = 0xFF; break;
-        case PS4_LED_BLUE:         BlueLevel = 0xFF; break;
-        case PS4_LED_ORANGE:       OrangeTail = OrangeSolidTail; break;
-        case PS4_LED_PURPLE:       BlueLevel = 0xFF; OrangeLevel = 0x80; break;
-        case PS4_LED_WHITE_BLUE:   BlueLevel = 0xFF; WhiteLevel = 0xFF; break;
-        case PS4_LED_ORANGE_BLUE:  BlueLevel = 0xFF; OrangeLevel = 0xFF; break;
-        case PS4_LED_ORANGE_WHITE: WhiteLevel = 0xFF; OrangeLevel = 0xFF; break;
-        case PS4_LED_PULSE_ORANGE: OrangeTail = OrangePulseTail; break;
-        default:
-            return FALSE;
+        { 0x01, 0x00, 0x04, 0x01, 0xBF,  0x02, 0x00, 0x05, 0x01, 0xFF,  0x02, 0x00, 0x05, 0x01, 0xFF },
+        { 0x02, 0xFF, 0x02, 0x01, 0x00,  0x02, 0xFF, 0x05, 0x01, 0xFF,  0x02, 0xFF, 0x05, 0x01, 0x00 },
+        { 0x01, 0xFF, 0x04, 0x01, 0x00,  0x02, 0xFF, 0x05, 0x01, 0xFF,  0x02, 0xFF, 0x05, 0x01, 0x00 },
+    };
+    /* Header, blue channel (level at 7), white channel (level at 14), orange channel. */
+    static const UCHAR Prefix[20] =
+    {
+        0x03, 0x01, 0x00, 0x00,
+        0x10, 0x01, 0x02, 0x00, 0x02, 0x01, 0x00,
+        0x11, 0x01, 0x02, 0x00, 0x02, 0x01, 0x00,
+        0x02, 0x03
+    };
+    UCHAR Blue = 0x00;
+    UCHAR White = 0x00;
+    UCHAR Orange = 0x00;
+    ULONG Program = OrangeLevel;
+
+    switch (Mode)
+    {
+    case PS4_LED_OFF:
+        break;
+    case PS4_LED_WHITE:
+        White = 0xFF;
+        break;
+    case PS4_LED_BLUE:
+        Blue = 0xFF;
+        break;
+    case PS4_LED_ORANGE:
+        Program = OrangeSolid;
+        break;
+    case PS4_LED_PURPLE:
+        Blue = 0xFF;
+        Orange = 0x80;
+        break;
+    case PS4_LED_WHITE_BLUE:
+        Blue = 0xFF;
+        White = 0xFF;
+        break;
+    case PS4_LED_ORANGE_BLUE:
+        Blue = 0xFF;
+        Orange = 0xFF;
+        break;
+    case PS4_LED_ORANGE_WHITE:
+        White = 0xFF;
+        Orange = 0xFF;
+        break;
+    case PS4_LED_PULSE_ORANGE:
+        Program = OrangePulse;
+        break;
+    default:
+        return FALSE;
     }
 
-    /* Header: 3 channels, mode 1 */
-    Packet[0] = 0x03; Packet[1] = 0x01; Packet[2] = 0x00; Packet[3] = 0x00;
-    /* Channel 0x10 (Blue): 1 op */
-    Packet[4] = 0x10; Packet[5] = 0x01; Packet[6] = 0x02; Packet[7] = BlueLevel;
-    Packet[8] = 0x02; Packet[9] = 0x01; Packet[10] = 0x00;
-    /* Channel 0x11 (White): 1 op */
-    Packet[11] = 0x11; Packet[12] = 0x01; Packet[13] = 0x02; Packet[14] = WhiteLevel;
-    Packet[15] = 0x02; Packet[16] = 0x01; Packet[17] = 0x00;
-    /* Channel 0x02 (Orange): 3 ops */
-    Packet[18] = 0x02; Packet[19] = 0x03;
-    RtlCopyMemory(Packet + 20, OrangeTail, sizeof(OrangeStdTail));
-    if (OrangeTail == OrangeStdTail)
-        Packet[26] = OrangeLevel;
-
+    RtlCopyMemory(Packet, Prefix, sizeof(Prefix));
+    RtlCopyMemory(&Packet[sizeof(Prefix)], OrangeSteps[Program], sizeof(OrangeSteps[Program]));
+    Packet[7] = Blue;
+    Packet[14] = White;
+    if (Program == OrangeLevel)
+        Packet[26] = Orange;
     return TRUE;
 }
 
@@ -867,7 +879,7 @@ Ps4SendStaticLedLocked(
 
     if (!Ext->IccReady || Ext->ShuttingDown)
         return STATUS_DEVICE_NOT_READY;
-    if (!Ps4EncodeLedPacket(StaticMode, Packet))
+    if (!Ps4BuildLedPacket(StaticMode, Packet))
         return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(Reply, sizeof(Reply));
