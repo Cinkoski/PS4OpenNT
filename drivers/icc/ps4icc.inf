@@ -9,7 +9,16 @@ Signature  = "$Windows NT$"
 Class      = System
 ClassGUID  = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider   = %LiberNT%
-DriverVer  = 12/01/2026,1.00
+DriverVer  = 12/26/2026,10.0.0.0
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+ps4icc.sys=1
 
 [Manufacturer]
 %SonyMfg% = SonyMfg,NTamd64
@@ -24,8 +33,17 @@ DriverVer  = 12/01/2026,1.00
 %PCI\VEN_104D&DEV_90CC.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90CC
 %PCI\VEN_104D&DEV_90A1.DeviceDesc% = PS4_ICC,PCI\VEN_104D&DEV_90A1
 
-; ps4icc.sys is preinstalled in %12% (system32\drivers); no CopyFiles needed.
 [PS4_ICC]
+CopyFiles = PS4_ICC_CopyFiles
+
+[DefaultInstall.NTamd64]
+CopyFiles=PS4_ICC_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = ps4icc, 0x00000000, PS4_ICC_Service
+
+[PS4_ICC_CopyFiles]
+ps4icc.sys
 
 [PS4_ICC.Services]
 AddService = ps4icc, 0x00000002, PS4_ICC_Service
@@ -39,6 +57,7 @@ ServiceBinary  = %12%\ps4icc.sys
 LoadOrderGroup = Extended Base
 
 [Strings]
+DiskName="PS4OpenNT driver files"
 LiberNT = "LiberNT"
 SonyMfg = "Sony"
 Ps4IccServiceDesc = "PlayStation 4 ICC & Hardware Monitor Driver"
