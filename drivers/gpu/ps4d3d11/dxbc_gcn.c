@@ -80,6 +80,7 @@
 
 /* Aligned SGPR layout (all V#/T#/S# slots are 4-SGPR aligned for GCN 1.1) */
 #define SGPR_TBL_PTR                    0u  /* s[0:1]   descriptor table pointer */
+#define SGPR_GS_TBL_PTR                 8u  /* s[8:9]   GS descriptor table pointer, when it has one */
 #define SGPR_INLINE_CB0                 2u  /* s[2:5]   inline CB0 V# (unaligned) */
 #define SGPR_INLINE_VB0                 6u  /* s[6:9]   VS inline VB0 V# (unaligned) */
 #define SGPR_INLINE_SRV0                6u  /* s[6:13]  PS inline SRV0 T# (unaligned) */
@@ -866,6 +867,7 @@ typedef struct _GCN_CTX
     uint32_t UsesCoverageOut;
     uint32_t HasIoIndexRange;
     uint32_t GsInputVertices;
+    uint32_t GsUserSgprs; /* The GSVS offset and wave ID follow the user SGPRs. */
     uint32_t GsEmitOrdinalVgpr, GsStaticEmitOrdinal, GsMaxVertices;
     int GsStaticEmit;
     /* GS outputs the copy VS also routes to fixed hardware destinations, as
@@ -3376,9 +3378,9 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                     return -1;
                 slot = op.Idx[0].Imm;
                 stride = kind == RES_KIND_STRUCTURED && pos < inst_end ? stream[pos] : 0u;
-                if (c->Stage == PS4_GCN_STAGE_VS)
+                if (c->Stage == PS4_GCN_STAGE_VS || c->Stage == PS4_GCN_STAGE_GS)
                 {
-                    ctx_fail(c, "Unsupported vertex UAV declaration");
+                    ctx_fail(c, "Unsupported vertex or geometry UAV declaration");
                     return -1;
                 }
                 if (c->Stage == PS4_GCN_STAGE_PS)
@@ -4132,6 +4134,13 @@ allocate_registers(GCN_CTX *c)
  * Descriptor Helpers (4-SGPR Aligned Access for CB / VB / SRV / Sampler)
  * ============================================================================ */
 
+/* GS keeps its ring descriptors in s[0:7], ahead of the table pointer. */
+static uint32_t
+table_ptr_sgpr(const GCN_CTX *c)
+{
+    return c->Stage == PS4_GCN_STAGE_GS ? SGPR_GS_TBL_PTR : SGPR_TBL_PTR;
+}
+
 static void
 load_srv_table(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t byte_offset);
 
@@ -4173,7 +4182,7 @@ get_vb_sgpr(GCN_CTX *c, uint32_t slot)
     if (slot < PS4_3D_MAX_VBS)
     {
         c->CachedCbSlot = UINT32_MAX;
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, SGPR_TBL_PTR, 1u,
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, table_ptr_sgpr(c), 1u,
                   PS4_VS_TBL_VB_BYTES(slot) / 4u);
         emit_waitcnt(c, WAITCNT_LGKM0);
         return SGPR_TMP_DESC4;
@@ -4222,12 +4231,12 @@ static void
 load_srv_table(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t byte_offset)
 {
     if (byte_offset / 4u <= 0xffu)
-        emit_smrd(c, op, dst, SGPR_TBL_PTR, 1u, byte_offset / 4u);
+        emit_smrd(c, op, dst, table_ptr_sgpr(c), 1u, byte_offset / 4u);
     else
     {
         /* SMRD immediate offsets are dwords; register offsets are bytes. */
         emit_sop1_lit(c, SOP1_MOV_B32, SGPR_SCRATCH0, byte_offset);
-        emit_smrd(c, op, dst, SGPR_TBL_PTR, 0u, SGPR_SCRATCH0);
+        emit_smrd(c, op, dst, table_ptr_sgpr(c), 0u, SGPR_SCRATCH0);
     }
     emit_waitcnt(c, WAITCNT_LGKM0);
 }
@@ -4265,7 +4274,7 @@ get_uav_sgpr(GCN_CTX *c, uint32_t slot, int is_buf)
     {
         c->CachedCbSlot = UINT32_MAX;
         emit_smrd(c, is_buf ? SMRD_LOAD_DWORDX4 : SMRD_LOAD_DWORDX8,
-                  SGPR_TMP_DESC8, SGPR_TBL_PTR, 1u, PS4_CS_TBL_UAV_DW(slot));
+                  SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_UAV_DW(slot));
         emit_waitcnt(c, WAITCNT_LGKM0);
         return SGPR_TMP_DESC8;
     }
@@ -4773,6 +4782,19 @@ emit_ps_interp_ch(GCN_CTX *c, uint32_t dst, uint32_t vi, uint32_t vj, uint32_t a
 }
 
 static void
+export_binding_slots(const GCN_CTX *c, PS4_GCN_PROGRAM *out)
+{
+    uint32_t pos;
+
+    memcpy(out->CbSlots, c->CbSlots, sizeof(out->CbSlots));
+    memcpy(out->SrvSlots, c->SrvSlots, sizeof(out->SrvSlots));
+    memcpy(out->SamplerSlots, c->SamplerSlots, sizeof(out->SamplerSlots));
+    for (pos = 0u; pos < MAX_SRVS; ++pos)
+        if (c->SrvKind[pos] == RES_KIND_TYPED && c->ResDim[pos] > SM4_RES_DIM_BUFFER)
+            out->TextureSrvDims[pos] = (uint8_t)c->ResDim[pos];
+}
+
+static void
 emit_ps_centroid_fallback(GCN_CTX *c, uint32_t centroid, uint32_t center)
 {
     uint32_t ch;
@@ -4875,7 +4897,7 @@ emit_prologue(GCN_CTX *c)
         /* Preload SAMP0 from PS descriptor table (+0x140 = DWORD 0x50) if used */
         if (c->SamplerSlots[0] != PS4_GCN_UNUSED_BINDING)
         {
-            emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, SGPR_TBL_PTR,
+            emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, table_ptr_sgpr(c),
                       1u, PS4_PS_TBL_SAMP_DW(0u));
             emit_waitcnt(c, WAITCNT_LGKM0);
         }
@@ -5025,7 +5047,7 @@ emit_prologue(GCN_CTX *c)
         /* Preload SAMP0 from CS descriptor table (+0x140 = DWORD 0x50) if used */
         if (c->SamplerSlots[0] != PS4_GCN_UNUSED_BINDING)
         {
-            emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, SGPR_TBL_PTR,
+            emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, table_ptr_sgpr(c),
                       1u, PS4_PS_TBL_SAMP_DW(0u));
             emit_waitcnt(c, WAITCNT_LGKM0);
         }
@@ -5062,7 +5084,7 @@ emit_vs_stream_output(GCN_CTX *c)
 
     if (c->SoSlotCount == 1u)
     {
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, SGPR_TBL_PTR, 1u,
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, table_ptr_sgpr(c), 1u,
                   PS4_GCN_VS_SO_DESC_OFFSET / 4u);
         emit_vop2(c, VOP2_ADD_I32, addr, SGPR_VS_SO_INDEX, addr);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[0]);
@@ -5087,7 +5109,7 @@ emit_vs_stream_output(GCN_CTX *c)
         uint32_t slot_addr = c->ScratchAddr[2], lane_offset = c->ScratchAddr[0];
         if (!c->SoDecl->FootprintDwords[slot])
             continue;
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, SGPR_TBL_PTR, 1u,
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, table_ptr_sgpr(c), 1u,
                   (c->SoDescOffset / 4u) + slot * 4u);
         emit_vop2(c, VOP2_ADD_I32, slot_addr, SGPR_VS_SO_INDEX, lane_offset);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[slot]);
@@ -6175,7 +6197,7 @@ emit_volume_mip_load(GCN_CTX *c, uint32_t slot, uint32_t vaddr, uint32_t vdata)
     emit_sop2(c, SOP2_AND_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, GCN_SRC_VCC_LO);
     emit_sop2(c, SOP2_LSHL_B32, soff, soff, GCN_SRC_ZERO + 5u);
     emit_sop2(c, SOP2_ADD_U32, soff, soff, sbase);
-    emit_smrd(c, SMRD_LOAD_DWORDX8, SGPR_TMP_DESC8, SGPR_TBL_PTR, 0u, soff);
+    emit_smrd(c, SMRD_LOAD_DWORDX8, SGPR_TMP_DESC8, table_ptr_sgpr(c), 0u, soff);
     emit_waitcnt(c, WAITCNT_LGKM0);
     emit_mimg(c, MIMG_LOAD, vdata, vaddr, SGPR_TMP_DESC8, 0u, 0xFu, 1u, 0u, 4u, 3u);
     emit_waitcnt(c, WAITCNT_VM0);
@@ -6526,7 +6548,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
     if (is_lod)
     {
         srsrc = SGPR_TMP_DESC8;
-        emit_smrd(c, SMRD_LOAD_DWORDX8, srsrc, SGPR_TBL_PTR, 1u, PS4_PS_TBL_SRV_DW(srv_slot));
+        emit_smrd(c, SMRD_LOAD_DWORDX8, srsrc, table_ptr_sgpr(c), 1u, PS4_PS_TBL_SRV_DW(srv_slot));
         emit_waitcnt(c, WAITCNT_LGKM0);
     }
     else
@@ -6854,7 +6876,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
 
         /* GET_LOD does not fetch texels. Add BASE_LEVEL to the view-relative
          * last level when programming the temporary descriptor. */
-        emit_smrd(c, SMRD_LOAD_DWORD, last_level, SGPR_TBL_PTR, 1u,
+        emit_smrd(c, SMRD_LOAD_DWORD, last_level, table_ptr_sgpr(c), 1u,
                   PS4_PS_TBL_DIM_DW(srv_slot) + 3u);
         emit_waitcnt(c, WAITCNT_LGKM0);
         emit_sop2(c, SOP2_ADD_U32, last_level, last_level, GCN_SRC_NEG1_INT);
@@ -7573,7 +7595,7 @@ emit_uav_counter_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32
     }
 
     c->UsedUavCounterMask |= 1u << slot;
-    emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8, SGPR_TBL_PTR, 1u, PS4_CS_TBL_COUNTER_DW(slot));
+    emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_COUNTER_DW(slot));
     emit_waitcnt(c, WAITCNT_LGKM0);
     emit_vop1(c, VOP1_MOV_B32, vaddr, GCN_SRC_ZERO);
     emit_vop1(c, VOP1_MOV_B32, value, consume ? GCN_SRC_NEG1_INT : GCN_SRC_ONE_INT);
@@ -9654,12 +9676,7 @@ compile_dxbc(
     pOut->UsesInstanceId  = ctx.UsesInstanceId;
     pOut->NumVgprs        = (vgpr_blocks + 1u) * 4u;
     pOut->NumSgprs        = (sgpr_blocks + 1u) * 8u;
-    memcpy(pOut->CbSlots, ctx.CbSlots, sizeof(ctx.CbSlots));
-    memcpy(pOut->SrvSlots, ctx.SrvSlots, sizeof(ctx.SrvSlots));
-    for (uint32_t pos = 0u; pos < MAX_SRVS; ++pos)
-        if (ctx.SrvKind[pos] == RES_KIND_TYPED && ctx.ResDim[pos] > SM4_RES_DIM_BUFFER)
-            pOut->TextureSrvDims[pos] = (uint8_t)ctx.ResDim[pos];
-    memcpy(pOut->SamplerSlots, ctx.SamplerSlots, sizeof(ctx.SamplerSlots));
+    export_binding_slots(&ctx, pOut);
     pOut->UsedVbMask      = ctx.UsedVbMask;
     pOut->UsedUavMask     = ctx.UsedUavMask;
     memcpy(pOut->PsUavs, ctx.PsUavs, sizeof(ctx.PsUavs));
@@ -9870,9 +9887,7 @@ finish_point_program(GCN_CTX *c, PS4_GCN_PROGRAM *out, PS4_GCN_STAGE stage, uint
     out->VsDistanceMasks = (c->Options & PS4_GCN_COMPILE_VS_POINT_CLIP) ?
         0u : c->VsDistanceMasks;
     memcpy(out->ParamRegMap, c->ParamRegMap, sizeof(out->ParamRegMap));
-    memset(out->CbSlots, PS4_GCN_UNUSED_BINDING, sizeof(out->CbSlots));
-    memset(out->SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(out->SrvSlots));
-    memset(out->SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(out->SamplerSlots));
+    export_binding_slots(c, out);
 }
 
 static int
@@ -9935,7 +9950,7 @@ emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices)
                 if (offen)
                     emit_v_mov_imm(c, addr, offset & ~0xfffu);
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 addr, 4u, 8u, offen, 0u, 1u, 1u, offset & 0xfffu, 1u);
+                                 addr, 4u, c->GsUserSgprs, offen, 0u, 1u, 1u, offset & 0xfffu, 1u);
             }
     emit_waitcnt(c, WAITCNT_VM0);
 }
@@ -9970,7 +9985,7 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message)
                     base = c->ScratchAddr[0];
                 }
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 base, 4u, 8u, 1u, 0u, 1u, 1u, offset & 0xfffu, 1u);
+                                 base, 4u, c->GsUserSgprs, 1u, 0u, 1u, 1u, offset & 0xfffu, 1u);
             }
     emit_waitcnt(c, WAITCNT_VM0);
     emit_vop2_imm(c, VOP2_ADD_I32, c->GsEmitOrdinalVgpr, 1u,
@@ -10024,6 +10039,23 @@ point_gs_has_static_emits(const uint32_t *Stream, uint32_t Begin, uint32_t End,
         }
         Pos += Length;
     }
+    return 0;
+}
+
+static int
+gs_uses_descriptors(const GCN_CTX *c)
+{
+    uint32_t i;
+
+    for (i = 0u; i < PS4_GCN_PHYSICAL_CBS; ++i)
+        if (c->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return 1;
+    for (i = 0u; i < PS4_GCN_PHYSICAL_SRVS; ++i)
+        if (c->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return 1;
+    for (i = 0u; i < PS4_GCN_PHYSICAL_SAMPLERS; ++i)
+        if (c->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return 1;
     return 0;
 }
 
@@ -10203,15 +10235,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
     if (!layout.EsItemDwords ||
         layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
         goto bad_decl;
-    for (r = 0u; r < PS4_GCN_PHYSICAL_CBS; ++r)
-        if (c.CbSlots[r] != PS4_GCN_UNUSED_BINDING)
-            goto unsupported_resources;
-    for (r = 0u; r < PS4_GCN_PHYSICAL_SRVS; ++r)
-        if (c.SrvSlots[r] != PS4_GCN_UNUSED_BINDING)
-            goto unsupported_resources;
-    for (r = 0u; r < PS4_GCN_PHYSICAL_SAMPLERS; ++r)
-        if (c.SamplerSlots[r] != PS4_GCN_UNUSED_BINDING)
-            goto unsupported_resources;
+    c.GsUserSgprs = gs_uses_descriptors(&c) ? PS4_GCN_GS_TABLE_USER_SGPRS : PS4_GCN_GS_USER_SGPRS;
 
     for (uint32_t vertex = 0u; vertex < layout.InputVertices; ++vertex)
     {
@@ -10227,7 +10251,14 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                                          item++ * 64u * 4u, 0u);
     }
     emit_waitcnt(&c, WAITCNT_VM0);
-    emit_sop1(&c, SOP1_MOV_B32, GCN_SRC_M0, 9u); /* Legacy GS wave ID. */
+    emit_sop1(&c, SOP1_MOV_B32, GCN_SRC_M0, c.GsUserSgprs + 1u); /* Legacy GS wave ID. */
+    /* The table has the PS layout, but nothing is passed inline. */
+    if (c.CbSlots[0] != PS4_GCN_UNUSED_BINDING)
+        load_srv_table(&c, SMRD_LOAD_DWORDX4, SGPR_CB0_ALIGNED, 0u);
+    if (c.PersistentCb4Sgpr)
+        load_srv_table(&c, SMRD_LOAD_DWORDX4, c.PersistentCb4Sgpr, PS4_PS_TBL_CB_EXT_BYTES);
+    if (c.SamplerSlots[0] != PS4_GCN_UNUSED_BINDING)
+        load_srv_table(&c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, PS4_PS_TBL_SAMP_DW(0u) * 4u);
     if (!c.GsStaticEmit)
         emit_v_mov_imm(&c, c.GsEmitOrdinalVgpr, 0u);
     if (c.UsesEarlyRet)
@@ -10241,6 +10272,11 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         goto fail;
     if (c.UsesEarlyRet)
         emit_sop1(&c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, c.SgprLiveMask);
+    if (c.UsesVolumeMipLoads)
+    {
+        ctx_fail(&c, "GS Texture3D loads support only mip 0");
+        goto fail;
+    }
     emit_sopp(&c, SOPP_SENDMSG, GS_MSG_DONE);
     emit_sopp(&c, SOPP_ENDPGM, 0);
     if (c.Failed)
@@ -10250,7 +10286,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         ctx_fail(&c, "Point GS copy VS: %s", CopyVs->ErrorMsg);
         goto fail;
     }
-    finish_point_program(&c, Gs, PS4_GCN_STAGE_GS, 8u);
+    finish_point_program(&c, Gs, PS4_GCN_STAGE_GS, c.GsUserSgprs);
     layout.OutputFlags = (c.GsLayerOut ? PS4_GCN_GS_WRITES_LAYER : 0u) |
                          (c.GsViewportOut ? PS4_GCN_GS_WRITES_VIEWPORT : 0u);
     *Layout = layout;
@@ -10262,8 +10298,6 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
 bad_decl:
     ctx_fail(&c, "Unsupported point GS declaration at DWORD %u", body);
     goto fail;
-unsupported_resources:
-    ctx_fail(&c, "GS CB/SRV/sampler descriptors have no qualified GFX7 GS ABI");
 fail:
     free(c.Code);
     free(c.IcbData);
