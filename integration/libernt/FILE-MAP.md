@@ -27,7 +27,7 @@ patch. PS4 UMD loading, capabilities and shader metadata are not patched into
 the LiberNT D3D runtimes.
 
 `005-libernt-ps4-ci-catalog.patch` is the only other supported LiberNT patch.
-It lets the full base-image build add the packaged PS4 user-mode PE files to
+It lets the full system build (`tools/ps4nt.py build-system`) add the packaged PS4 user-mode PE files to
 the Code Integrity catalog; it is required for those components to load from
 the resulting image. DWM, Win32k and GDI patches are not part of the supported
 PS4 integration stack.

@@ -14,22 +14,8 @@ sudo ./tools/ps4nt.py deploy-drivers storahci --target /dev/sdb2
 sudo ./tools/ps4nt.py deploy-system all --disk /dev/sdb
 ```
 
-The underlying steps can also be run one by one:
-
-```sh
-./tools/prepare-libernt-sdk.py \
-  --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/libernt-sdk-work" \
-  --output "$PWD/out/libernt-sdk" \
-  --arch amd64 \
-  --arch i386
-./tools/build-ps4-components.py --arch amd64
-./tools/build-ps4-components.py --arch i386
-./tools/package-ps4-components.py
-```
-
-Each driver and UEFI payload also has a local entry point. The package is staged
-under `out/package/`; it does not flash a disk or reboot hardware. A separate,
+Each driver and UEFI payload also has a local entry point. Building does not
+flash a disk or reboot hardware. A separate,
 minimal residual patch covers only shared HAL/NTOS/runtime contracts that cannot
 be replaced by an ordinary module.
 

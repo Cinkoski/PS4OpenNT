@@ -42,24 +42,16 @@ Prepare the SDK when `out/libernt-sdk/<arch>/manifest.json` is missing or stale:
   --arch i386
 ```
 
-Build the registered matrix:
+Build all drivers, or name the ones to build (a missing SDK is prepared automatically):
 
 ```sh
-./tools/build-ps4-components.py --arch amd64
-./tools/build-ps4-components.py --arch i386
-./tools/package-ps4-components.py
+./tools/ps4nt.py build-drivers all
+./tools/ps4nt.py build-drivers ps4gpu ps4d3d11 --fresh
 ```
 
-Use repeatable `--component` and `--fresh` options for a narrow or clean rebuild:
+Build a complete system with `./tools/ps4nt.py build-system all --format img`. See [build and deploy](../../../docs/build-and-deploy.md).
 
-```sh
-./tools/build-ps4-components.py --fresh \
-  --arch amd64 \
-  --component ps4gpu \
-  --component ps4d3d11
-```
-
-The build script reads `package/components.json` for source directories, architectures, artifacts, INF files, and install paths. The staged package belongs under `out/package/`; packaging does not flash or deploy it.
+The build script reads `package/components.json` for source directories, architectures, artifacts, INF files, and install paths. The staged package belongs under `out/libernt-<revision>/ps4nt/package/`; packaging does not flash or deploy it.
 
 ## PS4 GPU WDK build
 
@@ -82,18 +74,12 @@ Do not include `dxgkrnl.sys` or `dxgmms2.sys` in the WDK-linked PS4 GPU payload.
 Prepare the residual base, not ordinary standalone components, only for HAL/NTOS or a shared contract that cannot be replaced by a standalone module:
 
 ```sh
-./tools/build-libernt-ps4.sh --prepare-only \
+./tools/build-libernt-ps4.sh \
   --libernt-source /path/to/LiberNT \
   --work-dir "$PWD/out/residual-base"
 ```
 
-If a complete residual base image is explicitly requested:
-
-```sh
-./tools/build-libernt-ps4.sh --base-image \
-  --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/residual-base"
-```
+For a complete system image, use `./tools/ps4nt.py build-system`.
 
 Before applying or retaining a residual hunk:
 

@@ -56,17 +56,20 @@ cmake -S drivers/platform/ps4pci \
 cmake --build out/components/ps4pci-amd64
 ```
 
-Build the complete registered matrix:
+Build all drivers, or name the ones to build:
 
 ```sh
-./tools/build-ps4-components.py --arch amd64
-./tools/build-ps4-components.py --arch i386
-./tools/package-ps4-components.py
+./tools/ps4nt.py build-drivers all
+./tools/ps4nt.py build-drivers storahci ps4gpu
 ```
+
+`ps4nt.py` prepares a missing SDK, builds both architectures as needed and
+stages the package; see [build and deploy](build-and-deploy.md).
 
 `package/components.json` is the source of truth for component source
 directories, architectures, artifact names, INF files and package paths.
-The output is staged under `out/package/` and does not flash or deploy.
+The package is staged under `out/libernt-<revision>/ps4nt/package/`; building
+does not flash or deploy.
 Component CMake/Ninja build directories are reused incrementally. CMake
 reconfiguration is skipped while the SDK/WDK binding is unchanged, and package
 restaging is skipped when every output hash and the component manifest still
@@ -123,16 +126,15 @@ the pinned LiberNT source and are excluded from the patch. PS4 D3D user-mode
 runtime selection is deliberately absent. Prepare that base separately:
 
 ```sh
-./tools/build-libernt-ps4.sh --prepare-only \
+./tools/build-libernt-ps4.sh \
   --libernt-source /path/to/LiberNT \
   --work-dir "$PWD/out/residual-base"
 ```
 
-The default work directory is `out/libernt-<pinned-revision>/`. Residual
-checkouts and base images are reused when the pin, residual patch/source inputs,
-and packaged PS4 component catalog are unchanged. Component-only changes rebuild
-only the selected standalone components; they do not clone or rebuild the whole
-LiberNT base unless `--base-image` is explicitly used.
+`ps4nt.py build-system` runs this step itself. The default work directory is
+`out/libernt-<pinned-revision>/`. The prepared checkout is reused while the pin
+and the residual patch and source inputs are unchanged. When they change, only
+the files that differ are rewritten, so the next system build stays incremental.
 
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
@@ -147,7 +149,7 @@ PS4-specific patch.
 The supported residual stack also includes
 `005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4
 user-mode PE files to the kernel-owned Code Integrity catalog when building
-the full image. DWM, Win32k, GDI and other UI patches are not part of the PS4
+the full image with `ps4nt.py build-system`. DWM, Win32k, GDI and other UI patches are not part of the PS4
 integration and are deliberately not applied.
 
 ## UEFI
