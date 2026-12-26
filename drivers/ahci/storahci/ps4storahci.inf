@@ -1,0 +1,56 @@
+; PROJECT:     PS4OpenNT
+; PURPOSE:     Install the PS4 AHCI miniport
+
+[Version]
+Signature="$Windows NT$"
+Class=hdc
+ClassGUID={4D36E96A-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+DriverVer=12/26/2026,10.0.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+storahci.sys=1
+
+[Manufacturer]
+%ProviderName%=Models,NTamd64
+
+[Models.NTamd64]
+%DeviceDesc%=Driver_Inst,PCI\VEN_104D&DEV_90DE&CC_010601
+%DeviceDesc%=Driver_Inst,PCI\CC_010601
+
+[Driver_Inst.NT]
+CopyFiles=Driver_CopyFiles
+
+[Driver_Inst.NT.Services]
+AddService=storahci,0x00000002,Driver_Service
+
+[DefaultInstall.NTamd64]
+CopyFiles=Driver_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService=storahci,0x00000000,Driver_Service
+
+[Driver_CopyFiles]
+storahci.sys
+
+[Driver_Service]
+ServiceType=1
+StartType=0
+ErrorControl=3
+ServiceBinary=%12%\storahci.sys
+AddReg=Driver_ServiceReg
+
+[Driver_ServiceReg]
+HKR,,Group,0x00000000,"SCSI Miniport"
+
+[Strings]
+ProviderName="PS4OpenNT Project"
+DiskName="PS4OpenNT driver files"
+DeviceDesc="PS4 AHCI controller"
