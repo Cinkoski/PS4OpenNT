@@ -464,6 +464,9 @@ static EFI_STATUS install_partition(storage_controller_t *controller, partition_
     part->partition.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
     part->partition.Type = desc->gpt ? EFI_PARTITION_TYPE_GPT : EFI_PARTITION_TYPE_MBR;
     if (desc->gpt) {
+        static const EFI_GUID esp = { 0xc12a7328, 0xf81f, 0x11d2,
+                                      { 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b } };
+        part->partition.System = guid_eq(&desc->type_guid, &esp);
         part->partition.Info.Gpt.PartitionTypeGUID = desc->type_guid;
         part->partition.Info.Gpt.UniquePartitionGUID = desc->unique_guid;
         part->partition.Info.Gpt.StartingLBA = desc->start;
@@ -471,7 +474,7 @@ static EFI_STATUS install_partition(storage_controller_t *controller, partition_
         memcpy(part->partition.Info.Gpt.PartitionName, desc->gpt_name, sizeof(desc->gpt_name));
     } else {
         part->partition.Info.Mbr = desc->mbr;
-        part->partition.System = desc->type;
+        part->partition.System = desc->type == 0xEF;
     }
     st = g_bs.InstallMultipleProtocolInterfaces(&part->handle,
         (EFI_GUID *)&gBlockIoGuid, &part->protocol,
