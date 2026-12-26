@@ -2849,9 +2849,11 @@ declare_output(GCN_CTX *c, uint32_t r, uint32_t mask, uint32_t sysval)
 
     out->Declared = 1;
     out->Mask |= mask;
-    if (c->Stage == PS4_GCN_STAGE_VS && sysval == PS4_SV_CLIP_DISTANCE)
+    if ((c->Stage == PS4_GCN_STAGE_VS || c->Stage == PS4_GCN_STAGE_GS) &&
+        sysval == PS4_SV_CLIP_DISTANCE)
         out->ClipMask |= mask;
-    else if (c->Stage == PS4_GCN_STAGE_VS && sysval == PS4_SV_CULL_DISTANCE)
+    else if ((c->Stage == PS4_GCN_STAGE_VS || c->Stage == PS4_GCN_STAGE_GS) &&
+             sysval == PS4_SV_CULL_DISTANCE)
         out->CullMask |= mask;
     else if (sysval != PS4_SV_UNDEFINED)
         out->SysVal = sysval;
@@ -3495,7 +3497,8 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                 }
                 else if (op.RegType == SM4_RT_INPUT && op.Order >= 1u)
                 {
-                    uint32_t r = op.Idx[0].Imm;
+                    /* GS inputs are v[vertex count][register]. */
+                    uint32_t r = op.Idx[c->Stage == PS4_GCN_STAGE_GS && op.Order > 1u].Imm;
                     if (r < MAX_IO_REGS)
                     {
                         int has_sysval = (opcode == SM4_OP_DCL_INPUT_SGV ||
@@ -4033,7 +4036,8 @@ allocate_registers(GCN_CTX *c)
                 next_v += 4u;
             }
         }
-        c->GsEmitOrdinalVgpr = c->GsStaticEmit ? UINT32_MAX : next_v++;
+        /* Reserved for static emits too: the miniport's point probe embeds this allocation. */
+        c->GsEmitOrdinalVgpr = next_v++;
     }
     else
     {
@@ -10037,13 +10041,25 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             if (len != 1u || (shape & ~(1u << 11)))
                 goto bad_decl;
         }
-        else
-            break;
+        else if (opcode == SM4_OP_SHADER_DATA)
+        {
+            /* The stage info reader bounded this explicit length. */
+            len = stream[body + 1u];
+        }
+        else if (opcode != SM4_OP_DCL_INDEXABLE_TEMP && opcode != SM4_OP_DCL_CONSTANT_BUFFER &&
+                 opcode != SM4_OP_DCL_SAMPLER && opcode != SM4_OP_DCL_RESOURCE &&
+                 opcode != SM5_OP_DCL_RESOURCE_RAW && opcode != SM5_OP_DCL_RESOURCE_STRUCTURED)
+            break; /* The prescan reads the declarations skipped above. */
         body += len;
     }
     if (!has_position)
         goto bad_decl;
-    if (allocate_registers(&c) != 0)
+    c.GsStaticEmit = point_gs_has_static_emits(stream, body, end,
+                                                layout.MaxVertices);
+    /* Allocation depends on the prescan. The signatures stay out of it: they
+     * may name components that no declaration writes to the ring. */
+    if (prescan_shader(&c, stream, end, NULL, 0u, NULL, 0u) != 0 ||
+        allocate_registers(&c) != 0)
         goto fail;
 
     for (r = 0u; r < MAX_IO_REGS; ++r)
@@ -10060,10 +10076,6 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
     if (!layout.EsItemDwords ||
         layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
         goto bad_decl;
-    c.GsStaticEmit = point_gs_has_static_emits(stream, body, end,
-                                                layout.MaxVertices);
-    if (prescan_shader(&c, stream, end, in_sig, in_count, out_sig, out_count) != 0)
-        goto fail;
     for (r = 0u; r < PS4_GCN_PHYSICAL_CBS; ++r)
         if (c.CbSlots[r] != PS4_GCN_UNUSED_BINDING)
             goto unsupported_resources;
@@ -10091,7 +10103,12 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
     emit_sop1(&c, SOP1_MOV_B32, GCN_SRC_M0, 9u); /* Legacy GS wave ID. */
     if (!c.GsStaticEmit)
         emit_v_mov_imm(&c, c.GsEmitOrdinalVgpr, 0u);
-    if (translate_range(&c, stream, body, end, 0) != 0 || c.CfDepth != 0u)
+    if (c.UsesEarlyRet)
+    {
+        emit_sop1(&c, SOP1_MOV_B64, c.SgprLiveMask, GCN_SRC_EXEC_LO);
+        emit_sop1(&c, SOP1_MOV_B64, c.SgprNotRetMask, GCN_SRC_EXEC_LO);
+    }
+    if (translate_range(&c, stream, body, c.MainEnd, 0) != 0 || c.CfDepth != 0u)
         goto fail;
     if (c.Failed)
         goto fail;
@@ -10108,6 +10125,9 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
     }
     finish_point_program(&c, Gs, PS4_GCN_STAGE_GS, 8u);
     *Layout = layout;
+    free(c.IcbData);
+    free(c.Labels);
+    free_linkage_metadata(&c);
     return 0;
 
 bad_decl:
@@ -10117,6 +10137,9 @@ unsupported_resources:
     ctx_fail(&c, "GS CB/SRV/sampler descriptors have no qualified GFX7 GS ABI");
 fail:
     free(c.Code);
+    free(c.IcbData);
+    free(c.Labels);
+    free_linkage_metadata(&c);
     snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "%s", c.ErrorMsg);
     return -1;
 }
