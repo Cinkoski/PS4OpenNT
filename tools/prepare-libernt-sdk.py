@@ -196,7 +196,7 @@ def main() -> int:
     architectures = args.arch or ["amd64"]
     if sdk_output.exists() and not sdk_output.is_dir():
         parser.error(f"SDK output is not a directory: {sdk_output}")
-    work.mkdir(parents=True)
+    work.mkdir(parents=True, exist_ok=True)
     sdk_output.mkdir(parents=True, exist_ok=True)
     if not cache_markers_current(work, source):
         raise RuntimeError(
@@ -204,7 +204,9 @@ def main() -> int:
             "remove it or select a pin-specific work directory"
         )
     if source.exists():
-        actual = run(["git", "-C", str(source), "rev-parse", "HEAD"])
+        actual = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+        ).strip()
         if actual != PIN:
             raise RuntimeError(
                 f"LiberNT cache HEAD is {actual}, expected pinned revision {PIN}"
