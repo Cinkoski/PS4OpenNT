@@ -81,6 +81,7 @@ typedef struct {
 #define FAT_FILE_MAGIC 0x46534648U
 
 static fat_volume_t *g_fat_volumes;
+static UINT8 g_zeros[4096];         /* never written; not const, so it stays in .bss */
 #ifdef UNIT_TEST
 UINT64 fat_unit_chain_steps, fat_unit_fat_cache_misses;
 #endif
@@ -550,12 +551,11 @@ static EFI_STATUS fat_chain_io(fat_volume_t *v, fat_entry_t *entry, UINT64 offse
 
 static EFI_STATUS zero_cluster(fat_volume_t *v, UINT32 cluster)
 {
-    UINT8 zeros[4096] = { 0 };
     UINT64 off = 0;
 
     while (off < v->cluster_bytes) {
-        UINTN n = (UINTN)MIN((UINT64)sizeof(zeros), v->cluster_bytes - off);
-        EFI_STATUS st = disk_write(v, cluster_offset(v, cluster) + off, n, zeros);
+        UINTN n = (UINTN)MIN((UINT64)sizeof(g_zeros), v->cluster_bytes - off);
+        EFI_STATUS st = disk_write(v, cluster_offset(v, cluster) + off, n, g_zeros);
         if (EFI_ERROR(st))
             return st;
         off += n;
@@ -1147,12 +1147,11 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
             return st;
     }
     if (entry->size < zero_to) {
-        static const UINT8 zeros[4096];
         UINT64 gap = entry->size;
         while (gap < zero_to) {
             UINT64 pos = gap;
-            UINTN n = (UINTN)MIN((UINT64)sizeof(zeros), zero_to - gap);
-            st = fat_chain_io(v, entry, pos, &n, (void *)zeros, TRUE);
+            UINTN n = (UINTN)MIN((UINT64)sizeof(g_zeros), zero_to - gap);
+            st = fat_chain_io(v, entry, pos, &n, g_zeros, TRUE);
             if (EFI_ERROR(st))
                 return st;
             gap += n;
