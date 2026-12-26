@@ -1908,6 +1908,58 @@ done:
 }
 
 static int
+test_instanced_export_shader(void)
+{
+    const char *name = "DXBC instanced vertex shader as ES";
+    const uint64_t table_base = UINT64_C(0x100000), ring_base = UINT64_C(0x9000000);
+    const PS4_GCN_POINT_GS_LAYOUT layout = {
+        .InputMask = {0xfu}, .EsItemDwords = 4u, .InputVertices = 1u
+    };
+    uint32_t table[8] = {0}, ring[4] = {0}, table_address[2] = {(uint32_t)table_base, 0u};
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    static GCN2_SEM_VM vm;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_destination_declaration(&builder, 0x60u, 1u, 1u, 1, PS4_SV_INSTANCE_ID);
+    sm4_decl_outputs(&builder, 1u);
+    sm4_mov(&builder, 2u, 0u, 3u, 1u, 1u, 0x00u);
+    sm4_mov(&builder, 2u, 0u, 12u, 1u, 0u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+    if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layout, 16u, &program))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
+        return -1;
+    }
+    CHECK(name, program.Stage == PS4_GCN_STAGE_ES && program.UsesInstanceId);
+    set_buffer_descriptor(&table[4], ring_base, sizeof(ring));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, table_address, 2u);
+    vm.Sgprs[10] = vm.Sgprs[11] = 100u; /* Draw offsets */
+    Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 5u);
+    Gcn2SemSetLaneVgpr(&vm, 1u, 0u, 0xdeadu); /* InstanceID / StepRate0 */
+    Gcn2SemSetLaneVgpr(&vm, 2u, 0u, 0xdeadu); /* Primitive ID */
+    Gcn2SemSetLaneVgpr(&vm, 3u, 0u, 7u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) &&
+                !Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 1));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    /* SV_InstanceID excludes StartInstanceLocation. */
+    CHECK(name, ring[0] == 7u && ring[1] == 7u);
+    CHECK(name, ring[2] == ring[3] && ring[2] != 0u && ring[2] != 0xdeadu);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
 test_geometry_shader_system_outputs(void)
 {
     const char *name = "DXBC geometry shader layer, viewport and primitive ID outputs";
@@ -2080,6 +2132,7 @@ main(void)
     failures += test_triangle_tessellation_pipeline() != 0;
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
+    failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wave64_divergent_loop() != 0;
     if (failures)

@@ -8183,10 +8183,9 @@ Ps4Gfx3dBuildWddmCmdIb(
                 return STATUS_INVALID_PARAMETER;
             if (PointGs &&
                 (!Ps4WddmValidPointGsDraw(Cmd) || !D3dDraw ||
-                 Indirect || StreamOutput || Predicated ||
-                 ProbeVsSoPass || ProbeDrawAuto || CountSamples || ProbeVsSoPass ||
+                 StreamOutput || Predicated ||
+                 ProbeVsSoPass || ProbeDrawAuto || CountSamples ||
                  Addrs->ProbeAdvanced || Addrs->ProbeTessTri || Addrs->Mrt ||
-                 Cmd->InstanceCount != 1UL ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
                  Addrs->PointGsRing == 0ULL || !HasUserPs || !HasRtv ||
                  ColorSlots != 1UL || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))

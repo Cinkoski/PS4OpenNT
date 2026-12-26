@@ -1351,16 +1351,16 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
 {
     ULONG EsGsBytes, GsVsBytes, RingBytes;
     ULONG InputVertices;
-    ULONG Disallowed = PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_OCCLUSION |
-        PS4_3D_DRAW_PS_DEPTH_EXPORT;
+    ULONG Disallowed = PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_PS_DEPTH_EXPORT;
 
     if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
         !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ||
         Cmd->RtvAddress == 0ULL ||
         Cmd->Vs.CodeAddress == 0ULL || Cmd->Vs.CodeSizeBytes == 0UL ||
         Cmd->Ps.CodeAddress == 0ULL || Cmd->Ps.CodeSizeBytes == 0UL ||
-        Cmd->VertexOrIndexCount == 0UL ||
-        Cmd->InstanceCount != 1UL || Cmd->StartInstanceLocation != 0UL ||
+        /* An indirect draw reads both counts from its argument buffer. */
+        ((Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) == 0UL &&
+         (Cmd->VertexOrIndexCount == 0UL || Cmd->InstanceCount == 0UL)) ||
         (Cmd->DrawFlags & Disallowed) != 0UL ||
         Cmd->PointGs.Gs.CodeAddress == 0ULL || Cmd->PointGs.Gs.CodeSizeBytes == 0UL ||
         Cmd->PointGs.GsCopyVs.CodeAddress == 0ULL ||

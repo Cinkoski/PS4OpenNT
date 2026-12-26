@@ -9502,9 +9502,9 @@ compile_dxbc(
     {
         uint32_t r, ch, items = 0u;
 
-        if (ctx.Stage != PS4_GCN_STAGE_VS || ctx.UsesInstanceId || (EsDescOffset & 15u))
+        if (ctx.Stage != PS4_GCN_STAGE_VS || (EsDescOffset & 15u))
         {
-            ctx_fail(&ctx, "Point ES requires a non-instanced vertex shader and an aligned ESGS descriptor");
+            ctx_fail(&ctx, "Point ES requires a vertex shader and an aligned ESGS descriptor");
             goto fail;
         }
         for (r = 0u; r < MAX_IO_REGS; ++r)
