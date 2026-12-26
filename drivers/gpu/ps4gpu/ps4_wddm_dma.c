@@ -972,6 +972,7 @@ Ps4WddmTranslateMrt(
         if (Address == 0ULL || (Address & 255ULL) != 0ULL ||
             Mask > 0xFUL || BlendEnable > 1UL ||
             !Ps4Gfx3dMrtColorSpan(Format, Width, Height, Pitch, &Span) ||
+            !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Pitch, Height, FALSE), &Span) ||
             !Ps4WddmTranslateOptAddr(Wddm, Address, Span, Mc) || (*Mc & 255ULL) != 0ULL)
         {
             return FALSE;
@@ -1249,13 +1250,15 @@ Ps4WddmTranslate3dAddrs(
         if (!Ps4WddmTranslateMrt(Wddm, Cmd, OutAddrs, OutMrt))
             return FALSE;
     }
-    else if (!Ps4WddmTranslateOptAddr(
-            Wddm, Cmd->RtvAddress,
-            Ps4WddmSurfaceSpanBytes(Cmd->RtvWidth, Cmd->RtvHeight,
-                                    Cmd->RtvPitchBytes, Cmd->RtvFormat, 0UL),
-            &OutAddrs->Rtv))
+    else
     {
-        return FALSE;
+        SrcSpan = Ps4WddmSurfaceSpanBytes(Cmd->RtvWidth, Cmd->RtvHeight,
+                                          Cmd->RtvPitchBytes, Cmd->RtvFormat, 0UL);
+        if ((Cmd->RtvAddress != 0ULL &&
+             !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Cmd->RtvPitchBytes, Cmd->RtvHeight, FALSE),
+                                 &SrcSpan)) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Cmd->RtvAddress, SrcSpan, &OutAddrs->Rtv))
+            return FALSE;
     }
 
     if (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd))
@@ -1271,12 +1274,14 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
         OutAddrs->ProbeMsaa = OutMsaa;
     }
-    else if (!Ps4WddmTranslateOptAddr(
-            Wddm, Cmd->DsvAddress,
-            Ps4WddmDsvSpanBytes(Cmd->DsvHeight, Cmd->DsvPitchBytes, Cmd->DsvFormat),
-            &OutAddrs->Dsv))
+    else
     {
-        return FALSE;
+        DstSpan = Ps4WddmDsvSpanBytes(Cmd->DsvHeight, Cmd->DsvPitchBytes, Cmd->DsvFormat);
+        if ((Cmd->DsvAddress != 0ULL &&
+             !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Cmd->DsvPitchBytes, Cmd->DsvHeight, TRUE),
+                                 &DstSpan)) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Cmd->DsvAddress, DstSpan, &OutAddrs->Dsv))
+            return FALSE;
     }
 
     if (Cmd->Op == PS4_3D_OP_COPY_2D &&
