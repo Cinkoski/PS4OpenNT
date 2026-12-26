@@ -9088,6 +9088,32 @@ Ps4DrawMayBeElided(
            !UsesPixelUavs && !HasRasterizedSo;
 }
 
+/* Slices a draw can reach through a view, or 0 if the array layout has padding
+ * that the CB/DB slice registers cannot describe. */
+static UINT
+Ps4ViewLayers(
+    const PS4_D3D11_RESOURCE *Res,
+    const PS4_D3D11_SUBRESOURCE *Sub,
+    UINT FirstArraySlice,
+    UINT ArraySize,
+    UINT WSize,
+    BOOL Depth)
+{
+    UINT Layers;
+
+    if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+        Layers = WSize;
+    else if (FirstArraySlice >= Res->ArraySize)
+        Layers = 1U;
+    else
+        Layers = min(ArraySize, Res->ArraySize - FirstArraySlice);
+    if (Layers <= 1U)
+        return 1U;
+    if (Res->MsaaSamples || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Sub->Height, Depth))
+        return 0U;
+    return min(Layers, PS4_3D_MAX_LAYERS);
+}
+
 static VOID
 Ps4EmitDraw(
     PS4_D3D11_DEVICE *Dev,
@@ -9145,6 +9171,7 @@ Ps4EmitDraw(
     UINT64 VsOptions = 0;
     UINT TargetW = 0, TargetH = 0;
     UINT ActiveSoTargets = 0;
+    UINT Layers = 1;
     UINT i;
     HRESULT Hr;
 
@@ -9517,11 +9544,38 @@ Ps4EmitDraw(
     if (PointGs &&
         (!Ps4WddmGeometryGsTopologyValid(
              Dev->Gs->PointGsLayout.InputVertices, Topology) ||
-         PsUavMask || SeparateSrvs || Dev->Gs->PointGsLayout.OutputFlags ||
+         PsUavMask || SeparateSrvs ||
+         (Dev->Gs->PointGsLayout.OutputFlags & ~PS4_GCN_GS_WRITES_LAYER) ||
          !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
+    }
+    if (PointGs && !NoAttachments &&
+        (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
+    {
+        /* D3D11 requires equal array sizes; never address past the smallest view. */
+        Layers = PS4_3D_MAX_LAYERS;
+        for (i = 0; i < Dev->NumRtvs; ++i)
+        {
+            const PS4_D3D11_RTV *View = Dev->Rtvs[i];
+
+            if (BoundRtvs & (1U << i))
+                Layers = min(Layers, Ps4ViewLayers(View->Resource,
+                                                   &View->Resource->Subresources[View->Subresource],
+                                                   View->FirstArraySlice, View->ArraySize,
+                                                   View->WSize, FALSE));
+        }
+        if (HasDsv)
+            Layers = min(Layers, Ps4ViewLayers(Dsv->Resource,
+                                               &Dsv->Resource->Subresources[Dsv->Subresource],
+                                               Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE));
+        /* 0 also covers MSAA arrays and depth arrays with a stencil plane per slice. */
+        if (Layers == 0U)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
     }
     if (GsSo && (IsIndirect || Mrt || !PsVar || PsUavMask || SeparateSrvs))
     {
@@ -10062,6 +10116,9 @@ Ps4EmitDraw(
         Cmd->PointGs.OutputPrimitive = Dev->Gs->PointGsLayout.OutputPrimitive;
         Cmd->PointGs.InputVertices = Dev->Gs->PointGsLayout.InputVertices;
         Cmd->PointGs.Instances = Dev->Gs->PointGsLayout.Instances;
+        if (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER)
+            Cmd->PointGs.OutputFlags |= PS4_3D_GS_WRITES_LAYER;
+        Cmd->PointGs.Layers = Layers;
         Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_CODE_PATCH_OFFSET,
                         GsVar->hCodeAllocation, 0, FALSE);
         Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET,
