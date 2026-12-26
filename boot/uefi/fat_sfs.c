@@ -786,6 +786,7 @@ static EFI_STATUS parent_entry(fat_volume_t *v, const fat_entry_t *directory, fa
         fat_entry_t candidate;
         UINT64 position = 0;
         UINT8 raw[32];
+        memset(&candidate, 0, sizeof(candidate));
         while (1) {
             EFI_STATUS st = dir_io(v, (fat_entry_t *)directory, position, sizeof(raw), raw, FALSE);
             if (EFI_ERROR(st))
