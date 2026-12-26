@@ -119,7 +119,7 @@ typedef struct
     BOOL HasPrivateDrawAuto;
     BOOL HasPrivateSoSlots;
     BOOL HasPrivateGsSo;
-    BOOL HasExperimentalPsUavs;
+    BOOL HasGraphicsUavs;
     PS4_D3D11_UAV *PsUavs[PS4_D3D11_MAX_UAVS], *CsUavs[PS4_D3D11_MAX_UAVS];
     PS4_D3D11_RTV *Rtvs[PS4_D3D11_MAX_RTVS];
     PS4_D3D11_DSV *Dsv;
@@ -197,7 +197,23 @@ static void TestPixelBufferUavView(void)
     CHECK(binding.Flags == (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER));
     uav.Ps4Format = PS4_3D_FMT_R32_SINT;
     CHECK(!Ps4FillPsUavBinding(&uav, &typed, TRUE, &binding, &off));
-    puts("PASS P43D v10 UMD: negotiated buffer views, declaration matching and raw compatibility");
+
+    {
+        PS4_D3D11_SUBRESOURCE sub = {.Width = 16, .Height = 8, .Depth = 1,
+            .RowPitch = 64, .SlicePitch = 512};
+        PS4_D3D11_RESOURCE texture = {.hAllocation = 6, .Dimension = D3D10DDIRESOURCE_TEXTURE2D,
+            .ByteSize = 512, .TotalAllocBytes = 512, .SubresourceCount = 1, .ArraySize = 1,
+            .Subresources = &sub, .Ps4Format = PS4_3D_FMT_R32G32B32A32_FLOAT};
+        PS4_D3D11_UAV image = {.Resource = &texture, .Dimension = D3D10DDIRESOURCE_TEXTURE2D,
+            .Ps4Format = PS4_3D_FMT_R32G32B32A32_FLOAT, .ArraySize = 1};
+        const PS4_GCN_PS_UAV image_decl = {.Type = PS4_GCN_PS_UAV_FLOAT};
+
+        CHECK(Ps4FillPsUavBinding(&image, &image_decl, FALSE, &binding, &off));
+        CHECK(off == 0 && binding.Width == 16 && binding.Height == 8 &&
+              binding.ByteSize == 512 &&
+              PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_2D);
+    }
+    puts("PASS P43D UMD: buffer/image UAV views and declaration matching");
 }
 
 static void TestPixelUavOmBindings(void)
@@ -213,7 +229,7 @@ static void TestPixelUavOmBindings(void)
     dev.CsUavs[7] = &cs;
     Ps4SetRenderTargets(device, rtvs, 1, 7, dsv, &handle, NULL, 7, 1, 7, 1);
     CHECK(dev.PsUavs[7] == NULL && dev.CsUavs[7] == &cs && dev.Rtvs[0] == &rtv);
-    dev.HasExperimentalPsUavs = TRUE;
+    dev.HasGraphicsUavs = TRUE;
     Ps4SetRenderTargets(device, rtvs, 1, 7, dsv, &handle, NULL, 7, 1, 7, 1);
     CHECK(dev.PsUavs[7] == &ps && dev.CsUavs[7] == &cs);
     Ps4SetRenderTargets(device, rtvs, 2, 6, dsv, &null, NULL, 7, 1, 7, 1);
@@ -627,7 +643,7 @@ int main(void)
     CHECK(Ps4PrepareSeparateDrawSrvs(&dev, &vs, dev.VsSrvs, splitVs));
     CHECK(Ps4PrepareSeparateDrawSrvs(&dev, &ps, dev.PsSrvs, splitPs));
     Ps4EmitSeparateDrawSrvs(&dev, &cmd, cmdOff, splitVs, splitPs);
-    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && dev.Count == 9 && ninth.Queued == 1);
+    CHECK(sizeof(cmd) == 37112 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && dev.Count == 9 && ninth.Queued == 1);
     CHECK(dev.patches[7].offset == cmdOff + PS4_3D_VS_SRV_PATCH_OFFSET(last) &&
           dev.patches[7].handle == 9 && dev.patches[7].allocationOffset == 256 && cmd.VsSrvs[last].Width == 1);
     for (i = 0; i <= last; ++i)

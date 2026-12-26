@@ -19,8 +19,8 @@
 
 #define PS4_GFX3D_RING_SLOTS        16UL
 #define PS4_WDDM_BORDER_TABLE_ALIGN 256UL
-#define PS4_WDDM_BORDER_TABLE_BYTES 512UL /* 16 VS + 16 PS/CS sampler border entries */
-#define PS4_GFX3D_IB_SLOT_BYTES     (12288UL + PS4_WDDM_BORDER_TABLE_ALIGN)
+#define PS4_WDDM_BORDER_TABLE_BYTES 2560UL /* 16 sampler border entries for VS/PS/CS/GS/HS/DS. */
+#define PS4_GFX3D_IB_SLOT_BYTES     65536UL
 #define PS4_GFX3D_VBO_SLOT_BYTES    4096UL
 #define PS4_GFX3D_IB_BYTES          (PS4_GFX3D_RING_SLOTS * PS4_GFX3D_IB_SLOT_BYTES)
 #define PS4_GFX3D_VBO_BYTES         (PS4_GFX3D_RING_SLOTS * PS4_GFX3D_VBO_SLOT_BYTES) /* 64 KiB (16 x 4 KiB VBO slots) */
@@ -448,10 +448,46 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   CsUavs[PS4_3D_MAX_CS_UAVS];
     ULONGLONG   CsCounters[PS4_3D_MAX_CS_UAVS];
     ULONGLONG   VsSrvs[PS4_3D_MAX_VS_SRVS];
+    ULONGLONG   GsCbs[PS4_3D_MAX_PS_CBS];
+    ULONGLONG   GsSrvs[PS4_3D_MAX_PS_SRVS];
+    ULONGLONG   HsCbs[PS4_3D_MAX_PS_CBS];
+    ULONGLONG   HsSrvs[PS4_3D_MAX_PS_SRVS];
+    ULONGLONG   DsCbs[PS4_3D_MAX_PS_CBS];
+    ULONGLONG   DsSrvs[PS4_3D_MAX_PS_SRVS];
     const PS4_WDDM_3D_MRT *Mrt;
-    ULONG       NativeMip2dMask;
-    ULONG       MsaaSrvMask;
+    ULONG       NativeMip2dMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       MsaaSrvMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       VsNativeMip2dMask[(PS4_3D_MAX_VS_SRVS + 31UL) / 32UL];
+    ULONG       VsMsaaSrvMask[(PS4_3D_MAX_VS_SRVS + 31UL) / 32UL];
+    ULONG       GsNativeMip2dMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       GsMsaaSrvMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       HsNativeMip2dMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       HsMsaaSrvMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       DsNativeMip2dMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
+    ULONG       DsMsaaSrvMask[(PS4_3D_MAX_PS_SRVS + 31UL) / 32UL];
 } PS4_WDDM_3D_ADDRS, *PPS4_WDDM_3D_ADDRS;
+
+static __inline VOID
+Ps4WddmSrvMaskSet(PULONG Mask, ULONG Slot)
+{
+    Mask[Slot >> 5] |= 1UL << (Slot & 31UL);
+}
+
+static __inline BOOLEAN
+Ps4WddmSrvMaskTest(const ULONG *Mask, ULONG Slot)
+{
+    return (Mask[Slot >> 5] & (1UL << (Slot & 31UL))) != 0UL;
+}
+
+static __inline BOOLEAN
+Ps4WddmSrvMaskAny(const ULONG *Mask)
+{
+    ULONG i;
+    for (i = 0; i < (PS4_3D_MAX_PS_SRVS + 31UL) / 32UL; ++i)
+        if (Mask[i] != 0UL)
+            return TRUE;
+    return FALSE;
+}
 
 /* Private, unwired probe. Caller owns exclusive graphics use and keeps the
  * replacement rings resident and the device state alive through retirement.
@@ -484,6 +520,16 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate);
 #define PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF      0x1A00UL /* PM4 for P43D v7 */
 #define PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF      0x1A00UL /* PM4 for P43D v10 */
 #define PS4_WDDM_3D_SLOT_VOLUME_IB_OFF      0x1A00UL /* PM4 after volume + extended VB data */
+#define PS4_WDDM_3D_SLOT_FULL_VS_SRV_OFF    PS4_3D_FULL_VS_SRV_TABLE_OFFSET
+#define PS4_WDDM_3D_FULL_SRV_STAGE_BYTES    PS4_3D_FULL_SRV_STAGE_BYTES
+#define PS4_WDDM_3D_SLOT_FULL_PS_SRV_OFF    PS4_3D_FULL_PS_SRV_TABLE_OFFSET
+#define PS4_WDDM_3D_ADV_STAGE_TABLE_BYTES   0x1C00UL
+#define PS4_WDDM_3D_ADV_SRV_OFFSET          0x0400UL
+#define PS4_WDDM_3D_ADV_DIM_OFFSET          0x1400UL
+#define PS4_WDDM_3D_SLOT_GS_TBL_OFF         0x5000UL
+#define PS4_WDDM_3D_SLOT_HS_TBL_OFF         0x6C00UL
+#define PS4_WDDM_3D_SLOT_DS_TBL_OFF         0x8800UL
+#define PS4_WDDM_3D_SLOT_FULL_IB_OFF        0xA400UL
 #define PS4_WDDM_3D_SLOT_MIN_BYTES          0x700UL
 
 static __inline VOID

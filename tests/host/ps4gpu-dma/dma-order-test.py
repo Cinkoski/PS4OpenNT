@@ -49,12 +49,14 @@ functions = {
         "Ps4WddmNotifyPreemptionSynchronized", "Ps4WddmNotifyPreemption",
         "Ps4WddmDmaPreemptCommand", "Ps4WddmDmaResetEngine", "Ps4WddmDmaEngineResponsive",
         "Ps4WddmTranslateCsCounters", "Ps4Wddm3dCmdTargetEngine", "Ps4WddmTranslateSo",
+        "Ps4WddmProbePointerArgsValid",
         "Ps4WddmRangesOverlap",
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
     "ps4_gfx3d.h": (
         "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4Gfx3dResetVsDrawTable",
-        "Ps4Gfx3dHasSoTarget",
+        "Ps4Gfx3dHasSoTarget", "Ps4WddmSrvMaskSet",
+        "Ps4WddmSrvMaskTest", "Ps4WddmSrvMaskAny",
     ),
     "ps4_gfx3d.c": (
         "Ps4Gfx3dAcquireSlotLocked", "Ps4WddmMapImgFormat", "Ps4Gfx3dVolumeBlitSpans",
@@ -80,16 +82,20 @@ functions = {
         "Ps4WddmEmitZpassSnapshot", "Ps4IbSetColorBlend", "Ps4WddmDisableRtv0",
         "Ps4WddmValidPipelineStatsAddress", "Ps4WddmEmitComputeSetup", "Ps4WddmComputeRsrc2",
         "Ps4WddmEmitDispatch", "Ps4Gfx3dBuildMsaaReadIb", "Ps4Gfx3dBuildResolveIb",
-        "Ps4Gfx3dBuildMsaaDepthSrv", "Ps4Gfx3dBuildBoundSrvDesc",
+        "Ps4Gfx3dBuildMsaaDepthSrv", "Ps4Gfx3dBuildSrvBindingDesc",
+        "Ps4Gfx3dBuildBoundSrvDesc",
         "Ps4Gfx3dPlaceMsaaColor", "Ps4WddmEmitMsaaProbeTarget", "Ps4WddmEmitDsv",
         "Ps4Gfx3dMsaaCopyDepth", "Ps4Gfx3dMsaaTransferAddresses", "Ps4Gfx3dBuildWddmResolveIb",
         "Ps4WddmEmitOcclusionReduction",
-        "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d", "Ps4Gfx3dProbeSeparateVsSrvs",
+        "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d",
+        "Ps4WddmBuildFullSrvTable", "Ps4WddmBuildAdvancedStageTable",
+        "Ps4Gfx3dProbeSeparateVsSrvs",
         "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
     ),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
-        "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses",
+        "Ps4SeparateSrvPatchTarget", "Ps4FullOrAdvancedPatchSpan",
+        "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses",
     ),
     "dll/directx/ps4d3d11/ps4d3d11.c": ("Ps4AccumulatePipelineStats", "Ps4PackResourceMinLod"),
 }
@@ -153,7 +159,7 @@ body.append(qualification.group())
 for name, pattern in (
         ("ps4_gcn_shaders.h", r"^#define PS4_GCN_(?:SHADER_ALIGN_BYTES|CS_(?:RESOLVE[48]|SRGB_RESOLVE|MSAA_SAMPLE|FMASK_SAMPLE|MSAA_ARRAY|FMASK_ARRAY)_OFFSET|RSRC1_CS_RESOLVE|RSRC1_CS_OCCLUSION_PROBE) .*$"),
         ("ps4_wddm_dma.h", r"^#define PS4_WDDM_VIDMM_(?:SDMA_INSTANCE|LARGE_UPLOAD_BYTES) .*$"),
-        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
+        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_(?:FULL_SRV_STAGE_BYTES|ADV_(?:STAGE_TABLE_BYTES|SRV_OFFSET|DIM_OFFSET)|SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|FULL_VS_SRV_OFF|FULL_PS_SRV_OFF|FULL_IB_OFF|MIN_BYTES)) .*$")):
     body.extend(re.findall(pattern, (args.root / "drivers/directx/ps4gpu" / name).read_text(), re.MULTILINE))
 for filename, names in functions.items():
     path = filename if "/" in filename else f"drivers/directx/ps4gpu/{filename}"
@@ -168,6 +174,17 @@ for filename, names in functions.items():
             raise RuntimeError("SO post-relocation validation was removed")
         if "!Ps4WddmValidDrawAuto(Cmd)" not in source:
             raise RuntimeError("DrawAuto post-relocation validation was removed")
+        translate = re.search(
+            r"^static BOOLEAN\nPs4WddmTranslate3dAddrs\(.*?^\}$",
+            source, re.MULTILINE | re.DOTALL)
+        if not translate:
+            raise RuntimeError("Could not extract address translation")
+        if ("PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)" not in translate.group() or
+            "return FALSE;" not in translate.group()):
+            raise RuntimeError("Rasterized GS/stream-output address translation is not rejected")
+        if ("RtlZeroMemory(OutMsaa" in translate.group() or
+            "RtlZeroMemory(OutDepth" in translate.group()):
+            raise RuntimeError("MSAA probe outputs are zeroed through unchecked caller pointers")
     if filename == "ps4_wddm_dma.c":
         process_dpc = re.search(
             r"^VOID\nPs4WddmDmaProcessDpc\(.*?^\}", source,

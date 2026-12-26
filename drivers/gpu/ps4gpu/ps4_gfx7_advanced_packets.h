@@ -644,6 +644,7 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                              ULONG GsVertexDwords, ULONG MaxVerts, ULONG Instances,
                              ULONG OutputPrim,
                              ULONGLONG RingBase, ULONGLONG RingBytes,
+                             ULONGLONG GsResourceTable,
                              PULONG EsRingDescriptor)
 {
     PS4_GFX7_POINT_GS_RINGS Rings;
@@ -664,6 +665,12 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
         Ps4IbWrite(Ib, Rings.EsGsRead[i]);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.GsVsWrite[i]);
+    if (GsResourceTable != 0ULL)
+    {
+        Ps4IbSetShRegSeq(Ib, 0x2C94UL, 2UL, FALSE); /* GS s[8:9]. */
+        Ps4IbWrite(Ib, (ULONG)GsResourceTable);
+        Ps4IbWrite(Ib, (ULONG)(GsResourceTable >> 32));
+    }
     Ps4IbSetShRegSeq(Ib, 0x2C4CUL, 4UL, FALSE); /* Copy VS s[0:3] GSVS read. */
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.GsVsRead[i]);
@@ -685,7 +692,7 @@ Ps4Gfx7EmitPointGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
 {
     return Ps4Gfx7EmitGeometryGsPipeline(
         Ib, Es, Gs, CopyVs, 1UL, EsItemDwords, GsVertexDwords, MaxVerts,
-        1UL, OutputPrim, RingBase, RingBytes, EsRingDescriptor);
+        1UL, OutputPrim, RingBase, RingBytes, 0ULL, EsRingDescriptor);
 }
 
 typedef struct _PS4_GFX7_SO_BUFFER
@@ -1000,24 +1007,38 @@ Ps4Gfx7EmitTessellationRings(PPS4_IB_BUILDER Ib, ULONGLONG FactorMc, ULONG Facto
     return !Ib->Overflow;
 }
 
-/* User-data ABI of Ps4GcnCompileTessTri, not the hand-written no-LDS probe. */
+/* User-data ABI of the compiled offline tessellation pipeline. */
 static __inline BOOLEAN
-Ps4Gfx7EmitCompiledTessTriPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls,
-                                  const PS4_GFX7_STAGE *Hs, const PS4_GFX7_STAGE *Ds,
-                                  ULONGLONG InputMc, ULONGLONG RingMc, ULONGLONG RingBytes)
+Ps4Gfx7EmitCompiledTessellationPipeline(
+    PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls,
+    const PS4_GFX7_STAGE *Hs, const PS4_GFX7_STAGE *Ds,
+    ULONGLONG InputMc, ULONGLONG RingMc, ULONGLONG RingBytes,
+    ULONG Config)
 {
     const ULONGLONG Limit = 1ULL << 40;
     const ULONG OffchipBytes = PS4_GFX7_TESS_TRI_OFFCHIP_BYTES;
     const ULONG FactorDwords = PS4_GFX7_TESS_TRI_FACTOR_DWORDS;
-    const ULONG InputBytes = 3UL * 16UL;
+    ULONG Domain, Partition, OutputTopology, InputCp, OutputCp, InputBytes;
     ULONGLONG FactorMc;
     ULONG Input[4], Factor[4], Offchip[4], i;
 
+    Domain = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_DOMAIN_SHIFT, 0xFUL);
+    Partition = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_PARTITION_SHIFT, 0xFUL);
+    OutputTopology = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
+    InputCp = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT, 0x3FUL);
+    OutputCp = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT, 0x3FUL);
+    InputBytes = InputCp * 16UL;
     if (!Ps4Gfx7StageAddressValid(Ls) || !Ps4Gfx7StageAddressValid(Hs) ||
         !Ps4Gfx7StageAddressValid(Ds) ||
         (Ls->Rsrc1 & (3UL << 24)) != (1UL << 24) ||
         (Ds->Rsrc1 & (3UL << 24)) != (2UL << 24) ||
         Ls->Rsrc2 != 0x88UL || Hs->Rsrc2 != 0x90UL || Ds->Rsrc2 != 0x88UL ||
+        !Ps4WddmTessConfigValid(Config, PS4_3D_TOPO_PATCHLIST, InputCp, NULL) ||
         !InputMc || (InputMc & 3ULL) || InputMc > Limit - InputBytes ||
         !RingMc || (RingMc & ((1ULL << 19) - 1ULL)) || RingMc >= Limit ||
         RingBytes < PS4_GFX7_TESS_TRI_RING_BYTES || RingBytes > Limit - RingMc ||
@@ -1029,7 +1050,12 @@ Ps4Gfx7EmitCompiledTessTriPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls,
     Ps4Gfx3dBuildBufDesc(FactorMc, FactorDwords * sizeof(ULONG), FALSE, Factor);
     Ps4Gfx3dBuildBufDesc(RingMc, OffchipBytes, FALSE, Offchip);
     if (!Ps4Gfx7EmitTessellationRings(Ib, FactorMc, FactorDwords, PS4_GFX7_TESS_TRI_OFFCHIP_BLOCKS) ||
-        !Ps4Gfx7EmitTessellationState(Ib, Ls, Hs, Ds, 1UL, 3UL, 3UL, 1UL, 0UL, 2UL))
+        !Ps4Gfx7EmitTessellationState(
+            Ib, Ls, Hs, Ds, 1UL, InputCp, OutputCp,
+            Domain - 1UL, Partition - 1UL,
+            OutputTopology == 1UL ? 1UL :
+            OutputTopology == 2UL ? 0UL :
+            OutputTopology == 3UL ? 2UL : 3UL))
         return FALSE;
 
     Ps4IbSetShRegSeq(Ib, 0x2D4CUL, 4UL, FALSE); /* LS input buffer */
@@ -1044,4 +1070,14 @@ Ps4Gfx7EmitCompiledTessTriPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls,
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Offchip[i]);
     return !Ib->Overflow;
+}
+
+static __inline BOOLEAN
+Ps4Gfx7EmitCompiledTessTriPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls,
+                                  const PS4_GFX7_STAGE *Hs, const PS4_GFX7_STAGE *Ds,
+                                  ULONGLONG InputMc, ULONGLONG RingMc, ULONGLONG RingBytes)
+{
+    return Ps4Gfx7EmitCompiledTessellationPipeline(
+        Ib, Ls, Hs, Ds, InputMc, RingMc, RingBytes,
+        Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL));
 }

@@ -35,7 +35,7 @@ main(void)
 {
     PS4_WDDM_3D_CMD cmd = {0};
 
-    CHECK(sizeof(cmd) == 4376);
+    CHECK(sizeof(cmd) == 37112);
     cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_GS_SO |
                   PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;

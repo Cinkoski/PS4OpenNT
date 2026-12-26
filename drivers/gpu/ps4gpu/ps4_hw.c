@@ -3293,7 +3293,7 @@ Ps4HwHandleGfx3dProgDraw(
                 if (!NT_SUCCESS(Status))
                     goto Release;
                 if (NativeMip2d)
-                    Addrs.NativeMip2dMask |= 1UL << i;
+                    Ps4WddmSrvMaskSet(Addrs.NativeMip2dMask, i);
             }
         }
     }

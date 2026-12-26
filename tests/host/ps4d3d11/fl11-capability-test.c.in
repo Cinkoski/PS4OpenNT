@@ -1,0 +1,149 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later
+ * PURPOSE:     FL 11.0 DDI caps are gated by offline and KMD qualification
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TRUE true
+#define FALSE false
+#define APIENTRY
+#define S_OK 0
+#define E_INVALIDARG (-1)
+#define E_NOTIMPL (-2)
+#define FAILED(hr) ((hr) < 0)
+#define ZeroMemory(ptr, size) memset((ptr), 0, (size))
+#define PS4D3D11_ADVERTISE_FEATURE_LEVEL_11 1
+
+typedef bool BOOL, BOOLEAN;
+typedef int32_t LONG, HRESULT;
+typedef uint16_t USHORT;
+typedef uint8_t UCHAR;
+typedef uint32_t ULONG, UINT;
+typedef uint64_t ULONGLONG;
+typedef void VOID;
+
+#include <ps4/ps4gpu_uapi.h>
+#include "fl11_policy.h"
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAIL: %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+        return EXIT_FAILURE; \
+    } \
+} while (0)
+
+typedef struct { VOID *handle; } D3D10DDI_HRTADAPTER;
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HADAPTER;
+
+typedef enum
+{
+    D3D11DDICAPS_THREADING = 128,
+    D3D11DDICAPS_SHADER = 129,
+    D3D11DDICAPS_3DPIPELINESUPPORT = 130,
+    D3D11_1DDICAPS_D3D11_OPTIONS = 131,
+    D3D11_1DDICAPS_ARCHITECTURE_INFO = 132,
+    D3D11_1DDICAPS_SHADER_MIN_PRECISION_SUPPORT = 134,
+    D3DWDDM1_3DDICAPS_D3D11_OPTIONS1 = 136,
+    D3DWDDM2_0DDICAPS_D3D11_OPTIONS2 = 143,
+    D3DWDDM2_0DDICAPS_MEMORY_ARCHITECTURE = 145,
+    D3DWDDM2_0DDICAPS_D3D11_OPTIONS3 = 152
+} D3D10_2DDICAPS_TYPE;
+
+typedef struct { D3D10_2DDICAPS_TYPE Type; VOID *pData; UINT DataSize; }
+    D3D10_2DDIARG_GETCAPS;
+typedef struct { UINT Caps; } D3D11DDI_3DPIPELINESUPPORT_CAPS,
+    D3D11DDI_THREADING_CAPS, D3D11DDI_SHADER_CAPS;
+typedef struct { BOOL TileBasedDeferredRenderer; } D3D11_1DDI_ARCHITECTURE_INFO_DATA;
+typedef struct { BOOL UMA, CacheCoherent; } D3DWDDM2_0DDI_MEMORY_ARCHITECTURE_CAPS;
+typedef struct
+{
+    VOID *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+} D3DDDICB_QUERYADAPTERINFO;
+typedef HRESULT (APIENTRY *QueryAdapterInfoCallback)(
+    VOID *, const D3DDDICB_QUERYADAPTERINFO *);
+typedef struct { QueryAdapterInfoCallback pfnQueryAdapterInfoCb; }
+    D3DDDI_ADAPTERCALLBACKS;
+typedef struct
+{
+    D3D10DDI_HRTADAPTER hRTAdapter;
+    ULONG Fl11HardwareQualified;
+    D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
+} PS4_D3D11_ADAPTER;
+
+enum
+{
+    D3D11DDI_3DPIPELINELEVEL_10_0 = 0,
+    D3D11DDI_3DPIPELINELEVEL_10_1 = 1,
+    D3D11DDI_3DPIPELINELEVEL_11_0 = 2
+};
+#define D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(level) (1U << (level))
+
+@Ps4GetCaps@
+@Ps4QueryUmdPrivateInfo@
+
+static ULONG QueryMode;
+
+static HRESULT APIENTRY
+QueryAdapterInfo(VOID *AdapterHandle, const D3DDDICB_QUERYADAPTERINFO *Query)
+{
+    PS4GPU_UMD_PRIVATE_INFO *Info =
+        (PS4GPU_UMD_PRIVATE_INFO *)Query->pPrivateDriverData;
+    CHECK(AdapterHandle == NULL);
+    CHECK(Query->PrivateDriverDataSize >= sizeof(*Info));
+    Info->Magic = PS4GPU_UMD_PRIVATE_MAGIC;
+    Info->Version = PS4GPU_UMD_PRIVATE_VERSION;
+    Info->Fl11HardwareRequired = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
+    Info->Fl11HardwareQualified = QueryMode;
+    return S_OK;
+}
+
+static UINT
+PipelineCaps(const PS4_D3D11_ADAPTER *Adapter)
+{
+    D3D11DDI_3DPIPELINESUPPORT_CAPS Data = {0};
+    D3D10_2DDIARG_GETCAPS Query = {
+        D3D11DDICAPS_3DPIPELINESUPPORT,
+        &Data,
+        sizeof(Data)
+    };
+    D3D10DDI_HADAPTER Handle = {(VOID *)Adapter};
+
+    CHECK(Ps4GetCaps(Handle, &Query) == S_OK);
+    return Data.Caps;
+}
+
+int
+main(void)
+{
+    PS4_D3D11_ADAPTER Adapter = {0};
+    const UINT Required = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
+    const UINT Level10 =
+        D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0) |
+        D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);
+
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Adapter.Fl11HardwareQualified = Required - 1U;
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Adapter.Fl11HardwareQualified = Required;
+    CHECK(PipelineCaps(&Adapter) == Level10);
+
+    Adapter.Fl11HardwareQualified = 0;
+    Adapter.AdapterCallbacks.pfnQueryAdapterInfoCb = QueryAdapterInfo;
+    QueryMode = Required - 1U;
+    Ps4QueryUmdPrivateInfo(&Adapter);
+    CHECK(Adapter.Fl11HardwareQualified == Required - 1U);
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    QueryMode = Required | (1UL << 31);
+    Ps4QueryUmdPrivateInfo(&Adapter);
+    CHECK(Adapter.Fl11HardwareQualified == Required);
+    CHECK(PipelineCaps(&Adapter) == Level10);
+
+    return EXIT_SUCCESS;
+}

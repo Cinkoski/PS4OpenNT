@@ -10,7 +10,9 @@ string(REPLACE "\r\n" "\n" umd "${umd}")
 foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
-              Ps4QueryTypeSupported Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
+              Ps4QueryTypeSupported Ps4QueryDeviceSupported Ps4IsOcclusionQuery
+              Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
+              Ps4SoQueryStream
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
               Ps4SetPredication
@@ -104,6 +106,12 @@ target_link_libraries(ps4d3d11_gcn2_semantics_test PRIVATE m)
 add_test(NAME ps4d3d11.gcn2_semantics
     COMMAND ps4d3d11_gcn2_semantics_test)
 
+add_executable(ps4d3d11_fl11_policy_test fl11-policy-test.c)
+target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
+    "${gcn_dir}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_fl11_policy_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.fl11_policy COMMAND ps4d3d11_fl11_policy_test)
+
 add_executable(ps4d3d11_shader_linkage_test shader-linkage-test.c "${gcn_dir}/dxbc_gcn.c")
 target_include_directories(ps4d3d11_shader_linkage_test PRIVATE "${gcn_dir}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_shader_linkage_test PRIVATE c_std_99)
@@ -114,6 +122,28 @@ add_executable(ps4d3d11_stage_bindings_test "${CMAKE_CURRENT_BINARY_DIR}/stage-b
 target_include_directories(ps4d3d11_stage_bindings_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_stage_bindings_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.stage_bindings COMMAND ps4d3d11_stage_bindings_test)
+
+foreach(entry Ps4GetCaps Ps4QueryUmdPrivateInfo)
+    string(REGEX MATCH "\nstatic (VOID|HRESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    if(NOT signature)
+        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
+    endif()
+    string(FIND "${umd}" "${signature}" start)
+    string(SUBSTRING "${umd}" ${start} -1 body)
+    string(FIND "${body}" "\n}\n" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "Could not find the end of ${entry}")
+    endif()
+    math(EXPR length "${end} + 2")
+    string(SUBSTRING "${body}" 0 ${length} ${entry})
+endforeach()
+configure_file(fl11-capability-test.c.in fl11-capability-test.c @ONLY)
+add_executable(ps4d3d11_fl11_capability_test
+    "${CMAKE_CURRENT_BINARY_DIR}/fl11-capability-test.c")
+target_include_directories(ps4d3d11_fl11_capability_test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+target_compile_features(ps4d3d11_fl11_capability_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.fl11_capability COMMAND ps4d3d11_fl11_capability_test)
 
 add_executable(ps4d3d11_bc_array_layout_test bc-array-layout-test.c)
 target_include_directories(ps4d3d11_bc_array_layout_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
@@ -132,6 +162,9 @@ add_test(NAME ps4d3d11.clear_conversion COMMAND ps4d3d11_clear_conversion_test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME ps4d3d11.fl11_offline_audit
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fl11-offline-audit.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --strict)
     add_test(NAME ps4d3d11.portability
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/portability-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT})

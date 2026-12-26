@@ -1162,13 +1162,118 @@ Ps4WddmRangesOverlap(
 }
 
 static BOOLEAN
+Ps4WddmTranslateSrvArray(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_reads_(Count) const PS4_3D_SRV_BINDING *Bindings,
+    _In_range_(1, PS4_3D_MAX_PS_SRVS) ULONG Count,
+    _Out_writes_(Count) PULONGLONG Addresses,
+    _Out_writes_((PS4_3D_MAX_PS_SRVS + 31UL) / 32UL) PULONG MsaaMask,
+    _Out_writes_((PS4_3D_MAX_PS_SRVS + 31UL) / 32UL) PULONG NativeMip2dMask)
+{
+    ULONG i;
+
+    for (i = 0; i < Count; ++i)
+    {
+        ULONGLONG Span;
+        const PS4_3D_SRV_BINDING *Srv = &Bindings[i];
+        BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
+
+        if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) &&
+                      Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
+        {
+            PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
+            ULONGLONG Mc;
+            if (!Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) ||
+                !Srv->Address || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) ||
+                !(Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, &Addresses[i]) :
+                          Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, &Addresses[i])))
+                return FALSE;
+            Ps4WddmSrvMaskSet(MsaaMask, i);
+            continue;
+        }
+        if (Srv->Flags & (PS4_3D_SRV_MSAA_MASK | PS4_3D_SRV_MSAA_ARRAY))
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+            BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
+            ULONGLONG Mc, First;
+            if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
+                (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
+                !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
+                !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
+                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
+                !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, NULL))
+                return FALSE;
+            Addresses[i] = Array ? Mc : First;
+            Ps4WddmSrvMaskSet(MsaaMask, i);
+            continue;
+        }
+        if (!Ps4WddmValidResourceMinLod(Srv))
+            return FALSE;
+        if (Srv->Address != 0ULL && Srv->Format == PS4_3D_FMT_S8_UINT_IN_Y)
+        {
+            if (!Ps4Gfx3dStencilSrvSpan(Srv, &Span))
+                return FALSE;
+        }
+        else if (Srv->Address != 0ULL &&
+                 (Srv->Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
+        {
+            if (!Ps4Gfx3dBcTiledSrvSpan(Cmd, Srv, &Span))
+                return FALSE;
+        }
+        else if (Srv->Address != 0ULL &&
+                 (Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
+        {
+            if (!Ps4Gfx3dNativeMip2dSrvSpan(Srv, &Span))
+                return FALSE;
+            Ps4WddmSrvMaskSet(NativeMip2dMask, i);
+        }
+        else if (Srv->Address != 0ULL && PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) &&
+                 PS4_3D_SRV_IS_VOLUME(Srv->Flags))
+        {
+            if (!Ps4Gfx3dVolumeSrvSpan(Srv, &Span))
+                return FALSE;
+        }
+        else
+        {
+            Span = Ps4WddmSrvSpanBytes(Srv);
+        }
+
+        if (!Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Span, &Addresses[i]) ||
+            (((Srv->Flags & (PS4_3D_SRV_FLAG_BC_1D |
+                              PS4_3D_SRV_FLAG_NATIVE_MIP2D)) != 0UL ||
+              Srv->Format == PS4_3D_FMT_S8_UINT_IN_Y) &&
+             (Addresses[i] & 255ULL) != 0ULL))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN
+Ps4WddmProbePointerArgsValid(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_opt_ PS4_GFX7_MSAA_DRAW_PROBE *OutMsaa,
+    _In_opt_ PS4_GFX7_MSAA_DEPTH *OutDepth)
+{
+    if (Cmd == NULL)
+        return FALSE;
+    if (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) && OutMsaa == NULL)
+        return FALSE;
+    if (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) &&
+        (OutMsaa == NULL || OutDepth == NULL))
+        return FALSE;
+    return TRUE;
+}
+
+static BOOLEAN
 Ps4WddmTranslate3dAddrs(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _Out_ PPS4_WDDM_3D_ADDRS OutAddrs,
     _Out_ PPS4_WDDM_3D_MRT OutMrt,
-    _Out_ PS4_GFX7_MSAA_DRAW_PROBE *OutMsaa,
-    _Out_ PS4_GFX7_MSAA_DEPTH *OutDepth)
+    _Inout_opt_ PS4_GFX7_MSAA_DRAW_PROBE *OutMsaa,
+    _Inout_opt_ PS4_GFX7_MSAA_DEPTH *OutDepth)
 {
     ULONGLONG SrcSpan, DstSpan;
     ULONGLONG MsaaColorBase = 0ULL, MsaaColorSpan = 0ULL;
@@ -1180,8 +1285,17 @@ Ps4WddmTranslate3dAddrs(
     BOOLEAN TessTri = PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd);
     ULONG i;
 
+    if (Wddm == NULL || Cmd == NULL || OutAddrs == NULL || OutMrt == NULL ||
+        !Ps4WddmProbePointerArgsValid(Cmd, OutMsaa, OutDepth))
+        return FALSE;
+
     RtlZeroMemory(OutAddrs, sizeof(*OutAddrs));
-    RtlZeroMemory(OutMsaa, sizeof(*OutMsaa));
+
+    /* Rasterized GS/stream-output is not hardware-qualified. Reject before
+     * the GS/SO union fields are inspected. */
+    if (PointGs || TessTri || DrawAuto ||
+        PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
+        return FALSE;
 
     if (PointGs &&
         !Ps4WddmGeometryGsQualified(Cmd, Wddm->Gfx3d->PointGsProbeBo.Size != 0,
@@ -1232,7 +1346,8 @@ Ps4WddmTranslate3dAddrs(
     if (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-        if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Cmd->RtvAddress ||
+        if (OutMsaa == NULL ||
+            !Wddm->Gfx3d->MsaaResolveProbePassed || !Cmd->RtvAddress ||
             !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Cmd->RtvFormat) ||
             (Cmd->DsvAddress && !PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd)) ||
             !Ps4Gfx7Rgba8TargetLayout(Cmd, &Layout) ||
@@ -1260,7 +1375,8 @@ Ps4WddmTranslate3dAddrs(
     {
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
         ULONGLONG Mc;
-        if (!Wddm->Gfx3d->MsaaDepthProbePassed || !Cmd->DsvAddress ||
+        if (OutMsaa == NULL || OutDepth == NULL ||
+            !Wddm->Gfx3d->MsaaDepthProbePassed || !Cmd->DsvAddress ||
             (Cmd->RtvAddress && (!MsaaColorBase || Cmd->DsvWidth != Cmd->RtvWidth || Cmd->DsvHeight != Cmd->RtvHeight)) ||
             !Ps4Gfx7DsvMsaaLayout(Cmd, &Layout) ||
             !Ps4WddmTranslateOptAddr(Wddm, Cmd->DsvAddress, Layout.AllocationBytes, &Mc) ||
@@ -1504,96 +1620,67 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
         }
     }
-
-    if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
-        return OutAddrs->Rtv != 0ULL && OutAddrs->VsCode != 0ULL && OutAddrs->PsCode != 0ULL &&
-               Ps4WddmTranslateSeparateSrvs(Wddm, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS, OutAddrs->PsSrvs) &&
-               Ps4WddmTranslateSeparateSrvs(Wddm, Cmd->VsSrvs, PS4_3D_MAX_VS_SRVS, OutAddrs->VsSrvs);
-
-    for (i = 0; i < PS4_3D_MAX_PS_SRVS; i++)
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
     {
-        ULONGLONG Span;
-        const PS4_3D_SRV_BINDING *Srv = &Cmd->PsSrvs[i];
-        BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
-        if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) && Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
-        {
-            PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
-            ULONGLONG Mc;
-            if (!Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) ||
-                !Srv->Address || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
-                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) ||
-                !(Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, &OutAddrs->PsSrvs[i]) :
-                  Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, &OutAddrs->PsSrvs[i])))
-                return FALSE;
-            OutAddrs->MsaaSrvMask |= 1UL << i;
-            continue;
-        }
-        if (Srv->Flags & (PS4_3D_SRV_MSAA_MASK | PS4_3D_SRV_MSAA_ARRAY))
-        {
-            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-            BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
-            ULONGLONG Mc, First;
-            if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
-                (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
-                !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
-                !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
-                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
-                !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, NULL))
-                return FALSE;
-            OutAddrs->PsSrvs[i] = Array ? Mc : First;
-            OutAddrs->MsaaSrvMask |= 1UL << i;
-            continue;
-        }
-        if (!Ps4WddmValidResourceMinLod(&Cmd->PsSrvs[i]))
-            return FALSE;
-        if (Cmd->PsSrvs[i].Address != 0ULL &&
-            Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
-        {
-            if (!Ps4Gfx3dStencilSrvSpan(&Cmd->PsSrvs[i], &Span))
-                return FALSE;
-        }
-        else if (Cmd->PsSrvs[i].Address != 0ULL &&
-            (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
-        {
-            if (!Ps4Gfx3dBcTiledSrvSpan(Cmd, &Cmd->PsSrvs[i], &Span))
-                return FALSE;
-        }
-        else if (Cmd->PsSrvs[i].Address != 0ULL &&
-            (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
-        {
-            if (!Ps4Gfx3dNativeMip2dSrvSpan(&Cmd->PsSrvs[i], &Span))
-                return FALSE;
-            OutAddrs->NativeMip2dMask |= 1UL << i;
-        }
-        else if (Cmd->PsSrvs[i].Address != 0ULL && PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) &&
-            PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[i].Flags))
-        {
-            if (!Ps4Gfx3dVolumeSrvSpan(&Cmd->PsSrvs[i], &Span))
-                return FALSE;
-        }
-        else
-        {
-            Span = Ps4WddmSrvSpanBytes(&Cmd->PsSrvs[i]);
-        }
-
-        if (!Ps4WddmTranslateOptAddr(Wddm, Cmd->PsSrvs[i].Address, Span, &OutAddrs->PsSrvs[i]) ||
-            (((Cmd->PsSrvs[i].Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIP2D)) != 0UL ||
-              Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y) &&
-             (OutAddrs->PsSrvs[i] & 255ULL) != 0ULL))
+        if (!Ps4WddmTranslateOptAddr(
+                Wddm, Cmd->GsBindings.Cbs[i].Address,
+                Cmd->GsBindings.Cbs[i].ByteSize, &OutAddrs->GsCbs[i]) ||
+            !Ps4WddmTranslateOptAddr(
+                Wddm, Cmd->HsBindings.Cbs[i].Address,
+                Cmd->HsBindings.Cbs[i].ByteSize, &OutAddrs->HsCbs[i]) ||
+            !Ps4WddmTranslateOptAddr(
+                Wddm, Cmd->DsBindings.Cbs[i].Address,
+                Cmd->DsBindings.Cbs[i].ByteSize, &OutAddrs->DsCbs[i]))
             return FALSE;
     }
 
-    for (i = 0; !Mrt && !So && !PointGs && !TessTri && i < PS4_3D_MAX_CS_UAVS; i++)
-    {
-        ULONGLONG Span = Ps4WddmSrvSpanBytes(&Cmd->CsUavs[i]);
+    if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
+        return OutAddrs->Rtv != 0ULL && OutAddrs->VsCode != 0ULL && OutAddrs->PsCode != 0ULL &&
+               Ps4WddmTranslateSeparateSrvs(Wddm, Cmd->PsSrvs,
+                   PS4_3D_MAX_LEGACY_SRVS, OutAddrs->PsSrvs) &&
+               Ps4WddmTranslateSeparateSrvs(Wddm, Cmd->VsSrvs,
+                   PS4_3D_MAX_LEGACY_SRVS, OutAddrs->VsSrvs);
 
-        if ((Cmd->CsUavs[i].Address != 0ULL &&
-             ((PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && (i == 0 || !Ps4WddmValidPsBufferUav(&Cmd->CsUavs[i]))) ||
-              Cmd->CsUavs[i].Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
-              Ps4WddmIsMsaaD32S8Srv(Cmd->CsUavs[i].Format) ||
-              Ps4WddmIsMsaaDepthFormat(Cmd->CsUavs[i].Format) ||
-              (Cmd->CsUavs[i].Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Cmd->CsUavs[i].Address, Span, &OutAddrs->CsUavs[i]) ||
+    if (!Ps4WddmTranslateSrvArray(
+            Wddm, Cmd, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS,
+            OutAddrs->PsSrvs, OutAddrs->MsaaSrvMask,
+            OutAddrs->NativeMip2dMask) ||
+        (PS4_WDDM_3D_CMD_HAS_FULL_SRVS(Cmd) &&
+         !Ps4WddmTranslateSrvArray(
+             Wddm, Cmd, Cmd->FullVsSrvs, PS4_3D_MAX_VS_SRVS,
+             OutAddrs->VsSrvs, OutAddrs->VsMsaaSrvMask,
+             OutAddrs->VsNativeMip2dMask)))
+        return FALSE;
+    if (!Ps4WddmTranslateSrvArray(
+            Wddm, Cmd, Cmd->GsBindings.Srvs, PS4_3D_MAX_PS_SRVS,
+            OutAddrs->GsSrvs, OutAddrs->GsMsaaSrvMask,
+            OutAddrs->GsNativeMip2dMask) ||
+        !Ps4WddmTranslateSrvArray(
+            Wddm, Cmd, Cmd->HsBindings.Srvs, PS4_3D_MAX_PS_SRVS,
+            OutAddrs->HsSrvs, OutAddrs->HsMsaaSrvMask,
+            OutAddrs->HsNativeMip2dMask) ||
+        !Ps4WddmTranslateSrvArray(
+            Wddm, Cmd, Cmd->DsBindings.Srvs, PS4_3D_MAX_PS_SRVS,
+            OutAddrs->DsSrvs, OutAddrs->DsMsaaSrvMask,
+            OutAddrs->DsNativeMip2dMask))
+        return FALSE;
+
+    for (i = 0; ((!Mrt && !So && !PointGs && !TessTri) ||
+                 PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) &&
+                i < PS4_3D_MAX_CS_UAVS; i++)
+    {
+        const PS4_3D_SRV_BINDING *Uav = Ps4WddmGraphicsUav(Cmd, i);
+        ULONGLONG Span = Ps4WddmSrvSpanBytes(Uav);
+
+        if ((Uav->Address != 0ULL &&
+             ((PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) &&
+               ((i == 0 && Cmd->RtvAddress != 0ULL) ||
+                !Ps4WddmValidPsUav(Uav))) ||
+              Uav->Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
+              Ps4WddmIsMsaaD32S8Srv(Uav->Format) ||
+              Ps4WddmIsMsaaDepthFormat(Uav->Format) ||
+              (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Span, &OutAddrs->CsUavs[i]) ||
             (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && (OutAddrs->CsUavs[i] & 3ULL)))
             return FALSE;
     }
@@ -1634,8 +1721,26 @@ Ps4WddmCopyDirectBo3dAddrs(
         OutAddrs->VsCbs[i] = Cmd->VsCbs[i].Address;
     for (i = 0; i < PS4_3D_MAX_PS_CBS; i++)
         OutAddrs->PsCbs[i] = Cmd->PsCbs[i].Address;
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; i++)
+    {
+        OutAddrs->GsCbs[i] = Cmd->GsBindings.Cbs[i].Address;
+        OutAddrs->HsCbs[i] = Cmd->HsBindings.Cbs[i].Address;
+        OutAddrs->DsCbs[i] = Cmd->DsBindings.Cbs[i].Address;
+    }
     for (i = 0; i < PS4_3D_MAX_PS_SRVS; i++)
         OutAddrs->PsSrvs[i] = Cmd->PsSrvs[i].Address;
+    if (PS4_WDDM_3D_CMD_HAS_FULL_SRVS(Cmd))
+        for (i = 0; i < PS4_3D_MAX_VS_SRVS; i++)
+            OutAddrs->VsSrvs[i] = Cmd->FullVsSrvs[i].Address;
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    {
+        OutAddrs->GsSrvs[i] = Cmd->GsBindings.Srvs[i].Address;
+        OutAddrs->HsSrvs[i] = Cmd->HsBindings.Srvs[i].Address;
+        OutAddrs->DsSrvs[i] = Cmd->DsBindings.Srvs[i].Address;
+    }
+    if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+        for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+            OutAddrs->CsUavs[i] = Ps4WddmGraphicsUav(Cmd, i)->Address;
 }
 
 static PS4_WDDM_ENGINE
@@ -2027,6 +2132,9 @@ Ps4WddmTryEmit3dGfxRunLocked(
         ULONGLONG CmdFence = 0ULL;
         NTSTATUS Status;
 
+        RtlZeroMemory(&Msaa, sizeof(Msaa));
+        RtlZeroMemory(&MsaaDepth, sizeof(MsaaDepth));
+
         if (Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
             !PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
             Cmd->Size != sizeof(PS4_WDDM_3D_CMD))
@@ -2089,7 +2197,11 @@ Ps4WddmTryEmit3dGfxRunLocked(
             BuildCmd = &LocalCmd;
             Ps4WddmCopyDirectBo3dAddrs(&LocalCmd, &Addrs);
         }
-        else if (!Ps4WddmTranslate3dAddrs(Wddm, Cmd, &Addrs, &Mrt, &Msaa, &MsaaDepth))
+        else if (!Ps4WddmTranslate3dAddrs(
+                     Wddm, Cmd, &Addrs, &Mrt,
+                     PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ||
+                     PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ? &Msaa : NULL,
+                     PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ? &MsaaDepth : NULL))
         {
             Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: address translation failed for op=%lu\n", Cmd->Op);
             return STATUS_INVALID_ADDRESS;

@@ -69,6 +69,8 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER (1UL << 13)
 #define PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS (1UL << 12)
 #define PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS (1UL << 11)
+#define PS4_WDDM_3D_CMD_VERSION_FULL_SRVS (1UL << 10)
+#define PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS (1UL << 9)
 #define PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS (PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE | \
     PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE | PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT | \
     PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)
@@ -95,11 +97,14 @@ extern "C" {
                         PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV | \
                         PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH | PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS | \
                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) : \
+                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                        PS4_WDDM_3D_CMD_VERSION_FULL_SRVS | \
+                        PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) : \
      ((Cmd)->Op == PS4_3D_OP_DISPATCH ? \
       (Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_BC_1D | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | \
                          PS4_WDDM_3D_CMD_VERSION_PREDICATE | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV | \
-                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS) : \
+                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
+                         PS4_WDDM_3D_CMD_VERSION_FULL_SRVS) : \
       (PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd) ? \
        (Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_PREDICATE | \
                           (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ? PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR : 0UL) | \
@@ -122,15 +127,23 @@ extern "C" {
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS && (Cmd)->Op == PS4_3D_OP_DISPATCH)
 #define PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) \
     (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_VS_SRVS && \
+                         PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                         PS4_WDDM_3D_CMD_VERSION_FULL_SRVS | \
+                         PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS)) == PS4_WDDM_3D_CMD_VERSION_VS_SRVS && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_SO(Cmd) \
     (((((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_SO) || \
+                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                           PS4_WDDM_3D_CMD_VERSION_FULL_SRVS | \
+                           PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS)) == PS4_WDDM_3D_CMD_VERSION_SO) || \
       (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS) || \
+                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                           PS4_WDDM_3D_CMD_VERSION_FULL_SRVS | \
+                           PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS)) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS) || \
       (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_GS_SO)) && \
+                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                           PS4_WDDM_3D_CMD_VERSION_FULL_SRVS | \
+                           PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS)) == PS4_WDDM_3D_CMD_VERSION_GS_SO)) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO && \
@@ -153,19 +166,24 @@ extern "C" {
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
-     ((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
-                         PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_BC_1D | \
-                         PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID | PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES)) == \
-                        PS4_WDDM_3D_CMD_VERSION_PS_UAVS)
+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) == 0UL && \
+     (((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) != 0UL || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_PS_UAVS))
 #define PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS && \
       ((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH)) || \
      (PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && ((Cmd)->Mrt.Flags & PS4_3D_MRT_VOLUME_MIPS) != 0) || \
      (PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && ((Cmd)->CsCounters.Flags & PS4_3D_CS_COUNTER_VOLUME_MIPS) != 0))
+#define PS4_WDDM_3D_CMD_HAS_FULL_SRVS(Cmd) \
+    ((((Cmd)->Op == PS4_3D_OP_DRAW) || ((Cmd)->Op == PS4_3D_OP_DISPATCH)) && \
+     ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_FULL_SRVS) != 0)
 #define PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) \
     ((!((Cmd)->Version & PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS) || \
       ((Cmd)->Op == PS4_3D_OP_DRAW && \
        (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) || PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd)))) && \
+     !(PS4_WDDM_3D_CMD_HAS_FULL_SRVS(Cmd) && PS4_WDDM_3D_CMD_HAS_MRT(Cmd)) && \
+     (((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) == 0UL || \
+      ((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) == 0UL) && \
      (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION || \
      PS4_WDDM_3D_CMD_HAS_MRT(Cmd) || PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) || \
      PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) || PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) || PS4_WDDM_3D_CMD_HAS_SO(Cmd) || \
@@ -178,11 +196,20 @@ extern "C" {
 #define PS4_3D_EXTENDED_VBS         (PS4_3D_MAX_WDDM_VBS - PS4_3D_MAX_VBS)
 #define PS4_3D_MAX_VS_CBS           14UL
 #define PS4_3D_MAX_PS_CBS           14UL
-#define PS4_3D_MAX_PS_SRVS          16UL
-#define PS4_3D_MAX_VS_SRVS          16UL
+#define PS4_3D_MAX_PS_SRVS          128UL
+#define PS4_3D_MAX_VS_SRVS          128UL
+#define PS4_3D_MAX_LEGACY_SRVS      16UL
 #define PS4_3D_MAX_PS_SAMPLERS      16UL
 #define PS4_3D_MAX_CS_UAVS          8UL
 #define PS4_3D_SO_SLOTS             4UL
+
+/* Full-SRV descriptor/dimension stage tables. Both UMD and KMD must use these
+ * absolute slots so the 128-SRV table layout cannot drift. */
+#define PS4_3D_FULL_VS_SRV_TABLE_OFFSET 0x2000UL
+#define PS4_3D_FULL_PS_SRV_TABLE_OFFSET 0x3800UL
+#define PS4_3D_FULL_SRV_DESC_BYTES      0x1000UL
+#define PS4_3D_FULL_SRV_DIM_OFFSET      0x1000UL
+#define PS4_3D_FULL_SRV_STAGE_BYTES     0x1800UL
 #define PS4_3D_PS_UAV_TBL_OFFSET    0x600UL /* Relative to PS s[0:1]; 8 x 32 B. */
 #define PS4_3D_MAX_INTERP_PARAMS    16UL
 #define PS4_3D_MAX_WIDE_INTERP_PARAMS (2UL * PS4_3D_MAX_INTERP_PARAMS)
@@ -337,7 +364,8 @@ typedef enum _PS4_3D_FORMAT
     PS4_3D_FMT_MSAA_D32S8_Z    = 71, /* MSAA SRV; allocation base, Z plane */
     PS4_3D_FMT_MSAA_D32S8_S    = 72, /* MSAA SRV; allocation base, S8 plane */
     PS4_3D_FMT_B4G4R4A4_UNORM  = 73,
-    PS4_3D_FMT_B4G4R4A4_SRGB   = 74
+    PS4_3D_FMT_B4G4R4A4_SRGB   = 74,
+    PS4_3D_FMT_R10G10B10_XR_BIAS_A2_UNORM = 75
 } PS4_3D_FORMAT;
 
 static inline int
@@ -400,9 +428,12 @@ Ps4WddmNeedsPackedBlendExport(PS4_3D_FORMAT Format)
 #define PS4_3D_TOPO_LINESTRIP_ADJ   7UL
 #define PS4_3D_TOPO_TRILIST_ADJ     8UL
 #define PS4_3D_TOPO_TRISTRIP_ADJ    9UL
-#define PS4_3D_TOPO_PATCHLIST_TRI   10UL
+#define PS4_3D_TOPO_PATCHLIST       10UL
+#define PS4_3D_TOPO_PATCHLIST_TRI   PS4_3D_TOPO_PATCHLIST
 
 #define PS4_3D_TOPO_IS_ADJACENCY(t) ((t) >= PS4_3D_TOPO_LINELIST_ADJ && (t) <= PS4_3D_TOPO_TRISTRIP_ADJ)
+#define PS4_3D_TOPO_IS_LINE(t)      ((t) == PS4_3D_TOPO_LINELIST || (t) == PS4_3D_TOPO_LINESTRIP || \
+                                    (t) == PS4_3D_TOPO_LINELIST_ADJ || (t) == PS4_3D_TOPO_LINESTRIP_ADJ)
 #define PS4_3D_TOPO_IS_TRIANGLE(t)  ((t) == PS4_3D_TOPO_TRILIST || (t) == PS4_3D_TOPO_TRISTRIP || \
                                     (t) == PS4_3D_TOPO_TRILIST_ADJ || (t) == PS4_3D_TOPO_TRISTRIP_ADJ)
 
@@ -781,8 +812,8 @@ typedef struct _PS4_3D_SRV_BINDING
 
 /* Relative to VS s[0:1] and used only by version 7. */
 #define PS4_3D_VS_SRV_TABLE_OFFSET  0xB00UL
-#define PS4_3D_VS_SRV_DIM_OFFSET    (PS4_3D_MAX_VS_SRVS * 32UL)
-#define PS4_3D_VS_SRV_TABLE_BYTES   (PS4_3D_VS_SRV_DIM_OFFSET + PS4_3D_MAX_VS_SRVS * 16UL)
+#define PS4_3D_VS_SRV_DIM_OFFSET    (PS4_3D_MAX_LEGACY_SRVS * 32UL)
+#define PS4_3D_VS_SRV_TABLE_BYTES   (PS4_3D_VS_SRV_DIM_OFFSET + PS4_3D_MAX_LEGACY_SRVS * 16UL)
 
 #define PS4_3D_SRV_FLAG_BUFFER          (1UL << 0)
 #define PS4_3D_SRV_FLAG_DEPTH_1D_TILED  (1UL << 1)
@@ -794,6 +825,7 @@ typedef struct _PS4_3D_SRV_BINDING
 #define PS4_3D_SRV_MIP2D_FIRST_SHIFT    8UL
 #define PS4_3D_SRV_MIP2D_FIRST_MASK     (0xFUL << PS4_3D_SRV_MIP2D_FIRST_SHIFT)
 #define PS4_3D_SRV_FLAG_BC_1D          (1UL << 12)
+#define PS4_3D_SRV_FLAG_XR_BIAS        (1UL << 31)
 #define PS4_3D_SRV_MIP2D_FIRST(f)       (((f) & PS4_3D_SRV_MIP2D_FIRST_MASK) >> PS4_3D_SRV_MIP2D_FIRST_SHIFT)
 
 /* Texture shader metadata: view-relative unsigned 4.8 LOD or empty view.
@@ -844,9 +876,40 @@ Ps4WddmValidPsBufferUav(const PS4_3D_SRV_BINDING *Uav)
 }
 
 static __inline BOOLEAN
+Ps4WddmValidPsUav(const PS4_3D_SRV_BINDING *Uav)
+{
+    ULONG Dim;
+
+    if (Uav == NULL || Uav->Width == 0UL || Uav->MipLevels != 1UL ||
+        Uav->Format == PS4_3D_FMT_UNKNOWN)
+        return FALSE;
+    if ((Uav->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
+        return Ps4WddmValidPsBufferUav(Uav);
+    if ((Uav->Flags & (PS4_3D_SRV_FLAG_BUFFER |
+                       PS4_3D_SRV_FLAG_TYPED_BUFFER |
+                       PS4_3D_PS_UAV_FLAG_STRUCTURED |
+                       PS4_3D_SRV_MSAA_MASK |
+                       PS4_3D_SRV_FLAG_XR_BIAS |
+                       PS4_3D_SRV_FLAG_NATIVE_MIP2D |
+                       PS4_3D_SRV_FLAG_BC_1D)) != 0UL)
+        return FALSE;
+    Dim = PS4_3D_SRV_FLAG_GET_DIM(Uav->Flags);
+    if (Dim > PS4_3D_SRV_DIM_3D || Uav->DepthOrArray == 0UL ||
+        (Dim == PS4_3D_SRV_DIM_1D && Uav->Height != 1UL) ||
+        (Dim == PS4_3D_SRV_DIM_1D_ARRAY && Uav->Height != 1UL) ||
+        (Dim != PS4_3D_SRV_DIM_1D && Dim != PS4_3D_SRV_DIM_1D_ARRAY &&
+         Uav->Height == 0UL) ||
+        (Dim != PS4_3D_SRV_DIM_3D && Dim != PS4_3D_SRV_DIM_1D_ARRAY &&
+         Dim != PS4_3D_SRV_DIM_2D_ARRAY && Uav->DepthOrArray != 1UL))
+        return FALSE;
+    return Uav->PitchBytes != 0UL && Uav->ByteSize >= Uav->PitchBytes;
+}
+
+static __inline BOOLEAN
 Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)
 {
-    ULONG Flags = Srv->Flags & ~PS4_3D_SRV_MIP2D_MINLOD_MASK;
+    ULONG Flags = Srv->Flags &
+        ~(PS4_3D_SRV_MIP2D_MINLOD_MASK | PS4_3D_SRV_FLAG_XR_BIAS);
     ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Flags);
     BOOLEAN Is2dView = (Dim == PS4_3D_SRV_DIM_2D && Srv->DepthOrArray == 1UL) ||
                        (Dim == PS4_3D_SRV_DIM_2D_ARRAY && Srv->DepthOrArray != 0UL);
@@ -863,6 +926,7 @@ Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)
         return FALSE;
     if (Ps4WddmIsBlockCompressedFormat(Srv->Format) ||
         (Srv->Format >= PS4_3D_FMT_R8_UNORM && Srv->Format <= PS4_3D_FMT_R10G10B10A2_UNORM) ||
+        Srv->Format == PS4_3D_FMT_R10G10B10_XR_BIAS_A2_UNORM ||
         Srv->Format == PS4_3D_FMT_R16_FLOAT ||
         (Srv->Format >= PS4_3D_FMT_R8_SNORM && Srv->Format <= PS4_3D_FMT_R9G9B9E5_SHAREDEXP) ||
         Srv->Format == PS4_3D_FMT_R32_UINT ||
@@ -917,6 +981,13 @@ typedef struct _PS4_3D_SAMPLER_DESC
     float       MaxLod;
     ULONG       ComparisonFunc; /* PS4_3D_CMP_* (when PS4_3D_SAMP_COMPARISON set) */
 } PS4_3D_SAMPLER_DESC;
+
+typedef struct _PS4_3D_ADVANCED_STAGE_BINDINGS
+{
+    PS4_3D_BUFFER_BINDING Cbs[PS4_3D_MAX_PS_CBS];
+    PS4_3D_SRV_BINDING Srvs[PS4_3D_MAX_PS_SRVS];
+    PS4_3D_SAMPLER_DESC Samplers[PS4_3D_MAX_PS_SAMPLERS];
+} PS4_3D_ADVANCED_STAGE_BINDINGS;
 
 typedef struct _PS4_3D_SHADER_BINDING
 {
@@ -983,6 +1054,32 @@ static __inline ULONG
 Ps4WddmTessConfigField(ULONG Config, ULONG Shift, ULONG Mask)
 {
     return (Config >> Shift) & Mask;
+}
+
+static __inline int
+Ps4WddmTessConfigValid(ULONG Config, ULONG Topology, ULONG VertexCount,
+                       ULONG *InputControlPoints)
+{
+    ULONG Domain = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_DOMAIN_SHIFT, 0xFUL);
+    ULONG Partition = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_PARTITION_SHIFT, 0xFUL);
+    ULONG OutputTopology = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
+    ULONG InputCp = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT, 0x3FUL);
+    ULONG OutputCp = Ps4WddmTessConfigField(
+        Config, PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT, 0x3FUL);
+
+    if (Domain < 1UL || Domain > 3UL || Partition < 1UL || Partition > 4UL ||
+        InputCp < 1UL || InputCp > 32UL || OutputCp < 1UL || OutputCp > 32UL ||
+        Topology != PS4_3D_TOPO_PATCHLIST || VertexCount != InputCp ||
+        (Domain == 1UL ? OutputTopology < 1UL || OutputTopology > 2UL :
+                         OutputTopology < 3UL || OutputTopology > 4UL))
+        return 0;
+    if (InputControlPoints != NULL)
+        *InputControlPoints = InputCp;
+    return 1;
 }
 
 #define PS4_GFX7_TESS_TRI_OFFCHIP_BLOCKS 254UL
@@ -1231,8 +1328,12 @@ typedef struct _PS4_WDDM_3D_CMD
     PS4_3D_BUFFER_BINDING   VsCbs[PS4_3D_MAX_VS_CBS];
     PS4_3D_BUFFER_BINDING   PsCbs[PS4_3D_MAX_PS_CBS];     /* Also CS CBs for OP_DISPATCH */
     PS4_3D_SRV_BINDING      PsSrvs[PS4_3D_MAX_PS_SRVS];   /* Also CS SRVs for OP_DISPATCH */
+    PS4_3D_SRV_BINDING      FullVsSrvs[PS4_3D_MAX_VS_SRVS]; /* FULL_SRVS draw extension. */
     PS4_3D_SAMPLER_DESC     PsSamplers[PS4_3D_MAX_PS_SAMPLERS]; /* Also CS samplers */
     PS4_3D_SAMPLER_DESC     VsSamplers[PS4_3D_MAX_PS_SAMPLERS];
+    PS4_3D_ADVANCED_STAGE_BINDINGS GsBindings;
+    PS4_3D_ADVANCED_STAGE_BINDINGS HsBindings;
+    PS4_3D_ADVANCED_STAGE_BINDINGS DsBindings;
 
     /* Compute Shader (OP_DISPATCH), UAV Clear (OP_CLEAR_UAV), & Indirect Buffer */
     ULONGLONG               IndirectBufferAddress;        /* Patched slab phys addr (0 if direct) */
@@ -1285,6 +1386,7 @@ typedef struct _PS4_WDDM_3D_CMD
         PS4_3D_TESS_TRI_DRAW TessTri; /* Version 12 DRAW only. */
     };
     PS4_3D_BUFFER_BINDING ExtendedVbs[PS4_3D_EXTENDED_VBS]; /* EXTENDED_VBS bit, DRAW only. */
+    PS4_3D_SRV_BINDING GraphicsUavs[PS4_3D_MAX_CS_UAVS]; /* GRAPHICS_UAVS with any draw layout. */
 } PS4_WDDM_3D_CMD, *PPS4_WDDM_3D_CMD;
 
 static __inline ULONG
@@ -1303,6 +1405,24 @@ Ps4WddmVb(const PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
                                  : &Cmd->ExtendedVbs[Slot - PS4_3D_MAX_VBS];
 }
 
+static __inline const PS4_3D_SRV_BINDING *
+Ps4WddmGraphicsUav(const PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
+{
+    if (Cmd == NULL || Slot >= PS4_3D_MAX_CS_UAVS)
+        return NULL;
+    return (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) != 0UL
+        ? &Cmd->GraphicsUavs[Slot] : &Cmd->CsUavs[Slot];
+}
+
+static __inline PS4_3D_SRV_BINDING *
+Ps4WddmGraphicsUavMutable(PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
+{
+    if (Cmd == NULL || Slot >= PS4_3D_MAX_CS_UAVS)
+        return NULL;
+    return (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) != 0UL
+        ? &Cmd->GraphicsUavs[Slot] : &Cmd->CsUavs[Slot];
+}
+
 static __inline PS4_3D_BUFFER_BINDING *
 Ps4WddmVbMutable(PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
 {
@@ -1318,6 +1438,11 @@ Ps4WddmVbMutable(PS4_WDDM_3D_CMD *Cmd, ULONG Slot)
             (i) * sizeof(PS4_3D_BUFFER_BINDING) : \
         FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs) + \
             ((i) - PS4_3D_MAX_VBS) * sizeof(PS4_3D_BUFFER_BINDING))
+#define PS4_3D_GRAPHICS_UAV_PATCH_OFFSET(Cmd, i) \
+    ((((Cmd)->Version & PS4_WDDM_3D_CMD_VERSION_GRAPHICS_UAVS) != 0UL \
+        ? FIELD_OFFSET(PS4_WDDM_3D_CMD, GraphicsUavs) \
+        : FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs)) + \
+     (i) * sizeof(PS4_3D_SRV_BINDING) + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
 
 static __inline ULONG
 Ps4WddmPointGsInputVertices(const PS4_WDDM_3D_CMD *Cmd)
@@ -1354,7 +1479,7 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
 
     if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
         !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ||
-        Cmd->RtvAddress == 0ULL ||
+        (Cmd->RtvAddress == 0ULL && !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) ||
         Cmd->Vs.CodeAddress == 0ULL || Cmd->Vs.CodeSizeBytes == 0UL ||
         Cmd->Ps.CodeAddress == 0ULL || Cmd->Ps.CodeSizeBytes == 0UL ||
         Cmd->VertexOrIndexCount == 0UL ||
@@ -1383,22 +1508,25 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
 static __inline int
 Ps4WddmValidTessTriDraw(const PS4_WDDM_3D_CMD *Cmd)
 {
+    ULONG InputCp;
+
     if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
         !PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) ||
-        Cmd->RtvAddress == 0ULL || Cmd->Ps.CodeAddress == 0ULL ||
+        (Cmd->RtvAddress == 0ULL && !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) ||
+        Cmd->Ps.CodeAddress == 0ULL ||
         Cmd->Ps.CodeSizeBytes == 0UL ||
-        Cmd->Topology != PS4_3D_TOPO_PATCHLIST_TRI ||
-        Cmd->VertexOrIndexCount != 3UL || Cmd->InstanceCount == 0UL ||
+        !Ps4WddmTessConfigValid(Cmd->TessTri.Config, Cmd->Topology,
+                                Cmd->VertexOrIndexCount, &InputCp) ||
+        Cmd->InstanceCount == 0UL ||
         Cmd->StartInstanceLocation != 0UL || Cmd->StartVertexOrIndex != 0UL ||
         Cmd->Vbs[0].Address == 0ULL || Cmd->Vbs[0].Stride != 16UL ||
-        Cmd->Vbs[0].ByteSize < 3UL * 16UL ||
+        Cmd->Vbs[0].ByteSize < InputCp * 16UL ||
         (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT |
                            PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_PS_DEPTH_EXPORT)) != 0UL ||
         Cmd->TessTri.Ls.CodeAddress == 0ULL || Cmd->TessTri.Ls.CodeSizeBytes == 0UL ||
         Cmd->TessTri.Hs.CodeAddress == 0ULL || Cmd->TessTri.Hs.CodeSizeBytes == 0UL ||
         Cmd->TessTri.Ds.CodeAddress == 0ULL || Cmd->TessTri.Ds.CodeSizeBytes == 0UL ||
         Cmd->TessTri.RingAddress == 0ULL ||
-        Cmd->TessTri.Config != Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL) ||
         Cmd->TessTri.RingBytes != PS4_GFX7_TESS_TRI_RING_BYTES ||
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) != 0UL)
         return 0;
@@ -1407,6 +1535,19 @@ Ps4WddmValidTessTriDraw(const PS4_WDDM_3D_CMD *Cmd)
 
 #define PS4_3D_VS_SRV_PATCH_OFFSET(i) \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, VsSrvs) + (i) * sizeof(PS4_3D_SRV_BINDING) + \
+     FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
+#define PS4_3D_FULL_VS_SRV_PATCH_OFFSET(i) \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, FullVsSrvs) + (i) * sizeof(PS4_3D_SRV_BINDING) + \
+     FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
+#define PS4_3D_ADV_CB_PATCH_OFFSET(field, i) \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, field) + \
+     FIELD_OFFSET(PS4_3D_ADVANCED_STAGE_BINDINGS, Cbs) + \
+     (i) * sizeof(PS4_3D_BUFFER_BINDING) + \
+     FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
+#define PS4_3D_ADV_SRV_PATCH_OFFSET(field, i) \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, field) + \
+     FIELD_OFFSET(PS4_3D_ADVANCED_STAGE_BINDINGS, Srvs) + \
+     (i) * sizeof(PS4_3D_SRV_BINDING) + \
      FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
 
 #define PS4_3D_SO_BUFFER_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, So.BufferAddress)

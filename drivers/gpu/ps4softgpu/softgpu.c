@@ -27,6 +27,7 @@
 #include "softgpu_2d_core.h"
 #include "vsync_policy_core.h"
 #include "slab_handoff_core.h"
+#include <ps4/ps4gpu_uapi.h>
 
 /* CONSTANTS *****************************************************************/
 
@@ -1967,16 +1968,23 @@ SoftGpuDdiQueryAdapterInfo(
     switch (pQueryAdapterInfo->Type)
     {
     case DXGKQAITYPE_UMDRIVERPRIVATE:
-        /*
-         * User-mode driver private data.  softgpu has no UMD, so we return
-         * a zero buffer.  The output size is determined by the UMD; since we
-         * have none, just zero whatever dxgkrnl provided.
-         */
         if (pQueryAdapterInfo->pOutputData != NULL &&
             pQueryAdapterInfo->OutputDataSize > 0)
         {
             RtlZeroMemory(pQueryAdapterInfo->pOutputData,
                           pQueryAdapterInfo->OutputDataSize);
+        }
+        if (pQueryAdapterInfo->OutputDataSize <
+                sizeof(PS4GPU_UMD_PRIVATE_INFO) ||
+            pQueryAdapterInfo->pOutputData == NULL)
+            return STATUS_SUCCESS;
+        {
+            PPS4GPU_UMD_PRIVATE_INFO Info =
+                (PPS4GPU_UMD_PRIVATE_INFO)pQueryAdapterInfo->pOutputData;
+            Info->Magic = PS4GPU_UMD_PRIVATE_MAGIC;
+            Info->Version = PS4GPU_UMD_PRIVATE_VERSION;
+            Info->Fl11HardwareRequired = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
+            Info->Fl11HardwareQualified = 0;
         }
         return STATUS_SUCCESS;
 

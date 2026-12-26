@@ -78,6 +78,238 @@ Reject(const uint32_t *Hs, uint32_t HsCount, const uint32_t *Ds, uint32_t DsCoun
     return Rejected;
 }
 
+static int
+RejectLinkedTessellation(void)
+{
+    static const uint32_t TableIds[] = { 1u };
+    PS4_GCN_TESS_TRI_PROGRAM Program;
+    int Rejected = Ps4GcnCompileTessellationLinked(
+                       tri_hs_shex, COUNT(tri_hs_shex),
+                       tri_ds_shex, COUNT(tri_ds_shex),
+                       TableIds, COUNT(TableIds), &Program) != 0 &&
+                   !Program.Ls.Code && !Program.Hs.Code && !Program.Ds.Code &&
+                   Program.ErrorMsg[0];
+    Ps4GcnFreeTessTri(&Program);
+    return Rejected;
+}
+
+static int
+CompileDomain(const uint32_t *Hs, uint32_t HsCount,
+             const uint32_t *Ds, uint32_t DsCount,
+             uint32_t Domain, uint32_t InputCp, uint32_t EdgeFactors,
+             uint32_t InsideFactors)
+{
+    PS4_GCN_TESS_TRI_PROGRAM Program;
+    int ok = Ps4GcnCompileTessellation(
+                 Hs, HsCount, Ds, DsCount, &Program) == 0 &&
+             Program.Domain == Domain &&
+             Program.InputControlPoints == InputCp &&
+             Program.OutputControlPoints == InputCp &&
+             Program.EdgeFactors == EdgeFactors &&
+             Program.InsideFactors == InsideFactors &&
+             Program.Ls.Code && Program.Hs.Code && Program.Ds.Code &&
+             Program.LdsBytes == InputCp * 20u;
+    if (!ok)
+        fprintf(stderr, "Domain %u lowering failed: %s\n",
+                Domain, Program.ErrorMsg);
+    Ps4GcnFreeTessTri(&Program);
+    return ok;
+}
+
+static int
+SetTessDeclaration(uint32_t *Tokens, uint32_t Dwords,
+                   uint32_t Opcode, uint32_t Value)
+{
+    uint32_t pos;
+    int found = 0;
+    for (pos = 2u; pos < Dwords;)
+    {
+        uint32_t token = Tokens[pos];
+        uint32_t length = (token >> 24) & 0x7fu;
+        if (!length)
+        {
+            if (pos + 1u >= Dwords)
+                return found;
+            length = Tokens[pos + 1u];
+        }
+        if (!length || length > Dwords - pos)
+            return found;
+        if ((token & 0x7ffu) == Opcode)
+        {
+            if (length != 1u || (token & 0x80000000u))
+                return 0;
+            Tokens[pos] = (token & ~(0xffu << 11)) | (Value << 11);
+            found = 1;
+        }
+        pos += length;
+    }
+    return found;
+}
+
+static int
+CheckControlPointRange(void)
+{
+    uint32_t Hs[COUNT(tri_hs_shex)];
+    uint32_t Ds[COUNT(tri_ds_shex)];
+    uint32_t cp, partition, topology, domain;
+
+    for (cp = 1u; cp <= 32u; ++cp)
+    {
+        PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
+        uint32_t mismatched;
+        int hs_rc, ds_rc, match;
+        memcpy(Hs, tri_hs_shex, sizeof(Hs));
+        memcpy(Ds, tri_ds_shex, sizeof(Ds));
+        Hs[1] = COUNT(tri_hs_shex);
+        Ds[1] = COUNT(tri_ds_shex);
+        if (!SetTessDeclaration(Hs, Hs[1], 0x93u, cp) ||
+            !SetTessDeclaration(Hs, Hs[1], 0x94u, cp) ||
+            !SetTessDeclaration(Ds, Ds[1], 0x93u, cp))
+            return 0;
+        hs_rc = Ps4GcnReadAdvancedStageInfo(Hs, Hs[1], &hs);
+        ds_rc = Ps4GcnReadAdvancedStageInfo(Ds, Ds[1], &ds);
+        match = !hs_rc && !ds_rc && Ps4GcnTessStagesMatch(&hs, &ds);
+        if (hs_rc || ds_rc ||
+            hs.InputControlPoints != cp ||
+            hs.OutputControlPoints != cp ||
+            ds.InputControlPoints != cp ||
+            hs.TessDomain != ds.TessDomain ||
+            !match)
+        {
+            fprintf(stderr,
+                    "HS/DS control-point metadata failed at %u "
+                    "(hs_rc=%d ds_rc=%d hs_in=%u hs_out=%u ds_in=%u "
+                    "hs_domain=%u ds_domain=%u match=%d)\n",
+                    cp, hs_rc, ds_rc,
+                    hs.InputControlPoints, hs.OutputControlPoints,
+                    ds.InputControlPoints, hs.TessDomain, ds.TessDomain,
+                    match);
+            return 0;
+        }
+
+        mismatched = cp == 32u ? 31u : cp + 1u;
+        memcpy(Ds, tri_ds_shex, sizeof(Ds));
+        Ds[1] = COUNT(tri_ds_shex);
+        if (!SetTessDeclaration(Ds, Ds[1], 0x93u, mismatched) ||
+            Ps4GcnReadAdvancedStageInfo(Ds, Ds[1], &ds) ||
+            Ps4GcnTessStagesMatch(&hs, &ds))
+        {
+            fprintf(stderr,
+                    "HS/DS control-point mismatch was not rejected at %u\n",
+                    cp);
+            return 0;
+        }
+    }
+
+    for (domain = 1u; domain <= 3u; ++domain)
+    {
+        for (partition = 1u; partition <= 4u; ++partition)
+        {
+            for (topology = 1u; topology <= 4u; ++topology)
+            {
+                PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
+                uint32_t cik_domain, cik_partition, cik_topology;
+                uint32_t valid = (domain == 1u) ?
+                                 (topology <= 2u) :
+                                 (topology >= 3u);
+
+                memcpy(Hs, tri_hs_shex, sizeof(Hs));
+                memcpy(Ds, tri_ds_shex, sizeof(Ds));
+                Hs[1] = COUNT(tri_hs_shex);
+                Ds[1] = COUNT(tri_ds_shex);
+                if (!SetTessDeclaration(Hs, Hs[1], 0x95u, domain) ||
+                    !SetTessDeclaration(Hs, Hs[1], 0x96u, partition) ||
+                    !SetTessDeclaration(Hs, Hs[1], 0x97u, topology) ||
+                    !SetTessDeclaration(Ds, Ds[1], 0x95u, domain))
+                    return 0;
+
+                if (!valid)
+                {
+                    if (Ps4GcnReadAdvancedStageInfo(Hs, Hs[1], &hs) == 0 ||
+                        Ps4GcnTessMapCik(domain, partition, topology,
+                                         &cik_domain, &cik_partition,
+                                         &cik_topology) == 0)
+                        return 0;
+                    continue;
+                }
+
+                if (Ps4GcnReadAdvancedStageInfo(Hs, Hs[1], &hs) ||
+                    Ps4GcnReadAdvancedStageInfo(Ds, Ds[1], &ds) ||
+                    hs.TessDomain != domain ||
+                    ds.TessDomain != domain ||
+                    hs.TessPartitioning != partition ||
+                    hs.TessOutputPrimitive != topology ||
+                    !Ps4GcnTessStagesMatch(&hs, &ds) ||
+                    Ps4GcnTessMapCik(domain, partition, topology,
+                                     &cik_domain, &cik_partition,
+                                     &cik_topology) ||
+                    cik_domain != domain - 1u ||
+                    cik_partition != partition - 1u ||
+                    cik_topology != (topology == 1u ? 1u :
+                                     topology == 2u ? 0u :
+                                     topology == 3u ? 2u : 3u))
+                {
+                    fprintf(stderr,
+                            "HS/DS domain/partition/topology metadata failed: "
+                            "domain=%u partition=%u topology=%u\n",
+                            domain, partition, topology);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    memcpy(Hs, tri_hs_shex, sizeof(Hs));
+    Hs[1] = COUNT(tri_hs_shex);
+    if (!SetTessDeclaration(Hs, Hs[1], 0x93u, 33u) ||
+        !SetTessDeclaration(Hs, Hs[1], 0x94u, 33u) ||
+        Ps4GcnReadAdvancedStageInfo(Hs, Hs[1],
+                                    &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+        return 0;
+
+    memcpy(Hs, tri_hs_shex, sizeof(Hs));
+    Hs[1] = COUNT(tri_hs_shex);
+    if (!SetTessDeclaration(Hs, Hs[1], 0x93u, 0u) ||
+        !SetTessDeclaration(Hs, Hs[1], 0x94u, 0u) ||
+        Ps4GcnReadAdvancedStageInfo(Hs, Hs[1],
+                                    &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+        return 0;
+
+    memcpy(Ds, tri_ds_shex, sizeof(Ds));
+    Ds[1] = COUNT(tri_ds_shex);
+    if (!SetTessDeclaration(Ds, Ds[1], 0x93u, 33u) ||
+        Ps4GcnReadAdvancedStageInfo(Ds, Ds[1],
+                                    &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+        return 0;
+    memcpy(Ds, tri_ds_shex, sizeof(Ds));
+    Ds[1] = COUNT(tri_ds_shex);
+    if (!SetTessDeclaration(Ds, Ds[1], 0x93u, 0u) ||
+        Ps4GcnReadAdvancedStageInfo(Ds, Ds[1],
+                                    &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+        return 0;
+
+    for (partition = 0u; partition <= 5u; partition += 5u)
+    {
+        memcpy(Hs, tri_hs_shex, sizeof(Hs));
+        Hs[1] = COUNT(tri_hs_shex);
+        if (!SetTessDeclaration(Hs, Hs[1], 0x96u, partition) ||
+            Ps4GcnReadAdvancedStageInfo(Hs, Hs[1],
+                                        &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+            return 0;
+    }
+    for (topology = 0u; topology <= 5u; topology += 5u)
+    {
+        memcpy(Hs, tri_hs_shex, sizeof(Hs));
+        Hs[1] = COUNT(tri_hs_shex);
+        if (!SetTessDeclaration(Hs, Hs[1], 0x97u, topology) ||
+            Ps4GcnReadAdvancedStageInfo(Hs, Hs[1],
+                                        &(PS4_GCN_ADVANCED_STAGE_INFO){0}) == 0)
+            return 0;
+    }
+
+    return 1;
+}
+
 int
 main(void)
 {
@@ -96,29 +328,59 @@ main(void)
         fputs("Point GS compiler output differs from miniport fixture\n", stderr);
         return 1;
     }
+    if (!RejectLinkedTessellation())
+    {
+        fputs("Dynamic HS/DS tessellation linkage was not rejected\n", stderr);
+        return 1;
+    }
     memcpy(Hs, tri_hs_shex, sizeof(tri_hs_shex));
     memcpy(Ds, tri_ds_shex, sizeof(Ds));
-    if (!Reject(quad_hs_shex, COUNT(quad_hs_shex), Ds, COUNT(Ds)) ||
-        !Reject(Hs, COUNT(tri_hs_shex), isoline_ds_shex, COUNT(isoline_ds_shex)))
+    if (!CompileDomain(quad_hs_shex, COUNT(quad_hs_shex),
+                       quad_ds_shex, COUNT(quad_ds_shex),
+                       3u, 4u, 4u, 2u) ||
+        !CompileDomain(isoline_hs_shex, COUNT(isoline_hs_shex),
+                       isoline_ds_shex, COUNT(isoline_ds_shex),
+                       1u, 2u, 2u, 0u))
         goto Fail;
+    if (!CheckControlPointRange())
+        goto Fail;
+    if (!Reject(quad_hs_shex, COUNT(quad_hs_shex), Ds, COUNT(Ds)))
+    {
+        fputs("Quad HS unexpectedly accepted with triangle DS\n", stderr);
+        goto Fail;
+    }
+    if (!Reject(Hs, COUNT(tri_hs_shex), isoline_ds_shex, COUNT(isoline_ds_shex)))
+    {
+        fputs("Triangle HS unexpectedly accepted with isoline DS\n", stderr);
+        goto Fail;
+    }
 
     for (I = 2; I < COUNT(tri_hs_shex); ++I)
     {
         Hs[1] = (uint32_t)I;
         if (!Reject(Hs, Hs[1], Ds, COUNT(Ds)))
+        {
+            fprintf(stderr, "Truncated HS accepted at length %zu\n", I);
             goto Fail;
+        }
     }
     Hs[1] = COUNT(tri_hs_shex);
     for (I = 2; I < COUNT(Ds); ++I)
     {
         Ds[1] = (uint32_t)I;
         if (!Reject(Hs, Hs[1], Ds, Ds[1]))
+        {
+            fprintf(stderr, "Truncated DS accepted at length %zu\n", I);
             goto Fail;
+        }
     }
     Ds[1] = COUNT(Ds);
     Ds[COUNT(Ds) - 3] = 3; /* OOB CP reference. */
     if (!Reject(Hs, Hs[1], Ds, COUNT(Ds)))
+    {
+        fputs("Out-of-bounds DS control-point reference accepted\n", stderr);
         goto Fail;
+    }
     memcpy(Ds, tri_ds_shex, sizeof(Ds));
 
     for (I = 0; I < 2; ++I)
@@ -149,9 +411,32 @@ main(void)
             Program.Domain != 2 || Program.Partitioning != 1 || Program.OutputTopology != 3 ||
             Program.EdgeFactors != 3 || Program.InsideFactors != 1 ||
             Program.Hs.Rsrc1 != 0x002c0041u || Program.Hs.Rsrc2 != 0x90u ||
-            Program.Ds.Rsrc1 != 0x022c0002u || Program.Ds.Rsrc2 != 0x88u ||
-            (!I && !CheckTessProbe(&Program)) ||
-            !Dump(&Program.Ls) || !Dump(&Program.Hs) || !Dump(&Program.Ds))
+            Program.Ds.Rsrc1 != 0x022c0002u || Program.Ds.Rsrc2 != 0x88u)
+        {
+            fprintf(stderr,
+                    "Triangle variant %zu resource mismatch: "
+                    "lds=%u offchip=%u cp=%u/%u domain=%u/%u/%u "
+                    "factors=%u/%u vgpr=%u/%u/%u sgpr=%u/%u/%u "
+                    "lsrsrc=%08x/%02x hsrsrc=%08x/%02x dsrsrc=%08x/%02x\n",
+                    I, Program.LdsBytes, Program.OffchipBytes,
+                    Program.InputControlPoints, Program.OutputControlPoints,
+                    Program.Domain, Program.Partitioning, Program.OutputTopology,
+                    Program.EdgeFactors, Program.InsideFactors,
+                    Program.Ls.Vgprs, Program.Hs.Vgprs, Program.Ds.Vgprs,
+                    Program.Ls.Sgprs, Program.Hs.Sgprs, Program.Ds.Sgprs,
+                    Program.Ls.Rsrc1, Program.Ls.Rsrc2,
+                    Program.Hs.Rsrc1, Program.Hs.Rsrc2,
+                    Program.Ds.Rsrc1, Program.Ds.Rsrc2);
+            Ps4GcnFreeTessTri(&Program);
+            goto Fail;
+        }
+        if (!I && !CheckTessProbe(&Program))
+        {
+            fputs("Compiled triangle baseline differs from probe fixture\n", stderr);
+            Ps4GcnFreeTessTri(&Program);
+            goto Fail;
+        }
+        if (!Dump(&Program.Ls) || !Dump(&Program.Hs) || !Dump(&Program.Ds))
         {
             Ps4GcnFreeTessTri(&Program);
             goto Fail;

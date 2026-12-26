@@ -19,6 +19,7 @@
 #include <ps4/ps4kmt.h>
 #include <ps4/ps4uvd_dxva.h>
 #include "dxbc_gcn.h"
+#include "fl11_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,8 +40,8 @@ extern "C" {
 #define PS4_D3D11_MAX_VIEWPORTS         16U
 #define PS4_D3D11_MAX_SCISSORS          16U
 
-#define PS4_D3D11_MAX_PATCHES_PER_CMD   64U
-#define PS4_D3D11_MAX_ALLOCS_PER_CMD    64U
+#define PS4_D3D11_MAX_PATCHES_PER_CMD    768U
+#define PS4_D3D11_MAX_ALLOCS_PER_CMD    768U
 
 #define PS4_D3D11_PAGE_SIZE             4096U
 #define PS4_D3D11_SURFACE_ALIGN         256U
@@ -98,6 +99,7 @@ typedef struct _PS4_D3D11_ADAPTER
     D3D10DDI_HRTADAPTER hRTAdapter;
     UINT Interface;
     UINT Version;
+    ULONG Fl11HardwareQualified;
     D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
 } PS4_D3D11_ADAPTER;
 
@@ -310,6 +312,11 @@ typedef struct _PS4_D3D11_SHADER
     UINT SoRasterizedStream;
     BOOL IsSoGeometry;
     PS4_GCN_ADVANCED_STAGE_INFO AdvancedInfo;
+    BOOL HasDynamicLinkage;
+    BOOL InterfacesBound;
+    UINT InterfaceCount;
+    UINT InterfaceTableIds[PS4_GCN_MAX_INTERFACE_SLOTS];
+    UINT InterfacePointerData[PS4_GCN_MAX_INTERFACE_SLOTS];
 
     /* Default compiled variant (used for PS and input-less VS) */
     PS4_D3D11_SHADER_VARIANT DefaultVariant;
@@ -388,6 +395,10 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 EndVertices;
     UINT64 StartCsInvocations;
     UINT64 EndCsInvocations;
+    UINT64 StartSoWritten[PS4_GCN_SO_STREAMS];
+    UINT64 EndSoWritten[PS4_GCN_SO_STREAMS];
+    UINT64 StartSoNeeded[PS4_GCN_SO_STREAMS];
+    UINT64 EndSoNeeded[PS4_GCN_SO_STREAMS];
     LARGE_INTEGER Timestamp;
     UINT64 GpuTimestamp;
     struct _PS4_D3D11_QUERY *NextSampleQuery;
@@ -565,23 +576,23 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasGpuPredication;
     BOOL HasMsaaRgba8;
     BOOL HasUvdDecode;
-    BOOL HasExperimentalMsaaArray;
-    BOOL HasExperimentalMsaaSrgb;
-    BOOL HasExperimentalMsaaInteger;
+    BOOL HasMsaaArray;
+    BOOL HasMsaaSrgb;
+    BOOL HasMsaaInteger;
     BOOL HasMsaaBgra8;
-    BOOL HasExperimentalMsaaPackedColor;
-    BOOL HasExperimentalMsaaColor64;
-    BOOL HasExperimentalMsaaColor128;
-    BOOL HasExperimentalMsaaColorNarrow;
-    BOOL HasExperimentalMsaaCenter;
+    BOOL HasMsaaPackedColor;
+    BOOL HasMsaaColor64;
+    BOOL HasMsaaColor128;
+    BOOL HasMsaaColorNarrow;
+    BOOL HasMsaaCenter;
     BOOL HasGpuPredicatedMsaaResolve;
-    BOOL HasExperimentalMsaaPerSample;
-    BOOL HasExperimentalMsaaCoverage;
-    BOOL HasExperimentalMsaaDepth;
-    BOOL HasExperimentalMsaaDepthSrv;
-    BOOL HasExperimentalMsaaD16Srv;
-    BOOL HasExperimentalMsaaD32S8Srvs;
-    BOOL HasExperimentalMsaaDepthCopy;
+    BOOL HasMsaaPerSample;
+    BOOL HasMsaaCoverage;
+    BOOL HasMsaaDepth;
+    BOOL HasMsaaDepthSrv;
+    BOOL HasMsaaD16Srv;
+    BOOL HasMsaaD32S8Srvs;
+    BOOL HasMsaaDepthCopy;
     BOOL HasGpuPredicatedClear;
     BOOL HasGpuPredicatedCopy;
     D3DKMT_HANDLE PredicateUpload;
@@ -591,8 +602,8 @@ typedef struct _PS4_D3D11_DEVICE
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;
     BOOL HasPrivateVsSrvs;
-    BOOL HasExperimentalPsUavs;
-    BOOL HasExperimentalPsBufferUavs;
+    BOOL HasGraphicsUavs;
+    BOOL HasGraphicsBufferUavs;
     BOOL HasPrivateSo;
     BOOL HasPrivateSoSlots;
     BOOL HasPrivatePointGs;
@@ -625,6 +636,9 @@ typedef struct _PS4_D3D11_DEVICE
     UINT64 TotalPrimitives;
     UINT64 TotalDraws;
     UINT64 TotalCsInvocations;
+    UINT ActiveSoQueries;
+    UINT64 TotalSoWritten[PS4_GCN_SO_STREAMS];
+    UINT64 TotalSoNeeded[PS4_GCN_SO_STREAMS];
 } PS4_D3D11_DEVICE;
 
 /* Entry points exported via ps4d3d11.spec */

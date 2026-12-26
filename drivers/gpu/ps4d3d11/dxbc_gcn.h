@@ -31,6 +31,7 @@ extern "C" {
 #define PS4_GCN_COMPILE_PS_MSAA8 0x4000u
 #define PS4_GCN_COMPILE_PS_MSAA_CENTER 0x8000u
 #define PS4_GCN_COMPILE_VS_POINT_CLIP 0x10000u
+#define PS4_GCN_COMPILE_FULL_SRVS     0x20000u
 #define PS4_GCN_COMPILE_PS_MSAA_MASK (PS4_GCN_COMPILE_PS_MSAA4 | PS4_GCN_COMPILE_PS_MSAA8)
 /* VS only: original physical position to destination, 8 x 3 bits and 4 x 2 bits. */
 #define PS4_GCN_COMPILE_VS_SRV_SHIFT 32u
@@ -41,6 +42,8 @@ extern "C" {
 #define PS4_GCN_COMPILE_MRT_MASK   (0xffu << PS4_GCN_COMPILE_MRT_SHIFT)
 #define PS4_GCN_COMPILE_INTEGER_SHIFT 32u
 #define PS4_GCN_COMPILE_INTEGER_MASK (UINT64_C(0xffffff) << PS4_GCN_COMPILE_INTEGER_SHIFT)
+#define PS4_GCN_COMPILE_PS_XR_BIAS_SHIFT 56u
+#define PS4_GCN_COMPILE_PS_XR_BIAS_MASK (UINT64_C(0xff) << PS4_GCN_COMPILE_PS_XR_BIAS_SHIFT)
 enum
 {
     PS4_GCN_EXPORT_U8 = 1,
@@ -54,7 +57,7 @@ enum
 #define PS4_GCN_LOGICAL_SRVS       128u
 #define PS4_GCN_LOGICAL_SAMPLERS   16u
 #define PS4_GCN_PHYSICAL_CBS       PS4_GCN_LOGICAL_CBS
-#define PS4_GCN_PHYSICAL_SRVS      16u
+#define PS4_GCN_PHYSICAL_SRVS      128u
 #define PS4_GCN_PHYSICAL_SAMPLERS  PS4_GCN_LOGICAL_SAMPLERS
 #define PS4_GCN_PHYSICAL_UAVS      8u
 
@@ -135,6 +138,17 @@ typedef struct _PS4_GCN_TESS_TRI_PROGRAM
  */
 int Ps4GcnCompileTessTri(const uint32_t *Hs, uint32_t HsDwords,
                        const uint32_t *Ds, uint32_t DsDwords, PS4_GCN_TESS_TRI_PROGRAM *Out);
+int Ps4GcnCompileTessellation(
+    const uint32_t *Hs, uint32_t HsDwords,
+    const uint32_t *Ds, uint32_t DsDwords,
+    PS4_GCN_TESS_TRI_PROGRAM *Out);
+/* Dynamic HS/DS function-table linkage is not eligible for the offline
+ * tessellation contract; callers must reject it explicitly. */
+int Ps4GcnCompileTessellationLinked(
+    const uint32_t *Hs, uint32_t HsDwords,
+    const uint32_t *Ds, uint32_t DsDwords,
+    const uint32_t *FunctionTableIds, uint32_t FunctionTableCount,
+    PS4_GCN_TESS_TRI_PROGRAM *Out);
 void Ps4GcnFreeTessTri(PS4_GCN_TESS_TRI_PROGRAM *Program);
 
 #define PS4_GCN_SO_SLOTS          4u
@@ -334,11 +348,40 @@ typedef struct _PS4_GCN_PROGRAM
     char     ErrorMsg[256];
 } PS4_GCN_PROGRAM;
 
+#define PS4_GCN_MAX_INTERFACE_SLOTS 253u
+
+#define PS4_GCN_FULL_VS_SRV_TABLE_BYTES 0x2000u
+#define PS4_GCN_FULL_PS_SRV_TABLE_BYTES 0x3800u
+#define PS4_GCN_FULL_SRV_DESC_BYTES     0x1000u
+#define PS4_GCN_FULL_SRV_DIM_OFFSET     0x1000u
+#define PS4_GCN_FULL_SRV_STAGE_BYTES    0x1800u
+
+int Ps4GcnReadDynamicLinkage(const uint32_t *Code, uint32_t Dwords,
+                            uint32_t *InterfaceCount);
+
+int Ps4GcnCompileDxbcLinked(
+    const uint32_t *pCode,
+    uint32_t CodeDwords,
+    const PS4_GCN_SIG_ENTRY *pInputSig,
+    uint32_t InputSigCount,
+    const PS4_GCN_SIG_ENTRY *pOutputSig,
+    uint32_t OutputSigCount,
+    const PS4_GCN_INPUT_ELEMENT *pInputLayout,
+    uint32_t InputElementCount,
+    uint64_t Options,
+    const uint32_t *FunctionTableIds,
+    uint32_t FunctionTableCount,
+    const uint32_t *PointerData,
+    uint32_t PointerDataCount,
+    const PS4_GCN_PS_LANES *Lanes,
+    PS4_GCN_PROGRAM *pOut);
+
 typedef struct _PS4_GCN_POINT_GS_LAYOUT
 {
     uint8_t InputMask[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t EsItemDwords, GsVertexDwords, MaxVertices;
     uint32_t OutputPrimitive, InputVertices, Instances;
+    uint32_t StaticEmitVertices[PS4_GCN_SO_STREAMS];
 } PS4_GCN_POINT_GS_LAYOUT;
 
 /*
@@ -357,6 +400,11 @@ typedef struct _PS4_GCN_POINT_GS_LAYOUT
 int Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                             PS4_GCN_POINT_GS_LAYOUT *Layout,
                             PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
+int Ps4GcnCompileDxbcPointGsLinked(
+    const uint32_t *Code, uint32_t Dwords,
+    const uint32_t *FunctionTableIds, uint32_t FunctionTableCount,
+    PS4_GCN_POINT_GS_LAYOUT *Layout,
+    PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
 
 /*
  * Non-instanced VS as ES: same user SGPRs as VS, then s16 = ESGS byte offset.

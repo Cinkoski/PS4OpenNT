@@ -1114,6 +1114,14 @@ sm4_op_imm1(SM4_BUF *b, uint32_t val)
 }
 
 static void
+sm4_op_imm64(SM4_BUF *b, uint32_t lo, uint32_t hi)
+{
+    sm4_push(b, 1u | (0x05u << 12));
+    sm4_push(b, lo);
+    sm4_push(b, hi);
+}
+
+static void
 sm4_op_imm4(SM4_BUF *b, uint32_t x, uint32_t y, uint32_t z, uint32_t w)
 {
     sm4_push(b, 2u | (0x04u << 12));
@@ -1173,6 +1181,20 @@ sm4_op_res_or_samp(SM4_BUF *b, uint32_t rtype, uint32_t slot, uint32_t swz, int 
 }
 
 static void
+sm4_op_function_pointer(SM4_BUF *b, uint32_t fp, uint32_t base,
+                        int dynamic, uint32_t rel_temp, uint32_t rel_comp)
+{
+    uint32_t token = (0x13u << 12) | (2u << 20);
+    if (dynamic)
+        token |= 3u << 25;
+    sm4_push(b, token);
+    sm4_push(b, fp);
+    sm4_push(b, base);
+    if (dynamic)
+        sm4_op_src_scalar(b, 0u, rel_temp, rel_comp);
+}
+
+static void
 sm4_op_res_select1(SM4_BUF *b, uint32_t slot, uint32_t comp)
 {
     /* 4-comp select-1 mode (sel_mode = 2): e.g. t0.w */
@@ -1218,6 +1240,20 @@ fmt_vsrc(uint32_t s, int has_lit, uint32_t lit, int has_abs, int has_neg, char *
     else
         fmt_ssrc(s, 0, has_lit, lit, inner, sizeof(inner));
 
+    if (has_abs && has_neg) snprintf(out, n, "-|%s|", inner);
+    else if (has_abs)       snprintf(out, n, "|%s|", inner);
+    else if (has_neg)       snprintf(out, n, "-%s", inner);
+    else                    snprintf(out, n, "%s", inner);
+}
+
+static void
+fmt_v64src(uint32_t s, int has_abs, int has_neg, char *out, size_t n)
+{
+    char inner[64];
+    if (s >= 256u && s < 511u)
+        snprintf(inner, sizeof(inner), "v[%u:%u]", s - 256u, s - 255u);
+    else
+        fmt_ssrc(s, 1, 0, 0u, inner, sizeof(inner));
     if (has_abs && has_neg) snprintf(out, n, "-|%s|", inner);
     else if (has_abs)       snprintf(out, n, "|%s|", inner);
     else if (has_neg)       snprintf(out, n, "-%s", inner);
@@ -1388,8 +1424,23 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                             case 0x32u: snprintf(line, sizeof(line), "s_sendmsg sendmsg(MSG_GS, GS_OP_EMIT_CUT, 0)"); break;
                             case 0x03u: snprintf(line, sizeof(line), "s_sendmsg sendmsg(MSG_GS_DONE, GS_OP_NOP)"); break;
                             default:
-                                snprintf(line, sizeof(line), "<unknown_sendmsg_0x%x>", (unsigned)(uint16_t)simm);
-                                if (pass == 1) st->UnknownCount++;
+                                if (((simm & 0xfu) == 0x2u ||
+                                     (simm & 0xfu) == 0x3u) &&
+                                    ((simm >> 8) & 3u) < PS4_GCN_SO_STREAMS)
+                                {
+                                    const char *operation =
+                                        ((simm >> 4) & 3u) == 1u ? "GS_OP_CUT" :
+                                        ((simm >> 4) & 3u) == 2u ? "GS_OP_EMIT" :
+                                                                   "GS_OP_EMIT_CUT";
+                                    snprintf(line, sizeof(line),
+                                             "s_sendmsg sendmsg(MSG_GS, %s, %u)",
+                                             operation, (unsigned)((simm >> 8) & 3u));
+                                }
+                                else
+                                {
+                                    snprintf(line, sizeof(line), "<unknown_sendmsg_0x%x>", (unsigned)(uint16_t)simm);
+                                    if (pass == 1) st->UnknownCount++;
+                                }
                                 break;
                         }
                         break;
@@ -1615,17 +1666,24 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                 uint32_t lit = 0u;
                 char s0[64];
                 const char *mnem = NULL;
+                int f64_dst = 0, f64_src = 0;
                 if (src0 == 0xFFu && pc + 1u < dwords) { lit = code[pc + 1u]; inst_dws = 2u; }
                 switch (op)
                 {
                     case 0x01u: mnem = "v_mov_b32_e32"; break;
                     case 0x02u: mnem = "v_readfirstlane_b32"; break;
+                    case 0x03u: mnem = "v_cvt_i32_f64_e32"; f64_src = 1; break;
+                    case 0x04u: mnem = "v_cvt_f64_i32_e32"; f64_dst = 1; break;
                     case 0x05u: mnem = "v_cvt_f32_i32_e32"; break;
                     case 0x06u: mnem = "v_cvt_f32_u32_e32"; break;
                     case 0x07u: mnem = "v_cvt_u32_f32_e32"; break;
                     case 0x08u: mnem = "v_cvt_i32_f32_e32"; break;
                     case 0x0Au: mnem = "v_cvt_f16_f32_e32"; break;
                     case 0x0Bu: mnem = "v_cvt_f32_f16_e32"; break;
+                    case 0x0Fu: mnem = "v_cvt_f32_f64_e32"; f64_src = 1; break;
+                    case 0x10u: mnem = "v_cvt_f64_f32_e32"; f64_dst = 1; break;
+                    case 0x15u: mnem = "v_cvt_u32_f64_e32"; f64_src = 1; break;
+                    case 0x16u: mnem = "v_cvt_f64_u32_e32"; f64_dst = 1; break;
                     case 0x20u: mnem = "v_fract_f32_e32"; break;
                     case 0x21u: mnem = "v_trunc_f32_e32"; break;
                     case 0x22u: mnem = "v_ceil_f32_e32"; break;
@@ -1634,6 +1692,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x25u: mnem = "v_exp_f32_e32"; break;
                     case 0x27u: mnem = "v_log_f32_e32"; break;
                     case 0x2Au: mnem = "v_rcp_f32_e32"; break;
+                    case 0x2Fu: mnem = "v_rcp_f64_e32"; f64_dst = f64_src = 1; break;
                     case 0x2Eu: mnem = "v_rsq_f32_e32"; break;
                     case 0x33u: mnem = "v_sqrt_f32_e32"; break;
                     case 0x35u: mnem = "v_sin_f32_e32"; break;
@@ -1650,14 +1709,22 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     if (op == 0x01u && src0 == 256u + 3u)
                         st->HasMovV3 = 1;
                     if (op == 0x02u) track_s(st, vdst, 1u);
-                    else track_v(st, vdst, 1u);
-                    if (src0 >= 256u) track_v(st, src0 - 256u, 1u);
+                    else track_v(st, vdst, f64_dst ? 2u : 1u);
+                    if (src0 >= 256u) track_v(st, src0 - 256u, f64_src ? 2u : 1u);
                     else track_s(st, src0, 1u);
                 }
                 if (mnem)
                 {
-                    fmt_vsrc(src0, inst_dws == 2u, lit, 0, 0, s0, sizeof(s0));
-                    snprintf(line, sizeof(line), "%s %c%u, %s", mnem, op == 0x02u ? 's' : 'v', vdst, s0);
+                    if (f64_src)
+                        fmt_v64src(src0, 0, 0, s0, sizeof(s0));
+                    else
+                        fmt_vsrc(src0, inst_dws == 2u, lit, 0, 0, s0, sizeof(s0));
+                    if (f64_dst)
+                        snprintf(line, sizeof(line), "%s v[%u:%u], %s",
+                                 mnem, vdst, vdst + 1u, s0);
+                    else
+                        snprintf(line, sizeof(line), "%s %c%u, %s",
+                                 mnem, op == 0x02u ? 's' : 'v', vdst, s0);
                 }
                 else
                 {
@@ -1746,6 +1813,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                 const char *mnem = NULL;
                 int nsrcs = 2;
                 int is_vopc = (op < 0x100u);
+                int f64 = 0;
                 inst_dws = 2u;
 
                 switch (op)
@@ -1757,6 +1825,10 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x005u: mnem = "v_cmp_lg_f32_e64"; break;
                     case 0x006u: mnem = "v_cmp_ge_f32_e64"; break;
                     case 0x00Du: mnem = "v_cmp_neq_f32_e64"; break;
+                    case 0x021u: mnem = "v_cmp_lt_f64_e64"; f64 = 1; break;
+                    case 0x022u: mnem = "v_cmp_eq_f64_e64"; f64 = 1; break;
+                    case 0x026u: mnem = "v_cmp_ge_f64_e64"; f64 = 1; break;
+                    case 0x02Du: mnem = "v_cmp_neq_f64_e64"; f64 = 1; break;
                     case 0x081u: mnem = "v_cmp_lt_i32_e64"; break;
                     case 0x082u: mnem = "v_cmp_eq_i32_e64"; break;
                     case 0x083u: mnem = "v_cmp_le_i32_e64"; break;
@@ -1791,11 +1863,17 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x14Au: mnem = "v_bfi_b32"; nsrcs = 3; break;
                     case 0x171u: mnem = "v_msad_u8"; nsrcs = 3; break;
                     case 0x14Bu: mnem = "v_fma_f32"; nsrcs = 3; break;
+                    case 0x14Cu: mnem = "v_fma_f64"; nsrcs = 3; f64 = 1; break;
                     case 0x157u: mnem = "v_med3_f32"; nsrcs = 3; break;
                     case 0x169u: mnem = "v_mul_lo_u32"; nsrcs = 2; break;
                     case 0x16Au: mnem = "v_mul_hi_u32"; nsrcs = 2; break;
                     case 0x16Bu: mnem = "v_mul_lo_i32"; nsrcs = 2; break;
                     case 0x16Cu: mnem = "v_mul_hi_i32"; nsrcs = 2; break;
+                    case 0x160u: mnem = "v_div_fixup_f64"; nsrcs = 3; f64 = 1; break;
+                    case 0x164u: mnem = "v_add_f64"; nsrcs = 2; f64 = 1; break;
+                    case 0x165u: mnem = "v_mul_f64"; nsrcs = 2; f64 = 1; break;
+                    case 0x166u: mnem = "v_min_f64"; nsrcs = 2; f64 = 1; break;
+                    case 0x167u: mnem = "v_max_f64"; nsrcs = 2; f64 = 1; break;
                     case 0x1AAu: mnem = "v_rcp_f32_e64"; nsrcs = 1; break;
                     default: break;
                 }
@@ -1806,27 +1884,39 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     if (op == 0x12Fu && src1 == 128u && !(neg3 & 2u))
                         st->PackHalfRtzWithZeroCount++;
                     if (is_vopc) track_s(st, vdst, 2u);
-                    else track_v(st, vdst, 1u);
-                    if (src0 >= 256u) track_v(st, src0 - 256u, 1u); else track_s(st, src0, 1u);
+                    else track_v(st, vdst, f64 ? 2u : 1u);
+                    if (src0 >= 256u) track_v(st, src0 - 256u, f64 ? 2u : 1u); else track_s(st, src0, 1u);
                     if (nsrcs >= 2)
                     {
-                        if (src1 >= 256u) track_v(st, src1 - 256u, 1u); else track_s(st, src1, 1u);
+                        if (src1 >= 256u) track_v(st, src1 - 256u, f64 ? 2u : 1u); else track_s(st, src1, 1u);
                     }
                     if (nsrcs == 3)
                     {
-                        if (src2 >= 256u) track_v(st, src2 - 256u, 1u); else track_s(st, src2, 1u);
+                        if (src2 >= 256u) track_v(st, src2 - 256u, f64 ? 2u : 1u); else track_s(st, src2, 1u);
                     }
                 }
                 if (mnem)
                 {
                     if (is_vopc) fmt_ssrc(vdst, 1, 0, 0u, dstr, sizeof(dstr));
+                    else if (f64) snprintf(dstr, sizeof(dstr), "v[%u:%u]", vdst, vdst + 1u);
                     else snprintf(dstr, sizeof(dstr), "v%u", vdst);
-                    fmt_vsrc(src0, 0, 0u, (abs3 & 1u) != 0u, (neg3 & 1u) != 0u, s0, sizeof(s0));
-                    fmt_vsrc(src1, 0, 0u, (abs3 & 2u) != 0u, (neg3 & 2u) != 0u, s1, sizeof(s1));
+                    if (f64)
+                    {
+                        fmt_v64src(src0, (abs3 & 1u) != 0u, (neg3 & 1u) != 0u, s0, sizeof(s0));
+                        fmt_v64src(src1, (abs3 & 2u) != 0u, (neg3 & 2u) != 0u, s1, sizeof(s1));
+                    }
+                    else
+                    {
+                        fmt_vsrc(src0, 0, 0u, (abs3 & 1u) != 0u, (neg3 & 1u) != 0u, s0, sizeof(s0));
+                        fmt_vsrc(src1, 0, 0u, (abs3 & 2u) != 0u, (neg3 & 2u) != 0u, s1, sizeof(s1));
+                    }
                     if (nsrcs == 3)
                     {
                         if (op == 0x100u)
                             fmt_ssrc(src2, 1, 0, 0u, s2, sizeof(s2));
+                        else if (f64)
+                            fmt_v64src(src2, (abs3 & 4u) != 0u,
+                                       (neg3 & 4u) != 0u, s2, sizeof(s2));
                         else
                             fmt_vsrc(src2, 0, 0u, (abs3 & 4u) != 0u, (neg3 & 4u) != 0u, s2, sizeof(s2));
                         snprintf(line, sizeof(line), "%s %s, %s, %s, %s%s",
@@ -2091,18 +2181,27 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                         if (index < 8u)
                         {
                             uint32_t swizzle = 0u, k = 0u;
+                            uint32_t move;
                             st->Gather4OpSeq[index] = op;
                             st->Gather4DmaskSeq[index] = dmask;
                             if (pc + 6u < dwords && code[pc + 2u] == 0xBF8C0F70u)
                             {
-                                for (; k < 4u; ++k)
+                                for (move = pc + 3u; move + 4u < dwords &&
+                                     move <= pc + 15u; ++move)
                                 {
-                                    uint32_t mv = code[pc + 3u + k];
-                                    uint32_t src = mv & 0x1FFu;
-                                    if ((mv & 0xFE01FE00u) != 0x7E000200u ||
-                                        src < 256u + vdata || src >= 260u + vdata)
+                                    for (k = 0u; k < 4u; ++k)
+                                    {
+                                        uint32_t mv = code[move + k];
+                                        uint32_t src = mv & 0x1FFu;
+                                        if ((mv & 0xFE01FE00u) != 0x7E000200u ||
+                                            src < 256u + vdata || src >= 260u + vdata)
+                                            break;
+                                        swizzle |=
+                                            (src - 256u - vdata) << (k * 2u);
+                                    }
+                                    if (k == 4u)
                                         break;
-                                    swizzle |= (src - 256u - vdata) << (k * 2u);
+                                    k = swizzle = 0u;
                                 }
                             }
                             st->Gather4SwizzleSeq[index] = k == 4u ? swizzle : ~0u;
@@ -2982,6 +3081,128 @@ run_synth_wide_interpolation(void)
 }
 
 static int
+run_synth_dynamic_linking(void)
+{
+    const char *name = "Synth_PS_DynamicLinking";
+    const uint32_t tables[2] = {7u, 8u};
+    const uint32_t pointer_data[2] = {0u, 0u};
+    const uint32_t nonzero_pointer_data[2] = {0u, 1u << 20};
+    SM4_BUF b;
+    PS4_GCN_PROGRAM missing = {0}, static_prog = {0}, dynamic_prog = {0};
+    VERIFY_STATS stats = {0};
+    FILE *af;
+    const char *asm_path = "./ps4_gcn_dynamic_link_test.s";
+    uint32_t s, interface_count = 0u;
+    int ok = 0;
+
+    sm4_init(&b, 0u, 5u, 0u);
+    s = sm4_begin_inst(&b, 0x62u); /* dcl_input v0 */
+    sm4_op_dst(&b, 1u, 0u, 0x1u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x65u); /* dcl_output o0 */
+    sm4_op_dst(&b, 2u, 0u, 0xfu);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x68u); /* dcl_temps */
+    sm4_push(&b, 1u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x91u); /* dcl_function_table ft7 = {fb10} */
+    sm4_push(&b, 7u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, 10u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x91u); /* dcl_function_table ft8 = {fb11} */
+    sm4_push(&b, 8u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, 11u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x92u); /* dcl_interface fp0[2][1] = {ft7,ft8} */
+    sm4_push(&b, 0u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, (2u << 16) | 2u);
+    sm4_push(&b, 7u);
+    sm4_push(&b, 8u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u); /* mov r0.x, v0.x */
+    sm4_op_dst(&b, 0u, 0u, 0x1u);
+    sm4_op_src_scalar(&b, 1u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x78u); /* fcall fp0[r0.x][0] */
+    sm4_push(&b, 0u);
+    sm4_op_function_pointer(&b, 0u, 0u, 1, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u); /* mov o0, r0 */
+    sm4_op_dst(&b, 2u, 0u, 0xfu);
+    sm4_op_src(&b, 0u, 0u, 0xe4u, 0, 0);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb10 */
+    sm4_push(&b, 10u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u);
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_imm4(&b, 0x3f800000u, 0u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb11 */
+    sm4_push(&b, 11u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u);
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_imm4(&b, 0x40000000u, 0u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+    sm4_finish(&b);
+
+    if (Ps4GcnReadDynamicLinkage(b.Data, b.Len, &interface_count) != 0 ||
+        interface_count != 2u)
+        goto done;
+    if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                          &missing) == 0 ||
+        !strstr(missing.ErrorMsg, "bound class instances"))
+        goto done;
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 2u,
+                                pointer_data, 2u, NULL,
+                                &dynamic_prog) != 0)
+        goto done;
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 2u,
+                                nonzero_pointer_data, 2u, NULL,
+                                &missing) == 0 ||
+        !strstr(missing.ErrorMsg, "pointer data is unsupported"))
+        goto done;
+    af = fopen(asm_path, "w");
+    if (!af)
+        goto done;
+    disassemble_gcn11(dynamic_prog.Code, dynamic_prog.CodeDwords, af, &stats);
+    fclose(af);
+    ok = !stats.UnknownCount && !stats.BadBranchTargets &&
+         stats.BranchCount >= 2u &&
+         !verify_with_llvm_mc(name, &dynamic_prog, asm_path);
+
+    /* A static fcall specialization keeps one selected body only. */
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 1u,
+                                pointer_data, 1u, NULL,
+                                &static_prog) == 0)
+        ok = 0; /* fp0[1] requires the second class slot. */
+done:
+    remove(asm_path);
+    if (!ok)
+        fprintf(stderr, "FAIL [Synth_PS_DynamicLinking]: %s %s %s\n",
+                missing.ErrorMsg, static_prog.ErrorMsg, dynamic_prog.ErrorMsg);
+    Ps4GcnFreeProgram(&missing);
+    Ps4GcnFreeProgram(&static_prog);
+    Ps4GcnFreeProgram(&dynamic_prog);
+    return ok ? 0 : -1;
+}
+
+static int
 run_synth_vs_indexed_input(uint32_t count)
 {
     const PS4_GCN_INPUT_ELEMENT layout[] = {
@@ -3047,7 +3268,7 @@ run_synth_vs_instanced(void)
         { 0,  0, 87, 0, 0, 0 }, /* B8G8R8A8_UNORM */
         { 0,  4, 34, 1, 0, 0 }, /* R16G16_FLOAT */
         { 1,  0, 10, 2, 1, 2 }, /* R16G16B16A16_FLOAT per-instance step 2 */
-        { 2, 16, 24, 3, 1, 1 }  /* R10G10B10A2_UNORM per-instance step 1 */
+        { 2, 16, 89, 3, 1, 1 }  /* R10G10B10_XR_BIAS_A2_UNORM per-instance step 1 */
     };
 
     sm4_init(&b, 1u, 5u, 0u);
@@ -4330,9 +4551,12 @@ run_point_gs(void)
     Ps4GcnFreeProgram(&tri_gs);
     Ps4GcnFreeProgram(&tri_copy);
     sm5[4] = 1u; /* nonzero stream declaration */
-    if (!Ps4GcnCompileDxbcPointGs(sm5, sm5[1], &layout, &other_gs, &other_copy) ||
-        other_gs.Code || other_copy.Code)
+    if (Ps4GcnCompileDxbcPointGs(sm5, sm5[1], &layout, &other_gs, &other_copy) ||
+        verify_point_program("Stream1DeclGS", &other_gs) ||
+        verify_point_program("Stream1DeclCopyVS", &other_copy))
         goto done;
+    Ps4GcnFreeProgram(&other_gs);
+    Ps4GcnFreeProgram(&other_copy);
     sm5[4] = 0u;
     memcpy(instanced, sm5, 5u * sizeof(instanced[0]));
     instanced[5] = 0x020000ceu;
@@ -4354,9 +4578,11 @@ run_point_gs(void)
         other_gs.Code || other_copy.Code)
         goto done;
     sm5[sm5[1] - 2u] = 1u; /* emitThenCut stream 1 */
-    if (!Ps4GcnCompileDxbcPointGs(sm5, sm5[1], &layout, &other_gs, &other_copy) ||
-        other_gs.Code || other_copy.Code || !other_gs.ErrorMsg[0])
+    if (Ps4GcnCompileDxbcPointGs(sm5, sm5[1], &layout, &other_gs, &other_copy) ||
+        verify_point_program("Stream1EmitGS", &other_gs))
         goto done;
+    Ps4GcnFreeProgram(&other_gs);
+    Ps4GcnFreeProgram(&other_copy);
     sm4[26] = 1u; /* mov o0, v[1][3] */
     if (!Ps4GcnCompileDxbcPointGs(sm4, sm4[1], &layout, &other_gs, &other_copy) ||
         other_gs.Code || other_copy.Code)
@@ -4375,11 +4601,13 @@ run_point_gs(void)
         other_gs.Code || other_copy.Code)
         goto done;
     sm4[22] = 0x06000036u;
-    sm4[10] = 8u; /* SV_GSInstanceID has no qualified hardware lane. */
-    if (!Ps4GcnCompileDxbcPointGs(sm4, sm4[1], &layout,
-                                  &other_gs, &other_copy) ||
-        other_gs.Code || other_copy.Code || !other_gs.ErrorMsg[0])
+    sm4[10] = 8u; /* SV_GSInstanceID. */
+    if (Ps4GcnCompileDxbcPointGs(sm4, sm4[1], &layout,
+                                 &other_gs, &other_copy) ||
+        verify_point_program("GsInstanceId", &other_gs))
         goto done;
+    Ps4GcnFreeProgram(&other_gs);
+    Ps4GcnFreeProgram(&other_copy);
     sm4[10] = 1u;
     Ps4GcnFreeProgram(&es);
     layout.InputMask[7] = 1u; /* not provided by VS */
@@ -4451,7 +4679,7 @@ run_advanced_stage_metadata(void)
 
     unchanged = g;
     gs[10] = 1u;
-    if (!Ps4GcnReadAdvancedStageInfo(gs, gs_len, &g) || memcmp(&g, &unchanged, sizeof(g)) ||
+    if (Ps4GcnReadAdvancedStageInfo(gs, gs_len, &g) || memcmp(&g, &unchanged, sizeof(g)) ||
         !Ps4GcnReadAdvancedStageInfo(hs, hs_len - 1u, &h))
         goto fail;
     gs[10] = 0u;
@@ -4712,7 +4940,7 @@ run_synth_msaa_resource_queries(uint32_t dim)
                 ++found;
         }
         Ps4GcnFreeProgram(&prog);
-        if (stats.BadBranchTargets || stats.BranchCount != (dim == 4u ? 9u : 10u) ||
+        if (stats.BadBranchTargets || stats.BranchCount != (dim == 4u ? 10u : 11u) ||
             found != field_count || images != 1u || array_image ||
             waterfall != (dim == 9u) || layer_count != (dim == 9u) || dimensions != 1u)
         {
@@ -4845,8 +5073,8 @@ run_synth_resource_min_lod(uint32_t dim)
     disassemble_gcn11(prog.Code, prog.CodeDwords, af, &st);
     fclose(af);
     if (st.UnknownCount || st.BadBranchTargets ||
-        st.BranchCount != 6u + 2u * gather + 2u * load + 29u * compare + 2u * (dim == 5u) +
-                          4u * compare_sample * (14u + (dim == 3u)) ||
+        st.BranchCount != 8u + 4u * gather + 4u * load + 31u * compare + 2u * (dim == 5u) +
+                          4u * compare_sample * (15u + (dim == 3u)) ||
         st.Gather4Count != (uint32_t)(gather + 2 * compare))
     {
         fprintf(stderr, "FAIL [%s]: resource clamp branches=%u bad_targets=%u unknown=%u gathers=%u\n",
@@ -5523,7 +5751,7 @@ run_synth_separate_vs_srv_table(void)
 
     for (stage = 0; stage < 2; ++stage)
     {
-        unsigned count = stage ? 1 : PS4_GCN_PHYSICAL_SRVS;
+        unsigned count = stage ? 1 : 16u;
         sm4_init(&b, stage, 4u, 0u);
         for (i = 0; i < count; ++i)
         {
@@ -5585,7 +5813,7 @@ run_synth_separate_vs_srv_table(void)
             ps_loads |= 1u << ((ps.Code[i] - 0xc0d00110u) / 8u);
     for (i = 0; i + 2 < legacy.CodeDwords; ++i)
         legacy_desc |= legacy.Code[i] == 0xbeb003ffu &&
-                       legacy.Code[i + 1] == 0x740u &&
+                       legacy.Code[i + 1] == 0x2fe0u &&
                        legacy.Code[i + 2] == 0xc0d00030u;
     for (i = 0; i + 2 < vs.CodeDwords; ++i)
         if (vs.Code[i] == 0xbeb003ffu) /* s_mov_b32 s48, literal */
@@ -5595,7 +5823,7 @@ run_synth_separate_vs_srv_table(void)
         }
 
     ok = ps_loads == 0xfeu && legacy_desc && vs_desc == 1 && vs_dims == 1 &&
-         legacy.SrvSlots[15] == 127u && vs.SrvSlots[15] == 127u &&
+         legacy.SrvSlots[127] == 127u && vs.SrvSlots[15] == 127u &&
          vs.SrvSlots[2] == PS4_GCN_UNUSED_BINDING &&
          vs.SamplerSlots[15] == 15u;
     if (ok)
@@ -5630,8 +5858,10 @@ run_synth_ps_binding_slot_limit(char binding)
     uint32_t i, s;
     uint32_t max = binding == 'b' ? PS4_GCN_PHYSICAL_CBS :
                    binding == 's' ? PS4_GCN_PHYSICAL_SAMPLERS : PS4_GCN_PHYSICAL_SRVS;
-    const char *error = binding == 't' ? "simultaneous t bindings" :
-                        "Unsupported descriptor binding";
+    const char *error = "Unsupported descriptor binding";
+    if (binding == 't')
+        error = max < PS4_GCN_LOGICAL_SRVS ? "simultaneous t bindings" :
+                                            "Unsupported descriptor binding";
 
     sm4_init(&b, 0u, 5u, 0u);
     for (i = 0u; i < max; ++i)
@@ -6206,18 +6436,31 @@ run_synth_ps_raw_uav(void)
     s = sm4_begin_inst(&b, 0x3eu);
     sm4_end_inst(&b, s);
     sm4_finish(&b);
-    if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+    if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog) != 0)
     {
-        Ps4GcnFreeProgram(&prog);
-        fprintf(stderr, "FAIL %s: accepted whole-quad execution\n", name);
+        fprintf(stderr, "FAIL %s: whole-quad mask lowering: %s\n", name, prog.ErrorMsg);
         return -1;
     }
-    if (!strstr(prog.ErrorMsg, "whole-quad"))
     {
-        fprintf(stderr, "FAIL %s: %s\n", name, prog.ErrorMsg);
-        return -1;
+        uint32_t saves = 0, masks = 0, restores = 0, wqm = 0;
+        for (i = 0; i < prog.CodeDwords; ++i)
+        {
+            saves += prog.Code[i] == 0xbeb2047eu;
+            masks += prog.Code[i] == 0x87fe347eu;
+            restores += prog.Code[i] == 0xbefe0432u;
+            wqm += (prog.Code[i] & 0xff80ff00u) == 0xbe800a00u;
+        }
+        if (saves != 2u || masks != 3u || restores != 2u || wqm != 1u)
+        {
+            fprintf(stderr,
+                    "FAIL %s: exact UAV execution masks save=%u mask=%u restore=%u wqm=%u\n",
+                    name, saves, masks, restores, wqm);
+            Ps4GcnFreeProgram(&prog);
+            return -1;
+        }
     }
-    printf("PASS %s: u1 store, returning u7 atomic, whole-quad rejection\n", name);
+    Ps4GcnFreeProgram(&prog);
+    printf("PASS %s: u1 store, returning u7 atomic, exact side effects under WQM\n", name);
     return 0;
 }
 
@@ -6227,7 +6470,7 @@ run_synth_ps_buffer_uavs(void)
     const char *name = "Synth_PS_Buffer_UAVs";
     /* Bonaire ISA: structured idxen+offen; typed idxen only. */
     const uint32_t expected[] = {0xe0347004u, 0xe0747000u, 0xe0c87000u,
-                                 0xe00c6000u, 0xe0106000u, 0xe0c86000u};
+                                 0xe00c6000u, 0xe01c6000u, 0xe0c86000u};
     SM4_BUF b;
     PS4_GCN_PROGRAM prog;
     uint32_t s, i, n = 0, struct_decl, typed_decl, typed_return, struct_stride;
@@ -6307,16 +6550,30 @@ run_synth_ps_buffer_uavs(void)
         const uint32_t bits[] = {0x00800000u, 2u, 2u << 11, 0x1111u};
         const char *error = i == 3u ? "require an integer" : "Unsupported pixel buffer UAV declaration";
         b.Data[pos[i]] ^= bits[i]; /* Counter, unaligned stride, texture, float atomic. */
-        if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+        if (i == 2u)
         {
+            if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+            {
+                fprintf(stderr, "FAIL %s: texture UAV rejected: %s\n", name, prog.ErrorMsg);
+                return -1;
+            }
             Ps4GcnFreeProgram(&prog);
-            fprintf(stderr, "FAIL %s: accepted unsupported variant %u\n", name, i);
-            return -1;
         }
-        if (!strstr(prog.ErrorMsg, error))
+        else
         {
-            fprintf(stderr, "FAIL %s: unexpected error for variant %u: %s\n", name, i, prog.ErrorMsg);
-            return -1;
+            if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+            {
+                Ps4GcnFreeProgram(&prog);
+                fprintf(stderr, "FAIL %s: accepted unsupported variant %u\n", name, i);
+                return -1;
+            }
+            if (!strstr(prog.ErrorMsg, error))
+            {
+                fprintf(stderr, "FAIL %s: unexpected error for variant %u: %s\n",
+                        name, i, prog.ErrorMsg);
+                return -1;
+            }
+            Ps4GcnFreeProgram(&prog);
         }
         b.Data[pos[i]] ^= bits[i];
     }
@@ -6492,6 +6749,39 @@ run_synth_cs_raw_structured_typed_uav(void)
 }
 
 static int
+run_full_srv_solid_ps(void)
+{
+    PS4_GCN_PROGRAM prog = {0};
+    int rc = Ps4GcnCompileDxbc(
+        g_SolidPS, sizeof(g_SolidPS) / sizeof(g_SolidPS[0]),
+        NULL, 0u, NULL, 0u, NULL, 0u,
+        PS4_GCN_COMPILE_FULL_SRVS, &prog);
+    if (rc != 0)
+        fprintf(stderr, "FAIL [FULL_SRVS_SolidPS]: %s\n", prog.ErrorMsg);
+    Ps4GcnFreeProgram(&prog);
+    return rc != 0 ? -1 : 0;
+}
+
+static int
+run_full_srv_layout_contract(void)
+{
+    if (PS4_GCN_FULL_VS_SRV_TABLE_BYTES != 0x2000u ||
+        PS4_GCN_FULL_PS_SRV_TABLE_BYTES != 0x3800u ||
+        PS4_GCN_FULL_SRV_DESC_BYTES != 128u * 8u * 4u ||
+        PS4_GCN_FULL_SRV_DIM_OFFSET != 0x1000u ||
+        PS4_GCN_FULL_SRV_STAGE_BYTES != 128u * 12u * 4u ||
+        PS4_GCN_FULL_PS_SRV_TABLE_BYTES <
+            PS4_GCN_FULL_VS_SRV_TABLE_BYTES +
+            PS4_GCN_FULL_SRV_STAGE_BYTES)
+    {
+        fprintf(stderr, "FAIL [FULL_SRV_LAYOUT]: incompatible UMD/KMD table offsets\n");
+        return -1;
+    }
+    puts("PASS FULL_SRV_LAYOUT: VS=0x2000 PS=0x3800 DESC=0x1000 DIM=0x1000");
+    return 0;
+}
+
+static int
 check_fp16_export(const char *name, const uint32_t *dxbc, uint32_t dwords, uint32_t has_mrt1, int pack_mrt1)
 {
     PS4_GCN_PROGRAM full = {0}, packed = {0};
@@ -6544,6 +6834,102 @@ check_fp16_export(const char *name, const uint32_t *dxbc, uint32_t dwords, uint3
 }
 
 static int
+check_xr_export(const char *name, const uint32_t *dxbc, uint32_t dwords)
+{
+    const uint64_t option =
+        UINT64_C(1) << PS4_GCN_COMPILE_PS_XR_BIAS_SHIFT;
+    PS4_GCN_PROGRAM plain = {0}, xr = {0};
+    uint32_t prefix, i;
+    int ok = 0;
+
+    if (Ps4GcnCompileDxbc(dxbc, dwords, NULL, 0, NULL, 0, NULL, 0, 0, &plain) == 0 &&
+        Ps4GcnCompileDxbc(dxbc, dwords, NULL, 0, NULL, 0, NULL, 0, option, &xr) == 0 &&
+        xr.CodeDwords == plain.CodeDwords + 6u &&
+        plain.CodeDwords >= 5u)
+    {
+        prefix = plain.CodeDwords - 5u;
+        ok = memcmp(plain.Code, xr.Code, prefix * sizeof(uint32_t)) == 0 &&
+             memcmp(plain.Code + prefix, xr.Code + prefix + 6u,
+                    5u * sizeof(uint32_t)) == 0;
+        for (i = 0u; ok && i < 3u; ++i)
+            ok = (xr.Code[prefix + i * 2u] >> 25u) == 0x03u &&
+                 (xr.Code[prefix + i * 2u + 1u] >> 25u) == 0x08u;
+    }
+    fprintf(stderr, "%s [%s_XR_Bias_Export]\n", ok ? "PASS" : "FAIL", name);
+    Ps4GcnFreeProgram(&xr);
+    Ps4GcnFreeProgram(&plain);
+    return ok ? 0 : -1;
+}
+
+static int
+run_synth_ps_double_ops(void)
+{
+    const uint32_t binary[] = {0xBFu, 0xC0u, 0xC1u, 0xC2u,
+                               0xD1u, 0xD2u};
+    const uint32_t compare[] = {0xC3u, 0xC4u, 0xC5u, 0xC6u};
+    SM4_BUF b;
+    uint32_t i, s;
+
+    sm4_init(&b, 0u, 5u, 0u);
+    s = sm4_begin_inst(&b, 0x68u); sm4_push(&b, 4u); sm4_end_inst(&b, s);
+    for (i = 0u; i < sizeof(binary) / sizeof(binary[0]); ++i)
+    {
+        s = sm4_begin_inst(&b, binary[i]);
+        sm4_op_dst(&b, 0u, i & 3u, 1u);
+        sm4_op_imm64(&b, 0u, 0x3ff00000u);
+        sm4_op_imm64(&b, 0u, 0x40000000u);
+        if (binary[i] == 0xD2u)
+            sm4_op_imm64(&b, 0u, 0x40080000u);
+        sm4_end_inst(&b, s);
+    }
+    for (i = 0u; i < sizeof(compare) / sizeof(compare[0]); ++i)
+    {
+        s = sm4_begin_inst(&b, compare[i]);
+        sm4_op_dst(&b, 0u, 0u, 1u);
+        sm4_op_imm64(&b, 0u, 0x3ff00000u);
+        sm4_op_imm64(&b, 0u, 0x40000000u);
+        sm4_end_inst(&b, s);
+    }
+    s = sm4_begin_inst(&b, 0xC7u);
+    sm4_op_dst(&b, 0u, 0u, 1u);
+    sm4_op_src_scalar(&b, 0u, 1u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xC8u);
+    sm4_op_dst(&b, 0u, 2u, 1u);
+    sm4_op_imm1(&b, 1u);
+    sm4_op_src_scalar(&b, 0u, 0u, 0u);
+    sm4_op_src_scalar(&b, 0u, 1u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xC9u);
+    sm4_op_dst(&b, 0u, 0u, 1u);
+    sm4_op_imm64(&b, 0u, 0x3ff00000u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xCAu);
+    sm4_op_dst(&b, 0u, 0u, 1u);
+    sm4_op_imm1(&b, 0x3f800000u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xD3u);
+    sm4_op_dst(&b, 0u, 1u, 1u);
+    sm4_op_imm64(&b, 0u, 0x40000000u);
+    sm4_end_inst(&b, s);
+    for (i = 0u; i < 4u; ++i)
+    {
+        uint32_t op = 0xD6u + i;
+        s = sm4_begin_inst(&b, op);
+        sm4_op_dst(&b, 0u, (i & 1u), 1u);
+        if (op <= 0xD7u)
+            sm4_op_imm64(&b, 0u, 0x3ff00000u);
+        else
+            sm4_op_imm1(&b, 1u);
+        sm4_end_inst(&b, s);
+    }
+    s = sm4_begin_inst(&b, 0x3eu); sm4_end_inst(&b, s);
+    sm4_finish(&b);
+    return compile_and_verify("Synth_PS_SM5_Double", b.Data, b.Len,
+                              NULL, 0, NULL, 0, NULL, 0, 0, 0, 0);
+}
+
+static int
 run_synth_ps_fp16_mrt0_with_mrt1(void)
 {
     SM4_BUF b;
@@ -6570,7 +6956,7 @@ run_synth_ps_fp16_mrt0_with_mrt1(void)
 
     mrt0 = check_fp16_export("Synth_PS_MRT0_With_MRT1", b.Data, b.Len, 1, 0);
     dual = check_fp16_export("Synth_PS_DualSource", b.Data, b.Len, 1, 1);
-    return mrt0 || dual;
+    return mrt0 || dual || check_xr_export("Synth_PS_XR", b.Data, b.Len);
 }
 
 static int
@@ -6645,6 +7031,8 @@ main(void)
     /* 1..8: ALL 8 real LiberNT DWM shaders (DXBC container path) */
     failures += (compile_and_verify("DWM_QuadVS",     g_QuadVS,     (uint32_t)(sizeof(g_QuadVS) / 4u),     NULL, 0, NULL, 0, NULL, 0, 0, 0, 28) != 0);
     failures += (compile_and_verify("DWM_SolidPS",    g_SolidPS,    (uint32_t)(sizeof(g_SolidPS) / 4u),    NULL, 0, NULL, 0, NULL, 0, 0, 0, 20) != 0);
+    failures += (run_full_srv_solid_ps() != 0);
+    failures += (run_full_srv_layout_contract() != 0);
     failures += (compile_and_verify("DWM_CopyPS",     g_CopyPS,     (uint32_t)(sizeof(g_CopyPS) / 4u),     NULL, 0, NULL, 0, NULL, 0, 0, 0, 24) != 0);
     failures += (compile_and_verify("DWM_PointerPS",  g_PointerPS,  (uint32_t)(sizeof(g_PointerPS) / 4u),  NULL, 0, NULL, 0, NULL, 0, 0, 0, 0) != 0);
     failures += (compile_and_verify("DWM_BlurCopyPS", g_BlurCopyPS, (uint32_t)(sizeof(g_BlurCopyPS) / 4u), NULL, 0, NULL, 0, NULL, 0, 0, 0, 0) != 0);
@@ -6685,11 +7073,13 @@ main(void)
     failures += (run_synth_wide_interpolation() != 0);
     failures += (run_synth_ps_linked_lanes() != 0);
     failures += (run_synth_static_calls() != 0);
+    failures += (run_synth_dynamic_linking() != 0);
     failures += (run_synth_vs_indexed_input(2u) != 0);
     failures += (run_synth_vs_indexed_input(0u) != 0);
     failures += (run_synth_vs_indexed_input(32u) != 0);
     failures += (run_synth_vs_instanced() != 0);
     failures += (run_synth_ps_full_features() != 0);
+    failures += (run_synth_ps_double_ops() != 0);
     failures += (run_synth_ps_f32tof16() != 0);
     failures += (run_synth_ps_alu_icb_switch() != 0);
     failures += (run_synth_ps_switch_default_first() != 0);

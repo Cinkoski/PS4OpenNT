@@ -28,6 +28,22 @@ assert "Ps4PopulateDeviceFuncs11_1(\n            pCreateData->p11_1DeviceFuncs)"
 assert "pfnCheckDirectFlipSupport =\n        Ps4CheckDirectFlipSupport11_1" in source
 assert "pfnClearView = Ps4ClearView11_1" in source
 assert "pfnDynamicConstantBufferMapNoOverwrite =\n        Ps4ResourceMap" in source
+assert "PS4D3D11_ADVERTISE_FEATURE_LEVEL_11 requires" in cmake
+assert "PS4D3D11_OFFLINE_FL11_QUALIFIED=ON" in cmake
+format_support = source[
+    source.index("Ps4CheckFormatSupport(")
+    : source.index("static VOID APIENTRY\nPs4CheckMultisampleQualityLevels")
+]
+unknown_format = format_support[
+    format_support.index("case DXGI_FORMAT_UNKNOWN:")
+    : format_support.index("case DXGI_FORMAT_NV12:")
+]
+for invariant in (
+    "D3D11_1DDI_FORMAT_SUPPORT_BUFFER",
+    "D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES",
+    "D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS",
+):
+    assert invariant in unknown_format
 direct_flip = source[
     source.index("Ps4CheckDirectFlipSupport11_1(")
     : source.index("Ps4ClearView11_1(")

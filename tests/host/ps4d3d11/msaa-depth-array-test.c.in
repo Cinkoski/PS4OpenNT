@@ -41,7 +41,7 @@ typedef struct
 typedef struct
 {
     int Error;
-    BOOL HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+    BOOL HasMsaaDepthSrv, HasMsaaD16Srv, HasMsaaD32S8Srvs;
 } PS4_D3D11_DEVICE;
 typedef struct
 {
@@ -111,7 +111,7 @@ static void CheckViews(void)
 
 static void CheckSplitViews(ULONG Samples)
 {
-    PS4_D3D11_DEVICE Dev = {.HasExperimentalMsaaDepthSrv = TRUE, .HasExperimentalMsaaD16Srv = TRUE};
+    PS4_D3D11_DEVICE Dev = {.HasMsaaDepthSrv = TRUE, .HasMsaaD16Srv = TRUE};
     const DXGI_FORMAT Typeless = DXGI_FORMAT_R32G8X24_TYPELESS;
     PS4_D3D11_RESOURCE Resource = {Typeless, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Samples, 1, 1, 1};
     D3D11DDIARG_CREATEDEPTHSTENCILVIEW Create = {{&Resource}, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
@@ -119,7 +119,7 @@ static void CheckSplitViews(ULONG Samples)
     PS4_D3D11_DSV Dsv;
     ULONG Format;
     CHECK(Ps4ExperimentalMsaaDepthResourceFormat(&Dev, Typeless) == PS4_3D_FMT_UNKNOWN);
-    Dev.HasExperimentalMsaaD32S8Srvs = TRUE;
+    Dev.HasMsaaD32S8Srvs = TRUE;
     Format = Ps4ExperimentalMsaaDepthResourceFormat(&Dev, Typeless);
     CHECK(Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT);
     CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) == PS4_3D_FMT_MSAA_D32S8_Z);

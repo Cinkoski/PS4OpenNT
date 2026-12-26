@@ -15,6 +15,31 @@
 #define PS4GPU_ESCAPE_MAGIC          0x50533447UL /* "PS4G" */
 #define PS4GPU_ESCAPE_ABI_VERSION    3UL
 
+#define PS4GPU_UMD_PRIVATE_MAGIC     0x50554D44UL /* "D M U P" / driver private */
+#define PS4GPU_UMD_PRIVATE_VERSION   1UL
+
+#define PS4GPU_FL11_HARDWARE_RESOURCE_LIMITS       (1UL << 0)
+#define PS4GPU_FL11_HARDWARE_SHADER_MODEL_5       (1UL << 1)
+#define PS4GPU_FL11_HARDWARE_COMPUTE              (1UL << 2)
+#define PS4GPU_FL11_HARDWARE_GEOMETRY_SHADER      (1UL << 3)
+#define PS4GPU_FL11_HARDWARE_STREAM_OUTPUT        (1UL << 4)
+#define PS4GPU_FL11_HARDWARE_TESSELLATION         (1UL << 5)
+#define PS4GPU_FL11_HARDWARE_UAV                  (1UL << 6)
+#define PS4GPU_FL11_HARDWARE_FORMATS              (1UL << 7)
+#define PS4GPU_FL11_HARDWARE_MSAA                 (1UL << 8)
+#define PS4GPU_FL11_HARDWARE_QUERIES              (1UL << 9)
+#define PS4GPU_FL11_HARDWARE_PREDICATION          (1UL << 10)
+#define PS4GPU_FL11_HARDWARE_REQUIRED_MASK         0x000007FFUL
+
+typedef struct _PS4GPU_UMD_PRIVATE_INFO
+{
+    ULONG Magic;
+    ULONG Version;
+    ULONG Fl11HardwareRequired;
+    ULONG Fl11HardwareQualified;
+    ULONG Reserved[4];
+} PS4GPU_UMD_PRIVATE_INFO, *PPS4GPU_UMD_PRIVATE_INFO;
+
 /* Phase 2 Escape opcodes (v1 compatible) */
 #define PS4GPU_ESCAPE_OP_QUERY_INFO      1UL
 #define PS4GPU_ESCAPE_OP_BO_CREATE       2UL

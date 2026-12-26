@@ -60,12 +60,24 @@ typedef struct
 } D3DDDICB_RENDER;
 enum
 {
-    D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
-    D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT, D3D10DDI_QUERY_PIPELINESTATS,
-    D3D11DDI_QUERY_PIPELINESTATS, D3D10DDI_QUERY_SO_STATISTICS,
-    D3D10DDI_QUERY_SO_OVERFLOWPREDICATE
+    D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION,
+    D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT,
+    D3D10DDI_QUERY_PIPELINESTATS, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
+    D3D10DDI_QUERY_STREAMOUTPUTSTATS,
+    D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE,
+    D3D11DDI_QUERY_PIPELINESTATS,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM0,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM1,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM3,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3
 };
 typedef struct { UINT64 Frequency; BOOL Disjoint; } D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT;
+typedef struct { UINT64 NumPrimitivesWritten, PrimitivesStorageNeeded; }
+    D3D10_DDI_QUERY_DATA_SO_STATISTICS;
 typedef struct { UINT64 IAVertices, IAPrimitives, VSInvocations, GSInvocations, GSPrimitives,
     CInvocations, CPrimitives, PSInvocations, HSInvocations, DSInvocations, CSInvocations; }
     D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS, D3D11_DDI_QUERY_DATA_PIPELINE_STATISTICS;
@@ -85,6 +97,7 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 StartVertices, EndVertices, StartPrimitives, EndPrimitives;
     UINT64 FirstSample, EndSample, SamplesPassed, GpuTimestamp;
     UINT64 StartCsInvocations, EndCsInvocations;
+    UINT64 StartSoWritten[4], EndSoWritten[4], StartSoNeeded[4], EndSoNeeded[4];
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
     HRESULT SampleError;
     D3DKMT_HANDLE PredicateAllocation;
@@ -113,6 +126,8 @@ typedef struct
     UINT CommandOffset, CommandBufferSize, ActiveOcclusionQueries;
     UINT AllocationCount, AllocationListSize, PatchLocationCount, PatchLocationListSize;
     UINT64 CurrentBatch, TotalVertices, TotalPrimitives, TotalCsInvocations;
+    UINT64 TotalSoWritten[4], TotalSoNeeded[4];
+    UINT ActiveSoQueries;
     VOID *hContext, *pPatchLocationList;
     BYTE *pCommandBuffer;
     D3DDDI_ALLOCATIONLIST *pAllocationList;
@@ -232,9 +247,11 @@ static void OutputDebugStringA(const char *msg) { (void)msg; }
 @Ps4ReleaseEventBatch@
 @Ps4FlushCommandBuffer@
 @Ps4EnsureCommandSpace@
+@Ps4SoQueryStream@
 @Ps4IsOcclusionQuery@
 @Ps4IsBatchFencedQuery@
 @Ps4QueryTypeSupported@
+@Ps4QueryDeviceSupported@
 @Ps4GetQueryStream@
 @Ps4UnlinkSampleQuery@
 @Ps4AcquireQueryPage@
@@ -335,7 +352,7 @@ static HRESULT GetData(UINT i, BOOL *data, UINT flags)
 
 static void CheckDeferredQueries(void)
 {
-    static const UINT types[] = {D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT,
+    static const UINT types[] = {D3D10DDI_QUERY_TIMESTAMPDISJOINT,
         D3D10DDI_QUERY_PIPELINESTATS, D3D11DDI_QUERY_PIPELINESTATS};
     UINT i;
 
@@ -343,6 +360,9 @@ static void CheckDeferredQueries(void)
     {
         Reset();
         Queries[0].Type = types[i];
+        if (types[i] == D3D10DDI_QUERY_TIMESTAMP ||
+            types[i] == D3D10DDI_QUERY_TIMESTAMPDISJOINT)
+            Device.ExperimentalTimestampHz = 10000000;
         CHECK(GetData(0, NULL, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
         Device.CommandOffset = 32;
         End(0);
@@ -452,7 +472,6 @@ static void CheckTimestampSourceAndValidity(void)
     for (UINT source = 0; source < 2; ++source)
     {
         Reset();
-        /* Keep the frequency identical to QPC; the raw ticks and packets still differ. */
         Device.ExperimentalTimestampHz = source ? 10000000 : 0;
         Queries[0].Type = D3D10DDI_QUERY_TIMESTAMP;
         Queries[1].Type = D3D10DDI_QUERY_TIMESTAMPDISJOINT;
@@ -466,10 +485,19 @@ static void CheckTimestampSourceAndValidity(void)
             Completed = 1;
         }
         else
-            CHECK(!Device.CommandOffset && !Device.PatchLocationCount);
-        CHECK(GetTimestamp(0, &ticks, pending) == S_OK && ticks == (source ? 100 : 1000));
+        {
+            CHECK(Error == E_NOTIMPL && !Device.CommandOffset &&
+                  !Device.PatchLocationCount);
+            ticks = 123;
+            disjoint = (D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT){123, FALSE};
+            CHECK(GetTimestamp(0, &ticks, pending) == E_NOTIMPL && ticks == 123);
+            CHECK(GetDisjoint(1, &disjoint) == E_NOTIMPL &&
+                  disjoint.Frequency == 123 && !disjoint.Disjoint);
+            continue;
+        }
+        CHECK(GetTimestamp(0, &ticks, pending) == S_OK && ticks == 100);
         CHECK(GetDisjoint(1, &disjoint) == S_OK && disjoint.Frequency == 10000000 &&
-              disjoint.Disjoint == (BOOL)source);
+              disjoint.Disjoint);
     }
 
     for (UINT failedSubmit = 0; failedSubmit < 2; ++failedSubmit)
@@ -663,12 +691,31 @@ int main(void)
     CheckPredicateLifecycle();
     CHECK(Ps4QueryTypeSupported(D3D10DDI_QUERY_EVENT));
     CHECK(Ps4QueryTypeSupported(D3D11DDI_QUERY_PIPELINESTATS));
-    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_STATISTICS));
-    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_OVERFLOWPREDICATE));
+    CHECK(Ps4QueryTypeSupported(D3D10DDI_QUERY_STREAMOUTPUTSTATS));
+    CHECK(Ps4QueryTypeSupported(D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3));
     Reset();
-    Queries[0].Type = D3D10DDI_QUERY_SO_STATISTICS;
+    {
+        D3D10_DDI_QUERY_DATA_SO_STATISTICS stats = {0};
+        Queries[0].Type = D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2;
+        Queries[1].Type = D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2;
+        Begin(0);
+        Begin(1);
+        CHECK(Device.ActiveSoQueries == 2);
+        Device.TotalSoWritten[2] = 5;
+        Device.TotalSoNeeded[2] = 8;
+        End(0);
+        End(1);
+        CHECK(Device.ActiveSoQueries == 0);
+        Error = S_OK;
+        Ps4QueryGetData((D3D10DDI_HDEVICE){&Device},
+            (D3D10DDI_HQUERY){&Queries[0]}, &stats, sizeof(stats), 0);
+        CHECK(Error == S_OK &&
+              stats.NumPrimitivesWritten == 5 &&
+              stats.PrimitivesStorageNeeded == 8);
+        CHECK(GetData(1, &result, 0) == S_OK && result);
+    }
     Begin(0);
-    CHECK(Error == E_NOTIMPL && !Queries[0].Active);
+    CHECK(Queries[0].Active);
     Reset();
     return 0;
 }
