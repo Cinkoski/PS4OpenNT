@@ -70,7 +70,7 @@ main(void)
     CHECK(Ps4WddmPointGsRingSizes(5, 5, 16, &esgs, &gsvs, &point_total));
     CHECK(esgs == 163840 && gsvs == 2621440 && point_total == 2785280);
     CHECK(!Ps4WddmPointGsRingSizes(0, 5, 16, &esgs, &gsvs, &point_total));
-    CHECK(!Ps4WddmPointGsRingSizes(5, 5, 17, &esgs, &gsvs, &point_total));
+    CHECK(!Ps4WddmPointGsRingSizes(5, 5, 205, &esgs, &gsvs, &point_total));
     CHECK(Ps4WddmGeometryGsRingSizes(2, 5, 5, 16, &esgs, &gsvs, &point_total));
     CHECK(esgs == 327680 && gsvs == 2621440 && point_total == 2949120);
     CHECK(Ps4WddmGeometryGsRingSizes(3, 5, 5, 16, &esgs, &gsvs, &point_total));

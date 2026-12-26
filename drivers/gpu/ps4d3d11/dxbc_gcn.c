@@ -9819,8 +9819,10 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c)
     uint32_t r, ch, item = 0u, skip;
     const uint32_t addr = c->ScratchAddr[2];
 
+    /* Inline constants stop at 64 and VOP3 takes no literal. */
+    emit_v_mov_imm(c, addr, c->GsMaxVertices);
     emit_vop3(c, VOP3_CMP_LT_U32, GCN_SRC_VCC_LO,
-              GCN_VSRC(c->GsEmitOrdinalVgpr), GCN_SRC_ZERO + c->GsMaxVertices,
+              GCN_VSRC(c->GsEmitOrdinalVgpr), GCN_VSRC(addr),
               0u, 0u, 0u, 0u);
     emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, GCN_SRC_VCC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
@@ -9927,7 +9929,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
          info.GsInputPrimitive != 7u) ||
         (info.GsOutputTopology != 1u && info.GsOutputTopology != 3u &&
          info.GsOutputTopology != 5u) ||
-        !info.GsInstances || info.GsInstances > 32u || info.GsMaxVertices > 16u)
+        !info.GsInstances || info.GsInstances > 32u)
     {
         ctx_fail(&c, "Geometry GS requires SM4/5 point/line/triangle/adjacency input, "
                      "point/line/triangle output, 1..32 instances and at most 16 vertices");
@@ -10045,7 +10047,10 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             layout.GsVertexDwords += (c.Outputs[r].Mask >> ch) & 1u;
         }
     }
-    if (!layout.EsItemDwords)
+    /* D3D11 limits one invocation to 1024 output scalars, which also bounds
+     * the GSVS descriptor stride and MUBUF offsets. */
+    if (!layout.EsItemDwords ||
+        layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
         goto bad_decl;
     c.GsStaticEmit = point_gs_has_static_emits(stream, body, end,
                                                 layout.MaxVertices);

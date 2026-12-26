@@ -4109,8 +4109,12 @@ static void TestGeometryAndStreamOutputPackets(void)
         ib.Pos = 0;
         CHECK(Ps4Gfx7EmitPointGsPipeline(&ib, &es, &gs, &vs, 8, 4, 2, 2, base, bytes, es_desc));
         CHECK(ReadPm4Register(&ib, 0x69, 0x29b) == 2);
-        CHECK(Ps4Gfx7PointGsRingSizes(2, 128, 128, 16, &point.EsGsBytes, &point.GsVsBytes));
-        CHECK(point.GsVsBytes == 0x04000000);
+        CHECK(Ps4Gfx7PointGsRingSizes(2, 128, 128, 8, &point.EsGsBytes, &point.GsVsBytes));
+        CHECK(point.GsVsBytes == 0x02000000);
+        CHECK(Ps4Gfx7PointGsRingSizes(2, 4, 1, 1024, &point.EsGsBytes, &point.GsVsBytes));
+        CHECK(point.GsVsBytes == 0x02000000);
+        CHECK(!Ps4Gfx7PointGsRingSizes(2, 4, 128, 9, &point.EsGsBytes, &point.GsVsBytes));
+        CHECK(!Ps4Gfx7PointGsRingSizes(2, 4, 1, 1025, &point.EsGsBytes, &point.GsVsBytes));
         CHECK(Ps4Gfx7GeometryGsRingSizes(2, 2, 8, 4, 2,
                                          &point.EsGsBytes, &point.GsVsBytes));
         CHECK(point.EsGsBytes == 0x80000 && point.GsVsBytes == 0x40000);
