@@ -4310,6 +4310,36 @@ run_point_gs(void)
         goto done;
     Ps4GcnFreeProgram(&other_gs);
     Ps4GcnFreeProgram(&other_copy);
+    {
+        /* dcl vPrim, dcl vGSInstanceID, then copy each one to o5.z. */
+        const uint32_t ids_decls[] = {0x0200005fu, 0x0000b000u,
+                                      0x0200005fu, 0x00025000u};
+        const uint32_t ids_movs[] = {
+            0x04000036u, 0x00102042u, 5u, 0x0000b001u,
+            0x04000036u, 0x00102042u, 5u, 0x00025001u};
+        uint32_t ids[sizeof(sm5) / sizeof(sm5[0]) + 12u];
+        uint32_t prim_movs = 0u, instance_movs = 0u;
+        size_t tail = sizeof(sm5) / sizeof(sm5[0]) - 39u;
+
+        memcpy(ids, sm5, 5u * sizeof(ids[0]));
+        memcpy(ids + 5u, ids_decls, sizeof(ids_decls));
+        memcpy(ids + 9u, sm5 + 5u, 34u * sizeof(ids[0]));
+        memcpy(ids + 43u, ids_movs, sizeof(ids_movs));
+        memcpy(ids + 51u, sm5 + 39u, tail * sizeof(ids[0]));
+        ids[1] = sm5[1] + 12u;
+        if (Ps4GcnCompileDxbcPointGs(ids, ids[1], &layout, &other_gs, &other_copy) ||
+            !other_gs.Code || verify_point_program("SystemValueGS", &other_gs))
+            goto done;
+        for (i = 0u; i < other_gs.CodeDwords; ++i)
+        {
+            prim_movs += (other_gs.Code[i] & 0xfe01ffffu) == 0x7e000302u;
+            instance_movs += (other_gs.Code[i] & 0xfe01ffffu) == 0x7e000307u;
+        }
+        if (prim_movs != 1u || instance_movs != 1u)
+            goto done;
+        Ps4GcnFreeProgram(&other_gs);
+        Ps4GcnFreeProgram(&other_copy);
+    }
     memcpy(line_input, sm4, sizeof(sm4));
     line_input[2] = 0x0100105du; /* line input */
     line_input[8] = line_input[13] = 2u;
@@ -4360,9 +4390,10 @@ run_point_gs(void)
         uint32_t dw = other_gs.Code[i];
         if ((dw & 0xfffff000u) == 0xe0305000u)
             ++tri_loads;
-        if ((dw & 0xfe01ffffu) == 0x7e00030fu)
+        if ((dw & 0xfe01ffffu) == 0x7e000310u)
             ++tri_vertex2;
-        if ((dw >> 25 & 0x3fu) == 0x1au && ((dw >> 9) & 0xffu) == 2u)
+        /* Vertex 2's ring offset is in v3; v2 holds the primitive ID. */
+        if ((dw >> 25 & 0x3fu) == 0x1au && ((dw >> 9) & 0xffu) == 3u)
             ++tri_v2_offset;
     }
     if (tri_loads != 15u || !tri_vertex2 || !tri_v2_offset)
