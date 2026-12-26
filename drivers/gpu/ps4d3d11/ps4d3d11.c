@@ -6550,11 +6550,10 @@ Ps4BindShaderInterfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    const UINT *PointerData = (const UINT *)pPointerData; /* one 32-bit bit field each */
+    /* The SDK leaves this type incomplete; the DDI defines one 32-bit field set per slot. */
+    const UINT *PointerData = (const UINT *)pPointerData;
     SIZE_T Bytes;
     UINT i;
-
-    C_ASSERT(sizeof(D3D11DDIARG_POINTERDATA) == sizeof(UINT));
 
     if (Shader == NULL || Shader->InterfaceCount == 0U)
         return NumClassInstances == 0U ? S_OK : E_INVALIDARG;
