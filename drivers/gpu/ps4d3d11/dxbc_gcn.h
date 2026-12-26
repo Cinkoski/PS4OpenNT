@@ -362,6 +362,10 @@ int Ps4GcnCompileDxbcLinked(
 #define PS4_GCN_GS_WRITES_LAYER    1u
 #define PS4_GCN_GS_WRITES_VIEWPORT 2u
 
+/* GS user SGPR counts without and with a descriptor-table pointer in s[8:9]. */
+#define PS4_GCN_GS_USER_SGPRS       8u
+#define PS4_GCN_GS_TABLE_USER_SGPRS 10u
+
 typedef struct _PS4_GCN_POINT_GS_LAYOUT
 {
     uint8_t InputMask[PS4_GCN_MAX_SIG_ENTRIES];
@@ -374,11 +378,12 @@ typedef struct _PS4_GCN_POINT_GS_LAYOUT
  * Legacy GFX7 pipeline pieces; these do not configure or allocate rings.
  * Full ALU/control-flow SM4/5 lowering for point/line/triangle and adjacency
  * input, point/line/triangle output, stream 0, runtime-bounded emit/cut and up
- * to 32 hardware invocations. CB/SRV/sampler use is rejected until its GFX7 GS
- * user-SGPR ABI is qualified.
- * GS: s[0:3] linear ESGS read, s[4:7] swizzled GSVS write; 8 user SGPRs,
- * then s8 = GSVS byte offset, s9 = wave ID. v0, v1 and v3..v6 contain the ESGS
- * DWORD offsets of the input vertices, v2 the primitive ID, v7 the instance ID.
+ * to 32 hardware invocations. UAVs and Texture3D loads above mip 0 are rejected.
+ * GS: s[0:3] linear ESGS read, s[4:7] swizzled GSVS write. A GS with CBs, SRVs
+ * or samplers also gets s[8:9] = address of a table with the PS table layout,
+ * including CB0 and SRV0. The GSVS byte offset and the wave ID follow the 8 or
+ * 10 user SGPRs. v0, v1 and v3..v6 contain the ESGS DWORD offsets of the input
+ * vertices, v2 the primitive ID, v7 the instance ID.
  * Copy VS: s[0:3] linear GSVS read; 4 user SGPRs, v0 = copy vertex ID. An
  * SV_PrimitiveID output gets an extra PS4_GCN_PARAM_PRIMITIVE_ID parameter.
  * All programs are owned by the caller on success; no code is returned on failure.
