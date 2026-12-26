@@ -96,11 +96,12 @@ static EFI_STATUS disk_io_transfer(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, U
     UINT8 *out = buffer, *scratch = disk->io_buffer;
     UINTN done = 0;
 
-    if (!block || !block->Media || MediaId != block->Media->MediaId ||
-        (!buffer && size))
+    if (!block || !block->Media || (!buffer && size))
         return EFI_INVALID_PARAMETER;
     if (!block->Media->MediaPresent)
         return EFI_NO_MEDIA;
+    if (MediaId != block->Media->MediaId)
+        return EFI_MEDIA_CHANGED;
     UINT64 extent = block_bytes(block);
     if (!extent || offset > extent || size > extent - offset)
         return EFI_DEVICE_ERROR;
