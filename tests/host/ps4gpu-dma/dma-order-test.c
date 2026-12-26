@@ -2009,13 +2009,13 @@ static void TestLayeredGeometryDraw(void)
     ULONGLONG span;
 
     /* Position exports: POS0, misc vector, clip/cull distances. */
-    Ps4WddmPositionExports(0, FALSE, FALSE, &cntl, &format);
+    Ps4WddmPositionExports(0, FALSE, FALSE, FALSE, &cntl, &format);
     CHECK(cntl == 0 && format == 4);
-    Ps4WddmPositionExports(0x0103, FALSE, FALSE, &cntl, &format);
+    Ps4WddmPositionExports(0x0103, FALSE, FALSE, FALSE, &cntl, &format);
     CHECK(cntl == (0x0103 | (1u << 22)) && format == 0x44);
-    Ps4WddmPositionExports(0x00ff, FALSE, FALSE, &cntl, &format);
+    Ps4WddmPositionExports(0x00ff, FALSE, FALSE, FALSE, &cntl, &format);
     CHECK(cntl == (0xff | (3u << 22)) && format == 0x444);
-    Ps4WddmPositionExports(0x00ff, TRUE, TRUE, &cntl, &format);
+    Ps4WddmPositionExports(0x00ff, TRUE, TRUE, FALSE, &cntl, &format);
     CHECK(cntl == (0xff | (1u << 18) | (0xfu << 21)) && format == 0x4444);
 
     CHECK(Ps4WddmLayers(&cmd) == 1);
@@ -2071,6 +2071,62 @@ static void TestLayeredGeometryDraw(void)
     CHECK(Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, TRUE) && ib.Pos == 0);
     Ps4WddmEmitGsOutputState(&ib, &cmd, 0);
     CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x207) == ((1u << 21) | (1u << 24)));
+}
+
+static void TestViewportArrayDraw(void)
+{
+    PS4_WDDM_3D_CMD cmd = {.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS |
+                                      PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS,
+                           .Op = PS4_3D_OP_DRAW};
+    ULONG words[256], cntl, format;
+    PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
+    const ULONG vport = 0x10F;
+
+    _Static_assert(sizeof(cmd.ExtraViewports) <= sizeof(cmd.ExtendedVbs), "viewports grow the record");
+    CHECK(!Ps4WddmUsesViewportArray(&cmd));
+    cmd.PointGs.OutputFlags = PS4_3D_GS_WRITES_VIEWPORT;
+    CHECK(Ps4WddmUsesViewportArray(&cmd) && Ps4WddmLayers(&cmd) == 1);
+    Ps4WddmPositionExports(1, TRUE, FALSE, TRUE, &cntl, &format);
+    CHECK(cntl == (1 | (1u << 19) | (1u << 21) | (1u << 22) | (1u << 24)) && format == 0x444);
+
+    cmd.PointGs.Gs.CodeAddress = 0x1111;
+    cmd.PointGs.GsCopyVs.CodeAddress = 0x2222;
+    Ps4WddmSetGsScissor(&cmd, 1, 8, 16, 24, 32);
+    Ps4WddmSetGsScissor(&cmd, 7, 1, 2, 3, 4);
+    Ps4WddmSetGsScissor(&cmd, 8, 5, 6, 7, 8);
+    Ps4WddmSetGsScissor(&cmd, 9, 640, 0, 700, 100);    /* Outside of the target. */
+    Ps4WddmSetGsScissor(&cmd, 15, 100, 200, 32767, 32767);
+    CHECK(cmd.PointGs.Gs.CodeAddress == 0x1111 && cmd.PointGs.GsCopyVs.CodeAddress == 0x2222 &&
+          cmd.PointGs.Gs.GsScissors[14] == 0x20001 && cmd.PointGs.GsCopyVs.GsScissors[0] == 0x60005);
+    cmd.ExtraViewports[0] = (PS4_3D_VIEWPORT){8.f, 16.f, 16.f, 32.f, 0.25f, 0.75f};
+    cmd.ExtraViewports[14] = (PS4_3D_VIEWPORT){100.f, 200.f, 2.f, 4.f, 1.f, 0.f};
+
+    Ps4WddmEmitViewportArray(&ib, &cmd, 640, 480);
+    CHECK(!ib.Overflow);
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x90) == 1u << 31 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x91) == ((480u << 16) | 640));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x96) == ((1u << 31) | (16u << 16) | 8) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x97) == ((32u << 16) | 24));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x98) == 1u << 31 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x99) == 0); /* Never set: empty. */
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xA2) == ((1u << 31) | (2u << 16) | 1) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xA5) == ((8u << 16) | 7) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xA7) == 0);
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xB2) == ((1u << 31) | (200u << 16) | 100) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xB3) == ((480u << 16) | 640));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xB6) == Ps4FloatToBits(0.25f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xB7) == Ps4FloatToBits(0.75f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xD2) == Ps4FloatToBits(0.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0xD3) == Ps4FloatToBits(1.f));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 6) == Ps4FloatToBits(8.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 7) == Ps4FloatToBits(16.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 8) == Ps4FloatToBits(-16.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 9) == Ps4FloatToBits(32.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 10) == Ps4FloatToBits(0.5f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 11) == Ps4FloatToBits(0.25f));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 91) == Ps4FloatToBits(101.f) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, vport + 94) == Ps4FloatToBits(-1.f));
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x2AD) == 1);
 }
 
 static void TestExtendedVertexBindings(void)
@@ -5360,6 +5416,14 @@ static void TestV11PointGs(void)
     cmd.PointGs.OutputFlags = 0x8000;
     cmd.PointGs.Layers = 0;
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.OutputFlags = PS4_3D_GS_WRITES_VIEWPORT;
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.Version &= ~PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+    cmd.DrawFlags |= PS4_3D_DRAW_Y_UP;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.DrawFlags &= ~PS4_3D_DRAW_Y_UP;
     cmd.PointGs.OutputFlags = 0;
     cmd.DsvAddress = 0ULL;
     /* The pixel side is independent of the geometry stages: depth export,
@@ -6462,6 +6526,7 @@ int main(void)
     TestMrtDraw();
     TestGeometryMrtRecord();
     TestLayeredGeometryDraw();
+    TestViewportArrayDraw();
     TestExtendedVertexBindings();
     TestSeparateVsSrvs();
     TestPixelUavTable();
