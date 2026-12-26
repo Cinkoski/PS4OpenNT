@@ -20,13 +20,9 @@ struct icc_state {
 };
 extern struct icc_state icc;
 
-extern const u8 led_off[35], led_blue[35], led_white[35], led_orange[35];
-
 /* Returns the reply payload length or -1. len <= ICC_MAX_SIZE - ICC_HDR_SIZE. */
 int icc_cmd(u8 major, u16 minor, const void *data, u32 len, void *reply, u32 rlen, u32 timeout_ms);
-int icc_led(const u8 *p);
-int icc_beep(void);
-/* Find the mailbox (needs it mapped below limit at va + phys), query, LED blue. */
+/* Find the mailbox (needs it mapped below limit at va + phys), and query it. */
 int icc_init(u64 limit, u64 va);
 
 #endif
