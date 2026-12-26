@@ -17,6 +17,7 @@
 #define GCN2_SEM_MAX_STEPS    1000000u
 #define GCN2_SEM_LDS_BYTES    65536u
 #define GCN2_SEM_MAX_REGIONS  16u
+#define GCN2_SEM_MAX_MESSAGES 64u
 
 typedef struct _GCN2_SEM_REGION
 {
@@ -46,6 +47,8 @@ typedef struct _GCN2_SEM_VM
     uint32_t RegionCount;
     uint8_t Lds[GCN2_SEM_LDS_BYTES];
     uint32_t InstructionCounts[16][256];
+    uint32_t Messages[GCN2_SEM_MAX_MESSAGES]; /* S_SENDMSG immediates in order */
+    uint32_t MessageCount;
     char Error[256];
     int Ended;
 } GCN2_SEM_VM;

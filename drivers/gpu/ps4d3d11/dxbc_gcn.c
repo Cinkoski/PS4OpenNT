@@ -7775,7 +7775,7 @@ static int
 translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, uint32_t inst_end,
                       uint32_t total_dwords);
 static void emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices);
-static void emit_point_gs_vertex_dynamic(GCN_CTX *c);
+static void emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message);
 
 static int
 translate_range(GCN_CTX *c, const uint32_t *stream, uint32_t pos, uint32_t end, int inlined)
@@ -9099,19 +9099,26 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 message = GS_MSG_CUT;
             else
                 message = GS_MSG_EMIT_CUT;
+            if (!c->GsStaticEmit)
+            {
+                if (message != GS_MSG_CUT)
+                    emit_point_gs_vertex_dynamic(c, message);
+                else
+                {
+                    uint32_t skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
+                    emit_sopp(c, SOPP_SENDMSG, GS_MSG_CUT);
+                    patch_branch(c, skip, c->CodeLen);
+                }
+                break;
+            }
             if (message != GS_MSG_CUT)
             {
-                if (c->GsStaticEmit)
+                if (c->GsStaticEmitOrdinal >= c->GsMaxVertices)
                 {
-                    if (c->GsStaticEmitOrdinal >= c->GsMaxVertices)
-                    {
-                        ctx_fail(c, "GS static emit exceeds max_vertex_count");
-                        return -1;
-                    }
-                    emit_point_gs_vertex(c, c->GsStaticEmitOrdinal++, c->GsMaxVertices);
+                    ctx_fail(c, "GS static emit exceeds max_vertex_count");
+                    return -1;
                 }
-                else
-                    emit_point_gs_vertex_dynamic(c);
+                emit_point_gs_vertex(c, c->GsStaticEmitOrdinal++, c->GsMaxVertices);
             }
             emit_sopp(c, SOPP_SENDMSG, (int16_t)message);
             break;
@@ -9813,8 +9820,10 @@ emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices)
     emit_waitcnt(c, WAITCNT_VM0);
 }
 
+/* Vertices past maxvertexcount are dropped together with their message, and no
+ * message may be sent with an empty EXEC mask. */
 static void
-emit_point_gs_vertex_dynamic(GCN_CTX *c)
+emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message)
 {
     uint32_t r, ch, item = 0u, skip;
     const uint32_t addr = c->ScratchAddr[2];
@@ -9826,9 +9835,7 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c)
               0u, 0u, 0u, 0u);
     emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, GCN_SRC_VCC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
-    emit_v_mov_imm(c, addr, 4u * c->GsMaxVertices);
-    emit_vop3(c, VOP3_MUL_LO_U32, addr, GCN_VSRC(c->GsEmitOrdinalVgpr),
-              GCN_VSRC(addr), 0u, 0u, 0u, 0u);
+    emit_vop2_imm(c, VOP2_LSHLREV_B32, addr, 2u, c->GsEmitOrdinalVgpr);
     for (r = 0u; r < MAX_IO_REGS; ++r)
         for (ch = 0u; ch < 4u; ++ch)
             if (c->Outputs[r].Mask & (1u << ch))
@@ -9848,6 +9855,7 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c)
     emit_waitcnt(c, WAITCNT_VM0);
     emit_vop2_imm(c, VOP2_ADD_I32, c->GsEmitOrdinalVgpr, 1u,
                   c->GsEmitOrdinalVgpr);
+    emit_sopp(c, SOPP_SENDMSG, (int16_t)message);
     patch_branch(c, skip, c->CodeLen);
     emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0);
 }

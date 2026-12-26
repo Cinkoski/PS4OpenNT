@@ -484,6 +484,11 @@ execute_sopp(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
             if (immediate != 0x03u && immediate != 0x12u &&
                 immediate != 0x22u && immediate != 0x32u)
                 return vm_fail(vm, "unsupported SOPP SENDMSG 0x%x", immediate);
+            if (!vm->Exec)
+                return vm_fail(vm, "SENDMSG with an empty EXEC mask at PC %u", vm->Pc);
+            if (vm->MessageCount == GCN2_SEM_MAX_MESSAGES)
+                return vm_fail(vm, "too many SENDMSG instructions");
+            vm->Messages[vm->MessageCount++] = (uint32_t)immediate;
             break;
         case 0x01u:
             vm->Ended = 1;
