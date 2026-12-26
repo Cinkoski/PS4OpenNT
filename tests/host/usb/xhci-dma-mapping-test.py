@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT host-native tests
 # LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-# PURPOSE:     Exercise xHCI staging decisions for device-mapped segments
+# PURPOSE:     Exercise xHCI staging decisions and SW-enum transfer ownership
 import argparse
 import pathlib
 import re
@@ -48,16 +48,49 @@ assert 'ScanPortStatusChanges enter' not in scan_ports.group(0)
 assert 'ScanPortStatusChanges return' not in scan_ports.group(0)
 assert 'ScanPortStatusChanges port=' not in scan_ports.group(0)
 assert 'ScanPortStatusChanges changed port=' in scan_ports.group(0)
-sw_enum_complete = re.search(
-    r'(?ms)^static VOID\nXHCI_CompleteSwEnumTransfer\(.*?^\}\n', source)
-assert sw_enum_complete
-assert sw_enum_complete.group(0).index('XHCI_DereferenceEndpointForSwEnum') < \
-       sw_enum_complete.group(0).index('XhciRegPacket.UsbPortCompleteTransfer')
+sw_enum = {
+    name: re.search(r'(?ms)^static ' + return_type + r'\n' + name + r'\(.*?^\}\n', source)[0]
+    for return_type, name in (
+        ('VOID', 'XHCI_AttachSwEnumWork'),
+        ('PXHCI_TRANSFER', 'XHCI_DetachSwEnumWorkLocked'),
+        ('BOOLEAN', 'XHCI_DisownSwEnumTransfer'),
+        ('BOOLEAN', 'XHCI_IsSwEnumWorkCanceled'),
+        ('VOID', 'XHCI_CompleteSwEnumTransfer'),
+        ('VOID NTAPI', 'XHCI_SwEnumWorker'),
+    )
+}
+# The worker keeps its result in the work item: an aborted transfer is already freed.
+assert 'Transfer->' not in sw_enum['XHCI_SwEnumWorker']
+assert 'XHCI_TRANSFER_FLAG_SWENUM_DONE' not in source + header
+# The endpoint must outlive the completion, so the worker reference goes last.
+assert sw_enum['XHCI_CompleteSwEnumTransfer'].index('XhciRegPacket.UsbPortCompleteTransfer(') < \
+       sw_enum['XHCI_CompleteSwEnumTransfer'].index('KeReleaseSpinLock') < \
+       sw_enum['XHCI_CompleteSwEnumTransfer'].index('XHCI_DereferenceEndpointForSwEnum')
+abort_endpoint = re.search(
+    r'(?ms)^static\nVOID\nXHCI_AbortTransferOnEndpoint\(.*?^\}\n', source)
+assert abort_endpoint
+# The abort takes the transfer back before anything else can wait or return.
+assert abort_endpoint.group(0).index('XHCI_DisownSwEnumTransfer(Endpoint, Transfer)') < \
+       abort_endpoint.group(0).index('XHCI_WaitForClaimedEvents')
+assert 'SWENUM_PENDING' not in abort_endpoint.group(0)
+assert 'SWENUM_CANCELED' not in abort_endpoint.group(0)
 close_endpoint = re.search(
     r'(?ms)^static VOID NTAPI\nXHCI_CloseEndpoint\(.*?^\}\n', source)
 assert close_endpoint
-assert 'KeDelayExecutionThread' not in close_endpoint.group(0)
-assert 'XHCI_PollForWork(Extension, FALSE)' in close_endpoint.group(0)
+# The close sleeps so that the worker it waits for can run on the same CPU.
+assert re.search(
+    r'while \(InterlockedCompareExchange\(&XhciEndpoint->SwEnumRefCount, 0, 0\) != 0 \|\|\s*'
+    r'InterlockedCompareExchange\(&XhciEndpoint->PendingWorkCount, 0, 0\) != 0\)\s*\{\s*'
+    r'if \(CurrentIrql <= APC_LEVEL\)\s*\{[^}]*KeDelayExecutionThread\(KernelMode, FALSE, &Delay\);',
+    close_endpoint.group(0))
+assert 'XHCI_PollForWork' not in close_endpoint.group(0)
+# Without interrupts the worker's commands must drain the event ring themselves.
+wait_command = re.search(
+    r'(?ms)^XHCI_WaitForCommandCompletion\(\n[^;]*?\)\n\{.*?^\}\n', source)
+assert wait_command
+assert 'BOOLEAN UseEventWait = FALSE;' in wait_command.group(0)
+assert 'UseEventWait = TRUE' not in wait_command.group(0)
+assert 'XHCI_ServiceEventRing(Extension, FALSE, FALSE)' in wait_command.group(0)
 assert 'CurrentConnect != PreviousConnect' in scan_ports.group(0)
 assert re.search(
     r'if \(PortSc & XHCI_PORTSC_CHANGE_MASK\)\s*'
@@ -137,8 +170,142 @@ int main(void)
     return 0;
 }
 '''
+sw_enum_flags = ''.join(
+    re.search(r'(?m)^#define ' + name + r'\s.*\n', header)[0]
+    for name in ('XHCI_TRANSFER_FLAG_SWENUM_PENDING', 'XHCI_TRANSFER_FLAG_SWENUM_CANCELED',
+                 'XHCI_TRANSFER_FLAG_COMPLETED', 'XHCI_TRANSFER_FLAG_COMPLETED_BIT'))
+sw_enum_fixture = r'''
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+#define ASSERT assert
+#define VOID void
+#define _In_
+#define _Inout_
+#define FALSE 0
+#define TRUE 1
+#define USBD_STATUS_SUCCESS 0
+#define USBD_STATUS_CANCELED ((USBD_STATUS)0xC0010000)
+#define USBD_STATUS_DEV_NOT_RESPONDING ((USBD_STATUS)0xC0000005)
+#define USBD_SUCCESS(Status) ((Status) >= 0)
+#define InterlockedOr(Target, Value) __sync_fetch_and_or(Target, Value)
+#define InterlockedAnd(Target, Value) __sync_fetch_and_and(Target, Value)
+#define InterlockedBitTestAndSet(Target, Bit) \
+    ((__sync_fetch_and_or(Target, 1 << (Bit)) >> (Bit)) & 1)
+typedef int LONG, USBD_STATUS;
+typedef unsigned int ULONG;
+typedef unsigned char BOOLEAN, KIRQL;
+typedef int KSPIN_LOCK;
+struct _XHCI_SWENUM_WORK;
+typedef struct { int StoppingOrRemoved, FatalError; } XHCI_EXTENSION, *PXHCI_EXTENSION;
+typedef struct _XHCI_TRANSFER {
+    void *TransferParameters;
+    USBD_STATUS UsbdStatus;
+    ULONG BytesTransferred, Flags;
+    struct _XHCI_SWENUM_WORK *SwEnumWork;
+} XHCI_TRANSFER, *PXHCI_TRANSFER;
+typedef struct { KSPIN_LOCK Lock; PXHCI_TRANSFER ActiveTransfer; int References; }
+    XHCI_ENDPOINT, *PXHCI_ENDPOINT;
+typedef struct _XHCI_SWENUM_WORK {
+    PXHCI_EXTENSION Extension;
+    PXHCI_TRANSFER Transfer;
+    PXHCI_ENDPOINT Endpoint;
+    USBD_STATUS UsbdStatus;
+} XHCI_SWENUM_WORK, *PXHCI_SWENUM_WORK;
+static XHCI_EXTENSION Extension;
+static XHCI_ENDPOINT Endpoint;
+static XHCI_TRANSFER Transfer;
+static XHCI_SWENUM_WORK Work;
+static int Parameters, Completions;
+static USBD_STATUS CompletedStatus;
+static ULONG CompletedLength;
+static void KeAcquireSpinLock(KSPIN_LOCK *Lock, KIRQL *Irql) { assert(!*Lock); *Lock = 1; *Irql = 0; }
+static void KeReleaseSpinLock(KSPIN_LOCK *Lock, KIRQL Irql) { (void)Irql; assert(*Lock); *Lock = 0; }
+static BOOLEAN XHCI_IsLockIrql(void) { return Endpoint.Lock != 0; }
+static void XHCI_RemoveActiveTransferLocked(PXHCI_ENDPOINT Ep, PXHCI_TRANSFER Item)
+{
+    assert(Ep->Lock);
+    if (Ep->ActiveTransfer == Item)
+        Ep->ActiveTransfer = NULL;
+}
+static void XHCI_DereferenceEndpointForSwEnum(PXHCI_ENDPOINT Ep)
+{
+    assert(!Ep->Lock);
+    Ep->References--;
+}
+static void Complete(PXHCI_EXTENSION Ext, PXHCI_ENDPOINT Ep, void *Params, USBD_STATUS Status, ULONG Length)
+{
+    assert(Ext == &Extension && Ep == &Endpoint && Params == &Parameters);
+    assert(Ep->Lock && Ep->References == 1 && !Ep->ActiveTransfer);
+    Completions++;
+    CompletedStatus = Status;
+    CompletedLength = Length;
+}
+static struct {
+    void (*UsbPortCompleteTransfer)(PXHCI_EXTENSION, PXHCI_ENDPOINT, void *, USBD_STATUS, ULONG);
+} XhciRegPacket = { Complete };
+''' + sw_enum_flags + ''.join(
+    body for name, body in sw_enum.items() if name != 'XHCI_SwEnumWorker') + r'''
+static void Submit(USBD_STATUS Status, ULONG Length)
+{
+    memset(&Transfer, 0, sizeof(Transfer));
+    memset(&Work, 0, sizeof(Work));
+    Transfer.TransferParameters = &Parameters;
+    Transfer.BytesTransferred = Length;
+    Endpoint.ActiveTransfer = &Transfer;
+    Endpoint.References = 1;
+    Work.Extension = &Extension;
+    Work.Endpoint = &Endpoint;
+    Work.UsbdStatus = Status;
+    Completions = 0;
+    XHCI_AttachSwEnumWork(&Work, &Transfer);
+    assert(Transfer.SwEnumWork == &Work && (Transfer.Flags & XHCI_TRANSFER_FLAG_SWENUM_PENDING));
+    assert(!XHCI_IsSwEnumWorkCanceled(&Work));
+}
+int main(void)
+{
+    XHCI_TRANSFER Freed;
+
+    /* The abort wins: USBPORT owns the transfer again and the worker never touches it. */
+    Submit(USBD_STATUS_SUCCESS, 0);
+    assert(XHCI_DisownSwEnumTransfer(&Endpoint, &Transfer));
+    assert(!Work.Transfer && !Transfer.SwEnumWork && !Endpoint.ActiveTransfer);
+    assert(!(Transfer.Flags & XHCI_TRANSFER_FLAG_SWENUM_PENDING));
+    assert(Transfer.UsbdStatus == USBD_STATUS_CANCELED);
+    assert(Endpoint.References == 1);
+    assert(!XHCI_DisownSwEnumTransfer(&Endpoint, &Transfer));
+    memset(&Transfer, 0xA5, sizeof(Transfer));
+    Freed = Transfer;
+    assert(XHCI_IsSwEnumWorkCanceled(&Work));
+    Work.UsbdStatus = USBD_STATUS_DEV_NOT_RESPONDING;
+    XHCI_CompleteSwEnumTransfer(&Work);
+    assert(!memcmp(&Transfer, &Freed, sizeof(Transfer)));
+    assert(Completions == 0 && Endpoint.References == 0 && !Endpoint.Lock);
+
+    /* The worker wins: one completion, and a late abort finds nothing to take. */
+    Submit(USBD_STATUS_SUCCESS, 7);
+    XHCI_CompleteSwEnumTransfer(&Work);
+    assert(Completions == 1 && CompletedStatus == USBD_STATUS_SUCCESS && CompletedLength == 7);
+    assert(!Work.Transfer && !Transfer.SwEnumWork && Endpoint.References == 0);
+    assert(!XHCI_DisownSwEnumTransfer(&Endpoint, &Transfer));
+    assert(Transfer.UsbdStatus == USBD_STATUS_SUCCESS && Completions == 1);
+
+    /* A failed request reports its status and no data. */
+    Submit(USBD_STATUS_SUCCESS, 7);
+    Work.UsbdStatus = USBD_STATUS_DEV_NOT_RESPONDING;
+    XHCI_CompleteSwEnumTransfer(&Work);
+    assert(Completions == 1 && CompletedStatus == USBD_STATUS_DEV_NOT_RESPONDING && CompletedLength == 0);
+
+    /* A stop cancels the work but leaves the transfer for the worker to complete. */
+    Submit(USBD_STATUS_SUCCESS, 0);
+    InterlockedOr((volatile LONG *)&Transfer.Flags, XHCI_TRANSFER_FLAG_SWENUM_CANCELED);
+    assert(XHCI_IsSwEnumWorkCanceled(&Work) && Work.Transfer == &Transfer);
+    return 0;
+}
+'''
 with tempfile.TemporaryDirectory() as work:
-    exe = pathlib.Path(work) / 'test'
-    subprocess.run([args.cc, '-std=c99', '-x', 'c', '-', '-o', str(exe)],
-                   input=fixture, text=True, check=True)
-    subprocess.run([str(exe)], check=True)
+    for name, code in (('mapping', fixture), ('sw-enum', sw_enum_fixture)):
+        exe = pathlib.Path(work) / name
+        subprocess.run([args.cc, '-std=gnu99', '-x', 'c', '-', '-o', str(exe)],
+                       input=code, text=True, check=True)
+        subprocess.run([str(exe)], check=True)
