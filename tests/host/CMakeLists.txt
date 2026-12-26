@@ -23,6 +23,7 @@ endfunction()
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     ps4_add_python_test(ps4.build_tools build-tools-test.py)
+    ps4_add_python_test(ps4.driver_infs driver-inf-test.py)
 endif()
 
 if(BUILD_TESTING)

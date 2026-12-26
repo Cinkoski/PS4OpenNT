@@ -22,6 +22,84 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def driver_packages(
+    components_root: Path,
+    built: list[dict[str, object]],
+    require_all: bool,
+) -> list[tuple[str, Path | bytes]]:
+    """Return (path, source file or content) for every per-driver folder."""
+    definitions = json.loads(
+        (ROOT / "package/components.json").read_text(encoding="utf-8")
+    ).get("driver_packages", [])
+    artifacts = {
+        (component["id"], component["arch"], artifact["name"]): artifact
+        for component in built
+        for artifact in component["artifacts"]
+    }
+    result: list[tuple[str, Path | bytes]] = []
+    for package in definitions:
+        missing = [
+            f"{item['component']}-{item['arch']}"
+            for item in package["files"]
+            if (item["component"], item["arch"], item["artifact"]) not in artifacts
+        ]
+        if missing:
+            message = f"driver package {package['id']}: not built: " + ", ".join(missing)
+            if require_all:
+                raise RuntimeError(message)
+            if len(missing) < len(package["files"]):
+                print(f"warning: skipped {message}", file=sys.stderr)
+            continue
+        folder = f"Drivers/{package['id']}"
+        source_inf = ROOT / package["inf"]
+        payload = hashlib.sha256(source_inf.read_bytes())
+        for item in package["files"]:
+            artifact = artifacts[
+                (item["component"], item["arch"], item["artifact"])
+            ]
+            source = components_root / artifact["path"]
+            digest = sha256(source)
+            if artifact["sha256"] != digest:
+                raise RuntimeError(f"component artifact hash mismatch: {source}")
+            payload.update(digest.encode("ascii"))
+            result.append((f"{folder}/{item.get('as', item['artifact'])}", source))
+        # LiberNT's driver store is keyed by INF content. Without this line a
+        # rebuilt binary behind an unchanged INF would not be staged again.
+        stamped = source_inf.read_bytes().rstrip() + (
+            f"\r\n\r\n; payload-sha256: {payload.hexdigest()}\r\n".encode("ascii")
+        )
+        result.append((f"{folder}/{source_inf.name}", stamped))
+        result.append((f"{folder}/README.txt", readme(package, source_inf.name)))
+    return result
+
+
+def readme(package: dict[str, object], inf: str) -> bytes:
+    rundll = f"rundll32 setupapi.dll,InstallHinfSection DefaultInstall 128 {inf}"
+    lines = [
+        f"Driver: {package['id']}",
+        "Copy this folder to a path without spaces and open an elevated prompt in it.",
+        "",
+    ]
+    if package["install"] == "pnp":
+        lines += ["Install:", f"  pnputil /add-driver {inf} /install"]
+        if package["id"] != "ps4gpu":
+            lines += [
+                "Force the files to be replaced (same version, or no device present):",
+                "  " + rundll.replace(inf, f"%CD%\\{inf}"),
+            ]
+    else:
+        lines += ["Install:", "  " + rundll.replace(inf, f"%CD%\\{inf}")]
+    lines.append("")
+    if package.get("requires"):
+        lines.append("Install these first: " + ", ".join(package["requires"]))
+    lines.append("Reboot after installing.")
+    if package.get("boot_critical"):
+        lines.append(
+            "Boot-critical: keep the old .sys and a way to restore it offline."
+        )
+    return ("\r\n".join(lines) + "\r\n").encode("ascii")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -31,6 +109,11 @@ def main() -> int:
         "--output", type=Path, default=ROOT / "out/package"
     )
     parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--require-all-drivers",
+        action="store_true",
+        help="fail when any per-driver folder cannot be produced",
+    )
     args = parser.parse_args()
 
     components_root = args.components_root.resolve()
@@ -40,7 +123,7 @@ def main() -> int:
         parser.error(f"missing component manifest: {manifest_path}")
     source_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    operations: list[tuple[Path, Path, dict[str, object]]] = []
+    operations: list[tuple[Path | bytes, Path, dict[str, object]]] = []
     destinations: dict[str, str] = {}
     files: list[dict[str, object]] = []
     for component in source_manifest["components"]:
@@ -85,6 +168,20 @@ def main() -> int:
             }
             files.append(record)
             operations.append((source_inf, destination_relative, record))
+
+    for key, source in driver_packages(
+        components_root,
+        source_manifest["components"],
+        args.require_all_drivers,
+    ):
+        digest = (
+            hashlib.sha256(source).hexdigest()
+            if isinstance(source, bytes)
+            else sha256(source)
+        )
+        record = {"path": key, "sha256": digest}
+        files.append(record)
+        operations.append((source, Path(key), record))
 
     package_manifest = {
         "format": 1,
@@ -142,7 +239,10 @@ def main() -> int:
     for source, destination_relative, _record in operations:
         destination = output / destination_relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        if isinstance(source, bytes):
+            destination.write_bytes(source)
+        else:
+            shutil.copy2(source, destination)
     (output / "manifest.json").write_text(
         json.dumps(package_manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",

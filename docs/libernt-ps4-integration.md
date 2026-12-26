@@ -105,6 +105,16 @@ Replacement system modules are source-owned here under `drivers/platform`,
 the WDDM folders in `drivers/gpu`. Their origin is recorded in
 `drivers/ORIGIN.tsv`.
 
+## Installing one driver
+
+`package-ps4-components.py` also writes one folder per driver under
+`out/package/Drivers/<id>/` with the INF, its binaries and a `README.txt`
+naming the command and the drivers to install first. PnP drivers use
+`pnputil /add-driver <inf> /install`. The StorPort, USBPort, DXGMMS2 and
+DXGKRNL libraries have no devices and use `DefaultInstall` through
+`rundll32 setupapi.dll,InstallHinfSection`. Reboot after installing. Firmware
+is not included. Installation on a console has not been tested.
+
 ## Residual shared-system patch
 
 HAL and NTOS contracts remain in the residual patch because they cannot be
