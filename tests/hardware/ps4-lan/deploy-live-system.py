@@ -18,6 +18,14 @@ OFFLINE_SPEC = importlib.util.spec_from_file_location(
     "deploy_system", HERE / "deploy-system.py")
 OFFLINE = importlib.util.module_from_spec(OFFLINE_SPEC)
 OFFLINE_SPEC.loader.exec_module(OFFLINE)
+COMPONENTS = json.loads(
+    (HERE.parents[2] / "package/components.json").read_text(encoding="utf-8"))
+# winload loads these before any registry or pending-rename trick can apply.
+BOOT_START_FILES = {
+    "windows/system32/drivers/" + str(item["artifact"]).lower()
+    for package in COMPONENTS["driver_packages"] if package.get("boot_critical")
+    for item in package["files"]
+}
 
 
 def require(condition, message):
@@ -57,6 +65,12 @@ def normalize_service_image_path(path):
     elif lower.startswith("system32\\"):
         path = "C:\\Windows\\" + path
     return path
+
+
+def nt_image_path(path):
+    """The kernel prepends \\SystemRoot\\ to an ImagePath without a leading backslash."""
+    require(re.match(r"^[A-Za-z]:\\", path), f"Not a Windows absolute path: {path}")
+    return "\\??\\" + path
 
 
 class LiveDeployment:
@@ -341,11 +355,12 @@ class LiveDeployment:
                     "windows/system32/ntoskrnl.exe",
                     "windows/system32/ntkrnlpa.exe",
                     "windows/system32/ntkrnlmp.exe",
-                    "windows/system32/hal.dll"):
+                    "windows/system32/hal.dll") or path in BOOT_START_FILES:
                 boot_critical.add(path)
         require(not boot_critical,
                 "Single warmboot cannot activate boot-critical files; "
-                "use the offline deployment procedure: "
+                "use the offline deployment procedure (tools/ps4nt.py "
+                "deploy-drivers): "
                 + ", ".join(sorted(boot_critical)))
 
     def prepare_shadow_services(self, pairs):
@@ -358,7 +373,7 @@ class LiveDeployment:
             key = rf"HKLM\SYSTEM\CurrentControlSet\Services\{stem}"
             command = (
                 f'reg add "{key}" /v ImagePath /t {state["type"]} '
-                f"/d {quote_cmd(source)} /f /reg:64")
+                f"/d {quote_cmd(nt_image_path(source))} /f /reg:64")
             self.remote_cmd(command)
             self.shadowed_services.append(stem)
 

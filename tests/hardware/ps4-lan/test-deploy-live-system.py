@@ -158,7 +158,8 @@ class LiveDeploymentTest(unittest.TestCase):
             deployment.activate(reboot=True)
             self.assertEqual(warmboot_calls, [True])
             self.assertTrue(any(
-                r"LiberNTLiveDeploy-" in command and "ps4gpu" in command
+                command.startswith("reg add")
+                and r'/d "\??\C:\PS4-Tests\LiberNTLiveDeploy-' in command
                 for command in commands))
             self.assertTrue(any(
                 r"\SystemRoot\system32\drivers\ps4gpu.sys" in command
@@ -178,6 +179,19 @@ class LiveDeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(
                     ValueError, "boot-critical|offline deployment"):
                 deployment.activate(reboot=True)
+
+    def test_activate_reboot_blocks_boot_start_drivers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recovery = Path(directory) / "recovery"
+            recovery.mkdir()
+            deployment = self.deployment(recovery)
+            for name in ("pci.sys", "storport.sys", "usbstor.sys"):
+                deployment.check_recovery = lambda: {"files": [
+                    {"volume": "ssd", "path": "Windows/System32/drivers/" + name,
+                     "before": "1" * 64, "after": "2" * 64},
+                ]}
+                with self.assertRaisesRegex(ValueError, name):
+                    deployment.activate(reboot=True)
 
     def test_rollback_reboots_once_and_restores_shadow_service(self):
         manifest = {"files": [
