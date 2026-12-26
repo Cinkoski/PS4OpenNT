@@ -4931,6 +4931,119 @@ Ps4WddmEmitDsv(
     return TRUE;
 }
 
+/* PA_CL_VS_OUT_CNTL and SPI_SHADER_POS_FORMAT of the hardware vertex stage.
+ * GFX7 position exports are consecutive: POS0, the misc vector of a GS copy
+ * shader that writes a layer, then each live distance vector. */
+static VOID
+Ps4WddmPositionExports(
+    _In_ ULONG DistanceMasks,
+    _In_ BOOLEAN MiscVector,
+    _In_ BOOLEAN UseLayer,
+    _Out_ PULONG VsOutCntl,
+    _Out_ PULONG PosFormat)
+{
+    ULONG DistanceSlots = (DistanceMasks | (DistanceMasks >> 8)) & 0xFFUL;
+    ULONG Shift = 0UL;
+
+    *VsOutCntl = DistanceMasks;
+    *PosFormat = CIK_SPI_SHADER_4COMP;
+    if (MiscVector)
+    {
+        *VsOutCntl |= (1UL << 21) | (1UL << 24); /* VS_OUT_MISC_VEC_ENA, MISC_SIDE_BUS_ENA */
+        if (UseLayer)
+            *VsOutCntl |= 1UL << 18; /* USE_VTX_RENDER_TARGET_INDX */
+        *PosFormat |= CIK_SPI_SHADER_4COMP << (Shift += 4UL);
+    }
+    if (DistanceSlots != 0UL)
+    {
+        *VsOutCntl |= 1UL << 22; /* VS_OUT_CCDIST0_VEC_ENA */
+        *PosFormat |= CIK_SPI_SHADER_4COMP << (Shift += 4UL);
+        if (DistanceSlots & 0xF0UL)
+        {
+            *VsOutCntl |= 1UL << 23; /* VS_OUT_CCDIST1_VEC_ENA */
+            *PosFormat |= CIK_SPI_SHADER_4COMP << (Shift + 4UL);
+        }
+    }
+}
+
+/* Replaces the position export state of the common context for a copy shader
+ * that exports the misc vector. */
+static VOID
+Ps4WddmEmitGsOutputState(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG DistanceMasks)
+{
+    ULONG VsOutCntl, PosFormat;
+
+    /* Without a second slice, D3D11 sends every layer index to the first one. */
+    Ps4WddmPositionExports(DistanceMasks, TRUE, Ps4WddmLayers(Cmd) > 1UL, &VsOutCntl, &PosFormat);
+    Ps4IbSetContextReg(Ib, mmPA_CL_VS_OUT_CNTL, VsOutCntl);
+    Ps4IbSetContextReg(Ib, mmSPI_SHADER_POS_FORMAT, PosFormat);
+}
+
+static BOOLEAN
+Ps4WddmEmitColorLayers(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ ULONG Slot,
+    _In_ ULONG Format,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG PitchBytes,
+    _In_ ULONG Layers)
+{
+    PS4_WDDM_CB_FMT CbFmt;
+    ULONG PitchTileMax, SliceTileMax;
+
+    /* The slice register counts 64-pixel tiles and must describe the exact
+     * distance between slices; linear general has no array support to rely on. */
+    if (!Ps4WddmMapCbFormat(Format, &CbFmt) ||
+        !Ps4WddmSurfaceTiles(Width, Height, PitchBytes, CbFmt.Bpp, FALSE, &PitchTileMax, &SliceTileMax) ||
+        ((PitchBytes / CbFmt.Bpp) & 63UL) != 0UL ||
+        (Ps4WddmLayerBytes(PitchBytes, Height, FALSE) & 255ULL) != 0ULL)
+        return FALSE;
+    Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_SLICE + Slot * PS4_CB_COLOR_REG_STRIDE, 2UL);
+    Ps4IbWrite(Ib, SliceTileMax);
+    Ps4IbWrite(Ib, (Layers - 1UL) << 13); /* CB_COLORn_VIEW: SLICE_START 0, SLICE_MAX */
+    return TRUE;
+}
+
+/* Widens the views of all bound targets from slice 0 to the layers of the draw. */
+static BOOLEAN
+Ps4WddmEmitLayeredViews(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ BOOLEAN DsvActive)
+{
+    ULONG Layers = Ps4WddmLayers(Cmd);
+    ULONG Slot;
+
+    if (Layers == 1UL)
+        return TRUE;
+    if (Addrs->Rtv != 0ULL &&
+        !Ps4WddmEmitColorLayers(Ib, 0UL, Cmd->RtvFormat, Cmd->RtvWidth, Cmd->RtvHeight,
+                                Cmd->RtvPitchBytes, Layers))
+        return FALSE;
+    for (Slot = 1UL; Addrs->Mrt != NULL && Slot < PS4GPU_MRT_MAX_TARGETS; ++Slot)
+    {
+        const PS4GPU_MRT_TARGET *Rtv = &Addrs->Mrt->Rtvs[Slot - 1UL];
+
+        if (Rtv->Address != 0ULL &&
+            !Ps4WddmEmitColorLayers(Ib, Slot, Rtv->Format, Rtv->Width, Rtv->Height,
+                                    Rtv->PitchBytes, Layers))
+            return FALSE;
+    }
+    if (DsvActive)
+    {
+        if (Ps4WddmDsvHasStencil(Cmd->DsvFormat) ||
+            (Ps4WddmLayerBytes(Cmd->DsvPitchBytes, Cmd->DsvHeight, TRUE) & 255ULL) != 0ULL)
+            return FALSE;
+        Ps4IbSetContextReg(Ib, mmDB_RENDER_CONTROL + 2UL, (Layers - 1UL) << 13); /* DB_DEPTH_VIEW */
+    }
+    return TRUE;
+}
+
 static VOID
 Ps4WddmDisableDsv(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -4977,9 +5090,8 @@ Ps4WddmEmitCommonContext(
 {
     ULONG FullScissorBr = ((TargetHeight & 0x7FFFUL) << 16) | (TargetWidth & 0x7FFFUL);
     ULONG SampleMask = NoSamples ? 0UL : 0xFFFFFFFFUL;
-    ULONG DistanceSlots = (VsDistanceMasks | (VsDistanceMasks >> 8)) & 0xFFUL;
-    ULONG VsOutCntl = VsDistanceMasks;
-    ULONG PosFormat = CIK_SPI_SHADER_4COMP;
+    ULONG VsOutCntl;
+    ULONG PosFormat;
     ULONG RasterCfg = 0x2A00161AUL;
     ULONG RasterCfg1 = (Gfx3d->Gmc->PciDeviceId == PS4_PCI_DEV_GLADIUS) ?
         0x0000002EUL : 0x00000000UL;
@@ -5057,17 +5169,7 @@ Ps4WddmEmitCommonContext(
     Ps4IbWrite(Ib, SuScModeCntl);
     Ps4IbWrite(Ib, 0x0000043FUL); /* PA_CL_VTE_CNTL: XYZ scale+offset + VTX_W0_FMT */
 
-    /* GFX7 position exports are consecutive: POS0, then each live distance vector. */
-    if (DistanceSlots != 0UL)
-    {
-        VsOutCntl |= 1UL << 22; /* VS_OUT_CCDIST0_VEC_ENA */
-        PosFormat |= CIK_SPI_SHADER_4COMP << 4;
-        if (DistanceSlots & 0xF0UL)
-        {
-            VsOutCntl |= 1UL << 23; /* VS_OUT_CCDIST1_VEC_ENA */
-            PosFormat |= CIK_SPI_SHADER_4COMP << 8;
-        }
-    }
+    Ps4WddmPositionExports(VsDistanceMasks, FALSE, FALSE, &VsOutCntl, &PosFormat);
     Ps4IbSetContextReg(Ib, mmPA_CL_VS_OUT_CNTL, VsOutCntl);
 
     Ps4IbSetContextRegSeq(Ib, mmPA_SC_MODE_CNTL_0, 2UL);
@@ -8549,6 +8651,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                                          PrimitiveId,
                                          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) != 0UL,
                                          Addrs->ProbeTessTri != NULL || Addrs->ProbeAdvanced != NULL);
+                if (PointGs && Cmd->PointGs.OutputFlags != 0U)
+                    Ps4WddmEmitGsOutputState(&Ib, Cmd, VsDistanceMasks);
                 if (Cmd->Topology == PS4_3D_TOPO_POINTLIST ||
                     (PointGs && Cmd->PointGs.OutputPrimitive == 0UL) ||
                     (GsSo && Cmd->GsSo.GeometryPresent &&
@@ -8649,6 +8753,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             {
                 Ps4WddmDisableDsv(&Ib, DbShaderCntl);
             }
+            if (!Ps4WddmEmitLayeredViews(&Ib, Cmd, Addrs, DsvActive))
+                return STATUS_INVALID_PARAMETER;
             if (Addrs->ProbeMsaa && !HasRtv &&
                 !Ps4Gfx7EmitMsaaRasterState(&Ib, Addrs->ProbeMsaa->Samples, Addrs->ProbeMsaa->Mask,
                                           Addrs->ProbeMsaa->PerSample, Addrs->ProbeMsaa->Center,

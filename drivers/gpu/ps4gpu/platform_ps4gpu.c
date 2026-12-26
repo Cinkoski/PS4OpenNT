@@ -7345,18 +7345,25 @@ Ps4Compute3dPatchSpan(
             return TRUE;
         }
         if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
-            return Ps4Gfx3dMrtColorSpan(Cmd->RtvFormat, Cmd->RtvWidth, Cmd->RtvHeight,
-                                        Cmd->RtvPitchBytes, OutSpan);
-        return Ps4SafeMulU64((ULONGLONG)Cmd->RtvPitchBytes,
-                             (ULONGLONG)Cmd->RtvHeight,
-                             OutSpan);
+        {
+            if (!Ps4Gfx3dMrtColorSpan(Cmd->RtvFormat, Cmd->RtvWidth, Cmd->RtvHeight,
+                                      Cmd->RtvPitchBytes, OutSpan))
+                return FALSE;
+        }
+        else if (!Ps4SafeMulU64((ULONGLONG)Cmd->RtvPitchBytes,
+                                (ULONGLONG)Cmd->RtvHeight,
+                                OutSpan))
+            return FALSE;
+        return Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Cmd->RtvPitchBytes, Cmd->RtvHeight, FALSE),
+                                  OutSpan) != 0;
     }
 
     if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
     {
         const PS4_3D_RTV_BINDING *Rtv = Ps4MrtPatchTarget(Cmd, RecordOffset);
         if (Rtv != NULL)
-            return Ps4Gfx3dMrtColorSpan(Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, OutSpan);
+            return Ps4Gfx3dMrtColorSpan(Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, OutSpan) &&
+                   Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Rtv->PitchBytes, Rtv->Height, FALSE), OutSpan);
     }
 
     if (Ps4IsCsCounterPatchSlot(Cmd, RecordOffset))
@@ -7401,7 +7408,7 @@ Ps4Compute3dPatchSpan(
         }
 
         *OutSpan = ZBytes;
-        return TRUE;
+        return Ps4WddmLayeredSpan(Cmd, ZBytes, OutSpan) != 0;
     }
 
     if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress))
