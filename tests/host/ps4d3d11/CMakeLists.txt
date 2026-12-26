@@ -115,6 +115,34 @@ target_include_directories(ps4d3d11_stage_bindings_test PRIVATE "${REACTOS_HOST_
 target_compile_features(ps4d3d11_stage_bindings_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.stage_bindings COMMAND ps4d3d11_stage_bindings_test)
 
+add_executable(ps4d3d11_fl11_policy_test fl11-policy-test.c)
+target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+target_compile_features(ps4d3d11_fl11_policy_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.fl11_policy COMMAND ps4d3d11_fl11_policy_test)
+
+foreach(entry Ps4GetCaps Ps4QueryUmdPrivateInfo)
+    string(REGEX MATCH "\nstatic (VOID|HRESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    if(NOT signature)
+        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
+    endif()
+    string(FIND "${umd}" "${signature}" start)
+    string(SUBSTRING "${umd}" ${start} -1 body)
+    string(FIND "${body}" "\n}\n" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "Could not find the end of ${entry}")
+    endif()
+    math(EXPR length "${end} + 2")
+    string(SUBSTRING "${body}" 0 ${length} ${entry})
+endforeach()
+configure_file(fl11-capability-test.c.in fl11-capability-test.c @ONLY)
+add_executable(ps4d3d11_fl11_capability_test
+    "${CMAKE_CURRENT_BINARY_DIR}/fl11-capability-test.c")
+target_include_directories(ps4d3d11_fl11_capability_test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+target_compile_features(ps4d3d11_fl11_capability_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.fl11_capability COMMAND ps4d3d11_fl11_capability_test)
+
 add_executable(ps4d3d11_bc_array_layout_test bc-array-layout-test.c)
 target_include_directories(ps4d3d11_bc_array_layout_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_bc_array_layout_test PRIVATE c_std_99)

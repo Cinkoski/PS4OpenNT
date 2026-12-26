@@ -505,6 +505,12 @@ SoftGpuPlatformFillNodeMetadata(
     _In_ ULONG NodeOrdinal,
     _Out_ DXGKARG_GETNODEMETADATA *GetNodeMetadata);
 
+/* The output buffer is already zeroed. */
+VOID
+SoftGpuPlatformFillUmdPrivateData(
+    _Inout_updates_bytes_(Size) PVOID Data,
+    _In_ ULONG Size);
+
 ULONG
 SoftGpuPlatformDmaBufferPrivateDataSize(VOID);
 
