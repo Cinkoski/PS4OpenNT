@@ -944,6 +944,9 @@ typedef struct _PS4_3D_SHADER_BINDING
     };
 } PS4_3D_SHADER_BINDING;
 
+#define PS4_3D_GS_WRITES_LAYER      1U
+#define PS4_3D_MAX_LAYERS           2048UL
+
 typedef struct _PS4_3D_POINT_GS_DRAW
 {
     PS4_3D_SHADER_BINDING Gs;
@@ -956,6 +959,8 @@ typedef struct _PS4_3D_POINT_GS_DRAW
     ULONG OutputPrimitive;
     ULONG InputVertices;
     ULONG Instances;
+    ULONG OutputFlags : 16; /* PS4_3D_GS_WRITES_*: the copy shader exports the misc vector. */
+    ULONG Layers : 16;      /* Slices of every bound target from its address; 0 means one. */
 } PS4_3D_POINT_GS_DRAW;
 
 typedef struct _PS4_3D_TESS_TRI_DRAW
@@ -1359,6 +1364,39 @@ Ps4WddmPointGsInstances(const PS4_WDDM_3D_CMD *Cmd)
         ? 1UL : (Cmd->PointGs.Instances ? Cmd->PointGs.Instances : 1UL);
 }
 
+/* Target slices the geometry shader can select; 1 for every other record. */
+static __inline ULONG
+Ps4WddmLayers(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
+           (Cmd->PointGs.OutputFlags & PS4_3D_GS_WRITES_LAYER) != 0U &&
+           Cmd->PointGs.Layers > 1U ? Cmd->PointGs.Layers : 1UL;
+}
+
+/* Bytes from one slice to the next. CB and DB derive the same distance from
+ * their slice registers, so the UMD layout may not add any padding. */
+static __inline ULONGLONG
+Ps4WddmLayerBytes(ULONG PitchBytes, ULONG Height, int Depth)
+{
+    ULONGLONG Rows = Depth ? ((ULONGLONG)Height + 7ULL) & ~7ULL : (ULONGLONG)Height;
+    return (ULONGLONG)PitchBytes * Rows;
+}
+
+/* Extends the span of the first slice to all layers of the draw. */
+static __inline int
+Ps4WddmLayeredSpan(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG LayerBytes, ULONGLONG *Span)
+{
+    ULONG Layers = Ps4WddmLayers(Cmd);
+
+    if (Layers == 1UL)
+        return 1;
+    if (Layers > PS4_3D_MAX_LAYERS || LayerBytes == 0ULL || (LayerBytes & 255ULL) != 0ULL ||
+        LayerBytes > (1ULL << 40) || *Span > LayerBytes)
+        return 0;
+    *Span += LayerBytes * (Layers - 1UL);
+    return 1;
+}
+
 static __inline int
 Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
                             int PointGsQualified, int GeometryGsQualified)
@@ -1388,6 +1426,13 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         Cmd->PointGs.GsCopyVs.CodeAddress == 0ULL ||
         Cmd->PointGs.GsCopyVs.CodeSizeBytes == 0UL ||
         Cmd->PointGs.OutputPrimitive > 2UL ||
+        (Cmd->PointGs.OutputFlags & ~PS4_3D_GS_WRITES_LAYER) != 0U ||
+        Cmd->PointGs.Layers > PS4_3D_MAX_LAYERS ||
+        (Cmd->PointGs.Layers > 1U &&
+         ((Cmd->PointGs.OutputFlags & PS4_3D_GS_WRITES_LAYER) == 0U ||
+          PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) || PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ||
+          /* One DB slice size cannot step over a stencil plane between Z slices. */
+          (Cmd->DsvAddress != 0ULL && Ps4WddmDsvHasStencil(Cmd->DsvFormat)))) ||
         Ps4WddmPointGsInstances(Cmd) > 32UL ||
         Cmd->PointGs.RingAddress == 0ULL ||
         !(InputVertices = Ps4WddmPointGsInputVertices(Cmd)) ||

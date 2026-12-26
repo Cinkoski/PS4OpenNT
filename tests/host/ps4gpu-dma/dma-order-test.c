@@ -1994,6 +1994,85 @@ static void TestGeometryMrtRecord(void)
     CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
 }
 
+static ULONG ReadPm4Register(const PS4_IB_BUILDER *Ib, ULONG Opcode, ULONG Register);
+
+static void TestLayeredGeometryDraw(void)
+{
+    PS4_WDDM_3D_CMD cmd = {.Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT |
+                                      PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS,
+                           .Op = PS4_3D_OP_DRAW};
+    PS4_3D_MRT_DRAW *mrt = Ps4WddmMrtMutable(&cmd);
+    PS4_WDDM_3D_ADDRS addrs = {0};
+    PS4_WDDM_3D_MRT translated;
+    ULONG words[64], cntl, format;
+    PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
+    ULONGLONG span;
+
+    /* Position exports: POS0, misc vector, clip/cull distances. */
+    Ps4WddmPositionExports(0, FALSE, FALSE, &cntl, &format);
+    CHECK(cntl == 0 && format == 4);
+    Ps4WddmPositionExports(0x0103, FALSE, FALSE, &cntl, &format);
+    CHECK(cntl == (0x0103 | (1u << 22)) && format == 0x44);
+    Ps4WddmPositionExports(0x00ff, FALSE, FALSE, &cntl, &format);
+    CHECK(cntl == (0xff | (3u << 22)) && format == 0x444);
+    Ps4WddmPositionExports(0x00ff, TRUE, TRUE, &cntl, &format);
+    CHECK(cntl == (0xff | (1u << 18) | (0xfu << 21)) && format == 0x4444);
+
+    CHECK(Ps4WddmLayers(&cmd) == 1);
+    cmd.PointGs.Layers = 6;
+    CHECK(Ps4WddmLayers(&cmd) == 1); /* No layer output: only slice 0 is reachable. */
+    cmd.PointGs.OutputFlags = PS4_3D_GS_WRITES_LAYER;
+    CHECK(Ps4WddmLayers(&cmd) == 6);
+
+    /* 64x64 RGBA8 slices, 256-byte pitch. */
+    CHECK(Ps4WddmLayerBytes(256, 61, FALSE) == 256 * 61 && Ps4WddmLayerBytes(256, 61, TRUE) == 256 * 64);
+    span = 0x4000;
+    CHECK(Ps4WddmLayeredSpan(&cmd, 0x4000, &span) && span == 6 * 0x4000);
+    span = 0x4000;
+    CHECK(!Ps4WddmLayeredSpan(&cmd, 0x3f00, &span) && !Ps4WddmLayeredSpan(&cmd, 0x4080, &span) &&
+          !Ps4WddmLayeredSpan(&cmd, 0, &span) && !Ps4WddmLayeredSpan(&cmd, 1ULL << 41, &span));
+    cmd.PointGs.Layers = 1;
+    CHECK(Ps4WddmLayeredSpan(&cmd, 0, &span) && span == 0x4000);
+    cmd.PointGs.Layers = 6;
+
+    /* The MRT translation covers all layers of a target, not only its first. */
+    cmd.Ps.CodeAddress = 0x10000;
+    mrt->ExportMask = 2;
+    mrt->Rtvs[0] = (PS4_3D_RTV_BINDING){.Address = 0x10000, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
+        .Width = 64, .Height = 16, .PitchBytes = 256, .ColorWriteMask = 15};
+    cmd.PointGs.Layers = 5; /* One 4 KiB slice past the end of the fixture mapping. */
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    cmd.PointGs.Layers = 4;
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    cmd.PointGs.Layers = 6;
+
+    addrs.Rtv = 0x100000;
+    cmd.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    cmd.RtvWidth = cmd.RtvHeight = 61;
+    cmd.RtvPitchBytes = 256;
+    cmd.DsvFormat = PS4_3D_FMT_D32_FLOAT;
+    cmd.DsvWidth = cmd.DsvHeight = 61;
+    cmd.DsvPitchBytes = 256;
+    CHECK(Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, TRUE) && !ib.Overflow);
+    /* 61 exact rows: the slice register is the array stride, not a padded height. */
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x31A) == 60 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x31B) == 5u << 13 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x329) == 15 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x32A) == 5u << 13 &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x02) == 5u << 13);
+    ib.Pos = 0;
+    Ps4WddmEmitGsOutputState(&ib, &cmd, 0);
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x207) == ((1u << 18) | (1u << 21) | (1u << 24)) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x1C3) == 0x44);
+    cmd.DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    CHECK(!Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, TRUE));
+    cmd.PointGs.Layers = 1;
+    ib.Pos = 0;
+    CHECK(Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, TRUE) && ib.Pos == 0);
+    Ps4WddmEmitGsOutputState(&ib, &cmd, 0);
+    CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x207) == ((1u << 21) | (1u << 24)));
+}
+
 static void TestExtendedVertexBindings(void)
 {
     PS4_WDDM_3D_CMD cmd = {
@@ -5265,6 +5344,23 @@ static void TestV11PointGs(void)
     cmd.PointGs.OutputPrimitive = 0;
     cmd.DsvAddress = 0x200000ULL;
     CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.Layers = 2;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.OutputFlags = PS4_3D_GS_WRITES_LAYER;
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.Layers = PS4_3D_MAX_LAYERS + 1;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.Layers = 2;
+    cmd.DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.DsvFormat = PS4_3D_FMT_D32_FLOAT;
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.Version &= ~PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+    cmd.PointGs.OutputFlags = 0x8000;
+    cmd.PointGs.Layers = 0;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.PointGs.OutputFlags = 0;
     cmd.DsvAddress = 0ULL;
     /* The pixel side is independent of the geometry stages: depth export,
      * occlusion counting, predication, no color target and no pixel shader. */
@@ -6365,6 +6461,7 @@ int main(void)
     TestVolumeMipLayout();
     TestMrtDraw();
     TestGeometryMrtRecord();
+    TestLayeredGeometryDraw();
     TestExtendedVertexBindings();
     TestSeparateVsSrvs();
     TestPixelUavTable();
