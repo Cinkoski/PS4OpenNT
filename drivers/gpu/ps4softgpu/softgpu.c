@@ -409,6 +409,11 @@ static const DXGK_DRIVERCAPS SOFTGPU_DRIVER_CAPS =
     .MaxQueuedFlipOnVSync = 1,
     .MaxOverlays                = SOFTGPU_MAX_OVERLAYS,
     .GammaRampCaps.Value        = 0,
+    /*
+     * Every submission names a context. WDDM also requires this bit whenever
+     * PreemptionAware or CancelCommandAware is set.
+     */
+    .SchedulingCaps.MultiEngineAware = 1,
     .SchedulingCaps.VSyncPowerSaveAware = 1,
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
     .SchedulingCaps.PreemptionAware = 1,
