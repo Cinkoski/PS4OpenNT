@@ -9114,6 +9114,36 @@ Ps4ViewLayers(
     return min(Layers, PS4_3D_MAX_LAYERS);
 }
 
+/* Pixels a viewport slot can cover; empty for a slot without viewport or scissor. */
+static VOID
+Ps4ViewportScissor(
+    const PS4_D3D11_DEVICE *Dev,
+    BOOL ScissorEnable,
+    UINT Slot,
+    LONG FullWidth,
+    LONG FullHeight,
+    D3D10_DDI_RECT *Rect)
+{
+    const D3D10_DDI_VIEWPORT *Vp = &Dev->Viewports[Slot];
+
+    ZeroMemory(Rect, sizeof(*Rect));
+    /* No viewport covers no pixels, even when scissoring is disabled. */
+    if (Slot >= Dev->NumViewports || (ScissorEnable && Slot >= Dev->NumScissors))
+        return;
+    if (ScissorEnable)
+        *Rect = Dev->ScissorRects[Slot];
+    else
+    {
+        Rect->right = FullWidth;
+        Rect->bottom = FullHeight;
+    }
+    /* D3D11.3 spec §15.7: floor each viewport edge, not its origin and size. */
+    Rect->left = max(Rect->left, (LONG)max(0.0f, Vp->TopLeftX));
+    Rect->top = max(Rect->top, (LONG)max(0.0f, Vp->TopLeftY));
+    Rect->right = min(Rect->right, (LONG)max(0.0f, Vp->TopLeftX + Vp->Width));
+    Rect->bottom = min(Rect->bottom, (LONG)max(0.0f, Vp->TopLeftY + Vp->Height));
+}
+
 static VOID
 Ps4EmitDraw(
     PS4_D3D11_DEVICE *Dev,
@@ -9172,6 +9202,8 @@ Ps4EmitDraw(
     UINT TargetW = 0, TargetH = 0;
     UINT ActiveSoTargets = 0;
     UINT Layers = 1;
+    BOOL ViewportArray = FALSE;
+    D3D10_DDI_RECT Scissor;
     UINT i;
     HRESULT Hr;
 
@@ -9545,11 +9577,23 @@ Ps4EmitDraw(
         (!Ps4WddmGeometryGsTopologyValid(
              Dev->Gs->PointGsLayout.InputVertices, Topology) ||
          PsUavMask || SeparateSrvs ||
-         (Dev->Gs->PointGsLayout.OutputFlags & ~PS4_GCN_GS_WRITES_LAYER) ||
          !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
+    }
+    if (PointGs && !GsSo && (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT))
+    {
+        /* The record stores viewports 1..15 in place of vertex buffers 4..31. */
+        ViewportArray = TRUE;
+        for (i = PS4_3D_MAX_VBS; i < PS4_3D_MAX_WDDM_VBS; ++i)
+        {
+            if (Streams[i].Resource != NULL)
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+        }
     }
     if (PointGs && !NoAttachments &&
         (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
@@ -9988,44 +10032,14 @@ Ps4EmitDraw(
         Cmd->ViewportMaxDepth = 1.0f;
     }
 
-    /* No viewport covers no pixels, even when scissoring is disabled. */
-    if (Dev->NumViewports == 0 || (Rs->ScissorEnable && Dev->NumScissors == 0))
-    {
-        Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
-        Cmd->ScissorLeft = 0;
-        Cmd->ScissorTop = 0;
-        Cmd->ScissorRight = 0;
-        Cmd->ScissorBottom = 0;
-    }
-    else if (Rs->ScissorEnable)
-    {
-        Cmd->ScissorLeft = Dev->ScissorRects[0].left;
-        Cmd->ScissorTop = Dev->ScissorRects[0].top;
-        Cmd->ScissorRight = Dev->ScissorRects[0].right;
-        Cmd->ScissorBottom = Dev->ScissorRects[0].bottom;
-    }
-    else
-    {
-        Cmd->ScissorLeft = 0;
-        Cmd->ScissorTop = 0;
-        Cmd->ScissorRight = NoAttachments ? INT_MAX : (LONG)TargetW;
-        Cmd->ScissorBottom = NoAttachments ? INT_MAX : (LONG)TargetH;
-    }
-
-    if (Dev->NumViewports > 0)
-    {
-        /* D3D11.3 spec §15.7: floor each viewport edge, not its origin and size. */
-        const LONG Left = (LONG)max(0.0f, Cmd->ViewportX);
-        const LONG Top = (LONG)max(0.0f, Cmd->ViewportY);
-        const LONG Right = (LONG)max(0.0f, Cmd->ViewportX + Cmd->ViewportWidth);
-        const LONG Bottom = (LONG)max(0.0f, Cmd->ViewportY + Cmd->ViewportHeight);
-
-        Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
-        Cmd->ScissorLeft = max(Cmd->ScissorLeft, Left);
-        Cmd->ScissorTop = max(Cmd->ScissorTop, Top);
-        Cmd->ScissorRight = min(Cmd->ScissorRight, Right);
-        Cmd->ScissorBottom = min(Cmd->ScissorBottom, Bottom);
-    }
+    Ps4ViewportScissor(Dev, Rs->ScissorEnable, 0,
+                       NoAttachments ? INT_MAX : (LONG)TargetW,
+                       NoAttachments ? INT_MAX : (LONG)TargetH, &Scissor);
+    Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
+    Cmd->ScissorLeft = Scissor.left;
+    Cmd->ScissorTop = Scissor.top;
+    Cmd->ScissorRight = Scissor.right;
+    Cmd->ScissorBottom = Scissor.bottom;
 
     /* Rasterizer / Blend / Depth-Stencil State */
     Cmd->CullMode = Rs->CullMode;
@@ -10119,6 +10133,31 @@ Ps4EmitDraw(
         if (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER)
             Cmd->PointGs.OutputFlags |= PS4_3D_GS_WRITES_LAYER;
         Cmd->PointGs.Layers = Layers;
+        if (ViewportArray)
+        {
+            Cmd->PointGs.OutputFlags |= PS4_3D_GS_WRITES_VIEWPORT;
+            for (i = 1; i < min(Dev->NumViewports, PS4_3D_MAX_VIEWPORTS); ++i)
+            {
+                const D3D10_DDI_VIEWPORT *Vp = &Dev->Viewports[i];
+                PS4_3D_VIEWPORT *Out = &Cmd->ExtraViewports[i - 1];
+
+                Out->X = Vp->TopLeftX;
+                Out->Y = Vp->TopLeftY;
+                Out->Width = Vp->Width;
+                Out->Height = Vp->Height;
+                Out->MinDepth = Vp->MinDepth;
+                Out->MaxDepth = Vp->MaxDepth;
+                Ps4ViewportScissor(Dev, Rs->ScissorEnable, i,
+                                   NoAttachments ? MAXSHORT : (LONG)TargetW,
+                                   NoAttachments ? MAXSHORT : (LONG)TargetH, &Scissor);
+                /* Slots left at zero cover no pixels. */
+                if (Scissor.left >= 0 && Scissor.top >= 0 &&
+                    Scissor.left < Scissor.right && Scissor.top < Scissor.bottom &&
+                    Scissor.left <= MAXSHORT && Scissor.top <= MAXSHORT)
+                    Ps4WddmSetGsScissor(Cmd, i, Scissor.left, Scissor.top,
+                                        min(Scissor.right, MAXSHORT), min(Scissor.bottom, MAXSHORT));
+            }
+        }
         Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_CODE_PATCH_OFFSET,
                         GsVar->hCodeAllocation, 0, FALSE);
         Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET,
