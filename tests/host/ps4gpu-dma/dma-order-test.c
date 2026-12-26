@@ -5188,6 +5188,30 @@ static void TestV11PointGs(void)
     addrs.PointGsRing = 0x800000ULL;
     CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, table));
     CHECK(ib.Pos != 0UL && table[PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG)] != 0UL);
+    CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0xC7) == PS4_GCN_RSRC3_CU_EN_ALL &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0x87) == PS4_GCN_RSRC3_CU_EN_ALL);
+    /* The vertex shader runs as ES with its own copy of the 16 user SGPRs. */
+    cmd.Vs.PgmRsrc1 = 0x2c0041UL;
+    cmd.DrawFlags |= PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDEXED;
+    cmd.BaseVertexLocation = 7;
+    cmd.StartInstanceLocation = 9;
+    cmd.Vbs[3].Stride = 28;
+    table[PS4_3D_VS_TBL_CB_OFFSET / sizeof(ULONG)] = 0x11UL;
+    table[PS4_3D_VS_TBL_VB_OFFSET / sizeof(ULONG) + 3] = 0x22UL;
+    ib.Pos = 0;
+    Ps4WddmEmitVertexStage(&ib, &cmd, &addrs, mmSPI_SHADER_PGM_LO_ES, 0x500000100ULL, table);
+    CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0xC8) == 0x10 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xCA) == 0x32c0041UL &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xCB) == 32 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xCC) == 0x100 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xCD) == 5 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xCE) == 0x11 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xD5) == 0x22 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xD6) == 7 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xD7) == 9 &&
+          ReadPm4Register(&ib, PM4_SET_SH_REG, 0xDB) == 28);
+    cmd.DrawFlags &= ~(PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDEXED);
+    cmd.StartInstanceLocation = 0;
     cmd.PointGs.OutputPrimitive = 3;
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
     cmd.PointGs.OutputPrimitive = 0;
