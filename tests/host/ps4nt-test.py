@@ -290,6 +290,15 @@ class DiskTest(unittest.TestCase):
             with self.assertRaisesRegex(ps4nt.Error, "truncated"):
                 ps4nt.image_layout(mbr(4096), image.stat().st_size)
 
+    def test_deploy_system_refuses_another_serial(self):
+        args = ps4nt.parse_args(["deploy-system", "--disk", "/dev/sdz", "--image", "x",
+                                 "--serial", "S2", "--dry-run"])
+        with mock.patch.object(ps4nt, "identify", return_value=(Path("/dev/sdz"), disk())), \
+                mock.patch.object(ps4nt, "deploy_image") as write, \
+                self.assertRaisesRegex(ps4nt.Error, "not S2"):
+            args.run(args, ps4nt.Runner(True))
+        write.assert_not_called()
+
     def test_write_grows_the_partition_and_keeps_the_signature(self):
         with tempfile.TemporaryDirectory() as directory:
             image, target = Path(directory) / "image", Path(directory) / "disk"

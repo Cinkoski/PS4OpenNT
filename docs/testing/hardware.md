@@ -64,10 +64,10 @@ After reconnecting, UART must show entry into the warmboot stub without a hardwa
 
 ## Media deployment
 
-`install-usb.py` writes a whole disk. Always begin with `--dry-run` and explicit target identity:
+`ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
 
 ```sh
-python3 install-usb.py /path/to/LiberNT-usb.img \
+sudo ./tools/ps4nt.py deploy-system --image /path/to/LiberNT-usb.img \
   --disk /dev/disk/by-id/<exact-device> \
   --serial <expected-serial> \
   --dry-run
