@@ -161,6 +161,17 @@ static void test_handles(void)
     CHECK_ST(g_bs.CloseProtocol(h, &gA, h, h2), EFI_SUCCESS);
     CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER | 0x20), EFI_SUCCESS);
     CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h2, h, BY_DRIVER), EFI_ACCESS_DENIED);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER | 0x20), EFI_ALREADY_STARTED);
+    CHECK_ST(g_bs.CloseProtocol(h, &gA, h, h2), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER), EFI_ALREADY_STARTED);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h2, h, BY_DRIVER), EFI_ACCESS_DENIED);
+    /* exclusive: the owner is no real driver, so it cannot be disconnected */
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h2, NULL, 0x20), EFI_ACCESS_DENIED);
+    CHECK_ST(g_bs.CloseProtocol(h, &gA, h, h2), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h2, NULL, 0x20), EFI_SUCCESS);
+    CHECK_ST(g_bs.CloseProtocol(h, &gA, h2, NULL), EFI_SUCCESS);
+    CHECK_ST(g_bs.OpenProtocol(h, &gA, &p, h, h2, BY_DRIVER | 0x20), EFI_SUCCESS);
     CHECK_ST(g_bs.OpenProtocolInformation(h, &gA, &info, &n), EFI_SUCCESS);
     CHECK(n == 1 && ((EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *)info)->OpenCount == 1);
     CHECK_ST(g_bs.FreePool(info), EFI_SUCCESS);
