@@ -1066,6 +1066,21 @@ typedef struct _PS4_3D_RTV_BINDING
 
 #define PS4_3D_MRT_VOLUME_MIPS     1UL
 
+/* A GS with this many user SGPRs reads a descriptor table through s[8:9]. */
+#define PS4_3D_GS_TABLE_USER_SGPRS  10U
+#define PS4_3D_GS_BINDING_UNUSED    0xFFU
+#define PS4_3D_GS_TBL_OFFSET        0xB00UL /* PS table layout; from the draw slot base. */
+
+/* Fills GS table slots from the VS and PS bindings of the same draw. CBs count
+ * VsCbs then PsCbs, samplers VsSamplers then PsSamplers, SRVs PsSrvs. */
+typedef struct _PS4_3D_GS_BINDING_MAP
+{
+    unsigned char Cbs[PS4_3D_MAX_PS_CBS];
+    unsigned char Samplers[PS4_3D_MAX_PS_SAMPLERS];
+    unsigned char Srvs[PS4_3D_MAX_PS_SRVS];
+    unsigned char Reserved[2];
+} PS4_3D_GS_BINDING_MAP;
+
 typedef struct _PS4_3D_MRT_DRAW
 {
     ULONG       ExportMask;     /* Logical RTV indices for shader exports */
@@ -1159,18 +1174,25 @@ typedef struct _PS4_WDDM_3D_CMD
         };
         ULONGLONG PredicateAddress; /* Read one normalized DWORD: 0 = skip, 1 = execute. */
     };
-    ULONG       SrcWidth;
-    ULONG       SrcHeight;
-    ULONG       DstWidth;
-    ULONG       DstHeight;
-    LONG        SrcX;
-    LONG        SrcY;
-    LONG        SrcRight;       /* Exclusive right for BLT_CONVERT stretch */
-    LONG        SrcBottom;      /* Exclusive bottom for BLT_CONVERT stretch */
-    LONG        DstX;
-    LONG        DstY;
-    LONG        DstRight;       /* Exclusive right for BLT_CONVERT stretch */
-    LONG        DstBottom;      /* Exclusive bottom for BLT_CONVERT stretch */
+    union
+    {
+        struct
+        {
+            ULONG SrcWidth;
+            ULONG SrcHeight;
+            ULONG DstWidth;
+            ULONG DstHeight;
+            LONG  SrcX;
+            LONG  SrcY;
+            LONG  SrcRight;     /* Exclusive right for BLT_CONVERT stretch */
+            LONG  SrcBottom;    /* Exclusive bottom for BLT_CONVERT stretch */
+            LONG  DstX;
+            LONG  DstY;
+            LONG  DstRight;     /* Exclusive right for BLT_CONVERT stretch */
+            LONG  DstBottom;    /* Exclusive bottom for BLT_CONVERT stretch */
+        };
+        PS4_3D_GS_BINDING_MAP GsBindings; /* DRAW with PS4_3D_GS_TABLE_USER_SGPRS. */
+    };
     union
     {
         ULONG   CopyWidth;      /* Pixels (COPY_2D) or Bytes (COPY_LINEAR) */
@@ -1442,6 +1464,44 @@ Ps4WddmLayeredSpan(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG LayerBytes, ULONGLONG *
 }
 
 static __inline int
+Ps4WddmGsUsesTable(const PS4_3D_POINT_GS_DRAW *Geometry)
+{
+    return ((Geometry->Gs.PgmRsrc2 >> 1) & 0x1FUL) == PS4_3D_GS_TABLE_USER_SGPRS;
+}
+
+static __inline int
+Ps4WddmDrawUsesGsTable(const PS4_WDDM_3D_CMD *Cmd)
+{
+    if (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd))
+        return Ps4WddmGsUsesTable(&Cmd->PointGs);
+    return PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && Cmd->GsSo.GeometryPresent &&
+           Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry);
+}
+
+static __inline int
+Ps4WddmValidGsBindings(const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_GS_BINDING_MAP *Map = &Cmd->GsBindings;
+    ULONG i;
+
+    if (Map->Reserved[0] != 0U || Map->Reserved[1] != 0U)
+        return 0;
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+        if (Map->Cbs[i] >= PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS &&
+            Map->Cbs[i] != PS4_3D_GS_BINDING_UNUSED)
+            return 0;
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+        if (Map->Samplers[i] >= 2U * PS4_3D_MAX_PS_SAMPLERS &&
+            Map->Samplers[i] != PS4_3D_GS_BINDING_UNUSED)
+            return 0;
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        if (Map->Srvs[i] >= PS4_3D_MAX_PS_SRVS &&
+            Map->Srvs[i] != PS4_3D_GS_BINDING_UNUSED)
+            return 0;
+    return 1;
+}
+
+static __inline int
 Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
                             int PointGsQualified, int GeometryGsQualified)
 {
@@ -1486,6 +1546,9 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         !(InputVertices = Ps4WddmPointGsInputVertices(Cmd)) ||
         (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS &&
          Cmd->PointGs.InputVertices > 1UL) ||
+        (Ps4WddmGsUsesTable(&Cmd->PointGs) &&
+         (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
+          !Ps4WddmValidGsBindings(Cmd))) ||
         !Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) ||
         !Ps4WddmGeometryGsRingSizes(InputVertices, Cmd->PointGs.EsItemDwords,
                                     Cmd->PointGs.GsVertexDwords,
@@ -1676,6 +1739,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
                Cmd->GsSo.Geometry.Gs.CodeSizeBytes != 0UL &&
                Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes != 0UL &&
                InputVertices != 0UL &&
+               (!Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry) || Ps4WddmValidGsBindings(Cmd)) &&
                Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) &&
                Ps4WddmGeometryGsRingSizes(InputVertices,
                    Cmd->GsSo.Geometry.EsItemDwords,

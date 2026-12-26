@@ -636,7 +636,8 @@ Ps4Gfx7BuildPointGsRings(ULONG ShaderEngines, ULONG EsItemDwords, ULONG GsVertex
                                        GsVertexDwords, MaxVerts, Base, Bytes, Rings);
 }
 
-/* Caller owns the resident ring backing and the ES descriptor table. */
+/* Caller owns the resident ring backing and the descriptor tables. GsTable is
+ * required exactly when the GS declares user SGPRs for it. */
 static __inline BOOLEAN
 Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                              const PS4_GFX7_STAGE *Gs, const PS4_GFX7_STAGE *CopyVs,
@@ -644,13 +645,15 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                              ULONG GsVertexDwords, ULONG MaxVerts, ULONG Instances,
                              ULONG OutputPrim,
                              ULONGLONG RingBase, ULONGLONG RingBytes,
-                             PULONG EsRingDescriptor)
+                             ULONGLONG GsTable, PULONG EsRingDescriptor)
 {
     PS4_GFX7_POINT_GS_RINGS Rings;
     ULONG i;
+    BOOLEAN UsesTable = ((Gs->Rsrc2 >> 1) & 0x1FUL) == PS4_3D_GS_TABLE_USER_SGPRS;
 
     if (!Ps4Gfx7StageAddressValid(Es) || !Ps4Gfx7StageAddressValid(Gs) ||
         !Ps4Gfx7StageAddressValid(CopyVs) || !EsRingDescriptor ||
+        UsesTable != (GsTable != 0ULL) || (GsTable & 15ULL) != 0ULL ||
         !Ps4Gfx7BuildGeometryGsRings(2UL, InputVertices, EsItemDwords,
                                      GsVertexDwords, MaxVerts, RingBase,
                                      RingBytes, &Rings) ||
@@ -659,11 +662,17 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                                  MaxVerts, Instances, OutputPrim))
         return FALSE;
 
-    Ps4IbSetShRegSeq(Ib, 0x2C8CUL, 8UL, FALSE); /* GS s[0:3] ESGS read; s[4:7] GSVS write. */
+    /* GS s[0:3] ESGS read; s[4:7] GSVS write; s[8:9] descriptor table. */
+    Ps4IbSetShRegSeq(Ib, 0x2C8CUL, UsesTable ? 10UL : 8UL, FALSE);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.EsGsRead[i]);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.GsVsWrite[i]);
+    if (UsesTable)
+    {
+        Ps4IbWrite(Ib, (ULONG)GsTable);
+        Ps4IbWrite(Ib, (ULONG)(GsTable >> 32));
+    }
     Ps4IbSetShRegSeq(Ib, 0x2C4CUL, 4UL, FALSE); /* Copy VS s[0:3] GSVS read. */
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.GsVsRead[i]);
@@ -685,7 +694,7 @@ Ps4Gfx7EmitPointGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
 {
     return Ps4Gfx7EmitGeometryGsPipeline(
         Ib, Es, Gs, CopyVs, 1UL, EsItemDwords, GsVertexDwords, MaxVerts,
-        1UL, OutputPrim, RingBase, RingBytes, EsRingDescriptor);
+        1UL, OutputPrim, RingBase, RingBytes, 0ULL, EsRingDescriptor);
 }
 
 typedef struct _PS4_GFX7_SO_BUFFER
