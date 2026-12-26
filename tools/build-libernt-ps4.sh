@@ -102,7 +102,11 @@ for line in (root / "integration/libernt/residual-source-map.tsv").read_text(
     if not line:
         continue
     source, _destination = line.split("\t", 1)
-    paths.append(root / source)
+    entry = root / source
+    if entry.is_dir():
+        paths.extend(sorted(p for p in entry.rglob("*") if p.is_file()))
+    else:
+        paths.append(entry)
 
 for path in paths:
     if not path.is_file():
