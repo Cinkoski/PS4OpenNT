@@ -657,13 +657,17 @@ void stub_main(const UINT8 *bp, int warm)
         } else {
             /* Partly outside usable RAM (e.g. in VRAM): keep a copy in RAM. */
             mm_claim(s, e, EfiBootServicesData);
-            if (mm_alloc_pages(AllocateAnyPages, EfiBootServicesData, (e - s) >> 12, &a)) {
-                kputs("PANIC: the initramfs is not in usable RAM and there is no room to move it\n");
-                halt_forever();
+            /* With scatter= a copy made here could overwrite pages not collected yet:
+             * scatter_gather() moves the initramfs itself. */
+            if (!g_scatter) {
+                if (mm_alloc_pages(AllocateAnyPages, EfiBootServicesData, (e - s) >> 12, &a)) {
+                    kputs("PANIC: the initramfs is not in usable RAM and there is no room to move it\n");
+                    halt_forever();
+                }
+                memmove((void *)(UINTN)a, (const void *)(UINTN)rd, rd_size);
+                kprintf("initramfs: not in usable RAM, moved to 0x%lx\n", a);
+                rd = a;
             }
-            memmove((void *)(UINTN)a, (const void *)(UINTN)rd, rd_size);
-            kprintf("initramfs: not in usable RAM, moved to 0x%lx\n", a);
-            rd = a;
         }
     }
     if (g_scatter) {
