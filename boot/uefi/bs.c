@@ -1238,6 +1238,12 @@ static EFI_STATUS EFIAPI exit_boot_services(EFI_HANDLE ih, UINTN key)
     group_signal(&ebs_group, 1);
     rt_exit_boot_services();
     g_bs_active = 0;
+    /* The console and boot services are gone: clear them as UEFI requires. */
+    g_st.ConsoleInHandle = g_st.ConsoleOutHandle = g_st.StandardErrorHandle = NULL;
+    g_st.ConIn = NULL;
+    g_st.ConOut = g_st.StdErr = NULL;
+    g_st.BootServices = NULL;
+    table_crc(&g_st.Hdr, sizeof(g_st));
     kputs("\r\nPS4 UEFI stub: ExitBootServices() done, the OS loader owns the machine now.\r\n");
     uart_flush();       /* the OS may reprogram the UART */
     return EFI_SUCCESS;

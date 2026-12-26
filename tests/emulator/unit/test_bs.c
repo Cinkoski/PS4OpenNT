@@ -714,6 +714,7 @@ static void test_exit_boot_services(void)
     CHECK_EQ(ebs_rt_calls, 1);
     CHECK_EQ(g_bs_active, 0);
     CHECK(strstr(unit_log, "ExitBootServices() done") != NULL);
+    CHECK(!g_st.BootServices && !g_st.ConIn && !g_st.ConOut && !g_st.StdErr);
     CHECK_ST(g_bs.ExitBootServices(NULL, key), EFI_SUCCESS);
     CHECK(ebs1 == 1 && ebs2 == 1 && ebs_rt_calls == 1);
     CHECK_EQ(ebs_usb_calls, 2);
