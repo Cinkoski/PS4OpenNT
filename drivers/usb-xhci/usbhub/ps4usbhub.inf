@@ -1,0 +1,60 @@
+; PROJECT:     PS4OpenNT
+; PURPOSE:     Install the PS4 USB hub driver
+
+[Version]
+Signature="$Windows NT$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%ProviderName%
+DriverVer=12/26/2026,10.0.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+usbhub.sys=1
+
+[Manufacturer]
+%ProviderName%=Models,NTamd64
+
+[Models.NTamd64]
+%DeviceDesc%=Driver_Inst,USB\ROOT_HUB
+%DeviceDesc%=Driver_Inst,USB\ROOT_HUB20
+%DeviceDesc%=Driver_Inst,USB\ROOT_HUB30
+%DeviceDesc%=Driver_Inst,USB\CLASS_09
+%DeviceDesc%=Driver_Inst,USB\USB20_HUB
+
+[Driver_Inst.NT]
+CopyFiles=Driver_CopyFiles
+
+[Driver_Inst.NT.Services]
+AddService=usbhub,0x00000002,Driver_Service
+
+[DefaultInstall.NTamd64]
+CopyFiles=Driver_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService=usbhub,0x00000000,Driver_Service
+
+[Driver_CopyFiles]
+usbhub.sys
+
+[Driver_Service]
+ServiceType=1
+StartType=0
+ErrorControl=1
+ServiceBinary=%12%\usbhub.sys
+AddReg=Driver_ServiceReg
+
+[Driver_ServiceReg]
+HKR,,Group,0x00000000,"Boot Bus Extender"
+HKR,,BootFlags,0x00010001,0x00000004
+
+[Strings]
+ProviderName="PS4OpenNT Project"
+DiskName="PS4OpenNT driver files"
+DeviceDesc="PS4 USB hub"
