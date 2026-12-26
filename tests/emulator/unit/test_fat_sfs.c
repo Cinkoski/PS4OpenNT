@@ -650,6 +650,87 @@ static void test_delete_damaged(EFI_HANDLE handle)
     free(disk.data);
 }
 
+static void write_text(EFI_FILE_PROTOCOL *file, const char *text)
+{
+    UINTN size = strlen(text);
+    CHECK_ST(file->Write(file, &size, (void *)text), EFI_SUCCESS);
+    CHECK_EQ(size, strlen(text));
+}
+
+/* All handles of a file see one size, chain and directory slot. */
+static void test_shared_handles(EFI_HANDLE handle)
+{
+    static const CHAR16 new_name[] = u"a-much-longer-name.txt";
+    EFI_FILE_PROTOCOL *root, *a, *b, *c, *dir, *up;
+    UINT8 raw[256] = { 0 };
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+    UINT32 used;
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    used = fat16_used();
+
+    /* Both start empty: only one chain may be allocated. */
+    a = open_file(root, u"log.txt", FILE_RWC, EFI_SUCCESS);
+    b = open_file(root, u"LOG.TXT", FILE_RW, EFI_SUCCESS);
+    write_text(a, "AAAAA");
+    write_text(b, "BBB");
+    CHECK_EQ(fat16_used(), used + 1);
+    CHECK_ST(a->SetPosition(a, 0), EFI_SUCCESS);
+    read_equals(a, "BBBAA");
+
+    /* Rename through one handle, then grow through the other. */
+    info->Size = offsetof(EFI_FILE_INFO, FileName) + sizeof(new_name);
+    info->FileSize = 5;
+    info->Attribute = 0x20;
+    memcpy(info->FileName, new_name, sizeof(new_name));
+    CHECK_ST(a->SetInfo(a, (EFI_GUID *)&gFileInfoGuid, info->Size, info), EFI_SUCCESS);
+    c = open_file(root, u"other", FILE_RWC, EFI_SUCCESS);    /* may reuse the old slots */
+    write_text(c, "other data");
+    CHECK_ST(b->SetPosition(b, 5), EFI_SUCCESS);
+    write_text(b, "CC");
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    read_equals(b, "BBBAACC");
+
+    /* Delete while open elsewhere closes the handle and keeps the file. */
+    CHECK_ST(a->Delete(a), EFI_WARN_DELETE_FAILURE);
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    read_equals(b, "BBBAACC");
+
+    /* Truncate through one handle: the other may not keep the freed clusters. */
+    a = open_file(root, new_name, FILE_RW, EFI_SUCCESS);
+    CHECK_ST(resize_file(a, 0), EFI_SUCCESS);
+    CHECK_ST(c->SetPosition(c, 0), EFI_SUCCESS);
+    CHECK_ST(resize_file(c, 2000), EFI_SUCCESS);
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    write_text(b, "EVIL");
+    CHECK_ST(resize_file(c, 10), EFI_SUCCESS);
+    read_equals(c, "other data");
+    CHECK_ST(a->Close(a), EFI_SUCCESS);
+    CHECK_ST(b->Delete(b), EFI_SUCCESS);
+    open_file(root, new_name, EFI_FILE_MODE_READ, EFI_NOT_FOUND);
+    CHECK_ST(c->Close(c), EFI_SUCCESS);
+
+    /* "..", from inside, is the same directory as its name in the parent. */
+    dir = NULL;
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"one", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_ST(root->Open(root, &a, (CHAR16 *)u"one\\two", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    up = open_file(a, u"..", FILE_RW, EFI_SUCCESS);
+    CHECK_ST(a->Delete(a), EFI_SUCCESS);
+    CHECK_ST(dir->Delete(dir), EFI_WARN_DELETE_FAILURE);
+    CHECK_ST(up->Delete(up), EFI_SUCCESS);
+    open_file(root, u"one", EFI_FILE_MODE_READ, EFI_NOT_FOUND);
+
+    a = open_file(root, u"\\", FILE_RW, EFI_SUCCESS);
+    CHECK_ST(a->SetInfo(a, (EFI_GUID *)&gFileInfoGuid, info->Size, info), EFI_ACCESS_DENIED);
+    CHECK_ST(a->Close(a), EFI_SUCCESS);
+    check_fat16_disk();
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -679,6 +760,7 @@ int main(void)
     test_partial_growth_rollback(handle);
     test_write_failures(handle);
     test_delete_damaged(handle);
+    test_shared_handles(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
