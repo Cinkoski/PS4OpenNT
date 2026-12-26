@@ -868,6 +868,67 @@ static void test_merged_io(EFI_HANDLE handle)
     free(disk.data);
 }
 
+/* FAT changes are written in runs of sectors, once per copy. */
+static void test_fat_batching(EFI_HANDLE handle)
+{
+    static UINT8 data[5000 * 512];
+    for (UINT32 bits = 12; bits; bits = bits == 12 ? 16 : bits == 16 ? 32 : 0) {
+        EFI_FILE_PROTOCOL *root, *file;
+        UINTN size = bits == 12 ? 1500 * 512 : sizeof(data);
+        UINT32 reserved = 1, fat_bytes;
+        UINT8 *before;
+
+        if (bits == 12) {
+            build_fat12();
+            fat_bytes = 8 * 512;
+        } else if (bits == 16) {
+            build_fat16();
+            fat_bytes = 40 * 512;
+        } else {
+            build_fat32();
+            reserved = 32;
+            fat_bytes = 600 * 512;
+        }
+        for (UINTN i = 0; i < size; i++)
+            data[i] = pattern(i);
+        before = malloc(fat_bytes);
+        memcpy(before, disk.data + reserved * 512, fat_bytes);
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        file = open_file(root, u"big.bin", FILE_RWC, EFI_SUCCESS);
+        disk_writes = 0;
+        CHECK_ST(file->Write(file, &size, data), EFI_SUCCESS);
+        CHECK(disk_writes <= 16);
+        CHECK_EQ(memcmp(disk.data + reserved * 512, disk.data + reserved * 512 + fat_bytes, fat_bytes), 0);
+        CHECK(memcmp(disk.data + reserved * 512, before, fat_bytes));
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+
+        /* A new mount reads it back from the disk. */
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        file = open_file(root, u"big.bin", FILE_RW, EFI_SUCCESS);
+        memset(data, 0, sizeof(data));
+        CHECK_ST(file->Read(file, &size, data), EFI_SUCCESS);
+        CHECK_EQ(size, bits == 12 ? 1500 * 512 : sizeof(data));
+        for (UINTN i = 0; i < size; i++)
+            if (data[i] != pattern(i)) {
+                CHECK_EQ(data[i], pattern(i));
+                break;
+            }
+        disk_writes = 0;
+        CHECK_ST(file->Delete(file), EFI_SUCCESS);
+        CHECK(disk_writes <= 12);
+        CHECK_EQ(memcmp(disk.data + reserved * 512, before, fat_bytes), 0);
+        CHECK_EQ(memcmp(disk.data + reserved * 512 + fat_bytes, before, fat_bytes), 0);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(before);
+        free(disk.data);
+    }
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -900,6 +961,7 @@ int main(void)
     test_shared_handles(handle);
     test_end_marker(handle);
     test_merged_io(handle);
+    test_fat_batching(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
