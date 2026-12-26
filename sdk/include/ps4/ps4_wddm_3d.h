@@ -46,6 +46,7 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS 14UL /* Point, line or triangle GS inputs. */
 #define PS4_WDDM_3D_CMD_VERSION_GS_SO 15UL /* Four-stream GS/SO; VS pass-through is allowed. */
 #define PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO 16UL /* GPU count from a qualified SO cursor. */
+#define PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT 17UL /* v14 geometry stages with v5 color targets. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -117,7 +118,9 @@ extern "C" {
     (PS4_WDDM_3D_CMD_IS_PREDICABLE_RESOURCE(Cmd) ? FIELD_OFFSET(PS4_WDDM_3D_CMD, ResourcePredicateAddress) : \
                                                   FIELD_OFFSET(PS4_WDDM_3D_CMD, PredicateAddress))
 #define PS4_WDDM_3D_CMD_HAS_MRT(Cmd) \
-    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_MRT && (Cmd)->Op == PS4_3D_OP_DRAW)
+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) && \
+     (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS && (Cmd)->Op == PS4_3D_OP_DISPATCH)
 #define PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) \
@@ -146,7 +149,8 @@ extern "C" {
      (Cmd)->CopyHeight <= 128UL)
 #define PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_TRI && \
@@ -160,7 +164,7 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS && \
       ((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH)) || \
-     (PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && ((Cmd)->Mrt.Flags & PS4_3D_MRT_VOLUME_MIPS) != 0) || \
+     (PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && (Ps4WddmMrt(Cmd)->Flags & PS4_3D_MRT_VOLUME_MIPS) != 0) || \
      (PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && ((Cmd)->CsCounters.Flags & PS4_3D_CS_COUNTER_VOLUME_MIPS) != 0))
 #define PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) \
     ((!((Cmd)->Version & PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS) || \
@@ -1283,11 +1287,31 @@ typedef struct _PS4_WDDM_3D_CMD
         PS4_3D_SO_TARGET SoSlots[4]; /* Version 13 DRAW only. */
         PS4_3D_GS_SO_DRAW GsSo; /* Version 15 DRAW only. */
         PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16 DRAW only. */
-        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14 DRAW only. */
+        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17 DRAW only. */
+        struct
+        {
+            PS4_3D_POINT_GS_DRAW Geometry; /* Same place as PointGs. */
+            PS4_3D_MRT_DRAW Mrt;
+        } GsMrt; /* Version 17 DRAW only. */
         PS4_3D_TESS_TRI_DRAW TessTri; /* Version 12 DRAW only. */
     };
     PS4_3D_BUFFER_BINDING ExtendedVbs[PS4_3D_EXTENDED_VBS]; /* EXTENDED_VBS bit, DRAW only. */
 } PS4_WDDM_3D_CMD, *PPS4_WDDM_3D_CMD;
+
+/* Color targets 1..7 of a PS4_WDDM_3D_CMD_HAS_MRT record. */
+static __inline const PS4_3D_MRT_DRAW *
+Ps4WddmMrt(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
+        ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
+}
+
+static __inline PS4_3D_MRT_DRAW *
+Ps4WddmMrtMutable(PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
+        ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
+}
 
 static __inline ULONG
 Ps4WddmVbCount(const PS4_WDDM_3D_CMD *Cmd)
@@ -1342,7 +1366,8 @@ Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
     if (!Cmd || !PointGsQualified)
         return 0;
     return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
-           (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS &&
+           ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS ||
+             PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) &&
             GeometryGsQualified);
 }
 
@@ -2056,6 +2081,16 @@ Ps4Gfx7MsaaTransferSpans(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG *SrcSize, ULONGLO
 #define PS4_3D_MRT_PATCH_OFFSET(Index) \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, Mrt.Rtvs) + (Index) * sizeof(PS4_3D_RTV_BINDING) + \
      FIELD_OFFSET(PS4_3D_RTV_BINDING, Address))
+#define PS4_3D_GS_MRT_PATCH_OFFSET(Index) \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, GsMrt.Mrt.Rtvs) + (Index) * sizeof(PS4_3D_RTV_BINDING) + \
+     FIELD_OFFSET(PS4_3D_RTV_BINDING, Address))
+
+static __inline ULONG
+Ps4WddmMrtPatchOffset(const PS4_WDDM_3D_CMD *Cmd, ULONG Index)
+{
+    return (ULONG)(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
+        ? PS4_3D_GS_MRT_PATCH_OFFSET(Index) : PS4_3D_MRT_PATCH_OFFSET(Index));
+}
 
 #define PS4_3D_CS_COUNTER_PATCH_OFFSET(Index) \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, CsCounters.Addresses) + (Index) * sizeof(ULONGLONG))

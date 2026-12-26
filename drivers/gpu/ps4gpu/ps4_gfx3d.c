@@ -29,6 +29,8 @@ C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, VsSrvs) == FIELD_OFFSET(PS4_WDDM_3D_CMD, 
 C_ASSERT((PS4_3D_VS_SRV_PATCH_OFFSET(0) & 7UL) == 0);
 C_ASSERT(PS4_3D_MAX_RTVS == PS4GPU_MRT_MAX_TARGETS);
 C_ASSERT((PS4_3D_MRT_PATCH_OFFSET(0) & 7) == 0);
+C_ASSERT((PS4_3D_GS_MRT_PATCH_OFFSET(0) & 7) == 0);
+C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 C_ASSERT((PS4_3D_CS_COUNTER_PATCH_OFFSET(0) & 7) == 0);
 C_ASSERT(PS4_3D_CS_TBL_COUNTER_OFFSET + PS4_3D_MAX_CS_UAVS * 16 == PS4_3D_CS_TBL_CB_EXT_OFFSET);
 C_ASSERT(PS4_3D_CS_TBL_CB_EXT_OFFSET + (PS4_3D_MAX_PS_CBS - 4UL) * 16UL ==
@@ -4796,7 +4798,7 @@ Ps4WddmEmitMrt(
             if (!Ps4WddmEmitRtv(Ib, Slot, Rtv->Address, Rtv->Format,
                                  Rtv->Width, Rtv->Height, Rtv->PitchBytes,
                                  Rtv->ColorWriteMask, Rtv->BlendEnable != 0UL, FALSE, Cmd,
-                                 PS4_WDDM_3D_CMD_HAS_MRT(Cmd) ? &Cmd->Mrt.Rtvs[Slot - 1UL].Blend : NULL))
+                                 PS4_WDDM_3D_CMD_HAS_MRT(Cmd) ? &Ps4WddmMrt(Cmd)->Rtvs[Slot - 1UL].Blend : NULL))
                 return FALSE;
             Mask |= Rtv->ColorWriteMask << (Slot * 4UL);
         }
@@ -8184,7 +8186,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (PointGs &&
                 (!Ps4WddmValidPointGsDraw(Cmd) || !D3dDraw ||
                  StreamOutput || ProbeVsSoPass || ProbeDrawAuto ||
-                 Addrs->ProbeAdvanced || Addrs->ProbeTessTri || Addrs->Mrt ||
+                 Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
                  Addrs->PointGsRing == 0ULL || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
                 return STATUS_INVALID_PARAMETER;
@@ -8267,7 +8269,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                     TargetW = min(TargetW, Cmd->DsvWidth);
                     TargetH = min(TargetH, Cmd->DsvHeight);
                 }
-                Ps4WddmMrtExportFormats(Addrs->Mrt->ExportMask, NativeMrt ? Cmd->Mrt.Fp16Mask : 0UL,
+                Ps4WddmMrtExportFormats(Addrs->Mrt->ExportMask, NativeMrt ? Ps4WddmMrt(Cmd)->Fp16Mask : 0UL,
                                         IntegerFormats, PsDepthExport, &ColorExportFormat, &ColorShaderMask);
                 if (NativeMrt && !HasUserPs)
                     ColorExportFormat = CIK_SPI_SHADER_32_ABGR; /* Built-in PS still exports MRT0. */
