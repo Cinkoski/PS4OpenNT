@@ -70,30 +70,6 @@ LONG Ps4KmtUvdCloseDecoder(PS4KMT_UVD_DECODER *Decoder);
 LONG Ps4KmtUvdDecodePicture(const PS4KMT_UVD_DECODER *Decoder, const PS4_UVD_H264_PICTURE *Picture,
                             const VOID *Vcl, ULONG VclBytes, VOID *Nv12, ULONG Nv12Bytes);
 
-LONG Ps4KmtVceReserveH264(PPS4KMT_DEVICE Device, const PS4_VCE_H264_CONFIG *Config, PULONG Session);
-LONG Ps4KmtVceReleaseH264(PPS4KMT_DEVICE Device, ULONG Session);
-LONG Ps4KmtVceEncodeH264(PPS4KMT_DEVICE Device, PS4_VCE_H264_FRAME_TRANSFER *Frame);
-LONG Ps4KmtVceControlH264(PPS4KMT_DEVICE Device, ULONG Session, ULONG Action);
-
-typedef struct _PS4KMT_VCE_ENCODER
-{
-    PPS4KMT_DEVICE Device;
-    ULONG Session, Nv12Bo, BitstreamBo;
-    PS4_VCE_H264_CONFIG Config;
-    ULONG Nv12Bytes;
-} PS4KMT_VCE_ENCODER;
-
-LONG Ps4KmtVceOpenEncoder(PPS4KMT_DEVICE Device, const PS4_VCE_H264_CONFIG *Config,
-                          PS4KMT_VCE_ENCODER *Encoder);
-LONG Ps4KmtVceCloseEncoder(PS4KMT_VCE_ENCODER *Encoder);
-LONG Ps4KmtVceEncodeToMemory(PS4KMT_VCE_ENCODER *Encoder,
-                            const PS4_VCE_H264_PICTURE *Picture,
-                            const VOID *Nv12, ULONG Nv12Bytes,
-                            VOID *Bitstream, ULONG BitstreamBytes,
-                            PULONG EncodedBytes);
-LONG Ps4KmtVceFlushEncoder(PS4KMT_VCE_ENCODER *Encoder);
-LONG Ps4KmtVceResetEncoder(PS4KMT_VCE_ENCODER *Encoder);
-
 /* Adapter info & telemetry */
 LONG Ps4KmtQueryInfo(PPS4KMT_DEVICE Device, PPS4GPU_ESCAPE_QUERY_INFO OutInfo);
 LONG Ps4KmtQueryStats(PPS4KMT_DEVICE Device, PPS4GPU_ESCAPE_QUERY_STATS OutStats);

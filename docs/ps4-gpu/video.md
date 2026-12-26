@@ -4,14 +4,12 @@
 
 - **Decoder** accepts a compressed stream and returns image surfaces. `dll/win32/dxva2/decoder.c` retrieves profiles, formats, and configurations from the adapter's UMD and delegates decoding to its DDI; merely exposing DXVA2 does not mean support on PS4. D3D11 Video is a separate entry point for this type of functionality. The Vulkan backend in `dll/directx/wine/wined3d/decoder.c` is not evidence that the native `dll/directx/ps4d3d11` driver works.
 - **CPU path:** `dll/win32/msmpeg2vdec/main.c` registers a synchronous H.264 decoder MFT, and `dll/win32/msmpeg2vdec/ffmpeg.c` opens the software FFmpeg decoder when the required libraries are available. This is not an internal DXVA2 fallback or hardware acceleration. Software image processing in DXVA2 (for example, scaling) also does not decode the bitstream.
-- **Encoder** accepts frames and returns a compressed stream. `ps4mft.dll`
-  contains a native H.264 NV12→H.264 MFT for VCE, but hardware registration
-  remains dependent on capability, firmware consent, qualification of the
-  specific model, and the test result. Implementation and a successful build
-  are not proof of image quality, bitstream quality, or failure recovery.
+- **Encoder** accepts frames and returns a compressed stream. The tree has no
+  hardware encoder: the VCE driver and its NV12→H.264 MFT were removed. The
+  hardware outline for a new implementation is in [vce.md](vce.md).
 
-On 18 December 2026, the final PS4 Slim 9923 image registered decoder and
-encoder MFT classes in AMD64/WoW64; `ps4videocaps` saw one decoder MFT, but
+On 18 December 2026 (before the encoder was removed), the final PS4 Slim 9923
+image registered decoder and encoder MFT classes in AMD64/WoW64; `ps4videocaps` saw one decoder MFT, but
 still reported `codecs=0 formats=0`, no DXVA2 profiles, and no
 `D3D11_VIDEO_SUPPORT`. `VideoFirmwareLegalConsent`, `UvdHardwareQualified`, and
 `VceHardwareQualified` were not set, so the current result confirms only
@@ -113,6 +111,8 @@ report new capabilities.
   Only then enable the confirmed decoder profiles for that revision.
 
 ## Gate 2E: encoder (independent)
+
+The tree has no encoder now. These rules apply to a new one, see [vce.md](vce.md).
 
 - After its own Gates 0–1, verify NV12 input and a possible hardware MFT,
   including type and memory negotiation, queue-full signaling, timestamps,
@@ -1822,9 +1822,9 @@ UVD transport and the NV12 format. `ps4d3d11.dll` and `ps4kmt` are built for
 System32 and SysWOW64. Native `ps4d3d9.dll` registers DXVA2 H.264 under the
 same capability model, without depending on `softgpuum.dll`.
 
-`ps4mft.dll` registers separate H.264→NV12 decoder and NV12→H.264 encoder
-transforms. Both operate through versioned PS4KMT transport; they do not carry
-libavcodec or provide a silent CPU fallback. H.264 codecs do not pass through
+`ps4mft.dll` registers one H.264→NV12 decoder transform (no encoder, see
+[vce.md](vce.md)). It operates through versioned PS4KMT transport; it does not
+carry libavcodec or provide a silent CPU fallback. H.264 codecs do not pass through
 High: the implementation supports only explicitly accepted Baseline/Main
 configurations. Registration in `MFTEnumEx`, handshake, and compile tests do
 not justify reporting quality or the legality of firmware use.

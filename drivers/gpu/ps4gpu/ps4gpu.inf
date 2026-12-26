@@ -73,10 +73,8 @@ HKR,,OpenGLDriverNameWow,%REG_SZ%,ps4ogl.dll
 HKR,,OpenGLVersion,%REG_DWORD%,1
 HKR,,OpenGLFlags,%REG_DWORD%,2
 HKR,,UvdEnableExperimental,%REG_DWORD%,1
-HKR,,VceEnableExperimental,%REG_DWORD%,0
 HKR,,VideoFirmwareLegalConsent,%REG_DWORD%,0
 HKR,,UvdHardwareQualified,%REG_DWORD%,0
-HKR,,VceHardwareQualified,%REG_DWORD%,0
 HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}","",%REG_SZ%,"PS4 UVD H.264 Decoder"
 HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\ps4mft.dll"
 HKLM,"SOFTWARE\Classes\CLSID\{829B9F63-4B6D-4C0B-9587-6EEA8A6E9411}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
@@ -93,22 +91,6 @@ HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","OutputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","MFTFlags",%REG_DWORD%,5
 HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\Categories\d6c02d4b-6833-45b4-971a-05a4b04bab91\829b9f63-4b6d-4c0b-9587-6eea8a6e9411","",0x00000010
-HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\ps4mft.dll"
-HKLM,"SOFTWARE\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
-HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","OutputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","MFTFlags",%REG_DWORD%,5
-HKLM,"SOFTWARE\Classes\MediaFoundation\Transforms\Categories\f79eac7d-e545-4387-bdee-d647d7bde42a\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",0x00000010
-HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","",%REG_EXPAND_SZ%,"%%SystemRoot%%\SysWOW64\ps4mft.dll"
-HKLM,"SOFTWARE\Wow6432Node\Classes\CLSID\{19F4D8AA-FAC3-4EC2-B7CE-6ED4C9910F62}\InprocServer32","ThreadingModel",%REG_SZ%,"Both"
-HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",%REG_SZ%,"PS4 VCE H.264 Encoder"
-HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","InputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,4e,56,31,32,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","OutputTypes",%REG_BINARY%,76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","MFTFlags",%REG_DWORD%,5
-HKLM,"SOFTWARE\Wow6432Node\Classes\MediaFoundation\Transforms\Categories\f79eac7d-e545-4387-bdee-d647d7bde42a\19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62","",0x00000010
 HKR,,"Device Description",%REG_SZ%,"%Ps4Gpu.ServiceDesc%"
 HKR,,DriverDesc,%REG_SZ%,"%Ps4Gpu.ServiceDesc%"
 HKR,,"HardwareInformation.AdapterString",%REG_BINARY%,41,00,4D,00,44,00,20,00,50,00,6C,00,61,00,79,00,53,00,74,00,61,00,74,00,69,00,6F,00,6E,00,20,00,34,00,20,00,47,00,50,00,55,00,20,00,28,00,57,00,44,00,44,00,4D,00,29,00,00,00
