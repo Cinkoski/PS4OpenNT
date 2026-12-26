@@ -3176,15 +3176,19 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                 uint32_t first, count, ch, r;
                 if (decode_operand(stream, inst_end, &pos, &op, c) != 0)
                     return -1;
+                /* A GS input range spans registers; its first index is the vertex count. */
+                r = c->Stage == PS4_GCN_STAGE_GS && op.RegType == SM4_RT_INPUT;
                 if (c->Stage == PS4_GCN_STAGE_CS ||
                     (op.RegType != SM4_RT_INPUT &&
-                     !(op.RegType == SM4_RT_OUTPUT && c->Stage == PS4_GCN_STAGE_VS)) ||
-                    op.Order != 1u || op.Idx[0].HasRel || !op.WriteMask || inst_end - pos != 1u)
+                     !(op.RegType == SM4_RT_OUTPUT &&
+                       (c->Stage == PS4_GCN_STAGE_VS || c->Stage == PS4_GCN_STAGE_GS))) ||
+                    op.Order != r + 1u || op.Idx[0].HasRel || op.Idx[r].HasRel ||
+                    !op.WriteMask || inst_end - pos != 1u)
                 {
-                    ctx_fail(c, "Malformed VS/PS dcl_indexRange");
+                    ctx_fail(c, "Malformed VS/GS/PS dcl_indexRange");
                     return -1;
                 }
-                first = op.Idx[0].Imm;
+                first = op.Idx[r].Imm;
                 count = stream[pos];
                 if (first >= MAX_IO_REGS || !count || count > MAX_IO_REGS - first)
                 {
@@ -5316,6 +5320,29 @@ static uint32_t
 resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
 {
     uint32_t base_v = c->TempVgprBase;
+    if (c->Stage == PS4_GCN_STAGE_GS && idx->RelRegType != SM4_RT_TEMP &&
+        idx->RelRegType != SM4_RT_INDEXABLE_TEMP)
+    {
+        if (idx->RelRegType == SM4_RT_PRIMID && c->GsReadsPrimitiveId)
+            base_v = GS_PRIMITIVE_ID_VGPR;
+        else if (idx->RelRegType == SM5_RT_GS_INSTANCE_ID && c->GsReadsInstanceId)
+            base_v = GS_INSTANCE_ID_VGPR;
+        else if (idx->RelRegType == SM4_RT_INPUT && idx->RelHasSubIdx &&
+                 idx->RelRegIdx < c->GsInputVertices && idx->RelSubIdx < MAX_IO_REGS &&
+                 c->Inputs[idx->RelSubIdx].GsVgprBase[idx->RelRegIdx] >= 0)
+            base_v = (uint32_t)c->Inputs[idx->RelSubIdx].GsVgprBase[idx->RelRegIdx] +
+                     (idx->RelComp & 3u);
+        else
+        {
+            ctx_fail(c, "Unsupported GS relative index register type 0x%x", idx->RelRegType);
+            return dst_v;
+        }
+        if (idx->Imm == 0u)
+            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
+        else
+            emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, base_v);
+        return dst_v;
+    }
     if (idx->RelRegType == SM4_RT_TEMP && idx->RelRegIdx < c->NumTemps)
     {
         base_v = c->TempVgprBase + idx->RelRegIdx * 4u + (idx->RelComp & 3u);
@@ -5402,6 +5429,55 @@ emit_relative_io_ch(GCN_CTX *c, const DXBC_OPERAND *op, IO_DECL *io, uint32_t co
     }
 }
 
+/* Select v[vertex][register] when either index is relative. Every input is
+ * already in VGPRs, so a lane outside the declared range reads zero. */
+static void
+load_relative_gs_input(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t comp, uint32_t dst_v)
+{
+    const DXBC_INDEX *vertex_idx = &op->Idx[0], *reg_idx = &op->Idx[1];
+    const uint32_t vertex_v = c->ScratchAux[0], reg_v = c->ScratchAux[1];
+    uint32_t vertex = vertex_idx->Imm, vertex_end = vertex_idx->Imm + 1u;
+    uint32_t first = reg_idx->Imm, end = reg_idx->Imm + 1u, r;
+
+    if (reg_idx->Imm >= MAX_IO_REGS ||
+        (reg_idx->HasRel && !(end = c->Inputs[reg_idx->Imm].IndexEnd[comp])))
+    {
+        ctx_fail(c, "Relative GS input register %u component %u has no dcl_indexRange",
+                 reg_idx->Imm, comp);
+        return;
+    }
+    if (vertex_idx->HasRel)
+    {
+        vertex = 0u;
+        vertex_end = c->GsInputVertices;
+        resolve_rel_index_vgpr(c, vertex_idx, vertex_v);
+    }
+    if (reg_idx->HasRel)
+    {
+        first = c->Inputs[reg_idx->Imm].IndexFirst[comp];
+        resolve_rel_index_vgpr(c, reg_idx, reg_v);
+    }
+    emit_v_mov_imm(c, dst_v, 0u);
+    for (; vertex < vertex_end; ++vertex)
+        for (r = first; r < end; ++r)
+        {
+            if (c->Inputs[r].GsVgprBase[vertex] < 0 || !(c->Inputs[r].Mask & (1u << comp)))
+                continue;
+            if (vertex_idx->HasRel)
+                emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO + vertex,
+                          GCN_VSRC(vertex_v), 0u, 0u, 0u, 0u);
+            if (reg_idx->HasRel)
+                emit_vop3(c, VOP3_CMP_EQ_U32,
+                          vertex_idx->HasRel ? SGPR_SCRATCH0 : GCN_SRC_VCC_LO,
+                          GCN_SRC_ZERO + r, GCN_VSRC(reg_v), 0u, 0u, 0u, 0u);
+            if (vertex_idx->HasRel && reg_idx->HasRel)
+                emit_sop2(c, SOP2_AND_B64, GCN_SRC_VCC_LO, GCN_SRC_VCC_LO, SGPR_SCRATCH0);
+            emit_vop3(c, VOP3_CNDMASK_B32, dst_v, GCN_VSRC(dst_v),
+                      GCN_VSRC((uint32_t)c->Inputs[r].GsVgprBase[vertex] + comp),
+                      GCN_SRC_VCC_LO, 0u, 0u, 0u);
+        }
+}
+
 static void
 load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t dst_v,
                       int integer_negate)
@@ -5427,11 +5503,16 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
             uint32_t vertex = c->Stage == PS4_GCN_STAGE_GS && op->Order ?
                               op->Idx[0].Imm : 0u;
             if (c->Stage == PS4_GCN_STAGE_GS &&
-                (op->Order != 2u || op->Idx[0].HasRel || vertex >= c->GsInputVertices))
+                (op->Order != 2u || (!op->Idx[0].HasRel && vertex >= c->GsInputVertices)))
             {
-                ctx_fail(c, "GS input vertex %u is not a static index below %u",
+                ctx_fail(c, "GS input vertex %u is not below %u",
                          vertex, c->GsInputVertices);
                 return;
+            }
+            if (c->Stage == PS4_GCN_STAGE_GS && (op->Idx[0].HasRel || op->Idx[1].HasRel))
+            {
+                load_relative_gs_input(c, op, comp, dst_v);
+                break;
             }
             {
             uint32_t r = c->Stage == PS4_GCN_STAGE_GS ? op->Idx[1].Imm :
@@ -10046,8 +10127,9 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             /* The stage info reader bounded this explicit length. */
             len = stream[body + 1u];
         }
-        else if (opcode != SM4_OP_DCL_INDEXABLE_TEMP && opcode != SM4_OP_DCL_CONSTANT_BUFFER &&
-                 opcode != SM4_OP_DCL_SAMPLER && opcode != SM4_OP_DCL_RESOURCE &&
+        else if (opcode != SM4_OP_DCL_INDEXABLE_TEMP && opcode != SM4_OP_DCL_INDEX_RANGE &&
+                 opcode != SM4_OP_DCL_CONSTANT_BUFFER && opcode != SM4_OP_DCL_SAMPLER &&
+                 opcode != SM4_OP_DCL_RESOURCE &&
                  opcode != SM5_OP_DCL_RESOURCE_RAW && opcode != SM5_OP_DCL_RESOURCE_STRUCTURED)
             break; /* The prescan reads the declarations skipped above. */
         body += len;

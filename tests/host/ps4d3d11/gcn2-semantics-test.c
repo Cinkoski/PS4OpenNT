@@ -1738,6 +1738,175 @@ done:
     return result;
 }
 
+static void
+sm4_input_vertex(SM4_BUF *builder, uint32_t selection, uint32_t vertex, uint32_t reg)
+{
+    sm4_push(builder, selection | (1u << 12) | (2u << 20));
+    sm4_push(builder, vertex);
+    sm4_push(builder, reg);
+}
+
+/* v[r<temp>.x + vertex][r<temp>.y + reg].xyzw with selectable relative indices */
+static void
+sm4_mov_dynamic_input(SM4_BUF *builder, uint32_t output, uint32_t temp, int relative_vertex,
+                      uint32_t vertex, int relative_register, uint32_t reg)
+{
+    uint32_t start = sm4_begin(builder, 0x36u);
+
+    sm4_destination(builder, 2u, output, 15u);
+    sm4_push(builder, 0x00000e46u | (1u << 12) | (2u << 20) |
+                      (relative_vertex ? 3u << 22 : 0u) | (relative_register ? 3u << 25 : 0u));
+    sm4_push(builder, vertex);
+    if (relative_vertex)
+        sm4_source_scalar(builder, 0u, temp, 0u);
+    sm4_push(builder, reg);
+    if (relative_register)
+        sm4_source_scalar(builder, 0u, temp, 1u);
+    sm4_end(builder, start);
+}
+
+static int
+test_dynamic_geometry_shader(void)
+{
+    const char *name = "DXBC geometry shader dynamic input indexing and bounded emits";
+    enum { Lanes = 6, Vertices = 3, Registers = 3, MaxVertices = 2 };
+    /* Relative vertex, relative register, return before emitting. */
+    static const uint32_t selectors[Lanes][3] = {
+        {0u, 0u, 0u}, {1u, 1u, 0u}, {2u, 0u, 0u}, {0u, 1u, 1u}, {3u, 0u, 0u}, {1u, 2u, 0u}
+    };
+    const uint64_t input_base = UINT64_C(0x8000000), output_base = UINT64_C(0x9000000);
+    static uint32_t input[4096], output[64];
+    uint32_t input_desc[4], output_desc[4], start, lane, vertex, reg, component;
+    SM4_BUF builder;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    static GCN2_SEM_VM vm;
+    int result = -1;
+
+    sm4_init(&builder, 2u);
+    /* The immediate constant buffer precedes the other declarations. */
+    sm4_push(&builder, 0x35u | (3u << 11));
+    sm4_push(&builder, 6u);
+    for (component = 0u; component < 4u; ++component)
+        sm4_push(&builder, 0x40000000u + component);
+    for (reg = 0u; reg < Registers; ++reg)
+    {
+        start = sm4_begin(&builder, reg ? 0x5fu : 0x61u);
+        sm4_input_vertex(&builder, 0xf2u, Vertices, reg);
+        if (!reg)
+            sm4_push(&builder, PS4_SV_POSITION);
+        sm4_end(&builder, start);
+    }
+    start = sm4_begin(&builder, 0x5bu);
+    sm4_input_vertex(&builder, 0xf2u, Vertices, 1u);
+    sm4_push(&builder, 2u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 1u);
+    start = sm4_begin(&builder, 0x69u); /* x0[2].xyzw */
+    sm4_push(&builder, 0u);
+    sm4_push(&builder, 2u);
+    sm4_push(&builder, 4u);
+    sm4_end(&builder, start);
+    sm4_push(&builder, 0x0100185du);
+    sm4_push(&builder, 0x0100285cu);
+    sm4_decl_outputs(&builder, 4u);
+    sm4_push(&builder, 0x0200005eu);
+    sm4_push(&builder, MaxVertices);
+    /* r0 = v[0][0]: the selectors of this lane */
+    start = sm4_begin(&builder, 0x36u);
+    sm4_destination(&builder, 0u, 0u, 15u);
+    sm4_input_vertex(&builder, 0xe46u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_mov_dynamic_input(&builder, 0u, 0u, 1, 0u, 0, 1u);
+    sm4_mov_dynamic_input(&builder, 1u, 0u, 0, 2u, 1, 1u);
+    sm4_mov_dynamic_input(&builder, 2u, 0u, 1, 0u, 1, 1u);
+    start = sm4_begin(&builder, 0x36u); /* mov o3, icb[0] */
+    sm4_destination(&builder, 2u, 3u, 15u);
+    sm4_source(&builder, 9u, 0u, sm4_swizzle(0u, 1u, 2u, 3u));
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, sm4_token(0x3fu, 0, 1)); /* retc_nz r0.z */
+    sm4_source_scalar(&builder, 0u, 0u, 2u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x13u);
+    sm4_instruction0(&builder, 0x09u);
+    sm4_instruction0(&builder, 0x14u);
+    sm4_instruction0(&builder, 0x14u); /* Past maxvertexcount */
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
+        return -1;
+    }
+    CHECK(name, layout.InputVertices == Vertices && layout.EsItemDwords == Registers * 4u &&
+                layout.GsVertexDwords == 16u);
+    set_buffer_descriptor(input_desc, input_base, sizeof(input));
+    set_buffer_descriptor(output_desc, output_base, sizeof(output));
+    for (lane = 0u; lane <= Lanes; ++lane)
+    {
+        /* The last pass runs a whole wave whose lanes all return early. */
+        const int returns = lane == Lanes || selectors[lane][2];
+        const uint32_t which = lane == Lanes ? 3u : lane;
+
+        for (vertex = 0u; vertex < Vertices; ++vertex)
+            for (reg = 0u; reg < Registers; ++reg)
+                for (component = 0u; component < 4u; ++component)
+                    input[vertex + (reg * 4u + component) * 64u] =
+                        !vertex && !reg ? (component < 3u ? selectors[which][component] : 0u) :
+                        0x100u * vertex + 0x10u * reg + component;
+        memset(output, 0xff, sizeof(output));
+        Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords,
+                    lane == Lanes ? UINT64_MAX : UINT64_C(1) << lane);
+        Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
+        Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
+        for (start = 0u; start < GCN2_SEM_MAX_LANES; ++start)
+        {
+            Gcn2SemSetLaneVgpr(&vm, 1u, start, 1u);
+            Gcn2SemSetLaneVgpr(&vm, 2u, start, 0xdeadu); /* Primitive ID */
+            Gcn2SemSetLaneVgpr(&vm, 3u, start, 2u);
+        }
+        CHECK(name, !Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0) &&
+                    !Gcn2SemMapMemory(&vm, output_base, output, sizeof(output), 1));
+        if (Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s] lane %u: %s\n", name, lane, Gcn2SemError(&vm));
+            goto done;
+        }
+        if (returns)
+        {
+            CHECK(name, vm.MessageCount == 1u && vm.Messages[0] == 3u && output[0] == UINT32_MAX);
+            continue;
+        }
+        CHECK(name, vm.MessageCount == 4u && vm.Messages[0] == 0x22u && vm.Messages[1] == 0x12u &&
+                    vm.Messages[2] == 0x32u && vm.Messages[3] == 3u);
+        for (component = 0u; component < 4u; ++component)
+            for (vertex = 0u; vertex < MaxVertices; ++vertex)
+            {
+                const uint32_t v = selectors[which][0], r = selectors[which][1];
+                const uint32_t expected[4] = {
+                    v < Vertices ? 0x100u * v + 0x10u + component : 0u,
+                    r < 2u ? 0x200u + 0x10u * (r + 1u) + component : 0u,
+                    v < Vertices && r < 2u ? 0x100u * v + 0x10u * (r + 1u) + component : 0u,
+                    0x40000000u + component
+                };
+                for (reg = 0u; reg < 4u; ++reg)
+                    if (output[(reg * 4u + component) * MaxVertices + vertex] != expected[reg])
+                    {
+                        fprintf(stderr, "FAIL [%s]: lane %u vertex %u o%u.%c = %08x, expected %08x\n",
+                                name, lane, vertex, reg, "xyzw"[component],
+                                output[(reg * 4u + component) * MaxVertices + vertex], expected[reg]);
+                        goto done;
+                    }
+            }
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
 static int
 test_wave64_divergent_loop(void)
 {
@@ -1803,6 +1972,7 @@ main(void)
     failures += test_image_store_and_atomic() != 0;
     failures += test_triangle_tessellation_pipeline() != 0;
     failures += test_point_geometry_shader() != 0;
+    failures += test_dynamic_geometry_shader() != 0;
     failures += test_wave64_divergent_loop() != 0;
     if (failures)
     {
