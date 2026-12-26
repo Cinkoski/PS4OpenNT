@@ -9331,8 +9331,11 @@ Ps4EmitDraw(
         if (!PsVar->Valid || PsVar->hCodeAllocation == 0)
             return;
     }
+    /* With a GS bound the primitive ID can only come from its own output. */
     if (PsVar &&
-        memchr(PsVar->ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID, sizeof(PsVar->ParamRegMap)))
+        memchr(PsVar->ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID, sizeof(PsVar->ParamRegMap)) &&
+        !(PointGs && memchr(Dev->Gs->GsCopyVsVariant.ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID,
+                            Dev->Gs->GsCopyVsVariant.ParamCount)))
         VsOptions |= PS4_GCN_COMPILE_VS_PRIMITIVE_ID;
     if (Dev->Gs == NULL &&
         Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST)
@@ -9512,7 +9515,7 @@ Ps4EmitDraw(
     if (PointGs &&
         (!Ps4WddmGeometryGsTopologyValid(
              Dev->Gs->PointGsLayout.InputVertices, Topology) ||
-         !PsVar || PsUavMask || SeparateSrvs ||
+         !PsVar || PsUavMask || SeparateSrvs || Dev->Gs->PointGsLayout.OutputFlags ||
          !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
     {
         Ps4SetError(Dev, E_NOTIMPL);

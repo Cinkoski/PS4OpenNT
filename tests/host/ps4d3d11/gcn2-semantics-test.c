@@ -1908,6 +1908,113 @@ done:
 }
 
 static int
+test_geometry_shader_system_outputs(void)
+{
+    const char *name = "DXBC geometry shader layer, viewport and primitive ID outputs";
+    enum { Position = 12, Misc, Distance, Param = 32 };
+    /* Declaration opcode, register, mask and system value. */
+    static const uint32_t outputs[][4] = {
+        {0x67u, 0u, 0xfu, PS4_SV_POSITION},
+        {0x67u, 1u, 0x1u, PS4_SV_RENDERTARGET_IDX},
+        {0x66u, 1u, 0x2u, PS4_SV_PRIMITIVE_ID},
+        {0x67u, 1u, 0x8u, PS4_SV_VIEWPORT_IDX},
+        {0x67u, 2u, 0x3u, PS4_SV_CLIP_DISTANCE},
+        {0x67u, 1u, 0x4u, PS4_SV_VIEWPORT_IDX} /* Duplicate */
+    };
+    const uint64_t ring_base = UINT64_C(0xa000000);
+    static uint32_t ring[256];
+    static GCN2_SEM_VM vm;
+    uint32_t ring_desc[4], variant, i, start;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    int result = -1;
+
+    for (i = 0u; i < ARRAY_SIZE(ring); ++i)
+        ring[i] = 0x3f800000u + i / 16u;
+    set_buffer_descriptor(ring_desc, ring_base, sizeof(ring));
+    /* Everything, layer alone, primitive ID alone, duplicate viewport. */
+    for (variant = 0u; variant < 4u; ++variant)
+    {
+        static const uint32_t used[] = {0x1fu, 0x03u, 0x05u, 0x29u};
+        const uint32_t layer = used[variant] & 2u, viewport = used[variant] & 8u;
+        const uint32_t distance = used[variant] & 16u;
+        SM4_BUF builder;
+
+        sm4_init(&builder, 2u);
+        start = sm4_begin(&builder, 0x61u);
+        sm4_input_vertex(&builder, 0xf2u, 1u, 0u);
+        sm4_push(&builder, PS4_SV_POSITION);
+        sm4_end(&builder, start);
+        sm4_push(&builder, 0x0100085du);
+        sm4_push(&builder, 0x0100085cu);
+        for (i = 0u; i < ARRAY_SIZE(outputs); ++i)
+            if (used[variant] & (1u << i))
+            {
+                start = sm4_begin(&builder, outputs[i][0]);
+                sm4_destination(&builder, 2u, outputs[i][1], outputs[i][2]);
+                sm4_push(&builder, outputs[i][3]);
+                sm4_end(&builder, start);
+            }
+        sm4_push(&builder, 0x0200005eu);
+        sm4_push(&builder, 1u);
+        sm4_instruction0(&builder, 0x13u);
+        sm4_instruction0(&builder, 0x3eu);
+        sm4_finish(&builder);
+
+        i = (uint32_t)Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs);
+        if (variant == 3u)
+        {
+            CHECK(name, i);
+            break;
+        }
+        if (i)
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
+            return -1;
+        }
+        CHECK(name, layout.OutputFlags == ((layer ? PS4_GCN_GS_WRITES_LAYER : 0u) |
+                                           (viewport ? PS4_GCN_GS_WRITES_VIEWPORT : 0u)));
+        Gcn2SemInit(&vm, copy_vs.Code, copy_vs.CodeDwords, 1u);
+        Gcn2SemSetSgprs(&vm, 0u, ring_desc, 4u);
+        Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
+        CHECK(name, !Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 0));
+        if (Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s] variant %u: %s\n", name, variant, Gcn2SemError(&vm));
+            goto done;
+        }
+        /* Ring items: position 0-3, then the declared o1 components, then o2. */
+        CHECK(name, vm.ExportMask[Position] == 0xfu && vm.Exports[Position][0][3] == 0x3f800003u);
+        CHECK(name, vm.ExportMask[Misc] == ((layer ? 4u : 0u) | (viewport ? 8u : 0u)));
+        if (layer)
+            CHECK(name, vm.Exports[Misc][0][2] == 0x3f800004u &&
+                        vm.Exports[Param][0][0] == 0x3f800004u);
+        if (viewport)
+            CHECK(name, vm.Exports[Misc][0][3] == 0x3f800006u &&
+                        vm.Exports[Param][0][3] == 0x3f800006u);
+        /* Point output culls on distances in the shader but still exports them. */
+        CHECK(name, vm.ExportMask[Distance] == (distance ? 3u : 0u));
+        if (used[variant] & 4u)
+        {
+            const uint32_t slot = distance ? 2u : 1u;
+            CHECK(name, copy_vs.ParamCount == slot + 1u &&
+                        copy_vs.ParamRegMap[slot] == PS4_GCN_PARAM_PRIMITIVE_ID &&
+                        vm.ExportMask[Param + slot] == 1u &&
+                        vm.Exports[Param + slot][0][0] == (layer ? 0x3f800005u : 0x3f800004u));
+        }
+        else
+            CHECK(name, copy_vs.ParamCount == 1u);
+        Ps4GcnFreeProgram(&geometry);
+        Ps4GcnFreeProgram(&copy_vs);
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
+static int
 test_wave64_divergent_loop(void)
 {
     const char *name = "DXBC divergent loop across wave64 high lanes";
@@ -1973,6 +2080,7 @@ main(void)
     failures += test_triangle_tessellation_pipeline() != 0;
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
+    failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wave64_divergent_loop() != 0;
     if (failures)
     {
