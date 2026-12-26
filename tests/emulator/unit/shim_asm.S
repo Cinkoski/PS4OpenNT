@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * shim_asm.S - host (SysV) stub_setjmp/stub_longjmp for unit tests.
  * jmp_buf_t.regs: rbx rbp r12 r13 r14 r15 rsp rip; mxcsr/fcw at their offsets.

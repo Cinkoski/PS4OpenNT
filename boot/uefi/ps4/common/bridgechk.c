@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* bridgechk.c - DP->HDMI bridge over ICC-i2c, read-only, see checks.h */
 #include "checks.h"
 #include "../disp/icc.h"

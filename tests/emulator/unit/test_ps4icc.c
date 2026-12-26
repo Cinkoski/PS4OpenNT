@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: ps4/disp/util.c
 #include "shim.h"
 #define dprintf disp_dprintf_unused

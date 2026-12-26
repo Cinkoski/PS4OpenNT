@@ -1,6 +1,6 @@
 /*
  * PROJECT:     LiberNT API tests
- * LICENSE:     See COPYING in the top-level directory
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     D3D11 stream-output offsets and per-buffer append
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */

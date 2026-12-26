@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disp-test.c - PS4 display bring-up test for ps4-kexec (bzImage payload).
  *

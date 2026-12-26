@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * stub.c - PS4 fake-UEFI stub: entry, platform setup, boot manager launch.
  *

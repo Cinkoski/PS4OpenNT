@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # build-ramimg.sh: build a pre-installed LiberNT NTFS RAM disk image (LiberNT-ram.img)
 # from boot.wim image 2 ("LiberNT Installation") + PS4 HAL/drivers/firmware overlays,
 # formatted with LiberNT's host ntfsimg + mkdiskimg tools.

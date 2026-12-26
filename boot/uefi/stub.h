@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * stub.h - shared declarations of the PS4 fake-UEFI stub.
  */
@@ -113,6 +114,7 @@ const char *st_str(EFI_STATUS s);
 #define DBG2(...) do { if (g_debug > 1) kprintf(__VA_ARGS__); } while (0)
 
 void tsc_calibrate(UINT64 mhz_override);
+UINT64 ps4_emc_tsc_hz(void);     /* emc_tsc.c: TSC Hz from the PS4 southbridge timer, 0 = none */
 UINT64 tsc_us(UINT64 us);        /* microseconds -> TSC ticks */
 void udelay(UINT64 us);
 UINT32 pci_cfg_read32(UINT32 bus, UINT32 dev, UINT32 fn, UINT32 reg);

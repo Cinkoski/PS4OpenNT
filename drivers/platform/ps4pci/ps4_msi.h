@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef _PCI_PS4_MSI_H_
 #define _PCI_PS4_MSI_H_
 

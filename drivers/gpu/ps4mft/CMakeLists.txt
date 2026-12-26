@@ -1,11 +1,11 @@
 # PROJECT:     LiberNT PS4 Media Foundation transforms
 # LICENSE:     GPL-3.0-or-later
-# PURPOSE:     Build native UVD/VCE H.264 MFTs
+# PURPOSE:     Build the native UVD H.264 decoder MFT
 
 
 cmake_minimum_required(VERSION 3.22)
 
-set(PS4MFT_SOURCES ps4mft.c ps4mft_nv12.c)
+set(PS4MFT_SOURCES ps4mft.c)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/Ps4OpenNTBootstrap.cmake")
 project(ps4mft C RC)

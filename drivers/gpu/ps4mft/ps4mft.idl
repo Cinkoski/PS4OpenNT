@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT PS4 Media Foundation transforms
  * LICENSE:     GPL-3.0-or-later
- * PURPOSE:     Native UVD/VCE H.264 MFT registration
+ * PURPOSE:     Native UVD H.264 decoder MFT registration
  */
 
 #pragma makedep register
@@ -11,9 +11,3 @@
     uuid(829b9f63-4b6d-4c0b-9587-6eea8a6e9411)
 ]
 coclass Ps4H264DecoderMFT {}
-
-[
-    threading(both),
-    uuid(19f4d8aa-fac3-4ec2-b7ce-6ed4c9910f62)
-]
-coclass Ps4H264EncoderMFT {}

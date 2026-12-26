@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Full LiberNT boot to the desktop (make test-desktop) of the PS4 bundle
 # (build/ps4/bzImage + initramfs.cpio.gz + bootargs.txt, i.e. stub + small
 # initramfs + boot.wim scattered in RAM by ps4sim), TCG (the kernel does not

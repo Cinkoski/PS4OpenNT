@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * lib.c - freestanding helpers: memory/string functions, UART driver,
  * printf, TSC calibration, PCI config access.
@@ -411,75 +412,8 @@ void udelay(UINT64 us)
         cpu_relax();
 }
 
-/* Port of linux arch/x86/platform/ps4/calibrate.c (EMC timer, 32768 Hz). */
 #define PS4_DEFAULT_TSC_FREQ 1594000000ULL
 #define PS4_PRO_TSC_FREQ     2100000000ULL
-#define EMC_TIMER_HZ         32768
-
-static UINT64 emc_base;
-static UINT32 emc_reg;
-
-static int emc_read(UINT32 *value)
-{
-    UINT32 t1 = mmio_read32(emc_base + emc_reg), t2;
-    for (int tries = 0; tries < 10000; tries++) {
-        t2 = mmio_read32(emc_base + emc_reg);
-        if (t1 == t2) {
-            *value = t1;
-            return 1;
-        }
-        t1 = t2;
-    }
-    return 0;
-}
-
-static UINT64 emc_calibrate(void)
-{
-    UINT32 id = pci_cfg_read32(0, 0x14, 4, 0), ticks, t1, t2, now;
-    UINT64 tsc1, tsc2, deadline;
-
-    if ((id & 0xFFFF) != 0x104D)
-        return 0;
-    if (id >> 16 == 0x90DB) {                     /* Baikal */
-        emc_base = (pci_cfg_read32(0, 0x14, 4, 0x20) & ~0xFULL) + 0x9000;
-        emc_reg = 0x18;
-        ticks = 8192;
-    } else if (id >> 16 == 0x90A1 || id >> 16 == 0x90CC) {   /* Aeolia, Belize */
-        emc_base = 0xD0281000;
-        emc_reg = 0x28;
-        ticks = 1024;
-        mmio_write32(emc_base + 0x84, mmio_read32(emc_base + 0x84) & ~1U);
-        deadline = rdtsc() + (PS4_PRO_TSC_FREQ / 1000000) * 300;
-        while (rdtsc() < deadline)
-            cpu_relax();
-        mmio_write32(emc_base, mmio_read32(emc_base) | 1);
-        mmio_write32(emc_base + 0x84, mmio_read32(emc_base + 0x84) | 1);
-    } else {
-        return 0;
-    }
-    if (emc_base < 0x10000 || !emc_read(&t1))
-        return 0;
-    tsc1 = rdtsc();
-    do {                                    /* wait until it runs (0.1 s) */
-        if (!emc_read(&now) || rdtsc() - tsc1 > PS4_DEFAULT_TSC_FREQ / 10)
-            return 0;
-    } while (now == t1);
-    if (!emc_read(&t1))
-        return 0;
-    tsc2 = rdtsc();
-    do {                                    /* align to a tick boundary */
-        if (!emc_read(&t2) || rdtsc() - tsc2 > PS4_DEFAULT_TSC_FREQ / 10)
-            return 0;
-    } while (t2 == t1);
-    tsc1 = rdtsc();
-    deadline = tsc1 + PS4_PRO_TSC_FREQ * ticks / EMC_TIMER_HZ * 2;
-    do {
-        if (!emc_read(&now) || rdtsc() > deadline)
-            return 0;
-    } while (now - t2 < ticks);
-    tsc2 = rdtsc();
-    return (tsc2 - tsc1) * (EMC_TIMER_HZ / ticks);
-}
 
 /* AMD family 16h (Jaguar): TSC runs at the P0 frequency. */
 static UINT64 amd_pstate0_hz(void)
@@ -526,7 +460,7 @@ void tsc_calibrate(UINT64 mhz)
     const char *how = "cmdline";
     UINT64 hz = mhz * 1000000;
 
-    if (!hz && (hz = emc_calibrate()))
+    if (!hz && (hz = ps4_emc_tsc_hz()))
         how = "EMC timer";
     if (!hz && (hz = amd_pstate0_hz()))
         how = "AMD P0 MSR";

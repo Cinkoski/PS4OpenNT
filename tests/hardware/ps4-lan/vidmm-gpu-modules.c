@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 //go:build ps4probe
 
 #include <windows.h>

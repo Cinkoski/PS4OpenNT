@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * storage.c - UEFI DiskIo, partition and FAT driver binding.
  *

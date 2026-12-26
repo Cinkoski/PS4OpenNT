@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT integration tests
-# LICENSE:     See COPYING in the top-level directory
+# LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
 # PURPOSE:     Verify the current-LiberNT integration guard
 
 import argparse

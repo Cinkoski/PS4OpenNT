@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PS4 all-in-one UART test payload (diag + bridge + display variant sweep),
 # plain text over the UART only; load with ps4-kexec like a bzImage.
 # See README.txt.

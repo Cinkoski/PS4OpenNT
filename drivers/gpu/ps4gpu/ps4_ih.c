@@ -115,7 +115,6 @@ typedef struct _PS4_IH_DRAIN_SUMMARY
     BOOLEAN   SignalSdma;
     BOOLEAN   SignalVblank;
     BOOLEAN   SignalUvd;
-    BOOLEAN   SignalVce;
     BOOLEAN   OverflowDetected;
     ULONG     OverflowOldRptr;
     ULONG     OverflowNewRptr;
@@ -456,13 +455,6 @@ Ps4IhHandleIvEntryLocked(
             break;
         }
 
-        case PS4_IV_SRCID_VCE_TRAP:
-        {
-            InterlockedIncrement64(&Ih->IrqVceCount);
-            Summary->SignalVce = TRUE;
-            break;
-        }
-
         case PS4_IV_SRCID_GFX_VM_FAULT:
         case PS4_IV_SRCID_MC_VM_FAULT:
         {
@@ -593,8 +585,6 @@ Ps4IhDispatchPostDrain(
 
     if (Summary->SignalUvd)
         (VOID)KeSetEvent(&Ih->UvdEvent, IO_NO_INCREMENT, FALSE);
-    if (Summary->SignalVce)
-        (VOID)KeSetEvent(&Ih->VceEvent, IO_NO_INCREMENT, FALSE);
 
     if (Summary->OverflowDetected)
     {
@@ -672,7 +662,6 @@ Ps4IhInit(
     KeInitializeEvent(&Ih->SdmaEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&Ih->VblankEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&Ih->UvdEvent, NotificationEvent, FALSE);
-    KeInitializeEvent(&Ih->VceEvent, NotificationEvent, FALSE);
 
     /* Allocate coherent 64 KiB GTT ring buffer (4096 * 16-byte IV entries) */
     Status = Ps4Gmc7GttAlloc(Gmc, PS4_IH_RING_SIZE_BYTES, TRUE, &Ih->RingAlloc);

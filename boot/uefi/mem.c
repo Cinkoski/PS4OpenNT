@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * mem.c - UEFI memory map, page allocator and pool allocator.
  *

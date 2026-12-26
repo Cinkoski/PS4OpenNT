@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 include_guard(GLOBAL)
 
 set(LIBERNT_SDK_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")

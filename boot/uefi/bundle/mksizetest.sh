@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Size-threshold probes for ps4-kexec: small initramfs + a random filler file,
 # padded to the requested total size (MiB).   bundle/mksizetest.sh small.cpio outdir 8 16 32 48
 set -euo pipefail

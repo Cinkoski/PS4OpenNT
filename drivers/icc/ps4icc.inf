@@ -1,3 +1,4 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
 ; PS4ICC.INF
 ;
 ; Sony PlayStation 4 southbridge PCIe/ICC controller driver (ps4icc.sys):

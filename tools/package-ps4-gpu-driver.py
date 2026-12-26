@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Create a Windows PnP driver-package payload without replacing OS graphics."""
 
 from __future__ import annotations

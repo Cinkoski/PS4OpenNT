@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prepare unmodified LiberNT SDKs for standalone PS4OpenNT component builds."""
 
 from __future__ import annotations
@@ -17,29 +18,25 @@ PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
     encoding="ascii"
 ).strip()
 
+# The SDK needs none of the optional source feeds or prebuilt payloads.
+SDK_CONFIGURE_OPTIONS = (
+    "--no-feeds-update",
+    "-DENABLE_FFMPEG=OFF",
+    "-DENABLE_MESA_LLVMPIPE=OFF",
+    "-DSOFTGPU_D3D_PAYLOAD=OFF",
+)
+
+# Headers, host tools and static libraries only. Import libraries come from
+# COMMON_IMPORTS/AMD64_IMPORTS; naming a module target such as ntoskrnl here
+# would build most of the operating system.
 COMMON_SDK_TARGETS = (
     "host-tools",
     "sdk_compat_headers",
     "psdk",
     "xdk",
     "d3d_idl_headers",
-    "advapi32",
-    "combase",
-    "d3d9",
-    "d3d11",
-    "d3d12",
-    "dxva2",
-    "gdi32",
-    "kernel32",
-    "mfplat",
-    "msvcrt",
-    "msvcrtex",
     "mfuuid",
-    "ntdll",
-    "ole32",
-    "oleaut32",
-    "opengl32",
-    "user32",
+    "msvcrtex",
     "uuid",
     "dxguid",
     "wine",
@@ -48,14 +45,15 @@ COMMON_SDK_TARGETS = (
     "setjmp",
     "loadconfig",
     "memcmp",
+    "sdk/lib/crt/CMakeFiles/oldnames.dir/oldnames.a",
+)
+
+I386_SDK_TARGETS = (
+    "chkstk",
 )
 
 AMD64_SDK_TARGETS = (
-    "ntoskrnl",
-    "hal",
-    "ndis",
-    "storport",
-    "usbport",
+    "libcntpr",
     "sdbuslib",
     "displib",
     "wdmguid",
@@ -196,7 +194,7 @@ def main() -> int:
     architectures = args.arch or ["amd64"]
     if sdk_output.exists() and not sdk_output.is_dir():
         parser.error(f"SDK output is not a directory: {sdk_output}")
-    work.mkdir(parents=True)
+    work.mkdir(parents=True, exist_ok=True)
     sdk_output.mkdir(parents=True, exist_ok=True)
     if not cache_markers_current(work, source):
         raise RuntimeError(
@@ -204,7 +202,9 @@ def main() -> int:
             "remove it or select a pin-specific work directory"
         )
     if source.exists():
-        actual = run(["git", "-C", str(source), "rev-parse", "HEAD"])
+        actual = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+        ).strip()
         if actual != PIN:
             raise RuntimeError(
                 f"LiberNT cache HEAD is {actual}, expected pinned revision {PIN}"
@@ -254,7 +254,7 @@ def main() -> int:
             if build.exists():
                 shutil.rmtree(build)
             run(
-                ["./configure.sh", "-a", arch, "--release"],
+                ["./configure.sh", "-a", arch, "--release", *SDK_CONFIGURE_OPTIONS],
                 cwd=source,
             )
         targets = list(COMMON_SDK_TARGETS)
@@ -262,6 +262,8 @@ def main() -> int:
         if arch == "amd64":
             targets.extend(AMD64_SDK_TARGETS)
             imports += AMD64_IMPORTS
+        else:
+            targets.extend(I386_SDK_TARGETS)
         run(["ninja", "-C", str(build), *targets], cwd=ROOT)
         run(
             [

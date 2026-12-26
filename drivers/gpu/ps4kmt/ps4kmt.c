@@ -650,7 +650,6 @@ Ps4KmtEscape(
         case PS4GPU_ESCAPE_OP_GFX3D_COMPUTE:
         case PS4GPU_ESCAPE_OP_PRESENT_BO:
         case PS4GPU_ESCAPE_OP_UVD_H264_FRAME:
-        case PS4GPU_ESCAPE_OP_VCE_H264_FRAME:
             EnterCriticalSection(&Device->RwLock);
             Status = Ps4KmtDrainSharedCopyLocked(Device);
             if (!NT_SUCCESS(Status))
@@ -688,7 +687,6 @@ Ps4KmtEscape(
         case PS4GPU_ESCAPE_OP_RUN_SELFTEST:
         case PS4GPU_ESCAPE_OP_PRESENT_BO:
         case PS4GPU_ESCAPE_OP_UVD_H264_FRAME:
-        case PS4GPU_ESCAPE_OP_VCE_H264_FRAME:
             Escape.Flags.HardwareAccess = 1;
             break;
 
@@ -876,186 +874,6 @@ Ps4KmtUvdDecodePicture(const PS4KMT_UVD_DECODER *Decoder, const PS4_UVD_H264_PIC
         .VisibleWidth = Decoder->VisibleWidth, .VisibleHeight = Decoder->VisibleHeight, .Picture = *Picture
     };
     return Ps4KmtUvdDecodeH264ToMemory(Decoder->Device, &Frame, Vcl, VclBytes, Nv12, Nv12Bytes);
-}
-
-LONG
-Ps4KmtVceReserveH264(PPS4KMT_DEVICE Device, const PS4_VCE_H264_CONFIG *Config, PULONG Session)
-{
-    PS4GPU_ESCAPE_VCE_H264_SESSION Request = {0};
-
-    if (!Session)
-        return STATUS_INVALID_PARAMETER;
-    *Session = 0;
-    if (!Device || !Ps4VceValidH264Config(Config))
-        return STATUS_INVALID_PARAMETER;
-    Ps4KmtInitHeader(&Request.Header, PS4GPU_ESCAPE_OP_VCE_H264_RESERVE, sizeof(Request));
-    Request.Config = *Config;
-    const LONG Status = Ps4KmtEscape(Device, &Request, sizeof(Request));
-    if (Status != STATUS_SUCCESS)
-        return Status;
-    if (!Request.Session)
-        return STATUS_INVALID_HANDLE;
-    *Session = Request.Session;
-    return STATUS_SUCCESS;
-}
-
-LONG
-Ps4KmtVceReleaseH264(PPS4KMT_DEVICE Device, ULONG Session)
-{
-    PS4GPU_ESCAPE_VCE_H264_SESSION Request = {0};
-
-    if (!Device || !Session)
-        return STATUS_INVALID_PARAMETER;
-    Ps4KmtInitHeader(&Request.Header, PS4GPU_ESCAPE_OP_VCE_H264_RELEASE, sizeof(Request));
-    Request.Session = Session;
-    return Ps4KmtEscape(Device, &Request, sizeof(Request));
-}
-
-LONG
-Ps4KmtVceEncodeH264(PPS4KMT_DEVICE Device, PS4_VCE_H264_FRAME_TRANSFER *Frame)
-{
-    PS4GPU_ESCAPE_VCE_H264_FRAME Request = {0};
-
-    if (!Device || !Ps4VceValidFrameTransfer(Frame))
-        return STATUS_INVALID_PARAMETER;
-    Ps4KmtInitHeader(&Request.Header, PS4GPU_ESCAPE_OP_VCE_H264_FRAME, sizeof(Request));
-    Request.Frame = *Frame;
-    const LONG Status = Ps4KmtEscape(Device, &Request, sizeof(Request));
-    if (Status == STATUS_SUCCESS)
-        *Frame = Request.Frame;
-    return Status;
-}
-
-LONG
-Ps4KmtVceControlH264(PPS4KMT_DEVICE Device, ULONG Session, ULONG Action)
-{
-    PS4GPU_ESCAPE_VCE_H264_CONTROL Request = {0};
-
-    if (!Device || !Session ||
-        (Action != PS4GPU_VIDEO_CONTROL_FLUSH && Action != PS4GPU_VIDEO_CONTROL_RESET))
-        return STATUS_INVALID_PARAMETER;
-    Ps4KmtInitHeader(&Request.Header, PS4GPU_ESCAPE_OP_VCE_H264_CONTROL, sizeof(Request));
-    Request.Session = Session;
-    Request.Action = Action;
-    return Ps4KmtEscape(Device, &Request, sizeof(Request));
-}
-
-LONG
-Ps4KmtVceCloseEncoder(PS4KMT_VCE_ENCODER *Encoder)
-{
-    LONG Status;
-
-    if (!Encoder)
-        return STATUS_INVALID_PARAMETER;
-    if (!Encoder->Device)
-        return STATUS_SUCCESS;
-    if (Encoder->Session)
-    {
-        Status = Ps4KmtVceReleaseH264(Encoder->Device, Encoder->Session);
-        if (Status != STATUS_SUCCESS)
-            return Status;
-        Encoder->Session = 0;
-    }
-    if (Encoder->BitstreamBo)
-    {
-        Status = Ps4KmtBoDestroy(Encoder->Device, Encoder->BitstreamBo);
-        if (Status != STATUS_SUCCESS)
-            return Status;
-        Encoder->BitstreamBo = 0;
-    }
-    if (Encoder->Nv12Bo)
-    {
-        Status = Ps4KmtBoDestroy(Encoder->Device, Encoder->Nv12Bo);
-        if (Status != STATUS_SUCCESS)
-            return Status;
-    }
-    ZeroMemory(Encoder, sizeof(*Encoder));
-    return STATUS_SUCCESS;
-}
-
-LONG
-Ps4KmtVceOpenEncoder(PPS4KMT_DEVICE Device, const PS4_VCE_H264_CONFIG *Config,
-                     PS4KMT_VCE_ENCODER *Encoder)
-{
-    PS4KMT_BO Bo;
-    LONG Status;
-    const ULONG Nv12Bytes = Config ? Ps4VceGetPackedNv12Bytes(Config->CodedWidth,
-                                                             Config->CodedHeight) : 0;
-
-    if (!Device || !Encoder || Encoder->Device || !Ps4VceValidH264Config(Config) || !Nv12Bytes)
-        return STATUS_INVALID_PARAMETER;
-    Status = Ps4KmtVceReserveH264(Device, Config, &Encoder->Session);
-    if (Status != STATUS_SUCCESS)
-        return Status;
-    Encoder->Device = Device;
-    Encoder->Config = *Config;
-    Encoder->Nv12Bytes = Nv12Bytes;
-    Status = Ps4KmtBoCreate(Device, Nv12Bytes, 0, PS4GPU_BO_DOMAIN_GTT,
-                           PS4GPU_BO_FLAG_CPU_ACCESS, &Bo);
-    if (Status == STATUS_SUCCESS)
-    {
-        Encoder->Nv12Bo = Bo.Handle;
-        Status = Ps4KmtBoCreate(Device, Config->MaxBitstreamBytes, 0, PS4GPU_BO_DOMAIN_GTT,
-                                PS4GPU_BO_FLAG_CPU_ACCESS, &Bo);
-        if (Status == STATUS_SUCCESS)
-        {
-            Encoder->BitstreamBo = Bo.Handle;
-            return STATUS_SUCCESS;
-        }
-    }
-    const LONG Cleanup = Ps4KmtVceCloseEncoder(Encoder);
-    return Cleanup == STATUS_SUCCESS ? Status : Cleanup;
-}
-
-LONG
-Ps4KmtVceEncodeToMemory(PS4KMT_VCE_ENCODER *Encoder,
-                        const PS4_VCE_H264_PICTURE *Picture,
-                        const VOID *Nv12, ULONG Nv12Bytes,
-                        VOID *Bitstream, ULONG BitstreamBytes,
-                        PULONG EncodedBytes)
-{
-    if (!Encoder || !Picture || !Nv12 || !Bitstream || !EncodedBytes)
-        return STATUS_INVALID_PARAMETER;
-    *EncodedBytes = 0;
-    if (!Encoder->Device || !Encoder->Session || !Encoder->Nv12Bo || !Encoder->BitstreamBo)
-        return STATUS_INVALID_DEVICE_STATE;
-    if (Nv12Bytes != Encoder->Nv12Bytes || BitstreamBytes < Encoder->Config.MaxBitstreamBytes)
-        return STATUS_BUFFER_TOO_SMALL;
-    LONG Status = Ps4KmtBoWrite(Encoder->Device, Encoder->Nv12Bo, 0, Nv12, Nv12Bytes);
-    if (Status != STATUS_SUCCESS)
-        return Status;
-    PS4_VCE_H264_FRAME_TRANSFER Frame =
-    {
-        .Session = Encoder->Session,
-        .Nv12Bo = Encoder->Nv12Bo,
-        .BitstreamBo = Encoder->BitstreamBo,
-        .Picture = *Picture
-    };
-    Status = Ps4KmtVceEncodeH264(Encoder->Device, &Frame);
-    if (Status != STATUS_SUCCESS)
-        return Status;
-    if (!Frame.EncodedBytes || Frame.EncodedBytes > BitstreamBytes)
-        return STATUS_IO_DEVICE_ERROR;
-    Status = Ps4KmtBoRead(Encoder->Device, Encoder->BitstreamBo, 0, Bitstream, Frame.EncodedBytes);
-    if (Status == STATUS_SUCCESS)
-        *EncodedBytes = Frame.EncodedBytes;
-    return Status;
-}
-
-LONG
-Ps4KmtVceFlushEncoder(PS4KMT_VCE_ENCODER *Encoder)
-{
-    if (!Encoder || !Encoder->Device || !Encoder->Session)
-        return STATUS_INVALID_DEVICE_STATE;
-    return Ps4KmtVceControlH264(Encoder->Device, Encoder->Session, PS4GPU_VIDEO_CONTROL_FLUSH);
-}
-
-LONG
-Ps4KmtVceResetEncoder(PS4KMT_VCE_ENCODER *Encoder)
-{
-    if (!Encoder || !Encoder->Device || !Encoder->Session)
-        return STATUS_INVALID_DEVICE_STATE;
-    return Ps4KmtVceControlH264(Encoder->Device, Encoder->Session, PS4GPU_VIDEO_CONTROL_RESET);
 }
 
 LONG

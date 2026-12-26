@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 include_guard(GLOBAL)
 
 get_filename_component(PS4OPENNT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)

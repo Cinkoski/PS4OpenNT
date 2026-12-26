@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ps4sim.S - multiboot-1 entry and long-mode hand-off for the PS4 kexec
  * simulator. ps4sim.c does all the parsing/copying in 32-bit protected

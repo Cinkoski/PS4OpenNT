@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Standalone Host Test & AMD GCN 1.1 (CIK / Bonaire / gfx704) Bit-Exact ISA
  * Verification Suite for the ps4ogl GLSL -> GCN 1.1 Compiler.

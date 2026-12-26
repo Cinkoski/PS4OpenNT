@@ -1,3 +1,4 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
 ; PS4SB.INF
 
 ; Sony PS4 Baikal southbridge (PS4 Slim/Pro) functions on PCI 0:20.x that
