@@ -868,6 +868,9 @@ typedef struct _GCN_CTX
     uint32_t GsInputVertices;
     uint32_t GsEmitOrdinalVgpr, GsStaticEmitOrdinal, GsMaxVertices;
     int GsStaticEmit;
+    /* GS outputs the copy VS also routes to fixed hardware destinations, as
+     * 1 + register * 4 + component; zero means the GS does not write them. */
+    uint32_t GsLayerOut, GsViewportOut, GsPrimitiveIdOut;
     uint32_t IoIndexVgpr;
     uint32_t PsReadsPosW;
     uint32_t PsNeedsLinearInterp;
@@ -3868,6 +3871,16 @@ allocate_registers(GCN_CTX *c)
             }
             c->ParamRegMap[c->ParamCount++] = PS4_GCN_PARAM_PRIMITIVE_ID;
         }
+        else if (c->GsPrimitiveIdOut)
+        {
+            /* The PS interpolates a scalar primitive ID from its own slot. */
+            if (c->ParamCount >= PS4_GCN_MAX_INTERP_PARAMS)
+            {
+                ctx_fail(c, "No copy VS parameter slot for primitive ID");
+                return -1;
+            }
+            c->ParamRegMap[c->ParamCount++] = PS4_GCN_PARAM_PRIMITIVE_ID;
+        }
     }
     else if (c->Stage == PS4_GCN_STAGE_PS)
     {
@@ -5115,6 +5128,12 @@ emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t d
     emit_sopp(c, SOPP_ENDPGM, 0);
 }
 
+static uint32_t
+gs_output_vgpr(const GCN_CTX *c, uint32_t output)
+{
+    return (uint32_t)c->Outputs[(output - 1u) / 4u].VgprBase + (output - 1u) % 4u;
+}
+
 static void
 emit_epilogue(GCN_CTX *c)
 {
@@ -5141,6 +5160,7 @@ emit_epilogue(GCN_CTX *c)
         int pos_reg = -1;
         uint32_t distances[8] = {0};
         uint32_t distance_count = 0u;
+        const uint32_t misc = c->GsLayerOut || c->GsViewportOut;
 
         if (c->SoDecl)
             emit_vs_stream_output(c);
@@ -5206,19 +5226,28 @@ emit_epilogue(GCN_CTX *c)
         {
             uint32_t vb = (uint32_t)c->Outputs[pos_reg].VgprBase;
             emit_exp(c, EXP_POS0, vb + 0u, vb + 1u, vb + 2u, vb + 3u,
-                     0xFu, distance_count == 0u, 0u);
+                     0xFu, distance_count == 0u && !misc, 0u);
         }
         else
         {
             uint32_t z = c->ScratchRes[0];
             emit_v_mov_imm(c, z, 0u);
-            emit_exp(c, EXP_POS0, z, z, z, z, 0xFu, distance_count == 0u, 0u);
+            emit_exp(c, EXP_POS0, z, z, z, z, 0xFu, distance_count == 0u && !misc, 0u);
         }
+
+        /* The misc vector precedes the distances: Z = render target array index,
+         * W = viewport array index. */
+        if (misc)
+            emit_exp(c, EXP_POS0 + 1u, 0u, 0u,
+                     c->GsLayerOut ? gs_output_vgpr(c, c->GsLayerOut) : 0u,
+                     c->GsViewportOut ? gs_output_vgpr(c, c->GsViewportOut) : 0u,
+                     (c->GsLayerOut ? 4u : 0u) | (c->GsViewportOut ? 8u : 0u),
+                     distance_count == 0u, 0u);
 
         for (i = 0u; i < distance_count; i += 4u)
         {
             uint32_t live = distance_count - i;
-            emit_exp(c, EXP_POS0 + 1u + i / 4u,
+            emit_exp(c, EXP_POS0 + 1u + misc + i / 4u,
                      distances[i], distances[i + 1u], distances[i + 2u], distances[i + 3u],
                      live >= 4u ? 0xFu : (1u << live) - 1u, live <= 4u, 0u);
         }
@@ -5236,6 +5265,9 @@ emit_epilogue(GCN_CTX *c)
         }
         if (c->Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID)
             emit_exp(c, EXP_PARAM0 + c->ParamCount - 1u, 2u, 0u, 0u, 0u, 1u, 0u, 0u);
+        else if (c->GsPrimitiveIdOut)
+            emit_exp(c, EXP_PARAM0 + c->ParamCount - 1u,
+                     gs_output_vgpr(c, c->GsPrimitiveIdOut), 0u, 0u, 0u, 1u, 0u, 0u);
     }
     else
     {
@@ -9857,6 +9889,9 @@ compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_
     memset(c.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(c.SrvSlots));
     memset(c.SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(c.SamplerSlots));
     memcpy(c.Outputs, gs->Outputs, sizeof(c.Outputs));
+    c.GsLayerOut = gs->GsLayerOut;
+    c.GsViewportOut = gs->GsViewportOut;
+    c.GsPrimitiveIdOut = gs->GsPrimitiveIdOut;
     if (allocate_registers(&c) == 0)
     {
         uint32_t base = c.ScratchAddr[0];
@@ -10025,7 +10060,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         !info.GsInstances || info.GsInstances > 32u)
     {
         ctx_fail(&c, "Geometry GS requires SM4/5 point/line/triangle/adjacency input, "
-                     "point/line/triangle output, 1..32 instances and at most 16 vertices");
+                     "point/line/triangle output, 1..32 instances and stream 0");
         goto fail;
     }
     c.Stage = PS4_GCN_STAGE_GS;
@@ -10075,19 +10110,26 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                 c.GsReadsInstanceId = 1u;
         }
         else if (opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
-                 opcode == SM4_OP_DCL_OUTPUT || opcode == SM4_OP_DCL_OUTPUT_SIV)
+                 opcode == SM4_OP_DCL_OUTPUT || opcode == SM4_OP_DCL_OUTPUT_SIV ||
+                 opcode == SM4_OP_DCL_OUTPUT_SGV)
         {
             int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV;
-            int position = opcode == SM4_OP_DCL_INPUT_SIV || opcode == SM4_OP_DCL_OUTPUT_SIV;
-            uint32_t system_value = position ? stream[body + len - 1u] : 0u;
+            int has_value = opcode != SM4_OP_DCL_INPUT && opcode != SM4_OP_DCL_OUTPUT;
+            uint32_t system_value = has_value ? stream[body + len - 1u] : 0u;
+            uint32_t *scalar = input ? NULL :
+                               system_value == PS4_SV_RENDERTARGET_IDX ? &c.GsLayerOut :
+                               system_value == PS4_SV_VIEWPORT_IDX ? &c.GsViewportOut :
+                               system_value == PS4_SV_PRIMITIVE_ID ? &c.GsPrimitiveIdOut : NULL;
             uint32_t mask;
             IO_DECL *io;
-            if (shape || len != 3u + input + position ||
+            if (shape || len != 3u + input + has_value ||
                 (input && stream[body + 2u] != layout.InputVertices) ||
-                (position && (!input && system_value != PS4_SV_POSITION &&
-                              system_value != PS4_SV_CLIP_DISTANCE &&
-                              system_value != PS4_SV_CULL_DISTANCE)) ||
-                (position && input && system_value != PS4_SV_POSITION))
+                (has_value && !scalar && system_value != PS4_SV_POSITION &&
+                 system_value != PS4_SV_CLIP_DISTANCE &&
+                 system_value != PS4_SV_CULL_DISTANCE &&
+                 /* A value the VS wrote arrives like any other input. */
+                 (!input || (system_value != PS4_SV_RENDERTARGET_IDX &&
+                             system_value != PS4_SV_VIEWPORT_IDX))))
                 goto bad_decl;
             r = stream[body + 2u + input];
             mask = (stream[body + 1u] >> 4) & 0xfu;
@@ -10096,18 +10138,21 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                 goto bad_decl;
             io = input ? &c.Inputs[r] : &c.Outputs[r];
             if ((io->Mask & mask) ||
-                (position && system_value == PS4_SV_POSITION &&
-                 (mask != 0xfu || (!input && has_position))))
+                (has_value && system_value == PS4_SV_POSITION &&
+                 (mask != 0xfu || (!input && has_position))) ||
+                (scalar && (*scalar || (mask & (mask - 1u)))))
                 goto bad_decl;
-            if (position && !input && system_value == PS4_SV_POSITION)
+            if (scalar)
+                *scalar = 1u + r * 4u + (mask >> 1) - (mask >> 3);
+            if (has_value && !input && system_value == PS4_SV_POSITION)
                 has_position = 1;
             io->Declared = 1;
             io->Mask |= mask;
-            if (position && system_value == PS4_SV_POSITION)
+            if (has_value && system_value == PS4_SV_POSITION)
                 io->SysVal = system_value;
-            else if (position && !input && system_value == PS4_SV_CLIP_DISTANCE)
+            else if (has_value && !input && system_value == PS4_SV_CLIP_DISTANCE)
                 io->ClipMask |= mask;
-            else if (position && !input && system_value == PS4_SV_CULL_DISTANCE)
+            else if (has_value && !input && system_value == PS4_SV_CULL_DISTANCE)
                 io->CullMask |= mask;
         }
         else if (opcode == SM4_OP_DCL_TEMPS)
@@ -10206,6 +10251,8 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         goto fail;
     }
     finish_point_program(&c, Gs, PS4_GCN_STAGE_GS, 8u);
+    layout.OutputFlags = (c.GsLayerOut ? PS4_GCN_GS_WRITES_LAYER : 0u) |
+                         (c.GsViewportOut ? PS4_GCN_GS_WRITES_VIEWPORT : 0u);
     *Layout = layout;
     free(c.IcbData);
     free(c.Labels);
