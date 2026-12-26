@@ -79,7 +79,7 @@ static inline UINT32 mmio_read32(UINT64 a) { return *(volatile UINT32 *)a; }
 static inline void mmio_write32(UINT64 a, UINT32 v) { *(volatile UINT32 *)a = v; }
 #define READ_CR(n) ({ UINT64 _v; __asm__ volatile("mov %%cr" #n ", %0" : "=r"(_v)); _v; })
 
-/* ---- lib.c: memory/string helpers, UART, printf, TSC ---- */
+/* ---- lib.c: memory/string helpers, printf, TSC; uart.c: serial console ---- */
 void *memcpy(void *d, const void *s, UINTN n);
 void *memmove(void *d, const void *s, UINTN n);
 void *memset(void *d, int c, UINTN n);
@@ -95,12 +95,15 @@ extern int g_bs_active;      /* boot services available (cleared by ExitBootServ
 extern UINT64 g_tsc_hz;
 extern UINT64 g_uart_base;   /* port number (g_uart_mmio == 0) or MMIO address */
 extern int g_uart_mmio;
-extern void (*g_uart_tx)(UINT8 c);  /* set: uart_putc sends through it (PS4: ps4/disp uart.c) */
+extern int (*g_uart_tx)(UINT8 c);   /* set: sends through it (PS4: ps4/disp uart.c); 0 = not ready, try again */
 extern int g_mon_on;                /* ps4mon.c runs: uart_putc takes g_mon_lock per line */
 extern volatile UINT32 g_mon_lock;
 
 void uart_init(void);
-void uart_putc(UINT8 c);
+void uart_putc(UINT8 c);     /* queues c: see uart.c */
+void uart_poll(void);        /* sends what the UART takes now, never waits: call it in every wait loop */
+void uart_flush(void);       /* waits until everything is on the wire */
+int uart_set_sync(int on);   /* 1: flush, then no buffering; returns the old state */
 int uart_getc(void);         /* -1 if no data */
 int uart_tx_empty(void);
 void uart_set_baud(UINT64 baud);

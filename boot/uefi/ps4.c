@@ -5,7 +5,7 @@
  *  - PS4 detection: Sony southbridge (vendor 0x104D) at PCI 0:20.4, read
  *    through CF8/CFC, or ECAM 0xF8000000 if CF8 gives all ones;
  *  - console output on the southbridge UART through ps4/disp/uart.c (waits
- *    for THRE+TEMT, pause after every line), used by lib.c for every byte
+ *    for THRE+TEMT, pause after every line), used by uart.c for every byte
  *    of the stub log and of the UEFI ConOut;
  *  - display: disp_init() (Liverpool DCE8 + DP link + MN86471A/MN864729
  *    DP->HDMI bridge over ICC) at 1080p60, 720p60 as fallback, then the GOP
@@ -54,21 +54,16 @@ UINT32 ps4_detect(void)
     return g_ps4_sb;
 }
 
-/* The stub sends "\r\n", uart.c turns '\n' into "\r\n" itself. */
-static void uart_tx(UINT8 c)
+/* g_uart_tx: one byte if the UART takes it now; a '\n' alone gets its '\r'. */
+static int uart_tx(UINT8 c)
 {
-    static int cr;
+    static UINT8 prev;
+    int add_cr = c == '\n' && prev != '\r';
 
-    if (c == '\r') {
-        if (cr)
-            ps4_uart_putc('\r');
-        cr = 1;
-        return;
-    }
-    if (cr && c != '\n')
-        ps4_uart_putc('\r');
-    cr = 0;
-    ps4_uart_putc((char)c);
+    if (!ps4_uart_try(add_cr ? '\r' : c))
+        return 0;
+    prev = add_cr ? '\r' : c;
+    return !add_cr;
 }
 
 void ps4_init(const char *cmdline, const UINT8 *bp)
@@ -87,6 +82,7 @@ void ps4_init(const char *cmdline, const UINT8 *bp)
     disp_verbose = g_debug != 0;
     disp_boot_params = (unsigned char *)(UINTN)bp;
     disp_log_hook = kputs;
+    disp_idle_hook = uart_poll;
     if (!g_uart_mmio)
         return;
     /* The stub already chose the UART (uart= option, southbridge id). */
@@ -275,8 +271,10 @@ static void delay_ms(UINT32 ms)
 {
     UINT64 t0 = rdtsc();
 
-    while (rdtsc() - t0 < tsc_us(ms * 1000ULL))
+    while (rdtsc() - t0 < tsc_us(ms * 1000ULL)) {
+        uart_poll();
         cpu_relax();
+    }
 }
 
 /*
