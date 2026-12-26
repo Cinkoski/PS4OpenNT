@@ -1813,6 +1813,8 @@ Ps4CompileShaderVariantInternal(
 
     ZeroMemory(&Prog, sizeof(Prog));
     memset(Prog.ParamRegMap, 0xFF, sizeof(Prog.ParamRegMap));
+    if (So != NULL && Shader->InterfaceCount != 0U)
+        return E_NOTIMPL;
     if (So != NULL)
     {
         UINT StrideCount = 0, i;
@@ -1823,6 +1825,19 @@ Ps4CompileShaderVariantInternal(
             Shader->InputSig, Shader->InputSigCount, Shader->OutputSig, Shader->OutputSigCount,
             Elems, ElemCount, So->SoEntries, So->SoEntryCount, So->SoStrideBytes,
             StrideCount, &Prog);
+    }
+    else if (Shader->InterfaceCount != 0U)
+    {
+        if (!Shader->InterfacesBound || SeparateSrvs)
+            return E_NOTIMPL;
+        CompileRes = Ps4GcnCompileDxbcLinked(
+            Shader->CodeCopy, Shader->CodeDwords,
+            Shader->InputSigCount ? Shader->InputSig : NULL, Shader->InputSigCount,
+            Shader->OutputSigCount ? Shader->OutputSig : NULL, Shader->OutputSigCount,
+            (ElemCount > 0) ? Elems : NULL, ElemCount, Options,
+            Shader->InterfaceTableIds, Shader->InterfaceCount,
+            Shader->InterfacePointerData, Shader->InterfaceCount,
+            PsLanes, &Prog);
     }
     else if (PsLanes != NULL)
         CompileRes = Ps4GcnCompileDxbcPsWithLanes(
@@ -5494,6 +5509,10 @@ Ps4InitShaderBytecode(
             (uint32_t)(Dwords * sizeof(UINT)),
             Stage,
             &Shader->LinkageSignature);
+    /* A container this parser rejects has no interfaces; compilation reports it. */
+    if (Ps4GcnReadDynamicLinkage(Shader->CodeCopy, Shader->CodeDwords,
+                                 &Shader->InterfaceCount) != 0)
+        Shader->InterfaceCount = 0;
 }
 
 static VOID
@@ -5528,7 +5547,7 @@ Ps4CreateVertexShaderCommon(
      * QuadVS). Vertex shaders consuming vertex buffer inputs are compiled and
      * cached per bound InputLayout on first draw.
      */
-    if (!Shader->HasVertexInputs)
+    if (!Shader->HasVertexInputs && Shader->InterfaceCount == 0U)
     {
         HRESULT Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0, FALSE, NULL, &Shader->DefaultVariant);
         if (FAILED(Hr))
@@ -5575,9 +5594,12 @@ Ps4CreatePixelShaderCommon(
     if (Shader->CodeCopy == NULL)
         return;
 
-    Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
-    if (FAILED(Hr))
-        Ps4SetError(Dev, Hr);
+    if (Shader->InterfaceCount == 0U)
+    {
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
+    }
 }
 
 static VOID APIENTRY
@@ -5902,9 +5924,12 @@ Ps4CreateComputeShader(
     if (Shader->CodeCopy == NULL)
         return;
 
-    Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0, FALSE, NULL, &Shader->DefaultVariant);
-    if (FAILED(Hr))
-        Ps4SetError(Dev, Hr);
+    if (Shader->InterfaceCount == 0U)
+    {
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0, FALSE, NULL, &Shader->DefaultVariant);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
+    }
 }
 
 static VOID APIENTRY
@@ -6517,6 +6542,56 @@ Ps4DsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     }
 }
 
+static HRESULT
+Ps4BindShaderInterfaces(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Shader,
+    UINT NumClassInstances,
+    const UINT *pIfaces,
+    const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+    const UINT *PointerData = (const UINT *)pPointerData; /* one 32-bit bit field each */
+    SIZE_T Bytes;
+    UINT i;
+
+    C_ASSERT(sizeof(D3D11DDIARG_POINTERDATA) == sizeof(UINT));
+
+    if (Shader == NULL || Shader->InterfaceCount == 0U)
+        return NumClassInstances == 0U ? S_OK : E_INVALIDARG;
+    if (NumClassInstances != Shader->InterfaceCount ||
+        pIfaces == NULL || pPointerData == NULL)
+        return E_INVALIDARG;
+    Bytes = NumClassInstances * sizeof(UINT);
+    if (Shader->InterfacesBound &&
+        memcmp(Shader->InterfaceTableIds, pIfaces, Bytes) == 0 &&
+        memcmp(Shader->InterfacePointerData, PointerData, Bytes) == 0)
+        return S_OK;
+
+    Shader->InterfacesBound = FALSE;
+    Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+    Ps4DestroyShaderVariant(Dev, &Shader->PackedMrt0Variant);
+    Ps4DestroyShaderVariant(Dev, &Shader->DualSourceVariant);
+    Ps4DestroyShaderVariant(Dev, &Shader->PackedDualSourceVariant);
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+        Ps4DestroyShaderVariant(Dev, &Shader->Variants[i]);
+
+    /* Class instance data (member variables, resources) is not translated. */
+    for (i = 0; i < NumClassInstances; ++i)
+        if (PointerData[i] != 0U)
+            return E_NOTIMPL;
+    memcpy(Shader->InterfaceTableIds, pIfaces, Bytes);
+    memcpy(Shader->InterfacePointerData, PointerData, Bytes);
+    Shader->InterfacesBound = TRUE;
+
+    if (Shader->Stage == PS4_GCN_STAGE_PS)
+        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
+            PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
+    if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
+        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
+            FALSE, NULL, &Shader->DefaultVariant);
+    return S_OK; /* vertex shaders with inputs compile per input layout */
+}
+
 static VOID APIENTRY
 Ps4VsSetShaderWithIfaces(
     D3D10DDI_HDEVICE hDevice,
@@ -6525,13 +6600,15 @@ Ps4VsSetShaderWithIfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    if (NumClassInstances != 0U)
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
+                                         NumClassInstances, pIfaces, pPointerData);
+
+    if (FAILED(Hr))
     {
-        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_NOTIMPL);
+        Ps4SetError(Dev, Hr);
         return;
     }
-    (VOID)pIfaces;
-    (VOID)pPointerData;
     Ps4VsSetShader(hDevice, hShader);
 }
 
@@ -6543,13 +6620,15 @@ Ps4PsSetShaderWithIfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    if (NumClassInstances != 0U)
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
+                                         NumClassInstances, pIfaces, pPointerData);
+
+    if (FAILED(Hr))
     {
-        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_NOTIMPL);
+        Ps4SetError(Dev, Hr);
         return;
     }
-    (VOID)pIfaces;
-    (VOID)pPointerData;
     Ps4PsSetShader(hDevice, hShader);
 }
 
@@ -6673,13 +6752,15 @@ Ps4CsSetShaderWithIfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    if (NumClassInstances != 0U)
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
+                                         NumClassInstances, pIfaces, pPointerData);
+
+    if (FAILED(Hr))
     {
-        Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_NOTIMPL);
+        Ps4SetError(Dev, Hr);
         return;
     }
-    (VOID)pIfaces;
-    (VOID)pPointerData;
     Ps4CsSetShader(hDevice, hShader);
 }
 

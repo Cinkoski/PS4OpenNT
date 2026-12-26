@@ -334,6 +334,28 @@ typedef struct _PS4_GCN_PROGRAM
     char     ErrorMsg[256];
 } PS4_GCN_PROGRAM;
 
+#define PS4_GCN_MAX_INTERFACE_SLOTS 253u
+
+int Ps4GcnReadDynamicLinkage(const uint32_t *Code, uint32_t Dwords,
+                            uint32_t *InterfaceCount);
+
+int Ps4GcnCompileDxbcLinked(
+    const uint32_t *pCode,
+    uint32_t CodeDwords,
+    const PS4_GCN_SIG_ENTRY *pInputSig,
+    uint32_t InputSigCount,
+    const PS4_GCN_SIG_ENTRY *pOutputSig,
+    uint32_t OutputSigCount,
+    const PS4_GCN_INPUT_ELEMENT *pInputLayout,
+    uint32_t InputElementCount,
+    uint64_t Options,
+    const uint32_t *FunctionTableIds,
+    uint32_t FunctionTableCount,
+    const uint32_t *PointerData,
+    uint32_t PointerDataCount,
+    const PS4_GCN_PS_LANES *Lanes,
+    PS4_GCN_PROGRAM *pOut);
+
 typedef struct _PS4_GCN_POINT_GS_LAYOUT
 {
     uint8_t InputMask[PS4_GCN_MAX_SIG_ENTRIES];

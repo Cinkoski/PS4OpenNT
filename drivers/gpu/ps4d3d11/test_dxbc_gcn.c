@@ -1173,6 +1173,20 @@ sm4_op_res_or_samp(SM4_BUF *b, uint32_t rtype, uint32_t slot, uint32_t swz, int 
 }
 
 static void
+sm4_op_function_pointer(SM4_BUF *b, uint32_t fp, uint32_t base,
+                        int dynamic, uint32_t rel_temp, uint32_t rel_comp)
+{
+    uint32_t token = (0x13u << 12) | (2u << 20);
+    if (dynamic)
+        token |= 3u << 25;
+    sm4_push(b, token);
+    sm4_push(b, fp);
+    sm4_push(b, base);
+    if (dynamic)
+        sm4_op_src_scalar(b, 0u, rel_temp, rel_comp);
+}
+
+static void
 sm4_op_res_select1(SM4_BUF *b, uint32_t slot, uint32_t comp)
 {
     /* 4-comp select-1 mode (sel_mode = 2): e.g. t0.w */
@@ -2979,6 +2993,142 @@ run_synth_wide_interpolation(void)
         }
     }
     return 0;
+}
+
+static int
+run_synth_dynamic_linking(void)
+{
+    const char *name = "Synth_PS_DynamicLinking";
+    const uint32_t tables[2] = {7u, 8u};
+    const uint32_t pointer_data[2] = {0u, 0u};
+    const uint32_t nonzero_pointer_data[2] = {0u, 1u << 20};
+    SM4_BUF b;
+    PS4_GCN_PROGRAM missing = {0}, static_prog = {0}, dynamic_prog = {0};
+    VERIFY_STATS stats = {0};
+    FILE *af;
+    const char *asm_path = "./ps4_gcn_dynamic_link_test.s";
+    uint32_t s, interface_count = 0u;
+    int ok = 0;
+
+    sm4_init(&b, 0u, 5u, 0u);
+    s = sm4_begin_inst(&b, 0x62u); /* dcl_input v0 */
+    sm4_op_dst(&b, 1u, 0u, 0x1u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x65u); /* dcl_output o0 */
+    sm4_op_dst(&b, 2u, 0u, 0xfu);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x68u); /* dcl_temps */
+    sm4_push(&b, 1u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x91u); /* dcl_function_table ft7 = {fb10} */
+    sm4_push(&b, 7u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, 10u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x91u); /* dcl_function_table ft8 = {fb11} */
+    sm4_push(&b, 8u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, 11u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x92u); /* dcl_interface fp0[2][1] = {ft7,ft8} */
+    sm4_push(&b, 0u);
+    sm4_push(&b, 1u);
+    sm4_push(&b, (2u << 16) | 2u);
+    sm4_push(&b, 7u);
+    sm4_push(&b, 8u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u); /* mov r0.x, v0.x */
+    sm4_op_dst(&b, 0u, 0u, 0x1u);
+    sm4_op_src_scalar(&b, 1u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x78u); /* fcall fp0[r0.x][0] */
+    sm4_push(&b, 0u);
+    sm4_op_function_pointer(&b, 0u, 0u, 1, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u); /* mov o0, r0 */
+    sm4_op_dst(&b, 2u, 0u, 0xfu);
+    sm4_op_src(&b, 0u, 0u, 0xe4u, 0, 0);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb10 */
+    sm4_push(&b, 10u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u);
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_imm4(&b, 0x3f800000u, 0u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb11 */
+    sm4_push(&b, 11u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x36u);
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_imm4(&b, 0x40000000u, 0u, 0u, 0u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu);
+    sm4_end_inst(&b, s);
+    sm4_finish(&b);
+
+    if (Ps4GcnReadDynamicLinkage(b.Data, b.Len, &interface_count) != 0 ||
+        interface_count != 2u)
+        goto done;
+    if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                          &missing) == 0 ||
+        !strstr(missing.ErrorMsg, "bound class instances"))
+        goto done;
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 2u,
+                                pointer_data, 2u, NULL,
+                                &dynamic_prog) != 0)
+        goto done;
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 2u,
+                                nonzero_pointer_data, 2u, NULL,
+                                &missing) == 0 ||
+        !strstr(missing.ErrorMsg, "pointer data is unsupported"))
+        goto done;
+    af = fopen(asm_path, "w");
+    if (!af)
+        goto done;
+    disassemble_gcn11(dynamic_prog.Code, dynamic_prog.CodeDwords, af, &stats);
+    fclose(af);
+    ok = !stats.UnknownCount && !stats.BadBranchTargets &&
+         stats.BranchCount >= 2u &&
+         !verify_with_llvm_mc(name, &dynamic_prog, asm_path);
+
+    /* Each selector compare must test against the inline constant for its
+     * class slot (0x80 + n), not against scalar register sN. */
+    {
+        uint32_t i, slot, found = 0u;
+
+        for (i = 0u; i + 1u < dynamic_prog.CodeDwords; ++i)
+            if ((dynamic_prog.Code[i] & 0xfffe0000u) == (0xd0000000u | (0xc2u << 17)))
+                for (slot = 0u; slot < 2u; ++slot)
+                    if ((dynamic_prog.Code[i + 1u] & 0x1ffu) == 0x80u + slot)
+                        found |= 1u << slot;
+        if (found != 3u)
+            ok = 0;
+    }
+
+    /* A static fcall specialization keeps one selected body only. */
+    if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
+                                NULL, 0u, 0u, tables, 1u,
+                                pointer_data, 1u, NULL,
+                                &static_prog) == 0)
+        ok = 0; /* fp0[1] requires the second class slot. */
+done:
+    remove(asm_path);
+    if (!ok)
+        fprintf(stderr, "FAIL [Synth_PS_DynamicLinking]: %s %s %s\n",
+                missing.ErrorMsg, static_prog.ErrorMsg, dynamic_prog.ErrorMsg);
+    Ps4GcnFreeProgram(&missing);
+    Ps4GcnFreeProgram(&static_prog);
+    Ps4GcnFreeProgram(&dynamic_prog);
+    return ok ? 0 : -1;
 }
 
 static int
@@ -6655,6 +6805,7 @@ main(void)
     failures += (check_fp16_export("DWM_CopyPS", g_CopyPS, sizeof(g_CopyPS) / 4u, 0, 0) != 0);
     failures += (check_fp16_export("DWM_WindowPS", g_WindowPS, sizeof(g_WindowPS) / 4u, 0, 0) != 0);
     failures += (check_fp16_export("DWM_ShadowPS", g_ShadowPS, sizeof(g_ShadowPS) / 4u, 0, 0) != 0);
+    failures += (run_synth_dynamic_linking() != 0);
     failures += (run_synth_ps_fp16_mrt0_with_mrt1() != 0);
     failures += (run_synth_ps_sparse_mrt() != 0);
 
