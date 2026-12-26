@@ -105,18 +105,15 @@ A cold reboot, hardware reset, or separate boot-critical deployment requires exp
 Whole-disk deployment is destructive. Begin with a dry run:
 
 ```sh
-python3 tests/hardware/ps4-lan/install-usb.py /path/to/LiberNT-usb.img \
+sudo ./tools/ps4nt.py deploy-system --image /path/to/LiberNT-usb.img \
   --disk /dev/disk/by-id/<exact-device> \
   --serial <expected-serial> \
   --dry-run
 ```
 
-Only after target identity and image verification are confirmed, run the non-dry-run form with `sudo`. The image directory must be outside the target SSD and contain:
+Only after target identity and image verification are confirmed, run it without `--dry-run`. Check the image against its checksum first, and keep it outside the target SSD. If the image comes with `build-known_hosts`, copy it to `~/.ssh/ps4-libernt/`.
 
-- `SHA256SUMS.txt`;
-- `build-known_hosts`.
-
-The installer unmounts target partitions, writes and reads back the whole image, waits for UDisks, expands NTFS, and restores the `UTNL` MBR signature. If an earlier write completed but resize failed, rerun only after reviewing the target and preserving the known verified-write state.
+The command unmounts target partitions, writes the image, reads it back and expands NTFS. An interrupted run is repeated from the start.
 
 Do not treat the non-dry-run form as validation.
 

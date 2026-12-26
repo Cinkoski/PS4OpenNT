@@ -38,6 +38,15 @@ Firmware is not in the repository. For an IMG, set `AMDGPU_FW`, `MT7668_FW` and
 `MT7668_BT_FW` to the folders holding it. An IMG has no SSH server; the LAN
 tools need media prepared as described in [hardware testing](testing/hardware.md).
 
+## Build caches
+
+A second build on the same machine reuses the SDK in `out/libernt-sdk/`, the
+driver build folders, the patched LiberNT checkout with its Ninja tree and the
+extracted WIM, all under `out/`. In a test on 4 cores the first system build
+took about 1 h 50 min and a rebuild about 4 minutes. Changing a residual
+source recompiles what depends on it. Deleting `out/`, changing the pinned
+revision or building in another clone starts over.
+
 ## Deploying drivers to an NTFS volume
 
 `deploy-drivers` works offline: shut the console down and attach its disk to a
@@ -69,5 +78,11 @@ disk that is not on USB unless `--allow-internal` is given, and asks for
 confirmation unless `--yes` is given. It checks that the disk is still the same
 device after a long build. Run it with `--dry-run` first.
 
-`tests/hardware/ps4-lan/install-usb.py` remains the stricter tool for
-qualification media, with a pinned serial number, size and checksums.
+For qualification media, pin the disk with `--serial` and use the stable
+`/dev/disk/by-id/` path. If the image comes with a `build-known_hosts` file,
+copy it to `~/.ssh/ps4-libernt/` so that SSH accepts the new host key.
+
+```sh
+sudo ./tools/ps4nt.py deploy-system --image <image> \
+  --disk /dev/disk/by-id/<exact-device> --serial <serial> --dry-run
+```

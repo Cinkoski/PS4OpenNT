@@ -822,6 +822,8 @@ def command_deploy_system(args: argparse.Namespace, run: Runner) -> None:
     require(args.image or args.drivers, "name the drivers to build in (or all), or pass --image")
     require(not (args.image and args.drivers), "--image already contains its drivers")
     _, identity = identify(args.disk, args.allow_internal)
+    require(args.serial is None or identity.get("serial") == args.serial,
+            f"{args.disk} has serial {identity.get('serial') or 'unknown'}, not {args.serial}")
     print(disk_summary(identity))
     if args.image:
         image = args.image.resolve(strict=True)
@@ -912,6 +914,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_argument("drivers", nargs="*", help=names + "; leave out with --image")
     sub.add_argument("--disk", type=Path, required=True, help="whole target disk, e.g. /dev/sdb")
     sub.add_argument("--image", type=Path, help="write this IMG instead of building one")
+    sub.add_argument("--serial", help="refuse any disk whose lsblk serial differs")
     sub.add_argument("--no-expand", action="store_true",
                      help="keep the image's partition size instead of filling the disk")
     sub.set_defaults(run=command_deploy_system)
