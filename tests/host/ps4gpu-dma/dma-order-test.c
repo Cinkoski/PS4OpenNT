@@ -5253,11 +5253,18 @@ static void TestV11PointGs(void)
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
     cmd.PointGs.InputVertices = 3;
     cmd.InstanceCount = 2;
+    cmd.StartInstanceLocation = 5;
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
+    cmd.StartInstanceLocation = 0;
+    cmd.InstanceCount = 0;
     CHECK(!Ps4WddmValidPointGsDraw(&cmd));
-    cmd.InstanceCount = 1;
+    cmd.VertexOrIndexCount = 0;
     cmd.DrawFlags |= PS4_3D_DRAW_INDIRECT;
-    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    CHECK(Ps4WddmValidPointGsDraw(&cmd));
     cmd.DrawFlags &= ~PS4_3D_DRAW_INDIRECT;
+    cmd.InstanceCount = 1;
+    CHECK(!Ps4WddmValidPointGsDraw(&cmd));
+    cmd.VertexOrIndexCount = 3;
 
     Ps4Zero3dCmdAddresses(&cmd);
     CHECK(!cmd.PointGs.Gs.CodeAddress && !cmd.PointGs.GsCopyVs.CodeAddress &&
