@@ -10,7 +10,7 @@ Signature  = "$Windows NT$"
 Class      = SDHost
 ClassGUID  = {a0a588a4-c46f-4b37-b7ea-c82fe89870c6}
 Provider   = %ROS%
-DriverVer  = 04/21/2026,10.0.0.1
+DriverVer  = 12/26/2026,10.0.0.0
 CatalogFile = sdbus.cat
 
 [SourceDisksNames]
@@ -43,6 +43,7 @@ HKR, , SilentInstall,  0, 1
 [SDHost_Devices]
 
 [SDHost_Devices.NT]
+%Sony_SD.DeviceDesc%     = sdbus_Inst, PCI\VEN_104D&DEV_90DA
 ; Standard SD Host Controller (PCI Class 08 Subclass 05)
 %SD_HOST_STD.DeviceDesc%  = sdbus_Inst, PCI\CC_0805
 %SD_HOST_STD.DeviceDesc%  = sdbus_Inst, PCI\CC_080500
@@ -150,7 +151,16 @@ ServiceType    = %SERVICE_KERNEL_DRIVER%
 StartType      = %SERVICE_BOOT_START%
 ErrorControl   = %SERVICE_ERROR_NORMAL%
 ServiceBinary  = %12%\sdbus.sys
-LoadOrderGroup = System Bus Extender
+AddReg         = sdbus_Group_AddReg
+
+[sdbus_Group_AddReg]
+HKR, , Group, 0x00000000, "System Bus Extender"
+
+[DefaultInstall.NTamd64]
+CopyFiles=sdbus_CopyFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = sdbus, 0x00000000, sdbus_Service_Inst, sdbus_EventLog_Inst
 
 [sdbus_EventLog_Inst]
 AddReg = sdbus_EventLog_AddReg
@@ -163,6 +173,7 @@ HKR, , TypesSupported, %REG_DWORD%, 7
 ; Strings
 ;
 [Strings]
+Sony_SD.DeviceDesc      = "Sony PS4 Baikal SD Host Controller"
 ROS                     = "LiberNT"
 DiskName                = "LiberNT SD Bus Driver Installation Disk"
 SDHostClassName         = "SD Host Controllers"
