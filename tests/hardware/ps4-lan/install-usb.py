@@ -42,7 +42,7 @@ def target():
     (device,) = devices
     expected = ("disk", "usb", DISK_SERIAL, DISK_BYTES, SECTOR_BYTES, False)
     if tuple(device[k] for k in ("type", "tran", "serial", "size", "log-sec", "ro")) != expected:
-        raise RuntimeError("target is not the expected writable 1 TB USB SSD")
+        raise RuntimeError("target is not the expected writable USB disk: check --serial and --bytes")
     parts = device.get("children", [])
     return disk, parts
 
@@ -417,17 +417,21 @@ def has_matching_install_state(path, expected, size, disk, parts):
 
 
 def main():
-    global DISK, DISK_SERIAL
+    global DISK, DISK_SERIAL, DISK_BYTES
     parser = argparse.ArgumentParser(description="Replace a verified LiberNT system on an unmounted USB SSD.")
     parser.add_argument("image", type=Path, help="USB image next to SHA256SUMS.txt and build-known_hosts")
     parser.add_argument("--disk", required=True, type=Path,
                         help="specific /dev/disk/by-id path for the target whole disk")
     parser.add_argument("--serial", required=True,
                         help="expected physical disk serial reported by lsblk")
+    parser.add_argument("--bytes", type=int, default=DISK_BYTES,
+                        help="expected disk size in bytes reported by lsblk --bytes "
+                             "(default: %(default)s, the 1 TB qualification SSD)")
     parser.add_argument("--dry-run", action="store_true", help="validate the image and USB SSD without changing them")
     args = parser.parse_args()
     DISK = args.disk
     DISK_SERIAL = args.serial
+    DISK_BYTES = args.bytes
     image = args.image.resolve(strict=True)
     if not image.is_file():
         raise RuntimeError("image must be a regular file")
