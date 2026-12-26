@@ -17,6 +17,14 @@ PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
     encoding="ascii"
 ).strip()
 
+# The SDK needs none of the optional source feeds or prebuilt payloads.
+SDK_CONFIGURE_OPTIONS = (
+    "--no-feeds-update",
+    "-DENABLE_FFMPEG=OFF",
+    "-DENABLE_MESA_LLVMPIPE=OFF",
+    "-DSOFTGPU_D3D_PAYLOAD=OFF",
+)
+
 # Headers, host tools and static libraries only. Import libraries come from
 # COMMON_IMPORTS/AMD64_IMPORTS; naming a module target such as ntoskrnl here
 # would build most of the operating system.
@@ -245,7 +253,7 @@ def main() -> int:
             if build.exists():
                 shutil.rmtree(build)
             run(
-                ["./configure.sh", "-a", arch, "--release"],
+                ["./configure.sh", "-a", arch, "--release", *SDK_CONFIGURE_OPTIONS],
                 cwd=source,
             )
         targets = list(COMMON_SDK_TARGETS)
