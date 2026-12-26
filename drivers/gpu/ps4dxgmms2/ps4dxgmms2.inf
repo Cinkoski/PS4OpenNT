@@ -1,0 +1,30 @@
+; PROJECT:     PS4OpenNT
+; PURPOSE:     Install the WDDM memory manager
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+DriverVer=12/26/2026,10.0.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+dxgmms2.sys=1
+
+; A port or support library has no devices; install DefaultInstall.
+[DefaultInstall.NTamd64]
+CopyFiles=Driver_CopyFiles
+
+[Driver_CopyFiles]
+dxgmms2.sys
+
+[Strings]
+ProviderName="PS4OpenNT Project"
+DiskName="PS4OpenNT driver files"
