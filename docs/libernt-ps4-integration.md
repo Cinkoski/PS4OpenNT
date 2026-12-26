@@ -13,6 +13,14 @@ import libraries and host tools.
 
 ## SDK
 
+SDK preparation runs LiberNT's `configure.sh`, which requires a RosBE
+toolchain under `~/.local/opt/rosbe`. Install it with
+`rosbe-unix-bootstrap.sh` from
+[libernt-build-toolchain](https://github.com/LiberNT/libernt-build-toolchain).
+Component builds use `clang` from `PATH` unless `LIBERNT_CLANG_ROOT` names
+another LLVM root, for example `~/.local/opt/rosbe/llvm`. That root must also
+provide `llvm-windres`, `llvm-dlltool` and `llvm-ar` in `bin/`.
+
 ```sh
 ./tools/prepare-libernt-sdk.py \
   --libernt-source /path/to/LiberNT \
