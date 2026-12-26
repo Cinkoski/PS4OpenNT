@@ -148,6 +148,11 @@ target_include_directories(ps4d3d11_bc_array_layout_test PRIVATE "${REACTOS_HOST
 target_compile_features(ps4d3d11_bc_array_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.bc_array_layout COMMAND ps4d3d11_bc_array_layout_test)
 
+add_executable(ps4d3d11_record_ext_test record-ext-test.c)
+target_include_directories(ps4d3d11_record_ext_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_record_ext_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.record_ext COMMAND ps4d3d11_record_ext_test)
+
 add_executable(ps4d3d11_so_contract_test so-contract-test.c)
 target_include_directories(ps4d3d11_so_contract_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_so_contract_test PRIVATE c_std_99)
