@@ -91,12 +91,16 @@ assert re.search(
     close_endpoint.group(0))
 assert 'XHCI_PollForWork' not in close_endpoint.group(0)
 # Without interrupts the worker's commands must drain the event ring themselves.
+# They poll first, and drain the ring after each short sleep of a long wait.
 wait_command = re.search(
     r'(?ms)^XHCI_WaitForCommandCompletion\(\n[^;]*?\)\n\{.*?^\}\n', source)
 assert wait_command
 assert 'BOOLEAN UseEventWait = FALSE;' in wait_command.group(0)
-assert 'UseEventWait = TRUE' not in wait_command.group(0)
+assert re.search(r'if \(!UseEventWait && Remaining-- == 0\)\s*\{\s*if \(Irql != PASSIVE_LEVEL[^{}]*UseEventWait = TRUE;',
+                 wait_command.group(0))
 assert 'XHCI_ServiceEventRing(Extension, FALSE, FALSE)' in wait_command.group(0)
+assert re.search(r'WaitStatus == STATUS_TIMEOUT &&[^{}]*\{\s*XHCI_ServiceEventRing\(Extension, TRUE, FALSE\);',
+                 wait_command.group(0))
 assert 'CurrentConnect != PreviousConnect' in scan_ports.group(0)
 assert re.search(
     r'if \(PortSc & XHCI_PORTSC_CHANGE_MASK\)\s*'
