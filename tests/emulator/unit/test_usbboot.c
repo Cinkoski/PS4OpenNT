@@ -96,7 +96,7 @@ static struct {
     UINT32 phase, tag_resets, toggle[4], host_toggle[4];
     UINT32 cmd_count[64], scsi_count[256], max_xfer;
     /* faults: number of times each is still to happen */
-    UINT32 hang_cmd, hang_cmds, no_abort, no_disable, no_max_lun, hang_ep, hang_xfers, stall_data, check_cond, bad_eps;
+    UINT32 hang_cmd, hang_cmds, no_abort, no_disable, no_max_lun, old_hci, hang_ep, hang_xfers, stall_data, check_cond, bad_eps;
     UINT32 short_by;
     UINT32 needs_start, no_medium, fail_addr, needs_desc;
     UINT64 ready_at;
@@ -298,7 +298,7 @@ static int sim_bulk(UINT32 dci, UINT8 *buf, UINT32 len)
         if (op == 0x2A)
             memcpy(at, buf, len);
         else if (op == 0x28)
-            memcpy(buf, at, len -= sim.short_by);
+            memcpy(buf, at, len -= MIN(len, sim.short_by));
         else if (op == 0x03)
             memcpy(buf, sim.sense, len);
         else if (op == 0x25)
@@ -383,6 +383,7 @@ static void sim_transfer(UINT32 dci)
             total += len;
             chained = (t->ctrl >> 4) & 1U;
             CHECK_EQ((t->ctrl >> 5) & 1U, !chained);
+            CHECK_EQ((t->ctrl >> 2) & 1U, dci == SIM_DCI_IN);
             if (!chained)
                 CHECK_EQ((t->status >> 17) & 0x1FU, 0);
             td[n++] = t;
@@ -415,7 +416,7 @@ static void sim_transfer(UINT32 dci)
 static UINT32 sim_read(UINT64 a)
 {
     switch (a) {
-    case SIM_BASE:        return 0x01000040U;
+    case SIM_BASE:        return (sim.old_hci ? 0x00960000U : 0x01000000U) | 0x40U;
     case SIM_BASE + 4:    return (1U << 24) | 32U;
     case SIM_BASE + 0x14: return SIM_DB - SIM_BASE;
     case SIM_BASE + 0x18: return SIM_RT - SIM_BASE;
@@ -674,7 +675,7 @@ static void sim_attach(xhci_hc_t *hc, usb_msc_t *dev, UINT32 speed)
 
 static int sim_rw(usb_msc_t *dev, UINT32 lba, UINT32 count, UINT8 *buf, int is_write)
 {
-    return usb_rw_blocks(dev, 512, BOUNCE_BYTES / 512, lba, count, buf, is_write);
+    return usb_rw_blocks(dev, 512, lba, count, buf, is_write);
 }
 
 static UINT8 sim_buf[4U << 20];
@@ -747,6 +748,69 @@ static void test_device_recovery(void)
     unit_log_reset();
     CHECK_EQ(probe_port_msc(&hc, 1, &dev, &(UINT8){ 0 }), 1);
     CHECK(strstr(unit_log, "stage failed") == NULL);
+    CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+}
+
+static void test_large_transfers(void)
+{
+    static UINT8 pattern[sizeof(sim.disk)];
+    xhci_hc_t hc;
+    usb_msc_t dev;
+
+    for (UINTN i = 0; i < sizeof(pattern); i++)
+        pattern[i] = (UINT8)(i * 11 + (i >> 16) * 5);
+    for (UINT32 speed = 3; speed <= 4; speed++) {
+        sim_attach(&hc, &dev, speed);
+        CHECK_EQ(hc.bounce_phys & 0xFFFFU, 0);
+        CHECK(hc.bounce_phys + BOUNCE_BYTES <= DMA_MAX_ADDR);
+        /* Odd sizes and enough rounds to place the Link TRB everywhere in a TD. */
+        for (UINT32 i = 0; i < 80; i++) {
+            UINT32 lba = i * 3, count = 1 + (i * 397) % 6000;
+            int is_write = i % 3 == 2;
+            const UINT8 *src = is_write ? pattern : sim.disk + lba * 512;
+            memcpy(sim_buf, is_write ? src : pattern, count * 512);
+            CHECK_EQ(sim_rw(&dev, lba, count, sim_buf, is_write), 0);
+            CHECK(!memcmp(is_write ? sim.disk + lba * 512 : sim_buf, src, count * 512));
+        }
+        CHECK_EQ(sim.max_xfer, speed == 4 ? 0x100000 : 120 * 1024);
+        CHECK_EQ(sim.tag_resets, 0);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+    }
+
+    /* TD Size of the first of 16 TRBs, new and old definition; both saturate. */
+    for (UINT32 old = 0; old < 2; old++) {
+        sim_start(&hc, 4);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+        sim.old_hci = old;
+        CHECK_ST(xhci_init(&hc, "sim", SIM_BASE), EFI_SUCCESS);
+        CHECK_EQ(probe_port_msc(&hc, 1, &dev, &(UINT8){ 0 }), 1);
+        UINT32 at = dev.in_ring.enq;
+        dev.ep_in_mps = 1024;
+        CHECK_EQ(sim_rw(&dev, 0, (65536 + 5 * 1024) / 512, sim_buf, 0), 0);
+        CHECK_EQ(dev.in_ring.trbs[at].status >> 17, old ? 31 : 5);
+        CHECK_EQ(dev.in_ring.trbs[at + 1].status, 5 * 1024);
+        CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
+    }
+
+    /* A short packet in any TRB: exact count, and its second event disturbs nothing. */
+    sim_attach(&hc, &dev, 4);
+    for (UINT32 short_by = 512; short_by <= 0x100000; short_by += 512 * 61) {
+        UINT8 cdb[10] = { 0x28, 0, 0, 0, 0, 0, 0, 8, 0, 0 }, st = 1;
+        UINT32 actual = 0;
+        sim.short_by = short_by;
+        CHECK_EQ(bot_cmd(&dev, cdb, 10, 1, sim_buf, 0x100000, &st, &actual), 0);
+        CHECK_EQ(actual, 0x100000 - short_by);
+        CHECK(!memcmp(sim_buf, sim.disk, actual));
+    }
+    CHECK_EQ(sim.tag_resets, 0);
+
+    /* After an error the rest of the request uses small commands. */
+    sim.hang_ep = SIM_DCI_IN;
+    sim.hang_xfers = 1;
+    sim.scsi_count[0x28] = 0;
+    CHECK_EQ(sim_rw(&dev, 0, 4096, sim_buf, 0), 0);
+    CHECK_EQ(sim.scsi_count[0x28], 1 + 32);
+    CHECK(!memcmp(sim_buf, sim.disk, 4096 * 512));
     CHECK_ST(xhci_teardown(&hc), EFI_SUCCESS);
 }
 
@@ -893,6 +957,7 @@ int main(void)
     test_idempotent_exposure();
     test_ep0_diagnostics();
     test_device_recovery();
+    test_large_transfers();
     test_enumeration_retry();
     test_spin_up();
     test_command_timeouts();
