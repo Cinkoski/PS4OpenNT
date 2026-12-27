@@ -106,11 +106,10 @@ done
 for f in $INF_LIST; do
     install -D -m 644 "$f" "$STAGE/Windows/inf/$(basename "$f")"
 done
-for f in $MT7668_LIST; do
-    install -D -m 644 "$f" "$STAGE/Windows/system32/drivers/mediatek/$(basename "$f")"
-done
-for f in $AMDGPU_LIST; do
-    install -D -m 644 "$f" "$STAGE/Windows/system32/drivers/amdgpu/$(basename "$f")"
+# The drivers read their firmware from C:\FW. Both lists may be empty.
+install -D -m 644 "$SCRIPT_DIR/FW-README.txt" "$STAGE/FW/README.txt"
+for f in $MT7668_LIST $AMDGPU_LIST; do
+    install -D -m 644 "$f" "$STAGE/FW/$(basename "$f")"
 done
 
 if [[ "$NATIVE_DRVDB" -eq 0 ]]; then
