@@ -866,6 +866,7 @@ void events_poll(void)
 {
     static int busy;
 
+    uart_poll();
     if (!busy && g_bs_active) {
         UINT64 now = rdtsc();
         busy = 1;
@@ -1195,6 +1196,7 @@ static EFI_STATUS EFIAPI exit_boot_services(EFI_HANDLE ih, UINTN key)
         kputs("PS4 UEFI stub: ExitBootServices() refused: USB DMA handoff failed.\n");
         return st;
     }
+    uart_set_sync(1);
 #ifndef UNIT_TEST
     scr_stop();
     ps4_exit_report();
@@ -1205,6 +1207,7 @@ static EFI_STATUS EFIAPI exit_boot_services(EFI_HANDLE ih, UINTN key)
     rt_exit_boot_services();
     g_bs_active = 0;
     kputs("\r\nPS4 UEFI stub: ExitBootServices() done, the OS loader owns the machine now.\r\n");
+    uart_flush();       /* the OS may reprogram the UART */
     return EFI_SUCCESS;
 }
 

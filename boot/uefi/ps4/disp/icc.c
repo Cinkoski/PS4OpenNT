@@ -187,6 +187,8 @@ int icc_cmd(u8 major, u16 minor, const void *data, u32 len, void *reply, u32 rle
         if (st & ICC_ACK)
             icc_wr(icc.regs + ICC_REG_STATUS, ICC_ACK);
         if (!(st & ICC_SEND) && icc_rd(icc.spm + ICC_SPM_REPLY + BUF_FULL) != 1) {
+            if (disp_idle_hook)
+                disp_idle_hook();
             __asm__ volatile("pause");
             continue;
         }

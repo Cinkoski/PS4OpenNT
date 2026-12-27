@@ -11,12 +11,16 @@ u64 disp_va;
 u64 disp_map_limit = 1UL << 32;
 const char *disp_cmdline;
 void (*disp_log_hook)(const char *s);
+void (*disp_idle_hook)(void);
 
 void d_udelay(u64 us)
 {
     u64 t = d_rdtsc(), n = us * (DISP_TSC_MS / 1000);
-    while (d_rdtsc() - t < n)
+    while (d_rdtsc() - t < n) {
+        if (disp_idle_hook)
+            disp_idle_hook();
         __asm__ volatile("pause");
+    }
 }
 
 void d_mdelay(u64 ms)

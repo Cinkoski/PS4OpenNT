@@ -125,6 +125,9 @@ WEAK void uart_putc(UINT8 c)
 }
 WEAK int uart_getc(void) { return in_head == in_tail ? -1 : in_q[in_head++ % sizeof in_q]; }
 WEAK int uart_tx_empty(void) { return 1; }
+WEAK void uart_poll(void) {}
+WEAK void uart_flush(void) {}
+WEAK int uart_set_sync(int on) { return on; }
 WEAK void uart_set_baud(UINT64 baud) { unit_baud = baud; }
 
 /* ------------------------------------------------------------- printf ---- */

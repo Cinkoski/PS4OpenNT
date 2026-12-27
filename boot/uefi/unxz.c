@@ -93,6 +93,7 @@ EFI_STATUS unxz(const UINT8 *in, UINT64 n, UINT8 **out, UINT64 *out_size)
         return EFI_LOAD_ERROR;
     }
     kprintf("unxz: %lu -> %lu bytes, decompressing (may take half a minute)...\n", n, size);
+    uart_flush();       /* nothing below polls the UART */
     if (mm_alloc_pages(AllocateAnyPages, EfiBootServicesData, ALIGN_UP(size, 4096) >> 12, &a)) {
         kprintf("unxz: no room for %lu MiB\n", size >> 20);
         return EFI_OUT_OF_RESOURCES;

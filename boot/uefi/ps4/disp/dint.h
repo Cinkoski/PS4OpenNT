@@ -23,6 +23,7 @@ extern u64 disp_va;             /* virtual address of physical 0 for MMIO (UC al
 extern u64 disp_map_limit;      /* highest mapped physical address + 1 */
 extern const char *disp_cmdline;
 extern void (*disp_log_hook)(const char *s);
+extern void (*disp_idle_hook)(void);    /* optional: called again and again while waiting */
 
 /* --- low level --- */
 static inline void d_outl(u16 p, u32 v) { __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p)); }
