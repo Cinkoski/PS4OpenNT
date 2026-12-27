@@ -5,7 +5,7 @@ This table summarizes source availability, not a complete hardware qualification
 | Component | Source in this repository | Current evidence | Main blocker |
 | --- | --- | --- | --- |
 | Boot stub | `boot/uefi/` | Host unit suite and stub build pass; 1080p console path previously exercised | Fresh end-to-end boot/image and visible display/audio validation |
-| Platform/HAL/ICC | `platform/ps4/`, `drivers/icc/`, residual core patch | Hardware monitoring and selected warmboot/boot behavior observed | DMA quiescence and per-revision qualification |
+| Platform/HAL/ICC | `drivers/platform/`, `drivers/icc/`, residual core patch | Hardware monitoring and selected warmboot/boot behavior observed | DMA quiescence and per-revision qualification |
 | GPU/WDDM | repo-owned `drivers/gpu/` modules | Hardware self-tests, D3D/OpenGL and residency cases observed | Chrome/Steam presentation, slow residency recovery, final SDMA-isolated path |
 | Video decode | `drivers/gpu/ps4gpu`, `ps4kmt` | H.264/DXVA2 exposure and selected decoded frames observed | Current firmware/profile build qualification |
 | HDMI audio | GPU/boot bridge plus repo-owned HDA drivers | Routing and audible output observed | Continuous stream gaps and endpoint behavior |
