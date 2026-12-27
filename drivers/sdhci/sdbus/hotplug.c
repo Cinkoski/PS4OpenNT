@@ -790,8 +790,12 @@ SdBusCardDetectDpc(
         return;
     }
 
+    /* Enumerating a card takes long and can wait. An SDIO interrupt is short
+     * and must not queue behind other delayed work. */
     IoQueueWorkItem(WorkItem,
                     SdBusCardDetectWorker,
-                    DelayedWorkQueue,
+                    (FdoExtension->PendingInterruptStatus &
+                     (SDHCI_INT_CARD_INSERTION | SDHCI_INT_CARD_REMOVAL)) ?
+                        DelayedWorkQueue : CriticalWorkQueue,
                     WorkItem);
 }
