@@ -473,6 +473,27 @@ USBPORT_FindActiveTransferIrp(IN PDEVICE_OBJECT FdoDevice,
     return USBPORT_FindIrpInTable(FdoExtension->ActiveIrpTable, Irp);
 }
 
+/* Takes a pending transfer off the queue. The caller holds
+ * FlushPendingTransferSpinLock. */
+static
+BOOLEAN
+USBPORT_UnlinkPendingTransfer(IN PDEVICE_OBJECT FdoDevice,
+                              IN PUSBPORT_TRANSFER Transfer)
+{
+    PUSBPORT_ENDPOINT Endpoint = Transfer->Endpoint;
+
+    if (!USBPORT_RemovePendingTransferIrp(FdoDevice, Transfer->Irp))
+        return FALSE;
+
+    KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
+    RemoveEntryList(&Transfer->TransferLink);
+    Transfer->TransferLink.Flink = NULL;
+    Transfer->TransferLink.Blink = NULL;
+    KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+
+    return TRUE;
+}
+
 VOID
 NTAPI
 USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
@@ -482,11 +503,10 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
     PUSBPORT_RHDEVICE_EXTENSION PdoExtension;
     PURB Urb;
     PUSBPORT_TRANSFER Transfer;
-    PUSBPORT_ENDPOINT Endpoint;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     KIRQL OldIrql;
-    PIRP irp;
+    BOOLEAN Found;
 
     DPRINT_CORE("USBPORT_CancelPendingTransferIrp: DeviceObject - %p, Irp - %p\n",
                 DeviceObject,
@@ -494,7 +514,6 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
 
     Urb = URB_FROM_IRP(Irp);
     Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
-    Endpoint = Transfer->Endpoint;
 
     CommonExtension = DeviceObject->DeviceExtension;
     if (CommonExtension->IsPDO)
@@ -513,24 +532,14 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
 
     KeAcquireSpinLock(&FdoExtension->FlushPendingTransferSpinLock, &OldIrql);
 
-    irp = USBPORT_RemovePendingTransferIrp(FdoDevice, Irp);
-
-    if (!irp)
-    {
-        KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock,
-                          OldIrql);
-        return;
-    }
-
-    KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
-
-    RemoveEntryList(&Transfer->TransferLink);
-
-    Transfer->TransferLink.Flink = NULL;
-    Transfer->TransferLink.Blink = NULL;
-
-    KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+    Found = USBPORT_UnlinkPendingTransfer(FdoDevice, Transfer);
     KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
+
+    if (!Found)
+        return;
+
+    /* A flush that met this IRP stopped there; start the transfers behind it. */
+    USBPORT_SignalWorkerThread(FdoDevice);
 
     USBPORT_CompleteTransferSafe(Transfer, USBD_STATUS_CANCELED);
 }
@@ -1145,6 +1154,8 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     PUSBPORT_ENDPOINT Endpoint;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    BOOLEAN Cancelled = FALSE;
+    KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_QueuePendingTransferIrp: Irp - %p\n", Irp);
 
@@ -1159,17 +1170,28 @@ USBPORT_QueuePendingTransferIrp(IN PIRP Irp)
     Irp->IoStatus.Status = STATUS_PENDING;
     IoMarkIrpPending(Irp);
 
+    /*
+     * The cancel routine looks the IRP up under this lock. Publish the IRP
+     * before arming the routine, or a cancel in between finds nothing and
+     * leaves a pending transfer that no one starts or completes.
+     */
+    KeAcquireSpinLock(&FdoExtension->FlushPendingTransferSpinLock, &OldIrql);
+
+    USBPORT_InsertIrpInTable(FdoExtension->PendingIrpTable, Irp);
+    USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
+
     IoSetCancelRoutine(Irp, USBPORT_CancelPendingTransferIrp);
 
     if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
     {
+        USBPORT_UnlinkPendingTransfer(FdoDevice, Transfer);
+        Cancelled = TRUE;
+    }
+
+    KeReleaseSpinLock(&FdoExtension->FlushPendingTransferSpinLock, OldIrql);
+
+    if (Cancelled)
         USBPORT_CompleteTransferSafe(Transfer, USBD_STATUS_CANCELED);
-    }
-    else
-    {
-        USBPORT_InsertIrpInTable(FdoExtension->PendingIrpTable, Irp);
-        USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
-    }
 }
 
 VOID
