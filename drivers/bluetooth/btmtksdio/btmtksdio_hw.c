@@ -1469,13 +1469,17 @@ BtMtkHwStart(
                                        KernelMode,
                                        (PVOID *)&FdoExt->WorkerThread,
                                        NULL);
-    ZwClose(ThreadHandle);
     if (!NT_SUCCESS(Status))
     {
+        /* BtMtkHwStop frees the I/O buffers, so the worker must be gone first */
+        FdoExt->WorkerThread = NULL;
         FdoExt->StopWorker = TRUE;
         KeSetEvent(&FdoExt->WorkerEvent, IO_NO_INCREMENT, FALSE);
+        ZwWaitForSingleObject(ThreadHandle, FALSE, NULL);
+        ZwClose(ThreadHandle);
         goto Fail;
     }
+    ZwClose(ThreadHandle);
 
     FdoExt->HwStarted = TRUE;
 
