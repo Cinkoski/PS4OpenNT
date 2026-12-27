@@ -68,6 +68,29 @@ USBSTOR_ResetPipeWithHandle(
     return Status;
 }
 
+/*
+ * Keeps the FDO state alive for a reset work item. Call this while a request is
+ * still counted as pending: removal first waits for the requests, then for this.
+ */
+VOID
+USBSTOR_AcquireResetLock(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    NTSTATUS Status;
+
+    Status = IoAcquireRemoveLock(&FDODeviceExtension->ResetLock, FDODeviceExtension);
+    ASSERT(NT_SUCCESS(Status));
+    UNREFERENCED_PARAMETER(Status);
+}
+
+VOID
+USBSTOR_WaitForResets(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    USBSTOR_AcquireResetLock(FDODeviceExtension);
+    IoReleaseRemoveLockAndWait(&FDODeviceExtension->ResetLock, FDODeviceExtension);
+}
+
 VOID
 NTAPI
 USBSTOR_ResetPipeWorkItemRoutine(
@@ -91,11 +114,14 @@ USBSTOR_ResetPipeWorkItemRoutine(
 
         if (USBSTOR_FinishRequest(FDODeviceExtension, Irp, TRUE))
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return;
+    }
+    else
+    {
+        // now resend the csw as the stall got cleared
+        USBSTOR_SendCSWRequest(FDODeviceExtension, Context->Irp);
     }
 
-    // now resend the csw as the stall got cleared
-    USBSTOR_SendCSWRequest(FDODeviceExtension, Context->Irp);
+    IoReleaseRemoveLock(&FDODeviceExtension->ResetLock, FDODeviceExtension);
 }
 
 VOID
@@ -168,6 +194,7 @@ PortReset:
 
 Exit:
     USBSTOR_QueueEndReset(FdoDevice, Status);
+    IoReleaseRemoveLock(&FDODeviceExtension->ResetLock, FDODeviceExtension);
 }
 
 VOID
@@ -177,12 +204,14 @@ USBSTOR_QueueResetPipe(
 {
     DPRINT("USBSTOR_QueueResetPipe\n");
 
+    USBSTOR_AcquireResetLock(FDODeviceExtension);
     IoQueueWorkItem(FDODeviceExtension->ResetDeviceWorkItem,
                     USBSTOR_ResetPipeWorkItemRoutine,
                     CriticalWorkQueue,
                     FDODeviceExtension);
 }
 
+/* The caller took the reset lock together with setting DEVICE_RESETTING. */
 VOID
 NTAPI
 USBSTOR_QueueResetDevice(

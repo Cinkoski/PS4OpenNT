@@ -68,6 +68,7 @@ USBSTOR_AddDevice(
     DeviceExtension->LowerDeviceObject = IoAttachDeviceToDeviceStack(DeviceObject, PhysicalDeviceObject);
 
     KeInitializeSpinLock(&DeviceExtension->CommonLock);
+    IoInitializeRemoveLock(&DeviceExtension->ResetLock, USB_STOR_TAG, 0, 0);
 
     USBSTOR_InitializeRequestTimer(DeviceExtension);
 
