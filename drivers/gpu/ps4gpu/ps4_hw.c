@@ -1307,12 +1307,12 @@ Ps4HwHandleQueryInfo(
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_SO_SLOT0;
     if (Hw->Gfx3d.CompiledVsSoProbePassed && Hw->Gfx3d.MultiSlotSoProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_SO_SLOTS;
-    if (!Hw->Gfx3d.AdvancedProbePending && Hw->Gfx3d.PointGsProbeBo.Size != 0)
+    if (!Hw->Gfx3d.AdvancedProbePending && Hw->Gfx3d.PointGsProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_POINT_GS;
     if (!Hw->Gfx3d.AdvancedProbePending &&
-        Hw->Gfx3d.PointGsProbeBo.Size != 0 && Hw->Gfx3d.GeometryGsProbePassed)
+        Hw->Gfx3d.PointGsProbePassed && Hw->Gfx3d.GeometryGsProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_GEOMETRY_GS;
-    if (!Hw->Gfx3d.AdvancedProbePending && Hw->Gfx3d.CompiledTessProbeBo.Size != 0)
+    if (!Hw->Gfx3d.AdvancedProbePending && Hw->Gfx3d.TessTriProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_TESS_TRI;
     Info->VramPhysBase = Hw->Gmc.VramPhysBase;
     Info->VramMcBase = Hw->Gmc.McFbBase;
