@@ -3720,6 +3720,38 @@ SdBusCsqCompleteCanceledIrp(
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+/**
+ * @brief Execute one admitted request, enabling its SDIO function if needed.
+ *
+ * Runs on the request worker, or on the caller's thread for the SDIO requests
+ * that SdBusPdoInternalDeviceControl does not queue.
+ */
+NTSTATUS
+SdBusExecuteRequest(
+    _In_ PPDO_EXTENSION PdoExtension,
+    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket)
+{
+    NTSTATUS Status;
+
+    RequestPacket->Information = 0;
+    RequestPacket->ResponseLength = 0;
+    RtlZeroMemory(RequestPacket->ResponseData.AsUCHAR,
+                  sizeof(RequestPacket->ResponseData.AsUCHAR));
+
+    if (PdoExtension->FunctionNumber != 0 &&
+        InterlockedCompareExchange(&PdoExtension->ManageIoEnable, 0, 0) != 0 &&
+        InterlockedCompareExchange(&PdoExtension->SdioFunctionEnabled, 0, 0) == 0)
+    {
+        Status = SdBusSetSdioFunctionEnabled(PdoExtension, TRUE);
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    return SdBusHandleRequest(PdoExtension, RequestPacket);
+}
+
 static VOID
 NTAPI
 SdBusRequestWorker(
@@ -3776,31 +3808,8 @@ SdBusRequestWorker(
             }
             else
             {
-                RequestPacket->Information = 0;
-                RequestPacket->ResponseLength = 0;
-                RtlZeroMemory(RequestPacket->ResponseData.AsUCHAR,
-                              sizeof(RequestPacket->ResponseData.AsUCHAR));
-
-                if (PdoExtension->FunctionNumber != 0 &&
-                    InterlockedCompareExchange(&PdoExtension->ManageIoEnable, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&PdoExtension->SdioFunctionEnabled, 0, 0) == 0)
-                {
-                    Status = SdBusSetSdioFunctionEnabled(PdoExtension, TRUE);
-                }
-                else
-                {
-                    Status = STATUS_SUCCESS;
-                }
-
-                if (NT_SUCCESS(Status))
-                {
-                    Status = SdBusHandleRequest(PdoExtension, RequestPacket);
-                    Irp->IoStatus.Information = RequestPacket->Information;
-                }
-                else
-                {
-                    Irp->IoStatus.Information = 0;
-                }
+                Status = SdBusExecuteRequest(PdoExtension, RequestPacket);
+                Irp->IoStatus.Information = RequestPacket->Information;
                 Irp->IoStatus.Status = Status;
             }
 
@@ -3965,5 +3974,19 @@ SdBusTearDownRequestQueue(
         }
 
         FdoExtension->CsqInitialized = FALSE;
+    }
+
+    /*
+     * A request that runs on its caller's thread holds an admission but is not
+     * covered by the worker join above. The caller unmaps the registers next.
+     * RequestsBlocked is already set, so the count can only fall.
+     */
+    while (InterlockedCompareExchange(&FdoExtension->OutstandingRequestCount,
+                                      0, 0) > 0)
+    {
+        LARGE_INTEGER Delay;
+
+        Delay.QuadPart = -10000LL; /* 1 ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     }
 }
