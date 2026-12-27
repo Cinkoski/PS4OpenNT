@@ -144,10 +144,14 @@ USBSTOR_QueueTerminateRequest(
 
     KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
 
+    if (ResetDevice)
+    {
+        USBSTOR_AcquireResetLock(FDODeviceExtension);
+        FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
+    }
+
     ASSERT(FDODeviceExtension->IrpPendingCount != 0);
     FDODeviceExtension->IrpPendingCount--;
-    if (ResetDevice)
-        FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
 
     // check if this was our current active SRB
     if (FDODeviceExtension->ActiveSrb == Request)
@@ -300,6 +304,7 @@ USBSTOR_QueueNextRequest(
 
     if (FDODeviceExtension->Flags & USBSTOR_FDO_FLAGS_RESET_REQUIRED)
     {
+        USBSTOR_AcquireResetLock(FDODeviceExtension);
         FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
         KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
         IoReleaseCancelSpinLock(OldLevel);

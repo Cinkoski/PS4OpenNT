@@ -121,6 +121,9 @@ USBSTOR_FdoHandleRemoveDevice(
     if (DeviceExtension->IrpPendingCount != 0 || DeviceExtension->ActiveSrb != NULL)
         USBSTOR_QueueWaitForPendingRequests(DeviceObject);
 
+    /* The last request may have left a reset that still uses the pipes */
+    USBSTOR_WaitForResets(DeviceExtension);
+
     KeCancelTimer(&DeviceExtension->RequestTimer);
     KeRemoveQueueDpc(&DeviceExtension->RequestTimerDpc);
     /* A timeout DPC that was already taken off its queue still takes the timer lock of this extension */
