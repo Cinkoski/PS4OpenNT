@@ -19,6 +19,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import lzma
 import os
 import pwd
 import shlex
@@ -650,7 +651,8 @@ def zipped_image(path: Path):
             require(len(members) == 1, f"{path} must hold exactly one .img, not {len(members)}")
             require(not members[0].flag_bits & 1, f"{path} is encrypted")
             yield archive, members[0]
-    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as error:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError,
+            NotImplementedError) as error:
         raise Error(f"damaged or unsupported ZIP {path}: {error}") from error
 
 
