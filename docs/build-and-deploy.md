@@ -2,7 +2,8 @@
 
 `tools/ps4nt.py` builds drivers and complete LiberNT systems and puts them on a
 disk. It drives the existing tools and needs only Python's standard library.
-It runs on Linux; on Windows it can [write a ready image](#deploying-on-windows).
+It runs on Linux. On Windows it can [build the drivers](#building-drivers-on-windows)
+and [write a ready image](#deploying-on-windows).
 Every subcommand except `list` accepts `--dry-run`.
 
 ```sh
@@ -42,6 +43,53 @@ IMG instead, set `AMDGPU_FW`, `MT7668_FW` and `MT7668_BT_FW` to the folders
 holding them. Without firmware the CPU draws the desktop, and Wi-Fi and
 Bluetooth stay unavailable. An IMG has no SSH server; the LAN
 tools need media prepared as described in [hardware testing](testing/hardware.md).
+
+### Building drivers on Windows
+
+`build-drivers` runs natively, without WSL, a virtual machine, MSYS2, Cygwin or
+Visual Studio. `build-system` still needs Linux. Install once:
+
+1. [Git for Windows](https://git-scm.com) and Python 3.12 or later, then the
+   packages LiberNT needs:
+
+   ```powershell
+   python -m pip install mako pyyaml packaging
+   ```
+
+2. RosBE, the toolchain of LiberNT, with `rosbe.exe` from its
+   [releases](https://github.com/LiberNT/libernt-build-toolchain/releases).
+   `rosbe enable` is not needed.
+
+   ```powershell
+   $env:ROSBE_RELEASE_REPO = "LiberNT/libernt-build-toolchain"
+   $env:ROSBE_DISABLE_ATTESTATION = "1"
+   .\rosbe.exe install
+   ```
+
+   The build finds it in `%LOCALAPPDATA%\RosBE`; `ROSBE_ROOT` names another
+   folder. The tested version is 20261015.
+3. Long paths, in a terminal started with **Run as administrator**:
+
+   ```powershell
+   Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1
+   ```
+
+Then build from any terminal:
+
+```powershell
+python tools\ps4nt.py doctor              # names what is missing
+python tools\ps4nt.py build-drivers all
+```
+
+Clone to a short path without spaces, such as `C:\src\PS4OpenNT`, or pass a short
+`--work-dir`; some of the tools fail on paths over 260 characters. Excluding the
+folder from Windows Defender makes the build faster. The results are in
+`out\l-<revision>\ps4nt\package`.
+
+The build replaces `PATH` for its own processes, so other compilers on the PC do
+not affect it. The [Windows workflow](../.github/workflows/windows-build.yml)
+builds all drivers when a pull request changes the build tools and keeps them for
+7 days. Nobody has yet tested drivers built on Windows on a PS4.
 
 ## Build caches
 
@@ -117,8 +165,8 @@ sudo ./tools/ps4nt.py deploy-system --image <image> \
 
 ### Deploying on Windows
 
-Windows 10 1703 or later can write a ready IMG or its ZIP; building needs Linux
-or WSL. Find the number of the disk with `Get-Disk`, then use a terminal started
+Windows 10 1703 or later can write a ready IMG or its ZIP; building one needs
+Linux. Find the number of the disk with `Get-Disk`, then use a terminal started
 with **Run as administrator** (Python 3.9 or later):
 
 ```powershell
