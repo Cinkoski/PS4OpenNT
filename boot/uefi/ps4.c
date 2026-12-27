@@ -242,9 +242,11 @@ static const char *mtrr_name(UINT32 t)
 
 static UINT64 read_cr3(void)
 {
-    UINT64 v;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(v));
-    return v;
+#ifdef UNIT_TEST
+    return 0x1000;      /* CR3 is privileged */
+#else
+    return READ_CR(3);
+#endif
 }
 
 static UINT64 probe_cr3, scan_phys, scan_size, icc_cr3;
@@ -781,4 +783,19 @@ void ps4_emc_reset(UINT32 type)
                                                                                              : "acknowledged");
     delay_ms(5000);
     kputs("PS4: still running after the EMC request\n");
+}
+
+/* A warm restart that cannot go on: reset the console before memory is reused.
+ * It may stop before ps4_gop_probe(), or run with nogop, so the mailbox may
+ * still have to be opened. Our page tables must be active. Returns on failure. */
+void ps4_warm_reset(void)
+{
+    if (!g_ps4_sb)
+        return;
+    if (!icc.ok && !icc_init(g_map_limit, g_uc_alias)) {
+        kputs("warmboot: the EMC mailbox is not available\n");
+        return;
+    }
+    icc_cr3 = read_cr3();
+    ps4_emc_reset(EfiResetCold);
 }

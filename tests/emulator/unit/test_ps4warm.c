@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // UNIT-MODULES: ps4.c -ffunction-sections -Wl,--gc-sections
 #include "shim.h"
+#define dprintf disp_dprintf_unused
+#include "ps4/disp/icc.h"
+#undef dprintf
 
 #define AHCI_BAR 0x1000
 
@@ -42,6 +45,39 @@ void pci_cfg_write32(UINT32 bus, UINT32 dev, UINT32 fn, UINT32 reg, UINT32 val)
         endpoint_cmd = val;
 }
 
+/* EMC mailbox fakes: ps4_warm_reset() must open it itself and send ICC 4:1. */
+struct icc_state icc;
+static int icc_present, icc_inits, icc_resets;
+static u8 icc_payload[6];
+
+int icc_init(u64 limit, u64 va)
+{
+    CHECK_EQ(limit, g_map_limit);
+    CHECK_EQ(va, g_uc_alias);
+    icc_inits++;
+    icc.ok = icc_present;
+    return icc.ok;
+}
+
+int icc_cmd(u8 major, u16 minor, const void *data, u32 len, void *reply, u32 rlen, u32 timeout_ms)
+{
+    (void)reply;
+    (void)rlen;
+    (void)timeout_ms;
+    CHECK_EQ(major, 4);
+    CHECK_EQ(minor, 1);
+    CHECK_EQ(len, sizeof(icc_payload));
+    memcpy(icc_payload, data, sizeof(icc_payload));
+    icc_resets++;
+    return 0;
+}
+
+UINT64 tsc_us(UINT64 us)
+{
+    (void)us;
+    return 0;       /* do not wait for a console that is not there */
+}
+
 int gpu_warm_quiesce(void)
 {
     gpu_checks++;
@@ -73,5 +109,21 @@ int main(void)
     CHECK(!ps4_warm_quiesce());
     CHECK_EQ(endpoint_cmd, 2);
     CHECK_EQ(gpu_checks, 2);
+
+    ps4_warm_reset();
+    CHECK_EQ(icc_inits, 1);
+    CHECK_EQ(icc_resets, 0);        /* no mailbox: the caller halts */
+    icc_present = 1;
+    ps4_warm_reset();
+    CHECK_EQ(icc_inits, 2);
+    CHECK_EQ(icc_resets, 1);
+    CHECK_EQ(icc_payload[1], 1);    /* reset, not power-off */
+    CHECK_EQ(icc_payload[4], 1);
+    ps4_warm_reset();               /* already open */
+    CHECK_EQ(icc_inits, 2);
+    CHECK_EQ(icc_resets, 2);
+    g_ps4_sb = 0;
+    ps4_warm_reset();
+    CHECK_EQ(icc_resets, 2);
     return unit_report();
 }
