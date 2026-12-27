@@ -254,7 +254,7 @@ typedef struct _BTMTK_FDO_EXT
     KSPIN_LOCK WaitLock;
     KEVENT WaitEvent;
     BTMTK_WAIT_MODE WaitMode;
-    USHORT WaitOpcode;
+    USHORT WaitOpcode; /* HCI opcode, or WMT op for BtMtkWaitWmtEvent */
     BOOLEAN WaitCompleted;
     ULONG WaitResponseLen;
     UCHAR WaitResponse[260];
