@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,8 @@ UNWANTED = {"CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "
             "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "INCLUDE", "LIB", "VCINSTALLDIR", "ROS_ARCH"}
 # LiberNT marks its sources as text, which Git for Windows would check out with CRLF.
 GIT_CONFIG = {"core.autocrlf": "false", "core.eol": "lf", "core.longpaths": "true"}
+# cmd cuts a command at 8191 characters, and configure.cmd adds some of its own.
+MAX_CONFIGURE = 7000
 # The length of the work directory in the Windows CI, the longest one tested.
 TESTED_WORK_LENGTH = 40
 MIN_FREE_GIB = 20
@@ -173,3 +176,47 @@ def activate(work: Path) -> list[str]:
         del os.environ[name]
     os.environ.update(env)
     return warnings
+
+
+# -------------------------------------------------------------- LiberNT ----
+
+
+def configure(tree: Path, arch: str, options: list[str], run) -> None:
+    """Configure LiberNT for a Clang release build. run(args, cwd=...) starts a command."""
+    if not WINDOWS:
+        run(["./configure.sh", "-a", arch, "--release", *options], cwd=tree)
+        return
+    # configure.cmd fetches no feeds. Without Zydis, CMake leaves KDBG out of the kernel.
+    if "--no-feeds-update" not in options:
+        run([str(git_root() / "bin/sh.exe"), "scripts/feeds", "update", "--paths",
+             "External/zydis,External/zydis/dependencies/zycore", "fex-arm64ec"], cwd=tree)
+    rosbe = find_rosbe()
+    compiler = (rosbe / MINGW / "bin/x86_64-w64-mingw32-").as_posix()
+    options = [option for option in options if option != "--no-feeds-update"]
+    options += [f"-DHOST_TOOLS_C_COMPILER={compiler}gcc.exe",
+                f"-DHOST_TOOLS_CXX_COMPILER={compiler}g++.exe",
+                f"-DHOST_TOOLS_PATH_DIRS={(rosbe / MINGW_DLLS).as_posix()}"]
+    wrong = [option for option in options if not option.startswith("-D") or " " in option]
+    if wrong:
+        raise RuntimeError(f"configure.cmd cannot take these options: {wrong}")
+    command = ["cmd", "/d", "/c", ".\\configure.cmd", "/clang", "/release", f"/arch={arch}",
+               *options]
+    if len(" ".join(command)) > MAX_CONFIGURE:
+        raise RuntimeError("the configure command is too long for Windows")
+    build = tree / f"output-Clang-{arch}-release"
+    cache = build / "CMakeCache.txt"
+    cache.unlink(missing_ok=True)
+    (build / "build.ninja").unlink(missing_ok=True)
+    try:
+        run(command, cwd=tree)
+        # configure.cmd reports most of its own errors with exit code 0.
+        for name in ("CMakeCache.txt", "build.ninja", f"{arch}-cxx-runtime/reactos-runtime.json"):
+            if not (build / name).is_file():
+                raise RuntimeError(f"configure.cmd did not write {build / name}")
+        if not re.search(rf"^ARCH:\w+={arch}$",
+                         cache.read_text(encoding="utf-8", errors="replace"), re.M):
+            raise RuntimeError(f"{cache} is not for {arch}")
+    except BaseException:
+        # The next run would take a cache for a configured build.
+        cache.unlink(missing_ok=True)
+        raise

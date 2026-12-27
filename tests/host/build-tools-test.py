@@ -258,7 +258,7 @@ assert ".ps4opennt-build.json" in component_script
 prepare_script = (
     ROOT / "tools/prepare-libernt-sdk.py"
 ).read_text(encoding="utf-8")
-assert "out/libernt-{PIN}" in prepare_script
+assert "hostenv.default_work_dir(ROOT, PIN)" in prepare_script
 
 ram_script = (
     ROOT / "boot/uefi/bundle/build-ramimg.sh"

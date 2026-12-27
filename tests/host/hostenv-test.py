@@ -94,6 +94,43 @@ class HostEnvTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "space in its path"):
                 hostenv.activate(self.root)
 
+    def test_configure(self):
+        with mock.patch.object(hostenv, "WINDOWS", False):
+            run = mock.Mock()
+            hostenv.configure(self.root, "i386", ["--no-feeds-update", "-DA=1"], run)
+            run.assert_called_once_with(
+                ["./configure.sh", "-a", "i386", "--release", "--no-feeds-update", "-DA=1"],
+                cwd=self.root)
+
+        build = self.root / "output-Clang-amd64-release"
+        (build / "amd64-cxx-runtime").mkdir(parents=True)
+        (build / "amd64-cxx-runtime/reactos-runtime.json").touch()
+        (build / "build.ninja").touch()
+        cache = build / "CMakeCache.txt"
+
+        def succeed(args, cwd):
+            if args[0] == "cmd":
+                cache.write_text("ARCH:STRING=amd64\n")
+                (build / "build.ninja").touch()
+
+        with self.environment(ROSBE_ROOT=str(make_rosbe(self.root / "rosbe"))):
+            run = mock.Mock(side_effect=succeed)
+            hostenv.configure(self.root, "amd64", ["-DA=1"], run)
+            feeds, configure = (call.args[0] for call in run.call_args_list)
+            self.assertIn("scripts/feeds", feeds)
+            self.assertIn("/arch=amd64", configure)
+            self.assertIn("-DA=1", configure)
+            run.reset_mock()
+            hostenv.configure(self.root, "amd64", ["--no-feeds-update"], run)
+            self.assertNotIn("--no-feeds-update", run.call_args.args[0])
+            self.assertEqual(run.call_count, 1)
+            with self.assertRaisesRegex(RuntimeError, "cannot take"):
+                hostenv.configure(self.root, "amd64", ["--no-feeds-update", "--other"], run)
+            # Exit code 0 without a result, although an earlier build.ninja existed.
+            with self.assertRaisesRegex(RuntimeError, "did not write"):
+                hostenv.configure(self.root, "amd64", ["--no-feeds-update"], mock.Mock())
+            self.assertFalse(cache.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
