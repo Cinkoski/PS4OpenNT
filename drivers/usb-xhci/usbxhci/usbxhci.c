@@ -7648,14 +7648,25 @@ XHCI_DisarmTransferPoll(
     _Inout_ PXHCI_EXTENSION Extension,
     _Inout_ PXHCI_TRANSFER Transfer)
 {
+    LONG Count;
+    LONG Previous;
+
     if (!Extension || !Transfer)
         return;
 
     if (!InterlockedBitTestAndReset((volatile LONG *)&Transfer->Flags, XHCI_TRANSFER_FLAG_NEEDS_POLL_BIT))
         return;
 
-    if (InterlockedDecrement(&Extension->TransferPollCounter) <= 0)
-        InterlockedExchange(&Extension->TransferPollCounter, 0);
+    /* StopController clears the counter, so it can already be zero. Never store
+     * an absolute value: that would erase a transfer another CPU arms meanwhile. */
+    Count = InterlockedCompareExchange(&Extension->TransferPollCounter, 0, 0);
+    while (Count > 0)
+    {
+        Previous = InterlockedCompareExchange(&Extension->TransferPollCounter, Count - 1, Count);
+        if (Previous == Count)
+            break;
+        Count = Previous;
+    }
 }
 
 static
@@ -7935,8 +7946,11 @@ XHCI_DrainDeferredTransferCompletions(
         KeAcquireSpinLock(&Extension->DeferredTransferLock, &OldIrql);
         if (IsListEmpty(&Extension->DeferredTransferList))
         {
+            /* Step down under the list lock: a completion queued after this check
+             * then finds the drain free instead of relying on this one. */
+            InterlockedExchange(&Extension->DeferredDrainActive, 0);
             KeReleaseSpinLock(&Extension->DeferredTransferLock, OldIrql);
-            break;
+            return;
         }
 
         Transfer = CONTAINING_RECORD(RemoveHeadList(&Extension->DeferredTransferList), XHCI_TRANSFER, ListEntry);
@@ -7947,8 +7961,6 @@ XHCI_DrainDeferredTransferCompletions(
         /* Lock released: the callback re-enters the submit path (same lock). */
         XHCI_CompleteDeferredTransfer(Extension, Transfer, TransferStatus);
     }
-
-    InterlockedExchange(&Extension->DeferredDrainActive, 0);
 }
 
 static
