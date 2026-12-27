@@ -31,49 +31,17 @@ PS4_HAL ?= $(LIBERNT_BUILD)/hal/halx86/hal.dll
 # ---------------------------------------------------------------- stub -----
 STUB_C   := $(wildcard *.c)
 STUB_S   := $(wildcard *.S)
-# PS4 display + UART drivers (ps4/disp), used at run time only on a PS4 (ps4.c).
-DISP_C   := icc.c icc_i2c.c util.c atom.c gpu.c atomdisp.c dce8.c dp.c disp.c bridge.c uart.c
-# xz-compressed initramfs (unxz.c): Linux lib/xz decoder.
-XZ_C     := xz_crc32.c xz_dec_stream.c xz_dec_lzma2.c xz_dec_bcj.c
-STUB_OBJ := $(strip $(patsubst %.c,$(B)/obj/%.o,$(STUB_C)) $(patsubst %.S,$(B)/obj/%.o,$(STUB_S)) \
-	$(patsubst %.c,$(B)/obj/disp/%.o,$(DISP_C)) \
-	$(patsubst %.c,$(B)/obj/xz/%.o,$(XZ_C)))
-STUB_CFLAGS := --target=x86_64-unknown-none-elf -ffreestanding -fno-stack-protector \
-	-mno-red-zone -mgeneral-regs-only -fPIE -fno-builtin -nostdlib -Os \
-	-ffunction-sections -fdata-sections -g \
-	-fno-asynchronous-unwind-tables -fno-unwind-tables -fvisibility=hidden \
-	-Wall -Wextra -Werror -std=gnu11 -MMD -MP
-STUB_ASFLAGS := --target=x86_64-unknown-none-elf -fPIE -g -Wall -Werror -MMD -MP
-STUB_LDFLAGS := -T linker.ld --no-pie -static --build-id=none -z noexecstack --gc-sections
+# Compiled, linked and checked by build_stub.py, which the Windows image build
+# also uses. STUB_CFLAGS stays readable for tests/emulator/variants.sh.
+STUB_CFLAGS := $(shell python3 build_stub.py --print-cflags)
 
 .PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit unit-images test test-screen test-wim test-desktop test-usb test-power test-efi-usb test-efi-usb-fallback test-efi-usb-corrupt check-gcc gdb clean FORCE
 all: stub harness images
 
 stub: $(B)/stub.bin
-ifneq ($(STUB_OBJ),)
-# Relink when a source file is added or removed (the object list changes).
-$(B)/obj/objlist: FORCE | $(B)/obj
-	@echo '$(STUB_OBJ)' | cmp -s - $@ || echo '$(STUB_OBJ)' > $@
-$(B)/stub.elf: $(STUB_OBJ) linker.ld $(B)/obj/objlist
-	$(LD) $(STUB_LDFLAGS) -o $@ $(STUB_OBJ)
-$(B)/stub.bin: $(B)/stub.elf tools/check-bzimage.sh
-	$(OBJCOPY) -O binary $< $@
-	tools/check-bzimage.sh $@ $<
-else
-$(B)/stub.bin:
-	@echo "stub: no sources yet"
-endif
-
-$(B)/obj/%.o: %.c | $(B)/obj
-	$(CC) $(STUB_CFLAGS) -c -o $@ $<
-$(B)/obj/%.o: %.S | $(B)/obj
-	$(CC) $(STUB_ASFLAGS) -c -o $@ $<
-$(B)/obj/xz/%.o: xz/%.c $(wildcard xz/*.h) | $(B)/obj/xz
-	$(CC) $(STUB_CFLAGS) -c -o $@ $<
-
-# ps4disp.h renames the ps4/disp UART symbols that clash with uart.c.
-$(B)/obj/disp/%.o: ps4/disp/%.c ps4disp.h | $(B)/obj/disp
-	$(CC) $(STUB_CFLAGS) -include ps4disp.h -c -o $@ $<
+# build_stub.py replaces stub.bin only when it changes, so nothing else rebuilds.
+$(B)/stub.bin: FORCE
+	python3 build_stub.py --out $(B) --cc $(CC) --ld $(LD) --objcopy $(OBJCOPY) --jobs $(JOBS)
 
 check-gcc:
 	@for f in $(STUB_C); do gcc -fsyntax-only -ffreestanding -fno-stack-protector -mno-red-zone \
@@ -580,10 +548,8 @@ gdb: all
 	../../tests/emulator/run.sh -g -p ../$(B)/stub.bin -c ../$(B)/boot.cpio -a debug -s 3600 -l ../$(B)/gdb-serial.log & \
 	sleep 1; gdb -q $(B)/stub.elf -ex 'target remote :1234' -ex 'hbreak *0x6000200'; kill %1 2>/dev/null
 
-$(B) $(B)/obj $(B)/obj/disp $(B)/obj/xz:
+$(B) $(B)/obj:
 	mkdir -p $@
 
 clean:
 	rm -rf $(B)
-
--include $(wildcard $(B)/obj/*.d $(B)/obj/disp/*.d $(B)/obj/xz/*.d)
