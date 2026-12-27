@@ -74,6 +74,15 @@ USBPORT_IsPowerOfTwo(_In_ ULONG Value)
 }
 
 static
+ULONG
+USBPORT_GetCompanionStreams(_In_ UCHAR CompanionAttributes)
+{
+    ULONG Exponent = CompanionAttributes & 0x1F;
+
+    return (Exponent == 0 || Exponent > 16) ? 0 : 1UL << Exponent;
+}
+
+static
 NTSTATUS
 USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
                                 IN PURB Urb)
@@ -122,11 +131,23 @@ USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
     if (!USBPORT_IsPowerOfTwo(StreamCount) || StreamCount > 0xFFFFu)
         return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_INVALID_PARAMETER);
 
+    /* The device tells how many streams each of its endpoints can take. */
+    if (!PipeHandle->SsCompanionValid ||
+        StreamCount > USBPORT_GetCompanionStreams(PipeHandle->SsCompanionAttributes))
+    {
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+    }
+
     FdoExtension = FdoDevice->DeviceExtension;
     Packet = &FdoExtension->MiniPortInterface->Packet;
 
+    if (!Packet->ReopenEndpoint)
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+
+    if (USBPORT_EndpointHasQueuedTransfers(FdoDevice, Endpoint, NULL))
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_ERROR_BUSY);
+
     Endpoint->EndpointProperties.Reserved6 = StreamCount;
-    if (Packet->ReopenEndpoint)
     {
         MPSTATUS MpStatus = Packet->ReopenEndpoint(FdoExtension->MiniPortExt,
                                                    &Endpoint->EndpointProperties,
@@ -207,6 +228,9 @@ USBPORT_HandleCloseStaticStreams(IN PDEVICE_OBJECT FdoDevice,
 
     if (PipeHandle->StreamCount != 0)
     {
+        if (USBPORT_EndpointHasQueuedTransfers(FdoDevice, PipeHandle->Endpoint, NULL))
+            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_ERROR_BUSY);
+
         USBPORT_CloseStaticStreamsInternal(FdoDevice,
                                            DeviceHandle,
                                            PipeHandle,
