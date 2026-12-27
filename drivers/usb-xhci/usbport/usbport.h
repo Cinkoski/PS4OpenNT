@@ -87,6 +87,18 @@ USBPORT_FreePoolWithTagDbg(
 #define USBPORT_DMA_DIRECTION_FROM_DEVICE 1
 #define USBPORT_DMA_DIRECTION_TO_DEVICE   2
 
+/*
+ * Limits for sampling an IRQ-less controller at DISPATCH_LEVEL. A submission may
+ * sample for 1 ms and a completion for 0.5 ms more when its callback submitted
+ * another transfer. The pause after each window hands the CPU back, and a window
+ * that saw nothing complete pauses for longer.
+ */
+#define USBPORT_FAST_POLL_SUBMIT_US   1000
+#define USBPORT_FAST_POLL_FOLLOWUP_US 500
+#define USBPORT_FAST_POLL_INTERVAL_US 25
+#define USBPORT_FAST_POLL_PAUSE_US    100
+#define USBPORT_FAST_POLL_BACKOFF_US  1000
+
 /* USB 2.0 9.2.6.4: a control request with a data stage completes within
  * 5 s, so a device silent past that is out of specification. */
 #define USBPORT_CONTROL_TRANSFER_TIMEOUT 5000
@@ -527,6 +539,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   BOOLEAN DoneTransferFlushActive;
   volatile LONG FastPollActive; /* One CPU at a time samples a polled controller. */
   volatile PVOID FastPollTransfer; /* Awaited transfer; compared, never dereferenced. */
+  ULONGLONG FastPollResumeTime; /* No follow-up window opens before this time. */
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -904,8 +917,7 @@ USBPORT_BeginFastPoll(
 VOID
 NTAPI
 USBPORT_RunFastPoll(
-  IN PDEVICE_OBJECT FdoDevice,
-  IN ULONG PollIntervalUs);
+  IN PDEVICE_OBJECT FdoDevice);
 
 VOID
 NTAPI
