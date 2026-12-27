@@ -560,7 +560,8 @@ Ps4D3d9QueryHardware(PS4_D3D9_DEVICE *Device)
 {
     D3DDDICB_ESCAPE Escape;
     HRESULT Hr;
-    ULONG Required = PS4GPU_CAP_GFX7_RING |
+    ULONG Required = PS4GPU_CAP_SDMA0 |
+                     PS4GPU_CAP_GFX7_RING |
                      PS4GPU_CAP_GFX3D_PIPELINE |
                      PS4GPU_CAP_GFX3D_TEST_OK;
 
