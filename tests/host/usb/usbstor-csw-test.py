@@ -46,9 +46,11 @@ stubs = r"""
 #define STATUS_MORE_PROCESSING_REQUIRED 1
 #define STATUS_CONTINUE_COMPLETION 0
 #define STATUS_IO_DEVICE_ERROR (-2)
+#define STATUS_IO_TIMEOUT (-3)
 #define IO_NO_INCREMENT 0
 typedef bool BOOLEAN;
 typedef int NTSTATUS;
+typedef void VOID;
 typedef uint8_t UCHAR;
 typedef uint32_t ULONG;
 typedef void *PDEVICE_OBJECT, *PVOID;
@@ -59,7 +61,7 @@ static void host_debug(const char *format, ...)
 }
 enum { CSW_STATUS_COMMAND_PASSED, CSW_STATUS_COMMAND_FAILED, CSW_STATUS_PHASE_ERROR };
 enum { SRB_STATUS_SUCCESS = 1, SRB_STATUS_ERROR = 4, SRB_STATUS_DATA_OVERRUN = 0x12,
-       SRB_STATUS_BUS_RESET = 0x0e, SRB_STATUS_AUTOSENSE_VALID = 0x80,
+       SRB_STATUS_BUS_RESET = 0x0e, SRB_STATUS_TIMEOUT = 9, SRB_STATUS_AUTOSENSE_VALID = 0x80,
        SRB_FLAGS_DATA_OUT = 0x80, SRB_FLAGS_UNSPECIFIED_DIRECTION = 0xc0,
        SRB_FLAGS_DISABLE_AUTOSENSE = 0x20 };
 typedef struct { ULONG DataTransferLength, SrbFlags;
@@ -68,20 +70,21 @@ typedef struct { ULONG DataTransferLength, SrbFlags;
 } SRB, *PSCSI_REQUEST_BLOCK;
 typedef struct { struct { struct { PSCSI_REQUEST_BLOCK Srb; } Scsi; } Parameters; }
     IO_STACK_LOCATION, *PIO_STACK_LOCATION;
-typedef struct { IO_STACK_LOCATION Stack; struct { NTSTATUS Status; ULONG Information; } IoStatus; }
+typedef struct { void *MdlAddress; IO_STACK_LOCATION Stack; struct { NTSTATUS Status; ULONG Information; } IoStatus; }
     IRP, *PIRP;
 typedef struct __attribute__((packed)) { ULONG Signature, Tag, DataResidue; unsigned char Status; } CSW;
 typedef struct { ULONG DataTransferLength; } CBW;
 typedef struct { CBW *Cbw; CSW *Csw; PIRP Irp; unsigned StallRetryCount; SRB SenseSrb;
     struct { struct { int Status; } UrbHeader; struct { int Status; } Hdr;
-             struct { ULONG TransferBufferLength; } UrbBulkOrInterruptTransfer; } Urb;
+             struct { ULONG TransferBufferLength; void *TransferBufferMDL; } UrbBulkOrInterruptTransfer; } Urb;
 } IRP_CONTEXT, *PIRP_CONTEXT;
 typedef struct { IRP_CONTEXT CurrentIrpContext; PSCSI_REQUEST_BLOCK ActiveSrb; long BotResetPending; }
     FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 #define IoGetCurrentIrpStackLocation(irp) (&(irp)->Stack)
 #define InterlockedExchange(p, v) (*(p) = (v))
-#define USBSTOR_QueueResetPipe(fdo) assert(false)
+static int pipe_resets;
+#define USBSTOR_QueueResetPipe(fdo) (pipe_resets++)
 #define USBSTOR_IssueRequestSense(fdo, irp) assert(false)
 static bool event_set;
 static void KeSetEvent(PKEVENT event, int increment, BOOLEAN wait)
@@ -99,12 +102,11 @@ static bool USBSTOR_FinishRequest(PFDO_DEVICE_EXTENSION fdo, PIRP irp, bool rese
     reset_seen = reset;
     return true;
 }
-static void USBSTOR_SetResetRecoveryStatus(PFDO_DEVICE_EXTENSION fdo, PIRP irp, PSCSI_REQUEST_BLOCK srb)
-{
-    irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-    irp->IoStatus.Information = 0;
-    srb->SrbStatus = SRB_STATUS_BUS_RESET;
-}
+static bool timed_out;
+#define USBSTOR_IsRequestTimedOut(fdo, irp) timed_out
+#define IoFreeMdl(mdl) ((void)(mdl))
+static int csw_sent;
+#define USBSTOR_SendCSWRequest(fdo, irp) (csw_sent++)
 static int USBSTOR_SrbStatusToNtStatus(PSCSI_REQUEST_BLOCK srb)
 {
     if (srb->SrbStatus == SRB_STATUS_SUCCESS) return 0;
@@ -154,6 +156,52 @@ static void check_autosense(void)
     assert(irp.Stack.Parameters.Scsi.Srb == &original);
     assert(original.SrbStatus == SRB_STATUS_ERROR && original.SenseInfoBufferLength == 0);
 }
+/* A failed automatic REQUEST SENSE must hand the original SRB back, or the
+ * queue never releases ActiveSrb and the disk stops for good. */
+static void check_failed_autosense(bool data_phase, int irp_status, int urb_status,
+                                   unsigned char csw_status, bool timeout, bool reset)
+{
+    SRB original = {.SrbStatus = SRB_STATUS_ERROR | SRB_STATUS_AUTOSENSE_VALID,
+                    .ScsiStatus = 2, .SenseInfoBufferLength = 18};
+    IRP irp = {.IoStatus = {.Status = irp_status}};
+    CBW cbw = {.DataTransferLength = 18};
+    CSW csw = {.Signature = CSW_SIGNATURE, .Tag = PtrToUlong(&irp), .Status = csw_status};
+    FDO_DEVICE_EXTENSION fdo = {.ActiveSrb = &original};
+    PIRP_CONTEXT context = &fdo.CurrentIrpContext;
+    context->Cbw = &cbw;
+    context->Csw = &csw;
+    context->Irp = &irp;
+    context->StallRetryCount = 2;
+    context->SenseSrb = (SRB){.DataTransferLength = 18, .SrbStatus = SRB_STATUS_SUCCESS,
+                               .SrbFlags = 0x40 | SRB_FLAGS_DISABLE_AUTOSENSE};
+    context->Urb.UrbHeader.Status = urb_status;
+    context->Urb.UrbBulkOrInterruptTransfer.TransferBufferLength = sizeof(csw);
+    irp.Stack.Parameters.Scsi.Srb = &context->SenseSrb;
+    timed_out = timeout;
+    reset_seen = !reset;
+    assert((data_phase ? USBSTOR_DataCompletionRoutine : USBSTOR_CSWCompletionRoutine)
+           (NULL, &irp, &fdo) == STATUS_CONTINUE_COMPLETION);
+    timed_out = false;
+    assert(irp.Stack.Parameters.Scsi.Srb == &original);
+    assert(original.SrbStatus == SRB_STATUS_ERROR && original.ScsiStatus == 2);
+    assert(original.SenseInfoBufferLength == 0);
+    assert(irp.IoStatus.Status == STATUS_IO_DEVICE_ERROR && irp.IoStatus.Information == 0);
+    assert(reset_seen == reset);
+}
+static void check_failed_data(bool timeout)
+{
+    SRB srb = {.DataTransferLength = 512, .SrbStatus = SRB_STATUS_SUCCESS};
+    IRP irp = {.IoStatus = {.Status = -1}};
+    FDO_DEVICE_EXTENSION fdo = {.ActiveSrb = &srb};
+    irp.Stack.Parameters.Scsi.Srb = &srb;
+    timed_out = timeout;
+    reset_seen = false;
+    USBSTOR_DataCompletionRoutine(NULL, &irp, &fdo);
+    timed_out = false;
+    assert(reset_seen && irp.IoStatus.Information == 0);
+    assert(srb.SrbStatus == (timeout ? SRB_STATUS_TIMEOUT : SRB_STATUS_BUS_RESET));
+    assert(irp.IoStatus.Status == (timeout ? STATUS_IO_TIMEOUT : STATUS_IO_DEVICE_ERROR));
+}
 static void check_sync_completion(void)
 {
     IRP irp = {0};
@@ -172,19 +220,30 @@ int main(void)
     check(0x40, 256, 128, SRB_STATUS_DATA_OVERRUN, 256, -1, false);
     check(0x40, 512, 513, SRB_STATUS_BUS_RESET, 0, STATUS_IO_DEVICE_ERROR, true);
     check_autosense();
+    check_failed_autosense(true, -1, 0, 0, false, true);
+    check_failed_autosense(true, -1, 0, 0, true, true);
+    check_failed_autosense(false, -1, 0, 0, false, true);
+    check_failed_autosense(false, -1, USBD_STATUS_STALL_PID, 0, false, true);
+    check_failed_autosense(false, 0, 0, CSW_STATUS_PHASE_ERROR, false, true);
+    check_failed_autosense(false, 0, 0, CSW_STATUS_COMMAND_FAILED, false, false);
+    check_failed_data(false);
+    check_failed_data(true);
     check_sync_completion();
     return 0;
 }
 """
 
-names = ("USBSTOR_IsCSWValid", "USBSTOR_CSWCompletionRoutine")
+names = ("USBSTOR_IsCSWValid", "USBSTOR_RestoreFailedRequest", "USBSTOR_SetResetRecoveryStatus",
+         "USBSTOR_CSWCompletionRoutine", "USBSTOR_DataCompletionRoutine")
 functions = [re.search(r"(?m)^" + name + r"\(\n.*?^\}", source, re.S)[0] for name in names]
 sync_completion = re.search(
     r"(?m)^USBSTOR_SyncCompletionRoutine\(\n.*?^\}", pdo_source, re.S)[0]
 with tempfile.TemporaryDirectory() as work:
     exe = str(Path(work) / "usbstor-csw")
-    program = (stubs + "static BOOLEAN\n" + functions[0] + "\nNTSTATUS NTAPI\n" +
-               functions[1] + "\nNTSTATUS NTAPI\n" + sync_completion + tests)
+    program = (stubs + "static BOOLEAN\n" + functions[0] + "\nstatic VOID\n" +
+               functions[1] + "\nstatic VOID\n" + functions[2] +
+               "\nNTSTATUS NTAPI\n" + functions[3] + "\nNTSTATUS NTAPI\n" +
+               functions[4] + "\nNTSTATUS NTAPI\n" + sync_completion + tests)
     subprocess.run([args.cc, "-std=c99", "-Werror", "-x", "c", "-", "-o", exe],
                    input=program, text=True, check=True)
     subprocess.run([exe], check=True, cwd=work)
