@@ -245,23 +245,14 @@ static BOOLEAN XHCI_ReferenceControllerWorker(PXHCI_EXTENSION e) { references++;
 static void XHCI_DereferenceControllerWorker(PXHCI_EXTENSION e) { references--; }
 static void XHCI_HandleCommandTimeout(PXHCI_EXTENSION e, PXHCI_COMMAND_CONTEXT c) { resets++; e->FatalError = TRUE; }
 static MPSTATUS XHCI_RecoverControllerAfterCommandTimeout(PXHCI_EXTENSION e) { return MP_STATUS_ERROR; }
-static BOOLEAN XHCI_WaitForRegisterBits(volatile ULONG *reg, ULONG mask, BOOLEAN set, ULONG us)
-{
-    for (; us >= 1000; us -= 1000)
-    {
-        if (!(*reg & mask) == !set) return TRUE;
-        pass_time(1000);
-    }
-    return FALSE;
-}
-#define XHCI_WAIT_HALT_US 1000000
 static MPSTATUS XHCI_WaitForCommandCompletion(PXHCI_EXTENSION, ULONG, PXHCI_COMMAND_CONTEXT, PUCHAR, PULONG);
 '''
 names = ['XHCI_CommandContextInit', 'XHCI_DereferenceCommandContext', 'XHCI_CommandContextLink',
          'XHCI_CommandContextUnlink', 'XHCI_CommandContextUnlinkByPointer', 'XHCI_GetCommandRingTrb',
          'XHCI_PublishTrbControl', 'XHCI_AdvanceCommandRing', 'XHCI_GetCommandTrbType',
-         'XHCI_HandleCommandCompletion', 'XHCI_QueueCommand', 'XHCI_ElapsedMs', 'XHCI_GetCommandRingPointer', 'XHCI_AbortCommand',
-         'XHCI_WaitForCommandCompletion', 'XHCI_SendCommand']
+         'XHCI_HandleCommandCompletion', 'XHCI_QueueCommand', 'XHCI_ElapsedMs', 'XHCI_GetCommandRestartIndex',
+         'XHCI_WriteCommandRingControl', 'XHCI_WaitForCommandRingStop', 'XHCI_RestartCommandRingLocked',
+         'XHCI_AbortCommand', 'XHCI_WaitForCommandCompletion', 'XHCI_SendCommand']
 service = r'''
 static void XHCI_ServiceEventRing(PXHCI_EXTENSION e, BOOLEAN ack, BOOLEAN callbacks)
 {
@@ -327,10 +318,56 @@ static void check_waits(void)
         assert(slept_us == 0 && stalled_us == bounds[i].ms * 1000 && !resets && !extension.FatalError);
     }
 }
+/* The stuck command is dropped, and neither it nor an older command runs again. */
+static void check_ring_restart(void)
+{
+    for (int before = 0; before < 260; before++)
+    {
+        setup();
+        for (int i = 0; i < before; i++)
+        {
+            event_count = event_next = executed_count = 0;
+            assert(send(XHCI_TRB_TYPE_STOP_EP, 0, 7) == MP_STATUS_SUCCESS);
+        }
+        event_count = event_next = executed_count = 0;
+        hw.hides_events = before & 1;
+        send(XHCI_TRB_TYPE_ADDRESS_DEV, STUCK, 1);
+        assert(!(ops.CrCrLow & XHCI_CRCR_CRR) && !extension.CommandRingHeld);
+        assert(extension.CommandAbortEvent.Signalled && IsListEmpty(&extension.CommandContextList));
+        extension.FatalError = FALSE;
+        assert(send(XHCI_TRB_TYPE_STOP_EP, 0, 2) == MP_STATUS_SUCCESS);
+        assert(executed_count == 2 && executed[0] == 1 && executed[1] == 2);
+    }
+}
+static int sent_during_abort;
+static void send_from_dispatch(void)
+{
+    if (!extension.CommandRingHeld)
+    {
+        while_waiting = send_from_dispatch;
+        return;
+    }
+    /* A command queued during the abort must not touch the ring before the abort has restarted it. */
+    irql = DISPATCH_LEVEL;
+    hw.rang = 0;
+    assert(send(XHCI_TRB_TYPE_STOP_EP, 0, 3) == MP_STATUS_HW_ERROR && !hw.rang);
+    irql = PASSIVE_LEVEL;
+    sent_during_abort = 1;
+}
+static void check_command_during_abort(void)
+{
+    setup();
+    hw.ignores_abort = 1;
+    while_waiting = send_from_dispatch;
+    assert(send(XHCI_TRB_TYPE_ADDRESS_DEV, STUCK, 1) == MP_STATUS_HW_ERROR);
+    assert(sent_during_abort && executed_count == 1 && !extension.CommandRingHeld);
+}
 int main(void)
 {
     alarm(20);
     check_waits();
+    check_ring_restart();
+    check_command_during_abort();
     setup();
     return 0;
 }
