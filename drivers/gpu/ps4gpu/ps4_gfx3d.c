@@ -7920,10 +7920,10 @@ Ps4Gfx3dBuildWddmCmdIb(
         return STATUS_INVALID_PARAMETER;
     }
     if ((PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
-         !Ps4WddmGeometryGsQualified(Cmd, Gfx3d->PointGsProbeBo.Size != 0,
+         !Ps4WddmGeometryGsQualified(Cmd, Gfx3d->PointGsProbePassed,
                                      Gfx3d->GeometryGsProbePassed || Addrs->ProbeGeometryGs)) ||
         (Ps4WddmDrawUsesGsTable(Cmd) && !Gfx3d->GeometryGsProbePassed && !Addrs->ProbeGeometryGs) ||
-        (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && Gfx3d->CompiledTessProbeBo.Size == 0))
+        (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && !Gfx3d->TessTriProbePassed))
         return STATUS_NOT_SUPPORTED;
 
     if ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0UL)
@@ -10156,6 +10156,10 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     if (!Ps4Gfx7ReadZpassCount((const volatile PS4_3D_OCCLUSION_RESULT *)(Cpu + ZpassOffset), &Samples) ||
         Samples != 1ULL)
         Status = STATUS_DATA_ERROR;
+    else if (Tessellate)
+        Gfx3d->TessTriProbePassed = TRUE;
+    else
+        Gfx3d->PointGsProbePassed = TRUE;
     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: advanced raster tess=%u fence=%I64u samples=%I64u\n", (ULONG)Tessellate, Fence, Samples);
     goto Done;
 
@@ -10359,7 +10363,7 @@ Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d)
 
     KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
     Bo = &Gfx3d->GeometryGsProbeBo;
-    if (Gfx3d->AdvancedProbePending || !Gfx3d->PointGsProbeBo.Size || Bo->Size)
+    if (Gfx3d->AdvancedProbePending || !Gfx3d->PointGsProbePassed || Bo->Size)
     {
         Status = STATUS_INVALID_DEVICE_STATE;
         goto Done;

@@ -191,7 +191,7 @@ typedef struct
     struct { ULONGLONG GpuMcAddr; } ShaderBo;
     PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo;
     BOOLEAN AdvancedProbePending;
-    BOOLEAN GeometryGsProbePassed;
+    BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
     BOOLEAN MsaaDepthSrvProbePassed;
@@ -5023,24 +5023,30 @@ static void TestAdvancedProbes(void)
     AdvancedSamples = 1;
     AdvancedSubmitStatus = STATUS_INSUFFICIENT_RESOURCES;
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, FALSE) == STATUS_INSUFFICIENT_RESOURCES &&
-          !state.AdvancedProbePending && !state.PointGsProbeBo.Size && gmc.Frees == 1);
+          !state.AdvancedProbePending && !state.PointGsProbeBo.Size && gmc.Frees == 1 &&
+          !state.PointGsProbePassed);
     AdvancedSubmitStatus = STATUS_SUCCESS;
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, FALSE) == STATUS_SUCCESS &&
-          !state.AdvancedProbePending && state.PointGsProbeBo.Size && gmc.Frees == 1);
+          !state.AdvancedProbePending && state.PointGsProbeBo.Size && gmc.Frees == 1 &&
+          state.PointGsProbePassed && !state.TessTriProbePassed);
     gmc.Address += 0x100000;
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_SUCCESS &&
           !state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 1);
+    CHECK(state.TessTriProbePassed);
     Ps4Gmc7VramFree(&gmc, &state.CompiledTessProbeBo);
+    state.TessTriProbePassed = FALSE;
 
     AdvancedSamples = 0;
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_DATA_ERROR &&
-          !state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 2);
+          !state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 2 &&
+          !state.TessTriProbePassed);
     Ps4Gmc7VramFree(&gmc, &state.CompiledTessProbeBo); /* End host allocation lifetime after completed fence. */
 
     AdvancedSamples = 1;
     SrvProbeTimeOutAt = 4;
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_IO_TIMEOUT &&
-          state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 3);
+          state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 3 &&
+          !state.TessTriProbePassed);
     CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_INVALID_DEVICE_STATE &&
           SrvProbeDraws == 4 && gmc.Allocations == 5);
 
@@ -5086,7 +5092,9 @@ static void TestGeometryGsProbe(void)
     Gfx.Config.NumShaderEngines = 2;
     /* The point probe has to pass first. */
     CHECK(RunGeometryGsProbe(&state, ~0u, 0, 0) == STATUS_INVALID_DEVICE_STATE && !gmc.Allocations);
-    state.PointGsProbeBo.Size = 1;
+    state.PointGsProbeBo.Size = 1; /* A failed point probe keeps its allocation. */
+    CHECK(RunGeometryGsProbe(&state, ~0u, 0, 0) == STATUS_INVALID_DEVICE_STATE && !gmc.Allocations);
+    state.PointGsProbePassed = TRUE;
     GeometryGsPoolFails = TRUE;
     CHECK(RunGeometryGsProbe(&state, ~0u, 0, 0) == STATUS_INSUFFICIENT_RESOURCES);
     GeometryGsPoolFails = FALSE;
