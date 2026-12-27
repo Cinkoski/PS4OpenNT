@@ -701,7 +701,8 @@ SdBusCommandCompletionDpc(
  * @brief Card detect DPC that queues a work item at PASSIVE_LEVEL.
  *
  * Allocates an IO_WORKITEM and queues SdBusCardDetectWorker on the
- * delayed work queue. Card enumeration requires PASSIVE_LEVEL for
+ * delayed work queue, or on the critical one for a lone SDIO interrupt.
+ * Card enumeration requires PASSIVE_LEVEL for
  * IoCreateDevice, KeDelayExecutionThread, and IoInvalidateDeviceRelations.
  * If allocation fails, re-enables card-detect interrupt signals so future
  * events are not lost.
@@ -790,8 +791,12 @@ SdBusCardDetectDpc(
         return;
     }
 
+    /* Enumerating a card takes long and can wait. An SDIO interrupt is short
+     * and must not queue behind unrelated delayed work. */
     IoQueueWorkItem(WorkItem,
                     SdBusCardDetectWorker,
-                    DelayedWorkQueue,
+                    (FdoExtension->PendingInterruptStatus &
+                     (SDHCI_INT_CARD_INSERTION | SDHCI_INT_CARD_REMOVAL)) ?
+                        DelayedWorkQueue : CriticalWorkQueue,
                     WorkItem);
 }
