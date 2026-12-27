@@ -24,6 +24,14 @@ def extract(name):
     return match.group(0)
 
 
+submit = extract("USBPORT_HandleSubmitURB")
+# These handlers do not matter here; they are declared as they are called.
+handlers = sorted(set(re.findall(r"\bUSBPORT_(?:Handle|SyncReset|ResetPipe|ClearStall|AbortPipe)\w*(?=\()", submit)) -
+                  {"USBPORT_HandleSubmitURB"})
+codes = sorted(set(re.findall(r"\bcase (URB_FUNCTION_\w+):", submit)))
+known = "".join(f"#ifndef {code}\n#define {code} {0x100 + number}\n#endif\n" for number, code in enumerate(codes))
+known += "".join(f"#define {name}(...) (reached++, STATUS_PENDING)\n" for name in handlers)
+
 stubs = r"""
 #include <assert.h>
 #include <stddef.h>
@@ -48,6 +56,30 @@ stubs = r"""
 #define USBPORT_TRANSFER_TYPE_CONTROL 1
 #define USBPORT_TRANSFER_TYPE_BULK 2
 #define USBPORT_TRANSFER_TYPE_INTERRUPT 3
+#define STATUS_PENDING 0x103
+#define STATUS_NOT_SUPPORTED (-2)
+#define STATUS_NOT_IMPLEMENTED (-3)
+#define USBD_STATUS_INVALID_URB_FUNCTION 3
+#define USBD_STATUS_NOT_SUPPORTED 4
+#define USBD_STATUS_DEVICE_GONE 5
+#define USBD_FLAG_ALLOCATED_TRANSFER 2
+#define USBPORT_TMFLAG_RH_SUSPENDED 1
+#define USB_PORT_TAG 0
+#define IO_NO_INCREMENT 0
+#define DPRINT_URB(...) ((void)0)
+#define InterlockedIncrement(p) (++*(p))
+#define InterlockedDecrement(p) (--*(p))
+#define ExFreePoolWithTag(p, t) assert(0)
+#define IoMarkIrpPending(irp) assert(0)
+#define IoCsqInsertIrp(csq, irp, context) assert(0)
+#define URB_FUNCTION_MAX 0x1000
+#define URB_FUNCTION_TAKE_FRAME_LENGTH_CONTROL 0x03
+#define URB_FUNCTION_RELEASE_FRAME_LENGTH_CONTROL 0x04
+#define URB_FUNCTION_GET_FRAME_LENGTH 0x05
+#define URB_FUNCTION_SET_FRAME_LENGTH 0x06
+#define URB_FUNCTION_GET_MS_FEATURE_DESCRIPTOR 0x2A
+#define URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER_USING_CHAINED_MDL 0x37
+#define URB_FUNCTION_ISOCH_TRANSFER_USING_CHAINED_MDL 0x38
 #define URB_FUNCTION_CONTROL_TRANSFER 0x08
 #define URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER 0x09
 typedef unsigned char BOOLEAN;
@@ -69,6 +101,14 @@ typedef union { struct _URB_HEADER UrbHeader; struct _URB_CONTROL_TRANSFER UrbCo
 typedef struct { PVOID DeviceExtension; } DEVICE_OBJECT, *PDEVICE_OBJECT;
 typedef struct { struct { NTSTATUS Status; } IoStatus; } IRP, *PIRP;
 
+typedef struct { ULONG TimerFlags; int BadRequestIoCsq; } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;
+typedef struct { PDEVICE_OBJECT FdoDevice; USBPORT_DEVICE_HANDLE DeviceHandle; }
+    USBPORT_RHDEVICE_EXTENSION, *PUSBPORT_RHDEVICE_EXTENSION;
+typedef PVOID PUSBPORT_TRANSFER;
+
+static int completions, reached;
+#define IoCompleteRequest(irp, boost) ((void)(irp), completions++)
+#define USBPORT_ValidateDeviceHandle(fdo, item) ((item) == &device)
 static USBPORT_ENDPOINT endpoint;
 static USBPORT_PIPE_HANDLE pipe = { 0, &endpoint };
 static USBPORT_DEVICE_HANDLE device = { .DeviceHandleLock = 1, .PipeHandle = { 0, &endpoint } };
@@ -83,6 +123,8 @@ static USBD_STATUS USBPORT_AllocateTransfer(PDEVICE_OBJECT fdo, PURB urb, PUSBPO
 static NTSTATUS USBPORT_USBDStatusToNtStatus(PURB urb, USBD_STATUS status)
 {
     urb->UrbHeader.Status = status;
+    if (status == USBD_STATUS_NOT_SUPPORTED)
+        return STATUS_NOT_SUPPORTED;
     return status == USBD_STATUS_SUCCESS ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 """
@@ -127,8 +169,38 @@ static void test_length(void)
     pipe = (USBPORT_PIPE_HANDLE){ 0, &endpoint };
 }
 
+static void check_rejected(USHORT function, USBD_STATUS usbd_status, NTSTATUS status)
+{
+    USBPORT_DEVICE_EXTENSION ext = { 0 };
+    DEVICE_OBJECT fdo = { &ext };
+    USBPORT_RHDEVICE_EXTENSION rh = { .FdoDevice = &fdo };
+    DEVICE_OBJECT pdo = { &rh };
+    IRP irp = { { 1 } };
+    URB urb = { .UrbHeader = { .Function = function, .UsbdDeviceHandle = &device } };
+
+    completions = reached = 0;
+    assert(USBPORT_HandleSubmitURB(&pdo, &irp, &urb) == status);
+    assert(completions == 1 && !reached && irp.IoStatus.Status == status);
+    assert(urb.UrbHeader.Status == usbd_status);
+    assert(device.DeviceHandleLock == 1);
+}
+
+static void test_unsupported(void)
+{
+    check_rejected(0x2A, USBD_STATUS_INVALID_URB_FUNCTION, STATUS_INVALID_PARAMETER);
+    check_rejected(0x03, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x04, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x05, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x06, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x37, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x38, USBD_STATUS_NOT_SUPPORTED, STATUS_NOT_SUPPORTED);
+    check_rejected(0x16, USBD_STATUS_INVALID_URB_FUNCTION, STATUS_INVALID_PARAMETER);
+    check_rejected(URB_FUNCTION_MAX + 1, USBD_STATUS_INVALID_URB_FUNCTION, STATUS_INVALID_PARAMETER);
+}
+
 int main(void)
 {
+    test_unsupported();
     test_length();
     return 0;
 }
@@ -140,5 +212,5 @@ functions = "\n".join(extract(name) for name in (
 with tempfile.TemporaryDirectory() as work:
     exe = str(Path(work) / "usbport-submit-urb")
     subprocess.run([args.cc, "-std=gnu99", "-g", "-Werror", "-x", "c", "-", "-o", exe],
-                   input=stubs + functions + tests, text=True, check=True)
+                   input=stubs + functions + known + submit + tests, text=True, check=True)
     subprocess.run([exe], check=True, cwd=work)
