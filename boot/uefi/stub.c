@@ -411,8 +411,11 @@ static void publish_firmware_tables(void)
     } else {
         kputs(rsdp ? "ACPI: RSDP has no usable XSDT/RSDT\n" : "ACPI: no valid RSDP found\n");
     }
-    if (g_debug)
+    if (g_debug) {
         platform_probe(root.table ? rsdp : NULL);
+        if (g_ps4_sb)
+            platform_hpet_report(root.table ? rsdp : NULL);
+    }
 
     for (UINT64 a = 0xF0000; a < 0x100000; a += 16) {
         const UINT8 *p = (const UINT8 *)a;
