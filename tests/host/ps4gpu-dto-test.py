@@ -30,6 +30,8 @@ typedef uint16_t USHORT;
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
 """
+model = (args.root / "sdk/include/ps4/ps4gpu_model.h").read_text()
+code += "\n".join(re.findall(r"(?m)^#define PS4GPU_PCI_DEVICE_\w+.*$", model)) + "\n"
 code += "\n".join(re.findall(r"(?m)^#define PS4_DCE8_(?:VBIOS_SHADOW_SIZE|DENTIST_DPREFCLK_DIV_\w+).*$", source)) + "\n"
 for name in ("Ps4Dce8ParseGpuPllVco", "Ps4Dce8DtoModuleFromReference"):
     code += "static ULONG\n" + re.search(rf"(?m)^{name}\(\n[^{{]+\{{.*?^\}}", source, re.S).group() + "\n"
