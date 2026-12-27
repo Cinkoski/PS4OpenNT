@@ -54,7 +54,8 @@ enum
 #define PS4_GCN_LOGICAL_SRVS       128u
 #define PS4_GCN_LOGICAL_SAMPLERS   16u
 #define PS4_GCN_PHYSICAL_CBS       PS4_GCN_LOGICAL_CBS
-#define PS4_GCN_PHYSICAL_SRVS      16u
+#define PS4_GCN_PHYSICAL_SRVS      PS4_GCN_LOGICAL_SRVS
+#define PS4_GCN_BASE_SRVS          16u /* Filled first; the P43D base record holds only these. */
 #define PS4_GCN_PHYSICAL_SAMPLERS  PS4_GCN_LOGICAL_SAMPLERS
 #define PS4_GCN_PHYSICAL_UAVS      8u
 
