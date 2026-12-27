@@ -393,6 +393,23 @@ MtParseRsnBody(
     }
 }
 
+/* Access points hide their SSID with a zero length or with NUL bytes in its place */
+static
+BOOLEAN
+MtIsHiddenSsid(
+    _In_reads_bytes_(Length) const UCHAR *Ssid,
+    _In_ ULONG Length)
+{
+    ULONG i;
+
+    for (i = 0; i < Length; i++)
+    {
+        if (Ssid[i] != 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static
 VOID
 MtParseBeaconIes(
@@ -428,10 +445,12 @@ MtParseBeaconIes(
             case IEEE80211_IE_SSID:
                 if (Len <= DOT11_SSID_MAX_LENGTH)
                 {
-                    /* Never wipe a known SSID with a hidden (0-length) beacon SSID */
-                    if (Len > 0 || !Entry->Valid || IsProbeResp)
+                    BOOLEAN Hidden = MtIsHiddenSsid(Val, Len);
+
+                    /* Never wipe a known SSID with a hidden beacon SSID */
+                    if (!Hidden || !Entry->Valid || IsProbeResp)
                     {
-                        if (Len > 0)
+                        if (!Hidden)
                         {
                             RtlCopyMemory(Entry->Ssid, Val, Len);
                             Entry->SsidLen = Len;
@@ -592,7 +611,9 @@ MtHandleBeaconOrProbeResp(
     if (IeLen > 0)
     {
         BOOLEAN IncomingHiddenBeacon = (!IsProbeResp && Entry->Valid && Entry->SsidLen > 0 &&
-                                        IeLen >= 2 && Body[12] == IEEE80211_IE_SSID && Body[13] == 0);
+                                        IeLen >= 2 && Body[12] == IEEE80211_IE_SSID &&
+                                        (ULONG)Body[13] + 2 <= IeLen &&
+                                        MtIsHiddenSsid(Body + 14, Body[13]));
         if (!IncomingHiddenBeacon)
         {
             ULONG CopyLen = min(IeLen, (ULONG)MT_MAX_BSS_IE_LEN);
@@ -2223,6 +2244,12 @@ MtExecuteWorkItem(
             if (!Adapter->RadioOn)
             {
                 Item->Result = NDIS_STATUS_DOT11_POWER_STATE_INVALID;
+                break;
+            }
+            /* Taking over a connect scan would report its end to the join, never to the OS */
+            if (Adapter->ScanInProgress && Adapter->ScanForConnect)
+            {
+                Item->Result = NDIS_STATUS_DOT11_MEDIA_IN_USE;
                 break;
             }
             if (Adapter->ScanInProgress)
