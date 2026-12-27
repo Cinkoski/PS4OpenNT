@@ -494,16 +494,20 @@ BtMtkFlushTxQueue(
     KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
 }
 
+/* Returns TRUE if there was any RX or TX activity */
 static
-VOID
+BOOLEAN
 BtMtkServiceChip(
     _In_ PBTMTK_FDO_EXT FdoExt)
 {
     BOOLEAN NeedAck;
     BOOLEAN StatusRead = FALSE;
+    BOOLEAN Activity = FALSE;
     BOOLEAN TxSent;
+    BOOLEAN TxFailed;
     ULONG IntStatus = 0;
     ULONG Iterations = 0;
+    ULONG BusyPolls = 0;
     NTSTATUS Status;
 
     NeedAck = (InterlockedExchange(&FdoExt->IrqPending, 0) != 0);
@@ -518,15 +522,16 @@ BtMtkServiceChip(
         {
             Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
             if (!NT_SUCCESS(Status) || IntStatus == 0)
-                return;
+                return FALSE;
             StatusRead = TRUE;
         }
 
         BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_CLR);
 
-        do
+        for (;;)
         {
             TxSent = FALSE;
+            TxFailed = FALSE;
 
             if (!StatusRead)
             {
@@ -565,10 +570,12 @@ BtMtkServiceChip(
                              Status != STATUS_DEVICE_REMOVED &&
                              Packet->TxAttempts < BTMTK_MAX_TX_ATTEMPTS)
                     {
+                        TxFailed = TRUE;
                         BtMtkRequeueTxHead(FdoExt, Packet);
                     }
                     else
                     {
+                        TxFailed = TRUE;
                         DPRINT1("btmtksdio: TX type 0x%02x dropped after %u attempts (0x%08lx)\n",
                                 Packet->Type, Packet->TxAttempts, Status);
                         ExFreePoolWithTag(Packet, BTMTK_TAG);
@@ -589,9 +596,31 @@ BtMtkServiceChip(
                 }
             }
 
+            if (FdoExt->StopWorker || FdoExt->SurpriseRemoved)
+                break;
+
             /* Check CHISR again after a TX: TX_EMPTY or the response may already be up */
-        } while ((IntStatus != 0 || TxSent) &&
-                 !FdoExt->StopWorker && !FdoExt->SurpriseRemoved && ++Iterations < 64);
+            if (IntStatus != 0 || TxSent)
+            {
+                Activity = TRUE;
+                BusyPolls = 0;
+                if (++Iterations >= 64)
+                    break;
+                continue;
+            }
+
+            /*
+             * Busy poll only for the TX completion or init response that follows
+             * a transfer from this call, so a silent chip cannot burn CPU time.
+             */
+            if (!Activity || TxFailed ||
+                (FdoExt->HwTxReady && FdoExt->WaitMode == BtMtkWaitNone) ||
+                BusyPolls++ >= BTMTK_BUSY_POLLS)
+            {
+                break;
+            }
+            KeStallExecutionProcessor(BTMTK_BUSY_POLL_US);
+        }
 
         if (!FdoExt->SurpriseRemoved && !FdoExt->StopWorker)
             BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_SET);
@@ -599,6 +628,7 @@ BtMtkServiceChip(
 
     if (NeedAck && FdoExt->InterruptRegistered && FdoExt->SdBus.AcknowledgeInterrupt)
         FdoExt->SdBus.AcknowledgeInterrupt(FdoExt->SdBus.Context);
+    return Activity;
 }
 
 static
@@ -608,27 +638,42 @@ BtMtkWorkerThread(
     _In_ PVOID StartContext)
 {
     PBTMTK_FDO_EXT FdoExt = (PBTMTK_FDO_EXT)StartContext;
+    ULONG RecentPasses = 0;
 
     while (!FdoExt->StopWorker)
     {
         LARGE_INTEGER Timeout;
-        BOOLEAN ActiveWait;
+        ULONG WaitMs;
 
-        BtMtkServiceChip(FdoExt);
+        if (BtMtkServiceChip(FdoExt))
+            RecentPasses = BTMTK_RECENT_PASSES;
+        else if (RecentPasses > 0)
+            RecentPasses--;
 
         if (FdoExt->StopWorker)
             break;
 
         /*
-         * Poll rapidly (1 ms) while an init command or TX packet is in flight
-         * so firmware upload completes quickly even on polled SDHCI controllers
-         * (e.g. PS4 Baikal SDHCI), and relax to 20 ms fallback when idle.
+         * Poll fast while an init command or TX packet is in flight, so firmware
+         * upload completes quickly even on polled SDHCI controllers (e.g. PS4
+         * Baikal SDHCI), moderately after recent traffic, and slowly when idle.
          */
-        ActiveWait = (FdoExt->WaitMode != BtMtkWaitNone) ||
-                     (!FdoExt->HwTxReady) ||
-                     (FdoExt->TxQueueCount > 0);
-        Timeout.QuadPart = ActiveWait ? -10000LL : -200000LL;
+        if (FdoExt->WaitMode != BtMtkWaitNone ||
+            !FdoExt->HwTxReady ||
+            FdoExt->TxQueueCount > 0)
+        {
+            WaitMs = BTMTK_WAIT_ACTIVE_MS;
+        }
+        else if (RecentPasses > 0)
+        {
+            WaitMs = BTMTK_WAIT_RECENT_MS;
+        }
+        else
+        {
+            WaitMs = BTMTK_WAIT_IDLE_MS;
+        }
 
+        Timeout.QuadPart = -10000LL * (LONGLONG)WaitMs;
         KeWaitForSingleObject(&FdoExt->WorkerEvent, Executive, KernelMode, FALSE, &Timeout);
     }
 
@@ -1484,7 +1529,9 @@ BtMtkHwStart(
     FdoExt->HwStarted = TRUE;
 
     /* Run WMT firmware check/download, BT power-on, and 0xFC7A setup */
+    ExSetTimerResolution(BTMTK_SETUP_TIMER_RESOLUTION, TRUE);
     Status = BtMtkSetupRadio(FdoExt);
+    ExSetTimerResolution(0, FALSE);
     if (!NT_SUCCESS(Status))
         goto Fail;
 

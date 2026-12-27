@@ -110,6 +110,19 @@ ZwWaitForSingleObject(
 #define BTMTK_MAX_QUEUED_TX             128
 #define BTMTK_MAX_QUEUED_RX             64
 
+/*
+ * Worker pacing (software policy). A wait shorter than the clock tick, up to
+ * 15.6 ms, lasts until the next tick, so an answer that is due shortly is
+ * polled for without sleeping, for up to about 1 ms.
+ */
+#define BTMTK_BUSY_POLLS                32
+#define BTMTK_BUSY_POLL_US              25
+#define BTMTK_WAIT_ACTIVE_MS            1
+#define BTMTK_WAIT_RECENT_MS            5
+#define BTMTK_WAIT_IDLE_MS              20
+#define BTMTK_RECENT_PASSES             16
+#define BTMTK_SETUP_TIMER_RESOLUTION    10000 /* 1 ms in 100 ns units */
+
 /* Child PDO identity strings */
 #define BTMTK_PDO_DEVICE_ID             L"BTMTKSDIO\\MT7668_BT"
 #define BTMTK_PDO_INSTANCE_ID           L"00"
