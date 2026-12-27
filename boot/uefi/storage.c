@@ -96,11 +96,12 @@ static EFI_STATUS disk_io_transfer(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, U
     UINT8 *out = buffer, *scratch = disk->io_buffer;
     UINTN done = 0;
 
-    if (!block || !block->Media || MediaId != block->Media->MediaId ||
-        (!buffer && size))
+    if (!block || !block->Media || (!buffer && size))
         return EFI_INVALID_PARAMETER;
     if (!block->Media->MediaPresent)
         return EFI_NO_MEDIA;
+    if (MediaId != block->Media->MediaId)
+        return EFI_MEDIA_CHANGED;
     UINT64 extent = block_bytes(block);
     if (!extent || offset > extent || size > extent - offset)
         return EFI_DEVICE_ERROR;
@@ -463,6 +464,9 @@ static EFI_STATUS install_partition(storage_controller_t *controller, partition_
     part->partition.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
     part->partition.Type = desc->gpt ? EFI_PARTITION_TYPE_GPT : EFI_PARTITION_TYPE_MBR;
     if (desc->gpt) {
+        static const EFI_GUID esp = { 0xc12a7328, 0xf81f, 0x11d2,
+                                      { 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b } };
+        part->partition.System = guid_eq(&desc->type_guid, &esp);
         part->partition.Info.Gpt.PartitionTypeGUID = desc->type_guid;
         part->partition.Info.Gpt.UniquePartitionGUID = desc->unique_guid;
         part->partition.Info.Gpt.StartingLBA = desc->start;
@@ -470,7 +474,7 @@ static EFI_STATUS install_partition(storage_controller_t *controller, partition_
         memcpy(part->partition.Info.Gpt.PartitionName, desc->gpt_name, sizeof(desc->gpt_name));
     } else {
         part->partition.Info.Mbr = desc->mbr;
-        part->partition.System = desc->type;
+        part->partition.System = desc->type == 0xEF;
     }
     st = g_bs.InstallMultipleProtocolInterfaces(&part->handle,
         (EFI_GUID *)&gBlockIoGuid, &part->protocol,
