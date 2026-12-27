@@ -1,4 +1,2 @@
 sdk/include/ps4	sdk/include/ps4
-sdk/include/ps4/softwarevolume.h	sdk/include/libernt/libs/sound/softwarevolume.h
-sdk/include/ps4/rxgkioctl.h	sdk/include/libernt/rddm/rxgkioctl.h
 platform/ps4/ps4restart.c	ntos/ke/amd64/ps4restart.c
