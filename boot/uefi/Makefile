@@ -375,7 +375,8 @@ MT7668_FW ?= $(HOME)/fw-ps4
 MT7668_BT_FW ?= $(HOME)/linux/extra_firmware/mediatek
 MT7668_BIN := $(wildcard $(addprefix $(MT7668_FW)/,mt7668_patch_e1_hdr.bin mt7668_patch_e2_hdr.bin WIFI_RAM_CODE_MT7668.bin WIFI_RAM_CODE2_SDIO_MT7668.bin EEPROM_MT7668_e1.bin EEPROM_MT7668.bin)) $(wildcard $(MT7668_BT_FW)/mt7668pr2h.bin)
 AMDGPU_FW ?= $(HOME)/linux/extra_firmware/amdgpu
-AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin))
+AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_b_pfp.bin gladius_b_me.bin gladius_b_ce.bin gladius_b_mec.bin gladius_b_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin liverpool_refresh_uvd.bin))
+FW_README := bundle/FW-README.txt
 SYSTEM_HIVE := /Windows/system32/config/system
 # Without ps4gpu in the image, use --native-drvdb: BasicDisplay then keeps the GPU.
 USBIMG_DRVDB ?= --drvdb bundle/ps4gpu-drvdb.hivexsh
@@ -404,7 +405,7 @@ $(B)/boot_ramimg_debug.cpio: $(B)/root.stamp bundle/bcd-ramimg.sh
 	bash bundle/bcd-ramimg.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_ramimg_debug/EFI/LiberNT/Boot/BCD
 	($(call mkcpio,$(B)/root_ramimg_debug)) > $@
 $(B)/LiberNT-ram.img: $(ISO)/boot.wim $(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
-		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-ramimg.sh | $(B)
+		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README) bundle/build-ramimg.sh | $(B)
 	bash bundle/build-ramimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
@@ -446,7 +447,7 @@ $(B)/boot_usbroot_debug.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
 	($(call mkcpio,$(B)/root_usbroot_debug)) > $@
 $(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio $(B)/boot_usbroot_debug.cpio \
 		$(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
-		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-usbimg.sh | $(B)
+		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README) bundle/build-usbimg.sh | $(B)
 	bash bundle/build-usbimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--fatten $(FATTEN) --ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
@@ -472,7 +473,7 @@ $(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz: $(B)/boot_usbroot_debug.cpio
 $(PS4_USB_PERSIST)/debugfix/bootargs.txt: FORCE
 	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
 .PRECIOUS: $(B)/boot_%usb.wim $(B)/boot_%usbtest.wim
-$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN)
+$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README)
 	rm -rf $@ $@.hv && cp $< $@.tmp && mkdir -p $@.hv
 	wimlib-imagex extract $@.tmp 1 $(SYSTEM_HIVE) --dest-dir=$@.hv --no-acls > /dev/null
 	hivexsh -w $@.hv/system < bundle/ps4gpu-drvdb.hivexsh
@@ -480,8 +481,8 @@ $(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF
 		for f in $(PS4_BIN); do printf 'add %s /Windows/system32/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_BIN32); do printf 'add %s /Windows/SysWOW64/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_INF); do printf 'add %s /Windows/inf/%s\n' $$f $${f##*/}; done; \
-		for f in $(MT7668_BIN); do printf 'add %s /Windows/system32/drivers/mediatek/%s\n' $$f $${f##*/}; done; \
-		for f in $(AMDGPU_BIN); do printf 'add %s /Windows/system32/drivers/amdgpu/%s\n' $$f $${f##*/}; done; \
+		for f in $(MT7668_BIN) $(AMDGPU_BIN); do printf 'add %s /FW/%s\n' $$f $${f##*/}; done; \
+		printf 'add %s /FW/README.txt\n' $(FW_README); \
 		printf 'add %s %s\n' $@.hv/system $(SYSTEM_HIVE); } | wimlib-imagex update $@.tmp 1 > /dev/null
 	rm -rf $@.hv && mv $@.tmp $@
 PS4_PCI_QEMU ?= $(abspath $(CURDIR)/../../out/components/ps4pci-qemutest-amd64/pci-qemutest.sys)
