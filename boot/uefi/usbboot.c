@@ -7,7 +7,8 @@
  * generic/QEMU PCI xHCI controllers (CSZ=0 32-byte contexts, 0 scratchpads).
  * Handles USB 3.0 SuperSpeed (auto-enabled U0) and USB 2.0 High/Full-Speed
  * (Port Reset), 64 KiB-aligned < 2 GiB DMA bounce transfers, ring wrap via
- * Link TRBs, BOT STALL recovery, and always leaves every controller stopped
+ * Link TRBs, BOT STALL recovery, per-device recovery from timeouts (a controller
+ * is given up only when that fails), and always leaves every controller stopped
  * and HCRST-reset so LiberNT's usbxhci.sys receives clean hardware.
  */
 #include "stub.h"
@@ -16,6 +17,8 @@
 #define ER_TRBS            256U
 #define MAX_DMA_ALLOCS     128U
 #define MAX_USB_LUNS       16U
+#define ENUM_TRIES         3
+#define SPINUP_US          20000000ULL     /* hard disks need up to 15-20 s from standstill */
 #define DMA_MAX_ADDR       0x7FFFFFFFULL   /* Baikal 31-bit (< 2 GiB) DMA ceiling */
 #define BOUNCE_BYTES       65536U          /* 64 KiB: max single Normal TRB, no 64K boundary crossing */
 
@@ -36,7 +39,9 @@
 #define TRB_CONFIG_EP      12U
 #define TRB_EVAL_CTX       13U
 #define TRB_RESET_EP       14U
+#define TRB_STOP_EP        15U
 #define TRB_SET_DEQ        16U
+#define TRB_CMD_NOOP       23U
 #define TRB_EV_XFER        32U
 #define TRB_EV_CMD         33U
 
@@ -53,6 +58,13 @@
 #define CC_SUCCESS         1U
 #define CC_STALL           6U
 #define CC_SHORT_PKT       13U
+#define CC_CTX_STATE       19U
+#define CC_RING_STOPPED    24U
+#define CC_CMD_ABORTED     25U
+
+#define CRCR_CA            (1U << 2)
+#define CRCR_CRR           (1U << 3)
+#define CMD_TIMEOUT_MS     5000ULL
 
 #define MSC_GET_MAX_LUN_TYPE 0xA1U
 #define MSC_GET_MAX_LUN      0xFEU
@@ -60,6 +72,7 @@
 #define EP_RUNNING         1U
 #define EP_HALTED          2U
 #define EP_STOPPED         3U
+#define EP_ERROR           4U
 
 /* PORTSC bits: preserve PP (9) & PIC (15:14); never write 1 to PED (1)! */
 #define PORTSC_CCS         (1U << 0)
@@ -156,6 +169,7 @@ typedef struct {
     xhci_ring_t in_ring, out_ring;
     UINT32 cbw_tag;
     UINT8 lun;
+    UINT8 failed;       /* BOT reset recovery failed; BlockIo Reset() may retry */
 } usb_msc_t;
 
 typedef struct {
@@ -260,6 +274,12 @@ static UINT64 ring_push(xhci_ring_t *r, UINT64 param, UINT32 status, UINT32 ctrl
     return phys;
 }
 
+/* Enqueue position and cycle state, as TR Dequeue Pointer fields want it. */
+static UINT64 ring_enq_ptr(const xhci_ring_t *r)
+{
+    return (r->phys + (UINT64)r->enq * sizeof(xhci_trb_t)) | r->pcs;
+}
+
 static void ring_doorbell(xhci_hc_t *hc, UINT32 slot, UINT32 target)
 {
     mb_full();
@@ -276,10 +296,11 @@ static int xhci_fault(xhci_hc_t *hc, const char *what)
 
 /* ---- Event polling & Command execution ---- */
 
-static int poll_event(xhci_hc_t *hc, xhci_trb_t *ev, UINT64 timeout_ms)
-{
-    UINT64 t0 = rdtsc(), lim = tsc_us(timeout_ms * 1000ULL);
+static UINT64 deadline_ms(UINT64 ms) { return rdtsc() + tsc_us(ms * 1000ULL); }
 
+/* Next event ring entry, or 0 once the deadline has passed with none pending. */
+static int poll_event(xhci_hc_t *hc, xhci_trb_t *ev, UINT64 deadline)
+{
     for (;;) {
         volatile xhci_trb_t *e = &hc->er[hc->er_deq];
         UINT32 ctrl = e->ctrl;
@@ -301,39 +322,69 @@ static int poll_event(xhci_hc_t *hc, xhci_trb_t *ev, UINT64 timeout_ms)
                 wr32(hc->ir0, 1U);
             return 1;
         }
-        if (rdtsc() - t0 > lim)
+        if ((INT64)(rdtsc() - deadline) > 0)
             return 0;
         cpu_relax();
     }
 }
 
-static int xhci_cmd(xhci_hc_t *hc, UINT64 param, UINT32 status, UINT32 ctrl,
-                    UINT32 *cc_out, UINT32 *slot_out, UINT64 timeout_ms)
+/* Wait for the completion of the command TRB at cmd_phys (0: any); returns its code or 0. */
+static UINT32 wait_cmd(xhci_hc_t *hc, UINT64 cmd_phys, UINT32 *slot_out)
 {
-    if (hc->failed)
-        return -1;
-    UINT64 cmd_phys = ring_push(&hc->cmd, param, status, ctrl);
-    UINT64 t0 = rdtsc(), lim = tsc_us(timeout_ms * 1000ULL);
+    UINT64 end = deadline_ms(CMD_TIMEOUT_MS);
+    xhci_trb_t ev;
 
-    ring_doorbell(hc, 0, 0);
-    for (;;) {
-        xhci_trb_t ev;
-        UINT64 elapsed = rdtsc() - t0;
-        if (elapsed >= lim)
-            break;
-        UINT64 rem_ms = ((lim - elapsed) / MAX(1ULL, tsc_us(1000ULL))) + 1ULL;
-        if (!poll_event(hc, &ev, rem_ms))
-            break;
-        UINT32 type = (ev.ctrl >> 10) & 0x3FU;
-        if (type == TRB_EV_CMD && (ev.param & ~0xFULL) == cmd_phys) {
-            if (cc_out)
-                *cc_out = (ev.status >> 24) & 0xFFU;
+    while (poll_event(hc, &ev, end)) {
+        if (((ev.ctrl >> 10) & 0x3FU) != TRB_EV_CMD)
+            continue;
+        UINT32 cc = (ev.status >> 24) & 0xFFU;
+        /* Command Ring Stopped carries the dequeue pointer, which may equal cmd_phys. */
+        if (cmd_phys ? (cc != CC_RING_STOPPED && (ev.param & ~0xFULL) == cmd_phys) : 1) {
             if (slot_out)
-                *slot_out = (ev.ctrl >> 24) & 0xFFU;
-            return 0;
+                *slot_out = ev.ctrl >> 24;
+            return cc;
         }
     }
-    return xhci_fault(hc, "command timed out");
+    return 0;
+}
+
+/*
+ * Run one command and return its completion code. A command that does not
+ * complete is aborted (xHCI 4.6.1.2) and reported as CC_CMD_ABORTED; only a
+ * command ring that cannot be stopped fails the controller (returns 0).
+ */
+static UINT32 xhci_cmd(xhci_hc_t *hc, UINT64 param, UINT32 ctrl, UINT32 *slot_out)
+{
+    if (hc->failed)
+        return 0;
+    xhci_trb_t *trb = &hc->cmd.trbs[hc->cmd.enq];
+    UINT64 cmd_phys = ring_push(&hc->cmd, param, 0, ctrl);
+
+    ring_doorbell(hc, 0, 0);
+    UINT32 cc = wait_cmd(hc, cmd_phys, slot_out);
+    if (cc)
+        return cc;
+
+    kprintf("usbboot: %s: command %u timed out, aborting it\n", hc->name, (ctrl >> 10) & 0x3FU);
+    if (rd32(hc->op + 0x18) & CRCR_CRR) {
+        UINT32 done = CC_CMD_ABORTED;
+        /* The pointer is ignored while the ring runs, but some controllers need all 64 bits. */
+        wr64(hc->op + 0x18, hc->cmd.phys | CRCR_CA);
+        /* The command may still have completed normally before the abort. */
+        UINT32 slot = 0;
+        while ((cc = wait_cmd(hc, 0, &slot)) != 0 && cc != CC_RING_STOPPED) {
+            done = cc;
+            if (slot_out)
+                *slot_out = slot;
+        }
+        if (!(rd32(hc->op + 0x18) & CRCR_CRR)) {
+            /* Never let the restarted ring execute it again. */
+            trb->ctrl = TRB_TYPE(TRB_CMD_NOOP) | (trb->ctrl & 1U);
+            return done;
+        }
+    }
+    xhci_fault(hc, "command ring did not stop");
+    return 0;
 }
 
 /* ---- Controller init & clean teardown ---- */
@@ -371,19 +422,21 @@ failed:
     return EFI_DEVICE_ERROR;
 }
 
-static void xhci_free_dma(xhci_hc_t *hc)
+/* Free every DMA buffer allocated after the first `keep`. */
+static void xhci_free_dma(xhci_hc_t *hc, UINTN keep)
 {
-    for (UINTN i = hc->nallocs; i-- > 0;)
-        if (EFI_ERROR(mm_free_pages(hc->allocs[i].addr, hc->allocs[i].pages)))
-            kprintf("usbboot: %s: could not free DMA buffer at 0x%lx\n", hc->name, hc->allocs[i].addr);
-    hc->nallocs = 0;
+    while (hc->nallocs > keep) {
+        const dma_alloc_t *a = &hc->allocs[--hc->nallocs];
+        if (EFI_ERROR(mm_free_pages(a->addr, a->pages)))
+            kprintf("usbboot: %s: could not free DMA buffer at 0x%lx\n", hc->name, a->addr);
+    }
 }
 
 static EFI_STATUS xhci_teardown(xhci_hc_t *hc)
 {
     EFI_STATUS st = usb_xhci_reset(hc->name, hc->op);
     if (!EFI_ERROR(st))
-        xhci_free_dma(hc);
+        xhci_free_dma(hc, 0);
     return st;
 }
 
@@ -491,30 +544,67 @@ static EFI_STATUS xhci_init(xhci_hc_t *hc, const char *name, UINT64 base)
     return EFI_SUCCESS;
 
 no_memory:
-    xhci_free_dma(hc);           /* no rings published to hardware yet */
+    xhci_free_dma(hc, 0);         /* no rings published to hardware yet */
     return EFI_OUT_OF_RESOURCES;
 }
 
 /* ---- Control & Bulk transfers ---- */
 
-/* Only a completed transfer reaches recovery; a timeout leaves DMA ownership unknown. */
-static int xhci_recover_ep(usb_msc_t *dev, const xhci_ring_t *ring, UINT32 dci, int allow_running)
+static void disable_slot(xhci_hc_t *hc, UINT32 slot_id)
+{
+    if (!slot_id || hc->failed)
+        return;
+    /* Without this completion the controller may still use the device's buffers. */
+    if (xhci_cmd(hc, 0, TRB_TYPE(TRB_DISABLE_SLOT) | (slot_id << 24), NULL) != CC_SUCCESS) {
+        xhci_fault(hc, "Disable Slot failed");
+        return;
+    }
+    hc->dcbaa[slot_id] = 0;
+}
+
+static int dev_gone(const usb_msc_t *dev)
+{
+    return dev->hc->failed || dev->failed || !dev->slot_id;
+}
+
+/* Last resort for one device: take its slot away, so the controller drops its DMA. */
+static int dev_drop(usb_msc_t *dev, const char *what)
+{
+    if (!dev->hc->failed && dev->slot_id)
+        kprintf("usbboot: %s: root port %u: %s; device disabled\n", dev->hc->name, dev->port, what);
+    disable_slot(dev->hc, dev->slot_id);
+    dev->slot_id = 0;
+    return -1;
+}
+
+/* Stop an endpoint in any state. On success the controller owns none of its TRBs. */
+static int xhci_quiesce_ep(usb_msc_t *dev, UINT32 dci)
 {
     xhci_hc_t *hc = dev->hc;
-    UINT32 target = (dci << 16) | (dev->slot_id << 24), cc;
-    UINT32 state = *(const volatile UINT32 *)(dev->dev_ctx + dci * hc->ctx_sz) & 7U;
+    const volatile UINT32 *ctx = (const volatile UINT32 *)(dev->dev_ctx + dci * hc->ctx_sz);
 
-    if (state == EP_RUNNING && allow_running)
-        return 0;    /* nothing to discard on an idle, running endpoint */
-    if (state == EP_HALTED) {
-        if (xhci_cmd(hc, 0, 0, TRB_TYPE(TRB_RESET_EP) | target, &cc, NULL, 1000) || cc != CC_SUCCESS)
-            return xhci_fault(hc, "Reset Endpoint failed");
-    } else if (state != EP_STOPPED) {
-        return xhci_fault(hc, "endpoint is not halted or stopped");
+    /* The endpoint may halt or stop by itself under the command (Context State Error). */
+    for (int tries = 0; tries < 4; tries++) {
+        UINT32 state = *ctx & 7U;
+        if (state == EP_STOPPED || state == EP_ERROR)
+            return 0;
+        if (state != EP_RUNNING && state != EP_HALTED)
+            break;
+        UINT32 type = state == EP_HALTED ? TRB_RESET_EP : TRB_STOP_EP;
+        UINT32 cc = xhci_cmd(hc, 0, TRB_TYPE(type) | (dci << 16) | (dev->slot_id << 24), NULL);
+        if (cc != CC_SUCCESS && cc != CC_CTX_STATE)
+            break;
     }
-    UINT64 deq = (ring->phys + (UINT64)ring->enq * sizeof(xhci_trb_t)) | ring->pcs;
-    if (xhci_cmd(hc, deq, 0, TRB_TYPE(TRB_SET_DEQ) | target, &cc, NULL, 1000) || cc != CC_SUCCESS)
-        return xhci_fault(hc, "Set TR Dequeue Pointer failed");
+    return dev_drop(dev, "endpoint did not stop");
+}
+
+/* Discard everything queued on an endpoint and leave it ready for new transfers. */
+static int xhci_recover_ep(usb_msc_t *dev, const xhci_ring_t *ring, UINT32 dci)
+{
+    if (xhci_quiesce_ep(dev, dci))
+        return -1;
+    if (xhci_cmd(dev->hc, ring_enq_ptr(ring), TRB_TYPE(TRB_SET_DEQ) | (dci << 16) | (dev->slot_id << 24), NULL) != CC_SUCCESS)
+        return dev_drop(dev, "Set TR Dequeue Pointer failed");
     return 0;
 }
 
@@ -537,7 +627,7 @@ static int xhci_ctrl_xfer(usb_msc_t *dev, UINT8 bmReqType, UINT8 bReq, UINT16 wV
     UINT64 setup_phys, data_phys = 0, status_phys;
     UINT32 data_res = 0;
 
-    if (hc->failed || wLen > 4096)
+    if (dev_gone(dev) || wLen > 4096)
         return -1;
     if (wLen && !is_in && buf)
         memcpy(hc->ctrl_buf, buf, wLen);
@@ -552,15 +642,9 @@ static int xhci_ctrl_xfer(usb_msc_t *dev, UINT8 bmReqType, UINT8 bReq, UINT16 wV
 
     ring_doorbell(hc, dev->slot_id, 1);
 
-    UINT64 t0 = rdtsc(), lim = tsc_us(3000ULL * 1000ULL);
-    for (;;) {
-        xhci_trb_t ev;
-        UINT64 elapsed = rdtsc() - t0;
-        if (elapsed >= lim)
-            break;
-        UINT64 rem_ms = ((lim - elapsed) / MAX(1ULL, tsc_us(1000ULL))) + 1ULL;
-        if (!poll_event(hc, &ev, rem_ms))
-            break;
+    UINT64 end = deadline_ms(3000);
+    xhci_trb_t ev;
+    while (poll_event(hc, &ev, end)) {
         UINT32 type = (ev.ctrl >> 10) & 0x3FU;
         UINT32 slot = (ev.ctrl >> 24) & 0xFFU;
         UINT32 dci = (ev.ctrl >> 16) & 0x1FU;
@@ -583,9 +667,9 @@ static int xhci_ctrl_xfer(usb_msc_t *dev, UINT8 bmReqType, UINT8 bReq, UINT16 wV
                 *actual_out = got;
             return 0;
         }
-        /* Reset EP0 if it halted (e.g. STALL on optional GET_MAX_LUN). */
+        /* Any error halts EP0 (e.g. STALL on optional GET_MAX_LUN). */
         int ret = -1;
-        if (cc == CC_STALL && xhci_recover_ep(dev, &dev->ep0, 1, 0) == 0) {
+        if (xhci_recover_ep(dev, &dev->ep0, 1) == 0 && cc == CC_STALL) {
             ret = -(int)CC_STALL;
             if (bmReqType == MSC_GET_MAX_LUN_TYPE && bReq == MSC_GET_MAX_LUN && wVal == 0 && wLen == 1)
                 return ret;
@@ -596,7 +680,9 @@ static int xhci_ctrl_xfer(usb_msc_t *dev, UINT8 bmReqType, UINT8 bReq, UINT16 wV
         return ret;
     }
     xhci_log_ep0_request(dev, setup);
-    return xhci_fault(hc, "control transfer timed out (stage unknown)");
+    kprintf("usbboot:   control transfer timed out (stage unknown)\n");
+    (void)xhci_recover_ep(dev, &dev->ep0, 1);
+    return -1;
 }
 
 static int xhci_bulk_xfer(usb_msc_t *dev, int is_in, UINT64 buf_phys, UINT32 len,
@@ -608,20 +694,14 @@ static int xhci_bulk_xfer(usb_msc_t *dev, int is_in, UINT64 buf_phys, UINT32 len
     UINT32 ctrl = TRB_TYPE(TRB_NORMAL) | TRB_IOC | (is_in ? TRB_ISP : 0U);
     UINT64 trb_phys;
 
-    if (hc->failed || len > BOUNCE_BYTES)
+    if (dev_gone(dev) || len > BOUNCE_BYTES)
         return -1;
     trb_phys = ring_push(r, buf_phys, len, ctrl);
     ring_doorbell(hc, dev->slot_id, dci);
 
-    UINT64 t0 = rdtsc(), lim = tsc_us(timeout_ms * 1000ULL);
-    for (;;) {
-        xhci_trb_t ev;
-        UINT64 elapsed = rdtsc() - t0;
-        if (elapsed >= lim)
-            break;
-        UINT64 rem_ms = ((lim - elapsed) / MAX(1ULL, tsc_us(1000ULL))) + 1ULL;
-        if (!poll_event(hc, &ev, rem_ms))
-            break;
+    UINT64 end = deadline_ms(timeout_ms);
+    xhci_trb_t ev;
+    while (poll_event(hc, &ev, end)) {
         UINT32 type = (ev.ctrl >> 10) & 0x3FU;
         UINT32 slot = (ev.ctrl >> 24) & 0xFFU;
         UINT32 edci = (ev.ctrl >> 16) & 0x1FU;
@@ -637,38 +717,81 @@ static int xhci_bulk_xfer(usb_msc_t *dev, int is_in, UINT64 buf_phys, UINT32 len
             *actual_out = len >= res ? len - res : 0;
         return 0;
     }
-    return xhci_fault(hc, "bulk transfer timed out");
+    kprintf("usbboot: %s: root port %u: bulk %s transfer timed out\n", hc->name, dev->port,
+            is_in ? "IN" : "OUT");
+    (void)xhci_recover_ep(dev, r, dci);     /* the shared buffers must be free again */
+    return -1;
 }
 
 /* ---- BOT Mass Storage + SCSI ---- */
 
-static int bot_clear_halt(usb_msc_t *dev, int is_in, int allow_running)
+/* (Re)configure both bulk endpoints at their rings' enqueue positions. */
+static int configure_bulk_eps(usb_msc_t *dev, int again)
 {
     xhci_hc_t *hc = dev->hc;
-    xhci_ring_t *r = is_in ? &dev->in_ring : &dev->out_ring;
-    UINT32 dci = is_in ? dev->dci_in : dev->dci_out;
-    UINT8 ep_addr = is_in ? dev->ep_in_addr : dev->ep_out_addr;
-    if (xhci_recover_ep(dev, r, dci, allow_running) ||
-        xhci_ctrl_xfer(dev, 0x02, 0x01, 0, ep_addr, NULL, 0, NULL))
-        return xhci_fault(hc, "BOT CLEAR_FEATURE(ENDPOINT_HALT) failed");
-    return 0;
+    UINT32 *icc = (UINT32 *)hc->in_ctx;
+    UINT32 *sc = (UINT32 *)(hc->in_ctx + hc->ctx_sz);
+    UINT32 eps = (1U << dev->dci_in) | (1U << dev->dci_out);
+
+    memset(hc->in_ctx, 0, 4096);
+    /* Drop + Add also clears the host's data toggles and sequence numbers. */
+    icc[0] = again ? eps : 0;
+    icc[1] = (1U << 0) | eps;
+    memcpy(sc, dev->dev_ctx, hc->ctx_sz);
+    sc[0] = (sc[0] & ~(0x1FU << 27)) | (MAX(dev->dci_in, dev->dci_out) << 27);
+    sc[3] = 0;
+
+    for (int is_in = 0; is_in < 2; is_in++) {
+        const xhci_ring_t *r = is_in ? &dev->in_ring : &dev->out_ring;
+        UINT32 *ep = (UINT32 *)(hc->in_ctx + (1U + (is_in ? dev->dci_in : dev->dci_out)) * hc->ctx_sz);
+        UINT32 burst = is_in ? dev->ep_in_burst : dev->ep_out_burst;
+        UINT32 mps = is_in ? dev->ep_in_mps : dev->ep_out_mps;
+        UINT64 deq = ring_enq_ptr(r);
+        ep[1] = (3U << 1) | ((is_in ? 6U : 2U) << 3) | (burst << 8) | (mps << 16);
+        ep[2] = (UINT32)deq;
+        ep[3] = (UINT32)(deq >> 32);
+        ep[4] = 3072U;
+    }
+    return xhci_cmd(hc, hc->in_ctx_phys, TRB_TYPE(TRB_CONFIG_EP) | (dev->slot_id << 24), NULL) ==
+           CC_SUCCESS ? 0 : -1;
 }
 
+static int clear_ep_halt(usb_msc_t *dev, UINT8 ep_addr)
+{
+    return xhci_ctrl_xfer(dev, 0x02, 0x01, 0, ep_addr, NULL, 0, NULL);
+}
+
+/* After a STALL: Reset Endpoint clears the host's toggle, CLEAR_FEATURE the device's. */
+static int bot_clear_halt(usb_msc_t *dev, int is_in)
+{
+    if (xhci_recover_ep(dev, is_in ? &dev->in_ring : &dev->out_ring, is_in ? dev->dci_in : dev->dci_out))
+        return -1;
+    return clear_ep_halt(dev, is_in ? dev->ep_in_addr : dev->ep_out_addr);
+}
+
+/* BOT reset recovery (BOT 5.3.4), from any state of the two bulk endpoints. */
 static int bot_reset(usb_msc_t *dev)
 {
-    if (dev->hc->failed)
-        return -1;
-    if (xhci_ctrl_xfer(dev, 0x21, 0xFF, 0, dev->iface_num, NULL, 0, NULL))
-        return -1;
-    if (bot_clear_halt(dev, 1, 1) == 0)
-        return bot_clear_halt(dev, 0, 1);
+    for (int tries = 0; tries < 2 && !dev_gone(dev); tries++) {
+        if (tries)
+            udelay(100000);
+        if (xhci_quiesce_ep(dev, dev->dci_in) || xhci_quiesce_ep(dev, dev->dci_out))
+            return -1;
+        if (configure_bulk_eps(dev, 1))
+            return dev_drop(dev, "cannot reconfigure the bulk endpoints");
+        if (xhci_ctrl_xfer(dev, 0x21, 0xFF, 0, dev->iface_num, NULL, 0, NULL) == 0 &&
+            clear_ep_halt(dev, dev->ep_in_addr) == 0 && clear_ep_halt(dev, dev->ep_out_addr) == 0)
+            return 0;
+    }
     return -1;
 }
 
 static int bot_fail(usb_msc_t *dev)
 {
-    if (bot_reset(dev))
-        return xhci_fault(dev->hc, "BOT Mass Storage Reset failed");
+    if (!dev_gone(dev) && bot_reset(dev)) {
+        kprintf("usbboot: %s: root port %u: BOT Mass Storage Reset failed\n", dev->hc->name, dev->port);
+        dev->failed = 1;
+    }
     return -1;    /* the command failed even if recovery succeeded */
 }
 
@@ -688,6 +811,20 @@ static int bot_finish_data(const bot_csw_t *csw, UINT32 len, UINT32 transferred,
     return 0;
 }
 
+/* Time for the data stage and again for the status: the device works in either one. */
+static UINT64 scsi_timeout_ms(UINT8 opcode)
+{
+    switch (opcode) {
+    case 0x35:                                      /* SYNCHRONIZE CACHE */
+        return 60000;
+    case 0x1B:                                      /* START STOP UNIT */
+    case 0x28: case 0x2A: case 0x88: case 0x8A:     /* READ, WRITE: a sleeping disk spins up */
+        return 30000;
+    default:
+        return 10000;
+    }
+}
+
 static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
                    void *data_buf, UINT32 data_len, UINT8 *csw_status, UINT32 *actual)
 {
@@ -696,8 +833,9 @@ static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
     bot_csw_t *csw = (bot_csw_t *)(hc->ctrl_buf + 64);
     UINT32 cc = 0, got = 0, data_got = 0;
     UINT32 tag;
+    UINT64 timeout = scsi_timeout_ms(cdb[0]);
 
-    if (hc->failed || data_len > BOUNCE_BYTES || cdb_len > 16)
+    if (dev_gone(dev) || data_len > BOUNCE_BYTES || cdb_len > 16)
         return -1;
     tag = ++dev->cbw_tag;
     if (actual)
@@ -719,24 +857,24 @@ static int bot_cmd(usb_msc_t *dev, const UINT8 *cdb, UINT8 cdb_len, int is_in,
     if (data_len > 0) {
         if (!is_in && data_buf)
             memcpy(hc->bounce_buf, data_buf, data_len);
-        if (xhci_bulk_xfer(dev, is_in, hc->bounce_phys, data_len, &cc, &data_got, 10000))
-            return -1;
+        if (xhci_bulk_xfer(dev, is_in, hc->bounce_phys, data_len, &cc, &data_got, timeout))
+            return bot_fail(dev);
         if (cc == CC_STALL) {
             data_stalled = 1;
-            if (bot_clear_halt(dev, is_in, 0))
-                return -1;
+            if (bot_clear_halt(dev, is_in))
+                return bot_fail(dev);
         } else if (cc != CC_SUCCESS && cc != CC_SHORT_PKT) {
             return bot_fail(dev);
         }
     }
 
     memset(csw, 0, sizeof(*csw));
-    if (xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, 5000))
-        return -1;
+    if (xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, timeout))
+        return bot_fail(dev);
     if (cc == CC_STALL) {
-        if (bot_clear_halt(dev, 1, 0) ||
-            xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, 5000))
-            return -1;
+        if (bot_clear_halt(dev, 1) ||
+            xhci_bulk_xfer(dev, 1, hc->ctrl_phys + 64, sizeof(*csw), &cc, &got, timeout))
+            return bot_fail(dev);
     }
     if ((cc != CC_SUCCESS && cc != CC_SHORT_PKT) || got != sizeof(*csw) ||
         csw->sig != 0x53425355U || csw->tag != tag) {
@@ -771,7 +909,7 @@ static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT32 max_blocks,
         UINT32 bytes = n * block_size;
         int ok = 0;
 
-        for (int tries = 0; tries < 3 && !dev->hc->failed; tries++) {
+        for (int tries = 0; tries < 3 && !dev_gone(dev); tries++) {
             UINT8 st = 1;
             int r;
             if (lba + n <= 0xFFFFFFFFULL) {
@@ -800,7 +938,7 @@ static int usb_rw_blocks(usb_msc_t *dev, UINT32 block_size, UINT32 max_blocks,
                 if (scsi_request_sense(dev, sense) == 0 && (sense[2] & 0x0FU) == 0x06)
                     continue;   /* Unit Attention: retry */
             }
-            if (!dev->hc->failed)
+            if (!dev_gone(dev))
                 udelay(20000);
         }
         if (!ok)
@@ -865,27 +1003,36 @@ static int probe_lun_ready(usb_msc_t *dev, UINT64 *block_count_out, UINT32 *bloc
     prod[16] = 0;
     BOOT_INFO("usbboot:   LUN %u: \"%s\" \"%s\"\n", dev->lun, vend, prod);
 
-    /* Wait for drive ready (handles Unit Attention & spin-up on real flash drives). */
-    int ready = 0;
-    for (int i = 0; i < 15 && !dev->hc->failed; i++) {
+    /* Unit Attention clears quickly; a disk that reports spin-up (02/04) gets much longer. */
+    int ready = 0, started = 0, no_medium = 0;
+    UINT64 t0 = rdtsc(), limit = tsc_us(1500000);
+    while (!dev_gone(dev)) {
+        UINT8 sense[18];
         st = 1;
-        if (bot_cmd(dev, cdb_tur, 6, 0, NULL, 0, &st, NULL) == 0 && st == 0) {
+        int r = bot_cmd(dev, cdb_tur, 6, 0, NULL, 0, &st, NULL);
+        if (r == 0 && st == 0) {
             ready = 1;
             break;
         }
-        if (st == 1) {
-            UINT8 sense[18];
-            if (scsi_request_sense(dev, sense) == 0) {
-                UINT8 sk = sense[2] & 0x0FU;
-                UINT8 asc = sense[12];
-                if (sk == 0x06)
-                    continue;
-                if (sk == 0x02 && asc == 0x3A && i >= 1)
-                    break;  /* Medium Not Present */
+        if (r == 0 && scsi_request_sense(dev, sense) == 0 && (sense[2] & 0x0FU) == 0x02) {
+            if (sense[12] == 0x3A && ++no_medium >= 2)
+                break;              /* Medium Not Present */
+            if (sense[12] == 0x04) {
+                if (limit < tsc_us(SPINUP_US))
+                    kprintf("usbboot:   LUN %u is becoming ready, waiting\n", dev->lun);
+                limit = tsc_us(SPINUP_US);
+                if (sense[13] == 0x02 && !started) {    /* needs an initializing command */
+                    UINT8 cdb_start[6] = { 0x1B, 1, 0, 0, 1, 0 };   /* START, IMMED */
+                    started = 1;
+                    st = 1;
+                    if (bot_cmd(dev, cdb_start, 6, 0, NULL, 0, &st, NULL) == 0 && st)
+                        (void)scsi_request_sense(dev, sense);
+                }
             }
         }
-        if (!dev->hc->failed)
-            udelay(100000);
+        if (rdtsc() - t0 >= limit)
+            break;
+        udelay(100000);
     }
     if (!ready) {
         kprintf("usbboot:   LUN %u not ready\n", dev->lun);
@@ -907,7 +1054,7 @@ static int probe_lun_ready(usb_msc_t *dev, UINT64 *block_count_out, UINT32 *bloc
             block_size = be32(cap16 + 8);
         }
     }
-    if (dev->hc->failed)
+    if (dev_gone(dev))
         return 0;
     if (block_size < 512 || block_size > 4096 || (block_size & (block_size - 1))) {
         kprintf("usbboot:   LUN %u unsupported block size %u\n", dev->lun, block_size);
@@ -923,11 +1070,11 @@ static int probe_lun_ready(usb_msc_t *dev, UINT64 *block_count_out, UINT32 *bloc
     if (bot_cmd(dev, cdb_mode, 6, 1, mode_sense, sizeof(mode_sense), &st, &mode_actual) == 0 &&
         st == 0 && mode_actual >= 3)
         read_only = !!(mode_sense[2] & 0x80U);
-    else if (!dev->hc->failed && st == 1) {
+    else if (!dev_gone(dev) && st == 1) {
         UINT8 sense[18];
         (void)scsi_request_sense(dev, sense);
     }
-    if (dev->hc->failed)
+    if (dev_gone(dev))
         return 0;
     BOOT_INFO("usbboot:   capacity: %lu MiB (%lu blocks x %u B)\n",
             (block_count * block_size) >> 20, block_count, block_size);
@@ -1001,25 +1148,12 @@ static int probe_lun_and_load(usb_msc_t *dev, const char *wim_path, int ramimg)
 
 /* ---- Device enumeration on one root port ---- */
 
-static void disable_slot(xhci_hc_t *hc, UINT32 slot_id)
-{
-    UINT32 cc = 0;
-    if (!slot_id || hc->failed)
-        return;
-    if (xhci_cmd(hc, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | (slot_id << 24), &cc, NULL, 500) || cc != CC_SUCCESS) {
-        xhci_fault(hc, "Disable Slot failed");
-        return;
-    }
-    hc->dcbaa[slot_id] = 0;
-}
-
 static int address_device(usb_msc_t *dev, int bsr)
 {
     xhci_hc_t *hc = dev->hc;
     UINT32 *icc = (UINT32 *)hc->in_ctx;
     UINT32 *sc = (UINT32 *)(hc->in_ctx + hc->ctx_sz);
     UINT32 *ep0 = (UINT32 *)(hc->in_ctx + 2 * hc->ctx_sz);
-    UINT32 cc = 0;
 
     memset(hc->in_ctx, 0, 4096);
     icc[1] = (1U << 0) | (1U << 1);
@@ -1027,14 +1161,14 @@ static int address_device(usb_msc_t *dev, int bsr)
     sc[1] = dev->port << 16;
 
     ep0[1] = (3U << 1) | (4U << 3) | (dev->ep0_mps << 16);
-    ep0[2] = (UINT32)dev->ep0.phys | 1U;
-    ep0[3] = (UINT32)(dev->ep0.phys >> 32);
+    /* Not the ring's start: with BSR=0 after BSR=1, TRBs have already been used. */
+    UINT64 deq = ring_enq_ptr(&dev->ep0);
+    ep0[2] = (UINT32)deq;
+    ep0[3] = (UINT32)(deq >> 32);
     ep0[4] = 8U;
 
     UINT32 ctrl = TRB_TYPE(TRB_ADDR_DEV) | (dev->slot_id << 24) | (bsr ? TRB_BSR : 0U);
-    if (xhci_cmd(hc, hc->in_ctx_phys, 0, ctrl, &cc, NULL, 1000) != 0 || cc != CC_SUCCESS)
-        return -1;
-    return 0;
+    return xhci_cmd(hc, hc->in_ctx_phys, ctrl, NULL) == CC_SUCCESS ? 0 : -1;
 }
 
 static int update_ep0_mps(usb_msc_t *dev, UINT32 new_mps)
@@ -1042,7 +1176,6 @@ static int update_ep0_mps(usb_msc_t *dev, UINT32 new_mps)
     xhci_hc_t *hc = dev->hc;
     UINT32 *icc = (UINT32 *)hc->in_ctx;
     UINT32 *ep0 = (UINT32 *)(hc->in_ctx + 2 * hc->ctx_sz);
-    UINT32 cc = 0;
 
     memset(hc->in_ctx, 0, 4096);
     icc[1] = (1U << 1);
@@ -1050,171 +1183,101 @@ static int update_ep0_mps(usb_msc_t *dev, UINT32 new_mps)
     ep0[1] = (ep0[1] & 0xFFFFU) | (new_mps << 16);
     dev->ep0_mps = new_mps;
 
-    if (xhci_cmd(hc, hc->in_ctx_phys, 0, TRB_TYPE(TRB_EVAL_CTX) | (dev->slot_id << 24), &cc, NULL, 1000) != 0 ||
-        cc != CC_SUCCESS)
-        return -1;
-    return 0;
+    return xhci_cmd(hc, hc->in_ctx_phys, TRB_TYPE(TRB_EVAL_CTX) | (dev->slot_id << 24), NULL) ==
+           CC_SUCCESS ? 0 : -1;
 }
 
-static int configure_bulk_eps(usb_msc_t *dev)
+static int valid_fs_mps(UINT8 mps)
 {
-    xhci_hc_t *hc = dev->hc;
-    UINT32 *icc = (UINT32 *)hc->in_ctx;
-    UINT32 *sc = (UINT32 *)(hc->in_ctx + hc->ctx_sz);
-    UINT32 max_dci = MAX(dev->dci_in, dev->dci_out);
-    UINT32 cc = 0;
-
-    if (ring_init(hc, &dev->in_ring) != 0 || ring_init(hc, &dev->out_ring) != 0)
-        return -1;
-
-    memset(hc->in_ctx, 0, 4096);
-    icc[1] = (1U << 0) | (1U << dev->dci_in) | (1U << dev->dci_out);
-    memcpy(sc, dev->dev_ctx, hc->ctx_sz);
-    sc[0] = (sc[0] & ~(0x1FU << 27)) | (max_dci << 27);
-    sc[3] = 0;
-
-    UINT32 *ep_in = (UINT32 *)(hc->in_ctx + (1U + dev->dci_in) * hc->ctx_sz);
-    ep_in[1] = (3U << 1) | (6U << 3) | ((UINT32)dev->ep_in_burst << 8) | ((UINT32)dev->ep_in_mps << 16);
-    ep_in[2] = (UINT32)dev->in_ring.phys | 1U;
-    ep_in[3] = (UINT32)(dev->in_ring.phys >> 32);
-    ep_in[4] = 3072U;
-
-    UINT32 *ep_out = (UINT32 *)(hc->in_ctx + (1U + dev->dci_out) * hc->ctx_sz);
-    ep_out[1] = (3U << 1) | (2U << 3) | ((UINT32)dev->ep_out_burst << 8) | ((UINT32)dev->ep_out_mps << 16);
-    ep_out[2] = (UINT32)dev->out_ring.phys | 1U;
-    ep_out[3] = (UINT32)(dev->out_ring.phys >> 32);
-    ep_out[4] = 3072U;
-
-    if (xhci_cmd(hc, hc->in_ctx_phys, 0, TRB_TYPE(TRB_CONFIG_EP) | (dev->slot_id << 24), &cc, NULL, 1000) != 0 ||
-        cc != CC_SUCCESS)
-        return -1;
-    return 0;
+    return mps == 8 || mps == 16 || mps == 32 || mps == 64;
 }
 
-static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 *max_lun_out)
+/* Reset a port (warm reset for USB 3) and return its new state. */
+static UINT32 port_reset(UINT64 psc, UINT32 v)
 {
-    UINT64 psc = hc->op + 0x400 + 0x10ULL * (port - 1);
-    UINT32 v = rd32(psc);
+    UINT32 speed = PORTSC_SPEED(v);
+    int ss = speed == 0 || speed >= 4;
 
-    if (!(v & PORTSC_CCS))
-        return 0;
+    wr32(psc, (v & PORTSC_RO_PRESERVE) | (ss ? PORTSC_WPR : PORTSC_PR) | PORTSC_W1C_MASK);
+    wait32(psc, PORTSC_PRC, PORTSC_PRC, 500);
+    wait32(psc, PORTSC_CCS | PORTSC_PED, PORTSC_CCS | PORTSC_PED, ss ? 500 : 100);
+    udelay(20000);
+    return rd32(psc);
+}
 
-    /* Enable port if not already enabled (USB 3.0 auto-enables on U0; USB 2.0 needs PR). */
-    if (!(v & PORTSC_PED)) {
-        UINT32 spd = PORTSC_SPEED(v);
-        if (spd == 0 || spd >= 4) {
-            wr32(psc, (v & PORTSC_RO_PRESERVE) |
-                      (spd >= 4 ? PORTSC_WPR : PORTSC_PR) | PORTSC_W1C_MASK);
-            wait32(psc, PORTSC_PED, PORTSC_PED, 500);
-        } else {
-            if (v & PORTSC_CSC)
-                return 0;    /* the connection changed after the debounce check */
-            wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_PR | PORTSC_W1C_MASK);
-            wait32(psc, PORTSC_PR, 0, 500);
-            wait32(psc, PORTSC_PRC, PORTSC_PRC, 100);
-            udelay(20000);
-        }
-        v = rd32(psc);
-        if (!(v & PORTSC_CCS) || !(v & PORTSC_PED))
-            return 0;
-    }
-    wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_W1C_MASK);
+/*
+ * Address and configure the device on an enabled port. Returns 1 for mass
+ * storage, 0 for another kind of device, -1 on error. Unless it returns 1, the
+ * caller disables dev->slot_id.
+ */
+static int enumerate_msc(xhci_hc_t *hc, UINT32 port, UINT32 speed, int desc_first,
+                         usb_msc_t *dev, UINT8 *max_lun_out)
+{
+    UINT32 slot_id = 0;
+    if (xhci_cmd(hc, 0, TRB_TYPE(TRB_ENABLE_SLOT), &slot_id) != CC_SUCCESS)
+        return -1;
+    if (!slot_id || slot_id > hc->slots_en)
+        return xhci_fault(hc, "Enable Slot returned an invalid slot");
 
-    UINT32 speed = PORTSC_SPEED(rd32(psc));
-    if (speed == 2 || speed == 0)
-        return 0;   /* skip Low-Speed or unknown */
+    dev->hc = hc;
+    dev->slot_id = slot_id;
+    dev->port = port;
+    dev->speed = speed;
+    dev->ep0_mps = speed >= 4 ? 512U : (speed == 3 ? 64U : 8U);
 
-    UINT32 cc = 0, slot_id = 0;
-    if (xhci_cmd(hc, 0, 0, TRB_TYPE(TRB_ENABLE_SLOT), &cc, &slot_id, 1000) != 0 || cc != CC_SUCCESS)
-        return 0;
-    if (!slot_id || slot_id > hc->slots_en) {
-        xhci_fault(hc, "Enable Slot returned an invalid slot");
-        return 0;
-    }
-
-    usb_msc_t dev;
-    memset(&dev, 0, sizeof(dev));
-    dev.hc = hc;
-    dev.slot_id = slot_id;
-    dev.port = port;
-    dev.speed = speed;
-    dev.ep0_mps = speed >= 4 ? 512U : (speed == 3 ? 64U : 8U);
-
-    dev.dev_ctx_phys = dma_alloc_low(hc, 1);
-    if (!dev.dev_ctx_phys || ring_init(hc, &dev.ep0) != 0) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
-    dev.dev_ctx = (UINT8 *)(UINTN)dev.dev_ctx_phys;
-    hc->dcbaa[slot_id] = dev.dev_ctx_phys;
-
-    if (address_device(&dev, 0) != 0) {
-        /* Fallback for picky USB 1.1/FS devices: BSR=1 -> GET_DESC(8) -> BSR=0. */
-        UINT8 d8[8];
-        UINT32 got;
-        if (hc->failed || address_device(&dev, 1) != 0 ||
-            xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, d8, 8, &got) != 0 || got < sizeof(d8)) {
-            disable_slot(hc, slot_id);
-            return 0;
-        }
-        if (d8[7] >= 8)
-            dev.ep0_mps = d8[7];
-        if (address_device(&dev, 0) != 0) {
-            disable_slot(hc, slot_id);
-            return 0;
-        }
-    }
+    dev->dev_ctx_phys = dma_alloc_low(hc, 1);
+    if (!dev->dev_ctx_phys || ring_init(hc, &dev->ep0) != 0)
+        return -1;
+    dev->dev_ctx = (UINT8 *)(UINTN)dev->dev_ctx_phys;
+    hc->dcbaa[slot_id] = dev->dev_ctx_phys;
 
     UINT8 ddesc[18];
     UINT32 got = 0;
+    if (desc_first) {
+        /* For picky USB 2 devices: Default state, GET_DESCRIPTOR(8), then SET_ADDRESS. */
+        if (address_device(dev, 1) != 0 ||
+            xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8)
+            return -1;
+        if (speed == 1 && valid_fs_mps(ddesc[7]))
+            dev->ep0_mps = ddesc[7];
+    }
+    if (address_device(dev, 0) != 0)
+        return -1;
+    udelay(10000);      /* USB 2.0 9.2.6.3 asks for 2 ms after SET_ADDRESS; slow devices need more */
+
     if (speed == 1) {
         /* Full-Speed: fetch 8 bytes first to learn true bMaxPacketSize0. */
-        if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8) {
-            disable_slot(hc, slot_id);
-            return 0;
-        }
-        if (ddesc[7] != dev.ep0_mps && (ddesc[7] == 8 || ddesc[7] == 16 || ddesc[7] == 32 || ddesc[7] == 64) &&
-            update_ep0_mps(&dev, ddesc[7]) != 0) {
-            disable_slot(hc, slot_id);
-            return 0;
-        }
+        if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 8, &got) != 0 || got < 8)
+            return -1;
+        if (ddesc[7] != dev->ep0_mps && valid_fs_mps(ddesc[7]) &&
+            update_ep0_mps(dev, ddesc[7]) != 0)
+            return -1;
     }
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0100, 0, ddesc, 18, &got) != 0 || got < 18) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0100, 0, ddesc, 18, &got) != 0 || got < 18)
+        return -1;
 
     UINT16 vid = le16(ddesc + 8), pid = le16(ddesc + 10);
     UINT8 dcls = ddesc[4];
     BOOT_INFO("usbboot: port %u (speed %u): %04x:%04x class %02x\n", port, speed, vid, pid, dcls);
-    if (dcls == 0x09) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (dcls == 0x09)
+        return 0;           /* hub */
 
     UINT8 cfg_hdr[9];
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0200, 0, cfg_hdr, 9, &got) != 0 || got < 9) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0200, 0, cfg_hdr, 9, &got) != 0 || got < 9)
+        return -1;
     UINT16 total = le16(cfg_hdr + 2);
     UINT8 cfg_val = cfg_hdr[5];
-    if (total < 9) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (total < 9)
+        return -1;
     if (total > 4096)
         total = 4096;
 
     UINT8 *cfg = bs_alloc(total);
-    if (!cfg) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
-    if (xhci_ctrl_xfer(&dev, 0x80, 0x06, 0x0200, 0, cfg, total, &got) != 0 || got < 9) {
+    if (!cfg)
+        return -1;
+    if (xhci_ctrl_xfer(dev, 0x80, 0x06, 0x0200, 0, cfg, total, &got) != 0 || got < 9) {
         efi_free_pool(cfg);
-        disable_slot(hc, slot_id);
-        return 0;
+        return -1;
     }
     total = (UINT16)MIN(total, got);
 
@@ -1228,9 +1291,9 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
             if (!found_msc) {
                 in_msc = (cfg[pos + 5] == 0x08 && cfg[pos + 6] == 0x06 && cfg[pos + 7] == 0x50);
                 if (in_msc) {
-                    dev.iface_num = cfg[pos + 2];
+                    dev->iface_num = cfg[pos + 2];
                     alt_set = cfg[pos + 3];
-                    dev.ep_in_addr = dev.ep_out_addr = 0;
+                    dev->ep_in_addr = dev->ep_out_addr = 0;
                 }
             }
         } else if (dtype == 5 && dlen >= 7 && in_msc && !found_msc) {
@@ -1243,17 +1306,17 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
                 burst = cfg[nxt + 2];
             if (attr == 2 && mps >= 8) {
                 if (addr & 0x80U) {
-                    dev.ep_in_addr = addr;
-                    dev.ep_in_mps = mps;
-                    dev.ep_in_burst = burst;
-                    dev.dci_in = 2U * (addr & 0x0FU) + 1U;
+                    dev->ep_in_addr = addr;
+                    dev->ep_in_mps = mps;
+                    dev->ep_in_burst = burst;
+                    dev->dci_in = 2U * (addr & 0x0FU) + 1U;
                 } else {
-                    dev.ep_out_addr = addr;
-                    dev.ep_out_mps = mps;
-                    dev.ep_out_burst = burst;
-                    dev.dci_out = 2U * (addr & 0x0FU);
+                    dev->ep_out_addr = addr;
+                    dev->ep_out_mps = mps;
+                    dev->ep_out_burst = burst;
+                    dev->dci_out = 2U * (addr & 0x0FU);
                 }
-                if (dev.ep_in_addr && dev.ep_out_addr)
+                if (dev->ep_in_addr && dev->ep_out_addr)
                     found_msc = 1;
             }
         }
@@ -1261,37 +1324,66 @@ static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev_out, UINT8 
     }
     efi_free_pool(cfg);
 
-    if (!found_msc) {
-        disable_slot(hc, slot_id);
+    if (!found_msc)
         return 0;
-    }
 
-    if (xhci_ctrl_xfer(&dev, 0x00, 0x09, cfg_val, 0, NULL, 0, NULL) != 0) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
-    if (alt_set && xhci_ctrl_xfer(&dev, 0x01, 0x0B, alt_set, dev.iface_num, NULL, 0, NULL) != 0) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (xhci_ctrl_xfer(dev, 0x00, 0x09, cfg_val, 0, NULL, 0, NULL) != 0)
+        return -1;
+    if (alt_set && xhci_ctrl_xfer(dev, 0x01, 0x0B, alt_set, dev->iface_num, NULL, 0, NULL) != 0)
+        return -1;
 
-    if (configure_bulk_eps(&dev) != 0) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    if (ring_init(hc, &dev->in_ring) != 0 || ring_init(hc, &dev->out_ring) != 0 ||
+        configure_bulk_eps(dev, 0) != 0)
+        return -1;
 
     UINT8 max_lun = 0;
-    int r = xhci_ctrl_xfer(&dev, MSC_GET_MAX_LUN_TYPE, MSC_GET_MAX_LUN, 0, dev.iface_num, &max_lun, 1, &got);
-    if (r != 0 && r != -(int)CC_STALL) {
-        disable_slot(hc, slot_id);
-        return 0;
-    }
+    int r = xhci_ctrl_xfer(dev, MSC_GET_MAX_LUN_TYPE, MSC_GET_MAX_LUN, 0, dev->iface_num, &max_lun, 1, &got);
+    if (dev_gone(dev))
+        return -1;
     if (r || got < 1 || max_lun >= MAX_USB_LUNS)
         max_lun = 0;
 
-    *dev_out = dev;
     *max_lun_out = max_lun;
     return 1;
+}
+
+static int probe_port_msc(xhci_hc_t *hc, UINT32 port, usb_msc_t *dev, UINT8 *max_lun_out)
+{
+    UINT64 psc = hc->op + 0x400 + 0x10ULL * (port - 1);
+
+    for (int tries = 0; tries < ENUM_TRIES && !hc->failed; tries++) {
+        UINT32 v = rd32(psc), speed = PORTSC_SPEED(v);
+
+        if (!(v & PORTSC_CCS))
+            return 0;
+        /* USB 3 ports enable themselves on U0; USB 2 ports need a reset. */
+        if (tries || !(v & PORTSC_PED)) {
+            if (!tries && speed && speed < 4 && (v & PORTSC_CSC))
+                return 0;    /* the connection changed after the debounce check */
+            v = port_reset(psc, v);
+            if (!(v & PORTSC_CCS) || !(v & PORTSC_PED))
+                continue;
+        }
+        wr32(psc, (v & PORTSC_RO_PRESERVE) | PORTSC_W1C_MASK);
+
+        speed = PORTSC_SPEED(rd32(psc));
+        if (speed == 2 || speed == 0)
+            return 0;   /* skip Low-Speed or unknown */
+
+        /* A failed Address Device leaves the slot unusable (xHCI 4.6.5): every try takes a new one. */
+        UINTN allocs = hc->nallocs;
+        memset(dev, 0, sizeof(*dev));
+        int r = enumerate_msc(hc, port, speed, tries == 1 && speed < 4, dev, max_lun_out);
+        if (r > 0)
+            return 1;
+        disable_slot(hc, dev->slot_id);
+        if (!hc->failed)
+            xhci_free_dma(hc, allocs);
+        if (!r)
+            return 0;
+        kprintf("usbboot: %s: root port %u: enumeration attempt %d failed\n", hc->name, port, tries + 1);
+    }
+    return 0;
 }
 
 static int probe_port(xhci_hc_t *hc, UINT32 port, const char *wim_path, int ramimg)
@@ -1303,7 +1395,7 @@ static int probe_port(xhci_hc_t *hc, UINT32 port, const char *wim_path, int rami
         return 0;
 
     int loaded = 0;
-    for (UINT8 lun = 0; lun <= max_lun && !hc->failed; lun++) {
+    for (UINT8 lun = 0; lun <= max_lun && !dev_gone(&dev); lun++) {
         dev.lun = lun;
         if (probe_lun_and_load(&dev, wim_path, ramimg)) {
             loaded = 1;
@@ -1354,10 +1446,11 @@ static EFI_STATUS EFIAPI blkio_reset(EFI_BLOCK_IO_PROTOCOL *This, BOOLEAN Extend
     if (!This || !This->Media)
         return EFI_INVALID_PARAMETER;
     usb_blkio_disk_t *d = (usb_blkio_disk_t *)This;
-    if (g_usb_shutdown || d->dev->hc->failed || d->dev->hc->shutdown)
+    if (g_usb_shutdown || d->dev->hc->shutdown)
         return EFI_DEVICE_ERROR;
-    d->dev->lun = d->lun;
-    return bot_reset(d->dev) == 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+    d->dev->failed = 0;
+    (void)bot_fail(d->dev);                 /* sets it again if the reset does not help */
+    return dev_gone(d->dev) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
 }
 
 static EFI_STATUS blkio_rw(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 Lba,
@@ -1366,7 +1459,7 @@ static EFI_STATUS blkio_rw(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, UINT64 L
     if (!This || !This->Media)
         return EFI_INVALID_PARAMETER;
     usb_blkio_disk_t *d = (usb_blkio_disk_t *)This;
-    if (g_usb_shutdown || d->dev->hc->failed || d->dev->hc->shutdown)
+    if (g_usb_shutdown || dev_gone(d->dev) || d->dev->hc->shutdown)
         return EFI_DEVICE_ERROR;
     if (!This->Media->MediaPresent)
         return EFI_NO_MEDIA;
@@ -1416,7 +1509,7 @@ static EFI_STATUS EFIAPI blkio_flush_blocks(EFI_BLOCK_IO_PROTOCOL *This)
     if (!This || !This->Media)
         return EFI_INVALID_PARAMETER;
     usb_blkio_disk_t *d = (usb_blkio_disk_t *)This;
-    if (g_usb_shutdown || d->dev->hc->failed || d->dev->hc->shutdown)
+    if (g_usb_shutdown || dev_gone(d->dev) || d->dev->hc->shutdown)
         return EFI_DEVICE_ERROR;
     d->dev->lun = d->lun;
     return usb_flush_blocks(d->dev) == 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
@@ -1497,7 +1590,7 @@ static void expose_port(xhci_hc_t *hc, UINT32 port)
     pending->dev = tmp;
     pending->max_lun = max_lun;
     UINT32 disks = 0;
-    for (UINT8 lun = 0; lun <= max_lun && !hc->failed; lun++) {
+    for (UINT8 lun = 0; lun <= max_lun && !dev_gone(&pending->dev); lun++) {
         UINT64 block_count;
         UINT32 block_size;
         int read_only;
@@ -1509,7 +1602,11 @@ static void expose_port(xhci_hc_t *hc, UINT32 port)
             disks++;
         }
     }
-    if (!disks) {
+    if (disks && pending->dev.failed) {     /* a bad LUN must not take the good ones with it */
+        pending->dev.failed = 0;
+        (void)bot_fail(&pending->dev);
+    }
+    if (!disks || dev_gone(&pending->dev)) {
         disable_slot(hc, pending->dev.slot_id);
         efi_free_pool(pending);
     } else {
