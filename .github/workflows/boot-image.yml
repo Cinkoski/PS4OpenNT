@@ -179,9 +179,10 @@ jobs:
         if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
         env:
           BUILD_OUTCOME: ${{ steps.build_image.outcome }}
-          # The store holds 10 GB. A pull request saves only when main's cache
-          # does not help it much, as after a change of the LiberNT revision.
-          MIN_MISS_PERCENT: ${{ github.event_name == 'pull_request' && 10 || 1 }}
+          # Main saves whatever is new, for later pull requests. The store holds
+          # 10 GB, so a pull request saves only when main's cache does not help
+          # it much, as after a change of the LiberNT revision.
+          MIN_MISS_PERCENT: ${{ github.event_name == 'pull_request' && 10 || 0 }}
         run: |
           # Only a complete build shows which entries are obsolete.
           if [ "$BUILD_OUTCOME" = success ]; then
