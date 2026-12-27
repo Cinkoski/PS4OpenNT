@@ -791,7 +791,6 @@ Ps4GbeKickTxLocked(
     KeMemoryBarrier();
     Ps4GbeWriteReg(Adapter, PS4GBE_REG_TX_DMA_CTRL,
                    Ps4GbeReadReg(Adapter, PS4GBE_REG_TX_DMA_CTRL) | PS4GBE_DMA_RESUME);
-    (VOID)Ps4GbeReadReg(Adapter, PS4GBE_REG_TX_DMA_CTRL);
 }
 
 /*
@@ -1049,7 +1048,6 @@ Ps4GbePollRx(
             KeMemoryBarrier();
             Ps4GbeWriteReg(Adapter, PS4GBE_REG_RX_DMA_CTRL,
                            Ps4GbeReadReg(Adapter, PS4GBE_REG_RX_DMA_CTRL) | PS4GBE_DMA_RESUME);
-            (VOID)Ps4GbeReadReg(Adapter, PS4GBE_REG_RX_DMA_CTRL);
         }
 
         NdisReleaseSpinLock(&Adapter->RxLock);
