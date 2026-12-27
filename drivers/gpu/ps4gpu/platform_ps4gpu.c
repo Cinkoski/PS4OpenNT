@@ -6066,6 +6066,8 @@ SoftGpuPlatformFillUmdPrivateData(
     Info->Fl11HardwareQualified = 0UL;
     if (Context != NULL && Context->Hw.Gfx3d.ExperimentalSrvExtEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
+    if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
 }
 
 ULONG

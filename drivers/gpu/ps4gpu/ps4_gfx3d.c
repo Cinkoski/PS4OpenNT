@@ -9390,14 +9390,14 @@ Ps4Gfx3dBuildWddmCmdIb(
                     }
                     else if (ProbeDrawAuto)
                     {
-                        if (!Ps4Gfx7EmitDrawAuto(&Ib, Addrs->ProbeDrawAutoCounter, 0UL, 4UL))
+                        if (!Ps4Gfx7EmitDrawAuto(&Ib, Addrs->ProbeDrawAutoCounter,
+                                Addrs->ProbeDrawAutoOffset, Addrs->ProbeDrawAutoStride))
                             return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
                     }
                     else if (DrawAuto)
                     {
                         if (!Ps4Gfx7EmitDrawAuto(&Ib, Addrs->DrawAutoCursor,
-                                Cmd->DrawAuto.OffsetBytes / sizeof(ULONG),
-                                Cmd->DrawAuto.StrideBytes / sizeof(ULONG)))
+                                Cmd->DrawAuto.OffsetBytes, Cmd->DrawAuto.StrideBytes))
                             return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
                     }
                     else
@@ -10906,6 +10906,8 @@ Ps4Gfx3dSubmitOcclusionProbeDrawLocked(
     _In_ ULONGLONG CountersMc,
     _In_ ULONGLONG PredicateMc,
     _In_ ULONGLONG DrawAutoCounterMc,
+    _In_ ULONG DrawAutoOffset,
+    _In_ ULONG DrawAutoStride,
     _In_ BOOLEAN EmptyScissor,
     _Out_ PULONGLONG Fence)
 {
@@ -10950,6 +10952,8 @@ Ps4Gfx3dSubmitOcclusionProbeDrawLocked(
     Addrs.Dst = CountersMc;
     Addrs.Predicate = PredicateMc;
     Addrs.ProbeDrawAutoCounter = DrawAutoCounterMc;
+    Addrs.ProbeDrawAutoOffset = DrawAutoOffset;
+    Addrs.ProbeDrawAutoStride = DrawAutoStride;
 
     Status = Ps4Gfx3dBuildWddmCmdIb(Gfx3d, &Cmd, &Addrs, TRUE, SlotCpu, SlotMc,
                                    RtvOffset, &IbMc, &IbDwords);
@@ -10982,7 +10986,7 @@ Ps4Gfx3dSubmitOcclusionProbeDrawsLocked(
         NTSTATUS Status = Ps4Gfx3dSubmitOcclusionProbeDrawLocked(
             Gfx3d, CountersMc + i * sizeof(PS4_3D_OCCLUSION_RESULT),
             PredicatesMc ? PredicatesMc + i * sizeof(ULONG) : 0ULL,
-            0ULL, (VisibleMask & (1UL << i)) == 0, &Fence);
+            0ULL, 0UL, 0UL, (VisibleMask & (1UL << i)) == 0, &Fence);
         if (!NT_SUCCESS(Status))
             return Status;
 
@@ -11186,7 +11190,20 @@ NTSTATUS
 Ps4Gfx3dProbeDrawAuto(
     _Inout_ PPS4_GFX3D_STATE Gfx3d)
 {
-    static const ULONG FilledSizes[] = {MAXULONG, 0, 8, 12};
+    /* A triangle needs three whole vertices between the offset and the filled
+     * size. Partial vertices and an offset past the filled size draw nothing;
+     * the wide strides keep a wrapped subtraction or a wrong unit bounded. */
+    static const struct { ULONG Filled, Offset, Stride; BOOLEAN Visible; } Cases[] =
+    {
+        {MAXULONG, 0, 0, TRUE}, /* Control: DRAW_INDEX_AUTO with three vertices. */
+        {0, 0, 16, FALSE},
+        {44, 0, 16, FALSE},
+        {48, 0, 16, TRUE},
+        {48, 16, 16, FALSE},
+        {64, 16, 16, TRUE},
+        {1524, 0, PS4_3D_DRAW_AUTO_MAX_STRIDE, TRUE},
+        {508, 1016, PS4_3D_DRAW_AUTO_MAX_STRIDE, FALSE},
+    };
     ULONG i;
     NTSTATUS Status = STATUS_SUCCESS;
 
@@ -11198,13 +11215,13 @@ Ps4Gfx3dProbeDrawAuto(
              PS4_GFX3D_IB_SLOT_BYTES);
 
     KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
-    for (i = 0; i < RTL_NUMBER_OF(FilledSizes); ++i)
+    for (i = 0; i < RTL_NUMBER_OF(Cases); ++i)
     {
         ULONG Slot;
-        ULONG Filled = FilledSizes[i];
+        ULONG Filled = Cases[i].Filled;
         BOOLEAN Auto = Filled != MAXULONG;
         ULONGLONG DataMc, Fence, Samples = ~0ULL;
-        ULONGLONG Expected = !Auto || Filled == 12UL ? 64ULL : 0ULL;
+        ULONGLONG Expected = Cases[i].Visible ? 64ULL : 0ULL;
         PS4_3D_OCCLUSION_RESULT *Data;
 
         Status = Ps4Gfx3dAcquireSlotLocked(Gfx3d, &Slot);
@@ -11217,7 +11234,7 @@ Ps4Gfx3dProbeDrawAuto(
         *(PULONG)(Data + 1) = Filled;
         KeMemoryBarrier();
         Status = Ps4Gfx3dSubmitOcclusionProbeDrawLocked(Gfx3d, DataMc, 0ULL,
-            Auto ? DataMc + sizeof(*Data) : 0ULL, FALSE, &Fence);
+            Auto ? DataMc + sizeof(*Data) : 0ULL, Cases[i].Offset, Cases[i].Stride, FALSE, &Fence);
         if (!NT_SUCCESS(Status))
             break;
         Gfx3d->SlotFence[Slot] = Fence;
@@ -11229,8 +11246,8 @@ Ps4Gfx3dProbeDrawAuto(
         KeMemoryBarrier();
         if (!Ps4Gfx7ReadZpassCount(Data, &Samples) || Samples != Expected)
             Status = STATUS_DATA_ERROR;
-        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: DrawAuto probe auto=%u filled=%lu samples=%I64u expected=%I64u status=0x%08lx\n",
-                  (UINT)Auto, Filled, Samples, Expected, (ULONG)Status);
+        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: DrawAuto probe auto=%u filled=%lu offset=%lu stride=%lu samples=%I64u expected=%I64u status=0x%08lx\n",
+                  (UINT)Auto, Filled, Cases[i].Offset, Cases[i].Stride, Samples, Expected, (ULONG)Status);
         if (!NT_SUCCESS(Status))
             break;
     }

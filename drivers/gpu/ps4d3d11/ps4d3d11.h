@@ -165,7 +165,7 @@ typedef struct _PS4_D3D11_RESOURCE
 
     /* Hazard tracking and CPU map state */
     D3DKMT_HANDLE hSoCursor; /* Dedicated to hAllocation; SO excludes renamed/shared buffers. */
-    UINT SoStrideBytes, SoBaseBytes;
+    UINT SoStrideBytes;
     UINT64 LastQueuedBatch;
     BOOL IsMapped;
     UINT MapRefCount;
