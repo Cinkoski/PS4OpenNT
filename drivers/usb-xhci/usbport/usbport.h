@@ -25,6 +25,7 @@
 #include <drivers/usbport/usbmport.h>
 #include <libernt/drivers/dumpstor.h>
 #include <ps4/pciinterrupt.h>
+#include <ps4/usbcapability.h>
 #include <libernt/drivers/usbcapability.h>
 
 #if DBG
