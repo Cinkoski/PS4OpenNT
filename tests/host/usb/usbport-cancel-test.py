@@ -50,7 +50,14 @@ stubs = r"""
 #define CONTAINING_RECORD(p, t, f) ((t *)((char *)(p) - offsetof(t, f)))
 #define IsListEmpty(h) ((h)->Flink == (h))
 #define InterlockedOr(p, v) __sync_fetch_and_or(p, v)
-#define InterlockedExchangePointer(p, v) __sync_lock_test_and_set(p, v)
+#define InterlockedAnd(p, v) __sync_fetch_and_and(p, v)
+#define InterlockedIncrement(p) __sync_add_and_fetch(p, 1)
+#define InterlockedDecrement(p) __sync_sub_and_fetch(p, 1)
+#define ENDPOINT_FLAG_NUKE 1
+#define ENDPOINT_FLAG_DMA_TYPE 2
+#define USBPORT_TRANSFER_TYPE_BULK 2
+#define INVALIDATE_ENDPOINT_WORKER_THREAD 1
+#define DPRINT(...) ((void)0)
 typedef unsigned char BOOLEAN, KIRQL;
 typedef int LONG, *PLONG;
 typedef uint32_t ULONG;
@@ -58,8 +65,9 @@ typedef uint64_t ULONGLONG;
 typedef void *PVOID;
 typedef struct _LIST_ENTRY { struct _LIST_ENTRY *Flink, *Blink; } LIST_ENTRY, *PLIST_ENTRY;
 static void InitializeListHead(PLIST_ENTRY h) { h->Flink = h->Blink = h; }
+static void check_unlink(PLIST_ENTRY e);
 static void RemoveEntryList(PLIST_ENTRY e)
-{ assert(e->Blink && e->Flink); e->Blink->Flink = e->Flink; e->Flink->Blink = e->Blink; }
+{ check_unlink(e); e->Blink->Flink = e->Flink; e->Flink->Blink = e->Blink; }
 static void InsertTailList(PLIST_ENTRY h, PLIST_ENTRY e)
 { e->Flink = h; e->Blink = h->Blink; h->Blink->Flink = e; h->Blink = e; }
 
@@ -88,18 +96,22 @@ typedef struct _DEVICE_OBJECT { PVOID DeviceExtension; } DEVICE_OBJECT, *PDEVICE
 typedef struct { BOOLEAN IsPDO; } USBPORT_COMMON_DEVICE_EXTENSION, *PUSBPORT_COMMON_DEVICE_EXTENSION;
 typedef struct { USBPORT_COMMON_DEVICE_EXTENSION Common; PDEVICE_OBJECT FdoDevice; }
     USBPORT_RHDEVICE_EXTENSION, *PUSBPORT_RHDEVICE_EXTENSION;
-typedef struct { USBPORT_COMMON_DEVICE_EXTENSION Common; PUSBPORT_IRP_TABLE PendingIrpTable;
-    KSPIN_LOCK FlushPendingTransferSpinLock; } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;
-typedef struct { PDEVICE_OBJECT FdoDevice; KSPIN_LOCK EndpointSpinLock; LIST_ENTRY PendingTransferList; }
+typedef struct { USBPORT_COMMON_DEVICE_EXTENSION Common; PUSBPORT_IRP_TABLE PendingIrpTable, ActiveIrpTable;
+    KSPIN_LOCK FlushPendingTransferSpinLock, FlushTransferSpinLock, MapTransferSpinLock;
+    LIST_ENTRY MapTransferList; } USBPORT_DEVICE_EXTENSION, *PUSBPORT_DEVICE_EXTENSION;
+typedef struct { PDEVICE_OBJECT FdoDevice; ULONG Flags; KSPIN_LOCK EndpointSpinLock; KIRQL EndpointOldIrql;
+    LIST_ENTRY PendingTransferList, TransferList, CancelList; struct { ULONG TransferType; } EndpointProperties; }
     USBPORT_ENDPOINT, *PUSBPORT_ENDPOINT;
-typedef struct { struct { int Status; } UrbHeader;
+typedef struct { LONG DeviceHandleLock; } USBPORT_DEVICE_HANDLE, *PUSBPORT_DEVICE_HANDLE;
+typedef struct { struct { int Status; PVOID UsbdDeviceHandle; } UrbHeader;
     struct { struct { PVOID Reserved8[1]; } hca; } UrbControlTransfer; } URB, *PURB;
 struct _IRP;
 typedef void (*PDRIVER_CANCEL)(PDEVICE_OBJECT, struct _IRP *);
 typedef struct _IRP { volatile int Cancel; KIRQL CancelIrql; volatile PDRIVER_CANCEL CancelRoutine;
     struct { int Status; } IoStatus; PURB Urb; } IRP, *PIRP;
 typedef struct { PIRP Irp; PURB Urb; PUSBPORT_ENDPOINT Endpoint; LIST_ENTRY TransferLink;
-    ULONG TimeOut; union { ULONGLONG QuadPart; } Time; } USBPORT_TRANSFER, *PUSBPORT_TRANSFER;
+    ULONG Flags, TimeOut; KSPIN_LOCK TransferSpinLock; LIST_ENTRY SplitTransfersList, SplitLink;
+    struct { ULONG TransferBufferLength, TransferFlags; } TransferParameters; PVOID TransferBufferMDL; union { ULONGLONG QuadPart; } Time; } USBPORT_TRANSFER, *PUSBPORT_TRANSFER;
 #define URB_FROM_IRP(irp) ((irp)->Urb)
 #define IoMarkIrpPending(irp) ((void)(irp))
 #define IoReleaseCancelSpinLock(irql) ((void)(irql))
@@ -108,8 +120,8 @@ typedef struct { PIRP Irp; PURB Urb; PUSBPORT_ENDPOINT Endpoint; LIST_ENTRY Tran
 #define ExInterlockedInsertTailList(h, e, l) (acquire(l), InsertTailList(h, e), release(l))
 
 static KSPIN_LOCK unlocked = { PTHREAD_MUTEX_INITIALIZER, 0 };
-static USBPORT_IRP_TABLE table;
-static USBPORT_DEVICE_EXTENSION ext = { .PendingIrpTable = &table };
+static USBPORT_IRP_TABLE table, active_table;
+static USBPORT_DEVICE_EXTENSION ext = { .PendingIrpTable = &table, .ActiveIrpTable = &active_table };
 static DEVICE_OBJECT fdo = { &ext };
 static USBPORT_RHDEVICE_EXTENSION rh = { { TRUE }, &fdo };
 static DEVICE_OBJECT pdo = { &rh };
@@ -117,7 +129,14 @@ static USBPORT_ENDPOINT endpoint = { .FdoDevice = &fdo };
 static IRP irp;
 static URB urb;
 static USBPORT_TRANSFER transfer;
+static USBPORT_DEVICE_HANDLE handle;
 static volatile int completed, signalled;
+static void check_unlink(PLIST_ENTRY e)
+{
+    assert(e->Blink && e->Flink);
+    for (PLIST_ENTRY entry = ext.MapTransferList.Flink; entry != &ext.MapTransferList; entry = entry->Flink)
+        assert(entry != e || ext.MapTransferSpinLock.owned);
+}
 
 static void USBPORT_CompleteTransferSafe(PUSBPORT_TRANSFER item, int status)
 {
@@ -126,6 +145,15 @@ static void USBPORT_CompleteTransferSafe(PUSBPORT_TRANSFER item, int status)
     __sync_fetch_and_add(&completed, 1);
 }
 static void USBPORT_SignalWorkerThread(PDEVICE_OBJECT device) { assert(device == &fdo); signalled++; }
+static void USBPORT_FlushCancelList(PUSBPORT_ENDPOINT item)
+{
+    assert(item->CancelList.Flink == &transfer.TransferLink && handle.DeviceHandleLock > 0);
+    InitializeListHead(&item->CancelList);
+    transfer.TransferLink.Flink = transfer.TransferLink.Blink = NULL;
+    memset(&active_table, 0, sizeof(active_table));
+    USBPORT_CompleteTransferSafe(&transfer, USBD_STATUS_CANCELED);
+}
+#define USBPORT_InvalidateEndpointHandler(f, e, t) assert(handle.DeviceHandleLock > 0)
 
 /* IoCancelIrp on another CPU. */
 static void *cancel(void *unused)
@@ -166,10 +194,19 @@ tests = r"""
 static void reset(void)
 {
     memset(&table, 0, sizeof(table));
+    memset(&active_table, 0, sizeof(active_table));
     memset(&irp, 0, sizeof(irp));
     memset(&transfer, 0, sizeof(transfer));
     ext.FlushPendingTransferSpinLock = endpoint.EndpointSpinLock = unlocked;
+    ext.FlushTransferSpinLock = ext.MapTransferSpinLock = unlocked;
+    InitializeListHead(&ext.MapTransferList);
     InitializeListHead(&endpoint.PendingTransferList);
+    InitializeListHead(&endpoint.TransferList);
+    InitializeListHead(&endpoint.CancelList);
+    endpoint.Flags = ENDPOINT_FLAG_DMA_TYPE;
+    handle.DeviceHandleLock = 1; /* the device itself, held until removal */
+    urb.UrbHeader.UsbdDeviceHandle = &handle;
+    transfer.TransferParameters.TransferBufferLength = 512;
     transfer.Irp = &irp;
     transfer.Urb = irp.Urb = &urb;
     transfer.Endpoint = &endpoint;
@@ -215,22 +252,67 @@ static void test_pending(void)
     check_cancelled();
 }
 
+/* What USBPORT_FlushPendingTransfers does with a DMA transfer. */
+static BOOLEAN activate(void)
+{
+    active_table.irp[3] = &irp;
+    irp.CancelRoutine = USBPORT_CancelActiveTransferIrp;
+    return USBPORT_QueueActiveUrbToEndpoint(&endpoint, &urb);
+}
+static void test_active(void)
+{
+    /* Waiting for its mapping: removal must not wait for a lost reference. */
+    reset();
+    assert(activate() && handle.DeviceHandleLock == 2);
+    assert(ext.MapTransferList.Flink == &transfer.TransferLink);
+    cancel(NULL);
+    assert(completed == 1 && handle.DeviceHandleLock == 1);
+    assert(IsListEmpty(&ext.MapTransferList) && IsListEmpty(&endpoint.TransferList));
+
+    /* No mapping needed: on the endpoint list and without a reference. */
+    reset();
+    endpoint.Flags = 0;
+    assert(!activate() && handle.DeviceHandleLock == 1);
+    cancel(NULL);
+    assert(completed == 1 && handle.DeviceHandleLock == 1 && IsListEmpty(&endpoint.TransferList));
+
+    /* Being mapped right now: only marked, the endpoint worker retires it. */
+    reset();
+    active_table.irp[3] = &irp;
+    irp.CancelRoutine = USBPORT_CancelActiveTransferIrp;
+    cancel(NULL);
+    assert(!completed && (transfer.Flags & TRANSFER_FLAG_CANCELED));
+
+    /* Failed before submission: the done list completes it, once. */
+    reset();
+    endpoint.Flags = 0;
+    activate();
+    transfer.Flags |= TRANSFER_FLAG_COMPLETED;
+    cancel(NULL);
+    assert(!completed && endpoint.TransferList.Flink == &transfer.TransferLink);
+}
+
 int main(void)
 {
     test_pending();
+    test_active();
     return 0;
 }
 """
 
+header = (args.root / "drivers/usb/usbport/usbport.h").read_text()
+defines = "".join(re.findall(r"(?m)^#define TRANSFER_FLAG_\w+ .*\n", header))
 functions = "\n".join(extract(name) for name in (
     "USBPORT_InsertIrpInTable", "USBPORT_RemoveIrpFromTable", "USBPORT_RemovePendingTransferIrp"))
 functions += extract("USBPORT_UnlinkPendingTransfer", optional=True)
+functions += extract("USBPORT_QueueMapTransfer", optional=True)
 functions += "\n".join(extract(name) for name in (
-    "USBPORT_CancelPendingTransferIrp", "USBPORT_QueuePendingUrbToEndpoint",
+    "USBPORT_FindIrpInTable", "USBPORT_FindActiveTransferIrp", "USBPORT_CancelActiveTransferIrp",
+    "USBPORT_QueueActiveUrbToEndpoint", "USBPORT_CancelPendingTransferIrp", "USBPORT_QueuePendingUrbToEndpoint",
     "USBPORT_QueuePendingTransferIrp"))
 
 with tempfile.TemporaryDirectory() as work:
     exe = str(Path(work) / "usbport-cancel")
     subprocess.run([args.cc, "-std=gnu99", "-g", "-Werror", "-pthread", "-x", "c", "-", "-o", exe],
-                   input=stubs + functions + tests, text=True, check=True)
+                   input=defines + stubs + functions + tests, text=True, check=True)
     subprocess.run([exe], check=True, cwd=work, timeout=60)
