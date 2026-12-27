@@ -515,16 +515,18 @@ Ps4Gfx7CheckResolvePixels(const volatile ULONG *Pixels, ULONG Pitch, ULONG Rows,
     return Ps4Gfx7CheckResolveRect(Pixels, Pitch, Rows, Width, Height, Expected, Guard, NULL, FirstBad);
 }
 
-/* Standalone GS, one output stream, with ring descriptors supplied by the caller. */
+/* Standalone GS with ring descriptors supplied by the caller. GsVertexDwords
+ * packs the vertex size of each output stream. */
 static __inline BOOLEAN
 Ps4Gfx7EmitGeometryState(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es, const PS4_GFX7_STAGE *Gs,
                         const PS4_GFX7_STAGE *CopyVs, ULONG EsItemDwords, ULONG GsVertexDwords,
                         ULONG MaxVerts, ULONG Instances, ULONG OutputPrim)
 {
-    ULONG CutMode;
+    const ULONG RingDwords = Ps4WddmGsRingDwords(GsVertexDwords);
+    ULONG CutMode, i, Offset = 0UL;
     if (!Ps4Gfx7StageAddressValid(Es) || !Ps4Gfx7StageAddressValid(Gs) ||
         !Ps4Gfx7StageAddressValid(CopyVs) || !EsItemDwords || EsItemDwords > 0x7FFFUL ||
-        !GsVertexDwords || !MaxVerts || MaxVerts > 1024UL || GsVertexDwords > 0x7FFFUL / MaxVerts ||
+        !RingDwords || !MaxVerts || MaxVerts > 1024UL || RingDwords > 0x7FFFUL / MaxVerts ||
         !Instances || Instances > 32UL || OutputPrim > 2UL)
         return FALSE;
     CutMode = MaxVerts <= 128UL ? 3UL : MaxVerts <= 256UL ? 2UL : MaxVerts <= 512UL ? 1UL : 0UL;
@@ -534,19 +536,19 @@ Ps4Gfx7EmitGeometryState(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es, const PS4
     /* CIK scenario G, off-chip; RadeonSI enables both write optimizations. */
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_GS_MODE, 3UL | (CutMode << 4) | (3UL << 19));
     Ps4IbSetContextRegSeq(Ib, 0xA298UL, 3UL); /* VGT_GSVS_RING_OFFSET_1..3 */
-    Ps4IbWrite(Ib, GsVertexDwords * MaxVerts);
-    Ps4IbWrite(Ib, GsVertexDwords * MaxVerts);
-    Ps4IbWrite(Ib, GsVertexDwords * MaxVerts);
+    for (i = 0UL; i < 3UL; ++i)
+    {
+        Offset += Ps4WddmGsStreamDwords(GsVertexDwords, i) * MaxVerts;
+        Ps4IbWrite(Ib, Offset);
+    }
     Ps4IbSetContextRegSeq(Ib, PS4_GFX7_REG_ESGS_RING_ITEMSIZE, 2UL);
     Ps4IbWrite(Ib, EsItemDwords);
-    Ps4IbWrite(Ib, GsVertexDwords * MaxVerts);
+    Ps4IbWrite(Ib, RingDwords * MaxVerts);
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_GS_OUT_PRIM_TYPE, OutputPrim);
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_GS_MAX_VERT_OUT, MaxVerts);
     Ps4IbSetContextRegSeq(Ib, PS4_GFX7_REG_GS_VERT_ITEMSIZE, 4UL);
-    Ps4IbWrite(Ib, GsVertexDwords);
-    Ps4IbWrite(Ib, 0UL);
-    Ps4IbWrite(Ib, 0UL);
-    Ps4IbWrite(Ib, 0UL);
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, Ps4WddmGsStreamDwords(GsVertexDwords, i));
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_GS_INSTANCE_CNT, (Instances << 2) | 1UL);
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_SHADER_STAGES_EN, (2UL << 3) | (1UL << 5) | (2UL << 6));
     return !Ib->Overflow;
@@ -619,7 +621,9 @@ Ps4Gfx7BuildGeometryGsRings(ULONG ShaderEngines, ULONG InputVertices,
     Ps4Gfx3dBuildBufDesc(GsBase, Out.GsVsBytes, TRUE, Out.GsVsRead);
     Ps4Gfx3dBuildBufDesc(GsBase, 64UL, TRUE, Out.GsVsWrite);
     Out.EsGsWrite[1] |= 1UL << 31;
-    Out.GsVsWrite[1] |= (1UL << 31) | (GsVertexDwords * MaxVerts * sizeof(ULONG) << 16);
+    /* The GS derives the descriptors of the other streams from stream 0. */
+    Out.GsVsWrite[1] |= (1UL << 31) |
+        (Ps4WddmGsStreamDwords(GsVertexDwords, 0UL) * MaxVerts * (ULONG)sizeof(ULONG) << 16);
     /* The writers use 4-byte elements and add the lane ID. ESGS swizzles 64, GSVS 16. */
     Out.EsGsWrite[3] |= (1UL << 19) | (3UL << 21) | (1UL << 23);
     Out.GsVsWrite[3] |= (1UL << 19) | (1UL << 21) | (1UL << 23);
@@ -637,7 +641,8 @@ Ps4Gfx7BuildPointGsRings(ULONG ShaderEngines, ULONG EsItemDwords, ULONG GsVertex
 }
 
 /* Caller owns the resident ring backing and the descriptor tables. GsTable is
- * required exactly when the GS declares user SGPRs for it. */
+ * required exactly when the GS declares user SGPRs for it, VsTable when the copy
+ * VS has stream output. */
 static __inline BOOLEAN
 Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                              const PS4_GFX7_STAGE *Gs, const PS4_GFX7_STAGE *CopyVs,
@@ -645,15 +650,17 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
                              ULONG GsVertexDwords, ULONG MaxVerts, ULONG Instances,
                              ULONG OutputPrim,
                              ULONGLONG RingBase, ULONGLONG RingBytes,
-                             ULONGLONG GsTable, PULONG EsRingDescriptor)
+                             ULONGLONG GsTable, ULONGLONG VsTable, PULONG EsRingDescriptor)
 {
     PS4_GFX7_POINT_GS_RINGS Rings;
     ULONG i;
     BOOLEAN UsesTable = ((Gs->Rsrc2 >> 1) & 0x1FUL) == PS4_3D_GS_TABLE_USER_SGPRS;
+    BOOLEAN StreamOutput = Ps4WddmGsCopyVsStreamOutput(CopyVs->Rsrc2) == 1;
 
     if (!Ps4Gfx7StageAddressValid(Es) || !Ps4Gfx7StageAddressValid(Gs) ||
         !Ps4Gfx7StageAddressValid(CopyVs) || !EsRingDescriptor ||
         UsesTable != (GsTable != 0ULL) || (GsTable & 15ULL) != 0ULL ||
+        (StreamOutput && (!VsTable || (VsTable & 15ULL) != 0ULL)) ||
         !Ps4Gfx7BuildGeometryGsRings(2UL, InputVertices, EsItemDwords,
                                      GsVertexDwords, MaxVerts, RingBase,
                                      RingBytes, &Rings) ||
@@ -673,9 +680,15 @@ Ps4Gfx7EmitGeometryGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
         Ps4IbWrite(Ib, (ULONG)GsTable);
         Ps4IbWrite(Ib, (ULONG)(GsTable >> 32));
     }
-    Ps4IbSetShRegSeq(Ib, 0x2C4CUL, 4UL, FALSE); /* Copy VS s[0:3] GSVS read. */
+    /* Copy VS s[0:3] GSVS read; s[4:5] stream-output descriptor table. */
+    Ps4IbSetShRegSeq(Ib, 0x2C4CUL, StreamOutput ? 6UL : 4UL, FALSE);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Rings.GsVsRead[i]);
+    if (StreamOutput)
+    {
+        Ps4IbWrite(Ib, (ULONG)VsTable);
+        Ps4IbWrite(Ib, (ULONG)(VsTable >> 32));
+    }
     if (Ib->Overflow)
         return FALSE;
 
@@ -694,7 +707,7 @@ Ps4Gfx7EmitPointGsPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Es,
 {
     return Ps4Gfx7EmitGeometryGsPipeline(
         Ib, Es, Gs, CopyVs, 1UL, EsItemDwords, GsVertexDwords, MaxVerts,
-        1UL, OutputPrim, RingBase, RingBytes, 0ULL, EsRingDescriptor);
+        1UL, OutputPrim, RingBase, RingBytes, 0ULL, 0ULL, EsRingDescriptor);
 }
 
 typedef struct _PS4_GFX7_SO_BUFFER
@@ -837,12 +850,13 @@ Ps4Gfx7EmitDrawAuto(PPS4_IB_BUILDER Ib, ULONGLONG CounterMc, ULONG OffsetBytes, 
 
 static __inline BOOLEAN
 Ps4Gfx7EmitStreamOutputBegin(PPS4_IB_BUILDER Ib, const PS4_GFX7_SO_BUFFER Buffers[4],
-                             const ULONG StartDwords[4], const ULONGLONG RestoreMc[4])
+                             const ULONG StartDwords[4], const ULONGLONG RestoreMc[4],
+                             ULONG RasterMask)
 {
     ULONG i;
     if (!Buffers || !StartDwords || !RestoreMc ||
         !Ps4Gfx7EmitStreamOutputSync(Ib) ||
-        !Ps4Gfx7EmitStreamOutputState(Ib, Buffers, 0UL))
+        !Ps4Gfx7EmitStreamOutputState(Ib, Buffers, RasterMask))
         return FALSE;
     for (i = 0; i < 4UL; ++i)
         if (Buffers[i].SizeDwords &&
@@ -900,7 +914,7 @@ Ps4Gfx7EmitVsSoSlotsDraw(PPS4_IB_BUILDER Ib, ULONG Count,
             return FALSE;
     }
     if (!Active ||
-            !Ps4Gfx7EmitStreamOutputBegin(Ib, Buffers, StartDwords, RestoreMc))
+            !Ps4Gfx7EmitStreamOutputBegin(Ib, Buffers, StartDwords, RestoreMc, 0UL))
             return FALSE;
 
     Ps4IbWrite(Ib, PM4_PACKET3(0x2DUL, 1UL));
