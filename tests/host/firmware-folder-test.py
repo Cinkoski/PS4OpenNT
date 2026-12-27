@@ -14,6 +14,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = ROOT / "boot/uefi/bundle"
+sys.path.insert(0, str(ROOT / "tools"))
+import ps4image  # noqa: E402
+
 README = BUNDLE / "FW-README.txt"
 NAME = r"[A-Za-z0-9_]+\.bin"
 # The pin exists, but no code loads this file yet.
@@ -66,6 +69,8 @@ makefile_names = set(re.findall(NAME, "".join(
     re.findall(r"^(?:MT7668|AMDGPU)_BIN := .*$", makefile, re.M))))
 assert readme_names == driver_names(), readme_names ^ driver_names()
 assert makefile_names == driver_names(), makefile_names ^ driver_names()
+image_names = {name for _, _, names in ps4image.FIRMWARE for name in names}
+assert image_names == driver_names(), image_names ^ driver_names()
 
 with tempfile.TemporaryDirectory() as directory:
     base = Path(directory)

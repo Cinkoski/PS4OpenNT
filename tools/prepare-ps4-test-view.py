@@ -89,6 +89,7 @@ def main() -> int:
         "firmware-folder-test.py",
         "regf-test.py",
         "diskimage-test.py",
+        "ps4image-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
     replace_with_link(

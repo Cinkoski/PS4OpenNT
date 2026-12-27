@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Write the newc cpio archives and the MBR disk image of the PS4 USB install.
+"""Write the newc cpio archives and the disk image parts of the PS4 USB install.
 
 They replace `cpio` and LiberNT's `mkdiskimg`, which the Windows image build
 cannot use: there is no cpio there, and mkdiskimg keeps sizes in a 32-bit long.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import struct
+from collections.abc import Iterable
 from pathlib import Path
 
 SECTOR = 512
@@ -47,6 +48,13 @@ def cpio_archive(files: dict[str, Path]) -> bytes:
     add("TRAILER!!!", 0, 0, 1, b"")
     archive.extend(bytes(-len(archive) % SECTOR))
     return bytes(archive)
+
+
+def ntfs_partition_mb(sizes: Iterable[int], directories: int, free_mb: int) -> int:
+    """Return the partition size for files of these sizes and 4 KiB clusters."""
+    cluster = 4096
+    used = sum(-(-size // cluster) * cluster + 1024 for size in sizes)
+    return (used + directories * 8192) // (1024 * 1024) + 64 + free_mb
 
 
 def _chs(lba: int) -> bytes:

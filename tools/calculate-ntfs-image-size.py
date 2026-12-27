@@ -8,6 +8,8 @@ import argparse
 import os
 from pathlib import Path
 
+from diskimage import ntfs_partition_mb
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -20,10 +22,9 @@ def main() -> int:
     if not stage.is_dir():
         parser.error(f"staging directory is not a directory: {stage}")
 
-    cluster = 8 * 512
     entries: list[tuple[str, str]] = []
     dirs: set[str] = set()
-    total_bytes = 0
+    sizes: list[int] = []
 
     for root, subdirs, files in os.walk(stage):
         subdirs.sort()
@@ -36,8 +37,7 @@ def main() -> int:
         for name in files:
             full = os.path.join(root, name)
             rel = name if rel_root == "." else f"{rel_root}/{name}"
-            size = os.path.getsize(full)
-            total_bytes += ((size + cluster - 1) // cluster) * cluster + 1024
+            sizes.append(os.path.getsize(full))
             entries.append((rel, full))
 
     args.filelist.parent.mkdir(parents=True, exist_ok=True)
@@ -45,12 +45,7 @@ def main() -> int:
         for rel, source in entries:
             output.write(f"{rel}={source}\n")
 
-    partition_mb = (
-        (total_bytes + len(dirs) * 8192) // (1024 * 1024)
-        + 64
-        + args.free_mb
-    )
-    print(partition_mb)
+    print(ntfs_partition_mb(sizes, len(dirs), args.free_mb))
     return 0
 
 
