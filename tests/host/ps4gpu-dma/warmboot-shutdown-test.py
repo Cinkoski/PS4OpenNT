@@ -16,6 +16,7 @@ restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
 sleep = (args.root / "ntos/po/sleep.c").read_text()
 power = (args.root / "ntos/po/posystem.c").read_text()
 volumes = (args.root / "ntos/po/povolumes.c").read_text()
+adapter = (args.root / "drivers/directx/dxgkrnl/adapter.c").read_text()
 ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
 
 pin_restart = re.search(
@@ -840,5 +841,142 @@ with tempfile.TemporaryDirectory() as directory:
     binary = path.with_suffix("")
     path.write_text(volume_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+quiesce_timed = re.search(
+    r"^#define DXGKP_PS4_WARM_QUIESCE_TIMEOUT_MS.*?"
+    r"^DxgkpQuiescePs4WarmDmaTimed\(.*?^\}", adapter, re.M | re.S
+)
+if not quiesce_timed:
+    raise RuntimeError("Could not extract the timed GPU drain")
+
+quiesce_fixture = r"""
+#include <assert.h>
+#include <stdlib.h>
+
+typedef int LONG, NTSTATUS;
+typedef void VOID, *PVOID, *HANDLE;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef struct { int Signaled; } KEVENT;
+typedef struct { int Unused; } OBJECT_ATTRIBUTES;
+typedef long long LONGLONG;
+typedef struct { int RemoveRundownRef; LONG WarmRestartStopping; } DXGKRNL_ADAPTER, *PDXGKRNL_ADAPTER;
+
+#define FALSE 0
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 0x102
+#define STATUS_UNSUCCESSFUL (-1)
+#define STATUS_INSUFFICIENT_RESOURCES (-2)
+#define STATUS_DEVICE_NOT_READY (-3)
+#define STATUS_IO_TIMEOUT (-6)
+#define NT_SUCCESS(status) ((status) >= 0)
+#define NTAPI
+#define _In_
+#define PAGED_CODE() ((void)0)
+#define TAG_DXGK_ADAPTER 0
+#define NonPagedPool 0
+#define NotificationEvent 0
+#define IO_NO_INCREMENT 0
+#define Executive 0
+#define KernelMode 0
+#define THREAD_ALL_ACCESS 0
+#define OBJ_KERNEL_HANDLE 0
+#define DXGKRNL_ERR(...) ((void)0)
+#define InitializeObjectAttributes(a, n, f, r, s) ((a)->Unused = 0)
+
+enum { InTime, Late, NeverBegun } Mode;
+static int Allocations, FailAllocation, FailThread;
+static NTSTATUS DrainStatus;
+static VOID (*ThreadStart)(PVOID);
+static PVOID ThreadContext;
+
+static PVOID ExAllocatePoolWithTag(int type, size_t size, int tag)
+{
+    (void)type, (void)tag;
+    if (FailAllocation)
+        return NULL;
+    Allocations++;
+    return malloc(size);
+}
+static VOID ExFreePoolWithTag(PVOID block, int tag) { (void)tag; Allocations--; free(block); }
+static LONG InterlockedDecrement(LONG *value) { return --*value; }
+static LONG InterlockedExchange(LONG *value, LONG next) { LONG old = *value; *value = next; return old; }
+static VOID ExReleaseRundownProtection(int *ref) { assert(*ref == 1); --*ref; }
+static VOID KeSetSystemAffinityThreadEx(int affinity) { assert(affinity == 1); }
+static VOID KeInitializeEvent(KEVENT *event, int type, int state) { (void)type; event->Signaled = state; }
+static VOID KeSetEvent(KEVENT *event, int increment, int wait) { (void)increment, (void)wait; event->Signaled = 1; }
+static VOID PsTerminateSystemThread(NTSTATUS status) { (void)status; }
+static VOID ZwClose(HANDLE handle) { (void)handle; }
+static NTSTATUS PsCreateSystemThread(HANDLE *thread, int access, OBJECT_ATTRIBUTES *attributes,
+                                     HANDLE process, PVOID client, VOID (*start)(PVOID), PVOID context)
+{
+    (void)access, (void)attributes, (void)process, (void)client;
+    *thread = NULL;
+    if (FailThread)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ThreadStart = start;
+    ThreadContext = context;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS KeWaitForSingleObject(KEVENT *event, int reason, int mode, int alertable, LARGE_INTEGER *timeout)
+{
+    (void)reason, (void)mode, (void)alertable;
+    assert(timeout && timeout->QuadPart < 0);
+    if (Mode != InTime)
+        return STATUS_TIMEOUT;
+    ThreadStart(ThreadContext);
+    assert(event->Signaled);
+    return STATUS_SUCCESS;
+}
+static NTSTATUS DxgkpQuiescePs4WarmDma(PDXGKRNL_ADAPTER adapter)
+{
+    if (adapter->WarmRestartStopping && Mode == NeverBegun)
+        return STATUS_DEVICE_NOT_READY;
+    adapter->WarmRestartStopping = 1;
+    return DrainStatus;
+}
+
+""" + quiesce_timed.group() + r"""
+
+int main(void)
+{
+    DXGKRNL_ADAPTER Adapter = {1, 0};
+
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_SUCCESS);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+
+    DrainStatus = -9;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == -9);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+
+    /* The late thread keeps its context and the adapter until it is done with them. */
+    for (Mode = Late; Mode <= NeverBegun; Mode++)
+    {
+        Adapter = (DXGKRNL_ADAPTER){1, 0};
+        assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_IO_TIMEOUT);
+        assert(Adapter.WarmRestartStopping && Adapter.RemoveRundownRef && Allocations == 1);
+        ThreadStart(ThreadContext);
+        assert(!Adapter.RemoveRundownRef && !Allocations);
+    }
+
+    FailThread = 1;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_INSUFFICIENT_RESOURCES);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+    FailAllocation = 1;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_INSUFFICIENT_RESOURCES);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "warm-gpu-drain.c"
+    binary = path.with_suffix("")
+    path.write_text(quiesce_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

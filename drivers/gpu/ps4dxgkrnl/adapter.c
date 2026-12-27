@@ -16747,6 +16747,98 @@ DxgkpQuiescePs4WarmDma(_In_ PDXGKRNL_ADAPTER Adapter)
     return Status;
 }
 
+/* Longer than a TDR recovery that was already running, which the drain has to let finish. */
+#define DXGKP_PS4_WARM_QUIESCE_TIMEOUT_MS 15000
+
+typedef struct _DXGKP_PS4_WARM_QUIESCE
+{
+    PDXGKRNL_ADAPTER Adapter;
+    KEVENT           DoneEvent;
+    LONG             References;
+    NTSTATUS         Status;
+} DXGKP_PS4_WARM_QUIESCE, *PDXGKP_PS4_WARM_QUIESCE;
+
+static VOID
+DxgkpReleasePs4WarmQuiesce(_In_ PDXGKP_PS4_WARM_QUIESCE Work)
+{
+    if (InterlockedDecrement(&Work->References) == 0)
+        ExFreePoolWithTag(Work, TAG_DXGK_ADAPTER);
+}
+
+static VOID
+NTAPI
+DxgkpPs4WarmQuiesceThread(_In_ PVOID Context)
+{
+    PDXGKP_PS4_WARM_QUIESCE Work = (PDXGKP_PS4_WARM_QUIESCE)Context;
+
+    /* The shutdown thread is on the BSP, and the quiesce runs where it did. */
+    KeSetSystemAffinityThreadEx(1);
+    Work->Status = DxgkpQuiescePs4WarmDma(Work->Adapter);
+    ExReleaseRundownProtection(&Work->Adapter->RemoveRundownRef);
+    KeSetEvent(&Work->DoneEvent, IO_NO_INCREMENT, FALSE);
+    DxgkpReleasePs4WarmQuiesce(Work);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/*
+ * DxgkpQuiescePs4WarmDmaTimed
+ *
+ * The drain waits for submitters, the TDR worker and miniport calls, and a hung
+ * GPU can keep any of them from finishing. Shutdown still has volumes to flush, so
+ * the drain has a thread of its own: it owns every lock it takes and is left alone
+ * when it is late, and nothing is abandoned halfway. The system is going down and
+ * admission never reopens after that.
+ *
+ * Consumes the caller's RemoveRundownRef protection.
+ */
+static NTSTATUS
+DxgkpQuiescePs4WarmDmaTimed(_In_ PDXGKRNL_ADAPTER Adapter)
+{
+    PDXGKP_PS4_WARM_QUIESCE Work;
+    OBJECT_ATTRIBUTES Attributes;
+    LARGE_INTEGER Timeout;
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    Work = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Work), TAG_DXGK_ADAPTER);
+    if (Work == NULL)
+    {
+        ExReleaseRundownProtection(&Adapter->RemoveRundownRef);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Work->Adapter = Adapter;
+    Work->References = 2;
+    Work->Status = STATUS_UNSUCCESSFUL;
+    KeInitializeEvent(&Work->DoneEvent, NotificationEvent, FALSE);
+
+    InitializeObjectAttributes(&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, &Attributes, NULL, NULL,
+                                  DxgkpPs4WarmQuiesceThread, Work);
+    if (!NT_SUCCESS(Status))
+    {
+        ExReleaseRundownProtection(&Adapter->RemoveRundownRef);
+        ExFreePoolWithTag(Work, TAG_DXGK_ADAPTER);
+        return Status;
+    }
+    ZwClose(Thread);
+
+    Timeout.QuadPart = -(LONGLONG)DXGKP_PS4_WARM_QUIESCE_TIMEOUT_MS * 10000;
+    Status = KeWaitForSingleObject(&Work->DoneEvent, Executive, KernelMode, FALSE, &Timeout);
+    if (Status == STATUS_TIMEOUT)
+    {
+        /* Stops a drain that has not begun, and keeps the power IRPs away from its locks. */
+        InterlockedExchange(&Adapter->WarmRestartStopping, 1);
+        DXGKRNL_ERR("PS4 warm restart: GPU drain not finished after %u ms\n",
+                    DXGKP_PS4_WARM_QUIESCE_TIMEOUT_MS);
+        Status = STATUS_IO_TIMEOUT;
+    }
+    else
+        Status = Work->Status;
+    DxgkpReleasePs4WarmQuiesce(Work);
+    return Status;
+}
+
 NTSTATUS
 DxgkpPs4WarmDma(_In_ BOOLEAN Quiesce)
 {
@@ -16792,8 +16884,9 @@ DxgkpPs4WarmDma(_In_ BOOLEAN Quiesce)
     if (Selected != NULL)
     {
         if (Status == STATUS_SUCCESS && Quiesce)
-            Status = DxgkpQuiescePs4WarmDma(Selected);
-        ExReleaseRundownProtection(&Selected->RemoveRundownRef);
+            Status = DxgkpQuiescePs4WarmDmaTimed(Selected);
+        else
+            ExReleaseRundownProtection(&Selected->RemoveRundownRef);
     }
     return Status;
 }
@@ -18117,7 +18210,10 @@ DxgkpChildApplyDevicePower(
     if (NewState == Child->DevicePowerState)
         return;
 
+    /* A warm restart keeps admission closed for good, and a late drain may never
+     * give the exclusive mutex back: record the state without waiting for it. */
     if (Adapter != NULL &&
+        InterlockedCompareExchange(&Adapter->WarmRestartStopping, 0, 0) == 0 &&
         InterlockedCompareExchange(&Adapter->RemoveRundownStarted, 0, 0) == 0 &&
         ExAcquireRundownProtection(&Adapter->RemoveRundownRef))
     {
@@ -18417,6 +18513,13 @@ DxgkpMiniportPowerDispatch(
         BOOLEAN PoweringDown;
         BOOLEAN PoweringUp;
 
+        /* Tested again below; here because a late warm drain may hold Level3 for good. */
+        if (InterlockedCompareExchange(&Adapter->WarmRestartStopping, 0, 0) != 0)
+        {
+            PoStartNextPowerIrp(Irp);
+            Status = STATUS_DEVICE_NOT_READY;
+            goto CompletePowerIrp;
+        }
         DxgkAcquireLevel3Transition(Adapter);
         Level3TransitionHeld = TRUE;
         if (InterlockedCompareExchange(&Adapter->WarmRestartStopping, 0, 0) != 0)
