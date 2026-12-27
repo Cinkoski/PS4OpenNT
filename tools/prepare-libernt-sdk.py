@@ -18,7 +18,7 @@ PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
     encoding="ascii"
 ).strip()
 
-# The SDK needs none of the optional source feeds or prebuilt payloads.
+# The SDK builds none of the optional source feeds or prebuilt payloads.
 SDK_CONFIGURE_OPTIONS = (
     "--no-feeds-update",
     "-DENABLE_FFMPEG=OFF",
@@ -253,6 +253,8 @@ def main() -> int:
         if not cache_valid:
             if build.exists():
                 shutil.rmtree(build)
+            # Configure requires the Vulkan headers of this feed.
+            run(["./scripts/feeds", "update", "mesa"], cwd=source)
             run(
                 ["./configure.sh", "-a", arch, "--release", *SDK_CONFIGURE_OPTIONS],
                 cwd=source,
