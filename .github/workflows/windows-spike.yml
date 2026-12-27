@@ -102,6 +102,16 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+      - name: Upload the PS4 image
+        if: ${{ !cancelled() && matrix.id == 'image' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LiberNT-ps4-image-windows
+          overwrite: true
+          path: D:\a\PS4OpenNT\PS4OpenNT-image\out\images
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload the ISO
         if: ${{ !cancelled() && matrix.id == 'system' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

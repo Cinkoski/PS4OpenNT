@@ -1,0 +1,1103 @@
+diff --git a/boot/uefi/build_stub.py b/boot/uefi/build_stub.py
+index 7e17436..098097f 100644
+--- a/boot/uefi/build_stub.py
++++ b/boot/uefi/build_stub.py
+@@ -11,6 +11,7 @@ from __future__ import annotations
+ 
+ import argparse
+ import os
++import shutil
+ import struct
+ import subprocess
+ import sys
+@@ -95,6 +96,9 @@ def check_bzimage(image: bytes, elf: bytes) -> None:
+ 
+ def build(out: Path, cc: str, ld: str, objcopy: str, jobs: int) -> Path:
+     out = out.resolve()
++    if os.name == "nt":
++        # Windows adds .exe only to a name without a dot, which ld.lld has.
++        cc, ld, objcopy = (shutil.which(name) or name for name in (cc, ld, objcopy))
+     units = sources()
+     for _, name, _ in units:
+         (out / "obj" / name).parent.mkdir(parents=True, exist_ok=True)
+diff --git a/tests/host/build-tools-test.py b/tests/host/build-tools-test.py
+index 11be8e4..fb34dac 100755
+--- a/tests/host/build-tools-test.py
++++ b/tests/host/build-tools-test.py
+@@ -273,8 +273,8 @@ assert "tools/prepare-libernt-residual.py" in build_script
+ residual_script = (
+     ROOT / "tools/prepare-libernt-residual.py"
+ ).read_text(encoding="utf-8")
+-assert "out/libernt-{PIN}" in residual_script
+-assert "residual/LiberNT" in residual_script
++assert "hostenv.default_work_dir(ROOT, PIN)" in residual_script
++assert "hostenv.residual_tree(work)" in residual_script
+ 
+ component_script = (
+     ROOT / "tools/build-ps4-components.py"
+diff --git a/tests/host/hostenv-test.py b/tests/host/hostenv-test.py
+index 5778057..cd06744 100644
+--- a/tests/host/hostenv-test.py
++++ b/tests/host/hostenv-test.py
+@@ -6,6 +6,7 @@ from __future__ import annotations
+ 
+ import os
+ from pathlib import Path
++import subprocess
+ import sys
+ import tempfile
+ import unittest
+@@ -47,6 +48,7 @@ class HostEnvTest(unittest.TestCase):
+             self.assertEqual(dict(os.environ), before)
+             self.assertEqual(hostenv.default_work_dir(Path("/r"), "0123456789"),
+                              Path("/r/out/libernt-0123456789"))
++            self.assertEqual(hostenv.residual_tree(Path("/w")), Path("/w/residual/LiberNT"))
+ 
+     def test_finds_the_newest_complete_rosbe(self):
+         packages = self.root / "RosBE/pkgs"
+@@ -83,6 +85,46 @@ class HostEnvTest(unittest.TestCase):
+             hostenv.activate(self.root)
+             self.assertEqual(dict(os.environ), first)
+ 
++    def test_removes_read_only_files(self):
++        folder = self.root / "clone/objects"
++        folder.mkdir(parents=True)
++        (folder / "pack").touch()
++        (folder / "pack").chmod(0o400)
++        hostenv.remove_tree(folder.parent)
++        self.assertFalse(folder.parent.exists())
++
++    def test_mirrors_llvm(self):
++        rosbe = make_rosbe(self.root / "RosBE")
++        for name in hostenv.LLVM_TOOLS:
++            (rosbe / f"llvm/bin/{name}.exe").write_text(name)
++        (rosbe / "llvm/lib/clang").mkdir(parents=True)
++        (rosbe / "llvm/LICENSE.TXT").touch()
++        run = subprocess.run
++
++        def junction(command, **options):
++            if os.name == "nt":
++                return run(command, **options)
++            self.assertEqual(command[3:5], ["mklink", "/J"])
++            os.symlink(command[6], command[5])
++
++        with self.environment(ROSBE_ROOT=str(rosbe), COMSPEC=os.environ.get("COMSPEC", ""),
++                              PATH=os.environ["PATH"]), \
++                mock.patch.object(hostenv.subprocess, "run", side_effect=junction) as calls:
++            mirror = hostenv.mirror_llvm(self.root / "work")
++            self.assertEqual((mirror / "bin/ld.lld").read_text(), "ld.lld")
++            self.assertEqual((mirror / "bin/clang++.exe").read_text(), "clang++")
++            self.assertTrue((mirror / "lib/clang").is_dir())
++            self.assertFalse((rosbe / "llvm/bin/clang").exists())
++            # An update of RosBE replaces its files.
++            (rosbe / "llvm/bin/clang.exe").unlink()
++            (rosbe / "llvm/bin/clang.exe").write_text("a newer one")
++            hostenv.mirror_llvm(self.root / "work")
++            self.assertEqual((mirror / "bin/clang").read_text(), "a newer one")
++            self.assertEqual(calls.call_count, 1)
++            # Removing the build folder leaves RosBE alone.
++            hostenv.remove_tree(self.root / "work")
++            self.assertTrue((rosbe / "llvm/lib/clang").is_dir())
++
+     def test_reports_problems(self):
+         rosbe = make_rosbe(self.root / "with space")
+         with self.environment(ROSBE_ROOT=str(rosbe)):
+diff --git a/tests/host/ntfsimg-windows-test.py b/tests/host/ntfsimg-windows-test.py
+new file mode 100644
+index 0000000..b4a85db
+--- /dev/null
++++ b/tests/host/ntfsimg-windows-test.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Check that a build of tools/ntfsimg-windows stores and returns files correctly.
++
++Usage: ntfsimg-windows-test.py <ntfsimg.exe>, or with Wine in front of the program.
++The volume of the second test is over 4 GiB, so this needs about 10 GB for a while.
++"""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++COMMAND: list[str] = []
++SECTORS_PER_MIB = 2048
++
++
++class NtfsImgTest(unittest.TestCase):
++    def setUp(self):
++        directory = tempfile.TemporaryDirectory()
++        self.addCleanup(directory.cleanup)
++        self.root = Path(directory.name)
++        self.image = self.root / "volume.ntfs"
++
++    def tool(self, *arguments: object) -> bytes:
++        done = subprocess.run([*COMMAND, *map(str, arguments)], capture_output=True)
++        self.assertEqual(done.returncode, 0, (arguments, done.stdout[-500:], done.stderr[-500:]))
++        return done.stdout
++
++    def check(self, size_mb: int, files: dict[str, bytes], samples: list[str]) -> None:
++        listing = self.root / "files.lst"
++        with listing.open("w", encoding="utf-8", newline="\n") as stream:
++            for name, data in files.items():
++                path = self.root / "source" / name
++                path.parent.mkdir(parents=True, exist_ok=True)
++                path.write_bytes(data)
++                stream.write(f"{name}={path}\n")
++        self.tool("--format", self.image, size_mb * SECTORS_PER_MIB, 133120, 8, "LiberNT")
++        self.tool("--addfiles", self.image, listing)
++        self.tool("--check", self.image)
++        self.assertEqual(self.image.stat().st_size, size_mb << 20)
++        for name in samples:
++            # Not assertEqual, which would print the contents.
++            self.assertTrue(self.tool("--cat", self.image, name) == files[name], name)
++
++    def test_small_files(self):
++        files = {
++            "Windows/empty.txt": b"",
++            "Windows/System32/one.bin": b"x" * 5,
++            # A text mode would change the line end and stop at Ctrl-Z.
++            "Windows/System32/drivers/etc/hosts": b"127.0.0.1\r\nlocal\n\x1a after\n",
++            "Users/random.bin": os.urandom(3 * 1024 * 1024 + 17),
++            "Users/Zażółć gęślą.txt": b"name outside of ASCII",
++            "Windows/" + "/".join(["a folder with a long name"] * 11) + "/deep.txt": b"deep",
++        }
++        files |= {f"many/file-{index:04}.txt": f"{index}\n".encode() * index
++                  for index in range(400)}
++        self.check(256, files, [*files][:10] + [*files][-5:])
++
++    def test_volume_over_4_gib(self):
++        block = os.urandom(1024 * 1024)
++        files = {f"big/{index}.bin": bytes([index]) + block * 700 for index in range(7)}
++        self.check(6 * 1024, files, ["big/0.bin", "big/5.bin", "big/6.bin"])
++
++
++if __name__ == "__main__":
++    if len(sys.argv) < 2:
++        raise SystemExit(__doc__)
++    COMMAND, sys.argv[1:] = sys.argv[1:], []
++    unittest.main(verbosity=2)
+diff --git a/tests/host/ps4image-test.py b/tests/host/ps4image-test.py
+index 492b012..2ce38c9 100755
+--- a/tests/host/ps4image-test.py
++++ b/tests/host/ps4image-test.py
+@@ -121,6 +121,43 @@ class CompareTest(unittest.TestCase):
+                                (original.replace(b"000081A4", b"000081ED"), "modes")):
+             self.assertIn(problem, compare.compare_archives(original, other, False))
+ 
++    def test_separate_builds(self) -> None:
++        def program(machine: int = 0x8664, exports: tuple[str, ...] = ("One", "Two"),
++                    library: str = "ntdll.dll", code: bytes = b"code") -> bytes:
++            """A program of one section, mapped at 0x1000 and stored at 0x200."""
++            texts = b""
++            places = []
++            for text in (*exports, library):
++                places.append(0x1200 + len(texts))
++                texts += text.encode() + b"\0"
++            table = struct.pack("<20xIIIII", len(exports), len(exports), 0, 0x1100, 0)
++            section = (table.ljust(0x80, b"\0")
++                       + struct.pack("<12xI24x", places[-1]).ljust(0x80, b"\0")
++                       + struct.pack(f"<{len(exports)}I", *places[:-1]).ljust(0x100, b"\0")
++                       + texts).ljust(0x400, b"\0") + code
++            optional = (struct.pack("<H66xH", 0x20B, 1).ljust(108, b"\0")
++                        + struct.pack("<I4I", 16, 0x1000, 40, 0x1080, 40)).ljust(240, b"\0")
++            return (b"MZ".ljust(60, b"\0") + struct.pack("<I4sHH12xHH", 64, b"PE\0\0", machine,
++                                                          1, len(optional), 0) + optional
++                    + struct.pack("<8sIIII16x", b".all", len(section), 0x1000, len(section),
++                                  0x200)).ljust(0x200, b"\0") + section
++
++        interface = compare.pe_interface(program())
++        self.assertEqual((interface["exported names"], interface["imported DLLs"]),
++                         (["One", "Two"], ["ntdll.dll"]))
++        self.assertIsNone(compare.pe_interface(b"MZ, but only text"))
++        self.assertIsNone(compare.pe_interface(b""))
++        self.assertIsNone(compare.compare_builds(program(), program(code=b"other"), False)[0])
++        for other, problem in ((program(machine=0x14C), "another machine"),
++                               (program(exports=("One", "Too")), "Two.*Too"),
++                               (program(library="hal.dll"), "imported DLLs"),
++                               (b"text", "other content")):
++            self.assertRegex(compare.compare_builds(program(), other, False)[0], problem)
++        original = self.archive(bcd(), program())
++        rebuilt = self.archive(bcd(), program(code=b"longer code"))
++        self.assertIsNone(compare.compare_archives(original, rebuilt, False, True))
++        self.assertIn("other content", compare.compare_archives(original, rebuilt, False))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/host/ps4nt-test.py b/tests/host/ps4nt-test.py
+index 13eb36f..7549cd3 100644
+--- a/tests/host/ps4nt-test.py
++++ b/tests/host/ps4nt-test.py
+@@ -462,10 +462,30 @@ class WindowsTest(unittest.TestCase):
+                     REAL_VOLUME_EXTENTS("volume")
+ 
+     def test_other_commands_need_linux(self):
+-        for command in (["build-system", "all"], ["deploy-system", "all", "--disk", "2"]):
++        for command in (["deploy-drivers", "all", "--target", "2"],
++                        ["deploy-system", "all", "--disk", "2"]):
+             with self.assertRaisesRegex(ps4nt.Error, "use Linux"):
+                 ps4nt.main(command)
+ 
++    def test_system_builds(self):
++        def run(work):
++            with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())) as output:
++                ps4nt.main(["build-system", "all", "--dry-run", "--work-dir", work])
++                output.seek(0)
++                return output.read()
++
++        for name, value in (("ROOT", Path("/src")), ("COMPONENTS", ps4nt.COMPONENTS)):
++            self.enterContext(mock.patch.object(ps4nt, name, value))
++        with mock.patch.object(ps4nt.hostenv, "WINDOWS", True):
++            output = run("/w")
++        self.assertIn("prepare-libernt-residual.py", output)
++        self.assertIn("+ configure LiberNT: -DMESA", output)
++        self.assertIn("liberntiso", output)
++        with self.assertRaisesRegex(ps4nt.Error, "too long a path"):
++            run("/" + "w" * 40)
++        with self.assertRaisesRegex(ps4nt.Error, "English name"):
++            run("/w/Łukasz")
++
+     def test_doctor_and_driver_builds(self):
+         with tempfile.TemporaryDirectory() as directory, \
+                 mock.patch.object(ps4nt.hostenv, "find_rosbe", return_value=Path("RosBE")), \
+diff --git a/tests/tools/compare-images.py b/tests/tools/compare-images.py
+index 7868f1b..a8993e9 100755
+--- a/tests/tools/compare-images.py
++++ b/tests/tools/compare-images.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ # SPDX-License-Identifier: GPL-3.0-or-later
+-"""Compare the contents of two PS4 disk images made from the same LiberNT build.
++"""Compare the contents of two PS4 disk images.
+ 
+ Everything a boot can see must match: the MBR, the boot sectors, and for each file
+ its name, short name, attributes, streams and security descriptor. Accepted are:
+@@ -9,6 +9,15 @@ its name, short name, attributes, streams and security descriptor. Accepted are:
+   - registry hives (BCD, SYSTEM) with other bytes but the same keys and values
+   - an NTFS partition that is 1 MiB larger or smaller because of the hive sizes
+ 
++That is for images made from the same LiberNT build. --separate-builds is for builds
++of the same sources on two hosts, whose compiled files never have the same bytes. It
++also accepts:
++
++  - programs with other bytes but the same machine, subsystem, exports and imported DLLs
++  - a bzImage with other bytes
++  - every registry hive with the same keys and values, not only the two above
++  - an NTFS partition of another size
++
+ The images are read without LiberNT's tools, so a fault in those also shows here.
+ Damaged filesystem structures are not looked for; ntfsimg --check does that.
+ """
+@@ -367,6 +376,69 @@ def compare_hives(first: bytes, second: bytes, hivex: bool) -> str | None:
+     return None
+ 
+ 
++def pe_interface(data: bytes) -> dict[str, object] | None:
++    """Return what other files see of a program, or None if this is none."""
++    header = struct.unpack_from("<I", data, 60)[0] if len(data) >= 64 else len(data)
++    if data[:2] != b"MZ" or data[header:header + 4] != b"PE\0\0":
++        return None
++    machine, count = struct.unpack_from("<HH", data, header + 4)
++    optional_size, = struct.unpack_from("<H", data, header + 20)
++    optional = header + 24
++    wide = struct.unpack_from("<H", data, optional)[0] == 0x20B
++    subsystem, = struct.unpack_from("<H", data, optional + 68)
++    directories = optional + (112 if wide else 96)
++    number, = struct.unpack_from("<I", data, directories - 4)
++    sections = [struct.unpack_from("<IIII", data, optional + optional_size + 40 * index + 8)
++                for index in range(count)]
++
++    def place(address: int) -> int:
++        for virtual_size, start, raw_size, raw in sections:
++            if start <= address < start + max(virtual_size, raw_size):
++                return raw + address - start
++        raise ValueError(f"a program has no section at {address:#x}")
++
++    def string(address: int) -> str:
++        start = place(address)
++        return data[start:data.index(b"\0", start)].decode("latin-1")
++
++    def directory(index: int) -> int:
++        return struct.unpack_from("<I", data, directories + 8 * index)[0] if index < number else 0
++
++    exports, functions, imports = [], 0, []
++    if address := directory(0):
++        table = place(address)
++        functions, names = struct.unpack_from("<II", data, table + 20)
++        name_table, = struct.unpack_from("<I", data, table + 32)
++        exports = [string(struct.unpack_from("<I", data, place(name_table) + 4 * index)[0])
++                   for index in range(names)]
++    if address := directory(1):
++        position = place(address)
++        while name := struct.unpack_from("<I", data, position + 12)[0]:
++            imports.append(string(name).lower())
++            position += 20
++    return {"machine": machine, "subsystem": subsystem, "exported names": sorted(exports),
++            "number of exports": functions, "imported DLLs": sorted(imports)}
++
++
++def compare_builds(first: bytes, second: bytes, hivex: bool) -> tuple[str | None, str]:
++    """Compare a file of two builds; return the problem or None, and the kind of file."""
++    if first[:4] == second[:4] == b"regf":
++        return compare_hives(first, second, hivex), "hives with the same keys and values"
++    if first[0x202:0x206] == second[0x202:0x206] == b"HdrS":
++        return None, "bzImage files"
++    one, two = pe_interface(first), pe_interface(second)
++    if one and two:
++        for name in one:
++            if one[name] != two[name]:
++                if isinstance(one[name], list):
++                    only = [sorted(set(a[name]) - set(b[name]))[:5]
++                            for a, b in ((one, two), (two, one))]
++                    return f"a program with other {name}: {only[0]} and {only[1]}", ""
++                return f"a program with another {name}: {one[name]} and {two[name]}", ""
++        return None, "programs with the same exports and imported DLLs"
++    return f"other content ({len(first)} and {len(second)} bytes)", ""
++
++
+ def cpio_entries(data: bytes) -> list[tuple[str, tuple[int, ...], bytes]]:
+     """Return (name, header without the time stamp and sizes, content) in file order."""
+     result = []
+@@ -385,23 +457,27 @@ def cpio_entries(data: bytes) -> list[tuple[str, tuple[int, ...], bytes]]:
+         position = (start + size + 3) & ~3
+ 
+ 
+-def compare_archives(first: bytes, second: bytes, hivex: bool) -> str | None:
++def compare_archives(first: bytes, second: bytes, hivex: bool,
++                     builds: bool = False) -> str | None:
+     one, two = cpio_entries(first), cpio_entries(second)
+     if [entry[:2] for entry in one] != [entry[:2] for entry in two]:
+         return "the archives have other entries, order, modes or owners"
+     for (name, _, data), (_, _, other) in zip(one, two):
+         if data != other:
+             hive = f"/{name}".lower() in HIVES
+-            problem = compare_hives(data, other, hivex) if hive else "other content"
++            problem = (compare_builds(data, other, hivex)[0] if builds
++                       else compare_hives(data, other, hivex) if hive else "other content")
+             if problem:
+                 return f"{name} in the archive: {problem}"
+     return None
+ 
+ 
+ class Comparison:
+-    def __init__(self, first: Image, second: Image, hivex: bool):
++    def __init__(self, first: Image, second: Image, hivex: bool, builds: bool = False):
+         self.images = first, second
+         self.hivex = hivex
++        self.builds = builds
++        self.kinds: dict[str, int] = {}
+         self.problems: list[str] = []
+         self.accepted: list[str] = []
+         self.hive_sizes_differ = False
+@@ -412,12 +488,19 @@ class Comparison:
+         if one[0] == two[0] and first.digest(one) == second.digest(two):
+             return None
+         name = path.lower()
++        if self.builds and not name.endswith("/initramfs.cpio.gz"):
++            problem, kind = compare_builds(first.read(one), second.read(two), self.hivex)
++            if not problem:
++                # Hundreds of files, so only their number is shown.
++                self.kinds[kind] = self.kinds.get(kind, 0) + 1
++            return problem
+         if name in HIVES:
+             problem = compare_hives(first.read(one), second.read(two), self.hivex)
+             kind = "same keys and values"
+             self.hive_sizes_differ |= one[0] != two[0]
+         elif name.endswith("/initramfs.cpio.gz"):
+-            problem = compare_archives(first.read(one), second.read(two), self.hivex)
++            problem = compare_archives(first.read(one), second.read(two), self.hivex,
++                                       self.builds)
+             kind = "same archive members"
+         else:
+             problem = f"other content ({one[0]} and {two[0]} bytes)"
+@@ -469,8 +552,8 @@ class Comparison:
+             boot[72:80] = bytes(8)  # serial number, from the clock
+         if sizes[0] != sizes[1]:
+             note = f"the NTFS partitions have {sizes[0]} and {sizes[1]} sectors"
+-            if self.hive_sizes_differ and abs(sizes[0] - sizes[1]) == 2048:
+-                self.accepted.append(note + ", because of the hive sizes")
++            if self.builds or self.hive_sizes_differ and abs(sizes[0] - sizes[1]) == 2048:
++                self.accepted.append(note + ", because of the file sizes")
+                 for mbr, boot in zip(mbrs, boots):
+                     mbr[446 + 16 + 5:446 + 16 + 8] = bytes(3)    # last sector as CHS
+                     mbr[446 + 16 + 12:446 + 16 + 16] = bytes(4)   # sectors
+@@ -494,13 +577,18 @@ def main() -> int:
+     parser.add_argument("second", type=Path)
+     parser.add_argument("--hivex", action="store_true",
+                         help="also compare the hives as hivexregedit reads them")
++    parser.add_argument("--separate-builds", action="store_true",
++                        help="the images come from two builds of the same sources")
+     args = parser.parse_args()
+     try:
+-        comparison = Comparison(Image(args.first), Image(args.second), args.hivex)
++        comparison = Comparison(Image(args.first), Image(args.second), args.hivex,
++                                args.separate_builds)
+         comparison.run()
+     except (OSError, ValueError, subprocess.CalledProcessError) as error:
+         print(f"error: {error}", file=sys.stderr)
+         return 2
++    for kind, count in comparison.kinds.items():
++        print(f"accepted: {count} {kind}")
+     for line in comparison.accepted:
+         print(f"accepted: {line}")
+     for line in comparison.problems[:SHOWN]:
+diff --git a/tools/hostenv.py b/tools/hostenv.py
+index a3f9bf4..a543171 100644
+--- a/tools/hostenv.py
++++ b/tools/hostenv.py
+@@ -11,6 +11,7 @@ import importlib.util
+ import os
+ import re
+ import shutil
++import stat
+ import subprocess
+ import sys
+ import time
+@@ -37,6 +38,12 @@ MAX_CONFIGURE = 7000
+ # The longest work directory that built all drivers so far.
+ TESTED_WORK_LENGTH = 47
+ MIN_FREE_GIB = 20
++# LiberNT's longest file name below its source tree has 220 characters, and Windows
++# allows a program 259 unless both ask for more, which some tools of RosBE do not.
++MAX_SYSTEM_WORK = 36
++# LiberNT's nested CMake builds name these without .exe, which CMake does not add.
++LLVM_TOOLS = ("clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-windres",
++              "llvm-dlltool", "llvm-nm", "llvm-objcopy", "llvm-strip")
+ 
+ 
+ def default_work_dir(root: Path, pin: str) -> Path:
+@@ -44,11 +51,23 @@ def default_work_dir(root: Path, pin: str) -> Path:
+     return root / "out" / (f"l-{pin[:8]}" if WINDOWS else f"libernt-{pin}")
+ 
+ 
++def residual_tree(work: Path) -> Path:
++    """The patched LiberNT sources of build-system."""
++    return work / ("r" if WINDOWS else "residual/LiberNT")
++
++
+ def remove_tree(path: Path) -> None:
+     """Remove a folder. Windows refuses while a virus scanner has a file open."""
++    def writable(function, name, error) -> None:
++        # Git marks its objects as read-only, which Windows does not delete.
++        if not isinstance(error, PermissionError):
++            raise error
++        os.chmod(name, stat.S_IWRITE)
++        function(name)
++
+     for attempt in range(10 if WINDOWS else 1):
+         try:
+-            shutil.rmtree(path)
++            shutil.rmtree(path, **({"onexc": writable} if WINDOWS else {}))
+             return
+         except PermissionError:
+             if not WINDOWS or attempt == 9:
+@@ -77,6 +96,11 @@ def find_rosbe() -> Path:
+                        "or set ROSBE_ROOT to its folder")
+ 
+ 
++def host_program(name: str) -> str:
++    """A program of the GCC in RosBE that builds tools for this PC, for CMake."""
++    return (find_rosbe() / MINGW / f"bin/x86_64-w64-mingw32-{name}.exe").as_posix()
++
++
+ def git_root() -> Path:
+     """The folder of Git for Windows, whose sh runs LiberNT's feeds script."""
+     if git := shutil.which("git"):
+@@ -115,6 +139,43 @@ def build_env(rosbe: Path) -> dict[str, str]:
+     return env
+ 
+ 
++def mirror_llvm(work: Path) -> Path:
++    """Offer RosBE's LLVM a second time, with its programs also named without .exe.
++
++    Only bin is a real folder, of hard links; the rest are junctions to RosBE. On
++    another drive than RosBE the programs are copied, which takes about 1 GB.
++    """
++    source, mirror = find_rosbe() / "llvm", work / "llvm"
++
++    def place(original: Path, target: Path) -> None:
++        old, new = original.stat(), target.stat() if target.exists() else None
++        if new and (old.st_size, int(old.st_mtime)) == (new.st_size, int(new.st_mtime)):
++            return
++        target.unlink(missing_ok=True)
++        try:
++            os.link(original, target)
++        except OSError:
++            shutil.copy2(original, target)
++
++    (mirror / "bin").mkdir(parents=True, exist_ok=True)
++    for program in (source / "bin").iterdir():
++        if program.is_file():
++            place(program, mirror / "bin" / program.name)
++    for name in LLVM_TOOLS:
++        place(mirror / f"bin/{name}.exe", mirror / "bin" / name)
++    for folder in source.iterdir():
++        link = mirror / folder.name
++        if folder.name == "bin" or not folder.is_dir():
++            continue
++        if os.path.lexists(link):
++            if link.exists() and link.samefile(folder):
++                continue
++            os.rmdir(link)  # removes a junction, never what it leads to
++        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(folder)],
++                       check=True, stdout=subprocess.DEVNULL)
++    return mirror
++
++
+ def long_paths_enabled() -> bool:
+     import winreg
+ 
+@@ -188,12 +249,10 @@ def configure(tree: Path, arch: str, options: list[str], run) -> None:
+     if "--no-feeds-update" not in options:
+         run([str(git_root() / "bin/sh.exe"), "scripts/feeds", "update", "--paths",
+              "External/zydis,External/zydis/dependencies/zycore", "fex-arm64ec"], cwd=tree)
+-    rosbe = find_rosbe()
+-    compiler = (rosbe / MINGW / "bin/x86_64-w64-mingw32-").as_posix()
+     options = [option for option in options if option != "--no-feeds-update"]
+-    options += [f"-DHOST_TOOLS_C_COMPILER={compiler}gcc.exe",
+-                f"-DHOST_TOOLS_CXX_COMPILER={compiler}g++.exe",
+-                f"-DHOST_TOOLS_PATH_DIRS={(rosbe / MINGW_DLLS).as_posix()}"]
++    options += [f"-DHOST_TOOLS_C_COMPILER={host_program('gcc')}",
++                f"-DHOST_TOOLS_CXX_COMPILER={host_program('g++')}",
++                f"-DHOST_TOOLS_PATH_DIRS={(find_rosbe() / MINGW_DLLS).as_posix()}"]
+     wrong = [option for option in options if not option.startswith("-D") or " " in option]
+     if wrong:
+         raise RuntimeError(f"configure.cmd cannot take these options: {wrong}")
+diff --git a/tools/ntfsimg-windows/CMakeLists.txt b/tools/ntfsimg-windows/CMakeLists.txt
+new file mode 100644
+index 0000000..93aaae7
+--- /dev/null
++++ b/tools/ntfsimg-windows/CMakeLists.txt
+@@ -0,0 +1,46 @@
++# SPDX-License-Identifier: GPL-3.0-or-later
++# LiberNT's ntfsimg, which LiberNT itself builds only on other hosts than Windows.
++# Its sources stay unchanged; include/ and posix_compat.cpp add the POSIX functions
++# they need. tools/ps4nt.py build-system configures this project with RosBE's GCC.
++cmake_minimum_required(VERSION 3.20)
++project(ntfsimg LANGUAGES C CXX RC)
++
++set(LIBERNT_SOURCE "" CACHE PATH "LiberNT source tree")
++set(ntfs ${LIBERNT_SOURCE}/sdk/lib/fslib/ntfslib_new)
++set(wim ${LIBERNT_SOURCE}/sdk/lib/libwim)
++set(expand ${LIBERNT_SOURCE}/base/applications/cmdutils/lntexpandstorage)
++if(NOT EXISTS ${ntfs}/linux/fuse/ntfslib_fuse.cpp)
++    message(FATAL_ERROR "LIBERNT_SOURCE is not a LiberNT source tree: ${LIBERNT_SOURCE}")
++endif()
++
++# The same files as LiberNT's submodules/host-tests/ntfswim.
++file(GLOB_RECURSE sources CONFIGURE_DEPENDS ${ntfs}/src/*.cpp)
++list(REMOVE_ITEM sources ${ntfs}/src/btree/directory/dbg.cpp)
++add_executable(ntfsimg
++    ${sources}
++    ${ntfs}/env/linux/linux.cpp
++    ${ntfs}/linux/fuse/ntfslib_fuse.cpp
++    ${wim}/lzx.c
++    ${wim}/sha1.c
++    ${wim}/wimboot.c
++    ${wim}/wimcore.c
++    ${wim}/xpress_huff.c
++    ${expand}/expandcore.c
++    posix_compat.cpp
++    ntfsimg.rc)
++target_compile_features(ntfsimg PRIVATE cxx_std_17)
++# Every file needs the 64-bit off_t; one without it breaks volumes over 4 GiB.
++target_compile_definitions(ntfsimg PRIVATE
++    NTFSLIB_PORTABLE=1 NTFSLIB_HAVE_FUSE=0 _FILE_OFFSET_BITS=64)
++set_source_files_properties(${expand}/expandcore.c PROPERTIES COMPILE_DEFINITIONS EXPAND_VOLUME_ONLY)
++target_compile_options(ntfsimg PRIVATE
++    $<$<COMPILE_LANGUAGE:C,CXX>:-fshort-wchar -Wno-multichar -include posix_compat.h>)
++target_include_directories(ntfsimg PRIVATE
++    include
++    ${ntfs}/include/public
++    ${ntfs}/include/internal
++    ${ntfs}/env/linux
++    ${ntfs}/src/format
++    ${LIBERNT_SOURCE}/sdk/include/libernt/libs/libwim
++    ${expand})
++target_link_options(ntfsimg PRIVATE -static)
+diff --git a/tools/ntfsimg-windows/include/poll.h b/tools/ntfsimg-windows/include/poll.h
+new file mode 100644
+index 0000000..64f1cfb
+--- /dev/null
++++ b/tools/ntfsimg-windows/include/poll.h
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Only needs to exist; posix_compat.h declares what ntfsimg uses.
++#pragma once
+diff --git a/tools/ntfsimg-windows/include/posix_compat.h b/tools/ntfsimg-windows/include/posix_compat.h
+new file mode 100644
+index 0000000..ea2df4c
+--- /dev/null
++++ b/tools/ntfsimg-windows/include/posix_compat.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The POSIX functions that LiberNT's ntfsimg uses and mingw-w64 lacks.
++// The compiler includes this file before every source file.
++#pragma once
++#include <errno.h>
++#include <fcntl.h>
++#include <io.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#include <time.h>
++
++#ifndef EDQUOT
++#define EDQUOT ENOSPC
++#endif
++#ifndef ESTALE
++#define ESTALE EIO
++#endif
++#define O_CLOEXEC (_O_BINARY | _O_NOINHERIT)
++#define LOCK_SH 1
++#define LOCK_EX 2
++#define LOCK_NB 4
++
++typedef unsigned uid_t;
++typedef unsigned gid_t;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++ssize_t pread(int file, void* buffer, size_t size, off_t offset);
++ssize_t pwrite(int file, const void* buffer, size_t size, off_t offset);
++int fsync(int file);
++int flock(int file, int operation);
++ssize_t getline(char** line, size_t* capacity, FILE* stream);
++uid_t getuid(void);
++gid_t getgid(void);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/tools/ntfsimg-windows/include/sys/file.h b/tools/ntfsimg-windows/include/sys/file.h
+new file mode 100644
+index 0000000..64f1cfb
+--- /dev/null
++++ b/tools/ntfsimg-windows/include/sys/file.h
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Only needs to exist; posix_compat.h declares what ntfsimg uses.
++#pragma once
+diff --git a/tools/ntfsimg-windows/include/sys/statvfs.h b/tools/ntfsimg-windows/include/sys/statvfs.h
+new file mode 100644
+index 0000000..64f1cfb
+--- /dev/null
++++ b/tools/ntfsimg-windows/include/sys/statvfs.h
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Only needs to exist; posix_compat.h declares what ntfsimg uses.
++#pragma once
+diff --git a/tools/ntfsimg-windows/include/sys/xattr.h b/tools/ntfsimg-windows/include/sys/xattr.h
+new file mode 100644
+index 0000000..64f1cfb
+--- /dev/null
++++ b/tools/ntfsimg-windows/include/sys/xattr.h
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Only needs to exist; posix_compat.h declares what ntfsimg uses.
++#pragma once
+diff --git a/tools/ntfsimg-windows/ntfsimg.manifest b/tools/ntfsimg-windows/ntfsimg.manifest
+new file mode 100644
+index 0000000..2fc6e84
+--- /dev/null
++++ b/tools/ntfsimg-windows/ntfsimg.manifest
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<!-- Paths over 260 characters, and UTF-8 in file names as on Linux. -->
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>
+diff --git a/tools/ntfsimg-windows/ntfsimg.rc b/tools/ntfsimg-windows/ntfsimg.rc
+new file mode 100644
+index 0000000..3909a8f
+--- /dev/null
++++ b/tools/ntfsimg-windows/ntfsimg.rc
+@@ -0,0 +1,2 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++1 24 "ntfsimg.manifest"
+diff --git a/tools/ntfsimg-windows/posix_compat.cpp b/tools/ntfsimg-windows/posix_compat.cpp
+new file mode 100644
+index 0000000..b9d3e0b
+--- /dev/null
++++ b/tools/ntfsimg-windows/posix_compat.cpp
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The POSIX functions that LiberNT's ntfsimg uses and mingw-w64 lacks.
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++
++#include <stdlib.h>
++
++#include "posix_compat.h"
++
++static_assert(sizeof(off_t) == 8, "build every file with _FILE_OFFSET_BITS=64");
++
++// Keeps the C runtime from expanding wildcards in the arguments.
++extern "C" int _CRT_glob;
++int _CRT_glob = 0;
++
++namespace
++{
++struct BinaryFiles
++{
++    BinaryFiles()
++    {
++        _fmode = _O_BINARY;
++        // These are open already, in text mode; --cat writes file data to stdout.
++        _setmode(0, _O_BINARY);
++        _setmode(1, _O_BINARY);
++    }
++} g_BinaryFiles;
++
++HANDLE Handle(int file)
++{
++    return reinterpret_cast<HANDLE>(_get_osfhandle(file));
++}
++
++OVERLAPPED At(uint64_t offset)
++{
++    OVERLAPPED position = {};
++    position.Offset = static_cast<DWORD>(offset);
++    position.OffsetHigh = static_cast<DWORD>(offset >> 32);
++    return position;
++}
++
++ssize_t Fail(DWORD error)
++{
++    errno = error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL ? ENOSPC : EIO;
++    return -1;
++}
++
++DWORD Part(size_t size)
++{
++    // Callers repeat a partial transfer, as POSIX demands.
++    return static_cast<DWORD>(size < 0x40000000 ? size : 0x40000000);
++}
++} // namespace
++
++extern "C" ssize_t pread(int file, void* buffer, size_t size, off_t offset)
++{
++    OVERLAPPED position = At(offset);
++    DWORD done = 0;
++    if (ReadFile(Handle(file), buffer, Part(size), &done, &position))
++        return done;
++    const DWORD error = GetLastError();
++    return error == ERROR_HANDLE_EOF ? 0 : Fail(error);
++}
++
++extern "C" ssize_t pwrite(int file, const void* buffer, size_t size, off_t offset)
++{
++    OVERLAPPED position = At(offset);
++    DWORD done = 0;
++    if (WriteFile(Handle(file), buffer, Part(size), &done, &position))
++        return done;
++    return Fail(GetLastError());
++}
++
++extern "C" int fsync(int file)
++{
++    return _commit(file);
++}
++
++// Windows locks keep others from reading the locked bytes, so this locks a byte that no
++// image reaches. Closing the file unlocks it.
++extern "C" int flock(int file, int operation)
++{
++    OVERLAPPED position = At(INT64_MAX - 1);
++    const DWORD flags = (operation & LOCK_EX ? LOCKFILE_EXCLUSIVE_LOCK : 0) |
++                        (operation & LOCK_NB ? LOCKFILE_FAIL_IMMEDIATELY : 0);
++    if (LockFileEx(Handle(file), flags, 0, 1, 0, &position))
++        return 0;
++    errno = GetLastError() == ERROR_LOCK_VIOLATION ? EWOULDBLOCK : EIO;
++    return -1;
++}
++
++extern "C" ssize_t getline(char** line, size_t* capacity, FILE* stream)
++{
++    size_t length = 0;
++    int character;
++    while ((character = getc(stream)) != EOF)
++    {
++        if (!*line || length + 2 > *capacity)
++        {
++            const size_t larger = *line && *capacity ? *capacity * 2 : 256;
++            char* const grown = static_cast<char*>(realloc(*line, larger));
++            if (!grown)
++            {
++                errno = ENOMEM;
++                return -1;
++            }
++            *line = grown;
++            *capacity = larger;
++        }
++        (*line)[length++] = static_cast<char>(character);
++        if (character == '\n')
++            break;
++    }
++    if (!length || ferror(stream))
++        return -1;
++    (*line)[length] = '\0';
++    return static_cast<ssize_t>(length);
++}
++
++// Only the FUSE mounts of other hosts use the owner.
++extern "C" uid_t getuid(void)
++{
++    return 0;
++}
++
++extern "C" gid_t getgid(void)
++{
++    return 0;
++}
+diff --git a/tools/prepare-libernt-residual.py b/tools/prepare-libernt-residual.py
+index bd733b0..9810c4c 100755
+--- a/tools/prepare-libernt-residual.py
++++ b/tools/prepare-libernt-residual.py
+@@ -19,6 +19,10 @@ import subprocess
+ import sys
+ from pathlib import Path
+ 
++# The tests load this file by its path, which leaves its folder out.
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++import hostenv  # noqa: E402
++
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ INTEGRATION = ROOT / "integration/libernt"
+@@ -99,7 +103,7 @@ def remove(path: Path) -> None:
+     if path.is_symlink() or path.is_file():
+         path.unlink()
+     elif path.exists():
+-        shutil.rmtree(path)
++        hostenv.remove_tree(path)
+ 
+ 
+ def copy_sources(tree: Path) -> None:
+@@ -175,7 +179,7 @@ def update_cache(new: Path, cache: Path, tracked: list[str],
+ 
+ 
+ def prepare_residual_tree(work: Path, libernt_source: str) -> Path:
+-    tree = work / "residual/LiberNT"
++    tree = hostenv.residual_tree(work)
+     fingerprint = residual_fingerprint()
+     if tree.exists():
+         revision = head(tree)
+@@ -235,8 +239,8 @@ def main() -> int:
+     parser.add_argument(
+         "--work-dir",
+         type=Path,
+-        default=ROOT / f"out/libernt-{PIN}",
+-        help="pin-keyed cache (default: out/libernt-<revision>)",
++        default=hostenv.default_work_dir(ROOT, PIN),
++        help="pin-keyed cache (default: %(default)s)",
+     )
+     parser.add_argument(
+         "--libernt-source",
+diff --git a/tools/ps4image.py b/tools/ps4image.py
+index db323ea..33410c2 100755
+--- a/tools/ps4image.py
++++ b/tools/ps4image.py
+@@ -221,22 +221,26 @@ def write_ntfs(ntfsimg: Path, partition: Path, work: Path, tree: VolumeTree,
+     print(f"image: writing the {size} MiB NTFS partition, {free_mb} MiB free", flush=True)
+     run(ntfsimg, "--format", partition, size * 2048, NTFS_START, 8, "LiberNT")
+     run(ntfsimg, "--addfiles", partition, listing)
+-    run(ntfsimg, "--apply-security", partition, security)
++    # ntfsimg looks for a second file next to this one, and splits the path at "/".
++    run(ntfsimg, "--apply-security", partition, security.as_posix())
+     run(ntfsimg, "--check", partition)
+ 
+ 
+ def build_image(output: Path, tree: Path, build: Path, files: dict[str, Path], *,
+-                native_drvdb: bool = False, free_mb: int = 1024, cc: str = "clang",
+-                ld: str = "ld.lld", objcopy: str = "llvm-objcopy") -> None:
++                ntfsimg: Path | None = None, native_drvdb: bool = False,
++                free_mb: int = 1024, cc: str = "clang", ld: str = "ld.lld",
++                objcopy: str = "llvm-objcopy") -> None:
+     """Build the image from a LiberNT source tree, its build and {volume path: file}.
+ 
+     native_drvdb keeps LiberNT's own driver for the GPU, for images without ps4gpu.
++    ntfsimg defaults to the one of the build, which a build on Windows lacks.
+     """
+     output = output.resolve()
+     output.parent.mkdir(parents=True, exist_ok=True)
+     suffix = ".exe" if os.name == "nt" else ""
+-    fatten, ntfsimg, wimage = (build / f"host-tools/bin/{name}{suffix}"
+-                               for name in ("fatten", "ntfsimg", "wimage"))
++    fatten, built_ntfsimg, wimage = (build / f"host-tools/bin/{name}{suffix}"
++                                     for name in ("fatten", "ntfsimg", "wimage"))
++    ntfsimg = ntfsimg or built_ntfsimg
+     boot = boot_files(build / "boot/bootcd.effective.lst")
+     volume = VolumeTree(extract_wim(wimage, boot["boot.wim"]))
+     volume.add("Windows/system32/hal.dll", build / "hal/halx86/hal.dll")
+@@ -276,6 +280,8 @@ def main() -> int:
+     parser.add_argument("--package", type=Path, required=True,
+                         help="driver package made by package-ps4-components.py")
+     parser.add_argument("--output", type=Path, required=True)
++    parser.add_argument("--ntfsimg", type=Path,
++                        help="this program instead of the one of the LiberNT build")
+     parser.add_argument("--native-drvdb", action="store_true",
+                         help="for a package without ps4gpu: keep LiberNT's GPU driver")
+     parser.add_argument("--free-mb", type=int, default=1024)
+@@ -288,8 +294,8 @@ def main() -> int:
+     try:
+         if not files:
+             raise RuntimeError(f"no drivers in {package}")
+-        build_image(args.output, tree, build, files, native_drvdb=args.native_drvdb,
+-                    free_mb=args.free_mb)
++        build_image(args.output, tree, build, files, ntfsimg=args.ntfsimg,
++                    native_drvdb=args.native_drvdb, free_mb=args.free_mb)
+     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+         print(f"error: {error}", file=sys.stderr)
+         return 1
+diff --git a/tools/ps4nt.py b/tools/ps4nt.py
+index b1cb9b0..3738ea3 100755
+--- a/tools/ps4nt.py
++++ b/tools/ps4nt.py
+@@ -9,7 +9,8 @@
+   deploy-system    write a complete LiberNT IMG to a whole disk (/dev/sdX)
+   doctor           check whether this Windows PC can build
+ 
+-On Windows build-drivers and deploy-system --image work; the rest needs Linux.
++On Windows build-drivers, build-system and deploy-system --image work; the rest
++needs Linux.
+ See docs/build-and-deploy.md.
+ """
+ 
+@@ -277,38 +278,66 @@ class Builder:
+     def system(self, selection: Selection, formats: set[str], output: Path) -> None:
+         """Build LiberNT with the selection in it and publish the requested images."""
+         require(" " not in str(self.work), "--work-dir must not contain spaces")
+-        if "img" in formats and not self.run.dry_run:
++        if WINDOWS:
++            require(len(str(self.work)) <= hostenv.MAX_SYSTEM_WORK,
++                    f"{self.work} is too long a path for LiberNT, which allows "
++                    f"{hostenv.MAX_SYSTEM_WORK} characters; pass a short one, such as "
++                    "--work-dir C:\\w")
++            # LiberNT's image tools read these paths from UTF-8 lists as ANSI names.
++            for path in (self.work, ROOT, output):
++                require(str(path).isascii(), f"{path} has a letter that LiberNT's tools "
++                        "cannot read; build in a folder with an English name")
++        elif "img" in formats and not self.run.dry_run:
+             missing = [tool for tool in IMG_TOOLS if not shutil.which(tool)]
+             require(not missing, "missing host tools for the IMG: " + ", ".join(missing))
+         self.build(selection)
+-        self.run([ROOT / "tools/build-libernt-ps4.sh", "--prepare-only",
++        self.run([sys.executable, ROOT / "tools/prepare-libernt-residual.py",
+                   "--work-dir", self.work, "--libernt-source", self.source])
+-        tree = self.work / "residual/LiberNT"
++        tree = hostenv.residual_tree(self.work)
+         build = tree / BUILD_NAME
+         files = self.installed_files()
+         overlay = self.stage / "overlay.lst"
+         if not self.run.dry_run:
+             write_if_changed(overlay, overlay_list(files))
+         # The kernel's catalog only matters to user-mode images; see the documentation.
+-        catalog = ";".join(str(source) for source, _ in files
++        catalog = ";".join(source.as_posix() for source, _ in files
+                            if source.suffix.lower() in {".dll", ".exe"})
+-        self.run(["./configure.sh", "-a", "amd64", "--release",
+-                  "-DMESA_GALLIUM_FROM_SOURCE=OFF",
+-                  "-DBOOTLOADER_WIM_RAMDISK=ON",
+-                  f"-DPREINSTALL_EXTRA_FILE_LIST={overlay}",
+-                  f"-DLIVECD_EXTRA_FILE_LIST={overlay}",
+-                  f"-DPS4OPENNT_CI_SYSTEM_FILES={catalog}",
+-                  *self.args.configure_arg], cwd=tree)
++        options = ["-DMESA_GALLIUM_FROM_SOURCE=OFF",
++                   "-DBOOTLOADER_WIM_RAMDISK=ON",
++                   f"-DPREINSTALL_EXTRA_FILE_LIST={overlay.as_posix()}",
++                   f"-DLIVECD_EXTRA_FILE_LIST={overlay.as_posix()}",
++                   f"-DPS4OPENNT_CI_SYSTEM_FILES={catalog}",
++                   *self.args.configure_arg]
++        ntfsimg = None
++        if WINDOWS and self.run.dry_run:
++            print("+ configure LiberNT: " + " ".join(options))
++        else:
++            if WINDOWS:
++                ntfsimg = self.windows_ntfsimg(tree) if "img" in formats else None
++                options.append("-DREACTOS_CLANG_LLVM_MINGW_ROOT:PATH="
++                               + hostenv.mirror_llvm(self.work).as_posix())
++            hostenv.configure(tree, "amd64", options, self.run)
+         self.run(["ninja", "-C", build, "host-tools", "liberntiso"])
+ 
+         if "iso" in formats:
+             self.publish(build / "LiberNT.iso", output / "LiberNT-ps4.iso")
+         if "img" in formats:
+-            self.publish(self.usb_image(selection, tree, build, files),
++            self.publish(self.usb_image(selection, tree, build, files, ntfsimg),
+                          output / "LiberNT-ps4.img")
+ 
++    def windows_ntfsimg(self, tree: Path) -> Path:
++        """Build the NTFS tool, which LiberNT leaves out on Windows."""
++        build = self.work / "ntfsimg"
++        self.run(["cmake", "-G", "Ninja", "-S", ROOT / "tools/ntfsimg-windows", "-B", build,
++                  "-DCMAKE_BUILD_TYPE=Release", f"-DLIBERNT_SOURCE={tree.as_posix()}",
++                  f"-DCMAKE_C_COMPILER={hostenv.host_program('gcc')}",
++                  f"-DCMAKE_CXX_COMPILER={hostenv.host_program('g++')}",
++                  f"-DCMAKE_RC_COMPILER={hostenv.host_program('windres')}"])
++        self.run(["ninja", "-C", build])
++        return build / "ntfsimg.exe"
++
+     def usb_image(self, selection: Selection, tree: Path, build: Path,
+-                  files: list[tuple[Path, str]]) -> Path:
++                  files: list[tuple[Path, str]], ntfsimg: Path | None) -> Path:
+         image = self.stage / "media/LiberNT-usb.img"
+         print(f"+ assemble {image} (tools/ps4image.py)", flush=True)
+         if not self.run.dry_run:
+@@ -317,6 +346,7 @@ class Builder:
+             shutil.rmtree(image.parent, ignore_errors=True)
+             ps4image.build_image(image, tree, build,
+                                  {destination: source for source, destination in files},
++                                 ntfsimg=ntfsimg,
+                                  native_drvdb="ps4gpu" not in selection.ids)
+         return image
+ 
+@@ -343,10 +373,10 @@ def overlay_list(files: list[tuple[Path, str]]) -> str:
+     folders = {"windows/system32/drivers": "reactos/system32/drivers",
+                "windows/system32": "reactos/system32",
+                "windows/syswow64": "reactos/SysWOW64", "windows/inf": "reactos/inf"}
+-    lines = [f"reactos/inf/ps4sb.inf={ROOT / 'platform/ps4/ps4sb.inf'}"]
++    lines = [f"reactos/inf/ps4sb.inf={(ROOT / 'platform/ps4/ps4sb.inf').as_posix()}"]
+     for source, destination in files:
+         path = PurePosixPath(destination)
+-        lines.append(f"{folders[path.parent.as_posix().lower()]}/{path.name}={source}")
++        lines.append(f"{folders[path.parent.as_posix().lower()]}/{path.name}={source.as_posix()}")
+     return "\n".join(lines) + "\n"
+ 
+ 
+@@ -1179,7 +1209,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+     system = argparse.ArgumentParser(add_help=False)
+     system.add_argument("--output", type=Path, default=ROOT / "out/images")
+     system.add_argument("--configure-arg", action="append", default=[], metavar="ARG",
+-                        help="extra argument for LiberNT's configure.sh; repeatable")
++                        help="extra argument for LiberNT's configure script; repeatable")
+ 
+     exact = argparse.ArgumentParser(add_help=False)
+     exact.add_argument("--exact", action="store_true",
+@@ -1249,10 +1279,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+ def main(argv: list[str] | None = None) -> int:
+     args = parse_args(argv)
+     if WINDOWS:
+-        require(args.command in {"list", "doctor", "build-drivers"}
++        require(args.command in {"list", "doctor", "build-drivers", "build-system"}
+                 or getattr(args, "image", None),
+-                "on Windows this script can build drivers and write a ready image "
+-                "(deploy-system --image); use Linux for the rest")
++                "on Windows this script can build drivers and systems and write a ready "
++                "image (deploy-system --image); use Linux for the rest")
+         sys.stdout.reconfigure(errors="replace")  # disk names on a legacy code page
+     args.run(args, Runner(args.dry_run))
+     return 0

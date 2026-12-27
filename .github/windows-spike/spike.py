@@ -309,16 +309,18 @@ def ccache(job: str) -> None:
     store = ROOT / "spike-ccache"
     store.mkdir(exist_ok=True)
     repository = os.environ["GITHUB_REPOSITORY"]
-    job = "system" if job == "lxgpu" else job
     # An earlier run of this branch may have left its compiler results.
-    query = (f'[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == '
-             f'"{os.environ["GITHUB_REF_NAME"]}")] | .[0].workflow_run.id // empty')
-    found = subprocess.run(
-        ["gh", "api", f"repos/{repository}/actions/artifacts?name=ccache-{job}&per_page=50",
-         "--jq", query], capture_output=True, text=True)
-    if found.stdout.strip():
-        run("Restore ccache", ["gh", "run", "download", found.stdout.strip(), "--repo", repository,
-                               "--name", f"ccache-{job}", "--dir", store], kind="warning")
+    for name in dict.fromkeys((job, "system")):
+        query = (f'[.artifacts[] | select((.expired | not) and .size_in_bytes > 1000000 and '
+                 f'.workflow_run.head_branch == "{os.environ["GITHUB_REF_NAME"]}")] '
+                 '| .[0].workflow_run.id // empty')
+        found = subprocess.run(
+            ["gh", "api", f"repos/{repository}/actions/artifacts?name=ccache-{name}&per_page=50",
+             "--jq", query], capture_output=True, text=True).stdout.strip()
+        if found and run("Restore ccache", ["gh", "run", "download", found, "--repo", repository,
+                                            "--name", f"ccache-{name}", "--dir", store],
+                         kind="warning") == 0:
+            break
     subprocess.run([str(work_dir() / CCACHE_NAME / "ccache.exe"), "--zero-stats"],
                    env={**os.environ, "CCACHE_DIR": str(store)}, check=False)
 
@@ -542,6 +544,111 @@ def drivers() -> None:
                  + tail(LOGS / "require-every-driver-package.log", 2))
 
 
+def image_branch() -> tuple[Path, dict]:
+    """The drivers branch with image.patch, and the environment that a user has."""
+    tree = ROOT.parent / "PS4OpenNT-image"
+    url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git"
+    for command in (["init", "--quiet", tree], ["-C", tree, "config", "core.autocrlf", "true"],
+                    ["-C", tree, "fetch", "--quiet", "--depth", "1", url,
+                     "claude/project-thread-cvjjiw-drivers"],
+                    ["-C", tree, "checkout", "--quiet", "--detach", "FETCH_HEAD"],
+                    ["-C", tree, "apply", HERE / "image.patch"]):
+        if run("Check out the image branch", ["git", *command]):
+            raise SystemExit(1)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+    env["ROSBE_ROOT"] = str(rosbe())
+    return tree, env
+
+
+def image_tools() -> None:
+    """The parts of build-system that need no LiberNT build."""
+    tree, env = image_branch()
+    for test in ("hostenv-test", "ps4image-test", "diskimage-test"):
+        if run(test, [sys.executable, f"tests/host/{test}.py"], cwd=tree, env=env) == 0:
+            annotate("notice", test, "passed")
+    script = tree / "trial.py"
+    script.write_text(r"""
+import subprocess, sys, types
+from pathlib import Path
+sys.path[:0] = ["tools", "boot/uefi"]
+import hostenv, ps4nt, build_stub
+work = Path(sys.argv[1]); work.mkdir(parents=True, exist_ok=True)
+print("warnings", hostenv.activate(work))
+mirror = hostenv.mirror_llvm(work); hostenv.mirror_llvm(work)
+for name in hostenv.LLVM_TOOLS:
+    for tool in (mirror / "bin" / name, mirror / "bin" / (name + ".exe")):
+        for command in ([str(tool), "--version"], ["cmd", "/d", "/c", str(tool), "--version"]):
+            done = subprocess.run(command, capture_output=True, text=True)
+            if done.returncode:
+                print("BAD", command, done.returncode, (done.stdout + done.stderr)[:200])
+print(subprocess.run([str(mirror / "bin/clang"), "-print-resource-dir"], capture_output=True, text=True).stdout)
+build_stub.build(work / "stub", "clang", "ld.lld", "llvm-objcopy", 4)
+subprocess.run([sys.executable, "tools/prepare-libernt-residual.py", "--work-dir", str(work),
+                "--libernt-source", ps4nt.LIBERNT_URL], check=True)
+builder = types.SimpleNamespace(work=work, run=ps4nt.Runner(False))
+print("ntfsimg", ps4nt.Builder.windows_ntfsimg(builder, hostenv.residual_tree(work)))
+hostenv.remove_tree(hostenv.residual_tree(work))
+print("removed")
+""")
+    work = Path("D:/t/work")
+    if run("Mirror, stub and ntfsimg", [sys.executable, script, work], cwd=tree, env=env):
+        return
+    annotate("notice", "Mirror, stub and ntfsimg", "\n".join(
+        line for line in (LOGS / "mirror-stub-and-ntfsimg.log").read_text(
+            encoding="utf-8", errors="replace").splitlines()
+        if re.match(r"BAD|warnings|ntfsimg|removed|D:|C:", line)))
+    if run("ntfsimg test", [sys.executable, "tests/host/ntfsimg-windows-test.py",
+                            work / "ntfsimg/ntfsimg.exe"], cwd=tree, env=env) == 0:
+        annotate("notice", "ntfsimg test", tail(LOGS / "ntfsimg-test.log", 8))
+
+
+def image() -> None:
+    """build-system on Windows, in a folder as long as in a clone at C:\\src\\PS4OpenNT."""
+    tree, env = image_branch()
+    work = Path("D:/src/PS4OpenNT/out/l-8620efc2")
+    env["PATH"] = str(work_dir() / CCACHE_NAME) + os.pathsep + env["PATH"]
+    env.update(CCACHE_DIR=str(ROOT / "spike-ccache"), CCACHE_BASEDIR=str(work),
+               CCACHE_MAXSIZE="1500M", CCACHE_COMPRESSLEVEL="10",
+               CMAKE_C_COMPILER_LAUNCHER="ccache", CMAKE_CXX_COMPILER_LAUNCHER="ccache")
+    start = time.monotonic()
+    title = "build-system"
+    code = run(title, [sys.executable, "tools/ps4nt.py", "build-system", "all", "--format", "both",
+                       "--work-dir", work], cwd=tree, env=env, timeout=SECONDS_FOR_BUILD)
+    log = (LOGS / "build-system.log").read_text(encoding="utf-8", errors="replace")
+    usage = shutil.disk_usage("D:")
+    annotate("notice", "Disk", f"{usage.used >> 30} GiB used, {usage.free >> 30} GiB free")
+    if code:
+        for match in [*re.finditer(r"CMake Error|error:|FAILED:|Traceback", log)][:4]:
+            annotate("warning", f"{title}: error", log[match.start():match.start() + 2500])
+        return
+    annotate("notice", title, f"passed after {(time.monotonic() - start) / 60:.0f} min\n"
+             + tail(LOGS / "build-system.log", 14))
+    windows = tree / "out/images/LiberNT-ps4.img"
+    run("ntfsimg test", [sys.executable, "tests/host/ntfsimg-windows-test.py",
+                         work / "ntfsimg/ntfsimg.exe"], cwd=tree, env=env)
+    # The newest image that Linux built from the same LiberNT sources.
+    repository = os.environ["GITHUB_REPOSITORY"]
+    query = ('[.artifacts[] | select((.expired | not) and (.name | startswith("LiberNT-ps4-img-")) '
+             'and (.workflow_run.head_branch | startswith("claude/project-thread-cvjjiw-")))] '
+             '| .[0] | "\\(.workflow_run.id) \\(.name)"')
+    found = subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts?per_page=100",
+                            "--jq", query], capture_output=True, text=True).stdout.split()
+    if len(found) != 2 or run("Download the Linux image", [
+            "gh", "run", "download", found[0], "--repo", repository, "--name", found[1],
+            "--dir", tree / "out/linux"]):
+        annotate("error", "Compare", f"no Linux image: {found}")
+        return
+    code = run("Compare", [sys.executable, "tests/tools/compare-images.py", "--separate-builds",
+                           tree / "out/linux/LiberNT-ps4.img", windows], cwd=tree, env=env)
+    if not code:
+        annotate("notice", "Compare", found[1] + "\n" + tail(LOGS / "compare.log", 25))
+    else:
+        text = (LOGS / "compare.log").read_text(encoding="utf-8", errors="replace")
+        for part in range(3):
+            if text[part * LIMIT:]:
+                annotate("warning", f"Compare {part + 1}", text[part * LIMIT:])
+
+
 def lxgpu(build: Path, env: dict) -> None:
     """Build only the nested lxgpu project, first as it is and then with a workaround."""
     def attempt(title: str, kind: str) -> int:
@@ -733,8 +840,9 @@ def main() -> int:
         sdk(job[4:])
     else:
         {"toolchain": toolchain, "stub": stub, "ntfsimg": ntfsimg, "drivers": drivers, "system": system,
-         "lxgpu": lambda: system(lxgpu_only=True)}[job]()
-    if (work_dir() / CCACHE_NAME).is_dir() and job.startswith(("sdk", "system", "lxgpu")):
+         "image-tools": image_tools,
+         "image": image, "lxgpu": lambda: system(lxgpu_only=True)}[job]()
+    if (work_dir() / CCACHE_NAME).is_dir() and job in ("sdk-amd64", "sdk-i386", "system", "lxgpu", "image"):
         stats = subprocess.run(["ccache", "--show-stats"], env=build_env(), capture_output=True, text=True)
         annotate("notice", "ccache", stats.stdout)
     return 1 if failed else 0

@@ -1,3 +1,4 @@
 [
-  {"id": "drivers", "title": "PS4OpenNT drivers", "ccache": false}
+  {"id": "image-tools", "title": "PS4 image tools", "ccache": false},
+  {"id": "image", "title": "PS4 image", "ccache": true}
 ]
