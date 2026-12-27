@@ -92,6 +92,9 @@ typedef struct _PS4_GFX3D_STATE
     /* Set only when Ps4Gfx3dProbeGeometryGs reads back every expected pixel.
      * The point-GS probe does not qualify P43D v14 or v17. */
     BOOLEAN         GeometryGsProbePassed;
+    /* The probe allocations outlive a failed result, so they qualify nothing. */
+    BOOLEAN         PointGsProbePassed;
+    BOOLEAN         TessTriProbePassed;
     BOOLEAN         ResourceMinLodTestEnabled;
     ULONG           ExperimentalTimestampHz;
     ULONG           RenderTestDurationUs;
