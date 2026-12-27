@@ -62,6 +62,8 @@ boot. A newly staged bootargs change is consumed only by the next boot.
 
 After reconnecting, UART must show entry into the warmboot stub without a hardware reset, bridge reset, and unmute. A stale log, SSH, HDMI signal, or successful GPU query is not by itself evidence of all three. If the system does not return or logs a halt, stop; preserve the logs and restore only from offline media.
 
+Shutdown waits at most 15 seconds for the GPU to drain and stops a running video decoder itself. `ps4ctl warmboot status` reports a restart that the GPU driver would refuse. The stub ends each boot with a `Timing (ms):` line; compare it between a cold and a warm entry when you measure the restart.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
