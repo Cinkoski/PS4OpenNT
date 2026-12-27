@@ -21,7 +21,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
               Ps4PlanGsBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitGsBindings
               Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader Ps4EmitDispatch
-              Ps4SelectSoCommandVersion
+              Ps4SoActiveSlots Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
               Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
