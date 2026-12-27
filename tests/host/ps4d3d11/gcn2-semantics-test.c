@@ -21,6 +21,7 @@
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #define TRUE true
 #define FALSE false
+#define VOID void
 typedef bool BOOLEAN;
 typedef int32_t LONG;
 typedef uint8_t UCHAR;
@@ -29,6 +30,7 @@ typedef uint64_t ULONGLONG;
 #include <ps4/ps4_wddm_3d.h>
 #include "ps4_gfx7_geometry_gs_probe.h"
 #include "ps4_gfx7_so_slots_probe.h"
+#include "ps4_gfx7_gs_so_probe.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ACTIVE_LANES  8u
@@ -2959,6 +2961,362 @@ test_so_slots_probe_fixture(void)
     return 0;
 }
 
+enum { GsSoProbeGs, GsSoProbeCopyVs0, GsSoProbeCopyVs1, GsSoProbePrograms };
+
+static void
+sm5_stream_operand(SM4_BUF *builder, uint32_t opcode, uint32_t stream)
+{
+    uint32_t start = sm4_begin(builder, opcode);
+    sm4_push(builder, 0x00110000u);
+    sm4_push(builder, stream);
+    sm4_end(builder, start);
+}
+
+/* Colors, position and emit of vertex emit in stream 0 or 1; r0.y holds x. */
+static void
+sm5_gs_so_probe_vertex(SM4_BUF *builder, uint32_t stream, uint32_t emit)
+{
+    sm4_binary_imm(builder, 0x1eu, 0u, 2u, 15u, 0u, 1u, 0xe4u, 256u * stream + 128u * emit);
+    sm4_unary(builder, 0x56u, 2u, 1u, 15u, 0u, 2u, 0xe4u);
+    sm4_unary(builder, 0x56u, 2u, 2u, 15u, 0u, 2u, 0x1bu);
+    sm4_binary_imm(builder, 0x00u, 2u, 0u, 1u, 0u, 0u, 0x55u, f32_bits((float)emit / 32.0f));
+    sm4_mov_immediate(builder, 2u, 0u, 2u, f32_bits(stream ? 0.125f : 0.625f));
+    sm4_mov_immediate(builder, 2u, 0u, 4u, f32_bits(0.5f));
+    sm4_mov_immediate(builder, 2u, 0u, 8u, f32_bits(1.0f));
+    sm5_stream_operand(builder, 0x75u, stream);
+}
+
+static void
+build_gs_so_probe(SM4_BUF *builder, int dynamic)
+{
+    static const uint32_t streams[3] = {0u, 1u, 3u};
+    uint32_t start, i;
+
+    sm4_init(builder, 2u);
+    start = sm4_begin(builder, 0x61u);
+    sm4_input_vertex(builder, 0xf2u, 1u, 0u);
+    sm4_push(builder, PS4_SV_POSITION);
+    sm4_end(builder, start);
+    sm4_decl_temps(builder, 3u);
+    sm4_push(builder, 0x0100085du);
+    for (i = 0u; i < 3u; ++i)
+    {
+        sm5_stream_operand(builder, 0x8fu, streams[i]);
+        sm4_push(builder, 0x0100085cu);
+        if (streams[i] != 3u)
+            sm4_decl_outputs(builder, 3u);
+        else
+            sm4_destination_declaration(builder, 0x65u, 3u, 3u, 0, 0u);
+    }
+    sm4_push(builder, 0x0200005eu);
+    sm4_push(builder, 4u);
+
+    /* r0 = V, x of the first pixel, V & 1, V ^ 15; r1 = the common color part */
+    start = sm4_begin(builder, 0x36u);
+    sm4_destination(builder, 0u, 0u, 9u);
+    sm4_input_vertex(builder, 0xe46u, 0u, 0u);
+    sm4_end(builder, start);
+    sm4_binary_imm(builder, 0x01u, 0u, 0u, 4u, 0u, 0u, 0u, 1u);
+    sm4_unary(builder, 0x56u, 0u, 0u, 2u, 0u, 0u, 0u);
+    sm4_binary_imm(builder, 0x38u, 0u, 0u, 2u, 0u, 0u, 0x55u, f32_bits(1.0f / 16.0f));
+    sm4_binary_imm(builder, 0x00u, 0u, 0u, 2u, 0u, 0u, 0x55u, f32_bits(1.0f / 64.0f - 1.0f));
+    start = sm4_begin(builder, 0x1eu);
+    sm4_destination(builder, 0u, 1u, 15u);
+    sm4_source(builder, 0u, 0u, 0u);
+    sm4_immediate4(builder, 16u, 32u, 48u, 64u);
+    sm4_end(builder, start);
+
+    sm5_gs_so_probe_vertex(builder, 0u, 0u);
+    sm5_gs_so_probe_vertex(builder, 1u, 0u);
+    sm4_binary_imm(builder, 0x1eu, 2u, 3u, 1u, 0u, 0u, 0u, 0x500u);
+    sm4_mov(builder, 2u, 3u, 2u, 0u, 0u, 0xffu);
+    sm5_stream_operand(builder, 0x75u, 3u);
+    if (dynamic)
+    {
+        start = sm4_begin(builder, sm4_token(0x1fu, 0, 1)); /* if_nz r0.z */
+        sm4_source_scalar(builder, 0u, 0u, 2u);
+        sm4_end(builder, start);
+    }
+    sm5_gs_so_probe_vertex(builder, 1u, 1u);
+    if (dynamic)
+        sm4_instruction0(builder, 0x15u);
+    sm4_instruction0(builder, 0x3eu);
+    sm4_finish(builder);
+}
+
+/* The copy shaders export stream 0 or 1; the GS does not depend on it. */
+static int
+compile_gs_so_probe(PS4_GCN_PROGRAM *programs, PS4_GCN_POINT_GS_LAYOUT *layout, int dynamic)
+{
+    static const PS4_GCN_SO_ENTRY entries[] = {
+        {0u, 0u, PS4_GCN_SO_GAP_REGISTER, 1u}, {0u, 0u, 1u, 15u},
+        {0u, 1u, 2u, 1u}, {1u, 2u, 1u, 3u}, {3u, 3u, 3u, 3u}
+    };
+    static const uint32_t rasterized[] = {0u, 1u, UINT32_MAX};
+    const char *name = "geometry stream-output probe shaders";
+    uint32_t strides[4], i;
+    PS4_GCN_PROGRAM gs, copy_vs;
+    static SM4_BUF builder;
+
+    for (i = 0u; i < 4u; ++i)
+        strides[i] = Ps4GsSoProbeStride[i] * 4u;
+    build_gs_so_probe(&builder, dynamic);
+    for (i = 0u; i < ARRAY_SIZE(rasterized); ++i)
+    {
+        if (Ps4GcnCompileDxbcGsStreamOutput(builder.Data, builder.Len, entries, ARRAY_SIZE(entries),
+                                            strides, 4u, rasterized[i], layout, &gs, &copy_vs))
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, gs.ErrorMsg);
+            return -1;
+        }
+        CHECK(name, layout->GsVertexDwords == 0x02000c0cu && layout->MaxVertices == 4u &&
+                    layout->EsItemDwords == PS4_GS_PROBE_ES_ITEM_DWORDS &&
+                    layout->InputVertices == 1u && layout->OutputPrimitive == 0u &&
+                    !layout->OutputFlags);
+        CHECK(name, Ps4WddmGsCopyVsStreamOutput(copy_vs.PgmRsrc2) == 1 && copy_vs.ParamCount == 2u &&
+                    copy_vs.ParamRegMap[0] == 1u && copy_vs.ParamRegMap[1] == 2u);
+        if (i < 2u)
+            programs[GsSoProbeCopyVs0 + i] = copy_vs;
+        else
+        {
+            CHECK(name, copy_vs.CodeBytes == programs[GsSoProbeCopyVs0].CodeBytes &&
+                        !memcmp(copy_vs.Code, programs[GsSoProbeCopyVs0].Code, copy_vs.CodeBytes));
+            Ps4GcnFreeProgram(&copy_vs);
+        }
+        if (!i)
+        {
+            programs[GsSoProbeGs] = gs;
+            continue;
+        }
+        CHECK(name, gs.CodeBytes == programs[GsSoProbeGs].CodeBytes &&
+                    !memcmp(gs.Code, programs[GsSoProbeGs].Code, gs.CodeBytes));
+        Ps4GcnFreeProgram(&gs);
+    }
+    return 0;
+}
+
+/* Prints drivers/gpu/ps4gpu/ps4_gfx7_gs_so_probe_shaders.h. */
+static int
+emit_gs_so_probe(void)
+{
+    static const char *const names[GsSoProbePrograms] = {"Gs", "CopyVs0", "CopyVs1"};
+    PS4_GCN_PROGRAM programs[GsSoProbePrograms];
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    uint32_t i, j;
+
+    if (compile_gs_so_probe(programs, &layout, 1))
+        return 1;
+    printf("/*\n"
+           " * PROJECT:     LiberNT PS4 GPU miniport\n"
+           " * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)\n"
+           " * PURPOSE:     DXBC-compiled CIK stages of the geometry stream-output probe\n"
+           " */\n\n"
+           "/* Generated by ps4d3d11_gcn2_semantics_test --emit-gs-so-probe; the same test\n"
+           " * compares every array with the current compiler output. */\n\n"
+           "#pragma once\n\n"
+           "#define PS4_GS_SO_PROBE_MAX_VERTICES  %uUL\n"
+           "#define PS4_GS_SO_PROBE_VERTEX_DWORDS 0x%08xUL\n",
+           layout.MaxVertices, layout.GsVertexDwords);
+    for (i = 0u; i < GsSoProbePrograms; ++i)
+    {
+        printf("\nstatic const ULONG Ps4GsSoProbe%sCode[] =\n{", names[i]);
+        for (j = 0u; j < programs[i].CodeDwords; ++j)
+            printf("%s0x%08xUL,", j % 6u ? " " : "\n    ", programs[i].Code[j]);
+        printf("\n};\n");
+    }
+    printf("\n/* The GS, then the copy shaders that export stream 0 and stream 1. */\n"
+           "static const struct\n{\n"
+           "    const ULONG *Code;\n"
+           "    ULONG Bytes, Rsrc1, Rsrc2;\n"
+           "} Ps4GsSoProbeShaders[] =\n{\n");
+    for (i = 0u; i < GsSoProbePrograms; ++i)
+    {
+        printf("    {Ps4GsSoProbe%sCode, sizeof(Ps4GsSoProbe%sCode), 0x%08xUL, 0x%08xUL},\n",
+               names[i], names[i], programs[i].PgmRsrc1, programs[i].PgmRsrc2);
+        Ps4GcnFreeProgram(&programs[i]);
+    }
+    printf("};\n");
+    return 0;
+}
+
+/* Runs the GS on six lanes, orders its emits as VGT does and runs the copy
+ * shader on the resulting vertices with the SGPRs that VGT would load. */
+static int
+run_gs_so_probe(const PS4_GCN_PROGRAM *programs, const PS4_GCN_POINT_GS_LAYOUT *layout, int dynamic)
+{
+    const char *name = "geometry stream output with several streams";
+    const uint64_t esgs_base = UINT64_C(0x8000000), gsvs_base = UINT64_C(0x1fffff000);
+    const uint64_t table_base = UINT64_C(0x200010000), data_base = UINT64_C(0x3000000);
+    enum { Points = PS4_GS_SO_PROBE_POINTS, LaneStep = 11 };
+    static uint32_t esgs[256], gsvs[26 * 4 * 64], data[4][PS4_GS_SO_PROBE_REGION_DWORDS];
+    static GCN2_SEM_VM vm;
+    uint32_t desc[8], table[(PS4_GCN_VS_SO_SLOTS_DESC_OFFSET + 64u) / 4u] = {0};
+    uint32_t emits[4][Points] = {{0}}, first[4], i, j, k, s, lane, lanes = 0u, message, point, emit;
+    uint64_t exec = 0u;
+
+    for (point = 0u; point < Points; ++point)
+    {
+        exec |= UINT64_C(1) << (point * LaneStep);
+        esgs[point] = point;
+        esgs[point + 3u * 64u] = point ^ 15u;
+    }
+    memset(gsvs, 0xff, sizeof(gsvs));
+    Gcn2SemInit(&vm, programs[GsSoProbeGs].Code, programs[GsSoProbeGs].CodeDwords, exec);
+    set_buffer_descriptor(desc, esgs_base, sizeof(esgs));
+    set_buffer_descriptor(desc + 4, gsvs_base, 64u);
+    /* The descriptor that Ps4Gfx7BuildGeometryGsRings writes for stream 0. */
+    desc[5] |= 1u << 31 | (Ps4WddmGsStreamDwords(layout->GsVertexDwords, 0u) * layout->MaxVertices * 4u) << 16;
+    desc[7] |= 1u << 19 | 1u << 21 | 1u << 23;
+    Gcn2SemSetSgprs(&vm, 0u, desc, 8u);
+    for (point = 0u; point < Points; ++point)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, point * LaneStep, point);
+        Gcn2SemSetLaneVgpr(&vm, 2u, point * LaneStep, point);
+    }
+    CHECK(name, !Gcn2SemMapMemory(&vm, esgs_base, esgs, sizeof(esgs), 0) &&
+                !Gcn2SemMapMemory(&vm, gsvs_base, gsvs, sizeof(gsvs), 1));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s] GS: %s\n", name, Gcn2SemError(&vm));
+        return -1;
+    }
+    CHECK(name, vm.MessageCount == 5u && vm.Messages[4] == 3u);
+    for (message = 0u; message < 4u; ++message)
+    {
+        static const uint32_t expected[4] = {0x022u, 0x122u, 0x322u, 0x122u};
+        CHECK(name, vm.Messages[message] == expected[message]);
+        for (point = 0u; point < Points; ++point)
+            emits[expected[message] >> 8][point] += (vm.MessageExec[message] >> (point * LaneStep)) & 1u;
+    }
+    for (point = 0u; point < Points; ++point)
+        CHECK(name, emits[0][point] == 1u && emits[3][point] == 1u &&
+                    emits[1][point] == (dynamic ? 1u + (point & 1u) : 2u));
+
+    for (i = 0u; i < ARRAY_SIZE(Ps4GsSoProbeCases); ++i)
+    {
+        const PS4_GS_SO_PROBE_CASE *test = &Ps4GsSoProbeCases[i];
+        const PS4_GCN_PROGRAM *copy_vs = &programs[test->RasterizedStream == 1u ? GsSoProbeCopyVs1 :
+                                                   GsSoProbeCopyVs0];
+
+        if (!test->Append)
+            memset(data, 0xa5, sizeof(data));
+        for (k = 0u; k < 4u; ++k)
+            CHECK(name, test->StartDwords[k] + test->Written[k] * Ps4GsSoProbeStride[k] <= test->SizeDwords[k] &&
+                        test->SizeDwords[k] < PS4_GS_SO_PROBE_REGION_DWORDS);
+        for (s = 0u; s < 4u; ++s)
+        {
+            uint32_t granted = 0u, before = 0u, ring = 0u;
+            uint32_t vertices[2u * Points][2];
+
+            first[s] = 0u;
+            for (k = 0u; k < 4u; ++k)
+                if (Ps4GsSoProbeStream[k] == s && ((test->Buffers >> k) & 1u))
+                {
+                    first[s] = test->Append ? test[-1].Written[k] : 0u;
+                    granted = test->Written[k] - first[s];
+                }
+            if (s != test->RasterizedStream && !granted)
+                continue;
+            for (k = 0u; k < s; ++k)
+                before += Ps4WddmGsStreamDwords(layout->GsVertexDwords, k);
+            ring = Ps4WddmGsStreamDwords(layout->GsVertexDwords, s) * layout->MaxVertices * 4u;
+
+            Gcn2SemInit(&vm, copy_vs->Code, copy_vs->CodeDwords, 0u);
+            for (lanes = 0u, point = 0u; point < Points; ++point)
+                for (emit = 0u; emit < emits[s][point]; ++emit)
+                {
+                    lane = point * LaneStep;
+                    vertices[lanes][0] = point;
+                    vertices[lanes][1] = emit;
+                    Gcn2SemSetLaneVgpr(&vm, 0u, lanes++,
+                                       (before * layout->MaxVertices * 4u * 64u + emit * 64u +
+                                        lane / 16u * ring * 16u + lane % 16u * 4u) / 4u);
+                }
+            vm.Exec = (UINT64_C(1) << lanes) - 1u;
+            set_buffer_descriptor(desc, gsvs_base, sizeof(gsvs));
+            Gcn2SemSetSgprs(&vm, 0u, desc, 4u);
+            vm.Sgprs[4] = (uint32_t)table_base;
+            vm.Sgprs[5] = (uint32_t)(table_base >> 32);
+            vm.Sgprs[6] = s << 24 | granted << 16;
+            vm.Sgprs[7] = first[s];
+            CHECK(name, !Gcn2SemMapMemory(&vm, gsvs_base, gsvs, sizeof(gsvs), 0) &&
+                        !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0));
+            for (k = 0u; k < 4u; ++k)
+            {
+                const uint64_t base = data_base + k * 0x1000u;
+
+                set_buffer_descriptor(&table[(PS4_GCN_VS_SO_SLOTS_DESC_OFFSET + k * 16u) / 4u],
+                                      base, test->SizeDwords[k] * 4u);
+                vm.Sgprs[8u + k] = test->StartDwords[k];
+                CHECK(name, !Gcn2SemMapMemory(&vm, base, data[k], sizeof(data[k]), 1));
+            }
+            if (Gcn2SemRun(&vm))
+            {
+                fprintf(stderr, "FAIL [%s] case %u stream %u: %s\n", name, i, s, Gcn2SemError(&vm));
+                return -1;
+            }
+            if (s != test->RasterizedStream)
+                continue;
+            CHECK(name, vm.ExportExec[12] == (UINT64_C(1) << lanes) - 1u);
+            for (lane = 0u; lane < lanes; ++lane)
+            {
+                point = vertices[lane][0];
+                emit = vertices[lane][1];
+                CHECK(name, (bits_f32(vm.Exports[12][lane][0]) + 1.0f) * 32.0f ==
+                                (float)(2u * point + emit) + 0.5f &&
+                            (1.0f - bits_f32(vm.Exports[12][lane][1])) * 4.0f == (float)(2u * s) + 1.5f);
+                for (j = 0u; j < 4u; ++j)
+                    CHECK(name, vm.Exports[32][lane][j] == Ps4GsSoProbeColor(s, emit, point, j) &&
+                                vm.Exports[33][lane][j] == Ps4GsSoProbeColor(s, emit, point, 3u - j) &&
+                                (!dynamic || vm.Exports[32][lane][j] ==
+                                             Ps4GsSoProbePixel(test, 2u * point + emit, 2u * s + 1u, j)));
+            }
+        }
+        /* The expected data describe only the shader with the conditional emit. */
+        for (k = 0u; dynamic && k < 4u; ++k)
+            for (j = 0u; j < PS4_GS_SO_PROBE_REGION_DWORDS; ++j)
+                CHECK(name, data[k][j] == Ps4GsSoProbeExpected(test, k, j));
+    }
+    return 0;
+}
+
+static int
+test_gs_so_probe_fixture(void)
+{
+    const char *name = "miniport geometry stream-output probe fixture";
+    PS4_GCN_PROGRAM programs[GsSoProbePrograms], es;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    static SM4_BUF builder;
+    uint32_t i;
+
+    if (compile_gs_so_probe(programs, &layout, 0) || run_gs_so_probe(programs, &layout, 0))
+        return -1;
+    for (i = 0u; i < GsSoProbePrograms; ++i)
+        Ps4GcnFreeProgram(&programs[i]);
+    if (compile_gs_so_probe(programs, &layout, 1) || run_gs_so_probe(programs, &layout, 1))
+        return -1;
+    /* Regenerate the header with --emit-gs-so-probe if this fails. */
+    CHECK(name, ARRAY_SIZE(Ps4GsSoProbeShaders) == GsSoProbePrograms &&
+                layout.GsVertexDwords == PS4_GS_SO_PROBE_VERTEX_DWORDS &&
+                layout.MaxVertices == PS4_GS_SO_PROBE_MAX_VERTICES);
+    for (i = 0u; i < GsSoProbePrograms; ++i)
+    {
+        CHECK(name, Ps4GsSoProbeShaders[i].Bytes == programs[i].CodeBytes &&
+                    !memcmp(Ps4GsSoProbeShaders[i].Code, programs[i].Code, programs[i].CodeBytes) &&
+                    Ps4GsSoProbeShaders[i].Rsrc1 == programs[i].PgmRsrc1 &&
+                    Ps4GsSoProbeShaders[i].Rsrc2 == programs[i].PgmRsrc2);
+        Ps4GcnFreeProgram(&programs[i]);
+    }
+    /* The probe reuses the export shader of the geometry probe. */
+    build_probe_vertex_shader(&builder);
+    CHECK(name, !Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layout,
+                                          PS4_GCN_VS_SO_DESC_OFFSET, &es) &&
+                es.CodeBytes == sizeof(Ps4GsProbeEsCode) &&
+                !memcmp(es.Code, Ps4GsProbeEsCode, es.CodeBytes));
+    Ps4GcnFreeProgram(&es);
+    return 0;
+}
+
 static int
 test_instanced_export_shader(void)
 {
@@ -3175,6 +3533,8 @@ main(int argc, char **argv)
         return emit_geometry_gs_probe();
     if (argc == 2 && !strcmp(argv[1], "--emit-so-slots-probe"))
         return emit_so_slots_probe();
+    if (argc == 2 && !strcmp(argv[1], "--emit-gs-so-probe"))
+        return emit_gs_so_probe();
 
     failures += test_integer_alu() != 0;
     failures += test_float_control_flow() != 0;
@@ -3193,6 +3553,7 @@ main(int argc, char **argv)
     failures += test_srv_table_slots() != 0;
     failures += test_geometry_gs_probe_fixture() != 0;
     failures += test_so_slots_probe_fixture() != 0;
+    failures += test_gs_so_probe_fixture() != 0;
     failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wave64_divergent_loop() != 0;
