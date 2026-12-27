@@ -1001,6 +1001,7 @@ USBPORT_EndFastPollTransfer(IN PUSBPORT_TRANSFER Transfer)
     InterlockedCompareExchangePointer(&FdoExtension->FastPollTransfer,
                                       NULL,
                                       Transfer);
+    USBPORT_EndSampledTransfer(FdoExtension, Transfer);
 }
 
 /* Waits for the next sample, or fails once the window has used up its time. */
@@ -2932,6 +2933,8 @@ USBPORT_StopWorkerThread(IN PDEVICE_OBJECT FdoDevice)
     DPRINT("USBPORT_StopWorkerThread ...\n");
 
     FdoExtension = FdoDevice->DeviceExtension;
+
+    USBPORT_StopStreamSampler(FdoDevice);
 
     /* A TT-clear control transfer can still need the USBPORT worker. */
     USBPORT_StopTtClearRundown(FdoExtension);

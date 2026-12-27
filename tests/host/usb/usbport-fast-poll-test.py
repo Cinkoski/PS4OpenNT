@@ -137,6 +137,15 @@ static void USBPORT_QueuePendingTransferIrp(PIRP item);
 static void USBPORT_QueuePendingUrbToEndpoint(PUSBPORT_ENDPOINT endpoint, PURB urb)
 { (void)endpoint; (void)urb; }
 static void USBPORT_FlushPendingTransfers(PUSBPORT_ENDPOINT endpoint) { (void)endpoint; }
+/* The stream sampler has its own test. */
+static BOOLEAN stream_device;
+static int sampler_kicks, sampled_transfers;
+static BOOLEAN USBPORT_BeginSampledTransfer(PUSBPORT_DEVICE_EXTENSION e, PUSBPORT_DEVICE_HANDLE h,
+                                            PUSBPORT_TRANSFER t)
+{ assert(e == &ext && h == &handle && t); sampled_transfers += stream_device; return stream_device; }
+static void USBPORT_KickStreamSampler(PUSBPORT_DEVICE_EXTENSION e) { assert(e == &ext); sampler_kicks++; }
+static void USBPORT_EndSampledTransfer(PUSBPORT_DEVICE_EXTENSION e, PUSBPORT_TRANSFER t)
+{ assert(e == &ext && t); sampled_transfers -= stream_device; }
 """
 
 defines = "".join(re.findall(r"(?m)^#define USBPORT_FAST_POLL_\w+.*\n",
@@ -277,6 +286,18 @@ static void test_submission(void)
     assert(polls == 0);
     now = done_at;
     USBPORT_PollMiniport(&fdo);
+
+    /* A submission to a stream device returns at once and wakes the sampler. */
+    reset(1, 50);
+    assert(sampler_kicks == 0);
+    stream_device = TRUE;
+    submit(31);
+    assert(polls == 0 && stalled == 0 && !ext.FastPollTransfer && !ext.FastPollActive);
+    assert(sampler_kicks == 1 && sampled_transfers == 1);
+    now = done_at;
+    USBPORT_PollMiniport(&fdo);
+    assert(completed == 1 && sampled_transfers == 0);
+    stream_device = FALSE;
 }
 
 /* Finishes the outstanding transfer from the controller timer. */

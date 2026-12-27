@@ -2589,6 +2589,7 @@ Exit:
 
             RootHubPdo = FdoExtension->RootHubPdo;
 
+            USBPORT_FreeStreamSampler(FdoDevice);
             IoDeleteDevice(FdoDevice);
 
             if (RootHubPdo)

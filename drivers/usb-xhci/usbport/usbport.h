@@ -228,6 +228,7 @@ typedef struct _USBPORT_TIMESYNC_CONTEXT {
 #define TRANSFER_FLAG_DUMP       0x00004000
 #define TRANSFER_FLAG_TIMED_OUT  0x00008000
 #define TRANSFER_FLAG_MAP_QUEUED 0x00010000 /* linked on MapTransferList */
+#define TRANSFER_FLAG_SAMPLED    0x00020000 /* counted by the stream sampler */
 
 extern KSPIN_LOCK USBPORT_SpinLock;
 extern LIST_ENTRY USBPORT_MiniPortDrivers;
@@ -245,6 +246,7 @@ typedef struct _USBPORT_COMMON_BUFFER_HEADER {
 } USBPORT_COMMON_BUFFER_HEADER, *PUSBPORT_COMMON_BUFFER_HEADER;
 
 typedef struct _USBPORT_ENDPOINT *PUSBPORT_ENDPOINT;
+typedef struct _USBPORT_STREAM_SAMPLER *PUSBPORT_STREAM_SAMPLER;
 
 typedef struct _USB2_HC_EXTENSION *PUSB2_HC_EXTENSION;
 typedef struct _USB2_TT_EXTENSION *PUSB2_TT_EXTENSION;
@@ -292,6 +294,7 @@ typedef struct _USBPORT_DEVICE_HANDLE {
   ULONG DeviceSpeed;
   BOOL IsRootHub;
   LIST_ENTRY PipeHandleList;
+  volatile LONG StreamPipeCount; /* Pipes with open streams. */
   PUSBPORT_CONFIGURATION_HANDLE ConfigHandle;
   struct _USBPORT_DEVICE_HANDLE *HubDeviceHandle;
   USB_DEVICE_DESCRIPTOR DeviceDescriptor;
@@ -611,6 +614,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
       PUSBPORT_TT_CLEAR_RUNDOWN TtClearRundown;
       PVOID KeyboardContext;
       EX_RUNDOWN_REF ResumeRundown;
+      PUSBPORT_STREAM_SAMPLER StreamSampler;
     } Aux;
   };
 #else
@@ -626,6 +630,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
       PUSBPORT_TT_CLEAR_RUNDOWN TtClearRundown;
       PVOID KeyboardContext;
       EX_RUNDOWN_REF ResumeRundown;
+      PUSBPORT_STREAM_SAMPLER StreamSampler;
     } Aux;
   };
 #endif
@@ -920,6 +925,40 @@ VOID
 NTAPI
 USBPORT_RunFastPoll(
   IN PDEVICE_OBJECT FdoDevice);
+
+/* sampler.c */
+NTSTATUS
+NTAPI
+USBPORT_StartStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+VOID
+NTAPI
+USBPORT_StopStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+VOID
+NTAPI
+USBPORT_FreeStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+BOOLEAN
+NTAPI
+USBPORT_BeginSampledTransfer(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
+  IN PUSBPORT_TRANSFER Transfer);
+
+VOID
+NTAPI
+USBPORT_KickStreamSampler(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension);
+
+VOID
+NTAPI
+USBPORT_EndSampledTransfer(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_TRANSFER Transfer);
 
 VOID
 NTAPI

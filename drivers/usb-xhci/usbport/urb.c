@@ -144,6 +144,9 @@ USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
     if (!Packet->ReopenEndpoint)
         return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
 
+    if (!NT_SUCCESS(USBPORT_StartStreamSampler(FdoDevice)))
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_INSUFFICIENT_RESOURCES);
+
     if (USBPORT_EndpointHasQueuedTransfers(FdoDevice, Endpoint, NULL))
         return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_ERROR_BUSY);
 
@@ -160,6 +163,7 @@ USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
     }
 
     PipeHandle->StreamCount = StreamCount;
+    InterlockedIncrement(&DeviceHandle->StreamPipeCount);
 
     for (ix = 0; ix < StreamCount; ix++)
     {

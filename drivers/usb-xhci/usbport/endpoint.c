@@ -733,6 +733,9 @@ USBPORT_CloseStaticStreamsInternal(IN PDEVICE_OBJECT FdoDevice,
 
     InitializeListHead(&PipeHandle->StreamList);
     PipeHandle->StreamCount = 0;
+
+    ASSERT(DeviceHandle->StreamPipeCount > 0);
+    InterlockedDecrement(&DeviceHandle->StreamPipeCount);
 }
 
 BOOLEAN
