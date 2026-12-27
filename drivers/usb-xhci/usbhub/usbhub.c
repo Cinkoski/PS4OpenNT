@@ -2790,6 +2790,38 @@ USBH_ResetHub(IN PUSBHUB_FDO_EXTENSION HubExtension)
     return Status;
 }
 
+/*
+ * A device can be unplugged and another one plugged in before the change worker
+ * samples the port. The hub then reports connected, but disconnecting disabled
+ * the port, so the device behind the existing PDO is gone.
+ */
+static
+BOOLEAN
+USBH_IsPortDeviceReplaced(
+    _In_ PUSBHUB_PORT_DATA PortData,
+    _In_ const USB_PORT_STATUS_AND_CHANGE *PortStatus)
+{
+    PUSBHUB_PORT_PDO_EXTENSION PortExtension;
+
+    /* Enable and reset occupy the same bits in USB 2 and USB 3. */
+    if (!PortData->DeviceObject ||
+        PortData->ConnectionStatus != DeviceConnected ||
+        !USBH_PortChangeHasConnect(PortStatus) ||
+        !USBH_PortStatusIsConnected(PortStatus) ||
+        PortStatus->PortStatus.Usb20PortStatus.PortEnabledDisabled ||
+        PortStatus->PortStatus.Usb20PortStatus.Reset)
+    {
+        return FALSE;
+    }
+
+    PortExtension = PortData->DeviceObject->DeviceExtension;
+
+    /* USBH_ResetDevice detaches the handle while it re-enumerates the port. */
+    return PortExtension->DeviceHandle != NULL &&
+           PortExtension->CurrentPowerState.DeviceState == PowerDeviceD0 &&
+           !USBH_IsVirtualXhciPort(PortExtension);
+}
+
 VOID
 NTAPI
 USBH_ChangeIndicationWorker(IN PUSBHUB_FDO_EXTENSION HubExtension,
@@ -3000,15 +3032,32 @@ Enum:
 
                     if (NT_SUCCESS(Status) &&
                         !USBH_PortStatusIsConnected(&PortStatus) &&
+                        !USBH_PortChangeHasConnect(&PortStatus) &&
+                        !HubExtension->PortData[Port - 1].DeviceObject &&
                         HubExtension->PortData[Port - 1].ConnectionStatus == DeviceConnected)
                     {
-                        /* Preserve a synthetic connect for ports we already marked. */
+                        /* Preserve a synthetic connect for ports we already marked,
+                         * but never hide a disconnect that the hub reported. */
                         USBH_PortStatusForceConnected(&PortStatus);
                     }
                 }
 
                 if (NT_SUCCESS(Status))
                 {
+                    if (USBH_IsPortDeviceReplaced(&HubExtension->PortData[Port - 1],
+                                                  &PortStatus))
+                    {
+                        USB_PORT_STATUS_AND_CHANGE RemovedStatus = PortStatus;
+
+                        /* Remove the old device; the enumeration this requests
+                         * reads the live status and finds the new one. */
+                        RemovedStatus.PortStatus.AsUshort16 = 0;
+                        USBH_ProcessPortStateChange(HubExtension,
+                                                    Port,
+                                                    &RemovedStatus);
+                        continue;
+                    }
+
                     if (PortStatus.PortChange.Usb20PortChange.ConnectStatusChange &&
                         USBH_PortStatusIsConnected(&PortStatus))
                     {
