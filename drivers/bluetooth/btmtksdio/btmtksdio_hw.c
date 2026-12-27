@@ -116,6 +116,21 @@ BtMtkWriteReg32(
     return BtMtkCmd53(FdoExt, TRUE, Register, TRUE, FdoExt->RegMdl, sizeof(ULONG));
 }
 
+/* Gives up block mode when the host rejects it or after repeated failures, not after one bus error */
+static
+VOID
+BtMtkBlockModeFailed(
+    _In_ PBTMTK_FDO_EXT FdoExt,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_INVALID_PARAMETER || Status == STATUS_NOT_SUPPORTED ||
+        ++FdoExt->BlockModeFailures >= BTMTK_BLOCK_MODE_MAX_FAILURES)
+    {
+        DPRINT1("btmtksdio: switching to byte mode\n");
+        FdoExt->ByteModeOnly = TRUE;
+    }
+}
+
 static
 NTSTATUS
 BtMtkFifoRead(
@@ -142,6 +157,7 @@ BtMtkFifoRead(
             Status = BtMtkCmd53(FdoExt, FALSE, Register, FALSE, &FdoExt->PieceMdl.Mdl, FullBlocks);
             if (NT_SUCCESS(Status))
             {
+                FdoExt->BlockModeFailures = 0;
                 Offset = FullBlocks;
             }
             else
@@ -151,8 +167,8 @@ BtMtkFifoRead(
                 if (Status == STATUS_DEVICE_REMOVED)
                     return Status;
 
-                DPRINT1("btmtksdio: block-mode RX failed 0x%08lx, using byte mode\n", Status);
-                FdoExt->ByteModeOnly = TRUE;
+                DPRINT1("btmtksdio: block-mode RX failed 0x%08lx\n", Status);
+                BtMtkBlockModeFailed(FdoExt, Status);
 
                 /*
                  * If the RX FIFO still advertises the exact untouched packet length,
@@ -204,13 +220,16 @@ BtMtkFifoWrite(
         MmBuildMdlForNonPagedPool(&FdoExt->PieceMdl.Mdl);
         Status = BtMtkCmd53(FdoExt, TRUE, Register, FALSE, &FdoExt->PieceMdl.Mdl, Length);
         if (NT_SUCCESS(Status))
+        {
+            FdoExt->BlockModeFailures = 0;
             return STATUS_SUCCESS;
+        }
 
         if (Status == STATUS_DEVICE_REMOVED)
             return Status;
 
-        DPRINT1("btmtksdio: block-mode TX failed 0x%08lx, switching to byte mode\n", Status);
-        FdoExt->ByteModeOnly = TRUE;
+        DPRINT1("btmtksdio: block-mode TX failed 0x%08lx\n", Status);
+        BtMtkBlockModeFailed(FdoExt, Status);
         /* Only retry immediately if rejected before touching the TX FIFO */
         if (Status != STATUS_INVALID_PARAMETER && Status != STATUS_NOT_SUPPORTED)
             return Status;
@@ -1319,6 +1338,7 @@ BtMtkHwStart(
     FdoExt->IrqPending = 0;
     FdoExt->IoErrors = 0;
     FdoExt->ByteModeOnly = FALSE;
+    FdoExt->BlockModeFailures = 0;
 
     Status = BtMtkAllocateBuffers(FdoExt);
     if (!NT_SUCCESS(Status))
