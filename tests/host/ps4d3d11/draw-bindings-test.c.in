@@ -437,6 +437,7 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4PlanDdiComponentLinkage@
 @Ps4LinkDrawInterpolators@
 @Ps4DrawMayBeElided@
+@Ps4SoActiveSlots@
 @Ps4SelectSoCommandVersion@
 @Ps4ResolveConstantBufferRange@
 @Ps4UsesExtSrvSlots@
@@ -754,28 +755,42 @@ static void TestSoCommandLayout(void)
     BOOL full = FALSE;
 
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+              &dev, &so, FALSE, TRUE, &version, &full) == S_OK &&
           version == PS4_WDDM_3D_CMD_VERSION_SO && !full);
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, TRUE, PS4_3D_TOPO_POINTLIST, &version, &full) == E_NOTIMPL);
+              &dev, &so, TRUE, TRUE, &version, &full) == E_NOTIMPL);
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_TRILIST, &version, &full) == E_NOTIMPL);
+              &dev, &so, FALSE, FALSE, &version, &full) == E_NOTIMPL);
     dev.HasPrivateSoSlots = TRUE;
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_TRILIST, &version, &full) == S_OK &&
+              &dev, &so, FALSE, FALSE, &version, &full) == S_OK &&
           version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
     so.IsSoGeometry = TRUE;
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == E_NOTIMPL);
+              &dev, &so, FALSE, TRUE, &version, &full) == E_NOTIMPL);
     dev.HasPrivateGsSo = TRUE;
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+              &dev, &so, FALSE, TRUE, &version, &full) == S_OK &&
           version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
     so.IsSoGeometry = FALSE;
     so.SoRasterizedStream = 0;
     CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, PS4_3D_TOPO_POINTLIST, &version, &full) == S_OK &&
+              &dev, &so, FALSE, TRUE, &version, &full) == S_OK &&
           version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
+}
+
+static void TestSoActiveSlots(void)
+{
+    const PS4_GCN_SO_ENTRY entries[] = {{0, 0, 1, 1}, {0, 2, 1, 2}, {3, 1, 2, 1}};
+    PS4_D3D11_SHADER so = {.SoEntries = entries, .SoEntryCount = 3};
+    PS4_D3D11_RESOURCE buffers[4] = {0};
+    PS4_D3D11_DEVICE dev = {.SoTargets = {&buffers[0], &buffers[1], &buffers[2], &buffers[3]}};
+
+    CHECK(Ps4SoActiveSlots(&dev, &so) == 7);
+    dev.SoTargets[2] = NULL; /* Stops slot 0 of the same stream only. */
+    CHECK(Ps4SoActiveSlots(&dev, &so) == 2);
+    dev.SoTargets[1] = NULL;
+    CHECK(Ps4SoActiveSlots(&dev, &so) == 0);
 }
 
 static void TestPackedInterpolators(void)
@@ -876,6 +891,7 @@ int main(void)
 {
     TestVertexSlot31();
     TestSoCommandLayout();
+    TestSoActiveSlots();
     TestGeometryBindings();
     TestSrvSections();
     TestDispatchSrvs();

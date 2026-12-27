@@ -682,10 +682,10 @@ typedef struct _PS4_3D_PIPELINE_RESULT
 #define PS4_3D_VS_TBL_VB_OFFSET         0x040UL /* 4 x 16B = 0x40 */
 #define PS4_3D_VS_TBL_META_OFFSET       0x080UL /* 2 x 16B = 0x20 */
 #define PS4_3D_VS_SO_DESC_OFFSET        0x0A0UL
-#define PS4_3D_VS_SO_SLOTS_DESC_OFFSET  PS4_3D_VS_TBL_META_OFFSET /* v13: 4 x 16B. */
 #define PS4_3D_VS_TBL_CB_EXT_OFFSET     0x0B0UL /* CB4..CB13; 0xA0 remains reserved for SO probe. */
 #define PS4_3D_VS_TBL_SAMP_OFFSET       0x150UL /* VS SAMP0..SAMP15 */
 #define PS4_3D_VS_TBL_SIZE              0x250UL
+#define PS4_3D_VS_SO_SLOTS_DESC_OFFSET  0x250UL /* v13/v15: 4 x 16B behind the table. */
 #define PS4_3D_VS_TBL_VB_EXT_OFFSET     0x1700UL /* VB4..VB31 after the volume table */
 #define PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET 0x18C0UL /* Stride4..Stride31 */
 
