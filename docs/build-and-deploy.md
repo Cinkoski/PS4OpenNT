@@ -53,6 +53,7 @@ The [boot image workflow](../.github/workflows/boot-image.yml) runs
 `build-system all --format img` for every pull request. Download the image from
 the `LiberNT-ps4-img-<commit>` artifact of the run; it is kept for 7 days and
 contains no firmware.
+For a pull request, `<commit>` is GitHub's merge of the branch into its base.
 
 A run reuses the toolchain, the LiberNT SDK and compiler results (ccache), but no
 build trees. Pull requests read the caches saved on `main`, so the first build on
