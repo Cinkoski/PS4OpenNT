@@ -159,8 +159,8 @@ class VirtualDiskTest(unittest.TestCase):
         before = edges()
         self.deploy(number, fails="is not a USB disk")
         self.deploy(number, "--allow-internal", "--serial", "wrong", fails="not wrong")
-        self.assertIn("dry run: would erase",
-                      self.deploy(number, "--allow-internal", "--dry-run"))
+        self.assertRegex(self.deploy(number, "--allow-internal", "--dry-run"),
+                         r"S:\\ NTFS OLD\s+dry run: would erase")
         shutil.copyfile(self.zip, "S:/copy.zip")
         self.deploy(number, "--allow-internal", image=Path("S:/copy.zip"),
                     fails="stored on the target disk")
