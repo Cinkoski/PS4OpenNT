@@ -117,6 +117,7 @@ warmboot_entry:
     or      $(3 << 9), %rax
     mov     %rax, %cr4
     fninit
+    ldmxcsr mxcsr_default(%rip)     /* UEFI: all exceptions masked, round to nearest */
     /* XSAVE present: CR4.OSXSAVE, XCR0 = x87|SSE (|AVX if supported) */
     mov     $1, %eax
     xor     %ecx, %ecx
@@ -317,3 +318,8 @@ stack_bottom:
 stack_top:
 
     .section .note.GNU-stack, "", @progbits
+
+    .section .rodata
+    .balign 4
+mxcsr_default:
+    .long   0x1F80

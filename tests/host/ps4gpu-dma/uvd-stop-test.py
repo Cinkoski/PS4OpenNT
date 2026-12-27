@@ -19,6 +19,12 @@ stop = re.search(
     re.MULTILINE | re.DOTALL,
 )
 assert stop and stop.group().count("KeBugCheckEx") == 1
+warm_stop = re.search(
+    r"^static NTSTATUS\nPs4GpuStopUvdForWarmRestart\(.*?^\}",
+    source,
+    re.MULTILINE | re.DOTALL,
+)
+assert warm_stop
 
 fixture = r"""
 #include <assert.h>
@@ -44,6 +50,8 @@ typedef void *HANDLE;
 #define PS4_HW_MAX_UVD_RESERVATIONS 2
 #define NT_SUCCESS(x) ((x) >= 0)
 #define Ps4GpuLog(...) ((void)0)
+#define KeWaitForSingleObject(lock, reason, mode, alertable, timeout) (assert(!*(lock)), *(lock) = 1)
+#define KeReleaseMutex(lock, wait) (assert(*(lock)), *(lock) = 0)
 #define __cpuid(values, leaf) do { memset((values), 0, sizeof(int) * 4); (void)(leaf); } while (0)
 typedef enum {
     Ps4UvdDmaUnarmed,
@@ -81,9 +89,10 @@ typedef struct {
     USHORT PciVendorId, PciDeviceId;
     ULONG Bar4IoBase, Bar4IoSize, Bar5Size;
     PVOID Mmio;
+    int UvdLock;
 } PPS4GPU_CONTEXT_STORAGE, *PPS4GPU_CONTEXT;
 static int Bugchecks, WorkspaceReleaseCalls, BootReleaseCalls, QuiesceCalls;
-static int ReservationForgetCalls;
+static int ReservationForgetCalls, QuiesceStops;
 static NTSTATUS QuiesceStatus, WorkspaceReleaseStatus, BootReleaseStatus;
 static PS4_UVD_H264_WORKSPACE *Ps4GpuUvdWorkspace(PPS4GPU_CONTEXT c, ULONG index)
 { return index == 0 ? &c->UvdWorkspace : &c->UvdExtra[index - 1].Workspace; }
@@ -98,8 +107,10 @@ static NTSTATUS Ps4UvdQuiesceLiverpoolViaIo(USHORT vendor, USHORT device, ULONG 
     PS4_UVD_DMA_STATE *state)
 {
     (void)vendor; (void)device; (void)cpu; (void)io; (void)io_size;
-    (void)mmio; (void)mmio_size; (void)state;
+    (void)mmio; (void)mmio_size;
     ++QuiesceCalls;
+    if (QuiesceStops)
+        *state = Ps4UvdDmaStopped;
     return QuiesceStatus;
 }
 static NTSTATUS Ps4UvdReleaseLiverpoolH264Workspace(
@@ -131,7 +142,7 @@ static void Ps4HwForgetUvdReservation(PVOID Hw, PVOID OwnerDevice,
 }
 static void KeBugCheckEx(ULONG code, ULONG_PTR a, ULONG_PTR b, ULONG_PTR c, ULONG_PTR d)
 { (void)code; (void)a; (void)b; (void)c; (void)d; ++Bugchecks; }
-""" + stop.group() + r"""
+""" + stop.group() + "\n" + warm_stop.group() + r"""
 static void Reset(PPS4GPU_CONTEXT c)
 {
     memset(c, 0, sizeof(*c));
@@ -168,6 +179,22 @@ int main(void)
     QuiesceStatus = STATUS_INVALID_DEVICE_STATE;
     Ps4GpuStopAndReleaseUvdProbe(c, FALSE);
     assert(Bugchecks == 1 && QuiesceCalls == 1);
+
+    /* A warm restart stops a running decoder, keeps its buffers and never bugchecks. */
+    Reset(c);
+    assert(Ps4GpuStopUvdForWarmRestart(c) == STATUS_SUCCESS && QuiesceCalls == 0);
+    c->UvdBoot.DmaState = Ps4UvdDmaUnarmed;
+    assert(Ps4GpuStopUvdForWarmRestart(c) == STATUS_SUCCESS && QuiesceCalls == 0);
+    c->UvdBoot.DmaState = Ps4UvdDmaArmed;
+    QuiesceStops = 1;
+    assert(Ps4GpuStopUvdForWarmRestart(c) == STATUS_SUCCESS && QuiesceCalls == 1);
+    c->UvdBoot.DmaState = Ps4UvdDmaDrainRequired;
+    QuiesceStops = 0;
+    assert(Ps4GpuStopUvdForWarmRestart(c) == STATUS_INVALID_DEVICE_STATE);
+    QuiesceStatus = STATUS_DEVICE_NOT_READY;
+    assert(Ps4GpuStopUvdForWarmRestart(c) == STATUS_DEVICE_NOT_READY);
+    assert(Bugchecks == 0 && BootReleaseCalls == 0 && WorkspaceReleaseCalls == 0 && !c->UvdLock);
+    assert(c->UvdBoot.Gmc != NULL);
     return 0;
 }
 """

@@ -5,7 +5,7 @@
 # COPYRIGHT:   Copyright 2026 LiberNT PS4 port contributors
 #
 # MediaTek BT patch firmware (mt7668pr2h.bin or mt7668_patch_e2_hdr.bin) is not
-# part of the tree; place it in %SystemRoot%\System32\drivers\mediatek\.
+# part of the tree; place it in C:\FW on the installed system.
 #
 
 cmake_minimum_required(VERSION 3.22)

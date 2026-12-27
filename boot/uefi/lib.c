@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * lib.c - freestanding helpers: memory/string functions, UART driver,
- * printf, TSC calibration, PCI config access.
+ * lib.c - freestanding helpers: memory/string functions, printf, TSC
+ * calibration, PCI config access.
  *
  * memcpy/memset/... are also used by the runtime services, so everything
  * here is position independent and touches no absolute addresses.
@@ -12,11 +12,7 @@ int g_debug;
 int g_ascii;
 int g_bs_active;
 UINT64 g_tsc_hz;
-UINT64 g_uart_base = 0x3F8;
-int g_uart_mmio;
 int g_quiet_uart;
-void (*g_uart_tx)(UINT8 c);
-static int uart_dead;
 
 void *memcpy(void *d, const void *s, UINTN n)
 {
@@ -80,8 +76,10 @@ int tolower_a(int c)
 
 NORETURN void halt_forever(void)
 {
+    uart_set_sync(1);
     scr_alert();
     kputs("System halted.\n");
+    uart_flush();
     for (;;)
         __asm__ volatile("cli; hlt");
 }
@@ -98,102 +96,6 @@ void pci_cfg_write32(UINT32 bus, UINT32 dev, UINT32 fn, UINT32 reg, UINT32 val)
 {
     outl(0xCF8, 0x80000000U | bus << 16 | dev << 11 | fn << 8 | (reg & 0xFC));
     outl(0xCFC, val);
-}
-
-/* --------------------------------------------------------------- UART ---- */
-
-static UINT8 uart_rd(int reg)
-{
-    return g_uart_mmio ? (UINT8)mmio_read32(g_uart_base + reg * 4) : inb((UINT16)(g_uart_base + reg));
-}
-
-static void uart_wr(int reg, UINT8 v)
-{
-    if (g_uart_mmio)
-        mmio_write32(g_uart_base + reg * 4, v);
-    else
-        outb((UINT16)(g_uart_base + reg), v);
-}
-
-void uart_set_baud(UINT64 baud)
-{
-    UINT16 div = (UINT16)(115200 / baud);
-    if (g_uart_mmio || !baud || baud > 115200 || 115200 % baud)
-        return;     /* PS4 MMIO UART: keep the firmware's settings */
-    uart_wr(3, 0x80);                   /* DLAB */
-    uart_wr(0, (UINT8)div);
-    uart_wr(1, (UINT8)(div >> 8));
-    uart_wr(3, 0x03);                   /* 8N1 */
-}
-
-void uart_init(void)
-{
-    if (g_uart_mmio)
-        return;
-    uart_wr(1, 0x00);                   /* no interrupts */
-    uart_set_baud(115200);
-    uart_wr(2, 0xC7);                   /* FIFO on, cleared */
-    uart_wr(4, 0x03);                   /* DTR | RTS */
-}
-
-int uart_tx_empty(void)
-{
-    if (g_uart_tx)
-        return 1;       /* ps4/disp uart.c waits for TEMT after every character */
-    return (uart_rd(5) & 0x20) != 0;
-}
-
-int g_mon_on;
-volatile UINT32 g_mon_lock;
-
-static void uart_out(UINT8 c);
-
-/* With the ps4mon.c monitor CPU printing too: whole lines, one CPU at a time. */
-void uart_putc(UINT8 c)
-{
-    static int held;
-
-    scr_putc(c);
-    if (g_mon_on && !held) {
-        UINT64 t0 = rdtsc(), limit = g_tsc_hz ? g_tsc_hz / 10 : 200000000;
-        while ((held = !__atomic_exchange_n(&g_mon_lock, 1, __ATOMIC_ACQUIRE)) == 0 && rdtsc() - t0 < limit)
-            cpu_relax();
-        if (!held)
-            g_mon_on = 0;   /* the monitor CPU died holding it */
-    }
-    uart_out(c);
-    if (held && c == '\n') {
-        held = 0;
-        __atomic_store_n(&g_mon_lock, 0, __ATOMIC_RELEASE);
-    }
-}
-
-static void uart_out(UINT8 c)
-{
-    UINT64 t0 = rdtsc(), limit = g_tsc_hz ? g_tsc_hz / 50 : 40000000;   /* ~20 ms */
-
-    if (g_uart_tx) {
-        g_uart_tx(c);
-        return;
-    }
-    while (!uart_dead && !(uart_rd(5) & 0x20)) {
-        if (rdtsc() - t0 > limit) {
-            uart_dead = 1;      /* stuck transmitter: stop waiting from now on */
-            break;
-        }
-        cpu_relax();
-    }
-    if (uart_dead && (uart_rd(5) & 0x20))
-        uart_dead = 0;
-    uart_wr(0, c);
-}
-
-int uart_getc(void)
-{
-    UINT8 lsr = uart_rd(5);
-    if (lsr == 0xFF || !(lsr & 1))
-        return -1;
-    return uart_rd(0);
 }
 
 void kputs(const char *s)
@@ -408,8 +310,10 @@ UINT64 tsc_us(UINT64 us)
 void udelay(UINT64 us)
 {
     UINT64 t0 = rdtsc(), n = tsc_us(us);
-    while (rdtsc() - t0 < n)
+    while (rdtsc() - t0 < n) {
+        uart_poll();
         cpu_relax();
+    }
 }
 
 #define PS4_DEFAULT_TSC_FREQ 1594000000ULL
@@ -455,11 +359,14 @@ static UINT64 pit_calibrate(void)
     return (t1 - t0) * 20;
 }
 
-void tsc_calibrate(UINT64 mhz)
+/* The TSC rate is fixed, so a warm entry passes the one measured by the cold boot. */
+void tsc_calibrate(UINT64 mhz, UINT64 known_hz)
 {
     const char *how = "cmdline";
     UINT64 hz = mhz * 1000000;
 
+    if (!hz && (hz = known_hz))
+        how = "previous boot";
     if (!hz && (hz = ps4_emc_tsc_hz()))
         how = "EMC timer";
     if (!hz && (hz = amd_pstate0_hz()))

@@ -1606,10 +1606,22 @@ SoftGpuDdiResetEngine(
     KeFlushQueuedDpcs();
 
     Status = SoftGpuPlatformResetEngine(Device, ResetEngine);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
         return Status;
 
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+    if (Status == STATUS_NOT_SUPPORTED)
+    {
+        PSOFTGPU_ENGINE Engine = &Device->Engines[SOFTGPU_NODE_3D];
+
+        /* No hardware queue: abort only the packet the software engine is
+         * parked on. dxgkrnl offers the later ones again. */
+        ResetEngine->LastAbortedFenceId =
+            Engine->SubmitRingHead != Engine->SubmitRingTail ?
+                Engine->SubmitRing[Engine->SubmitRingHead %
+                                   SOFTGPU_SUBMIT_RING_SIZE].Fence :
+                Engine->CompletedFence;
+    }
     for (NodeOrdinal = 0; NodeOrdinal < SOFTGPU_ENGINE_COUNT; NodeOrdinal++)
     {
         PSOFTGPU_ENGINE Engine = &Device->Engines[NodeOrdinal];
@@ -1790,6 +1802,12 @@ SoftGpuDdiInterruptRoutine(
  * =========================================================================
  */
 
+static NTSTATUS
+SoftGpuResolveDmaOwner(
+    _In_ PVOID Handle,
+    _Out_ PSOFTGPU_KMD_DEVICE *KmdDeviceOut,
+    _Out_ PSOFTGPU_DEVICE *DeviceOut);
+
 /*
  * SoftGpuDdiSubmitCommand
  *
@@ -1805,6 +1823,7 @@ SoftGpuDdiSubmitCommand(
     _In_ CONST DXGKARG_SUBMITCOMMAND *SubmitCommand)
 {
     PSOFTGPU_DEVICE     Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    PSOFTGPU_DEVICE     OwnerDevice;
     PSOFTGPU_ENGINE     Engine;
     PSOFTGPU_KMD_DEVICE KmdDevice;
     PSOFTGPU_PROCESS    Process = NULL;
@@ -1839,27 +1858,17 @@ SoftGpuDdiSubmitCommand(
         return STATUS_DELETE_PENDING;
     }
     /*
-     * softgpu does not advertise MultiEngineAware, so this union member is
-     * the per-device handle returned by DxgkDdiCreateDevice.
+     * softgpu advertises MultiEngineAware, so this union member is the
+     * context returned by DxgkDdiCreateContext.
      */
-    KmdDevice = (PSOFTGPU_KMD_DEVICE)SubmitCommand->hDevice;
-    if (KmdDevice == NULL ||
-        KmdDevice->Magic != SOFTGPU_KMD_DEVICE_MAGIC ||
-        KmdDevice->Adapter != Device)
+    if (!NT_SUCCESS(SoftGpuResolveDmaOwner(SubmitCommand->hContext,
+                                           &KmdDevice, &OwnerDevice)) ||
+        OwnerDevice != Device)
     {
         KeReleaseSpinLock(&Device->FenceLock, OldIrql);
         return STATUS_INVALID_HANDLE;
     }
-#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
     Process = KmdDevice->Process;
-    if (Process == NULL ||
-        Process->Magic != SOFTGPU_PROCESS_MAGIC ||
-        Process->Adapter != Device)
-    {
-        KeReleaseSpinLock(&Device->FenceLock, OldIrql);
-        return STATUS_INVALID_HANDLE;
-    }
-#endif
 #if defined(SOFTGPU_PLATFORM_HARDWARE_3D)
     {
         NTSTATUS PlatformStatus =
@@ -1954,7 +1963,9 @@ SoftGpuDdiPreemptCommand(
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
     KIRQL OldIrql;
+    ULONG LastCompletedFence;
     ULONG NodeOrdinal;
     NTSTATUS Status;
 #endif
@@ -1988,10 +1999,11 @@ SoftGpuDdiPreemptCommand(
     KeFlushQueuedDpcs();
 
     Status = SoftGpuPlatformPreemptCommand(Device, PreemptCommand);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
         return Status;
 
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+    LastCompletedFence = Device->Engines[SOFTGPU_NODE_3D].CompletedFence;
     for (NodeOrdinal = 0; NodeOrdinal < SOFTGPU_ENGINE_COUNT; NodeOrdinal++)
     {
         PSOFTGPU_ENGINE Engine = &Device->Engines[NodeOrdinal];
@@ -1999,9 +2011,33 @@ SoftGpuDdiPreemptCommand(
         Engine->SubmitRingHead = Engine->SubmitRingTail;
         Engine->CurrentFence = Engine->CompletedFence;
         Engine->EngineActive = 0;
+        if (Status == STATUS_NOT_SUPPORTED)
+            Engine->NotifiedFence = Engine->CompletedFence;
     }
     Device->Resetting = 0;
     KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+
+    /*
+     * The platform runs without a hardware queue, for example because its
+     * firmware is missing. The software ring is empty now, so report the
+     * preemption here; dxgkrnl replays every packet after LastCompletedFence.
+     */
+    if (Status == STATUS_NOT_SUPPORTED &&
+        Device->DxgkInterface.DxgkCbNotifyInterrupt != NULL)
+    {
+        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+        NotifyData.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
+        NotifyData.DmaPreempted.PreemptionFenceId =
+            PreemptCommand->PreemptionFenceId;
+        NotifyData.DmaPreempted.LastCompletedFenceId = LastCompletedFence;
+        NotifyData.DmaPreempted.NodeOrdinal = SOFTGPU_NODE_3D;
+        NotifyData.DmaPreempted.EngineOrdinal = 0;
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        Device->DxgkInterface.DxgkCbNotifyInterrupt(
+            Device->DxgkInterface.DeviceHandle,
+            &NotifyData);
+        KeLowerIrql(OldIrql);
+    }
     if (Device->DxgkInterface.DxgkCbQueueDpc != NULL)
         Device->DxgkInterface.DxgkCbQueueDpc(
             Device->DxgkInterface.DeviceHandle);
@@ -3564,6 +3600,7 @@ SoftGpuDdiPatch(
     _In_ CONST DXGKARG_PATCH    *Patch)
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
+    PSOFTGPU_DEVICE OwnerDevice;
     PSOFTGPU_KMD_DEVICE KmdDevice;
     UINT i;
 
@@ -3571,21 +3608,12 @@ SoftGpuDdiPatch(
         Device->Magic != SOFTGPU_DEVICE_MAGIC ||
         Patch == NULL)
         return STATUS_INVALID_PARAMETER;
-    KmdDevice = (PSOFTGPU_KMD_DEVICE)Patch->hDevice;
-    if (KmdDevice == NULL ||
-        KmdDevice->Magic != SOFTGPU_KMD_DEVICE_MAGIC ||
-        KmdDevice->Adapter != Device)
+    if (!NT_SUCCESS(SoftGpuResolveDmaOwner(Patch->hContext,
+                                           &KmdDevice, &OwnerDevice)) ||
+        OwnerDevice != Device)
     {
         return STATUS_INVALID_HANDLE;
     }
-#if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
-    if (KmdDevice->Process == NULL ||
-        KmdDevice->Process->Magic != SOFTGPU_PROCESS_MAGIC ||
-        KmdDevice->Process->Adapter != Device)
-    {
-        return STATUS_INVALID_HANDLE;
-    }
-#endif
     if (Patch->PatchLocationListSubmissionLength == 0)
         return STATUS_SUCCESS;
     if (Patch->pPatchLocationList == NULL || Patch->pDmaBuffer == NULL ||

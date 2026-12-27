@@ -135,6 +135,7 @@
 #define MT_INIT_EVT_BUFFER              24
 #define MT_EVT_BUFFER                   28
 
+/* Legacy location; C:\FW is searched first (ps4/ps4fw_path.h) */
 #define MT_FIRMWARE_DIR                 L"\\SystemRoot\\System32\\drivers\\mediatek\\"
 #define MT_PATCH_E1_FILE                MT_FIRMWARE_DIR L"mt7668_patch_e1_hdr.bin"
 #define MT_PATCH_E2_FILE                MT_FIRMWARE_DIR L"mt7668_patch_e2_hdr.bin"

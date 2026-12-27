@@ -4,20 +4,18 @@ PS4OpenNT is a source-only PS4 port layered on a pinned LiberNT revision. It con
 
 The export supports AMD64 PS4 Slim/Pro-oriented hardware paths. Current evidence is strongest for PS4 Slim CUH-2216A; Pro and older bridge variants remain qualification targets. A component's `STATUS.md` distinguishes host-tested, console-verified, opt-in, and unresolved behavior.
 
+`tools/ps4nt.py` builds one or all drivers, builds a complete LiberNT IMG or ISO,
+and deploys either to a disk; see [build and deploy](docs/build-and-deploy.md):
+
 ```sh
-./tools/prepare-libernt-sdk.py \
-  --libernt-source /path/to/LiberNT \
-  --work-dir "$PWD/out/libernt-sdk-work" \
-  --output "$PWD/out/libernt-sdk" \
-  --arch amd64 \
-  --arch i386
-./tools/build-ps4-components.py --arch amd64
-./tools/build-ps4-components.py --arch i386
-./tools/package-ps4-components.py
+./tools/ps4nt.py build-drivers all
+./tools/ps4nt.py build-system all --format img
+sudo ./tools/ps4nt.py deploy-drivers storahci --target /dev/sdb2
+sudo ./tools/ps4nt.py deploy-system all --disk /dev/sdb
 ```
 
-Each driver and UEFI payload also has a local entry point. The package is staged
-under `out/package/`; it does not flash a disk or reboot hardware. A separate,
+Each driver and UEFI payload also has a local entry point. Building does not
+flash a disk or reboot hardware. A separate,
 minimal residual patch covers only shared HAL/NTOS/runtime contracts that cannot
 be replaced by an ordinary module.
 

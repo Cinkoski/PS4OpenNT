@@ -1,5 +1,10 @@
 # Host tests
 
+The `Tests` workflow in `.github/workflows/tests.yml` runs on every pull
+request and on `main`. It runs the host suite, the boot stub build and unit
+tests, and the LAN and deploy tool Python tests. The commands below reproduce a
+failure locally.
+
 ## PS4 OpenNT tests
 
 The host-test sources stay in `tests/host/`. A symlinked source view maps them

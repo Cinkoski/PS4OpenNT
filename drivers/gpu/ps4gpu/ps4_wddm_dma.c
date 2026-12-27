@@ -4633,7 +4633,7 @@ Ps4WddmDmaSubmitCommand(
     _In_ const DXGKARG_SUBMITCOMMAND *SubmitCommand)
 {
     PSOFTGPU_ENGINE Engine;
-    PSOFTGPU_KMD_DEVICE KmdDevice;
+    PSOFTGPU_CONTEXT Context;
     PSOFTGPU_PROCESS Process = NULL;
     PPS4_WDDM_PENDING_SLOT Slot;
     BOOLEAN SoftGpuBusy;
@@ -4668,9 +4668,9 @@ Ps4WddmDmaSubmitCommand(
         return STATUS_NOT_SUPPORTED;
     }
 
-    KmdDevice = (PSOFTGPU_KMD_DEVICE)SubmitCommand->hDevice;
-    if (KmdDevice != NULL && KmdDevice->Magic == SOFTGPU_KMD_DEVICE_MAGIC)
-        Process = KmdDevice->Process;
+    Context = (PSOFTGPU_CONTEXT)SubmitCommand->hContext;
+    if (Context != NULL && Context->Magic == SOFTGPU_CONTEXT_MAGIC)
+        Process = Context->Process;
 
     KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
     if (!Wddm->Enabled || Wddm->Resetting)
@@ -5005,7 +5005,7 @@ Ps4WddmDmaSubmitCommandVirtual(
     }
 
     RtlZeroMemory(&PhysicalSubmit, sizeof(PhysicalSubmit));
-    PhysicalSubmit.hDevice = Context->Device;
+    PhysicalSubmit.hContext = Context;
     PhysicalSubmit.DmaBufferPhysicalAddress =
         Copy != NULL ? MmGetPhysicalAddress(Copy) : (PHYSICAL_ADDRESS){0};
     PhysicalSubmit.DmaBufferSize = SubmitCommand->DmaBufferSize;

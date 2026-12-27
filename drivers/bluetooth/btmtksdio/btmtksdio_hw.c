@@ -6,6 +6,7 @@
  */
 
 #include "btmtksdio.h"
+#include <ps4/ps4fw_path.h>
 
 static
 VOID
@@ -872,8 +873,6 @@ BtMtkReadFirmwareFile(
     _Outptr_result_bytebuffer_(*Length) PUCHAR *Data,
     _Out_ PULONG Length)
 {
-    UNICODE_STRING Path;
-    OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK IoStatus;
     FILE_STANDARD_INFORMATION FileInfo;
     HANDLE Handle = NULL;
@@ -884,23 +883,12 @@ BtMtkReadFirmwareFile(
     *Data = NULL;
     *Length = 0;
 
-    RtlInitUnicodeString(&Path, FileName);
-    InitializeObjectAttributes(&Attributes, &Path,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-
-    Status = ZwCreateFile(&Handle,
-                          GENERIC_READ | SYNCHRONIZE,
-                          &Attributes,
-                          &IoStatus,
-                          NULL,
-                          FILE_ATTRIBUTE_NORMAL,
-                          FILE_SHARE_READ,
-                          FILE_OPEN,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                          NULL,
-                          0);
+    Status = Ps4FwOpenFile(FileName, &Handle);
     if (!NT_SUCCESS(Status))
+    {
+        BtmtkLog("%ws is missing from C:\\FW (0x%08lx)", Ps4FwFileName(FileName), Status);
         return Status;
+    }
 
     Status = ZwQueryInformationFile(Handle, &IoStatus, &FileInfo,
                                     sizeof(FileInfo), FileStandardInformation);

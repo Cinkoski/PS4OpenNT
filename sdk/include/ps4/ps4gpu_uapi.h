@@ -464,6 +464,8 @@ typedef struct _PS4GPU_ESCAPE_QUERY_ACTIVITY
 #define PS4GPU_WDDM_STATE_VIDMM_QUALIFIED      (1UL << 8)
 #define PS4GPU_WDDM_STATE_VIDMM_CANCELLED      (1UL << 9)
 #define PS4GPU_WDDM_STATE_VIDMM_MAP_UNCERTAIN  (1UL << 10)
+/* The miniport would refuse the kernel's warm restart request. */
+#define PS4GPU_WDDM_STATE_WARM_RESTART_BLOCKED (1UL << 11)
 
 #define PS4GPU_WDDM_STATE_VERSION 2UL
 

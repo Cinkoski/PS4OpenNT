@@ -79,7 +79,7 @@ static inline UINT32 mmio_read32(UINT64 a) { return *(volatile UINT32 *)a; }
 static inline void mmio_write32(UINT64 a, UINT32 v) { *(volatile UINT32 *)a = v; }
 #define READ_CR(n) ({ UINT64 _v; __asm__ volatile("mov %%cr" #n ", %0" : "=r"(_v)); _v; })
 
-/* ---- lib.c: memory/string helpers, UART, printf, TSC ---- */
+/* ---- lib.c: memory/string helpers, printf, TSC; uart.c: serial console ---- */
 void *memcpy(void *d, const void *s, UINTN n);
 void *memmove(void *d, const void *s, UINTN n);
 void *memset(void *d, int c, UINTN n);
@@ -95,12 +95,15 @@ extern int g_bs_active;      /* boot services available (cleared by ExitBootServ
 extern UINT64 g_tsc_hz;
 extern UINT64 g_uart_base;   /* port number (g_uart_mmio == 0) or MMIO address */
 extern int g_uart_mmio;
-extern void (*g_uart_tx)(UINT8 c);  /* set: uart_putc sends through it (PS4: ps4/disp uart.c) */
+extern int (*g_uart_tx)(UINT8 c);   /* set: sends through it (PS4: ps4/disp uart.c); 0 = not ready, try again */
 extern int g_mon_on;                /* ps4mon.c runs: uart_putc takes g_mon_lock per line */
 extern volatile UINT32 g_mon_lock;
 
 void uart_init(void);
-void uart_putc(UINT8 c);
+void uart_putc(UINT8 c);     /* queues c: see uart.c */
+void uart_poll(void);        /* sends what the UART takes now, never waits: call it in every wait loop */
+void uart_flush(void);       /* waits until everything is on the wire */
+int uart_set_sync(int on);   /* 1: flush, then no buffering; returns the old state */
 int uart_getc(void);         /* -1 if no data */
 int uart_tx_empty(void);
 void uart_set_baud(UINT64 baud);
@@ -113,7 +116,7 @@ const char *st_str(EFI_STATUS s);
 #define DBG(...)  do { if (g_debug) kprintf(__VA_ARGS__); } while (0)
 #define DBG2(...) do { if (g_debug > 1) kprintf(__VA_ARGS__); } while (0)
 
-void tsc_calibrate(UINT64 mhz_override);
+void tsc_calibrate(UINT64 mhz_override, UINT64 known_hz);
 UINT64 ps4_emc_tsc_hz(void);     /* emc_tsc.c: TSC Hz from the PS4 southbridge timer, 0 = none */
 UINT64 tsc_us(UINT64 us);        /* microseconds -> TSC ticks */
 void udelay(UINT64 us);
@@ -138,7 +141,12 @@ void isr_spurious(void);
 extern UINT64 gdt[5];
 extern char entry64[], __bss_start[], __bss_end[], _pm_end[], stack_bottom[];
 extern const EFI_GUID warmboot_guid;
-int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size);
+void warmboot_enter(const UINT8 *bp);
+int warmboot_intact(const UINT8 *bp);
+UINT64 warmboot_tsc_hz(void);           /* 0 on a cold boot */
+UINT64 warmboot_usb_disks(UINTN controller);    /* 0 on a cold boot */
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports);
+const char *warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size);
 void warmboot_map(UINT64 virtual_jump);
 UINT64 warmboot_jump_address(void);
 int warmboot_ready(void);
@@ -204,7 +212,7 @@ static inline UINT16 dp_len(const EFI_DEVICE_PATH *n) { return (UINT16)(n->Lengt
 static inline int dp_is_end(const EFI_DEVICE_PATH *n) { return n->Type == DP_END && n->SubType == DP_END_ENTIRE; }
 static inline EFI_DEVICE_PATH *dp_next(const EFI_DEVICE_PATH *n) { return (EFI_DEVICE_PATH *)((UINT8 *)n + dp_len(n)); }
 
-/* ---- con.c ---- */
+/* ---- console.c ---- */
 extern EFI_SIMPLE_TEXT_INPUT_PROTOCOL g_conin;
 extern EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL g_conout;
 extern EFI_HANDLE g_con_handle;
@@ -310,6 +318,7 @@ void ps4_init(const char *cmdline, const UINT8 *boot_params);   /* after uart_in
 void ps4_report(void);
 void ps4_quiesce_dma(void);  /* inherited southbridge/HDA DMA, independent of GOP */
 int ps4_warm_quiesce(void);
+void ps4_warm_reset(void);   /* cold reset through the EMC; returns if it did not happen */
 void platform_probe(const UINT8 *rsdp);   /* probe.c: legacy timers, FADT/MADT, CPUID */
 int ps4_gop_probe(UINT8 *pci_dev, UINT8 *pci_fn);   /* display bring-up + gop_setup(), 0 = no display */
 void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on the UART */

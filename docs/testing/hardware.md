@@ -36,14 +36,24 @@ python3 tests/hardware/ps4-lan/deploy-live-system.py update \
   --reboot
 ```
 
-The action stages, queues all changed files, temporarily binds boot-start
+The action stages, queues all changed files, temporarily binds the
 service `ImagePath` values to the staged files, issues one warmboot, verifies
 the disk hashes, and restores the original service paths after reconnect. It
 does not require a second warmboot for normal driver/UMD updates.
 
+A refused restart fails the action. It also writes a marker to a volatile
+registry key before the warmboot and fails unless SSH comes back without it, so
+an old boot that still answers is not taken for the new one.
+
 The live action refuses any changed FAT boot file or SSD kernel/HAL image.
 Those boot-critical changes still require the offline `deploy-system.py`
 procedure and separate media approval.
+
+It also refuses changed boot-critical drivers (`boot_critical` packages in
+`package/components.json`). The loader reads these from the system folder before
+the queued renames run and cannot follow a redirected `ImagePath`. Replace them
+offline with [`tools/ps4nt.py deploy-drivers`](../build-and-deploy.md), which
+needs one boot.
 
 ## Warmboot gate
 
@@ -54,18 +64,25 @@ boot. A newly staged bootargs change is consumed only by the next boot.
 
 `ps4ctl warmboot status` must report protocol 1. A GPU run is complete only after the miniport confirms DMA/fence quiescence. Record `boot-log` and UART offsets, then issue `ps4ctl warmboot restart` once. If KDGPU mode has no `C:\lastboot.log`, live staging records that fact from the UART/SSH evidence instead of treating it as a failed deployment. A timeout or SSH disconnect after the command is expected; do not retry it. A cold reboot requires separate approval.
 
-After reconnecting, UART must show entry into the warmboot stub without a hardware reset, bridge reset, and unmute. A stale log, SSH, HDMI signal, or successful GPU query is not by itself evidence of all three. If the system does not return or logs a halt, stop; preserve the logs and restore only from offline media.
+After reconnecting, UART must show entry into the warmboot stub without a hardware reset, bridge reset, and unmute. A stale log, SSH, HDMI signal, or successful GPU query is not by itself evidence of all three. If the system does not return, stop; preserve the logs and restore only from offline media.
+
+After the shutdown has started, a warmboot that cannot continue no longer halts: the kernel (`PS4 warm restart: falling back to a cold reset`) or the stub (`warmboot: <reason>; resetting the console`) resets the console through the EMC. The console then starts its own firmware and LiberNT must be loaded again by hand. Treat this as a failed warmboot and keep the UART log, which is the only record of the reason. The stub halts only if the EMC does not carry out the reset.
+
+Shutdown waits at most 15 seconds for the GPU to drain and stops a running video decoder itself. `ps4ctl warmboot status` reports a restart that the GPU driver would refuse. The stub ends each boot with a `Timing (ms):` line; compare it between a cold and a warm entry when you measure the restart.
 
 ## Media deployment
 
-`install-usb.py` writes a whole disk. Always begin with `--dry-run` and explicit target identity:
+`ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
 
 ```sh
-python3 install-usb.py /path/to/LiberNT-usb.img \
+sudo ./tools/ps4nt.py deploy-system --image /path/to/LiberNT-usb.img \
   --disk /dev/disk/by-id/<exact-device> \
   --serial <expected-serial> \
   --dry-run
 ```
+
+The expected size defaults to the 1 TB qualification SSD; pass `--bytes <size>`
+for another disk.
 
 Run the same command with `sudo` and without `--dry-run` to deploy. The installer
 unmounts the target partitions, clears stale partition metadata at both ends of

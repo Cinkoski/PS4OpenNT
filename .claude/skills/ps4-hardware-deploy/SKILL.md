@@ -98,6 +98,8 @@ After reconnecting, collect fresh boot and UART evidence. A passing console resu
 
 If there is no recovery or the system does not return, stop and restore only through offline media.
 
+A warmboot that fails after the shutdown has started resets the console through the EMC instead of halting. If UART shows `falling back to a cold reset` or `; resetting the console`, the console is back in its own firmware: treat the warmboot as failed, preserve the log and do not retry.
+
 A cold reboot, hardware reset, or separate boot-critical deployment requires explicit approval and is outside the live-update procedure.
 
 ## USB media deployment
@@ -105,18 +107,15 @@ A cold reboot, hardware reset, or separate boot-critical deployment requires exp
 Whole-disk deployment is destructive. Begin with a dry run:
 
 ```sh
-python3 tests/hardware/ps4-lan/install-usb.py /path/to/LiberNT-usb.img \
+sudo ./tools/ps4nt.py deploy-system --image /path/to/LiberNT-usb.img \
   --disk /dev/disk/by-id/<exact-device> \
   --serial <expected-serial> \
   --dry-run
 ```
 
-Only after target identity and image verification are confirmed, run the non-dry-run form with `sudo`. The image directory must be outside the target SSD and contain:
+Only after target identity and image verification are confirmed, run it without `--dry-run`. Check the image against its checksum first, and keep it outside the target SSD. If the image comes with `build-known_hosts`, copy it to `~/.ssh/ps4-libernt/`.
 
-- `SHA256SUMS.txt`;
-- `build-known_hosts`.
-
-The installer unmounts target partitions, writes and reads back the whole image, waits for UDisks, expands NTFS, and restores the `UTNL` MBR signature. If an earlier write completed but resize failed, rerun only after reviewing the target and preserving the known verified-write state.
+The command unmounts target partitions, writes the image, reads it back and expands NTFS. An interrupted run is repeated from the start.
 
 Do not treat the non-dry-run form as validation.
 

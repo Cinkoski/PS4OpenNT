@@ -125,6 +125,9 @@ WEAK void uart_putc(UINT8 c)
 }
 WEAK int uart_getc(void) { return in_head == in_tail ? -1 : in_q[in_head++ % sizeof in_q]; }
 WEAK int uart_tx_empty(void) { return 1; }
+WEAK void uart_poll(void) {}
+WEAK void uart_flush(void) {}
+WEAK int uart_set_sync(int on) { return on; }
 WEAK void uart_set_baud(UINT64 baud) { unit_baud = baud; }
 
 /* ------------------------------------------------------------- printf ---- */
@@ -266,7 +269,7 @@ WEAK UINTN dp_size(const EFI_DEVICE_PATH *dp)
 }
 
 /* --------------------------------------------------------- TSC, misc ---- */
-WEAK void tsc_calibrate(UINT64 mhz) { if (mhz) g_tsc_hz = mhz * 1000000; }
+WEAK void tsc_calibrate(UINT64 mhz, UINT64 known_hz) { (void)known_hz; if (mhz) g_tsc_hz = mhz * 1000000; }
 WEAK UINT64 tsc_us(UINT64 us) { return us * (g_tsc_hz / 1000000); }
 WEAK void udelay(UINT64 us) { (void)us; }
 WEAK UINT32 pci_cfg_read32(UINT32 b, UINT32 d, UINT32 f, UINT32 r) { (void)b; (void)d; (void)f; (void)r; return ~0u; }

@@ -120,8 +120,8 @@ static EFI_STATUS start_entry(EFI_HANDLE parent, UINT16 number)
     if (!st) {
         boot_option_t *option = (boot_option_t *)raw;
         device_path = (EFI_DEVICE_PATH *)(raw + description_end);
-        if (!option->file_path_length ||
-            bounded_dp_size(device_path, option->file_path_length) != option->file_path_length)
+        /* FilePathList may hold more paths; only the first names the image. */
+        if (!option->file_path_length || !bounded_dp_size(device_path, option->file_path_length))
             st = EFI_LOAD_ERROR;
         else {
             UINTN option_offset = description_end + option->file_path_length;

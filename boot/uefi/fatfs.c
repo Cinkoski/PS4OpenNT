@@ -742,17 +742,21 @@ static UINTN scan_partitions(blkdev_t *dev, part_t parts[MAX_PARTS])
             if (hdr_sz >= 92 && ent_sz >= 128 && ent_sz <= 1024 && num_ent > 0 && ent_lba >= 2) {
                 UINT32 lim = MIN(num_ent, 128U);
                 UINT64 ent_base = ent_lba * dev->block_size;
+                /* One read for the usual 128 x 128 bytes, not a command per entry. */
+                UINT8 *table = bs_alloc(lim * ent_sz);
                 has_gpt = 1;
+                if (!table || dev_read_bytes(dev, ent_base, lim * ent_sz, table) != 0)
+                    lim = 0;
                 for (UINT32 i = 0; i < lim && nparts < MAX_PARTS; i++) {
-                    UINT8 ent[128];
-                    if (dev_read_bytes(dev, ent_base + (UINT64)i * ent_sz, 128, ent) != 0)
-                        break;
+                    const UINT8 *ent = table + i * ent_sz;
                     if (is_zero16(ent))
                         continue;
                     UINT64 s = le64(ent + 32), e = le64(ent + 40);
                     if (s >= 2 && e >= s && e < dev->block_count)
                         add_part(parts, &nparts, s, e - s + 1, dev->block_count);
                 }
+                if (table)
+                    efi_free_pool(table);
             }
         }
     }

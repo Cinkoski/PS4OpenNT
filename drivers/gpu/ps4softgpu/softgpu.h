@@ -846,8 +846,8 @@ typedef struct _SOFTGPU_CONTEXT
  * SOFTGPU_PROCESS — per-process miniport context (WDDM 2.0 GPU VA model)
  *
  * Returned as DXGKARG_CREATEPROCESS.hKmdProcess from DxgkDdiCreateProcess and
- * handed back verbatim to DxgkDdiDestroyProcess. It owns the root used when
- * non-MultiEngineAware submission exposes a device rather than a context.
+ * handed back verbatim to DxgkDdiDestroyProcess. It owns the root used by
+ * ordinary physical submissions.
  * ========================================================================= */
 
 #define SOFTGPU_PROCESS_MAGIC   0x32475053UL    /* 'SPG2' */
@@ -864,9 +864,9 @@ typedef struct _SOFTGPU_PROCESS
     ULONGLONG           NativeRootMcAddress; /* Protected by FenceLock. */
 #endif
     /*
-     * Non-MultiEngineAware SubmitCommand receives hDevice rather than
-     * hContext. All devices and contexts in one process use this same GPUVA
-     * root, while virtual submissions take the more specific context copy.
+     * SubmitCommand snapshots this root through its context's process. All
+     * devices and contexts in one process use this same GPUVA root, while
+     * virtual submissions take the more specific context copy.
      */
     SOFTGPU_GPUVA_ROOT  Root;
 } SOFTGPU_PROCESS, *PSOFTGPU_PROCESS;

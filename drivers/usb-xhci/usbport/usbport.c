@@ -963,6 +963,128 @@ USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice)
     KeLowerIrql(EntryIrql);
 }
 
+/*
+ * An IRQ-less controller is sampled for a moment after a submission. The
+ * completion callback may free or reuse both the URB and the transfer, so the
+ * sampling loop only watches FastPollTransfer: completion clears it before
+ * running the callback, and a transfer the callback submits takes its place.
+ */
+BOOLEAN
+NTAPI
+USBPORT_BeginFastPoll(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+                      IN PUSBPORT_TRANSFER Transfer)
+{
+    if (FdoExtension->DoneTransferFlushActive ||
+        KeGetCurrentIrql() > DISPATCH_LEVEL ||
+        InterlockedCompareExchange(&FdoExtension->FastPollActive, 1, 0) != 0)
+    {
+        InterlockedCompareExchangePointer(&FdoExtension->FastPollTransfer,
+                                          Transfer,
+                                          NULL);
+        return FALSE;
+    }
+
+    InterlockedExchangePointer(&FdoExtension->FastPollTransfer, Transfer);
+    return TRUE;
+}
+
+static
+VOID
+USBPORT_EndFastPollTransfer(IN PUSBPORT_TRANSFER Transfer)
+{
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+
+    if (!Transfer->FdoDevice)
+        return;
+
+    FdoExtension = Transfer->FdoDevice->DeviceExtension;
+    InterlockedCompareExchangePointer(&FdoExtension->FastPollTransfer,
+                                      NULL,
+                                      Transfer);
+}
+
+/* Waits for the next sample, or fails once the window has used up its time. */
+static
+BOOLEAN
+USBPORT_StallFastPoll(IN ULONGLONG StartTime,
+                      IN ULONG LimitUs,
+                      IN OUT PULONG StalledUs)
+{
+    ULONGLONG Counter;
+
+    /* Time spent polling and in callbacks counts too. The stall count alone
+     * still ends the window if the clock should not advance. */
+    if (*StalledUs + USBPORT_FAST_POLL_INTERVAL_US > LimitUs ||
+        KeQueryInterruptTimePrecise(&Counter) - StartTime +
+            USBPORT_FAST_POLL_INTERVAL_US * 10 > (ULONGLONG)LimitUs * 10)
+    {
+        return FALSE;
+    }
+
+    KeStallExecutionProcessor(USBPORT_FAST_POLL_INTERVAL_US);
+    *StalledUs += USBPORT_FAST_POLL_INTERVAL_US;
+    return TRUE;
+}
+
+static
+VOID
+USBPORT_CloseFastPoll(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+                      IN ULONG PauseUs)
+{
+    ULONGLONG Counter;
+
+    FdoExtension->FastPollResumeTime = KeQueryInterruptTimePrecise(&Counter) +
+                                       PauseUs * 10;
+    InterlockedExchange(&FdoExtension->FastPollActive, 0);
+}
+
+VOID
+NTAPI
+USBPORT_RunFastPoll(IN PDEVICE_OBJECT FdoDevice)
+{
+    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
+    ULONGLONG StartTime, Counter;
+    ULONG StalledUs = 0;
+
+    StartTime = KeQueryInterruptTimePrecise(&Counter);
+
+    /* A flush on another CPU may be about to submit the next transfer. */
+    while (FdoExtension->FastPollTransfer || FdoExtension->DoneTransferFlushActive)
+    {
+        USBPORT_PollMiniport(FdoDevice);
+
+        if (!FdoExtension->FastPollTransfer && !FdoExtension->DoneTransferFlushActive)
+            break;
+
+        if (!USBPORT_StallFastPoll(StartTime, USBPORT_FAST_POLL_SUBMIT_US, &StalledUs))
+            break;
+    }
+
+    USBPORT_CloseFastPoll(FdoExtension, USBPORT_FAST_POLL_PAUSE_US);
+}
+
+/* Lets the flush owner sample for the transfers that its completions submit. */
+static
+BOOLEAN
+USBPORT_BeginFollowUpPoll(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+                          OUT PULONGLONG StartTime)
+{
+    ULONGLONG Counter;
+
+    if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
+        return FALSE;
+
+    *StartTime = KeQueryInterruptTimePrecise(&Counter);
+    if (*StartTime < FdoExtension->FastPollResumeTime ||
+        InterlockedCompareExchange(&FdoExtension->FastPollActive, 1, 0) != 0)
+    {
+        return FALSE;
+    }
+
+    InterlockedExchangePointer(&FdoExtension->FastPollTransfer, NULL);
+    return TRUE;
+}
+
 NTSTATUS
 NTAPI
 USBPORT_WaitForEvent(IN PDEVICE_OBJECT FdoDevice,
@@ -1463,6 +1585,9 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
     BOOLEAN IsFlushOwner = FALSE;
     ULONG Iterations = 0;
     BOOLEAN HasDeferredWorkers = FALSE;
+    BOOLEAN IsPollOwner = FALSE;
+    ULONGLONG PollStartTime = 0;
+    ULONG PollStalledUs = 0;
     DPRINT_CORE("USBPORT_FlushDoneTransfers: ...\n");
 
     FdoExtension = FdoDevice->DeviceExtension;
@@ -1488,13 +1613,36 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
         }
 
         if (IsListEmpty(DoneTransferList))
-            break;
+        {
+            if (!IsPollOwner || !FdoExtension->FastPollTransfer)
+                break;
+
+            /* A completion callback submitted the next phase of a request, such
+             * as the CSW after BOT data. Collect it now if it is quick. */
+            KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
+            if (USBPORT_StallFastPoll(PollStartTime,
+                                      USBPORT_FAST_POLL_FOLLOWUP_US,
+                                      &PollStalledUs))
+            {
+                USBPORT_PollMiniport(FdoDevice);
+            }
+            else
+            {
+                USBPORT_CloseFastPoll(FdoExtension,
+                                      Iterations > 1 ? USBPORT_FAST_POLL_PAUSE_US
+                                                     : USBPORT_FAST_POLL_BACKOFF_US);
+                IsPollOwner = FALSE;
+            }
+            continue;
+        }
 
         /* Yield after N transfers to prevent DPC timeout */
         if (Iterations >= USBPORT_MAX_DONE_TRANSFERS_PER_DPC)
         {
             FdoExtension->DoneTransferFlushActive = FALSE;
             KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
+            if (IsPollOwner)
+                USBPORT_CloseFastPoll(FdoExtension, USBPORT_FAST_POLL_PAUSE_US);
             KeAcquireSpinLockAtDpcLevel(&FdoExtension->EndpointListSpinLock);
             HasDeferredWorkers = !IsListEmpty(&FdoExtension->WorkerList);
             KeReleaseSpinLockFromDpcLevel(&FdoExtension->EndpointListSpinLock);
@@ -1517,7 +1665,8 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
         Transfer->DoneLink.Blink = NULL;
         KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
 
-        Iterations++;
+        if (Iterations++ == 0)
+            IsPollOwner = USBPORT_BeginFollowUpPoll(FdoExtension, &PollStartTime);
 
         if (Transfer)
         {
@@ -1597,37 +1746,14 @@ USBPORT_FlushDoneTransfers(IN PDEVICE_OBJECT FdoDevice)
                 USBPORT_InvalidateEndpointHandler(FdoDevice,
                                                   Endpoint,
                                                   INVALIDATE_ENDPOINT_WORKER_DPC);
-
-                if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
-                    Endpoint->EndpointProperties.TransferType !=
-                        USBPORT_TRANSFER_TYPE_INTERRUPT)
-                {
-                    ULONG PollBudgetUs = 1000;
-
-                    for (;;)
-                    {
-                        BOOLEAN Completed;
-
-                        USBPORT_PollMiniport(FdoDevice);
-
-                        KeAcquireSpinLock(&FdoExtension->DoneTransferSpinLock,
-                                          &OldIrql);
-                        Completed = !IsListEmpty(DoneTransferList);
-                        KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock,
-                                          OldIrql);
-                        if (Completed || PollBudgetUs == 0)
-                            break;
-
-                        KeStallExecutionProcessor(100);
-                        PollBudgetUs -= 100;
-                    }
-                }
             }
         }
     }
 
     FdoExtension->DoneTransferFlushActive = FALSE;
     KeReleaseSpinLock(&FdoExtension->DoneTransferSpinLock, OldIrql);
+    if (IsPollOwner)
+        USBPORT_CloseFastPoll(FdoExtension, USBPORT_FAST_POLL_PAUSE_US);
     KeAcquireSpinLockAtDpcLevel(&FdoExtension->EndpointListSpinLock);
     HasDeferredWorkers = !IsListEmpty(&FdoExtension->WorkerList);
     KeReleaseSpinLockFromDpcLevel(&FdoExtension->EndpointListSpinLock);
@@ -4097,6 +4223,8 @@ USBPORT_CleanupTransferOnBadUrb(IN PUSBPORT_TRANSFER Transfer,
     if (!Transfer)
         return;
 
+    USBPORT_EndFastPollTransfer(Transfer);
+
     /* Best-effort cleanup without touching the URB */
     if (Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED)
     {
@@ -4236,6 +4364,8 @@ if (!Urb)
                 TransferStatus);
         return;
     }
+
+    USBPORT_EndFastPollTransfer(Transfer);
 
     if (TransferStatus == USBD_STATUS_CANCELED && (Transfer->Flags & TRANSFER_FLAG_TIMED_OUT))
         TransferStatus = USBD_STATUS_TIMEOUT;

@@ -21,6 +21,7 @@ extern struct uart_state uart;
 /* Detects the UART once (disp_cmdline must be set for uart=/uartinit), then
  * (re)selects va, the offset of physical 0 for the MMIO registers. */
 void uart_init(u64 va);
+int uart_try(u8 c);             /* raw byte, never waits; 0 = not ready, try again */
 void uart_putc(char c);         /* '\n' -> CRLF */
 void uart_puts(const char *s);  /* raw, no timestamps */
 void uart_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

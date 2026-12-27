@@ -6,7 +6,7 @@
 #
 # The MediaTek firmware (mt7668_patch_e2_hdr.bin, WIFI_RAM_CODE_MT7668.bin,
 # WIFI_RAM_CODE2_SDIO_MT7668.bin) is not part of the tree; place it in
-# %SystemRoot%\System32\drivers\mediatek\.
+# C:\FW on the installed system.
 #
 
 

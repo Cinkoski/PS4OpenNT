@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stub.h"
+#include "xz/xz.h"
 
 #define WB_PAGE 4096ULL
 #define WB_4G (1ULL << 32)
@@ -16,7 +17,7 @@
 #define APIC_ASSERT (1U << 14)
 #define APIC_LEVEL (1U << 15)
 #define APIC_ALL_OTHERS (3U << 18)
-#define APIC_ESR 0x370
+#define APIC_ESR 0x280
 #define APIC_SEND_ERROR_MASK ((1U << 2) | (1U << 4))
 
 const EFI_GUID warmboot_guid = { 0x6bab65d1, 0xf7ab, 0x4d7a,
@@ -26,8 +27,15 @@ extern char warmboot_entry[], warmboot_physical[], __data_start[], __data_snapsh
 NORETURN void warmboot_jump(UINT64 cr3, UINT64 handoff, UINT64 physical);
 
 typedef struct {
-    UINT64 data, snapshot, data_size, pat, bp, entry;
+    UINT64 data, snapshot, data_size, pat, bp, entry;   /* read by entry.S */
+    UINT64 tsc_hz;
+    UINT64 size;                                /* from the boot parameters to the end */
+    /* not in the checksum, filled in later: */
+    UINT64 usb_disks[MAX_XHCI_CONTROLLERS];     /* ports with a disk, bit 0 = port 1 */
+    UINT32 crc;
 } warm_handoff_t;
+
+static warm_handoff_t previous;     /* left by the boot that restarted into this one */
 
 static struct {
     UINT64 cr3, handoff, physical;
@@ -39,7 +47,50 @@ UINT64 warmboot_jump_address(void)
     return (UINT64)(UINTN)warmboot_jump;
 }
 
-int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
+void warmboot_enter(const UINT8 *bp)
+{
+    /* warmboot_prepare() puts the handoff two pages after the boot parameters. */
+    memcpy(&previous, bp + 2 * WB_PAGE, sizeof(previous));
+}
+
+/* Everything the next boot reads, except the page tables, which warmboot_map() changes. */
+static UINT32 block_crc(const UINT8 *bp, const warm_handoff_t *handoff)
+{
+    const UINT64 data = 3 * WB_PAGE;            /* boot parameters, command line, handoff */
+    UINT32 crc;
+
+    xz_crc32_init();
+    crc = xz_crc32(bp, 2 * WB_PAGE, 0);
+    crc = xz_crc32((const UINT8 *)handoff, __builtin_offsetof(warm_handoff_t, usb_disks), crc);
+    return xz_crc32(bp + data, handoff->size - data, crc);
+}
+
+/* Call it once DMA is off and before anything allocates memory. */
+int warmboot_intact(const UINT8 *bp)
+{
+    return previous.size > 3 * WB_PAGE && previous.size <= 2 * WB_LIMIT &&
+           block_crc(bp, &previous) == previous.crc;
+}
+
+UINT64 warmboot_tsc_hz(void)
+{
+    return previous.tsc_hz;
+}
+
+UINT64 warmboot_usb_disks(UINTN controller)
+{
+    return previous.usb_disks[controller];
+}
+
+/* For the next warm entry: this boot found disks on these ports of a controller. */
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports)
+{
+    if (warm.handoff)
+        ((warm_handoff_t *)(UINTN)warm.handoff)->usb_disks[controller] = ports;
+}
+
+/* Returns NULL, or why a warm restart will not be available. */
+const char *warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
 {
     UINT64 pa = WB_4G - 1, *pt, cr4, data_size = (UINTN)_pm_end - (UINTN)__data_start;
     UINT64 params_off = WB_TABLE_PAGES * WB_PAGE, cmd_off = params_off + WB_PAGE;
@@ -50,13 +101,18 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     UINT32 fields[2];
 
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    if ((cr4 & (1ULL << 12)) || !rd_size || rd_size > WB_LIMIT ||
-        strlen(cmd) >= WB_PAGE || (UINT64)(UINTN)__bss_end >= WB_4G)
-        return 0;
+    if (cr4 & (1ULL << 12))
+        return "5-level paging is on";
+    if (!rd_size || rd_size > WB_LIMIT)
+        return "the initramfs is larger than 16 MiB";
+    if (strlen(cmd) >= WB_PAGE)
+        return "the command line is too long";
+    if ((UINT64)(UINTN)__bss_end >= WB_4G)
+        return "the stub is above 4 GiB";
 
     pages = ALIGN_UP(rd_off + rd_size, WB_PAGE) / WB_PAGE;
     if (EFI_ERROR(mm_alloc_pages(AllocateMaxAddress, EfiReservedMemoryType, pages, &pa)))
-        return 0;
+        return "no memory below 4 GiB";
 
     pt = (UINT64 *)(UINTN)pa;
     memset(pt, 0, params_off);
@@ -81,12 +137,14 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     handoff = (warm_handoff_t *)(UINTN)(pa + snap_off);
     *handoff = (warm_handoff_t) {
         (UINT64)(UINTN)__data_start, pa + snap_off + WB_PAGE, data_size,
-        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry
+        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_hz,
+        rd_off + rd_size - params_off, { 0 }, 0
     };
+    handoff->crc = block_crc(saved, handoff);
     warm.cr3 = pa;
     warm.handoff = pa + snap_off;
     warm.physical = (UINT64)(UINTN)warmboot_physical;
-    return 1;
+    return NULL;
 }
 
 void warmboot_map(UINT64 virtual_jump)
@@ -170,5 +228,7 @@ int warmboot_park_aps(void)
     *icr = APIC_ALL_OTHERS | APIC_INIT | APIC_LEVEL;
     if (!wait_apic(icr))
         return 0;
+    /* A write latches the errors accumulated since the previous one. */
+    *(volatile UINT32 *)(UINTN)(g_uc_alias + base + APIC_ESR) = 0;
     return !(*(volatile UINT32 *)(UINTN)(g_uc_alias + base + APIC_ESR) & APIC_SEND_ERROR_MASK);
 }

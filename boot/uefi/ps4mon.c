@@ -18,7 +18,7 @@
  *    switched on again?) and the AHCI port commands, read through ECAM/MMIO
  *    only (CF8/CFC belong to the OS);
  *  - a heartbeat with GPU status registers.
- * Output goes straight to the UART, whole lines under g_mon_lock (lib.c),
+ * Output goes straight to the UART, whole lines under g_mon_lock (uart.c),
  * short lines: the PS4 capture cuts them at about 64 characters.
  */
 #include "stub.h"
@@ -577,6 +577,7 @@ int mon_start(const struct mon_cfg *c)
     __asm__ volatile("wbinvd" ::: "memory");
 
     kprintf("MON: starting CPU (APIC id %u, BSP %u) at 0x%lx\n", ap, bsp, low);
+    uart_flush();                               /* no buffering with two CPUs printing */
     g_mon_on = 1;
     ipi(ap, 0x4500);                            /* INIT */
     udelay(10000);

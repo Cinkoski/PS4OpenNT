@@ -43,6 +43,7 @@
 
 struct uart_state uart;
 static int bol = 1;
+static u64 last_tx, pause_tsc;   /* time of the last character, pause wanted after it */
 static u64 line_us = 300;   /* "uartdelay=" pause after every line (receiver FIFO) */
 
 static u8 rd(int r)
@@ -123,25 +124,35 @@ void uart_init(u64 va)
         uart.ready = 1;
     }
     uart.dead = 0;
+    last_tx = d_rdtsc();
+}
+
+int uart_try(u8 c)
+{
+    u64 now = d_rdtsc();
+
+    if (!uart.ready)
+        return 1;
+    if (now - last_tx < pause_tsc)
+        return 0;
+    if ((rd(LSR) & (LSR_THRE | LSR_TEMT)) == (LSR_THRE | LSR_TEMT)) {
+        uart.dead = 0;
+    } else {
+        /* dead: one character time at 115200 apart, no overrun */
+        if (now - last_tx <= (uart.dead ? DISP_TSC_MS / 10 : UART_TX_TIMEOUT))
+            return 0;
+        uart.dead = 1;
+    }
+    wr(THR, c);
+    last_tx = d_rdtsc();
+    pause_tsc = c == '\n' ? line_us * (DISP_TSC_MS / 1000) : 0;
+    return 1;
 }
 
 static void tx(u8 c)
 {
-    u64 t = d_rdtsc();
-
-    for (;;) {
-        if ((rd(LSR) & (LSR_THRE | LSR_TEMT)) == (LSR_THRE | LSR_TEMT)) {
-            uart.dead = 0;
-            break;
-        }
-        if (uart.dead || d_rdtsc() - t > UART_TX_TIMEOUT) {
-            uart.dead = 1;
-            d_udelay(100);     /* one character time at 115200, no overrun */
-            break;
-        }
+    while (!uart_try(c))
         __asm__ volatile("pause");
-    }
-    wr(THR, c);
 }
 
 void uart_putc(char c)
@@ -151,8 +162,6 @@ void uart_putc(char c)
     if (c == '\n')
         tx('\r');
     tx((u8)c);
-    if (c == '\n' && line_us)
-        d_udelay(line_us);
     bol = c == '\n';
 }
 

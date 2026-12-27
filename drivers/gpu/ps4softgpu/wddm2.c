@@ -277,8 +277,8 @@ SoftGpuDdiSetRootPageTable(
     Context = (PSOFTGPU_CONTEXT)pSetPageTable->hContext;
     /*
      * Context state is the authoritative virtual-submit root.  The process
-     * copy supplies the same root to ordinary non-MultiEngineAware submits,
-     * whose ABI exposes hDevice rather than hContext.
+     * copy supplies the same root to ordinary physical submits, which
+     * snapshot the root of the process owning their context.
      */
 #if defined(SOFTGPU_PLATFORM_NATIVE_PAGE_TABLES)
     Status = SoftGpuPlatformAcquireRootPageTableLock(Device);

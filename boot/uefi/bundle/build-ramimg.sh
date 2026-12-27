@@ -77,7 +77,7 @@ sectors=$((part_mb * 2048))
 echo "ramimg: formatting ${part_mb} MiB NTFS partition (${FREE_MB} MiB free, start sector 2048)..."
 "$NTFSIMG" --format "$part" "$sectors" 2048 8 LiberNT
 echo "ramimg: populating NTFS filesystem..."
-"$NTFSIMG" --addfiles "$part" "$flist"
+"$NTFSIMG" --short-names --addfiles "$part" "$flist"
 echo "ramimg: applying Windows security descriptors..."
 "$NTFSIMG" --apply-security "$part" "$SECURITY"
 "$NTFSIMG" --check "$part"

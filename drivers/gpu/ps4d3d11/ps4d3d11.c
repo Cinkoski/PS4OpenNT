@@ -14245,6 +14245,9 @@ Ps4CalcPrivateDeviceSize(
     return sizeof(PS4_D3D11_DEVICE);
 }
 
+#define PS4_D3D11_REQUIRED_CAPS \
+    (PS4GPU_CAP_SDMA0 | PS4GPU_CAP_GFX7_RING | PS4GPU_CAP_GFX3D_PIPELINE)
+
 static HRESULT APIENTRY
 Ps4CreateDevice(
     D3D10DDI_HADAPTER hAdapter,
@@ -14255,6 +14258,7 @@ Ps4CreateDevice(
     D3DDDICB_CREATECONTEXT Ctx;
     BOOL IsD3D10;
     BOOL IsD3D11_1;
+    ULONG Caps = 0;
     HRESULT Hr;
 
     if (Adapter == NULL || pCreateData == NULL ||
@@ -14299,6 +14303,7 @@ Ps4CreateDevice(
             Info.Header.Status == 0)
         {
             const ULONG MsaaCaps = PS4GPU_INFO_MSAA_RGBA8 | PS4GPU_INFO_MSAA_RGBA8_COPY | PS4GPU_INFO_MSAA_RGBA8_LOAD;
+            Caps = Info.Caps;
             Dev->HasUvdDecode = !IsD3D10 && (Info.Caps & PS4GPU_CAP_UVD_H264) != 0;
             Dev->HasHardwarePipelineStats = (Info.Caps & PS4GPU_CAP_GFX3D_PIPELINE_STATS) != 0;
             Dev->HasHardwareCompute = (Info.Caps & PS4GPU_CAP_COMPUTE_TEST_OK) != 0;
@@ -14391,6 +14396,13 @@ Ps4CreateDevice(
             }
         }
     }
+    /*
+     * Without SDMA or graphics firmware no engine can run the 3D packets this
+     * driver emits. Refuse the device so that DWM and applications select a
+     * software adapter instead of presenting frames that were never drawn.
+     */
+    if ((Caps & PS4_D3D11_REQUIRED_CAPS) != PS4_D3D11_REQUIRED_CAPS)
+        return DXGI_ERROR_UNSUPPORTED;
     if (Dev->HasUvdDecode && Dev->KTCallbacks.pfnEscapeCb != NULL)
     {
         NTSTATUS VideoStatus =

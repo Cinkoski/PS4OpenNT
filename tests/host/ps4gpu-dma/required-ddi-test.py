@@ -42,6 +42,13 @@ caps = re.search(
     re.MULTILINE | re.DOTALL,
 )
 assert caps
+# WDDM rejects PreemptionAware or CancelCommandAware without MultiEngineAware,
+# and MultiEngineAware makes every DMA DDI receive hContext instead of hDevice.
+assert re.search(r"^    \.SchedulingCaps\.MultiEngineAware = 1,$",
+                 re.sub(r"^#if.*?^#endif", "", caps.group(), flags=re.M | re.S), re.M)
+for source in ("ps4softgpu/dma.c", "ps4gpu/ps4_wddm_dma.c"):
+    text = (root / "drivers/directx" / source).read_text()
+    assert not re.search(r"(SubmitCommand|Patch)->hDevice|PhysicalSubmit\.hDevice", text), source
 assert ".SupportPerEngineTDR" in caps.group()
 assert ".SupportNonVGA = 1" in caps.group()
 assert ".SupportDirectFlip = 1" in caps.group()
