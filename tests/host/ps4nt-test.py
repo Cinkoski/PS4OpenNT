@@ -385,5 +385,85 @@ class DiskTest(unittest.TestCase):
             self.assertLess(ps4nt.NTFS_START + huge, 2**32)
 
 
+class WindowsTest(unittest.TestCase):
+    """The decisions made on Windows; ps4nt-windows-test.py covers the actual writing."""
+
+    def setUp(self):
+        base = {"UniqueId": "U", "LogicalSectorSize": 512, "Signature": None, "IsBoot": False,
+                "IsSystem": False, "IsOffline": False, "IsReadOnly": False}
+        self.system = {**base, "Number": 0, "FriendlyName": "SSD", "SerialNumber": "A",
+                       "Size": 10**12, "Bus": "NVMe", "IsBoot": True, "IsSystem": True}
+        self.stick = {**base, "Number": 2, "FriendlyName": "Stick", "SerialNumber": " S1 ",
+                      "Size": 32 * 10**9, "Bus": "USB", "Signature": 1}
+        self.volumes = {"C": [(0, 2**20, 2**30)], "E": [(2, 2**20, 2**30)]}
+        self.pagefiles = ["C:\\pagefile.sys"]
+        for name, value in (("WINDOWS", True), ("windows_query", self.query),
+                            ("volume_extents", lambda path: self.volumes[path[11]])):
+            patch = mock.patch.object(ps4nt, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def query(self):
+        return {"disks": [self.system, self.stick], "pagefiles": self.pagefiles, "volumes": [
+            {"DeviceID": f"\\\\?\\Volume{{{letter}}}\\", "Name": f"{letter}:\\", "Label": None,
+             "FileSystem": "NTFS"} for letter in self.volumes]}
+
+    def test_accepts_a_usb_disk_by_number_or_path(self):
+        for value in ("2", r"\\.\PhysicalDrive2", r"\\.\physicaldrive2" + "\\"):
+            device, found = ps4nt.identify(Path(value), False)
+            self.assertEqual(device, r"\\.\PhysicalDrive2")
+            self.assertEqual((found["serial"], found["tran"]), ("S1", "usb"))
+            self.assertEqual(ps4nt.mounts(found), ["E:\\"])
+        for value, message in (("3", "no such disk"), ("E:", "not a disk"), ("/dev/sdb", "not a")):
+            with self.assertRaisesRegex(ps4nt.Error, message):
+                ps4nt.identify(Path(value), False)
+
+    def refused(self, message, number="2"):
+        with self.assertRaisesRegex(ps4nt.Error, message):
+            ps4nt.identify(Path(number), True)
+
+    def test_refuses_unsafe_disks(self):
+        self.refused("running Windows", "0")
+        self.pagefiles.append("e:\\pagefile.sys")
+        self.refused("holds e:")
+        self.pagefiles.pop()
+        self.volumes["E"].append((3, 0, 2**30))
+        self.refused("spans several disks")
+        self.volumes["E"].pop()
+        for key, value, message in (("IsOffline", True, "offline"),
+                                    ("IsReadOnly", True, "read-only"),
+                                    ("LogicalSectorSize", 4096, "512-byte")):
+            with mock.patch.dict(self.stick, {key: value}):
+                self.refused(message)
+        with mock.patch.dict(self.system, {"Signature": 0x4C4E5455}):
+            self.refused("PhysicalDrive0 is another LiberNT disk")
+        self.stick["Signature"] = 0x4C4E5455
+        ps4nt.identify(Path("2"), False)
+        self.stick["Bus"] = "SATA"
+        with self.assertRaisesRegex(ps4nt.Error, "not a USB disk"):
+            ps4nt.identify(Path("2"), False)
+
+    def test_disk_swapped_at_the_prompt_is_not_written(self):
+        args = types.SimpleNamespace(allow_internal=False, dry_run=False, yes=False,
+                                     no_expand=False)
+        _, identity = ps4nt.identify(Path("2"), False)
+
+        def swap(*_):
+            self.stick["SerialNumber"] = "S2"
+
+        with mock.patch.object(ps4nt, "check_image"), \
+                mock.patch.object(ps4nt, "confirm", swap), \
+                mock.patch.object(ps4nt, "write_windows_disk") as write, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ps4nt.Error, "different disk"):
+            ps4nt.deploy_image(Path("image"), Path("2"), identity, args)
+        write.assert_not_called()
+
+    def test_other_commands_need_linux(self):
+        for command in (["build-drivers", "all"], ["deploy-system", "all", "--disk", "2"]):
+            with self.assertRaisesRegex(ps4nt.Error, "use Linux"):
+                ps4nt.main(command)
+
+
 if __name__ == "__main__":
     unittest.main()
