@@ -619,6 +619,15 @@ SdBusCardDetectDpc(
  */
 
 /**
+ * @brief Execute an admitted request on the current thread at PASSIVE_LEVEL,
+ *        enabling its SDIO function first if needed.
+ */
+NTSTATUS
+SdBusExecuteRequest(
+    _In_ PPDO_EXTENSION PdoExtension,
+    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
+
+/**
  * @brief Dispatch an SDBUS_REQUEST_PACKET from a class driver.
  *
  * Serializes access to the SDHCI controller via a FAST_MUTEX and

@@ -1441,6 +1441,29 @@ SdBusPdoInternalDeviceControl(
         return Status;
     }
 
+    /*
+     * SDIO function drivers issue many short register requests from their own
+     * threads. Run them in place on an idle bus instead of switching to the
+     * worker thread and back. SD and eMMC storage requests are always queued, and
+     * so is a miniport request because only the worker serializes those. The
+     * critical region keeps a thread suspend from stalling teardown.
+     */
+    if (PdoExtension->FunctionNumber != 0 &&
+        !FdoExtension->UseMiniportDispatch &&
+        KeGetCurrentIrql() == PASSIVE_LEVEL &&
+        InterlockedCompareExchange(&FdoExtension->OutstandingRequestCount, 0, 0) == 1)
+    {
+        KeEnterCriticalRegion();
+        Status = SdBusExecuteRequest(PdoExtension, RequestPacket);
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = RequestPacket->Information;
+        SdBusReleaseRequestAdmission(FdoExtension);
+        KeLeaveCriticalRegion();
+        IoReleaseRemoveLock(&PdoExtension->RemoveLock, Irp);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
     IoMarkIrpPending(Irp);
     Status = IoCsqInsertIrpEx(&FdoExtension->RequestCsq, Irp, NULL, NULL);
     if (!NT_SUCCESS(Status))
