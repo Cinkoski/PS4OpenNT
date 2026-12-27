@@ -12,4 +12,4 @@
 | [GPU implementation plan](ps4-gpu/README.md) | Index of the GPU documents |
 | [DX7-9](ps4-gpu/dx7-9.md), [DX10-11](ps4-gpu/dx10-11.md), [OpenGL](ps4-gpu/opengl.md), [video](ps4-gpu/video.md), [VCE](ps4-gpu/vce.md) | GPU track details |
 
-Component plans and status files sit beside the code; start at [`drivers/`](../drivers/README.md), [`boot/`](../boot/README.md) or [`platform/`](../platform/README.md).
+Component plans and status files sit beside the code; start at [`drivers/`](../drivers/README.md) or [`boot/`](../boot/README.md).

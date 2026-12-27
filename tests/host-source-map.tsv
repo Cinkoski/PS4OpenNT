@@ -30,6 +30,6 @@ sdk/include/ps4/softgpu_2d_shared.h	sdk/include/libernt/drivers/directx/softgpu_
 sdk/include/ps4/dxgmms2.h	sdk/include/libernt/drivers/directx/dxgmms2.h
 sdk/include/ps4/rxgkioctl.h	sdk/include/libernt/rddm/rxgkioctl.h
 sdk/include/ps4/rxgkvidmmtransfer.h	sdk/include/libernt/rddm/rxgkvidmmtransfer.h
-drivers/ethernet/ps4gbe.inf	media/inf/ps4gbe.inf
-drivers/icc/ps4icc.inf	media/inf/ps4icc.inf
-platform/ps4/ps4sb.inf	media/inf/ps4sb.inf
+drivers/ethernet/ps4gbe/ps4gbe.inf	media/inf/ps4gbe.inf
+drivers/icc/ps4icc/ps4icc.inf	media/inf/ps4icc.inf
+drivers/platform/ps4sb/ps4sb.inf	media/inf/ps4sb.inf

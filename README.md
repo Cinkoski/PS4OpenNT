@@ -31,7 +31,6 @@ reused when their SDK and artifacts have not changed.
 | Path | Purpose |
 | --- | --- |
 | [`drivers/`](drivers/README.md) | PS4 drivers and user-mode graphics components, grouped by hardware area |
-| [`platform/`](platform/README.md) | Southbridge INF and the NTOS warm-restart source |
 | [`boot/`](boot/README.md) | Freestanding UEFI boot stub and PS4 display/bridge payloads |
 | [`sdk/`](sdk/README.md) | Headers shared between PS4 components |
 | [`integration/libernt/`](integration/libernt/README.md) | LiberNT pin, extracted-module record and residual system patch |
