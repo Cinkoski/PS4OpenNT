@@ -221,6 +221,21 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
 	grep -aq 'TSC: .* (previous boot)' $(B)/warmboot-test.log
 
+# The next warm entry stops scanning when the disks of the previous boot are back.
+.PHONY: test-warmboot-usb
+test-warmboot-usb: stub harness $(B)/warmboot-test.cpio
+	truncate -s 64M $(B)/warmboot-usb.img
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 15 -l ../$(B)/warmboot-usb.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' \
+		-- -smp 4 -device qemu-xhci,id=ps4xhci \
+		-drive if=none,id=ps4usb,file=$(abspath $(B)/warmboot-usb.img),format=raw \
+		-device usb-storage,bus=ps4xhci.0,drive=ps4usb
+	awk '/warmboot: entered the stub without a hardware reset/ { boots++; disk = 0 } \
+	     /exposed EFI_BLOCK_IO disk #0/ { disk = 1 } \
+	     /^Timing/ && boots { if (!disk) exit 1; found++ } \
+	     END { if (found < 2) exit 1; print "Warm entries that found the USB disk: " found }' $(B)/warmboot-usb.log
+
 # scatter= data is gathered on the cold entry only: the staged initramfs must not grow.
 $(B)/warmboot-scatter.txt: $(TESTS)/mkscatter.py $(B)/warmboot-test.cpio
 	python3 $< 'uart=io tsc=1600 nogop usbroot warmboot' $(B)/warmboot-test.cpio $@
