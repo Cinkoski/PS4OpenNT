@@ -216,7 +216,7 @@ Stepping 0, matching CPUID `0x00710fc0` from UART. This confirms selection of
 the Liverpool Refresh reference path, not the availability or power state of
 the UVD block.
 
-`drivers/directx/ps4gpu/ps4_uvd.c` constructs the VCPU image in CPU memory. For
+`drivers/gpu/ps4gpu/ps4_uvd.c` constructs the VCPU image in CPU memory. For
 this revision it validates the file size, AMD 1.0 header, IP 5.0, microcode
 version `0x01005c2b`, data range, and CRC32 from the header. After successful
 validation, it copies only the payload starting at byte 256 to the beginning of
@@ -697,7 +697,7 @@ VCE in parallel. The demonstration capture shows UVD activity during mpv and
 H.264 Constrained Baseline, Main, and High with `VAEntrypointVLD` (Mesa 26.0.8,
 kernel `7.1.7-Strawberry-General-NoLTO+`). It does not associate this build
 with a specific source revision or show failure recovery. The
-`docs/flawless-bootlog.txt` file is a different device or boot: the same GPU ID
+`flawless-bootlog.txt` file (not included in this repository) is a different device or boot: the same GPU ID
 `1002:9923`, but the **Belize B0** bridge `104d:90cc` and kernel 7.2.3, without
 UVD startup. It is not the Baikal demonstration log.
 
