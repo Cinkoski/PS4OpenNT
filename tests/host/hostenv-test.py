@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Test the Windows build environment. Runs on every host with made-up folders."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import hostenv  # noqa: E402
+
+
+def make_rosbe(root: Path) -> Path:
+    for tool in hostenv.ROSBE_TOOLS:
+        path = root / tool.replace("*", "1.2")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return root
+
+
+class HostEnvTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.enterContext(mock.patch.object(hostenv, "WINDOWS", True))
+        self.enterContext(mock.patch.object(hostenv, "git_root", return_value=self.root / "Git"))
+        self.enterContext(mock.patch.object(hostenv, "long_paths_enabled", return_value=True))
+        self.enterContext(mock.patch.object(hostenv, "PYTHON_MODULES", {}))
+
+    def environment(self, **values):
+        return mock.patch.dict(os.environ, {"SystemRoot": str(self.root / "Windows"), **values},
+                               clear=True)
+
+    def test_linux_is_left_alone(self):
+        with mock.patch.object(hostenv, "WINDOWS", False), self.environment(CC="gcc"):
+            before = dict(os.environ)
+            self.assertEqual(hostenv.activate(self.root), [])
+            self.assertEqual(dict(os.environ), before)
+            self.assertEqual(hostenv.default_work_dir(Path("/r"), "0123456789"),
+                             Path("/r/out/libernt-0123456789"))
+
+    def test_finds_the_newest_complete_rosbe(self):
+        packages = self.root / "RosBE/pkgs"
+        make_rosbe(packages / "20260101")
+        newest = make_rosbe(packages / "20261015")
+        (packages / "20270101/llvm/bin").mkdir(parents=True)
+        with self.environment(LOCALAPPDATA=str(self.root)):
+            self.assertEqual(hostenv.find_rosbe(), newest)
+        with self.environment(ROSBE_ROOT=str(packages / "20260101")):
+            self.assertEqual(hostenv.find_rosbe(), packages / "20260101")
+        with self.environment(ROSBE_ROOT=str(packages / "20270101")), \
+                self.assertRaisesRegex(RuntimeError, "lacks .*clang.exe"):
+            hostenv.find_rosbe()
+        with self.environment(), self.assertRaisesRegex(RuntimeError, "RosBE not found"):
+            hostenv.find_rosbe()
+
+    def test_environment_replaces_path_and_is_stable(self):
+        rosbe = make_rosbe(self.root / "20261015")
+        with self.environment(ROSBE_ROOT=str(rosbe), PATH="elsewhere", CFLAGS="-m32", KEEP="1",
+                              GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="user.name",
+                              GIT_CONFIG_VALUE_0="me"):
+            hostenv.activate(self.root)
+            first = dict(os.environ)
+            self.assertNotIn("elsewhere", first["PATH"])
+            self.assertNotIn("CFLAGS", first)
+            self.assertEqual(first["KEEP"], "1")
+            self.assertEqual(first["GIT_CONFIG_COUNT"], "4")
+            self.assertEqual(first["GIT_CONFIG_KEY_1"], "core.autocrlf")
+            paths = first["PATH"].split(os.pathsep)
+            self.assertIn(str(rosbe / "ninja-1.2"), paths)
+            self.assertLess(paths.index(str(self.root / "Windows/System32")),
+                            paths.index(str(self.root / "Git/usr/bin")))
+            # The tools that ps4nt.py starts activate it again.
+            hostenv.activate(self.root)
+            self.assertEqual(dict(os.environ), first)
+
+    def test_reports_problems(self):
+        rosbe = make_rosbe(self.root / "with space")
+        with self.environment(ROSBE_ROOT=str(rosbe)):
+            errors, warnings = hostenv.check(self.root / "a b")
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("not RosBE" in text for text in warnings), warnings)
+            (rosbe / "rosbe-components.json").write_text(hostenv.ROSBE_VERSION)
+            self.assertFalse(any("not RosBE" in text for text in hostenv.check(self.root)[1]))
+            with self.assertRaisesRegex(RuntimeError, "space in its path"):
+                hostenv.activate(self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()
