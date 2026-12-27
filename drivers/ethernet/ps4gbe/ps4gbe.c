@@ -905,13 +905,15 @@ Ps4GbeFilterAcceptsFrame(
     return RtlEqualMemory(DstMac, Adapter->CurrentMacAddress, ETH_LENGTH_OF_ADDRESS) != FALSE;
 }
 
-static VOID
+/* Takes one batch off the ring, indicates it and rearms its descriptors.
+ * Returns the number of descriptors processed. */
+static ULONG
 Ps4GbePollRx(
     _In_ PPS4GBE_ADAPTER Adapter,
     _In_ BOOLEAN Indicate,
     _In_ BOOLEAN PeriodicKick)
 {
-    ULONG ConsumedSlots[PS4GBE_RX_POLL_BUDGET];
+    ULONG ConsumedSlots[PS4GBE_RX_BATCH];
     ULONG Consumed = 0;
     PNET_BUFFER_LIST Head = NULL;
     PNET_BUFFER_LIST Tail = NULL;
@@ -920,7 +922,7 @@ Ps4GbePollRx(
 
     NdisAcquireSpinLock(&Adapter->RxLock);
 
-    while (Consumed < PS4GBE_RX_POLL_BUDGET)
+    while (Consumed < PS4GBE_RX_BATCH)
     {
         ULONG SlotIdx = Adapter->RxIndex;
         PPS4GBE_DESC Desc = &Adapter->RxRing[SlotIdx];
@@ -1041,6 +1043,25 @@ Ps4GbePollRx(
 
         NdisReleaseSpinLock(&Adapter->RxLock);
     }
+
+    return Consumed;
+}
+
+/*
+ * A timer expires on a clock tick, and the default tick is up to 15.6 ms. A full
+ * ring holds only about 3 ms of traffic at 1 Gbps, so ask for a 1 ms tick while
+ * the link is up and give it back when the link goes down.
+ */
+static VOID
+Ps4GbeRaiseClock(
+    _In_ PPS4GBE_ADAPTER Adapter,
+    _In_ BOOLEAN Raise)
+{
+    if (Adapter->ClockRaised == Raise)
+        return;
+
+    Adapter->ClockRaised = Raise;
+    ExSetTimerResolution(Raise ? PS4GBE_CLOCK_RESOLUTION : 0, Raise);
 }
 
 static VOID
@@ -1060,6 +1081,7 @@ Ps4GbeUpdatePollTimerPeriod(
     if (Adapter->CurrentPollPeriodMs == TargetPeriodMs)
         return;
 
+    Ps4GbeRaiseClock(Adapter, TargetPeriodMs == PS4GBE_POLL_PERIOD_MS);
     Adapter->CurrentPollPeriodMs = TargetPeriodMs;
     DueTime.QuadPart = -(LONGLONG)TargetPeriodMs * 10000LL;
     NdisSetTimerObject(Adapter->PollTimer, DueTime, TargetPeriodMs, Adapter);
@@ -1116,6 +1138,7 @@ Ps4GbePollTimerCallback(
         ULONG64 Now = KeQueryInterruptTime();
         BOOLEAN LinkTick;
         BOOLEAN Active;
+        ULONG Batch;
 
         /* Measured in time, not polls: the timer runs no faster than the system
          * clock tick, which can be many times the requested period. */
@@ -1130,7 +1153,11 @@ Ps4GbePollTimerCallback(
 
         /* While paused, frames are still taken off the ring but not indicated. */
         Active = ExAcquireRundownProtection(&Adapter->DatapathRundown);
-        Ps4GbePollRx(Adapter, Active, LinkTick);
+        for (Batch = 0; Batch < PS4GBE_RX_POLL_BATCHES; Batch++)
+        {
+            if (Ps4GbePollRx(Adapter, Active, LinkTick && Batch == 0) < PS4GBE_RX_BATCH)
+                break;
+        }
         if (Active)
             ExReleaseRundownProtection(&Adapter->DatapathRundown);
 
@@ -1661,6 +1688,8 @@ Ps4GbeRelease(
         Adapter->PollTimer = NULL;
     }
 
+    Ps4GbeRaiseClock(Adapter, FALSE);
+
     Ps4GbeStopHardware(Adapter, TRUE);
     Ps4GbeFreeDatapath(Adapter);
 
@@ -2034,6 +2063,7 @@ Ps4GbeInitializeEx(
     Adapter->CurrentPollPeriodMs = (Adapter->MediaConnectState == MediaConnectStateConnected)
                                    ? PS4GBE_POLL_PERIOD_MS
                                    : PS4GBE_POLL_IDLE_PERIOD_MS;
+    Ps4GbeRaiseClock(Adapter, Adapter->CurrentPollPeriodMs == PS4GBE_POLL_PERIOD_MS);
     DueTime.QuadPart = -(LONGLONG)Adapter->CurrentPollPeriodMs * 10000LL;
     NdisSetTimerObject(Adapter->PollTimer, DueTime, Adapter->CurrentPollPeriodMs, Adapter);
 
