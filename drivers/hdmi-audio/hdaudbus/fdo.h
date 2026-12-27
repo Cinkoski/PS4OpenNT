@@ -45,6 +45,35 @@ typedef struct _HDAC_BDLENTRY {
     UINT32 ioc;
 } HDAC_BDLENTRY, *PHDAC_BDLENTRY;
 
+/* Runtime statistics of one stream. The interrupt lock protects them. */
+typedef struct _HDAC_STREAM_DIAG {
+    UINT32 startCount;
+    UINT32 completions; //SD_STS.BCIS
+    UINT32 fifoErrors; //SD_STS.FIFOE
+    UINT32 descErrors; //SD_STS.DESE
+    UINT32 expectedUs; //Nominal time between two completions
+    LONGLONG startTime; //Performance counter value
+    LONGLONG runTime; //Performance counter ticks when last sampled
+    LONGLONG lastCompletion; //Performance counter value
+    LONGLONG maxInterval; //Performance counter ticks
+    UINT32 lpib;
+    UINT32 lpibAlias;
+} HDAC_STREAM_DIAG, *PHDAC_STREAM_DIAG;
+
+/* Registers as they were when the stream was started */
+typedef struct _HDAC_STREAM_REGS {
+    UINT32 ctl;
+    UINT32 cbl;
+    UINT16 gcap;
+    UINT16 lvi;
+    UINT16 fifoSize;
+    UINT16 format;
+} HDAC_STREAM_REGS, *PHDAC_STREAM_REGS;
+
+#define HDAC_DIAG_START   0x1
+#define HDAC_DIAG_ANOMALY 0x2
+#define HDAC_DIAG_STOP    0x4
+
 typedef struct _HDAC_STREAM {
     struct _FDO_CONTEXT* FdoContext;
     struct _PDO_DEVICE_DATA* PdoContext;
@@ -79,6 +108,17 @@ typedef struct _HDAC_STREAM {
 
     BOOLEAN running;
     volatile LONG notificationPending;
+
+    HDAC_STREAM_DIAG diag;
+    HDAC_STREAM_DIAG diagStarted; //diag right after the last start
+    HDAC_STREAM_DIAG diagStopped; //diag right before the last stop
+    HDAC_STREAM_REGS diagRegs;
+    volatile LONG diagPending; //HDAC_DIAG_* lines still to be printed
+    //Used by the DPC only
+    UINT32 diagLoggedStart;
+    UINT32 diagLoggedErrors;
+    LONGLONG diagLoggedInterval;
+    ULONGLONG diagNextLog;
 } HDAC_STREAM, *PHDAC_STREAM;
 
 typedef struct _HDAC_RIRB {
@@ -159,6 +199,7 @@ typedef struct _FDO_CONTEXT
     UINT32 numStreams;
 
     PHDAC_STREAM streams;
+    WDFWORKITEM StreamDiagWorkItem;
     struct _PDO_DEVICE_DATA* codecs[HDA_MAX_CODECS];
 
     PADSP_INTERRUPT_CALLBACK dspInterruptCallback;

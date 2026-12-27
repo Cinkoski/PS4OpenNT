@@ -177,3 +177,172 @@ void hdac_stream_setup(PHDAC_STREAM stream) {
 
 	stream->fifoSize = stream_read16(stream, SD_FIFOSIZE) + 1;
 }
+
+/*
+ * Stream diagnostics.
+ *
+ * The interrupt handler only counts. A line on the PS4 UART is written by a
+ * polling loop and takes several milliseconds, which is a large part of an
+ * audio period, so all printing is left to a work item: neither the DPC nor
+ * the thread that starts the stream waits for it.
+ */
+
+/* Shortest time between two anomaly lines of one stream, in 100 ns units */
+#define HDAC_DIAG_LOG_INTERVAL (5ULL * 10 * 1000 * 1000)
+
+/* DbgPrint uses a level that is masked by default. The error level is not. */
+#define HdacDiagPrint(...) \
+	DbgPrintEx(DPFLTR_IHVAUDIO_ID, DPFLTR_ERROR_LEVEL, "HDAUDBUS: " __VA_ARGS__)
+
+static void hdac_stream_diag_sample(PHDAC_STREAM stream, PHDAC_STREAM_DIAG diag) {
+	PFDO_CONTEXT fdoCtx = stream->FdoContext;
+	ULONG_PTR sdOffset = (ULONG_PTR)(stream->sdAddr - fdoCtx->m_BAR0.Base.baseptr);
+
+	diag->runTime = KeQueryPerformanceCounter(NULL).QuadPart - diag->startTime;
+	diag->lpib = stream_read32(stream, SD_LPIB);
+	/* Same condition as in HDA_GetLinkPositionRegister */
+	if (sdOffset + HDA_REG_SD_LPIBA + sizeof(ULONG) <= fdoCtx->m_BAR0.Len)
+		diag->lpibAlias = stream_read32(stream, SD_LPIBA);
+	else
+		diag->lpibAlias = 0xFFFFFFFF;
+}
+
+static UINT32 hdac_stream_expected_interval(PHDAC_STREAM stream) {
+	UINT64 bytesPerSecond = (UINT64)stream->streamFormat.SampleRate *
+		stream->streamFormat.NumberOfChannels *
+		(stream->streamFormat.ContainerSize / 8);
+	UINT32 interrupts = 0;
+
+	for (UINT32 i = 0; stream->bdl && i < stream->numBlocks && i < HDA_MAX_BDL_ENTRIES; i++) {
+		if (stream->bdl[i].ioc & 1)
+			interrupts++;
+	}
+	if (!bytesPerSecond || !interrupts)
+		return 0;
+	return (UINT32)((UINT64)stream->bufSz * 1000000 / bytesPerSecond / interrupts);
+}
+
+void hdac_stream_diag_start(PHDAC_STREAM stream) {
+	PHDAC_STREAM_DIAG diag = &stream->diag;
+	UINT32 startCount = diag->startCount + 1;
+
+	RtlZeroMemory(diag, sizeof(*diag));
+	diag->startCount = startCount;
+	diag->startTime = KeQueryPerformanceCounter(NULL).QuadPart;
+	diag->expectedUs = hdac_stream_expected_interval(stream);
+	hdac_stream_diag_sample(stream, diag);
+
+	stream->diagRegs.gcap = hda_read16(stream->FdoContext, GCAP);
+	stream->diagRegs.ctl = stream_read32(stream, SD_CTL) & 0xFFFFFF; /* the top byte is SD_STS */
+	stream->diagRegs.cbl = stream_read32(stream, SD_CBL);
+	stream->diagRegs.lvi = stream_read16(stream, SD_LVI);
+	stream->diagRegs.fifoSize = stream_read16(stream, SD_FIFOSIZE);
+	stream->diagRegs.format = stream_read16(stream, SD_FORMAT);
+
+	stream->diagStarted = *diag;
+	InterlockedOr(&stream->diagPending, HDAC_DIAG_START);
+}
+
+void hdac_stream_diag_interrupt(PHDAC_STREAM stream, UINT8 sd_status) {
+	PHDAC_STREAM_DIAG diag = &stream->diag;
+
+	if (sd_status & SD_INT_FIFO_ERR)
+		diag->fifoErrors++;
+	if (sd_status & SD_INT_DESC_ERR)
+		diag->descErrors++;
+	if (sd_status & SD_INT_COMPLETE) {
+		LONGLONG now = KeQueryPerformanceCounter(NULL).QuadPart;
+
+		if (diag->completions && now - diag->lastCompletion > diag->maxInterval)
+			diag->maxInterval = now - diag->lastCompletion;
+		diag->lastCompletion = now;
+		diag->completions++;
+	}
+}
+
+void hdac_stream_diag_stop(PHDAC_STREAM stream) {
+	hdac_stream_diag_sample(stream, &stream->diag);
+	stream->diagStopped = stream->diag;
+	InterlockedOr(&stream->diagPending, HDAC_DIAG_STOP);
+}
+
+static LONGLONG hdac_ticks_to_us(LONGLONG ticks) {
+	LARGE_INTEGER frequency;
+
+	KeQueryPerformanceCounter(&frequency);
+	return ticks / frequency.QuadPart * 1000000 + ticks % frequency.QuadPart * 1000000 / frequency.QuadPart;
+}
+
+/* Asks for a line when the stream has new errors or a new longest interval
+ * that is well above the nominal one. A healthy stream prints nothing here.
+ * The counters are read without the lock: a stale value only delays the line
+ * until the next DPC. */
+void hdac_stream_diag_dpc(PHDAC_STREAM stream) {
+	UINT32 errors = stream->diag.fifoErrors + stream->diag.descErrors;
+	LONGLONG interval = stream->diag.maxInterval;
+	ULONGLONG now = KeQueryInterruptTime();
+
+	if (stream->diagLoggedStart != stream->diag.startCount) {
+		stream->diagLoggedStart = stream->diag.startCount;
+		stream->diagLoggedErrors = 0;
+		stream->diagLoggedInterval = 0;
+	}
+	if (now < stream->diagNextLog)
+		return;
+	if (errors == stream->diagLoggedErrors &&
+		(interval <= stream->diagLoggedInterval || !stream->diag.expectedUs ||
+		hdac_ticks_to_us(interval) <= stream->diag.expectedUs + stream->diag.expectedUs / 2))
+		return;
+
+	stream->diagLoggedErrors = errors;
+	stream->diagLoggedInterval = interval;
+	stream->diagNextLog = now + HDAC_DIAG_LOG_INTERVAL;
+	InterlockedOr(&stream->diagPending, HDAC_DIAG_ANOMALY);
+	WdfWorkItemEnqueue(stream->FdoContext->StreamDiagWorkItem);
+}
+
+static void hdac_stream_diag_print(PHDAC_STREAM stream, const char* what, PHDAC_STREAM_DIAG diag) {
+	HdacDiagPrint("sd%u %s #%u run=%ums BCIS=%u FIFOE=%u DESE=%u maxgap=%uus nominal=%uus LPIB=0x%x LPIBA=0x%x\n",
+		stream->idx, what, diag->startCount, (UINT32)(hdac_ticks_to_us(diag->runTime) / 1000),
+		diag->completions, diag->fifoErrors, diag->descErrors, (UINT32)hdac_ticks_to_us(diag->maxInterval), diag->expectedUs, diag->lpib, diag->lpibAlias);
+}
+
+void
+NTAPI
+hdac_stream_diag_report(WDFWORKITEM WorkItem) {
+	PFDO_CONTEXT fdoCtx = Fdo_GetContext(WdfWorkItemGetParentObject(WorkItem));
+
+	for (UINT32 i = 0; fdoCtx->streams && i < fdoCtx->numStreams; i++) {
+		PHDAC_STREAM stream = &fdoCtx->streams[i];
+		HDAC_STREAM_DIAG started, current, stopped;
+		HDAC_STREAM_REGS regs;
+		LONG pending = InterlockedExchange(&stream->diagPending, 0);
+
+		if (!pending)
+			continue;
+
+		WdfInterruptAcquireLock(fdoCtx->Interrupt);
+		started = stream->diagStarted;
+		current = stream->diag;
+		stopped = stream->diagStopped;
+		regs = stream->diagRegs;
+		if (stream->running)
+			hdac_stream_diag_sample(stream, &current);
+		WdfInterruptReleaseLock(fdoCtx->Interrupt);
+
+		/* A stop that was followed by a new start comes first */
+		if ((pending & HDAC_DIAG_STOP) && stopped.startCount != started.startCount) {
+			hdac_stream_diag_print(stream, "stop", &stopped);
+			pending &= ~HDAC_DIAG_STOP;
+		}
+		if (pending & HDAC_DIAG_START) {
+			HdacDiagPrint("sd%u start #%u BAR0len=0x%x GCAP=0x%04x FIFOSIZE=0x%x SD_CTL=0x%06x SD_FORMAT=0x%04x CBL=%u LVI=%u LPIB=0x%x LPIBA=0x%x\n",
+				stream->idx, started.startCount, (UINT32)fdoCtx->m_BAR0.Len, regs.gcap, regs.fifoSize,
+				regs.ctl, regs.format, regs.cbl, regs.lvi, started.lpib, started.lpibAlias);
+		}
+		if ((pending & HDAC_DIAG_ANOMALY) && !(pending & HDAC_DIAG_STOP))
+			hdac_stream_diag_print(stream, "anomaly", &current);
+		if (pending & HDAC_DIAG_STOP)
+			hdac_stream_diag_print(stream, "stop", &stopped);
+	}
+}
