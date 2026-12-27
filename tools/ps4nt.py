@@ -612,10 +612,11 @@ def write_windows_disk(image: Path, disk: dict, expand: bool) -> None:
     if expand:
         grow_windows_ntfs(disk["number"],
                           struct.unpack_from("<I", sector, MBR_NTFS_ENTRY + 12)[0])
-    with open(device, "rb", buffering=0) as stream:
-        require(stream.read(SECTOR) == sector, f"Windows changed the MBR of {device}, probably "
-                "its disk signature, so LiberNT would not boot; disconnect other LiberNT disks "
-                "and deploy again")
+    # Raw disks need aligned memory, hence mmap.
+    with open(device, "rb", buffering=0) as stream, mmap.mmap(-1, SECTOR) as current:
+        require(stream.readinto(current) == SECTOR and current[:] == sector,
+                f"Windows changed the MBR of {device}, probably its disk signature, so LiberNT "
+                "would not boot; disconnect other LiberNT disks and deploy again")
     print(f"LiberNT is on {device}. Eject it in Windows before you disconnect it.")
 
 
