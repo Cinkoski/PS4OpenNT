@@ -34,8 +34,8 @@ UNWANTED = {"CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "
 GIT_CONFIG = {"core.autocrlf": "false", "core.eol": "lf", "core.longpaths": "true"}
 # cmd cuts a command at 8191 characters, and configure.cmd adds some of its own.
 MAX_CONFIGURE = 7000
-# The length of the work directory in the Windows CI, the longest one tested.
-TESTED_WORK_LENGTH = 40
+# The longest work directory that built all drivers so far.
+TESTED_WORK_LENGTH = 47
 MIN_FREE_GIB = 20
 
 
@@ -131,10 +131,8 @@ def check(work: Path) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     try:
         rosbe = find_rosbe()
-        components = rosbe / "rosbe-components.json"
-        if ROSBE_VERSION not in rosbe.as_posix() and not (
-                components.is_file()
-                and ROSBE_VERSION in components.read_text(encoding="utf-8", errors="replace")):
+        # Only the folder that rosbe.exe installs to names the version.
+        if re.fullmatch(r"\d{8}", rosbe.name) and rosbe.name != ROSBE_VERSION:
             warnings.append(f"{rosbe} is not RosBE {ROSBE_VERSION}, the tested version")
         if " " in str(rosbe):
             errors.append(f"the RosBE folder has a space in its path: {rosbe}; make a link with "

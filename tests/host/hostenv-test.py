@@ -86,13 +86,16 @@ class HostEnvTest(unittest.TestCase):
     def test_reports_problems(self):
         rosbe = make_rosbe(self.root / "with space")
         with self.environment(ROSBE_ROOT=str(rosbe)):
-            errors, warnings = hostenv.check(self.root / "a b")
+            errors, _ = hostenv.check(self.root / "a b")
             self.assertEqual(len(errors), 2, errors)
-            self.assertTrue(any("not RosBE" in text for text in warnings), warnings)
-            (rosbe / "rosbe-components.json").write_text(hostenv.ROSBE_VERSION)
-            self.assertFalse(any("not RosBE" in text for text in hostenv.check(self.root)[1]))
             with self.assertRaisesRegex(RuntimeError, "space in its path"):
                 hostenv.activate(self.root)
+        for name, expected in (("20260101", True), (hostenv.ROSBE_VERSION, False),
+                               ("RosBE", False)):
+            with self.environment(ROSBE_ROOT=str(make_rosbe(self.root / name))):
+                errors, warnings = hostenv.check(self.root)
+                self.assertEqual(errors, [])
+                self.assertEqual(any("not RosBE" in text for text in warnings), expected)
 
     def test_configure(self):
         with mock.patch.object(hostenv, "WINDOWS", False):
