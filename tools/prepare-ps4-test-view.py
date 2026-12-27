@@ -88,6 +88,7 @@ def main() -> int:
         "build-tools-test.py",
         "firmware-folder-test.py",
         "regf-test.py",
+        "diskimage-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
     replace_with_link(
