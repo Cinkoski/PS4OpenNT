@@ -1187,7 +1187,7 @@ Ps4WddmTranslate3dAddrs(
     RtlZeroMemory(OutMsaa, sizeof(*OutMsaa));
 
     if (PointGs &&
-        !Ps4WddmGeometryGsQualified(Cmd, Wddm->Gfx3d->PointGsProbeBo.Size != 0,
+        !Ps4WddmGeometryGsQualified(Cmd, Wddm->Gfx3d->PointGsProbePassed,
                                     Wddm->Gfx3d->GeometryGsProbePassed))
         return FALSE;
     if (Ps4WddmDrawUsesGsTable(Cmd) && !Wddm->Gfx3d->GeometryGsProbePassed)
