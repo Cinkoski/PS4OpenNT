@@ -1206,6 +1206,28 @@ USBPORT_PdoDeviceControl(IN PDEVICE_OBJECT PdoDevice,
 }
 
 static
+ULONG
+USBPORT_GetBulkTransferLimit(
+    _In_ PUSBPORT_DEVICE_EXTENSION FdoExtension)
+{
+    USBPORT_ENDPOINT_REQUIREMENTS Requirements;
+    USBPORT_ENDPOINT_PROPERTIES Properties;
+    KIRQL OldIrql;
+
+    RtlZeroMemory(&Requirements, sizeof(Requirements));
+    RtlZeroMemory(&Properties, sizeof(Properties));
+    Properties.TransferType = USBPORT_TRANSFER_TYPE_BULK;
+
+    KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+    FdoExtension->MiniPortInterface->Packet.QueryEndpointRequirements(FdoExtension->MiniPortExt,
+                                                                      &Properties,
+                                                                      &Requirements);
+    KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
+
+    return Requirements.MaxTransferSize;
+}
+
+static
 NTSTATUS
 USBPORT_QueryUsbCapability(
     _In_ PDEVICE_OBJECT PdoDevice,
@@ -1241,6 +1263,20 @@ USBPORT_QueryUsbCapability(
             return STATUS_NOT_SUPPORTED;
         *(PUSHORT)Query->OutputBuffer = (USHORT)min(MaxStreams, MAXUSHORT);
         Query->ResultLength = sizeof(USHORT);
+        return STATUS_SUCCESS;
+    }
+
+    if (IsEqualGUID(&Query->CapabilityType, &GUID_PS4_USB_CAPABILITY_BULK_TRANSFER_LIMIT))
+    {
+        ULONG Limit;
+
+        if (!Query->OutputBuffer || Query->OutputBufferLength < sizeof(ULONG))
+            return STATUS_INVALID_PARAMETER;
+        Limit = USBPORT_GetBulkTransferLimit(FdoExtension);
+        if (Limit == 0)
+            return STATUS_NOT_SUPPORTED;
+        *(PULONG)Query->OutputBuffer = Limit;
+        Query->ResultLength = sizeof(ULONG);
         return STATUS_SUCCESS;
     }
 

@@ -972,6 +972,26 @@ USBPORT_ValidateTransferParametersURB(IN PURB Urb)
     return STATUS_SUCCESS;
 }
 
+/*
+ * USBPORT_SplitTransfer divides only bulk and interrupt transfers of endpoints
+ * that take at most a page at a time, and stops the system for any other
+ * transfer above the endpoint limit.
+ */
+static
+BOOLEAN
+USBPORT_IsTransferLengthSupported(IN PUSBPORT_ENDPOINT Endpoint,
+                                  IN ULONG TransferLength)
+{
+    PUSBPORT_ENDPOINT_PROPERTIES Properties = &Endpoint->EndpointProperties;
+
+    if (TransferLength <= Properties->MaxTransferSize)
+        return TRUE;
+
+    return Properties->MaxTransferSize <= PAGE_SIZE &&
+           (Properties->TransferType == USBPORT_TRANSFER_TYPE_BULK ||
+            Properties->TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT);
+}
+
 NTSTATUS
 NTAPI
 USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
@@ -982,6 +1002,7 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
 {
     struct _URB_CONTROL_TRANSFER *UrbRequest;
     PUSBPORT_DEVICE_HANDLE DeviceHandle;
+    PUSBPORT_PIPE_HANDLE PipeHandle;
     NTSTATUS Status;
     USBD_STATUS USBDStatus;
 
@@ -1025,7 +1046,11 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
         }
     }
 
-    if (!USBPORT_ValidatePipeHandle(DeviceHandle, UrbRequest->PipeHandle))
+    PipeHandle = UrbRequest->PipeHandle;
+
+    /* A pipe without bandwidth has no endpoint to send anything to. */
+    if (!USBPORT_ValidatePipeHandle(DeviceHandle, PipeHandle) ||
+        (PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE))
     {
         Status = USBPORT_USBDStatusToNtStatus(Urb,
                                               USBD_STATUS_INVALID_PIPE_HANDLE);
@@ -1046,6 +1071,17 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
     }
     else
     {
+        if (!USBPORT_IsTransferLengthSupported(PipeHandle->Endpoint,
+                                               UrbRequest->TransferBufferLength))
+        {
+            DPRINT1("USBPORT_ValidateURB: %lu bytes exceed the endpoint limit %lu\n",
+                    UrbRequest->TransferBufferLength,
+                    PipeHandle->Endpoint->EndpointProperties.MaxTransferSize);
+
+            return USBPORT_USBDStatusToNtStatus(Urb,
+                                                USBD_STATUS_INVALID_PARAMETER);
+        }
+
         Status = USBPORT_ValidateTransferParametersURB(Urb);
 
         if (!NT_SUCCESS(Status))
