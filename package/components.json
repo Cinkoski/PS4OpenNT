@@ -81,6 +81,13 @@
       "install": "Windows/System32/drivers"
     },
     {
+      "id": "ps4audiotone",
+      "source": "drivers/hdmi-audio/ps4audiotone",
+      "architectures": ["amd64"],
+      "artifacts": ["ps4audiotone.exe"],
+      "install": "Windows/System32"
+    },
+    {
       "id": "ps4gbe",
       "source": "drivers/ethernet/ps4gbe",
       "architectures": ["amd64"],
