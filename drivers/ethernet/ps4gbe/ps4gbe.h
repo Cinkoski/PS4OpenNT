@@ -120,6 +120,7 @@
 #define PS4GBE_LINK_POLL_100NS      2500000ULL /* 250 ms */
 #define PS4GBE_RX_BATCH             64
 #define PS4GBE_RX_POLL_BATCHES      (PS4GBE_RING_SIZE / PS4GBE_RX_BATCH)
+#define PS4GBE_TX_PENDING_MAX       1024 /* NBLs held while the TX ring is full */
 #define PS4GBE_TX_STALL_TICKS       8   /* link polls without TX progress, ~2 s */
 
 #define PS4GBE_DRIVER_VERSION   0x0100
@@ -187,6 +188,10 @@ typedef struct _PS4GBE_ADAPTER
     ULONG TxTail;
     ULONG TxInFlight;
     ULONG RxIndex;
+    PNET_BUFFER_LIST TxPendingHead; /* TxLock: waiting for ring space, in order */
+    PNET_BUFFER_LIST TxPendingTail;
+    ULONG TxPendingCount;
+    BOOLEAN TxWedged;           /* TxLock: recovery failed, do not wait for ring space */
     ULONG TxReclaimed;          /* Free-running count of completed descriptors */
     ULONG TxStallMark;          /* TxReclaimed at the last link poll */
     ULONG TxStallTicks;
