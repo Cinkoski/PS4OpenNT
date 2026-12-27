@@ -90,6 +90,7 @@
 #define BTMTK_PATCH_CHUNK_SIZE          250
 #define BTMTK_FIRMWARE_MAX_SIZE         (1024 * 1024)
 
+/* Legacy locations; C:\FW is searched first (ps4/ps4fw_path.h) */
 #define BTMTK_FW_PRIMARY_PATH           L"\\SystemRoot\\System32\\drivers\\mediatek\\mt7668_patch_e2_hdr.bin"
 #define BTMTK_FW_FALLBACK_PATH          L"\\SystemRoot\\System32\\drivers\\mediatek\\mt7668pr2h.bin"
 
