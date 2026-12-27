@@ -3128,6 +3128,11 @@ Enum:
                     if (HubExtension->RequestErrors > USBHUB_MAX_REQUEST_ERRORS)
                     {
                         HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
+
+                        /* The status change transfer stays idle from here on. */
+                        KeSetEvent(&HubExtension->StatusChangeEvent,
+                                   EVENT_INCREMENT,
+                                   FALSE);
                         goto Exit;
                     }
                 }
