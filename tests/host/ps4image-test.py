@@ -5,9 +5,7 @@
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,19 +66,6 @@ class BcdTest(unittest.TestCase):
     def test_unexpected_loader_device(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "boot volume"):
             ps4image.patch_bcd(bcd(application=6), debug=False)
-
-    @unittest.skipUnless(shutil.which("hivexsh"), "hivexsh is not installed")
-    def test_same_as_the_script(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            source, target = Path(directory, "in"), Path(directory, "out")
-            for winpe in (False, True):
-                source.write_bytes(bcd(winpe=winpe))
-                for debug in (False, True):
-                    subprocess.run(["bash", str(ps4image.BUNDLE / "bcd-usbroot.sh"),
-                                    *["--debug"] * debug, str(source), str(target)], check=True)
-                    actual = ps4image.patch_bcd(source.read_bytes(), debug)
-                    self.assertIsNone(
-                        compare.compare_hives(actual, target.read_bytes(), hivex=False))
 
 
 class FilesTest(unittest.TestCase):

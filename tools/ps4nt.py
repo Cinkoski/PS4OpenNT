@@ -60,7 +60,7 @@ MBR_SIGNATURE = bytes.fromhex("55544e4c")
 MBR_NTFS_ENTRY = 446 + 16
 BLKRRPART = 0x125F
 ACL_NAMES = ("system.ntfs_acl", "system.ntfs_security")
-IMG_TOOLS = ("clang", "ld.lld", "llvm-objcopy", "make", "cpio", "wimlib-imagex", "hivexsh")
+IMG_TOOLS = ("clang", "ld.lld", "llvm-objcopy")
 
 
 class Error(RuntimeError):
@@ -299,29 +299,16 @@ class Builder:
 
     def usb_image(self, selection: Selection, tree: Path, build: Path,
                   files: list[tuple[Path, str]]) -> Path:
-        media = self.stage / "media"
-        iso = self.stage / "iso"
+        image = self.stage / "media/LiberNT-usb.img"
+        print(f"+ assemble {image} (tools/ps4image.py)", flush=True)
         if not self.run.dry_run:
-            for path in (media, iso):
-                shutil.rmtree(path, ignore_errors=True)
-                path.mkdir(parents=True)
-            collect_boot_files(build / "boot/bootcd.effective.lst", iso)
-        groups: dict[str, list[str]] = {"USB_SYS": [], "PS4_BIN": [], "PS4_BIN32": [],
-                                        "PS4_INF": [str(ROOT / "platform/ps4/ps4sb.inf")]}
-        for source, destination in files:
-            folder = PurePosixPath(destination).parent.as_posix().lower()
-            groups[{"windows/system32/drivers": "USB_SYS", "windows/system32": "PS4_BIN",
-                    "windows/syswow64": "PS4_BIN32", "windows/inf": "PS4_INF"}[folder]
-                   ].append(str(source))
-        command: list[object] = [
-            "make", "-C", ROOT / "boot/uefi", "ps4-usb-persist", f"B={media}", f"ISO={iso}",
-            f"LIBERNT_SRC={tree}", f"LIBERNT_BUILD={build}",
-            *(f"{key}={' '.join(value)}" for key, value in groups.items())]
-        if "ps4gpu" not in selection.ids:
-            command.append("USBIMG_DRVDB=--native-drvdb")
-        # The staging trees need several GiB, more than a tmpfs /tmp may have.
-        self.run(command, env={"TMPDIR": str(media)})
-        return media / "ps4-usb-persist/LiberNT-usb.img"
+            import ps4image
+
+            shutil.rmtree(image.parent, ignore_errors=True)
+            ps4image.build_image(image, tree, build,
+                                 {destination: source for source, destination in files},
+                                 native_drvdb="ps4gpu" not in selection.ids)
+        return image
 
     def publish(self, source: Path, destination: Path) -> None:
         print(f"+ copy {source} -> {destination}")
@@ -351,20 +338,6 @@ def overlay_list(files: list[tuple[Path, str]]) -> str:
         path = PurePosixPath(destination)
         lines.append(f"{folders[path.parent.as_posix().lower()]}/{path.name}={source}")
     return "\n".join(lines) + "\n"
-
-
-def collect_boot_files(listing: Path, iso: Path) -> None:
-    """Lay out the ISO files boot/uefi needs without extracting the ISO."""
-    wanted = {"boot.wim": "boot.wim", "efi/boot/bootx64.efi": "efi/boot/bootx64.efi",
-              "efi/libernt/boot/bcd": "efi/LiberNT/Boot/BCD",
-              "efi/libernt/boot/winload.efi": "efi/LiberNT/Boot/winload.efi"}
-    for line in listing.read_text(encoding="utf-8").splitlines():
-        name, separator, source = line.partition("=")
-        destination = wanted.pop(name.strip("/").lower(), None) if separator else None
-        if destination:
-            (iso / destination).parent.mkdir(parents=True, exist_ok=True)
-            (iso / destination).symlink_to(source)
-    require(not wanted, f"{listing} does not name: " + ", ".join(sorted(wanted)))
 
 
 # ----------------------------------------------------------------- disks ----
@@ -833,7 +806,7 @@ def restore_files(root: Path, backup: Path, force: bool) -> None:
 
 
 def image_layout(sector: bytes, image_size: int) -> None:
-    """Accept only the two-partition disk image made by boot/uefi/bundle/build-usbimg.sh."""
+    """Accept only the two-partition disk image made by tools/ps4image.py."""
     require(len(sector) == SECTOR and sector[510:] == b"\x55\xaa",
             "image has no MBR; deploy-system needs the IMG, not the ISO")
     fat_start, fat_size = struct.unpack_from("<II", sector, 446 + 8)
@@ -1265,5 +1238,5 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt:
         raise SystemExit("interrupted")
-    except (Error, OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"error: {error}")

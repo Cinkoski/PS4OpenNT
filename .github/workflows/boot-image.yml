@@ -63,9 +63,9 @@ jobs:
           # The mirrors fail for a minute now and then.
           for attempt in 1 2 3 4; do
             if sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                bison ccache clang cmake cpio flex glslang-tools libhivex-bin lld llvm \
+                bison ccache clang cmake flex glslang-tools lld llvm \
                 ninja-build python3-mako python3-packaging python3-yaml \
-                wimtools xz-utils; then
+                xz-utils; then
               exit 0
             fi
             sleep $((30 * attempt))
@@ -229,28 +229,6 @@ jobs:
           retention-days: 7
           # Much of the image is free space, which any level removes.
           compression-level: 3
-
-      # Temporary: ps4nt.py still uses the shell path. This proves that ps4image.py
-      # makes the same image, and goes away together with the shell path.
-      - name: Compare with the image assembled in Python
-        timeout-minutes: 45
-        run: |
-          sudo apt-get install -y --no-install-recommends libwin-hivex-perl
-          work=$PWD/out/libernt-$(tr -d '\r\n' < integration/libernt/LIBERNT_REVISION)
-          # Frees several GiB, and makes ps4image.py extract the WIM with wimage.
-          rm -rf out/wim-cache "$work/ps4nt/media"
-          .github/scripts/run-logged.sh 'Python disk image' out/logs/python-image.log \
-            python3 tools/ps4image.py --libernt "$work/residual/LiberNT" \
-            --package "$work/ps4nt/package" --output out/python/LiberNT-ps4.img
-          .github/scripts/run-logged.sh 'Image comparison' out/logs/compare.log \
-            python3 tests/tools/compare-images.py --hivex \
-            out/images/LiberNT-ps4.img out/python/LiberNT-ps4.img
-          {
-            echo '### Shell and Python image'
-            echo '```'
-            cat out/logs/compare.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the build logs
         if: ${{ failure() }}

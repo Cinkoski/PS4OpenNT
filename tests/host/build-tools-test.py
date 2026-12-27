@@ -263,12 +263,7 @@ assert "out/libernt-{PIN}" in prepare_script
 ram_script = (
     ROOT / "boot/uefi/bundle/build-ramimg.sh"
 ).read_text(encoding="utf-8")
-usb_script = (
-    ROOT / "boot/uefi/bundle/build-usbimg.sh"
-).read_text(encoding="utf-8")
 assert "stage-wim-overlay.sh" in ram_script
-assert "stage-wim-overlay.sh" in usb_script
 assert "wimlib-imagex extract" not in ram_script
-assert "wimlib-imagex extract" not in usb_script
 
 print("PASS: build caches and staged package/media helpers are incremental")

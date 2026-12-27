@@ -95,11 +95,9 @@ class CommandTest(unittest.TestCase):
             iso = dry_run("build-system", "all", "--format", "iso", *common)
             self.assertIn("LiberNT-ps4.iso", iso)
             self.assertIn("A PS4 cannot boot an ISO", iso)
-            self.assertNotIn("ps4-usb-persist", iso)
+            self.assertNotIn("ps4image.py", iso)
             img = dry_run("build-system", "ps4icc", *common)
-            self.assertIn("ps4-usb-persist", img)
-            self.assertIn("USBIMG_DRVDB=--native-drvdb", img)
-            self.assertNotIn("USBIMG_DRVDB", dry_run("build-system", "ps4gpu", *common))
+            self.assertIn("ps4image.py", img)
             self.assertEqual(list(root.iterdir()), [])
 
     def test_current_sdk_is_reused(self):
@@ -118,20 +116,6 @@ class CommandTest(unittest.TestCase):
             (Path("/p/ps4d3d9.dll"), "Windows/SysWOW64/ps4d3d9.dll")])
         self.assertIn("reactos/system32/drivers/pci.sys=/p/pci.sys\n", text)
         self.assertIn("reactos/SysWOW64/ps4d3d9.dll=/p/ps4d3d9.dll\n", text)
-
-    def test_boot_files_come_from_the_iso_list(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            listing = root / "bootcd.lst"
-            entries = ["boot.wim", "efi/boot/bootx64.efi", "efi/LiberNT/Boot/BCD",
-                       "efi/LiberNT/Boot/winload.efi"]
-            listing.write_text("/empty\n" + "".join(f"{name}={listing}\n" for name in entries))
-            ps4nt.collect_boot_files(listing, root / "iso")
-            for name in entries:
-                self.assertTrue((root / "iso" / name).is_file(), name)
-            listing.write_text(f"boot.wim={listing}\n")
-            with self.assertRaisesRegex(ps4nt.Error, "winload"):
-                ps4nt.collect_boot_files(listing, root / "other")
 
     def test_sudo_builds_as_the_calling_user(self):
         user = types.SimpleNamespace(pw_uid=1234, pw_gid=1234, pw_name="dev", pw_dir="/home/dev")

@@ -35,7 +35,7 @@ STUB_S   := $(wildcard *.S)
 # also uses. STUB_CFLAGS stays readable for tests/emulator/variants.sh.
 STUB_CFLAGS := $(shell python3 build_stub.py --print-cflags)
 
-.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg ps4-usb-persist unit unit-images test test-screen test-wim test-desktop test-usb test-power test-efi-usb test-efi-usb-fallback test-efi-usb-corrupt check-gcc gdb clean FORCE
+.PHONY: all stub harness images ps4 ps4-usb ps4-usb-lite ps4-usb-ramimg unit unit-images test test-screen test-wim test-desktop test-usb test-power test-efi-usb test-efi-usb-fallback test-efi-usb-corrupt check-gcc gdb clean FORCE
 all: stub harness images
 
 stub: $(B)/stub.bin
@@ -392,18 +392,14 @@ AMDGPU_FW ?= $(HOME)/linux/extra_firmware/amdgpu
 AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_b_pfp.bin gladius_b_me.bin gladius_b_ce.bin gladius_b_mec.bin gladius_b_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin liverpool_refresh_uvd.bin))
 FW_README := bundle/FW-README.txt
 SYSTEM_HIVE := /Windows/system32/config/system
-# Without ps4gpu in the image, use --native-drvdb: BasicDisplay then keeps the GPU.
-USBIMG_DRVDB ?= --drvdb bundle/ps4gpu-drvdb.hivexsh
 
 # Pre-installed NTFS RAM disk bundle (build/ps4-usb-ramimg/): boots LiberNT
 # directly into a full installed OS (no MININT / WinPE, writable NTFS X: in RAM)
 # using boot.wim image 2 + PS4 overlays packaged into LiberNT-ram.img.
-FATTEN ?= $(LIBERNT_BUILD)/host-tools/bin/fatten
 NTFSIMG ?= $(LIBERNT_BUILD)/host-tools/bin/ntfsimg
 MKDISKIMG ?= $(LIBERNT_BUILD)/host-tools/bin/mkdiskimg
 FILESECURITY ?= $(LIBERNT_SRC)/image/data/filesecurity.txt
 RAMIMG_FREE_MB ?= 256
-USBIMG_FREE_MB ?= 1024
 PS4_USB_RAMIMG := $(B)/ps4-usb-ramimg
 ps4-usb-ramimg: $(PS4_USB_RAMIMG)/bzImage $(PS4_USB_RAMIMG)/initramfs.cpio.gz \
 	$(PS4_USB_RAMIMG)/bootargs.txt $(PS4_USB_RAMIMG)/LiberNT-ram.img \
@@ -442,50 +438,6 @@ $(PS4_USB_RAMIMG)/debugfix/initramfs.cpio.gz: $(B)/boot_ramimg_debug.cpio
 $(PS4_USB_RAMIMG)/debugfix/bootargs.txt: FORCE
 	mkdir -p $(@D) && printf '%s ramimg\n' "$(PS4_CMDLINE)" > $@
 
-# Persistent USB LiberNT installation (build/ps4-usb-persist/): flashable 2-partition
-# MBR disk image (64 MiB FAT32 boot partition + persistent NTFS C: partition) booted
-# via EFI_BLOCK_IO_PROTOCOL (usbroot) so drivers/DLLs can be swapped directly on USB.
-PS4_USB_PERSIST := $(B)/ps4-usb-persist
-ps4-usb-persist: $(PS4_USB_PERSIST)/bzImage $(PS4_USB_PERSIST)/initramfs.cpio.gz \
-	$(PS4_USB_PERSIST)/bootargs.txt $(PS4_USB_PERSIST)/LiberNT-usb.img \
-	$(PS4_USB_PERSIST)/debugfix/bzImage \
-	$(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz $(PS4_USB_PERSIST)/debugfix/bootargs.txt
-
-$(B)/boot_usbroot.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
-	rm -rf $(B)/root_usbroot && cp -a $(B)/root $(B)/root_usbroot
-	bash bundle/bcd-usbroot.sh $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_usbroot/EFI/LiberNT/Boot/BCD
-	($(call mkcpio,$(B)/root_usbroot)) > $@
-$(B)/boot_usbroot_debug.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
-	rm -rf $(B)/root_usbroot_debug && cp -a $(B)/root $(B)/root_usbroot_debug
-	bash bundle/bcd-usbroot.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_usbroot_debug/EFI/LiberNT/Boot/BCD
-	($(call mkcpio,$(B)/root_usbroot_debug)) > $@
-$(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio $(B)/boot_usbroot_debug.cpio \
-		$(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
-		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README) bundle/build-usbimg.sh | $(B)
-	bash bundle/build-usbimg.sh \
-		--wim $(ISO)/boot.wim --out $@ \
-		--fatten $(FATTEN) --ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
-		--hal $(PS4_HAL) $(USBIMG_DRVDB) \
-		--bzimage $(B)/stub.bin --initramfs $(B)/boot_usbroot.cpio \
-		--initramfs-dbg $(B)/boot_usbroot_debug.cpio \
-		--cmdline "$(PS4_CMDLINE) usbroot" --efi-root $(B)/root_usbroot \
-		--free-mb $(USBIMG_FREE_MB) \
-		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --bin32 "$(PS4_BIN32)" --inf "$(PS4_INF)" \
-		--mt7668 "$(MT7668_BIN)" --amdgpu "$(AMDGPU_BIN)"
-$(PS4_USB_PERSIST)/bzImage: $(B)/stub.bin
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/initramfs.cpio.gz: $(B)/boot_usbroot.cpio
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/bootargs.txt: FORCE
-	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
-$(PS4_USB_PERSIST)/LiberNT-usb.img: $(B)/LiberNT-usb.img
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/bzImage: $(B)/stub.bin
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz: $(B)/boot_usbroot_debug.cpio
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/bootargs.txt: FORCE
-	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
 .PRECIOUS: $(B)/boot_%usb.wim $(B)/boot_%usbtest.wim
 $(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README)
 	rm -rf $@ $@.hv && cp $< $@.tmp && mkdir -p $@.hv
