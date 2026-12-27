@@ -16,6 +16,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -298,6 +299,52 @@ class DiskTest(unittest.TestCase):
                 self.assertRaisesRegex(ps4nt.Error, "not S2"):
             args.run(args, ps4nt.Runner(True))
         write.assert_not_called()
+
+    def test_zip_must_hold_one_intact_image(self):
+        size = (ps4nt.NTFS_START + 2048) * 512
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "LiberNT-ps4.ZIP"
+
+            def pack(*names, content=mbr(2048) + bytes(size - 512)):
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+                    out.writestr("readme.txt", "x")
+                    for name in names:
+                        out.writestr(name, content)
+
+            pack("../../LiberNT-ps4.img")
+            self.assertEqual(ps4nt.image_size(archive), size)
+            with contextlib.redirect_stdout(io.StringIO()):
+                with ps4nt.unpacked_image(archive, True) as image:
+                    self.assertEqual((image, list(root.iterdir())), (archive, [archive]))
+                with ps4nt.unpacked_image(archive, False) as image:
+                    self.assertEqual(image.parent.parent, root)
+                    self.assertEqual(ps4nt.image_size(image), size)
+                self.assertEqual(list(root.iterdir()), [archive])
+                with mock.patch.object(ps4nt.shutil, "disk_usage",
+                                       return_value=types.SimpleNamespace(free=size)), \
+                        self.assertRaisesRegex(ps4nt.Error, "GB free"):
+                    with ps4nt.unpacked_image(archive, False):
+                        pass
+                # Damage the stored CRC in the central directory.
+                data = archive.read_bytes()
+                entry = data.rindex(b"PK\1\2") + 16
+                archive.write_bytes(data[:entry] + b"\0\0\0\0" + data[entry + 4:])
+                for check_only in (True, False):
+                    with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                        with ps4nt.unpacked_image(archive, check_only):
+                            self.fail("a damaged image was accepted")
+                self.assertEqual(list(root.iterdir()), [archive])
+            for names in ((), ("a.img", "b.img")):
+                pack(*names, content=b"")
+                with self.assertRaisesRegex(ps4nt.Error, "exactly one"):
+                    ps4nt.image_size(archive)
+            pack("LiberNT.img", content=bytes(1024))
+            with self.assertRaisesRegex(ps4nt.Error, "no MBR"):
+                ps4nt.image_size(archive)
+            archive.write_bytes(b"not a ZIP")
+            with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                ps4nt.image_size(archive)
 
     def test_write_grows_the_partition_and_keeps_the_signature(self):
         with tempfile.TemporaryDirectory() as directory:

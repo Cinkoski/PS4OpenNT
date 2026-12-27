@@ -76,7 +76,12 @@ NTFS partition to the end of the disk. It always refuses a disk that holds a
 mounted system volume, swap, LVM, RAID or encrypted volume. It also refuses a
 disk that is not on USB unless `--allow-internal` is given, and asks for
 confirmation unless `--yes` is given. It checks that the disk is still the same
-device after a long build. Run it with `--dry-run` first.
+device after a long build. Run it with `--dry-run` first: it makes all these
+checks and prints what would be erased, but writes nothing.
+
+`--image` also accepts the ZIP of an image artifact downloaded from GitHub
+Actions. The ZIP must hold exactly one `.img`. It is extracted to a temporary
+folder next to the ZIP, which needs the space, and removed afterwards.
 
 For qualification media, pin the disk with `--serial` and use the stable
 `/dev/disk/by-id/` path. If the image comes with a `build-known_hosts` file,
