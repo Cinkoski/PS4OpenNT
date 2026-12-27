@@ -34,7 +34,6 @@ env:
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_MAXSIZE: 3G
   CCACHE_COMPRESSLEVEL: 10
-  CCACHE_SLOPPINESS: time_macros
   # LiberNT's ENABLE_CCACHE leaves out its C++ runtimes, and the SDK and driver
   # builds have no such option. Where both apply, ccache skips its second name.
   CMAKE_C_COMPILER_LAUNCHER: ccache
