@@ -4,8 +4,7 @@
 # (LiberNT-usb.img):
 #   MBR disk signature: 0x4c4e5455 (override with --sig)
 #   Partition 1: 64 MiB FAT32 LBA (type 0x0c, start 2048, label LIBERNTBOOT)
-#                holds bzImage, initramfs.cpio.gz, bootargs.txt (in / and /2-libernt/),
-#                /debugfix/{bzImage,initramfs.cpio.gz,bootargs.txt}, and /EFI/...
+#                holds bzImage, initramfs.cpio.gz, bootargs.txt and /EFI/...
 #   Partition 2: persistent NTFS (type 0x07, start 133120, 4 KiB clusters, label LiberNT)
 #                pre-installed LiberNT (boot.wim image 2) + PS4 HAL/drivers/DLLs/INFs/firmware
 #                + free space (default 1024 MiB; safely expandable to full USB capacity)
@@ -16,7 +15,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 WIM="" OUT="" FATTEN="" NTFSIMG="" MKDISKIMG="" SECURITY="" HAL="" DRVDB="" QEMUTEST=""
 NATIVE_DRVDB=0
-BZIMAGE="" INITRAMFS="" INITRAMFS_DBG="" CMDLINE="" EFI_ROOT=""
+BZIMAGE="" INITRAMFS="" CMDLINE="" EFI_ROOT=""
 SIG="4c4e5455"
 FAT_START=2048
 FAT_SECTORS=131072    # 64 MiB FAT32 partition 1
@@ -37,7 +36,6 @@ while [ $# -gt 0 ]; do
         --native-drvdb)  NATIVE_DRVDB=1; shift ;;
         --bzimage)       BZIMAGE=$2; shift 2 ;;
         --initramfs)     INITRAMFS=$2; shift 2 ;;
-        --initramfs-dbg) INITRAMFS_DBG=$2; shift 2 ;;
         --cmdline)       CMDLINE=$2; shift 2 ;;
         --efi-root)      EFI_ROOT=$2; shift 2 ;;
         --sig)           SIG=$2; shift 2 ;;
@@ -55,7 +53,7 @@ done
 
 required=(wim "$WIM" out "$OUT" fatten "$FATTEN" ntfsimg "$NTFSIMG"
           mkdiskimg "$MKDISKIMG" security "$SECURITY" hal "$HAL"
-          bzimage "$BZIMAGE" initramfs "$INITRAMFS" initramfs-dbg "$INITRAMFS_DBG"
+          bzimage "$BZIMAGE" initramfs "$INITRAMFS"
           cmdline "$CMDLINE" efi-root "$EFI_ROOT")
 for ((i = 0; i < ${#required[@]}; i += 2)); do
     if [ -z "${required[i + 1]}" ]; then
@@ -91,8 +89,6 @@ echo "usbimg: formatting 64 MiB FAT32 boot partition (start sector $FAT_START)..
 "$FATTEN" "$fatpart" -format "$FAT_SECTORS" fat32 LIBERNTBOOT > /dev/null
 
 {
-    echo "2-libernt"
-    echo "debugfix"
     echo "EFI"
     echo "EFI/BOOT"
     echo "EFI/LiberNT"
@@ -100,12 +96,6 @@ echo "usbimg: formatting 64 MiB FAT32 boot partition (start sector $FAT_START)..
     echo "bzImage=$BZIMAGE"
     echo "initramfs.cpio.gz=$INITRAMFS"
     echo "bootargs.txt=$bootargs"
-    echo "2-libernt/bzImage=$BZIMAGE"
-    echo "2-libernt/initramfs.cpio.gz=$INITRAMFS"
-    echo "2-libernt/bootargs.txt=$bootargs"
-    echo "debugfix/bzImage=$BZIMAGE"
-    echo "debugfix/initramfs.cpio.gz=$INITRAMFS_DBG"
-    echo "debugfix/bootargs.txt=$bootargs"
     if [ -f "$EFI_ROOT/EFI/LiberNT/Boot/bootmgfw.efi" ]; then
         echo "EFI/BOOT/bootx64.efi=$EFI_ROOT/EFI/LiberNT/Boot/bootmgfw.efi"
         echo "EFI/LiberNT/Boot/bootmgfw.efi=$EFI_ROOT/EFI/LiberNT/Boot/bootmgfw.efi"
