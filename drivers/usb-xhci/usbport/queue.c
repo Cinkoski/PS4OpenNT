@@ -1239,6 +1239,7 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     BOOLEAN FastPoll = FALSE;
+    BOOLEAN Sampled;
 
     DPRINT_CORE("USBPORT_QueueTransferUrb: Urb - %p\n", Urb);
 
@@ -1307,7 +1308,8 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
      * and the transfers its completion submits, so a BOT request does not wait
      * for the next 1 ms controller tick after every phase.
      */
-    if (Irp &&
+    Sampled = USBPORT_BeginSampledTransfer(FdoExtension, DeviceHandle, Transfer);
+    if (Irp && !Sampled &&
         (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
         (Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_BULK ||
          Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_CONTROL))
@@ -1331,6 +1333,8 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
 
     if (FastPoll)
         USBPORT_RunFastPoll(FdoDevice);
+    else if (Sampled)
+        USBPORT_KickStreamSampler(FdoExtension);
 }
 
 VOID

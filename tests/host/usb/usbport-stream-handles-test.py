@@ -62,6 +62,8 @@ fixture = r"""
 #define RtlZeroMemory(p, n) memset(p, 0, n)
 enum { USBD_STATUS_SUCCESS, USBD_STATUS_INVALID_PARAMETER, USBD_STATUS_INVALID_PIPE_HANDLE,
        USBD_STATUS_ERROR_BUSY, USBD_STATUS_NOT_SUPPORTED, USBD_STATUS_INSUFFICIENT_RESOURCES };
+#define InterlockedIncrement(p) (++*(p))
+#define InterlockedDecrement(p) (--*(p))
 typedef unsigned char BOOLEAN, UCHAR, *PUCHAR;
 typedef unsigned short USHORT;
 typedef int NTSTATUS, MPSTATUS;
@@ -79,7 +81,7 @@ typedef struct _USBPORT_PIPE_HANDLE { ULONG Flags, PipeFlags; int EndpointDescri
     BOOLEAN SsCompanionValid; UCHAR SsCompanionMaxBurst, SsCompanionAttributes; USHORT SsCompanionBytesPerInterval;
     PUSBPORT_ENDPOINT Endpoint; ULONG StreamId, StreamCount; struct _USBPORT_PIPE_HANDLE *BasePipe;
     LIST_ENTRY StreamList, StreamLink, PipeLink; } USBPORT_PIPE_HANDLE, *PUSBPORT_PIPE_HANDLE;
-typedef struct { LIST_ENTRY PipeHandleList; }
+typedef struct { LIST_ENTRY PipeHandleList; volatile int StreamPipeCount; }
     USBPORT_DEVICE_HANDLE, *PUSBPORT_DEVICE_HANDLE;
 typedef struct { MPSTATUS (*ReopenEndpoint)(PVOID, USBPORT_ENDPOINT_PROPERTIES *, PVOID); }
     USBPORT_REGISTRATION_PACKET, *PUSBPORT_REGISTRATION_PACKET;
@@ -93,13 +95,15 @@ typedef struct { struct { PVOID UsbdDeviceHandle; } UrbHeader;
     struct { PVOID PipeHandle; ULONG NumberOfStreams; USHORT StreamInfoVersion, StreamInfoSize;
              PUSBD_STREAM_INFORMATION Streams; } UrbOpenStaticStreams; } URB, *PURB;
 static int allocations, allocation_limit, opened;
-static BOOLEAN refuse, queued;
+static BOOLEAN refuse, queued, no_sampler;
 static PVOID ExAllocatePoolWithTag(int type, size_t size, int tag)
 { (void)type; (void)tag; if (allocations == allocation_limit) return NULL; allocations++; return malloc(size); }
 static void ExFreePoolWithTag(PVOID p, int tag) { (void)tag; allocations--; free(p); }
 static NTSTATUS USBPORT_USBDStatusToNtStatus(PURB urb, int status) { (void)urb; return status; }
 static BOOLEAN USBPORT_EndpointHasQueuedTransfers(PDEVICE_OBJECT f, PUSBPORT_ENDPOINT e, PULONG c)
 { (void)f; (void)e; (void)c; return queued; }
+static NTSTATUS USBPORT_StartStreamSampler(PDEVICE_OBJECT f) { (void)f; return no_sampler ? -1 : 0; }
+#define NT_SUCCESS(s) ((s) >= 0)
 static MPSTATUS reopen(PVOID ext, USBPORT_ENDPOINT_PROPERTIES *properties, PVOID endpoint)
 { (void)ext; (void)endpoint; if (properties->Reserved6 && refuse) return 1;
   opened = properties->Reserved6; return MP_STATUS_SUCCESS; }
@@ -158,9 +162,13 @@ int main(void)
     assert(open_streams(&pipe, 16) == USBD_STATUS_INSUFFICIENT_RESOURCES);
     assert(!allocations && !opened && !pipe.StreamCount && handles() == 1);
     allocation_limit = 1000;
+    no_sampler = TRUE;
+    assert(open_streams(&pipe, 16) == USBD_STATUS_INSUFFICIENT_RESOURCES && !opened);
+    no_sampler = FALSE;
+    assert(!device.StreamPipeCount);
 
     assert(open_streams(&pipe, 16) == USBD_STATUS_SUCCESS);
-    assert(opened == 16 && handles() == 17);
+    assert(opened == 16 && handles() == 17 && device.StreamPipeCount == 1);
     for (ULONG i = 0; i < 16; i++)
     {
         PUSBPORT_PIPE_HANDLE handle = streams[i].PipeHandle;
@@ -175,12 +183,12 @@ int main(void)
     assert(USBPORT_HandleCloseStaticStreams(&fdo, &urb) == USBD_STATUS_ERROR_BUSY && handles() == 17);
     queued = FALSE;
     assert(USBPORT_HandleCloseStaticStreams(&fdo, &urb) == USBD_STATUS_SUCCESS);
-    assert(!allocations && !opened && handles() == 1);
+    assert(!allocations && !opened && handles() == 1 && !device.StreamPipeCount);
 
     /* A closing base pipe takes its handles along without a reopen. */
     assert(open_streams(&pipe, 16) == USBD_STATUS_SUCCESS);
     USBPORT_CloseStaticStreamsInternal(&fdo, &device, &pipe, FALSE);
-    assert(!allocations && opened == 16 && handles() == 1);
+    assert(!allocations && opened == 16 && handles() == 1 && !device.StreamPipeCount);
     return 0;
 }
 """
