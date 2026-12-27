@@ -35,8 +35,12 @@ machines only: the PS4 loader reads a kernel and initramfs from a FAT volume.
 Extra LiberNT options go through `--configure-arg`, for example
 `--configure-arg=--no-feeds-update`.
 
-Firmware is not in the repository. For an IMG, set `AMDGPU_FW`, `MT7668_FW` and
-`MT7668_BT_FW` to the folders holding it. An IMG has no SSH server; the LAN
+Firmware is not in the repository, and an IMG builds without it. The drivers
+read it from `C:\FW`: after writing the IMG to a disk, copy the files there,
+named as in [its README](../boot/uefi/bundle/FW-README.txt). To put them in the
+IMG instead, set `AMDGPU_FW`, `MT7668_FW` and `MT7668_BT_FW` to the folders
+holding them. Without firmware the CPU draws the desktop, and Wi-Fi and
+Bluetooth stay unavailable. An IMG has no SSH server; the LAN
 tools need media prepared as described in [hardware testing](testing/hardware.md).
 
 ## Build caches
