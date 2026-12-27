@@ -89,7 +89,10 @@ main(void)
     const SECTION Past[] = {{PS4_3D_EXT_STAGE_PS, 127, 2}};
     const SECTION Empty[] = {{PS4_3D_EXT_STAGE_PS, 16, 0}};
     const SECTION Stage[] = {{PS4_3D_EXT_STAGES, 16, 1}};
-    ULONG Size, i, Seed = 1;
+    const SECTION Private[] = {
+        {PS4_3D_EXT_STAGE_VS, 0, 2}, {PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_GS, 0, 1}};
+    const PS4_3D_EXT_SECTION *Section;
+    ULONG Size, First, i, Seed = 1;
 
     CHECK(sizeof(PS4_WDDM_3D_CMD) == 4376);
     CHECK(sizeof(PS4_3D_EXT_HEADER) == 8 && sizeof(PS4_3D_EXT_SECTION) == 16);
@@ -108,6 +111,34 @@ main(void)
     CHECK(Check(Buffer, PS4_3D_OP_DRAW, Past, 1) == 0);
     CHECK(Check(Buffer, PS4_3D_OP_DRAW, Empty, 1) == 0);
     CHECK(Check(Buffer, PS4_3D_OP_DRAW, Stage, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Private, 3) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, &Private[2], 1) == 0);
+
+    /* Walk the sections and map patch offsets back to their bindings. */
+    Build(Buffer, PS4_3D_OP_DRAW, Private, 3);
+    Section = Ps4WddmFirstExtSection(Cmd);
+    for (i = 0; i < 3; ++i)
+    {
+        CHECK(Section && Section->Stage == Private[i].Stage && Section->Count == Private[i].Count);
+        First = (ULONG)((const UCHAR *)Ps4WddmExtSrvs(Section) - Buffer);
+        CHECK(Ps4WddmExtSrvPatchTarget(Cmd, First) == Ps4WddmExtSrvs(Section));
+        CHECK(!Ps4WddmExtSrvPatchTarget(Cmd, First - 8) && !Ps4WddmExtSrvPatchTarget(Cmd, First + 8));
+        Section = Ps4WddmNextExtSection(Cmd, Section);
+    }
+    CHECK(!Section && !Ps4WddmExtSrvPatchTarget(Cmd, Cmd->Size));
+    CHECK(!Ps4WddmExtSrvPatchTarget(Cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs[0].Address)));
+
+    /* Layouts whose tables move or whose tail is shared stay fixed-size. */
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(!Ps4WddmValidExtLayout(Cmd)); /* GS section without a GS */
+    Build(Buffer, PS4_3D_OP_DRAW, Private, 2);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    CHECK(!Ps4WddmFirstExtSection((Cmd->Size = sizeof(*Cmd), Cmd)));
 
     /* Truncated, padded and misaligned sizes. */
     Size = Build(Buffer, PS4_3D_OP_DRAW, Draw, 3);
