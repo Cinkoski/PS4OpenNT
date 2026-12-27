@@ -275,10 +275,86 @@ static void check_enumeration(void)
     enumerate();
     assert(devices_created == 1 && port_data[2].DeviceObject);
 }
+static void change_worker(int bitmap, USHORT queried_port)
+{
+    struct { USBHUB_STATUS_CHANGE_CONTEXT context; UCHAR bitmap[8]; } item = { .bitmap = { bitmap } };
+    hub.PendingRequestCount++;
+    hub.ResetRequestCount++;
+    hub.Port = queried_port;
+    if (queried_port) hub.PortStatus = wire[queried_port];
+    USBH_ChangeIndicationWorker(&hub, &item);
+    assert(hub.PendingRequestCount == 1 && hub.ResetRequestCount == 0 && submitted == 1);
+}
+static void unplug(USHORT port)
+{
+    wire[port].PortStatus.AsUshort16 = POWERED;
+    wire[port].PortChange.AsUshort16 = C_CONNECTION;
+}
+static void check_port_changes(void)
+{
+    /* Two devices leave at once; only port 1 was queried by the interrupt. */
+    setup();
+    attach(1);
+    attach(2);
+    attach(3);
+    unplug(1);
+    unplug(2);
+    change_worker(1 << 1 | 1 << 2, 1);
+    assert(removed == 2 && !port_data[0].DeviceObject && !port_data[1].DeviceObject);
+    assert(port_data[1].ConnectionStatus == NoDeviceConnected && port_data[2].DeviceObject);
+    enumerate();
+    assert(devices_created == 0 && port_data[2].DeviceObject);
+
+    /* Port 2 was swapped for another device before the worker ran. */
+    setup();
+    attach(1);
+    attach(2);
+    unplug(1);
+    unplug(2);
+    wire[2].PortStatus.AsUshort16 |= CONNECTED;
+    change_worker(1 << 1 | 1 << 2, 1);
+    assert(removed == 2 && !port_data[1].DeviceObject);
+    enumerate();
+    assert(devices_created == 1 && port_data[1].DeviceObject == &devices[2]);
+    assert(wire[2].PortStatus.AsUshort16 & ENABLED);
+
+    /* A stale connect change must not remove a device whose port still works. */
+    setup();
+    attach(1);
+    attach(2);
+    wire[2].PortChange.AsUshort16 = C_CONNECTION;
+    change_worker(1 << 2, 2);
+    enumerate();
+    assert(removed == 0 && port_data[1].DeviceObject == &devices[1]);
+
+    /* Nor may the worker take a device that a port reset is re-enumerating. */
+    setup();
+    attach(2);
+    pdos[0].DeviceHandle = NULL;
+    unplug(2);
+    wire[2].PortStatus.AsUshort16 |= CONNECTED;
+    change_worker(1 << 2, 2);
+    assert(port_data[1].DeviceObject == &devices[0]);
+
+    /* Enumeration may be the first to see that a device is gone. */
+    setup();
+    attach(1);
+    unplug(1);
+    enumerate();
+    assert(removed == 1 && !port_data[0].DeviceObject);
+
+    /* A connect without a device survives a status read that lags behind it. */
+    setup();
+    port_data[1].ConnectionStatus = DeviceConnected;
+    wire[2].PortChange.AsUshort16 = 1 << 4;
+    change_worker(1 << 2, 0);
+    assert(port_data[1].ConnectionStatus == DeviceConnected);
+}
 int main(void)
 {
     alarm(10);
     check_enumeration();
+    check_port_changes();
     return 0;
 }
 '''
@@ -286,6 +362,10 @@ int main(void)
 functions = [function(name, 'usbhub.h') for name in
              ('USBH_PortStatusIsConnected', 'USBH_PortStatusIsResetComplete',
               'USBH_PortStatusForceConnected', 'USBH_PortChangeHasConnect', 'USBH_PortChangeMarkConnect')]
+functions += [function(name, 'usbhub.c') for name in
+              ('USBH_IsVirtualXhciPort', 'USBH_ProcessHubStateChange', 'USBH_ProcessPortStateChange')]
+functions += [function('USBH_IsPortDeviceReplaced', 'usbhub.c', optional=True),
+              function('USBH_ChangeIndicationWorker', 'usbhub.c')]
 functions.append(function('USBH_EnumerateHubPorts', 'pnp.c'))
 
 with tempfile.TemporaryDirectory() as work:

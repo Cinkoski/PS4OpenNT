@@ -1446,8 +1446,13 @@ EnumStart:
                                             sizeof(USB_PORT_STATUS_AND_CHANGE));
         }
 
-        /* If change worker latched a connect, trust it even if status read shows 0. */
-        if (PortData->ConnectionStatus == DeviceConnected &&
+        /*
+         * If change worker latched a connect, trust it even if status read shows 0.
+         * Once the port has a PDO the hub is authoritative: a disconnect must
+         * reach the removal path below.
+         */
+        if (PortData->DeviceObject == NULL &&
+            PortData->ConnectionStatus == DeviceConnected &&
             !USBH_PortStatusIsConnected(&PortData->PortStatus))
         {
             USBH_PortStatusForceConnected(&PortData->PortStatus);
