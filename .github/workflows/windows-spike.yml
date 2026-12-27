@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Throwaway trial: how much of LiberNT and of the PS4 image tools builds
+# natively on Windows with RosBE? Not meant for main.
+#
+# Every job reports through annotations, because those are readable through the
+# checks API, and uploads its logs.
+name: Windows spike
+
+on:
+  push:
+    branches: [claude/project-thread-cvjjiw]
+
+permissions:
+  contents: read
+  # Reads the ccache artifacts of earlier runs.
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  # LiberNT downloads release assets; GitHub throttles anonymous requests.
+  GITHUB_TOKEN: ${{ github.token }}
+  PYTHONUTF8: '1'
+  PYTHONUNBUFFERED: '1'
+  # Check out the committed line endings, here and in the checkouts of LiberNT.
+  GIT_CONFIG_COUNT: '3'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  GIT_CONFIG_KEY_1: core.eol
+  GIT_CONFIG_VALUE_1: lf
+  GIT_CONFIG_KEY_2: core.longpaths
+  GIT_CONFIG_VALUE_2: 'true'
+
+jobs:
+  spike:
+    name: ${{ matrix.title }}
+    runs-on: windows-2025
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: stub, title: 'UEFI stub', ccache: false }
+          - { id: ntfsimg, title: 'ntfsimg', ccache: false }
+          - { id: sdk-amd64, title: 'LiberNT SDK (amd64)', ccache: true }
+          - { id: sdk-i386, title: 'LiberNT SDK (i386)', ccache: true }
+          - { id: system, title: 'LiberNT system (amd64)', ccache: true }
+    steps:
+      - name: Check out PS4OpenNT
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain
+        run: python .github/windows-spike/spike.py toolchain
+
+      - name: Install ccache
+        if: matrix.ccache
+        run: python .github/windows-spike/spike.py ccache ${{ matrix.id }}
+
+      - name: Run the trial
+        id: trial
+        run: python .github/windows-spike/spike.py ${{ matrix.id }}
+
+      - name: Upload the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.id }}
+          overwrite: true
+          path: spike-logs
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload ccache
+        if: ${{ !cancelled() && matrix.ccache && steps.trial.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ccache-${{ matrix.id }}
+          overwrite: true
+          path: spike-ccache
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
+
+      - name: Upload the ISO
+        if: ${{ !cancelled() && matrix.id == 'system' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LiberNT-iso-windows
+          overwrite: true
+          path: spike-iso
+          if-no-files-found: ignore
+          retention-days: 7
