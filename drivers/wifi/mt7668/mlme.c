@@ -2499,12 +2499,16 @@ MtWorkerThread(
     /* Close work admission atomically under lock, satisfy pause barrier, and splice remaining items */
     NdisAcquireSpinLock(&Adapter->Lock);
     Adapter->WorkerAccepting = FALSE;
-    Adapter->PauseBarrierPending = FALSE;
-    Adapter->WorkerPaused = TRUE;
-    if (Adapter->Pausing && Adapter->PendingRxNbls == 0)
+    if (Adapter->PauseBarrierPending)
     {
-        Adapter->Pausing = FALSE;
-        CompletePause = TRUE;
+        /* An unarmed pause sees WorkerAccepting clear and completes by itself */
+        Adapter->PauseBarrierPending = FALSE;
+        Adapter->WorkerPaused = TRUE;
+        if (Adapter->Pausing && Adapter->PendingRxNbls == 0)
+        {
+            Adapter->Pausing = FALSE;
+            CompletePause = TRUE;
+        }
     }
     while (!IsListEmpty(&Adapter->WorkQueue))
     {
