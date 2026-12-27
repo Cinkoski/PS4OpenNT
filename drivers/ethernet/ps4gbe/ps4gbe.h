@@ -118,6 +118,7 @@
 #define PS4GBE_POLL_IDLE_PERIOD_MS  200
 #define PS4GBE_LINK_POLL_TICKS      125 /* ~250 ms at 2 ms active poll */
 #define PS4GBE_RX_POLL_BUDGET       64
+#define PS4GBE_TX_STALL_TICKS       8   /* link polls without TX progress, ~2 s */
 
 #define PS4GBE_DRIVER_VERSION   0x0100
 #define PS4GBE_MAC_OPTIONS      (NDIS_MAC_OPTION_TRANSFERS_NOT_PEND | \
@@ -184,16 +185,19 @@ typedef struct _PS4GBE_ADAPTER
     ULONG TxTail;
     ULONG TxInFlight;
     ULONG RxIndex;
+    ULONG TxReclaimed;          /* Free-running count of completed descriptors */
+    ULONG TxStallMark;          /* TxReclaimed at the last link poll */
+    ULONG TxStallTicks;
 
     NDIS_SPIN_LOCK TxLock;
     NDIS_SPIN_LOCK RxLock;
-    NDIS_SPIN_LOCK MdioLock;
+    NDIS_SPIN_LOCK LinkWorkLock;
+    FAST_MUTEX MdioMutex;
 
     volatile LONG PollActive;
-    volatile LONG LinkWorkPending;
+    BOOLEAN LinkWorkPending;    /* LinkWorkLock */
     KEVENT LinkWorkIdleEvent;
-    volatile LONG RxIndicating;
-    volatile LONG PausePending;
+    EX_RUNDOWN_REF DatapathRundown; /* Held across every NDIS datapath call; run down while paused */
     ULONG CurrentPollPeriodMs;
     BOOLEAN Running;
     BOOLEAN Paused;
