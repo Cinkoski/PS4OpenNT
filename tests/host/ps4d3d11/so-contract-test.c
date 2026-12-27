@@ -65,7 +65,9 @@ main(void)
     cmd.Ps.CodeSizeBytes = 0;
     CHECK(!Ps4WddmValidSoDraw(&cmd));
     cmd.Ps.CodeSizeBytes = 16;
-    cmd.GsSo.RasterizedStream = 1;
+    cmd.GsSo.RasterizedStream = 1; /* It needs no buffer of its own. */
+    CHECK(Ps4WddmValidSoDraw(&cmd));
+    cmd.GsSo.RasterizedStream = 4;
     CHECK(!Ps4WddmValidSoDraw(&cmd));
     cmd.Ps.CodeSizeBytes = 0;
     cmd.GsSo.RasterizedStream = UINT32_MAX;

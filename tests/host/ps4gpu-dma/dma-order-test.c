@@ -4507,10 +4507,24 @@ static void TestGeometryAndStreamOutputPackets(void)
         CHECK(point.EsGsBytes == 0xc0000 && point.GsVsBytes == 0x40000);
         ib.Pos = 0;
         CHECK(Ps4Gfx7EmitGeometryGsPipeline(&ib, &es, &gs, &vs, 2, 8, 4, 2, 3,
-                                           0, base, 0xc0000, 0, es_desc));
+                                           0, base, 0xc0000, 0, 0, es_desc));
         CHECK(ReadPm4Register(&ib, 0x79, 0x240) == 0x800 &&
               ReadPm4Register(&ib, 0x79, 0x241) == 0x400 &&
               ReadPm4Register(&ib, 0x69, 0x2e4) == ((3UL << 2) | 1UL));
+        /* Streams of 2, 0, 3 and 1 DWORDs with stream output in the copy VS. */
+        PS4_GFX7_STAGE so_vs = vs;
+        so_vs.Rsrc2 = 6 << 1 | 0x1f00;
+        ib.Pos = 0;
+        CHECK(!Ps4Gfx7EmitGeometryGsPipeline(&ib, &es, &gs, &so_vs, 1, 8, 0x01030002, 4, 1,
+                                            0, base, 0x400000, 0, 0, es_desc) && !ib.Pos);
+        CHECK(Ps4Gfx7EmitGeometryGsPipeline(&ib, &es, &gs, &so_vs, 1, 8, 0x01030002, 4, 1,
+                                           0, base, 0x400000, 0, 0x1234567800ull, es_desc));
+        CHECK(ReadPm4Register(&ib, 0x69, 0x298) == 8 && ReadPm4Register(&ib, 0x69, 0x299) == 8 &&
+              ReadPm4Register(&ib, 0x69, 0x29a) == 20 && ReadPm4Register(&ib, 0x69, 0x2ac) == 24);
+        CHECK(ReadPm4Register(&ib, 0x69, 0x2d7) == 2 && !ReadPm4Register(&ib, 0x69, 0x2d8) &&
+              ReadPm4Register(&ib, 0x69, 0x2d9) == 3 && ReadPm4Register(&ib, 0x69, 0x2da) == 1);
+        CHECK(ReadPm4Register(&ib, 0x76, 0x050) == 0x34567800 && ReadPm4Register(&ib, 0x76, 0x051) == 0x12);
+        CHECK((ReadPm4Register(&ib, 0x76, 0x091) >> 16) == (0x8000 | 32));
     }
 
     ib.Pos = 0;
@@ -4714,9 +4728,9 @@ static void TestV15AndDrawAutoRecords(void)
         PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
         for (i = 0; i < 4; ++i)
             saves[i] = 0x30000 + i * 4;
-        CHECK(Ps4Gfx7EmitStreamOutputBegin(&ib, buffers, starts, restores));
+        CHECK(Ps4Gfx7EmitStreamOutputBegin(&ib, buffers, starts, restores, 4));
         CHECK(Ps4Gfx7EmitStreamOutputEnd(&ib, buffers, saves));
-        CHECK(ReadPm4RegisterOccurrence(&ib, 0x69, 0x2e5, 1) == 0x8000000f);
+        CHECK(ReadPm4RegisterOccurrence(&ib, 0x69, 0x2e5, 1) == 0x8000040f);
         CHECK(ReadPm4RegisterOccurrence(&ib, 0x69, 0x2e6, 1) == 0x8421);
     }
     for (i = 0; i < 4; ++i)
@@ -4753,7 +4767,7 @@ static void TestV15AndDrawAutoRecords(void)
         cmd.GsSo.Targets[2].OffsetBytes = 0;
     cmd.GsSo.Targets[2].BufferAddress = cmd.GsSo.Targets[2].CursorAddress = 0;
     cmd.GsSo.Streams[2] = 0;
-    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    CHECK(Ps4WddmValidSoDraw(&cmd)); /* The rasterized stream needs no buffer. */
     cmd.GsSo.Targets[2].Enabled = 1;
     cmd.GsSo.Targets[2].BufferBytes = 256;
     cmd.GsSo.Targets[2].StrideBytes = 16;
@@ -4776,6 +4790,18 @@ static void TestV15AndDrawAutoRecords(void)
     cmd.GsSo.Geometry.InputVertices = 2;
     cmd.GsSo.Geometry.Instances = 1;
     CHECK(Ps4WddmGeometryGsRingSizes(2, 8, 4, 2, &es, &gs, &ring));
+    cmd.GsSo.Geometry.RingBytes = ring;
+    CHECK(!Ps4WddmValidSoDraw(&cmd)); /* The copy VS must stream out. */
+    cmd.GsSo.Geometry.GsCopyVs.PgmRsrc2 = 6 << 1;
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    cmd.GsSo.Geometry.GsCopyVs.PgmRsrc2 = 6 << 1 | 0x1f00;
+    CHECK(Ps4WddmValidSoDraw(&cmd));
+    cmd.GsSo.Geometry.GsVertexDwords = 0x01020304;
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    CHECK(Ps4WddmGeometryGsRingSizes(2, 8, 0x01020304, 2, &es, &gs, &ring) && gs == 20 * 32768);
+    CHECK(!Ps4WddmGeometryGsRingSizes(2, 8, 0x01020381, 2, &es, &gs, &ring));
+    CHECK(!Ps4WddmGeometryGsRingSizes(2, 8, 0x80808080, 8, &es, &gs, &ring));
+    CHECK(Ps4WddmGeometryGsRingSizes(2, 8, 0x01020304, 2, &es, &gs, &ring));
     cmd.GsSo.Geometry.RingBytes = ring;
     CHECK(Ps4WddmValidSoDraw(&cmd));
     CHECK(Ps4IsValid3dPatchSlot(&cmd,
@@ -5162,7 +5188,7 @@ static NTSTATUS TestBuildGeometryGs(const PS4_WDDM_3D_CMD *cmd, const PS4_WDDM_3
     memset(cpu, 0, bytes);
     Ps4IbInit(&stream, (PULONG)((PUCHAR)cpu + PS4_WDDM_3D_SLOT_IB_OFF),
               (bytes - PS4_WDDM_3D_SLOT_IB_OFF) / sizeof(ULONG));
-    CHECK(Ps4Gfx3dEmitPointGsDraw(&stream, cmd, addrs, table ? mc + PS4_3D_GS_TBL_OFFSET : 0, cpu));
+    CHECK(Ps4Gfx3dEmitPointGsDraw(&stream, cmd, addrs, table ? mc + PS4_3D_GS_TBL_OFFSET : 0, 0x500000000ULL, cpu));
     CHECK(ReadPm4Register(&stream, 0x69, 0x2e4) == (Ps4GsProbeShaders[test->Shader].Instances << 2 | 1) &&
           ReadPm4Register(&stream, 0x69, 0x2d5) == 0xb0 &&
           ReadPm4Register(&stream, 0x76, 0x88) == (ULONG)(addrs->GsCode >> 8));
@@ -5732,7 +5758,7 @@ static void TestV11PointGs(void)
     addrs.GsCode = 0x3000ULL;
     addrs.GsCopyVsCode = 0x4000ULL;
     addrs.PointGsRing = 0x800000ULL;
-    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
+    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, 0x500000000ULL, table));
     CHECK(ib.Pos != 0UL && table[PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG)] != 0UL);
     CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0xC7) == PS4_GCN_RSRC3_CU_EN_ALL &&
           ReadPm4Register(&ib, PM4_SET_SH_REG, 0x87) == PS4_GCN_RSRC3_CU_EN_ALL);
@@ -5816,7 +5842,7 @@ static void TestV11PointGs(void)
           Ps4WddmValidPointGsDraw(&cmd));
     ib.Pos = 0;
     RtlZeroMemory(table, sizeof(table));
-    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
+    CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, 0x500000000ULL, table));
     CHECK(ReadPm4Register(&ib, 0x79, 0x240) == 0x500 &&
           ReadPm4Register(&ib, 0x79, 0x241) == 0x2800);
     cmd.Topology = PS4_3D_TOPO_LINESTRIP;
@@ -5856,13 +5882,13 @@ static void TestV11PointGs(void)
 
         CHECK(sizeof(*map) == 48 && !Ps4WddmDrawUsesGsTable(&cmd));
         ib.Pos = 0;
-        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, table));
+        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, 0x500000000ULL, table));
         cmd.PointGs.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
         CHECK(Ps4WddmDrawUsesGsTable(&cmd) && Ps4WddmValidPointGsDraw(&cmd));
         ib.Pos = 0;
-        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, table));
+        CHECK(!Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0ULL, 0x500000000ULL, table));
         ib.Pos = 0;
-        CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, table));
+        CHECK(Ps4Gfx3dEmitPointGsDraw(&ib, &cmd, &addrs, 0x500000B00ULL, 0x500000000ULL, table));
         CHECK(ReadPm4Register(&ib, PM4_SET_SH_REG, 0x8B) == PS4_3D_GS_TABLE_USER_SGPRS << 1 &&
               ReadPm4Register(&ib, PM4_SET_SH_REG, 0x94) == 0xB00 &&
               ReadPm4Register(&ib, PM4_SET_SH_REG, 0x95) == 5);
