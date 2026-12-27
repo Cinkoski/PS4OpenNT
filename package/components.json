@@ -86,7 +86,7 @@
       "architectures": ["amd64"],
       "artifacts": ["ps4gbe.sys"],
       "install": "Windows/System32/drivers",
-      "inf": "drivers/ethernet/ps4gbe.inf"
+      "inf": "drivers/ethernet/ps4gbe/ps4gbe.inf"
     },
     {
       "id": "mt7668",
@@ -296,7 +296,7 @@
     },
     {
       "id": "ps4gbe",
-      "inf": "drivers/ethernet/ps4gbe.inf",
+      "inf": "drivers/ethernet/ps4gbe/ps4gbe.inf",
       "install": "pnp",
       "files": [
         {"component": "ps4gbe", "arch": "amd64", "artifact": "ps4gbe.sys"}
