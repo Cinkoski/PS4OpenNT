@@ -383,7 +383,12 @@ MtProcessTxQueue(
                 }
             }
 
-            if (Status == STATUS_DEVICE_BUSY || Status == STATUS_IO_TIMEOUT)
+            /*
+             * The non-blocking credit acquire reports a missing credit as busy.
+             * STATUS_IO_TIMEOUT is a failed bus write; resending it would block
+             * the queue on the same frame for as long as the write fails.
+             */
+            if (Status == STATUS_DEVICE_BUSY)
             {
                 /* Out of TX credits: resume from this exact NB after HIF poll unless pausing/halting */
                 NdisAcquireSpinLock(&Adapter->Lock);
