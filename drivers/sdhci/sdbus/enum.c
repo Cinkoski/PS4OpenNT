@@ -1352,6 +1352,7 @@ SdBusEnumerateCard(
 
     RtlZeroMemory(Response, sizeof(Response));
     FdoExtension->HostHighSpeed = FALSE;
+    SdBusInvalidateSdioBlockLengths(FdoExtension);
     Delay.QuadPart = -10000LL;
     IsEmbeddedSlot =
         ((FdoExtension->HostCapabilities & SDHCI_CAP_SLOT_TYPE_MASK) ==

@@ -212,6 +212,7 @@ SdBusRestoreControllerState(
     }
 
     InterlockedExchange(&FdoExtension->CurrentClockKhz, 0);
+    SdBusInvalidateSdioBlockLengths(FdoExtension);
     Delay.QuadPart = -10000LL;
 
     SdBusWriteReg8(FdoExtension, SDHCI_SOFTWARE_RESET, SDHCI_RESET_ALL);

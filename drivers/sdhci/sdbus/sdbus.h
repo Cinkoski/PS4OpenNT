@@ -21,6 +21,7 @@
 
 /* Pool tag: 'SDBu' */
 #define TAG_SDBUS 'uBDS'
+#define SDIO_MAX_FUNCTIONS 7
 
 /**
  * @brief Device state enumeration for FDO and PDO lifecycle tracking.
@@ -173,6 +174,9 @@ typedef struct _FDO_EXTENSION {
 
     /* Remove lock */
     IO_REMOVE_LOCK RemoveLock;
+
+    /* Function block lengths for CMD53, 0 = unknown; guarded by CommandMutex */
+    USHORT SdioBlockLength[SDIO_MAX_FUNCTIONS + 1];
 
     IO_CSQ RequestCsq;
     LIST_ENTRY RequestQueue;
@@ -779,6 +783,10 @@ SdBusAcknowledgeInterruptImpl(
  * SdBusPdoPower declared above.
  */
 
+
+VOID
+SdBusInvalidateSdioBlockLengths(
+    _In_ PFDO_EXTENSION FdoExtension);
 
 NTSTATUS
 SdBusSdioCmd52(
