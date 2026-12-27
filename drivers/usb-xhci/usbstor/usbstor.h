@@ -151,6 +151,7 @@ typedef struct
     ULONG InstanceCount;                                                                 // pdo instance count
     KSPIN_LOCK CommonLock;
     PIO_WORKITEM ResetDeviceWorkItem;
+    IO_REMOVE_LOCK ResetLock;                                                            // held from before a reset work item is queued until it ends
     ULONG Flags;
     volatile LONG BotResetPending;
     IRP_CONTEXT CurrentIrpContext;
@@ -411,6 +412,14 @@ USBSTOR_FinishRequest(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
     IN PIRP Irp,
     IN BOOLEAN ResetDevice);
+
+VOID
+USBSTOR_AcquireResetLock(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
+
+VOID
+USBSTOR_WaitForResets(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
 
 VOID
 NTAPI
