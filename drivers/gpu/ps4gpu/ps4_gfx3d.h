@@ -87,7 +87,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ExperimentalPsUavsEnabled;
     BOOLEAN         ExperimentalSrvExtEnabled;
     BOOLEAN         CompiledVsSoProbePassed;
-    BOOLEAN         MultiSlotSoProbePassed; /* Remains false until four-base GFX7 qualification exists. */
+    BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* False until copy-VS/raster-stream contract is probed. */
     BOOLEAN         DrawAutoProbePassed;
     /* Set only when Ps4Gfx3dProbeGeometryGs reads back every expected pixel.
@@ -480,6 +480,12 @@ Ps4Gfx3dRetireTessTriProbe(PPS4_GFX3D_STATE Gfx3d, struct _PS4_GFX7_TESS_TRI_BAC
 
 NTSTATUS
 Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate);
+
+/* Streams one vertex shader output into four buffers, appends past the end of
+ * one of them and repeats with an indexed, instanced line strip. Requires
+ * CompiledVsSoProbePassed and sets MultiSlotSoProbePassed. */
+NTSTATUS
+Ps4Gfx3dProbeStreamOutputSlots(PPS4_GFX3D_STATE Gfx3d);
 
 /* Draws line, triangle and adjacency input through the WDDM record builder with
  * GS instancing, descriptor tables and two targets, then checks every pixel. */

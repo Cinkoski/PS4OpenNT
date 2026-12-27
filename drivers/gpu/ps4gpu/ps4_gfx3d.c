@@ -13,6 +13,7 @@
 #include "ps4_gfx7_msaa_probe_address.h"
 #include "ps4_gfx7_advanced_probe_shaders.h"
 #include "ps4_gfx7_geometry_gs_probe.h"
+#include "ps4_gfx7_so_slots_probe.h"
 #include "ps4_vs_srv_probe_shaders.h"
 #include "ps4_vs_so_dxbc_probe.h"
 #include "ps4_log.h"
@@ -83,7 +84,10 @@ C_ASSERT(PS4_GCN_VS_SO_PROBE_OFFSET + sizeof(Ps4GcnVsSoProbe) <= PS4_GCN_CS_MSAA
 C_ASSERT(PS4_GCN_CS_MSAA_ARRAY_OFFSET + sizeof(Ps4GcnCsMsaaArraySample) <= PS4_GCN_VS_SO_DXBC_PROBE_OFFSET);
 C_ASSERT(PS4_GCN_VS_SO_DXBC_PROBE_OFFSET + sizeof(Ps4GcnVsSoDxbcProbe) <= PS4_GCN_CS_FMASK_ARRAY_OFFSET);
 C_ASSERT(PS4_GCN_CS_FMASK_ARRAY_OFFSET + sizeof(Ps4GcnCsFmaskArraySample) <= PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET);
-C_ASSERT(PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET + sizeof(Ps4GcnPsMsaaIntegerDraw) <= PS4_GFX3D_SHADER_BO_BYTES);
+C_ASSERT(PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET + sizeof(Ps4GcnPsMsaaIntegerDraw) <= PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET);
+C_ASSERT(PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET + sizeof(Ps4SoSlotsProbeVsCode) <= PS4_GFX3D_SHADER_BO_BYTES);
+C_ASSERT(PS4_3D_VS_SO_SLOTS_DESC_OFFSET >= PS4_3D_VS_TBL_SIZE);
+C_ASSERT(PS4_WDDM_3D_SLOT_VS_TBL_OFF + PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
 C_ASSERT(PS4_VS_SO_DXBC_DESC_OFFSET >= PS4_3D_VS_TBL_META_OFFSET + 8 * sizeof(ULONG));
 C_ASSERT(PS4_VS_SO_DXBC_DESC_OFFSET + 4 * sizeof(ULONG) <= PS4_3D_VS_TBL_SIZE);
 C_ASSERT(PS4_3D_CS_TBL_SRV_OFFSET / sizeof(ULONG) == 0x10);
@@ -1442,6 +1446,7 @@ Ps4Gfx3dInit(
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_SO_DXBC_PROBE_OFFSET, Ps4GcnVsSoDxbcProbe, sizeof(Ps4GcnVsSoDxbcProbe));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_CS_FMASK_ARRAY_OFFSET, Ps4GcnCsFmaskArraySample, sizeof(Ps4GcnCsFmaskArraySample));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET, Ps4GcnPsMsaaIntegerDraw, sizeof(Ps4GcnPsMsaaIntegerDraw));
+    RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET, Ps4SoSlotsProbeVsCode, sizeof(Ps4SoSlotsProbeVsCode));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_CS_MAD_OFFSET,             Ps4GcnCsMad,           sizeof(Ps4GcnCsMad));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_COLOR_MVP_OFFSET,       Ps4GcnVsColorMvp,      sizeof(Ps4GcnVsColorMvp));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_TEX_MVP_OFFSET,         Ps4GcnVsTexMvp,        sizeof(Ps4GcnVsTexMvp));
@@ -11118,6 +11123,143 @@ Ps4Gfx3dProbeVsStreamOutput(
     }
 Done:
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    return Status;
+}
+
+/* Fills the record and addresses that a translated WDDM draw would carry. */
+static BOOLEAN
+Ps4SoSlotsProbeRecord(const PS4_SO_SLOTS_PROBE_CASE *Case, ULONGLONG VsMc, ULONGLONG DataMc,
+                      PS4_GS_PROBE_WORK *Work)
+{
+    PS4_WDDM_3D_CMD *Cmd = &Work->Cmd;
+    PS4_WDDM_3D_ADDRS *Addrs = &Work->Addrs;
+    ULONG i;
+
+    RtlZeroMemory(Work, sizeof(*Work));
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Size = sizeof(*Cmd);
+    Cmd->Version = Case->Indexed ? PS4_WDDM_3D_CMD_VERSION_GS_SO : PS4_WDDM_3D_CMD_VERSION_SO_SLOTS;
+    Cmd->Op = PS4_3D_OP_DRAW;
+    Cmd->Topology = Case->Topology;
+    Cmd->VertexOrIndexCount = Case->Count;
+    Cmd->InstanceCount = Case->Instances;
+    Cmd->CullMode = PS4_3D_CULL_NONE;
+    Cmd->ViewportMaxDepth = 1.0f;
+    Cmd->Vs.CodeAddress = Addrs->VsCode = VsMc;
+    Cmd->Vs.CodeSizeBytes = sizeof(Ps4SoSlotsProbeVsCode);
+    Cmd->Vs.PgmRsrc1 = PS4_SO_SLOTS_PROBE_RSRC1;
+    Cmd->Vs.PgmRsrc2 = PS4_SO_SLOTS_PROBE_RSRC2;
+    Cmd->Vs.ParamCount = PS4_SO_SLOTS_PROBE_PARAM_COUNT;
+    if (Case->Indexed)
+    {
+        Cmd->DrawFlags = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_VS_INSTANCED;
+        Cmd->IndexBufferAddress = Addrs->Ib = DataMc + PS4_SO_SLOTS_PROBE_INDICES * sizeof(ULONG);
+        Cmd->IndexBufferByteSize = Case->Count * sizeof(USHORT);
+        Cmd->GsSo.RasterizedStream = MAXULONG;
+    }
+    for (i = 0; i < PS4_3D_SO_SLOTS; ++i)
+    {
+        PS4_3D_SO_TARGET *Target = Case->Indexed ? &Cmd->GsSo.Targets[i] : &Cmd->SoSlots[i];
+
+        Target->BufferAddress = Addrs->SoBuffers[i] =
+            DataMc + i * PS4_SO_SLOTS_PROBE_REGION_DWORDS * sizeof(ULONG);
+        Target->CursorAddress = Addrs->SoCursors[i] =
+            DataMc + (PS4_SO_SLOTS_PROBE_CURSORS + i) * sizeof(ULONG);
+        Target->BufferBytes = Case->SizeDwords[i] * sizeof(ULONG);
+        Target->StrideBytes = Ps4SoSlotsProbeStride[i] * sizeof(ULONG);
+        Target->OffsetBytes = Case->Append ? PS4_3D_SO_APPEND : Case->StartDwords[i] * sizeof(ULONG);
+        Target->Enabled = 1UL;
+    }
+    return Ps4WddmValidSoDraw(Cmd);
+}
+
+NTSTATUS
+Ps4Gfx3dProbeStreamOutputSlots(PPS4_GFX3D_STATE Gfx3d)
+{
+    enum { DataOffset = PS4_GFX3D_IB_SLOT_BYTES - 2048 };
+    PS4_GS_PROBE_WORK *Work;
+    ULONG Slot, i, k, IbDwords;
+    ULONGLONG SlotMc, IbMc, Fence;
+    PUCHAR SlotCpu;
+    volatile ULONG *Data;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    C_ASSERT(PS4_SO_SLOTS_PROBE_DWORDS * sizeof(ULONG) <= 2048);
+    C_ASSERT(DataOffset >= PS4_WDDM_3D_SLOT_IB_OFF + PS4_WDDM_3D_SLOT_MIN_BYTES);
+    Gfx3d->MultiSlotSoProbePassed = FALSE;
+    if (!Gfx3d->Initialized || !Gfx3d->CompiledVsSoProbePassed)
+        return STATUS_DEVICE_NOT_READY;
+    Work = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*Work), PS4_GS_PROBE_TAG);
+    if (!Work)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
+    Status = Ps4Gfx3dAcquireSlotLocked(Gfx3d, &Slot);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+    SlotCpu = (PUCHAR)Gfx3d->IbBo.CpuVa + (SIZE_T)Slot * PS4_GFX3D_IB_SLOT_BYTES;
+    SlotMc = Gfx3d->IbBo.GpuMcAddr + (ULONGLONG)Slot * PS4_GFX3D_IB_SLOT_BYTES;
+    Data = (volatile ULONG *)(SlotCpu + DataOffset);
+    for (i = 0; i < RTL_NUMBER_OF(Ps4SoSlotsProbeCases); ++i)
+    {
+        const PS4_SO_SLOTS_PROBE_CASE *Case = &Ps4SoSlotsProbeCases[i];
+        ULONG Errors = 0UL, Buffer;
+
+        if (!Case->Append)
+            for (k = 0; k < PS4_SO_SLOTS_PROBE_INDICES; ++k)
+                Data[k] = PS4_SO_SLOTS_PROBE_GUARD;
+        for (k = 0; k < RTL_NUMBER_OF(Ps4SoSlotsProbeIndices); ++k)
+            ((volatile USHORT *)&Data[PS4_SO_SLOTS_PROBE_INDICES])[k] = Ps4SoSlotsProbeIndices[k];
+        if (!Ps4SoSlotsProbeRecord(Case, Gfx3d->ShaderBo.GpuMcAddr + PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET,
+                                   SlotMc + DataOffset, Work))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Done;
+        }
+        Status = Ps4Gfx3dBuildWddmCmdIb(Gfx3d, &Work->Cmd, &Work->Addrs, TRUE, SlotCpu, SlotMc,
+                                       DataOffset, &IbMc, &IbDwords);
+        if (!NT_SUCCESS(Status))
+            goto Done;
+        KeMemoryBarrier();
+        Ps4Gmc7FlushHdp(Gfx3d->Gmc);
+        Status = Ps4Gfx7SubmitIb(Gfx3d->Gfx, FALSE, IbMc, IbDwords, 0UL, &Fence);
+        if (!NT_SUCCESS(Status))
+            goto Done;
+        Gfx3d->SlotFence[Slot] = Fence;
+        Gfx3d->SlotIsCompute[Slot] = FALSE;
+        Status = Ps4Gfx7WaitFence(Gfx3d->Gfx, FALSE, Fence, PS4_GFX3D_FENCE_TIMEOUT_MS);
+        if (Status != STATUS_SUCCESS)
+        {
+            if (NT_SUCCESS(Status))
+                Status = STATUS_IO_TIMEOUT;
+            goto Done;
+        }
+        Ps4Gmc7FlushHdp(Gfx3d->Gmc);
+        KeMemoryBarrier();
+        for (Buffer = 0; Buffer < 4UL; ++Buffer)
+        {
+            const ULONG Cursor = Data[PS4_SO_SLOTS_PROBE_CURSORS + Buffer];
+
+            if (Cursor != Ps4SoSlotsProbeCursor(Case, Buffer))
+                ++Errors;
+            for (k = 0; k < PS4_SO_SLOTS_PROBE_REGION_DWORDS; ++k)
+                if (Data[Buffer * PS4_SO_SLOTS_PROBE_REGION_DWORDS + k] !=
+                    Ps4SoSlotsProbeExpected(Case, Buffer, k))
+                    ++Errors;
+            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: SO slots probe case=%lu buffer=%lu cursor=%lu expected=%lu errors=%lu\n",
+                      i, Buffer, Cursor, Ps4SoSlotsProbeCursor(Case, Buffer), Errors);
+        }
+        if (Errors)
+        {
+            Status = STATUS_DATA_ERROR;
+            goto Done;
+        }
+    }
+    Gfx3d->MultiSlotSoProbePassed = TRUE;
+Done:
+    KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    ExFreePoolWithTag(Work, PS4_GS_PROBE_TAG);
     return Status;
 }
 
