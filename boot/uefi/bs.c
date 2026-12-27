@@ -351,6 +351,8 @@ static open_t *open_find(EFI_HANDLE h, const EFI_GUID *g, EFI_HANDLE agent, EFI_
     return NULL;
 }
 
+static EFI_STATUS EFIAPI disconnect_controller(EFI_HANDLE h, EFI_HANDLE drv, EFI_HANDLE child);
+
 static int protocol_attr_valid(UINT32 attr)
 {
     return attr == EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL ||
@@ -358,6 +360,7 @@ static int protocol_attr_valid(UINT32 attr)
            attr == EFI_OPEN_PROTOCOL_TEST_PROTOCOL ||
            attr == EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER ||
            attr == EFI_OPEN_PROTOCOL_BY_DRIVER ||
+           attr == EFI_OPEN_PROTOCOL_EXCLUSIVE ||
            attr == (EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE);
 }
 
@@ -365,6 +368,33 @@ static int protocol_attr_tracks(UINT32 attr)
 {
     return attr & (EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER | EFI_OPEN_PROTOCOL_BY_DRIVER |
                    EFI_OPEN_PROTOCOL_EXCLUSIVE);
+}
+
+/* UEFI OpenProtocol() rules between drivers and exclusive openers. An exclusive
+ * request disconnects the drivers that hold the protocol BY_DRIVER. */
+static EFI_STATUS open_conflict(EFI_HANDLE h, EFI_GUID *g, EFI_HANDLE agent, EFI_HANDLE ctrl, UINT32 attr)
+{
+    for (UINTN i = 0, tries = 0; i < MAX_OPENS; i++) {
+        open_t *q = &g_opens[i];
+        int same;
+
+        if (q->magic != OPEN_MAGIC || q->handle != h || !guid_eq(&q->protocol, g))
+            continue;
+        same = q->agent == agent && q->controller == ctrl && q->attributes == attr;
+        if (same && (attr & EFI_OPEN_PROTOCOL_BY_DRIVER))
+            return EFI_ALREADY_STARTED;
+        if (same)
+            continue;
+        if (q->attributes & EFI_OPEN_PROTOCOL_EXCLUSIVE)
+            return EFI_ACCESS_DENIED;
+        if (!(q->attributes & EFI_OPEN_PROTOCOL_BY_DRIVER))
+            continue;
+        if (!(attr & EFI_OPEN_PROTOCOL_EXCLUSIVE) || tries++ ||
+            EFI_ERROR(disconnect_controller(h, q->agent, NULL)))
+            return EFI_ACCESS_DENIED;
+        i = (UINTN)-1;          /* the table changed: check again */
+    }
+    return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI open_protocol(EFI_HANDLE h, EFI_GUID *g, void **iface, EFI_HANDLE agent, EFI_HANDLE ctrl,
@@ -377,18 +407,20 @@ static EFI_STATUS EFIAPI open_protocol(EFI_HANDLE h, EFI_GUID *g, void **iface, 
     if (!handle_valid(h) || !g || (!iface && attr != EFI_OPEN_PROTOCOL_TEST_PROTOCOL) ||
         !protocol_attr_valid(attr) ||
         ((attr & (EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER | EFI_OPEN_PROTOCOL_BY_DRIVER)) &&
-         (!handle_valid(agent) || !handle_valid(ctrl)))) {
+         (!handle_valid(agent) || !handle_valid(ctrl))) ||
+        ((attr & EFI_OPEN_PROTOCOL_EXCLUSIVE) && !handle_valid(agent))) {
         st = EFI_INVALID_PARAMETER;
     } else {
         p = proto_on(h, g);
         st = p ? EFI_SUCCESS : EFI_UNSUPPORTED;
-        if (!st && protocol_attr_tracks(attr)) {
+        if (!st && (attr & (EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE))) {
+            st = open_conflict(h, g, agent, ctrl, attr);
+            if (!st && !(p = proto_on(h, g)))
+                st = EFI_UNSUPPORTED;   /* a Stop() removed the protocol */
+        } else if (!st && protocol_attr_tracks(attr)) {
             for (UINTN i = 0; i < MAX_OPENS; i++) {
                 open_t *q = &g_opens[i];
-                if (q->magic != OPEN_MAGIC || q->handle != h || !guid_eq(&q->protocol, g) ||
-                    (q->agent == agent && q->controller == ctrl && q->attributes == attr))
-                    continue;
-                if ((attr & EFI_OPEN_PROTOCOL_EXCLUSIVE) ||
+                if (q->magic == OPEN_MAGIC && q->handle == h && guid_eq(&q->protocol, g) &&
                     (q->attributes & EFI_OPEN_PROTOCOL_EXCLUSIVE)) {
                     st = EFI_ACCESS_DENIED;
                     break;
@@ -1204,6 +1236,12 @@ static EFI_STATUS EFIAPI exit_boot_services(EFI_HANDLE ih, UINTN key)
     group_signal(&ebs_group, 1);
     rt_exit_boot_services();
     g_bs_active = 0;
+    /* The console and boot services are gone: clear them as UEFI requires. */
+    g_st.ConsoleInHandle = g_st.ConsoleOutHandle = g_st.StandardErrorHandle = NULL;
+    g_st.ConIn = NULL;
+    g_st.ConOut = g_st.StdErr = NULL;
+    g_st.BootServices = NULL;
+    table_crc(&g_st.Hdr, sizeof(g_st));
     kputs("\r\nPS4 UEFI stub: ExitBootServices() done, the OS loader owns the machine now.\r\n");
     return EFI_SUCCESS;
 }
