@@ -8,7 +8,7 @@
 #pragma once
 
 #include "softgpu.h"
-#include <ps4/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d_ext.h>
 #include <ps4/rxgkvidmmtransfer.h>
 #include "ps4_gmc7.h"
 #include "ps4_sdma.h"
@@ -23,7 +23,8 @@
 #define PS4_WDDM_BOUNCE_FALLBACK    (8UL * 1024UL * 1024UL)
 #define PS4_WDDM_GFX_IB_SLOTS       64UL
 #define PS4_WDDM_GFX_IB_FALLBACK    32UL
-#define PS4_WDDM_GFX_IB_SLOT_SIZE   PS4_GFX3D_IB_SLOT_BYTES
+/* The PM4 of an extended record starts behind its SRV tables, with the same room. */
+#define PS4_WDDM_GFX_IB_SLOT_SIZE   (PS4_3D_SRV_EXT_END + PS4_GFX3D_IB_SLOT_BYTES - PS4_WDDM_3D_SLOT_IB_OFF)
 #define PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES (3UL * 1024UL * 1024UL)
 
 typedef enum _PS4_WDDM_ENGINE

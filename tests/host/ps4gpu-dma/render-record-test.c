@@ -1,0 +1,293 @@
+/*
+ * PROJECT:     PS4OpenNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Fixture for the P43D record capture of the PS4 display miniport
+ * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define _In_
+#define _In_reads_(n)
+#define _Inout_
+#define _Out_
+#define TRUE true
+#define FALSE false
+#define NTAPI
+#define UNALIGNED
+#define MAXULONG UINT32_MAX
+#define MAXULONGLONG UINT64_MAX
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define RTL_NUMBER_OF(a) (sizeof(a) / sizeof((a)[0]))
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#define RtlZeroMemory(p, n) memset(p, 0, n)
+#define RtlCopyMemory(d, s, n) memcpy(d, s, n)
+#define PsGetCurrentProcessId() NULL
+#define STATUS_SUCCESS 0
+#define STATUS_NOT_SUPPORTED (-1)
+#define STATUS_INVALID_PARAMETER (-2)
+#define STATUS_DEVICE_NOT_READY (-3)
+#define STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER (-4)
+#define STATUS_INVALID_USER_BUFFER (-5)
+#define STATUS_INVALID_HANDLE (-6)
+#define STATUS_INVALID_BUFFER_SIZE (-7)
+#define NT_SUCCESS(status) ((status) >= 0)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef bool BOOLEAN, *PBOOLEAN;
+typedef void VOID, *PVOID, *HANDLE;
+typedef unsigned char UCHAR, *PUCHAR;
+typedef uint16_t USHORT;
+typedef uint32_t ULONG, UINT, *PULONG;
+typedef int32_t LONG;
+typedef uint64_t ULONGLONG, *PULONGLONG;
+typedef size_t SIZE_T;
+typedef float FLOAT;
+typedef int NTSTATUS;
+
+#include <ps4/ps4_wddm_3d_ext.h>
+#include <ps4/ps4gfx7_mip.h>
+#include <ps4/ps4gfx7_bc.h>
+
+#define SOFTGPU_DEVICE_MAGIC 1U
+#define SOFTGPU_KMD_DEVICE_MAGIC 2U
+#define SOFTGPU_OPENALLOC_MAGIC 3U
+#define PS4_HW_RING_NONE 0
+
+typedef struct
+{
+    BOOLEAN ExperimentalSrvExtEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
+    BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
+    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, DrawAutoProbePassed;
+    BOOLEAN DrawPredicateProbePassed, DispatchPredicateProbePassed, ResourcePredicateProbePassed;
+    BOOLEAN LinearCopyPredicateProbePassed, RectCopyPredicateProbePassed;
+} PS4_GFX3D_STATE;
+typedef struct { BOOLEAN Initialized; PS4_GFX3D_STATE Gfx3d; } PS4_HW_STATE, *PPS4_HW_STATE;
+typedef struct
+{
+    BOOLEAN StartupDmaQuarantined;
+    struct { BOOLEAN Enabled; } WddmDma;
+    PS4_HW_STATE Hw;
+} PS4GPU_CONTEXT, *PPS4GPU_CONTEXT;
+typedef struct { ULONGLONG GpuMcAddr, Size; } PS4_GPU_ALLOC;
+typedef struct { ULONG Magic; PVOID PlatformContext; SIZE_T FrameBufferSize; } SOFTGPU_DEVICE, *PSOFTGPU_DEVICE;
+typedef struct _SOFTGPU_KMD_DEVICE { ULONG Magic; PSOFTGPU_DEVICE Adapter; } SOFTGPU_KMD_DEVICE, *PSOFTGPU_KMD_DEVICE;
+typedef struct
+{
+    ULONG Magic;
+    PSOFTGPU_KMD_DEVICE Device;
+    ULONG SegmentId;
+    SIZE_T Size;
+} SOFTGPU_OPENALLOC, *PSOFTGPU_OPENALLOC;
+typedef struct { PVOID hDeviceSpecificAllocation; UINT WriteOperation; ULONGLONG Address; } DXGK_ALLOCATIONLIST;
+typedef struct { UINT AllocationIndex, AllocationOffset, PatchOffset; } D3DDDI_PATCHLOCATIONLIST;
+typedef struct
+{
+    const void *pCommand;
+    UINT CommandLength;
+    PVOID pDmaBuffer;
+    UINT DmaSize;
+    DXGK_ALLOCATIONLIST *pAllocationList;
+    UINT AllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListIn;
+    UINT PatchLocationListInSize;
+    D3DDDI_PATCHLOCATIONLIST *pPatchLocationListOut;
+    UINT PatchLocationListOutSize;
+    UINT MultipassOffset;
+} DXGKARG_RENDER, *PDXGKARG_RENDER;
+
+/* Paths that these cases do not reach. */
+#define UNREACHED(name) static BOOLEAN name(const void *First, ...) \
+    { fprintf(stderr, "unexpected call of " #name "\n"); exit(1); return First != NULL; }
+UNREACHED(Ps4TranslateBo3dCmd)
+UNREACHED(Ps4HwAcquireBoEx)
+UNREACHED(Ps4HwReleaseBo)
+UNREACHED(Ps4HwPrepareWaitGfxForSdma)
+UNREACHED(Ps4Gfx3dVolumeBlitSpans)
+UNREACHED(Ps4Gfx3dVolumeSrvSpan)
+UNREACHED(Ps4Gfx3dMsaaSrvFormatQualified)
+UNREACHED(Ps4Gfx3dMsaaFormatQualified)
+static BOOLEAN Ps4Gfx3dMrtColorSpan(ULONG Format, ULONG Width, ULONG Height, ULONG Pitch, PULONGLONG Span)
+{
+    *Span = 0;
+    return FALSE;
+}
+static NTSTATUS SoftGpuResolveRenderPlacement(PSOFTGPU_DEVICE Device, const DXGK_ALLOCATIONLIST *Allocation,
+                                              const D3DDDI_PATCHLOCATIONLIST *Patch, PSOFTGPU_OPENALLOC Open,
+                                              PULONGLONG Address)
+{
+    *Address = Allocation->Address + Patch->AllocationOffset;
+    return STATUS_SUCCESS;
+}
+
+/* KMD implementation */
+
+enum { Words = 8192, AllocationSize = 65536 };
+static ULONGLONG User[Words], Dma[Words];
+static D3DDDI_PATCHLOCATIONLIST Patches[600], PatchesOut[600];
+static UINT CommandBytes, PatchCount;
+static PS4GPU_CONTEXT Context;
+static SOFTGPU_DEVICE Device = {SOFTGPU_DEVICE_MAGIC, &Context, 1U << 24};
+static SOFTGPU_KMD_DEVICE KmdDevice = {SOFTGPU_KMD_DEVICE_MAGIC, &Device};
+
+static PS4_WDDM_3D_CMD *BeginRecord(ULONG op)
+{
+    PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)((PUCHAR)User + CommandBytes);
+
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    cmd->Size = sizeof(*cmd);
+    cmd->Op = op;
+    return cmd;
+}
+
+static void AddPatch(const void *address, UINT offset)
+{
+    Patches[PatchCount++] = (D3DDDI_PATCHLOCATIONLIST){0, offset, (UINT)((const UCHAR *)address - (PUCHAR)User)};
+}
+
+static PS4_3D_SRV_BINDING *AddSection(PS4_WDDM_3D_CMD *cmd, ULONG stage, ULONG first, ULONG count)
+{
+    PS4_3D_EXT_HEADER *header = (PS4_3D_EXT_HEADER *)(cmd + 1);
+    PS4_3D_EXT_SECTION *section;
+    PS4_3D_SRV_BINDING *srvs;
+    ULONG i;
+
+    if (cmd->Size == sizeof(*cmd))
+    {
+        *header = (PS4_3D_EXT_HEADER){PS4_3D_EXT_MAGIC, 0};
+        cmd->Size += sizeof(*header);
+    }
+    section = (PS4_3D_EXT_SECTION *)((PUCHAR)cmd + cmd->Size);
+    *section = (PS4_3D_EXT_SECTION){stage, first, count, 0};
+    header->SectionCount++;
+    srvs = (PS4_3D_SRV_BINDING *)(section + 1);
+    cmd->Size += sizeof(*section) + count * sizeof(*srvs);
+    for (i = 0; i < count; ++i)
+    {
+        /* A user-mode address must never survive the capture. */
+        srvs[i] = (PS4_3D_SRV_BINDING){.Address = 0xdeadbeef00ULL, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
+            .Width = 64, .Height = 4, .PitchBytes = 256, .ByteSize = 1024, .DepthOrArray = 1, .MipLevels = 1};
+        AddPatch(&srvs[i].Address, 256 * i);
+    }
+    return srvs;
+}
+
+static NTSTATUS Render(void)
+{
+    SOFTGPU_OPENALLOC open = {SOFTGPU_OPENALLOC_MAGIC, &KmdDevice, 0, AllocationSize};
+    DXGK_ALLOCATIONLIST allocation = {&open, 0, 0x100000};
+    DXGKARG_RENDER render = {
+        .pCommand = User, .CommandLength = CommandBytes, .pDmaBuffer = Dma, .DmaSize = sizeof(Dma),
+        .pAllocationList = &allocation, .AllocationListSize = 1,
+        .pPatchLocationListIn = Patches, .PatchLocationListInSize = PatchCount,
+        .pPatchLocationListOut = PatchesOut, .PatchLocationListOutSize = RTL_NUMBER_OF(PatchesOut)};
+    NTSTATUS status;
+
+    memset(Dma, 0xcc, sizeof(Dma));
+    status = SoftGpuPlatformRender(&Device, &KmdDevice, &render);
+    if (NT_SUCCESS(status))
+        CHECK(render.pDmaBuffer == (PUCHAR)Dma + CommandBytes &&
+              render.pPatchLocationListOut == PatchesOut + PatchCount);
+    return status;
+}
+
+int main(void)
+{
+    PS4_WDDM_3D_CMD *cmd, *next;
+    PS4_3D_SRV_BINDING *vs, *ps, *cs, *copy, saved;
+    D3DDDI_PATCHLOCATIONLIST swap;
+    ULONG first, i;
+
+    Context.WddmDma.Enabled = TRUE;
+
+    /* Plain records keep working without the opt-in. */
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    cmd->PsSrvs[15] = (PS4_3D_SRV_BINDING){.Address = 1, .Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 64,
+        .Height = 4, .PitchBytes = 256, .DepthOrArray = 1, .MipLevels = 1};
+    AddPatch(&cmd->PsSrvs[15].Address, 512);
+    CommandBytes = cmd->Size;
+    CHECK(Render() == STATUS_SUCCESS && ((PS4_WDDM_3D_CMD *)Dma)->PsSrvs[15].Address == 0x100200);
+
+    /* An extended draw between plain records, then a dispatch. */
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    vs = AddSection(cmd, PS4_3D_EXT_STAGE_VS, 0, 2);
+    ps = AddSection(cmd, PS4_3D_EXT_STAGE_PS, 16, 112);
+    CommandBytes += cmd->Size;
+    next = BeginRecord(PS4_3D_OP_DISPATCH);
+    cs = AddSection(next, PS4_3D_EXT_STAGE_CS, 127, 1);
+    CommandBytes += next->Size;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
+    CHECK(Render() == STATUS_SUCCESS);
+#define COPY(ptr) ((PS4_3D_SRV_BINDING *)((PUCHAR)Dma + ((PUCHAR)(ptr) - (PUCHAR)User)))
+    CHECK(COPY(&vs[1])->Address == 0x100100 && COPY(cs)->Address == 0x100000 && COPY(cs)->Width == 64);
+    for (i = 0; i < 112; ++i)
+        CHECK(COPY(&ps[i])->Address == 0x100000 + 256 * i);
+
+    /* The patch list has no order. An unpatched binding reads as unbound. */
+    for (i = 0; i < PatchCount / 2; ++i)
+    {
+        swap = Patches[i];
+        Patches[i] = Patches[PatchCount - 1 - i];
+        Patches[PatchCount - 1 - i] = swap;
+    }
+    PatchCount--; /* PsSrvs[15] of the first record */
+    CHECK(Render() == STATUS_SUCCESS && COPY(cs)->Address == 0x100000 && COPY(&ps[111])->Address == 0x106f00);
+    CHECK(((PS4_WDDM_3D_CMD *)Dma)->PsSrvs[15].Address == 0);
+
+    /* Spans are checked against the allocation, whatever ByteSize claims. */
+    first = PatchCount;
+    saved = *cs;
+    AddPatch(&cs->Address, AllocationSize - 1024);
+    CHECK(Render() == STATUS_SUCCESS);
+    cs->Height = 5;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cs->Height = 4;
+    cs->DepthOrArray = 2;
+    cs->Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY);
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    *cs = saved;
+    cs->PitchBytes = 128;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    *cs = saved;
+    cs->Flags = PS4_3D_SRV_FLAG_BUFFER;
+    cs->ByteSize = 1025;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    *cs = saved;
+    Patches[first].AllocationOffset = 128;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[first].AllocationOffset = 0;
+    Patches[first].PatchOffset += 8; /* Format and Width */
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[first].PatchOffset = CommandBytes - (UINT)sizeof(*cs) - (UINT)sizeof(PS4_3D_EXT_SECTION);
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    PatchCount = first;
+    CHECK(Render() == STATUS_SUCCESS);
+
+    /* Malformed records and layouts whose tables do not leave the room. */
+    next->Size += 8;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    next->Size -= 8;
+    CommandBytes -= 8;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    CommandBytes += 8;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    cmd->Op = PS4_3D_OP_CLEAR_RTV;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Op = PS4_3D_OP_DRAW;
+    copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
+    CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
+    puts("PASS: P43D records with SRV sections are captured, zeroed, patched and span-checked");
+    return 0;
+}
