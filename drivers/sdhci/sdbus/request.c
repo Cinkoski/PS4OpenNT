@@ -14,6 +14,7 @@
 #include "dwmmc.h"
 
 #define SD_MAX_RETRIES 3
+#define SD_POLLED_MIN_SPINS 100 /* 5 us each */
 #define SDIO_BUS_WIDTH_MASK 0x03
 #define SDIO_BUS_WIDTH_1BIT 0x00
 #define SDIO_BUS_WIDTH_4BIT 0x02
@@ -183,6 +184,7 @@ SdBusWaitForInterrupt(
     ULONGLONG StartTime;
     ULONGLONG Deadline;
     ULONGLONG SpinDeadline;
+    ULONG PolledSpins = 0;
 
     ErrorMask = ErrorBits != 0 ?
         (SDHCI_INT_ERROR | SDHCI_INT_ERROR_MASK) : 0;
@@ -190,7 +192,9 @@ SdBusWaitForInterrupt(
 
     StartTime = KeQueryInterruptTime();
     Deadline = StartTime + (ULONGLONG)TimeoutMs * 10000ULL;
-    /* Polled hosts spin up to 500 us before yielding in 1 ms sleeps;
+    /* Polled hosts spin at least 500 us before yielding in 1 ms sleeps. Interrupt
+     * time only advances once per clock tick, so the spins are counted as well: a
+     * tick early in the wait would otherwise turn a short wait into a long sleep.
      * interrupt-driven hosts spin briefly (200 us) before waiting on CommandEvent. */
     SpinDeadline = StartTime + ((FdoExtension->InterruptObject == NULL) ? 5000ULL : 2000ULL);
 
@@ -237,8 +241,10 @@ SdBusWaitForInterrupt(
 
         if (FdoExtension->InterruptObject == NULL)
         {
-            if (Now < SpinDeadline || KeGetCurrentIrql() >= DISPATCH_LEVEL)
+            if (Now < SpinDeadline || PolledSpins < SD_POLLED_MIN_SPINS ||
+                KeGetCurrentIrql() >= DISPATCH_LEVEL)
             {
+                PolledSpins++;
                 KeStallExecutionProcessor(5);
             }
             else
