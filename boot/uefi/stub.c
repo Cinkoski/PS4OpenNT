@@ -595,6 +595,8 @@ void stub_main(const UINT8 *bp, int warm)
         for (UINTN i = 0; i < sizeof(g_cmdline) - 1 && ((const char *)cmd)[i]; i++)
             g_cmdline[i] = ((const char *)cmd)[i];
     parse_cmdline();
+    if (warm)
+        g_scatter = 0;      /* the staged initramfs already contains the scattered data */
     uart_detect(g_uart_forced);
     uart_init();
     ps4_init(g_cmdline, g_bp);
