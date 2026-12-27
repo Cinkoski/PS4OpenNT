@@ -1293,6 +1293,7 @@ BtMtkHwStart(
     FdoExt->HwTxReady = FALSE;
     FdoExt->IrqPending = 0;
     FdoExt->IoErrors = 0;
+    FdoExt->ByteModeOnly = FALSE;
 
     Status = BtMtkAllocateBuffers(FdoExt);
     if (!NT_SUCCESS(Status))
@@ -1422,13 +1423,16 @@ BtMtkHwStart(
                                        KernelMode,
                                        (PVOID *)&FdoExt->WorkerThread,
                                        NULL);
-    ZwClose(ThreadHandle);
     if (!NT_SUCCESS(Status))
     {
+        /* BtMtkHwStop frees the I/O buffers, so the worker must be gone first */
         FdoExt->StopWorker = TRUE;
         KeSetEvent(&FdoExt->WorkerEvent, IO_NO_INCREMENT, FALSE);
+        ZwWaitForSingleObject(ThreadHandle, FALSE, NULL);
+        ZwClose(ThreadHandle);
         goto Fail;
     }
+    ZwClose(ThreadHandle);
 
     FdoExt->HwStarted = TRUE;
 
