@@ -66,7 +66,8 @@ void warmboot_save_usb_disks(UINTN controller, UINT64 ports)
         ((warm_handoff_t *)(UINTN)warm.handoff)->usb_disks[controller] = ports;
 }
 
-int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
+/* Returns NULL, or why a warm restart will not be available. */
+const char *warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
 {
     UINT64 pa = WB_4G - 1, *pt, cr4, data_size = (UINTN)_pm_end - (UINTN)__data_start;
     UINT64 params_off = WB_TABLE_PAGES * WB_PAGE, cmd_off = params_off + WB_PAGE;
@@ -77,13 +78,18 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     UINT32 fields[2];
 
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    if ((cr4 & (1ULL << 12)) || !rd_size || rd_size > WB_LIMIT ||
-        strlen(cmd) >= WB_PAGE || (UINT64)(UINTN)__bss_end >= WB_4G)
-        return 0;
+    if (cr4 & (1ULL << 12))
+        return "5-level paging is on";
+    if (!rd_size || rd_size > WB_LIMIT)
+        return "the initramfs is larger than 16 MiB";
+    if (strlen(cmd) >= WB_PAGE)
+        return "the command line is too long";
+    if ((UINT64)(UINTN)__bss_end >= WB_4G)
+        return "the stub is above 4 GiB";
 
     pages = ALIGN_UP(rd_off + rd_size, WB_PAGE) / WB_PAGE;
     if (EFI_ERROR(mm_alloc_pages(AllocateMaxAddress, EfiReservedMemoryType, pages, &pa)))
-        return 0;
+        return "no memory below 4 GiB";
 
     pt = (UINT64 *)(UINTN)pa;
     memset(pt, 0, params_off);
@@ -113,7 +119,7 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     warm.cr3 = pa;
     warm.handoff = pa + snap_off;
     warm.physical = (UINT64)(UINTN)warmboot_physical;
-    return 1;
+    return NULL;
 }
 
 void warmboot_map(UINT64 virtual_jump)

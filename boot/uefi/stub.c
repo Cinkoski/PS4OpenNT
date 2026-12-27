@@ -723,13 +723,18 @@ void stub_main(const UINT8 *bp, int warm)
         scatter_gather(e820, n820, &rd, &rd_size);  /* before anything overwrites free RAM */
     }
     if (g_warmboot) {
-        if (g_usbroot && !g_nousbboot && (!g_ps4_sb ||
-            (g_ps4_sb == 0x90DB104D && pci_cfg_read32(0, 1, 0, 0) == 0x99231002 &&
-             pci_cfg_read32(0, 0x14, 7, 0) == 0x90DE104D)) &&
-            warmboot_prepare(g_bp, g_cmdline, rd, rd_size))
-            kputs("warmboot: staged boot environment\n");
+        const char *why;
+        if (!g_usbroot || g_nousbboot)
+            why = "it needs usbroot, without nousbboot";
+        else if (g_ps4_sb && (g_ps4_sb != 0x90DB104D || pci_cfg_read32(0, 1, 0, 0) != 0x99231002 ||
+                              pci_cfg_read32(0, 0x14, 7, 0) != 0x90DE104D))
+            why = "this console model is not supported";
         else
-            kputs("warmboot: boot environment not supported or no reserved memory\n");
+            why = warmboot_prepare(g_bp, g_cmdline, rd, rd_size);
+        if (why)
+            kprintf("warmboot: not available: %s\n", why);
+        else
+            kputs("warmboot: staged boot environment\n");
     }
     stage_end("initramfs");
 
