@@ -162,7 +162,7 @@ typedef struct _PS4_GCN_SO_LAYOUT
 /* Private VS variant only: byte offset from the table pointer in s[0:1].
  * The draw must supply a raw writable, bounds-checked GFX7 V# here. */
 #define PS4_GCN_VS_SO_DESC_OFFSET 0xa0u
-#define PS4_GCN_VS_SO_SLOTS_DESC_OFFSET 0x80u
+#define PS4_GCN_VS_SO_SLOTS_DESC_OFFSET 0x250u
 
 /* Preserves declaration order within each slot; leaves Out unchanged on error. */
 int Ps4GcnBuildSoLayout(const PS4_GCN_SO_ENTRY *Entries, uint32_t Count, PS4_GCN_SO_LAYOUT *Out);
@@ -205,7 +205,7 @@ typedef struct _PS4_GCN_SO_DECL
     uint16_t FootprintDwords[PS4_GCN_SO_SLOTS];
     uint8_t SlotStreams[PS4_GCN_SO_SLOTS];
     uint16_t ComponentCount;
-    PS4_GCN_SO_COMPONENT Components[PS4_GCN_SO_STREAM_DWORDS];
+    PS4_GCN_SO_COMPONENT Components[PS4_GCN_SO_MAX_ENTRIES];
 } PS4_GCN_SO_DECL;
 
 /* Owns the normalized component list; no DDI declaration pointers survive.

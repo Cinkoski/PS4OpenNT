@@ -609,6 +609,7 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasPrivateDrawAuto;
     BOOL HasHardwareCompute;
     PS4_D3D11_SHADER *SoVariantVs;
+    UINT SoVariantSlots;
     PS4_D3D11_SHADER_VARIANT SoVariant;
     PS4_D3D11_RESOURCE *SoTargets[PS4_GCN_SO_SLOTS];
     UINT SoOffsetBytes[PS4_GCN_SO_SLOTS];

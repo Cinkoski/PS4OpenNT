@@ -1886,7 +1886,7 @@ Ps4GcnBuildSoDecl(const PS4_GCN_SO_ENTRY *Entries, uint32_t Count,
     uint8_t Seen[PS4_GCN_SO_SLOTS][MAX_IO_REGS] = {{0}};
     uint32_t i, slot;
 
-    if (!Out || !Entries || !Count || Count > PS4_GCN_SO_STREAM_DWORDS ||
+    if (!Out || !Entries || !Count || Count > PS4_GCN_SO_MAX_ENTRIES ||
         !StrideBytes || StrideCount > PS4_GCN_SO_SLOTS ||
         Ps4GcnBuildSoLayout(Entries, Count, &Layout) != 0)
         return -1;
@@ -1899,10 +1899,8 @@ Ps4GcnBuildSoDecl(const PS4_GCN_SO_ENTRY *Entries, uint32_t Count,
                 Stride < Layout.SlotDwords[slot] * 4u)
                 return -1;
         }
-        else if (Stride)
-            return -1;
-        if (Stride > UINT16_MAX)
-            return -1;
+        else
+            Stride = 0u; /* No component uses the slot, so nothing reads its stride. */
         Decl.StrideBytes[slot] = (uint16_t)Stride;
         Decl.FootprintDwords[slot] = Layout.SlotDwords[slot];
         Decl.SlotStreams[slot] = Layout.SlotStreams[slot];
