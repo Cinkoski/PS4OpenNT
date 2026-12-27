@@ -23,6 +23,7 @@ functions = ''.join(re.search(r'(?ms)^(?:NTSTATUS|BOOLEAN)\nNTAPI\n' + name + r'
                     for name in ('USBH_IsSuperSpeedHub', 'USBH_SyncDisablePort'))
 fixture = r'''
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #define IN
 #define NTAPI
