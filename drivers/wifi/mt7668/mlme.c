@@ -2225,6 +2225,13 @@ MtExecuteWorkItem(
                 Item->Result = NDIS_STATUS_DOT11_POWER_STATE_INVALID;
                 break;
             }
+            if (Adapter->ScanInProgress && Adapter->ScanForConnect)
+            {
+                /* The pending join consumes this scan's completion. Replacing the
+                 * scan would leave the OS request without a scan confirm. */
+                Item->Result = NDIS_STATUS_DOT11_MEDIA_IN_USE;
+                break;
+            }
             if (Adapter->ScanInProgress)
                 MtCancelScanCmd(Adapter);
             if (!NT_SUCCESS(MtStartScanCmd(Adapter,
