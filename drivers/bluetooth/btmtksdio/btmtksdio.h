@@ -21,6 +21,7 @@
 /* SDIO Function 2 constants */
 #define BTMTK_DEFAULT_FUNCTION          2
 #define BTMTK_SDIO_BLOCK_SIZE           256
+#define BTMTK_BLOCK_MODE_MAX_FAILURES 3
 #define BTMTK_SDIO_MAX_ADDRESS          0x1FFFF
 #define BTMTK_TX_BUFFER_SIZE            4096
 #define BTMTK_RX_BUFFER_SIZE            4096
@@ -225,6 +226,7 @@ typedef struct _BTMTK_FDO_EXT
     BOOLEAN InterruptRegistered;
     BOOLEAN DriverOwnAcquired;
     BOOLEAN ByteModeOnly;
+    UCHAR BlockModeFailures;
     UCHAR FunctionNumber;
     ULONG IoErrors;
 
