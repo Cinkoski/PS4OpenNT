@@ -25,7 +25,7 @@ typedef uint64_t ULONGLONG, UINT64;
 typedef unsigned int UINT, *PUINT, DXGI_FORMAT, D3D10DDIRESOURCE_TYPE;
 typedef UINT D3DKMT_HANDLE;
 typedef void VOID;
-typedef uint8_t UCHAR;
+typedef uint8_t UCHAR, BYTE;
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #define PS4_D3D11_SURFACE_ALIGN 256U
 #define PS4_D3D11_PS_CNTL_USE_DEFAULT 0x20UL
@@ -52,11 +52,14 @@ typedef uint8_t UCHAR;
 #define D3D10_DDI_USAGE_DEFAULT 0
 #define D3D10_DDI_BIND_STREAM_OUTPUT 0x10
 #define PS4_D3D11_MAX_RTVS PS4_3D_MAX_RTVS
+#define PS4_D3D11_MAX_ALLOCS_PER_CMD 64U
+#define PS4_D3D11_MAX_PATCHES_PER_CMD 64U
 #define PS4_D3D11_MAX_VBS PS4_3D_MAX_WDDM_VBS
 #define PS4_D3D11_MAX_UAVS PS4_3D_MAX_CS_UAVS
 #define OutputDebugStringA(s) ((void)(s))
 #include <ps4/ps4gfx7_bc.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d_ext.h>
 
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE;
 typedef struct { void *pDrvPrivate; } D3D10DDI_HRENDERTARGETVIEW,
@@ -89,10 +92,12 @@ typedef struct
 typedef struct { PS4_3D_SAMPLER_DESC Desc; } PS4_D3D11_SAMPLER_STATE;
 @draw_cb_type@
 @gs_bindings_type@
+@ext_srvs_type@
+typedef struct PS4_D3D11_QUERY PS4_D3D11_QUERY;
 typedef struct
 {
-    uint8_t SrvSlots[PS4_3D_MAX_PS_SRVS];
-    uint8_t TextureSrvDims[PS4_3D_MAX_PS_SRVS];
+    uint8_t SrvSlots[PS4_GCN_PHYSICAL_SRVS];
+    uint8_t TextureSrvDims[PS4_GCN_PHYSICAL_SRVS];
     uint8_t SamplerSlots[PS4_3D_MAX_PS_SAMPLERS];
     uint8_t CbSlots[PS4_3D_MAX_PS_CBS];
     BOOL Valid;
@@ -101,6 +106,9 @@ typedef struct
     UINT PsInputCntl[PS4_GCN_MAX_INTERP_PARAMS];
     UCHAR ParamRegMap[PS4_GCN_MAX_INTERP_PARAMS];
     PS4_GCN_PS_LANES PsLanes;
+    UINT hCodeAllocation, CodeSizeBytes, PgmRsrc1, PgmRsrc2, LdsBytes, ThreadGroupSize[3];
+    UINT UsedUavCounterMask, UsesVolumeMipLoads;
+    UINT64 LastQueuedBatch;
 } PS4_D3D11_SHADER_VARIANT;
 typedef struct
 {
@@ -113,7 +121,7 @@ typedef struct
     UINT SoRasterizedStream;
     const PS4_GCN_SO_ENTRY *SoEntries;
     UINT SoEntryCount;
-    PS4_D3D11_SHADER_VARIANT GsCopyVsVariant;
+    PS4_D3D11_SHADER_VARIANT GsCopyVsVariant, DefaultVariant;
     PS4_D3D11_SHADER_VARIANT Variants[4];
     UINT NextEvictSlot;
 } PS4_D3D11_SHADER;
@@ -140,7 +148,17 @@ typedef struct
     PS4_D3D11_DSV *Dsv;
     UINT NumRtvs;
     PS4_D3D11_SHADER *Vs, *Ps;
-    PS4_D3D11_SHADER *Gs;
+    PS4_D3D11_SHADER *Gs, *Cs;
+    PS4_D3D11_SRV *CsSrvs[PS4_GCN_LOGICAL_SRVS];
+    const PS4_D3D11_SAMPLER_STATE *CsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
+    PS4_D3D11_RESOURCE *CsConstantBuffers[PS4_GCN_LOGICAL_CBS];
+    UINT CsConstantFirst[PS4_GCN_LOGICAL_CBS], CsConstantCount[PS4_GCN_LOGICAL_CBS];
+    BOOL HasHardwareCompute, HasExperimentalSrvExt;
+    PS4_D3D11_QUERY *PredicationQuery;
+    struct { UINT ActiveQueries; } PipelineStats;
+    BYTE *pCommandBuffer;
+    UINT CommandOffset, Reserved, ReservedBindings;
+    UINT64 CurrentBatch, TotalCsInvocations;
     PS4_D3D11_ELEMENT_LAYOUT *InputLayout;
     PS4_D3D11_SHADER_VARIANT PsTemplate;
     UINT Compilations;
@@ -153,7 +171,7 @@ typedef struct
     HRESULT SoWriteError, Error;
     ULONG Cursor, AutoCount, AutoStep, AutoFirst;
     UINT CounterResets, CounterValue;
-    struct { UINT offset, handle, allocationOffset; } patches[PS4_3D_MAX_VS_SRVS + PS4_3D_MAX_PS_SRVS];
+    struct { UINT offset, handle, allocationOffset; } patches[512];
 } PS4_D3D11_DEVICE;
 
 static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr) { dev->Error = hr; }
@@ -412,6 +430,9 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4DrawMayBeElided@
 @Ps4SelectSoCommandVersion@
 @Ps4ResolveConstantBufferRange@
+@Ps4UsesExtSrvSlots@
+@Ps4IsExtSrvSlot@
+@Ps4MeasureExtSrvs@
 @Ps4VariantUsesDescriptors@
 @Ps4ResolveDrawCb@
 @Ps4PlanGsBindings@
@@ -419,6 +440,7 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4EmitDrawCb@
 @Ps4EmitDrawSrv@
 @Ps4EmitGsBindings@
+@Ps4EmitExtSrvs@
 
 static void ClearSlots(PS4_D3D11_SHADER_VARIANT *var)
 {
@@ -472,7 +494,7 @@ static void TestGeometryBindings(void)
     gs.SamplerSlots[0] = 0;
     gs.SamplerSlots[1] = 1;
 
-    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan));
     CHECK(plan.Map.Cbs[0] == 0 && plan.Map.Cbs[1] == PS4_3D_MAX_VS_CBS + 3 && plan.Map.Cbs[2] == 1 &&
           plan.Map.Cbs[3] == PS4_3D_GS_BINDING_UNUSED && plan.Map.Cbs[4] == PS4_3D_GS_BINDING_UNUSED);
     CHECK(plan.Map.Srvs[0] == 0 && plan.Map.Srvs[1] == 1 && plan.Map.Srvs[2] == PS4_3D_GS_BINDING_UNUSED);
@@ -488,20 +510,229 @@ static void TestGeometryBindings(void)
 
     /* A slot whose shader reads an unbound object must stay empty. */
     vs.CbSlots[1] = 1;
-    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan) && plan.Map.Cbs[2] == 2);
-    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, NULL, &plan) && plan.Map.Srvs[0] == 0 && plan.Srvs[0] == &views[0]);
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan) && plan.Map.Cbs[2] == 2);
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, NULL, FALSE, &plan) && plan.Map.Srvs[0] == 0 && plan.Srvs[0] == &views[0]);
     CHECK(Ps4GsSrvsFitSoRecord(&dev, &plan));
     views[1].Ps4Format = PS4_3D_FMT_BC1_UNORM;
     CHECK(!Ps4GsSrvsFitSoRecord(&dev, &plan));
 
     for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
         ps.SrvSlots[i] = 9;
-    CHECK(!Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+    /* No slot is left for t1, so a GS section carries it. */
+    CHECK(!plan.NeedsExt && Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan));
+    CHECK(plan.NeedsExt && plan.ExtBaseSlots == 2 && plan.Map.Srvs[0] == 0 &&
+          plan.Map.Srvs[1] == PS4_3D_GS_BINDING_UNUSED && !plan.Srvs[1]);
+    views[1].Ps4Format = 0;
+    CHECK(!Ps4GsSrvsFitSoRecord(&dev, &plan));
     dev.GsSrvs[1] = NULL;
-    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan) && plan.Map.Srvs[1] == PS4_3D_GS_BINDING_UNUSED);
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan) && plan.Map.Srvs[1] == PS4_3D_GS_BINDING_UNUSED);
     memset(vs.CbSlots, 1, sizeof(vs.CbSlots));
     memset(ps.CbSlots, 1, sizeof(ps.CbSlots));
-    CHECK(!Ps4PlanGsBindings(&dev, &gs, &vs, &ps, &plan));
+    CHECK(!Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan));
+}
+
+static BOOL Ps4EnsureCommandSpace(PS4_D3D11_DEVICE *dev, UINT bytes, UINT allocations, UINT patches)
+{
+    CHECK(allocations == patches);
+    dev->Reserved = bytes;
+    dev->ReservedBindings = patches;
+    return TRUE;
+}
+
+static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *dev)
+{
+    return dev->PredicationQuery;
+}
+
+static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *query, PS4_WDDM_3D_CMD *cmd, UINT cmdOff)
+{
+    CHECK(!query && cmd == (PS4_WDDM_3D_CMD *)(dev->pCommandBuffer + cmdOff));
+}
+
+static HRESULT Ps4RecordQuerySample(PS4_D3D11_DEVICE *dev, void *stream, PS4_WDDM_3D_CMD *cmd, UINT cmdOff, BOOL pixel)
+{
+    (void)dev; (void)stream; (void)cmd; (void)cmdOff; (void)pixel;
+    CHECK(!"no query is active");
+    return S_OK;
+}
+
+@Ps4InitCmdHeader@
+@Ps4EmitDispatch@
+
+/* Every patch of a section must land on the binding of its slot. */
+static void CheckExtRecord(const PS4_D3D11_DEVICE *dev, const PS4_WDDM_3D_CMD *cmd, UINT cmdOff, UINT firstPatch,
+                           const PS4_EXT_SRVS *stages, UINT stageCount, UINT bytes)
+{
+    const PS4_3D_EXT_SECTION *section = Ps4WddmFirstExtSection(cmd);
+    UINT patch = firstPatch, i, slot;
+
+    CHECK(cmd->Size == sizeof(*cmd) + bytes && Ps4WddmRecordSize(cmd, cmd->Size) == cmd->Size);
+    CHECK(Ps4WddmValidExtLayout(cmd));
+    for (i = 0; i < stageCount; ++i)
+    {
+        for (slot = 0; stages[i].Slots && slot < PS4_3D_SRV_SLOTS; ++slot)
+        {
+            const PS4_D3D11_SRV *view;
+            const PS4_3D_SRV_BINDING *binding;
+
+            if (section && section->Stage == stages[i].Stage && section->FirstSlot + section->Count == slot)
+                section = Ps4WddmNextExtSection(cmd, section);
+            if (!Ps4IsExtSrvSlot(&stages[i], slot))
+            {
+                CHECK(!section || section->Stage != stages[i].Stage || section->FirstSlot > slot);
+                continue;
+            }
+            CHECK(section && section->Stage == stages[i].Stage && section->FirstSlot <= slot);
+            binding = &Ps4WddmExtSrvs(section)[slot - section->FirstSlot];
+            CHECK(!binding->Address);
+            view = stages[i].Views[stages[i].Slots[slot]];
+            if (!view)
+            {
+                CHECK(!binding->Format && !binding->Width && !binding->ByteSize);
+                continue;
+            }
+            CHECK(binding->ByteSize == 256 && dev->patches[patch].handle == view->Resource->hAllocation &&
+                  dev->patches[patch].allocationOffset == view->Subresource &&
+                  Ps4WddmExtSrvPatchTarget(cmd, dev->patches[patch].offset - cmdOff) == binding);
+            ++patch;
+        }
+        if (section && section->Stage == stages[i].Stage)
+            section = Ps4WddmNextExtSection(cmd, section);
+    }
+    CHECK(!section && patch == dev->Count);
+}
+
+static void TestSrvSections(void)
+{
+    static PS4_D3D11_DEVICE dev;
+    static uint64_t buffer[(2 * sizeof(PS4_WDDM_3D_CMD) + 400 * 80) / 8];
+    static PS4_D3D11_RESOURCE resources[PS4_GCN_LOGICAL_SRVS];
+    static PS4_D3D11_SRV views[PS4_GCN_LOGICAL_SRVS];
+    PS4_D3D11_SHADER_VARIANT vs = {0}, ps = {0}, gs = {0};
+    PS4_GS_DRAW_BINDINGS plan;
+    const UINT cmdOff = sizeof(PS4_WDDM_3D_CMD);
+    PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)((BYTE *)buffer + cmdOff);
+    PS4_EXT_SRVS stages[3] = {
+        {PS4_3D_EXT_STAGE_VS, 0xFFFFU, vs.SrvSlots, dev.VsSrvs},
+        {PS4_3D_EXT_STAGE_PS, 0, ps.SrvSlots, dev.PsSrvs},
+        {PS4_3D_EXT_STAGE_GS, 0, gs.SrvSlots, dev.GsSrvs}};
+    UINT i, bytes, bindings;
+
+    ClearSlots(&vs);
+    ClearSlots(&ps);
+    ClearSlots(&gs);
+    for (i = 0; i < PS4_GCN_LOGICAL_SRVS; ++i)
+    {
+        resources[i].hAllocation = i + 1;
+        views[i] = (PS4_D3D11_SRV){.Resource = &resources[i], .ArraySize = 1, .MipLevels = 1,
+                                   .Subresource = 256 * i};
+        dev.VsSrvs[i] = dev.PsSrvs[i] = dev.GsSrvs[i] = &views[i];
+    }
+
+    /* Slots 0..15 of the PS stay in the base record. */
+    ps.SrvSlots[0] = 3;
+    ps.SrvSlots[15] = 90;
+    CHECK(!Ps4UsesExtSrvSlots(ps.SrvSlots));
+    CHECK(Ps4MeasureExtSrvs(&stages[1], 1, &bytes, &bindings) && bytes == 0 && bindings == 0);
+
+    /* Runs: VS 0, 14..17, 127; PS 16, 127; GS 2, 40 with an unbound view inside a run. */
+    vs.SrvSlots[0] = 5;
+    vs.SrvSlots[14] = 1;
+    vs.SrvSlots[15] = 2;
+    vs.SrvSlots[16] = 100;
+    vs.SrvSlots[17] = 4;
+    vs.SrvSlots[127] = 127;
+    ps.SrvSlots[16] = 91;
+    ps.SrvSlots[127] = 0;
+    gs.SrvSlots[1] = 8;
+    gs.SrvSlots[2] = 7;
+    gs.SrvSlots[40] = 6;
+    stages[2].BaseSlots = 1U << 2;
+    dev.VsSrvs[2] = NULL;
+    views[91].Ps4Format = PS4_3D_FMT_BC1_UNORM;
+    CHECK(Ps4UsesExtSrvSlots(ps.SrvSlots) && Ps4UsesExtSrvSlots(gs.SrvSlots));
+    CHECK(Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings) && bindings == 10 &&
+          bytes == sizeof(PS4_3D_EXT_HEADER) + 7 * sizeof(PS4_3D_EXT_SECTION) + 10 * sizeof(PS4_3D_SRV_BINDING));
+    Ps4InitCmdHeader(cmd, PS4_3D_OP_DRAW);
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    cmd->PointGs.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
+    memset(&cmd->GsBindings, PS4_3D_GS_BINDING_UNUSED, offsetof(PS4_3D_GS_BINDING_MAP, Reserved));
+    cmd->GsBindings.Srvs[1] = 1;
+    memset(cmd + 1, 0xA5, bytes);
+    Ps4EmitExtSrvs(&dev, cmd, cmdOff, stages, 3);
+    CHECK((cmd->Version & PS4_WDDM_3D_CMD_VERSION_BC_1D) && dev.Count == 9);
+    CheckExtRecord(&dev, cmd, cmdOff, 0, stages, 3, bytes);
+
+    /* A volume needs the mip tables of a base slot. */
+    views[91].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    CHECK(!Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings));
+    views[91].Dimension = 0;
+
+    /* The GS cannot share the slots of a VS with a private table. */
+    ClearSlots(&vs);
+    ClearSlots(&ps);
+    ClearSlots(&gs);
+    vs.SrvSlots[3] = gs.SrvSlots[0] = 9;
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan) && plan.Map.Srvs[0] == 3 && !plan.NeedsExt);
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, TRUE, &plan) && plan.Map.Srvs[0] == 0 &&
+          plan.Srvs[0] == &views[9] && !plan.NeedsExt);
+    gs.SrvSlots[16] = 10;
+    CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, &ps, FALSE, &plan) && plan.NeedsExt && !plan.ExtBaseSlots);
+    CHECK(!Ps4GsSrvsFitSoRecord(&dev, &plan));
+
+    /* The largest draw fits a WDDM command buffer and the lists of the KMD. */
+    for (i = 0; i < PS4_3D_SRV_SLOTS; ++i)
+        vs.SrvSlots[i] = ps.SrvSlots[i] = gs.SrvSlots[i] = i;
+    dev.VsSrvs[2] = &views[2];
+    stages[2].BaseSlots = 0xFFFFU;
+    dev.Count = 0;
+    CHECK(Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings) &&
+          bindings == 2 * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS && sizeof(*cmd) + bytes < 32768);
+    Ps4InitCmdHeader(cmd, PS4_3D_OP_DRAW);
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
+    cmd->PointGs.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
+    Ps4EmitExtSrvs(&dev, cmd, cmdOff, stages, 3);
+    CheckExtRecord(&dev, cmd, cmdOff, 0, stages, 3, bytes);
+}
+
+static void TestDispatchSrvs(void)
+{
+    static PS4_D3D11_DEVICE dev;
+    static uint64_t buffer[2 * (sizeof(PS4_WDDM_3D_CMD) + 200 * sizeof(PS4_3D_SRV_BINDING)) / 8];
+    static PS4_D3D11_SHADER cs;
+    static PS4_D3D11_RESOURCE resource;
+    PS4_D3D11_SHADER_VARIANT *var = &cs.DefaultVariant;
+    PS4_D3D11_SRV view = {.Resource = &resource, .ArraySize = 1, .MipLevels = 1, .Subresource = 512};
+    PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)buffer;
+    const PS4_EXT_SRVS stage = {PS4_3D_EXT_STAGE_CS, 0, var->SrvSlots, dev.CsSrvs};
+    UINT bindings;
+
+    resource.hAllocation = 7;
+    ClearSlots(var);
+    var->Valid = TRUE;
+    var->hCodeAllocation = 9;
+    var->SrvSlots[0] = 20;
+    cs.IsSupportedStage = TRUE;
+    dev.Cs = &cs;
+    dev.HasHardwareCompute = TRUE;
+    dev.pCommandBuffer = (BYTE *)buffer;
+    dev.CsSrvs[20] = dev.CsSrvs[0] = &view;
+    Ps4EmitDispatch(&dev, FALSE, 1, 1, 1, NULL, 0);
+    CHECK(dev.Error == S_OK && dev.CommandOffset == sizeof(*cmd) && dev.Reserved == sizeof(*cmd) &&
+          cmd->Size == sizeof(*cmd) && dev.Count == 2 && cmd->PsSrvs[0].Width == 1);
+    bindings = dev.ReservedBindings;
+
+    /* Slot 16 needs the extension, which the KMD must have advertised. */
+    var->SrvSlots[16] = 0;
+    Ps4EmitDispatch(&dev, FALSE, 1, 1, 1, NULL, 0);
+    CHECK(dev.Error == E_NOTIMPL && dev.CommandOffset == sizeof(*cmd) && dev.Count == 2);
+    dev.Error = S_OK;
+    dev.HasExperimentalSrvExt = TRUE;
+    ++cmd;
+    Ps4EmitDispatch(&dev, FALSE, 1, 1, 1, NULL, 0);
+    CHECK(dev.Error == S_OK && dev.CommandOffset == sizeof(*cmd) + cmd->Size &&
+          dev.Reserved == cmd->Size && dev.ReservedBindings == bindings + 1 && dev.Count == 5);
+    CheckExtRecord(&dev, cmd, sizeof(*cmd), 4, &stage, 1, cmd->Size - sizeof(*cmd));
 }
 
 static void TestSoCommandLayout(void)
@@ -637,6 +868,8 @@ int main(void)
     TestVertexSlot31();
     TestSoCommandLayout();
     TestGeometryBindings();
+    TestSrvSections();
+    TestDispatchSrvs();
     CHECK(Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, FALSE));
     CHECK(!Ps4DrawMayBeElided(TRUE, FALSE, FALSE, FALSE, TRUE));
     CHECK(!Ps4DrawMayBeElided(TRUE, TRUE, FALSE, FALSE, FALSE));
