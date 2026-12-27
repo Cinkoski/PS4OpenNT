@@ -51,7 +51,9 @@ if run.count(detach_call) == 1 and run.count(program_call) == 1:
           'a run is not programmed when the boot screen could not leave')
 
 redirect = extract(inbv, r'NTSTATUS\nNTAPI', 'InbvSetVirtualFrameBuffer')
-check(re.search(r'InbvAcquireLock\(\);\s*Status = VidSetVirtualFrameBuffer\(Buffer\);\s*InbvReleaseLock\(\);', redirect) is not None,
+locked = re.search(r'(?s)InbvAcquireLock\(\);(.*?)InbvReleaseLock\(\);', redirect)
+check(redirect.count('VidSetVirtualFrameBuffer(') == 1 and locked is not None and
+      'Status = VidSetVirtualFrameBuffer(' in locked.group(1),
       'the redirect is made under the lock drawing holds')
 
 fixture = r'''
