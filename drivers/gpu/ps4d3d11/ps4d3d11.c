@@ -9482,8 +9482,6 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
         if (!So->SoStrideBytes[i] || !Target)
             continue;
-        if (Dev->SoOffsetBytes[i] != UINT_MAX)
-            Target->SoBaseBytes = Dev->SoOffsetBytes[i];
         Target->SoStrideBytes = So->SoStrideBytes[i];
         Dev->SoOffsetBytes[i] = UINT_MAX;
     }
@@ -10260,7 +10258,11 @@ Ps4EmitDraw(
         }
     }
     QueryPatch = TakeOcclusion + TakePipelineStats + (Predicate != NULL);
-    if (DrawAuto && (TessTri || PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
+    /* The vertex count comes from slot 0, which must not have been folded. */
+    if (DrawAuto && (Streams[0].Resource != Dev->DrawAutoSource ||
+                     Streams[0].Offset != Dev->VertexOffsets[0] ||
+                     Streams[0].Stride != Dev->VertexStrides[0] ||
+                     TessTri || PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
                      UsesVolumeMipLoads || Indexed || IsIndirect || TakeOcclusion))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -10455,8 +10457,8 @@ Ps4EmitDraw(
     if (DrawAuto)
     {
         Cmd->DrawAuto.CursorAddress = 0ULL;
-        Cmd->DrawAuto.OffsetBytes = Dev->DrawAutoSource->SoBaseBytes;
-        Cmd->DrawAuto.StrideBytes = Dev->DrawAutoSource->SoStrideBytes;
+        Cmd->DrawAuto.OffsetBytes = Streams[0].Offset;
+        Cmd->DrawAuto.StrideBytes = Streams[0].Stride;
         Cmd->DrawAuto.BufferBytes = Dev->DrawAutoSource->ByteSize;
         Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET,
                         Dev->DrawAutoSource->hSoCursor, 0, FALSE);
@@ -10664,8 +10666,6 @@ Ps4EmitDraw(
             for (UINT e = 0; e < So->SoEntryCount; ++e)
                 if (So->SoEntries[e].OutputSlot == i)
                     Cmd->GsSo.Streams[i] = So->SoEntries[e].Stream;
-            if (Dev->SoOffsetBytes[i] != UINT_MAX)
-                Target->SoBaseBytes = Dev->SoOffsetBytes[i];
             Target->SoStrideBytes = So->SoStrideBytes[i];
             Dev->SoOffsetBytes[i] = UINT_MAX;
         }
@@ -10875,7 +10875,6 @@ Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
 {
     PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
     PS4_D3D11_RESOURCE *Buffer;
-    ULONG Count;
 
     if (!Dev)
         return;
@@ -10890,27 +10889,20 @@ Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
         return;
     }
     Buffer = Dev->VertexBuffers[0];
-    {
-        BOOL HasSoTarget = FALSE;
-        for (Count = 0; Count < PS4_GCN_SO_SLOTS; ++Count)
-            HasSoTarget |= Dev->SoTargets[Count] != NULL;
-        if (HasSoTarget)
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
-            return;
-        }
-    }
-    if (Dev->Gs || !Buffer || !Buffer->hSoCursor || !Buffer->SoStrideBytes ||
-        (Buffer->SoBaseBytes & 3U) || Buffer->SoBaseBytes % Buffer->SoStrideBytes ||
-        Dev->VertexOffsets[0] || Dev->VertexStrides[0] != Buffer->SoStrideBytes ||
-        Buffer->IsMapped)
+    if (!Buffer)
+        return;
+    if (Dev->Gs || Dev->VertexStrides[0] == 0 || (Dev->VertexStrides[0] & 3U) ||
+        Dev->VertexStrides[0] > PS4_3D_DRAW_AUTO_MAX_STRIDE ||
+        (Dev->VertexOffsets[0] & 3U) || Buffer->IsMapped)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
+    /* The filled size of a buffer that no stream output has written is zero. */
+    if (!Buffer->hSoCursor || !Buffer->SoStrideBytes || Dev->VertexOffsets[0] >= Buffer->ByteSize)
+        return;
     Dev->DrawAutoSource = Buffer;
-    Ps4EmitDraw(Dev, FALSE, 1, 1,
-                Buffer->SoBaseBytes / Buffer->SoStrideBytes, 0, 0, NULL, 0);
+    Ps4EmitDraw(Dev, FALSE, 1, 1, 0, 0, 0, NULL, 0);
     Dev->DrawAutoSource = NULL;
 }
 
@@ -14535,11 +14527,9 @@ Ps4CreateDevice(
                     Dev->HasPrivateSoSlots && Dev->HasPrivateGeometryGs &&
                     GetEnvironmentVariableW(L"PS4_D3D11_GS_SO", Enable, ARRAYSIZE(Enable)) ==
                         1U && Enable[0] == L'1';
-                Dev->HasPrivateDrawAuto =
-                    Dev->HasPrivateSo &&
-                    GetEnvironmentVariableW(L"PS4_D3D11_DRAW_AUTO", Enable, ARRAYSIZE(Enable)) ==
-                        1U && Enable[0] == L'1';
             }
+            Dev->HasPrivateDrawAuto = Dev->HasPrivateSo &&
+                (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DRAW_AUTO) != 0;
             Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
             if (!IsD3D10 && (Info.Header.Reserved & MsaaCaps) == MsaaCaps)
             {
