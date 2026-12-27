@@ -221,6 +221,21 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
 	grep -aq 'TSC: .* (previous boot)' $(B)/warmboot-test.log
 
+$(B)/warmboot-corrupt.efi: $(TESTS)/warmboot.c | $(B)/obj
+	$(EFI_APP) -DCORRUPT -o $@ $<
+
+$(B)/warmboot-corrupt.cpio: $(B)/warmboot-corrupt.efi
+	install -D -m644 $< $(B)/warmboot-corrupt-root/EFI/BOOT/BOOTX64.EFI
+	($(call mkcpio,$(B)/warmboot-corrupt-root)) > $@
+
+# A damaged staged environment must reset the console instead of booting.
+.PHONY: test-warmboot-corrupt
+test-warmboot-corrupt: stub harness $(B)/warmboot-corrupt.cpio
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-corrupt.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 20 -l ../$(B)/warmboot-corrupt.log \
+		-e 'warmboot: damaged boot environment; resetting the console' \
+		-f 'warmboot test: failed|PANIC' -- -smp 4
+
 # The next warm entry stops scanning when the disks of the previous boot are back.
 .PHONY: test-warmboot-usb
 test-warmboot-usb: stub harness $(B)/warmboot-test.cpio
