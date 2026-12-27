@@ -1722,9 +1722,10 @@ PortEnumerationFailure:
             goto EnumRestart;
         }
 
+        /* A failed hub drops the devices on its other ports, so one bad port must not fail the hub. */
         if (NT_ERROR(USBH_SyncDisablePort(HubExtension, Port)))
         {
-            HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
+            DPRINT1("USBH_EnumerateHubPorts: could not disable port %u\n", Port);
         }
 
         if (PortData->DeviceObject)
