@@ -176,6 +176,11 @@ SdBusSdioCmd52(
         return STATUS_INVALID_PARAMETER;
     }
 
+    if (Write && Function == 0)
+    {
+        SdBusForgetSdioBlockLengths(FdoExtension);
+    }
+
     Argument = SdBusSdioBuildCmd52Argument(Function, Write, RawMode,
                                            Address, DataIn);
 
@@ -627,6 +632,11 @@ SdBusSdioCmd53(
     CmdDesc.TransferType = (BlockMode && ActualCount > 1) ?
         SDTT_MULTI_BLOCK_NO_CMD12 : SDTT_SINGLE_BLOCK;
     CmdDesc.ResponseType = SDRT_5;
+
+    if (Write && Function == 0)
+    {
+        SdBusForgetSdioBlockLengths(FdoExtension);
+    }
 
     Argument = SdBusSdioBuildCmd53Argument(Function, Write, BlockMode,
                                             Increment, Address, Count);

@@ -2397,6 +2397,13 @@ SdBusReadSdioBlockLength(
     }
 
     FdoExtension = PdoExtension->FdoExtension;
+    if (Function < RTL_NUMBER_OF(FdoExtension->SdioBlockLength) &&
+        FdoExtension->SdioBlockLength[Function] != 0)
+    {
+        *BlockLength = FdoExtension->SdioBlockLength[Function];
+        return STATUS_SUCCESS;
+    }
+
     Register = SDIO_FBR_BASE(Function) + SDIO_FBR_BLOCK_SIZE;
 
     Status = SdBusSdioCmd52(FdoExtension, 0, FALSE, FALSE,
@@ -2414,6 +2421,10 @@ SdBusReadSdioBlockLength(
     }
 
     *BlockLength = (USHORT)(((USHORT)High << 8) | Low);
+    if (Function < RTL_NUMBER_OF(FdoExtension->SdioBlockLength))
+    {
+        FdoExtension->SdioBlockLength[Function] = *BlockLength;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2808,6 +2819,9 @@ SdBusAbortSdioTransfer(
 {
     NTSTATUS Status;
 
+    /* The card may have been reset and lost its block size. */
+    SdBusForgetSdioBlockLengths(FdoExtension);
+
     (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     if (Function != 0)
     {
@@ -2862,6 +2876,11 @@ SdBusPrepareSdioDeviceCommand(
                  (IoArgument.u.bits.WriteToDevice ? SDTD_WRITE : SDTD_READ)))
         {
             return STATUS_INVALID_PARAMETER;
+        }
+
+        if (IoArgument.u.bits.WriteToDevice && IoArgument.u.bits.Function == 0)
+        {
+            SdBusForgetSdioBlockLengths(PdoExtension->FdoExtension);
         }
 
         *BlockSize = 0;
@@ -2940,6 +2959,11 @@ SdBusPrepareSdioDeviceCommand(
             ActualCount = DataLength;
             *BlockSize = DataLength;
             EffectiveCmdDesc->TransferType = SDTT_SINGLE_BLOCK;
+        }
+
+        if (IoArgument.u.bits.WriteToDevice && IoArgument.u.bits.Function == 0)
+        {
+            SdBusForgetSdioBlockLengths(PdoExtension->FdoExtension);
         }
 
         /* The WDK contract says Count is ignored; Length is authoritative. */

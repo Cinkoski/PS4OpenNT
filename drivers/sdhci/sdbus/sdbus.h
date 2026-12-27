@@ -141,6 +141,11 @@ typedef struct _FDO_EXTENSION {
     USHORT SpecVersion;
     UCHAR CurrentBusWidth;
     BOOLEAN HostHighSpeed;
+
+    /* FBR block sizes by function, 0 = unknown. Guarded by CommandMutex and
+     * dropped by every write to function 0 and every failed CMD53. */
+    USHORT SdioBlockLength[8];
+
     BOOLEAN EmmcPartitionConfigValid;
     UCHAR EmmcPartitionConfig;
 
@@ -1005,6 +1010,14 @@ SdBusUpdateInterruptSignalEnableSynchronized(
     Update->Value &= ~Update->ClearMask;
     SdBusWriteReg32(Update->FdoExtension, SDHCI_INT_SIGNAL_ENABLE, Update->Value);
     return TRUE;
+}
+
+static __inline VOID
+SdBusForgetSdioBlockLengths(
+    _Inout_ PFDO_EXTENSION FdoExtension)
+{
+    RtlZeroMemory(FdoExtension->SdioBlockLength,
+                  sizeof(FdoExtension->SdioBlockLength));
 }
 
 static __inline ULONG
