@@ -428,6 +428,8 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   Dst;
     ULONGLONG   Predicate;
     ULONGLONG   ProbeDrawAutoCounter; /* Private boot probe; never set by WDDM. */
+    ULONG       ProbeDrawAutoOffset;
+    ULONG       ProbeDrawAutoStride;
     ULONGLONG   DrawAutoCursor;
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri; /* Never set by WDDM. */
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced; /* Never set by WDDM. */

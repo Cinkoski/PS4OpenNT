@@ -1110,12 +1110,16 @@ typedef struct _PS4_3D_GS_SO_DRAW
     ULONG Reserved;
 } PS4_3D_GS_SO_DRAW;
 
+/* VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE has 9 bits and strides are DWORD-aligned. */
+#define PS4_3D_DRAW_AUTO_MAX_STRIDE 508UL
+
+/* Vertices start at OffsetBytes, where vertex buffer 0 is bound, and end at the cursor. */
 typedef struct _PS4_3D_DRAW_AUTO_DRAW
 {
     ULONGLONG CursorAddress;
     ULONG OffsetBytes;
     ULONG StrideBytes;
-    ULONG BufferBytes;
+    ULONG BufferBytes; /* Of the whole buffer, including the bytes before OffsetBytes. */
     ULONG Reserved;
 } PS4_3D_DRAW_AUTO_DRAW;
 
@@ -1801,16 +1805,16 @@ Ps4WddmValidDrawAutoShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
            Cmd->Vbs[0].ByteSize != 0UL &&
            Cmd->Vbs[0].Stride == Cmd->DrawAuto.StrideBytes &&
            Cmd->VertexOrIndexCount == 0UL && Cmd->InstanceCount == 1UL &&
+           Cmd->StartVertexOrIndex == 0UL &&
            Cmd->StartInstanceLocation == 0UL && Cmd->BaseVertexLocation == 0 &&
            (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT)) == 0UL &&
            (!CheckAddresses || Cmd->DrawAuto.CursorAddress != 0ULL) &&
-           Cmd->DrawAuto.BufferBytes == Cmd->Vbs[0].ByteSize &&
            Cmd->DrawAuto.StrideBytes != 0UL &&
            (Cmd->DrawAuto.StrideBytes & 3UL) == 0UL &&
-           Cmd->DrawAuto.StrideBytes <= 2048UL &&
+           Cmd->DrawAuto.StrideBytes <= PS4_3D_DRAW_AUTO_MAX_STRIDE &&
            (Cmd->DrawAuto.OffsetBytes & 3UL) == 0UL &&
-           Cmd->DrawAuto.OffsetBytes <= Cmd->DrawAuto.BufferBytes &&
-           Cmd->DrawAuto.OffsetBytes % Cmd->DrawAuto.StrideBytes == 0UL &&
+           Cmd->DrawAuto.OffsetBytes < Cmd->DrawAuto.BufferBytes &&
+           Cmd->DrawAuto.BufferBytes - Cmd->DrawAuto.OffsetBytes == Cmd->Vbs[0].ByteSize &&
            Cmd->DrawAuto.Reserved == 0UL;
 }
 
