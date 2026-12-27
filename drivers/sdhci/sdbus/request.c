@@ -2863,13 +2863,21 @@ SdBusPrepareSdioDeviceCommand(
 
         if (IoArgument.u.bits.BlockMode)
         {
-            Status = SdBusReadSdioBlockLength(
-                PdoExtension,
-                (UCHAR)IoArgument.u.bits.Function,
-                &FunctionBlockLength);
-            if (!NT_SUCCESS(Status))
+            FunctionBlockLength = PdoExtension->FdoExtension->
+                SdioBlockLength[IoArgument.u.bits.Function];
+            if (FunctionBlockLength == 0)
             {
-                return Status;
+                Status = SdBusReadSdioBlockLength(
+                    PdoExtension,
+                    (UCHAR)IoArgument.u.bits.Function,
+                    &FunctionBlockLength);
+                if (!NT_SUCCESS(Status))
+                {
+                    return Status;
+                }
+                PdoExtension->FdoExtension->
+                    SdioBlockLength[IoArgument.u.bits.Function] =
+                        FunctionBlockLength;
             }
 
             MaxBlockLength = SDHCI_MAX_BLOCK_LENGTH(
@@ -3072,6 +3080,24 @@ SdBusHandleDeviceCommand(
     HasData = (DataLength > 0 && Mdl != NULL &&
                CmdDesc->TransferType != SDTT_CMD_ONLY);
     MaxRetries = HasData ? SD_MAX_RETRIES : 0;
+
+    if (CmdDesc->CmdClass == SDCC_STANDARD &&
+        (CmdDesc->Cmd == SDCMD_IO_RW_DIRECT ||
+         CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED))
+    {
+        SD_RW_EXTENDED_ARGUMENT IoArgument;
+
+        /* Function and WriteToDevice share their position in CMD52 and CMD53 */
+        IoArgument.u.AsULONG = Argument;
+        if (IoArgument.u.bits.WriteToDevice && IoArgument.u.bits.Function == 0)
+        {
+            SdBusInvalidateSdioBlockLengths(FdoExtension);
+        }
+    }
+    else if (CmdDesc->Cmd == SDCMD_GO_IDLE_STATE)
+    {
+        SdBusInvalidateSdioBlockLengths(FdoExtension);
+    }
 
     for (Retry = 0; ; Retry++)
     {
