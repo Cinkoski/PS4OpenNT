@@ -19,7 +19,7 @@ sudo ./tools/ps4nt.py deploy-system --image out/images/LiberNT-ps4.img --disk /d
 
 Drivers are named by package or by component from `package/components.json`.
 The build needs the RosBE Clang toolchain (`LIBERNT_CLANG_ROOT`), and an IMG
-also needs `ld.lld`, `llvm-objcopy`, `cpio`, `wimlib-imagex` and `hivexsh`.
+also needs `ld.lld` and `llvm-objcopy`.
 Under `sudo`, builds still run as the user who called it.
 
 ## Building

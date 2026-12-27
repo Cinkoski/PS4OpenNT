@@ -57,7 +57,7 @@ needs one boot.
 
 ## Warmboot gate
 
-`build-usbimg.sh` adds the stub's `warmboot` command-line option unless it is
+`ps4image.py` adds the stub's `warmboot` command-line option unless it is
 already present. Without that option the EFI stub does not publish
 `LiberNTWarmBoot`, and `ps4ctl warmboot status` reports error 203 after a valid
 boot. A newly staged bootargs change is consumed only by the next boot.

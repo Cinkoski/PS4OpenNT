@@ -63,9 +63,9 @@ jobs:
           # The mirrors fail for a minute now and then.
           for attempt in 1 2 3 4; do
             if sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-                bison ccache clang cmake cpio flex glslang-tools libhivex-bin lld llvm \
+                bison ccache clang cmake flex glslang-tools lld llvm \
                 ninja-build python3-mako python3-packaging python3-yaml \
-                wimtools xz-utils; then
+                xz-utils; then
               exit 0
             fi
             sleep $((30 * attempt))

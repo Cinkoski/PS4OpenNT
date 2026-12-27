@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,13 +22,18 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def load_tool(name: str):
+    spec = importlib.util.spec_from_file_location(
+        name.replace("-", "_"), ROOT / f"tools/{name}.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_prepare_rerun(root: Path) -> None:
     """A second SDK preparation must accept the existing work directory."""
-    spec = importlib.util.spec_from_file_location(
-        "prepare_libernt_sdk", ROOT / "tools/prepare-libernt-sdk.py"
-    )
-    prepare = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(prepare)
+    prepare = load_tool("prepare-libernt-sdk")
 
     upstream = root / "upstream"
     upstream.mkdir(parents=True)
@@ -68,9 +74,63 @@ def check_prepare_rerun(root: Path) -> None:
         assert prepare.main() == 0
 
 
+def check_residual_refresh(root: Path) -> None:
+    """A refresh must rewrite only the files whose residual input changed."""
+    residual = load_tool("prepare-libernt-residual")
+    upstream = root / "upstream"
+    upstream.mkdir(parents=True)
+    (upstream / "kept.c").write_bytes(b"kept\n")
+    (upstream / "patched.c").write_bytes(b"old\n")
+    git = ["git", "-C", str(upstream)]
+    identity = ["-c", "user.name=test", "-c", "user.email=test@invalid"]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run(
+        [*git, *identity, "commit", "--quiet", "-m", "fixture"], check=True
+    )
+
+    integration = root / "integration"
+    (integration / "patches").mkdir(parents=True)
+    (integration / "patches/001-fixture.patch").write_bytes(
+        b"--- a/patched.c\n+++ b/patched.c\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    (integration / "residual-source-map.tsv").write_bytes(b"shared\tsdk/ps4\n")
+    shared = root / "shared"
+    shared.mkdir()
+    (shared / "one.h").write_bytes(b"one\n")
+    (shared / "two.h").write_bytes(b"two\n")
+    residual.ROOT = root
+    residual.INTEGRATION = integration
+    residual.SOURCE_MAP = integration / "residual-source-map.tsv"
+    residual.PIN = subprocess.check_output(
+        [*git, "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    tree = residual.prepare_residual_tree(root / "work", str(upstream))
+    assert (tree / "patched.c").read_bytes() == b"new\n"
+    assert (tree / "sdk/ps4/one.h").read_bytes() == b"one\n"
+
+    (tree / "output.o").write_bytes(b"built")
+    for path in tree.rglob("*.[cho]"):
+        os.utime(path, (1, 1))
+    (shared / "one.h").write_bytes(b"changed\n")
+    (shared / "two.h").unlink()
+    residual.prepare_residual_tree(root / "work", str(upstream))
+    assert (tree / "sdk/ps4/one.h").read_bytes() == b"changed\n"
+    assert (tree / "sdk/ps4/one.h").stat().st_mtime > 1
+    assert not (tree / "sdk/ps4/two.h").exists()
+    for name in ("kept.c", "patched.c", "output.o"):
+        assert (tree / name).stat().st_mtime == 1, name
+    assert not tree.with_name("LiberNT.new").exists()
+
+    # Nothing changed, so the source is not needed.
+    residual.prepare_residual_tree(root / "work", str(root / "missing"))
+
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     check_prepare_rerun(root / "prepare")
+    check_residual_refresh(root / "residual")
     components = root / "components"
     output = root / "package"
     artifact = components / "fixture-amd64" / "fixture.sys"
@@ -182,8 +242,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert "empty=" in filelist_text
 
 build_script = (ROOT / "tools/build-libernt-ps4.sh").read_text(encoding="utf-8")
-assert "out/libernt-$PIN" in build_script
-assert "residual/LiberNT" in build_script
+assert "tools/prepare-libernt-residual.py" in build_script
+
+residual_script = (
+    ROOT / "tools/prepare-libernt-residual.py"
+).read_text(encoding="utf-8")
+assert "out/libernt-{PIN}" in residual_script
+assert "residual/LiberNT" in residual_script
 
 component_script = (
     ROOT / "tools/build-ps4-components.py"
@@ -198,12 +263,7 @@ assert "out/libernt-{PIN}" in prepare_script
 ram_script = (
     ROOT / "boot/uefi/bundle/build-ramimg.sh"
 ).read_text(encoding="utf-8")
-usb_script = (
-    ROOT / "boot/uefi/bundle/build-usbimg.sh"
-).read_text(encoding="utf-8")
 assert "stage-wim-overlay.sh" in ram_script
-assert "stage-wim-overlay.sh" in usb_script
 assert "wimlib-imagex extract" not in ram_script
-assert "wimlib-imagex extract" not in usb_script
 
 print("PASS: build caches and staged package/media helpers are incremental")
