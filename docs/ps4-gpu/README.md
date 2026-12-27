@@ -3,7 +3,7 @@
 The scope is DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL through 3.3,
 and hardware video decoding within the documented capabilities of each
 PS4 model. There is no hardware video encoder; see [vce.md](vce.md).
-Physical results must be distinguished from the source plan: the current
+Completed increments of some tracks are under [`history/`](history/). Physical results must be distinguished from the source plan: the current
 PS4 Slim 9923 record dated 2026-12-18 is in
 [`docs/testing/validation-log.md`](../testing/validation-log.md). It does not cover PS4 Pro 9924 or the retired
 video/VRAM branches.
