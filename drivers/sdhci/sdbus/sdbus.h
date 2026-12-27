@@ -631,6 +631,11 @@ SdBusCardDetectDpc(
  * @return STATUS_SUCCESS on success, or an NTSTATUS error code.
  */
 NTSTATUS
+SdBusExecuteRequest(
+    _In_ PPDO_EXTENSION PdoExtension,
+    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
+
+NTSTATUS
 SdBusHandleRequest(
     _In_ PPDO_EXTENSION PdoExtension,
     _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
