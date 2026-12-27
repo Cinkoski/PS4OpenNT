@@ -2,6 +2,7 @@
 
 `tools/ps4nt.py` builds drivers and complete LiberNT systems and puts them on a
 disk. It drives the existing tools and needs only Python's standard library.
+It runs on Linux; on Windows it can [write a ready image](#deploying-on-windows).
 Every subcommand except `list` accepts `--dry-run`.
 
 ```sh
@@ -91,3 +92,27 @@ copy it to `~/.ssh/ps4-libernt/` so that SSH accepts the new host key.
 sudo ./tools/ps4nt.py deploy-system --image <image> \
   --disk /dev/disk/by-id/<exact-device> --serial <serial> --dry-run
 ```
+
+### Deploying on Windows
+
+Windows 10 1703 or later can write a ready IMG or its ZIP; building needs Linux
+or WSL. Find the number of the disk with `Get-Disk`, then use a terminal started
+with **Run as administrator** (Python 3.9 or later):
+
+```powershell
+py tools\ps4nt.py deploy-system --image LiberNT-ps4.zip --disk 2 --dry-run
+py tools\ps4nt.py deploy-system --image LiberNT-ps4.zip --disk 2
+```
+
+`--disk` also takes `\\.\PhysicalDrive2`, and `--serial` compares with the serial
+number that `Get-Disk` shows. The checks match those on Linux, with these
+differences:
+
+- The disk of the running Windows, a disk with a page file, an offline disk and
+  a disk with a volume that spans several disks are always refused.
+- Close Explorer windows and programs that use the disk. The script locks all
+  its volumes first and writes nothing if one is still in use.
+- Only one LiberNT disk may be connected. All images have the same MBR disk
+  signature, which the boot configuration refers to, and Windows changes the
+  signature of one of two equal disks.
+- Eject the disk in Windows before disconnecting it.
