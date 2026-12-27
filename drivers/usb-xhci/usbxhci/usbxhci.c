@@ -73,7 +73,8 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 #endif
 #endif
 
-#define XHCI_COMMAND_TIMEOUT_MS 100
+#define XHCI_COMMAND_TIMEOUT_MS 5000
+#define XHCI_COMMAND_SPIN_MS 100
 #define XHCI_LONG_HOLD_MS 50
 #define XHCI_COMMAND_EVENT_WAIT_MS 16
 #define XHCI_COMMAND_POLL_INTERVAL_US 50
@@ -5514,7 +5515,7 @@ XHCI_SwEnumWorker(
     /*
      * If NeedsAddressDevice is set, we need to issue ADDRESS_DEVICE at PASSIVE_LEVEL.
      * This was deferred from the SET_ADDRESS handler which runs at elevated IRQL.
-     * At PASSIVE_LEVEL, XHCI_SendCommand uses full timeout (100ms) and retries.
+     * At PASSIVE_LEVEL, XHCI_SendCommand uses the full timeout and retries.
      */
     if (Work->NeedsAddressDevice)
     {
@@ -11072,10 +11073,11 @@ XHCI_QueueCommand(
  *
  * IRQL: Can be called at PASSIVE_LEVEL through DISPATCH_LEVEL.
  *
- * At PASSIVE_LEVEL/APC_LEVEL: Uses bounded event-ring draining.
- * At DISPATCH_LEVEL: Uses bounded busy-polling with KeStallExecutionProcessor.
+ * At PASSIVE_LEVEL: Polls for XHCI_COMMAND_SPIN_MS, then sleeps up to TimeoutMs.
+ * Above PASSIVE_LEVEL: Uses bounded busy-polling with KeStallExecutionProcessor.
+ * At HIGH_LEVEL: Polls for at most XHCI_COMMAND_SPIN_MS.
  *
- * Polling bounds at DISPATCH_LEVEL:
+ * Polling bounds at APC_LEVEL and DISPATCH_LEVEL:
  * - Most commands: 5ms max (100 iterations * 50us)
  * - RESET_EP/SET_DEQ: 50ms max (1000 iterations * 50us) for stall recovery
  *
@@ -11084,7 +11086,7 @@ XHCI_QueueCommand(
  * @param Parameter Command-specific parameter
  * @param Context Command-specific context
  * @param ControlFlags Additional control flags
- * @param TimeoutMs Timeout in milliseconds (capped at DISPATCH_LEVEL)
+ * @param TimeoutMs Timeout in milliseconds (capped above PASSIVE_LEVEL)
  * @param AllowRetry If TRUE, retry once on timeout (PASSIVE only)
  * @param SlotIdOut Optional output for returned slot ID
  * @param CompletionCodeOut Optional output for completion code
@@ -11113,14 +11115,15 @@ XHCI_SendCommand(
     BOOLEAN RetryCommands = AllowRetry;
     BOOLEAN Removed;
     KIRQL CurrentIrql = KeGetCurrentIrql();
+    BOOLEAN Referenced = FALSE;
 
     /*
      * IRQL BEHAVIOR DOCUMENTATION:
      *
      * This helper may be called at DISPATCH_LEVEL (for example from
      * AbortTransfer / SetEndpointStatus paths).  It relies on
-     * XHCI_WaitForCommandCompletion, which busy-polls using
-     * KeStallExecutionProcessor instead of waiting on kernel
+     * XHCI_WaitForCommandCompletion, which above PASSIVE_LEVEL busy-polls
+     * using KeStallExecutionProcessor instead of waiting on kernel
      * synchronization primitives, so it does not block callers at
      * elevated IRQL.
      *
@@ -11139,6 +11142,8 @@ XHCI_SendCommand(
 
     if (CurrentIrql == HIGH_LEVEL)
     {
+        if (EffectiveTimeout > XHCI_COMMAND_SPIN_MS)
+            EffectiveTimeout = XHCI_COMMAND_SPIN_MS;
         RetryCommands = FALSE;
     }
     else if (CurrentIrql > PASSIVE_LEVEL)
@@ -11180,6 +11185,14 @@ XHCI_SendCommand(
                EffectiveTimeout,
                RetryCommands ? 1u : 0u,
                (ULONG)CurrentIrql);
+    }
+
+    /* This wait can sleep, so StopController must not unmap the controller under it. */
+    if (CurrentIrql == PASSIVE_LEVEL)
+    {
+        Referenced = XHCI_ReferenceControllerWorker(Extension);
+        if (!Referenced)
+            return MP_STATUS_HW_ERROR;
     }
 
     Attempts = RetryCommands ? 2 : 1;
@@ -11255,7 +11268,18 @@ XHCI_SendCommand(
         DPRINT1("usbxhci: command type %lu timed out, retrying...\n", TrbType);
     }
 
+    if (Referenced)
+        XHCI_DereferenceControllerWorker(Extension);
     return Status;
+}
+
+static
+ULONGLONG
+XHCI_ElapsedMs(
+    _In_ LARGE_INTEGER Start,
+    _In_ LARGE_INTEGER Frequency)
+{
+    return (ULONGLONG)(KeQueryPerformanceCounter(NULL).QuadPart - Start.QuadPart) * 1000 / Frequency.QuadPart;
 }
 
 /**
@@ -11263,11 +11287,12 @@ XHCI_SendCommand(
  *
  * IRQL: Can be called at PASSIVE_LEVEL through DISPATCH_LEVEL.
  *
- * At PASSIVE/APC_LEVEL: Drains the event ring with a bounded spin delay.
- * At DISPATCH_LEVEL: Uses bounded busy-polling with KeStallExecutionProcessor.
+ * Above PASSIVE_LEVEL: Uses bounded busy-polling with KeStallExecutionProcessor.
+ * At PASSIVE_LEVEL: Busy-polls for the first XHCI_COMMAND_SPIN_MS, then sleeps on
+ * the completion event until TimeoutMs has passed.
  *
  * The polling loop is strictly bounded:
- * - Max iterations = (TimeoutMs * 1000) / XHCI_COMMAND_POLL_INTERVAL_US
+ * - Max iterations = (SpinMs * 1000) / XHCI_COMMAND_POLL_INTERVAL_US
  * - At 50us intervals: 5ms = 100 iterations, 50ms = 1000 iterations
  *
  * @param Extension Controller extension
@@ -11293,6 +11318,8 @@ XHCI_WaitForCommandCompletion(
     ULONG Remaining;
     KIRQL Irql;
     LARGE_INTEGER Interval;
+    LARGE_INTEGER Frequency;
+    LARGE_INTEGER Start = KeQueryPerformanceCounter(&Frequency);
     BOOLEAN UseEventWait = FALSE;
     MPSTATUS Result = MP_STATUS_ERROR;
 
@@ -11308,12 +11335,8 @@ XHCI_WaitForCommandCompletion(
     /*
      * Calculate bounded iteration count for polling.
      * This ensures DISPATCH_LEVEL polling never exceeds the specified timeout.
-     * A kernel wait lasts at least a clock tick, so event waits count in ticks.
      */
-    if (UseEventWait)
-        Remaining = TimeoutMs / XHCI_COMMAND_EVENT_WAIT_MS + 1;
-    else
-        Remaining = (TimeoutMs * 1000) / XHCI_COMMAND_POLL_INTERVAL_US;
+    Remaining = (min(TimeoutMs, XHCI_COMMAND_SPIN_MS) * 1000) / XHCI_COMMAND_POLL_INTERVAL_US;
 
     /* Diagnostic: log CONFIG_EP waits for tracing mass storage enumeration hangs */
     if (CommandContext->CommandType == XHCI_TRB_TYPE_CONFIG_EP)
@@ -11324,8 +11347,19 @@ XHCI_WaitForCommandCompletion(
     if (Remaining == 0)
         Remaining = 1;
 
-    while (Remaining--)
+    while (TRUE)
     {
+        /* A slow device may hold a command for seconds. Only PASSIVE_LEVEL may wait that long, and it must sleep. */
+        if (!UseEventWait && Remaining-- == 0)
+        {
+            if (Irql != PASSIVE_LEVEL || TimeoutMs <= XHCI_COMMAND_SPIN_MS)
+                break;
+            UseEventWait = TRUE;
+        }
+
+        if (UseEventWait && XHCI_ElapsedMs(Start, Frequency) >= TimeoutMs)
+            break;
+
         /*
          * Drain here even when interrupts are enabled. During early boot the
          * kernel timer wait may not wake, while the command event is already
