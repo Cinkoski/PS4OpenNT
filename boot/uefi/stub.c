@@ -600,10 +600,35 @@ static NORETURN void boot_fail(int warm, const char *why)
     halt_forever();
 }
 
+static struct {
+    const char *name;
+    UINT64 end;
+} g_stages[9];
+static UINTN g_nstages;
+
+static void stage_end(const char *name)
+{
+    if (g_nstages == ARRAY_SIZE(g_stages))
+        return;
+    g_stages[g_nstages].name = name;
+    g_stages[g_nstages++].end = rdtsc();
+}
+
+/* One line at the end: a line per stage would cost more than some stages take. */
+static void stage_report(UINT64 start)
+{
+    UINT64 ms = g_tsc_hz / 1000, prev = start;
+
+    BOOT_INFO("Timing (ms):");
+    for (UINTN i = 0; i < g_nstages; prev = g_stages[i++].end)
+        BOOT_INFO(" %s %lu,", g_stages[i].name, (g_stages[i].end - prev) / ms);
+    BOOT_INFO(" total %lu\n", (prev - start) / ms);
+}
+
 void stub_main(const UINT8 *bp, int warm);
 void stub_main(const UINT8 *bp, int warm)
 {
-    UINT64 cmd, rd, rd_size;
+    UINT64 cmd, rd, rd_size, start = rdtsc();
     const e820_entry_t *e820;
     UINTN n820;
     EFI_HANDLE self;
@@ -628,7 +653,9 @@ void stub_main(const UINT8 *bp, int warm)
     BOOT_INFO("Command line: \"%s\"\n", g_cmdline);
     BOOT_INFO("Loaded at 0x%lx, boot_params at %p, hardware_subarch %u\n", IMAGE_START, bp, *(UINT32 *)(g_bp + 0x23C));
     ps4_report();
+    stage_end("start");
     tsc_calibrate(g_tsc_mhz);
+    stage_end("tsc");
 
     setup_paging();
     setup_idt();
@@ -648,6 +675,7 @@ void stub_main(const UINT8 *bp, int warm)
         halt_forever();
     }
     ps4_quiesce_dma();
+    stage_end("dma");
     uart_set_sync(g_syncuart);
     mm_init(e820, n820, g_map_limit);
     BOOT_INFO("RAM: %lu MiB usable\n", mm_conventional_bytes(0, ~0ULL) >> 20);
@@ -701,6 +729,7 @@ void stub_main(const UINT8 *bp, int warm)
         else
             kputs("warmboot: boot environment not supported or no reserved memory\n");
     }
+    stage_end("initramfs");
 
     if (g_nogop) {
         kputs("GOP: disabled (nogop)\n");
@@ -709,11 +738,14 @@ void stub_main(const UINT8 *bp, int warm)
         gop_probe();    /* may reserve the framebuffer */
         scr_init();     /* from here on the console output is also on the screen */
     }
+    stage_end("gop");
     if (EFI_ERROR(usb_diag(warm)))
         boot_fail(warm, "could not reset the USB controllers");
+    stage_end("usb");
     ahci_diag();
     sdhci_diag();
     gbe_diag();
+    stage_end("devices");
 
     bs_init();
     rt_init();
@@ -725,6 +757,7 @@ void stub_main(const UINT8 *bp, int warm)
     publish_firmware_tables();
     if (EFI_ERROR(fs_init((const UINT8 *)rd, rd_size)))
         boot_fail(warm, "unusable staged initramfs");
+    stage_end("services");
     if (!g_nousbboot) {
         st = EFI_SUCCESS;
         if (g_usbroot || !fs_exists(pick_boot_path())) {
@@ -737,6 +770,8 @@ void stub_main(const UINT8 *bp, int warm)
         if (st == EFI_DEVICE_ERROR)     /* the controller may still own DMA buffers */
             boot_fail(warm, "USB controller DMA did not stop");
     }
+    stage_end("disks");
+    stage_report(start);
     if (g_debug)
         mm_dump();
     boot_loop(self);
