@@ -1441,25 +1441,6 @@ SdBusPdoInternalDeviceControl(
         return Status;
     }
 
-    /*
-     * SDIO function drivers issue many short register requests from their own
-     * threads. Run them in place instead of switching to the worker thread and
-     * back. A request that finds others outstanding is queued to keep its order.
-     */
-    if (PdoExtension->FunctionNumber != 0 &&
-        KeGetCurrentIrql() == PASSIVE_LEVEL &&
-        InterlockedCompareExchange(&FdoExtension->OutstandingRequestCount, 0, 0) == 1)
-    {
-        Status = SdBusExecuteRequest(PdoExtension, RequestPacket);
-        Irp->IoStatus.Status = Status;
-        Irp->IoStatus.Information = NT_SUCCESS(Status) ?
-            RequestPacket->Information : 0;
-        SdBusReleaseRequestAdmission(FdoExtension);
-        IoReleaseRemoveLock(&PdoExtension->RemoveLock, Irp);
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return Status;
-    }
-
     IoMarkIrpPending(Irp);
     Status = IoCsqInsertIrpEx(&FdoExtension->RequestCsq, Irp, NULL, NULL);
     if (!NT_SUCCESS(Status))

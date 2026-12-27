@@ -12,6 +12,14 @@
 
 #define SDBUS_MAX_SDIO_CALLBACKS 7
 
+typedef struct _SDBUS_CALLBACK_SNAPSHOT
+{
+    PSDBUS_CALLBACK_ROUTINE Routine;
+    PVOID Context;
+    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
+    BOOLEAN CallbackAtDpcLevel;
+} SDBUS_CALLBACK_SNAPSHOT, *PSDBUS_CALLBACK_SNAPSHOT;
+
 /**
  * @brief SDHCI Interrupt Service Routine (ISR).
  *
@@ -532,7 +540,7 @@ SdBusCardDetectWorker(
         PLIST_ENTRY Entry;
         PPDO_EXTENSION PdoExtension;
         PSDBUS_INTERFACE_CONTEXT InterfaceContext;
-        SDBUS_ACTIVE_CALLBACK Callbacks[SDBUS_MAX_SDIO_CALLBACKS];
+        SDBUS_CALLBACK_SNAPSHOT Callbacks[SDBUS_MAX_SDIO_CALLBACKS];
         ULONG CallbackCount = 0;
         ULONG CallbackIndex;
         BOOLEAN HasRegisteredChild = FALSE;
@@ -620,15 +628,19 @@ SdBusCardDetectWorker(
                 continue;
             }
 
+            if (!SdBusReferenceInterfaceContext(InterfaceContext))
+            {
+                continue;
+            }
+
             InterlockedExchange(&InterfaceContext->InterruptOutstanding, 1);
             InterlockedIncrement(&FdoExtension->PendingSdioAcks);
 
             Callbacks[CallbackCount].Routine = PdoExtension->CallbackRoutine;
             Callbacks[CallbackCount].Context = PdoExtension->CallbackContext;
+            Callbacks[CallbackCount].InterfaceContext = InterfaceContext;
             Callbacks[CallbackCount].CallbackAtDpcLevel =
                 PdoExtension->CallbackAtDpcLevel;
-            SdBusBeginCallbackLocked(InterfaceContext,
-                                     &Callbacks[CallbackCount]);
             CallbackCount++;
         }
         KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
@@ -657,7 +669,8 @@ SdBusCardDetectWorker(
                         Callbacks[CallbackIndex].Context,
                         SDBUS_INTTYPE_DEVICE);
                 }
-                SdBusEndCallback(FdoExtension, &Callbacks[CallbackIndex]);
+                SdBusInterfaceDereference(
+                    Callbacks[CallbackIndex].InterfaceContext);
             }
         }
     }
@@ -790,12 +803,8 @@ SdBusCardDetectDpc(
         return;
     }
 
-    /* Enumerating a card takes long and can wait. An SDIO interrupt is short
-     * and must not queue behind other delayed work. */
     IoQueueWorkItem(WorkItem,
                     SdBusCardDetectWorker,
-                    (FdoExtension->PendingInterruptStatus &
-                     (SDHCI_INT_CARD_INSERTION | SDHCI_INT_CARD_REMOVAL)) ?
-                        DelayedWorkQueue : CriticalWorkQueue,
+                    DelayedWorkQueue,
                     WorkItem);
 }

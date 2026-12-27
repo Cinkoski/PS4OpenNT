@@ -29,7 +29,6 @@
 /* SDIO */
 #define MT_SDIO_FUNCTION                1
 #define MT_SDIO_BLOCK_SIZE              512
-#define MT_MAX_BLOCK_ERRORS             4
 #define MT_SDIO_MAX_ADDRESS             0x1FFFF
 #define MT_IO_BUFFER_SIZE               0x1000
 #define MT_RX_BUFFER_SIZE               0x2000
@@ -313,7 +312,6 @@ typedef struct _MT_ADAPTER
     PMDL TxMdl;
     MT_PIECE_MDL PieceMdl;
     ULONG IoErrors;
-    ULONG BlockErrors;      /* consecutive failed block-mode port transfers */
     ULONG BadRxLogCount;
 
     UCHAR CmdSeq;

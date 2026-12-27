@@ -141,11 +141,6 @@ typedef struct _FDO_EXTENSION {
     USHORT SpecVersion;
     UCHAR CurrentBusWidth;
     BOOLEAN HostHighSpeed;
-
-    /* FBR block sizes by function, 0 = unknown. Guarded by CommandMutex and
-     * dropped by every write to function 0 and every failed CMD53. */
-    USHORT SdioBlockLength[8];
-
     BOOLEAN EmmcPartitionConfigValid;
     UCHAR EmmcPartitionConfig;
 
@@ -281,25 +276,7 @@ typedef struct _SDBUS_INTERFACE_CONTEXT {
     BOOLEAN Initialized;
     USHORT SdioFlags;
     volatile LONG InterruptOutstanding;
-
-    /* Callbacks running right now. All three are guarded by the FDO Lock. */
-    LIST_ENTRY ActiveCallbacks;
-    KEVENT CallbacksIdle;
-    BOOLEAN FreeWhenIdle;
 } SDBUS_INTERFACE_CONTEXT, *PSDBUS_INTERFACE_CONTEXT;
-
-/**
- * @brief One running card interrupt callback. Lives on the dispatcher's stack
- *        and is linked into SDBUS_INTERFACE_CONTEXT::ActiveCallbacks.
- */
-typedef struct _SDBUS_ACTIVE_CALLBACK {
-    LIST_ENTRY ListEntry;
-    PETHREAD Thread;
-    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
-    PSDBUS_CALLBACK_ROUTINE Routine;
-    PVOID Context;
-    BOOLEAN CallbackAtDpcLevel;
-} SDBUS_ACTIVE_CALLBACK, *PSDBUS_ACTIVE_CALLBACK;
 
 /**
  * @brief sdbus.c -- Driver entry and dispatch routing.
@@ -631,11 +608,6 @@ SdBusCardDetectDpc(
  * @return STATUS_SUCCESS on success, or an NTSTATUS error code.
  */
 NTSTATUS
-SdBusExecuteRequest(
-    _In_ PPDO_EXTENSION PdoExtension,
-    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
-
-NTSTATUS
 SdBusHandleRequest(
     _In_ PPDO_EXTENSION PdoExtension,
     _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
@@ -758,15 +730,9 @@ NTAPI
 SdBusInterfaceReference(
     _In_ PVOID Context);
 
-VOID
-SdBusBeginCallbackLocked(
-    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext,
-    _Out_ PSDBUS_ACTIVE_CALLBACK Callback);
-
-VOID
-SdBusEndCallback(
-    _In_ PFDO_EXTENSION FdoExtension,
-    _In_ PSDBUS_ACTIVE_CALLBACK Callback);
+BOOLEAN
+SdBusReferenceInterfaceContext(
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext);
 
 VOID
 SdBusRefreshCardInterrupt(
@@ -1015,14 +981,6 @@ SdBusUpdateInterruptSignalEnableSynchronized(
     Update->Value &= ~Update->ClearMask;
     SdBusWriteReg32(Update->FdoExtension, SDHCI_INT_SIGNAL_ENABLE, Update->Value);
     return TRUE;
-}
-
-static __inline VOID
-SdBusForgetSdioBlockLengths(
-    _Inout_ PFDO_EXTENSION FdoExtension)
-{
-    RtlZeroMemory(FdoExtension->SdioBlockLength,
-                  sizeof(FdoExtension->SdioBlockLength));
 }
 
 static __inline ULONG

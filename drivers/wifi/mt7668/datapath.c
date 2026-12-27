@@ -383,9 +383,7 @@ MtProcessTxQueue(
                 }
             }
 
-            /* Only a missing credit is retried. STATUS_IO_TIMEOUT is a failed bus
-             * write; resending it would block the worker on the same frame. */
-            if (Status == STATUS_DEVICE_BUSY)
+            if (Status == STATUS_DEVICE_BUSY || Status == STATUS_IO_TIMEOUT)
             {
                 /* Out of TX credits: resume from this exact NB after HIF poll unless pausing/halting */
                 NdisAcquireSpinLock(&Adapter->Lock);
@@ -643,6 +641,7 @@ MtMiniportSendNetBufferLists(
     ULONG CompleteFlags = (SendFlags & NDIS_SEND_FLAGS_DISPATCH_LEVEL)
                           ? NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0;
     NDIS_STATUS RejectStatus = NDIS_STATUS_MEDIA_DISCONNECTED;
+    BOOLEAN QueuedAny = FALSE;
 
     UNREFERENCED_PARAMETER(PortNumber);
 
@@ -685,8 +684,7 @@ MtMiniportSendNetBufferLists(
                 PLIST_ENTRY Entry = RemoveHeadList(&LocalTxList);
                 InsertTailList(&Adapter->TxQueue, Entry);
             }
-            /* Under the lock: once the NBLs complete, the adapter may be halted */
-            KeSetEvent(&Adapter->WorkerEvent, IO_NO_INCREMENT, FALSE);
+            QueuedAny = TRUE;
         }
         else if (Adapter->Halting)
         {
@@ -725,6 +723,9 @@ MtMiniportSendNetBufferLists(
 
     if (FailHead)
         NdisMSendNetBufferListsComplete(Adapter->MiniportAdapterHandle, FailHead, CompleteFlags);
+
+    if (QueuedAny)
+        KeSetEvent(&Adapter->WorkerEvent, IO_NO_INCREMENT, FALSE);
 }
 
 VOID

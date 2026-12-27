@@ -248,17 +248,8 @@ MtMiniportPauseEx(
         PLIST_ENTRY Entry = RemoveHeadList(&Adapter->TxQueue);
         InsertTailList(&DrainList, Entry);
     }
-    NdisReleaseSpinLock(&Adapter->Lock);
 
-    /*
-     * Return every queued send before arming the barrier: once it is armed the
-     * worker may complete the pause, and NDIS may then halt the adapter.
-     */
-    MtCompleteTxList(Adapter, &DrainList, NDIS_STATUS_PAUSED);
-
-    NdisAcquireSpinLock(&Adapter->Lock);
-    /* A halting worker still owns its current send and passes the barrier on exit */
-    if (Adapter->WorkerAccepting)
+    if (Adapter->WorkerAccepting && !Adapter->Halting)
     {
         Adapter->PauseBarrierPending = TRUE;
         WakeWorker = TRUE;
@@ -272,9 +263,12 @@ MtMiniportPauseEx(
             CompleteNow = TRUE;
         }
     }
+    NdisReleaseSpinLock(&Adapter->Lock);
+
+    MtCompleteTxList(Adapter, &DrainList, NDIS_STATUS_PAUSED);
+
     if (WakeWorker)
         KeSetEvent(&Adapter->WorkerEvent, IO_NO_INCREMENT, FALSE);
-    NdisReleaseSpinLock(&Adapter->Lock);
 
     return CompleteNow ? NDIS_STATUS_SUCCESS : NDIS_STATUS_PENDING;
 }
@@ -310,9 +304,7 @@ MtMiniportShutdownEx(
 {
     PMT_ADAPTER Adapter = MiniportAdapterContext;
 
-    /* During a bugcheck the lock may be held by a processor that is frozen */
-    if (ShutdownAction == NdisShutdownBugCheck)
-        return;
+    UNREFERENCED_PARAMETER(ShutdownAction);
 
     NdisAcquireSpinLock(&Adapter->Lock);
     Adapter->Halting = TRUE;
