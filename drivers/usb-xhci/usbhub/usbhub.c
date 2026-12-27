@@ -2051,6 +2051,10 @@ USBH_SyncDisablePort(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
     PortData = &HubExtension->PortData[Port - 1];
 
+    /* USB 3 hubs have no PORT_ENABLE feature and stall the request. */
+    if (HubExtension->HubDescriptor && USBH_IsSuperSpeedHub(HubExtension))
+        return STATUS_SUCCESS;
+
     RequestType.B = 0;
     RequestType.Recipient = BMREQUEST_TO_DEVICE;
     RequestType.Type = BMREQUEST_CLASS;
