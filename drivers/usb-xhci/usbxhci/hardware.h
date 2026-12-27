@@ -18,6 +18,8 @@
 
 #define XHCI_STATIC_EP_RING_TRBS 128
 #define XHCI_EXTERNAL_EP_RING_TRBS 2048
+/* xHCI table 6-1: a ring segment may not cross a 64 KiB boundary. */
+#define XHCI_RING_SEGMENT_BOUNDARY 0x10000
 
 #define XHCI_COMMAND_RING_TRBS 256
 #define XHCI_EVENT_RING_SEGMENT_TRBS 64

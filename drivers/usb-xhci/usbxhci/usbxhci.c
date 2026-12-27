@@ -92,6 +92,9 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 #define XHCI_IC_CONTEXT_COUNT 33
 #define XHCI_DC_CONTEXT_LENGTH(Ext) ((((SIZE_T)(Ext)->ContextSize * XHCI_DC_CONTEXT_COUNT) + 63) & ~0x3F)
 #define XHCI_IC_CONTEXT_LENGTH(Ext) ((((SIZE_T)(Ext)->ContextSize * XHCI_IC_CONTEXT_COUNT) + 63) & ~0x3F)
+#define XHCI_STATIC_EP_RING_BYTES (XHCI_STATIC_EP_RING_TRBS * sizeof(XHCI_TRB))
+C_ASSERT((XHCI_STATIC_EP_RING_BYTES & (XHCI_STATIC_EP_RING_BYTES - 1)) == 0);
+C_ASSERT(XHCI_EXTERNAL_EP_RING_TRBS * sizeof(XHCI_TRB) <= XHCI_RING_SEGMENT_BOUNDARY);
 #define XHCI_COMMON_BUFFER_RESERVE_SLOTS      96
 #define XHCI_COMMON_BUFFER_RESERVE_SCRATCHPADS 64
 
@@ -387,7 +390,7 @@ XHCI_CalcCommonBufferFootprint(
 
     Offset += (SIZE_T)(MaxSlots + 1) * ContextSize * XHCI_IC_CONTEXT_COUNT;
 
-    Offset = XHCI_ALIGN_UP(Offset, 64);
+    Offset = XHCI_ALIGN_UP(Offset, XHCI_STATIC_EP_RING_BYTES);
 
     Offset += (SIZE_T)(MaxSlots + 1) *
               sizeof(XHCI_TRB) *
@@ -3160,7 +3163,7 @@ XHCI_AllocateTransferRing(
 {
     PHYSICAL_ADDRESS LowAddress;
     PHYSICAL_ADDRESS HighAddress;
-    PHYSICAL_ADDRESS SkipBytes;
+    PHYSICAL_ADDRESS BoundaryAddress;
     SIZE_T Length;
     PXHCI_TRB Buffer;
     PXHCI_TRB LinkTrb;
@@ -3181,6 +3184,7 @@ XHCI_AllocateTransferRing(
     Ring->DequeueIndex = 0;
     Length = (SIZE_T)TrbCount * sizeof(XHCI_TRB);
     Ring->Length = Length;
+    ASSERT(Length <= XHCI_RING_SEGMENT_BOUNDARY);
 
     if (UseCommonBuffer)
     {
@@ -3189,7 +3193,7 @@ XHCI_AllocateTransferRing(
     }
 
     LowAddress.QuadPart = 0;
-    SkipBytes.QuadPart = 0;
+    BoundaryAddress.QuadPart = XHCI_RING_SEGMENT_BOUNDARY;
     HighAddress.QuadPart = (LONGLONG)XHCI_GetMaxDmaAddress(Extension);
 
     XHCI_ASSERT_PASSIVE("XHCI_AllocateTransferRing before MmAllocateContiguousMemorySpecifyCache");
@@ -3202,7 +3206,7 @@ XHCI_AllocateTransferRing(
     Buffer = MmAllocateContiguousMemorySpecifyCache(Length,
                                                     LowAddress,
                                                     HighAddress,
-                                                    SkipBytes,
+                                                    BoundaryAddress,
                                                     CacheType);
     if (!Buffer)
         return MP_STATUS_NO_RESOURCES;
@@ -10416,7 +10420,8 @@ XHCI_BuildCommonBufferLayout(
     Layout.InputContextsOffset = Offset;
     Offset += (SIZE_T)(Extension->MaxSlots + 1) * XHCI_IC_CONTEXT_LENGTH(Extension);
 
-    Offset = XHCI_ALIGN_UP(Offset, 64);
+    /* Natural alignment keeps every EP0 ring inside one 64 KiB window. */
+    Offset = XHCI_ALIGN_UP(Offset, XHCI_STATIC_EP_RING_BYTES);
     Layout.Ep0RingsOffset = Offset;
     Ep0RingBytes = (SIZE_T)(Extension->MaxSlots + 1) *
                    sizeof(XHCI_TRB) *

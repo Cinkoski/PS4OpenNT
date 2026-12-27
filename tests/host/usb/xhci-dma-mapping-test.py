@@ -31,6 +31,12 @@ assert submit_control.group(0).count(
 assert submit_control.group(0).count(
     'Control |= XHCI_TRB_CHAIN_BIT;') >= 5
 assert '((Extension->Quirks & XHCI_QUIRK_NO_INTERRUPT) ||' in source
+# A ring segment may not cross a 64 KiB boundary (xHCI table 6-1).
+allocate_ring = re.search(r'(?ms)^XHCI_AllocateTransferRing\(\n[^;]*?\)\n\{.*?^\}\n', source).group(0)
+assert 'BoundaryAddress.QuadPart = XHCI_RING_SEGMENT_BOUNDARY;' in allocate_ring
+assert re.search(r'HighAddress,\s*BoundaryAddress,\s*CacheType\);', allocate_ring)
+assert 'Offset = XHCI_ALIGN_UP(Offset, XHCI_STATIC_EP_RING_BYTES);\n    Layout.Ep0RingsOffset = Offset;' in source
+assert source.count('XHCI_ALIGN_UP(Offset, XHCI_STATIC_EP_RING_BYTES)') == 2
 poll_work = re.search(r'(?ms)^static\nVOID\nXHCI_PollForWork\(.*?^\}\n', source)
 assert poll_work
 assert 'PollForWork enter' not in poll_work.group(0)
