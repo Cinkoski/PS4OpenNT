@@ -26,8 +26,11 @@ extern char warmboot_entry[], warmboot_physical[], __data_start[], __data_snapsh
 NORETURN void warmboot_jump(UINT64 cr3, UINT64 handoff, UINT64 physical);
 
 typedef struct {
-    UINT64 data, snapshot, data_size, pat, bp, entry;
+    UINT64 data, snapshot, data_size, pat, bp, entry;   /* read by entry.S */
+    UINT64 tsc_hz;
 } warm_handoff_t;
+
+static warm_handoff_t previous;     /* left by the boot that restarted into this one */
 
 static struct {
     UINT64 cr3, handoff, physical;
@@ -37,6 +40,17 @@ static struct {
 UINT64 warmboot_jump_address(void)
 {
     return (UINT64)(UINTN)warmboot_jump;
+}
+
+void warmboot_enter(const UINT8 *bp)
+{
+    /* warmboot_prepare() puts the handoff two pages after the boot parameters. */
+    memcpy(&previous, bp + 2 * WB_PAGE, sizeof(previous));
+}
+
+UINT64 warmboot_tsc_hz(void)
+{
+    return previous.tsc_hz;
 }
 
 int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
@@ -81,7 +95,7 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     handoff = (warm_handoff_t *)(UINTN)(pa + snap_off);
     *handoff = (warm_handoff_t) {
         (UINT64)(UINTN)__data_start, pa + snap_off + WB_PAGE, data_size,
-        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry
+        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_hz
     };
     warm.cr3 = pa;
     warm.handoff = pa + snap_off;

@@ -214,11 +214,12 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 		-a 'uart=io tsc=1600 nogop usbroot' -s 10 -l ../$(B)/warmboot-test.log \
 		-e 'warmboot test: capability absent' -f 'warmboot test: failed|PANIC'
 	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
-		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
+		-a 'uart=io nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
 		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
 	awk '/warmboot test: refused invalid reset status/ { expected = 1 } \
 	     /warmboot: entered the stub without a hardware reset/ { if (expected) boots++; expected = 0 } \
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
+	grep -aq 'TSC: .* (previous boot)' $(B)/warmboot-test.log
 
 # scatter= data is gathered on the cold entry only: the staged initramfs must not grow.
 $(B)/warmboot-scatter.txt: $(TESTS)/mkscatter.py $(B)/warmboot-test.cpio

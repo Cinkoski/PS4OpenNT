@@ -640,8 +640,10 @@ void stub_main(const UINT8 *bp, int warm)
         for (UINTN i = 0; i < sizeof(g_cmdline) - 1 && ((const char *)cmd)[i]; i++)
             g_cmdline[i] = ((const char *)cmd)[i];
     parse_cmdline();
-    if (warm)
+    if (warm) {
+        warmboot_enter(bp);
         g_scatter = 0;      /* the staged initramfs already contains the scattered data */
+    }
     uart_detect(g_uart_forced);
     uart_init();
     ps4_init(g_cmdline, g_bp);
@@ -654,7 +656,7 @@ void stub_main(const UINT8 *bp, int warm)
     BOOT_INFO("Loaded at 0x%lx, boot_params at %p, hardware_subarch %u\n", IMAGE_START, bp, *(UINT32 *)(g_bp + 0x23C));
     ps4_report();
     stage_end("start");
-    tsc_calibrate(g_tsc_mhz);
+    tsc_calibrate(g_tsc_mhz, warmboot_tsc_hz());
     stage_end("tsc");
 
     setup_paging();
