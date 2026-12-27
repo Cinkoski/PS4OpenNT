@@ -26,6 +26,15 @@ if(Python3_Interpreter_FOUND)
     ps4_add_python_test(ps4.build_tools build-tools-test.py)
     ps4_add_python_test(ps4.ps4nt ps4nt-test.py)
     ps4_add_python_test(ps4.driver_infs driver-inf-test.py)
+    ps4_add_python_test(ps4.dto ps4gpu-dto-test.py
+        --root "${REACTOS_HOST_SOURCE_ROOT}" --cc "${CMAKE_C_COMPILER}")
+    ps4_add_python_test(ps4.hpd ps4gpu-hpd-test.py
+        --root "${REACTOS_HOST_SOURCE_ROOT}" --cc "${CMAKE_C_COMPILER}")
+    # The guard lives in the repository, not in the test view.
+    get_filename_component(_ps4_lists "${CMAKE_CURRENT_LIST_FILE}" REALPATH)
+    get_filename_component(_ps4_repo "${_ps4_lists}/../../.." ABSOLUTE)
+    ps4_add_python_test(ps4.check_libernt_latest check-libernt-latest-test.py
+        --root "${_ps4_repo}")
 endif()
 
 if(BUILD_TESTING)

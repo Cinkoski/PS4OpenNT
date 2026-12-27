@@ -86,6 +86,9 @@ def main() -> int:
         "ps4gpu-dto-test.py",
         "ps4gpu-hpd-test.py",
         "build-tools-test.py",
+        "ps4nt-test.py",
+        "driver-inf-test.py",
+        "check-libernt-latest-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
     replace_with_link(
