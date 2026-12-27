@@ -7,6 +7,8 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     ps4_add_python_test(usb.xhci_dma_mapping xhci-dma-mapping-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(usb.xhci_completion xhci-completion-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.xhci_slot_topology xhci-slot-topology-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.usbport_shutdown_resume usbport-shutdown-resume-test.py
