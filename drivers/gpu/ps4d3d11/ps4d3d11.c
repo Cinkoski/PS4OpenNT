@@ -1828,6 +1828,7 @@ Ps4CompileShaderVariantInternal(
     BOOL SeparateSrvs,
     const PS4_GCN_PS_LANES *PsLanes,
     const PS4_D3D11_SHADER *So,
+    UINT SoSlots,
     PS4_D3D11_SHADER_VARIANT *OutVar)
 {
     PS4_GCN_PROGRAM Prog;
@@ -1841,14 +1842,10 @@ Ps4CompileShaderVariantInternal(
         return E_NOTIMPL;
     if (So != NULL)
     {
-        UINT StrideCount = 0, i;
-        for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
-            if (So->SoStrideBytes[i])
-                StrideCount = i + 1;
         CompileRes = Ps4GcnCompileDxbcVsSoSlots(Shader->CodeCopy, Shader->CodeDwords,
             Shader->InputSig, Shader->InputSigCount, Shader->OutputSig, Shader->OutputSigCount,
             Elems, ElemCount, So->SoEntries, So->SoEntryCount, So->SoStrideBytes,
-            StrideCount, &Prog);
+            SoSlots, &Prog);
     }
     else if (Shader->InterfaceCount != 0U)
     {
@@ -1904,7 +1901,7 @@ Ps4CompileShaderVariant(
     const PS4_GCN_PS_LANES *PsLanes, PS4_D3D11_SHADER_VARIANT *OutVar)
 {
     return Ps4CompileShaderVariantInternal(Dev, Shader, Elems, ElemCount, LayoutHash, CompileOptions,
-                                          SeparateSrvs, PsLanes, NULL, OutVar);
+                                          SeparateSrvs, PsLanes, NULL, 0, OutVar);
 }
 
 static HRESULT
@@ -5728,7 +5725,7 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
 {
     PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
     PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-    PS4_GCN_SO_ENTRY Entries[PS4_GCN_SO_STREAM_DWORDS];
+    PS4_GCN_SO_ENTRY Entries[PS4_GCN_SO_MAX_ENTRIES];
     PS4_GCN_SO_DECL Decl;
     PS4_GCN_PROGRAM GsProg, CopyVsProg;
     HRESULT Hr;
@@ -9160,6 +9157,7 @@ Ps4ResolveSoVsVariant(
     PS4_D3D11_DEVICE *Dev,
     PS4_D3D11_SHADER *So,
     const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    UINT Slots,
     PS4_D3D11_SHADER_VARIANT **OutVariant)
 {
     PS4_D3D11_SHADER_VARIANT *Var = &Dev->SoVariant;
@@ -9172,7 +9170,7 @@ Ps4ResolveSoVsVariant(
         return E_INVALIDARG;
     ElementCount = Layout != NULL && Dev->Vs->HasVertexInputs ? Layout->NumElements : 0U;
     Elements = ElementCount ? Layout->Elements : NULL;
-    if (Dev->SoVariantVs != Dev->Vs || !Var->Valid ||
+    if (Dev->SoVariantVs != Dev->Vs || Dev->SoVariantSlots != Slots || !Var->Valid ||
         Var->ElementCount != ElementCount ||
         (ElementCount && memcmp(Var->Elements, Elements,
                                 ElementCount * sizeof(*Elements))))
@@ -9180,10 +9178,11 @@ Ps4ResolveSoVsVariant(
         Hr = So->IsSoGeometry
             ? Ps4CompilePointEsVariant(Dev, Dev->Vs, Layout, Var)
             : Ps4CompileShaderVariantInternal(
-                Dev, Dev->Vs, Elements, ElementCount, 0, 0, FALSE, NULL, So, Var);
+                Dev, Dev->Vs, Elements, ElementCount, 0, 0, FALSE, NULL, So, Slots, Var);
         if (FAILED(Hr))
             return Hr;
         Dev->SoVariantVs = Dev->Vs;
+        Dev->SoVariantSlots = Slots;
     }
     if (Var->VsDistanceMasks || Var->UsesVolumeMipLoads ||
         Var->ParamCount > PS4_3D_MAX_INTERP_PARAMS)
@@ -9201,10 +9200,29 @@ Ps4ResolveSoVsVariant(
     return S_OK;
 }
 
+/* Slots that this draw can write. A declared slot without a buffer counts as a
+ * full buffer, which stops every write of its stream. */
+static UINT
+Ps4SoActiveSlots(
+    const PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_SHADER *So)
+{
+    UINT Slots = 0, Full = 0, i;
+
+    for (i = 0; i < So->SoEntryCount; ++i)
+        if (Dev->SoTargets[So->SoEntries[i].OutputSlot] == NULL)
+            Full |= 1U << So->SoEntries[i].Stream;
+    for (i = 0; i < So->SoEntryCount; ++i)
+        if (!(Full & (1U << So->SoEntries[i].Stream)))
+            Slots |= 1U << So->SoEntries[i].OutputSlot;
+    return Slots;
+}
+
 static HRESULT
 Ps4PrepareSoTargets(
     PS4_D3D11_DEVICE *Dev,
     const PS4_D3D11_SHADER *So,
+    UINT Slots,
     UINT *ActiveCount)
 {
     UINT i, j, Active = 0;
@@ -9214,14 +9232,14 @@ Ps4PrepareSoTargets(
     for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
     {
         PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
-        if (Target == NULL || !So->SoStrideBytes[i])
+        if (!(Slots & (1U << i)))
             continue;
         if (Target->IsMapped || So->SoStrideBytes[i] > Target->ByteSize ||
             (Dev->SoOffsetBytes[i] == UINT_MAX &&
              Target->SoStrideBytes && Target->SoStrideBytes != So->SoStrideBytes[i]))
             return E_NOTIMPL;
         for (j = 0; j < i; ++j)
-            if (Target == Dev->SoTargets[j] && So->SoStrideBytes[j])
+            if (Target == Dev->SoTargets[j] && (Slots & (1U << j)))
                 return E_NOTIMPL;
         if (Target->hSoCursor == 0)
         {
@@ -9241,7 +9259,7 @@ Ps4SelectSoCommandVersion(
     const PS4_D3D11_DEVICE *Dev,
     const PS4_D3D11_SHADER *So,
     BOOL Multi,
-    ULONG Topology,
+    BOOL PlainPoints,
     ULONG *Version,
     BOOL *Full)
 {
@@ -9251,7 +9269,7 @@ Ps4SelectSoCommandVersion(
     if (Dev == NULL || So == NULL || Version == NULL || Full == NULL)
         return E_INVALIDARG;
     NeedsFull = So->IsSoGeometry || So->SoRasterizedStream != UINT_MAX ||
-                Topology != PS4_3D_TOPO_POINTLIST;
+                !PlainPoints;
     for (i = 0; i < So->SoEntryCount; ++i)
         if (So->SoEntries[i].Stream != 0)
             NeedsFull = TRUE;
@@ -9283,7 +9301,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     PS4_D3D11_SHADER *So = Dev->Gs;
     PS4_WDDM_3D_CMD *Cmd;
     PS4_D3D11_SHADER_VARIANT *Var;
-    UINT i, j, CmdOff, Active = 0, PatchCount;
+    UINT i, j, CmdOff, Active = 0, PatchCount, Slots;
     ULONG RingBytes = 0;
     BOOL Geometry = FALSE, Full = FALSE;
     BOOL Multi = FALSE, GsDescriptors;
@@ -9297,27 +9315,16 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         Dev->Dsv || Dev->PredicationQuery || Dev->Occlusion.ActiveQueries || Dev->PipelineStats.ActiveQueries)
         return E_NOTIMPL;
     Geometry = So->IsSoGeometry;
-    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
-    {
-        PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
-        if (Target && So->SoStrideBytes[i])
-        {
-            if (Target->IsMapped || So->SoStrideBytes[i] > Target->ByteSize ||
-                (Dev->SoOffsetBytes[i] == UINT_MAX &&
-                 Target->SoStrideBytes && Target->SoStrideBytes != So->SoStrideBytes[i]))
-                return E_NOTIMPL;
-            for (j = 0; j < i; ++j)
-                if (Target == Dev->SoTargets[j] && So->SoStrideBytes[j])
-                    return E_NOTIMPL;
-            ++Active;
-        }
-        if (i > 0 && So->SoStrideBytes[i])
-            Multi = TRUE;
-    }
-    if (!Active)
+    Slots = Ps4SoActiveSlots(Dev, So);
+    if (!Slots || !Count || !InstanceCount)
         return S_OK;
+    for (i = 1; i < PS4_GCN_SO_SLOTS; ++i)
+        if (So->SoStrideBytes[i])
+            Multi = TRUE;
     Hr = Ps4SelectSoCommandVersion(
-        Dev, So, Multi, Ps4TranslateTopology(Dev->Topology),
+        Dev, So, Multi,
+        Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST &&
+            !Indexed && InstanceCount == 1U && !StartInstance,
         &LayoutVersion, &Full);
     if (FAILED(Hr))
         return Hr;
@@ -9336,13 +9343,14 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return Hr;
     for (i = 0; i < PS4_3D_MAX_WDDM_VBS; ++i)
         for (j = 0; j < PS4_GCN_SO_SLOTS; ++j)
-            if (So->SoStrideBytes[j] && Streams[i].Resource == Dev->SoTargets[j])
+            if ((Slots & (1U << j)) && Streams[i].Resource == Dev->SoTargets[j])
                 return E_INVALIDARG;
     if (Indexed && (!Dev->IndexBuffer || !Dev->IndexBuffer->hAllocation ||
                     Dev->IndexOffset >= Dev->IndexBuffer->ByteSize))
         return E_INVALIDARG;
 
-    Hr = Ps4ResolveSoVsVariant(Dev, So, Layout, &Var);
+    /* Only a slot 0 record has the single-descriptor shader ABI. */
+    Hr = Ps4ResolveSoVsVariant(Dev, So, Layout, Multi || Full ? PS4_GCN_SO_SLOTS : 1U, &Var);
     if (FAILED(Hr))
         return Hr;
     GsDescriptors = Geometry && Ps4VariantUsesDescriptors(&So->DefaultVariant);
@@ -9357,7 +9365,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         if (FAILED(Hr))
             return Hr;
     }
-    Hr = Ps4PrepareSoTargets(Dev, So, &Active);
+    Hr = Ps4PrepareSoTargets(Dev, So, Slots, &Active);
     if (FAILED(Hr))
         return Hr;
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + Active * 2 + (Geometry ? 3 : 0) +
@@ -9394,7 +9402,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     {
         PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
         PS4_3D_SO_TARGET *Record;
-        if (!So->SoStrideBytes[i] || !Target)
+        if (!(Slots & (1U << i)))
             continue;
         Record = Full ? &Cmd->GsSo.Targets[i] :
                  Multi ? &Cmd->SoSlots[i] : (PS4_3D_SO_TARGET *)&Cmd->So;
@@ -9480,7 +9488,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
     {
         PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
-        if (!So->SoStrideBytes[i] || !Target)
+        if (!(Slots & (1U << i)))
             continue;
         Target->SoStrideBytes = So->SoStrideBytes[i];
         Dev->SoOffsetBytes[i] = UINT_MAX;
@@ -9619,7 +9627,7 @@ Ps4EmitDraw(
     ULONG Topology;
     UINT64 VsOptions = 0;
     UINT TargetW = 0, TargetH = 0;
-    UINT ActiveSoTargets = 0;
+    UINT ActiveSoTargets = 0, SoSlots = 0;
     UINT Layers = 1;
     BOOL ViewportArray = FALSE;
     D3D10_DDI_RECT Scissor;
@@ -9642,13 +9650,8 @@ Ps4EmitDraw(
     RasterizedSo = Dev->Gs != NULL && Dev->Gs->SoEntries != NULL &&
                    Dev->Gs->SoRasterizedStream != UINT_MAX;
     if (RasterizedSo)
-    {
-        for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
-        {
-            if (Dev->SoTargets[i] != NULL && Dev->Gs->SoStrideBytes[i])
-                GsSo = TRUE;
-        }
-    }
+        SoSlots = Ps4SoActiveSlots(Dev, Dev->Gs);
+    GsSo = SoSlots != 0;
     PointGs = Dev->Gs != NULL && Dev->Gs->IsSupportedStage &&
               (Dev->Gs->SoEntries == NULL || RasterizedSo) && Dev->HasPrivatePointGs;
     GsDescriptors = PointGs && (Dev->Gs->SoEntries == NULL || Dev->Gs->IsSoGeometry) &&
@@ -9824,7 +9827,7 @@ Ps4EmitDraw(
         VsOptions |= PS4_GCN_COMPILE_VS_POINT_CLIP;
     if (GsSo && !Dev->Gs->IsSoGeometry)
     {
-        Hr = Ps4ResolveSoVsVariant(Dev, Dev->Gs, Layout, &VsVar);
+        Hr = Ps4ResolveSoVsVariant(Dev, Dev->Gs, Layout, PS4_GCN_SO_SLOTS, &VsVar);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -10189,20 +10192,15 @@ Ps4EmitDraw(
     }
     if (GsSo)
     {
-        Hr = Ps4PrepareSoTargets(Dev, Dev->Gs, &ActiveSoTargets);
+        Hr = Ps4PrepareSoTargets(Dev, Dev->Gs, SoSlots, &ActiveSoTargets);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
             return;
         }
-        if (!ActiveSoTargets)
-        {
-            Ps4SetError(Dev, E_INVALIDARG);
-            return;
-        }
         for (i = 0; i < PS4_3D_MAX_WDDM_VBS; ++i)
             for (UINT j = 0; j < PS4_GCN_SO_SLOTS; ++j)
-                if (Dev->Gs->SoStrideBytes[j] &&
+                if ((SoSlots & (1U << j)) &&
                     Streams[i].Resource == Dev->SoTargets[j])
                 {
                     Ps4SetError(Dev, E_INVALIDARG);
@@ -10652,7 +10650,7 @@ Ps4EmitDraw(
         {
             PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
             PS4_3D_SO_TARGET *Record = &Cmd->GsSo.Targets[i];
-            if (Target == NULL || !So->SoStrideBytes[i])
+            if (!(SoSlots & (1U << i)))
                 continue;
             Record->BufferBytes = Target->ByteSize;
             Record->StrideBytes = So->SoStrideBytes[i];
