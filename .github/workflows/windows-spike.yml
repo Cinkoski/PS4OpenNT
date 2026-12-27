@@ -15,10 +15,6 @@ permissions:
   # Reads the ccache artifacts of earlier runs.
   actions: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 defaults:
   run:
     shell: pwsh
@@ -39,19 +35,35 @@ env:
   GIT_CONFIG_VALUE_2: 'true'
 
 jobs:
+  # jobs.json chooses the trials, so a small fix need not repeat the long builds.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - name: Check out PS4OpenNT
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Read the trials
+        id: jobs
+        shell: bash
+        run: echo "jobs=$(jq -c . .github/windows-spike/jobs.json)" >> "$GITHUB_OUTPUT"
+
   spike:
     name: ${{ matrix.title }}
+    needs: plan
     runs-on: windows-2025
     timeout-minutes: 355
+    concurrency:
+      group: windows-spike-${{ matrix.id }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { id: stub, title: 'UEFI stub', ccache: false }
-          - { id: ntfsimg, title: 'ntfsimg', ccache: false }
-          - { id: sdk-amd64, title: 'LiberNT SDK (amd64)', ccache: true }
-          - { id: sdk-i386, title: 'LiberNT SDK (i386)', ccache: true }
-          - { id: system, title: 'LiberNT system (amd64)', ccache: true }
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
       - name: Check out PS4OpenNT
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

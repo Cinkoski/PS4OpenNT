@@ -573,7 +573,7 @@ def ntfsimg() -> None:
     tree = work_dir() / "ntfs-source"
     fetch_libernt(tree, ["/sdk/lib/fslib/ntfslib_new/", "/sdk/lib/libwim/", "/sdk/include/libernt/",
                          "/base/applications/cmdutils/lntexpandstorage/",
-                         "/image/data/filesecurity.txt"])
+                         "/image/data/*.txt"])
     out = work_dir() / "ntfsimg"
     lib = tree / "sdk/lib/fslib/ntfslib_new"
     wim = tree / "sdk/lib/libwim"
@@ -629,7 +629,7 @@ def round_trip(title: str, tool: Path, tree: Path, files: list, mib: int, env: d
     for step, arguments in (
             ("format", ["--format", image, mib * 2048, 133120, 8, "LiberNT"]),
             ("add files", ["--addfiles", image, stage / "files.lst"]),
-            ("apply security", ["--apply-security", image, security]),
+            ("apply security", ["--apply-security", image, slash(security)]),
             ("check", ["--check", image])):
         # The real policy may name files that this volume lacks.
         kind = "warning" if step == "apply security" else "error"

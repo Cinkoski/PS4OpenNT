@@ -5,7 +5,9 @@
 #include <stdlib.h>
 extern "C" { int _CRT_glob = 0; }
 static_assert(sizeof(off_t) == 8, "build every file with _FILE_OFFSET_BITS=64");
-struct Bin { Bin(){ _fmode = _O_BINARY; } }; static Bin bin;
+struct Bin { Bin(){ _fmode = _O_BINARY;
+ // The standard streams are open already, in text mode; --cat writes file data to stdout.
+ _setmode(0, _O_BINARY); _setmode(1, _O_BINARY); } }; static Bin bin;
 static ssize_t io(int fd, void* b, size_t n, off_t o, bool w){
  HANDLE h=(HANDLE)_get_osfhandle(fd); OVERLAPPED v={}; DWORD d=0; v.Offset=(DWORD)o; v.OffsetHigh=(DWORD)((uint64_t)o>>32);
  if(n>0x40000000)n=0x40000000;
