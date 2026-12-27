@@ -25,7 +25,13 @@ annotate() {
 mkdir -p "$(dirname "$log")"
 SECONDS=0
 "$@" 2>&1 | tee "$log"
-status=${PIPESTATUS[0]}
+statuses=("${PIPESTATUS[@]}")
+status=${statuses[0]}
+# A truncated log must not pass, but the command's own failure comes first.
+if ((status == 0 && statuses[1] != 0)); then
+    status=${statuses[1]}
+    echo "::error title=$title::could not write $log"
+fi
 elapsed="$((SECONDS / 60)) min $((SECONDS % 60)) s"
 
 if ((status == 0)); then
