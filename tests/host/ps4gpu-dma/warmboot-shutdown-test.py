@@ -15,6 +15,7 @@ source = (args.root / "ntos/po/poshutdown.c").read_text()
 restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
 sleep = (args.root / "ntos/po/sleep.c").read_text()
 power = (args.root / "ntos/po/posystem.c").read_text()
+volumes = (args.root / "ntos/po/povolumes.c").read_text()
 ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
 
 pin_restart = re.search(
@@ -291,9 +292,10 @@ int main(void)
     DmaStatus = 0;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
     assert(HandoffStatus == VolumeStatus);
+    /* The stub stops DMA itself, so no device power status refuses the handoff. */
     VolumeStatus = 0;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
-    assert(HandoffStatus == DeviceStatus);
+    assert(HandoffStatus == STATUS_SUCCESS);
     DeviceStatus = STATUS_IO_TIMEOUT;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
     assert(HandoffStatus == STATUS_SUCCESS);
@@ -744,5 +746,99 @@ with tempfile.TemporaryDirectory() as directory:
     binary = path.with_suffix("")
     path.write_text(ask_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+at_risk = re.search(r"^static\nBOOLEAN\nPopIsVolumeDataAtRisk\(.*?^\}", volumes, re.M | re.S)
+flush_volumes = re.search(r"^NTSTATUS\nNTAPI\nPopFlushVolumes\(.*?^\}", volumes, re.M | re.S)
+if not at_risk or not flush_volumes:
+    raise RuntimeError("Could not extract shutdown volume flush")
+
+volume_fixture = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef int BOOLEAN, NTSTATUS;
+typedef unsigned long ULONG;
+typedef void VOID, *PVOID;
+typedef struct _LIST_ENTRY { struct _LIST_ENTRY *Flink, *Blink; } LIST_ENTRY, *PLIST_ENTRY;
+typedef struct { NTSTATUS Status; } DEVICE_OBJECT, *PDEVICE_OBJECT;
+typedef struct
+{
+    LIST_ENTRY Volume;
+    PDEVICE_OBJECT DeviceObject;
+} DEVICE_OBJECT_POWER_EXTENSION, *PDEVICE_OBJECT_POWER_EXTENSION;
+
+#define NTAPI
+#define _In_
+#define PAGED_CODE() ((void)0)
+#define DPRINT(...) ((void)0)
+#define DPRINT1(...) ((void)0)
+#define TRUE 1
+#define FALSE 0
+#define NonPagedPool 0
+#define NT_SUCCESS(status) ((status) >= 0)
+#define STATUS_SUCCESS 0
+#define STATUS_INSUFFICIENT_RESOURCES (-1)
+#define STATUS_INVALID_DEVICE_REQUEST (-2)
+#define STATUS_NOT_IMPLEMENTED (-3)
+#define STATUS_NOT_SUPPORTED (-4)
+#define STATUS_MEDIA_WRITE_PROTECTED (-5)
+#define STATUS_IO_DEVICE_ERROR (-6)
+#define CONTAINING_RECORD(address, type, field) \
+    ((type *)((char *)(address) - offsetof(type, field)))
+#define KeAcquireGuardedMutex(lock) ((void)(lock))
+#define KeReleaseGuardedMutex(lock) ((void)(lock))
+#define ObReferenceObject(object) ((void)(object))
+#define ObDereferenceObject(object) ((void)(object))
+#define ExAllocatePoolWithTag(type, size, tag) malloc(size)
+#define ExFreePoolWithTag(pointer, tag) free(pointer)
+
+static LIST_ENTRY PopVolumeDevices;
+static int PopVolumeLock, Written;
+
+static NTSTATUS PopWriteOutVolume(PDEVICE_OBJECT Volume, BOOLEAN ShuttingDown)
+{
+    assert(ShuttingDown);
+    Written++;
+    return Volume->Status;
+}
+
+""" + at_risk.group() + "\n" + flush_volumes.group() + r"""
+
+static NTSTATUS Flush(NTSTATUS First, NTSTATUS Second)
+{
+    DEVICE_OBJECT Devices[2] = {{First}, {Second}};
+    DEVICE_OBJECT_POWER_EXTENSION Dopes[2];
+
+    PopVolumeDevices.Flink = &Dopes[0].Volume;
+    Dopes[0].Volume.Flink = &Dopes[1].Volume;
+    Dopes[1].Volume.Flink = &PopVolumeDevices;
+    Dopes[0].DeviceObject = &Devices[0];
+    Dopes[1].DeviceObject = &Devices[1];
+    Written = 0;
+    NTSTATUS Status = PopFlushVolumes(TRUE);
+    assert(Written == 2);
+    return Status;
+}
+
+int main(void)
+{
+    assert(Flush(STATUS_SUCCESS, STATUS_SUCCESS) == STATUS_SUCCESS);
+    assert(Flush(STATUS_INVALID_DEVICE_REQUEST, STATUS_MEDIA_WRITE_PROTECTED) == STATUS_SUCCESS);
+    assert(Flush(STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED) == STATUS_SUCCESS);
+    /* An error that risks data counts wherever it comes in the list. */
+    assert(Flush(STATUS_IO_DEVICE_ERROR, STATUS_NOT_SUPPORTED) == STATUS_IO_DEVICE_ERROR);
+    assert(Flush(STATUS_NOT_SUPPORTED, STATUS_IO_DEVICE_ERROR) == STATUS_IO_DEVICE_ERROR);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "shutdown-volume-flush.c"
+    binary = path.with_suffix("")
+    path.write_text(volume_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
