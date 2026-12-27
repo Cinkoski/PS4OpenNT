@@ -799,6 +799,181 @@ static void test_end_marker(EFI_HANDLE handle)
     free(disk.data);
 }
 
+static UINT8 pattern(UINT64 i) { return (UINT8)(i * 7 + i / 512); }
+
+/* Contiguous clusters use one transfer; fragments, offsets and errors stay right. */
+static void test_merged_io(EFI_HANDLE handle)
+{
+    static UINT8 out[64 * 512], in[64 * 512];
+    EFI_FILE_PROTOCOL *root, *file;
+    UINTN size = sizeof(out);
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    for (UINTN i = 0; i < sizeof(out); i++)
+        out[i] = pattern(i);
+    /* Clusters 3..10 and 14..69: two runs around SEQ.BIN. */
+    file = open_file(root, u"big.bin", FILE_RWC, EFI_SUCCESS);
+    CHECK_ST(file->Write(file, &size, out), EFI_SUCCESS);
+    CHECK_EQ(size, sizeof(out));
+    CHECK_EQ(rd16(FAT16_FAT(0) + 10 * 2), 14);
+    CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+    disk_reads = 0;
+    CHECK_ST(file->Read(file, &size, in), EFI_SUCCESS);
+    CHECK_EQ(disk_reads, 2);
+    CHECK_EQ(size, sizeof(in));
+    CHECK(!memcmp(in, out, sizeof(in)));
+
+    for (UINT64 at = 0; at < sizeof(out); at += 777) {
+        UINT64 back = (at * 13) % sizeof(out);
+        size = 5000;
+        CHECK_ST(file->SetPosition(file, back), EFI_SUCCESS);
+        CHECK_ST(file->Read(file, &size, in), EFI_SUCCESS);
+        CHECK_EQ(size, MIN((UINT64)5000, sizeof(out) - back));
+        CHECK(!memcmp(in, out + back, size));
+        CHECK_ST(file->SetPosition(file, back), EFI_SUCCESS);
+        CHECK_ST(file->Write(file, &size, out + back), EFI_SUCCESS);
+    }
+    CHECK(!memcmp(FAT16_CLUSTER(3), out, 8 * 512));
+    CHECK(!memcmp(FAT16_CLUSTER(14), out + 8 * 512, 56 * 512));
+
+    /* Appending does not walk the chain from its start. */
+    fat_unit_chain_steps = 0;
+    CHECK_ST(file->SetPosition(file, ~0ULL), EFI_SUCCESS);
+    for (UINTN i = 0; i < 64; i++) {
+        size = 512;
+        CHECK_ST(file->Write(file, &size, out + i * 512), EFI_SUCCESS);
+    }
+    CHECK(fat_unit_chain_steps <= 2 * 64);
+
+    /* An error in the second run reports the bytes of the first one. */
+    CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+    size = sizeof(out);
+    for (write_budget = 0; write_budget < 8; ) {
+        UINT64 budget = write_budget;
+        EFI_STATUS st = file->Write(file, &size, out);
+        if (!EFI_ERROR(st))
+            break;
+        CHECK(size == 0 || size == 8 * 512);
+        CHECK_ST(file->SetPosition(file, 0), EFI_SUCCESS);
+        size = sizeof(out);
+        write_budget = budget + 1;
+    }
+    write_budget = ~0ULL;
+    CHECK_EQ(size, sizeof(out));
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+/* FAT changes are written in runs of sectors, once per copy. */
+static void test_fat_batching(EFI_HANDLE handle)
+{
+    static UINT8 data[5000 * 512];
+    for (UINT32 bits = 12; bits; bits = bits == 12 ? 16 : bits == 16 ? 32 : 0) {
+        EFI_FILE_PROTOCOL *root, *file;
+        UINTN size = bits == 12 ? 1500 * 512 : sizeof(data);
+        UINT32 reserved = 1, fat_bytes;
+        UINT8 *before;
+
+        if (bits == 12) {
+            build_fat12();
+            fat_bytes = 8 * 512;
+        } else if (bits == 16) {
+            build_fat16();
+            fat_bytes = 40 * 512;
+        } else {
+            build_fat32();
+            reserved = 32;
+            fat_bytes = 600 * 512;
+        }
+        for (UINTN i = 0; i < size; i++)
+            data[i] = pattern(i);
+        before = malloc(fat_bytes);
+        memcpy(before, disk.data + reserved * 512, fat_bytes);
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        file = open_file(root, u"big.bin", FILE_RWC, EFI_SUCCESS);
+        disk_writes = 0;
+        CHECK_ST(file->Write(file, &size, data), EFI_SUCCESS);
+        CHECK(disk_writes <= 16);
+        CHECK_EQ(memcmp(disk.data + reserved * 512, disk.data + reserved * 512 + fat_bytes, fat_bytes), 0);
+        CHECK(memcmp(disk.data + reserved * 512, before, fat_bytes));
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+
+        /* A new mount reads it back from the disk. */
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        file = open_file(root, u"big.bin", FILE_RW, EFI_SUCCESS);
+        memset(data, 0, sizeof(data));
+        CHECK_ST(file->Read(file, &size, data), EFI_SUCCESS);
+        CHECK_EQ(size, bits == 12 ? 1500 * 512 : sizeof(data));
+        for (UINTN i = 0; i < size; i++)
+            if (data[i] != pattern(i)) {
+                CHECK_EQ(data[i], pattern(i));
+                break;
+            }
+        disk_writes = 0;
+        CHECK_ST(file->Delete(file), EFI_SUCCESS);
+        CHECK(disk_writes <= 12);
+        CHECK_EQ(memcmp(disk.data + reserved * 512, before, fat_bytes), 0);
+        CHECK_EQ(memcmp(disk.data + reserved * 512 + fat_bytes, before, fat_bytes), 0);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(before);
+        free(disk.data);
+    }
+}
+
+static UINT64 free_space(EFI_FILE_PROTOCOL *root)
+{
+    UINT8 raw[256];
+    UINTN size = sizeof(raw);
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &size, raw), EFI_SUCCESS);
+    return ((EFI_FILE_SYSTEM_INFO *)raw)->FreeSpace;
+}
+
+/* The FAT is scanned once, not for a size query, and the count follows changes. */
+static void test_free_count(EFI_HANDLE handle)
+{
+    static UINT8 data[20 * 512];
+    EFI_FILE_PROTOCOL *root, *file, *dir = NULL;
+    UINTN size = 0;
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    disk_reads = 0;
+    CHECK_ST(root->GetInfo(root, (EFI_GUID *)&gFsInfoGuid, &size, NULL), EFI_BUFFER_TOO_SMALL);
+    CHECK_EQ(disk_reads, 0);
+#define FREE_NOW ((FAT16_CLUSTERS - 2 - fat16_used()) * 512ULL)
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK(disk_reads > 0);
+    disk_reads = 0;
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_EQ(disk_reads, 0);
+
+    file = open_file(root, u"file", FILE_RWC, EFI_SUCCESS);
+    size = sizeof(data);
+    CHECK_ST(file->Write(file, &size, data), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(resize_file(file, 700), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(resize_file(file, disk.blocks * 512), EFI_VOLUME_FULL);
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"dir", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(dir->Delete(dir), EFI_SUCCESS);
+    CHECK_ST(file->Delete(file), EFI_SUCCESS);
+    CHECK_EQ(free_space(root), FREE_NOW);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -830,6 +1005,9 @@ int main(void)
     test_delete_damaged(handle);
     test_shared_handles(handle);
     test_end_marker(handle);
+    test_merged_io(handle);
+    test_fat_batching(handle);
+    test_free_count(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();

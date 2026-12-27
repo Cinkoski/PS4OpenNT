@@ -57,10 +57,10 @@ struct fat_volume {
     UINT32 fat_sectors, root_cluster, fat_bits, active_fat;
     UINT64 fat_bytes, data_sector, root_sector, root_bytes;
     UINT64 cluster_bytes, cluster_count, max_cluster;
-    UINT64 next_free;
+    UINT64 next_free, free_clusters;        /* free_clusters: ~0 until counted */
     fat_node_t *nodes;
     UINT64 fat_cache_offset, sector_cache_lba;
-    UINT32 fat_cache_size;
+    UINT32 fat_cache_size, fat_dirty_start, fat_dirty_end;    /* dirty: end != 0 */
     BOOLEAN mirror_fats, read_only, sector_cache_valid;
     CHAR16 label[12];
     UINTN label_len;
@@ -142,15 +142,14 @@ static EFI_STATUS disk_read(fat_volume_t *v, UINT64 off, UINTN size, void *buffe
 
 static EFI_STATUS disk_write(fat_volume_t *v, UINT64 off, UINTN size, const void *buffer)
 {
-    EFI_STATUS st;
-
     if (!size)
         return EFI_SUCCESS;
     if (v->read_only)
         return EFI_WRITE_PROTECTED;
-    v->sector_cache_valid = FALSE;
-    st = v->disk->WriteDisk(v->disk, v->media_id, off, size, (void *)buffer);
-    return st;
+    if (off < (v->sector_cache_lba + 1) * v->bytes_per_sector &&
+        off + size > v->sector_cache_lba * v->bytes_per_sector)
+        v->sector_cache_valid = FALSE;
+    return v->disk->WriteDisk(v->disk, v->media_id, off, size, (void *)buffer);
 }
 
 static UINT64 fat_entry_relative_offset(fat_volume_t *v, UINT32 cluster, UINTN *size)
@@ -172,6 +171,35 @@ static UINT64 fat_absolute_offset(fat_volume_t *v, UINT32 fat, UINT64 relative)
            fat * (UINT64)v->fat_sectors * v->bytes_per_sector + relative;
 }
 
+/* Writes the dirty sectors of the FAT window to every copy. Directory entries are
+ * written directly, so this runs before an entry starts to use new clusters, and
+ * after an entry or link stopped using freed ones (see fat_finish). A window that
+ * could not be written stays dirty and is tried again. */
+static EFI_STATUS fat_sync(fat_volume_t *v)
+{
+    UINT32 mask = v->bytes_per_sector - 1;
+    UINT32 start = v->fat_dirty_start & ~mask, end = (v->fat_dirty_end + mask) & ~mask;
+
+    for (UINT32 i = 0; end && i < v->fat_count; i++) {
+        EFI_STATUS st;
+        if (!v->mirror_fats && i != v->active_fat)
+            continue;
+        st = disk_write(v, fat_absolute_offset(v, i, v->fat_cache_offset + start), end - start,
+                        v->fat_cache + start);
+        if (EFI_ERROR(st))
+            return st;
+    }
+    v->fat_dirty_end = 0;
+    return EFI_SUCCESS;
+}
+
+/* Every operation that may have changed the FAT returns through this. */
+static EFI_STATUS fat_finish(fat_volume_t *v, EFI_STATUS st)
+{
+    EFI_STATUS sync = fat_sync(v);
+    return EFI_ERROR(sync) && !EFI_ERROR(st) ? sync : st;
+}
+
 static EFI_STATUS active_fat_bytes(fat_volume_t *v, UINT64 relative, UINTN size, UINT8 **bytes)
 {
     UINT64 start, end;
@@ -187,7 +215,11 @@ static EFI_STATUS active_fat_bytes(fat_volume_t *v, UINT64 relative, UINTN size,
     }
     start = relative & ~((UINT64)FAT_CACHE_BYTES - 1);
     if (relative + size > start + FAT_CACHE_BYTES)
-        start = relative;
+        start = relative - relative % v->bytes_per_sector;
+    st = fat_sync(v);
+    if (EFI_ERROR(st))
+        return st;
+    v->fat_cache_size = 0;
     end = MIN(v->fat_bytes, start + FAT_CACHE_BYTES);
     take = (UINTN)(end - start);
     st = disk_read(v, fat_absolute_offset(v, v->active_fat, start), take, v->fat_cache);
@@ -225,25 +257,23 @@ static EFI_STATUS fat_get(fat_volume_t *v, UINT32 cluster, UINT32 *value)
     return EFI_SUCCESS;
 }
 
-static EFI_STATUS fat_set_one(fat_volume_t *v, UINT32 fat, UINT32 cluster, UINT32 value)
+static EFI_STATUS fat_set(fat_volume_t *v, UINT32 cluster, UINT32 value)
 {
-    UINT8 raw[4], *bytes = raw, *cached = NULL;
+    UINT8 *bytes;
     UINTN size;
     UINT64 relative = fat_entry_relative_offset(v, cluster, &size);
+    UINT32 at, old;
     EFI_STATUS st;
 
-    if (cluster < 2 || cluster > v->max_cluster)
+    if (cluster < 2)
         return EFI_VOLUME_CORRUPTED;
-    if (fat == v->active_fat) {
-        st = active_fat_bytes(v, relative, size, &cached);
-        if (EFI_ERROR(st))
-            return st;
-        memcpy(raw, cached, size);
-    } else {
-        st = disk_read(v, fat_absolute_offset(v, fat, relative), size, raw);
-        if (EFI_ERROR(st))
-            return st;
-    }
+    st = fat_get(v, cluster, &old);
+    if (!EFI_ERROR(st))
+        st = active_fat_bytes(v, relative, size, &bytes);
+    if (EFI_ERROR(st))
+        return st;
+    if (v->free_clusters != ~0ULL)
+        v->free_clusters += (UINT64)!value - !old;
     if (v->fat_bits == 12) {
         UINT16 x = rd16(bytes);
         if (cluster & 1)
@@ -254,28 +284,13 @@ static EFI_STATUS fat_set_one(fat_volume_t *v, UINT32 fat, UINT32 cluster, UINT3
     } else if (v->fat_bits == 16) {
         wr16(bytes, (UINT16)value);
     } else {
-        UINT32 old = rd32(bytes);
-        wr32(bytes, (old & 0xF0000000U) | (value & 0x0FFFFFFFU));
+        wr32(bytes, (rd32(bytes) & 0xF0000000U) | (value & 0x0FFFFFFFU));
     }
-    st = disk_write(v, fat_absolute_offset(v, fat, relative), size, bytes);
-    if (!EFI_ERROR(st) && cached)
-        memcpy(cached, bytes, size);
-    return st;
-}
-
-static EFI_STATUS fat_set(fat_volume_t *v, UINT32 cluster, UINT32 value)
-{
-    EFI_STATUS st = EFI_SUCCESS;
-
-    if (v->mirror_fats) {
-        for (UINT32 i = 0; i < v->fat_count; i++) {
-            st = fat_set_one(v, i, cluster, value);
-            if (EFI_ERROR(st))
-                return st;
-        }
-        return EFI_SUCCESS;
-    }
-    return fat_set_one(v, v->active_fat, cluster, value);
+    at = (UINT32)(bytes - v->fat_cache);
+    if (!v->fat_dirty_end || at < v->fat_dirty_start)
+        v->fat_dirty_start = at;
+    v->fat_dirty_end = MAX(v->fat_dirty_end, at + (UINT32)size);
+    return EFI_SUCCESS;
 }
 
 static int fat_eoc(fat_volume_t *v, UINT32 value)
@@ -381,67 +396,57 @@ static EFI_STATUS fat_free_chain(fat_volume_t *v, UINT32 first)
     return EFI_SUCCESS;
 }
 
-static EFI_STATUS fat_ensure_chain(fat_volume_t *v, UINT32 *first, UINT64 wanted)
+static void reset_chain_cursor(fat_entry_t *entry)
 {
-    UINT32 c = *first, last = 0;
-    UINT32 old_tail = 0, added_first = 0;
-    UINT64 have = 0;
-    BOOLEAN had_first = *first != 0;
-    EFI_STATUS st;
+    entry->cursor_cluster = entry->cluster;
+    entry->cursor_index = 0;
+}
 
-    if (!wanted) {
-        if (*first)
-            return fat_free_chain(v, *first);
-        return EFI_SUCCESS;
-    }
-    while (c) {
-        EFI_STATUS st = fat_next(v, c, &last);
+/* Grows the chain to the wanted length; walks from the cursor, not from the start.
+ * The new part is on the disk before the old tail links to it. */
+static EFI_STATUS fat_ensure_chain(fat_volume_t *v, fat_entry_t *entry, UINT64 wanted)
+{
+    UINT32 tail = entry->cursor_cluster, next, added, first = 0, last = 0;
+    UINT64 have = tail ? entry->cursor_index + 1 : 0;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    while (tail && have < wanted) {
+        st = fat_next(v, tail, &next);
         if (EFI_ERROR(st))
             return st;
-        c = last;
-        have++;
-        if (!last || have >= wanted)
+        if (!next)
             break;
+        tail = next;
+        have++;
     }
-    if (have >= wanted)
-        return EFI_SUCCESS;
-    if (!*first) {
-        st = fat_alloc(v, first);
-        if (EFI_ERROR(st))
-            return st;
-        have = 1;
-        last = *first;
-        added_first = *first;
-    } else {
-        st = fat_cluster_at(v, *first, have - 1, &last);
-        if (EFI_ERROR(st))
-            return st;
-    }
-    old_tail = had_first ? last : 0;
-    while (have < wanted) {
-        UINT32 added;
+    for (; have < wanted && !EFI_ERROR(st); have++) {
         st = fat_alloc(v, &added);
         if (EFI_ERROR(st))
-            goto rollback;
-        if (!added_first)
-            added_first = added;
-        st = fat_set(v, last, added);
-        if (EFI_ERROR(st))
-            goto rollback;
+            break;
+        if (!first) {
+            first = added;
+        } else {
+            st = fat_set(v, last, added);
+            if (EFI_ERROR(st))
+                fat_set(v, added, 0);
+        }
         last = added;
-        have++;
+    }
+    if (first && tail && !EFI_ERROR(st)) {
+        st = fat_sync(v);
+        if (!EFI_ERROR(st))
+            st = fat_set(v, tail, first);
+    }
+    if (EFI_ERROR(st)) {
+        if (first)
+            fat_free_chain(v, first);
+        return st;
+    }
+    if (!entry->cluster) {
+        entry->cluster = first;
+        reset_chain_cursor(entry);
     }
     return EFI_SUCCESS;
-
-rollback:
-    if (added_first) {
-        if (!old_tail)
-            *first = 0;
-        else if (EFI_ERROR(fat_set(v, old_tail, fat_eoc_value(v))))
-            return st;
-        fat_free_chain(v, added_first);
-    }
-    return st;
 }
 
 /* Cuts the chain before freeing its tail, so a failure only loses clusters. */
@@ -457,79 +462,76 @@ static EFI_STATUS fat_truncate_chain(fat_volume_t *v, UINT32 first, UINT64 wante
         if (EFI_ERROR(st) || !first)
             return st;
         st = fat_set(v, last, fat_eoc_value(v));
+        if (!EFI_ERROR(st))
+            st = fat_sync(v);
         if (EFI_ERROR(st))
             return st;
     }
     return fat_free_chain(v, first);
 }
 
-static void reset_chain_cursor(fat_entry_t *entry)
+/* Moves the cursor to the next cluster; *next is 0 and the cursor stays at the end. */
+static EFI_STATUS fat_chain_step(fat_volume_t *v, fat_entry_t *entry, UINT32 *next)
 {
-    entry->cursor_cluster = entry->cluster;
-    entry->cursor_index = 0;
+    EFI_STATUS st = fat_next(v, entry->cursor_cluster, next);
+
+#ifdef UNIT_TEST
+    fat_unit_chain_steps++;
+#endif
+    if (!EFI_ERROR(st) && *next) {
+        entry->cursor_cluster = *next;
+        entry->cursor_index++;
+    }
+    return st;
 }
 
+/* Contiguous clusters go in one transfer; *size is what was done before an error.
+ * The cursor stays on a cluster of the chain in every case. */
 static EFI_STATUS fat_chain_io(fat_volume_t *v, fat_entry_t *entry, UINT64 offset, UINTN *size,
                                void *buffer, BOOLEAN write)
 {
     UINT8 *data = buffer;
-    UINTN left = *size, done = 0;
-    UINT32 cluster = entry->cursor_cluster;
-    UINT64 index = entry->cursor_index, target = offset / v->cluster_bytes;
-    UINT64 inside = offset % v->cluster_bytes;
-    UINTN walked = 0;
-    EFI_STATUS st = EFI_SUCCESS;
+    UINTN left = *size;
+    UINT64 target = offset / v->cluster_bytes, inside = offset % v->cluster_bytes;
+    UINT32 next;
+    EFI_STATUS st = EFI_SUCCESS, io;
 
-    if (!cluster || cluster < 2 || cluster > v->max_cluster || index > target) {
-        cluster = entry->cluster;
-        index = 0;
-    }
-    if (cluster < 2 || cluster > v->max_cluster)
+    if (entry->cursor_index > target)
+        reset_chain_cursor(entry);
+    if (entry->cursor_cluster < 2 || entry->cursor_cluster > v->max_cluster)
         return EFI_VOLUME_CORRUPTED;
-    while (index < target) {
-        if (++walked > FAT_MAX_CHAIN)
-            return EFI_VOLUME_CORRUPTED;
-        st = fat_next(v, cluster, &cluster);
-#ifdef UNIT_TEST
-        fat_unit_chain_steps++;
-#endif
+    while (entry->cursor_index < target) {
+        st = fat_chain_step(v, entry, &next);
         if (EFI_ERROR(st))
             return st;
-        if (!cluster)
+        if (!next)
             return EFI_NOT_FOUND;
-        index++;
     }
-    while (left) {
-        UINTN take = (UINTN)MIN((UINT64)left, v->cluster_bytes - inside);
-        st = write ? disk_write(v, cluster_offset(v, cluster) + inside, take, data + done)
-                   : disk_read(v, cluster_offset(v, cluster) + inside, take, data + done);
-        if (EFI_ERROR(st))
-            break;
-        done += take;
-        left -= take;
-        inside = 0;
-        if (left) {
-            if (++walked > FAT_MAX_CHAIN) {
+    *size = 0;
+    while (left && !EFI_ERROR(st)) {
+        UINT64 start = cluster_offset(v, entry->cursor_cluster) + inside;
+        UINT64 span = v->cluster_bytes - inside;
+        UINTN take;
+
+        while (left > span) {
+            UINT32 last = entry->cursor_cluster;
+            st = fat_chain_step(v, entry, &next);
+            if (!EFI_ERROR(st) && !next)
                 st = EFI_VOLUME_CORRUPTED;
+            if (EFI_ERROR(st) || next != last + 1)
                 break;
-            }
-            st = fat_next(v, cluster, &cluster);
-#ifdef UNIT_TEST
-            fat_unit_chain_steps++;
-#endif
-            if (EFI_ERROR(st))
-                break;
-            if (!cluster) {
-                st = EFI_VOLUME_CORRUPTED;
-                break;
-            }
-            index++;
+            span += v->cluster_bytes;
         }
+        take = (UINTN)MIN((UINT64)left, span);
+        io = write ? disk_write(v, start, take, data) : disk_read(v, start, take, data);
+        if (EFI_ERROR(io))
+            return io;
+        data += take;
+        left -= take;
+        *size += take;
+        inside = 0;
     }
-    entry->cursor_cluster = cluster;
-    entry->cursor_index = index;
-    *size = done;
-    return EFI_ERROR(st) ? st : EFI_SUCCESS;
+    return st;
 }
 
 static EFI_STATUS zero_cluster(fat_volume_t *v, UINT32 cluster)
@@ -547,19 +549,21 @@ static EFI_STATUS zero_cluster(fat_volume_t *v, UINT32 cluster)
     return EFI_SUCCESS;
 }
 
-static EFI_STATUS fat_free_space(fat_volume_t *v, UINT64 *bytes)
+/* Counts the free clusters once; fat_set keeps the count. */
+static EFI_STATUS fat_count_free(fat_volume_t *v)
 {
-    UINT64 free_clusters = 0;
+    UINT64 count = 0;
 
+    if (v->free_clusters != ~0ULL)
+        return EFI_SUCCESS;
     for (UINT32 c = 2; c <= v->max_cluster; c++) {
         UINT32 x;
         EFI_STATUS st = fat_get(v, c, &x);
         if (EFI_ERROR(st))
             return st;
-        if (!x)
-            free_clusters++;
+        count += !x;
     }
-    *bytes = free_clusters * v->cluster_bytes;
+    v->free_clusters = count;
     return EFI_SUCCESS;
 }
 
@@ -824,7 +828,9 @@ static EFI_STATUS commit_entry(fat_volume_t *v, fat_entry_t *entry)
     EFI_STATUS st;
 
     dir_at(v, entry->parent_cluster, &dir);
-    st = dir_io(v, &dir, entry->slot, sizeof(raw), raw, FALSE);
+    st = fat_sync(v);
+    if (!EFI_ERROR(st))
+        st = dir_io(v, &dir, entry->slot, sizeof(raw), raw, FALSE);
     if (EFI_ERROR(st))
         return st;
     raw[11] = entry->attr;
@@ -940,11 +946,10 @@ static EFI_STATUS dir_extend(fat_volume_t *v, fat_entry_t *dir)
     if (EFI_ERROR(st))
         return st;
     st = zero_cluster(v, added);
-    if (EFI_ERROR(st)) {
-        fat_set(v, added, 0);
-        return st;
-    }
-    st = fat_set(v, last, added);
+    if (!EFI_ERROR(st))
+        st = fat_sync(v);
+    if (!EFI_ERROR(st))
+        st = fat_set(v, last, added);
     if (EFI_ERROR(st))
         fat_set(v, added, 0);
     return st;
@@ -993,8 +998,10 @@ static EFI_STATUS write_dir_slots(fat_volume_t *v, fat_entry_t *parent, UINT64 s
                                   const UINT8 short_name[11])
 {
     UINTN name_slots = (name_len + 12) / 13;
-    EFI_STATUS st = EFI_SUCCESS;
+    EFI_STATUS st = fat_sync(v);
 
+    if (EFI_ERROR(st))
+        return st;
     for (UINTN seq = name_slots; seq; seq--) {
         static const UINT8 offsets[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
         UINT8 raw[32];
@@ -1120,7 +1127,7 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
         return fat_truncate_chain(v, first, clusters);
     }
     if (clusters > old_clusters) {
-        st = fat_ensure_chain(v, &entry->cluster, clusters);
+        st = fat_ensure_chain(v, entry, clusters);
         if (EFI_ERROR(st))
             return st;
     }
@@ -1138,8 +1145,9 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
                 return EFI_VOLUME_CORRUPTED;
         }
     }
+    if (size == old_size)
+        return EFI_SUCCESS;
     entry->size = size;
-    reset_chain_cursor(entry);
     st = commit_entry(v, entry);
     if (EFI_ERROR(st))
         entry->size = old_size;
@@ -1149,7 +1157,7 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
 static EFI_STATUS validate_resize(fat_volume_t *v, const fat_entry_t *entry, UINT64 size)
 {
     UINT64 old_clusters = div_up_u64(entry->size, v->cluster_bytes);
-    UINT64 clusters = div_up_u64(size, v->cluster_bytes), free_bytes;
+    UINT64 clusters = div_up_u64(size, v->cluster_bytes);
     UINT32 cluster = entry->cluster;
     UINT64 seen = 0;
     EFI_STATUS st;
@@ -1165,10 +1173,10 @@ static EFI_STATUS validate_resize(fat_volume_t *v, const fat_entry_t *entry, UIN
     if (seen != old_clusters)
         return EFI_VOLUME_CORRUPTED;
     if (clusters > old_clusters) {
-        st = fat_free_space(v, &free_bytes);
+        st = fat_count_free(v);
         if (EFI_ERROR(st))
             return st;
-        if (clusters - old_clusters > free_bytes / v->cluster_bytes)
+        if (clusters - old_clusters > v->free_clusters)
             return EFI_VOLUME_FULL;
     }
     return EFI_SUCCESS;
@@ -1381,6 +1389,7 @@ static EFI_STATUS EFIAPI fat_file_open(EFI_FILE_PROTOCOL *This, EFI_FILE_PROTOCO
             st = create_dir_entry(base->volume, &parent, FileName + start, length,
                                   (Attributes & EFI_FILE_DIRECTORY) ||
                                   trailing_separator, &next);
+            st = fat_finish(base->volume, st);
         }
         if (EFI_ERROR(st))
             return st;
@@ -1444,7 +1453,7 @@ static EFI_STATUS EFIAPI fat_file_delete(EFI_FILE_PROTOCOL *This)
     }
     st = mark_entry_deleted(file->volume, &file->node->entry);
     if (!EFI_ERROR(st) && file->node->entry.cluster)
-        st = fat_free_chain(file->volume, file->node->entry.cluster);
+        st = fat_finish(file->volume, fat_free_chain(file->volume, file->node->entry.cluster));
 close:
     fat_file_close(This);
     return st;
@@ -1532,6 +1541,7 @@ static EFI_STATUS EFIAPI fat_file_write(EFI_FILE_PROTOCOL *This, UINTN *BufferSi
         return EFI_VOLUME_FULL;
     st = set_file_size(file->volume, &file->node->entry, MAX(file->node->entry.size, end),
                        MAX(file->node->entry.size, file->position));
+    st = fat_finish(file->volume, st);
     if (EFI_ERROR(st))
         return st;
     n = (UINTN)*BufferSize;
@@ -1580,24 +1590,23 @@ static EFI_STATUS EFIAPI fat_file_get_info(EFI_FILE_PROTOCOL *This, EFI_GUID *Ty
         return fat_put_info(&file->node->entry, BufferSize, Buffer);
     if (guid_eq(Type, &gFsInfoGuid)) {
         EFI_FILE_SYSTEM_INFO info;
-        UINT64 free_bytes;
-        UINTN need;
-        EFI_STATUS st = fat_free_space(file->volume, &free_bytes);
-        if (EFI_ERROR(st))
-            return st;
-        need = offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel) +
-               (file->volume->label_len + 1) * sizeof(CHAR16);
+        UINTN need = offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel) +
+                     (file->volume->label_len + 1) * sizeof(CHAR16);
+        EFI_STATUS st;
         if (*BufferSize < need) {
             *BufferSize = need;
             return EFI_BUFFER_TOO_SMALL;
         }
         if (!Buffer)
             return EFI_INVALID_PARAMETER;
+        st = fat_count_free(file->volume);
+        if (EFI_ERROR(st))
+            return st;
         memset(&info, 0, sizeof(info));
         info.Size = need;
         info.ReadOnly = file->volume->read_only;
         info.VolumeSize = file->volume->cluster_bytes * file->volume->cluster_count;
-        info.FreeSpace = free_bytes;
+        info.FreeSpace = file->volume->free_clusters * file->volume->cluster_bytes;
         info.BlockSize = file->volume->cluster_bytes;
         memcpy(Buffer, &info, offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel));
         memcpy((UINT8 *)Buffer + offsetof(EFI_FILE_SYSTEM_INFO, VolumeLabel), file->volume->label,
@@ -1666,11 +1675,13 @@ static EFI_STATUS EFIAPI fat_file_set_info(EFI_FILE_PROTOCOL *This, EFI_GUID *Ty
     }
     if (rename) {
         st = fat_rename(file->volume, &file->node->entry, info->FileName, length);
+        st = fat_finish(file->volume, st);
         if (EFI_ERROR(st))
             return st;
     }
     if (resize) {
         st = set_file_size(file->volume, &file->node->entry, info->FileSize, info->FileSize);
+        st = fat_finish(file->volume, st);
         if (EFI_ERROR(st))
             return st;
     }
@@ -1684,7 +1695,8 @@ static EFI_STATUS EFIAPI fat_file_flush(EFI_FILE_PROTOCOL *This)
     fat_file_t *file = fat_file(This);
     if (!file)
         return EFI_INVALID_PARAMETER;
-    return file->volume->block->FlushBlocks(file->volume->block);
+    EFI_STATUS st = fat_sync(file->volume);
+    return EFI_ERROR(st) ? st : file->volume->block->FlushBlocks(file->volume->block);
 }
 
 static void label_from_vbr(const UINT8 *vbr, UINT32 fat_bits, fat_volume_t *v)
@@ -1768,6 +1780,7 @@ EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_
     v->cluster_count = clusters;
     v->max_cluster = clusters + 1;
     v->next_free = 2;
+    v->free_clusters = ~0ULL;
     v->read_only = block->Media->ReadOnly;
     if (clusters < 4085) {
         v->fat_bits = 12;
