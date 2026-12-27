@@ -481,6 +481,8 @@ BtMtkServiceChip(
     _In_ PBTMTK_FDO_EXT FdoExt)
 {
     BOOLEAN NeedAck;
+    BOOLEAN StatusRead = FALSE;
+    BOOLEAN TxSent;
     ULONG IntStatus = 0;
     ULONG Iterations = 0;
     NTSTATUS Status;
@@ -489,13 +491,31 @@ BtMtkServiceChip(
 
     if (!FdoExt->SurpriseRemoved)
     {
+        /*
+         * A timed poll usually finds nothing to do. Look at CHISR alone first so
+         * it costs one bus transfer instead of also toggling the interrupt enable.
+         */
+        if (!NeedAck && (!FdoExt->HwTxReady || FdoExt->TxQueueCount == 0))
+        {
+            Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
+            if (!NT_SUCCESS(Status) || IntStatus == 0)
+                return;
+            StatusRead = TRUE;
+        }
+
         BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_CLR);
 
         do
         {
-            Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
-            if (!NT_SUCCESS(Status))
-                break;
+            TxSent = FALSE;
+
+            if (!StatusRead)
+            {
+                Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
+                if (!NT_SUCCESS(Status))
+                    break;
+            }
+            StatusRead = FALSE;
 
             /* Acknowledge CHISR (W1C) immediately before RX/TX to avoid losing new interrupts */
             if (IntStatus != 0)
@@ -520,6 +540,7 @@ BtMtkServiceChip(
                     if (NT_SUCCESS(Status))
                     {
                         ExFreePoolWithTag(Packet, BTMTK_TAG);
+                        TxSent = TRUE;
                     }
                     else if (!FdoExt->SurpriseRemoved &&
                              Status != STATUS_DEVICE_REMOVED &&
@@ -548,7 +569,10 @@ BtMtkServiceChip(
                     BtMtkRxPacket(FdoExt, RxSize);
                 }
             }
-        } while (IntStatus != 0 && !FdoExt->StopWorker && !FdoExt->SurpriseRemoved && ++Iterations < 64);
+
+            /* Check CHISR again after a TX: TX_EMPTY or the response may already be up */
+        } while ((IntStatus != 0 || TxSent) &&
+                 !FdoExt->StopWorker && !FdoExt->SurpriseRemoved && ++Iterations < 64);
 
         if (!FdoExt->SurpriseRemoved && !FdoExt->StopWorker)
             BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_SET);
