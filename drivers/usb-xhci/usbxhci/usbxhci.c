@@ -8187,6 +8187,19 @@ XHCI_RecordIsoTransferEvent(
     return TRUE;
 }
 
+/* xHCI 1.2 section 4.8.3: these errors move a control endpoint to the Halted
+ * state, where it ignores new transfers until software resets it. */
+static
+BOOLEAN
+XHCI_CompletionHaltsControlEndpoint(
+    _In_ ULONG CompletionCode)
+{
+    return CompletionCode == XHCI_COMPLETION_STALL_ERROR ||
+           CompletionCode == XHCI_COMPLETION_USB_TRANSACTION_ERROR ||
+           CompletionCode == XHCI_COMPLETION_BABBLE_ERROR ||
+           CompletionCode == XHCI_COMPLETION_SPLIT_TRANSACTION;
+}
+
 static VOID
 XHCI_HandleTransferEvent(
     _In_ PXHCI_EXTENSION Extension,
@@ -8713,18 +8726,17 @@ XHCI_HandleTransferEvent(
 
     /*
      * Control endpoint errors can leave EP0 halted until a reset is issued.
-     * Treat STALL and USB_TRANSACTION_ERROR the same so the next control
-     * transfer does not hang waiting on a halted endpoint.
+     * Treat every halting error the same so the next control transfer does
+     * not hang waiting on a halted endpoint.
      */
-    if ((CompletionCode == XHCI_COMPLETION_STALL_ERROR ||
-         CompletionCode == XHCI_COMPLETION_USB_TRANSACTION_ERROR) &&
+    if (XHCI_CompletionHaltsControlEndpoint(CompletionCode) &&
         Endpoint->DefaultControl &&
         Endpoint->Slot &&
         Endpoint->Slot->InUse &&
         !(Endpoint->Slot->DisablePending))
     {
         /*
-         * EP0 STALL/transaction error leaves the endpoint in Halted state.
+         * A halting error leaves EP0 in the Halted state.
          * We must reset it before the next control transfer can proceed.
          *
          * Always do inline reset here in the completion handler. This ensures
