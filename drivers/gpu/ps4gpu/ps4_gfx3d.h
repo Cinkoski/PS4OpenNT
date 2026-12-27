@@ -57,6 +57,7 @@ typedef struct _PS4_GFX3D_STATE
     PS4_GPU_ALLOC   ResolveProbeBo; /* Retained on fence timeout until shutdown. */
     PS4_GPU_ALLOC   PointGsProbeBo;
     PS4_GPU_ALLOC   CompiledTessProbeBo;
+    PS4_GPU_ALLOC   GeometryGsProbeBo;
     PS4_GPU_ALLOC   SmokeRenderBo;
     PS4_GPU_ALLOC   SmokeSrcBo;
     PS4_GPU_ALLOC   SmokeDstBo;
@@ -88,8 +89,8 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         MultiSlotSoProbePassed; /* Remains false until four-base GFX7 qualification exists. */
     BOOLEAN         GsSoProbePassed; /* False until copy-VS/raster-stream contract is probed. */
     BOOLEAN         DrawAutoProbePassed;
-    /* Set only by an eventual line/triangle/adjacency/instance HW probe.
-     * The point-GS probe does not qualify P43D v14. */
+    /* Set only when Ps4Gfx3dProbeGeometryGs reads back every expected pixel.
+     * The point-GS probe does not qualify P43D v14 or v17. */
     BOOLEAN         GeometryGsProbePassed;
     BOOLEAN         ResourceMinLodTestEnabled;
     ULONG           ExperimentalTimestampHz;
@@ -430,6 +431,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     BOOLEAN     ProbeVsSoCompiled;   /* Private probe uses the DXBC-compiled VS. */
     ULONGLONG   SoBuffers[4], SoCursors[4];
     BOOLEAN     ProbeSeparateVsSrvs; /* Private boot probe; never set by WDDM. */
+    BOOLEAN     ProbeGeometryGs;     /* Private boot probe; never set by WDDM. */
     BOOLEAN     ProbeMsaaIntegerClear;
     const PS4_GFX7_MSAA_DRAW_PROBE *ProbeMsaa;
     ULONGLONG   Ib;
@@ -472,6 +474,11 @@ Ps4Gfx3dRetireTessTriProbe(PPS4_GFX3D_STATE Gfx3d, struct _PS4_GFX7_TESS_TRI_BAC
 
 NTSTATUS
 Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate);
+
+/* Draws line, triangle and adjacency input through the WDDM record builder with
+ * GS instancing, descriptor tables and two targets, then checks every pixel. */
+NTSTATUS
+Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d);
 
 /* Slot memory layout inside each GTT IB slot passed to Ps4Gfx3dBuildWddmCmdIb */
 #define PS4_WDDM_3D_SLOT_VS_TBL_OFF         0x000UL
