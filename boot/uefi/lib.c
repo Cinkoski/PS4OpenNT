@@ -359,11 +359,14 @@ static UINT64 pit_calibrate(void)
     return (t1 - t0) * 20;
 }
 
-void tsc_calibrate(UINT64 mhz)
+/* The TSC rate is fixed, so a warm entry passes the one measured by the cold boot. */
+void tsc_calibrate(UINT64 mhz, UINT64 known_hz)
 {
     const char *how = "cmdline";
     UINT64 hz = mhz * 1000000;
 
+    if (!hz && (hz = known_hz))
+        how = "previous boot";
     if (!hz && (hz = ps4_emc_tsc_hz()))
         how = "EMC timer";
     if (!hz && (hz = amd_pstate0_hz()))
