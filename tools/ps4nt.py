@@ -1050,7 +1050,9 @@ def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namesp
     check_image(image, disk)
     print(disk_summary(disk))
     for part in descendants(disk):
-        print(f"  {part['path']} {part.get('fstype') or '-'} {part.get('label') or ''}")
+        # On Windows the drive letter says more than the GUID path.
+        name = (part["mountpoints"] or [part["path"]])[0] if WINDOWS else part["path"]
+        print(f"  {name} {part.get('fstype') or '-'} {part.get('label') or ''}")
     if args.dry_run:
         print(f"dry run: would erase {device} and write {image}")
         return
