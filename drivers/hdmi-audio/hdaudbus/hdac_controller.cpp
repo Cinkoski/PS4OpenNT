@@ -573,11 +573,15 @@ hda_dpc(
 				}
 			}
 
+			/* The owner may free an event as soon as it is unregistered, so
+			 * the lock is held until the event has been signaled. */
+			KeAcquireSpinLockAtDpcLevel(&fdoCtx->NotificationEventLock);
 			for (int j = 0; j < MAX_NOTIF_EVENTS; j++) {
 				if (stream->registeredEvents[j]) {
 					KeSetEvent(stream->registeredEvents[j], IO_NO_INCREMENT, FALSE);
 				}
 			}
+			KeReleaseSpinLockFromDpcLevel(&fdoCtx->NotificationEventLock);
 		}
 		if (stream->running)
 			hdac_stream_diag_dpc(stream);

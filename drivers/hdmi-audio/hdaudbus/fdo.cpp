@@ -212,6 +212,7 @@ Fdo_Create(
 
     fdoCtx = Fdo_GetContext(wdfDevice);
     fdoCtx->WdfDevice = wdfDevice;
+    KeInitializeSpinLock(&fdoCtx->NotificationEventLock);
     for (UINT8 addr = 0; addr < HDA_MAX_CODECS; addr++) {
         KeInitializeEvent(&fdoCtx->verbLock[addr], SynchronizationEvent, TRUE);
     }
