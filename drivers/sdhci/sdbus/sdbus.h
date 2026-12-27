@@ -276,7 +276,25 @@ typedef struct _SDBUS_INTERFACE_CONTEXT {
     BOOLEAN Initialized;
     USHORT SdioFlags;
     volatile LONG InterruptOutstanding;
+
+    /* Callbacks running right now. All three are guarded by the FDO Lock. */
+    LIST_ENTRY ActiveCallbacks;
+    KEVENT CallbacksIdle;
+    BOOLEAN FreeWhenIdle;
 } SDBUS_INTERFACE_CONTEXT, *PSDBUS_INTERFACE_CONTEXT;
+
+/**
+ * @brief One running card interrupt callback. Lives on the dispatcher's stack
+ *        and is linked into SDBUS_INTERFACE_CONTEXT::ActiveCallbacks.
+ */
+typedef struct _SDBUS_ACTIVE_CALLBACK {
+    LIST_ENTRY ListEntry;
+    PETHREAD Thread;
+    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
+    PSDBUS_CALLBACK_ROUTINE Routine;
+    PVOID Context;
+    BOOLEAN CallbackAtDpcLevel;
+} SDBUS_ACTIVE_CALLBACK, *PSDBUS_ACTIVE_CALLBACK;
 
 /**
  * @brief sdbus.c -- Driver entry and dispatch routing.
@@ -730,9 +748,15 @@ NTAPI
 SdBusInterfaceReference(
     _In_ PVOID Context);
 
-BOOLEAN
-SdBusReferenceInterfaceContext(
-    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext);
+VOID
+SdBusBeginCallbackLocked(
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext,
+    _Out_ PSDBUS_ACTIVE_CALLBACK Callback);
+
+VOID
+SdBusEndCallback(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ PSDBUS_ACTIVE_CALLBACK Callback);
 
 VOID
 SdBusRefreshCardInterrupt(
