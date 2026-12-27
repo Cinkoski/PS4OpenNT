@@ -53,7 +53,7 @@ USBSTOR_FdoHandleDeviceRelations(
     if (IoStack->Parameters.QueryDeviceRelations.Type == BusRelations)
     {
         // go through array and count device objects
-        for (Index = 0; Index < max(DeviceExtension->MaxLUN, 1); Index++)
+        for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
         {
             if (DeviceExtension->ChildPDO[Index])
             {
@@ -73,7 +73,7 @@ USBSTOR_FdoHandleDeviceRelations(
         DeviceRelations->Count = 0;
 
         // add device objects
-        for (Index = 0; Index < max(DeviceExtension->MaxLUN, 1); Index++)
+        for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
         {
             if (DeviceExtension->ChildPDO[Index])
             {
@@ -203,6 +203,45 @@ USBSTOR_QueryMaxTransferLength(
     return USBSTOR_USB3_MAX_TRANSFER_LENGTH;
 }
 
+/*
+ * MaxLUN is the highest LUN, not a count. An empty or unsupported LUN must not
+ * hide the others, so this fails only when none of them can be used.
+ */
+static
+NTSTATUS
+USBSTOR_CreateLuns(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    NTSTATUS Status;
+    NTSTATUS FirstError = STATUS_SUCCESS;
+    BOOLEAN Created = FALSE;
+    ULONG Index;
+
+    for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
+    {
+        Status = USBSTOR_CreatePDO(DeviceObject, (UCHAR)Index);
+        if (NT_SUCCESS(Status))
+        {
+            Created = TRUE;
+            continue;
+        }
+
+        DPRINT1("USBSTOR_CreateLuns: LUN %lu of %u failed with Status %x\n",
+                Index, DeviceExtension->MaxLUN, Status);
+        if (NT_SUCCESS(FirstError))
+            FirstError = Status;
+    }
+
+    if (!Created)
+        return FirstError;
+
+    /* Instance IDs also hold the LUN. Count once per start, so that they do
+     * not depend on how many LUNs worked. */
+    DeviceExtension->InstanceCount++;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 USBSTOR_FdoHandleStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -211,7 +250,6 @@ USBSTOR_FdoHandleStartDevice(
 {
     PUSB_INTERFACE_DESCRIPTOR InterfaceDesc;
     NTSTATUS Status;
-    UCHAR Index = 0;
     PIO_WORKITEM WorkItem;
 
     // forward irp to lower device
@@ -308,21 +346,13 @@ USBSTOR_FdoHandleStartDevice(
         return Status;
     }
 
-    // now create for each LUN a device object, 1 minimum
-    do
+    // now create for each LUN a device object
+    Status = USBSTOR_CreateLuns(DeviceObject, DeviceExtension);
+    if (!NT_SUCCESS(Status))
     {
-        Status = USBSTOR_CreatePDO(DeviceObject, Index);
-
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("USBSTOR_FdoHandleStartDevice USBSTOR_CreatePDO failed for Index %lu with Status %x\n", Index, Status);
-            return Status;
-        }
-
-        Index++;
-        DeviceExtension->InstanceCount++;
-
-    } while(Index < DeviceExtension->MaxLUN);
+        DPRINT1("USBSTOR_FdoHandleStartDevice no usable LUN %x\n", Status);
+        return Status;
+    }
 
 #if 0
     //

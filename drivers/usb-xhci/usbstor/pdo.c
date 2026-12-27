@@ -975,15 +975,18 @@ USBSTOR_CreatePDO(
     // send inquiry command by irp
     Status = USBSTOR_FillInquiryData(PDO);
 
-    if (!NT_SUCCESS(Status))
-    {
-        return Status;
-    }
-
-    if (InquiryData->DeviceType != DIRECT_ACCESS_DEVICE &&
+    if (NT_SUCCESS(Status) &&
+        InquiryData->DeviceType != DIRECT_ACCESS_DEVICE &&
         InquiryData->DeviceType != READ_ONLY_DIRECT_ACCESS_DEVICE)
     {
-        return STATUS_NOT_SUPPORTED;
+        Status = STATUS_NOT_SUPPORTED;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        /* Do not report a LUN that cannot be used */
+        FDODeviceExtension->ChildPDO[LUN] = NULL;
+        IoDeleteDevice(PDO);
     }
 
     return Status;
