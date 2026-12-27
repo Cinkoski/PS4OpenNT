@@ -345,6 +345,17 @@ HDA_FreeDmaEngine(
 		return STATUS_INVALID_DEVICE_REQUEST;
 	}
 
+	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+
+	/* The next owner of the engine must not signal events of this one. The
+	 * engine is still allocated here, and the event lock cannot be taken
+	 * under the interrupt lock. */
+	KIRQL oldIrql;
+	KeAcquireSpinLock(&devData->FdoContext->NotificationEventLock, &oldIrql);
+	RtlZeroMemory(stream->registeredEvents, sizeof(stream->registeredEvents));
+	KeReleaseSpinLock(&devData->FdoContext->NotificationEventLock, oldIrql);
+
+	WdfInterruptAcquireLock(devData->FdoContext->Interrupt);
 	stream->PdoContext = NULL;
 	WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
 
