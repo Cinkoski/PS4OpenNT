@@ -182,7 +182,9 @@ SdBusWaitForInterrupt(
     ULONG MatchMask;
     ULONGLONG StartTime;
     ULONGLONG Deadline;
-    ULONGLONG SpinDeadline;
+    BOOLEAN Polled = FdoExtension->InterruptObject == NULL;
+    ULONG SpinRemainingUs;
+    ULONG SpinCount = 0;
 
     ErrorMask = ErrorBits != 0 ?
         (SDHCI_INT_ERROR | SDHCI_INT_ERROR_MASK) : 0;
@@ -190,9 +192,27 @@ SdBusWaitForInterrupt(
 
     StartTime = KeQueryInterruptTime();
     Deadline = StartTime + (ULONGLONG)TimeoutMs * 10000ULL;
-    /* Polled hosts spin up to 500 us before yielding in 1 ms sleeps;
-     * interrupt-driven hosts spin briefly (200 us) before waiting on CommandEvent. */
-    SpinDeadline = StartTime + ((FdoExtension->InterruptObject == NULL) ? 5000ULL : 2000ULL);
+    /*
+     * The spin budget is counted in stall time: KeQueryInterruptTime advances
+     * only once per clock tick, so it cannot bound a spin this short. Polled
+     * hosts get a larger budget because their only alternative is a sleep that
+     * lasts until the next tick, and data phases get enough for a few
+     * kilobytes on a slow bus. Interrupt-driven hosts wait on CommandEvent.
+     */
+    if (!Polled)
+    {
+        SpinRemainingUs = 200;
+    }
+    else if (WantedBits & (SDHCI_INT_XFER_COMPLETE |
+                           SDHCI_INT_BUFFER_READ_READY |
+                           SDHCI_INT_BUFFER_WRITE_READY))
+    {
+        SpinRemainingUs = 2000;
+    }
+    else
+    {
+        SpinRemainingUs = 500;
+    }
 
     for (;;)
     {
@@ -235,25 +255,23 @@ SdBusWaitForInterrupt(
             return STATUS_IO_TIMEOUT;
         }
 
-        if (FdoExtension->InterruptObject == NULL)
+        if (SpinRemainingUs != 0 || KeGetCurrentIrql() >= DISPATCH_LEVEL)
         {
-            if (Now < SpinDeadline || KeGetCurrentIrql() >= DISPATCH_LEVEL)
-            {
-                KeStallExecutionProcessor(5);
-            }
-            else
-            {
-                LARGE_INTEGER Delay;
+            /* A short command completes within a few microseconds. */
+            ULONG StallUs = (SpinCount < 16) ? 1 : (Polled ? 5 : 2);
 
-                Delay.QuadPart = -10000LL; /* 1 ms */
-                KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-            }
+            SpinCount++;
+            KeStallExecutionProcessor(StallUs);
+            SpinRemainingUs -= min(SpinRemainingUs, StallUs);
             continue;
         }
 
-        if (Now < SpinDeadline || KeGetCurrentIrql() >= DISPATCH_LEVEL)
+        if (Polled)
         {
-            KeStallExecutionProcessor(2);
+            LARGE_INTEGER Delay;
+
+            Delay.QuadPart = -10000LL; /* 1 ms */
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
             continue;
         }
 
