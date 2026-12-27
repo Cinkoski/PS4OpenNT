@@ -481,8 +481,9 @@ BtMtkFdoPnp(
             return Status;
 
         case IRP_MN_STOP_DEVICE:
-            BtMtkCancelAllReads(FdoExt, STATUS_DEVICE_NOT_READY);
+            /* Stop the worker first so it cannot queue packets behind the flush */
             BtMtkHwStop(FdoExt, TRUE);
+            BtMtkCancelAllReads(FdoExt, STATUS_CANCELLED);
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(FdoExt->LowerDevice, Irp);
@@ -520,8 +521,9 @@ BtMtkFdoPnp(
             FdoExt->Removing = TRUE;
             IoReleaseRemoveLockAndWait(&FdoExt->RemoveLock, Irp);
 
-            BtMtkCancelAllReads(FdoExt, STATUS_DEVICE_REMOVED);
+            /* Stop the worker first so it cannot queue packets behind the flush */
             BtMtkHwStop(FdoExt, !FdoExt->SurpriseRemoved);
+            BtMtkCancelAllReads(FdoExt, STATUS_DEVICE_REMOVED);
 
             KeAcquireSpinLock(&BtMtkPdoLock, &OldIrql);
             ChildPdo = FdoExt->ChildPdo;
@@ -636,7 +638,16 @@ BtMtkPdoPnp(
     {
         case IRP_MN_START_DEVICE:
         {
+            PBTMTK_FDO_EXT ParentFdoExt;
             KIRQL OldIrql;
+
+            /* Drop packets received while no client was attached */
+            ParentFdoExt = BtMtkAcquireParentFdo(PdoExt, Irp);
+            if (ParentFdoExt)
+            {
+                BtMtkCancelAllReads(ParentFdoExt, STATUS_CANCELLED);
+                IoReleaseRemoveLock(&ParentFdoExt->RemoveLock, Irp);
+            }
 
             KeAcquireSpinLock(&BtMtkPdoLock, &OldIrql);
             PdoExt->Started = TRUE;
@@ -661,7 +672,8 @@ BtMtkPdoPnp(
             ParentFdoExt = BtMtkAcquireParentFdo(PdoExt, Irp);
             if (ParentFdoExt)
             {
-                BtMtkCancelAllReads(ParentFdoExt, STATUS_DEVICE_NOT_READY);
+                /* Clients repost reads failed with any other retryable status */
+                BtMtkCancelAllReads(ParentFdoExt, STATUS_CANCELLED);
                 IoReleaseRemoveLock(&ParentFdoExt->RemoveLock, Irp);
             }
             Status = STATUS_SUCCESS;
@@ -859,11 +871,11 @@ BtMtkDispatchPower(
 {
     PBTMTK_COMMON_EXT Common = (PBTMTK_COMMON_EXT)DeviceObject->DeviceExtension;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status;
 
     if (Common->IsFdo)
     {
         PBTMTK_FDO_EXT FdoExt = (PBTMTK_FDO_EXT)Common;
-        NTSTATUS Status;
 
         Status = IoAcquireRemoveLock(&FdoExt->RemoveLock, Irp);
         if (!NT_SUCCESS(Status))
@@ -893,9 +905,11 @@ BtMtkDispatchPower(
         Irp->IoStatus.Status = STATUS_SUCCESS;
     }
 
+    /* The IRP must not be touched once it has been completed */
+    Status = Irp->IoStatus.Status;
     PoStartNextPowerIrp(Irp);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Irp->IoStatus.Status;
+    return Status;
 }
 
 static
@@ -961,12 +975,13 @@ BtMtkDispatchSystemControl(
     _Inout_ PIRP Irp)
 {
     PBTMTK_COMMON_EXT Common = (PBTMTK_COMMON_EXT)DeviceObject->DeviceExtension;
+    NTSTATUS Status;
 
     if (Common->IsFdo)
     {
         PBTMTK_FDO_EXT FdoExt = (PBTMTK_FDO_EXT)Common;
-        NTSTATUS Status = IoAcquireRemoveLock(&FdoExt->RemoveLock, Irp);
 
+        Status = IoAcquireRemoveLock(&FdoExt->RemoveLock, Irp);
         if (!NT_SUCCESS(Status))
         {
             Irp->IoStatus.Status = Status;
@@ -979,8 +994,9 @@ BtMtkDispatchSystemControl(
         return Status;
     }
 
+    Status = Irp->IoStatus.Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return Irp->IoStatus.Status;
+    return Status;
 }
 
 static

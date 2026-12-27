@@ -293,7 +293,20 @@ BtMtkTryCompleteInternalWait(
     if (FdoExt->WaitMode == BtMtkWaitWmtEvent &&
         Payload[0] == BTMTK_HCI_EV_WMT)
     {
-        Matched = TRUE;
+        /*
+         * A late response to a command that already timed out must not complete
+         * the wait for the next one. Short events are left to the waiter to reject.
+         */
+        if (Length < sizeof(MTK_HCI_WMT_EVT) ||
+            ((const MTK_HCI_WMT_EVT *)Payload)->WmtHdr.Op == FdoExt->WaitOpcode)
+        {
+            Matched = TRUE;
+        }
+        else
+        {
+            DPRINT1("btmtksdio: ignoring stale WMT op 0x%02x while waiting for 0x%02x\n",
+                    ((const MTK_HCI_WMT_EVT *)Payload)->WmtHdr.Op, FdoExt->WaitOpcode);
+        }
     }
     else if (FdoExt->WaitMode == BtMtkWaitCmdComplete &&
              Payload[0] == BTMTK_HCI_EV_CMD_COMPLETE &&
@@ -597,7 +610,11 @@ BtMtkEnqueueTxPacket(
     PBTMTK_PACKET Packet;
     KIRQL OldIrql;
 
-    if (FdoExt->Removing || FdoExt->SurpriseRemoved || FdoExt->StopWorker)
+    if (FdoExt->SurpriseRemoved || FdoExt->StopWorker)
+        return STATUS_DEVICE_REMOVED;
+
+    /* BtMtkHwStop still has to send the power-down command during removal */
+    if (!BypassReadyCheck && FdoExt->Removing)
         return STATUS_DEVICE_REMOVED;
 
     if (!BypassReadyCheck && !FdoExt->RadioReady)
@@ -618,6 +635,13 @@ BtMtkEnqueueTxPacket(
     RtlCopyMemory(Packet->Data, Data, Length);
 
     KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
+    if (FdoExt->StopWorker)
+    {
+        /* BtMtkHwStop may already have flushed the queue */
+        KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
+        ExFreePoolWithTag(Packet, BTMTK_TAG);
+        return STATUS_DEVICE_REMOVED;
+    }
     if (FdoExt->TxQueueCount >= BTMTK_MAX_QUEUED_TX)
     {
         KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
@@ -678,7 +702,7 @@ BtMtkSendWmtSync(
 
     KeAcquireSpinLock(&FdoExt->WaitLock, &OldIrql);
     FdoExt->WaitMode = BtMtkWaitWmtEvent;
-    FdoExt->WaitOpcode = BTMTK_HCI_OP_WMT;
+    FdoExt->WaitOpcode = Op;
     FdoExt->WaitCompleted = FALSE;
     FdoExt->WaitResponseLen = 0;
     KeClearEvent(&FdoExt->WaitEvent);
@@ -720,13 +744,8 @@ BtMtkSendWmtSync(
         return STATUS_DATA_ERROR;
     }
 
+    /* BtMtkTryCompleteInternalWait has already matched the WMT op */
     WmtEvt = (PMTK_HCI_WMT_EVT)RespBuf;
-    if (WmtEvt->WmtHdr.Op != Op)
-    {
-        DPRINT1("btmtksdio: WMT op mismatch (got 0x%02x flag 0x%02x, expected 0x%02x)\n",
-                WmtEvt->WmtHdr.Op, WmtEvt->WmtHdr.Flag, Op);
-        return STATUS_IO_DEVICE_ERROR;
-    }
 
     if (RawFlagOut)
         *RawFlagOut = WmtEvt->WmtHdr.Flag;
@@ -1275,6 +1294,7 @@ BtMtkHwStart(
     FdoExt->HwTxReady = FALSE;
     FdoExt->IrqPending = 0;
     FdoExt->IoErrors = 0;
+    FdoExt->ByteModeOnly = FALSE;
 
     Status = BtMtkAllocateBuffers(FdoExt);
     if (!NT_SUCCESS(Status))
