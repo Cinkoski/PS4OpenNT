@@ -109,6 +109,20 @@ ZwWaitForSingleObject(
 #define BTMTK_MAX_QUEUED_TX             128
 #define BTMTK_MAX_QUEUED_RX             64
 
+/*
+ * Worker pacing. A wait shorter than the clock tick (up to 15.6 ms) lasts until
+ * the next tick, so a response that is due shortly is polled for without
+ * sleeping. All intervals are software policy, not chip requirements.
+ */
+#define BTMTK_BUSY_POLL_US              1000
+#define BTMTK_BUSY_POLL_STEP_US         25
+#define BTMTK_WAIT_BUSY_MS              1
+#define BTMTK_WAIT_RECENT_MS            5
+#define BTMTK_WAIT_IDLE_MS              20
+#define BTMTK_RECENT_PASSES             16
+#define BTMTK_MAX_SERVICE_PASSES        64
+#define BTMTK_SETUP_TIMER_RESOLUTION    10000 /* 1 ms in 100 ns units */
+
 /* Child PDO identity strings */
 #define BTMTK_PDO_DEVICE_ID             L"BTMTKSDIO\\MT7668_BT"
 #define BTMTK_PDO_INSTANCE_ID           L"00"
@@ -252,6 +266,7 @@ typedef struct _BTMTK_FDO_EXT
     volatile LONG IrqPending;
     volatile BOOLEAN StopWorker;
     volatile BOOLEAN HwTxReady;
+    BOOLEAN ChipIntEnabled;     /* CHLPCR interrupt enable, owned by the worker once it runs */
     volatile BOOLEAN HwStarted;
     volatile BOOLEAN RadioReady;
     volatile BOOLEAN SurpriseRemoved;
