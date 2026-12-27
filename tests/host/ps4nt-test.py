@@ -342,6 +342,14 @@ class DiskTest(unittest.TestCase):
             pack("LiberNT.img", content=bytes(1024))
             with self.assertRaisesRegex(ps4nt.Error, "no MBR"):
                 ps4nt.image_size(archive)
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_LZMA) as out:
+                out.writestr("LiberNT.img", mbr(2048))
+            data = bytearray(archive.read_bytes())
+            # The LZMA filter properties follow the local header, the name and 4 bytes.
+            data[30 + len("LiberNT.img") + 4] = 0xFF
+            archive.write_bytes(data)
+            with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                ps4nt.image_size(archive)
             archive.write_bytes(b"not a ZIP")
             with self.assertRaisesRegex(ps4nt.Error, "damaged"):
                 ps4nt.image_size(archive)
