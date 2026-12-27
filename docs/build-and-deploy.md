@@ -47,6 +47,21 @@ took about 1 h 50 min and a rebuild about 4 minutes. Changing a residual
 source recompiles what depends on it. Deleting `out/`, changing the pinned
 revision or building in another clone starts over.
 
+## Images from pull requests
+
+The [boot image workflow](../.github/workflows/boot-image.yml) runs
+`build-system all --format img` for every pull request. Download the image from
+the `LiberNT-ps4-img-<commit>` artifact of the run; it is kept for 7 days and
+contains no firmware.
+
+A run reuses the toolchain, the LiberNT SDK and compiler results (ccache), but no
+build trees. Pull requests read the caches saved on `main`, so the first build on
+`main` has to finish before they become fast. Changing
+`integration/libernt/LIBERNT_REVISION` or the scripts that prepare the SDK makes
+the next build slow, and so does changing a header that most of LiberNT includes.
+Failures and build times are shown as annotations on the run, and the full logs
+of a failed run are in its `build-logs` artifact.
+
 ## Deploying drivers to an NTFS volume
 
 `deploy-drivers` works offline: shut the console down and attach its disk to a
