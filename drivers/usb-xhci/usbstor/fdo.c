@@ -118,6 +118,9 @@ USBSTOR_FdoHandleRemoveDevice(
         }
     }
 
+    /* This may still move requests to the bulk-only queue */
+    USBSTOR_UasStop(DeviceExtension);
+
     if (DeviceExtension->IrpPendingCount != 0 || DeviceExtension->ActiveSrb != NULL)
         USBSTOR_QueueWaitForPendingRequests(DeviceObject);
 
@@ -346,6 +349,14 @@ USBSTOR_FdoHandleStartDevice(
         return Status;
     }
 
+    // the device now works with bulk-only transport, which stays the fallback
+    Status = USBSTOR_UasStart(DeviceExtension);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("USBSTOR_FdoHandleStartDevice failed to return from UAS %x\n", Status);
+        return Status;
+    }
+
     // now create for each LUN a device object
     Status = USBSTOR_CreateLuns(DeviceObject, DeviceExtension);
     if (!NT_SUCCESS(Status))
@@ -391,6 +402,7 @@ USBSTOR_FdoHandlePnp(
         case IRP_MN_SURPRISE_REMOVAL:
         {
             DPRINT("IRP_MN_SURPRISE_REMOVAL %p\n", DeviceObject);
+            USBSTOR_UasSurpriseRemoval(DeviceExtension);
             Irp->IoStatus.Status = STATUS_SUCCESS;
 
             // forward irp to next device object
@@ -426,7 +438,8 @@ USBSTOR_FdoHandlePnp(
         case IRP_MN_QUERY_STOP_DEVICE:
         case IRP_MN_QUERY_REMOVE_DEVICE:
         {
-            if (DeviceExtension->IrpPendingCount != 0 || DeviceExtension->ActiveSrb != NULL)
+            if (DeviceExtension->IrpPendingCount != 0 || DeviceExtension->ActiveSrb != NULL ||
+                USBSTOR_UasIsBusy(DeviceExtension))
             {
                 /* We have pending requests */
                 DPRINT1("Failing removal/stop request due to pending requests present\n");

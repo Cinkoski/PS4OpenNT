@@ -264,6 +264,8 @@ DriverEntry(
 
     DPRINT("********* USB Storage *********\n");
 
+    USBSTOR_UasReadConfiguration(RegPath);
+
     DriverObject->DriverUnload = USBSTOR_Unload;
     DriverObject->DriverExtension->AddDevice = USBSTOR_AddDevice;
     DriverObject->DriverStartIo = USBSTOR_StartIo;

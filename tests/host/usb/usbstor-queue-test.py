@@ -266,6 +266,13 @@ static void USBSTOR_SendCSWRequest(PFDO_DEVICE_EXTENSION ext, PIRP irp)
 #define ExFreePoolWithTag(p, tag) ((void)(p))
 #define USBD_CloseHandle(h) ((void)(h))
 #define USBSTOR_PdoStopRequests(ext, irp) ((void)(irp))
+/* UAS may still hand requests to this queue, so it has to stop before removal waits for them. */
+static bool uas_stopped;
+static void USBSTOR_UasStop(PFDO_DEVICE_EXTENSION ext)
+{
+    assert(ext == &fdo && !torn_down);
+    uas_stopped = true;
+}
 static void IoFreeWorkItem(PIO_WORKITEM item)
 {
     assert(!item->Routine);
@@ -284,7 +291,7 @@ static void setup(void)
     memset(&fdo, 0, sizeof(fdo));
     memset(irps, 0, sizeof(irps));
     memset(&work, 0, sizeof(work));
-    torn_down = false;
+    torn_down = uas_stopped = false;
     active = NULL;
     while_waiting = NULL;
     lower_status = STATUS_SUCCESS;
@@ -315,7 +322,7 @@ static void remove_device(bool reset_pending)
     assert(fdo.IrpPendingCount == 0 && fdo.NoPendingRequests);
     assert((work.Routine != NULL) == reset_pending);
     USBSTOR_FdoHandleRemoveDevice(&fdo_object, &fdo, &irp);
-    assert(torn_down && fdo.ResetLock.Count == 0);
+    assert(uas_stopped && torn_down && fdo.ResetLock.Count == 0);
     assert((lower_requests != 0) == reset_pending);
 }
 

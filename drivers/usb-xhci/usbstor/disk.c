@@ -230,6 +230,9 @@ static NTSTATUS USBSTOR_GetDumpInterface(_In_ PPDO_DEVICE_EXTENSION PdoExtension
     if (DumpContext == NULL)
     {
         FdoExtension = PdoExtension->LowerDeviceObject->DeviceExtension;
+        /* The dump path only knows bulk-only transport */
+        if (USBSTOR_UasIsActive(FdoExtension))
+            return STATUS_NOT_SUPPORTED;
         if ((FdoExtension->InterfaceInformation == NULL) || (FdoExtension->LowerDeviceObject == NULL))
         {
             return STATUS_DEVICE_NOT_READY;
@@ -398,6 +401,14 @@ USBSTOR_HandleInternalDeviceControl(
                 // QueryTable[0].Name = L"WriteProtect"
             }
 
+            if (USBSTOR_UasSubmit(PDODeviceExtension->LowerDeviceObject->DeviceExtension,
+                                  Irp,
+                                  PDODeviceExtension->LUN))
+            {
+                IoReleaseRemoveLock(&PDODeviceExtension->RemoveLock, Irp);
+                return STATUS_PENDING;
+            }
+
             IoMarkIrpPending(Irp);
             Request->SrbStatus = SRB_STATUS_PENDING;
 
@@ -457,6 +468,9 @@ USBSTOR_HandleInternalDeviceControl(
         case SRB_FUNCTION_FLUSH:
         case SRB_FUNCTION_FLUSH_QUEUE:
         {
+            // requests that leave UAS for good move to the bulk-only queue, so wait for UAS first
+            USBSTOR_UasFlush(PDODeviceExtension->LowerDeviceObject->DeviceExtension);
+
             // a flush covers the requests before it, a shutdown needs an empty queue
             if (Request->Function == SRB_FUNCTION_SHUTDOWN)
                 USBSTOR_QueueWaitForPendingRequests(PDODeviceExtension->LowerDeviceObject);
@@ -598,7 +612,7 @@ USBSTOR_HandleQueryProperty(
         DeviceDescriptor->DeviceType = InquiryData->DeviceType;
         DeviceDescriptor->DeviceTypeModifier = InquiryData->DeviceTypeModifier;
         DeviceDescriptor->RemovableMedia = InquiryData->RemovableMedia;
-        DeviceDescriptor->CommandQueueing = FALSE;
+        DeviceDescriptor->CommandQueueing = USBSTOR_UasIsActive(FDODeviceExtension);
         DeviceDescriptor->BusType = BusTypeUsb;
         DeviceDescriptor->VendorIdOffset = FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties) + INQUIRYDATABUFFERSIZE;
         DeviceDescriptor->ProductIdOffset = DeviceDescriptor->VendorIdOffset + FieldLengthVendor + 1;
@@ -684,6 +698,7 @@ USBSTOR_HandleQueryProperty(
             .Size = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8),
             .MaximumTransferLength = FDODeviceExtension->MaxTransferLength,
             .MaximumPhysicalPages = USBSTOR_MaxPhysicalPages(FDODeviceExtension),
+            .CommandQueueing = USBSTOR_UasIsActive(FDODeviceExtension),
             .BusType = BusTypeUsb,
             .BusMajorVersion = 2,
             .BusMinorVersion = 0
@@ -787,7 +802,7 @@ USBSTOR_HandleDeviceControl(
                 Capabilities->MaximumPhysicalPages = USBSTOR_MaxPhysicalPages(USBSTOR_FdoFromDevice(DeviceObject));
                 Capabilities->SupportedAsynchronousEvents = 0;
                 Capabilities->AlignmentMask = 0;
-                Capabilities->TaggedQueuing = FALSE;
+                Capabilities->TaggedQueuing = USBSTOR_UasIsActive(USBSTOR_FdoFromDevice(DeviceObject));
                 Capabilities->AdapterScansDown = FALSE;
                 Capabilities->AdapterUsesPio = FALSE;
                 Status = STATUS_SUCCESS;
