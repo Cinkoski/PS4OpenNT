@@ -2870,6 +2870,19 @@ static void TestD32S8Span(void)
     CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D32_FLOAT) == 4096);
 }
 
+static void TestSrvPitchSpan(void)
+{
+    PS4_3D_SRV_BINDING srv = {.Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 64,
+                              .Height = 16, .PitchBytes = 256};
+
+    CHECK(Ps4WddmSrvSpanBytes(&srv) == 4096);
+    /* A short or zero pitch must not shrink the span below what the GPU reads. */
+    srv.PitchBytes = 64;
+    CHECK(Ps4WddmSrvSpanBytes(&srv) == 4096);
+    srv.PitchBytes = 0;
+    CHECK(Ps4WddmSrvSpanBytes(&srv) == 4096);
+}
+
 static void TestGpuTimestamp(void)
 {
     PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_TIMESTAMP};
@@ -6944,6 +6957,7 @@ int main(void)
     TestDepthBias();
     TestAdjacency();
     TestD32S8Span();
+    TestSrvPitchSpan();
     TestGpuTimestamp();
     TestPipelineStatsTransport();
     TestPipelineStatsAccumulation();
