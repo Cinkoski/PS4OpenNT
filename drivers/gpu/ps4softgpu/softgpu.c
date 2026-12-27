@@ -1981,7 +1981,8 @@ SoftGpuDdiQueryAdapterInfo(
         {
             RtlZeroMemory(pQueryAdapterInfo->pOutputData,
                           pQueryAdapterInfo->OutputDataSize);
-            SoftGpuPlatformFillUmdPrivateData(pQueryAdapterInfo->pOutputData,
+            SoftGpuPlatformFillUmdPrivateData(Device,
+                                              pQueryAdapterInfo->pOutputData,
                                               pQueryAdapterInfo->OutputDataSize);
         }
         return STATUS_SUCCESS;

@@ -143,6 +143,13 @@ C_ASSERT(PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
 C_ASSERT((PS4_WDDM_3D_SLOT_VOLUME_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT(PS4_WDDM_3D_SLOT_VOLUME_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
          PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3D_IB_SLOT_BYTES);
+/* ps4_3d_srv_table.h repeats these offsets, because the shader compiler uses it. */
+C_ASSERT(PS4_3D_SRV_EXT_BASE == PS4_WDDM_3D_SLOT_IB_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SRV_BLOCK == PS4_3D_SRV_EXT_BASE);
+C_ASSERT(PS4_3D_GS_TBL_OFFSET + PS4_3D_GS_TBL_SRV_BLOCK == PS4_3D_SRV_EXT_GS_BASE);
+C_ASSERT(PS4_3D_SRV_BASE_SLOTS == PS4_3D_MAX_PS_SRVS);
+C_ASSERT((PS4_3D_SRV_EXT_VS_FRAME & 255UL) == 0 &&
+         (PS4_3D_SRV_EXT_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT((PS4_WDDM_3D_SLOT_SCRATCH_OFF & (PS4_3D_TIMESTAMP_BYTES - 1UL)) == 0);
 C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SLOT_IB_OFF);
 
@@ -7245,16 +7252,14 @@ Ps4Gfx3dBuildMsaaDepthSrv(
 }
 
 static BOOLEAN
-Ps4Gfx3dBuildBoundSrvDesc(
+Ps4Gfx3dBuildSrvBindingDesc(
     _In_ const PS4_GFX3D_STATE *Gfx3d,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
-    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
-    _In_ ULONG Slot,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ ULONGLONG Mc,
+    _In_ BOOLEAN Msaa,
     _Out_writes_(8) PULONG Desc)
 {
-    const PS4_3D_SRV_BINDING *Srv = &Cmd->PsSrvs[Slot];
-    ULONGLONG Mc = Addrs->PsSrvs[Slot];
-    BOOLEAN Msaa = (Addrs->MsaaSrvMask & (1UL << Slot)) != 0UL;
     ULONG DepthBpp = Msaa ? Ps4WddmMsaaDepthSrvBpp(Srv->Format) : 0UL;
     BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
 
@@ -7296,6 +7301,18 @@ Ps4Gfx3dBuildBoundSrvDesc(
             Ps4Gfx3dSetMsaaSrv(Srv->Flags, Desc);
     }
     return TRUE;
+}
+
+static BOOLEAN
+Ps4Gfx3dBuildBoundSrvDesc(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ ULONG Slot,
+    _Out_writes_(8) PULONG Desc)
+{
+    return Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, &Cmd->PsSrvs[Slot], Addrs->PsSrvs[Slot],
+                                       (Addrs->MsaaSrvMask & (1UL << Slot)) != 0UL, Desc);
 }
 
 NTSTATUS
@@ -7769,6 +7786,192 @@ Ps4WddmPsTableDimOffset(_In_ ULONG Slot)
                       : PS4_3D_PS_TBL_DIM_EXT_OFFSET + (Slot - 8UL) * 16UL;
 }
 
+static VOID
+Ps4WddmBuildSrvDims(
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ BOOLEAN Compute,
+    _Out_writes_(4) PULONG Dim)
+{
+    ULONG SrvDim = PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags);
+    ULONG DepthOrArray = Srv->DepthOrArray ? Srv->DepthOrArray : 1UL;
+
+    if (Compute && (Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
+    {
+        Dim[0] = Srv->Width ? Srv->Width : Srv->ByteSize / 4UL;
+        Dim[1] = 1UL;
+        Dim[2] = 1UL;
+        Dim[3] = Srv->PitchBytes ? Srv->PitchBytes : 4UL;
+        return;
+    }
+    Dim[0] = Srv->Width;
+    Dim[1] = SrvDim == PS4_3D_SRV_DIM_1D_ARRAY ? DepthOrArray : Srv->Height;
+    Dim[2] = SrvDim == PS4_3D_SRV_DIM_CUBE ? (DepthOrArray >= 6UL ? DepthOrArray / 6UL : 1UL) :
+                                             DepthOrArray;
+    Dim[3] = Srv->MipLevels ? Srv->MipLevels : 1UL;
+}
+
+/* Draw slot offsets of the SRV slots that an extension section may fill. */
+static BOOLEAN
+Ps4WddmExtSrvOffsets(
+    _In_ ULONG Stage,
+    _In_ ULONG Slot,
+    _Out_ PULONG DescOffset,
+    _Out_ PULONG DimOffset)
+{
+    ULONG Table, Block;
+
+    if (Slot >= PS4_3D_SRV_SLOTS)
+        return FALSE;
+    switch (Stage)
+    {
+        case PS4_3D_EXT_STAGE_VS:
+            if (Slot < PS4_3D_SRV_BASE_SLOTS)
+            {
+                Table = PS4_3D_SRV_EXT_VS_FRAME + PS4_WDDM_3D_SLOT_PS_TBL_OFF;
+                break;
+            }
+            Block = PS4_3D_SRV_EXT_VS_FRAME + PS4_3D_VS_TBL_SRV_BLOCK;
+            goto InBlock;
+        case PS4_3D_EXT_STAGE_GS:
+            if (Slot < PS4_3D_SRV_BASE_SLOTS)
+            {
+                Table = PS4_3D_GS_TBL_OFFSET;
+                break;
+            }
+            Block = PS4_3D_GS_TBL_OFFSET + PS4_3D_GS_TBL_SRV_BLOCK;
+            goto InBlock;
+        case PS4_3D_EXT_STAGE_PS:
+            Block = PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SRV_BLOCK;
+            goto InBlock;
+        case PS4_3D_EXT_STAGE_CS:
+            Block = PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_SRV_BLOCK;
+            goto InBlock;
+        default:
+            return FALSE;
+    }
+    *DescOffset = Table + Ps4WddmPsTableSrvOffset(Slot);
+    *DimOffset = Table + Ps4WddmPsTableDimOffset(Slot);
+    return TRUE;
+
+InBlock:
+    if (Slot < PS4_3D_SRV_BASE_SLOTS)
+        return FALSE;
+    *DescOffset = PS4_3D_SRV_BLOCK_DESC(Block, Slot);
+    *DimOffset = PS4_3D_SRV_BLOCK_DIM(Block, Slot);
+    return TRUE;
+}
+
+BOOLEAN
+Ps4Gfx3dExtSrvSpan(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PULONGLONG Bytes)
+{
+    PS4_WDDM_IMG_FMT Format;
+    ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags);
+    ULONG Slices = Srv->DepthOrArray ? Srv->DepthOrArray : 1UL;
+    ULONG Elements, Rows, PitchElements;
+    ULONGLONG Span;
+    BOOLEAN Tiled;
+
+    if (Ps4WddmIsMsaaSrv(Srv))
+        return FALSE;
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
+    {
+        /* Both buffer descriptors end at ByteSize. */
+        *Bytes = Srv->ByteSize;
+        return Srv->ByteSize != 0UL &&
+               (Srv->Flags & ~(PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER)) == 0UL;
+    }
+    if (!Ps4WddmValidResourceMinLod(Srv))
+        return FALSE;
+    if (Srv->Format == PS4_3D_FMT_S8_UINT_IN_Y)
+        return Ps4Gfx3dStencilSrvSpan(Srv, Bytes);
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
+        return Ps4Gfx3dBcTiledSrvSpan(Cmd, Srv, Bytes);
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
+        return Ps4Gfx3dNativeMip2dSrvSpan(Srv, Bytes);
+
+    /* Volumes need the mip tables, which only the base slots have. */
+    if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
+                        PS4_3D_SRV_FLAG_LUMINANCE | PS4_3D_SRV_MIP2D_MINLOD_MASK)) != 0UL ||
+        Dim == PS4_3D_SRV_DIM_3D || Dim > PS4_3D_SRV_DIM_CUBE ||
+        (Dim == PS4_3D_SRV_DIM_CUBE && Slices < 6UL) || Slices > 2048UL * 6UL ||
+        Srv->Width == 0UL || Srv->Width > PS4_WDDM_RASTER_MAX_DIM ||
+        Srv->Height == 0UL || Srv->Height > PS4_WDDM_RASTER_MAX_DIM ||
+        !Ps4WddmMapImgFormat(Srv->Format, &Format) || Format.Bpp == 0UL ||
+        Srv->PitchBytes % Format.Bpp != 0UL)
+        return FALSE;
+
+    Tiled = Format.Depth1dTiled || (Srv->Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL;
+    Elements = Format.BlockCompressed ? (Srv->Width + 3UL) / 4UL : Srv->Width;
+    Rows = Format.BlockCompressed ? (Srv->Height + 3UL) / 4UL : Srv->Height;
+    PitchElements = Srv->PitchBytes / Format.Bpp;
+    /* The descriptor holds the pitch in texels, 14 bits wide. */
+    if (PitchElements < Elements ||
+        PitchElements > PS4_WDDM_RASTER_MAX_DIM / (Format.BlockCompressed ? 4UL : 1UL) ||
+        (Tiled && Format.BlockCompressed) ||
+        /* LINEAR_ALIGNED and tiled surfaces have a 256-byte pitch granularity. */
+        ((Tiled || (PitchElements & 63UL) == 0UL) && (Srv->PitchBytes & 255UL) != 0UL))
+        return FALSE;
+    if (Tiled)
+        Rows = (Rows + 7UL) & ~7UL;
+
+    Span = (ULONGLONG)Srv->PitchBytes * Rows * Slices;
+    *Bytes = max(Span, (ULONGLONG)Srv->ByteSize);
+    return TRUE;
+}
+
+VOID
+Ps4Gfx3dResetExtSrvTables(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase)
+{
+    PUCHAR Slot = SlotCpuBase;
+
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS) || Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_CS))
+        RtlZeroMemory(Slot + PS4_3D_SRV_EXT_BASE, PS4_3D_SRV_EXT_BLOCK_BYTES);
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_GS))
+        RtlZeroMemory(Slot + PS4_3D_SRV_EXT_GS_BASE, PS4_3D_SRV_EXT_BLOCK_BYTES);
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_VS))
+    {
+        /* The builder has already filled the VS table and the VB extension. */
+        RtlZeroMemory(Slot + PS4_3D_SRV_EXT_VS_FRAME + PS4_WDDM_3D_SLOT_PS_TBL_OFF,
+                      PS4_3D_VS_TBL_VB_EXT_OFFSET - PS4_WDDM_3D_SLOT_PS_TBL_OFF);
+        RtlZeroMemory(Slot + PS4_3D_SRV_EXT_VS_FRAME + PS4_3D_VS_TBL_SRV_BLOCK,
+                      PS4_3D_SRV_EXT_BLOCK_BYTES);
+    }
+}
+
+BOOLEAN
+Ps4Gfx3dWriteExtSrv(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG Stage,
+    _In_ ULONG Slot,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ ULONGLONG McAddr,
+    _In_ BOOLEAN Msaa,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase)
+{
+    /* Image descriptors drop the low 8 address bits. */
+    const ULONGLONG AlignMask = (Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) == 0UL ? 255ULL :
+                                (Srv->Flags & PS4_3D_SRV_FLAG_TYPED_BUFFER) == 0UL ? 3ULL : 0ULL;
+    ULONG Desc[8], Dim[4], DescOffset, DimOffset;
+
+    if ((McAddr & AlignMask) != 0ULL || PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
+        !Ps4WddmExtSrvOffsets(Stage, Slot, &DescOffset, &DimOffset) ||
+        !Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, Srv, McAddr, Msaa, Desc))
+        return FALSE;
+    Ps4WddmBuildSrvDims(Srv, Stage == PS4_3D_EXT_STAGE_CS, Dim);
+    if (!Msaa && (Srv->Flags & (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_NATIVE_MIP2D)) ==
+                     PS4_3D_SRV_FLAG_NATIVE_MIP2D)
+        Ps4WddmSetNativeMip2d(Srv, Desc, Dim);
+    RtlCopyMemory((PUCHAR)SlotCpuBase + DescOffset, Desc, sizeof(Desc));
+    RtlCopyMemory((PUCHAR)SlotCpuBase + DimOffset, Dim, sizeof(Dim));
+    return TRUE;
+}
+
 /* Copies the descriptors the map selects out of the finished VS and PS tables. */
 static VOID
 Ps4WddmBuildGsTable(
@@ -7970,6 +8173,13 @@ Ps4Gfx3dBuildWddmCmdIb(
             return STATUS_BUFFER_TOO_SMALL;
         VolumeMips = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
         RtlZeroMemory(VolumeMips, PS4_3D_VOLUME_TABLE_SIZE);
+    }
+    if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+    {
+        /* The caller fills the SRV tables of the extension in this gap. */
+        IbOffset = PS4_3D_SRV_EXT_END;
+        if (SlotSizeBytes < IbOffset + PS4_WDDM_3D_SLOT_MIN_BYTES)
+            return STATUS_BUFFER_TOO_SMALL;
     }
     if ((D3dDraw && Cmd->Op == PS4_3D_OP_DRAW) || Cmd->Op == PS4_3D_OP_DISPATCH)
     {
@@ -8400,10 +8610,13 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONG PsRsrc2;
             ULONG BaseOrStartVtx;
             ULONG InstanceCount;
-            ULONGLONG VsTblMc = SlotMcBase + PS4_WDDM_3D_SLOT_VS_TBL_OFF;
+            /* VS SRV sections move the VS table away from the PS SRVs behind it. */
+            ULONG VsTblOffset = Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_VS) ? PS4_3D_SRV_EXT_VS_FRAME :
+                                                                               PS4_WDDM_3D_SLOT_VS_TBL_OFF;
+            ULONGLONG VsTblMc = SlotMcBase + VsTblOffset;
             ULONGLONG PsTblMc = SlotMcBase + PS4_WDDM_3D_SLOT_PS_TBL_OFF;
             ULONGLONG GsTblMc = 0ULL;
-            PULONG VsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_VS_TBL_OFF);
+            PULONG VsTbl = (PULONG)(SlotBytes + VsTblOffset);
             PULONG PsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
             ULONG PsCb0[4];
             ULONG PsSrv0[8];
@@ -8683,10 +8896,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                 PULONG Dim = PsTbl + Ps4WddmPsTableDimOffset(i) / 4UL;
                 if (Addrs->PsSrvs[i] != 0ULL)
                 {
-                    ULONG SrvDim = PS4_3D_SRV_FLAG_GET_DIM(Cmd->PsSrvs[i].Flags);
-                    ULONG DepthOrArray = Cmd->PsSrvs[i].DepthOrArray ? Cmd->PsSrvs[i].DepthOrArray : 1UL;
-                    ULONG MipLevels = Cmd->PsSrvs[i].MipLevels ? Cmd->PsSrvs[i].MipLevels : 1UL;
-
                     if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
                     {
                         ULONGLONG Span;
@@ -8712,12 +8921,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                                                    VolumeMips + i * (PS4_3D_VOLUME_SRV_SIZE / sizeof(ULONG)), &Span))
                             return STATUS_INVALID_PARAMETER;
                     }
-                    Dim[0] = Cmd->PsSrvs[i].Width;
-                    Dim[1] = (SrvDim == PS4_3D_SRV_DIM_1D_ARRAY) ? DepthOrArray : Cmd->PsSrvs[i].Height;
-                    Dim[2] = (SrvDim == PS4_3D_SRV_DIM_CUBE)
-                        ? ((DepthOrArray >= 6UL) ? (DepthOrArray / 6UL) : 1UL)
-                        : DepthOrArray;
-                    Dim[3] = MipLevels;
+                    Ps4WddmBuildSrvDims(&Cmd->PsSrvs[i], FALSE, Dim);
                     if ((Addrs->NativeMip2dMask & (1UL << i)) != 0UL)
                         Ps4WddmSetNativeMip2d(&Cmd->PsSrvs[i], Dst, Dim);
                 }
@@ -9503,10 +9707,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                 PULONG Dim = CsTbl + DimOffset / 4UL;
                 if (Addrs->PsSrvs[i] != 0ULL)
                 {
-                    ULONG SrvDim = PS4_3D_SRV_FLAG_GET_DIM(Cmd->PsSrvs[i].Flags);
-                    ULONG DepthOrArray = Cmd->PsSrvs[i].DepthOrArray ? Cmd->PsSrvs[i].DepthOrArray : 1UL;
-                    ULONG MipLevels = Cmd->PsSrvs[i].MipLevels ? Cmd->PsSrvs[i].MipLevels : 1UL;
-
                     if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
                     {
                         ULONGLONG Span;
@@ -9532,26 +9732,9 @@ Ps4Gfx3dBuildWddmCmdIb(
                                                    VolumeMips + i * (PS4_3D_VOLUME_SRV_SIZE / sizeof(ULONG)), &Span))
                             return STATUS_INVALID_PARAMETER;
                     }
-                    if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
-                    {
-                        Dim[0] = (Cmd->PsSrvs[i].Width != 0UL)
-                            ? Cmd->PsSrvs[i].Width
-                            : (Cmd->PsSrvs[i].ByteSize / 4UL);
-                        Dim[1] = 1UL;
-                        Dim[2] = 1UL;
-                        Dim[3] = (Cmd->PsSrvs[i].PitchBytes != 0UL) ? Cmd->PsSrvs[i].PitchBytes : 4UL;
-                    }
-                    else
-                    {
-                        Dim[0] = Cmd->PsSrvs[i].Width;
-                        Dim[1] = (SrvDim == PS4_3D_SRV_DIM_1D_ARRAY) ? DepthOrArray : Cmd->PsSrvs[i].Height;
-                        Dim[2] = (SrvDim == PS4_3D_SRV_DIM_CUBE)
-                            ? ((DepthOrArray >= 6UL) ? (DepthOrArray / 6UL) : 1UL)
-                            : DepthOrArray;
-                        Dim[3] = MipLevels;
-                        if ((Addrs->NativeMip2dMask & (1UL << i)) != 0UL)
-                            Ps4WddmSetNativeMip2d(&Cmd->PsSrvs[i], Dst, Dim);
-                    }
+                    Ps4WddmBuildSrvDims(&Cmd->PsSrvs[i], TRUE, Dim);
+                    if ((Addrs->NativeMip2dMask & (1UL << i)) != 0UL)
+                        Ps4WddmSetNativeMip2d(&Cmd->PsSrvs[i], Dst, Dim);
                 }
             }
             for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; i++)

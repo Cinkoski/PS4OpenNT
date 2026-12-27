@@ -30,13 +30,17 @@
 #define PS4GPU_FL11_HARDWARE_PREDICATION          (1UL << 10)
 #define PS4GPU_FL11_HARDWARE_REQUIRED_MASK         0x000007FFUL
 
+/* The KMD accepts P43D records with SRV sections (ps4_wddm_3d_ext.h). */
+#define PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT    (1UL << 0)
+
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {
     ULONG Magic;
     ULONG Version;
     ULONG Fl11HardwareRequired;
     ULONG Fl11HardwareQualified;
-    ULONG Reserved[4];
+    ULONG Features;     /* PS4GPU_UMD_FEATURE_*; zero from an older KMD. */
+    ULONG Reserved[3];
 } PS4GPU_UMD_PRIVATE_INFO, *PPS4GPU_UMD_PRIVATE_INFO;
 
 /* Phase 2 Escape opcodes (v1 compatible) */
