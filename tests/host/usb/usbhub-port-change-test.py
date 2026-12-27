@@ -163,6 +163,26 @@ static BOOLEAN USBH_DeviceIs2xDualMode(void *pdo) { return FALSE; }
 static void USBH_SyncPowerOnPort(void *h, USHORT port, BOOLEAN wait) { }
 static NTSTATUS USBH_SubmitStatusChangeTransfer(void *h) { submitted++; return STATUS_PENDING; }
 static void USBD_RemoveDeviceEx(void *h, void *handle, ULONG f) { removed++; }
+struct IRP { BOOLEAN Cancel; struct { NTSTATUS Status; } IoStatus; };
+static struct IRP reset_irp;
+#define IoAcquireCancelSpinLock(...) ((void)0)
+#define IoReleaseCancelSpinLock(...) ((void)0)
+#define IoSetCancelRoutine(irp, routine) (irp)
+#define IoCompleteRequest(...) ((void)0)
+#define IoFreeIrp(...) ((void)0)
+#define USBD_UnRegisterRootHubCallBack(...) ((void)0)
+#define USBH_HubCancelWakeIrp(...) ((void)0)
+#define USBH_HubCancelIdleIrp(...) ((void)0)
+#define USBH_HubCompletePortWakeIrps(...) ((void)0)
+#define USBH_CompletePowerIrp(...) ((void)0)
+#define USBH_AbortInterruptPipe(...) STATUS_SUCCESS
+static BOOLEAN IoCancelIrp(PIRP irp)
+{
+    assert(irp == &reset_irp);
+    hub.ResetRequestCount = 0;
+    hub.ResetEvent = 1;
+    return TRUE;
+}
 static NTSTATUS USBH_SyncDisablePort(void *h, USHORT port)
 {
     wire[port].PortStatus.AsUshort16 &= ~ENABLED;
@@ -350,11 +370,32 @@ static void check_port_changes(void)
     change_worker(1 << 2, 0);
     assert(port_data[1].ConnectionStatus == DeviceConnected);
 }
+static void check_cleanup(void)
+{
+    /* Cancelling the status query lets the change worker finish and signal ResetEvent. */
+    setup();
+    hub.ResetPortIrp = &reset_irp;
+    hub.ResetRequestCount = 1;
+    hub.HubDescriptor = NULL;
+    USBH_FdoCleanup(&hub);
+    assert(waits_on_unset == 0 && hub.ResetRequestCount == 0);
+
+    /* Once port requests keep failing no transfer is left to signal cleanup. */
+    setup();
+    hub.RequestErrors = USBHUB_MAX_REQUEST_ERRORS;
+    hub.RootHubPdo = &lower;
+    hub.PendingRequestCount++;
+    failing_port = 1;
+    struct { USBHUB_STATUS_CHANGE_CONTEXT context; UCHAR bitmap[8]; } item = { .bitmap = { 1 << 1 } };
+    USBH_ChangeIndicationWorker(&hub, &item);
+    assert(submitted == 0 && (hub.HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED) && hub.StatusChangeEvent);
+}
 int main(void)
 {
     alarm(10);
     check_enumeration();
     check_port_changes();
+    check_cleanup();
     return 0;
 }
 '''
@@ -366,6 +407,7 @@ functions += [function(name, 'usbhub.c') for name in
               ('USBH_IsVirtualXhciPort', 'USBH_ProcessHubStateChange', 'USBH_ProcessPortStateChange')]
 functions += [function('USBH_IsPortDeviceReplaced', 'usbhub.c', optional=True),
               function('USBH_ChangeIndicationWorker', 'usbhub.c')]
+functions.append(function('USBH_FdoCleanup', 'pnp.c'))
 functions.append(function('USBH_EnumerateHubPorts', 'pnp.c'))
 
 with tempfile.TemporaryDirectory() as work:
