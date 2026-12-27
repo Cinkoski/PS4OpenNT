@@ -78,6 +78,20 @@ u64 EFIAPI efi_main(void *image, st_t *st)
             d->virt = HIGH_ALIAS + d->phys;
     }
 
+#ifdef CORRUPT
+    /* The staged environment starts with its own page tables: damage its last page. */
+    u8 *last = 0;
+    for (u64 i = 0; i + stride <= size; i += stride) {
+        desc_t *d = (desc_t *)(map + i);
+        if (d->type == 0 && d->pages > 12 && d->phys < 1ull << 32 &&
+            *(u64 *)d->phys == ((d->phys + 4096) | 3))
+            last = (u8 *)d->phys + (d->pages - 1) * 4096;
+    }
+    if (!last)
+        goto failed;
+    *last ^= 1;
+#endif
+
     __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
     volatile u64 *pml4 = (void *)(cr3 & ~4095ull);
     pml4[256] = pml4[0];

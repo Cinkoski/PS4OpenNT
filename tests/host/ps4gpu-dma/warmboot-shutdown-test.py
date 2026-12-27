@@ -15,6 +15,8 @@ source = (args.root / "ntos/po/poshutdown.c").read_text()
 restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
 sleep = (args.root / "ntos/po/sleep.c").read_text()
 power = (args.root / "ntos/po/posystem.c").read_text()
+volumes = (args.root / "ntos/po/povolumes.c").read_text()
+adapter = (args.root / "drivers/directx/dxgkrnl/adapter.c").read_text()
 ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
 
 pin_restart = re.search(
@@ -119,7 +121,7 @@ fixture = r"""
 #include <string.h>
 
 typedef int BOOLEAN, LONG, NTSTATUS, POWER_ACTION;
-typedef uint8_t UCHAR;
+typedef uint8_t UCHAR, KIRQL;
 typedef uint16_t WCHAR;
 typedef struct { UCHAR Bytes[16]; } GUID;
 typedef void VOID, *PVOID;
@@ -130,6 +132,7 @@ typedef void VOID, *PVOID;
 #define STATUS_IO_TIMEOUT (-6)
 #define NT_SUCCESS(status) ((status) >= 0)
 #define NTAPI
+#define DECLSPEC_NORETURN
 #define _In_
 #define PAGED_CODE()
 #define ASSERT assert
@@ -141,7 +144,7 @@ typedef void VOID, *PVOID;
 #define RtlCopyMemory memcpy
 
 enum { PowerActionShutdown, PowerActionShutdownOff, PowerActionShutdownReset };
-enum { HalRebootRoutine, HalPowerDownRoutine, WarmRestart, Halted };
+enum { HalRebootRoutine, HalPowerDownRoutine, WarmRestart };
 static jmp_buf ExitShutdown;
 static POWER_ACTION PopShutdownAction;
 static LONG PopShutdownStarted;
@@ -153,7 +156,9 @@ static NTSTATUS (*PopPrepareWarmRestart)(BOOLEAN *);
 static NTSTATUS (*PopQuiesceWarmRestart)(void);
 static void (*PopEnterWarmRestart)(NTSTATUS);
 static const GUID Ps4WarmGuid = {{ 0xA5 }};
-static BOOLEAN Frozen, FreezeFailed, EfiCalled;
+static BOOLEAN Frozen, FreezeFailed, EfiCalled, EfiRefuses, DisplayCallback;
+static int CurrentProcessor;
+static KIRQL Irql;
 
 static LONG InterlockedExchange(LONG *target, LONG value)
 {
@@ -171,9 +176,16 @@ static void CmShutdownSystem(void) {}
 static void CcShutdownSystem(void) {}
 static void MmShutdownSystem(int phase) { assert(phase == 0); }
 static void IoShutdownSystem(int phase) { assert(Held == (phase != 0)); }
+static void KeRaiseIrql(KIRQL irql, KIRQL *old) { *old = Irql; Irql = irql; }
+static void InbvNotifyDisplayOwnershipLost(void *callback)
+{
+    /* At PASSIVE_LEVEL it would also capture the screen of a powered down GPU. */
+    assert(!callback && !Frozen && Irql == APC_LEVEL);
+    DisplayCallback = FALSE;
+}
 static void KeFreezeExecution(void *a, void *b) { assert(!a && !b); Frozen = TRUE; }
-static int KeGetCurrentIrql(void) { return 0; }
-static int KeGetCurrentProcessorNumber(void) { return 0; }
+static int KeGetCurrentIrql(void) { return Irql; }
+static int KeGetCurrentProcessorNumber(void) { return CurrentProcessor; }
 static BOOLEAN KiHasFreezeFailure(void) { return FreezeFailed; }
 static NTSTATUS PopFlushVolumes(BOOLEAN shutdown) { assert(Held && shutdown); return VolumeStatus; }
 static NTSTATUS PopShutdownSendDevices(POWER_ACTION action)
@@ -187,7 +199,7 @@ static void HalReturnToFirmware(int dest)
     Destination = dest;
     longjmp(ExitShutdown, 1);
 }
-static void HalHaltSystem(void) { assert(Frozen); HalReturnToFirmware(Halted); }
+static void HalHaltSystem(void) { assert(!"warm restart halted the console"); }
 static void ResetSystem(int type, int status, size_t size, const UCHAR *data)
 {
     assert(Frozen && type == EFI_RESET_PLATFORM_SPECIFIC && status == 0);
@@ -195,7 +207,8 @@ static void ResetSystem(int type, int status, size_t size, const UCHAR *data)
     assert(data[0] == 0 && data[1] == 0);
     assert(memcmp(data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID)) == 0);
     EfiCalled = TRUE;
-    HalReturnToFirmware(WarmRestart);
+    if (!EfiRefuses)
+        HalReturnToFirmware(WarmRestart);
 }
 static void (*Ps4WarmResetSystem)(int, int, size_t, const UCHAR *) = ResetSystem;
 static NTSTATUS Prepare(BOOLEAN *requested)
@@ -226,6 +239,11 @@ static void Enter(NTSTATUS status)
 for name in ("PopGracefulShutdown", "PopShutdownSystem"):
     fixture += re.search(r"^(?:VOID|NTSTATUS)\nNTAPI\n" + name + r"\(.*?^\}",
                          source, re.M | re.S).group() + "\n"
+cold_reset = re.search(r"^static\nDECLSPEC_NORETURN\nVOID\nKiPs4ColdReset\(.*?^\}",
+                       restart, re.M | re.S)
+if not cold_reset:
+    raise RuntimeError("Could not extract warm restart cold reset fallback")
+fixture += cold_reset.group() + "\n"
 fixture += re.search(r"^static\nVOID\nNTAPI\nKiPs4EnterWarmRestart\(.*?^\}",
                      restart, re.M | re.S).group() + "\n"
 
@@ -243,14 +261,20 @@ static void RunShutdown(POWER_ACTION action, int target)
     PopShutdownStarted = PopWarmRestartRequested = FALSE;
 }
 
-static void RunFirmwareHandoff(NTSTATUS status, BOOLEAN freezeFailed, int target)
+static void RunFirmwareHandoff(NTSTATUS status, int target, BOOLEAN frozen, BOOLEAN efi)
 {
-    FreezeFailed = freezeFailed;
     Frozen = EfiCalled = FALSE;
+    DisplayCallback = TRUE;
+    Irql = 0;
     Destination = -1;
     if (setjmp(ExitShutdown) == 0)
+    {
         KiPs4EnterWarmRestart(status);
-    assert(Frozen && Destination == target && EfiCalled == (target == WarmRestart));
+        assert(0);
+    }
+    assert(Destination == target && Frozen == frozen && EfiCalled == efi);
+    /* A reboot from the frozen state must not call back into the display driver. */
+    assert(DisplayCallback == !frozen);
 }
 
 int main(void)
@@ -269,9 +293,10 @@ int main(void)
     DmaStatus = 0;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
     assert(HandoffStatus == VolumeStatus);
+    /* The stub stops DMA itself, so no device power status refuses the handoff. */
     VolumeStatus = 0;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
-    assert(HandoffStatus == DeviceStatus);
+    assert(HandoffStatus == STATUS_SUCCESS);
     DeviceStatus = STATUS_IO_TIMEOUT;
     RunShutdown(PowerActionShutdownReset, WarmRestart);
     assert(HandoffStatus == STATUS_SUCCESS);
@@ -294,9 +319,18 @@ int main(void)
     RunShutdown(PowerActionShutdownOff, HalPowerDownRoutine);
     PopPrepareWarmRestart = NULL;
     RunShutdown(PowerActionShutdownReset, HalRebootRoutine);
-    RunFirmwareHandoff(-2, FALSE, Halted);
-    RunFirmwareHandoff(STATUS_SUCCESS, TRUE, Halted);
-    RunFirmwareHandoff(STATUS_SUCCESS, FALSE, WarmRestart);
+    /* Every refused handoff resets the console instead of halting it. */
+    RunFirmwareHandoff(-2, HalRebootRoutine, FALSE, FALSE);
+    CurrentProcessor = 1;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, FALSE, FALSE);
+    CurrentProcessor = 0;
+    FreezeFailed = TRUE;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, TRUE, FALSE);
+    FreezeFailed = FALSE;
+    EfiRefuses = TRUE;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, TRUE, TRUE);
+    EfiRefuses = FALSE;
+    RunFirmwareHandoff(STATUS_SUCCESS, WarmRestart, TRUE, TRUE);
     return 0;
 }
 """
@@ -712,6 +746,329 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "shutdown-system-power-timeout.c"
     binary = path.with_suffix("")
     path.write_text(ask_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+at_risk = re.search(r"^static\nBOOLEAN\nPopIsVolumeDataAtRisk\(.*?^\}", volumes, re.M | re.S)
+flush_volumes = re.search(r"^NTSTATUS\nNTAPI\nPopFlushVolumes\(.*?^\}", volumes, re.M | re.S)
+if not at_risk or not flush_volumes:
+    raise RuntimeError("Could not extract shutdown volume flush")
+
+volume_fixture = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef int BOOLEAN, NTSTATUS;
+typedef unsigned long ULONG;
+typedef void VOID, *PVOID;
+typedef struct _LIST_ENTRY { struct _LIST_ENTRY *Flink, *Blink; } LIST_ENTRY, *PLIST_ENTRY;
+typedef struct { NTSTATUS Status; } DEVICE_OBJECT, *PDEVICE_OBJECT;
+typedef struct
+{
+    LIST_ENTRY Volume;
+    PDEVICE_OBJECT DeviceObject;
+} DEVICE_OBJECT_POWER_EXTENSION, *PDEVICE_OBJECT_POWER_EXTENSION;
+
+#define NTAPI
+#define _In_
+#define PAGED_CODE() ((void)0)
+#define DPRINT(...) ((void)0)
+#define DPRINT1(...) ((void)0)
+#define TRUE 1
+#define FALSE 0
+#define NonPagedPool 0
+#define NT_SUCCESS(status) ((status) >= 0)
+#define STATUS_SUCCESS 0
+#define STATUS_INSUFFICIENT_RESOURCES (-1)
+#define STATUS_INVALID_DEVICE_REQUEST (-2)
+#define STATUS_NOT_IMPLEMENTED (-3)
+#define STATUS_NOT_SUPPORTED (-4)
+#define STATUS_MEDIA_WRITE_PROTECTED (-5)
+#define STATUS_IO_DEVICE_ERROR (-6)
+#define CONTAINING_RECORD(address, type, field) \
+    ((type *)((char *)(address) - offsetof(type, field)))
+#define KeAcquireGuardedMutex(lock) ((void)(lock))
+#define KeReleaseGuardedMutex(lock) ((void)(lock))
+#define ObReferenceObject(object) ((void)(object))
+#define ObDereferenceObject(object) ((void)(object))
+#define ExAllocatePoolWithTag(type, size, tag) malloc(size)
+#define ExFreePoolWithTag(pointer, tag) free(pointer)
+
+static LIST_ENTRY PopVolumeDevices;
+static int PopVolumeLock, Written;
+
+static NTSTATUS PopWriteOutVolume(PDEVICE_OBJECT Volume, BOOLEAN ShuttingDown)
+{
+    assert(ShuttingDown);
+    Written++;
+    return Volume->Status;
+}
+
+""" + at_risk.group() + "\n" + flush_volumes.group() + r"""
+
+static NTSTATUS Flush(NTSTATUS First, NTSTATUS Second)
+{
+    DEVICE_OBJECT Devices[2] = {{First}, {Second}};
+    DEVICE_OBJECT_POWER_EXTENSION Dopes[2];
+
+    PopVolumeDevices.Flink = &Dopes[0].Volume;
+    Dopes[0].Volume.Flink = &Dopes[1].Volume;
+    Dopes[1].Volume.Flink = &PopVolumeDevices;
+    Dopes[0].DeviceObject = &Devices[0];
+    Dopes[1].DeviceObject = &Devices[1];
+    Written = 0;
+    NTSTATUS Status = PopFlushVolumes(TRUE);
+    assert(Written == 2);
+    return Status;
+}
+
+int main(void)
+{
+    assert(Flush(STATUS_SUCCESS, STATUS_SUCCESS) == STATUS_SUCCESS);
+    assert(Flush(STATUS_INVALID_DEVICE_REQUEST, STATUS_MEDIA_WRITE_PROTECTED) == STATUS_SUCCESS);
+    assert(Flush(STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED) == STATUS_SUCCESS);
+    /* An error that risks data counts wherever it comes in the list. */
+    assert(Flush(STATUS_IO_DEVICE_ERROR, STATUS_NOT_SUPPORTED) == STATUS_IO_DEVICE_ERROR);
+    assert(Flush(STATUS_NOT_SUPPORTED, STATUS_IO_DEVICE_ERROR) == STATUS_IO_DEVICE_ERROR);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "shutdown-volume-flush.c"
+    binary = path.with_suffix("")
+    path.write_text(volume_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+quiesce_timed = re.search(
+    r"^#define DXGKP_PS4_WARM_QUIESCE_TIMEOUT_MS.*?"
+    r"^DxgkpQuiescePs4WarmDmaTimed\(.*?^\}", adapter, re.M | re.S
+)
+if not quiesce_timed:
+    raise RuntimeError("Could not extract the timed GPU drain")
+
+quiesce_fixture = r"""
+#include <assert.h>
+#include <stdlib.h>
+
+typedef int LONG, NTSTATUS;
+typedef void VOID, *PVOID, *HANDLE;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef struct { int Signaled; } KEVENT;
+typedef struct { int Unused; } OBJECT_ATTRIBUTES;
+typedef long long LONGLONG;
+typedef struct { int RemoveRundownRef; LONG WarmRestartStopping; } DXGKRNL_ADAPTER, *PDXGKRNL_ADAPTER;
+
+#define FALSE 0
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 0x102
+#define STATUS_UNSUCCESSFUL (-1)
+#define STATUS_INSUFFICIENT_RESOURCES (-2)
+#define STATUS_DEVICE_NOT_READY (-3)
+#define STATUS_IO_TIMEOUT (-6)
+#define NT_SUCCESS(status) ((status) >= 0)
+#define NTAPI
+#define _In_
+#define PAGED_CODE() ((void)0)
+#define TAG_DXGK_ADAPTER 0
+#define NonPagedPool 0
+#define NotificationEvent 0
+#define IO_NO_INCREMENT 0
+#define Executive 0
+#define KernelMode 0
+#define THREAD_ALL_ACCESS 0
+#define OBJ_KERNEL_HANDLE 0
+#define DXGKRNL_ERR(...) ((void)0)
+#define InitializeObjectAttributes(a, n, f, r, s) ((a)->Unused = 0)
+
+enum { InTime, Late, NeverBegun } Mode;
+static int Allocations, FailAllocation, FailThread;
+static NTSTATUS DrainStatus;
+static VOID (*ThreadStart)(PVOID);
+static PVOID ThreadContext;
+
+static PVOID ExAllocatePoolWithTag(int type, size_t size, int tag)
+{
+    (void)type, (void)tag;
+    if (FailAllocation)
+        return NULL;
+    Allocations++;
+    return malloc(size);
+}
+static VOID ExFreePoolWithTag(PVOID block, int tag) { (void)tag; Allocations--; free(block); }
+static LONG InterlockedDecrement(LONG *value) { return --*value; }
+static LONG InterlockedExchange(LONG *value, LONG next) { LONG old = *value; *value = next; return old; }
+static VOID ExReleaseRundownProtection(int *ref) { assert(*ref == 1); --*ref; }
+static VOID KeSetSystemAffinityThreadEx(int affinity) { assert(affinity == 1); }
+static VOID KeInitializeEvent(KEVENT *event, int type, int state) { (void)type; event->Signaled = state; }
+static VOID KeSetEvent(KEVENT *event, int increment, int wait) { (void)increment, (void)wait; event->Signaled = 1; }
+static VOID PsTerminateSystemThread(NTSTATUS status) { (void)status; }
+static VOID ZwClose(HANDLE handle) { (void)handle; }
+static NTSTATUS PsCreateSystemThread(HANDLE *thread, int access, OBJECT_ATTRIBUTES *attributes,
+                                     HANDLE process, PVOID client, VOID (*start)(PVOID), PVOID context)
+{
+    (void)access, (void)attributes, (void)process, (void)client;
+    *thread = NULL;
+    if (FailThread)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ThreadStart = start;
+    ThreadContext = context;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS KeWaitForSingleObject(KEVENT *event, int reason, int mode, int alertable, LARGE_INTEGER *timeout)
+{
+    (void)reason, (void)mode, (void)alertable;
+    assert(timeout && timeout->QuadPart < 0);
+    if (Mode != InTime)
+        return STATUS_TIMEOUT;
+    ThreadStart(ThreadContext);
+    assert(event->Signaled);
+    return STATUS_SUCCESS;
+}
+static NTSTATUS DxgkpQuiescePs4WarmDma(PDXGKRNL_ADAPTER adapter)
+{
+    if (adapter->WarmRestartStopping && Mode == NeverBegun)
+        return STATUS_DEVICE_NOT_READY;
+    adapter->WarmRestartStopping = 1;
+    return DrainStatus;
+}
+
+""" + quiesce_timed.group() + r"""
+
+int main(void)
+{
+    DXGKRNL_ADAPTER Adapter = {1, 0};
+
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_SUCCESS);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+
+    DrainStatus = -9;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == -9);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+
+    /* The late thread keeps its context and the adapter until it is done with them. */
+    for (Mode = Late; Mode <= NeverBegun; Mode++)
+    {
+        Adapter = (DXGKRNL_ADAPTER){1, 0};
+        assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_IO_TIMEOUT);
+        assert(Adapter.WarmRestartStopping && Adapter.RemoveRundownRef && Allocations == 1);
+        ThreadStart(ThreadContext);
+        assert(!Adapter.RemoveRundownRef && !Allocations);
+    }
+
+    FailThread = 1;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_INSUFFICIENT_RESOURCES);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+    FailAllocation = 1;
+    Adapter = (DXGKRNL_ADAPTER){1, 0};
+    assert(DxgkpQuiescePs4WarmDmaTimed(&Adapter) == STATUS_INSUFFICIENT_RESOURCES);
+    assert(!Adapter.RemoveRundownRef && !Allocations);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "warm-gpu-drain.c"
+    binary = path.with_suffix("")
+    path.write_text(quiesce_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+prepare_fixture = r"""
+#include <assert.h>
+#include <string.h>
+
+typedef int BOOLEAN, NTSTATUS, *PBOOLEAN;
+typedef unsigned int ULONG;
+typedef struct { int Unused; } GUID;
+typedef struct { ULONG Version, ProcessId, ThreadId; } PS4_WARMBOOT_REQUEST_V1;
+#define FALSE 0
+#define TRUE 1
+#define NTAPI
+#define _Out_
+#define PAGED_CODE() ((void)0)
+#define DbgPrint(...) ((void)0)
+#define NT_SUCCESS(status) ((status) >= 0)
+#define STATUS_SUCCESS 0
+#define STATUS_VARIABLE_NOT_FOUND (-1)
+#define STATUS_BUFFER_TOO_SMALL (-2)
+#define STATUS_INVALID_PARAMETER (-3)
+#define STATUS_DEVICE_NOT_READY (-4)
+#define PS4_WARMBOOT_REQUEST 0
+#define PS4_WARMBOOT_VERSION 1
+#define VARIABLE_ATTRIBUTE_NON_VOLATILE 1
+#define IOCTL_PS4_WARM_DMA_QUERY 0
+#define HandleToULong(handle) (handle)
+#define PsGetCurrentProcessId() 42U
+#define PsGetCurrentThreadId() 43U
+
+static const GUID Ps4WarmGuid;
+static PS4_WARMBOOT_REQUEST_V1 Variable;
+static BOOLEAN Present;
+static ULONG VariableSize;
+
+static NTSTATUS HalGetEnvironmentVariableEx(int name, const GUID *guid, void *value, ULONG *size, ULONG *attributes)
+{
+    (void)name, (void)guid, (void)attributes;
+    if (!Present)
+        return STATUS_VARIABLE_NOT_FOUND;
+    if (VariableSize > *size)
+        return STATUS_BUFFER_TOO_SMALL;
+    memcpy(value, &Variable, VariableSize);
+    *size = VariableSize;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS HalSetEnvironmentVariableEx(int name, const GUID *guid, void *value, ULONG size, ULONG attributes)
+{
+    (void)name, (void)guid, (void)attributes;
+    assert(Present && !value && !size);
+    Present = FALSE;
+    return STATUS_SUCCESS;
+}
+static BOOLEAN KiPs4PinWarmRestartToBsp(void) { return TRUE; }
+static NTSTATUS KiPs4RequestWarmDma(ULONG ioctl) { (void)ioctl; return STATUS_SUCCESS; }
+
+""" + prepare + r"""
+
+static NTSTATUS Run(ULONG version, ULONG thread, ULONG size, BOOLEAN requested)
+{
+    BOOLEAN Requested = TRUE;
+    NTSTATUS Status;
+
+    Variable = (PS4_WARMBOOT_REQUEST_V1){version, 42, thread};
+    VariableSize = size;
+    Present = size != 0;
+    Status = KiPs4PrepareWarmRestart(&Requested);
+    /* Whatever it held, no request outlives the shutdown that read it. */
+    assert(!Present && Requested == requested);
+    return Status;
+}
+
+int main(void)
+{
+    const ULONG Size = sizeof(Variable);
+
+    assert(Run(1, 43, 0, FALSE) == STATUS_SUCCESS);
+    assert(Run(1, 43, Size, TRUE) == STATUS_SUCCESS);
+    assert(Run(1, 44, Size, FALSE) == STATUS_SUCCESS);
+    assert(Run(2, 43, Size, FALSE) == STATUS_INVALID_PARAMETER);
+    assert(Run(1, 43, Size - 1, FALSE) == STATUS_INVALID_PARAMETER);
+    assert(Run(1, 43, Size + 1, FALSE) == STATUS_BUFFER_TOO_SMALL);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "warm-request.c"
+    binary = path.with_suffix("")
+    path.write_text(prepare_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

@@ -48,6 +48,7 @@ typedef struct _PS4GPU_SESSION
 
 static BOOL Ps4GpuOpen(_Out_ PS4GPU_SESSION *Session, _Out_opt_ PS4GPU_ESCAPE_QUERY_INFO *InitialInfo);
 static VOID Ps4GpuClose(_Inout_ PS4GPU_SESSION *Session);
+static BOOL QueryWddmState(_In_ const PS4GPU_SESSION *Session, _Out_ PS4GPU_ESCAPE_QUERY_WDDM_STATE *Query);
 
 typedef struct _LED_NAME_MAP
 {
@@ -160,13 +161,24 @@ CmdWarmBoot(INT Argc, PWSTR *Argv)
      * This is only a preflight; the stub must still prove quiescence. */
     {
         PS4GPU_SESSION Session;
+        PS4GPU_ESCAPE_QUERY_WDDM_STATE State;
+        BOOL Ready;
 
         if (!Ps4GpuOpen(&Session, NULL))
         {
             fwprintf(stderr, L"ps4ctl: warm restart blocked: PS4 GPU diagnostic query failed\n");
             return 1;
         }
+        Ready = QueryWddmState(&Session, &State);
         Ps4GpuClose(&Session);
+        if (!Ready)
+            return 1;
+        if (State.StateFlags & PS4GPU_WDDM_STATE_WARM_RESTART_BLOCKED)
+        {
+            fwprintf(stderr, L"ps4ctl: warm restart blocked: the PS4 GPU driver would refuse it "
+                             L"(state flags 0x%08lx)\n", State.StateFlags);
+            return 1;
+        }
     }
     if (!Restart)
     {
@@ -1086,25 +1098,35 @@ RunGartQuery(INT argc, PWSTR *argv)
     return Result;
 }
 
+static BOOL
+QueryWddmState(
+    _In_ const PS4GPU_SESSION *Session,
+    _Out_ PS4GPU_ESCAPE_QUERY_WDDM_STATE *Query)
+{
+    NTSTATUS Status;
+
+    RtlZeroMemory(Query, sizeof(*Query));
+    Query->Header.Magic = PS4GPU_ESCAPE_MAGIC;
+    Query->Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE;
+    Query->Header.Size = sizeof(*Query);
+    Query->Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Query->Header.Status = STATUS_NOT_SUPPORTED;
+    Status = Ps4GpuEscape(Session, Query, sizeof(*Query));
+    if (Status == STATUS_SUCCESS && Query->Header.Status == STATUS_SUCCESS)
+        return TRUE;
+    fwprintf(stderr, L"ps4ctl: WDDM state query failed (escape=0x%08lX op=0x%08lX)\n",
+             (ULONG)Status, (ULONG)Query->Header.Status);
+    return FALSE;
+}
+
 static INT
 RunWddmState(
     _In_ PS4GPU_SESSION *Session)
 {
-    PS4GPU_ESCAPE_QUERY_WDDM_STATE Query = {0};
-    NTSTATUS Status;
+    PS4GPU_ESCAPE_QUERY_WDDM_STATE Query;
 
-    Query.Header.Magic = PS4GPU_ESCAPE_MAGIC;
-    Query.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE;
-    Query.Header.Size = sizeof(Query);
-    Query.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
-    Query.Header.Status = STATUS_NOT_SUPPORTED;
-    Status = Ps4GpuEscape(Session, &Query, sizeof(Query));
-    if (Status != STATUS_SUCCESS || Query.Header.Status != STATUS_SUCCESS)
-    {
-        fwprintf(stderr, L"ps4ctl: WDDM state query failed (escape=0x%08lX op=0x%08lX)\n",
-                 (ULONG)Status, (ULONG)Query.Header.Status);
+    if (!QueryWddmState(Session, &Query))
         return 1;
-    }
 
     wprintf(L"PS4_WDDM_STATE version=%lu flags=0x%08lx pending=%lu/%lu:%lu "
             L"faulted=%lu status=0x%08lx head_state=%lu head_engine=%lu "

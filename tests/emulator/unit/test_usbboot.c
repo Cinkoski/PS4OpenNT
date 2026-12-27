@@ -12,6 +12,10 @@ static UINT64 now;
 UINT32 g_ps4_sb;
 UINT64 g_uc_alias;
 
+static UINT64 previous_disks[MAX_XHCI_CONTROLLERS];
+UINT64 warmboot_usb_disks(UINTN controller) { return previous_disks[controller]; }
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports) { previous_disks[controller] = ports; }
+
 static UINT32 sim_read(UINT64 addr);
 static void sim_write(UINT64 addr, UINT32 value);
 
@@ -599,6 +603,32 @@ static void test_pending_block_io(void)
     discard_pending(&hc);
 }
 
+static void test_known_disks(void)
+{
+    usb_pending_device_t boot = { .dev.port = 3 }, data = { .dev.port = 1 }, added = { .dev.port = 2 };
+    xhci_hc_t first = { .index = 0 }, second = { .index = 2 };
+    xhci_hc_t *hcs[] = { &first, &second };
+
+    CHECK(!known_disks_ready(hcs, 2));          /* cold boot: nothing is known */
+    previous_disks[0] = 1U << 0;
+    previous_disks[2] = 1U << 2;
+    CHECK(!known_disks_ready(hcs, 2));
+    first.pending = &data;
+    CHECK(!known_disks_ready(hcs, 2));
+    second.pending = &added;                    /* another port does not count */
+    CHECK(!known_disks_ready(hcs, 2));
+    added.next = &boot;
+    CHECK(known_disks_ready(hcs, 2));
+    CHECK(!known_disks_ready(hcs, 1));          /* its controller did not start */
+    boot.dev.failed = 1;
+    CHECK(!known_disks_ready(hcs, 2));
+    CHECK_EQ(disk_ports(&second, 1), 6);        /* the next boot still waits for it */
+    boot.dev.failed = 0;
+    second.failed = 1;
+    CHECK(!known_disks_ready(hcs, 2));
+    previous_disks[0] = previous_disks[2] = 0;
+}
+
 static void test_idempotent_exposure(void)
 {
     xhci_hc_t hc = { .name = "live" };
@@ -954,6 +984,7 @@ int main(void)
     test_dma_handoff();
     test_port_readiness();
     test_pending_block_io();
+    test_known_disks();
     test_idempotent_exposure();
     test_ep0_diagnostics();
     test_device_recovery();

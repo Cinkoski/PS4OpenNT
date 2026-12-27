@@ -116,7 +116,7 @@ const char *st_str(EFI_STATUS s);
 #define DBG(...)  do { if (g_debug) kprintf(__VA_ARGS__); } while (0)
 #define DBG2(...) do { if (g_debug > 1) kprintf(__VA_ARGS__); } while (0)
 
-void tsc_calibrate(UINT64 mhz_override);
+void tsc_calibrate(UINT64 mhz_override, UINT64 known_hz);
 UINT64 ps4_emc_tsc_hz(void);     /* emc_tsc.c: TSC Hz from the PS4 southbridge timer, 0 = none */
 UINT64 tsc_us(UINT64 us);        /* microseconds -> TSC ticks */
 void udelay(UINT64 us);
@@ -141,7 +141,12 @@ void isr_spurious(void);
 extern UINT64 gdt[5];
 extern char entry64[], __bss_start[], __bss_end[], _pm_end[], stack_bottom[];
 extern const EFI_GUID warmboot_guid;
-int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size);
+void warmboot_enter(const UINT8 *bp);
+int warmboot_intact(const UINT8 *bp);
+UINT64 warmboot_tsc_hz(void);           /* 0 on a cold boot */
+UINT64 warmboot_usb_disks(UINTN controller);    /* 0 on a cold boot */
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports);
+const char *warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size);
 void warmboot_map(UINT64 virtual_jump);
 UINT64 warmboot_jump_address(void);
 int warmboot_ready(void);
@@ -313,6 +318,7 @@ void ps4_init(const char *cmdline, const UINT8 *boot_params);   /* after uart_in
 void ps4_report(void);
 void ps4_quiesce_dma(void);  /* inherited southbridge/HDA DMA, independent of GOP */
 int ps4_warm_quiesce(void);
+void ps4_warm_reset(void);   /* cold reset through the EMC; returns if it did not happen */
 void platform_probe(const UINT8 *rsdp);   /* probe.c: legacy timers, FADT/MADT, CPUID */
 int ps4_gop_probe(UINT8 *pci_dev, UINT8 *pci_fn);   /* display bring-up + gop_setup(), 0 = no display */
 void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on the UART */

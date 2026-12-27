@@ -214,11 +214,57 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 		-a 'uart=io tsc=1600 nogop usbroot' -s 10 -l ../$(B)/warmboot-test.log \
 		-e 'warmboot test: capability absent' -f 'warmboot test: failed|PANIC'
 	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
-		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
-		-f 'warmboot test: failed|stopping before reusing memory|PANIC' -- -smp 4
+		-a 'uart=io nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
 	awk '/warmboot test: refused invalid reset status/ { expected = 1 } \
 	     /warmboot: entered the stub without a hardware reset/ { if (expected) boots++; expected = 0 } \
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
+	grep -aq 'TSC: .* (previous boot)' $(B)/warmboot-test.log
+
+$(B)/warmboot-corrupt.efi: $(TESTS)/warmboot.c | $(B)/obj
+	$(EFI_APP) -DCORRUPT -o $@ $<
+
+$(B)/warmboot-corrupt.cpio: $(B)/warmboot-corrupt.efi
+	install -D -m644 $< $(B)/warmboot-corrupt-root/EFI/BOOT/BOOTX64.EFI
+	($(call mkcpio,$(B)/warmboot-corrupt-root)) > $@
+
+# A damaged staged environment must reset the console instead of booting.
+.PHONY: test-warmboot-corrupt
+test-warmboot-corrupt: stub harness $(B)/warmboot-corrupt.cpio
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-corrupt.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 20 -l ../$(B)/warmboot-corrupt.log \
+		-e 'warmboot: damaged boot environment; resetting the console' \
+		-f 'warmboot test: failed|PANIC' -- -smp 4
+
+# The next warm entry stops scanning when the disks of the previous boot are back.
+.PHONY: test-warmboot-usb
+test-warmboot-usb: stub harness $(B)/warmboot-test.cpio
+	truncate -s 64M $(B)/warmboot-usb.img
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 15 -l ../$(B)/warmboot-usb.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' \
+		-- -smp 4 -device qemu-xhci,id=ps4xhci \
+		-drive if=none,id=ps4usb,file=$(abspath $(B)/warmboot-usb.img),format=raw \
+		-device usb-storage,bus=ps4xhci.0,drive=ps4usb
+	awk '/warmboot: entered the stub without a hardware reset/ { boots++; disk = 0 } \
+	     /exposed EFI_BLOCK_IO disk #0/ { disk = 1 } \
+	     /^Timing/ && boots { if (!disk) exit 1; found++ } \
+	     END { if (found < 2) exit 1; print "Warm entries that found the USB disk: " found }' $(B)/warmboot-usb.log
+
+# scatter= data is gathered on the cold entry only: the staged initramfs must not grow.
+$(B)/warmboot-scatter.txt: $(TESTS)/mkscatter.py $(B)/warmboot-test.cpio
+	python3 $< 'uart=io tsc=1600 nogop usbroot warmboot' $(B)/warmboot-test.cpio $@
+
+.PHONY: test-warmboot-scatter
+test-warmboot-scatter: stub harness $(B)/warmboot-test.cpio $(B)/warmboot-scatter.txt
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+		-b ../$(B)/warmboot-scatter.txt -m 4G -s 15 -l ../$(B)/warmboot-scatter.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
+	awk '/^scatter: .* bytes appended/ { gathered++ } \
+	     /^initramfs: 0x/ { if (n++ == 1) size = $$3; if (n > 2 && $$3 != size) exit bad = 1 } \
+	     /warmboot: entered the stub without a hardware reset/ { boots++ } \
+	     END { if (bad || boots < 2 || gathered != 1) exit 1; \
+	           print "Warm handoffs with scatter data: " boots }' $(B)/warmboot-scatter.log
 
 .PHONY: test-quiet-uart
 test-quiet-uart: stub harness $(B)/warmboot-test.cpio

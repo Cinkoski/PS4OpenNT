@@ -122,6 +122,7 @@ typedef struct usb_pending_device usb_pending_device_t;
 
 typedef struct {
     const char *name;
+    UINTN index;                /* in usb_xhci_list() */
     UINT64 base, op, rt, ir0, db;
     UINT32 max_ports, slots_en, sp_cnt, csz, ppc, ctx_sz, version;
 
@@ -1711,6 +1712,36 @@ static enum port_state port_state(UINT32 v, UINT64 now, UINT64 *attached, int ex
     return expired ? PORT_READY : PORT_PENDING; /* allow the warm-reset fallback */
 }
 
+static UINT64 disk_ports(const xhci_hc_t *hc, int failed_too)
+{
+    UINT64 ports = 0;
+
+    for (const usb_pending_device_t *p = hc->pending; p; p = p->next)
+        if (failed_too || !p->dev.failed)
+            ports |= 1ULL << (p->dev.port - 1);
+    return ports;
+}
+
+/* A warm entry need not wait for more ports once every port that had a disk in the
+ * previous boot has one again: the disk it booted from is among them. */
+static int known_disks_ready(xhci_hc_t *const *hcs, UINTN active)
+{
+    int known = 0;
+
+    for (UINTN i = 0; i < MAX_XHCI_CONTROLLERS; i++) {
+        UINT64 want = warmboot_usb_disks(i), have = 0;
+        if (!want)
+            continue;
+        for (UINTN j = 0; j < active; j++)
+            if (hcs[j]->index == i && !hcs[j]->failed)
+                have = disk_ports(hcs[j], 0);
+        if ((have & want) != want)
+            return 0;
+        known = 1;
+    }
+    return known;
+}
+
 static EFI_STATUS usbboot_scan(const char *wim_path, int ramimg, int expose)
 {
     const xhci_ctrl_t *list;
@@ -1740,6 +1771,7 @@ static EFI_STATUS usbboot_scan(const char *wim_path, int ramimg, int expose)
             efi_free_pool(hc);
             continue;
         }
+        hc->index = i;
         hcs[active++] = hc;
         DBG("usbboot: %s (%u ports, CSZ=%u, sp=%u)\n", hc->name, hc->max_ports, hc->csz, hc->sp_cnt);
     }
@@ -1783,15 +1815,17 @@ static EFI_STATUS usbboot_scan(const char *wim_path, int ramimg, int expose)
                 }
             }
         }
-        if (expired && !pending)
+        if ((expired && !pending) || (expose && known_disks_ready(hcs, active)))
             break;
         udelay(1000);
     }
 
 done:
     if (expose)
-        for (UINTN i = 0; i < active; i++)
+        for (UINTN i = 0; i < active; i++) {
             publish_pending(hcs[i]);
+            warmboot_save_usb_disks(hcs[i]->index, disk_ports(hcs[i], 1));
+        }
     for (UINTN i = 0; i < active; i++) {
         xhci_hc_t *hc = hcs[i];
         if (hc->disks && !hc->failed) {

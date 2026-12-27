@@ -580,10 +580,55 @@ static NORETURN void boot_loop(EFI_HANDLE self)
 
 /* ------------------------------------------------------------ main ---- */
 
+/* A failed warm entry must not leave the console halted: nobody may be there to
+ * switch it off, and the previous system is already gone. */
+static NORETURN void warm_fail(const char *why)
+{
+    uart_set_sync(1);
+    kprintf("warmboot: %s; resetting the console\n", why);
+    ps4_warm_reset();
+    if (!g_ps4_sb)
+        rt_reset(EfiResetCold);
+    halt_forever();
+}
+
+/* A cold boot would most likely fail again: halt and keep its log on the screen. */
+static NORETURN void boot_fail(int warm, const char *why)
+{
+    if (warm)
+        warm_fail(why);
+    halt_forever();
+}
+
+static struct {
+    const char *name;
+    UINT64 end;
+} g_stages[9];
+static UINTN g_nstages;
+
+static void stage_end(const char *name)
+{
+    if (g_nstages == ARRAY_SIZE(g_stages))
+        return;
+    g_stages[g_nstages].name = name;
+    g_stages[g_nstages++].end = rdtsc();
+}
+
+/* One line at the end: a line per stage would cost more than some stages take. */
+static void stage_report(UINT64 start)
+{
+    UINT64 ms = g_tsc_hz / 1000, prev = start;
+
+    BOOT_INFO("Timing (ms):");
+    for (UINTN i = 0; i < g_nstages; prev = g_stages[i++].end)
+        BOOT_INFO(" %s %lu,", g_stages[i].name, (g_stages[i].end - prev) / ms);
+    BOOT_INFO(" total %lu\n", (prev - start) / ms);
+}
+
 void stub_main(const UINT8 *bp, int warm);
 void stub_main(const UINT8 *bp, int warm)
 {
-    UINT64 cmd, rd, rd_size;
+    UINT64 cmd, rd, rd_size, start = rdtsc();
     const e820_entry_t *e820;
     UINTN n820;
     EFI_HANDLE self;
@@ -595,6 +640,10 @@ void stub_main(const UINT8 *bp, int warm)
         for (UINTN i = 0; i < sizeof(g_cmdline) - 1 && ((const char *)cmd)[i]; i++)
             g_cmdline[i] = ((const char *)cmd)[i];
     parse_cmdline();
+    if (warm) {
+        warmboot_enter(bp);
+        g_scatter = 0;      /* the staged initramfs already contains the scattered data */
+    }
     uart_detect(g_uart_forced);
     uart_init();
     ps4_init(g_cmdline, g_bp);
@@ -606,18 +655,18 @@ void stub_main(const UINT8 *bp, int warm)
     BOOT_INFO("Command line: \"%s\"\n", g_cmdline);
     BOOT_INFO("Loaded at 0x%lx, boot_params at %p, hardware_subarch %u\n", IMAGE_START, bp, *(UINT32 *)(g_bp + 0x23C));
     ps4_report();
-    tsc_calibrate(g_tsc_mhz);
+    stage_end("start");
+    tsc_calibrate(g_tsc_mhz, warmboot_tsc_hz());
+    stage_end("tsc");
 
     setup_paging();
     setup_idt();
-    if (warm && !warmboot_park_aps()) {
-        kputs("warmboot: could not park secondary CPUs; stopping before reusing memory\n");
-        halt_forever();
-    }
-    if (warm && !ps4_warm_quiesce()) {
-        kputs("warmboot: unsafe DMA state; stopping before reusing memory\n");
-        halt_forever();
-    }
+    if (warm && !warmboot_park_aps())
+        warm_fail("could not park secondary CPUs");
+    if (warm && !ps4_warm_quiesce())
+        warm_fail("unsafe DMA state");
+    if (warm && !warmboot_intact(bp))
+        warm_fail("damaged boot environment");
     BOOT_INFO("Identity map: 0-%lu GiB%s\n", g_map_limit >> 30, g_uc_alias ? ", uncached alias at 512 GiB" : "");
 
     e820 = (const e820_entry_t *)(g_bp + 0x2D0);
@@ -630,6 +679,7 @@ void stub_main(const UINT8 *bp, int warm)
         halt_forever();
     }
     ps4_quiesce_dma();
+    stage_end("dma");
     uart_set_sync(g_syncuart);
     mm_init(e820, n820, g_map_limit);
     BOOT_INFO("RAM: %lu MiB usable\n", mm_conventional_bytes(0, ~0ULL) >> 20);
@@ -675,14 +725,20 @@ void stub_main(const UINT8 *bp, int warm)
         scatter_gather(e820, n820, &rd, &rd_size);  /* before anything overwrites free RAM */
     }
     if (g_warmboot) {
-        if (g_usbroot && !g_nousbboot && (!g_ps4_sb ||
-            (g_ps4_sb == 0x90DB104D && pci_cfg_read32(0, 1, 0, 0) == 0x99231002 &&
-             pci_cfg_read32(0, 0x14, 7, 0) == 0x90DE104D)) &&
-            warmboot_prepare(g_bp, g_cmdline, rd, rd_size))
-            kputs("warmboot: staged boot environment\n");
+        const char *why;
+        if (!g_usbroot || g_nousbboot)
+            why = "it needs usbroot, without nousbboot";
+        else if (g_ps4_sb && (g_ps4_sb != 0x90DB104D || pci_cfg_read32(0, 1, 0, 0) != 0x99231002 ||
+                              pci_cfg_read32(0, 0x14, 7, 0) != 0x90DE104D))
+            why = "this console model is not supported";
         else
-            kputs("warmboot: boot environment not supported or no reserved memory\n");
+            why = warmboot_prepare(g_bp, g_cmdline, rd, rd_size);
+        if (why)
+            kprintf("warmboot: not available: %s\n", why);
+        else
+            kputs("warmboot: staged boot environment\n");
     }
+    stage_end("initramfs");
 
     if (g_nogop) {
         kputs("GOP: disabled (nogop)\n");
@@ -691,11 +747,14 @@ void stub_main(const UINT8 *bp, int warm)
         gop_probe();    /* may reserve the framebuffer */
         scr_init();     /* from here on the console output is also on the screen */
     }
+    stage_end("gop");
     if (EFI_ERROR(usb_diag(warm)))
-        halt_forever();
+        boot_fail(warm, "could not reset the USB controllers");
+    stage_end("usb");
     ahci_diag();
     sdhci_diag();
     gbe_diag();
+    stage_end("devices");
 
     bs_init();
     rt_init();
@@ -706,7 +765,8 @@ void stub_main(const UINT8 *bp, int warm)
         kputs("ERROR: cannot install the UEFI storage driver binding\n");
     publish_firmware_tables();
     if (EFI_ERROR(fs_init((const UINT8 *)rd, rd_size)))
-        halt_forever();
+        boot_fail(warm, "unusable staged initramfs");
+    stage_end("services");
     if (!g_nousbboot) {
         st = EFI_SUCCESS;
         if (g_usbroot || !fs_exists(pick_boot_path())) {
@@ -716,9 +776,11 @@ void stub_main(const UINT8 *bp, int warm)
             if (!fs_exists(want_img ? "\\LiberNT-ram.img" : "\\boot.wim"))
                 st = usbboot_load_image(g_wim_path[0] ? g_wim_path : NULL, want_img);
         }
-        if (st == EFI_DEVICE_ERROR)
-            halt_forever();     /* the controller may still own DMA buffers */
+        if (st == EFI_DEVICE_ERROR)     /* the controller may still own DMA buffers */
+            boot_fail(warm, "USB controller DMA did not stop");
     }
+    stage_end("disks");
+    stage_report(start);
     if (g_debug)
         mm_dump();
     boot_loop(self);
