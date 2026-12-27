@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +27,10 @@ BOOT_START_FILES = {
     for package in COMPONENTS["driver_packages"] if package.get("boot_critical")
     for item in package["files"]
 }
+
+# HKLM\HARDWARE is a volatile hive: a value written here is gone after any reboot.
+BOOT_KEY = r"HKLM\HARDWARE\DESCRIPTION\System"
+BOOT_VALUE = "PS4LiveUpdateBoot"
 
 
 def require(condition, message):
@@ -402,39 +407,53 @@ class LiveDeployment:
             output)
         require(blocked is None, f"GPU queue is not safe for warmboot:\n{output[-4096:]}")
 
-    def wait_for_ssh(self):
-        deadline = time.monotonic() + 180
+    def mark_boot(self):
+        boot = uuid.uuid4().hex
+        self.remote_cmd(f'reg add "{BOOT_KEY}" /v {BOOT_VALUE} /t REG_SZ /d {boot} /f')
+        require(boot in self.remote_cmd(f'reg query "{BOOT_KEY}"'),
+                "PS4 did not keep the boot marker")
+        return boot
+
+    def wait_for_reboot(self, boot):
+        """Wait until SSH answers from a boot that does not have the marker."""
+        same_boot = False
+        deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             try:
                 result = subprocess.run(
-                    [*self.ssh, "echo PS4_SSH_READY"], text=True,
+                    [*self.ssh, f'reg query "{BOOT_KEY}"'], text=True,
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, timeout=6)
-                if (result.returncode == 0 and
-                    "PS4_SSH_READY" in result.stdout.splitlines()):
-                    return
+                if result.returncode == 0:
+                    same_boot = boot in result.stdout
+                    if not same_boot:
+                        return
             except (subprocess.SubprocessError, OSError):
                 pass
             time.sleep(1)
-        raise ValueError("PS4 did not restore SSH after warmboot")
+        raise ValueError("PS4 still runs the boot from before the warmboot" if same_boot
+                         else "PS4 did not restore SSH after warmboot")
 
     def warmboot(self):
         self.check_no_pending_gpu()
         self.check_warmboot()
+        boot = self.mark_boot()
         try:
+            # A restart never returns: SSH loses the connection and reports 255.
             result = subprocess.run([*self.ssh, "ps4ctl warmboot restart"],
-                                    text=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, timeout=12)
-            require(result.returncode in (0, 255) or
-                    "Requested a software restart" in result.stdout,
-                    f"Warmboot command failed: {result.stdout}")
+                                    text=True, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, timeout=120)
+            require(result.returncode in (0, 255) and
+                    "restart returned unexpectedly" not in result.stdout,
+                    f"Warmboot refused ({result.returncode}): {result.stdout}")
         except subprocess.TimeoutExpired as error:
             stdout = (error.stdout or b"")
             if isinstance(stdout, bytes):
                 stdout = stdout.decode(errors="replace")
             require("Requested a software restart" in stdout,
                     f"Warmboot timed out before request acknowledgement: {stdout}")
-        self.wait_for_ssh()
+        self.wait_for_reboot(boot)
 
     def activate(self, reboot=False):
         manifest = self.check_recovery()
