@@ -101,30 +101,8 @@ submit_urb = re.search(
     r'(?ms)^NTSTATUS\s+NTAPI\nUSBPORT_HandleSubmitURB\(.*?^\}',
     sources['urb.c'])
 assert submit_urb, 'USBPORT_HandleSubmitURB not found'
-assert 'USBPORT_FLAG_HC_POLLING' in submit_urb.group(0)
-assert re.search(
-    r'USBPORT_FLAG_HC_POLLING.*?KeGetCurrentIrql\(\) <= DISPATCH_LEVEL',
-    submit_urb.group(0),
-    re.S)
-assert re.search(
-    r'USBPORT_FLAG_HC_POLLING.*?!FdoExtension->DoneTransferFlushActive.*?'
-    r'KeGetCurrentIrql\(\) <= DISPATCH_LEVEL',
-    submit_urb.group(0),
-    re.S)
-assert re.search(
-    r'EndpointProperties\.TransferType !=\s*USBPORT_TRANSFER_TYPE_INTERRUPT',
-    submit_urb.group(0))
-assert 'USBPORT_PollMiniport(FdoDevice);' in submit_urb.group(0)
-assert 'ULONG PollBudgetUs = 1000;' in submit_urb.group(0)
-assert re.search(
-    r'TransferBufferLength <= 64 \* 1024\s*\?\s*100\s*:\s*250',
-    submit_urb.group(0))
-assert 'ULONG IntervalUs = min(PollBudgetUs, PollIntervalUs);' in submit_urb.group(0)
-assert 'KeStallExecutionProcessor(IntervalUs);' in submit_urb.group(0)
-assert submit_urb.group(0).index('USBPORT_PollMiniport(FdoDevice);') < \
-       submit_urb.group(0).index('if (PollBudgetUs == 0)')
-assert submit_urb.group(0).count('InterlockedCompareExchangePointer(') == 2
-assert 'PollBudgetUs -= IntervalUs;' in submit_urb.group(0)
+# usbport-fast-poll-test.py runs the sampling loop; here the URB is already gone.
+assert 'USBPORT_PollMiniport' not in submit_urb.group(0)
 queue_transfer = re.search(
     r'(?ms)^VOID\s+NTAPI\nUSBPORT_QueueTransferUrb\(.*?^\}',
     sources['queue.c'])
