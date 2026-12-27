@@ -1,3 +1,3 @@
 [
-  {"id": "lxgpu", "title": "LiberNT lxgpu", "ccache": true}
+  {"id": "drivers", "title": "PS4OpenNT drivers", "ccache": false}
 ]

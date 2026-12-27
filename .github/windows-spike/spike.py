@@ -507,6 +507,41 @@ def system(lxgpu_only: bool = False) -> None:
     annotate("notice", "Disk", f"{usage.used >> 30} GiB used, {usage.free >> 30} GiB free")
 
 
+def drivers() -> None:
+    """Run the drivers branch the way windows-build.yml does, before it has a pull request."""
+    tree = ROOT.parent / "PS4OpenNT-drivers"
+    url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git"
+    for command in (["init", "--quiet", tree], ["-C", tree, "config", "core.autocrlf", "true"],
+                    ["-C", tree, "fetch", "--quiet", "--depth", "1", url,
+                     "claude/project-thread-cvjjiw-drivers"],
+                    ["-C", tree, "checkout", "--quiet", "--detach", "FETCH_HEAD"]):
+        if run("Check out the drivers branch", ["git", *command]):
+            return
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+    env["ROSBE_ROOT"] = str(rosbe())
+    work = tree / "out"
+    for title, command in (
+            ("hostenv test", ["tests/host/hostenv-test.py"]),
+            ("doctor", ["tools/ps4nt.py", "doctor"]),
+            ("build-drivers all", ["tools/ps4nt.py", "build-drivers", "all"]),
+            ("build-drivers all again", ["tools/ps4nt.py", "build-drivers", "all"])):
+        code = run(title, [sys.executable, *command], cwd=tree, env=env, timeout=SECONDS_FOR_BUILD)
+        log = LOGS / (re.sub(r"\W+", "-", title.lower()).strip("-") + ".log")
+        if code:
+            text = log.read_text(encoding="utf-8", errors="replace")
+            for match in [*re.finditer(r"CMake Error|error:|FAILED:", text)][:3]:
+                annotate("warning", f"{title}: error", text[match.start():match.start() + 2000])
+            return
+        annotate("notice", title, f"passed\n{tail(log, 6)}")
+    components = next(work.glob("l-*/components"))
+    if run("Require every driver package",
+           [sys.executable, "tools/package-ps4-components.py", "--components-root", components,
+            "--output", work / "package", "--require-all-drivers"], cwd=tree, env=env) == 0:
+        size = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())
+        annotate("notice", "Driver packages", f"{size / 1e9:.1f} GB in out\n"
+                 + tail(LOGS / "require-every-driver-package.log", 2))
+
+
 def lxgpu(build: Path, env: dict) -> None:
     """Build only the nested lxgpu project, first as it is and then with a workaround."""
     def attempt(title: str, kind: str) -> int:
@@ -697,7 +732,7 @@ def main() -> int:
     elif job.startswith("sdk-"):
         sdk(job[4:])
     else:
-        {"toolchain": toolchain, "stub": stub, "ntfsimg": ntfsimg, "system": system,
+        {"toolchain": toolchain, "stub": stub, "ntfsimg": ntfsimg, "drivers": drivers, "system": system,
          "lxgpu": lambda: system(lxgpu_only=True)}[job]()
     if (work_dir() / CCACHE_NAME).is_dir() and job.startswith(("sdk", "system", "lxgpu")):
         stats = subprocess.run(["ccache", "--show-stats"], env=build_env(), capture_output=True, text=True)
