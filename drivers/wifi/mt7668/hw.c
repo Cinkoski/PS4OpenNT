@@ -9,6 +9,7 @@
  */
 
 #include "mt7668.h"
+#include <ps4/ps4fw_path.h>
 
 #define MT_TX_INIT_CREDITS          8
 #define MT_EVENT_TIMEOUT_MS         3000
@@ -73,9 +74,7 @@ MtLoadFile(
     _Out_ PULONG Length)
 {
     FILE_STANDARD_INFORMATION FileInfo;
-    OBJECT_ATTRIBUTES Attributes;
     IO_STATUS_BLOCK IoStatus;
-    UNICODE_STRING Path;
     HANDLE Handle;
     NTSTATUS Status;
     PUCHAR Buffer;
@@ -84,22 +83,10 @@ MtLoadFile(
     *Data = NULL;
     *Length = 0;
 
-    RtlInitUnicodeString(&Path, FileName);
-    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = ZwCreateFile(&Handle,
-                          GENERIC_READ | SYNCHRONIZE,
-                          &Attributes,
-                          &IoStatus,
-                          NULL,
-                          FILE_ATTRIBUTE_NORMAL,
-                          FILE_SHARE_READ,
-                          FILE_OPEN,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                          NULL,
-                          0);
+    Status = Ps4FwOpenFile(FileName, &Handle);
     if (!NT_SUCCESS(Status))
     {
-        MtLog("cannot open %ws: 0x%08lx", FileName, Status);
+        MtLog("%ws is missing from C:\\FW: 0x%08lx", Ps4FwFileName(FileName), Status);
         return Status;
     }
 
@@ -133,6 +120,31 @@ MtLoadFile(
     *Data = Buffer;
     *Length = Size;
     return STATUS_SUCCESS;
+}
+
+/* Report every missing RAM image before the chip is touched, so that a partial
+ * firmware set never leaves one of its two processors running alone. */
+static
+NTSTATUS
+MtCheckRamFiles(VOID)
+{
+    PCWSTR Files[] = { MT_N9_FILE, MT_CR4_FILE };
+    NTSTATUS Status, Result = STATUS_SUCCESS;
+    HANDLE Handle;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Files); i++)
+    {
+        Status = Ps4FwOpenFile(Files[i], &Handle);
+        if (NT_SUCCESS(Status))
+        {
+            ZwClose(Handle);
+            continue;
+        }
+        MtLog("%ws is missing from C:\\FW: 0x%08lx", Ps4FwFileName(Files[i]), Status);
+        Result = Status;
+    }
+    return Result;
 }
 
 static
@@ -645,7 +657,7 @@ MtDownloadPatch(
         Status = MtLoadFile(PrimaryPatch, &Image, &Size);
         if (!NT_SUCCESS(Status))
         {
-            MtLog("M3 falling back from %ws to %ws", PrimaryPatch, FallbackPatch);
+            MtLog("M3 falling back to %ws", Ps4FwFileName(FallbackPatch));
             Status = MtLoadFile(FallbackPatch, &Image, &Size);
         }
         if (!NT_SUCCESS(Status))
@@ -1734,7 +1746,9 @@ MtHardwareStart(
     if (!SkipDownload)
     {
         /* M3: ROM patch */
-        Status = MtDownloadPatch(Adapter);
+        Status = MtCheckRamFiles();
+        if (NT_SUCCESS(Status))
+            Status = MtDownloadPatch(Adapter);
         if (!NT_SUCCESS(Status))
         {
             MtLog("M3 FAIL 0x%08lx", Status);
