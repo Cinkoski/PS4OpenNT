@@ -2777,6 +2777,33 @@ SdBusRecoverDataState(
     (void)SdBusEmmcWaitReadyByRca(FdoExtension, PdoExtension->RelativeAddress, SD_STOP_RECOVERY_TIMEOUT_MS);
 }
 
+/**
+ * @brief Stop a failed CMD53 with the SDIO I/O Abort register.
+ *
+ * SDIO functions implement neither CMD12 nor CMD13, so the memory-card
+ * recovery would only run into one command timeout after another.
+ */
+static VOID
+SdBusAbortSdioTransfer(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ UCHAR Function)
+{
+    NTSTATUS Status;
+
+    (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    if (Function != 0)
+    {
+        Status = SdBusSdioCmd52(FdoExtension, 0, TRUE, FALSE,
+                                SDIO_CCCR_IO_ABORT, Function, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("SdBusAbortSdioTransfer: function %u abort failed (0x%08lx)\n",
+                    Function, Status);
+        }
+    }
+    (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+}
+
 static NTSTATUS
 SdBusPrepareSdioDeviceCommand(
     _In_ PPDO_EXTENSION PdoExtension,
@@ -3004,6 +3031,8 @@ SdBusHandleDeviceCommand(
     ULONG MaxRetries;
     ULONG BlockSize = 0;
     SDCMD_DESCRIPTOR EffectiveCmdDesc;
+    BOOLEAN IsSdioTransfer;
+    SD_RW_EXTENDED_ARGUMENT SdioArgument;
 
     RtlZeroMemory(Response, sizeof(Response));
     EffectiveCmdDesc = *CmdDesc;
@@ -3067,6 +3096,15 @@ SdBusHandleDeviceCommand(
                CmdDesc->TransferType != SDTT_CMD_ONLY);
     MaxRetries = HasData ? SD_MAX_RETRIES : 0;
 
+    IsSdioTransfer = HasData && CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED;
+    SdioArgument.u.AsULONG = Argument;
+    if (IsSdioTransfer && SdioArgument.u.bits.OpCode == 0)
+    {
+        /* A fixed address is a FIFO. The failed attempt may have moved part of
+         * its data, so only the function driver can decide how to recover. */
+        MaxRetries = 0;
+    }
+
     for (Retry = 0; ; Retry++)
     {
         if (CmdDesc->CmdClass == SDCC_APP_CMD)
@@ -3100,7 +3138,12 @@ SdBusHandleDeviceCommand(
 
         if (Retry >= MaxRetries || !SdBusIsRetryableError(Status))
         {
-            if (HasData)
+            if (IsSdioTransfer)
+            {
+                SdBusAbortSdioTransfer(FdoExtension,
+                                       (UCHAR)SdioArgument.u.bits.Function);
+            }
+            else if (HasData)
             {
                 SdBusRecoverDataState(FdoExtension, PdoExtension);
             }
@@ -3109,6 +3152,13 @@ SdBusHandleDeviceCommand(
 
         DPRINT1("SdBusHandleDeviceCommand: CMD%u retry %lu/%lu after status 0x%08lx\n",
                 CmdDesc->Cmd, Retry + 1, MaxRetries, Status);
+
+        if (IsSdioTransfer)
+        {
+            SdBusAbortSdioTransfer(FdoExtension,
+                                   (UCHAR)SdioArgument.u.bits.Function);
+            continue;
+        }
 
         (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
         if (HasData)
