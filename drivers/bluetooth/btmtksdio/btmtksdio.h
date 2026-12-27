@@ -16,6 +16,15 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Exported by ntoskrnl, but declared only in ntifs.h */
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwWaitForSingleObject(
+    _In_ HANDLE Handle,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ PLARGE_INTEGER Timeout);
+
 #define BTMTK_TAG                       'kMtB'
 
 /* SDIO Function 2 constants */
