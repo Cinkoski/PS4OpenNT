@@ -462,9 +462,31 @@ class WindowsTest(unittest.TestCase):
                     REAL_VOLUME_EXTENTS("volume")
 
     def test_other_commands_need_linux(self):
-        for command in (["build-drivers", "all"], ["deploy-system", "all", "--disk", "2"]):
+        for command in (["build-system", "all"], ["deploy-system", "all", "--disk", "2"]):
             with self.assertRaisesRegex(ps4nt.Error, "use Linux"):
                 ps4nt.main(command)
+
+    def test_doctor_and_driver_builds(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(ps4nt.hostenv, "find_rosbe", return_value=Path("RosBE")), \
+                mock.patch.object(ps4nt.hostenv, "check") as check, \
+                mock.patch.object(ps4nt.hostenv, "activate") as activate:
+            def run(*args):
+                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())) as output:
+                    ps4nt.main([*args, "--work-dir", directory, "--dry-run"])
+                    output.seek(0)
+                    return output.read()
+
+            output = run("build-drivers", "ps4icc", "--sdk-root", directory)
+            self.assertIn("prepare-libernt-sdk.py", output)
+            activate.assert_not_called()
+            check.return_value = [], ["slow disk"]
+            output = run("doctor")
+            self.assertIn("warning: slow disk", output)
+            self.assertIn("ready to build", output)
+            check.return_value = ["no Git"], []
+            with self.assertRaisesRegex(ps4nt.Error, "cannot build"):
+                run("doctor")
 
 
 if __name__ == "__main__":

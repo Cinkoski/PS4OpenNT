@@ -7,8 +7,9 @@
   deploy-drivers   copy drivers onto an existing LiberNT NTFS volume (offline)
   restore-drivers  undo a deploy-drivers run from its backup
   deploy-system    write a complete LiberNT IMG to a whole disk (/dev/sdX)
+  doctor           check whether this Windows PC can build
 
-On Windows only deploy-system with --image works; the rest needs Linux.
+On Windows build-drivers and deploy-system --image work; the rest needs Linux.
 See docs/build-and-deploy.md.
 """
 
@@ -35,6 +36,10 @@ import time
 import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
+
+# The tests load this file by its path, which leaves its folder out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostenv  # noqa: E402
 
 WINDOWS = os.name == "nt"
 if not WINDOWS:
@@ -89,7 +94,7 @@ class Runner:
     def __call__(self, args: list[object], cwd: Path = ROOT,
                  env: dict[str, str] | None = None) -> None:
         command = [str(arg) for arg in args]
-        print("+ " + shlex.join(command), flush=True)
+        print("+ " + (subprocess.list2cmdline if WINDOWS else shlex.join)(command), flush=True)
         if not self.dry_run:
             subprocess.run(command, cwd=cwd, check=True, env={**os.environ, **(env or {})})
 
@@ -206,6 +211,8 @@ class Builder:
         self.stage = self.work / "ps4nt"
         self.package = self.stage / "package"
         self.env: dict[str, str] = {}
+        if WINDOWS:
+            return  # hostenv finds RosBE
         llvm = Path.home() / ".local/opt/rosbe/llvm"
         if "LIBERNT_CLANG_ROOT" not in os.environ and (llvm / "bin/clang").exists():
             self.env["LIBERNT_CLANG_ROOT"] = str(llvm)
@@ -229,6 +236,9 @@ class Builder:
                   "--force", *chosen])
 
     def compile(self, selection: Selection, chosen: list[object]) -> None:
+        if not self.run.dry_run:
+            for warning in hostenv.activate(self.work):
+                print(f"warning: {warning}", file=sys.stderr)
         arches = selection.architectures()
         missing = [arch for arch in arches if not self.sdk_current(arch)]
         if missing:
@@ -1072,6 +1082,16 @@ def command_build_drivers(args: argparse.Namespace, run: Runner) -> None:
     print(f"binaries: {builder.package}")
 
 
+def command_doctor(args: argparse.Namespace, run: Runner) -> None:
+    require(WINDOWS, "doctor checks Windows PCs; docs/build-and-deploy.md names the Linux tools")
+    errors, warnings = hostenv.check(args.work_dir.resolve())
+    for kind, messages in (("error", errors), ("warning", warnings)):
+        for message in messages:
+            print(f"{kind}: {message}")
+    require(not errors, "this PC cannot build PS4OpenNT yet")
+    print(f"ready to build with {hostenv.find_rosbe()} in {args.work_dir.resolve()}")
+
+
 def command_build_system(args: argparse.Namespace, run: Runner) -> None:
     formats = {"img", "iso"} if args.format == "both" else {args.format}
     # Without the PS4 storage, USB and PCI drivers a PS4 cannot reach its boot disk.
@@ -1150,7 +1170,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="show what would happen without building or writing")
 
     build = argparse.ArgumentParser(add_help=False)
-    build.add_argument("--work-dir", type=Path, default=ROOT / f"out/libernt-{PIN}")
+    build.add_argument("--work-dir", type=Path, default=hostenv.default_work_dir(ROOT, PIN))
     build.add_argument("--sdk-root", type=Path, default=ROOT / "out/libernt-sdk")
     build.add_argument("--libernt-source", default=os.environ.get("LIBERNT_SOURCE", LIBERNT_URL),
                        help="LiberNT checkout or Git URL (default: %(default)s)")
@@ -1179,6 +1199,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     names = "driver or component names, or: all"
     sub = commands.add_parser("list", help="list the drivers", parents=[common])
     sub.set_defaults(run=command_list)
+
+    sub = commands.add_parser("doctor", parents=[common, build],
+                              help="check whether this Windows PC can build")
+    sub.set_defaults(run=command_doctor)
 
     sub = commands.add_parser("build-drivers", parents=[common, build],
                               help="build one, several or all drivers")
@@ -1225,9 +1249,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if WINDOWS:
-        require(args.command == "list" or getattr(args, "image", None),
-                "on Windows this script can only write a ready image "
-                "(deploy-system --image); use Linux or WSL for the rest")
+        require(args.command in {"list", "doctor", "build-drivers"}
+                or getattr(args, "image", None),
+                "on Windows this script can build drivers and write a ready image "
+                "(deploy-system --image); use Linux for the rest")
         sys.stdout.reconfigure(errors="replace")  # disk names on a legacy code page
     args.run(args, Runner(args.dry_run))
     return 0
