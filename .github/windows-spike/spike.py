@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Throwaway trial of a native Windows build. See windows-spike.yml.
 
-Usage: spike.py toolchain | ccache JOB | stub | ntfsimg | sdk-amd64 | sdk-i386 | system
+Usage: spike.py toolchain | ccache JOB | stub | ntfsimg | sdk-amd64 | sdk-i386 | system | lxgpu
 """
 
 from __future__ import annotations
@@ -309,6 +309,7 @@ def ccache(job: str) -> None:
     store = ROOT / "spike-ccache"
     store.mkdir(exist_ok=True)
     repository = os.environ["GITHUB_REPOSITORY"]
+    job = "system" if job == "lxgpu" else job
     # An earlier run of this branch may have left its compiler results.
     query = (f'[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == '
              f'"{os.environ["GITHUB_REF_NAME"]}")] | .[0].workflow_run.id // empty')
@@ -472,7 +473,7 @@ def residual_tree(env: dict) -> Path:
     return tree
 
 
-def system() -> None:
+def system(lxgpu_only: bool = False) -> None:
     env = build_env()
     tree = residual_tree(env)
     run("Fetch the Zydis feed",
@@ -485,6 +486,9 @@ def system() -> None:
         "-DMESA_GALLIUM_FROM_SOURCE=OFF", "-DBOOTLOADER_WIM_RAMDISK=ON",
         f"-DPREINSTALL_EXTRA_FILE_LIST={slash(overlay)}",
         f"-DLIVECD_EXTRA_FILE_LIST={slash(overlay)}", "-DPS4OPENNT_CI_SYSTEM_FILES="], env)
+    if lxgpu_only:
+        lxgpu(build, env)
+        return
     graph = (build / "build.ninja").read_text(encoding="utf-8", errors="replace")
     kdbg = "kdbg" in graph.lower() and "zydis" in graph.lower()
     annotate("notice" if kdbg else "error", "KDBG",
@@ -501,6 +505,40 @@ def system() -> None:
         shutil.copy2(iso, ROOT / "spike-iso/LiberNT.iso")
         annotate("notice", "LiberNT ISO built", f"{iso.stat().st_size} bytes")
     annotate("notice", "Disk", f"{usage.used >> 30} GiB used, {usage.free >> 30} GiB free")
+
+
+def lxgpu(build: Path, env: dict) -> None:
+    """Build only the nested lxgpu project, first as it is and then with a workaround."""
+    def attempt(title: str, kind: str) -> int:
+        code = run(title, ["ninja", "-C", build, "lxgpu"], env=env, timeout=SECONDS_FOR_BUILD,
+                   quiet=True)
+        log = LOGS / (re.sub(r"\W+", "-", title.lower()).strip("-") + ".log")
+        if code:
+            # The nested steps own the console, so their output comes before FAILED.
+            text = log.read_text(encoding="utf-8", errors="replace")
+            for index, match in enumerate(re.finditer(r"CMake Error|error:", text)):
+                if index == 3:
+                    break
+                annotate(kind, f"{title}: error {index + 1}", text[match.start():match.start() + 1500])
+            annotate(kind, f"{title}: end of the log", tail(log, 60))
+        else:
+            annotate("notice", title, f"exit code 0\n{tail(log, 5)}")
+        return code
+
+    if attempt("lxgpu unchanged", "warning") == 0:
+        return
+    # submodules/reactos-sdk.cmake names bin/clang, bin/llvm-ar and so on without
+    # .exe, and CMake wants an absolute compiler path to exist exactly as written.
+    tools = rosbe() / "llvm/bin"
+    for name in ("clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-windres",
+                 "llvm-dlltool", "llvm-nm", "llvm-objcopy", "llvm-strip"):
+        source, link = tools / f"{name}.exe", tools / name
+        if not source.is_file():
+            annotate("warning", "Tool names", f"{source} does not exist")
+        elif not link.exists():
+            os.link(source, link)
+    shutil.rmtree(build / "submodules/lxgpu/build", ignore_errors=True)
+    attempt("lxgpu with tool names without exe", "error")
 
 
 # ---------------------------------------------------------- stub, ntfsimg ----
@@ -656,8 +694,9 @@ def main() -> int:
     elif job.startswith("sdk-"):
         sdk(job[4:])
     else:
-        {"toolchain": toolchain, "stub": stub, "ntfsimg": ntfsimg, "system": system}[job]()
-    if (work_dir() / CCACHE_NAME).is_dir() and job.startswith(("sdk", "system")):
+        {"toolchain": toolchain, "stub": stub, "ntfsimg": ntfsimg, "system": system,
+         "lxgpu": lambda: system(lxgpu_only=True)}[job]()
+    if (work_dir() / CCACHE_NAME).is_dir() and job.startswith(("sdk", "system", "lxgpu")):
         stats = subprocess.run(["ccache", "--show-stats"], env=build_env(), capture_output=True, text=True)
         annotate("notice", "ccache", stats.stdout)
     return 1 if failed else 0
