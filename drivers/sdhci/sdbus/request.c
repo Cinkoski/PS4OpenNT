@@ -2783,6 +2783,31 @@ SdBusRecoverDataState(
     (void)SdBusEmmcWaitReadyByRca(FdoExtension, PdoExtension->RelativeAddress, SD_STOP_RECOVERY_TIMEOUT_MS);
 }
 
+/**
+ * @brief Bring the card and the host back in step after a failed CMD53.
+ *
+ * CMD13 and CMD12 are memory card commands. An SDIO function ends a transfer
+ * through the ASx bits of the CCCR I/O abort register instead.
+ */
+static
+VOID
+SdBusRecoverSdioDataState(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ ULONG Argument)
+{
+    SD_RW_EXTENDED_ARGUMENT IoArgument;
+
+    IoArgument.u.AsULONG = Argument;
+    (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    SdBusInvalidateSdioBlockLengths(FdoExtension);
+    if (IoArgument.u.bits.Function != 0)
+    {
+        (void)SdBusSdioCmd52(FdoExtension, 0, TRUE, FALSE,
+                             SDIO_CCCR_IO_ABORT,
+                             (UCHAR)IoArgument.u.bits.Function, NULL);
+    }
+}
+
 static NTSTATUS
 SdBusPrepareSdioDeviceCommand(
     _In_ PPDO_EXTENSION PdoExtension,
@@ -3014,6 +3039,8 @@ SdBusHandleDeviceCommand(
     ULONG Response[4];
     NTSTATUS Status;
     BOOLEAN HasData;
+    BOOLEAN IsSdioData;
+    BOOLEAN IsSdioFifo = FALSE;
     ULONG Retry;
     ULONG MaxRetries;
     ULONG BlockSize = 0;
@@ -3081,6 +3108,8 @@ SdBusHandleDeviceCommand(
                CmdDesc->TransferType != SDTT_CMD_ONLY);
     MaxRetries = HasData ? SD_MAX_RETRIES : 0;
 
+    IsSdioData = (HasData && CmdDesc->CmdClass == SDCC_STANDARD &&
+                  CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED);
     if (CmdDesc->CmdClass == SDCC_STANDARD &&
         (CmdDesc->Cmd == SDCMD_IO_RW_DIRECT ||
          CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED))
@@ -3093,6 +3122,7 @@ SdBusHandleDeviceCommand(
         {
             SdBusInvalidateSdioBlockLengths(FdoExtension);
         }
+        IsSdioFifo = (IsSdioData && !IoArgument.u.bits.OpCode);
     }
     else if (CmdDesc->Cmd == SDCMD_GO_IDLE_STATE)
     {
@@ -3130,9 +3160,17 @@ SdBusHandleDeviceCommand(
             }
         }
 
-        if (Retry >= MaxRetries || !SdBusIsRetryableError(Status))
+        /* A fixed address is a FIFO: unless the card ignored the command, data
+         * may have moved, and a second attempt would lose or repeat it
+         * unnoticed. Only the client can resynchronize then. */
+        if (Retry >= MaxRetries || !SdBusIsRetryableError(Status) ||
+            (IsSdioFifo && Status != STATUS_SD_CMD_TIMEOUT))
         {
-            if (HasData)
+            if (IsSdioData)
+            {
+                SdBusRecoverSdioDataState(FdoExtension, Argument);
+            }
+            else if (HasData)
             {
                 SdBusRecoverDataState(FdoExtension, PdoExtension);
             }
@@ -3142,6 +3180,11 @@ SdBusHandleDeviceCommand(
         DPRINT1("SdBusHandleDeviceCommand: CMD%u retry %lu/%lu after status 0x%08lx\n",
                 CmdDesc->Cmd, Retry + 1, MaxRetries, Status);
 
+        if (IsSdioData)
+        {
+            SdBusRecoverSdioDataState(FdoExtension, Argument);
+            continue;
+        }
         (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
         if (HasData)
         {
