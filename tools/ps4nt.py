@@ -272,11 +272,13 @@ class Builder:
         # The kernel's catalog only matters to user-mode images; see the documentation.
         catalog = ";".join(str(source) for source, _ in files
                            if source.suffix.lower() in {".dll", ".exe"})
+        ci_include = ROOT / "integration/libernt/cmake/ps4-ci-catalog.cmake"
         self.run(["./configure.sh", "-a", "amd64", "--release",
                   "-DMESA_GALLIUM_FROM_SOURCE=OFF",
                   "-DBOOTLOADER_WIM_RAMDISK=ON",
                   f"-DPREINSTALL_EXTRA_FILE_LIST={overlay}",
                   f"-DLIVECD_EXTRA_FILE_LIST={overlay}",
+                  f"-DCMAKE_PROJECT_REACTOS_INCLUDE={ci_include}",
                   f"-DPS4OPENNT_CI_SYSTEM_FILES={catalog}",
                   *self.args.configure_arg], cwd=tree)
         self.run(["ninja", "-C", build, "host-tools", "liberntiso"])

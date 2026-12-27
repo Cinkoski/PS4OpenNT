@@ -16,7 +16,7 @@ parser.add_argument("--cc", required=True)
 args = parser.parse_args()
 
 source = (
-    args.root / "sdk/include/libernt/libs/sound/softwarevolume.h"
+    args.root / "sdk/include/ps4/softwarevolume.h"
 ).read_text()
 assert "FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE" in source
 match = re.search(
