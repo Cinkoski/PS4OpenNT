@@ -665,6 +665,8 @@ void stub_main(const UINT8 *bp, int warm)
         warm_fail("could not park secondary CPUs");
     if (warm && !ps4_warm_quiesce())
         warm_fail("unsafe DMA state");
+    if (warm && !warmboot_intact(bp))
+        warm_fail("damaged boot environment");
     BOOT_INFO("Identity map: 0-%lu GiB%s\n", g_map_limit >> 30, g_uc_alias ? ", uncached alias at 512 GiB" : "");
 
     e820 = (const e820_entry_t *)(g_bp + 0x2D0);
