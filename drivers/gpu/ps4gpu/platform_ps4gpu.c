@@ -7753,7 +7753,15 @@ Ps4Compute3dPatchSpan(
                 if (HeightRows == 0UL)
                     HeightRows = 1UL;
 
-                if (!Ps4SafeMulU64((ULONGLONG)Cmd->PsSrvs[i].PitchBytes,
+                /* The image descriptor never uses a pitch below the width. */
+                ULONG WidthElems = Ps4Gfx3dFormatIsBlockCompressed(Cmd->PsSrvs[i].Format)
+                    ? (Cmd->PsSrvs[i].Width + 3UL) / 4UL
+                    : Cmd->PsSrvs[i].Width;
+                ULONGLONG PitchBytes = max((ULONGLONG)Cmd->PsSrvs[i].PitchBytes,
+                    (ULONGLONG)WidthElems *
+                        Ps4Gfx3dFormatBytesPerPixel(Cmd->PsSrvs[i].Format));
+
+                if (!Ps4SafeMulU64(PitchBytes,
                                    (ULONGLONG)HeightRows,
                                    &SliceBytes) ||
                     !Ps4SafeMulU64(SliceBytes,
