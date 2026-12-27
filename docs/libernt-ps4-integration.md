@@ -149,11 +149,12 @@ PS4-specific patch.
 The stack also carries `006-libernt-ntfs-cache-writeback.patch` and
 `007-libernt-ntfs-index-rollback.patch`, shared NTFS reliability fixes described in the [file map](../integration/libernt/FILE-MAP.md).
 
-The supported residual stack also includes
-`005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4
-user-mode PE files to the kernel-owned Code Integrity catalog when building
-the full image with `ps4nt.py build-system`. DWM, Win32k, GDI and other UI patches are not part of the PS4
-integration and are deliberately not applied.
+The full image built by `ps4nt.py build-system` also lists the packaged PS4
+user-mode PE files in the kernel-owned Code Integrity catalog. This needs no
+patch: `integration/libernt/cmake/ps4-ci-catalog.cmake` is passed as
+`CMAKE_PROJECT_REACTOS_INCLUDE` and appends them to the catalog inputs. DWM,
+Win32k, GDI and other UI patches are not part of the PS4 integration and are
+deliberately not applied.
 
 ## UEFI
 

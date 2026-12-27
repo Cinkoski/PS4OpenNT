@@ -7,9 +7,8 @@ used while preparing the residual LiberNT base. Each entry is:
 PS4OpenNT source path<TAB>LiberNT residual destination path
 ```
 
-It contains only the PS4 SDK namespace, the software-volume contract and the
-NTOS restart handoff. Normal drivers, UMDs, runtime shims, tools and tests are
-not listed.
+It contains only the PS4 SDK namespace and the NTOS restart handoff. Normal
+drivers, UMDs, runtime shims, tools and tests are not listed.
 
 `package/components.json` is the binary integration manifest. Its source
 directories are configured directly, and its artifacts are staged into a
@@ -26,11 +25,12 @@ Win32k/GDI are consumed unchanged from LiberNT and must not appear in the
 patch. PS4 UMD loading, capabilities and shader metadata are not patched into
 the LiberNT D3D runtimes.
 
-`005-libernt-ps4-ci-catalog.patch` and the NTFS patches below are the only other
-supported LiberNT patches. `005` lets the full system build (`tools/ps4nt.py build-system`) add the packaged PS4 user-mode PE files to
-the Code Integrity catalog; it is required for those components to load from
-the resulting image. DWM, Win32k and GDI patches are not part of the supported
-PS4 integration stack.
+`001-libernt-ps4.patch` and the NTFS patches below are the only supported
+LiberNT patches. The full system build (`tools/ps4nt.py build-system`) adds the packaged PS4 user-mode PE files
+to the Code Integrity catalog through `cmake/ps4-ci-catalog.cmake`, without
+modifying LiberNT; this is required for those components to load from the
+resulting image. DWM, Win32k and GDI patches are not part of the supported PS4
+integration stack.
 
 `006-libernt-ntfs-cache-writeback.patch` writes back all held NTFS metadata on
 each lazy writer tick instead of an eighth of it. It narrows, but does not
