@@ -116,7 +116,7 @@
 /* Polling intervals */
 #define PS4GBE_POLL_PERIOD_MS       2
 #define PS4GBE_POLL_IDLE_PERIOD_MS  200
-#define PS4GBE_LINK_POLL_TICKS      125 /* ~250 ms at 2 ms active poll */
+#define PS4GBE_LINK_POLL_100NS      2500000ULL /* 250 ms */
 #define PS4GBE_RX_POLL_BUDGET       64
 #define PS4GBE_TX_STALL_TICKS       8   /* link polls without TX progress, ~2 s */
 
@@ -203,7 +203,7 @@ typedef struct _PS4GBE_ADAPTER
     BOOLEAN Paused;
     BOOLEAN Halting;
     BOOLEAN BusMasterEnabled;
-    ULONG PollTicks;
+    ULONG64 LastLinkPoll;       /* Interrupt time; poll timer only */
 
     UCHAR PhyAddr;
     BOOLEAN PhyFound;
