@@ -29,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 
@@ -634,6 +636,66 @@ def image_layout(sector: bytes, image_size: int) -> None:
     require((start + size) * SECTOR == image_size, "image is truncated or has trailing data")
 
 
+def is_zip(path: Path) -> bool:
+    return path.suffix.lower() == ".zip"
+
+
+@contextlib.contextmanager
+def zipped_image(path: Path):
+    """Yield the open ZIP and its only IMG, the form in which CI publishes an image."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [item for item in archive.infolist()
+                       if not item.is_dir() and item.filename.lower().endswith(".img")]
+            require(len(members) == 1, f"{path} must hold exactly one .img, not {len(members)}")
+            require(not members[0].flag_bits & 1, f"{path} is encrypted")
+            yield archive, members[0]
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as error:
+        raise Error(f"damaged or unsupported ZIP {path}: {error}") from error
+
+
+def image_size(path: Path) -> int:
+    """Check the layout of an IMG, also inside a ZIP, and return its size."""
+    if is_zip(path):
+        with zipped_image(path) as (archive, member), archive.open(member) as stream:
+            sector, size = stream.read(SECTOR), member.file_size
+    else:
+        with path.open("rb") as stream:
+            sector, size = stream.read(SECTOR), path.stat().st_size
+    image_layout(sector, size)
+    return size
+
+
+@contextlib.contextmanager
+def unpacked_image(path: Path, dry_run: bool):
+    """Yield the IMG, extracted from a ZIP for the time it is needed.
+
+    A dry run only reads the ZIP through, which checks its CRC, and yields the ZIP.
+    """
+    if not is_zip(path):
+        yield path
+        return
+    # The folder of the ZIP is on a real disk; /tmp may be a tmpfs without the space.
+    with contextlib.ExitStack() as cleanup:
+        with zipped_image(path) as (archive, member):
+            if dry_run:
+                image, target = path, Path(os.devnull)
+            else:
+                free = shutil.disk_usage(path.parent).free
+                require(free > member.file_size, f"extracting {path} needs "
+                        f"{member.file_size / 1e9:.1f} GB in {path.parent}, "
+                        f"which has {free / 1e9:.1f} GB free")
+                # A fixed name, so the names stored in the ZIP never reach the filesystem.
+                image = target = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
+                    prefix="ps4nt-", dir=path.parent))) / "LiberNT-ps4.img"
+            print(f"{'checking' if dry_run else 'extracting'} {member.filename} from {path}",
+                  flush=True)
+            # Reading to the end verifies the CRC.
+            with archive.open(member) as source, target.open("wb") as destination:
+                shutil.copyfileobj(source, destination, CHUNK)
+        yield image
+
+
 def expanded_mbr(sector: bytes, disk_size: int) -> bytes:
     """Grow the NTFS entry to the end of the disk, keeping the disk signature BCD refers to."""
     end = min(disk_size // SECTOR, 2**32 - 1) // 2048 * 2048
@@ -715,26 +777,36 @@ def identify(value: Path, allow_internal: bool) -> tuple[Path, dict]:
     return device, disk
 
 
-def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namespace) -> None:
-    with image.open("rb") as stream:
-        image_layout(stream.read(SECTOR), image.stat().st_size)
-    device, disk = identify(value, args.allow_internal)
-    for key in ("path", "size", "serial", "model", "maj:min"):
-        require(disk[key] == identity[key], f"{value} is a different disk than at the start")
-    require(disk["size"] >= image.stat().st_size + CHUNK, f"{device} is too small for {image}")
+def check_image(image: Path, disk: dict) -> None:
+    """Refuse an image that is not for a PS4, does not fit or lies on the target disk."""
+    require(disk["size"] >= image_size(image) + CHUNK, f"{disk['path']} is too small for {image}")
     on_target = {item["maj:min"] for item in [disk, *descendants(disk)]}
     where = image.stat().st_dev
     require(f"{os.major(where)}:{os.minor(where)}" not in on_target,
             "the image is stored on the target disk")
+
+
+def check_host(args: argparse.Namespace) -> None:
+    """Fail for a missing right or tool before a long build or extraction."""
+    if args.dry_run:
+        return
+    require(os.geteuid() == 0, "writing a disk needs root; use sudo. "
+            "A build still runs as the user who called sudo")
+    require(args.no_expand or shutil.which("ntfsresize"),
+            "ntfsresize (package ntfs-3g) is missing; install it or pass --no-expand")
+
+
+def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namespace) -> None:
+    device, disk = identify(value, args.allow_internal)
+    for key in ("path", "size", "serial", "model", "maj:min"):
+        require(disk[key] == identity[key], f"{value} is a different disk than at the start")
+    check_image(image, disk)
     print(disk_summary(disk))
     for part in descendants(disk):
         print(f"  {part['path']} {part.get('fstype') or '-'} {part.get('label') or ''}")
     if args.dry_run:
         print(f"dry run: would erase {device} and write {image}")
         return
-    require(os.geteuid() == 0, "writing a disk needs root; run this command with sudo")
-    require(args.no_expand or shutil.which("ntfsresize"),
-            "ntfsresize (package ntfs-3g) is missing; install it or pass --no-expand")
     confirm(f"This ERASES everything on {device}.", str(device), args.yes)
     unmount_disk(device, args.allow_internal)
     write_image(image, device, disk["size"], not args.no_expand)
@@ -825,19 +897,21 @@ def command_deploy_system(args: argparse.Namespace, run: Runner) -> None:
     require(args.serial is None or identity.get("serial") == args.serial,
             f"{args.disk} has serial {identity.get('serial') or 'unknown'}, not {args.serial}")
     print(disk_summary(identity))
+    check_host(args)
     if args.image:
-        image = args.image.resolve(strict=True)
-    else:
-        require(args.dry_run or os.geteuid() == 0, "writing a disk needs root; use sudo. "
-                "The build itself runs as the user who called sudo")
-        build_as_user(args, "build-system", *args.drivers, "--format", "img",
-                      "--output", args.output.resolve(), *["--exact"] * args.exact,
-                      *(f"--configure-arg={value}" for value in args.configure_arg),
-                      dry_run=args.dry_run)
-        image = args.output.resolve() / "LiberNT-ps4.img"
-        if args.dry_run:
-            print(f"dry run: would then erase {identity['path']} and write {image}")
-            return
+        source = args.image.resolve(strict=True)
+        check_image(source, identity)
+        with unpacked_image(source, args.dry_run) as image:
+            deploy_image(image, args.disk, identity, args)
+        return
+    build_as_user(args, "build-system", *args.drivers, "--format", "img",
+                  "--output", args.output.resolve(), *["--exact"] * args.exact,
+                  *(f"--configure-arg={value}" for value in args.configure_arg),
+                  dry_run=args.dry_run)
+    image = args.output.resolve() / "LiberNT-ps4.img"
+    if args.dry_run:
+        print(f"dry run: would then erase {identity['path']} and write {image}")
+        return
     deploy_image(image, args.disk, identity, args)
 
 
@@ -913,7 +987,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                               help="erase a disk and write a complete LiberNT to it")
     sub.add_argument("drivers", nargs="*", help=names + "; leave out with --image")
     sub.add_argument("--disk", type=Path, required=True, help="whole target disk, e.g. /dev/sdb")
-    sub.add_argument("--image", type=Path, help="write this IMG instead of building one")
+    sub.add_argument("--image", type=Path, help="write this IMG, or a ZIP holding one, instead of building")
     sub.add_argument("--serial", help="refuse any disk whose lsblk serial differs")
     sub.add_argument("--no-expand", action="store_true",
                      help="keep the image's partition size instead of filling the disk")
