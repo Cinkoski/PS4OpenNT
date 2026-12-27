@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 project(ps4opennt_host_tests LANGUAGES C)
 include(CTest)
 
+# The runner builds Release; the C tests check with assert().
+add_compile_options(-UNDEBUG)
+
 set(REACTOS_HOST_SOURCE_ROOT "" CACHE PATH
     "PS4OpenNT host-test source view")
 if(NOT REACTOS_HOST_SOURCE_ROOT OR
