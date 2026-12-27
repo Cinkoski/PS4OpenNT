@@ -41,6 +41,10 @@ service `ImagePath` values to the staged files, issues one warmboot, verifies
 the disk hashes, and restores the original service paths after reconnect. It
 does not require a second warmboot for normal driver/UMD updates.
 
+A refused restart fails the action. It also writes a marker to a volatile
+registry key before the warmboot and fails unless SSH comes back without it, so
+an old boot that still answers is not taken for the new one.
+
 The live action refuses any changed FAT boot file or SSD kernel/HAL image.
 Those boot-critical changes still require the offline `deploy-system.py`
 procedure and separate media approval.
