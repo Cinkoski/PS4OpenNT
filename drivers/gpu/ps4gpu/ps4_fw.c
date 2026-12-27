@@ -7,6 +7,7 @@
 
 #include <ntifs.h>
 #include "ps4_fw.h"
+#include <ps4/ps4fw_path.h>
 #include "ps4_log.h"
 
 NTSYSAPI
@@ -33,8 +34,6 @@ Ps4FwLoadExpected(
     _Out_ PPS4_FW_IMAGE Image)
 {
     WCHAR PathBuf[PS4_FW_MAX_PATH_CHARS];
-    UNICODE_STRING PathUs;
-    OBJECT_ATTRIBUTES ObjAttr;
     IO_STATUS_BLOCK IoStatus;
     FILE_STANDARD_INFORMATION StdInfo;
     HANDLE FileHandle = NULL;
@@ -94,32 +93,16 @@ Ps4FwLoadExpected(
     if (NameLen == 0 || (NameLen == 1 && FileName[0] == L'.'))
         return STATUS_OBJECT_NAME_INVALID;
 
+    /* PathBuf is the legacy location; Ps4FwOpenFile tries C:\FW first. */
     RtlCopyMemory(PathBuf, PS4_FW_DIR_PATH, DirLen * sizeof(WCHAR));
     RtlCopyMemory(PathBuf + DirLen, FileName, NameLen * sizeof(WCHAR));
     PathBuf[DirLen + NameLen] = L'\0';
 
-    RtlInitUnicodeString(&PathUs, PathBuf);
-    InitializeObjectAttributes(&ObjAttr,
-                               &PathUs,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                               NULL,
-                               NULL);
-
-    RtlZeroMemory(&IoStatus, sizeof(IoStatus));
-    Status = ZwCreateFile(&FileHandle,
-                          GENERIC_READ | SYNCHRONIZE,
-                          &ObjAttr,
-                          &IoStatus,
-                          NULL,
-                          FILE_ATTRIBUTE_NORMAL,
-                          FILE_SHARE_READ,
-                          FILE_OPEN,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                          NULL,
-                          0);
+    Status = Ps4FwOpenFile(PathBuf, &FileHandle);
     if (!NT_SUCCESS(Status))
     {
-        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: ZwCreateFile(%ws) failed: 0x%08lx\n", PathBuf, (ULONG)Status);
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: firmware %ws is missing from C:\\FW: 0x%08lx\n",
+                FileName, (ULONG)Status);
         return Status;
     }
 

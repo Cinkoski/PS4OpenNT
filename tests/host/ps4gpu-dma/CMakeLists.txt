@@ -17,6 +17,11 @@ target_compile_definitions(ps4gpu-wddm-state-core-test PRIVATE
     REACTOS_WDDM_TARGET_LEVEL=3200
     REACTOS_WDDM_TARGET_INTERFACE_VERSION=0x11007)
 add_test(NAME ps4gpu.wddm_state_core COMMAND ps4gpu-wddm-state-core-test)
+add_executable(ps4gpu-fw-path-test fw-path-test.c)
+target_include_directories(ps4gpu-fw-path-test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_options(ps4gpu-fw-path-test PRIVATE -fshort-wchar)
+add_test(NAME ps4gpu.fw_path COMMAND ps4gpu-fw-path-test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
