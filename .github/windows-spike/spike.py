@@ -537,7 +537,10 @@ def lxgpu(build: Path, env: dict) -> None:
             annotate("warning", "Tool names", f"{source} does not exist")
         elif not link.exists():
             os.link(source, link)
-    shutil.rmtree(build / "submodules/lxgpu/build", ignore_errors=True)
+    # Ninja made this folder in an earlier step and does not make it again.
+    nested = build / "submodules/lxgpu/build"
+    shutil.rmtree(nested, ignore_errors=True)
+    nested.mkdir(parents=True, exist_ok=True)
     attempt("lxgpu with tool names without exe", "error")
 
 
