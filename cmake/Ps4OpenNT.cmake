@@ -9,6 +9,13 @@ find_package(LiberNTSdk CONFIG REQUIRED
     PATHS "${LIBERNT_SDK_ROOT}/cmake"
     NO_DEFAULT_PATH)
 
+# Without pefixup a driver would build without its section and checksum fixes.
+foreach(_ps4_tool IN ITEMS PEFIXUP SPEC2DEF WIDL)
+    if(NOT LIBERNT_SDK_${_ps4_tool})
+        message(FATAL_ERROR "${LIBERNT_SDK_ROOT} has no host tool ${_ps4_tool}")
+    endif()
+endforeach()
+
 # Sources disable debug output with an empty "#define NDEBUG", so give CMake's
 # command-line definition the same empty value to avoid a redefinition.
 foreach(_ps4_language IN ITEMS C CXX)
@@ -121,11 +128,9 @@ function(_ps4_configure_target _target _kind)
 endfunction()
 
 function(_ps4_post_process _target _mode)
-    if(LIBERNT_SDK_PEFIXUP)
-        add_custom_command(TARGET ${_target} POST_BUILD
-            COMMAND "${LIBERNT_SDK_PEFIXUP}" "--${_mode}" "$<TARGET_FILE:${_target}>"
-            VERBATIM)
-    endif()
+    add_custom_command(TARGET ${_target} POST_BUILD
+        COMMAND "${LIBERNT_SDK_PEFIXUP}" "--${_mode}" "$<TARGET_FILE:${_target}>"
+        VERBATIM)
 endfunction()
 
 function(ps4_add_kernel_driver _target)

@@ -11,6 +11,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The tests load this file by its path, which leaves its folder out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostenv  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "package/components.json"
@@ -96,6 +100,7 @@ def main() -> int:
 
     sdk_root = args.sdk_root.resolve()
     output_root = args.output_root.resolve()
+    hostenv.activate(output_root)
     output_root.mkdir(parents=True, exist_ok=True)
     selected = set(args.component or ())
     architectures = set(args.arch or ("amd64",))
@@ -138,7 +143,7 @@ def main() -> int:
                 "-G",
                 "Ninja",
                 f"-DPS4OPENNT_ARCH={arch}",
-                f"-DLIBERNT_SDK_ROOT={sdk}",
+                f"-DLIBERNT_SDK_ROOT={sdk.as_posix()}",
                 "-DCMAKE_BUILD_TYPE=Release",
             ]
             configure_extra = list(component.get("cmake", []))
@@ -148,7 +153,7 @@ def main() -> int:
             if component_id == "ps4gpu" and wdk_displib is not None:
                 wdk_extra = [
                     "-DPS4GPU_USE_WDK_DISPLIB=ON",
-                    f"-DPS4GPU_WDK_DISPLIB={wdk_displib}",
+                    f"-DPS4GPU_WDK_DISPLIB={wdk_displib.as_posix()}",
                 ]
                 configure_extra.extend(wdk_extra)
                 configure.extend(wdk_extra)

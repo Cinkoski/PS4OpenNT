@@ -141,7 +141,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: out/libernt-sdk
-          key: libernt-sdk-ubuntu-24.04-${{ env.LLVM_SHA256 }}-${{ hashFiles('integration/libernt/LIBERNT_REVISION', 'tools/prepare-libernt-sdk.py', 'tools/export-libernt-sdk.py', 'cmake/LiberNTSdkConfig.cmake') }}
+          key: libernt-sdk-ubuntu-24.04-${{ env.LLVM_SHA256 }}-${{ hashFiles('integration/libernt/LIBERNT_REVISION', 'tools/prepare-libernt-sdk.py', 'tools/export-libernt-sdk.py', 'tools/hostenv.py', 'cmake/LiberNTSdkConfig.cmake') }}
 
       - name: Build the LiberNT SDK
         id: build_sdk

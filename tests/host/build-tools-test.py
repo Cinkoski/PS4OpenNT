@@ -74,6 +74,30 @@ def check_prepare_rerun(root: Path) -> None:
         assert prepare.main() == 0
 
 
+def check_host_tools(root: Path) -> None:
+    """The SDK names its tools alike on both hosts and takes no other files."""
+    export = load_tool("export-libernt-sdk")
+    root.mkdir()
+    for name in ("widl", "widl.exe", "build.ninja"):
+        (root / name).touch(mode=0o644 if name == "build.ninja" else 0o755)
+    names = lambda: [export.host_tool_name(path) for path in sorted(root.iterdir())]
+    with mock.patch.object(export.hostenv, "WINDOWS", True):
+        assert names() == [None, None, "widl"]
+    with mock.patch.object(export.hostenv, "WINDOWS", False):
+        assert names() == [None, "widl", "widl.exe"]
+
+
+def check_import_targets(root: Path) -> None:
+    """Only relative targets of the main build count, also next to C:/ paths."""
+    prepare = load_tool("prepare-libernt-sdk")
+    graph = "".join(f"{target}: rule\n" for target in (
+        "C:/b/dll/libhal.a", "/b/dll/libhal.a", "x/_wow64_i386/libhal.a",
+        "hal/libhal.a", "hal/libhal_thunks.a"))
+    with mock.patch.object(prepare.subprocess, "check_output", return_value=graph):
+        assert prepare.import_library_targets(root, ("hal",)) == [
+            "hal/libhal.a", "hal/libhal_thunks.a"]
+
+
 def check_residual_refresh(root: Path) -> None:
     """A refresh must rewrite only the files whose residual input changed."""
     residual = load_tool("prepare-libernt-residual")
@@ -130,6 +154,8 @@ def check_residual_refresh(root: Path) -> None:
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     check_prepare_rerun(root / "prepare")
+    check_host_tools(root / "tools")
+    check_import_targets(root)
     check_residual_refresh(root / "residual")
     components = root / "components"
     output = root / "package"
@@ -258,7 +284,7 @@ assert ".ps4opennt-build.json" in component_script
 prepare_script = (
     ROOT / "tools/prepare-libernt-sdk.py"
 ).read_text(encoding="utf-8")
-assert "out/libernt-{PIN}" in prepare_script
+assert "hostenv.default_work_dir(ROOT, PIN)" in prepare_script
 
 ram_script = (
     ROOT / "boot/uefi/bundle/build-ramimg.sh"

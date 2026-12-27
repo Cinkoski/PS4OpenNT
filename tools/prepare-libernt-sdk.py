@@ -7,10 +7,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+# The tests load this file by its path, which leaves its folder out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostenv  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,14 +145,16 @@ def cache_markers_current(work: Path, source: Path) -> bool:
 
 def import_library_targets(build: Path, imports: tuple[str, ...]) -> list[str]:
     graph = subprocess.check_output(
-        ["ninja", "-C", str(build), "-t", "targets", "all"], text=True
+        ["ninja", "-C", str(build), "-t", "targets", "all"],
+        text=True, errors="replace",
     )
     targets: dict[str, str] = {}
     wanted = {f"lib{name}.a" for name in imports}
     wanted.update(f"lib{name}_thunks.a" for name in imports)
     for line in graph.splitlines():
-        target = line.partition(":")[0]
-        if target.startswith("/") or "_wow64_" in target or "host-tools/" in target:
+        # An absolute path on Windows has a colon too.
+        target = line.rpartition(": ")[0]
+        if re.match(r"/|[A-Za-z]:", target) or "_wow64_" in target or "host-tools/" in target:
             continue
         name = Path(target).name
         if name in wanted:
@@ -170,7 +176,7 @@ def main() -> int:
         ),
     )
     parser.add_argument(
-        "--work-dir", type=Path, default=ROOT / f"out/libernt-{PIN}"
+        "--work-dir", type=Path, default=hostenv.default_work_dir(ROOT, PIN)
     )
     parser.add_argument(
         "--output", type=Path, default=ROOT / "out/libernt-sdk"
@@ -191,6 +197,7 @@ def main() -> int:
     work = args.work_dir.resolve()
     source = work / "LiberNT"
     sdk_output = args.output.resolve()
+    hostenv.activate(work)
     architectures = args.arch or ["amd64"]
     if sdk_output.exists() and not sdk_output.is_dir():
         parser.error(f"SDK output is not a directory: {sdk_output}")
@@ -252,11 +259,8 @@ def main() -> int:
             cache_valid = False
         if not cache_valid:
             if build.exists():
-                shutil.rmtree(build)
-            run(
-                ["./configure.sh", "-a", arch, "--release", *SDK_CONFIGURE_OPTIONS],
-                cwd=source,
-            )
+                hostenv.remove_tree(build)
+            hostenv.configure(source, arch, list(SDK_CONFIGURE_OPTIONS), run)
         targets = list(COMMON_SDK_TARGETS)
         imports = COMMON_IMPORTS
         if arch == "amd64":
