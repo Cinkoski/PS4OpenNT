@@ -390,12 +390,46 @@ static void check_cleanup(void)
     USBH_ChangeIndicationWorker(&hub, &item);
     assert(submitted == 0 && (hub.HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED) && hub.StatusChangeEvent);
 }
+static void check_hub_changes(void)
+{
+    /* The hub repeats bit 0 until its change is acknowledged. */
+    setup();
+    attach(1);
+    hub_wire.HubChange.LocalPowerChange = 1;
+    change_worker(1, 0);
+    assert(get_hub_status_calls == 1 && !hub_wire.HubChange.LocalPowerChange);
+    assert(removed == 0 && invalidated == 0 && port_data[0].DeviceObject);
+
+    /* Hub and port changes can arrive in one notification. */
+    setup();
+    attach(1);
+    unplug(1);
+    hub_wire.HubChange.OverCurrentChange = 1;
+    change_worker(1 | 1 << 1, 0);
+    assert(!hub_wire.HubChange.OverCurrentChange && removed == 1);
+    assert(!(hub.HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED));
+
+    /* An active over-current condition fails the hub. */
+    setup();
+    hub_wire.HubChange.OverCurrentChange = 1;
+    hub_wire.HubStatus.OverCurrent = 1;
+    change_worker(1, 0);
+    assert(hub.HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED);
+
+    /* Port-only notifications do not query the hub. */
+    setup();
+    attach(1);
+    unplug(1);
+    change_worker(1 << 1, 1);
+    assert(get_hub_status_calls == 0);
+}
 int main(void)
 {
     alarm(10);
     check_enumeration();
     check_port_changes();
     check_cleanup();
+    check_hub_changes();
     return 0;
 }
 '''
