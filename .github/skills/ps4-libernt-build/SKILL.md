@@ -88,7 +88,7 @@ Before applying or retaining a residual hunk:
 3. Require an independent regression test or an explicit reason that no standalone replacement is valid.
 4. Update `integration/libernt/patch-audit.tsv` when the patch ownership or retention rationale changes.
 5. Keep DWM, Win32k/GDI, UI code, and normal PS4-owned components out of `001-libernt-ps4.patch`.
-6. Treat `005-libernt-ps4-ci-catalog.patch` as the only other supported residual patch unless the repository has an explicitly approved new exception.
+6. Treat `005-libernt-ps4-ci-catalog.patch` and the NTFS patches listed in `integration/libernt/FILE-MAP.md` as the only other supported residual patches unless the repository has an explicitly approved new exception.
 
 ## Verification
 

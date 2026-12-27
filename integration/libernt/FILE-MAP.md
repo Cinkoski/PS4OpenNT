@@ -26,8 +26,13 @@ Win32k/GDI are consumed unchanged from LiberNT and must not appear in the
 patch. PS4 UMD loading, capabilities and shader metadata are not patched into
 the LiberNT D3D runtimes.
 
-`005-libernt-ps4-ci-catalog.patch` is the only other supported LiberNT patch.
-It lets the full system build (`tools/ps4nt.py build-system`) add the packaged PS4 user-mode PE files to
+`005-libernt-ps4-ci-catalog.patch` and the NTFS patch below are the only other
+supported LiberNT patches. `005` lets the full system build (`tools/ps4nt.py build-system`) add the packaged PS4 user-mode PE files to
 the Code Integrity catalog; it is required for those components to load from
 the resulting image. DWM, Win32k and GDI patches are not part of the supported
 PS4 integration stack.
+
+`006-libernt-ntfs-cache-writeback.patch` writes back all held NTFS metadata on
+each lazy writer tick instead of an eighth of it. It narrows, but does not
+close, the window in which a power cut leaves folders corrupt. Remove it when
+the pinned `ntfslib_new` orders or journals its metadata writes.
