@@ -684,12 +684,10 @@ NORETURN void rt_reset(UINT32 type)
     if (type > EfiResetPlatformSpecific)
         type = EfiResetCold;
     if (!rs.virt) {
-        UINT64 t0 = rdtsc();
-
+        uart_set_sync(1);
         if (type != EfiResetShutdown)
             kprintf("Resetting the system (%s)...\n", type == EfiResetWarm ? "warm" : "cold");
-        while (!uart_tx_empty() && rdtsc() - t0 < rt_hz() / 50)
-            cpu_relax();
+        uart_flush();
         if (!rs.runtime)
             ps4_emc_reset(type);
         if (type == EfiResetShutdown)

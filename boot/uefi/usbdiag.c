@@ -56,6 +56,7 @@ static int wait32(UINT64 a, UINT32 mask, UINT32 want, UINT64 ms)
     while ((rd(a) & mask) != want) {
         if (rdtsc() - t0 > tsc_us(ms * 1000))
             return 0;
+        uart_poll();
         cpu_relax();
     }
     return 1;

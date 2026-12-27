@@ -42,6 +42,10 @@
  *                        (otherwise they are exposed automatically as the fallback)
  *          warmboot      reserve a software restart path for usbroot (experimental)
  *          nousbboot     skip direct USB xHCI image loading
+ *          syncuart      wait for the UART after every byte, as if there were no
+ *                        transmit ring (uart.c). Slower boot, but after a hard
+ *                        hang the log ends at the last line printed: use it to
+ *                        debug hangs in the stub itself
  *          Anything else is ignored.
  */
 #include "stub.h"
@@ -56,6 +60,7 @@ static int g_ramimg;
 static int g_usbroot;
 static int g_warmboot;
 static int g_nousbboot;
+static int g_syncuart;
 static UINT64 g_tsc_mhz;
 static int g_uart_forced;
 static int g_nogop;
@@ -133,6 +138,8 @@ static void parse_cmdline(void)
             g_debug = val ? (int)parse_num(val, NULL) : 1;
         } else if (opt_is(w, len, "quietuart") && !val) {
             g_quiet_uart = 1;
+        } else if (opt_is(w, len, "syncuart")) {
+            g_syncuart = 1;
         } else if (opt_is(w, len, "ascii")) {
             g_ascii = 1;
         } else if (opt_is(w, len, "nogop")) {
@@ -336,10 +343,12 @@ void exc_handler(exc_frame_t *f)
     const char *img;
 
     if (nested++) {
+        uart_set_sync(1);
         scr_off();      /* the screen code itself may have faulted */
         kprintf("\n*** EXCEPTION %lu inside the exception handler, RIP=%lx\n", f->vector, f->rip);
         halt_forever();
     }
+    uart_set_sync(1);
     scr_panic();
     kprintf("\n\n*** EXCEPTION %lu: %s, error code 0x%lx ***\n", f->vector, exc_name(f->vector), f->error);
     kprintf("RIP=%016lx CS=%04lx RFLAGS=%08lx RSP=%016lx SS=%04lx\n", f->rip, f->cs, f->rflags, f->rsp, f->ss);
@@ -621,6 +630,7 @@ void stub_main(const UINT8 *bp, int warm)
         halt_forever();
     }
     ps4_quiesce_dma();
+    uart_set_sync(g_syncuart);
     mm_init(e820, n820, g_map_limit);
     BOOT_INFO("RAM: %lu MiB usable\n", mm_conventional_bytes(0, ~0ULL) >> 20);
 
@@ -656,8 +666,10 @@ void stub_main(const UINT8 *bp, int warm)
             rd = a;
         }
     }
-    if (g_scatter)
+    if (g_scatter) {
+        uart_flush();   /* scans all RAM without polling the UART */
         scatter_gather(e820, n820, &rd, &rd_size);  /* before anything overwrites free RAM */
+    }
     if (g_warmboot) {
         if (g_usbroot && !g_nousbboot && (!g_ps4_sb ||
             (g_ps4_sb == 0x90DB104D && pci_cfg_read32(0, 1, 0, 0) == 0x99231002 &&

@@ -221,6 +221,7 @@ static int wait32(UINT64 phys, UINT32 mask, UINT32 want, UINT64 ms)
     while ((rd32(phys) & mask) != want) {
         if (rdtsc() - t0 > lim)
             return 0;
+        uart_poll();
         cpu_relax();
     }
     return 1;
@@ -330,6 +331,7 @@ static int poll_event(xhci_hc_t *hc, xhci_trb_t *ev, UINT64 deadline)
         }
         if ((INT64)(rdtsc() - deadline) > 0)
             return 0;
+        uart_poll();
         cpu_relax();
     }
 }

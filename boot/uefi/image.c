@@ -657,6 +657,7 @@ EFI_STATUS image_set_load_options(EFI_HANDLE ih, const void *data, UINTN size)
 EFI_STATUS EFIAPI efi_start_image(EFI_HANDLE ih, UINTN *exit_size, CHAR16 **exit_data)
 {
     image_t *volatile img = find_image(ih);
+    volatile int sync;
     EFI_STATUS st;
 
     if (!img || img->self || img->started) {
@@ -669,11 +670,14 @@ EFI_STATUS EFIAPI efi_start_image(EFI_HANDLE ih, UINTN *exit_size, CHAR16 **exit
     img->caller = g_running;
     img->start_tpl = g_tpl;
     g_running = img;
+    sync = uart_set_sync(1);    /* the image may never come back */
     if (!stub_setjmp(&img->jb)) {
         st = ((image_entry_t)(UINTN)img->entry)(img->handle, &g_st);
         img->exit_status = st;
     }
     /* Normal return, or Exit() longjmp'ed here with exit_status/exit_data set. */
+    if (g_bs_active)
+        uart_set_sync(sync);
     g_running = img->caller;
     img->caller = NULL;
     img->running = 0;

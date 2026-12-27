@@ -71,7 +71,7 @@ $(B)/obj/%.o: %.S | $(B)/obj
 $(B)/obj/xz/%.o: xz/%.c $(wildcard xz/*.h) | $(B)/obj/xz
 	$(CC) $(STUB_CFLAGS) -c -o $@ $<
 
-# ps4disp.h renames the ps4/disp UART symbols that clash with lib.c.
+# ps4disp.h renames the ps4/disp UART symbols that clash with uart.c.
 $(B)/obj/disp/%.o: ps4/disp/%.c ps4disp.h | $(B)/obj/disp
 	$(CC) $(STUB_CFLAGS) -include ps4disp.h -c -o $@ $<
 
