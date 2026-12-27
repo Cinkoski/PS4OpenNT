@@ -12,6 +12,8 @@ typedef struct {
 } disk_t;
 
 static disk_t disk;
+static UINT64 disk_reads, disk_writes;
+static UINT64 write_budget = ~0ULL;   /* writes that succeed before the disk fails */
 #ifdef UNIT_TEST
 extern UINT64 fat_unit_chain_steps, fat_unit_fat_cache_misses;
 #endif
@@ -74,6 +76,15 @@ static EFI_STATUS EFIAPI mem_disk(EFI_DISK_IO_PROTOCOL *This, UINT32 MediaId, UI
     if (Offset > disk.blocks * disk.block_size ||
         BufferSize > disk.blocks * disk.block_size - Offset)
         return EFI_INVALID_PARAMETER;
+    if (write) {
+        disk_writes++;
+        if (!write_budget)
+            return EFI_DEVICE_ERROR;
+        if (write_budget != ~0ULL)
+            write_budget--;
+    } else {
+        disk_reads++;
+    }
     if (write)
         memcpy(disk.data + Offset, Buffer, BufferSize);
     else
@@ -527,6 +538,267 @@ static void test_partial_growth_rollback(EFI_HANDLE handle)
     free(disk.data);
 }
 
+#define FILE_RW  (EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE)
+#define FILE_RWC (FILE_RW | EFI_FILE_MODE_CREATE)
+#define FAT16_FAT(copy)     (disk.data + (1 + (copy) * 40) * 512)
+#define FAT16_ROOT          (disk.data + 81 * 512)
+#define FAT16_CLUSTER(c)    (disk.data + (113 + (UINT64)(c) - 2) * 512)
+#define FAT16_CLUSTERS      9889U    /* clusters 2..9888 */
+
+/* Live root entries must own allocated, unshared chains that hold their size. */
+static void check_fat16_disk(void)
+{
+    static UINT8 owner[FAT16_CLUSTERS];
+    memset(owner, 0, sizeof(owner));
+    for (UINT32 i = 0; i < 512; i++) {
+        const UINT8 *e = FAT16_ROOT + i * 32;
+        UINT32 c = rd16(e + 26), size = rd16(e + 28) | (UINT32)rd16(e + 30) << 16;
+        UINT64 bytes = 0;
+        if (!e[0])
+            break;
+        if (e[0] == 0xE5 || e[11] == 0x0F)
+            continue;
+        while (c) {
+            UINT32 next;
+            CHECK(c >= 2 && c < FAT16_CLUSTERS && !owner[c]);
+            if (c < 2 || c >= FAT16_CLUSTERS || owner[c])
+                break;
+            owner[c] = 1;
+            bytes += 512;
+            next = rd16(FAT16_FAT(0) + c * 2);
+            c = next >= 0xFFF8 ? 0 : next ? next : 1;
+        }
+        CHECK(bytes >= size);
+    }
+}
+
+static UINT32 fat16_used(void)
+{
+    UINT32 used = 0;
+    for (UINT32 c = 2; c < FAT16_CLUSTERS; c++)
+        used += rd16(FAT16_FAT(0) + c * 2) != 0;
+    return used;
+}
+
+static EFI_STATUS resize_file(EFI_FILE_PROTOCOL *file, UINT64 bytes)
+{
+    UINT8 raw[256];
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+    UINTN size = sizeof(raw);
+    CHECK_ST(file->GetInfo(file, (EFI_GUID *)&gFileInfoGuid, &size, info), EFI_SUCCESS);
+    info->FileSize = bytes;
+    return file->SetInfo(file, (EFI_GUID *)&gFileInfoGuid, size, info);
+}
+
+/* The disk stops accepting writes after every possible number of them. */
+static void test_write_failures(EFI_HANDLE handle)
+{
+    static UINT8 data[5 * 512];
+    for (UINT32 op = 0; op < 10; op++) {
+        /* The chain is contiguous, or crosses the 16 KiB FAT windows. */
+        BOOLEAN spread = op >= 5;
+        EFI_STATUS st = EFI_DEVICE_ERROR;
+        for (UINT64 budget = 0; EFI_ERROR(st) && budget < 200; budget++) {
+            EFI_FILE_PROTOCOL *root, *file = NULL;
+            UINTN size = sizeof(data);
+            UINT32 before;
+            build_fat16();
+            for (UINT32 fat = 0; spread && fat < 2; fat++) {
+                for (UINT32 c = 14; c < 8190; c++)
+                    wr16(FAT16_FAT(fat) + c * 2, 0xFFFF);
+                wr16(FAT16_FAT(fat) + 11 * 2, 9000);
+                wr16(FAT16_FAT(fat) + 9000 * 2, 13);
+                wr16(FAT16_FAT(fat) + 12 * 2, 0);
+            }
+            before = fat16_used();
+            CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+            root = root_volume(handle);
+            file = open_file(root, u"SEQ.BIN", FILE_RW, EFI_SUCCESS);
+            write_budget = budget;
+            if (op % 5 == 0) {
+                st = file->Delete(file);
+                file = NULL;
+            } else if (op % 5 == 4) {
+                EFI_FILE_PROTOCOL *dir = NULL;
+                st = root->Open(root, &dir, (CHAR16 *)u"new-directory", FILE_RWC, EFI_FILE_DIRECTORY);
+                if (dir)
+                    dir->Close(dir);
+            } else if (op % 5 == 3) {
+                st = file->SetPosition(file, 3 * 512);
+                if (!EFI_ERROR(st))
+                    st = file->Write(file, &size, data);
+            } else {
+                st = resize_file(file, op % 5 == 1 ? 0 : 512);
+            }
+            write_budget = ~0ULL;
+            check_fat16_disk();
+            if (file)
+                CHECK_ST(file->Close(file), EFI_SUCCESS);
+            CHECK_ST(root->Close(root), EFI_SUCCESS);
+            CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+            if (!EFI_ERROR(st)) {
+                static const INT32 change[] = { -3, -3, -2, 5, 1 };
+                CHECK_EQ(fat16_used(), before + change[op % 5]);
+                CHECK(!memcmp(FAT16_FAT(0), FAT16_FAT(1), 40 * 512));
+            }
+            free(disk.data);
+        }
+        CHECK_ST(st, EFI_SUCCESS);
+    }
+}
+
+/* A damaged chain must not leave a live entry on freed clusters. */
+static void test_delete_damaged(EFI_HANDLE handle)
+{
+    EFI_FILE_PROTOCOL *root, *file;
+
+    build_fat16();
+    for (UINT32 fat = 0; fat < 2; fat++)
+        wr16(FAT16_FAT(fat) + 12 * 2, 0xFFF7);
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    file = open_file(root, u"SEQ.BIN", FILE_RW, EFI_SUCCESS);
+    CHECK_ST(file->Delete(file), EFI_VOLUME_CORRUPTED);
+    CHECK_EQ(FAT16_ROOT[32], 0xE5);
+    open_file(root, u"SEQ.BIN", EFI_FILE_MODE_READ, EFI_NOT_FOUND);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+static void write_text(EFI_FILE_PROTOCOL *file, const char *text)
+{
+    UINTN size = strlen(text);
+    CHECK_ST(file->Write(file, &size, (void *)text), EFI_SUCCESS);
+    CHECK_EQ(size, strlen(text));
+}
+
+/* All handles of a file see one size, chain and directory slot. */
+static void test_shared_handles(EFI_HANDLE handle)
+{
+    static const CHAR16 new_name[] = u"a-much-longer-name.txt";
+    EFI_FILE_PROTOCOL *root, *a, *b, *c, *dir, *up;
+    UINT8 raw[256] = { 0 };
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+    UINT32 used;
+
+    build_fat16();
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    used = fat16_used();
+
+    /* Both start empty: only one chain may be allocated. */
+    a = open_file(root, u"log.txt", FILE_RWC, EFI_SUCCESS);
+    b = open_file(root, u"LOG.TXT", FILE_RW, EFI_SUCCESS);
+    write_text(a, "AAAAA");
+    write_text(b, "BBB");
+    CHECK_EQ(fat16_used(), used + 1);
+    CHECK_ST(a->SetPosition(a, 0), EFI_SUCCESS);
+    read_equals(a, "BBBAA");
+
+    /* Rename through one handle, then grow through the other. */
+    info->Size = offsetof(EFI_FILE_INFO, FileName) + sizeof(new_name);
+    info->FileSize = 5;
+    info->Attribute = 0x20;
+    memcpy(info->FileName, new_name, sizeof(new_name));
+    CHECK_ST(a->SetInfo(a, (EFI_GUID *)&gFileInfoGuid, info->Size, info), EFI_SUCCESS);
+    c = open_file(root, u"other", FILE_RWC, EFI_SUCCESS);    /* may reuse the old slots */
+    write_text(c, "other data");
+    CHECK_ST(b->SetPosition(b, 5), EFI_SUCCESS);
+    write_text(b, "CC");
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    read_equals(b, "BBBAACC");
+
+    /* Delete while open elsewhere closes the handle and keeps the file. */
+    CHECK_ST(a->Delete(a), EFI_WARN_DELETE_FAILURE);
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    read_equals(b, "BBBAACC");
+
+    /* Truncate through one handle: the other may not keep the freed clusters. */
+    a = open_file(root, new_name, FILE_RW, EFI_SUCCESS);
+    CHECK_ST(resize_file(a, 0), EFI_SUCCESS);
+    CHECK_ST(c->SetPosition(c, 0), EFI_SUCCESS);
+    CHECK_ST(resize_file(c, 2000), EFI_SUCCESS);
+    CHECK_ST(b->SetPosition(b, 0), EFI_SUCCESS);
+    write_text(b, "EVIL");
+    CHECK_ST(resize_file(c, 10), EFI_SUCCESS);
+    read_equals(c, "other data");
+    CHECK_ST(a->Close(a), EFI_SUCCESS);
+    CHECK_ST(b->Delete(b), EFI_SUCCESS);
+    open_file(root, new_name, EFI_FILE_MODE_READ, EFI_NOT_FOUND);
+    CHECK_ST(c->Close(c), EFI_SUCCESS);
+
+    /* "..", from inside, is the same directory as its name in the parent. */
+    dir = NULL;
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"one", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    CHECK_ST(root->Open(root, &a, (CHAR16 *)u"one\\two", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    up = open_file(a, u"..", FILE_RW, EFI_SUCCESS);
+    CHECK_ST(a->Delete(a), EFI_SUCCESS);
+    CHECK_ST(dir->Delete(dir), EFI_WARN_DELETE_FAILURE);
+    CHECK_ST(up->Delete(up), EFI_SUCCESS);
+    open_file(root, u"one", EFI_FILE_MODE_READ, EFI_NOT_FOUND);
+
+    a = open_file(root, u"\\", FILE_RW, EFI_SUCCESS);
+    CHECK_ST(a->SetInfo(a, (EFI_GUID *)&gFileInfoGuid, info->Size, info), EFI_ACCESS_DENIED);
+    CHECK_ST(a->Close(a), EFI_SUCCESS);
+    check_fat16_disk();
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+/* Slots behind the end marker hold garbage: new entries must stay reachable
+ * and the garbage must stay hidden. */
+static void test_end_marker(EFI_HANDLE handle)
+{
+    static const CHAR16 *const names[] = { u"new.txt", u"a-name-of-several-slots-more.txt", u"x" };
+    static CHAR16 longest[256];
+    EFI_FILE_PROTOCOL *root, *dir = NULL, *file;
+    UINT8 raw[1024];
+    UINTN size, count = 0;
+
+    build_fat16();
+    for (UINT32 i = 3; i < 512; i++) {
+        memset(FAT16_ROOT + i * 32, 'Z', 32);
+        FAT16_ROOT[i * 32 + 11] = 0x20;
+    }
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    for (UINTN i = 0; i < ARRAY_SIZE(names); i++) {
+        file = open_file(root, names[i], FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(root, names[i], EFI_FILE_MODE_READ, EFI_SUCCESS);
+        read_equals(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(root->SetPosition(root, 0), EFI_SUCCESS);
+    for (;;) {
+        size = sizeof(raw);
+        CHECK_ST(root->Read(root, &size, raw), EFI_SUCCESS);
+        if (!size)
+            break;
+        count++;
+    }
+    CHECK_EQ(count, 2 + ARRAY_SIZE(names));
+
+    /* 21 slots need two more 16-slot clusters. */
+    for (UINTN i = 0; i < 255; i++)
+        longest[i] = u'n';
+    CHECK_ST(root->Open(root, &dir, (CHAR16 *)u"d", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+    for (UINTN i = 0; i < 2; i++) {
+        longest[0] = (CHAR16)(u'a' + i);
+        file = open_file(dir, longest, FILE_RWC, EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(dir, longest, EFI_FILE_MODE_READ, EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+    }
+    CHECK_ST(dir->Close(dir), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -554,6 +826,10 @@ int main(void)
     free(disk.data);
     test_short_fat_rejected(handle);
     test_partial_growth_rollback(handle);
+    test_write_failures(handle);
+    test_delete_damaged(handle);
+    test_shared_handles(handle);
+    test_end_marker(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
