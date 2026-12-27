@@ -4167,9 +4167,7 @@ USBPORT_ResubmitInterruptTransfer(IN PUSBPORT_TRANSFER Transfer)
      * endpoint list first meant unlinking it again under the map lock,
      * mutating Endpoint->TransferList under the wrong lock.
      */
-    KeAcquireSpinLock(&FdoExtension->MapTransferSpinLock, &OldIrql);
-    InsertTailList(&FdoExtension->MapTransferList, &Transfer->TransferLink);
-    KeReleaseSpinLock(&FdoExtension->MapTransferSpinLock, OldIrql);
+    USBPORT_QueueMapTransfer(FdoExtension, Transfer);
 
     /* Flush the map transfer list */
     USBPORT_FlushMapTransfers(FdoDevice);
@@ -4884,6 +4882,7 @@ USBPORT_SubmitMapTransfer(IN PDEVICE_OBJECT FdoDevice)
                                      TransferLink);
 
         RemoveHeadList(MapTransferList);
+        InterlockedAnd((PLONG)&Transfer->Flags, ~TRANSFER_FLAG_MAP_QUEUED);
         Transfer->TransferLink.Flink = NULL;
         Transfer->TransferLink.Blink = NULL;
 
