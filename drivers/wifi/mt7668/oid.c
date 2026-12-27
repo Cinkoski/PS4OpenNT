@@ -573,7 +573,7 @@ MtSetKeyMappingKeyOid(
         return NDIS_STATUS_INVALID_LENGTH;
 
     ByteArray = (PDOT11_BYTE_ARRAY)Buffer;
-    if (FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer) + ByteArray->uNumOfBytes > Length)
+    if (ByteArray->uNumOfBytes > Length - FIELD_OFFSET(DOT11_BYTE_ARRAY, ucBuffer))
         return NDIS_STATUS_INVALID_LENGTH;
 
     /* Pass 1: validate framing and count entries */
