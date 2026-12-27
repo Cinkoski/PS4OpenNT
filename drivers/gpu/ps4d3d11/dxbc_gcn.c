@@ -97,6 +97,7 @@
 #define SGPR_VS_SO_INDEX                17u
 #define SGPR_VS_SO_OFFSET                18u
 #define SGPR_VS_SO_OFFSET_SLOT3          21u
+#define SGPR_COPY_VS_TBL_PTR            4u  /* s[4:5]   copy VS stream-output table pointer */
 #define SGPR_CS_TG_SIZE0                10u /* s[10:12] ThreadGroupSize.xyz */
 #define SGPR_CS_GROUPS0                 13u /* s[13:15] DispatchGroups.xyz */
 #define SGPR_CS_TGID_X                  16u /* s[16:18] system TGID.xyz */
@@ -146,6 +147,7 @@
 /* SOP2 opcodes */
 #define SOP2_ADD_U32                    0x00u
 #define SOP2_SUB_U32                    0x01u
+#define SOP2_ADDC_U32                   0x04u
 #define SOP2_MIN_U32                    0x07u
 #define SOP2_MAX_U32                    0x09u
 #define SOP2_CSELECT_B32                0x0Au
@@ -827,6 +829,9 @@ typedef struct _GCN_CTX
     const PS4_GCN_SO_DECL *SoDecl;
     uint32_t SoDescOffset;
     uint32_t SoSlotCount;
+    uint32_t SoSgpr;       /* SO_CONFIG, write index and buffer offsets. */
+    uint32_t SoTableSgpr;
+    uint32_t SoStream;
     uint32_t *Code;
     uint32_t CodeLen;
     uint32_t CodeCap;
@@ -872,6 +877,14 @@ typedef struct _GCN_CTX
     uint32_t GsUserSgprs; /* The GSVS offset and wave ID follow the user SGPRs. */
     uint32_t GsEmitOrdinalVgpr, GsStaticEmitOrdinal, GsMaxVertices;
     int GsStaticEmit;
+    /* Output masks per stream; c->Outputs holds their union. Fixed-function
+     * outputs matter only in the stream that reaches the rasterizer. */
+    uint8_t GsStreamOutputs[PS4_GCN_SO_STREAMS][MAX_IO_REGS];
+    uint32_t GsStreamDwords[PS4_GCN_SO_STREAMS];
+    uint32_t GsStreams, GsExportStream;
+    /* Per-stream vertex counts, kept only for several streams. */
+    uint32_t GsStreamEmitVgpr[PS4_GCN_SO_STREAMS], GsStreamStaticOrdinal[PS4_GCN_SO_STREAMS];
+    uint32_t NoParamMask; /* VS outputs without a parameter export. */
     /* GS outputs the copy VS also routes to fixed hardware destinations, as
      * 1 + register * 4 + component; zero means the GS does not write them. */
     uint32_t GsLayerOut, GsViewportOut, GsPrimitiveIdOut;
@@ -1941,6 +1954,7 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
     enum { OutputRegister = 2, InputControlPointRegister = 25, PatchConstantRegister = 27 };
     PS4_GCN_ADVANCED_STAGE_INFO Info = {0};
     uint32_t Pos, End, Version;
+    int StreamTopology = 0;
     int InPatchPhase = 0, HasInputControlPointCount = 0, HasControlPointInput = 0;
 
     if (!Out || !Tokens || Dwords < 2u)
@@ -1978,6 +1992,14 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
             case SM4_OP_DCL_OUTPUT_TOPOLOGY:
                 if (Info.ShaderType != Gs || !(Value == 1u || Value == 3u || Value == 5u))
                     return -1;
+                /* Each stream may repeat the topology that all of them share. */
+                if (StreamTopology && Info.GsOutputTopology == Value &&
+                    Length == 1u && !(Token & 0x80000000u))
+                {
+                    StreamTopology = 0;
+                    break;
+                }
+                StreamTopology = 0;
                 Field = &Info.GsOutputTopology;
                 break;
             case SM4_OP_DCL_VERTICES_OUT:
@@ -1992,10 +2014,14 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
                 Field = NULL;
                 break;
             case SM5_OP_DCL_STREAM:
-                /* Only stream zero is supported. DCL_STREAM has one immediate register index. */
-                if (Info.ShaderType != Gs || Length != 3u || (Token & 0x80000000u) ||
-                    (Tokens[Pos + 1u] & 0xfffff000u) != 0x00110000u || Tokens[Pos + 2u] != 0u)
+                /* DCL_STREAM has one immediate register index. */
+                if (Info.ShaderType != Gs || Version != 0x50u || Length != 3u || (Token & 0x80000000u) ||
+                    (Tokens[Pos + 1u] & 0xfffff000u) != 0x00110000u ||
+                    Tokens[Pos + 2u] >= PS4_GCN_SO_STREAMS ||
+                    (Info.GsStreamMask & (1u << Tokens[Pos + 2u])))
                     return -1;
+                Info.GsStreamMask |= 1u << Tokens[Pos + 2u];
+                StreamTopology = 1;
                 break;
             case SM5_OP_DCL_INPUT_CONTROL_POINTS:
                 if (Info.ShaderType == Gs || HasInputControlPointCount || Value > 32u ||
@@ -2077,6 +2103,11 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
             return -1;
         if (!Info.GsInstances)
             Info.GsInstances = 1u;
+        if (!Info.GsStreamMask)
+            Info.GsStreamMask = 1u;
+        /* D3D11 allows several streams only as point lists. */
+        if ((Info.GsStreamMask & (Info.GsStreamMask - 1u)) && Info.GsOutputTopology != 1u)
+            return -1;
     }
     else if (!HasInputControlPointCount || !Info.TessDomain ||
              (HasControlPointInput && !Info.InputControlPoints) ||
@@ -3025,6 +3056,7 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
     uint32_t cf_depth = 0u, cf_sgprs = 0u;
     uint32_t last_inst_pos = 2u;
     uint32_t previous = UINT32_MAX;
+    uint32_t output_stream = 0u;
 
     c->MainEnd = total_dwords;
 
@@ -3550,6 +3582,10 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                 break;
             }
 
+            case SM5_OP_DCL_STREAM:
+                output_stream = stream[inst_end - 1u];
+                break;
+
             case SM4_OP_DCL_OUTPUT:
             case SM4_OP_DCL_OUTPUT_SGV:
             case SM4_OP_DCL_OUTPUT_SIV:
@@ -3564,7 +3600,8 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t total_dwords,
                     {
                         uint32_t sysval = PS4_SV_UNDEFINED;
                         if ((opcode == SM4_OP_DCL_OUTPUT_SGV ||
-                             opcode == SM4_OP_DCL_OUTPUT_SIV) && pos < inst_end)
+                             opcode == SM4_OP_DCL_OUTPUT_SIV) && pos < inst_end &&
+                            (c->Stage != PS4_GCN_STAGE_GS || output_stream == c->GsExportStream))
                             sysval = stream[pos] & 0xFFFFu;
                         declare_output(c, r, op.WriteMask & 0xFu, sysval);
                     }
@@ -3854,7 +3891,7 @@ allocate_registers(GCN_CTX *c)
                 continue;
             c->Outputs[i].VgprBase = (int)next_v;
             next_v += 4u;
-            if (c->Outputs[i].SysVal != PS4_SV_POSITION)
+            if (c->Outputs[i].SysVal != PS4_SV_POSITION && !(c->NoParamMask & (1u << i)))
             {
                 uint32_t slot;
                 if (c->ParamCount >= PS4_GCN_MAX_INTERP_PARAMS)
@@ -4060,6 +4097,10 @@ allocate_registers(GCN_CTX *c)
         }
         /* Reserved for static emits too: the miniport's point probe embeds this allocation. */
         c->GsEmitOrdinalVgpr = next_v++;
+        for (i = 0u; i < PS4_GCN_SO_STREAMS; ++i)
+            if (c->GsStreams & (1u << i))
+                c->GsStreamEmitVgpr[i] = c->GsStreams & (c->GsStreams - 1u) ?
+                    next_v++ : c->GsEmitOrdinalVgpr;
     }
     else
     {
@@ -5091,25 +5132,26 @@ emit_prologue(GCN_CTX *c)
 static void
 emit_vs_stream_output(GCN_CTX *c)
 {
+    const uint32_t config = c->SoSgpr, write_index = config + 1u, offsets = config + 2u;
     uint32_t i, slot, skip, addr = c->ScratchAddr[0], tmp = c->ScratchAddr[1];
     const uint32_t save_exec = SGPR_SCRATCH0;
 
     /* VGT supplies the valid-lane count, global write index and DWORD offset. */
     emit_vop3(c, VOP3_MBCNT_LO_U32_B32, addr, GCN_SRC_NEG1_INT, GCN_SRC_ZERO, 0u, 0u, 0u, 0u);
     emit_vop3(c, VOP3_MBCNT_HI_U32_B32, addr, GCN_SRC_NEG1_INT, GCN_VSRC(addr), 0u, 0u, 0u, 0u);
-    emit_vop3(c, VOP3_BFE_U32, tmp, SGPR_VS_SO_CONFIG, 0x80u + 16u, 0x80u + 7u, 0u, 0u, 0u);
+    emit_vop3(c, VOP3_BFE_U32, tmp, config, 0x80u + 16u, 0x80u + 7u, 0u, 0u, 0u);
     emit_vop3(c, VOP3_CMP_GT_U32, GCN_SRC_VCC_LO, GCN_VSRC(tmp), GCN_VSRC(addr), 0u, 0u, 0u, 0u);
     emit_sop1(c, SOP1_AND_SAVEEXEC_B64, save_exec, GCN_SRC_VCC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
 
     if (c->SoSlotCount == 1u)
     {
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, table_ptr_sgpr(c), 1u,
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, c->SoTableSgpr, 1u,
                   PS4_GCN_VS_SO_DESC_OFFSET / 4u);
-        emit_vop2(c, VOP2_ADD_I32, addr, SGPR_VS_SO_INDEX, addr);
+        emit_vop2(c, VOP2_ADD_I32, addr, write_index, addr);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[0]);
         emit_vop3(c, VOP3_MUL_LO_U32, addr, GCN_VSRC(addr), GCN_VSRC(tmp), 0u, 0u, 0u, 0u);
-        emit_vop1(c, VOP1_MOV_B32, tmp, SGPR_VS_SO_OFFSET);
+        emit_vop1(c, VOP1_MOV_B32, tmp, offsets);
         emit_vop2(c, VOP2_LSHLREV_B32, tmp, 0x80u + 2u, tmp);
         emit_vop2(c, VOP2_ADD_I32, addr, GCN_VSRC(tmp), addr);
         emit_waitcnt(c, WAITCNT_LGKM0);
@@ -5127,14 +5169,14 @@ emit_vs_stream_output(GCN_CTX *c)
     for (slot = 0u; slot < c->SoSlotCount; ++slot)
     {
         uint32_t slot_addr = c->ScratchAddr[2], lane_offset = c->ScratchAddr[0];
-        if (!c->SoDecl->FootprintDwords[slot])
+        if (!c->SoDecl->FootprintDwords[slot] || c->SoDecl->SlotStreams[slot] != c->SoStream)
             continue;
-        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, table_ptr_sgpr(c), 1u,
+        emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, c->SoTableSgpr, 1u,
                   (c->SoDescOffset / 4u) + slot * 4u);
-        emit_vop2(c, VOP2_ADD_I32, slot_addr, SGPR_VS_SO_INDEX, lane_offset);
+        emit_vop2(c, VOP2_ADD_I32, slot_addr, write_index, lane_offset);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[slot]);
         emit_vop3(c, VOP3_MUL_LO_U32, slot_addr, GCN_VSRC(slot_addr), GCN_VSRC(tmp), 0u, 0u, 0u, 0u);
-        emit_vop1(c, VOP1_MOV_B32, tmp, SGPR_VS_SO_OFFSET + slot);
+        emit_vop1(c, VOP1_MOV_B32, tmp, offsets + slot);
         emit_vop2(c, VOP2_LSHLREV_B32, tmp, 0x80u + 2u, tmp);
         emit_vop2(c, VOP2_ADD_I32, slot_addr, GCN_VSRC(tmp), slot_addr);
         emit_waitcnt(c, WAITCNT_LGKM0);
@@ -5244,7 +5286,7 @@ emit_epilogue(GCN_CTX *c)
          * moving it outside clip space when any exported distance is negative.
          * Triangle/line paths keep the hardware clip/cull masks.
          */
-        if ((c->Options & PS4_GCN_COMPILE_VS_POINT_CLIP) && distance_count)
+        if ((c->Options & PS4_GCN_COMPILE_VS_POINT_CLIP) && distance_count && pos_reg >= 0)
         {
             uint32_t w = (uint32_t)c->Outputs[pos_reg].VgprBase + 3u;
             for (i = 0u; i < distance_count; ++i)
@@ -7930,8 +7972,8 @@ exclude_later_switch_cases(GCN_CTX *c, const uint32_t *stream, uint32_t pos,
 static int
 translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, uint32_t inst_end,
                       uint32_t total_dwords);
-static void emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices);
-static void emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message);
+static void emit_point_gs_vertex(GCN_CTX *c, uint32_t stream, uint32_t ordinal);
+static void emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t stream, uint32_t message);
 
 static int
 translate_range(GCN_CTX *c, const uint32_t *stream, uint32_t pos, uint32_t end, int inlined)
@@ -9227,7 +9269,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         case SM4_OP_CUT:
         case SM5_OP_CUT_STREAM:
         {
-            uint32_t message;
+            uint32_t message, out_stream = 0u;
             if (c->Stage != PS4_GCN_STAGE_GS || !c->GsMaxVertices)
             {
                 ctx_fail(c, "GS emit/cut outside a qualified geometry shader");
@@ -9238,15 +9280,21 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             {
                 if (inst_end - inst_start != 3u ||
                     stream[inst_start + 1u] != 0x00110000u ||
-                    stream[inst_start + 2u] != 0u)
+                    stream[inst_start + 2u] >= PS4_GCN_SO_STREAMS)
                 {
-                    ctx_fail(c, "GS stream output streams above zero are not qualified");
+                    ctx_fail(c, "Invalid GS output stream operand");
                     return -1;
                 }
+                out_stream = stream[inst_start + 2u];
             }
             else if (num_ops)
             {
                 ctx_fail(c, "Invalid GS emit/cut operands");
+                return -1;
+            }
+            if (!(c->GsStreams & (1u << out_stream)))
+            {
+                ctx_fail(c, "GS emits to undeclared stream %u", out_stream);
                 return -1;
             }
             if (opcode == SM4_OP_EMIT || opcode == SM5_OP_EMIT_STREAM)
@@ -9258,11 +9306,11 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             if (!c->GsStaticEmit)
             {
                 if (message != GS_MSG_CUT)
-                    emit_point_gs_vertex_dynamic(c, message);
+                    emit_point_gs_vertex_dynamic(c, out_stream, message);
                 else
                 {
                     uint32_t skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
-                    emit_sopp(c, SOPP_SENDMSG, GS_MSG_CUT);
+                    emit_sopp(c, SOPP_SENDMSG, (int16_t)(GS_MSG_CUT | out_stream << 8));
                     patch_branch(c, skip, c->CodeLen);
                 }
                 break;
@@ -9274,9 +9322,10 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                     ctx_fail(c, "GS static emit exceeds max_vertex_count");
                     return -1;
                 }
-                emit_point_gs_vertex(c, c->GsStaticEmitOrdinal++, c->GsMaxVertices);
+                ++c->GsStaticEmitOrdinal;
+                emit_point_gs_vertex(c, out_stream, c->GsStreamStaticOrdinal[out_stream]++);
             }
-            emit_sopp(c, SOPP_SENDMSG, (int16_t)message);
+            emit_sopp(c, SOPP_SENDMSG, (int16_t)(message | out_stream << 8));
             break;
         }
 
@@ -9593,6 +9642,8 @@ compile_dxbc(
         }
         ctx.SoDecl = &so_decl;
         ctx.SoSlotCount = SoStrideCount;
+        ctx.SoSgpr = SGPR_VS_SO_CONFIG;
+        ctx.SoTableSgpr = SGPR_TBL_PTR;
         ctx.SoDescOffset = SoStrideCount == 1u ?
             PS4_GCN_VS_SO_DESC_OFFSET : PS4_GCN_VS_SO_SLOTS_DESC_OFFSET;
     }
@@ -9910,12 +9961,36 @@ finish_point_program(GCN_CTX *c, PS4_GCN_PROGRAM *out, PS4_GCN_STAGE stage, uint
     export_binding_slots(c, out);
 }
 
+/* Reads one stream's vertex. Its items follow each other from the start of the
+ * linear descriptor: the vertex offset already selects the stream. */
+static void
+emit_copy_vs_stream(GCN_CTX *c, const GCN_CTX *gs, uint32_t stream, uint32_t max_vertices)
+{
+    const uint32_t base = c->ScratchAddr[0];
+    uint32_t r, ch, item = 0u;
+
+    emit_vop2_imm(c, VOP2_LSHLREV_B32, base, 2u, 0u);
+    for (r = 0u; r < MAX_IO_REGS; ++r)
+        if (gs->GsStreamOutputs[stream][r])
+            for (ch = 0u; ch < 4u; ++ch)
+            {
+                uint32_t dst = (uint32_t)c->Outputs[r].VgprBase + ch;
+                if (gs->GsStreamOutputs[stream][r] & (1u << ch))
+                    emit_point_ring_read(c, dst, base, c->ScratchAddr[1],
+                                         item++ * max_vertices * 16u * 4u, 1u);
+                else
+                    emit_v_mov_imm(c, dst, 0u);
+            }
+    emit_waitcnt(c, WAITCNT_VM0);
+}
+
 static int
 compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_primitive,
                       PS4_GCN_PROGRAM *out)
 {
     GCN_CTX c = {0};
-    uint32_t r, ch, item = 0u;
+    const PS4_GCN_SO_DECL *so = gs->SoDecl;
+    uint32_t r, stream, handled = 0u, skip = 0u;
 
     c.Stage = PS4_GCN_STAGE_VS;
     c.Options = output_primitive == 0u ? PS4_GCN_COMPILE_VS_POINT_CLIP : 0u;
@@ -9927,23 +10002,62 @@ compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_
     c.GsLayerOut = gs->GsLayerOut;
     c.GsViewportOut = gs->GsViewportOut;
     c.GsPrimitiveIdOut = gs->GsPrimitiveIdOut;
+    /* Streams with nothing to store or export need no code. */
+    if (gs->GsStreams & (1u << gs->GsExportStream))
+        handled = 1u << gs->GsExportStream;
+    if (so)
+        for (r = 0u; r < PS4_GCN_SO_SLOTS; ++r)
+            if (so->FootprintDwords[r])
+                handled |= 1u << so->SlotStreams[r];
+    for (r = 0u; r < MAX_IO_REGS; ++r)
+    {
+        uint32_t used = 0u;
+        for (stream = 0u; stream < PS4_GCN_SO_STREAMS; ++stream)
+            if (handled & (1u << stream))
+                used |= gs->GsStreamOutputs[stream][r];
+        c.Outputs[r].Declared = used != 0u;
+        if (!gs->GsStreamOutputs[gs->GsExportStream][r])
+            c.NoParamMask |= 1u << r;
+    }
+    c.SoDecl = so;
+    c.SoSlotCount = PS4_GCN_SO_SLOTS;
+    c.SoDescOffset = PS4_GCN_VS_SO_SLOTS_DESC_OFFSET;
+    c.SoSgpr = PS4_GCN_COPY_VS_SO_USER_SGPRS;
+    c.SoTableSgpr = SGPR_COPY_VS_TBL_PTR;
     if (allocate_registers(&c) == 0)
     {
-        uint32_t base = c.ScratchAddr[0];
-        emit_vop2_imm(&c, VOP2_LSHLREV_B32, base, 2u, 0u);
-        for (r = 0u; r < MAX_IO_REGS; ++r)
-            if (c.Outputs[r].Declared)
-                for (ch = 0u; ch < 4u; ++ch)
-                {
-                    uint32_t dst = (uint32_t)c.Outputs[r].VgprBase + ch;
-                    if (c.Outputs[r].Mask & (1u << ch))
-                        emit_point_ring_read(&c, dst, base, c.ScratchAddr[1],
-                                             item++ * max_vertices * 16u * 4u, 1u);
-                    else
-                        emit_v_mov_imm(&c, dst, 0u);
-                }
-        emit_waitcnt(&c, WAITCNT_VM0);
-        emit_epilogue(&c);
+        if (so)
+            touch_sgpr_range(&c, c.SoSgpr, 6u);
+        for (stream = 0u; stream < PS4_GCN_SO_STREAMS; ++stream)
+        {
+            const uint32_t last = handled < 2u << stream;
+
+            if (!(handled & (1u << stream)))
+                continue;
+            if (so)
+            {
+                /* Every vertex wave belongs to the stream in SO_CONFIG[25:24]. */
+                emit_sop2(&c, SOP2_BFE_U32, SGPR_SCRATCH0, c.SoSgpr, GCN_SRC_LITERAL);
+                emit_dw(&c, 24u | 2u << 16);
+                emit_sop2(&c, SOP2_XOR_B32, SGPR_SCRATCH0, SGPR_SCRATCH0, 0x80u + stream);
+                skip = emit_sopp(&c, SOPP_CBRANCH_SCC1, 0);
+            }
+            c.SoStream = stream;
+            emit_copy_vs_stream(&c, gs, stream, max_vertices);
+            if (stream == gs->GsExportStream)
+                emit_epilogue(&c);
+            else
+            {
+                emit_vs_stream_output(&c);
+                emit_sopp(&c, SOPP_ENDPGM, 0);
+            }
+            if (so)
+                patch_branch(&c, skip, c.CodeLen);
+            if (last)
+                break;
+        }
+        if (so)
+            emit_sopp(&c, SOPP_ENDPGM, 0);
     }
     if (c.Failed)
     {
@@ -9951,26 +10065,51 @@ compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_
         free(c.Code);
         return -1;
     }
-    finish_point_program(&c, out, PS4_GCN_STAGE_GS_COPY_VS, 4u);
+    finish_point_program(&c, out, PS4_GCN_STAGE_GS_COPY_VS,
+                         so ? PS4_GCN_COPY_VS_SO_USER_SGPRS : PS4_GCN_COPY_VS_USER_SGPRS);
+    if (so)
+        out->PgmRsrc2 |= PS4_PGM_RSRC2_VS_SO_SLOTS;
     return 0;
 }
 
-static void
-emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices)
+/* GSVS write descriptor of a stream. The ring stores the streams one after
+ * another, each as 64 swizzled elements of its own stride; s[4:7] describes
+ * stream 0. */
+static uint32_t
+gs_stream_ring_sgpr(GCN_CTX *c, uint32_t stream)
 {
+    const uint32_t dst = SGPR_TMP_DESC4;
+    uint32_t i, before = 0u;
+
+    if (stream == 0u)
+        return 4u;
+    for (i = 0u; i < stream; ++i)
+        before += c->GsStreamDwords[i];
+    emit_sop2(c, SOP2_ADD_U32, dst, 4u, GCN_SRC_LITERAL);
+    emit_dw(c, before * c->GsMaxVertices * 4u * 64u);
+    emit_sop2(c, SOP2_ADDC_U32, dst + 1u, 5u, GCN_SRC_LITERAL);
+    emit_dw(c, ((c->GsStreamDwords[stream] - c->GsStreamDwords[0]) * c->GsMaxVertices * 4u) << 16);
+    emit_sop1(c, SOP1_MOV_B64, dst + 2u, 6u);
+    return dst;
+}
+
+static void
+emit_point_gs_vertex(GCN_CTX *c, uint32_t stream, uint32_t ordinal)
+{
+    const uint32_t ring = gs_stream_ring_sgpr(c, stream);
     uint32_t r, ch, item = 0u;
 
     for (r = 0u; r < MAX_IO_REGS; ++r)
         for (ch = 0u; ch < 4u; ++ch)
-            if (c->Outputs[r].Mask & (1u << ch))
+            if (c->GsStreamOutputs[stream][r] & (1u << ch))
             {
-                uint32_t offset = (item++ * max_vertices + ordinal) * 4u;
+                uint32_t offset = (item++ * c->GsMaxVertices + ordinal) * 4u;
                 uint32_t offen = offset > 0xfffu;
                 uint32_t addr = offen ? c->ScratchAddr[0] : 0u;
                 if (offen)
                     emit_v_mov_imm(c, addr, offset & ~0xfffu);
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 addr, 4u, c->GsUserSgprs, offen, 0u, 1u, 1u, offset & 0xfffu, 1u);
+                                 addr, ring, c->GsUserSgprs, offen, 0u, 1u, 1u, offset & 0xfffu, 1u);
             }
     emit_waitcnt(c, WAITCNT_VM0);
 }
@@ -9978,9 +10117,10 @@ emit_point_gs_vertex(GCN_CTX *c, uint32_t ordinal, uint32_t max_vertices)
 /* Vertices past maxvertexcount are dropped together with their message, and no
  * message may be sent with an empty EXEC mask. */
 static void
-emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message)
+emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t stream, uint32_t message)
 {
-    uint32_t r, ch, item = 0u, skip;
+    const uint32_t ordinal = c->GsStreamEmitVgpr[stream];
+    uint32_t r, ch, item = 0u, skip, ring;
     const uint32_t addr = c->ScratchAddr[2];
 
     /* Inline constants stop at 64 and VOP3 takes no literal. */
@@ -9990,10 +10130,11 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message)
               0u, 0u, 0u, 0u);
     emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, GCN_SRC_VCC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
-    emit_vop2_imm(c, VOP2_LSHLREV_B32, addr, 2u, c->GsEmitOrdinalVgpr);
+    ring = gs_stream_ring_sgpr(c, stream);
+    emit_vop2_imm(c, VOP2_LSHLREV_B32, addr, 2u, ordinal);
     for (r = 0u; r < MAX_IO_REGS; ++r)
         for (ch = 0u; ch < 4u; ++ch)
-            if (c->Outputs[r].Mask & (1u << ch))
+            if (c->GsStreamOutputs[stream][r] & (1u << ch))
             {
                 uint32_t offset = item++ * c->GsMaxVertices * 4u;
                 uint32_t offen = offset > 0xfffu;
@@ -10005,12 +10146,14 @@ emit_point_gs_vertex_dynamic(GCN_CTX *c, uint32_t message)
                     base = c->ScratchAddr[0];
                 }
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 base, 4u, c->GsUserSgprs, 1u, 0u, 1u, 1u, offset & 0xfffu, 1u);
+                                 base, ring, c->GsUserSgprs, 1u, 0u, 1u, 1u, offset & 0xfffu, 1u);
             }
     emit_waitcnt(c, WAITCNT_VM0);
     emit_vop2_imm(c, VOP2_ADD_I32, c->GsEmitOrdinalVgpr, 1u,
                   c->GsEmitOrdinalVgpr);
-    emit_sopp(c, SOPP_SENDMSG, (int16_t)message);
+    if (ordinal != c->GsEmitOrdinalVgpr)
+        emit_vop2_imm(c, VOP2_ADD_I32, ordinal, 1u, ordinal);
+    emit_sopp(c, SOPP_SENDMSG, (int16_t)(message | stream << 8));
     patch_branch(c, skip, c->CodeLen);
     emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0);
 }
@@ -10079,17 +10222,18 @@ gs_uses_descriptors(const GCN_CTX *c)
     return 0;
 }
 
-int
-Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
-                        PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+static int
+compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
+           PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     GCN_CTX c = {0};
     PS4_GCN_ADVANCED_STAGE_INFO info;
     PS4_GCN_POINT_GS_LAYOUT layout = {0};
     PS4_GCN_SIG_ENTRY in_sig[PS4_GCN_MAX_SIG_ENTRIES], out_sig[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t in_count, out_count, available, end, body, r, ch, item = 0u;
+    uint32_t output_stream = 0u, scalars = 0u, ring_dwords = 0u;
     const uint32_t *stream;
-    int sm5, has_stream = 0, has_position = 0, has_temps = 0;
+    int sm5, has_position = 0, has_temps = 0;
 
     if (!Gs || !CopyVs || Gs == CopyVs)
         return -1;
@@ -10112,11 +10256,14 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         !info.GsInstances || info.GsInstances > 32u)
     {
         ctx_fail(&c, "Geometry GS requires SM4/5 point/line/triangle/adjacency input, "
-                     "point/line/triangle output, 1..32 instances and stream 0");
+                     "point/line/triangle output and 1..32 instances");
         goto fail;
     }
     c.Stage = PS4_GCN_STAGE_GS;
     c.GsMaxVertices = info.GsMaxVertices;
+    c.GsStreams = info.GsStreamMask;
+    c.GsExportStream = ExportStream;
+    c.SoDecl = So;
     sm5 = (stream[0] & 0xffffu) == 0x50u;
     end = stream[1];
     c.GsInputVertices = info.GsInputPrimitive == 6u ? 4u :
@@ -10146,9 +10293,9 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         }
         else if (opcode == SM5_OP_DCL_STREAM)
         {
-            if (!sm5 || has_stream || shape || stream[body + 1u] != 0x00110000u)
+            if (shape || stream[body + 1u] != 0x00110000u)
                 goto bad_decl;
-            has_stream = 1;
+            output_stream = stream[body + 2u];
         }
         else if (opcode == SM4_OP_DCL_INPUT && len == 2u && !shape &&
                  (stream[body + 1u] & 0x00300000u) == 0u &&
@@ -10167,8 +10314,10 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         {
             int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV;
             int has_value = opcode != SM4_OP_DCL_INPUT && opcode != SM4_OP_DCL_OUTPUT;
+            /* Other streams only store their system values. */
+            int exported = input || output_stream == ExportStream;
             uint32_t system_value = has_value ? stream[body + len - 1u] : 0u;
-            uint32_t *scalar = input ? NULL :
+            uint32_t *scalar = input || !exported ? NULL :
                                system_value == PS4_SV_RENDERTARGET_IDX ? &c.GsLayerOut :
                                system_value == PS4_SV_VIEWPORT_IDX ? &c.GsViewportOut :
                                system_value == PS4_SV_PRIMITIVE_ID ? &c.GsPrimitiveIdOut : NULL;
@@ -10176,7 +10325,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             IO_DECL *io;
             if (shape || len != 3u + input + has_value ||
                 (input && stream[body + 2u] != layout.InputVertices) ||
-                (has_value && !scalar && system_value != PS4_SV_POSITION &&
+                (has_value && exported && !scalar && system_value != PS4_SV_POSITION &&
                  system_value != PS4_SV_CLIP_DISTANCE &&
                  system_value != PS4_SV_CULL_DISTANCE &&
                  /* A value the VS wrote arrives like any other input. */
@@ -10189,17 +10338,21 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                 (stream[body + 1u] & ~0xf0u) != (input ? 0x00201002u : 0x00102002u))
                 goto bad_decl;
             io = input ? &c.Inputs[r] : &c.Outputs[r];
-            if ((io->Mask & mask) ||
-                (has_value && system_value == PS4_SV_POSITION &&
+            if (((input ? io->Mask : c.GsStreamOutputs[output_stream][r]) & mask) ||
+                (has_value && exported && system_value == PS4_SV_POSITION &&
                  (mask != 0xfu || (!input && has_position))) ||
                 (scalar && (*scalar || (mask & (mask - 1u)))))
                 goto bad_decl;
             if (scalar)
                 *scalar = 1u + r * 4u + (mask >> 1) - (mask >> 3);
-            if (has_value && !input && system_value == PS4_SV_POSITION)
+            if (has_value && exported && !input && system_value == PS4_SV_POSITION)
                 has_position = 1;
             io->Declared = 1;
             io->Mask |= mask;
+            if (!input)
+                c.GsStreamOutputs[output_stream][r] |= (uint8_t)mask;
+            if (!exported)
+                has_value = 0;
             if (has_value && system_value == PS4_SV_POSITION)
                 io->SysVal = system_value;
             else if (has_value && !input && system_value == PS4_SV_CLIP_DISTANCE)
@@ -10231,7 +10384,7 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             break; /* The prescan reads the declarations skipped above. */
         body += len;
     }
-    if (!has_position)
+    if (!has_position && !So)
         goto bad_decl;
     c.GsStaticEmit = point_gs_has_static_emits(stream, body, end,
                                                 layout.MaxVertices);
@@ -10247,17 +10400,36 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
         for (ch = 0u; ch < 4u; ++ch)
         {
             layout.EsItemDwords += (c.Inputs[r].Mask >> ch) & 1u;
-            layout.GsVertexDwords += (c.Outputs[r].Mask >> ch) & 1u;
+            scalars += (c.Outputs[r].Mask >> ch) & 1u;
+            for (uint32_t s = 0u; s < PS4_GCN_SO_STREAMS; ++s)
+                c.GsStreamDwords[s] += (c.GsStreamOutputs[s][r] >> ch) & 1u;
         }
+    }
+    for (r = 0u; r < PS4_GCN_SO_STREAMS; ++r)
+    {
+        layout.GsVertexDwords |= c.GsStreamDwords[r] << (8u * r);
+        ring_dwords += c.GsStreamDwords[r];
     }
     /* The VGT needs a non-empty ES item even if the GS reads only system
      * values. Nothing writes or reads that DWORD. */
     if (!layout.EsItemDwords)
         layout.EsItemDwords = 1u;
     /* D3D11 limits one invocation to 1024 output scalars, which also bounds
-     * the GSVS descriptor stride and MUBUF offsets. */
-    if (layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
+     * the GSVS descriptor strides. Streams share registers but not ring space,
+     * so the ring needs its own limit. */
+    if (!scalars ||
+        scalars * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS ||
+        ring_dwords * layout.MaxVertices > PS4_GCN_GS_MAX_RING_SCALARS)
         goto bad_decl;
+    if (So)
+        for (r = 0u; r < So->ComponentCount; ++r)
+            if (!((c.GsStreamOutputs[So->Components[r].Stream][So->Components[r].Register] >>
+                   So->Components[r].Component) & 1u))
+            {
+                ctx_fail(&c, "Stream %u does not write stream-output source o%u component %u",
+                         So->Components[r].Stream, So->Components[r].Register, So->Components[r].Component);
+                goto fail;
+            }
     c.GsUserSgprs = gs_uses_descriptors(&c) ? PS4_GCN_GS_TABLE_USER_SGPRS : PS4_GCN_GS_USER_SGPRS;
 
     for (uint32_t vertex = 0u; vertex < layout.InputVertices; ++vertex)
@@ -10283,7 +10455,12 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
     if (c.SamplerSlots[0] != PS4_GCN_UNUSED_BINDING)
         load_srv_table(&c, SMRD_LOAD_DWORDX4, SGPR_SAMP0_ALIGNED, PS4_PS_TBL_SAMP_DW(0u) * 4u);
     if (!c.GsStaticEmit)
+    {
         emit_v_mov_imm(&c, c.GsEmitOrdinalVgpr, 0u);
+        for (r = 0u; r < PS4_GCN_SO_STREAMS; ++r)
+            if ((c.GsStreams & (1u << r)) && c.GsStreamEmitVgpr[r] != c.GsEmitOrdinalVgpr)
+                emit_v_mov_imm(&c, c.GsStreamEmitVgpr[r], 0u);
+    }
     if (c.UsesEarlyRet)
     {
         emit_sop1(&c, SOP1_MOV_B64, c.SgprLiveMask, GCN_SRC_EXEC_LO);
@@ -10328,4 +10505,33 @@ fail:
     free_linkage_metadata(&c);
     snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "%s", c.ErrorMsg);
     return -1;
+}
+
+int
+Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
+                        PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+{
+    return compile_gs(Code, Dwords, NULL, 0u, Layout, Gs, CopyVs);
+}
+
+int
+Ps4GcnCompileDxbcGsStreamOutput(const uint32_t *Code, uint32_t Dwords,
+                               const PS4_GCN_SO_ENTRY *SoEntries, uint32_t SoEntryCount,
+                               const uint32_t *SoStrideBytes, uint32_t SoStrideCount,
+                               uint32_t RasterizedStream, PS4_GCN_POINT_GS_LAYOUT *Layout,
+                               PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+{
+    PS4_GCN_SO_DECL decl;
+
+    if (!Gs || (RasterizedStream >= PS4_GCN_SO_STREAMS && RasterizedStream != UINT32_MAX))
+        return -1;
+    if (Ps4GcnBuildSoDecl(SoEntries, SoEntryCount, SoStrideBytes, SoStrideCount, &decl))
+    {
+        memset(Gs, 0, sizeof(*Gs));
+        snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "Invalid stream-output declaration or stride");
+        return -1;
+    }
+    /* Stream 0 keeps its exports when nothing is rasterized, like radeonsi. */
+    return compile_gs(Code, Dwords, &decl, RasterizedStream == UINT32_MAX ? 0u : RasterizedStream,
+                      Layout, Gs, CopyVs);
 }
