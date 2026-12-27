@@ -7739,6 +7739,7 @@ Ps4WddmEmitGeometryDraw(
     _In_ ULONG InputVertices,
     _In_ ULONG Instances,
     _In_ ULONGLONG GsTable,
+    _In_ ULONGLONG VsTblMc,
     _Inout_ PULONG VsTbl)
 {
     PS4_GFX7_STAGE Es, Gs, GsCopyVs;
@@ -7761,7 +7762,7 @@ Ps4WddmEmitGeometryDraw(
         Ib, &Es, &Gs, &GsCopyVs, InputVertices,
         Geometry->EsItemDwords, Geometry->GsVertexDwords,
         Geometry->MaxVertices, Instances, Geometry->OutputPrimitive,
-        Addrs->PointGsRing, Geometry->RingBytes, GsTable,
+        Addrs->PointGsRing, Geometry->RingBytes, GsTable, VsTblMc,
         VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
 }
 
@@ -8031,6 +8032,7 @@ Ps4Gfx3dEmitPointGsDraw(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _In_ ULONGLONG GsTable,
+    _In_ ULONGLONG VsTblMc,
     _Inout_ PULONG VsTbl)
 {
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
@@ -8038,7 +8040,7 @@ Ps4Gfx3dEmitPointGsDraw(
         return FALSE;
     return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->PointGs,
                                    Ps4WddmPointGsInputVertices(Cmd),
-                                   Ps4WddmPointGsInstances(Cmd), GsTable, VsTbl);
+                                   Ps4WddmPointGsInstances(Cmd), GsTable, VsTblMc, VsTbl);
 }
 
 static BOOLEAN
@@ -8047,6 +8049,7 @@ Ps4Gfx3dEmitGsSoDraw(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _In_ ULONGLONG GsTable,
+    _In_ ULONGLONG VsTblMc,
     _Inout_ PULONG VsTbl)
 {
     if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
@@ -8056,7 +8059,7 @@ Ps4Gfx3dEmitGsSoDraw(
                                    Cmd->GsSo.Geometry.InputVertices,
                                    Cmd->GsSo.Geometry.Instances ?
                                        Cmd->GsSo.Geometry.Instances : 1UL,
-                                   GsTable, VsTbl);
+                                   GsTable, VsTblMc, VsTbl);
 }
 
 static BOOLEAN
@@ -8819,7 +8822,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                 return STATUS_INVALID_PARAMETER;
             }
 
-            if (StreamOutput)
+            if (StreamOutput && !RasterizedGsSo)
             {
                 TargetW = TargetH = 8UL;
                 ScissorTl = 1UL << 31;
@@ -8827,10 +8830,10 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             else if (!Ps4WddmComputeScissor(Cmd, TargetW, TargetH, &ScissorTl, &ScissorBr))
             {
-                if (PipelineStats != 0ULL || Ps4WddmUsesViewportArray(Cmd))
+                if (StreamOutput || PipelineStats != 0ULL || Ps4WddmUsesViewportArray(Cmd))
                 {
                     /* Viewport 0 is empty, but the front end still has work to count
-                     * and the geometry shader may select another viewport. */
+                     * or stream out and the geometry shader may select another viewport. */
                     ScissorTl = 1UL << 31;
                     ScissorBr = 0UL;
                 }
@@ -9204,12 +9207,12 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             if (PointGs)
             {
-                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, GsTblMc, VsTbl))
+                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
             else if (GsSo)
             {
-                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTbl))
+                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
             else if (TessTri &&
@@ -9271,7 +9274,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                         SoSaves[i] = Addrs->SoCursors[i];
                     }
                 }
-                if (!Ps4Gfx7EmitStreamOutputBegin(&Ib, SoBuffers, SoStarts, SoRestores))
+                if (!Ps4Gfx7EmitStreamOutputBegin(&Ib, SoBuffers, SoStarts, SoRestores,
+                                                  RasterizedGsSo ? 1UL << Cmd->GsSo.RasterizedStream : 0UL))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
                 SoPrepared = TRUE;
             }

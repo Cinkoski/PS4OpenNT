@@ -193,6 +193,21 @@ extern "C" {
 #define PS4_GFX7_POINT_GS_SHADER_ENGINES 2UL
 /* D3D11 limit on maxvertexcount times output components. */
 #define PS4_3D_GS_MAX_OUTPUT_DWORDS 1024UL
+#define PS4_3D_GS_MAX_RING_DWORDS   4095UL /* All streams of one invocation. */
+
+/* A GS record packs the vertex size of each output stream into one byte. */
+static __inline ULONG
+Ps4WddmGsStreamDwords(ULONG GsVertexDwords, ULONG Stream)
+{
+    return (GsVertexDwords >> (8UL * Stream)) & 0xFFUL;
+}
+
+static __inline ULONG
+Ps4WddmGsRingDwords(ULONG GsVertexDwords)
+{
+    return Ps4WddmGsStreamDwords(GsVertexDwords, 0UL) + Ps4WddmGsStreamDwords(GsVertexDwords, 1UL) +
+           Ps4WddmGsStreamDwords(GsVertexDwords, 2UL) + Ps4WddmGsStreamDwords(GsVertexDwords, 3UL);
+}
 
 static __inline int
 Ps4WddmGeometryGsRingSizes(ULONG InputVertices, ULONG EsItemDwords,
@@ -200,16 +215,21 @@ Ps4WddmGeometryGsRingSizes(ULONG InputVertices, ULONG EsItemDwords,
                            ULONG *EsGsBytes, ULONG *GsVsBytes, ULONG *TotalBytes)
 {
     ULONG RingScale = PS4_GFX7_POINT_GS_SHADER_ENGINES * 32UL * 2UL * 64UL * sizeof(ULONG);
-    ULONG GsItemDwords;
+    ULONG GsItemDwords, Stream;
 
     if (InputVertices < 1UL || InputVertices > 6UL ||
         InputVertices == 5UL ||
         !EsItemDwords || EsItemDwords > 128UL || !GsVertexDwords ||
-        GsVertexDwords > 128UL || !MaxVertices ||
-        MaxVertices > PS4_3D_GS_MAX_OUTPUT_DWORDS / GsVertexDwords ||
+        !MaxVertices || MaxVertices > PS4_3D_GS_MAX_OUTPUT_DWORDS ||
         EsItemDwords > 0xFFFFFFFFUL / InputVertices)
         return 0;
-    GsItemDwords = GsVertexDwords * MaxVertices;
+    for (Stream = 0UL; Stream < 4UL; ++Stream)
+        if (Ps4WddmGsStreamDwords(GsVertexDwords, Stream) > 128UL ||
+            Ps4WddmGsStreamDwords(GsVertexDwords, Stream) * MaxVertices > PS4_3D_GS_MAX_OUTPUT_DWORDS)
+            return 0;
+    GsItemDwords = Ps4WddmGsRingDwords(GsVertexDwords) * MaxVertices;
+    if (GsItemDwords > PS4_3D_GS_MAX_RING_DWORDS)
+        return 0;
     EsItemDwords *= InputVertices;
     if (EsItemDwords > 0xFFFFFFFFUL / RingScale ||
         GsItemDwords > 0xFFFFFFFFUL / RingScale)
@@ -967,7 +987,7 @@ typedef struct _PS4_3D_POINT_GS_DRAW
     ULONGLONG RingAddress;
     ULONG RingBytes;
     ULONG EsItemDwords;
-    ULONG GsVertexDwords;
+    ULONG GsVertexDwords; /* One byte per output stream, stream 0 lowest. */
     ULONG MaxVertices;
     ULONG OutputPrimitive;
     ULONG InputVertices;
@@ -1069,6 +1089,10 @@ typedef struct _PS4_3D_RTV_BINDING
 /* A GS with this many user SGPRs reads a descriptor table through s[8:9]. */
 #define PS4_3D_GS_TABLE_USER_SGPRS  10U
 #define PS4_3D_GS_BINDING_UNUSED    0xFFU
+/* A copy VS with stream output reads the VS table through s[4:5]. */
+#define PS4_3D_GS_COPY_VS_USER_SGPRS    4U
+#define PS4_3D_GS_COPY_VS_SO_USER_SGPRS 6U
+#define PS4_3D_VS_RSRC2_SO_BITS         0x1F00UL /* SO_BASE0..3_EN | SO_EN */
 #define PS4_3D_GS_TBL_OFFSET        0xB00UL /* PS table layout; from the draw slot base. */
 
 /* Fills GS table slots from the VS and PS bindings of the same draw. CBs count
@@ -1473,6 +1497,16 @@ Ps4WddmGsUsesTable(const PS4_3D_POINT_GS_DRAW *Geometry)
     return ((Geometry->Gs.PgmRsrc2 >> 1) & 0x1FUL) == PS4_3D_GS_TABLE_USER_SGPRS;
 }
 
+/* 0 or 1 for the two copy VS register layouts, -1 for anything else. */
+static __inline int
+Ps4WddmGsCopyVsStreamOutput(ULONG CopyVsRsrc2)
+{
+    const ULONG Sgprs = (CopyVsRsrc2 >> 1) & 0x1FUL, So = CopyVsRsrc2 & PS4_3D_VS_RSRC2_SO_BITS;
+
+    return Sgprs == PS4_3D_GS_COPY_VS_USER_SGPRS && So == 0UL ? 0 :
+           Sgprs == PS4_3D_GS_COPY_VS_SO_USER_SGPRS && So == PS4_3D_VS_RSRC2_SO_BITS ? 1 : -1;
+}
+
 static __inline int
 Ps4WddmDrawUsesGsTable(const PS4_WDDM_3D_CMD *Cmd)
 {
@@ -1629,7 +1663,7 @@ static __inline BOOLEAN
 Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
 {
     ULONG i;
-    ULONG Active = 0UL, RasterBound = 0UL;
+    ULONG Active = 0UL;
     ULONG LayoutVersion = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
     if (!PS4_WDDM_3D_CMD_HAS_SO(Cmd) || !Ps4WddmSoTopologyValid(Cmd->Topology) ||
         !Cmd->InstanceCount || !Cmd->VertexOrIndexCount ||
@@ -1720,11 +1754,8 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
              ((Target->OffsetBytes & 3UL) || Target->OffsetBytes > Target->BufferBytes)))
             return FALSE;
         ++Active;
-        if (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL &&
-            Cmd->GsSo.RasterizedStream == Cmd->GsSo.Streams[i])
-            RasterBound = 1UL;
     }
-    if (!Active || (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL && !RasterBound))
+    if (!Active)
         return FALSE;
     if (!Cmd->GsSo.GeometryPresent)
         return (!CheckAddresses || (Cmd->GsSo.Geometry.Gs.CodeAddress == 0ULL &&
@@ -1742,6 +1773,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
                  Cmd->GsSo.Geometry.RingAddress != 0ULL)) &&
                Cmd->GsSo.Geometry.Gs.CodeSizeBytes != 0UL &&
                Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes != 0UL &&
+               Ps4WddmGsCopyVsStreamOutput(Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc2) == 1 &&
                InputVertices != 0UL &&
                (!Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry) || Ps4WddmValidGsBindings(Cmd)) &&
                Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) &&
