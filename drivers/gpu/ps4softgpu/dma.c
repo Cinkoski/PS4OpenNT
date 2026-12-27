@@ -4021,8 +4021,8 @@ SoftGpuDdiGetScanLine(
  * dxgkrnl propagates to the user-mode driver.
  *
  * DmaBufferSize: 64 KB — sufficient for a Vista-era render command batch.
- * AllocationListSize: 256 entries.
- * PatchLocationListSize: 256 entries.
+ * AllocationListSize: 512 entries.
+ * PatchLocationListSize: 512 entries.
  *
  * IRQL: PASSIVE_LEVEL
  */
@@ -4087,8 +4087,9 @@ SoftGpuDdiCreateContext(
     /*
      * Fill in DMA buffer geometry for the UMD via DXGK_CONTEXTINFO.
      * DmaBufferSize:            64 KB — sufficient for a Vista-era command batch.
-     * AllocationListSize:       256 entries.
-     * PatchLocationListSize:    256 entries.
+     * AllocationListSize:       512 entries, so that one draw with 128 SRVs
+     *                           in each of three stages fits.
+     * PatchLocationListSize:    512 entries.
      * DmaBufferSegmentSet:      selected by the linked platform provider.
      * DmaBufferPrivateDataSize: selected by the linked platform provider.
      */
@@ -4097,8 +4098,8 @@ SoftGpuDdiCreateContext(
         SoftGpuPlatformDmaBufferSegmentSet();
     CreateContext->ContextInfo.DmaBufferPrivateDataSize =
         SoftGpuPlatformDmaBufferPrivateDataSize();
-    CreateContext->ContextInfo.AllocationListSize       = 256;
-    CreateContext->ContextInfo.PatchLocationListSize    = 256;
+    CreateContext->ContextInfo.AllocationListSize       = 512;
+    CreateContext->ContextInfo.PatchLocationListSize    = 512;
     CreateContext->ContextInfo.Caps.Value               = 0;
 
     CreateContext->hContext = (HANDLE)Ctx;
