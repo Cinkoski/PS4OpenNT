@@ -20,6 +20,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
               Ps4PlanGsBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitGsBindings
+              Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader Ps4EmitDispatch
               Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
@@ -66,8 +67,9 @@ string(REGEX MATCH "typedef struct _PS4_D3D11_SUBRESOURCE[^}]*} PS4_D3D11_SUBRES
 string(REGEX MATCH "typedef struct _PS4_SEPARATE_DRAW_SRV[^}]*} PS4_SEPARATE_DRAW_SRV;" split_srv_type "${umd}")
 string(REGEX MATCH "typedef struct _PS4_DRAW_CB[^}]*} PS4_DRAW_CB;" draw_cb_type "${umd}")
 string(REGEX MATCH "typedef struct _PS4_GS_DRAW_BINDINGS[^}]*} PS4_GS_DRAW_BINDINGS;" gs_bindings_type "${umd}")
-if(NOT draw_cb_type OR NOT gs_bindings_type)
-    message(FATAL_ERROR "Could not find the GS binding types in ${umd_source}")
+string(REGEX MATCH "typedef struct _PS4_EXT_SRVS[^}]*} PS4_EXT_SRVS;" ext_srvs_type "${umd}")
+if(NOT draw_cb_type OR NOT gs_bindings_type OR NOT ext_srvs_type)
+    message(FATAL_ERROR "Could not find the draw binding types in ${umd_source}")
 endif()
 if(NOT srv_type OR NOT split_srv_type OR NOT uav_type OR NOT subresource_type)
     message(FATAL_ERROR "Could not find the view types in ${umd_header} and ${umd_source}")

@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <ps4/ps4_3d_srv_table.h>
+
 /* ============================================================================
  * Frozen PS4 CIK Hardware / SPI ABI Constants (must match ps4_wddm_3d.h)
  * ============================================================================ */
@@ -64,9 +66,9 @@
 #define PS4_CS_TBL_VOLUME_BYTES        0xB00u
 #define PS4_VOLUME_SRV_BYTES           (12u * 32u)
 #define PS4_VOLUME_MAX_MIPS            (PS4_VOLUME_SRV_BYTES / 32u)
-#define PS4_VS_SRV_DIM_OFFSET          (PS4_GCN_PHYSICAL_SRVS * 32u)
-#define PS4_VS_SRV_VOLUME_OFFSET       (PS4_VS_SRV_DIM_OFFSET + PS4_GCN_PHYSICAL_SRVS * 16u)
-#define PS4_VS_SRV_BLOCK_SIZE          (PS4_VS_SRV_VOLUME_OFFSET + PS4_GCN_PHYSICAL_SRVS * PS4_VOLUME_SRV_BYTES)
+#define PS4_VS_SRV_DIM_OFFSET          (PS4_GCN_BASE_SRVS * 32u)
+#define PS4_VS_SRV_VOLUME_OFFSET       (PS4_VS_SRV_DIM_OFFSET + PS4_GCN_BASE_SRVS * 16u)
+#define PS4_VS_SRV_BLOCK_SIZE          (PS4_VS_SRV_VOLUME_OFFSET + PS4_GCN_BASE_SRVS * PS4_VOLUME_SRV_BYTES)
 #define PS4_VS_TBL_CB_EXT_BYTES         0x0B0u
 #define PS4_VS_TBL_SAMP_BYTES           0x150u
 #define PS4_PS_TBL_CB_EXT_BYTES         0x200u
@@ -2665,7 +2667,7 @@ static int
 descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
 {
     uint8_t *slots;
-    uint32_t logical = op->Idx[0].Imm, capacity, limit, order, free_slot, i;
+    uint32_t logical = op->Idx[0].Imm, capacity, base, limit, order, free_slot, i;
     int graphics_texture = c->Stage != PS4_GCN_STAGE_CS && op->RegType != SM4_RT_CONSTBUFFER;
     char prefix;
 
@@ -2687,7 +2689,7 @@ descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
             break;
         case SM4_RT_RESOURCE:
             slots = c->SrvSlots;
-            capacity = MAX_SRVS;
+            capacity = c->VsSrvTableOffset ? PS4_GCN_BASE_SRVS : MAX_SRVS;
             limit = PS4_GCN_LOGICAL_SRVS;
             order = 1u;
             prefix = 't';
@@ -2697,6 +2699,7 @@ descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
             return -1;
     }
 
+    base = op->RegType == SM4_RT_RESOURCE ? PS4_GCN_BASE_SRVS : capacity;
     if (op->Order != order || op->Idx[0].HasRel || logical >= limit)
     {
         ctx_fail(c, "Unsupported descriptor binding %c%u", prefix, logical);
@@ -2714,12 +2717,12 @@ descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
 
         if (slot != PS4_GCN_UNUSED_BINDING)
             return (int)slot;
-        if (!assign || *count >= capacity)
+        if (!assign || *count >= base)
         {
             ctx_fail(c, "Missing VS binding remap for %c%u", prefix, logical);
             return -1;
         }
-        slot = (uint32_t)(c->Options >> (shift + bits * (capacity - 1u - *count))) & (capacity - 1u);
+        slot = (uint32_t)(c->Options >> (shift + bits * (base - 1u - *count))) & (base - 1u);
         ++*count;
         remap[logical] = (uint8_t)slot;
         /* The UMD checks that aliases use the same binding; emit one representative. */
@@ -2727,13 +2730,15 @@ descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
             slots[slot] = (uint8_t)logical;
         return (int)slot;
     }
+    /* Slots past the base record need an extended record, so they come last. */
     free_slot = capacity;
     for (i = 0u; i < capacity; ++i)
     {
         if (slots[i] == logical)
             return (int)i;
         if (slots[i] == PS4_GCN_UNUSED_BINDING &&
-            (!graphics_texture || c->Stage == PS4_GCN_STAGE_VS || free_slot == capacity))
+            (free_slot == capacity ||
+             (i < base && (!graphics_texture || c->Stage == PS4_GCN_STAGE_VS))))
             free_slot = i;
     }
     if (assign && free_slot < capacity)
@@ -4203,11 +4208,26 @@ srv_table_bias(const GCN_CTX *c)
     return c->Stage == PS4_GCN_STAGE_VS ? PS4_VS_TO_PS_TBL_BYTES : 0u;
 }
 
+/* Block of slots 16..127, from the table pointer of the stage. */
+static uint32_t
+srv_block_offset(const GCN_CTX *c)
+{
+    switch (c->Stage)
+    {
+        case PS4_GCN_STAGE_VS: return PS4_3D_VS_TBL_SRV_BLOCK;
+        case PS4_GCN_STAGE_CS: return PS4_3D_CS_TBL_SRV_BLOCK;
+        case PS4_GCN_STAGE_GS: return PS4_3D_GS_TBL_SRV_BLOCK;
+        default:               return PS4_3D_PS_TBL_SRV_BLOCK;
+    }
+}
+
 static uint32_t
 srv_desc_offset(const GCN_CTX *c, uint32_t slot)
 {
     if (c->VsSrvTableOffset)
         return c->VsSrvTableOffset + slot * 32u;
+    if (slot >= PS4_GCN_BASE_SRVS)
+        return PS4_3D_SRV_BLOCK_DESC(srv_block_offset(c), slot);
     if (slot < 8u)
         return srv_table_bias(c) + PS4_PS_TBL_SRV_DW(slot) * 4u;
     return (c->Stage == PS4_GCN_STAGE_CS ? PS4_CS_TBL_SRV_EXT_BYTES
@@ -4220,6 +4240,8 @@ srv_dim_offset(const GCN_CTX *c, uint32_t slot)
 {
     if (c->VsSrvTableOffset)
         return c->VsSrvTableOffset + PS4_VS_SRV_DIM_OFFSET + slot * 16u;
+    if (slot >= PS4_GCN_BASE_SRVS)
+        return PS4_3D_SRV_BLOCK_DIM(srv_block_offset(c), slot);
     if (slot < 8u)
         return srv_table_bias(c) + PS4_PS_TBL_DIM_DW(slot) * 4u;
     return (c->Stage == PS4_GCN_STAGE_CS ? PS4_CS_TBL_DIM_EXT_BYTES
@@ -6548,8 +6570,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
     if (is_lod)
     {
         srsrc = SGPR_TMP_DESC8;
-        emit_smrd(c, SMRD_LOAD_DWORDX8, srsrc, table_ptr_sgpr(c), 1u, PS4_PS_TBL_SRV_DW(srv_slot));
-        emit_waitcnt(c, WAITCNT_LGKM0);
+        load_srv_table(c, SMRD_LOAD_DWORDX8, srsrc, srv_desc_offset(c, srv_slot));
     }
     else
         srsrc = get_srv_sgpr(c, srv_slot);
@@ -6876,9 +6897,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
 
         /* GET_LOD does not fetch texels. Add BASE_LEVEL to the view-relative
          * last level when programming the temporary descriptor. */
-        emit_smrd(c, SMRD_LOAD_DWORD, last_level, table_ptr_sgpr(c), 1u,
-                  PS4_PS_TBL_DIM_DW(srv_slot) + 3u);
-        emit_waitcnt(c, WAITCNT_LGKM0);
+        load_srv_table(c, SMRD_LOAD_DWORD, last_level, srv_dim_offset(c, srv_slot) + 12u);
         emit_sop2(c, SOP2_ADD_U32, last_level, last_level, GCN_SRC_NEG1_INT);
         emit_sop2(c, SOP2_MIN_U32, last_level, last_level, GCN_SRC_ZERO + CIK_IMG_LAST_LEVEL_MAX);
         emit_sop2(c, SOP2_LSHL_B32, shifted_level, last_level, GCN_SRC_ZERO + CIK_IMG_LAST_LEVEL_SHIFT);
