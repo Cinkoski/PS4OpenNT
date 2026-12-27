@@ -10,6 +10,7 @@
 #include <classpnp.h>
 #include <libernt/drivers/dumpstor.h>
 #include <libernt/drivers/dumpscsi.h>
+#include <ps4/usbcapability.h>
 
 #define USB_STOR_TAG 'sbsu'
 
