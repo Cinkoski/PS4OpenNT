@@ -980,3 +980,95 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+prepare_fixture = r"""
+#include <assert.h>
+#include <string.h>
+
+typedef int BOOLEAN, NTSTATUS, *PBOOLEAN;
+typedef unsigned int ULONG;
+typedef struct { int Unused; } GUID;
+typedef struct { ULONG Version, ProcessId, ThreadId; } PS4_WARMBOOT_REQUEST_V1;
+#define FALSE 0
+#define TRUE 1
+#define NTAPI
+#define _Out_
+#define PAGED_CODE() ((void)0)
+#define DbgPrint(...) ((void)0)
+#define NT_SUCCESS(status) ((status) >= 0)
+#define STATUS_SUCCESS 0
+#define STATUS_VARIABLE_NOT_FOUND (-1)
+#define STATUS_BUFFER_TOO_SMALL (-2)
+#define STATUS_INVALID_PARAMETER (-3)
+#define STATUS_DEVICE_NOT_READY (-4)
+#define PS4_WARMBOOT_REQUEST 0
+#define PS4_WARMBOOT_VERSION 1
+#define VARIABLE_ATTRIBUTE_NON_VOLATILE 1
+#define IOCTL_PS4_WARM_DMA_QUERY 0
+#define HandleToULong(handle) (handle)
+#define PsGetCurrentProcessId() 42U
+#define PsGetCurrentThreadId() 43U
+
+static const GUID Ps4WarmGuid;
+static PS4_WARMBOOT_REQUEST_V1 Variable;
+static BOOLEAN Present;
+static ULONG VariableSize;
+
+static NTSTATUS HalGetEnvironmentVariableEx(int name, const GUID *guid, void *value, ULONG *size, ULONG *attributes)
+{
+    (void)name, (void)guid, (void)attributes;
+    if (!Present)
+        return STATUS_VARIABLE_NOT_FOUND;
+    if (VariableSize > *size)
+        return STATUS_BUFFER_TOO_SMALL;
+    memcpy(value, &Variable, VariableSize);
+    *size = VariableSize;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS HalSetEnvironmentVariableEx(int name, const GUID *guid, void *value, ULONG size, ULONG attributes)
+{
+    (void)name, (void)guid, (void)attributes;
+    assert(Present && !value && !size);
+    Present = FALSE;
+    return STATUS_SUCCESS;
+}
+static BOOLEAN KiPs4PinWarmRestartToBsp(void) { return TRUE; }
+static NTSTATUS KiPs4RequestWarmDma(ULONG ioctl) { (void)ioctl; return STATUS_SUCCESS; }
+
+""" + prepare + r"""
+
+static NTSTATUS Run(ULONG version, ULONG thread, ULONG size, BOOLEAN requested)
+{
+    BOOLEAN Requested = TRUE;
+    NTSTATUS Status;
+
+    Variable = (PS4_WARMBOOT_REQUEST_V1){version, 42, thread};
+    VariableSize = size;
+    Present = size != 0;
+    Status = KiPs4PrepareWarmRestart(&Requested);
+    /* Whatever it held, no request outlives the shutdown that read it. */
+    assert(!Present && Requested == requested);
+    return Status;
+}
+
+int main(void)
+{
+    const ULONG Size = sizeof(Variable);
+
+    assert(Run(1, 43, 0, FALSE) == STATUS_SUCCESS);
+    assert(Run(1, 43, Size, TRUE) == STATUS_SUCCESS);
+    assert(Run(1, 44, Size, FALSE) == STATUS_SUCCESS);
+    assert(Run(2, 43, Size, FALSE) == STATUS_INVALID_PARAMETER);
+    assert(Run(1, 43, Size - 1, FALSE) == STATUS_INVALID_PARAMETER);
+    assert(Run(1, 43, Size + 1, FALSE) == STATUS_BUFFER_TOO_SMALL);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "warm-request.c"
+    binary = path.with_suffix("")
+    path.write_text(prepare_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
