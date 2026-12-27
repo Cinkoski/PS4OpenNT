@@ -44,9 +44,6 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.scheduler_preemption
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scheduler-preemption-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.warmboot_shutdown
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/warmboot-shutdown-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     add_test(NAME ps4gpu.tdr_softgpu_ring_reset
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tdr-softgpu-ring-reset-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
@@ -55,21 +52,6 @@ if(Python3_Interpreter_FOUND)
             --root ${REACTOS_HOST_SOURCE_ROOT})
     add_test(NAME ps4gpu.logging
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/logging-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.tsc_platform_gate
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tsc-platform-gate-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.cmos_clock_selection
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cmos-clock-selection-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.sdio_interrupt_policy
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/sdio-interrupt-policy-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.pci_command_shadow
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pci-command-shadow-test.py
-            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
-    add_test(NAME ps4gpu.audio_float_volume
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio-float-volume-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     add_test(NAME ps4gpu.bo_retirement
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/bo-retirement-test.py

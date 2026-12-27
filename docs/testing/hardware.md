@@ -27,7 +27,7 @@ After a warmboot, collect fresh boot/UART and GPU logs, verify actually loaded f
 For a driver-only release, use the combined live-update action:
 
 ```sh
-python3 tests/hardware/ps4-lan/deploy-live-system.py update \
+python3 tools/deploy/deploy-live-system.py update \
   --console <console-ipv4> \
   --recovery <recovery-directory> \
   --approve <manifest-sha256> \

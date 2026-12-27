@@ -8,7 +8,7 @@ if (($# != 3)); then
 fi
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-src=$(cd -- "$here/../../sources/libernt-ps4" && pwd)
+src=$(cd -- "${LIBERNT_SOURCE_ROOT:?set LIBERNT_SOURCE_ROOT to the LiberNT source tree}" && pwd)
 build=$(cd -- "$1" && pwd)
 llvm=$(cd -- "$2" && pwd)
 exe=$(realpath -m -- "$3")

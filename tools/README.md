@@ -20,4 +20,4 @@ Run these from the repository root. Python scripts accept `--help` where they ta
 | `prepare-ps4-test-view.py` | Create the symlinked source view for host tests |
 | `test-libernt-ps4-host.sh` | Build and run the host suite against that view |
 
-`ps4nt.py deploy-*` writes to disks. Further deployment scripts for a console or disk are in [`tests/hardware/ps4-lan/`](../tests/hardware/ps4-lan/); read the [hardware procedure](../docs/testing/hardware.md) first.
+`ps4nt.py deploy-*` writes to disks. Further deployment scripts for a console or disk, their tests and the catalog helper are in [`deploy/`](deploy/); read the [hardware procedure](../docs/testing/hardware.md) first.
