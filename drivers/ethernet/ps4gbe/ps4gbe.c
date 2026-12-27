@@ -1061,7 +1061,6 @@ Ps4GbeUpdatePollTimerPeriod(
         return;
 
     Adapter->CurrentPollPeriodMs = TargetPeriodMs;
-    Adapter->PollTicks = 0;
     DueTime.QuadPart = -(LONGLONG)TargetPeriodMs * 10000LL;
     NdisSetTimerObject(Adapter->PollTimer, DueTime, TargetPeriodMs, Adapter);
 }
@@ -1114,15 +1113,14 @@ Ps4GbePollTimerCallback(
 
     if (Adapter->Running && !Adapter->Halting)
     {
-        ULONG LinkThreshold;
+        ULONG64 Now = KeQueryInterruptTime();
         BOOLEAN LinkTick;
         BOOLEAN Active;
 
-        LinkThreshold = (Adapter->CurrentPollPeriodMs >= PS4GBE_POLL_IDLE_PERIOD_MS)
-                        ? 1
-                        : PS4GBE_LINK_POLL_TICKS;
-        Adapter->PollTicks++;
-        LinkTick = (Adapter->PollTicks >= LinkThreshold);
+        /* Measured in time, not polls: the timer runs no faster than the system
+         * clock tick, which can be many times the requested period. */
+        LinkTick = Adapter->CurrentPollPeriodMs >= PS4GBE_POLL_IDLE_PERIOD_MS ||
+                   Now - Adapter->LastLinkPoll >= PS4GBE_LINK_POLL_100NS;
 
         NdisAcquireSpinLock(&Adapter->TxLock);
         Ps4GbeReclaimTxLocked(Adapter);
@@ -1138,7 +1136,7 @@ Ps4GbePollTimerCallback(
 
         if (LinkTick)
         {
-            Adapter->PollTicks = 0;
+            Adapter->LastLinkPoll = Now;
             NdisAcquireSpinLock(&Adapter->LinkWorkLock);
             if (Adapter->LinkWorkItem && !Adapter->Halting && !Adapter->LinkWorkPending)
             {
