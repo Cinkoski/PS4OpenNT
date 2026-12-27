@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,16 +28,17 @@ def sha256(path: Path) -> str:
 
 
 def pe_machine(path: Path, arch: str) -> str:
+    """Return the format name objdump uses, after checking the COFF machine field."""
     if path.suffix.lower() not in {".sys", ".dll", ".exe"}:
         return ""
-    objdump = shutil.which("objdump")
-    if not objdump:
-        raise RuntimeError("objdump is required to record component PE architectures")
-    headers = subprocess.check_output(
-        [objdump, "-f", str(path)], text=True, stderr=subprocess.STDOUT
-    )
-    expected = "pei-x86-64" if arch == "amd64" else "pei-i386"
-    if f"file format {expected}" not in headers:
+    machine, expected = (0x8664, "pei-x86-64") if arch == "amd64" else (0x014C, "pei-i386")
+    with path.open("rb") as stream:
+        header = stream.read(0x40)
+        signature = b""
+        if len(header) == 0x40 and header[:2] == b"MZ":
+            stream.seek(int.from_bytes(header[0x3C:], "little"))
+            signature = stream.read(6)
+    if signature != b"PE\0\0" + machine.to_bytes(2, "little"):
         raise RuntimeError(f"{path} is not a {arch} PE image")
     return expected
 
