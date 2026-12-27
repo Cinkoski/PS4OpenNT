@@ -442,6 +442,9 @@ FSCTL_DISMOUNT_VOLUME = 0x90020
 FSCTL_EXTEND_VOLUME = 0x900F0
 IOCTL_DISK_UPDATE_PROPERTIES = 0x70140
 IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x560000
+# ERROR_INVALID_FUNCTION, ERROR_NOT_READY and ERROR_NO_MEDIA_IN_DRIVE: an optical
+# drive, a RAM disk or an empty card reader.
+NO_DISK_ERRORS = {1, 21, 1112}
 
 
 def windows_query() -> dict:
@@ -491,8 +494,11 @@ def volume_extents(volume: str) -> list[tuple[int, int, int]]:
     try:
         with windows_handle(volume, 0) as handle:
             data = windows_ioctl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, size=8 + 24 * 128)
-    except OSError:  # an optical drive or an empty card reader
-        return []
+    except OSError as error:
+        # Skipping a disk volume would also skip its pagefile check and its lock.
+        if getattr(error, "winerror", None) in NO_DISK_ERRORS:
+            return []
+        raise Error(f"cannot tell which disk holds {volume}: {error}") from error
     return [struct.unpack_from("<I4xqq", data, 8 + 24 * index)
             for index in range(struct.unpack_from("<I", data)[0])]
 

@@ -377,6 +377,10 @@ class DiskTest(unittest.TestCase):
             self.assertLess(ps4nt.NTFS_START + huge, 2**32)
 
 
+# WindowsTest replaces this for its fake disks.
+REAL_VOLUME_EXTENTS = ps4nt.volume_extents
+
+
 class WindowsTest(unittest.TestCase):
     """The decisions made on Windows; ps4nt-windows-test.py covers the actual writing."""
 
@@ -450,6 +454,20 @@ class WindowsTest(unittest.TestCase):
                 self.assertRaisesRegex(ps4nt.Error, "different disk"):
             ps4nt.deploy_image(Path("image"), Path("2"), identity, args)
         write.assert_not_called()
+
+    def test_only_a_volume_without_a_disk_is_skipped(self):
+        def failing(winerror):
+            error = OSError("query failed")
+            error.winerror = winerror
+            return mock.patch.object(ps4nt, "windows_ioctl", side_effect=error)
+
+        with mock.patch.object(ps4nt, "windows_handle", return_value=contextlib.nullcontext()):
+            for winerror in (1, 21, 1112):
+                with failing(winerror):
+                    self.assertEqual(REAL_VOLUME_EXTENTS("volume"), [])
+            for winerror in (5, 234, 1117):
+                with failing(winerror), self.assertRaisesRegex(ps4nt.Error, "which disk"):
+                    REAL_VOLUME_EXTENTS("volume")
 
     def test_other_commands_need_linux(self):
         for command in (["build-drivers", "all"], ["deploy-system", "all", "--disk", "2"]):
