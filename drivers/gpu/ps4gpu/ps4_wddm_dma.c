@@ -867,11 +867,9 @@ Ps4WddmSrvSpanBytes(
     ULONG Bpp = Ps4Gfx3dFormatBytesPerPixel(Srv->Format);
     ULONGLONG SliceSpan;
     ULONGLONG TotalSpan;
+    ULONG PitchBytes;
 
     if ((Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
-        return (Srv->ByteSize != 0UL) ? (ULONGLONG)Srv->ByteSize : 4ULL;
-
-    if (Srv->PitchBytes == 0UL)
         return (Srv->ByteSize != 0UL) ? (ULONGLONG)Srv->ByteSize : 4ULL;
 
     if (Ps4Gfx3dFormatIsBlockCompressed(Srv->Format))
@@ -889,15 +887,17 @@ Ps4WddmSrvSpanBytes(
     if (HeightRows == 0UL)
         HeightRows = 1UL;
 
-    SliceSpan = (ULONGLONG)Srv->PitchBytes * (ULONGLONG)HeightRows;
+    /* The image descriptor never uses a pitch below the width. */
+    PitchBytes = max(Srv->PitchBytes, WidthElems * Bpp);
+    SliceSpan = (ULONGLONG)PitchBytes * (ULONGLONG)HeightRows;
     if (Slices > 1UL)
     {
         TotalSpan = SliceSpan * (ULONGLONG)(Slices - 1UL) +
-            Ps4WddmSurfaceSpanBytes(WidthElems, HeightRows, Srv->PitchBytes, Srv->Format, Bpp);
+            Ps4WddmSurfaceSpanBytes(WidthElems, HeightRows, PitchBytes, Srv->Format, Bpp);
     }
     else
     {
-        TotalSpan = Ps4WddmSurfaceSpanBytes(WidthElems, HeightRows, Srv->PitchBytes, Srv->Format, Bpp);
+        TotalSpan = Ps4WddmSurfaceSpanBytes(WidthElems, HeightRows, PitchBytes, Srv->Format, Bpp);
     }
 
     if ((ULONGLONG)Srv->ByteSize > TotalSpan)
