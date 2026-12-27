@@ -75,6 +75,8 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 
 #define XHCI_COMMAND_TIMEOUT_MS 5000
 #define XHCI_COMMAND_SPIN_MS 100
+#define XHCI_COMMAND_ABORT_MS 5000
+#define XHCI_COMMAND_STOP_EVENT_POLLS 10
 #define XHCI_LONG_HOLD_MS 50
 #define XHCI_COMMAND_EVENT_WAIT_MS 16
 #define XHCI_COMMAND_POLL_INTERVAL_US 50
@@ -276,7 +278,7 @@ static MPSTATUS XHCI_ResetController(PXHCI_EXTENSION Extension);
 static BOOLEAN XHCI_WaitForRegisterBits(volatile ULONG *Reg, ULONG Mask, BOOLEAN WaitSet, ULONG TimeoutUs);
 static VOID XHCI_HandleControllerError(PXHCI_EXTENSION Extension, ULONG PendingStatus);
 static VOID XHCI_HandleCommandTimeout(PXHCI_EXTENSION Extension, PXHCI_COMMAND_CONTEXT CommandContext);
-static BOOLEAN XHCI_AbortCommand(PXHCI_EXTENSION Extension);
+static BOOLEAN XHCI_AbortCommand(PXHCI_EXTENSION Extension, PXHCI_COMMAND_CONTEXT CommandContext);
 static VOID XHCI_GetRegistryParameters(PXHCI_EXTENSION Extension);
 static BOOLEAN XHCI_ValidateContextLayout(PXHCI_EXTENSION Extension);
 static VOID NTAPI XHCI_RH_GetRootHubData(PVOID MiniPortExtension, PVOID RootHubData);
@@ -7366,6 +7368,13 @@ XHCI_HandleCommandCompletion(
     SlotId = (UCHAR)XHCI_TRB_TO_SLOT_ID(EventTrb->Control);
     Slot = XHCI_GetSlot(Extension, SlotId);
 
+    /* This event points at the next command to run, which has not completed. */
+    if (CompletionCode == XHCI_COMPLETION_COMMAND_RING_STOPPED)
+    {
+        InterlockedExchange(&Extension->CommandRingStopped, TRUE);
+        return;
+    }
+
     KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
     CommandContext = XHCI_CommandContextUnlinkByPointer(Extension, CommandPointer);
     KeReleaseSpinLock(&Extension->CommandLock, OldIrql);
@@ -7392,7 +7401,7 @@ XHCI_HandleCommandCompletion(
              SlotId,
              CommandPointer);
 
-    if (!CommandContext && CompletionCode == XHCI_COMPLETION_COMMAND_RING_STOPPED)
+    if (!CommandContext && XHCI_GetCommandTrbType(Extension, CommandPointer) == XHCI_TRB_TYPE_CMD_NOOP)
         return;
 
     /* Log ALL command completions, especially errors */
@@ -11072,7 +11081,10 @@ XHCI_QueueCommand(
     }
 
     XHCI_AdvanceCommandRing(Extension);
-    XHCI_RingCommandDoorbell(Extension);
+
+    /* While a command is being aborted, a doorbell would restart the ring too early. The abort rings it. */
+    if (!Extension->CommandRingHeld || KeGetCurrentIrql() == HIGH_LEVEL)
+        XHCI_RingCommandDoorbell(Extension);
 
     return MP_STATUS_SUCCESS;
 }
@@ -11437,7 +11449,7 @@ XHCI_WaitForCommandCompletion(
         }
 
         if (!CommandContext->Completed && Irql <= PASSIVE_LEVEL)
-            (VOID)XHCI_AbortCommand(Extension);
+            (VOID)XHCI_AbortCommand(Extension, CommandContext);
 
         if (!CommandContext->Completed)
         {
@@ -11528,38 +11540,182 @@ XHCI_DebugEndpointsRunning(
     return FALSE;
 }
 
-/* xHCI 4.6.1.2: abort the executing command and stop the ring; only CRCR's low dword is written, the pointer stays untouched */
+/*
+ * Position of the oldest command that still has a waiter, or of the next command to queue. CRCR only holds a
+ * 64-byte aligned pointer, so round down. The link TRB ends such a block, so the block has one cycle state.
+ */
+static
+ULONG
+XHCI_GetCommandRestartIndex(
+    _In_ PXHCI_EXTENSION Extension,
+    _Out_ PULONG Cycle)
+{
+    ULONG Index = Extension->CommandRingEnqueueIndex;
+
+    *Cycle = Extension->CommandRingCycleState & XHCI_TRB_CYCLE;
+    if (!IsListEmpty(&Extension->CommandContextList))
+    {
+        PXHCI_COMMAND_CONTEXT Oldest = CONTAINING_RECORD(Extension->CommandContextList.Flink,
+                                                         XHCI_COMMAND_CONTEXT, ListEntry);
+
+        Index = (ULONG)((Oldest->CommandPointer - Extension->CommandRingPhysical.QuadPart) / sizeof(XHCI_TRB));
+        *Cycle = Extension->CommandRing[Index].Control & XHCI_TRB_CYCLE;
+    }
+
+    return Index & ~3UL;
+}
+
+/* Some controllers act on CRCR only when its high dword is written, so always write both. */
+static
+VOID
+XHCI_WriteCommandRingControl(
+    _In_ PXHCI_EXTENSION Extension,
+    _In_ ULONG Index,
+    _In_ ULONG Flags)
+{
+    ULONGLONG Crcr = Extension->CommandRingPhysical.QuadPart + (ULONGLONG)Index * sizeof(XHCI_TRB);
+
+    XHCI_WRITE_REGISTER_ULONG(&Extension->OperationalRegisters->CrCrLow, (ULONG)Crcr | Flags);
+    XHCI_WRITE_REGISTER_ULONG(&Extension->OperationalRegisters->CrCrHigh, (ULONG)(Crcr >> 32));
+}
+
+static
+BOOLEAN
+XHCI_WaitForCommandRingStop(
+    _Inout_ PXHCI_EXTENSION Extension)
+{
+    LARGE_INTEGER Interval;
+    LARGE_INTEGER Frequency;
+    LARGE_INTEGER Start = KeQueryPerformanceCounter(&Frequency);
+    ULONG StoppedPolls = 0;
+
+    Interval.QuadPart = -10000; /* 1 ms */
+    while (!Extension->StoppingOrRemoved && !Extension->FatalError)
+    {
+        BOOLEAN Running = (XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->CrCrLow) & XHCI_CRCR_CRR) != 0;
+
+        /* The controller can only post its stop event while the event ring has room. */
+        XHCI_ServiceEventRing(Extension, FALSE, FALSE);
+
+        if (!Running)
+        {
+            /* Some controllers stop the ring but never report it. */
+            if (Extension->CommandRingStopped || ++StoppedPolls > XHCI_COMMAND_STOP_EVENT_POLLS)
+                return TRUE;
+        }
+        else if (XHCI_ElapsedMs(Start, Frequency) >= XHCI_COMMAND_ABORT_MS)
+        {
+            break;
+        }
+
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    }
+
+    return FALSE;
+}
+
+/* Turn every queued command that nobody waits for into a no-op, then run the others. */
+static
+VOID
+XHCI_RestartCommandRingLocked(
+    _Inout_ PXHCI_EXTENSION Extension)
+{
+    PLIST_ENTRY Entry = Extension->CommandContextList.Flink;
+    ULONG Cycle;
+    ULONG Start = XHCI_GetCommandRestartIndex(Extension, &Cycle);
+    ULONG Index = Start;
+
+    while (Index != Extension->CommandRingEnqueueIndex)
+    {
+        PXHCI_TRB Trb = &Extension->CommandRing[Index];
+        ULONGLONG CommandPointer = Extension->CommandRingPhysical.QuadPart + (ULONGLONG)Index * sizeof(XHCI_TRB);
+
+        if (Entry != &Extension->CommandContextList &&
+            CONTAINING_RECORD(Entry, XHCI_COMMAND_CONTEXT, ListEntry)->CommandPointer == CommandPointer)
+        {
+            Entry = Entry->Flink;
+        }
+        else
+        {
+            Trb->Parameter1 = 0;
+            Trb->Parameter2 = 0;
+            Trb->Status = 0;
+            XHCI_PublishTrbControl(Trb,
+                                   (XHCI_TRB_TYPE_CMD_NOOP << XHCI_TRB_TYPE_SHIFT) | (Trb->Control & XHCI_TRB_CYCLE));
+        }
+
+        if (++Index == Extension->CommandRingTrbCount - 1)
+            Index = 0;
+    }
+
+    ASSERT(Entry == &Extension->CommandContextList);
+    XHCI_WriteCommandRingControl(Extension, Start, Cycle);
+    if (!IsListEmpty(&Extension->CommandContextList))
+        XHCI_RingCommandDoorbell(Extension);
+}
+
+/*
+ * xHCI 4.6.1.2: abort the executing command, wait for the ring to stop, and restart it without CommandContext.
+ * Returns FALSE when the ring did not stop, which leaves the controller unusable until it is reset.
+ */
 static
 BOOLEAN
 XHCI_AbortCommand(
-    _Inout_ PXHCI_EXTENSION Extension)
+    _Inout_ PXHCI_EXTENSION Extension,
+    _Inout_ PXHCI_COMMAND_CONTEXT CommandContext)
 {
-    volatile ULONG *CrcrLow = &Extension->OperationalRegisters->CrCrLow;
-    BOOLEAN Pending;
+    BOOLEAN Stopped;
+    BOOLEAN Removed = FALSE;
+    ULONG Cycle;
+    ULONG Index;
     KIRQL OldIrql;
 
     ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
-    if (!(XHCI_READ_REGISTER_ULONG(CrcrLow) & XHCI_CRCR_CRR))
+    /* Another waiter may be aborting; two overlapping aborts would restart the ring under each other. */
+    KeWaitForSingleObject(&Extension->CommandAbortEvent, Executive, KernelMode, FALSE, NULL);
+    if (CommandContext->Completed || Extension->StoppingOrRemoved || Extension->FatalError)
+    {
+        KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
+        return CommandContext->Completed != FALSE;
+    }
+
+    if (XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbSts) &
+        (XHCI_USBSTS_HCH | XHCI_USBSTS_HSE | XHCI_USBSTS_HCE))
+    {
+        KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
         return FALSE;
+    }
 
     KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
-    XHCI_WRITE_REGISTER_ULONG(CrcrLow, (ULONG)(XHCI_GetCommandRingPointer(Extension) & ~0x3FULL) | XHCI_CRCR_CA);
+    Extension->CommandRingHeld = TRUE;
+    InterlockedExchange(&Extension->CommandRingStopped, FALSE);
+    if (XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->CrCrLow) & XHCI_CRCR_CRR)
+    {
+        /* If the ring stops between the two dword writes, the pointer takes effect, so it must be valid. */
+        Index = XHCI_GetCommandRestartIndex(Extension, &Cycle);
+        XHCI_WriteCommandRingControl(Extension, Index, Cycle | XHCI_CRCR_CA);
+    }
     KeReleaseSpinLock(&Extension->CommandLock, OldIrql);
 
-    if (!XHCI_WaitForRegisterBits(CrcrLow, XHCI_CRCR_CRR, FALSE, XHCI_WAIT_HALT_US))
-        return FALSE;
+    Stopped = XHCI_WaitForCommandRingStop(Extension);
+    if (Stopped)
+        XHCI_WaitForClaimedEvents(Extension);
 
-    XHCI_ServicePendingEvents(Extension, NULL);
-    XHCI_WaitForClaimedEvents(Extension);
+    KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
+    if (Stopped)
+    {
+        Removed = XHCI_CommandContextUnlink(Extension, CommandContext);
+        XHCI_RestartCommandRingLocked(Extension);
+    }
+    Extension->CommandRingHeld = FALSE;
+    KeReleaseSpinLock(&Extension->CommandLock, OldIrql);
+
+    if (Removed)
+        XHCI_DereferenceCommandContext(CommandContext);
+    KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
     XHCI_DrainDeferredTransferCompletions(Extension);
-
-    KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
-    Pending = !IsListEmpty(&Extension->CommandContextList);
-    KeReleaseSpinLock(&Extension->CommandLock, OldIrql);
-    if (Pending)
-        XHCI_RingCommandDoorbell(Extension);
-    return TRUE;
+    return Stopped;
 }
 
 static
@@ -14573,6 +14729,9 @@ XHCI_StartController(PVOID MiniPortExtension,
     }
 
     KeInitializeSpinLock(&Extension->CommandLock);
+    KeInitializeEvent(&Extension->CommandAbortEvent, SynchronizationEvent, TRUE);
+    Extension->CommandRingStopped = FALSE;
+    Extension->CommandRingHeld = FALSE;
     KeInitializeSpinLock(&Extension->EventRingLock);
     Extension->EventRingOwner = 0;
     Extension->EventRingCallbacksMissed = FALSE;
