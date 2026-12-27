@@ -24,6 +24,7 @@ def function(name):
 constants = ''.join(re.findall(r'(?m)^#define XHCI_(?:GET_COMPLETION|COMPLETION|TRB|CRCR|USBSTS|COMMAND)_\w+(?:\(\w+\))? .*\n',
                                (base / 'hardware.h').read_text()))
 constants += ''.join(re.findall(r'(?m)^#define XHCI_COMMAND_\w+ \d+\n', source))
+abort_result = re.search(r'(?s)typedef enum _XHCI_ABORT_RESULT \{.*?\} XHCI_ABORT_RESULT;\n', source)[0]
 stubs = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -88,7 +89,7 @@ typedef struct { volatile ULONG UsbSts, CrCrLow, CrCrHigh; } OPERATIONAL;
 typedef struct { BOOLEAN FatalError; volatile LONG StoppingOrRemoved; OPERATIONAL *OperationalRegisters;
     PXHCI_TRB CommandRing; LARGE_INTEGER CommandRingPhysical; ULONG CommandRingTrbCount, CommandRingCycleState;
     ULONG CommandRingEnqueueIndex; LIST_ENTRY CommandContextList; KSPIN_LOCK CommandLock;
-    KEVENT CommandAbortEvent; volatile LONG CommandRingStopped; BOOLEAN CommandRingHeld;
+    KEVENT CommandAbortEvent; volatile LONG CommandAbortCount, CommandRingStopped; BOOLEAN CommandRingHeld;
     XHCI_COMMAND_CONTEXT FrozenCommand; } XHCI_EXTENSION, *PXHCI_EXTENSION;
 
 static XHCI_EXTENSION extension;
@@ -362,12 +363,50 @@ static void check_command_during_abort(void)
     assert(send(XHCI_TRB_TYPE_ADDRESS_DEV, STUCK, 1) == MP_STATUS_HW_ERROR);
     assert(sent_during_abort && executed_count == 1 && !extension.CommandRingHeld);
 }
+static void check_failure_is_contained(void)
+{
+    static const ULONG types[] = { XHCI_TRB_TYPE_ADDRESS_DEV, XHCI_TRB_TYPE_CONFIG_EP, XHCI_TRB_TYPE_DISABLE_SLOT,
+                                   XHCI_TRB_TYPE_EVAL_CTX };
+
+    /* An abort fails the stuck command alone, even if the controller never reports the abort. */
+    for (int i = 0; i < 8; i++)
+    {
+        setup();
+        hw.hides_events = i & 1;
+        assert(send(types[i / 2], STUCK, 1) == MP_STATUS_ERROR && code == XHCI_COMPLETION_COMMAND_ABORTED);
+        assert(!extension.FatalError && !resets && now_us >= 5000000 && now_us < 5500000);
+    }
+
+    /* A ring that cannot be stopped still needs the reset. */
+    setup();
+    hw.ignores_abort = 1;
+    assert(send(XHCI_TRB_TYPE_CONFIG_EP, STUCK, 1) == MP_STATUS_HW_ERROR && resets == 1);
+    setup();
+    ops.UsbSts = XHCI_USBSTS_HCH;
+    assert(send(XHCI_TRB_TYPE_CONFIG_EP, STUCK, 1) == MP_STATUS_HW_ERROR && resets == 1);
+
+    /* A command behind one that a DISPATCH_LEVEL caller gave up on runs after the abort. */
+    setup();
+    irql = DISPATCH_LEVEL;
+    assert(send(XHCI_TRB_TYPE_STOP_EP, STUCK, 1) == MP_STATUS_HW_ERROR);
+    irql = PASSIVE_LEVEL;
+    assert(send(XHCI_TRB_TYPE_CONFIG_EP, 3000, 2) == MP_STATUS_SUCCESS);
+    assert(executed_count == 2 && executed[1] == 2 && slot.Configured && !resets);
+
+    /* A command that keeps timing out is given up. */
+    setup();
+    irql = DISPATCH_LEVEL;
+    send(XHCI_TRB_TYPE_STOP_EP, STUCK, 1);
+    irql = PASSIVE_LEVEL;
+    assert(send(XHCI_TRB_TYPE_CONFIG_EP, STUCK, 2) == MP_STATUS_ERROR && !resets && now_us < 11000000);
+}
 int main(void)
 {
     alarm(20);
     check_waits();
     check_ring_restart();
     check_command_during_abort();
+    check_failure_is_contained();
     setup();
     return 0;
 }
@@ -377,5 +416,5 @@ functions = ''.join(function(name) for name in names)
 with tempfile.TemporaryDirectory() as work:
     exe = pathlib.Path(work) / 'test'
     subprocess.run([args.cc, '-std=gnu99', '-w', '-Werror=implicit-function-declaration', '-x', 'c', '-', '-o', str(exe)],
-                   input=constants + stubs + functions + service + tests, text=True, check=True)
+                   input=constants + abort_result + stubs + functions + service + tests, text=True, check=True)
     subprocess.run([str(exe)], check=True)
