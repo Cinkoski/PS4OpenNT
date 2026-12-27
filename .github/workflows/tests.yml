@@ -35,15 +35,22 @@ jobs:
       - name: Fetch the pinned LiberNT revision
         run: |
           pin=$(tr -d '\r\n' < integration/libernt/LIBERNT_REVISION)
-          tree=$RUNNER_TEMP/libernt
-          git init --quiet "$tree"
-          git -C "$tree" fetch --quiet --depth 1 https://github.com/LiberNT/LiberNT.git "$pin"
-          git -C "$tree" checkout --quiet --detach FETCH_HEAD
+          source=$RUNNER_TEMP/libernt-source.git
+          git init --quiet --bare "$source"
+          git -C "$source" fetch --quiet --depth 1 https://github.com/LiberNT/LiberNT.git "$pin"
+          # The next step clones this repository, which needs a branch for that.
+          git -C "$source" update-ref refs/heads/pin "$pin"
+          git -C "$source" symbolic-ref HEAD refs/heads/pin
 
+      # Some tests read HAL and NTOS sources that only the residual patch adds.
       - name: Prepare the test view
         run: |
+          ./tools/build-libernt-ps4.sh \
+            --libernt-source "$RUNNER_TEMP/libernt-source.git" \
+            --work-dir "$RUNNER_TEMP/residual-base"
           python3 tools/prepare-ps4-test-view.py \
-            --base-tree "$RUNNER_TEMP/libernt" --output "$RUNNER_TEMP/host-test-view"
+            --base-tree "$RUNNER_TEMP/residual-base/residual/LiberNT" \
+            --output "$RUNNER_TEMP/host-test-view"
 
       - name: Build and run the host tests
         env:
