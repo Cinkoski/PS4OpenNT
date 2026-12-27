@@ -1606,10 +1606,22 @@ SoftGpuDdiResetEngine(
     KeFlushQueuedDpcs();
 
     Status = SoftGpuPlatformResetEngine(Device, ResetEngine);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
         return Status;
 
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+    if (Status == STATUS_NOT_SUPPORTED)
+    {
+        PSOFTGPU_ENGINE Engine = &Device->Engines[SOFTGPU_NODE_3D];
+
+        /* No hardware queue: abort only the packet the software engine is
+         * parked on. dxgkrnl offers the later ones again. */
+        ResetEngine->LastAbortedFenceId =
+            Engine->SubmitRingHead != Engine->SubmitRingTail ?
+                Engine->SubmitRing[Engine->SubmitRingHead %
+                                   SOFTGPU_SUBMIT_RING_SIZE].Fence :
+                Engine->CompletedFence;
+    }
     for (NodeOrdinal = 0; NodeOrdinal < SOFTGPU_ENGINE_COUNT; NodeOrdinal++)
     {
         PSOFTGPU_ENGINE Engine = &Device->Engines[NodeOrdinal];
@@ -1951,7 +1963,9 @@ SoftGpuDdiPreemptCommand(
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)MiniportDeviceContext;
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA NotifyData;
     KIRQL OldIrql;
+    ULONG LastCompletedFence;
     ULONG NodeOrdinal;
     NTSTATUS Status;
 #endif
@@ -1985,10 +1999,11 @@ SoftGpuDdiPreemptCommand(
     KeFlushQueuedDpcs();
 
     Status = SoftGpuPlatformPreemptCommand(Device, PreemptCommand);
-    if (!NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
         return Status;
 
     KeAcquireSpinLock(&Device->FenceLock, &OldIrql);
+    LastCompletedFence = Device->Engines[SOFTGPU_NODE_3D].CompletedFence;
     for (NodeOrdinal = 0; NodeOrdinal < SOFTGPU_ENGINE_COUNT; NodeOrdinal++)
     {
         PSOFTGPU_ENGINE Engine = &Device->Engines[NodeOrdinal];
@@ -1996,9 +2011,33 @@ SoftGpuDdiPreemptCommand(
         Engine->SubmitRingHead = Engine->SubmitRingTail;
         Engine->CurrentFence = Engine->CompletedFence;
         Engine->EngineActive = 0;
+        if (Status == STATUS_NOT_SUPPORTED)
+            Engine->NotifiedFence = Engine->CompletedFence;
     }
     Device->Resetting = 0;
     KeReleaseSpinLock(&Device->FenceLock, OldIrql);
+
+    /*
+     * The platform runs without a hardware queue, for example because its
+     * firmware is missing. The software ring is empty now, so report the
+     * preemption here; dxgkrnl replays every packet after LastCompletedFence.
+     */
+    if (Status == STATUS_NOT_SUPPORTED &&
+        Device->DxgkInterface.DxgkCbNotifyInterrupt != NULL)
+    {
+        RtlZeroMemory(&NotifyData, sizeof(NotifyData));
+        NotifyData.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
+        NotifyData.DmaPreempted.PreemptionFenceId =
+            PreemptCommand->PreemptionFenceId;
+        NotifyData.DmaPreempted.LastCompletedFenceId = LastCompletedFence;
+        NotifyData.DmaPreempted.NodeOrdinal = SOFTGPU_NODE_3D;
+        NotifyData.DmaPreempted.EngineOrdinal = 0;
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        Device->DxgkInterface.DxgkCbNotifyInterrupt(
+            Device->DxgkInterface.DeviceHandle,
+            &NotifyData);
+        KeLowerIrql(OldIrql);
+    }
     if (Device->DxgkInterface.DxgkCbQueueDpc != NULL)
         Device->DxgkInterface.DxgkCbQueueDpc(
             Device->DxgkInterface.DeviceHandle);

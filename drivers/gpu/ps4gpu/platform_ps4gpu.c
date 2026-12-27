@@ -8480,6 +8480,15 @@ SoftGpuPlatformSubmitCommandVirtual(
 #endif
 
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
+/* Without SDMA firmware, or after a startup quarantine, every packet runs on
+ * the software ring in ps4softgpu, which then owns preemption and reset. */
+static BOOLEAN
+Ps4GpuSoftwareQueueOnly(
+    _In_ const PS4GPU_CONTEXT *Context)
+{
+    return !Context->WddmDma.Initialized || Context->StartupDmaQuarantined;
+}
+
 NTSTATUS
 SoftGpuPlatformPreemptCommand(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -8492,6 +8501,8 @@ SoftGpuPlatformPreemptCommand(
         return STATUS_INVALID_PARAMETER;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+    if (Ps4GpuSoftwareQueueOnly(Context))
+        return STATUS_NOT_SUPPORTED;
     return Ps4WddmDmaPreemptCommand(&Context->WddmDma, Device, PreemptCommand);
 }
 
@@ -8531,6 +8542,7 @@ SoftGpuPlatformQueryEngineStatus(
         return STATUS_DEVICE_NOT_READY;
     QueryEngineStatus->EngineStatus.Value = 0;
     QueryEngineStatus->EngineStatus.Responsive =
+        Ps4GpuSoftwareQueueOnly(Context) ||
         Ps4WddmDmaEngineResponsive(&Context->WddmDma) ? 1U : 0U;
     return STATUS_SUCCESS;
 }
@@ -8547,6 +8559,8 @@ SoftGpuPlatformResetEngine(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (Context == NULL)
         return STATUS_DEVICE_NOT_READY;
+    if (Ps4GpuSoftwareQueueOnly(Context))
+        return STATUS_NOT_SUPPORTED;
     return Ps4WddmDmaResetEngine(&Context->WddmDma, Device, ResetEngine);
 }
 #endif
