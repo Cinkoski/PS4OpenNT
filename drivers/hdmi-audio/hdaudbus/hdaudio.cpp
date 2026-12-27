@@ -822,7 +822,9 @@ HDA_RegisterNotificationEvent(
 	}
 
 	BOOL registered = FALSE;
+	KIRQL oldIrql;
 
+	KeAcquireSpinLock(&devData->FdoContext->NotificationEventLock, &oldIrql);
 	for (int i = 0; i < MAX_NOTIF_EVENTS; i++) {
 		if (stream->registeredEvents[i])
 			continue;
@@ -830,6 +832,7 @@ HDA_RegisterNotificationEvent(
 		registered = true;
 		break;
 	}
+	KeReleaseSpinLock(&devData->FdoContext->NotificationEventLock, oldIrql);
 
 	return registered ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
@@ -852,7 +855,9 @@ HDA_UnregisterNotificationEvent(
 	}
 
 	BOOL registered = FALSE;
+	KIRQL oldIrql;
 
+	KeAcquireSpinLock(&devData->FdoContext->NotificationEventLock, &oldIrql);
 	for (int i = 0; i < MAX_NOTIF_EVENTS; i++) {
 		if (stream->registeredEvents[i] != NotificationEvent)
 			continue;
@@ -860,6 +865,7 @@ HDA_UnregisterNotificationEvent(
 		registered = true;
 		break;
 	}
+	KeReleaseSpinLock(&devData->FdoContext->NotificationEventLock, oldIrql);
 
 	return registered ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }

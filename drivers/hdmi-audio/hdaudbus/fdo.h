@@ -200,6 +200,9 @@ typedef struct _FDO_CONTEXT
 
     PHDAC_STREAM streams;
     WDFWORKITEM StreamDiagWorkItem;
+    /* Guards registeredEvents of all streams. The interrupt lock cannot do
+     * that: KeSetEvent must not be called at DIRQL. */
+    KSPIN_LOCK NotificationEventLock;
     struct _PDO_DEVICE_DATA* codecs[HDA_MAX_CODECS];
 
     PADSP_INTERRUPT_CALLBACK dspInterruptCallback;
