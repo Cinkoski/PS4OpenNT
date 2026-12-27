@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// UNIT-MODULES: con.c
+// UNIT-MODULES: console.c
 /*
- * test_con.c - UART console (con.c): Simple Text Output bytes, Simple Text
+ * test_con.c - UART console (console.c): Simple Text Output bytes, Simple Text
  * Input key decoding, WaitForKey, the console/SerialIo handles and Serial I/O.
  */
 #include "shim.h"

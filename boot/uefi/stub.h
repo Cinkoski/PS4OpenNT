@@ -212,7 +212,7 @@ static inline UINT16 dp_len(const EFI_DEVICE_PATH *n) { return (UINT16)(n->Lengt
 static inline int dp_is_end(const EFI_DEVICE_PATH *n) { return n->Type == DP_END && n->SubType == DP_END_ENTIRE; }
 static inline EFI_DEVICE_PATH *dp_next(const EFI_DEVICE_PATH *n) { return (EFI_DEVICE_PATH *)((UINT8 *)n + dp_len(n)); }
 
-/* ---- con.c ---- */
+/* ---- console.c ---- */
 extern EFI_SIMPLE_TEXT_INPUT_PROTOCOL g_conin;
 extern EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL g_conout;
 extern EFI_HANDLE g_con_handle;

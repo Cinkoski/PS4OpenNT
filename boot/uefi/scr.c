@@ -8,7 +8,7 @@
  * ring buffer and replayed. A fault paints the exception report white on red,
  * even after ExitBootServices(), and the machine then halts.
  *
- * The terminal understands what kprintf and con.c send: \r \n \b \t, UTF-8
+ * The terminal understands what kprintf and console.c send: \r \n \b \t, UTF-8
  * (shown as ASCII look-alikes) and the CSI sequences m (colors), H/f (cursor),
  * J and K. Glyphs are font8x8 scaled by an integer factor (2 at 1080p, 4 at
  * 2160p) in 8x10 cells, inside a margin for TV overscan. The framebuffer is
