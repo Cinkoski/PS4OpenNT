@@ -12,6 +12,7 @@
 #include "ps4_gcn_shaders.h"
 #include "ps4_gfx7_msaa_probe_address.h"
 #include "ps4_gfx7_advanced_probe_shaders.h"
+#include "ps4_gfx7_geometry_gs_probe.h"
 #include "ps4_vs_srv_probe_shaders.h"
 #include "ps4_vs_so_dxbc_probe.h"
 #include "ps4_log.h"
@@ -7922,8 +7923,8 @@ Ps4Gfx3dBuildWddmCmdIb(
     }
     if ((PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
          !Ps4WddmGeometryGsQualified(Cmd, Gfx3d->PointGsProbeBo.Size != 0,
-                                     Gfx3d->GeometryGsProbePassed)) ||
-        (Ps4WddmDrawUsesGsTable(Cmd) && !Gfx3d->GeometryGsProbePassed) ||
+                                     Gfx3d->GeometryGsProbePassed || Addrs->ProbeGeometryGs)) ||
+        (Ps4WddmDrawUsesGsTable(Cmd) && !Gfx3d->GeometryGsProbePassed && !Addrs->ProbeGeometryGs) ||
         (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && Gfx3d->CompiledTessProbeBo.Size == 0))
         return STATUS_NOT_SUPPORTED;
 
@@ -10165,6 +10166,308 @@ FreeUnsubmitted:
 Done:
     InterlockedExchange(&Gfx3d->WddmNeedsClearState, 1);
     KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    return Status;
+}
+
+/* Command state is too large for the kernel stack. */
+typedef struct _PS4_GS_PROBE_WORK
+{
+    PS4_WDDM_3D_CMD Cmd;
+    PS4_WDDM_3D_ADDRS Addrs;
+    PS4_WDDM_3D_MRT Mrt;
+} PS4_GS_PROBE_WORK;
+
+#define PS4_GS_PROBE_TAG        '3G4P'
+#define PS4_GS_PROBE_CODE_BYTES 4096UL
+#define PS4_GS_PROBE_SLOT_BYTES 16384UL
+
+/* Offsets of the parts after the rings in the probe allocation. */
+typedef struct _PS4_GS_PROBE_LAYOUT
+{
+    ULONG Code, Data, Targets, Slots, Bytes;
+} PS4_GS_PROBE_LAYOUT;
+
+static BOOLEAN
+Ps4GsProbeLayout(PS4_GS_PROBE_LAYOUT *Layout)
+{
+    ULONG i, EsBytes, GsBytes, RingBytes, MaxRing = 0UL;
+
+    for (i = 0; i < RTL_NUMBER_OF(Ps4GsProbeCases); ++i)
+    {
+        if (!Ps4WddmGeometryGsRingSizes(Ps4GsProbeShaders[Ps4GsProbeCases[i].Shader].InputVertices,
+                                        PS4_GS_PROBE_ES_ITEM_DWORDS, PS4_GS_PROBE_VERTEX_DWORDS,
+                                        PS4_GS_PROBE_MAX_VERTICES, &EsBytes, &GsBytes, &RingBytes))
+            return FALSE;
+        if (RingBytes > MaxRing)
+            MaxRing = RingBytes;
+    }
+    for (i = 0; i < RTL_NUMBER_OF(Ps4GsProbeShaders); ++i)
+        if (Ps4GsProbeShaders[i].Bytes > PS4_GS_PROBE_CODE_BYTES)
+            return FALSE;
+    Layout->Code = (MaxRing + 4095UL) & ~4095UL;
+    Layout->Data = Layout->Code + RTL_NUMBER_OF(Ps4GsProbeShaders) * PS4_GS_PROBE_CODE_BYTES;
+    Layout->Targets = Layout->Data + 4096UL;
+    Layout->Slots = Layout->Targets + 2UL * PS4_GS_PROBE_TARGET_BYTES;
+    Layout->Bytes = Layout->Slots + RTL_NUMBER_OF(Ps4GsProbeCases) * PS4_GS_PROBE_SLOT_BYTES;
+    return TRUE;
+}
+
+static VOID
+Ps4GsProbeStage(PS4_3D_SHADER_BINDING *Binding, ULONG Shader, ULONGLONG CodeMc, PULONGLONG Address)
+{
+    *Address = CodeMc + Shader * PS4_GS_PROBE_CODE_BYTES;
+    Binding->CodeAddress = *Address;
+    Binding->CodeSizeBytes = Ps4GsProbeShaders[Shader].Bytes;
+    Binding->PgmRsrc1 = Ps4GsProbeShaders[Shader].Rsrc1;
+    Binding->PgmRsrc2 = Ps4GsProbeShaders[Shader].Rsrc2;
+}
+
+/* Fills the same record and addresses that a translated WDDM draw would carry. */
+static BOOLEAN
+Ps4GsProbeRecord(const PS4_GS_PROBE_CASE *Case, const PS4_GS_PROBE_LAYOUT *Layout,
+                 ULONGLONG Mc, PS4_GS_PROBE_WORK *Work)
+{
+    PS4_WDDM_3D_CMD *Cmd = &Work->Cmd;
+    PS4_WDDM_3D_ADDRS *Addrs = &Work->Addrs;
+    const PS4_GS_PROBE_SHADER *Shader = &Ps4GsProbeShaders[Case->Shader];
+    const ULONGLONG CodeMc = Mc + Layout->Code, DataMc = Mc + Layout->Data;
+    const ULONGLONG TargetMc = Mc + Layout->Targets;
+    ULONG i, EsBytes, GsBytes, RingBytes;
+
+    if (!Ps4WddmGeometryGsRingSizes(Shader->InputVertices, PS4_GS_PROBE_ES_ITEM_DWORDS,
+                                    PS4_GS_PROBE_VERTEX_DWORDS, PS4_GS_PROBE_MAX_VERTICES,
+                                    &EsBytes, &GsBytes, &RingBytes))
+        return FALSE;
+    RtlZeroMemory(Work, sizeof(*Work));
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Size = sizeof(*Cmd);
+    Cmd->Version = Case->Mrt ? PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
+                             : PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS;
+    if (PS4_3D_TOPO_IS_ADJACENCY(Case->Topology))
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_ADJACENCY;
+    Cmd->Op = PS4_3D_OP_DRAW;
+    Cmd->Topology = Case->Topology;
+    Cmd->VertexOrIndexCount = Case->VertexCount;
+    Cmd->InstanceCount = 1UL;
+    Cmd->CullMode = PS4_3D_CULL_NONE;
+    Cmd->RtvFormat = PS4_3D_FMT_R32G32B32A32_FLOAT;
+    Cmd->RtvWidth = PS4_GS_PROBE_WIDTH;
+    Cmd->RtvHeight = PS4_GS_PROBE_HEIGHT;
+    Cmd->RtvPitchBytes = PS4_GS_PROBE_PITCH_BYTES;
+    Cmd->ViewportWidth = (float)PS4_GS_PROBE_WIDTH;
+    Cmd->ViewportHeight = (float)PS4_GS_PROBE_HEIGHT;
+    Cmd->ViewportMaxDepth = 1.0f;
+    Cmd->ColorWriteMask = 0xFUL;
+    Cmd->RtvAddress = Addrs->Rtv = TargetMc;
+
+    Ps4GsProbeStage(&Cmd->Vs, PS4_GS_PROBE_ES, CodeMc, &Addrs->VsCode);
+    Ps4GsProbeStage(&Cmd->Ps, Case->Mrt ? PS4_GS_PROBE_PS_MRT : PS4_GS_PROBE_PS, CodeMc, &Addrs->PsCode);
+    Ps4GsProbeStage(&Cmd->PointGs.Gs, Case->Shader, CodeMc, &Addrs->GsCode);
+    Ps4GsProbeStage(&Cmd->PointGs.GsCopyVs, PS4_GS_PROBE_COPY_VS, CodeMc, &Addrs->GsCopyVsCode);
+    Cmd->Vs.ParamCount = Cmd->Ps.ParamCount = 2UL;
+    Cmd->Ps.PsInputEna = PS4_GS_PROBE_PS_INPUT_ENA;
+    Cmd->Ps.PsInputCntl[1] = 1UL;
+    Cmd->PointGs.RingAddress = Addrs->PointGsRing = Mc;
+    Cmd->PointGs.RingBytes = RingBytes;
+    Cmd->PointGs.EsItemDwords = PS4_GS_PROBE_ES_ITEM_DWORDS;
+    Cmd->PointGs.GsVertexDwords = PS4_GS_PROBE_VERTEX_DWORDS;
+    Cmd->PointGs.MaxVertices = PS4_GS_PROBE_MAX_VERTICES;
+    Cmd->PointGs.OutputPrimitive = Shader->OutputPrimitive;
+    Cmd->PointGs.InputVertices = Shader->InputVertices;
+    Cmd->PointGs.Instances = Shader->Instances;
+
+    if (Shader->UsesTable)
+    {
+        PS4_3D_SRV_BINDING *Texture = &Cmd->PsSrvs[PS4_GS_PROBE_TEXTURE_SLOT];
+        PS4_3D_SRV_BINDING *Raw = &Cmd->PsSrvs[PS4_GS_PROBE_RAW_SLOT];
+
+        RtlFillMemory(&Cmd->GsBindings, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved),
+                      PS4_3D_GS_BINDING_UNUSED);
+        Cmd->GsBindings.Cbs[0] = PS4_GS_PROBE_VS_CB_SLOT;
+        Cmd->GsBindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_GS_PROBE_PS_CB_SLOT;
+        Cmd->GsBindings.Samplers[0] = PS4_3D_MAX_PS_SAMPLERS + PS4_GS_PROBE_PS_SAMPLER;
+        Cmd->GsBindings.Srvs[0] = PS4_GS_PROBE_TEXTURE_SLOT;
+        Cmd->GsBindings.Srvs[1] = PS4_GS_PROBE_RAW_SLOT;
+        Cmd->VsCbs[PS4_GS_PROBE_VS_CB_SLOT].Address = Addrs->VsCbs[PS4_GS_PROBE_VS_CB_SLOT] =
+            DataMc + PS4_GS_PROBE_CB0_OFFSET;
+        Cmd->VsCbs[PS4_GS_PROBE_VS_CB_SLOT].ByteSize = 16UL;
+        Cmd->PsCbs[PS4_GS_PROBE_PS_CB_SLOT].Address = Addrs->PsCbs[PS4_GS_PROBE_PS_CB_SLOT] =
+            DataMc + PS4_GS_PROBE_CB13_OFFSET;
+        Cmd->PsCbs[PS4_GS_PROBE_PS_CB_SLOT].ByteSize = 32UL;
+        Texture->Address = Addrs->PsSrvs[PS4_GS_PROBE_TEXTURE_SLOT] = DataMc + PS4_GS_PROBE_TEXTURE_OFFSET;
+        Texture->Format = PS4_3D_FMT_R32G32B32A32_FLOAT;
+        Texture->Width = 2UL;
+        Texture->Height = Texture->DepthOrArray = Texture->MipLevels = 1UL;
+        Texture->PitchBytes = 256UL;
+        Texture->ByteSize = 256UL;
+        Texture->Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D);
+        Raw->Address = Addrs->PsSrvs[PS4_GS_PROBE_RAW_SLOT] = DataMc + PS4_GS_PROBE_RAW_OFFSET;
+        Raw->Format = PS4_3D_FMT_R32_UINT;
+        Raw->Width = 8UL;
+        Raw->Height = Raw->DepthOrArray = Raw->MipLevels = 1UL;
+        Raw->PitchBytes = Raw->ByteSize = 32UL;
+        Raw->Flags = PS4_3D_SRV_FLAG_BUFFER;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        Cmd->PsSamplers[i].AddressU = Cmd->PsSamplers[i].AddressV =
+            Cmd->PsSamplers[i].AddressW = PS4_3D_ADDR_CLAMP;
+        Cmd->PsSamplers[i].ComparisonFunc = PS4_3D_CMP_NEVER;
+        Cmd->VsSamplers[i] = Cmd->PsSamplers[i];
+    }
+    if (Case->Mrt)
+    {
+        PS4_3D_MRT_DRAW *Mrt = Ps4WddmMrtMutable(Cmd);
+
+        Mrt->ExportMask = Work->Mrt.ExportMask = 3UL;
+        Mrt->Rtvs[0].Address = Work->Mrt.Rtvs[0].Address = TargetMc + PS4_GS_PROBE_TARGET_BYTES;
+        Mrt->Rtvs[0].Format = Work->Mrt.Rtvs[0].Format = PS4_3D_FMT_R32G32B32A32_FLOAT;
+        Mrt->Rtvs[0].Width = Work->Mrt.Rtvs[0].Width = PS4_GS_PROBE_WIDTH;
+        Mrt->Rtvs[0].Height = Work->Mrt.Rtvs[0].Height = PS4_GS_PROBE_HEIGHT;
+        Mrt->Rtvs[0].PitchBytes = Work->Mrt.Rtvs[0].PitchBytes = PS4_GS_PROBE_PITCH_BYTES;
+        Mrt->Rtvs[0].ColorWriteMask = Work->Mrt.Rtvs[0].ColorWriteMask = 0xFUL;
+        Addrs->Mrt = &Work->Mrt;
+    }
+    Addrs->ProbeGeometryGs = TRUE;
+    return Ps4WddmValidPointGsDraw(Cmd);
+}
+
+NTSTATUS
+Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d)
+{
+    const ULONGLONG Limit = 1ULL << 40;
+    PS4_GS_PROBE_LAYOUT Layout;
+    PS4_GS_PROBE_WORK *Work;
+    PPS4_GPU_ALLOC Bo;
+    PS4_IB_BUILDER Ib;
+    ULONG i, k, Target, FirstBad, Errors, Dwords;
+    ULONGLONG Mc, IbMc, Fence;
+    PUCHAR Cpu;
+    PULONG Pixels;
+    BOOLEAN Unsubmitted = FALSE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    if (!Gfx3d || !Gfx3d->Initialized || !Gfx3d->Gmc || !Gfx3d->Gfx ||
+        Gfx3d->Gmc->PciDeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH ||
+        Gfx3d->Gfx->Config.NumShaderEngines != 2UL)
+        return STATUS_NOT_SUPPORTED;
+    Gfx3d->GeometryGsProbePassed = FALSE;
+    if (!Ps4GsProbeLayout(&Layout))
+        return STATUS_INVALID_PARAMETER;
+    Work = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*Work), PS4_GS_PROBE_TAG);
+    if (!Work)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
+    Bo = &Gfx3d->GeometryGsProbeBo;
+    if (Gfx3d->AdvancedProbePending || !Gfx3d->PointGsProbeBo.Size || Bo->Size)
+    {
+        Status = STATUS_INVALID_DEVICE_STATE;
+        goto Done;
+    }
+    Status = Ps4Gmc7VramAlloc(Gfx3d->Gmc, Layout.Bytes, 4096UL, TRUE, Bo);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+    Unsubmitted = TRUE;
+    Cpu = Bo->CpuVa;
+    Mc = Bo->GpuMcAddr;
+    if (!Cpu || !Mc || (Mc & 4095ULL) || Bo->Size < Layout.Bytes ||
+        Bo->Size > Limit || Mc > Limit - Bo->Size)
+    {
+        Status = STATUS_INVALID_ADDRESS;
+        goto Done;
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(Ps4GsProbeShaders); ++i)
+        RtlCopyMemory(Cpu + Layout.Code + i * PS4_GS_PROBE_CODE_BYTES,
+                      Ps4GsProbeShaders[i].Code, Ps4GsProbeShaders[i].Bytes);
+    for (i = 0; i < PS4_GS_PROBE_DATA_BYTES; i += sizeof(ULONG))
+        *(PULONG)(Cpu + Layout.Data + i) = Ps4GsProbeData(i);
+    Pixels = (PULONG)(Cpu + Layout.Targets);
+
+    for (i = 0; i < RTL_NUMBER_OF(Ps4GsProbeCases); ++i)
+    {
+        const PS4_GS_PROBE_CASE *Case = &Ps4GsProbeCases[i];
+        const ULONG Slot = Layout.Slots + i * PS4_GS_PROBE_SLOT_BYTES;
+
+        for (k = 0; k < 2UL * PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG); ++k)
+            Pixels[k] = PS4_GS_PROBE_GUARD;
+        if (!Ps4GsProbeRecord(Case, &Layout, Mc, Work))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Done;
+        }
+        InterlockedExchange(&Gfx3d->WddmNeedsClearState, 1);
+        Status = Ps4Gfx3dBuildWddmCmdIb(Gfx3d, &Work->Cmd, &Work->Addrs, TRUE, Cpu + Slot, Mc + Slot,
+                                       PS4_GS_PROBE_SLOT_BYTES, &IbMc, &Dwords);
+        if (!NT_SUCCESS(Status))
+            goto Done;
+        if (IbMc != Mc + Slot + PS4_WDDM_3D_SLOT_IB_OFF || !Dwords)
+        {
+            Status = STATUS_INVALID_DEVICE_STATE;
+            goto Done;
+        }
+        Ps4IbInit(&Ib, (PULONG)(Cpu + Slot + PS4_WDDM_3D_SLOT_IB_OFF),
+                  (PS4_GS_PROBE_SLOT_BYTES - PS4_WDDM_3D_SLOT_IB_OFF) / sizeof(ULONG));
+        Ib.Pos = Dwords;
+        if (!Ps4Gfx7FinishAdvancedProbeIb(&Ib))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            goto Done;
+        }
+
+        Fence = 0ULL;
+        Gfx3d->AdvancedProbePending = TRUE;
+        KeMemoryBarrier();
+        Ps4Gmc7FlushHdp(Gfx3d->Gmc);
+        Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: geometry GS case=%lu topology=%lu submit dwords=%lu\n",
+                  i, (ULONG)Case->Topology, Ib.Pos);
+        Status = Ps4Gfx7SubmitIb(Gfx3d->Gfx, FALSE, IbMc, Ib.Pos, 0UL, &Fence);
+        if (Status != STATUS_SUCCESS)
+        {
+            /* The blocking submit commits the IB only on success. */
+            Gfx3d->AdvancedProbePending = FALSE;
+            goto Done;
+        }
+        Unsubmitted = FALSE;
+        if (!Fence)
+        {
+            Status = STATUS_INVALID_DEVICE_STATE;
+            goto Done;
+        }
+        Status = Ps4Gfx7WaitFence(Gfx3d->Gfx, FALSE, Fence, PS4_GFX3D_FENCE_TIMEOUT_MS);
+        if (Status != STATUS_SUCCESS)
+            goto Done;
+        Gfx3d->AdvancedProbePending = FALSE;
+        Ps4Gmc7FlushHdp(Gfx3d->Gmc);
+        KeMemoryBarrier();
+        for (Target = 0; Target < 2UL; ++Target)
+        {
+            const volatile ULONG *Color = Pixels + Target * PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG);
+
+            Errors = Ps4GsProbeCheckTarget(Case, Target, Color, &FirstBad);
+            Ps4GpuLog(Ps4GpuLogProbe,
+                      "ps4gpu: geometry GS case=%lu topology=%lu target=%lu errors=%lu first=%lu "
+                      "actual=%08lx %08lx %08lx %08lx\n",
+                      i, (ULONG)Case->Topology, Target, Errors, FirstBad,
+                      Color[FirstBad & ~3UL], Color[(FirstBad & ~3UL) + 1UL],
+                      Color[(FirstBad & ~3UL) + 2UL], Color[(FirstBad & ~3UL) + 3UL]);
+            if (Errors)
+                Status = STATUS_DATA_ERROR;
+        }
+        if (Status != STATUS_SUCCESS)
+            goto Done;
+    }
+    Gfx3d->GeometryGsProbePassed = TRUE;
+
+Done:
+    /* Once submitted, the ring registers may keep referencing the allocation. */
+    if (Unsubmitted)
+        Ps4Gmc7VramFree(Gfx3d->Gmc, Bo);
+    InterlockedExchange(&Gfx3d->WddmNeedsClearState, 1);
+    KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    ExFreePoolWithTag(Work, PS4_GS_PROBE_TAG);
     return Status;
 }
 

@@ -2974,6 +2974,12 @@ SoftGpuPlatformQueryStart(
                 {
                     HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d, FALSE);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled point GS probe status=0x%08lx\n", (ULONG)HwStatus);
+                    if (HwStatus == STATUS_SUCCESS &&
+                        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxGeometryGsProbe"))
+                    {
+                        HwStatus = Ps4Gfx3dProbeGeometryGs(&Context->Hw.Gfx3d);
+                        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled geometry GS probe status=0x%08lx\n", (ULONG)HwStatus);
+                    }
                 }
                 if (!Context->Hw.Gfx3d.AdvancedProbePending &&
                     Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxCompiledTessTriProbe"))
