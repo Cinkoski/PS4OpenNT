@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run the tests that need neither a PS4 nor LiberNT boot files.
+# The QEMU matrix needs the boot files and stays manual; see docs/testing/.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  host:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out PS4OpenNT
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake glslang-tools lld llvm ninja-build
+
+      - name: Fetch the pinned LiberNT revision
+        run: |
+          pin=$(tr -d '\r\n' < integration/libernt/LIBERNT_REVISION)
+          tree=$RUNNER_TEMP/libernt
+          git init --quiet "$tree"
+          git -C "$tree" fetch --quiet --depth 1 https://github.com/LiberNT/LiberNT.git "$pin"
+          git -C "$tree" checkout --quiet --detach FETCH_HEAD
+
+      - name: Prepare the test view
+        run: |
+          python3 tools/prepare-ps4-test-view.py \
+            --base-tree "$RUNNER_TEMP/libernt" --output "$RUNNER_TEMP/host-test-view"
+
+      - name: Build and run the host tests
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+          CTEST_PARALLEL_LEVEL: 4
+        run: ./tools/test-libernt-ps4-host.sh "$RUNNER_TEMP/host-test-view"
+
+  stub:
+    name: UEFI stub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out PS4OpenNT
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc clang libclang-rt-18-dev lld llvm
+
+      - name: Build the stub and the harness
+        run: make -C boot/uefi -j"$(nproc)" stub harness
+
+      - name: Check the stub sources with gcc
+        run: make -C boot/uefi check-gcc
+
+      # Tests that need LiberNT boot files report themselves as skipped.
+      - name: Run the unit tests (ASan and UBSan)
+        if: ${{ !cancelled() }}
+        run: make -C boot/uefi unit
+
+  tools:
+    name: LAN and deploy tool tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out PS4OpenNT
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Found by name, because the deploy tools do not share a directory with
+      # the probes in every revision. A missing file fails the job.
+      - name: Run the Python tests
+        run: |
+          status=0
+          for name in test-deploy-system.py test-deploy-live-system.py \
+              vidmm-animation-probe-test.py vidmm-run-test.py \
+              check-vidmm-sdma-ram-test.py; do
+            path=$(git ls-files "*/$name")
+            if [ ! -f "$path" ]; then
+              echo "::error title=Python tests::$name not found"
+              status=1
+              continue
+            fi
+            echo "::group::$path"
+            (cd "${path%/*}" && python3 -m unittest -v "$name") || status=1
+            echo '::endgroup::'
+          done
+          exit "$status"
