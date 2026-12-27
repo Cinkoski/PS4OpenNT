@@ -151,7 +151,7 @@ sectors=$((part_mb * 2048))
 echo "usbimg: formatting ${part_mb} MiB NTFS partition (${FREE_MB} MiB free, start sector $PART2_START)..."
 "$NTFSIMG" --format "$ntfspart" "$sectors" "$PART2_START" 8 LiberNT
 echo "usbimg: populating NTFS filesystem..."
-"$NTFSIMG" --addfiles "$ntfspart" "$ntfslist"
+"$NTFSIMG" --short-names --addfiles "$ntfspart" "$ntfslist"
 echo "usbimg: applying Windows security descriptors..."
 "$NTFSIMG" --apply-security "$ntfspart" "$SECURITY"
 "$NTFSIMG" --check "$ntfspart"
