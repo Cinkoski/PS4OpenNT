@@ -73,22 +73,114 @@ SdBusRefreshCardInterrupt(
 }
 
 /**
- * @brief Increment the SD bus interface reference count.
- *
- * @param[in] Context  Pointer to the SDBUS_INTERFACE_CONTEXT for this interface instance.
+ * @brief Record a callback as running. The FDO Lock must be held, so that an
+ *        unregistration either prevents the callback or sees and awaits it.
  */
 VOID
-NTAPI
-SdBusInterfaceReference(
-    _In_ PVOID Context)
+SdBusBeginCallbackLocked(
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext,
+    _Out_ PSDBUS_ACTIVE_CALLBACK Callback)
 {
-    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
-
-    InterfaceContext = (PSDBUS_INTERFACE_CONTEXT)Context;
-    (VOID)SdBusReferenceInterfaceContext(InterfaceContext);
+    Callback->InterfaceContext = InterfaceContext;
+    Callback->Thread = PsGetCurrentThread();
+    KeClearEvent(&InterfaceContext->CallbacksIdle);
+    InsertTailList(&InterfaceContext->ActiveCallbacks, &Callback->ListEntry);
 }
 
-BOOLEAN
+/**
+ * @brief Free an interface context that has no references and no callbacks.
+ */
+static VOID
+SdBusFreeInterfaceContext(
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext)
+{
+    PDEVICE_OBJECT TargetObject = InterfaceContext->TargetObject;
+    PDEVICE_OBJECT PdoDeviceObject = InterfaceContext->PdoDeviceObject;
+    PDEVICE_OBJECT FdoDeviceObject = InterfaceContext->FdoDeviceObject;
+
+    ExFreePoolWithTag(InterfaceContext, TAG_SDBUS);
+    if (TargetObject != NULL)
+    {
+        ObDereferenceObject(TargetObject);
+    }
+    ObDereferenceObject(PdoDeviceObject);
+    ObDereferenceObject(FdoDeviceObject);
+}
+
+VOID
+SdBusEndCallback(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ PSDBUS_ACTIVE_CALLBACK Callback)
+{
+    PSDBUS_INTERFACE_CONTEXT InterfaceContext = Callback->InterfaceContext;
+    BOOLEAN FreeContext = FALSE;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
+    RemoveEntryList(&Callback->ListEntry);
+    if (IsListEmpty(&InterfaceContext->ActiveCallbacks))
+    {
+        FreeContext = InterfaceContext->FreeWhenIdle;
+        KeSetEvent(&InterfaceContext->CallbacksIdle, IO_NO_INCREMENT, FALSE);
+    }
+    KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+
+    if (FreeContext)
+    {
+        SdBusFreeInterfaceContext(InterfaceContext);
+    }
+}
+
+/**
+ * @brief Wait until no callback of this interface is running.
+ *
+ * The caller must already have unregistered the callback. A callback cannot
+ * wait for itself and DISPATCH_LEVEL callers cannot wait at all; both get FALSE.
+ *
+ * @return TRUE if no callback is running any more.
+ */
+static BOOLEAN
+SdBusWaitForCallbacks(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext)
+{
+    PLIST_ENTRY Entry;
+    BOOLEAN Idle;
+    BOOLEAN CanWait = KeGetCurrentIrql() <= APC_LEVEL;
+    KIRQL OldIrql;
+
+    for (;;)
+    {
+        KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
+        Idle = IsListEmpty(&InterfaceContext->ActiveCallbacks);
+        for (Entry = InterfaceContext->ActiveCallbacks.Flink;
+             Entry != &InterfaceContext->ActiveCallbacks;
+             Entry = Entry->Flink)
+        {
+            if (CONTAINING_RECORD(Entry, SDBUS_ACTIVE_CALLBACK,
+                                  ListEntry)->Thread == PsGetCurrentThread())
+            {
+                CanWait = FALSE;
+            }
+        }
+        KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+
+        /* Taking the lock again after the wait also ensures that
+         * SdBusEndCallback no longer touches the context. */
+        if (Idle || !CanWait)
+        {
+            return Idle;
+        }
+
+        KeWaitForSingleObject(&InterfaceContext->CallbacksIdle,
+                              Executive,
+                              KernelMode,
+                              FALSE,
+                              NULL);
+    }
+}
+
+static BOOLEAN
 SdBusReferenceInterfaceContext(
     _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext)
 {
@@ -126,9 +218,26 @@ SdBusReferenceInterfaceContext(
 }
 
 /**
+ * @brief Increment the SD bus interface reference count.
+ *
+ * @param[in] Context  Pointer to the SDBUS_INTERFACE_CONTEXT for this interface instance.
+ */
+VOID
+NTAPI
+SdBusInterfaceReference(
+    _In_ PVOID Context)
+{
+    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
+
+    InterfaceContext = (PSDBUS_INTERFACE_CONTEXT)Context;
+    (VOID)SdBusReferenceInterfaceContext(InterfaceContext);
+}
+
+/**
  * @brief Decrement the SD bus interface reference count.
  *
- * Frees the interface context allocation when the last reference is released.
+ * Frees the interface context allocation when the last reference is released,
+ * after waiting for card interrupt callbacks that are still running.
  *
  * @param[in] Context  Pointer to the SDBUS_INTERFACE_CONTEXT for this interface instance.
  */
@@ -140,9 +249,6 @@ SdBusInterfaceDereference(
     PSDBUS_INTERFACE_CONTEXT InterfaceContext;
     PPDO_EXTENSION PdoExtension;
     PFDO_EXTENSION FdoExtension;
-    PDEVICE_OBJECT TargetObject;
-    PDEVICE_OBJECT PdoDeviceObject;
-    PDEVICE_OBJECT FdoDeviceObject;
     LONG NewCount;
     KIRQL OldIrql;
 
@@ -153,17 +259,10 @@ SdBusInterfaceDereference(
     }
 
     PdoExtension = InterfaceContext->PdoExtension;
-    PdoDeviceObject = InterfaceContext->PdoDeviceObject;
-    FdoDeviceObject = InterfaceContext->FdoDeviceObject;
     NewCount = InterlockedDecrement(&InterfaceContext->ReferenceCount);
 
     if (NewCount == 0)
     {
-        KeAcquireSpinLock(&InterfaceContext->TargetLock, &OldIrql);
-        TargetObject = InterfaceContext->TargetObject;
-        InterfaceContext->TargetObject = NULL;
-        KeReleaseSpinLock(&InterfaceContext->TargetLock, OldIrql);
-
         FdoExtension = PdoExtension->FdoExtension;
         if (FdoExtension != NULL)
         {
@@ -196,15 +295,31 @@ SdBusInterfaceDereference(
             }
             SdBusUpdateCardInterruptLocked(FdoExtension);
             KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+
+            /*
+             * The caller may free its callback context or unload once this
+             * returns, so running callbacks must finish first. If waiting is
+             * impossible, the last callback frees the interface context.
+             */
+            if (!SdBusWaitForCallbacks(FdoExtension, InterfaceContext))
+            {
+                BOOLEAN Deferred = FALSE;
+
+                KeAcquireSpinLock(&FdoExtension->Lock, &OldIrql);
+                if (!IsListEmpty(&InterfaceContext->ActiveCallbacks))
+                {
+                    InterfaceContext->FreeWhenIdle = TRUE;
+                    Deferred = TRUE;
+                }
+                KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
+                if (Deferred)
+                {
+                    return;
+                }
+            }
         }
 
-        ExFreePoolWithTag(InterfaceContext, TAG_SDBUS);
-        if (TargetObject != NULL)
-        {
-            ObDereferenceObject(TargetObject);
-        }
-        ObDereferenceObject(PdoDeviceObject);
-        ObDereferenceObject(FdoDeviceObject);
+        SdBusFreeInterfaceContext(InterfaceContext);
     }
 }
 
@@ -372,6 +487,11 @@ SdBusInitializeInterfaceImpl(
     }
     KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
 
+    if (!Params->DeviceGeneratesInterrupts)
+    {
+        (VOID)SdBusWaitForCallbacks(FdoExtension, InterfaceContext);
+    }
+
     ObReferenceObject(Params->TargetObject);
     KeAcquireSpinLock(&InterfaceContext->TargetLock, &OldIrql);
     PreviousTarget = InterfaceContext->TargetObject;
@@ -513,6 +633,8 @@ SdBusOpenInterfaceImpl(
 
     RtlZeroMemory(InterfaceContext, sizeof(SDBUS_INTERFACE_CONTEXT));
     KeInitializeSpinLock(&InterfaceContext->TargetLock);
+    InitializeListHead(&InterfaceContext->ActiveCallbacks);
+    KeInitializeEvent(&InterfaceContext->CallbacksIdle, NotificationEvent, TRUE);
     InterfaceContext->TargetObject = PdoExtension->Common.Self;
     InterfaceContext->PdoExtension = PdoExtension;
     InterfaceContext->PdoDeviceObject = PdoExtension->Common.Self;
