@@ -221,7 +221,9 @@ jobs:
       - name: Upload the disk image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: LiberNT-ps4-img-${{ github.event.pull_request.head.sha || github.sha }}
+          name: LiberNT-ps4-img-${{ github.sha }}
+          # A re-run keeps the name.
+          overwrite: true
           path: out/images/LiberNT-ps4.img
           if-no-files-found: error
           retention-days: 7
