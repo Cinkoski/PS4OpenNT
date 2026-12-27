@@ -306,6 +306,21 @@ Fdo_Initialize(
         return status;
     }
 
+    WDF_WORKITEM_CONFIG diagWorkItemConfig;
+    WDF_OBJECT_ATTRIBUTES diagWorkItemAttributes;
+    WDF_WORKITEM_CONFIG_INIT(&diagWorkItemConfig, hdac_stream_diag_report);
+    WDF_OBJECT_ATTRIBUTES_INIT(&diagWorkItemAttributes);
+    diagWorkItemAttributes.ParentObject = device;
+    status = WdfWorkItemCreate(&diagWorkItemConfig, &diagWorkItemAttributes, &FdoCtx->StreamDiagWorkItem);
+    if (!NT_SUCCESS(status))
+    {
+        SklHdAudBusPrint(DEBUG_LEVEL_ERROR, DBG_PNP,
+            "Error creating WDF work item - %!STATUS!",
+            status);
+
+        return status;
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -971,6 +986,9 @@ Fdo_EvtDeviceReleaseHardware(
     }
 
     if (fdoCtx->streams) {
+        /* The diagnostics read the streams and their registers */
+        WdfWorkItemFlush(fdoCtx->StreamDiagWorkItem);
+
         for (UINT32 i = 0; i < fdoCtx->numStreams; i++) {
             PHDAC_STREAM stream = &fdoCtx->streams[i];
             if (stream->bdl) {

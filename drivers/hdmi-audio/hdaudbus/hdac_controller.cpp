@@ -482,6 +482,7 @@ int hda_stream_interrupt(PFDO_CONTEXT fdoCtx, unsigned int status) {
 			sd_status = stream_read8(stream, SD_STS);
 			stream_write8(stream, SD_STS, SD_INT_MASK);
 			handled |= 1 << stream->idx;
+			hdac_stream_diag_interrupt(stream, sd_status);
 
 			if (sd_status & SD_INT_COMPLETE) {
 				if (stream->isr.IOC && stream->isr.IsrCallback) {
@@ -578,6 +579,8 @@ hda_dpc(
 				}
 			}
 		}
+		if (stream->running)
+			hdac_stream_diag_dpc(stream);
 	}
 
 	if (fdoCtx->processRirb) {

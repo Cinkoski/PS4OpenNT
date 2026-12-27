@@ -379,8 +379,10 @@ HDA_SetDmaEngineState(
 			hdac_stream_setup(stream);
 			hdac_stream_start(stream);
 			stream->running = TRUE;
+			hdac_stream_diag_start(stream);
 		}
 		else if ((StreamState == PauseState || StreamState == StopState) && stream->running) {
+			hdac_stream_diag_stop(stream);
 			hdac_stream_stop(stream);
 			stream->running = FALSE;
 			InterlockedExchange(&stream->notificationPending, FALSE);
@@ -393,6 +395,9 @@ HDA_SetDmaEngineState(
 		}
 
 		WdfInterruptReleaseLock(devData->FdoContext->Interrupt);
+
+		if (stream->diagPending)
+			WdfWorkItemEnqueue(devData->FdoContext->StreamDiagWorkItem);
 	}
 
 	return STATUS_SUCCESS;
