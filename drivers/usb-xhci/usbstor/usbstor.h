@@ -167,6 +167,7 @@ typedef struct
     BOOLEAN RequestTimerDpcRunning;
     BOOLEAN RequestTimedOut;
     BOOLEAN DeferredCompletionReset;
+    struct _USBSTOR_UAS *Uas;                                                            // UAS transport, NULL if the device only uses BOT
     USBD_HANDLE UsbdHandle;
     ULONG MaxTransferLength;
 }FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
@@ -437,5 +438,43 @@ VOID
 NTAPI
 USBSTOR_QueueResetDevice(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
+
+//---------------------------------------------------------------------
+//
+// uas.c routines
+//
+VOID
+USBSTOR_UasReadConfiguration(
+    IN PUNICODE_STRING RegistryPath);
+
+NTSTATUS
+USBSTOR_UasStart(
+    IN PFDO_DEVICE_EXTENSION Fdo);
+
+VOID
+USBSTOR_UasStop(
+    IN PFDO_DEVICE_EXTENSION Fdo);
+
+VOID
+USBSTOR_UasSurpriseRemoval(
+    IN PFDO_DEVICE_EXTENSION Fdo);
+
+BOOLEAN
+USBSTOR_UasIsActive(
+    IN PFDO_DEVICE_EXTENSION Fdo);
+
+BOOLEAN
+USBSTOR_UasIsBusy(
+    IN PFDO_DEVICE_EXTENSION Fdo);
+
+BOOLEAN
+USBSTOR_UasSubmit(
+    IN PFDO_DEVICE_EXTENSION Fdo,
+    IN PIRP Irp,
+    IN UCHAR Lun);
+
+VOID
+USBSTOR_UasFlush(
+    IN PFDO_DEVICE_EXTENSION Fdo);
 
 #endif // _USBSTOR_H_
