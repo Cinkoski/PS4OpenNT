@@ -314,6 +314,7 @@ void ps4_report(void);
 void ps4_quiesce_dma(void);  /* inherited southbridge/HDA DMA, independent of GOP */
 int ps4_warm_quiesce(void);
 void platform_probe(const UINT8 *rsdp);   /* probe.c: legacy timers, FADT/MADT, CPUID */
+void platform_hpet_report(const UINT8 *rsdp); /* hpetdiag.c: ACPI table names, southbridge HPET */
 int ps4_gop_probe(UINT8 *pci_dev, UINT8 *pci_fn);   /* display bring-up + gop_setup(), 0 = no display */
 void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on the UART */
 void ps4_mon_probe(UINT64 fb, UINT64 fb_size, UINT32 pitch);   /* option "mon": ps4mon.c */
