@@ -5755,7 +5755,7 @@ run_synth_separate_vs_srv_table(void)
 
     for (stage = 0; stage < 2; ++stage)
     {
-        unsigned count = stage ? 1 : PS4_GCN_PHYSICAL_SRVS;
+        unsigned count = stage ? 1 : PS4_GCN_BASE_SRVS;
         sm4_init(&b, stage, 4u, 0u);
         for (i = 0; i < count; ++i)
         {
@@ -5862,8 +5862,7 @@ run_synth_ps_binding_slot_limit(char binding)
     uint32_t i, s;
     uint32_t max = binding == 'b' ? PS4_GCN_PHYSICAL_CBS :
                    binding == 's' ? PS4_GCN_PHYSICAL_SAMPLERS : PS4_GCN_PHYSICAL_SRVS;
-    const char *error = binding == 't' ? "simultaneous t bindings" :
-                        "Unsupported descriptor binding";
+    const char *error = "Unsupported descriptor binding";
 
     sm4_init(&b, 0u, 5u, 0u);
     for (i = 0u; i < max; ++i)

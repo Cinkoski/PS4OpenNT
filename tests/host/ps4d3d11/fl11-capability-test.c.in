@@ -74,6 +74,7 @@ typedef struct
 {
     D3D10DDI_HRTADAPTER hRTAdapter;
     ULONG Fl11HardwareQualified;
+    ULONG UmdFeatures;
     D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
 } PS4_D3D11_ADAPTER;
 
@@ -101,6 +102,7 @@ QueryAdapterInfo(VOID *AdapterHandle, const D3DDDICB_QUERYADAPTERINFO *Query)
     Info->Version = PS4GPU_UMD_PRIVATE_VERSION;
     Info->Fl11HardwareRequired = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
     Info->Fl11HardwareQualified = QueryMode;
+    Info->Features = PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
     return S_OK;
 }
 
@@ -140,6 +142,7 @@ main(void)
     Ps4QueryUmdPrivateInfo(&Adapter);
     CHECK(Adapter.Fl11HardwareQualified == Required - 1U);
     CHECK(PipelineCaps(&Adapter) == Level10);
+    CHECK(Adapter.UmdFeatures == PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT);
     QueryMode = Required | (1UL << 31);
     Ps4QueryUmdPrivateInfo(&Adapter);
     CHECK(Adapter.Fl11HardwareQualified == Required);

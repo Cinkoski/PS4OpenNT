@@ -100,6 +100,7 @@ typedef struct _PS4_D3D11_ADAPTER
     UINT Interface;
     UINT Version;
     ULONG Fl11HardwareQualified;
+    ULONG UmdFeatures; /* PS4GPU_UMD_FEATURE_* */
     D3DDDI_ADAPTERCALLBACKS AdapterCallbacks;
 } PS4_D3D11_ADAPTER;
 
@@ -270,8 +271,8 @@ typedef struct _PS4_D3D11_SHADER_VARIANT
     UCHAR ParamRegMap[PS4_GCN_MAX_INTERP_PARAMS];
     PS4_GCN_PS_LANES PsLanes;
     UCHAR CbSlots[PS4_GCN_PHYSICAL_CBS];
-    UCHAR SrvSlots[PS4_3D_MAX_PS_SRVS];
-    UCHAR TextureSrvDims[PS4_3D_MAX_PS_SRVS];
+    UCHAR SrvSlots[PS4_GCN_PHYSICAL_SRVS];
+    UCHAR TextureSrvDims[PS4_GCN_PHYSICAL_SRVS];
     UCHAR SamplerSlots[PS4_3D_MAX_PS_SAMPLERS];
     UINT UsesKill;
     UINT UsesVolumeMipLoads;
@@ -597,6 +598,7 @@ typedef struct _PS4_D3D11_DEVICE
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;
     BOOL HasPrivateVsSrvs;
+    BOOL HasExperimentalSrvExt;
     BOOL HasExperimentalPsUavs;
     BOOL HasExperimentalPsBufferUavs;
     BOOL HasPrivateSo;
