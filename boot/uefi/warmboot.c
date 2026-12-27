@@ -28,6 +28,7 @@ NORETURN void warmboot_jump(UINT64 cr3, UINT64 handoff, UINT64 physical);
 typedef struct {
     UINT64 data, snapshot, data_size, pat, bp, entry;   /* read by entry.S */
     UINT64 tsc_hz;
+    UINT64 usb_disks[MAX_XHCI_CONTROLLERS];     /* ports with a disk, bit 0 = port 1 */
 } warm_handoff_t;
 
 static warm_handoff_t previous;     /* left by the boot that restarted into this one */
@@ -51,6 +52,18 @@ void warmboot_enter(const UINT8 *bp)
 UINT64 warmboot_tsc_hz(void)
 {
     return previous.tsc_hz;
+}
+
+UINT64 warmboot_usb_disks(UINTN controller)
+{
+    return previous.usb_disks[controller];
+}
+
+/* For the next warm entry: this boot found disks on these ports of a controller. */
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports)
+{
+    if (warm.handoff)
+        ((warm_handoff_t *)(UINTN)warm.handoff)->usb_disks[controller] = ports;
 }
 
 int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size)
@@ -95,7 +108,7 @@ int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size
     handoff = (warm_handoff_t *)(UINTN)(pa + snap_off);
     *handoff = (warm_handoff_t) {
         (UINT64)(UINTN)__data_start, pa + snap_off + WB_PAGE, data_size,
-        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_hz
+        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_hz, { 0 }
     };
     warm.cr3 = pa;
     warm.handoff = pa + snap_off;

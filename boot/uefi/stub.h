@@ -143,6 +143,8 @@ extern char entry64[], __bss_start[], __bss_end[], _pm_end[], stack_bottom[];
 extern const EFI_GUID warmboot_guid;
 void warmboot_enter(const UINT8 *bp);
 UINT64 warmboot_tsc_hz(void);           /* 0 on a cold boot */
+UINT64 warmboot_usb_disks(UINTN controller);    /* 0 on a cold boot */
+void warmboot_save_usb_disks(UINTN controller, UINT64 ports);
 int warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64 rd_size);
 void warmboot_map(UINT64 virtual_jump);
 UINT64 warmboot_jump_address(void);
