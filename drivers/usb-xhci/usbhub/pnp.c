@@ -1484,8 +1484,7 @@ EnumStart:
         {
             DPRINT_ENUM("USBH_EnumerateHubPorts: Status - %X\n", Status);
             HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
-            DeviceRelations->Count = 0;
-            goto EnumStart;
+            break;
         }
 
         DPRINT("USBH_EnumerateHubPorts: Port - %x, ConnectStatus - %x\n",
@@ -1715,9 +1714,7 @@ PortEnumerationFailure:
         if (HubExtension->HubFlags & USBHUB_FDO_FLAG_DO_ENUMERATION)
         {
             /* A new change arrived while we were enumerating; restart. */
-            HubExtension->HubFlags &= ~USBHUB_FDO_FLAG_DO_ENUMERATION;
-            DeviceRelations->Count = 0;
-            goto EnumStart;
+            goto EnumRestart;
         }
 
         if (NT_ERROR(USBH_SyncDisablePort(HubExtension, Port)))
@@ -1733,8 +1730,19 @@ PortEnumerationFailure:
         }
     }
 
-    /* If we still have latched connections without PDOs, force another pass. */
+EnumRestart:
+
+    if (HubExtension->HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED)
     {
+        /*
+         * A failed hub skips every port, so another pass could never consume
+         * a latched connect. Drop the request until the hub is started again.
+         */
+        HubExtension->HubFlags &= ~USBHUB_FDO_FLAG_DO_ENUMERATION;
+    }
+    else
+    {
+        /* If we still have latched connections without PDOs, force another pass. */
         BOOLEAN PendingConnect = FALSE;
 
         for (Port = 0; Port < NumberPorts; Port++)

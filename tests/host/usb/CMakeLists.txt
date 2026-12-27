@@ -21,6 +21,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.usbhub_config_status usbhub-config-status-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(usb.usbhub_port_change usbhub-port-change-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.hidusb_hid_descriptor hidusb-hid-descriptor-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.rndis_ncm_ntb_size rndis-ncm-ntb-size-test.py
