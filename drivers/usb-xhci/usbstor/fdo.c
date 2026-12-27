@@ -170,6 +170,36 @@ USBSTOR_FdoHandleRemoveDevice(
     return Status;
 }
 
+/* Finds the longest data phase that the USB stack takes in one URB. */
+static
+ULONG
+USBSTOR_QueryMaxTransferLength(
+    IN USBD_HANDLE UsbdHandle)
+{
+    ULONG Limit;
+    USHORT Streams;
+
+    if (!NT_SUCCESS(USBD_QueryUsbCapability(UsbdHandle,
+                                            &GUID_USB_CAPABILITY_STATIC_STREAMS,
+                                            sizeof(Streams), (PUCHAR)&Streams,
+                                            NULL)))
+    {
+        return USBSTOR_USB2_MAX_TRANSFER_LENGTH;
+    }
+
+    /* A controller short of low memory takes less than USB 3 allows. */
+    if (NT_SUCCESS(USBD_QueryUsbCapability(UsbdHandle,
+                                           &GUID_PS4_USB_CAPABILITY_BULK_TRANSFER_LIMIT,
+                                           sizeof(Limit), (PUCHAR)&Limit,
+                                           NULL)) &&
+        Limit < USBSTOR_USB3_MAX_TRANSFER_LENGTH)
+    {
+        return max(Limit & ~(PAGE_SIZE - 1), PAGE_SIZE);
+    }
+
+    return USBSTOR_USB3_MAX_TRANSFER_LENGTH;
+}
+
 NTSTATUS
 USBSTOR_FdoHandleStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -180,7 +210,6 @@ USBSTOR_FdoHandleStartDevice(
     NTSTATUS Status;
     UCHAR Index = 0;
     PIO_WORKITEM WorkItem;
-    USHORT Streams;
 
     // forward irp to lower device
     if (!IoForwardIrpSynchronously(DeviceExtension->LowerDeviceObject, Irp))
@@ -219,11 +248,7 @@ USBSTOR_FdoHandleStartDevice(
             return Status;
         }
     }
-    DeviceExtension->MaxTransferLength = NT_SUCCESS(USBD_QueryUsbCapability(DeviceExtension->UsbdHandle,
-                                                                            &GUID_USB_CAPABILITY_STATIC_STREAMS,
-                                                                            sizeof(Streams), (PUCHAR)&Streams,
-                                                                            NULL)) ?
-                                         USBSTOR_USB3_MAX_TRANSFER_LENGTH : USBSTOR_USB2_MAX_TRANSFER_LENGTH;
+    DeviceExtension->MaxTransferLength = USBSTOR_QueryMaxTransferLength(DeviceExtension->UsbdHandle);
 
     // first get device & configuration & string descriptor
     Status = USBSTOR_GetDescriptors(DeviceObject);

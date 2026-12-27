@@ -28,8 +28,8 @@ USBSTOR_FdoFromDevice(
     else
         FdoExtension = ((PPDO_DEVICE_EXTENSION)Common)->LowerDeviceObject->DeviceExtension;
     ASSERT(FdoExtension->Common.IsFDO);
-    ASSERT(FdoExtension->MaxTransferLength == USBSTOR_USB2_MAX_TRANSFER_LENGTH ||
-           FdoExtension->MaxTransferLength == USBSTOR_USB3_MAX_TRANSFER_LENGTH);
+    ASSERT(FdoExtension->MaxTransferLength >= PAGE_SIZE &&
+           FdoExtension->MaxTransferLength <= USBSTOR_USB3_MAX_TRANSFER_LENGTH);
     return FdoExtension;
 }
 
