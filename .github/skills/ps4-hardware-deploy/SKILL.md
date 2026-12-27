@@ -98,6 +98,8 @@ After reconnecting, collect fresh boot and UART evidence. A passing console resu
 
 If there is no recovery or the system does not return, stop and restore only through offline media.
 
+A warmboot that fails after the shutdown has started resets the console through the EMC instead of halting. If UART shows `falling back to a cold reset` or `; resetting the console`, the console is back in its own firmware: treat the warmboot as failed, preserve the log and do not retry.
+
 A cold reboot, hardware reset, or separate boot-critical deployment requires explicit approval and is outside the live-update procedure.
 
 ## USB media deployment
