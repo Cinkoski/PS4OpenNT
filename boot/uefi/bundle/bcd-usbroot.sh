@@ -7,7 +7,8 @@
 #     is in the initramfs and on the FAT partition, not on the NTFS one
 #   - OSDevice (21000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
 #   - WinPEMode (26000022) = 0x00 when the BCD exposes that element
-#   - LoadOptionsString (12000030) = KDWATCHDOG=0 (or with DEBUG DEBUGPORT=COM1 SOS)
+#   - LoadOptionsString (12000030) = KDWATCHDOG=0 KDGPUONLY=1, which keeps KD
+#     prints off the slow UART (with --debug: KDWATCHDOG=0 DEBUG DEBUGPORT=COM1 SOS)
 #   - with --debug: also enable bootmgr DebuggerEnabled (16000010 = 0x01)
 set -euo pipefail
 
@@ -31,7 +32,7 @@ out=$2
 if [ "$debug" -eq 1 ]; then
     opts=${3:-KDWATCHDOG=0 DEBUG DEBUGPORT=COM1 SOS}
 else
-    opts=${3:-KDWATCHDOG=0}
+    opts=${3:-KDWATCHDOG=0 KDGPUONLY=1}
 fi
 
 # Build the exact 88-byte (0x58) BCD BcdDeviceMbrPartition OSDevice blob
