@@ -3393,6 +3393,11 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
+    /* SRV slots 16..127 have host tests only; keep them opt-in until a console run. */
+    Context->Hw.Gfx3d.ExperimentalSrvExtEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalSrvExt");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     if (Context->CursorReady &&
@@ -6045,10 +6050,12 @@ SoftGpuPlatformFillNodeMetadata(
 
 VOID
 SoftGpuPlatformFillUmdPrivateData(
+    _In_ PSOFTGPU_DEVICE Device,
     _Inout_updates_bytes_(Size) PVOID Data,
     _In_ ULONG Size)
 {
     PPS4GPU_UMD_PRIVATE_INFO Info = (PPS4GPU_UMD_PRIVATE_INFO)Data;
+    const PS4GPU_CONTEXT *Context = Device->PlatformContext;
 
     if (Size < sizeof(*Info))
         return;
@@ -6057,6 +6064,8 @@ SoftGpuPlatformFillUmdPrivateData(
     Info->Fl11HardwareRequired = PS4GPU_FL11_HARDWARE_REQUIRED_MASK;
     /* No area has console evidence yet. */
     Info->Fl11HardwareQualified = 0UL;
+    if (Context != NULL && Context->Hw.Gfx3d.ExperimentalSrvExtEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
 }
 
 ULONG
@@ -6937,6 +6946,9 @@ Ps4IsValid3dPatchSlot(
     *IsWriteTarget = FALSE;
     *IsDsvSlot = FALSE;
 
+    if (RecordOffset >= sizeof(*Cmd))
+        return Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset) != NULL;
+
     if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) &&
         RecordOffset == PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET)
         return TRUE;
@@ -7181,7 +7193,17 @@ static VOID
 Ps4Zero3dCmdAddresses(
     _Inout_ PPS4_WDDM_3D_CMD Cmd)
 {
+    const PS4_3D_EXT_SECTION *Section;
     UINT i;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL;
+         Section = Ps4WddmNextExtSection(Cmd, Section))
+    {
+        PS4_3D_SRV_BINDING *Srvs = (PS4_3D_SRV_BINDING *)Ps4WddmExtSrvs(Section);
+
+        for (i = 0; i < Section->Count; ++i)
+            Srvs[i].Address = 0ULL;
+    }
 
     Cmd->RtvAddress = 0ULL;
     Cmd->DsvAddress = 0ULL;
@@ -7271,6 +7293,18 @@ Ps4Zero3dCmdAddresses(
 }
 
 static BOOLEAN
+Ps4MsaaSrvPatchSpan(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ ULONG AllocationOffset,
+    _Out_ PULONGLONG OutSpan)
+{
+    if (Ps4WddmIsMsaaD32S8Srv(Srv->Format) || Ps4WddmMsaaDepthSrvBpp(Srv->Format))
+        return Ps4Gfx7DepthSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
+    return Ps4Gfx7ColorSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
+}
+
+static BOOLEAN
 Ps4Compute3dPatchSpan(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ UINT RecordOffset,
@@ -7282,6 +7316,17 @@ Ps4Compute3dPatchSpan(
     UINT i;
 
     *OutSpan = 0ULL;
+    if (RecordOffset >= sizeof(*Cmd))
+    {
+        const PS4_3D_SRV_BINDING *Srv = Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset);
+
+        if (Srv == NULL)
+            return FALSE;
+        if (Ps4WddmIsMsaaSrv(Srv))
+            return Ps4MsaaSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
+        return ((Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL || (AllocationOffset & 255UL) == 0UL) &&
+               Ps4Gfx3dExtSrvSpan(Cmd, Srv, OutSpan);
+    }
     if (SeparateSrv != NULL)
         return (AllocationOffset & 255U) == 0 && Ps4WddmSeparateSrvSpan(SeparateSrv, OutSpan);
     if (Ps4WddmSoPatchSpan(Cmd, RecordOffset, AllocationOffset, &SoSpan))
@@ -7675,14 +7720,8 @@ Ps4Compute3dPatchSpan(
                             i * sizeof(PS4_3D_SRV_BINDING) +
                             FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
         {
-            if (Ps4WddmIsMsaaD32S8Srv(Cmd->PsSrvs[i].Format))
-                return Ps4Gfx7DepthSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
-            if (Cmd->PsSrvs[i].Flags & (PS4_3D_SRV_MSAA_MASK | PS4_3D_SRV_MSAA_ARRAY))
-            {
-                if (Ps4WddmMsaaDepthSrvBpp(Cmd->PsSrvs[i].Format))
-                    return Ps4Gfx7DepthSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
-                return Ps4Gfx7ColorSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
-            }
+            if (Ps4WddmIsMsaaSrv(&Cmd->PsSrvs[i]))
+                return Ps4MsaaSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
             if (!Ps4WddmValidResourceMinLod(&Cmd->PsSrvs[i]))
                 return FALSE;
             if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
@@ -8122,6 +8161,22 @@ Ps4TranslateBo3dCmd(
     return STATUS_SUCCESS;
 }
 
+static BOOLEAN
+Ps4MsaaSrvsQualified(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_reads_(Count) const PS4_3D_SRV_BINDING *Srvs,
+    _In_ ULONG Count)
+{
+    ULONG i;
+
+    for (i = 0; i < Count; ++i)
+        if (((Srvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) && !Gfx3d->ExperimentalMsaaArrayEnabled) ||
+            ((Srvs[i].Flags & PS4_3D_SRV_MSAA_MASK) &&
+             !Ps4Gfx3dMsaaSrvFormatQualified(Gfx3d, Srvs[i].Format)))
+            return FALSE;
+    return TRUE;
+}
+
 NTSTATUS
 SoftGpuPlatformRender(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -8131,6 +8186,7 @@ SoftGpuPlatformRender(
     const PS4GPU_CONTEXT *Platform;
     PUCHAR DmaBase;
     ULONG Magic;
+    ULONG RecordSize;
     UINT Offset;
     UINT i;
     NTSTATUS Status;
@@ -8158,8 +8214,7 @@ SoftGpuPlatformRender(
         return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     }
 
-    if (Render->CommandLength < sizeof(PS4_WDDM_3D_CMD) ||
-        (Render->CommandLength % sizeof(PS4_WDDM_3D_CMD)) != 0)
+    if (Render->CommandLength < sizeof(PS4_WDDM_3D_CMD))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -8178,16 +8233,18 @@ SoftGpuPlatformRender(
     DmaBase = (PUCHAR)Render->pDmaBuffer;
     RtlCopyMemory(DmaBase, Render->pCommand, Render->CommandLength);
 
-    /* Validate every command record in DmaBase and zero all 27 64-bit address
-     * fields before applying patches so only validated WDDM allocations can
+    /* Validate every command record in DmaBase and zero every 64-bit address
+     * field before applying patches so only validated WDDM allocations can
      * populate GPU addresses. */
-    for (Offset = 0; Offset < Render->CommandLength; Offset += sizeof(PS4_WDDM_3D_CMD))
+    for (Offset = 0; Offset < Render->CommandLength; Offset += RecordSize)
     {
         PPS4_WDDM_3D_CMD Cmd = (PPS4_WDDM_3D_CMD)(DmaBase + Offset);
 
-        if (Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
+        RecordSize = Ps4WddmRecordSize(Cmd, Render->CommandLength - Offset);
+        if (RecordSize == 0UL ||
+            Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
             !PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
-            Cmd->Size != sizeof(PS4_WDDM_3D_CMD) ||
+            !Ps4WddmValidExtLayout(Cmd) ||
             Cmd->Op < PS4_3D_OP_CLEAR_RTV ||
             Cmd->Op > PS4_3D_OP_COPY_MSAA_RGBA8 ||
             ((Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0 &&
@@ -8205,6 +8262,12 @@ SoftGpuPlatformRender(
             if (!NT_SUCCESS(Status))
                 return Status;
             continue;
+        }
+        if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.ExperimentalSrvExtEnabled)
+                return STATUS_NOT_SUPPORTED;
         }
         if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
         {
@@ -8242,18 +8305,15 @@ SoftGpuPlatformRender(
         if (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV)
         {
             PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
-            ULONG i;
-            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.MsaaResolveProbePassed)
+            const PS4_3D_EXT_SECTION *Section;
+
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.MsaaResolveProbePassed ||
+                !Ps4MsaaSrvsQualified(&Context->Hw.Gfx3d, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS))
                 return STATUS_NOT_SUPPORTED;
-            for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
-            {
-                if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) &&
-                    !Context->Hw.Gfx3d.ExperimentalMsaaArrayEnabled)
+            for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL;
+                 Section = Ps4WddmNextExtSection(Cmd, Section))
+                if (!Ps4MsaaSrvsQualified(&Context->Hw.Gfx3d, Ps4WddmExtSrvs(Section), Section->Count))
                     return STATUS_NOT_SUPPORTED;
-                if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_MSAA_MASK) &&
-                    !Ps4Gfx3dMsaaSrvFormatQualified(&Context->Hw.Gfx3d, Cmd->PsSrvs[i].Format))
-                    return STATUS_NOT_SUPPORTED;
-            }
         }
         if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
         {
@@ -8387,6 +8447,7 @@ SoftGpuPlatformRender(
         }
     }
 
+    Offset = 0;
     for (i = 0; i < Render->PatchLocationListInSize; ++i)
     {
         D3DDDI_PATCHLOCATIONLIST Patch = Render->pPatchLocationListIn[i];
@@ -8394,7 +8455,6 @@ SoftGpuPlatformRender(
         const DXGK_ALLOCATIONLIST *Allocation;
         PSOFTGPU_OPENALLOC Open;
         const PS4_WDDM_3D_CMD *Cmd;
-        UINT RecordIndex;
         UINT RecordOffset;
         BOOLEAN IsWriteTarget = FALSE;
         BOOLEAN IsDsvSlot = FALSE;
@@ -8410,9 +8470,17 @@ SoftGpuPlatformRender(
             return STATUS_INVALID_USER_BUFFER;
         }
 
-        RecordIndex = Patch.PatchOffset / sizeof(PS4_WDDM_3D_CMD);
-        RecordOffset = Patch.PatchOffset % sizeof(PS4_WDDM_3D_CMD);
-        Cmd = (const PS4_WDDM_3D_CMD *)(DmaBase + RecordIndex * sizeof(PS4_WDDM_3D_CMD));
+        /* The records are validated, so their sizes lead to the patched one. */
+        if (Patch.PatchOffset < Offset)
+            Offset = 0;
+        for (;;)
+        {
+            Cmd = (const PS4_WDDM_3D_CMD *)(DmaBase + Offset);
+            RecordOffset = Patch.PatchOffset - Offset;
+            if (RecordOffset < Cmd->Size)
+                break;
+            Offset += Cmd->Size;
+        }
         if (!Ps4IsValid3dPatchSlot(Cmd, RecordOffset, &IsWriteTarget, &IsDsvSlot))
             return STATUS_INVALID_PARAMETER;
 

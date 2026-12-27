@@ -53,7 +53,7 @@ functions = {
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
     "ps4_gfx3d.h": (
-        "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4Gfx3dResetVsDrawTable",
+        "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4WddmIsMsaaSrv", "Ps4Gfx3dResetVsDrawTable",
         "Ps4Gfx3dHasSoTarget",
     ),
     "ps4_gfx3d.c": (
@@ -80,7 +80,7 @@ functions = {
         "Ps4WddmEmitZpassSnapshot", "Ps4IbSetColorBlend", "Ps4WddmDisableRtv0",
         "Ps4WddmValidPipelineStatsAddress", "Ps4WddmEmitComputeSetup", "Ps4WddmComputeRsrc2",
         "Ps4WddmEmitDispatch", "Ps4Gfx3dBuildMsaaReadIb", "Ps4Gfx3dBuildResolveIb",
-        "Ps4Gfx3dBuildMsaaDepthSrv", "Ps4Gfx3dBuildBoundSrvDesc",
+        "Ps4Gfx3dBuildMsaaDepthSrv", "Ps4Gfx3dBuildSrvBindingDesc", "Ps4Gfx3dBuildBoundSrvDesc",
         "Ps4Gfx3dPlaceMsaaColor", "Ps4WddmEmitMsaaProbeTarget", "Ps4WddmEmitDsv",
         "Ps4WddmPositionExports", "Ps4WddmEmitGsOutputState",
         "Ps4WddmEmitColorLayers", "Ps4WddmEmitLayeredViews", "Ps4WddmEmitViewportArray",
@@ -90,7 +90,11 @@ functions = {
         "Ps4WddmVertexStage", "Ps4WddmEmitVertexStage", "Ps4WddmEmitGeometryDraw",
         "Ps4WddmPsTableCbOffset", "Ps4WddmPsTableSamplerOffset", "Ps4WddmPsTableSrvOffset",
         "Ps4WddmPsTableDimOffset", "Ps4WddmBuildGsTable", "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
+        "Ps4WddmBuildSrvDims", "Ps4WddmExtSrvOffsets", "Ps4Gfx3dExtSrvSpan",
+        "Ps4Gfx3dResetExtSrvTables", "Ps4Gfx3dWriteExtSrv",
     ),
+    # These follow the descriptor builders that they call.
+    "drivers/directx/ps4gpu/ps4_wddm_dma.c": ("Ps4WddmTranslateMsaaSrv", "Ps4WddmBuildExtSrvTables"),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
         "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses",
@@ -157,7 +161,7 @@ body.append(qualification.group())
 for name, pattern in (
         ("ps4_gcn_shaders.h", r"^#define PS4_GCN_(?:SHADER_ALIGN_BYTES|CS_(?:RESOLVE[48]|SRGB_RESOLVE|MSAA_SAMPLE|FMASK_SAMPLE|MSAA_ARRAY|FMASK_ARRAY)_OFFSET|RSRC1_CS_RESOLVE|RSRC1_CS_OCCLUSION_PROBE|RSRC3_CU_EN_ALL) .*$"),
         ("ps4_wddm_dma.h", r"^#define PS4_WDDM_VIDMM_(?:SDMA_INSTANCE|LARGE_UPLOAD_BYTES) .*$"),
-        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
+        ("ps4_gfx3d.h", r"^#define PS4_WDDM_3D_SLOT_(?:VS_TBL_OFF|PS_TBL_OFF|CS_TBL_OFF|PS_UAV_OFF|VOLUME_DATA_OFF|IB_OFF|VS_SRV_IB_OFF|MIN_BYTES) .*$")):
     body.extend(re.findall(pattern, (args.root / "drivers/directx/ps4gpu" / name).read_text(), re.MULTILINE))
 for filename, names in functions.items():
     path = filename if "/" in filename else f"drivers/directx/ps4gpu/{filename}"
