@@ -110,7 +110,7 @@
       "architectures": ["amd64"],
       "artifacts": ["ps4icc.sys"],
       "install": "Windows/System32/drivers",
-      "inf": "drivers/icc/ps4icc.inf"
+      "inf": "drivers/icc/ps4icc/ps4icc.inf"
     },
     {
       "id": "ps4ctl",
@@ -322,7 +322,7 @@
     },
     {
       "id": "ps4icc",
-      "inf": "drivers/icc/ps4icc.inf",
+      "inf": "drivers/icc/ps4icc/ps4icc.inf",
       "install": "pnp",
       "files": [
         {"component": "ps4icc", "arch": "amd64", "artifact": "ps4icc.sys"}
