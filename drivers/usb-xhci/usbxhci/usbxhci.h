@@ -220,6 +220,8 @@ typedef struct _XHCI_EXTENSION {
   LIST_ENTRY CommandContextList;
   KSPIN_LOCK CommandLock;
   KSPIN_LOCK EventRingLock;
+  ULONG EventRingOwner; /* Servicing CPU number + 1, or 0. Guarded by EventRingLock. */
+  volatile LONG EventRingCallbacksMissed;
   volatile LONG EventClaimTicket;
   volatile LONG *EventTicketOnCpu;
   ULONG EventTicketCpuCount;
