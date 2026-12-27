@@ -4,6 +4,7 @@ These entries distinguish a PS4-specific driver defect from a generic LiberNT li
 
 | Area | Status | Issue and expected behavior | Evidence boundary |
 | --- | --- | --- | --- |
+| NTFS metadata write-back | Mitigated | `ntfslib_new` holds metadata writes in memory and writes them back unordered and without a journal. A power cut, hang or reset during writes can leave folders where `mkdir` fails with error 1392. Shut down normally; reflash a damaged disk. | Reproduced only in a host model of the cache; not confirmed on a console. |
 | D3D presentation | Open | Chrome/Steam workloads can reach `D3DKMTRender -> STATUS_DEVICE_BUSY` and then `Present1 -> 0x887A000A`, causing GPU-process exits. The expected result is sustained publication to DWM without rejected batches. | Reproduced on PS4 Slim with selected runtime/UMD pairs; exact affected build must accompany each result. |
 | WDDM residency | Open | VRAM pressure can expose slow victim save/restore, residency pin failures and uneven animation. Eviction and restoration must preserve all bytes without unbounded stalls. | Host tests plus CUH-2216A pressure runs; final SDMA-isolated transfer path still needs qualification. |
 | VidMm/GPUVA | Open | Some migration and GPUVA paths are hardware-dependent and can quarantine mappings or stop warmboot safely. Expected behavior is either complete transfer success or an explicit, recoverable refusal. | Hardware evidence exists for several builds; do not infer newer changes passed. |
