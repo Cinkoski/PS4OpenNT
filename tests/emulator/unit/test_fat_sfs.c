@@ -543,6 +543,7 @@ static void test_partial_growth_rollback(EFI_HANDLE handle)
 #define FAT16_FAT(copy)     (disk.data + (1 + (copy) * 40) * 512)
 #define FAT16_ROOT          (disk.data + 81 * 512)
 #define FAT16_CLUSTER(c)    (disk.data + (113 + (UINT64)(c) - 2) * 512)
+#define FAT32_CLUSTER(c)    (disk.data + (1232 + (UINT64)(c) - 2) * 512)
 #define FAT16_CLUSTERS      9889U    /* clusters 2..9888 */
 
 /* Live root entries must own allocated, unshared chains that hold their size. */
@@ -974,6 +975,142 @@ static void test_free_count(EFI_HANDLE handle)
     free(disk.data);
 }
 
+/* Twenty LFN slots hold 260 characters: longer than any valid name. */
+static void test_overlong_name(EFI_HANDLE handle)
+{
+    static const UINT8 sfn[] = "LONG    TXT";
+    UINT8 raw[1024], sum = 0;
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)raw;
+    EFI_FILE_PROTOCOL *root, *file;
+    UINTN size = sizeof(raw);
+    UINT8 *slot;
+
+    build_fat16();
+    slot = FAT16_ROOT;
+    memset(slot, 0, 64);
+    for (UINTN i = 0; i < 11; i++)
+        sum = (UINT8)(((sum & 1) << 7) + (sum >> 1) + sfn[i]);
+    for (UINT32 seq = 20; seq; seq--, slot += 32) {
+        memset(slot, 'a', 32);
+        slot[0] = (UINT8)(seq | (seq == 20 ? 0x40 : 0));
+        slot[11] = 0x0F;
+        slot[12] = slot[26] = slot[27] = 0;
+        slot[13] = sum;
+    }
+    memcpy(slot, sfn, 11);
+    slot[11] = 0x20;
+    CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+    root = root_volume(handle);
+    CHECK_ST(root->Read(root, &size, raw), EFI_SUCCESS);
+    CHECK_EQ(size, offsetof(EFI_FILE_INFO, FileName) + 9 * sizeof(CHAR16));
+    CHECK(!memcmp(info->FileName, u"LONG.TXT", 9 * sizeof(CHAR16)));
+    file = open_file(root, u"long.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+    CHECK_ST(file->Close(file), EFI_SUCCESS);
+    CHECK_ST(root->Close(root), EFI_SUCCESS);
+    CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+    free(disk.data);
+}
+
+/* ".." in the middle of a path, with a parent that is not the root. */
+static void test_dotdot_path(EFI_HANDLE handle)
+{
+    for (UINT32 bits = 16; bits <= 32; bits += 16) {
+        EFI_FILE_PROTOCOL *root, *file = NULL;
+
+        if (bits == 16)
+            build_fat16();
+        else
+            build_fat32();
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        root = root_volume(handle);
+        CHECK_ST(root->Open(root, &file, (CHAR16 *)u"a", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_ST(root->Open(root, &file, (CHAR16 *)u"a\\b", FILE_RWC, EFI_FILE_DIRECTORY), EFI_SUCCESS);
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        if (bits == 32) {
+            /* "a" is cluster 4, "b" is 5; the root as a parent is stored as 0. */
+            CHECK(!memcmp(FAT32_CLUSTER(4) + 32, "..         ", 11));
+            CHECK_EQ(rd16(FAT32_CLUSTER(4) + 32 + 26), 0);
+            CHECK_EQ(rd16(FAT32_CLUSTER(5) + 32 + 26), 4);
+        }
+        file = open_file(root, u"a\\f.txt", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "nested");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        file = open_file(root, u"a\\b\\..\\f.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+        if (file) {
+            read_equals(file, "nested");
+            CHECK_ST(file->Close(file), EFI_SUCCESS);
+        }
+        file = open_file(root, u"a\\b\\..\\..\\hello.txt", EFI_FILE_MODE_READ, EFI_SUCCESS);
+        if (file) {
+            read_equals(file, "world");
+            CHECK_ST(file->Close(file), EFI_SUCCESS);
+        }
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(disk.data);
+    }
+}
+
+/* FAT32 is told apart by its layout, not by the number of clusters. */
+static void test_small_fat32(EFI_HANDLE handle)
+{
+    static const UINT32 sectors[] = { 32 + 1200 + 60000, 32 + 1200 + 3000 };
+    for (UINTN i = 0; i < ARRAY_SIZE(sectors); i++) {
+        EFI_FILE_PROTOCOL *root, *file;
+
+        build_fat32();
+        wr32(disk.data + 32, sectors[i]);
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        test_read(handle);
+        root = root_volume(handle);
+        CHECK_EQ(free_space(root), (sectors[i] - 32 - 1200 - 2) * 512ULL);
+        file = open_file(root, u"new", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        CHECK_EQ(rd16(disk.data + 32 * 512 + 4 * 4 + 2), 0x0FFF);
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        wr16(disk.data + 17, 512);      /* a fixed root directory is not FAT32 */
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_NOT_FOUND);
+        free(disk.data);
+    }
+}
+
+/* The free count on the disk becomes "unknown" with the first FAT change. */
+static void test_fsinfo(EFI_HANDLE handle)
+{
+    for (UINT32 valid = 0; valid < 2; valid++) {
+        EFI_FILE_PROTOCOL *root, *file;
+        UINT8 *info, before[512];
+
+        build_fat32();
+        wr16(disk.data + 48, 1);
+        info = disk.data + 512;
+        if (valid) {
+            wr32(info, 0x41615252);
+            wr32(info + 484, 0x61417272);
+        }
+        wr32(info + 488, 12345);
+        wr32(info + 492, 3);
+        wr32(info + 508, 0xAA550000);
+        memcpy(before, info, sizeof(before));
+        CHECK_ST(fat_sfs_install(handle, &block, &diskio), EFI_SUCCESS);
+        test_read(handle);
+        CHECK(!memcmp(info, before, sizeof(before)));
+        root = root_volume(handle);
+        file = open_file(root, u"new", FILE_RWC, EFI_SUCCESS);
+        write_text(file, "abc");
+        CHECK_ST(file->Close(file), EFI_SUCCESS);
+        if (valid)
+            memset(before + 488, 0xFF, 4);
+        CHECK(!memcmp(info, before, sizeof(before)));
+        CHECK_ST(root->Close(root), EFI_SUCCESS);
+        CHECK_ST(fat_sfs_uninstall(handle), EFI_SUCCESS);
+        free(disk.data);
+    }
+}
+
 int main(void)
 {
     EFI_HANDLE handle = NULL;
@@ -1008,6 +1145,10 @@ int main(void)
     test_merged_io(handle);
     test_fat_batching(handle);
     test_free_count(handle);
+    test_overlong_name(handle);
+    test_dotdot_path(handle);
+    test_small_fat32(handle);
+    test_fsinfo(handle);
     CHECK_ST(efi_uninstall_protocol(handle, (EFI_GUID *)&gBlockIoGuid, &block), EFI_SUCCESS);
     CHECK_EQ(unit_pool_outstanding(), pool);
     return unit_report();
