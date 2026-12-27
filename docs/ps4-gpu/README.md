@@ -5,7 +5,7 @@ and hardware video decoding within the documented capabilities of each
 PS4 model. There is no hardware video encoder; see [vce.md](vce.md).
 Physical results must be distinguished from the source plan: the current
 PS4 Slim 9923 record dated 2026-12-18 is in
-[`docs/validation.md`](../validation.md). It does not cover PS4 Pro 9924 or the retired
+[`docs/testing/validation-log.md`](../testing/validation-log.md). It does not cover PS4 Pro 9924 or the retired
 video/VRAM branches.
 
 | Track | Modules | Order within the track |

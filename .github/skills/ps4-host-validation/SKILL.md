@@ -148,5 +148,5 @@ Do not represent host or emulator success as hardware qualification.
 - [Host tests](../../../docs/testing/host.md)
 - [Emulator and stub tests](../../../docs/testing/emulator.md)
 - [LiberNT SDK integration and build](../../../docs/libernt-ps4-integration.md)
-- [Export validation](../../../docs/validation.md)
+- [Export validation](../../../docs/testing/validation-log.md)
 - [GPU implementation plan](../../../docs/ps4-gpu/README.md)

@@ -6,7 +6,7 @@
 | [Build and deploy](build-and-deploy.md) | Using `tools/ps4nt.py` to build drivers and systems and put them on a disk |
 | [Status overview](status-overview.md) | Per-component evidence and blockers |
 | [Known LiberNT issues](libernt-known-issues.md) | Open defects and limitations |
-| [Validation log](validation.md) | Dated host and hardware results |
+| [Validation log](testing/validation-log.md) | Dated host and hardware results |
 | [Host tests](testing/host.md), [emulator tests](testing/emulator.md), [hardware procedure](testing/hardware.md) | Test runbooks |
 | [Boot and power](plans/boot-power.md), [memory residency](plans/gpu-memory-residency.md), [graphics APIs](plans/graphics-apis.md), [video decode](plans/video-decode.md) | Plans |
 | [GPU implementation plan](ps4-gpu/README.md) | Index of the GPU documents |
