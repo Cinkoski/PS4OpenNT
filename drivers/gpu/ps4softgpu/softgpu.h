@@ -508,6 +508,7 @@ SoftGpuPlatformFillNodeMetadata(
 /* The output buffer is already zeroed. */
 VOID
 SoftGpuPlatformFillUmdPrivateData(
+    _In_ PSOFTGPU_DEVICE Device,
     _Inout_updates_bytes_(Size) PVOID Data,
     _In_ ULONG Size);
 

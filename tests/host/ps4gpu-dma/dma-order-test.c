@@ -117,7 +117,7 @@ static LONG64 InterlockedCompareExchange64(volatile LONG64 *Value, LONG64 Exchan
     (void)Comparand;
     return __atomic_load_n(Value, __ATOMIC_ACQUIRE);
 }
-#include <ps4/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d_ext.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 #include "ps4_vram_reservation.h"
@@ -198,6 +198,7 @@ typedef struct
     BOOLEAN MsaaD16SrvProbePassed;
     BOOLEAN MsaaD32S8SrvsProbePassed;
     BOOLEAN ExperimentalMsaaArrayEnabled;
+    BOOLEAN MsaaResolveProbePassed;
 } PS4_GFX3D_STATE, *PPS4_GFX3D_STATE;
 typedef struct
 {
@@ -2321,6 +2322,177 @@ static void TestSeparateVsSrvs(void)
     cmd.VsSrvs[vsSlot].MipLevels = 2;
     CHECK(!Ps4WddmSeparateSrvSpan(&cmd.VsSrvs[vsSlot], &span));
     puts("PASS P43D v7: 8 distinct PS SRVs plus a ninth VS SRV");
+}
+
+/* The offsets are those of the shader test in gcn2-semantics-test.c, plus the
+ * table pointer of the stage. */
+static ULONG ExtSrvOffset(ULONG stage, ULONG slot, BOOLEAN dims)
+{
+    static const ULONG tables[4] = {0x4400, 0x300, 0, 0xb00};
+    static const ULONG blocks[4] = {0x1a00, 0x1700, 0x1a00, 0x2400};
+    ULONG base = tables[stage] + (stage == PS4_3D_EXT_STAGE_VS ? 0x300 : 0);
+
+    if (slot >= 16)
+        return tables[stage] + blocks[stage] + (dims ? 0xe00 + (slot - 16) * 16 : (slot - 16) * 32);
+    return base + (slot >= 8 ? (dims ? 0x460 + (slot - 8) * 16 : 0x360 + (slot - 8) * 32) :
+                               (dims ? 0x180 + slot * 16 : 0x40 + slot * 32));
+}
+
+static PS4_3D_EXT_SECTION *AppendExtSection(PS4_WDDM_3D_CMD *cmd, ULONG stage, ULONG first, ULONG count)
+{
+    PS4_3D_EXT_HEADER *header = (PS4_3D_EXT_HEADER *)(cmd + 1);
+    PS4_3D_EXT_SECTION *section;
+    ULONG i;
+
+    if (cmd->Size == sizeof(*cmd))
+    {
+        header->Magic = PS4_3D_EXT_MAGIC;
+        header->SectionCount = 0;
+        cmd->Size += sizeof(*header);
+    }
+    section = (PS4_3D_EXT_SECTION *)((PUCHAR)cmd + cmd->Size);
+    section->Stage = stage;
+    section->FirstSlot = first;
+    section->Count = count;
+    section->Reserved = 0;
+    header->SectionCount++;
+    cmd->Size += sizeof(*section) + count * sizeof(PS4_3D_SRV_BINDING);
+    for (i = 0; i < count; ++i)
+    {
+        PS4_3D_SRV_BINDING *srv = (PS4_3D_SRV_BINDING *)(section + 1) + i;
+        memset(srv, 0, sizeof(*srv));
+        srv->Address = 0x10000 + 256 * ((first + i) % 32);
+        srv->Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+        srv->Width = first + i + 1;
+        srv->Height = 2;
+        srv->PitchBytes = 512;
+        srv->ByteSize = 1024;
+        srv->DepthOrArray = srv->MipLevels = 1;
+    }
+    return section;
+}
+
+static void TestExtendedSrvTables(void)
+{
+    enum { SlotBytes = PS4_3D_SRV_EXT_END };
+    static const struct { ULONG Stage, First, Count; } sections[] = {
+        {PS4_3D_EXT_STAGE_VS, 0, 1}, {PS4_3D_EXT_STAGE_VS, 15, 2}, {PS4_3D_EXT_STAGE_VS, 127, 1},
+        {PS4_3D_EXT_STAGE_PS, 16, 112}, {PS4_3D_EXT_STAGE_GS, 7, 2}, {PS4_3D_EXT_STAGE_GS, 127, 1}};
+    static ULONGLONG record[8192], slot[SlotBytes / sizeof(ULONGLONG)];
+    static UCHAR written[SlotBytes];
+    PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)record;
+    PS4_3D_SRV_BINDING srv, *first;
+    const ULONG *words = (const ULONG *)slot;
+    PS4_3D_EXT_SECTION *section = NULL;
+    BOOLEAN write, dsv;
+    ULONGLONG span;
+    ULONG i, j;
+
+    _Static_assert(PS4_3D_SRV_EXT_END == 0x7300, "Draw slot layout");
+    cmd->Op = PS4_3D_OP_DRAW;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    cmd->Size = sizeof(*cmd);
+    for (i = 0; i < RTL_NUMBER_OF(sections); ++i)
+    {
+        section = AppendExtSection(cmd, sections[i].Stage, sections[i].First, sections[i].Count);
+        first = (PS4_3D_SRV_BINDING *)(section + 1);
+        CHECK(Ps4IsValid3dPatchSlot(cmd, (ULONG)((PUCHAR)&first->Address - (PUCHAR)cmd), &write, &dsv) &&
+              !write && !dsv);
+        CHECK(!Ps4IsValid3dPatchSlot(cmd, (ULONG)((PUCHAR)&first->Format - (PUCHAR)cmd), &write, &dsv));
+        CHECK(!Ps4IsValid3dPatchSlot(cmd, (ULONG)((PUCHAR)section - (PUCHAR)cmd), &write, &dsv));
+    }
+    CHECK(Ps4WddmRecordSize(cmd, sizeof(record)) == cmd->Size);
+
+    memset(slot, 0xa5, sizeof(slot));
+    CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_SUCCESS);
+    memset(written, 0, sizeof(written));
+    for (i = 0; i < RTL_NUMBER_OF(sections); ++i)
+        for (j = sections[i].First; j < sections[i].First + sections[i].Count; ++j)
+        {
+            ULONG desc = ExtSrvOffset(sections[i].Stage, j, FALSE);
+            ULONG dims = ExtSrvOffset(sections[i].Stage, j, TRUE);
+            CHECK(words[desc / 4] == (0x20000 + 256 * (j % 32)) >> 8 && (words[desc / 4 + 2] & 0x3fff) == j);
+            CHECK(words[dims / 4] == j + 1 && words[dims / 4 + 1] == 2 &&
+                  words[dims / 4 + 2] == 1 && words[dims / 4 + 3] == 1);
+            memset(written + desc, 1, 32);
+            memset(written + dims, 1, 16);
+        }
+    /* Unbound slots of the stages read null descriptors; nothing else changes. */
+    for (i = 0; i < SlotBytes; ++i)
+        if (!written[i])
+        {
+            BOOLEAN cleared = (i >= 0x1a00 && i < 0x4400) || (i >= 0x4700 && i < 0x5b00) || i >= 0x5e00;
+            CHECK(((PUCHAR)slot)[i] == (cleared ? 0 : 0xa5));
+        }
+
+    /* A null view leaves its slot unbound, and an address outside of the
+     * translated allocation fails the draw. */
+    first = (PS4_3D_SRV_BINDING *)(section + 1);
+    first->Address = 0;
+    CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_SUCCESS &&
+          words[ExtSrvOffset(PS4_3D_EXT_STAGE_GS, 127, FALSE) / 4] == 0);
+    first->Address = 0x13d00;
+    CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_INVALID_ADDRESS);
+    first->Address = 0x10010;
+    CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_INVALID_PARAMETER);
+    Ps4Zero3dCmdAddresses(cmd);
+    for (section = (PS4_3D_EXT_SECTION *)Ps4WddmFirstExtSection(cmd); section;
+         section = (PS4_3D_EXT_SECTION *)Ps4WddmNextExtSection(cmd, section))
+        for (i = 0; i < section->Count; ++i)
+            CHECK(((PS4_3D_SRV_BINDING *)(section + 1))[i].Address == 0 &&
+                  ((PS4_3D_SRV_BINDING *)(section + 1))[i].Height == 2);
+
+    /* A dispatch fills the block behind the CS table. */
+    cmd->Op = PS4_3D_OP_DISPATCH;
+    cmd->Size = sizeof(*cmd);
+    section = AppendExtSection(cmd, PS4_3D_EXT_STAGE_CS, 16, 1);
+    first = (PS4_3D_SRV_BINDING *)(section + 1);
+    first->Flags = PS4_3D_SRV_FLAG_BUFFER;
+    first->PitchBytes = 12;
+    CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_SUCCESS);
+    CHECK(words[0x1a00 / 4] == 0x21000 && words[0x1a00 / 4 + 2] == 1024 &&
+          words[0x2800 / 4] == 17 && words[0x2800 / 4 + 1] == 1 && words[0x2800 / 4 + 3] == 12);
+
+    /* The span comes from the descriptor that the hardware will use. */
+    srv = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 100, .Height = 10,
+                               .PitchBytes = 512, .DepthOrArray = 1, .MipLevels = 1};
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 5120);
+    srv.ByteSize = 16;
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 5120);
+    srv.PitchBytes = 396; /* The descriptor would use the width as its pitch. */
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.PitchBytes = 402;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.PitchBytes = 0;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.PitchBytes = 0xffffff00;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.PitchBytes = 512;
+    srv.Flags = PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 16);
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_CUBE);
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.DepthOrArray = 12;
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 10 * 12);
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Flags = 1UL << 31;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Flags = 0;
+    srv.Width = 16385;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Width = 0;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Width = 1;
+    srv.Format = 0xffff;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Format = PS4_3D_FMT_BC1_UNORM;
+    srv.Width = 200;
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 3 * 12);
+    srv.Flags = PS4_3D_SRV_FLAG_BUFFER;
+    srv.ByteSize = 0;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    puts("PASS P43D extension: SRV slots 0, 15, 16 and 127 of each stage, null views and strict spans");
 }
 
 static void TestSeparateVsSrvsProbe(void)
@@ -6820,6 +6992,7 @@ int main(void)
     TestStencilSrv();
     TestBgrxSrgbSrv();
     TestRgb32BufferSrv();
+    TestExtendedSrvTables();
     puts("PASS: DMA ordering, retries, volume layouts, MRT, CS counters, 1x draws, indexed cuts, early depth/stencil and integer RTVs");
     return 0;
 }

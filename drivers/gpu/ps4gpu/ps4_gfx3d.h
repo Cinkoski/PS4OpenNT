@@ -12,7 +12,7 @@
 #include <windef.h>
 #include <dispmprt.h>
 #include <ps4/ps4gpu_uapi.h>
-#include <ps4/ps4_wddm_3d.h>
+#include <ps4/ps4_wddm_3d_ext.h>
 #include "ps4_gmc7.h"
 #include "ps4_gfx7.h"
 #include "ps4_sdma.h"
@@ -85,6 +85,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         RectCopyPredicateProbePassed;
     BOOLEAN         SeparateVsSrvsProbePassed;
     BOOLEAN         ExperimentalPsUavsEnabled;
+    BOOLEAN         ExperimentalSrvExtEnabled;
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed; /* Remains false until four-base GFX7 qualification exists. */
     BOOLEAN         GsSoProbePassed; /* False until copy-VS/raster-stream contract is probed. */
@@ -560,6 +561,39 @@ BOOLEAN
 Ps4Gfx3dVolumeSrvSpan(
     _In_ const PS4_3D_SRV_BINDING *Srv,
     _Out_ PULONGLONG Bytes);
+
+static __inline BOOLEAN
+Ps4WddmIsMsaaSrv(
+    _In_ const PS4_3D_SRV_BINDING *Srv)
+{
+    return Ps4WddmIsMsaaD32S8Srv(Srv->Format) ||
+           (Srv->Flags & (PS4_3D_SRV_MSAA_MASK | PS4_3D_SRV_MSAA_ARRAY)) != 0UL;
+}
+
+/* Bytes the descriptor of a single-sampled extension binding can reach. */
+BOOLEAN
+Ps4Gfx3dExtSrvSpan(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PULONGLONG Bytes);
+
+/* Unbinds every slot that the SRV sections of Cmd may fill. The slot must hold
+ * PS4_3D_SRV_EXT_END bytes and the tables that Ps4Gfx3dBuildWddmCmdIb wrote. */
+VOID
+Ps4Gfx3dResetExtSrvTables(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase);
+
+BOOLEAN
+Ps4Gfx3dWriteExtSrv(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG Stage,
+    _In_ ULONG Slot,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ ULONGLONG McAddr,
+    _In_ BOOLEAN Msaa,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase);
 
 BOOLEAN
 Ps4Gfx3dFormatIsBlockCompressed(

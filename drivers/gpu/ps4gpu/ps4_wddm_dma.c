@@ -1165,6 +1165,83 @@ Ps4WddmRangesOverlap(
 }
 
 static BOOLEAN
+Ps4WddmTranslateMsaaSrv(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PULONGLONG OutMc)
+{
+    BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
+    ULONGLONG Mc;
+
+    if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) && Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
+    {
+        PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
+
+        return Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) &&
+               Srv->Address != 0ULL && Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) &&
+               Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) &&
+               (Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, OutMc) :
+                        Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, OutMc));
+    }
+    else
+    {
+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+        BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
+        ULONGLONG First;
+
+        if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
+            (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
+            !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
+            !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
+            !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, NULL))
+            return FALSE;
+        *OutMc = Array ? Mc : First;
+        return TRUE;
+    }
+}
+
+/*
+ * Writes the tables of the SRV sections behind the base record straight into
+ * the draw slot, so that their addresses never need stack or state storage.
+ */
+static NTSTATUS
+Ps4WddmBuildExtSrvTables(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpu)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    Ps4Gfx3dResetExtSrvTables(Cmd, SlotCpu);
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL;
+         Section = Ps4WddmNextExtSection(Cmd, Section))
+    {
+        const PS4_3D_SRV_BINDING *Srvs = Ps4WddmExtSrvs(Section);
+        ULONG i;
+
+        for (i = 0; i < Section->Count; ++i)
+        {
+            const PS4_3D_SRV_BINDING *Srv = &Srvs[i];
+            BOOLEAN Msaa = Ps4WddmIsMsaaSrv(Srv);
+            ULONGLONG Span, Mc = 0ULL;
+
+            if (Srv->Address == 0ULL)
+                continue;
+            if (Msaa ? !Ps4WddmTranslateMsaaSrv(Wddm, Cmd, Srv, &Mc) :
+                       (!Ps4Gfx3dExtSrvSpan(Cmd, Srv, &Span) ||
+                        !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Span, &Mc)))
+                return STATUS_INVALID_ADDRESS;
+            if (!Ps4Gfx3dWriteExtSrv(Wddm->Gfx3d, Cmd, Section->Stage, Section->FirstSlot + i,
+                                     Srv, Mc, Msaa, SlotCpu))
+                return STATUS_INVALID_PARAMETER;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+static BOOLEAN
 Ps4WddmTranslate3dAddrs(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
@@ -1523,33 +1600,11 @@ Ps4WddmTranslate3dAddrs(
     {
         ULONGLONG Span;
         const PS4_3D_SRV_BINDING *Srv = &Cmd->PsSrvs[i];
-        BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
-        if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) && Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
+
+        if (Ps4WddmIsMsaaSrv(Srv))
         {
-            PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
-            ULONGLONG Mc;
-            if (!Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) ||
-                !Srv->Address || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
-                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) ||
-                !(Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, &OutAddrs->PsSrvs[i]) :
-                  Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, &OutAddrs->PsSrvs[i])))
+            if (!Ps4WddmTranslateMsaaSrv(Wddm, Cmd, Srv, &OutAddrs->PsSrvs[i]))
                 return FALSE;
-            OutAddrs->MsaaSrvMask |= 1UL << i;
-            continue;
-        }
-        if (Srv->Flags & (PS4_3D_SRV_MSAA_MASK | PS4_3D_SRV_MSAA_ARRAY))
-        {
-            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-            BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
-            ULONGLONG Mc, First;
-            if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
-                (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
-                !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
-                !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
-                !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
-                !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, NULL))
-                return FALSE;
-            OutAddrs->PsSrvs[i] = Array ? Mc : First;
             OutAddrs->MsaaSrvMask |= 1UL << i;
             continue;
         }
@@ -1716,10 +1771,11 @@ Ps4WddmTryEmit3dSdmaRunLocked(
            ProcessedCmds < PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH)
     {
         const PS4_WDDM_3D_CMD *Cmd = (const PS4_WDDM_3D_CMD *)(DmaBase + Offset);
+        ULONG RecordSize;
 
         if (Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
             !PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
-            Cmd->Size != sizeof(PS4_WDDM_3D_CMD))
+            (RecordSize = Ps4WddmRecordSize(Cmd, EndOffset - Offset)) == 0UL)
         {
             Status = STATUS_INVALID_PARAMETER;
             goto Abort;
@@ -1953,7 +2009,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
             }
         }
 
-        Offset += sizeof(PS4_WDDM_3D_CMD);
+        Offset += RecordSize;
         ProcessedCmds++;
     }
 
@@ -2028,6 +2084,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
         PS4_WDDM_3D_MRT Mrt;
         PS4_GFX7_MSAA_DRAW_PROBE Msaa;
         PS4_GFX7_MSAA_DEPTH MsaaDepth;
+        ULONG RecordSize;
         ULONG SlotIdx;
         PUCHAR SlotCpu;
         ULONGLONG SlotMc;
@@ -2038,10 +2095,13 @@ Ps4WddmTryEmit3dGfxRunLocked(
 
         if (Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
             !PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
-            Cmd->Size != sizeof(PS4_WDDM_3D_CMD))
+            (RecordSize = Ps4WddmRecordSize(Cmd, EndOffset - Offset)) == 0UL ||
+            !Ps4WddmValidExtLayout(Cmd))
         {
             return STATUS_INVALID_PARAMETER;
         }
+        if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd) && !Wddm->Gfx3d->ExperimentalSrvExtEnabled)
+            return STATUS_NOT_SUPPORTED;
 
         if (Ps4Wddm3dCmdTargetEngine(Cmd) != Ps4WddmEngineGfx)
             break;
@@ -2127,8 +2187,19 @@ Ps4WddmTryEmit3dGfxRunLocked(
         if (IbDwords == 0UL)
         {
             /* Valid no-op (empty scissor, zero vertex count, etc.) */
-            Offset += sizeof(PS4_WDDM_3D_CMD);
+            Offset += RecordSize;
             continue;
+        }
+
+        if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+        {
+            Status = Ps4WddmBuildExtSrvTables(Wddm, Cmd, SlotCpu);
+            if (!NT_SUCCESS(Status))
+            {
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: extended SRV tables op=%lu failed 0x%08lX\n",
+                          Cmd->Op, (ULONG)Status);
+                return Status;
+            }
         }
 
         KeMemoryBarrier();
@@ -2191,7 +2262,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             BatchBlts++;
         }
 
-        Offset += sizeof(PS4_WDDM_3D_CMD);
+        Offset += RecordSize;
     }
 
     *OutNextOffset = Offset;
@@ -2321,8 +2392,7 @@ Ps4WddmTryEmitHwDma(
         if (OutIsPs43d != NULL)
             *OutIsPs43d = TRUE;
 
-        if ((EndOffset - StartOffset) < sizeof(PS4_WDDM_3D_CMD) ||
-            (EndOffset - StartOffset) % sizeof(PS4_WDDM_3D_CMD) != 0)
+        if ((EndOffset - StartOffset) < sizeof(PS4_WDDM_3D_CMD))
         {
             Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
             return STATUS_INVALID_PARAMETER;
@@ -2330,7 +2400,7 @@ Ps4WddmTryEmitHwDma(
 
         FirstCmd = (const PS4_WDDM_3D_CMD *)(DmaBase + StartOffset);
         if (!PS4_WDDM_3D_CMD_VALID_VERSION(FirstCmd) ||
-            FirstCmd->Size != sizeof(PS4_WDDM_3D_CMD))
+            Ps4WddmRecordSize(FirstCmd, EndOffset - StartOffset) == 0UL)
         {
             Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
             return STATUS_INVALID_PARAMETER;
