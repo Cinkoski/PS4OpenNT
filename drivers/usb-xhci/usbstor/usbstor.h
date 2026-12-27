@@ -148,6 +148,9 @@ typedef struct
     ULONG IrpPendingCount;                                                               // count of irp pending
     PSCSI_REQUEST_BLOCK ActiveSrb;                                                       // stores the current active SRB
     KEVENT NoPendingRequests;                                                            // set if no pending or in progress requests
+    ULONG LastSequence;                                                                  // number of the last accepted request
+    ULONG ActiveSequence;                                                                // number of the active request
+    LIST_ENTRY FlushWaiters;                                                             // flushes that wait for older requests, oldest first
     ULONG InstanceCount;                                                                 // pdo instance count
     KSPIN_LOCK CommonLock;
     PIO_WORKITEM ResetDeviceWorkItem;
@@ -344,6 +347,10 @@ NTAPI
 USBSTOR_StartIo(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp);
+
+VOID
+USBSTOR_QueueWaitForAcceptedRequests(
+    IN PDEVICE_OBJECT DeviceObject);
 
 VOID
 USBSTOR_QueueWaitForPendingRequests(

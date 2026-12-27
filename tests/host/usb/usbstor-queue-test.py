@@ -52,7 +52,7 @@ typedef int NTSTATUS, INT32;
 typedef bool BOOLEAN;
 typedef uint8_t UCHAR;
 typedef uint16_t USHORT, *PUSHORT;
-typedef uint32_t ULONG, UINT32;
+typedef uint32_t ULONG, UINT32, *PULONG;
 typedef int32_t LONG;
 typedef int64_t LONGLONG;
 typedef void *PVOID, *USBD_PIPE_HANDLE, *PKDPC;
@@ -86,6 +86,7 @@ typedef struct { struct { BOOLEAN IsFDO; } Common;
     void *DeviceDescriptor, *SerialNumber, *UsbdHandle;
     USB_CONFIGURATION_DESCRIPTOR *ConfigurationDescriptor; USBD_INTERFACE_INFORMATION *InterfaceInformation;
     UCHAR BulkInPipeIndex, BulkOutPipeIndex; KSPIN_LOCK IrpListLock; LIST_ENTRY IrpListHead; ULONG IrpPendingCount;
+    ULONG LastSequence, ActiveSequence; LIST_ENTRY FlushWaiters;
     PSCSI_REQUEST_BLOCK ActiveSrb; KEVENT NoPendingRequests; PIO_WORKITEM ResetDeviceWorkItem;
     IO_REMOVE_LOCK ResetLock; ULONG Flags; volatile LONG BotResetPending; IRP_CONTEXT CurrentIrpContext;
     KSPIN_LOCK RequestTimerLock; KTIMER RequestTimer; KDPC RequestTimerDpc; PIRP RequestTimerIrp, DeferredCompletionIrp;
@@ -161,6 +162,7 @@ static PDO_DEVICE_EXTENSION pdo;
 static DEVICE_OBJECT fdo_object = { .DeviceExtension = &fdo }, pdo_object = { .DeviceExtension = &pdo };
 static IO_WORKITEM work;
 static bool torn_down;
+static void (*while_waiting)(void);
 #define KeInitializeEvent(e, type, state) (*(e) = (state))
 #define KeClearEvent(e) (*(e) = 0)
 #define KeSetEvent(e, boost, wait) (*(e) = 1)
@@ -168,7 +170,11 @@ static void KeWaitForSingleObject(KEVENT *event, int reason, int mode, bool aler
 {
     (void)reason; (void)mode; (void)alertable; (void)timeout;
     assert(irql == PASSIVE_LEVEL);
-    assert(*event);
+    while (!*event)
+    {
+        assert(while_waiting);
+        while_waiting();
+    }
 }
 
 static NTSTATUS IoAcquireRemoveLock(IO_REMOVE_LOCK *lock, void *tag)
@@ -280,6 +286,7 @@ static void setup(void)
     memset(&work, 0, sizeof(work));
     torn_down = false;
     active = NULL;
+    while_waiting = NULL;
     lower_status = STATUS_SUCCESS;
     lower_requests = 0;
     fdo.Common.IsFDO = TRUE;
@@ -379,8 +386,87 @@ static void test_reset_pipe(void)
     remove_device(true);
 }
 
+static void finish_one(void) { finish(false); }
+
+/* One request ends and a new one arrives, so the queue never drains. */
+static int next;
+static void busy_queue(void)
+{
+    assert(!fdo.NoPendingRequests);
+    submit(next++);
+    finish(false);
+}
+
+static void test_flush(ULONG sequence)
+{
+    setup();
+    fdo.LastSequence = sequence;
+    USBSTOR_QueueWaitForAcceptedRequests(&fdo_object);
+
+    for (next = 0; next < 3; )
+        submit(next++);
+    while_waiting = busy_queue;
+    USBSTOR_QueueWaitForAcceptedRequests(&fdo_object);
+    assert(next == 6 && irps[2].Completed && !irps[3].Completed);
+    assert(IsListEmpty(&fdo.FlushWaiters));
+
+    /* Shutdown still drains the later requests as well. */
+    while_waiting = finish_one;
+    USBSTOR_QueueWaitForPendingRequests(&fdo_object);
+    assert(irps[5].Completed && fdo.IrpPendingCount == 0);
+}
+
+/* A cancelled request no longer holds the flush, one before it still does. */
+static void cancel_then_finish(void)
+{
+    if (!irps[1].Completed)
+    {
+        submit(2);
+        assert(IoCancelIrp(&irps[1]) && irps[1].Completed);
+        assert(!IsListEmpty(&fdo.FlushWaiters));
+        return;
+    }
+    finish(false);
+}
+
+static void test_flush_cancel(void)
+{
+    setup();
+    submit(0);
+    submit(1);
+    while_waiting = cancel_then_finish;
+    USBSTOR_QueueWaitForAcceptedRequests(&fdo_object);
+    assert(irps[0].Completed && active == &irps[2]);
+}
+
+/* The flush waits through a reset for the requests that the reset held up. */
+static void reset_queue(void)
+{
+    if (active)
+        finish(true);
+    else
+        run_work();
+}
+
+static void test_flush_reset(NTSTATUS status, ULONG flags)
+{
+    setup();
+    submit(0);
+    submit(1);
+    while_waiting = reset_queue;
+    lower_status = status;
+    USBSTOR_QueueWaitForAcceptedRequests(&fdo_object);
+    assert(irps[0].Completed && irps[1].Completed);
+    assert(fdo.Flags == flags);
+}
+
 int main(void)
 {
+    test_flush(0);
+    test_flush((ULONG)-2);
+    test_flush_cancel();
+    test_flush_reset(STATUS_IO_DEVICE_ERROR, USBSTOR_FDO_FLAGS_RESET_REQUIRED);
+    test_flush_reset(STATUS_DEVICE_NOT_CONNECTED, USBSTOR_FDO_FLAGS_DEVICE_GONE);
     test_remove_idle();
     test_remove_during_reset();
     test_remove_during_retried_reset();
