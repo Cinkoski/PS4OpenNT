@@ -88,6 +88,7 @@ def main() -> int:
         "build-tools-test.py",
         "ps4nt-test.py",
         "driver-inf-test.py",
+        "skills-sync-test.py",
         "check-libernt-latest-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
