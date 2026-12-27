@@ -72,7 +72,7 @@ def run(title: str, args: list, *, cwd: Path = ROOT, env: dict | None = None,
     """Run a command with a log. A failure becomes an annotation unless quiet."""
     LOGS.mkdir(exist_ok=True)
     log = LOGS / (re.sub(r"\W+", "-", title.lower()).strip("-") + ".log")
-    args = [str(arg) for arg in args]
+    args = [program(str(args[0])), *(str(arg) for arg in args[1:])]
     print(f"::group::{title}\n{subprocess.list2cmdline(args)[:3000]}", flush=True)
     start = time.monotonic()
     timed_out = threading.Event()
@@ -193,6 +193,17 @@ def slash(path: Path) -> str:
     return path.as_posix()
 
 
+def mingw_dlls() -> Path:
+    """The GCC programs need libwinpthread-1.dll, which RosBE keeps only here."""
+    base = rosbe() / "mingw-gcc/x86_64-w64-mingw32/x86_64-w64-mingw32"
+    return base / "sysroot/usr/x86_64-w64-mingw32/bin"
+
+
+def program(name: str) -> str:
+    """Windows appends .exe only to a name without a dot, which ld.lld has."""
+    return shutil.which(name) or name
+
+
 def git_root() -> Path:
     git = shutil.which("git")
     if not git:
@@ -216,9 +227,10 @@ def build_env() -> dict[str, str]:
     base = rosbe()
     paths = [python, python / "Scripts", base / "llvm/bin", base / "cmake-3.31.6/bin",
              base / "ninja-1.12.1", base / "win_flex_bison-2.5.25",
-             base / "mingw-gcc/x86_64-w64-mingw32/bin", work_dir() / CCACHE_NAME,
+             base / "mingw-gcc/x86_64-w64-mingw32/bin", mingw_dlls(), work_dir() / CCACHE_NAME,
              windows / "System32", windows, windows / "System32/Wbem",
-             windows / "System32/WindowsPowerShell/v1.0", git / "cmd", git / "bin"]
+             windows / "System32/WindowsPowerShell/v1.0", git / "cmd", git / "bin",
+             git / "usr/bin"]  # last, for patch; its find and sort must not win
     env["PATH"] = os.pathsep.join(str(path) for path in paths)
     env["ROSBE_ROOT"] = str(base)
     os.environ["PATH"] = env["PATH"]  # subprocess looks programs up in our own PATH
@@ -340,7 +352,7 @@ def compilers() -> list[str]:
     base = rosbe() / "mingw-gcc/x86_64-w64-mingw32/bin"
     return [f"-DHOST_TOOLS_C_COMPILER={slash(base)}/x86_64-w64-mingw32-gcc.exe",
             f"-DHOST_TOOLS_CXX_COMPILER={slash(base)}/x86_64-w64-mingw32-g++.exe",
-            f"-DHOST_TOOLS_PATH_DIRS={slash(base)}"]
+            f"-DHOST_TOOLS_PATH_DIRS={slash(mingw_dlls())}"]
 
 
 def configure(tree: Path, arch: str, options: list[str], env: dict) -> Path:
@@ -498,7 +510,7 @@ def compile_all(title: str, commands: list[tuple[Path, list]], env: dict, cwd: P
     def one(item):
         output, command = item
         output.parent.mkdir(parents=True, exist_ok=True)
-        done = subprocess.run([str(arg) for arg in command], cwd=cwd, env=env,
+        done = subprocess.run([program(str(command[0])), *map(str, command[1:])], cwd=cwd, env=env,
                               capture_output=True, text=True, errors="replace")
         return output, done.returncode, done.stdout + done.stderr
 
@@ -511,7 +523,7 @@ def compile_all(title: str, commands: list[tuple[Path, list]], env: dict, cwd: P
     bad = [(output, text) for output, code, text in results if code]
     for output, text in bad[:5]:
         errors = [line for line in text.splitlines() if ERROR_LINE.search(line)]
-        annotate("error", f"{title}: {output.name}", "\n".join(errors[:20]) or text)
+        annotate("error", f"{title}: {output.name}", "\n".join(errors[:20]) or text or "no output")
     annotate("error" if bad else "notice", title, f"{len(results) - len(bad)} of {len(results)} files compiled")
     return not bad
 
