@@ -297,7 +297,7 @@ class Builder:
                 path.mkdir(parents=True)
             collect_boot_files(build / "boot/bootcd.effective.lst", iso)
         groups: dict[str, list[str]] = {"USB_SYS": [], "PS4_BIN": [], "PS4_BIN32": [],
-                                        "PS4_INF": [str(ROOT / "platform/ps4/ps4sb.inf")]}
+                                        "PS4_INF": [str(ROOT / "drivers/platform/ps4sb/ps4sb.inf")]}
         for source, destination in files:
             folder = PurePosixPath(destination).parent.as_posix().lower()
             groups[{"windows/system32/drivers": "USB_SYS", "windows/system32": "PS4_BIN",
@@ -336,7 +336,7 @@ def overlay_list(files: list[tuple[Path, str]]) -> str:
     folders = {"windows/system32/drivers": "reactos/system32/drivers",
                "windows/system32": "reactos/system32",
                "windows/syswow64": "reactos/SysWOW64", "windows/inf": "reactos/inf"}
-    lines = [f"reactos/inf/ps4sb.inf={ROOT / 'platform/ps4/ps4sb.inf'}"]
+    lines = [f"reactos/inf/ps4sb.inf={ROOT / 'drivers/platform/ps4sb/ps4sb.inf'}"]
     for source, destination in files:
         path = PurePosixPath(destination)
         lines.append(f"{folders[path.parent.as_posix().lower()]}/{path.name}={source}")

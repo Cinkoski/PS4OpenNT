@@ -32,4 +32,4 @@ sdk/include/ps4/rxgkioctl.h	sdk/include/libernt/rddm/rxgkioctl.h
 sdk/include/ps4/rxgkvidmmtransfer.h	sdk/include/libernt/rddm/rxgkvidmmtransfer.h
 drivers/ethernet/ps4gbe/ps4gbe.inf	media/inf/ps4gbe.inf
 drivers/icc/ps4icc/ps4icc.inf	media/inf/ps4icc.inf
-platform/ps4/ps4sb.inf	media/inf/ps4sb.inf
+drivers/platform/ps4sb/ps4sb.inf	media/inf/ps4sb.inf

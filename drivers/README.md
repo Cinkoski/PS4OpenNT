@@ -4,7 +4,7 @@ PS4 kernel drivers and user-mode graphics components, grouped by hardware area. 
 
 | Area | Modules | Outputs | Notes |
 | --- | --- | --- | --- |
-| [`platform/`](platform/) | `ps4pci` | `pci.sys` | PS4 PCI topology; [plan](platform/PLAN.md), [status](platform/STATUS.md) |
+| [`platform/`](platform/) | `ps4pci`, `ps4sb` (INF only) | `pci.sys` | PS4 PCI topology; [plan](platform/PLAN.md), [status](platform/STATUS.md) |
 | [`icc/`](icc/) | `ps4icc`, `ps4ctl`, `ps4liveupdate` | `ps4icc.sys`, `ps4ctl.exe`, `ps4liveupdate.exe` | EMC ICC transport and control tools; [plan](icc/PLAN.md), [status](icc/STATUS.md) |
 | [`ahci/`](ahci/) | `storport`, `storahci`, `scsiport` (header only) | `storport.sys`, `storahci.sys` | [plan](ahci/PLAN.md), [status](ahci/STATUS.md) |
 | [`sdhci/`](sdhci/) | `sdbus` | `sdbus.sys` | SDIO host for Wi-Fi and Bluetooth; [plan](sdhci/PLAN.md), [status](sdhci/STATUS.md) |
