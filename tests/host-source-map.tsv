@@ -24,6 +24,7 @@ drivers/usb-xhci/usbhub	drivers/usb/usbhub
 drivers/usb-xhci/usbstor	drivers/usb/usbstor
 drivers/hdmi-audio/hdaudbus	drivers/wdm/audio/hdaudbus
 drivers/hdmi-audio/hdaudio	drivers/wdm/audio/drivers/hdaudio
+platform/ps4/ps4restart.c	ntos/ke/amd64/ps4restart.c
 sdk/include/ps4	sdk/include/ps4
 sdk/include/ps4/ps4_wddm_3d.h	sdk/include/libernt/drivers/directx/ps4_wddm_3d.h
 sdk/include/ps4/softgpu_2d_shared.h	sdk/include/libernt/drivers/directx/softgpu_2d_shared.h

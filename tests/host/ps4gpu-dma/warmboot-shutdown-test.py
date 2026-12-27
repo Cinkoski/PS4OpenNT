@@ -119,7 +119,7 @@ fixture = r"""
 #include <string.h>
 
 typedef int BOOLEAN, LONG, NTSTATUS, POWER_ACTION;
-typedef uint8_t UCHAR;
+typedef uint8_t UCHAR, KIRQL;
 typedef uint16_t WCHAR;
 typedef struct { UCHAR Bytes[16]; } GUID;
 typedef void VOID, *PVOID;
@@ -130,6 +130,7 @@ typedef void VOID, *PVOID;
 #define STATUS_IO_TIMEOUT (-6)
 #define NT_SUCCESS(status) ((status) >= 0)
 #define NTAPI
+#define DECLSPEC_NORETURN
 #define _In_
 #define PAGED_CODE()
 #define ASSERT assert
@@ -141,7 +142,7 @@ typedef void VOID, *PVOID;
 #define RtlCopyMemory memcpy
 
 enum { PowerActionShutdown, PowerActionShutdownOff, PowerActionShutdownReset };
-enum { HalRebootRoutine, HalPowerDownRoutine, WarmRestart, Halted };
+enum { HalRebootRoutine, HalPowerDownRoutine, WarmRestart };
 static jmp_buf ExitShutdown;
 static POWER_ACTION PopShutdownAction;
 static LONG PopShutdownStarted;
@@ -153,7 +154,9 @@ static NTSTATUS (*PopPrepareWarmRestart)(BOOLEAN *);
 static NTSTATUS (*PopQuiesceWarmRestart)(void);
 static void (*PopEnterWarmRestart)(NTSTATUS);
 static const GUID Ps4WarmGuid = {{ 0xA5 }};
-static BOOLEAN Frozen, FreezeFailed, EfiCalled;
+static BOOLEAN Frozen, FreezeFailed, EfiCalled, EfiRefuses, DisplayCallback;
+static int CurrentProcessor;
+static KIRQL Irql;
 
 static LONG InterlockedExchange(LONG *target, LONG value)
 {
@@ -171,9 +174,16 @@ static void CmShutdownSystem(void) {}
 static void CcShutdownSystem(void) {}
 static void MmShutdownSystem(int phase) { assert(phase == 0); }
 static void IoShutdownSystem(int phase) { assert(Held == (phase != 0)); }
+static void KeRaiseIrql(KIRQL irql, KIRQL *old) { *old = Irql; Irql = irql; }
+static void InbvNotifyDisplayOwnershipLost(void *callback)
+{
+    /* At PASSIVE_LEVEL it would also capture the screen of a powered down GPU. */
+    assert(!callback && !Frozen && Irql == APC_LEVEL);
+    DisplayCallback = FALSE;
+}
 static void KeFreezeExecution(void *a, void *b) { assert(!a && !b); Frozen = TRUE; }
-static int KeGetCurrentIrql(void) { return 0; }
-static int KeGetCurrentProcessorNumber(void) { return 0; }
+static int KeGetCurrentIrql(void) { return Irql; }
+static int KeGetCurrentProcessorNumber(void) { return CurrentProcessor; }
 static BOOLEAN KiHasFreezeFailure(void) { return FreezeFailed; }
 static NTSTATUS PopFlushVolumes(BOOLEAN shutdown) { assert(Held && shutdown); return VolumeStatus; }
 static NTSTATUS PopShutdownSendDevices(POWER_ACTION action)
@@ -187,7 +197,7 @@ static void HalReturnToFirmware(int dest)
     Destination = dest;
     longjmp(ExitShutdown, 1);
 }
-static void HalHaltSystem(void) { assert(Frozen); HalReturnToFirmware(Halted); }
+static void HalHaltSystem(void) { assert(!"warm restart halted the console"); }
 static void ResetSystem(int type, int status, size_t size, const UCHAR *data)
 {
     assert(Frozen && type == EFI_RESET_PLATFORM_SPECIFIC && status == 0);
@@ -195,7 +205,8 @@ static void ResetSystem(int type, int status, size_t size, const UCHAR *data)
     assert(data[0] == 0 && data[1] == 0);
     assert(memcmp(data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID)) == 0);
     EfiCalled = TRUE;
-    HalReturnToFirmware(WarmRestart);
+    if (!EfiRefuses)
+        HalReturnToFirmware(WarmRestart);
 }
 static void (*Ps4WarmResetSystem)(int, int, size_t, const UCHAR *) = ResetSystem;
 static NTSTATUS Prepare(BOOLEAN *requested)
@@ -226,6 +237,11 @@ static void Enter(NTSTATUS status)
 for name in ("PopGracefulShutdown", "PopShutdownSystem"):
     fixture += re.search(r"^(?:VOID|NTSTATUS)\nNTAPI\n" + name + r"\(.*?^\}",
                          source, re.M | re.S).group() + "\n"
+cold_reset = re.search(r"^static\nDECLSPEC_NORETURN\nVOID\nKiPs4ColdReset\(.*?^\}",
+                       restart, re.M | re.S)
+if not cold_reset:
+    raise RuntimeError("Could not extract warm restart cold reset fallback")
+fixture += cold_reset.group() + "\n"
 fixture += re.search(r"^static\nVOID\nNTAPI\nKiPs4EnterWarmRestart\(.*?^\}",
                      restart, re.M | re.S).group() + "\n"
 
@@ -243,14 +259,20 @@ static void RunShutdown(POWER_ACTION action, int target)
     PopShutdownStarted = PopWarmRestartRequested = FALSE;
 }
 
-static void RunFirmwareHandoff(NTSTATUS status, BOOLEAN freezeFailed, int target)
+static void RunFirmwareHandoff(NTSTATUS status, int target, BOOLEAN frozen, BOOLEAN efi)
 {
-    FreezeFailed = freezeFailed;
     Frozen = EfiCalled = FALSE;
+    DisplayCallback = TRUE;
+    Irql = 0;
     Destination = -1;
     if (setjmp(ExitShutdown) == 0)
+    {
         KiPs4EnterWarmRestart(status);
-    assert(Frozen && Destination == target && EfiCalled == (target == WarmRestart));
+        assert(0);
+    }
+    assert(Destination == target && Frozen == frozen && EfiCalled == efi);
+    /* A reboot from the frozen state must not call back into the display driver. */
+    assert(DisplayCallback == !frozen);
 }
 
 int main(void)
@@ -294,9 +316,18 @@ int main(void)
     RunShutdown(PowerActionShutdownOff, HalPowerDownRoutine);
     PopPrepareWarmRestart = NULL;
     RunShutdown(PowerActionShutdownReset, HalRebootRoutine);
-    RunFirmwareHandoff(-2, FALSE, Halted);
-    RunFirmwareHandoff(STATUS_SUCCESS, TRUE, Halted);
-    RunFirmwareHandoff(STATUS_SUCCESS, FALSE, WarmRestart);
+    /* Every refused handoff resets the console instead of halting it. */
+    RunFirmwareHandoff(-2, HalRebootRoutine, FALSE, FALSE);
+    CurrentProcessor = 1;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, FALSE, FALSE);
+    CurrentProcessor = 0;
+    FreezeFailed = TRUE;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, TRUE, FALSE);
+    FreezeFailed = FALSE;
+    EfiRefuses = TRUE;
+    RunFirmwareHandoff(STATUS_SUCCESS, HalRebootRoutine, TRUE, TRUE);
+    EfiRefuses = FALSE;
+    RunFirmwareHandoff(STATUS_SUCCESS, WarmRestart, TRUE, TRUE);
     return 0;
 }
 """
