@@ -304,7 +304,13 @@ MtMiniportShutdownEx(
 {
     PMT_ADAPTER Adapter = MiniportAdapterContext;
 
-    UNREFERENCED_PARAMETER(ShutdownAction);
+    /* A bugcheck calls in at HIGH_LEVEL with the other processors frozen: take no lock */
+    if (ShutdownAction == NdisShutdownBugCheck)
+    {
+        Adapter->Halting = TRUE;
+        Adapter->DataPathRunning = FALSE;
+        return;
+    }
 
     NdisAcquireSpinLock(&Adapter->Lock);
     Adapter->Halting = TRUE;
