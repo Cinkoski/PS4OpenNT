@@ -47,7 +47,7 @@ The SSH host key must be pinned and `StrictHostKeyChecking yes`.
 For an explicitly approved driver-only bundle:
 
 ```sh
-python3 tests/hardware/ps4-lan/deploy-live-system.py update \
+python3 tools/deploy/deploy-live-system.py update \
   --console <console-ipv4> \
   --recovery <recovery-directory> \
   --approve <manifest-sha256> \

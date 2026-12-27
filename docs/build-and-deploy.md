@@ -65,7 +65,7 @@ sudo ./tools/ps4nt.py restore-drivers out/driver-backups/<backup> --target /dev/
   DLLs are missing from the catalog compiled into `ntoskrnl.exe`. They load
   normally, except in processes that accept only Microsoft-signed images.
 - **A changed kernel, HAL or system DLL is different.** Those belong together,
-  so use `deploy-system` or `tests/hardware/ps4-lan/deploy-system.py`.
+  so use `deploy-system` or `tools/deploy/deploy-system.py`.
 - A device that had no driver before may need its INF installed once with
   `pnputil` or Device Manager. Updating an installed driver does not.
 

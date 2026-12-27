@@ -97,10 +97,11 @@ Run the QEMU suite only when the required QEMU/KVM tools are available. An emula
 Use temporary directories and mocked devices:
 
 ```sh
+(cd tools/deploy && python3 -m unittest -v \
+  test-deploy-system.py \
+  test-deploy-live-system.py)
 cd tests/hardware/ps4-lan
 python3 -m unittest -v \
-  test-deploy-system.py \
-  test-deploy-live-system.py \
   vidmm-animation-probe-test.py \
   vidmm-run-test.py \
   check-vidmm-sdma-ram-test.py

@@ -19,7 +19,7 @@ OFFLINE_SPEC = importlib.util.spec_from_file_location(
 OFFLINE = importlib.util.module_from_spec(OFFLINE_SPEC)
 OFFLINE_SPEC.loader.exec_module(OFFLINE)
 COMPONENTS = json.loads(
-    (HERE.parents[2] / "package/components.json").read_text(encoding="utf-8"))
+    (HERE.parents[1] / "package/components.json").read_text(encoding="utf-8"))
 # winload loads these before any registry or pending-rename trick can apply.
 BOOT_START_FILES = {
     "windows/system32/drivers/" + str(item["artifact"]).lower()

@@ -26,7 +26,7 @@ BOOT = {"bzimage", "bootargs.txt", "initramfs.cpio.gz", "efi/boot/bootx64.efi",
 ATTR = "system.ntfs_attrib"
 ACL = "system.ntfs_acl"
 XATTRS = {ATTR, ACL, "system.ntfs_dos_name", "system.ntfs_streams"}
-CATALOG = Path(__file__).resolve().parents[2] / "support/catalog.py"
+CATALOG = Path(__file__).resolve().with_name("catalog.py")
 RECORD = struct.Struct("<Q32s")
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.getxattr.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t)
