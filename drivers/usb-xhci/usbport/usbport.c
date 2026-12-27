@@ -963,6 +963,74 @@ USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice)
     KeLowerIrql(EntryIrql);
 }
 
+/*
+ * An IRQ-less controller is sampled for a moment after a submission. The
+ * completion callback may free or reuse both the URB and the transfer, so the
+ * sampling loop only watches FastPollTransfer: completion clears it before
+ * running the callback, and a transfer the callback submits takes its place.
+ */
+BOOLEAN
+NTAPI
+USBPORT_BeginFastPoll(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+                      IN PUSBPORT_TRANSFER Transfer)
+{
+    if (FdoExtension->DoneTransferFlushActive ||
+        KeGetCurrentIrql() > DISPATCH_LEVEL ||
+        InterlockedCompareExchange(&FdoExtension->FastPollActive, 1, 0) != 0)
+    {
+        InterlockedCompareExchangePointer(&FdoExtension->FastPollTransfer,
+                                          Transfer,
+                                          NULL);
+        return FALSE;
+    }
+
+    InterlockedExchangePointer(&FdoExtension->FastPollTransfer, Transfer);
+    return TRUE;
+}
+
+static
+VOID
+USBPORT_EndFastPollTransfer(IN PUSBPORT_TRANSFER Transfer)
+{
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+
+    if (!Transfer->FdoDevice)
+        return;
+
+    FdoExtension = Transfer->FdoDevice->DeviceExtension;
+    InterlockedCompareExchangePointer(&FdoExtension->FastPollTransfer,
+                                      NULL,
+                                      Transfer);
+}
+
+VOID
+NTAPI
+USBPORT_RunFastPoll(IN PDEVICE_OBJECT FdoDevice,
+                    IN ULONG PollIntervalUs)
+{
+    PUSBPORT_DEVICE_EXTENSION FdoExtension = FdoDevice->DeviceExtension;
+    ULONG PollBudgetUs = 1000;
+    ULONG IntervalUs;
+
+    /* A flush on another CPU may be about to submit the next transfer. */
+    while (FdoExtension->FastPollTransfer || FdoExtension->DoneTransferFlushActive)
+    {
+        USBPORT_PollMiniport(FdoDevice);
+
+        if ((!FdoExtension->FastPollTransfer && !FdoExtension->DoneTransferFlushActive) ||
+            PollBudgetUs == 0)
+        {
+            break;
+        }
+
+        IntervalUs = min(PollBudgetUs, PollIntervalUs);
+        KeStallExecutionProcessor(IntervalUs);
+        PollBudgetUs -= IntervalUs;
+    }
+
+    InterlockedExchange(&FdoExtension->FastPollActive, 0);
+}
+
 NTSTATUS
 NTAPI
 USBPORT_WaitForEvent(IN PDEVICE_OBJECT FdoDevice,
@@ -4097,6 +4165,8 @@ USBPORT_CleanupTransferOnBadUrb(IN PUSBPORT_TRANSFER Transfer,
     if (!Transfer)
         return;
 
+    USBPORT_EndFastPollTransfer(Transfer);
+
     /* Best-effort cleanup without touching the URB */
     if (Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED)
     {
@@ -4236,6 +4306,8 @@ if (!Urb)
                 TransferStatus);
         return;
     }
+
+    USBPORT_EndFastPollTransfer(Transfer);
 
     if (TransferStatus == USBD_STATUS_CANCELED && (Transfer->Flags & TRANSFER_FLAG_TIMED_OUT))
         TransferStatus = USBD_STATUS_TIMEOUT;

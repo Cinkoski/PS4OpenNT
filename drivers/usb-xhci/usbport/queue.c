@@ -1181,6 +1181,10 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
     PIRP Irp;
     PUSBPORT_DEVICE_HANDLE DeviceHandle;
     PUSBPORT_TRANSFER_PARAMETERS Parameters;
+    PDEVICE_OBJECT FdoDevice;
+    PUSBPORT_DEVICE_EXTENSION FdoExtension;
+    ULONG PollIntervalUs;
+    BOOLEAN FastPoll = FALSE;
 
     DPRINT_CORE("USBPORT_QueueTransferUrb: Urb - %p\n", Urb);
 
@@ -1240,7 +1244,24 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
     Urb->UrbControlTransfer.TransferBufferLength = 0;
 
     Irp = Transfer->Irp;
+    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
+    FdoDevice = Endpoint->FdoDevice;
+    FdoExtension = FdoDevice->DeviceExtension;
 
+    /*
+     * Give an IRQ-less controller a single millisecond to retire short work
+     * and the transfers its completion submits, so a BOT request does not wait
+     * for the next 1 ms controller tick after every phase.
+     */
+    PollIntervalUs = Parameters->TransferBufferLength <= 64 * 1024 ? 100 : 250;
+    if (Irp &&
+        (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
+        Endpoint->EndpointProperties.TransferType != USBPORT_TRANSFER_TYPE_INTERRUPT)
+    {
+        FastPoll = USBPORT_BeginFastPoll(FdoExtension, Transfer);
+    }
+
+    /* Queueing hands the URB and the transfer to the completion path. */
     if (Irp)
     {
         USBPORT_QueuePendingTransferIrp(Irp);
@@ -1250,10 +1271,12 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
         USBPORT_QueuePendingUrbToEndpoint(Endpoint, Urb);
     }
 
-    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
     USBPORT_FlushPendingTransfers(Endpoint);
+
+    if (FastPoll)
+        USBPORT_RunFastPoll(FdoDevice, PollIntervalUs);
 }
 
 VOID
