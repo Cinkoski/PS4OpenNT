@@ -1211,6 +1211,7 @@ BtMtkSetupRadio(
                 Status, HciStatus);
     }
 
+    BtMtkOpenRxChannels(FdoExt);
     FdoExt->RadioReady = TRUE;
     BtmtkLog("BT powered on, PDO MS_BTHX_BTHMINI ready");
     return STATUS_SUCCESS;
