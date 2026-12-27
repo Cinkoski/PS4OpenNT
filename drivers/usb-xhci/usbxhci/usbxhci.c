@@ -77,6 +77,7 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 #define XHCI_COMMAND_SPIN_MS 100
 #define XHCI_COMMAND_ABORT_MS 5000
 #define XHCI_COMMAND_STOP_EVENT_POLLS 10
+#define XHCI_COMMAND_MAX_WAITS 3
 #define XHCI_LONG_HOLD_MS 50
 #define XHCI_COMMAND_EVENT_WAIT_MS 16
 #define XHCI_COMMAND_POLL_INTERVAL_US 50
@@ -278,7 +279,13 @@ static MPSTATUS XHCI_ResetController(PXHCI_EXTENSION Extension);
 static BOOLEAN XHCI_WaitForRegisterBits(volatile ULONG *Reg, ULONG Mask, BOOLEAN WaitSet, ULONG TimeoutUs);
 static VOID XHCI_HandleControllerError(PXHCI_EXTENSION Extension, ULONG PendingStatus);
 static VOID XHCI_HandleCommandTimeout(PXHCI_EXTENSION Extension, PXHCI_COMMAND_CONTEXT CommandContext);
-static BOOLEAN XHCI_AbortCommand(PXHCI_EXTENSION Extension, PXHCI_COMMAND_CONTEXT CommandContext);
+typedef enum _XHCI_ABORT_RESULT {
+    XhciAbortFailed,   /* The command ring did not stop */
+    XhciAbortDone,     /* The ring runs again without the command */
+    XhciAbortRequeued  /* The command had not started and is still queued */
+} XHCI_ABORT_RESULT;
+static XHCI_ABORT_RESULT XHCI_AbortCommand(PXHCI_EXTENSION Extension, PXHCI_COMMAND_CONTEXT CommandContext,
+                                          LONG AbortCount, BOOLEAN MayRequeue);
 static VOID XHCI_GetRegistryParameters(PXHCI_EXTENSION Extension);
 static BOOLEAN XHCI_ValidateContextLayout(PXHCI_EXTENSION Extension);
 static VOID NTAPI XHCI_RH_GetRootHubData(PVOID MiniPortExtension, PVOID RootHubData);
@@ -11358,6 +11365,9 @@ XHCI_WaitForCommandCompletion(
     LARGE_INTEGER Frequency;
     LARGE_INTEGER Start = KeQueryPerformanceCounter(&Frequency);
     BOOLEAN UseEventWait = FALSE;
+    ULONG WaitsLeft = XHCI_COMMAND_MAX_WAITS - 1;
+    LONG AbortCount;
+    XHCI_ABORT_RESULT AbortResult;
     MPSTATUS Result = MP_STATUS_ERROR;
 
     if (!Extension || !CommandContext)
@@ -11383,7 +11393,9 @@ XHCI_WaitForCommandCompletion(
     }
     if (Remaining == 0)
         Remaining = 1;
+    AbortCount = Extension->CommandAbortCount;
 
+WaitAgain:
     while (TRUE)
     {
         /* A slow device may hold a command for seconds. Only PASSIVE_LEVEL may wait that long, and it must sleep. */
@@ -11392,6 +11404,14 @@ XHCI_WaitForCommandCompletion(
             if (Irql != PASSIVE_LEVEL || TimeoutMs <= XHCI_COMMAND_SPIN_MS)
                 break;
             UseEventWait = TRUE;
+        }
+
+        /* A stuck command ahead of this one was aborted, so this one only starts now. */
+        if (UseEventWait && WaitsLeft != 0 && Extension->CommandAbortCount != AbortCount)
+        {
+            AbortCount = Extension->CommandAbortCount;
+            WaitsLeft--;
+            Start = KeQueryPerformanceCounter(NULL);
         }
 
         if (UseEventWait && XHCI_ElapsedMs(Start, Frequency) >= TimeoutMs)
@@ -11465,11 +11485,32 @@ XHCI_WaitForCommandCompletion(
         }
 
         if (!CommandContext->Completed && Irql <= PASSIVE_LEVEL)
-            (VOID)XHCI_AbortCommand(Extension, CommandContext);
+        {
+            AbortResult = XHCI_AbortCommand(Extension, CommandContext, AbortCount, WaitsLeft != 0);
+            if (AbortResult == XhciAbortRequeued)
+            {
+                AbortCount = Extension->CommandAbortCount;
+                WaitsLeft--;
+                UseEventWait = TRUE;
+                Start = KeQueryPerformanceCounter(NULL);
+                goto WaitAgain;
+            }
+
+            if (AbortResult == XhciAbortDone && !CommandContext->Completed)
+            {
+                /* The controller never reported the aborted command, but the ring works again. */
+                CommandContext->CompletionCode = XHCI_COMPLETION_COMMAND_ABORTED;
+                if (CompletionCodeOut)
+                    *CompletionCodeOut = XHCI_COMPLETION_COMMAND_ABORTED;
+                Result = MP_STATUS_ERROR;
+                goto Exit;
+            }
+        }
 
         if (!CommandContext->Completed)
         {
-            if (Irql <= PASSIVE_LEVEL)
+            /* Only a ring that cannot be stopped justifies a reset, which cuts off every other device. */
+            if (Irql <= PASSIVE_LEVEL && !Extension->StoppingOrRemoved && !Extension->FatalError)
                 XHCI_HandleCommandTimeout(Extension, CommandContext);
             Result = MP_STATUS_HW_ERROR;
             goto Exit;
@@ -11671,15 +11712,19 @@ XHCI_RestartCommandRingLocked(
 }
 
 /*
- * xHCI 4.6.1.2: abort the executing command, wait for the ring to stop, and restart it without CommandContext.
- * Returns FALSE when the ring did not stop, which leaves the controller unusable until it is reset.
+ * xHCI 4.6.1.2: abort the executing command, wait for the ring to stop, and restart it.
+ * The executing command may be an older one. With MayRequeue, CommandContext then stays queued if it never started.
+ * AbortCount is the number of aborts the caller has seen; a newer one already gave its command a fresh start.
  */
 static
-BOOLEAN
+XHCI_ABORT_RESULT
 XHCI_AbortCommand(
     _Inout_ PXHCI_EXTENSION Extension,
-    _Inout_ PXHCI_COMMAND_CONTEXT CommandContext)
+    _Inout_ PXHCI_COMMAND_CONTEXT CommandContext,
+    _In_ LONG AbortCount,
+    _In_ BOOLEAN MayRequeue)
 {
+    XHCI_ABORT_RESULT Result = XhciAbortFailed;
     BOOLEAN Stopped;
     BOOLEAN Removed = FALSE;
     ULONG Cycle;
@@ -11690,17 +11735,21 @@ XHCI_AbortCommand(
 
     /* Another waiter may be aborting; two overlapping aborts would restart the ring under each other. */
     KeWaitForSingleObject(&Extension->CommandAbortEvent, Executive, KernelMode, FALSE, NULL);
-    if (CommandContext->Completed || Extension->StoppingOrRemoved || Extension->FatalError)
+    if (CommandContext->Completed)
+        Result = XhciAbortDone;
+    else if (MayRequeue && Extension->CommandAbortCount != AbortCount)
+        Result = XhciAbortRequeued;
+    if (Result != XhciAbortFailed || Extension->StoppingOrRemoved || Extension->FatalError)
     {
         KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
-        return CommandContext->Completed != FALSE;
+        return Result;
     }
 
     if (XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbSts) &
         (XHCI_USBSTS_HCH | XHCI_USBSTS_HSE | XHCI_USBSTS_HCE))
     {
         KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
-        return FALSE;
+        return XhciAbortFailed;
     }
 
     KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
@@ -11721,7 +11770,17 @@ XHCI_AbortCommand(
     KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
     if (Stopped)
     {
-        Removed = XHCI_CommandContextUnlink(Extension, CommandContext);
+        /* The stop event follows the event of an aborted command, so a command without one never started. */
+        if (MayRequeue && Extension->CommandRingStopped && CommandContext->InList)
+        {
+            Result = XhciAbortRequeued;
+        }
+        else
+        {
+            Removed = XHCI_CommandContextUnlink(Extension, CommandContext);
+            Result = XhciAbortDone;
+        }
+        InterlockedIncrement(&Extension->CommandAbortCount);
         XHCI_RestartCommandRingLocked(Extension);
     }
     Extension->CommandRingHeld = FALSE;
@@ -11731,7 +11790,7 @@ XHCI_AbortCommand(
         XHCI_DereferenceCommandContext(CommandContext);
     KeSetEvent(&Extension->CommandAbortEvent, IO_NO_INCREMENT, FALSE);
     XHCI_DrainDeferredTransferCompletions(Extension);
-    return Stopped;
+    return Result;
 }
 
 static
@@ -14733,6 +14792,7 @@ XHCI_StartController(PVOID MiniPortExtension,
 
     KeInitializeSpinLock(&Extension->CommandLock);
     KeInitializeEvent(&Extension->CommandAbortEvent, SynchronizationEvent, TRUE);
+    Extension->CommandAbortCount = 0;
     Extension->CommandRingStopped = FALSE;
     Extension->CommandRingHeld = FALSE;
     KeInitializeSpinLock(&Extension->EventRingLock);
