@@ -10,10 +10,24 @@
 
 #include <inttypes.h>
 #include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The miniport probe header uses NT types. */
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#define TRUE true
+#define FALSE false
+typedef bool BOOLEAN;
+typedef int32_t LONG;
+typedef uint8_t UCHAR;
+typedef uint32_t ULONG, UINT, *PULONG;
+typedef uint64_t ULONGLONG;
+#include <ps4/ps4_wddm_3d.h>
+#include "ps4_gfx7_geometry_gs_probe.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ACTIVE_LANES  8u
@@ -2094,6 +2108,499 @@ done:
     return result;
 }
 
+enum { ProbeEs, ProbeGs, ProbeGsCount = 5, ProbeCopyVs = ProbeGs + ProbeGsCount, ProbePsMrt, ProbePs, ProbePrograms };
+
+static void
+sm4_mov_system_scalar(SM4_BUF *builder, uint32_t component, uint32_t type)
+{
+    uint32_t start = sm4_begin(builder, 0x36u);
+    sm4_destination(builder, 0u, 0u, 1u << component);
+    sm4_push(builder, type << 12 | 1u);
+    sm4_end(builder, start);
+}
+
+static void
+sm4_mov_immediate(SM4_BUF *builder, uint32_t type, uint32_t index, uint32_t mask, uint32_t value)
+{
+    uint32_t start = sm4_begin(builder, 0x36u);
+    sm4_destination(builder, type, index, mask);
+    sm4_immediate_scalar(builder, value);
+    sm4_end(builder, start);
+}
+
+/* o0 = (SV_VertexID, 0, 0, SV_VertexID ^ 15) */
+static void
+build_probe_vertex_shader(SM4_BUF *builder)
+{
+    sm4_init(builder, 1u);
+    sm4_destination_declaration(builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(builder, 1u);
+    sm4_mov(builder, 2u, 0u, 1u, 1u, 0u, 0u);
+    sm4_mov_immediate(builder, 2u, 0u, 6u, 0u);
+    sm4_binary_imm(builder, 0x57u, 2u, 0u, 8u, 1u, 0u, 0u, 15u);
+    sm4_instruction0(builder, 0x3eu);
+    sm4_finish(builder);
+}
+
+/* Each invocation packs its vertex IDs into a flat color. Triangle output emits
+ * the strip of rectangle primitive * 2 + instance; line output has 32 instances
+ * and emits two vertical line strips in column instance of row primitive. */
+static void
+build_probe_geometry_shader(SM4_BUF *builder, uint32_t input_vertices, int table, int lines)
+{
+    const uint32_t input = input_vertices == 4u ? 6u : input_vertices == 6u ? 7u : input_vertices;
+    const uint32_t xw = sm4_swizzle(0u, 3u, 0u, 0u) << 4 | 6u;
+    uint32_t start, i;
+
+    sm4_init(builder, 2u);
+    if (table)
+    {
+        start = sm4_begin(builder, 0x59u);
+        sm4_constant_buffer(builder, 0u, 1u, 0xe4u);
+        sm4_end(builder, start);
+        start = sm4_begin(builder, 0x59u);
+        sm4_constant_buffer(builder, 13u, 2u, 0xe4u);
+        sm4_end(builder, start);
+        start = sm4_begin(builder, 0x5au);
+        sm5_resource_operand(builder, 6u, 0u, 0u, 1);
+        sm4_end(builder, start);
+        start = sm4_begin(builder, 0x58u | (3u << 11)); /* Texture2D t0 */
+        sm5_resource_operand(builder, 7u, 0u, 0u, 1);
+        sm4_push(builder, 0x5555u);
+        sm4_end(builder, start);
+        start = sm4_begin(builder, 0xa1u); /* ByteAddressBuffer t1 */
+        sm5_resource_operand(builder, 7u, 1u, 0u, 1);
+        sm4_end(builder, start);
+    }
+    start = sm4_begin(builder, 0x61u);
+    sm4_input_vertex(builder, 0xf2u, input_vertices, 0u);
+    sm4_push(builder, PS4_SV_POSITION);
+    sm4_end(builder, start);
+    sm4_push(builder, 0x0200005fu); /* vPrim */
+    sm4_push(builder, 0x0000b000u);
+    sm4_push(builder, 0x0200005fu); /* vGSInstanceID */
+    sm4_push(builder, 0x00025000u);
+    sm4_decl_temps(builder, 4u);
+    sm4_push(builder, 0x020000ceu);
+    sm4_push(builder, lines ? 32u : 2u);
+    sm4_push(builder, 0x0100005du | input << 11);
+    sm4_push(builder, lines ? 0x0100185cu : 0x0100285cu);
+    sm4_decl_outputs(builder, 3u);
+    sm4_push(builder, 0x0200005eu);
+    sm4_push(builder, 4u);
+
+    /* r0.xy = packed IDs and inverted IDs; r0.zw = primitive and instance */
+    for (i = input_vertices; i-- != 0u;)
+    {
+        if (i != input_vertices - 1u)
+            sm4_binary_imm(builder, 0x29u, 0u, 0u, 3u, 0u, 0u, 0xe4u, 4u);
+        start = sm4_begin(builder, i != input_vertices - 1u ? 0x1eu : 0x36u);
+        sm4_destination(builder, 0u, 0u, 3u);
+        if (i != input_vertices - 1u)
+            sm4_source(builder, 0u, 0u, 0xe4u);
+        sm4_input_vertex(builder, xw, i, 0u);
+        sm4_end(builder, start);
+    }
+    sm4_mov_system_scalar(builder, 2u, 0x0bu);
+    sm4_mov_system_scalar(builder, 3u, 0x25u);
+
+    /* r1 = first color */
+    sm4_binary_imm(builder, 0x29u, 0u, 1u, 2u, 0u, 0u, 0xaau, 6u);
+    sm4_binary(builder, 0x1eu, 0u, 1u, 2u, 0u, 1u, 0x55u, 0u, 0u, 0xffu);
+    sm4_mov(builder, 0u, 1u, 5u, 0u, 0u, sm4_swizzle(0u, 0u, 1u, 1u));
+    sm4_unary(builder, 0x56u, 0u, 1u, 7u, 0u, 1u, 0xe4u);
+    if (table)
+    {
+        start = sm4_begin(builder, 0x00u); /* r1.w = cb0[0].x + cb13[1].y */
+        sm4_destination(builder, 0u, 1u, 8u);
+        sm4_constant_buffer(builder, 0u, 0u, 0x00u);
+        sm4_constant_buffer(builder, 13u, 1u, 0x55u);
+        sm4_end(builder, start);
+    }
+    else
+        sm4_mov_immediate(builder, 0u, 1u, 8u, f32_bits(1.0f));
+
+    if (lines)
+    {
+        /* r3.xy = pixel centers of the two lines; r3.zw = first and last vertex */
+        sm4_unary(builder, 0x56u, 0u, 3u, 1u, 0u, 0u, 0xffu);
+        sm4_binary_imm(builder, 0x38u, 0u, 3u, 1u, 0u, 3u, 0u, f32_bits(1.0f / 16.0f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 1u, 0u, 3u, 0u, f32_bits(0.5f / 32.0f - 1.0f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 2u, 0u, 3u, 0u, f32_bits(1.0f / 32.0f));
+        sm4_unary(builder, 0x56u, 0u, 3u, 4u, 0u, 0u, 0xaau);
+        sm4_binary_imm(builder, 0x38u, 0u, 3u, 4u, 0u, 3u, 0xaau, f32_bits(-1.0f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 4u, 0u, 3u, 0xaau, f32_bits(1.0f - 1.5f / 4.0f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 8u, 0u, 3u, 0xaau, f32_bits(-0.5f));
+    }
+    else
+    {
+        /* r3.xy = left and right edge */
+        sm4_binary_imm(builder, 0x29u, 0u, 3u, 1u, 0u, 0u, 0xaau, 1u);
+        sm4_binary(builder, 0x1eu, 0u, 3u, 1u, 0u, 3u, 0u, 0u, 0u, 0xffu);
+        sm4_unary(builder, 0x56u, 0u, 3u, 1u, 0u, 3u, 0u);
+        sm4_binary_imm(builder, 0x38u, 0u, 3u, 1u, 0u, 3u, 0u, f32_bits(0.25f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 1u, 0u, 3u, 0u, f32_bits(-0.9375f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 2u, 0u, 3u, 0u, f32_bits(0.125f));
+    }
+
+    /* r2 = second color */
+    if (table)
+    {
+        sm4_unary(builder, 0x56u, 0u, 3u, 4u, 0u, 0u, 0xaau);
+        sm4_binary_imm(builder, 0x38u, 0u, 3u, 4u, 0u, 3u, 0xaau, f32_bits(0.5f));
+        sm4_binary_imm(builder, 0x00u, 0u, 3u, 4u, 0u, 3u, 0xaau, f32_bits(0.25f));
+        sm4_mov_immediate(builder, 0u, 3u, 8u, f32_bits(0.5f));
+        start = sm4_begin(builder, 0x48u); /* r2.xy = t0.SampleLevel(s0, r3.zw, 0) */
+        sm4_destination(builder, 0u, 2u, 3u);
+        sm4_source(builder, 0u, 3u, sm4_swizzle(2u, 3u, 2u, 2u));
+        sm5_resource_operand(builder, 7u, 0u, 0xe4u, 0);
+        sm5_resource_operand(builder, 6u, 0u, 0u, 0);
+        sm4_immediate_scalar(builder, 0u);
+        sm4_end(builder, start);
+        sm4_binary_imm(builder, 0x29u, 0u, 3u, 4u, 0u, 0u, 0xaau, 4u);
+        start = sm4_begin(builder, 0xa5u); /* r2.zw = t1.Load4(primitive * 16).zw */
+        sm4_destination(builder, 0u, 2u, 12u);
+        sm4_source_scalar(builder, 0u, 3u, 2u);
+        sm5_resource_operand(builder, 7u, 1u, 0xe4u, 0);
+        sm4_end(builder, start);
+    }
+    else
+        sm4_mov(builder, 0u, 2u, 15u, 0u, 1u, sm4_swizzle(3u, 2u, 1u, 0u));
+
+    for (i = 0u; i < 4u; ++i)
+    {
+        if (lines)
+        {
+            sm4_mov(builder, 2u, 0u, 1u, 0u, 3u, i & 2u ? 0x55u : 0u);
+            sm4_mov(builder, 2u, 0u, 2u, 0u, 3u, i & 1u ? 0xffu : 0xaau);
+        }
+        else
+        {
+            sm4_mov(builder, 2u, 0u, 1u, 0u, 3u, i & 1u ? 0x55u : 0u);
+            sm4_mov_immediate(builder, 2u, 0u, 2u, f32_bits(i & 2u ? -0.5f : 0.5f));
+        }
+        sm4_mov_immediate(builder, 2u, 0u, 4u, f32_bits(0.5f));
+        sm4_mov_immediate(builder, 2u, 0u, 8u, f32_bits(1.0f));
+        sm4_mov(builder, 2u, 1u, 15u, 0u, 1u, 0xe4u);
+        sm4_mov(builder, 2u, 2u, 15u, 0u, 2u, 0xe4u);
+        sm4_instruction0(builder, 0x13u);
+        if (lines && i == 1u)
+            sm4_instruction0(builder, 0x09u);
+    }
+    sm4_instruction0(builder, 0x09u);
+    sm4_instruction0(builder, 0x3eu);
+    sm4_finish(builder);
+}
+
+static void
+build_probe_pixel_shader(SM4_BUF *builder)
+{
+    uint32_t i, start;
+
+    sm4_init(builder, 0u);
+    for (i = 0u; i < 2u; ++i)
+    {
+        start = sm4_begin(builder, 0x62u | (2u << 11));
+        sm4_destination(builder, 1u, i + 1u, 15u);
+        sm4_end(builder, start);
+    }
+    for (i = 0u; i < 2u; ++i)
+    {
+        start = sm4_begin(builder, 0x65u);
+        sm4_destination(builder, 2u, i, 15u);
+        sm4_end(builder, start);
+    }
+    for (i = 0u; i < 2u; ++i)
+        sm4_mov(builder, 2u, i, 15u, 1u, i + 1u, 0xe4u);
+    sm4_instruction0(builder, 0x3eu);
+    sm4_finish(builder);
+}
+
+/* All GS variants must share one ES and one copy shader. */
+static int
+compile_geometry_gs_probe(PS4_GCN_PROGRAM *programs, PS4_GCN_POINT_GS_LAYOUT *layouts)
+{
+    static const uint8_t vertices[ProbeGsCount] = {2u, 3u, 4u, 6u, 3u};
+    const char *name = "miniport geometry GS probe fixtures";
+    PS4_GCN_PROGRAM es, copy_vs;
+    static SM4_BUF builder;
+    uint32_t i;
+
+    for (i = 0u; i < ProbeGsCount; ++i)
+    {
+        build_probe_geometry_shader(&builder, vertices[i], i == 0u || i == 2u, i == 4u);
+        if (Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layouts[i],
+                                     &programs[ProbeGs + i], &copy_vs))
+        {
+            fprintf(stderr, "FAIL [%s]: GS %u: %s\n", name, i, programs[ProbeGs + i].ErrorMsg);
+            return -1;
+        }
+        CHECK(name, layouts[i].InputVertices == vertices[i] && layouts[i].MaxVertices == 4u &&
+                    layouts[i].Instances == (i == 4u ? 32u : 2u) &&
+                    layouts[i].OutputPrimitive == (i == 4u ? 1u : 2u) &&
+                    !layouts[i].OutputFlags);
+        build_probe_vertex_shader(&builder);
+        if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layouts[i],
+                                     PS4_GCN_VS_SO_DESC_OFFSET, &es))
+        {
+            fprintf(stderr, "FAIL [%s]: ES: %s\n", name, es.ErrorMsg);
+            return -1;
+        }
+        if (!i)
+        {
+            programs[ProbeEs] = es;
+            programs[ProbeCopyVs] = copy_vs;
+            continue;
+        }
+        CHECK(name, es.CodeBytes == programs[ProbeEs].CodeBytes &&
+                    !memcmp(es.Code, programs[ProbeEs].Code, es.CodeBytes) &&
+                    es.PgmRsrc1 == programs[ProbeEs].PgmRsrc1 &&
+                    es.PgmRsrc2 == programs[ProbeEs].PgmRsrc2 &&
+                    copy_vs.CodeBytes == programs[ProbeCopyVs].CodeBytes &&
+                    !memcmp(copy_vs.Code, programs[ProbeCopyVs].Code, copy_vs.CodeBytes) &&
+                    copy_vs.PgmRsrc1 == programs[ProbeCopyVs].PgmRsrc1 &&
+                    copy_vs.PgmRsrc2 == programs[ProbeCopyVs].PgmRsrc2 &&
+                    layouts[i].EsItemDwords == layouts[0].EsItemDwords &&
+                    layouts[i].GsVertexDwords == layouts[0].GsVertexDwords);
+        Ps4GcnFreeProgram(&es);
+        Ps4GcnFreeProgram(&copy_vs);
+    }
+    build_probe_pixel_shader(&builder);
+    for (i = ProbePsMrt; i <= ProbePs; ++i)
+    {
+        if (Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, NULL, 0u,
+                              i == ProbePs ? PS4_GCN_COMPILE_MRT0_ONLY :
+                              PS4_GCN_COMPILE_MRT | 3u << PS4_GCN_COMPILE_MRT_SHIFT, &programs[i]))
+        {
+            fprintf(stderr, "FAIL [%s]: PS: %s\n", name, programs[i].ErrorMsg);
+            return -1;
+        }
+        CHECK(name, programs[i].ParamCount == 2u && programs[ProbeCopyVs].ParamCount == 2u &&
+                    programs[i].ParamRegMap[0] == programs[ProbeCopyVs].ParamRegMap[0] &&
+                    programs[i].ParamRegMap[1] == programs[ProbeCopyVs].ParamRegMap[1]);
+    }
+    return 0;
+}
+
+static const char *const g_ProbeNames[ProbePrograms] = {
+    "Es", "GsLine", "GsTriangle", "GsLineAdj", "GsTriangleAdj", "GsLines32",
+    "CopyVs", "PsMrt", "Ps"
+};
+
+/* Prints drivers/gpu/ps4gpu/ps4_gfx7_geometry_gs_probe_shaders.h. */
+static int
+emit_geometry_gs_probe(void)
+{
+    static PS4_GCN_PROGRAM programs[ProbePrograms];
+    PS4_GCN_POINT_GS_LAYOUT layouts[ProbeGsCount];
+    uint32_t i, j;
+
+    if (compile_geometry_gs_probe(programs, layouts))
+        return 1;
+    printf("/*\n"
+           " * PROJECT:     LiberNT PS4 GPU miniport\n"
+           " * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)\n"
+           " * PURPOSE:     DXBC-compiled CIK stages of the private geometry shader probe\n"
+           " */\n\n"
+           "/* Generated by ps4d3d11_gcn2_semantics_test --emit-geometry-gs-probe; the\n"
+           " * same test compares every array with the current compiler output. */\n\n"
+           "#pragma once\n\n"
+           "#define PS4_GS_PROBE_PRIMITIVES     2UL\n"
+           "#define PS4_GS_PROBE_MAX_VERTICES   4UL\n"
+           "#define PS4_GS_PROBE_ES_ITEM_DWORDS %uUL\n"
+           "#define PS4_GS_PROBE_VERTEX_DWORDS  %uUL\n"
+           "#define PS4_GS_PROBE_PS_INPUT_ENA   0x%xUL\n",
+           layouts[0].EsItemDwords, layouts[0].GsVertexDwords, programs[ProbePs].PsInputEna);
+    for (i = 0u; i < ProbePrograms; ++i)
+    {
+        printf("\nstatic const ULONG Ps4GsProbe%sCode[] =\n{", g_ProbeNames[i]);
+        for (j = 0u; j < programs[i].CodeDwords; ++j)
+            printf("%s0x%08xUL,", j % 6u ? " " : "\n    ", programs[i].Code[j]);
+        printf("\n};\n");
+    }
+    printf("\ntypedef struct _PS4_GS_PROBE_SHADER\n{\n"
+           "    const ULONG *Code;\n"
+           "    ULONG Bytes, Rsrc1, Rsrc2;\n"
+           "    /* Geometry shaders only. */\n"
+           "    ULONG InputVertices, UsesTable, Instances, OutputPrimitive;\n"
+           "} PS4_GS_PROBE_SHADER;\n\n"
+           "static const PS4_GS_PROBE_SHADER Ps4GsProbeShaders[] =\n{\n");
+    for (i = 0u; i < ProbePrograms; ++i)
+    {
+        /* The geometry shaders come first so that a case can index them. */
+        const uint32_t k = i < ProbeGsCount ? ProbeGs + i : i == ProbeGsCount ? (uint32_t)ProbeEs : i;
+        printf("    {Ps4GsProbe%sCode, sizeof(Ps4GsProbe%sCode), 0x%08xUL, 0x%08xUL",
+               g_ProbeNames[k], g_ProbeNames[k], programs[k].PgmRsrc1, programs[k].PgmRsrc2);
+        if (i < ProbeGsCount)
+            printf(",\n        %uUL, %uUL, %uUL, %uUL},\n", layouts[i].InputVertices,
+                   ((programs[k].PgmRsrc2 >> 1) & 31u) == PS4_GCN_GS_TABLE_USER_SGPRS,
+                   layouts[i].Instances, layouts[i].OutputPrimitive);
+        else
+            printf(", 0UL, 0UL, 0UL, 0UL},\n");
+    }
+    printf("};\n\n"
+           "#define PS4_GS_PROBE_ES      %uUL\n"
+           "#define PS4_GS_PROBE_COPY_VS %uUL\n"
+           "#define PS4_GS_PROBE_PS_MRT  %uUL\n"
+           "#define PS4_GS_PROBE_PS      %uUL\n",
+           ProbeGsCount, ProbeCopyVs, ProbePsMrt, ProbePs);
+    for (i = 0u; i < ProbePrograms; ++i)
+        Ps4GcnFreeProgram(&programs[i]);
+    return 0;
+}
+
+static int
+test_geometry_gs_probe_fixture(void)
+{
+    const char *name = "miniport geometry GS probe fixtures";
+    const uint64_t esgs_base = UINT64_C(0x8000000), gsvs_base = UINT64_C(0x9000000);
+    const uint64_t table_base = UINT64_C(0x200000000), data_base = UINT64_C(0x3000000);
+    static PS4_GCN_PROGRAM programs[ProbePrograms];
+    static uint32_t esgs[256], gsvs[64], data[PS4_GS_PROBE_DATA_BYTES / 4u], table[0x4e0 / 4];
+    static GCN2_SEM_VM vm;
+    PS4_GCN_POINT_GS_LAYOUT layouts[ProbeGsCount];
+    uint32_t address[2] = {(uint32_t)table_base, (uint32_t)(table_base >> 32)};
+    uint32_t i, which, primitive, instance, vertex, channel;
+
+    if (compile_geometry_gs_probe(programs, layouts))
+        return -1;
+    CHECK(name, ARRAY_SIZE(Ps4GsProbeShaders) == ProbePrograms &&
+                layouts[0].EsItemDwords == PS4_GS_PROBE_ES_ITEM_DWORDS &&
+                layouts[0].GsVertexDwords == PS4_GS_PROBE_VERTEX_DWORDS &&
+                layouts[0].MaxVertices == PS4_GS_PROBE_MAX_VERTICES &&
+                programs[ProbePs].PsInputEna == PS4_GS_PROBE_PS_INPUT_ENA &&
+                programs[ProbePsMrt].PsInputEna == PS4_GS_PROBE_PS_INPUT_ENA);
+    for (i = 0u; i < ProbePrograms; ++i)
+    {
+        const PS4_GCN_PROGRAM *program = &programs[i < ProbeGsCount ? ProbeGs + i :
+                                                   i == ProbeGsCount ? (uint32_t)ProbeEs : i];
+        const PS4_GS_PROBE_SHADER *shader = &Ps4GsProbeShaders[i];
+
+        /* Regenerate the header with --emit-geometry-gs-probe if this fails. */
+        CHECK(name, shader->Bytes == program->CodeBytes &&
+                    !memcmp(shader->Code, program->Code, program->CodeBytes) &&
+                    shader->Rsrc1 == program->PgmRsrc1 && shader->Rsrc2 == program->PgmRsrc2);
+        if (i < ProbeGsCount)
+            CHECK(name, shader->InputVertices == layouts[i].InputVertices &&
+                        shader->Instances == layouts[i].Instances &&
+                        shader->OutputPrimitive == layouts[i].OutputPrimitive &&
+                        shader->UsesTable == (((shader->Rsrc2 >> 1) & 31u) == PS4_GCN_GS_TABLE_USER_SGPRS) &&
+                        shader->UsesTable == (program->CbSlots[13] == 13u && program->SrvSlots[0] == 0u &&
+                                              program->SrvSlots[1] == 1u && program->SamplerSlots[0] == 0u));
+    }
+
+    for (i = 0u; i < ARRAY_SIZE(data); ++i)
+        data[i] = Ps4GsProbeData(i * 4u);
+    set_buffer_descriptor(&table[0], data_base + PS4_GS_PROBE_CB0_OFFSET, 16u);
+    set_buffer_descriptor(&table[0x290 / 4], data_base + PS4_GS_PROBE_CB13_OFFSET, 32u);
+    table[0x40 / 4] = (uint32_t)((data_base + PS4_GS_PROBE_TEXTURE_OFFSET) >> 8);
+    table[0x40 / 4 + 1] = (0x0eu << 20) | (7u << 26);
+    table[0x40 / 4 + 2] = 1u;
+    table[0x40 / 4 + 3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 28);
+    table[0x40 / 4 + 4] = 1u << 13;
+    set_buffer_descriptor(&table[0x60 / 4], data_base + PS4_GS_PROBE_RAW_OFFSET, 32u);
+    table[0x140 / 4] = 2u | (2u << 3) | (2u << 6);
+
+    for (which = 0u; which < ARRAY_SIZE(Ps4GsProbeCases); ++which)
+        for (i = 0u; i < PS4_GS_PROBE_PRIMITIVES *
+                         Ps4GsProbeShaders[Ps4GsProbeCases[which].Shader].Instances; ++i)
+        {
+            const PS4_GS_PROBE_CASE *test = &Ps4GsProbeCases[which];
+            const PS4_GS_PROBE_SHADER *shader = &Ps4GsProbeShaders[test->Shader];
+            const int lines = shader->OutputPrimitive == 1u;
+            static const uint32_t offset_vgprs[6] = {0u, 1u, 3u, 4u, 5u, 6u};
+            uint32_t desc[8], es_table[(PS4_GCN_VS_SO_DESC_OFFSET + 16u) / 4u] = {0};
+
+            CHECK(name, Ps4WddmGeometryGsTopologyValid(shader->InputVertices, test->Topology));
+            primitive = i / shader->Instances;
+            instance = i % shader->Instances;
+            memset(gsvs, 0xff, sizeof(gsvs));
+            Gcn2SemInit(&vm, shader->Code, shader->Bytes / 4u, 1u);
+            for (vertex = 0u; vertex < shader->InputVertices; ++vertex)
+            {
+                static GCN2_SEM_VM es;
+                uint32_t item[4];
+                CHECK(name, test->Vertices[primitive][vertex] < test->VertexCount);
+                set_buffer_descriptor(&es_table[PS4_GCN_VS_SO_DESC_OFFSET / 4u], esgs_base, sizeof(item));
+                Gcn2SemInit(&es, Ps4GsProbeEsCode, ARRAY_SIZE(Ps4GsProbeEsCode), 1u);
+                Gcn2SemSetSgprs(&es, 0u, address, 2u);
+                Gcn2SemSetLaneVgpr(&es, 0u, 0u, test->Vertices[primitive][vertex]);
+                CHECK(name, !Gcn2SemMapMemory(&es, table_base, es_table, sizeof(es_table), 0) &&
+                            !Gcn2SemMapMemory(&es, esgs_base, item, sizeof(item), 1));
+                if (Gcn2SemRun(&es))
+                {
+                    fprintf(stderr, "FAIL [%s] ES: %s\n", name, Gcn2SemError(&es));
+                    return -1;
+                }
+                for (channel = 0u; channel < 4u; ++channel)
+                    esgs[vertex + channel * 64u] = item[channel];
+                Gcn2SemSetLaneVgpr(&vm, offset_vgprs[vertex], 0u, vertex);
+            }
+            Gcn2SemSetLaneVgpr(&vm, 2u, 0u, primitive);
+            Gcn2SemSetLaneVgpr(&vm, 7u, 0u, instance);
+            set_buffer_descriptor(desc, esgs_base, sizeof(esgs));
+            set_buffer_descriptor(desc + 4, gsvs_base, sizeof(gsvs));
+            Gcn2SemSetSgprs(&vm, 0u, desc, 8u);
+            if (shader->UsesTable)
+                Gcn2SemSetSgprs(&vm, 8u, address, 2u);
+            CHECK(name, !Gcn2SemMapMemory(&vm, esgs_base, esgs, sizeof(esgs), 0) &&
+                        !Gcn2SemMapMemory(&vm, gsvs_base, gsvs, sizeof(gsvs), 1) &&
+                        !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) &&
+                        !Gcn2SemMapMemory(&vm, data_base, data, sizeof(data), 0));
+            if (Gcn2SemRun(&vm))
+            {
+                fprintf(stderr, "FAIL [%s] case %u: %s\n", name, which, Gcn2SemError(&vm));
+                return -1;
+            }
+            /* Four emits, one cut per strip and the end message. */
+            CHECK(name, vm.MessageCount == (lines ? 7u : 6u) && (!lines || vm.Messages[2] == 0x12u));
+            for (vertex = 0u; vertex < 4u; ++vertex)
+            {
+                const uint32_t left = lines ? instance * 2u : i * 8u + 2u, right = left + 4u;
+                const uint32_t top = lines ? primitive * 4u + 1u : 2u;
+                float x, y;
+
+                /* The strip must cover exactly the rectangle the miniport expects. */
+                memcpy(&x, &gsvs[vertex], sizeof(x));
+                memcpy(&y, &gsvs[4u + vertex], sizeof(y));
+                x = (x + 1.0f) * (float)PS4_GS_PROBE_WIDTH * 0.5f;
+                y = (1.0f - y) * (float)PS4_GS_PROBE_HEIGHT * 0.5f;
+                if (lines)
+                {
+                    /* Pixel center to pixel center, two rows down. */
+                    CHECK(name, x == (float)(left + vertex / 2u) + 0.5f &&
+                                y == (float)(top + (vertex & 1u) * 2u) + 0.5f);
+                    CHECK(name, Ps4GsProbeExpected(test, 0u, left, top - 1u, 0u) == PS4_GS_PROBE_GUARD &&
+                                Ps4GsProbeExpected(test, 0u, left, top + 2u, 0u) == PS4_GS_PROBE_GUARD &&
+                                Ps4GsProbeExpected(test, 0u, left + 1u, top + 1u, 1u) ==
+                                    Ps4GsProbeExpected(test, 0u, left, top, 1u));
+                }
+                else
+                {
+                    CHECK(name, x == (float)(vertex & 1u ? right : left) && y == (vertex & 2u ? 6.0f : 2.0f));
+                    CHECK(name, Ps4GsProbeExpected(test, 0u, left - 1u, 2u, 0u) == PS4_GS_PROBE_GUARD &&
+                                Ps4GsProbeExpected(test, 0u, right, 5u, 0u) == PS4_GS_PROBE_GUARD &&
+                                Ps4GsProbeExpected(test, 0u, left, 6u, 0u) == PS4_GS_PROBE_GUARD);
+                }
+                for (channel = 0u; channel < 8u; ++channel)
+                {
+                    const uint32_t expected = channel < 4u ?
+                        Ps4GsProbeExpected(test, 0u, left, top, channel) :
+                        Ps4GsProbeColor(test, primitive, instance, 1u, channel - 4u);
+                    if (gsvs[(4u + channel) * 4u + vertex] != expected)
+                    {
+                        fprintf(stderr, "FAIL [%s] case %u invocation %u vertex %u color %u: %08x != %08x\n",
+                                name, which, i, vertex, channel, gsvs[(4u + channel) * 4u + vertex], expected);
+                        return -1;
+                    }
+                }
+            }
+        }
+    for (i = 0u; i < ProbePrograms; ++i)
+        Ps4GcnFreeProgram(&programs[i]);
+    return 0;
+}
+
 static int
 test_instanced_export_shader(void)
 {
@@ -2302,9 +2809,12 @@ done:
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
     int failures = 0;
+
+    if (argc == 2 && !strcmp(argv[1], "--emit-geometry-gs-probe"))
+        return emit_geometry_gs_probe();
 
     failures += test_integer_alu() != 0;
     failures += test_float_control_flow() != 0;
@@ -2320,6 +2830,7 @@ main(void)
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
     failures += test_geometry_shader_resources() != 0;
+    failures += test_geometry_gs_probe_fixture() != 0;
     failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wave64_divergent_loop() != 0;
