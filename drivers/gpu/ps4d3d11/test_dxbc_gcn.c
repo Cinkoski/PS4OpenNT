@@ -4651,9 +4651,13 @@ run_advanced_stage_metadata(void)
         goto fail;
 
     unchanged = g;
-    gs[10] = 1u;
+    gs[10] = 4u; /* No such stream. */
     if (!Ps4GcnReadAdvancedStageInfo(gs, gs_len, &g) || memcmp(&g, &unchanged, sizeof(g)) ||
+        g.GsStreamMask != 1u ||
         !Ps4GcnReadAdvancedStageInfo(hs, hs_len - 1u, &h))
+        goto fail;
+    gs[10] = 3u;
+    if (Ps4GcnReadAdvancedStageInfo(gs, gs_len, &g) || g.GsStreamMask != 8u)
         goto fail;
     gs[10] = 0u;
     gs[7] = 33u;

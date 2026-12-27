@@ -48,6 +48,7 @@ typedef struct _GCN2_SEM_VM
     uint8_t Lds[GCN2_SEM_LDS_BYTES];
     uint32_t InstructionCounts[16][256];
     uint32_t Messages[GCN2_SEM_MAX_MESSAGES]; /* S_SENDMSG immediates in order */
+    uint64_t MessageExec[GCN2_SEM_MAX_MESSAGES];
     uint32_t MessageCount;
     char Error[256];
     int Ended;
