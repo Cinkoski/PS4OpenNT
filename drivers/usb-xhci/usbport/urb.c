@@ -1369,57 +1369,7 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
     if (Status == STATUS_PENDING)
     {
-        /*
-         * Give an IRQ-less controller a single millisecond to retire work that
-         * completed during submission. Sample more often than the 125 us xHCI
-         * event moderation window, so a BOT request does not wait for the next
-         * 1 ms controller tick after every short phase.
-         */
-        if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
-            !FdoExtension->DoneTransferFlushActive &&
-            KeGetCurrentIrql() <= DISPATCH_LEVEL &&
-            (Urb->UrbHeader.UsbdFlags & USBD_FLAG_ALLOCATED_TRANSFER) &&
-            Urb->UrbControlTransfer.hca.Reserved8[0] &&
-            ((PUSBPORT_TRANSFER)Urb->UrbControlTransfer.hca.Reserved8[0])->
-                Endpoint->EndpointProperties.TransferType !=
-                    USBPORT_TRANSFER_TYPE_INTERRUPT)
-        {
-            PUSBPORT_TRANSFER Transfer =
-                (PUSBPORT_TRANSFER)Urb->UrbControlTransfer.hca.Reserved8[0];
-            ULONG PollBudgetUs = 1000;
-            ULONG PollIntervalUs =
-                Transfer->TransferParameters.TransferBufferLength <= 64 * 1024
-                    ? 100
-                    : 250;
-
-            for (;;)
-            {
-                if (!InterlockedCompareExchangePointer(
-                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
-                        NULL,
-                        NULL))
-                {
-                    break;
-                }
-
-                USBPORT_PollMiniport(FdoDevice);
-                if (!InterlockedCompareExchangePointer(
-                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
-                        NULL,
-                        NULL))
-                {
-                    break;
-                }
-                if (PollBudgetUs == 0)
-                    break;
-
-                ULONG IntervalUs = min(PollBudgetUs, PollIntervalUs);
-
-                KeStallExecutionProcessor(IntervalUs);
-                PollBudgetUs -= IntervalUs;
-            }
-        }
-
+        /* The URB belongs to the completion path now and may be gone. */
         return Status;
     }
 

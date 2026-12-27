@@ -13,6 +13,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.usbport_poll_wait usbport-poll-wait-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(usb.usbport_fast_poll usbport-fast-poll-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.usbccgp_function_config usbccgp-function-config-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(usb.config_total_length config-total-length-test.py

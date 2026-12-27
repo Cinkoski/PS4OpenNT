@@ -525,6 +525,8 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
   BOOLEAN DoneTransferFlushActive;
+  volatile LONG FastPollActive; /* One CPU at a time samples a polled controller. */
+  volatile PVOID FastPollTransfer; /* Awaited transfer; compared, never dereferenced. */
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -892,6 +894,18 @@ VOID
 NTAPI
 USBPORT_PollMiniport(
   IN PDEVICE_OBJECT FdoDevice);
+
+BOOLEAN
+NTAPI
+USBPORT_BeginFastPoll(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_TRANSFER Transfer);
+
+VOID
+NTAPI
+USBPORT_RunFastPoll(
+  IN PDEVICE_OBJECT FdoDevice,
+  IN ULONG PollIntervalUs);
 
 VOID
 NTAPI
