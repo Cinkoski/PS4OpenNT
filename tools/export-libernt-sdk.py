@@ -14,6 +14,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The tests load this file by its path, which leaves its folder out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostenv  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN_FILE = ROOT / "integration/libernt/LIBERNT_REVISION"
@@ -74,6 +78,16 @@ def archive_priority(path: Path) -> tuple[int, int, str]:
     return len(priorities), len(path.parts), relative
 
 
+def host_tool_name(path: Path) -> str | None:
+    """Return the name of a host tool without .exe, or None for any other file."""
+    if not path.is_file():
+        return None
+    if hostenv.WINDOWS:
+        # Windows calls every file executable.
+        return path.stem if path.suffix.lower() == ".exe" else None
+    return path.name if os.access(path, os.X_OK) else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -113,7 +127,7 @@ def main() -> int:
             raise RuntimeError(f"output already exists: {output}")
         if output == Path("/") or output == Path.home() or output == ROOT:
             raise RuntimeError(f"refusing to replace unsafe output: {output}")
-        shutil.rmtree(output)
+        hostenv.remove_tree(output)
     output.mkdir(parents=True)
 
     include_source = output / "include/source"
@@ -190,13 +204,14 @@ def main() -> int:
     if not host_tools.is_dir():
         raise RuntimeError(f"missing host tools: {host_tools}")
     for tool in sorted(host_tools.iterdir()):
-        if not tool.is_file() or not os.access(tool, os.X_OK):
+        name = host_tool_name(tool)
+        if name is None:
             continue
         destination = tool_root / tool.name
         shutil.copy2(tool, destination)
         tools.append(
             {
-                "name": tool.name,
+                "name": name,
                 "path": destination.relative_to(output).as_posix(),
                 "sha256": sha256(tool),
             }
