@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <ps4/ps4_3d_srv_table.h>
 #include <ps4/ps4_wddm_3d.h>
 
 /*
@@ -20,18 +21,27 @@
  *   { PS4_3D_EXT_SECTION, PS4_3D_SRV_BINDING[Count] } x SectionCount
  *
  * Sections are contiguous and ordered by (Stage, FirstSlot) without overlap.
+ * Slots are the table slots of ps4_3d_srv_table.h, not t# registers. An entry
+ * whose Address is 0 leaves its slot unbound.
+ *
+ * PS and CS sections carry slots 16..127; PsSrvs still holds slots 0..15. A VS
+ * section gives the vertex shader a private table: VS sections then carry all
+ * its SRVs, and PsSrvs belongs to the PS alone. GS sections carry slots that
+ * the GS binding map does not fill.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
 #define PS4_3D_EXT_STAGE_VS         0UL
 #define PS4_3D_EXT_STAGE_PS         1UL
 #define PS4_3D_EXT_STAGE_CS         2UL
-#define PS4_3D_EXT_STAGES           3UL
-#define PS4_3D_EXT_FIRST_SRV        16UL  /* Slots below this stay in the base record. */
-#define PS4_3D_EXT_SRV_SLOTS        128UL
-/* One section per extended slot is the most an ordered list can hold. */
-#define PS4_3D_EXT_MAX_SECTIONS \
-    (PS4_3D_EXT_STAGES * (PS4_3D_EXT_SRV_SLOTS - PS4_3D_EXT_FIRST_SRV))
+#define PS4_3D_EXT_STAGE_GS         3UL
+#define PS4_3D_EXT_STAGES           4UL
+#define PS4_3D_EXT_SRV_SLOTS        PS4_3D_SRV_SLOTS
+#define PS4_3D_EXT_FIRST_SRV(Stage) \
+    ((Stage) == PS4_3D_EXT_STAGE_VS || (Stage) == PS4_3D_EXT_STAGE_GS ? 0UL : \
+                                                                        PS4_3D_SRV_BASE_SLOTS)
+/* One section per slot of the three draw stages is the most a list can hold. */
+#define PS4_3D_EXT_MAX_SECTIONS     (2UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS)
 
 typedef struct _PS4_3D_EXT_HEADER
 {
@@ -42,7 +52,7 @@ typedef struct _PS4_3D_EXT_HEADER
 typedef struct _PS4_3D_EXT_SECTION
 {
     ULONG Stage;        /* PS4_3D_EXT_STAGE_* */
-    ULONG FirstSlot;    /* t# of the first entry */
+    ULONG FirstSlot;    /* table slot of the first entry */
     ULONG Count;        /* PS4_3D_SRV_BINDING entries that follow */
     ULONG Reserved;     /* Must be zero; keeps the entries 8-byte aligned. */
 } PS4_3D_EXT_SECTION;
@@ -58,7 +68,7 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
 {
     const UCHAR *Base = (const UCHAR *)Cmd;
     const PS4_3D_EXT_HEADER *Header;
-    ULONG Size, Offset, i, PreviousStage = 0UL, NextSlot = PS4_3D_EXT_FIRST_SRV;
+    ULONG Size, Offset, i, PreviousStage = 0UL, NextSlot = 0UL;
 
     if (Available < sizeof(*Cmd))
         return 0UL;
@@ -85,12 +95,12 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
         Section = (const PS4_3D_EXT_SECTION *)(Base + Offset);
         Offset += (ULONG)sizeof(*Section);
 
-        /* A draw has VS and PS bindings, a dispatch only CS bindings. */
+        /* A draw has VS, PS and GS bindings, a dispatch only CS bindings. */
         if (Section->Reserved != 0UL || Section->Stage >= PS4_3D_EXT_STAGES ||
             (Cmd->Op == PS4_3D_OP_DISPATCH) != (Section->Stage == PS4_3D_EXT_STAGE_CS))
             return 0UL;
         if (i == 0UL || Section->Stage > PreviousStage)
-            NextSlot = PS4_3D_EXT_FIRST_SRV;
+            NextSlot = PS4_3D_EXT_FIRST_SRV(Section->Stage);
         else if (Section->Stage < PreviousStage)
             return 0UL;
         if (Section->FirstSlot < NextSlot || Section->FirstSlot >= PS4_3D_EXT_SRV_SLOTS ||
@@ -104,4 +114,86 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
         Offset += Section->Count * (ULONG)sizeof(PS4_3D_SRV_BINDING);
     }
     return Offset == Size ? Size : 0UL;
+}
+
+/* The remaining helpers need a record that Ps4WddmRecordSize accepted. */
+#define PS4_WDDM_3D_CMD_HAS_EXT(Cmd) ((Cmd)->Size > sizeof(PS4_WDDM_3D_CMD))
+
+static __inline const PS4_3D_EXT_SECTION *
+Ps4WddmFirstExtSection(const PS4_WDDM_3D_CMD *Cmd)
+{
+    if (!PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+        return (const PS4_3D_EXT_SECTION *)0;
+    return (const PS4_3D_EXT_SECTION *)
+        ((const UCHAR *)Cmd + sizeof(*Cmd) + sizeof(PS4_3D_EXT_HEADER));
+}
+
+static __inline const PS4_3D_EXT_SECTION *
+Ps4WddmNextExtSection(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_EXT_SECTION *Section)
+{
+    const UCHAR *Next = (const UCHAR *)(Section + 1) +
+                        Section->Count * sizeof(PS4_3D_SRV_BINDING);
+
+    return Next < (const UCHAR *)Cmd + Cmd->Size ? (const PS4_3D_EXT_SECTION *)Next :
+                                                 (const PS4_3D_EXT_SECTION *)0;
+}
+
+static __inline const PS4_3D_SRV_BINDING *
+Ps4WddmExtSrvs(const PS4_3D_EXT_SECTION *Section)
+{
+    return (const PS4_3D_SRV_BINDING *)(Section + 1);
+}
+
+static __inline BOOLEAN
+Ps4WddmHasExtStage(const PS4_WDDM_3D_CMD *Cmd, ULONG Stage)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage == Stage)
+            return TRUE;
+    return FALSE;
+}
+
+/* The extension binding whose Address field is at RecordOffset, or NULL. */
+static __inline const PS4_3D_SRV_BINDING *
+Ps4WddmExtSrvPatchTarget(const PS4_WDDM_3D_CMD *Cmd, ULONG RecordOffset)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+    {
+        const PS4_3D_SRV_BINDING *Srvs = Ps4WddmExtSrvs(Section);
+        ULONG First = (ULONG)((const UCHAR *)Srvs - (const UCHAR *)Cmd);
+
+        if (RecordOffset < First)
+            return (const PS4_3D_SRV_BINDING *)0;
+        if (RecordOffset - First < Section->Count * sizeof(*Srvs))
+        {
+            RecordOffset -= First;
+            return RecordOffset % sizeof(*Srvs) == FIELD_OFFSET(PS4_3D_SRV_BINDING, Address) ?
+                       &Srvs[RecordOffset / sizeof(*Srvs)] : (const PS4_3D_SRV_BINDING *)0;
+        }
+    }
+    return (const PS4_3D_SRV_BINDING *)0;
+}
+
+/*
+ * Extended draws keep to the record layouts whose tables lie below
+ * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers. The
+ * stream output, tessellation, draw auto, private VS SRV and pixel UAV layouts
+ * stay fixed-size.
+ */
+static __inline BOOLEAN
+Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
+{
+    ULONG Layout = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
+
+    if (!PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+        return TRUE;
+    if (Layout != PS4_WDDM_3D_CMD_VERSION && !PS4_WDDM_3D_CMD_HAS_MRT(Cmd) &&
+        !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
+        !PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd))
+        return FALSE;
+    return !Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_GS) || Ps4WddmDrawUsesGsTable(Cmd);
 }
