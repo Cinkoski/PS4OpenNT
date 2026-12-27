@@ -4436,14 +4436,16 @@ XHCI_PerformEndpointResetSequence(
     {
         MPSTATUS ConfigureStatus;
 
+        /* Only Drop together with Add makes the controller read the stream
+         * contexts again, now that every stream ring starts over. */
         ConfigureStatus = XHCI_ConfigureSlotEndpoint(Extension,
                                                      Endpoint->Slot,
                                                      Endpoint,
                                                      Endpoint->EndpointId,
-                                                     Endpoint->ResetDataToggle != 0);
+                                                     TRUE);
         if (ConfigureStatus != MP_STATUS_SUCCESS)
             return;
-        TransferStateReset = Endpoint->ResetDataToggle != 0;
+        TransferStateReset = TRUE;
         CanSetDequeue = FALSE;
     }
 
@@ -4549,7 +4551,9 @@ XHCI_PerformEndpointResetSequence(
         }
     }
 
-    if (RingDoorbell)
+    /* Stream 0 is reserved, and every stream ring is empty here. The next
+     * submission rings the doorbell of its own stream. */
+    if (RingDoorbell && !Endpoint->StreamsEnabled)
     {
         XHCI_RingEndpointDoorbell(Extension,
                                   Endpoint->SlotId,
@@ -15680,6 +15684,78 @@ XHCI_ResetDisabledEndpointRings(
     KeReleaseSpinLock(&Endpoint->Lock, OldIrql);
 }
 
+/*
+ * Moves an endpoint between its transfer ring and its stream rings. An enabled
+ * endpoint takes a new context only when the command both drops and adds it.
+ */
+static
+MPSTATUS
+XHCI_SwitchEndpointRings(
+    _In_ PXHCI_EXTENSION Extension,
+    _Inout_ PXHCI_ENDPOINT Endpoint)
+{
+    PXHCI_ENDPOINT_CONTEXT EpCtx = NULL;
+    ULONG EpState = XHCI_EPCTX_STATE_DISABLED;
+
+    if (Endpoint->Slot->DeviceContext.VirtualAddress)
+    {
+        EpCtx = XHCI_GetDeviceEndpointContextVa(Extension,
+                                                Endpoint->Slot->DeviceContext.VirtualAddress,
+                                                Endpoint->EndpointId - 1);
+    }
+    if (EpCtx)
+        EpState = EpCtx->EpInfo & XHCI_EPCTX_STATE_MASK;
+
+    if (EpState == XHCI_EPCTX_STATE_RUNNING &&
+        XHCI_StopEndpoint(Extension, Endpoint->Slot, Endpoint->EndpointId) != MP_STATUS_SUCCESS)
+    {
+        return MP_STATUS_FAILURE;
+    }
+
+    XHCI_ResetEndpointRing(Endpoint);
+    return XHCI_ConfigureSlotEndpoint(Extension,
+                                      Endpoint->Slot,
+                                      Endpoint,
+                                      Endpoint->EndpointId,
+                                      EpState != XHCI_EPCTX_STATE_DISABLED);
+}
+
+/*
+ * Returns a stream endpoint to its transfer ring. The controller may read the
+ * stream contexts until the command succeeds, so they are only freed after it.
+ */
+static
+MPSTATUS
+XHCI_DisableEndpointStreams(
+    _In_ PXHCI_EXTENSION Extension,
+    _Inout_ PXHCI_ENDPOINT Endpoint)
+{
+    USHORT MaxStreamId = Endpoint->MaxStreamId;
+    MPSTATUS Status;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    ASSERT(Endpoint->StreamsEnabled);
+
+    Endpoint->StreamsEnabled = FALSE;
+    Endpoint->ReservedStreamId = 0;
+    Endpoint->MaxStreamId = 0;
+
+    Status = XHCI_SwitchEndpointRings(Extension, Endpoint);
+    if (Status != MP_STATUS_SUCCESS)
+    {
+        /* CloseEndpoint frees the streams once the endpoint is dropped. */
+        DPRINT1("usbxhci: slot %u ep %u kept its streams (status=%lu)\n",
+                Endpoint->Slot->SlotId, Endpoint->EndpointId, Status);
+        Endpoint->StreamsEnabled = TRUE;
+        Endpoint->ReservedStreamId = MaxStreamId;
+        Endpoint->MaxStreamId = MaxStreamId;
+        return Status;
+    }
+
+    XHCI_FreeStreamResources(Endpoint);
+    return MP_STATUS_SUCCESS;
+}
+
 static MPSTATUS NTAPI
 XHCI_ReopenEndpoint(PVOID MiniPortExtension,
                     PUSBPORT_ENDPOINT_PROPERTIES EndpointProperties,
@@ -15707,7 +15783,7 @@ XHCI_ReopenEndpoint(PVOID MiniPortExtension,
             if (KeGetCurrentIrql() > PASSIVE_LEVEL)
                 return MP_STATUS_FAILURE;
 
-            XHCI_FreeStreamResources(Endpoint);
+            return XHCI_DisableEndpointStreams(Extension, Endpoint);
         }
 
         Endpoint->ReservedStreamId = 0;
@@ -15754,18 +15830,23 @@ XHCI_ReopenEndpoint(PVOID MiniPortExtension,
     if ((MaxStreamId & (MaxStreamId - 1)) != 0)
         return MP_STATUS_NOT_SUPPORTED;
 
+    /* USBPORT closes the open streams before it asks for another count. */
     if (Endpoint->StreamsEnabled)
-        XHCI_FreeStreamResources(Endpoint);
+        return MP_STATUS_NOT_SUPPORTED;
 
     Status = XHCI_AllocateStreamResources(Extension, Endpoint, MaxStreamId);
     if (Status != MP_STATUS_SUCCESS)
         return Status;
 
-    return XHCI_ConfigureSlotEndpoint(Extension,
-                                      Endpoint->Slot,
-                                      Endpoint,
-                                      Endpoint->EndpointId,
-                                      FALSE);
+    Status = XHCI_SwitchEndpointRings(Extension, Endpoint);
+    if (Status != MP_STATUS_SUCCESS)
+    {
+        /* Leave a plain bulk endpoint behind, so the caller can do without streams. */
+        DPRINT1("usbxhci: slot %u ep %u refused %u streams (status=%lu)\n",
+                Endpoint->Slot->SlotId, Endpoint->EndpointId, MaxStreamId, Status);
+        XHCI_DisableEndpointStreams(Extension, Endpoint);
+    }
+    return Status;
 }
 
 static MPSTATUS
