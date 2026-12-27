@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build the PS4 disk image for every pull request.
 #
-# A build without caches takes about two hours, so three caches carry over:
+# A build without caches takes over an hour, so three caches carry over:
 #   toolchain  the RosBE LLVM tree, keyed by the pinned bootstrap revision
 #   SDK        the exported LiberNT SDK, keyed by everything that determines it
 #   ccache     compiler results, valid for any source change

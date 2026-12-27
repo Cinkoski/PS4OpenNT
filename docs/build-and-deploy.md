@@ -60,6 +60,8 @@ build trees. Pull requests read the caches saved on `main`, so the first build o
 `main` has to finish before they become fast. Changing
 `integration/libernt/LIBERNT_REVISION` or the scripts that prepare the SDK makes
 the next build slow, and so does changing a header that most of LiberNT includes.
+On a 4-core machine the SDK took 6 minutes and the first image build 66 minutes;
+with a full ccache and no build tree the image build took under 4 minutes.
 Failures and build times are shown as annotations on the run, and the full logs
 of a failed run are in its `build-logs` artifact.
 
