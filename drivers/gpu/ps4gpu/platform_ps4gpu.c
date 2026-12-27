@@ -2899,6 +2899,11 @@ SoftGpuPlatformQueryStart(
                 HwStatus = Ps4Gfx3dProbeVsStreamOutput(&Context->Hw.Gfx3d, TRUE);
                 Context->Hw.Gfx3d.CompiledVsSoProbePassed = NT_SUCCESS(HwStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled VS stream output probe status=0x%08lx\n", (ULONG)HwStatus);
+                if (NT_SUCCESS(HwStatus) && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxSoSlotsProbe"))
+                {
+                    HwStatus = Ps4Gfx3dProbeStreamOutputSlots(&Context->Hw.Gfx3d);
+                    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: four-buffer stream output probe status=0x%08lx\n", (ULONG)HwStatus);
+                }
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDrawAutoProbe"))
@@ -3387,6 +3392,7 @@ SoftGpuPlatformStartScanout(
         Context->Hw.Gfx3d.DispatchPredicateProbePassed = FALSE;
         Context->Hw.Gfx3d.SeparateVsSrvsProbePassed = FALSE;
         Context->Hw.Gfx3d.CompiledVsSoProbePassed = FALSE;
+        Context->Hw.Gfx3d.MultiSlotSoProbePassed = FALSE;
         Context->Hw.Gfx3d.ExperimentalTimestampHz = 0UL;
     }
     Context->Hw.Gfx3d.ExperimentalPsUavsEnabled = Context->PciIdsVerified &&
