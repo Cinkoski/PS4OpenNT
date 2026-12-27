@@ -77,6 +77,7 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 #define XHCI_LONG_HOLD_MS 50
 #define XHCI_COMMAND_EVENT_WAIT_MS 16
 #define XHCI_COMMAND_POLL_INTERVAL_US 50
+#define XHCI_EVENT_RING_SETTLE_US 1000
 #define XHCI_ENDPOINT_INTERVAL_MAX 15
 #ifndef VERBOSE_SHARED_IRQ
 #define VERBOSE_SHARED_IRQ 0
@@ -775,7 +776,7 @@ typedef struct _XHCI_EP0_RESET_LIST
     PXHCI_ENDPOINT Endpoints[8];
     PXHCI_TRANSFER Transfers[8];
 } XHCI_EP0_RESET_LIST, *PXHCI_EP0_RESET_LIST;
-static VOID XHCI_HandleTransferEvent(PXHCI_EXTENSION Extension, PXHCI_TRB EventTrb, BOOLEAN AllowCallbacks,
+static VOID XHCI_HandleTransferEvent(PXHCI_EXTENSION Extension, PXHCI_TRB EventTrb,
                                      PXHCI_EP0_RESET_LIST PassiveResets);
 static MPSTATUS XHCI_SendCommand(PXHCI_EXTENSION Extension,
                                  ULONG TrbType,
@@ -6342,7 +6343,8 @@ XHCI_ServiceEventRing(
     XHCI_EP0_RESET_LIST PassiveResets;
     ULONG ResetIndex;
     BOOLEAN Frozen;
-
+    BOOLEAN Nested;
+    BOOLEAN ReplayCallbacks = FALSE;
 
     if (!Extension || !Extension->RuntimeRegisters ||
         !Extension->EventRing || Extension->EventRingTrbCount == 0 ||
@@ -6364,6 +6366,27 @@ XHCI_ServiceEventRing(
      */
     if (AcknowledgeInterrupt)
         XHCI_AcknowledgeInterrupter(Extension);
+
+    /*
+     * EventRingLock is dropped while an event is handled, so a second CPU could
+     * otherwise finish a later event of a pipelined endpoint first. Let one CPU
+     * own the ring instead. The owner only gives it up after finding the ring
+     * empty under the lock and then writes ERDP, so whatever brought this CPU
+     * here is still handled. The owner may re-enter to poll for a command, and
+     * the frozen crash owner takes over from a CPU that will never run again.
+     */
+    Nested = (Extension->EventRingOwner == Cpu + 1);
+    if (Extension->EventRingOwner != 0 && !Nested && !Frozen)
+    {
+        if (AllowCallbacks)
+            InterlockedExchange(&Extension->EventRingCallbacksMissed, TRUE);
+        KeReleaseSpinLock(&Extension->EventRingLock, OldIrql);
+
+        if (AllowCallbacks)
+            XHCI_DrainDeferredTransferCompletions(Extension);
+        return;
+    }
+    Extension->EventRingOwner = Cpu + 1;
 
     while (TRUE)
     {
@@ -6427,8 +6450,9 @@ XHCI_ServiceEventRing(
         /*
          * When polling synchronously (AllowCallbacks == FALSE), we still must
          * consume TRANSFER_EVENT TRBs; otherwise command completion events can
-         * be blocked behind them.  The completion callbacks are deferred until
-         * callbacks are enabled again.
+         * be blocked behind them.  Completion callbacks always run from the
+         * deferred list, in ring order and after the ring is released: a
+         * callback may wait for a lock whose holder polls for a command.
          */
 
         /* Advance the dequeue pointer *before* processing the event and dropping
@@ -6458,7 +6482,7 @@ XHCI_ServiceEventRing(
         switch (TrbType)
         {
             case XHCI_TRB_TYPE_TRANSFER_EVENT:
-                XHCI_HandleTransferEvent(Extension, EventTrb, AllowCallbacks,
+                XHCI_HandleTransferEvent(Extension, EventTrb,
                                          OldIrql == PASSIVE_LEVEL ? &PassiveResets : NULL);
                 break;
 
@@ -6545,7 +6569,22 @@ XHCI_ServiceEventRing(
         XHCI_WRITE_REGISTER_ULONG(&Interrupter->ErdpHigh,
                              (ULONG)(Extension->EventRingDequeuePointer >> 32));
     }
+
+    if (!Nested)
+    {
+        Extension->EventRingOwner = 0;
+
+        /* A CPU that could run callbacks was turned away. If this one cannot
+         * run them, replay that visit on the DPC. */
+        if (AllowCallbacks)
+            InterlockedExchange(&Extension->EventRingCallbacksMissed, FALSE);
+        else
+            ReplayCallbacks = Extension->EventRingCallbacksMissed && !Frozen && !Extension->StoppingOrRemoved;
+    }
     KeReleaseSpinLock(&Extension->EventRingLock, OldIrql);
+
+    if (ReplayCallbacks)
+        KeInsertQueueDpc(&Extension->DeferredDrainDpc, NULL, NULL);
 
     ASSERT(PassiveResets.Count == 0 || KeGetCurrentIrql() == PASSIVE_LEVEL);
     for (ResetIndex = 0; ResetIndex < PassiveResets.Count; ResetIndex++)
@@ -6684,6 +6723,25 @@ XHCI_EventRingHasPendingTrb(
     Pending = ((Control & XHCI_TRB_CYCLE) == Extension->EventRingCycleState);
     KeReleaseSpinLock(&Extension->EventRingLock, OldIrql);
     return Pending;
+}
+
+/* Another CPU may own the event ring, so allow it a bounded time to reach the
+ * events that are already pending. */
+static
+VOID
+XHCI_ServicePendingEvents(
+    _Inout_ PXHCI_EXTENSION Extension,
+    _In_opt_ PXHCI_COMMAND_CONTEXT CommandContext)
+{
+    ULONG Elapsed;
+
+    for (Elapsed = 0; Elapsed < XHCI_EVENT_RING_SETTLE_US; Elapsed += XHCI_COMMAND_POLL_INTERVAL_US)
+    {
+        XHCI_ServiceEventRing(Extension, TRUE, FALSE);
+        if ((CommandContext && CommandContext->Completed) || !XHCI_EventRingHasPendingTrb(Extension))
+            break;
+        KeStallExecutionProcessor(XHCI_COMMAND_POLL_INTERVAL_US);
+    }
 }
 
 static
@@ -7980,6 +8038,9 @@ XHCI_DeferredDrainDpc(
 
     /* Transfer completions deferred by XHCI_PollEndpoint run here, on the DPC
      * stack, instead of inline on usbport's deep transfer-submit stack. */
+    if (Extension->EventRingCallbacksMissed && !Extension->StoppingOrRemoved)
+        XHCI_ServiceEventRing(Extension, FALSE, TRUE);
+
     XHCI_DrainDeferredTransferCompletions(Extension);
 }
 
@@ -8216,7 +8277,6 @@ static VOID
 XHCI_HandleTransferEvent(
     _In_ PXHCI_EXTENSION Extension,
     _In_ PXHCI_TRB EventTrb,
-    _In_ BOOLEAN AllowCallbacks,
     _Inout_opt_ PXHCI_EP0_RESET_LIST PassiveResets)
 {
     BOOLEAN HoldForEp0Reset = FALSE;
@@ -8408,28 +8468,7 @@ XHCI_HandleTransferEvent(
 
         Endpoint->TotalBytesTransferred += Transfer->IsoCompletedLength;
 
-        if (!AllowCallbacks)
-        {
-            XHCI_QueueDeferredTransferCompletion(Extension, Transfer);
-            return;
-        }
-
-        if (InterlockedBitTestAndSet((volatile LONG *)&Transfer->Flags,
-                                     XHCI_TRANSFER_FLAG_COMPLETED_BIT))
-        {
-            DPRINT1("usbxhci: ISO transfer %p already completed, skipping double completion\n",
-                    Transfer);
-            return;
-        }
-
-        if (XhciRegPacket.UsbPortCompleteIsoTransfer)
-        {
-            XhciRegPacket.UsbPortCompleteIsoTransfer(Extension,
-                                                     Endpoint,
-                                                     Transfer->TransferParameters,
-                                                     Transfer->BytesTransferred);
-        }
-
+        XHCI_QueueDeferredTransferCompletion(Extension, Transfer);
         return;
     }
 
@@ -8807,61 +8846,7 @@ XHCI_HandleTransferEvent(
         return;
     }
 
-    if (!AllowCallbacks)
-    {
-        DPRINT("usbxhci: DEFERRED completion slot=%u ep=%u code=%lu bytes=%lu\n",
-               SlotId, EndpointId, CompletionCode, Transfer->BytesTransferred);
-        XHCI_QueueDeferredTransferCompletion(Extension, Transfer);
-        return;
-    }
-
-    /* Atomically test-and-set the COMPLETED flag before handing to USBPORT.
-     * This prevents double-completion if another path (e.g., disable-slot
-     * force-complete or StopController drain) races with us. If the bit
-     * was already set, another path already completed this transfer. */
-    if (InterlockedBitTestAndSet((volatile LONG *)&Transfer->Flags,
-                                 XHCI_TRANSFER_FLAG_COMPLETED_BIT))
-    {
-        DPRINT1("usbxhci: transfer %p already completed, skipping double completion\n",
-                Transfer);
-        return;
-    }
-
-    if (Transfer->IsIsochronous && XhciRegPacket.UsbPortCompleteIsoTransfer)
-    {
-        XhciRegPacket.UsbPortCompleteIsoTransfer(Extension,
-                                                 Endpoint,
-                                                 Transfer->TransferParameters,
-                                                 Transfer->BytesTransferred);
-    }
-    else if (XhciRegPacket.UsbPortCompleteTransfer)
-    {
-        if (Transfer->TransferParameters &&
-            Transfer->IsControl &&
-            Transfer->TransferParameters->SetupPacket.bRequest ==
-                USB_REQUEST_GET_DESCRIPTOR)
-        {
-        }
-        if (Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_BULK)
-        {
-            XHCI_DBG(XHCI_TRACE_TRANSFERS, "xhci: BulkDone slot=%u ep=%u code=%lu usbd=0x%lx bytes=%lu\n",
-                    SlotId, EndpointId, CompletionCode,
-                    Transfer->UsbdStatus, Transfer->BytesTransferred);
-        }
-        XhciRegPacket.UsbPortCompleteTransfer(Extension,
-                                              Endpoint,
-                                              Transfer->TransferParameters,
-                                              Transfer->UsbdStatus,
-                                              Transfer->BytesTransferred);
-        if (Transfer->IsControl &&
-            Transfer->TransferParameters &&
-            Transfer->TransferParameters->SetupPacket.bRequest ==
-                USB_REQUEST_GET_DESCRIPTOR)
-        {
-        }
-        XHCI_DBG(XHCI_TRACE_TRANSFERS,
-                 "usbxhci: UsbPortCompleteTransfer returned\n");
-    }
+    XHCI_QueueDeferredTransferCompletion(Extension, Transfer);
 
     /* If we ever start calling UsbPortInvalidateEndpoint from the xHCI
      * miniport (for example to nudge busy DMA endpoints), consider batching
@@ -11411,7 +11396,7 @@ XHCI_WaitForCommandCompletion(
         if (PendingEvents)
         {
             DPRINT1("usbxhci: attempting to drain pending events after timeout\n");
-            XHCI_ServiceEventRing(Extension, TRUE, FALSE);
+            XHCI_ServicePendingEvents(Extension, CommandContext);
             XHCI_DrainDeferredTransferCompletions(Extension);
             if (CommandContext->Completed)
                 DPRINT1("usbxhci: command completed after manual event ring drain\n");
@@ -11531,7 +11516,8 @@ XHCI_AbortCommand(
     if (!XHCI_WaitForRegisterBits(CrcrLow, XHCI_CRCR_CRR, FALSE, XHCI_WAIT_HALT_US))
         return FALSE;
 
-    XHCI_ServiceEventRing(Extension, TRUE, FALSE);
+    XHCI_ServicePendingEvents(Extension, NULL);
+    XHCI_WaitForClaimedEvents(Extension);
     XHCI_DrainDeferredTransferCompletions(Extension);
 
     KeAcquireSpinLock(&Extension->CommandLock, &OldIrql);
@@ -14554,6 +14540,8 @@ XHCI_StartController(PVOID MiniPortExtension,
 
     KeInitializeSpinLock(&Extension->CommandLock);
     KeInitializeSpinLock(&Extension->EventRingLock);
+    Extension->EventRingOwner = 0;
+    Extension->EventRingCallbacksMissed = FALSE;
     InitializeListHead(&Extension->CommandContextList);
     KeInitializeSpinLock(&Extension->DeferredTransferLock);
     InitializeListHead(&Extension->DeferredTransferList);
