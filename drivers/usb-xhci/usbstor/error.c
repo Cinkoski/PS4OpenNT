@@ -83,24 +83,11 @@ USBSTOR_ResetPipeWorkItemRoutine(
     if (!NT_SUCCESS(Status))
     {
         PIRP Irp = Context->Irp;
-        PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
-        PSCSI_REQUEST_BLOCK Request = FDODeviceExtension->ActiveSrb;
 
         /* Do not issue a CSW while the pipe is still halted or its host and
-         * device protocol state differ. Restore the original SRB if this
-         * was auto-sense, then restart through full BOT reset recovery. */
-        IoStack->Parameters.Scsi.Srb = Request;
-        Irp->IoStatus.Information = 0;
-        if (USBSTOR_IsRequestTimedOut(FDODeviceExtension, Irp))
-        {
-            Request->SrbStatus = SRB_STATUS_TIMEOUT;
-            Irp->IoStatus.Status = STATUS_IO_TIMEOUT;
-        }
-        else
-        {
-            Request->SrbStatus = SRB_STATUS_BUS_RESET;
-            Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
-        }
+         * device protocol state differ. Restart through full BOT reset
+         * recovery instead. */
+        USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp);
 
         if (USBSTOR_FinishRequest(FDODeviceExtension, Irp, TRUE))
             IoCompleteRequest(Irp, IO_NO_INCREMENT);

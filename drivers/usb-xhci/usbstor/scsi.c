@@ -55,16 +55,42 @@ USBSTOR_SrbStatusToNtStatus(
     }
 }
 
+/* Ends a failed automatic REQUEST SENSE with the original command's error. */
 static
+VOID
+USBSTOR_RestoreFailedRequest(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN PIRP Irp)
+{
+    PSCSI_REQUEST_BLOCK Request = FDODeviceExtension->ActiveSrb;
+
+    IoGetCurrentIrpStackLocation(Irp)->Parameters.Scsi.Srb = Request;
+    Request->SenseInfoBufferLength = 0;
+    Request->SrbStatus &= ~SRB_STATUS_AUTOSENSE_VALID;
+    Irp->IoStatus.Status = USBSTOR_SrbStatusToNtStatus(Request);
+}
+
+/*
+ * Fails the active request before reset recovery. An automatic REQUEST SENSE
+ * borrows the IRP, so put the original SRB back: the queue only releases the
+ * active request when it finds that SRB in the IRP stack.
+ */
 VOID
 USBSTOR_SetResetRecoveryStatus(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
-    IN PIRP Irp,
-    IN PSCSI_REQUEST_BLOCK Request)
+    IN PIRP Irp)
 {
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    PSCSI_REQUEST_BLOCK Request = FDODeviceExtension->ActiveSrb;
+
     Irp->IoStatus.Information = 0;
 
-    if (USBSTOR_IsRequestTimedOut(FDODeviceExtension, Irp))
+    if (IoStack->Parameters.Scsi.Srb != Request)
+    {
+        // the command itself failed earlier, report that error without sense data
+        USBSTOR_RestoreFailedRequest(FDODeviceExtension, Irp);
+    }
+    else if (USBSTOR_IsRequestTimedOut(FDODeviceExtension, Irp))
     {
         Irp->IoStatus.Status = STATUS_IO_TIMEOUT;
         Request->SrbStatus = SRB_STATUS_TIMEOUT;
@@ -284,6 +310,13 @@ USBSTOR_CSWCompletionRoutine(
 
         Irp->IoStatus.Status = USBSTOR_SrbStatusToNtStatus(Request);
     }
+    else if (Request != FDODeviceExtension->ActiveSrb)
+    {
+        // the device rejected the sense request, the transport is still in sync
+        DPRINT1("USBSTOR_CSWCompletionRoutine: automatic REQUEST SENSE failed\n");
+        USBSTOR_RestoreFailedRequest(FDODeviceExtension, Irp);
+        Request = FDODeviceExtension->ActiveSrb;
+    }
     else if (Context->Csw->Status == CSW_STATUS_COMMAND_FAILED)
     {
         // the command is correct but with failed status - issue request sense
@@ -319,9 +352,7 @@ USBSTOR_CSWCompletionRoutine(
 
 ResetRecovery:
 
-    Request = FDODeviceExtension->ActiveSrb;
-    IoStack->Parameters.Scsi.Srb = Request;
-    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
+    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp);
 
     if (!USBSTOR_FinishRequest(FDODeviceExtension, Irp, TRUE))
         return STATUS_MORE_PROCESSING_REQUIRED;
@@ -406,7 +437,7 @@ USBSTOR_DataCompletionRoutine(
     }
     else
     {
-        USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
+        USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp);
 
         if (!USBSTOR_FinishRequest(FDODeviceExtension, Irp, TRUE))
             return STATUS_MORE_PROCESSING_REQUIRED;
@@ -554,9 +585,7 @@ USBSTOR_CBWCompletionRoutine(
     return STATUS_MORE_PROCESSING_REQUIRED;
 
 ResetRecovery:
-    Request = FDODeviceExtension->ActiveSrb;
-    IoStack->Parameters.Scsi.Srb = Request;
-    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp, Request);
+    USBSTOR_SetResetRecoveryStatus(FDODeviceExtension, Irp);
 
     if (!USBSTOR_FinishRequest(FDODeviceExtension, Irp, TRUE))
         return STATUS_MORE_PROCESSING_REQUIRED;
