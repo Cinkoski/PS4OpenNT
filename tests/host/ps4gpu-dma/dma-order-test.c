@@ -1030,10 +1030,11 @@ static ULONGLONG ProbeDrawAddress[2], ProbePredicateAddress[2];
 static BOOLEAN ProbeDrawEmpty[2];
 
 static NTSTATUS Ps4Gfx3dSubmitOcclusionProbeDrawLocked(PPS4_GFX3D_STATE state,
-    ULONGLONG address, ULONGLONG predicate, ULONGLONG draw_auto, BOOLEAN empty, PULONGLONG fence)
+    ULONGLONG address, ULONGLONG predicate, ULONGLONG draw_auto, ULONG offset, ULONG stride,
+    BOOLEAN empty, PULONGLONG fence)
 {
     ULONG call = ProbeDrawCalls++;
-    CHECK(!draw_auto);
+    CHECK(!draw_auto && !offset && !stride);
     CHECK(call < RTL_NUMBER_OF(ProbeDrawAddress));
     if (call != 0)
         CHECK(state->SlotFence[3] == 41 && !state->SlotIsCompute[3]);
@@ -4534,6 +4535,7 @@ static void TestGeometryAndStreamOutputPackets(void)
     ib.Pos = 0;
     CHECK(!Ps4Gfx7EmitDrawAuto(&ib, 0x1234567801ull, 32, 12) && !ib.Pos);
     CHECK(!Ps4Gfx7EmitDrawAuto(&ib, 0x1234567804ull, 32, 512) && !ib.Pos);
+    CHECK(!Ps4Gfx7EmitDrawAuto(&ib, 0x1234567804ull, 32, 10) && !ib.Pos);
     CHECK(Ps4Gfx7EmitDrawAuto(&ib, 0x1234567804ull, 32, 12));
     CHECK(ib.Pos == RTL_NUMBER_OF(draw_auto) && !memcmp(words, draw_auto, sizeof(draw_auto)));
 
@@ -4798,7 +4800,7 @@ static void TestV15AndDrawAutoRecords(void)
     cmd.Op = PS4_3D_OP_DRAW;
     cmd.Vs.CodeSizeBytes = 256;
     cmd.Vbs[0].Address = 0x10000;
-    cmd.Vbs[0].ByteSize = 512;
+    cmd.Vbs[0].ByteSize = 480;
     cmd.Vbs[0].Stride = 16;
     cmd.Topology = PS4_3D_TOPO_TRISTRIP;
     cmd.InstanceCount = 1;
@@ -4814,7 +4816,14 @@ static void TestV15AndDrawAutoRecords(void)
           patch_span == sizeof(ULONG));
     cmd.DrawAuto.OffsetBytes = 33;
     CHECK(!Ps4WddmValidDrawAuto(&cmd));
+    cmd.DrawAuto.OffsetBytes = 0;
+    CHECK(!Ps4WddmValidDrawAuto(&cmd));
     cmd.DrawAuto.OffsetBytes = 32;
+    cmd.Vbs[0].Stride = cmd.DrawAuto.StrideBytes = 508;
+    CHECK(Ps4WddmValidDrawAuto(&cmd));
+    cmd.Vbs[0].Stride = cmd.DrawAuto.StrideBytes = 512;
+    CHECK(!Ps4WddmValidDrawAuto(&cmd));
+    cmd.Vbs[0].Stride = cmd.DrawAuto.StrideBytes = 16;
     Ps4Zero3dCmdAddresses(&cmd);
     CHECK(!cmd.DrawAuto.CursorAddress && cmd.DrawAuto.StrideBytes == 16);
     CHECK(!Ps4WddmValidDrawAuto(&cmd));

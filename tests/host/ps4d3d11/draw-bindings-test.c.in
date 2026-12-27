@@ -68,7 +68,7 @@ typedef struct { UINT unused; } PS4_D3D11_RTV, PS4_D3D11_DSV;
 @subresource_type@
 typedef struct
 {
-    UINT hAllocation, Queued, Dimension, Usage, BindFlags, ByteSize, hSoCursor, SoStrideBytes, SoBaseBytes;
+    UINT hAllocation, Queued, Dimension, Usage, BindFlags, ByteSize, hSoCursor, SoStrideBytes;
     UINT TotalAllocBytes, SubresourceCount, ArraySize;
     PS4_D3D11_SUBRESOURCE *Subresources;
     PS4_3D_FORMAT Ps4Format;
@@ -169,7 +169,7 @@ typedef struct
     UINT SoOffsetBytes[PS4_GCN_SO_SLOTS], VertexOffsets[PS4_D3D11_MAX_VBS],
         VertexStrides[PS4_D3D11_MAX_VBS];
     HRESULT SoWriteError, Error;
-    ULONG Cursor, AutoCount, AutoStep, AutoFirst;
+    ULONG Cursor, AutoCount, AutoStep;
     UINT CounterResets, CounterValue;
     struct { UINT offset, handle, allocationOffset; } patches[512];
 } PS4_D3D11_DEVICE;
@@ -292,7 +292,7 @@ static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, UINT handle)
 static void Ps4EmitDraw(PS4_D3D11_DEVICE *dev, BOOL indexed, UINT count, UINT instances,
                         UINT first, int base, UINT startInstance, PS4_D3D11_RESOURCE *indirect, UINT offset)
 {
-    CHECK(!indexed && instances == 1 && first == dev->AutoFirst &&
+    CHECK(!indexed && instances == 1 && !first &&
           !base && !startInstance && !indirect && !offset &&
           dev->DrawAutoSource == dev->VertexBuffers[0] && dev->AutoStep++ == 0);
     dev->AutoCount = count;
@@ -341,17 +341,26 @@ static void TestSoBinding(void)
     dev.Error = S_OK;
     Ps4DrawAuto(device);
     CHECK(dev.AutoStep == 1 && dev.AutoCount == 1 && !dev.DrawAutoSource);
+    /* The IA binding supplies the offset and stride; idle SO targets do not matter. */
     dev.AutoStep = 0;
-    dev.AutoFirst = 1;
-    b.SoBaseBytes = 16;
-    dev.Cursor = 64;
+    dev.VertexOffsets[0] = 4;
+    dev.VertexStrides[0] = 508;
+    dev.SoTargets[1] = &a;
     Ps4DrawAuto(device);
-    CHECK(dev.AutoStep == 1 && dev.AutoCount == 1 && dev.AutoFirst == 1 &&
-          !dev.DrawAutoSource);
+    CHECK(dev.AutoStep == 1 && dev.Error == S_OK);
+    dev.SoTargets[1] = NULL;
+    /* Nothing was streamed into the vertices that this draw would read. */
     dev.AutoStep = 0;
-    dev.Cursor = 65;
+    dev.VertexOffsets[0] = 128;
     Ps4DrawAuto(device);
-    CHECK(dev.AutoStep == 1 && dev.AutoCount == 1 && dev.Error == S_OK);
+    dev.VertexOffsets[0] = 0;
+    b.hSoCursor = 0;
+    Ps4DrawAuto(device);
+    b.hSoCursor = 3;
+    CHECK(dev.AutoStep == 0 && dev.Error == S_OK);
+    dev.VertexStrides[0] = 512;
+    Ps4DrawAuto(device);
+    CHECK(dev.AutoStep == 0 && dev.Error == E_NOTIMPL);
 }
 
 static void TestVertexSlot31(void)

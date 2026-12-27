@@ -806,17 +806,18 @@ Ps4Gfx7EmitStreamOutputCounterProbe(PPS4_IB_BUILDER Ib, ULONG Slot, ULONGLONG Ba
     return !Ib->Overflow;
 }
 
-/* Filled size, start offset and stride are in DWORDs. The caller has
- * synchronized the filled-size counter and bound its associated vertex data. */
+/* VGT divides filled size minus offset by the stride, so all three share the
+ * byte unit in which Ps4Gfx7EmitStreamOutputOffset saves the filled size. The
+ * caller has synchronized the counter and bound its associated vertex data. */
 static __inline BOOLEAN
-Ps4Gfx7EmitDrawAuto(PPS4_IB_BUILDER Ib, ULONGLONG CounterMc, ULONG OffsetDwords, ULONG StrideDwords)
+Ps4Gfx7EmitDrawAuto(PPS4_IB_BUILDER Ib, ULONGLONG CounterMc, ULONG OffsetBytes, ULONG StrideBytes)
 {
-    if (!CounterMc || CounterMc >= (1ULL << 40) || (CounterMc & 3ULL) ||
-        !StrideDwords || StrideDwords > 0x1FFUL)
+    if (!CounterMc || CounterMc >= (1ULL << 40) || (CounterMc & 3ULL) || (OffsetBytes & 3UL) ||
+        !StrideBytes || (StrideBytes & 3UL) || StrideBytes > PS4_3D_DRAW_AUTO_MAX_STRIDE)
         return FALSE;
 
-    Ps4IbSetContextReg(Ib, 0xA2CAUL, OffsetDwords); /* VGT_STRMOUT_DRAW_OPAQUE_OFFSET */
-    Ps4IbSetContextReg(Ib, 0xA2CCUL, StrideDwords); /* VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE */
+    Ps4IbSetContextReg(Ib, 0xA2CAUL, OffsetBytes); /* VGT_STRMOUT_DRAW_OPAQUE_OFFSET */
+    Ps4IbSetContextReg(Ib, 0xA2CCUL, StrideBytes); /* VGT_STRMOUT_DRAW_OPAQUE_VERTEX_STRIDE */
     Ps4IbWrite(Ib, PM4_PACKET3(0x40UL, 4UL)); /* COPY_DATA */
     Ps4IbWrite(Ib, 1UL | (1UL << 20));       /* memory -> register, WR_CONFIRM */
     Ps4IbWrite(Ib, (ULONG)CounterMc);
