@@ -121,15 +121,15 @@ assert re.search(
     r'.*?KeSetEvent\(CompletionEvent, EVENT_INCREMENT, FALSE\);',
     flush_done.group(0),
     re.S)
-chained_poll = re.search(
-    r'USBPORT_FlushPendingTransfers\(Endpoint\);.*?'
-    r'USBPORT_FLAG_HC_POLLING.*?'
-    r'USBPORT_PollMiniport\(FdoDevice\);.*?'
-    r'Completed = !IsListEmpty\(DoneTransferList\);.*?'
-    r'KeStallExecutionProcessor\(100\);',
+# usbport-fast-poll-test.py checks the limits of the follow-up window.
+assert re.search(
+    r'if \(IsListEmpty\(DoneTransferList\)\).*?'
+    r'KeReleaseSpinLock\(&FdoExtension->DoneTransferSpinLock, OldIrql\);\s*'
+    r'if \(USBPORT_StallFastPoll\(PollStartTime,\s*USBPORT_FAST_POLL_FOLLOWUP_US,.*?'
+    r'USBPORT_PollMiniport\(FdoDevice\);',
     flush_done.group(0),
-    re.S)
-assert chained_poll, 'polled transfer-chain drain not found'
+    re.S), 'polled follow-up window not found'
+assert 'KeStallExecutionProcessor' not in flush_done.group(0)
 assert 'DeferredCompletionEvent' not in sources['usbport.c']
 assert 'DeferredCompletionEvent' not in sources['usbport.h']
 deferred_worker_exits = re.findall(
