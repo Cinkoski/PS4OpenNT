@@ -808,6 +808,7 @@ Ps4GbeCheckTxStallLocked(
     {
         Adapter->TxStallMark = Adapter->TxReclaimed;
         Adapter->TxStallTicks = 0;
+        Adapter->TxWedged = FALSE;
         return;
     }
 
@@ -844,6 +845,12 @@ Ps4GbeRecoverTx(
             KeMemoryBarrier();
             Ps4GbeWriteReg(Adapter, PS4GBE_REG_TX_BASE, (ULONG)Adapter->TxRingPhysical.QuadPart);
             Ps4GbeWriteReg(Adapter, PS4GBE_REG_TX_DPTR, (ULONG)Adapter->TxRingPhysical.QuadPart);
+            Adapter->TxWedged = FALSE;
+        }
+        else
+        {
+            /* Fail waiting sends, or a drain by NDIS could wait for them forever. */
+            Adapter->TxWedged = TRUE;
         }
 
         /* If the stop timed out, keep the ring; the link poll goes on kicking it. */
@@ -854,6 +861,10 @@ Ps4GbeRecoverTx(
 
     NdisReleaseSpinLock(&Adapter->TxLock);
 }
+
+static PNET_BUFFER_LIST
+Ps4GbeSubmitPendingLocked(
+    _In_ PPS4GBE_ADAPTER Adapter);
 
 static BOOLEAN
 Ps4GbeFilterAcceptsFrame(
@@ -1138,6 +1149,7 @@ Ps4GbePollTimerCallback(
         ULONG64 Now = KeQueryInterruptTime();
         BOOLEAN LinkTick;
         BOOLEAN Active;
+        PNET_BUFFER_LIST Completed = NULL;
         ULONG Batch;
 
         /* Measured in time, not polls: the timer runs no faster than the system
@@ -1145,14 +1157,24 @@ Ps4GbePollTimerCallback(
         LinkTick = Adapter->CurrentPollPeriodMs >= PS4GBE_POLL_IDLE_PERIOD_MS ||
                    Now - Adapter->LastLinkPoll >= PS4GBE_LINK_POLL_100NS;
 
+        /* While paused, frames are still taken off the ring but not indicated. */
+        Active = ExAcquireRundownProtection(&Adapter->DatapathRundown);
+
         NdisAcquireSpinLock(&Adapter->TxLock);
         Ps4GbeReclaimTxLocked(Adapter);
         if (LinkTick)
             Ps4GbeCheckTxStallLocked(Adapter);
+        if (Active)
+            Completed = Ps4GbeSubmitPendingLocked(Adapter);
         NdisReleaseSpinLock(&Adapter->TxLock);
 
-        /* While paused, frames are still taken off the ring but not indicated. */
-        Active = ExAcquireRundownProtection(&Adapter->DatapathRundown);
+        if (Completed)
+        {
+            NdisMSendNetBufferListsComplete(Adapter->MiniportHandle,
+                                            Completed,
+                                            NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL);
+        }
+
         for (Batch = 0; Batch < PS4GBE_RX_POLL_BATCHES; Batch++)
         {
             if (Ps4GbePollRx(Adapter, Active, LinkTick && Batch == 0) < PS4GBE_RX_BATCH)
@@ -1233,6 +1255,7 @@ Ps4GbeCopyNetBuffer(
     return NDIS_STATUS_SUCCESS;
 }
 
+/* Returns NDIS_STATUS_PENDING, with nothing queued, while the ring lacks space. */
 static NDIS_STATUS
 Ps4GbeQueueNetBufferListLocked(
     _In_ PPS4GBE_ADAPTER Adapter,
@@ -1259,11 +1282,14 @@ Ps4GbeQueueNetBufferListLocked(
     if (NbCount == 0)
         return NDIS_STATUS_INVALID_PACKET;
 
+    if (NbCount > PS4GBE_RING_SIZE)
+        return NDIS_STATUS_RESOURCES;
+
     if (PS4GBE_RING_SIZE - Adapter->TxInFlight < NbCount)
     {
         Ps4GbeReclaimTxLocked(Adapter);
         if (PS4GBE_RING_SIZE - Adapter->TxInFlight < NbCount)
-            return NDIS_STATUS_RESOURCES;
+            return Adapter->TxWedged ? NDIS_STATUS_RESOURCES : NDIS_STATUS_PENDING;
     }
 
     for (Nb = NET_BUFFER_LIST_FIRST_NB(NetBufferList); Nb; Nb = NET_BUFFER_NEXT_NB(Nb))
@@ -1328,6 +1354,49 @@ Ps4GbeQueueNetBufferListLocked(
     }
 
     return Status;
+}
+
+/*
+ * Moves waiting NBLs to the ring in order until it is full, then kicks DMA once.
+ * Returns the finished NBLs; the caller completes them after dropping the lock.
+ */
+static PNET_BUFFER_LIST
+Ps4GbeSubmitPendingLocked(
+    _In_ PPS4GBE_ADAPTER Adapter)
+{
+    PNET_BUFFER_LIST Head = NULL;
+    PNET_BUFFER_LIST Tail = NULL;
+    BOOLEAN QueuedAny = FALSE;
+
+    while (Adapter->TxPendingHead)
+    {
+        PNET_BUFFER_LIST Nbl = Adapter->TxPendingHead;
+        NDIS_STATUS Status = Ps4GbeQueueNetBufferListLocked(Adapter, Nbl, &QueuedAny);
+
+        if (Status == NDIS_STATUS_PENDING)
+            break;
+
+        Adapter->TxPendingHead = NET_BUFFER_LIST_NEXT_NBL(Nbl);
+        if (!Adapter->TxPendingHead)
+            Adapter->TxPendingTail = NULL;
+        Adapter->TxPendingCount--;
+
+        NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
+        NET_BUFFER_LIST_STATUS(Nbl) = Status;
+        if (Status != NDIS_STATUS_SUCCESS)
+            Adapter->TxErrors++;
+
+        if (Tail)
+            NET_BUFFER_LIST_NEXT_NBL(Tail) = Nbl;
+        else
+            Head = Nbl;
+        Tail = Nbl;
+    }
+
+    if (QueuedAny && Adapter->Running && !Adapter->Halting)
+        Ps4GbeKickTxLocked(Adapter);
+
+    return Head;
 }
 
 /* ============================================================================
@@ -2095,9 +2164,26 @@ Ps4GbePause(
 {
     PPS4GBE_ADAPTER Adapter = (PPS4GBE_ADAPTER)MiniportAdapterContext;
 
+    PNET_BUFFER_LIST Pending;
+    PNET_BUFFER_LIST Nbl;
+
     UNREFERENCED_PARAMETER(PauseParameters);
 
+    /* Paused is set under the lock, so no send can queue after this. */
+    NdisAcquireSpinLock(&Adapter->TxLock);
     Adapter->Paused = TRUE;
+    Pending = Adapter->TxPendingHead;
+    Adapter->TxPendingHead = NULL;
+    Adapter->TxPendingTail = NULL;
+    Adapter->TxPendingCount = 0;
+    NdisReleaseSpinLock(&Adapter->TxLock);
+
+    if (Pending)
+    {
+        for (Nbl = Pending; Nbl; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
+            NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_PAUSED;
+        NdisMSendNetBufferListsComplete(Adapter->MiniportHandle, Pending, 0);
+    }
 
     /* Wait for running receive indications, sends and send completions. */
     ExWaitForRundownProtectionRelease(&Adapter->DatapathRundown);
@@ -2127,10 +2213,9 @@ Ps4GbeSendNetBufferLists(
 {
     PPS4GBE_ADAPTER Adapter = (PPS4GBE_ADAPTER)MiniportAdapterContext;
     PNET_BUFFER_LIST Nbl = NetBufferLists;
-    PNET_BUFFER_LIST Head = NULL;
-    PNET_BUFFER_LIST Tail = NULL;
+    PNET_BUFFER_LIST Completed;
+    PNET_BUFFER_LIST Rejected;
     ULONG CompleteFlags = 0;
-    BOOLEAN QueuedAny = FALSE;
 
     UNREFERENCED_PARAMETER(PortNumber);
 
@@ -2148,32 +2233,35 @@ Ps4GbeSendNetBufferLists(
     NdisAcquireSpinLock(&Adapter->TxLock);
     Ps4GbeReclaimTxLocked(Adapter);
 
-    while (Nbl)
+    /* What does not fit in the ring stays pending; the poll timer submits it. */
+    while (Nbl && Adapter->TxPendingCount < PS4GBE_TX_PENDING_MAX)
     {
         PNET_BUFFER_LIST Next = NET_BUFFER_LIST_NEXT_NBL(Nbl);
-        NDIS_STATUS Status;
 
         NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
-        Status = Ps4GbeQueueNetBufferListLocked(Adapter, Nbl, &QueuedAny);
-        NET_BUFFER_LIST_STATUS(Nbl) = Status;
-        if (Status != NDIS_STATUS_SUCCESS)
-            Adapter->TxErrors++;
-
-        if (Tail)
-            NET_BUFFER_LIST_NEXT_NBL(Tail) = Nbl;
+        if (Adapter->TxPendingTail)
+            NET_BUFFER_LIST_NEXT_NBL(Adapter->TxPendingTail) = Nbl;
         else
-            Head = Nbl;
-        Tail = Nbl;
+            Adapter->TxPendingHead = Nbl;
+        Adapter->TxPendingTail = Nbl;
+        Adapter->TxPendingCount++;
         Nbl = Next;
     }
 
-    if (QueuedAny && Adapter->Running && !Adapter->Halting)
-        Ps4GbeKickTxLocked(Adapter);
+    Rejected = Nbl;
+    for (; Nbl; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
+    {
+        NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_RESOURCES;
+        Adapter->TxErrors++;
+    }
 
+    Completed = Ps4GbeSubmitPendingLocked(Adapter);
     NdisReleaseSpinLock(&Adapter->TxLock);
 
-    if (Head)
-        NdisMSendNetBufferListsComplete(Adapter->MiniportHandle, Head, CompleteFlags);
+    if (Completed)
+        NdisMSendNetBufferListsComplete(Adapter->MiniportHandle, Completed, CompleteFlags);
+    if (Rejected)
+        NdisMSendNetBufferListsComplete(Adapter->MiniportHandle, Rejected, CompleteFlags);
 
     ExReleaseRundownProtection(&Adapter->DatapathRundown);
 }
