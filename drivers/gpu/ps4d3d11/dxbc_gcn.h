@@ -69,6 +69,7 @@ enum
 };
 
 #define PS4_GCN_GS_MAX_OUTPUT_SCALARS 1024u
+#define PS4_GCN_GS_MAX_RING_SCALARS   4095u /* All streams; keeps the GSVS ring below 128 MB. */
 
 typedef struct PS4_GCN_PS_UAV
 {
@@ -97,6 +98,7 @@ typedef struct _PS4_GCN_ADVANCED_STAGE_INFO
 {
     uint32_t ShaderType; /* DXBC program type: GS=2, HS=3, DS=4 */
     uint32_t GsInputPrimitive, GsOutputTopology, GsMaxVertices, GsInstances;
+    uint32_t GsStreamMask; /* Declared output streams; bit 0 without dcl_stream. */
     uint32_t InputControlPoints, OutputControlPoints; /* DS can explicitly declare no control-point inputs. */
     uint32_t TessDomain, TessPartitioning, TessOutputPrimitive;
     /* Four-bit masks indexed by DXBC register: HS writes or DS inputs. */
@@ -366,11 +368,16 @@ int Ps4GcnCompileDxbcLinked(
 /* GS user SGPR counts without and with a descriptor-table pointer in s[8:9]. */
 #define PS4_GCN_GS_USER_SGPRS       8u
 #define PS4_GCN_GS_TABLE_USER_SGPRS 10u
+/* Copy VS user SGPR counts without and with stream output. */
+#define PS4_GCN_COPY_VS_USER_SGPRS    4u
+#define PS4_GCN_COPY_VS_SO_USER_SGPRS 6u
 
 typedef struct _PS4_GCN_POINT_GS_LAYOUT
 {
     uint8_t InputMask[PS4_GCN_MAX_SIG_ENTRIES];
-    uint32_t EsItemDwords, GsVertexDwords, MaxVertices;
+    uint32_t EsItemDwords;
+    uint32_t GsVertexDwords; /* One byte per output stream, stream 0 lowest. */
+    uint32_t MaxVertices;    /* Across all streams. */
     uint32_t OutputPrimitive, InputVertices, Instances;
     uint32_t OutputFlags; /* PS4_GCN_GS_WRITES_* */
 } PS4_GCN_POINT_GS_LAYOUT;
@@ -378,8 +385,9 @@ typedef struct _PS4_GCN_POINT_GS_LAYOUT
 /*
  * Legacy GFX7 pipeline pieces; these do not configure or allocate rings.
  * Full ALU/control-flow SM4/5 lowering for point/line/triangle and adjacency
- * input, point/line/triangle output, stream 0, runtime-bounded emit/cut and up
- * to 32 hardware invocations. UAVs and Texture3D loads above mip 0 are rejected.
+ * input, point/line/triangle output, runtime-bounded emit/cut and up to 32
+ * hardware invocations. Several output streams require point output; without
+ * stream output only stream 0 leaves the pipeline. UAVs and Texture3D loads above mip 0 are rejected.
  * GS: s[0:3] linear ESGS read, s[4:7] swizzled GSVS write. A GS with CBs, SRVs
  * or samplers also gets s[8:9] = address of a table with the PS table layout,
  * including CB0 and SRV0. The GSVS byte offset and the wave ID follow the 8 or
@@ -392,6 +400,20 @@ typedef struct _PS4_GCN_POINT_GS_LAYOUT
 int Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                             PS4_GCN_POINT_GS_LAYOUT *Layout,
                             PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
+
+/*
+ * The same with stream output and up to four point streams. RasterizedStream is
+ * 0..3 or UINT32_MAX; only its outputs are exported. The copy VS has 6 user
+ * SGPRs: s[4:5] = address of a table with the four slot descriptors at
+ * PS4_GCN_VS_SO_SLOTS_DESC_OFFSET. SO_CONFIG, the write index and four buffer
+ * offsets follow. It stores nothing while the VGT reports no streamout
+ * vertices, so the same program also draws without bound buffers.
+ */
+int Ps4GcnCompileDxbcGsStreamOutput(const uint32_t *Code, uint32_t Dwords,
+                                   const PS4_GCN_SO_ENTRY *SoEntries, uint32_t SoEntryCount,
+                                   const uint32_t *SoStrideBytes, uint32_t SoStrideCount,
+                                   uint32_t RasterizedStream, PS4_GCN_POINT_GS_LAYOUT *Layout,
+                                   PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
 
 /*
  * VS as ES: same user SGPRs and input VGPRs as VS, then s16 = ESGS byte offset.

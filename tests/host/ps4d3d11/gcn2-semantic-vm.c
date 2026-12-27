@@ -118,7 +118,7 @@ read_scalar32(const GCN2_SEM_VM *vm, uint32_t source, uint32_t literal)
         return (uint32_t)vm->Exec;
     if (source == GCN_SRC_EXEC_LO + 1u)
         return (uint32_t)(vm->Exec >> 32);
-    if (source >= 0x80u && source <= 0xBFu)
+    if (source >= 0x80u && source <= 0xC0u)
         return source - 0x80u;
     if (source >= 0xC1u && source <= 0xD0u)
         return (uint32_t)(-(int32_t)(source - 0xC0u));
@@ -146,7 +146,7 @@ read_scalar64(const GCN2_SEM_VM *vm, uint32_t source)
                ((uint64_t)read_scalar32(vm, source + 1u, 0u) << 32);
     if (source >= 0xC1u && source <= 0xD0u)
         return (uint64_t)(int64_t)(int32_t)read_scalar32(vm, source, 0u);
-    if ((source >= 0x80u && source <= 0xBFu) ||
+    if ((source >= 0x80u && source <= 0xC0u) ||
         (source >= 0xF0u && source <= 0xF7u) ||
         source == GCN_SRC_LITERAL)
         return read_scalar32(vm, source, 0u);
@@ -481,13 +481,14 @@ execute_sopp(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
         case 0x0Cu:
             break;
         case 0x10u:
-            if (immediate != 0x03u && immediate != 0x12u &&
-                immediate != 0x22u && immediate != 0x32u)
+            /* Done, or cut and emit of the stream in bits 9:8. */
+            if (immediate != 0x03u && ((immediate & ~0x330) != 0x02 || !(immediate & 0x30)))
                 return vm_fail(vm, "unsupported SOPP SENDMSG 0x%x", immediate);
             if (!vm->Exec)
                 return vm_fail(vm, "SENDMSG with an empty EXEC mask at PC %u", vm->Pc);
             if (vm->MessageCount == GCN2_SEM_MAX_MESSAGES)
                 return vm_fail(vm, "too many SENDMSG instructions");
+            vm->MessageExec[vm->MessageCount] = vm->Exec;
             vm->Messages[vm->MessageCount++] = (uint32_t)immediate;
             break;
         case 0x01u:
@@ -648,6 +649,13 @@ execute_sop2(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
             vm->Scc = difference < INT32_MIN || difference > INT32_MAX;
             break;
         }
+        case 0x04u:
+        {
+            uint64_t sum = (uint64_t)lhs32 + rhs32 + (vm->Scc != 0);
+            result = (uint32_t)sum;
+            vm->Scc = sum > UINT32_MAX;
+            break;
+        }
         case 0x07u: result = lhs32 < rhs32 ? lhs32 : rhs32; break;
         case 0x09u: result = lhs32 > rhs32 ? lhs32 : rhs32; break;
         case 0x0Au: result = vm->Scc ? lhs32 : rhs32; break;
@@ -672,7 +680,7 @@ execute_sop2(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
             return vm_fail(vm, "unsupported SOP2 opcode 0x%x at PC %u",
                            op, vm->Pc);
     }
-    if (op > 0x03u && op != 0x0Au)
+    if (op > 0x04u && op != 0x0Au)
         vm->Scc = result != 0u;
     return is64 ? write_scalar64(vm, destination, result)
                 : write_scalar32(vm, destination, (uint32_t)result);
@@ -1249,6 +1257,22 @@ buffer_address(const GCN2_SEM_VM *vm, uint32_t resource, uint32_t address_lane,
         index = vm->Vgprs[address_lane][lane];
     if (offset_enable)
         offset = vm->Vgprs[address_lane + index_enable][lane];
+    if (vm->Sgprs[resource + 1u] >> 31)
+    {
+        /* Swizzled element layout of the CIK ring descriptors. */
+        const uint32_t word3 = vm->Sgprs[resource + 3u];
+        const uint32_t element = 2u << ((word3 >> 19) & 3u);
+        const uint32_t lanes = 8u << ((word3 >> 21) & 3u);
+
+        stride &= 0x3fffu;
+        offset += immediate_offset;
+        if ((word3 >> 23) & 1u)
+            index += lane;
+        return base + read_scalar32(vm, scalar_offset, 0u) +
+               (uint64_t)(index / lanes) * stride * lanes +
+               (uint64_t)(offset / element) * element * lanes +
+               (index % lanes) * element + offset % element;
+    }
     if (index_enable && stride)
         address += (uint64_t)index * stride;
     address += offset;
