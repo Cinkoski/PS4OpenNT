@@ -146,8 +146,8 @@ selection, shader metadata, command-list capability and runtime callback
 tables belong to the OS runtime or the standard PS4 UMD DDI, not to a
 PS4-specific patch.
 
-The stack also carries `006-libernt-ntfs-cache-writeback.patch`, a shared
-NTFS reliability fix described in the [file map](../integration/libernt/FILE-MAP.md).
+The stack also carries `006-libernt-ntfs-cache-writeback.patch` and
+`007-libernt-ntfs-index-rollback.patch`, shared NTFS reliability fixes described in the [file map](../integration/libernt/FILE-MAP.md).
 
 The supported residual stack also includes
 `005-libernt-ps4-ci-catalog.patch`. It is limited to adding packaged PS4
