@@ -580,6 +580,26 @@ static NORETURN void boot_loop(EFI_HANDLE self)
 
 /* ------------------------------------------------------------ main ---- */
 
+/* A failed warm entry must not leave the console halted: nobody may be there to
+ * switch it off, and the previous system is already gone. */
+static NORETURN void warm_fail(const char *why)
+{
+    uart_set_sync(1);
+    kprintf("warmboot: %s; resetting the console\n", why);
+    ps4_warm_reset();
+    if (!g_ps4_sb)
+        rt_reset(EfiResetCold);
+    halt_forever();
+}
+
+/* A cold boot would most likely fail again: halt and keep its log on the screen. */
+static NORETURN void boot_fail(int warm, const char *why)
+{
+    if (warm)
+        warm_fail(why);
+    halt_forever();
+}
+
 void stub_main(const UINT8 *bp, int warm);
 void stub_main(const UINT8 *bp, int warm)
 {
@@ -612,14 +632,10 @@ void stub_main(const UINT8 *bp, int warm)
 
     setup_paging();
     setup_idt();
-    if (warm && !warmboot_park_aps()) {
-        kputs("warmboot: could not park secondary CPUs; stopping before reusing memory\n");
-        halt_forever();
-    }
-    if (warm && !ps4_warm_quiesce()) {
-        kputs("warmboot: unsafe DMA state; stopping before reusing memory\n");
-        halt_forever();
-    }
+    if (warm && !warmboot_park_aps())
+        warm_fail("could not park secondary CPUs");
+    if (warm && !ps4_warm_quiesce())
+        warm_fail("unsafe DMA state");
     BOOT_INFO("Identity map: 0-%lu GiB%s\n", g_map_limit >> 30, g_uc_alias ? ", uncached alias at 512 GiB" : "");
 
     e820 = (const e820_entry_t *)(g_bp + 0x2D0);
@@ -694,7 +710,7 @@ void stub_main(const UINT8 *bp, int warm)
         scr_init();     /* from here on the console output is also on the screen */
     }
     if (EFI_ERROR(usb_diag(warm)))
-        halt_forever();
+        boot_fail(warm, "could not reset the USB controllers");
     ahci_diag();
     sdhci_diag();
     gbe_diag();
@@ -708,7 +724,7 @@ void stub_main(const UINT8 *bp, int warm)
         kputs("ERROR: cannot install the UEFI storage driver binding\n");
     publish_firmware_tables();
     if (EFI_ERROR(fs_init((const UINT8 *)rd, rd_size)))
-        halt_forever();
+        boot_fail(warm, "unusable staged initramfs");
     if (!g_nousbboot) {
         st = EFI_SUCCESS;
         if (g_usbroot || !fs_exists(pick_boot_path())) {
@@ -718,8 +734,8 @@ void stub_main(const UINT8 *bp, int warm)
             if (!fs_exists(want_img ? "\\LiberNT-ram.img" : "\\boot.wim"))
                 st = usbboot_load_image(g_wim_path[0] ? g_wim_path : NULL, want_img);
         }
-        if (st == EFI_DEVICE_ERROR)
-            halt_forever();     /* the controller may still own DMA buffers */
+        if (st == EFI_DEVICE_ERROR)     /* the controller may still own DMA buffers */
+            boot_fail(warm, "USB controller DMA did not stop");
     }
     if (g_debug)
         mm_dump();

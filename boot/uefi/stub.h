@@ -313,6 +313,7 @@ void ps4_init(const char *cmdline, const UINT8 *boot_params);   /* after uart_in
 void ps4_report(void);
 void ps4_quiesce_dma(void);  /* inherited southbridge/HDA DMA, independent of GOP */
 int ps4_warm_quiesce(void);
+void ps4_warm_reset(void);   /* cold reset through the EMC; returns if it did not happen */
 void platform_probe(const UINT8 *rsdp);   /* probe.c: legacy timers, FADT/MADT, CPUID */
 int ps4_gop_probe(UINT8 *pci_dev, UINT8 *pci_fn);   /* display bring-up + gop_setup(), 0 = no display */
 void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on the UART */

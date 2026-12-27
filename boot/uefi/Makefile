@@ -215,7 +215,7 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 		-e 'warmboot test: capability absent' -f 'warmboot test: failed|PANIC'
 	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
 		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
-		-f 'warmboot test: failed|stopping before reusing memory|PANIC' -- -smp 4
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
 	awk '/warmboot test: refused invalid reset status/ { expected = 1 } \
 	     /warmboot: entered the stub without a hardware reset/ { if (expected) boots++; expected = 0 } \
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
@@ -228,7 +228,7 @@ $(B)/warmboot-scatter.txt: $(TESTS)/mkscatter.py $(B)/warmboot-test.cpio
 test-warmboot-scatter: stub harness $(B)/warmboot-test.cpio $(B)/warmboot-scatter.txt
 	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
 		-b ../$(B)/warmboot-scatter.txt -m 4G -s 15 -l ../$(B)/warmboot-scatter.log \
-		-f 'warmboot test: failed|stopping before reusing memory|PANIC' -- -smp 4
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
 	awk '/^scatter: .* bytes appended/ { gathered++ } \
 	     /^initramfs: 0x/ { if (n++ == 1) size = $$3; if (n > 2 && $$3 != size) exit bad = 1 } \
 	     /warmboot: entered the stub without a hardware reset/ { boots++ } \
