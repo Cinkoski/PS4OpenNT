@@ -444,6 +444,21 @@ BtMtkRequeueTxHead(
     KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
 }
 
+/* Called with TxLock held */
+static
+VOID
+BtMtkFlushTxQueueLocked(
+    _In_ PBTMTK_FDO_EXT FdoExt)
+{
+    while (!IsListEmpty(&FdoExt->TxQueue))
+    {
+        PBTMTK_PACKET Packet = CONTAINING_RECORD(RemoveHeadList(&FdoExt->TxQueue),
+                                                 BTMTK_PACKET, Link);
+        FdoExt->TxQueueCount--;
+        ExFreePoolWithTag(Packet, BTMTK_TAG);
+    }
+}
+
 static
 VOID
 BtMtkFlushTxQueue(
@@ -452,13 +467,7 @@ BtMtkFlushTxQueue(
     KIRQL OldIrql;
 
     KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
-    while (!IsListEmpty(&FdoExt->TxQueue))
-    {
-        PBTMTK_PACKET Packet = CONTAINING_RECORD(RemoveHeadList(&FdoExt->TxQueue),
-                                                 BTMTK_PACKET, Link);
-        FdoExt->TxQueueCount--;
-        ExFreePoolWithTag(Packet, BTMTK_TAG);
-    }
+    BtMtkFlushTxQueueLocked(FdoExt);
     KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
 }
 
@@ -597,11 +606,12 @@ BtMtkEnqueueTxPacket(
     PBTMTK_PACKET Packet;
     KIRQL OldIrql;
 
-    if (FdoExt->Removing || FdoExt->SurpriseRemoved || FdoExt->StopWorker)
+    if (FdoExt->SurpriseRemoved || FdoExt->StopWorker)
         return STATUS_DEVICE_REMOVED;
 
-    if (!BypassReadyCheck && !FdoExt->RadioReady)
-        return STATUS_DEVICE_NOT_READY;
+    /* The internal power-off command still has to go out during IRP_MN_REMOVE_DEVICE */
+    if (!BypassReadyCheck && FdoExt->Removing)
+        return STATUS_DEVICE_REMOVED;
 
     if (Length == 0 || Length > BTMTK_MAX_TX_PAYLOAD)
         return STATUS_INVALID_PARAMETER;
@@ -618,6 +628,13 @@ BtMtkEnqueueTxPacket(
     RtlCopyMemory(Packet->Data, Data, Length);
 
     KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
+    /* BtMtkHwStop changes both flags under TxLock, so nothing is queued behind its flush */
+    if (FdoExt->StopWorker || (!BypassReadyCheck && !FdoExt->RadioReady))
+    {
+        KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
+        ExFreePoolWithTag(Packet, BTMTK_TAG);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (FdoExt->TxQueueCount >= BTMTK_MAX_QUEUED_TX)
     {
         KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
@@ -1149,6 +1166,7 @@ BtMtkSetupRadio(
                 Status, HciStatus);
     }
 
+    BtMtkOpenRxChannels(FdoExt);
     FdoExt->RadioReady = TRUE;
     BtmtkLog("BT powered on, PDO MS_BTHX_BTHMINI ready");
     return STATUS_SUCCESS;
@@ -1433,8 +1451,13 @@ BtMtkHwStop(
 {
     SDBUS_INTERFACE_PARAMETERS Params;
     BOOLEAN IntEnable = FALSE;
+    KIRQL OldIrql;
 
+    /* Drop client packets so that they cannot delay the power-off command */
+    KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
     FdoExt->RadioReady = FALSE;
+    BtMtkFlushTxQueueLocked(FdoExt);
+    KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
 
     /* Gracefully power down BT subsystem while worker is still running */
     if (PowerDownChip && FdoExt->HwStarted && FdoExt->WorkerThread && !FdoExt->SurpriseRemoved)
@@ -1445,7 +1468,9 @@ BtMtkHwStop(
     }
 
     /* Stop worker thread cleanly */
+    KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
     FdoExt->StopWorker = TRUE;
+    KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
     KeSetEvent(&FdoExt->WorkerEvent, IO_NO_INCREMENT, FALSE);
     if (FdoExt->WorkerThread)
     {

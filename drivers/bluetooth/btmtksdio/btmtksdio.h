@@ -198,6 +198,8 @@ typedef struct _BTMTK_RX_CHANNEL
     LIST_ENTRY PacketList;
     ULONG PacketCount;
     BOOLEAN Pumping;
+    BOOLEAN Open;
+    struct _BTMTK_FDO_EXT *FdoExt;
 } BTMTK_RX_CHANNEL, *PBTMTK_RX_CHANNEL;
 
 typedef struct _BTMTK_COMMON_EXT
@@ -284,9 +286,14 @@ BtMtkDeliverRxPacket(
     _In_ ULONG Length);
 
 VOID
+BtMtkOpenRxChannels(
+    _In_ PBTMTK_FDO_EXT FdoExt);
+
+VOID
 BtMtkCancelAllReads(
     _In_ PBTMTK_FDO_EXT FdoExt,
-    _In_ NTSTATUS CancelStatus);
+    _In_ NTSTATUS CancelStatus,
+    _In_ BOOLEAN CloseChannels);
 
 /* btmtksdio_hw.c */
 NTSTATUS
