@@ -2108,6 +2108,241 @@ done:
     return result;
 }
 
+/*
+ * Table slots of the draw slot layout in ps4_3d_srv_table.h, from the pointer
+ * that the stage receives. The offsets are written out here, so that a change
+ * of either side of the compiler and KMD contract fails.
+ */
+static uint32_t
+srv_slot_offset(uint32_t stage, uint32_t slot, int dims)
+{
+    static const uint32_t blocks[6] = {0x1700u, 0x1a00u, 0x2400u, 0u, 0u, 0x1a00u};
+
+    if (slot >= 16u)
+        return blocks[stage] + (dims ? 0xe00u + (slot - 16u) * 16u : (slot - 16u) * 32u);
+    if (slot >= 8u)
+        return stage == 5u ? (dims ? 0x660u + (slot - 8u) * 16u : 0x560u + (slot - 8u) * 32u) :
+               (stage == 1u ? 0x300u : 0u) +
+               (dims ? 0x460u + (slot - 8u) * 16u : 0x360u + (slot - 8u) * 32u);
+    return (stage == 1u ? 0x300u : 0u) + (dims ? 0x180u + slot * 16u : 0x40u + slot * 32u);
+}
+
+static int
+test_srv_table_slots(void)
+{
+    enum { Slots = 128, Probes = 4, TableBytes = 0x7300, GsvsOffset = 64 };
+    static const uint32_t probes[Probes] = {0u, 15u, 16u, 127u};
+    static const uint32_t stages[4] = {0u, 1u, 2u, 5u};
+    static const char *const names[4] = {
+        "PS SRV slots 0, 15, 16 and 127", "VS SRV slots 0, 15, 16 and 127",
+        "GS SRV slots 0, 15, 16 and 127", "CS SRV slots 0, 15, 16 and 127"
+    };
+    const uint64_t table_base = UINT64_C(0x200000000), data_base = UINT64_C(0x3000000);
+    const uint64_t input_base = UINT64_C(0x8000000), output_base = UINT64_C(0x9000000);
+    static uint32_t table[TableBytes / 4], data[Slots][64];
+    static GCN2_SEM_VM vm;
+    static SM4_BUF builder;
+    uint32_t stage_index, textures, i, component, start;
+
+    for (i = 0u; i < Slots; ++i)
+        for (component = 0u; component < 64u; ++component)
+            data[i][component] = f32_bits((float)(1000u + i));
+
+    for (stage_index = 0u; stage_index < 4u; ++stage_index)
+    for (textures = 0u; textures < 2u; ++textures)
+    {
+        const char *name = names[stage_index];
+        const uint32_t stage = stages[stage_index];
+        /* Texel or word in component i of the first, width in the second result. */
+        const uint32_t results = textures ? 2u : 1u;
+        const uint32_t sgpr = stage == 2u ? 8u : 0u;
+        const uint32_t table_address[2] = {(uint32_t)table_base, (uint32_t)(table_base >> 32)};
+        PS4_GCN_POINT_GS_LAYOUT layout;
+        PS4_GCN_PROGRAM program = {0}, copy_vs = {0};
+        uint32_t input[256] = {0}, output[64], descriptor[8], failed;
+
+        sm4_init(&builder, stage);
+        if (stage == 5u)
+        {
+            start = sm4_begin(&builder, 0x9bu);
+            for (i = 0u; i < 3u; ++i)
+                sm4_push(&builder, 1u);
+            sm4_end(&builder, start);
+        }
+        for (i = 0u; i < Slots; ++i)
+        {
+            start = sm4_begin(&builder, textures ? 0x58u | (3u << 11) : 0xa1u);
+            sm5_resource_operand(&builder, 7u, i, 0u, 1);
+            if (textures)
+                sm4_push(&builder, 0x5555u);
+            sm4_end(&builder, start);
+        }
+        if (stage == 5u)
+        {
+            start = sm4_begin(&builder, 0x9du);
+            sm5_resource_operand(&builder, 0x1eu, 0u, 0u, 1);
+            sm4_end(&builder, start);
+        }
+        else if (stage == 0u)
+            for (i = 0u; i < results; ++i)
+            {
+                start = sm4_begin(&builder, 0x65u);
+                sm4_destination(&builder, 2u, i, 15u);
+                sm4_end(&builder, start);
+            }
+        if (stage == 2u)
+        {
+            start = sm4_begin(&builder, 0x61u);
+            sm4_input_vertex(&builder, 0xf2u, 1u, 0u);
+            sm4_push(&builder, PS4_SV_POSITION);
+            sm4_end(&builder, start);
+        }
+        sm4_decl_temps(&builder, 3u);
+        if (stage == 2u)
+        {
+            sm4_push(&builder, 0x0100085du);
+            sm4_push(&builder, 0x0100085cu);
+        }
+        if (stage == 1u || stage == 2u)
+            sm4_decl_outputs(&builder, 1u + results);
+        if (stage == 2u)
+        {
+            sm4_push(&builder, 0x0200005eu);
+            sm4_push(&builder, 1u);
+        }
+        for (i = 0u; i < Probes; ++i)
+        {
+            /* VS and CS fill the base slots from the top. */
+            uint32_t logical = (stage == 1u || stage == 5u) && probes[i] < 16u ?
+                                   15u - probes[i] : probes[i];
+            if (textures)
+            {
+                start = sm4_begin(&builder, 0x2du); /* ld */
+                sm4_destination(&builder, 0u, 0u, 1u << i);
+                sm4_immediate4(&builder, 0u, 0u, 0u, 0u);
+                sm5_resource_operand(&builder, 7u, logical, 0u, 0);
+                sm4_end(&builder, start);
+                start = sm4_begin(&builder, 0x3du | (2u << 11)); /* resinfo_uint */
+                sm4_destination(&builder, 0u, 1u, 1u << i);
+                sm4_immediate_scalar(&builder, 0u);
+                sm5_resource_operand(&builder, 7u, logical, 0u, 0);
+            }
+            else
+            {
+                start = sm4_begin(&builder, 0xa5u); /* ld_raw */
+                sm4_destination(&builder, 0u, 0u, 1u << i);
+                sm4_immediate_scalar(&builder, 16u);
+                sm5_resource_operand(&builder, 7u, logical, 0u, 0);
+            }
+            sm4_end(&builder, start);
+        }
+        if (stage == 1u || stage == 2u)
+        {
+            start = sm4_begin(&builder, 0x36u);
+            sm4_destination(&builder, 2u, 0u, 15u);
+            sm4_immediate4(&builder, 0u, 0u, 0u, 0x3f800000u);
+            sm4_end(&builder, start);
+        }
+        for (i = 0u; i < results; ++i)
+        {
+            if (stage != 5u)
+            {
+                sm4_mov(&builder, 2u, i + (stage != 0u), 15u, 0u, i, 0xe4u);
+                continue;
+            }
+            start = sm4_begin(&builder, 0xa6u);
+            sm5_resource_operand(&builder, 0x1eu, 0u, 15u, 1);
+            sm4_immediate_scalar(&builder, i * 16u);
+            sm4_source(&builder, 0u, i, 0xe4u);
+            sm4_end(&builder, start);
+        }
+        if (stage == 2u)
+            sm4_instruction0(&builder, 0x13u);
+        sm4_instruction0(&builder, 0x3eu);
+        sm4_finish(&builder);
+
+        if (stage == 2u ? Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &program, &copy_vs) :
+                          Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, NULL, 0u,
+                                            0u, &program))
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
+            return -1;
+        }
+
+        memset(table, 0, sizeof(table));
+        for (i = 0u; i < Slots; ++i)
+        {
+            uint64_t base = data_base + i * sizeof(data[0]);
+            uint32_t *entry = &table[srv_slot_offset(stage, i, 0) / 4u];
+
+            if (textures)
+            {
+                entry[0] = (uint32_t)(base >> 8);
+                entry[1] = (0x0eu << 20) | (7u << 26);
+                entry[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 28);
+            }
+            else
+                set_buffer_descriptor(entry, base, sizeof(data[0]));
+            entry = &table[srv_slot_offset(stage, i, 1) / 4u];
+            entry[0] = 2000u + i;
+            entry[1] = entry[2] = entry[3] = 1u;
+        }
+        failed = 0u;
+        for (i = 0u; i < Slots; ++i)
+        {
+            uint32_t logical = (stage == 1u || stage == 5u) && i < 16u ? 15u - i : i;
+            failed |= program.SrvSlots[i] != logical;
+        }
+
+        memset(output, 0xff, sizeof(output));
+        Gcn2SemInit(&vm, program.Code, program.CodeDwords, 1u);
+        Gcn2SemSetSgprs(&vm, sgpr, table_address, 2u);
+        if (stage == 0u) /* The KMD also passes t0 in user SGPRs. */
+            Gcn2SemSetSgprs(&vm, 6u, &table[srv_slot_offset(0u, 0u, 0) / 4u], 8u);
+        set_buffer_descriptor(descriptor, input_base, sizeof(input));
+        set_buffer_descriptor(descriptor + 4, output_base, sizeof(output));
+        if (stage == 2u)
+        {
+            Gcn2SemSetSgprs(&vm, 0u, descriptor, 8u);
+            vm.Sgprs[10] = GsvsOffset;
+        }
+        else if (stage == 5u)
+            Gcn2SemSetSgprs(&vm, 6u, descriptor + 4, 4u);
+        failed |= Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) != 0 ||
+                  Gcn2SemMapMemory(&vm, data_base, data, sizeof(data), 0) != 0 ||
+                  Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0) != 0 ||
+                  Gcn2SemMapMemory(&vm, output_base, output, sizeof(output), 1) != 0;
+        if (failed || Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s]: slots or memory map %u, %s\n", name, failed, Gcn2SemError(&vm));
+            Ps4GcnFreeProgram(&program);
+            Ps4GcnFreeProgram(&copy_vs);
+            return -1;
+        }
+        for (i = 0u; i < results * Probes; ++i)
+        {
+            uint32_t result = i / Probes, probe = probes[i % Probes];
+            uint32_t expected = result ? 2000u + probe : f32_bits((float)(1000u + probe));
+            uint32_t actual =
+                stage == 0u ? vm.Exports[result][0][i % Probes] :
+                stage == 1u ? vm.Exports[export_target(&program, 1u + result)][0][i % Probes] :
+                stage == 5u ? output[i] : output[GsvsOffset / 4u + Probes + i];
+
+            if (actual != expected)
+            {
+                fprintf(stderr, "FAIL [%s, %s]: result %u of slot %u is %08x, expected %08x\n", name,
+                        textures ? "textures" : "buffers", result, probe, actual, expected);
+                failed = 1u;
+            }
+        }
+        Ps4GcnFreeProgram(&program);
+        Ps4GcnFreeProgram(&copy_vs);
+        if (failed)
+            return -1;
+    }
+    return 0;
+}
+
 enum { ProbeEs, ProbeGs, ProbeGsCount = 5, ProbeCopyVs = ProbeGs + ProbeGsCount, ProbePsMrt, ProbePs, ProbePrograms };
 
 static void
@@ -2830,6 +3065,7 @@ main(int argc, char **argv)
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
     failures += test_geometry_shader_resources() != 0;
+    failures += test_srv_table_slots() != 0;
     failures += test_geometry_gs_probe_fixture() != 0;
     failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
