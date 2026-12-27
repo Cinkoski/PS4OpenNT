@@ -105,6 +105,7 @@ add_executable(ps4d3d11_gcn2_semantics_test
     gcn2-semantics-test.c gcn2-semantic-vm.c "${gcn_dir}/dxbc_gcn.c")
 target_include_directories(ps4d3d11_gcn2_semantics_test PRIVATE
     "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu"
     "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_gcn2_semantics_test PRIVATE c_std_99)
 target_link_libraries(ps4d3d11_gcn2_semantics_test PRIVATE m)
