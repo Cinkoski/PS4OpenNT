@@ -13,6 +13,9 @@
 #define MT_MGMT_RETRY_MS            500ULL
 #define MT_MGMT_MAX_RETRIES         3
 #define MT_CONN_FAST_POLL_WINDOW_MS 200ULL
+#define MT_IDLE_SPIN_POLLS          8
+#define MT_IDLE_SPIN_US             25
+#define MT_ACTIVE_TIMER_RESOLUTION  10000 /* 1 ms in 100 ns units */
 #define MT_100NS_PER_MS             10000ULL
 
 static const UCHAR MtBroadcastMac[MT_ADDRESS_LENGTH] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -2405,6 +2408,8 @@ MtWorkerThread(
     LIST_ENTRY RemainingWork;
     BOOLEAN CompletePause = FALSE;
     ULONGLONG LastActivityTime = 0;
+    ULONG IdlePolls = MT_IDLE_SPIN_POLLS;
+    BOOLEAN TimerRaised = FALSE;
 
     WaitObjects[0] = &Adapter->StopEvent;
     WaitObjects[1] = &Adapter->WorkerEvent;
@@ -2462,13 +2467,32 @@ MtWorkerThread(
         if (Activity > 0)
         {
             LastActivityTime = KeQueryInterruptTime();
+            IdlePolls = 0;
             continue;
         }
 
+        /* The peer often answers within a fraction of a tick, so look again a
+         * few times after a burst before giving up the processor. */
+        if (Adapter->ConnState != MtConnIdle && IdlePolls < MT_IDLE_SPIN_POLLS)
+        {
+            IdlePolls++;
+            KeStallExecutionProcessor(MT_IDLE_SPIN_US);
+            continue;
+        }
+
+        /* Waits end on a clock tick; the default tick is far longer than the
+         * polling intervals below. */
+        if (TimerRaised != (Adapter->ScanInProgress || Adapter->ConnState != MtConnIdle))
+        {
+            TimerRaised = !TimerRaised;
+            ExSetTimerResolution(TimerRaised ? MT_ACTIVE_TIMER_RESOLUTION : 0, TimerRaised);
+        }
+
         /*
-         * Adaptive idle sleep: keep 2 ms during scan, join, or active traffic
-         * bursts, and relax to 15 ms when connected and idle to reduce shared
-         * SDIO bus contention with Bluetooth (FN2) on PIO-only hosts.
+         * Adaptive idle sleep: keep 2 ms during scan and join, 1 ms during
+         * active traffic bursts, and relax to 15 ms when connected and idle to
+         * reduce shared SDIO bus contention with Bluetooth (FN2) on PIO-only
+         * hosts.
          */
         if (Adapter->ScanInProgress ||
             (Adapter->ConnState != MtConnIdle && Adapter->ConnState != MtConnConnected))
@@ -2481,7 +2505,7 @@ MtWorkerThread(
 
             WaitMs = (LastActivityTime != 0 &&
                       Now - LastActivityTime < MT_CONN_FAST_POLL_WINDOW_MS * MT_100NS_PER_MS)
-                     ? 2 : 15;
+                     ? 1 : 15;
         }
         else
         {
@@ -2491,6 +2515,9 @@ MtWorkerThread(
         Timeout.QuadPart = -WaitMs * (LONGLONG)MT_100NS_PER_MS;
         KeWaitForMultipleObjects(2, WaitObjects, WaitAny, Executive, KernelMode, FALSE, &Timeout, NULL);
     }
+
+    if (TimerRaised)
+        ExSetTimerResolution(0, FALSE);
 
     /* Cleanly disconnect (skipping all SDIO I/O on surprise removal) */
     if (Adapter->HardwareReady && !Adapter->SurpriseRemoved)
