@@ -55,6 +55,7 @@ struct fat_volume {
     UINT32 media_id;
     UINT32 bytes_per_sector, reserved_sectors, fat_count;
     UINT32 fat_sectors, root_cluster, fat_bits, active_fat;
+    UINT32 fsinfo_sector;           /* 0: none, or its free count is already unknown */
     UINT64 fat_bytes, data_sector, root_sector, root_bytes;
     UINT64 cluster_bytes, cluster_count, max_cluster;
     UINT64 next_free, free_clusters;        /* free_clusters: ~0 until counted */
@@ -80,6 +81,7 @@ typedef struct {
 #define FAT_FILE_MAGIC 0x46534648U
 
 static fat_volume_t *g_fat_volumes;
+static UINT8 g_zeros[4096];         /* never written; not const, so it stays in .bss */
 #ifdef UNIT_TEST
 UINT64 fat_unit_chain_steps, fat_unit_fat_cache_misses;
 #endif
@@ -180,6 +182,19 @@ static EFI_STATUS fat_sync(fat_volume_t *v)
     UINT32 mask = v->bytes_per_sector - 1;
     UINT32 start = v->fat_dirty_start & ~mask, end = (v->fat_dirty_end + mask) & ~mask;
 
+    if (end && v->fsinfo_sector) {
+        /* The free count on the disk stops being right with the first change. */
+        UINT64 info = (UINT64)v->fsinfo_sector * v->bytes_per_sector;
+        UINT8 raw[8];
+        EFI_STATUS st = disk_read(v, info + 484, sizeof(raw), raw);
+        if (!EFI_ERROR(st) && rd32(raw) == 0x61417272U && rd32(raw + 4) != 0xFFFFFFFFU) {
+            wr32(raw + 4, 0xFFFFFFFFU);
+            st = disk_write(v, info + 488, 4, raw + 4);
+        }
+        if (EFI_ERROR(st))
+            return st;
+        v->fsinfo_sector = 0;
+    }
     for (UINT32 i = 0; end && i < v->fat_count; i++) {
         EFI_STATUS st;
         if (!v->mirror_fats && i != v->active_fat)
@@ -536,12 +551,11 @@ static EFI_STATUS fat_chain_io(fat_volume_t *v, fat_entry_t *entry, UINT64 offse
 
 static EFI_STATUS zero_cluster(fat_volume_t *v, UINT32 cluster)
 {
-    UINT8 zeros[4096] = { 0 };
     UINT64 off = 0;
 
     while (off < v->cluster_bytes) {
-        UINTN n = (UINTN)MIN((UINT64)sizeof(zeros), v->cluster_bytes - off);
-        EFI_STATUS st = disk_write(v, cluster_offset(v, cluster) + off, n, zeros);
+        UINTN n = (UINTN)MIN((UINT64)sizeof(g_zeros), v->cluster_bytes - off);
+        EFI_STATUS st = disk_write(v, cluster_offset(v, cluster) + off, n, g_zeros);
         if (EFI_ERROR(st))
             return st;
         off += n;
@@ -794,7 +808,7 @@ static EFI_STATUS dir_up(fat_volume_t *v, fat_entry_t *dir)
             return EFI_VOLUME_CORRUPTED;
         cluster = raw_cluster(v, raw);
     }
-    dir_at(v, cluster, dir);
+    dir_at(v, cluster, dir);     /* 0 is the root */
     return EFI_SUCCESS;
 }
 
@@ -1083,12 +1097,13 @@ static EFI_STATUS create_dir_entry(fat_volume_t *v, fat_entry_t *parent, const C
             st = disk_write(v, cluster_offset(v, entry->cluster), sizeof(raw), raw);
         }
         if (!EFI_ERROR(st)) {
+            /* The root is always cluster 0 here. */
+            UINT32 up = parent->cluster == v->root_cluster ? 0 : parent->cluster;
             memset(raw, 0, sizeof(raw));
             memcpy(raw, "..         ", 11);
             raw[11] = FAT_ATTR_DIRECTORY;
-            wr16(raw + 26, (UINT16)parent->cluster);
-            if (v->fat_bits == 32)
-                wr16(raw + 20, (UINT16)(parent->cluster >> 16));
+            wr16(raw + 26, (UINT16)up);
+            wr16(raw + 20, (UINT16)(up >> 16));
             st = disk_write(v, cluster_offset(v, entry->cluster) + 32, sizeof(raw), raw);
         }
         if (EFI_ERROR(st)) {
@@ -1132,12 +1147,11 @@ static EFI_STATUS set_file_size(fat_volume_t *v, fat_entry_t *entry, UINT64 size
             return st;
     }
     if (entry->size < zero_to) {
-        static const UINT8 zeros[4096];
         UINT64 gap = entry->size;
         while (gap < zero_to) {
             UINT64 pos = gap;
-            UINTN n = (UINTN)MIN((UINT64)sizeof(zeros), zero_to - gap);
-            st = fat_chain_io(v, entry, pos, &n, (void *)zeros, TRUE);
+            UINTN n = (UINTN)MIN((UINT64)sizeof(g_zeros), zero_to - gap);
+            st = fat_chain_io(v, entry, pos, &n, g_zeros, TRUE);
             if (EFI_ERROR(st))
                 return st;
             gap += n;
@@ -1782,18 +1796,21 @@ EFI_STATUS fat_sfs_install(EFI_HANDLE handle, EFI_BLOCK_IO_PROTOCOL *block, EFI_
     v->next_free = 2;
     v->free_clusters = ~0ULL;
     v->read_only = block->Media->ReadOnly;
-    if (clusters < 4085) {
-        v->fat_bits = 12;
-    } else if (clusters < 65525) {
-        v->fat_bits = 16;
+    /* The layout tells FAT32 apart: small FAT32 volumes have few clusters. */
+    if (fat16) {
+        v->fat_bits = clusters < 4085 ? 12 : 16;
+        if (clusters >= 65525)
+            goto unsupported;
     } else {
         v->fat_bits = 32;
         v->root_cluster = rd32(sector + 44);
+        v->fsinfo_sector = rd16(sector + 48);
+        if (v->fsinfo_sector >= reserved)
+            v->fsinfo_sector = 0;
         if (v->root_cluster < 2 || v->root_cluster > v->max_cluster)
             goto unsupported;
     }
-    if ((v->fat_bits < 32 && (!roots || !fat16)) ||
-        (v->fat_bits == 32 && (!fat32 || roots)))
+    if ((v->fat_bits == 32) != !roots)
         goto unsupported;
     if (v->fat_bits == 32) {
         flags = rd16(sector + 40);
