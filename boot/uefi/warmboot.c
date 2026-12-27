@@ -16,7 +16,7 @@
 #define APIC_ASSERT (1U << 14)
 #define APIC_LEVEL (1U << 15)
 #define APIC_ALL_OTHERS (3U << 18)
-#define APIC_ESR 0x370
+#define APIC_ESR 0x280
 #define APIC_SEND_ERROR_MASK ((1U << 2) | (1U << 4))
 
 const EFI_GUID warmboot_guid = { 0x6bab65d1, 0xf7ab, 0x4d7a,
@@ -170,5 +170,7 @@ int warmboot_park_aps(void)
     *icr = APIC_ALL_OTHERS | APIC_INIT | APIC_LEVEL;
     if (!wait_apic(icr))
         return 0;
+    /* A write latches the errors accumulated since the previous one. */
+    *(volatile UINT32 *)(UINTN)(g_uc_alias + base + APIC_ESR) = 0;
     return !(*(volatile UINT32 *)(UINTN)(g_uc_alias + base + APIC_ESR) & APIC_SEND_ERROR_MASK);
 }
