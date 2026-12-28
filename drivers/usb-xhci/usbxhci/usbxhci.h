@@ -225,6 +225,7 @@ typedef struct _XHCI_EXTENSION {
   BOOLEAN CommandRingHeld; /* Guarded by CommandLock */
   KSPIN_LOCK EventRingLock;
   volatile LONG EventClaimTicket;
+  ULONG EventRingMaxDrain; /* most events taken in one pass */
   volatile LONG *EventTicketOnCpu;
   ULONG EventTicketCpuCount;
   LIST_ENTRY DeferredTransferList;

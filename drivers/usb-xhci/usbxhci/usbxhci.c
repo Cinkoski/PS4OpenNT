@@ -6554,6 +6554,9 @@ XHCI_ServiceEventRing(
             XHCI_WriteEventRingDequeue(Extension, FALSE);
     }
 
+    if (Processed > Extension->EventRingMaxDrain)
+        Extension->EventRingMaxDrain = Processed;
+
     /* Batch root-hub notifications so USBPORT only sees a single
      * invalidate call per DPC, even if several PORT_STATUS_CHANGE
      * events were serviced. Respect the miniport's RootHub IRQ
@@ -6926,11 +6929,12 @@ XHCI_LogCommandTimeoutRegisters(
     DPRINT1("usbxhci: TMO cmd idx=%lu ctrl=%08lx enq=%lu cyc=%lu\n",
             Index, Command ? Command->Control : 0,
             Extension->CommandRingEnqueueIndex, Extension->CommandRingCycleState);
-    DPRINT1("usbxhci: TMO evt deq=%lu cyc=%lu ctrl=%08lx status=%08lx ERDP=%08lx IMAN=%08lx claimed=%ld\n",
+    DPRINT1("usbxhci: TMO evt deq=%lu cyc=%lu ctrl=%08lx status=%08lx ERDP=%08lx IMAN=%08lx claimed=%ld maxdrain=%lu\n",
             Extension->EventRingDequeueIndex, Extension->EventRingCycleState,
             Event->Control, Event->Status,
             XHCI_READ_REGISTER_ULONG(&Interrupter->ErdpLow),
-            XHCI_READ_REGISTER_ULONG(&Interrupter->Iman), Extension->EventClaimTicket);
+            XHCI_READ_REGISTER_ULONG(&Interrupter->Iman), Extension->EventClaimTicket,
+            Extension->EventRingMaxDrain);
 }
 
 static
