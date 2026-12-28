@@ -5419,6 +5419,8 @@ Ps4WddmEmitZpassSnapshot(
 
 #include "ps4_gfx7_tess_tri_packets.h"
 #include "ps4_gfx7_tess_tri_backing.h"
+/* The probes build whole WDDM draws behind the descriptor tables of their slot. */
+C_ASSERT(PS4_TESS_TRI_IB_BYTES >= PS4_WDDM_3D_SLOT_IB_OFF + 4096UL);
 #include "ps4_gfx7_advanced_probe_packets.h"
 
 C_ASSERT(PS4_PROBE_ES_RING_DESC_OFFSET + 4 * sizeof(ULONG) <= PS4_3D_VS_TBL_SIZE);
