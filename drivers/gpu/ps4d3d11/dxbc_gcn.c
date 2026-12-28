@@ -2325,14 +2325,14 @@ Ps4GcnTessMapCik(uint32_t Domain, uint32_t Partitioning,
         Domain < 1u || Domain > 3u || Partitioning < 1u || Partitioning > 4u ||
         OutputTopology < 1u || OutputTopology > 4u)
         return -1;
+    /* Every domain can produce points. Lines need isolines, triangles the others. */
     if ((Domain == 1u && OutputTopology > 2u) ||
-        (Domain != 1u && OutputTopology < 3u))
+        (Domain != 1u && OutputTopology == 2u))
         return -1;
+    /* All three CIK fields count from zero in the order of the D3D11 tokens. */
     *CikDomain = Domain - 1u;
     *CikPartitioning = Partitioning - 1u;
-    *CikTopology = OutputTopology == 1u ? 1u :
-                   OutputTopology == 2u ? 0u :
-                   OutputTopology == 3u ? 2u : 3u;
+    *CikTopology = OutputTopology - 1u;
     return 0;
 }
 

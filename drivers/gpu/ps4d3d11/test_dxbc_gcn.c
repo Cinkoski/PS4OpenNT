@@ -4789,7 +4789,7 @@ run_tessellation_metadata(void)
         !Ps4GcnTessStagesMatch(&hs, &ds) ||
         Ps4GcnTessMapCik(hs.TessDomain, hs.TessPartitioning,
                          hs.TessOutputPrimitive, &domain, &partition, &topology) ||
-        domain != 0u || partition != 0u || topology != 0u)
+        domain != 0u || partition != 0u || topology != 1u)
         return -1;
     if (Ps4GcnReadAdvancedStageInfo(quad_hs_shex,
             sizeof(quad_hs_shex) / sizeof(quad_hs_shex[0]), &hs) ||
@@ -4803,7 +4803,10 @@ run_tessellation_metadata(void)
         return -1;
     if (Ps4GcnTessMapCik(3u, 4u, 4u, &domain, &partition, &topology) != 0 ||
         domain != 2u || partition != 3u || topology != 3u ||
-        Ps4GcnTessMapCik(1u, 1u, 3u, &domain, &partition, &topology) == 0)
+        Ps4GcnTessMapCik(2u, 3u, 1u, &domain, &partition, &topology) != 0 ||
+        domain != 1u || partition != 2u || topology != 0u ||
+        Ps4GcnTessMapCik(1u, 1u, 3u, &domain, &partition, &topology) == 0 ||
+        Ps4GcnTessMapCik(2u, 1u, 2u, &domain, &partition, &topology) == 0)
         return -1;
     return 0;
 }
