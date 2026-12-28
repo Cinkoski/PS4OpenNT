@@ -1647,26 +1647,64 @@ Ps4GpuReadDriverDword(
     return Status;
 }
 
-static VOID
-Ps4GpuConfigureLogging(VOID)
+static NTSTATUS
+Ps4GpuReadParameterDword(
+    _In_ PCWSTR ValueName,
+    _Inout_ ULONG *Value)
 {
     UNICODE_STRING Path = RTL_CONSTANT_STRING(
         L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\ps4gpu\\Parameters");
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"VerboseLogging");
+    UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Attributes;
     HANDLE Key;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    RtlInitUnicodeString(&Name, ValueName);
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        Status = Ps4GpuReadRegistryDword(Key, &Name, Value);
+        ZwClose(Key);
+    }
+    return Status;
+}
+
+/* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
+ * the audio clock correction off. */
+static VOID
+Ps4GpuConfigureAudioSpread(
+    _Inout_ PPS4_DCE8_STATE Dce8)
+{
+    ULONG Ppm = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = Ps4GpuReadParameterDword(L"AudioSpreadPpm", &Ppm);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        return;
+    if (!NT_SUCCESS(Status) || Ppm > PS4_DCE8_MAX_AUDIO_SPREAD_PPM)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: AudioSpreadPpm must be a REG_DWORD 0-%lu (status=0x%08lx, value=%lu)\n",
+                  PS4_DCE8_MAX_AUDIO_SPREAD_PPM, (ULONG)Status, Ppm);
+        return;
+    }
+    Dce8->AudioSpreadPpm = Ppm;
+    Dce8->AudioSpreadOverride = TRUE;
+}
+
+static VOID
+Ps4GpuConfigureLogging(VOID)
+{
     ULONG Verbose = 0;
     NTSTATUS Status;
 
     PAGED_CODE();
 
-    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes);
-    if (NT_SUCCESS(Status))
-    {
-        Status = Ps4GpuReadRegistryDword(Key, &Name, &Verbose);
-        ZwClose(Key);
-    }
+    Status = Ps4GpuReadParameterDword(L"VerboseLogging", &Verbose);
 
     Ps4GpuLogSetVerbose(NT_SUCCESS(Status) && Verbose == 1);
     if ((!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND &&
@@ -2583,6 +2621,7 @@ SoftGpuPlatformQueryStart(
         Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4Dce8Init failed (0x%08lx)\n", Status);
         goto Fail;
     }
+    Ps4GpuConfigureAudioSpread(&Context->Dce8);
 
     Status = Ps4GpuPartitionVram(Context);
     if (!NT_SUCCESS(Status))
