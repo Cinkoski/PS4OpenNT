@@ -9293,7 +9293,8 @@ Ps4SelectSoCommandVersion(
 /* Stream output without rasterization; bound targets and occlusion queries see nothing. */
 static HRESULT
 Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCount,
-               UINT Start, INT BaseVertex, UINT StartInstance)
+               UINT Start, INT BaseVertex, UINT StartInstance,
+               PS4_D3D11_RESOURCE *IndirectBuf, UINT IndirectOffset)
 {
     PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS] = {0};
     PS4_D3D11_ELEMENT_LAYOUT Remapped;
@@ -9316,15 +9317,17 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return E_NOTIMPL;
     Geometry = So->IsSoGeometry;
     Slots = Ps4SoActiveSlots(Dev, So);
-    if (!Slots || !Count || !InstanceCount)
+    if (!Slots || (!IndirectBuf && (!Count || !InstanceCount)))
         return S_OK;
+    if (IndirectBuf && !Dev->HasPrivateGsSo)
+        return E_NOTIMPL;
     for (i = 1; i < PS4_GCN_SO_SLOTS; ++i)
         if (So->SoStrideBytes[i])
             Multi = TRUE;
     Hr = Ps4SelectSoCommandVersion(
         Dev, So, Multi,
         Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST &&
-            !Indexed && InstanceCount == 1U && !StartInstance,
+            !IndirectBuf && !Indexed && InstanceCount == 1U && !StartInstance,
         &LayoutVersion, &Full);
     if (FAILED(Hr))
         return Hr;
@@ -9364,7 +9367,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return Hr;
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + Active * 2 + (Geometry ? 3 : 0) +
                  (GsDescriptors ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
-                 (Indexed ? 1 : 0);
+                 (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), PatchCount, PatchCount))
         return E_FAIL;
 
@@ -9385,8 +9388,16 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         if (Dev->IndexFormat == DXGI_FORMAT_R32_UINT)
             Cmd->DrawFlags |= PS4_3D_DRAW_INDEX_32BIT;
     }
-    if (Var->UsesInstanceId || StartInstance || InstanceCount > 1U)
+    if (Var->UsesInstanceId || StartInstance || InstanceCount > 1U || IndirectBuf)
         Cmd->DrawFlags |= PS4_3D_DRAW_VS_INSTANCED;
+    if (IndirectBuf)
+    {
+        Cmd->DrawFlags |= PS4_3D_DRAW_INDIRECT;
+        Cmd->IndirectBufferByteSize = Indexed ? 20UL : 16UL;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress),
+                        IndirectBuf->hAllocation, IndirectOffset, FALSE);
+        Ps4MarkResourceQueued(Dev, IndirectBuf);
+    }
     Cmd->ViewportMaxDepth = 1.0f;
     Cmd->Vs.CodeSizeBytes = Var->CodeSizeBytes;
     Cmd->Vs.PgmRsrc1 = Var->PgmRsrc1;
@@ -9678,6 +9689,17 @@ Ps4EmitDraw(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
+    if (IsIndirect)
+    {
+        UINT ReqBytes = Indexed ? 20U : 16U;
+        if (IndirectBuf->hAllocation == 0 ||
+            (IndirectOffset & 3U) != 0U ||
+            IndirectOffset >= IndirectBuf->TotalAllocBytes ||
+            IndirectOffset + ReqBytes > IndirectBuf->ByteSize)
+        {
+            return;
+        }
+    }
     if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
     {
         if (!RasterizedSo)
@@ -9687,11 +9709,9 @@ Ps4EmitDraw(
                 AnyTarget |= Dev->SoTargets[i] != NULL;
             if (!AnyTarget)
                 return;
-            if (!IsIndirect)
-                Hr = Ps4QueueSoDraw(Dev, Indexed, VertexOrIndexCount, InstanceCount,
-                                    StartVertexOrIndex, BaseVertexLocation, StartInstanceLocation);
-            else
-                Hr = E_NOTIMPL;
+            Hr = Ps4QueueSoDraw(Dev, Indexed, VertexOrIndexCount, InstanceCount,
+                                StartVertexOrIndex, BaseVertexLocation, StartInstanceLocation,
+                                IndirectBuf, IndirectOffset);
             Ps4SetError(Dev, Hr);
             return;
         }
@@ -9700,17 +9720,6 @@ Ps4EmitDraw(
             (!Dev->HasPrivateGsSo || (!GsSo && Dev->Gs->SoRasterizedStream != 0)))
         {
             Ps4SetError(Dev, E_NOTIMPL);
-            return;
-        }
-    }
-    if (IsIndirect)
-    {
-        UINT ReqBytes = Indexed ? 20U : 16U;
-        if (IndirectBuf->hAllocation == 0 ||
-            (IndirectOffset & 3U) != 0U ||
-            IndirectOffset >= IndirectBuf->TotalAllocBytes ||
-            IndirectOffset + ReqBytes > IndirectBuf->ByteSize)
-        {
             return;
         }
     }
@@ -10057,7 +10066,7 @@ Ps4EmitDraw(
             return;
         }
     }
-    if (GsSo && (IsIndirect || Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
+    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
                  TakeOcclusion || TakePipelineStats || Dev->PredicationQuery))
     {
         Ps4SetError(Dev, E_NOTIMPL);
