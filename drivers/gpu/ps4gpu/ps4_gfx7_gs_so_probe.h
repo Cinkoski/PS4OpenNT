@@ -13,6 +13,7 @@
 #define PS4_GS_SO_PROBE_CURSORS       (4UL * PS4_GS_SO_PROBE_REGION_DWORDS)
 #define PS4_GS_SO_PROBE_DWORDS        (PS4_GS_SO_PROBE_CURSORS + 4UL)
 #define PS4_GS_SO_PROBE_ARGS          PS4_GS_SO_PROBE_DWORDS /* Indirect draw arguments. */
+#define PS4_GS_SO_PROBE_STATS         (PS4_GS_SO_PROBE_ARGS + 4UL) /* PS4_3D_SO_STATS_RESULT. */
 #define PS4_GS_SO_PROBE_GUARD         0xA5A5A5A5UL
 #define PS4_GS_SO_PROBE_POINTS        6UL
 #define PS4_GS_SO_PROBE_NO_RASTER     0xFFFFFFFFUL
@@ -98,6 +99,25 @@ Ps4GsSoProbeCursor(const PS4_GS_SO_PROBE_CASE *Case, ULONG Buffer)
     if (!((Case->Buffers >> Buffer) & 1U))
         return PS4_GS_SO_PROBE_GUARD;
     return (Case->StartDwords[Buffer] + Case->Written[Buffer] * Ps4GsSoProbeStride[Buffer]) * sizeof(ULONG);
+}
+
+/* Points that a case writes to a stream and would write without a size limit.
+ * FALSE for a stream without buffers, which has no sample. */
+static __inline BOOLEAN
+Ps4GsSoProbeStatistics(ULONG Index, ULONG Stream, ULONGLONG *Written, ULONGLONG *Needed)
+{
+    const PS4_GS_SO_PROBE_CASE *Case = &Ps4GsSoProbeCases[Index];
+    ULONG i;
+
+    for (i = 0UL; i < 4UL; ++i)
+    {
+        if (!((Case->Buffers >> i) & 1U) || Ps4GsSoProbeStream[i] != Stream)
+            continue;
+        *Written = Case->Written[i] - (Case->Append ? Case[-1].Written[i] : 0U);
+        *Needed = Stream == 1UL ? PS4_GS_SO_PROBE_POINTS / 2UL * 3UL : PS4_GS_SO_PROBE_POINTS;
+        return TRUE;
+    }
+    return FALSE;
 }
 
 /* Stream S draws in row 2S + 1 of the geometry probe target, at column 2V + emit. */
