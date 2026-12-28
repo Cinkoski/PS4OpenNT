@@ -24,12 +24,8 @@ submit_control = re.search(
     r'(?ms)^static MPSTATUS\nXHCI_SubmitControlTransfer\(.*?^\}',
     source)
 assert submit_control
-assert submit_control.group(0).count(
-    'Extension->Quirks & XHCI_QUIRK_BAIKAL') >= 3
-assert submit_control.group(0).count(
-    'Endpoint->EndpointProperties.DeviceSpeed < UsbSuperSpeed') >= 3
-assert submit_control.group(0).count(
-    'Control |= XHCI_TRB_CHAIN_BIT;') >= 5
+# Setup, Data and Status are separate TDs (xHCI 4.11.2.2): only a split Data Stage chains.
+assert submit_control.group(0).count('Control |= XHCI_TRB_CHAIN_BIT;') == 2
 assert '((Extension->Quirks & XHCI_QUIRK_NO_INTERRUPT) ||' in source
 # A ring segment may not cross a 64 KiB boundary (xHCI table 6-1).
 allocate_ring = re.search(r'(?ms)^XHCI_AllocateTransferRing\(\n[^;]*?\)\n\{.*?^\}\n', source).group(0)
