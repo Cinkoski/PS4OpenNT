@@ -136,6 +136,13 @@ runtime selection is deliberately absent. Prepare that base separately:
 and the residual patch and source inputs are unchanged. When they change, only
 the files that differ are rewritten, so the next system build stays incremental.
 
+The unmodified HAL calibrates the TSC from the southbridge HPET, which the boot
+stub (`boot/uefi/hpet.c`) describes in an ACPI table after checking its rate
+against the EMC timer. The HPET is confirmed on Baikal only, so the patch keeps
+the EMC measurement for Aeolia and Belize. Deploy this HAL together with the
+stub, or the stub first: without the table a Baikal console has no calibrated
+TSC.
+
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.

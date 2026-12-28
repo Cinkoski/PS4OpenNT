@@ -70,6 +70,15 @@ After the shutdown has started, a warmboot that cannot continue no longer halts:
 
 Shutdown waits at most 15 seconds for the GPU to drain and stops a running video decoder itself. `ps4ctl warmboot status` reports a restart that the GPU driver would refuse. The stub ends each boot with a `Timing (ms):` line; compare it between a cold and a warm entry when you measure the restart.
 
+## Timer calibration
+
+The stub must print `hpet: ACPI table published`, on a cold and on a warm entry,
+and the HAL `TSC frequency from the HPET:` with the frequency of the stub's
+`TSC:` line. After `hpet: WARNING: no HPET table published` a Baikal console
+runs LiberNT with wrong delays and clocks; do not use that boot as evidence.
+Report the `hpet:` lines of an Aeolia or Belize console: a published table there
+allows the EMC timer code to leave the HAL patch.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:

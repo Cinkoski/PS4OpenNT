@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT host-native tests
 # LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-# PURPOSE:     Verify the AMD Family 16h PS4 fallback requires a Sony bridge
+# PURPOSE:     Only PS4 bridges without a confirmed HPET use the EMC timer in the HAL
 
 import argparse
 from pathlib import Path
@@ -37,71 +37,93 @@ def extract(name):
 
 fixture = r'''
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 
-typedef uint32_t ULONG;
-typedef uint64_t ULONG64;
-typedef ULONG64 *PULONG64;
+typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONG64, *PULONG64;
 typedef uint8_t BOOLEAN;
-typedef int32_t INT;
+typedef void *PVOID;
+typedef union { int64_t QuadPart; } PHYSICAL_ADDRESS;
+typedef struct { int CacheDisable, WriteThrough; } HARDWARE_PTE, *PHARDWARE_PTE;
 
 #define VOID void
-#define OUT
 #define TRUE 1
 #define FALSE 0
 #define _In_
 #define _Out_
 
-static ULONG Ps4PciId;
+static ULONG Ps4PciId, Registers[0x1000 / 4], Mapped, Unmapped;
+static ULONG64 Tsc, ReferenceHz;
+static HARDWARE_PTE Pte0;
+static BOOLEAN MapFails;
 
-static void TestCpuid(INT result[4], INT leaf)
+/* Every TSC read costs 100 cycles and advances the simulated EMC counter. */
+static ULONG64 TestRdtsc(void)
 {
-    if (leaf == 0)
-    {
-        result[1] = 0x68747541;
-        result[3] = 0x69746e65;
-        result[2] = 0x444d4163;
-    }
-    else
-    {
-        result[0] = (0x7u << 20) | (0xfu << 8);
-        result[1] = result[2] = result[3] = 0;
-    }
+    Tsc += 100;
+    if (ReferenceHz)
+        Registers[0x28 / 4] = (ULONG)(Tsc * 32768 / ReferenceHz);
+    return Tsc;
 }
 
-#define __cpuid TestCpuid
-#define PULONG ULONG *
-#define WRITE_PORT_ULONG(address, value) ((void)(address), (void)(value))
+static PVOID TestMap(PHYSICAL_ADDRESS address, ULONG pages)
+{
+    assert(address.QuadPart == 0xD0281000LL && pages == 1);
+    ++Mapped;
+    return MapFails ? NULL : Registers;
+}
+
+#define __rdtsc TestRdtsc
+#define HalpReadOrderedTsc TestRdtsc
+#define YieldProcessor() ((void)0)
+#define HalpMapPhysicalMemory64 TestMap
+#define HalpUnmapVirtualAddress(address, pages) (assert((address) == Registers), ++Unmapped)
+#define HalAddressToPte(address) ((void)(address), &Pte0)
+#define HalpFlushTLB() ((void)0)
+#define WRITE_PORT_ULONG(address, value) assert((uintptr_t)(address) == 0xCF8 && (value) == 0x8000A400)
 #define READ_PORT_ULONG(address) ((void)(address), Ps4PciId)
 
 /* IMPLEMENTATION */
 
 int main(void)
 {
-    ULONG64 frequency;
+    static const ULONG Others[] = { 0x90DB104D, 0x12341022, 0x90A11022, 0xFFFFFFFF };
+    static const ULONG Bridges[] = { 0x90A1104D, 0x90CC104D };
+    ULONG64 Frequency;
+    ULONG Index;
 
-    Ps4PciId = 0x12341022;
-    assert(!HalpReadPs4PstateFrequency(&frequency));
+    /* Baikal gets its frequency from the ACPI HPET; nothing else is a PS4. */
+    for (Index = 0; Index < 4; ++Index)
+    {
+        Ps4PciId = Others[Index];
+        assert(!HalpCalibrateTscWithPs4Emc(&Frequency));
+    }
+    assert(Mapped == 0);
 
-    Ps4PciId = 0x90A1104D;
-    assert(HalpReadPs4PstateFrequency(&frequency));
-    assert(frequency == 1600000000ULL);
+    for (Index = 0; Index < 2; ++Index)
+    {
+        Ps4PciId = Bridges[Index];
+        ReferenceHz = 1594000000ULL;
+        assert(HalpCalibrateTscWithPs4Emc(&Frequency));
+        assert(Frequency > 1593000000ULL && Frequency < 1595000000ULL);
 
-    Ps4PciId = 0x90CC104D;
-    assert(HalpReadPs4PstateFrequency(&frequency));
-    Ps4PciId = 0x90DB104D;
-    assert(HalpReadPs4PstateFrequency(&frequency));
+        ReferenceHz = 0;    /* the counter stands still */
+        assert(HalpCalibrateTscWithPs4Emc(&Frequency));
+        assert(Frequency == 1600000000ULL);
+    }
+    assert(Mapped == 4 && Unmapped == 4);
+
+    MapFails = TRUE;
+    assert(HalpCalibrateTscWithPs4Emc(&Frequency));
+    assert(Frequency == 1600000000ULL && Unmapped == 4);
     return 0;
 }
 '''
 
 implementation = "\n\n".join(
-    (
-        "static BOOLEAN HalpIsPs4Southbridge(VOID);",
-        extract("HalpReadPs4PstateFrequency"),
-        extract("HalpPs4PciRead"),
-        extract("HalpIsPs4Southbridge"),
-    )
+    re.findall(r"^#define PS4_(?:EMC|TSC)_\w+ .*$", source, re.MULTILINE)
+    + [extract("HalpReadPs4EmcTimer"), extract("HalpCalibrateTscWithPs4Emc")]
 )
 
 with tempfile.TemporaryDirectory() as directory:
@@ -115,4 +137,4 @@ with tempfile.TemporaryDirectory() as directory:
     )
     subprocess.run([str(binary_path)], check=True)
 
-print("PASS: Family 16h Jaguar fallback requires an identified PS4 bridge")
+print("PASS: the EMC timer calibrates the TSC on Aeolia and Belize only")
