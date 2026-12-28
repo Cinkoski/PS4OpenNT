@@ -108,6 +108,8 @@ typedef struct _PS4_GCN_ADVANCED_STAGE_INFO
      * that any HS phase reads, or the HS outputs that the DS reads. */
     uint8_t ControlPointMask[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t HasControlPointPhase; /* Zero: the HS copies its input control points. */
+    uint8_t ControlPointOutputMask[PS4_GCN_MAX_SIG_ENTRIES]; /* HS control-point phase. */
+    uint32_t UsesPrimitiveId; /* HS or DS reads vPrim. */
 } PS4_GCN_ADVANCED_STAGE_INFO;
 
 int Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADVANCED_STAGE_INFO *Out);
@@ -446,6 +448,44 @@ typedef struct _PS4_GCN_LS_LAYOUT
 /* Fails and leaves Out unchanged when the HS and the DS do not link. */
 int Ps4GcnPlanLsLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANCED_STAGE_INFO *Ds,
                        PS4_GCN_LS_LAYOUT *Out);
+
+/*
+ * Everything that the LS, HS and DS of one pipeline have to agree on. The
+ * programs take the patches per thread group P from a user SGPR, so the layout
+ * does not contain it. The off-chip block of a thread group holds output control
+ * point c of patch p at (p * OutputControlPoints + c) * PointBytes.
+ */
+typedef struct _PS4_GCN_TESS_LAYOUT
+{
+    PS4_GCN_LS_LAYOUT Ls;
+    uint32_t InputControlPoints, OutputControlPoints;
+    /* The HS outputs that the DS reads, with slots like those of the LS. */
+    uint8_t PointMask[PS4_GCN_MAX_SIG_ENTRIES];
+    uint8_t PointSlot[PS4_GCN_MAX_SIG_ENTRIES];
+    uint32_t PointBytes;
+    uint32_t UsesPrimitiveId; /* The HS or the DS reads it; see IA_MULTI_VGT_PARAM. */
+} PS4_GCN_TESS_LAYOUT;
+
+/* Fails and leaves Out unchanged when the HS and the DS do not link. */
+int Ps4GcnPlanTessLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANCED_STAGE_INFO *Ds,
+                         PS4_GCN_TESS_LAYOUT *Out);
+
+/*
+ * Hull shader. User SGPRs:
+ *   s[0:1]   address of a table with the PS table layout, including SRV0
+ *   s[2:5]   CB0 V#
+ *   s[6:9]   off-chip ring, a raw V# without stride
+ *   s[10:13] tess factor ring, a raw V# without stride
+ *   s14      patches per thread group
+ *   s15      not used
+ * The hardware adds s16 = off-chip byte offset (OC_LDS_EN, in PgmRsrc2) and
+ * s17 = tess factor byte offset; v0 = patch primitive ID, v1 = IDs.
+ *
+ * Only the control-point phase, or the copy that replaces it, is supported yet:
+ * a shader with fork or join phases is rejected, and no tess factors are written.
+ */
+int Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LAYOUT *Layout,
+                        PS4_GCN_PROGRAM *Hs);
 
 /*
  * VS as LS: same user SGPRs as VS; v0 = vertex ID, v1 = index of the vertex in
