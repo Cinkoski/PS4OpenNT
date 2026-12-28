@@ -65,7 +65,8 @@ typedef struct
 {
     BOOLEAN ExperimentalSrvExtEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
-    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, DrawAutoProbePassed;
+    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
+    BOOLEAN DrawAutoProbePassed;
     BOOLEAN DrawPredicateProbePassed, DispatchPredicateProbePassed, ResourcePredicateProbePassed;
     BOOLEAN LinearCopyPredicateProbePassed, RectCopyPredicateProbePassed;
 } PS4_GFX3D_STATE;
@@ -132,7 +133,7 @@ static NTSTATUS SoftGpuResolveRenderPlacement(PSOFTGPU_DEVICE Device, const DXGK
 enum { Words = 8192, AllocationSize = 65536 };
 static ULONGLONG User[Words], Dma[Words];
 static D3DDDI_PATCHLOCATIONLIST Patches[600], PatchesOut[600];
-static UINT CommandBytes, PatchCount;
+static UINT CommandBytes, PatchCount, WriteOperation;
 static PS4GPU_CONTEXT Context;
 static SOFTGPU_DEVICE Device = {SOFTGPU_DEVICE_MAGIC, &Context, 1U << 24};
 static SOFTGPU_KMD_DEVICE KmdDevice = {SOFTGPU_KMD_DEVICE_MAGIC, &Device};
@@ -184,7 +185,7 @@ static PS4_3D_SRV_BINDING *AddSection(PS4_WDDM_3D_CMD *cmd, ULONG stage, ULONG f
 static NTSTATUS Render(void)
 {
     SOFTGPU_OPENALLOC open = {SOFTGPU_OPENALLOC_MAGIC, &KmdDevice, 0, AllocationSize};
-    DXGK_ALLOCATIONLIST allocation = {&open, 0, 0x100000};
+    DXGK_ALLOCATIONLIST allocation = {&open, WriteOperation, 0x100000};
     DXGKARG_RENDER render = {
         .pCommand = User, .CommandLength = CommandBytes, .pDmaBuffer = Dma, .DmaSize = sizeof(Dma),
         .pAllocationList = &allocation, .AllocationListSize = 1,
@@ -198,6 +199,42 @@ static NTSTATUS Render(void)
         CHECK(render.pDmaBuffer == (PUCHAR)Dma + CommandBytes &&
               render.pPatchLocationListOut == PatchesOut + PatchCount);
     return status;
+}
+
+/* A stream-output draw takes a statistics result only after its probe. */
+static void TestSoStats(void)
+{
+    PS4_WDDM_3D_CMD *cmd;
+    const UINT end = AllocationSize - (UINT)sizeof(PS4_3D_SO_STATS_RESULT);
+
+    CommandBytes = PatchCount = 0;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    CommandBytes = cmd->Size;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_GS_SO;
+    cmd->DrawFlags = PS4_3D_DRAW_SO_STATS;
+    cmd->Topology = PS4_3D_TOPO_POINTLIST;
+    cmd->VertexOrIndexCount = cmd->InstanceCount = 1;
+    cmd->Vs.CodeSizeBytes = 256;
+    cmd->Vs.PgmRsrc2 = 0x1f20;
+    cmd->GsSo.RasterizedStream = 0xFFFFFFFFU;
+    cmd->GsSo.Targets[0].Enabled = 1;
+    cmd->GsSo.Targets[0].BufferBytes = 256;
+    cmd->GsSo.Targets[0].StrideBytes = 16;
+    AddPatch(&cmd->DstAddress, end);
+    Context.Hw.Gfx3d.CompiledVsSoProbePassed = Context.Hw.Gfx3d.MultiSlotSoProbePassed =
+        Context.Hw.Gfx3d.GsSoProbePassed = TRUE;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.SoStatsProbePassed = TRUE;
+    CHECK(Render() == STATUS_INVALID_PARAMETER); /* The GPU writes the result. */
+    WriteOperation = 1;
+    CHECK(Render() == STATUS_SUCCESS && ((PS4_WDDM_3D_CMD *)Dma)->DstAddress == 0x100000 + end);
+    Patches[0].AllocationOffset = end + 8;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = 4;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = 0;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION; /* Other draws have no such result. */
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
 }
 
 int main(void)
@@ -288,6 +325,7 @@ int main(void)
     cmd->Op = PS4_3D_OP_DRAW;
     copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
+    TestSoStats();
     puts("PASS: P43D records with SRV sections are captured, zeroed, patched and span-checked");
     return 0;
 }
