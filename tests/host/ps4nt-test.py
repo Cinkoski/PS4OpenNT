@@ -16,6 +16,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -299,6 +300,60 @@ class DiskTest(unittest.TestCase):
             args.run(args, ps4nt.Runner(True))
         write.assert_not_called()
 
+    def test_zip_must_hold_one_intact_image(self):
+        size = (ps4nt.NTFS_START + 2048) * 512
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "LiberNT-ps4.ZIP"
+
+            def pack(*names, content=mbr(2048) + bytes(size - 512)):
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+                    out.writestr("readme.txt", "x")
+                    for name in names:
+                        out.writestr(name, content)
+
+            pack("../../LiberNT-ps4.img")
+            self.assertEqual(ps4nt.image_size(archive), size)
+            with contextlib.redirect_stdout(io.StringIO()):
+                with ps4nt.unpacked_image(archive, True) as image:
+                    self.assertEqual((image, list(root.iterdir())), (archive, [archive]))
+                with ps4nt.unpacked_image(archive, False) as image:
+                    self.assertEqual(image.parent.parent, root)
+                    self.assertEqual(ps4nt.image_size(image), size)
+                self.assertEqual(list(root.iterdir()), [archive])
+                with mock.patch.object(ps4nt.shutil, "disk_usage",
+                                       return_value=types.SimpleNamespace(free=size)), \
+                        self.assertRaisesRegex(ps4nt.Error, "GB free"):
+                    with ps4nt.unpacked_image(archive, False):
+                        pass
+                # Damage the stored CRC in the central directory.
+                data = archive.read_bytes()
+                entry = data.rindex(b"PK\1\2") + 16
+                archive.write_bytes(data[:entry] + b"\0\0\0\0" + data[entry + 4:])
+                for check_only in (True, False):
+                    with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                        with ps4nt.unpacked_image(archive, check_only):
+                            self.fail("a damaged image was accepted")
+                self.assertEqual(list(root.iterdir()), [archive])
+            for names in ((), ("a.img", "b.img")):
+                pack(*names, content=b"")
+                with self.assertRaisesRegex(ps4nt.Error, "exactly one"):
+                    ps4nt.image_size(archive)
+            pack("LiberNT.img", content=bytes(1024))
+            with self.assertRaisesRegex(ps4nt.Error, "no MBR"):
+                ps4nt.image_size(archive)
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_LZMA) as out:
+                out.writestr("LiberNT.img", mbr(2048))
+            data = bytearray(archive.read_bytes())
+            # The LZMA filter properties follow the local header, the name and 4 bytes.
+            data[30 + len("LiberNT.img") + 4] = 0xFF
+            archive.write_bytes(data)
+            with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                ps4nt.image_size(archive)
+            archive.write_bytes(b"not a ZIP")
+            with self.assertRaisesRegex(ps4nt.Error, "damaged"):
+                ps4nt.image_size(archive)
+
     def test_write_grows_the_partition_and_keeps_the_signature(self):
         with tempfile.TemporaryDirectory() as directory:
             image, target = Path(directory) / "image", Path(directory) / "disk"
@@ -328,6 +383,104 @@ class DiskTest(unittest.TestCase):
             self.assertEqual(grown, 2048 + 32 * 2048)
             huge = struct.unpack_from("<I", ps4nt.expanded_mbr(mbr(1), 8 * 10**12), 474)[0]
             self.assertLess(ps4nt.NTFS_START + huge, 2**32)
+
+
+# WindowsTest replaces this for its fake disks.
+REAL_VOLUME_EXTENTS = ps4nt.volume_extents
+
+
+class WindowsTest(unittest.TestCase):
+    """The decisions made on Windows; ps4nt-windows-test.py covers the actual writing."""
+
+    def setUp(self):
+        base = {"UniqueId": "U", "LogicalSectorSize": 512, "Signature": None, "IsBoot": False,
+                "IsSystem": False, "IsOffline": False, "IsReadOnly": False}
+        self.system = {**base, "Number": 0, "FriendlyName": "SSD", "SerialNumber": "A",
+                       "Size": 10**12, "Bus": "NVMe", "IsBoot": True, "IsSystem": True}
+        self.stick = {**base, "Number": 2, "FriendlyName": "Stick", "SerialNumber": " S1 ",
+                      "Size": 32 * 10**9, "Bus": "USB", "Signature": 1}
+        self.volumes = {"C": [(0, 2**20, 2**30)], "E": [(2, 2**20, 2**30)]}
+        self.pagefiles = ["C:\\pagefile.sys"]
+        for name, value in (("WINDOWS", True), ("windows_query", self.query),
+                            ("volume_extents", lambda path: self.volumes[path[11]])):
+            patch = mock.patch.object(ps4nt, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def query(self):
+        return {"disks": [self.system, self.stick], "pagefiles": self.pagefiles, "volumes": [
+            {"DeviceID": f"\\\\?\\Volume{{{letter}}}\\", "Name": f"{letter}:\\", "Label": None,
+             "FileSystem": "NTFS"} for letter in self.volumes]}
+
+    def test_accepts_a_usb_disk_by_number_or_path(self):
+        for value in ("2", r"\\.\PhysicalDrive2", r"\\.\physicaldrive2" + "\\"):
+            device, found = ps4nt.identify(Path(value), False)
+            self.assertEqual(device, r"\\.\PhysicalDrive2")
+            self.assertEqual((found["serial"], found["tran"]), ("S1", "usb"))
+            self.assertEqual(ps4nt.mounts(found), ["E:\\"])
+        for value, message in (("3", "no such disk"), ("E:", "not a disk"), ("/dev/sdb", "not a")):
+            with self.assertRaisesRegex(ps4nt.Error, message):
+                ps4nt.identify(Path(value), False)
+
+    def refused(self, message, number="2"):
+        with self.assertRaisesRegex(ps4nt.Error, message):
+            ps4nt.identify(Path(number), True)
+
+    def test_refuses_unsafe_disks(self):
+        self.refused("running Windows", "0")
+        self.pagefiles.append("e:\\pagefile.sys")
+        self.refused("holds e:")
+        self.pagefiles.pop()
+        self.volumes["E"].append((3, 0, 2**30))
+        self.refused("spans several disks")
+        self.volumes["E"].pop()
+        for key, value, message in (("IsOffline", True, "offline"),
+                                    ("IsReadOnly", True, "read-only"),
+                                    ("LogicalSectorSize", 4096, "512-byte")):
+            with mock.patch.dict(self.stick, {key: value}):
+                self.refused(message)
+        with mock.patch.dict(self.system, {"Signature": 0x4C4E5455}):
+            self.refused("PhysicalDrive0 is another LiberNT disk")
+        self.stick["Signature"] = 0x4C4E5455
+        ps4nt.identify(Path("2"), False)
+        self.stick["Bus"] = "SATA"
+        with self.assertRaisesRegex(ps4nt.Error, "not a USB disk"):
+            ps4nt.identify(Path("2"), False)
+
+    def test_disk_swapped_at_the_prompt_is_not_written(self):
+        args = types.SimpleNamespace(allow_internal=False, dry_run=False, yes=False,
+                                     no_expand=False)
+        _, identity = ps4nt.identify(Path("2"), False)
+
+        def swap(*_):
+            self.stick["SerialNumber"] = "S2"
+
+        with mock.patch.object(ps4nt, "check_image"), \
+                mock.patch.object(ps4nt, "confirm", swap), \
+                mock.patch.object(ps4nt, "write_windows_disk") as write, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ps4nt.Error, "different disk"):
+            ps4nt.deploy_image(Path("image"), Path("2"), identity, args)
+        write.assert_not_called()
+
+    def test_only_a_volume_without_a_disk_is_skipped(self):
+        def failing(winerror):
+            error = OSError("query failed")
+            error.winerror = winerror
+            return mock.patch.object(ps4nt, "windows_ioctl", side_effect=error)
+
+        with mock.patch.object(ps4nt, "windows_handle", return_value=contextlib.nullcontext()):
+            for winerror in (1, 21, 1112):
+                with failing(winerror):
+                    self.assertEqual(REAL_VOLUME_EXTENTS("volume"), [])
+            for winerror in (5, 234, 1117):
+                with failing(winerror), self.assertRaisesRegex(ps4nt.Error, "which disk"):
+                    REAL_VOLUME_EXTENTS("volume")
+
+    def test_other_commands_need_linux(self):
+        for command in (["build-drivers", "all"], ["deploy-system", "all", "--disk", "2"]):
+            with self.assertRaisesRegex(ps4nt.Error, "use Linux"):
+                ps4nt.main(command)
 
 
 if __name__ == "__main__":

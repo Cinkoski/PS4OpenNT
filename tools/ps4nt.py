@@ -8,6 +8,7 @@
   restore-drivers  undo a deploy-drivers run from its backup
   deploy-system    write a complete LiberNT IMG to a whole disk (/dev/sdX)
 
+On Windows only deploy-system with --image works; the rest needs Linux.
 See docs/build-and-deploy.md.
 """
 
@@ -15,12 +16,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import datetime
-import fcntl
 import hashlib
 import json
+import lzma
+import mmap
 import os
-import pwd
+import re
 import shlex
 import shutil
 import stat
@@ -29,7 +32,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
+
+WINDOWS = os.name == "nt"
+if not WINDOWS:
+    import fcntl
+    import pwd
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -396,7 +406,9 @@ def device_path(value: Path) -> Path:
 def check_disk(disk: dict, allow_internal: bool) -> None:
     """Refuse a disk this machine runs from, and by default every non-USB disk."""
     name = disk["path"]
-    for point in mounts(disk):
+    require(not disk.get("blocked"), f"{name} {disk.get('blocked')}; refusing")
+    # Windows gives every volume a drive letter, so there a mount says nothing about its use.
+    for point in [] if WINDOWS else mounts(disk):
         require(any(point == root or point.startswith(root + "/") for root in MEDIA_ROOTS),
                 f"{name} is in use by this system ({point}); refusing")
     require(all(item["type"] == "part" for item in descendants(disk)),
@@ -410,6 +422,205 @@ def disk_summary(disk: dict) -> str:
     return (f"{disk['path']}: {(disk.get('model') or 'unknown model').strip()}, "
             f"serial {disk.get('serial') or 'unknown'}, {disk['size'] / 1e9:.1f} GB, "
             f"transport {disk.get('tran') or 'unknown'}")
+
+
+# --------------------------------------------------------- Windows disks ----
+
+
+WINDOWS_QUERY = """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+@{
+  disks = @(Get-Disk | Select-Object Number, FriendlyName, SerialNumber, UniqueId, Size,
+    LogicalSectorSize, Signature, IsBoot, IsSystem, IsOffline, IsReadOnly,
+    @{ Name = 'Bus'; Expression = { [string]$_.BusType } })
+  volumes = @(Get-CimInstance Win32_Volume | Select-Object DeviceID, Name, Label, FileSystem)
+  pagefiles = @(Get-CimInstance Win32_PageFileUsage | ForEach-Object { $_.Name })
+} | ConvertTo-Json -Depth 4 -Compress
+"""
+GENERIC_READ, GENERIC_WRITE = 0x80000000, 0x40000000
+FSCTL_LOCK_VOLUME = 0x90018
+FSCTL_DISMOUNT_VOLUME = 0x90020
+FSCTL_EXTEND_VOLUME = 0x900F0
+IOCTL_DISK_UPDATE_PROPERTIES = 0x70140
+IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x560000
+# ERROR_INVALID_FUNCTION, ERROR_NOT_READY and ERROR_NO_MEDIA_IN_DRIVE: an optical
+# drive, a RAM disk or an empty card reader.
+NO_DISK_ERRORS = {1, 21, 1112}
+
+
+def windows_query() -> dict:
+    # PowerShell 7 leaves a module path behind that breaks Windows PowerShell's own modules.
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    shell = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe")
+    result = subprocess.run(
+        [str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    require(result.returncode == 0, "PowerShell could not list the disks")
+    return json.loads(result.stdout)
+
+
+@contextlib.contextmanager
+def windows_handle(path: str, access: int):
+    """Open a disk or volume device. Access 0 allows queries without Administrator."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                     ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                     ctypes.c_void_p]
+    # FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING; a volume path must not end in "\\".
+    handle = kernel32.CreateFileW(path.rstrip("\\"), access, 3, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield handle
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def windows_ioctl(handle: int, code: int, data: bytes = b"", size: int = 0) -> bytes:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.DeviceIoControl.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    result, returned = ctypes.create_string_buffer(size or 1), ctypes.c_uint32()
+    if not kernel32.DeviceIoControl(handle, code, data or None, len(data),
+                                    result if size else None, size,
+                                    ctypes.byref(returned), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return result.raw[:returned.value]
+
+
+def volume_extents(volume: str) -> list[tuple[int, int, int]]:
+    """Return (disk number, start, length) for each part of a volume."""
+    try:
+        with windows_handle(volume, 0) as handle:
+            data = windows_ioctl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, size=8 + 24 * 128)
+    except OSError as error:
+        # Skipping a disk volume would also skip its pagefile check and its lock.
+        if getattr(error, "winerror", None) in NO_DISK_ERRORS:
+            return []
+        raise Error(f"cannot tell which disk holds {volume}: {error}") from error
+    return [struct.unpack_from("<I4xqq", data, 8 + 24 * index)
+            for index in range(struct.unpack_from("<I", data)[0])]
+
+
+def windows_disks() -> list[dict]:
+    """Describe the disks in the form lsblk() returns."""
+    data = windows_query()
+    volumes = [{"path": item["DeviceID"], "type": "part", "fstype": item["FileSystem"],
+                "label": item["Label"], "extents": volume_extents(item["DeviceID"]),
+                "mountpoints": [] if item["Name"] == item["DeviceID"] else [item["Name"]]}
+               for item in data["volumes"]]
+    disks = []
+    for item in data["disks"]:
+        number = item["Number"]
+        own = [volume for volume in volumes
+               if number in {extent[0] for extent in volume["extents"]}]
+        paged = [name for name in data["pagefiles"] for volume in own
+                 for point in volume["mountpoints"] if name.lower().startswith(point.lower())]
+        blocked = ("holds the running Windows" if item["IsBoot"] or item["IsSystem"]
+                   else f"holds {paged[0]}" if paged
+                   else "holds a volume that spans several disks"
+                   if any(len({extent[0] for extent in volume["extents"]}) > 1 for volume in own)
+                   else "is offline; bring it online in Disk Management first"
+                   if item["IsOffline"] else None)
+        disks.append({
+            "path": rf"\\.\PhysicalDrive{number}", "number": number, "type": "disk",
+            "tran": item["Bus"].lower(), "size": item["Size"], "ro": item["IsReadOnly"],
+            "model": item["FriendlyName"], "serial": (item["SerialNumber"] or "").strip() or None,
+            "log-sec": item["LogicalSectorSize"], "maj:min": item["UniqueId"],
+            "signature": item["Signature"], "blocked": blocked, "children": own})
+    return disks
+
+
+def windows_disk(value: Path) -> dict:
+    match = re.fullmatch(r"(?:[\\/]{2}[.?][\\/]PhysicalDrive)?(\d+)[\\/]?", str(value), re.I)
+    require(match, f"not a disk: {value}; use its number from Get-Disk or \\\\.\\PhysicalDriveN")
+    number = int(match[1])
+    disks = windows_disks()
+    found = [disk for disk in disks if disk["number"] == number]
+    require(found, f"no such disk: {value}")
+    # Windows resolves a collision by rewriting one signature, which the BCD then misses.
+    for other in disks:
+        require(other["number"] == number
+                or other["signature"] != int.from_bytes(MBR_SIGNATURE, "little"),
+                f"{other['path']} is another LiberNT disk with the same disk signature; "
+                "disconnect it first")
+    return found[0]
+
+
+def windows_volume_of(path: Path) -> str:
+    """Return the volume GUID path that holds a file, or "" for a network share."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    point, name = ctypes.create_unicode_buffer(32768), ctypes.create_unicode_buffer(64)
+    if not kernel32.GetVolumePathNameW(str(path), point, len(point)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    kernel32.GetVolumeNameForVolumeMountPointW(point, name, len(name))
+    return name.value
+
+
+@contextlib.contextmanager
+def locked_volumes(disk: dict):
+    """Keep Windows off the disk. Works for removable disks too, which cannot go offline."""
+    with contextlib.ExitStack() as handles:
+        for volume in disk["children"]:
+            name = (volume["mountpoints"] or [volume["path"]])[0]
+            handle = handles.enter_context(
+                windows_handle(volume["path"], GENERIC_READ | GENERIC_WRITE))
+            for attempt in range(20):
+                try:
+                    windows_ioctl(handle, FSCTL_LOCK_VOLUME)
+                    break
+                except PermissionError as error:
+                    require(attempt < 19, f"{name} is in use ({error.strerror}); close the "
+                            "programs and windows that use it. Nothing was written")
+                    time.sleep(0.5)
+            windows_ioctl(handle, FSCTL_DISMOUNT_VOLUME)
+        yield
+
+
+def refresh_windows_disk(device: str) -> None:
+    with windows_handle(device, GENERIC_READ | GENERIC_WRITE) as handle:
+        windows_ioctl(handle, IOCTL_DISK_UPDATE_PROPERTIES)
+
+
+def grow_windows_ntfs(number: int, sectors: int) -> None:
+    """Grow the filesystem to the size its partition already has."""
+    wanted = [(number, NTFS_START * SECTOR, sectors * SECTOR)]
+    for _ in range(30):
+        found = [item["DeviceID"] for item in windows_query()["volumes"]
+                 if item["FileSystem"] == "NTFS" and volume_extents(item["DeviceID"]) == wanted]
+        if found:
+            break
+        time.sleep(1)
+    require(found, "the image was written and verified, but Windows does not show its NTFS "
+            "partition, so it was not grown; retry, or pass --no-expand")
+    with windows_handle(found[0], GENERIC_READ | GENERIC_WRITE) as handle:
+        windows_ioctl(handle, FSCTL_EXTEND_VOLUME, struct.pack("<q", sectors))
+
+
+def write_windows_disk(image: Path, disk: dict, expand: bool) -> None:
+    device = disk["path"]
+    with locked_volumes(disk):
+        # Drop the old partitions before their volumes are unlocked, also after a failure.
+        try:
+            sector = write_image(image, device, disk["size"], expand)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                refresh_windows_disk(device)
+            raise
+        refresh_windows_disk(device)
+    if expand:
+        grow_windows_ntfs(disk["number"],
+                          struct.unpack_from("<I", sector, MBR_NTFS_ENTRY + 12)[0])
+    # Raw disks need aligned memory, hence mmap.
+    with open(device, "rb", buffering=0) as stream, mmap.mmap(-1, SECTOR) as current:
+        require(stream.readinto(current) == SECTOR and current[:] == sector,
+                f"Windows changed the MBR of {device}, probably its disk signature, so LiberNT "
+                "would not boot; disconnect other LiberNT disks and deploy again")
+    print(f"LiberNT is on {device}. Eject it in Windows before you disconnect it.")
 
 
 # -------------------------------------------------------- driver deploy ----
@@ -636,6 +847,67 @@ def image_layout(sector: bytes, image_size: int) -> None:
     require((start + size) * SECTOR == image_size, "image is truncated or has trailing data")
 
 
+def is_zip(path: Path) -> bool:
+    return path.suffix.lower() == ".zip"
+
+
+@contextlib.contextmanager
+def zipped_image(path: Path):
+    """Yield the open ZIP and its only IMG, the form in which CI publishes an image."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [item for item in archive.infolist()
+                       if not item.is_dir() and item.filename.lower().endswith(".img")]
+            require(len(members) == 1, f"{path} must hold exactly one .img, not {len(members)}")
+            require(not members[0].flag_bits & 1, f"{path} is encrypted")
+            yield archive, members[0]
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError,
+            NotImplementedError) as error:
+        raise Error(f"damaged or unsupported ZIP {path}: {error}") from error
+
+
+def image_size(path: Path) -> int:
+    """Check the layout of an IMG, also inside a ZIP, and return its size."""
+    if is_zip(path):
+        with zipped_image(path) as (archive, member), archive.open(member) as stream:
+            sector, size = stream.read(SECTOR), member.file_size
+    else:
+        with path.open("rb") as stream:
+            sector, size = stream.read(SECTOR), path.stat().st_size
+    image_layout(sector, size)
+    return size
+
+
+@contextlib.contextmanager
+def unpacked_image(path: Path, dry_run: bool):
+    """Yield the IMG, extracted from a ZIP for the time it is needed.
+
+    A dry run only reads the ZIP through, which checks its CRC, and yields the ZIP.
+    """
+    if not is_zip(path):
+        yield path
+        return
+    # The folder of the ZIP is on a real disk; /tmp may be a tmpfs without the space.
+    with contextlib.ExitStack() as cleanup:
+        with zipped_image(path) as (archive, member):
+            if dry_run:
+                image, target = path, Path(os.devnull)
+            else:
+                free = shutil.disk_usage(path.parent).free
+                require(free > member.file_size, f"extracting {path} needs "
+                        f"{member.file_size / 1e9:.1f} GB in {path.parent}, "
+                        f"which has {free / 1e9:.1f} GB free")
+                # A fixed name, so the names stored in the ZIP never reach the filesystem.
+                image = target = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
+                    prefix="ps4nt-", dir=path.parent))) / "LiberNT-ps4.img"
+            print(f"{'checking' if dry_run else 'extracting'} {member.filename} from {path}",
+                  flush=True)
+            # Reading to the end verifies the CRC.
+            with archive.open(member) as source, target.open("wb") as destination:
+                shutil.copyfileobj(source, destination, CHUNK)
+        yield image
+
+
 def expanded_mbr(sector: bytes, disk_size: int) -> bytes:
     """Grow the NTFS entry to the end of the disk, keeping the disk signature BCD refers to."""
     end = min(disk_size // SECTOR, 2**32 - 1) // 2048 * 2048
@@ -644,44 +916,57 @@ def expanded_mbr(sector: bytes, disk_size: int) -> bytes:
     return bytes(result)
 
 
-def write_image(image: Path, device: Path, disk_size: int, expand: bool) -> None:
-    """Write and read back the image. The MBR goes last, so a partial write cannot boot."""
-    size = image.stat().st_size
+def open_disk(device: Path | str):
+    if WINDOWS:
+        return open(device, "r+b", buffering=0)
     # O_EXCL fails while the kernel has a mount, RAID, LVM or btrfs user of the disk.
-    fd = os.open(device, os.O_RDWR | os.O_EXCL | os.O_CLOEXEC)
-    with os.fdopen(fd, "r+b", buffering=0) as disk, image.open("rb") as source:
+    return os.fdopen(os.open(device, os.O_RDWR | os.O_EXCL | os.O_CLOEXEC), "r+b", buffering=0)
+
+
+def write_image(image: Path, device: Path | str, disk_size: int, expand: bool) -> bytes:
+    """Write and read back the image. The MBR goes last, so a partial write cannot boot.
+
+    Returns the MBR as written. Windows needs whole sectors for raw disk I/O, which
+    image_layout() guarantees also for the last chunk, and aligned memory, hence mmap.
+    """
+    size = image.stat().st_size
+    buffer = memoryview(mmap.mmap(-1, CHUNK))
+    with open_disk(device) as disk, image.open("rb") as source:
         def put(offset: int, data: bytes) -> None:
             view = memoryview(data)
             disk.seek(offset)
             while view:
                 view = view[disk.write(view):]
 
-        put(0, bytes(CHUNK))
-        put(disk_size - CHUNK, bytes(CHUNK))  # backup GPT
+        put(0, buffer)
+        put(disk_size - CHUNK, buffer)  # backup GPT
         mbr = source.read(SECTOR)
         digest = hashlib.sha256()
         offset, shown = SECTOR, 0
-        for chunk in iter(lambda: source.read(CHUNK), b""):
-            put(offset, chunk)
-            digest.update(chunk)
-            offset += len(chunk)
+        while count := source.readinto(buffer):
+            put(offset, buffer[:count])
+            digest.update(buffer[:count])
+            offset += count
             if offset * 10 // size > shown:
                 shown = offset * 10 // size
                 print(f"  written {shown * 10}%", flush=True)
         require(offset == size, "image changed while it was written")
         os.fsync(disk.fileno())
-        os.posix_fadvise(disk.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        if not WINDOWS:  # which never caches raw disk access
+            os.posix_fadvise(disk.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
         disk.seek(SECTOR)
         actual, left = hashlib.sha256(), size - SECTOR
         while left:
-            chunk = disk.read(min(left, CHUNK))
-            require(chunk, "unexpected end of disk during read-back")
-            actual.update(chunk)
-            left -= len(chunk)
+            count = disk.readinto(buffer[:min(left, CHUNK)])
+            require(count, "unexpected end of disk during read-back")
+            actual.update(buffer[:count])
+            left -= count
         require(actual.digest() == digest.digest(), "read-back mismatch: the disk is not usable")
-        put(0, expanded_mbr(mbr, disk_size) if expand else mbr)
+        buffer[:SECTOR] = expanded_mbr(mbr, disk_size) if expand else mbr
+        put(0, buffer[:SECTOR])
         os.fsync(disk.fileno())
     print("  read-back verified")
+    return bytes(buffer[:SECTOR])
 
 
 def reread_partitions(device: Path) -> None:
@@ -707,37 +992,8 @@ def unmount_disk(device: Path, allow_internal: bool) -> None:
         subprocess.run(["umount", point], check=True)
 
 
-def identify(value: Path, allow_internal: bool) -> tuple[Path, dict]:
-    device = device_path(value)
-    (disk,) = lsblk(device)
-    require(disk["type"] in ("disk", "loop"), f"{device} is a {disk['type']}, not a whole disk")
-    require(not disk["ro"], f"{device} is read-only")
-    require(disk["log-sec"] == SECTOR, f"{device} does not use 512-byte sectors")
-    check_disk(disk, allow_internal)
-    return device, disk
-
-
-def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namespace) -> None:
-    with image.open("rb") as stream:
-        image_layout(stream.read(SECTOR), image.stat().st_size)
-    device, disk = identify(value, args.allow_internal)
-    for key in ("path", "size", "serial", "model", "maj:min"):
-        require(disk[key] == identity[key], f"{value} is a different disk than at the start")
-    require(disk["size"] >= image.stat().st_size + CHUNK, f"{device} is too small for {image}")
-    on_target = {item["maj:min"] for item in [disk, *descendants(disk)]}
-    where = image.stat().st_dev
-    require(f"{os.major(where)}:{os.minor(where)}" not in on_target,
-            "the image is stored on the target disk")
-    print(disk_summary(disk))
-    for part in descendants(disk):
-        print(f"  {part['path']} {part.get('fstype') or '-'} {part.get('label') or ''}")
-    if args.dry_run:
-        print(f"dry run: would erase {device} and write {image}")
-        return
-    require(os.geteuid() == 0, "writing a disk needs root; run this command with sudo")
-    require(args.no_expand or shutil.which("ntfsresize"),
-            "ntfsresize (package ntfs-3g) is missing; install it or pass --no-expand")
-    confirm(f"This ERASES everything on {device}.", str(device), args.yes)
+def write_linux_disk(image: Path, device: Path, disk: dict,
+                     args: argparse.Namespace) -> None:
     unmount_disk(device, args.allow_internal)
     write_image(image, device, disk["size"], not args.no_expand)
     reread_partitions(device)
@@ -750,6 +1006,74 @@ def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namesp
                        check=True, stdin=subprocess.DEVNULL)
     subprocess.run(["sync"], check=True)
     print(f"LiberNT is on {device}. It is unmounted and can be disconnected.")
+
+
+def identify(value: Path, allow_internal: bool) -> tuple[Path | str, dict]:
+    if WINDOWS:
+        disk = windows_disk(value)
+        device = disk["path"]
+    else:
+        device = device_path(value)
+        (disk,) = lsblk(device)
+    require(disk["type"] in ("disk", "loop"), f"{device} is a {disk['type']}, not a whole disk")
+    require(not disk["ro"], f"{device} is read-only")
+    require(disk["log-sec"] == SECTOR, f"{device} does not use 512-byte sectors")
+    check_disk(disk, allow_internal)
+    return device, disk
+
+
+def identify_again(value: Path, identity: dict, allow_internal: bool) -> tuple[Path | str, dict]:
+    device, disk = identify(value, allow_internal)
+    for key in ("path", "size", "serial", "model", "maj:min"):
+        require(disk[key] == identity[key], f"{value} is a different disk than at the start")
+    return device, disk
+
+
+def check_image(image: Path, disk: dict) -> None:
+    """Refuse an image that is not for a PS4, does not fit or lies on the target disk."""
+    require(disk["size"] >= image_size(image) + CHUNK, f"{disk['path']} is too small for {image}")
+    if WINDOWS:
+        on_target = {volume["path"] for volume in disk["children"]}
+        where = windows_volume_of(image)
+    else:
+        on_target = {item["maj:min"] for item in [disk, *descendants(disk)]}
+        number = image.stat().st_dev
+        where = f"{os.major(number)}:{os.minor(number)}"
+    require(where not in on_target, "the image is stored on the target disk")
+
+
+def check_host(args: argparse.Namespace) -> None:
+    """Fail for a missing right or tool before a long build or extraction."""
+    if args.dry_run:
+        return
+    if WINDOWS:
+        require(ctypes.windll.shell32.IsUserAnAdmin(),
+                "writing a disk needs a terminal started with Run as administrator")
+        return
+    require(os.geteuid() == 0, "writing a disk needs root; use sudo. "
+            "A build still runs as the user who called sudo")
+    require(args.no_expand or shutil.which("ntfsresize"),
+            "ntfsresize (package ntfs-3g) is missing; install it or pass --no-expand")
+
+
+def deploy_image(image: Path, value: Path, identity: dict, args: argparse.Namespace) -> None:
+    device, disk = identify_again(value, identity, args.allow_internal)
+    check_image(image, disk)
+    print(disk_summary(disk))
+    for part in descendants(disk):
+        # On Windows the drive letter says more than the GUID path.
+        name = (part["mountpoints"] or [part["path"]])[0] if WINDOWS else part["path"]
+        print(f"  {name} {part.get('fstype') or '-'} {part.get('label') or ''}")
+    if args.dry_run:
+        print(f"dry run: would erase {device} and write {image}")
+        return
+    confirm(f"This ERASES everything on {device}.", str(device), args.yes)
+    if WINDOWS:
+        # Numbers are reused, so the prompt may have outlived the disk it named.
+        _, disk = identify_again(value, identity, args.allow_internal)
+        write_windows_disk(image, disk, not args.no_expand)
+    else:
+        write_linux_disk(image, device, disk, args)
 
 
 # ------------------------------------------------------------- commands ----
@@ -827,19 +1151,21 @@ def command_deploy_system(args: argparse.Namespace, run: Runner) -> None:
     require(args.serial is None or identity.get("serial") == args.serial,
             f"{args.disk} has serial {identity.get('serial') or 'unknown'}, not {args.serial}")
     print(disk_summary(identity))
+    check_host(args)
     if args.image:
-        image = args.image.resolve(strict=True)
-    else:
-        require(args.dry_run or os.geteuid() == 0, "writing a disk needs root; use sudo. "
-                "The build itself runs as the user who called sudo")
-        build_as_user(args, "build-system", *args.drivers, "--format", "img",
-                      "--output", args.output.resolve(), *["--exact"] * args.exact,
-                      *(f"--configure-arg={value}" for value in args.configure_arg),
-                      dry_run=args.dry_run)
-        image = args.output.resolve() / "LiberNT-ps4.img"
-        if args.dry_run:
-            print(f"dry run: would then erase {identity['path']} and write {image}")
-            return
+        source = args.image.resolve(strict=True)
+        check_image(source, identity)
+        with unpacked_image(source, args.dry_run) as image:
+            deploy_image(image, args.disk, identity, args)
+        return
+    build_as_user(args, "build-system", *args.drivers, "--format", "img",
+                  "--output", args.output.resolve(), *["--exact"] * args.exact,
+                  *(f"--configure-arg={value}" for value in args.configure_arg),
+                  dry_run=args.dry_run)
+    image = args.output.resolve() / "LiberNT-ps4.img"
+    if args.dry_run:
+        print(f"dry run: would then erase {identity['path']} and write {image}")
+        return
     deploy_image(image, args.disk, identity, args)
 
 
@@ -914,9 +1240,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub = commands.add_parser("deploy-system", parents=[common, build, system, exact, target],
                               help="erase a disk and write a complete LiberNT to it")
     sub.add_argument("drivers", nargs="*", help=names + "; leave out with --image")
-    sub.add_argument("--disk", type=Path, required=True, help="whole target disk, e.g. /dev/sdb")
-    sub.add_argument("--image", type=Path, help="write this IMG instead of building one")
-    sub.add_argument("--serial", help="refuse any disk whose lsblk serial differs")
+    sub.add_argument("--disk", type=Path, required=True,
+                     help="whole target disk, e.g. /dev/sdb; on Windows its number in Get-Disk")
+    sub.add_argument("--image", type=Path,
+                     help="write this IMG, or a ZIP holding one, instead of building")
+    sub.add_argument("--serial", help="refuse any disk whose serial (lsblk, Get-Disk) differs")
     sub.add_argument("--no-expand", action="store_true",
                      help="keep the image's partition size instead of filling the disk")
     sub.set_defaults(run=command_deploy_system)
@@ -925,6 +1253,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if WINDOWS:
+        require(args.command == "list" or getattr(args, "image", None),
+                "on Windows this script can only write a ready image "
+                "(deploy-system --image); use Linux or WSL for the rest")
+        sys.stdout.reconfigure(errors="replace")  # disk names on a legacy code page
     args.run(args, Runner(args.dry_run))
     return 0
 

@@ -3,7 +3,7 @@
 ## Pinned dependency
 
 The integration uses LiberNT revision
-`8620efc247d0258023e4676688656b8bda894d17`, stored in
+`30a108fc2590f9ff8ee1ee7b3ba5e8e6d5388694`, stored in
 `integration/libernt/LIBERNT_REVISION`.
 
 LiberNT source is not modified for component builds. The SDK preparation step
@@ -145,6 +145,9 @@ No PS4 UMD source is injected into `d3d9`, `d3d11` or `d3dumdrt`.
 selection, shader metadata, command-list capability and runtime callback
 tables belong to the OS runtime or the standard PS4 UMD DDI, not to a
 PS4-specific patch.
+
+The stack also carries `006-libernt-ntfs-cache-writeback.patch` and
+`007-libernt-ntfs-index-rollback.patch`, shared NTFS reliability fixes described in the [file map](../integration/libernt/FILE-MAP.md).
 
 The full image built by `ps4nt.py build-system` also lists the packaged PS4
 user-mode PE files in the kernel-owned Code Integrity catalog. This needs no

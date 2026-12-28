@@ -86,6 +86,7 @@ def main() -> int:
         "ps4gpu-dto-test.py",
         "ps4gpu-hpd-test.py",
         "build-tools-test.py",
+        "firmware-folder-test.py",
     ):
         replace_with_link(ROOT / "tests/host" / name, test_root / name)
     replace_with_link(

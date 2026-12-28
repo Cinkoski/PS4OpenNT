@@ -60,6 +60,8 @@ digest = hashlib.sha256()
 
 paths = [
     root / "integration/libernt/patches/001-libernt-ps4.patch",
+    root / "integration/libernt/patches/006-libernt-ntfs-cache-writeback.patch",
+    root / "integration/libernt/patches/007-libernt-ntfs-index-rollback.patch",
     root / "integration/libernt/residual-source-map.tsv",
 ]
 for line in (root / "integration/libernt/residual-source-map.tsv").read_text(
@@ -147,6 +149,8 @@ prepare_residual_tree() {
     fi
     patches=(
         "$ROOT/integration/libernt/patches/001-libernt-ps4.patch"
+        "$ROOT/integration/libernt/patches/006-libernt-ntfs-cache-writeback.patch"
+        "$ROOT/integration/libernt/patches/007-libernt-ntfs-index-rollback.patch"
     )
     for patch in "${patches[@]}"; do
         git -C "$tree" apply --check "$patch"

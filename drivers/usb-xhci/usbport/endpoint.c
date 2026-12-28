@@ -733,6 +733,9 @@ USBPORT_CloseStaticStreamsInternal(IN PDEVICE_OBJECT FdoDevice,
 
     InitializeListHead(&PipeHandle->StreamList);
     PipeHandle->StreamCount = 0;
+
+    ASSERT(DeviceHandle->StreamPipeCount > 0);
+    InterlockedDecrement(&DeviceHandle->StreamPipeCount);
 }
 
 BOOLEAN
@@ -903,6 +906,8 @@ USBPORT_ClosePipe(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
     if (PipeHandle->Flags & PIPE_HANDLE_FLAG_CLOSED)
         return;
 
+    /* Stream handles belong to their base pipe and only close with it. */
+    ASSERT(!PipeHandle->BasePipe);
     USBPORT_RemovePipeHandle(DeviceHandle, PipeHandle);
 
     PipeHandle->Flags |= PIPE_HANDLE_FLAG_CLOSED;
@@ -910,20 +915,6 @@ USBPORT_ClosePipe(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
     if (PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE)
     {
         PipeHandle->Flags &= ~PIPE_HANDLE_FLAG_NULL_PACKET_SIZE;
-        return;
-    }
-
-    if (PipeHandle->BasePipe)
-    {
-        if (PipeHandle->BasePipe->StreamCount > 0)
-            PipeHandle->BasePipe->StreamCount--;
-        if (PipeHandle->BasePipe->StreamCount == 0)
-            InitializeListHead(&PipeHandle->BasePipe->StreamList);
-        USBPORT_RemovePipeHandle(DeviceHandle, PipeHandle);
-        RemoveEntryList(&PipeHandle->StreamLink);
-        PipeHandle->StreamLink.Flink = NULL;
-        PipeHandle->StreamLink.Blink = NULL;
-        ExFreePoolWithTag(PipeHandle, USB_PORT_TAG);
         return;
     }
 
@@ -940,6 +931,9 @@ USBPORT_ClosePipe(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
         DPRINT1("USBPORT_ClosePipe: Endpoint is NULL or invalid, nothing to close\n");
         return;
     }
+
+    /* The miniport drops its stream state together with the endpoint. */
+    USBPORT_CloseStaticStreamsInternal(FdoDevice, DeviceHandle, PipeHandle, FALSE);
 
     KeAcquireSpinLock(&FdoExtension->EndpointListSpinLock, &OldIrql);
 

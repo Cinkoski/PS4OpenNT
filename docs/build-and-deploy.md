@@ -2,6 +2,7 @@
 
 `tools/ps4nt.py` builds drivers and complete LiberNT systems and puts them on a
 disk. It drives the existing tools and needs only Python's standard library.
+It runs on Linux; on Windows it can [write a ready image](#deploying-on-windows).
 Every subcommand except `list` accepts `--dry-run`.
 
 ```sh
@@ -34,8 +35,12 @@ machines only: the PS4 loader reads a kernel and initramfs from a FAT volume.
 Extra LiberNT options go through `--configure-arg`, for example
 `--configure-arg=--no-feeds-update`.
 
-Firmware is not in the repository. For an IMG, set `AMDGPU_FW`, `MT7668_FW` and
-`MT7668_BT_FW` to the folders holding it. An IMG has no SSH server; the LAN
+Firmware is not in the repository, and an IMG builds without it. The drivers
+read it from `C:\FW`: after writing the IMG to a disk, copy the files there,
+named as in [its README](../boot/uefi/bundle/FW-README.txt). To put them in the
+IMG instead, set `AMDGPU_FW`, `MT7668_FW` and `MT7668_BT_FW` to the folders
+holding them. Without firmware the CPU draws the desktop, and Wi-Fi and
+Bluetooth stay unavailable. An IMG has no SSH server; the LAN
 tools need media prepared as described in [hardware testing](testing/hardware.md).
 
 ## Build caches
@@ -46,6 +51,24 @@ extracted WIM, all under `out/`. In a test on 4 cores the first system build
 took about 1 h 50 min and a rebuild about 4 minutes. Changing a residual
 source recompiles what depends on it. Deleting `out/`, changing the pinned
 revision or building in another clone starts over.
+
+## Images from pull requests
+
+The [boot image workflow](../.github/workflows/boot-image.yml) runs
+`build-system all --format img` for every pull request. Download the image from
+the `LiberNT-ps4-img-<commit>` artifact of the run; it is kept for 7 days and
+contains no firmware.
+For a pull request, `<commit>` is GitHub's merge of the branch into its base.
+
+A run reuses the toolchain, the LiberNT SDK and compiler results (ccache), but no
+build trees. Pull requests read the caches saved on `main`, so the first build on
+`main` has to finish before they become fast. Changing
+`integration/libernt/LIBERNT_REVISION` or the scripts that prepare the SDK makes
+the next build slow, and so does changing a header that most of LiberNT includes.
+On a 4-core machine the SDK took 6 minutes and the first image build 66 minutes;
+with a full ccache and no build tree the image build took under 4 minutes.
+Failures and build times are shown as annotations on the run, and the full logs
+of a failed run are in its `build-logs` artifact.
 
 ## Deploying drivers to an NTFS volume
 
@@ -76,7 +99,12 @@ NTFS partition to the end of the disk. It always refuses a disk that holds a
 mounted system volume, swap, LVM, RAID or encrypted volume. It also refuses a
 disk that is not on USB unless `--allow-internal` is given, and asks for
 confirmation unless `--yes` is given. It checks that the disk is still the same
-device after a long build. Run it with `--dry-run` first.
+device after a long build. Run it with `--dry-run` first: it makes all these
+checks and prints what would be erased, but writes nothing.
+
+`--image` also accepts the ZIP of an image artifact downloaded from GitHub
+Actions. The ZIP must hold exactly one `.img`. It is extracted to a temporary
+folder next to the ZIP, which needs the space, and removed afterwards.
 
 For qualification media, pin the disk with `--serial` and use the stable
 `/dev/disk/by-id/` path. If the image comes with a `build-known_hosts` file,
@@ -86,3 +114,27 @@ copy it to `~/.ssh/ps4-libernt/` so that SSH accepts the new host key.
 sudo ./tools/ps4nt.py deploy-system --image <image> \
   --disk /dev/disk/by-id/<exact-device> --serial <serial> --dry-run
 ```
+
+### Deploying on Windows
+
+Windows 10 1703 or later can write a ready IMG or its ZIP; building needs Linux
+or WSL. Find the number of the disk with `Get-Disk`, then use a terminal started
+with **Run as administrator** (Python 3.9 or later):
+
+```powershell
+py tools\ps4nt.py deploy-system --image LiberNT-ps4.zip --disk 2 --dry-run
+py tools\ps4nt.py deploy-system --image LiberNT-ps4.zip --disk 2
+```
+
+`--disk` also takes `\\.\PhysicalDrive2`, and `--serial` compares with the serial
+number that `Get-Disk` shows. The checks match those on Linux, with these
+differences:
+
+- The disk of the running Windows, a disk with a page file, an offline disk and
+  a disk with a volume that spans several disks are always refused.
+- Close Explorer windows and programs that use the disk. The script locks all
+  its volumes first and writes nothing if one is still in use.
+- Only one LiberNT disk may be connected. All images have the same MBR disk
+  signature, which the boot configuration refers to, and Windows changes the
+  signature of one of two equal disks.
+- Eject the disk in Windows before disconnecting it.

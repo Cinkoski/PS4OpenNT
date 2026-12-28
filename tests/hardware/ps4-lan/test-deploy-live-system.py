@@ -233,7 +233,68 @@ class LiveDeploymentTest(unittest.TestCase):
                 r"LiberNTLiveDeploy-rollback-" in command
                 for command in commands))
 
-    def test_wait_for_ssh_bounds_hung_attempts(self):
+    def run_with(self, run, action):
+        """Run an action against a fake subprocess.run and a clock that only sleeps move."""
+        clock = [0.0]
+        saved = DEPLOY.subprocess.run, DEPLOY.time.sleep, DEPLOY.time.monotonic
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        DEPLOY.subprocess.run, DEPLOY.time.sleep = run, sleep
+        DEPLOY.time.monotonic = lambda: clock[0]
+        try:
+            action()
+        finally:
+            DEPLOY.subprocess.run, DEPLOY.time.sleep, DEPLOY.time.monotonic = saved
+
+    def warmboot(self, restart, reboots):
+        """Run warmboot() on a fake console; restart is its ps4ctl result."""
+        registry = {}
+        with tempfile.TemporaryDirectory() as directory:
+            deployment = self.deployment(Path(directory) / "recovery")
+
+            def run(argv, **kwargs):
+                command = argv[-1]
+                code, output = 0, ""
+                if command == "ps4ctl warmboot status":
+                    output = "PS4 warm restart available (protocol 1)\r\n"
+                elif command.startswith("reg add"):
+                    registry["marker"] = command.split(" /d ")[1].split()[0]
+                elif command.startswith("reg query"):
+                    output = "HKEY_LOCAL_MACHINE\\HARDWARE\r\n" + registry.get("marker", "")
+                elif command == "ps4ctl warmboot restart":
+                    self.assertGreaterEqual(kwargs["timeout"], 60)
+                    if reboots:
+                        registry.clear()
+                    if isinstance(restart, Exception):
+                        raise restart
+                    code, output = restart
+                else:
+                    self.assertEqual(command, "gpu-log")
+                return DEPLOY.subprocess.CompletedProcess(argv, code, stdout=output)
+
+            self.run_with(run, deployment.warmboot)
+
+    def test_warmboot_accepts_a_new_boot(self):
+        self.warmboot((255, "Requested a software restart of LiberNT.\r\n"), True)
+        self.warmboot(DEPLOY.subprocess.TimeoutExpired(
+            "ssh", 120, output=b"Requested a software restart of LiberNT.\r\n"), True)
+
+    def test_warmboot_rejects_a_refused_restart(self):
+        refused = ("Requested a software restart of LiberNT.\r\n"
+                   "ps4ctl: restart returned unexpectedly (NTSTATUS 0x80000011)\r\n")
+        for code in (1, 255):
+            with self.assertRaisesRegex(ValueError, "Warmboot refused"):
+                self.warmboot((code, refused), False)
+        with self.assertRaisesRegex(ValueError, "Warmboot refused"):
+            self.warmboot((1, "ps4ctl: warm restart blocked\r\n"), False)
+
+    def test_warmboot_rejects_the_same_boot(self):
+        with self.assertRaisesRegex(ValueError, "still runs the boot"):
+            self.warmboot((255, "Requested a software restart of LiberNT.\r\n"), False)
+
+    def test_wait_for_reboot_bounds_hung_attempts(self):
         with tempfile.TemporaryDirectory() as directory:
             deployment = self.deployment(Path(directory) / "recovery")
             calls = []
@@ -242,20 +303,13 @@ class LiveDeploymentTest(unittest.TestCase):
                 calls.append((argv, kwargs))
                 if len(calls) == 1:
                     raise DEPLOY.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                # The old boot can still answer while it goes down.
                 return DEPLOY.subprocess.CompletedProcess(
-                    argv, 0, stdout="PS4_SSH_READY\r\n", stderr=None)
+                    argv, 0, stdout="old-boot\r\n" if len(calls) == 2 else "\r\n")
 
-            original_run = DEPLOY.subprocess.run
-            original_sleep = DEPLOY.time.sleep
-            DEPLOY.subprocess.run = run
-            DEPLOY.time.sleep = lambda _seconds: None
-            try:
-                deployment.wait_for_ssh()
-            finally:
-                DEPLOY.subprocess.run = original_run
-                DEPLOY.time.sleep = original_sleep
+            self.run_with(run, lambda: deployment.wait_for_reboot("old-boot"))
 
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
             self.assertEqual(calls[0][1]["timeout"], 6)
             self.assertIs(calls[0][1]["stdin"], DEPLOY.subprocess.DEVNULL)
             self.assertIn("ConnectionAttempts=1", calls[0][0])

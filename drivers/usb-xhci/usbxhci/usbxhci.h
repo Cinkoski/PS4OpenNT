@@ -219,7 +219,13 @@ typedef struct _XHCI_EXTENSION {
   ULONGLONG EventRingDequeuePointer;
   LIST_ENTRY CommandContextList;
   KSPIN_LOCK CommandLock;
+  KEVENT CommandAbortEvent; /* Signalled while no command abort is in progress */
+  volatile LONG CommandAbortCount;
+  volatile LONG CommandRingStopped;
+  BOOLEAN CommandRingHeld; /* Guarded by CommandLock */
   KSPIN_LOCK EventRingLock;
+  ULONG EventRingOwner; /* Servicing CPU number + 1, or 0. Guarded by EventRingLock. */
+  volatile LONG EventRingCallbacksMissed;
   volatile LONG EventClaimTicket;
   volatile LONG *EventTicketOnCpu;
   ULONG EventTicketCpuCount;

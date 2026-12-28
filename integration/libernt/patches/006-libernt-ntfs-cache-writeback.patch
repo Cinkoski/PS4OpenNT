@@ -1,0 +1,13 @@
+diff --git a/sdk/lib/fslib/ntfslib_new/env/km/km.cpp b/sdk/lib/fslib/ntfslib_new/env/km/km.cpp
+index 8a32a3cf..4772a90b 100644
+--- a/sdk/lib/fslib/ntfslib_new/env/km/km.cpp
++++ b/sdk/lib/fslib/ntfslib_new/env/km/km.cpp
+@@ -155,7 +155,7 @@ static KEVENT NtfsCacheLazyIdle;
+ static volatile LONG NtfsCacheLazyArmed = 0;
+ static volatile LONG NtfsCacheLazyStopped = 0;
+ 
+-#define NTFS_CACHE_LAZY_DIVISOR 8
++#define NTFS_CACHE_LAZY_DIVISOR 1
+ 
+ static KDEFERRED_ROUTINE NtfsCacheLazyDpcRoutine;
+ static WORKER_THREAD_ROUTINE NtfsCacheLazyWorker;

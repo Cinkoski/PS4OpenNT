@@ -82,18 +82,22 @@ KiPs4PrepareWarmRestart(
 {
     PS4_WARMBOOT_REQUEST_V1 Request;
     ULONG Size = sizeof(Request);
-    NTSTATUS Status;
+    NTSTATUS ReadStatus, Status;
 
     PAGED_CODE();
     *Requested = FALSE;
-    Status = HalGetEnvironmentVariableEx(PS4_WARMBOOT_REQUEST, &Ps4WarmGuid, &Request, &Size, NULL);
-    if (Status == STATUS_VARIABLE_NOT_FOUND)
+    ReadStatus = HalGetEnvironmentVariableEx(PS4_WARMBOOT_REQUEST, &Ps4WarmGuid, &Request, &Size, NULL);
+    if (ReadStatus == STATUS_VARIABLE_NOT_FOUND)
         return STATUS_SUCCESS;
-    if (!NT_SUCCESS(Status))
-        return Status;
 
+    /* A request that cannot be read would refuse every later restart as well. */
     Status = HalSetEnvironmentVariableEx(PS4_WARMBOOT_REQUEST, &Ps4WarmGuid, NULL, 0,
                                          VARIABLE_ATTRIBUTE_NON_VOLATILE);
+    if (!NT_SUCCESS(ReadStatus))
+    {
+        DbgPrint("PS4 warm restart: unreadable request (0x%08lx)\n", ReadStatus);
+        return ReadStatus;
+    }
     if (!NT_SUCCESS(Status))
         return Status;
     if (Size != sizeof(Request) || Request.Version != PS4_WARMBOOT_VERSION)
@@ -112,6 +116,20 @@ KiPs4PrepareWarmRestart(
     return KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY);
 }
 
+/* The system is already shut down: reset the console rather than leave it halted.
+ * On a PS4 the HAL asks the EMC for a cold reset, without EFI ResetSystem(), so
+ * this cannot enter the warm path again. */
+static
+DECLSPEC_NORETURN
+VOID
+KiPs4ColdReset(VOID)
+{
+    DbgPrint("PS4 warm restart: falling back to a cold reset\n");
+    HalReturnToFirmware(HalRebootRoutine);
+    for (;;)
+        HalHaltSystem();
+}
+
 static
 VOID
 NTAPI
@@ -119,37 +137,38 @@ KiPs4EnterWarmRestart(
     _In_ NTSTATUS ShutdownStatus)
 {
     UCHAR Data[sizeof(WCHAR) + sizeof(GUID)] = {0};
+    KIRQL OldIrql;
 
     ASSERT(Ps4WarmResetSystem != NULL);
     ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+
+    /* Until the freeze this is an ordinary reboot, which does not freeze either:
+     * a processor that no longer answers must not get in the way of it. */
     if (!NT_SUCCESS(ShutdownStatus))
     {
-        DbgPrint("PS4 warm restart: shutdown failed (0x%08lx); halting\n", ShutdownStatus);
+        DbgPrint("PS4 warm restart: shutdown failed (0x%08lx)\n", ShutdownStatus);
+        KiPs4ColdReset();
     }
-    else
+    if (KeGetCurrentProcessorNumber() != 0)
     {
-        if (KeGetCurrentProcessorNumber() != 0)
-        {
-            DbgPrint("PS4 warm restart: shutdown entered firmware handoff off BSP; halting\n");
-            KeFreezeExecution(NULL, NULL);
-            for (;;)
-                HalHaltSystem();
-        }
-
-        RtlCopyMemory(Data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID));
-        DbgPrint("PS4 warm restart: freezing processors from BSP\n");
-        KeFreezeExecution(NULL, NULL);
-        if (!KiHasFreezeFailure())
-            Ps4WarmResetSystem(EFI_RESET_PLATFORM_SPECIFIC, 0, sizeof(Data), Data);
-
-        DbgPrint("PS4 warm restart: CPU freeze or firmware handoff failed; halting\n");
-        for (;;)
-            HalHaltSystem();
+        DbgPrint("PS4 warm restart: shutdown entered firmware handoff off BSP\n");
+        KiPs4ColdReset();
     }
 
+    RtlCopyMemory(Data + sizeof(WCHAR), &Ps4WarmGuid, sizeof(GUID));
+
+    /* A reboot above DISPATCH_LEVEL takes the display back through dxgkrnl, whose
+     * adapter is powered down by now. Above PASSIVE_LEVEL this only drops the callback. */
+    KeRaiseIrql(APC_LEVEL, &OldIrql);
+    InbvNotifyDisplayOwnershipLost(NULL);
+
+    DbgPrint("PS4 warm restart: freezing processors from BSP\n");
     KeFreezeExecution(NULL, NULL);
-    for (;;)
-        HalHaltSystem();
+    if (!KiHasFreezeFailure())
+        Ps4WarmResetSystem(EFI_RESET_PLATFORM_SPECIFIC, 0, sizeof(Data), Data);
+
+    DbgPrint("PS4 warm restart: CPU freeze or firmware handoff failed\n");
+    KiPs4ColdReset();
 }
 
 CODE_SEG("INIT")

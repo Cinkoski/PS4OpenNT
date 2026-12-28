@@ -7,6 +7,15 @@
   titles and descriptions in English.
 - This applies without exception, even when the user writes in another language.
 
+## Testing
+
+- Do not run the test suites locally by default. Push the branch, open a pull
+  request, and read the results of the `Tests` workflow.
+- Run a test locally only to debug a failure the workflow reported, or when the
+  change cannot be pushed. Run only the failing or affected tests.
+- The workflow does not cover the QEMU matrix or PS4 hardware. Say so when a
+  change needs them.
+
 ## Commits
 
 - Write commit subjects in English as `[COMPONENT, UPPERCASE] short name`.
@@ -17,8 +26,7 @@
   migration its own commit.
 - Do not mix source migration, unrelated cleanup, generated exports, or
   independent LiberNT fixes in one commit.
-- Run the narrowest relevant validation and mention skipped or unavailable
-  validation in the commit description.
+- Mention skipped or unavailable validation in the commit description.
 - Include a `Co-authored-by` trailer naming the agent that made the change,
   unless the user explicitly asks not to include it. Copilot uses
   `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`;

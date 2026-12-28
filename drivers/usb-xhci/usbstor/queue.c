@@ -13,6 +13,16 @@
 #include <debug.h>
 
 
+typedef struct
+{
+    LIST_ENTRY ListEntry;
+    KEVENT Event;
+    ULONG Sequence;                                                  // the last request to wait for
+} USBSTOR_FLUSH_WAITER, *PUSBSTOR_FLUSH_WAITER;
+
+/* The number of a request while it waits in IrpListHead. */
+#define USBSTOR_IRP_SEQUENCE(Irp) (*(PULONG)&(Irp)->Tail.Overlay.DriverContext[0])
+
 VOID
 USBSTOR_QueueInitialize(
     PFDO_DEVICE_EXTENSION FDODeviceExtension)
@@ -21,6 +31,60 @@ USBSTOR_QueueInitialize(
     KeInitializeSpinLock(&FDODeviceExtension->IrpListLock);
     InitializeListHead(&FDODeviceExtension->IrpListHead);
     KeInitializeEvent(&FDODeviceExtension->NoPendingRequests, NotificationEvent, TRUE);
+    InitializeListHead(&FDODeviceExtension->FlushWaiters);
+}
+
+/*
+ * Requests run in the order they were accepted, so the active request, or else
+ * the head of the list, is the oldest one. The caller holds IrpListLock.
+ */
+static
+BOOLEAN
+USBSTOR_IsRequestPending(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN ULONG Sequence)
+{
+    ULONG Oldest;
+
+    if (FDODeviceExtension->ActiveSrb != NULL)
+    {
+        Oldest = FDODeviceExtension->ActiveSequence;
+    }
+    else if (!IsListEmpty(&FDODeviceExtension->IrpListHead))
+    {
+        Oldest = USBSTOR_IRP_SEQUENCE(CONTAINING_RECORD(FDODeviceExtension->IrpListHead.Flink,
+                                                        IRP,
+                                                        Tail.Overlay.ListEntry));
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    /* The numbers may wrap around */
+    return (LONG)(Oldest - Sequence) <= 0;
+}
+
+/* Call this under IrpListLock after requests left the queue. */
+static
+VOID
+USBSTOR_ReleaseFlushWaiters(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    PUSBSTOR_FLUSH_WAITER Waiter;
+
+    while (!IsListEmpty(&FDODeviceExtension->FlushWaiters))
+    {
+        Waiter = CONTAINING_RECORD(FDODeviceExtension->FlushWaiters.Flink,
+                                   USBSTOR_FLUSH_WAITER,
+                                   ListEntry);
+        if (USBSTOR_IsRequestPending(FDODeviceExtension, Waiter->Sequence))
+            break;
+
+        /* The waiter is on the stack of its thread and is gone after this */
+        RemoveEntryList(&Waiter->ListEntry);
+        KeSetEvent(&Waiter->Event, IO_NO_INCREMENT, FALSE);
+    }
 }
 
 VOID
@@ -87,8 +151,10 @@ USBSTOR_QueueAddIrp(
                                            USBSTOR_FDO_FLAGS_DEVICE_RESETTING |
                                            USBSTOR_FDO_FLAGS_RESET_REQUIRED |
                                            USBSTOR_FDO_FLAGS_DEVICE_GONE)) != 0;
+    FDODeviceExtension->LastSequence++;
     if (Queued)
     {
+        USBSTOR_IRP_SEQUENCE(Irp) = FDODeviceExtension->LastSequence;
         InsertTailList(&FDODeviceExtension->IrpListHead, &Irp->Tail.Overlay.ListEntry);
         IoSetCancelRoutine(Irp, USBSTOR_Cancel);
     }
@@ -96,6 +162,7 @@ USBSTOR_QueueAddIrp(
     {
         ASSERT(FDODeviceExtension->ActiveSrb == NULL);
         FDODeviceExtension->ActiveSrb = Request;
+        FDODeviceExtension->ActiveSequence = FDODeviceExtension->LastSequence;
         /* StartIo checks cancellation before submitting the request. Until
          * then, cancellation must not free the reserved active packet. */
         IoSetCancelRoutine(Irp, NULL);
@@ -108,6 +175,32 @@ USBSTOR_QueueAddIrp(
     if (Queued)
         USBSTOR_QueueNextRequest(DeviceObject);
     return Queued;
+}
+
+/*
+ * Waits for the requests accepted before this call. Requests that arrive later
+ * do not extend the wait, so a flush ends even when the queue never drains.
+ */
+VOID
+USBSTOR_QueueWaitForAcceptedRequests(
+    IN PDEVICE_OBJECT DeviceObject)
+{
+    PFDO_DEVICE_EXTENSION FDODeviceExtension = DeviceObject->DeviceExtension;
+    USBSTOR_FLUSH_WAITER Waiter;
+    BOOLEAN Wait;
+    KIRQL OldLevel;
+
+    KeInitializeEvent(&Waiter.Event, NotificationEvent, FALSE);
+
+    KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
+    Waiter.Sequence = FDODeviceExtension->LastSequence;
+    Wait = USBSTOR_IsRequestPending(FDODeviceExtension, Waiter.Sequence);
+    if (Wait)
+        InsertTailList(&FDODeviceExtension->FlushWaiters, &Waiter.ListEntry);
+    KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
+
+    if (Wait)
+        KeWaitForSingleObject(&Waiter.Event, Executive, KernelMode, FALSE, NULL);
 }
 
 VOID
@@ -144,10 +237,14 @@ USBSTOR_QueueTerminateRequest(
 
     KeAcquireSpinLock(&FDODeviceExtension->IrpListLock, &OldLevel);
 
+    if (ResetDevice)
+    {
+        USBSTOR_AcquireResetLock(FDODeviceExtension);
+        FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
+    }
+
     ASSERT(FDODeviceExtension->IrpPendingCount != 0);
     FDODeviceExtension->IrpPendingCount--;
-    if (ResetDevice)
-        FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
 
     // check if this was our current active SRB
     if (FDODeviceExtension->ActiveSrb == Request)
@@ -166,6 +263,7 @@ USBSTOR_QueueTerminateRequest(
     {
         KeSetEvent(&FDODeviceExtension->NoPendingRequests, IO_NO_INCREMENT, FALSE);
     }
+    USBSTOR_ReleaseFlushWaiters(FDODeviceExtension);
 
     KeReleaseSpinLock(&FDODeviceExtension->IrpListLock, OldLevel);
 }
@@ -215,6 +313,7 @@ USBSTOR_QueueEndReset(
         }
         if (FDODeviceExtension->IrpPendingCount == 0)
             KeSetEvent(&FDODeviceExtension->NoPendingRequests, IO_NO_INCREMENT, FALSE);
+        USBSTOR_ReleaseFlushWaiters(FDODeviceExtension);
     }
     KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
     IoReleaseCancelSpinLock(OldLevel);
@@ -279,6 +378,7 @@ USBSTOR_QueueNextRequest(
         }
         if (FDODeviceExtension->IrpPendingCount == 0)
             KeSetEvent(&FDODeviceExtension->NoPendingRequests, IO_NO_INCREMENT, FALSE);
+        USBSTOR_ReleaseFlushWaiters(FDODeviceExtension);
         KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
         IoReleaseCancelSpinLock(OldLevel);
 
@@ -300,6 +400,7 @@ USBSTOR_QueueNextRequest(
 
     if (FDODeviceExtension->Flags & USBSTOR_FDO_FLAGS_RESET_REQUIRED)
     {
+        USBSTOR_AcquireResetLock(FDODeviceExtension);
         FDODeviceExtension->Flags |= USBSTOR_FDO_FLAGS_DEVICE_RESETTING;
         KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
         IoReleaseCancelSpinLock(OldLevel);
@@ -313,6 +414,7 @@ USBSTOR_QueueNextRequest(
     ASSERT(Request);
     IoSetCancelRoutine(Irp, NULL);
     FDODeviceExtension->ActiveSrb = Request;
+    FDODeviceExtension->ActiveSequence = USBSTOR_IRP_SEQUENCE(Irp);
     KeReleaseSpinLockFromDpcLevel(&FDODeviceExtension->IrpListLock);
     IoReleaseCancelSpinLock(OldLevel);
 

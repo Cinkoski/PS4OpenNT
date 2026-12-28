@@ -10,6 +10,7 @@
 #include <ntddk.h>
 #include "ps4_fw_hash.h"
 
+/* Legacy location, searched after C:\FW (see ps4/ps4fw_path.h). */
 #define PS4_FW_DIR_PATH L"\\SystemRoot\\System32\\drivers\\amdgpu\\"
 #define PS4_FW_IP_VERSION_ANY       0xFFFFU
 #define PS4_FW_UCODE_VERSION_ANY    0xFFFFFFFFUL
@@ -83,9 +84,10 @@ extern const PS4_FW_PIN Ps4FwPinUvdLiverpool;
 extern const PS4_FW_PIN Ps4FwPinUvdGladius;
 
 /*
- * Load an AMD firmware blob from \SystemRoot\System32\drivers\amdgpu\<FileName>
- * at PASSIVE_LEVEL, validate common_firmware_header bounds and declared file
- * size, and return the parsed PS4_FW_IMAGE. Caller releases with Ps4FwFree().
+ * Load an AMD firmware blob named FileName from C:\FW, or from the legacy
+ * \SystemRoot\System32\drivers\amdgpu directory, at PASSIVE_LEVEL, validate
+ * common_firmware_header bounds and declared file size, and return the parsed
+ * PS4_FW_IMAGE. Caller releases with Ps4FwFree().
  */
 NTSTATUS
 Ps4FwLoad(

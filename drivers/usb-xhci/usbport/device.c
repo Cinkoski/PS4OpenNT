@@ -2950,8 +2950,15 @@ USBPORT_RestoreDevice(IN PDEVICE_OBJECT FdoDevice,
             if (PipeHandle != &OldDeviceHandle->PipeHandle)
             {
                 USBPORT_AddPipeHandle(NewDeviceHandle, PipeHandle);
+                if (PipeHandle->StreamCount != 0)
+                {
+                    InterlockedDecrement(&OldDeviceHandle->StreamPipeCount);
+                    InterlockedIncrement(&NewDeviceHandle->StreamPipeCount);
+                }
 
-                if (!(PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE))
+                /* The base pipe reopens the endpoint with all of its streams. */
+                if (!PipeHandle->BasePipe &&
+                    !(PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE))
                 {
                     Endpoint = PipeHandle->Endpoint;
                     Endpoint->DeviceHandle = NewDeviceHandle;

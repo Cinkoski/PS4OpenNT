@@ -74,6 +74,15 @@ USBPORT_IsPowerOfTwo(_In_ ULONG Value)
 }
 
 static
+ULONG
+USBPORT_GetCompanionStreams(_In_ UCHAR CompanionAttributes)
+{
+    ULONG Exponent = CompanionAttributes & 0x1F;
+
+    return (Exponent == 0 || Exponent > 16) ? 0 : 1UL << Exponent;
+}
+
+static
 NTSTATUS
 USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
                                 IN PURB Urb)
@@ -122,11 +131,26 @@ USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
     if (!USBPORT_IsPowerOfTwo(StreamCount) || StreamCount > 0xFFFFu)
         return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_INVALID_PARAMETER);
 
+    /* The device tells how many streams each of its endpoints can take. */
+    if (!PipeHandle->SsCompanionValid ||
+        StreamCount > USBPORT_GetCompanionStreams(PipeHandle->SsCompanionAttributes))
+    {
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+    }
+
     FdoExtension = FdoDevice->DeviceExtension;
     Packet = &FdoExtension->MiniPortInterface->Packet;
 
+    if (!Packet->ReopenEndpoint)
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+
+    if (!NT_SUCCESS(USBPORT_StartStreamSampler(FdoDevice)))
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_INSUFFICIENT_RESOURCES);
+
+    if (USBPORT_EndpointHasQueuedTransfers(FdoDevice, Endpoint, NULL))
+        return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_ERROR_BUSY);
+
     Endpoint->EndpointProperties.Reserved6 = StreamCount;
-    if (Packet->ReopenEndpoint)
     {
         MPSTATUS MpStatus = Packet->ReopenEndpoint(FdoExtension->MiniPortExt,
                                                    &Endpoint->EndpointProperties,
@@ -139,6 +163,7 @@ USBPORT_HandleOpenStaticStreams(IN PDEVICE_OBJECT FdoDevice,
     }
 
     PipeHandle->StreamCount = StreamCount;
+    InterlockedIncrement(&DeviceHandle->StreamPipeCount);
 
     for (ix = 0; ix < StreamCount; ix++)
     {
@@ -207,6 +232,9 @@ USBPORT_HandleCloseStaticStreams(IN PDEVICE_OBJECT FdoDevice,
 
     if (PipeHandle->StreamCount != 0)
     {
+        if (USBPORT_EndpointHasQueuedTransfers(FdoDevice, PipeHandle->Endpoint, NULL))
+            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_ERROR_BUSY);
+
         USBPORT_CloseStaticStreamsInternal(FdoDevice,
                                            DeviceHandle,
                                            PipeHandle,
@@ -972,6 +1000,26 @@ USBPORT_ValidateTransferParametersURB(IN PURB Urb)
     return STATUS_SUCCESS;
 }
 
+/*
+ * USBPORT_SplitTransfer divides only bulk and interrupt transfers of endpoints
+ * that take at most a page at a time, and stops the system for any other
+ * transfer above the endpoint limit.
+ */
+static
+BOOLEAN
+USBPORT_IsTransferLengthSupported(IN PUSBPORT_ENDPOINT Endpoint,
+                                  IN ULONG TransferLength)
+{
+    PUSBPORT_ENDPOINT_PROPERTIES Properties = &Endpoint->EndpointProperties;
+
+    if (TransferLength <= Properties->MaxTransferSize)
+        return TRUE;
+
+    return Properties->MaxTransferSize <= PAGE_SIZE &&
+           (Properties->TransferType == USBPORT_TRANSFER_TYPE_BULK ||
+            Properties->TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT);
+}
+
 NTSTATUS
 NTAPI
 USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
@@ -982,6 +1030,7 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
 {
     struct _URB_CONTROL_TRANSFER *UrbRequest;
     PUSBPORT_DEVICE_HANDLE DeviceHandle;
+    PUSBPORT_PIPE_HANDLE PipeHandle;
     NTSTATUS Status;
     USBD_STATUS USBDStatus;
 
@@ -1025,7 +1074,11 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
         }
     }
 
-    if (!USBPORT_ValidatePipeHandle(DeviceHandle, UrbRequest->PipeHandle))
+    PipeHandle = UrbRequest->PipeHandle;
+
+    /* A pipe without bandwidth has no endpoint to send anything to. */
+    if (!USBPORT_ValidatePipeHandle(DeviceHandle, PipeHandle) ||
+        (PipeHandle->Flags & PIPE_HANDLE_FLAG_NULL_PACKET_SIZE))
     {
         Status = USBPORT_USBDStatusToNtStatus(Urb,
                                               USBD_STATUS_INVALID_PIPE_HANDLE);
@@ -1046,6 +1099,17 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
     }
     else
     {
+        if (!USBPORT_IsTransferLengthSupported(PipeHandle->Endpoint,
+                                               UrbRequest->TransferBufferLength))
+        {
+            DPRINT1("USBPORT_ValidateURB: %lu bytes exceed the endpoint limit %lu\n",
+                    UrbRequest->TransferBufferLength,
+                    PipeHandle->Endpoint->EndpointProperties.MaxTransferSize);
+
+            return USBPORT_USBDStatusToNtStatus(Urb,
+                                                USBD_STATUS_INVALID_PARAMETER);
+        }
+
         Status = USBPORT_ValidateTransferParametersURB(Urb);
 
         if (!NT_SUCCESS(Status))
@@ -1081,7 +1145,7 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     USHORT Function;
     PUSBPORT_DEVICE_HANDLE DeviceHandle;
-    NTSTATUS Status = STATUS_NOT_IMPLEMENTED;
+    NTSTATUS Status;
 
     ASSERT(Urb);
 
@@ -1101,6 +1165,9 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
         DPRINT1("USBPORT_HandleSubmitURB: Unknown URB function - %x !!!\n",
                Function);
+
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
         return Status;
     }
@@ -1217,8 +1284,9 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
         case URB_FUNCTION_GET_MS_FEATURE_DESCRIPTOR:
             DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_GET_MS_FEATURE_DESCRIPTOR (0x2A) NOT_SUPPORTED\n");
-            return USBPORT_USBDStatusToNtStatus(Urb,
-                                                USBD_STATUS_INVALID_URB_FUNCTION);
+            Status = USBPORT_USBDStatusToNtStatus(Urb,
+                                                  USBD_STATUS_INVALID_URB_FUNCTION);
+            break;
 
         case URB_FUNCTION_GET_STATUS_FROM_DEVICE:
         case URB_FUNCTION_GET_STATUS_FROM_INTERFACE:
@@ -1283,7 +1351,8 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
         case URB_FUNCTION_ISOCH_TRANSFER_USING_CHAINED_MDL:
             DPRINT1("USBPORT_HandleSubmitURB: stream/chained-MDL URB function 0x%02X NOT_SUPPORTED\n",
                     Function);
-            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            Status = USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            break;
 
         case URB_FUNCTION_SYNC_RESET_PIPE_AND_CLEAR_STALL:
             Status = USBPORT_SyncResetPipeAndClearStall(PdoExtension->FdoDevice,
@@ -1340,23 +1409,29 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
         case URB_FUNCTION_TAKE_FRAME_LENGTH_CONTROL:
             DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_TAKE_FRAME_LENGTH_CONTROL (0x03) NOT_SUPPORTED\n");
-            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            Status = USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            break;
 
         case URB_FUNCTION_RELEASE_FRAME_LENGTH_CONTROL:
             DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_RELEASE_FRAME_LENGTH_CONTROL (0x04) NOT_SUPPORTED\n");
-            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            Status = USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            break;
 
         case URB_FUNCTION_GET_FRAME_LENGTH:
             DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_GET_FRAME_LENGTH (0x05) NOT_SUPPORTED\n");
-            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            Status = USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            break;
 
         case URB_FUNCTION_SET_FRAME_LENGTH:
             DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_SET_FRAME_LENGTH (0x06) NOT_SUPPORTED\n");
-            return USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            Status = USBPORT_USBDStatusToNtStatus(Urb, USBD_STATUS_NOT_SUPPORTED);
+            break;
 
         default:
             DPRINT1("USBPORT_HandleSubmitURB: Unknown URB Function - %x\n",
                     Function);
+            Status = USBPORT_USBDStatusToNtStatus(Urb,
+                                                  USBD_STATUS_INVALID_URB_FUNCTION);
             //URB_FUNCTION_RESERVED_0X0016
             //URB_FUNCTION_RESERVE_0X001D
             //URB_FUNCTION_RESERVE_0X002B
@@ -1369,57 +1444,7 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
     if (Status == STATUS_PENDING)
     {
-        /*
-         * Give an IRQ-less controller a single millisecond to retire work that
-         * completed during submission. Sample more often than the 125 us xHCI
-         * event moderation window, so a BOT request does not wait for the next
-         * 1 ms controller tick after every short phase.
-         */
-        if ((FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
-            !FdoExtension->DoneTransferFlushActive &&
-            KeGetCurrentIrql() <= DISPATCH_LEVEL &&
-            (Urb->UrbHeader.UsbdFlags & USBD_FLAG_ALLOCATED_TRANSFER) &&
-            Urb->UrbControlTransfer.hca.Reserved8[0] &&
-            ((PUSBPORT_TRANSFER)Urb->UrbControlTransfer.hca.Reserved8[0])->
-                Endpoint->EndpointProperties.TransferType !=
-                    USBPORT_TRANSFER_TYPE_INTERRUPT)
-        {
-            PUSBPORT_TRANSFER Transfer =
-                (PUSBPORT_TRANSFER)Urb->UrbControlTransfer.hca.Reserved8[0];
-            ULONG PollBudgetUs = 1000;
-            ULONG PollIntervalUs =
-                Transfer->TransferParameters.TransferBufferLength <= 64 * 1024
-                    ? 100
-                    : 250;
-
-            for (;;)
-            {
-                if (!InterlockedCompareExchangePointer(
-                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
-                        NULL,
-                        NULL))
-                {
-                    break;
-                }
-
-                USBPORT_PollMiniport(FdoDevice);
-                if (!InterlockedCompareExchangePointer(
-                        (volatile PVOID *)&Urb->UrbControlTransfer.hca.Reserved8[0],
-                        NULL,
-                        NULL))
-                {
-                    break;
-                }
-                if (PollBudgetUs == 0)
-                    break;
-
-                ULONG IntervalUs = min(PollBudgetUs, PollIntervalUs);
-
-                KeStallExecutionProcessor(IntervalUs);
-                PollBudgetUs -= IntervalUs;
-            }
-        }
-
+        /* The URB belongs to the completion path now and may be gone. */
         return Status;
     }
 

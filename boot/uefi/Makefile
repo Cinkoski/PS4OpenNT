@@ -214,11 +214,57 @@ test-warmboot: stub harness $(B)/warmboot-test.cpio
 		-a 'uart=io tsc=1600 nogop usbroot' -s 10 -l ../$(B)/warmboot-test.log \
 		-e 'warmboot test: capability absent' -f 'warmboot test: failed|PANIC'
 	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
-		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
-		-f 'warmboot test: failed|stopping before reusing memory|PANIC' -- -smp 4
+		-a 'uart=io nogop usbroot warmboot' -s 3 -l ../$(B)/warmboot-test.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
 	awk '/warmboot test: refused invalid reset status/ { expected = 1 } \
 	     /warmboot: entered the stub without a hardware reset/ { if (expected) boots++; expected = 0 } \
 	     END { if (boots < 2) exit 1; print "Warm handoffs through virtual EFI runtime: " boots }' $(B)/warmboot-test.log
+	grep -aq 'TSC: .* (previous boot)' $(B)/warmboot-test.log
+
+$(B)/warmboot-corrupt.efi: $(TESTS)/warmboot.c | $(B)/obj
+	$(EFI_APP) -DCORRUPT -o $@ $<
+
+$(B)/warmboot-corrupt.cpio: $(B)/warmboot-corrupt.efi
+	install -D -m644 $< $(B)/warmboot-corrupt-root/EFI/BOOT/BOOTX64.EFI
+	($(call mkcpio,$(B)/warmboot-corrupt-root)) > $@
+
+# A damaged staged environment must reset the console instead of booting.
+.PHONY: test-warmboot-corrupt
+test-warmboot-corrupt: stub harness $(B)/warmboot-corrupt.cpio
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-corrupt.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 20 -l ../$(B)/warmboot-corrupt.log \
+		-e 'warmboot: damaged boot environment; resetting the console' \
+		-f 'warmboot test: failed|PANIC' -- -smp 4
+
+# The next warm entry stops scanning when the disks of the previous boot are back.
+.PHONY: test-warmboot-usb
+test-warmboot-usb: stub harness $(B)/warmboot-test.cpio
+	truncate -s 64M $(B)/warmboot-usb.img
+	$(TESTS)/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+		-a 'uart=io tsc=1600 nogop usbroot warmboot' -s 15 -l ../$(B)/warmboot-usb.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' \
+		-- -smp 4 -device qemu-xhci,id=ps4xhci \
+		-drive if=none,id=ps4usb,file=$(abspath $(B)/warmboot-usb.img),format=raw \
+		-device usb-storage,bus=ps4xhci.0,drive=ps4usb
+	awk '/warmboot: entered the stub without a hardware reset/ { boots++; disk = 0 } \
+	     /exposed EFI_BLOCK_IO disk #0/ { disk = 1 } \
+	     /^Timing/ && boots { if (!disk) exit 1; found++ } \
+	     END { if (found < 2) exit 1; print "Warm entries that found the USB disk: " found }' $(B)/warmboot-usb.log
+
+# scatter= data is gathered on the cold entry only: the staged initramfs must not grow.
+$(B)/warmboot-scatter.txt: $(TESTS)/mkscatter.py $(B)/warmboot-test.cpio
+	python3 $< 'uart=io tsc=1600 nogop usbroot warmboot' $(B)/warmboot-test.cpio $@
+
+.PHONY: test-warmboot-scatter
+test-warmboot-scatter: stub harness $(B)/warmboot-test.cpio $(B)/warmboot-scatter.txt
+	../../tests/emulator/run.sh -q -p ../$(B)/stub.bin -c ../$(B)/warmboot-test.cpio \
+		-b ../$(B)/warmboot-scatter.txt -m 4G -s 15 -l ../$(B)/warmboot-scatter.log \
+		-f 'warmboot test: failed|; resetting the console|PANIC' -- -smp 4
+	awk '/^scatter: .* bytes appended/ { gathered++ } \
+	     /^initramfs: 0x/ { if (n++ == 1) size = $$3; if (n > 2 && $$3 != size) exit bad = 1 } \
+	     /warmboot: entered the stub without a hardware reset/ { boots++ } \
+	     END { if (bad || boots < 2 || gathered != 1) exit 1; \
+	           print "Warm handoffs with scatter data: " boots }' $(B)/warmboot-scatter.log
 
 .PHONY: test-quiet-uart
 test-quiet-uart: stub harness $(B)/warmboot-test.cpio
@@ -375,7 +421,8 @@ MT7668_FW ?= $(HOME)/fw-ps4
 MT7668_BT_FW ?= $(HOME)/linux/extra_firmware/mediatek
 MT7668_BIN := $(wildcard $(addprefix $(MT7668_FW)/,mt7668_patch_e1_hdr.bin mt7668_patch_e2_hdr.bin WIFI_RAM_CODE_MT7668.bin WIFI_RAM_CODE2_SDIO_MT7668.bin EEPROM_MT7668_e1.bin EEPROM_MT7668.bin)) $(wildcard $(MT7668_BT_FW)/mt7668pr2h.bin)
 AMDGPU_FW ?= $(HOME)/linux/extra_firmware/amdgpu
-AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin))
+AMDGPU_BIN := $(wildcard $(addprefix $(AMDGPU_FW)/,liverpool_pfp.bin liverpool_me.bin liverpool_ce.bin liverpool_mec.bin liverpool_mec2.bin liverpool_rlc.bin liverpool_sdma.bin liverpool_sdma1.bin gladius_a_pfp.bin gladius_a_me.bin gladius_a_ce.bin gladius_a_mec.bin gladius_a_mec2.bin gladius_b_pfp.bin gladius_b_me.bin gladius_b_ce.bin gladius_b_mec.bin gladius_b_mec2.bin gladius_rlc.bin gladius_sdma.bin gladius_sdma1.bin liverpool_refresh_uvd.bin))
+FW_README := bundle/FW-README.txt
 SYSTEM_HIVE := /Windows/system32/config/system
 # Without ps4gpu in the image, use --native-drvdb: BasicDisplay then keeps the GPU.
 USBIMG_DRVDB ?= --drvdb bundle/ps4gpu-drvdb.hivexsh
@@ -404,7 +451,7 @@ $(B)/boot_ramimg_debug.cpio: $(B)/root.stamp bundle/bcd-ramimg.sh
 	bash bundle/bcd-ramimg.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_ramimg_debug/EFI/LiberNT/Boot/BCD
 	($(call mkcpio,$(B)/root_ramimg_debug)) > $@
 $(B)/LiberNT-ram.img: $(ISO)/boot.wim $(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
-		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-ramimg.sh | $(B)
+		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README) bundle/build-ramimg.sh | $(B)
 	bash bundle/build-ramimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
@@ -432,27 +479,20 @@ $(PS4_USB_RAMIMG)/debugfix/bootargs.txt: FORCE
 # via EFI_BLOCK_IO_PROTOCOL (usbroot) so drivers/DLLs can be swapped directly on USB.
 PS4_USB_PERSIST := $(B)/ps4-usb-persist
 ps4-usb-persist: $(PS4_USB_PERSIST)/bzImage $(PS4_USB_PERSIST)/initramfs.cpio.gz \
-	$(PS4_USB_PERSIST)/bootargs.txt $(PS4_USB_PERSIST)/LiberNT-usb.img \
-	$(PS4_USB_PERSIST)/debugfix/bzImage \
-	$(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz $(PS4_USB_PERSIST)/debugfix/bootargs.txt
+	$(PS4_USB_PERSIST)/bootargs.txt $(PS4_USB_PERSIST)/LiberNT-usb.img
 
 $(B)/boot_usbroot.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
 	rm -rf $(B)/root_usbroot && cp -a $(B)/root $(B)/root_usbroot
 	bash bundle/bcd-usbroot.sh $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_usbroot/EFI/LiberNT/Boot/BCD
 	($(call mkcpio,$(B)/root_usbroot)) > $@
-$(B)/boot_usbroot_debug.cpio: $(B)/root.stamp bundle/bcd-usbroot.sh
-	rm -rf $(B)/root_usbroot_debug && cp -a $(B)/root $(B)/root_usbroot_debug
-	bash bundle/bcd-usbroot.sh --debug $(B)/root/EFI/LiberNT/Boot/BCD $(B)/root_usbroot_debug/EFI/LiberNT/Boot/BCD
-	($(call mkcpio,$(B)/root_usbroot_debug)) > $@
-$(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio $(B)/boot_usbroot_debug.cpio \
+$(B)/LiberNT-usb.img: $(ISO)/boot.wim $(B)/stub.bin $(B)/boot_usbroot.cpio \
 		$(PS4_HAL) $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) \
-		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) bundle/build-usbimg.sh | $(B)
+		bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README) bundle/build-usbimg.sh | $(B)
 	bash bundle/build-usbimg.sh \
 		--wim $(ISO)/boot.wim --out $@ \
 		--fatten $(FATTEN) --ntfsimg $(NTFSIMG) --mkdiskimg $(MKDISKIMG) --security $(FILESECURITY) \
 		--hal $(PS4_HAL) $(USBIMG_DRVDB) \
 		--bzimage $(B)/stub.bin --initramfs $(B)/boot_usbroot.cpio \
-		--initramfs-dbg $(B)/boot_usbroot_debug.cpio \
 		--cmdline "$(PS4_CMDLINE) usbroot" --efi-root $(B)/root_usbroot \
 		--free-mb $(USBIMG_FREE_MB) \
 		--sys "$(USB_SYS)" --bin "$(PS4_BIN)" --bin32 "$(PS4_BIN32)" --inf "$(PS4_INF)" \
@@ -465,14 +505,8 @@ $(PS4_USB_PERSIST)/bootargs.txt: FORCE
 	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
 $(PS4_USB_PERSIST)/LiberNT-usb.img: $(B)/LiberNT-usb.img
 	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/bzImage: $(B)/stub.bin
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/initramfs.cpio.gz: $(B)/boot_usbroot_debug.cpio
-	mkdir -p $(@D) && cp $< $@
-$(PS4_USB_PERSIST)/debugfix/bootargs.txt: FORCE
-	mkdir -p $(@D) && printf '%s usbroot\n' "$(PS4_CMDLINE)" > $@
 .PRECIOUS: $(B)/boot_%usb.wim $(B)/boot_%usbtest.wim
-$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN)
+$(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF) bundle/ps4gpu-drvdb.hivexsh $(MT7668_BIN) $(AMDGPU_BIN) $(FW_README)
 	rm -rf $@ $@.hv && cp $< $@.tmp && mkdir -p $@.hv
 	wimlib-imagex extract $@.tmp 1 $(SYSTEM_HIVE) --dest-dir=$@.hv --no-acls > /dev/null
 	hivexsh -w $@.hv/system < bundle/ps4gpu-drvdb.hivexsh
@@ -480,8 +514,8 @@ $(B)/boot_%usb.wim: $(B)/boot_%.wim $(USB_SYS) $(PS4_BIN) $(PS4_BIN32) $(PS4_INF
 		for f in $(PS4_BIN); do printf 'add %s /Windows/system32/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_BIN32); do printf 'add %s /Windows/SysWOW64/%s\n' $$f $${f##*/}; done; \
 		for f in $(PS4_INF); do printf 'add %s /Windows/inf/%s\n' $$f $${f##*/}; done; \
-		for f in $(MT7668_BIN); do printf 'add %s /Windows/system32/drivers/mediatek/%s\n' $$f $${f##*/}; done; \
-		for f in $(AMDGPU_BIN); do printf 'add %s /Windows/system32/drivers/amdgpu/%s\n' $$f $${f##*/}; done; \
+		for f in $(MT7668_BIN) $(AMDGPU_BIN); do printf 'add %s /FW/%s\n' $$f $${f##*/}; done; \
+		printf 'add %s /FW/README.txt\n' $(FW_README); \
 		printf 'add %s %s\n' $@.hv/system $(SYSTEM_HIVE); } | wimlib-imagex update $@.tmp 1 > /dev/null
 	rm -rf $@.hv && mv $@.tmp $@
 PS4_PCI_QEMU ?= $(abspath $(CURDIR)/../../out/components/ps4pci-qemutest-amd64/pci-qemutest.sys)

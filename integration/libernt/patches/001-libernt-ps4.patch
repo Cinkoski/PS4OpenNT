@@ -1168,7 +1168,7 @@ index 5976f9c0ca2..43770284ca9 100644
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/thrdini.c
      ${REACTOS_SOURCE_DIR}/ntos/ps/amd64/psarchctx.c
 diff --git a/ntos/po/poshutdown.c b/ntos/po/poshutdown.c
-index cff8ed31dba..715db8e65ce 100644
+index cff8ed31dba..a80138d8565 100644
 --- a/ntos/po/poshutdown.c
 +++ b/ntos/po/poshutdown.c
 @@ -23,9 +23,13 @@ typedef struct _POP_SHUTDOWN_WAIT_ENTRY
@@ -1216,16 +1216,18 @@ index cff8ed31dba..715db8e65ce 100644
  
      DPRINT1("Shutdown: notifying the file systems\n");
      IoShutdownSystem(1);
-@@ -365,11 +377,22 @@ PopGracefulShutdown(
+@@ -365,11 +377,23 @@ PopGracefulShutdown(
          Action = PowerActionShutdownOff;
  
      DPRINT1("Shutdown: powering the devices down for action %d\n", Action);
 -    PopShutdownSendDevices(Action);
 +    DeviceStatus = PopShutdownSendDevices(Action);
-+    if (DeviceStatus == STATUS_IO_TIMEOUT)
++    if (!NT_SUCCESS(DeviceStatus))
 +    {
-+        DPRINT1("Shutdown: device power timed out; continuing to firmware\n");
-+        DeviceStatus = STATUS_SUCCESS;
++        /* This does not refuse a warm restart either: the boot stub stops the DMA
++         * of every device by itself, and checks it, before it reuses memory. */
++        DPRINT1("Shutdown: device power-down failed or timed out (0x%08lx); continuing to firmware\n",
++                DeviceStatus);
 +    }
  
      DPRINT1("Shutdown: handing the machine to the firmware\n");
@@ -1233,14 +1235,13 @@ index cff8ed31dba..715db8e65ce 100644
      {
 +        if (PopWarmRestartRequested)
 +        {
-+            PopEnterWarmRestart(WarmDmaStatus != STATUS_SUCCESS ? WarmDmaStatus :
-+                                NT_SUCCESS(VolumeStatus) ? DeviceStatus : VolumeStatus);
++            PopEnterWarmRestart(WarmDmaStatus != STATUS_SUCCESS ? WarmDmaStatus : VolumeStatus);
 +            return;
 +        }
          HalReturnToFirmware(HalRebootRoutine);
      }
      else
-@@ -385,11 +408,25 @@ NTAPI
+@@ -385,11 +409,25 @@ NTAPI
  PopShutdownSystem(
      _In_ POWER_ACTION SystemAction)
  {
@@ -1374,10 +1375,30 @@ index a6be4ba43ef..6fceb6122f5 100644
  }
  
 diff --git a/ntos/po/povolumes.c b/ntos/po/povolumes.c
-index e5267029990..7f5229ddc44 100644
+index e5267029990..bb812752627 100644
 --- a/ntos/po/povolumes.c
 +++ b/ntos/po/povolumes.c
-@@ -126,7 +126,7 @@ PoRemoveVolumeDevice(
+@@ -53,6 +53,19 @@ PopWriteOutVolume(
+     return Status;
+ }
+ 
++/* A volume that has no such request or cannot be written has nothing left to lose */
++static
++BOOLEAN
++PopIsVolumeDataAtRisk(
++    _In_ NTSTATUS Status)
++{
++    return !NT_SUCCESS(Status) &&
++           Status != STATUS_INVALID_DEVICE_REQUEST &&
++           Status != STATUS_NOT_IMPLEMENTED &&
++           Status != STATUS_NOT_SUPPORTED &&
++           Status != STATUS_MEDIA_WRITE_PROTECTED;
++}
++
+ /* PUBLIC FUNCTIONS ***********************************************************/
+ 
+ CODE_SEG("INIT")
+@@ -126,7 +139,7 @@ PoRemoveVolumeDevice(
   * read under its lock and walked outside it, because a volume may take its
   * own name off the list while it is being written.
   */
@@ -1386,7 +1407,7 @@ index e5267029990..7f5229ddc44 100644
  NTAPI
  PopFlushVolumes(
      _In_ BOOLEAN ShuttingDown)
-@@ -137,6 +137,7 @@ PopFlushVolumes(
+@@ -137,6 +150,7 @@ PopFlushVolumes(
      ULONG Count = 0;
      ULONG Held = 0;
      ULONG i;
@@ -1394,7 +1415,7 @@ index e5267029990..7f5229ddc44 100644
  
      PAGED_CODE();
  
-@@ -152,7 +153,7 @@ PopFlushVolumes(
+@@ -152,7 +166,7 @@ PopFlushVolumes(
      if (Count == 0)
      {
          KeReleaseGuardedMutex(&PopVolumeLock);
@@ -1403,7 +1424,7 @@ index e5267029990..7f5229ddc44 100644
      }
  
      Volumes = ExAllocatePoolWithTag(NonPagedPool,
-@@ -175,15 +176,18 @@ PopFlushVolumes(
+@@ -175,15 +189,18 @@ PopFlushVolumes(
  
      KeReleaseGuardedMutex(&PopVolumeLock);
  
@@ -1414,7 +1435,7 @@ index e5267029990..7f5229ddc44 100644
      {
 -        PopWriteOutVolume(Volumes[i], ShuttingDown);
 +        VolumeStatus = PopWriteOutVolume(Volumes[i], ShuttingDown);
-+        if (NT_SUCCESS(Status) && !NT_SUCCESS(VolumeStatus))
++        if (NT_SUCCESS(Status) && PopIsVolumeDataAtRisk(VolumeStatus))
 +            Status = VolumeStatus;
          ObDereferenceObject(Volumes[i]);
      }

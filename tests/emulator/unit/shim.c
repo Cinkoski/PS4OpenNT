@@ -269,7 +269,7 @@ WEAK UINTN dp_size(const EFI_DEVICE_PATH *dp)
 }
 
 /* --------------------------------------------------------- TSC, misc ---- */
-WEAK void tsc_calibrate(UINT64 mhz) { if (mhz) g_tsc_hz = mhz * 1000000; }
+WEAK void tsc_calibrate(UINT64 mhz, UINT64 known_hz) { (void)known_hz; if (mhz) g_tsc_hz = mhz * 1000000; }
 WEAK UINT64 tsc_us(UINT64 us) { return us * (g_tsc_hz / 1000000); }
 WEAK void udelay(UINT64 us) { (void)us; }
 WEAK UINT32 pci_cfg_read32(UINT32 b, UINT32 d, UINT32 f, UINT32 r) { (void)b; (void)d; (void)f; (void)r; return ~0u; }

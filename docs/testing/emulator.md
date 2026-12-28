@@ -24,5 +24,13 @@ QEMU tests additionally require QEMU, KVM where available, `cpio`, `xz`, and scr
 make -C out/boot-tests test -j"$(nproc)"
 ```
 
+The warm restart has its own targets. They need no ISO and also run without KVM:
+
+```sh
+for t in test-warmboot test-warmboot-usb test-warmboot-corrupt test-warmboot-scatter; do
+  make -C out/boot-tests "$t" || break
+done
+```
+
 The PS4-specific hardware probes are separated from QEMU. A successful emulator run does not qualify a real PS4 display, bridge, audio or warmboot path.
 

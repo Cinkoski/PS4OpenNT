@@ -205,5 +205,8 @@ assert "stage-wim-overlay.sh" in ram_script
 assert "stage-wim-overlay.sh" in usb_script
 assert "wimlib-imagex extract" not in ram_script
 assert "wimlib-imagex extract" not in usb_script
+# 8.3 aliases such as C:\\PROGRA~1 must exist, as in the LiberNT images.
+assert '"$NTFSIMG" --short-names --addfiles' in ram_script
+assert '"$NTFSIMG" --short-names --addfiles' in usb_script
 
 print("PASS: build caches and staged package/media helpers are incremental")

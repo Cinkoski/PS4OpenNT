@@ -2051,6 +2051,10 @@ USBH_SyncDisablePort(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
     PortData = &HubExtension->PortData[Port - 1];
 
+    /* USB 3 hubs have no PORT_ENABLE feature and stall the request. */
+    if (HubExtension->HubDescriptor && USBH_IsSuperSpeedHub(HubExtension))
+        return STATUS_SUCCESS;
+
     RequestType.B = 0;
     RequestType.Recipient = BMREQUEST_TO_DEVICE;
     RequestType.Type = BMREQUEST_CLASS;
@@ -2790,6 +2794,38 @@ USBH_ResetHub(IN PUSBHUB_FDO_EXTENSION HubExtension)
     return Status;
 }
 
+/*
+ * A device can be unplugged and another one plugged in before the change worker
+ * samples the port. The hub then reports connected, but disconnecting disabled
+ * the port, so the device behind the existing PDO is gone.
+ */
+static
+BOOLEAN
+USBH_IsPortDeviceReplaced(
+    _In_ PUSBHUB_PORT_DATA PortData,
+    _In_ const USB_PORT_STATUS_AND_CHANGE *PortStatus)
+{
+    PUSBHUB_PORT_PDO_EXTENSION PortExtension;
+
+    /* Enable and reset occupy the same bits in USB 2 and USB 3. */
+    if (!PortData->DeviceObject ||
+        PortData->ConnectionStatus != DeviceConnected ||
+        !USBH_PortChangeHasConnect(PortStatus) ||
+        !USBH_PortStatusIsConnected(PortStatus) ||
+        PortStatus->PortStatus.Usb20PortStatus.PortEnabledDisabled ||
+        PortStatus->PortStatus.Usb20PortStatus.Reset)
+    {
+        return FALSE;
+    }
+
+    PortExtension = PortData->DeviceObject->DeviceExtension;
+
+    /* USBH_ResetDevice detaches the handle while it re-enumerates the port. */
+    return PortExtension->DeviceHandle != NULL &&
+           PortExtension->CurrentPowerState.DeviceState == PowerDeviceD0 &&
+           !USBH_IsVirtualXhciPort(PortExtension);
+}
+
 VOID
 NTAPI
 USBH_ChangeIndicationWorker(IN PUSBHUB_FDO_EXTENSION HubExtension,
@@ -2802,7 +2838,6 @@ USBH_ChangeIndicationWorker(IN PUSBHUB_FDO_EXTENSION HubExtension,
     USB_HUB_STATUS_AND_CHANGE HubStatus;
     NTSTATUS Status;
     USHORT Port = 0;
-    BOOLEAN UseCachedStatus = FALSE;
 
     DPRINT_SCE("USBH_ChangeIndicationWorker: HubExt=%p WorkItem=%p\n",
                HubExtension,
@@ -2915,6 +2950,37 @@ Enum:
             USHORT FirstPort = 0;
             BOOLEAN AnySet = FALSE;
 
+            /* Bit 0 reports hub-level changes. The hub keeps signalling them
+             * until they are acknowledged. */
+            if (IsBitSet(Bitmap, 0))
+            {
+                Status = USBH_SyncGetHubStatus(HubExtension,
+                                               &HubStatus,
+                                               sizeof(HubStatus));
+
+                if (NT_SUCCESS(Status))
+                {
+                    USBH_ProcessHubStateChange(HubExtension, &HubStatus);
+
+                    if (HubExtension->HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED)
+                    {
+                        goto SubmitTransfer;
+                    }
+                }
+                else
+                {
+                    HubExtension->RequestErrors++;
+
+                    if (HubExtension->RequestErrors > USBHUB_MAX_REQUEST_ERRORS)
+                    {
+                        HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
+                        goto SubmitTransfer;
+                    }
+                }
+
+                AnySet = TRUE;
+            }
+
             /* If the bitmap is empty, probe to discover any pending changes. */
             {
                 USHORT BitPort;
@@ -2988,7 +3054,6 @@ Enum:
                         PortStatus.PortChange.AsUshort16 |=
                             HubExtension->PortStatus.PortChange.AsUshort16;
                     }
-                    UseCachedStatus = TRUE;
                 }
                 else
                 {
@@ -2996,19 +3061,35 @@ Enum:
                                                     Port,
                                                     &PortStatus,
                                                     sizeof(PortStatus));
-                    UseCachedStatus = FALSE;
 
                     if (NT_SUCCESS(Status) &&
                         !USBH_PortStatusIsConnected(&PortStatus) &&
+                        !USBH_PortChangeHasConnect(&PortStatus) &&
+                        !HubExtension->PortData[Port - 1].DeviceObject &&
                         HubExtension->PortData[Port - 1].ConnectionStatus == DeviceConnected)
                     {
-                        /* Preserve a synthetic connect for ports we already marked. */
+                        /* Preserve a synthetic connect for ports we already marked,
+                         * but never hide a disconnect that the hub reported. */
                         USBH_PortStatusForceConnected(&PortStatus);
                     }
                 }
 
                 if (NT_SUCCESS(Status))
                 {
+                    if (USBH_IsPortDeviceReplaced(&HubExtension->PortData[Port - 1],
+                                                  &PortStatus))
+                    {
+                        USB_PORT_STATUS_AND_CHANGE RemovedStatus = PortStatus;
+
+                        /* Remove the old device; the enumeration this requests
+                         * reads the live status and finds the new one. */
+                        RemovedStatus.PortStatus.AsUshort16 = 0;
+                        USBH_ProcessPortStateChange(HubExtension,
+                                                    Port,
+                                                    &RemovedStatus);
+                        continue;
+                    }
+
                     if (PortStatus.PortChange.Usb20PortChange.ConnectStatusChange &&
                         USBH_PortStatusIsConnected(&PortStatus))
                     {
@@ -3079,6 +3160,11 @@ Enum:
                     if (HubExtension->RequestErrors > USBHUB_MAX_REQUEST_ERRORS)
                     {
                         HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
+
+                        /* The status change transfer stays idle from here on. */
+                        KeSetEvent(&HubExtension->StatusChangeEvent,
+                                   EVENT_INCREMENT,
+                                   FALSE);
                         goto Exit;
                     }
                 }
@@ -3157,86 +3243,6 @@ Enum:
                 /* Keep the change worker alive: restart the loop so the newly
                  * queued bus-relations will run without idling out. */
                 continue;
-            }
-
-            goto SubmitTransfer;
-        }
-
-            /*
-             * If USBH_ChangeIndicationQueryChange has just completed a GET_STATUS
-             * request for this port, prefer the cached status over issuing a new
-             * synchronous query.  This keeps the original change bits visible to
-             * USBH_ProcessPortStateChange, which mirrors Windows hub semantics.
-         */
-        if (Port &&
-            !WorkItem->IsRequestErrors &&
-            HubExtension->Port == Port)
-        {
-            PortStatus = HubExtension->PortStatus;
-            Status = STATUS_SUCCESS;
-            UseCachedStatus = TRUE;
-        }
-
-        if (!UseCachedStatus)
-        {
-            if (Port)
-            {
-                Status = USBH_SyncGetPortStatus(HubExtension,
-                                                Port,
-                                                &PortStatus,
-                                                sizeof(PortStatus));
-            }
-            else
-            {
-                Status = USBH_SyncGetHubStatus(HubExtension,
-                                               &HubStatus,
-                                               sizeof(HubStatus));
-            }
-        }
-
-        if (NT_SUCCESS(Status))
-        {
-            if (Port)
-            {
-                if (PortStatus.PortChange.AsUshort16 == 0 &&
-                    IsBitSet((PUCHAR)(WorkItem + 1), Port))
-                {
-                    USBH_PortChangeMarkConnect(&PortStatus);
-                }
-
-                DPRINT_SCE("USBH_ChangeIndicationWorker: Port %u Status=0x%04X Change=0x%04X\n",
-                           Port,
-                           PortStatus.PortStatus.AsUshort16,
-                           PortStatus.PortChange.AsUshort16);
-
-                USBH_ProcessPortStateChange(HubExtension,
-                                            Port,
-                                            &PortStatus);
-            }
-            else
-            {
-                USBH_ProcessHubStateChange(HubExtension,
-                                           &HubStatus);
-            }
-
-            /*
-             * A hub or port change has been observed and processed.
-             * Make sure the PnP manager is notified so that
-             * USBH_FdoQueryBusRelations will be called to (re)enumerate
-             * children on this hub.  Also set DO_ENUMERATION so that
-             * the bus-relations path will not bail out early.
-             */
-            HubExtension->HubFlags |= USBHUB_FDO_FLAG_DO_ENUMERATION;
-            IoInvalidateDeviceRelations(HubExtension->LowerPDO, BusRelations);
-        }
-        else
-        {
-            HubExtension->RequestErrors++;
-
-            if (HubExtension->RequestErrors > USBHUB_MAX_REQUEST_ERRORS)
-            {
-                HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
-                goto Exit;
             }
         }
     }

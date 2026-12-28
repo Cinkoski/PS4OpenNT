@@ -53,7 +53,7 @@ USBSTOR_FdoHandleDeviceRelations(
     if (IoStack->Parameters.QueryDeviceRelations.Type == BusRelations)
     {
         // go through array and count device objects
-        for (Index = 0; Index < max(DeviceExtension->MaxLUN, 1); Index++)
+        for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
         {
             if (DeviceExtension->ChildPDO[Index])
             {
@@ -73,7 +73,7 @@ USBSTOR_FdoHandleDeviceRelations(
         DeviceRelations->Count = 0;
 
         // add device objects
-        for (Index = 0; Index < max(DeviceExtension->MaxLUN, 1); Index++)
+        for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
         {
             if (DeviceExtension->ChildPDO[Index])
             {
@@ -120,6 +120,9 @@ USBSTOR_FdoHandleRemoveDevice(
 
     if (DeviceExtension->IrpPendingCount != 0 || DeviceExtension->ActiveSrb != NULL)
         USBSTOR_QueueWaitForPendingRequests(DeviceObject);
+
+    /* The last request may have left a reset that still uses the pipes */
+    USBSTOR_WaitForResets(DeviceExtension);
 
     KeCancelTimer(&DeviceExtension->RequestTimer);
     KeRemoveQueueDpc(&DeviceExtension->RequestTimerDpc);
@@ -170,6 +173,75 @@ USBSTOR_FdoHandleRemoveDevice(
     return Status;
 }
 
+/* Finds the longest data phase that the USB stack takes in one URB. */
+static
+ULONG
+USBSTOR_QueryMaxTransferLength(
+    IN USBD_HANDLE UsbdHandle)
+{
+    ULONG Limit;
+    USHORT Streams;
+
+    if (!NT_SUCCESS(USBD_QueryUsbCapability(UsbdHandle,
+                                            &GUID_USB_CAPABILITY_STATIC_STREAMS,
+                                            sizeof(Streams), (PUCHAR)&Streams,
+                                            NULL)))
+    {
+        return USBSTOR_USB2_MAX_TRANSFER_LENGTH;
+    }
+
+    /* A controller short of low memory takes less than USB 3 allows. */
+    if (NT_SUCCESS(USBD_QueryUsbCapability(UsbdHandle,
+                                           &GUID_PS4_USB_CAPABILITY_BULK_TRANSFER_LIMIT,
+                                           sizeof(Limit), (PUCHAR)&Limit,
+                                           NULL)) &&
+        Limit < USBSTOR_USB3_MAX_TRANSFER_LENGTH)
+    {
+        return max(Limit & ~(PAGE_SIZE - 1), PAGE_SIZE);
+    }
+
+    return USBSTOR_USB3_MAX_TRANSFER_LENGTH;
+}
+
+/*
+ * MaxLUN is the highest LUN, not a count. An empty or unsupported LUN must not
+ * hide the others, so this fails only when none of them can be used.
+ */
+static
+NTSTATUS
+USBSTOR_CreateLuns(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    NTSTATUS Status;
+    NTSTATUS FirstError = STATUS_SUCCESS;
+    BOOLEAN Created = FALSE;
+    ULONG Index;
+
+    for (Index = 0; Index <= DeviceExtension->MaxLUN; Index++)
+    {
+        Status = USBSTOR_CreatePDO(DeviceObject, (UCHAR)Index);
+        if (NT_SUCCESS(Status))
+        {
+            Created = TRUE;
+            continue;
+        }
+
+        DPRINT1("USBSTOR_CreateLuns: LUN %lu of %u failed with Status %x\n",
+                Index, DeviceExtension->MaxLUN, Status);
+        if (NT_SUCCESS(FirstError))
+            FirstError = Status;
+    }
+
+    if (!Created)
+        return FirstError;
+
+    /* Instance IDs also hold the LUN. Count once per start, so that they do
+     * not depend on how many LUNs worked. */
+    DeviceExtension->InstanceCount++;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 USBSTOR_FdoHandleStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -178,9 +250,7 @@ USBSTOR_FdoHandleStartDevice(
 {
     PUSB_INTERFACE_DESCRIPTOR InterfaceDesc;
     NTSTATUS Status;
-    UCHAR Index = 0;
     PIO_WORKITEM WorkItem;
-    USHORT Streams;
 
     // forward irp to lower device
     if (!IoForwardIrpSynchronously(DeviceExtension->LowerDeviceObject, Irp))
@@ -219,11 +289,7 @@ USBSTOR_FdoHandleStartDevice(
             return Status;
         }
     }
-    DeviceExtension->MaxTransferLength = NT_SUCCESS(USBD_QueryUsbCapability(DeviceExtension->UsbdHandle,
-                                                                            &GUID_USB_CAPABILITY_STATIC_STREAMS,
-                                                                            sizeof(Streams), (PUCHAR)&Streams,
-                                                                            NULL)) ?
-                                         USBSTOR_USB3_MAX_TRANSFER_LENGTH : USBSTOR_USB2_MAX_TRANSFER_LENGTH;
+    DeviceExtension->MaxTransferLength = USBSTOR_QueryMaxTransferLength(DeviceExtension->UsbdHandle);
 
     // first get device & configuration & string descriptor
     Status = USBSTOR_GetDescriptors(DeviceObject);
@@ -280,21 +346,13 @@ USBSTOR_FdoHandleStartDevice(
         return Status;
     }
 
-    // now create for each LUN a device object, 1 minimum
-    do
+    // now create for each LUN a device object
+    Status = USBSTOR_CreateLuns(DeviceObject, DeviceExtension);
+    if (!NT_SUCCESS(Status))
     {
-        Status = USBSTOR_CreatePDO(DeviceObject, Index);
-
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("USBSTOR_FdoHandleStartDevice USBSTOR_CreatePDO failed for Index %lu with Status %x\n", Index, Status);
-            return Status;
-        }
-
-        Index++;
-        DeviceExtension->InstanceCount++;
-
-    } while(Index < DeviceExtension->MaxLUN);
+        DPRINT1("USBSTOR_FdoHandleStartDevice no usable LUN %x\n", Status);
+        return Status;
+    }
 
 #if 0
     //

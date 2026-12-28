@@ -25,6 +25,7 @@
 #include <drivers/usbport/usbmport.h>
 #include <libernt/drivers/dumpstor.h>
 #include <ps4/pciinterrupt.h>
+#include <ps4/usbcapability.h>
 #include <libernt/drivers/usbcapability.h>
 
 #if DBG
@@ -86,6 +87,18 @@ USBPORT_FreePoolWithTagDbg(
 
 #define USBPORT_DMA_DIRECTION_FROM_DEVICE 1
 #define USBPORT_DMA_DIRECTION_TO_DEVICE   2
+
+/*
+ * Limits for sampling an IRQ-less controller at DISPATCH_LEVEL. A submission may
+ * sample for 1 ms and a completion for 0.5 ms more when its callback submitted
+ * another transfer. The pause after each window hands the CPU back, and a window
+ * that saw nothing complete pauses for longer.
+ */
+#define USBPORT_FAST_POLL_SUBMIT_US   1000
+#define USBPORT_FAST_POLL_FOLLOWUP_US 500
+#define USBPORT_FAST_POLL_INTERVAL_US 25
+#define USBPORT_FAST_POLL_PAUSE_US    100
+#define USBPORT_FAST_POLL_BACKOFF_US  1000
 
 /* USB 2.0 9.2.6.4: a control request with a data stage completes within
  * 5 s, so a device silent past that is out of specification. */
@@ -214,6 +227,8 @@ typedef struct _USBPORT_TIMESYNC_CONTEXT {
 #define TRANSFER_FLAG_ALLOCATED_MDL 0x00002000
 #define TRANSFER_FLAG_DUMP       0x00004000
 #define TRANSFER_FLAG_TIMED_OUT  0x00008000
+#define TRANSFER_FLAG_MAP_QUEUED 0x00010000 /* linked on MapTransferList */
+#define TRANSFER_FLAG_SAMPLED    0x00020000 /* counted by the stream sampler */
 
 extern KSPIN_LOCK USBPORT_SpinLock;
 extern LIST_ENTRY USBPORT_MiniPortDrivers;
@@ -231,6 +246,7 @@ typedef struct _USBPORT_COMMON_BUFFER_HEADER {
 } USBPORT_COMMON_BUFFER_HEADER, *PUSBPORT_COMMON_BUFFER_HEADER;
 
 typedef struct _USBPORT_ENDPOINT *PUSBPORT_ENDPOINT;
+typedef struct _USBPORT_STREAM_SAMPLER *PUSBPORT_STREAM_SAMPLER;
 
 typedef struct _USB2_HC_EXTENSION *PUSB2_HC_EXTENSION;
 typedef struct _USB2_TT_EXTENSION *PUSB2_TT_EXTENSION;
@@ -278,6 +294,7 @@ typedef struct _USBPORT_DEVICE_HANDLE {
   ULONG DeviceSpeed;
   BOOL IsRootHub;
   LIST_ENTRY PipeHandleList;
+  volatile LONG StreamPipeCount; /* Pipes with open streams. */
   PUSBPORT_CONFIGURATION_HANDLE ConfigHandle;
   struct _USBPORT_DEVICE_HANDLE *HubDeviceHandle;
   USB_DEVICE_DESCRIPTOR DeviceDescriptor;
@@ -525,6 +542,9 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
   BOOLEAN DoneTransferFlushActive;
+  volatile LONG FastPollActive; /* One CPU at a time samples a polled controller. */
+  volatile PVOID FastPollTransfer; /* Awaited transfer; compared, never dereferenced. */
+  ULONGLONG FastPollResumeTime; /* No follow-up window opens before this time. */
   KDPC TransferFlushDpc;
   KSPIN_LOCK FlushTransferSpinLock;
   KSPIN_LOCK FlushPendingTransferSpinLock;
@@ -594,6 +614,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
       PUSBPORT_TT_CLEAR_RUNDOWN TtClearRundown;
       PVOID KeyboardContext;
       EX_RUNDOWN_REF ResumeRundown;
+      PUSBPORT_STREAM_SAMPLER StreamSampler;
     } Aux;
   };
 #else
@@ -609,6 +630,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
       PUSBPORT_TT_CLEAR_RUNDOWN TtClearRundown;
       PVOID KeyboardContext;
       EX_RUNDOWN_REF ResumeRundown;
+      PUSBPORT_STREAM_SAMPLER StreamSampler;
     } Aux;
   };
 #endif
@@ -892,6 +914,51 @@ VOID
 NTAPI
 USBPORT_PollMiniport(
   IN PDEVICE_OBJECT FdoDevice);
+
+BOOLEAN
+NTAPI
+USBPORT_BeginFastPoll(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_TRANSFER Transfer);
+
+VOID
+NTAPI
+USBPORT_RunFastPoll(
+  IN PDEVICE_OBJECT FdoDevice);
+
+/* sampler.c */
+NTSTATUS
+NTAPI
+USBPORT_StartStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+VOID
+NTAPI
+USBPORT_StopStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+VOID
+NTAPI
+USBPORT_FreeStreamSampler(
+  IN PDEVICE_OBJECT FdoDevice);
+
+BOOLEAN
+NTAPI
+USBPORT_BeginSampledTransfer(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
+  IN PUSBPORT_TRANSFER Transfer);
+
+VOID
+NTAPI
+USBPORT_KickStreamSampler(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension);
+
+VOID
+NTAPI
+USBPORT_EndSampledTransfer(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_TRANSFER Transfer);
 
 VOID
 NTAPI
@@ -1711,6 +1778,12 @@ VOID
 NTAPI
 USBPORT_FlushPendingTransfers(
   IN PUSBPORT_ENDPOINT Endpoint);
+
+VOID
+NTAPI
+USBPORT_QueueMapTransfer(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+  IN PUSBPORT_TRANSFER Transfer);
 
 BOOLEAN
 NTAPI

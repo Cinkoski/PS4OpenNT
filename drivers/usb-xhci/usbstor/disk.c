@@ -28,8 +28,8 @@ USBSTOR_FdoFromDevice(
     else
         FdoExtension = ((PPDO_DEVICE_EXTENSION)Common)->LowerDeviceObject->DeviceExtension;
     ASSERT(FdoExtension->Common.IsFDO);
-    ASSERT(FdoExtension->MaxTransferLength == USBSTOR_USB2_MAX_TRANSFER_LENGTH ||
-           FdoExtension->MaxTransferLength == USBSTOR_USB3_MAX_TRANSFER_LENGTH);
+    ASSERT(FdoExtension->MaxTransferLength >= PAGE_SIZE &&
+           FdoExtension->MaxTransferLength <= USBSTOR_USB3_MAX_TRANSFER_LENGTH);
     return FdoExtension;
 }
 
@@ -457,8 +457,11 @@ USBSTOR_HandleInternalDeviceControl(
         case SRB_FUNCTION_FLUSH:
         case SRB_FUNCTION_FLUSH_QUEUE:
         {
-            // wait for pending requests to finish
-            USBSTOR_QueueWaitForPendingRequests(PDODeviceExtension->LowerDeviceObject);
+            // a flush covers the requests before it, a shutdown needs an empty queue
+            if (Request->Function == SRB_FUNCTION_SHUTDOWN)
+                USBSTOR_QueueWaitForPendingRequests(PDODeviceExtension->LowerDeviceObject);
+            else
+                USBSTOR_QueueWaitForAcceptedRequests(PDODeviceExtension->LowerDeviceObject);
 
             Request->SrbStatus = SRB_STATUS_SUCCESS;
             Status = STATUS_SUCCESS;

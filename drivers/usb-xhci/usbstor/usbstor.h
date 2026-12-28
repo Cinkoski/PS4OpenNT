@@ -10,6 +10,7 @@
 #include <classpnp.h>
 #include <libernt/drivers/dumpstor.h>
 #include <libernt/drivers/dumpscsi.h>
+#include <ps4/usbcapability.h>
 
 #define USB_STOR_TAG 'sbsu'
 
@@ -140,16 +141,20 @@ typedef struct
     USBD_CONFIGURATION_HANDLE ConfigurationHandle;                                       // usb configuration handle
     UCHAR BulkInPipeIndex;                                                               // bulk in pipe index
     UCHAR BulkOutPipeIndex;                                                              // bulk out pipe index
-    UCHAR MaxLUN;                                                                        // max lun for device
+    UCHAR MaxLUN;                                                                        // highest lun of device, not a count
     PDEVICE_OBJECT ChildPDO[USB_MAXCHILDREN];                                            // max 16 child pdo devices
     KSPIN_LOCK IrpListLock;                                                              // irp list lock
     LIST_ENTRY IrpListHead;                                                              // irp list head
     ULONG IrpPendingCount;                                                               // count of irp pending
     PSCSI_REQUEST_BLOCK ActiveSrb;                                                       // stores the current active SRB
     KEVENT NoPendingRequests;                                                            // set if no pending or in progress requests
+    ULONG LastSequence;                                                                  // number of the last accepted request
+    ULONG ActiveSequence;                                                                // number of the active request
+    LIST_ENTRY FlushWaiters;                                                             // flushes that wait for older requests, oldest first
     ULONG InstanceCount;                                                                 // pdo instance count
     KSPIN_LOCK CommonLock;
     PIO_WORKITEM ResetDeviceWorkItem;
+    IO_REMOVE_LOCK ResetLock;                                                            // held from before a reset work item is queued until it ends
     ULONG Flags;
     volatile LONG BotResetPending;
     IRP_CONTEXT CurrentIrpContext;
@@ -308,6 +313,11 @@ USBSTOR_HandleExecuteSCSI(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp);
 
+VOID
+USBSTOR_SetResetRecoveryStatus(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
+    IN PIRP Irp);
+
 NTSTATUS
 USBSTOR_SendCSWRequest(
     PFDO_DEVICE_EXTENSION FDODeviceExtension,
@@ -337,6 +347,10 @@ NTAPI
 USBSTOR_StartIo(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp);
+
+VOID
+USBSTOR_QueueWaitForAcceptedRequests(
+    IN PDEVICE_OBJECT DeviceObject);
 
 VOID
 USBSTOR_QueueWaitForPendingRequests(
@@ -405,6 +419,14 @@ USBSTOR_FinishRequest(
     IN PFDO_DEVICE_EXTENSION FDODeviceExtension,
     IN PIRP Irp,
     IN BOOLEAN ResetDevice);
+
+VOID
+USBSTOR_AcquireResetLock(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
+
+VOID
+USBSTOR_WaitForResets(
+    IN PFDO_DEVICE_EXTENSION FDODeviceExtension);
 
 VOID
 NTAPI

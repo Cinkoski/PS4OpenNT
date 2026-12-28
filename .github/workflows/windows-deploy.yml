@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Windows deploy
+
+# Writes an image to virtual disks with the same code that writes a real one.
+on:
+  push:
+    paths:
+      - tools/ps4nt.py
+      - tests/host/ps4nt-windows-test.py
+      - .github/workflows/windows-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  virtual-disk:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: python tests/host/ps4nt-windows-test.py -v
+        env:
+          PS4NT_VHD_TEST: "1"

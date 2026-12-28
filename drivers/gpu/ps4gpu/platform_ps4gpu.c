@@ -3420,6 +3420,44 @@ Ps4GpuUploadVidMmMdl(
     return Ps4WddmDmaUploadVidMmMdl(Context, SegmentId, SegmentOffset, Source, Size, DmaPending);
 }
 
+/* A decoder that runs is stopped by the quiesce; one that did not stop is not trusted. */
+static BOOLEAN
+Ps4GpuWarmRestartReady(_In_ PPS4GPU_CONTEXT Context)
+{
+    return !Context->StartupDmaQuarantined && Context->PciIdsVerified &&
+           Context->Hw.Gfx.Initialized && Context->Hw.Sdma.Initialized &&
+           Context->UvdBoot.DmaState != Ps4UvdDmaStopUnproven &&
+           InterlockedCompareExchange(&Ps4WarmDmaSealed, 0, 0) == 0;
+}
+
+/*
+ * The register sequence of Ps4GpuStopAndReleaseUvdProbe. A failure is returned, not
+ * a bugcheck: shutdown still has volumes to flush, and then resets the console. The
+ * buffers stay allocated, as nothing runs that could reuse them.
+ */
+static NTSTATUS
+Ps4GpuStopUvdForWarmRestart(_Inout_ PPS4GPU_CONTEXT Context)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    int CpuId[4];
+
+    KeWaitForSingleObject(&Context->UvdLock, Executive, KernelMode, FALSE, NULL);
+    if (Context->UvdBoot.DmaState != Ps4UvdDmaUnarmed &&
+        Context->UvdBoot.DmaState != Ps4UvdDmaStopped)
+    {
+        __cpuid(CpuId, 1);
+        Status = Ps4UvdQuiesceLiverpoolViaIo(Context->PciVendorId, Context->PciDeviceId, (ULONG)CpuId[0],
+                                            Context->Bar4IoBase, Context->Bar4IoSize,
+                                            Context->Mmio, Context->Bar5Size, &Context->UvdBoot.DmaState);
+        if (Status == STATUS_SUCCESS && Context->UvdBoot.DmaState != Ps4UvdDmaStopped)
+            Status = STATUS_INVALID_DEVICE_STATE;
+        Ps4GpuLog(Status == STATUS_SUCCESS ? Ps4GpuLogProbe : Ps4GpuLogError,
+                  "PS4GPU: warm restart UVD stop status=0x%08lx\n", (ULONG)Status);
+    }
+    KeReleaseMutex(&Context->UvdLock, FALSE);
+    return Status;
+}
+
 static NTSTATUS NTAPI
 Ps4GpuQuiesceForWarmRestart(_In_ PVOID OpaqueContext)
 {
@@ -3430,6 +3468,9 @@ Ps4GpuQuiesceForWarmRestart(_In_ PVOID OpaqueContext)
     if (InterlockedExchange(&Ps4WarmDmaSealed, 1) != 0)
         return STATUS_INVALID_DEVICE_STATE;
 
+    Status = Ps4GpuStopUvdForWarmRestart(Context);
+    if (Status != STATUS_SUCCESS)
+        return Status;
     Status = Ps4WddmDmaQuiesceForWarmRestart(&Context->WddmDma, &Context->Hw.Gfx,
                                             &Context->Hw.Sdma);
     if (Status == STATUS_SUCCESS && Context->Hw.Gmc.GartMdlInvalidationFailed)
@@ -3459,15 +3500,8 @@ SoftGpuPlatformQueryInterface(
             return STATUS_REVISION_MISMATCH;
         if (QueryInterface->Size < sizeof(*WarmDma))
             return STATUS_BUFFER_TOO_SMALL;
-        if (Context == NULL || Context->StartupDmaQuarantined ||
-            !Context->PciIdsVerified || !Context->Hw.Gfx.Initialized ||
-            !Context->Hw.Sdma.Initialized ||
-            InterlockedCompareExchange(&Ps4WarmDmaSealed, 0, 0) != 0)
+        if (Context == NULL || !Ps4GpuWarmRestartReady(Context))
             return STATUS_DEVICE_NOT_READY;
-        /* The terminal query is KMD-exclusive. Do not hand off live UVD. */
-        if (Context->UvdBoot.DmaState != Ps4UvdDmaUnarmed &&
-            Context->UvdBoot.DmaState != Ps4UvdDmaStopped)
-            return STATUS_DEVICE_BUSY;
         RtlZeroMemory(WarmDma, sizeof(*WarmDma));
         WarmDma->Header.Size = sizeof(*WarmDma);
         WarmDma->Header.Version = PS4_WARM_DMA_INTERFACE_VERSION;
@@ -6553,6 +6587,8 @@ SoftGpuPlatformEscape(
             State.StateFlags |= PS4GPU_WDDM_STATE_QUARANTINED;
         if (InterlockedCompareExchange(&Ps4WarmDmaSealed, 0, 0) != 0)
             State.StateFlags |= PS4GPU_WDDM_STATE_WARM_DMA_SEALED;
+        if (!Ps4GpuWarmRestartReady(Context))
+            State.StateFlags |= PS4GPU_WDDM_STATE_WARM_RESTART_BLOCKED;
         if (Context->Hw.Ih.Initialized)
         {
             Ps4IhGetVmFault(&Context->Hw.Ih, &Fault);
@@ -8444,6 +8480,15 @@ SoftGpuPlatformSubmitCommandVirtual(
 #endif
 
 #if defined(SOFTGPU_PLATFORM_PREEMPT_COMMAND)
+/* Without SDMA firmware, or after a startup quarantine, every packet runs on
+ * the software ring in ps4softgpu, which then owns preemption and reset. */
+static BOOLEAN
+Ps4GpuSoftwareQueueOnly(
+    _In_ const PS4GPU_CONTEXT *Context)
+{
+    return !Context->WddmDma.Initialized || Context->StartupDmaQuarantined;
+}
+
 NTSTATUS
 SoftGpuPlatformPreemptCommand(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -8456,6 +8501,8 @@ SoftGpuPlatformPreemptCommand(
         return STATUS_INVALID_PARAMETER;
 
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+    if (Ps4GpuSoftwareQueueOnly(Context))
+        return STATUS_NOT_SUPPORTED;
     return Ps4WddmDmaPreemptCommand(&Context->WddmDma, Device, PreemptCommand);
 }
 
@@ -8495,6 +8542,7 @@ SoftGpuPlatformQueryEngineStatus(
         return STATUS_DEVICE_NOT_READY;
     QueryEngineStatus->EngineStatus.Value = 0;
     QueryEngineStatus->EngineStatus.Responsive =
+        Ps4GpuSoftwareQueueOnly(Context) ||
         Ps4WddmDmaEngineResponsive(&Context->WddmDma) ? 1U : 0U;
     return STATUS_SUCCESS;
 }
@@ -8511,6 +8559,8 @@ SoftGpuPlatformResetEngine(
     Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
     if (Context == NULL)
         return STATUS_DEVICE_NOT_READY;
+    if (Ps4GpuSoftwareQueueOnly(Context))
+        return STATUS_NOT_SUPPORTED;
     return Ps4WddmDmaResetEngine(&Context->WddmDma, Device, ResetEngine);
 }
 #endif

@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 project(ps4opennt_host_tests LANGUAGES C)
 include(CTest)
 
+# The runner builds Release; the C tests check with assert().
+add_compile_options(-UNDEBUG)
+
 set(REACTOS_HOST_SOURCE_ROOT "" CACHE PATH
     "PS4OpenNT host-test source view")
 if(NOT REACTOS_HOST_SOURCE_ROOT OR
@@ -24,6 +27,7 @@ endfunction()
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     ps4_add_python_test(ps4.build_tools build-tools-test.py)
+    ps4_add_python_test(ps4.firmware_folder firmware-folder-test.py)
     ps4_add_python_test(ps4.ps4nt ps4nt-test.py)
     ps4_add_python_test(ps4.driver_infs driver-inf-test.py)
 endif()

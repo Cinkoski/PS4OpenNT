@@ -634,7 +634,7 @@ USBH_FdoCleanup(IN PUSBHUB_FDO_EXTENSION HubExtension)
     {
         IoCancelIrp(HubExtension->ResetPortIrp);
 
-        KeWaitForSingleObject(&HubExtension->IdleEvent,
+        KeWaitForSingleObject(&HubExtension->ResetEvent,
                               Suspended,
                               KernelMode,
                               FALSE,
@@ -1446,8 +1446,13 @@ EnumStart:
                                             sizeof(USB_PORT_STATUS_AND_CHANGE));
         }
 
-        /* If change worker latched a connect, trust it even if status read shows 0. */
-        if (PortData->ConnectionStatus == DeviceConnected &&
+        /*
+         * If change worker latched a connect, trust it even if status read shows 0.
+         * Once the port has a PDO the hub is authoritative: a disconnect must
+         * reach the removal path below.
+         */
+        if (PortData->DeviceObject == NULL &&
+            PortData->ConnectionStatus == DeviceConnected &&
             !USBH_PortStatusIsConnected(&PortData->PortStatus))
         {
             USBH_PortStatusForceConnected(&PortData->PortStatus);
@@ -1484,8 +1489,7 @@ EnumStart:
         {
             DPRINT_ENUM("USBH_EnumerateHubPorts: Status - %X\n", Status);
             HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
-            DeviceRelations->Count = 0;
-            goto EnumStart;
+            break;
         }
 
         DPRINT("USBH_EnumerateHubPorts: Port - %x, ConnectStatus - %x\n",
@@ -1715,14 +1719,13 @@ PortEnumerationFailure:
         if (HubExtension->HubFlags & USBHUB_FDO_FLAG_DO_ENUMERATION)
         {
             /* A new change arrived while we were enumerating; restart. */
-            HubExtension->HubFlags &= ~USBHUB_FDO_FLAG_DO_ENUMERATION;
-            DeviceRelations->Count = 0;
-            goto EnumStart;
+            goto EnumRestart;
         }
 
+        /* A failed hub drops the devices on its other ports, so one bad port must not fail the hub. */
         if (NT_ERROR(USBH_SyncDisablePort(HubExtension, Port)))
         {
-            HubExtension->HubFlags |= USBHUB_FDO_FLAG_DEVICE_FAILED;
+            DPRINT1("USBH_EnumerateHubPorts: could not disable port %u\n", Port);
         }
 
         if (PortData->DeviceObject)
@@ -1733,8 +1736,19 @@ PortEnumerationFailure:
         }
     }
 
-    /* If we still have latched connections without PDOs, force another pass. */
+EnumRestart:
+
+    if (HubExtension->HubFlags & USBHUB_FDO_FLAG_DEVICE_FAILED)
     {
+        /*
+         * A failed hub skips every port, so another pass could never consume
+         * a latched connect. Drop the request until the hub is started again.
+         */
+        HubExtension->HubFlags &= ~USBHUB_FDO_FLAG_DO_ENUMERATION;
+    }
+    else
+    {
+        /* If we still have latched connections without PDOs, force another pass. */
         BOOLEAN PendingConnect = FALSE;
 
         for (Port = 0; Port < NumberPorts; Port++)
