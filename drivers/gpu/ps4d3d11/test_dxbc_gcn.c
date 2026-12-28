@@ -4236,6 +4236,37 @@ verify_point_program(const char *name, const PS4_GCN_PROGRAM *prog)
 }
 
 static int
+run_point_gs_without_inputs(void)
+{
+    /* dcl vPrim; mov o0, l(0,0,0,1); mov o5.z, vPrim; emit */
+    uint32_t gs_code[] = {0x00020040u, 0u,
+        0x0100085du, 0x0100085cu, 0x0200005eu, 1u,
+        0x0200005fu, 0x0000b000u,
+        0x04000067u, 0x001020f2u, 0u, 1u, 0x03000065u, 0x00102042u, 5u,
+        0x08000036u, 0x001020f2u, 0u, 0x00004002u, 0u, 0u, 0u, 0x3f800000u,
+        0x04000036u, 0x00102042u, 5u, 0x0000b001u,
+        0x01000013u, 0x0100003eu};
+    uint32_t vs[] = {0x00010040u, 3u, 0x0100003eu};
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM gs = {0}, copy = {0}, es = {0};
+    int rc;
+
+    gs_code[1] = sizeof(gs_code) / sizeof(gs_code[0]);
+    rc = Ps4GcnCompileDxbcPointGs(gs_code, gs_code[1], &layout, &gs, &copy) ||
+         layout.EsItemDwords != 1u || layout.InputMask[0] != 0u ||
+         Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+                                  PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
+         verify_point_program("NoInputGS", &gs) ||
+         verify_point_program("NoInputES", &es);
+    if (rc)
+        fprintf(stderr, "FAIL [PointGS_NoInputs]: %s %s\n", gs.ErrorMsg, es.ErrorMsg);
+    Ps4GcnFreeProgram(&gs);
+    Ps4GcnFreeProgram(&copy);
+    Ps4GcnFreeProgram(&es);
+    return rc ? -1 : 0;
+}
+
+static int
 run_point_gs(void)
 {
 #define MOV_POS     0x06000036u, 0x001020f2u, 0u, 0x00201e46u, 0u, 3u
@@ -6924,6 +6955,7 @@ main(void)
     failures += (run_synth_volume_mip_load(1) != 0);
     failures += (run_advanced_stage_metadata() != 0);
     failures += (run_point_gs() != 0);
+    failures += (run_point_gs_without_inputs() != 0);
     failures += (run_stream_output_layout() != 0);
     failures += (run_so_slot0_protocol() != 0);
     failures += (run_vs_stream_output_slots() != 0);

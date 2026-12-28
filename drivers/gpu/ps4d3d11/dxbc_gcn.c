@@ -9518,7 +9518,10 @@ compile_dxbc(
             for (ch = 0u; ch < 4u; ++ch)
                 items += (mask >> ch) & 1u;
         }
-        if (!items || items != EsLayout->EsItemDwords)
+        /* A GS without vertex inputs still has a one-DWORD ring item. */
+        if (!items)
+            items = 1u;
+        if (items != EsLayout->EsItemDwords)
         {
             ctx_fail(&ctx, "Invalid point ES ring item size");
             goto fail;
@@ -10198,10 +10201,13 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
             layout.GsVertexDwords += (c.Outputs[r].Mask >> ch) & 1u;
         }
     }
+    /* The VGT needs a non-empty ES item even if the GS reads only system
+     * values. Nothing writes or reads that DWORD. */
+    if (!layout.EsItemDwords)
+        layout.EsItemDwords = 1u;
     /* D3D11 limits one invocation to 1024 output scalars, which also bounds
      * the GSVS descriptor stride and MUBUF offsets. */
-    if (!layout.EsItemDwords ||
-        layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
+    if (layout.GsVertexDwords * layout.MaxVertices > PS4_GCN_GS_MAX_OUTPUT_SCALARS)
         goto bad_decl;
     for (r = 0u; r < PS4_GCN_PHYSICAL_CBS; ++r)
         if (c.CbSlots[r] != PS4_GCN_UNUSED_BINDING)
