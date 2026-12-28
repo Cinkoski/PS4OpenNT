@@ -1,0 +1,165 @@
+/*
+ * PROJECT:     PS4OpenNT Direct3D 11 hardware tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Shared harness of the self-checking feature level 10 cases
+ * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
+ */
+#pragma once
+
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef ARRAYSIZE
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+
+/* Every byte that no draw may touch keeps this value. */
+#define FILL 0xfeedfaceU
+/* Clear color of all color targets, R8G8B8A8. */
+#define CLEAR 0x40404040U
+#define PIXEL(r, g, b, a) \
+    ((UINT)(r) | ((UINT)(g) << 8) | ((UINT)(b) << 16) | ((UINT)(a) << 24))
+
+/* The driver keeps these paths closed until a boot probe passes; see gates.cpp. */
+enum
+{
+    GATE_POINT_GS = 1 << 0,
+    GATE_GEOMETRY_GS = 1 << 1,
+    GATE_SO = 1 << 2,
+    GATE_SO_SLOTS = 1 << 3,
+    GATE_DRAW_AUTO = 1 << 4,
+    GATE_GS_SO = 1 << 5,
+    GATE_SO_STATS = 1 << 6,
+    GATE_SRV_EXT = 1 << 7,
+    GATE_COUNT = 8,
+    GATE_ALL = (1 << GATE_COUNT) - 1,
+
+    /* Sets of gates that the driver checks together. */
+    GS = GATE_POINT_GS | GATE_GEOMETRY_GS,
+    SO = GATE_SO | GATE_SO_SLOTS,
+    SOGS = GS | SO | GATE_GS_SO,
+};
+
+class Test;
+
+struct Case
+{
+    const char *Name;
+    UINT Gates;
+    void (*Run)(Test &);
+    const char *What;
+};
+
+extern const Case GeometryCases[], StreamOutputCases[], SrvCases[];
+extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount;
+
+/* gates.cpp */
+extern const char *const GateNames[GATE_COUNT];
+bool QueryGates(ID3D11Device *Device, UINT *Gates);
+int GateCommand(const char *Argument);
+
+void Print(const char *Format, ...);
+
+struct Vec4
+{
+    float x, y, z, w;
+};
+
+struct Pixels
+{
+    UINT Width, Height;
+    UINT *Data;
+    UINT &At(UINT x, UINT y) { return Data[y * Width + x]; }
+    void Rect(UINT x, UINT y, UINT w, UINT h, UINT Color)
+    {
+        for (UINT j = y; j < y + h; ++j)
+            for (UINT i = x; i < x + w; ++i)
+                At(i, j) = Color;
+    }
+};
+
+/*
+ * One case on a new device. Every object lives until the case ends. After the
+ * first failed call Bad() is true and the case should return; calls made in
+ * between do nothing.
+ */
+class Test
+{
+public:
+    ID3D11Device *Dev;
+    ID3D11DeviceContext *Ctx;
+    UINT W, H;              /* Size of the targets; W and H macros in shaders. */
+
+    bool Begin(ID3D11Device *Device, ID3D11DeviceContext *Context);
+    void End();
+
+    bool Bad() const { return Status != 0; }
+    void Fail(const char *Format, ...);
+    void Skip(const char *Format, ...);
+    bool Check(HRESULT Hr, const char *What);
+
+    void *Memory(size_t Bytes);
+    Pixels Image(UINT Color = CLEAR);
+
+    ID3DBlob *Compile(const char *Profile, const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
+    ID3D11VertexShader *Vs(ID3DBlob *Code);
+    ID3D11VertexShader *Vs(const char *Source) { return Vs(Compile("vs_4_0", Source)); }
+    ID3D11GeometryShader *Gs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
+    ID3D11GeometryShader *Gs(ID3DBlob *Code, const D3D11_SO_DECLARATION_ENTRY *Entries, UINT Count,
+                             const UINT *Strides, UINT StrideCount);
+    ID3D11PixelShader *Ps(const char *Source);
+    ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
+
+    ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes);
+    ID3D11Buffer *FilledBuffer(UINT Bind, UINT Bytes);
+    ID3D11Texture2D *Texture(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Slices, UINT Bind,
+                             const void *Data = NULL, UINT Pitch = 0);
+    ID3D11ShaderResourceView *Srv(ID3D11Resource *Resource, const D3D11_SHADER_RESOURCE_VIEW_DESC *Desc = NULL);
+    ID3D11ShaderResourceView *BufferSrv(const void *Data, UINT Bytes, DXGI_FORMAT Format, UINT Elements);
+    ID3D11RenderTargetView *Rtv(ID3D11Texture2D *Texture);
+    ID3D11DepthStencilView *Dsv(ID3D11Texture2D *Texture);
+    ID3D11SamplerState *Sampler(D3D11_FILTER Filter);
+    ID3D11Query *Query(D3D11_QUERY Type);
+
+    /* Bind Count cleared W x H targets, a full viewport and a cull-back state. */
+    void Targets(UINT Width, UINT Height, UINT Count = 1, UINT Slices = 1);
+    ID3D11Texture2D *Target(UINT Index) const { return Color[Index]; }
+    ID3D11RenderTargetView *TargetView(UINT Index) const { return ColorView[Index]; }
+    void Viewport(float x, float y, float w, float h);
+    void Cull(D3D11_CULL_MODE Mode, bool Scissor = false);
+
+    /* Bind a list of R32_UINT IDs, as "ID" of the vertex shader in Code. */
+    void Ids(ID3DBlob *Code, const UINT *Values, UINT Count);
+    void Topology(D3D11_PRIMITIVE_TOPOLOGY Topology) { if (!Bad()) Ctx->IASetPrimitiveTopology(Topology); }
+    void Draw(UINT Count, UINT First = 0) { if (!Bad()) Ctx->Draw(Count, First); }
+
+    bool WaitIdle();
+    bool Data(ID3D11Query *Query, void *Result, UINT Bytes);
+    const UINT *ReadBuffer(ID3D11Buffer *Buffer, UINT Bytes);
+    Pixels ReadTexture(ID3D11Texture2D *Texture, UINT Slice = 0);
+
+    void Expect(const Pixels &Expected, UINT Index = 0, UINT Slice = 0);
+    void ExpectWords(const char *What, ID3D11Buffer *Buffer, const UINT *Expected, UINT Count);
+
+    /* The outcome of the case. */
+    UINT Status;            /* 0: good so far, 1: failed, 2: skipped */
+    HRESULT Error;
+    char Message[640];
+
+private:
+    template <class T> T *Keep(T *Object);
+    IUnknown *Objects[1024];
+    void *Blocks[256];
+    UINT ObjectCount, BlockCount;
+    ID3D11Texture2D *Color[8];
+    ID3D11RenderTargetView *ColorView[8];
+};
+
+/* Pixel shader input P, C; helpers for positions and exact 8-bit colors. */
+extern const char *const Prelude;
+extern const char *const VsId;      /* passes the vertex ID buffer on as "ID" */
+extern const char *const PsColor;   /* returns the interpolated color */
