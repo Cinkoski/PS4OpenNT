@@ -327,6 +327,7 @@ void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on t
 void ps4_mon_probe(UINT64 fb, UINT64 fb_size, UINT32 pitch);   /* option "mon": ps4mon.c */
 void ps4_emc_reset(UINT32 type);    /* ResetSystem before ExitBootServices: EMC power-off/reset, returns on failure */
 int acpi_hide_s5(const UINT8 *rsdp);    /* probe.c: rename \_S5 in the DSDT/SSDTs, returns how many */
+int cmos_rtc_absent(void);                  /* probe.c: nothing answers on ports 0x70/0x71 */
 int acpi_mark_no_rtc(const UINT8 *rsdp);    /* probe.c: tell the OS that there is no CMOS RTC, returns how many FADTs */
 #define MAX_XHCI_CONTROLLERS 8U
 typedef struct {

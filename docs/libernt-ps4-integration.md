@@ -143,7 +143,7 @@ the EMC measurement for Aeolia and Belize. Deploy this HAL together with the
 stub, or the stub first: without the table a Baikal console has no calibrated
 TSC.
 
-The consoles have no CMOS RTC. The stub says so in the ACPI FADT
+Where nothing answers on the CMOS RTC ports, the stub says so in the ACPI FADT
 (`IAPC_BOOT_ARCH`, "CMOS RTC Not Present"), and the HAL needs no patch for it:
 it then ticks on the local APIC timer and has no time to offer. `pci.sys` sets
 the date to 2026-01-01 UTC when it loads (`drivers/platform/ps4pci/ps4clock.c`).

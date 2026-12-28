@@ -83,8 +83,9 @@ allows the EMC timer code to leave the HAL patch.
 
 ## Clock without an RTC
 
-The stub must print `ACPI: PS4: FADT marked: no CMOS RTC`, on a cold and on a
-warm entry. LiberNT must then boot at normal speed and show a date of 2026-01-01
+The stub prints the four CMOS status registers and then
+`ACPI: PS4: FADT marked: no CMOS RTC`, or `CMOS RTC answers, FADT left
+unchanged`; record which, on a cold and on a warm entry. LiberNT must then boot at normal speed and show a date of 2026-01-01
 or later; a date in 1601 means that `pci.sys` did not set it. A date set by hand
 or from the network must stay until the next restart.
 

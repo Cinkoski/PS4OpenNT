@@ -50,8 +50,8 @@ int acpi_hide_s5(const UINT8 *rsdp)
 
 /*
  * Sets "CMOS RTC Not Present" in IAPC_BOOT_ARCH, so that the HAL neither reads
- * the clock nor waits for its interrupts. The PS4 firmware does not set it: the
- * ports float. The table is changed in place, so every root table that leads
+ * the clock nor waits for its interrupts. Only for a console whose ports 0x70
+ * and 0x71 float (cmos_rtc_absent): the firmware does not set the bit itself. The table is changed in place, so every root table that leads
  * to it agrees, and a warm restart finds it done already. The revision stays:
  * the HAL goes by the length, and ACPI 1.0 only calls the bytes reserved.
  * Returns how many FADTs are marked.
@@ -82,6 +82,15 @@ static UINT8 cmos(UINT8 r)
 {
     outb(0x70, r);
     return inb(0x71);
+}
+
+/* A floating bus reads all ones, or one constant, from every register. */
+int cmos_rtc_absent(void)
+{
+    UINT8 a = cmos(0x0A), b = cmos(0x0B), c = cmos(0x0C), d = cmos(0x0D);
+
+    BOOT_INFO("ACPI: PS4: CMOS A %02x B %02x C %02x D %02x\n", a, b, c, d);
+    return a == 0xFF || d == 0xFF || (a == b && b == c && c == d);
 }
 
 void platform_probe(const UINT8 *rsdp)
