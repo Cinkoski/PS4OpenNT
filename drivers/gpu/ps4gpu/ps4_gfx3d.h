@@ -435,6 +435,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   DrawAutoCursor;
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri; /* Never set by WDDM. */
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced; /* Never set by WDDM. */
+    const struct _PS4_GFX7_TESS_DRAW *ProbeTess; /* Never set by WDDM. */
     ULONG       ProbeVsSoPass;       /* Private boot probe: 1 = set offset, 2 = append. */
     BOOLEAN     ProbeVsSoCompiled;   /* Private probe uses the DXBC-compiled VS. */
     ULONGLONG   SoBuffers[4], SoCursors[4];

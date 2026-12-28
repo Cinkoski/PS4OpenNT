@@ -1,0 +1,111 @@
+/*
+ * PROJECT:     LiberNT PS4 GPU miniport
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     GFX7 pipeline state of general tessellation draws
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#pragma once
+
+#include "ps4_gfx7_advanced_packets.h"
+#include "ps4_gfx7_tess_plan.h"
+
+#define PS4_GFX7_REG_IA_MULTI_VGT_PARAM 0xA2AAUL
+#define PS4_GFX7_REG_PGM_RSRC3_LS       0x2D47UL
+#define PS4_GFX7_REG_PGM_RSRC3_HS       0x2D07UL
+#define PS4_GFX7_REG_USER_DATA_LS_0     0x2D4CUL
+#define PS4_GFX7_REG_USER_DATA_HS_0     0x2D0CUL
+#define PS4_GFX7_REG_USER_DATA_VS_0     0x2C4CUL
+
+/* 16 user SGPRs and OC_LDS_EN, without scratch or stream output. */
+#define PS4_GFX7_TESS_STAGE_RSRC2       0xA0UL
+#define PS4_GFX7_TESS_STAGE_RSRC2_MASK  0xFFUL
+
+/* A tessellation draw apart from its LS. The stages follow the user SGPR layout of
+ * Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs. */
+typedef struct _PS4_GFX7_TESS_DRAW
+{
+    PS4_GFX7_STAGE Hs, Ds;
+    ULONGLONG RingMc;     /* PS4_GFX7_TESS_RING_BYTES: the off-chip blocks, then the factors. */
+    ULONG InputPoints, OutputPoints;
+    ULONG Domain, Partitioning, Topology; /* D3D11 token values. */
+    ULONG LdsBytesPerPatch, OffchipBytesPerPatch;
+    BOOLEAN UsesPrimitiveId; /* The HS or the DS reads it. */
+} PS4_GFX7_TESS_DRAW;
+
+/* The DS or the PS behind it reads the primitive ID: v3 of the DS. */
+static __inline BOOLEAN
+Ps4Gfx7TessDsPrimitiveId(const PS4_GFX7_TESS_DRAW *Tess)
+{
+    return (Tess->Ds.Rsrc1 & (3UL << 24)) == (3UL << 24);
+}
+
+/* Replaces the standalone VS state of a draw: programs, rings, user SGPRs of the HS and
+ * the DS, thread groups and the patch primitive type. Ls carries RSRC2 without LDS_SIZE.
+ * The caller writes the LS user SGPRs and, when Ps4Gfx7TessDsPrimitiveId says so, GS
+ * scenario A with VGT_PRIMITIVEID_EN. The tables may hold no valid descriptors when
+ * the programs read none. */
+static __inline BOOLEAN
+Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *VertexStage,
+                                const PS4_GFX7_TESS_DRAW *Tess, ULONGLONG HsTableMc, ULONGLONG DsTableMc)
+{
+    const ULONGLONG Limit = 1ULL << 40;
+    const ULONG Patches = Ps4Gfx7PlanTessPatches(Tess->InputPoints, Tess->OutputPoints,
+                                                 Tess->LdsBytesPerPatch, Tess->OffchipBytesPerPatch);
+    const ULONGLONG FactorMc = Tess->RingMc + PS4_GFX7_TESS_OFFCHIP_BYTES;
+    PS4_GFX7_STAGE Ls = *VertexStage;
+    ULONG Offchip[4], Factor[4], MultiVgt, i;
+
+    if (!Patches || !Ps4Gfx7TessConfigValid(Tess->Domain, Tess->Partitioning, Tess->Topology) ||
+        !Tess->RingMc || (Tess->RingMc & 255ULL) || Tess->RingMc > Limit - PS4_GFX7_TESS_RING_BYTES ||
+        (Ls.Rsrc2 & (0x1FFUL << 15)) != 0UL ||
+        (Tess->Hs.Rsrc2 & PS4_GFX7_TESS_STAGE_RSRC2_MASK) != PS4_GFX7_TESS_STAGE_RSRC2 ||
+        (Tess->Ds.Rsrc2 & PS4_GFX7_TESS_STAGE_RSRC2_MASK) != PS4_GFX7_TESS_STAGE_RSRC2 ||
+        (Tess->Ds.Rsrc1 & (2UL << 24)) == 0UL)
+        return FALSE;
+
+    Ls.Rsrc2 |= Ps4Gfx7TessLdsUnits(Patches, Tess->LdsBytesPerPatch) << 15;
+    Ps4Gfx3dBuildBufDesc(Tess->RingMc, PS4_GFX7_TESS_OFFCHIP_BYTES, FALSE, Offchip);
+    Ps4Gfx3dBuildBufDesc(FactorMc, PS4_GFX7_TESS_FACTOR_DWORDS * 4UL, FALSE, Factor);
+    if (!Ps4Gfx7EmitTessellationRings(Ib, FactorMc, PS4_GFX7_TESS_FACTOR_DWORDS, PS4_GFX7_TESS_OFFCHIP_BLOCKS) ||
+        !Ps4Gfx7EmitTessellationState(Ib, &Ls, &Tess->Hs, &Tess->Ds, Patches, Tess->InputPoints,
+                                     Tess->OutputPoints, Tess->Domain - 1UL, Tess->Partitioning - 1UL,
+                                     Tess->Topology - 1UL))
+        return FALSE;
+    Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_LS, 0xFFFFUL, FALSE); /* CU_EN */
+    Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_HS, 0UL, FALSE);      /* No WAVE_LIMIT. */
+
+    /* One primitive group is one thread group. WD_SWITCH_ON_EOP with up to two shader
+     * engines; SWITCH_ON_EOI and PARTIAL_ES_WAVE_ON keep the primitive ID right. */
+    MultiVgt = (Patches - 1UL) | (1UL << 20);
+    if (Tess->UsesPrimitiveId || Ps4Gfx7TessDsPrimitiveId(Tess))
+        MultiVgt |= (1UL << 19) | (1UL << 18);
+    Ps4IbWrite(Ib, PM4_PACKET3(PM4_SET_CONTEXT_REG, 1UL));
+    Ps4IbWrite(Ib, (PS4_GFX7_REG_IA_MULTI_VGT_PARAM - PM4_SET_CONTEXT_REG_START) | (1UL << 28));
+    Ps4IbWrite(Ib, MultiVgt);
+
+    /* HS: s[0:1] table, s[2:5] CB0, s[6:9] off-chip ring, s[10:13] factor ring, s14 patches. */
+    Ps4IbSetShRegSeq(Ib, PS4_GFX7_REG_USER_DATA_HS_0, 16UL, FALSE);
+    Ps4IbWrite(Ib, (ULONG)HsTableMc);
+    Ps4IbWrite(Ib, (ULONG)(HsTableMc >> 32));
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, 0UL);
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, Offchip[i]);
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, Factor[i]);
+    Ps4IbWrite(Ib, Patches);
+    Ps4IbWrite(Ib, 0UL);
+    /* DS: s[0:1] table, s[2:5] CB0, s[6:9] off-chip ring, s10 patches. */
+    Ps4IbSetShRegSeq(Ib, PS4_GFX7_REG_USER_DATA_VS_0, 16UL, FALSE);
+    Ps4IbWrite(Ib, (ULONG)DsTableMc);
+    Ps4IbWrite(Ib, (ULONG)(DsTableMc >> 32));
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, 0UL);
+    for (i = 0UL; i < 4UL; ++i)
+        Ps4IbWrite(Ib, Offchip[i]);
+    Ps4IbWrite(Ib, Patches);
+    for (i = 0UL; i < 5UL; ++i)
+        Ps4IbWrite(Ib, 0UL);
+    return !Ib->Overflow;
+}

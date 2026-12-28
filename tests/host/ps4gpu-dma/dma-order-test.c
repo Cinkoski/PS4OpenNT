@@ -220,6 +220,7 @@ typedef struct
     ULONGLONG Vbs[PS4_3D_MAX_VBS];
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri;
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced;
+    const struct _PS4_GFX7_TESS_DRAW *ProbeTess;
     ULONGLONG PsSrvs[PS4_3D_MAX_PS_SRVS];
     ULONGLONG VsSrvs[PS4_3D_MAX_VS_SRVS];
     ULONGLONG VsCbs[PS4_3D_MAX_VS_CBS], PsCbs[PS4_3D_MAX_PS_CBS];
