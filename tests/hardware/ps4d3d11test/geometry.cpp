@@ -144,13 +144,15 @@ static void Passthrough(Test &T, D3D11_PRIMITIVE_TOPOLOGY Topology)
     T.Layout(&Element, 1, Code);
     ID3D11Buffer *Vertices = T.Buffer(D3D11_BIND_VERTEX_BUFFER, IsStrip ? Strip : List,
                                       IsStrip ? sizeof(Strip) : sizeof(List));
-    T.Gs("[maxvertexcount(6)]\n"
-         "void main(triangle float4 p[3] : SV_Position, inout TriangleStream<GO> s) {\n"
+    /* A bare array input would hit a vkd3d bug: one register per element. */
+    T.Gs("struct VP { float4 p : SV_Position; };\n"
+         "[maxvertexcount(6)]\n"
+         "void main(triangle VP v[3], inout TriangleStream<GO> s) {\n"
          "  GO o; uint i;\n"
          "  o.c = Color(100, 110, 120, 130);\n"
-         "  for (i = 0; i < 3; ++i) { o.p = p[i]; s.Append(o); }\n"
+         "  for (i = 0; i < 3; ++i) { o.p = v[i].p; s.Append(o); }\n"
          "  s.RestartStrip();\n"
-         "  for (i = 0; i < 3; ++i) { o.p = p[2 - i] + float4(1, 0, 0, 0); s.Append(o); }\n"
+         "  for (i = 0; i < 3; ++i) { o.p = v[2 - i].p + float4(1, 0, 0, 0); s.Append(o); }\n"
          "}\n");
     T.Ps(PsColor);
     if (T.Bad())
@@ -498,7 +500,7 @@ static void PrimitiveId(Test &T)
          "struct PO { float4 p : SV_Position; uint prim : SV_PrimitiveID; };\n"
          "[maxvertexcount(4)]\n"
          "void main(line VO v[2], uint prim : SV_PrimitiveID, inout TriangleStream<PO> s) {\n"
-         "  PO o; o.prim = 1000 + prim * 3;\n"
+         "  PO o; o.prim = 1000 + prim * 3 + v[1].id * 2;\n"
          "  for (uint k = 0; k < 4; ++k) { o.p = Corner(prim * 5 + (k & 1) * 4, (k >> 1) * 20); s.Append(o); }\n"
          "}\n");
     T.Ps("float4 main(float4 p : SV_Position, uint prim : SV_PrimitiveID) : SV_Target {\n"
@@ -507,7 +509,25 @@ static void PrimitiveId(Test &T)
     T.Draw(12);
     Pixels Expected = T.Image();
     for (UINT i = 0; i < 6; ++i)
-        Expected.Rect(i * 5, 0, 4, 20, PIXEL((1000 + i * 3) & 255, (1000 + i * 3) >> 8, 7, 8));
+        Expected.Rect(i * 5, 0, 4, 20, PIXEL((1004 + i * 7) & 255, (1004 + i * 7) >> 8, 7, 8));
+    T.Expect(Expected);
+}
+
+static void NoInput(Test &T)
+{
+    /* Reads SV_PrimitiveID only, so the vertices bring no attribute at all. */
+    T.Targets(32, 32);
+    T.Vs("void main() {}\n");
+    T.Gs("struct VO {};\n"
+         "[maxvertexcount(1)]\n"
+         "void main(point VO v[1], uint prim : SV_PrimitiveID, inout PointStream<GO> s) {\n"
+         "  GO o; o.p = Center(prim, prim * 2); o.c = Color(prim, 1, 2, 3); s.Append(o); }\n");
+    T.Ps(PsColor);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Draw(10);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 10; ++i)
+        Expected.At(i, i * 2) = PIXEL(i, 1, 2, 3);
     T.Expect(Expected);
 }
 
@@ -702,7 +722,7 @@ static void DepthOnly(Test &T)
     T.Gs("struct VO { uint id : ID; };\n"
          "[maxvertexcount(4)]\n"
          "void main(point VO v[1], inout TriangleStream<GO> s) {\n"
-         "  GO o; o.c = Color(9, 8, 7, 6);\n"
+         "  GO o; o.c = Color(8 + v[0].id, 8, 7, 6);\n"
          "  for (uint k = 0; k < 4; ++k) { o.p = Corner((k & 1) * 32, (k >> 1) * 32); s.Append(o); }\n"
          "}\n");
     T.Ps(PsColor);
@@ -770,6 +790,7 @@ const Case GeometryCases[] =
     {"gs_instanced", GS, DrawInstanced, "instance data, SV_InstanceID, start instance"},
     {"gs_indexed_instanced", GS, DrawIndexedInstanced, "same with indices"},
     {"gs_primitive_id_out", GS, PrimitiveId, "SV_PrimitiveID from GS to PS"},
+    {"gs_no_input", GATE_POINT_GS, NoInput, "GS that reads only SV_PrimitiveID"},
     {"gs_layers", GATE_POINT_GS, Layers, "SV_RenderTargetArrayIndex, six slices"},
     {"gs_layers_mrt", GS, LayersMrt, "same with two targets"},
     {"gs_layers_depth", GATE_POINT_GS, LayersDepth, "same with a depth array"},
