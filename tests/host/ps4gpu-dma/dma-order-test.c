@@ -192,7 +192,7 @@ typedef struct
     PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo, GsSoProbeBo;
     BOOLEAN AdvancedProbePending;
     BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed;
-    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed;
+    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
     BOOLEAN MsaaDepthSrvProbePassed;
@@ -223,7 +223,7 @@ typedef struct
     ULONGLONG PsSrvs[PS4_3D_MAX_PS_SRVS];
     ULONGLONG VsSrvs[PS4_3D_MAX_VS_SRVS];
     ULONGLONG VsCbs[PS4_3D_MAX_VS_CBS], PsCbs[PS4_3D_MAX_PS_CBS];
-    BOOLEAN ProbeSeparateVsSrvs, ProbeGeometryGs;
+    BOOLEAN ProbeSeparateVsSrvs, ProbeGeometryGs, ProbeSoStats;
     ULONGLONG Indirect;
     ULONG MsaaSrvMask;
     ULONGLONG CsUavs[PS4_3D_MAX_CS_UAVS], CsCounters[PS4_3D_MAX_CS_UAVS];
@@ -243,6 +243,7 @@ static NTSTATUS TestBuildGsSo(const PS4_WDDM_3D_CMD *, const PS4_WDDM_3D_ADDRS *
 static NTSTATUS TestSubmitGsSo(PULONGLONG);
 /* The stream-output probe shares the submission path of the geometry GS probe. */
 static BOOLEAN GsSoProbe;
+static UINT GsSoStats; /* 1: exact counts, 2: swapped counts, 3: a sample without its valid bit. */
 static ULONG GeometryGsDwords; /* Nonzero while the geometry GS probe runs. */
 typedef struct
 {
@@ -4767,6 +4768,24 @@ static void TestV15AndDrawAutoRecords(void)
     CHECK(Ps4WddmSoPatchSpan(
                 &cmd, PS4_3D_GS_SO_BUFFER_PATCH_OFFSET(0), 0, &patch_span) &&
           patch_span == 256);
+    {
+        ULONG words[40] = {0};
+        PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
+
+        cmd.DrawFlags |= PS4_3D_DRAW_SO_STATS;
+        CHECK(Ps4WddmValidSoDraw(&cmd));
+        cmd.DrawFlags &= ~PS4_3D_DRAW_SO_STATS;
+        cmd.GsSo.Targets[2].Enabled = 0; /* Streams 0, 1 and 3 keep a buffer. */
+        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, TRUE);
+        CHECK(!ib.Overflow && ib.Pos == 14 && words[1] == PM4_EVENT_PIPELINESTAT_START);
+        CHECK(words[3] == 0x320 && words[4] == 0 && words[5] == 0x1234 &&
+              words[7] == 0x301 && words[8] == 16 && words[11] == 0x303 && words[12] == 48);
+        ib.Pos = 0;
+        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, FALSE);
+        CHECK(ib.Pos == 14 && words[1] == 0x320 && words[2] == 64 && words[10] == 112 &&
+              words[13] == PM4_EVENT_PIPELINESTAT_STOP);
+        cmd.GsSo.Targets[2].Enabled = 1;
+    }
     cmd.GsSo.RasterizedStream = 2;
     cmd.Ps.CodeSizeBytes = 128;
     cmd.RtvAddress = 0x40000;
@@ -5281,6 +5300,9 @@ static NTSTATUS TestBuildGsSo(const PS4_WDDM_3D_CMD *cmd, const PS4_WDDM_3D_ADDR
         CHECK(!((test->Buffers >> i) & 1) ||
               (addrs->SoBuffers[i] == data + i * PS4_GS_SO_PROBE_REGION_DWORDS * 4 &&
                addrs->SoCursors[i] == data + (PS4_GS_SO_PROBE_CURSORS + i) * 4));
+    CHECK(!(cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) == !(GsSoStats && test->Buffers) &&
+          addrs->ProbeSoStats == (GsSoStats && test->Buffers) &&
+          addrs->Dst == (addrs->ProbeSoStats ? data + PS4_GS_SO_PROBE_STATS * 4 : 0));
     memset(cpu, 0, bytes);
     Ps4IbInit(&stream, (PULONG)((PUCHAR)cpu + PS4_WDDM_3D_SLOT_IB_OFF),
               (bytes - PS4_WDDM_3D_SLOT_IB_OFF) / sizeof(ULONG));
@@ -5319,6 +5341,21 @@ static NTSTATUS TestSubmitGsSo(PULONGLONG fence)
     }
     for (i = 0; i < 4; ++i)
         data[PS4_GS_SO_PROBE_CURSORS + i] = Ps4GsSoProbeCursor(test, i);
+    for (i = 0; GsSoStats && i < 4; ++i)
+    {
+        PS4_3D_SO_STATS_RESULT *stats = (PS4_3D_SO_STATS_RESULT *)(data + PS4_GS_SO_PROBE_STATS);
+        ULONGLONG written = 0, needed = 0;
+
+        CHECK(!stats->Counters[0][i][0] && !stats->Counters[1][i][1]);
+        if (!Ps4GsSoProbeStatistics(GeometryGsDraws, i, &written, &needed))
+            continue;
+        CHECK(written <= needed);
+        stats->Counters[0][i][0] = stats->Counters[0][i][1] = PS4_3D_SO_STATS_VALID | (1000 + i);
+        stats->Counters[1][i][GsSoStats == 2] = stats->Counters[0][i][0] + needed;
+        stats->Counters[1][i][GsSoStats != 2] = stats->Counters[0][i][0] + written;
+        if (GsSoStats == 3 && i == 3)
+            stats->Counters[1][i][0] &= ~PS4_3D_SO_STATS_VALID;
+    }
     if (GeometryGsDraws == GeometryGsBadDraw)
         data[GeometryGsBadDword] ^= 1; /* The target follows 1024 data DWORDs. */
     ++GeometryGsDraws;
@@ -5462,7 +5499,7 @@ static NTSTATUS RunGsSoProbe(PPS4_GFX3D_STATE state, ULONG badDraw, ULONG badDwo
     GeometryGsBadDraw = badDraw;
     GeometryGsBadDword = badDword;
     SrvProbeTimeOutAt = timeOutAt;
-    status = Ps4Gfx3dProbeGeometryStreamOutput(state);
+    status = Ps4Gfx3dProbeGeometryStreamOutput(state, GsSoStats != 0);
     GeometryGsDwords = SrvProbeTimeOutAt = 0;
     GsSoProbe = FALSE;
     CHECK(!GeometryGsPoolUses);
@@ -5489,14 +5526,22 @@ static void TestGsSoProbe(void)
     GeometryGsSubmitStatus = STATUS_SUCCESS;
     for (i = 0; i < RTL_NUMBER_OF(bad); ++i)
     {
-        state.GsSoProbePassed = TRUE; /* A failed run must clear a stale result. */
+        state.GsSoProbePassed = state.SoStatsProbePassed = TRUE; /* A failed run must clear a stale result. */
+        GsSoStats = i & 1;
         CHECK(RunGsSoProbe(&state, bad[i][0], bad[i][1], 0) == STATUS_DATA_ERROR &&
-              GeometryGsDraws == bad[i][0] + 1 && !state.GsSoProbePassed && state.GsSoProbeBo.Size);
+              GeometryGsDraws == bad[i][0] + 1 && !state.GsSoProbePassed && !state.SoStatsProbePassed &&
+              state.GsSoProbeBo.Size);
         Ps4Gmc7VramFree(&gmc, &state.GsSoProbeBo);
     }
-    CHECK(RunGsSoProbe(&state, ~0u, 0, 0) == STATUS_SUCCESS && state.GsSoProbePassed &&
-          GeometryGsDraws == RTL_NUMBER_OF(Ps4GsSoProbeCases) && !state.AdvancedProbePending);
-    Ps4Gmc7VramFree(&gmc, &state.GsSoProbeBo);
+    /* Only exact counts qualify the statistics; the rest of the result does not depend on them. */
+    for (GsSoStats = 0; GsSoStats < 4; ++GsSoStats)
+    {
+        CHECK(RunGsSoProbe(&state, ~0u, 0, 0) == STATUS_SUCCESS && state.GsSoProbePassed &&
+              state.SoStatsProbePassed == (GsSoStats == 1) &&
+              GeometryGsDraws == RTL_NUMBER_OF(Ps4GsSoProbeCases) && !state.AdvancedProbePending);
+        Ps4Gmc7VramFree(&gmc, &state.GsSoProbeBo);
+    }
+    GsSoStats = 0;
     CHECK(RunGsSoProbe(&state, ~0u, 0, 2) == STATUS_IO_TIMEOUT && !state.GsSoProbePassed &&
           state.AdvancedProbePending && state.GsSoProbeBo.Size);
     free(state.GsSoProbeBo.CpuVa); /* End the host model's device lifetime. */

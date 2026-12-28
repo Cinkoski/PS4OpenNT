@@ -2948,7 +2948,8 @@ SoftGpuPlatformQueryStart(
                         if (HwStatus == STATUS_SUCCESS &&
                             Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxGsSoProbe"))
                         {
-                            HwStatus = Ps4Gfx3dProbeGeometryStreamOutput(&Context->Hw.Gfx3d);
+                            HwStatus = Ps4Gfx3dProbeGeometryStreamOutput(&Context->Hw.Gfx3d,
+                                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxSoStatsProbe"));
                             Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: geometry stream output probe status=0x%08lx\n", (ULONG)HwStatus);
                         }
                     }
@@ -3361,6 +3362,7 @@ SoftGpuPlatformStartScanout(
         Context->Hw.Gfx3d.CompiledVsSoProbePassed = FALSE;
         Context->Hw.Gfx3d.MultiSlotSoProbePassed = FALSE;
         Context->Hw.Gfx3d.GsSoProbePassed = FALSE;
+        Context->Hw.Gfx3d.SoStatsProbePassed = FALSE;
         Context->Hw.Gfx3d.ExperimentalTimestampHz = 0UL;
     }
     Context->Hw.Gfx3d.ExperimentalPsUavsEnabled = Context->PciIdsVerified &&
@@ -6044,6 +6046,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_GS_SO;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.SoStatsProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_SO_STATS;
 }
 
 ULONG
@@ -7522,6 +7526,12 @@ Ps4Compute3dPatchSpan(
             *OutSpan = sizeof(PS4_3D_OCCLUSION_RESULT);
             return TRUE;
         }
+        if (Cmd->Op == PS4_3D_OP_DRAW &&
+            (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0)
+        {
+            *OutSpan = sizeof(PS4_3D_SO_STATS_RESULT);
+            return TRUE;
+        }
         if (Cmd->Op == PS4_3D_OP_COPY_LINEAR)
         {
             *OutSpan = (ULONGLONG)Cmd->CopyWidth;
@@ -8234,7 +8244,9 @@ SoftGpuPlatformRender(
             Cmd->Op < PS4_3D_OP_CLEAR_RTV ||
             Cmd->Op > PS4_3D_OP_COPY_MSAA_RGBA8 ||
             ((Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0 &&
-             Cmd->Op != PS4_3D_OP_DRAW))
+             Cmd->Op != PS4_3D_OP_DRAW) ||
+            ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0 &&
+             (Cmd->Op != PS4_3D_OP_DRAW || !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))))
         {
             return STATUS_INVALID_PARAMETER;
         }
@@ -8316,7 +8328,8 @@ SoftGpuPlatformRender(
                  PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO) &&
                 !Context->Hw.Gfx3d.MultiSlotSoProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (Ps4WddmSoNeedsGsProbe(Cmd) && !Context->Hw.Gfx3d.GsSoProbePassed)
+            if ((Ps4WddmSoNeedsGsProbe(Cmd) && !Context->Hw.Gfx3d.GsSoProbePassed) ||
+                ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0 && !Context->Hw.Gfx3d.SoStatsProbePassed))
                 return STATUS_NOT_SUPPORTED;
             if (!Ps4WddmValidSoDrawShape(Cmd, FALSE))
                 return STATUS_INVALID_PARAMETER;
@@ -8513,7 +8526,8 @@ SoftGpuPlatformRender(
             return STATUS_INVALID_PARAMETER;
 
         if ((Cmd->Op == PS4_3D_OP_TIMESTAMP ||
-             (Cmd->Op == PS4_3D_OP_DRAW && (Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0)) &&
+             (Cmd->Op == PS4_3D_OP_DRAW &&
+              (Cmd->DrawFlags & (PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_SO_STATS)) != 0)) &&
             RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress) &&
             (Patch.AllocationOffset & 7U) != 0)
         {

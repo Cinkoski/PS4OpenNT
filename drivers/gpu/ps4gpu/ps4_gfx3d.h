@@ -90,6 +90,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */
+    BOOLEAN         SoStatsProbePassed; /* The same probe also matched the primitive counters. */
     BOOLEAN         DrawAutoProbePassed;
     /* Set only when Ps4Gfx3dProbeGeometryGs reads back every expected pixel.
      * The point-GS probe does not qualify P43D v14 or v17. */
@@ -439,6 +440,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   SoBuffers[4], SoCursors[4];
     BOOLEAN     ProbeSeparateVsSrvs; /* Private boot probe; never set by WDDM. */
     BOOLEAN     ProbeGeometryGs;     /* Private boot probe; never set by WDDM. */
+    BOOLEAN     ProbeSoStats;        /* Private boot probe; never set by WDDM. */
     BOOLEAN     ProbeMsaaIntegerClear;
     const PS4_GFX7_MSAA_DRAW_PROBE *ProbeMsaa;
     ULONGLONG   Ib;
@@ -495,9 +497,11 @@ Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d);
 
 /* Streams three geometry streams into four buffers while rasterizing one of
  * them, then checks data, cursors and pixels. Requires the geometry GS and the
- * four-buffer probes and sets GsSoProbePassed. */
+ * four-buffer probes and sets GsSoProbePassed. Statistics also samples the
+ * primitive counters of each draw; wrong counts only leave SoStatsProbePassed
+ * clear. */
 NTSTATUS
-Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d);
+Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Statistics);
 
 /* Slot memory layout inside each GTT IB slot passed to Ps4Gfx3dBuildWddmCmdIb */
 #define PS4_WDDM_3D_SLOT_VS_TBL_OFF         0x000UL

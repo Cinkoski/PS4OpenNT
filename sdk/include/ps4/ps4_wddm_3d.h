@@ -561,6 +561,7 @@ Ps4WddmIsSrc1BlendFactor(ULONG Factor)
 #define PS4_3D_DRAW_OCCLUSION           (1UL << 16) /* DstAddress is a query result */
 #define PS4_3D_DRAW_DUAL_SOURCE_BLEND   (1UL << 17) /* PS exports both sources for RTV0 */
 #define PS4_3D_DRAW_PROVOKING_LAST      (1UL << 18) /* default is first for existing D3D callers */
+#define PS4_3D_DRAW_SO_STATS            (1UL << 19) /* v15: DstAddress is a PS4_3D_SO_STATS_RESULT */
 
 /* CIK EVENT_WRITE(ZPASS_DONE) stores one 64-bit counter per render backend,
  * at 16-byte intervals. Begin and end use addresses eight bytes apart. */
@@ -626,6 +627,32 @@ typedef struct _PS4_3D_PIPELINE_RESULT
     PS4_3D_PIPELINE_SNAPSHOT Before;
     PS4_3D_PIPELINE_SNAPSHOT After;
 } PS4_3D_PIPELINE_RESULT;
+
+/* Primitive counters that the VGT writes before and after a stream-output draw.
+ * Streams without an enabled buffer keep the contents of the result. Mesa's
+ * si_query.c and radv_query.c both read the needed count first; their comments
+ * list the two fields in the opposite order. */
+#define PS4_3D_SO_STATS_VALID           (1ULL << 63)
+
+typedef struct _PS4_3D_SO_STATS_RESULT
+{
+    ULONGLONG Counters[2][4][2]; /* [before, after][stream][needed, written] */
+} PS4_3D_SO_STATS_RESULT;
+
+/* FALSE if the GPU did not write all four counters of a stream in a cleared result. */
+static __inline int
+Ps4WddmSoStatsCounts(const PS4_3D_SO_STATS_RESULT *Result, ULONG Stream,
+                     ULONGLONG *Written, ULONGLONG *Needed)
+{
+    const ULONGLONG *Before = Result->Counters[0][Stream];
+    const ULONGLONG *After = Result->Counters[1][Stream];
+
+    if ((Before[0] & Before[1] & After[0] & After[1] & PS4_3D_SO_STATS_VALID) == 0ULL)
+        return 0;
+    *Needed = (After[0] - Before[0]) & (PS4_3D_SO_STATS_VALID - 1ULL);
+    *Written = (After[1] - Before[1]) & (PS4_3D_SO_STATS_VALID - 1ULL);
+    return 1;
+}
 
 /* Dispatch command flags */
 #define PS4_3D_DISPATCH_INDIRECT        (1UL << 0)
@@ -1733,7 +1760,8 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
         return FALSE;
     {
         ULONG Allowed = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT |
-                        PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDIRECT;
+                        PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDIRECT |
+                        PS4_3D_DRAW_SO_STATS;
         if (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL)
             Allowed |= PS4_3D_DRAW_SCISSOR_ENABLE | PS4_3D_DRAW_FRONT_CCW |
                        PS4_3D_DRAW_WIREFRAME | PS4_3D_DRAW_BLEND_ENABLE |
