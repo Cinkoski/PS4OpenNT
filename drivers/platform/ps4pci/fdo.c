@@ -758,6 +758,9 @@ FdoStartDevice(
 
     FdoRegisterSlotNotifications(DeviceExtension);
 
+    if (DeviceExtension->ParentPdo == NULL)
+        PciPs4RegisterShutdown(DeviceObject);
+
   Irp->IoStatus.Information = 0;
 
   return STATUS_SUCCESS;
@@ -948,6 +951,7 @@ FdoPnpControl(
 
         case IRP_MN_REMOVE_DEVICE:
             PciBeginStateTransition(DeviceExtension, PciDeleted);
+            IoUnregisterShutdownNotification(DeviceObject);
             FdoUnregisterSlotNotifications(DeviceExtension);
             FdoDeleteChildren(DeviceObject, DeviceExtension);
             if (DeviceExtension->ListEntry.Flink != NULL)
@@ -1087,6 +1091,13 @@ FdoPowerControl(
             {
                 DPRINT("FDO IRP_MN_SET_POWER: System state S%d\n",
                        IrpSp->Parameters.Power.State.SystemState - PowerSystemWorking);
+
+                /* All children are done with S5. On a PS4 this may not return. */
+                if (DeviceExtension->ParentPdo == NULL &&
+                    IrpSp->Parameters.Power.State.SystemState == PowerSystemShutdown)
+                {
+                    PciPs4ShutdownRootBus(IrpSp->Parameters.Power.ShutdownType);
+                }
 
                 /* System power: forward down, then request device power on completion */
                 DeviceExtension->SystemPowerState = IrpSp->Parameters.Power.State.SystemState;

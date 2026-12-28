@@ -12,6 +12,7 @@ list(APPEND SOURCE
     pdo.c
     ps4.c
     ps4clock.c
+    ps4emc.c
     ps4uart.c
     pci.h)
 
