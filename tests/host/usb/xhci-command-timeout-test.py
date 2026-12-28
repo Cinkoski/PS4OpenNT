@@ -23,7 +23,7 @@ def function(name):
 
 constants = ''.join(re.findall(r'(?m)^#define XHCI_(?:GET_COMPLETION|COMPLETION|TRB|CRCR|USBSTS|COMMAND)_\w+(?:\(\w+\))? .*\n',
                                (base / 'hardware.h').read_text()))
-constants += ''.join(re.findall(r'(?m)^#define XHCI_COMMAND_\w+ \d+\n', source))
+constants += ''.join(re.findall(r'(?m)^#define XHCI_(?:COMMAND_\w+|EVENT_RING_SETTLE_US) \d+\n', source))
 abort_result = re.search(r'(?s)typedef enum _XHCI_ABORT_RESULT \{.*?\} XHCI_ABORT_RESULT;\n', source)[0]
 stubs = r'''
 #include <assert.h>
@@ -253,7 +253,8 @@ names = ['XHCI_CommandContextInit', 'XHCI_DereferenceCommandContext', 'XHCI_Comm
          'XHCI_PublishTrbControl', 'XHCI_AdvanceCommandRing', 'XHCI_GetCommandTrbType',
          'XHCI_HandleCommandCompletion', 'XHCI_QueueCommand', 'XHCI_ElapsedMs', 'XHCI_GetCommandRestartIndex',
          'XHCI_WriteCommandRingControl', 'XHCI_WaitForCommandRingStop', 'XHCI_RestartCommandRingLocked',
-         'XHCI_AbortCommand', 'XHCI_WaitForCommandCompletion', 'XHCI_SendCommand']
+         'XHCI_AbortCommand', 'XHCI_ServicePendingEvents', 'XHCI_WaitForCommandCompletion',
+         'XHCI_SendCommand']
 service = r'''
 static void XHCI_ServiceEventRing(PXHCI_EXTENSION e, BOOLEAN ack, BOOLEAN callbacks)
 {
