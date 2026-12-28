@@ -35,6 +35,8 @@
 /* The DrawAuto probe passed: the KMD accepts P43D v16 records. */
 #define PS4GPU_UMD_FEATURE_DRAW_AUTO               (1UL << 1)
 #define PS4GPU_UMD_FEATURE_GS_SO                   (1UL << 2)
+/* The KMD accepts PS4_3D_DRAW_SO_STATS in P43D v15 records. */
+#define PS4GPU_UMD_FEATURE_SO_STATS                (1UL << 3)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {
