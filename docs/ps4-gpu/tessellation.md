@@ -161,6 +161,25 @@ Register types: 1 `v` (the input control points in the control-point phase, as
 - With `VGPR_COMP_CNT` 3, the DS needs GS scenario A and `VGT_PRIMITIVEID_EN`
   (`si_shader_vs`). The miniport takes this from the DS and not from the record.
 
+A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS`:
+
+- `Vs` is the application vertex shader compiled as LS, with `RSRC2` without `LDS_SIZE`.
+  Its `ParamCount` and `VsDistanceMasks` describe the outputs of the DS.
+- `Tess` has the HS and DS bindings, the ring address, `Ps4WddmTessConfig` (domain,
+  partitioning, output topology, control points), the bytes per patch of
+  `PS4_GCN_TESS_LAYOUT`, and `PS4_3D_TESS_USES_PRIMITIVE_ID`.
+- `Topology` is `PS4_3D_TOPO_PATCHLIST`. The vertex count holds whole patches.
+- The user-mode driver owns the ring. All draws of a device can share one, because
+  every draw waits for the ones before it. Its content is scratch.
+- `Ps4WddmValidTessDraw` refuses what later steps add: indexed, indirect and instanced
+  draws, and stream output. MRT, pixel-shader UAVs, VS SRVs and SRV extensions have their own
+  record layouts, so they cannot be combined with tessellation yet. The record bit
+  `PRIMITIVE_ID` is not allowed either: the DS decides.
+- `DEPTH_BIAS` needs triangle output, as for the other draws.
+
+The KMD accepts such a record only after `GfxTessProbe` has passed, and then reports
+`PS4GPU_UMD_FEATURE_TESS`. The probe draws with the same records and the same builder.
+
 `GfxTessProbe=1` runs `Ps4Gfx3dProbeTessellation` at adapter start on a PS4 Slim. It is off
 by default. The compiler output of `test_tess_probe.hlsl` draws seven images, and the
 probe compares every DWORD of each, with the guards around it:

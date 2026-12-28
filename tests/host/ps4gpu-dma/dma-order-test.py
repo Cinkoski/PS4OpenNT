@@ -48,7 +48,7 @@ functions = {
         "Ps4WddmDmaProcessDpc", "Ps4WddmTranslateMrt",
         "Ps4WddmNotifyPreemptionSynchronized", "Ps4WddmNotifyPreemption",
         "Ps4WddmDmaPreemptCommand", "Ps4WddmDmaResetEngine", "Ps4WddmDmaEngineResponsive",
-        "Ps4WddmTranslateCsCounters", "Ps4Wddm3dCmdTargetEngine", "Ps4WddmTranslateSo",
+        "Ps4WddmTranslateCsCounters", "Ps4Wddm3dCmdTargetEngine", "Ps4WddmTranslateSo", "Ps4WddmTranslateTess",
         "Ps4WddmRangesOverlap",
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
@@ -99,7 +99,7 @@ functions = {
                                              "Ps4WddmSurfaceSpanBytes", "Ps4WddmSrvSpanBytes"),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
-        "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses",
+        "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses", "Ps4TessPatchSpan",
     ),
     "dll/directx/ps4d3d11/ps4d3d11.c": ("Ps4AccumulatePipelineStats", "Ps4PackResourceMinLod"),
 }

@@ -23,6 +23,8 @@
 typedef char CHAR;
 typedef unsigned char UCHAR, BOOLEAN;
 typedef uint32_t ULONG, *PULONG;
+typedef uint64_t ULONGLONG;
+typedef int32_t LONG;
 
 #include "ps4_gfx7_tess_plan.h"
 #include "ps4_gfx7_tess_probe.h"

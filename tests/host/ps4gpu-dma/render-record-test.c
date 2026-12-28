@@ -66,7 +66,7 @@ typedef struct
     BOOLEAN ExperimentalSrvExtEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
-    BOOLEAN DrawAutoProbePassed;
+    BOOLEAN DrawAutoProbePassed, TessProbePassed;
     BOOLEAN DrawPredicateProbePassed, DispatchPredicateProbePassed, ResourcePredicateProbePassed;
     BOOLEAN LinearCopyPredicateProbePassed, RectCopyPredicateProbePassed;
 } PS4_GFX3D_STATE;
@@ -130,7 +130,8 @@ static NTSTATUS SoftGpuResolveRenderPlacement(PSOFTGPU_DEVICE Device, const DXGK
 
 /* KMD implementation */
 
-enum { Words = 8192, AllocationSize = 65536 };
+enum { Words = 8192 };
+static UINT AllocationSize = 65536;
 static ULONGLONG User[Words], Dma[Words];
 static D3DDDI_PATCHLOCATIONLIST Patches[600], PatchesOut[600];
 static UINT CommandBytes, PatchCount, WriteOperation;
@@ -237,6 +238,81 @@ static void TestSoStats(void)
     CHECK(Render() == STATUS_INVALID_PARAMETER);
 }
 
+/* A tessellation draw, with its ring in the same allocation as its programs. */
+static void TestTess(void)
+{
+    enum { HS, DS, RING };
+    const UINT ring = 0x10100;
+    PS4_WDDM_3D_CMD *cmd;
+    const PS4_WDDM_3D_CMD *copy = (const PS4_WDDM_3D_CMD *)Dma;
+    UINT i;
+
+    CommandBytes = PatchCount = 0;
+    WriteOperation = 1;
+    AllocationSize = ring + PS4_GFX7_TESS_RING_BYTES;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    CommandBytes = cmd->Size;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    cmd->Topology = PS4_3D_TOPO_PATCHLIST;
+    cmd->VertexOrIndexCount = 12;
+    cmd->InstanceCount = 1;
+    cmd->Vs.CodeSizeBytes = cmd->Tess.Hs.CodeSizeBytes = cmd->Tess.Ds.CodeSizeBytes = 256;
+    cmd->Tess.Hs.PgmRsrc2 = cmd->Tess.Ds.PgmRsrc2 = 0xa0;
+    cmd->Tess.Ds.PgmRsrc1 = 2UL << 24;
+    cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    cmd->Tess.Config = Ps4WddmTessConfig(2, 1, 3, 3, 3);
+    cmd->Tess.Ds.CodeAddress = 0xdeadbeef00ULL;
+    cmd->IndexBufferAddress = 0xdeadbeef00ULL;
+    AddPatch(&cmd->Tess.Hs.CodeAddress, 0x200);
+    AddPatch(&cmd->Tess.Ds.CodeAddress, 0x300);
+    AddPatch(&cmd->Tess.RingAddress, ring);
+    AddPatch(&cmd->Vs.CodeAddress, 0x100);
+
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.TessProbePassed = TRUE;
+    CHECK(Render() == STATUS_SUCCESS);
+    CHECK(copy->Vs.CodeAddress == 0x100100 && copy->Tess.Hs.CodeAddress == 0x100200 &&
+          copy->Tess.Ds.CodeAddress == 0x100300 && copy->Tess.RingAddress == 0x100000 + ring &&
+          !copy->IndexBufferAddress);
+    CHECK(Ps4WddmValidTessDraw(copy));
+
+    /* A missing patch leaves no address; the DMA path refuses the draw then. */
+    PatchCount--;
+    CHECK(Render() == STATUS_SUCCESS && !copy->Vs.CodeAddress && !Ps4WddmValidTessDraw(copy));
+    PatchCount++;
+
+    for (i = HS; i <= RING; ++i)
+    {
+        Patches[i].AllocationOffset += 0x80;
+        CHECK(Render() == STATUS_INVALID_PARAMETER);
+        Patches[i].AllocationOffset -= 0x80;
+    }
+    /* The whole ring has to be in the allocation, and the GPU writes it. */
+    AllocationSize--;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    AllocationSize++;
+    WriteOperation = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    WriteOperation = 1;
+    cmd->Tess.RingBytes = 4096;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    cmd->DrawFlags = PS4_3D_DRAW_INDEXED;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->DrawFlags = 0;
+    /* Patches into bytes that another layout has as an address. */
+    AddPatch(&cmd->IndexBufferAddress, 0);
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[PatchCount - 1].PatchOffset = PS4_3D_TESS_RING_PATCH_OFFSET + 8;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    PatchCount--;
+    /* A truncated record. */
+    CommandBytes -= 8;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    CommandBytes += 8;
+    CHECK(Render() == STATUS_SUCCESS);
+}
+
 int main(void)
 {
     PS4_WDDM_3D_CMD *cmd, *next;
@@ -326,6 +402,7 @@ int main(void)
     copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
     TestSoStats();
-    puts("PASS: P43D records with SRV sections are captured, zeroed, patched and span-checked");
+    TestTess();
+    puts("PASS: P43D records with SRV sections or tessellation are captured, zeroed, patched and span-checked");
     return 0;
 }

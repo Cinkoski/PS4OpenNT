@@ -35,14 +35,14 @@ typedef struct _PS4_GFX7_TESS_DRAW
 
 /* The DS or the PS behind it reads the primitive ID: v3 of the DS. */
 static __inline BOOLEAN
-Ps4Gfx7TessDsPrimitiveId(const PS4_GFX7_TESS_DRAW *Tess)
+Ps4Gfx7StageHasPrimitiveId(ULONG DsRsrc1)
 {
-    return (Tess->Ds.Rsrc1 & (3UL << 24)) == (3UL << 24);
+    return (DsRsrc1 & (3UL << 24)) == (3UL << 24);
 }
 
 /* Replaces the standalone VS state of a draw: programs, rings, user SGPRs of the HS and
  * the DS, thread groups and the patch primitive type. Ls carries RSRC2 without LDS_SIZE.
- * The caller writes the LS user SGPRs and, when Ps4Gfx7TessDsPrimitiveId says so, GS
+ * The caller writes the LS user SGPRs and, when Ps4Gfx7StageHasPrimitiveId says so, GS
  * scenario A with VGT_PRIMITIVEID_EN. The tables may hold no valid descriptors when
  * the programs read none. */
 static __inline BOOLEAN
@@ -78,7 +78,7 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
     /* One primitive group is one thread group. WD_SWITCH_ON_EOP with up to two shader
      * engines; SWITCH_ON_EOI and PARTIAL_ES_WAVE_ON keep the primitive ID right. */
     MultiVgt = (Patches - 1UL) | (1UL << 20);
-    if (Tess->UsesPrimitiveId || Ps4Gfx7TessDsPrimitiveId(Tess))
+    if (Tess->UsesPrimitiveId || Ps4Gfx7StageHasPrimitiveId(Tess->Ds.Rsrc1))
         MultiVgt |= (1UL << 19) | (1UL << 18);
     Ps4IbWrite(Ib, PM4_PACKET3(PM4_SET_CONTEXT_REG, 1UL));
     Ps4IbWrite(Ib, (PS4_GFX7_REG_IA_MULTI_VGT_PARAM - PM4_SET_CONTEXT_REG_START) | (1UL << 28));
