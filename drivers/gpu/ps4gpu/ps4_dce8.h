@@ -29,6 +29,8 @@ typedef struct _PS4_DCE8_MODE {
 } PS4_DCE8_MODE, *PPS4_DCE8_MODE;
 
 #define PS4_DCE8_MAX_AUDIO_SPREAD_PPM   10000UL
+/* DPREFCLK spread of a VBIOS without a table entry, measured on CUH-2216A. */
+#define PS4_DCE8_DEFAULT_AUDIO_SPREAD_PPM 2380UL
 
 typedef struct _PS4_DCE8_STATE {
     volatile UCHAR *MmioBase;
