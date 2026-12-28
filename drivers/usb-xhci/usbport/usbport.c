@@ -4827,7 +4827,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
-    if (USBPORT_EndpointWorker(Endpoint, 0))
+    if (USBPORT_SubmitMappedTransfers(Endpoint))
     {
         USBPORT_InvalidateEndpointHandler(FdoDevice,
                                           Endpoint,

@@ -2472,6 +2472,63 @@ USBPORT_DmaEndpointWorker(IN PUSBPORT_ENDPOINT Endpoint)
     DPRINT_CORE("USBPORT_DmaEndpointWorker exit \n");
 }
 
+/* USBPORT_PollMiniport drives this controller, from the 1 ms timer at the
+ * latest, and its event ring reports the transfers of every endpoint. */
+BOOLEAN
+NTAPI
+USBPORT_IsSampledXhci(IN PUSBPORT_DEVICE_EXTENSION FdoExtension)
+{
+    return (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
+           (FdoExtension->MiniPortInterface->Packet.MiniPortFlags & USB_MINIPORT_FLAGS_USB3);
+}
+
+/*
+ * Hands the queued transfers of a bulk endpoint to a sampled xHCI. An endpoint
+ * that needs anything else gets the complete worker. Returns TRUE, like the
+ * worker, if the caller has to invalidate the endpoint.
+ */
+BOOLEAN
+NTAPI
+USBPORT_SubmitMappedTransfers(IN PUSBPORT_ENDPOINT Endpoint)
+{
+    PDEVICE_OBJECT FdoDevice = Endpoint->FdoDevice;
+    BOOLEAN IsSubmitted = FALSE;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    if (Endpoint->EndpointProperties.TransferType != USBPORT_TRANSFER_TYPE_BULK ||
+        Endpoint->TtExtension ||
+        !USBPORT_IsSampledXhci(FdoDevice->DeviceExtension))
+    {
+        return USBPORT_EndpointWorker(Endpoint, FALSE);
+    }
+
+    if (InterlockedIncrement(&Endpoint->LockCounter))
+    {
+        InterlockedDecrement(&Endpoint->LockCounter);
+        return TRUE;
+    }
+
+    KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
+
+    if (!(Endpoint->Flags & (ENDPOINT_FLAG_NUKE | ENDPOINT_FLAG_ABORTING | ENDPOINT_FLAG_CLOSED)) &&
+        IsListEmpty(&Endpoint->CancelList) &&
+        IsListEmpty(&Endpoint->AbortList) &&
+        USBPORT_GetEndpointState(Endpoint) == USBPORT_ENDPOINT_ACTIVE)
+    {
+        /* A cancelled or aborted transfer asks for another state. */
+        IsSubmitted = USBPORT_DmaEndpointActive(FdoDevice, Endpoint) == USBPORT_ENDPOINT_ACTIVE;
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+
+    if (!IsSubmitted)
+        return USBPORT_EndpointWorker(Endpoint, TRUE); /* Releases the endpoint. */
+
+    InterlockedDecrement(&Endpoint->LockCounter);
+    return FALSE;
+}
+
 BOOLEAN
 NTAPI
 USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
@@ -2482,6 +2539,7 @@ USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
     PUSBPORT_REGISTRATION_PACKET Packet;
     ULONG EndpointState;
     ULONG EndpointStatus = USBPORT_ENDPOINT_RUN;
+    BOOLEAN PollEndpoint;
 
     DPRINT_CORE("USBPORT_EndpointWorker: Endpoint - %p, LockNotChecked - %x\n",
            Endpoint,
@@ -2505,7 +2563,8 @@ USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
 
     KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
 
-    if (USBPORT_GetEndpointState(Endpoint) == USBPORT_ENDPOINT_CLOSED)
+    EndpointState = USBPORT_GetEndpointState(Endpoint);
+    if (EndpointState == USBPORT_ENDPOINT_CLOSED)
     {
         KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
         InterlockedDecrement(&Endpoint->LockCounter);
@@ -2513,7 +2572,13 @@ USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
         return FALSE;
     }
 
-    if ((Endpoint->Flags & (ENDPOINT_FLAG_ROOTHUB_EP0 | ENDPOINT_FLAG_NUKE)) == 0)
+    /* Whoever samples a controller collects the completions of an active
+     * endpoint, so submitting to it need not look for them as well. */
+    PollEndpoint = !USBPORT_IsSampledXhci(FdoExtension) ||
+                   EndpointState != USBPORT_ENDPOINT_ACTIVE ||
+                   Endpoint->TtExtension;
+
+    if ((Endpoint->Flags & (ENDPOINT_FLAG_ROOTHUB_EP0 | ENDPOINT_FLAG_NUKE)) == 0 && PollEndpoint)
     {
         KeAcquireSpinLockAtDpcLevel(&FdoExtension->MiniportSpinLock);
         Packet->PollEndpoint(FdoExtension->MiniPortExt, Endpoint + 1);
