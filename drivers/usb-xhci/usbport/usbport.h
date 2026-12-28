@@ -1474,6 +1474,16 @@ USBPORT_InvalidateEndpointHandler(
 
 BOOLEAN
 NTAPI
+USBPORT_IsSampledXhci(
+  IN PUSBPORT_DEVICE_EXTENSION FdoExtension);
+
+BOOLEAN
+NTAPI
+USBPORT_SubmitMappedTransfers(
+  IN PUSBPORT_ENDPOINT Endpoint);
+
+BOOLEAN
+NTAPI
 USBPORT_EndpointWorker(
   IN PUSBPORT_ENDPOINT Endpoint,
   IN BOOLEAN Flag);

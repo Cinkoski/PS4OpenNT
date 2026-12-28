@@ -853,6 +853,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
     BOOLEAN IsMapTransfer;
     BOOLEAN IsEnd = FALSE;
     BOOLEAN PendingDrained;
+    BOOLEAN IsStarted = FALSE;
     PLIST_ENTRY List;
     PUSBPORT_TRANSFER Transfer;
     PURB Urb;
@@ -895,7 +896,9 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
         {
             if (!IsListEmpty(&Endpoint->TransferList))
             {
-                List = Endpoint->TransferList.Flink;
+                /* Transfers are submitted in list order, so the last one that
+                 * is not completed tells whether any still waits. */
+                List = Endpoint->TransferList.Blink;
 
                 while (List && List != &Endpoint->TransferList)
                 {
@@ -906,7 +909,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
                     /* Skip completed transfers awaiting FlushDoneTransfers removal */
                     if (Transfer->Flags & TRANSFER_FLAG_COMPLETED)
                     {
-                        List = Transfer->TransferLink.Flink;
+                        List = Transfer->TransferLink.Blink;
                         continue;
                     }
 
@@ -920,7 +923,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
                         goto Worker;
                     }
 
-                    List = Transfer->TransferLink.Flink;
+                    break;
                 }
             }
         }
@@ -935,6 +938,10 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
 
             IsEnd = TRUE;
             PendingDrained = TRUE;
+
+            /* The controller already has everything that this call started. */
+            if (IsStarted && USBPORT_IsSampledXhci(FdoExtension))
+                goto Next;
             goto Worker;
         }
 
@@ -1010,6 +1017,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
             USBPORT_InsertIrpInTable(FdoExtension->ActiveIrpTable, Irp);
         }
 
+        IsStarted = TRUE;
         IsMapTransfer = USBPORT_QueueActiveUrbToEndpoint(Endpoint, Urb);
 
         KeReleaseSpinLock(&FdoExtension->FlushTransferSpinLock, OldIrql);
