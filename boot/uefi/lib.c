@@ -12,6 +12,7 @@ int g_debug;
 int g_ascii;
 int g_bs_active;
 UINT64 g_tsc_hz;
+int g_tsc_emc;
 int g_quiet_uart;
 
 void *memcpy(void *d, const void *s, UINTN n)
@@ -365,10 +366,14 @@ void tsc_calibrate(UINT64 mhz, UINT64 known_hz)
     const char *how = "cmdline";
     UINT64 hz = mhz * 1000000;
 
-    if (!hz && (hz = known_hz))
+    if (!hz && (hz = known_hz)) {
         how = "previous boot";
-    if (!hz && (hz = ps4_emc_tsc_hz()))
+        g_tsc_emc = 1;
+    }
+    if (!hz && (hz = ps4_emc_tsc_hz())) {
         how = "EMC timer";
+        g_tsc_emc = 1;
+    }
     if (!hz && (hz = amd_pstate0_hz()))
         how = "AMD P0 MSR";
     if (!hz && (hz = pit_calibrate()))
@@ -376,6 +381,7 @@ void tsc_calibrate(UINT64 mhz, UINT64 known_hz)
     if (!hz || hz < 100000000 || hz > 10000000000ULL) {
         hz = PS4_DEFAULT_TSC_FREQ;
         how = "default";
+        g_tsc_emc = 0;
     }
     g_tsc_hz = hz;
     BOOT_INFO("TSC: %lu.%03lu MHz (%s)\n", hz / 1000000, hz / 1000 % 1000, how);
