@@ -1750,6 +1750,27 @@ Ps4GpuProbeEnabled(
     return Ps4GpuProbeValue(PhysicalDeviceObject, ValueName, 1) != 0;
 }
 
+/* A path whose probe passed on a PS4 Slim is on unless its value is 0. The
+ * probe still runs at every start and keeps the path closed if it fails. */
+static BOOLEAN
+Ps4GpuValidatedGate(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    ULONG Value;
+    NTSTATUS Status = Ps4GpuReadDriverDword(PhysicalDeviceObject, ValueName, &Value);
+
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        return TRUE;
+    if (!NT_SUCCESS(Status) || Value > 1)
+    {
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: %ls must be a REG_DWORD 0 or 1 (status=0x%08lx)\n",
+                  ValueName, (ULONG)Status);
+        return FALSE;
+    }
+    return Value != 0;
+}
+
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
 static ULONG
 Ps4GpuConsumeProbeOptIn(
@@ -2894,19 +2915,19 @@ SoftGpuPlatformQueryStart(
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: VS stream output probe status=0x%08lx\n", (ULONG)HwStatus);
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxVsSoDxbcProbe"))
+                Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxVsSoDxbcProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeVsStreamOutput(&Context->Hw.Gfx3d, TRUE);
                 Context->Hw.Gfx3d.CompiledVsSoProbePassed = NT_SUCCESS(HwStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled VS stream output probe status=0x%08lx\n", (ULONG)HwStatus);
-                if (NT_SUCCESS(HwStatus) && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxSoSlotsProbe"))
+                if (NT_SUCCESS(HwStatus) && Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxSoSlotsProbe"))
                 {
                     HwStatus = Ps4Gfx3dProbeStreamOutputSlots(&Context->Hw.Gfx3d);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: four-buffer stream output probe status=0x%08lx\n", (ULONG)HwStatus);
                 }
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDrawAutoProbe"))
+                Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxDrawAutoProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeDrawAuto(&Context->Hw.Gfx3d);
                 Context->Hw.Gfx3d.DrawAutoProbePassed = NT_SUCCESS(HwStatus);
@@ -2975,20 +2996,20 @@ SoftGpuPlatformQueryStart(
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH)
             {
-                if (Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxPointGsProbe"))
+                if (Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxPointGsProbe"))
                 {
                     HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d, FALSE);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled point GS probe status=0x%08lx\n", (ULONG)HwStatus);
                     if (HwStatus == STATUS_SUCCESS &&
-                        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxGeometryGsProbe"))
+                        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxGeometryGsProbe"))
                     {
                         HwStatus = Ps4Gfx3dProbeGeometryGs(&Context->Hw.Gfx3d);
                         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled geometry GS probe status=0x%08lx\n", (ULONG)HwStatus);
                         if (HwStatus == STATUS_SUCCESS &&
-                            Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxGsSoProbe"))
+                            Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxGsSoProbe"))
                         {
                             HwStatus = Ps4Gfx3dProbeGeometryStreamOutput(&Context->Hw.Gfx3d,
-                                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxSoStatsProbe"));
+                                Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxSoStatsProbe"));
                             Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: geometry stream output probe status=0x%08lx\n", (ULONG)HwStatus);
                         }
                     }
@@ -3408,11 +3429,10 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
-    /* SRV slots 16..127 have host tests only; keep them opt-in until a console run. */
     Context->Hw.Gfx3d.ExperimentalSrvExtEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalSrvExt");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalSrvExt");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     if (Context->CursorReady &&

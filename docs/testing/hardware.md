@@ -105,16 +105,9 @@ pixel or buffer DWORD with values computed on the CPU, and prints one `PASS`,
 `C:\Windows\System32` and the 32-bit one in `C:\Windows\SysWOW64`. The `Boot image`
 workflow also uploads both as `ps4d3d11test-<commit>`.
 
-The driver keeps these paths closed until a GPU probe passes at boot, and only
-runs the probes on request. In a command prompt with administrator rights:
-
-```bat
-ps4d3d11test -gates on
-shutdown /r /t 0
-```
-
-After the restart, run both builds. Each prints first which paths the driver
-opened:
+The driver probes these paths on the GPU at every start of a PS4 Slim and opens
+each one whose probe passes. Run both builds; each prints first which paths the
+driver opened:
 
 ```bat
 ps4d3d11test
@@ -124,20 +117,21 @@ C:\Windows\SysWOW64\ps4d3d11test.exe
 They append to `C:\PS4-Tests\ps4d3d11test-x64.log` and `ps4d3d11test-x86.log`.
 Both logs, complete, are the test result.
 
-- The request covers one boot: the next logon removes it. The exe must stay where
-  it was when `-gates on` ran. `ps4d3d11test -gates off` cancels it earlier. A
-  probe that hangs the GPU can leave that boot without a working display driver.
-  A user who cannot log on then has to delete the values offline, so have a second
-  boot medium ready.
+- To close a path, set its value in the display driver key to `0` as a
+  `REG_DWORD` and restart. The values are `GfxVsSoDxbcProbe`, `GfxSoSlotsProbe`,
+  `GfxDrawAutoProbe`, `GfxPointGsProbe`, `GfxGeometryGsProbe`, `GfxGsSoProbe`,
+  `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
+  leave the driver not working on every boot until its value is `0`, so have a
+  second boot medium ready.
+- `ps4d3d11test -gates on` sets all values to `1` for one boot and
+  `-gates off` removes them, which restores the default.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
-  probes need a PS4 Slim, except the one for more than 16 shader resources.
+  probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so` or `srv` one group, `-list`
   shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
-- `gs_no_input` is known to fail: the driver refuses a geometry shader that reads
-  no vertex data.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
 

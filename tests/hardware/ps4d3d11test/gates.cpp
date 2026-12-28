@@ -221,8 +221,10 @@ int GateCommand(const char *Argument)
             Print("  %s: error %ld", GateValues[i], Error);
         Value = 0;
         Bytes = sizeof(Value);
-        RegQueryValueExA(Key, GateValues[i], NULL, NULL, (BYTE *)&Value, &Bytes);
-        Print("  %s = %lu", GateValues[i], Value);
+        if (RegQueryValueExA(Key, GateValues[i], NULL, NULL, (BYTE *)&Value, &Bytes) == ERROR_FILE_NOT_FOUND)
+            Print("  %s not set (the driver default applies: on)", GateValues[i]);
+        else
+            Print("  %s = %lu", GateValues[i], Value);
     }
     RegFlushKey(Key);
     RegCloseKey(Key);
