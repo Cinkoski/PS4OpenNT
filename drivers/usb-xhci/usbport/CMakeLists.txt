@@ -8,6 +8,7 @@ list(APPEND SOURCE
     iface.c
     ioctl.c
     iso.c
+    perf.c
     pnp.c
     power.c
     queue.c

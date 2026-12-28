@@ -859,6 +859,7 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
     PIRP Irp;
     KIRQL OldIrql;
     BOOLEAN Result;
+    ULONGLONG Time;
 
     DPRINT_CORE("USBPORT_FlushPendingTransfers: Endpoint - %p\n", Endpoint);
 
@@ -1022,7 +1023,9 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
 
 Worker:
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        Time = UsbPerfNow();
         Result = USBPORT_EndpointWorker(Endpoint, FALSE);
+        UsbPerfEnd(USB_PERF_WORKER, Time);
         KeLowerIrql(OldIrql);
 
         if (Result)
@@ -1240,6 +1243,7 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     BOOLEAN FastPoll = FALSE;
     BOOLEAN Sampled;
+    ULONGLONG Time = UsbPerfNow();
 
     DPRINT_CORE("USBPORT_QueueTransferUrb: Urb - %p\n", Urb);
 
@@ -1309,6 +1313,8 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
      * for the next 1 ms controller tick after every phase.
      */
     Sampled = USBPORT_BeginSampledTransfer(FdoExtension, DeviceHandle, Transfer);
+    if (Sampled)
+        Transfer->PerfQueued = Time;
     if (Irp && !Sampled &&
         (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING) &&
         (Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_BULK ||
@@ -1329,12 +1335,21 @@ USBPORT_QueueTransferUrb(IN PURB Urb)
 
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
+    if (Sampled)
+        Time = UsbPerfEnd(USB_PERF_QUEUE, Time);
+
     USBPORT_FlushPendingTransfers(Endpoint);
 
     if (FastPoll)
+    {
         USBPORT_RunFastPoll(FdoDevice);
+    }
     else if (Sampled)
+    {
+        Time = UsbPerfEnd(USB_PERF_FLUSH, Time);
         USBPORT_KickStreamSampler(FdoExtension);
+        UsbPerfEnd(USB_PERF_KICK, Time);
+    }
 }
 
 VOID

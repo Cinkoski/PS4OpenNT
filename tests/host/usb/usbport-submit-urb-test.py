@@ -105,6 +105,11 @@ typedef struct { ULONG TimerFlags; int BadRequestIoCsq; } USBPORT_DEVICE_EXTENSI
 typedef struct { PDEVICE_OBJECT FdoDevice; USBPORT_DEVICE_HANDLE DeviceHandle; }
     USBPORT_RHDEVICE_EXTENSION, *PUSBPORT_RHDEVICE_EXTENSION;
 typedef PVOID PUSBPORT_TRANSFER;
+typedef uint64_t ULONGLONG;
+/* The driver's timing counters are left out. */
+#define UsbPerfNow() ((ULONGLONG)1)
+#define UsbPerfEnd(id, start) usb_perf_end(start)
+static ULONGLONG usb_perf_end(ULONGLONG start) { return start; }
 
 static int completions, reached;
 #define IoCompleteRequest(irp, boost) ((void)(irp), completions++)

@@ -76,6 +76,11 @@ typedef struct { BOOLEAN FatalError, StoppingOrRemoved; LONG TransferPollCounter
 #define XHCI_EP0_STALL_HELD_SUBMIT_REFUSED 2
 #define USBPORT_INVALIDATE_CONTROLLER_SOFT_INTERRUPT 0
 #define UNREFERENCED_PARAMETER(p) ((void)(p))
+/* The driver's timing counters are left out. */
+#define UsbPerfNow() ((ULONGLONG)1)
+#define UsbPerfEnd(id, start) usb_perf_end(start)
+static ULONGLONG usb_perf_end(ULONGLONG start) { return start; }
+#define UsbPerfAdd(id, value) ((void)0)
 enum { XHCI_TRB_TYPE_TRANSFER_EVENT = 32, XHCI_TRB_TYPE_COMMAND_COMPLETION, XHCI_TRB_TYPE_PORT_STATUS_CHANGE };
 typedef void *PVOID, *PKDPC;
 #define XHCI_TRANSFER_FLAG_NEEDS_POLL_BIT 2

@@ -949,13 +949,20 @@ USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice)
         &FdoExtension->MiniPortInterface->Packet;
     KIRQL EntryIrql;
     KIRQL SpinIrql;
+    ULONGLONG Time;
 
     if (!Packet->PollController)
         return;
 
     KeRaiseIrql(DISPATCH_LEVEL, &EntryIrql);
+    Time = UsbPerfNow();
     KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &SpinIrql);
+    /* While streams are active, the sampler is the caller at PASSIVE_LEVEL. */
+    Time = (EntryIrql == PASSIVE_LEVEL) ? UsbPerfEnd(USB_PERF_POLL_WAIT, Time) : UsbPerfNow();
     Packet->PollController(FdoExtension->MiniPortExt);
+    UsbPerfEnd(EntryIrql != PASSIVE_LEVEL ? USB_PERF_POLL_OTHER :
+               IsListEmpty(&FdoExtension->DoneTransferList) ? USB_PERF_POLL_IDLE : USB_PERF_POLL_BUSY,
+               Time);
     KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, SpinIrql);
 
     USBPORT_IsrDpcHandler(FdoDevice, FALSE);
@@ -1521,6 +1528,7 @@ USBPORT_DoneTransfer(IN PUSBPORT_TRANSFER Transfer)
     PIRP                       Irp;
     KIRQL                      CancelIrql;
     KIRQL                      OldIrql;
+    ULONGLONG                  Time = UsbPerfNow();
 
     DPRINT_CORE("USBPORT_DoneTransfer: Transfer - %p\n", Transfer);
 
@@ -1549,6 +1557,9 @@ if (!Urb)
     DPRINT("USBPORT_DoneTransfer: Transfer=%p Endpoint=%p Urb=%p Irp=%p USBDStatus=0x%x CompLen=%lu\n",
            Transfer, Endpoint, Urb, Irp, Transfer->USBDStatus, Transfer->CompletedTransferLen);
 
+    if (Transfer->PerfDone)
+        UsbPerfEnd(USB_PERF_URB_DONE_WAIT, Transfer->PerfDone);
+
     KeAcquireSpinLock(&FdoExtension->FlushTransferSpinLock, &OldIrql);
 
     if (Irp)
@@ -1564,6 +1575,7 @@ if (!Urb)
 
     USBPORT_USBDStatusToNtStatus(Transfer->Urb, Transfer->USBDStatus);
     USBPORT_CompleteTransfer(Urb, Urb->UrbHeader.Status);
+    UsbPerfEnd(USB_PERF_DONE, Time);
 
     DPRINT_CORE("USBPORT_DoneTransfer: exit\n");
 }
@@ -1890,6 +1902,7 @@ USBPORT_DpcHandler(IN PDEVICE_OBJECT FdoDevice)
     PLIST_ENTRY Entry;
     LIST_ENTRY List;
     LONG LockCounter;
+    ULONGLONG Time;
 
     DPRINT_CORE("USBPORT_DpcHandler: ...\n");
 
@@ -1945,7 +1958,9 @@ USBPORT_DpcHandler(IN PDEVICE_OBJECT FdoDevice)
         Endpoint->DispatchLink.Flink = NULL;
         Endpoint->DispatchLink.Blink = NULL;
 
+        Time = UsbPerfNow();
         USBPORT_EndpointWorker(Endpoint, TRUE);
+        UsbPerfEnd(USB_PERF_WORKER, Time);
         USBPORT_FlushPendingTransfers(Endpoint);
         InterlockedDecrement(&Endpoint->TimeoutPin);
     }
@@ -3285,6 +3300,7 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
     if (FdoExtension->Flags & USBPORT_FLAG_HC_POLLING)
     {
         USBPORT_PollMiniport(FdoDevice);
+        USBPORT_PerfTick(FdoDevice);
     }
 
     if (!(FdoExtension->Flags & USBPORT_FLAG_HC_POLLING))
@@ -3818,6 +3834,14 @@ USBPORT_MiniportCompleteTransfer(IN PVOID MiniPortExtension,
 
     Transfer->CompletedTransferLen = TransferLength;
 
+    if (Transfer->PerfQueued)
+    {
+        Transfer->PerfDone = UsbPerfEnd(Transfer->Direction == USBPORT_DMA_DIRECTION_FROM_DEVICE ?
+                                        USB_PERF_URB_IN : USB_PERF_URB_OUT,
+                                        Transfer->PerfMark);
+        UsbPerfEnd(USB_PERF_URB_TOTAL, Transfer->PerfQueued);
+    }
+
     if (((Transfer->Flags & TRANSFER_FLAG_SPLITED) == 0) ||
         TransferLength >= Transfer->TransferParameters.TransferBufferLength)
     {
@@ -4342,6 +4366,7 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     PDMA_OPERATIONS DmaOperations;
+    ULONGLONG Time;
 
     DPRINT("USBPORT_CompleteTransfer: Urb - %p, TransferStatus - %X\n",
            Urb,
@@ -4416,6 +4441,7 @@ if (!Urb)
             TransferLength = Transfer->TransferParameters.TransferBufferLength;
         }
 
+        Time = UsbPerfNow();
         IsFlushSuccess = DmaOperations->FlushAdapterBuffers(FdoExtension->DmaAdapter,
                                                             Mdl,
                                                             Transfer->MapRegisterBase,
@@ -4434,6 +4460,7 @@ if (!Urb)
                                         Transfer->MapRegisterBase,
                                         Transfer->NumberOfMapRegisters);
 
+        UsbPerfEnd(USB_PERF_UNMAP, Time);
         KeLowerIrql(OldIrql);
     }
 SkipDmaCleanup:
@@ -4538,7 +4565,9 @@ SkipDmaCleanup:
                Irp, Status, TransferStatus, UrbTransfer->TransferBufferLength);
 
         KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        Time = UsbPerfNow();
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        UsbPerfEnd(USB_PERF_IRP, Time);
         KeLowerIrql(OldIrql);
     }
 
@@ -4641,6 +4670,8 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     LIST_ENTRY List;
     PUSBPORT_TRANSFER transfer;
     LONG CallbackState;
+    ULONGLONG Time;
+    BOOLEAN IsWorkerBusy;
 
     DPRINT_CORE("USBPORT_MapTransfer: ...\n");
 
@@ -4649,6 +4680,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     DmaOperations = DmaAdapter->DmaOperations;
 
     Transfer = Context;
+    Time = Transfer->PerfMark;
 
     Urb = Transfer->Urb;
     Endpoint = Transfer->Endpoint;
@@ -4827,7 +4859,10 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
 
-    if (USBPORT_EndpointWorker(Endpoint, 0))
+    Time = UsbPerfEnd(USB_PERF_MAP, Time);
+    IsWorkerBusy = USBPORT_EndpointWorker(Endpoint, 0);
+    UsbPerfEnd(USB_PERF_WORKER, Time);
+    if (IsWorkerBusy)
     {
         USBPORT_InvalidateEndpointHandler(FdoDevice,
                                           Endpoint,
@@ -4915,6 +4950,7 @@ USBPORT_SubmitMapTransfer(IN PDEVICE_OBJECT FdoDevice)
 
         Transfer->NumberOfMapRegisters = NumMapRegisters;
 
+        Transfer->PerfMark = UsbPerfNow();
         Status = DmaOperations->AllocateAdapterChannel(FdoExtension->DmaAdapter,
                                                        FdoDevice,
                                                        NumMapRegisters,

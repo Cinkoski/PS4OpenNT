@@ -51,6 +51,10 @@ static inline BOOLEAN XHCI_IsLockIrql(VOID)
 #define NDEBUG
 #include <debug.h>
 
+#include "../usbport/usbperf.h"
+
+USB_PERF_CPU UsbPerfCpu[USB_PERF_CPUS];
+
 /*
  * XHCI ROADMAP (Windows 8/10-style behavior):
  * - Initialize DCBAA + scratchpads; size contexts via HCCPARAMS.
@@ -2020,6 +2024,7 @@ XHCI_RingEndpointDoorbell(
 {
     ULONG SlotIndex;
     ULONG Value;
+    ULONGLONG Time;
 
     if (!Extension || !Extension->DoorbellArray)
         return;
@@ -2033,7 +2038,9 @@ XHCI_RingEndpointDoorbell(
 #if defined(_M_ARM64)
     ARM64_DSB(SY);
 #endif
+    Time = UsbPerfNow();
     XHCI_WRITE_REGISTER_ULONG(&Extension->DoorbellArray->Doorbell[SlotIndex], Value);
+    Time = UsbPerfEnd(USB_PERF_DOORBELL_WRITE, Time);
     /*
      * Flush PCI posted writes by reading back the doorbell register.
      * This is critical for VirtualBox UEFI mode where the doorbell write
@@ -2043,6 +2050,7 @@ XHCI_RingEndpointDoorbell(
      * Linux does the same flush after every doorbell write.
      */
     (void)XHCI_READ_REGISTER_ULONG(&Extension->DoorbellArray->Doorbell[SlotIndex]);
+    UsbPerfEnd(USB_PERF_DOORBELL_READ, Time);
     if (SlotIndex != 0)
     {
         XHCI_DBG(XHCI_TRACE_TRANSFERS,
@@ -4896,6 +4904,8 @@ XHCI_PrepareBounceBuffer(
     PHYSICAL_ADDRESS Boundary;
     PVOID Buffer;
     MEMORY_CACHING_TYPE CacheType;
+    ULONGLONG Time = UsbPerfNow();
+    ULONG InUse;
 
     if (!Transfer || Length == 0)
         return MP_STATUS_SUCCESS;
@@ -4930,6 +4940,7 @@ XHCI_PrepareBounceBuffer(
                 Extension->BounceBuffers[First + Count - 1])
             {
                 Extension->BounceBuffersInUseMask |= Mask << First;
+                InUse = Extension->BounceBuffersInUseMask;
                 if (Extension->BounceReservationOwner == Transfer)
                 {
                     Extension->BounceReservationOwner = NULL;
@@ -4954,6 +4965,9 @@ XHCI_PrepareBounceBuffer(
                  */
                 if (DataIn)
                     RtlZeroMemory(Transfer->BounceBuffer, Length);
+                UsbPerfEnd(USB_PERF_BOUNCE_ALLOC, Time);
+                UsbPerfAdd(USB_PERF_BOUNCE_BYTES, Length);
+                UsbPerfAdd(USB_PERF_BOUNCE_SLOTS, __builtin_popcount(InUse));
 
                 DPRINT("usbxhci: bounce pool slot=%lu len=%lu VA=%p PA=%I64x dir=%s\n",
                        Index,
@@ -4975,6 +4989,7 @@ XHCI_PrepareBounceBuffer(
                 Extension->BounceReservedSlots = Count;
             }
             KeReleaseSpinLock(&Extension->BounceBufferLock, OldIrql);
+            UsbPerfAdd(USB_PERF_BOUNCE_BUSY, Count);
             DPRINT("usbxhci: bounce pool busy len=%lu, retried when a buffer is released\n", Length);
             return MP_STATUS_BUSY;
         }
@@ -5131,12 +5146,14 @@ XHCI_FinalizeBounceBuffer(
 {
     ULONG Length;
     ULONG Copied;
+    ULONGLONG Time;
 
     if (!Transfer || !Transfer->BounceBuffer)
         return;
 
     if (Transfer->BounceDataIn)
     {
+        Time = UsbPerfNow();
         if (Transfer->IsIsochronous && Transfer->IsoBlock)
         {
             Length = Transfer->BytesTransferred;
@@ -5158,6 +5175,7 @@ XHCI_FinalizeBounceBuffer(
                                              Transfer->BounceBuffer,
                                              Length);
         }
+        UsbPerfEnd(USB_PERF_BOUNCE_COPY, Time);
 
         if (Copied < Length)
         {
@@ -6597,6 +6615,8 @@ XHCI_ServiceEventRing(
         DoRootHubInvalidate = TRUE;
     }
 
+    if (Processed)
+        UsbPerfAdd(USB_PERF_EVENTS, Processed);
     if (Processed || AcknowledgeInterrupt)
         XHCI_WriteEventRingDequeue(Extension, TRUE);
 
@@ -8068,6 +8088,7 @@ XHCI_DeferredDrainDpc(
     _In_opt_ PVOID SystemArg2)
 {
     PXHCI_EXTENSION Extension = (PXHCI_EXTENSION)DeferredContext;
+    ULONGLONG Time = UsbPerfNow();
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArg1);
@@ -8079,6 +8100,7 @@ XHCI_DeferredDrainDpc(
         XHCI_ServiceEventRing(Extension, FALSE, TRUE);
 
     XHCI_DrainDeferredTransferCompletions(Extension);
+    UsbPerfEnd(USB_PERF_DRAIN_DPC, Time);
 }
 
 static
@@ -13654,9 +13676,11 @@ XHCI_SubmitSgTransfer(
         UseBounce = (Transfer->BounceBuffer != NULL);
         if (UseBounce && !DataIn)
         {
+            ULONGLONG Time = UsbPerfNow();
             ULONG Copied = XHCI_CopySgListToBuffer(SgList,
                                                    Transfer->BounceBuffer,
                                                    Transfer->BounceLength);
+            UsbPerfEnd(USB_PERF_BOUNCE_COPY, Time);
             if (Copied < Transfer->BounceLength)
             {
                 DPRINT1("usbxhci: sg OUT bounce copy short (%lu/%lu)\n",
@@ -15383,6 +15407,7 @@ XHCI_InterruptService(PVOID MiniPortExtension)
     ULONG Status;
     ULONG AckMask;
     ULONG UsbSts;
+    ULONGLONG Time;
 
     if (!Extension || !Extension->OperationalRegisters)
         return FALSE;
@@ -15419,7 +15444,9 @@ XHCI_InterruptService(PVOID MiniPortExtension)
         return TRUE; /* Claim the interrupt, but do not queue DPC */
     }
 
+    Time = UsbPerfNow();
     Status = XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbSts);
+    Time = UsbPerfEnd(USB_PERF_STATUS_READ, Time);
 
     AckMask = Status & (XHCI_USBSTS_EINT |
                         XHCI_USBSTS_PCD |
@@ -15455,6 +15482,7 @@ XHCI_InterruptService(PVOID MiniPortExtension)
      * produce another interrupt instead of being erased by a late IP clear.
      */
     XHCI_AcknowledgeInterrupter(Extension);
+    UsbPerfEnd(USB_PERF_INTERRUPT_ACK, Time);
 
     InterlockedOr((volatile LONG *)&Extension->PendingUsbSts, AckMask);
 
@@ -16819,6 +16847,12 @@ XHCI_PassThru(PVOID MiniPortExtension,
         IoControlCode == sizeof(ULONG) && IoCtlParams)
     {
         *(PULONG)IoCtlParams = XHCI_GetMaxStreamId(Extension);
+        return MP_STATUS_SUCCESS;
+    }
+    if (IoBuffer && IsEqualGUID((const GUID *)IoBuffer, &GUID_PS4_USB_PERF_TABLE) &&
+        IoControlCode == sizeof(PUSB_PERF_CPU) && IoCtlParams)
+    {
+        *(PUSB_PERF_CPU *)IoCtlParams = UsbPerfCpu;
         return MP_STATUS_SUCCESS;
     }
     DPRINT1("usbxhci: PassThru (IRQL=%lu)\n", (ULONG)KeGetCurrentIrql());

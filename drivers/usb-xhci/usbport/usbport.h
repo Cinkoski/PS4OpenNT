@@ -27,6 +27,7 @@
 #include <ps4/pciinterrupt.h>
 #include <ps4/usbcapability.h>
 #include <libernt/drivers/usbcapability.h>
+#include "usbperf.h"
 
 #if DBG
 #define USBPORT_LOG_IRQL(Tag)                                                      \
@@ -412,6 +413,9 @@ typedef struct _USBPORT_TRANSFER {
   PUSBPORT_ISO_BLOCK IsoBlockPtr; // pointer on IsoBlock
   LIST_ENTRY DoneLink; // separate link for DoneTransferList (avoids conflict with TransferLink)
   PVOID DumpContext;
+  ULONGLONG PerfQueued; // UsbPerfNow() stamps, 0 unless the stream sampler has the transfer
+  ULONGLONG PerfMark; // last stage, mapping or SubmitTransfer
+  ULONGLONG PerfDone;
   // SgList should be LAST field
   USBPORT_SCATTER_GATHER_LIST SgList; // variable length
   //USBPORT_ISO_BLOCK IsoBlock; // variable length
@@ -927,6 +931,11 @@ USBPORT_RunFastPoll(
   IN PDEVICE_OBJECT FdoDevice);
 
 /* sampler.c */
+VOID
+NTAPI
+USBPORT_PerfTick(
+  IN PDEVICE_OBJECT FdoDevice);
+
 NTSTATUS
 NTAPI
 USBPORT_StartStreamSampler(

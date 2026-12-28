@@ -108,7 +108,7 @@ typedef struct { ULONG TransferBufferLength, TransferFlags; unsigned char SetupP
     USBPORT_TRANSFER_PARAMETERS, *PUSBPORT_TRANSFER_PARAMETERS;
 typedef struct { ULONG Flags; PIRP Irp; PUSBPORT_ENDPOINT Endpoint; PDEVICE_OBJECT FdoDevice;
     USBPORT_TRANSFER_PARAMETERS TransferParameters; ULONG Direction; PVOID TransferBufferMDL;
-    PKEVENT Event; LIST_ENTRY DoneLink, TransferLink; }
+    PKEVENT Event; LIST_ENTRY DoneLink, TransferLink; ULONGLONG PerfQueued; }
     USBPORT_TRANSFER, *PUSBPORT_TRANSFER;
 typedef struct { LONG DeviceHandleLock; } USBPORT_DEVICE_HANDLE, *PUSBPORT_DEVICE_HANDLE;
 typedef struct { struct { int Function; PVOID UsbdDeviceHandle; } UrbHeader;
@@ -143,6 +143,10 @@ static int sampler_kicks, sampled_transfers;
 static BOOLEAN USBPORT_BeginSampledTransfer(PUSBPORT_DEVICE_EXTENSION e, PUSBPORT_DEVICE_HANDLE h,
                                             PUSBPORT_TRANSFER t)
 { assert(e == &ext && h == &handle && t); sampled_transfers += stream_device; return stream_device; }
+/* The driver's timing counters are left out. */
+#define UsbPerfNow() ((ULONGLONG)1)
+#define UsbPerfEnd(id, start) usb_perf_end(start)
+static ULONGLONG usb_perf_end(ULONGLONG start) { return start; }
 static void USBPORT_KickStreamSampler(PUSBPORT_DEVICE_EXTENSION e) { assert(e == &ext); sampler_kicks++; }
 static void USBPORT_EndSampledTransfer(PUSBPORT_DEVICE_EXTENSION e, PUSBPORT_TRANSFER t)
 { assert(e == &ext && t); sampled_transfers -= stream_device; }

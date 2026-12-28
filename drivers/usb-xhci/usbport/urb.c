@@ -1146,6 +1146,7 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
     USHORT Function;
     PUSBPORT_DEVICE_HANDLE DeviceHandle;
     NTSTATUS Status;
+    ULONGLONG Time;
 
     ASSERT(Urb);
 
@@ -1235,7 +1236,9 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
 
         case URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER:
         case URB_FUNCTION_CONTROL_TRANSFER:
+            Time = UsbPerfNow();
             Status = USBPORT_ValidateURB(FdoDevice, Irp, Urb, FALSE, FALSE);
+            UsbPerfEnd(USB_PERF_ALLOCATE, Time);
 
             if (!NT_SUCCESS(Status))
             {
@@ -1244,6 +1247,7 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
             }
 
             Status = USBPORT_HandleDataTransfers(Urb);
+            UsbPerfEnd(USB_PERF_SUBMIT, Time);
             break;
 
         case URB_FUNCTION_VENDOR_DEVICE:

@@ -28,6 +28,7 @@ typedef struct _USBPORT_STREAM_SAMPLER {
   volatile LONG Asleep;
   volatile LONG Outstanding;
   volatile LONG Progress; /* Counts submissions and completions. */
+  volatile ULONGLONG PerfWakeTime;
 } USBPORT_STREAM_SAMPLER;
 
 static
@@ -35,7 +36,10 @@ VOID
 USBPORT_WakeStreamSampler(IN PUSBPORT_STREAM_SAMPLER Sampler)
 {
     if (InterlockedExchange(&Sampler->Asleep, 0))
+    {
+        Sampler->PerfWakeTime = UsbPerfNow();
         KeSetEvent(&Sampler->WakeEvent, EVENT_INCREMENT, FALSE);
+    }
 }
 
 /* Samples until nothing is outstanding or the device stayed silent too long. */
@@ -44,7 +48,7 @@ LONG
 USBPORT_RunStreamSampler(IN PUSBPORT_STREAM_SAMPLER Sampler)
 {
     PUSBPORT_DEVICE_EXTENSION FdoExtension = Sampler->FdoDevice->DeviceExtension;
-    ULONGLONG LastTime, Now, Counter;
+    ULONGLONG LastTime, Now, Counter, Time;
     LONG Seen, Progress;
 
     Seen = InterlockedCompareExchange(&Sampler->Progress, 0, 0);
@@ -54,7 +58,9 @@ USBPORT_RunStreamSampler(IN PUSBPORT_STREAM_SAMPLER Sampler)
            InterlockedCompareExchange(&Sampler->Outstanding, 0, 0) > 0 &&
            !(FdoExtension->TimerFlags & USBPORT_TMFLAG_HC_SUSPENDED))
     {
+        Time = UsbPerfNow();
         USBPORT_PollMiniport(Sampler->FdoDevice);
+        UsbPerfEnd(USB_PERF_SAMPLER_PASS, Time);
 
         Now = KeQueryInterruptTimePrecise(&Counter);
         Progress = InterlockedCompareExchange(&Sampler->Progress, 0, 0);
@@ -80,6 +86,7 @@ NTAPI
 USBPORT_StreamSamplerThread(IN PVOID StartContext)
 {
     PUSBPORT_STREAM_SAMPLER Sampler = StartContext;
+    ULONGLONG Time;
     LONG Seen;
 
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
@@ -97,7 +104,13 @@ USBPORT_StreamSamplerThread(IN PVOID StartContext)
             continue;
         }
 
+        Time = UsbPerfNow();
         KeWaitForSingleObject(&Sampler->WakeEvent, Executive, KernelMode, FALSE, NULL);
+        if (!Sampler->Exit)
+        {
+            UsbPerfEnd(USB_PERF_SAMPLER_SLEEP, Time);
+            UsbPerfEnd(USB_PERF_SAMPLER_WAKE, Sampler->PerfWakeTime);
+        }
     }
 
     PsTerminateSystemThread(STATUS_SUCCESS);

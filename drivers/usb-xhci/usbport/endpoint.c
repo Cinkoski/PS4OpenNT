@@ -2221,6 +2221,7 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
     BOOLEAN InFlight = FALSE;
     BOOLEAN Pipelined;
     KIRQL OldIrql;
+    ULONGLONG Time;
 
     DPRINT_CORE("USBPORT_DmaEndpointActive \n");
 
@@ -2277,7 +2278,10 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
         if (!(Transfer->Flags & TRANSFER_FLAG_SUBMITED) &&
              !(Endpoint->Flags & ENDPOINT_FLAG_NUKE))
         {
+            Time = UsbPerfNow();
             KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
+            Time = UsbPerfEnd(USB_PERF_SUBMIT_WAIT, Time);
+            Transfer->PerfMark = Time;
 
             Packet = &FdoExtension->MiniPortInterface->Packet;
 
@@ -2301,6 +2305,10 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
                                                   Transfer->MiniportTransfer,
                                                   &Transfer->SgList);
             }
+            UsbPerfEnd(USB_PERF_SUBMIT_HOLD, Time);
+            /* The endpoint lock keeps the transfer alive. */
+            if (Transfer->PerfQueued && MpStatus == MP_STATUS_SUCCESS)
+                UsbPerfAdd(USB_PERF_URB_QUEUED, Time - Transfer->PerfQueued);
 
             KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
 
@@ -2482,6 +2490,7 @@ USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
     PUSBPORT_REGISTRATION_PACKET Packet;
     ULONG EndpointState;
     ULONG EndpointStatus = USBPORT_ENDPOINT_RUN;
+    ULONGLONG Time;
 
     DPRINT_CORE("USBPORT_EndpointWorker: Endpoint - %p, LockNotChecked - %x\n",
            Endpoint,
@@ -2515,8 +2524,11 @@ USBPORT_EndpointWorker(IN PUSBPORT_ENDPOINT Endpoint,
 
     if ((Endpoint->Flags & (ENDPOINT_FLAG_ROOTHUB_EP0 | ENDPOINT_FLAG_NUKE)) == 0)
     {
+        Time = UsbPerfNow();
         KeAcquireSpinLockAtDpcLevel(&FdoExtension->MiniportSpinLock);
+        Time = UsbPerfEnd(USB_PERF_POLL_EP_WAIT, Time);
         Packet->PollEndpoint(FdoExtension->MiniPortExt, Endpoint + 1);
+        UsbPerfEnd(USB_PERF_POLL_EP_HOLD, Time);
         if (Endpoint->TtExtension &&
             Packet->GetEndpointStatus &&
             Packet->SetEndpointStatus)

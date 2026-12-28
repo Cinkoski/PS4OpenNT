@@ -102,6 +102,10 @@ static NTSTATUS PsCreateSystemThread(HANDLE *handle, int access, void *a, void *
   *handle = malloc(sizeof(pthread_t)); return pthread_create(*handle, NULL, thread_main, context) ? -1 : 0; }
 static void ZwWaitForSingleObject(HANDLE h, int a, void *t) { (void)a; (void)t; pthread_join(*h, NULL); }
 static void ZwClose(HANDLE h) { free(h); }
+/* The driver's timing counters are left out. */
+#define UsbPerfNow() ((ULONGLONG)1)
+#define UsbPerfEnd(id, start) usb_perf_end(start)
+static ULONGLONG usb_perf_end(ULONGLONG start) { return start; }
 static void USBPORT_PollMiniport(PDEVICE_OBJECT device);
 """
 
