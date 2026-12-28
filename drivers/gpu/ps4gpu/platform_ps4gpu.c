@@ -2984,6 +2984,12 @@ SoftGpuPlatformQueryStart(
                     {
                         HwStatus = Ps4Gfx3dProbeGeometryGs(&Context->Hw.Gfx3d);
                         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled geometry GS probe status=0x%08lx\n", (ULONG)HwStatus);
+                        if (HwStatus == STATUS_SUCCESS &&
+                            Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxGsSoProbe"))
+                        {
+                            HwStatus = Ps4Gfx3dProbeGeometryStreamOutput(&Context->Hw.Gfx3d);
+                            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: geometry stream output probe status=0x%08lx\n", (ULONG)HwStatus);
+                        }
                     }
                 }
                 if (!Context->Hw.Gfx3d.AdvancedProbePending &&
@@ -3393,6 +3399,7 @@ SoftGpuPlatformStartScanout(
         Context->Hw.Gfx3d.SeparateVsSrvsProbePassed = FALSE;
         Context->Hw.Gfx3d.CompiledVsSoProbePassed = FALSE;
         Context->Hw.Gfx3d.MultiSlotSoProbePassed = FALSE;
+        Context->Hw.Gfx3d.GsSoProbePassed = FALSE;
         Context->Hw.Gfx3d.ExperimentalTimestampHz = 0UL;
     }
     Context->Hw.Gfx3d.ExperimentalPsUavsEnabled = Context->PciIdsVerified &&
@@ -6074,6 +6081,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_GS_SO;
 }
 
 ULONG
