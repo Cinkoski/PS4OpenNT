@@ -70,6 +70,14 @@
 #define PS4_DCE8_DENTIST_DPREFCLK_DIV_SHIFT         24
 #define PS4_DCE8_VBIOS_SHADOW_BASE                 0xC0000UL
 #define PS4_DCE8_VBIOS_SHADOW_SIZE                 0x10000UL
+/* Offsets in the ATOM master list of data tables, and ASIC_InternalSS_Info v3.1. */
+#define PS4_DCE8_ATOM_FIRMWARE_INFO                0x0CUL
+#define PS4_DCE8_ATOM_INTERNAL_SS_INFO             0x38UL
+#define PS4_DCE8_ATOM_SS_ENTRY_SIZE                12UL
+#define PS4_DCE8_ATOM_SS_ON_DP                     7
+#define PS4_DCE8_ATOM_SS_ON_GPUPLL                 11
+#define PS4_DCE8_ATOM_SS_CENTER_SPREAD             0x01
+#define PS4_DCE8_ATOM_SS_PERCENT_DIV_1000          0x10
 
 #define PS4_DCE8_AZ_HPD_CLOCK_GATING_DISABLE        (1UL << 0)
 #define PS4_DCE8_AZ_HPD_AUDIO_ENABLED               (1UL << 31)
@@ -1681,14 +1689,19 @@ Ps4Dce8DetectActiveDig(
     return (FallbackActive != (ULONG)-1) ? FallbackActive : (ULONG)-1;
 }
 
+/* Returns the offset of an ATOM data table, or 0 without a usable one. */
 static ULONG
-Ps4Dce8ParseGpuPllVco(
-    _In_reads_bytes_(PS4_DCE8_VBIOS_SHADOW_SIZE) const UCHAR *Rom)
+Ps4Dce8FindVbiosTable(
+    _In_reads_bytes_(PS4_DCE8_VBIOS_SHADOW_SIZE) const UCHAR *Rom,
+    _In_ ULONG ListOffset,
+    _In_ UCHAR Major,
+    _In_ UCHAR Minor,
+    _In_ ULONG MinimumSize)
 {
     ULONG Size, Pcir, Header, Master, Info, InfoSize;
     USHORT DeviceId;
 
-    /* PCI option ROM and ATOM_ROM_HEADER / ATOM_FIRMWARE_INFO_V2_2. */
+    /* PCI option ROM and ATOM_ROM_HEADER. */
     Size = Rom[2] * 512UL;
     if (Rom[0] != 0x55 || Rom[1] != 0xAA || Size < 512 || Size > PS4_DCE8_VBIOS_SHADOW_SIZE)
         return 0;
@@ -1707,28 +1720,82 @@ Ps4Dce8ParseGpuPllVco(
     if (Header > Size - 0x22 || RtlCompareMemory(Rom + Header + 4, "ATOM", 4) != 4)
         return 0;
     Master = *(const UNALIGNED USHORT *)(Rom + Header + 0x20);
-    if (!Master || Master > Size - 0x0E || *(const UNALIGNED USHORT *)(Rom + Master) < 0x0E)
+    if (!Master || Master > Size - (ListOffset + 2) ||
+        *(const UNALIGNED USHORT *)(Rom + Master) < ListOffset + 2)
         return 0;
-    Info = *(const UNALIGNED USHORT *)(Rom + Master + 0x0C);
-    if (!Info || Info > Size - 24)
+    Info = *(const UNALIGNED USHORT *)(Rom + Master + ListOffset);
+    if (!Info || Info > Size - MinimumSize)
         return 0;
     InfoSize = *(const UNALIGNED USHORT *)(Rom + Info);
-    if (InfoSize < 24 || InfoSize > Size - Info || Rom[Info + 2] != 2 || Rom[Info + 3] != 2)
+    if (InfoSize < MinimumSize || InfoSize > Size - Info || Rom[Info + 2] != Major || Rom[Info + 3] != Minor)
         return 0;
 
-    return *(const UNALIGNED ULONG *)(Rom + Info + 20);
+    return Info;
+}
+
+static ULONG
+Ps4Dce8ParseGpuPllVco(
+    _In_reads_bytes_(PS4_DCE8_VBIOS_SHADOW_SIZE) const UCHAR *Rom)
+{
+    /* ATOM_FIRMWARE_INFO_V2_2 */
+    ULONG Info = Ps4Dce8FindVbiosTable(Rom, PS4_DCE8_ATOM_FIRMWARE_INFO, 2, 2, 24);
+
+    return Info ? *(const UNALIGNED ULONG *)(Rom + Info + 20) : 0;
+}
+
+/*
+ * Returns the offset of the ATOM_ASIC_SS_ASSIGNMENT_V3 that applies to DPREFCLK,
+ * or 0 without spread spectrum. As in Linux dce_clock_read_ss_info: the first
+ * GPU PLL entry, then the first DisplayPort one. A zero percentage means off.
+ */
+static ULONG
+Ps4Dce8FindDpRefSpread(
+    _In_reads_bytes_(PS4_DCE8_VBIOS_SHADOW_SIZE) const UCHAR *Rom)
+{
+    static const UCHAR Clocks[] = { PS4_DCE8_ATOM_SS_ON_GPUPLL, PS4_DCE8_ATOM_SS_ON_DP };
+    ULONG Info, End, Entry, i;
+
+    Info = Ps4Dce8FindVbiosTable(Rom, PS4_DCE8_ATOM_INTERNAL_SS_INFO, 3, 1, 4 + PS4_DCE8_ATOM_SS_ENTRY_SIZE);
+    if (!Info)
+        return 0;
+    End = Info + *(const UNALIGNED USHORT *)(Rom + Info);
+
+    for (i = 0; i < sizeof(Clocks) / sizeof(Clocks[0]); i++)
+    {
+        for (Entry = Info + 4; Entry + PS4_DCE8_ATOM_SS_ENTRY_SIZE <= End; Entry += PS4_DCE8_ATOM_SS_ENTRY_SIZE)
+        {
+            if (Rom[Entry + 8] != Clocks[i])
+                continue;
+            if (*(const UNALIGNED USHORT *)(Rom + Entry + 4) != 0)
+                return Entry;
+            break;
+        }
+    }
+    return 0;
+}
+
+/* Down spread lowers the average clock by half of its peak percentage. */
+static ULONG
+Ps4Dce8SpreadToPpm(
+    _In_ ULONG Percentage,
+    _In_ UCHAR Mode)
+{
+    if (Mode & PS4_DCE8_ATOM_SS_CENTER_SPREAD)
+        return 0;
+    return Percentage * ((Mode & PS4_DCE8_ATOM_SS_PERCENT_DIV_1000) ? 5UL : 50UL);
 }
 
 static ULONG
 Ps4Dce8DtoModuleFromReference(
     _In_ ULONG Vco10Khz,
-    _In_ ULONG Dentist)
+    _In_ ULONG Dentist,
+    _In_ ULONG SpreadPpm)
 {
     ULONG Code, Divider100;
     ULONGLONG Module;
 
     Code = (Dentist & PS4_DCE8_DENTIST_DPREFCLK_DIV_MASK) >> PS4_DCE8_DENTIST_DPREFCLK_DIV_SHIFT;
-    if (!Vco10Khz || Dentist == MAXULONG || Code < 8)
+    if (!Vco10Khz || Dentist == MAXULONG || Code < 8 || SpreadPpm > PS4_DCE8_MAX_AUDIO_SPREAD_PPM)
         return 0;
 
     /* DCE8 DFS divider steps: 1/4, 1/2, and 1, starting at 2, 16, and 32. */
@@ -1740,6 +1807,7 @@ Ps4Dce8DtoModuleFromReference(
         Divider100 = (Code - 64) * 100;
 
     Module = ((ULONGLONG)Vco10Khz * 10000 + Divider100 / 2) / Divider100;
+    Module = (Module * (1000000 - SpreadPpm) + 500000) / 1000000;
     return (Module <= MAXULONG) ? (ULONG)Module : 0;
 }
 
@@ -1749,7 +1817,10 @@ Ps4Dce8GetDtoModule(
 {
     PHYSICAL_ADDRESS Physical;
     const UCHAR *Rom;
-    ULONG Vco10Khz;
+    const char *Source = "VBIOS";
+    ULONG Vco10Khz, Dentist, Entry, Module;
+    ULONG Percentage = 0, SpreadPpm;
+    UCHAR Clock = 0, Mode = 0;
 
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
@@ -1760,10 +1831,36 @@ Ps4Dce8GetDtoModule(
     if (!Rom)
         return 0;
     Vco10Khz = Ps4Dce8ParseGpuPllVco(Rom);
+    Entry = Ps4Dce8FindDpRefSpread(Rom);
+    if (Entry)
+    {
+        Percentage = *(const UNALIGNED USHORT *)(Rom + Entry + 4);
+        Clock = Rom[Entry + 8];
+        Mode = Rom[Entry + 9];
+    }
     MmUnmapIoSpace((PVOID)Rom, PS4_DCE8_VBIOS_SHADOW_SIZE);
 
-    return Ps4Dce8DtoModuleFromReference(Vco10Khz,
-                                       Ps4Dce8Read32(State, PS4_DCE8_DENTIST_DISPCLK_CNTL));
+    SpreadPpm = Ps4Dce8SpreadToPpm(Percentage, Mode);
+    if (State->AudioSpreadOverride)
+    {
+        SpreadPpm = State->AudioSpreadPpm;
+        Source = "registry";
+    }
+    else if (SpreadPpm > PS4_DCE8_MAX_AUDIO_SPREAD_PPM)
+    {
+        SpreadPpm = 0;
+        Source = "VBIOS value rejected";
+    }
+
+    Dentist = Ps4Dce8Read32(State, PS4_DCE8_DENTIST_DISPCLK_CNTL);
+    Module = Ps4Dce8DtoModuleFromReference(Vco10Khz, Dentist, SpreadPpm);
+
+    /* Boot level reaches the UART without verbose logging. */
+    Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: audio DTO1 vco=%lu0kHz dentist=0x%08lx "
+              "vbios_ss(clock=%u pct=%lu mode=0x%02x) spread=%luppm (%s) phase/module=%lu/%lu\n",
+              Vco10Khz, Dentist, Clock, Percentage, Mode, SpreadPpm, Source,
+              PS4_DCE8_DCCG_AUDIO_DTO1_PHASE_24MHZ, Module);
+    return Module;
 }
 
 /*
@@ -1807,7 +1904,8 @@ Ps4Dce8ConfigureAudio(
 
     /*
      * 1. DTO1 generates a 24 MHz audio reference from DPREFCLK, not DISPCLK.
-     * Use the GPU PLL and live DENTIST divider as in Radeon dce6_dp_audio_set_dto.
+     * Use the GPU PLL and live DENTIST divider as in Radeon dce6_dp_audio_set_dto,
+     * lowered to the average of a spread clock as in amdgpu dce_get_dp_ref_freq_khz.
      */
     DtoSrc = Ps4Dce8Read32(State, PS4_DCE8_DCCG_AUDIO_DTO_SOURCE);
     DtoSrc = (DtoSrc & ~PS4_DCE8_DCCG_AUDIO_DTO_SEL_MASK) | PS4_DCE8_DCCG_AUDIO_DTO_SEL_DTO1;

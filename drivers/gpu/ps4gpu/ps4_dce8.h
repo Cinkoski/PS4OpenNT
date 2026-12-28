@@ -28,6 +28,8 @@ typedef struct _PS4_DCE8_MODE {
     UCHAR Vic;
 } PS4_DCE8_MODE, *PPS4_DCE8_MODE;
 
+#define PS4_DCE8_MAX_AUDIO_SPREAD_PPM   10000UL
+
 typedef struct _PS4_DCE8_STATE {
     volatile UCHAR *MmioBase;
     ULONG MmioLength;
@@ -52,6 +54,8 @@ typedef struct _PS4_DCE8_STATE {
     BOOLEAN DisplayPoweredOn;
     ULONG ActiveDig;
     BOOLEAN AudioConfigured;
+    BOOLEAN AudioSpreadOverride;    /* AudioSpreadPpm replaces the VBIOS value */
+    ULONG AudioSpreadPpm;
     struct _PS4_IH_STATE *Ih;
 } PS4_DCE8_STATE, *PPS4_DCE8_STATE;
 
