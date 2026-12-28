@@ -5668,6 +5668,8 @@ Ps4CreateGeometryShaderCommon(
     ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
     if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Layout,
                                  &GsProg, &CopyVsProg) != 0 ||
+        /* Output streams above zero share the qualification of stream output. */
+        (Layout.GsVertexDwords > 0xFFU && !Dev->HasPrivateGsSo) ||
         !Ps4SrvSlotsSupported(Dev, &GsProg))
     {
         Ps4DumpFailedDxbc(Shader, 0, &GsProg);
@@ -5791,8 +5793,11 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
         ZeroMemory(&GsProg, sizeof(GsProg));
         ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
         /* Stream output records carry no layer or viewport state for the copy shader's exports. */
-        if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Shader->PointGsLayout,
-                                     &GsProg, &CopyVsProg) != 0 ||
+        if (Ps4GcnCompileDxbcGsStreamOutput(Shader->CodeCopy, Shader->CodeDwords,
+                                            Entries, pCreateGS->NumEntries,
+                                            pCreateGS->BufferStridesInBytes, pCreateGS->NumStrides,
+                                            pCreateGS->RasterizedStream,
+                                            &Shader->PointGsLayout, &GsProg, &CopyVsProg) != 0 ||
             !Ps4SrvSlotsSupported(Dev, &GsProg) ||
             Shader->PointGsLayout.OutputFlags != 0U)
         {
@@ -9187,9 +9192,6 @@ Ps4ResolveSoVsVariant(
     if (Var->VsDistanceMasks || Var->UsesVolumeMipLoads ||
         Var->ParamCount > PS4_3D_MAX_INTERP_PARAMS)
         return E_NOTIMPL;
-    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
-        if (Var->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
-            return E_NOTIMPL;
     for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
         if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
             return E_NOTIMPL;
@@ -9268,16 +9270,13 @@ Ps4SelectSoCommandVersion(
 
     if (Dev == NULL || So == NULL || Version == NULL || Full == NULL)
         return E_INVALIDARG;
-    NeedsFull = So->IsSoGeometry || So->SoRasterizedStream != UINT_MAX ||
-                !PlainPoints;
+    NeedsFull = So->IsSoGeometry || !PlainPoints;
     for (i = 0; i < So->SoEntryCount; ++i)
         if (So->SoEntries[i].Stream != 0)
             NeedsFull = TRUE;
     if (NeedsFull)
     {
-        if (!Dev->HasPrivateSoSlots ||
-            ((So->IsSoGeometry || So->SoRasterizedStream != UINT_MAX) &&
-             !Dev->HasPrivateGsSo))
+        if (!Dev->HasPrivateSoSlots || (So->IsSoGeometry && !Dev->HasPrivateGsSo))
             return E_NOTIMPL;
         *Version = PS4_WDDM_3D_CMD_VERSION_GS_SO;
         *Full = TRUE;
@@ -9291,6 +9290,7 @@ Ps4SelectSoCommandVersion(
     return S_OK;
 }
 
+/* Stream output without rasterization; bound targets and occlusion queries see nothing. */
 static HRESULT
 Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCount,
                UINT Start, INT BaseVertex, UINT StartInstance)
@@ -9312,7 +9312,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     if (FAILED(Dev->SoWriteError))
         return Dev->SoWriteError;
     if (!So || !So->SoEntries || !Dev->Vs ||
-        Dev->Dsv || Dev->PredicationQuery || Dev->Occlusion.ActiveQueries || Dev->PipelineStats.ActiveQueries)
+        Dev->PredicationQuery || Dev->PipelineStats.ActiveQueries)
         return E_NOTIMPL;
     Geometry = So->IsSoGeometry;
     Slots = Ps4SoActiveSlots(Dev, So);
@@ -9332,12 +9332,6 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         for (j = 0; j < So->SoEntryCount; ++j)
             if (So->SoEntries[j].Stream != 0 && !Geometry)
                 return E_NOTIMPL;
-    if (So->SoRasterizedStream != UINT_MAX)
-        return E_NOTIMPL; /* Requires the v15 copy-VS/raster-stream qualification. */
-    for (i = 0; i < Dev->NumRtvs; ++i)
-        if (Dev->Rtvs[i])
-            return E_NOTIMPL;
-
     Hr = Ps4ResolveVertexStreams(Dev, &Layout, &Remapped, Streams);
     if (FAILED(Hr))
         return Hr;
@@ -9368,7 +9362,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     Hr = Ps4PrepareSoTargets(Dev, So, Slots, &Active);
     if (FAILED(Hr))
         return Hr;
-    PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + Active * 2 + (Geometry ? 3 : 0) +
+    PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + Active * 2 + (Geometry ? 3 : 0) +
                  (GsDescriptors ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
                  (Indexed ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), PatchCount, PatchCount))
@@ -9429,7 +9423,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     }
     if (Full)
     {
-        Cmd->GsSo.RasterizedStream = So->SoRasterizedStream;
+        Cmd->GsSo.RasterizedStream = UINT_MAX;
         Cmd->GsSo.GeometryPresent = Geometry;
         if (Geometry)
         {
@@ -9455,6 +9449,9 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             Ps4AddPatchAddr(Dev, CmdOff,
                 FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry.RingAddress),
                 Dev->hPointGsRing, 0, TRUE);
+            So->DefaultVariant.LastQueuedBatch = Dev->CurrentBatch;
+            So->GsCopyVsVariant.LastQueuedBatch = Dev->CurrentBatch;
+            Dev->PointGsRingBatch = Dev->CurrentBatch;
         }
     }
     Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress), Var->hCodeAllocation, 0, FALSE);
@@ -9475,6 +9472,15 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
                 Vb->hAllocation, Stream->Offset, FALSE);
             Ps4MarkResourceQueued(Dev, Vb);
         }
+    }
+    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+    {
+        PS4_DRAW_CB Cb;
+
+        Ps4ResolveDrawCb(Dev->VsConstantBuffers, Dev->VsConstantFirst, Dev->VsConstantCount,
+                         Var->CbSlots[i], &Cb);
+        Ps4EmitDrawCb(Dev, CmdOff, &Cmd->VsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
+                      i * sizeof(PS4_3D_BUFFER_BINDING), &Cb);
     }
     if (GsDescriptors)
         Ps4EmitGsBindings(Dev, Cmd, CmdOff, &GsBindings);
@@ -9647,8 +9653,12 @@ Ps4EmitDraw(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
+    /* D3D11 does not rasterize without a pixel shader and depth-stencil. A
+     * vertex shader has no stream but zero. */
     RasterizedSo = Dev->Gs != NULL && Dev->Gs->SoEntries != NULL &&
-                   Dev->Gs->SoRasterizedStream != UINT_MAX;
+                   Dev->Gs->SoRasterizedStream != UINT_MAX &&
+                   (Dev->Gs->IsSoGeometry || Dev->Gs->SoRasterizedStream == 0) &&
+                   (Dev->Ps != NULL || Dev->Dsv != NULL);
     if (RasterizedSo)
         SoSlots = Ps4SoActiveSlots(Dev, Dev->Gs);
     GsSo = SoSlots != 0;
@@ -9685,7 +9695,9 @@ Ps4EmitDraw(
             Ps4SetError(Dev, Hr);
             return;
         }
-        if (GsSo && !Dev->HasPrivateGsSo)
+        /* A record without buffers always rasterizes stream 0. */
+        if ((GsSo || Dev->Gs->IsSoGeometry) &&
+            (!Dev->HasPrivateGsSo || (!GsSo && Dev->Gs->SoRasterizedStream != 0)))
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
@@ -10045,7 +10057,8 @@ Ps4EmitDraw(
             return;
         }
     }
-    if (GsSo && (IsIndirect || Mrt || !PsVar || PsUavMask || SeparateSrvs))
+    if (GsSo && (IsIndirect || Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
+                 TakeOcclusion || TakePipelineStats || Dev->PredicationQuery))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -14519,13 +14532,8 @@ Ps4CreateDevice(
                 (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_POINT_GS) != 0;
             Dev->HasPrivateGeometryGs =
                 (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_GEOMETRY_GS) != 0;
-            {
-                WCHAR Enable[2];
-                Dev->HasPrivateGsSo =
-                    Dev->HasPrivateSoSlots && Dev->HasPrivateGeometryGs &&
-                    GetEnvironmentVariableW(L"PS4_D3D11_GS_SO", Enable, ARRAYSIZE(Enable)) ==
-                        1U && Enable[0] == L'1';
-            }
+            Dev->HasPrivateGsSo = Dev->HasPrivateSoSlots && Dev->HasPrivateGeometryGs &&
+                (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_GS_SO) != 0;
             Dev->HasPrivateDrawAuto = Dev->HasPrivateSo &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DRAW_AUTO) != 0;
             Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
