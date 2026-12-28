@@ -3,9 +3,9 @@
 The scope is DirectDraw/D3D7, D3D8, D3D9/9Ex, Direct3D 10/10.1/11, OpenGL through 3.3,
 and hardware video decoding within the documented capabilities of each
 PS4 model. There is no hardware video encoder; see [vce.md](vce.md).
-Physical results must be distinguished from the source plan: the current
+Completed increments of some tracks are under [`history/`](history/). Physical results must be distinguished from the source plan: the current
 PS4 Slim 9923 record dated 2026-12-18 is in
-[`docs/validation.md`](../validation.md). It does not cover PS4 Pro 9924 or the retired
+[`docs/testing/validation-log.md`](../testing/validation-log.md). It does not cover PS4 Pro 9924 or the retired
 video/VRAM branches.
 
 | Track | Modules | Order within the track |
@@ -14,6 +14,16 @@ video/VRAM branches.
 | [DX10–11](dx10-11.md) | `ps4d3d11`, DXBC→GCN, DXGI, P43D | 1× correctness and formats → shaders and compute → MRT, queries, and predication → MSAA, GS/SO, tessellation → feature-level reporting. |
 | [OpenGL 1–3](opengl.md) | `ps4ogl`, WGL, GLSL→GCN | Contexts and pixel formats → 1.x fixed function → 2.x GLSL and resources → 3.x profiles, FBO, VAO, UBO, and synchronization → versions/extensions from the matrix. |
 | [Video](video.md) | DXVA2, D3D11 Video, Media Foundation, UVD candidate; [VCE hardware outline](vce.md) | Evidence for the ASIC and firmware → queue and surface model → decoder and frame readback → independent encoder, bitstream, and MFT. |
+
+## Contents
+
+- [Integration priorities](#integration-priorities)
+- [Gate for each increment](#gate-for-each-increment)
+- [Initial increments](#initial-increments)
+- [Subsequent increments](#subsequent-increments)
+- [Limiting KD and UART diagnostics](#limiting-kd-and-uart-diagnostics): also covers VRAM, VidMm, SDMA, reset and GART qualification options
+
+The code is described in [`drivers/`](../../drivers/README.md#gpu-modules), and current status in [`drivers/gpu/STATUS.md`](../../drivers/gpu/STATUS.md).
 
 ## Integration Priorities
 
@@ -115,7 +125,7 @@ If an earlier GART invalidation left an unconfirmed mapping, the probe refuses w
 
 `VidMmSdmaTransfer=2` is intended only for a probe with a `dxgkrnl.sys` that supports scheduling TDR and releasing the pending reservation after reset. It arms only after copy qualification and confirmed drain. The first successful 3 MiB download to staging returns a test timeout without publishing data; the miniport refuses to release the reservation until reset succeeds. Do not manually schedule a second TDR: verify whether the timeout itself triggered recovery. `dxgkrnl` confirms the actual fence and releases the range before recreating the allocation. In order, require `late-fence probe deferred completed download`, `ResetFromTimeout`, `retired quarantined VidMm fence`, and `RestartFromTimeout`, and look for `reset released retired transfer hold` in UART. If UART did not retain that line, a completed `RestartFromTimeout` confirms release only with a `dxgkrnl.sys` that actually supports this path loaded. Repeat ordinary migration on the new device. This checks reservation handling after a late readback, not recovery from a hung queue.
 
-`VidMmSdmaTransfer=3` extends mode `1` with the RAM segment without injecting a timeout. The startup GART→GART probe compares separate patterns in both directions through two private staging pages; it does not write to the WDDM RAM pool or increase its size. After `VidMm SDMA1 GART-to-GART full-page upload/download PASSED`, run one `D3DFEAT_PS4_RAM=1` between `dwmprof start` and `dwmprof stop <session>`. Save the probe's stdout, the `boot-log` or UART excerpt covering only that capture (including `DXGK_PRODUCER_COUNTS`), and `gpu-log` from a fresh boot. In the parent repository, `python3 tools/ps4-lan-tests/check-vidmm-sdma-ram.py probe.log kernel.log gpu.log` requires the entire pattern to match and one successful 3 MiB copy in each direction for the probe PID. It separately confirms both directions on SDMA1 in segment 1 and rejects a result after reset. The size in the `completed first VidMm SDMA` entry may refer to an earlier allocation from another process; the counters for its PID determine the size of the relevant probe. Only this test checks a copy through the actual segment mapping. Allocations larger than staging remain on the CPU path. The ordinary VRAM probe should separately produce both entries with `segment=2`. Compare Chrome and Steam with mode `1` under the same workload; passing the copy alone does not confirm improved smoothness.
+`VidMmSdmaTransfer=3` extends mode `1` with the RAM segment without injecting a timeout. The startup GART→GART probe compares separate patterns in both directions through two private staging pages; it does not write to the WDDM RAM pool or increase its size. After `VidMm SDMA1 GART-to-GART full-page upload/download PASSED`, run one `D3DFEAT_PS4_RAM=1` between `dwmprof start` and `dwmprof stop <session>`. Save the probe's stdout, the `boot-log` or UART excerpt covering only that capture (including `DXGK_PRODUCER_COUNTS`), and `gpu-log` from a fresh boot. From the repository root, `python3 tests/hardware/ps4-lan/check-vidmm-sdma-ram.py probe.log kernel.log gpu.log` requires the entire pattern to match and one successful 3 MiB copy in each direction for the probe PID. It separately confirms both directions on SDMA1 in segment 1 and rejects a result after reset. The size in the `completed first VidMm SDMA` entry may refer to an earlier allocation from another process; the counters for its PID determine the size of the relevant probe. Only this test checks a copy through the actual segment mapping. Allocations larger than staging remain on the CPU path. The ordinary VRAM probe should separately produce both entries with `segment=2`. Compare Chrome and Steam with mode `1` under the same workload; passing the copy alone does not confirm improved smoothness.
 
 Mode `3` records `VIDMM_RAM_TIMING` separately for successful RAM reads and writes, after the first operation and then every 128 operations. These are sums since startup of the current adapter, excluding startup probes, failed copies, and CPU fallback. The time unit is 100 ns: `lock_100ns` measures the wait for staging, `copy_100ns` the CPU copy between staging and the caller's buffer, and `fence_100ns` the wait for SDMA1 writeback (including wake-up delay). The remainder of `total_100ns` includes, among other things, the GMC lock, flush, and submission composition. `wc_stream_bytes` counts reads from the WC buffer while writing to staging when `dxgkrnl` exposes the copy for the compatible interface in version `3`. With an older version, one of the modules rejects the interface and VidMm retains the CPU path. Compare increments with matching operation and byte counts. The sum may exceed the probe duration because it includes concurrent waits from different threads.
 

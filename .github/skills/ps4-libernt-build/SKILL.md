@@ -120,4 +120,4 @@ Do not claim console, feature-level, firmware, or deployment qualification from 
 - [LiberNT SDK boundary](../../../integration/libernt/SDK-BOUNDARY.md)
 - [LiberNT file map](../../../integration/libernt/FILE-MAP.md)
 - [Known integration issues](../../../docs/libernt-known-issues.md)
-- [Export validation](../../../docs/validation.md)
+- [Export validation](../../../docs/testing/validation-log.md)
