@@ -7,8 +7,8 @@
 #     is in the initramfs and on the FAT partition, not on the NTFS one
 #   - OSDevice (21000001) = BcdDeviceMbrPartition(signature=0x4c4e5455, offset=133120*512)
 #   - WinPEMode (26000022) = 0x00 when the BCD exposes that element
-#   - LoadOptionsString (12000030) = KDWATCHDOG=0 KDGPUONLY=1, which keeps KD
-#     prints off the slow UART
+#   - LoadOptionsString (12000030) = KDWATCHDOG=0 KDGPUONLY=1, which makes
+#     pci.sys keep all but the GPU's debug prints off the slow UART
 set -euo pipefail
 
 sig_hex="4c4e5455"

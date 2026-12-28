@@ -73,9 +73,11 @@ Shutdown waits at most 15 seconds for the GPU to drain and stops a running video
 ## Timer calibration
 
 The stub must print `hpet: ACPI table published`, on a cold and on a warm entry,
-and the HAL `TSC frequency from the HPET:` with the frequency of the stub's
-`TSC:` line. After `hpet: WARNING: no HPET table published` a Baikal console
-runs LiberNT with wrong delays and clocks; do not use that boot as evidence.
+and `lastboot.log` must show the HAL line `TSC frequency from the HPET:` with
+the frequency of the stub's `TSC:` line. The HAL prints it before `pci.sys`
+starts the UART log, so it is never on the UART. After `hpet: WARNING: no HPET
+table published` a Baikal console runs LiberNT with wrong delays and clocks; do
+not use that boot as evidence.
 Report the `hpet:` lines of an Aeolia or Belize console: a published table there
 allows the EMC timer code to leave the HAL patch.
 
@@ -85,6 +87,13 @@ The stub must print `ACPI: PS4: FADT marked: no CMOS RTC`, on a cold and on a
 warm entry. LiberNT must then boot at normal speed and show a date of 2026-01-01
 or later; a date in 1601 means that `pci.sys` did not set it. A date set by hand
 or from the network must stay until the next restart.
+
+## UART log
+
+The UART must show `PCI: debug prints go to the PS4 UART` without `KDGPUONLY=1`,
+and only GPU and display lines with it. Between the last stub line and `pci.sys`
+only `LiberNT HAL:` lines are expected. A forced bug check must still print its
+messages and the HAL's `BugCheck` line.
 
 ## Media deployment
 
