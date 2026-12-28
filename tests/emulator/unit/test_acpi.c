@@ -2,7 +2,8 @@
 // UNIT-MODULES: probe.c
 /*
  * test_acpi.c - acpi_hide_s5() (probe.c): the PS4 \_S5 rename in the DSDT
- * and SSDTs, only NameOp definitions, with valid checksums afterwards.
+ * and SSDTs, only NameOp definitions, with valid checksums afterwards, and
+ * acpi_mark_no_rtc(): the missing CMOS RTC in the FADT.
  */
 #include "shim.h"
 #include "acpi.h"
@@ -62,6 +63,48 @@ static void test_table_bounds(void)
     CHECK(acpi_sdt(map, ~0UL - 15, "FACP") == NULL);
 }
 
+static void test_no_rtc(void)
+{
+    static UINT8 acpi1[116], tiny[110];
+    static UINT8 before[sizeof(fadt)];
+    UINT64 a;
+
+    fadt[109] = 0x43;                   /* bits next to the flag are kept */
+    fadt[110] = 0x01;
+    seal(fadt, sizeof(fadt));
+    memcpy(before, fadt, sizeof(fadt));
+    CHECK_EQ(acpi_mark_no_rtc(rsdp), 1);
+    CHECK_EQ(fadt[109], 0x63);
+    CHECK_EQ(acpi_sum(fadt, sizeof(fadt)), 0);
+    before[109] = fadt[109];
+    before[9] = fadt[9];
+    CHECK(!memcmp(before, fadt, sizeof(fadt)));     /* nothing else changed */
+
+    CHECK_EQ(acpi_mark_no_rtc(rsdp), 1);            /* warm restart */
+    CHECK(!memcmp(before, fadt, sizeof(fadt)));
+
+    /* An ACPI 1.0 FADT has the bytes, a shorter table does not. */
+    table(acpi1, "FACP", sizeof(acpi1));
+    acpi1[8] = 1;
+    seal(acpi1, sizeof(acpi1));
+    table(tiny, "FACP", sizeof(tiny));
+    seal(tiny, sizeof(tiny));
+    a = (UINTN)acpi1;
+    memcpy(xsdt + 36, &a, 8);
+    a = (UINTN)tiny;
+    memcpy(xsdt + 44, &a, 8);
+    seal(xsdt, sizeof(xsdt));
+    CHECK_EQ(acpi_mark_no_rtc(rsdp), 1);
+    CHECK_EQ(acpi1[109], 0x20);
+    CHECK_EQ(acpi1[8], 1);
+    CHECK_EQ(acpi_sum(acpi1, sizeof(acpi1)), 0);
+    CHECK_EQ(tiny[109], 0);
+
+    acpi1[109] = 0;                     /* broken checksum: do not modify it */
+    CHECK_EQ(acpi_mark_no_rtc(rsdp), 0);
+    CHECK_EQ(acpi1[109], 0);
+}
+
 int main(void)
 {
     static const UINT8 s5[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x0A, 0x05 };
@@ -105,6 +148,7 @@ int main(void)
     memcpy(dsdt + 40, s5, sizeof(s5));  /* broken checksum: do not modify it */
     CHECK_EQ(acpi_hide_s5(rsdp), 0);
     CHECK(!memcmp(dsdt + 41, "_S5_", 4));
+    test_no_rtc();
     test_table_bounds();
     return unit_report();
 }
