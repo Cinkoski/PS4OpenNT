@@ -8,9 +8,7 @@
  * option KDGPUONLY=1 lets only prints of the display drivers through, and
  * everything once the system has crashed.
  *
- * Prints from before this driver loads are not on the UART. The HAL writes its
- * own few messages there directly: before this driver loads, and when it
- * resets the console with every other processor frozen. The GPU, SDIO and
+ * Prints from before this driver loads are not on the UART. The GPU, SDIO and
  * wireless drivers also write directly, each with a lock of its own, so their
  * lines can mix with these.
  */
