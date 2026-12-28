@@ -789,142 +789,11 @@ index c2c123c1f71..1b6a95b89aa 100644
  NTAPI
  PopFlushVolumes(
      _In_ BOOLEAN ShuttingDown);
-diff --git a/ntos/kd64/kdexception.c b/ntos/kd64/kdexception.c
-index 308732aedac..23864fac053 100644
---- a/ntos/kd64/kdexception.c
-+++ b/ntos/kd64/kdexception.c
-@@ -309,7 +309,7 @@ KdpStub(
- 
-             /*
-              * Nobody is listening, but the log is read out of a crash dump
--             * later, so what was printed is kept. Only a caller already in
-+             * later, so admitted prints are kept. Only a caller already in
-              * the kernel is taken at its word about where its string is.
-              */
-             if (PreviousMode == KernelMode)
-@@ -320,7 +320,8 @@ KdpStub(
-                 Output.Length = (USHORT)ExceptionRecord->ExceptionInformation[2];
-                 Output.MaximumLength = Output.Length;
- 
--                KdpLogPrintMessage(&Output);
-+                if (KdpShouldLogPrint(ComponentId))
-+                    KdpLogPrintMessage(&Output);
-                 KdpPrintToCallbacks(ComponentId,
-                                     Level,
-                                     Output.Buffer,
-diff --git a/ntos/kd64/kdoutput.c b/ntos/kd64/kdoutput.c
-index c0d6a6dff65..68448ce1807 100644
---- a/ntos/kd64/kdoutput.c
-+++ b/ntos/kd64/kdoutput.c
-@@ -41,6 +41,7 @@ static CHAR KdpDprintfBuffer[KDP_TIMESTAMP_BYTES + KDP_MSG_BUFFER_SIZE];
- #define KDP_WRITER_IDLE_POLLS 64
- 
- BOOLEAN KdpPrintDeferred = !DBG;
-+BOOLEAN KdpPrintGpuOnly;
- static ULONG64 KdpPrintShownPosition;
- static ULONG64 KdpPrintOldestKept;
- static volatile BOOLEAN KdpPrintWriterRunning;
-@@ -836,9 +837,16 @@ KdpDprintf(
-     KdpShowLine(&Output);
- }
- 
-+BOOLEAN
-+KdpShouldLogPrint(
-+    _In_ ULONG ComponentId)
-+{
-+    return !KdpPrintGpuOnly || ComponentId == DPFLTR_IHVVIDEO_ID || KeBugCheckActive;
-+}
-+
- /*
-- * A component printed something. The log always gets it, the watchers always
-- * see it, and the host sees it when the filter for that component allows it.
-+ * The boot log and the debugger output share the opt-in GPU filter. Debug
-+ * callbacks still get the original component stream.
-  */
- NTSTATUS
- NTAPI
-@@ -856,6 +864,7 @@ KdpPrint(
-     STRING Output;
-     NTSTATUS Status = STATUS_SUCCESS;
-     BOOLEAN BreakIn;
-+    BOOLEAN LogPrint = KdpShouldLogPrint(ComponentId);
- 
-     UNREFERENCED_PARAMETER(TrapFrame);
-     UNREFERENCED_PARAMETER(ExceptionFrame);
-@@ -883,15 +892,17 @@ KdpPrint(
- 
-         String = Line + KDP_TIMESTAMP_BYTES;
-     }
--    else
-+    else if (LogPrint)
-     {
-         RtlCopyMemory(Line + KDP_TIMESTAMP_BYTES, String, Length);
-     }
- 
--    KdpStampLine(Line, Length, (BOOLEAN)(PreviousMode != KernelMode), &Output);
-+    if (LogPrint)
-+        KdpStampLine(Line, Length, (BOOLEAN)(PreviousMode != KernelMode), &Output);
-     KdpLogWatchdogNotePrint();
- 
--    KdpAppendToLog(Output.Buffer, Output.Length);
-+    if (LogPrint)
-+        KdpAppendToLog(Output.Buffer, Output.Length);
-     KdpPrintToCallbacks(ComponentId, Level, String, Length, PreviousMode);
- 
-     /* Whether this component at this level is shown at all */
-@@ -901,6 +912,9 @@ KdpPrint(
-     if (!KdDebuggerEnabled)
-         return STATUS_DEVICE_NOT_CONNECTED;
- 
-+    if (!LogPrint)
-+        return STATUS_SUCCESS;
-+
-     /*
-      * The providers are local: a serial line, the screen and the log file show
-      * what is printed whether or not a host ever answers, so the string is
-diff --git a/ntos/kd64/kdpriv.h b/ntos/kd64/kdpriv.h
-index 9a9f0ae2bc2..46761eec6e0 100644
---- a/ntos/kd64/kdpriv.h
-+++ b/ntos/kd64/kdpriv.h
-@@ -32,6 +32,12 @@ typedef struct _KDP_WAIT_RESULT
-     NTSTATUS ContinueStatus;
- } KDP_WAIT_RESULT, *PKDP_WAIT_RESULT;
- 
-+extern BOOLEAN KdpPrintGpuOnly;
-+
-+BOOLEAN
-+KdpShouldLogPrint(
-+    _In_ ULONG ComponentId);
-+
- /* kdstartup.c */
- 
- BOOLEAN
-diff --git a/ntos/kd64/kdstartup.c b/ntos/kd64/kdstartup.c
-index 20d694a1e92..153353cb238 100644
---- a/ntos/kd64/kdstartup.c
-+++ b/ntos/kd64/kdstartup.c
-@@ -6,6 +6,7 @@
-  */
- 
- #include <ntoskrnl.h>
-+#include <libernt/kdboot.h>
- #include "kdpriv.h"
- #include "../kd/kd.h"
- #define NDEBUG
-@@ -91,6 +92,8 @@ KdpReadBootOptions(
-     if (LoaderBlock != NULL)
-         Options = LoaderBlock->LoadOptions;
- 
-+    KdpPrintGpuOnly = KdBootGpuOnly(Options);
-+
-     /* Nothing asked for means no debugger at all, and no port held open */
-     if (Options == NULL)
-     {
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 5976f9c0ca2..43770284ca9 100644
+index 8a167913670..4a3f18a1b8c 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -509,6 +509,7 @@ elseif(ARCH STREQUAL "amd64")
+@@ -511,6 +511,7 @@ elseif(ARCH STREQUAL "amd64")
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/irql.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/kiinit.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/amd64/krnlinit.c
@@ -1211,7 +1080,7 @@ index e5267029990..bb812752627 100644
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
 diff --git a/ntos/po/sleep.c b/ntos/po/sleep.c
-index 7759afd7688..ac5a647a6e9 100644
+index 458dd837d1f..fea26cf807f 100644
 --- a/ntos/po/sleep.c
 +++ b/ntos/po/sleep.c
 @@ -48,6 +48,7 @@ typedef struct _POP_SLEEP_DISABLE
@@ -1388,40 +1257,3 @@ index 7759afd7688..ac5a647a6e9 100644
  }
  
  /* Win32k lives in session space, which a thread outside the console session reaches only through a process of that session */
-diff --git a/sdk/include/libernt/kdboot.h b/sdk/include/libernt/kdboot.h
-index 5322f4be7ff..935e680f40c 100644
---- a/sdk/include/libernt/kdboot.h
-+++ b/sdk/include/libernt/kdboot.h
-@@ -15,6 +15,32 @@ typedef enum _KD_BOOT_DEBUGGER
-     KdBootInvalid
- } KD_BOOT_DEBUGGER;
- 
-+static inline BOOLEAN
-+KdBootGpuOnly(PCSTR Options)
-+{
-+    static const CHAR Option[] = "KDGPUONLY=";
-+    BOOLEAN Enabled = FALSE;
-+    PCSTR End;
-+    SIZE_T Length;
-+
-+    while (Options && *Options)
-+    {
-+        while (*Options == ' ' || *Options == '\t' || *Options == '/')
-+            Options++;
-+        End = Options;
-+        while (*End && *End != ' ' && *End != '\t' && *End != '/')
-+            End++;
-+        Length = End - Options;
-+        if (Length >= sizeof(Option) - 1 &&
-+            !_strnicmp(Options, Option, sizeof(Option) - 1))
-+        {
-+            Enabled = (Length == sizeof(Option) && Options[sizeof(Option) - 1] == '1');
-+        }
-+        Options = End;
-+    }
-+    return Enabled;
-+}
-+
- static inline KD_BOOT_DEBUGGER
- KdBootDebugger(PCSTR Options)
- {
