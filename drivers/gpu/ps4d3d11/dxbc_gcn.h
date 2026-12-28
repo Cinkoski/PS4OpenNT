@@ -109,6 +109,7 @@ typedef struct _PS4_GCN_ADVANCED_STAGE_INFO
     uint8_t ControlPointMask[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t HasControlPointPhase; /* Zero: the HS copies its input control points. */
     uint8_t ControlPointOutputMask[PS4_GCN_MAX_SIG_ENTRIES]; /* HS control-point phase. */
+    uint8_t OutputPointReadMask[PS4_GCN_MAX_SIG_ENTRIES]; /* vocp in the HS fork and join phases. */
     uint32_t UsesPrimitiveId; /* HS or DS reads vPrim. */
 } PS4_GCN_ADVANCED_STAGE_INFO;
 
@@ -452,8 +453,18 @@ int Ps4GcnPlanLsLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVA
 /*
  * Everything that the LS, HS and DS of one pipeline have to agree on. The
  * programs take the patches per thread group P from a user SGPR, so the layout
- * does not contain it. The off-chip block of a thread group holds output control
- * point c of patch p at (p * OutputControlPoints + c) * PointBytes.
+ * does not contain it.
+ *
+ * LDS of a thread group:
+ *   (p * InputControlPoints + c) * Ls.VertexBytes            input point c of patch p
+ *   P * InputControlPoints * Ls.VertexBytes +
+ *       (p * OutputControlPoints + c) * HsPointBytes         output point that a phase reads
+ * Off-chip block of a thread group:
+ *   (p * OutputControlPoints + c) * PointBytes               output point c of patch p
+ *   P * OutputControlPoints * PointBytes + p * PatchBytes    patch constants of patch p
+ * Tess factors of a thread group, on GFX7:
+ *   0                                                        control word, 0x80000000
+ *   4 + p * FactorDwords * 4                                 factors of patch p
  */
 typedef struct _PS4_GCN_TESS_LAYOUT
 {
@@ -463,6 +474,17 @@ typedef struct _PS4_GCN_TESS_LAYOUT
     uint8_t PointMask[PS4_GCN_MAX_SIG_ENTRIES];
     uint8_t PointSlot[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t PointBytes;
+    /* The HS outputs that a fork or join phase reads back. */
+    uint8_t HsPointMask[PS4_GCN_MAX_SIG_ENTRIES];
+    uint8_t HsPointSlot[PS4_GCN_MAX_SIG_ENTRIES];
+    uint32_t HsPointBytes;
+    /* The patch constants and factors that the DS reads. */
+    uint8_t PatchMask[PS4_GCN_PATCH_CONSTANT_REGISTERS];
+    uint8_t PatchSlot[PS4_GCN_PATCH_CONSTANT_REGISTERS];
+    uint32_t PatchBytes;
+    uint32_t TessDomain;   /* 1 isoline, 2 tri, 3 quad */
+    uint32_t FactorDwords; /* 2, 4 or 6 */
+    uint32_t LdsBytesPerPatch, OffchipBytesPerPatch;
     uint32_t UsesPrimitiveId; /* The HS or the DS reads it; see IA_MULTI_VGT_PARAM. */
 } PS4_GCN_TESS_LAYOUT;
 
@@ -481,8 +503,8 @@ int Ps4GcnPlanTessLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_AD
  * The hardware adds s16 = off-chip byte offset (OC_LDS_EN, in PgmRsrc2) and
  * s17 = tess factor byte offset; v0 = patch primitive ID, v1 = IDs.
  *
- * Only the control-point phase, or the copy that replaces it, is supported yet:
- * a shader with fork or join phases is rejected, and no tess factors are written.
+ * All output control points of a patch have to be in one thread group. The group
+ * may span waves: the program has an s_barrier when a phase reads output points.
  */
 int Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LAYOUT *Layout,
                         PS4_GCN_PROGRAM *Hs);
