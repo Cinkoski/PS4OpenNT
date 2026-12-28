@@ -337,6 +337,8 @@ static VOID XHCI_TraceCommandRingState(PXHCI_EXTENSION Extension,
                                        ULONGLONG CommandPointer,
                                        ULONG TrbType);
 static VOID XHCI_DumpControllerState(PXHCI_EXTENSION Extension, PCSTR Reason);
+static VOID XHCI_LogCommandTimeoutRegisters(PXHCI_EXTENSION Extension,
+                                            ULONGLONG CommandPointer);
 static PXHCI_TRB XHCI_LocateCommandTrb(PXHCI_EXTENSION Extension,
                                        ULONGLONG CommandPointer,
                                        PULONG IndexOut);
@@ -6725,6 +6727,19 @@ XHCI_PollForWork(
     if (!Extension || Extension->FatalError)
         return;
 
+    /* A controller can halt without raising HSE or HCE; say so once. */
+    if (Extension->ControllerRunning)
+    {
+        static volatile LONG Reported;
+        ULONG UsbSts = XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbSts);
+
+        if ((UsbSts & XHCI_USBSTS_HCH) && InterlockedExchange(&Reported, 1) == 0)
+        {
+            DPRINT1("usbxhci: controller halted by itself USBCMD=%08lx USBSTS=%08lx\n",
+                    XHCI_READ_REGISTER_ULONG(&Extension->OperationalRegisters->UsbCmd), UsbSts);
+        }
+    }
+
     for (Iteration = 0; Iteration < 4; Iteration++)
     {
         BOOLEAN DidWork = FALSE;
@@ -6855,6 +6870,50 @@ XHCI_DumpControllerState(
         ULONG PortSc = XHCI_READ_REGISTER_ULONG(&Ops->PortRegister[Port].PortStatusAndControl);
             DPRINT1("usbxhci: %s PORT%lu=0x%08lx\n", Reason, Port + 1, PortSc);
     }
+}
+
+/*
+ * Tell a halted controller from a stuck command ring or lost events. This only
+ * reads registers, and only for the first few timeouts so that a hang does not
+ * flood the UART.
+ */
+static
+VOID
+XHCI_LogCommandTimeoutRegisters(
+    _In_ PXHCI_EXTENSION Extension,
+    _In_ ULONGLONG CommandPointer)
+{
+    static volatile LONG Dumps;
+    PXHCI_OPERATIONAL_REGISTERS Ops = Extension->OperationalRegisters;
+    PXHCI_INTERRUPTER_REGISTER_SET Interrupter = &Extension->RuntimeRegisters->Interrupter[0];
+    PXHCI_TRB Command;
+    PXHCI_TRB Event;
+    ULONG CrcrLow;
+    ULONG FrameBefore;
+    ULONG FrameAfter;
+    ULONG Index = 0;
+
+    if (InterlockedIncrement(&Dumps) > 8)
+        return;
+
+    FrameBefore = XHCI_READ_REGISTER_ULONG(&Extension->RuntimeRegisters->MicroframeIndex);
+    KeStallExecutionProcessor(1000);
+    FrameAfter = XHCI_READ_REGISTER_ULONG(&Extension->RuntimeRegisters->MicroframeIndex);
+    CrcrLow = XHCI_READ_REGISTER_ULONG(&Ops->CrCrLow);
+    Command = XHCI_LocateCommandTrb(Extension, CommandPointer, &Index);
+    Event = &Extension->EventRing[Extension->EventRingDequeueIndex];
+
+    DPRINT1("usbxhci: TMO USBCMD=%08lx USBSTS=%08lx CRCR=%08lx MFINDEX=%04lx->%04lx\n",
+            XHCI_READ_REGISTER_ULONG(&Ops->UsbCmd), XHCI_READ_REGISTER_ULONG(&Ops->UsbSts),
+            CrcrLow, FrameBefore & 0x3FFF, FrameAfter & 0x3FFF);
+    DPRINT1("usbxhci: TMO cmd idx=%lu ctrl=%08lx enq=%lu cyc=%lu\n",
+            Index, Command ? Command->Control : 0,
+            Extension->CommandRingEnqueueIndex, Extension->CommandRingCycleState);
+    DPRINT1("usbxhci: TMO evt deq=%lu cyc=%lu ctrl=%08lx status=%08lx ERDP=%08lx IMAN=%08lx claimed=%ld\n",
+            Extension->EventRingDequeueIndex, Extension->EventRingCycleState,
+            Event->Control, Event->Status,
+            XHCI_READ_REGISTER_ULONG(&Interrupter->ErdpLow),
+            XHCI_READ_REGISTER_ULONG(&Interrupter->Iman), Extension->EventClaimTicket);
 }
 
 static
@@ -11448,6 +11507,7 @@ WaitAgain:
         BOOLEAN PendingEvents = XHCI_EventRingHasPendingTrb(Extension);
         DPRINT1("usbxhci: command completion timed out type=%lu timeout=%lu ms UseEventWait=%u PendingEvents=%u\n",
                 CommandContext->CommandType, TimeoutMs, UseEventWait ? 1u : 0u, PendingEvents ? 1u : 0u);
+        XHCI_LogCommandTimeoutRegisters(Extension, CommandContext->CommandPointer);
 
         /* If we timed out but there are pending events, try to drain them */
         if (PendingEvents)
