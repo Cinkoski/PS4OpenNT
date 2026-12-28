@@ -25,7 +25,7 @@ functions = (
     ("platform_ps4gpu.c", (
         "Ps4Validate3dOpenAllocation", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
         "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4SafeMulU64", "Ps4SafeAddU64",
-        "Ps4SafeAlignUpU64", "Ps4Zero3dCmdAddresses", "Ps4MsaaSrvPatchSpan", "Ps4Compute3dPatchSpan",
+        "Ps4SafeAlignUpU64", "Ps4Zero3dCmdAddresses", "Ps4MsaaSrvPatchSpan", "Ps4TessPatchSpan", "Ps4Compute3dPatchSpan",
         "Ps4MsaaSrvsQualified", "SoftGpuPlatformRender")),
 )
 body = []

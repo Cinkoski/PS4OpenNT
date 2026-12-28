@@ -332,34 +332,37 @@ static VOID TestGeometrySo(VOID)
 }
 
 /* The register writes of a tessellation draw, by D3D11 token and by layout. */
-static VOID CheckTessState(const PS4_GFX7_TESS_DRAW *Tess, ULONGLONG LsCode, ULONG LsRsrc2, ULONG Patches)
+static VOID CheckTessState(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *Addrs, ULONG Patches)
 {
-    const ULONGLONG FactorMc = Tess->RingMc + 254 * 32768;
-    const BOOLEAN DsId = ((Tess->Ds.Rsrc1 >> 24) & 3) == 3;
+    const PS4_3D_TESS_DRAW *Tess = &Cmd->Tess;
+    const ULONG Domain = Tess->Config & 15, Partitioning = Tess->Config >> 4 & 15, Topology = Tess->Config >> 8 & 15;
+    const ULONG InputPoints = Tess->Config >> 12 & 63, OutputPoints = Tess->Config >> 18 & 63;
+    const ULONGLONG FactorMc = Addrs->TessRing + 254 * 32768;
+    const BOOLEAN DsId = ((Tess->Ds.PgmRsrc1 >> 24) & 3) == 3;
     const ULONG *Hs = &Registers[0x2D0C], *Ds = &Registers[0x2C4C];
-    const ULONG Offchip = (ULONG)Tess->RingMc;
+    const ULONG Offchip = (ULONG)Addrs->TessRing;
 
     CHECK(Registers[0xA2D5] == (1 | 1 << 2 | 1 << 6 | 1 << 8)); /* LS, HS, DS as VS, dynamic HS */
-    CHECK(Registers[0xA2D6] == (Patches | Tess->InputPoints << 8 | Tess->OutputPoints << 14));
+    CHECK(Registers[0xA2D6] == (Patches | InputPoints << 8 | OutputPoints << 14));
     CHECK(RegisterIndex[0xA2D6] == 2);
-    CHECK(Registers[0xA2DB] == (Tess->Domain - 1 | (Tess->Partitioning - 1) << 2 | (Tess->Topology - 1) << 5));
-    CHECK(Registers[0xA2AA] == (Patches - 1 | 1 << 20 | (Tess->UsesPrimitiveId ? 3 << 18 : 0)));
+    CHECK(Registers[0xA2DB] == (Domain - 1 | (Partitioning - 1) << 2 | (Topology - 1) << 5));
+    CHECK(Registers[0xA2AA] == (Patches - 1 | 1 << 20 | (Tess->Flags & 1 ? 3 << 18 : 0)));
     CHECK(RegisterIndex[0xA2AA] == 1);
     CHECK(Registers[0xA290] == DsId && Registers[0xA2A1] == DsId); /* Scenario A, primitive ID. */
     CHECK(Registers[0xC242] == 9 && RegisterIndex[0xC242] == 1);
     CHECK(Registers[0xC24E] == 0x6000 && Registers[0xC24F] == 254 && Registers[0xC250] == (ULONG)(FactorMc >> 8));
 
-    CHECK(Registers[0x2D48] == (ULONG)(LsCode >> 8) && Registers[0x2D47] == 0xFFFF);
-    CHECK(Registers[0x2D4B] == (LsRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 15));
+    CHECK(Registers[0x2D48] == (ULONG)(Addrs->VsCode >> 8) && Registers[0x2D47] == 0xFFFF);
+    CHECK(Registers[0x2D4B] == (Cmd->Vs.PgmRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 15));
     /* CIK needs RSRC2_LS twice, with another LS register in between. */
     CHECK(LsWriteCount >= 3 && LsWrites[LsWriteCount - 1] == 0x2D4B && LsWrites[LsWriteCount - 2] == 0x2D4A &&
           LsWrites[LsWriteCount - 3] == 0x2D4B);
-    CHECK(Registers[0x2D08] == (ULONG)(Tess->Hs.Address >> 8) && Registers[0x2D0A] == Tess->Hs.Rsrc1 &&
-          Registers[0x2D0B] == Tess->Hs.Rsrc2 && Registers[0x2D07] == 0);
-    CHECK(Registers[0x2C48] == (ULONG)(Tess->Ds.Address >> 8) && Registers[0x2C4A] == Tess->Ds.Rsrc1 &&
-          Registers[0x2C4B] == Tess->Ds.Rsrc2);
+    CHECK(Registers[0x2D08] == (ULONG)(Addrs->TessHsCode >> 8) && Registers[0x2D0A] == Tess->Hs.PgmRsrc1 &&
+          Registers[0x2D0B] == Tess->Hs.PgmRsrc2 && Registers[0x2D07] == 0);
+    CHECK(Registers[0x2C48] == (ULONG)(Addrs->TessDsCode >> 8) && Registers[0x2C4A] == Tess->Ds.PgmRsrc1 &&
+          Registers[0x2C4B] == Tess->Ds.PgmRsrc2);
     /* Raw buffers without a stride or swizzle, readable and writable as DWORDs. */
-    CHECK(Hs[6] == Offchip && Hs[7] == (ULONG)(Tess->RingMc >> 32) && Hs[8] == 254 * 32768);
+    CHECK(Hs[6] == Offchip && Hs[7] == (ULONG)(Addrs->TessRing >> 32) && Hs[8] == 254 * 32768);
     CHECK(Hs[10] == (ULONG)FactorMc && Hs[11] == (ULONG)(FactorMc >> 32) && Hs[12] == 0x18000 && Hs[14] == Patches);
     CHECK(Ds[6] == Offchip && Ds[7] == Hs[7] && Ds[8] == Hs[8] && Ds[9] == Hs[9] && Ds[10] == Patches);
 }
@@ -372,21 +375,22 @@ static VOID ShadeTessellation(ULONG Submit)
     const PS4_TESS_PROBE_CASE *Case = &Ps4TessProbeCases[Submit];
     const PS4_TESS_PROBE_PIPELINE *Pipeline = &Ps4TessProbePipelines[Case->Pipeline];
     PS4_TESS_PROBE_LAYOUT Layout;
-    PS4_TESS_PROBE_WORK *Work = calloc(1, sizeof(*Work));
+    PS4_GS_PROBE_WORK *Work = calloc(1, sizeof(*Work));
     PULONG Target;
     ULONG X, Y, i;
 
     CHECK(Work && Submit < RTL_NUMBER_OF(Ps4TessProbeCases) && RTL_NUMBER_OF(Groups) == RTL_NUMBER_OF(Ps4TessProbeCases));
     Ps4TessProbeLayout(&Layout);
-    Ps4TessProbeRecord(Case, &Layout, Gfx3d.TessProbeBo.GpuMcAddr, Work);
+    CHECK(Ps4TessProbeRecord(Case, &Layout, Gfx3d.TessProbeBo.GpuMcAddr, Work));
     CHECK(DrawVertices == Case->Patches * Pipeline->InputPoints);
-    CheckTessState(&Work->Tess, Work->Draw.Addrs.VsCode, Pipeline->Stages[0].Rsrc2, Groups[Submit]);
+    CheckTessState(&Work->Cmd, &Work->Addrs, Groups[Submit]);
+    CHECK(Work->Cmd.Vs.PgmRsrc2 == Pipeline->Stages[0].Rsrc2);
     /* The programs are where the registers point. */
     for (i = 0; i < 3; ++i)
-        CHECK(!memcmp(FromMc(i == 0 ? Work->Draw.Addrs.VsCode : i == 1 ? Work->Tess.Hs.Address : Work->Tess.Ds.Address,
+        CHECK(!memcmp(FromMc(i == 0 ? Work->Addrs.VsCode : i == 1 ? Work->Addrs.TessHsCode : Work->Addrs.TessDsCode,
                              Pipeline->Stages[i].Bytes), Pipeline->Stages[i].Code, Pipeline->Stages[i].Bytes));
-    CHECK(!memcmp(FromMc(Work->Draw.Addrs.PsCode, Ps4TessProbePs.Bytes), Ps4TessProbePs.Code, Ps4TessProbePs.Bytes));
-    Target = FromMc(Work->Draw.Addrs.Rtv, PS4_TESS_PROBE_TARGET_BYTES);
+    CHECK(!memcmp(FromMc(Work->Addrs.PsCode, Ps4TessProbePs.Bytes), Ps4TessProbePs.Code, Ps4TessProbePs.Bytes));
+    Target = FromMc(Work->Addrs.Rtv, PS4_TESS_PROBE_TARGET_BYTES);
     for (Y = 0; Y < PS4_TESS_PROBE_ROWS; ++Y)
         for (X = 0; X < PS4_TESS_PROBE_PITCH; ++X)
             Ps4TessProbeExpected(Case, X, Y, Target + (Y * PS4_TESS_PROBE_PITCH + X) * 4);
@@ -518,6 +522,136 @@ static VOID TestLargestGeometryDraw(VOID)
     Report("largest geometry draw");
 }
 
+/* A record in the slot of a WDDM draw, with the state of the draw in Registers. */
+static NTSTATUS BuildDraw(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *Addrs, const PS4_GPU_ALLOC *Slot)
+{
+    ULONGLONG IbMc, Fence;
+    ULONG Dwords;
+    NTSTATUS Status = Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, Cmd, Addrs, TRUE, Slot->CpuVa, Slot->GpuMcAddr,
+                                             PS4_WDDM_GFX_IB_SLOT_SIZE, &IbMc, &Dwords);
+    if (Status != STATUS_SUCCESS)
+        return Status;
+    CHECK(Ps4Gfx7SubmitIb(&Gfx, FALSE, IbMc, Dwords, 0, &Fence) == STATUS_SUCCESS);
+    CHECK(IbMc + (Dwords + 256) * sizeof(ULONG) <= Slot->GpuMcAddr + Slot->Size);
+    return STATUS_SUCCESS;
+}
+
+static VOID TestTessellationDraws(VOID)
+{
+    static PS4_WDDM_3D_CMD Cmd, Plain;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG i;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(16UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd.Size = sizeof(Cmd);
+    Cmd.Op = PS4_3D_OP_DRAW;
+    Cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS | PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL |
+                  PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES | PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS |
+                  PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | PS4_WDDM_3D_CMD_VERSION_PREDICATE |
+                  PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+    Cmd.DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE | PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_DEPTH_WRITE |
+                    PS4_3D_DRAW_STENCIL_ENABLE | PS4_3D_DRAW_BLEND_ENABLE | PS4_3D_DRAW_OCCLUSION;
+    Cmd.Topology = PS4_3D_TOPO_PATCHLIST;
+    Cmd.VertexOrIndexCount = 160;
+    Cmd.InstanceCount = 1;
+    Cmd.CullMode = PS4_3D_CULL_NONE;
+    Cmd.ColorWriteMask = 0xF;
+    Cmd.Blend = (PS4_3D_BLEND_DESC){PS4_3D_BLEND_ONE, PS4_3D_BLEND_ONE, PS4_3D_BLEND_OP_ADD,
+                                    PS4_3D_BLEND_ONE, PS4_3D_BLEND_ONE, PS4_3D_BLEND_OP_ADD};
+    Cmd.FrontStencil = Cmd.BackStencil = (PS4_3D_STENCIL_FACE){
+        PS4_3D_CMP_ALWAYS, PS4_3D_STENCIL_OP_KEEP, PS4_3D_STENCIL_OP_KEEP, PS4_3D_STENCIL_OP_KEEP};
+    Cmd.DepthFunc = PS4_3D_CMP_ALWAYS;
+    Cmd.DepthBias.Slope = 1.0f;
+    Cmd.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    Cmd.RtvWidth = Cmd.RtvHeight = Cmd.DsvWidth = Cmd.DsvHeight = 64;
+    Cmd.RtvPitchBytes = Cmd.DsvPitchBytes = 256;
+    Cmd.DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+    Cmd.ViewportMaxDepth = 1.0f;
+    Cmd.ScissorRight = Cmd.ScissorBottom = 64;
+    Cmd.Vs.CodeSizeBytes = Cmd.Ps.CodeSizeBytes = Cmd.Tess.Hs.CodeSizeBytes = Cmd.Tess.Ds.CodeSizeBytes = 4;
+    Cmd.Vs.VsDistanceMasks = 0x0F;
+    Cmd.Vs.ParamCount = Cmd.Ps.ParamCount = PS4_3D_MAX_WIDE_INTERP_PARAMS;
+    Cmd.Ps.PsInputEna = 2;
+    Cmd.Vs.PgmRsrc2 = 0x20;
+    Cmd.Tess.Hs.PgmRsrc2 = Cmd.Tess.Ds.PgmRsrc2 = 0xA0;
+    Cmd.Tess.Ds.PgmRsrc1 = 3UL << 24;
+    Cmd.Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    Cmd.Tess.Config = Ps4WddmTessConfig(3, 1, 4, 32, 32);
+    Cmd.Tess.LdsBytesPerPatch = Cmd.Tess.OffchipBytesPerPatch = 32768;
+    Cmd.Tess.Flags = PS4_3D_TESS_USES_PRIMITIVE_ID;
+
+    Cmd.Vs.CodeAddress = Addrs.VsCode = Target.GpuMcAddr;
+    Cmd.Ps.CodeAddress = Addrs.PsCode = Target.GpuMcAddr + 0x100;
+    Cmd.Tess.Hs.CodeAddress = Addrs.TessHsCode = Target.GpuMcAddr + 0x200;
+    Cmd.Tess.Ds.CodeAddress = Addrs.TessDsCode = Target.GpuMcAddr + 0x300;
+    Cmd.Tess.RingAddress = Addrs.TessRing = Target.GpuMcAddr + 0x100100;
+    Cmd.RtvAddress = Addrs.Rtv = Target.GpuMcAddr + 0x10000;
+    Cmd.DsvAddress = Addrs.Dsv = Target.GpuMcAddr + 0x20000;
+    Addrs.Src = Target.GpuMcAddr + 0x1000;
+    Addrs.Dst = Target.GpuMcAddr + 0x2000;
+    Addrs.Predicate = Target.GpuMcAddr + 0x3000;
+
+    /* The path stays closed until the probe has passed. */
+    Gfx3d.TessProbePassed = FALSE;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_NOT_SUPPORTED);
+    Gfx3d.TessProbePassed = TRUE;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 160);
+    CheckTessState(&Cmd, &Addrs, 1);
+    CHECK(Registers[0x2D4C] == (ULONG)Slot.GpuMcAddr); /* The LS reads the VS table. */
+    Report("largest tessellation draw");
+
+    /* Points are one pixel wide and turn clip distances into cull distances. */
+    Cmd.Tess.Config = Ps4WddmTessConfig(2, 3, 1, 1, 32);
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER); /* Depth bias is for triangles. */
+    Cmd.Version &= ~PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
+    Shadow[0xA280] = Shadow[mmPA_SU_LINE_CNTL] = 0;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CheckTessState(&Cmd, &Addrs, 1);
+    CHECK(Registers[0xA280] == 0x80008 && !Registers[mmPA_SU_LINE_CNTL]);
+    CHECK((Registers[mmPA_CL_VS_OUT_CNTL] & 0xFFFF) == 0x0F00);
+    Cmd.Tess.Config = Ps4WddmTessConfig(1, 4, 2, 2, 1);
+    Shadow[0xA280] = Shadow[mmPA_SU_LINE_CNTL] = 0;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CheckTessState(&Cmd, &Addrs, 1);
+    CHECK(!Registers[0xA280] && Registers[mmPA_SU_LINE_CNTL] == CIK_LINE_WIDTH_ONE_PIXEL);
+    CHECK((Registers[mmPA_CL_VS_OUT_CNTL] & 0xFFFF) == 0x000F);
+
+    /* The next draw leaves nothing of the tessellation state behind. */
+    Plain = Cmd;
+    memset(&Plain.Tess, 0, sizeof(Plain.Tess));
+    Plain.Version = PS4_WDDM_3D_CMD_VERSION;
+    Plain.Topology = PS4_3D_TOPO_TRILIST;
+    Plain.DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE;
+    Plain.VertexOrIndexCount = 3;
+    Plain.Vs.ParamCount = Plain.Ps.ParamCount = 1;
+    CHECK(BuildDraw(&Plain, &Addrs, &Slot) == STATUS_SUCCESS);
+    CHECK(!Registers[0xA2D5] && !Registers[0xA290] && !Registers[0xA2A1] && Registers[0xA2AA] == 0xFF);
+    CHECK(Registers[0xC242] == CIK_DI_PT_TRILIST && Registers[0x2C48] == (ULONG)(Addrs.VsCode >> 8));
+    /* Only a tessellation record can draw patches. */
+    Plain.Topology = PS4_3D_TOPO_PATCHLIST;
+    CHECK(BuildDraw(&Plain, &Addrs, &Slot) == STATUS_INVALID_PARAMETER);
+
+    for (i = 0; i < 6; ++i)
+    {
+        PS4_WDDM_3D_ADDRS Bad = Addrs;
+        ULONGLONG *const Fields[] = {&Bad.VsCode, &Bad.TessHsCode, &Bad.TessDsCode, &Bad.TessRing};
+
+        if (i < 4)
+            *Fields[i] = 0;
+        else
+            *Fields[i - 3] += 0x80;
+        CHECK(BuildDraw(&Cmd, &Bad, &Slot) == STATUS_INVALID_PARAMETER);
+    }
+    Addrs.TessRing += 0x80;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER);
+    Gfx3d.TessProbePassed = FALSE;
+    Submits = MaxDwords = 0;
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -531,5 +665,6 @@ int main(void)
     TestGeometrySo();
     TestTessellation();
     TestLargestGeometryDraw();
+    TestTessellationDraws();
     return 0;
 }

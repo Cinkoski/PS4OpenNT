@@ -7,12 +7,10 @@
 
 #pragma once
 
-#define PS4_GFX7_TESS_MAX_POINTS         32UL
+#include <ps4/ps4_wddm_3d.h>
+
 #define PS4_GFX7_TESS_MAX_GROUP_VERTICES 256UL
 #define PS4_GFX7_TESS_WAVE_LANES         64UL
-/* One off-chip block (8K_DWORDS), and the LDS of one compute unit that a group can have. */
-#define PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES 32768UL
-#define PS4_GFX7_TESS_MAX_LDS_BYTES       32768UL
 /* RSRC2_LS.LDS_SIZE counts 512-byte units. */
 #define PS4_GFX7_TESS_LDS_UNIT_BYTES      512UL
 
@@ -53,15 +51,4 @@ static __inline ULONG
 Ps4Gfx7TessLdsUnits(ULONG Patches, ULONG LdsBytesPerPatch)
 {
     return (Patches * LdsBytesPerPatch + PS4_GFX7_TESS_LDS_UNIT_BYTES - 1UL) / PS4_GFX7_TESS_LDS_UNIT_BYTES;
-}
-
-/* VGT_TF_PARAM from the D3D11 domain (1 isoline, 2 tri, 3 quad), partitioning
- * (1 integer, 2 pow2, 3 odd, 4 even) and output topology (1 point, 2 line, 3 CW, 4 CCW).
- * The CIK fields have the same order and count from zero. */
-static __inline BOOLEAN
-Ps4Gfx7TessConfigValid(ULONG Domain, ULONG Partitioning, ULONG Topology)
-{
-    if (Domain < 1UL || Domain > 3UL || Partitioning < 1UL || Partitioning > 4UL || Topology < 1UL || Topology > 4UL)
-        return FALSE;
-    return Domain == 1UL ? Topology <= 2UL : Topology != 2UL;
 }

@@ -6113,6 +6113,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_GS_SO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.SoStatsProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_SO_STATS;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.TessProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_TESS;
 }
 
 ULONG
@@ -7081,6 +7083,22 @@ Ps4IsValid3dPatchSlot(
             return FALSE;
     }
 
+    if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+    {
+        if (RecordOffset == PS4_3D_TESS_HS_PATCH_OFFSET || RecordOffset == PS4_3D_TESS_DS_PATCH_OFFSET)
+            return TRUE;
+        if (RecordOffset == PS4_3D_TESS_RING_PATCH_OFFSET)
+        {
+            *IsWriteTarget = TRUE;
+            return TRUE;
+        }
+        if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) &&
+             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
+            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) ||
+            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress))
+            return FALSE;
+    }
+
     if ((PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) && !PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) &&
          RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress)) ||
         (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) && !PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) &&
@@ -7331,6 +7349,12 @@ Ps4Zero3dCmdAddresses(
         Cmd->TessTri.Ds.CodeAddress = 0ULL;
         Cmd->TessTri.RingAddress = 0ULL;
     }
+    else if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+    {
+        Cmd->Tess.Hs.CodeAddress = 0ULL;
+        Cmd->Tess.Ds.CodeAddress = 0ULL;
+        Cmd->Tess.RingAddress = 0ULL;
+    }
     else
     {
         Cmd->Cs.CodeAddress = 0ULL;
@@ -7349,6 +7373,27 @@ Ps4MsaaSrvPatchSpan(
     if (Ps4WddmIsMsaaD32S8Srv(Srv->Format) || Ps4WddmMsaaDepthSrvBpp(Srv->Format))
         return Ps4Gfx7DepthSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
     return Ps4Gfx7ColorSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
+}
+
+/* The bytes behind the HS, DS and ring address of a tessellation draw. */
+static BOOLEAN
+Ps4TessPatchSpan(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ UINT RecordOffset,
+    _Out_ PULONGLONG Span)
+{
+    *Span = 0ULL;
+    if (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+        return FALSE;
+    if (RecordOffset == PS4_3D_TESS_HS_PATCH_OFFSET)
+        *Span = Cmd->Tess.Hs.CodeSizeBytes;
+    else if (RecordOffset == PS4_3D_TESS_DS_PATCH_OFFSET)
+        *Span = Cmd->Tess.Ds.CodeSizeBytes;
+    else if (RecordOffset == PS4_3D_TESS_RING_PATCH_OFFSET)
+        *Span = PS4_GFX7_TESS_RING_BYTES;
+    else
+        return FALSE;
+    return TRUE;
 }
 
 static BOOLEAN
@@ -7727,6 +7772,9 @@ Ps4Compute3dPatchSpan(
                    (AllocationOffset & ((1ULL << 19) - 1ULL)) == 0ULL;
         }
     }
+
+    if (Ps4TessPatchSpan(Cmd, RecordOffset, OutSpan))
+        return *OutSpan != 0ULL && (AllocationOffset & 0xFFUL) == 0UL;
 
     if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs.CodeAddress))
     {
@@ -8406,6 +8454,14 @@ SoftGpuPlatformRender(
                 !Context->Hw.Gfx3d.DrawAutoProbePassed)
                 return STATUS_NOT_SUPPORTED;
             if (!Ps4WddmValidDrawAutoShape(Cmd, FALSE))
+                return STATUS_INVALID_PARAMETER;
+        }
+        if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.TessProbePassed)
+                return STATUS_NOT_SUPPORTED;
+            if (!Ps4WddmValidTessDrawShape(Cmd, FALSE))
                 return STATUS_INVALID_PARAMETER;
         }
         if (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd))

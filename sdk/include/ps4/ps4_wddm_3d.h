@@ -47,6 +47,7 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_GS_SO 15UL /* Four-stream GS/SO; VS pass-through is allowed. */
 #define PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO 16UL /* GPU count from a qualified SO cursor. */
 #define PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT 17UL /* v14 geometry stages with v5 color targets. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS 18UL /* Hull and domain shader, any D3D11 patch. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -155,6 +156,9 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_TRI && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
+#define PS4_WDDM_3D_CMD_HAS_TESS(Cmd) \
+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS && \
+     (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
      ((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
@@ -174,6 +178,7 @@ extern "C" {
      PS4_WDDM_3D_CMD_HAS_MRT(Cmd) || PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) || \
      PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) || PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) || PS4_WDDM_3D_CMD_HAS_SO(Cmd) || \
      PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) || PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) || \
+     PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || \
      PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
 
 #define PS4_3D_MAX_RTVS             8UL
@@ -427,6 +432,7 @@ Ps4WddmNeedsPackedBlendExport(PS4_3D_FORMAT Format)
 #define PS4_3D_TOPO_TRILIST_ADJ     8UL
 #define PS4_3D_TOPO_TRISTRIP_ADJ    9UL
 #define PS4_3D_TOPO_PATCHLIST_TRI   10UL
+#define PS4_3D_TOPO_PATCHLIST       11UL /* Version 18: the record has the control points. */
 
 #define PS4_3D_TOPO_IS_ADJACENCY(t) ((t) >= PS4_3D_TOPO_LINELIST_ADJ && (t) <= PS4_3D_TOPO_TRISTRIP_ADJ)
 #define PS4_3D_TOPO_IS_TRIANGLE(t)  ((t) == PS4_3D_TOPO_TRILIST || (t) == PS4_3D_TOPO_TRISTRIP || \
@@ -1033,6 +1039,24 @@ typedef struct _PS4_3D_TESS_TRI_DRAW
     ULONG Config; /* Domain/partition/topology and CP counts, D3D token values. */
 } PS4_3D_TESS_TRI_DRAW;
 
+#define PS4_3D_TESS_USES_PRIMITIVE_ID 1UL /* The HS or the DS reads SV_PrimitiveID. */
+
+/* A tessellation draw. Vs of the record is the application's vertex shader compiled as
+ * LS, with RSRC2 without LDS_SIZE; its ParamCount and VsDistanceMasks describe the DS.
+ * The programs use the user SGPRs of Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs. */
+typedef struct _PS4_3D_TESS_DRAW
+{
+    PS4_3D_SHADER_BINDING Hs;
+    PS4_3D_SHADER_BINDING Ds;
+    ULONGLONG RingAddress;       /* 256-byte aligned, scratch memory of the draw. */
+    ULONG RingBytes;             /* PS4_GFX7_TESS_RING_BYTES */
+    ULONG Config;                /* Ps4WddmTessConfig */
+    ULONG LdsBytesPerPatch;      /* Layout of the compiled stages, PS4_GCN_TESS_LAYOUT. */
+    ULONG OffchipBytesPerPatch;
+    ULONG Flags;                 /* PS4_3D_TESS_* */
+    ULONG Reserved;
+} PS4_3D_TESS_DRAW;
+
 #define PS4_3D_TESS_CONFIG_DOMAIN_SHIFT       0UL
 #define PS4_3D_TESS_CONFIG_PARTITION_SHIFT    4UL
 #define PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT     8UL
@@ -1055,6 +1079,23 @@ Ps4WddmTessConfigField(ULONG Config, ULONG Shift, ULONG Mask)
 {
     return (Config >> Shift) & Mask;
 }
+
+/* The D3D11 domain (1 isoline, 2 tri, 3 quad), partitioning (1 integer, 2 pow2, 3 odd,
+ * 4 even) and output topology (1 point, 2 line, 3 CW, 4 CCW) fit together. The fields of
+ * VGT_TF_PARAM have the same order and count from zero. */
+static __inline int
+Ps4Gfx7TessConfigValid(ULONG Domain, ULONG Partitioning, ULONG Topology)
+{
+    if (Domain < 1UL || Domain > 3UL || Partitioning < 1UL || Partitioning > 4UL ||
+        Topology < 1UL || Topology > 4UL)
+        return 0;
+    return Domain == 1UL ? Topology <= 2UL : Topology != 2UL;
+}
+
+#define PS4_GFX7_TESS_MAX_POINTS          32UL
+/* One off-chip block (8K_DWORDS), and the LDS of one compute unit that a group can have. */
+#define PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES 32768UL
+#define PS4_GFX7_TESS_MAX_LDS_BYTES       32768UL
 
 /* Tessellation rings of two shader engines: 127 off-chip blocks of 8K DWORDs each,
  * then 48 KB of tess factors each. */
@@ -1395,6 +1436,7 @@ typedef struct _PS4_WDDM_3D_CMD
             PS4_3D_MRT_DRAW Mrt;
         } GsMrt; /* Version 17 DRAW only. */
         PS4_3D_TESS_TRI_DRAW TessTri; /* Version 12 DRAW only. */
+        PS4_3D_TESS_DRAW Tess; /* Version 18 DRAW only. */
     };
     union
     {
@@ -1666,6 +1708,69 @@ Ps4WddmValidTessTriDraw(const PS4_WDDM_3D_CMD *Cmd)
     return 1;
 }
 
+static __inline ULONG
+Ps4WddmTessInputPoints(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return Ps4WddmTessConfigField(Cmd->Tess.Config, PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT, 0x3FUL);
+}
+
+/* The topology that reaches the rasterizer: only points and lines need their own state. */
+static __inline ULONG
+Ps4WddmTessRasterTopology(const PS4_WDDM_3D_CMD *Cmd)
+{
+    const ULONG Topology = Ps4WddmTessConfigField(Cmd->Tess.Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
+
+    return Topology == 1UL ? PS4_3D_TOPO_POINTLIST : Topology == 2UL ? PS4_3D_TOPO_LINELIST :
+                                                                      PS4_3D_TOPO_TRILIST;
+}
+
+/* Without Relocated, the addresses do not count: the miniport has cleared them and the
+ * patch list has not filled them yet. */
+static __inline int
+Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
+{
+    const PS4_3D_TESS_DRAW *Tess = &Cmd->Tess;
+    ULONG Domain, Partition, Topology, InputPoints, OutputPoints;
+
+    if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) || !PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+        return 0;
+    Domain = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_DOMAIN_SHIFT, 0xFUL);
+    Partition = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_PARTITION_SHIFT, 0xFUL);
+    Topology = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
+    InputPoints = Ps4WddmTessInputPoints(Cmd);
+    OutputPoints = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT, 0x3FUL);
+    if (Cmd->Topology != PS4_3D_TOPO_PATCHLIST ||
+        InputPoints == 0UL || InputPoints > PS4_GFX7_TESS_MAX_POINTS ||
+        OutputPoints == 0UL || OutputPoints > PS4_GFX7_TESS_MAX_POINTS ||
+        !Ps4Gfx7TessConfigValid(Domain, Partition, Topology) ||
+        Tess->Config != Ps4WddmTessConfig(Domain, Partition, Topology, InputPoints, OutputPoints) ||
+        (Tess->Flags & ~PS4_3D_TESS_USES_PRIMITIVE_ID) != 0UL || Tess->Reserved != 0UL ||
+        Tess->LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||
+        Tess->OffchipBytesPerPatch > PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES ||
+        Tess->RingBytes != PS4_GFX7_TESS_RING_BYTES ||
+        /* The caller leaves out an incomplete last patch, as D3D11 does. */
+        Cmd->VertexOrIndexCount == 0UL || Cmd->VertexOrIndexCount % InputPoints != 0UL ||
+        Cmd->InstanceCount != 1UL ||
+        (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_SO_STATS)) != 0UL ||
+        /* The DS tells whether the hardware has to pass the primitive ID. */
+        (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
+        Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||
+        (Cmd->Vs.PgmRsrc2 & (0x1FFUL << 15)) != 0UL ||
+        /* 16 user SGPRs and OC_LDS_EN; the DS starts with u, v, the patch and maybe its ID. */
+        (Tess->Hs.PgmRsrc2 & 0xFFUL) != 0xA0UL || (Tess->Ds.PgmRsrc2 & 0xFFUL) != 0xA0UL ||
+        (Tess->Ds.PgmRsrc1 & (2UL << 24)) == 0UL)
+        return 0;
+    return !Relocated ||
+           (Cmd->Vs.CodeAddress != 0ULL && Tess->Hs.CodeAddress != 0ULL && Tess->Ds.CodeAddress != 0ULL &&
+            Tess->RingAddress != 0ULL && (Cmd->Ps.CodeAddress == 0ULL) == (Cmd->Ps.CodeSizeBytes == 0UL));
+}
+
+static __inline int
+Ps4WddmValidTessDraw(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return Ps4WddmValidTessDrawShape(Cmd, 1);
+}
+
 #define PS4_3D_VS_SRV_PATCH_OFFSET(i) \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, VsSrvs) + (i) * sizeof(PS4_3D_SRV_BINDING) + \
      FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
@@ -1694,6 +1799,11 @@ Ps4WddmValidTessTriDraw(const PS4_WDDM_3D_CMD *Cmd)
 #define PS4_3D_TESS_TRI_DS_PATCH_OFFSET \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.Ds) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
 #define PS4_3D_TESS_TRI_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri.RingAddress)
+#define PS4_3D_TESS_HS_PATCH_OFFSET \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Hs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
+#define PS4_3D_TESS_DS_PATCH_OFFSET \
+    (FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Ds) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
+#define PS4_3D_TESS_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.RingAddress)
 #define PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, DrawAuto.CursorAddress)
 #define PS4_3D_SO_APPEND ((ULONG)~0UL)
 

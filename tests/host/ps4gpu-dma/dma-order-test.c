@@ -220,11 +220,10 @@ typedef struct
     ULONGLONG Vbs[PS4_3D_MAX_VBS];
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri;
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced;
-    const struct _PS4_GFX7_TESS_DRAW *ProbeTess;
     ULONGLONG PsSrvs[PS4_3D_MAX_PS_SRVS];
     ULONGLONG VsSrvs[PS4_3D_MAX_VS_SRVS];
     ULONGLONG VsCbs[PS4_3D_MAX_VS_CBS], PsCbs[PS4_3D_MAX_PS_CBS];
-    BOOLEAN ProbeSeparateVsSrvs, ProbeGeometryGs, ProbeSoStats;
+    BOOLEAN ProbeSeparateVsSrvs, ProbeGeometryGs, ProbeTess, ProbeSoStats;
     ULONGLONG Indirect;
     ULONG MsaaSrvMask;
     ULONGLONG CsUavs[PS4_3D_MAX_CS_UAVS], CsCounters[PS4_3D_MAX_CS_UAVS];
@@ -455,6 +454,11 @@ static BOOLEAN Ps4WddmTranslateOptAddr(const PS4_WDDM_DMA_STATE *wddm,
         ULONGLONG addr, ULONGLONG span, PULONGLONG out)
 {
     CHECK(wddm == FixtureDma);
+    if (addr >= 0x40000000 && addr <= 0x41000000) /* Room for tessellation rings. */
+    {
+        *out = addr + 0x40000000;
+        return span <= 0x41000000 - addr;
+    }
     if (addr < 0x10000 || addr > 0x14000 || span > 0x14000 - addr)
         return FALSE;
     *out = 0x20000 + addr - 0x10000;
@@ -6139,6 +6143,163 @@ static void TestV11PointGs(void)
           !cmd.PointGs.RingAddress);
 }
 
+/* A v18 record with the addresses of the mock translation. */
+static PS4_WDDM_3D_CMD TessRecord(ULONG inputs, ULONG outputs, ULONG domain, ULONG partition, ULONG topology)
+{
+    PS4_WDDM_3D_CMD cmd = {0};
+
+    cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+    cmd.Size = sizeof(cmd);
+    cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    cmd.Op = PS4_3D_OP_DRAW;
+    cmd.Topology = PS4_3D_TOPO_PATCHLIST;
+    cmd.VertexOrIndexCount = 5 * inputs;
+    cmd.InstanceCount = 1;
+    cmd.Vs = (PS4_3D_SHADER_BINDING){.CodeAddress = 0x10000, .CodeSizeBytes = 64, .PgmRsrc2 = 0x20};
+    cmd.Ps = (PS4_3D_SHADER_BINDING){.CodeAddress = 0x10100, .CodeSizeBytes = 64};
+    cmd.Tess.Hs = (PS4_3D_SHADER_BINDING){.CodeAddress = 0x10200, .CodeSizeBytes = 0x180, .PgmRsrc2 = 0xa0};
+    cmd.Tess.Ds = (PS4_3D_SHADER_BINDING){.CodeAddress = 0x10400, .CodeSizeBytes = 0x280,
+                                          .PgmRsrc1 = 2UL << 24, .PgmRsrc2 = 0xa0};
+    cmd.Tess.RingAddress = 0x40000100;
+    cmd.Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    cmd.Tess.Config = Ps4WddmTessConfig(domain, partition, topology, inputs, outputs);
+    cmd.Tess.LdsBytesPerPatch = cmd.Tess.OffchipBytesPerPatch = 256;
+    return cmd;
+}
+
+static void TestV18Tess(void)
+{
+    const PS4_WDDM_3D_CMD base = TessRecord(4, 16, 3, 1, 3);
+    PS4_WDDM_3D_CMD cmd = base;
+    PS4_WDDM_3D_ADDRS addrs = {0};
+    PS4_GFX3D_STATE gfx3d = {0}, *const old_gfx3d = FixtureDma->Gfx3d;
+    BOOLEAN write, dsv;
+    ULONGLONG span;
+    ULONG i, accepted = 0;
+
+    CHECK(sizeof(cmd) == 4376 && sizeof(cmd.Tess) <= sizeof(cmd.PointGs));
+    CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && PS4_WDDM_3D_CMD_HAS_TESS(&cmd) &&
+          !PS4_WDDM_3D_CMD_HAS_TESS_TRI(&cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd));
+    CHECK(Ps4WddmRecordSize(&cmd, sizeof(cmd)) == sizeof(cmd) && !Ps4WddmRecordSize(&cmd, sizeof(cmd) - 1));
+
+    /* Every value of the configuration field by field, then its unused bits. */
+    for (i = 0; i < 1UL << 24; ++i)
+    {
+        const ULONG domain = i & 15, partition = i >> 4 & 15, topology = i >> 8 & 15;
+        const ULONG inputs = i >> 12 & 63, outputs = i >> 18 & 63;
+        const BOOLEAN valid = domain >= 1 && domain <= 3 && partition >= 1 && partition <= 4 &&
+            (topology == 1 || (domain == 1 ? topology == 2 : topology == 3 || topology == 4)) &&
+            inputs >= 1 && inputs <= 32 && outputs >= 1 && outputs <= 32;
+        cmd.Tess.Config = i;
+        cmd.VertexOrIndexCount = 3 * (inputs ? inputs : 1);
+        if (!!Ps4WddmValidTessDraw(&cmd) != valid)
+            CHECK(!"tessellation configuration");
+        accepted += valid;
+    }
+    CHECK(accepted == (2 + 3 + 3) * 4 * 32 * 32);
+    CHECK(Ps4WddmTessConfig(3, 1, 3, 4, 16) == base.Tess.Config);
+
+#define REJECT(change) do { cmd = base; CHECK(Ps4WddmValidTessDraw(&cmd)); change; \
+    CHECK(!Ps4WddmValidTessDraw(&cmd)); } while (0)
+    /* Conflicts that the miniport also refuses before it has any address. */
+#define REJECT_SHAPE(change) do { REJECT(change); CHECK(!Ps4WddmValidTessDrawShape(&cmd, FALSE)); } while (0)
+    for (i = 24; i < 32; ++i)
+        REJECT_SHAPE(cmd.Tess.Config |= 1UL << i);
+    for (i = 0; i <= PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT; ++i)
+        REJECT_SHAPE(cmd.Version = i);
+    for (i = 0; i < PS4_3D_TOPO_PATCHLIST; ++i)
+        REJECT_SHAPE(cmd.Topology = i);
+    REJECT_SHAPE(cmd.Op = PS4_3D_OP_DISPATCH);
+    REJECT_SHAPE(cmd.Version |= PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID);
+    REJECT_SHAPE(cmd.VertexOrIndexCount = 0);
+    REJECT_SHAPE(cmd.VertexOrIndexCount = 21);
+    REJECT_SHAPE(cmd.InstanceCount = 0);
+    REJECT_SHAPE(cmd.InstanceCount = 2);
+    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDEXED);
+    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDIRECT);
+    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_SO_STATS);
+    REJECT_SHAPE(cmd.Tess.Flags = 2);
+    REJECT_SHAPE(cmd.Tess.Reserved = 1);
+    REJECT_SHAPE(cmd.Tess.LdsBytesPerPatch = 32769);
+    REJECT_SHAPE(cmd.Tess.OffchipBytesPerPatch = 32769);
+    REJECT_SHAPE(cmd.Tess.RingBytes -= 4);
+    REJECT_SHAPE(cmd.Tess.RingBytes += 4);
+    REJECT_SHAPE(cmd.Vs.CodeSizeBytes = 0);
+    REJECT_SHAPE(cmd.Tess.Hs.CodeSizeBytes = 0);
+    REJECT_SHAPE(cmd.Tess.Ds.CodeSizeBytes = 0);
+    REJECT_SHAPE(cmd.Vs.PgmRsrc2 |= 1UL << 15);
+    REJECT_SHAPE(cmd.Tess.Hs.PgmRsrc2 = 0x20);
+    REJECT_SHAPE(cmd.Tess.Ds.PgmRsrc2 = 0x90);
+    REJECT_SHAPE(cmd.Tess.Ds.PgmRsrc1 = 1UL << 24);
+    REJECT(cmd.Vs.CodeAddress = 0);
+    REJECT(cmd.Tess.Hs.CodeAddress = 0);
+    REJECT(cmd.Tess.Ds.CodeAddress = 0);
+    REJECT(cmd.Tess.RingAddress = 0);
+    REJECT(cmd.Ps.CodeAddress = 0);
+#undef REJECT_SHAPE
+#undef REJECT
+    /* State that a tessellation draw shares with the other draws. */
+    cmd = base;
+    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS |
+                   PS4_WDDM_3D_CMD_VERSION_PREDICATE | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS |
+                   PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES | PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP |
+                   PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL | PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
+    cmd.DrawFlags = PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_WIREFRAME;
+    cmd.Tess.Flags = PS4_3D_TESS_USES_PRIMITIVE_ID;
+    cmd.Ps.CodeAddress = cmd.Ps.CodeSizeBytes = 0; /* Depth only. */
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+
+    /* Of the bytes that other layouts use, only the three addresses are patch slots. */
+    cmd = base;
+    for (i = 0; i < sizeof(cmd); i += 4)
+    {
+        const BOOLEAN ring = i == PS4_3D_TESS_RING_PATCH_OFFSET;
+        const BOOLEAN code = i == PS4_3D_TESS_HS_PATCH_OFFSET || i == PS4_3D_TESS_DS_PATCH_OFFSET;
+        const BOOLEAN valid = Ps4IsValid3dPatchSlot(&cmd, i, &write, &dsv);
+
+        if (i >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs) && i < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs))
+            CHECK(valid == (ring || code) && (!valid || (write == ring && !dsv)));
+        CHECK(Ps4TessPatchSpan(&cmd, i, &span) == (ring || code));
+        CHECK(span == (ring ? PS4_GFX7_TESS_RING_BYTES : i == PS4_3D_TESS_HS_PATCH_OFFSET ? 0x180 :
+                       i == PS4_3D_TESS_DS_PATCH_OFFSET ? 0x280 : 0));
+    }
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress), &write, &dsv) && !write);
+    CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress), &write, &dsv));
+    CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress), &write, &dsv));
+    cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS_TRI;
+    CHECK(!Ps4TessPatchSpan(&cmd, PS4_3D_TESS_RING_PATCH_OFFSET, &span));
+
+    /* Forged addresses do not survive, and nothing else changes. */
+    cmd = base;
+    Ps4Zero3dCmdAddresses(&cmd);
+    CHECK(!cmd.Vs.CodeAddress && !cmd.Tess.Hs.CodeAddress && !cmd.Tess.Ds.CodeAddress && !cmd.Tess.RingAddress);
+    CHECK(Ps4WddmValidTessDrawShape(&cmd, FALSE) && !Ps4WddmValidTessDraw(&cmd));
+    cmd.Vs.CodeAddress = base.Vs.CodeAddress;
+    cmd.Ps.CodeAddress = base.Ps.CodeAddress;
+    cmd.Tess.Hs.CodeAddress = base.Tess.Hs.CodeAddress;
+    cmd.Tess.Ds.CodeAddress = base.Tess.Ds.CodeAddress;
+    cmd.Tess.RingAddress = base.Tess.RingAddress;
+    CHECK(!memcmp(&cmd, &base, sizeof(cmd)));
+
+    FixtureDma->Gfx3d = &gfx3d;
+    CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    gfx3d.TessProbePassed = TRUE;
+    CHECK(Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    CHECK(addrs.TessHsCode == 0x20200 && addrs.TessDsCode == 0x20400 && addrs.TessRing == 0x80000100 &&
+          !addrs.TessLsCode);
+    cmd.Tess.Hs.CodeAddress += 0x80;
+    CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    cmd = base;
+    cmd.Tess.RingAddress += 0x80;
+    CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    cmd.Tess.RingAddress = 0x41000000 - PS4_GFX7_TESS_RING_BYTES + 0x100; /* The end is outside. */
+    CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    cmd = base;
+    cmd.Tess.Ds.CodeAddress = 0x13f00;
+    CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
+    FixtureDma->Gfx3d = old_gfx3d;
+}
+
 static void TestV12TessTri(void)
 {
     PS4_WDDM_3D_CMD cmd = {0};
@@ -7227,6 +7388,7 @@ int main(void)
     TestV11PointGs();
     TestGeometryGsQualificationGate();
     TestV12TessTri();
+    TestV18Tess();
     TestDrawAutoZpass();
     TestTessellationPackets();
     TestTessTriProbePackets();
