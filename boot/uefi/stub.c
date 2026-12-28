@@ -393,6 +393,8 @@ static void publish_firmware_tables(void)
     const UINT8 *rsdp = acpi_find_rsdp(map, acpi_rd64(g_bp + 0x70));
     struct acpi_root root = acpi_root(map, rsdp);
 
+    if (g_debug && g_ps4_sb)
+        platform_rtc_report();
     if (root.table && g_ps4_sb) {
         rsdp = platform_publish_hpet(rsdp);
         root = acpi_root(map, rsdp);
