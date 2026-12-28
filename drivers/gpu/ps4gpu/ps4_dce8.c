@@ -1817,9 +1817,9 @@ Ps4Dce8GetDtoModule(
 {
     PHYSICAL_ADDRESS Physical;
     const UCHAR *Rom;
-    const char *Source = "VBIOS";
+    const char *Source = "default";
     ULONG Vco10Khz, Dentist, Entry, Module;
-    ULONG Percentage = 0, SpreadPpm;
+    ULONG Percentage = 0, SpreadPpm = PS4_DCE8_DEFAULT_AUDIO_SPREAD_PPM;
     UCHAR Clock = 0, Mode = 0;
 
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
@@ -1837,10 +1837,11 @@ Ps4Dce8GetDtoModule(
         Percentage = *(const UNALIGNED USHORT *)(Rom + Entry + 4);
         Clock = Rom[Entry + 8];
         Mode = Rom[Entry + 9];
+        SpreadPpm = Ps4Dce8SpreadToPpm(Percentage, Mode);
+        Source = "VBIOS";
     }
     MmUnmapIoSpace((PVOID)Rom, PS4_DCE8_VBIOS_SHADOW_SIZE);
 
-    SpreadPpm = Ps4Dce8SpreadToPpm(Percentage, Mode);
     if (State->AudioSpreadOverride)
     {
         SpreadPpm = State->AudioSpreadPpm;
