@@ -261,6 +261,14 @@ PciIsBusInRange(
     return TRUE;
 }
 
+/* PCI ID of the PS4 southbridge glue (any model), 0 = not a PS4 */
+ULONG
+PciPs4SouthbridgeId(VOID);
+
+/* ps4clock.c */
+VOID
+PciPs4SetStartDate(VOID);
+
 #ifndef _M_ARM64
 ULONG
 PciPs4FilterRead(
