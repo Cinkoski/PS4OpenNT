@@ -13,59 +13,23 @@ index d31f42ec358..55bd4572ecf 100644
          return TRUE;
      return !(Fadt->boot_arch & CMOS_RTC_NOT_PRESENT);
 diff --git a/hal/halx86/apic/tsc.c b/hal/halx86/apic/tsc.c
-index 81ab6c66429..bf4bbbe172b 100644
+index 81ab6c66429..060fe426099 100644
 --- a/hal/halx86/apic/tsc.c
 +++ b/hal/halx86/apic/tsc.c
-@@ -240,6 +240,172 @@ HalpCalibrateTscWithHpet(OUT PULONG64 Frequency)
+@@ -240,6 +240,113 @@ HalpCalibrateTscWithHpet(OUT PULONG64 Frequency)
      return Calibrated;
  }
  
-+static
-+ULONG
-+HalpPs4PciRead(
-+    _In_ ULONG Function,
-+    _In_ ULONG Offset)
-+{
-+    WRITE_PORT_ULONG((PULONG)0xCF8,
-+                     0x80000000 | (0x14 << 11) | (Function << 8) | Offset);
-+    return READ_PORT_ULONG((PULONG)0xCFC);
-+}
-+
-+static
-+BOOLEAN
-+HalpIsPs4Southbridge(VOID)
-+{
-+    ULONG Id = HalpPs4PciRead(4, 0);
-+    ULONG Device = Id >> 16;
-+
-+    return (Id & 0xFFFF) == 0x104D &&
-+           (Device == 0x90A1 || Device == 0x90CC || Device == 0x90DB);
-+}
-+
-+static
-+BOOLEAN
-+HalpReadPs4PstateFrequency(_Out_ PULONG64 Frequency)
-+{
-+    INT CpuInfo[4];
-+    ULONG Family;
-+
-+    __cpuid(CpuInfo, 0);
-+    if (CpuInfo[1] != 0x68747541 || CpuInfo[3] != 0x69746E65 ||
-+        CpuInfo[2] != 0x444D4163)
-+        return FALSE;
-+    __cpuid(CpuInfo, 1);
-+    Family = (CpuInfo[0] >> 8) & 0xF;
-+    if (Family == 0xF)
-+        Family += (CpuInfo[0] >> 20) & 0xFF;
-+    if (Family != 0x16 || !HalpIsPs4Southbridge())
-+        return FALSE;
-+    *Frequency = 1600000000ULL;
-+    return TRUE;
-+}
-+
-+#define PS4_EMC_TIMER_HZ       32768UL
-+#define PS4_TSC_MIN_FREQUENCY  1594000000ULL
-+#define PS4_TSC_MAX_FREQUENCY  2133000000ULL
++/*
++ * The boot stub of a PS4 describes the southbridge HPET in ACPI. That is only
++ * confirmed for Baikal, so Aeolia and Belize keep this measurement against the
++ * EMC timer for when the stub published no table. Remove it once the stub has
++ * published the HPET on a console with either of them.
++ */
++#define PS4_EMC_TIMER_HZ          32768UL
++#define PS4_TSC_NOMINAL_FREQUENCY 1600000000ULL
++#define PS4_TSC_MIN_FREQUENCY     1594000000ULL
++#define PS4_TSC_MAX_FREQUENCY     2133000000ULL
 +
 +static
 +BOOLEAN
@@ -95,59 +59,35 @@ index 81ab6c66429..bf4bbbe172b 100644
 +{
 +    PHYSICAL_ADDRESS Physical;
 +    PHARDWARE_PTE Pte;
-+    PUCHAR Mapping;
 +    volatile ULONG *Emc, *Timer;
-+    ULONG Id, Offset, Ticks, StartTimer, EdgeTimer, Now;
++    ULONG Id, Ticks = 1024, StartTimer, EdgeTimer, Now;
 +    ULONG64 StartTsc, EndTsc, Deadline;
-+    BOOLEAN Calibrated = FALSE;
 +
-+    Id = HalpPs4PciRead(4, 0);
-+    if ((Id & 0xFFFF) != 0x104D)
++    /* Vendor and device ID of PCI 0:20.4 */
++    WRITE_PORT_ULONG((PULONG)0xCF8, 0x80000000 | (0x14 << 11) | (4 << 8));
++    Id = READ_PORT_ULONG((PULONG)0xCFC);
++    if (Id != 0x90A1104D && Id != 0x90CC104D)
 +        return FALSE;
-+    if ((Id >> 16) == 0x90DB)
-+    {
-+        ULONG BarLow = HalpPs4PciRead(4, 0x20);
-+        ULONG64 Bar = BarLow & ~0xFULL;
 +
-+        if (BarLow & 1)
-+            return FALSE;
-+        if (((BarLow >> 1) & 3) == 2)
-+            Bar |= (ULONG64)HalpPs4PciRead(4, 0x24) << 32;
-+        if (Bar == 0)
-+            return FALSE;
-+        Physical.QuadPart = Bar + 0x9000;
-+        Offset = 0x18;
-+    }
-+    else if ((Id >> 16) == 0x90A1 || (Id >> 16) == 0x90CC)
-+    {
-+        Physical.QuadPart = 0xD0281000ULL;
-+        Offset = 0x28;
-+    }
-+    else
-+    {
-+        return FALSE;
-+    }
++    /* These consoles have no other timer: rather the nominal frequency than none */
++    *Frequency = PS4_TSC_NOMINAL_FREQUENCY;
 +
-+    Mapping = HalpMapPhysicalMemory64(Physical, 1);
-+    if (Mapping == NULL)
-+        return FALSE;
-+    Pte = HalAddressToPte(Mapping);
++    Physical.QuadPart = 0xD0281000ULL;
++    Emc = HalpMapPhysicalMemory64(Physical, 1);
++    if (Emc == NULL)
++        return TRUE;
++    Pte = HalAddressToPte(Emc);
 +    Pte->CacheDisable = 1;
 +    Pte->WriteThrough = 1;
 +    HalpFlushTLB();
-+    Emc = (volatile ULONG *)Mapping;
-+    Timer = (volatile ULONG *)(Mapping + Offset);
-+    Ticks = 1024;
++    Timer = Emc + 0x28 / 4;
 +
-+    if (Offset == 0x28)
-+    {
-+        Emc[0x84 / 4] &= ~1UL;
-+        Deadline = __rdtsc() + (PS4_TSC_MAX_FREQUENCY / 1000000) * 300;
-+        while (__rdtsc() < Deadline)
-+            YieldProcessor();
-+        Emc[0] |= 1;
-+        Emc[0x84 / 4] |= 1;
-+    }
++    Emc[0x84 / 4] &= ~1UL;
++    Deadline = __rdtsc() + (PS4_TSC_MAX_FREQUENCY / 1000000) * 300;
++    while (__rdtsc() < Deadline)
++        YieldProcessor();
++    Emc[0] |= 1;
++    Emc[0x84 / 4] |= 1;
 +
 +    if (!HalpReadPs4EmcTimer(Timer, &StartTimer))
 +        goto Done;
@@ -178,42 +118,33 @@ index 81ab6c66429..bf4bbbe172b 100644
 +            goto Done;
 +    } while (Now - EdgeTimer < Ticks);
 +    EndTsc = HalpReadOrderedTsc();
-+    *Frequency = (EndTsc - StartTsc) * (PS4_EMC_TIMER_HZ / Ticks);
-+    Calibrated = *Frequency >= 400000000ULL && *Frequency <= 6000000000ULL;
++    EndTsc = (EndTsc - StartTsc) * (PS4_EMC_TIMER_HZ / Ticks);
++    if (EndTsc >= 400000000ULL && EndTsc <= 6000000000ULL)
++        *Frequency = EndTsc;
 +
 +Done:
-+    HalpUnmapVirtualAddress(Mapping, 1);
-+    return Calibrated;
++    HalpUnmapVirtualAddress((PVOID)Emc, 1);
++    return TRUE;
 +}
 +
  static
  ULONG64
  DoLinearRegression(
-@@ -307,9 +473,23 @@ HalpInitializeTsc(VOID)
+@@ -307,6 +414,14 @@ HalpInitializeTsc(VOID)
          return;
      }
  
 +    if (HalpCalibrateTscWithPs4Emc(&Frequency))
 +    {
 +        HalpCpuClockFrequency.QuadPart = Frequency;
-+        DPRINT1("TSC frequency from the PS4 EMC timer: %I64u Hz\n", Frequency);
++        DPRINT1("TSC frequency from the PS4 EMC timer (nominal if it failed): %I64u Hz\n", Frequency);
 +        __writeeflags(Flags);
 +        return;
 +    }
 +
      if (!HalpIsCmosRtcPresent())
      {
--        /* FIXME: no timer is left to measure the TSC against; the stall count default stands */
-+        if (HalpReadPs4PstateFrequency(&Frequency))
-+        {
-+            HalpCpuClockFrequency.QuadPart = Frequency;
-+            DPRINT1("TSC frequency from the PS4 CPU fallback: %I64u Hz\n", Frequency);
-+            __writeeflags(Flags);
-+            return;
-+        }
-         DPRINT1("TSC not calibrated: no PM timer, HPET or CMOS RTC, using %I64u Hz\n",
-                 HalpCpuClockFrequency.QuadPart);
-         __writeeflags(Flags);
+         /* FIXME: no timer is left to measure the TSC against; the stall count default stands */
 diff --git a/hal/halx86/generic/cmos.c b/hal/halx86/generic/cmos.c
 index 774d0cd961a..f085fbe7848 100644
 --- a/hal/halx86/generic/cmos.c

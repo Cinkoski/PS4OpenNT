@@ -1,19 +1,19 @@
 path	category	owner	proposed_destination	review_rationale	additions	deletions	hunks	ps4_added_lines	patch_lines
 hal/halx86/acpi/halacpi.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	1	0	5
-hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	181	1	2	27	19,192
-hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	221,231,255
-hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	275,285,296
-hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	312,322,939,951
-hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	975
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	988
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	1004,1018
-ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	1031,1040
-ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	1054,1062,1081,1089,1110
-ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	1124
-ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	1141,1149
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	1162
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	40	2	6	0	1174,1188,1196,1210,1219,1244
-ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	1274,1291,1345
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	21	4	5	0	1381,1401,1410,1418,1427
-ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1452,1460,1477,1508,1537
-sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	1630
+hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	115	0	2	20	19,133
+hal/halx86/generic/cmos.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	25	1	3	1	152,162,186
+hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	12	0	3	3	206,216,227
+hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	627	2	4	192	243,253,870,882
+hal/halx86/include/halp.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	2	0	1	0	906
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	919
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	935,949
+ntos/kd64/kdexception.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	2	2	0	962,971
+ntos/kd64/kdoutput.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	19	5	5	0	985,993,1012,1020,1041
+ntos/kd64/kdpriv.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	6	0	1	0	1055
+ntos/kd64/kdstartup.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	3	0	2	0	1072,1080
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	1093
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	40	2	6	0	1105,1119,1127,1141,1150,1175
+ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	1205,1222,1276
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	21	4	5	0	1312,1332,1341,1349,1358
+ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1383,1391,1408,1439,1468
+sdk/include/libernt/kdboot.h	ABI or contract	integration ABI	private PS4 ABI or minimal public contract	Keep only negotiated capabilities and ABI required across component boundaries.	26	0	1	0	1561
