@@ -128,6 +128,9 @@ static struct
     ULONGLONG Bytes;
 } Blocks[64];
 static ULONG BlockCount, Submits, MaxDwords;
+/* Register values at the last draw, and the index field of the packets that set them. */
+static ULONG Registers[0x10000], RegisterIndex[0x10000], Shadow[0x10000], ShadowIndex[0x10000];
+static ULONG DrawVertices, LsWrites[32], LsWriteCount;
 static ULONGLONG NextMc = 0xF00000000ULL;
 /* Writes what the shaders of a probe should, before the draw completes. */
 static VOID (*Shade)(ULONG Submit);
@@ -181,13 +184,36 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
     const ULONG *Ib = FromMc(IbMc, Dwords * sizeof(ULONG));
     ULONG Pos = 0, Samples = 0;
 
+    LsWriteCount = 0;
     while (Pos < Dwords)
     {
         const ULONG Header = Ib[Pos], Count = ((Header >> 16) & 0x3FFF) + 1, Op = (Header >> 8) & 0xFF;
 
         CHECK((Header >> 30) == 3 && Count < Dwords - Pos);
+        if (Op == PM4_SET_CONTEXT_REG || Op == PM4_SET_SH_REG || Op == PM4_SET_UCONFIG_REG)
+        {
+            const ULONG Base = Op == PM4_SET_CONTEXT_REG ? PM4_SET_CONTEXT_REG_START :
+                               Op == PM4_SET_SH_REG ? PM4_SET_SH_REG_START : PM4_SET_UCONFIG_REG_START;
+            ULONG i;
+
+            for (i = 0; i + 1 < Count; ++i)
+            {
+                const ULONG Register = Base + (Ib[Pos + 1] & 0xFFFF) + i;
+
+                Shadow[Register] = Ib[Pos + 2 + i];
+                ShadowIndex[Register] = Ib[Pos + 1] >> 28;
+                if (Register >= PS4_GFX7_REG_PGM_LO_LS && Register <= PS4_GFX7_REG_PGM_RSRC2_LS &&
+                    LsWriteCount < RTL_NUMBER_OF(LsWrites))
+                    LsWrites[LsWriteCount++] = Register;
+            }
+        }
         if (Op == PM4_DRAW_INDEX_AUTO)
+        {
             ++Samples;
+            DrawVertices = Ib[Pos + 1];
+            memcpy(Registers, Shadow, sizeof(Registers));
+            memcpy(RegisterIndex, ShadowIndex, sizeof(RegisterIndex));
+        }
         else if (Op == PM4_EVENT_WRITE && (Ib[Pos + 1] & 0x3F) == PM4_EVENT_ZPASS_DONE)
         {
             ULONGLONG Mc = Ib[Pos + 2] | ((ULONGLONG)(Ib[Pos + 3] & 0xFFFF) << 32);
@@ -305,6 +331,106 @@ static VOID TestGeometrySo(VOID)
     Report("geometry stream-output probe");
 }
 
+/* The register writes of a tessellation draw, by D3D11 token and by layout. */
+static VOID CheckTessState(const PS4_GFX7_TESS_DRAW *Tess, ULONGLONG LsCode, ULONG LsRsrc2, ULONG Patches)
+{
+    const ULONGLONG FactorMc = Tess->RingMc + 254 * 32768;
+    const BOOLEAN DsId = ((Tess->Ds.Rsrc1 >> 24) & 3) == 3;
+    const ULONG *Hs = &Registers[0x2D0C], *Ds = &Registers[0x2C4C];
+    const ULONG Offchip = (ULONG)Tess->RingMc;
+
+    CHECK(Registers[0xA2D5] == (1 | 1 << 2 | 1 << 6 | 1 << 8)); /* LS, HS, DS as VS, dynamic HS */
+    CHECK(Registers[0xA2D6] == (Patches | Tess->InputPoints << 8 | Tess->OutputPoints << 14));
+    CHECK(RegisterIndex[0xA2D6] == 2);
+    CHECK(Registers[0xA2DB] == (Tess->Domain - 1 | (Tess->Partitioning - 1) << 2 | (Tess->Topology - 1) << 5));
+    CHECK(Registers[0xA2AA] == (Patches - 1 | 1 << 20 | (Tess->UsesPrimitiveId ? 3 << 18 : 0)));
+    CHECK(RegisterIndex[0xA2AA] == 1);
+    CHECK(Registers[0xA290] == DsId && Registers[0xA2A1] == DsId); /* Scenario A, primitive ID. */
+    CHECK(Registers[0xC242] == 9 && RegisterIndex[0xC242] == 1);
+    CHECK(Registers[0xC24E] == 0x6000 && Registers[0xC24F] == 254 && Registers[0xC250] == (ULONG)(FactorMc >> 8));
+
+    CHECK(Registers[0x2D48] == (ULONG)(LsCode >> 8) && Registers[0x2D47] == 0xFFFF);
+    CHECK(Registers[0x2D4B] == (LsRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 15));
+    /* CIK needs RSRC2_LS twice, with another LS register in between. */
+    CHECK(LsWriteCount >= 3 && LsWrites[LsWriteCount - 1] == 0x2D4B && LsWrites[LsWriteCount - 2] == 0x2D4A &&
+          LsWrites[LsWriteCount - 3] == 0x2D4B);
+    CHECK(Registers[0x2D08] == (ULONG)(Tess->Hs.Address >> 8) && Registers[0x2D0A] == Tess->Hs.Rsrc1 &&
+          Registers[0x2D0B] == Tess->Hs.Rsrc2 && Registers[0x2D07] == 0);
+    CHECK(Registers[0x2C48] == (ULONG)(Tess->Ds.Address >> 8) && Registers[0x2C4A] == Tess->Ds.Rsrc1 &&
+          Registers[0x2C4B] == Tess->Ds.Rsrc2);
+    /* Raw buffers without a stride or swizzle, readable and writable as DWORDs. */
+    CHECK(Hs[6] == Offchip && Hs[7] == (ULONG)(Tess->RingMc >> 32) && Hs[8] == 254 * 32768);
+    CHECK(Hs[10] == (ULONG)FactorMc && Hs[11] == (ULONG)(FactorMc >> 32) && Hs[12] == 0x18000 && Hs[14] == Patches);
+    CHECK(Ds[6] == Offchip && Ds[7] == Hs[7] && Ds[8] == Hs[8] && Ds[9] == Hs[9] && Ds[10] == Patches);
+}
+
+static ULONG TessCorruptWord; /* 1 + index of the target DWORD that the GPU gets wrong. */
+
+static VOID ShadeTessellation(ULONG Submit)
+{
+    static const ULONG Groups[] = {16, 16, 16, 16, 16, 1, 16};
+    const PS4_TESS_PROBE_CASE *Case = &Ps4TessProbeCases[Submit];
+    const PS4_TESS_PROBE_PIPELINE *Pipeline = &Ps4TessProbePipelines[Case->Pipeline];
+    PS4_TESS_PROBE_LAYOUT Layout;
+    PS4_TESS_PROBE_WORK *Work = calloc(1, sizeof(*Work));
+    PULONG Target;
+    ULONG X, Y, i;
+
+    CHECK(Work && Submit < RTL_NUMBER_OF(Ps4TessProbeCases) && RTL_NUMBER_OF(Groups) == RTL_NUMBER_OF(Ps4TessProbeCases));
+    Ps4TessProbeLayout(&Layout);
+    Ps4TessProbeRecord(Case, &Layout, Gfx3d.TessProbeBo.GpuMcAddr, Work);
+    CHECK(DrawVertices == Case->Patches * Pipeline->InputPoints);
+    CheckTessState(&Work->Tess, Work->Draw.Addrs.VsCode, Pipeline->Stages[0].Rsrc2, Groups[Submit]);
+    /* The programs are where the registers point. */
+    for (i = 0; i < 3; ++i)
+        CHECK(!memcmp(FromMc(i == 0 ? Work->Draw.Addrs.VsCode : i == 1 ? Work->Tess.Hs.Address : Work->Tess.Ds.Address,
+                             Pipeline->Stages[i].Bytes), Pipeline->Stages[i].Code, Pipeline->Stages[i].Bytes));
+    CHECK(!memcmp(FromMc(Work->Draw.Addrs.PsCode, Ps4TessProbePs.Bytes), Ps4TessProbePs.Code, Ps4TessProbePs.Bytes));
+    Target = FromMc(Work->Draw.Addrs.Rtv, PS4_TESS_PROBE_TARGET_BYTES);
+    for (Y = 0; Y < PS4_TESS_PROBE_ROWS; ++Y)
+        for (X = 0; X < PS4_TESS_PROBE_PITCH; ++X)
+            Ps4TessProbeExpected(Case, X, Y, Target + (Y * PS4_TESS_PROBE_PITCH + X) * 4);
+    if (TessCorruptWord)
+        Target[TessCorruptWord - 1] ^= 1;
+    free(Work);
+}
+
+static VOID TestTessellation(VOID)
+{
+    ULONG i;
+
+    CHECK(Ps4Gfx7PlanTessPatches(3, 3, 48, 64) == 16 && Ps4Gfx7PlanTessPatches(1, 1, 16, 16) == 16);
+    CHECK(Ps4Gfx7PlanTessPatches(32, 32, 32768, 32768) == 1 && Ps4Gfx7PlanTessPatches(32, 32, 0, 0) == 8);
+    CHECK(Ps4Gfx7PlanTessPatches(4, 4, 2048, 80) == 8 && Ps4Gfx7PlanTessPatches(4, 4, 64, 4096) == 8);
+    CHECK(Ps4Gfx7PlanTessPatches(5, 5, 80, 80) == 12); /* 80 lanes would leave most of a wave empty. */
+    CHECK(!Ps4Gfx7PlanTessPatches(0, 3, 0, 0) && !Ps4Gfx7PlanTessPatches(3, 0, 0, 0));
+    CHECK(!Ps4Gfx7PlanTessPatches(33, 3, 0, 0) && !Ps4Gfx7PlanTessPatches(3, 33, 0, 0));
+    CHECK(!Ps4Gfx7PlanTessPatches(3, 3, 32769, 0) && !Ps4Gfx7PlanTessPatches(3, 3, 0, 32769));
+    CHECK(Ps4Gfx7TessLdsUnits(1, 28672) == 56 && Ps4Gfx7TessLdsUnits(3, 171) == 2 && !Ps4Gfx7TessLdsUnits(16, 0));
+    for (i = 0; i < 6 * 6 * 6; ++i)
+    {
+        const ULONG Domain = i / 36, Partitioning = i / 6 % 6, Topology = i % 6;
+        CHECK(Ps4Gfx7TessConfigValid(Domain, Partitioning, Topology) ==
+              (Domain >= 1 && Domain <= 3 && Partitioning >= 1 && Partitioning <= 4 &&
+               (Topology == 1 || (Domain == 1 ? Topology == 2 : Topology == 3 || Topology == 4))));
+    }
+
+    Shade = ShadeTessellation;
+    CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_SUCCESS);
+    CHECK(Submits == RTL_NUMBER_OF(Ps4TessProbeCases) && Gfx3d.TessProbePassed);
+    Report("tessellation probe");
+    /* The rings stay allocated, so a second run is refused. A wrong guard DWORD fails every
+     * case, but all of them still run. */
+    CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_INVALID_DEVICE_STATE && !Gfx3d.TessProbePassed);
+    Ps4Gmc7VramFree(&Gmc, &Gfx3d.TessProbeBo);
+    TessCorruptWord = PS4_TESS_PROBE_TARGET_BYTES / sizeof(ULONG);
+    CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_DATA_ERROR);
+    CHECK(Submits == RTL_NUMBER_OF(Ps4TessProbeCases) && !Gfx3d.TessProbePassed);
+    TessCorruptWord = 0;
+    Shade = NULL;
+    Submits = MaxDwords = 0;
+}
+
 /* A geometry draw with nearly every optional state in the slot of a WDDM draw. */
 static VOID TestLargestGeometryDraw(VOID)
 {
@@ -403,6 +529,7 @@ int main(void)
     TestAdvancedRaster();
     TestGeometryGs();
     TestGeometrySo();
+    TestTessellation();
     TestLargestGeometryDraw();
     return 0;
 }

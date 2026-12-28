@@ -118,7 +118,8 @@ add_test(NAME ps4d3d11.gcn2_semantics
 add_executable(ps4d3d11_tessellation_test
     tessellation-test.c gcn2-semantic-vm.c "${gcn_dir}/dxbc_gcn.c")
 target_include_directories(ps4d3d11_tessellation_test PRIVATE
-    "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+    "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_tessellation_test PRIVATE c_std_99)
 target_link_libraries(ps4d3d11_tessellation_test PRIVATE m)
 add_test(NAME ps4d3d11.tessellation COMMAND ps4d3d11_tessellation_test)

@@ -3020,6 +3020,12 @@ SoftGpuPlatformQueryStart(
                     HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d, TRUE);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled triangle tessellation probe status=0x%08lx\n", (ULONG)HwStatus);
                 }
+                if (!Context->Hw.Gfx3d.AdvancedProbePending &&
+                    Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTessProbe"))
+                {
+                    HwStatus = Ps4Gfx3dProbeTessellation(&Context->Hw.Gfx3d);
+                    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation probe status=0x%08lx\n", (ULONG)HwStatus);
+                }
                 if (Context->Hw.Gfx3d.AdvancedProbePending)
                 {
                     InterlockedExchange(&Ps4AdvancedProbeStalled, 1);

@@ -92,10 +92,14 @@ patch constant slot s of patch p:    P * output points * point bytes + (p * patc
 
 Slots exist only for registers that the DS reads.
 
+One group can thus use up to 32 KB: `Ps4Gfx7PlanTessPatches` fills half of the LDS
+with more than one patch, but gives a larger patch a group of its own.
+
 Patches per group, as in `ac_compute_num_tess_patches`: the minimum of
 `256 / max(input points, output points)`, 16 (two shader engines without
 distributed tessellation), `32768 / off-chip bytes per patch` and
-`16384 / LDS bytes per patch`, but at least 1. The number goes to the HS and DS in a
+`16384 / LDS bytes per patch`, but at least 1. When the last wave would be mostly
+empty, Mesa drops its patches; so does the planner. The number goes to the HS and DS in a
 user SGPR, so that shaders do not depend on it.
 
 ## Compiler
@@ -143,6 +147,37 @@ when the console shows that it matters.
 Register types: 1 `v` (the input control points in the control-point phase, as
 `v[point][register]`; the other phases call them `vicp`), 22 `vOutputControlPointID`,
 23 `vForkInstanceID`, 24 `vJoinInstanceID`, 25 `vicp`, 26 `vocp`, 27 `vpc`, 28 `vDomain`.
+
+## Miniport
+
+- `Ps4Gfx7EmitTessellationPipeline` takes the LS stage of the draw and a
+  `PS4_GFX7_TESS_DRAW`: the HS and DS stages, the rings, the control points, the D3D11
+  tokens and the bytes per patch. It plans the thread groups, adds `LDS_SIZE`, and writes
+  the rings, all tessellation registers and the user SGPRs of the HS and DS.
+- The ring allocation has 254 off-chip blocks of 32 KB and then 96 KB of factors
+  (`PS4_GFX7_TESS_RING_BYTES`). The base needs 256-byte alignment.
+- The rings are programmed at every draw, behind `VS_PARTIAL_FLUSH` and `VGT_FLUSH`. That
+  is correct and slow; Mesa does it once per context.
+- With `VGPR_COMP_CNT` 3, the DS needs GS scenario A and `VGT_PRIMITIVEID_EN`
+  (`si_shader_vs`). The miniport takes this from the DS and not from the record.
+
+`GfxTessProbe=1` runs `Ps4Gfx3dProbeTessellation` at adapter start on a PS4 Slim. It is off
+by default. The compiler output of `test_tess_probe.hlsl` draws seven images, and the
+probe compares every DWORD of each, with the guards around it:
+
+| Case | What it adds |
+|---|---|
+| quad fill | Three thread groups, LDS, off-chip ring, triangles |
+| quad points | Six different factors per patch, one culled patch; each domain point is a pixel |
+| tri points | `fractional_odd`, W edge, inside triangle |
+| isoline points | `fractional_even`, detail and density |
+| 3 to 12 points | Control-point phase, `s_barrier` across three waves, primitive IDs |
+| 32 to 32 points | 28 KB of LDS, one patch per group, every control point and register |
+| winding | The first case with back-face culling. Logged only: no pixels means that CW and CCW are swapped |
+
+All cases run even when one has a wrong image. A failed case logs the first wrong
+DWORD, its patch, the factors that the patch should have, and the start of the first
+four groups in the factor ring. A hang fails adapter start, as for the other probes.
 
 ## Pull requests
 
