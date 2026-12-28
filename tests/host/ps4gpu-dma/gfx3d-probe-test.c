@@ -129,6 +129,8 @@ static struct
 } Blocks[64];
 static ULONG BlockCount, Submits, MaxDwords;
 static ULONGLONG NextMc = 0xF00000000ULL;
+/* Writes what the shaders of a probe should, before the draw completes. */
+static VOID (*Shade)(ULONG Submit);
 
 static NTSTATUS Allocate(ULONGLONG Size, ULONGLONG Alignment, PPS4_GPU_ALLOC Alloc)
 {
@@ -193,6 +195,8 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
         }
         Pos += Count + 1;
     }
+    if (Shade)
+        Shade(Submits);
     if (Dwords > MaxDwords)
         MaxDwords = Dwords;
     *Fence = ++Submits;
@@ -236,6 +240,33 @@ static VOID TestAdvancedRaster(VOID)
     Report("compiled tessellation probe");
 }
 
+static VOID ShadeGeometryGs(ULONG Submit)
+{
+    PS4_GS_PROBE_LAYOUT Layout;
+    PULONG Pixels;
+    ULONG i, Pixel;
+
+    CHECK(Ps4GsProbeLayout(&Layout) && Submit < RTL_NUMBER_OF(Ps4GsProbeCases));
+    Pixels = (PULONG)((PUCHAR)Gfx3d.GeometryGsProbeBo.CpuVa + Layout.Targets);
+    for (i = 0; i < 2 * PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG); ++i)
+    {
+        Pixel = i % (PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG)) / 4;
+        Pixels[i] = Ps4GsProbeExpected(&Ps4GsProbeCases[Submit], i / (PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG)),
+                                       Pixel % PS4_GS_PROBE_WIDTH, Pixel / PS4_GS_PROBE_WIDTH, i % 4);
+    }
+}
+
+/* Every case has to reach the GPU, not only the first one. */
+static VOID TestGeometryGs(VOID)
+{
+    Gfx3d.PointGsProbePassed = TRUE;
+    Shade = ShadeGeometryGs;
+    CHECK(Ps4Gfx3dProbeGeometryGs(&Gfx3d) == STATUS_SUCCESS);
+    Shade = NULL;
+    CHECK(Submits == RTL_NUMBER_OF(Ps4GsProbeCases) && Gfx3d.GeometryGsProbePassed);
+    Report("geometry GS probe");
+}
+
 /* A geometry draw with nearly every optional state in the slot of a WDDM draw. */
 static VOID TestLargestGeometryDraw(VOID)
 {
@@ -249,7 +280,6 @@ static VOID TestLargestGeometryDraw(VOID)
 
     CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
     CHECK(Allocate(4UL << 20, 4096, &Target) == STATUS_SUCCESS);
-    Gfx3d.GeometryGsProbePassed = TRUE;
     Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
     Cmd.Size = sizeof(Cmd);
     Cmd.Op = PS4_3D_OP_DRAW;
@@ -333,6 +363,7 @@ int main(void)
     Submits = MaxDwords = 0;
 
     TestAdvancedRaster();
+    TestGeometryGs();
     TestLargestGeometryDraw();
     return 0;
 }
