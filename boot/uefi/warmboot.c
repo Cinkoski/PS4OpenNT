@@ -28,7 +28,7 @@ NORETURN void warmboot_jump(UINT64 cr3, UINT64 handoff, UINT64 physical);
 
 typedef struct {
     UINT64 data, snapshot, data_size, pat, bp, entry;   /* read by entry.S */
-    UINT64 tsc_hz;
+    UINT64 tsc_hz;                              /* 0 = not measured against the EMC timer */
     UINT64 size;                                /* from the boot parameters to the end */
     /* not in the checksum, filled in later: */
     UINT64 usb_disks[MAX_XHCI_CONTROLLERS];     /* ports with a disk, bit 0 = port 1 */
@@ -137,7 +137,7 @@ const char *warmboot_prepare(const UINT8 *bp, const char *cmd, UINT64 rd, UINT64
     handoff = (warm_handoff_t *)(UINTN)(pa + snap_off);
     *handoff = (warm_handoff_t) {
         (UINT64)(UINTN)__data_start, pa + snap_off + WB_PAGE, data_size,
-        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_hz,
+        rdmsr(0x277), pa + params_off, (UINT64)(UINTN)warmboot_entry, g_tsc_emc ? g_tsc_hz : 0,
         rd_off + rd_size - params_off, { 0 }, 0
     };
     handoff->crc = block_crc(saved, handoff);

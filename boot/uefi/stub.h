@@ -93,6 +93,7 @@ extern int g_debug;          /* 0 off, 1 trace BS/protocol calls, 2 also high-fr
 extern int g_ascii;          /* map non-ASCII console output to ASCII */
 extern int g_bs_active;      /* boot services available (cleared by ExitBootServices) */
 extern UINT64 g_tsc_hz;
+extern int g_tsc_emc;        /* g_tsc_hz was measured against the EMC timer, in this boot or the previous one */
 extern UINT64 g_uart_base;   /* port number (g_uart_mmio == 0) or MMIO address */
 extern int g_uart_mmio;
 extern int (*g_uart_tx)(UINT8 c);   /* set: sends through it (PS4: ps4/disp uart.c); 0 = not ready, try again */
@@ -320,7 +321,7 @@ void ps4_quiesce_dma(void);  /* inherited southbridge/HDA DMA, independent of GO
 int ps4_warm_quiesce(void);
 void ps4_warm_reset(void);   /* cold reset through the EMC; returns if it did not happen */
 void platform_probe(const UINT8 *rsdp);   /* probe.c: legacy timers, FADT/MADT, CPUID */
-void platform_hpet_report(const UINT8 *rsdp); /* hpetdiag.c: ACPI table names, southbridge HPET */
+const UINT8 *platform_publish_hpet(const UINT8 *rsdp);  /* hpet.c: the RSDP for the OS, with a checked HPET if there is one */
 int ps4_gop_probe(UINT8 *pci_dev, UINT8 *pci_fn);   /* display bring-up + gop_setup(), 0 = no display */
 void ps4_exit_report(void);  /* ExitBootServices: display/GPU register dump on the UART */
 void ps4_mon_probe(UINT64 fb, UINT64 fb_size, UINT32 pitch);   /* option "mon": ps4mon.c */

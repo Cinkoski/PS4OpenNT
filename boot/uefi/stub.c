@@ -393,6 +393,10 @@ static void publish_firmware_tables(void)
     const UINT8 *rsdp = acpi_find_rsdp(map, acpi_rd64(g_bp + 0x70));
     struct acpi_root root = acpi_root(map, rsdp);
 
+    if (root.table && g_ps4_sb) {
+        rsdp = platform_publish_hpet(rsdp);
+        root = acpi_root(map, rsdp);
+    }
     if (root.table) {
         BOOT_INFO("ACPI: RSDP at %p, revision %u, OEM \"%c%c%c%c%c%c\"\n", rsdp, rsdp[15], rsdp[9], rsdp[10],
                 rsdp[11], rsdp[12], rsdp[13], rsdp[14]);
@@ -411,11 +415,8 @@ static void publish_firmware_tables(void)
     } else {
         kputs(rsdp ? "ACPI: RSDP has no usable XSDT/RSDT\n" : "ACPI: no valid RSDP found\n");
     }
-    if (g_debug) {
+    if (g_debug)
         platform_probe(root.table ? rsdp : NULL);
-        if (g_ps4_sb)
-            platform_hpet_report(root.table ? rsdp : NULL);
-    }
 
     for (UINT64 a = 0xF0000; a < 0x100000; a += 16) {
         const UINT8 *p = (const UINT8 *)a;
