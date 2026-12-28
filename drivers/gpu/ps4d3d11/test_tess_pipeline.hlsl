@@ -121,6 +121,12 @@ TriOutput tri_ds(TriConstants constants, float3 weights : SV_DomainLocation,
     return result;
 }
 
+/* Reads what the domain shader or, for the primitive ID, the hardware passes on. */
+float4 tri_ps(TriOutput input, nointerpolation uint primitive : SV_PrimitiveID) : SV_Target
+{
+    return float4(input.Coord, input.Normal.x + input.Normal.z, primitive);
+}
+
 /* Quad domain, 4 control points: loops, early returns, indexed temporaries, and
  * indexed input registers. QUAD_PASS drops the control-point phase. */
 
@@ -292,4 +298,33 @@ float4 single_ds(SingleConstants constants, float2 location : SV_DomainLocation,
                  const OutputPatch<LinePoint, 1> patch) : SV_Position
 {
     return patch[0].Position + patch[0].Data * location.x + location.y;
+}
+
+/* A patch of more than 4 KB, so that some addresses exceed a buffer offset. */
+
+struct WidePoint
+{
+    float4 Data[9] : DATA;
+};
+
+WidePoint wide_vs(WidePoint input)
+{
+    return input;
+}
+
+[domain("isoline")]
+[partitioning("integer")]
+[outputtopology("line")]
+[outputcontrolpoints(32)]
+[patchconstantfunc("single_constants")]
+WidePoint wide_hs(InputPatch<WidePoint, 32> patch, uint id : SV_OutputControlPointID)
+{
+    return patch[id];
+}
+
+[domain("isoline")]
+float4 wide_ds(SingleConstants constants, float2 location : SV_DomainLocation,
+               const OutputPatch<WidePoint, 32> patch) : SV_Position
+{
+    return patch[31].Data[8] + patch[31].Data[Index] * location.x + patch[Index].Data[8] * location.y;
 }

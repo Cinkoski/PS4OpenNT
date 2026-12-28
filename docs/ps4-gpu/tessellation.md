@@ -118,16 +118,31 @@ user SGPR, so that shaders do not depend on it.
   hardware's `s16` off-chip and `s17` factor offset. SRV0 and SAMP0 come from the
   table, because the rings use their inline slots. Both rings are raw descriptors
   without stride. `Ps4GcnPlanTessLayout` gives the layout that all stages share.
-- **DS.** The ordinary VS translation with other inputs: `vcp`, `vpc`, `vDomain` and
+- **DS.** The ordinary VS translation with other inputs: `vicp`, `vpc`, `vDomain` and
   `vPrim`. The epilogue is the existing VS, stream-output or ES one. W of a tri
   domain is `1 - U - V`.
-- HS and DS use the 16 user SGPRs and the descriptor table of the other stages, with
-  the two ring descriptors and the patch count in the table or in unused inline
-  slots. Then constant buffers, textures and samplers need no second mechanism.
+- **DS user SGPRs.** As for a VS, with two differences: `s[6:9]` is the off-chip ring
+  and `s10` the patches per group. The descriptor table is that of a VS. The hardware
+  adds `s16`, the off-chip offset. `VGPR_COMP_CNT` is 3 only when the DS reads `vPrim`
+  or a PS needs the primitive ID; `v3` is then the patch primitive ID, which is what
+  D3D11 gives to the PS.
+- HS and DS thus use the same constant buffers, textures and samplers as the other
+  stages, without a second mechanism. HS has the PS table and DS the VS table.
+
+The interfaces are `Ps4GcnPlanTessLayout`, `Ps4GcnCompileDxbcLs`,
+`Ps4GcnCompileDxbcHs` and `Ps4GcnCompileDxbcDs`. `PS4_GCN_TESS_LAYOUT` also has the
+LDS and off-chip bytes per patch and the factor DWORDs, which step 5 needs to choose
+the patches per group.
+
+Known limits of the compiler, each rejected with a message: subroutines, `discard`,
+UAVs and Texture3D loads from other mips in the HS, `vicp` or `vocp` indices that are
+themselves indexed, and shaders that need more than 256 VGPRs. The DS loads every
+component on its own and waits for it. That is correct but slow; combine the loads
+when the console shows that it matters.
 
 Register types: 1 `v` (the input control points in the control-point phase, as
-`v[point][register]`; the other phases call them `vicp`), 22 `vOutputControlPointID`, 23 `vForkInstanceID`, 24
-`vJoinInstanceID`, 25 `vicp`, 26 `vocp`, 27 `vpc`, 28 `vDomain`.
+`v[point][register]`; the other phases call them `vicp`), 22 `vOutputControlPointID`,
+23 `vForkInstanceID`, 24 `vJoinInstanceID`, 25 `vicp`, 26 `vocp`, 27 `vpc`, 28 `vDomain`.
 
 ## Pull requests
 

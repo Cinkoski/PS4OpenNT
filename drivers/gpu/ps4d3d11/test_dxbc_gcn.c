@@ -4961,10 +4961,10 @@ fail:
     return -1;
 }
 
-/* Encodings of whole hull shaders. The semantic test tessellation-test.c executes
+/* Encodings of whole hull and domain shaders. The semantic test tessellation-test.c executes
  * the same programs. */
 static int
-run_hs(void)
+run_hs_and_ds(void)
 {
 #define DWORDS(code) (sizeof(code) / sizeof((code)[0]))
 #define SHADER(hs, ds) {#hs, pipe_##hs##_shex, pipe_##ds##_shex, DWORDS(pipe_##hs##_shex), DWORDS(pipe_##ds##_shex)}
@@ -4974,7 +4974,8 @@ run_hs(void)
         const uint32_t *Hs, *Ds;
         uint32_t HsLength, DsLength;
     } shaders[] = {SHADER(tri_hs, tri_ds), SHADER(tri_join_hs, tri_ds), SHADER(quad_hs, quad_ds), SHADER(line_hs, line_ds),
-                 SHADER(line32_hs, line32_ds), SHADER(single_hs, single_ds)};
+                 SHADER(line32_hs, line32_ds), SHADER(single_hs, single_ds), SHADER(quad_pass_hs, quad_map_ds),
+                 SHADER(wide_hs, wide_ds)};
 #undef SHADER
     uint32_t i;
 
@@ -4982,7 +4983,7 @@ run_hs(void)
     {
         PS4_GCN_ADVANCED_STAGE_INFO hs_info, ds_info;
         PS4_GCN_TESS_LAYOUT layout;
-        PS4_GCN_PROGRAM hs = {0};
+        PS4_GCN_PROGRAM hs = {0}, ds = {0}, ds_with_id = {0};
         int rc;
 
         rc = Ps4GcnReadAdvancedStageInfo(shaders[i].Hs, shaders[i].HsLength, &hs_info) ||
@@ -4990,15 +4991,25 @@ run_hs(void)
              Ps4GcnPlanTessLayout(&hs_info, &ds_info, &layout) ||
              Ps4GcnCompileDxbcHs(shaders[i].Hs, shaders[i].HsLength, &layout, &hs) ||
              hs.Stage != PS4_GCN_STAGE_HS || hs.PgmRsrc2 != 0xa0u || /* 16 user SGPRs, OC_LDS_EN */
-             verify_point_program(shaders[i].Name, &hs);
+             verify_point_program(shaders[i].Name, &hs) ||
+             Ps4GcnCompileDxbcDs(shaders[i].Ds, shaders[i].DsLength, NULL, 0u, 0u, 0u, &layout, &ds) ||
+             ds.Stage != PS4_GCN_STAGE_VS || ds.PgmRsrc2 != 0xa0u || /* VGPR_COMP_CNT follows vPrim */
+             ((ds.PgmRsrc1 >> 24) & 3u) != 2u + ds_info.UsesPrimitiveId || verify_point_program("DS", &ds) ||
+             Ps4GcnCompileDxbcDs(shaders[i].Ds, shaders[i].DsLength, NULL, 0u, PS4_GCN_COMPILE_VS_PRIMITIVE_ID, 0u,
+                                 &layout, &ds_with_id) ||
+             ((ds_with_id.PgmRsrc1 >> 24) & 3u) != 3u || ds_with_id.ParamCount != ds.ParamCount + 1u ||
+             verify_point_program("DS with primitive ID", &ds_with_id);
         if (rc)
-            fprintf(stderr, "FAIL [HS %s]: %s\n", shaders[i].Name, hs.ErrorMsg);
+            fprintf(stderr, "FAIL [HS and DS %s]: %s%s%s\n", shaders[i].Name, hs.ErrorMsg, ds.ErrorMsg,
+                    ds_with_id.ErrorMsg);
         Ps4GcnFreeProgram(&hs);
+        Ps4GcnFreeProgram(&ds);
+        Ps4GcnFreeProgram(&ds_with_id);
         if (rc)
             return -1;
     }
 #undef DWORDS
-    printf("PASS HS | FXC hull shaders to off-chip and tess factor stores | llvm-mc BIT-EXACT\n");
+    printf("PASS HS and DS | FXC shaders to off-chip and tess factor stores, off-chip loads | llvm-mc BIT-EXACT\n");
     return 0;
 }
 
@@ -7101,7 +7112,7 @@ main(void)
     failures += (run_tessellation_metadata() != 0);
     failures += (run_fxc_tessellation_linkage() != 0);
     failures += (run_ls() != 0);
-    failures += (run_hs() != 0);
+    failures += (run_hs_and_ds() != 0);
     failures += (run_synth_msaa_resource_queries(4u) != 0);
     failures += (run_synth_msaa_resource_queries(9u) != 0);
     failures += (run_synth_resource_min_lod(3u) != 0);
