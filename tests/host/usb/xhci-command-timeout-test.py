@@ -241,6 +241,7 @@ static void XHCI_WRITE_REGISTER_ULONG(volatile ULONG *reg, ULONG value)
 #define XHCI_UpdateDeviceAddressMap(e, s, a) ((void)0)
 #define XHCI_ClearActiveTransfersLocked(e) ((void)0)
 #define XHCI_EventRingHasPendingTrb(e) (event_next != event_count)
+#define XHCI_LogCommandTimeoutRegisters(e, p) ((void)(p))
 static void XHCI_ServiceEventRing(PXHCI_EXTENSION e, BOOLEAN ack, BOOLEAN callbacks);
 static BOOLEAN XHCI_ReferenceControllerWorker(PXHCI_EXTENSION e) { references++; return TRUE; }
 static void XHCI_DereferenceControllerWorker(PXHCI_EXTENSION e) { references--; }
