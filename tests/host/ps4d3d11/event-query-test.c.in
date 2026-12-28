@@ -36,7 +36,7 @@ typedef int BOOL, HRESULT;
 typedef unsigned int UINT, D3DKMT_HANDLE;
 typedef UINT D3D10DDI_QUERY;
 typedef uint64_t UINT64;
-typedef unsigned char BYTE;
+typedef unsigned char BYTE, UCHAR;
 typedef uint32_t ULONG;
 typedef int32_t LONG;
 typedef float FLOAT;
@@ -62,9 +62,13 @@ enum
 {
     D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
     D3D10DDI_QUERY_TIMESTAMP, D3D10DDI_QUERY_TIMESTAMPDISJOINT, D3D10DDI_QUERY_PIPELINESTATS,
-    D3D11DDI_QUERY_PIPELINESTATS, D3D10DDI_QUERY_SO_STATISTICS,
-    D3D10DDI_QUERY_SO_OVERFLOWPREDICATE
+    D3D11DDI_QUERY_PIPELINESTATS, D3D10DDI_QUERY_STREAMOUTPUTSTATS, D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM0, D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM1,
+    D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2, D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM3,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0, D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1,
+    D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2, D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3
 };
+typedef struct { UINT64 NumPrimitivesWritten, PrimitivesStorageNeeded; } D3D10_DDI_QUERY_DATA_SO_STATISTICS;
 typedef struct { UINT64 Frequency; BOOL Disjoint; } D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT;
 typedef struct { UINT64 IAVertices, IAPrimitives, VSInvocations, GSInvocations, GSPrimitives,
     CInvocations, CPrimitives, PSInvocations, HSInvocations, DSInvocations, CSInvocations; }
@@ -86,6 +90,7 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 FirstSample, EndSample, SamplesPassed, GpuTimestamp;
     UINT64 StartCsInvocations, EndCsInvocations;
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
+    UINT64 SoWritten, SoNeeded;
     HRESULT SampleError;
     D3DKMT_HANDLE PredicateAllocation;
     UINT64 PredicateBatch;
@@ -99,6 +104,7 @@ typedef struct _PS4_D3D11_QUERY_PAGE
     D3DKMT_HANDLE Allocation;
     UINT64 Batch, FirstSample, PredicateReadBatch;
     UINT Count, NoPixelShaderSamples;
+    UCHAR SoStreams[PS4_D3D11_PAGE_SIZE / sizeof(PS4_3D_SO_STATS_RESULT)];
     HRESULT Error;
 } PS4_D3D11_QUERY_PAGE;
 typedef struct
@@ -118,8 +124,8 @@ typedef struct
     D3DDDI_ALLOCATIONLIST *pAllocationList;
     D3D10DDI_HRTDEVICE hRTDevice;
     struct { HRESULT (*pfnRenderCb)(VOID *, D3DDDICB_RENDER *); } KTCallbacks;
-    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps;
-    BOOL HasHardwarePipelineStats;
+    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
+    BOOL HasHardwarePipelineStats, HasSoStats;
     BOOL HasGpuPredication, PredicateValue;
     UINT ExperimentalTimestampHz;
     PS4_D3D11_QUERY *PredicationQuery;
@@ -234,6 +240,8 @@ static void OutputDebugStringA(const char *msg) { (void)msg; }
 @Ps4EnsureCommandSpace@
 @Ps4IsOcclusionQuery@
 @Ps4IsBatchFencedQuery@
+@Ps4SoQueryStreams@
+@Ps4IsSoOverflowQuery@
 @Ps4QueryTypeSupported@
 @Ps4GetQueryStream@
 @Ps4UnlinkSampleQuery@
@@ -262,6 +270,7 @@ static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT command, UINT field,
 
 @Ps4RecordQuerySample@
 @Ps4AccumulatePipelineStats@
+@Ps4AccumulateSoStats@
 @Ps4QueryPageSlice@
 @Ps4ReadQuerySamples@
 @Ps4QueuePredicateResult@
@@ -292,6 +301,13 @@ static void Reset(void)
         PS4_D3D11_EVENT_BATCH *batch = Device.SpareEventBatches;
         Device.SpareEventBatches = batch->Next;
         Ps4Free(batch);
+        ++i;
+    }
+    while (Device.SoStats.Spare)
+    {
+        PS4_D3D11_QUERY_PAGE *page = Device.SoStats.Spare;
+        Device.SoStats.Spare = page->Next;
+        Ps4Free(page);
         ++i;
     }
     while (Device.Timestamps.Spare)
@@ -595,6 +611,108 @@ static void CheckPredicateReduction(void)
           Commands[0].Op == PS4_3D_OP_REDUCE_OCCLUSION && !Commands[0].CopyWidth && !Commands[0].CopyHeight);
 }
 
+/* Records a draw that streams into the given streams, one buffer for each. */
+static void SoDraw(UINT streams)
+{
+    PS4_WDDM_3D_CMD *cmd = &Commands[Device.CommandOffset / sizeof(*Commands)];
+    UINT i;
+
+    Ps4InitCmdHeader(cmd, PS4_3D_OP_DRAW);
+    for (i = 0; i < 4; ++i)
+    {
+        cmd->GsSo.Targets[i].Enabled = (streams >> i) & 1;
+        cmd->GsSo.Streams[i] = (streams >> i) & 1 ? i : 0;
+    }
+    CHECK(Ps4RecordQuerySample(&Device, &Device.SoStats, cmd, Device.CommandOffset, FALSE) == S_OK);
+    CHECK(cmd->DrawFlags == PS4_3D_DRAW_SO_STATS);
+    Device.CommandOffset += sizeof(*cmd);
+}
+
+static void SoCount(UINT sample, UINT stream, UINT64 written, UINT64 needed)
+{
+    PS4_3D_SO_STATS_RESULT *result = (PS4_3D_SO_STATS_RESULT *)Pages[1] + sample;
+
+    result->Counters[0][stream][0] = result->Counters[0][stream][1] = PS4_3D_SO_STATS_VALID | 50;
+    result->Counters[1][stream][0] = PS4_3D_SO_STATS_VALID | (50 + needed);
+    result->Counters[1][stream][1] = PS4_3D_SO_STATS_VALID | (50 + written);
+}
+
+static HRESULT GetSoStats(UINT i, D3D10_DDI_QUERY_DATA_SO_STATISTICS *data)
+{
+    Error = S_OK;
+    Ps4QueryGetData((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[i]}, data, sizeof(*data), 0);
+    return Error;
+}
+
+static void CheckSoStats(void)
+{
+    static const struct { UINT Type; UINT64 Written, Needed; BOOL Overflow; } cases[] =
+    {
+        {D3D10DDI_QUERY_STREAMOUTPUTSTATS, 11, 11, FALSE},
+        {D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM0, 11, 11, FALSE},
+        {D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM1, 3, 9, FALSE},
+        {D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2, 0, 0, FALSE},
+        {D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE, 0, 0, TRUE},
+        {D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0, 0, 0, FALSE},
+        {D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1, 0, 0, TRUE},
+        {D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3, 0, 0, FALSE},
+    };
+    D3D10_DDI_QUERY_DATA_SO_STATISTICS stats;
+    BOOL overflow;
+    UINT i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    {
+        Reset();
+        memset(Pages[1], 0xff, sizeof(Pages[1])); /* A new page must start cleared. */
+        Device.HasSoStats = TRUE;
+        Queries[0].Type = cases[i].Type;
+        CHECK(Ps4QueryTypeSupported(&Device, Queries[0].Type));
+        Begin(0);
+        CHECK(Error == S_OK && Device.SoStats.ActiveQueries == 1);
+        SoDraw(3);
+        SoDraw(1);
+        CHECK(Patches[0].Offset == 0 && Patches[1].Offset == sizeof(PS4_3D_SO_STATS_RESULT) &&
+              Patches[1].Write && Device.AllocationCount == 1);
+        End(0);
+        CHECK(!Device.SoStats.ActiveQueries);
+        SoCount(0, 0, 4, 4);
+        SoCount(0, 1, 3, 9);
+        SoCount(1, 0, 7, 7);
+        CHECK(GetSoStats(0, &stats) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && Submits == 1);
+        Completed = 1;
+        overflow = 2;
+        if (Ps4IsSoOverflowQuery(cases[i].Type))
+            CHECK(GetData(0, &overflow, 0) == S_OK && overflow == cases[i].Overflow);
+        else
+            CHECK(GetSoStats(0, &stats) == S_OK && stats.NumPrimitivesWritten == cases[i].Written &&
+                  stats.PrimitivesStorageNeeded == cases[i].Needed);
+        CHECK(!Device.SoStats.Head && Device.SoStats.Spare);
+        Begin(0); /* A query without draws starts from zero. */
+        End(0);
+        CHECK(GetSoStats(0, &stats) == S_OK);
+        if (!Ps4IsSoOverflowQuery(cases[i].Type))
+            CHECK(!stats.NumPrimitivesWritten && !stats.PrimitivesStorageNeeded);
+    }
+
+    /* A counter that the GPU did not write loses the query. */
+    Reset();
+    Device.HasSoStats = TRUE;
+    Queries[0].Type = D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE;
+    Begin(0);
+    SoDraw(9);
+    End(0);
+    SoCount(0, 0, 1, 1);
+    CHECK(GetData(0, &overflow, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
+    Completed = 1;
+    CHECK(GetData(0, &overflow, 0) == D3DDDIERR_DEVICEREMOVED);
+
+    /* GPU predication takes only occlusion predicates. */
+    Device.HasGpuPredication = TRUE;
+    Ps4SetPredication((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[0]}, TRUE);
+    CHECK(Error == E_INVALIDARG && !Device.PredicationQuery);
+}
+
 int main(void)
 {
     BOOL result = FALSE;
@@ -661,12 +779,13 @@ int main(void)
     CheckQueryPageSlices();
     CheckPredicateReduction();
     CheckPredicateLifecycle();
-    CHECK(Ps4QueryTypeSupported(D3D10DDI_QUERY_EVENT));
-    CHECK(Ps4QueryTypeSupported(D3D11DDI_QUERY_PIPELINESTATS));
-    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_STATISTICS));
-    CHECK(!Ps4QueryTypeSupported(D3D10DDI_QUERY_SO_OVERFLOWPREDICATE));
+    CheckSoStats();
     Reset();
-    Queries[0].Type = D3D10DDI_QUERY_SO_STATISTICS;
+    CHECK(Ps4QueryTypeSupported(&Device, D3D10DDI_QUERY_EVENT));
+    CHECK(Ps4QueryTypeSupported(&Device, D3D11DDI_QUERY_PIPELINESTATS));
+    CHECK(!Ps4QueryTypeSupported(&Device, D3D10DDI_QUERY_STREAMOUTPUTSTATS));
+    CHECK(!Ps4QueryTypeSupported(&Device, D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3));
+    Queries[0].Type = D3D10DDI_QUERY_STREAMOUTPUTSTATS;
     Begin(0);
     CHECK(Error == E_NOTIMPL && !Queries[0].Active);
     Reset();
