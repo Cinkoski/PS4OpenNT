@@ -2309,7 +2309,8 @@ XHCI_InsertActiveTransferLocked(
     if (!XHCI_EndpointActiveListReady(Endpoint))
         InitializeListHead(&Endpoint->ActiveTransferList);
 
-    if (XHCI_IsTransferActiveLocked(Endpoint, Transfer))
+    /* Every active transfer is linked, and a fresh one points to itself. */
+    if (!IsListEmpty(&Transfer->EndpointListEntry) && XHCI_IsTransferActiveLocked(Endpoint, Transfer))
         XHCI_RemoveActiveTransferLocked(Endpoint, Transfer);
 
     InsertTailList(&Endpoint->ActiveTransferList, &Transfer->EndpointListEntry);
