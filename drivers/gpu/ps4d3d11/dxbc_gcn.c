@@ -24,6 +24,8 @@
  * ============================================================================ */
 
 #define PS4_PGM_RSRC1_BASE              0x002C0000u /* FLOAT_MODE=0xC0, DX10_CLAMP=1 */
+#define PS4_PGM_RSRC1_LS_VERTEX         (1u << 24) /* VGPR_COMP_CNT: v1 = RelAutoIndex */
+#define PS4_PGM_RSRC1_LS_INSTANCE       (3u << 24) /* VGPR_COMP_CNT: also v3 = InstanceID */
 #define PS4_PGM_RSRC2_USER_SGPR_16      0x00000020u /* USER_SGPR [5:1] = 16 */
 #define PS4_3D_MAX_VBS                  4u
 #define PS4_3D_MAX_WDDM_VBS             32u
@@ -932,6 +934,7 @@ typedef struct _GCN_CTX
     /* Hardware input VGPRs (VS) */
     uint32_t VsVertexIdVgpr;
     uint32_t VsInstanceIdVgpr;
+    const PS4_GCN_LS_LAYOUT *LsLayout; /* VS as LS; v1 holds the vertex index. */
 
     /* Shader register maps */
     IO_DECL       Inputs[MAX_IO_REGS];
@@ -2054,6 +2057,8 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
                     if (Length != 1u || (Token & 0x80000000u))
                         return -1;
                     InPatchPhase = Opcode != SM5_OP_HS_CONTROL_POINT_PHASE;
+                    if (!InPatchPhase)
+                        Info.HasControlPointPhase = 1u;
                 }
                 break;
             case SM4_OP_DCL_OUTPUT:
@@ -2067,15 +2072,27 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
                 const int HasSystemValue = Opcode != SM4_OP_DCL_OUTPUT && Opcode != SM4_OP_DCL_INPUT;
                 uint32_t Operand, Type, Reg, Mask;
 
-                if (IsOutput ? !(Info.ShaderType == Hs && InPatchPhase) : Info.ShaderType != Ds)
+                if (IsOutput ? !(Info.ShaderType == Hs && InPatchPhase) : Info.ShaderType == Gs)
                     break;
                 if (Length < 2u)
                     return -1;
                 Operand = Tokens[Pos + 1u];
                 Type = (Operand >> 12) & 0xffu;
                 if (!IsOutput && Type == InputControlPointRegister)
+                {
                     HasControlPointInput = 1;
-                if (Type != (IsOutput ? OutputRegister : PatchConstantRegister))
+                    /* vcp[control point count][register].mask */
+                    Mask = (Operand >> 4) & 0xfu;
+                    if (Length != (HasSystemValue ? 5u : 4u) || (Token & 0x80000000u) ||
+                        (Operand & 0x8000000fu) != 2u || ((Operand >> 20) & 0xffu) != 2u || !Mask ||
+                        Tokens[Pos + 2u] != Info.InputControlPoints || Tokens[Pos + 3u] >= PS4_GCN_MAX_SIG_ENTRIES)
+                        return -1;
+                    Info.ControlPointMask[Tokens[Pos + 3u]] |= (uint8_t)Mask;
+                    break;
+                }
+                /* A later HS phase can also read back patch constants; only the DS links on them. */
+                if (Type != (IsOutput ? OutputRegister : PatchConstantRegister) ||
+                    (!IsOutput && Info.ShaderType != Ds))
                     break;
                 /* Patch declarations use a static 1D index and a four-component mask operand. */
                 Mask = (Operand >> 4) & 0xfu;
@@ -2134,6 +2151,30 @@ Ps4GcnTessStagesMatch(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVAN
             return 0;
     }
     return 1;
+}
+
+int
+Ps4GcnPlanLsLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANCED_STAGE_INFO *Ds,
+                   PS4_GCN_LS_LAYOUT *Out)
+{
+    PS4_GCN_LS_LAYOUT Layout = {0};
+    uint32_t Reg, Slots = 0u;
+
+    if (!Out || !Ps4GcnTessStagesMatch(Hs, Ds) ||
+        (!Hs->HasControlPointPhase && Hs->InputControlPoints != Hs->OutputControlPoints))
+        return -1;
+    for (Reg = 0; Reg < PS4_GCN_MAX_SIG_ENTRIES; ++Reg)
+    {
+        Layout.InputMask[Reg] = Hs->ControlPointMask[Reg];
+        /* Without a control-point phase the HS declares no copy. Only the DS
+         * shows which outputs have to pass through. */
+        if (!Hs->HasControlPointPhase)
+            Layout.InputMask[Reg] |= Ds->ControlPointMask[Reg];
+        Layout.Slot[Reg] = Layout.InputMask[Reg] ? (uint8_t)Slots++ : PS4_GCN_LS_UNUSED_SLOT;
+    }
+    Layout.VertexBytes = Slots * PS4_GCN_LS_SLOT_BYTES;
+    *Out = Layout;
+    return 0;
 }
 
 int
@@ -3871,7 +3912,8 @@ allocate_registers(GCN_CTX *c)
         c->MaxSgprUsed = 15u; /* s[0..15] USER_DATA */
         c->VsVertexIdVgpr = 0u;
         c->VsInstanceIdVgpr = 3u;
-        next_v = c->UsesInstanceId ? 4u : (c->Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID) ? 3u : 1u;
+        next_v = c->UsesInstanceId ? 4u : (c->Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID) ? 3u :
+                 c->LsLayout ? 2u : 1u;
         touch_vgpr(c, next_v - 1u);
 
         /* Allocate VGPRs for declared VS inputs */
@@ -5209,6 +5251,26 @@ emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t d
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
                                  0u, SGPR_TMP_DESC4, 16u, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
     emit_waitcnt(c, WAITCNT_VM0);
+    emit_sopp(c, SOPP_ENDPGM, 0);
+}
+
+static void
+emit_ls_outputs(GCN_CTX *c, const PS4_GCN_LS_LAYOUT *layout)
+{
+    const uint32_t addr = c->ScratchAddr[0];
+    uint32_t r, ch;
+
+    if (layout->VertexBytes)
+    {
+        emit_vop2_imm(c, VOP2_MUL_I32_I24, addr, layout->VertexBytes, 1u);
+        emit_sop1(c, SOP1_MOV_B32, GCN_SRC_M0, GCN_SRC_NEG1_INT); /* No LDS clamp. */
+    }
+    for (r = 0u; r < MAX_IO_REGS; ++r)
+        for (ch = 0u; ch < 4u; ++ch)
+            if (layout->InputMask[r] & (1u << ch))
+                emit_ds(c, DS_WRITE_B32, 0u, addr, (uint32_t)c->Outputs[r].VgprBase + ch, 0u,
+                        (uint16_t)(layout->Slot[r] * PS4_GCN_LS_SLOT_BYTES + ch * 4u), 0, 1, 0);
+    emit_waitcnt(c, WAITCNT_LGKM0);
     emit_sopp(c, SOPP_ENDPGM, 0);
 }
 
@@ -9443,6 +9505,7 @@ compile_dxbc(
     const PS4_GCN_PS_LANES *PsLanes,
     const PS4_GCN_POINT_GS_LAYOUT *EsLayout,
     uint32_t EsDescOffset,
+    const PS4_GCN_LS_LAYOUT *LsLayout,
     const uint32_t *FunctionTableIds,
     uint32_t FunctionTableIdCount,
     PS4_GCN_PROGRAM *pOut)
@@ -9616,6 +9679,36 @@ compile_dxbc(
         }
     }
 
+    if (LsLayout)
+    {
+        uint32_t r, slots = 0u;
+
+        if (ctx.Stage != PS4_GCN_STAGE_VS)
+        {
+            ctx_fail(&ctx, "LS requires a vertex shader");
+            goto fail;
+        }
+        for (r = 0u; r < MAX_IO_REGS; ++r)
+        {
+            if (LsLayout->InputMask[r] & ~ctx.Outputs[r].Mask)
+            {
+                ctx_fail(&ctx, "VS does not supply all HS input components of register %u", r);
+                goto fail;
+            }
+            if (LsLayout->InputMask[r] && LsLayout->Slot[r] != slots++)
+            {
+                ctx_fail(&ctx, "Invalid LS output slot of register %u", r);
+                goto fail;
+            }
+        }
+        if (LsLayout->VertexBytes != slots * PS4_GCN_LS_SLOT_BYTES)
+        {
+            ctx_fail(&ctx, "Invalid LS output vertex size");
+            goto fail;
+        }
+        ctx.LsLayout = LsLayout;
+    }
+
     if (WithStreamOutput)
     {
         uint32_t i;
@@ -9669,11 +9762,14 @@ compile_dxbc(
         goto fail;
     }
 
-    if (EsLayout)
+    if (EsLayout || LsLayout)
     {
         if (ctx.UsesEarlyRet)
             emit_sop1(&ctx, SOP1_MOV_B64, GCN_SRC_EXEC_LO, ctx.SgprLiveMask);
-        emit_point_es_ring(&ctx, EsLayout, EsDescOffset);
+        if (EsLayout)
+            emit_point_es_ring(&ctx, EsLayout, EsDescOffset);
+        else
+            emit_ls_outputs(&ctx, LsLayout);
     }
     else
         emit_epilogue(&ctx);
@@ -9703,11 +9799,13 @@ compile_dxbc(
     if (sgpr_blocks > 15u)
         sgpr_blocks = 15u;
 
-    pOut->Stage           = EsLayout ? PS4_GCN_STAGE_ES : ctx.Stage;
+    pOut->Stage           = EsLayout ? PS4_GCN_STAGE_ES : LsLayout ? PS4_GCN_STAGE_LS : ctx.Stage;
     pOut->Code            = ctx.Code;
     pOut->CodeDwords      = ctx.CodeLen;
     pOut->CodeBytes       = ctx.CodeLen * 4u;
     pOut->PgmRsrc1        = PS4_PGM_RSRC1_BASE | (sgpr_blocks << 6) | vgpr_blocks;
+    if (LsLayout)
+        pOut->PgmRsrc1 |= ctx.UsesInstanceId ? PS4_PGM_RSRC1_LS_INSTANCE : PS4_PGM_RSRC1_LS_VERTEX;
     if (ctx.Stage == PS4_GCN_STAGE_CS)
     {
         uint32_t lds_blocks = (ctx.LdsBytes + 511u) / 512u;
@@ -9723,12 +9821,12 @@ compile_dxbc(
             pOut->PgmRsrc2 |= ctx.SoSlotCount > 1u ?
                 PS4_PGM_RSRC2_VS_SO_SLOTS : PS4_PGM_RSRC2_VS_SO_SLOT0;
     }
-    pOut->ParamCount      = EsLayout ? 0u : ctx.ParamCount;
+    pOut->ParamCount      = EsLayout || LsLayout ? 0u : ctx.ParamCount;
     pOut->VsDistanceMasks = (Options & PS4_GCN_COMPILE_VS_POINT_CLIP) ?
         0u : ctx.VsDistanceMasks;
     pOut->PsInputEna      = ctx.PsInputEna;
     memcpy(pOut->PsInputCntl, ctx.PsInputCntl, sizeof(pOut->PsInputCntl));
-    if (!EsLayout)
+    if (!EsLayout && !LsLayout)
         memcpy(pOut->ParamRegMap, ctx.ParamRegMap, sizeof(pOut->ParamRegMap));
     pOut->ExportsSampleMask = ctx.UsesCoverageOut && (Options & PS4_GCN_COMPILE_PS_MSAA_MASK);
     pOut->UsesKill        = ctx.UsesKill || (ctx.UsesCoverageOut && !pOut->ExportsSampleMask);
@@ -9816,7 +9914,7 @@ Ps4GcnCompileDxbcLinked(
     return compile_dxbc(
         pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
         pInputLayout, InputElementCount, Options, 0u, NULL, 0u, NULL, 0u, 0,
-        Lanes, NULL, 0u, FunctionTableIds, FunctionTableCount, pOut);
+        Lanes, NULL, 0u, NULL, FunctionTableIds, FunctionTableCount, pOut);
 }
 
 int
@@ -9835,7 +9933,7 @@ Ps4GcnCompileDxbcWithVsSrvTable(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, Options, VsSrvTableOffset, NULL, 0, NULL, 0, 0,
-                        NULL, NULL, 0u, NULL, 0u, pOut);
+                        NULL, NULL, 0u, NULL, NULL, 0u, pOut);
 }
 
 int
@@ -9851,7 +9949,7 @@ Ps4GcnCompileDxbcPsWithLanes(
     PS4_GCN_PROGRAM *pOut)
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
-                        NULL, 0, Options, 0, NULL, 0, NULL, 0, 0, Lanes, NULL, 0u, NULL, 0u, pOut);
+                        NULL, 0, Options, 0, NULL, 0, NULL, 0, 0, Lanes, NULL, 0u, NULL, NULL, 0u, pOut);
 }
 
 int
@@ -9871,7 +9969,7 @@ Ps4GcnCompileDxbcVsSo(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, 0, 0, Entries, EntryCount, &StrideBytes, 1, 1,
-                        NULL, NULL, 0u, NULL, 0u, pOut);
+                        NULL, NULL, 0u, NULL, NULL, 0u, pOut);
 }
 
 int
@@ -9892,7 +9990,7 @@ Ps4GcnCompileDxbcVsSoSlots(
 {
     return compile_dxbc(pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
                         pInputLayout, InputElementCount, 0, 0, Entries, EntryCount,
-                        StrideBytes, StrideCount, 1, NULL, NULL, 0u, NULL, 0u, pOut);
+                        StrideBytes, StrideCount, 1, NULL, NULL, 0u, NULL, NULL, 0u, pOut);
 }
 
 void
@@ -9921,7 +10019,25 @@ Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
         return -1;
     }
     return compile_dxbc(Code, Dwords, NULL, 0u, NULL, 0u, InputLayout, InputCount,
-                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, NULL, 0u, Es);
+                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, NULL, NULL, 0u, Es);
+}
+
+int
+Ps4GcnCompileDxbcLs(const uint32_t *Code, uint32_t Dwords,
+                   const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount,
+                   const PS4_GCN_LS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ls)
+{
+    if (!Ls)
+        return -1;
+    if (!Layout || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
+        (InputCount && !InputLayout))
+    {
+        memset(Ls, 0, sizeof(*Ls));
+        snprintf(Ls->ErrorMsg, sizeof(Ls->ErrorMsg), "Invalid LS compiler arguments");
+        return -1;
+    }
+    return compile_dxbc(Code, Dwords, NULL, 0u, NULL, 0u, InputLayout, InputCount,
+                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, NULL, 0u, Layout, NULL, 0u, Ls);
 }
 
 /* GFX6-8 legacy ring addressing: Mesa 22.3.7 ac_nir_lower_esgs_io_to_mem.c

@@ -1698,6 +1698,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x05u: mnem = "v_subrev_f32_e32"; break;
                     case 0x07u: mnem = "v_mul_legacy_f32_e32"; break;
                     case 0x08u: mnem = "v_mul_f32_e32"; break;
+                    case 0x09u: mnem = "v_mul_i32_i24_e32"; break;
                     case 0x0Fu: mnem = "v_min_f32_e32"; break;
                     case 0x10u: mnem = "v_max_f32_e32"; break;
                     case 0x11u: mnem = "v_min_i32_e32"; break;
@@ -4729,7 +4730,7 @@ run_tess_patch_constant_linkage(void)
     uint32_t ds[] = {0x00040050u, 0u, DECL(0x93u, 1u, 4u), DECL(0x95u, 1u, 2u),
         DECL(0x61u, 4u, 0u), REGISTER(27u, 0x1u), 31u, 17u,
         DECL(0x5fu, 3u, 0u), REGISTER(27u, 0xcu), 2u,
-        DECL(0x5fu, 4u, 0u), REGISTER(25u, 0xfu) | 0x00300000u, 4u, 0u,
+        DECL(0x5fu, 4u, 0u), 0x002190f2u, 4u, 0u,
         DECL(0x3eu, 1u, 0u)};
     const uint32_t hs_len = sizeof(hs) / sizeof(hs[0]);
     const uint32_t ds_len = sizeof(ds) / sizeof(ds[0]);
@@ -4866,6 +4867,96 @@ run_fxc_tessellation_linkage(void)
 
 invalid_count:
     fprintf(stderr, "FAIL [FXC tessellation]: invalid control-point count declaration accepted\n");
+    return -1;
+}
+
+static int
+run_ls(void)
+{
+#define DWORDS(code) (sizeof(code) / sizeof((code)[0]))
+#define DECL(op, value) (0x01000000u | ((value) << 11) | (op))
+#define VCP(mask, reg) 0x0400005fu, 0x00219002u | ((mask) << 4), 4u, reg
+    /* 4 -> 1 control points: the CP phase and a fork phase read different registers. */
+    uint32_t hs[] = {0x00030050u, 0u, DECL(0x71u, 0u), DECL(0x93u, 4u), DECL(0x94u, 1u),
+        DECL(0x95u, 3u), DECL(0x96u, 1u), DECL(0x97u, 3u),
+        DECL(0x72u, 0u), VCP(7u, 0u), VCP(2u, 5u), DECL(0x3eu, 0u),
+        DECL(0x73u, 0u), VCP(1u, 5u), 0x0400005fu, 0x0021a0f2u, 1u, 7u, /* vocp[1][7] */
+        0x0300005fu, 0x0011b0f2u, 9u, DECL(0x3eu, 0u)};                 /* vpc9 */
+    uint32_t ds[] = {0x00040050u, 0u, DECL(0x93u, 1u), DECL(0x95u, 3u),
+        0x0400005fu, 0x002190f2u, 1u, 6u, DECL(0x3eu, 0u)};
+    /* mov o0.xyz, l(1); mov o5.xy, l(2); mov o1, l(3) */
+    uint32_t vs[] = {0x00010050u, 0u,
+        0x04000067u, 0x001020f2u, 0u, 1u, 0x03000065u, 0x001020f2u, 1u, 0x03000065u, 0x00102032u, 5u,
+        0x05000036u, 0x00102072u, 0u, 0x00004001u, 0x3f800000u,
+        0x05000036u, 0x001020f2u, 1u, 0x00004001u, 0x40400000u,
+        0x05000036u, 0x00102032u, 5u, 0x00004001u, 0x40000000u, 0x0100003eu};
+    PS4_GCN_ADVANCED_STAGE_INFO h, d;
+    PS4_GCN_LS_LAYOUT layout, unchanged, bad;
+    PS4_GCN_PROGRAM ls = {0};
+    const char *failure = "HS inputs of every phase, without vocp, vpc and a DS that reads its own outputs";
+
+    hs[1] = DWORDS(hs);
+    ds[1] = DWORDS(ds);
+    vs[1] = DWORDS(vs);
+    if (Ps4GcnReadAdvancedStageInfo(hs, hs[1], &h) || Ps4GcnReadAdvancedStageInfo(ds, ds[1], &d) ||
+        !h.HasControlPointPhase || h.PatchConstantMask[9] || d.ControlPointMask[6] != 15u ||
+        Ps4GcnPlanLsLayout(&h, &d, &layout) || layout.VertexBytes != 32u ||
+        layout.InputMask[0] != 7u || layout.Slot[0] != 0u || layout.InputMask[5] != 3u || layout.Slot[5] != 1u ||
+        layout.InputMask[6] || layout.Slot[6] != PS4_GCN_LS_UNUSED_SLOT || layout.InputMask[7])
+        goto fail;
+
+    failure = "LS code";
+    if (Ps4GcnCompileDxbcLs(vs, vs[1], NULL, 0u, &layout, &ls) || ls.Stage != PS4_GCN_STAGE_LS ||
+        ((ls.PgmRsrc1 >> 24) & 3u) != 1u || ls.PgmRsrc2 != 0x20u || ls.ParamCount ||
+        verify_point_program("LS", &ls))
+        goto fail;
+    Ps4GcnFreeProgram(&ls);
+
+    failure = "an output that the VS does not write, or a bad layout, must not compile";
+    bad = layout;
+    bad.InputMask[5] = 7u;
+    if (!Ps4GcnCompileDxbcLs(vs, vs[1], NULL, 0u, &bad, &ls) || ls.Code || !ls.ErrorMsg[0])
+        goto fail;
+    bad = layout;
+    bad.VertexBytes = 16u;
+    if (!Ps4GcnCompileDxbcLs(vs, vs[1], NULL, 0u, &bad, &ls) || ls.Code)
+        goto fail;
+    bad = layout;
+    bad.Slot[5] = 0u;
+    if (!Ps4GcnCompileDxbcLs(vs, vs[1], NULL, 0u, &bad, &ls) || ls.Code)
+        goto fail;
+
+    failure = "the default control-point phase needs equal counts";
+    unchanged = layout;
+    h.HasControlPointPhase = 0u;
+    if (!Ps4GcnPlanLsLayout(&h, &d, &layout) || memcmp(&layout, &unchanged, sizeof(layout)))
+        goto fail;
+
+    failure = "malformed control-point inputs must be rejected";
+    hs[11] = 3u; /* Not the declared count. */
+    if (!Ps4GcnReadAdvancedStageInfo(hs, hs[1], &h))
+        goto fail;
+    hs[11] = 4u;
+    hs[12] = 32u;
+    if (!Ps4GcnReadAdvancedStageInfo(hs, hs[1], &h))
+        goto fail;
+
+    /* FXC omits the pass-through phase. The fork reads only vcp[0][0].w. */
+    failure = "FXC pass-through hull shader";
+    if (Ps4GcnReadAdvancedStageInfo(tri_hs_shex, DWORDS(tri_hs_shex), &h) ||
+        Ps4GcnReadAdvancedStageInfo(tri_ds_shex, DWORDS(tri_ds_shex), &d) ||
+        h.HasControlPointPhase || h.ControlPointMask[0] != 8u ||
+        Ps4GcnPlanLsLayout(&h, &d, &layout) || layout.InputMask[0] != 15u || layout.VertexBytes != 16u)
+        goto fail;
+#undef VCP
+#undef DECL
+#undef DWORDS
+    printf("PASS LS | HS input layout, SM5 vertex shader to LDS | llvm-mc BIT-EXACT\n");
+    return 0;
+
+fail:
+    fprintf(stderr, "FAIL [LS]: %s (%s)\n", failure, ls.ErrorMsg);
+    Ps4GcnFreeProgram(&ls);
     return -1;
 }
 
@@ -6967,6 +7058,7 @@ main(void)
     failures += (run_tess_patch_constant_linkage() != 0);
     failures += (run_tessellation_metadata() != 0);
     failures += (run_fxc_tessellation_linkage() != 0);
+    failures += (run_ls() != 0);
     failures += (run_synth_msaa_resource_queries(4u) != 0);
     failures += (run_synth_msaa_resource_queries(9u) != 0);
     failures += (run_synth_resource_min_lod(3u) != 0);
