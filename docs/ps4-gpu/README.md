@@ -11,7 +11,7 @@ video/VRAM branches.
 | Track | Modules | Order within the track |
 |---|---|---|
 | [DX7–9](dx7-9.md) | DirectDraw, D3D8, D3D9, `d3dwine` | Mode and surface lifetime → textures, FVF, and fixed function → SM1–3 shaders, queries, and reset → 9Ex, presentation, and application compatibility. |
-| [DX10–11](dx10-11.md) | `ps4d3d11`, DXBC→GCN, DXGI, P43D | 1× correctness and formats → shaders and compute → MRT, queries, and predication → MSAA, GS/SO, tessellation → feature-level reporting. |
+| [DX10–11](dx10-11.md); [tessellation design](tessellation.md) | `ps4d3d11`, DXBC→GCN, DXGI, P43D | 1× correctness and formats → shaders and compute → MRT, queries, and predication → MSAA, GS/SO, tessellation → feature-level reporting. |
 | [OpenGL 1–3](opengl.md) | `ps4ogl`, WGL, GLSL→GCN | Contexts and pixel formats → 1.x fixed function → 2.x GLSL and resources → 3.x profiles, FBO, VAO, UBO, and synchronization → versions/extensions from the matrix. |
 | [Video](video.md) | DXVA2, D3D11 Video, Media Foundation, UVD candidate; [VCE hardware outline](vce.md) | Evidence for the ASIC and firmware → queue and surface model → decoder and frame readback → independent encoder, bitstream, and MFT. |
 
