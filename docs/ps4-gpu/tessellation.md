@@ -1,0 +1,143 @@
+# Direct3D 11 tessellation on GFX7
+
+Design for general hull and domain shaders in `ps4d3d11` and `ps4gpu`, and the
+order of the pull requests. Console evidence belongs in
+[`docs/validation.md`](../validation.md).
+
+## Starting point
+
+- `Ps4GcnCompileTessTri` accepts one FXC token sequence: one patch, three control
+  points, tri domain, integer partitioning. `tess_tri_read_hs` and
+  `tess_tri_read_ds` compare every token and reject everything else, so another
+  shader draws nothing and sets `E_NOTIMPL`.
+- The branch `d3d11-fl11-wip` also has `tess_generic_read_hs` and
+  `tess_generic_read_ds`. They skip the instructions they do not know and take the
+  factors from the start of the immediate constant buffer, so they compile an
+  arbitrary shader into a wrong one. They are not on this branch. Do not port them.
+- P43D v12 carries that one draw. The new path replaces the v12 path, the token
+  readers and `Ps4GcnIsIdentityFloat4Vs`; it does not extend them.
+
+A shader that the compiler cannot translate completely must fail with a message.
+No step may guess.
+
+## Hardware contract
+
+Sources: Mesa 24.3.0 (`src/amd` and `src/gallium/drivers/radeonsi`), which
+supports GFX7 with separate LS, HS and ES/VS stages, and the register fields in its
+`gfx7.json`. The last column says where. Liverpool and Gladius are not Mesa chips:
+where Mesa treats GFX7 chips differently, this design uses the Bonaire value, and
+the console has to confirm it.
+
+| Item | Contract | Source |
+|---|---|---|
+| Pipeline | VS = LS, HS = HS, DS = VS, or ES when a GS follows, plus the copy VS | `ac_nir_lower_tess_io_to_mem.c` |
+| LS VGPRs | v0 VertexID, v1 RelAutoIndex, v2 InstanceID / StepRate0, v3 InstanceID; no system SGPRs | `si_get_vs_vgpr_comp_cnt`, `declare_vs_input_vgprs` |
+| HS VGPRs | v0 patch primitive ID; v1[7:0] patch in the group, v1[12:8] output control point | `ac_nir_to_llvm.c`, `si_nir_lower_abi.c` |
+| HS SGPRs after the user SGPRs | off-chip byte offset, then tess factor byte offset | `si_shader.c`, `MESA_SHADER_TESS_CTRL` |
+| DS VGPRs | v0 U, v1 V, v2 patch in the group, v3 patch primitive ID (`VGPR_COMP_CNT` 2 or 3) | `declare_tes_input_vgprs`, `si_shader_es` |
+| DS SGPRs after the user SGPRs | as VS: stream-output SGPRs if any, then the off-chip offset. As ES: off-chip offset, one unused, ES2GS offset | `si_shader.c`, `MESA_SHADER_TESS_EVAL` |
+| `OC_LDS_EN` | set in RSRC2 of HS and of the DS stage (VS or ES) | `si_shader_hs`, `si_shader_es` |
+| `RSRC2_LS.LDS_SIZE` [15:7] | LDS of the whole group in 512-byte units, for LS and HS | `get_lds_granularity`, `si_update_tess_io_layout_state` |
+| `RSRC2_LS` write | twice, with another LS register between (GFX7 except Hawaii) | `gfx6_emit_tess_io_layout_state` |
+| `VGT_LS_HS_CONFIG` | `NUM_PATCHES` [7:0], input points [13:8], output points [19:14] | `gfx7.json` |
+| `IA_MULTI_VGT_PARAM` | `PRIMGROUP_SIZE` = patches per group - 1, `WD_SWITCH_ON_EOP` with up to two shader engines; `SWITCH_ON_EOI` and `PARTIAL_ES_WAVE_ON` when HS, DS or GS use the primitive ID; `PARTIAL_VS_WAVE_ON` on Bonaire with a GS, or with `SWITCH_ON_EOI` and instancing | `si_get_init_multi_vgt_param` |
+| Off-chip ring | 32 KB per group (`8K_DWORDS`), 127 blocks per shader engine, so 254 | `ac_get_hs_info` |
+| Factor ring | 48 KB per shader engine | `ac_get_hs_info` |
+
+Factor ring layout of one group on GFX7: DWORD 0 is the control word
+`0x80000000`, written once by patch 0. Then patch `p` starts at
+`4 + p * factors * 4`:
+
+| Domain | DWORDs | Order (DXBC system values) |
+|---|---|---|
+| Isoline | 2 | detail (21), density (22) |
+| Tri | 4 | U, V, W edges (17–19), inside (20) |
+| Quad | 6 | U0, V0, U1, V1 edges (11–14), inside U, V (15, 16) |
+
+Place the factors by system value, not by register: FXC puts density in `o0` and
+detail in `o1`.
+
+**Off-chip only.** The DS never reads LDS. Mesa works the same way: DS waves can
+then run on any compute unit, and the `LDS_SIZE` workaround for Bonaire and Kabini
+is not needed (`si_multiwave_lds_size_workaround`).
+
+Open for the console: the primitive restart and instancing bits above on Liverpool,
+and the winding. `Ps4GcnTessMapCik` maps D3D CW to `OUTPUT_TRIANGLE_CW`. Mesa swaps
+the two for OpenGL, where V points the other way. A culling test decides this.
+
+## Memory layout
+
+LDS of one thread group, `P` patches:
+
+```text
+0                                 LS outputs: P * input points * vertex bytes
+P * input points * vertex bytes   per patch: HS outputs that a fork or join phase reads
+                                  (vocp), then the 32 patch-constant registers in use
+```
+
+- An LS vertex has one 16-byte slot per register that the HS reads, in register
+  order (`PS4_GCN_LS_LAYOUT`). Whole slots keep `vcp[i][r + n]` a plain address.
+- There is no padding DWORD after a vertex. Mesa adds one against bank conflicts,
+  but a full D3D11 patch needs exactly the 32 KB that a group can have:
+  32 * 32 * 16 input bytes and (3968 + 128) * 4 output bytes.
+
+Off-chip block of one thread group:
+
+```text
+control point c of patch p, slot s:  (p * output points + c) * point bytes + s * 16
+patch constant slot s of patch p:    P * output points * point bytes + (p * patch slots + s) * 16
+```
+
+Slots exist only for registers that the DS reads.
+
+Patches per group, as in `ac_compute_num_tess_patches`: the minimum of
+`256 / max(input points, output points)`, 16 (two shader engines without
+distributed tessellation), `32768 / off-chip bytes per patch` and
+`16384 / LDS bytes per patch`, but at least 1. The number goes to the HS and DS in a
+user SGPR, so that shaders do not depend on it.
+
+## Compiler
+
+- **LS.** The ordinary VS translation. Only the epilogue differs: it writes LDS
+  instead of exporting.
+- **HS.** One program. The control-point phase runs in every lane. If fork or join
+  phases read `vocp`, an `s_barrier` follows, because a patch can span two waves.
+  Then lane-mask the threads of control point 0 and run every fork and join phase
+  there, then write the factors and patch constants. Each phase has its own
+  `dcl_temps`. A phase with `N` instances is translated `N` times with
+  `vForkInstanceID` or `vJoinInstanceID` as a constant, which counts against
+  `MAX_INLINED_INSTRUCTIONS`.
+- **HS without a control-point phase.** FXC omits it when the shader only copies its
+  input. The HS tokens then do not list the copied registers, so the DS inputs name
+  them. The compiler needs the HS and DS pair for the LS and HS programs.
+- **DS.** The ordinary VS translation with other inputs: `vcp`, `vpc`, `vDomain` and
+  `vPrim`. The epilogue is the existing VS, stream-output or ES one. W of a tri
+  domain is `1 - U - V`.
+- HS and DS use the 16 user SGPRs and the descriptor table of the other stages, with
+  the two ring descriptors and the patch count in the table or in unused inline
+  slots. Then constant buffers, textures and samplers need no second mechanism.
+
+Register types: 22 `vOutputControlPointID`, 23 `vForkInstanceID`, 24
+`vJoinInstanceID`, 25 `vicp`, 26 `vocp`, 27 `vpc`, 28 `vDomain`.
+
+## Pull requests
+
+Each one is reviewable alone. Nothing before 6 changes what an application can draw,
+so 1 to 4 need only a regression run on the console.
+
+| # | Content | Host tests | On the PS4 |
+|---|---|---|---|
+| 1 | Compiler: LS programs, HS input layout | Execute an LS wave and check every LDS DWORD; LLVM encodings; rejection | Regression only |
+| 2 | Compiler: HS control-point phase, with and without tokens; off-chip outputs | Execute LS and HS over several patches, 1, 3 and 32 points, relative `vicp` | Regression only |
+| 3 | Compiler: fork and join phases, instance counts, `vocp`, patch constants, factors of the three domains | FXC isoline, tri and quad shaders; arithmetic factors; factor ring compared with a CPU model | Regression only |
+| 4 | Compiler: DS as VS, linked to the PS | Execute LS, HS and DS in sequence and compare positions and attributes with a CPU model | Regression only |
+| 5 | Miniport: patches per group, LDS and ring sizes, general PM4 state; a boot probe with several patches and domains | Limits of the planner, PM4 words, probe code equal to compiler output | The probe line in the boot log; the system still starts |
+| 6 | P43D record for general tessellation draws in the miniport, behind the probe result | Record validation, address patching, truncated and conflicting records | Regression only |
+| 7 | UMD: direct draws with 1 to 32 control points and any input layout; remove the v12 path and the token readers | Draw-to-record tests, unsupported state sets an error | New `tess` group of `ps4d3d11test`: domains, partitioning, winding, wireframe, many patches |
+| 8 | Constant buffers, shader resources and samplers of HS and DS | Table contents per stage, slots above 16 | Displacement map in the DS, camera-dependent factors in the HS |
+| 9 | Indexed, instanced and indirect draws | Index and instance offsets, `IA_MULTI_VGT_PARAM` per case | The same cases, also `SV_PrimitiveID` with instancing |
+| 10 | DS as ES: tessellation with a GS and with stream output | Execute all stages; ring sizes | Cases with GS, stream output and both |
+| 11 | Report the hardware capability and compare with WARP | Policy masks | Unmodified SDK samples (SimpleBezier11, SubD11, DetailTessellation11, PNTriangles11), images compared with WARP |
+
+Split 3, 7 or 9 again when the diff is larger than about 500 lines without tests.
+Until 11, the driver does not report tessellation, and feature level 11_0 stays closed.
