@@ -255,6 +255,8 @@ void hdac_stream_diag_interrupt(PHDAC_STREAM stream, UINT8 sd_status) {
 
 		if (diag->completions && now - diag->lastCompletion > diag->maxInterval)
 			diag->maxInterval = now - diag->lastCompletion;
+		if (!diag->completions)
+			diag->firstCompletion = now;
 		diag->lastCompletion = now;
 		diag->completions++;
 	}
@@ -302,9 +304,17 @@ void hdac_stream_diag_dpc(PHDAC_STREAM stream) {
 }
 
 static void hdac_stream_diag_print(PHDAC_STREAM stream, const char* what, PHDAC_STREAM_DIAG diag) {
-	HdacDiagPrint("sd%u %s #%u run=%ums BCIS=%u FIFOE=%u DESE=%u maxgap=%uus nominal=%uus LPIB=0x%x LPIBA=0x%x\n",
+	UINT32 firstUs = 0, averageNs = 0;
+
+	/* The average leaves out the start delay, so it shows the real audio clock */
+	if (diag->completions)
+		firstUs = (UINT32)hdac_ticks_to_us(diag->firstCompletion - diag->startTime);
+	if (diag->completions > 1)
+		averageNs = (UINT32)(hdac_ticks_to_us(diag->lastCompletion - diag->firstCompletion) * 1000 / (diag->completions - 1));
+
+	HdacDiagPrint("sd%u %s #%u run=%ums BCIS=%u FIFOE=%u DESE=%u first=%uus avg=%uns maxgap=%uus nominal=%uus LPIB=0x%x LPIBA=0x%x\n",
 		stream->idx, what, diag->startCount, (UINT32)(hdac_ticks_to_us(diag->runTime) / 1000),
-		diag->completions, diag->fifoErrors, diag->descErrors, (UINT32)hdac_ticks_to_us(diag->maxInterval), diag->expectedUs, diag->lpib, diag->lpibAlias);
+		diag->completions, diag->fifoErrors, diag->descErrors, firstUs, averageNs, (UINT32)hdac_ticks_to_us(diag->maxInterval), diag->expectedUs, diag->lpib, diag->lpibAlias);
 }
 
 void

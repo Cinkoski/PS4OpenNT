@@ -54,6 +54,7 @@ typedef struct _HDAC_STREAM_DIAG {
     UINT32 expectedUs; //Nominal time between two completions
     LONGLONG startTime; //Performance counter value
     LONGLONG runTime; //Performance counter ticks when last sampled
+    LONGLONG firstCompletion; //Performance counter value
     LONGLONG lastCompletion; //Performance counter value
     LONGLONG maxInterval; //Performance counter ticks
     UINT32 lpib;
