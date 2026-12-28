@@ -92,9 +92,29 @@ or from the network must stay until the next restart.
 ## UART log
 
 The UART must show `PCI: debug prints go to the PS4 UART` without `KDGPUONLY=1`,
-and only GPU and display lines with it. Between the last stub line and `pci.sys`
-only `LiberNT HAL:` lines are expected. A forced bug check must still print its
-messages and the HAL's `BugCheck` line.
+and only GPU and display lines with it. No line is expected between the last stub
+line and `pci.sys`. A forced bug check must still print its messages and the
+`PCI: PS4: BugCheck` line.
+
+## Power-off and restart
+
+Run these without `KDGPUONLY=1`, in this order, with the UART recorded. Be ready
+to hold the power button: it is the only way out of a failure.
+
+1. Boot: the stub prints `ACPI: PS4: reset register at`, then `pci.sys` prints
+   `EMC mailbox registers at` and `the EMC answers, firmware`. Do not go on
+   without the last line.
+2. Shut down: `PCI: PS4: power-off through the EMC (ICC 4:1)`, then
+   `the EMC acknowledged`, and the console is off within seconds.
+3. Restart: the same with `reset`, and the console starts its own firmware.
+4. Warm restart: `the reset is left to the warm restart`, then the stub.
+5. Forced bug check with automatic restart enabled: the dump is complete, and the
+   console then resets. Nobody has confirmed yet that the EMC takes the byte-wide
+   doorbell write of the HAL, nor that it leaves the request alone until then.
+
+`the devices did not power down in 30 s` names a shutdown that hung on a device;
+the last `Sending the S5 set request to` lines show which ones were asked. Report
+it even though the console went off.
 
 ## Media deployment
 

@@ -1,11 +1,7 @@
 path	category	owner	proposed_destination	review_rationale	additions	deletions	hunks	ps4_added_lines	patch_lines
 hal/halx86/apic/tsc.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	115	0	2	20	5,119
-hal/halx86/generic/halinit.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	9	0	2	3	138,149
-hal/halx86/generic/reboot.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	552	2	4	174	165,175,717,729
-ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	753
-ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	769,783
-ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	796
-ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	40	2	6	0	808,822,830,844,853,878
-ntos/po/posystem.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	54	8	3	0	908,925,979
-ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	21	4	5	0	1015,1035,1044,1052,1061
-ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	102	20	5	0	1086,1094,1111,1142,1171
+ntos/include/internal/amd64/ke.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	5	0	1	0	138
+ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	8	1	2	0	154,168
+ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	181
+ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	40	2	6	0	193,207,215,229,238,263
+ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	21	4	5	0	293,313,322,330,339

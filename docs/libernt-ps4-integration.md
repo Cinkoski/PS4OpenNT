@@ -152,9 +152,29 @@ interrupts that never come.
 
 `pci.sys` also copies kernel debug prints to the southbridge UART
 (`drivers/platform/ps4pci/ps4uart.c`), on every southbridge and with no debugger
-enabled. The HAL patch still writes its own ICC and reset messages there. Deploy
-`pci.sys` and the HAL together: with an older HAL every line appears twice, with
-an older `pci.sys` none does.
+enabled. Deploy `pci.sys` and the HAL together: with an older HAL every line
+appears twice, with an older `pci.sys` none does.
+
+`pci.sys` powers the console off and resets it through its EMC
+(`drivers/platform/ps4pci/ps4emc.c`); HAL and NTOS have no code for it. It acts
+when its root bus gets the S5 request, which is after all PCI devices and after
+the volumes are written:
+
+- A device that never completes its S5 request would hold up the kernel forever.
+  30 seconds after the last-chance shutdown notification `pci.sys` sends the EMC
+  request anyway: a reset if a device request or a warm restart already named
+  one, otherwise a power-off.
+- A warm restart claims the reset beforehand (`sdk/include/ps4/ps4coldreset.h`)
+  and calls `pci.sys` for the cold reset if it fails. A hung device therefore
+  turns a warm restart into a cold reset.
+- After a crash `pci.sys` only leaves the reset request in the mailbox, because
+  the dump is written later. The stub names the doorbell of the mailbox as the
+  ACPI reset register, which the unmodified HAL writes when it restarts.
+
+Deploy the stub, `pci.sys` and the kernel with its HAL together. With an older
+`pci.sys` this HAL cannot power off or restart the console; an older kernel with
+this `pci.sys` performs a cold reset instead of a warm restart; an older stub
+only loses the restart after a crash.
 
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
