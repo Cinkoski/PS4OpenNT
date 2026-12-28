@@ -33,8 +33,7 @@ const char *const Prelude =
     /* Center of a pixel, and corner between pixels. */
     "float4 Center(float x, float y) { return float4((x + 0.5) / (W / 2) - 1, 1 - (y + 0.5) / (H / 2), 0.5, 1); }\n"
     "float4 Corner(float x, float y) { return float4(x / (W / 2) - 1, 1 - y / (H / 2), 0.5, 1); }\n"
-    "float4 Color(uint r, uint g, uint b, uint a) { return float4(r, g, b, a) / 255.0; }\n"
-    "#line 1\n";
+    "float4 Color(uint r, uint g, uint b, uint a) { return float4(r, g, b, a) / 255.0; }\n";
 const char *const VsId =
     "struct VO { uint id : ID; };\n"
     "VO main(uint id : ID) { VO o; o.id = id; return o; }\n";
