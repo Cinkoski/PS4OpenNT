@@ -189,9 +189,10 @@ typedef struct
     PPS4_GMC7_STATE Gmc;
     struct { PUCHAR CpuVa; ULONGLONG GpuMcAddr; } IbBo;
     struct { ULONGLONG GpuMcAddr; } ShaderBo;
-    PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo;
+    PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo, GsSoProbeBo;
     BOOLEAN AdvancedProbePending;
     BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed;
+    BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
     BOOLEAN MsaaDepthSrvProbePassed;
@@ -236,6 +237,11 @@ static NTSTATUS TestSubmitAdvancedRaster(ULONGLONG, ULONG, PULONGLONG);
 static NTSTATUS TestBuildGeometryGs(const PS4_WDDM_3D_CMD *, const PS4_WDDM_3D_ADDRS *,
                                    void *, ULONGLONG, ULONG, PULONGLONG, PULONG);
 static NTSTATUS TestSubmitGeometryGs(ULONGLONG, ULONG, PULONGLONG);
+static NTSTATUS TestBuildGsSo(const PS4_WDDM_3D_CMD *, const PS4_WDDM_3D_ADDRS *,
+                             void *, ULONGLONG, ULONG, PULONGLONG, PULONG);
+static NTSTATUS TestSubmitGsSo(PULONGLONG);
+/* The stream-output probe shares the submission path of the geometry GS probe. */
+static BOOLEAN GsSoProbe;
 static ULONG GeometryGsDwords; /* Nonzero while the geometry GS probe runs. */
 typedef struct
 {
@@ -693,10 +699,10 @@ static NTSTATUS Ps4Gfx3dBuildWddmCmdIb(PPS4_GFX3D_STATE state, const PS4_WDDM_3D
         CHECK(state == SrvProbe && d3d);
         return TestBuildAdvancedRaster(cmd, addrs, cpu, mc, bytes, ib, dwords);
     }
-    if (addrs->ProbeGeometryGs)
+    if (addrs->ProbeGeometryGs || GsSoProbe)
     {
         CHECK(state == SrvProbe && d3d);
-        return TestBuildGeometryGs(cmd, addrs, cpu, mc, bytes, ib, dwords);
+        return (GsSoProbe ? TestBuildGsSo : TestBuildGeometryGs)(cmd, addrs, cpu, mc, bytes, ib, dwords);
     }
     CHECK(state == SrvProbe && cpu == SrvProbe->IbBo.CpuVa && mc == SrvProbe->IbBo.GpuMcAddr &&
           bytes == PS4_GFX3D_IB_SLOT_BYTES && d3d && addrs->ProbeSeparateVsSrvs &&
@@ -727,7 +733,7 @@ static NTSTATUS Ps4Gfx7SubmitIb(HW_RING *ring, BOOLEAN compute, ULONGLONG ib, UL
     if (GeometryGsDwords)
     {
         CHECK(ring == SrvProbe->Gfx && !compute && !flags);
-        return TestSubmitGeometryGs(ib, dwords, fence);
+        return GsSoProbe ? TestSubmitGsSo(fence) : TestSubmitGeometryGs(ib, dwords, fence);
     }
     if (AdvancedZpass)
     {
@@ -5060,6 +5066,7 @@ static void Ps4Gmc7VramFree(PPS4_GMC7_STATE gmc, PS4_GPU_ALLOC *allocation)
 #include "ps4_gfx7_tess_tri_backing.h"
 #include "ps4_gfx7_advanced_probe_shaders.h"
 #include "ps4_gfx7_geometry_gs_probe.h"
+#include "ps4_gfx7_gs_so_probe.h"
 
 /* Tessellation raster fixtures */
 
@@ -5224,6 +5231,79 @@ static NTSTATUS TestSubmitGeometryGs(ULONGLONG ib, ULONG dwords, PULONGLONG fenc
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS TestBuildGsSo(const PS4_WDDM_3D_CMD *cmd, const PS4_WDDM_3D_ADDRS *addrs,
+                             void *cpu, ULONGLONG mc, ULONG bytes, PULONGLONG ib, PULONG dwords)
+{
+    const PS4_GS_SO_PROBE_CASE *test = &Ps4GsSoProbeCases[GeometryGsDraws];
+    const PS4_GPU_ALLOC *bo = &SrvProbe->GsSoProbeBo;
+    const PS4_3D_POINT_GS_DRAW *geometry = test->Buffers ? &cmd->GsSo.Geometry : &cmd->PointGs;
+    const ULONGLONG data = bo->GpuMcAddr + bo->Size - RTL_NUMBER_OF(Ps4GsSoProbeCases) * 16384 -
+                           PS4_GS_PROBE_TARGET_BYTES - 4096;
+    PS4_IB_BUILDER stream;
+    ULONG i;
+
+    CHECK(mc + bytes <= bo->GpuMcAddr + bo->Size && addrs->ProbeGeometryGs == !test->Vertex);
+    if (test->Vertex)
+        CHECK(!cmd->GsSo.GeometryPresent && !addrs->PointGsRing && !addrs->GsCode &&
+              !memcmp((PUCHAR)bo->CpuVa + (addrs->VsCode - bo->GpuMcAddr),
+                      Ps4GsSoProbeVsCode, sizeof(Ps4GsSoProbeVsCode)));
+    else
+        CHECK(addrs->PointGsRing == bo->GpuMcAddr && addrs->PointGsRing + geometry->RingBytes <= addrs->VsCode &&
+              !memcmp((PUCHAR)bo->CpuVa + (addrs->GsCopyVsCode - bo->GpuMcAddr),
+                      Ps4GsSoProbeShaders[test->RasterizedStream == 1 ? 2 : 1].Code,
+                      geometry->GsCopyVs.CodeSizeBytes));
+    CHECK((addrs->Rtv != 0) == (test->RasterizedStream != PS4_GS_SO_PROBE_NO_RASTER));
+    if (test->Buffers)
+        CHECK(Ps4WddmValidSoDraw(cmd) && cmd->GsSo.RasterizedStream == test->RasterizedStream);
+    else
+        CHECK(Ps4WddmValidPointGsDraw(cmd) && Ps4WddmDrawUsesGsStreams(cmd));
+    for (i = 0; i < 4; ++i)
+        CHECK(!((test->Buffers >> i) & 1) ||
+              (addrs->SoBuffers[i] == data + i * PS4_GS_SO_PROBE_REGION_DWORDS * 4 &&
+               addrs->SoCursors[i] == data + (PS4_GS_SO_PROBE_CURSORS + i) * 4));
+    memset(cpu, 0, bytes);
+    Ps4IbInit(&stream, (PULONG)((PUCHAR)cpu + PS4_WDDM_3D_SLOT_IB_OFF),
+              (bytes - PS4_WDDM_3D_SLOT_IB_OFF) / sizeof(ULONG));
+    if (test->Vertex)
+        Ps4IbWrite(&stream, 0);
+    else
+    {
+        CHECK(test->Buffers ? Ps4Gfx3dEmitGsSoDraw(&stream, cmd, addrs, 0, mc, cpu)
+                            : Ps4Gfx3dEmitPointGsDraw(&stream, cmd, addrs, 0, mc, cpu));
+        CHECK(ReadPm4Register(&stream, 0x76, 0x50) == (ULONG)mc &&
+              ReadPm4Register(&stream, 0x69, 0x29a) == 24 * 4 && ReadPm4Register(&stream, 0x69, 0x2da) == 2);
+    }
+    *ib = mc + PS4_WDDM_3D_SLOT_IB_OFF;
+    *dwords = GeometryGsDwords = stream.Pos;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS TestSubmitGsSo(PULONGLONG fence)
+{
+    const PS4_GS_SO_PROBE_CASE *test = &Ps4GsSoProbeCases[GeometryGsDraws];
+    const PS4_GPU_ALLOC *bo = &SrvProbe->GsSoProbeBo;
+    PUCHAR slots = (PUCHAR)bo->CpuVa + bo->Size - RTL_NUMBER_OF(Ps4GsSoProbeCases) * 16384;
+    ULONG *pixels = (ULONG *)(slots - PS4_GS_PROBE_TARGET_BYTES), *data = pixels - 1024, i;
+
+    CHECK(SrvProbe->AdvancedProbePending && !SrvProbe->GsSoProbePassed);
+    if (GeometryGsSubmitStatus != STATUS_SUCCESS)
+        return GeometryGsSubmitStatus;
+    for (i = 0; i < PS4_GS_PROBE_TARGET_BYTES / 4; ++i)
+        pixels[i] = Ps4GsSoProbePixel(test, i / 4 % 64, i / 256, i % 4);
+    for (i = 0; i < PS4_GS_SO_PROBE_CURSORS; ++i)
+    {
+        CHECK(test->Append || data[i] == PS4_GS_SO_PROBE_GUARD);
+        data[i] = Ps4GsSoProbeExpected(test, i / PS4_GS_SO_PROBE_REGION_DWORDS, i % PS4_GS_SO_PROBE_REGION_DWORDS);
+    }
+    for (i = 0; i < 4; ++i)
+        data[PS4_GS_SO_PROBE_CURSORS + i] = Ps4GsSoProbeCursor(test, i);
+    if (GeometryGsDraws == GeometryGsBadDraw)
+        data[GeometryGsBadDword] ^= 1; /* The target follows 1024 data DWORDs. */
+    ++GeometryGsDraws;
+    *fence = ++SrvProbeDraws;
+    return STATUS_SUCCESS;
+}
+
 static BOOLEAN GeometryGsPoolFails;
 static ULONG GeometryGsPoolUses;
 #undef ExFreePoolWithTag
@@ -5348,6 +5428,57 @@ static void TestGeometryGsProbe(void)
     free(state.GeometryGsProbeBo.CpuVa); /* End the host model's device lifetime. */
     SrvProbe = NULL;
     Gfx.Config.NumShaderEngines = 0;
+}
+
+static NTSTATUS RunGsSoProbe(PPS4_GFX3D_STATE state, ULONG badDraw, ULONG badDword, ULONG timeOutAt)
+{
+    NTSTATUS status;
+
+    GsSoProbe = TRUE;
+    GeometryGsDwords = 1;
+    GeometryGsDraws = SrvProbeDraws = 0;
+    GeometryGsBadDraw = badDraw;
+    GeometryGsBadDword = badDword;
+    SrvProbeTimeOutAt = timeOutAt;
+    status = Ps4Gfx3dProbeGeometryStreamOutput(state);
+    GeometryGsDwords = SrvProbeTimeOutAt = 0;
+    GsSoProbe = FALSE;
+    CHECK(!GeometryGsPoolUses);
+    return status;
+}
+
+static void TestGsSoProbe(void)
+{
+    /* A stored component, a gap, a cursor and a pixel. */
+    static const ULONG bad[][2] = {
+        {0, 3}, {1, 2}, {2, PS4_GS_SO_PROBE_CURSORS + 3}, {3, 1024 + 64 * 4}, {1, 1024}
+    };
+    PS4_GMC7_STATE gmc = {.Address = 0x1200000000ull, .PciDeviceId = 0x9923};
+    PS4_GFX3D_STATE state = {.Gfx = &Gfx, .Gmc = &gmc, .Initialized = TRUE, .GeometryGsProbePassed = TRUE,
+                             .CompiledVsSoProbePassed = TRUE};
+    ULONG i;
+
+    SrvProbe = &state;
+    CHECK(RunGsSoProbe(&state, ~0u, 0, 0) == STATUS_NOT_SUPPORTED && !gmc.Allocations);
+    state.MultiSlotSoProbePassed = TRUE;
+    GeometryGsSubmitStatus = STATUS_INSUFFICIENT_RESOURCES;
+    CHECK(RunGsSoProbe(&state, ~0u, 0, 0) == STATUS_INSUFFICIENT_RESOURCES &&
+          !state.AdvancedProbePending && !state.GsSoProbeBo.Size && gmc.Frees == 1);
+    GeometryGsSubmitStatus = STATUS_SUCCESS;
+    for (i = 0; i < RTL_NUMBER_OF(bad); ++i)
+    {
+        state.GsSoProbePassed = TRUE; /* A failed run must clear a stale result. */
+        CHECK(RunGsSoProbe(&state, bad[i][0], bad[i][1], 0) == STATUS_DATA_ERROR &&
+              GeometryGsDraws == bad[i][0] + 1 && !state.GsSoProbePassed && state.GsSoProbeBo.Size);
+        Ps4Gmc7VramFree(&gmc, &state.GsSoProbeBo);
+    }
+    CHECK(RunGsSoProbe(&state, ~0u, 0, 0) == STATUS_SUCCESS && state.GsSoProbePassed &&
+          GeometryGsDraws == RTL_NUMBER_OF(Ps4GsSoProbeCases) && !state.AdvancedProbePending);
+    Ps4Gmc7VramFree(&gmc, &state.GsSoProbeBo);
+    CHECK(RunGsSoProbe(&state, ~0u, 0, 2) == STATUS_IO_TIMEOUT && !state.GsSoProbePassed &&
+          state.AdvancedProbePending && state.GsSoProbeBo.Size);
+    free(state.GsSoProbeBo.CpuVa); /* End the host model's device lifetime. */
+    SrvProbe = NULL;
 }
 
 static void TestGeometryGsQualificationGate(void)
@@ -7033,6 +7164,7 @@ int main(void)
     TestTessTriBacking();
     TestAdvancedProbes();
     TestGeometryGsProbe();
+    TestGsSoProbe();
     TestDispatchPipelineStats();
     TestCustomBorderSampler();
     TestNativeMip2dSrv();
