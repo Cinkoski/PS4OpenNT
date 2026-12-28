@@ -119,6 +119,51 @@ not power down in 30 s` (90 s for a warm restart) that a driver did not even
 return. Report either, with the devices that have no `done` line, even though the
 console went off or restarted.
 
+## Direct3D 11 tests
+
+`ps4d3d11test` checks the feature level 10 geometry shader, stream output and
+shader resource paths of the display driver. It draws offscreen, compares every
+pixel or buffer DWORD with values computed on the CPU, and prints one `PASS`,
+`FAIL` or `SKIP` line per case. Every image has the 64-bit build in
+`C:\Windows\System32` and the 32-bit one in `C:\Windows\SysWOW64`. The `Boot image`
+workflow also uploads both as `ps4d3d11test-<commit>`.
+
+The driver keeps these paths closed until a GPU probe passes at boot, and only
+runs the probes on request. In a command prompt with administrator rights:
+
+```bat
+ps4d3d11test -gates on
+shutdown /r /t 0
+```
+
+After the restart, run both builds. Each prints first which paths the driver
+opened:
+
+```bat
+ps4d3d11test
+C:\Windows\SysWOW64\ps4d3d11test.exe
+```
+
+They append to `C:\PS4-Tests\ps4d3d11test-x64.log` and `ps4d3d11test-x86.log`.
+Both logs, complete, are the test result.
+
+- The request covers one boot: the next logon removes it. The exe must stay where
+  it was when `-gates on` ran. `ps4d3d11test -gates off` cancels it earlier. A
+  probe that hangs the GPU can leave that boot without a working display driver.
+  A user who cannot log on then has to delete the values offline, so have a second
+  boot medium ready.
+- `SKIP` with a closed path means that its probe did not run or did not pass. The
+  probes need a PS4 Slim, except the one for more than 16 shader resources.
+- After a hang, the last `RUN` line of the log names the case. Continue without it:
+  `ps4d3d11test -skip NAME`.
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so` or `srv` one group, `-list`
+  shows all. `-warp` runs on the software rasterizer of Windows, where all cases
+  but `dynamic_linkage` should pass; that has not been tried.
+- `gs_no_input` is known to fail: the driver refuses a geometry shader that reads
+  no vertex data.
+- The exit code is 0 without failures, 1 with failures, 2 if the tests could not
+  start and 3 after a hang.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
