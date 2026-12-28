@@ -5199,17 +5199,20 @@ USBH_HasUasStreamsSetting(IN PUSB_CONFIGURATION_DESCRIPTOR ConfigDescriptor,
     return FALSE;
 }
 
-/* Services\usbhub\Parameters\DisableUas = 1 keeps UAS disks on bulk-only. */
+/*
+ * UAS is opt-in: a hot plug during UAS traffic stops event delivery on the PS4
+ * xHCI. Services\usbhub\Parameters\EnableUas = 1 turns it on.
+ */
 static
 BOOLEAN
-USBH_IsUasDisabled(VOID)
+USBH_IsUasEnabled(VOID)
 {
     RTL_QUERY_REGISTRY_TABLE QueryTable[2];
     ULONG Value = 0;
 
     RtlZeroMemory(QueryTable, sizeof(QueryTable));
     QueryTable[0].QueryRoutine = USBH_GetConfigValue;
-    QueryTable[0].Name = L"DisableUas";
+    QueryTable[0].Name = L"EnableUas";
     QueryTable[0].EntryContext = &Value;
     QueryTable[0].DefaultType = REG_DWORD;
     QueryTable[0].DefaultData = &Value;
@@ -5338,7 +5341,7 @@ USBH_ProcessDeviceInformation(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension)
             Pid->bInterfaceClass == USB_DEVICE_CLASS_STORAGE &&
             Pid->bInterfaceSubClass == USBHUB_MASS_STORAGE_SCSI_SUBCLASS &&
             USBH_HasUasStreamsSetting(ConfigDescriptor, Pid) &&
-            !USBH_IsUasDisabled())
+            USBH_IsUasEnabled())
         {
             PortExtension->InterfaceDescriptor.bInterfaceProtocol = USBHUB_MASS_STORAGE_UAS_PROTOCOL;
         }
