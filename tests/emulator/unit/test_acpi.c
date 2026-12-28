@@ -3,7 +3,8 @@
 /*
  * test_acpi.c - acpi_hide_s5() (probe.c): the PS4 \_S5 rename in the DSDT
  * and SSDTs, only NameOp definitions, with valid checksums afterwards, and
- * acpi_mark_no_rtc(): the missing CMOS RTC in the FADT.
+ * acpi_mark_no_rtc(): the missing CMOS RTC in the FADT, and
+ * acpi_set_reset_register(): the EMC doorbell as its reset register.
  */
 #include "shim.h"
 #include "acpi.h"
@@ -61,6 +62,42 @@ static void test_table_bounds(void)
     table(f, "FACP", 97); /* valid header, but table ends beyond the mapped range */
     CHECK(acpi_find(map, acpi_root(map, r), "FACP") == NULL);
     CHECK(acpi_sdt(map, ~0UL - 15, "FACP") == NULL);
+}
+
+static void test_reset_register(void)
+{
+    static const UINT8 reg[13] = { 0, 8, 0, 1, 0x04, 0x80, 0x90, 0xC8, 0x01, 0, 0, 0, 1 };
+    static UINT8 before[sizeof(fadt)], acpi1[128];
+    UINT64 a;
+
+    fadt[112] = 0xA5;                   /* flags next to the bit are kept */
+    fadt[113] = 0x80;
+    seal(fadt, sizeof(fadt));
+    memcpy(before, fadt, sizeof(fadt));
+    CHECK_EQ(acpi_set_reset_register(rsdp, 0x1C8908004, 1), 1);
+    CHECK_EQ(fadt[112], 0xA5);
+    CHECK_EQ(fadt[113], 0x84);
+    CHECK(!memcmp(fadt + 116, reg, sizeof(reg)));
+    CHECK_EQ(acpi_sum(fadt, sizeof(fadt)), 0);
+    before[113] = fadt[113];
+    before[9] = fadt[9];
+    memcpy(before + 116, reg, sizeof(reg));
+    CHECK(!memcmp(before, fadt, sizeof(fadt)));     /* nothing else changed */
+    CHECK_EQ(acpi_set_reset_register(rsdp, 0x1C8908004, 1), 1);    /* warm restart */
+    CHECK(!memcmp(before, fadt, sizeof(fadt)));
+
+    /* A table that ends before the reset value */
+    table(acpi1, "FACP", sizeof(acpi1));
+    seal(acpi1, sizeof(acpi1));
+    memcpy(before, acpi1, sizeof(acpi1));
+    a = (UINTN)acpi1;
+    memcpy(xsdt + 36, &a, 8);
+    seal(xsdt, sizeof(xsdt));
+    CHECK_EQ(acpi_set_reset_register(rsdp, 0x1C8908004, 1), 0);
+    CHECK(!memcmp(before, acpi1, sizeof(acpi1)));
+    a = (UINTN)fadt;
+    memcpy(xsdt + 36, &a, 8);
+    seal(xsdt, sizeof(xsdt));
 }
 
 static void test_no_rtc(void)
@@ -148,6 +185,7 @@ int main(void)
     memcpy(dsdt + 40, s5, sizeof(s5));  /* broken checksum: do not modify it */
     CHECK_EQ(acpi_hide_s5(rsdp), 0);
     CHECK(!memcmp(dsdt + 41, "_S5_", 4));
+    test_reset_register();
     test_no_rtc();
     test_table_bounds();
     return unit_report();

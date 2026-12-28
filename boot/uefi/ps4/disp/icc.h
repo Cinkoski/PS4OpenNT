@@ -12,6 +12,7 @@
 #define ICC_HDR_SIZE     12
 #define BUF_FULL         0x7f0
 #define BUF_EMPTY        0x7f4
+#define ICC_REG_DOORBELL 0x804
 
 struct icc_state {
     u64 regs, spm;      /* physical */

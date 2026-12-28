@@ -407,10 +407,18 @@ static void publish_firmware_tables(void)
         if (root.stride == 4 || acpi_root_at(map, acpi_rd32(rsdp + 16), 4).table)
             efi_install_config_table((EFI_GUID *)&acpi10, (void *)rsdp);
         if (g_ps4_sb) {
+            UINT64 doorbell = ps4_emc_doorbell();
             int n = acpi_hide_s5(rsdp);
             /* ACPI S5 on the PS4 writes a dead PM1 block and waits forever:
-             * without \_S5 the OS leaves the power-off to the HAL (EMC). */
-            BOOT_INFO("ACPI: PS4: %s\n", n ? "\\_S5 renamed, power-off left to the HAL (EMC)" : "no \\_S5");
+             * without \_S5 the OS leaves the power-off to pci.sys (EMC). */
+            BOOT_INFO("ACPI: PS4: %s\n", n ? "\\_S5 renamed, power-off left to pci.sys (EMC)" : "no \\_S5");
+            /* pci.sys resets the console itself, except after a crash: there it
+             * only leaves the request in the mailbox, as the dump is yet to be
+             * written, and the HAL rings the doorbell. */
+            if (doorbell && acpi_set_reset_register(rsdp, doorbell, 1))
+                BOOT_INFO("ACPI: PS4: reset register at 0x%lx (EMC doorbell)\n", doorbell);
+            else
+                kputs("ACPI: WARNING: no reset register, no restart after a crash\n");
             if (!cmos_rtc_absent())
                 BOOT_INFO("ACPI: PS4: CMOS RTC answers, FADT left unchanged\n");
             else if (acpi_mark_no_rtc(rsdp))

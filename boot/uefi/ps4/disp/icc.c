@@ -19,7 +19,6 @@
 #define ICC_REPLY        0x4000
 #define ICC_EVENT        0x8000
 #define ICC_MIN_SIZE     0x20
-#define ICC_REG_DOORBELL 0x804
 #define ICC_REG_STATUS   0x814
 #define ICC_SEND         0x01
 #define ICC_ACK          0x02

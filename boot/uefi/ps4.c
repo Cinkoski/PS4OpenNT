@@ -785,6 +785,15 @@ void ps4_emc_reset(UINT32 type)
     kputs("PS4: still running after the EMC request\n");
 }
 
+/* Physical address of the register that makes the EMC take a request, 0 = no
+ * mailbox. Any value with bit 0 set does. */
+UINT64 ps4_emc_doorbell(void)
+{
+    if (!g_ps4_sb || (!icc.found && !icc_init(g_map_limit, g_uc_alias)))
+        return 0;
+    return icc.regs + ICC_REG_DOORBELL;
+}
+
 /* A warm restart that cannot go on: reset the console before memory is reused.
  * It may stop before ps4_gop_probe(), or run with nogop, so the mailbox may
  * still have to be opened. Our page tables must be active. Returns on failure. */
