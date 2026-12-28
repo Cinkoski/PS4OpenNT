@@ -8355,9 +8355,7 @@ SoftGpuPlatformRender(
                  PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO) &&
                 !Context->Hw.Gfx3d.MultiSlotSoProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
-                (Cmd->GsSo.GeometryPresent || Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL) &&
-                !Context->Hw.Gfx3d.GsSoProbePassed)
+            if (Ps4WddmSoNeedsGsProbe(Cmd) && !Context->Hw.Gfx3d.GsSoProbePassed)
                 return STATUS_NOT_SUPPORTED;
             if (!Ps4WddmValidSoDrawShape(Cmd, FALSE))
                 return STATUS_INVALID_PARAMETER;
