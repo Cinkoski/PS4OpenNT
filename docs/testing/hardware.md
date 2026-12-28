@@ -79,6 +79,13 @@ runs LiberNT with wrong delays and clocks; do not use that boot as evidence.
 Report the `hpet:` lines of an Aeolia or Belize console: a published table there
 allows the EMC timer code to leave the HAL patch.
 
+## Clock without an RTC
+
+The stub must print `ACPI: PS4: FADT marked: no CMOS RTC`, on a cold and on a
+warm entry. LiberNT must then boot at normal speed and show a date of 2026-01-01
+or later; a date in 1601 means that `pci.sys` did not set it. A date set by hand
+or from the network must stay until the next restart.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
