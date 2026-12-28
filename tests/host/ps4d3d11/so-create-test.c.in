@@ -74,6 +74,11 @@ static void Ps4InitShaderBytecode(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER *Shade
     (void)Dev; (void)Shader; (void)Stage; (void)Code; (void)Signatures; (void)Signatures11_1;
     CHECK(!"shader code");
 }
+static BOOL Ps4SrvSlotsSupported(const PS4_D3D11_DEVICE *Dev, const PS4_GCN_PROGRAM *Prog)
+{
+    (void)Dev; (void)Prog;
+    return TRUE;
+}
 static HRESULT Ps4InstallShaderProgram(PS4_D3D11_DEVICE *Dev, const PS4_GCN_PROGRAM *Prog, const void *Elements,
                                        UINT Count, UINT64 LayoutHash, UINT64 Options, BOOL SeparateSrvs,
                                        const void *Lanes, PS4_D3D11_SHADER_VARIANT *Variant)
