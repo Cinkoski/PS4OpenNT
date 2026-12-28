@@ -1275,9 +1275,7 @@ Ps4WddmTranslate3dAddrs(
                ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS ||
                  PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO) &&
                 !Wddm->Gfx3d->MultiSlotSoProbePassed) ||
-               (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
-                (Cmd->GsSo.GeometryPresent || Cmd->GsSo.RasterizedStream != MAXULONG) &&
-                !Wddm->Gfx3d->GsSoProbePassed) ||
+               (Ps4WddmSoNeedsGsProbe(Cmd) && !Wddm->Gfx3d->GsSoProbePassed) ||
                !Ps4WddmTranslateSo(Wddm, Cmd, OutAddrs)))
         return FALSE;
     if (DrawAuto &&
