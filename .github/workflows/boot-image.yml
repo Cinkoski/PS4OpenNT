@@ -230,6 +230,17 @@ jobs:
           # Much of the image is free space, which any level removes.
           compression-level: 3
 
+      # The image has these too; the artifact serves an older image. See
+      # docs/testing/hardware.md.
+      - name: Upload the D3D11 hardware tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ps4d3d11test-${{ github.sha }}
+          overwrite: true
+          path: out/libernt-*/components/ps4d3d11test-*/ps4d3d11test.exe
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload the build logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
