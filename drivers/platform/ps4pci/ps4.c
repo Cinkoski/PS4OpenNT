@@ -36,6 +36,8 @@
 #define PS4_SB_DEVICE        0x14
 #define PS4_SB_GLUE_FUNCTION 4
 #define PS4_SB_GLUE_ID       0x90DB104DUL
+#define PS4_AEOLIA_GLUE_ID   0x90A1104DUL
+#define PS4_BELIZE_GLUE_ID   0x90CC104DUL
 #define PS4_SB_XHCI_FUNCTION 7
 #define PS4_SB_XHCI_ID       0x90DE104DUL
 #define PS4_XHCI1_DEVICE     0x15
@@ -67,17 +69,6 @@ PciPs4RawId(
     return Id;
 }
 
-#ifdef PCI_PS4_TEST_QEMU_XHCI
-BOOLEAN
-PciPs4ScanFunctions(
-    _In_ ULONG BusNumber,
-    _In_ ULONG SlotNumber)
-{
-    UNREFERENCED_PARAMETER(BusNumber);
-    UNREFERENCED_PARAMETER(SlotNumber);
-    return FALSE;
-}
-#else
 static ULONG
 PciPs4Slot(
     _In_ ULONG Device,
@@ -91,6 +82,26 @@ PciPs4Slot(
     return Slot.u.AsULONG;
 }
 
+/* For what all consoles share; the config space view is for Baikal alone */
+ULONG
+PciPs4SouthbridgeId(VOID)
+{
+    ULONG Id = PciPs4RawId(0, PciPs4Slot(PS4_SB_DEVICE, PS4_SB_GLUE_FUNCTION));
+
+    return (Id == PS4_SB_GLUE_ID || Id == PS4_AEOLIA_GLUE_ID || Id == PS4_BELIZE_GLUE_ID) ? Id : 0;
+}
+
+#ifdef PCI_PS4_TEST_QEMU_XHCI
+BOOLEAN
+PciPs4ScanFunctions(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber)
+{
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(SlotNumber);
+    return FALSE;
+}
+#else
 static BOOLEAN
 PciPs4IsPs4(VOID)
 {

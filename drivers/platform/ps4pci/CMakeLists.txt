@@ -11,6 +11,7 @@ list(APPEND SOURCE
     pciids.c
     pdo.c
     ps4.c
+    ps4clock.c
     pci.h)
 
 

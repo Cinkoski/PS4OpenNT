@@ -1414,6 +1414,8 @@ DriverEntry(
         }
     }
 
+    PciPs4SetStartDate();
+
     /* Initialize the ACPI interface mutex for lazy initialization synchronization */
     ExInitializeFastMutex(&AcpiInterfaceMutex);
 
