@@ -5811,7 +5811,8 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
         return;
     }
     Shader->SoEntryCount = pCreateGS->NumEntries;
-    memcpy(Shader->SoStrideBytes, Decl.StrideBytes, sizeof(Shader->SoStrideBytes));
+    for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
+        Shader->SoStrideBytes[i] = Decl.StrideBytes[i];
     memcpy(Shader->SoEntries, Entries, Shader->SoEntryCount * sizeof(*Entries));
     Shader->SoRasterizedStream = pCreateGS->RasterizedStream;
 }

@@ -27,7 +27,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4GsSetConstantBuffers Ps4GsSetShaderResources Ps4GsSetSamplers
               Ps4HsSetConstantBuffers Ps4HsSetShaderResources Ps4HsSetSamplers
               Ps4DsSetConstantBuffers Ps4DsSetShaderResources Ps4DsSetSamplers
-              Ps4CreateGeometryShaderWithStreamOutput10
+              Ps4CreateGeometryShaderWithStreamOutputCommon Ps4CreateGeometryShaderWithStreamOutput10
               Ps4GsSetShader Ps4HsSetShader Ps4DsSetShader)
     string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
@@ -114,6 +114,17 @@ add_executable(ps4d3d11_stage_bindings_test "${CMAKE_CURRENT_BINARY_DIR}/stage-b
 target_include_directories(ps4d3d11_stage_bindings_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_stage_bindings_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.stage_bindings COMMAND ps4d3d11_stage_bindings_test)
+
+string(REGEX MATCH "typedef struct _PS4_D3D11_SHADER_VARIANT[^}]*} PS4_D3D11_SHADER_VARIANT;" variant_type "${umd_types}")
+string(REGEX MATCH "typedef struct _PS4_D3D11_SHADER\n[^}]*} PS4_D3D11_SHADER;" shader_type "${umd_types}")
+if(NOT variant_type OR NOT shader_type)
+    message(FATAL_ERROR "Could not find the shader types in ${umd_header}")
+endif()
+configure_file(so-create-test.c.in so-create-test.c @ONLY)
+add_executable(ps4d3d11_so_create_test "${CMAKE_CURRENT_BINARY_DIR}/so-create-test.c" "${gcn_dir}/dxbc_gcn.c")
+target_include_directories(ps4d3d11_so_create_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+target_compile_features(ps4d3d11_so_create_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.so_create COMMAND ps4d3d11_so_create_test)
 
 add_executable(ps4d3d11_fl11_policy_test fl11-policy-test.c)
 target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
