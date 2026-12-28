@@ -267,6 +267,44 @@ static VOID TestGeometryGs(VOID)
     Report("geometry GS probe");
 }
 
+static VOID ShadeGeometrySo(ULONG Submit)
+{
+    const PS4_GS_SO_PROBE_CASE *Case = &Ps4GsSoProbeCases[Submit];
+    PS4_GS_SO_PROBE_LAYOUT Layout;
+    PS4_3D_SO_STATS_RESULT *Result;
+    PULONG Data, Pixels;
+    ULONGLONG Written, Needed;
+    ULONG i, k;
+
+    CHECK(Submit < RTL_NUMBER_OF(Ps4GsSoProbeCases) && Ps4GsSoProbeLayout(&Layout));
+    Data = (PULONG)((PUCHAR)Gfx3d.GsSoProbeBo.CpuVa + Layout.Data);
+    Pixels = (PULONG)((PUCHAR)Gfx3d.GsSoProbeBo.CpuVa + Layout.Target);
+    Result = (PS4_3D_SO_STATS_RESULT *)(Data + PS4_GS_SO_PROBE_STATS);
+    for (i = 0; i < 4; ++i)
+    {
+        Data[PS4_GS_SO_PROBE_CURSORS + i] = Ps4GsSoProbeCursor(Case, i);
+        for (k = 0; k < PS4_GS_SO_PROBE_REGION_DWORDS; ++k)
+            Data[i * PS4_GS_SO_PROBE_REGION_DWORDS + k] = Ps4GsSoProbeExpected(Case, i, k);
+        if (!Ps4GsSoProbeStatistics(Submit, i, &Written, &Needed))
+            continue;
+        Result->Counters[0][i][0] = Result->Counters[0][i][1] = PS4_3D_SO_STATS_VALID;
+        Result->Counters[1][i][0] = PS4_3D_SO_STATS_VALID | Needed;
+        Result->Counters[1][i][1] = PS4_3D_SO_STATS_VALID | Written;
+    }
+    for (i = 0; i < PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG); ++i)
+        Pixels[i] = Ps4GsSoProbePixel(Case, i / 4 % PS4_GS_PROBE_WIDTH, i / 4 / PS4_GS_PROBE_WIDTH, i % 4);
+}
+
+static VOID TestGeometrySo(VOID)
+{
+    Gfx3d.CompiledVsSoProbePassed = Gfx3d.MultiSlotSoProbePassed = TRUE;
+    Shade = ShadeGeometrySo;
+    CHECK(Ps4Gfx3dProbeGeometryStreamOutput(&Gfx3d, TRUE) == STATUS_SUCCESS);
+    Shade = NULL;
+    CHECK(Submits == RTL_NUMBER_OF(Ps4GsSoProbeCases) && Gfx3d.GsSoProbePassed && Gfx3d.SoStatsProbePassed);
+    Report("geometry stream-output probe");
+}
+
 /* A geometry draw with nearly every optional state in the slot of a WDDM draw. */
 static VOID TestLargestGeometryDraw(VOID)
 {
@@ -364,6 +402,7 @@ int main(void)
 
     TestAdvancedRaster();
     TestGeometryGs();
+    TestGeometrySo();
     TestLargestGeometryDraw();
     return 0;
 }
