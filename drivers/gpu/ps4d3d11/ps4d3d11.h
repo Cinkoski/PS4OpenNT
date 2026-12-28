@@ -406,6 +406,8 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 PredicateBatch;
     BOOL PredicateReady;
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
+    UINT64 SoWritten;
+    UINT64 SoNeeded;
 } PS4_D3D11_QUERY;
 
 typedef struct _PS4_D3D11_QUERY_PAGE
@@ -417,6 +419,7 @@ typedef struct _PS4_D3D11_QUERY_PAGE
     UINT64 PredicateReadBatch;
     UINT Count;
     UINT NoPixelShaderSamples;
+    UCHAR SoStreams[PS4_D3D11_PAGE_SIZE / sizeof(PS4_3D_SO_STATS_RESULT)]; /* Streams in each sample. */
     HRESULT Error;
 } PS4_D3D11_QUERY_PAGE;
 
@@ -594,9 +597,10 @@ typedef struct _PS4_D3D11_DEVICE
     D3DKMT_HANDLE PredicateUpload;
     UINT PredicateUploadBytes;
     UINT64 PredicateUploadBatch;
-    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps;
+    PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;
+    BOOL HasSoStats;
     BOOL HasPrivateVsSrvs;
     BOOL HasExperimentalSrvExt;
     BOOL HasExperimentalPsUavs;
