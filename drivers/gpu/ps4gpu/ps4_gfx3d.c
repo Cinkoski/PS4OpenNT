@@ -8671,7 +8671,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                  PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
                 return STATUS_INVALID_PARAMETER;
             if (GsSo &&
-                (!Ps4WddmValidSoDraw(Cmd) || !D3dDraw || Indirect || Predicated ||
+                (!Ps4WddmValidSoDraw(Cmd) || !D3dDraw || Predicated ||
                  ProbeVsSoPass || ProbeDrawAuto || DrawAuto || CountSamples ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
                  Addrs->PointGsRing == 0ULL))
@@ -10690,7 +10690,7 @@ Ps4GsSoProbeLayout(PS4_GS_SO_PROBE_LAYOUT *Layout)
     if (!Ps4WddmGeometryGsRingSizes(1UL, PS4_GS_PROBE_ES_ITEM_DWORDS, PS4_GS_SO_PROBE_VERTEX_DWORDS,
                                     PS4_GS_SO_PROBE_MAX_VERTICES, &EsBytes, &GsBytes, &Layout->RingBytes))
         return FALSE;
-    C_ASSERT(PS4_GS_SO_PROBE_DWORDS * sizeof(ULONG) <= 4096UL);
+    C_ASSERT((PS4_GS_SO_PROBE_ARGS + 4UL) * sizeof(ULONG) <= 4096UL);
     C_ASSERT(sizeof(Ps4GsSoProbeGsCode) <= PS4_GS_PROBE_CODE_BYTES &&
              sizeof(Ps4GsSoProbeCopyVs0Code) <= PS4_GS_PROBE_CODE_BYTES &&
              sizeof(Ps4GsSoProbeCopyVs1Code) <= PS4_GS_PROBE_CODE_BYTES &&
@@ -10800,6 +10800,14 @@ Ps4GsSoProbeRecord(const PS4_GS_SO_PROBE_CASE *Case, const PS4_GS_SO_PROBE_LAYOU
         Target->Enabled = 1UL;
         Cmd->GsSo.Streams[i] = Ps4GsSoProbeStream[i];
     }
+    if (Case->Indirect)
+    {
+        /* The counts come from the argument buffer only. */
+        Cmd->VertexOrIndexCount = Cmd->InstanceCount = 0UL;
+        Cmd->DrawFlags = PS4_3D_DRAW_INDIRECT;
+        Cmd->IndirectBufferByteSize = 4UL * sizeof(ULONG);
+        Cmd->IndirectBufferAddress = Addrs->Indirect = DataMc + PS4_GS_SO_PROBE_ARGS * sizeof(ULONG);
+    }
     return Ps4WddmValidSoDraw(Cmd);
 }
 
@@ -10868,6 +10876,9 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
             Pixels[k] = PS4_GS_PROBE_GUARD;
         for (k = 0; !Case->Append && k < PS4_GS_SO_PROBE_DWORDS; ++k)
             Data[k] = PS4_GS_SO_PROBE_GUARD;
+        Data[PS4_GS_SO_PROBE_ARGS] = PS4_GS_SO_PROBE_POINTS;
+        Data[PS4_GS_SO_PROBE_ARGS + 1UL] = 1UL;
+        Data[PS4_GS_SO_PROBE_ARGS + 2UL] = Data[PS4_GS_SO_PROBE_ARGS + 3UL] = 0UL;
         if (!Ps4GsSoProbeRecord(Case, &Layout, Mc, Work))
         {
             Status = STATUS_INVALID_PARAMETER;
