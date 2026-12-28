@@ -12830,15 +12830,6 @@ XHCI_SubmitControlTransfer(
         Control = (XHCI_TRB_TYPE_SETUP_STAGE << XHCI_TRB_TYPE_SHIFT) |
                   XHCI_TRB_IDT | (SetupCycleBit ^ XHCI_TRB_CYCLE);
 
-        /*
-         * Baikal consumes separate Setup/Data/Status TDs only through the
-         * Data stage for control-IN descriptors.  Keep its control transfer
-         * continuous so the controller advances to the status stage.
-         */
-        if ((Extension->Quirks & XHCI_QUIRK_BAIKAL) &&
-            Endpoint->EndpointProperties.DeviceSpeed < UsbSuperSpeed)
-            Control |= XHCI_TRB_CHAIN_BIT;
-
         if (!HasDataStage)
             Control |= XHCI_TRB_TRT_NO_DATA;
         else if (DataIn)
@@ -12926,11 +12917,9 @@ XHCI_SubmitControlTransfer(
                  */
                 if ((Remaining - Chunk) == 0)
                 {
-                    /* Keep Baikal's Status Stage in the same control TD. */
-                    Control |= XHCI_TRB_IOC;
-                    if ((Extension->Quirks & XHCI_QUIRK_BAIKAL) &&
-                        Endpoint->EndpointProperties.DeviceSpeed < UsbSuperSpeed)
-                        Control |= XHCI_TRB_CHAIN_BIT;
+                    /* Baikal gets the layout its boot loader driver uses: one event, for the Status Stage. */
+                    if (!(Extension->Quirks & XHCI_QUIRK_BAIKAL))
+                        Control |= XHCI_TRB_IOC;
                 }
                 else
                 {
@@ -13015,11 +13004,9 @@ XHCI_SubmitControlTransfer(
                      */
                     if ((Remaining - Chunk) == 0)
                     {
-                        /* Keep Baikal's Status Stage in the same control TD. */
-                        Control |= XHCI_TRB_IOC;
-                        if ((Extension->Quirks & XHCI_QUIRK_BAIKAL) &&
-                            Endpoint->EndpointProperties.DeviceSpeed < UsbSuperSpeed)
-                            Control |= XHCI_TRB_CHAIN_BIT;
+                        /* Baikal gets the layout its boot loader driver uses: one event, for the Status Stage. */
+                        if (!(Extension->Quirks & XHCI_QUIRK_BAIKAL))
+                            Control |= XHCI_TRB_IOC;
                     }
                     else
                     {
