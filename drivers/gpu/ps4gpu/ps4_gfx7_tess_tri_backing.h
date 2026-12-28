@@ -15,7 +15,7 @@ typedef struct _PS4_GFX7_TESS_TRI_BACKING
     BOOLEAN GpuReferenced;
 } PS4_GFX7_TESS_TRI_BACKING;
 
-#define PS4_TESS_TRI_IB_BYTES 8192UL
+#define PS4_TESS_TRI_IB_BYTES 16384UL
 
 /* CIK geometry from ac_get_hs_info / si_emit_spi_ge_ring_state in Mesa 24.3. */
 static __inline NTSTATUS
