@@ -21,6 +21,7 @@
 
 /* Pool tag: 'SDBu' */
 #define TAG_SDBUS 'uBDS'
+#define SDIO_MAX_FUNCTIONS 7
 
 /**
  * @brief Device state enumeration for FDO and PDO lifecycle tracking.
@@ -174,6 +175,9 @@ typedef struct _FDO_EXTENSION {
     /* Remove lock */
     IO_REMOVE_LOCK RemoveLock;
 
+    /* Function block lengths for CMD53, 0 = unknown; guarded by CommandMutex */
+    USHORT SdioBlockLength[SDIO_MAX_FUNCTIONS + 1];
+
     IO_CSQ RequestCsq;
     LIST_ENTRY RequestQueue;
     KSPIN_LOCK RequestQueueLock;
@@ -276,7 +280,25 @@ typedef struct _SDBUS_INTERFACE_CONTEXT {
     BOOLEAN Initialized;
     USHORT SdioFlags;
     volatile LONG InterruptOutstanding;
+
+    /* Callbacks running right now. All three are guarded by the FDO Lock. */
+    LIST_ENTRY ActiveCallbacks;
+    KEVENT CallbacksIdle;
+    BOOLEAN FreeWhenIdle;
 } SDBUS_INTERFACE_CONTEXT, *PSDBUS_INTERFACE_CONTEXT;
+
+/**
+ * @brief One running card interrupt callback. Lives on the dispatcher's stack
+ *        and is linked into SDBUS_INTERFACE_CONTEXT::ActiveCallbacks.
+ */
+typedef struct _SDBUS_ACTIVE_CALLBACK {
+    LIST_ENTRY ListEntry;
+    PETHREAD Thread;
+    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
+    PSDBUS_CALLBACK_ROUTINE Routine;
+    PVOID Context;
+    BOOLEAN CallbackAtDpcLevel;
+} SDBUS_ACTIVE_CALLBACK, *PSDBUS_ACTIVE_CALLBACK;
 
 /**
  * @brief sdbus.c -- Driver entry and dispatch routing.
@@ -597,6 +619,15 @@ SdBusCardDetectDpc(
  */
 
 /**
+ * @brief Execute an admitted request on the current thread at PASSIVE_LEVEL,
+ *        enabling its SDIO function first if needed.
+ */
+NTSTATUS
+SdBusExecuteRequest(
+    _In_ PPDO_EXTENSION PdoExtension,
+    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket);
+
+/**
  * @brief Dispatch an SDBUS_REQUEST_PACKET from a class driver.
  *
  * Serializes access to the SDHCI controller via a FAST_MUTEX and
@@ -730,9 +761,15 @@ NTAPI
 SdBusInterfaceReference(
     _In_ PVOID Context);
 
-BOOLEAN
-SdBusReferenceInterfaceContext(
-    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext);
+VOID
+SdBusBeginCallbackLocked(
+    _In_ PSDBUS_INTERFACE_CONTEXT InterfaceContext,
+    _Out_ PSDBUS_ACTIVE_CALLBACK Callback);
+
+VOID
+SdBusEndCallback(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ PSDBUS_ACTIVE_CALLBACK Callback);
 
 VOID
 SdBusRefreshCardInterrupt(
@@ -779,6 +816,10 @@ SdBusAcknowledgeInterruptImpl(
  * SdBusPdoPower declared above.
  */
 
+
+VOID
+SdBusInvalidateSdioBlockLengths(
+    _In_ PFDO_EXTENSION FdoExtension);
 
 NTSTATUS
 SdBusSdioCmd52(

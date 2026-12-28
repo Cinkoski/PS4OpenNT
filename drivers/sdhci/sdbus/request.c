@@ -14,6 +14,7 @@
 #include "dwmmc.h"
 
 #define SD_MAX_RETRIES 3
+#define SD_POLLED_MIN_SPINS 100 /* 5 us each */
 #define SDIO_BUS_WIDTH_MASK 0x03
 #define SDIO_BUS_WIDTH_1BIT 0x00
 #define SDIO_BUS_WIDTH_4BIT 0x02
@@ -183,6 +184,7 @@ SdBusWaitForInterrupt(
     ULONGLONG StartTime;
     ULONGLONG Deadline;
     ULONGLONG SpinDeadline;
+    ULONG PolledSpins = 0;
 
     ErrorMask = ErrorBits != 0 ?
         (SDHCI_INT_ERROR | SDHCI_INT_ERROR_MASK) : 0;
@@ -190,7 +192,9 @@ SdBusWaitForInterrupt(
 
     StartTime = KeQueryInterruptTime();
     Deadline = StartTime + (ULONGLONG)TimeoutMs * 10000ULL;
-    /* Polled hosts spin up to 500 us before yielding in 1 ms sleeps;
+    /* Polled hosts spin at least 500 us before yielding in 1 ms sleeps. Interrupt
+     * time only advances once per clock tick, so the spins are counted as well: a
+     * tick early in the wait would otherwise turn a short wait into a long sleep.
      * interrupt-driven hosts spin briefly (200 us) before waiting on CommandEvent. */
     SpinDeadline = StartTime + ((FdoExtension->InterruptObject == NULL) ? 5000ULL : 2000ULL);
 
@@ -237,8 +241,10 @@ SdBusWaitForInterrupt(
 
         if (FdoExtension->InterruptObject == NULL)
         {
-            if (Now < SpinDeadline || KeGetCurrentIrql() >= DISPATCH_LEVEL)
+            if (Now < SpinDeadline || PolledSpins < SD_POLLED_MIN_SPINS ||
+                KeGetCurrentIrql() >= DISPATCH_LEVEL)
             {
+                PolledSpins++;
                 KeStallExecutionProcessor(5);
             }
             else
@@ -2777,6 +2783,31 @@ SdBusRecoverDataState(
     (void)SdBusEmmcWaitReadyByRca(FdoExtension, PdoExtension->RelativeAddress, SD_STOP_RECOVERY_TIMEOUT_MS);
 }
 
+/**
+ * @brief Bring the card and the host back in step after a failed CMD53.
+ *
+ * CMD13 and CMD12 are memory card commands. An SDIO function ends a transfer
+ * through the ASx bits of the CCCR I/O abort register instead.
+ */
+static
+VOID
+SdBusRecoverSdioDataState(
+    _In_ PFDO_EXTENSION FdoExtension,
+    _In_ ULONG Argument)
+{
+    SD_RW_EXTENDED_ARGUMENT IoArgument;
+
+    IoArgument.u.AsULONG = Argument;
+    (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    SdBusInvalidateSdioBlockLengths(FdoExtension);
+    if (IoArgument.u.bits.Function != 0)
+    {
+        (void)SdBusSdioCmd52(FdoExtension, 0, TRUE, FALSE,
+                             SDIO_CCCR_IO_ABORT,
+                             (UCHAR)IoArgument.u.bits.Function, NULL);
+    }
+}
+
 static NTSTATUS
 SdBusPrepareSdioDeviceCommand(
     _In_ PPDO_EXTENSION PdoExtension,
@@ -2857,13 +2888,21 @@ SdBusPrepareSdioDeviceCommand(
 
         if (IoArgument.u.bits.BlockMode)
         {
-            Status = SdBusReadSdioBlockLength(
-                PdoExtension,
-                (UCHAR)IoArgument.u.bits.Function,
-                &FunctionBlockLength);
-            if (!NT_SUCCESS(Status))
+            FunctionBlockLength = PdoExtension->FdoExtension->
+                SdioBlockLength[IoArgument.u.bits.Function];
+            if (FunctionBlockLength == 0)
             {
-                return Status;
+                Status = SdBusReadSdioBlockLength(
+                    PdoExtension,
+                    (UCHAR)IoArgument.u.bits.Function,
+                    &FunctionBlockLength);
+                if (!NT_SUCCESS(Status))
+                {
+                    return Status;
+                }
+                PdoExtension->FdoExtension->
+                    SdioBlockLength[IoArgument.u.bits.Function] =
+                        FunctionBlockLength;
             }
 
             MaxBlockLength = SDHCI_MAX_BLOCK_LENGTH(
@@ -3000,6 +3039,8 @@ SdBusHandleDeviceCommand(
     ULONG Response[4];
     NTSTATUS Status;
     BOOLEAN HasData;
+    BOOLEAN IsSdioData;
+    BOOLEAN IsSdioFifo = FALSE;
     ULONG Retry;
     ULONG MaxRetries;
     ULONG BlockSize = 0;
@@ -3067,6 +3108,27 @@ SdBusHandleDeviceCommand(
                CmdDesc->TransferType != SDTT_CMD_ONLY);
     MaxRetries = HasData ? SD_MAX_RETRIES : 0;
 
+    IsSdioData = (HasData && CmdDesc->CmdClass == SDCC_STANDARD &&
+                  CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED);
+    if (CmdDesc->CmdClass == SDCC_STANDARD &&
+        (CmdDesc->Cmd == SDCMD_IO_RW_DIRECT ||
+         CmdDesc->Cmd == SDCMD_IO_RW_EXTENDED))
+    {
+        SD_RW_EXTENDED_ARGUMENT IoArgument;
+
+        /* Function and WriteToDevice share their position in CMD52 and CMD53 */
+        IoArgument.u.AsULONG = Argument;
+        if (IoArgument.u.bits.WriteToDevice && IoArgument.u.bits.Function == 0)
+        {
+            SdBusInvalidateSdioBlockLengths(FdoExtension);
+        }
+        IsSdioFifo = (IsSdioData && !IoArgument.u.bits.OpCode);
+    }
+    else if (CmdDesc->Cmd == SDCMD_GO_IDLE_STATE)
+    {
+        SdBusInvalidateSdioBlockLengths(FdoExtension);
+    }
+
     for (Retry = 0; ; Retry++)
     {
         if (CmdDesc->CmdClass == SDCC_APP_CMD)
@@ -3098,9 +3160,17 @@ SdBusHandleDeviceCommand(
             }
         }
 
-        if (Retry >= MaxRetries || !SdBusIsRetryableError(Status))
+        /* A fixed address is a FIFO: unless the card ignored the command, data
+         * may have moved, and a second attempt would lose or repeat it
+         * unnoticed. Only the client can resynchronize then. */
+        if (Retry >= MaxRetries || !SdBusIsRetryableError(Status) ||
+            (IsSdioFifo && Status != STATUS_SD_CMD_TIMEOUT))
         {
-            if (HasData)
+            if (IsSdioData)
+            {
+                SdBusRecoverSdioDataState(FdoExtension, Argument);
+            }
+            else if (HasData)
             {
                 SdBusRecoverDataState(FdoExtension, PdoExtension);
             }
@@ -3110,6 +3180,11 @@ SdBusHandleDeviceCommand(
         DPRINT1("SdBusHandleDeviceCommand: CMD%u retry %lu/%lu after status 0x%08lx\n",
                 CmdDesc->Cmd, Retry + 1, MaxRetries, Status);
 
+        if (IsSdioData)
+        {
+            SdBusRecoverSdioDataState(FdoExtension, Argument);
+            continue;
+        }
         (void)SdBusResetHost(FdoExtension, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
         if (HasData)
         {
@@ -3645,6 +3720,38 @@ SdBusCsqCompleteCanceledIrp(
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+/**
+ * @brief Execute one admitted request, enabling its SDIO function if needed.
+ *
+ * Runs on the request worker, or on the caller's thread for the SDIO requests
+ * that SdBusPdoInternalDeviceControl does not queue.
+ */
+NTSTATUS
+SdBusExecuteRequest(
+    _In_ PPDO_EXTENSION PdoExtension,
+    _Inout_ PSDBUS_REQUEST_PACKET RequestPacket)
+{
+    NTSTATUS Status;
+
+    RequestPacket->Information = 0;
+    RequestPacket->ResponseLength = 0;
+    RtlZeroMemory(RequestPacket->ResponseData.AsUCHAR,
+                  sizeof(RequestPacket->ResponseData.AsUCHAR));
+
+    if (PdoExtension->FunctionNumber != 0 &&
+        InterlockedCompareExchange(&PdoExtension->ManageIoEnable, 0, 0) != 0 &&
+        InterlockedCompareExchange(&PdoExtension->SdioFunctionEnabled, 0, 0) == 0)
+    {
+        Status = SdBusSetSdioFunctionEnabled(PdoExtension, TRUE);
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
+    return SdBusHandleRequest(PdoExtension, RequestPacket);
+}
+
 static VOID
 NTAPI
 SdBusRequestWorker(
@@ -3701,31 +3808,8 @@ SdBusRequestWorker(
             }
             else
             {
-                RequestPacket->Information = 0;
-                RequestPacket->ResponseLength = 0;
-                RtlZeroMemory(RequestPacket->ResponseData.AsUCHAR,
-                              sizeof(RequestPacket->ResponseData.AsUCHAR));
-
-                if (PdoExtension->FunctionNumber != 0 &&
-                    InterlockedCompareExchange(&PdoExtension->ManageIoEnable, 0, 0) != 0 &&
-                    InterlockedCompareExchange(&PdoExtension->SdioFunctionEnabled, 0, 0) == 0)
-                {
-                    Status = SdBusSetSdioFunctionEnabled(PdoExtension, TRUE);
-                }
-                else
-                {
-                    Status = STATUS_SUCCESS;
-                }
-
-                if (NT_SUCCESS(Status))
-                {
-                    Status = SdBusHandleRequest(PdoExtension, RequestPacket);
-                    Irp->IoStatus.Information = RequestPacket->Information;
-                }
-                else
-                {
-                    Irp->IoStatus.Information = 0;
-                }
+                Status = SdBusExecuteRequest(PdoExtension, RequestPacket);
+                Irp->IoStatus.Information = RequestPacket->Information;
                 Irp->IoStatus.Status = Status;
             }
 
@@ -3890,5 +3974,19 @@ SdBusTearDownRequestQueue(
         }
 
         FdoExtension->CsqInitialized = FALSE;
+    }
+
+    /*
+     * A request that runs on its caller's thread holds an admission but is not
+     * covered by the worker join above. The caller unmaps the registers next.
+     * RequestsBlocked is already set, so the count can only fall.
+     */
+    while (InterlockedCompareExchange(&FdoExtension->OutstandingRequestCount,
+                                      0, 0) > 0)
+    {
+        LARGE_INTEGER Delay;
+
+        Delay.QuadPart = -10000LL; /* 1 ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     }
 }

@@ -46,7 +46,6 @@
 #define SDIO_R5_FUNCTION_NUMBER     (1UL << 9)
 #define SDIO_R5_OUT_OF_RANGE        (1UL << 8)
 
-#define SDIO_MAX_FUNCTIONS          7
 #define SDIO_INT_MASTER             0x01
 #define SDIO_CCCR_REV_MASK          0x0F
 #define SDIO_CCCR_REV_1_20          2
@@ -156,6 +155,20 @@ SdBusSdioBuildCmd53Argument(
     return Arg;
 }
 
+/**
+ * @brief Forget the cached function block lengths.
+ *
+ * Called before anything that can change the FBR block size registers or
+ * reset the card, and after a failed CMD53.
+ */
+VOID
+SdBusInvalidateSdioBlockLengths(
+    _In_ PFDO_EXTENSION FdoExtension)
+{
+    RtlZeroMemory(FdoExtension->SdioBlockLength,
+                  sizeof(FdoExtension->SdioBlockLength));
+}
+
 NTSTATUS
 SdBusSdioCmd52(
     _In_ PFDO_EXTENSION FdoExtension,
@@ -174,6 +187,11 @@ SdBusSdioCmd52(
         Address > CMD52_ARG_ADDR_MASK || (RawMode && !Write))
     {
         return STATUS_INVALID_PARAMETER;
+    }
+
+    if (Write && Function == 0)
+    {
+        SdBusInvalidateSdioBlockLengths(FdoExtension);
     }
 
     Argument = SdBusSdioBuildCmd52Argument(Function, Write, RawMode,
@@ -633,6 +651,11 @@ SdBusSdioCmd53(
 
     {
         NTSTATUS Status;
+
+        if (Write && Function == 0)
+        {
+            SdBusInvalidateSdioBlockLengths(FdoExtension);
+        }
 
         Status = SdBusSendSdhciCommand(FdoExtension, &CmdDesc, Argument,
                                        Mdl, DataLength, TransferBlockSize, 0,

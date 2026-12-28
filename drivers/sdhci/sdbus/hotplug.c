@@ -12,14 +12,6 @@
 
 #define SDBUS_MAX_SDIO_CALLBACKS 7
 
-typedef struct _SDBUS_CALLBACK_SNAPSHOT
-{
-    PSDBUS_CALLBACK_ROUTINE Routine;
-    PVOID Context;
-    PSDBUS_INTERFACE_CONTEXT InterfaceContext;
-    BOOLEAN CallbackAtDpcLevel;
-} SDBUS_CALLBACK_SNAPSHOT, *PSDBUS_CALLBACK_SNAPSHOT;
-
 /**
  * @brief SDHCI Interrupt Service Routine (ISR).
  *
@@ -540,7 +532,7 @@ SdBusCardDetectWorker(
         PLIST_ENTRY Entry;
         PPDO_EXTENSION PdoExtension;
         PSDBUS_INTERFACE_CONTEXT InterfaceContext;
-        SDBUS_CALLBACK_SNAPSHOT Callbacks[SDBUS_MAX_SDIO_CALLBACKS];
+        SDBUS_ACTIVE_CALLBACK Callbacks[SDBUS_MAX_SDIO_CALLBACKS];
         ULONG CallbackCount = 0;
         ULONG CallbackIndex;
         BOOLEAN HasRegisteredChild = FALSE;
@@ -628,19 +620,15 @@ SdBusCardDetectWorker(
                 continue;
             }
 
-            if (!SdBusReferenceInterfaceContext(InterfaceContext))
-            {
-                continue;
-            }
-
             InterlockedExchange(&InterfaceContext->InterruptOutstanding, 1);
             InterlockedIncrement(&FdoExtension->PendingSdioAcks);
 
             Callbacks[CallbackCount].Routine = PdoExtension->CallbackRoutine;
             Callbacks[CallbackCount].Context = PdoExtension->CallbackContext;
-            Callbacks[CallbackCount].InterfaceContext = InterfaceContext;
             Callbacks[CallbackCount].CallbackAtDpcLevel =
                 PdoExtension->CallbackAtDpcLevel;
+            SdBusBeginCallbackLocked(InterfaceContext,
+                                     &Callbacks[CallbackCount]);
             CallbackCount++;
         }
         KeReleaseSpinLock(&FdoExtension->Lock, OldIrql);
@@ -669,8 +657,7 @@ SdBusCardDetectWorker(
                         Callbacks[CallbackIndex].Context,
                         SDBUS_INTTYPE_DEVICE);
                 }
-                SdBusInterfaceDereference(
-                    Callbacks[CallbackIndex].InterfaceContext);
+                SdBusEndCallback(FdoExtension, &Callbacks[CallbackIndex]);
             }
         }
     }
@@ -714,7 +701,8 @@ SdBusCommandCompletionDpc(
  * @brief Card detect DPC that queues a work item at PASSIVE_LEVEL.
  *
  * Allocates an IO_WORKITEM and queues SdBusCardDetectWorker on the
- * delayed work queue. Card enumeration requires PASSIVE_LEVEL for
+ * delayed work queue, or on the critical one for a lone SDIO interrupt.
+ * Card enumeration requires PASSIVE_LEVEL for
  * IoCreateDevice, KeDelayExecutionThread, and IoInvalidateDeviceRelations.
  * If allocation fails, re-enables card-detect interrupt signals so future
  * events are not lost.
@@ -803,8 +791,12 @@ SdBusCardDetectDpc(
         return;
     }
 
+    /* Enumerating a card takes long and can wait. An SDIO interrupt is short
+     * and must not queue behind unrelated delayed work. */
     IoQueueWorkItem(WorkItem,
                     SdBusCardDetectWorker,
-                    DelayedWorkQueue,
+                    (FdoExtension->PendingInterruptStatus &
+                     (SDHCI_INT_CARD_INSERTION | SDHCI_INT_CARD_REMOVAL)) ?
+                        DelayedWorkQueue : CriticalWorkQueue,
                     WorkItem);
 }
