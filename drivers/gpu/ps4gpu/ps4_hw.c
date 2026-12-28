@@ -1149,12 +1149,13 @@ Ps4HwShutdown(
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.PointGsProbeBo);
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.CompiledTessProbeBo);
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.GeometryGsProbeBo);
+            Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.GsSoProbeBo);
         }
         else
         {
             /* CP halt does not prove retirement. Unmap the CPU views only. */
             PS4_GPU_ALLOC *ProbeBos[] = {&Hw->Gfx3d.PointGsProbeBo, &Hw->Gfx3d.CompiledTessProbeBo,
-                                         &Hw->Gfx3d.GeometryGsProbeBo};
+                                         &Hw->Gfx3d.GeometryGsProbeBo, &Hw->Gfx3d.GsSoProbeBo};
             for (Index = 0; Index < RTL_NUMBER_OF(ProbeBos); ++Index)
             {
                 PS4_GPU_ALLOC *Bo = ProbeBos[Index];

@@ -1507,6 +1507,15 @@ Ps4WddmGsCopyVsStreamOutput(ULONG CopyVsRsrc2)
            Sgprs == PS4_3D_GS_COPY_VS_SO_USER_SGPRS && So == PS4_3D_VS_RSRC2_SO_BITS ? 1 : -1;
 }
 
+/* A geometry draw with output streams above zero or a stream-output copy VS. */
+static __inline int
+Ps4WddmDrawUsesGsStreams(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
+           (Cmd->PointGs.GsVertexDwords > 0xFFUL ||
+            (Cmd->PointGs.GsCopyVs.PgmRsrc2 & PS4_3D_VS_RSRC2_SO_BITS) != 0UL);
+}
+
 static __inline int
 Ps4WddmDrawUsesGsTable(const PS4_WDDM_3D_CMD *Cmd)
 {
@@ -1567,6 +1576,8 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         Cmd->PointGs.Gs.CodeAddress == 0ULL || Cmd->PointGs.Gs.CodeSizeBytes == 0UL ||
         Cmd->PointGs.GsCopyVs.CodeAddress == 0ULL ||
         Cmd->PointGs.GsCopyVs.CodeSizeBytes == 0UL ||
+        ((Cmd->PointGs.GsCopyVs.PgmRsrc2 & PS4_3D_VS_RSRC2_SO_BITS) != 0UL &&
+         Ps4WddmGsCopyVsStreamOutput(Cmd->PointGs.GsCopyVs.PgmRsrc2) != 1) ||
         Cmd->PointGs.OutputPrimitive > 2UL ||
         (Cmd->PointGs.OutputFlags & ~(PS4_3D_GS_WRITES_LAYER | PS4_3D_GS_WRITES_VIEWPORT)) != 0U ||
         /* The extra viewports share storage with vertex buffers 4..31. */
