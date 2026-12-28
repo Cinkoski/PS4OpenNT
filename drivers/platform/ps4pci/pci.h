@@ -269,6 +269,18 @@ PciPs4SouthbridgeId(VOID);
 VOID
 PciPs4SetStartDate(VOID);
 
+/* ps4uart.c */
+BOOLEAN
+PciPs4IsGpuOnlyLog(
+    _In_ PCUNICODE_STRING Options);
+
+VOID
+PciPs4StartUartLog(
+    _In_ BOOLEAN GpuOnly);
+
+VOID
+PciPs4StopUartLog(VOID);
+
 #ifndef _M_ARM64
 ULONG
 PciPs4FilterRead(

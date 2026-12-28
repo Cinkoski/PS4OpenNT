@@ -132,44 +132,34 @@ index 81ab6c66429..060fe426099 100644
      {
          /* FIXME: no timer is left to measure the TSC against; the stall count default stands */
 diff --git a/hal/halx86/generic/halinit.c b/hal/halx86/generic/halinit.c
-index 5ecc8ee4896..87c5365d36d 100644
+index 5ecc8ee4896..9698e21a2e6 100644
 --- a/hal/halx86/generic/halinit.c
 +++ b/hal/halx86/generic/halinit.c
-@@ -9,6 +9,9 @@
- /* INCLUDES ******************************************************************/
- 
- #include <hal.h>
-+#if defined(_M_AMD64) && !defined(_MINIHAL_)
-+#include <libernt/kdboot.h>
-+#endif
- #define NDEBUG
- #include <debug.h>
- 
-@@ -21,6 +24,10 @@ BOOLEAN HalpPciLockSettings;
+@@ -21,6 +21,10 @@ BOOLEAN HalpPciLockSettings;
  BOOLEAN HalBootViaEfi;
  ULONG HalpStallScaleFactor = INITIAL_STALL_COUNT;
  
 +#if defined(_M_AMD64) && !defined(_MINIHAL_)
-+VOID NTAPI HalpPs4IccSelfTest(BOOLEAN GpuOnly); /* reboot.c */
++VOID NTAPI HalpPs4IccSelfTest(VOID); /* reboot.c */
 +#endif
 +
  /* PRIVATE FUNCTIONS *********************************************************/
  
  static
-@@ -193,6 +200,11 @@ HalInitSystem(
+@@ -193,6 +197,11 @@ HalInitSystem(
          /* Do some HAL-specific initialization */
          HalpInitPhase1();
  
 +#if defined(_M_AMD64) && !defined(_MINIHAL_)
 +        /* Sony PS4: check the EMC mailbox used for power-off and reset */
-+        HalpPs4IccSelfTest(KdBootGpuOnly(LoaderBlock ? LoaderBlock->LoadOptions : NULL));
++        HalpPs4IccSelfTest();
 +#endif
 +
          /* Initialize Phase 1 of the x86 emulator */
          HalInitializeBios(1, LoaderBlock);
      }
 diff --git a/hal/halx86/generic/reboot.c b/hal/halx86/generic/reboot.c
-index 1843d1b2e93..aaf26663d5e 100644
+index 1843d1b2e93..85c97df9434 100644
 --- a/hal/halx86/generic/reboot.c
 +++ b/hal/halx86/generic/reboot.c
 @@ -11,6 +11,9 @@
@@ -182,7 +172,7 @@ index 1843d1b2e93..aaf26663d5e 100644
  /* PRIVATE FUNCTIONS *********************************************************/
  
  static VOID
-@@ -20,6 +23,616 @@ HalpWriteResetCommand(VOID)
+@@ -20,6 +23,541 @@ HalpWriteResetCommand(VOID)
      WRITE_PORT_UCHAR((PUCHAR)0x64, 0xFE);
  };
  
@@ -357,10 +347,8 @@ index 1843d1b2e93..aaf26663d5e 100644
 +    return Mapping + (Address & (PAGE_SIZE - 1));
 +}
 +
-+/* The southbridge's 8250 UART, 32-bit registers, as left by the boot loader */
-+static volatile LONG HalpPs4UartOwner;
-+static BOOLEAN HalpPs4UartGpuOnly;
-+
++/* The southbridge's 8250 UART, 32-bit registers, as left by the boot loader.
++ * Only for the messages below: pci.sys forwards the debug prints. */
 +static
 +VOID
 +HalpPs4PutChar(PHALP_PS4_EMC Emc, UCHAR Ch)
@@ -384,64 +372,6 @@ index 1843d1b2e93..aaf26663d5e 100644
 +            HalpPs4PutChar(Emc, '\r');
 +        HalpPs4PutChar(Emc, (UCHAR)*String);
 +    }
-+}
-+
-+static
-+VOID
-+HalpPs4PrintN(PHALP_PS4_EMC Emc, PCCH String, ULONG Length)
-+{
-+    ULONG Index;
-+
-+    if (!Emc->Uart || !String || Length == 0)
-+        return;
-+    for (Index = 0; Index < Length; Index++)
-+    {
-+        UCHAR Ch = (UCHAR)String[Index];
-+
-+        if (Ch == '\n' && (Index == 0 || String[Index - 1] != '\r'))
-+            HalpPs4PutChar(Emc, '\r');
-+        HalpPs4PutChar(Emc, Ch);
-+    }
-+}
-+
-+static
-+VOID
-+NTAPI
-+HalpPs4DebugPrintCallback(
-+    _In_ PSTRING Output,
-+    _In_ ULONG ComponentId,
-+    _In_ ULONG Level)
-+{
-+    LONG Me;
-+    ULONG Spin;
-+    BOOLEAN Acquired = FALSE;
-+
-+    UNREFERENCED_PARAMETER(Level);
-+
-+    if (HalpPs4UartGpuOnly && ComponentId != DPFLTR_IHVVIDEO_ID && KiBugCheckData[0] == 0)
-+        return;
-+
-+    if (!HalpPs4Emc.Uart || !Output || !Output->Buffer || Output->Length == 0)
-+        return;
-+
-+    Me = (LONG)(KeGetCurrentProcessorNumber() + 1);
-+    if (KiBugCheckData[0] == 0 && HalpPs4UartOwner != Me)
-+    {
-+        for (Spin = 0; Spin < 20000; Spin++)
-+        {
-+            if (InterlockedCompareExchange(&HalpPs4UartOwner, Me, 0) == 0)
-+            {
-+                Acquired = TRUE;
-+                break;
-+            }
-+            KeStallExecutionProcessor(1);
-+        }
-+    }
-+
-+    HalpPs4PrintN(&HalpPs4Emc, Output->Buffer, Output->Length);
-+
-+    if (Acquired)
-+        InterlockedExchange(&HalpPs4UartOwner, 0);
 +}
 +
 +static
@@ -710,37 +640,22 @@ index 1843d1b2e93..aaf26663d5e 100644
 + * firmware version, as the stub's "icc: fw" line) */
 +VOID
 +NTAPI
-+HalpPs4IccSelfTest(BOOLEAN GpuOnly)
++HalpPs4IccSelfTest(VOID)
 +{
 +    UCHAR Reply[16];
 +    LONG Length, Index;
 +
-+    HalpPs4UartGpuOnly = GpuOnly;
-+    if (!HalpPs4EmcOpen(&HalpPs4Emc, !GpuOnly, TRUE))
++    if (!HalpPs4EmcOpen(&HalpPs4Emc, TRUE, TRUE))
 +        return;
-+    if (HalpPs4Emc.Uart)
-+    {
-+        NTSTATUS Status = DbgSetDebugPrintCallback(HalpPs4DebugPrintCallback, TRUE);
-+        if (!GpuOnly || !NT_SUCCESS(Status))
-+        {
-+            HalpPs4Print(&HalpPs4Emc, "LiberNT HAL: PS4 UART debug callback ");
-+            HalpPs4PrintHex(&HalpPs4Emc, (ULONG)Status, 8);
-+            HalpPs4Print(&HalpPs4Emc, "\n");
-+        }
-+    }
-+    if (!GpuOnly)
-+        HalpPs4IccDump(&HalpPs4Emc, "boot");
++    HalpPs4IccDump(&HalpPs4Emc, "boot");
 +    RtlZeroMemory(Reply, sizeof(Reply));
-+    Length = HalpPs4IccCommand(&HalpPs4Emc, 2, 6, NULL, 0, Reply, sizeof(Reply), 1000, !GpuOnly);
++    Length = HalpPs4IccCommand(&HalpPs4Emc, 2, 6, NULL, 0, Reply, sizeof(Reply), 1000, TRUE);
 +    if (Length < 0)
 +    {
 +        HalpPs4Print(&HalpPs4Emc, "LiberNT HAL: PS4 ICC self-test: no answer\n");
 +        HalpPs4IccDump(&HalpPs4Emc, "after");
 +        return;
 +    }
-+    if (GpuOnly)
-+        return;
-+
 +    HalpPs4Print(&HalpPs4Emc, "LiberNT HAL: PS4 ICC self-test ok, fw");
 +    for (Index = 0; Index < Length && Index < (LONG)sizeof(Reply); Index++)
 +    {
@@ -799,7 +714,7 @@ index 1843d1b2e93..aaf26663d5e 100644
  DECLSPEC_NORETURN
  VOID
  HalpReboot(VOID)
-@@ -28,6 +641,11 @@ HalpReboot(VOID)
+@@ -28,6 +566,11 @@ HalpReboot(VOID)
      UCHAR Data;
      PVOID ZeroPageMapping;
  
@@ -811,7 +726,7 @@ index 1843d1b2e93..aaf26663d5e 100644
  #ifndef _MINIHAL_
      /* Modern machines need not have an 8042 keyboard controller. */
      HalpAcpiReset();
-@@ -89,10 +707,17 @@ HalReturnToFirmware(
+@@ -89,10 +632,17 @@ HalReturnToFirmware(
      switch (Action)
      {
          /* ACPI power-off is performed by the system power driver. If it

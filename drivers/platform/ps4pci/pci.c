@@ -1207,6 +1207,8 @@ PciUnload(
 {
     UNREFERENCED_PARAMETER(DriverObject);
 
+    PciPs4StopUartLog();
+
     /* Restore HAL dispatch table hooks */
     if (PcipSavedAssignSlotResources)
     {
@@ -1350,6 +1352,7 @@ DriverEntry(
     IN PUNICODE_STRING RegistryPath)
 {
     NTSTATUS Status;
+    BOOLEAN GpuOnlyLog = FALSE;
 
     DPRINT("Peripheral Component Interconnect Bus Driver\n");
 
@@ -1388,7 +1391,7 @@ DriverEntry(
         RtlCopyUnicodeString(&PciRegistryPath, RegistryPath);
     }
 
-    /* Check boot options for PCILOCK */
+    /* Check boot options for PCILOCK and KDGPUONLY */
     {
         RTL_QUERY_REGISTRY_TABLE QueryTable[2];
         UNICODE_STRING BootOptions = {0, 0, NULL};
@@ -1410,10 +1413,12 @@ DriverEntry(
                 PciLockDeviceResources = TRUE;
                 DPRINT1("PCI: PCILOCK enabled from boot options\n");
             }
+            GpuOnlyLog = PciPs4IsGpuOnlyLog(&BootOptions);
             RtlFreeUnicodeString(&BootOptions);
         }
     }
 
+    PciPs4StartUartLog(GpuOnlyLog);
     PciPs4SetStartDate();
 
     /* Initialize the ACPI interface mutex for lazy initialization synchronization */

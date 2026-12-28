@@ -150,6 +150,12 @@ the date to 2026-01-01 UTC when it loads (`drivers/platform/ps4pci/ps4clock.c`).
 This also needs the new stub: under an older one the HAL may wait for clock
 interrupts that never come.
 
+`pci.sys` also copies kernel debug prints to the southbridge UART
+(`drivers/platform/ps4pci/ps4uart.c`), on every southbridge and with no debugger
+enabled. The HAL patch still writes its own ICC and reset messages there. Deploy
+`pci.sys` and the HAL together: with an older HAL every line appears twice, with
+an older `pci.sys` none does.
+
 `residual-source-map.tsv` adds only the small runtime/boot exceptions required
 by that patch. `tools/filter-libernt-patch.py --check` prevents a hunk for an
 extracted driver or ABI from returning.
