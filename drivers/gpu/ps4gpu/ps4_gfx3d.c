@@ -389,6 +389,7 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define PM4_EVENT_INDEX_GENERIC             0UL
 #define PM4_EVENT_INDEX_ZPASS               1UL
 #define PM4_EVENT_INDEX_PIPELINESTAT        2UL
+#define PM4_EVENT_INDEX_STREAMOUTSTATS      3UL
 #define PM4_EVENT_INDEX_PARTIAL_FLUSH       4UL
 #define PM4_EVENT_INDEX_EOP                 5UL
 #define PM4_EOP_CONFIRM_NO_INTERRUPT        (3UL << 24)
@@ -5465,6 +5466,41 @@ Ps4WddmEmitPipelineSnapshot(
         Ps4IbEventWrite(Ib, PM4_EVENT_PIPELINESTAT_STOP, PM4_EVENT_INDEX_GENERIC);
 }
 
+/* Samples the counters of every stream with a buffer. As in Mesa's si_query.c,
+ * they count only between PIPELINESTAT_START and PIPELINESTAT_STOP. */
+static VOID
+Ps4WddmEmitSoStats(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONGLONG Address,
+    _In_ BOOLEAN Before)
+{
+    /* SAMPLE_STREAMOUTSTATS, then 1..3: gfx7.json, VGT_EVENT_TYPE. */
+    static const UCHAR Events[4] = {0x20, 0x01, 0x02, 0x03};
+    ULONG Streams = 0UL, i;
+
+    for (i = 0; i < PS4_3D_SO_SLOTS; ++i)
+        if (Cmd->GsSo.Targets[i].Enabled)
+            Streams |= 1UL << (Cmd->GsSo.Streams[i] & 3UL);
+    if (Before)
+        Ps4IbEventWrite(Ib, PM4_EVENT_PIPELINESTAT_START, PM4_EVENT_INDEX_GENERIC);
+    else
+        Address += FIELD_OFFSET(PS4_3D_SO_STATS_RESULT, Counters[1]);
+    for (i = 0; i < 4UL; ++i)
+    {
+        const ULONGLONG Sample = Address + i * 2UL * sizeof(ULONGLONG);
+
+        if (!(Streams & (1UL << i)))
+            continue;
+        Ps4IbWrite(Ib, PM4_PACKET3(PM4_EVENT_WRITE, 2UL));
+        Ps4IbWrite(Ib, Events[i] | (PM4_EVENT_INDEX_STREAMOUTSTATS << 8));
+        Ps4IbWrite(Ib, (ULONG)Sample);
+        Ps4IbWrite(Ib, (ULONG)(Sample >> 32));
+    }
+    if (!Before)
+        Ps4IbEventWrite(Ib, PM4_EVENT_PIPELINESTAT_STOP, PM4_EVENT_INDEX_GENERIC);
+}
+
 static BOOLEAN
 Ps4WddmValidPipelineStatsAddress(
     _In_ ULONGLONG Address)
@@ -8136,6 +8172,9 @@ Ps4Gfx3dBuildWddmCmdIb(
                                      Gfx3d->GeometryGsProbePassed || Addrs->ProbeGeometryGs)) ||
         (Ps4WddmDrawUsesGsTable(Cmd) && !Gfx3d->GeometryGsProbePassed && !Addrs->ProbeGeometryGs) ||
         (Ps4WddmDrawUsesGsStreams(Cmd) && !Gfx3d->GsSoProbePassed && !Addrs->ProbeGeometryGs) ||
+        ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL &&
+         (!PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) ||
+          (!Gfx3d->SoStatsProbePassed && !Addrs->ProbeSoStats))) ||
         (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && !Gfx3d->TessTriProbePassed))
         return STATUS_NOT_SUPPORTED;
 
@@ -8607,6 +8646,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONG IntegerFormats = 0UL;
             ULONG VsDistanceMasks = 0UL;
             BOOLEAN CountSamples = (Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0;
+            BOOLEAN CountStreams = (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0;
             BOOLEAN NoAttachments;
             ULONG TargetW = HasRtv ? Cmd->RtvWidth : Cmd->DsvWidth;
             ULONG TargetH = HasRtv ? Cmd->RtvHeight : Cmd->DsvHeight;
@@ -8760,6 +8800,10 @@ Ps4Gfx3dBuildWddmCmdIb(
             {
                 return STATUS_INVALID_PARAMETER;
             }
+
+            if (CountStreams &&
+                (!StreamOutput || PipelineStats != 0ULL || Addrs->Dst == 0ULL || (Addrs->Dst & 7ULL) != 0ULL))
+                return STATUS_INVALID_PARAMETER;
 
             NoAttachments = ColorSlots == 0UL && !HasDsv;
             if ((!Indirect && !DrawAuto && Cmd->VertexOrIndexCount == 0) ||
@@ -9274,6 +9318,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                         SoSaves[i] = Addrs->SoCursors[i];
                     }
                 }
+                if (CountStreams)
+                    Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, TRUE);
                 if (!Ps4Gfx7EmitStreamOutputBegin(&Ib, SoBuffers, SoStarts, SoRestores,
                                                   RasterizedGsSo ? 1UL << Cmd->GsSo.RasterizedStream : 0UL))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
@@ -9421,6 +9467,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (SoPrepared &&
                 !Ps4Gfx7EmitStreamOutputEnd(&Ib, SoBuffers, SoSaves))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+            if (CountStreams)
+                Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, FALSE);
             if (Predicated)
                 Ps4IbEndConditional(&Ib, PredicateLength);
 
@@ -10688,7 +10736,8 @@ Ps4GsSoProbeLayout(PS4_GS_SO_PROBE_LAYOUT *Layout)
     if (!Ps4WddmGeometryGsRingSizes(1UL, PS4_GS_PROBE_ES_ITEM_DWORDS, PS4_GS_SO_PROBE_VERTEX_DWORDS,
                                     PS4_GS_SO_PROBE_MAX_VERTICES, &EsBytes, &GsBytes, &Layout->RingBytes))
         return FALSE;
-    C_ASSERT((PS4_GS_SO_PROBE_ARGS + 4UL) * sizeof(ULONG) <= 4096UL);
+    C_ASSERT(PS4_GS_SO_PROBE_STATS * sizeof(ULONG) + sizeof(PS4_3D_SO_STATS_RESULT) <= 4096UL);
+    C_ASSERT((PS4_GS_SO_PROBE_STATS & 1UL) == 0UL);
     C_ASSERT(sizeof(Ps4GsSoProbeGsCode) <= PS4_GS_PROBE_CODE_BYTES &&
              sizeof(Ps4GsSoProbeCopyVs0Code) <= PS4_GS_PROBE_CODE_BYTES &&
              sizeof(Ps4GsSoProbeCopyVs1Code) <= PS4_GS_PROBE_CODE_BYTES &&
@@ -10704,7 +10753,7 @@ Ps4GsSoProbeLayout(PS4_GS_SO_PROBE_LAYOUT *Layout)
 /* Fills the record and addresses that a translated WDDM draw would carry. */
 static BOOLEAN
 Ps4GsSoProbeRecord(const PS4_GS_SO_PROBE_CASE *Case, const PS4_GS_SO_PROBE_LAYOUT *Layout,
-                   ULONGLONG Mc, PS4_GS_PROBE_WORK *Work)
+                   ULONGLONG Mc, BOOLEAN Statistics, PS4_GS_PROBE_WORK *Work)
 {
     PS4_WDDM_3D_CMD *Cmd = &Work->Cmd;
     PS4_WDDM_3D_ADDRS *Addrs = &Work->Addrs;
@@ -10806,11 +10855,17 @@ Ps4GsSoProbeRecord(const PS4_GS_SO_PROBE_CASE *Case, const PS4_GS_SO_PROBE_LAYOU
         Cmd->IndirectBufferByteSize = 4UL * sizeof(ULONG);
         Cmd->IndirectBufferAddress = Addrs->Indirect = DataMc + PS4_GS_SO_PROBE_ARGS * sizeof(ULONG);
     }
+    if (Statistics)
+    {
+        Cmd->DrawFlags |= PS4_3D_DRAW_SO_STATS;
+        Cmd->DstAddress = Addrs->Dst = DataMc + PS4_GS_SO_PROBE_STATS * sizeof(ULONG);
+        Addrs->ProbeSoStats = TRUE;
+    }
     return Ps4WddmValidSoDraw(Cmd);
 }
 
 NTSTATUS
-Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
+Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Statistics)
 {
     PS4_GS_SO_PROBE_LAYOUT Layout;
     PS4_GS_PROBE_WORK *Work;
@@ -10819,13 +10874,13 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
     ULONGLONG Mc;
     PUCHAR Cpu;
     volatile ULONG *Data, *Pixels;
-    BOOLEAN Unsubmitted = FALSE;
+    BOOLEAN Unsubmitted = FALSE, StatisticsMatch = TRUE;
     NTSTATUS Status;
 
     PAGED_CODE();
     if (!Gfx3d || !Gfx3d->Initialized || !Gfx3d->Gmc || !Gfx3d->Gfx)
         return STATUS_DEVICE_NOT_READY;
-    Gfx3d->GsSoProbePassed = FALSE;
+    Gfx3d->GsSoProbePassed = Gfx3d->SoStatsProbePassed = FALSE;
     /* The geometry probe checks the device and the shader engine count. */
     if (!Gfx3d->GeometryGsProbePassed || !Gfx3d->CompiledVsSoProbePassed || !Gfx3d->MultiSlotSoProbePassed)
         return STATUS_NOT_SUPPORTED;
@@ -10877,7 +10932,9 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
         Data[PS4_GS_SO_PROBE_ARGS] = PS4_GS_SO_PROBE_POINTS;
         Data[PS4_GS_SO_PROBE_ARGS + 1UL] = 1UL;
         Data[PS4_GS_SO_PROBE_ARGS + 2UL] = Data[PS4_GS_SO_PROBE_ARGS + 3UL] = 0UL;
-        if (!Ps4GsSoProbeRecord(Case, &Layout, Mc, Work))
+        for (k = 0; k < sizeof(PS4_3D_SO_STATS_RESULT) / sizeof(ULONG); ++k)
+            Data[PS4_GS_SO_PROBE_STATS + k] = 0UL; /* The GPU sets the valid bits. */
+        if (!Ps4GsSoProbeRecord(Case, &Layout, Mc, Statistics, Work))
         {
             Status = STATUS_INVALID_PARAMETER;
             goto Done;
@@ -10897,6 +10954,21 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
             Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GS SO probe case=%lu buffer=%lu cursor=%lu expected=%lu errors=%lu\n",
                       i, Buffer, Cursor, Ps4GsSoProbeCursor(Case, Buffer), Errors);
         }
+        for (k = 0; Statistics && Case->Buffers && k < 4UL; ++k)
+        {
+            ULONGLONG Written = 0ULL, Needed = 0ULL, ExpectedWritten, ExpectedNeeded;
+            const int Sampled = Ps4WddmSoStatsCounts(
+                (const PS4_3D_SO_STATS_RESULT *)(Cpu + Layout.Data + PS4_GS_SO_PROBE_STATS * sizeof(ULONG)),
+                k, &Written, &Needed);
+
+            if (!Ps4GsSoProbeStatistics(i, k, &ExpectedWritten, &ExpectedNeeded))
+                continue;
+            if (!Sampled || Written != ExpectedWritten || Needed != ExpectedNeeded)
+                StatisticsMatch = FALSE;
+            Ps4GpuLog(Ps4GpuLogProbe,
+                      "ps4gpu: GS SO probe case=%lu stream=%lu sampled=%d written=%I64u/%I64u needed=%I64u/%I64u\n",
+                      i, k, Sampled, Written, ExpectedWritten, Needed, ExpectedNeeded);
+        }
         for (k = 0; k < PS4_GS_PROBE_TARGET_BYTES / sizeof(ULONG); ++k)
             if (Pixels[k] != Ps4GsSoProbePixel(Case, k / 4UL % PS4_GS_PROBE_WIDTH,
                                                k / 4UL / PS4_GS_PROBE_WIDTH, k % 4UL))
@@ -10910,6 +10982,7 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d)
         }
     }
     Gfx3d->GsSoProbePassed = TRUE;
+    Gfx3d->SoStatsProbePassed = Statistics && StatisticsMatch;
 
 Done:
     /* Once submitted, the ring registers may keep referencing the allocation. */

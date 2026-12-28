@@ -1285,6 +1285,10 @@ Ps4WddmTranslate3dAddrs(
          !OutAddrs->DrawAutoCursor || (OutAddrs->DrawAutoCursor & 3ULL)))
         return FALSE;
 
+    if ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL &&
+        (!PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) || !Wddm->Gfx3d->SoStatsProbePassed || !Cmd->DstAddress))
+        return FALSE;
+
     if (!Ps4WddmTranslatePredicate(Wddm, Cmd, &OutAddrs->Predicate))
         return FALSE;
 
@@ -1388,6 +1392,8 @@ Ps4WddmTranslate3dAddrs(
 
         if (Cmd->Op == PS4_3D_OP_DRAW && (Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0)
             DstSpan = sizeof(PS4_3D_OCCLUSION_RESULT);
+        else if (Cmd->Op == PS4_3D_OP_DRAW && (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0)
+            DstSpan = sizeof(PS4_3D_SO_STATS_RESULT);
         else if (Cmd->Op == PS4_3D_OP_COPY_LINEAR)
             DstSpan = Cmd->CopyWidth;
         else
