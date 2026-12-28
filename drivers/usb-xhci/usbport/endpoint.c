@@ -342,6 +342,8 @@ USBPORT_NormalizeHsInterval(UCHAR Interval)
     return 1 << interval;
 }
 
+/* TransferCount only tells whether any transfer is submitted, so that a deep
+ * queue is not walked for every completion. */
 BOOLEAN
 NTAPI
 USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
@@ -362,7 +364,7 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
     if (!IsListEmpty(&Endpoint->TransferList))
     {
         /*
-         * Iterate TransferList to count active (non-completed) transfers.
+         * Iterate TransferList to find active (non-completed) transfers.
          * Completed transfers (TRANSFER_FLAG_COMPLETED) are still on the
          * TransferList waiting for FlushDoneTransfers to remove them, so
          * they must not count as "queued" -- otherwise AbortTransfers
@@ -385,9 +387,13 @@ USBPORT_EndpointHasQueuedTransfers(IN PDEVICE_OBJECT FdoDevice,
             /* At least one non-completed transfer exists */
             Result = TRUE;
 
-            if (TransferCount && (Transfer->Flags & TRANSFER_FLAG_SUBMITED))
+            if (!TransferCount)
+                break;
+
+            if (Transfer->Flags & TRANSFER_FLAG_SUBMITED)
             {
-                ++*TransferCount;
+                *TransferCount = 1;
+                break;
             }
         }
     }

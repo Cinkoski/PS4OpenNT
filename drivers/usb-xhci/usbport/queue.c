@@ -1013,7 +1013,10 @@ USBPORT_FlushPendingTransfers(IN PUSBPORT_ENDPOINT Endpoint)
                 goto Worker;
             }
 
+#if DBG
+            /* Reads every active IRP and URB, so it slows a deep queue down. */
             USBPORT_FindUrbInIrpTable(FdoExtension->ActiveIrpTable, Urb, Irp);
+#endif
             USBPORT_InsertIrpInTable(FdoExtension->ActiveIrpTable, Irp);
         }
 
