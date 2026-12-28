@@ -3136,8 +3136,8 @@ XHCI_GetEndpointDequeuePointer(
     if (Endpoint->StreamsEnabled &&
         Endpoint->StreamContextsPhysical.QuadPart != 0)
     {
-        return (Endpoint->StreamContextsPhysical.QuadPart & ~0xFULL) |
-               XHCI_EPCTX_LSA;
+        /* The cycle state lives in each stream context; this bit must be 0 here. */
+        return Endpoint->StreamContextsPhysical.QuadPart & ~0xFULL;
     }
 
     return ((Endpoint->TransferRing.PhysicalAddress.QuadPart +
@@ -3621,7 +3621,6 @@ XHCI_ConfigureSlotEndpoint(
      * For stream-enabled endpoints, set MaxPStreams in EpInfo.
      * This tells the xHCI hardware how to index the Stream Context Array.
      * MaxPStreams = log2(MaxStreamId + 1) where MaxStreamId is a power of 2.
-     * The LSA bit is already set in the dequeue pointer by XHCI_GetEndpointDequeuePointer.
      */
     if (Endpoint->StreamsEnabled && Endpoint->MaxStreamId != 0)
     {
