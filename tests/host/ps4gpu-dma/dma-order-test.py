@@ -89,7 +89,7 @@ functions = {
         "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d", "Ps4Gfx3dProbeSeparateVsSrvs",
         "Ps4WddmVertexStage", "Ps4WddmEmitVertexStage", "Ps4WddmEmitGeometryDraw",
         "Ps4WddmPsTableCbOffset", "Ps4WddmPsTableSamplerOffset", "Ps4WddmPsTableSrvOffset",
-        "Ps4WddmPsTableDimOffset", "Ps4WddmBuildGsTable", "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitTessTriDraw",
+        "Ps4WddmPsTableDimOffset", "Ps4WddmBuildGsTable", "Ps4Gfx3dEmitPointGsDraw", "Ps4Gfx3dEmitGsSoDraw", "Ps4Gfx3dEmitTessTriDraw",
         "Ps4WddmBuildSrvDims", "Ps4WddmExtSrvOffsets", "Ps4Gfx3dExtSrvSpan",
         "Ps4Gfx3dResetExtSrvTables", "Ps4Gfx3dWriteExtSrv",
     ),

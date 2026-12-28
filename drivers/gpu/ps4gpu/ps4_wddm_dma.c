@@ -1269,6 +1269,8 @@ Ps4WddmTranslate3dAddrs(
         return FALSE;
     if (Ps4WddmDrawUsesGsTable(Cmd) && !Wddm->Gfx3d->GeometryGsProbePassed)
         return FALSE;
+    if (Ps4WddmDrawUsesGsStreams(Cmd) && !Wddm->Gfx3d->GsSoProbePassed)
+        return FALSE;
     if (So && (!Wddm->Gfx3d->CompiledVsSoProbePassed ||
                ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS ||
                  PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO) &&

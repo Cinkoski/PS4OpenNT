@@ -58,6 +58,7 @@ typedef struct _PS4_GFX3D_STATE
     PS4_GPU_ALLOC   PointGsProbeBo;
     PS4_GPU_ALLOC   CompiledTessProbeBo;
     PS4_GPU_ALLOC   GeometryGsProbeBo;
+    PS4_GPU_ALLOC   GsSoProbeBo;
     PS4_GPU_ALLOC   SmokeRenderBo;
     PS4_GPU_ALLOC   SmokeSrcBo;
     PS4_GPU_ALLOC   SmokeDstBo;
@@ -88,7 +89,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ExperimentalSrvExtEnabled;
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
-    BOOLEAN         GsSoProbePassed; /* False until copy-VS/raster-stream contract is probed. */
+    BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */
     BOOLEAN         DrawAutoProbePassed;
     /* Set only when Ps4Gfx3dProbeGeometryGs reads back every expected pixel.
      * The point-GS probe does not qualify P43D v14 or v17. */
@@ -491,6 +492,12 @@ Ps4Gfx3dProbeStreamOutputSlots(PPS4_GFX3D_STATE Gfx3d);
  * GS instancing, descriptor tables and two targets, then checks every pixel. */
 NTSTATUS
 Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d);
+
+/* Streams three geometry streams into four buffers while rasterizing one of
+ * them, then checks data, cursors and pixels. Requires the geometry GS and the
+ * four-buffer probes and sets GsSoProbePassed. */
+NTSTATUS
+Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d);
 
 /* Slot memory layout inside each GTT IB slot passed to Ps4Gfx3dBuildWddmCmdIb */
 #define PS4_WDDM_3D_SLOT_VS_TBL_OFF         0x000UL

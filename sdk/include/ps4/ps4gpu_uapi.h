@@ -34,6 +34,7 @@
 #define PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT    (1UL << 0)
 /* The DrawAuto probe passed: the KMD accepts P43D v16 records. */
 #define PS4GPU_UMD_FEATURE_DRAW_AUTO               (1UL << 1)
+#define PS4GPU_UMD_FEATURE_GS_SO                   (1UL << 2)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {
