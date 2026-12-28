@@ -1673,6 +1673,156 @@ done:
     return result;
 }
 
+/* Two patches of three control points: indexed vertices, a per-instance element,
+ * and an early return. LDS must hold only what the hull shader reads. */
+static int
+test_vertex_shader_as_ls(void)
+{
+    enum { Vertices = 6, Guard = 0xcdcdcdcd };
+    const char *name = "DXBC vertex shader as LS";
+    const uint64_t table_base = UINT64_C(0x100000), vertex_base = UINT64_C(0x200000);
+    const uint64_t instance_base = UINT64_C(0x300000);
+    const uint32_t indices[Vertices] = {4u, 0u, 2u, 1u, 3u, 0u};
+    const uint32_t start_vertex = 1u, start_instance = 2u, instance = 1u;
+    const PS4_GCN_INPUT_ELEMENT elements[] = {
+        {0u, 4u, 2u, 0u, 0u, 0u}, /* v0: R32G32B32A32_FLOAT, per vertex */
+        {1u, 0u, 16u, 1u, 1u, 1u} /* v1: R32G32_FLOAT, per instance */
+    };
+    PS4_GCN_LS_LAYOUT layout = {0};
+    uint32_t vertices[8][5], instances[4][2], table[32] = {0};
+    uint32_t vertex_desc[4], table_address[2] = {(uint32_t)table_base, 0u};
+    PS4_GCN_PROGRAM program = {0};
+    SM4_BUF builder;
+    static GCN2_SEM_VM vm;
+    uint32_t start, lane, component, i;
+    int result = -1;
+
+    for (i = 0u; i < 8u; ++i)
+        for (component = 0u; component < 5u; ++component)
+            vertices[i][component] = component == 4u ? i & 1u : f32_bits((float)(10u * i + component));
+    for (i = 0u; i < 4u; ++i)
+        for (component = 0u; component < 2u; ++component)
+            instances[i][component] = f32_bits((float)(1000u + 10u * i + component));
+
+    sm4_init(&builder, 1u);
+    for (i = 0u; i < 2u; ++i)
+    {
+        start = sm4_begin(&builder, 0x5fu);
+        sm4_destination(&builder, 1u, i, i ? 3u : 15u);
+        sm4_end(&builder, start);
+    }
+    sm4_destination_declaration(&builder, 0x60u, 2u, 1u, 1, PS4_SV_INSTANCE_ID);
+    sm4_decl_outputs(&builder, 4u);
+    sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0xe4u);
+    sm4_mov(&builder, 2u, 1u, 15u, 1u, 0u, 0xe4u);
+    start = sm4_begin(&builder, sm4_token(0x3fu, 0, 1)); /* retc_nz v0.w */
+    sm4_source_scalar(&builder, 1u, 0u, 3u);
+    sm4_end(&builder, start);
+    sm4_mov(&builder, 2u, 3u, 3u, 1u, 1u, 0xe4u);
+    sm4_mov(&builder, 2u, 3u, 8u, 1u, 2u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    /* The HS reads o0.xyz and o3.xyw. Nothing reads o1 and o2. */
+    memset(layout.Slot, PS4_GCN_LS_UNUSED_SLOT, sizeof(layout.Slot));
+    layout.InputMask[0] = 7u;
+    layout.InputMask[3] = 11u;
+    layout.Slot[0] = 0u;
+    layout.Slot[3] = 1u;
+    layout.VertexBytes = 32u;
+    if (Ps4GcnCompileDxbcLs(builder.Data, builder.Len, elements, 2u, &layout, &program))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
+        return -1;
+    }
+    if (program.Stage != PS4_GCN_STAGE_LS || ((program.PgmRsrc1 >> 24) & 3u) != 3u || program.ParamCount)
+        goto done;
+
+    set_buffer_descriptor(vertex_desc, vertex_base, sizeof(vertices));
+    set_buffer_descriptor(&table[(PS4_3D_VS_TBL_VB_OFFSET + 16u) / 4u], instance_base, sizeof(instances));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, (1u << Vertices) - 1u);
+    memset(vm.Lds, 0xcd, sizeof(vm.Lds));
+    Gcn2SemSetSgprs(&vm, 0u, table_address, 2u);
+    Gcn2SemSetSgprs(&vm, 6u, vertex_desc, 4u);
+    vm.Sgprs[10] = start_vertex;
+    vm.Sgprs[11] = start_instance;
+    vm.Sgprs[12] = sizeof(vertices[0]);
+    vm.Sgprs[13] = sizeof(instances[0]);
+    for (lane = 0u; lane < Vertices; ++lane)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, indices[lane]);
+        Gcn2SemSetLaneVgpr(&vm, 1u, lane, lane); /* RelAutoIndex */
+        Gcn2SemSetLaneVgpr(&vm, 2u, lane, 0xdeadu); /* InstanceID / StepRate0 */
+        Gcn2SemSetLaneVgpr(&vm, 3u, lane, instance);
+    }
+    if (Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) ||
+        Gcn2SemMapMemory(&vm, vertex_base, vertices, sizeof(vertices), 0) ||
+        Gcn2SemMapMemory(&vm, instance_base, instances, sizeof(instances), 0) || Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (lane = 0u; lane <= Vertices; ++lane)
+    {
+        const uint32_t *vertex = vertices[(lane < Vertices ? indices[lane] : 0u) + start_vertex];
+        const uint32_t *per_instance = instances[start_instance + instance];
+        const int returned = vertex[4] != 0u;
+        uint32_t expected[8] = {vertex[1], vertex[2], vertex[3], Guard,
+            returned ? 0u : per_instance[0], returned ? 0u : per_instance[1], Guard, returned ? 0u : instance};
+
+        for (component = 0u; component < 8u; ++component)
+        {
+            uint32_t value, want = lane < Vertices ? expected[component] : Guard;
+            memcpy(&value, vm.Lds + 32u * lane + 4u * component, sizeof(value));
+            if (value != want)
+            {
+                fprintf(stderr, "FAIL [%s]: vertex %u DWORD %u = 0x%08x, expected 0x%08x\n",
+                        name, lane, component, value, want);
+                goto done;
+            }
+        }
+    }
+    result = 0;
+done:
+    if (result)
+        fprintf(stderr, "FAIL [%s]: LS program or LDS layout\n", name);
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+/* Without an instance ID the hardware loads only v0 and v1. */
+static int
+test_vertex_id_as_ls(void)
+{
+    const char *name = "DXBC SV_VertexID shader as LS";
+    PS4_GCN_LS_LAYOUT layout = {.InputMask = {1u}, .VertexBytes = PS4_GCN_LS_SLOT_BYTES};
+    PS4_GCN_PROGRAM program = {0};
+    SM4_BUF builder;
+    static GCN2_SEM_VM vm;
+    uint32_t lane, values[4 * 3] = {0};
+    int failed;
+
+    memset(layout.Slot + 1u, PS4_GCN_LS_UNUSED_SLOT, sizeof(layout.Slot) - 1u);
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 1u);
+    sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+    CHECK(name, !Ps4GcnCompileDxbcLs(builder.Data, builder.Len, NULL, 0u, &layout, &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, 7u);
+    for (lane = 0u; lane < 3u; ++lane)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, 70u + lane);
+        Gcn2SemSetLaneVgpr(&vm, 1u, lane, 2u - lane);
+    }
+    failed = Gcn2SemRun(&vm) || ((program.PgmRsrc1 >> 24) & 3u) != 1u;
+    memcpy(values, vm.Lds, sizeof(values));
+    Ps4GcnFreeProgram(&program);
+    CHECK(name, !failed && values[0] == 72u && values[4] == 71u && values[8] == 70u);
+    return 0;
+}
+
 static int
 test_point_geometry_shader(void)
 {
@@ -3583,6 +3733,8 @@ main(int argc, char **argv)
     failures += test_texture_sampling() != 0;
     failures += test_image_store_and_atomic() != 0;
     failures += test_triangle_tessellation_pipeline() != 0;
+    failures += test_vertex_shader_as_ls() != 0;
+    failures += test_vertex_id_as_ls() != 0;
     failures += test_point_geometry_shader() != 0;
     failures += test_dynamic_geometry_shader() != 0;
     failures += test_geometry_shader_resources() != 0;

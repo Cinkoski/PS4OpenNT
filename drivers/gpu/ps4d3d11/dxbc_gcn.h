@@ -87,7 +87,8 @@ typedef enum _PS4_GCN_STAGE
     PS4_GCN_STAGE_ES = 4,
     PS4_GCN_STAGE_GS_COPY_VS = 5,
     PS4_GCN_STAGE_HS = 6,
-    PS4_GCN_STAGE_DS = 7
+    PS4_GCN_STAGE_DS = 7,
+    PS4_GCN_STAGE_LS = 8 /* Vertex shader that feeds a hull shader. */
 } PS4_GCN_STAGE;
 
 #define PS4_GCN_PATCH_CONSTANT_REGISTERS 32u
@@ -103,6 +104,10 @@ typedef struct _PS4_GCN_ADVANCED_STAGE_INFO
     uint32_t TessDomain, TessPartitioning, TessOutputPrimitive;
     /* Four-bit masks indexed by DXBC register: HS writes or DS inputs. */
     uint8_t PatchConstantMask[PS4_GCN_PATCH_CONSTANT_REGISTERS];
+    /* Four-bit masks of the control-point inputs, by register: the VS outputs
+     * that any HS phase reads, or the HS outputs that the DS reads. */
+    uint8_t ControlPointMask[PS4_GCN_MAX_SIG_ENTRIES];
+    uint32_t HasControlPointPhase; /* Zero: the HS copies its input control points. */
 } PS4_GCN_ADVANCED_STAGE_INFO;
 
 int Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADVANCED_STAGE_INFO *Out);
@@ -424,6 +429,32 @@ int Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
                             const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount,
                             const PS4_GCN_POINT_GS_LAYOUT *Layout, uint32_t RingDescOffset,
                             PS4_GCN_PROGRAM *Es);
+
+#define PS4_GCN_LS_SLOT_BYTES  16u
+#define PS4_GCN_LS_UNUSED_SLOT 0xffu
+
+/* One LS output vertex in LDS: a 16-byte slot for every register that the HS
+ * reads, in register order. The HS finds input control point c of the patch p at
+ * (p * input control points + c) * VertexBytes. */
+typedef struct _PS4_GCN_LS_LAYOUT
+{
+    uint8_t InputMask[PS4_GCN_MAX_SIG_ENTRIES];
+    uint8_t Slot[PS4_GCN_MAX_SIG_ENTRIES]; /* PS4_GCN_LS_UNUSED_SLOT when not read. */
+    uint32_t VertexBytes;
+} PS4_GCN_LS_LAYOUT;
+
+/* Fails and leaves Out unchanged when the HS and the DS do not link. */
+int Ps4GcnPlanLsLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANCED_STAGE_INFO *Ds,
+                       PS4_GCN_LS_LAYOUT *Out);
+
+/*
+ * VS as LS: same user SGPRs as VS; v0 = vertex ID, v1 = index of the vertex in
+ * the thread group, v3 = instance ID. PgmRsrc1 holds VGPR_COMP_CNT. The caller
+ * adds LDS_SIZE to PgmRsrc2 because it depends on the patches per thread group.
+ */
+int Ps4GcnCompileDxbcLs(const uint32_t *Code, uint32_t Dwords,
+                       const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount,
+                       const PS4_GCN_LS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ls);
 
 /*
  * Compile a DXBC SM4/SM5 shader into AMD GCN 1.1 (gfx704 / Bonaire) machine code.
