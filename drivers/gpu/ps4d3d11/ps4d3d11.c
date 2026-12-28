@@ -1360,6 +1360,7 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
         Ps4FailQueryPages(&Dev->Occlusion, Dev->CurrentBatch, Hr);
         Ps4FailQueryPages(&Dev->PipelineStats, Dev->CurrentBatch, Hr);
         Ps4FailQueryPages(&Dev->Timestamps, Dev->CurrentBatch, Hr);
+        Ps4FailQueryPages(&Dev->SoStats, Dev->CurrentBatch, Hr);
         Ps4SetError(Dev, Hr);
     }
 
@@ -8671,7 +8672,7 @@ Ps4AcquireQueryPage(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
     }
 
     if (Data != NULL)
-        memset(Data, Stream == &Dev->Occlusion ? 0 : 0xff, PS4_D3D11_PAGE_SIZE);
+        memset(Data, Stream == &Dev->Occlusion || Stream == &Dev->SoStats ? 0 : 0xff, PS4_D3D11_PAGE_SIZE);
     Ps4UnlockAllocation(Dev, Page->Allocation);
     if (Data == NULL)
     {
@@ -8703,7 +8704,9 @@ Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
     PS4_D3D11_QUERY_PAGE *Page = Stream->Tail;
     const BOOL Pipeline = Stream == &Dev->PipelineStats;
     const BOOL Timestamp = Stream == &Dev->Timestamps;
+    const BOOL SoStats = Stream == &Dev->SoStats;
     const UINT ResultBytes = Pipeline ? sizeof(PS4_3D_PIPELINE_RESULT) :
+        SoStats ? sizeof(PS4_3D_SO_STATS_RESULT) :
         Timestamp ? PS4_3D_TIMESTAMP_BYTES : sizeof(PS4_3D_OCCLUSION_RESULT);
     UINT Offset;
 
@@ -8733,7 +8736,17 @@ Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
     }
     else
     {
-        if (!Timestamp)
+        if (SoStats)
+        {
+            UINT i;
+
+            Cmd->DrawFlags |= PS4_3D_DRAW_SO_STATS;
+            Page->SoStreams[Page->Count] = 0;
+            for (i = 0; i < PS4_3D_SO_SLOTS; ++i)
+                if (Cmd->GsSo.Targets[i].Enabled)
+                    Page->SoStreams[Page->Count] |= (UCHAR)(1U << Cmd->GsSo.Streams[i]);
+        }
+        else if (!Timestamp)
             Cmd->DrawFlags |= PS4_3D_DRAW_OCCLUSION;
         Offset = FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress);
     }
@@ -9219,6 +9232,19 @@ Ps4SoActiveSlots(
     return Slots;
 }
 
+/* The VGT counts only streams with buffers. A declared stream without them would
+ * be missing from an active statistics query. */
+static BOOL
+Ps4SoStatsCovered(const PS4_D3D11_SHADER *So, UINT Slots)
+{
+    UINT i;
+
+    for (i = 0; i < So->SoEntryCount; ++i)
+        if (!(Slots & (1U << So->SoEntries[i].OutputSlot)))
+            return FALSE;
+    return TRUE;
+}
+
 static HRESULT
 Ps4PrepareSoTargets(
     PS4_D3D11_DEVICE *Dev,
@@ -9326,7 +9352,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     Hr = Ps4SelectSoCommandVersion(
         Dev, So, Multi,
         Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST &&
-            !IndirectBuf && !Indexed && InstanceCount == 1U && !StartInstance,
+            !IndirectBuf && !Indexed && InstanceCount == 1U && !StartInstance &&
+            !Dev->SoStats.ActiveQueries, /* Only v15 records take statistics. */
         &LayoutVersion, &Full);
     if (FAILED(Hr))
         return Hr;
@@ -9366,7 +9393,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return Hr;
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + Active * 2 + (Geometry ? 3 : 0) +
                  (GsDescriptors ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
-                 (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0);
+                 (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0) + (Dev->SoStats.ActiveQueries ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), PatchCount, PatchCount))
         return E_FAIL;
 
@@ -9509,6 +9536,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         Target->SoStrideBytes = So->SoStrideBytes[i];
         Dev->SoOffsetBytes[i] = UINT_MAX;
     }
+    if (Dev->SoStats.ActiveQueries)
+        Ps4RecordQuerySample(Dev, &Dev->SoStats, Cmd, CmdOff, FALSE);
     Dev->SoBatchQueued = TRUE;
     Dev->CommandOffset += sizeof(*Cmd);
     return S_OK;
@@ -9615,6 +9644,7 @@ Ps4EmitDraw(
     BOOL NoAttachments;
     BOOL TakeOcclusion;
     BOOL TakePipelineStats;
+    BOOL TakeSoStats;
     BOOL DualSourceBlend;
     BOOL Mrt;
     BOOL UsesVolumeMipLoads = FALSE;
@@ -9701,6 +9731,11 @@ Ps4EmitDraw(
     }
     if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
     {
+        if (Dev->SoStats.ActiveQueries && !Ps4SoStatsCovered(Dev->Gs, Ps4SoActiveSlots(Dev, Dev->Gs)))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
         if (!RasterizedSo)
         {
             BOOL AnyTarget = FALSE;
@@ -10276,7 +10311,8 @@ Ps4EmitDraw(
             return;
         }
     }
-    QueryPatch = TakeOcclusion + TakePipelineStats + (Predicate != NULL);
+    TakeSoStats = GsSo && Dev->SoStats.ActiveQueries != 0;
+    QueryPatch = TakeOcclusion + TakePipelineStats + TakeSoStats + (Predicate != NULL);
     /* The vertex count comes from slot 0, which must not have been folded. */
     if (DrawAuto && (Streams[0].Resource != Dev->DrawAutoSource ||
                      Streams[0].Offset != Dev->VertexOffsets[0] ||
@@ -10832,6 +10868,8 @@ Ps4EmitDraw(
         Ps4RecordQuerySample(Dev, &Dev->Occlusion, Cmd, CmdOff, PsVar != NULL);
     if (TakePipelineStats)
         Ps4RecordQuerySample(Dev, &Dev->PipelineStats, Cmd, CmdOff, PsVar != NULL);
+    if (TakeSoStats)
+        Ps4RecordQuerySample(Dev, &Dev->SoStats, Cmd, CmdOff, PsVar != NULL);
     Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
 
     Dev->CommandOffset += Cmd->Size;
@@ -10961,8 +10999,52 @@ Ps4Flush(D3D10DDI_HDEVICE hDevice)
  * Queries
  * ============================================================================ */
 
+/* Output streams that a stream-output query covers, or 0 for other queries. The
+ * overflow predicate without a stream covers every buffer (D3D11_QUERY in the
+ * Windows SDK); the statistics without one are those of stream 0. */
+static UINT
+Ps4SoQueryStreams(D3D10DDI_QUERY Type)
+{
+    switch (Type)
+    {
+        case D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE:
+            return 15U;
+        case D3D10DDI_QUERY_STREAMOUTPUTSTATS:
+        case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM0:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0:
+            return 1U;
+        case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM1:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1:
+            return 2U;
+        case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM2:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2:
+            return 4U;
+        case D3D11DDI_QUERY_STREAMOUTPUTSTATS_STREAM3:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3:
+            return 8U;
+        default:
+            return 0U;
+    }
+}
+
 static BOOL
-Ps4QueryTypeSupported(D3D10DDI_QUERY Type)
+Ps4IsSoOverflowQuery(D3D10DDI_QUERY Type)
+{
+    switch (Type)
+    {
+        case D3D10DDI_QUERY_STREAMOVERFLOWPREDICATE:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM0:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM1:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM2:
+        case D3D11DDI_QUERY_STREAMOVERFLOWPREDICATE_STREAM3:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static BOOL
+Ps4QueryTypeSupported(const PS4_D3D11_DEVICE *Dev, D3D10DDI_QUERY Type)
 {
     switch (Type)
     {
@@ -10975,7 +11057,7 @@ Ps4QueryTypeSupported(D3D10DDI_QUERY Type)
         case D3D11DDI_QUERY_PIPELINESTATS:
             return TRUE;
         default:
-            return FALSE;
+            return Dev->HasSoStats && Ps4SoQueryStreams(Type) != 0U;
     }
 }
 
@@ -11013,6 +11095,8 @@ Ps4GetQueryStream(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query)
     if (Dev->HasHardwarePipelineStats &&
         (Query->Type == D3D10DDI_QUERY_PIPELINESTATS || Query->Type == D3D11DDI_QUERY_PIPELINESTATS))
         return &Dev->PipelineStats;
+    if (Dev->HasSoStats && Ps4SoQueryStreams(Query->Type))
+        return &Dev->SoStats;
     return NULL;
 }
 
@@ -11061,6 +11145,27 @@ Ps4AccumulatePipelineStats(
     if (NoPixelShader)
         Sum.PsInvocations = Total->PsInvocations;
     *Total = Sum;
+    return TRUE;
+}
+
+/* A draw without a stream leaves its counts at zero. */
+static BOOL
+Ps4AccumulateSoStats(PS4_D3D11_QUERY *Query, const PS4_3D_SO_STATS_RESULT *Result, UINT Sampled)
+{
+    UINT Stream;
+
+    Sampled &= Ps4SoQueryStreams(Query->Type);
+    for (Stream = 0; Stream < 4U; ++Stream)
+    {
+        ULONGLONG Written, Needed;
+
+        if (!(Sampled & (1U << Stream)))
+            continue;
+        if (!Ps4WddmSoStatsCounts(Result, Stream, &Written, &Needed))
+            return FALSE;
+        Query->SoWritten += Written;
+        Query->SoNeeded += Needed;
+    }
     return TRUE;
 }
 
@@ -11154,6 +11259,13 @@ Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
                         Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
                     continue;
                 }
+                if (Stream == &Dev->SoStats)
+                {
+                    if (!Ps4AccumulateSoStats(Query, &((const PS4_3D_SO_STATS_RESULT *)Data)[Index],
+                                              Page->SoStreams[Index]))
+                        Hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    continue;
+                }
                 Result = &((const PS4_3D_OCCLUSION_RESULT *)Data)[Index];
                 for (Rb = 0; Rb < PS4_3D_OCCLUSION_MAX_RBS; Rb++)
                 {
@@ -11226,7 +11338,7 @@ Ps4CreateQuery(
     ZeroMemory(Q, sizeof(*Q));
     Q->Type = pCreateQuery->Query;
     Q->MiscFlags = pCreateQuery->MiscFlags;
-    if (!Ps4QueryTypeSupported(Q->Type))
+    if (!Ps4QueryTypeSupported(Dev, Q->Type))
         Ps4SetError(Dev, E_NOTIMPL);
 }
 
@@ -11267,7 +11379,7 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
 
     if (Dev == NULL || Q == NULL)
         return;
-    if (!Ps4QueryTypeSupported(Q->Type))
+    if (!Ps4QueryTypeSupported(Dev, Q->Type))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11295,6 +11407,7 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
         Q->FirstSample = Stream->Samples;
         Q->EndSample = Stream->Samples;
         Q->SamplesPassed = 0;
+        Q->SoWritten = Q->SoNeeded = 0;
         Q->SampleError = S_OK;
         ZeroMemory(&Q->PipelineTotals, sizeof(Q->PipelineTotals));
         if (WasActive)
@@ -11375,7 +11488,7 @@ Ps4QueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
 
     if (Dev == NULL || Q == NULL)
         return;
-    if (!Ps4QueryTypeSupported(Q->Type))
+    if (!Ps4QueryTypeSupported(Dev, Q->Type))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11515,7 +11628,7 @@ Ps4QueryGetData(
 
     if (Dev == NULL || Q == NULL)
         return;
-    if (!Ps4QueryTypeSupported(Q->Type))
+    if (!Ps4QueryTypeSupported(Dev, Q->Type))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11561,6 +11674,23 @@ Ps4QueryGetData(
                     *(UINT64 *)pData = Q->SamplesPassed;
                 else if (Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE && DataSize >= sizeof(BOOL))
                     *(BOOL *)pData = Q->SamplesPassed != 0;
+            }
+            return;
+        }
+        if (Stream == &Dev->SoStats)
+        {
+            if (pData == NULL)
+                return;
+            if (Ps4IsSoOverflowQuery(Q->Type))
+            {
+                if (DataSize >= sizeof(BOOL))
+                    *(BOOL *)pData = Q->SoWritten != Q->SoNeeded;
+            }
+            else if (DataSize >= sizeof(D3D10_DDI_QUERY_DATA_SO_STATISTICS))
+            {
+                D3D10_DDI_QUERY_DATA_SO_STATISTICS *Stats = (D3D10_DDI_QUERY_DATA_SO_STATISTICS *)pData;
+                Stats->NumPrimitivesWritten = Q->SoWritten;
+                Stats->PrimitivesStorageNeeded = Q->SoNeeded;
             }
             return;
         }
@@ -13030,7 +13160,7 @@ static VOID APIENTRY
 Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
 {
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    PS4_D3D11_QUERY_PAGE *Lists[6];
+    PS4_D3D11_QUERY_PAGE *Lists[8];
     UINT i;
 
     if (Dev == NULL)
@@ -13066,6 +13196,8 @@ Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
     Lists[3] = Dev->PipelineStats.Spare;
     Lists[4] = Dev->Timestamps.Head;
     Lists[5] = Dev->Timestamps.Spare;
+    Lists[6] = Dev->SoStats.Head;
+    Lists[7] = Dev->SoStats.Spare;
     for (i = 0; i < ARRAYSIZE(Lists); i++)
     {
         PS4_D3D11_QUERY_PAGE *Page = Lists[i];
@@ -14542,6 +14674,8 @@ Ps4CreateDevice(
                 (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_GEOMETRY_GS) != 0;
             Dev->HasPrivateGsSo = Dev->HasPrivateSoSlots && Dev->HasPrivateGeometryGs &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_GS_SO) != 0;
+            Dev->HasSoStats = Dev->HasPrivateGsSo &&
+                (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SO_STATS) != 0;
             Dev->HasPrivateDrawAuto = Dev->HasPrivateSo &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DRAW_AUTO) != 0;
             Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
