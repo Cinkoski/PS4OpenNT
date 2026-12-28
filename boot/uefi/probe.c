@@ -10,9 +10,13 @@
 
 #define FADT_BOOT_ARCH      109U    /* IAPC_BOOT_ARCH, 16 bits */
 #define FADT_NO_CMOS_RTC    0x20U
+#define FADT_FLAGS_HIGH     113U    /* bits 8 to 15 of the feature flags */
+#define FADT_RESET_REG_SUP  0x04U   /* bit 10 */
+#define FADT_RESET_REG      116U    /* Generic Address Structure */
+#define FADT_RESET_VALUE    128U
 
 /* Renames the \_S5 sleep-type package (NameOp, optional root prefix, "_S5_")
- * so that the OS finds no S5 and leaves the power-off to the HAL. */
+ * so that the OS finds no S5 and leaves the power-off to pci.sys. */
 static int aml_hide_s5(UINT8 *t)
 {
     UINT32 len = acpi_rd32(t + 4), n = 0;
@@ -48,6 +52,19 @@ int acpi_hide_s5(const UINT8 *rsdp)
     return n;
 }
 
+/* The next FADT of at least len bytes, for a change in place. Out of line: the
+ * image has to stay small. */
+static __attribute__((noinline)) UINT8 *next_fadt(const UINT8 *rsdp, UINT32 len, UINT32 *i)
+{
+    struct acpi_map map = { .limit = g_map_limit };
+    struct acpi_root root = acpi_root(map, rsdp);
+    const UINT8 *f;
+
+    while ((f = acpi_next(map, root, "FACP", i)) && acpi_rd32(f + 4) < len)
+        ;
+    return (UINT8 *)f;
+}
+
 /*
  * Sets "CMOS RTC Not Present" in IAPC_BOOT_ARCH, so that the HAL neither reads
  * the clock nor waits for its interrupts. Only for a console whose ports 0x70
@@ -58,21 +75,38 @@ int acpi_hide_s5(const UINT8 *rsdp)
  */
 int acpi_mark_no_rtc(const UINT8 *rsdp)
 {
-    struct acpi_map map = { .limit = g_map_limit };
-    struct acpi_root root = acpi_root(map, rsdp);
-    const UINT8 *f;
     UINT32 i = 0;
+    UINT8 *t;
     int n = 0;
 
-    while ((f = acpi_next(map, root, "FACP", &i))) {
-        UINT8 *t = (UINT8 *)f;
-
-        if (acpi_rd32(f + 4) < FADT_BOOT_ARCH + 2)
-            continue;
+    while ((t = next_fadt(rsdp, FADT_BOOT_ARCH + 2, &i))) {
         if (!(t[FADT_BOOT_ARCH] & FADT_NO_CMOS_RTC)) {
             t[FADT_BOOT_ARCH] |= FADT_NO_CMOS_RTC;
             t[9] -= FADT_NO_CMOS_RTC;
         }
+        n++;
+    }
+    return n;
+}
+
+/*
+ * Describes a reset register: one byte in memory. The PS4 firmware gives none.
+ * The HAL writes it when it is to restart the system. Changed in place like the
+ * flag above. Returns how many FADTs have it.
+ */
+int acpi_set_reset_register(const UINT8 *rsdp, UINT64 address, UINT8 value)
+{
+    static const UINT8 reg[4] = { 0, 8, 0, 1 };    /* memory, 8 bits wide, offset 0, byte access */
+    UINT32 i = 0;
+    UINT8 *t;
+    int n = 0;
+
+    while ((t = next_fadt(rsdp, FADT_RESET_VALUE + 1, &i))) {
+        t[FADT_FLAGS_HIGH] |= FADT_RESET_REG_SUP;
+        memcpy(t + FADT_RESET_REG, reg, sizeof(reg));
+        memcpy(t + FADT_RESET_REG + 4, &address, sizeof(address));
+        t[FADT_RESET_VALUE] = value;
+        t[9] -= acpi_sum(t, acpi_rd32(t + 4));
         n++;
     }
     return n;
