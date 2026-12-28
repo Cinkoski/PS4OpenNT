@@ -5203,16 +5203,13 @@ USBH_HasUasStreamsSetting(IN PUSB_CONFIGURATION_DESCRIPTOR ConfigDescriptor,
     return FALSE;
 }
 
-/*
- * DIAGNOSTIC BUILD, do not merge: UAS is off unless
- * Services\usbhub\Parameters\DisableUas is set to 0.
- */
+/* Services\usbhub\Parameters\DisableUas = 1 keeps UAS disks on bulk-only. */
 static
 BOOLEAN
 USBH_IsUasDisabled(VOID)
 {
     RTL_QUERY_REGISTRY_TABLE QueryTable[2];
-    ULONG Value = 1;
+    ULONG Value = 0;
 
     RtlZeroMemory(QueryTable, sizeof(QueryTable));
     QueryTable[0].QueryRoutine = USBH_GetConfigValue;
