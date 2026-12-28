@@ -207,6 +207,14 @@
       "architectures": ["amd64"],
       "artifacts": ["ps4videocaps.exe"],
       "install": "Windows/System32"
+    },
+    {
+      "id": "ps4d3d11test",
+      "source": "tests/hardware/ps4d3d11test",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4d3d11test.exe"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
     }
   ],
   "driver_packages": [
