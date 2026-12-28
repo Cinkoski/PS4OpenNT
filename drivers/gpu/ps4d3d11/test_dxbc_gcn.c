@@ -4961,23 +4961,22 @@ fail:
     return -1;
 }
 
-/* Encodings of the control-point phase, and of the copy that replaces it. The
- * semantic test tessellation-test.c executes the same programs. */
+/* Encodings of whole hull shaders. The semantic test tessellation-test.c executes
+ * the same programs. */
 static int
 run_hs(void)
 {
 #define DWORDS(code) (sizeof(code) / sizeof((code)[0]))
-#define SHADER(name) \
-        {#name, pipe_##name##_hs_shex, pipe_##name##_ds_shex, \
-         DWORDS(pipe_##name##_hs_shex), DWORDS(pipe_##name##_ds_shex)}
+#define SHADER(hs, ds) {#hs, pipe_##hs##_shex, pipe_##ds##_shex, DWORDS(pipe_##hs##_shex), DWORDS(pipe_##ds##_shex)}
     static const struct
     {
         const char *Name;
         const uint32_t *Hs, *Ds;
         uint32_t HsLength, DsLength;
-    } shaders[] = {SHADER(tri), SHADER(quad), SHADER(line), SHADER(line32), SHADER(single)};
+    } shaders[] = {SHADER(tri_hs, tri_ds), SHADER(tri_join_hs, tri_ds), SHADER(quad_hs, quad_ds), SHADER(line_hs, line_ds),
+                 SHADER(line32_hs, line32_ds), SHADER(single_hs, single_ds)};
 #undef SHADER
-    uint32_t tokens[1024], i, length;
+    uint32_t i;
 
     for (i = 0u; i < DWORDS(shaders); ++i)
     {
@@ -4986,15 +4985,10 @@ run_hs(void)
         PS4_GCN_PROGRAM hs = {0};
         int rc;
 
-        for (length = 2u; length < shaders[i].HsLength; length += (shaders[i].Hs[length] >> 24) & 0x7fu)
-            if ((shaders[i].Hs[length] & 0x7ffu) == 0x73u || (shaders[i].Hs[length] & 0x7ffu) == 0x74u)
-                break;
-        memcpy(tokens, shaders[i].Hs, length * sizeof(tokens[0]));
-        tokens[1] = length;
         rc = Ps4GcnReadAdvancedStageInfo(shaders[i].Hs, shaders[i].HsLength, &hs_info) ||
              Ps4GcnReadAdvancedStageInfo(shaders[i].Ds, shaders[i].DsLength, &ds_info) ||
              Ps4GcnPlanTessLayout(&hs_info, &ds_info, &layout) ||
-             Ps4GcnCompileDxbcHs(tokens, length, &layout, &hs) ||
+             Ps4GcnCompileDxbcHs(shaders[i].Hs, shaders[i].HsLength, &layout, &hs) ||
              hs.Stage != PS4_GCN_STAGE_HS || hs.PgmRsrc2 != 0xa0u || /* 16 user SGPRs, OC_LDS_EN */
              verify_point_program(shaders[i].Name, &hs);
         if (rc)
@@ -5004,7 +4998,7 @@ run_hs(void)
             return -1;
     }
 #undef DWORDS
-    printf("PASS HS | FXC control-point phases to LDS reads and off-chip stores | llvm-mc BIT-EXACT\n");
+    printf("PASS HS | FXC hull shaders to off-chip and tess factor stores | llvm-mc BIT-EXACT\n");
     return 0;
 }
 

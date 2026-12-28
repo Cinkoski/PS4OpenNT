@@ -4,7 +4,8 @@
  * PURPOSE:     Tessellation pipelines for the shader translator host tests
  *
  * test_tess_pipeline_shex.h holds the output of FXC 47 for these entry points.
- * Every arithmetic result is exact, so the tests can compare bits.
+ * Every result is exact or a single rounded square root, sum or product, so the tests
+ * can compare bits.
  */
 
 cbuffer Constants : register(b0)
@@ -25,7 +26,8 @@ Texture2D<float4> Map : register(t3);
 SamplerState MapSampler : register(s2);
 
 /* Tri domain, 4 to 3 control points. The patch constants depend on the input
- * and the output control points and on each other. */
+ * and the output control points and on each other. TRI_JOIN makes FXC emit a join
+ * phase that reads the factors of the fork phases. */
 
 struct TriVertex
 {
@@ -67,8 +69,19 @@ TriConstants tri_constants(InputPatch<TriVertex, 4> patch, const OutputPatch<Tri
     TriConstants result;
     [unroll]
     for (uint i = 0; i < 3; ++i)
+#ifdef TRI_JOIN
+    {
+        float3 edge = points[i].Position.xyz - points[(i + 1) % 3].Position.xyz;
+        result.Edges[i] = clamp(length(edge) * Scale.w, 1.0, 64.0);
+    }
+#else
         result.Edges[i] = clamp(points[i].Position.x - points[(i + 1) % 3].Position.y, 1.0, Limit);
+#endif
+#ifdef TRI_JOIN
+    result.Inside = (result.Edges[0] + result.Edges[1] + result.Edges[2]) * 0.25;
+#else
     result.Inside = (result.Edges[0] + result.Edges[1] + result.Edges[2]) * 0.5;
+#endif
     [unroll]
     for (uint k = 0; k < 4; ++k)
         result.Corners[k] = patch[k].Position + points[k % 3].Normal + primitive;
@@ -80,7 +93,9 @@ TriConstants tri_constants(InputPatch<TriVertex, 4> patch, const OutputPatch<Tri
 [outputtopology("triangle_cw")]
 [outputcontrolpoints(3)]
 [patchconstantfunc("tri_constants")]
-[maxtessfactor(64.0)]
+#ifndef TRI_JOIN
+[maxtessfactor(64.0)] /* Makes FXC add a min() for each factor. */
+#endif
 TriPoint tri_hs(InputPatch<TriVertex, 4> patch, uint id : SV_OutputControlPointID,
                 uint primitive : SV_PrimitiveID)
 {

@@ -52,6 +52,9 @@ typedef struct _GCN2_SEM_VM
     uint32_t MessageCount;
     char Error[256];
     int Ended;
+    /* Gcn2SemRun returns after an S_BARRIER with AtBarrier set, so that a test can
+     * run the other waves of the thread group and then call it again. */
+    int StopAtBarrier, AtBarrier;
 } GCN2_SEM_VM;
 
 void Gcn2SemInit(GCN2_SEM_VM *Vm, const uint32_t *Code, uint32_t CodeDwords,

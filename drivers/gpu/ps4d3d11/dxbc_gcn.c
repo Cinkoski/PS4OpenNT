@@ -111,6 +111,7 @@
 #define SGPR_CS_TGID_X                  16u /* s[16:18] system TGID.xyz */
 
 #define SGPR_CB0_ALIGNED                20u /* s[20:23] 4-aligned copy of CB0 */
+#define SGPR_HS_FACTOR_ALIGNED          28u /* s[28:31] HS 4-aligned copy of the factor ring */
 #define SGPR_VB0_ALIGNED                24u /* s[24:27] VS 4-aligned copy of VB0 */
 #define SGPR_SRV0_ALIGNED               24u /* s[24:31] PS 4-aligned copy of SRV0 */
 #define SGPR_UAV0_ALIGNED               24u /* s[24:27] CS 4-aligned copy of buffer UAV0 */
@@ -642,7 +643,11 @@
 #define SM4_RT_OMASK                    0x0Fu
 #define SM5_RT_FUNCTION_POINTER         0x13u
 #define SM5_RT_OUTPUT_CONTROL_POINT_ID  0x16u /* vOutputControlPointID */
+#define SM5_RT_FORK_INSTANCE_ID         0x17u /* vForkInstanceID */
+#define SM5_RT_JOIN_INSTANCE_ID         0x18u /* vJoinInstanceID */
 #define SM5_RT_INPUT_CONTROL_POINT      0x19u /* vicp */
+#define SM5_RT_OUTPUT_CONTROL_POINT     0x1Au /* vocp */
+#define SM5_RT_INPUT_PATCH_CONSTANT     0x1Bu /* vpc */
 #define SM5_RT_UAV                      0x1Eu
 #define SM5_RT_TGSM                     0x1Fu
 #define SM5_RT_THREAD_ID                0x20u /* SV_DispatchThreadID */
@@ -726,6 +731,8 @@
 #define MAX_CF_DEPTH                    16u
 #define MAX_STATIC_LABELS               4096u
 #define MAX_INLINED_INSTRUCTIONS         65536u
+#define MAX_HS_PHASE_INSTANCES          128u
+#define MAX_TESS_FACTORS                6u
 #define MAX_ICB_VEC4S                   256u
 #define MAX_SWITCH_PATCHES              64u
 
@@ -837,18 +844,28 @@ typedef struct _IDX_TEMP_DECL
     uint32_t VgprBase;
 } IDX_TEMP_DECL;
 
-/* Hull shader inputs that live in memory. */
+/* Hull shader inputs by register: declarations for each register type. */
 enum
 {
-    TESS_INPUT_POINTS, /* Input control points: v[][] or vicp[][]. */
+    TESS_INPUT_POINTS,        /* Input control points in LDS: v[][] or vicp[][]. */
+    TESS_INPUT_OUTPUT_POINTS, /* Output control points in LDS: vocp[][]. */
+    TESS_INPUT_PATCH,         /* Patch constants of the earlier phases in VGPRs: vpc[]. */
     TESS_INPUT_KINDS
 };
 
 typedef enum _HS_PHASE_KIND
 {
     HS_PHASE_NONE,
-    HS_PHASE_CONTROL_POINT
+    HS_PHASE_CONTROL_POINT,
+    HS_PHASE_FORK,
+    HS_PHASE_JOIN
 } HS_PHASE_KIND;
+
+typedef struct _HS_PHASE
+{
+    HS_PHASE_KIND Kind;
+    uint32_t Begin, End; /* DWORDs of the phase, without its opcode. */
+} HS_PHASE;
 
 typedef struct _GCN_CTX
 {
@@ -966,10 +983,16 @@ typedef struct _GCN_CTX
     const PS4_GCN_TESS_LAYOUT *TessLayout;
     HS_PHASE_KIND HsPhase; /* The phase that is scanned or translated. */
     IO_DECL TessInputs[TESS_INPUT_KINDS][MAX_IO_REGS];
-    uint32_t TessReadsPrimitiveId, HsReadsPointId;
+    uint32_t TessReadsPrimitiveId, HsReadsPointId, HsReadsInstanceId;
+    uint32_t HsInstanceCount, HsInstanceId; /* Of the current fork or join phase. */
+    uint32_t HsFactor[MAX_TESS_FACTORS]; /* In ring order: 1 + register * 4 + component. */
+    uint32_t HsIdxTempVgprs, HsIdxTempBase; /* The indexable temporaries of all phases overlap. */
+    uint32_t HsOutputVgprBase; /* So do the control-point outputs and the patch constants. */
+    uint32_t HsOutputRegisters;
     uint32_t HsPointIdVgpr;   /* Output control point, 0..31. */
     uint32_t HsPatchVgpr;     /* Patch in the thread group. */
     uint32_t HsInputBaseVgpr; /* LDS address of the input control points of the patch. */
+    uint32_t HsOutputBaseVgpr; /* LDS address of the output control points of the patch. */
 
     /* Shader register maps */
     IO_DECL       Inputs[MAX_IO_REGS];
@@ -1990,7 +2013,7 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
 {
     enum { Gs = 2, Hs = 3, Ds = 4 };
     enum { InputRegister = 1, OutputRegister = 2, PrimitiveIdRegister = 11,
-           InputControlPointRegister = 25, PatchConstantRegister = 27 };
+           InputControlPointRegister = 25, OutputControlPointRegister = 26, PatchConstantRegister = 27 };
     PS4_GCN_ADVANCED_STAGE_INFO Info = {0};
     uint32_t Pos, End, Version;
     int StreamTopology = 0;
@@ -2132,6 +2155,16 @@ Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADV
                     Info.ControlPointMask[Tokens[Pos + 3u]] |= (uint8_t)Mask;
                     break;
                 }
+                if (!IsOutput && InPatchPhase && Type == OutputControlPointRegister)
+                {
+                    Mask = (Operand >> 4) & 0xfu;
+                    if (Length != 4u || (Token & 0x80000000u) || (Operand & 0x8000000fu) != 2u ||
+                        ((Operand >> 20) & 0xffu) != 2u || !Mask ||
+                        Tokens[Pos + 2u] != Info.OutputControlPoints || Tokens[Pos + 3u] >= PS4_GCN_MAX_SIG_ENTRIES)
+                        return -1;
+                    Info.OutputPointReadMask[Tokens[Pos + 3u]] |= (uint8_t)Mask;
+                    break;
+                }
                 /* A later HS phase can also read back patch constants; only the DS links on them. */
                 if (Type != (IsOutput ? OutputRegister : PatchConstantRegister) ||
                     (!IsOutput && Info.ShaderType != Ds))
@@ -2254,8 +2287,20 @@ Ps4GcnPlanTessLayout(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANC
         Layout.PointMask[Reg] = Ds->ControlPointMask[Reg];
         if (Hs->HasControlPointPhase && (Layout.PointMask[Reg] & ~Hs->ControlPointOutputMask[Reg]))
             return -1;
+        /* Without a control-point phase FXC reads the input control points instead. */
+        Layout.HsPointMask[Reg] = Hs->OutputPointReadMask[Reg];
+        if (Layout.HsPointMask[Reg] & ~Hs->ControlPointOutputMask[Reg])
+            return -1;
+        Layout.PatchMask[Reg] = Ds->PatchConstantMask[Reg]; /* Ps4GcnTessStagesMatch has checked them. */
     }
     Layout.PointBytes = plan_tess_slots(Layout.PointMask, Layout.PointSlot);
+    Layout.HsPointBytes = plan_tess_slots(Layout.HsPointMask, Layout.HsPointSlot);
+    Layout.PatchBytes = plan_tess_slots(Layout.PatchMask, Layout.PatchSlot);
+    Layout.TessDomain = Hs->TessDomain;
+    Layout.FactorDwords = Hs->TessDomain * 2u;
+    Layout.LdsBytesPerPatch = Hs->InputControlPoints * Layout.Ls.VertexBytes +
+                              Hs->OutputControlPoints * Layout.HsPointBytes;
+    Layout.OffchipBytesPerPatch = Hs->OutputControlPoints * Layout.PointBytes + Layout.PatchBytes;
     Layout.InputControlPoints = Hs->InputControlPoints;
     Layout.OutputControlPoints = Hs->OutputControlPoints;
     Layout.UsesPrimitiveId = Hs->UsesPrimitiveId | Ds->UsesPrimitiveId;
@@ -3175,14 +3220,25 @@ invalid:
     return -1;
 }
 
-/* Declarations of an input register type that a tessellation stage reads from
- * memory. NULL: the current phase has no such input. */
+static int
+hs_in_patch_phase(const GCN_CTX *c)
+{
+    return c->HsPhase == HS_PHASE_FORK || c->HsPhase == HS_PHASE_JOIN;
+}
+
+/* Declarations of an input register type that belongs to tessellation. NULL: the
+ * current phase has no such input. */
 static IO_DECL *
 tess_input_decls(GCN_CTX *c, uint32_t reg_type)
 {
-    if (c->HsPhase == HS_PHASE_CONTROL_POINT &&
-        (reg_type == SM4_RT_INPUT || reg_type == SM5_RT_INPUT_CONTROL_POINT))
+    if (c->HsPhase != HS_PHASE_NONE && reg_type == SM5_RT_INPUT_CONTROL_POINT)
         return c->TessInputs[TESS_INPUT_POINTS];
+    if (c->HsPhase == HS_PHASE_CONTROL_POINT && reg_type == SM4_RT_INPUT)
+        return c->TessInputs[TESS_INPUT_POINTS];
+    if (hs_in_patch_phase(c) && reg_type == SM5_RT_OUTPUT_CONTROL_POINT)
+        return c->TessInputs[TESS_INPUT_OUTPUT_POINTS];
+    if (hs_in_patch_phase(c) && reg_type == SM5_RT_INPUT_PATCH_CONSTANT)
+        return c->TessInputs[TESS_INPUT_PATCH];
     return NULL;
 }
 
@@ -3190,7 +3246,7 @@ tess_input_decls(GCN_CTX *c, uint32_t reg_type)
 static int
 tess_input_is_point(const GCN_CTX *c, const IO_DECL *io)
 {
-    return io == c->TessInputs[TESS_INPUT_POINTS];
+    return io != c->TessInputs[TESS_INPUT_PATCH];
 }
 
 static int
@@ -3204,7 +3260,9 @@ declare_tess_input(GCN_CTX *c, const DXBC_OPERAND *op)
         const uint32_t reg = op->Idx[point].Imm;
 
         if (op->Order != point + 1u || op->Idx[0].HasRel || op->Idx[1].HasRel || reg >= MAX_IO_REGS ||
-            !op->WriteMask || (point && op->Idx[0].Imm != c->TessLayout->InputControlPoints))
+            !op->WriteMask || (point && op->Idx[0].Imm !=
+                (io == c->TessInputs[TESS_INPUT_POINTS] ? c->TessLayout->InputControlPoints :
+                                                          c->TessLayout->OutputControlPoints)))
         {
             ctx_fail(c, "Malformed tessellation input declaration of register %u", reg);
             return -1;
@@ -3218,6 +3276,9 @@ declare_tess_input(GCN_CTX *c, const DXBC_OPERAND *op)
     else if (op->RegType == SM5_RT_OUTPUT_CONTROL_POINT_ID && c->HsPhase == HS_PHASE_CONTROL_POINT &&
              op->Order == 0u)
         c->HsReadsPointId = 1u;
+    else if (hs_in_patch_phase(c) && op->Order == 0u &&
+             op->RegType == (c->HsPhase == HS_PHASE_FORK ? SM5_RT_FORK_INSTANCE_ID : SM5_RT_JOIN_INSTANCE_ID))
+        c->HsReadsInstanceId = 1u;
     else
     {
         ctx_fail(c, "Unsupported input register type 0x%x in this tessellation phase", op->RegType);
@@ -3227,16 +3288,31 @@ declare_tess_input(GCN_CTX *c, const DXBC_OPERAND *op)
 }
 
 static int
-declare_hs_output(GCN_CTX *c, const DXBC_OPERAND *op)
+declare_hs_output(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t sysval)
 {
+    const uint32_t domain = c->TessLayout->TessDomain;
+    const uint32_t first = domain == 1u ? 21u : domain == 2u ? 17u : 11u;
+    uint32_t location, comp;
+
     if (c->HsPhase == HS_PHASE_NONE || op->RegType != SM4_RT_OUTPUT || op->Order != 1u || op->Idx[0].HasRel ||
         op->Idx[0].Imm >= MAX_IO_REGS || !op->WriteMask)
     {
         ctx_fail(c, "Malformed hull shader output declaration");
         return -1;
     }
-    /* System values matter only to the stage that exports them. */
+    /* Other system values matter only to the stage that exports them. */
     declare_output(c, op->Idx[0].Imm, op->WriteMask, PS4_SV_UNDEFINED);
+    if (!hs_in_patch_phase(c) || sysval < 11u || sysval > 22u)
+        return 0;
+    for (comp = 0u; !((op->WriteMask >> comp) & 1u); ++comp);
+    location = 1u + op->Idx[0].Imm * 4u + comp;
+    if (sysval < first || sysval - first >= c->TessLayout->FactorDwords || op->WriteMask != 1u << comp ||
+        (c->HsFactor[sysval - first] && c->HsFactor[sysval - first] != location))
+    {
+        ctx_fail(c, "Unexpected tess factor declaration of system value %u", sysval);
+        return -1;
+    }
+    c->HsFactor[sysval - first] = location;
     return 0;
 }
 
@@ -3574,6 +3650,19 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                 break;
             }
 
+            case SM5_OP_DCL_HS_FORK_INSTANCES:
+            case SM5_OP_DCL_HS_JOIN_INSTANCES:
+            {
+                if (c->HsPhase != (opcode == SM5_OP_DCL_HS_FORK_INSTANCES ? HS_PHASE_FORK : HS_PHASE_JOIN) ||
+                    inst_end - pos != 1u || !stream[pos] || stream[pos] > MAX_HS_PHASE_INSTANCES)
+                {
+                    ctx_fail(c, "Invalid hull shader phase instance count");
+                    return -1;
+                }
+                c->HsInstanceCount = stream[pos];
+                break;
+            }
+
             case SM5_OP_DCL_THREAD_GROUP:
             {
                 if (pos + 3u > inst_end)
@@ -3796,7 +3885,9 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                     return -1;
                 if (c->Stage == PS4_GCN_STAGE_HS)
                 {
-                    if (declare_hs_output(c, &op) != 0)
+                    const uint32_t sysval = opcode != SM4_OP_DCL_OUTPUT && pos < inst_end ? stream[pos] : PS4_SV_UNDEFINED;
+
+                    if (declare_hs_output(c, &op, sysval) != 0)
                         return -1;
                 }
                 else if (op.RegType == SM4_RT_OUTPUT && op.Order >= 1u)
@@ -4281,12 +4372,9 @@ allocate_registers(GCN_CTX *c)
         c->HsPointIdVgpr = next_v++;
         c->HsPatchVgpr = next_v++;
         c->HsInputBaseVgpr = next_v++;
-        for (i = 0u; i < MAX_IO_REGS; ++i)
-            if (c->Outputs[i].Declared)
-            {
-                c->Outputs[i].VgprBase = (int)next_v;
-                next_v += 4u;
-            }
+        c->HsOutputBaseVgpr = next_v++;
+        c->HsOutputVgprBase = next_v;
+        next_v += c->HsOutputRegisters * 4u;
     }
     else if (c->Stage == PS4_GCN_STAGE_GS)
     {
@@ -4346,6 +4434,8 @@ allocate_registers(GCN_CTX *c)
         c->IdxTemps[i].VgprBase = next_v;
         next_v += c->IdxTemps[i].Count * c->IdxTemps[i].Comps;
     }
+    c->HsIdxTempBase = next_v;
+    next_v += c->HsIdxTempVgprs;
 
     /* Allocate the fixed scratch VGPR pool before the switch selectors. */
     for (i = 0u; i < 4u; ++i)  c->ScratchRes[i]  = next_v++;
@@ -5475,6 +5565,18 @@ emit_tess_ring_store(GCN_CTX *c, uint32_t mask, uint32_t vdata, uint32_t addr, u
     }
 }
 
+/* vdst = patches per group * group_bytes + patch * patch_bytes. */
+static void
+emit_tess_patch_address(GCN_CTX *c, uint32_t vdst, uint32_t group_bytes, uint32_t patch_bytes)
+{
+    const uint32_t tmp = c->ScratchAux[0];
+
+    emit_vop1(c, VOP1_MOV_B32, tmp, SGPR_HS_PATCHES);
+    emit_vop2_imm(c, VOP2_MUL_I32_I24, tmp, group_bytes, tmp);
+    emit_vop2_imm(c, VOP2_MUL_I32_I24, vdst, patch_bytes, c->HsPatchVgpr);
+    emit_vop2(c, VOP2_ADD_I32, vdst, GCN_VSRC(tmp), vdst);
+}
+
 static void
 emit_hs_prologue(GCN_CTX *c)
 {
@@ -5490,6 +5592,9 @@ emit_hs_prologue(GCN_CTX *c)
     }
     emit_sop1(c, SOP1_MOV_B64, SGPR_OFFCHIP_ALIGNED + 0u, SGPR_TESS_OFFCHIP_V + 0u);
     emit_sop1(c, SOP1_MOV_B64, SGPR_OFFCHIP_ALIGNED + 2u, SGPR_TESS_OFFCHIP_V + 2u);
+    emit_sop1(c, SOP1_MOV_B64, SGPR_HS_FACTOR_ALIGNED + 0u, SGPR_HS_FACTOR_V + 0u);
+    emit_sop1(c, SOP1_MOV_B64, SGPR_HS_FACTOR_ALIGNED + 2u, SGPR_HS_FACTOR_V + 2u);
+    touch_sgpr_range(c, SGPR_HS_FACTOR_ALIGNED, 4u);
     if (c->PersistentCb4Sgpr)
         load_srv_table(c, SMRD_LOAD_DWORDX4, c->PersistentCb4Sgpr, PS4_PS_TBL_CB_EXT_BYTES);
     if (c->SamplerSlots[0] != PS4_GCN_UNUSED_BINDING)
@@ -5499,6 +5604,9 @@ emit_hs_prologue(GCN_CTX *c)
     emit_vop2_imm(c, VOP2_AND_B32, c->HsPatchVgpr, 0xffu, 1u);
     emit_vop2_imm(c, VOP2_MUL_I32_I24, c->HsInputBaseVgpr,
                   layout->InputControlPoints * layout->Ls.VertexBytes, c->HsPatchVgpr);
+    if (layout->HsPointBytes)
+        emit_tess_patch_address(c, c->HsOutputBaseVgpr, layout->InputControlPoints * layout->Ls.VertexBytes,
+                                layout->OutputControlPoints * layout->HsPointBytes);
 }
 
 /* Write the output control point of each lane for the domain shader. Without a
@@ -5541,6 +5649,80 @@ emit_hs_point_outputs(GCN_CTX *c, int copy_input)
                              SGPR_HS_OFFCHIP_OFFSET, layout->PointSlot[r] * PS4_GCN_LS_SLOT_BYTES);
     }
     emit_waitcnt(c, WAITCNT_VM0);
+}
+
+/* Write the output control points that the fork and join phases read, and wait
+ * until every wave of the thread group has done so. */
+static void
+emit_hs_point_lds(GCN_CTX *c)
+{
+    const PS4_GCN_TESS_LAYOUT *layout = c->TessLayout;
+    const uint32_t addr = c->ScratchAddr[0];
+    uint32_t r, ch;
+
+    if (!layout->HsPointBytes)
+        return;
+    emit_vop2_imm(c, VOP2_MUL_I32_I24, addr, layout->HsPointBytes, c->HsPointIdVgpr);
+    emit_vop2(c, VOP2_ADD_I32, addr, GCN_VSRC(c->HsOutputBaseVgpr), addr);
+    for (r = 0u; r < MAX_IO_REGS; ++r)
+        for (ch = 0u; ch < 4u; ++ch)
+            if (layout->HsPointMask[r] & (1u << ch))
+                emit_ds(c, DS_WRITE_B32, 0u, addr, (uint32_t)c->Outputs[r].VgprBase + ch, 0u,
+                        (uint16_t)(layout->HsPointSlot[r] * PS4_GCN_LS_SLOT_BYTES + ch * 4u), 0, 1, 0);
+    emit_waitcnt(c, WAITCNT_LGKM0);
+    emit_sopp(c, SOPP_BARRIER, 0);
+}
+
+/* VGPRs of an HS output register. The registers in mask are dense. */
+static uint32_t
+hs_output_vgpr(const GCN_CTX *c, const uint8_t *mask, uint32_t reg)
+{
+    uint32_t r, vgpr = c->HsOutputVgprBase;
+
+    for (r = 0u; r < reg; ++r)
+        if (mask[r])
+            vgpr += 4u;
+    return vgpr;
+}
+
+/* Runs in the lanes of control point 0, after the last fork or join phase. */
+static void
+emit_hs_patch_outputs(GCN_CTX *c, const uint8_t *patch_registers)
+{
+    const PS4_GCN_TESS_LAYOUT *layout = c->TessLayout;
+    const uint32_t addr = c->ScratchAux[1], value = c->ScratchAddr[0];
+    uint32_t i, r;
+
+    /* The control word goes in front of the factors of patch 0. */
+    emit_v_mov_imm(c, value, 0x80000000u);
+    emit_vop2_imm(c, VOP2_MUL_I32_I24, addr, layout->FactorDwords * 4u, c->HsPatchVgpr);
+    emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO, GCN_VSRC(c->HsPatchVgpr), 0u, 0u, 0u, 0u);
+    emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, GCN_SRC_VCC_LO);
+    emit_tess_ring_store(c, 1u, value, addr, SGPR_HS_FACTOR_ALIGNED, SGPR_HS_FACTOR_OFFSET, 0u);
+    emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0);
+    for (i = 0u; i < layout->FactorDwords; ++i)
+    {
+        const uint32_t location = c->HsFactor[i] - 1u;
+
+        emit_vop1(c, VOP1_MOV_B32, value + 1u + i,
+                  GCN_VSRC(hs_output_vgpr(c, patch_registers, location / 4u) + location % 4u));
+    }
+    emit_tess_ring_store(c, layout->FactorDwords > 2u ? 15u : 3u, value + 1u, addr, SGPR_HS_FACTOR_ALIGNED,
+                         SGPR_HS_FACTOR_OFFSET, 4u);
+    if (layout->FactorDwords > 4u)
+        emit_tess_ring_store(c, 3u, value + 5u, addr, SGPR_HS_FACTOR_ALIGNED, SGPR_HS_FACTOR_OFFSET, 20u);
+
+    if (layout->PatchBytes)
+    {
+        const uint32_t patch_addr = c->ScratchAux[2]; /* The factor stores still use addr. */
+
+        emit_tess_patch_address(c, patch_addr, layout->OutputControlPoints * layout->PointBytes, layout->PatchBytes);
+        for (r = 0u; r < PS4_GCN_PATCH_CONSTANT_REGISTERS; ++r)
+            if (layout->PatchMask[r])
+                emit_tess_ring_store(c, layout->PatchMask[r], hs_output_vgpr(c, patch_registers, r), patch_addr,
+                                     SGPR_OFFCHIP_ALIGNED, SGPR_HS_OFFCHIP_OFFSET,
+                                     layout->PatchSlot[r] * PS4_GCN_LS_SLOT_BYTES);
+    }
 }
 
 static uint32_t
@@ -5763,15 +5945,20 @@ emit_epilogue(GCN_CTX *c)
  * Operand Load & Store Helpers (Full Dynamic CB / ICB / x# Indexing Support!)
  * ============================================================================ */
 
-/* VGPR source operand of a scalar tessellation input, or UINT32_MAX. */
-static uint32_t
-resolve_tess_scalar(const GCN_CTX *c, uint32_t reg_type)
+/* Load a scalar tessellation input. Zero: the current phase does not declare it. */
+static int
+load_tess_scalar(GCN_CTX *c, uint32_t reg_type, uint32_t dst_v)
 {
     if (reg_type == SM4_RT_PRIMID && c->TessReadsPrimitiveId)
-        return GCN_VSRC(0u);
-    if (reg_type == SM5_RT_OUTPUT_CONTROL_POINT_ID && c->HsReadsPointId)
-        return GCN_VSRC(c->HsPointIdVgpr);
-    return UINT32_MAX;
+        emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(0u));
+    else if (reg_type == SM5_RT_OUTPUT_CONTROL_POINT_ID && c->HsReadsPointId)
+        emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(c->HsPointIdVgpr));
+    else if (c->HsReadsInstanceId &&
+             reg_type == (c->HsPhase == HS_PHASE_FORK ? SM5_RT_FORK_INSTANCE_ID : SM5_RT_JOIN_INSTANCE_ID))
+        emit_v_mov_imm(c, dst_v, c->HsInstanceId);
+    else
+        return 0;
+    return 1;
 }
 
 static uint32_t
@@ -5782,14 +5969,10 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
                           (idx->RelRegType == SM4_RT_TEMP && idx->RelRegIdx >= c->NumTemps) ||
                           (idx->RelRegType != SM4_RT_TEMP && idx->RelRegType != SM4_RT_INDEXABLE_TEMP)))
     {
-        uint32_t src = resolve_tess_scalar(c, idx->RelRegType);
-
-        if (idx->RelNested || src == UINT32_MAX)
+        if (idx->RelNested || !load_tess_scalar(c, idx->RelRegType, dst_v))
             ctx_fail(c, "Unsupported tessellation relative index register type 0x%x", idx->RelRegType);
-        else if (idx->Imm == 0u)
-            emit_vop1(c, VOP1_MOV_B32, dst_v, src);
-        else
-            emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, src - 256u);
+        else if (idx->Imm)
+            emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, dst_v);
         return dst_v;
     }
     if (c->Stage == PS4_GCN_STAGE_GS && idx->RelRegType != SM4_RT_TEMP &&
@@ -5950,18 +6133,20 @@ load_relative_gs_input(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t comp, uint32
         }
 }
 
-/* Load one component of an input that lives in LDS. An index outside the
- * declared range reads other data of the thread group, as D3D11 allows. */
+/* Load one component of a control point or patch constant. A control-point index
+ * outside the declared range reads other data of the thread group. */
 static void
 load_tess_input(GCN_CTX *c, const DXBC_OPERAND *op, const IO_DECL *io, uint32_t comp, uint32_t dst_v)
 {
     const PS4_GCN_TESS_LAYOUT *layout = c->TessLayout;
     const uint32_t addr = c->ScratchAux[0], tmp = c->ScratchAux[1];
     const uint32_t point = (uint32_t)tess_input_is_point(c, io);
-    const uint8_t *slots = layout->Ls.Slot;
-    const uint32_t stride = layout->Ls.VertexBytes, count = layout->InputControlPoints;
+    const int output_point = io == c->TessInputs[TESS_INPUT_OUTPUT_POINTS];
+    const uint8_t *slots = output_point ? layout->HsPointSlot : layout->Ls.Slot;
+    const uint32_t stride = output_point ? layout->HsPointBytes : layout->Ls.VertexBytes;
+    const uint32_t count = output_point ? layout->OutputControlPoints : layout->InputControlPoints;
     const DXBC_INDEX *reg_idx = &op->Idx[point];
-    uint32_t base = c->HsInputBaseVgpr, first = reg_idx->Imm, end = first + 1u, offset, r;
+    uint32_t base = output_point ? c->HsOutputBaseVgpr : c->HsInputBaseVgpr, first = reg_idx->Imm, end = first + 1u, offset, r;
 
     if (op->Order != point + 1u || first >= MAX_IO_REGS || !io[first].Declared ||
         (point && !op->Idx[0].HasRel && op->Idx[0].Imm >= count) ||
@@ -5970,9 +6155,14 @@ load_tess_input(GCN_CTX *c, const DXBC_OPERAND *op, const IO_DECL *io, uint32_t 
         ctx_fail(c, "Tessellation input register %u component %u is not declared", first, comp);
         return;
     }
+    if (!point && reg_idx->HasRel)
+    {
+        emit_relative_io_ch(c, op, c->TessInputs[TESS_INPUT_PATCH], comp, dst_v, 0, NULL);
+        return;
+    }
     if (reg_idx->HasRel)
         first = io[first].IndexFirst[comp];
-    for (r = first; r < end; ++r)
+    for (r = first; point && r < end; ++r)
         if (slots[r] != slots[first] + (r - first)) /* Also catches an unused slot. */
         {
             ctx_fail(c, "Tessellation input registers %u..%u are not consecutive in memory", first, end - 1u);
@@ -5981,6 +6171,11 @@ load_tess_input(GCN_CTX *c, const DXBC_OPERAND *op, const IO_DECL *io, uint32_t 
     if (!reg_idx->HasRel && !(io[first].Mask & (1u << comp)))
     {
         emit_v_mov_imm(c, dst_v, 0u);
+        return;
+    }
+    if (!point)
+    {
+        emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC((uint32_t)io[first].VgprBase + comp));
         return;
     }
     offset = slots[first] * PS4_GCN_LS_SLOT_BYTES + comp * 4u;
@@ -6014,18 +6209,14 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
     if (c->TessLayout)
     {
         const IO_DECL *io = tess_input_decls(c, op->RegType);
-        const uint32_t src = resolve_tess_scalar(c, op->RegType);
 
         if (io)
         {
             load_tess_input(c, op, io, comp, dst_v);
             goto modifiers;
         }
-        if (src != UINT32_MAX)
-        {
-            emit_vop1(c, VOP1_MOV_B32, dst_v, src);
+        if (load_tess_scalar(c, op->RegType, dst_v))
             goto modifiers;
-        }
         if (op->RegType == SM4_RT_INPUT || (op->RegType == SM4_RT_OUTPUT && c->Stage == PS4_GCN_STAGE_HS))
         {
             ctx_fail(c, "Unsupported tessellation source register type 0x%x", op->RegType);
@@ -11035,14 +11226,124 @@ hs_layout_valid(const PS4_GCN_TESS_LAYOUT *layout, const PS4_GCN_ADVANCED_STAGE_
         layout->OutputControlPoints != info->OutputControlPoints ||
         (!info->HasControlPointPhase && info->InputControlPoints != info->OutputControlPoints) ||
         !tess_slots_valid(layout->Ls.InputMask, layout->Ls.Slot, layout->Ls.VertexBytes) ||
-        !tess_slots_valid(layout->PointMask, layout->PointSlot, layout->PointBytes))
+        !tess_slots_valid(layout->PointMask, layout->PointSlot, layout->PointBytes) ||
+        !tess_slots_valid(layout->HsPointMask, layout->HsPointSlot, layout->HsPointBytes) ||
+        !tess_slots_valid(layout->PatchMask, layout->PatchSlot, layout->PatchBytes) ||
+        layout->TessDomain != info->TessDomain || layout->FactorDwords != info->TessDomain * 2u)
         return 0;
     for (r = 0u; r < MAX_IO_REGS; ++r)
         if ((info->ControlPointMask[r] & ~layout->Ls.InputMask[r]) ||
+            (info->OutputPointReadMask[r] & ~layout->HsPointMask[r]) ||
+            (layout->HsPointMask[r] & ~info->ControlPointOutputMask[r]) ||
+            (layout->PatchMask[r] & ~info->PatchConstantMask[r]) ||
             (layout->PointMask[r] & ~(info->HasControlPointPhase ? info->ControlPointOutputMask[r] :
                                                                    layout->Ls.InputMask[r])))
             return 0;
     return 1;
+}
+
+/* The next phase at or after *position. Zero at the end of the shader, whose
+ * instruction lengths the stage info reader has checked. */
+static int
+next_hs_phase(const uint32_t *stream, uint32_t *position, HS_PHASE *phase)
+{
+    const uint32_t end = stream[1];
+    uint32_t pos = *position;
+
+    phase->Kind = HS_PHASE_NONE;
+    phase->Begin = pos;
+    while (pos < end)
+    {
+        const uint32_t opcode = stream[pos] & 0x7ffu;
+        const uint32_t length = (stream[pos] >> 24) & 0x7fu;
+        const HS_PHASE_KIND kind = opcode == SM5_OP_HS_CONTROL_POINT_PHASE ? HS_PHASE_CONTROL_POINT :
+                                   opcode == SM5_OP_HS_FORK_PHASE ? HS_PHASE_FORK :
+                                   opcode == SM5_OP_HS_JOIN_PHASE ? HS_PHASE_JOIN : HS_PHASE_NONE;
+
+        if (kind != HS_PHASE_NONE)
+        {
+            if (phase->Kind != HS_PHASE_NONE)
+                break;
+            phase->Kind = kind;
+            phase->Begin = pos + 1u;
+        }
+        pos += length ? length : stream[pos + 1u];
+    }
+    phase->End = *position = pos;
+    return phase->Kind != HS_PHASE_NONE;
+}
+
+/* Every phase has its own declarations and temporaries. */
+static int
+scan_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase, const PS4_GCN_ADVANCED_STAGE_INFO *info)
+{
+    uint32_t i, vgpr = c->HsIdxTempBase;
+
+    memset(c->TessInputs, 0, sizeof(c->TessInputs));
+    memset(c->Outputs, 0, sizeof(c->Outputs));
+    memset(c->IdxTemps, 0, sizeof(c->IdxTemps));
+    c->TessReadsPrimitiveId = c->HsReadsPointId = c->HsReadsInstanceId = 0u;
+    c->NumTemps = 0u;
+    c->UsesEarlyRet = 0u;
+    c->HsInstanceCount = 1u;
+    c->HsPhase = phase->Kind;
+    c->CachedCbSlot = UINT32_MAX;
+    if (prescan_shader(c, stream, phase->Begin, phase->End, NULL, 0u, NULL, 0u) != 0)
+        return -1;
+    for (i = 0u; i < MAX_IO_REGS; ++i)
+    {
+        IO_DECL *input = &c->TessInputs[TESS_INPUT_PATCH][i];
+
+        c->Outputs[i].VgprBase = c->Outputs[i].Declared ?
+            (int)hs_output_vgpr(c, hs_in_patch_phase(c) ? info->PatchConstantMask : info->ControlPointOutputMask, i) :
+            -1;
+        if (input->Mask & ~info->PatchConstantMask[i])
+        {
+            ctx_fail(c, "No hull shader phase writes the patch constant register %u that a phase reads", i);
+            return -1;
+        }
+        input->VgprBase = input->Declared ? (int)hs_output_vgpr(c, info->PatchConstantMask, i) : -1;
+    }
+    for (i = 0u; i < MAX_IDX_TEMPS; ++i)
+        if (c->IdxTemps[i].Declared)
+        {
+            c->IdxTemps[i].VgprBase = vgpr;
+            vgpr += c->IdxTemps[i].Count * c->IdxTemps[i].Comps;
+        }
+    return 0;
+}
+
+static int
+translate_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase)
+{
+    for (c->HsInstanceId = 0u; c->HsInstanceId < c->HsInstanceCount; ++c->HsInstanceId)
+    {
+        if (c->UsesEarlyRet)
+        {
+            emit_sop1(c, SOP1_MOV_B64, c->SgprLiveMask, GCN_SRC_EXEC_LO);
+            emit_sop1(c, SOP1_MOV_B64, c->SgprNotRetMask, GCN_SRC_EXEC_LO);
+        }
+        if (translate_range(c, stream, phase->Begin, phase->End, 1) != 0)
+            return -1;
+        if (c->CfDepth != 0u)
+        {
+            ctx_fail(c, "Unterminated control flow in a hull shader phase");
+            return -1;
+        }
+        if (c->UsesEarlyRet)
+            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, c->SgprLiveMask);
+    }
+    return 0;
+}
+
+static uint32_t
+count_registers(const uint8_t mask[MAX_IO_REGS])
+{
+    uint32_t i, count = 0u;
+
+    for (i = 0u; i < MAX_IO_REGS; ++i)
+        count += mask[i] != 0u;
+    return count;
 }
 
 int
@@ -11052,7 +11353,8 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
     GCN_CTX c = {0};
     PS4_GCN_ADVANCED_STAGE_INFO info;
     PS4_GCN_SIG_ENTRY in_sig[PS4_GCN_MAX_SIG_ENTRIES], out_sig[PS4_GCN_MAX_SIG_ENTRIES];
-    uint32_t in_count, out_count, available, end, decls_end, r, ch;
+    HS_PHASE phase;
+    uint32_t in_count, out_count, available, position, decls_end, temps = 0u, early_ret = 0u, skip, i;
     const uint32_t *stream;
 
     if (!Hs)
@@ -11077,65 +11379,79 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
     c.Stage = PS4_GCN_STAGE_HS;
     c.TessLayout = Layout;
 
-    /* The stage info reader has checked every length. */
-    end = stream[1];
-    for (decls_end = 2u; decls_end < end; decls_end += (stream[decls_end] >> 24) & 0x7fu ?
-         (stream[decls_end] >> 24) & 0x7fu : stream[decls_end + 1u])
-    {
-        uint32_t opcode = stream[decls_end] & 0x7ffu;
-
-        if (opcode == SM5_OP_HS_FORK_PHASE || opcode == SM5_OP_HS_JOIN_PHASE)
-        {
-            ctx_fail(&c, "Hull shader fork and join phases are not supported");
-            goto fail;
-        }
-        if (opcode == SM5_OP_HS_CONTROL_POINT_PHASE)
-            break;
-    }
+    /* Declarations in front of the first phase belong to all of them. */
+    position = 2u;
+    next_hs_phase(stream, &position, &phase);
+    decls_end = phase.Kind == HS_PHASE_NONE ? position : phase.Begin - 1u;
     if (prescan_shader(&c, stream, 2u, decls_end, NULL, 0u, NULL, 0u) != 0)
         goto fail;
-    if (info.HasControlPointPhase)
+    for (position = decls_end; next_hs_phase(stream, &position, &phase);)
     {
-        c.HsPhase = HS_PHASE_CONTROL_POINT;
-        if (prescan_shader(&c, stream, decls_end + 1u, end, NULL, 0u, NULL, 0u) != 0)
+        uint32_t idx_temps = 0u;
+
+        if (scan_hs_phase(&c, stream, &phase, &info) != 0)
             goto fail;
+        for (i = 0u; i < MAX_IDX_TEMPS; ++i)
+            if (c.IdxTemps[i].Declared)
+                idx_temps += c.IdxTemps[i].Count * c.IdxTemps[i].Comps;
+        if (temps < c.NumTemps)
+            temps = c.NumTemps;
+        if (c.HsIdxTempVgprs < idx_temps)
+            c.HsIdxTempVgprs = idx_temps;
+        early_ret |= c.UsesEarlyRet;
     }
     if (c.LabelCount || c.UsesKill)
     {
         ctx_fail(&c, "Hull shader subroutines and discard are not supported");
         goto fail;
     }
+    for (i = 0u; i < Layout->FactorDwords; ++i)
+        if (!c.HsFactor[i])
+        {
+            ctx_fail(&c, "The hull shader does not write tess factor %u", i);
+            goto fail;
+        }
+    memset(c.IdxTemps, 0, sizeof(c.IdxTemps));
+    c.NumTemps = temps;
+    c.UsesEarlyRet = early_ret;
+    c.HsOutputRegisters = count_registers(info.PatchConstantMask);
+    i = count_registers(info.ControlPointOutputMask);
+    if (c.HsOutputRegisters < i)
+        c.HsOutputRegisters = i;
     if (allocate_registers(&c) != 0)
         goto fail;
 
     emit_hs_prologue(&c);
+    position = decls_end;
     if (info.HasControlPointPhase)
     {
-        for (r = 0u; r < MAX_IO_REGS; ++r)
-            for (ch = 0u; ch < 4u; ++ch)
-                if (c.Outputs[r].Declared)
-                    emit_v_mov_imm(&c, (uint32_t)c.Outputs[r].VgprBase + ch, 0u);
-        if (c.UsesEarlyRet)
-        {
-            emit_sop1(&c, SOP1_MOV_B64, c.SgprLiveMask, GCN_SRC_EXEC_LO);
-            emit_sop1(&c, SOP1_MOV_B64, c.SgprNotRetMask, GCN_SRC_EXEC_LO);
-        }
-        if (translate_range(&c, stream, decls_end + 1u, end, 0) != 0)
+        next_hs_phase(stream, &position, &phase); /* The stage info reader allows it only in front. */
+        if (scan_hs_phase(&c, stream, &phase, &info) != 0)
             goto fail;
-        if (c.CfDepth != 0u)
-        {
-            ctx_fail(&c, "Unterminated control flow in a hull shader phase");
+        for (i = 0u; i < count_registers(info.ControlPointOutputMask) * 4u; ++i)
+            emit_v_mov_imm(&c, c.HsOutputVgprBase + i, 0u);
+        if (translate_hs_phase(&c, stream, &phase) != 0)
             goto fail;
-        }
-        if (c.UsesEarlyRet)
-            emit_sop1(&c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, c.SgprLiveMask);
     }
+    emit_hs_point_outputs(&c, !info.HasControlPointPhase);
+    emit_hs_point_lds(&c);
+
+    /* The lane of control point 0 runs every fork and join phase of its patch. */
+    emit_vop3(&c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO, GCN_VSRC(c.HsPointIdVgpr), 0u, 0u, 0u, 0u);
+    emit_sop1(&c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, GCN_SRC_VCC_LO);
+    skip = emit_sopp(&c, SOPP_CBRANCH_EXECZ, 0);
+    for (i = 0u; i < count_registers(info.PatchConstantMask) * 4u; ++i)
+        emit_v_mov_imm(&c, c.HsOutputVgprBase + i, 0u);
+    while (next_hs_phase(stream, &position, &phase))
+        if (scan_hs_phase(&c, stream, &phase, &info) != 0 || translate_hs_phase(&c, stream, &phase) != 0)
+            goto fail;
+    emit_hs_patch_outputs(&c, info.PatchConstantMask);
+    patch_branch(&c, skip, c.CodeLen);
     if (c.UsesVolumeMipLoads)
     {
         ctx_fail(&c, "HS Texture3D loads support only mip 0");
         goto fail;
     }
-    emit_hs_point_outputs(&c, !info.HasControlPointPhase);
     emit_sopp(&c, SOPP_ENDPGM, 0);
     if (c.Failed)
         goto fail;

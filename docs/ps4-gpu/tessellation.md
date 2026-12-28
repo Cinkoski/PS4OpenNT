@@ -72,9 +72,11 @@ LDS of one thread group, `P` patches:
 ```text
 0                                 LS outputs: P * input points * vertex bytes
 P * input points * vertex bytes   per patch: HS outputs that a fork or join phase reads
-                                  (vocp), then the 32 patch-constant registers in use
+                                  (vocp)
 ```
 
+- Patch constants need no LDS. One lane runs all fork and join phases of a patch, so
+  they stay in VGPRs until the off-chip stores.
 - An LS vertex has one 16-byte slot per register that the HS reads, in register
   order (`PS4_GCN_LS_LAYOUT`). Whole slots keep `vcp[i][r + n]` a plain address.
 - There is no padding DWORD after a vertex. Mesa adds one against bank conflicts,
@@ -104,7 +106,8 @@ user SGPR, so that shaders do not depend on it.
   phases read `vocp`, an `s_barrier` follows, because a patch can span two waves.
   Then lane-mask the threads of control point 0 and run every fork and join phase
   there, then write the factors and patch constants. Each phase has its own
-  `dcl_temps`. A phase with `N` instances is translated `N` times with
+  `dcl_temps`, so the phases reuse the same VGPRs; the patch constants reuse those of
+  the control-point outputs. A phase with `N` instances is translated `N` times with
   `vForkInstanceID` or `vJoinInstanceID` as a constant, which counts against
   `MAX_INLINED_INSTRUCTIONS`.
 - **HS without a control-point phase.** FXC omits it when the shader only copies its

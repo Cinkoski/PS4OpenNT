@@ -476,8 +476,10 @@ execute_sopp(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
     ++vm->InstructionCounts[GCN2_CLASS_SOPP][op];
     switch (op)
     {
-        case 0x00u:
         case 0x0Au:
+            vm->AtBarrier = vm->StopAtBarrier;
+            break;
+        case 0x00u:
         case 0x0Cu:
             break;
         case 0x10u:
@@ -1981,7 +1983,8 @@ Gcn2SemRun(GCN2_SEM_VM *vm)
 
     if (!vm->Code || vm->CodeDwords == 0u)
         return vm_fail(vm, "empty GCN2 program");
-    while (!vm->Ended && vm->Pc < vm->CodeDwords)
+    vm->AtBarrier = 0;
+    while (!vm->Ended && !vm->AtBarrier && vm->Pc < vm->CodeDwords)
     {
         uint32_t dw0 = vm->Code[vm->Pc];
         uint32_t next_pc = vm->Pc + 1u;
@@ -2044,7 +2047,7 @@ Gcn2SemRun(GCN2_SEM_VM *vm)
         if (!vm->Ended)
             vm->Pc = next_pc;
     }
-    if (!vm->Ended)
+    if (!vm->Ended && !vm->AtBarrier)
         return vm_fail(vm, "program fell off at PC %u without s_endpgm", vm->Pc);
     return 0;
 }
