@@ -1828,7 +1828,8 @@ execute_mimg(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t dw1)
             GCN2_SEM_MAX_VGPRS)
         return vm_fail(vm, "MIMG register range out of bounds at PC %u",
                        vm->Pc);
-    if (sampled && op != 0x20u && op != 0x27u) /* SAMPLE and SAMPLE_LZ; images have one level. */
+    /* SAMPLE, SAMPLE_L and SAMPLE_LZ. Images have one level, so the LOD has no effect. */
+    if (sampled && op != 0x20u && op != 0x24u && op != 0x27u)
         return vm_fail(vm, "unsupported MIMG sampling opcode 0x%x at PC %u",
                        op, vm->Pc);
     for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)

@@ -19,7 +19,7 @@
 enum
 {
     MAX_POINTS = 32,
-    MAX_REGISTERS = 8,
+    MAX_REGISTERS = 10,
     MAX_PATCHES = 24,
     MAX_CONSTANTS = 10,
     MAX_WAVES = 2,
@@ -34,6 +34,7 @@ enum
 #define VALUES_BASE   UINT64_C(0x4000000)
 #define OFFCHIP_BASE  UINT64_C(0x5000000)
 #define FACTOR_BASE   UINT64_C(0x6000000)
+#define TEXTURE_BASE  UINT64_C(0x7000000)
 
 /* cb0 of test_tess_pipeline.hlsl. */
 typedef struct _CONSTANTS
@@ -67,12 +68,15 @@ typedef struct _PIPELINE
     uint32_t Registers; /* Vertex shader inputs and outputs. */
     uint32_t InputPoints, OutputPoints, Patches;
     void (*Model)(const PATCH_INPUT *Input, PATCH_OUTPUT *Output);
+    /* Domain shader outputs by register. Components that it does not write keep the guard. */
+    void (*DsModel)(const PATCH_OUTPUT *Patch, uint32_t Primitive, const float Location[3],
+                    float Outputs[MAX_REGISTERS][4]);
 } PIPELINE;
 
 typedef struct _FIXTURE
 {
     PS4_GCN_TESS_LAYOUT Layout;
-    PS4_GCN_PROGRAM Ls, Hs;
+    PS4_GCN_PROGRAM Ls, Hs, Ds;
     float Vertices[MAX_PATCHES * MAX_POINTS][MAX_REGISTERS][4];
     PATCH_OUTPUT Expected[MAX_PATCHES];
     uint32_t Offchip[8192], Factors[160];
@@ -81,6 +85,7 @@ typedef struct _FIXTURE
 
 static const CONSTANTS g_Constants = {{2.0f, 3.0f, 1.0f, 0.5f}, 1u, 3u, 20.0f, 0.0f};
 static float g_MoreConstants[8][4], g_Values[8][4];
+static const float g_Texel[4] = {5.0f, 6.0f, 7.0f, 8.0f}; /* Map has one texel. */
 
 static uint32_t
 float_bits(float value)
@@ -271,6 +276,14 @@ single_model(const PATCH_INPUT *input, PATCH_OUTPUT *output)
     set_factor(output, 0u, 1u, g_Constants.Limit);
 }
 
+static void
+wide_model(const PATCH_INPUT *input, PATCH_OUTPUT *output)
+{
+    copy_points(input, output, 32u);
+    set_factor(output, 1u, 0u, 3.0f);
+    set_factor(output, 0u, 1u, g_Constants.Limit);
+}
+
 /* test_tessellation.hlsl: factors from an immediate constant buffer. */
 static void
 canonical_model(const PATCH_INPUT *input, PATCH_OUTPUT *output, uint32_t points, uint32_t edges, uint32_t inside)
@@ -303,26 +316,160 @@ canonical_quad_model(const PATCH_INPUT *input, PATCH_OUTPUT *output)
     canonical_model(input, output, 4u, 4u, 2u);
 }
 
+/* ---- CPU models of the domain shaders ---- */
+
+static float
+constant(const PATCH_OUTPUT *patch, uint32_t reg, uint32_t component)
+{
+    float value;
+    memcpy(&value, &patch->Constants[reg][component], sizeof(value));
+    return value;
+}
+
+static void
+tri_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    const uint32_t index = g_Constants.Index;
+    uint32_t i, ch;
+
+    for (ch = 0u; ch < 4u; ++ch)
+    {
+        float position = 0.0f;
+
+        for (i = 0u; i < 3u; ++i)
+            position += patch->Points[i][0][ch] * location[i];
+        outputs[0][ch] = position * g_Constants.Scale[ch] + g_MoreConstants[index][ch] +
+                         (ch < 3u ? constant(patch, 4u + (primitive + index) % 4u, ch) : 0.0f);
+        if (!ch)
+            outputs[3][0] = position; /* SV_ClipDistance */
+    }
+    for (ch = 0u; ch < 2u; ++ch)
+        outputs[1][ch] = patch->Points[0][1][ch] * location[0] + patch->Points[1][1][ch] * location[1] +
+                         patch->Points[2][1][ch] * location[2];
+    for (ch = 0u; ch < 3u; ++ch)
+        outputs[2][ch] = (patch->Points[index][2][ch] + constant(patch, 3u, 0u)) + constant(patch, 1u, 0u);
+}
+
+static void
+quad_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    const uint32_t index = g_Constants.Index, selector = patch->Constants[0][1];
+    uint32_t ch;
+
+    (void)primitive;
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[index][0][ch] * location[0] +
+                         (ch < 2u ? patch->Points[1][1u + index][ch] : ch == 2u ? location[1] : 1.0f) +
+                         constant(patch, 6u + index, ch) + patch->Points[selector][0][ch] +
+                         g_Constants.Scale[ch] * constant(patch, 5u, 0u);
+}
+
+static void
+quad_map_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3],
+                  float outputs[MAX_REGISTERS][4])
+{
+    uint32_t ch;
+
+    (void)primitive;
+    (void)location;
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[0][0][ch] + g_Texel[ch] + g_Values[g_Constants.Index][ch];
+}
+
+static void
+line_points_ds_model(const PATCH_OUTPUT *patch, const float location[3], float outputs[MAX_REGISTERS][4],
+                     uint32_t count)
+{
+    uint32_t ch;
+
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[0][0][ch] * location[0] + patch->Points[count - 1u][1][ch] * location[1] +
+                         constant(patch, 3u, ch);
+}
+
+static void
+line_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    (void)primitive;
+    line_points_ds_model(patch, location, outputs, 4u);
+}
+
+static void
+line32_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    (void)primitive;
+    line_points_ds_model(patch, location, outputs, 32u);
+}
+
+static void
+single_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    uint32_t ch;
+
+    (void)primitive;
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[0][0][ch] + patch->Points[0][1][ch] * location[0] + location[1];
+}
+
+static void
+wide_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3], float outputs[MAX_REGISTERS][4])
+{
+    uint32_t ch;
+
+    (void)primitive;
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[31][8][ch] + patch->Points[31][g_Constants.Index][ch] * location[0] +
+                         patch->Points[g_Constants.Index][8][ch] * location[1];
+}
+
+static void
+canonical_line_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3],
+                        float outputs[MAX_REGISTERS][4])
+{
+    (void)primitive;
+    outputs[0][0] = location[0];
+    outputs[0][1] = location[1];
+    outputs[0][2] = constant(patch, 0u, 1u);
+    outputs[0][3] = 1.0f;
+}
+
+static void
+canonical_ds_model(const PATCH_OUTPUT *patch, uint32_t primitive, const float location[3],
+                   float outputs[MAX_REGISTERS][4])
+{
+    uint32_t ch;
+
+    (void)primitive;
+    for (ch = 0u; ch < 4u; ++ch)
+        outputs[0][ch] = patch->Points[0][0][ch] +
+                         (ch < 2u ? location[ch] : ch == 2u ? constant(patch, 0u, 1u) : 0.0f);
+}
+
 #define SHADER(name) name##_shex
 #define LENGTH(name) ARRAY_SIZE(name##_shex)
-#define PIPELINE_ENTRY(name, vs, hs, ds, registers, inputs, outputs, patches, model) \
+#define PIPELINE_ENTRY(name, vs, hs, ds, registers, inputs, outputs, patches, model, ds_model) \
     {name, SHADER(vs), SHADER(hs), SHADER(ds), LENGTH(vs), LENGTH(hs), LENGTH(ds), \
-     registers, inputs, outputs, patches, model}
+     registers, inputs, outputs, patches, model, ds_model}
 
 static const PIPELINE g_Pipelines[] = {
     /* Patch 21 is in both waves, so its patch constants need the barrier. */
-    PIPELINE_ENTRY("tri 4 -> 3", pipe_tri_vs, pipe_tri_hs, pipe_tri_ds, 3u, 4u, 3u, 24u, tri_model),
+    PIPELINE_ENTRY("tri 4 -> 3", pipe_tri_vs, pipe_tri_hs, pipe_tri_ds, 3u, 4u, 3u, 24u, tri_model, tri_ds_model),
     PIPELINE_ENTRY("tri with a join phase", pipe_tri_vs, pipe_tri_join_hs, pipe_tri_ds, 3u, 4u, 3u, 7u,
-                   tri_join_model),
-    PIPELINE_ENTRY("quad 4 -> 4", pipe_quad_vs, pipe_quad_hs, pipe_quad_ds, 5u, 4u, 4u, 5u, quad_model),
+                   tri_join_model, tri_ds_model),
+    PIPELINE_ENTRY("quad 4 -> 4", pipe_quad_vs, pipe_quad_hs, pipe_quad_ds, 5u, 4u, 4u, 5u, quad_model, quad_ds_model),
     PIPELINE_ENTRY("quad copy in tokens", pipe_quad_vs, pipe_quad_pass_hs, pipe_quad_ds, 5u, 4u, 4u, 3u,
-                   quad_pass_model),
-    PIPELINE_ENTRY("isoline 4 -> 4", pipe_line_vs, pipe_line_hs, pipe_line_ds, 2u, 4u, 4u, 8u, line_model),
-    PIPELINE_ENTRY("isoline 32 -> 32", pipe_line_vs, pipe_line32_hs, pipe_line32_ds, 2u, 32u, 32u, 2u, line32_model),
-    PIPELINE_ENTRY("isoline 32 -> 1", pipe_line_vs, pipe_single_hs, pipe_single_ds, 2u, 32u, 1u, 4u, single_model),
-    PIPELINE_ENTRY("canonical isoline", pipe_line_vs, isoline_hs, isoline_ds, 2u, 2u, 2u, 3u, canonical_line_model),
-    PIPELINE_ENTRY("canonical tri", pipe_line_vs, tri_hs, tri_ds, 2u, 3u, 3u, 3u, canonical_tri_model),
-    PIPELINE_ENTRY("canonical quad", pipe_line_vs, quad_hs, quad_ds, 2u, 4u, 4u, 3u, canonical_quad_model),
+                   quad_pass_model, quad_ds_model),
+    PIPELINE_ENTRY("quad with a displacement map", pipe_quad_vs, pipe_quad_hs, pipe_quad_map_ds, 5u, 4u, 4u, 5u,
+                   quad_model, quad_map_ds_model),
+    PIPELINE_ENTRY("isoline 4 -> 4", pipe_line_vs, pipe_line_hs, pipe_line_ds, 2u, 4u, 4u, 8u, line_model, line_ds_model),
+    PIPELINE_ENTRY("isoline 32 -> 32", pipe_line_vs, pipe_line32_hs, pipe_line32_ds, 2u, 32u, 32u, 2u, line32_model,
+                   line32_ds_model),
+    PIPELINE_ENTRY("isoline 32 -> 1", pipe_line_vs, pipe_single_hs, pipe_single_ds, 2u, 32u, 1u, 4u, single_model, single_ds_model),
+    PIPELINE_ENTRY("large patch", pipe_wide_vs, pipe_wide_hs, pipe_wide_ds, 9u, 32u, 32u, 2u, wide_model, wide_ds_model),
+    PIPELINE_ENTRY("canonical isoline", pipe_line_vs, isoline_hs, isoline_ds, 2u, 2u, 2u, 3u, canonical_line_model,
+                   canonical_line_ds_model),
+    PIPELINE_ENTRY("canonical tri", pipe_line_vs, tri_hs, tri_ds, 2u, 3u, 3u, 3u, canonical_tri_model, canonical_ds_model),
+    PIPELINE_ENTRY("canonical quad", pipe_line_vs, quad_hs, quad_ds, 2u, 4u, 4u, 3u, canonical_quad_model, canonical_ds_model),
 };
 
 /* ---- Execution ---- */
@@ -346,6 +493,31 @@ fill_table(const PS4_GCN_PROGRAM *program, uint32_t table[0x800 / 4])
     for (i = 0u; i < 8u; ++i)
         if (program->SrvSlots[i] == 1u)
             buffer_descriptor(table + 0x10u + i * 8u, VALUES_BASE, 16u, sizeof(g_Values));
+}
+
+/* The table of a hardware VS. */
+static void
+fill_ds_table(const PS4_GCN_PROGRAM *program, uint32_t table[0x800 / 4])
+{
+    uint32_t i;
+
+    memset(table, 0, 0x800);
+    buffer_descriptor(table + 4u, CB1_BASE, 0u, sizeof(g_MoreConstants));
+    for (i = 0u; i < 16u; ++i)
+    {
+        uint32_t *descriptor = table + (i < 8u ? 0x340u + i * 32u : 0x660u + (i - 8u) * 32u) / 4u;
+
+        if (program->SrvSlots[i] == 1u)
+            buffer_descriptor(descriptor, VALUES_BASE, 16u, sizeof(g_Values));
+        if (program->SrvSlots[i] == 3u)
+        {
+            descriptor[0] = (uint32_t)(TEXTURE_BASE >> 8);
+            descriptor[1] = (0x0eu << 20) | (7u << 26); /* 32_32_32_32_FLOAT, 1 x 1 */
+            descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 28);
+        }
+        if (program->SamplerSlots[i] == 2u)
+            table[0x150u / 4u + i * 4u] = 2u | (2u << 3) | (2u << 6); /* Clamp, point */
+    }
 }
 
 static int
@@ -474,6 +646,92 @@ run_hs(const PIPELINE *pipeline, FIXTURE *fixture)
     return 0;
 }
 
+/* Lane i evaluates one domain point of patch i % Patches. */
+static uint32_t
+ds_location(const PIPELINE *pipeline, uint32_t lane, float location[3])
+{
+    location[0] = (float)(lane % 5u) * 0.125f;
+    location[1] = (float)(lane % 3u) * 0.25f;
+    location[2] = 1.0f - (location[0] + location[1]);
+    return lane % pipeline->Patches;
+}
+
+static int
+run_ds(const PIPELINE *pipeline, FIXTURE *fixture, int primitive_id, GCN2_SEM_VM *vm)
+{
+    static uint32_t table[0x800 / 4];
+    uint32_t lane, descriptor[4];
+
+    fill_ds_table(&fixture->Ds, table);
+    Gcn2SemInit(vm, fixture->Ds.Code, fixture->Ds.CodeDwords, UINT64_MAX);
+    if (map_common(vm, table, sizeof(table)) ||
+        Gcn2SemMapMemory(vm, TEXTURE_BASE, (void *)g_Texel, sizeof(g_Texel), 0) ||
+        Gcn2SemMapMemory(vm, OFFCHIP_BASE, fixture->Offchip, sizeof(fixture->Offchip), 0))
+        return -1;
+    buffer_descriptor(descriptor, OFFCHIP_BASE, 0u, sizeof(fixture->Offchip));
+    Gcn2SemSetSgprs(vm, 6u, descriptor, 4u);
+    vm->Sgprs[10] = pipeline->Patches;
+    for (lane = 11u; lane < 16u; ++lane)
+        vm->Sgprs[lane] = 0xdeadu;
+    vm->Sgprs[16] = OFFCHIP_GROUP_OFFSET;
+    for (lane = 0u; lane < WAVE_LANES; ++lane)
+    {
+        float location[3];
+        const uint32_t patch = ds_location(pipeline, lane, location);
+
+        Gcn2SemSetLaneVgpr(vm, 0u, lane, float_bits(location[0]));
+        Gcn2SemSetLaneVgpr(vm, 1u, lane, float_bits(location[1]));
+        Gcn2SemSetLaneVgpr(vm, 2u, lane, patch);
+        /* The hardware loads v3 only when VGPR_COMP_CNT is 3. */
+        Gcn2SemSetLaneVgpr(vm, 3u, lane, primitive_id ? FIRST_PRIMITIVE + patch : 0xdeadu);
+    }
+    if (Gcn2SemRun(vm))
+    {
+        fprintf(stderr, "FAIL [%s]: DS %s\n", pipeline->Name, Gcn2SemError(vm));
+        return -1;
+    }
+    return 0;
+}
+
+static int
+check_ds(const PIPELINE *pipeline, const FIXTURE *fixture, const GCN2_SEM_VM *vm)
+{
+    uint32_t lane, r, ch, slot;
+
+    for (lane = 0u; lane < WAVE_LANES; ++lane)
+    {
+        float location[3], outputs[MAX_REGISTERS][4];
+        const uint32_t patch = ds_location(pipeline, lane, location);
+
+        memset(outputs, 0xcd, sizeof(outputs));
+        pipeline->DsModel(&fixture->Expected[patch], FIRST_PRIMITIVE + patch, location, outputs);
+        for (r = 0u; r < MAX_REGISTERS; ++r)
+        {
+            const uint32_t clip = r == 3u;
+            uint32_t target = r ? UINT32_MAX : 12u;
+
+            for (slot = 0u; slot < fixture->Ds.ParamCount && r; ++slot)
+                if (fixture->Ds.ParamRegMap[slot] == r)
+                    target = 32u + slot;
+            for (ch = 0u; ch < 4u; ++ch)
+            {
+                const uint32_t expected = float_bits(outputs[r][ch]);
+
+                if (expected == (uint32_t)GUARD)
+                    continue;
+                if (target == UINT32_MAX || vm->Exports[target][lane][ch] != expected ||
+                    (clip && vm->Exports[13][lane][ch] != expected))
+                {
+                    fprintf(stderr, "FAIL [%s]: DS lane %u o%u.%c = 0x%08x, expected 0x%08x\n", pipeline->Name, lane,
+                            r, "xyzw"[ch], target == UINT32_MAX ? 0u : vm->Exports[target][lane][ch], expected);
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int
 compare_ring(const char *pipeline, const char *ring, const uint32_t *actual, const uint32_t *expected, uint32_t dwords)
 {
@@ -526,10 +784,68 @@ check_rings(const PIPELINE *pipeline, const FIXTURE *fixture)
            compare_ring(pipeline->Name, "factor", fixture->Factors, factors, ARRAY_SIZE(factors));
 }
 
+/* Link the domain shader to a pixel shader that reads SV_PrimitiveID, which is the
+ * patch primitive ID. Every attribute has to find its parameter export. */
+static int
+check_pixel_shader(const PIPELINE *pipeline, FIXTURE *fixture)
+{
+    static GCN2_SEM_VM ds_vm, ps_vm;
+    PS4_GCN_PROGRAM ps = {0};
+    uint32_t attribute, slot, lane, ch;
+    int result = -1;
+
+    Ps4GcnFreeProgram(&fixture->Ds);
+    if (Ps4GcnCompileDxbcDs(pipeline->Ds, pipeline->DsLength, NULL, 0u, PS4_GCN_COMPILE_VS_PRIMITIVE_ID, 0u,
+                            &fixture->Layout, &fixture->Ds) ||
+        Ps4GcnCompileDxbc(pipe_tri_ps_shex, ARRAY_SIZE(pipe_tri_ps_shex), NULL, 0u, NULL, 0u, NULL, 0u, 0u, &ps) ||
+        ((fixture->Ds.PgmRsrc1 >> 24) & 3u) != 3u || run_ds(pipeline, fixture, 1, &ds_vm) ||
+        check_ds(pipeline, fixture, &ds_vm))
+        goto done;
+    Gcn2SemInit(&ps_vm, ps.Code, ps.CodeDwords, UINT64_MAX);
+    for (attribute = 0u; attribute < ps.ParamCount; ++attribute)
+    {
+        for (slot = 0u; slot < fixture->Ds.ParamCount; ++slot)
+            if (fixture->Ds.ParamRegMap[slot] == ps.ParamRegMap[attribute])
+                break;
+        if (slot == fixture->Ds.ParamCount)
+            goto done;
+        for (lane = 0u; lane < WAVE_LANES * 12u; ++lane)
+            Gcn2SemSetInterpPlane(&ps_vm, attribute, lane % 4u, lane / 4u % 3u, lane / 12u,
+                                  ds_vm.Exports[32u + slot][lane / 12u][lane % 4u]);
+    }
+    if (Gcn2SemRun(&ps_vm))
+    {
+        fprintf(stderr, "FAIL [%s]: PS %s\n", pipeline->Name, Gcn2SemError(&ps_vm));
+        goto done;
+    }
+    for (lane = 0u; lane < WAVE_LANES; ++lane)
+    {
+        float location[3], outputs[MAX_REGISTERS][4], expected[4];
+        const uint32_t patch = ds_location(pipeline, lane, location);
+
+        pipeline->DsModel(&fixture->Expected[patch], FIRST_PRIMITIVE + patch, location, outputs);
+        expected[0] = outputs[1][0];
+        expected[1] = outputs[1][1];
+        expected[2] = outputs[2][0] + outputs[2][2];
+        expected[3] = (float)(FIRST_PRIMITIVE + patch);
+        for (ch = 0u; ch < 4u; ++ch)
+            if (ps_vm.Exports[0][lane][ch] != float_bits(expected[ch]))
+                goto done;
+    }
+    result = 0;
+done:
+    if (result)
+        fprintf(stderr, "FAIL [%s]: pixel shader behind the domain shader %s%s\n", pipeline->Name,
+                fixture->Ds.ErrorMsg, ps.ErrorMsg);
+    Ps4GcnFreeProgram(&ps);
+    return result;
+}
+
 static int
 test_pipeline(const PIPELINE *pipeline)
 {
     static FIXTURE fixture;
+    static GCN2_SEM_VM vm;
     PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
     PS4_GCN_INPUT_ELEMENT elements[MAX_REGISTERS];
     uint32_t i, r, ch;
@@ -559,9 +875,11 @@ test_pipeline(const PIPELINE *pipeline)
     }
     if (Ps4GcnCompileDxbcLs(pipeline->Vs, pipeline->VsLength, elements, pipeline->Registers,
                             &fixture.Layout.Ls, &fixture.Ls) ||
-        Ps4GcnCompileDxbcHs(pipeline->Hs, pipeline->HsLength, &fixture.Layout, &fixture.Hs))
+        Ps4GcnCompileDxbcHs(pipeline->Hs, pipeline->HsLength, &fixture.Layout, &fixture.Hs) ||
+        Ps4GcnCompileDxbcDs(pipeline->Ds, pipeline->DsLength, NULL, 0u, 0u, 0u, &fixture.Layout, &fixture.Ds))
     {
-        fprintf(stderr, "FAIL [%s]: compile: %s%s\n", pipeline->Name, fixture.Ls.ErrorMsg, fixture.Hs.ErrorMsg);
+        fprintf(stderr, "FAIL [%s]: compile: %s%s%s\n", pipeline->Name, fixture.Ls.ErrorMsg, fixture.Hs.ErrorMsg,
+                fixture.Ds.ErrorMsg);
         goto done;
     }
     for (i = 0u; i < pipeline->Patches; ++i)
@@ -570,10 +888,15 @@ test_pipeline(const PIPELINE *pipeline)
 
         pipeline->Model(&input, &fixture.Expected[i]);
     }
-    result = run_ls(pipeline, &fixture) || run_hs(pipeline, &fixture) || check_rings(pipeline, &fixture) ? -1 : 0;
+    result = run_ls(pipeline, &fixture) || run_hs(pipeline, &fixture) || check_rings(pipeline, &fixture) ||
+             run_ds(pipeline, &fixture, ((fixture.Ds.PgmRsrc1 >> 24) & 3u) == 3u, &vm) ||
+             check_ds(pipeline, &fixture, &vm) ? -1 : 0;
+    if (!result && pipeline->Ds == pipe_tri_ds_shex)
+        result = check_pixel_shader(pipeline, &fixture);
 done:
     Ps4GcnFreeProgram(&fixture.Ls);
     Ps4GcnFreeProgram(&fixture.Hs);
+    Ps4GcnFreeProgram(&fixture.Ds);
     return result;
 }
 
@@ -646,6 +969,61 @@ rejects_edit(const char *what, const uint32_t *find, const uint32_t *replace, ui
 }
 
 static int
+rejects_ds(const char *what, uint32_t index, uint32_t expected, uint32_t replacement, const PS4_GCN_TESS_LAYOUT *layout)
+{
+    uint32_t edited[ARRAY_SIZE(pipe_tri_ds_shex)], i;
+    PS4_GCN_PROGRAM program;
+    int rejected;
+
+    memcpy(edited, pipe_tri_ds_shex, sizeof(edited));
+    for (i = 2u; i + 1u < ARRAY_SIZE(edited) && edited[i] != expected; ++i);
+    if (edited[i] != expected)
+    {
+        fprintf(stderr, "FAIL [%s]: the shader does not have this token\n", what);
+        return -1;
+    }
+    if (expected != replacement)
+        edited[i + index] = replacement;
+    rejected = Ps4GcnCompileDxbcDs(edited, ARRAY_SIZE(edited), NULL, 0u, 0u, 0u, layout, &program) != 0 &&
+               !program.Code && program.ErrorMsg[0];
+    if (rejected)
+        printf("PASS [%s]: %s\n", what, program.ErrorMsg);
+    else
+        fprintf(stderr, "FAIL [%s]: accepted\n", what);
+    Ps4GcnFreeProgram(&program);
+    return rejected ? 0 : -1;
+}
+
+static int
+test_ds_rejection(const PS4_GCN_TESS_LAYOUT *layout)
+{
+    enum { DomainDecl = 0x0001c072, PrimitiveDecl = 0x0000b000 };
+    PS4_GCN_TESS_LAYOUT bad;
+    PS4_GCN_PROGRAM program;
+    int failures = 0;
+
+    failures += rejects_ds("undeclared domain component", 0u, DomainDecl, 0x0001c032u, layout);
+    failures += rejects_ds("domain component w", 0u, DomainDecl, 0x0001c0f2u, layout);
+    failures += rejects_ds("instance ID in a domain shader", 0u, PrimitiveDecl, 0x00017000u, layout);
+    failures += rejects_ds("domain shader of another domain", 0u, 0x01001095u, 0x01001895u, layout);
+    failures += rejects_ds("control-point count of the HS", 0u, 0x01001893u, 0x01002093u, layout);
+    bad = *layout;
+    bad.PatchMask[4] = 3u;
+    failures += rejects_ds("patch constant that is not in the ring", 0u, PrimitiveDecl, PrimitiveDecl, &bad);
+    bad = *layout;
+    bad.PointBytes += 16u;
+    failures += rejects_ds("inconsistent point size", 0u, PrimitiveDecl, PrimitiveDecl, &bad);
+    if (!Ps4GcnCompileDxbcDs(pipe_tri_vs_shex, ARRAY_SIZE(pipe_tri_vs_shex), NULL, 0u, 0u, 0u, layout, &program) ||
+        !Ps4GcnCompileDxbc(pipe_tri_ds_shex, ARRAY_SIZE(pipe_tri_ds_shex), NULL, 0u, NULL, 0u, NULL, 0u, 0u, &program))
+    {
+        fprintf(stderr, "FAIL [shader type]: accepted\n");
+        Ps4GcnFreeProgram(&program);
+        --failures;
+    }
+    return failures;
+}
+
+static int
 test_rejection(void)
 {
     static const uint32_t input[] = {0x0400005fu, 0x00201032u, 4u, 1u}, other_input[] = {0x0400005fu, 0x00201032u, 4u, 5u};
@@ -702,6 +1080,7 @@ test_rejection(void)
             --failures;
         }
     }
+    failures += test_ds_rejection(&layout);
     return failures;
 }
 
@@ -726,6 +1105,6 @@ main(void)
         fprintf(stderr, "=== %d tessellation test failure(s) ===\n", failures);
         return 1;
     }
-    puts("=== Tessellation suite: LS and HS matched the CPU model ===");
+    puts("=== Tessellation suite: LS, HS, DS and PS matched the CPU model ===");
     return 0;
 }

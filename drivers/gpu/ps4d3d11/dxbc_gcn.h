@@ -510,6 +510,26 @@ int Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TES
                         PS4_GCN_PROGRAM *Hs);
 
 /*
+ * Domain shader as the hardware VS. Descriptor table, resources, outputs,
+ * parameter exports and Options are those of a vertex shader, so it links to the
+ * pixel shader in the same way. User SGPRs:
+ *   s[0:1]   address of a table with the VS table layout
+ *   s[2:5]   CB0 V#
+ *   s[6:9]   off-chip ring, as for the HS
+ *   s10      patches per thread group, as for the HS
+ *   s[11:15] not used
+ * The hardware adds s16 = off-chip byte offset (OC_LDS_EN, in PgmRsrc2);
+ * v0 = U, v1 = V, v2 = patch in the thread group and, when PgmRsrc1 asks for it,
+ * v3 = patch primitive ID. PS4_GCN_COMPILE_VS_PRIMITIVE_ID exports the latter.
+ * VsSrvTableOffset is that of Ps4GcnCompileDxbcWithVsSrvTable. There is no
+ * stream output and no geometry shader behind the DS yet.
+ */
+int Ps4GcnCompileDxbcDs(const uint32_t *Code, uint32_t Dwords,
+                        const PS4_GCN_SIG_ENTRY *OutputSig, uint32_t OutputSigCount,
+                        uint64_t Options, uint32_t VsSrvTableOffset,
+                        const PS4_GCN_TESS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ds);
+
+/*
  * VS as LS: same user SGPRs as VS; v0 = vertex ID, v1 = index of the vertex in
  * the thread group, v3 = instance ID. PgmRsrc1 holds VGPR_COMP_CNT. The caller
  * adds LDS_SIZE to PgmRsrc2 because it depends on the patches per thread group.

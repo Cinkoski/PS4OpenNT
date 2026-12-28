@@ -27,8 +27,9 @@ Use the narrowest regex first. Shader and ISA tests must run after any `dxbc_gcn
 `ps4d3d11.gcn2_semantics` executes compiler-emitted GFX7/Liverpool machine code
 in a strict 64-lane host model and compares ALU, control flow, interpolation,
 texture, buffer, LDS and atomic results with independent reference values.
-`ps4d3d11.tessellation` runs FXC hull shaders after their vertex shaders in the same
-model and compares every DWORD of the tessellation rings with a CPU model.
+`ps4d3d11.tessellation` runs FXC vertex, hull and domain shaders in sequence in the
+same model. It compares every DWORD of the tessellation rings and the exports of the
+domain shader with a CPU model.
 `ps4ogl.glsl_gcn_semantics` applies the same execution model to linked GLSL
 vertex and fragment shaders.
 `ps4d3d11.dxbc_gcn` remains an additional `llvm-mc` encoding round-trip test;
