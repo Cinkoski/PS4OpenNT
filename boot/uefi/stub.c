@@ -411,6 +411,10 @@ static void publish_firmware_tables(void)
             /* ACPI S5 on the PS4 writes a dead PM1 block and waits forever:
              * without \_S5 the OS leaves the power-off to the HAL (EMC). */
             BOOT_INFO("ACPI: PS4: %s\n", n ? "\\_S5 renamed, power-off left to the HAL (EMC)" : "no \\_S5");
+            if (acpi_mark_no_rtc(rsdp))
+                BOOT_INFO("ACPI: PS4: FADT marked: no CMOS RTC\n");
+            else
+                kputs("ACPI: WARNING: no FADT to mark, the OS will wait for a CMOS RTC that is not there\n");
         }
     } else {
         kputs(rsdp ? "ACPI: RSDP has no usable XSDT/RSDT\n" : "ACPI: no valid RSDP found\n");

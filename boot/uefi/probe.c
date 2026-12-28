@@ -8,6 +8,9 @@
 #include "stub.h"
 #include "acpi.h"
 
+#define FADT_BOOT_ARCH      109U    /* IAPC_BOOT_ARCH, 16 bits */
+#define FADT_NO_CMOS_RTC    0x20U
+
 /* Renames the \_S5 sleep-type package (NameOp, optional root prefix, "_S5_")
  * so that the OS finds no S5 and leaves the power-off to the HAL. */
 static int aml_hide_s5(UINT8 *t)
@@ -42,6 +45,36 @@ int acpi_hide_s5(const UINT8 *rsdp)
         n += aml_hide_s5((UINT8 *)t);
     while ((t = acpi_next(map, root, "SSDT", &i)))
         n += aml_hide_s5((UINT8 *)t);
+    return n;
+}
+
+/*
+ * Sets "CMOS RTC Not Present" in IAPC_BOOT_ARCH, so that the HAL neither reads
+ * the clock nor waits for its interrupts. The PS4 firmware does not set it: the
+ * ports float. The table is changed in place, so every root table that leads
+ * to it agrees, and a warm restart finds it done already. The revision stays:
+ * the HAL goes by the length, and ACPI 1.0 only calls the bytes reserved.
+ * Returns how many FADTs are marked.
+ */
+int acpi_mark_no_rtc(const UINT8 *rsdp)
+{
+    struct acpi_map map = { .limit = g_map_limit };
+    struct acpi_root root = acpi_root(map, rsdp);
+    const UINT8 *f;
+    UINT32 i = 0;
+    int n = 0;
+
+    while ((f = acpi_next(map, root, "FACP", &i))) {
+        UINT8 *t = (UINT8 *)f;
+
+        if (acpi_rd32(f + 4) < FADT_BOOT_ARCH + 2)
+            continue;
+        if (!(t[FADT_BOOT_ARCH] & FADT_NO_CMOS_RTC)) {
+            t[FADT_BOOT_ARCH] |= FADT_NO_CMOS_RTC;
+            t[9] -= FADT_NO_CMOS_RTC;
+        }
+        n++;
+    }
     return n;
 }
 
