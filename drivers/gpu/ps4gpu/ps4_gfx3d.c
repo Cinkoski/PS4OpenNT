@@ -897,6 +897,7 @@ Ps4Gfx3dBuildBufDesc(
 
 /* The offline packet tests share these builders and the low-level IB writers. */
 #include "ps4_gfx7_advanced_packets.h"
+#include "ps4_gfx7_tess_packets.h"
 
 static VOID
 Ps4Gfx3dBuildImgDesc(
@@ -8127,6 +8128,24 @@ Ps4Gfx3dEmitTessTriDraw(
         Cmd->TessTri.RingBytes);
 }
 
+/* The vertex shader of the record runs as LS, with the user SGPRs of a VS. */
+static BOOLEAN
+Ps4Gfx3dEmitTessDraw(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ const PS4_GFX7_TESS_DRAW *Tess,
+    _In_ ULONGLONG PsTblMc,
+    _In_ ULONGLONG VsTblMc,
+    _In_ const ULONG *VsTbl)
+{
+    PS4_GFX7_STAGE Ls;
+
+    Ps4WddmVertexStage(Cmd, Addrs, &Ls);
+    Ps4WddmEmitVertexStage(Ib, Cmd, Addrs, PS4_GFX7_REG_PGM_LO_LS, VsTblMc, VsTbl);
+    return Ps4Gfx7EmitTessellationPipeline(Ib, &Ls, Tess, PsTblMc, VsTblMc);
+}
+
 NTSTATUS
 Ps4Gfx3dBuildWddmCmdIb(
     _In_ PPS4_GFX3D_STATE Gfx3d,
@@ -8608,6 +8627,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             BOOLEAN RasterizedGsSo = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
                            Cmd->GsSo.RasterizedStream != UINT_MAX;
             BOOLEAN TessTri = PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd);
+            const PS4_GFX7_TESS_DRAW *Tess = Addrs->ProbeTess;
             BOOLEAN ProbeDrawAuto = Addrs->ProbeDrawAutoCounter != 0ULL;
             BOOLEAN DrawAuto = PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd);
             BOOLEAN StreamOutput = PS4_WDDM_3D_CMD_HAS_SO(Cmd);
@@ -8709,6 +8729,10 @@ Ps4Gfx3dBuildWddmCmdIb(
                  CountSamples || Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
                  Addrs->Mrt || !HasUserPs || !HasRtv ||
                  PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
+                return STATUS_INVALID_PARAMETER;
+            if (Tess != NULL &&
+                (!D3dDraw || PointGs || GsSo || TessTri || StreamOutput || DrawAuto || Indexed || Indirect ||
+                 ProbeVsSoPass || ProbeDrawAuto || Addrs->ProbeAdvanced || Addrs->ProbeTessTri || PrimitiveId))
                 return STATUS_INVALID_PARAMETER;
             if (GsSo &&
                 (!Ps4WddmValidSoDraw(Cmd) || !D3dDraw || Predicated ||
@@ -9051,7 +9075,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                                          SuScModeCntl,
                                          ColorExportFormat,
                                          VsDistanceMasks,
-                                         PrimitiveId,
+                                         Tess != NULL ? Ps4Gfx7TessDsPrimitiveId(Tess) : PrimitiveId,
                                          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) != 0UL,
                                          Addrs->ProbeTessTri != NULL || Addrs->ProbeAdvanced != NULL);
                 if (PointGs && Cmd->PointGs.OutputFlags != 0U)
@@ -9178,7 +9202,7 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             /* A GS moves the vertex shader to ES; its copy shader takes the VS bank below. */
             VsPgmLo = PointGs || GsSo ? mmSPI_SHADER_PGM_LO_ES : mmSPI_SHADER_PGM_LO_VS;
-            if (!TessTri)
+            if (!TessTri && Tess == NULL)
                 Ps4WddmEmitVertexStage(&Ib, Cmd, Addrs, VsPgmLo, VsTblMc, VsTbl);
 
             if (ProbeVsSoPass)
@@ -9264,9 +9288,13 @@ Ps4Gfx3dBuildWddmCmdIb(
             else if (TessTri &&
                      !Ps4Gfx3dEmitTessTriDraw(&Ib, Cmd, Addrs))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+            else if (Tess != NULL &&
+                     !Ps4Gfx3dEmitTessDraw(&Ib, Cmd, Addrs, Tess, PsTblMc, VsTblMc, VsTbl))
+                return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
 
             /* Primitive topology, instance count, and direct/indirect draw packet */
-            Ps4IbSetUconfigReg(&Ib, mmVGT_PRIMITIVE_TYPE, Ps4WddmMapTopology(Cmd->Topology));
+            if (Tess == NULL) /* The tessellation state has set the patch type. */
+                Ps4IbSetUconfigReg(&Ib, mmVGT_PRIMITIVE_TYPE, Ps4WddmMapTopology(Cmd->Topology));
             Ps4WddmEmitIndexCut(&Ib, D3dDraw, Cmd->DrawFlags);
             if (BorderTable != NULL)
                 Ps4WddmSetBorderTable(&Ib, BorderMc, FALSE);

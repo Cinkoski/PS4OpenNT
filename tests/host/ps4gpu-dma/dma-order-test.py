@@ -245,7 +245,7 @@ for filename, names in functions.items():
             body.append(definition.group())
     for name in names:
         if name == "Ps4Gfx3dBuildMsaaReadIb":
-            body.append('#include "ps4_gfx7_advanced_packets.h"')
+            body.append('#include "ps4_gfx7_advanced_packets.h"\n#include "ps4_gfx7_tess_packets.h"')
         match = re.search(rf"^{name}\([^;{{]*\)\n\{{.*?^\}}$", source, re.MULTILINE | re.DOTALL)
         if not match:
             raise RuntimeError(f"Could not extract {name} from {filename}")
