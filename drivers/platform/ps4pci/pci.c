@@ -1131,6 +1131,23 @@ PciSystemControl(
 }
 
 
+/* Only the root bus of a PS4 asks for this (PciPs4RegisterShutdown) */
+static NTSTATUS
+NTAPI
+PciShutdown(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    PciPs4WatchShutdown();
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+
 static NTSTATUS
 NTAPI
 PciAddDevice(
@@ -1207,6 +1224,7 @@ PciUnload(
 {
     UNREFERENCED_PARAMETER(DriverObject);
 
+    PciPs4StopEmc();
     PciPs4StopUartLog();
 
     /* Restore HAL dispatch table hooks */
@@ -1360,6 +1378,7 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_PNP] = PciPnpControl;
     DriverObject->MajorFunction[IRP_MJ_POWER] = PciPowerControl;
     DriverObject->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = PciSystemControl;
+    DriverObject->MajorFunction[IRP_MJ_SHUTDOWN] = PciShutdown;
     DriverObject->DriverExtension->AddDevice = PciAddDevice;
     DriverObject->DriverUnload = PciUnload;
 
@@ -1420,6 +1439,7 @@ DriverEntry(
 
     PciPs4StartUartLog(GpuOnlyLog);
     PciPs4SetStartDate();
+    PciPs4StartEmc();
 
     /* Initialize the ACPI interface mutex for lazy initialization synchronization */
     ExInitializeFastMutex(&AcpiInterfaceMutex);

@@ -35,6 +35,11 @@ if prepare.index("KiPs4PinWarmRestartToBsp()") > prepare.index(
     "KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY)"
 ):
     raise RuntimeError("Warm restart does not pin BSP before querying the miniport")
+claim_reset = re.search(
+    r"^static\nNTSTATUS\nKiPs4ClaimColdReset\(.*?^\}", restart, re.M | re.S
+)
+if not claim_reset:
+    raise RuntimeError("Could not extract the claim of the cold reset")
 enter_restart = re.search(
     r"^static\nVOID\nNTAPI\nKiPs4EnterWarmRestart\(.*?^\}", restart, re.M | re.S
 )
@@ -157,7 +162,7 @@ static NTSTATUS (*PopQuiesceWarmRestart)(void);
 static void (*PopEnterWarmRestart)(NTSTATUS);
 static const GUID Ps4WarmGuid = {{ 0xA5 }};
 static BOOLEAN Frozen, FreezeFailed, EfiCalled, EfiRefuses, DisplayCallback;
-static int CurrentProcessor;
+static int CurrentProcessor, ColdResets;
 static KIRQL Irql;
 
 static LONG InterlockedExchange(LONG *target, LONG value)
@@ -199,6 +204,13 @@ static void HalReturnToFirmware(int dest)
     Destination = dest;
     longjmp(ExitShutdown, 1);
 }
+/* The EMC did not do it: the HAL gets its try. */
+static void ColdReset(void)
+{
+    assert(DisplayCallback == !Frozen);
+    ColdResets++;
+}
+static struct { void (*ColdReset)(void); } Ps4ColdResetClaim = { ColdReset };
 static void HalHaltSystem(void) { assert(!"warm restart halted the console"); }
 static void ResetSystem(int type, int status, size_t size, const UCHAR *data)
 {
@@ -266,6 +278,7 @@ static void RunFirmwareHandoff(NTSTATUS status, int target, BOOLEAN frozen, BOOL
     Frozen = EfiCalled = FALSE;
     DisplayCallback = TRUE;
     Irql = 0;
+    ColdResets = 0;
     Destination = -1;
     if (setjmp(ExitShutdown) == 0)
     {
@@ -273,6 +286,7 @@ static void RunFirmwareHandoff(NTSTATUS status, int target, BOOLEAN frozen, BOOL
         assert(0);
     }
     assert(Destination == target && Frozen == frozen && EfiCalled == efi);
+    assert(ColdResets == (target == HalRebootRoutine));
     /* A reboot from the frozen state must not call back into the display driver. */
     assert(DisplayCallback == !frozen);
 }
@@ -1008,6 +1022,17 @@ typedef struct { ULONG Version, ProcessId, ThreadId; } PS4_WARMBOOT_REQUEST_V1;
 #define HandleToULong(handle) (handle)
 #define PsGetCurrentProcessId() 42U
 #define PsGetCurrentThreadId() 43U
+#define STATUS_OBJECT_NAME_NOT_FOUND (-5)
+#define VOID void
+#define OBJ_CASE_INSENSITIVE 1
+#define OBJ_KERNEL_HANDLE 2
+#define RTL_CONSTANT_STRING(text) (text)
+#define PS4_COLD_RESET_CALLBACK "claim"
+typedef const char *UNICODE_STRING;
+typedef struct { UNICODE_STRING *Name; int Attributes; } OBJECT_ATTRIBUTES;
+typedef struct { int References; } CALLBACK_OBJECT, *PCALLBACK_OBJECT;
+#define InitializeObjectAttributes(a, n, f, r, s) ((a)->Name = (n), (a)->Attributes = (f))
+#define ObDereferenceObject(object) ((object)->References--)
 
 static const GUID Ps4WarmGuid;
 static PS4_WARMBOOT_REQUEST_V1 Variable;
@@ -1033,9 +1058,37 @@ static NTSTATUS HalSetEnvironmentVariableEx(int name, const GUID *guid, void *va
     return STATUS_SUCCESS;
 }
 static BOOLEAN KiPs4PinWarmRestartToBsp(void) { return TRUE; }
-static NTSTATUS KiPs4RequestWarmDma(ULONG ioctl) { (void)ioctl; return STATUS_SUCCESS; }
 
-""" + prepare + r"""
+static struct { void (*ColdReset)(void); } Ps4ColdResetClaim;
+static CALLBACK_OBJECT CallbackObject;
+static BOOLEAN DmaRefuses, NoCallback, NoAnswer;
+static int Claims;
+
+static NTSTATUS KiPs4RequestWarmDma(ULONG ioctl)
+{
+    (void)ioctl;
+    return DmaRefuses ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;
+}
+static void ColdReset(void) {}
+static NTSTATUS ExCreateCallback(PCALLBACK_OBJECT *object, OBJECT_ATTRIBUTES *attributes,
+                                 BOOLEAN create, BOOLEAN multiple)
+{
+    assert(!strcmp(*attributes->Name, "claim") && !create && !multiple);
+    if (NoCallback)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    CallbackObject.References++;
+    *object = &CallbackObject;
+    return STATUS_SUCCESS;
+}
+static void ExNotifyCallback(PCALLBACK_OBJECT object, void *claim, void *unused)
+{
+    assert(object == &CallbackObject && claim == &Ps4ColdResetClaim && !unused);
+    Claims++;
+    if (!NoAnswer)
+        Ps4ColdResetClaim.ColdReset = ColdReset;
+}
+
+""" + claim_reset.group() + "\n" + prepare + r"""
 
 static NTSTATUS Run(ULONG version, ULONG thread, ULONG size, BOOLEAN requested)
 {
@@ -1047,7 +1100,7 @@ static NTSTATUS Run(ULONG version, ULONG thread, ULONG size, BOOLEAN requested)
     Present = size != 0;
     Status = KiPs4PrepareWarmRestart(&Requested);
     /* Whatever it held, no request outlives the shutdown that read it. */
-    assert(!Present && Requested == requested);
+    assert(!Present && Requested == requested && !CallbackObject.References);
     return Status;
 }
 
@@ -1056,11 +1109,24 @@ int main(void)
     const ULONG Size = sizeof(Variable);
 
     assert(Run(1, 43, 0, FALSE) == STATUS_SUCCESS);
+    /* The claim is final: only a restart that nothing else refuses makes it. */
+    DmaRefuses = TRUE;
+    assert(Run(1, 43, Size, TRUE) == STATUS_DEVICE_NOT_READY);
+    DmaRefuses = FALSE;
+    NoCallback = TRUE;
+    assert(Run(1, 43, Size, TRUE) == STATUS_OBJECT_NAME_NOT_FOUND);
+    NoCallback = FALSE;
+    assert(!Claims);
+    NoAnswer = TRUE;
+    assert(Run(1, 43, Size, TRUE) == STATUS_DEVICE_NOT_READY);
+    NoAnswer = FALSE;
     assert(Run(1, 43, Size, TRUE) == STATUS_SUCCESS);
+    assert(Claims == 2 && Ps4ColdResetClaim.ColdReset == ColdReset);
     assert(Run(1, 44, Size, FALSE) == STATUS_SUCCESS);
     assert(Run(2, 43, Size, FALSE) == STATUS_INVALID_PARAMETER);
     assert(Run(1, 43, Size - 1, FALSE) == STATUS_INVALID_PARAMETER);
     assert(Run(1, 43, Size + 1, FALSE) == STATUS_BUFFER_TOO_SMALL);
+    assert(Claims == 2);
     return 0;
 }
 """

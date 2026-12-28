@@ -7334,6 +7334,8 @@ PdoPowerControl(
                 DPRINT("PDO IRP_MN_SET_POWER: System state S%d\n",
                        IrpSp->Parameters.Power.State.SystemState - PowerSystemWorking);
 
+                if (IrpSp->Parameters.Power.State.SystemState == PowerSystemShutdown)
+                    PciPs4NoteShutdownAction(IrpSp->Parameters.Power.ShutdownType);
                 PdoApplyWakeForSystemState(DeviceExtension, IrpSp->Parameters.Power.State.SystemState);
 
                 if (Device && !Device->IsDebuggingDevice)

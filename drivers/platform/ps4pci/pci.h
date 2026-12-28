@@ -281,6 +281,28 @@ PciPs4StartUartLog(
 VOID
 PciPs4StopUartLog(VOID);
 
+/* ps4emc.c */
+VOID
+PciPs4StartEmc(VOID);
+
+VOID
+PciPs4StopEmc(VOID);
+
+VOID
+PciPs4RegisterShutdown(
+    _In_ PDEVICE_OBJECT RootBus);
+
+VOID
+PciPs4WatchShutdown(VOID);
+
+VOID
+PciPs4NoteShutdownAction(
+    _In_ POWER_ACTION Action);
+
+VOID
+PciPs4ShutdownRootBus(
+    _In_ POWER_ACTION Action);
+
 #ifndef _M_ARM64
 ULONG
 PciPs4FilterRead(

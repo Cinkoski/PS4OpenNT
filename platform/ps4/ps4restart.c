@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <ntoskrnl.h>
+#include <ps4/ps4coldreset.h>
 #include <ps4/ps4restart.h>
 #include <ps4/ps4warmdma.h>
 
@@ -9,6 +10,7 @@ typedef VOID (*PPS4_RESET_SYSTEM)(ULONG, ULONG_PTR, ULONG_PTR, PVOID);
 
 static const GUID Ps4WarmGuid = PS4_WARMBOOT_GUID;
 static PPS4_RESET_SYSTEM Ps4WarmResetSystem;
+static PS4_COLD_RESET_CLAIM Ps4ColdResetClaim;
 
 static
 BOOLEAN
@@ -74,6 +76,32 @@ KiPs4QuiesceWarmRestart(VOID)
     return KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUIESCE);
 }
 
+/* Without this pci.sys would reset the console when its bus gets the S5 request.
+ * It cannot be taken back, so it comes after everything that can refuse. */
+static
+NTSTATUS
+KiPs4ClaimColdReset(VOID)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(PS4_COLD_RESET_CALLBACK);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    PCALLBACK_OBJECT Callback;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ExCreateCallback(&Callback, &ObjectAttributes, FALSE, FALSE);
+    if (NT_SUCCESS(Status))
+    {
+        ExNotifyCallback(Callback, &Ps4ColdResetClaim, NULL);
+        ObDereferenceObject(Callback);
+        if (Ps4ColdResetClaim.ColdReset == NULL)
+            Status = STATUS_DEVICE_NOT_READY;
+    }
+    if (!NT_SUCCESS(Status))
+        DbgPrint("PS4 warm restart: pci.sys offers no cold reset (0x%08lx)\n", Status);
+    return Status;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -113,18 +141,23 @@ KiPs4PrepareWarmRestart(
     }
 
     DbgPrint("PS4 warm restart: shutdown thread pinned to BSP\n");
-    return KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY);
+    Status = KiPs4RequestWarmDma(IOCTL_PS4_WARM_DMA_QUERY);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    return KiPs4ClaimColdReset();
 }
 
 /* The system is already shut down: reset the console rather than leave it halted.
- * On a PS4 the HAL asks the EMC for a cold reset, without EFI ResetSystem(), so
- * this cannot enter the warm path again. */
+ * pci.sys asks the EMC for a cold reset, without EFI ResetSystem(), so this
+ * cannot enter the warm path again. The HAL is only a last try. */
 static
 DECLSPEC_NORETURN
 VOID
 KiPs4ColdReset(VOID)
 {
     DbgPrint("PS4 warm restart: falling back to a cold reset\n");
+    ASSERT(Ps4ColdResetClaim.ColdReset != NULL);
+    Ps4ColdResetClaim.ColdReset();
     HalReturnToFirmware(HalRebootRoutine);
     for (;;)
         HalHaltSystem();
