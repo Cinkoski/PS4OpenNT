@@ -189,9 +189,9 @@ typedef struct
     PPS4_GMC7_STATE Gmc;
     struct { PUCHAR CpuVa; ULONGLONG GpuMcAddr; } IbBo;
     struct { ULONGLONG GpuMcAddr; } ShaderBo;
-    PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo, GsSoProbeBo;
+    PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo;
     BOOLEAN AdvancedProbePending;
-    BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed;
+    BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed, TessProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
@@ -5105,6 +5105,7 @@ static void Ps4Gmc7VramFree(PPS4_GMC7_STATE gmc, PS4_GPU_ALLOC *allocation)
 #include "ps4_gfx7_advanced_probe_shaders.h"
 #include "ps4_gfx7_geometry_gs_probe.h"
 #include "ps4_gfx7_gs_so_probe.h"
+#include "ps4_gfx7_tess_probe.h"
 
 /* Tessellation raster fixtures */
 

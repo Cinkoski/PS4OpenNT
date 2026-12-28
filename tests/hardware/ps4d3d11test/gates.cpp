@@ -21,10 +21,15 @@ const char *const GateNames[GATE_COUNT] =
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
-static const char *const GateValues[] =
+static const struct
 {
-    "GfxVsSoDxbcProbe", "GfxSoSlotsProbe", "GfxDrawAutoProbe", "GfxPointGsProbe",
-    "GfxGeometryGsProbe", "GfxGsSoProbe", "GfxSoStatsProbe", "GfxExperimentalSrvExt",
+    const char *Name;
+    bool DefaultOn;
+} GateValues[] =
+{
+    {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
+    {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
+    {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxExperimentalSrvExt", true},
 };
 
 static const char ClassKey[] =
@@ -210,21 +215,22 @@ int GateCommand(const char *Argument)
 
         Error = ERROR_SUCCESS;
         if (On)
-            Error = RegSetValueExA(Key, GateValues[i], 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
+            Error = RegSetValueExA(Key, GateValues[i].Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
         else if (Argument)
         {
-            Error = RegDeleteValueA(Key, GateValues[i]);
+            Error = RegDeleteValueA(Key, GateValues[i].Name);
             if (Error == ERROR_FILE_NOT_FOUND)
                 Error = ERROR_SUCCESS;
         }
         if (Error != ERROR_SUCCESS)
-            Print("  %s: error %ld", GateValues[i], Error);
+            Print("  %s: error %ld", GateValues[i].Name, Error);
         Value = 0;
         Bytes = sizeof(Value);
-        if (RegQueryValueExA(Key, GateValues[i], NULL, NULL, (BYTE *)&Value, &Bytes) == ERROR_FILE_NOT_FOUND)
-            Print("  %s not set (the driver default applies: on)", GateValues[i]);
+        if (RegQueryValueExA(Key, GateValues[i].Name, NULL, NULL, (BYTE *)&Value, &Bytes) == ERROR_FILE_NOT_FOUND)
+            Print("  %s not set (the driver default applies: %s)", GateValues[i].Name,
+                  GateValues[i].DefaultOn ? "on" : "off");
         else
-            Print("  %s = %lu", GateValues[i], Value);
+            Print("  %s = %lu", GateValues[i].Name, Value);
     }
     RegFlushKey(Key);
     RegCloseKey(Key);

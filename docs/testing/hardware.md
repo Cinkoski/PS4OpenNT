@@ -146,6 +146,10 @@ Both logs, complete, are the test result.
   `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
   leave the driver not working on every boot until its value is `0`, so have a
   second boot medium ready.
+- `GfxTessProbe` is different: it is off by default, because general tessellation has
+  not run on a console yet. Set it to `1` or use `-gates on`. The probe writes one
+  `ps4gpu: tessellation case=` line per case to `ps4gpu.log` and more lines for a case
+  that fails; that log is the result. `did not run` names the case that hung.
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
