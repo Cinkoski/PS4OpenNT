@@ -12,6 +12,7 @@
 #define PS4_GS_SO_PROBE_REGION_DWORDS 128UL /* One guarded region per buffer. */
 #define PS4_GS_SO_PROBE_CURSORS       (4UL * PS4_GS_SO_PROBE_REGION_DWORDS)
 #define PS4_GS_SO_PROBE_DWORDS        (PS4_GS_SO_PROBE_CURSORS + 4UL)
+#define PS4_GS_SO_PROBE_ARGS          PS4_GS_SO_PROBE_DWORDS /* Indirect draw arguments. */
 #define PS4_GS_SO_PROBE_GUARD         0xA5A5A5A5UL
 #define PS4_GS_SO_PROBE_POINTS        6UL
 #define PS4_GS_SO_PROBE_NO_RASTER     0xFFFFFFFFUL
@@ -26,6 +27,7 @@ typedef struct _PS4_GS_SO_PROBE_CASE
     ULONG RasterizedStream;
     BOOLEAN Append;     /* Continues the previous case. */
     BOOLEAN Vertex;     /* Streams and rasterizes a vertex shader instead. */
+    BOOLEAN Indirect;   /* Reads the counts from PS4_GS_SO_PROBE_ARGS. */
     UCHAR Buffers;      /* Bound buffers; none makes a plain geometry draw. */
     UCHAR Written[4];   /* Vertices in each buffer after the draw. */
     ULONG SizeDwords[4], StartDwords[4];
@@ -35,12 +37,14 @@ typedef struct _PS4_GS_SO_PROBE_CASE
  * stream 3 must not stop. The third case rasterizes a stream without buffers. */
 static const PS4_GS_SO_PROBE_CASE Ps4GsSoProbeCases[] =
 {
-    {1UL, FALSE, FALSE, 0xFU, {6, 6, 9, 6}, {100UL, 23UL, 44UL, 100UL}, {2UL, 4UL, 3UL, 5UL}},
-    {PS4_GS_SO_PROBE_NO_RASTER, TRUE, FALSE, 0xFU, {9, 9, 13, 12},
+    {1UL, FALSE, FALSE, FALSE, 0xFU, {6, 6, 9, 6}, {100UL, 23UL, 44UL, 100UL}, {2UL, 4UL, 3UL, 5UL}},
+    {PS4_GS_SO_PROBE_NO_RASTER, TRUE, FALSE, FALSE, 0xFU, {9, 9, 13, 12},
      {100UL, 23UL, 44UL, 100UL}, {2UL, 4UL, 3UL, 5UL}},
-    {0UL, FALSE, FALSE, 0xCU, {0, 0, 9, 6}, {0UL, 0UL, 27UL, 12UL}, {0UL, 0UL, 0UL, 0UL}},
-    {0UL, FALSE, FALSE, 0x0U, {0, 0, 0, 0}, {0UL, 0UL, 0UL, 0UL}, {0UL, 0UL, 0UL, 0UL}},
-    {0UL, FALSE, TRUE, 0x3U, {6, 6, 0, 0}, {100UL, 13UL, 0UL, 0UL}, {2UL, 1UL, 0UL, 0UL}},
+    {0UL, FALSE, FALSE, FALSE, 0xCU, {0, 0, 9, 6}, {0UL, 0UL, 27UL, 12UL}, {0UL, 0UL, 0UL, 0UL}},
+    {0UL, FALSE, FALSE, FALSE, 0x0U, {0, 0, 0, 0}, {0UL, 0UL, 0UL, 0UL}, {0UL, 0UL, 0UL, 0UL}},
+    {0UL, FALSE, TRUE, FALSE, 0x3U, {6, 6, 0, 0}, {100UL, 13UL, 0UL, 0UL}, {2UL, 1UL, 0UL, 0UL}},
+    {PS4_GS_SO_PROBE_NO_RASTER, FALSE, FALSE, TRUE, 0xFU, {6, 6, 9, 6},
+     {100UL, 23UL, 44UL, 100UL}, {2UL, 4UL, 3UL, 5UL}},
 };
 static const UCHAR Ps4GsSoProbeStride[4] = {5, 2, 3, 2};
 static const UCHAR Ps4GsSoProbeStream[4] = {0, 0, 1, 3};
