@@ -13,6 +13,7 @@
 
 #include "dxbc_gcn.h"
 #include "test_tessellation_shex.h"
+#include "test_tess_pipeline_shex.h"
 #include "../ps4gpu/ps4_vs_so_dxbc_probe.h"
 
 #include <stdint.h>
@@ -4960,6 +4961,53 @@ fail:
     return -1;
 }
 
+/* Encodings of the control-point phase, and of the copy that replaces it. The
+ * semantic test tessellation-test.c executes the same programs. */
+static int
+run_hs(void)
+{
+#define DWORDS(code) (sizeof(code) / sizeof((code)[0]))
+#define SHADER(name) \
+        {#name, pipe_##name##_hs_shex, pipe_##name##_ds_shex, \
+         DWORDS(pipe_##name##_hs_shex), DWORDS(pipe_##name##_ds_shex)}
+    static const struct
+    {
+        const char *Name;
+        const uint32_t *Hs, *Ds;
+        uint32_t HsLength, DsLength;
+    } shaders[] = {SHADER(tri), SHADER(quad), SHADER(line), SHADER(line32), SHADER(single)};
+#undef SHADER
+    uint32_t tokens[1024], i, length;
+
+    for (i = 0u; i < DWORDS(shaders); ++i)
+    {
+        PS4_GCN_ADVANCED_STAGE_INFO hs_info, ds_info;
+        PS4_GCN_TESS_LAYOUT layout;
+        PS4_GCN_PROGRAM hs = {0};
+        int rc;
+
+        for (length = 2u; length < shaders[i].HsLength; length += (shaders[i].Hs[length] >> 24) & 0x7fu)
+            if ((shaders[i].Hs[length] & 0x7ffu) == 0x73u || (shaders[i].Hs[length] & 0x7ffu) == 0x74u)
+                break;
+        memcpy(tokens, shaders[i].Hs, length * sizeof(tokens[0]));
+        tokens[1] = length;
+        rc = Ps4GcnReadAdvancedStageInfo(shaders[i].Hs, shaders[i].HsLength, &hs_info) ||
+             Ps4GcnReadAdvancedStageInfo(shaders[i].Ds, shaders[i].DsLength, &ds_info) ||
+             Ps4GcnPlanTessLayout(&hs_info, &ds_info, &layout) ||
+             Ps4GcnCompileDxbcHs(tokens, length, &layout, &hs) ||
+             hs.Stage != PS4_GCN_STAGE_HS || hs.PgmRsrc2 != 0xa0u || /* 16 user SGPRs, OC_LDS_EN */
+             verify_point_program(shaders[i].Name, &hs);
+        if (rc)
+            fprintf(stderr, "FAIL [HS %s]: %s\n", shaders[i].Name, hs.ErrorMsg);
+        Ps4GcnFreeProgram(&hs);
+        if (rc)
+            return -1;
+    }
+#undef DWORDS
+    printf("PASS HS | FXC control-point phases to LDS reads and off-chip stores | llvm-mc BIT-EXACT\n");
+    return 0;
+}
+
 static int
 run_synth_msaa_resource_queries(uint32_t dim)
 {
@@ -7059,6 +7107,7 @@ main(void)
     failures += (run_tessellation_metadata() != 0);
     failures += (run_fxc_tessellation_linkage() != 0);
     failures += (run_ls() != 0);
+    failures += (run_hs() != 0);
     failures += (run_synth_msaa_resource_queries(4u) != 0);
     failures += (run_synth_msaa_resource_queries(9u) != 0);
     failures += (run_synth_resource_min_lod(3u) != 0);

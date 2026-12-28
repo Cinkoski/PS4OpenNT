@@ -110,6 +110,11 @@ user SGPR, so that shaders do not depend on it.
 - **HS without a control-point phase.** FXC omits it when the shader only copies its
   input. The HS tokens then do not list the copied registers, so the DS inputs name
   them. The compiler needs the HS and DS pair for the LS and HS programs.
+- **HS user SGPRs.** `s[0:1]` descriptor table with the PS layout, `s[2:5]` CB0,
+  `s[6:9]` off-chip ring, `s[10:13]` factor ring, `s14` patches per group; then the
+  hardware's `s16` off-chip and `s17` factor offset. SRV0 and SAMP0 come from the
+  table, because the rings use their inline slots. Both rings are raw descriptors
+  without stride. `Ps4GcnPlanTessLayout` gives the layout that all stages share.
 - **DS.** The ordinary VS translation with other inputs: `vcp`, `vpc`, `vDomain` and
   `vPrim`. The epilogue is the existing VS, stream-output or ES one. W of a tri
   domain is `1 - U - V`.
@@ -117,7 +122,8 @@ user SGPR, so that shaders do not depend on it.
   the two ring descriptors and the patch count in the table or in unused inline
   slots. Then constant buffers, textures and samplers need no second mechanism.
 
-Register types: 22 `vOutputControlPointID`, 23 `vForkInstanceID`, 24
+Register types: 1 `v` (the input control points in the control-point phase, as
+`v[point][register]`; the other phases call them `vicp`), 22 `vOutputControlPointID`, 23 `vForkInstanceID`, 24
 `vJoinInstanceID`, 25 `vicp`, 26 `vocp`, 27 `vpc`, 28 `vDomain`.
 
 ## Pull requests
