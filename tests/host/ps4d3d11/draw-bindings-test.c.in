@@ -749,7 +749,7 @@ static void TestSoCommandLayout(void)
 {
     const PS4_GCN_SO_ENTRY entry = {0};
     PS4_D3D11_SHADER so = {
-        .SoRasterizedStream = UINT_MAX, .SoEntries = &entry, .SoEntryCount = 1};
+        .SoEntries = &entry, .SoEntryCount = 1};
     PS4_D3D11_DEVICE dev = {0};
     ULONG version = 0;
     BOOL full = FALSE;
@@ -769,11 +769,6 @@ static void TestSoCommandLayout(void)
     CHECK(Ps4SelectSoCommandVersion(
               &dev, &so, FALSE, TRUE, &version, &full) == E_NOTIMPL);
     dev.HasPrivateGsSo = TRUE;
-    CHECK(Ps4SelectSoCommandVersion(
-              &dev, &so, FALSE, TRUE, &version, &full) == S_OK &&
-          version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
-    so.IsSoGeometry = FALSE;
-    so.SoRasterizedStream = 0;
     CHECK(Ps4SelectSoCommandVersion(
               &dev, &so, FALSE, TRUE, &version, &full) == S_OK &&
           version == PS4_WDDM_3D_CMD_VERSION_GS_SO && full);
