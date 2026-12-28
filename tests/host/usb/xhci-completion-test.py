@@ -71,6 +71,7 @@ typedef struct { BOOLEAN FatalError, StoppingOrRemoved; LONG TransferPollCounter
 #define XHCI_TRB_CYCLE 1
 #define XHCI_ERDP_BUSY 8
 #define XHCI_EVENT_RING_SEGMENT_TRBS 256
+#define XHCI_EVENT_RING_UPDATE_TRBS 2
 #define XHCI_QUIRK_NO_INTERRUPT 1
 #define XHCI_EP0_STALL_HELD_SUBMIT_REFUSED 2
 #define USBPORT_INVALIDATE_CONTROLLER_SOFT_INTERRUPT 0
@@ -174,7 +175,7 @@ static void XHCI_CompleteDeferredTransfer(PXHCI_EXTENSION e, PXHCI_TRANSFER tran
 functions = [function(name) for name in (
     'XHCI_CompletionHaltsControlEndpoint', 'XHCI_DisarmTransferPoll',
     'XHCI_QueueDeferredTransferCompletion', 'XHCI_DrainDeferredTransferCompletions',
-    'XHCI_ServiceEventRing', 'XHCI_DeferredDrainDpc')]
+    'XHCI_WriteEventRingDequeue', 'XHCI_ServiceEventRing', 'XHCI_DeferredDrainDpc')]
 tests = r'''
 static void check_halting_errors(void)
 {
@@ -276,6 +277,12 @@ static void check_order(void)
     assert(completions == 3);
     for (int i = 0; i < 3; i++) assert(completed[i] == i + 1);
 }
+static ULONG erdp_during_drain;
+static void watch_third_event(int id)
+{
+    if (id < 3) while_handling = watch_third_event;
+    erdp_during_drain = runtime.Interrupter[0].ErdpLow;
+}
 static void check_event_ring_owner(void)
 {
     /* CPU 1 must not finish events 2 and 3 while CPU 0 still handles event 1. */
@@ -285,6 +292,15 @@ static void check_event_ring_owner(void)
     XHCI_ServiceEventRing(&extension, TRUE, TRUE);
     check_order();
     assert(acknowledged == 2 && dpcs == 0 && !extension.EventRingOwner);
+    assert(runtime.Interrupter[0].ErdpLow == (3 * sizeof(XHCI_TRB) | XHCI_ERDP_BUSY));
+
+    /* The owner publishes ERDP during a drain, and keeps EHB set until the end. */
+    setup();
+    for (int i = 0; i < 3; i++) post(i, XHCI_TRB_TYPE_TRANSFER_EVENT, i + 1);
+    while_handling = watch_third_event;
+    XHCI_ServiceEventRing(&extension, TRUE, TRUE);
+    check_order();
+    assert(erdp_during_drain == 2 * sizeof(XHCI_TRB));
     assert(runtime.Interrupter[0].ErdpLow == (3 * sizeof(XHCI_TRB) | XHCI_ERDP_BUSY));
 
     /* A CPU that polls with callbacks masked replays the DPC it turned away. */
