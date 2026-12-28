@@ -542,6 +542,7 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   LIST_ENTRY DoneTransferList;
   KSPIN_LOCK DoneTransferSpinLock;
   BOOLEAN DoneTransferFlushActive;
+  volatile BOOLEAN PollFlushesDone; /* The CPU in PollController flushes DoneTransferList next. */
   volatile LONG FastPollActive; /* One CPU at a time samples a polled controller. */
   volatile PVOID FastPollTransfer; /* Awaited transfer; compared, never dereferenced. */
   ULONGLONG FastPollResumeTime; /* No follow-up window opens before this time. */

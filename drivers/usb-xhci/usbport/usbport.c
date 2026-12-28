@@ -955,7 +955,9 @@ USBPORT_PollMiniport(IN PDEVICE_OBJECT FdoDevice)
 
     KeRaiseIrql(DISPATCH_LEVEL, &EntryIrql);
     KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &SpinIrql);
+    FdoExtension->PollFlushesDone = TRUE;
     Packet->PollController(FdoExtension->MiniPortExt);
+    FdoExtension->PollFlushesDone = FALSE;
     KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, SpinIrql);
 
     USBPORT_IsrDpcHandler(FdoDevice, FALSE);
@@ -1877,6 +1879,14 @@ USBPORT_QueueDoneTransfer(IN PUSBPORT_TRANSFER Transfer,
 
     DPRINT("USBPORT_QueueDoneTransfer: queued Transfer=%p Endpoint=%p USBDStatus=0x%x\n",
            Transfer, Transfer->Endpoint, USBDStatus);
+
+    /*
+     * Whoever still sees the flag queued its transfer before the poll ended.
+     * The flush that follows the poll takes DoneTransferSpinLock after that and
+     * finds the transfer, or leaves it to the CPU that is flushing already.
+     */
+    if (FdoExtension->PollFlushesDone)
+        return TRUE;
 
     return KeInsertQueueDpc(&FdoExtension->TransferFlushDpc, NULL, NULL);
 }

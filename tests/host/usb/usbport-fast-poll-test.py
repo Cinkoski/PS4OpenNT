@@ -391,6 +391,15 @@ queue_urb = extract(queue_source, "USBPORT_QueueTransferUrb")
 # Completion must drop the identity before its callback can free or resubmit.
 complete = extract(port_source, "USBPORT_CompleteTransfer")
 assert complete.index("USBPORT_EndFastPollTransfer(Transfer);") < complete.index("IoCompleteRequest(Irp")
+# A completion that relies on the polling CPU instead of a DPC must be on the list
+# before it reads the flag, and the poll must drop the flag before it flushes.
+poll = extract(port_source, "USBPORT_PollMiniport")
+steps = ("PollFlushesDone = TRUE", "Packet->PollController(", "PollFlushesDone = FALSE",
+         "KeReleaseSpinLock(&FdoExtension->MiniportSpinLock", "USBPORT_FlushDoneTransfers(FdoDevice)")
+assert sorted(steps, key=poll.index) == list(steps)
+queue_done = extract(port_source, "USBPORT_QueueDoneTransfer")
+steps = ("ExInterlockedInsertTailList(", "if (FdoExtension->PollFlushesDone)", "KeInsertQueueDpc(")
+assert sorted(steps, key=queue_done.index) == list(steps)
 cleanup = extract(port_source, "USBPORT_CleanupTransferOnBadUrb")
 assert cleanup.index("USBPORT_EndFastPollTransfer(Transfer);") < cleanup.index("ExFreePoolWithTag(Transfer")
 
