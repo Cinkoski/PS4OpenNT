@@ -224,6 +224,7 @@ typedef struct
     ULONGLONG VsSrvs[PS4_3D_MAX_VS_SRVS];
     ULONGLONG VsCbs[PS4_3D_MAX_VS_CBS], PsCbs[PS4_3D_MAX_PS_CBS];
     BOOLEAN ProbeSeparateVsSrvs, ProbeGeometryGs;
+    ULONGLONG Indirect;
     ULONG MsaaSrvMask;
     ULONGLONG CsUavs[PS4_3D_MAX_CS_UAVS], CsCounters[PS4_3D_MAX_CS_UAVS];
     ULONGLONG SoBuffers[4], SoCursors[4];
@@ -4725,6 +4726,23 @@ static void TestV15AndDrawAutoRecords(void)
     CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     CHECK(Ps4WddmValidSoDraw(&cmd) && Ps4WddmSoHasAppend(&cmd));
     CHECK(Ps4WddmTranslateSo(FixtureDma, &cmd, &addrs));
+    CHECK(!Ps4WddmSoNeedsGsProbe(&cmd));
+    cmd.VertexOrIndexCount = cmd.InstanceCount = 0;
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    cmd.DrawFlags |= PS4_3D_DRAW_INDIRECT;
+    cmd.IndirectBufferByteSize = 16;
+    CHECK(Ps4WddmValidSoDrawShape(&cmd, FALSE) && !Ps4WddmValidSoDraw(&cmd));
+    cmd.IndirectBufferAddress = 0x15000;
+    CHECK(Ps4WddmValidSoDraw(&cmd) && Ps4WddmSoNeedsGsProbe(&cmd));
+    cmd.DrawFlags |= PS4_3D_DRAW_INDEXED;
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    cmd.IndirectBufferByteSize = 20;
+    CHECK(Ps4WddmValidSoDraw(&cmd));
+    cmd.DrawFlags = PS4_3D_DRAW_VS_INSTANCED;
+    cmd.IndirectBufferAddress = 0;
+    cmd.IndirectBufferByteSize = 0;
+    cmd.VertexOrIndexCount = 6;
+    cmd.InstanceCount = 2;
     {
         PS4_GFX7_SO_BUFFER buffers[4] = {
             {64, 4, 0}, {64, 4, 1}, {64, 4, 2}, {64, 4, 3}};
@@ -5253,6 +5271,8 @@ static NTSTATUS TestBuildGsSo(const PS4_WDDM_3D_CMD *cmd, const PS4_WDDM_3D_ADDR
                       Ps4GsSoProbeShaders[test->RasterizedStream == 1 ? 2 : 1].Code,
                       geometry->GsCopyVs.CodeSizeBytes));
     CHECK((addrs->Rtv != 0) == (test->RasterizedStream != PS4_GS_SO_PROBE_NO_RASTER));
+    CHECK(addrs->Indirect == (test->Indirect ? data + PS4_GS_SO_PROBE_ARGS * 4 : 0) &&
+          !cmd->VertexOrIndexCount == test->Indirect);
     if (test->Buffers)
         CHECK(Ps4WddmValidSoDraw(cmd) && cmd->GsSo.RasterizedStream == test->RasterizedStream);
     else
@@ -5286,6 +5306,8 @@ static NTSTATUS TestSubmitGsSo(PULONGLONG fence)
     ULONG *pixels = (ULONG *)(slots - PS4_GS_PROBE_TARGET_BYTES), *data = pixels - 1024, i;
 
     CHECK(SrvProbe->AdvancedProbePending && !SrvProbe->GsSoProbePassed);
+    CHECK(data[PS4_GS_SO_PROBE_ARGS] == 6 && data[PS4_GS_SO_PROBE_ARGS + 1] == 1 &&
+          !data[PS4_GS_SO_PROBE_ARGS + 2] && !data[PS4_GS_SO_PROBE_ARGS + 3]);
     if (GeometryGsSubmitStatus != STATUS_SUCCESS)
         return GeometryGsSubmitStatus;
     for (i = 0; i < PS4_GS_PROBE_TARGET_BYTES / 4; ++i)

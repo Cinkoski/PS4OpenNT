@@ -1677,8 +1677,16 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
     ULONG Active = 0UL;
     ULONG LayoutVersion = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
     if (!PS4_WDDM_3D_CMD_HAS_SO(Cmd) || !Ps4WddmSoTopologyValid(Cmd->Topology) ||
-        !Cmd->InstanceCount || !Cmd->VertexOrIndexCount ||
         !Cmd->Vs.CodeSizeBytes || Cmd->Vs.PgmRsrc2 == 0UL)
+        return FALSE;
+    /* An indirect draw, which only v15 takes, reads both counts from its buffer. */
+    if (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT)
+    {
+        if (Cmd->IndirectBufferByteSize < ((Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) ? 20UL : 16UL) ||
+            (CheckAddresses && !Cmd->IndirectBufferAddress))
+            return FALSE;
+    }
+    else if (!Cmd->InstanceCount || !Cmd->VertexOrIndexCount)
         return FALSE;
     if (LayoutVersion == PS4_WDDM_3D_CMD_VERSION_SO)
         return Cmd->Topology == PS4_3D_TOPO_POINTLIST && Cmd->InstanceCount == 1UL &&
@@ -1725,7 +1733,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
         return FALSE;
     {
         ULONG Allowed = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT |
-                        PS4_3D_DRAW_VS_INSTANCED;
+                        PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDIRECT;
         if (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL)
             Allowed |= PS4_3D_DRAW_SCISSOR_ENABLE | PS4_3D_DRAW_FRONT_CCW |
                        PS4_3D_DRAW_WIREFRAME | PS4_3D_DRAW_BLEND_ENABLE |
@@ -1872,6 +1880,15 @@ Ps4WddmGsSoRasterizes(const PS4_WDDM_3D_CMD *Cmd)
 {
     return PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
            Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL;
+}
+
+/* The parts of a v15 record that only the geometry stream-output probe covers. */
+static __inline BOOLEAN
+Ps4WddmSoNeedsGsProbe(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
+           (Cmd->GsSo.GeometryPresent || Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL ||
+            (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) != 0UL);
 }
 
 static __inline BOOLEAN
