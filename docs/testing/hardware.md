@@ -223,7 +223,7 @@ fails, these tell which part is wrong:
 
 - Start with `tess_gs_quad`, `tess_so_points` and `tess_so_gs`; the others build on them.
 - `feedface` in a message means that nothing was written there. A wrong `grid` or `tag`
-  that the domain shader read the wrong off-chip data.
+  means that the domain shader read the wrong off-chip data.
 - Wrong green in an image is a wrong `SV_PrimitiveID` in the geometry shader.
 
 The checks accept any order of the points or triangles within one patch, which Direct3D
