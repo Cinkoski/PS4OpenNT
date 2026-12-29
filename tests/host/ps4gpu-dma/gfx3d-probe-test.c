@@ -47,6 +47,7 @@
 #define RtlZeroMemory(p, n) memset(p, 0, n)
 #define RtlFillMemory(p, n, v) memset(p, v, n)
 #define RtlCopyMemory(d, s, n) memcpy(d, s, n)
+#define RtlMoveMemory(d, s, n) memmove(d, s, n)
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define NT_SUCCESS(status) ((status) >= 0)
@@ -459,6 +460,90 @@ static VOID ShadeTessellation(ULONG Submit)
     free(Work);
 }
 
+static ULONG TessGsCorrupt; /* 1 + index of the stream-output DWORD that is wrong. */
+
+static VOID ShadeTessellationGeometry(ULONG Submit)
+{
+    const PS4_TESS_GS_PROBE_CASE *Case = &Ps4TessGsProbeCases[Submit];
+    const PS4_TESS_PROBE_CASE *Tess = &Ps4TessProbeCases[Case->TessCase];
+    const ULONG Bank = Case->Geometry ? 0x2CC8 : 0x2C48;
+    const PS4_TESS_PROBE_SHADER *Ds = &Ps4TessGsProbeShaders[Case->Ds];
+    PS4_TESS_PROBE_LAYOUT TessLayout;
+    PS4_TESS_GS_PROBE_LAYOUT Layout;
+    PULONG Target, Data;
+    ULONG X, Y, i;
+
+    CHECK(Submit < RTL_NUMBER_OF(Ps4TessGsProbeCases) && Ps4TessGsProbeLayout(&Layout));
+    Ps4TessProbeLayout(&TessLayout);
+    CHECK(DrawVertices == Tess->Patches * Ps4TessProbePipelines[Tess->Pipeline].InputPoints);
+    CHECK(Registers[0xA2D5] == (Case->Geometry ? 0x1AD : 0x145) && Registers[0xA2A1] == 0);
+    CHECK(Registers[Bank + 2] == Ds->Rsrc1 && Registers[Bank + 3] == Ds->Rsrc2);
+    CHECK(!memcmp(FromMc((ULONGLONG)Registers[Bank] << 8, Ds->Bytes), Ds->Code, Ds->Bytes));
+    if (Case->Geometry)
+    {
+        const PS4_TESS_PROBE_SHADER *Gs = &Ps4TessGsProbeShaders[Case->Gs], *Copy = &Ps4TessGsProbeShaders[Case->CopyVs];
+
+        CHECK(!memcmp(FromMc((ULONGLONG)Registers[0x2C88] << 8, Gs->Bytes), Gs->Code, Gs->Bytes));
+        CHECK(!memcmp(FromMc((ULONGLONG)Registers[0x2C48] << 8, Copy->Bytes), Copy->Code, Copy->Bytes));
+        CHECK(Registers[0x2C4B] == Copy->Rsrc2 && Registers[0x2C8B] == Gs->Rsrc2);
+        /* The DS finds the ring behind the table that its s[0:1] name: that of the LS. */
+        CHECK(Registers[Bank + 4] == Registers[0x2D4C]);
+        CHECK(((PULONG)FromMc(Registers[Bank + 4] | (ULONGLONG)Registers[Bank + 5] << 32, 0xB0))[0xA0 / 4] ==
+              (ULONG)Gfx3d.TessGsProbeBo.GpuMcAddr);
+        /* IA_MULTI_VGT_PARAM: PARTIAL_VS_WAVE_ON and PARTIAL_ES_WAVE_ON, SWITCH_ON_EOI for the ID. */
+        CHECK((Registers[0xA2AA] >> 16 & 15) == (Case->TessCase ? 13 : 5));
+    }
+    Target = FromMc(Gfx3d.TessProbeBo.GpuMcAddr + TessLayout.Target, PS4_TESS_PROBE_TARGET_BYTES);
+    for (Y = 0; Y < PS4_TESS_PROBE_ROWS; ++Y)
+        for (X = 0; X < PS4_TESS_PROBE_PITCH; ++X)
+            Ps4TessProbeExpected(Tess, X, Y, Target + (Y * PS4_TESS_PROBE_PITCH + X) * 4);
+    Data = FromMc(Gfx3d.TessGsProbeBo.GpuMcAddr + Layout.Data, PS4_TESS_GS_PROBE_DATA_DWORDS * 4);
+    for (i = 0; Case->StreamOutput && i < PS4_TESS_GS_PROBE_DATA_DWORDS; ++i)
+        Data[i] = Ps4TessGsProbeExpected(Case, i);
+    if (Case->StreamOutput && TessGsCorrupt)
+        Data[TessGsCorrupt - 1] ^= 1;
+}
+
+/* Runs after a passed tessellation probe, whose allocation it uses. */
+static VOID TestTessellationGeometry(VOID)
+{
+    const PS4_TESS_GS_PROBE_CASE *Case = &Ps4TessGsProbeCases[2];
+    ULONG i, Vertices = 0;
+
+    /* The first and the last vertex, and the guards around them. */
+    CHECK(Ps4TessGsProbeExpected(Case, 7) == PS4_TESS_PROBE_GUARD && Ps4TessGsProbeExpected(Case, 8) == 0);
+    CHECK(Ps4TessGsProbeExpected(Case, 9) == Ps4TessProbeFloatBits(4) &&
+          Ps4TessGsProbeExpected(Case, 8 + 4 * 54) == Ps4TessProbeFloatBits(1));
+    CHECK(Ps4TessGsProbeExpected(Case, 8 + 4 * 2160 - 4) == Ps4TessProbeFloatBits(39) &&
+          Ps4TessGsProbeExpected(Case, 8 + 4 * 2160) == PS4_TESS_PROBE_GUARD);
+    for (i = PS4_TESS_GS_PROBE_REGION0; i < PS4_TESS_GS_PROBE_CURSORS; ++i)
+        Vertices += Ps4TessGsProbeExpected(Case, i) != PS4_TESS_PROBE_GUARD;
+    CHECK(Vertices == 2160);
+
+    Submits = 0;
+    Shade = ShadeTessellationGeometry;
+    Gfx3d.GeometryGsProbePassed = FALSE;
+    CHECK(Ps4Gfx3dProbeTessGeometry(&Gfx3d) == STATUS_NOT_SUPPORTED && !Submits);
+    Gfx3d.GeometryGsProbePassed = TRUE;
+    CHECK(Ps4Gfx3dProbeTessGeometry(&Gfx3d) == STATUS_SUCCESS && Gfx3d.TessGsProbePassed);
+    CHECK(Submits == RTL_NUMBER_OF(Ps4TessGsProbeCases));
+    Report("tessellation GS probe");
+    CHECK(Ps4Gfx3dProbeTessGeometry(&Gfx3d) == STATUS_INVALID_DEVICE_STATE && !Gfx3d.TessGsProbePassed);
+    /* One wrong DWORD, here a cursor, closes the path. Without qualified stream output, its
+     * cases do not run, and the path of a GS still opens. */
+    Ps4Gmc7VramFree(&Gmc, &Gfx3d.TessGsProbeBo);
+    TessGsCorrupt = PS4_TESS_GS_PROBE_CURSORS + 4;
+    CHECK(Ps4Gfx3dProbeTessGeometry(&Gfx3d) == STATUS_DATA_ERROR && !Gfx3d.TessGsProbePassed && Submits == 4);
+    Submits = 0;
+    Ps4Gmc7VramFree(&Gmc, &Gfx3d.TessGsProbeBo);
+    Gfx3d.CompiledVsSoProbePassed = FALSE;
+    CHECK(Ps4Gfx3dProbeTessGeometry(&Gfx3d) == STATUS_SUCCESS && Gfx3d.TessGsProbePassed && Submits == 2);
+    Gfx3d.CompiledVsSoProbePassed = TRUE;
+    Gfx3d.TessGsProbePassed = FALSE;
+    TessGsCorrupt = Submits = MaxDwords = 0;
+    Shade = ShadeTessellation;
+}
+
 static VOID TestTessellation(VOID)
 {
     ULONG i;
@@ -485,6 +570,7 @@ static VOID TestTessellation(VOID)
     Report("tessellation probe");
     /* The rings stay allocated, so a second run is refused. A wrong guard DWORD fails every
      * case, but all of them still run, and then the register dump. */
+    TestTessellationGeometry();
     CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_INVALID_DEVICE_STATE && !Gfx3d.TessProbePassed);
     Ps4Gmc7VramFree(&Gmc, &Gfx3d.TessProbeBo);
     TessCorruptWord = PS4_TESS_PROBE_TARGET_BYTES / sizeof(ULONG);

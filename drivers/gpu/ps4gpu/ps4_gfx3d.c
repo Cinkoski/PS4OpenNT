@@ -16,6 +16,7 @@
 #include "ps4_gfx7_so_slots_probe.h"
 #include "ps4_gfx7_gs_so_probe.h"
 #include "ps4_gfx7_tess_probe.h"
+#include "ps4_gfx7_tess_gs_probe.h"
 #include "ps4_vs_srv_probe_shaders.h"
 #include "ps4_vs_so_dxbc_probe.h"
 #include "ps4_log.h"
@@ -11103,6 +11104,263 @@ Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d)
     }
     Status = Passed ? STATUS_SUCCESS : STATUS_DATA_ERROR;
     Gfx3d->TessProbePassed = Passed;
+
+Done:
+    /* Once submitted, the ring registers may keep referencing the allocation. */
+    if (Unsubmitted)
+        Ps4Gmc7VramFree(Gfx3d->Gmc, Bo);
+    InterlockedExchange(&Gfx3d->WddmNeedsClearState, 1);
+    KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    ExFreePoolWithTag(Work, PS4_GS_PROBE_TAG);
+    return Status;
+}
+
+/* ------------------------------------- geometry and stream output behind patches -- */
+
+/* Offsets of the parts after the ES-GS and GS-VS rings. The patches, the target and the
+ * other programs stay in the allocation of the tessellation probe. */
+typedef struct _PS4_TESS_GS_PROBE_LAYOUT
+{
+    ULONG EsGsBytes, RingBytes;
+    ULONG Code, Data, Slots, Bytes;
+} PS4_TESS_GS_PROBE_LAYOUT;
+
+static BOOLEAN
+Ps4TessGsProbeLayout(PS4_TESS_GS_PROBE_LAYOUT *Layout)
+{
+    ULONG GsVsBytes, i;
+
+    if (!Ps4WddmGeometryGsRingSizes(3UL, PS4_TESS_GS_PROBE_ES_ITEM_DWORDS, PS4_TESS_GS_PROBE_VERTEX_DWORDS,
+                                    PS4_TESS_GS_PROBE_MAX_VERTICES, &Layout->EsGsBytes, &GsVsBytes,
+                                    &Layout->RingBytes))
+        return FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(Ps4TessGsProbeShaders); ++i)
+        if (Ps4TessGsProbeShaders[i].Bytes > PS4_GS_PROBE_CODE_BYTES)
+            return FALSE;
+    Layout->Code = (Layout->RingBytes + 4095UL) & ~4095UL;
+    Layout->Data = Layout->Code + RTL_NUMBER_OF(Ps4TessGsProbeShaders) * PS4_GS_PROBE_CODE_BYTES;
+    Layout->Slots = (Layout->Data + PS4_TESS_GS_PROBE_DATA_DWORDS * sizeof(ULONG) + 4095UL) & ~4095UL;
+    Layout->Bytes = Layout->Slots + RTL_NUMBER_OF(Ps4TessGsProbeCases) * PS4_GS_PROBE_SLOT_BYTES;
+    return TRUE;
+}
+
+/* TessMc and Mc are the allocations of the two probes. */
+static BOOLEAN
+Ps4TessGsProbeRecord(const PS4_TESS_GS_PROBE_CASE *Case, const PS4_TESS_PROBE_LAYOUT *TessLayout, ULONGLONG TessMc,
+                     const PS4_TESS_GS_PROBE_LAYOUT *Layout, ULONGLONG Mc, PS4_GS_PROBE_WORK *Work)
+{
+    PS4_WDDM_3D_CMD *Cmd = &Work->Cmd;
+    PS4_WDDM_3D_ADDRS *Addrs = &Work->Addrs;
+    PS4_3D_POINT_GS_DRAW *Geometry = &Cmd->PointGs;
+    const ULONGLONG CodeMc = Mc + Layout->Code, DataMc = Mc + Layout->Data;
+    ULONG i;
+
+    if (!Ps4TessProbeRecord(&Ps4TessProbeCases[Case->TessCase], TessLayout, TessMc, Work))
+        return FALSE;
+    /* The patch moves behind the geometry and stream-output parts of the record. */
+    RtlMoveMemory(&Cmd->TessGs.Tess, &Cmd->Tess, sizeof(Cmd->Tess));
+    RtlZeroMemory(&Cmd->TessGs.GsSo, sizeof(Cmd->TessGs.GsSo));
+    Cmd->Version = Case->StreamOutput ? PS4_WDDM_3D_CMD_VERSION_TESS_SO : PS4_WDDM_3D_CMD_VERSION_TESS_GS;
+    Addrs->TessDsCode = Ps4TessProbeBind(&Cmd->TessGs.Tess.Ds, &Ps4TessGsProbeShaders[Case->Ds],
+                                         CodeMc + Case->Ds * PS4_GS_PROBE_CODE_BYTES);
+    if (Case->Geometry)
+    {
+        C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo.Geometry) == FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs));
+        Addrs->GsCode = Ps4TessProbeBind(&Geometry->Gs, &Ps4TessGsProbeShaders[Case->Gs],
+                                         CodeMc + Case->Gs * PS4_GS_PROBE_CODE_BYTES);
+        Addrs->GsCopyVsCode = Ps4TessProbeBind(&Geometry->GsCopyVs, &Ps4TessGsProbeShaders[Case->CopyVs],
+                                               CodeMc + Case->CopyVs * PS4_GS_PROBE_CODE_BYTES);
+        Geometry->RingAddress = Addrs->PointGsRing = Mc;
+        Geometry->RingBytes = Layout->RingBytes;
+        Geometry->EsItemDwords = PS4_TESS_GS_PROBE_ES_ITEM_DWORDS;
+        Geometry->GsVertexDwords = PS4_TESS_GS_PROBE_VERTEX_DWORDS;
+        Geometry->MaxVertices = PS4_TESS_GS_PROBE_MAX_VERTICES;
+        Geometry->OutputPrimitive = 2UL;
+        Geometry->InputVertices = 3UL;
+        Geometry->Instances = 1UL;
+        Addrs->ProbeGeometryGs = TRUE;
+    }
+    if (!Case->StreamOutput)
+        return Ps4WddmValidTessDraw(Cmd) && Ps4WddmValidPointGsDraw(Cmd);
+    Cmd->GsSo.GeometryPresent = Case->Geometry ? 1UL : 0UL;
+    for (i = 0; i < PS4_3D_SO_SLOTS; i += 3UL)
+    {
+        PS4_3D_SO_TARGET *Target = &Cmd->GsSo.Targets[i];
+
+        Target->BufferAddress = Addrs->SoBuffers[i] = DataMc + (i ? PS4_TESS_GS_PROBE_REGION0 * sizeof(ULONG) : 0UL);
+        Target->CursorAddress = Addrs->SoCursors[i] = DataMc + (PS4_TESS_GS_PROBE_CURSORS + i) * sizeof(ULONG);
+        Target->BufferBytes = (i ? PS4_TESS_GS_PROBE_REGION3 : PS4_TESS_GS_PROBE_REGION0) * sizeof(ULONG);
+        Target->StrideBytes = (i ? 1UL : 4UL) * sizeof(ULONG);
+        Target->OffsetBytes = (i ? PS4_TESS_GS_PROBE_START3 : PS4_TESS_GS_PROBE_START0) * sizeof(ULONG);
+        Target->Enabled = 1UL;
+    }
+    return Ps4WddmValidTessDraw(Cmd) && Ps4WddmValidSoDraw(Cmd);
+}
+
+/* Which stages ran: a ring without a write points at the stage in front of it. */
+static VOID
+Ps4TessGsProbeLogRing(ULONG Case, const CHAR *Name, const volatile ULONG *Ring)
+{
+    ULONG i, First = MAXULONG, Written = 0UL;
+
+    for (i = 0; i < PS4_TESS_GS_PROBE_RING_HEAD; ++i)
+        if (Ring[i] != PS4_TESS_PROBE_OFFCHIP_FILL && Written++ == 0UL)
+            First = i;
+    if (First == MAXULONG)
+    {
+        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu %s ring has no write\n", Case, Name);
+        return;
+    }
+    First &= ~3UL;
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu %s ring written=%lu dword=%lu %08lx %08lx %08lx %08lx\n",
+              Case, Name, Written, First, Ring[First], Ring[First + 1UL], Ring[First + 2UL], Ring[First + 3UL]);
+}
+
+/* Compares the target and the stream-output data of a completed case. */
+static BOOLEAN
+Ps4TessGsProbeCheck(ULONG Index, const volatile ULONG *Target, const volatile ULONG *Data)
+{
+    const PS4_TESS_GS_PROBE_CASE *Case = &Ps4TessGsProbeCases[Index];
+    ULONG FirstBad, Expected, Written, Errors, DataErrors = 0UL, i;
+
+    Errors = Ps4TessProbeCheckTarget(&Ps4TessProbeCases[Case->TessCase], Target, &FirstBad, &Expected, &Written);
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu (%s) pixels=%lu errors=%lu\n",
+              Index, Case->Name, Written, Errors);
+    if (Errors)
+        Ps4GpuLog(Ps4GpuLogProbe,
+                  "ps4gpu: tessellation GS case=%lu first=%lu x=%lu y=%lu.%lu expected=%08lx actual=%08lx %08lx %08lx %08lx\n",
+                  Index, FirstBad, FirstBad / 4UL % PS4_TESS_PROBE_PITCH, FirstBad / 4UL / PS4_TESS_PROBE_PITCH,
+                  FirstBad % 4UL, Expected, Target[FirstBad & ~3UL], Target[(FirstBad & ~3UL) + 1UL],
+                  Target[(FirstBad & ~3UL) + 2UL], Target[(FirstBad & ~3UL) + 3UL]);
+    if (!Case->StreamOutput)
+        return Errors == 0UL;
+    for (i = 0; i < PS4_TESS_GS_PROBE_DATA_DWORDS; ++i)
+    {
+        const ULONG Actual = Data[i];
+
+        if (Actual != Ps4TessGsProbeExpected(Case, i) && ++DataErrors <= 4UL)
+            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu data dword=%lu expected=%08lx actual=%08lx\n",
+                      Index, i, Ps4TessGsProbeExpected(Case, i), Actual);
+    }
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu cursors=%lu/%lu %lu/%lu data errors=%lu\n", Index,
+              Data[PS4_TESS_GS_PROBE_CURSORS], Ps4TessGsProbeExpected(Case, PS4_TESS_GS_PROBE_CURSORS),
+              Data[PS4_TESS_GS_PROBE_CURSORS + 3UL], Ps4TessGsProbeExpected(Case, PS4_TESS_GS_PROBE_CURSORS + 3UL),
+              DataErrors);
+    return Errors == 0UL && DataErrors == 0UL;
+}
+
+/* A geometry shader and stream output behind the first pipelines of the tessellation probe.
+ * That one and the geometry probe have to pass first, so that a failure can only come from
+ * the DS as ES or as stream-output VS. */
+NTSTATUS
+Ps4Gfx3dProbeTessGeometry(PPS4_GFX3D_STATE Gfx3d)
+{
+    const ULONGLONG Limit = 1ULL << 40;
+    PS4_TESS_PROBE_LAYOUT TessLayout;
+    PS4_TESS_GS_PROBE_LAYOUT Layout;
+    PS4_GS_PROBE_WORK *Work;
+    PPS4_GPU_ALLOC Bo, TessBo;
+    PULONG Target, Factors, Offchip, EsGs, GsVs, Data;
+    ULONGLONG Mc;
+    PUCHAR Cpu;
+    ULONG i, k;
+    BOOLEAN Unsubmitted = FALSE, Passed = TRUE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    if (!Gfx3d || !Gfx3d->Initialized || !Gfx3d->Gmc || !Gfx3d->Gfx)
+        return STATUS_DEVICE_NOT_READY;
+    Gfx3d->TessGsProbePassed = FALSE;
+    /* Those probes check the device and the shader engine count. */
+    if (!Gfx3d->TessProbePassed || !Gfx3d->GeometryGsProbePassed)
+        return STATUS_NOT_SUPPORTED;
+    Ps4TessProbeLayout(&TessLayout);
+    if (!Ps4TessGsProbeLayout(&Layout))
+        return STATUS_INVALID_PARAMETER;
+    Work = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*Work), PS4_GS_PROBE_TAG);
+    if (!Work)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
+    Bo = &Gfx3d->TessGsProbeBo;
+    TessBo = &Gfx3d->TessProbeBo;
+    if (Gfx3d->AdvancedProbePending || Bo->Size || !TessBo->CpuVa || TessBo->Size < TessLayout.Bytes)
+    {
+        Status = STATUS_INVALID_DEVICE_STATE;
+        goto Done;
+    }
+    Status = Ps4Gmc7VramAlloc(Gfx3d->Gmc, Layout.Bytes, 65536UL, TRUE, Bo);
+    if (!NT_SUCCESS(Status))
+        goto Done;
+    Unsubmitted = TRUE;
+    Cpu = Bo->CpuVa;
+    Mc = Bo->GpuMcAddr;
+    if (!Cpu || !Mc || (Mc & 4095ULL) || Bo->Size < Layout.Bytes || Bo->Size > Limit || Mc > Limit - Bo->Size)
+    {
+        Status = STATUS_INVALID_ADDRESS;
+        goto Done;
+    }
+
+    RtlZeroMemory(Cpu + Layout.Code, Layout.Data - Layout.Code);
+    for (i = 0; i < RTL_NUMBER_OF(Ps4TessGsProbeShaders); ++i)
+        RtlCopyMemory(Cpu + Layout.Code + i * PS4_GS_PROBE_CODE_BYTES, Ps4TessGsProbeShaders[i].Code,
+                      Ps4TessGsProbeShaders[i].Bytes);
+    EsGs = (PULONG)Cpu;
+    GsVs = (PULONG)(Cpu + Layout.EsGsBytes);
+    Data = (PULONG)(Cpu + Layout.Data);
+    Offchip = (PULONG)TessBo->CpuVa;
+    Factors = (PULONG)((PUCHAR)TessBo->CpuVa + PS4_GFX7_TESS_OFFCHIP_BYTES);
+    Target = (PULONG)((PUCHAR)TessBo->CpuVa + TessLayout.Target);
+
+    for (i = 0; i < RTL_NUMBER_OF(Ps4TessGsProbeCases); ++i)
+    {
+        const PS4_TESS_GS_PROBE_CASE *Case = &Ps4TessGsProbeCases[i];
+        const ULONG Slot = Layout.Slots + i * PS4_GS_PROBE_SLOT_BYTES;
+
+        /* The draws of a closed path stay closed, so its case can not be missed. */
+        if (Case->StreamOutput &&
+            (!Gfx3d->CompiledVsSoProbePassed || !Gfx3d->MultiSlotSoProbePassed ||
+             (Case->Geometry && !Gfx3d->GsSoProbePassed)))
+        {
+            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu (%s) skipped: no stream output without patches\n",
+                      i, Case->Name);
+            continue;
+        }
+        for (k = 0; k < PS4_TESS_PROBE_TARGET_BYTES / sizeof(ULONG); ++k)
+            Target[k] = PS4_TESS_PROBE_GUARD;
+        for (k = 0; k < PS4_GFX7_TESS_FACTOR_DWORDS; ++k)
+            Factors[k] = PS4_TESS_PROBE_GUARD;
+        for (k = 0; k < PS4_GFX7_TESS_OFFCHIP_BLOCKS * PS4_TESS_PROBE_OFFCHIP_HEAD; ++k)
+            Offchip[k / PS4_TESS_PROBE_OFFCHIP_HEAD * (PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES / sizeof(ULONG)) +
+                    k % PS4_TESS_PROBE_OFFCHIP_HEAD] = PS4_TESS_PROBE_OFFCHIP_FILL;
+        for (k = 0; k < PS4_TESS_GS_PROBE_RING_HEAD; ++k)
+            EsGs[k] = GsVs[k] = PS4_TESS_PROBE_OFFCHIP_FILL;
+        for (k = 0; k < PS4_TESS_GS_PROBE_DATA_DWORDS; ++k)
+            Data[k] = PS4_TESS_PROBE_GUARD;
+        Status = STATUS_INVALID_PARAMETER;
+        if (Ps4TessGsProbeRecord(Case, &TessLayout, TessBo->GpuMcAddr, &Layout, Mc, Work))
+            Status = Ps4GsProbeRunLocked(Gfx3d, Work, Cpu + Slot, Mc + Slot, &Unsubmitted);
+        if (Status == STATUS_SUCCESS && Ps4TessGsProbeCheck(i, Target, Data))
+            continue;
+        if (Status != STATUS_SUCCESS)
+            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS case=%lu (%s) did not run, status=0x%08lx\n",
+                      i, Case->Name, (ULONG)Status);
+        if (Status == STATUS_SUCCESS || Gfx3d->AdvancedProbePending)
+        {
+            Ps4TessProbeLogFactors(i, Factors);
+            Ps4TessProbeLogOffchip(i, Offchip);
+            if (Case->Geometry)
+            {
+                Ps4TessGsProbeLogRing(i, "ES-GS", EsGs);
+                Ps4TessGsProbeLogRing(i, "GS-VS", GsVs);
+            }
+        }
+        if (Status != STATUS_SUCCESS)
+            goto Done;
+        Passed = FALSE; /* The later cases help to find the cause. */
+    }
+    Status = Passed ? STATUS_SUCCESS : STATUS_DATA_ERROR;
+    Gfx3d->TessGsProbePassed = Passed;
 
 Done:
     /* Once submitted, the ring registers may keep referencing the allocation. */

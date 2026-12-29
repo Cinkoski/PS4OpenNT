@@ -266,6 +266,30 @@ registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then show
 | `off-chip block=` | case 0: one block starts with `00000000 3f800000 40000000 0ffc419e 3f800000 40800000 40e00000 0ffc419e`: vertices 0 and 1. `0ffc419e` is the fill | The HS did not get the LS outputs from LDS, or did not write the ring |
 | `DS patch=` | `s17` is a multiple of 0x8000 below 0x7f0000 whose block is in the list; `v2` is the patch in the group, `v3` the patch, `s10` is 10 hexadecimal | The input registers of the DS are different on this chip |
 
+### Probe of a GS and stream output behind patches
+
+`GfxTessGsProbe=1` runs `Ps4Gfx3dProbeTessGeometry` after `GfxTessProbe` and the geometry
+probe have passed. It is off by default. The records use the patches and the images of
+`GfxTessProbe`, so only the programs behind the hull shader are new:
+
+| Case | What it adds |
+|---|---|
+| GS quad fill | DS as ES, the ES-GS and GS-VS rings, a GS that passes triangles through |
+| GS primitive ID | The GS reads `SV_PrimitiveID`: `SWITCH_ON_EOI`, 3 to 12 control points |
+| DS stream output | DS as VS with the off-chip offset in `s22`; buffers 0 and 3, start offsets, cursors, rasterization |
+| GS stream output | The same data from the copy shader of the first case |
+
+The last two run only when stream output works without patches; without that, their draws
+stay closed too. A failed case logs the first wrong pixel, the first wrong DWORDs of the
+buffers, both cursors, the factor and off-chip rings, and the first write in the ES-GS and
+GS-VS rings. The first ring without a write names the stage that did not run.
+
+The probe waits for its fence for a limited time, and a hang fails adapter start as for the
+other probes. To keep that from happening at every start, the driver sets
+`GfxTessGsProbe` to 0 and flushes the registry before the first draw, and sets it back to 1
+when the probe returned with an idle GPU. After a hang or a crash, the next start
+therefore skips the probe, and only the paths of this probe stay closed.
+
 ## User-mode driver
 
 `Ps4EmitDraw` takes the tessellation path when a hull shader is bound. It needs

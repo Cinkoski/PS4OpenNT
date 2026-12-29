@@ -151,6 +151,11 @@ Both logs, complete, are the test result.
   complete yet. Set it to `1` or use `-gates on`. The probe writes one
   `ps4gpu: tessellation case=` line per case to `ps4gpu.log` and more lines for a case
   that fails; that log is the result. `did not run` names the case that hung.
+- `GfxTessGsProbe` is off by default too. It checks a geometry shader and stream output
+  behind patches after `GfxTessProbe` has passed, with one
+  `ps4gpu: tessellation GS case=` line per case. The driver holds its value at `0` while
+  the probe runs, so after a hang the next start skips it. The value is `1` again when
+  the probe has returned.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
   the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
   its environment. `ps4d3d11test` sets the variable for itself. All other programs,

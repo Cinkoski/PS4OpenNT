@@ -76,7 +76,7 @@ typedef struct { BOOLEAN Initialized, GartMdlInvalidationFailed; } PS4_GMC7_STAT
 typedef struct { BOOLEAN Initialized; } COMPONENT;
 typedef struct {
     BOOLEAN Initialized, AdvancedProbePending;
-    PS4_GPU_ALLOC PointGsProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo;
+    PS4_GPU_ALLOC PointGsProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo, TessGsProbeBo;
 } GFX3D;
 typedef struct { BOOLEAN Initialized, Enabled; } IH;
 typedef struct {

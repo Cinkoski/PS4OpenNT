@@ -59,6 +59,7 @@ typedef struct _PS4_GFX3D_STATE
     PS4_GPU_ALLOC   GeometryGsProbeBo;
     PS4_GPU_ALLOC   GsSoProbeBo;
     PS4_GPU_ALLOC   TessProbeBo;
+    PS4_GPU_ALLOC   TessGsProbeBo;
     PS4_GPU_ALLOC   SmokeRenderBo;
     PS4_GPU_ALLOC   SmokeSrcBo;
     PS4_GPU_ALLOC   SmokeDstBo;
@@ -501,6 +502,9 @@ Ps4Gfx3dProbeGeometryGs(PPS4_GFX3D_STATE Gfx3d);
 /* Draws with general LS, HS and DS programs in several thread groups. */
 NTSTATUS
 Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d);
+
+NTSTATUS
+Ps4Gfx3dProbeTessGeometry(PPS4_GFX3D_STATE Gfx3d);
 
 /* Streams three geometry streams into four buffers while rasterizing one of
  * them, then checks data, cursors and pixels. Requires the geometry GS and the
