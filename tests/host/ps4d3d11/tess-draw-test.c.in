@@ -979,7 +979,7 @@ TestGeometryShader(void)
 {
     static PS4_D3D11_QUERY Predicate;
     const PS4_WDDM_3D_CMD *Cmd;
-    UINT Compilations;
+    UINT Compilations, i;
 
     g_Dev.HasPrivatePointGs = g_Dev.HasPrivateGeometryGs = g_Dev.HasPrivateGsSo = TRUE;
     g_Dev.HasPrivateSo = g_Dev.HasPrivateSoSlots = TRUE;
@@ -1023,9 +1023,13 @@ TestGeometryShader(void)
     SetGeometryShader(tess_probe_shared_gs_shex);
     Cmd = Draw(32);
     CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmTess(Cmd)->Flags == PS4_3D_TESS_USES_PRIMITIVE_ID);
-    /* Only the GS could give the primitive ID to the pixel shader. */
+    /* Only the GS could give the primitive ID to the pixel shader, which reads the default. */
     SetPixelShader(pipe_tri_ps_shex);
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID));
+    for (i = 0; i < g_Ps.DefaultVariant.ParamCount; ++i)
+        if (g_Ps.DefaultVariant.ParamRegMap[i] == PS4_GCN_PARAM_PRIMITIVE_ID)
+            CHECK((Cmd->Ps.PsInputCntl[i] & PS4_D3D11_PS_CNTL_USE_DEFAULT) != 0);
     SetPixelShader(tess_probe_ps_shex);
 }
 
@@ -1074,12 +1078,14 @@ TestRenderTargets(void)
         }
     }
 
-    /* Vertex buffers 4..31 leave no place for the patches behind both parts. The draws
-     * above left out buffer 5, which their vertex shader does not read. */
+    /* Vertex buffers 4..31 leave no place for the patches behind both parts, so the one that
+     * is read moves. The draws above left out buffer 5, which their vertex shader does not read. */
     SetPipeline(pipe_line_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
     Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
     g_Dev.InputLayout = &Layout;
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) == 0);
+    CHECK(Cmd->Vbs[0].Address == UINT64_C(2) << 16 && Cmd->Vbs[0].Stride == 16);
     SetGeometryShader(NULL);
     Cmd = Draw(32);
     CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0);

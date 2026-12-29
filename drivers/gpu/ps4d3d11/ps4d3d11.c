@@ -2207,6 +2207,43 @@ Ps4KeepLowStreams(
     return TRUE;
 }
 
+/* Moves the vertex buffers that the vertex shader reads to slots 0..3, if there are no more
+ * than four. Runs after Ps4ResolveVertexStreams, and Layout may already be Remapped. */
+static BOOL
+Ps4PackLowStreams(
+    const PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_ELEMENT_LAYOUT **Layout,
+    PS4_D3D11_ELEMENT_LAYOUT *Remapped,
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS])
+{
+    PS4_D3D11_VERTEX_STREAM Packed[PS4_3D_MAX_VBS] = {0};
+    UCHAR Slots[PS4_3D_MAX_WDDM_VBS];
+    UINT Used = 0, i;
+
+    if (Ps4KeepLowStreams(Dev, *Layout, Streams))
+        return TRUE;
+    FillMemory(Slots, sizeof(Slots), 0xFF);
+    *Remapped = **Layout;
+    for (i = 0; i < Remapped->NumElements; ++i)
+    {
+        UINT *Slot = &Remapped->Elements[i].InputSlot;
+
+        if (Slots[*Slot] == 0xFFU)
+        {
+            if (Used == PS4_3D_MAX_VBS)
+                return FALSE;
+            Packed[Used] = Streams[*Slot];
+            Slots[*Slot] = (UCHAR)Used++;
+        }
+        *Slot = Slots[*Slot];
+    }
+    Remapped->LayoutHash = Ps4HashInputElements(Remapped->Elements, Remapped->NumElements);
+    *Layout = Remapped;
+    ZeroMemory(Streams, PS4_3D_MAX_WDDM_VBS * sizeof(Streams[0]));
+    memcpy(Streams, Packed, sizeof(Packed));
+    return TRUE;
+}
+
 /* The draw has a shape that the P43D tessellation records can carry. An incomplete last patch does not
  * draw; *VertexCount is zero when no patch is left. An indirect draw has no count here,
  * and the hardware drops its incomplete patch. */
@@ -10628,17 +10665,25 @@ Ps4EmitDrawRecord(
         Ps4SetError(Dev, Hr);
         return;
     }
+    /* The records store the viewports 1..15, or the patches behind a GS and several targets, in
+     * place of vertex buffers 4..31. */
+    ViewportArray = PointGs && !GsSo && (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT);
+    if ((ViewportArray || (Tess && PointGs && Mrt)) &&
+        ((ViewportArray && Tess && Mrt) || !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams)))
+    {
+        OutputDebugStringA("ps4d3d11: no space for the vertex buffers in the P43D record\n");
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
+    }
     if (Dev->Ps != NULL && Dev->Ps->IsSupportedStage)
     {
         PsVar = &Dev->Ps->DefaultVariant;
         if (!PsVar->Valid || PsVar->hCodeAllocation == 0)
             return;
     }
-    /* With a GS bound the primitive ID can only come from its own output. */
-    if (PsVar &&
-        memchr(PsVar->ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID, sizeof(PsVar->ParamRegMap)) &&
-        !(PointGs && memchr(Dev->Gs->GsCopyVsVariant.ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID,
-                            Dev->Gs->GsCopyVsVariant.ParamCount)))
+    /* With a GS the primitive ID can only come from its own output. */
+    if (PsVar && !PointGs &&
+        memchr(PsVar->ParamRegMap, PS4_GCN_PARAM_PRIMITIVE_ID, sizeof(PsVar->ParamRegMap)))
         VsOptions |= PS4_GCN_COMPILE_VS_PRIMITIVE_ID;
     if (Dev->Gs == NULL &&
         (Tess ? Dev->Hs->AdvancedInfo.TessOutputPrimitive == 1U :
@@ -10811,25 +10856,6 @@ Ps4EmitDrawRecord(
              Dev->Gs->PointGsLayout.InputVertices, RasterTopology) ||
          PsUavMask || SeparateSrvs ||
          !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
-    if (PointGs && !GsSo && (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT))
-    {
-        /* The record stores viewports 1..15 in place of vertex buffers 4..31. */
-        ViewportArray = TRUE;
-        for (i = PS4_3D_MAX_VBS; i < PS4_3D_MAX_WDDM_VBS; ++i)
-        {
-            if (Streams[i].Resource != NULL)
-            {
-                Ps4SetError(Dev, E_NOTIMPL);
-                return;
-            }
-        }
-    }
-    /* Behind a geometry shader and several targets, the patches take this place. */
-    if (Tess && PointGs && Mrt && (ViewportArray || !Ps4KeepLowStreams(Dev, Layout, Streams)))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
