@@ -6227,6 +6227,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_TESS_GS;
     if (Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaFormatsProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_FORMATS;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.MsaaDepthProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_MSAA_D24S8;
     if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_FL11_TEST;
 }

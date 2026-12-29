@@ -3571,8 +3571,15 @@ static void TestNativeZ24Precision(void)
             .DsvPitchBytes = 1024, .RtvSampleCount = samples};
         ULONG words[128];
         PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
-        CHECK(!Ps4Gfx7DsvMsaaLayout(&cmd, &layout));
         CHECK(Ps4Gfx7LiverpoolMsaaDepth(137, 65, samples, 4, TRUE, tile, macro, &depth));
+        /* Records keep the float storage; only the probe selects Z_24. */
+        CHECK(Ps4Gfx7DsvMsaaLayout(&cmd, &layout) && layout.StencilOffset &&
+              !memcmp(&layout.Z, &depth.Z, sizeof(depth.Z)) &&
+              !memcmp(&layout.Stencil, &depth.Stencil, sizeof(depth.Stencil)));
+        CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024,
+                            0, 0, 0, 0, &probe));
+        CHECK(ReadPm4Register(&ib, 0x69, 0x010) == depth.ZInfo && (depth.ZInfo & 3) == CIK_Z_32_FLOAT);
+        ib.Pos = 0;
         depth.ZInfo = (depth.ZInfo & ~(3u | CIK_DB_Z_INFO_ZRANGE_PRECISION)) | CIK_Z_24;
         CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024,
                             0, 0, 0, 0, &probe));
@@ -4124,6 +4131,11 @@ static void TestPrivateResolveIb(void)
     CHECK(Ps4Gfx3dMsaaCopyDepth(&copy, &cmd, &addrs) && copy.Pos == 14 && !copy.Overflow);
     CHECK(words[2] == 0x1200000 && words[4] == 0x2200000 && words[6] == 0x100000);
     CHECK(words[9] == 0x1400000 && words[11] == 0x2400000 && words[13] == 0x40000);
+    cmd.CopyFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    copy.Pos = 0;
+    CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &source_span, &target_span) &&
+          source_span == 0x43ffff && target_span == source_span);
+    CHECK(Ps4Gfx3dMsaaCopyDepth(&copy, &cmd, &addrs) && copy.Pos == 14 && words[13] == 0x40000);
     addrs.Dst = addrs.Src + 0x200000;
     copy.Pos = 0;
     CHECK(!Ps4Gfx3dMsaaCopyDepth(&copy, &cmd, &addrs) && !copy.Pos);

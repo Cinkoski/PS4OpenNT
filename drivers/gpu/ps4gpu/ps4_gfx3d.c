@@ -4890,7 +4890,7 @@ Ps4Gfx3dPlaceMsaaDepth(
     _Inout_ PS4_GFX7_MSAA_DRAW_PROBE *Target)
 {
     ULONG Bpp = Cmd->DsvFormat == PS4_3D_FMT_D16_UNORM ? 2UL : 4UL;
-    BOOLEAN HasStencil = Cmd->DsvFormat == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    BOOLEAN HasStencil = Ps4WddmDsvHasStencil(Cmd->DsvFormat) != 0;
     ULONGLONG Base;
 
     if (!Ps4Gfx7PlaceMsaa(AllocationBase, Layout->AllocationBytes, Layout->Bytes, &Base) ||
