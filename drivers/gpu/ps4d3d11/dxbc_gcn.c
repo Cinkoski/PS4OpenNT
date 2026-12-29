@@ -110,6 +110,12 @@
 /* A hardware VS has one stream-output SGPR in front of the off-chip offset even when it
  * writes no stream output (declare_streamout_params in Mesa si_shader.c). */
 #define SGPR_DS_OFFCHIP_OFFSET          17u /* s17      system: off-chip block of the group */
+#define SGPR_DS_ES_OFFCHIP_OFFSET       16u /* s16      system: the same as hardware ES */
+#define SGPR_DS_SO_OFFCHIP_OFFSET       22u /* s22      system: the same behind four stream-output offsets */
+#define SGPR_ES_RING_OFFSET             16u /* s16      system: ESGS offset of a vertex shader */
+/* An ES that reads the off-chip ring has two SGPRs in front of the ESGS offset, and the
+ * second one holds nothing (si_init_shader_args in Mesa si_shader.c). */
+#define SGPR_DS_ES_RING_OFFSET          18u /* s18      system: ESGS offset of a domain shader */
 #define SGPR_HS_FACTOR_OFFSET           17u /* s17      system: tess factors of the group */
 #define SGPR_COPY_VS_TBL_PTR            4u  /* s[4:5]   copy VS stream-output table pointer */
 #define SGPR_CS_TG_SIZE0                10u /* s[10:12] ThreadGroupSize.xyz */
@@ -126,6 +132,7 @@
 #define SGPR_TMP_DESC8                  32u /* s[32:39] PS/CS temp T#/V# / CB1..3 */
 #define SGPR_SAMP0_ALIGNED              40u /* s[40:43] PS preloaded SAMP0 S# */
 #define SGPR_VS_SO_SAVED                40u /* s[40:41] VS stream-output offsets 2 and 3, which the CB0 copy overwrites */
+#define SGPR_DS_OFFCHIP_SAVED           42u /* s42      VS copy of SGPR_DS_SO_OFFCHIP_OFFSET for the same reason */
 #define SGPR_TMP_SAMP4                  44u /* s[44:47] PS temp S# / SRV_DIM4 */
 #define SGPR_SCRATCH0                   48u /* s[48:51] scalar scratch */
 #define SGPR_CF_BASE                    52u /* s52..s101 CF EXEC mask stack */
@@ -887,6 +894,8 @@ typedef struct _GCN_CTX
     uint32_t SoSgpr;       /* SO_CONFIG, write index and buffer offsets. */
     uint32_t SoTableSgpr;
     uint32_t SoStream;
+    uint32_t DsAsEs;
+    uint32_t DsOffchipSgpr; /* System SGPR with the off-chip offset of a domain shader. */
     uint32_t *Code;
     uint32_t CodeLen;
     uint32_t CodeCap;
@@ -3818,7 +3827,7 @@ allocate_registers(GCN_CTX *c)
                  c->LsLayout ? 2u : 1u;
         if (is_domain_shader(c))
         {
-            c->MaxSgprUsed = SGPR_DS_OFFCHIP_OFFSET;
+            c->MaxSgprUsed = c->DsAsEs ? SGPR_DS_ES_RING_OFFSET : c->DsOffchipSgpr;
             c->TessPatchVgpr = 2u;
             next_v = ds_loads_primitive_id(c) ? DS_PRIMITIVE_ID_VGPR + 1u : 3u;
             c->DsPointBaseVgpr = next_v++;
@@ -4883,6 +4892,12 @@ so_offset_sgpr(const GCN_CTX *c, uint32_t slot)
     return slot >= 2u && vs_saves_so_offsets(c) ? SGPR_VS_SO_SAVED + slot - 2u : c->SoSgpr + 2u + slot;
 }
 
+static int
+ds_saves_offchip_offset(const GCN_CTX *c)
+{
+    return is_domain_shader(c) && vs_saves_so_offsets(c);
+}
+
 static void
 emit_prologue(GCN_CTX *c)
 {
@@ -4903,6 +4918,11 @@ emit_prologue(GCN_CTX *c)
     {
         emit_sop1(c, SOP1_MOV_B64, SGPR_VS_SO_SAVED, c->SoSgpr + 4u);
         touch_sgpr_range(c, SGPR_VS_SO_SAVED, 2u);
+    }
+    if (ds_saves_offchip_offset(c))
+    {
+        emit_sop1(c, SOP1_MOV_B32, SGPR_DS_OFFCHIP_SAVED, c->DsOffchipSgpr);
+        touch_sgpr_range(c, SGPR_DS_OFFCHIP_SAVED, 1u);
     }
     if (c->CbSlots[0] != PS4_GCN_UNUSED_BINDING)
     {
@@ -5227,6 +5247,7 @@ done:
 static void
 emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t desc_offset)
 {
+    const uint32_t ring_offset = is_domain_shader(c) ? SGPR_DS_ES_RING_OFFSET : SGPR_ES_RING_OFFSET;
     uint32_t r, ch, item = 0u;
 
     load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, desc_offset);
@@ -5234,7 +5255,7 @@ emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t d
         for (ch = 0u; ch < 4u; ++ch)
             if (layout->InputMask[r] & (1u << ch))
                 emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 0u, SGPR_TMP_DESC4, 16u, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
+                                 0u, SGPR_TMP_DESC4, ring_offset, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
     emit_waitcnt(c, WAITCNT_VM0);
     emit_sopp(c, SOPP_ENDPGM, 0);
 }
@@ -5910,7 +5931,8 @@ load_tess_input(GCN_CTX *c, const DXBC_OPERAND *op, const IO_DECL *io, uint32_t 
             emit_vop2_imm(c, VOP2_ADD_I32, addr, offset & ~MUBUF_MAX_OFFSET, base);
             base = addr;
         }
-        emit_mubuf_ex(c, MUBUF_LOAD_DWORD, dst_v, base, SGPR_OFFCHIP_ALIGNED, SGPR_DS_OFFCHIP_OFFSET, 1u, 0u, 1u,
+        emit_mubuf_ex(c, MUBUF_LOAD_DWORD, dst_v, base, SGPR_OFFCHIP_ALIGNED,
+                      ds_saves_offchip_offset(c) ? SGPR_DS_OFFCHIP_SAVED : c->DsOffchipSgpr, 1u, 0u, 1u,
                       offset & MUBUF_MAX_OFFSET, 1u);
         emit_waitcnt(c, WAITCNT_VM0);
         return;
@@ -9893,6 +9915,9 @@ compile_dxbc(
         }
         ctx.Stage = PS4_GCN_STAGE_VS;
         ctx.TessLayout = DsLayout;
+        ctx.DsAsEs = EsLayout != NULL;
+        ctx.DsOffchipSgpr = EsLayout ? SGPR_DS_ES_OFFCHIP_OFFSET :
+                            WithStreamOutput ? SGPR_DS_SO_OFFCHIP_OFFSET : SGPR_DS_OFFCHIP_OFFSET;
     }
     else
     {
@@ -9987,7 +10012,7 @@ compile_dxbc(
 
         if (ctx.Stage != PS4_GCN_STAGE_VS || (EsDescOffset & 15u))
         {
-            ctx_fail(&ctx, "Point ES requires a vertex shader and an aligned ESGS descriptor");
+            ctx_fail(&ctx, "ES requires a vertex or domain shader and an aligned ESGS descriptor");
             goto fail;
         }
         for (r = 0u; r < MAX_IO_REGS; ++r)
@@ -9995,7 +10020,7 @@ compile_dxbc(
             uint32_t mask = EsLayout->InputMask[r];
             if (mask & ~ctx.Outputs[r].Mask)
             {
-                ctx_fail(&ctx, "Point ES does not supply all GS input components of register %u", r);
+                ctx_fail(&ctx, "ES does not supply all GS input components of register %u", r);
                 goto fail;
             }
             for (ch = 0u; ch < 4u; ++ch)
@@ -10006,7 +10031,7 @@ compile_dxbc(
             items = 1u;
         if (items != EsLayout->EsItemDwords)
         {
-            ctx_fail(&ctx, "Invalid point ES ring item size");
+            ctx_fail(&ctx, "Invalid ES ring item size");
             goto fail;
         }
     }
@@ -10044,7 +10069,9 @@ compile_dxbc(
     if (WithStreamOutput)
     {
         uint32_t i;
-        if (ctx.Stage != PS4_GCN_STAGE_VS ||
+        /* The off-chip offset of a domain shader follows all four buffer offsets. */
+        if (ctx.Stage != PS4_GCN_STAGE_VS || EsLayout || LsLayout ||
+            (DsLayout && SoStrideCount != PS4_GCN_SO_SLOTS) ||
             Ps4GcnBuildSoDecl(SoEntries, SoEntryCount, SoStrideBytes, SoStrideCount, &so_decl) != 0)
         {
             ctx_fail(&ctx, "Invalid VS stream-output declaration or stride");
@@ -10390,6 +10417,45 @@ Ps4GcnCompileDxbcDs(const uint32_t *Code, uint32_t Dwords,
     }
     return compile_dxbc(Code, Dwords, NULL, 0u, OutputSig, OutputSigCount, NULL, 0u, Options, VsSrvTableOffset,
                         NULL, 0u, NULL, 0u, 0, NULL, NULL, 0u, NULL, Layout, NULL, 0u, Ds);
+}
+
+int
+Ps4GcnCompileDxbcDsEs(const uint32_t *Code, uint32_t Dwords, uint32_t VsSrvTableOffset,
+                      const PS4_GCN_TESS_LAYOUT *Layout, const PS4_GCN_POINT_GS_LAYOUT *GsLayout,
+                      uint32_t RingDescOffset, PS4_GCN_PROGRAM *Es)
+{
+    if (!Es)
+        return -1;
+    if (!Layout || !GsLayout || !Code || Dwords < 2u ||
+        GsLayout->InputVertices < 1u || GsLayout->InputVertices > 3u)
+    {
+        memset(Es, 0, sizeof(*Es));
+        snprintf(Es->ErrorMsg, sizeof(Es->ErrorMsg), "Invalid DS as ES compiler arguments");
+        return -1;
+    }
+    return compile_dxbc(Code, Dwords, NULL, 0u, NULL, 0u, NULL, 0u, 0u, VsSrvTableOffset,
+                        NULL, 0u, NULL, 0u, 0, NULL, GsLayout, RingDescOffset, NULL, Layout, NULL, 0u, Es);
+}
+
+int
+Ps4GcnCompileDxbcDsSo(const uint32_t *Code, uint32_t Dwords,
+                      const PS4_GCN_SIG_ENTRY *OutputSig, uint32_t OutputSigCount,
+                      uint64_t Options, uint32_t VsSrvTableOffset,
+                      const PS4_GCN_SO_ENTRY *Entries, uint32_t EntryCount,
+                      const uint32_t StrideBytes[PS4_GCN_SO_SLOTS],
+                      const PS4_GCN_TESS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ds)
+{
+    if (!Ds)
+        return -1;
+    if (!Layout || !Code || Dwords < 2u || !Entries || !StrideBytes)
+    {
+        memset(Ds, 0, sizeof(*Ds));
+        snprintf(Ds->ErrorMsg, sizeof(Ds->ErrorMsg), "Invalid DS stream-output compiler arguments");
+        return -1;
+    }
+    return compile_dxbc(Code, Dwords, NULL, 0u, OutputSig, OutputSigCount, NULL, 0u, Options, VsSrvTableOffset,
+                        Entries, EntryCount, StrideBytes, PS4_GCN_SO_SLOTS, 1, NULL, NULL, 0u, NULL, Layout,
+                        NULL, 0u, Ds);
 }
 
 /* GFX6-8 legacy ring addressing: Mesa 22.3.7 ac_nir_lower_esgs_io_to_mem.c

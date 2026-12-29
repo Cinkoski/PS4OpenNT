@@ -50,6 +50,8 @@ enum
 #define OFFCHIP_BASE  UINT64_C(0x5000000)
 #define FACTOR_BASE   UINT64_C(0x6000000)
 #define TEXTURE_BASE  UINT64_C(0x7000000)
+#define ESGS_BASE     UINT64_C(0x8000000)
+#define SO_BASE       UINT64_C(0x9000000)
 
 /* cb0 of test_tess_pipeline.hlsl. */
 typedef struct _CONSTANTS
@@ -671,25 +673,23 @@ ds_location(const PIPELINE *pipeline, uint32_t lane, float location[3])
     return lane % pipeline->Patches;
 }
 
+/* Everything but the system SGPRs, which depend on the hardware stage. */
 static int
-run_ds(const PIPELINE *pipeline, FIXTURE *fixture, int primitive_id, GCN2_SEM_VM *vm)
+start_ds(const PIPELINE *pipeline, FIXTURE *fixture, uint32_t table[0x800 / 4], GCN2_SEM_VM *vm)
 {
-    static uint32_t table[0x800 / 4];
+    const int primitive_id = ((fixture->Ds.PgmRsrc1 >> 24) & 3u) == 3u;
     uint32_t lane, descriptor[4];
 
-    fill_ds_table(&fixture->Ds, table);
     Gcn2SemInit(vm, fixture->Ds.Code, fixture->Ds.CodeDwords, UINT64_MAX);
-    if (map_common(vm, table, sizeof(table)) ||
+    if (map_common(vm, table, 0x800) ||
         Gcn2SemMapMemory(vm, TEXTURE_BASE, (void *)g_Texel, sizeof(g_Texel), 0) ||
         Gcn2SemMapMemory(vm, OFFCHIP_BASE, fixture->Offchip, sizeof(fixture->Offchip), 0))
         return -1;
     buffer_descriptor(descriptor, OFFCHIP_BASE, 0u, sizeof(fixture->Offchip));
     Gcn2SemSetSgprs(vm, 6u, descriptor, 4u);
     vm->Sgprs[10] = pipeline->Patches;
-    /* s16 is the stream-output slot of a hardware VS; the off-chip offset follows it. */
-    for (lane = 11u; lane < 17u; ++lane)
+    for (lane = 11u; lane < 24u; ++lane)
         vm->Sgprs[lane] = 0xdeadu;
-    vm->Sgprs[17] = OFFCHIP_GROUP_OFFSET;
     for (lane = 0u; lane < WAVE_LANES; ++lane)
     {
         float location[3];
@@ -701,12 +701,31 @@ run_ds(const PIPELINE *pipeline, FIXTURE *fixture, int primitive_id, GCN2_SEM_VM
         /* The hardware loads v3 only when VGPR_COMP_CNT is 3. */
         Gcn2SemSetLaneVgpr(vm, 3u, lane, primitive_id ? FIRST_PRIMITIVE + patch : 0xdeadu);
     }
+    return 0;
+}
+
+static int
+finish_ds(const PIPELINE *pipeline, GCN2_SEM_VM *vm)
+{
     if (Gcn2SemRun(vm))
     {
         fprintf(stderr, "FAIL [%s]: DS %s\n", pipeline->Name, Gcn2SemError(vm));
         return -1;
     }
     return 0;
+}
+
+static int
+run_ds(const PIPELINE *pipeline, FIXTURE *fixture, GCN2_SEM_VM *vm)
+{
+    static uint32_t table[0x800 / 4];
+
+    fill_ds_table(&fixture->Ds, table);
+    if (start_ds(pipeline, fixture, table, vm))
+        return -1;
+    /* s16 is the stream-output slot of a hardware VS; the off-chip offset follows it. */
+    vm->Sgprs[17] = OFFCHIP_GROUP_OFFSET;
+    return finish_ds(pipeline, vm);
 }
 
 static int
@@ -746,6 +765,162 @@ check_ds(const PIPELINE *pipeline, const FIXTURE *fixture, const GCN2_SEM_VM *vm
         }
     }
     return 0;
+}
+
+/* What the domain shader writes in one lane, and the components that it writes at all. */
+static void
+ds_outputs(const PIPELINE *pipeline, const FIXTURE *fixture, uint32_t lane, float outputs[MAX_REGISTERS][4],
+           uint8_t masks[MAX_REGISTERS])
+{
+    float location[3];
+    const uint32_t patch = ds_location(pipeline, lane, location);
+    uint32_t r, ch;
+
+    memset(outputs, 0xcd, MAX_REGISTERS * sizeof(outputs[0]));
+    memset(masks, 0, MAX_REGISTERS);
+    pipeline->DsModel(&fixture->Expected[patch], FIRST_PRIMITIVE + patch, location, outputs);
+    for (r = 0u; r < MAX_REGISTERS; ++r)
+        for (ch = 0u; ch < 4u; ++ch)
+            if (float_bits(outputs[r][ch]) != (uint32_t)GUARD)
+                masks[r] |= 1u << ch;
+}
+
+/* The domain shader as ES: every output component goes to the ring that the GS reads. */
+static int
+check_ds_as_es(const PIPELINE *pipeline, FIXTURE *fixture)
+{
+    enum { RingDescriptor = 0xa0, RingOffset = 0x400, RingDwords = RingOffset / 4 + 16 * WAVE_LANES };
+    static uint32_t table[0x800 / 4], ring[RingDwords];
+    static GCN2_SEM_VM vm;
+    PS4_GCN_POINT_GS_LAYOUT layout = {0};
+    float outputs[MAX_REGISTERS][4];
+    uint8_t masks[MAX_REGISTERS];
+    uint32_t lane, r, ch, item, i;
+
+    ds_outputs(pipeline, fixture, 0u, outputs, masks);
+    memcpy(layout.InputMask, masks, sizeof(masks));
+    for (r = 0u; r < MAX_REGISTERS; ++r)
+        for (ch = 0u; ch < 4u; ++ch)
+            layout.EsItemDwords += (masks[r] >> ch) & 1u;
+    layout.GsVertexDwords = layout.MaxVertices = layout.Instances = 1u;
+    layout.InputVertices = 3u;
+
+    Ps4GcnFreeProgram(&fixture->Ds);
+    if (Ps4GcnCompileDxbcDsEs(pipeline->Ds, pipeline->DsLength, 0u, &fixture->Layout, &layout, RingDescriptor,
+                              &fixture->Ds) ||
+        /* 16 user SGPRs and OC_LDS_EN; the bits above are EXCP_EN and LDS_SIZE of an ES. */
+        fixture->Ds.PgmRsrc2 != 0xa0u || fixture->Ds.Stage != PS4_GCN_STAGE_ES || fixture->Ds.ParamCount)
+    {
+        fprintf(stderr, "FAIL [%s]: DS as ES: %s\n", pipeline->Name, fixture->Ds.ErrorMsg);
+        return -1;
+    }
+    fill_ds_table(&fixture->Ds, table);
+    buffer_descriptor(table + RingDescriptor / 4u, ESGS_BASE, 0u, sizeof(ring));
+    /* 4-byte elements, 64-lane swizzle and ADD_TID, as Ps4Gfx7BuildGeometryGsRings. */
+    table[RingDescriptor / 4u + 1u] |= 1u << 31;
+    table[RingDescriptor / 4u + 3u] |= (1u << 19) | (3u << 21) | (1u << 23);
+    memset(ring, 0xcd, sizeof(ring));
+    if (start_ds(pipeline, fixture, table, &vm) || Gcn2SemMapMemory(&vm, ESGS_BASE, ring, sizeof(ring), 1))
+        return -1;
+    vm.Sgprs[16] = OFFCHIP_GROUP_OFFSET;
+    vm.Sgprs[18] = RingOffset;
+    if (finish_ds(pipeline, &vm))
+        return -1;
+    for (i = 0u; i < RingOffset / 4u; ++i)
+        if (ring[i] != (uint32_t)GUARD)
+            return -1;
+    for (lane = 0u; lane < WAVE_LANES; ++lane)
+    {
+        ds_outputs(pipeline, fixture, lane, outputs, masks);
+        for (r = item = 0u; r < MAX_REGISTERS; ++r)
+            for (ch = 0u; ch < 4u; ++ch)
+                if ((masks[r] >> ch) & 1u)
+                {
+                    const uint32_t actual = ring[RingOffset / 4u + item++ * WAVE_LANES + lane];
+
+                    if (actual != float_bits(outputs[r][ch]))
+                    {
+                        fprintf(stderr, "FAIL [%s]: DS as ES lane %u o%u.%c = 0x%08x, expected 0x%08x\n",
+                                pipeline->Name, lane, r, "xyzw"[ch], actual, float_bits(outputs[r][ch]));
+                        return -1;
+                    }
+                }
+    }
+    return 0;
+}
+
+/* The domain shader as VS with register r in buffer r, behind r DWORDs of gap. */
+static int
+check_ds_stream_output(const PIPELINE *pipeline, FIXTURE *fixture)
+{
+    enum { Buffers = PS4_GCN_SO_SLOTS, BufferDwords = 512, WriteIndex = 5, Written = 41 };
+    static uint32_t table[0x800 / 4], data[Buffers][BufferDwords], expected[Buffers][BufferDwords];
+    static GCN2_SEM_VM vm;
+    PS4_GCN_SO_ENTRY entries[2 * Buffers] = {{0}};
+    uint32_t strides[Buffers] = {0}, starts[Buffers], count = 0u, buffer, lane, ch, dword;
+    float outputs[MAX_REGISTERS][4];
+    uint8_t masks[MAX_REGISTERS];
+
+    ds_outputs(pipeline, fixture, 0u, outputs, masks);
+    for (buffer = 0u; buffer < Buffers; ++buffer)
+    {
+        if (!masks[buffer])
+            continue;
+        if (buffer)
+        {
+            entries[count].OutputSlot = buffer;
+            entries[count].Register = PS4_GCN_SO_GAP_REGISTER;
+            entries[count++].RegisterMask = (1u << buffer) - 1u;
+            strides[buffer] = buffer * 4u;
+        }
+        entries[count].OutputSlot = buffer;
+        entries[count].Register = buffer;
+        entries[count++].RegisterMask = masks[buffer];
+        for (ch = 0u; ch < 4u; ++ch)
+            strides[buffer] += ((masks[buffer] >> ch) & 1u) * 4u;
+    }
+    Ps4GcnFreeProgram(&fixture->Ds);
+    if (Ps4GcnCompileDxbcDsSo(pipeline->Ds, pipeline->DsLength, NULL, 0u, 0u, 0u, entries, count, strides,
+                              &fixture->Layout, &fixture->Ds) ||
+        fixture->Ds.PgmRsrc2 != 0x1fa0u || fixture->Ds.Stage != PS4_GCN_STAGE_VS)
+    {
+        fprintf(stderr, "FAIL [%s]: DS stream output: %s\n", pipeline->Name, fixture->Ds.ErrorMsg);
+        return -1;
+    }
+    fill_ds_table(&fixture->Ds, table);
+    memset(data, 0xcd, sizeof(data));
+    memset(expected, 0xcd, sizeof(expected));
+    for (buffer = 0u; buffer < Buffers; ++buffer)
+    {
+        starts[buffer] = 3u + buffer * 7u;
+        buffer_descriptor(table + PS4_GCN_VS_SO_SLOTS_DESC_OFFSET / 4u + buffer * 4u,
+                          SO_BASE + buffer * sizeof(data[0]), 0u, sizeof(data[0]));
+    }
+    if (start_ds(pipeline, fixture, table, &vm) || Gcn2SemMapMemory(&vm, SO_BASE, data, sizeof(data), 1))
+        return -1;
+    vm.Sgprs[16] = Written << 16;
+    vm.Sgprs[17] = WriteIndex;
+    Gcn2SemSetSgprs(&vm, 18u, starts, Buffers);
+    vm.Sgprs[22] = OFFCHIP_GROUP_OFFSET;
+    if (finish_ds(pipeline, &vm))
+        return -1;
+    for (lane = 0u; lane < Written; ++lane)
+    {
+        ds_outputs(pipeline, fixture, lane, outputs, masks);
+        for (buffer = 0u; buffer < Buffers; ++buffer)
+            for (ch = 0u, dword = starts[buffer] + (WriteIndex + lane) * strides[buffer] / 4u + buffer; ch < 4u; ++ch)
+                if ((masks[buffer] >> ch) & 1u)
+                    expected[buffer][dword++] = float_bits(outputs[buffer][ch]);
+    }
+    for (buffer = 0u; buffer < Buffers; ++buffer)
+        for (dword = 0u; dword < BufferDwords; ++dword)
+            if (data[buffer][dword] != expected[buffer][dword])
+            {
+                fprintf(stderr, "FAIL [%s]: DS stream output buffer %u DWORD %u = 0x%08x, expected 0x%08x\n",
+                        pipeline->Name, buffer, dword, data[buffer][dword], expected[buffer][dword]);
+                return -1;
+            }
+    return check_ds(pipeline, fixture, &vm);
 }
 
 static int
@@ -814,7 +989,7 @@ check_pixel_shader(const PIPELINE *pipeline, FIXTURE *fixture)
     if (Ps4GcnCompileDxbcDs(pipeline->Ds, pipeline->DsLength, NULL, 0u, PS4_GCN_COMPILE_VS_PRIMITIVE_ID, 0u,
                             &fixture->Layout, &fixture->Ds) ||
         Ps4GcnCompileDxbc(pipe_tri_ps_shex, ARRAY_SIZE(pipe_tri_ps_shex), NULL, 0u, NULL, 0u, NULL, 0u, 0u, &ps) ||
-        ((fixture->Ds.PgmRsrc1 >> 24) & 3u) != 3u || run_ds(pipeline, fixture, 1, &ds_vm) ||
+        ((fixture->Ds.PgmRsrc1 >> 24) & 3u) != 3u || run_ds(pipeline, fixture, &ds_vm) ||
         check_ds(pipeline, fixture, &ds_vm))
         goto done;
     Gcn2SemInit(&ps_vm, ps.Code, ps.CodeDwords, UINT64_MAX);
@@ -905,8 +1080,10 @@ test_pipeline(const PIPELINE *pipeline)
         pipeline->Model(&input, &fixture.Expected[i]);
     }
     result = run_ls(pipeline, &fixture) || run_hs(pipeline, &fixture) || check_rings(pipeline, &fixture) ||
-             run_ds(pipeline, &fixture, ((fixture.Ds.PgmRsrc1 >> 24) & 3u) == 3u, &vm) ||
+             run_ds(pipeline, &fixture, &vm) ||
              check_ds(pipeline, &fixture, &vm) ? -1 : 0;
+    if (!result)
+        result = check_ds_as_es(pipeline, &fixture) || check_ds_stream_output(pipeline, &fixture) ? -1 : 0;
     if (!result && pipeline->Ds == pipe_tri_ds_shex)
         result = check_pixel_shader(pipeline, &fixture);
 done:
