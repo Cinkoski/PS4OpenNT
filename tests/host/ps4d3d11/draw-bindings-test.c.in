@@ -125,7 +125,7 @@ typedef struct
     BOOL IsSoGeometry;
     UINT SoRasterizedStream;
     const PS4_GCN_SO_ENTRY *SoEntries;
-    UINT SoEntryCount;
+    UINT SoEntryCount, SoStrideBytes[PS4_GCN_SO_SLOTS];
     PS4_D3D11_SHADER_VARIANT GsCopyVsVariant, DefaultVariant;
     PS4_D3D11_SHADER_VARIANT Variants[4];
     UINT NextEvictSlot;
@@ -456,6 +456,7 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4InitDrawPool@
 @Ps4PlanMappedStage@
 @Ps4PlanGsBindings@
+@Ps4SrvFitsSoRecord@
 @Ps4GsSrvsFitSoRecord@
 @Ps4EmitDrawCb@
 @Ps4EmitDrawSrv@
@@ -535,7 +536,7 @@ static void TestGeometryBindings(void)
     CHECK(Ps4PlanGsBindings(&dev, &gs, &vs, NULL, FALSE, &plan) && plan.Map.Srvs[0] == 0 && plan.Srvs[0] == &views[0]);
     CHECK(Ps4GsSrvsFitSoRecord(&dev, &plan));
     views[1].Ps4Format = PS4_3D_FMT_BC1_UNORM;
-    CHECK(!Ps4GsSrvsFitSoRecord(&dev, &plan));
+    CHECK(Ps4GsSrvsFitSoRecord(&dev, &plan));
 
     for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
         ps.SrvSlots[i] = 9;
@@ -845,6 +846,11 @@ static void TestSoActiveSlots(void)
     PS4_D3D11_DEVICE dev = {.SoTargets = {&buffers[0], &buffers[1], &buffers[2], &buffers[3]}};
 
     CHECK(Ps4SoActiveSlots(&dev, &so) == 7);
+    /* A buffer that takes no vertex is full. */
+    so.SoStrideBytes[1] = 16;
+    buffers[1].ByteSize = 12;
+    CHECK(Ps4SoActiveSlots(&dev, &so) == 5);
+    buffers[1].ByteSize = 16;
     dev.SoTargets[2] = NULL; /* Stops slot 0 of the same stream only. */
     CHECK(Ps4SoActiveSlots(&dev, &so) == 2);
     dev.SoTargets[1] = NULL;

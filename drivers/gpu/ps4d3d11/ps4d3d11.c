@@ -63,6 +63,11 @@ Ps4Free(VOID *Ptr)
 static VOID
 Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr)
 {
+    if (Dev != NULL && Dev->TrialDraw && Hr == E_NOTIMPL)
+    {
+        Dev->TrialFailed = TRUE;
+        return;
+    }
     if (Dev != NULL && Dev->UMCallbacks.pfnSetErrorCb != NULL && FAILED(Hr))
         Dev->UMCallbacks.pfnSetErrorCb(Dev->hRTCoreLayer, Hr);
 }
@@ -2301,10 +2306,6 @@ Ps4ResolveTessStage(
         Var->LinkStage = Stage;
         Var->LinkLayoutHash = LinkHash;
     }
-    /* A record with stream output has no version bits for these. */
-    if (Stage == PS4_GCN_STAGE_DS && Gs != NULL &&
-        (Var->VsDistanceMasks != 0U || Var->ParamCount > PS4_3D_MAX_INTERP_PARAMS))
-        return E_NOTIMPL;
     *OutVar = Var;
     return S_OK;
 }
@@ -6034,6 +6035,85 @@ Ps4CreatePixelShader(
         pSignatures, NULL);
 }
 
+/* Compiles the code of Source as a geometry shader without stream output, whose output stream
+ * Stream reaches the rasterizer. */
+static HRESULT
+Ps4BuildGeometryPrograms(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Shader,
+    const PS4_D3D11_SHADER *Source,
+    UINT Stream)
+{
+    PS4_GCN_PROGRAM GsProg, CopyVsProg;
+    PS4_GCN_POINT_GS_LAYOUT Layout;
+    HRESULT Hr;
+
+    ZeroMemory(&GsProg, sizeof(GsProg));
+    ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
+    if (Ps4GcnCompileDxbcGsRasterStream(Source->CodeCopy, Source->CodeDwords, Stream, &Layout,
+                                        &GsProg, &CopyVsProg) != 0 ||
+        /* Output streams above zero share the qualification of stream output. */
+        (Layout.GsVertexDwords > 0xFFU && !Dev->HasPrivateGsSo) ||
+        !Ps4SrvSlotsSupported(Dev, &GsProg))
+    {
+        Ps4DumpFailedDxbc(Source, 0, &GsProg);
+        Hr = E_NOTIMPL;
+    }
+    else
+    {
+        Hr = Ps4InstallShaderProgram(Dev, &GsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                     &Shader->DefaultVariant);
+        if (SUCCEEDED(Hr))
+            Hr = Ps4InstallShaderProgram(Dev, &CopyVsProg, NULL, 0, 0, 0, FALSE, NULL,
+                                         &Shader->GsCopyVsVariant);
+        if (SUCCEEDED(Hr))
+        {
+            Shader->PointGsLayout = Layout;
+            (VOID)Ps4GcnReadAdvancedStageInfo(Source->CodeCopy, Source->CodeDwords,
+                                              &Shader->AdvancedInfo);
+        }
+        else
+        {
+            Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
+            Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
+        }
+    }
+    Shader->IsSupportedStage = SUCCEEDED(Hr);
+    Ps4GcnFreeProgram(&GsProg);
+    Ps4GcnFreeProgram(&CopyVsProg);
+    return Hr;
+}
+
+/* The geometry shader without stream output that rasterizes what So makes, or NULL. */
+static PS4_D3D11_SHADER *
+Ps4GetSoRasterGs(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER *So)
+{
+    PS4_D3D11_SHADER *Raster = So->SoRasterGs;
+
+    if (Raster == NULL)
+    {
+        Raster = (PS4_D3D11_SHADER *)Ps4Alloc(sizeof(*Raster));
+        if (Raster == NULL)
+        {
+            Ps4SetError(Dev, E_OUTOFMEMORY);
+            return NULL;
+        }
+        Raster->Stage = PS4_GCN_STAGE_GS;
+        memcpy(Raster->OutputSig, So->OutputSig, sizeof(Raster->OutputSig));
+        Raster->OutputSigCount = So->OutputSigCount;
+        Raster->LinkageSignature = So->LinkageSignature;
+        So->SoRasterGs = Raster;
+        if (FAILED(Ps4BuildGeometryPrograms(Dev, Raster, So, So->SoRasterizedStream)))
+            OutputDebugStringA("ps4d3d11: GS with stream output cannot rasterize\n");
+    }
+    if (!Raster->IsSupportedStage)
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return NULL;
+    }
+    return Raster;
+}
+
 static VOID
 Ps4CreateGeometryShaderCommon(
     D3D10DDI_HDEVICE hDevice,
@@ -6045,8 +6125,6 @@ Ps4CreateGeometryShaderCommon(
 {
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
     PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-    PS4_GCN_PROGRAM GsProg, CopyVsProg;
-    PS4_GCN_POINT_GS_LAYOUT Layout;
     HRESULT Hr;
 
     (VOID)hRTShader;
@@ -6060,44 +6138,9 @@ Ps4CreateGeometryShaderCommon(
         pCode, pSignatures, pSignatures11_1);
     if (Shader->CodeCopy == NULL)
         return;
-
-    ZeroMemory(&GsProg, sizeof(GsProg));
-    ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
-    if (Ps4GcnCompileDxbcPointGs(Shader->CodeCopy, Shader->CodeDwords, &Layout,
-                                 &GsProg, &CopyVsProg) != 0 ||
-        /* Output streams above zero share the qualification of stream output. */
-        (Layout.GsVertexDwords > 0xFFU && !Dev->HasPrivateGsSo) ||
-        !Ps4SrvSlotsSupported(Dev, &GsProg))
-    {
-        Ps4DumpFailedDxbc(Shader, 0, &GsProg);
-        Ps4GcnFreeProgram(&GsProg);
-        Ps4GcnFreeProgram(&CopyVsProg);
-        Shader->IsSupportedStage = FALSE;
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
-
-    Hr = Ps4InstallShaderProgram(Dev, &GsProg, NULL, 0, 0, 0, FALSE, NULL,
-                                 &Shader->DefaultVariant);
-    if (SUCCEEDED(Hr))
-        Hr = Ps4InstallShaderProgram(Dev, &CopyVsProg, NULL, 0, 0, 0, FALSE, NULL,
-                                     &Shader->GsCopyVsVariant);
+    Hr = Ps4BuildGeometryPrograms(Dev, Shader, Shader, 0U);
     if (FAILED(Hr))
-    {
-        Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
-        Ps4DestroyShaderVariant(Dev, &Shader->GsCopyVsVariant);
-        Shader->IsSupportedStage = FALSE;
         Ps4SetError(Dev, Hr);
-    }
-    else
-    {
-        Shader->PointGsLayout = Layout;
-        (VOID)Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
-                                          &Shader->AdvancedInfo);
-        Shader->IsSupportedStage = TRUE;
-    }
-    Ps4GcnFreeProgram(&GsProg);
-    Ps4GcnFreeProgram(&CopyVsProg);
 }
 
 static VOID APIENTRY
@@ -6196,14 +6239,12 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
             return;
         ZeroMemory(&GsProg, sizeof(GsProg));
         ZeroMemory(&CopyVsProg, sizeof(CopyVsProg));
-        /* Stream output records carry no layer or viewport state for the copy shader's exports. */
         if (Ps4GcnCompileDxbcGsStreamOutput(Shader->CodeCopy, Shader->CodeDwords,
                                             Entries, pCreateGS->NumEntries,
                                             pCreateGS->BufferStridesInBytes, pCreateGS->NumStrides,
                                             pCreateGS->RasterizedStream,
                                             &Shader->PointGsLayout, &GsProg, &CopyVsProg) != 0 ||
-            !Ps4SrvSlotsSupported(Dev, &GsProg) ||
-            Shader->PointGsLayout.OutputFlags != 0U)
+            !Ps4SrvSlotsSupported(Dev, &GsProg))
         {
             Ps4DumpFailedDxbc(Shader, 0, &GsProg);
             Ps4GcnFreeProgram(&GsProg);
@@ -6401,6 +6442,12 @@ Ps4DestroyShader(
     if (Dev->SoVariantVs == Shader || Shader->SoEntries)
         Dev->SoVariantVs = NULL;
     Ps4Free(Shader->SoEntries);
+    if (Shader->SoRasterGs != NULL)
+    {
+        Ps4DestroyShaderVariant(Dev, &Shader->SoRasterGs->DefaultVariant);
+        Ps4DestroyShaderVariant(Dev, &Shader->SoRasterGs->GsCopyVsVariant);
+        Ps4Free(Shader->SoRasterGs);
+    }
 
     Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
     Ps4DestroyShaderVariant(Dev, &Shader->PackedMrt0Variant);
@@ -9557,8 +9604,19 @@ Ps4PlanTessBindings(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT 
            (Gs == NULL || Ps4PlanMappedStage(Dev, &Pool, &Stages[2], &Out[2]));
 }
 
-/* Stream-output records have no version bits for BC 1D and MSAA views, and no
- * extension. */
+/* Stream-output records have no version bits for MSAA views. */
+static BOOL
+Ps4SrvFitsSoRecord(const PS4_D3D11_DEVICE *Dev, PS4_D3D11_SRV *Srv)
+{
+    PS4_3D_SRV_BINDING Binding;
+    UINT Offset = 0;
+
+    ZeroMemory(&Binding, sizeof(Binding));
+    return !Ps4FillSrvBinding(Srv, &Binding, &Offset, Dev->HasHardwareResourceMinLod) ||
+           (Binding.Flags & PS4_3D_SRV_MSAA_MASK) == 0;
+}
+
+/* They have no SRV extension either. */
 static BOOL
 Ps4GsSrvsFitSoRecord(const PS4_D3D11_DEVICE *Dev, const PS4_GS_DRAW_BINDINGS *Gs)
 {
@@ -9567,15 +9625,8 @@ Ps4GsSrvsFitSoRecord(const PS4_D3D11_DEVICE *Dev, const PS4_GS_DRAW_BINDINGS *Gs
     if (Gs->NeedsExt)
         return FALSE;
     for (i = 0; i < ARRAYSIZE(Gs->Srvs); ++i)
-    {
-        PS4_3D_SRV_BINDING Binding;
-        UINT Offset = 0;
-
-        ZeroMemory(&Binding, sizeof(Binding));
-        if (Ps4FillSrvBinding(Gs->Srvs[i], &Binding, &Offset, Dev->HasHardwareResourceMinLod) &&
-            (Binding.Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0)
+        if (!Ps4SrvFitsSoRecord(Dev, Gs->Srvs[i]))
             return FALSE;
-    }
     return TRUE;
 }
 
@@ -9736,9 +9787,9 @@ Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff
     }
 }
 
-/* A stream-output draw does not carry the views and samplers of its vertex shader. */
+/* The shader needs nothing that only the largest stream-output record carries. */
 static BOOL
-Ps4VsFitsSoRecord(const PS4_D3D11_SHADER_VARIANT *Var)
+Ps4VsFitsPlainSoRecord(const PS4_D3D11_SHADER_VARIANT *Var)
 {
     UINT i;
 
@@ -9777,7 +9828,7 @@ Ps4ResolveSoVsVariant(
                                 ElementCount * sizeof(*Elements))))
     {
         Hr = So->IsSoGeometry
-            ? Ps4CompilePointEsVariant(Dev, Dev->Vs, Layout, Var)
+            ? Ps4CompilePointEsVariant(Dev, Dev->Vs, ElementCount ? Layout : NULL, Var)
             : Ps4CompileShaderVariantInternal(
                 Dev, Dev->Vs, Elements, ElementCount, 0, 0, FALSE, NULL, So, Slots, Var);
         if (FAILED(Hr))
@@ -9785,14 +9836,26 @@ Ps4ResolveSoVsVariant(
         Dev->SoVariantVs = Dev->Vs;
         Dev->SoVariantSlots = Slots;
     }
-    if (!Ps4VsFitsSoRecord(Var))
-        return E_NOTIMPL;
     *OutVariant = Var;
     return S_OK;
 }
 
-/* Slots that this draw can write. A declared slot without a buffer counts as a
- * full buffer, which stops every write of its stream. */
+/* Whether the vertices of a draw with stream output reach the rasterizer. D3D11 needs a pixel
+ * shader or a depth-stencil test for that. A vertex shader has no stream but zero. */
+static BOOL
+Ps4SoRasterizes(const PS4_D3D11_DEVICE *Dev)
+{
+    const PS4_D3D11_SHADER *So = Dev->Gs;
+    const PS4_D3D11_DEPTH_STENCIL_STATE *Ds = Dev->DepthStencilState ? Dev->DepthStencilState :
+                                              &Dev->DefaultDepthStencilState;
+
+    return So != NULL && So->SoEntries != NULL && So->SoRasterizedStream != UINT_MAX &&
+           (So->IsSoGeometry || So->SoRasterizedStream == 0) &&
+           (Dev->Ps != NULL || (Dev->Dsv != NULL && (Ds->DepthEnable || Ds->StencilEnable)));
+}
+
+/* Slots that this draw can write. A declared slot without a buffer, or with one that takes
+ * no vertex, counts as a full buffer, which stops every write of its stream. */
 static UINT
 Ps4SoActiveSlots(
     const PS4_D3D11_DEVICE *Dev,
@@ -9801,8 +9864,12 @@ Ps4SoActiveSlots(
     UINT Slots = 0, Full = 0, i;
 
     for (i = 0; i < So->SoEntryCount; ++i)
-        if (Dev->SoTargets[So->SoEntries[i].OutputSlot] == NULL)
+    {
+        const UINT Slot = So->SoEntries[i].OutputSlot;
+
+        if (Dev->SoTargets[Slot] == NULL || Dev->SoTargets[Slot]->ByteSize < So->SoStrideBytes[Slot])
             Full |= 1U << So->SoEntries[i].Stream;
+    }
     for (i = 0; i < So->SoEntryCount; ++i)
         if (!(Full & (1U << So->SoEntries[i].Stream)))
             Slots |= 1U << So->SoEntries[i].OutputSlot;
@@ -9835,9 +9902,8 @@ Ps4PrepareSoTargets(
         PS4_D3D11_RESOURCE *Target = Dev->SoTargets[i];
         if (!(Slots & (1U << i)))
             continue;
-        if (Target->IsMapped || So->SoStrideBytes[i] > Target->ByteSize ||
-            (Dev->SoOffsetBytes[i] == UINT_MAX &&
-             Target->SoStrideBytes && Target->SoStrideBytes != So->SoStrideBytes[i]))
+        /* An append continues at a byte offset, whatever the stride was before. */
+        if (Target->IsMapped)
             return E_NOTIMPL;
         for (j = 0; j < i; ++j)
             if (Target == Dev->SoTargets[j] && (Slots & (1U << j)))
@@ -9901,6 +9967,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     PS4_D3D11_SHADER *So = Dev->Gs;
     PS4_WDDM_3D_CMD *Cmd;
     PS4_D3D11_SHADER_VARIANT *Var;
+    const PS4_D3D11_SHADER_VARIANT *ExportVar; /* The program that writes the buffers. */
     UINT i, j, CmdOff, Active = 0, PatchCount, Slots, ScratchBytes;
     ULONG RingBytes = 0;
     BOOL Geometry = FALSE, Full = FALSE;
@@ -9916,15 +9983,19 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
 
     if (FAILED(Dev->SoWriteError))
         return Dev->SoWriteError;
-    if (!So || !So->SoEntries || !Dev->Vs)
+    if (!So || !So->SoEntries)
         return E_NOTIMPL;
+    if (!Dev->Vs)
+        return S_OK;
     Geometry = So->IsSoGeometry;
     Slots = Ps4SoActiveSlots(Dev, So);
     if (!Slots || (!IndirectBuf && (!Count || !InstanceCount)))
         return S_OK;
     if (IndirectBuf && !Dev->HasPrivateGsSo)
         return E_NOTIMPL;
-    TakePipelineStats = Ps4SampleQuery(&Dev->PipelineStats, Dev->HasExperimentalQuerySamples && Dev->HasPrivateGsSo);
+    /* The other half of a draw in two records counts for the statistics. */
+    TakePipelineStats = !Dev->SoHalfDraw &&
+        Ps4SampleQuery(&Dev->PipelineStats, Dev->HasExperimentalQuerySamples && Dev->HasPrivateGsSo);
     for (i = 1; i < PS4_GCN_SO_SLOTS; ++i)
         if (So->SoStrideBytes[i])
             Multi = TRUE;
@@ -9942,6 +10013,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             Dev, So, Multi,
             Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST &&
                 !IndirectBuf && !Indexed && InstanceCount == 1U && !StartInstance &&
+                !Dev->Vs->SoNeedsFullRecord &&
                 !Dev->SoStats.ActiveQueries && !TakePipelineStats, /* Only v15 records take statistics. */
             &LayoutVersion, &Full);
         if (FAILED(Hr))
@@ -9972,7 +10044,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             return Hr;
         Var = TessPipeline.Ls;
         TessTables = Ps4TessTables(&TessPipeline);
-        if (!Ps4VsFitsSoRecord(Var) || Ps4TessUsesVolumeMips(&TessPipeline) ||
+        if (Ps4TessUsesVolumeMips(&TessPipeline) ||
             !Ps4PlanTessBindings(Dev, TessPipeline.Hs, TessPipeline.Ds, GsDescriptors ? &So->DefaultVariant : NULL,
                                  Var, NULL, FALSE, Bindings) ||
             !Ps4GsSrvsFitSoRecord(Dev, &Bindings[0]) || !Ps4GsSrvsFitSoRecord(Dev, &Bindings[1]))
@@ -9984,12 +10056,25 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         Hr = Ps4ResolveSoVsVariant(Dev, So, Layout, Multi || Full ? PS4_GCN_SO_SLOTS : 1U, &Var);
         if (FAILED(Hr))
             return Hr;
+        if (!Full && !Ps4VsFitsPlainSoRecord(Var))
+        {
+            Dev->Vs->SoNeedsFullRecord = TRUE;
+            return Ps4QueueSoDraw(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                                  IndirectBuf, IndirectOffset);
+        }
         if (GsDescriptors &&
             !Ps4PlanGsBindings(Dev, &So->DefaultVariant, Var, NULL, FALSE, &Bindings[0]))
             return E_NOTIMPL;
     }
     if (GsDescriptors && (!Dev->HasPrivateGeometryGs || !Ps4GsSrvsFitSoRecord(Dev, GsBindings)))
         return E_NOTIMPL;
+    ExportVar = Geometry ? &So->GsCopyVsVariant : Tess ? TessPipeline.Ds : Var;
+    if (Var->UsesVolumeMipLoads || Ps4UsesExtSrvSlots(Var->SrvSlots))
+        return E_NOTIMPL;
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING &&
+            !Ps4SrvFitsSoRecord(Dev, Dev->VsSrvs[Var->SrvSlots[i]]))
+            return E_NOTIMPL;
     if (Geometry)
     {
         Hr = Ps4EnsurePointGsRing(Dev, &So->PointGsLayout, &RingBytes);
@@ -10009,7 +10094,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return Hr;
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + Active * 2 + (Geometry ? 3 : 0) +
                  (Tess ? 3 : 0) + (ScratchBytes != 0U ? 1 : 0) +
-                 (GsDescriptors || TessTables ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
+                 PS4_3D_MAX_PS_SRVS +
+                 (GsDescriptors || TessTables ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS : 0) +
                  (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0) + (Dev->SoStats.ActiveQueries ? 1 : 0) +
                  (TakePipelineStats ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd) + Ps4ScratchSectionBytes(ScratchBytes, 0U),
@@ -10049,7 +10135,15 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     Cmd->Vs.CodeSizeBytes = Var->CodeSizeBytes;
     Cmd->Vs.PgmRsrc1 = Var->PgmRsrc1;
     Cmd->Vs.PgmRsrc2 = Var->PgmRsrc2;
-    Cmd->Vs.ParamCount = Tess ? TessPipeline.Ds->ParamCount : Var->ParamCount;
+    /* The hardware needs to know every export, although none reaches the rasterizer. */
+    Cmd->Vs.ParamCount = ExportVar->ParamCount;
+    if (Cmd->Vs.ParamCount > PS4_3D_MAX_INTERP_PARAMS)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP;
+    if (ExportVar->VsDistanceMasks)
+    {
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES;
+        Cmd->Vs.VsDistanceMasks = ExportVar->VsDistanceMasks;
+    }
     if (Tess)
         Ps4EmitTessStages(Dev, Cmd, CmdOff, &TessPipeline);
     for (i = 0; i < PS4_GCN_SO_SLOTS; ++i)
@@ -10142,6 +10236,16 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         Ps4EmitDrawCb(Dev, CmdOff, &Cmd->VsCbs[i], FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
                       i * sizeof(PS4_3D_BUFFER_BINDING), &Cb);
     }
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            Ps4EmitDrawSrv(Dev, Cmd, CmdOff, i, Dev->VsSrvs[Var->SrvSlots[i]]);
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+        if (Var->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+        {
+            const PS4_D3D11_SAMPLER_STATE *Sampler = Dev->VsSamplers[Var->SamplerSlots[i]];
+
+            Cmd->VsSamplers[i] = Sampler ? Sampler->Desc : Dev->DefaultSamplerState.Desc;
+        }
     if (GsDescriptors)
         Ps4EmitGsBindings(Dev, Cmd, CmdOff, GsBindings);
     if (Tess)
@@ -10246,8 +10350,9 @@ Ps4ViewportScissor(
     Rect->bottom = min(Rect->bottom, (LONG)max(0.0f, Vp->TopLeftY + Vp->Height));
 }
 
+/* One record for the whole draw. */
 static VOID
-Ps4EmitDraw(
+Ps4EmitDrawRecord(
     PS4_D3D11_DEVICE *Dev,
     BOOL Indexed,
     UINT VertexOrIndexCount,
@@ -10343,12 +10448,7 @@ Ps4EmitDraw(
     }
     if (Tess && !IsIndirect && VertexOrIndexCount == 0U)
         return;
-    /* D3D11 does not rasterize without a pixel shader and depth-stencil. A
-     * vertex shader has no stream but zero. */
-    RasterizedSo = Dev->Gs != NULL && Dev->Gs->SoEntries != NULL &&
-                   Dev->Gs->SoRasterizedStream != UINT_MAX &&
-                   (Dev->Gs->IsSoGeometry || Dev->Gs->SoRasterizedStream == 0) &&
-                   (Dev->Ps != NULL || Dev->Dsv != NULL);
+    RasterizedSo = !Dev->SoHalfDraw && Ps4SoRasterizes(Dev);
     if (RasterizedSo)
         SoSlots = Ps4SoActiveSlots(Dev, Dev->Gs);
     GsSo = SoSlots != 0;
@@ -10397,9 +10497,7 @@ Ps4EmitDraw(
             Ps4SetError(Dev, Hr);
             return;
         }
-        /* A record without buffers always rasterizes stream 0. */
-        if ((GsSo || Dev->Gs->IsSoGeometry) &&
-            (!Dev->HasPrivateGsSo || (!GsSo && Dev->Gs->SoRasterizedStream != 0)))
+        if (Dev->Vs != NULL && (!GsSo || !Dev->HasPrivateGsSo))
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
@@ -10508,8 +10606,15 @@ Ps4EmitDraw(
                              (Dev->Ps == NULL || Dev->Ps->DefaultVariant.UsedUavMask == 0U);
 
         /* The record has one address for the samples of occlusion and of stream output. */
-        TakeOcclusion = TakeOcclusion &&
-            Ps4SampleQuery(&Dev->Occlusion, Allowed && !(GsSo && Dev->SoStats.ActiveQueries != 0));
+        const BOOL AllowOcclusion = Allowed && !(GsSo && Dev->SoStats.ActiveQueries != 0);
+
+        /* Another way to draw can take the sample. */
+        if (Dev->TrialDraw && ((TakeOcclusion && !AllowOcclusion) || (TakePipelineStats && !Allowed)))
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        TakeOcclusion = TakeOcclusion && Ps4SampleQuery(&Dev->Occlusion, AllowOcclusion);
         TakePipelineStats = Ps4SampleQuery(&Dev->PipelineStats, Allowed);
     }
 
@@ -10551,7 +10656,11 @@ Ps4EmitDraw(
     }
     else if (GsSo && !Dev->Gs->IsSoGeometry)
     {
-        Hr = Ps4ResolveSoVsVariant(Dev, Dev->Gs, Layout, PS4_GCN_SO_SLOTS, &VsVar);
+        /* This variant has neither a primitive ID nor another place for its bindings. */
+        Hr = (VsOptions & PS4_GCN_COMPILE_VS_PRIMITIVE_ID) != 0 ? E_NOTIMPL :
+             Ps4ResolveSoVsVariant(Dev, Dev->Gs, Layout, PS4_GCN_SO_SLOTS, &VsVar);
+        if (SUCCEEDED(Hr) && !Ps4VsFitsPlainSoRecord(VsVar))
+            Hr = E_NOTIMPL;
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -10758,7 +10867,10 @@ Ps4EmitDraw(
                                               &Dev->Rtvs[i]->Resource->Subresources[Dev->Rtvs[i]->Subresource]);
         }
     }
-    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples))
+    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
+                 (PointGs && Dev->Gs->PointGsLayout.OutputFlags != 0U) ||
+                 (Tess && !PointGs && (ExportVar->VsDistanceMasks != 0U ||
+                                       ExportVar->ParamCount > PS4_3D_MAX_INTERP_PARAMS))))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11547,6 +11659,87 @@ Ps4EmitDraw(
                                 Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount)) *
                                 (UINT64)InstanceCount;
     }
+}
+
+/* A draw that another way can replace: FALSE, and no error, if one record cannot carry it. */
+static BOOL
+Ps4TryDrawRecord(
+    PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCount, UINT Start,
+    INT BaseVertex, UINT StartInstance, PS4_D3D11_RESOURCE *IndirectBuf, UINT IndirectOffset)
+{
+    Dev->TrialDraw = TRUE;
+    Dev->TrialFailed = FALSE;
+    Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                      IndirectBuf, IndirectOffset);
+    Dev->TrialDraw = FALSE;
+    return !Dev->TrialFailed;
+}
+
+static BOOL
+Ps4OutputsPosition(const PS4_D3D11_SHADER *Shader)
+{
+    UINT i;
+
+    for (i = 0; i < Shader->OutputSigCount; ++i)
+        if (Shader->OutputSig[i].SystemValue == PS4_SV_POSITION)
+            return TRUE;
+    return Shader->OutputSigCount == 0; /* Unknown. */
+}
+
+/* A rasterized draw with stream output takes one record if it can. Otherwise one writes the
+ * buffers, and one without stream output rasterizes. */
+static VOID
+Ps4EmitDraw(
+    PS4_D3D11_DEVICE *Dev,
+    BOOL Indexed,
+    UINT Count,
+    UINT InstanceCount,
+    UINT Start,
+    INT BaseVertex,
+    UINT StartInstance,
+    PS4_D3D11_RESOURCE *IndirectBuf,
+    UINT IndirectOffset)
+{
+    PS4_D3D11_SHADER *So;
+    PS4_D3D11_SHADER *Raster = NULL;
+    BOOL Written;
+
+    if (Dev == NULL)
+        return;
+    if (Dev->Vs == NULL || !Ps4SoRasterizes(Dev))
+    {
+        Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                          IndirectBuf, IndirectOffset);
+        return;
+    }
+    So = Dev->Gs;
+    if (Ps4SoActiveSlots(Dev, So) != 0)
+    {
+        if (Ps4TryDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                             IndirectBuf, IndirectOffset))
+            return;
+        Dev->SoHalfDraw = TRUE;
+        Written = Ps4TryDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                                   IndirectBuf, IndirectOffset);
+        Dev->SoHalfDraw = FALSE;
+        if (!Written)
+        {
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+    }
+    if (!Ps4OutputsPosition(So->IsSoGeometry ? So : Dev->Ds ? Dev->Ds : Dev->Vs))
+        return;
+    if (So->IsSoGeometry)
+    {
+        Raster = Ps4GetSoRasterGs(Dev, So);
+        if (Raster == NULL)
+            return;
+    }
+    Dev->Gs = Raster;
+    Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                      IndirectBuf, IndirectOffset);
+    Dev->Gs = So;
 }
 
 static VOID APIENTRY
