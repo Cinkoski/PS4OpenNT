@@ -246,6 +246,8 @@
 
 /* VOP2 opcodes */
 #define VOP2_CNDMASK_B32                0x00u
+#define VOP2_READLANE_B32               0x01u
+#define VOP2_WRITELANE_B32              0x02u
 #define VOP2_ADD_F32                    0x03u
 #define VOP2_SUB_F32                    0x04u
 #define VOP2_SUBREV_F32                 0x05u
@@ -743,14 +745,13 @@
 #define MAX_LDS_BYTES                   32768u
 #define MAX_SAMPLERS                    PS4_GCN_PHYSICAL_SAMPLERS
 #define MAX_CBS                         PS4_GCN_PHYSICAL_CBS
-#define MAX_CF_DEPTH                    16u
+#define MAX_CF_DEPTH                    96u /* D3D limits: 64 blocks and 32 calls */
 #define MAX_STATIC_LABELS               4096u
 #define MAX_INLINED_INSTRUCTIONS         65536u
 #define MAX_HS_PHASE_INSTANCES          128u
 #define MAX_TESS_FACTORS                6u
 #define MUBUF_MAX_OFFSET                0xfffu
 #define MAX_ICB_VEC4S                   256u
-#define MAX_SWITCH_PATCHES              64u
 
 #define RES_KIND_TYPED                  0u
 #define RES_KIND_RAW                    1u
@@ -790,6 +791,15 @@ typedef struct _DXBC_OPERAND
  * Control Flow Frame (GCN SGPR EXEC Mask Stack)
  * ============================================================================ */
 
+/*
+ * Nested blocks can need more masks than there are SGPRs. The others live in
+ * two lanes each of VGPRs that no lane uses for its own value, so EXEC does not
+ * matter for them.
+ */
+#define CF_LANE_MASK            0x100u
+#define CF_LANE_MASKS_PER_VGPR  32u
+#define CF_LANE_VGPRS           16u
+
 typedef enum _CF_KIND
 {
     CF_IF = 1,
@@ -801,19 +811,20 @@ typedef enum _CF_KIND
 typedef struct _CF_FRAME
 {
     CF_KIND  Kind;
-    uint32_t SgprSaved;       /* 2-SGPR pair: saved EXEC on entry */
+    /* Masks: a 2-SGPR pair, or CF_LANE_MASK + n in the lanes of a VGPR. */
+    uint32_t SgprSaved;       /* saved EXEC on entry */
     uint32_t SgprAux1;        /* IF: then_mask; LOOP/SWITCH: broken_mask; CALL: not_returned */
     uint32_t SgprAux2;        /* LOOP: cont_mask; SWITCH: matched_mask */
     uint32_t SgprAux3;        /* SWITCH: in_case_mask */
-    uint32_t SgprAllocEnd;    /* restore point for cf_sgpr_cursor */
+    uint32_t SgprAllocEnd;    /* restore points of the allocators */
+    uint32_t LaneAllocEnd;
+    uint32_t VgprAllocEnd;
     uint32_t SwitchCondVgpr;  /* VGPR holding switch selector */
     uint32_t CallLabel;
     uint32_t PatchBranch1;    /* IF: cbranch_execz to else/endif; LOOP: top_dw */
     uint32_t PatchBranch2;    /* IF: else cbranch_execz to endif */
     int      HasElse;
     int      HasContMask;
-    uint32_t BreakPatches[MAX_SWITCH_PATCHES];
-    uint32_t BreakPatchCount;
 } CF_FRAME;
 
 typedef struct _DXBC_LABEL
@@ -903,6 +914,7 @@ typedef enum _GCN_LAYOUT
 typedef struct _GCN_ATTEMPT
 {
     GCN_LAYOUT Layout;
+    uint32_t FlowVgprs; /* Kept free for switch selectors and masks, not in the fixed layout. */
     int Retry; /* Set by an attempt that fails and has a next layout to try. */
 } GCN_ATTEMPT;
 
@@ -913,7 +925,9 @@ typedef struct _GCN_CTX
 {
     PS4_GCN_STAGE Stage;
     GCN_LAYOUT Layout;
-    int OverBudget; /* The failure may not happen with another layout. */
+    int OverBudget; /* The failure may not happen with another layout, */
+    int OverFlowBudget; /* or with more FlowVgprs. */
+    uint32_t FlowVgprs;
     uint64_t Options;
     const PS4_GCN_SO_DECL *SoDecl;
     uint32_t SoDescOffset;
@@ -1074,7 +1088,8 @@ typedef struct _GCN_CTX
     uint32_t ScratchSrc[4];   /* 4 VGPRs: current-channel operands */
     uint32_t ScratchAddr[12]; /* 12 consecutive VGPRs: MIMG vaddr / vdata / udiv rem */
     uint32_t ScratchAux[4];   /* 4 VGPRs: div/udiv/index/deriv temps */
-    uint32_t SwitchVgprCursor;
+    uint32_t FlowVgprCursor, FlowVgprEnd; /* Switch selectors and mask lanes. */
+    uint32_t LaneMaskCursor, LaneVgprs[CF_LANE_VGPRS];
 
     /* SGPR allocation for CF stack and global masks */
     uint32_t SgprLiveMask;    /* 2-SGPR pair if NeedsWqm || UsesKill || UsesEarlyRet (exact EXEC minus kills) */
@@ -1124,9 +1139,13 @@ note_over_budget(GCN_CTX *c)
 static void
 plan_retry(const GCN_CTX *c, GCN_ATTEMPT *attempt)
 {
-    attempt->Retry = c->OverBudget && attempt->Layout == GCN_LAYOUT_FIXED;
-    if (attempt->Retry)
+    attempt->Retry = 1;
+    if (c->OverBudget && attempt->Layout == GCN_LAYOUT_FIXED)
         attempt->Layout = GCN_LAYOUT_COMPACT;
+    else if (c->OverFlowBudget && attempt->FlowVgprs < MAX_CF_DEPTH)
+        attempt->FlowVgprs += attempt->FlowVgprs < 4u ? 1u : attempt->FlowVgprs;
+    else
+        attempt->Retry = 0;
 }
 
 static void
@@ -1251,6 +1270,23 @@ emit_sop2(GCN_CTX *c, uint32_t op, uint32_t sdst, uint32_t ssrc0, uint32_t ssrc1
         touch_sgpr_range(c, ssrc1, is64 ? 2u : 1u);
     emit_dw(c, 0x80000000u | ((op & 0x7Fu) << 23) | ((sdst & 0x7Fu) << 16) |
                ((ssrc1 & 0xFFu) << 8) | (ssrc0 & 0xFFu));
+}
+
+/* Both ignore EXEC. The lane is a constant below 64. */
+static void
+emit_readlane(GCN_CTX *c, uint32_t sdst, uint32_t vsrc, uint32_t lane)
+{
+    touch_sgpr(c, sdst);
+    touch_vgpr(c, vsrc);
+    emit_dw(c, (VOP2_READLANE_B32 << 25) | (sdst << 17) | ((GCN_SRC_ZERO + lane) << 9) | GCN_VSRC(vsrc));
+}
+
+static void
+emit_writelane(GCN_CTX *c, uint32_t vdst, uint32_t ssrc, uint32_t lane)
+{
+    touch_vgpr(c, vdst);
+    touch_sgpr(c, ssrc);
+    emit_dw(c, (VOP2_WRITELANE_B32 << 25) | (vdst << 17) | ((GCN_SRC_ZERO + lane) << 9) | ssrc);
 }
 
 static uint32_t
@@ -4232,7 +4268,9 @@ allocate_registers(GCN_CTX *c)
         c->PsSnapLinearBase = next_v;
         next_v += 6u;
     }
-    c->SwitchVgprCursor = next_v;
+    c->FlowVgprCursor = next_v;
+    next_v += c->FlowVgprs;
+    c->FlowVgprEnd = c->Layout == GCN_LAYOUT_FIXED ? 256u : next_v;
 
     if (next_v > 256u)
     {
@@ -6647,18 +6685,125 @@ emit_ps_eval(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t num_
  * Control-Flow Helpers (Exact GCN SGPR EXEC Mask Stack)
  * ============================================================================ */
 
+/* One VGPR behind all others, for a switch selector or for masks. */
 static uint32_t
-alloc_cf_sgpr_pair(GCN_CTX *c)
+alloc_flow_vgpr(GCN_CTX *c)
 {
-    uint32_t s = c->SgprCfCursor;
-    if (s + 2u > SGPR_MAX_USER)
+    if (c->FlowVgprCursor >= c->FlowVgprEnd)
     {
-        ctx_fail(c, "Control-flow SGPR stack overflow (exceeded s%u)", SGPR_MAX_USER);
-        return SGPR_CF_BASE;
+        if (!c->Failed)
+        {
+            c->OverBudget = c->Layout == GCN_LAYOUT_FIXED;
+            c->OverFlowBudget = 1;
+        }
+        ctx_fail(c, "VGPR budget exceeded by nested control flow");
+        return 0u;
+    }
+    return c->FlowVgprCursor++;
+}
+
+static uint32_t
+alloc_cf_mask(GCN_CTX *c)
+{
+    const uint32_t end = c->PersistentCb4Sgpr ? SGPR_PERSISTENT_CB4 : SGPR_MAX_USER;
+    uint32_t s = c->SgprCfCursor;
+
+    if (s + 2u > end)
+    {
+        const uint32_t mask = c->LaneMaskCursor;
+
+        if (c->Layout == GCN_LAYOUT_FIXED || mask >= CF_LANE_VGPRS * CF_LANE_MASKS_PER_VGPR)
+        {
+            note_over_budget(c);
+            ctx_fail(c, "Control-flow SGPR stack overflow (exceeded s%u)", end);
+            return SGPR_CF_BASE;
+        }
+        if (mask % CF_LANE_MASKS_PER_VGPR == 0u)
+            c->LaneVgprs[mask / CF_LANE_MASKS_PER_VGPR] = alloc_flow_vgpr(c);
+        c->LaneMaskCursor++;
+        return CF_LANE_MASK + mask;
     }
     c->SgprCfCursor += 2u;
     touch_sgpr_range(c, s, 2u);
     return s;
+}
+
+/* An SGPR pair with the value of a mask: tmp for a mask in VGPR lanes. */
+static uint32_t
+load_cf_mask(GCN_CTX *c, uint32_t mask, uint32_t tmp)
+{
+    if (mask >= CF_LANE_MASK)
+    {
+        const uint32_t vgpr = c->LaneVgprs[(mask - CF_LANE_MASK) / CF_LANE_MASKS_PER_VGPR];
+        const uint32_t lane = (mask - CF_LANE_MASK) % CF_LANE_MASKS_PER_VGPR * 2u;
+
+        emit_readlane(c, tmp, vgpr, lane);
+        emit_readlane(c, tmp + 1u, vgpr, lane + 1u);
+        return tmp;
+    }
+    return mask;
+}
+
+static void
+store_cf_mask(GCN_CTX *c, uint32_t mask, uint32_t tmp)
+{
+    if (mask >= CF_LANE_MASK)
+    {
+        const uint32_t vgpr = c->LaneVgprs[(mask - CF_LANE_MASK) / CF_LANE_MASKS_PER_VGPR];
+        const uint32_t lane = (mask - CF_LANE_MASK) % CF_LANE_MASKS_PER_VGPR * 2u;
+
+        emit_writelane(c, vgpr, tmp, lane);
+        emit_writelane(c, vgpr, tmp + 1u, lane + 1u);
+    }
+}
+
+/* Scalar 64-bit operations whose operands may be control-flow masks. They use
+ * the scalar scratch registers for masks in VGPR lanes. */
+static void
+emit_cf_sop1(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t src)
+{
+    const uint32_t ssrc = load_cf_mask(c, src, SGPR_SCRATCH0 + 2u);
+
+    emit_sop1(c, op, dst >= CF_LANE_MASK ? SGPR_SCRATCH0 : dst, ssrc);
+    store_cf_mask(c, dst, SGPR_SCRATCH0);
+}
+
+static void
+emit_cf_sop2(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t src0, uint32_t src1)
+{
+    const uint32_t ssrc0 = load_cf_mask(c, src0, SGPR_SCRATCH0);
+    const uint32_t ssrc1 = load_cf_mask(c, src1, SGPR_SCRATCH0 + 2u);
+
+    emit_sop2(c, op, dst >= CF_LANE_MASK ? SGPR_SCRATCH0 : dst, ssrc0, ssrc1);
+    store_cf_mask(c, dst, SGPR_SCRATCH0);
+}
+
+static CF_FRAME *
+push_cf_frame(GCN_CTX *c, CF_KIND kind)
+{
+    CF_FRAME *f;
+
+    if (c->CfDepth >= MAX_CF_DEPTH)
+    {
+        ctx_fail(c, "Control flow nesting exceeded max depth %u", MAX_CF_DEPTH);
+        return NULL;
+    }
+    f = &c->CfStack[c->CfDepth++];
+    memset(f, 0, sizeof(*f));
+    f->Kind = kind;
+    f->SgprAllocEnd = c->SgprCfCursor;
+    f->LaneAllocEnd = c->LaneMaskCursor;
+    f->VgprAllocEnd = c->FlowVgprCursor;
+    return f;
+}
+
+/* The frame is already off the stack; its masks are no longer needed. */
+static void
+release_cf_frame(GCN_CTX *c, const CF_FRAME *f)
+{
+    c->SgprCfCursor = f->SgprAllocEnd;
+    c->LaneMaskCursor = f->LaneAllocEnd;
+    c->FlowVgprCursor = f->VgprAllocEnd;
 }
 
 static void
@@ -6674,16 +6819,16 @@ emit_mask_live_and_loops(GCN_CTX *c)
         const CF_FRAME *f = &c->CfStack[k];
         if (f->Kind == CF_LOOP)
         {
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
             if (f->HasContMask)
-                emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
+                emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
         }
         else if (f->Kind == CF_SWITCH)
         {
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
         }
         else if (f->Kind == CF_CALL)
-            emit_sop2(c, SOP2_AND_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_AND_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux1);
     }
 }
 
@@ -8532,9 +8677,9 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
             label = &c->Labels[i];
             break;
         }
-    if (!label || entry_depth >= MAX_CF_DEPTH)
+    if (!label)
     {
-        ctx_fail(c, "Unresolved DXBC subroutine label %u or call nesting too deep", id);
+        ctx_fail(c, "Unresolved DXBC subroutine label %u", id);
         return -1;
     }
     for (i = 0u; i < entry_depth; ++i)
@@ -8544,13 +8689,12 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
             return -1;
         }
 
-    frame = &c->CfStack[c->CfDepth++];
-    memset(frame, 0, sizeof(*frame));
-    frame->Kind = CF_CALL;
+    frame = push_cf_frame(c, CF_CALL);
+    if (!frame)
+        return -1;
     frame->CallLabel = id;
-    frame->SgprAllocEnd = c->SgprCfCursor;
-    frame->SgprSaved = alloc_cf_sgpr_pair(c);
-    frame->SgprAux1 = alloc_cf_sgpr_pair(c);
+    frame->SgprSaved = alloc_cf_mask(c);
+    frame->SgprAux1 = alloc_cf_mask(c);
     if (c->Failed)
         return -1;
     if (condition)
@@ -8558,18 +8702,18 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
         load_operand_ch(c, condition, 0u, c->ScratchSrc[0]);
         emit_vop3(c, cond_nz ? VOP3_CMP_NE_U32 : VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
                   GCN_SRC_ZERO, GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-        emit_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
+        emit_cf_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
     }
     else if (selector_vgpr != UINT32_MAX)
     {
         emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
                   GCN_SRC_ZERO + selector_value, GCN_VSRC(selector_vgpr),
                   0u, 0u, 0u, 0u);
-        emit_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
+        emit_cf_sop1(c, SOP1_AND_SAVEEXEC_B64, frame->SgprSaved, GCN_SRC_VCC_LO);
     }
     else
-        emit_sop1(c, SOP1_MOV_B64, frame->SgprSaved, GCN_SRC_EXEC_LO);
-    emit_sop1(c, SOP1_MOV_B64, frame->SgprAux1, GCN_SRC_EXEC_LO);
+        emit_cf_sop1(c, SOP1_MOV_B64, frame->SgprSaved, GCN_SRC_EXEC_LO);
+    emit_cf_sop1(c, SOP1_MOV_B64, frame->SgprAux1, GCN_SRC_EXEC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
 
     if (translate_range(c, stream, label->Begin, label->End, 1) != 0)
@@ -8581,9 +8725,9 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
     }
     --c->CfDepth;
     patch_branch(c, skip, c->CodeLen);
-    emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, frame->SgprSaved);
+    emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, frame->SgprSaved);
     emit_mask_live_and_loops(c);
-    c->SgprCfCursor = frame->SgprAllocEnd;
+    release_cf_frame(c, frame);
     return c->Failed ? -1 : 0;
 }
 
@@ -8687,9 +8831,9 @@ emit_interface_call(GCN_CTX *c, const uint32_t *stream,
     /* Function bodies use the scratch registers, and EXEC saves cannot keep the
      * index, so it lives in its own VGPR. Compare operands must be inline
      * constants, which end at 64. */
-    if (iface->ArraySize > 64u || c->SwitchVgprCursor >= 256u)
+    if (iface->ArraySize > 64u)
         goto invalid;
-    selector = c->SwitchVgprCursor++;
+    selector = alloc_flow_vgpr(c);
     resolve_rel_index_vgpr(c, &operand.Idx[1], selector);
     for (i = 0u; i < iface->ArraySize; ++i)
     {
@@ -8700,7 +8844,7 @@ emit_interface_call(GCN_CTX *c, const uint32_t *stream,
                              selector, i) != 0)
             return -1;
     }
-    c->SwitchVgprCursor = selector;
+    c->FlowVgprCursor = selector;
     return 0;
 
 unbound:
@@ -9489,23 +9633,17 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         {
             CF_FRAME *f;
             uint32_t cmp_op = cond_nz ? VOP3_CMP_NE_U32 : VOP3_CMP_EQ_U32;
-            if (c->CfDepth >= MAX_CF_DEPTH)
-            {
-                ctx_fail(c, "Control flow nesting exceeded max depth %u", MAX_CF_DEPTH);
+            f = push_cf_frame(c, CF_IF);
+            if (!f)
                 return -1;
-            }
-            f = &c->CfStack[c->CfDepth++];
-            memset(f, 0, sizeof(*f));
-            f->Kind = CF_IF;
-            f->SgprAllocEnd = c->SgprCfCursor;
-            f->SgprSaved = alloc_cf_sgpr_pair(c);
-            f->SgprAux1  = alloc_cf_sgpr_pair(c); /* then_mask */
+            f->SgprSaved = alloc_cf_mask(c);
+            f->SgprAux1  = alloc_cf_mask(c); /* then_mask */
 
             load_operand_ch(c, &ops[0], 0u, c->ScratchSrc[0]);
             emit_vop3(c, cmp_op, GCN_SRC_VCC_LO, GCN_SRC_ZERO,
                       GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-            emit_sop1(c, SOP1_AND_SAVEEXEC_B64, f->SgprSaved, GCN_SRC_VCC_LO);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_EXEC_LO);
+            emit_cf_sop1(c, SOP1_AND_SAVEEXEC_B64, f->SgprSaved, GCN_SRC_VCC_LO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_EXEC_LO);
             f->PatchBranch1 = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
             break;
         }
@@ -9522,7 +9660,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             f->HasElse = 1;
             patch_branch(c, f->PatchBranch1, c->CodeLen);
             /* Else lanes = saved_exec & ~then_mask & live/not_ret/loop masks */
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
             emit_mask_live_and_loops(c);
             f->PatchBranch2 = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
             break;
@@ -9538,9 +9676,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             }
             f = &c->CfStack[--c->CfDepth];
             patch_branch(c, f->HasElse ? f->PatchBranch2 : f->PatchBranch1, c->CodeLen);
-            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
+            emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
             emit_mask_live_and_loops(c);
-            c->SgprCfCursor = f->SgprAllocEnd;
+            release_cf_frame(c, f);
             break;
         }
 
@@ -9548,27 +9686,21 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         case SM4_OP_LOOP:
         {
             CF_FRAME *f;
-            if (c->CfDepth >= MAX_CF_DEPTH)
-            {
-                ctx_fail(c, "Control flow nesting exceeded max depth %u", MAX_CF_DEPTH);
+            f = push_cf_frame(c, CF_LOOP);
+            if (!f)
                 return -1;
-            }
-            f = &c->CfStack[c->CfDepth++];
-            memset(f, 0, sizeof(*f));
-            f->Kind = CF_LOOP;
-            f->SgprAllocEnd = c->SgprCfCursor;
-            f->SgprSaved = alloc_cf_sgpr_pair(c);
-            f->SgprAux1  = alloc_cf_sgpr_pair(c); /* broken_mask */
+            f->SgprSaved = alloc_cf_mask(c);
+            f->SgprAux1  = alloc_cf_mask(c); /* broken_mask */
             if (c->UsesLoopContinue)
             {
-                f->SgprAux2 = alloc_cf_sgpr_pair(c); /* cont_mask */
+                f->SgprAux2 = alloc_cf_mask(c); /* cont_mask */
                 f->HasContMask = 1;
             }
 
-            emit_sop1(c, SOP1_MOV_B64, f->SgprSaved, GCN_SRC_EXEC_LO);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_ZERO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprSaved, GCN_SRC_EXEC_LO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_ZERO);
             if (f->HasContMask)
-                emit_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
+                emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
             f->PatchBranch1 = c->CodeLen; /* loop top */
             break;
         }
@@ -9581,9 +9713,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 ctx_fail(c, "BREAK outside LOOP or SWITCH");
                 return -1;
             }
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux1, f->SgprAux1, GCN_SRC_EXEC_LO);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux1, f->SgprAux1, GCN_SRC_EXEC_LO);
             if (f->Kind == CF_SWITCH)
-                emit_sop2(c, SOP2_ANDN2_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_EXEC_LO);
+                emit_cf_sop2(c, SOP2_ANDN2_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_EXEC_LO);
             emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, GCN_SRC_ZERO);
             break;
         }
@@ -9600,9 +9732,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             load_operand_ch(c, &ops[0], 0u, c->ScratchSrc[0]);
             emit_vop3(c, cmp_op, GCN_SRC_VCC_LO, GCN_SRC_ZERO,
                       GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux1, f->SgprAux1, GCN_SRC_VCC_LO);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux1, f->SgprAux1, GCN_SRC_VCC_LO);
             if (f->Kind == CF_SWITCH)
-                emit_sop2(c, SOP2_ANDN2_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_VCC_LO);
+                emit_cf_sop2(c, SOP2_ANDN2_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_VCC_LO);
             emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, GCN_SRC_VCC_LO);
             break;
         }
@@ -9615,7 +9747,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 ctx_fail(c, "CONTINUE outside LOOP");
                 return -1;
             }
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_EXEC_LO);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_EXEC_LO);
             emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, GCN_SRC_ZERO);
             break;
         }
@@ -9632,7 +9764,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             load_operand_ch(c, &ops[0], 0u, c->ScratchSrc[0]);
             emit_vop3(c, cmp_op, GCN_SRC_VCC_LO, GCN_SRC_ZERO,
                       GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_VCC_LO);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_VCC_LO);
             emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, GCN_SRC_VCC_LO);
             break;
         }
@@ -9648,16 +9780,16 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             }
             f = &c->CfStack[--c->CfDepth];
             /* Next iteration lanes: saved & ~broken & live & not_ret & enclosing loops */
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
             emit_mask_live_and_loops(c);
             if (f->HasContMask)
-                emit_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
+                emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
             back_pos = emit_sopp(c, SOPP_CBRANCH_EXECNZ, 0);
             patch_branch(c, back_pos, f->PatchBranch1);
             /* Restore outer EXEC after exiting loop */
-            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
+            emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
             emit_mask_live_and_loops(c);
-            c->SgprCfCursor = f->SgprAllocEnd;
+            release_cf_frame(c, f);
             break;
         }
 
@@ -9665,31 +9797,20 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         case SM4_OP_SWITCH:
         {
             CF_FRAME *f;
-            if (c->CfDepth >= MAX_CF_DEPTH)
-            {
-                ctx_fail(c, "Control flow nesting exceeded max depth %u", MAX_CF_DEPTH);
+            f = push_cf_frame(c, CF_SWITCH);
+            if (!f)
                 return -1;
-            }
-            if (c->SwitchVgprCursor >= 256u)
-            {
-                ctx_fail(c, "VGPR budget exceeded by nested SWITCH selector");
-                return -1;
-            }
-            f = &c->CfStack[c->CfDepth++];
-            memset(f, 0, sizeof(*f));
-            f->Kind = CF_SWITCH;
-            f->SgprAllocEnd = c->SgprCfCursor;
-            f->SgprSaved = alloc_cf_sgpr_pair(c);
-            f->SgprAux1  = alloc_cf_sgpr_pair(c); /* broken_mask */
-            f->SgprAux2  = alloc_cf_sgpr_pair(c); /* matched_mask */
-            f->SgprAux3  = alloc_cf_sgpr_pair(c); /* in_case_mask */
-            f->SwitchCondVgpr = c->SwitchVgprCursor++;
+            f->SgprSaved = alloc_cf_mask(c);
+            f->SgprAux1  = alloc_cf_mask(c); /* broken_mask */
+            f->SgprAux2  = alloc_cf_mask(c); /* matched_mask */
+            f->SgprAux3  = alloc_cf_mask(c); /* in_case_mask */
+            f->SwitchCondVgpr = alloc_flow_vgpr(c);
 
             load_operand_ch(c, &ops[0], 0u, f->SwitchCondVgpr);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprSaved, GCN_SRC_EXEC_LO);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_ZERO);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
-            emit_sop1(c, SOP1_MOV_B64, f->SgprAux3, GCN_SRC_ZERO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprSaved, GCN_SRC_EXEC_LO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux1, GCN_SRC_ZERO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
+            emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux3, GCN_SRC_ZERO);
             emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, GCN_SRC_ZERO);
             break;
         }
@@ -9704,15 +9825,15 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             }
             f = &c->CfStack[c->CfDepth - 1u];
             /* Evaluate case equality on unmatched, non-broken lanes */
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
             emit_mask_live_and_loops(c);
             load_operand_ch(c, &ops[0], 0u, c->ScratchSrc[0]);
             emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
                       GCN_VSRC(f->SwitchCondVgpr), GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_VCC_LO);
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_VCC_LO);
-            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprAux3);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux2, f->SgprAux2, GCN_SRC_VCC_LO);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_VCC_LO);
+            emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprAux3);
             emit_mask_live_and_loops(c);
             break;
         }
@@ -9726,13 +9847,13 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 return -1;
             }
             f = &c->CfStack[c->CfDepth - 1u];
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
-            emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, f->SgprSaved, f->SgprAux1);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, f->SgprAux2);
             /* Default must exclude labels on both sides of its own block. */
             if (exclude_later_switch_cases(c, stream, inst_end, total_dwords, f->SwitchCondVgpr) != 0)
                 return -1;
-            emit_sop2(c, SOP2_OR_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_EXEC_LO);
-            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprAux3);
+            emit_cf_sop2(c, SOP2_OR_B64, f->SgprAux3, f->SgprAux3, GCN_SRC_EXEC_LO);
+            emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprAux3);
             emit_mask_live_and_loops(c);
             break;
         }
@@ -9746,10 +9867,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
                 return -1;
             }
             f = &c->CfStack[--c->CfDepth];
-            emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
+            emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
             emit_mask_live_and_loops(c);
-            c->SgprCfCursor = f->SgprAllocEnd;
-            c->SwitchVgprCursor = f->SwitchCondVgpr;
+            release_cf_frame(c, f);
             break;
         }
 
@@ -9760,7 +9880,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             if (frame || c->UsesEarlyRet)
             {
                 uint32_t mask = frame ? frame->SgprAux1 : c->SgprNotRetMask;
-                emit_sop2(c, SOP2_ANDN2_B64, mask, mask, GCN_SRC_EXEC_LO);
+                emit_cf_sop2(c, SOP2_ANDN2_B64, mask, mask, GCN_SRC_EXEC_LO);
                 emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, GCN_SRC_ZERO);
             }
             break;
@@ -9779,7 +9899,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             load_operand_ch(c, &ops[0], 0u, c->ScratchSrc[0]);
             emit_vop3(c, cmp_op, GCN_SRC_VCC_LO, GCN_SRC_ZERO,
                       GCN_VSRC(c->ScratchSrc[0]), 0u, 0u, 0u, 0u);
-            emit_sop2(c, SOP2_ANDN2_B64, mask, mask, GCN_SRC_VCC_LO);
+            emit_cf_sop2(c, SOP2_ANDN2_B64, mask, mask, GCN_SRC_VCC_LO);
             emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, GCN_SRC_EXEC_LO, GCN_SRC_VCC_LO);
             break;
         }
@@ -10021,6 +10141,7 @@ compile_dxbc_attempt(
     memset(pOut->ParamRegMap, 0xFF, sizeof(pOut->ParamRegMap));
     memset(&ctx, 0, sizeof(ctx));
     ctx.Layout = Attempt->Layout;
+    ctx.FlowVgprs = Attempt->FlowVgprs;
     ctx.FunctionTableIds = FunctionTableIds;
     ctx.FunctionTableIdCount = FunctionTableIdCount;
     ctx.CachedCbSlot = UINT32_MAX;
@@ -10415,7 +10536,7 @@ compile_dxbc(
     uint32_t FunctionTableIdCount,
     PS4_GCN_PROGRAM *pOut)
 {
-    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0u, 0};
     int result;
 
     do
@@ -10993,6 +11114,7 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
     }
     c.Stage = PS4_GCN_STAGE_GS;
     c.Layout = Attempt->Layout;
+    c.FlowVgprs = Attempt->FlowVgprs;
     c.GsMaxVertices = info.GsMaxVertices;
     c.GsStreams = info.GsStreamMask;
     c.GsExportStream = ExportStream;
@@ -11242,7 +11364,7 @@ static int
 compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
            PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
-    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0u, 0};
     int result;
 
     do
@@ -11451,6 +11573,7 @@ compile_hs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
     }
     c.Stage = PS4_GCN_STAGE_HS;
     c.Layout = Attempt->Layout;
+    c.FlowVgprs = Attempt->FlowVgprs;
     c.TessLayout = Layout;
 
     /* Declarations in front of the first phase belong to all of them. */
@@ -11542,7 +11665,7 @@ int
 Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LAYOUT *Layout,
                     PS4_GCN_PROGRAM *Hs)
 {
-    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0u, 0};
     int result;
 
     do
