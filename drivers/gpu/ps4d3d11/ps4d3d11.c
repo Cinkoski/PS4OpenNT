@@ -2028,7 +2028,25 @@ typedef struct _PS4_TESS_PIPELINE
     ULONG Config; /* Ps4WddmTessConfig */
 } PS4_TESS_PIPELINE;
 
-/* The draw has a shape that P43D v18, v19 or v20 can carry. An incomplete last patch does not
+/* Leaves out the vertex buffers 4..31, unless the vertex shader reads one. */
+static BOOL
+Ps4KeepLowStreams(
+    const PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS])
+{
+    const UINT Count = Dev->Vs->HasVertexInputs && Layout != NULL ? Layout->NumElements : 0;
+    UINT i;
+
+    for (i = 0; i < Count; ++i)
+        if (Layout->Elements[i].InputSlot >= PS4_3D_MAX_VBS &&
+            Streams[Layout->Elements[i].InputSlot].Resource != NULL)
+            return FALSE;
+    ZeroMemory(&Streams[PS4_3D_MAX_VBS], PS4_3D_EXTENDED_VBS * sizeof(Streams[0]));
+    return TRUE;
+}
+
+/* The draw has a shape that the P43D tessellation records can carry. An incomplete last patch does not
  * draw; *VertexCount is zero when no patch is left. An indirect draw has no count here,
  * and the hardware drops its incomplete patch. */
 static HRESULT
@@ -10261,7 +10279,7 @@ Ps4EmitDraw(
     if (Tess)
     {
         RasterTopology = Ps4TessTopology(Dev->Hs);
-        Hr = Mrt || PsUavMask ? E_NOTIMPL : Ps4EnsureTessRing(Dev);
+        Hr = PsUavMask ? E_NOTIMPL : Ps4EnsureTessRing(Dev);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -10289,6 +10307,12 @@ Ps4EmitDraw(
                 return;
             }
         }
+    }
+    /* Behind a geometry shader and several targets, the patches take this place. */
+    if (Tess && PointGs && Mrt && (ViewportArray || !Ps4KeepLowStreams(Dev, Layout, Streams)))
+    {
+        Ps4SetError(Dev, E_NOTIMPL);
+        return;
     }
     if (PointGs && !NoAttachments &&
         (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
@@ -10585,7 +10609,8 @@ Ps4EmitDraw(
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (Tess)
         Cmd->Version = (GsSo ? PS4_WDDM_3D_CMD_VERSION_TESS_SO :
-                        PointGs ? PS4_WDDM_3D_CMD_VERSION_TESS_GS : PS4_WDDM_3D_CMD_VERSION_TESS) |
+                        PointGs ? (Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS_GS) :
+                        Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS) |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (GsSo)
     {

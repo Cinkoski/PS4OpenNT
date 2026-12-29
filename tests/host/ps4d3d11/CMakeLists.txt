@@ -186,7 +186,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4InitCmdHeader Ps4DestroyShaderVariant Ps4VariantUsesDescriptors Ps4UsesExtSrvSlots
               Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
               Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
-              Ps4ResolveVsVariant Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
+              Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateTessShader Ps4CreateGeometryShaderCommon
