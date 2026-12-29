@@ -15332,6 +15332,10 @@ Ps4CreateDevice(
             Info.Header.Status == 0)
         {
             const ULONG MsaaCaps = PS4GPU_INFO_MSAA_RGBA8 | PS4GPU_INFO_MSAA_RGBA8_COPY | PS4GPU_INFO_MSAA_RGBA8_LOAD;
+            WCHAR Enable[2];
+            const BOOL ExperimentalMsaa = GetEnvironmentVariableW(L"PS4_D3D11_MSAA",
+                Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
+
             Caps = Info.Caps;
             Dev->HasUvdDecode = !IsD3D10 && (Info.Caps & PS4GPU_CAP_UVD_H264) != 0;
             Dev->HasHardwarePipelineStats = (Info.Caps & PS4GPU_CAP_GFX3D_PIPELINE_STATS) != 0;
@@ -15358,11 +15362,9 @@ Ps4CreateDevice(
             Dev->HasPrivateDrawAuto = Dev->HasPrivateSo &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DRAW_AUTO) != 0;
             Dev->ExperimentalTimestampHz = Info.ExperimentalTimestampHz;
-            if (!IsD3D10 && (Info.Header.Reserved & MsaaCaps) == MsaaCaps)
+            /* No console run has covered samples on a Direct3D 10 device, so it has to opt in. */
+            if ((!IsD3D10 || ExperimentalMsaa) && (Info.Header.Reserved & MsaaCaps) == MsaaCaps)
             {
-                WCHAR Enable[2];
-                const BOOL ExperimentalMsaa = GetEnvironmentVariableW(L"PS4_D3D11_MSAA",
-                    Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
                 Dev->HasMsaaRgba8 = TRUE;
                 Dev->HasMsaaBgra8 = (Info.Header.Reserved & PS4GPU_INFO_MSAA_BGRA8) != 0;
                 Dev->HasExperimentalMsaaSrgb = ExperimentalMsaa &&
