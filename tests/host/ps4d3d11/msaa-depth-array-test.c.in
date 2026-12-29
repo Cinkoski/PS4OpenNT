@@ -140,7 +140,7 @@ static void CheckLayout(ULONG Format, ULONG Samples)
 {
     const UINT Layers = 3;
     const ULONG Bpp = Format == PS4_3D_FMT_D16_UNORM ? 2 : 4;
-    const BOOLEAN HasStencil = Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    const BOOLEAN HasStencil = Ps4WddmDsvHasStencil(Format) != 0;
     PS4_WDDM_3D_CMD Cmd = {0};
     PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
     ULONGLONG SrcSpan, DstSpan;
@@ -204,6 +204,7 @@ int main(void)
         CheckSplitViews(Samples);
         CheckLayout(PS4_3D_FMT_D16_UNORM, Samples);
         CheckLayout(PS4_3D_FMT_D32_FLOAT, Samples);
+        CheckLayout(PS4_3D_FMT_D24_UNORM_S8_UINT, Samples);
         CheckLayout(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Samples);
     }
     return 0;

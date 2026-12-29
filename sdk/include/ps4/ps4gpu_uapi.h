@@ -50,6 +50,8 @@
 /* The KMD accepts every Ps4WddmIsMsaaExtendedFormat with 4 samples, and all but the 128-bit
  * ones with 8. */
 #define PS4GPU_UMD_FEATURE_MSAA_FORMATS            (1UL << 8)
+/* The KMD accepts D24_UNORM_S8_UINT depth with samples. */
+#define PS4GPU_UMD_FEATURE_MSAA_D24S8              (1UL << 9)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

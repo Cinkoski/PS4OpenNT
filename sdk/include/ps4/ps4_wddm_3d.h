@@ -2604,11 +2604,11 @@ Ps4WddmLayoutTakesMsaa(const PS4_WDDM_3D_CMD *Cmd)
     }
 }
 
+/* D24S8 has the storage of D32S8, as it does without samples. */
 static __inline BOOLEAN
 Ps4WddmIsMsaaDepthFormat(ULONG Format)
 {
-    return Format == PS4_3D_FMT_D16_UNORM || Format == PS4_3D_FMT_D32_FLOAT ||
-           Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    return Format == PS4_3D_FMT_D16_UNORM || Format == PS4_3D_FMT_D32_FLOAT || Ps4WddmDsvHasStencil(Format);
 }
 
 static __inline BOOLEAN
@@ -2621,7 +2621,7 @@ Ps4Gfx7DsvMsaaLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT *Lay
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
         !Ps4WddmIsMsaaDepthFormat(Cmd->DsvFormat) ||
         !Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd->DsvWidth, Cmd->DsvHeight, Cmd->RtvSampleCount, Bpp,
-                                      Cmd->DsvFormat == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Out) ||
+                                      Ps4WddmDsvHasStencil(Cmd->DsvFormat) != 0, &Out) ||
         Cmd->DsvPitchBytes != Out.Z.Pitch * Bpp)
         return FALSE;
     *Layout = Out;
@@ -2637,7 +2637,7 @@ Ps4Gfx7DsvMsaaCopyLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT 
         Cmd->SrcWidth != Cmd->DstWidth || Cmd->SrcHeight != Cmd->DstHeight ||
         Cmd->SrcPitchBytes != Cmd->DstPitchBytes ||
         !Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd->SrcWidth, Cmd->SrcHeight, Cmd->CopyBpp, Bpp,
-                                      Cmd->CopyFormat == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Out) ||
+                                      Ps4WddmDsvHasStencil(Cmd->CopyFormat) != 0, &Out) ||
         Cmd->SrcPitchBytes != Out.Z.Pitch * Bpp)
         return FALSE;
     *Layout = Out;
