@@ -2314,6 +2314,70 @@ static void AutoPatches(Test &T, UINT Skipped)
 static void DrawAuto(Test &T) { AutoPatches(T, 0); }
 static void DrawAutoOffset(Test &T) { AutoPatches(T, 3); }
 
+/* --------------------------------------------------------- many registers -- */
+
+/* COUNT values in one stage and 8 in the others: VS, both functions of the HS, DS. */
+static void Scratch(Test &T)
+{
+    static const char Types[] =
+        "struct VO { uint v : V; uint id : ID; };\n"
+        "struct PC { float e[4] : SV_TessFactor; float i[2] : SV_InsideTessFactor; uint v : SUM; uint n : NUMBER; };\n";
+    static const char Vs[] =
+        "VO main(uint id : ID) { VO o; o.id = id; o.v = Many(id + 1); return o; }\n";
+    static const char Hs[] =
+        "PC Constants(InputPatch<VO, 4> v) {\n"
+        "  PC c; c.e[0] = c.e[1] = c.e[2] = c.e[3] = c.i[0] = c.i[1] = 2; c.n = v[0].id / 4;\n"
+        "  c.v = Many(v[0].v ^ v[3].v); return c; }\n"
+        "[domain(\"quad\")] [partitioning(\"integer\")] [outputtopology(\"triangle_cw\")]\n"
+        "[outputcontrolpoints(4)] [patchconstantfunc(\"Constants\")]\n"
+        "VO main(InputPatch<VO, 4> v, uint i : SV_OutputControlPointID) {\n"
+        "  VO o = v[i]; o.v = Many(v[i].v + i); return o; }\n";
+    static const char Ds[] =
+        "[domain(\"quad\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, 4> v) {\n"
+        "  GO o; o.p = Corner((c.n % 8 + d.x) * 4, (c.n / 8 + d.y) * 4);\n"
+        "  uint r = Many(c.v ^ v[1].v ^ v[2].v); o.c = Color(r & 255, r >> 8 & 255, r >> 16 & 255, r >> 24);\n"
+        "  return o; }\n";
+    static const D3D11_INPUT_ELEMENT_DESC Element = VertexElements[0];
+    const UINT Patches = 16; /* two rows of a target for each draw */
+    char *Text[3];
+
+    T.Targets(32, 32);
+    T.Ps(PsColor);
+    T.Topology(PatchList(4));
+    Pixels Expected = T.Image();
+    for (UINT Stage = 0; Stage < 4 && !T.Bad(); ++Stage)
+    {
+        const char *const Tails[] = {Vs, Hs, Ds};
+        UINT Counts[3];
+
+        for (UINT i = 0; i < 3; ++i)
+        {
+            Text[i] = (char *)T.Memory(sizeof(Types) + sizeof(Hs));
+            sprintf(Text[i], "%s%s", Types, Tails[i]);
+            Counts[i] = Stage == i || Stage == 3 ? 800 : 8;
+            Text[i] = ManySource(T, Counts[i], Text[i]);
+        }
+        ID3DBlob *Code = T.Compile("vs_5_0", Text[0]);
+        T.Vs(Code);
+        T.Hs(Text[1]);
+        T.Ds(Text[2]);
+        if (Stage == 0)
+            Vertices(T, Code, 4 * Patches * 4, 4, Two, &Element, 1);
+        T.Draw(4 * Patches, Stage * 4 * Patches);
+        for (UINT n = Stage * Patches; n < (Stage + 1) * Patches; ++n)
+        {
+            UINT v[4], r;
+
+            for (UINT i = 0; i < 4; ++i)
+                v[i] = Many(n * 4 + i + 1, Counts[0]);
+            r = Many(v[0] ^ v[3], Counts[1]) ^ Many(v[1] + 1, Counts[1]) ^ Many(v[2] + 2, Counts[1]);
+            Expected.Rect(n % 8 * 4, n / 8 * 4, 4, 4, Many(r, Counts[2]));
+        }
+    }
+    T.Expect(Expected);
+}
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -2403,5 +2467,6 @@ const Case TessellationCases[] =
     {"tess_so_gs_statistics", TESS_SO | GATE_SO_STATS, SoGsStatistics, "same with a geometry shader, all fit"},
     {"tess_so_gs_statistics_overflow", TESS_SO | GATE_SO_STATS, SoGsOverflow, "same with a geometry shader, not all fit"},
     {"tess_gs_alternating", TESS_SO, GsAlternating, "patches and triangles, with and without GS and stream output, take turns"},
+    {"tess_scratch", TESS | GATE_SCRATCH, Scratch, "200 registers in VS, HS or DS, then in all of them"},
 };
 const UINT TessellationCaseCount = ARRAYSIZE(TessellationCases);

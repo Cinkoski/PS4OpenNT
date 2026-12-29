@@ -44,7 +44,8 @@ enum
     GATE_MSAA = 1 << 14,        /* color targets with 4 and 8 samples */
     GATE_MSAA_DEPTH = 1 << 15,
     GATE_STATISTICS = 1 << 16,  /* pipeline statistics that the GPU counts */
-    GATE_COUNT = 17,
+    GATE_SCRATCH = 1 << 17,     /* shaders that need more registers than the GPU has */
+    GATE_COUNT = 18,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */
@@ -64,13 +65,17 @@ struct Case
 };
 
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
-                  FeatureLevelCases[];
+                  FeatureLevelCases[], LimitCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
-                  FeatureLevelCaseCount;
+                  FeatureLevelCaseCount, LimitCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
 char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
+
+/* limits.cpp */
+UINT Many(UINT Seed, UINT Count);
+char *ManySource(Test &T, UINT Count, const char *Tail);
 
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];

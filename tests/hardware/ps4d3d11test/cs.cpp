@@ -1120,6 +1120,32 @@ static void Instructions(Test &T)
     T.ExpectWords("instructions", Out, Expected, ARRAYSIZE(Expected));
 }
 
+/* 200 registers in small groups, and in one that must fit in the ring as a whole. */
+static void Scratch(Test &T)
+{
+    static const struct { const char *Size, *Count; UINT Threads, Groups; } Sizes[] =
+        {{"8, 8, 1", "64", 64, 64}, {"1024, 1, 1", "1024", 1024, 6}};
+
+    for (UINT s = 0; s < ARRAYSIZE(Sizes) && !T.Bad(); ++s)
+    {
+        const UINT Total = Sizes[s].Threads * Sizes[s].Groups;
+        const D3D_SHADER_MACRO Macros[] = {{"SIZE", Sizes[s].Size}, {"THREADS", Sizes[s].Count}, {NULL, NULL}};
+        ID3D11Buffer *Out = Output(T, 0, Total);
+        UINT *Expected = Filled(T, Total);
+
+        T.Cs(ManySource(T, 800,
+             "RWStructuredBuffer<uint> Out : register(u0);\n"
+             "groupshared uint Values[1024];\n"
+             "[numthreads(SIZE)] void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {\n"
+             "  Values[i] = Many(g.x * THREADS + i + 1); GroupMemoryBarrierWithGroupSync();\n"
+             "  Out[g.x * THREADS + i] = Values[THREADS - 1 - i]; }\n"), Macros);
+        T.Dispatch(Sizes[s].Groups);
+        for (UINT n = 0; n < Total; ++n)
+            Expected[n] = Many((n / Sizes[s].Threads + 1) * Sizes[s].Threads - n % Sizes[s].Threads, 800);
+        T.ExpectWords(Sizes[s].Size, Out, Expected, Total);
+    }
+}
+
 const Case ComputeCases[] =
 {
     {"cs_dispatch", CS, Dispatch, "thread and group numbers of several group sizes"},
@@ -1153,5 +1179,6 @@ const Case ComputeCases[] =
     {"cs_read_after_write", CS, ReadAfterWrite, "40 dispatches read what the last one wrote"},
     {"cs_then_draw", CS, DispatchThenDraw, "a draw takes vertices, indices, buffer and texture from a dispatch"},
     {"cs_after_draw", CS, DrawThenDispatch, "a dispatch reads a render target between two draws"},
+    {"cs_scratch", CS | GATE_SCRATCH, Scratch, "200 registers per thread, groups of 64 and 1024 threads"},
 };
 const UINT ComputeCaseCount = ARRAYSIZE(ComputeCases);
