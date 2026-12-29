@@ -686,9 +686,10 @@ run_ds(const PIPELINE *pipeline, FIXTURE *fixture, int primitive_id, GCN2_SEM_VM
     buffer_descriptor(descriptor, OFFCHIP_BASE, 0u, sizeof(fixture->Offchip));
     Gcn2SemSetSgprs(vm, 6u, descriptor, 4u);
     vm->Sgprs[10] = pipeline->Patches;
-    for (lane = 11u; lane < 16u; ++lane)
+    /* s16 is the stream-output slot of a hardware VS; the off-chip offset follows it. */
+    for (lane = 11u; lane < 17u; ++lane)
         vm->Sgprs[lane] = 0xdeadu;
-    vm->Sgprs[16] = OFFCHIP_GROUP_OFFSET;
+    vm->Sgprs[17] = OFFCHIP_GROUP_OFFSET;
     for (lane = 0u; lane < WAVE_LANES; ++lane)
     {
         float location[3];
@@ -1349,7 +1350,8 @@ draw_probe_patch(const PS4_TESS_PROBE_CASE *model, const PROBE_PIPELINE *pipelin
             return -1;
         Gcn2SemSetSgprs(&vm, 6u, descriptor, 4u);
         vm.Sgprs[10] = patches;
-        vm.Sgprs[16] = OFFCHIP_GROUP_OFFSET;
+        vm.Sgprs[16] = 0xdeadu; /* Stream-output slot of a hardware VS. */
+        vm.Sgprs[17] = OFFCHIP_GROUP_OFFSET;
         for (lane = 0u; lane < lanes; ++lane)
         {
             Gcn2SemSetLaneVgpr(&vm, 0u, lane, float_bits(points[first + lane][0]));
