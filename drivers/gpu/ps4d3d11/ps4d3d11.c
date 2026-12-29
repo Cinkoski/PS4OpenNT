@@ -2056,14 +2056,16 @@ Ps4PrepareTessDraw(const PS4_D3D11_DEVICE *Dev, UINT *VertexCount)
 
     if (Points == 0U || Points != Dev->Hs->AdvancedInfo.InputControlPoints)
         return E_INVALIDARG;
-    if (!Dev->HasTessellation || Dev->DrawAutoSource != NULL ||
-        (Dev->Gs != NULL && (!Dev->HasTessellationGs ||
+    if (!Dev->HasTessellation ||
+        (Dev->Gs != NULL && (!Dev->HasTessellationGs || Dev->DrawAutoSource != NULL ||
                              (Dev->Gs->SoEntries == NULL && !Dev->Gs->IsSupportedStage))))
     {
-        OutputDebugStringA("ps4d3d11: unsupported tessellation, GS behind it or DrawAuto\n");
+        OutputDebugStringA("ps4d3d11: unsupported tessellation or GS behind it\n");
         return E_NOTIMPL;
     }
-    *VertexCount -= *VertexCount % Points;
+    /* The hardware counts the vertices of DrawAuto and leaves out an incomplete patch. */
+    if (Dev->DrawAutoSource == NULL)
+        *VertexCount -= *VertexCount % Points;
     return S_OK;
 }
 
@@ -10605,7 +10607,7 @@ Ps4EmitDraw(
     Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
     Ps4InitCmdHeader(Cmd, PS4_3D_OP_DRAW);
     if (DrawAuto)
-        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO |
+        Cmd->Version = (Tess ? PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO : PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO) |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (Tess)
         Cmd->Version = (GsSo ? PS4_WDDM_3D_CMD_VERSION_TESS_SO :
