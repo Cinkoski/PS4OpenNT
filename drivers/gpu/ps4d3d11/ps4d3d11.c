@@ -11787,15 +11787,39 @@ Ps4DrawIndexedInstanced(
                 StartIndexLocation, BaseVertexLocation, StartInstanceLocation, NULL, 0);
 }
 
+/* Reads how much stream output has written and draws that many vertices. */
+static VOID
+Ps4DrawAutoCounted(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Buffer)
+{
+    const ULONG *Cursor;
+    ULONG Filled;
+    HRESULT Hr = Ps4FlushIfResourceQueued(Dev, Buffer);
+
+    if (SUCCEEDED(Hr))
+        Hr = Dev->SoWriteError;
+    if (SUCCEEDED(Hr))
+        Hr = Ps4LockAllocation(Dev, Buffer->hSoCursor, TRUE, FALSE, FALSE, FALSE, (VOID **)&Cursor);
+    if (FAILED(Hr))
+    {
+        Ps4SetError(Dev, Hr);
+        return;
+    }
+    Filled = min(*Cursor, Buffer->ByteSize);
+    Ps4UnlockAllocation(Dev, Buffer->hSoCursor);
+    if (Filled > Dev->VertexOffsets[0])
+        Ps4EmitDraw(Dev, FALSE, (Filled - Dev->VertexOffsets[0]) / Dev->VertexStrides[0], 1, 0, 0, 0, NULL, 0);
+}
+
 static VOID APIENTRY
 Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
 {
     PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
     PS4_D3D11_RESOURCE *Buffer;
+    BOOL Drawn = FALSE;
 
     if (!Dev)
         return;
-    if (!Dev->HasPrivateSo || !Dev->HasPrivateDrawAuto)
+    if (!Dev->HasPrivateSo)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11806,11 +11830,9 @@ Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
         return;
     }
     Buffer = Dev->VertexBuffers[0];
-    if (!Buffer)
+    if (!Buffer || !Dev->VertexStrides[0])
         return;
-    if (Dev->Gs || Dev->VertexStrides[0] == 0 || (Dev->VertexStrides[0] & 3U) ||
-        Dev->VertexStrides[0] > PS4_3D_DRAW_AUTO_MAX_STRIDE ||
-        (Dev->VertexOffsets[0] & 3U) || Buffer->IsMapped)
+    if (Buffer->IsMapped)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11818,9 +11840,16 @@ Ps4DrawAuto(D3D10DDI_HDEVICE hDevice)
     /* The filled size of a buffer that no stream output has written is zero. */
     if (!Buffer->hSoCursor || !Buffer->SoStrideBytes || Dev->VertexOffsets[0] >= Buffer->ByteSize)
         return;
-    Dev->DrawAutoSource = Buffer;
-    Ps4EmitDraw(Dev, FALSE, 1, 1, 0, 0, 0, NULL, 0);
-    Dev->DrawAutoSource = NULL;
+    /* The GPU counts the vertices if the DrawAuto record can carry the draw. */
+    if (Dev->HasPrivateDrawAuto && !Dev->Gs && !(Dev->VertexStrides[0] & 3U) &&
+        Dev->VertexStrides[0] <= PS4_3D_DRAW_AUTO_MAX_STRIDE && !(Dev->VertexOffsets[0] & 3U))
+    {
+        Dev->DrawAutoSource = Buffer;
+        Drawn = Ps4TryDrawRecord(Dev, FALSE, 1, 1, 0, 0, 0, NULL, 0);
+        Dev->DrawAutoSource = NULL;
+    }
+    if (!Drawn)
+        Ps4DrawAutoCounted(Dev, Buffer);
 }
 
 static VOID APIENTRY

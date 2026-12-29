@@ -43,7 +43,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
               Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
-              Ps4MsaaTypelessDsvFormat Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAuto
+              Ps4MsaaTypelessDsvFormat Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAutoCounted Ps4DrawAuto
               Ps4SetConstantBuffers Ps4SetShaderResources Ps4SetSamplers
               Ps4GsSetConstantBuffers Ps4GsSetShaderResources Ps4GsSetSamplers
               Ps4HsSetConstantBuffers Ps4HsSetShaderResources Ps4HsSetSamplers
