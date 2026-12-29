@@ -306,6 +306,8 @@ typedef struct _PS4_D3D11_SHADER
     UINT SoStrideBytes[PS4_GCN_SO_SLOTS];
     UINT SoRasterizedStream;
     BOOL IsSoGeometry;
+    struct _PS4_D3D11_SHADER *SoRasterGs; /* The same code without stream output, made on first use. */
+    BOOL SoNeedsFullRecord; /* A VS that a plain point-list record cannot describe. */
     PS4_GCN_ADVANCED_STAGE_INFO AdvancedInfo;
     UINT InterfaceCount;         /* dynamic linkage slots, 0 if none */
     BOOL InterfacesBound;
@@ -622,6 +624,9 @@ typedef struct _PS4_D3D11_DEVICE
     UINT SoOffsetBytes[PS4_GCN_SO_SLOTS];
     BOOL SoBatchQueued;
     HRESULT SoWriteError;
+    BOOL SoHalfDraw; /* Only the stream output of a draw in two records. */
+    BOOL TrialDraw; /* E_NOTIMPL only sets TrialFailed; the caller draws in another way. */
+    BOOL TrialFailed;
     PS4_D3D11_RESOURCE *DrawAutoSource;
     D3DKMT_HANDLE hPointGsRing;
     UINT PointGsRingBytes;

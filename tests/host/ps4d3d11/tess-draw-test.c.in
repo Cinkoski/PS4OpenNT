@@ -161,7 +161,13 @@ static UINT g_NextAllocation, g_LiveAllocations, g_RingAllocations, g_Compilatio
 static UINT g_ScratchRings, g_LargestRing = UINT32_MAX;
 static UINT g_Memory[1 << 18];
 
-static void Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr) { (void)Dev; g_Error = Hr; }
+static void Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr)
+{
+    if (Dev != NULL && Dev->TrialDraw && Hr == E_NOTIMPL)
+        Dev->TrialFailed = TRUE;
+    else
+        g_Error = Hr;
+}
 static void *Ps4Alloc(SIZE_T Size) { return calloc(1, Size); }
 static void Ps4Free(void *Ptr) { free(Ptr); }
 
@@ -325,8 +331,8 @@ static PS4_D3D11_SHADER g_Vs, g_Hs, g_Ds, g_Gs, g_Ps;
 static PS4_D3D11_RESOURCE g_Target, g_Buffers[2];
 static PS4_D3D11_RTV g_Rtv;
 static BYTE g_Commands[65536];
-static D3DDDI_ALLOCATIONLIST g_Allocations[256];
-static D3DDDI_PATCHLOCATIONLIST g_Patches[512];
+static D3DDDI_ALLOCATIONLIST g_Allocations[1024];
+static D3DDDI_PATCHLOCATIONLIST g_Patches[1024];
 
 typedef struct _ARGUMENTS
 {
@@ -337,13 +343,17 @@ typedef struct _ARGUMENTS
     UINT IndirectOffset;
 } ARGUMENTS;
 
+/* What the last draw queued: one record, or two for one with stream output. */
+static const PS4_WDDM_3D_CMD *g_Records[2];
+
 /* The draw of g_Dev, or NULL when it queued nothing. Relocated as the kernel does it. */
 static const PS4_WDDM_3D_CMD *
 DrawWith(const ARGUMENTS *Arguments)
 {
-    static UINT64 Storage[sizeof(g_Commands) / sizeof(UINT64)];
-    PS4_WDDM_3D_CMD *const Record = (PS4_WDDM_3D_CMD *)Storage;
-    UINT Offset, Patch, i;
+    static UINT64 Storage[2][sizeof(g_Commands) / sizeof(UINT64) / 2];
+    UINT Offset, Patch, i, r;
+
+    g_Records[0] = g_Records[1] = NULL;
 
     /* A flush within the draw would move the record. */
     if (g_Dev.CommandOffset > sizeof(g_Commands) / 2 || g_Dev.PatchLocationCount > ARRAYSIZE(g_Patches) / 2 ||
@@ -357,19 +367,30 @@ DrawWith(const ARGUMENTS *Arguments)
     if (g_Dev.CommandOffset == Offset)
         return NULL;
     CHECK(g_Error == S_OK);
-    memcpy(Record, g_Commands + Offset, g_Dev.CommandOffset - Offset);
-    CHECK(Ps4WddmRecordSize(Record, sizeof(Storage)) == g_Dev.CommandOffset - Offset);
-    CHECK(Ps4WddmValidExtLayout(Record));
-    for (i = Patch; i < g_Dev.PatchLocationCount; ++i)
+    for (r = 0; Offset < g_Dev.CommandOffset; ++r)
     {
-        const UINT Field = g_Patches[i].PatchOffset - Offset;
-        const UINT64 Address = ((UINT64)g_Allocations[g_Patches[i].AllocationIndex].hAllocation << 16) +
-                               g_Patches[i].AllocationOffset;
+        PS4_WDDM_3D_CMD *const Record = (PS4_WDDM_3D_CMD *)Storage[r];
+        const UINT Size = ((const PS4_WDDM_3D_CMD *)(g_Commands + Offset))->Size;
 
-        CHECK(Field <= Record->Size - sizeof(Address) && (Field & 7U) == 0);
-        memcpy((BYTE *)Record + Field, &Address, sizeof(Address));
+        CHECK(r < ARRAYSIZE(Storage) && Size <= g_Dev.CommandOffset - Offset);
+        memcpy(Record, g_Commands + Offset, Size);
+        CHECK(Ps4WddmRecordSize(Record, sizeof(Storage[r])) == Size);
+        CHECK(Ps4WddmValidExtLayout(Record));
+        for (i = Patch; i < g_Dev.PatchLocationCount; ++i)
+        {
+            const UINT Field = g_Patches[i].PatchOffset - Offset;
+            const UINT64 Address = ((UINT64)g_Allocations[g_Patches[i].AllocationIndex].hAllocation << 16) +
+                                   g_Patches[i].AllocationOffset;
+
+            if (Field >= Size) /* Of the other record. */
+                continue;
+            CHECK(Field <= Size - sizeof(Address) && (Field & 7U) == 0);
+            memcpy((BYTE *)Record + Field, &Address, sizeof(Address));
+        }
+        g_Records[r] = Record;
+        Offset += Size;
     }
-    return Record;
+    return g_Records[0];
 }
 
 static const PS4_WDDM_3D_CMD *
@@ -927,7 +948,8 @@ SetGeometryShader(const UINT *Code)
 static void
 SetStreamOutput(const UINT *Code, UINT RasterizedStream)
 {
-    static const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY Entries[] = {{0, 0, 1, 15}, {0, 3, 1, 1}};
+    const UINT Stream = RasterizedStream != UINT_MAX ? RasterizedStream : 0;
+    const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY Entries[] = {{Stream, 0, 1, 15}, {Stream, 3, 1, 1}};
     static const UINT Strides[] = {16, 0, 0, 4};
     const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT Arguments = {
         Code, Entries, ARRAYSIZE(Entries), Strides, ARRAYSIZE(Strides), RasterizedStream};
@@ -1252,6 +1274,7 @@ CheckStreamOutputQueries(ULONG RasterizedStream)
     const BOOL Rasterized = RasterizedStream != UINT_MAX;
     const PS4_WDDM_3D_CMD *Cmd;
     UINT OptIn, SoStats;
+    BOOL Split;
 
     g_Dev.Occlusion.ActiveQueries = g_Dev.PipelineStats.ActiveQueries = 1;
     for (OptIn = 0; OptIn < 2; ++OptIn)
@@ -1261,10 +1284,20 @@ CheckStreamOutputQueries(ULONG RasterizedStream)
             g_Dev.SoStats.ActiveQueries = SoStats;
             g_Dev.Occlusion.Missed = g_Dev.PipelineStats.Missed = 0;
             Cmd = Draw(32);
-            CheckStreamOutput(Cmd, RasterizedStream);
+            /* Without a place for the samples in the record, a second one rasterizes and has them. */
+            Split = Rasterized && (!OptIn || SoStats);
+            CheckStreamOutput(Cmd, Split ? UINT_MAX : RasterizedStream);
             CHECK(((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0) == SoStats);
-            CHECK(((Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0) == (Rasterized && OptIn && !SoStats));
-            CHECK(g_Dev.Occlusion.Missed == (Rasterized && (!OptIn || SoStats)));
+            CHECK(((Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0) == (Rasterized && !Split));
+            CHECK((g_Records[1] != NULL) == Split && g_Dev.Occlusion.Missed == 0);
+            if (Split)
+            {
+                CHECK(Ps4WddmValidTessDraw(g_Records[1]) && !PS4_WDDM_3D_CMD_HAS_GS_SO(g_Records[1]));
+                CHECK((g_Records[1]->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0);
+                CHECK((g_Records[1]->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0);
+                CHECK(!(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) && !g_Dev.PipelineStats.Missed);
+                continue;
+            }
             CHECK(((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0) == OptIn);
             CHECK(g_Dev.PipelineStats.Missed == !OptIn);
         }
@@ -1371,6 +1404,191 @@ TestStreamOutput(void)
     g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
     for (i = 0; i < ARRAYSIZE(g_SoTargets); ++i)
         Ps4DeallocateStandalone(&g_Dev, g_SoTargets[i].hSoCursor);
+}
+
+/* ---- Stream output without patches ---- */
+
+static void
+SetVertexShader(const UINT *Code)
+{
+    D3D10DDIARG_SIGNATURE_ENTRY Outputs[] = {{PS4_SV_POSITION, 0, 15}, {PS4_SV_UNDEFINED, 1, 15}};
+    D3D10DDIARG_SIGNATURE_ENTRY Inputs[] = {{PS4_SV_UNDEFINED, 0, 15}, {PS4_SV_UNDEFINED, 1, 15}};
+    const D3D10DDIARG_STAGE_IO_SIGNATURES Signatures = {.pInputSignature = Inputs,
+                                                        .NumInputSignatureEntries = ARRAYSIZE(Inputs),
+                                                        .pOutputSignature = Outputs,
+                                                        .NumOutputSignatureEntries = ARRAYSIZE(Outputs)};
+
+    Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Vs});
+    g_Error = S_OK;
+    Ps4InitShaderBytecode(&g_Dev, &g_Vs, PS4_GCN_STAGE_VS, Code, &Signatures, NULL);
+    CHECK(g_Error == S_OK && g_Vs.IsSupportedStage && g_Vs.OutputSigCount == 2);
+    g_Dev.Vs = &g_Vs;
+}
+
+/* tess_probe_fill_gs_shex with its vertices in another stream. */
+static const UINT *
+FillGsForStream(UINT Stream)
+{
+    static UINT Code[ARRAYSIZE(tess_probe_fill_gs_shex)];
+    UINT i;
+
+    memcpy(Code, tess_probe_fill_gs_shex, sizeof(Code));
+    for (i = 2; i < Code[1]; i += Code[i] >> 24 & 0x7f)
+        if (Code[i] == 0x0300008f || Code[i] == 0x03000075)
+            Code[i + 2] = Stream;
+    return Code;
+}
+
+/* Stream output in one record and a draw without it in the other. */
+static const PS4_WDDM_3D_CMD *
+CheckSplit(const PS4_WDDM_3D_CMD *Cmd, BOOL Geometry)
+{
+    CHECK(Cmd != NULL && Cmd == g_Records[0] && Ps4WddmValidSoDraw(Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO);
+    CHECK(Cmd->GsSo.RasterizedStream == UINT_MAX && Cmd->Ps.CodeSizeBytes == 0 && Cmd->RtvAddress == 0);
+    CHECK(Cmd->GsSo.GeometryPresent == Geometry && Cmd->GsSo.Targets[0].Enabled && Cmd->Vs.ParamCount == 1);
+    Cmd = g_Records[1];
+    CHECK(Cmd != NULL && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd));
+    CHECK(Cmd->VertexOrIndexCount == g_Records[0]->VertexOrIndexCount);
+    CHECK(PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) == Geometry && (!Geometry || Ps4WddmValidPointGsDraw(Cmd)));
+    if (Geometry)
+        CHECK(Cmd->PointGs.Gs.CodeAddress == (UINT64)g_Gs.SoRasterGs->DefaultVariant.hCodeAllocation << 16 &&
+              Cmd->PointGs.GsCopyVs.CodeAddress == (UINT64)g_Gs.SoRasterGs->GsCopyVsVariant.hCodeAllocation << 16);
+    CHECK(g_Dev.Gs == &g_Gs && !g_Dev.TrialDraw && !g_Dev.SoHalfDraw);
+    return Cmd;
+}
+
+static void
+TestPlainStreamOutput(void)
+{
+    /* mov o0, v0; ld o1, l(0, 0, 0, 0), t5 */
+    static const UINT FetchVs[] = {
+        0x00010050, 34, 0x0100086a, 0x04000858, 0x00107000, 5, 0x00005555, 0x0300005f, 0x001010f2, 0,
+        0x03000065, 0x001020f2, 0, 0x03000065, 0x001020f2, 1, 0x05000036, 0x001020f2, 0, 0x00101e46, 0,
+        0x0a00002d, 0x001020f2, 1, 0x00004002, 0, 0, 0, 0, 0x00107e46, 5, 0x0100003e, 0x0100003e, 0x0100003e};
+    static PS4_D3D11_RESOURCE Second;
+    static PS4_D3D11_RTV SecondRtv;
+    static PS4_D3D11_DSV Dsv;
+    static PS4_D3D11_DEPTH_STENCIL_STATE DepthState;
+    PS4_D3D11_ELEMENT_LAYOUT Layout = {.NumElements = 2, .Elements = {
+        {.InputRegister = 0, .InputSlot = 0, .DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT},
+        {.InputRegister = 1, .InputSlot = 0, .AlignedByteOffset = 16, .DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+    PS4_D3D11_SHADER *const Hs = g_Dev.Hs, *const Ds = g_Dev.Ds;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i, Compilations;
+
+    Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
+    g_Dev.InputLayout = &Layout;
+    g_Dev.VertexBuffers[0] = &g_Buffers[0];
+    g_Dev.VertexStrides[0] = 32;
+    g_Dev.Hs = g_Dev.Ds = NULL;
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    g_Dev.SoTargets[0] = &g_SoTargets[0];
+    g_Dev.SoTargets[3] = &g_SoTargets[1];
+    g_SoTargets[0].hSoCursor = g_SoTargets[1].hSoCursor = 0;
+    SetVertexShader(pipe_line_vs_shex);
+    Second = g_Target;
+    Second.Subresources = &Second.InlineSubresource;
+    SecondRtv = g_Rtv;
+    SecondRtv.Resource = &Second;
+
+    for (i = 0; i < 2; ++i)
+    {
+        SetStreamOutput(i ? tess_probe_fill_gs_shex : NULL, 0);
+        Cmd = Draw(33);
+        CHECK(Cmd != NULL && g_Records[1] == NULL && Ps4WddmValidSoDraw(Cmd) && Cmd->GsSo.RasterizedStream == 0);
+        CHECK(g_Gs.SoRasterGs == NULL);
+
+        /* No single record writes buffers and several targets. */
+        g_Dev.Rtvs[1] = &SecondRtv;
+        g_Dev.NumRtvs = 2;
+        Cmd = CheckSplit(Draw(33), i);
+        CHECK(PS4_WDDM_3D_CMD_HAS_MRT(Cmd));
+        Compilations = g_Compilations;
+        CheckSplit(Draw(33), i);
+        CHECK(g_Compilations == Compilations);
+        g_Dev.Rtvs[1] = NULL;
+        g_Dev.NumRtvs = 1;
+
+        /* Without a pixel shader, only a depth or stencil test needs the vertices. */
+        g_Dev.Ps = NULL;
+        CHECK(Draw(33) != NULL && g_Records[1] == NULL && g_Records[0]->GsSo.RasterizedStream == UINT_MAX);
+        Dsv.Resource = &Second;
+        Dsv.Ps4Format = PS4_3D_FMT_D32_FLOAT;
+        g_Dev.Dsv = &Dsv;
+        g_Dev.DepthStencilState = &DepthState;
+        CHECK(Draw(33) != NULL && g_Records[1] == NULL);
+        DepthState.DepthEnable = TRUE;
+        Cmd = CheckSplit(Draw(33), i);
+        CHECK(Cmd->DsvAddress != 0 && (Cmd->DrawFlags & PS4_3D_DRAW_DEPTH_ENABLE) != 0);
+        DepthState.DepthEnable = FALSE;
+        g_Dev.Dsv = NULL;
+        g_Dev.DepthStencilState = NULL;
+        g_Dev.Ps = &g_Ps;
+
+        /* A buffer that takes no vertex leaves an ordinary draw. */
+        g_SoTargets[1].ByteSize = 0;
+        Cmd = Draw(33);
+        CHECK(Cmd != NULL && g_Records[1] == NULL && PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) == i &&
+              !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd));
+        g_SoTargets[1].ByteSize = 65536;
+
+        /* A failed half leaves out the whole draw. */
+        g_Dev.HasPrivateSoSlots = FALSE;
+        g_Dev.HasPrivateGsSo = FALSE;
+        CheckRejected(E_NOTIMPL);
+        g_Dev.HasPrivateSoSlots = g_Dev.HasPrivateGsSo = TRUE;
+    }
+
+    /* The record has no state for the viewport of a vertex; the draw behind it has. */
+    g_Gs.PointGsLayout.OutputFlags = PS4_GCN_GS_WRITES_VIEWPORT;
+    CheckSplit(Draw(33), TRUE);
+
+    /* Stream 1 reaches the rasterizer: with buffers in one record, without them as stream 0. */
+    SetStreamOutput(FillGsForStream(1), 1);
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && g_Records[1] == NULL && Ps4WddmValidSoDraw(Cmd) && Cmd->GsSo.RasterizedStream == 1);
+    g_Dev.SoTargets[0] = NULL;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && g_Records[1] == NULL && Ps4WddmValidPointGsDraw(Cmd));
+    CHECK(Cmd->PointGs.GsVertexDwords <= 0xff && Cmd->Vs.ParamCount == 1 && Cmd->Ps.ParamCount == 1);
+    g_Dev.SoTargets[0] = &g_SoTargets[0];
+
+    /* The vertex shader gives a primitive ID only without stream output. */
+    SetPixelShader(pipe_tri_ps_shex);
+    SetStreamOutput(NULL, 0);
+    Cmd = CheckSplit(Draw(33), FALSE);
+    CHECK((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0);
+    SetPixelShader(tess_probe_ps_shex);
+
+    /* Views of the vertex shader need the largest record, even for points. */
+    SetGeometryShader(NULL);
+    SetVertexShader(FetchVs);
+    BindStageResources();
+    memcpy(g_Dev.VsSrvs, g_Dev.HsSrvs, sizeof(g_Dev.VsSrvs));
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_POINTLIST;
+    SetStreamOutput(NULL, UINT_MAX);
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && g_Records[1] == NULL && Ps4WddmValidSoDraw(Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO && g_Vs.SoNeedsFullRecord);
+    CHECK(memchr(g_Dev.SoVariant.SrvSlots, 5, PS4_3D_MAX_PS_SRVS) != NULL);
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        CHECK((Cmd->PsSrvs[i].Address != 0) == (g_Dev.SoVariant.SrvSlots[i] != PS4_GCN_UNUSED_BINDING &&
+                                                g_Dev.VsSrvs[g_Dev.SoVariant.SrvSlots[i]] != NULL));
+    Compilations = g_Compilations;
+    CHECK(Draw(33) != NULL && g_Compilations == Compilations);
+
+    SetGeometryShader(NULL);
+    Ps4DestroyShaderVariant(&g_Dev, &g_Dev.SoVariant);
+    ZeroMemory(g_Dev.VsSrvs, sizeof(g_Dev.VsSrvs));
+    g_Dev.InputLayout = NULL;
+    g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
+    for (i = 0; i < ARRAYSIZE(g_SoTargets); ++i)
+        Ps4DeallocateStandalone(&g_Dev, g_SoTargets[i].hSoCursor);
+    g_Dev.VertexBuffers[0] = NULL;
+    g_Dev.VertexStrides[0] = 0;
+    g_Dev.Hs = Hs;
+    g_Dev.Ds = Ds;
 }
 
 /* ---- Shaders that spill registers ---- */
@@ -1572,6 +1790,7 @@ int main(void)
     TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();
+    TestPlainStreamOutput();
     TestScratch();
 
     /* Only the rings of the tessellator and of the GS outlive the shaders. */
