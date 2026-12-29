@@ -40,7 +40,9 @@ typedef struct _TESS_RESOURCES_OUTPUT
     float Position[4];
 } TESS_RESOURCES_OUTPUT;
 
-int TessResourcesCompile(TESS_RESOURCES_STAGE Stages[2], uint32_t *LdsBytesPerPatch, uint32_t *OffchipBytesPerPatch);
+/* With Volumes, volumes_hs and volumes_ds, which have three results each. */
+int TessResourcesCompile(int Volumes, TESS_RESOURCES_STAGE Stages[2], uint32_t *LdsBytesPerPatch,
+                         uint32_t *OffchipBytesPerPatch);
 /* UserData holds the 16 user SGPRs of the stage, as the draw wrote them. */
 int TessResourcesRun(const uint32_t *HsUserData, const uint32_t *DsUserData, const TESS_RESOURCES_MEMORY *Memory,
                      uint32_t MemoryCount, uint32_t RingOffset, TESS_RESOURCES_OUTPUT *Output);

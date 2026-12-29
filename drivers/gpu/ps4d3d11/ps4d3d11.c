@@ -2145,11 +2145,6 @@ Ps4ResolveTessStage(
         Var->LinkStage = Stage;
         Var->LinkLayoutHash = LinkHash;
     }
-    if (Var->UsesVolumeMipLoads)
-    {
-        OutputDebugStringA("ps4d3d11: tessellation record has no place for the mip tables of a volume\n");
-        return E_NOTIMPL;
-    }
     /* A record with stream output has no version bits for these. */
     if (Stage == PS4_GCN_STAGE_DS && Gs != NULL &&
         (Var->VsDistanceMasks != 0U || Var->ParamCount > PS4_3D_MAX_INTERP_PARAMS))
@@ -9274,6 +9269,13 @@ Ps4EmitGsBindings(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
     Ps4EmitMappedBindings(Dev, Cmd, CmdOff, Gs);
 }
 
+/* The LS counts as a vertex shader, like everywhere else. */
+static BOOL
+Ps4TessUsesVolumeMips(const PS4_TESS_PIPELINE *Tess)
+{
+    return Tess->Hs->UsesVolumeMipLoads || Tess->Ds->UsesVolumeMipLoads;
+}
+
 /* The PS4_3D_TESS_*_TABLE flags of the stages that read descriptors. */
 static ULONG
 Ps4TessTables(const PS4_TESS_PIPELINE *Tess)
@@ -9595,7 +9597,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             return Hr;
         Var = TessPipeline.Ls;
         TessTables = Ps4TessTables(&TessPipeline);
-        if (!Ps4VsFitsSoRecord(Var) ||
+        if (!Ps4VsFitsSoRecord(Var) || Ps4TessUsesVolumeMips(&TessPipeline) ||
             !Ps4PlanTessBindings(Dev, TessPipeline.Hs, TessPipeline.Ds, GsDescriptors ? &So->DefaultVariant : NULL,
                                  Var, NULL, FALSE, Bindings) ||
             !Ps4GsSrvsFitSoRecord(Dev, &Bindings[0]) || !Ps4GsSrvsFitSoRecord(Dev, &Bindings[1]))
@@ -10427,7 +10429,8 @@ Ps4EmitDraw(
     }
 
     UsesVolumeMipLoads = VsVar->UsesVolumeMipLoads || (PsVar != NULL && PsVar->UsesVolumeMipLoads);
-    if ((PointGs || GsSo || Tess) && UsesVolumeMipLoads)
+    UsesVolumeMipLoads |= Tess && Ps4TessUsesVolumeMips(&TessPipeline);
+    if ((PointGs || GsSo) && UsesVolumeMipLoads)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10647,7 +10650,7 @@ Ps4EmitDraw(
 
         Targets->ExportMask = Exports;
         Targets->Fp16Mask = Fp16;
-        if (UsesVolumeMipLoads)
+        if (UsesVolumeMipLoads && !Tess)
             Targets->Flags = PS4_3D_MRT_VOLUME_MIPS;
     }
     if (Samples)
@@ -10875,7 +10878,11 @@ Ps4EmitDraw(
                     VsVar->hCodeAllocation, 0, FALSE);
     VsVar->LastQueuedBatch = Dev->CurrentBatch;
     if (Tess)
+    {
         Ps4EmitTessStages(Dev, Cmd, CmdOff, &TessPipeline);
+        if (UsesVolumeMipLoads)
+            Ps4WddmTessMutable(Cmd)->Flags |= PS4_3D_TESS_VOLUME_MIPS;
+    }
 
     if (PointGs && !GsSo)
     {

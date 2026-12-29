@@ -1068,6 +1068,42 @@ TestPixelUavs(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+/* Loads from the mips of a volume in the HS and DS. The type of a view does not matter here. */
+static void
+TestVolumes(void)
+{
+    static PS4_D3D11_RTV Rtv;
+    const PS4_WDDM_3D_CMD *Cmd;
+
+    BindStageResources();
+    SetPipeline(tess_resources_vs_shex, tess_volumes_hs_shex, tess_volumes_ds_shex, 4);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->Size == sizeof(*Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS);
+    CHECK(PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    CheckStageResources(Cmd, 0, 3);
+    CheckStageResources(Cmd, 1, 3);
+
+    /* The flag of the targets belongs to the draws without patches. */
+    Rtv = g_Rtv;
+    g_Dev.Rtvs[1] = &Rtv;
+    g_Dev.NumRtvs = 2;
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT);
+    CHECK(PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && Ps4WddmMrt(Cmd)->Flags == 0);
+    g_Dev.Rtvs[1] = NULL;
+    g_Dev.NumRtvs = 1;
+
+    /* The other records have no space for the mips. */
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    CheckRejected(E_NOTIMPL);
+    SetGeometryShader(NULL);
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+}
+
 static void
 TestDrawAuto(void)
 {
@@ -1285,6 +1321,7 @@ int main(void)
     TestRenderTargets();
     TestOutputState();
     TestPixelUavs();
+    TestVolumes();
     TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();
