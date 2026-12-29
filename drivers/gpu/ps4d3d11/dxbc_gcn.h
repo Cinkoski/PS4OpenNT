@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PS4_GCN_MAX_INTERP_PARAMS   32
-#define PS4_GCN_MAX_INPUT_ELEMENTS  16
+#define PS4_GCN_MAX_INPUT_ELEMENTS  32 /* Limit of feature levels 10_1 and 11_0 */
 #define PS4_GCN_MAX_SIG_ENTRIES     32
 
 #define PS4_GCN_COMPILE_FP16_MRT0   1u
