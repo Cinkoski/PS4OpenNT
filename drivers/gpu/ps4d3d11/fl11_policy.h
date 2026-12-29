@@ -35,3 +35,23 @@ Ps4D3d11TestsFl11(
 {
     return ProcessAsked && (UmdFeatures & PS4GPU_UMD_FEATURE_FL11_TEST) != 0;
 }
+
+/* Largest resources of a device. Volumes have the same limit at every level. */
+typedef struct _PS4_D3D11_RESOURCE_LIMITS
+{
+    unsigned int TextureDimension;
+    unsigned int TextureArray;
+    unsigned int BufferBytes;
+} PS4_D3D11_RESOURCE_LIMITS;
+
+/* The runtime can choose level 11_0 only when Ps4GetCaps reports it. A device of a lower
+ * level keeps its limits, also in a process that has the test opt-in. */
+static __inline PS4_D3D11_RESOURCE_LIMITS
+Ps4D3d11ResourceLimits(
+    int IsFeatureLevel11)
+{
+    static const PS4_D3D11_RESOURCE_LIMITS Level10 = {8192U, 512U, 0x08000000U};
+    static const PS4_D3D11_RESOURCE_LIMITS Level11 = {16384U, 2048U, 0x7FFFFFFFU};
+
+    return IsFeatureLevel11 ? Level11 : Level10;
+}

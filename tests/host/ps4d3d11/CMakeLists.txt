@@ -54,7 +54,8 @@ endforeach()
 configure_file(resource-map-test.c.in resource-map-test.c @ONLY)
 
 add_executable(ps4d3d11_resource_map_test "${CMAKE_CURRENT_BINARY_DIR}/resource-map-test.c")
-target_include_directories(ps4d3d11_resource_map_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_include_directories(ps4d3d11_resource_map_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include"
+    "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11")
 target_compile_features(ps4d3d11_resource_map_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.resource_map COMMAND ps4d3d11_resource_map_test)
 

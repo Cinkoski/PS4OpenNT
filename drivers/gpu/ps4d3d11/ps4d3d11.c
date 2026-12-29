@@ -2575,13 +2575,13 @@ Ps4CopySignatures11_1(
  * ============================================================================ */
 
 static BOOL
-Ps4ResourceDimensionsSupported(const D3D11DDIARG_CREATERESOURCE *Create)
+Ps4ResourceDimensionsSupported(const PS4_D3D11_RESOURCE_LIMITS *Limits, const D3D11DDIARG_CREATERESOURCE *Create)
 {
     UINT Mips = Create != NULL && Create->MipLevels ? Create->MipLevels : 1U;
     UINT Array = Create != NULL && Create->ArraySize ? Create->ArraySize : 1U;
     UINT Width, Height, Depth;
 
-    if (Create == NULL || !Mips || !Array || Array > PS4_D3D11_MAX_TEXTURE_ARRAY * 6U ||
+    if (Create == NULL || !Mips || !Array || Array > Limits->TextureArray * 6U ||
         Mips > 15U)
         return FALSE;
     if (Create->ResourceDimension == D3D10DDIRESOURCE_BUFFER ||
@@ -2590,7 +2590,7 @@ Ps4ResourceDimensionsSupported(const D3D11DDIARG_CREATERESOURCE *Create)
         Width = Create->pMipInfoList != NULL ?
             (Create->pMipInfoList[0].TexelWidth ?
              Create->pMipInfoList[0].TexelWidth : Create->pMipInfoList[0].PhysicalWidth) : 16U;
-        return Width != 0 && Width <= PS4_D3D11_MAX_BUFFER_BYTES &&
+        return Width != 0 && Width <= Limits->BufferBytes &&
                Mips == 1U && Array == 1U;
     }
     if (Create->pMipInfoList == NULL)
@@ -2601,18 +2601,18 @@ Ps4ResourceDimensionsSupported(const D3D11DDIARG_CREATERESOURCE *Create)
     if (Width == 0 || (Create->ResourceDimension != D3D10DDIRESOURCE_TEXTURE1D &&
                        Height == 0) ||
         (Create->ResourceDimension == D3D10DDIRESOURCE_TEXTURE3D && Depth == 0) ||
-        Width > PS4_D3D11_MAX_TEXTURE_DIMENSION ||
-        Height > PS4_D3D11_MAX_TEXTURE_DIMENSION)
+        Width > Limits->TextureDimension ||
+        Height > Limits->TextureDimension)
         return FALSE;
     switch (Create->ResourceDimension)
     {
         case D3D10DDIRESOURCE_TEXTURE1D:
-            return Array <= PS4_D3D11_MAX_TEXTURE_ARRAY;
+            return Array <= Limits->TextureArray;
         case D3D10DDIRESOURCE_TEXTURE2D:
-            return Array <= PS4_D3D11_MAX_TEXTURE_ARRAY;
+            return Array <= Limits->TextureArray;
         case D3D10DDIRESOURCE_TEXTURECUBE:
             return Width == Height && Array % 6U == 0 &&
-                   Array / 6U <= PS4_D3D11_MAX_TEXTURE_ARRAY;
+                   Array / 6U <= Limits->TextureArray;
         case D3D10DDIRESOURCE_TEXTURE3D:
             return Array == 1U && Depth <= PS4_D3D11_MAX_TEXTURE3D_DIMENSION;
         default:
@@ -2672,7 +2672,7 @@ Ps4CreateResource(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
-    if (!Ps4ResourceDimensionsSupported(pCreateResource))
+    if (!Ps4ResourceDimensionsSupported(&Dev->Limits, pCreateResource))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -14902,6 +14902,10 @@ Ps4CreateDevice(
     Dev->Interface = pCreateData->Interface;
     Dev->Version = pCreateData->Version;
     Dev->Flags = pCreateData->Flags;
+    Dev->Limits = Ps4D3d11ResourceLimits(!IsD3D10 &&
+        (pCreateData->Flags & (D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK |
+                               D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK2)) ==
+        (D3D11DDI_3DPIPELINELEVEL_11_0 << D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_SHIFT));
     Dev->KTCallbacks = *pCreateData->pKTCallbacks;
     if (Dev->KTCallbacks.pfnEscapeCb != NULL)
     {
