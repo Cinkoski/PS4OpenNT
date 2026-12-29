@@ -2109,6 +2109,20 @@ static void TestLayeredGeometryDraw(void)
           ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x329) == 15 &&
           ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x32A) == 5u << 13 &&
           ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x02) == 5u << 13);
+
+    /* A small level of a mip chain: 64-byte rows, and slices of 256 bytes and 64 pixels. */
+    cmd.RtvWidth = 15;
+    cmd.RtvHeight = 4;
+    cmd.RtvPitchBytes = 64;
+    ib.Pos = 0;
+    CHECK(Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, FALSE) &&
+          ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x31A) == 0);
+    cmd.RtvHeight = 3;
+    CHECK(!Ps4WddmEmitLayeredViews(&ib, &cmd, &addrs, FALSE));
+    cmd.RtvWidth = cmd.RtvHeight = 61;
+    cmd.RtvPitchBytes = 256;
+    CHECK(Ps4Gfx7LinearAligned(16, 4) && Ps4Gfx7LinearAligned(64, 1) && Ps4Gfx7LinearAligned(8, 16) &&
+          !Ps4Gfx7LinearAligned(8, 4) && !Ps4Gfx7LinearAligned(4, 16));
     ib.Pos = 0;
     Ps4WddmEmitGsOutputState(&ib, &cmd, 0);
     CHECK(ReadPm4Register(&ib, PM4_SET_CONTEXT_REG, 0x207) == ((1u << 18) | (1u << 21) | (1u << 24)) &&

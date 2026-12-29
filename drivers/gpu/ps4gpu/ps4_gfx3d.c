@@ -4216,8 +4216,7 @@ Ps4WddmBuildSrvDesc(
     }
     else
     {
-        /* LINEAR_ALIGNED requires row stride aligned to 64 elements (blocks for BC, pixels otherwise) */
-        TileIdx = ((PitchElems & 63UL) == 0UL) ?
+        TileIdx = Ps4Gfx7LinearAligned(PitchElems, ImgFmt.Bpp) ?
             PS4_GFX3D_TILE_LINEAR_ALIGNED : PS4_GFX3D_TILE_LINEAR_GENERAL;
     }
 
@@ -4779,7 +4778,7 @@ Ps4WddmEmitRtv(
     }
 
     PitchPixels = RtvPitchBytes / CbFmt.Bpp;
-    UseLinearGeneral = ((PitchPixels & 63UL) != 0);
+    UseLinearGeneral = !Ps4Gfx7LinearAligned(PitchPixels, CbFmt.Bpp);
 
     CbColor0Info = (CbFmt.CbFormat << 2) |
                    (CbFmt.NumberType << 8) |
@@ -5264,7 +5263,8 @@ Ps4WddmEmitColorLayers(
      * distance between slices; linear general has no array support to rely on. */
     if (!Ps4WddmMapCbFormat(Format, &CbFmt) ||
         !Ps4WddmSurfaceTiles(Width, Height, PitchBytes, CbFmt.Bpp, FALSE, &PitchTileMax, &SliceTileMax) ||
-        ((PitchBytes / CbFmt.Bpp) & 63UL) != 0UL ||
+        !Ps4Gfx7LinearAligned(PitchBytes / CbFmt.Bpp, CbFmt.Bpp) ||
+        ((PitchBytes / CbFmt.Bpp * Height) & 63UL) != 0UL ||
         (Ps4WddmLayerBytes(PitchBytes, Height, FALSE) & 255ULL) != 0ULL)
         return FALSE;
     Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_SLICE + Slot * PS4_CB_COLOR_REG_STRIDE, 2UL);
