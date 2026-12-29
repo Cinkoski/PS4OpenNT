@@ -33,6 +33,12 @@ typedef struct
     BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
     BOOL HasExperimentalMsaaD24S8;
 } PS4_D3D11_DEVICE;
+typedef struct
+{
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    UINT MsaaSamples;
+} PS4_D3D11_RESOURCE;
 
 static void Ps4CheckFormatSupport(D3D10DDI_HDEVICE Device, DXGI_FORMAT Format, UINT *Support)
 {
@@ -43,6 +49,10 @@ static void Ps4CheckFormatSupport(D3D10DDI_HDEVICE Device, DXGI_FORMAT Format, U
 @Ps4DxgiFormatBpp@
 @Ps4DxgiToPs4Format@
 @Ps4MsaaColorFormatSupported@
+@Ps4MsaaTypelessFormat@
+@Ps4MsaaTypelessColorSupported@
+@Ps4MsaaColorViewSupported@
+@Ps4MsaaCopyCompatible@
 @Ps4ExperimentalMsaaDepthFormat@
 @Ps4ExperimentalMsaaDepthResourceFormat@
 @Ps4MsaaDepthViewFormat@
@@ -72,6 +82,13 @@ static const DXGI_FORMAT Never[] =
     F(UNKNOWN), F(B8G8R8X8_UNORM), F(B8G8R8X8_UNORM_SRGB), F(B5G6R5_UNORM), F(B5G5R5A1_UNORM), F(B4G4R4A4_UNORM),
     F(R9G9B9E5_SHAREDEXP), F(BC1_UNORM), F(BC7_UNORM_SRGB), F(NV12), F(B8G8R8X8_TYPELESS),
 };
+/* These need the extended formats too. */
+static const DXGI_FORMAT Typeless[] =
+{
+    F(R32G32B32A32_TYPELESS), F(R16G16B16A16_TYPELESS), F(R32G32_TYPELESS), F(R10G10B10A2_TYPELESS),
+    F(R8G8B8A8_TYPELESS), F(B8G8R8A8_TYPELESS), F(R16G16_TYPELESS), F(R32_TYPELESS), F(R8G8_TYPELESS),
+    F(R16_TYPELESS), F(R8_TYPELESS),
+};
 #undef F
 
 static UINT Levels(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format, UINT Samples)
@@ -92,6 +109,65 @@ static PS4_D3D11_DEVICE Everything(void)
     for (i = 0; i < sizeof(Dev) / sizeof(BOOL); ++i)
         Flags[i] = TRUE;
     return Dev;
+}
+
+static BOOL Copies(DXGI_FORMAT Dst, DXGI_FORMAT Src, UINT DstSamples, UINT SrcSamples)
+{
+    PS4_D3D11_RESOURCE A = {Dst, Ps4DxgiToPs4Format(Dst), DstSamples};
+    PS4_D3D11_RESOURCE B = {Src, Ps4DxgiToPs4Format(Src), SrcSamples};
+
+    return Ps4MsaaCopyCompatible(&A, &B);
+}
+
+static void CheckTypeless(PS4_D3D11_DEVICE *All, PS4_D3D11_DEVICE *Before)
+{
+    PS4_D3D11_RESOURCE Depth = {DXGI_FORMAT_R32_TYPELESS, PS4_3D_FMT_D32_FLOAT, 4};
+    PS4_D3D11_RESOURCE Color = {DXGI_FORMAT_R32_TYPELESS, PS4_3D_FMT_R32_FLOAT, 4};
+    size_t i, k;
+
+    for (i = 0; i < sizeof(Typeless) / sizeof(Typeless[0]); ++i)
+    {
+        const PS4_3D_FORMAT Storage = Ps4DxgiToPs4Format(Typeless[i]);
+        UINT Views = 0;
+
+        CHECK(Ps4MsaaTypelessColorSupported(All, Typeless[i]) && !Ps4MsaaTypelessColorSupported(Before, Typeless[i]));
+        CHECK(Levels(All, Typeless[i], 4) == 1 && Levels(All, Typeless[i], 8) == (i >= 1));
+        CHECK(!Ps4MsaaColorFormatSupported(All, Typeless[i]) && !Ps4MsaaColorViewSupported(All, Typeless[i], Typeless[i]));
+        CHECK(Copies(Typeless[i], Typeless[i], 4, 4));
+        /* Every view of the group needs the storage that the typeless format gets. */
+        for (k = 0; k < 2 * sizeof(DXGI_FORMAT) * 64; ++k)
+        {
+            const DXGI_FORMAT View = (DXGI_FORMAT)k;
+
+            if (!Ps4MsaaColorViewSupported(All, Typeless[i], View))
+                continue;
+            ++Views;
+            CHECK(Ps4MsaaColorFormatSupported(All, View) && !Ps4MsaaColorViewSupported(Before, Typeless[i], View));
+            CHECK(Ps4WddmMsaaColorBpp(Ps4DxgiToPs4Format(View)) == Ps4WddmMsaaColorBpp(Storage));
+            CHECK(Ps4DxgiFormatBpp(View) == Ps4WddmMsaaColorBpp(Storage));
+            CHECK(Copies(Typeless[i], View, 8, 8) && Copies(View, Typeless[i], 8, 8));
+        }
+        CHECK(Views >= 2);
+    }
+    /* All colors but R11G11B10_FLOAT and A8_UNORM have a typeless group. */
+    for (i = 0; i < sizeof(Extended) / sizeof(Extended[0]); ++i)
+        CHECK((Ps4MsaaTypelessFormat(Extended[i]) == DXGI_FORMAT_UNKNOWN) == (Extended[i] == DXGI_FORMAT_A8_UNORM));
+    CHECK(Ps4MsaaColorViewSupported(Before, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM));
+    CHECK(!Ps4MsaaColorViewSupported(All, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB));
+    CHECK(!Ps4MsaaColorViewSupported(All, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM));
+    CHECK(!Ps4MsaaColorViewSupported(All, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT));
+    CHECK(!Ps4MsaaTypelessColorSupported(All, DXGI_FORMAT_R24G8_TYPELESS) &&
+          !Ps4MsaaTypelessColorSupported(All, DXGI_FORMAT_R32G8X24_TYPELESS) &&
+          !Ps4MsaaTypelessColorSupported(All, DXGI_FORMAT_UNKNOWN));
+
+    CHECK(Copies(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UINT, 4, 4));
+    CHECK(!Copies(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, 4, 4));
+    CHECK(!Copies(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 4, 8));
+    CHECK(!Copies(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0));
+    CHECK(Copies(DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, 4, 4));
+    CHECK(Copies(DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT, 4, 4));
+    CHECK(!Copies(DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT, 4, 4));
+    CHECK(!Ps4MsaaCopyCompatible(&Depth, &Color) && !Ps4MsaaCopyCompatible(&Color, &Depth));
 }
 
 int main(void)
@@ -117,6 +193,9 @@ int main(void)
     Before.HasExperimentalMsaaD24S8 = FALSE;
     CHECK(!Levels(&Before, DXGI_FORMAT_D24_UNORM_S8_UINT, 4) && !Levels(&Before, DXGI_FORMAT_R24G8_TYPELESS, 4) &&
           !Levels(&Before, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, 4));
+    Before = All;
+    Before.HasExperimentalMsaaFormats = FALSE;
+    CheckTypeless(&All, &Before);
     puts("PASS: formats with samples");
     return 0;
 }

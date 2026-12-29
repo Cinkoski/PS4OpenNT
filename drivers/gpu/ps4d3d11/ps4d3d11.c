@@ -681,6 +681,121 @@ Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
             Ps4WddmIsMsaaExtendedFormat(Ps4DxgiToPs4Format(Format)));
 }
 
+/* The typeless group of a format that can have samples, UNKNOWN for other formats. */
+static DXGI_FORMAT
+Ps4MsaaTypelessFormat(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+        case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        case DXGI_FORMAT_R32G32B32A32_UINT:
+        case DXGI_FORMAT_R32G32B32A32_SINT:
+            return DXGI_FORMAT_R32G32B32A32_TYPELESS;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_UNORM:
+        case DXGI_FORMAT_R16G16B16A16_UINT:
+        case DXGI_FORMAT_R16G16B16A16_SNORM:
+        case DXGI_FORMAT_R16G16B16A16_SINT:
+            return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+        case DXGI_FORMAT_R32G32_TYPELESS:
+        case DXGI_FORMAT_R32G32_FLOAT:
+        case DXGI_FORMAT_R32G32_UINT:
+        case DXGI_FORMAT_R32G32_SINT:
+            return DXGI_FORMAT_R32G32_TYPELESS;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_UINT:
+            return DXGI_FORMAT_R10G10B10A2_TYPELESS;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UINT:
+        case DXGI_FORMAT_R8G8B8A8_SNORM:
+        case DXGI_FORMAT_R8G8B8A8_SINT:
+            return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        case DXGI_FORMAT_R16G16_TYPELESS:
+        case DXGI_FORMAT_R16G16_FLOAT:
+        case DXGI_FORMAT_R16G16_UNORM:
+        case DXGI_FORMAT_R16G16_UINT:
+        case DXGI_FORMAT_R16G16_SNORM:
+        case DXGI_FORMAT_R16G16_SINT:
+            return DXGI_FORMAT_R16G16_TYPELESS;
+        case DXGI_FORMAT_R32_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_R32_FLOAT:
+        case DXGI_FORMAT_R32_UINT:
+        case DXGI_FORMAT_R32_SINT:
+            return DXGI_FORMAT_R32_TYPELESS;
+        case DXGI_FORMAT_R8G8_TYPELESS:
+        case DXGI_FORMAT_R8G8_UNORM:
+        case DXGI_FORMAT_R8G8_UINT:
+        case DXGI_FORMAT_R8G8_SNORM:
+        case DXGI_FORMAT_R8G8_SINT:
+            return DXGI_FORMAT_R8G8_TYPELESS;
+        case DXGI_FORMAT_R16_TYPELESS:
+        case DXGI_FORMAT_R16_FLOAT:
+        case DXGI_FORMAT_D16_UNORM:
+        case DXGI_FORMAT_R16_UNORM:
+        case DXGI_FORMAT_R16_UINT:
+        case DXGI_FORMAT_R16_SNORM:
+        case DXGI_FORMAT_R16_SINT:
+            return DXGI_FORMAT_R16_TYPELESS;
+        case DXGI_FORMAT_R8_TYPELESS:
+        case DXGI_FORMAT_R8_UNORM:
+        case DXGI_FORMAT_R8_UINT:
+        case DXGI_FORMAT_R8_SNORM:
+        case DXGI_FORMAT_R8_SINT:
+            return DXGI_FORMAT_R8_TYPELESS;
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+            return DXGI_FORMAT_R24G8_TYPELESS;
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+            return DXGI_FORMAT_R32G8X24_TYPELESS;
+        default:
+            return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+/* TRUE for a typeless format whose color views can have samples. */
+static BOOL
+Ps4MsaaTypelessColorSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
+{
+    return Dev->HasExperimentalMsaaFormats && Format != DXGI_FORMAT_UNKNOWN &&
+           Format != DXGI_FORMAT_R24G8_TYPELESS && Format != DXGI_FORMAT_R32G8X24_TYPELESS &&
+           Ps4MsaaTypelessFormat(Format) == Format;
+}
+
+/* TRUE if a color view of ViewFormat fits a multisampled resource of ResourceFormat. */
+static BOOL
+Ps4MsaaColorViewSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT ResourceFormat, DXGI_FORMAT ViewFormat)
+{
+    return Ps4MsaaColorFormatSupported(Dev, ViewFormat) &&
+           (ViewFormat == ResourceFormat ||
+            (Ps4MsaaTypelessColorSupported(Dev, ResourceFormat) &&
+             Ps4MsaaTypelessFormat(ViewFormat) == ResourceFormat));
+}
+
+/* Depth and color with samples have different tiling, even in one typeless group. */
+static BOOL
+Ps4MsaaCopyCompatible(const PS4_D3D11_RESOURCE *Dst, const PS4_D3D11_RESOURCE *Src)
+{
+    const BOOL Depth = Ps4WddmIsMsaaDepthFormat(Src->Ps4Format);
+
+    return Src->MsaaSamples && Src->MsaaSamples == Dst->MsaaSamples &&
+           Depth == Ps4WddmIsMsaaDepthFormat(Dst->Ps4Format) &&
+           (!Depth || Src->Ps4Format == Dst->Ps4Format) &&
+           (Src->DxgiFormat == Dst->DxgiFormat ||
+            (Ps4MsaaTypelessFormat(Src->DxgiFormat) != DXGI_FORMAT_UNKNOWN &&
+             Ps4MsaaTypelessFormat(Src->DxgiFormat) == Ps4MsaaTypelessFormat(Dst->DxgiFormat)));
+}
+
 static BOOL
 Ps4ExperimentalMsaaDepthFormat(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 {
@@ -2903,6 +3018,7 @@ Ps4CreateResource(
             (pCreateResource->SampleDesc.Quality != 0U && pCreateResource->SampleDesc.Quality != UINT_MAX &&
              !(Dev->HasExperimentalMsaaCenter &&
                !Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
+               (IsDepth || !Ps4MsaaTypelessColorSupported(Dev, Res->DxgiFormat)) &&
                pCreateResource->SampleDesc.Quality == PS4_D3D11_CENTER_MULTISAMPLE_PATTERN)) ||
             pCreateResource->pInitialDataUP != NULL || Mip == NULL)
         {
@@ -2938,7 +3054,8 @@ Ps4CreateResource(
             PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
             UINT Bpp = Ps4WddmMsaaColorBpp(Res->Ps4Format);
             const UINT Bindable = D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE;
-            if (!Ps4MsaaColorFormatSupported(Dev, Res->DxgiFormat) ||
+            if ((!Ps4MsaaColorFormatSupported(Dev, Res->DxgiFormat) &&
+                 !Ps4MsaaTypelessColorSupported(Dev, Res->DxgiFormat)) ||
                 !Res->BindFlags || (Res->BindFlags & ~Bindable) ||
                 (pCreateResource->ArraySize > 1U &&
                  ((Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM && Res->DxgiFormat != DXGI_FORMAT_B8G8R8A8_UNORM) ||
@@ -4448,8 +4565,7 @@ Ps4EmitCopyRegionInternal(
             Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
-        if (!Src->MsaaSamples || Src->MsaaSamples != Dst->MsaaSamples ||
-            Src->DxgiFormat != Dst->DxgiFormat || ForceConvert || pSrcBox != NULL ||
+        if (!Ps4MsaaCopyCompatible(Dst, Src) || ForceConvert || pSrcBox != NULL ||
             DstX || DstY || DstZ || SrcSub->Width != DstSub->Width || SrcSub->Height != DstSub->Height ||
             Src->hAllocation == Dst->hAllocation)
         {
@@ -4826,8 +4942,9 @@ Ps4ResourceResolveSubresource(
         Bindings = Predicate ? 3U : 2U;
         if (!Src->MsaaSamples || Dst->MsaaSamples ||
             !Ps4MsaaColorFormatSupported(Dev, ResolveFormat) ||
-            !Ps4WddmMsaaResolveBpp(Src->Ps4Format) ||
-            Src->DxgiFormat != ResolveFormat || Dst->DxgiFormat != ResolveFormat ||
+            !Ps4WddmMsaaResolveBpp(Ps4DxgiToPs4Format(ResolveFormat)) ||
+            !Ps4MsaaColorViewSupported(Dev, Src->DxgiFormat, ResolveFormat) ||
+            !Ps4MsaaColorViewSupported(Dev, Dst->DxgiFormat, ResolveFormat) ||
             Dst->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dst->Usage != D3D10_DDI_USAGE_DEFAULT ||
             DstSubresource >= Dst->SubresourceCount || SrcSubresource >= Src->SubresourceCount ||
             !Dst->hAllocation || !Src->hAllocation || Dst->hAllocation == Src->hAllocation ||
@@ -4852,7 +4969,7 @@ Ps4ResourceResolveSubresource(
         Cmd->SrcHeight = Cmd->DstHeight = S->Height;
         Cmd->SrcPitchBytes = S->RowPitch;
         Cmd->DstPitchBytes = D->RowPitch;
-        Cmd->CopyFormat = Src->Ps4Format;
+        Cmd->CopyFormat = Ps4DxgiToPs4Format(ResolveFormat);
         Cmd->CopyBpp = Src->MsaaSamples;
         Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress), Src->hAllocation, S->Offset, FALSE);
         Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), Dst->hAllocation, D->Offset, TRUE);
@@ -5020,12 +5137,13 @@ Ps4CreateShaderResourceView(
 
     if (Res && Res->MsaaSamples)
     {
-        ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
+        ULONG DepthSrvFormat = (Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) ?
+            Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat) : PS4_3D_FMT_UNKNOWN;
         ULONG PlaneFormat = Ps4MsaaDepthViewFormat(DepthSrvFormat, Srv->DxgiFormat);
         if (Srv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
             (DepthSrvFormat != PS4_3D_FMT_UNKNOWN ?
              PlaneFormat == PS4_3D_FMT_UNKNOWN :
-             (Srv->DxgiFormat != Res->DxgiFormat || !Ps4MsaaColorFormatSupported(Dev, Srv->DxgiFormat))) ||
+             !Ps4MsaaColorViewSupported(Dev, Res->DxgiFormat, Srv->DxgiFormat)) ||
             !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE))
         {
             Srv->Resource = NULL;
@@ -5254,8 +5372,8 @@ Ps4CreateRenderTargetView(
     Rtv->Dimension = pCreateRTV->ResourceDimension;
 
     if (Res && Res->MsaaSamples &&
-        Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
-        (Rtv->DxgiFormat != Res->DxgiFormat || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+        (Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) || Rtv->DxgiFormat != Res->DxgiFormat) &&
+        (!Ps4MsaaColorViewSupported(Dev, Res->DxgiFormat, Rtv->DxgiFormat) || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !(Res->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) ||
          !Ps4MsaaViewRangeValid(1U, pCreateRTV->Tex2D.MipSlice,
                                 pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
@@ -7463,7 +7581,7 @@ Ps4ClearRenderTargetView(
     IntegerMsaa = IntegerBits != 0 && Res->MsaaSamples != 0;
 
     if (IntegerMsaa &&
-        (!Ps4MsaaColorFormatSupported(Dev, Rtv->DxgiFormat) || Format != Res->Ps4Format))
+        !Ps4MsaaColorViewSupported(Dev, Res->DxgiFormat, Rtv->DxgiFormat))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -7654,8 +7772,7 @@ Ps4ClearRenderTargetRect(
     IntegerBits = Ps4IntegerFormatBits(Rtv->DxgiFormat, &Signed);
     IntegerMsaa = IntegerBits != 0 && Resource->MsaaSamples != 0;
     if (IntegerMsaa &&
-        (!Ps4MsaaColorFormatSupported(Dev, Rtv->DxgiFormat) ||
-         Format != Resource->Ps4Format))
+        !Ps4MsaaColorViewSupported(Dev, Resource->DxgiFormat, Rtv->DxgiFormat))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return FALSE;
@@ -12500,7 +12617,7 @@ Ps4CheckMultisampleQualityLevels(
     {
         *pNumQualityLevels = Dev && (SampleCount == 4U || SampleCount == 8U) &&
             (SampleCount == 4U || Ps4DxgiFormatBpp(Format) < 16U) &&
-            (Ps4MsaaColorFormatSupported(Dev, Format) ||
+            (Ps4MsaaColorFormatSupported(Dev, Format) || Ps4MsaaTypelessColorSupported(Dev, Format) ||
              Ps4ExperimentalMsaaDepthResourceFormat(Dev, Format) != PS4_3D_FMT_UNKNOWN ||
              (Dev->HasExperimentalMsaaD32S8Srvs &&
               (Ps4MsaaDepthViewFormat(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Format) != PS4_3D_FMT_UNKNOWN ||
