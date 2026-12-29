@@ -221,7 +221,19 @@ static void Ps4CopySignatures11_1(const void *Signatures, PS4_D3D11_SHADER *Shad
 static UINT Ps4ViewLayers(const PS4_D3D11_RESOURCE *Res, ...) { UNREACHABLE((void)Res); return 0; }
 static BOOL Ps4PrepareSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
 static void Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
-static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, ...) { UNREACHABLE((void)Uav); return FALSE; }
+static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, const PS4_GCN_PS_UAV *Decl, BOOL HasBufferUavs,
+                                PS4_3D_SRV_BINDING *Out, UINT *OutAllocOff)
+{
+    /* The draws below bind only raw buffers. */
+    (void)HasBufferUavs;
+    CHECK(Decl->Type == PS4_GCN_PS_UAV_RAW);
+    if (Uav == NULL)
+        return FALSE;
+    *Out = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R32_UINT, .Width = 8, .Height = 1, .PitchBytes = 4,
+                                .ByteSize = 32, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1, .MipLevels = 1};
+    *OutAllocOff = 64;
+    return TRUE;
+}
 static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *Srv, PS4_3D_SRV_BINDING *Binding, UINT *Offset, BOOL MinLod)
 {
     (void)MinLod;
@@ -1026,6 +1038,39 @@ TestRenderTargets(void)
     g_Dev.NumRtvs = 1;
 }
 
+static void
+TestPixelUavs(void)
+{
+    static PS4_D3D11_RESOURCE Buffer = {.hAllocation = 31, .ByteSize = 96, .TotalAllocBytes = 96}, Arguments;
+    static PS4_D3D11_UAV Uav = {.Resource = &Buffer};
+    const PS4_WDDM_3D_CMD *Cmd;
+
+    Arguments = Buffer;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetPixelShader(pipe_uav_ps_shex);
+    g_Dev.PsUavs[1] = &Uav;
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalPsUavs = TRUE;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 32);
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS);
+    CHECK(PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && Ps4WddmValidPsBufferUav(&Cmd->CsUavs[1]));
+    CHECK(Cmd->CsUavs[1].Address == (UINT64_C(31) << 16) + 64 && Cmd->CsUavs[2].Address == 0);
+    CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
+    CHECK(Ps4WddmTess(Cmd)->Ds.CodeAddress ==
+          (UINT64)FindLinked(&g_Ds, PS4_GCN_STAGE_DS)->hCodeAllocation << 16);
+
+    /* The limits of the draws without patches. */
+    CHECK(DrawWith(&(ARGUMENTS){.Indirect = &Arguments}) == NULL && g_Error == E_NOTIMPL);
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    CheckRejected(E_NOTIMPL);
+    SetGeometryShader(NULL);
+    g_Dev.PsUavs[1] = NULL;
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalPsUavs = FALSE;
+    SetPixelShader(tess_probe_ps_shex);
+}
+
 /* State that the record has in the same place with and without patches. */
 static void
 TestOutputState(void)
@@ -1202,6 +1247,7 @@ int main(void)
     TestGeometryShader();
     TestRenderTargets();
     TestOutputState();
+    TestPixelUavs();
     TestGeometryResources();
     TestStreamOutput();
 

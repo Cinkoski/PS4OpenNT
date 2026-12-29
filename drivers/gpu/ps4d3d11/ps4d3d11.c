@@ -10279,7 +10279,7 @@ Ps4EmitDraw(
     if (Tess)
     {
         RasterTopology = Ps4TessTopology(Dev->Hs);
-        Hr = PsUavMask ? E_NOTIMPL : Ps4EnsureTessRing(Dev);
+        Hr = Ps4EnsureTessRing(Dev);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -10610,7 +10610,8 @@ Ps4EmitDraw(
     else if (Tess)
         Cmd->Version = (GsSo ? PS4_WDDM_3D_CMD_VERSION_TESS_SO :
                         PointGs ? (Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS_GS) :
-                        Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS) |
+                        Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_MRT :
+                        PsUavMask ? PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS : PS4_WDDM_3D_CMD_VERSION_TESS) |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (GsSo)
     {
@@ -11090,7 +11091,7 @@ Ps4EmitDraw(
         if (PsUavMask & (1U << i))
         {
             PS4_D3D11_RESOURCE *Res = Dev->PsUavs[i]->Resource;
-            Cmd->CsUavs[i] = PsUavBindings[i]; /* v10 overlays the dispatch tail. */
+            Cmd->CsUavs[i] = PsUavBindings[i]; /* v10 and v23 use the dispatch tail. */
             Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
                             i * sizeof(PS4_3D_SRV_BINDING) + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
                             Res->hAllocation, PsUavOffsets[i], TRUE);
