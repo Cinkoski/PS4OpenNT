@@ -1162,6 +1162,7 @@ TestOutputState(void)
         Cmd = Draw(32);
         CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->RtvSampleCount == 4);
         CHECK((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR) != 0);
+        CHECK(Cmd != NULL && Ps4WddmLayoutTakesMsaa(Cmd));
         g_Target.MsaaSamples = 0;
         g_Dev.PredicationQuery = &Predicate;
         Cmd = Draw(32);

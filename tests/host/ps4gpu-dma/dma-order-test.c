@@ -3383,6 +3383,35 @@ static void TestPrivateMsaaColorTarget(void)
     cmd.Op = PS4_3D_OP_DRAW;
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_MRT | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
     CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &layout));
+
+    /* Draws with a hull or geometry shader keep their targets in the same fields. */
+    static const struct { ULONG Version; BOOLEAN Takes; } layouts[] = {
+        {PS4_WDDM_3D_CMD_VERSION_TESS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_TESS_GS, TRUE},
+        {PS4_WDDM_3D_CMD_VERSION_POINT_GS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS, TRUE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_TESS_SO, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS, FALSE}, {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_PS_UAVS, FALSE}};
+    for (ULONG i = 0; i < RTL_NUMBER_OF(layouts); ++i)
+    {
+        PS4_GFX7_MSAA_DEPTH_LAYOUT depth;
+        BOOLEAN geometry = layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_TESS_GS ||
+            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
+            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS;
+        cmd.PointGs.Layers = 0;
+        cmd.DsvWidth = cmd.RtvWidth;
+        cmd.DsvHeight = cmd.RtvHeight;
+        cmd.DsvPitchBytes = cmd.RtvPitchBytes;
+        cmd.DsvFormat = PS4_3D_FMT_D32_FLOAT;
+        cmd.Version = layouts[i].Version | PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS |
+                      PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR | PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+        CHECK(Ps4Gfx7Rgba8TargetLayout(&cmd, &layout) == layouts[i].Takes);
+        CHECK(Ps4Gfx7DsvMsaaLayout(&cmd, &depth) == layouts[i].Takes);
+        cmd.PointGs.Layers = 2;
+        cmd.PointGs.OutputFlags = geometry ? PS4_3D_GS_WRITES_LAYER : 0;
+        if (geometry)
+            CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &layout) && !Ps4Gfx7DsvMsaaLayout(&cmd, &depth));
+    }
 }
 
 static void TestPrivateMsaaDepthLayout(void)
