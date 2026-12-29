@@ -209,6 +209,8 @@ driver from starting. Then, in a command prompt that runs as administrator:
 The cases for constant buffers, views and samplers of the hull and domain shader are
 `tess_*_resources`, `tess_*_all_slots` and `tess_displacement`. When one fails, the
 column of the first wrong pixel names the binding: see `Fetch` in the source of the case.
+`tess_*_volume_mips` load from the mips of two `Texture3D`; red names the volume and the mip,
+and green the texel. Black pixels in every fifth column belong to a mip that does not exist.
 
 The cases for indexed, instanced and indirect draws are `tess_indexed_*`,
 `tess_instanced*`, `tess_indirect*` and `tess_mixed_draws`. In a wrong pixel, red is the
