@@ -106,6 +106,7 @@ static int Action, Requests;
 static ULONG64 Microseconds;
 static jmp_buf Died;
 static KTIMER *Timer;
+static long long TimerDue;
 static PKDPC TimerDpc;
 static CALLBACK Callback;
 static BUGCHECK BugCheck;
@@ -258,7 +259,8 @@ static void KeInitializeTimer(KTIMER *T) { T->Active = FALSE; }
 static void KeInitializeDpc(PKDPC Dpc, DEFERRED Routine, PVOID Context) { assert(!Context); Dpc->Routine = Routine; }
 static BOOLEAN KeSetTimer(KTIMER *T, LARGE_INTEGER Due, PKDPC Dpc)
 {
-    assert(Due.QuadPart == -300000000LL && !T->Active);
+    assert(!T->Active);
+    TimerDue = Due.QuadPart;
     T->Active = TRUE;
     Timer = T;
     TimerDpc = Dpc;
@@ -433,6 +435,7 @@ static void TestWatchdog(void)
     /* Hung before any PCI device got its request: power-off. The DPC does not wait. */
     Boot(0x90DB104D);
     PciPs4WatchShutdown();
+    assert(TimerDue == -300000000LL);
     DO(Expire(), PowerOff, TRUE);
     assert(Microseconds < 300000);
     PciPs4WatchShutdown();
@@ -475,6 +478,7 @@ static void TestWarmRestart(void)
     Boot(0x90DB104D);
     Callback(NULL, &Claim, NULL);
     PciPs4WatchShutdown();
+    assert(TimerDue == -900000000LL);       /* the kernel first goes on without it */
     DO(Expire(), Reset, TRUE);
 }
 

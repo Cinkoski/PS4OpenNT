@@ -10,9 +10,9 @@
  * so ACPI does not try on its own.
  *
  * The root bus gets its S5 request after all PCI devices got theirs, with the
- * volumes written: that is when the request goes out. The kernel waits for a
- * device that never completes its S5 request forever, so a timer started by the
- * last-chance shutdown notification sends the request in the end.
+ * volumes written: that is when the request goes out. The kernel gives up on a
+ * device level after 10 seconds, but it cannot leave a driver that does not return.
+ * A timer started by the last-chance shutdown notification sends the request then.
  *
  * Mailbox: doorbell and status registers in 0:20.4 (Baikal BAR2 + 0x107800,
  * Aeolia and Belize BAR4 + 0x184000); request and reply buffers in the SPM,
@@ -61,6 +61,8 @@
 #define PS4_ICC_REPLY_WAIT_MS   1000
 #define PS4_EMC_ACTION_WAIT_MS  5000
 #define PS4_S5_DEADLINE_MS      30000
+/* A warm restart goes on without a hung device: let the kernel give up on several levels */
+#define PS4_WARM_S5_DEADLINE_MS 90000
 
 /* PciPs4ShutdownState */
 #define PS4_SHUTDOWN_IDLE       0
@@ -289,6 +291,7 @@ PciPs4S5Timeout(
     _In_opt_ PVOID Argument2)
 {
     const BOOLEAN Reset = PciPs4Reset != FALSE;
+    const ULONG DeadlineMs = PciPs4ResetClaimed ? PS4_WARM_S5_DEADLINE_MS : PS4_S5_DEADLINE_MS;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(Context);
@@ -302,7 +305,7 @@ PciPs4S5Timeout(
     }
 
     DPRINT1("PCI: PS4: the devices did not power down in %u s, %s through the EMC\n",
-            PS4_S5_DEADLINE_MS / 1000, Reset ? "reset" : "power-off");
+            DeadlineMs / 1000, Reset ? "reset" : "power-off");
     PciPs4PowerUpMailbox();
     /* No wait for the answer: this processor has other work if the console stays on */
     PciPs4SendRequest(4, 1, Reset ? PciPs4ResetData : PciPs4PowerOffData, sizeof(PciPs4ResetData), 0, NULL);
@@ -320,7 +323,7 @@ PciPs4WatchShutdown(VOID)
     {
         return;
     }
-    DueTime.QuadPart = -(PS4_S5_DEADLINE_MS * 10000LL);
+    DueTime.QuadPart = -((PciPs4ResetClaimed ? PS4_WARM_S5_DEADLINE_MS : PS4_S5_DEADLINE_MS) * 10000LL);
     KeSetTimer(&PciPs4S5Timer, DueTime, &PciPs4S5Dpc);
 }
 
