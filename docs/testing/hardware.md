@@ -223,6 +223,9 @@ merger behind the patches. `tess_msaa` skips itself when the driver reports no 4
 `tess_ps_uav` needs the gate `ps-uav`, which `-gates on` opens with the value
 `GfxExperimentalPsUavs`. That value has no probe and is off by default.
 
+`tess_draw_auto` and `tess_draw_auto_offset` need the gates `so`, `so-slots` and
+`draw-auto`. When they fail, first look at `so_draw_auto`, which uses no patches.
+
 The cases `tess_gs_*` and `tess_so_*` put a geometry shader or stream output behind the
 patches. They also need the gate `tess-gs`, which `GfxTessGsProbe` opens. If it is closed
 while `tess` is open, look at the `ps4gpu: tessellation GS case=` lines. When a case
