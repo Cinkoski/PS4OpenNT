@@ -3465,6 +3465,58 @@ run_gs_so_probe(const PS4_GCN_PROGRAM *programs, const PS4_GCN_POINT_GS_LAYOUT *
     return 0;
 }
 
+/* The same shader without stream output, when stream 1 is the one that reaches the rasterizer. */
+static int
+test_gs_raster_stream(void)
+{
+    enum { Point = 3, Lane = Point * 4 };
+    static const char *name = "geometry shader that rasterizes stream 1";
+    static const uint32_t expected[4] = {0x122u, 0x022u, 0x322u, 0x022u};
+    const uint64_t esgs_base = UINT64_C(0x10000), gsvs_base = UINT64_C(0x20000);
+    static uint32_t esgs[64 * 8], gsvs[64 * 256];
+    static GCN2_SEM_VM vm;
+    static SM4_BUF builder;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM gs, copy_vs;
+    uint32_t desc[8], i, j;
+
+    build_gs_so_probe(&builder, 0);
+    CHECK(name, !Ps4GcnCompileDxbcGsRasterStream(builder.Data, builder.Len, 1u, &layout, &gs, &copy_vs));
+    CHECK(name, layout.MaxVertices == 4u && layout.OutputFlags == 0u &&
+                Ps4WddmGsCopyVsStreamOutput(copy_vs.PgmRsrc2) == 0 && copy_vs.ParamCount == 2u);
+
+    esgs[Point] = Point;
+    esgs[Point + 3u * 64u] = Point ^ 15u;
+    init_program_vm(&vm, &gs, UINT64_C(1) << Lane);
+    set_buffer_descriptor(desc, esgs_base, sizeof(esgs));
+    set_buffer_descriptor(desc + 4, gsvs_base, 64u);
+    desc[5] |= 1u << 31 | (Ps4WddmGsStreamDwords(layout.GsVertexDwords, 0u) * layout.MaxVertices * 4u) << 16;
+    desc[7] |= 1u << 19 | 1u << 21 | 1u << 23;
+    Gcn2SemSetSgprs(&vm, 0u, desc, 8u);
+    Gcn2SemSetLaneVgpr(&vm, 0u, Lane, Point);
+    Gcn2SemSetLaneVgpr(&vm, 2u, Lane, Point);
+    CHECK(name, !Gcn2SemMapMemory(&vm, esgs_base, esgs, sizeof(esgs), 0) &&
+                !Gcn2SemMapMemory(&vm, gsvs_base, gsvs, sizeof(gsvs), 1) && !Gcn2SemRun(&vm));
+    CHECK(name, vm.MessageCount == 5u && vm.Messages[4] == 3u);
+    for (i = 0u; i < 4u; ++i)
+        CHECK(name, vm.Messages[i] == expected[i]);
+
+    /* Both vertices of stream 1, which starts the ring now. */
+    init_program_vm(&vm, &copy_vs, 3u);
+    set_buffer_descriptor(desc, gsvs_base, sizeof(gsvs));
+    Gcn2SemSetSgprs(&vm, 0u, desc, 4u);
+    for (i = 0u; i < 2u; ++i)
+        Gcn2SemSetLaneVgpr(&vm, 0u, i, (i * 64u + Lane % 16u * 4u) / 4u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, gsvs_base, gsvs, sizeof(gsvs), 0) && !Gcn2SemRun(&vm));
+    for (i = 0u; i < 2u; ++i)
+        for (j = 0u; j < 4u; ++j)
+            CHECK(name, vm.Exports[32][i][j] == Ps4GsSoProbeColor(1u, i, Point, j) &&
+                        vm.Exports[33][i][j] == Ps4GsSoProbeColor(1u, i, Point, 3u - j));
+    Ps4GcnFreeProgram(&gs);
+    Ps4GcnFreeProgram(&copy_vs);
+    return 0;
+}
+
 static int
 test_gs_so_probe_fixture(void)
 {
@@ -3570,6 +3622,8 @@ test_geometry_shader_system_outputs(void)
     };
     const uint64_t ring_base = UINT64_C(0xa000000);
     static uint32_t ring[256];
+    static const PS4_GCN_SO_ENTRY position = {0u, 0u, 0u, 15u};
+    static const uint32_t stride = 16u;
     static GCN2_SEM_VM vm;
     uint32_t ring_desc[4], variant, i, start;
     PS4_GCN_POINT_GS_LAYOUT layout;
@@ -3651,6 +3705,26 @@ test_geometry_shader_system_outputs(void)
         }
         else
             CHECK(name, copy_vs.ParamCount == 1u);
+        Ps4GcnFreeProgram(&geometry);
+        Ps4GcnFreeProgram(&copy_vs);
+
+        /* A record with stream output has no state for the layer and the viewport. */
+        CHECK(name, !Ps4GcnCompileDxbcGsStreamOutput(builder.Data, builder.Len, &position, 1u, &stride, 1u,
+                                                     0u, &layout, &geometry, &copy_vs));
+        CHECK(name, (layout.OutputFlags != 0u) == (layer || viewport));
+        init_program_vm(&vm, &copy_vs, 1u);
+        Gcn2SemSetSgprs(&vm, 0u, ring_desc, 4u);
+        Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
+        vm.Sgprs[6] = vm.Sgprs[7] = 0u; /* Stream 0 and no space in the buffer. */
+        CHECK(name, !Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 0));
+        if (Gcn2SemRun(&vm))
+        {
+            fprintf(stderr, "FAIL [%s] stream output %u: %s\n", name, variant, Gcn2SemError(&vm));
+            goto done;
+        }
+        CHECK(name, vm.ExportMask[Position] == 0xfu && vm.ExportMask[Param] != 0u &&
+                    /* The distances take the place after the position. */
+                    vm.ExportMask[Misc] == (distance ? 3u : 0u) && vm.ExportMask[Distance] == 0u);
         Ps4GcnFreeProgram(&geometry);
         Ps4GcnFreeProgram(&copy_vs);
     }
@@ -3820,6 +3894,7 @@ main(int argc, char **argv)
     failures += test_gs_so_probe_fixture() != 0;
 #endif
     failures += test_instanced_export_shader() != 0;
+    failures += test_gs_raster_stream() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wide_geometry_shader() != 0;
     failures += test_wave64_divergent_loop() != 0;

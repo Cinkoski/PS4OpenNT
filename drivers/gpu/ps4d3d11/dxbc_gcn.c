@@ -11287,8 +11287,9 @@ compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_
     memset(c.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(c.SrvSlots));
     memset(c.SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(c.SamplerSlots));
     memcpy(c.Outputs, gs->Outputs, sizeof(c.Outputs));
-    c.GsLayerOut = gs->GsLayerOut;
-    c.GsViewportOut = gs->GsViewportOut;
+    /* A record with stream output has no state for these exports. */
+    c.GsLayerOut = so ? 0u : gs->GsLayerOut;
+    c.GsViewportOut = so ? 0u : gs->GsViewportOut;
     c.GsPrimitiveIdOut = gs->GsPrimitiveIdOut;
     /* Streams with nothing to store or export need no code. */
     if (gs->GsStreams & (1u << gs->GsExportStream))
@@ -11823,6 +11824,65 @@ Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                         PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     return compile_gs(Code, Dwords, NULL, 0u, Layout, Gs, CopyVs);
+}
+
+int
+Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream,
+                               PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+{
+    PS4_GCN_SIG_ENTRY in_sig[PS4_GCN_MAX_SIG_ENTRIES], out_sig[PS4_GCN_MAX_SIG_ENTRIES];
+    uint32_t in_count, out_count, available, pos, length;
+    const uint32_t *stream;
+    uint32_t *copy, *tokens;
+    int result = -1;
+
+    if (Stream == 0u)
+        return Ps4GcnCompileDxbcPointGs(Code, Dwords, Layout, Gs, CopyVs);
+    if (!Gs || !CopyVs || !Code || Dwords < 2u || Stream >= PS4_GCN_SO_STREAMS)
+        return -1;
+    memset(Gs, 0, sizeof(*Gs));
+    memset(CopyVs, 0, sizeof(*CopyVs));
+    copy = malloc((size_t)Dwords * sizeof(*copy));
+    if (!copy)
+        return -1;
+    memcpy(copy, Code, (size_t)Dwords * sizeof(*copy));
+    {
+        GCN_CTX c = {0};
+
+        if (extract_dxbc_streams(copy, Dwords, &stream, &available, in_sig, &in_count, out_sig, &out_count, &c) != 0 ||
+            available < 2u || stream[1] > available)
+        {
+            snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "%s", c.Failed ? c.ErrorMsg : "Invalid GS token stream");
+            goto done;
+        }
+    }
+    /* Without stream output, only stream 0 reaches the rasterizer. The numbers mean nothing
+     * else, so exchange the two streams. */
+    tokens = copy + (stream - copy);
+    for (pos = 2u; pos < tokens[1]; pos += length)
+    {
+        const uint32_t opcode = tokens[pos] & 0x7ffu;
+
+        length = (tokens[pos] >> 24) & 0x7fu;
+        if (!length && pos + 1u < tokens[1])
+            length = tokens[pos + 1u];
+        if (!length || length > tokens[1] - pos)
+        {
+            snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "Invalid GS instruction length at DWORD %u", pos);
+            goto done;
+        }
+        if ((opcode == SM5_OP_DCL_STREAM || opcode == SM5_OP_EMIT_STREAM || opcode == SM5_OP_CUT_STREAM ||
+             opcode == SM5_OP_EMITTHENCUT_STREAM) && length == 3u)
+        {
+            uint32_t *number = &tokens[pos + 2u];
+
+            *number = *number == 0u ? Stream : *number == Stream ? 0u : *number;
+        }
+    }
+    result = Ps4GcnCompileDxbcPointGs(copy, Dwords, Layout, Gs, CopyVs);
+done:
+    free(copy);
+    return result;
 }
 
 int
