@@ -408,9 +408,10 @@ int Ps4GcnCompileDxbcGsStreamOutput(const uint32_t *Code, uint32_t Dwords,
  * VS as ES: same user SGPRs and input VGPRs as VS, then s16 = ESGS byte offset.
  * The caller supplies an aligned descriptor-table byte offset for the swizzled
  * write descriptor and ensures that VS and GS semantics match register for register.
+ * Options may only hold PS4_GCN_COMPILE_VS_BINDING_MAP and its map.
  */
 int Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
-                            const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount,
+                            const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount, uint64_t Options,
                             const PS4_GCN_POINT_GS_LAYOUT *Layout, uint32_t RingDescOffset,
                             PS4_GCN_PROGRAM *Es);
 

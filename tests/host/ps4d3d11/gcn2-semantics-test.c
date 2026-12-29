@@ -2705,7 +2705,7 @@ compile_geometry_gs_probe(PS4_GCN_PROGRAM *programs, PS4_GCN_POINT_GS_LAYOUT *la
                     layouts[i].OutputPrimitive == (i == 4u ? 1u : 2u) &&
                     !layouts[i].OutputFlags);
         build_probe_vertex_shader(&builder);
-        if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layouts[i],
+        if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, 0u, &layouts[i],
                                      PS4_GCN_VS_SO_DESC_OFFSET, &es))
         {
             fprintf(stderr, "FAIL [%s]: ES: %s\n", name, es.ErrorMsg);
@@ -3546,7 +3546,7 @@ test_gs_so_probe_fixture(void)
     }
     /* The probe reuses the export shader of the geometry probe. */
     build_probe_vertex_shader(&builder);
-    CHECK(name, !Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layout,
+    CHECK(name, !Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, 0u, &layout,
                                           PS4_GCN_VS_SO_DESC_OFFSET, &es) &&
                 es.CodeBytes == sizeof(Ps4GsProbeEsCode) &&
                 !memcmp(es.Code, Ps4GsProbeEsCode, es.CodeBytes));
@@ -3576,7 +3576,7 @@ test_instanced_export_shader(void)
     sm4_mov(&builder, 2u, 0u, 12u, 1u, 0u, 0x00u);
     sm4_instruction0(&builder, 0x3eu);
     sm4_finish(&builder);
-    if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, &layout, 16u, &program))
+    if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, 0u, &layout, 16u, &program))
     {
         fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
         return -1;

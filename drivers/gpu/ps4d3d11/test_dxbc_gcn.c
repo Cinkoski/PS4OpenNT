@@ -4256,7 +4256,7 @@ run_point_gs_without_inputs(void)
     gs_code[1] = sizeof(gs_code) / sizeof(gs_code[0]);
     rc = Ps4GcnCompileDxbcPointGs(gs_code, gs_code[1], &layout, &gs, &copy) ||
          layout.EsItemDwords != 1u || layout.InputMask[0] != 0u ||
-         Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+         Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                   PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
          verify_point_program("NoInputGS", &gs) ||
          verify_point_program("NoInputES", &es);
@@ -4319,7 +4319,7 @@ run_point_gs(void)
         gs.Stage != PS4_GCN_STAGE_GS || gs.PgmRsrc2 != 16u ||
         copy.Stage != PS4_GCN_STAGE_GS_COPY_VS || copy.PgmRsrc2 != 8u ||
         copy.ParamCount != 1u || copy.ParamRegMap[0] != 5u ||
-        Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+        Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                   PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
         es.Stage != PS4_GCN_STAGE_ES || es.PgmRsrc2 != 32u || es.ParamCount ||
         Ps4GcnCompileDxbcPointGs(dxbc, sizeof(dxbc) / sizeof(dxbc[0]), &layout, &other_gs, &other_copy) ||
@@ -4384,7 +4384,7 @@ run_point_gs(void)
     if (verify_point_program("LineGS", &other_gs) ||
         verify_point_program("LineCopyVS", &other_copy))
         goto done;
-    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                   PS4_GCN_VS_SO_DESC_OFFSET, &line_es) ||
         line_es.CodeBytes != es.CodeBytes || memcmp(line_es.Code, es.Code, es.CodeBytes))
         goto done;
@@ -4414,7 +4414,7 @@ run_point_gs(void)
     if (verify_point_program("TriangleGS", &other_gs) ||
         verify_point_program("TriangleCopyVS", &other_copy))
         goto done;
-    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                   PS4_GCN_VS_SO_DESC_OFFSET, &tri_es) ||
         tri_es.CodeBytes != es.CodeBytes || memcmp(tri_es.Code, es.Code, es.CodeBytes))
         goto done;
@@ -4617,7 +4617,7 @@ run_point_gs(void)
     sm4[10] = 1u;
     Ps4GcnFreeProgram(&es);
     layout.InputMask[7] = 1u; /* not provided by VS */
-    if (!Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, &layout,
+    if (!Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                    PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
         es.Code || !es.ErrorMsg[0])
         goto done;

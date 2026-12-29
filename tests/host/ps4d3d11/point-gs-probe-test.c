@@ -34,7 +34,7 @@ CheckPointProbe(void)
                         !memcmp((p).Code, Ps4Probe##stage##Code, sizeof(Ps4Probe##stage##Code)) && \
                         (p).PgmRsrc1 == PS4_PROBE_##stage##_RSRC1 && (p).PgmRsrc2 == PS4_PROBE_##stage##_RSRC2)
     Match = !Ps4GcnCompileDxbcPointGs(Gs, COUNT(Gs), &Layout, &Geometry, &Copy) &&
-            !Ps4GcnCompileDxbcPointEs(Vs, COUNT(Vs), NULL, 0, &Layout, PS4_PROBE_ES_RING_DESC_OFFSET, &Es) &&
+            !Ps4GcnCompileDxbcPointEs(Vs, COUNT(Vs), NULL, 0, 0u, &Layout, PS4_PROBE_ES_RING_DESC_OFFSET, &Es) &&
             Layout.EsItemDwords == PS4_PROBE_ES_ITEM_DWORDS &&
             Layout.GsVertexDwords == PS4_PROBE_GS_VERTEX_DWORDS &&
             Layout.MaxVertices == PS4_PROBE_GS_MAX_VERTICES &&

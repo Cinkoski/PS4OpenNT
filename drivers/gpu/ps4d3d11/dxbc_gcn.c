@@ -11130,14 +11130,14 @@ Ps4GcnFreeProgram(PS4_GCN_PROGRAM *pProg)
 
 int
 Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
-                       const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount,
+                       const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount, uint64_t Options,
                        const PS4_GCN_POINT_GS_LAYOUT *Layout, uint32_t RingDescOffset,
                        PS4_GCN_PROGRAM *Es)
 {
     if (!Es)
         return -1;
     if (!Layout || Layout->InputVertices < 1u || Layout->InputVertices > 6u ||
-        !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
+        (Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
         (InputCount && !InputLayout))
     {
         memset(Es, 0, sizeof(*Es));
@@ -11145,7 +11145,7 @@ Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
         return -1;
     }
     return compile_dxbc(Code, Dwords, NULL, 0u, NULL, 0u, InputLayout, InputCount,
-                        0u, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, NULL, NULL, NULL, 0u, Es);
+                        Options, 0u, NULL, 0u, NULL, 0u, 0, NULL, Layout, RingDescOffset, NULL, NULL, NULL, 0u, Es);
 }
 
 int

@@ -1472,6 +1472,10 @@ TestPlainStreamOutput(void)
         0x00010050, 34, 0x0100086a, 0x04000858, 0x00107000, 5, 0x00005555, 0x0300005f, 0x001010f2, 0,
         0x03000065, 0x001020f2, 0, 0x03000065, 0x001020f2, 1, 0x05000036, 0x001020f2, 0, 0x00101e46, 0,
         0x0a00002d, 0x001020f2, 1, 0x00004002, 0, 0, 0, 0, 0x00107e46, 5, 0x0100003e, 0x0100003e, 0x0100003e};
+    /* ld o0, l(0, 0, 0, 0), t5 */
+    static const UINT FetchPs[] = {
+        0x00000050, 24, 0x0100086a, 0x04000858, 0x00107000, 5, 0x00005555, 0x03001062, 0x001010f2, 1,
+        0x03000065, 0x001020f2, 0, 0x0a00002d, 0x001020f2, 0, 0x00004002, 0, 0, 0, 0, 0x00107e46, 5, 0x0100003e};
     static PS4_D3D11_RESOURCE Second;
     static PS4_D3D11_RTV SecondRtv;
     static PS4_D3D11_DSV Dsv;
@@ -1481,7 +1485,7 @@ TestPlainStreamOutput(void)
         {.InputRegister = 1, .InputSlot = 0, .AlignedByteOffset = 16, .DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
     PS4_D3D11_SHADER *const Hs = g_Dev.Hs, *const Ds = g_Dev.Ds;
     const PS4_WDDM_3D_CMD *Cmd;
-    UINT i, Compilations;
+    UINT i, Compilations, Views;
 
     Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
     g_Dev.InputLayout = &Layout;
@@ -1583,6 +1587,21 @@ TestPlainStreamOutput(void)
                                                 g_Dev.VsSrvs[g_Dev.SoVariant.SrvSlots[i]] != NULL));
     Compilations = g_Compilations;
     CHECK(Draw(33) != NULL && g_Compilations == Compilations);
+
+    /* The same slot holds one view for the vertex shader and another for the pixel shader. */
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    SetPixelShader(FetchPs);
+    memcpy(g_Dev.PsSrvs, g_Dev.DsSrvs, sizeof(g_Dev.PsSrvs));
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && g_Records[1] == NULL && Ps4WddmValidPointGsDraw(Cmd) && Cmd->Size == sizeof(*Cmd));
+    for (i = 0, Views = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        Views += Cmd->PsSrvs[i].Address != 0;
+    CHECK(Views == 2 && Cmd->Vs.ParamCount == 1);
+    Compilations = g_Compilations;
+    CHECK(Draw(33) != NULL && g_Compilations == Compilations);
+    ZeroMemory(g_Dev.PsSrvs, sizeof(g_Dev.PsSrvs));
+    SetPixelShader(tess_probe_ps_shex);
 
     SetGeometryShader(NULL);
     Ps4DestroyShaderVariant(&g_Dev, &g_Dev.SoVariant);
