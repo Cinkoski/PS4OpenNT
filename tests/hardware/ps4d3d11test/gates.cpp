@@ -7,7 +7,7 @@
 
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
- * starts. All but the last two run a probe on the GPU, and the path opens only
+ * starts. All but the last three run a probe on the GPU, and the path opens only
  * after the probe passed.
  */
 #include "test.h"
@@ -18,7 +18,7 @@
 const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
-    "tess", "fl11", "tess-gs", "predicate",
+    "tess", "fl11", "tess-gs", "predicate", "ps-uav",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -32,6 +32,7 @@ static const struct
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
+    {"GfxExperimentalPsUavs", false},
 };
 
 static const char ClassKey[] =
@@ -60,6 +61,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_INFO_PRIVATE_SO_SLOT0, GATE_SO},
         {PS4GPU_INFO_PRIVATE_SO_SLOTS, GATE_SO_SLOTS},
         {PS4GPU_INFO_PREDICATED_DRAW_DISPATCH, GATE_PREDICATE},
+        {PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS, GATE_PS_UAV},
     }, FeatureBits[] =
     {
         {PS4GPU_UMD_FEATURE_DRAW_AUTO, GATE_DRAW_AUTO},

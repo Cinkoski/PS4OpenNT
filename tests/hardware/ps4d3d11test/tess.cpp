@@ -2131,6 +2131,52 @@ static void Predicated(Test &T)
     T.Expect(Expected);
 }
 
+/* Every pixel counts itself in a raw buffer and names its patch in a typed one. */
+static void PixelUavs(Test &T)
+{
+    enum { PIXELS = 120 * 80, WORDS = 32 };
+    UINT Zeros[WORDS] = {}, Counts[WORDS] = {};
+    UINT *Names = (UINT *)T.Memory(PIXELS * sizeof(UINT));
+    ID3D11UnorderedAccessView *Views[2];
+    ID3D11RenderTargetView *Target;
+
+    T.Targets(120, 80);
+    Pipeline(T, Quad, FillDs, 24 * Quad.In, MixedFactors);
+    T.Ps("RWByteAddressBuffer Counts : register(u1);\n"
+         "RWBuffer<uint> Names : register(u2);\n"
+         "float4 main(float4 p : SV_Position, float4 c : COLOR) : SV_Target {\n"
+         "  uint n = (uint)(c.r * 255 + 0.5);\n"
+         "  Counts.InterlockedAdd(n * 4, 1);\n"
+         "  Names[(uint)p.y * 120 + (uint)p.x] = n * 3 + 1;\n"
+         "  return c; }\n", "ps_5_0");
+    ID3D11Buffer *Count = T.Buffer(D3D11_BIND_UNORDERED_ACCESS, Zeros, sizeof(Zeros),
+                                   D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+    ID3D11Buffer *Name = T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, PIXELS * sizeof(UINT));
+    Views[0] = T.BufferUav(Count, DXGI_FORMAT_R32_TYPELESS, WORDS, D3D11_BUFFER_UAV_FLAG_RAW);
+    Views[1] = T.BufferUav(Name, DXGI_FORMAT_R32_UINT, PIXELS);
+    Target = T.TargetView(0);
+    if (T.Bad())
+        return;
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 2, Views, NULL);
+    T.Draw(9 * Quad.In);
+    T.Draw(15 * Quad.In, 9 * Quad.In);
+    T.Ctx->OMSetRenderTargets(1, &Target, NULL);
+
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < PIXELS; ++i)
+        Names[i] = FILL;
+    for (UINT n = 0; n < 24; ++n)
+    {
+        FillExpected(Expected, Quad, n, n < 9 ? n : n - 9);
+        Counts[n + 1] = 17 * 17;
+        for (UINT k = 0; k < 17 * 17; ++k)
+            Names[(n / 6 * 20 + k / 17) * 120 + n % 6 * 20 + k % 17] = (n + 1) * 3 + 1;
+    }
+    T.ExpectWords("pixels per patch", Count, Counts, WORDS);
+    T.ExpectWords("patch of a pixel", Name, Names, PIXELS);
+    T.Expect(Expected);
+}
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -2184,6 +2230,7 @@ const Case TessellationCases[] =
     {"tess_mrt", TESS, MultipleTargets, "eight color targets, then one"},
     {"tess_msaa", TESS, Multisampled, "four samples per pixel, resolved"},
     {"tess_predicate", TESS | GATE_PREDICATE, Predicated, "occlusion predicate of patches decides about patches"},
+    {"tess_ps_uav", TESS | GATE_PS_UAV, PixelUavs, "pixel shader counts and names pixels in two buffers"},
     {"tess_gs_quad", TESS_GS, GsQuad, "a geometry shader passes the triangles of quad patches on"},
     {"tess_gs_tri", TESS_GS, GsTri, "same, triangle patches"},
     {"tess_gs_lines", TESS_GS, GsLines, "same, lines of isoline patches"},

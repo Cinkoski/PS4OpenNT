@@ -269,9 +269,9 @@ ID3D11DomainShader *Test::Ds(ID3DBlob *Code)
     return Keep(Shader);
 }
 
-ID3D11PixelShader *Test::Ps(const char *Source)
+ID3D11PixelShader *Test::Ps(const char *Source, const char *Profile)
 {
-    ID3DBlob *Code = Compile("ps_4_0", Source);
+    ID3DBlob *Code = Compile(Profile, Source);
     ID3D11PixelShader *Shader = NULL;
 
     if (Bad() || !Check(Dev->CreatePixelShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
@@ -361,6 +361,20 @@ ID3D11ShaderResourceView *Test::BufferSrv(const void *Bytes, UINT Size, DXGI_FOR
     Desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
     Desc.Buffer.NumElements = Elements;
     return Srv(Buffer(D3D11_BIND_SHADER_RESOURCE, Bytes, Size), &Desc);
+}
+
+ID3D11UnorderedAccessView *Test::BufferUav(ID3D11Buffer *Buffer, DXGI_FORMAT Format, UINT Elements, UINT Flags)
+{
+    D3D11_UNORDERED_ACCESS_VIEW_DESC Desc = {};
+    ID3D11UnorderedAccessView *Result = NULL;
+
+    Desc.Format = Format;
+    Desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    Desc.Buffer.NumElements = Elements;
+    Desc.Buffer.Flags = Flags;
+    if (Bad() || !Check(Dev->CreateUnorderedAccessView(Buffer, &Desc, &Result), "CreateUnorderedAccessView"))
+        return NULL;
+    return Keep(Result);
 }
 
 ID3D11RenderTargetView *Test::Rtv(ID3D11Texture2D *Texture)
