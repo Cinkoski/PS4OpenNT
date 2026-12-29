@@ -33,17 +33,14 @@
 #define D3D10_DDI_BIND_DEPTH_STENCIL 64
 #define DXGI_FORMAT_NV12 103
 #define MAXUINT UINT32_MAX
-#define PS4_D3D11_MAX_TEXTURE_DIMENSION 8192U
 #define PS4_D3D11_MAX_TEXTURE3D_DIMENSION 2048U
-#define PS4_D3D11_MAX_TEXTURE_ARRAY 512U
-#define PS4_D3D11_MAX_BUFFER_BYTES 0x08000000U
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
 
 typedef bool BOOL;
 typedef void VOID;
-typedef unsigned char BYTE;
+typedef unsigned char BYTE, UCHAR;
 typedef unsigned int UINT, D3DKMT_HANDLE;
 typedef int HRESULT, LONG;
 typedef size_t SIZE_T;
@@ -63,6 +60,7 @@ typedef struct
 } D3D11DDIARG_CREATERESOURCE;
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
+#include "fl11_policy.h"
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
     D3D10DDI_HSHADERRESOURCEVIEW;
 typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
@@ -451,32 +449,48 @@ static void TestResourceDimensions(void)
     D3D11DDIARG_CREATERESOURCE create = {
         .pMipInfoList = &mip, .ResourceDimension = D3D10DDIRESOURCE_TEXTURE2D,
         .MipLevels = 14, .ArraySize = 512};
+    const PS4_D3D11_RESOURCE_LIMITS level10 = Ps4D3d11ResourceLimits(FALSE);
+    const PS4_D3D11_RESOURCE_LIMITS level11 = Ps4D3d11ResourceLimits(TRUE);
 
-    CHECK(Ps4ResourceDimensionsSupported(&create));
+    CHECK(Ps4ResourceDimensionsSupported(&level10, &create));
     create.ArraySize = 513;
-    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
     create.ArraySize = 1;
     ++mip.TexelWidth;
-    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
     mip.TexelWidth = 4096;
     create.ResourceDimension = D3D10DDIRESOURCE_TEXTURE3D;
     mip.TexelHeight = 2048;
     mip.TexelDepth = 2048;
-    CHECK(Ps4ResourceDimensionsSupported(&create));
+    CHECK(Ps4ResourceDimensionsSupported(&level10, &create));
     ++mip.TexelDepth;
-    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
     create.ResourceDimension = D3D10DDIRESOURCE_TEXTURECUBE;
     mip.TexelWidth = mip.TexelHeight = 1024;
     create.ArraySize = 6 * 512;
-    CHECK(Ps4ResourceDimensionsSupported(&create));
+    CHECK(Ps4ResourceDimensionsSupported(&level10, &create));
     ++create.ArraySize;
-    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
     mip.TexelWidth = 128U * 1024U * 1024U;
     create.ResourceDimension = D3D10DDIRESOURCE_BUFFER;
     create.MipLevels = create.ArraySize = 1;
-    CHECK(Ps4ResourceDimensionsSupported(&create));
+    CHECK(Ps4ResourceDimensionsSupported(&level10, &create));
     ++mip.TexelWidth;
-    CHECK(!Ps4ResourceDimensionsSupported(&create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
+    CHECK(Ps4ResourceDimensionsSupported(&level11, &create));
+
+    mip.TexelWidth = mip.TexelHeight = 16384;
+    mip.TexelDepth = 1;
+    create.ResourceDimension = D3D10DDIRESOURCE_TEXTURE2D;
+    create.MipLevels = 15;
+    create.ArraySize = 2048;
+    CHECK(Ps4ResourceDimensionsSupported(&level11, &create));
+    CHECK(!Ps4ResourceDimensionsSupported(&level10, &create));
+    ++create.ArraySize;
+    CHECK(!Ps4ResourceDimensionsSupported(&level11, &create));
+    --create.ArraySize;
+    ++mip.TexelHeight;
+    CHECK(!Ps4ResourceDimensionsSupported(&level11, &create));
 }
 
 int main(void)
