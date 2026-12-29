@@ -247,6 +247,7 @@ patches.
 |---|---|---|
 | 21, `PS4_WDDM_3D_CMD_VERSION_TESS_MRT` | `Mrt` | `TessTail.Tess` |
 | 22, `PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT` | `GsMrt`: geometry shader and targets | `HighTess` |
+| 23, `PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS` | `CsUavs`: pixel-shader UAVs 1 to 7 | `TessTail.Tess` |
 
 The part without patches is where the version without patches has it, and it is validated,
 patched and emitted by the same code. No register depends on both parts; the host tests
@@ -255,6 +256,10 @@ compare every register with the draw without patches.
 Version 22 has no room for vertex buffers 4 to 31 and viewports 1 to 15, because the
 patches take that place. The user-mode driver leaves out buffers that the vertex shader
 does not read; a draw that needs one of the two ends with `E_NOTIMPL`.
+
+Version 23 has all limits of version 10: direct draws, one color target and buffers
+only, no depth buffer, MSAA, query, predicate, geometry shader or SRV section, and it
+needs `GfxExperimentalPsUavs`.
 
 MSAA, occlusion queries and predicates use record bits, not a layout, so tessellated draws
 have always taken them.
@@ -360,7 +365,7 @@ therefore skips the probe, and only the paths of this probe stay closed.
 - `Ps4PlanTessBindings` gives the bindings of the HS, the DS and then the GS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, pixel-shader UAVs, and `Load` from a `Texture3D`
+- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, and `Load` from a `Texture3D`
   mip other than 0. The same holds for a draw whose stages use more than 28
   different constant buffers or 32 samplers together, and for one that needs SRV sections while
   `GfxExperimentalSrvExt` is closed.
