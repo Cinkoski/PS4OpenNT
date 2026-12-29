@@ -144,7 +144,7 @@ Both logs, complete, are the test result.
 - To close a path, set its value in the display driver key to `0` as a
   `REG_DWORD` and restart. The values are `GfxVsSoDxbcProbe`, `GfxSoSlotsProbe`,
   `GfxDrawAutoProbe`, `GfxPointGsProbe`, `GfxGeometryGsProbe`, `GfxGsSoProbe`,
-  `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
+  `GfxSoStatsProbe`, `GfxExperimentalSrvExt` and `GfxShaderScratch`. A probe that hangs the GPU can
   leave the driver not working on every boot until its value is `0`, so have a
   second boot medium ready.
 - `GfxTessProbe` is different: it is off by default, because tessellation is not
@@ -173,11 +173,40 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `tess`, `cs` or `fl11` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `tess`, `cs` or `fl11` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
+
+### Shader limit cases
+
+The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
+device. They need no `-gates on`:
+
+```bat
+ps4d3d11test limits
+```
+
+- `limits_temps`, `limits_nested_blocks`, `limits_constant_table` and `limits_gs_inputs`
+  use only the registers of the GPU. A failure there is one of the shader compiler.
+- `limits_scratch_*` need the gate `scratch`: their shaders keep registers and arrays in a
+  scratch buffer. No console has run this path yet, and it has no probe at the start.
+  Start with `limits_scratch_array`, whose shader is the shortest.
+- All shaders that need no scratch buffer send the same commands with the gate open or
+  closed. If a `limits_scratch_*` case hangs, set `GfxShaderScratch` to `0` as a
+  `REG_DWORD` in the display driver key and restart. Such shaders are then rejected.
+- If only `limits_scratch_ps_waves` fails, waves that run at the same time share a part of
+  the buffer. If only `limits_scratch_mixed` fails, a draw changed the buffer while an
+  earlier one used it. A failure of one stage alone points to the register in which the
+  GPU passes the offset of the wave to that stage.
+- `Out of memory` (`0x8007000e`) from `limits_scratch_large_array` means that its 64 MB
+  did not fit.
+- `cs_scratch` and `tess_scratch` do the same for the stages of feature level 11_0. They
+  need the steps of the `cs` and `tess` cases.
+
+DXVK on lavapipe passes all of them but `limits_scratch_large_array`, for which it takes
+too long.
 
 ### Tessellation cases
 
