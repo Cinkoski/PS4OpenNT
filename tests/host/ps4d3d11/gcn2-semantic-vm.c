@@ -825,6 +825,26 @@ execute_vop2(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
             return vm_fail(vm, "truncated VOP2 literal at PC %u", vm->Pc);
         literal = vm->Code[(*next_pc)++];
     }
+    if (op == 0x01u || op == 0x02u)
+    {
+        /* v_readlane_b32 and v_writelane_b32 ignore EXEC. */
+        if (vector_source < GCN2_SEM_MAX_SGPRS)
+            lane = vm->Sgprs[vector_source] & 63u;
+        else if (vector_source >= 0x80u && vector_source < 0xC0u)
+            lane = vector_source - 0x80u;
+        else
+            return vm_fail(vm, "invalid lane select 0x%x at PC %u", vector_source, vm->Pc);
+        if (op == 0x01u)
+        {
+            if (source0 < 256u || destination >= 0x80u)
+                return vm_fail(vm, "invalid v_readlane_b32 at PC %u", vm->Pc);
+            return write_scalar32(vm, destination, vm->Vgprs[source0 - 256u][lane]);
+        }
+        if (source0 >= 256u || source0 == GCN_SRC_LITERAL)
+            return vm_fail(vm, "invalid v_writelane_b32 at PC %u", vm->Pc);
+        vm->Vgprs[destination][lane] = read_scalar32(vm, source0, 0u);
+        return 0;
+    }
     for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
     {
         uint32_t src0, src1, result = 0;
