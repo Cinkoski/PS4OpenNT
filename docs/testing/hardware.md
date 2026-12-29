@@ -144,7 +144,7 @@ Both logs, complete, are the test result.
 - To close a path, set its value in the display driver key to `0` as a
   `REG_DWORD` and restart. The values are `GfxVsSoDxbcProbe`, `GfxSoSlotsProbe`,
   `GfxDrawAutoProbe`, `GfxPointGsProbe`, `GfxGeometryGsProbe`, `GfxGsSoProbe`,
-  `GfxSoStatsProbe`, `GfxExperimentalSrvExt` and `GfxShaderScratch`. A probe that hangs the GPU can
+  `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
   leave the driver not working on every boot until its value is `0`, so have a
   second boot medium ready.
 - `GfxTessProbe` is different: it is off by default, because tessellation is not
@@ -158,6 +158,8 @@ Both logs, complete, are the test result.
   `GfxPipelineStatsProbe` probes at `0` while the probe runs. After a hang the display
   driver does not start, but the next start skips that probe. The value is `1` again when
   the probe has returned with the GPU idle, also if it failed.
+- `GfxShaderScratch` is off by default, because no console has run the scratch ring
+  yet. Set it to `1` or use `-gates on`.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
   the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
   its environment. `ps4d3d11test` sets the variable for itself. All other programs,
@@ -182,7 +184,7 @@ Both logs, complete, are the test result.
 ### Shader limit cases
 
 The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
-device. They need no `-gates on`:
+device. Only the `limits_scratch_*` cases need `-gates on`:
 
 ```bat
 ps4d3d11test limits
@@ -195,7 +197,7 @@ ps4d3d11test limits
   Start with `limits_scratch_array`, whose shader is the shortest.
 - All shaders that need no scratch buffer send the same commands with the gate open or
   closed. If a `limits_scratch_*` case hangs, set `GfxShaderScratch` to `0` as a
-  `REG_DWORD` in the display driver key and restart. Such shaders are then rejected.
+  `REG_DWORD` in the display driver key, or use `-gates off`, and restart. Such shaders are then rejected.
 - If only `limits_scratch_ps_waves` fails, waves that run at the same time share a part of
   the buffer. If only `limits_scratch_mixed` fails, a draw changed the buffer while an
   earlier one used it. A failure of one stage alone points to the register in which the
