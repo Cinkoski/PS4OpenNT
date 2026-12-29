@@ -164,7 +164,11 @@ Both logs, complete, are the test result.
   DWM included, keep feature level 10_1. See
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
-  `-gates off` removes them, which restores the default.
+  `-gates off` removes them, which restores the default. It also sets the MSAA probes
+  (gates `msaa` and `msaa-depth`), `GfxConditionalExecProbe` (`predicate`) and
+  `GfxPipelineStatsProbe` (`statistics`), which are off by default. It leaves out
+  `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
+  `GfxSeparateVsSrvProbe` and `GfxTimestampProbe`.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
@@ -181,8 +185,8 @@ The `tess` cases need `GfxTessProbe` and `GfxFeatureLevel11Test`, which are off 
 default; without them every `tess` case prints `SKIP`. They use a feature level 11_0
 device. The other groups keep their feature level 10 device, so one run covers all.
 
-Have a second boot medium ready: a tessellation probe that hangs the GPU can keep the
-driver from starting. Then, in a command prompt that runs as administrator:
+A probe that hangs the GPU keeps the display driver from starting in that boot. The next
+start skips it, but have a second boot medium ready. Then, in a command prompt that runs as administrator:
 
 1. Switch everything on for one boot, and restart:
 
@@ -222,8 +226,8 @@ step rates 1 and 2. A patch in the wrong cell points to the base vertex, the fir
 
 The cases `tess_mrt`, `tess_gs_mrt`, `tess_msaa` and `tess_predicate` check the output
 merger behind the patches. `tess_msaa` skips itself when the driver reports no 4x format.
-`tess_predicate` needs the gate `predicate`, which `-gates on` does not open: set
-`GfxConditionalExecProbe` and `GfxPipelineStatsProbe` to `1` as well to run it.
+`tess_predicate` needs the gate `predicate`, which `GfxConditionalExecProbe` and
+`GfxPipelineStatsProbe` open together.
 `tess_ps_uav` needs the gate `ps-uav`, which `-gates on` opens with the value
 `GfxExperimentalPsUavs`. That value has no probe and is off by default.
 

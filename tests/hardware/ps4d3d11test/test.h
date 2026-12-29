@@ -38,10 +38,13 @@ enum
     GATE_TESS = 1 << 8,
     GATE_FL11 = 1 << 9,         /* the driver may report feature level 11_0 */
     GATE_TESS_GS = 1 << 10,     /* geometry shader and stream output behind patches */
-    GATE_PREDICATE = 1 << 11,   /* occlusion predicates; -gates on does not open it */
+    GATE_PREDICATE = 1 << 11,   /* occlusion predicates */
     GATE_PS_UAV = 1 << 12,      /* pixel-shader UAVs */
     GATE_COMPUTE = 1 << 13,     /* dispatches; the driver tests them at every start */
-    GATE_COUNT = 14,
+    GATE_MSAA = 1 << 14,        /* color targets with 4 and 8 samples */
+    GATE_MSAA_DEPTH = 1 << 15,
+    GATE_STATISTICS = 1 << 16,  /* pipeline statistics that the GPU counts */
+    GATE_COUNT = 17,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */

@@ -8,7 +8,9 @@
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
  * starts. All but the last three run a probe on the GPU, and the path opens only
- * after the probe passed.
+ * after the probe passed. The driver turns the values that are off by default off
+ * while their probe runs, so that a hang happens only once. Do not add a value of a
+ * probe without that protection, or GfxMsaaArrayRtvProbe, which stalled the GPU.
  */
 #include "test.h"
 #include <dxgi.h>
@@ -18,7 +20,8 @@
 const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
-    "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute",
+    "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute", "msaa", "msaa-depth",
+    "statistics",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -28,7 +31,11 @@ static const struct
     bool DefaultOn;
 } GateValues[] =
 {
+    {"GfxMsaaResolveProbe", false}, {"GfxMsaaRasterProbe", false}, {"GfxMsaaDepthProbe", false},
+    {"GfxMsaaFmaskProbe", false}, {"GfxMsaaSrgbResolveProbe", false}, {"GfxMsaaDepthSrvProbe", false},
+    {"GfxMsaaD16SrvProbe", false}, {"GfxMsaaD32S8SrvsProbe", false}, {"GfxMsaaIntegerClearProbe", false},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
+    {"GfxConditionalExecProbe", false}, {"GfxPipelineStatsProbe", false},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
@@ -62,6 +69,8 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_INFO_PRIVATE_SO_SLOTS, GATE_SO_SLOTS},
         {PS4GPU_INFO_PREDICATED_DRAW_DISPATCH, GATE_PREDICATE},
         {PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS, GATE_PS_UAV},
+        {PS4GPU_INFO_MSAA_RGBA8, GATE_MSAA},
+        {PS4GPU_INFO_MSAA_DEPTH, GATE_MSAA_DEPTH},
     }, FeatureBits[] =
     {
         {PS4GPU_UMD_FEATURE_DRAW_AUTO, GATE_DRAW_AUTO},
@@ -79,6 +88,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
     } CapBits[] =
     {
         {PS4GPU_CAP_COMPUTE_TEST_OK, GATE_COMPUTE},
+        {PS4GPU_CAP_GFX3D_PIPELINE_STATS, GATE_STATISTICS},
     };
     static PS4GPU_ESCAPE_QUERY_INFO Info;
     PS4GPU_UMD_PRIVATE_INFO Private = {};
