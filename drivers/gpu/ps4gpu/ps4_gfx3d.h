@@ -88,6 +88,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         SeparateVsSrvsProbePassed;
     BOOLEAN         ExperimentalPsUavsEnabled;
     BOOLEAN         ExperimentalSrvExtEnabled;
+    BOOLEAN         ShaderScratchEnabled; /* The GfxShaderScratch gate. */
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */
@@ -456,6 +457,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   PointGsRing;
     ULONGLONG   PsCode;
     ULONGLONG   CsCode;
+    ULONGLONG   Scratch;             /* Ring of the record's scratch section. */
     ULONGLONG   Vbs[PS4_3D_MAX_WDDM_VBS];
     ULONGLONG   VsCbs[PS4_3D_MAX_VS_CBS];
     ULONGLONG   PsCbs[PS4_3D_MAX_PS_CBS];

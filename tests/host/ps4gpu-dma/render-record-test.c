@@ -64,7 +64,7 @@ typedef int NTSTATUS;
 
 typedef struct
 {
-    BOOLEAN ExperimentalSrvExtEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
+    BOOLEAN ExperimentalSrvExtEnabled, ShaderScratchEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN DrawAutoProbePassed, TessProbePassed, TessGsProbePassed;
@@ -237,6 +237,66 @@ static void TestSoStats(void)
     Patches[0].AllocationOffset = 0;
     cmd->Version = PS4_WDDM_3D_CMD_VERSION; /* Other draws have no such result. */
     CHECK(Render() == STATUS_INVALID_PARAMETER);
+}
+
+/* The scratch ring is written, whichever shaders use it, and has a gate of its own. */
+static void TestScratch(void)
+{
+    const BOOLEAN srv_ext = Context.Hw.Gfx3d.ExperimentalSrvExtEnabled;
+    const ULONG ops[] = {PS4_3D_OP_DRAW, PS4_3D_OP_DISPATCH};
+    PS4_WDDM_3D_CMD *cmd;
+    PS4_3D_SRV_BINDING *ring;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(ops); ++i)
+    {
+        CommandBytes = PatchCount = 0;
+        WriteOperation = 1;
+        cmd = BeginRecord(ops[i]);
+        CommandBytes = cmd->Size;
+        if (ops[i] == PS4_3D_OP_DRAW)
+            cmd->Ps.PgmRsrc2 = PS4_3D_RSRC2_SCRATCH_EN;
+        else
+            cmd->Cs.PgmRsrc2 = PS4_3D_RSRC2_SCRATCH_EN;
+        CHECK(Render() == STATUS_INVALID_PARAMETER); /* No ring. */
+        ring = AddSection(cmd, PS4_3D_EXT_STAGE_SCRATCH, 0, 1);
+        CommandBytes = cmd->Size;
+        *ring = (PS4_3D_SRV_BINDING){.Address = 0xdeadbeef00ULL, .Flags = PS4_3D_SRV_FLAG_BUFFER,
+                                     .Width = 2048, .ByteSize = 16 * 2048};
+        Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
+        Context.Hw.Gfx3d.ShaderScratchEnabled = FALSE;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = FALSE;
+        Context.Hw.Gfx3d.ShaderScratchEnabled = TRUE;
+        CHECK(Render() == STATUS_SUCCESS);
+        CHECK(Ps4WddmScratchRing((PS4_WDDM_3D_CMD *)Dma)->Address == 0x100000);
+        Patches[0].AllocationOffset = AllocationSize - 16 * 2048;
+        CHECK(Render() == STATUS_SUCCESS);
+        Patches[0].AllocationOffset += 256;
+        CHECK(Render() == STATUS_INVALID_PARAMETER);
+        Patches[0].AllocationOffset = 128;
+        CHECK(Render() == STATUS_INVALID_PARAMETER);
+        Patches[0].AllocationOffset = 0;
+        ring->ByteSize -= 2048;
+        CHECK(Render() == STATUS_INVALID_PARAMETER); /* Less than one thread group. */
+        ring->ByteSize += 2048;
+        WriteOperation = 0;
+        CHECK(Render() == STATUS_INVALID_PARAMETER);
+        WriteOperation = 1;
+        /* The gate of the ring does not open the SRV sections. */
+        ring = NULL;
+        cmd->Size = sizeof(*cmd);
+        PatchCount = 0;
+        AddSection(cmd, ops[i] == PS4_3D_OP_DRAW ? PS4_3D_EXT_STAGE_PS : PS4_3D_EXT_STAGE_CS, 16, 1);
+        *AddSection(cmd, PS4_3D_EXT_STAGE_SCRATCH, 0, 1) = (PS4_3D_SRV_BINDING){
+            .Flags = PS4_3D_SRV_FLAG_BUFFER, .Width = 1024, .ByteSize = 16 * 1024};
+        CommandBytes = cmd->Size;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
+        CHECK(Render() == STATUS_SUCCESS);
+    }
+    Context.Hw.Gfx3d.ShaderScratchEnabled = FALSE;
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
 }
 
 /* A tessellation draw, with its ring in the same allocation as its programs. */
@@ -508,6 +568,8 @@ int main(void)
     cmd->Op = PS4_3D_OP_DRAW;
     copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
+    TestScratch();
+    WriteOperation = 0;
     TestSoStats();
     TestTess();
     TestTessSo();
