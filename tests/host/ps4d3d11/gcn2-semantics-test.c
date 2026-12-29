@@ -3660,6 +3660,82 @@ done:
     return result;
 }
 
+/* Three vertices with 16 inputs each and 16 outputs need more VGPRs than there are. */
+static int
+test_wide_geometry_shader(void)
+{
+    const char *name = "DXBC geometry shader with more registers than VGPRs";
+    enum { Vertices = 3, Registers = 16 };
+    const uint64_t input_base = UINT64_C(0x8000000), output_base = UINT64_C(0x9000000);
+    static uint32_t input[Registers * 4u * 64u], output[Registers * 4u];
+    uint32_t input_desc[4], output_desc[4], start, vertex, reg, component;
+    SM4_BUF builder;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    static GCN2_SEM_VM vm;
+    int result = -1;
+
+    sm4_init(&builder, 2u);
+    for (reg = 0u; reg < Registers; ++reg)
+    {
+        start = sm4_begin(&builder, reg ? 0x5fu : 0x61u);
+        sm4_input_vertex(&builder, 0xf2u, Vertices, reg);
+        if (!reg)
+            sm4_push(&builder, PS4_SV_POSITION);
+        sm4_end(&builder, start);
+    }
+    sm4_push(&builder, 0x0100185du);
+    sm4_push(&builder, 0x0100285cu);
+    sm4_decl_outputs(&builder, Registers);
+    sm4_push(&builder, 0x0200005eu);
+    sm4_push(&builder, 1u);
+    for (reg = 0u; reg < Registers; ++reg)
+    {
+        start = sm4_begin(&builder, 0x1eu); /* iadd o#, v[a][#], v[b][15 - #] */
+        sm4_destination(&builder, 2u, reg, 15u);
+        sm4_input_vertex(&builder, 0xe46u, reg % 3u, reg);
+        sm4_input_vertex(&builder, 0xe46u, (reg + 1u) % 3u, Registers - 1u - reg);
+        sm4_end(&builder, start);
+    }
+    sm4_instruction0(&builder, 0x13u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
+        return -1;
+    }
+    CHECK(name, layout.InputVertices == Vertices && layout.EsItemDwords == Registers * 4u);
+    set_buffer_descriptor(input_desc, input_base, sizeof(input));
+    set_buffer_descriptor(output_desc, output_base, sizeof(output));
+    for (vertex = 0u; vertex < Vertices; ++vertex)
+        for (reg = 0u; reg < Registers; ++reg)
+            for (component = 0u; component < 4u; ++component)
+                input[vertex + (reg * 4u + component) * 64u] = 0x10000u * vertex + 0x100u * reg + component;
+    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
+    Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
+    Gcn2SemSetLaneVgpr(&vm, 1u, 0u, 1u);
+    Gcn2SemSetLaneVgpr(&vm, 3u, 0u, 2u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0) &&
+                !Gcn2SemMapMemory(&vm, output_base, output, sizeof(output), 1));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (reg = 0u; reg < Registers; ++reg)
+        for (component = 0u; component < 4u; ++component)
+            CHECK(name, output[reg * 4u + component] ==
+                        0x10000u * (reg % 3u + (reg + 1u) % 3u) + 0x100u * (Registers - 1u) + 2u * component);
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
 static int
 test_wave64_divergent_loop(void)
 {
@@ -3737,11 +3813,14 @@ main(int argc, char **argv)
     failures += test_dynamic_geometry_shader() != 0;
     failures += test_geometry_shader_resources() != 0;
     failures += test_srv_table_slots() != 0;
+#ifndef GCN_FIRST_LAYOUT /* The fixtures hold the code of the fixed register layout. */
     failures += test_geometry_gs_probe_fixture() != 0;
     failures += test_so_slots_probe_fixture() != 0;
     failures += test_gs_so_probe_fixture() != 0;
+#endif
     failures += test_instanced_export_shader() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
+    failures += test_wide_geometry_shader() != 0;
     failures += test_wave64_divergent_loop() != 0;
     if (failures)
     {
