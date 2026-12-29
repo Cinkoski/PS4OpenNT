@@ -22,3 +22,16 @@ Ps4D3d11CanAdvertiseFl11(
     return (OfflineQualified & Required) == Required &&
            (HardwareQualified & Required) == Required;
 }
+
+/*
+ * Tests can have the unqualified level: the registry opens it for the adapter, and
+ * the process has to ask as well. DWM asks for 11_0 first, so without the second
+ * step a driver bug on a new path could take the desktop with it.
+ */
+static __inline int
+Ps4D3d11TestsFl11(
+    unsigned long UmdFeatures,
+    int ProcessAsked)
+{
+    return ProcessAsked && (UmdFeatures & PS4GPU_UMD_FEATURE_FL11_TEST) != 0;
+}

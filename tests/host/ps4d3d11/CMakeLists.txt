@@ -211,7 +211,7 @@ target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
 target_compile_features(ps4d3d11_fl11_policy_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.fl11_policy COMMAND ps4d3d11_fl11_policy_test)
 
-foreach(entry Ps4GetCaps Ps4QueryUmdPrivateInfo)
+foreach(entry Ps4ReportsFeatureLevel11 Ps4GetCaps Ps4QueryUmdPrivateInfo)
     umd_function(${entry})
 endforeach()
 configure_file(fl11-capability-test.c.in fl11-capability-test.c @ONLY)

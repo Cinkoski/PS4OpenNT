@@ -98,6 +98,7 @@ typedef struct _PS4_GFX3D_STATE
     /* The probe allocations outlive a failed result, so they qualify nothing. */
     BOOLEAN         PointGsProbePassed;
     BOOLEAN         TessProbePassed; /* Set only by Ps4Gfx3dProbeTessellation. */
+    BOOLEAN         FeatureLevel11TestEnabled; /* Opt-in for tests; the UMD does the rest. */
     BOOLEAN         ResourceMinLodTestEnabled;
     ULONG           ExperimentalTimestampHz;
     ULONG           RenderTestDurationUs;
