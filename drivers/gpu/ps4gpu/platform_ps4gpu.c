@@ -1790,6 +1790,41 @@ Ps4GpuDisarmProbe(
     return NT_SUCCESS(Status);
 }
 
+static BOOLEAN
+Ps4GpuGfxRingIdle(
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    return Ps4Gfx7QueryCompletedFence(&Context->Hw.Gfx, FALSE) == Context->Hw.Gfx.GfxRing.NextFence;
+}
+
+/* Ask for a startup probe that the caller ends with Ps4GpuEndProbe. No probe starts while an
+ * earlier one can still own the GFX ring. */
+static BOOLEAN
+Ps4GpuBeginProbe(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    return !Context->Hw.Gfx3d.AdvancedProbePending && Ps4GpuGfxRingIdle(Context) &&
+           Ps4GpuDisarmProbe(PhysicalDeviceObject, ValueName);
+}
+
+/* A probe that failed, but left the ring idle, may run again at the next start. */
+static VOID
+Ps4GpuEndProbe(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    if (Context->Hw.Gfx3d.AdvancedProbePending || !Ps4GpuGfxRingIdle(Context))
+    {
+        Context->Hw.Gfx3d.AdvancedProbePending = TRUE;
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: %ls stalled the GFX ring and stays off\n", ValueName);
+        return;
+    }
+    (VOID)Ps4GpuWriteDriverDword(PhysicalDeviceObject, ValueName, 1UL);
+}
+
 /* A path whose probe passed on a PS4 Slim is on unless its value is 0. The
  * probe still runs at every start and keeps the path closed if it fails. */
 static BOOLEAN
@@ -2846,7 +2881,7 @@ SoftGpuPlatformQueryStart(
             else if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce"))
                 Ps4GpuProbeLiverpoolOnce(Context, Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce", TRUE, FALSE, TRUE, Ps4UvdProbeTimeoutBar5, 2);
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA resolve probe status=0x%08lx\n", (ULONG)HwStatus);
@@ -2867,9 +2902,10 @@ SoftGpuPlatformQueryStart(
                         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA depth probe status=0x%08lx\n", (ULONG)HwStatus);
                     }
                 }
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, TRUE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA sRGB resolve probe status=0x%08lx\n", (ULONG)ProbeStatus);
@@ -2879,31 +2915,35 @@ SoftGpuPlatformQueryStart(
                     Context->Hw.Gfx3d.MsaaSrgbProbePassed = NT_SUCCESS(ProbeStatus);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA sRGB raster/copy/load probe status=0x%08lx\n", (ULONG)ProbeStatus);
                 }
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D32_FLOAT);
                 Context->Hw.Gfx3d.MsaaDepthSrvProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D32 SRV probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaDepthProbePassed &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D16_UNORM);
                 Context->Hw.Gfx3d.MsaaD16SrvProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D16 SRV probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaDepthProbePassed &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe"))
             {
                 NTSTATUS ProbeStatus;
                 Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: MSAA D32S8 SRVs probe begin\n");
                 ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D32_FLOAT_S8X24_UINT);
                 Context->Hw.Gfx3d.MsaaD32S8SrvsProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA D32S8 SRVs probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaDepthProbePassed &&
@@ -2936,11 +2976,18 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaSliceSrvEnable");
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe"))
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, TRUE);
                 Context->Hw.Gfx3d.MsaaIntegerProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer clear/draw/load/copy probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe");
+            }
+            if (Context->Hw.Gfx3d.AdvancedProbePending)
+            {
+                InterlockedExchange(&Ps4AdvancedProbeStalled, 1);
+                Status = STATUS_IO_TIMEOUT;
+                goto Fail;
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxStreamOutputProbe"))
@@ -2993,7 +3040,7 @@ SoftGpuPlatformQueryStart(
                 HwStatus = Ps4Gfx3dProbeTimestamp(&Context->Hw.Gfx3d, TimestampHz);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamp probe status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxConditionalExecProbe"))
+            if (VerifiedPciId && Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxConditionalExecProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeConditionalExecution(&Context->Hw.Gfx3d);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 cond_exec probe status=0x%08lx\n", (ULONG)HwStatus);
@@ -3021,8 +3068,9 @@ SoftGpuPlatformQueryStart(
                         }
                     }
                 }
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxConditionalExecProbe");
             }
-            if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxPipelineStatsProbe"))
+            if (VerifiedPciId && Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxPipelineStatsProbe"))
             {
                 HwStatus = Ps4Gfx3dProbePipelineStats(&Context->Hw.Gfx3d, FALSE);
                 Context->Hw.Gfx3d.PipelineStatsProbePassed = NT_SUCCESS(HwStatus);
@@ -3033,6 +3081,7 @@ SoftGpuPlatformQueryStart(
                     Context->Hw.Gfx3d.DispatchPredicateProbePassed = NT_SUCCESS(HwStatus);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 predicated dispatch probe status=0x%08lx\n", (ULONG)HwStatus);
                 }
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxPipelineStatsProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH)
             {
@@ -3054,8 +3103,7 @@ SoftGpuPlatformQueryStart(
                         }
                     }
                 }
-                if (!Context->Hw.Gfx3d.AdvancedProbePending &&
-                    Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTessProbe"))
+                if (Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxTessProbe"))
                 {
                     HwStatus = Ps4Gfx3dProbeTessellation(&Context->Hw.Gfx3d);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation probe status=0x%08lx\n", (ULONG)HwStatus);
@@ -3067,13 +3115,14 @@ SoftGpuPlatformQueryStart(
                         if (!Context->Hw.Gfx3d.AdvancedProbePending)
                             (VOID)Ps4GpuWriteDriverDword(Device->PhysicalDeviceObject, L"GfxTessGsProbe", 1UL);
                     }
+                    Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxTessProbe");
                 }
-                if (Context->Hw.Gfx3d.AdvancedProbePending)
-                {
-                    InterlockedExchange(&Ps4AdvancedProbeStalled, 1);
-                    Status = !NT_SUCCESS(HwStatus) ? HwStatus : STATUS_IO_TIMEOUT;
-                    goto Fail;
-                }
+            }
+            if (Context->Hw.Gfx3d.AdvancedProbePending)
+            {
+                InterlockedExchange(&Ps4AdvancedProbeStalled, 1);
+                Status = !NT_SUCCESS(HwStatus) ? HwStatus : STATUS_IO_TIMEOUT;
+                goto Fail;
             }
         }
     }
