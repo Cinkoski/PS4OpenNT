@@ -1151,6 +1151,108 @@ static VOID TestTessellationGeometryDraws(VOID)
     Gfx3d.TessProbePassed = Gfx3d.TessGsProbePassed = FALSE;
 }
 
+/* The buffers of stream output (VGT_STRMOUT_*). */
+static BOOLEAN IsStreamOutputRegister(ULONG Register)
+{
+    return (Register >= 0xA2B4 && Register <= 0xA2C3) || Register == 0xA2E5 || Register == 0xA2E6;
+}
+
+/* A rasterized draw with stream output takes the rasterizer state of the same draw without it. */
+static VOID TestStreamOutputDrawState(VOID)
+{
+    static const ULONG States[] = {
+        0, PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS, PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES,
+        PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP, PS4_WDDM_3D_CMD_VERSION_ADJACENCY,
+        PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES, PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL,
+        PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER, PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL,
+    };
+    static PS4_WDDM_3D_CMD Cmd;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    static ULONG Reference[0x10000];
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG State, So, i;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(1UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    for (State = 0; State < RTL_NUMBER_OF(States); ++State)
+        for (So = 0; So < 2; ++So)
+        {
+            memset(&Cmd, 0, sizeof(Cmd));
+            memset(&Addrs, 0, sizeof(Addrs));
+            memset(Shadow, 0, sizeof(Shadow));
+            Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+            Cmd.Size = sizeof(Cmd);
+            Cmd.Op = PS4_3D_OP_DRAW;
+            Cmd.Version = (So ? PS4_WDDM_3D_CMD_VERSION_GS_SO : PS4_WDDM_3D_CMD_VERSION) | States[State];
+            Cmd.Topology = States[State] == PS4_WDDM_3D_CMD_VERSION_ADJACENCY ? PS4_3D_TOPO_TRILIST_ADJ :
+                                                                               PS4_3D_TOPO_TRILIST;
+            Cmd.VertexOrIndexCount = 48;
+            Cmd.InstanceCount = 1;
+            Cmd.CullMode = PS4_3D_CULL_NONE;
+            Cmd.ColorWriteMask = 0xF;
+            Cmd.RtvFormat = States[State] == PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER ? PS4_3D_FMT_R8G8B8A8_UINT :
+                                                                                      PS4_3D_FMT_R8G8B8A8_UNORM;
+            Cmd.RtvWidth = Cmd.RtvHeight = Cmd.DsvWidth = Cmd.DsvHeight = 64;
+            Cmd.RtvPitchBytes = Cmd.DsvPitchBytes = 256;
+            Cmd.DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+            Cmd.DrawFlags = PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_DEPTH_WRITE | PS4_3D_DRAW_STENCIL_ENABLE;
+            Cmd.DepthFunc = PS4_3D_CMP_LESS;
+            Cmd.StencilReadMask = Cmd.StencilWriteMask = 0xFF;
+            Cmd.FrontStencil = (PS4_3D_STENCIL_FACE){PS4_3D_CMP_ALWAYS, PS4_3D_STENCIL_OP_KEEP,
+                PS4_3D_STENCIL_OP_KEEP, PS4_3D_STENCIL_OP_INCR};
+            Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+            Cmd.ViewportMaxDepth = 1.0f;
+            Cmd.Vs.CodeSizeBytes = Cmd.Ps.CodeSizeBytes = 4;
+            Cmd.Vs.ParamCount = Cmd.Ps.ParamCount = 1;
+            Cmd.Vs.PgmRsrc2 = So ? 0x1F20 : 0x20;
+            Cmd.Ps.PsInputEna = 2;
+            Cmd.Vs.CodeAddress = Addrs.VsCode = Target.GpuMcAddr;
+            Cmd.Ps.CodeAddress = Addrs.PsCode = Target.GpuMcAddr + 0x100;
+            Cmd.RtvAddress = Addrs.Rtv = Target.GpuMcAddr + 0x10000;
+            Cmd.DsvAddress = Addrs.Dsv = Target.GpuMcAddr + 0x20000;
+            switch (States[State])
+            {
+                case PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS:
+                    Cmd.DepthBias.Constant = 7;
+                    Cmd.DepthBias.Slope = 2.0f;
+                    break;
+                case PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES:
+                    Cmd.Vs.VsDistanceMasks = 0x201;
+                    break;
+                case PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP:
+                    Cmd.Vs.ParamCount = Cmd.Ps.ParamCount = 32;
+                    break;
+                case PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL:
+                    Cmd.BackStencil = Cmd.FrontStencil;
+                    Cmd.BackStencil.PassOp = PS4_3D_STENCIL_OP_DECR;
+                    break;
+            }
+            if (So)
+            {
+                Cmd.GsSo.Targets[0] = (PS4_3D_SO_TARGET){.BufferAddress = Target.GpuMcAddr + 0x80000,
+                    .CursorAddress = Target.GpuMcAddr + 0x90000, .BufferBytes = 4096, .StrideBytes = 16, .Enabled = 1};
+                Addrs.SoBuffers[0] = Target.GpuMcAddr + 0x80000;
+                Addrs.SoCursors[0] = Target.GpuMcAddr + 0x90000;
+                CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&Cmd) && Ps4WddmValidSoDraw(&Cmd));
+            }
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
+            if (!So)
+            {
+                memcpy(Reference, Registers, sizeof(Reference));
+                continue;
+            }
+            for (i = 0xA000; i < 0xA400; ++i)
+                if (Registers[i] != Reference[i] && !IsStreamOutputRegister(i))
+                {
+                    fprintf(stderr, "state %08x: register %04x is %08x, not %08x\n", States[State], i,
+                            Registers[i], Reference[i]);
+                    exit(1);
+                }
+            CHECK((Registers[0xA2E5] & 0xF) == 1 && Registers[0xA2E6] == 1); /* Stream 0 and buffer 0. */
+        }
+    Report("state of rasterized stream output");
+}
+
 /* Patches with the parts of other layouts take the state of those layouts without patches,
  * except for the hardware stages of the vertex and the domain shader. */
 static VOID TestTessellationLayouts(VOID)
@@ -2158,6 +2260,7 @@ int main(void)
     TestLargestGeometryDraw();
     TestTessellationDraws();
     TestTessellationGeometryDraws();
+    TestStreamOutputDrawState();
     TestTessellationLayouts();
     TestTessellationResources();
     TestTessellationVolumes();

@@ -62,6 +62,42 @@ main(void)
                     PS4_3D_DRAW_SCISSOR_ENABLE;
     CHECK(Ps4WddmValidSoDraw(&cmd));
 
+    {
+        /* The state bits of a rasterized draw, and what these records have no room for. */
+        static const ULONG taken[] = {
+            PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES, PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL,
+            PS4_WDDM_3D_CMD_VERSION_TWO_SIDED_STENCIL, PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES,
+            PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID, PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER,
+            PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP, PS4_WDDM_3D_CMD_VERSION_BC_1D,
+            PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS, PS4_WDDM_3D_CMD_VERSION_ADJACENCY,
+            PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS, PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS,
+        };
+        static const ULONG excluded[] = {
+            PS4_WDDM_3D_CMD_VERSION_PREDICATE, PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR,
+            PS4_WDDM_3D_CMD_VERSION_MSAA_SRV, PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH,
+        };
+        const ULONG version = cmd.Version;
+        ULONG i, all = version;
+
+        for (i = 0; i < sizeof(taken) / sizeof(taken[0]); ++i)
+        {
+            cmd.Version = version | taken[i];
+            CHECK(PS4_WDDM_3D_CMD_HAS_SO(&cmd) && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && Ps4WddmValidSoDraw(&cmd));
+            all |= taken[i];
+            /* A plain point list has no such state. */
+            cmd.Version = PS4_WDDM_3D_CMD_VERSION_SO_SLOTS | taken[i];
+            CHECK(!!PS4_WDDM_3D_CMD_HAS_SO(&cmd) == (taken[i] == PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS));
+        }
+        cmd.Version = all;
+        CHECK(PS4_WDDM_3D_CMD_HAS_SO(&cmd) && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && Ps4WddmValidSoDraw(&cmd));
+        for (i = 0; i < sizeof(excluded) / sizeof(excluded[0]); ++i)
+        {
+            cmd.Version = version | excluded[i];
+            CHECK(!PS4_WDDM_3D_CMD_HAS_SO(&cmd) && !PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
+        }
+        cmd.Version = version;
+    }
+
     cmd.Ps.CodeSizeBytes = 0;
     CHECK(!Ps4WddmValidSoDraw(&cmd));
     cmd.Ps.CodeSizeBytes = 16;
