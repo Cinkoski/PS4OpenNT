@@ -185,8 +185,8 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `msaa`, `tess`, `cs` or
-  `fl11` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `msaa`, `queries`,
+  `tess`, `cs` or `fl11` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -262,6 +262,46 @@ probe and the `msaa` cases pass on a console at 4x and 8x, then make the probe r
 default, and remove the environment check last.
 
 DXVK on lavapipe passes the 4x cases. It has no 8 samples, so the 8x cases fail there.
+
+### Query and predication cases
+
+The `queries` cases use a feature level 10 device, so Direct3D 10_1 applications depend on
+them too. Most of them need no gate:
+
+```bat
+ps4d3d11test queries fl11_predicate*
+```
+
+| Cases | Gates | Checks |
+|---|---|---|
+| `query_event`, `query_timestamps`, `query_occlusion` | none | event, time, exact sample counts of overlapping, empty and 1500-draw queries |
+| `query_statistics`, `query_statistics_gs` | `statistics`, the second also those of `gs` | all counters of the Direct3D 10 stages |
+| `query_so_draws` | those of `so` and `draw-auto` | active queries drop no stream-output draw and never report it as hidden |
+| `predicate_commands`, `predicate_deferred`, `predicate_rebound` | none | `SetPredication` with both results and both values, and with `NULL`, for each command: draws, clears, copies, updates, `GenerateMips`, `ResolveSubresource`; `Map` always runs |
+| `predicate_hint` | none | same with `PREDICATEHINT`, which may run any command |
+| `predicate_overflow` | those of `so` and `so-stats` | same with `SO_OVERFLOW_PREDICATE` |
+| `fl11_predicate_compute` | `fl11`, `compute` | dispatches, UAV clears, `CopyStructureCount` |
+
+These run as an ordinary application does. Three cases opt in to GPU paths that no console
+has run yet, through the environment variables that
+[dx10-11.md](../ps4-gpu/dx10-11.md#queries) describes. Run them last, because a wrong
+record can hang the GPU:
+
+```bat
+ps4d3d11test predicate_commands_gpu fl11_predicate_compute_gpu query_so_draws_counted
+```
+
+If a `_gpu` case fails and the one without it passes, the predicate of that record is wrong.
+A line `Draw: ran with result 1 value 1` names the command, the query result and
+`PredicateValue`; equal values must skip it. The commands may become default-on after both
+`_gpu` cases pass on a console.
+
+`query_timestamps` prints the values and the frequency. The driver takes them from the CPU
+unless `GfxTimestampProbe` and `GfxTimestampHz` are set.
+
+DXVK on lavapipe ignores predicates and rejects the overflow predicate, so there the
+`predicate_*` cases fail except `predicate_hint`. It also draws nothing for rasterized
+stream output, so `query_so_draws*` fail as `so_vs_raster` does. It passes the others.
 
 ### Tessellation cases
 
@@ -364,14 +404,15 @@ not have yet, so they fail until these exist:
 | `fl11_mip_views_*`, `fl11_mip_chain`, other `fl11_generate_mips_*` | `PASS`: views of one mip, and GPU writes to mips |
 | `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `PASS` with the gates `msaa`, `msaa-depth` and `msaa-formats`; otherwise the message lists the formats without that sample count |
 | `fl11_texture_16k_*`, `fl11_texture_2048_slices`, `fl11_buffer_160mb`, `fl11_input_32_*`, `fl11_deferred_*` | `PASS` |
-| `fl11_msaa_*_resolve`, `fl11_msaa_*_depth`, `fl11_statistics`, `fl11_predicate` | `PASS` with the gates `msaa`, `msaa-depth`, `statistics` and `predicate`, which no console run has opened together yet |
+| `fl11_msaa_*_resolve`, `fl11_msaa_*_depth`, `fl11_statistics`, `fl11_predicate` | `PASS` with the gates `msaa`, `msaa-depth`, `statistics` and `predicate`; the last two cases have passed on a PS4 Slim |
+| `fl11_predicate_compute*` | see [Query and predication cases](#query-and-predication-cases) |
 
 In the mip cases every block has its own color. The message of a failure therefore names the
 mip and the slice that the GPU read instead. `Out of memory` (`0x8007000e`) from
 `fl11_texture_16k_square` or `fl11_buffer_160mb` means that 128 or 160 MB did not fit.
 
 DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lacks, and
-`fl11_predicate`, because DXVK ignores predicates.
+`fl11_predicate*`, because DXVK ignores predicates.
 
 ## Media deployment
 

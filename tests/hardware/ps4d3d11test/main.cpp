@@ -742,6 +742,7 @@ static const struct
     {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
     {"limits", LimitCases, &LimitCaseCount, (D3D_FEATURE_LEVEL)0},
     {"msaa", MsaaCases, &MsaaCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"queries", QueryCases, &QueryCaseCount, (D3D_FEATURE_LEVEL)0},
     /* Only the suites with 11_0 here need it. The others stay on 10_1 when the driver reports it,
      * so that their results can be compared with earlier runs. */
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
@@ -858,6 +859,9 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
     CaseStart = (LONG)Start;
     CaseName = Case.Name;
     GateList(Case.Gates & ~Gates, Missing, sizeof(Missing));
+    /* The other cases test what an ordinary application gets. */
+    SetEnvironmentVariableA("PS4_D3D11_PREDICATION", Case.Gates & OPT_IN ? "1" : NULL);
+    SetEnvironmentVariableA("PS4_D3D11_QUERY_SAMPLES", Case.Gates & OPT_IN ? "1" : NULL);
     Hr = NewDevice(Options, Level, &Device, &Context);
     if (FAILED(Hr))
     {
@@ -903,7 +907,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, limits, msaa, tess, cs, fl11.\n"
+         "Without names every case runs. Suites: gs, so, srv, limits, msaa, queries, tess, cs, fl11.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -1018,7 +1022,6 @@ static int Run(int argc, char **argv)
     /* With GfxFeatureLevel11Test the driver reports feature level 11_0 to a process that
      * asks for it. The level of the other devices does not change. */
     SetEnvironmentVariableA("PS4_D3D11_FL11", "1");
-    SetEnvironmentVariableA("PS4_D3D11_PREDICATION", "1");
     /* Without these the driver reports 4 and 8 samples only for two formats. */
     SetEnvironmentVariableA("PS4_D3D11_MSAA", "1");
     SetEnvironmentVariableA("PS4_D3D11_MSAA_SRGB", "1");

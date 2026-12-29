@@ -49,6 +49,9 @@ enum
     GATE_COUNT = 19,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
+    /* Not a gate: the case takes the GPU paths that a process has to ask for. */
+    OPT_IN = 1 << 30,
+
     /* Sets of gates that the driver checks together. */
     GS = GATE_POINT_GS | GATE_GEOMETRY_GS,
     SO = GATE_SO | GATE_SO_SLOTS,
@@ -66,9 +69,9 @@ struct Case
 };
 
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
-                  FeatureLevelCases[], LimitCases[], MsaaCases[];
+                  FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
-                  FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount;
+                  FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount, QueryCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
@@ -77,6 +80,9 @@ char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
 /* limits.cpp */
 UINT Many(UINT Seed, UINT Count);
 char *ManySource(Test &T, UINT Count, const char *Tail);
+
+/* queries.cpp */
+void PredicatedCompute(Test &T);
 
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];
