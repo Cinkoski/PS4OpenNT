@@ -156,11 +156,16 @@ C_ASSERT(PS4_3D_GS_TBL_OFFSET + PS4_3D_GS_TBL_SRV_BLOCK == PS4_3D_SRV_EXT_GS_BAS
 C_ASSERT(PS4_3D_SRV_BASE_SLOTS == PS4_3D_MAX_PS_SRVS);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_3D_TESS_HS_TBL_OFFSET - PS4_3D_TESS_DS_TBL_OFFSET);
 C_ASSERT(PS4_3D_VS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
+C_ASSERT(PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 <= PS4_3D_TESS_HS_TBL_OFFSET - PS4_3D_TESS_DS_TBL_OFFSET);
 C_ASSERT(PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_TESS_DS_BLOCK);
 C_ASSERT(PS4_3D_TESS_DS_TBL_OFFSET + PS4_3D_VS_TBL_SRV_BLOCK == PS4_3D_TESS_DS_BLOCK);
 C_ASSERT((PS4_3D_TESS_DS_TBL_OFFSET & 255UL) == 0 && (PS4_3D_TESS_HS_TBL_OFFSET & 255UL) == 0 &&
          (PS4_3D_TESS_TBL_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) + sizeof(PS4_3D_TESS_DRAW) <= FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo) == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo) &&
+         FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo.Geometry) == FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs));
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.Tess) + sizeof(PS4_3D_TESS_DRAW) <=
+         FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
 C_ASSERT((PS4_3D_SRV_EXT_VS_FRAME & 255UL) == 0 &&
          (PS4_3D_SRV_EXT_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT((PS4_WDDM_3D_SLOT_SCRATCH_OFF & (PS4_3D_TIMESTAMP_BYTES - 1UL)) == 0);
@@ -3826,7 +3831,7 @@ Ps4WddmEmitDepthBias(
     float Units = (float)Cmd->DepthBias.Constant;
     float Scale = Cmd->DepthBias.Slope * 16.0f;
 
-    if (!PS4_3D_TOPO_IS_TRIANGLE(PS4_WDDM_3D_CMD_HAS_TESS(Cmd) ? Ps4WddmTessRasterTopology(Cmd) : Cmd->Topology))
+    if (!PS4_3D_TOPO_IS_TRIANGLE(Ps4WddmStageTopology(Cmd)))
         return FALSE;
 
     if (!HasDsv && Cmd->DepthBias.Constant != 0)
@@ -7740,6 +7745,20 @@ Ps4WddmVertexStage(
         Stage->Rsrc2 |= (PS4_3D_VS_USER_SGPRS << 1);
 }
 
+/* The D3D domain shader, which runs as hardware VS or as ES ahead of a GS. */
+static VOID
+Ps4WddmDomainStage(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _Out_ PS4_GFX7_STAGE *Stage)
+{
+    const PS4_3D_TESS_DRAW *Tess = Ps4WddmTess(Cmd);
+
+    Stage->Address = Addrs->TessDsCode;
+    Stage->Rsrc1 = Tess->Ds.PgmRsrc1;
+    Stage->Rsrc2 = Tess->Ds.PgmRsrc2;
+}
+
 /* Program address, RSRC1/2 and the 16 USER_DATA SGPRs of the frozen ps4_wddm_3d.h
  * ABI. The VS and ES banks use the same register layout. */
 static VOID
@@ -7773,7 +7792,8 @@ Ps4WddmEmitVertexStage(
         Ps4IbWrite(Ib, Cmd->Vbs[i].Stride);                          /* s[12:15] */
 }
 
-/* Replaces the hardware VS with the copy shader and enables ES and GS. */
+/* Replaces the hardware VS with the copy shader and enables ES and GS. EsTbl is the table
+ * that the ES reads: that of the vertex shader or of the domain shader. */
 static BOOLEAN
 Ps4WddmEmitGeometryDraw(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -7784,14 +7804,17 @@ Ps4WddmEmitGeometryDraw(
     _In_ ULONG Instances,
     _In_ ULONGLONG GsTable,
     _In_ ULONGLONG VsTblMc,
-    _Inout_ PULONG VsTbl)
+    _Inout_ PULONG EsTbl)
 {
     PS4_GFX7_STAGE Es, Gs, GsCopyVs;
 
     if (Addrs->VsCode == 0ULL || Addrs->GsCode == 0ULL ||
         Addrs->GsCopyVsCode == 0ULL || Addrs->PointGsRing == 0ULL)
         return FALSE;
-    Ps4WddmVertexStage(Cmd, Addrs, &Es);
+    if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+        Ps4WddmDomainStage(Cmd, Addrs, &Es);
+    else
+        Ps4WddmVertexStage(Cmd, Addrs, &Es);
     Gs.Address = Addrs->GsCode;
     Gs.Rsrc1 = Geometry->Gs.PgmRsrc1;
     Gs.Rsrc2 = Geometry->Gs.PgmRsrc2;
@@ -7807,7 +7830,7 @@ Ps4WddmEmitGeometryDraw(
         Geometry->EsItemDwords, Geometry->GsVertexDwords,
         Geometry->MaxVertices, Instances, Geometry->OutputPrimitive,
         Addrs->PointGsRing, Geometry->RingBytes, GsTable, VsTblMc,
-        VsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
+        EsTbl + PS4_3D_VS_SO_DESC_OFFSET / sizeof(ULONG));
 }
 
 static ULONG
@@ -8107,14 +8130,14 @@ Ps4Gfx3dEmitPointGsDraw(
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _In_ ULONGLONG GsTable,
     _In_ ULONGLONG VsTblMc,
-    _Inout_ PULONG VsTbl)
+    _Inout_ PULONG EsTbl)
 {
-    if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
+    if (Ib == NULL || Cmd == NULL || Addrs == NULL || EsTbl == NULL ||
         !Ps4WddmValidPointGsDraw(Cmd))
         return FALSE;
     return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->PointGs,
                                    Ps4WddmPointGsInputVertices(Cmd),
-                                   Ps4WddmPointGsInstances(Cmd), GsTable, VsTblMc, VsTbl);
+                                   Ps4WddmPointGsInstances(Cmd), GsTable, VsTblMc, EsTbl);
 }
 
 static BOOLEAN
@@ -8124,16 +8147,16 @@ Ps4Gfx3dEmitGsSoDraw(
     _In_ const PS4_WDDM_3D_ADDRS *Addrs,
     _In_ ULONGLONG GsTable,
     _In_ ULONGLONG VsTblMc,
-    _Inout_ PULONG VsTbl)
+    _Inout_ PULONG EsTbl)
 {
-    if (Ib == NULL || Cmd == NULL || Addrs == NULL || VsTbl == NULL ||
+    if (Ib == NULL || Cmd == NULL || Addrs == NULL || EsTbl == NULL ||
         !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) || !Cmd->GsSo.Geometry.MaxVertices)
         return FALSE;
     return Ps4WddmEmitGeometryDraw(Ib, Cmd, Addrs, &Cmd->GsSo.Geometry,
                                    Cmd->GsSo.Geometry.InputVertices,
                                    Cmd->GsSo.Geometry.Instances ?
                                        Cmd->GsSo.Geometry.Instances : 1UL,
-                                   GsTable, VsTblMc, VsTbl);
+                                   GsTable, VsTblMc, EsTbl);
 }
 
 /* The vertex shader of the record runs as LS, with the user SGPRs of a VS. */
@@ -8148,16 +8171,15 @@ Ps4Gfx3dEmitTessDraw(
     _In_ const UCHAR *Slot,
     _In_ ULONGLONG SlotMc)
 {
-    const PS4_3D_TESS_DRAW *Tess = &Cmd->Tess;
+    const PS4_3D_TESS_DRAW *Tess = Ps4WddmTess(Cmd);
     PS4_GFX7_STAGE Ls;
     PS4_GFX7_TESS_DRAW Draw = {0};
 
     Draw.Hs.Address = Addrs->TessHsCode;
     Draw.Hs.Rsrc1 = Tess->Hs.PgmRsrc1;
     Draw.Hs.Rsrc2 = Tess->Hs.PgmRsrc2;
-    Draw.Ds.Address = Addrs->TessDsCode;
-    Draw.Ds.Rsrc1 = Tess->Ds.PgmRsrc1;
-    Draw.Ds.Rsrc2 = Tess->Ds.PgmRsrc2;
+    Ps4WddmDomainStage(Cmd, Addrs, &Draw.Ds);
+    Draw.Geometry = Ps4WddmTessHasGs(Cmd) != 0;
     Draw.RingMc = Addrs->TessRing;
     Draw.InputPoints = Ps4WddmTessInputPoints(Cmd);
     Draw.OutputPoints = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_OUTPUT_CP_SHIFT, 0x3FUL);
@@ -8237,7 +8259,8 @@ Ps4Gfx3dBuildWddmCmdIb(
         ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL &&
          (!PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) ||
           (!Gfx3d->SoStatsProbePassed && !Addrs->ProbeSoStats))) ||
-        (PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && !Gfx3d->TessProbePassed && !Addrs->ProbeTess))
+        (PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && !Addrs->ProbeTess &&
+         !Ps4WddmTessQualified(Cmd, Gfx3d->TessProbePassed, Gfx3d->TessGsProbePassed)))
         return STATUS_NOT_SUPPORTED;
 
     if ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0UL)
@@ -8668,7 +8691,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             BOOLEAN RasterizedGsSo = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
                            Cmd->GsSo.RasterizedStream != UINT_MAX;
             BOOLEAN Tess = PS4_WDDM_3D_CMD_HAS_TESS(Cmd);
-            ULONG RasterTopology = Tess ? Ps4WddmTessRasterTopology(Cmd) : Cmd->Topology;
+            ULONG RasterTopology = Ps4WddmStageTopology(Cmd);
             BOOLEAN ProbeDrawAuto = Addrs->ProbeDrawAutoCounter != 0ULL;
             BOOLEAN DrawAuto = PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd);
             BOOLEAN StreamOutput = PS4_WDDM_3D_CMD_HAS_SO(Cmd);
@@ -8736,6 +8759,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             PS4_GFX7_SO_BUFFER SoBuffers[4] = {{0}};
             ULONG SoStarts[4] = {0};
             ULONGLONG SoRestores[4] = {0}, SoSaves[4] = {0};
+            PULONG StageTbl; /* Of the ES or the stream-output VS. */
             BOOLEAN SoPrepared = FALSE;
             BOOLEAN HasSoTarget = FALSE;
 
@@ -9059,11 +9083,11 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             if (Ps4WddmDrawUsesTessTables(Cmd))
             {
-                if ((Cmd->Tess.Flags & PS4_3D_TESS_HS_TABLE) != 0UL)
-                    Ps4WddmBuildMappedTable(&Cmd->Tess.HsBindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
+                if ((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_HS_TABLE) != 0UL)
+                    Ps4WddmBuildMappedTable(&Ps4WddmTess(Cmd)->Hs.Bindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
                                             FALSE, SlotBytes + PS4_3D_TESS_HS_TBL_OFFSET);
-                if ((Cmd->Tess.Flags & PS4_3D_TESS_DS_TABLE) != 0UL)
-                    Ps4WddmBuildMappedTable(&Cmd->Tess.DsBindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
+                if ((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_DS_TABLE) != 0UL)
+                    Ps4WddmBuildMappedTable(&Ps4WddmTess(Cmd)->Ds.Bindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
                                             TRUE, SlotBytes + PS4_3D_TESS_DS_TBL_OFFSET);
             }
             RtlCopyMemory(PsCb0,  PsTbl + (PS4_3D_PS_TBL_CB_OFFSET / 4UL),  sizeof(PsCb0));
@@ -9121,7 +9145,9 @@ Ps4Gfx3dBuildWddmCmdIb(
                                          SuScModeCntl,
                                          ColorExportFormat,
                                          VsDistanceMasks,
-                                         Tess ? Ps4Gfx7StageHasPrimitiveId(Cmd->Tess.Ds.PgmRsrc1) : PrimitiveId,
+                                         Tess ? !PointGs && !GsSo &&
+                                                    Ps4Gfx7StageHasPrimitiveId(Ps4WddmTess(Cmd)->Ds.PgmRsrc1) :
+                                                PrimitiveId,
                                          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) != 0UL,
                                          Addrs->ProbeTessTri != NULL || Addrs->ProbeAdvanced != NULL);
                 if (PointGs && Cmd->PointGs.OutputFlags != 0U)
@@ -9253,6 +9279,9 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (!Tess)
                 Ps4WddmEmitVertexStage(&Ib, Cmd, Addrs, VsPgmLo, VsTblMc, VsTbl);
 
+            StageTbl = VsTbl;
+            if (Tess && (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_DS_TABLE) != 0UL)
+                StageTbl = (PULONG)(SlotBytes + PS4_3D_TESS_DS_TBL_OFFSET);
             if (ProbeVsSoPass)
             {
                 ULONG Desc[4];
@@ -9269,9 +9298,11 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             else if (StreamOutput)
             {
+                PULONG SoTbl = GsSo ? VsTbl : StageTbl; /* The copy VS keeps the VS table. */
+
                 if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO)
                     Ps4Gfx3dBuildBufDesc(Addrs->SoBuffers[0], Cmd->So.BufferBytes, FALSE,
-                                        VsTbl + PS4_VS_SO_DXBC_DESC_OFFSET / sizeof(ULONG));
+                                        SoTbl + PS4_VS_SO_DXBC_DESC_OFFSET / sizeof(ULONG));
                 else
                 {
                     for (i = 0; i < 4UL; ++i)
@@ -9281,7 +9312,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                                 ? &Cmd->SoSlots[i] : &Cmd->GsSo.Targets[i];
                         if (Target->Enabled)
                             Ps4Gfx3dBuildBufDesc(Addrs->SoBuffers[i], Target->BufferBytes,
-                                                 FALSE, VsTbl + PS4_3D_VS_SO_SLOTS_DESC_OFFSET /
+                                                 FALSE, SoTbl + PS4_3D_VS_SO_SLOTS_DESC_OFFSET /
                                                  sizeof(ULONG) + i * 4UL);
                     }
                 }
@@ -9325,16 +9356,17 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             if (PointGs)
             {
-                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, VsTbl))
+                if (!Ps4Gfx3dEmitPointGsDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, StageTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
             else if (GsSo)
             {
-                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, VsTbl))
+                if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, StageTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
-            else if (Tess &&
-                     !Ps4Gfx3dEmitTessDraw(&Ib, Cmd, Addrs, PsTblMc, VsTblMc, VsTbl, SlotBytes, SlotMcBase))
+            /* Behind the geometry stages, because it has the enables of all stages. */
+            if (Tess &&
+                !Ps4Gfx3dEmitTessDraw(&Ib, Cmd, Addrs, PsTblMc, VsTblMc, VsTbl, SlotBytes, SlotMcBase))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
 
             /* Primitive topology, instance count, and direct/indirect draw packet */
@@ -9386,8 +9418,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                         SoBuffers[i].SizeDwords = Target->BufferBytes / sizeof(ULONG);
                         SoBuffers[i].StrideDwords = Target->StrideBytes / sizeof(ULONG);
                         SoBuffers[i].Stream =
-                            PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) ==
-                                PS4_WDDM_3D_CMD_VERSION_GS_SO
+                            PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)
                                 ? Cmd->GsSo.Streams[i] : 0UL;
                         if (Target->OffsetBytes == PS4_3D_SO_APPEND)
                             SoRestores[i] = Addrs->SoCursors[i];

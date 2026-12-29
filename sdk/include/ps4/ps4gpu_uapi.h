@@ -42,6 +42,9 @@
 /* GfxFeatureLevel11Test is set: processes that ask for it get feature level 11_0,
  * which is not qualified (fl11_policy.h). For tests only. */
 #define PS4GPU_UMD_FEATURE_FL11_TEST               (1UL << 5)
+/* The probe of a GS and of stream output behind the DS passed: the KMD accepts P43D v19
+ * and v20 records. */
+#define PS4GPU_UMD_FEATURE_TESS_GS                 (1UL << 6)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

@@ -197,9 +197,9 @@ Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
         !PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && !PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
         return FALSE;
     if ((Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_HS) &&
-         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Cmd->Tess.Flags & PS4_3D_TESS_HS_TABLE) == 0UL)) ||
+         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_HS_TABLE) == 0UL)) ||
         (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_DS) &&
-         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Cmd->Tess.Flags & PS4_3D_TESS_DS_TABLE) == 0UL)))
+         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_DS_TABLE) == 0UL)))
         return FALSE;
     return !Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_GS) || Ps4WddmDrawUsesGsTable(Cmd);
 }

@@ -57,7 +57,7 @@ Ps4Gfx3dEmitTessTriProbe(
         return FALSE;
 
     if (!Ps4Gfx7EmitTessellationRings(Ib, FactorMc, FactorSizeDwords, OffchipParam) ||
-        !Ps4Gfx7EmitTessellationState(Ib, Ls, Hs, Ds, 1UL, 3UL, 3UL, 1UL, 0UL, 2UL))
+        !Ps4Gfx7EmitTessellationState(Ib, Ls, Hs, Ds, 1UL, 3UL, 3UL, 1UL, 0UL, 2UL, FALSE))
         return FALSE;
 
     Ps4Gfx3dBuildBufDesc(FactorMc, (ULONG)FactorBytes, FALSE, Desc);

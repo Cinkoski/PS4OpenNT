@@ -48,6 +48,8 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO 16UL /* GPU count from a qualified SO cursor. */
 #define PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT 17UL /* v14 geometry stages with v5 color targets. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS 18UL /* Hull and domain shader, any D3D11 patch. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_GS 19UL /* v18 patches with v14 geometry stages. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_SO 20UL /* v18 patches with v15 stream output. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -134,10 +136,13 @@ extern "C" {
       (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
                            PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS) || \
       (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
-                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_GS_SO)) && \
+                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_GS_SO) || \
+      (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
+                           PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_TESS_SO)) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) \
-    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO && \
+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO && \
@@ -151,10 +156,13 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_TESS(Cmd) \
-    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS && \
+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
@@ -972,6 +980,18 @@ typedef struct _PS4_3D_SAMPLER_DESC
     ULONG       ComparisonFunc; /* PS4_3D_CMP_* (when PS4_3D_SAMP_COMPARISON set) */
 } PS4_3D_SAMPLER_DESC;
 
+#define PS4_3D_GS_BINDING_UNUSED    0xFFU
+
+/* Fills the table slots of a GS, HS or DS from the VS and PS bindings of the same
+ * draw. CBs count VsCbs then PsCbs, samplers VsSamplers then PsSamplers, SRVs PsSrvs. */
+typedef struct _PS4_3D_GS_BINDING_MAP
+{
+    unsigned char Cbs[PS4_3D_MAX_PS_CBS];
+    unsigned char Samplers[PS4_3D_MAX_PS_SAMPLERS];
+    unsigned char Srvs[PS4_3D_MAX_PS_SRVS];
+    unsigned char Reserved[2];
+} PS4_3D_GS_BINDING_MAP;
+
 typedef struct _PS4_3D_SHADER_BINDING
 {
     ULONGLONG   CodeAddress;    /* Patched slab phys addr (256B aligned) */
@@ -990,6 +1010,7 @@ typedef struct _PS4_3D_SHADER_BINDING
         ULONG   PsInputCntl[PS4_3D_MAX_INTERP_PARAMS]; /* PS: SPI_PS_INPUT_CNTL_0..15 */
         ULONG   PsInputCntlUpper[PS4_3D_MAX_INTERP_PARAMS]; /* VS binding with WIDE_INTERP: 16..31 */
         ULONG   GsScissors[PS4_3D_MAX_INTERP_PARAMS]; /* GS and copy VS: see Ps4WddmGsScissor. */
+        PS4_3D_GS_BINDING_MAP Bindings; /* HS and DS with PS4_3D_TESS_*_TABLE, otherwise zero. */
     };
 } PS4_3D_SHADER_BINDING;
 
@@ -1024,26 +1045,17 @@ typedef struct _PS4_3D_POINT_GS_DRAW
     ULONG Layers : 16;      /* Slices of every bound target from its address; 0 means one. */
 } PS4_3D_POINT_GS_DRAW;
 
-#define PS4_3D_GS_BINDING_UNUSED    0xFFU
-
-/* Fills the table slots of a GS, HS or DS from the VS and PS bindings of the same
- * draw. CBs count VsCbs then PsCbs, samplers VsSamplers then PsSamplers, SRVs PsSrvs. */
-typedef struct _PS4_3D_GS_BINDING_MAP
-{
-    unsigned char Cbs[PS4_3D_MAX_PS_CBS];
-    unsigned char Samplers[PS4_3D_MAX_PS_SAMPLERS];
-    unsigned char Srvs[PS4_3D_MAX_PS_SRVS];
-    unsigned char Reserved[2];
-} PS4_3D_GS_BINDING_MAP;
-
-#define PS4_3D_TESS_USES_PRIMITIVE_ID 1UL /* The HS or the DS reads SV_PrimitiveID. */
-#define PS4_3D_TESS_HS_TABLE          2UL /* The HS reads the table of HsBindings. */
-#define PS4_3D_TESS_DS_TABLE          4UL /* The DS reads the table of DsBindings. */
+#define PS4_3D_TESS_USES_PRIMITIVE_ID 1UL /* The HS, the DS or the GS reads SV_PrimitiveID. */
+/* Not 2 and 4, which older records used with the binding maps in another place. */
+#define PS4_3D_TESS_HS_TABLE          8UL /* The HS reads the table of Hs.Bindings. */
+#define PS4_3D_TESS_DS_TABLE         16UL /* The DS reads the table of Ds.Bindings. */
 #define PS4_3D_TESS_TABLES            (PS4_3D_TESS_HS_TABLE | PS4_3D_TESS_DS_TABLE)
 
 /* A tessellation draw. Vs of the record is the application's vertex shader compiled as
- * LS, with RSRC2 without LDS_SIZE; its ParamCount and VsDistanceMasks describe the DS.
- * The programs use the user SGPRs of Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs. */
+ * LS, with RSRC2 without LDS_SIZE; its ParamCount and VsDistanceMasks describe the DS or
+ * the copy VS. The programs use the user SGPRs of Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs.
+ * With a geometry shader, the DS is that of Ps4GcnCompileDxbcDsEs, which writes the GS input
+ * ring; with stream output and no geometry shader, that of Ps4GcnCompileDxbcDsSo. */
 typedef struct _PS4_3D_TESS_DRAW
 {
     PS4_3D_SHADER_BINDING Hs;
@@ -1055,8 +1067,6 @@ typedef struct _PS4_3D_TESS_DRAW
     ULONG OffchipBytesPerPatch;
     ULONG Flags;                 /* PS4_3D_TESS_* */
     ULONG Reserved;
-    PS4_3D_GS_BINDING_MAP HsBindings; /* With PS4_3D_TESS_HS_TABLE, otherwise zero. */
-    PS4_3D_GS_BINDING_MAP DsBindings; /* With PS4_3D_TESS_DS_TABLE, otherwise zero. */
 } PS4_3D_TESS_DRAW;
 
 #define PS4_3D_TESS_CONFIG_DOMAIN_SHIFT       0UL
@@ -1415,15 +1425,20 @@ typedef struct _PS4_WDDM_3D_CMD
             ULONG OffsetBytes; /* PS4_3D_SO_APPEND: restore cursor (saved in bytes). */
         } So; /* Version 8 DRAW only. */
         PS4_3D_SO_TARGET SoSlots[4]; /* Version 13 DRAW only. */
-        PS4_3D_GS_SO_DRAW GsSo; /* Version 15 DRAW only. */
+        PS4_3D_GS_SO_DRAW GsSo; /* Version 15/20 DRAW only. */
         PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16 DRAW only. */
-        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17 DRAW only. */
+        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17/19 DRAW only. */
         struct
         {
             PS4_3D_POINT_GS_DRAW Geometry; /* Same place as PointGs. */
             PS4_3D_MRT_DRAW Mrt;
         } GsMrt; /* Version 17 DRAW only. */
         PS4_3D_TESS_DRAW Tess; /* Version 18 DRAW only. */
+        struct
+        {
+            PS4_3D_GS_SO_DRAW GsSo; /* Same place as GsSo and PointGs; v19 has only the latter. */
+            PS4_3D_TESS_DRAW Tess;
+        } TessGs; /* Version 19/20 DRAW only. */
     };
     union
     {
@@ -1445,6 +1460,63 @@ Ps4WddmMrtMutable(PS4_WDDM_3D_CMD *Cmd)
 {
     return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
         ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
+}
+
+/* The patches of a PS4_WDDM_3D_CMD_HAS_TESS record. */
+static __inline const PS4_3D_TESS_DRAW *
+Ps4WddmTess(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS
+        ? &Cmd->Tess : &Cmd->TessGs.Tess;
+}
+
+static __inline PS4_3D_TESS_DRAW *
+Ps4WddmTessMutable(PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS
+        ? &Cmd->Tess : &Cmd->TessGs.Tess;
+}
+
+/* TRUE when the domain shader is the hardware ES. */
+static __inline int
+Ps4WddmTessHasGs(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_TESS(Cmd) &&
+           (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ||
+            (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && Cmd->GsSo.GeometryPresent != 0UL));
+}
+
+/* A geometry shader or stream output behind the DS has its own probe. */
+static __inline int
+Ps4WddmTessQualified(const PS4_WDDM_3D_CMD *Cmd, int TessQualified, int TessGsQualified)
+{
+    return TessQualified &&
+           (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS || TessGsQualified);
+}
+
+static __inline ULONG
+Ps4WddmTessInputPoints(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return Ps4WddmTessConfigField(Ps4WddmTess(Cmd)->Config, PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT, 0x3FUL);
+}
+
+/* What the tessellator makes. Without a geometry shader, it reaches the rasterizer, which
+ * needs its own state only for points and lines. */
+static __inline ULONG
+Ps4WddmTessRasterTopology(const PS4_WDDM_3D_CMD *Cmd)
+{
+    const ULONG Topology = Ps4WddmTessConfigField(Ps4WddmTess(Cmd)->Config,
+                                                  PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
+
+    return Topology == 1UL ? PS4_3D_TOPO_POINTLIST : Topology == 2UL ? PS4_3D_TOPO_LINELIST :
+                                                                      PS4_3D_TOPO_TRILIST;
+}
+
+/* The primitives that a geometry shader or a stream-output VS takes. */
+static __inline ULONG
+Ps4WddmStageTopology(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_TESS(Cmd) ? Ps4WddmTessRasterTopology(Cmd) : Cmd->Topology;
 }
 
 static __inline ULONG
@@ -1632,6 +1704,7 @@ Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
         return 0;
     return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
            ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS ||
+             PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS ||
              PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) &&
             GeometryGsQualified);
 }
@@ -1674,7 +1747,7 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         (Ps4WddmGsUsesTable(&Cmd->PointGs) &&
          (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
           !Ps4WddmValidBindingMap(&Cmd->GsBindings))) ||
-        !Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) ||
+        !Ps4WddmGeometryGsTopologyValid(InputVertices, Ps4WddmStageTopology(Cmd)) ||
         !Ps4WddmGeometryGsRingSizes(InputVertices, Cmd->PointGs.EsItemDwords,
                                     Cmd->PointGs.GsVertexDwords,
                                     Cmd->PointGs.MaxVertices,
@@ -1687,23 +1760,7 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
 static __inline int
 Ps4WddmDrawUsesTessTables(const PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && (Cmd->Tess.Flags & PS4_3D_TESS_TABLES) != 0UL;
-}
-
-static __inline ULONG
-Ps4WddmTessInputPoints(const PS4_WDDM_3D_CMD *Cmd)
-{
-    return Ps4WddmTessConfigField(Cmd->Tess.Config, PS4_3D_TESS_CONFIG_INPUT_CP_SHIFT, 0x3FUL);
-}
-
-/* The topology that reaches the rasterizer: only points and lines need their own state. */
-static __inline ULONG
-Ps4WddmTessRasterTopology(const PS4_WDDM_3D_CMD *Cmd)
-{
-    const ULONG Topology = Ps4WddmTessConfigField(Cmd->Tess.Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
-
-    return Topology == 1UL ? PS4_3D_TOPO_POINTLIST : Topology == 2UL ? PS4_3D_TOPO_LINELIST :
-                                                                      PS4_3D_TOPO_TRILIST;
+    return PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_TABLES) != 0UL;
 }
 
 /* The vertices, indices and instances of a tessellation draw. */
@@ -1729,11 +1786,12 @@ Ps4WddmValidTessCounts(const PS4_WDDM_3D_CMD *Cmd, ULONG InputPoints, int Reloca
 static __inline int
 Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
 {
-    const PS4_3D_TESS_DRAW *Tess = &Cmd->Tess;
+    const PS4_3D_TESS_DRAW *Tess;
     ULONG Domain, Partition, Topology, InputPoints, OutputPoints;
 
     if (!PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) || !PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
         return 0;
+    Tess = Ps4WddmTess(Cmd);
     Domain = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_DOMAIN_SHIFT, 0xFUL);
     Partition = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_PARTITION_SHIFT, 0xFUL);
     Topology = Ps4WddmTessConfigField(Tess->Config, PS4_3D_TESS_CONFIG_TOPOLOGY_SHIFT, 0xFUL);
@@ -1745,19 +1803,22 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         !Ps4Gfx7TessConfigValid(Domain, Partition, Topology) ||
         Tess->Config != Ps4WddmTessConfig(Domain, Partition, Topology, InputPoints, OutputPoints) ||
         (Tess->Flags & ~(PS4_3D_TESS_USES_PRIMITIVE_ID | PS4_3D_TESS_TABLES)) != 0UL || Tess->Reserved != 0UL ||
-        !Ps4WddmValidTessBindings(&Tess->HsBindings, (Tess->Flags & PS4_3D_TESS_HS_TABLE) != 0UL) ||
-        !Ps4WddmValidTessBindings(&Tess->DsBindings, (Tess->Flags & PS4_3D_TESS_DS_TABLE) != 0UL) ||
+        !Ps4WddmValidTessBindings(&Tess->Hs.Bindings, (Tess->Flags & PS4_3D_TESS_HS_TABLE) != 0UL) ||
+        !Ps4WddmValidTessBindings(&Tess->Ds.Bindings, (Tess->Flags & PS4_3D_TESS_DS_TABLE) != 0UL) ||
         Tess->LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||
         Tess->OffchipBytesPerPatch > PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES ||
         Tess->RingBytes != PS4_GFX7_TESS_RING_BYTES ||
         !Ps4WddmValidTessCounts(Cmd, InputPoints, Relocated) ||
-        (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL ||
+        ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)) ||
         /* The DS tells whether the hardware has to pass the primitive ID. */
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
         Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||
         (Cmd->Vs.PgmRsrc2 & (0x1FFUL << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT)) != 0UL ||
         /* 16 user SGPRs and OC_LDS_EN; the DS starts with u, v, the patch and maybe its ID. */
         (Tess->Hs.PgmRsrc2 & 0xFFUL) != 0xA0UL || (Tess->Ds.PgmRsrc2 & 0xFFUL) != 0xA0UL ||
+        /* The stream-output bits move the off-chip offset. In an ES, they enable exceptions. */
+        (Tess->Ds.PgmRsrc2 & PS4_3D_VS_RSRC2_SO_BITS) !=
+            (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && !Ps4WddmTessHasGs(Cmd) ? PS4_3D_VS_RSRC2_SO_BITS : 0UL) ||
         (Tess->Ds.PgmRsrc1 & (2UL << 24)) == 0UL)
         return 0;
     return !Relocated ||
@@ -1792,11 +1853,12 @@ Ps4WddmValidTessDraw(const PS4_WDDM_3D_CMD *Cmd)
 #define PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET \
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.GsCopyVs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
 #define PS4_3D_POINT_GS_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.RingAddress)
-#define PS4_3D_TESS_HS_PATCH_OFFSET \
-    (FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Hs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-#define PS4_3D_TESS_DS_PATCH_OFFSET \
-    (FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Ds) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
-#define PS4_3D_TESS_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.RingAddress)
+#define PS4_3D_TESS_PATCH_OFFSET(Cmd, Field) \
+    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS ? \
+         FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Field) : FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.Tess.Field))
+#define PS4_3D_TESS_HS_PATCH_OFFSET(Cmd)   PS4_3D_TESS_PATCH_OFFSET(Cmd, Hs.CodeAddress)
+#define PS4_3D_TESS_DS_PATCH_OFFSET(Cmd)   PS4_3D_TESS_PATCH_OFFSET(Cmd, Ds.CodeAddress)
+#define PS4_3D_TESS_RING_PATCH_OFFSET(Cmd) PS4_3D_TESS_PATCH_OFFSET(Cmd, RingAddress)
 #define PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, DrawAuto.CursorAddress)
 #define PS4_3D_SO_APPEND ((ULONG)~0UL)
 
@@ -1812,10 +1874,10 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
     ULONG i;
     ULONG Active = 0UL;
     ULONG LayoutVersion = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
-    if (!PS4_WDDM_3D_CMD_HAS_SO(Cmd) || !Ps4WddmSoTopologyValid(Cmd->Topology) ||
+    if (!PS4_WDDM_3D_CMD_HAS_SO(Cmd) || !Ps4WddmSoTopologyValid(Ps4WddmStageTopology(Cmd)) ||
         !Cmd->Vs.CodeSizeBytes || Cmd->Vs.PgmRsrc2 == 0UL)
         return FALSE;
-    /* An indirect draw, which only v15 takes, reads both counts from its buffer. */
+    /* An indirect draw, which only v15 and v20 take, reads both counts from its buffer. */
     if (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT)
     {
         if (Cmd->IndirectBufferByteSize < ((Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) ? 20UL : 16UL) ||
@@ -1862,7 +1924,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
         }
         return Active != 0UL;
     }
-    if (LayoutVersion != PS4_WDDM_3D_CMD_VERSION_GS_SO ||
+    if (!PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) ||
         Cmd->GsSo.Reserved || Cmd->GsSo.GeometryPresent > 1UL ||
         (Cmd->GsSo.RasterizedStream > 3UL &&
         Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL))
@@ -1886,7 +1948,8 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
          !(Cmd->DrawFlags & PS4_3D_DRAW_INDEXED)) ||
         ((Cmd->GsSo.RasterizedStream == 0xFFFFFFFFUL) !=
          (Cmd->Ps.CodeSizeBytes == 0UL)) ||
-        (!Cmd->GsSo.GeometryPresent &&
+        /* After tessellation, Ps4WddmValidTessDrawShape checks the DS instead. */
+        (!Cmd->GsSo.GeometryPresent && !PS4_WDDM_3D_CMD_HAS_TESS(Cmd) &&
          (Cmd->Vs.PgmRsrc2 & 0x1f20UL) != 0x1f20UL))
         return FALSE;
     for (i = 0; i < 4UL; ++i)
@@ -1932,7 +1995,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
                Ps4WddmGsCopyVsStreamOutput(Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc2) == 1 &&
                InputVertices != 0UL &&
                (!Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry) || Ps4WddmValidBindingMap(&Cmd->GsBindings)) &&
-               Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) &&
+               Ps4WddmGeometryGsTopologyValid(InputVertices, Ps4WddmStageTopology(Cmd)) &&
                Ps4WddmGeometryGsRingSizes(InputVertices,
                    Cmd->GsSo.Geometry.EsItemDwords,
                    Cmd->GsSo.Geometry.GsVertexDwords,
@@ -1960,7 +2023,7 @@ Ps4WddmSoHasAppend(const PS4_WDDM_3D_CMD *Cmd)
             if (Cmd->SoSlots[i].Enabled && Cmd->SoSlots[i].OffsetBytes == PS4_3D_SO_APPEND)
                 return TRUE;
     }
-    else if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO)
+    else if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
     {
         for (i = 0; i < 4UL; ++i)
             if (Cmd->GsSo.Targets[i].Enabled && Cmd->GsSo.Targets[i].OffsetBytes == PS4_3D_SO_APPEND)
@@ -2019,7 +2082,7 @@ Ps4WddmGsSoRasterizes(const PS4_WDDM_3D_CMD *Cmd)
            Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL;
 }
 
-/* The parts of a v15 record that only the geometry stream-output probe covers. */
+/* The parts of a v15 or v20 record that only the geometry stream-output probe covers. */
 static __inline BOOLEAN
 Ps4WddmSoNeedsGsProbe(const PS4_WDDM_3D_CMD *Cmd)
 {

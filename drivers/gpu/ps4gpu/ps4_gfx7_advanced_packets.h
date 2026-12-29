@@ -970,10 +970,12 @@ Ps4Gfx7ReadZpassCount(const volatile PS4_3D_OCCLUSION_RESULT *Result, PULONGLONG
 
 /* LS/dynamic HS/DS without GS, for CIK other than Hawaii. The caller must
  * provide linked shaders, LDS/ring state and the dynamic HS factor ABI. */
+/* Geometry makes the DS the hardware ES. The caller has then emitted the GS and its copy
+ * VS with Ps4Gfx7EmitGeometryState, whose stage enables this replaces. */
 static __inline BOOLEAN
 Ps4Gfx7EmitTessellationState(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls, const PS4_GFX7_STAGE *Hs,
                             const PS4_GFX7_STAGE *Ds, ULONG Patches, ULONG InputCp, ULONG OutputCp,
-                            ULONG Domain, ULONG Partition, ULONG Topology)
+                            ULONG Domain, ULONG Partition, ULONG Topology, BOOLEAN Geometry)
 {
     if (!Ps4Gfx7StageAddressValid(Ls) || !Ps4Gfx7StageAddressValid(Hs) ||
         !Ps4Gfx7StageAddressValid(Ds) || !Patches || Patches > 64UL ||
@@ -990,7 +992,7 @@ Ps4Gfx7EmitTessellationState(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls, const
     Ps4IbWrite(Ib, Ls->Rsrc1);
     Ps4IbWrite(Ib, Ls->Rsrc2);
     Ps4Gfx7EmitStage(Ib, 0x2D08UL, Hs);
-    Ps4Gfx7EmitStage(Ib, 0x2C48UL, Ds);
+    Ps4Gfx7EmitStage(Ib, Geometry ? 0x2CC8UL : 0x2C48UL, Ds);
     Ps4IbWrite(Ib, PM4_PACKET3(PM4_SET_UCONFIG_REG, 1UL));
     Ps4IbWrite(Ib, (0xC242UL - PM4_SET_UCONFIG_REG_START) | (1UL << 28));
     Ps4IbWrite(Ib, 9UL); /* CIK indexed VGT_PRIMITIVE_TYPE: PATCH */
@@ -1001,7 +1003,11 @@ Ps4Gfx7EmitTessellationState(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Ls, const
     Ps4IbWrite(Ib, (PS4_GFX7_REG_LS_HS_CONFIG - PM4_SET_CONTEXT_REG_START) | (2UL << 28));
     Ps4IbWrite(Ib, Patches | (InputCp << 8) | (OutputCp << 14));
     Ps4IbSetContextReg(Ib, PS4_GFX7_REG_TF_PARAM, Domain | (Partition << 2) | (Topology << 5));
-    Ps4IbSetContextReg(Ib, PS4_GFX7_REG_SHADER_STAGES_EN, 1UL | (1UL << 2) | (1UL << 6) | (1UL << 8));
+    /* LS_EN, HS_EN and DYNAMIC_HS. The DS is VS_STAGE_DS, or ES_STAGE_DS in front of GS_EN
+     * and VS_STAGE_COPY_SHADER. */
+    Ps4IbSetContextReg(Ib, PS4_GFX7_REG_SHADER_STAGES_EN,
+                       1UL | (1UL << 2) | (1UL << 8) |
+                       (Geometry ? (1UL << 3) | (1UL << 5) | (2UL << 6) : 1UL << 6));
     return !Ib->Overflow;
 }
 
