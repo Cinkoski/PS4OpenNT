@@ -150,6 +150,15 @@ C_ASSERT(PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
 C_ASSERT((PS4_WDDM_3D_SLOT_VOLUME_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT(PS4_WDDM_3D_SLOT_VOLUME_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
          PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3D_IB_SLOT_BYTES);
+C_ASSERT(PS4_3D_VS_TBL_SCRATCH >= PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 &&
+         PS4_3D_VS_TBL_SCRATCH >= PS4_3D_VS_TBL_SIZE &&
+         PS4_3D_VS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
+C_ASSERT(PS4_3D_PS_TBL_SCRATCH >= PS4_3D_PS_TBL_SIZE &&
+         PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_PS_UAV_OFF &&
+         PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_3D_VS_TBL_VB_EXT_OFFSET &&
+         PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_3D_TESS_HS_VOLUMES);
+C_ASSERT(PS4_3D_CS_TBL_SCRATCH >= PS4_3D_CS_TBL_SIZE &&
+         PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF);
 /* ps4_3d_srv_table.h repeats these offsets, because the shader compiler uses it. */
 C_ASSERT(PS4_3D_SRV_EXT_BASE == PS4_WDDM_3D_SLOT_IB_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SRV_BLOCK == PS4_3D_SRV_EXT_BASE);
@@ -919,6 +928,7 @@ Ps4Gfx3dBuildBufDesc(
 /* The offline packet tests share these builders and the low-level IB writers. */
 #include "ps4_gfx7_advanced_packets.h"
 #include "ps4_gfx7_tess_packets.h"
+#include "ps4_gfx7_scratch.h"
 
 static VOID
 Ps4Gfx3dBuildImgDesc(
@@ -8413,6 +8423,61 @@ Ps4Gfx3dEmitTessDraw(
     return Ps4Gfx7EmitTessellationPipeline(Ib, &Ls, &Draw);
 }
 
+/*
+ * Every stage finds the V# of the scratch ring in the table that it receives,
+ * so the tables have to be complete by now. A shader without a table of its own
+ * gets that of the VS or PS.
+ */
+static VOID
+Ps4WddmBuildScratchDescs(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONGLONG RingMc,
+    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PUCHAR Slot)
+{
+    ULONG Desc[4];
+
+    Ps4Gfx7BuildScratchDesc(RingMc, Desc);
+    if (Cmd->Op == PS4_3D_OP_DISPATCH)
+    {
+        RtlCopyMemory(Slot + PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_SCRATCH, Desc, sizeof(Desc));
+        return;
+    }
+    RtlCopyMemory(Slot + PS4_WDDM_3D_SLOT_VS_TBL_OFF + PS4_3D_VS_TBL_SCRATCH, Desc, sizeof(Desc));
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_VS))
+        RtlCopyMemory(Slot + PS4_3D_SRV_EXT_VS_FRAME + PS4_3D_VS_TBL_SCRATCH, Desc, sizeof(Desc));
+    RtlCopyMemory(Slot + PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SCRATCH, Desc, sizeof(Desc));
+    if (Ps4WddmDrawUsesGsTable(Cmd))
+        RtlCopyMemory(Slot + PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH, Desc, sizeof(Desc));
+    if (Ps4WddmDrawUsesTessTables(Cmd))
+    {
+        RtlCopyMemory(Slot + PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH, Desc, sizeof(Desc));
+        RtlCopyMemory(Slot + PS4_3D_TESS_DS_TBL_OFFSET + PS4_3D_VS_TBL_SCRATCH, Desc, sizeof(Desc));
+    }
+}
+
+/*
+ * The ring size must not change while a wave uses the ring. A vertex wave can
+ * outlive the pixel flush that ends every draw, and dispatches share the ring.
+ */
+static VOID
+Ps4WddmEmitScratchRing(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_3D_SRV_BINDING *Ring,
+    _In_ BOOLEAN Compute)
+{
+    Ps4IbEventWrite(Ib, PM4_EVENT_VS_PARTIAL_FLUSH, PM4_EVENT_INDEX_PARTIAL_FLUSH);
+    Ps4IbEventWrite(Ib, PM4_EVENT_PS_PARTIAL_FLUSH, PM4_EVENT_INDEX_PARTIAL_FLUSH);
+    Ps4IbEventWrite(Ib, PM4_EVENT_CS_PARTIAL_FLUSH, PM4_EVENT_INDEX_PARTIAL_FLUSH);
+    if (Compute)
+    {
+        Ps4IbSetShReg(Ib, PS4_GFX7_REG_COMPUTE_TMPRING_SIZE, Ps4Gfx7ScratchTmpring(Ring), TRUE);
+        return;
+    }
+    Ps4IbSetContextReg(Ib, PS4_GFX7_REG_SPI_TMPRING_SIZE, Ps4Gfx7ScratchTmpring(Ring));
+    /* A vertex wave that waits for parameter space must not hold a ring slot. */
+    Ps4IbSetShReg(Ib, PS4_GFX7_REG_LATE_ALLOC_VS, 0UL, FALSE);
+}
+
 NTSTATUS
 Ps4Gfx3dBuildWddmCmdIb(
     _In_ PPS4_GFX3D_STATE Gfx3d,
@@ -8441,6 +8506,7 @@ Ps4Gfx3dBuildWddmCmdIb(
     ULONG ResourcePredicateLength = 0UL;
     BOOLEAN PredicateResource;
     ULONGLONG PipelineStats = 0ULL;
+    const PS4_3D_SRV_BINDING *ScratchRing;
 
     if (OutIbMcAddr != NULL)
         *OutIbMcAddr = 0ULL;
@@ -8475,6 +8541,12 @@ Ps4Gfx3dBuildWddmCmdIb(
             return STATUS_INVALID_PARAMETER;
         PipelineStats = Addrs->Src;
     }
+
+    ScratchRing = Ps4WddmScratchRing(Cmd);
+    if (ScratchRing != NULL && !Gfx3d->ShaderScratchEnabled)
+        return STATUS_NOT_SUPPORTED;
+    if (ScratchRing != NULL && Addrs->Scratch == 0ULL)
+        return STATUS_INVALID_PARAMETER;
 
     SlotBytes = (PUCHAR)SlotCpuBase;
     if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
@@ -9305,6 +9377,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                                                  (PULONG)(SlotBytes + PS4_3D_TESS_DS_VOLUMES)))))
                     return STATUS_INVALID_PARAMETER;
             }
+            if (ScratchRing != NULL)
+                Ps4WddmBuildScratchDescs(Cmd, Addrs->Scratch, SlotBytes);
             RtlCopyMemory(PsCb0,  PsTbl + (PS4_3D_PS_TBL_CB_OFFSET / 4UL),  sizeof(PsCb0));
             RtlCopyMemory(PsSrv0, PsTbl + (PS4_3D_PS_TBL_SRV_OFFSET / 4UL), sizeof(PsSrv0));
 
@@ -9365,6 +9439,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                                                 PrimitiveId,
                                          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) != 0UL,
                                          Addrs->ProbeTessTri != NULL || Addrs->ProbeAdvanced != NULL);
+                if (ScratchRing != NULL)
+                    Ps4WddmEmitScratchRing(&Ib, ScratchRing, FALSE);
                 if (PointGs && Cmd->PointGs.OutputFlags != 0U)
                     Ps4WddmEmitGsOutputState(&Ib, Cmd, VsDistanceMasks);
                 if (Ps4WddmUsesViewportArray(Cmd))
@@ -9796,7 +9872,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (Predicated)
                 Ps4IbEndConditional(&Ib, PredicateLength);
 
-            if (BorderTable != NULL || PipelineStats != 0ULL)
+            if (BorderTable != NULL || PipelineStats != 0ULL || ScratchRing != NULL)
             {
                 /* VS may run even when no fragments reach the PS. */
                 Ps4IbEventWrite(&Ib, PM4_EVENT_VS_PARTIAL_FLUSH, PM4_EVENT_INDEX_PARTIAL_FLUSH);
@@ -10184,6 +10260,11 @@ Ps4Gfx3dBuildWddmCmdIb(
             LdsBlocks = (LdsBytes + 511UL) / 512UL; /* CIK: 128 dwords = 512B per block */
             CsRsrc2 = Ps4WddmComputeRsrc2(Cmd->Cs.PgmRsrc2, LdsBlocks);
             Ps4WddmEmitComputeSetup(&Ib, Addrs->CsCode, CsRsrc1, CsRsrc2, Threads, UserData);
+            if (ScratchRing != NULL)
+            {
+                Ps4WddmBuildScratchDescs(Cmd, Addrs->Scratch, SlotBytes);
+                Ps4WddmEmitScratchRing(&Ib, ScratchRing, TRUE);
+            }
 
             Ps4WddmEmitDispatch(&Ib, Cmd, Addrs->Indirect, PipelineStats, Predicated ? Addrs->Predicate : 0ULL);
             break;

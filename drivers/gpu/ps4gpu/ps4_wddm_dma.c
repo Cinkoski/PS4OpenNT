@@ -1222,6 +1222,8 @@ Ps4WddmBuildExtSrvTables(
         const PS4_3D_SRV_BINDING *Srvs = Ps4WddmExtSrvs(Section);
         ULONG i;
 
+        if (Section->Stage == PS4_3D_EXT_STAGE_SCRATCH)
+            continue; /* The record builder has written its descriptors. */
         for (i = 0; i < Section->Count; ++i)
         {
             const PS4_3D_SRV_BINDING *Srv = &Srvs[i];
@@ -1240,6 +1242,21 @@ Ps4WddmBuildExtSrvTables(
         }
     }
     return STATUS_SUCCESS;
+}
+
+/* The ring that the shaders of the record spill registers to, if they do. */
+static BOOLEAN
+Ps4WddmTranslateScratch(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Inout_ PPS4_WDDM_3D_ADDRS OutAddrs)
+{
+    const PS4_3D_SRV_BINDING *Ring = Ps4WddmScratchRing(Cmd);
+
+    return Ring == NULL ||
+           (Wddm->Gfx3d->ShaderScratchEnabled && Ring->Address != 0ULL &&
+            Ps4WddmTranslateOptAddr(Wddm, Ring->Address, Ring->ByteSize, &OutAddrs->Scratch) &&
+            (OutAddrs->Scratch & 0xFFULL) == 0ULL);
 }
 
 /* HS, DS and ring of a tessellation draw. The LS takes the path of every vertex shader. */
@@ -1315,6 +1332,8 @@ Ps4WddmTranslate3dAddrs(
                                     Wddm->Gfx3d->GeometryGsProbePassed))
         return FALSE;
     if (Tess && !Ps4WddmTranslateTess(Wddm, Cmd, OutAddrs))
+        return FALSE;
+    if (!Ps4WddmTranslateScratch(Wddm, Cmd, OutAddrs))
         return FALSE;
     if (Ps4WddmDrawUsesGsTable(Cmd) && !Wddm->Gfx3d->GeometryGsProbePassed)
         return FALSE;
@@ -2134,7 +2153,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
         {
             return STATUS_INVALID_PARAMETER;
         }
-        if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd) && !Wddm->Gfx3d->ExperimentalSrvExtEnabled)
+        if (Ps4WddmHasExtSrvs(Cmd) && !Wddm->Gfx3d->ExperimentalSrvExtEnabled)
             return STATUS_NOT_SUPPORTED;
 
         if (Ps4Wddm3dCmdTargetEngine(Cmd) != Ps4WddmEngineGfx)
@@ -2225,7 +2244,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             continue;
         }
 
-        if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+        if (Ps4WddmHasExtSrvs(Cmd))
         {
             Status = Ps4WddmBuildExtSrvTables(Wddm, Cmd, SlotCpu);
             if (!NT_SUCCESS(Status))
