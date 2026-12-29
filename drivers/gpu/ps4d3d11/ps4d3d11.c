@@ -6142,6 +6142,13 @@ Ps4CreateGeometryShaderWithStreamOutputCommon(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
+    /* Without entries it is a geometry shader like any other. */
+    if (pCreateGS && !pCreateGS->NumEntries && pCreateGS->pShaderCode && !pCreateGS->RasterizedStream)
+    {
+        Ps4CreateGeometryShaderCommon(hDevice, pCreateGS->pShaderCode, hShader, hRTShader,
+                                      pSignatures, pSignatures11_1);
+        return;
+    }
     if (!pCreateGS ||
         !pCreateGS->pOutputStreamDecl || !pCreateGS->NumEntries ||
         pCreateGS->NumEntries > ARRAYSIZE(Entries) ||
@@ -15137,7 +15144,8 @@ Ps4CreateGeometryShaderWithStreamOutput10(
 {
     D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY Entries[PS4_GCN_SO_STREAM_DWORDS];
     D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT Create;
-    UINT i;
+    UINT Strides[PS4_GCN_SO_SLOTS] = {0}, Mask, i;
+    BOOL SeveralSlots = FALSE;
 
     if (pCreate == NULL || (pCreate->NumEntries != 0 && pCreate->pOutputStreamDecl == NULL) ||
         pCreate->NumEntries > ARRAYSIZE(Entries))
@@ -15148,6 +15156,14 @@ Ps4CreateGeometryShaderWithStreamOutput10(
     ZeroMemory(&Create, sizeof(Create));
     for (i = 0; i < pCreate->NumEntries; ++i)
     {
+        if (pCreate->pOutputStreamDecl[i].OutputSlot >= ARRAYSIZE(Strides))
+        {
+            Ps4SetError((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate, E_INVALIDARG);
+            return;
+        }
+        SeveralSlots |= pCreate->pOutputStreamDecl[i].OutputSlot != 0;
+        for (Mask = pCreate->pOutputStreamDecl[i].RegisterMask; Mask != 0; Mask &= Mask - 1U)
+            Strides[pCreate->pOutputStreamDecl[i].OutputSlot] += sizeof(ULONG);
         Entries[i].Stream = 0;
         Entries[i].OutputSlot = pCreate->pOutputStreamDecl[i].OutputSlot;
         Entries[i].RegisterIndex = pCreate->pOutputStreamDecl[i].RegisterIndex;
@@ -15156,8 +15172,12 @@ Ps4CreateGeometryShaderWithStreamOutput10(
     Create.pShaderCode = pCreate->pShaderCode;
     Create.pOutputStreamDecl = Entries;
     Create.NumEntries = pCreate->NumEntries;
-    Create.BufferStridesInBytes = &pCreate->StreamOutputStrideInBytes;
-    Create.NumStrides = 1;
+    /* D3D10 has a stride for a declaration of slot 0 only. The vertices of several buffers
+     * follow each other without space between them. */
+    if (!SeveralSlots && pCreate->StreamOutputStrideInBytes != 0)
+        Strides[0] = pCreate->StreamOutputStrideInBytes;
+    Create.BufferStridesInBytes = Strides;
+    Create.NumStrides = ARRAYSIZE(Strides);
     Create.RasterizedStream = 0;
     Ps4CreateGeometryShaderWithStreamOutput(hDevice, &Create, hShader, hRTShader, pSignatures);
 }
