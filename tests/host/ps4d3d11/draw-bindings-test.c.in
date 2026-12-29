@@ -177,7 +177,8 @@ typedef struct
     UINT SoOffsetBytes[PS4_GCN_SO_SLOTS], VertexOffsets[PS4_D3D11_MAX_VBS],
         VertexStrides[PS4_D3D11_MAX_VBS];
     HRESULT SoWriteError, Error;
-    ULONG Cursor, AutoCount, AutoStep;
+    ULONG Cursor, AutoCount, AutoStep, AutoTries;
+    BOOL AutoRefused;
     UINT CounterResets, CounterValue;
     struct { UINT offset, handle, allocationOffset; } patches[512];
 } PS4_D3D11_DEVICE;
@@ -297,16 +298,28 @@ static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, UINT handle)
     CHECK(handle == dev->VertexBuffers[0]->hSoCursor && dev->AutoStep++ == 2);
 }
 
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
+static BOOL Ps4TryDrawRecord(PS4_D3D11_DEVICE *dev, BOOL indexed, UINT count, UINT instances,
+                             UINT first, int base, UINT startInstance, PS4_D3D11_RESOURCE *indirect, UINT offset)
+{
+    CHECK(!indexed && count == 1 && instances == 1 && !first &&
+          !base && !startInstance && !indirect && !offset &&
+          dev->DrawAutoSource == dev->VertexBuffers[0] && dev->AutoStep == 0);
+    ++dev->AutoTries;
+    return !dev->AutoRefused;
+}
+
 static void Ps4EmitDraw(PS4_D3D11_DEVICE *dev, BOOL indexed, UINT count, UINT instances,
                         UINT first, int base, UINT startInstance, PS4_D3D11_RESOURCE *indirect, UINT offset)
 {
     CHECK(!indexed && instances == 1 && !first &&
-          !base && !startInstance && !indirect && !offset &&
-          dev->DrawAutoSource == dev->VertexBuffers[0] && dev->AutoStep++ == 0);
+          !base && !startInstance && !indirect && !offset && !dev->DrawAutoSource && dev->AutoStep++ == 3);
     dev->AutoCount = count;
 }
 
 @Ps4SoSetTargets@
+@Ps4DrawAutoCounted@
 @Ps4DrawAuto@
 
 static void TestSoBinding(void)
@@ -317,6 +330,7 @@ static void TestSoBinding(void)
     PS4_D3D11_RESOURCE a = {.hAllocation = 1, .Dimension = D3D10DDIRESOURCE_BUFFER,
         .BindFlags = D3D10_DDI_BIND_STREAM_OUTPUT, .ByteSize = 96};
     PS4_D3D11_RESOURCE b = a, c = a, d = a;
+    PS4_D3D11_SHADER gs = {0};
     D3D10DDI_HRESOURCE buffers[] = {{&a}, {&b}, {&c}, {&d}};
     UINT offsets[] = {8, 16, UINT_MAX, 0};
 
@@ -348,27 +362,48 @@ static void TestSoBinding(void)
     dev.Cursor = 48;
     dev.Error = S_OK;
     Ps4DrawAuto(device);
-    CHECK(dev.AutoStep == 1 && dev.AutoCount == 1 && !dev.DrawAutoSource);
+    CHECK(dev.AutoStep == 0 && dev.AutoTries == 1 && !dev.DrawAutoSource);
     /* The IA binding supplies the offset and stride; idle SO targets do not matter. */
-    dev.AutoStep = 0;
     dev.VertexOffsets[0] = 4;
     dev.VertexStrides[0] = 508;
     dev.SoTargets[1] = &a;
     Ps4DrawAuto(device);
-    CHECK(dev.AutoStep == 1 && dev.Error == S_OK);
+    CHECK(dev.AutoStep == 0 && dev.AutoTries == 2 && dev.Error == S_OK);
     dev.SoTargets[1] = NULL;
     /* Nothing was streamed into the vertices that this draw would read. */
-    dev.AutoStep = 0;
     dev.VertexOffsets[0] = 128;
     Ps4DrawAuto(device);
     dev.VertexOffsets[0] = 0;
     b.hSoCursor = 0;
     Ps4DrawAuto(device);
     b.hSoCursor = 3;
-    CHECK(dev.AutoStep == 0 && dev.Error == S_OK);
+    CHECK(dev.AutoStep == 0 && dev.AutoTries == 2 && dev.Error == S_OK);
+    /* The CPU counts for a stride that the record does not take. */
     dev.VertexStrides[0] = 512;
+    dev.Cursor = 1024;
+    b.ByteSize = 1030;
     Ps4DrawAuto(device);
-    CHECK(dev.AutoStep == 0 && dev.Error == E_NOTIMPL);
+    CHECK(dev.AutoStep == 4 && dev.AutoTries == 2 && dev.AutoCount == 2 && dev.Error == S_OK);
+    /* The same for a geometry shader and for a draw that no single record carries. */
+    dev.VertexStrides[0] = 16;
+    dev.VertexOffsets[0] = 8;
+    dev.Cursor = 48;
+    dev.Gs = &gs;
+    dev.AutoStep = 0;
+    Ps4DrawAuto(device);
+    CHECK(dev.AutoStep == 4 && dev.AutoTries == 2 && dev.AutoCount == 2);
+    dev.Gs = NULL;
+    dev.AutoRefused = TRUE;
+    dev.AutoStep = 0;
+    Ps4DrawAuto(device);
+    CHECK(dev.AutoStep == 4 && dev.AutoTries == 3 && dev.AutoCount == 2);
+    dev.AutoRefused = FALSE;
+    /* An empty buffer draws nothing. */
+    dev.HasPrivateDrawAuto = FALSE;
+    dev.Cursor = 8;
+    dev.AutoStep = 0;
+    Ps4DrawAuto(device);
+    CHECK(dev.AutoStep == 3 && dev.Error == S_OK);
 }
 
 static void TestVertexSlot31(void)
