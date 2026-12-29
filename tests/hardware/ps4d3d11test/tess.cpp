@@ -6,9 +6,9 @@
  */
 
 /*
- * The driver supports only one color target and only Draw() yet. Except in the cases for
- * resources, the factors come from the vertices, and the domain shaders compute the
- * position of each patch from its number.
+ * The driver supports only one color target yet. Except in the cases for resources, the
+ * factors come from the vertices, and the domain shaders compute the position of each
+ * patch from its number.
  *
  * No expected pixel depends on rounding: filled shapes end at pixel edges, points are
  * snapped to pixel centers, and lines pass 0.2 pixels beside the centers.
@@ -43,7 +43,8 @@ static const char TessVs[] =
 
 static const char TessHs[] =
     TESS_TYPES
-    "PC Constants(InputPatch<VO, IN> v, uint prim : SV_PrimitiveID) {\n"
+    "#if NO_PRIMITIVE\nPC Constants(InputPatch<VO, IN> v) {\n  uint prim = 0;\n"
+    "#else\nPC Constants(InputPatch<VO, IN> v, uint prim : SV_PrimitiveID) {\n#endif\n"
     "  PC c;\n"
     "  [unroll] for (uint k = 0; k < DOMAIN; ++k) c.e[k] = v[k % IN].f;\n"
     "#if DOMAIN == 4\n  c.i[0] = v[1 % IN].f; c.i[1] = v[2 % IN].f;\n"
@@ -75,6 +76,7 @@ struct Shape
     UINT Columns, Cell;
     float Size;
     const char *Plain;
+    bool NoPrimitive;       /* No shader reads SV_PrimitiveID; it counts as zero. */
 };
 
 /* The factors take the point order of the patch: edge k has that of point k % In. */
@@ -95,14 +97,17 @@ static D3D11_PRIMITIVE_TOPOLOGY PatchList(UINT Points)
     return (D3D11_PRIMITIVE_TOPOLOGY)(D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST + Points - 1);
 }
 
-/* Bind numbered vertices for the vertex shader in Code. */
-static void Vertices(Test &T, ID3DBlob *Code, UINT Count, UINT In, FACTORS Factors)
+static const D3D11_INPUT_ELEMENT_DESC VertexElements[] =
 {
-    static const D3D11_INPUT_ELEMENT_DESC Elements[] =
-    {
-        {"ID", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"FACTOR", 0, DXGI_FORMAT_R32_FLOAT, 0, 4, D3D11_INPUT_PER_VERTEX_DATA, 0},
-    };
+    {"ID", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    {"FACTOR", 0, DXGI_FORMAT_R32_FLOAT, 0, 4, D3D11_INPUT_PER_VERTEX_DATA, 0},
+};
+
+/* Bind numbered vertices for the vertex shader in Code. */
+static void Vertices(Test &T, ID3DBlob *Code, UINT Count, UINT In, FACTORS Factors,
+                     const D3D11_INPUT_ELEMENT_DESC *Elements = VertexElements,
+                     UINT ElementCount = ARRAYSIZE(VertexElements))
+{
     const UINT Stride = sizeof(Vertex), Offset = 0;
     Vertex *Data = (Vertex *)T.Memory(Count * sizeof(Vertex));
 
@@ -112,7 +117,7 @@ static void Vertices(Test &T, ID3DBlob *Code, UINT Count, UINT In, FACTORS Facto
         Data[i].Factor = Factors(i / In, i % In);
     }
     ID3D11Buffer *Buffer = T.Buffer(D3D11_BIND_VERTEX_BUFFER, Data, Count * sizeof(Vertex));
-    T.Layout(Elements, ARRAYSIZE(Elements), Code);
+    T.Layout(Elements, ElementCount, Code);
     if (!T.Bad())
         T.Ctx->IASetVertexBuffers(0, 1, &Buffer, &Stride, &Offset);
 }
@@ -126,7 +131,8 @@ static void HullAndDomain(Test &T, const Shape &S, const char *Source)
     {
         {"DOMAIN", Text[0]}, {"IN", Text[1]}, {"OUT", Text[2]}, {"COLUMNS", Text[3]}, {"CELL", Text[4]},
         {"SIZE", Text[5]}, {"DOMAIN_NAME", Names[S.Domain - 2]}, {"PARTITIONING", S.Partitioning},
-        {"OUTPUT", S.Output}, {"PLAIN", S.Plain ? S.Plain : ""}, {NULL, NULL}
+        {"OUTPUT", S.Output}, {"PLAIN", S.Plain ? S.Plain : ""},
+        {"NO_PRIMITIVE", S.NoPrimitive ? "1" : "0"}, {NULL, NULL}
     };
 
     sprintf(Text[0], "%u", S.Domain);
@@ -760,6 +766,334 @@ static void RejectedDraw(Test &T)
     T.Expect(Expected);
 }
 
+/* ------------------------- indexed, instanced and indirect draws -- */
+
+struct DrawArguments
+{
+    UINT Count, Instances, First;   /* First: vertex or index. */
+    INT Base;
+    UINT StartInstance;
+};
+
+enum { DIRECT = 0, INDEXED = 1, INDIRECT = 2 };
+
+static void DrawAs(Test &T, UINT Kind, const DrawArguments &A)
+{
+    /* Large counts surround the arguments, so a wrong offset is visible. */
+    const UINT Offset = 12;
+    UINT Words[3 + 5 + 4];
+    ID3D11Buffer *Buffer = NULL;
+
+    if (Kind & INDIRECT)
+    {
+        UINT *Args = Words + Offset / 4;
+
+        for (UINT i = 0; i < ARRAYSIZE(Words); ++i)
+            Words[i] = 1000;
+        *Args++ = A.Count;
+        *Args++ = A.Instances;
+        *Args++ = A.First;
+        if (Kind & INDEXED)
+            *Args++ = (UINT)A.Base;
+        *Args = A.StartInstance;
+        Buffer = T.Buffer(0, Words, sizeof(Words), D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+    }
+    if (T.Bad())
+        return;
+    if (Kind == (INDEXED | INDIRECT))
+        T.Ctx->DrawIndexedInstancedIndirect(Buffer, Offset);
+    else if (Kind == INDIRECT)
+        T.Ctx->DrawInstancedIndirect(Buffer, Offset);
+    else if (Kind == INDEXED && A.Instances == 1 && A.StartInstance == 0)
+        T.Ctx->DrawIndexed(A.Count, A.First, A.Base);
+    else if (Kind == INDEXED)
+        T.Ctx->DrawIndexedInstanced(A.Count, A.Instances, A.First, A.Base, A.StartInstance);
+    else
+        T.Ctx->DrawInstanced(A.Count, A.Instances, A.First, A.StartInstance);
+}
+
+/* DATA: SV_VertexID, the element for the instance and the one for two instances. Each
+ * instance has INSTANCE_CELLS cells after those of the instance before it. */
+#define DRAW_PLAIN "nointerpolation uint3 x : DATA;"
+static const char DrawVs[] =
+    "struct VO { " DRAW_PLAIN " uint id : ID; float f : FACTOR; };\n"
+    "VO main(uint id : ID, float f : FACTOR, uint a : INSTANCE, uint b : TWO_INSTANCES,\n"
+    "        uint v : SV_VertexID, uint n : SV_InstanceID) {\n"
+    "  VO o; o.id = id + n * INSTANCE_CELLS * IN; o.f = f;\n"
+    "  o.x = uint3(v ^ (v >> 8) ^ (v >> 16), a, b); return o; }\n";
+
+/* Red: primitive number. Green: vertex number. Blue and alpha: instance data. Each comes
+ * from another control point. */
+static const char DrawDs[] =
+    TESS_TYPES
+    "[domain(\"quad\")]\n"
+    "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, OUT> v) {\n"
+    "  GO o; uint n = c.patch_number;\n"
+    "  o.p = Corner((n % COLUMNS) * CELL + d.x * SIZE, (n / COLUMNS) * CELL + d.y * SIZE);\n"
+    "  o.c = Color((c.prim + 1) & 255, v[3].x.x & 255, v[0].x.y & 255, v[2].x.z & 255); return o; }\n";
+
+enum { INSTANCE_ELEMENTS = 1024 };
+static UINT InstanceElement(UINT i) { return 17 + i * 5; }
+static UINT TwoInstancesElement(UINT i) { return 201 - i * 3; }
+
+/* Bind everything but the index buffer. VertexCount vertices exist, numbered from zero. */
+static void DrawPipeline(Test &T, const Shape &S, UINT VertexCount, UINT InstanceCells, FACTORS Factors)
+{
+    static const D3D11_INPUT_ELEMENT_DESC Elements[] =
+    {
+        VertexElements[0], VertexElements[1],
+        {"INSTANCE", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"TWO_INSTANCES", 0, DXGI_FORMAT_R32_UINT, 2, 0, D3D11_INPUT_PER_INSTANCE_DATA, 2},
+    };
+    const UINT Strides[] = {4, 4}, Offsets[] = {0, 0};
+    char InText[4], CellsText[8];
+    const D3D_SHADER_MACRO Macros[] = {{"IN", InText}, {"INSTANCE_CELLS", CellsText}, {NULL, NULL}};
+    UINT *One = (UINT *)T.Memory(INSTANCE_ELEMENTS * 4), *Two = (UINT *)T.Memory(INSTANCE_ELEMENTS * 4);
+
+    for (UINT i = 0; i < INSTANCE_ELEMENTS; ++i)
+    {
+        One[i] = InstanceElement(i);
+        Two[i] = TwoInstancesElement(i);
+    }
+    sprintf(InText, "%u", S.In);
+    sprintf(CellsText, "%u", InstanceCells);
+    ID3DBlob *Code = T.Compile("vs_5_0", DrawVs, Macros);
+    T.Vs(Code);
+    Vertices(T, Code, VertexCount, S.In, Factors, Elements, ARRAYSIZE(Elements));
+    ID3D11Buffer *Buffers[] =
+    {
+        T.Buffer(D3D11_BIND_VERTEX_BUFFER, One, INSTANCE_ELEMENTS * 4),
+        T.Buffer(D3D11_BIND_VERTEX_BUFFER, Two, INSTANCE_ELEMENTS * 4)
+    };
+    if (!T.Bad())
+        T.Ctx->IASetVertexBuffers(1, 2, Buffers, Strides, Offsets);
+    HullAndDomain(T, S, DrawDs);
+    T.Ps(PsColor);
+}
+
+/* Index of vertex Point in patch n of the index buffer. The patches take the cells
+ * in another order, and all odd ones share a vertex, so the hardware can reuse it. */
+static UINT DrawIndex(UINT n, UINT Point, UINT Patches)
+{
+    return n % 2 && Point == 3 ? 1 : (n * 5 + 2) % Patches * 4 + Point;
+}
+
+/* Bind an index buffer in which index First + i is DrawIndex() - Base. */
+static void DrawIndices(Test &T, DXGI_FORMAT Format, UINT Offset, UINT First, UINT Patches, INT Base)
+{
+    const UINT Size = Format == DXGI_FORMAT_R32_UINT ? 4 : 2;
+    const UINT Bytes = (Offset + (First + Patches * 4) * Size + 3) & ~3U;
+    BYTE *Data = (BYTE *)T.Memory(Bytes);
+
+    memset(Data, 0, Bytes);
+    for (UINT i = 0; i < Patches * 4; ++i)
+    {
+        const UINT Index = DrawIndex(i / 4, i % 4, Patches) - (UINT)Base;
+        memcpy(Data + Offset + (First + i) * Size, &Index, Size);
+    }
+    ID3D11Buffer *Buffer = T.Buffer(D3D11_BIND_INDEX_BUFFER, Data, Bytes);
+    if (!T.Bad())
+        T.Ctx->IASetIndexBuffer(Buffer, Format, Offset);
+}
+
+/* What a draw leaves. Patches is that of DrawIndices(). */
+static void DrawExpected(Pixels &Image, const Shape &S, UINT Kind, const DrawArguments &A, UINT Patches,
+                         UINT InstanceCells, bool UsesPrimitive = true)
+{
+    const UINT Size = (UINT)S.Size;
+
+    for (UINT Instance = 0; Instance < A.Instances; ++Instance)
+        for (UINT n = 0; n < A.Count / 4; ++n)
+        {
+            /* The vertex number counts from zero, or it is the index without the base. */
+            const UINT Vertex = Kind & INDEXED ? DrawIndex(n, 3, Patches) - (UINT)A.Base : n * 4 + 3;
+            const UINT Cell = Instance * InstanceCells +
+                              (Kind & INDEXED ? DrawIndex(n, 0, Patches) : A.First + n * 4) / 4;
+            const UINT Color = PIXEL(((UsesPrimitive ? n : 0) + 1) & 255,
+                                     (Vertex ^ Vertex >> 8 ^ Vertex >> 16) & 255,
+                                     InstanceElement(A.StartInstance + Instance) & 255,
+                                     TwoInstancesElement(A.StartInstance + Instance / 2) & 255);
+
+            Image.Rect(Cell % S.Columns * S.Cell, Cell / S.Columns * S.Cell, Size, Size, Color);
+        }
+}
+
+static Shape DrawShape(UINT Columns, UINT Cell, float Size)
+{
+    const Shape S = {4, 4, 4, "\"integer\"", "\"triangle_cw\"", Columns, Cell, Size, DRAW_PLAIN, false};
+    return S;
+}
+
+/* One draw of Patches * Instances cells in rows of 6. */
+static void DrawKind(Test &T, UINT Kind, DXGI_FORMAT Format, UINT Patches, UINT Instances, INT Base,
+                     UINT StartInstance, UINT Extra = 0)
+{
+    const Shape S = DrawShape(6, 20, 17);
+    const UINT Skipped = Kind & INDEXED ? 0 : 2;    /* Patches before the first vertex. */
+    const UINT Cells = Patches + Skipped;
+    const DrawArguments A = {Patches * 4 + Extra, Instances, Kind & INDEXED ? 5 : Skipped * 4, Base, StartInstance};
+
+    T.Targets(120, (Cells * Instances + 5) / 6 * 20);
+    DrawPipeline(T, S, (Cells + 1) * 4, Cells, MixedFactors);
+    if (Kind & INDEXED)
+        DrawIndices(T, Format, 8 + (Format == DXGI_FORMAT_R16_UINT ? 2 : 0), A.First, Patches, Base);
+    DrawAs(T, Kind, A);
+    Pixels Expected = T.Image();
+    DrawExpected(Expected, S, Kind, A, Patches, Cells);
+    T.Expect(Expected);
+}
+
+/* The indices go around 65536, and the base vertex takes them back to the buffer. */
+enum { BASE_16 = -300, BASE_32 = -65500 };
+
+static void Indexed16(Test &T) { DrawKind(T, INDEXED, DXGI_FORMAT_R16_UINT, 24, 1, BASE_16, 0); }
+static void Indexed32(Test &T) { DrawKind(T, INDEXED, DXGI_FORMAT_R32_UINT, 24, 1, BASE_32, 0); }
+static void Instanced(Test &T) { DrawKind(T, DIRECT, DXGI_FORMAT_UNKNOWN, 7, 5, 0, 3); }
+static void IndexedInstanced(Test &T) { DrawKind(T, INDEXED, DXGI_FORMAT_R16_UINT, 7, 5, BASE_16, 3); }
+static void Indirect(Test &T) { DrawKind(T, INDIRECT, DXGI_FORMAT_UNKNOWN, 7, 5, 0, 3); }
+static void IndexedIndirect(Test &T)
+{
+    DrawKind(T, INDEXED | INDIRECT, DXGI_FORMAT_R32_UINT, 7, 5, BASE_32, 3);
+}
+
+/* Every instance drops its last patch, and the next one begins with a new patch. */
+static void InstancedIncomplete(Test &T) { DrawKind(T, DIRECT, DXGI_FORMAT_UNKNOWN, 5, 4, 0, 1, 3); }
+static void IndirectIncomplete(Test &T) { DrawKind(T, INDIRECT, DXGI_FORMAT_UNKNOWN, 5, 4, 0, 1, 3); }
+
+static void InstancedPrimitiveId(Test &T)
+{
+    /* The number that the PS sees restarts in every instance, as in the HS. */
+    const Shape S = DrawShape(6, 20, 17);
+    const DrawArguments A = {6 * 4, 4, 0, 0, 0};
+
+    T.Targets(120, 80);
+    DrawPipeline(T, S, 6 * 4, 6, MixedFactors);
+    T.Ps("float4 main(float4 p : SV_Position, float4 c : COLOR, uint id : SV_PrimitiveID) : SV_Target {\n"
+         "  return id + 1 == (uint)(c.r * 255 + 0.5) ? c : float4(1, id / 255.0, 0, 1); }\n");
+    DrawAs(T, DIRECT, A);
+    Pixels Expected = T.Image();
+    DrawExpected(Expected, S, DIRECT, A, 6, 6);
+    T.Expect(Expected);
+}
+
+/* Without SV_PrimitiveID the hardware may put patches of several instances in one group. */
+static void SmallInstances(Test &T, bool NoPrimitive)
+{
+    Shape S = DrawShape(32, 4, 3);
+    const DrawArguments One = {4, 384, 0, 0, 7};
+
+    S.NoPrimitive = NoPrimitive;
+    T.Targets(128, 48);
+    DrawPipeline(T, S, 4, 1, Three);
+    DrawAs(T, DIRECT, One);
+    Pixels Expected = T.Image();
+    DrawExpected(Expected, S, DIRECT, One, 1, 1, !NoPrimitive);
+    T.Expect(Expected);
+}
+
+static void OnePatchInstances(Test &T) { SmallInstances(T, false); }
+static void OnePatchInstancesNoId(Test &T) { SmallInstances(T, true); }
+
+static void ManyInstances(Test &T, UINT Kind)
+{
+    /* Each instance alone has more patches than a thread group or the off-chip ring. */
+    const Shape S = DrawShape(64, 3, 2);
+    const UINT Patches = 64 * 16, Instances = 5;
+    const DrawArguments A = {Patches * 4, Instances, Kind & INDEXED ? 5U : 0U, Kind & INDEXED ? BASE_32 : 0, 2};
+
+    T.Targets(192, 16 * Instances * 3);
+    DrawPipeline(T, S, Patches * 4, Patches, Three);
+    if (Kind & INDEXED)
+        DrawIndices(T, DXGI_FORMAT_R32_UINT, 0, A.First, Patches, A.Base);
+    DrawAs(T, Kind, A);
+    Pixels Expected = T.Image();
+    DrawExpected(Expected, S, Kind, A, Patches, Patches);
+    T.Expect(Expected);
+}
+
+static void InstancedMany(Test &T) { ManyInstances(T, DIRECT); }
+static void IndexedIndirectMany(Test &T) { ManyInstances(T, INDEXED | INDIRECT); }
+
+static void MixedDraws(Test &T)
+{
+    /* All kinds take turns with strips that have cuts, instances and their own base. The
+     * plain draws use the same hardware registers as other shader stages. */
+    static const char Plain[] =
+        "struct VO { float4 p : SV_Position; float4 c : COLOR; };\n"
+        "VO main(uint id : ID, uint a : INSTANCE, uint n : SV_InstanceID) {\n"
+        "  VO o; uint k = id % 4, cell = 32 + a % 4; id /= 4;\n"
+        "  o.p = Corner(cell % 8 * 16 + k % 2 * 6 + id * 7, cell / 8 * 16 + k / 2 * 13);\n"
+        "  o.c = Color(a, n + 1, id + 1, 255); return o; }\n";
+    static const D3D11_INPUT_ELEMENT_DESC Elements[] =
+    {
+        {"ID", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"INSTANCE", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    static const USHORT Strip[] = {10, 11, 12, 13, 0xffff, 14, 15, 16, 17, 0};
+    static const UINT Kinds[] = {DIRECT, INDEXED, INDIRECT, INDEXED | INDIRECT};
+    const Shape S = DrawShape(8, 16, 13);
+    ID3D11VertexShader *TessShader = NULL;
+    ID3D11InputLayout *TessLayout = NULL;
+    ID3D11HullShader *Hull = NULL;
+    ID3D11DomainShader *Domain = NULL;
+
+    T.Targets(128, 80);
+    DrawPipeline(T, S, 32 * 4, 4, MixedFactors);
+    if (T.Bad())
+        return;
+    T.Ctx->VSGetShader(&TessShader, NULL, NULL);
+    T.Ctx->IAGetInputLayout(&TessLayout);
+    T.Ctx->HSGetShader(&Hull, NULL, NULL);
+    T.Ctx->DSGetShader(&Domain, NULL, NULL);
+    TessShader->Release();          /* The test keeps them. */
+    TessLayout->Release();
+    Hull->Release();
+    Domain->Release();
+    ID3DBlob *Code = T.Compile("vs_5_0", Plain);
+    ID3D11VertexShader *PlainShader = T.Vs(Code);
+    ID3D11InputLayout *PlainLayout = T.Layout(Elements, ARRAYSIZE(Elements), Code);
+    ID3D11Buffer *Cut = T.Buffer(D3D11_BIND_INDEX_BUFFER, Strip, sizeof(Strip));
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < ARRAYSIZE(Kinds) && !T.Bad(); ++i)
+    {
+        /* Cells 8 i to 8 i + 7: two instances of four patches. The vertices of the
+         * indexed ones begin at cell 8 i through the base vertex. */
+        const UINT Kind = Kinds[i];
+        const DrawArguments Strips = {9, 1, 0, -10, i};
+        const DrawArguments A = {4 * 4, 2, Kind & INDEXED ? 0 : i * 32, Kind & INDEXED ? (INT)(i * 32) : 0, 10 + i};
+
+        T.Ctx->VSSetShader(PlainShader, NULL, 0);
+        T.Ctx->HSSetShader(NULL, NULL, 0);
+        T.Ctx->DSSetShader(NULL, NULL, 0);
+        T.Ctx->IASetInputLayout(PlainLayout);
+        T.Ctx->IASetIndexBuffer(Cut, DXGI_FORMAT_R16_UINT, 0);
+        T.Topology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        DrawAs(T, i % 2 ? INDEXED | INDIRECT : INDEXED, Strips);
+        for (UINT Half = 0; Half < 2; ++Half)
+            Expected.Rect((32 + InstanceElement(i) % 4) % 8 * 16 + Half * 7, 64, 6, 13,
+                          PIXEL(InstanceElement(i), 1, Half + 1, 255));
+
+        T.Ctx->VSSetShader(TessShader, NULL, 0);
+        T.Ctx->HSSetShader(Hull, NULL, 0);
+        T.Ctx->DSSetShader(Domain, NULL, 0);
+        T.Ctx->IASetInputLayout(TessLayout);
+        if (Kind & INDEXED)
+            DrawIndices(T, DXGI_FORMAT_R16_UINT, 0, 0, 4, 0);
+        T.Topology(PatchList(4));
+        DrawAs(T, Kind, A);
+        for (UINT Instance = 0; Instance < 2; ++Instance)
+            for (UINT n = 0; n < 4; ++n)
+            {
+                const UINT Index = DrawIndex(n, 0, 4), Vertex = Kind & INDEXED ? DrawIndex(n, 3, 4) : n * 4 + 3;
+                const UINT Cell = i * 8 + Instance * 4 + (Kind & INDEXED ? Index / 4 : n);
+
+                Expected.Rect(Cell % 8 * 16, Cell / 8 * 16, 13, 13,
+                              PIXEL(n + 1, Vertex, InstanceElement(10 + i + Instance), TwoInstancesElement(10 + i)));
+            }
+    }
+    T.Expect(Expected);
+}
+
 /* ----------------------------------------------------------- resources -- */
 
 enum { ON_VS, ON_HS, ON_DS, ON_PS, STAGES };
@@ -1189,6 +1523,20 @@ const Case TessellationCases[] =
     {"tess_vertex_buffers", TESS, VertexBuffers, "control points from three vertex buffers"},
     {"tess_alternating", TESS, Alternating, "tessellated and plain draws take turns"},
     {"tess_rejected_draw", TESS, RejectedDraw, "a draw the driver drops does not hurt the next one"},
+    {"tess_indexed_16", TESS, Indexed16, "16-bit indices, first index, base vertex, vertex reuse"},
+    {"tess_indexed_32", TESS, Indexed32, "same, 32-bit indices around 65536"},
+    {"tess_instanced", TESS, Instanced, "instance data with two step rates, SV_InstanceID, SV_VertexID"},
+    {"tess_indexed_instanced", TESS, IndexedInstanced, "same with 16-bit indices"},
+    {"tess_instanced_incomplete", TESS, InstancedIncomplete, "every instance drops its incomplete last patch"},
+    {"tess_instanced_primitive_id", TESS, InstancedPrimitiveId, "SV_PrimitiveID of HS and PS restarts per instance"},
+    {"tess_instanced_small", TESS, OnePatchInstances, "384 instances of one patch, with SV_PrimitiveID"},
+    {"tess_instanced_small_no_id", TESS, OnePatchInstancesNoId, "same, without SV_PrimitiveID"},
+    {"tess_instanced_many", TESS, InstancedMany, "5 instances of 1024 patches"},
+    {"tess_indirect", TESS, Indirect, "DrawInstancedIndirect"},
+    {"tess_indexed_indirect", TESS, IndexedIndirect, "DrawIndexedInstancedIndirect, 32-bit indices"},
+    {"tess_indirect_incomplete", TESS, IndirectIncomplete, "the hardware drops the incomplete patches"},
+    {"tess_indexed_indirect_many", TESS, IndexedIndirectMany, "5 instances of 1024 patches from the argument buffer"},
+    {"tess_mixed_draws", TESS, MixedDraws, "all kinds take turns with plain indexed strips"},
     {"tess_hs_resources", TESS, HsResources, "constant buffers, views and samplers in the hull shader"},
     {"tess_hs_constant_resources", TESS, HsConstantResources, "same, in its patch constant function"},
     {"tess_ds_resources", TESS, DsResources, "same, in the domain shader"},
