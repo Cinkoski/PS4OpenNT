@@ -153,10 +153,9 @@ LDS and off-chip bytes per patch and the factor DWORDs, which step 5 needs to ch
 the patches per group.
 
 Known limits of the compiler, each rejected with a message: subroutines, `discard`,
-UAVs and Texture3D loads from other mips in the HS, `vicp` or `vocp` indices that are
-themselves indexed, and shaders that need more than 256 VGPRs. The DS loads every
-component on its own and waits for it. That is correct but slow; combine the loads
-when the console shows that it matters.
+UAVs in the HS, `vicp` or `vocp` indices that are themselves indexed, and shaders that
+need more than 256 VGPRs. The DS loads every component on its own and waits for it. That
+is correct but slow; combine the loads when the console shows that it matters.
 
 Register types: 1 `v` (the input control points in the control-point phase, as
 `v[point][register]`; the other phases call them `vicp`), 22 `vOutputControlPointID`,
@@ -280,14 +279,20 @@ then builds a table of its own for the stage in the draw slot:
 | Offset | Content |
 |---|---|
 | 0x7300 | DS table, 0x800 bytes, VS layout |
-| 0x7B00 | HS table, 0x800 bytes, PS layout |
+| 0x7B00 | HS table, PS layout |
+| 0x8100 | Mip descriptors of the volumes in SRVs 0 to 7 of the HS |
 | 0x8D00 | SRVs 16 to 127 of the DS |
 | 0xA200 | SRVs 16 to 127 of the HS |
-| 0xB700 | PM4 of the draw |
+| 0xB700 | PM4 of the draw, or the mip descriptors for the DS with the PM4 at 0xC300 |
 
 The table address goes to `s[0:1]` and the descriptor of `b0` to `s[2:5]`, which the
 compiled HS and DS have expected since steps 2 to 4. No user SGPR is new. A draw
 without tables or SRV sections keeps the former slot layout.
+
+`Load` from a `Texture3D` mip needs a descriptor per mip, as without patches. The flag
+`PS4_3D_TESS_VOLUME_MIPS` of v18 and v21 asks the miniport for these descriptors, for the
+shared slots 0 to 7 (VS and PS) and for each table (HS and DS). The other layouts reject the
+flag, because a GS table, UAVs and `DrawAuto` exclude volume mips without patches too.
 
 SRV slots 16 to 127, and SRVs that find no free slot in the shared array, use SRV
 sections of the stages `PS4_3D_EXT_STAGE_HS` and `PS4_3D_EXT_STAGE_DS`, behind
@@ -371,10 +376,10 @@ therefore skips the probe, and only the paths of this probe stay closed.
 - `Ps4PlanTessBindings` gives the bindings of the HS, the DS and then the GS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: `Load` from a `Texture3D` mip other than 0 in any
-  stage. The same holds for a draw whose stages use more than 28
-  different constant buffers or 32 samplers together, and for one that needs SRV sections while
-  `GfxExperimentalSrvExt` is closed.
+- Not supported yet, with `E_NOTIMPL`: a draw whose stages use more than 28 different constant
+  buffers or 32 samplers together, one that needs SRV sections while `GfxExperimentalSrvExt`
+  is closed, and `Load` from a `Texture3D` mip other than 0 with a geometry shader, stream
+  output, UAVs, `DrawAuto` or MSAA.
 
 `ps4d3d11.tess_draw` runs this code on the host with the shaders of the boot probe and
 checks the records with the validation of the miniport. For resources,
