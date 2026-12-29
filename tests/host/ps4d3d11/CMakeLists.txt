@@ -105,6 +105,7 @@ target_compile_features(ps4d3d11_msaa_depth_array_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.msaa_depth_array COMMAND ps4d3d11_msaa_depth_array_test)
 
 foreach(entry Ps4DxgiFormatBpp Ps4DxgiToPs4Format Ps4MsaaColorFormatSupported Ps4ExperimentalMsaaDepthFormat
+              Ps4MsaaTypelessFormat Ps4MsaaTypelessColorSupported Ps4MsaaColorViewSupported Ps4MsaaCopyCompatible
               Ps4CheckMultisampleQualityLevels)
     umd_function(${entry})
 endforeach()
