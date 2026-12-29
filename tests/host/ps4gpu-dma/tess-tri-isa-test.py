@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # PROJECT:     LiberNT host-native tests
 # LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
-# PURPOSE:     Verify the private one-patch CIK tessellation ISA
+# PURPOSE:     Verify the handwritten CIK ISA of the tessellation probes
 
 import argparse
 from pathlib import Path
@@ -46,4 +46,18 @@ with tempfile.TemporaryDirectory() as temp:
         words = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", uploaded[1])]
         if actual != struct.pack(f"<{len(words)}I", *words):
             raise SystemExit(f"{stage}: VRAM upload differs from assembled ISA")
-print("PASS: CIK triangle-probe LS, dynamic HS and DS ISA")
+    # The register dump of the general probe.
+    dump = source.with_name("ps4_gfx7_tess_dump_probe.s")
+    blob = Path(temp) / "dump.bin"
+    subprocess.run([args.llvm_mc, "-triple=amdgcn--", "-mcpu=bonaire",
+                    "-filetype=obj", str(dump), "-o", str(obj)], check=True)
+    subprocess.run([args.llvm_objcopy, "--dump-section", f".text.ds={blob}",
+                    str(obj), str(Path(temp) / "copy.o")], check=True)
+    uploaded = re.search(r"Ps4TessProbeDumpDsCode\[\] =\s*\{([^}]+)\};",
+                         source.with_name("ps4_gfx7_tess_probe.h").read_text())
+    if not uploaded:
+        raise SystemExit("Register dump shader array not found")
+    words = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", uploaded[1])]
+    if blob.read_bytes() != struct.pack(f"<{len(words)}I", *words):
+        raise SystemExit("Register dump differs from the assembled ISA")
+print("PASS: CIK ISA of the triangle probe and of the register dump")

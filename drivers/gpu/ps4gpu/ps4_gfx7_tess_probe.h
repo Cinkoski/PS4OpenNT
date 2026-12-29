@@ -19,6 +19,35 @@
 #define PS4_TESS_PROBE_GUARD        0xDEADBEEFUL
 #define PS4_TESS_PROBE_CONTROL_WORD 0x80000000UL /* In front of the factors of each group. */
 
+/* What the off-chip blocks hold before each case. Unlike the guard, so that a DS that reads
+ * outside of the data of its patches does not look like an untouched pixel. */
+#define PS4_TESS_PROBE_OFFCHIP_FILL 0x0FFC419EUL
+#define PS4_TESS_PROBE_OFFCHIP_HEAD 8UL /* DWORDs per block that are logged and refilled. */
+
+/* The DS of the register dump: ps4_gfx7_tess_dump_probe.s, assembled. It uses the layout
+ * of the quad fill case and stores one record per patch in the last page of the ring. */
+#define PS4_TESS_PROBE_DUMP_OFFSET (PS4_GFX7_TESS_OFFCHIP_BYTES - 4096UL)
+#define PS4_TESS_PROBE_DUMP_RSRC1  0x032C00C2UL /* 12 VGPRs, 32 SGPRs, VGPR_COMP_CNT 3 */
+#define PS4_TESS_PROBE_DUMP_RSRC2  0xA0UL
+
+typedef struct _PS4_TESS_PROBE_DUMP
+{
+    ULONG S16, S17;             /* System SGPRs: the off-chip offset has to be in s17. */
+    ULONG PatchInGroup, PrimitiveId; /* v2, v3 */
+    ULONG PatchesPerGroup;      /* s10 */
+    ULONG U, V;                 /* v0, v1 */
+    ULONG One;                  /* 1.0f */
+} PS4_TESS_PROBE_DUMP;
+
+static const ULONG Ps4TessProbeDumpDsCode[] =
+{
+    0xbe980406UL, 0xbe9a0408UL, 0x34080685UL, 0x4a0808ffUL, 0x007ef000UL, 0x7e0a0210UL,
+    0x7e0c0211UL, 0x7e0e0302UL, 0x7e100303UL, 0xe0785000UL, 0x80060504UL, 0xbf8c0000UL,
+    0x7e0a020aUL, 0x7e0c0300UL, 0x7e0e0301UL, 0x7e1002f2UL, 0xe0785010UL, 0x80060504UL,
+    0xbf8c0000UL, 0x7e0a0280UL, 0xf80008cfUL, 0x08050505UL, 0xf800020fUL, 0x05050505UL,
+    0xbf810000UL,
+};
+
 /* The CPU model of test_tess_probe.hlsl. From simple to demanding, so that the first
  * failure names the feature. A diagnostic case does not decide the result. */
 typedef struct _PS4_TESS_PROBE_CASE

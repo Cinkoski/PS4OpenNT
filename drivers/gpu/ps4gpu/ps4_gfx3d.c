@@ -10722,17 +10722,24 @@ Ps4TessProbeCodeOffset(ULONG Program)
     return Offset;
 }
 
+/* The DS of the register dump follows the PS. */
+static ULONG
+Ps4TessProbeDumpOffset(VOID)
+{
+    return Ps4TessProbeCodeOffset(3UL * RTL_NUMBER_OF(Ps4TessProbePipelines)) +
+           ((Ps4TessProbePs.Bytes + 255UL) & ~255UL);
+}
+
 static VOID
 Ps4TessProbeLayout(PS4_TESS_PROBE_LAYOUT *Layout)
 {
     /* The instruction prefetch may read behind the last program. */
-    const ULONG CodeBytes = Ps4TessProbeCodeOffset(3UL * RTL_NUMBER_OF(Ps4TessProbePipelines)) +
-                            Ps4TessProbePs.Bytes + 256UL;
+    const ULONG CodeBytes = Ps4TessProbeDumpOffset() + sizeof(Ps4TessProbeDumpDsCode) + 256UL;
 
     Layout->Code = (PS4_GFX7_TESS_RING_BYTES + 4095UL) & ~4095UL;
     Layout->Target = (Layout->Code + CodeBytes + 4095UL) & ~4095UL;
     Layout->Slots = (Layout->Target + PS4_TESS_PROBE_TARGET_BYTES + 4095UL) & ~4095UL;
-    Layout->Bytes = Layout->Slots + RTL_NUMBER_OF(Ps4TessProbeCases) * PS4_GS_PROBE_SLOT_BYTES;
+    Layout->Bytes = Layout->Slots + (RTL_NUMBER_OF(Ps4TessProbeCases) + 1UL) * PS4_GS_PROBE_SLOT_BYTES;
 }
 
 static ULONGLONG
@@ -10815,9 +10822,52 @@ Ps4TessProbeLogFactors(ULONG Case, const volatile ULONG *Factors)
     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation case=%lu factor ring groups=%lu\n", Case, Groups);
 }
 
+/* Logs the start of the off-chip blocks that hull shaders wrote: control points as the HS
+ * read them from LDS. */
+static VOID
+Ps4TessProbeLogOffchip(ULONG Case, const volatile ULONG *Offchip)
+{
+    ULONG Block, i, Written = 0UL;
+
+    for (Block = 0; Block < PS4_GFX7_TESS_OFFCHIP_BLOCKS; ++Block)
+    {
+        const volatile ULONG *Data = Offchip + Block * (PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES / sizeof(ULONG));
+
+        for (i = 0; i < PS4_TESS_PROBE_OFFCHIP_HEAD && Data[i] == PS4_TESS_PROBE_OFFCHIP_FILL; ++i)
+            ;
+        if (i == PS4_TESS_PROBE_OFFCHIP_HEAD)
+            continue;
+        if (++Written <= 4UL)
+            Ps4GpuLog(Ps4GpuLogProbe,
+                      "ps4gpu: tessellation case=%lu off-chip block=%lu %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                      Case, Block, Data[0], Data[1], Data[2], Data[3], Data[4], Data[5], Data[6], Data[7]);
+    }
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation case=%lu off-chip blocks=%lu\n", Case, Written);
+}
+
+/* Logs the input registers of the dump DS for a patch of each thread group. */
+static VOID
+Ps4TessProbeLogDump(const volatile PS4_TESS_PROBE_DUMP *Dump)
+{
+    static const UCHAR Patches[] = {0, 1, 16, 32};
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Patches); ++i)
+    {
+        const volatile PS4_TESS_PROBE_DUMP *Record = &Dump[Patches[i]];
+
+        Ps4GpuLog(Ps4GpuLogProbe,
+                  "ps4gpu: tessellation DS patch=%lu s16=%08lx s17=%08lx v2=%08lx v3=%08lx s10=%08lx "
+                  "v0=%08lx v1=%08lx one=%08lx\n",
+                  (ULONG)Patches[i], Record->S16, Record->S17, Record->PatchInGroup, Record->PrimitiveId,
+                  Record->PatchesPerGroup, Record->U, Record->V, Record->One);
+    }
+}
+
 /* Compares the target of a completed case and logs what a failure needs. */
 static BOOLEAN
-Ps4TessProbeCheck(ULONG Index, const volatile ULONG *Target, const volatile ULONG *Factors)
+Ps4TessProbeCheck(ULONG Index, const volatile ULONG *Target, const volatile ULONG *Factors,
+                  const volatile ULONG *Offchip)
 {
     const PS4_TESS_PROBE_CASE *Case = &Ps4TessProbeCases[Index];
     const PS4_TESS_PROBE_PIPELINE *Pipeline = &Ps4TessProbePipelines[Case->Pipeline];
@@ -10847,6 +10897,7 @@ Ps4TessProbeCheck(ULONG Index, const volatile ULONG *Target, const volatile ULON
                   Ps4TessProbeFactor(Case, Patch, 2UL), Ps4TessProbeFactor(Case, Patch, 3UL),
                   Ps4TessProbeFactor(Case, Patch, 4UL), Ps4TessProbeFactor(Case, Patch, 5UL), Pipeline->FactorDwords);
     Ps4TessProbeLogFactors(Index, Factors);
+    Ps4TessProbeLogOffchip(Index, Offchip);
     return FALSE;
 }
 
@@ -10857,7 +10908,7 @@ Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d)
     PS4_TESS_PROBE_LAYOUT Layout;
     PS4_GS_PROBE_WORK *Work;
     PPS4_GPU_ALLOC Bo;
-    PULONG Target, Factors;
+    PULONG Target, Factors, Offchip;
     ULONGLONG Mc;
     PUCHAR Cpu;
     ULONG i, k;
@@ -10901,8 +10952,12 @@ Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d)
                       Ps4TessProbePipelines[i / 3UL].Stages[i % 3UL].Code,
                       Ps4TessProbePipelines[i / 3UL].Stages[i % 3UL].Bytes);
     RtlCopyMemory(Cpu + Layout.Code + Ps4TessProbeCodeOffset(i), Ps4TessProbePs.Code, Ps4TessProbePs.Bytes);
+    RtlCopyMemory(Cpu + Layout.Code + Ps4TessProbeDumpOffset(), Ps4TessProbeDumpDsCode, sizeof(Ps4TessProbeDumpDsCode));
     Target = (PULONG)(Cpu + Layout.Target);
     Factors = (PULONG)(Cpu + PS4_GFX7_TESS_OFFCHIP_BYTES);
+    Offchip = (PULONG)Cpu;
+    for (k = 0; k < PS4_GFX7_TESS_OFFCHIP_BYTES / sizeof(ULONG); ++k)
+        Offchip[k] = PS4_TESS_PROBE_OFFCHIP_FILL;
 
     /* A wrong image does not stop the probe: the later cases help to find the cause. */
     for (i = 0; i < RTL_NUMBER_OF(Ps4TessProbeCases); ++i)
@@ -10913,6 +10968,9 @@ Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d)
             Target[k] = PS4_TESS_PROBE_GUARD;
         for (k = 0; k < PS4_GFX7_TESS_FACTOR_DWORDS; ++k)
             Factors[k] = PS4_TESS_PROBE_GUARD;
+        for (k = 0; k < PS4_GFX7_TESS_OFFCHIP_BLOCKS * PS4_TESS_PROBE_OFFCHIP_HEAD; ++k)
+            Offchip[k / PS4_TESS_PROBE_OFFCHIP_HEAD * (PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES / sizeof(ULONG)) +
+                    k % PS4_TESS_PROBE_OFFCHIP_HEAD] = PS4_TESS_PROBE_OFFCHIP_FILL;
         Status = STATUS_INVALID_PARAMETER;
         if (Ps4TessProbeRecord(&Ps4TessProbeCases[i], &Layout, Mc, Work))
             Status = Ps4GsProbeRunLocked(Gfx3d, Work, Cpu + Slot, Mc + Slot, &Unsubmitted);
@@ -10925,8 +10983,25 @@ Ps4Gfx3dProbeTessellation(PPS4_GFX3D_STATE Gfx3d)
                 Ps4TessProbeLogFactors(i, Factors);
             goto Done;
         }
-        if (!Ps4TessProbeCheck(i, Target, Factors) && !Ps4TessProbeCases[i].Diagnostic)
+        if (!Ps4TessProbeCheck(i, Target, Factors, Offchip) && !Ps4TessProbeCases[i].Diagnostic)
             Passed = FALSE;
+    }
+    /* After a wrong image, the first pipeline runs again with a DS that stores its registers. */
+    if (!Passed && Ps4TessProbeRecord(&Ps4TessProbeCases[0], &Layout, Mc, Work))
+    {
+        const ULONG Slot = Layout.Slots + i * PS4_GS_PROBE_SLOT_BYTES;
+
+        Work->Cmd.Tess.Ds.CodeAddress = Work->Addrs.TessDsCode = Mc + Layout.Code + Ps4TessProbeDumpOffset();
+        Work->Cmd.Tess.Ds.CodeSizeBytes = sizeof(Ps4TessProbeDumpDsCode);
+        Work->Cmd.Tess.Ds.PgmRsrc1 = PS4_TESS_PROBE_DUMP_RSRC1;
+        Work->Cmd.Tess.Ds.PgmRsrc2 = PS4_TESS_PROBE_DUMP_RSRC2;
+        Status = Ps4GsProbeRunLocked(Gfx3d, Work, Cpu + Slot, Mc + Slot, &Unsubmitted);
+        if (Status != STATUS_SUCCESS)
+        {
+            Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation DS dump did not run, status=0x%08lx\n", (ULONG)Status);
+            goto Done;
+        }
+        Ps4TessProbeLogDump((const volatile PS4_TESS_PROBE_DUMP *)(Cpu + PS4_TESS_PROBE_DUMP_OFFSET));
     }
     Status = Passed ? STATUS_SUCCESS : STATUS_DATA_ERROR;
     Gfx3d->TessProbePassed = Passed;
