@@ -106,7 +106,10 @@
 #define SGPR_HS_FACTOR_V                10u /* s[10:13] HS tess factor ring V# (unaligned) */
 #define SGPR_HS_PATCHES                 14u /* s14      patches per thread group */
 #define SGPR_DS_PATCHES                 10u /* s10      patches per thread group */
-#define SGPR_TESS_OFFCHIP_OFFSET          16u /* s16      system: off-chip block of the group */
+#define SGPR_HS_OFFCHIP_OFFSET          16u /* s16      system: off-chip block of the group */
+/* A hardware VS has one stream-output SGPR in front of the off-chip offset even when it
+ * writes no stream output (declare_streamout_params in Mesa si_shader.c). */
+#define SGPR_DS_OFFCHIP_OFFSET          17u /* s17      system: off-chip block of the group */
 #define SGPR_HS_FACTOR_OFFSET           17u /* s17      system: tess factors of the group */
 #define SGPR_COPY_VS_TBL_PTR            4u  /* s[4:5]   copy VS stream-output table pointer */
 #define SGPR_CS_TG_SIZE0                10u /* s[10:12] ThreadGroupSize.xyz */
@@ -3814,7 +3817,7 @@ allocate_registers(GCN_CTX *c)
                  c->LsLayout ? 2u : 1u;
         if (is_domain_shader(c))
         {
-            c->MaxSgprUsed = SGPR_TESS_OFFCHIP_OFFSET;
+            c->MaxSgprUsed = SGPR_DS_OFFCHIP_OFFSET;
             c->TessPatchVgpr = 2u;
             next_v = ds_loads_primitive_id(c) ? DS_PRIMITIVE_ID_VGPR + 1u : 3u;
             c->DsPointBaseVgpr = next_v++;
@@ -5326,7 +5329,7 @@ emit_hs_point_outputs(GCN_CTX *c, int copy_input)
         else
             vdata = (uint32_t)c->Outputs[r].VgprBase;
         emit_tess_ring_store(c, layout->PointMask[r], vdata, addr, SGPR_OFFCHIP_ALIGNED,
-                             SGPR_TESS_OFFCHIP_OFFSET, layout->PointSlot[r] * PS4_GCN_LS_SLOT_BYTES);
+                             SGPR_HS_OFFCHIP_OFFSET, layout->PointSlot[r] * PS4_GCN_LS_SLOT_BYTES);
     }
     emit_waitcnt(c, WAITCNT_VM0);
 }
@@ -5400,7 +5403,7 @@ emit_hs_patch_outputs(GCN_CTX *c, const uint8_t *patch_registers)
         for (r = 0u; r < PS4_GCN_PATCH_CONSTANT_REGISTERS; ++r)
             if (layout->PatchMask[r])
                 emit_tess_ring_store(c, layout->PatchMask[r], hs_output_vgpr(c, patch_registers, r), patch_addr,
-                                     SGPR_OFFCHIP_ALIGNED, SGPR_TESS_OFFCHIP_OFFSET,
+                                     SGPR_OFFCHIP_ALIGNED, SGPR_HS_OFFCHIP_OFFSET,
                                      layout->PatchSlot[r] * PS4_GCN_LS_SLOT_BYTES);
     }
 }
@@ -5887,7 +5890,7 @@ load_tess_input(GCN_CTX *c, const DXBC_OPERAND *op, const IO_DECL *io, uint32_t 
             emit_vop2_imm(c, VOP2_ADD_I32, addr, offset & ~MUBUF_MAX_OFFSET, base);
             base = addr;
         }
-        emit_mubuf_ex(c, MUBUF_LOAD_DWORD, dst_v, base, SGPR_OFFCHIP_ALIGNED, SGPR_TESS_OFFCHIP_OFFSET, 1u, 0u, 1u,
+        emit_mubuf_ex(c, MUBUF_LOAD_DWORD, dst_v, base, SGPR_OFFCHIP_ALIGNED, SGPR_DS_OFFCHIP_OFFSET, 1u, 0u, 1u,
                       offset & MUBUF_MAX_OFFSET, 1u);
         emit_waitcnt(c, WAITCNT_VM0);
         return;

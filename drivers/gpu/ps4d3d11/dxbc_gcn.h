@@ -484,8 +484,8 @@ int Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TES
  *   s[6:9]   off-chip ring, as for the HS
  *   s10      patches per thread group, as for the HS
  *   s[11:15] not used
- * The hardware adds s16 = off-chip byte offset (OC_LDS_EN, in PgmRsrc2);
- * v0 = U, v1 = V, v2 = patch in the thread group and, when PgmRsrc1 asks for it,
+ * The hardware adds s16, which holds nothing without stream output, and s17 =
+ * off-chip byte offset (OC_LDS_EN, in PgmRsrc2); v0 = U, v1 = V, v2 = patch in the thread group and, when PgmRsrc1 asks for it,
  * v3 = patch primitive ID. PS4_GCN_COMPILE_VS_PRIMITIVE_ID exports the latter.
  * VsSrvTableOffset is that of Ps4GcnCompileDxbcWithVsSrvTable. There is no
  * stream output and no geometry shader behind the DS yet.
