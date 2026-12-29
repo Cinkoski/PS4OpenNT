@@ -297,9 +297,25 @@ static void TestTess(void)
     cmd->Tess.RingBytes = 4096;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
-    cmd->DrawFlags = PS4_3D_DRAW_INDEXED;
+    cmd->DrawFlags = PS4_3D_DRAW_SO_STATS;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
-    cmd->DrawFlags = 0;
+    /* An indexed indirect draw adds two buffers. */
+    cmd->DrawFlags = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT;
+    cmd->VertexOrIndexCount = cmd->InstanceCount = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->IndirectBufferByteSize = 20;
+    CHECK(Render() == STATUS_SUCCESS && !Ps4WddmValidTessDraw(copy));
+    cmd->IndexBufferByteSize = 64;
+    AddPatch(&cmd->IndexBufferAddress, 0x400);
+    AddPatch(&cmd->IndirectBufferAddress, 0x500);
+    CHECK(Render() == STATUS_SUCCESS && Ps4WddmValidTessDraw(copy));
+    CHECK(copy->IndexBufferAddress == 0x100400 && copy->IndirectBufferAddress == 0x100500);
+    Patches[PatchCount - 1].AllocationOffset = AllocationSize - 16;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    PatchCount -= 2;
+    cmd->DrawFlags = cmd->IndirectBufferByteSize = cmd->IndexBufferByteSize = 0;
+    cmd->VertexOrIndexCount = 12;
+    cmd->InstanceCount = 1;
     /* Patches into bytes that another layout has as an address. */
     AddPatch(&cmd->IndexBufferAddress, 0);
     CHECK(Render() == STATUS_INVALID_PARAMETER);

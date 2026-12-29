@@ -31,6 +31,7 @@ typedef struct _PS4_GFX7_TESS_DRAW
     ULONG Domain, Partitioning, Topology; /* D3D11 token values. */
     ULONG LdsBytesPerPatch, OffchipBytesPerPatch;
     BOOLEAN UsesPrimitiveId; /* The HS or the DS reads it. */
+    BOOLEAN Instanced;       /* More than one instance, or an unknown number of them. */
     /* The tables may hold no valid descriptors when the programs read none. The V#s of
      * b0 are zero for a stage without a table. */
     ULONGLONG HsTableMc, DsTableMc;
@@ -79,10 +80,11 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
     Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_HS, 0UL, FALSE);      /* No WAVE_LIMIT. */
 
     /* One primitive group is one thread group. WD_SWITCH_ON_EOP with up to two shader
-     * engines; SWITCH_ON_EOI and PARTIAL_ES_WAVE_ON keep the primitive ID right. */
+     * engines. SWITCH_ON_EOI and PARTIAL_ES_WAVE_ON keep the primitive ID right: a group
+     * ends with its instance. With instances, Bonaire then needs PARTIAL_VS_WAVE_ON. */
     MultiVgt = (Patches - 1UL) | (1UL << 20);
     if (Tess->UsesPrimitiveId || Ps4Gfx7StageHasPrimitiveId(Tess->Ds.Rsrc1))
-        MultiVgt |= (1UL << 19) | (1UL << 18);
+        MultiVgt |= (1UL << 19) | (1UL << 18) | (Tess->Instanced ? 1UL << 16 : 0UL);
     Ps4IbWrite(Ib, PM4_PACKET3(PM4_SET_CONTEXT_REG, 1UL));
     Ps4IbWrite(Ib, (PS4_GFX7_REG_IA_MULTI_VGT_PARAM - PM4_SET_CONTEXT_REG_START) | (1UL << 28));
     Ps4IbWrite(Ib, MultiVgt);

@@ -7074,8 +7074,10 @@ Ps4IsValid3dPatchSlot(
         }
         if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) &&
              RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress))
+            (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) &&
+             (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) == 0UL) ||
+            (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress) &&
+             (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) == 0UL))
             return FALSE;
     }
 

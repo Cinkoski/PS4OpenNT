@@ -8167,6 +8167,7 @@ Ps4Gfx3dEmitTessDraw(
     Draw.LdsBytesPerPatch = Tess->LdsBytesPerPatch;
     Draw.OffchipBytesPerPatch = Tess->OffchipBytesPerPatch;
     Draw.UsesPrimitiveId = (Tess->Flags & PS4_3D_TESS_USES_PRIMITIVE_ID) != 0UL;
+    Draw.Instanced = (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) != 0UL || Cmd->InstanceCount > 1UL;
     Ps4WddmVertexStage(Cmd, Addrs, &Ls);
     Ps4WddmEmitVertexStage(Ib, Cmd, Addrs, PS4_GFX7_REG_PGM_LO_LS, VsTblMc, VsTbl);
     /* The tables of the other stages stand in for a stage that reads no resource. Both
@@ -9245,8 +9246,10 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             Ps4WddmEmitPixelInterpolation(&Ib, Cmd, HasUserPs);
 
-            /* A GS moves the vertex shader to ES; its copy shader takes the VS bank below. */
-            VsPgmLo = PointGs || GsSo ? mmSPI_SHADER_PGM_LO_ES : mmSPI_SHADER_PGM_LO_VS;
+            /* A GS moves the vertex shader to ES; its copy shader takes the VS bank below.
+             * A hull shader moves it to LS. */
+            VsPgmLo = Tess ? PS4_GFX7_REG_PGM_LO_LS :
+                      PointGs || GsSo ? mmSPI_SHADER_PGM_LO_ES : mmSPI_SHADER_PGM_LO_VS;
             if (!Tess)
                 Ps4WddmEmitVertexStage(&Ib, Cmd, Addrs, VsPgmLo, VsTblMc, VsTbl);
 
@@ -9336,8 +9339,11 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             /* Primitive topology, instance count, and direct/indirect draw packet */
             if (!Tess) /* The tessellation state has set the patch type. */
+            {
                 Ps4IbSetUconfigReg(&Ib, mmVGT_PRIMITIVE_TYPE, Ps4WddmMapTopology(Cmd->Topology));
-            Ps4WddmEmitIndexCut(&Ib, D3dDraw, Cmd->DrawFlags);
+                /* Every index of a patch list is a vertex: a patch has no strip to cut. */
+                Ps4WddmEmitIndexCut(&Ib, D3dDraw, Cmd->DrawFlags);
+            }
             if (BorderTable != NULL)
                 Ps4WddmSetBorderTable(&Ib, BorderMc, FALSE);
 

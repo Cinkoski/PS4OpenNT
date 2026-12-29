@@ -1706,6 +1706,24 @@ Ps4WddmTessRasterTopology(const PS4_WDDM_3D_CMD *Cmd)
                                                                       PS4_3D_TOPO_TRILIST;
 }
 
+/* The vertices, indices and instances of a tessellation draw. */
+static __inline int
+Ps4WddmValidTessCounts(const PS4_WDDM_3D_CMD *Cmd, ULONG InputPoints, int Relocated)
+{
+    const int Indexed = (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) != 0UL;
+
+    if (Indexed ? Relocated && Cmd->IndexBufferAddress == 0ULL :
+                  (Cmd->DrawFlags & PS4_3D_DRAW_INDEX_32BIT) != 0UL)
+        return 0;
+    /* An indirect draw reads both counts from its buffer, and the hardware leaves out an
+     * incomplete last patch. For the other draws the caller does. */
+    if ((Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) != 0UL)
+        return Cmd->IndirectBufferByteSize >= (Indexed ? 20UL : 16UL) &&
+               (!Relocated || Cmd->IndirectBufferAddress != 0ULL);
+    return Cmd->InstanceCount != 0UL &&
+           Cmd->VertexOrIndexCount != 0UL && Cmd->VertexOrIndexCount % InputPoints == 0UL;
+}
+
 /* Without Relocated, the addresses do not count: the miniport has cleared them and the
  * patch list has not filled them yet. */
 static __inline int
@@ -1732,10 +1750,8 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         Tess->LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||
         Tess->OffchipBytesPerPatch > PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES ||
         Tess->RingBytes != PS4_GFX7_TESS_RING_BYTES ||
-        /* The caller leaves out an incomplete last patch, as D3D11 does. */
-        Cmd->VertexOrIndexCount == 0UL || Cmd->VertexOrIndexCount % InputPoints != 0UL ||
-        Cmd->InstanceCount != 1UL ||
-        (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_SO_STATS)) != 0UL ||
+        !Ps4WddmValidTessCounts(Cmd, InputPoints, Relocated) ||
+        (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL ||
         /* The DS tells whether the hardware has to pass the primitive ID. */
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
         Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||

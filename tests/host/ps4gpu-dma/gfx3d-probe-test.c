@@ -132,6 +132,13 @@ static ULONG BlockCount, Submits, MaxDwords;
 /* Register values at the last draw, and the index field of the packets that set them. */
 static ULONG Registers[0x10000], RegisterIndex[0x10000], Shadow[0x10000], ShadowIndex[0x10000];
 static ULONG DrawVertices, LsWrites[32], LsWriteCount;
+/* The last draw packet, with the arguments of an indirect one read from memory. */
+static struct
+{
+    BOOLEAN Indexed, Indirect;
+    ULONG Count, Instances, FirstIndex, MaxIndices, IndexBytes;
+    ULONGLONG IndexMc;
+} LastDraw;
 static ULONGLONG NextMc = 0xF00000000ULL;
 /* Writes what the shaders of a probe should, before the draw completes. */
 static VOID (*Shade)(ULONG Submit);
@@ -177,6 +184,21 @@ VOID Ps4Gmc7GttFree(PPS4_GMC7_STATE Gmc, PPS4_GPU_ALLOC Alloc) { memset(Alloc, 0
 VOID Ps4Gmc7FlushHdp(PPS4_GMC7_STATE Gmc) { }
 VOID Ps4GpuLog(PS4_GPU_LOG_LEVEL Level, PCSTR Format, ...) { }
 
+/* The command processor puts the offsets of an indirect draw into two persistent-state
+ * registers. Without an index, DWORD 2 is the first vertex. */
+static VOID LoadIndirectDraw(const ULONG *Packet, ULONGLONG BaseMc, BOOLEAN Indexed)
+{
+    const ULONG *Arguments = FromMc(BaseMc + Packet[1], Indexed ? 20 : 16);
+
+    CHECK(Packet[4] == (Indexed ? 0 : 2)); /* DI_SRC_SEL_DMA or DI_SRC_SEL_AUTO_INDEX */
+    LastDraw.Count = Arguments[0];
+    LastDraw.Instances = Arguments[1];
+    LastDraw.FirstIndex = Indexed ? Arguments[2] : 0;
+    CHECK(Packet[2] <= 0xFFFF && Packet[3] <= 0xFFFF);
+    Shadow[PM4_SET_SH_REG_START + Packet[2]] = Arguments[Indexed ? 3 : 2];
+    Shadow[PM4_SET_SH_REG_START + Packet[3]] = Arguments[Indexed ? 4 : 3];
+}
+
 /* Walks every packet: a truncated or misaligned stream must not reach the GPU.
  * Occlusion snapshots count one sample per draw. */
 NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc, ULONG Dwords, ULONG Vmid,
@@ -184,8 +206,10 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
 {
     const ULONG *Ib = FromMc(IbMc, Dwords * sizeof(ULONG));
     ULONG Pos = 0, Samples = 0;
+    ULONGLONG IndirectMc = 0;
 
     LsWriteCount = 0;
+    memset(&LastDraw, 0, sizeof(LastDraw));
     while (Pos < Dwords)
     {
         const ULONG Header = Ib[Pos], Count = ((Header >> 16) & 0x3FFF) + 1, Op = (Header >> 8) & 0xFF;
@@ -208,10 +232,33 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
                     LsWrites[LsWriteCount++] = Register;
             }
         }
-        if (Op == PM4_DRAW_INDEX_AUTO)
+        else if (Op == PM4_INDEX_TYPE)
+            LastDraw.IndexBytes = Ib[Pos + 1] ? 4 : 2;
+        else if (Op == PM4_NUM_INSTANCES)
+            LastDraw.Instances = Ib[Pos + 1];
+        else if (Op == PM4_INDEX_BASE)
+            LastDraw.IndexMc = Ib[Pos + 1] | (ULONGLONG)Ib[Pos + 2] << 32;
+        else if (Op == PM4_INDEX_BUFFER_SIZE)
+            LastDraw.MaxIndices = Ib[Pos + 1];
+        else if (Op == PM4_SET_BASE && Ib[Pos + 1] == 1)
+            IndirectMc = Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32;
+        if (Op == PM4_DRAW_INDEX_AUTO || Op == PM4_DRAW_INDEX_2 || Op == PM4_DRAW_INDIRECT || Op == PM4_DRAW_INDEX_INDIRECT)
         {
             ++Samples;
-            DrawVertices = Ib[Pos + 1];
+            LastDraw.Indexed = Op == PM4_DRAW_INDEX_2 || Op == PM4_DRAW_INDEX_INDIRECT;
+            LastDraw.Indirect = Op == PM4_DRAW_INDIRECT || Op == PM4_DRAW_INDEX_INDIRECT;
+            if (LastDraw.Indirect)
+                LoadIndirectDraw(Ib + Pos, IndirectMc, LastDraw.Indexed);
+            else if (LastDraw.Indexed)
+            {
+                LastDraw.MaxIndices = Ib[Pos + 1];
+                LastDraw.IndexMc = Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32;
+                LastDraw.Count = Ib[Pos + 4];
+                CHECK(Ib[Pos + 5] == 0); /* DI_SRC_SEL_DMA */
+            }
+            else
+                LastDraw.Count = Ib[Pos + 1];
+            DrawVertices = LastDraw.Count;
             memcpy(Registers, Shadow, sizeof(Registers));
             memcpy(RegisterIndex, ShadowIndex, sizeof(RegisterIndex));
         }
@@ -344,7 +391,10 @@ static VOID CheckTessState(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *
     CHECK(Registers[0xA2D6] == (Patches | InputPoints << 8 | OutputPoints << 14));
     CHECK(RegisterIndex[0xA2D6] == 2);
     CHECK(Registers[0xA2DB] == (Domain - 1 | (Partitioning - 1) << 2 | (Topology - 1) << 5));
-    CHECK(Registers[0xA2AA] == (Patches - 1 | 1 << 20 | (Tess->Flags & 1 ? 3 << 18 : 0)));
+    /* WD_SWITCH_ON_EOP, SWITCH_ON_EOI and PARTIAL_ES_WAVE_ON, PARTIAL_VS_WAVE_ON. */
+    CHECK(Registers[0xA2AA] == (Patches - 1 | 1 << 20 | (Tess->Flags & 1 || DsId ? 3 << 18 : 0) |
+                                ((Tess->Flags & 1 || DsId) && LastDraw.Instances > 1 ? 1 << 16 : 0)));
+    CHECK(!Registers[0xA2A5]); /* No index resets a patch list. */
     CHECK(RegisterIndex[0xA2AA] == 1);
     CHECK(Registers[0xA290] == DsId && Registers[0xA2A1] == DsId); /* Scenario A, primitive ID. */
     CHECK(Registers[0xC242] == 9 && RegisterIndex[0xC242] == 1);
@@ -612,6 +662,16 @@ static VOID TestTessellationDraws(VOID)
     CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 160);
     CheckTessState(&Cmd, &Addrs, 1);
     CHECK(Registers[0x2D4C] == (ULONG)Slot.GpuMcAddr); /* The LS reads the VS table. */
+    /* An indexed indirect draw has the most packets. */
+    Cmd.DrawFlags |= PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT | PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_VS_INSTANCED;
+    Cmd.IndirectBufferByteSize = 20;
+    Cmd.IndexBufferByteSize = 4096;
+    Cmd.IndirectBufferAddress = Addrs.Indirect = Target.GpuMcAddr + 0x3100;
+    Cmd.IndexBufferAddress = Addrs.Ib = Target.GpuMcAddr + 0x4000;
+    *(ULONG *)FromMc(Addrs.Indirect + 4, 4) = 2;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && LastDraw.Indirect && LastDraw.Indexed);
+    CheckTessState(&Cmd, &Addrs, 1);
+    Cmd.DrawFlags &= ~(PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT | PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_VS_INSTANCED);
     Report("largest tessellation draw");
 
     /* Points are one pixel wide and turn clip distances into cull distances. */
@@ -901,6 +961,199 @@ static VOID TestTessellationResources(VOID)
     Report("tessellation resources");
 }
 
+enum { DRAW_INDICES = 0x4000, DRAW_ARGUMENTS = 0x8000, DRAW_STRIDE = 16 };
+
+/* What the elements of slot Slot hold for row Row. */
+static float DrawValue(ULONG Slot, ULONG Row, ULONG Component)
+{
+    return (float)(Slot * 1000 + Row * 2 + Component);
+}
+
+typedef struct _TESS_DRAW_CASE
+{
+    const char *Name;
+    ULONG Flags, Count, Instances, Start, StartInstance;
+    LONG BaseVertex;
+    BOOLEAN PrimitiveId;
+} TESS_DRAW_CASE;
+
+/* The draw packet, the LS user SGPRs and the LS program give every control point its
+ * vertex and instance data and system values, as the input assembler of D3D11 does. */
+static VOID TestTessellationInstances(VOID)
+{
+    enum { INDEXED = PS4_3D_DRAW_INDEXED, WIDE = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT,
+           INDIRECT = PS4_3D_DRAW_INDIRECT };
+    static const TESS_DRAW_CASE Cases[] = {
+        {"direct", 0, 16, 1, 5, 0, 0, FALSE},
+        {"instanced", 0, 12, 5, 3, 7, 0, TRUE},
+        {"many small instances", 0, 4, 40, 0, 0, 0, FALSE},
+        {"indexed", INDEXED, 16, 1, 6, 0, 9, FALSE},
+        {"indexed instances", INDEXED, 80, 3, 2, 4, -3, TRUE},
+        {"32-bit indices", WIDE, 20, 2, 1, 1, -65500, FALSE},
+        {"indirect", INDIRECT, 12, 5, 3, 7, 0, TRUE},
+        {"indirect with an incomplete patch", INDIRECT, 15, 3, 1, 0, 0, FALSE},
+        {"indexed indirect", INDEXED | INDIRECT, 16, 4, 6, 2, 9, TRUE},
+        {"32-bit indexed indirect", WIDE | INDIRECT, 18, 2, 3, 5, -65500, FALSE},
+    };
+    static PS4_WDDM_3D_CMD Cmd;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    TESS_RESOURCES_STAGE Ls;
+    TESS_RESOURCES_MEMORY Memory[2];
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG c, i, k, Instance;
+    PUCHAR Data;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(16UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    Data = (PUCHAR)Target.CpuVa;
+    for (k = 0; k < 3; ++k)
+        for (i = 0; i < 256; ++i)
+        {
+            float *Row = (float *)(Data + k * 0x1000 + i * DRAW_STRIDE);
+
+            Row[0] = DrawValue(k, i, 0);
+            Row[1] = DrawValue(k, i, 1);
+        }
+
+    Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd.Size = sizeof(Cmd);
+    Cmd.Op = PS4_3D_OP_DRAW;
+    Cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    Cmd.Topology = PS4_3D_TOPO_PATCHLIST;
+    Cmd.CullMode = PS4_3D_CULL_NONE;
+    Cmd.ColorWriteMask = 0xF;
+    Cmd.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    Cmd.RtvWidth = Cmd.RtvHeight = 64;
+    Cmd.RtvPitchBytes = 256;
+    Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+    Cmd.ViewportMaxDepth = 1.0f;
+    Cmd.ScissorRight = Cmd.ScissorBottom = 64;
+    CHECK(!TessDrawCompile(&Ls, &Cmd.Tess.LdsBytesPerPatch));
+    CHECK((Ls.Rsrc1 >> 24 & 3) == 3); /* v3 is the instance ID. */
+    Cmd.Vs.PgmRsrc1 = Ls.Rsrc1;
+    Cmd.Vs.PgmRsrc2 = Ls.Rsrc2;
+    Cmd.Vs.CodeSizeBytes = Ls.Bytes;
+    Cmd.Ps.CodeSizeBytes = Cmd.Tess.Hs.CodeSizeBytes = Cmd.Tess.Ds.CodeSizeBytes = 4;
+    Cmd.Vs.ParamCount = Cmd.Ps.ParamCount = 1;
+    Cmd.Ps.PsInputEna = 2;
+    Cmd.Tess.Hs.PgmRsrc2 = Cmd.Tess.Ds.PgmRsrc2 = 0xA0;
+    Cmd.Tess.Ds.PgmRsrc1 = 2UL << 24;
+    Cmd.Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    Cmd.Tess.Config = Ps4WddmTessConfig(1, 1, 2, TESS_DRAW_POINTS, 4);
+    Cmd.Tess.OffchipBytesPerPatch = 160;
+    Cmd.Vs.CodeAddress = Addrs.VsCode = Target.GpuMcAddr + 0x80000;
+    Cmd.Ps.CodeAddress = Addrs.PsCode = Target.GpuMcAddr + 0x81000;
+    Cmd.Tess.Hs.CodeAddress = Addrs.TessHsCode = Target.GpuMcAddr + 0x90000;
+    Cmd.Tess.Ds.CodeAddress = Addrs.TessDsCode = Target.GpuMcAddr + 0xA0000;
+    Cmd.Tess.RingAddress = Addrs.TessRing = Target.GpuMcAddr + 0x200000;
+    Cmd.RtvAddress = Addrs.Rtv = Target.GpuMcAddr + 0xC0000;
+    for (k = 0; k < 3; ++k)
+    {
+        Cmd.Vbs[k].Address = Addrs.Vbs[k] = Target.GpuMcAddr + k * 0x1000;
+        Cmd.Vbs[k].ByteSize = 256 * DRAW_STRIDE;
+        Cmd.Vbs[k].Stride = DRAW_STRIDE;
+    }
+    Memory[0] = (TESS_RESOURCES_MEMORY){Slot.GpuMcAddr, Slot.CpuVa, PS4_WDDM_GFX_IB_SLOT_SIZE};
+    Memory[1] = (TESS_RESOURCES_MEMORY){Target.GpuMcAddr, Target.CpuVa, 16UL << 20};
+    Gfx3d.TessProbePassed = TRUE;
+
+    for (c = 0; c < RTL_NUMBER_OF(Cases); ++c)
+    {
+        const TESS_DRAW_CASE *Case = &Cases[c];
+        const BOOLEAN Indexed = (Case->Flags & INDEXED) != 0, Indirect = (Case->Flags & INDIRECT) != 0;
+        const ULONG Whole = Case->Count - Case->Count % TESS_DRAW_POINTS;
+        ULONG *const Arguments = (ULONG *)(Data + DRAW_ARGUMENTS);
+        /* Row Case->Start of the index buffer starts the draw; the indices run backwards.
+         * 65535 and 65536 are vertices like the others. */
+        const ULONG IndexBias = Case->Flags & PS4_3D_DRAW_INDEX_32BIT ? 65520 : 50;
+
+        for (i = 0; i < 256; ++i)
+        {
+            const ULONG Index = IndexBias + (i * 13 & 63);
+
+            if (Case->Flags & PS4_3D_DRAW_INDEX_32BIT)
+                ((ULONG *)(Data + DRAW_INDICES))[i] = Index;
+            else
+                ((USHORT *)(Data + DRAW_INDICES))[i] = (USHORT)Index;
+        }
+        Cmd.DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE | PS4_3D_DRAW_VS_INSTANCED | Case->Flags;
+        Cmd.Tess.Flags = Case->PrimitiveId ? PS4_3D_TESS_USES_PRIMITIVE_ID : 0;
+        Cmd.VertexOrIndexCount = Indirect ? 0 : Case->Count;
+        Cmd.InstanceCount = Indirect ? 0 : Case->Instances;
+        Cmd.StartVertexOrIndex = Indirect ? 0 : Case->Start;
+        Cmd.StartInstanceLocation = Indirect ? 0 : Case->StartInstance;
+        Cmd.BaseVertexLocation = Indirect ? 0 : Case->BaseVertex;
+        Cmd.IndexBufferByteSize = Indexed ? 1024 : 0;
+        Cmd.IndexBufferAddress = Addrs.Ib = Indexed ? Target.GpuMcAddr + DRAW_INDICES : 0;
+        Cmd.IndirectBufferByteSize = !Indirect ? 0 : Indexed ? 20 : 16;
+        Cmd.IndirectBufferAddress = Addrs.Indirect = Indirect ? Target.GpuMcAddr + DRAW_ARGUMENTS : 0;
+        /* The D3D11 argument layouts. */
+        Arguments[0] = Case->Count;
+        Arguments[1] = Case->Instances;
+        Arguments[2] = Case->Start;
+        Arguments[3] = Indexed ? (ULONG)Case->BaseVertex : Case->StartInstance;
+        Arguments[4] = Indexed ? Case->StartInstance : 0xDEADBEEF;
+        CHECK(Ps4WddmValidTessDraw(&Cmd));
+        CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+        CheckTessState(&Cmd, &Addrs, 16);
+        CHECK((Registers[0x2D4A] >> 24 & 3) == 3);
+        CHECK(LastDraw.Indexed == Indexed && LastDraw.Indirect == Indirect && LastDraw.Count == Case->Count &&
+              LastDraw.Instances == Case->Instances);
+
+        for (Instance = 0; Instance < LastDraw.Instances; ++Instance)
+        {
+            ULONG First;
+
+            for (First = 0; First < Whole; First += TESS_DRAW_LANES)
+            {
+                TESS_DRAW_VERTEX Vertices[TESS_DRAW_LANES] = {{0}};
+                const ULONG Count = min(Whole - First, TESS_DRAW_LANES);
+
+                for (i = 0; i < Count; ++i)
+                {
+                    Vertices[i].VertexId = First + i;
+                    Vertices[i].InstanceId = Instance;
+                    if (Indexed)
+                    {
+                        const ULONG Position = LastDraw.FirstIndex + First + i;
+
+                        CHECK(Position < LastDraw.MaxIndices);
+                        Vertices[i].VertexId = LastDraw.IndexBytes == 4 ?
+                            *(ULONG *)FromMc(LastDraw.IndexMc + Position * 4, 4) :
+                            *(USHORT *)FromMc(LastDraw.IndexMc + Position * 2, 2);
+                    }
+                }
+                CHECK(!TessDrawRun(&Registers[0x2D4C], Memory, 2, Vertices, Count));
+                for (i = 0; i < Count; ++i)
+                {
+                    const ULONG Index = Indexed ? IndexBias + ((Case->Start + First + i) * 13 & 63) : First + i;
+                    const ULONG Row = Indexed ? Index + Case->BaseVertex : Index + Case->Start;
+                    const float Expected[2][4] = {
+                        {DrawValue(0, Row, 0), DrawValue(0, Row, 1), DrawValue(1, Case->StartInstance + Instance, 0),
+                         DrawValue(1, Case->StartInstance + Instance, 1)},
+                        {DrawValue(2, Case->StartInstance + Instance / 2, 0),
+                         DrawValue(2, Case->StartInstance + Instance / 2, 1), (float)Index, (float)Instance}};
+
+                    if (memcmp(Vertices[i].Outputs, Expected, sizeof(Expected)))
+                    {
+                        fprintf(stderr, "%s: instance %u, vertex %u: %g %g %g %g, %g %g %g %g\n", Case->Name, Instance,
+                                First + i, Vertices[i].Outputs[0][0], Vertices[i].Outputs[0][1],
+                                Vertices[i].Outputs[0][2], Vertices[i].Outputs[0][3], Vertices[i].Outputs[1][0],
+                                Vertices[i].Outputs[1][1], Vertices[i].Outputs[1][2], Vertices[i].Outputs[1][3]);
+                        exit(1);
+                    }
+                }
+            }
+        }
+    }
+    Addrs.Indirect += 2;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER);
+    Addrs.Indirect = 0;
+    CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER);
+    Gfx3d.TessProbePassed = FALSE;
+    Report("tessellation instances");
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -916,5 +1169,6 @@ int main(void)
     TestLargestGeometryDraw();
     TestTessellationDraws();
     TestTessellationResources();
+    TestTessellationInstances();
     return 0;
 }
