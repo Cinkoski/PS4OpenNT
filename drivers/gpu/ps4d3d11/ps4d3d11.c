@@ -2029,19 +2029,18 @@ typedef struct _PS4_TESS_PIPELINE
 } PS4_TESS_PIPELINE;
 
 /* The draw has a shape that P43D v18 can carry. An incomplete last patch does not
- * draw; *VertexCount is zero when no patch is left. */
+ * draw; *VertexCount is zero when no patch is left. An indirect draw has no count here,
+ * and the hardware drops its incomplete patch. */
 static HRESULT
-Ps4PrepareTessDraw(const PS4_D3D11_DEVICE *Dev, BOOL Indexed, BOOL Indirect, UINT InstanceCount,
-                   UINT StartInstance, UINT *VertexCount)
+Ps4PrepareTessDraw(const PS4_D3D11_DEVICE *Dev, UINT *VertexCount)
 {
     const UINT Points = Ps4PatchControlPoints(Dev->Topology);
 
     if (Points == 0U || Points != Dev->Hs->AdvancedInfo.InputControlPoints)
         return E_INVALIDARG;
-    if (!Dev->HasTessellation || Dev->Gs != NULL || Dev->DrawAutoSource != NULL ||
-        Indexed || Indirect || InstanceCount != 1U || StartInstance != 0U)
+    if (!Dev->HasTessellation || Dev->Gs != NULL || Dev->DrawAutoSource != NULL)
     {
-        OutputDebugStringA("ps4d3d11: tessellation supports only direct non-instanced draws without a GS\n");
+        OutputDebugStringA("ps4d3d11: tessellation does not support a GS or DrawAuto\n");
         return E_NOTIMPL;
     }
     *VertexCount -= *VertexCount % Points;
@@ -9785,15 +9784,14 @@ Ps4EmitDraw(
         return;
     }
     Tess = Dev->Hs != NULL;
-    Hr = Tess ? Ps4PrepareTessDraw(Dev, Indexed, IsIndirect, InstanceCount, StartInstanceLocation,
-                                   &VertexOrIndexCount) :
+    Hr = Tess ? Ps4PrepareTessDraw(Dev, &VertexOrIndexCount) :
                 (Ps4PatchControlPoints(Dev->Topology) != 0U ? E_INVALIDARG : S_OK);
     if (FAILED(Hr))
     {
         Ps4SetError(Dev, Hr);
         return;
     }
-    if (Tess && VertexOrIndexCount == 0U)
+    if (Tess && !IsIndirect && VertexOrIndexCount == 0U)
         return;
     /* D3D11 does not rasterize without a pixel shader and depth-stencil. A
      * vertex shader has no stream but zero. */
@@ -10957,8 +10955,9 @@ Ps4EmitDraw(
     if (!IsIndirect && !DrawAuto)
     {
         Dev->TotalVertices += (UINT64)VertexOrIndexCount * (UINT64)InstanceCount;
-        Dev->TotalPrimitives += Tess ? VertexOrIndexCount / Dev->Hs->AdvancedInfo.InputControlPoints :
-                                (UINT64)Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount) *
+        Dev->TotalPrimitives += (UINT64)(Tess ?
+                                VertexOrIndexCount / Dev->Hs->AdvancedInfo.InputControlPoints :
+                                Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount)) *
                                 (UINT64)InstanceCount;
     }
 }
