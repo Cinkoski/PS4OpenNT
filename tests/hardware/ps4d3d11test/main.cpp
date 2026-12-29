@@ -246,6 +246,30 @@ ID3D11GeometryShader *Test::Gs(ID3DBlob *Code, const D3D11_SO_DECLARATION_ENTRY 
     return Keep(Shader);
 }
 
+ID3D11HullShader *Test::Hs(const char *Source, const D3D_SHADER_MACRO *Macros)
+{
+    ID3DBlob *Code = Compile("hs_5_0", Source, Macros);
+    ID3D11HullShader *Shader = NULL;
+
+    if (Bad() || !Check(Dev->CreateHullShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
+                        "CreateHullShader"))
+        return NULL;
+    Ctx->HSSetShader(Shader, NULL, 0);
+    return Keep(Shader);
+}
+
+ID3D11DomainShader *Test::Ds(const char *Source, const D3D_SHADER_MACRO *Macros)
+{
+    ID3DBlob *Code = Compile("ds_5_0", Source, Macros);
+    ID3D11DomainShader *Shader = NULL;
+
+    if (Bad() || !Check(Dev->CreateDomainShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
+                        "CreateDomainShader"))
+        return NULL;
+    Ctx->DSSetShader(Shader, NULL, 0);
+    return Keep(Shader);
+}
+
 ID3D11PixelShader *Test::Ps(const char *Source)
 {
     ID3DBlob *Code = Compile("ps_4_0", Source);
@@ -589,21 +613,28 @@ static const struct
     const char *Name;
     const Case *Cases;
     const UINT *Count;
+    D3D_FEATURE_LEVEL Level;    /* 0: what -fl says, or the default */
 } Suites[] =
 {
-    {"gs", GeometryCases, &GeometryCaseCount},
-    {"so", StreamOutputCases, &StreamOutputCaseCount},
-    {"srv", SrvCases, &SrvCaseCount},
+    {"gs", GeometryCases, &GeometryCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"so", StreamOutputCases, &StreamOutputCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
+    /* Only this suite needs 11_0. The others stay on 10_1 when the driver reports it,
+     * so that their results can be compared with earlier runs. */
+    {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
 };
 
-static HRESULT NewDevice(const Options &Options, ID3D11Device **Device, ID3D11DeviceContext **Context)
+static HRESULT NewDevice(const Options &Options, D3D_FEATURE_LEVEL Level, ID3D11Device **Device,
+                         ID3D11DeviceContext **Context)
 {
     static const D3D_FEATURE_LEVEL Default[] = {D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL Got;
 
+    if (!Level)
+        Level = Options.Level;
     return CreateDevice(NULL, Options.Type, NULL, Options.Debug ? D3D11_CREATE_DEVICE_DEBUG : 0,
-                        Options.Level ? &Options.Level : Default,
-                        Options.Level ? 1 : ARRAYSIZE(Default), D3D11_SDK_VERSION, Device, &Got, Context);
+                        Level ? &Level : Default, Level ? 1 : ARRAYSIZE(Default),
+                        D3D11_SDK_VERSION, Device, &Got, Context);
 }
 
 static void DescribeDevice(ID3D11Device *Device)
@@ -623,7 +654,7 @@ static void DescribeDevice(ID3D11Device *Device)
         }
         Dxgi->Release();
     }
-    Print("Feature level: 0x%x", Device->GetFeatureLevel());
+    Print("Feature level: 0x%x (tess cases: 0xb000)", Device->GetFeatureLevel());
     for (UINT i = 0; i < ARRAYSIZE(Modules); ++i)
     {
         char Path[MAX_PATH] = "";
@@ -688,7 +719,7 @@ static void GateList(UINT Gates, char *Text, size_t Size)
 }
 
 /* Return 0 for a pass, 1 for a failure and 2 for a skip. */
-static UINT RunCase(const Options &Options, const Case &Case, UINT Gates, bool *Hung)
+static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL Level, UINT Gates, bool *Hung)
 {
     static Test Test;
     ID3D11Device *Device = NULL;
@@ -701,10 +732,17 @@ static UINT RunCase(const Options &Options, const Case &Case, UINT Gates, bool *
     Print("RUN  %s", Case.Name);
     CaseStart = (LONG)Start;
     CaseName = Case.Name;
-    Hr = NewDevice(Options, &Device, &Context);
+    GateList(Case.Gates & ~Gates, Missing, sizeof(Missing));
+    Hr = NewDevice(Options, Level, &Device, &Context);
     if (FAILED(Hr))
     {
         CaseName = NULL;
+        if (Case.Gates & ~Gates & GATE_FL11)
+        {
+            Print("SKIP %s: hr=0x%08lx, driver gate off: %s (no feature level 11_0 device)", Case.Name,
+                  (ULONG)Hr, Missing);
+            return 2;
+        }
         Print("FAIL %s: D3D11CreateDevice returned 0x%08lx", Case.Name, (ULONG)Hr);
         return 1;
     }
@@ -716,7 +754,6 @@ static UINT RunCase(const Options &Options, const Case &Case, UINT Gates, bool *
         CheckDebugMessages(Test, Device);
     *Hung = Test.Error == DXGI_ERROR_DEVICE_HUNG;
 
-    GateList(Case.Gates & ~Gates, Missing, sizeof(Missing));
     Result = Test.Status;
     if (Result == 1 && Missing[0] && !*Hung)
     {
@@ -741,7 +778,7 @@ static UINT RunCase(const Options &Options, const Case &Case, UINT Gates, bool *
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv.\n"
+         "Without names every case runs. Suites: gs, so, srv, tess.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -749,7 +786,7 @@ static void Usage(void)
          "  -gates off        close them again\n"
          "  -warp, -ref       software device, to check the tests themselves\n"
          "  -debug            create a debug device and fail on its errors\n"
-         "  -fl 10_0|10_1|11_0\n"
+         "  -fl 10_0|10_1|11_0  default 10_1; the tess cases always use 11_0\n"
          "  -timeout SECONDS  limit for one case (default 60)\n"
          "  -log FILE         default C:\\PS4-Tests\\ps4d3d11test-" ARCH ".log\n"
          "Exit code: 0 no failure, 1 failures, 2 cannot run, 3 hang.");
@@ -869,7 +906,7 @@ static int Run(int argc, char **argv)
     CaseStart = (LONG)GetTickCount();
     CaseName = "(device creation)";
     CloseHandle(CreateThread(NULL, 0, Watchdog, NULL, 0, NULL));
-    Hr = NewDevice(Options, &Device, &Context);
+    Hr = NewDevice(Options, (D3D_FEATURE_LEVEL)0, &Device, &Context);
     CaseName = NULL;
     if (FAILED(Hr))
     {
@@ -903,7 +940,7 @@ static int Run(int argc, char **argv)
 
             if (!Selected(Options, Suites[s].Name, Suites[s].Cases[i].Name))
                 continue;
-            ++Count[RunCase(Options, Suites[s].Cases[i], Gates, &Hung)];
+            ++Count[RunCase(Options, Suites[s].Cases[i], Suites[s].Level, Gates, &Hung)];
             Hangs += Hung;
         }
     }

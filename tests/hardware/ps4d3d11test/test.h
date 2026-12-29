@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PS4OpenNT Direct3D 11 hardware tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Shared harness of the self-checking feature level 10 cases
+ * PURPOSE:     Shared harness of the self-checking cases
  * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
  */
 #pragma once
@@ -56,8 +56,8 @@ struct Case
     const char *What;
 };
 
-extern const Case GeometryCases[], StreamOutputCases[], SrvCases[];
-extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount;
+extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[];
+extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount;
 
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];
@@ -113,6 +113,8 @@ public:
     ID3D11GeometryShader *Gs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
     ID3D11GeometryShader *Gs(ID3DBlob *Code, const D3D11_SO_DECLARATION_ENTRY *Entries, UINT Count,
                              const UINT *Strides, UINT StrideCount);
+    ID3D11HullShader *Hs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
+    ID3D11DomainShader *Ds(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
     ID3D11PixelShader *Ps(const char *Source);
     ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
 
