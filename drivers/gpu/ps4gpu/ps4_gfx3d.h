@@ -337,6 +337,10 @@ Ps4Gfx3dProbeMsaaDepth(
     _In_ BOOLEAN TestZ24);
 
 NTSTATUS
+Ps4Gfx3dProbeMsaaFormats(
+    _Inout_ PPS4_GFX3D_STATE Gfx3d);
+
+NTSTATUS
 Ps4Gfx3dProbeMsaaDepthSrv(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
     _In_ ULONG DsvFormat);

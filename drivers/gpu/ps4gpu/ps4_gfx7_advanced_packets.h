@@ -353,6 +353,72 @@ Ps4Gfx7PackMsaaIntegerClear(const float *Color, ULONG Format, PULONG Packed)
     return 2UL;
 }
 
+/* The GfxMsaaFormatsProbe clears every sample, draws the even ones and resolves the mix. */
+#define PS4_GFX7_MSAA_PROBE_CLEARED  0UL
+#define PS4_GFX7_MSAA_PROBE_DRAWN    1UL
+#define PS4_GFX7_MSAA_PROBE_RESOLVED 2UL
+
+static __inline ULONG
+Ps4Gfx7MsaaProbeChannelBytes(ULONG Format)
+{
+    return Format == PS4_3D_FMT_R16_SNORM || Format == PS4_3D_FMT_R16G16_SNORM ||
+           Format == PS4_3D_FMT_R16G16B16A16_SNORM ? 2UL : 1UL;
+}
+
+static __inline const float *
+Ps4Gfx7MsaaProbeClearColor(ULONG Format)
+{
+    static const float Colors[3][4] =
+    {
+        {-0.5f, 0.25f, 0.75f, -1.0f}, {-3.5f, 17.5f, 5.0e9f, 42.75f}, {-3.0e9f, -18.5f, 126.75f, 3.5f}
+    };
+    BOOLEAN Signed;
+    ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed);
+
+    return Colors[Bits ? (Signed ? 2UL : 1UL) : 0UL];
+}
+
+/* Compare one channel in storage order. An integer channel is the 32-bit value that the
+ * shader loads, any other the raw bits, which may be off by one because of the rounding. */
+static __inline BOOLEAN
+Ps4Gfx7MsaaProbeChannelMatches(ULONG Format, ULONG Stage, ULONG Channel, ULONG Got)
+{
+    static const LONG Quarters[4] = {-2, 1, 3, -4};
+    static const UCHAR Bgra[3][4] = {{225, 137, 0, 0}, {255, 255, 255, 255}, {240, 207, 188, 128}};
+    static const UCHAR Drawn[4] = {0x71, 0x13, 0x2B, 0x35}; /* Ps4GcnPsMsaaIntegerDraw */
+    const ULONG ChannelBytes = Ps4Gfx7MsaaProbeChannelBytes(Format);
+    BOOLEAN Signed;
+    ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed);
+    LONG Want, Value = (LONG)Got;
+
+    if (Bits)
+    {
+        ULONG Channels = Bits == 10UL ? 4UL : Ps4WddmMsaaColorBpp(Format) * 8UL / Bits;
+        if (Channel >= Channels)
+            return Got == (Channel == 3UL ? 1UL : 0UL);
+        if (Bits == 10UL && Channel == 3UL)
+            Bits = 2UL;
+        if (Stage == PS4_GFX7_MSAA_PROBE_CLEARED)
+            return Got == Ps4WddmFloatToClearInteger(Ps4Gfx7MsaaProbeClearColor(Format)[Channel], Bits, Signed);
+        /* The shader does not clamp to 2 bits as a translated one does: any alpha is fine. */
+        return Bits == 2UL ? Got < 4UL : Got == (Bits == 32UL ? 0x3F800000UL : Drawn[Channel]);
+    }
+    if (Format == PS4_3D_FMT_B8G8R8A8_SRGB)
+        Want = Bgra[Stage][Channel];
+    else
+    {
+        const BOOLEAN Alpha = Format == PS4_3D_FMT_A8_UNORM;
+        LONG Clear = Alpha ? 0L : Quarters[Channel];
+        const LONG Max = Alpha ? 255L : ChannelBytes == 2UL ? 32767L : 127L;
+
+        Want = Stage == PS4_GFX7_MSAA_PROBE_CLEARED ? Clear * Max / 4L :
+               Stage == PS4_GFX7_MSAA_PROBE_DRAWN ? Max : (Clear + 4L) * Max / 8L;
+        if (!Alpha)
+            Value = ChannelBytes == 2UL ? (LONG)(Got ^ 0x8000UL) - 0x8000L : (LONG)(Got ^ 0x80UL) - 0x80L;
+    }
+    return Value - Want >= -1L && Value - Want <= 1L;
+}
+
 /* Formats that the resolve shaders average in the encoding of the target. */
 static __inline BOOLEAN
 Ps4Gfx7ResolvableImageFormat(ULONG Format)

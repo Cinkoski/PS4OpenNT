@@ -158,6 +158,10 @@ Both logs, complete, are the test result.
   `GfxPipelineStatsProbe` probes at `0` while the probe runs. After a hang the display
   driver does not start, but the next start skips that probe. The value is `1` again when
   the probe has returned with the GPU idle, also if it failed.
+- `GfxMsaaFormatsProbe` needs a passed `GfxMsaaRasterProbe`. It writes one
+  `ps4gpu: MSAA format` line per format and sample count, with the `PS4_3D_FMT_*` number
+  of `ps4_wddm_3d.h`; all four error counts must be 0. One bad format keeps all of
+  them closed.
 - `GfxShaderScratch` is off by default, because no console has run the scratch ring
   yet. Set it to `1` or use `-gates on`.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
@@ -167,7 +171,7 @@ Both logs, complete, are the test result.
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
-  (gates `msaa` and `msaa-depth`), `GfxConditionalExecProbe` (`predicate`) and
+  (gates `msaa`, `msaa-depth` and `msaa-formats`), `GfxConditionalExecProbe` (`predicate`) and
   `GfxPipelineStatsProbe` (`statistics`), which are off by default. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
   `GfxSeparateVsSrvProbe` and `GfxTimestampProbe`.

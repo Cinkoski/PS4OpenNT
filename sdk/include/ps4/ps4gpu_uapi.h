@@ -47,6 +47,9 @@
 #define PS4GPU_UMD_FEATURE_TESS_GS                 (1UL << 6)
 /* The KMD accepts the scratch section of P43D records and shaders that use it. */
 #define PS4GPU_UMD_FEATURE_SHADER_SCRATCH          (1UL << 7)
+/* The KMD accepts every Ps4WddmIsMsaaExtendedFormat with 4 samples, and all but the 128-bit
+ * ones with 8. */
+#define PS4GPU_UMD_FEATURE_MSAA_FORMATS            (1UL << 8)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

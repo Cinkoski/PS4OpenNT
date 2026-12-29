@@ -2983,6 +2983,15 @@ SoftGpuPlatformQueryStart(
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer clear/draw/load/copy probe status=0x%08lx\n", (ULONG)ProbeStatus);
                 Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe");
             }
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+                Context->Hw.Gfx3d.MsaaResolveProbePassed &&
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe"))
+            {
+                NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d);
+                Context->Hw.Gfx3d.MsaaFormatsProbePassed = NT_SUCCESS(ProbeStatus);
+                Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA formats probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe");
+            }
             if (Context->Hw.Gfx3d.AdvancedProbePending)
             {
                 InterlockedExchange(&Ps4AdvancedProbeStalled, 1);
@@ -6216,6 +6225,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_TESS;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.TessGsProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_TESS_GS;
+    if (Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaFormatsProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_MSAA_FORMATS;
     if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_FL11_TEST;
 }

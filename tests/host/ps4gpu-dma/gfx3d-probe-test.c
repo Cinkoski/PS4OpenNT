@@ -6,6 +6,7 @@
  */
 
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -132,6 +133,8 @@ static struct
 static ULONG BlockCount, Submits, MaxDwords;
 /* Register values at the last draw, and the index field of the packets that set them. */
 static ULONG Registers[0x10000], RegisterIndex[0x10000], Shadow[0x10000], ShadowIndex[0x10000];
+/* What the last submission copied with DMA_DATA, and its compute dispatches. */
+static ULONG CopiedBytes, Dispatches;
 static ULONG DrawVertices, LsWrites[32], LsWriteCount;
 /* The last draw packet, with the arguments of an indirect one read from memory. */
 static struct
@@ -209,7 +212,7 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
     ULONG Pos = 0, Samples = 0;
     ULONGLONG IndirectMc = 0;
 
-    LsWriteCount = 0;
+    LsWriteCount = CopiedBytes = Dispatches = 0;
     memset(&LastDraw, 0, sizeof(LastDraw));
     while (Pos < Dwords)
     {
@@ -247,6 +250,16 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
         {
             CHECK((Ib[Pos + 1] & 0xF0F) == 1 && Ib[Pos + 4] < RTL_NUMBER_OF(Shadow) && Ib[Pos + 5] == 0);
             Shadow[Ib[Pos + 4]] = *(const ULONG *)FromMc(Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32, 4);
+        }
+        else if (Op == PM4_DISPATCH_DIRECT)
+            ++Dispatches;
+        else if (Op == 0x50) /* DMA_DATA, from memory to memory */
+        {
+            const ULONG Bytes = Ib[Pos + 6] & 0x1FFFFF;
+
+            memcpy(FromMc(Ib[Pos + 4] | (ULONGLONG)Ib[Pos + 5] << 32, Bytes),
+                   FromMc(Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32, Bytes), Bytes);
+            CopiedBytes += Bytes;
         }
         if (Op == PM4_DRAW_INDEX_AUTO || Op == PM4_DRAW_INDEX_2 || Op == PM4_DRAW_INDIRECT || Op == PM4_DRAW_INDEX_INDIRECT)
         {
@@ -1869,6 +1882,223 @@ static VOID TestTessellationInstances(VOID)
 }
 
 /* The ring of a dispatch is in its own register and in the table of the compute shader. */
+/* A plain model of the CB, of the copy engine and of the read and resolve shaders. Its sample
+ * order is not that of the hardware, but the probe must not depend on that. */
+static BOOLEAN MsaaIntegerRounds;
+
+static double MsaaDecode(ULONG Raw, ULONG Bits, ULONG Number, ULONG Channel)
+{
+    const LONG Signed = (LONG)(Raw << (32 - Bits)) >> (32 - Bits);
+    double Value;
+
+    if (Number == CIK_IMG_NUM_FORMAT_SNORM)
+        return max(-1.0, (double)Signed / ((1 << (Bits - 1)) - 1));
+    if (Number == CIK_IMG_NUM_FORMAT_UINT)
+        return Raw;
+    if (Number == CIK_IMG_NUM_FORMAT_SINT)
+        return Signed;
+    Value = (double)Raw / ((1ULL << Bits) - 1);
+    if (Number == CIK_IMG_NUM_FORMAT_SRGB && Channel != 3)
+        Value = Value <= 0.04045 ? Value / 12.92 : pow((Value + 0.055) / 1.055, 2.4);
+    return Value;
+}
+
+static ULONG MsaaEncode(double Value, ULONG Bits, ULONG Number, ULONG Channel)
+{
+    const ULONG Mask = Bits == 32 ? MAXULONG : (1UL << Bits) - 1;
+
+    if (Number == CIK_IMG_NUM_FORMAT_UINT || Number == CIK_IMG_NUM_FORMAT_SINT)
+        return (ULONG)(LONGLONG)Value & Mask;
+    Value = min(1.0, max(Number == CIK_IMG_NUM_FORMAT_SNORM ? -1.0 : 0.0, Value));
+    if (Number == CIK_IMG_NUM_FORMAT_SNORM)
+        return (ULONG)(LONG)nearbyint(Value * (Mask >> 1)) & Mask;
+    if (Number == CIK_IMG_NUM_FORMAT_SRGB && Channel != 3)
+        Value = Value <= 0.0031308 ? Value * 12.92 : 1.055 * pow(Value, 1 / 2.4) - 0.055;
+    return (ULONG)nearbyint(Value * Mask) & Mask;
+}
+
+/* Channel count and width of a color or image data format; both use the same codes. */
+static ULONG MsaaChannels(ULONG Data, ULONG *Bits)
+{
+    static const UCHAR Shapes[15][2] = {{0, 0}, {1, 8}, {1, 16}, {2, 8}, {1, 32}, {2, 16}, {0, 0}, {0, 0}, {0, 0},
+                                        {4, 10}, {4, 8}, {2, 32}, {4, 16}, {0, 0}, {4, 32}};
+    CHECK(Data < RTL_NUMBER_OF(Shapes) && Shapes[Data][0]);
+    *Bits = Shapes[Data][1];
+    return Shapes[Data][0];
+}
+
+static VOID MsaaTexel(PUCHAR Texel, ULONG Data, ULONG Number, double *Values, BOOLEAN Write)
+{
+    ULONG Bits, Channels = MsaaChannels(Data, &Bits), i, Shift = 0;
+
+    for (i = 0; i < Channels; ++i)
+    {
+        const ULONG Width = Bits == 10 && i == 3 ? 2 : Bits;
+        ULONGLONG Word = 0;
+        const PUCHAR At = Texel + (Bits == 10 ? 0 : i * Bits / 8);
+        const ULONG Bytes = Bits == 10 ? 4 : Bits / 8, Mask = Width == 32 ? MAXULONG : (1UL << Width) - 1;
+
+        memcpy(&Word, At, Bytes);
+        if (Write)
+        {
+            Word = (Word & ~((ULONGLONG)Mask << Shift)) | (ULONGLONG)MsaaEncode(Values[i], Width, Number, i) << Shift;
+            memcpy(At, &Word, Bytes);
+        }
+        else
+            Values[i] = MsaaDecode((ULONG)(Word >> Shift) & Mask, Width, Number, i);
+        Shift += Bits == 10 ? 10 : 0;
+    }
+    for (; !Write && i < 4; ++i)
+        Values[i] = 0;
+}
+
+static VOID MsaaDraw(VOID)
+{
+    const ULONG Info = Registers[mmCB_COLOR0_INFO], Data = (Info >> 2) & 31, Swap = (Info >> 11) & 3;
+    const ULONG Number = ((Info >> 8) & 7) == CIK_NUMBER_SRGB ? CIK_IMG_NUM_FORMAT_SRGB : (Info >> 8) & 7;
+    const ULONG Attrib = Registers[mmCB_COLOR0_INFO + 1], Samples = 1 << ((Attrib >> 12) & 7);
+    const ULONG Pitch = ((Registers[mmCB_COLOR0_BASE + 1] & 0x7FF) + 1) * 8;
+    const ULONG Export = Registers[mmSPI_SHADER_COL_FORMAT];
+    const ULONGLONG Ps = Registers[mmSPI_SHADER_PGM_LO_PS] * 256ULL - Gfx3d.ShaderBo.GpuMcAddr;
+    const ULONG *User = &Registers[mmSPI_SHADER_USER_DATA_PS_0], Users = (Registers[mmSPI_SHADER_USER_DATA_PS_0 - 1] >> 1) & 31;
+    const BOOLEAN Integer = Number == CIK_IMG_NUM_FORMAT_UINT || Number == CIK_IMG_NUM_FORMAT_SINT;
+    ULONG Bits, Channels = MsaaChannels(Data, &Bits), i, x, y, s, Bpp;
+    double Shader[4], Stored[4];
+    PUCHAR Base;
+
+    CHECK((Attrib & 31) == 14 && ((Attrib >> 5) & 31) == 14 && (Samples == 4 || Samples == 8));
+    CHECK((Info & CIK_CB_INFO_FMASK_COMP_DISABLE) && !(Info & CIK_CB_INFO_LINEAR_GENERAL));
+    CHECK(!!(Info & CIK_CB_INFO_BLEND_BYPASS) == Integer && !!(Info & CIK_CB_INFO_BLEND_CLAMP) == !Integer);
+    CHECK(Export == (!Integer || Bits == 32 ? 9u : Number == CIK_IMG_NUM_FORMAT_SINT ? 8u : 7u));
+    if (Ps == PS4_GCN_PS_COLOR_OFFSET)
+    {
+        const ULONG *Vb = &Registers[0x2C4C]; /* SPI_SHADER_USER_DATA_VS_0 */
+        const PS4GPU_VERTEX *Vertex = FromMc(Vb[0] | (ULONGLONG)(Vb[1] & 0xFFFF) << 32, sizeof(*Vertex));
+        CHECK(!Integer);
+        Shader[0] = Vertex->R; Shader[1] = Vertex->G; Shader[2] = Vertex->B; Shader[3] = Vertex->A;
+    }
+    else if (Ps == PS4_GCN_PS_OCCLUSION_PROBE_OFFSET)
+        for (i = 0; i < 4; ++i)
+            Shader[i] = Integer ? 0x3F800000 : 1.0;
+    else if (Ps == PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET)
+    {
+        CHECK(Users == 4 && Bits == 32);
+        for (i = 0; i < 4; ++i)
+            Shader[i] = Number == CIK_IMG_NUM_FORMAT_SINT ? (double)(LONG)User[i] : User[i];
+    }
+    else
+    {
+        static const ULONG Drawn[2] = {0x00130071, 0x0035002B};
+        CHECK(Ps == PS4_GCN_PS_MSAA_INTEGER_CLEAR_OFFSET || Ps == PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET);
+        CHECK(Bits < 32 && (Ps != PS4_GCN_PS_MSAA_INTEGER_CLEAR_OFFSET || Users == 2));
+        for (i = 0; i < 4; ++i)
+        {
+            const ULONG Half = ((Ps == PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET ? Drawn : User)[i / 2] >> (16 * (i & 1))) & 0xFFFF;
+            Shader[i] = Number == CIK_IMG_NUM_FORMAT_SINT ? (double)(int16_t)Half : Half;
+        }
+    }
+    if (MsaaIntegerRounds && Integer)
+        Shader[1] += 1;
+    for (i = 0; i < Channels; ++i)
+        Stored[i] = Shader[Swap == CIK_SWAP_ALT ? (i == 3 ? 3 : 2 - i) : Swap == CIK_SWAP_ALT_REV ? (i + 3) % 4 : i];
+    Bpp = Channels * Bits / 8;
+    if (Bits == 10)
+        Bpp = 4;
+    CHECK(Swap == CIK_SWAP_STD || (Swap == CIK_SWAP_ALT && Channels == 4) || (Swap == CIK_SWAP_ALT_REV && Channels == 1));
+    Base = FromMc(Registers[mmCB_COLOR0_BASE] * 256ULL, (ULONGLONG)Pitch * 9 * Bpp * Samples);
+    for (y = 0; y < 9; ++y)
+        for (x = 0; x < 17; ++x)
+            for (s = 0; s < Samples; ++s)
+                if (Registers[mmPA_SC_AA_MASK_X0Y0_X1Y0] >> s & 1)
+                    MsaaTexel(Base + ((y * Pitch + x) * Samples + s) * Bpp, Data, Number, Stored, TRUE);
+}
+
+static VOID MsaaDispatch(VOID)
+{
+    const ULONG *Table = FromMc(Shadow[mmCOMPUTE_USER_DATA_0] | (ULONGLONG)Shadow[mmCOMPUTE_USER_DATA_0 + 1] << 32,
+                                PS4_3D_CS_TBL_UAV_DIM_OFFSET + 16);
+    const ULONG *Src = Table + PS4_3D_CS_TBL_SRV_OFFSET / 4, *Dst = Table + PS4_3D_CS_TBL_UAV_OFFSET / 4;
+    const ULONGLONG Cs = Shadow[mmCOMPUTE_PGM_LO] * 256ULL - Gfx3d.ShaderBo.GpuMcAddr;
+    const ULONG Samples = 1 << ((Src[3] >> 16) & 15), Data = (Src[1] >> 20) & 63, Number = (Src[1] >> 26) & 15;
+    const ULONG DstData = (Dst[1] >> 20) & 63, DstNumber = (Dst[1] >> 26) & 15;
+    const BOOLEAN One = Cs == PS4_GCN_CS_MSAA_SAMPLE_OFFSET;
+    ULONG Bits, Bpp = MsaaChannels(Data, &Bits) * Bits / 8, x, y, s, c;
+    ULONG DstBits, DstBpp = MsaaChannels(DstData, &DstBits) * DstBits / 8;
+    PUCHAR From, To;
+
+    Bpp = Bits == 10 ? 4 : Bpp;
+    DstBpp = DstBits == 10 ? 4 : DstBpp;
+    CHECK(One ? Shadow[mmCOMPUTE_USER_DATA_0 + 2] < Samples :
+          Cs == (Number == CIK_IMG_NUM_FORMAT_SRGB ? PS4_GCN_CS_SRGB_RESOLVE_OFFSET :
+                 Samples == 4 ? PS4_GCN_CS_RESOLVE4_OFFSET : PS4_GCN_CS_RESOLVE8_OFFSET));
+    CHECK(DstNumber != CIK_IMG_NUM_FORMAT_SRGB && (Dst[3] & 7) == CIK_SQ_SEL_X);
+    From = FromMc((Src[0] | (ULONGLONG)(Src[1] & 0xFF) << 32) << 8, 1);
+    To = FromMc((Dst[0] | (ULONGLONG)(Dst[1] & 0xFF) << 32) << 8, 1);
+    for (y = 0; y < 9; ++y)
+        for (x = 0; x < 17; ++x)
+        {
+            double Sum[4] = {0}, Values[4], Swizzled[4];
+            for (s = 0; s < Samples; ++s)
+            {
+                if (One && s != Shadow[mmCOMPUTE_USER_DATA_0 + 2])
+                    continue;
+                MsaaTexel(From + ((y * (((Src[4] >> 13) & 0x3FFF) + 1) + x) * Samples + s) * Bpp, Data, Number, Values, FALSE);
+                for (c = 0; c < 4; ++c)
+                {
+                    const ULONG Select = (Src[3] >> (3 * c)) & 7;
+                    Swizzled[c] = Select >= 4 ? Values[Select - 4] : Select;
+                    Sum[c] += Swizzled[c] / (One ? 1 : Samples);
+                }
+            }
+            if (Number == CIK_IMG_NUM_FORMAT_SRGB)
+                for (c = 0; c < 3; ++c)
+                    Sum[c] = MsaaEncode(Sum[c], 8, CIK_IMG_NUM_FORMAT_SRGB, c) / 255.0;
+            MsaaTexel(To + y * ((((Dst[4] >> 13) & 0x3FFF) + 1) * DstBpp) + x * DstBpp, DstData, DstNumber, Sum, TRUE);
+        }
+}
+
+static VOID ShadeMsaaFormats(ULONG Submit)
+{
+    if (LastDraw.Count)
+        MsaaDraw();
+    else if (Dispatches)
+        MsaaDispatch();
+    else
+        CHECK(CopiedBytes);
+}
+
+static VOID TestMsaaFormats(VOID)
+{
+    /* Clear, draw, copy, one load per sample, and a resolve for the eight that are not integers. */
+    const ULONG Expected = 25 * (3 + 4) + 8 + 23 * (3 + 8) + 8;
+    ULONG i, Extended = 0;
+
+    for (i = 0; i < 128; ++i)
+        Extended += Ps4WddmIsMsaaExtendedFormat(i);
+    CHECK(Extended == RTL_NUMBER_OF(Ps4MsaaFormatProbeCases));
+    for (i = 0; i < RTL_NUMBER_OF(Ps4MsaaFormatProbeCases); ++i)
+        CHECK(Ps4WddmIsMsaaExtendedFormat(Ps4MsaaFormatProbeCases[i].Format));
+
+    CHECK(Ps4Gfx3dProbeMsaaFormats(&Gfx3d) == STATUS_NOT_SUPPORTED && !Submits);
+    Gfx.Config.MacroTileModeArray[0] = PS4_GFX7_MSAA_FMASK4_MACRO;
+    Gfx.Config.MacroTileModeArray[2] = PS4_GFX7_MSAA_FMASK8_MACRO;
+    Gfx.Config.MacroTileModeArray[3] = PS4_GFX7_MSAA_COLOR_MACRO;
+    Gfx.Config.MacroTileModeArray[4] = PS4_GFX7_MSAA_COLOR64_MACRO;
+    Gfx.Config.MacroTileModeArray[5] = PS4_GFX7_MSAA_COLOR128_MACRO;
+    Gfx.Config.TileModeArray[14] = 4UL << 2;
+    Shade = ShadeMsaaFormats;
+    CHECK(Ps4Gfx3dProbeMsaaFormats(&Gfx3d) == STATUS_SUCCESS);
+    CHECK(Submits == Expected && Gfx3d.ResolveProbeBo.Size == 0);
+    Report("MSAA formats probe");
+
+    /* A wrong clear or draw must not open the formats, and the probe still visits all of them. */
+    MsaaIntegerRounds = TRUE;
+    CHECK(Ps4Gfx3dProbeMsaaFormats(&Gfx3d) == STATUS_DATA_ERROR && Submits == Expected);
+    MsaaIntegerRounds = FALSE;
+    Shade = NULL;
+    Submits = MaxDwords = 0;
+}
+
 static VOID TestScratchDispatch(VOID)
 {
     static struct { PS4_WDDM_3D_CMD Cmd; UCHAR Ext[256]; } Record;
@@ -1933,5 +2163,6 @@ int main(void)
     TestTessellationVolumes();
     TestTessellationInstances();
     TestScratchDispatch();
+    TestMsaaFormats();
     return 0;
 }
