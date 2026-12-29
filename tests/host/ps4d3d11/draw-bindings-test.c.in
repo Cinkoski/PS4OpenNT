@@ -446,7 +446,6 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4LinkDrawInterpolators@
 @Ps4DrawMayBeElided@
 @Ps4SoActiveSlots@
-@Ps4SoStatsCovered@
 @Ps4SelectSoCommandVersion@
 @Ps4ResolveConstantBufferRange@
 @Ps4UsesExtSrvSlots@
@@ -846,7 +845,6 @@ static void TestSoActiveSlots(void)
     PS4_D3D11_DEVICE dev = {.SoTargets = {&buffers[0], &buffers[1], &buffers[2], &buffers[3]}};
 
     CHECK(Ps4SoActiveSlots(&dev, &so) == 7);
-    CHECK(Ps4SoStatsCovered(&so, 7) && !Ps4SoStatsCovered(&so, 2) && !Ps4SoStatsCovered(&so, 0));
     dev.SoTargets[2] = NULL; /* Stops slot 0 of the same stream only. */
     CHECK(Ps4SoActiveSlots(&dev, &so) == 2);
     dev.SoTargets[1] = NULL;

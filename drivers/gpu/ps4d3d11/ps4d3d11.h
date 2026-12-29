@@ -394,6 +394,8 @@ typedef struct _PS4_D3D11_QUERY
     struct _PS4_D3D11_QUERY *NextSampleQuery;
     UINT64 FirstSample;
     UINT64 EndSample;
+    UINT64 FirstMissed;
+    BOOL Missed; /* Not every draw has a sample. */
     UINT64 SamplesPassed;
     HRESULT SampleError;
     D3DKMT_HANDLE PredicateAllocation;
@@ -423,6 +425,7 @@ typedef struct _PS4_D3D11_QUERY_STREAM
     PS4_D3D11_QUERY_PAGE *Head, *Tail, *Spare;
     UINT ActiveQueries;
     UINT64 Samples;
+    UINT64 Missed; /* Draws of the kinds that Ps4SampleQuery leaves out. */
 } PS4_D3D11_QUERY_STREAM;
 
 typedef struct _PS4_D3D11_VIDEO_DECODER
@@ -599,6 +602,7 @@ typedef struct _PS4_D3D11_DEVICE
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;
+    BOOL HasExperimentalQuerySamples;
     BOOL HasSoStats;
     BOOL HasPrivateVsSrvs;
     BOOL HasExperimentalSrvExt;

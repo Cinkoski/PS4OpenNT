@@ -8722,6 +8722,13 @@ static PS4_D3D11_QUERY_STREAM *Ps4GetQueryStream(PS4_D3D11_DEVICE *Dev, const PS
 static HRESULT Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
                                    PS4_D3D11_QUERY *Query, BOOL DoNotFlush, BOOL Wait);
 
+/* Without a sample of every draw, a query must not hide what one of them could have drawn. */
+static UINT64
+Ps4VisibleSamples(const PS4_D3D11_QUERY *Query)
+{
+    return Query->SamplesPassed == 0 && Query->Missed ? 1 : Query->SamplesPassed;
+}
+
 /* Asks whether a command that D3D predicates has to run. The GPU decides about a command that
  * can carry the predicate. For the others this waits for the query once, and the answer holds
  * until the next SetPredication, because an application cannot issue a bound query again. */
@@ -8751,7 +8758,7 @@ Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable)
         Dev->PredicateSkipQuery = Query;
         return FALSE;
     }
-    Result = Query->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE ? Query->SamplesPassed != 0 :
+    Result = Query->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE ? Ps4VisibleSamples(Query) != 0 :
                                                                 Query->SoWritten != Query->SoNeeded;
     if (Result == (Dev->PredicateValue != FALSE))
         Dev->PredicateSkipQuery = Query;
@@ -9795,17 +9802,14 @@ Ps4SoActiveSlots(
     return Slots;
 }
 
-/* The VGT counts only streams with buffers. A declared stream without them would
- * be missing from an active statistics query. */
+/* Whether a draw gets a sample for the active queries of a stream. One that cannot have it, or
+ * whose kind no console has sampled yet, runs without it, and the queries know that. */
 static BOOL
-Ps4SoStatsCovered(const PS4_D3D11_SHADER *So, UINT Slots)
+Ps4SampleQuery(PS4_D3D11_QUERY_STREAM *Stream, BOOL Allowed)
 {
-    UINT i;
-
-    for (i = 0; i < So->SoEntryCount; ++i)
-        if (!(Slots & (1U << So->SoEntries[i].OutputSlot)))
-            return FALSE;
-    return TRUE;
+    if (Stream->ActiveQueries != 0 && !Allowed)
+        Stream->Missed++;
+    return Stream->ActiveQueries != 0 && Allowed;
 }
 
 static HRESULT
@@ -9894,6 +9898,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     ULONG RingBytes = 0;
     BOOL Geometry = FALSE, Full = FALSE;
     BOOL Multi = FALSE, GsDescriptors;
+    BOOL TakePipelineStats;
     const BOOL Tess = Dev->Hs != NULL; /* The DS takes the place of the VS, which is the LS. */
     PS4_TESS_PIPELINE TessPipeline;
     ULONG TessTables = 0;
@@ -9904,7 +9909,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
 
     if (FAILED(Dev->SoWriteError))
         return Dev->SoWriteError;
-    if (!So || !So->SoEntries || !Dev->Vs || Dev->PipelineStats.ActiveQueries)
+    if (!So || !So->SoEntries || !Dev->Vs)
         return E_NOTIMPL;
     Geometry = So->IsSoGeometry;
     Slots = Ps4SoActiveSlots(Dev, So);
@@ -9912,6 +9917,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
         return S_OK;
     if (IndirectBuf && !Dev->HasPrivateGsSo)
         return E_NOTIMPL;
+    TakePipelineStats = Ps4SampleQuery(&Dev->PipelineStats, Dev->HasExperimentalQuerySamples && Dev->HasPrivateGsSo);
     for (i = 1; i < PS4_GCN_SO_SLOTS; ++i)
         if (So->SoStrideBytes[i])
             Multi = TRUE;
@@ -9929,7 +9935,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
             Dev, So, Multi,
             Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST &&
                 !IndirectBuf && !Indexed && InstanceCount == 1U && !StartInstance &&
-                !Dev->SoStats.ActiveQueries, /* Only v15 records take statistics. */
+                !Dev->SoStats.ActiveQueries && !TakePipelineStats, /* Only v15 records take statistics. */
             &LayoutVersion, &Full);
         if (FAILED(Hr))
             return Hr;
@@ -9997,7 +10003,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     PatchCount = 1 + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + Active * 2 + (Geometry ? 3 : 0) +
                  (Tess ? 3 : 0) + (ScratchBytes != 0U ? 1 : 0) +
                  (GsDescriptors || TessTables ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS + PS4_3D_MAX_PS_SRVS : 0) +
-                 (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0) + (Dev->SoStats.ActiveQueries ? 1 : 0);
+                 (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0) + (Dev->SoStats.ActiveQueries ? 1 : 0) +
+                 (TakePipelineStats ? 1 : 0);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd) + Ps4ScratchSectionBytes(ScratchBytes, 0U),
                                PatchCount, PatchCount))
         return E_FAIL;
@@ -10147,6 +10154,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     }
     if (Dev->SoStats.ActiveQueries)
         Ps4RecordQuerySample(Dev, &Dev->SoStats, Cmd, CmdOff, FALSE);
+    if (TakePipelineStats)
+        Ps4RecordQuerySample(Dev, &Dev->PipelineStats, Cmd, CmdOff, FALSE);
     Ps4EmitScratchRing(Dev, Cmd, CmdOff, ScratchBytes);
     Dev->SoBatchQueued = TRUE;
     Dev->CommandOffset += Cmd->Size;
@@ -10366,11 +10375,6 @@ Ps4EmitDraw(
         return;
     if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
     {
-        if (Dev->SoStats.ActiveQueries && !Ps4SoStatsCovered(Dev->Gs, Ps4SoActiveSlots(Dev, Dev->Gs)))
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
-            return;
-        }
         if (!RasterizedSo)
         {
             BOOL AnyTarget = FALSE;
@@ -10489,6 +10493,16 @@ Ps4EmitDraw(
                            Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U,
                            GsSo))
         return;
+    if (GsSo || DrawAuto || (Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U))
+    {
+        const BOOL Allowed = Dev->HasExperimentalQuerySamples && (GsSo || DrawAuto) &&
+                             (Dev->Ps == NULL || Dev->Ps->DefaultVariant.UsedUavMask == 0U);
+
+        /* The record has one address for the samples of occlusion and of stream output. */
+        TakeOcclusion = TakeOcclusion &&
+            Ps4SampleQuery(&Dev->Occlusion, Allowed && !(GsSo && Dev->SoStats.ActiveQueries != 0));
+        TakePipelineStats = Ps4SampleQuery(&Dev->PipelineStats, Allowed);
+    }
 
     DualSourceBlend = !Mrt && HasRtv && Rtvs[0].BlendEnable && Rtvs[0].ColorWriteMask != 0 &&
                       Ps4WddmUsesSrc1(&Rtvs[0].Blend);
@@ -10735,8 +10749,7 @@ Ps4EmitDraw(
                                               &Dev->Rtvs[i]->Resource->Subresources[Dev->Rtvs[i]->Subresource]);
         }
     }
-    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
-                 TakeOcclusion || TakePipelineStats))
+    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10841,7 +10854,7 @@ Ps4EmitDraw(
     if (PsUavMask)
     {
         if (!Dev->HasExperimentalPsUavs || !HasRtv || Mrt || HasDsv || Samples || SeparateSrvs ||
-            UsesVolumeMipLoads || TakeOcclusion || TakePipelineStats ||
+            UsesVolumeMipLoads ||
             IntegerExports || PsVar->ForceEarlyDepthStencil || Indexed || IsIndirect ||
             PsVar->UsesDepthOut || DualSourceBlend || !(Dev->SampleMask & 1U) ||
             (Rs->DepthBias || Rs->SlopeScaledDepthBias != 0.0f) ||
@@ -10975,7 +10988,7 @@ Ps4EmitDraw(
                      Streams[0].Offset != Dev->VertexOffsets[0] ||
                      Streams[0].Stride != Dev->VertexStrides[0] ||
                      PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
-                     UsesVolumeMipLoads || Indexed || IsIndirect || TakeOcclusion))
+                     UsesVolumeMipLoads || Indexed || IsIndirect))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -12053,6 +12066,8 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
         }
         Q->FirstSample = Stream->Samples;
         Q->EndSample = Stream->Samples;
+        Q->FirstMissed = Stream->Missed;
+        Q->Missed = FALSE;
         Q->SamplesPassed = 0;
         Q->SoWritten = Q->SoNeeded = 0;
         Q->SampleError = S_OK;
@@ -12173,6 +12188,7 @@ Ps4QueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     {
         Stream->ActiveQueries--;
         Q->EndSample = Stream->Samples;
+        Q->Missed = Q->FirstMissed != Stream->Missed;
         if (Q->FirstSample == Q->EndSample)
         {
             Q->Active = FALSE;
@@ -12181,7 +12197,7 @@ Ps4QueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     }
 
     if (Dev->HasGpuPredication && Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE &&
-        (Q->Active || !Q->Ended))
+        (Q->Active || !Q->Ended) && !Q->Missed)
     {
         if (FAILED(Ps4QueuePredicateResult(Dev, Q)))
             OutputDebugStringA("ps4d3d11: the CPU reads this predicate\n");
@@ -12314,9 +12330,9 @@ Ps4QueryGetData(
             if (pData != NULL)
             {
                 if (Q->Type == D3D10DDI_QUERY_OCCLUSION && DataSize >= sizeof(UINT64))
-                    *(UINT64 *)pData = Q->SamplesPassed;
+                    *(UINT64 *)pData = Ps4VisibleSamples(Q);
                 else if (Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE && DataSize >= sizeof(BOOL))
-                    *(BOOL *)pData = Q->SamplesPassed != 0;
+                    *(BOOL *)pData = Ps4VisibleSamples(Q) != 0;
             }
             return;
         }
@@ -15335,6 +15351,8 @@ Ps4CreateDevice(
             Caps = Info.Caps;
             Dev->HasUvdDecode = !IsD3D10 && (Info.Caps & PS4GPU_CAP_UVD_H264) != 0;
             Dev->HasHardwarePipelineStats = (Info.Caps & PS4GPU_CAP_GFX3D_PIPELINE_STATS) != 0;
+            Dev->HasExperimentalQuerySamples = GetEnvironmentVariableW(L"PS4_D3D11_QUERY_SAMPLES",
+                Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
             Dev->HasHardwareCompute = (Info.Caps & PS4GPU_CAP_COMPUTE_TEST_OK) != 0;
             Dev->HasPrivateVsSrvs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
             Dev->HasExperimentalSrvExt = !IsD3D10 &&

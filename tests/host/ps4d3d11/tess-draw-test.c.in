@@ -286,8 +286,15 @@ static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *
                                  UINT CmdOff, BOOL HasPixelShader)
 {
     (void)HasPixelShader;
-    CHECK(Stream == &Dev->SoStats);
-    Cmd->DrawFlags |= PS4_3D_DRAW_SO_STATS;
+    if (Stream == &Dev->PipelineStats)
+    {
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS;
+        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, PipelineStatsAddress), 9, 0, TRUE);
+        return;
+    }
+    CHECK(Stream == &Dev->SoStats || Stream == &Dev->Occlusion);
+    CHECK((Cmd->DrawFlags & (PS4_3D_DRAW_SO_STATS | PS4_3D_DRAW_OCCLUSION)) == 0);
+    Cmd->DrawFlags |= Stream == &Dev->SoStats ? PS4_3D_DRAW_SO_STATS : PS4_3D_DRAW_OCCLUSION;
     Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), 9, 0, TRUE);
 }
 
@@ -336,9 +343,14 @@ DrawWith(const ARGUMENTS *Arguments)
 {
     static UINT64 Storage[sizeof(g_Commands) / sizeof(UINT64)];
     PS4_WDDM_3D_CMD *const Record = (PS4_WDDM_3D_CMD *)Storage;
-    const UINT Offset = g_Dev.CommandOffset, Patch = g_Dev.PatchLocationCount;
-    UINT i;
+    UINT Offset, Patch, i;
 
+    /* A flush within the draw would move the record. */
+    if (g_Dev.CommandOffset > sizeof(g_Commands) / 2 || g_Dev.PatchLocationCount > ARRAYSIZE(g_Patches) / 2 ||
+        g_Dev.AllocationCount > ARRAYSIZE(g_Allocations) / 2)
+        Ps4FlushCommandBuffer(&g_Dev);
+    Offset = g_Dev.CommandOffset;
+    Patch = g_Dev.PatchLocationCount;
     g_Error = S_OK;
     Ps4EmitDraw(&g_Dev, Arguments->Indexed, Arguments->Count, Arguments->Instances, Arguments->Start,
                 Arguments->BaseVertex, Arguments->StartInstance, Arguments->Indirect, Arguments->IndirectOffset);
@@ -1233,6 +1245,33 @@ CheckStreamOutput(const PS4_WDDM_3D_CMD *Cmd, UINT RasterizedStream)
     CHECK(g_Dev.SoOffsetBytes[0] == UINT_MAX && g_Dev.SoOffsetBytes[3] == UINT_MAX);
 }
 
+/* Other queries never drop a stream-output draw, but they sample it only as an opt-in. */
+static void
+CheckStreamOutputQueries(ULONG RasterizedStream)
+{
+    const BOOL Rasterized = RasterizedStream != UINT_MAX;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT OptIn, SoStats;
+
+    g_Dev.Occlusion.ActiveQueries = g_Dev.PipelineStats.ActiveQueries = 1;
+    for (OptIn = 0; OptIn < 2; ++OptIn)
+        for (SoStats = 0; SoStats < 2; ++SoStats)
+        {
+            g_Dev.HasExperimentalQuerySamples = OptIn;
+            g_Dev.SoStats.ActiveQueries = SoStats;
+            g_Dev.Occlusion.Missed = g_Dev.PipelineStats.Missed = 0;
+            Cmd = Draw(32);
+            CheckStreamOutput(Cmd, RasterizedStream);
+            CHECK(((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0) == SoStats);
+            CHECK(((Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0) == (Rasterized && OptIn && !SoStats));
+            CHECK(g_Dev.Occlusion.Missed == (Rasterized && (!OptIn || SoStats)));
+            CHECK(((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS) != 0) == OptIn);
+            CHECK(g_Dev.PipelineStats.Missed == !OptIn);
+        }
+    g_Dev.HasExperimentalQuerySamples = FALSE;
+    g_Dev.SoStats.ActiveQueries = g_Dev.Occlusion.ActiveQueries = g_Dev.PipelineStats.ActiveQueries = 0;
+}
+
 static void
 TestStreamOutput(void)
 {
@@ -1296,6 +1335,10 @@ TestStreamOutput(void)
         g_Dev.SoStats.ActiveQueries = 0;
         if (i)
             CheckGeometry(Cmd);
+        CheckStreamOutputQueries(0);
+        SetStreamOutput(Code, UINT_MAX);
+        CheckStreamOutputQueries(UINT_MAX);
+        SetStreamOutput(Code, 0);
         /* Without buffers it is an ordinary draw. */
         g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
         Cmd = Draw(32);
