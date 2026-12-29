@@ -7,6 +7,21 @@ set(umd_source "${REACTOS_HOST_SOURCE_ROOT}/dll/directx/ps4d3d11/ps4d3d11.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${umd_source}")
 file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
+# Sets a variable with the name of a driver function to the source of that function.
+macro(umd_function entry)
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    if(NOT signature)
+        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
+    endif()
+    string(FIND "${umd}" "${signature}" start)
+    string(SUBSTRING "${umd}" ${start} -1 body)
+    string(FIND "${body}" "\n}\n" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "Could not find the end of ${entry}")
+    endif()
+    math(EXPR length "${end} + 2")
+    string(SUBSTRING "${body}" 0 ${length} ${entry})
+endmacro()
 foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
@@ -33,18 +48,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4DsSetConstantBuffers Ps4DsSetShaderResources Ps4DsSetSamplers
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4CreateGeometryShaderWithStreamOutput10
               Ps4GsSetShader Ps4HsSetShader Ps4DsSetShader)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
-    if(NOT signature)
-        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
-    endif()
-    string(FIND "${umd}" "${signature}" start)
-    string(SUBSTRING "${umd}" ${start} -1 body)
-    string(FIND "${body}" "\n}\n" end)
-    if(end LESS 0)
-        message(FATAL_ERROR "Could not find the end of ${entry}")
-    endif()
-    math(EXPR length "${end} + 2")
-    string(SUBSTRING "${body}" 0 ${length} ${entry})
+    umd_function(${entry})
 endforeach()
 configure_file(resource-map-test.c.in resource-map-test.c @ONLY)
 
@@ -146,6 +150,55 @@ target_include_directories(ps4d3d11_so_create_test PRIVATE "${REACTOS_HOST_SOURC
 target_compile_features(ps4d3d11_so_create_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.so_create COMMAND ps4d3d11_so_create_test)
 
+# The real draw path with the real device type; only the runtime and unrelated features are stubs.
+set(tess_types "${umd_types}")
+foreach(cut "#pragma once|#define PS4_D3D11_SHARED_DESC_MAGIC"
+            "typedef struct _PS4_D3D11_VIDEO_DECODER|typedef struct _PS4_D3D11_COMMAND_LIST"
+            "/* Entry points exported|")
+    string(REPLACE "|" ";" cut "${cut}")
+    list(GET cut 0 first)
+    list(GET cut 1 last)
+    string(FIND "${tess_types}" "${first}" start)
+    if(start LESS 0)
+        message(FATAL_ERROR "Could not find ${first} in ${umd_header}")
+    endif()
+    string(SUBSTRING "${tess_types}" 0 ${start} head)
+    set(tail "")
+    if(last)
+        string(FIND "${tess_types}" "${last}" start)
+        if(start LESS 0)
+            message(FATAL_ERROR "Could not find ${last} in ${umd_header}")
+        endif()
+        string(SUBSTRING "${tess_types}" ${start} -1 tail)
+    endif()
+    set(tess_types "${head}${tail}")
+endforeach()
+string(REGEX MATCH "typedef struct _PS4_TESS_PIPELINE[^}]*} PS4_TESS_PIPELINE;" tess_pipeline_type "${umd}")
+if(NOT tess_pipeline_type)
+    message(FATAL_ERROR "Could not find PS4_TESS_PIPELINE in ${umd_source}")
+endif()
+set(tess_functions "")
+foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4TranslateTopology
+              Ps4PrimitiveCountFromVertices Ps4AddAllocationRef Ps4AddPatchAddr Ps4EnsureCommandSpace
+              Ps4InitCmdHeader Ps4DestroyShaderVariant Ps4VariantUsesDescriptors Ps4UsesExtSrvSlots
+              Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
+              Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
+              Ps4ResolveVsVariant Ps4PrepareTessDraw Ps4ResolveTessStage Ps4ResolveTessPipeline
+              Ps4EnsureTessRing Ps4EmitTessStages Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
+              Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
+              Ps4CreateTessShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
+              Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
+              Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4ViewportScissor Ps4EmitDraw)
+    umd_function(${entry})
+    string(APPEND tess_functions "${${entry}}\n")
+endforeach()
+configure_file(tess-draw-test.c.in tess-draw-test.c @ONLY)
+add_executable(ps4d3d11_tess_draw_test "${CMAKE_CURRENT_BINARY_DIR}/tess-draw-test.c" "${gcn_dir}/dxbc_gcn.c")
+target_include_directories(ps4d3d11_tess_draw_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+target_compile_features(ps4d3d11_tess_draw_test PRIVATE c_std_99)
+target_link_libraries(ps4d3d11_tess_draw_test PRIVATE m)
+add_test(NAME ps4d3d11.tess_draw COMMAND ps4d3d11_tess_draw_test)
+
 add_executable(ps4d3d11_fl11_policy_test fl11-policy-test.c)
 target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
@@ -153,18 +206,7 @@ target_compile_features(ps4d3d11_fl11_policy_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.fl11_policy COMMAND ps4d3d11_fl11_policy_test)
 
 foreach(entry Ps4GetCaps Ps4QueryUmdPrivateInfo)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
-    if(NOT signature)
-        message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
-    endif()
-    string(FIND "${umd}" "${signature}" start)
-    string(SUBSTRING "${umd}" ${start} -1 body)
-    string(FIND "${body}" "\n}\n" end)
-    if(end LESS 0)
-        message(FATAL_ERROR "Could not find the end of ${entry}")
-    endif()
-    math(EXPR length "${end} + 2")
-    string(SUBSTRING "${body}" 0 ${length} ${entry})
+    umd_function(${entry})
 endforeach()
 configure_file(fl11-capability-test.c.in fl11-capability-test.c @ONLY)
 add_executable(ps4d3d11_fl11_capability_test
