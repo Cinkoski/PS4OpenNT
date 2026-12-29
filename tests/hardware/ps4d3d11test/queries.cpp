@@ -215,8 +215,8 @@ static void GsStatistics(Test &T)
 }
 
 /* A rasterized stream-output draw and a DrawAuto of its result, with other queries active. The
- * driver may not count them unless a process opts in, but it has to draw them and must not
- * say that they are hidden. */
+ * driver counts them in ordinary draws unless a process opts in to samples in their records.
+ * Exact: also check the pipeline statistics. */
 static void StreamOutputQueries(Test &T, bool Exact)
 {
     static const UINT Values[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
@@ -266,8 +266,8 @@ static void StreamOutputQueries(Test &T, bool Exact)
     if (!T.Data(Samples, &Count, sizeof(Count)) || !T.Data(Visible, &Any, sizeof(Any)) ||
         !T.Data(Counters, &Data, sizeof(Data)))
         return;
-    if (Any != TRUE || !Count || (Exact && Count != 20))
-        T.Fail("%I64u samples, expected %s; predicate %d, expected 1", Count, Exact ? "20" : "any but 0", Any);
+    if (Any != TRUE || Count != 20)
+        T.Fail("%I64u samples, expected 20; predicate %d, expected 1", Count, Any);
     else if (Exact && (Data.IAVertices != 20 || Data.IAPrimitives != 20 || Data.PSInvocations < 20))
         T.Fail("IA %u vertices (20) %u primitives (20), PS %u (20 or more)", (UINT)Data.IAVertices,
                (UINT)Data.IAPrimitives, (UINT)Data.PSInvocations);
@@ -743,7 +743,7 @@ const Case QueryCases[] =
     {"query_statistics", GATE_STATISTICS, Statistics, "pipeline statistics of Direct3D 10 stages"},
     {"query_statistics_gs", GATE_STATISTICS | GS, GsStatistics, "same with a geometry shader"},
     {"query_so_draws", SOGS | GATE_DRAW_AUTO, UnsampledDraws, "other queries do not stop stream output and DrawAuto"},
-    {"query_so_draws_counted", SOGS | GATE_DRAW_AUTO | GATE_STATISTICS | OPT_IN, SampledDraws, "same, exact counts"},
+    {"query_so_draws_counted", SOGS | GATE_DRAW_AUTO | GATE_STATISTICS | OPT_IN, SampledDraws, "same, sampled in the stream-output and DrawAuto records"},
     {"predicate_commands", 0, Predicated<OCCLUSION, false>, "occlusion predicate and draws, clears, copies, updates, mips, resolves"},
     {"predicate_commands_gpu", GATE_PREDICATE | OPT_IN, Predicated<OCCLUSION, false>, "same, the GPU decides about all of them"},
     {"predicate_hint", 0, Predicated<HINT, false>, "same with PREDICATEHINT, which may run any command"},
