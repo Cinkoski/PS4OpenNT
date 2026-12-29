@@ -53,6 +53,7 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_TESS_MRT 21UL /* v18 patches with v5 color targets. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT 22UL /* v18 patches with the v17 geometry stages and targets. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS 23UL /* v18 patches with v10 pixel-shader UAVs. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO 24UL /* v18 patches with the v16 vertex count. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -150,7 +151,8 @@ extern "C" {
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) \
-    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO && \
+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_COPY_2D_RAW(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_COPY_2D && (Cmd)->CopyFormat != PS4_3D_FMT_UNKNOWN && \
@@ -171,7 +173,8 @@ extern "C" {
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 /* A record with pixel-shader UAVs takes only these bits. */
 #define PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) \
@@ -1438,7 +1441,7 @@ typedef struct _PS4_WDDM_3D_CMD
         } So; /* Version 8 DRAW only. */
         PS4_3D_SO_TARGET SoSlots[4]; /* Version 13 DRAW only. */
         PS4_3D_GS_SO_DRAW GsSo; /* Version 15/20 DRAW only. */
-        PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16 DRAW only. */
+        PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16/24 DRAW only. */
         PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17/19/22 DRAW only. */
         struct
         {
@@ -1453,9 +1456,9 @@ typedef struct _PS4_WDDM_3D_CMD
         } TessGs; /* Version 19/20 DRAW only. */
         struct
         {
-            ULONGLONG Other[52]; /* Mrt, or Cs and CsUavs. */
+            ULONGLONG Other[52]; /* Mrt, or Cs and CsUavs, or DrawAuto. */
             PS4_3D_TESS_DRAW Tess;
-        } TessTail; /* Version 21/23 DRAW only. */
+        } TessTail; /* Version 21/23/24 DRAW only. */
     };
     union
     {
@@ -1809,6 +1812,9 @@ Ps4WddmValidTessCounts(const PS4_WDDM_3D_CMD *Cmd, ULONG InputPoints, int Reloca
     if ((Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) != 0UL)
         return Cmd->IndirectBufferByteSize >= (Indexed ? 20UL : 16UL) &&
                (!Relocated || Cmd->IndirectBufferAddress != 0ULL);
+    /* So does DrawAuto, with the vertices that the stream output has written. */
+    if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
+        return Cmd->VertexOrIndexCount == 0UL && Cmd->InstanceCount == 1UL;
     return Cmd->InstanceCount != 0UL &&
            Cmd->VertexOrIndexCount != 0UL && Cmd->VertexOrIndexCount % InputPoints == 0UL;
 }
@@ -2086,7 +2092,7 @@ static __inline BOOLEAN
 Ps4WddmValidDrawAutoShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
 {
     return PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) &&
-           Ps4WddmSoTopologyValid(Cmd->Topology) &&
+           Ps4WddmSoTopologyValid(Ps4WddmStageTopology(Cmd)) &&
            Cmd->Vs.CodeSizeBytes != 0UL &&
            (!CheckAddresses || Cmd->Vbs[0].Address != 0ULL) &&
            Cmd->Vbs[0].ByteSize != 0UL &&
