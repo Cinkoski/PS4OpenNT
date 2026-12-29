@@ -10015,6 +10015,8 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
     Cmd->Version = LayoutVersion |
                    PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     Cmd->Topology = Tess ? PS4_3D_TOPO_PATCHLIST : Ps4TranslateTopology(Dev->Topology);
+    if (PS4_3D_TOPO_IS_ADJACENCY(Cmd->Topology))
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_ADJACENCY;
     Cmd->VertexOrIndexCount = Count;
     Cmd->InstanceCount = InstanceCount;
     Cmd->StartVertexOrIndex = Start;
