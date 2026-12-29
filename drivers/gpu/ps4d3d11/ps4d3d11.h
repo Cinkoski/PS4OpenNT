@@ -139,7 +139,8 @@ typedef struct _PS4_D3D11_RESOURCE
     BOOL HasSoftGpuPrivate;
     BOOL PitchAlignedForRtv;
     BOOL IsBlockCompressed;
-    BOOL NativeMip2d;
+    BOOL NativeMip2d;       /* Native mip chain with PS4_3D_SRV_FLAG_NATIVE_MIP2D views. */
+    BOOL NativeMips;        /* Native mip chain with PS4_3D_SRV_FLAG_NATIVE_MIPS views. */
     BOOL BcTiled;
     BOOL BcExpanded;
     FLOAT ResourceMinLod;

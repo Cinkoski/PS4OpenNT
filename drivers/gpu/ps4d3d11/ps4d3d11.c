@@ -2640,6 +2640,40 @@ Ps4CalcPrivateOpenedResourceSize(
     return sizeof(PS4_D3D11_RESOURCE);
 }
 
+/*
+ * TRUE if the resource gets the mip layout of the texture unit. The unit derives the place
+ * of every level but the first of a view, so only this layout can be sampled with mips.
+ */
+static BOOL
+Ps4UseNativeMips(
+    const PS4_D3D11_RESOURCE *Res,
+    const D3D11DDIARG_CREATERESOURCE *Args,
+    BOOL IsDepth,
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS],
+    ULONG *Span)
+{
+    /* 4 is D3D11_RESOURCE_MISC_TEXTURECUBE, which the DDI does not name. */
+    const UINT Misc = Res->MiscFlags & ~(D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP | 4U |
+                                         D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP);
+    const UINT Bind = Res->BindFlags & ~(D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET |
+                                         D3D11_DDI_BIND_UNORDERED_ACCESS);
+    PS4_GFX7_MIP_DESC Desc = {0};
+
+    if (Res->MipLevels <= 1U || Res->IsBlockCompressed || IsDepth || Res->MsaaSamples || Res->IsPrimary ||
+        Res->IsShared || Misc != 0U || Bind != 0U || !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) ||
+        (Res->Usage != D3D10_DDI_USAGE_IMMUTABLE && Res->Usage != D3D10_DDI_USAGE_DEFAULT) ||
+        Res->DxgiFormat == DXGI_FORMAT_NV12 || Args->pMipInfoList == NULL || Args->SampleDesc.Count != 1U)
+        return FALSE;
+
+    Desc.Width = Args->pMipInfoList[0].TexelWidth;
+    Desc.Height = Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D ? 1U : Args->pMipInfoList[0].TexelHeight;
+    Desc.Depth = Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D ? Args->pMipInfoList[0].TexelDepth : 1U;
+    Desc.Layers = Res->ArraySize;
+    Desc.Levels = Res->MipLevels;
+    Desc.ElementBytes = Res->BytesPerPixel;
+    return Ps4Gfx7MipLayout(&Desc, Levels, Span);
+}
+
 static VOID APIENTRY
 Ps4CreateResource(
     D3D10DDI_HDEVICE hDevice,
@@ -2831,28 +2865,27 @@ Ps4CreateResource(
     }
     else
     {
-        PS4_GFX7_MIP2D_LEVEL NativeLevels[PS4_GFX7_MIP2D_MAX_LEVELS];
-        ULONG NativeSpan;
+        PS4_GFX7_MIP_LEVEL NativeLevels[PS4_GFX7_MIP_MAX_LEVELS];
+        PS4_GFX7_MIP2D_LEVEL Mip2dLevels[PS4_GFX7_MIP2D_MAX_LEVELS];
+        ULONG NativeSpan, Mip2dSpan;
         ULONG BcPitch, BcSpan;
-        BOOL NativeMip2d = FALSE;
 
         MipLevels = pCreateResource->MipLevels ? pCreateResource->MipLevels : 1U;
         ArraySize = pCreateResource->ArraySize ? pCreateResource->ArraySize : 1U;
         SubCount = MipLevels * ArraySize;
-        if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D && ArraySize == 1U &&
-            !Res->IsPrimary && (Res->MiscFlags & ~D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP) == 0U &&
-            (Res->Usage == D3D10_DDI_USAGE_IMMUTABLE || Res->Usage == D3D10_DDI_USAGE_DEFAULT) &&
-            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE &&
-            Ps4WddmIsNativeMip2dColorFormat(Res->Ps4Format) &&
-            pCreateResource->pMipInfoList != NULL && pCreateResource->SampleDesc.Count == 1U)
-        {
-            NativeMip2d = Ps4Gfx7Mip2dLayout(pCreateResource->pMipInfoList[0].TexelWidth,
-                                            pCreateResource->pMipInfoList[0].TexelHeight,
-                                            MipLevels, NativeLevels, &NativeSpan);
-        }
-
         Res->MipLevels = MipLevels;
-        Res->NativeMip2d = NativeMip2d;
+        Res->ArraySize = ArraySize;
+        Res->NativeMips = Ps4UseNativeMips(Res, pCreateResource, IsDepth, NativeLevels, &NativeSpan);
+        /* Both layouts are the same here, but only these views support a resource min LOD. */
+        if (Res->NativeMips && Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D && ArraySize == 1U &&
+            Ps4WddmIsNativeMip2dColorFormat(Res->Ps4Format) &&
+            Ps4Gfx7Mip2dLayout(pCreateResource->pMipInfoList[0].TexelWidth,
+                               pCreateResource->pMipInfoList[0].TexelHeight,
+                               MipLevels, Mip2dLevels, &Mip2dSpan) && Mip2dSpan == NativeSpan)
+        {
+            Res->NativeMip2d = TRUE;
+            Res->NativeMips = FALSE;
+        }
         Res->BcTiled = Res->IsBlockCompressed &&
             (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D ||
              Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
@@ -2874,7 +2907,6 @@ Ps4CreateResource(
             Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE;
         if (Res->BcExpanded)
             Res->BcTiled = FALSE;
-        Res->ArraySize = ArraySize;
         Res->SubresourceCount = SubCount;
         if (SubCount == 1)
         {
@@ -2918,12 +2950,12 @@ Ps4CreateResource(
                 RowPitch = MsaaPitch;
                 SlicePitch = MsaaBytes;
             }
-            else if (NativeMip2d)
+            else if (Res->NativeMip2d || Res->NativeMips)
             {
-                UINT End = m + 1U < MipLevels ? NativeLevels[m + 1U].Offset : NativeSpan;
+                /* The slices of a level are padded to a power of two. */
                 Offset = NativeLevels[m].Offset;
                 RowPitch = NativeLevels[m].PitchBytes;
-                SlicePitch = End - Offset;
+                SlicePitch = NativeLevels[m].SliceBytes;
             }
             else if (Res->BcExpanded)
             {
@@ -2976,6 +3008,8 @@ Ps4CreateResource(
                 Offset += SlicePitch * d;
             }
         }
+        if (Res->NativeMip2d || Res->NativeMips)
+            Offset = NativeSpan;
         Res->ByteSize = Offset;
         Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
                                   Ps4IsPitchAlignedForCb(
@@ -4643,7 +4677,7 @@ Ps4ResourceResolveSubresource(
             !Ps4WddmMsaaResolveBpp(Src->Ps4Format) ||
             Src->DxgiFormat != ResolveFormat || Dst->DxgiFormat != ResolveFormat ||
             Dst->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dst->Usage != D3D10_DDI_USAGE_DEFAULT ||
-            Dst->NativeMip2d || DstSubresource >= Dst->SubresourceCount || SrcSubresource >= Src->SubresourceCount ||
+            DstSubresource >= Dst->SubresourceCount || SrcSubresource >= Src->SubresourceCount ||
             !Dst->hAllocation || !Src->hAllocation || Dst->hAllocation == Src->hAllocation ||
             (Dev->PredicationQuery && !Predicate))
         {
@@ -4766,7 +4800,8 @@ Ps4GenMips(
                 Cmd->BltLinearFilter = 1;
                 if (IsVolume)
                 {
-                    Cmd->BltVolume.SrcDepth = SrcSub->Depth;
+                    Cmd->BltVolume.SrcDepth = SrcSub->Depth |
+                                              (Res->NativeMips ? PS4_3D_BLT_VOLUME_NATIVE : 0UL);
                     Cmd->BltVolume.DstDepth = DstSub->Depth;
                     Cmd->BltVolume.DstSlice = z;
                 }
@@ -7705,6 +7740,46 @@ Ps4PackResourceMinLod(
     return Encoded << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
 }
 
+/* Describes a view of a native mip chain from level 0 of the resource. */
+static BOOL
+Ps4FillNativeMipsSrv(
+    const PS4_D3D11_SRV *Srv,
+    ULONG SrvDim,
+    PS4_3D_SRV_BINDING *Out,
+    UINT *OutAllocOff)
+{
+    const PS4_D3D11_RESOURCE *Res = Srv->Resource;
+    const PS4_D3D11_SUBRESOURCE *Base = &Res->Subresources[0];
+    const UINT FirstLevel = Srv->Subresource % Res->MipLevels;
+    const UINT FirstSlice = Srv->Subresource / Res->MipLevels;
+    const UINT Levels = min(Srv->MipLevels ? Srv->MipLevels : 1U, Res->MipLevels - FirstLevel);
+    PS4_GFX7_MIP_DESC Desc = {0};
+    ULONG Span;
+
+    Desc.Width = Base->Width;
+    Desc.Height = Base->Height;
+    Desc.Depth = Base->Depth;
+    Desc.Layers = Res->ArraySize;
+    Desc.Levels = FirstLevel + Levels;
+    Desc.ElementBytes = Res->BytesPerPixel;
+    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
+    if (Srv->Ps4Format == PS4_3D_FMT_UNKNOWN || !Ps4Gfx7MipLayout(&Desc, NULL, &Span) ||
+        Span > Res->TotalAllocBytes || (UINT64)Base->Offset + Span > Res->TotalAllocBytes)
+        return FALSE;
+
+    Out->Format = (ULONG)Srv->Ps4Format;
+    Out->Width = Base->Width;
+    Out->Height = Base->Height;
+    Out->DepthOrArray = SrvDim == PS4_3D_SRV_DIM_3D ? Base->Depth : max(1U, Srv->ArraySize);
+    Out->MipLevels = Levels;
+    Out->PitchBytes = PS4_3D_SRV_NATIVE_SLICES(FirstSlice, Res->ArraySize);
+    Out->ByteSize = Span;
+    Out->Flags = PS4_3D_SRV_FLAG_SET_DIM(SrvDim) | PS4_3D_SRV_FLAG_NATIVE_MIPS |
+                 (FirstLevel << PS4_3D_SRV_MIP2D_FIRST_SHIFT);
+    *OutAllocOff = Base->Offset;
+    return TRUE;
+}
+
 static BOOL
 Ps4FillSrvBinding(
     const PS4_D3D11_SRV *Srv,
@@ -7826,6 +7901,17 @@ Ps4FillSrvBinding(
                     DepthOrArray = 1U;
                 }
                 break;
+        }
+
+        if (Res->NativeMips ||
+            (Res->NativeMip2d && Srv->MipLevels > 1U && Srv->Ps4Format != PS4_3D_FMT_UNKNOWN &&
+             !Ps4WddmIsNativeMip2dColorFormat(Srv->Ps4Format)))
+        {
+            if (!Ps4FillNativeMipsSrv(Srv, SrvDim, Out, OutAllocOff))
+                return FALSE;
+            if (HasHardwareResourceMinLod && Ps4WddmResourceMinLodSingleMip(Out))
+                Out->Flags |= Ps4PackResourceMinLod(Res->ResourceMinLod, Srv->MostDetailedMip, 1U);
+            return TRUE;
         }
 
         Pitch = Sub->RowPitch;
@@ -8018,6 +8104,8 @@ Ps4FillUavBinding(
         Out->PitchBytes = Sub->RowPitch;
         Out->ByteSize = (ULONG)TotalSpan;
         Out->Flags = PS4_3D_SRV_FLAG_SET_DIM(UavDim);
+        if (Res->NativeMips)
+            Out->Flags |= PS4_3D_SRV_FLAG_PADDED_ROWS;
         Out->DepthOrArray = DepthOrArray;
         Out->MipLevels = 1UL;
         *OutAllocOff = AllocOff;
@@ -9796,6 +9884,13 @@ Ps4DrawMayBeElided(
            !UsesPixelUavs && !HasRasterizedSo;
 }
 
+/* Rows from one slice of a level to the next. */
+static UINT
+Ps4LayerRows(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub)
+{
+    return Res->NativeMips ? Sub->SlicePitch / Sub->RowPitch : Sub->Height;
+}
+
 /* Slices a draw can reach through a view, or 0 if the array layout has padding
  * that the CB/DB slice registers cannot describe. */
 static UINT
@@ -9817,7 +9912,7 @@ Ps4ViewLayers(
         Layers = min(ArraySize, Res->ArraySize - FirstArraySlice);
     if (Layers <= 1U)
         return 1U;
-    if (Res->MsaaSamples || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Sub->Height, Depth))
+    if (Res->MsaaSamples || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Ps4LayerRows(Res, Sub), Depth))
         return 0U;
     return min(Layers, PS4_3D_MAX_LAYERS);
 }
@@ -10345,6 +10440,13 @@ Ps4EmitDraw(
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
+        }
+        /* The target height is also the distance between the layers. */
+        for (i = 0; Layers > 1U && i < Dev->NumRtvs; ++i)
+        {
+            if (BoundRtvs & (1U << i))
+                Rtvs[i].Height = Ps4LayerRows(Dev->Rtvs[i]->Resource,
+                                              &Dev->Rtvs[i]->Resource->Subresources[Dev->Rtvs[i]->Subresource]);
         }
     }
     if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
