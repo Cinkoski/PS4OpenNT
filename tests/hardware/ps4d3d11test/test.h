@@ -38,7 +38,8 @@ enum
     GATE_TESS = 1 << 8,
     GATE_FL11 = 1 << 9,         /* the driver may report feature level 11_0 */
     GATE_TESS_GS = 1 << 10,     /* geometry shader and stream output behind patches */
-    GATE_COUNT = 11,
+    GATE_PREDICATE = 1 << 11,   /* occlusion predicates; -gates on does not open it */
+    GATE_COUNT = 12,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */

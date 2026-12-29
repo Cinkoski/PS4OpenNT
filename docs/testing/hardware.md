@@ -216,6 +216,11 @@ primitive number plus 1, green the vertex number, and blue and alpha are instanc
 step rates 1 and 2. A patch in the wrong cell points to the base vertex, the first index or
 `SV_InstanceID`.
 
+The cases `tess_mrt`, `tess_gs_mrt`, `tess_msaa` and `tess_predicate` check the output
+merger behind the patches. `tess_msaa` skips itself when the driver reports no 4x format.
+`tess_predicate` needs the gate `predicate`, which `-gates on` does not open: set
+`GfxConditionalExecProbe` and `GfxPipelineStatsProbe` to `1` as well to run it.
+
 The cases `tess_gs_*` and `tess_so_*` put a geometry shader or stream output behind the
 patches. They also need the gate `tess-gs`, which `GfxTessGsProbe` opens. If it is closed
 while `tess` is open, look at the `ps4gpu: tessellation GS case=` lines. When a case
