@@ -2303,21 +2303,29 @@ Ps4WddmMsaaResolveBpp(ULONG Format)
     switch (Format)
     {
         case PS4_3D_FMT_R8_UNORM:
+        case PS4_3D_FMT_R8_SNORM:
+        case PS4_3D_FMT_A8_UNORM:
             return 1UL;
         case PS4_3D_FMT_R8G8_UNORM:
+        case PS4_3D_FMT_R8G8_SNORM:
         case PS4_3D_FMT_R16_UNORM:
+        case PS4_3D_FMT_R16_SNORM:
         case PS4_3D_FMT_R16_FLOAT:
             return 2UL;
         case PS4_3D_FMT_R8G8B8A8_UNORM:
+        case PS4_3D_FMT_R8G8B8A8_SNORM:
         case PS4_3D_FMT_R8G8B8A8_SRGB:
         case PS4_3D_FMT_B8G8R8A8_UNORM:
+        case PS4_3D_FMT_B8G8R8A8_SRGB:
         case PS4_3D_FMT_R10G10B10A2_UNORM:
         case PS4_3D_FMT_R11G11B10_FLOAT:
         case PS4_3D_FMT_R16G16_UNORM:
+        case PS4_3D_FMT_R16G16_SNORM:
         case PS4_3D_FMT_R16G16_FLOAT:
         case PS4_3D_FMT_R32_FLOAT:
             return 4UL;
         case PS4_3D_FMT_R16G16B16A16_UNORM:
+        case PS4_3D_FMT_R16G16B16A16_SNORM:
         case PS4_3D_FMT_R16G16B16A16_FLOAT:
         case PS4_3D_FMT_R32G32_FLOAT:
             return 8UL;
@@ -2328,10 +2336,83 @@ Ps4WddmMsaaResolveBpp(ULONG Format)
     }
 }
 
+/* The width of the integer channels, or 0. The alpha of R10G10B10A2_UINT has 2 bits. */
+static __inline ULONG
+Ps4WddmIntegerFormatBits(ULONG Format, BOOLEAN *Signed)
+{
+    *Signed = FALSE;
+    switch (Format)
+    {
+        case PS4_3D_FMT_R8_SINT:
+        case PS4_3D_FMT_R8G8_SINT:
+        case PS4_3D_FMT_R8G8B8A8_SINT:
+            *Signed = TRUE;
+            return 8UL;
+        case PS4_3D_FMT_R8_UINT:
+        case PS4_3D_FMT_R8G8_UINT:
+        case PS4_3D_FMT_R8G8B8A8_UINT:
+            return 8UL;
+        case PS4_3D_FMT_R10G10B10A2_UINT:
+            return 10UL;
+        case PS4_3D_FMT_R16_SINT:
+        case PS4_3D_FMT_R16G16_SINT:
+        case PS4_3D_FMT_R16G16B16A16_SINT:
+            *Signed = TRUE;
+            return 16UL;
+        case PS4_3D_FMT_R16_UINT:
+        case PS4_3D_FMT_R16G16_UINT:
+        case PS4_3D_FMT_R16G16B16A16_UINT:
+            return 16UL;
+        case PS4_3D_FMT_R32_SINT:
+        case PS4_3D_FMT_R32G32_SINT:
+        case PS4_3D_FMT_R32G32B32A32_SINT:
+            *Signed = TRUE;
+            return 32UL;
+        case PS4_3D_FMT_R32_UINT:
+        case PS4_3D_FMT_R32G32_UINT:
+        case PS4_3D_FMT_R32G32B32A32_UINT:
+            return 32UL;
+        default:
+            return 0UL;
+    }
+}
+
 static __inline BOOLEAN
 Ps4WddmIsMsaaIntegerFormat(ULONG Format)
 {
-    return Format == PS4_3D_FMT_R8G8B8A8_UINT || Format == PS4_3D_FMT_R8G8B8A8_SINT;
+    BOOLEAN Signed;
+    return Ps4WddmIntegerFormatBits(Format, &Signed) != 0UL;
+}
+
+/* The color formats that only the GfxMsaaFormatsProbe qualifies. */
+static __inline BOOLEAN
+Ps4WddmIsMsaaExtendedFormat(ULONG Format)
+{
+    switch (Format)
+    {
+        case PS4_3D_FMT_R8G8B8A8_UINT:
+        case PS4_3D_FMT_R8G8B8A8_SINT:
+            return FALSE;
+        case PS4_3D_FMT_A8_UNORM:
+        case PS4_3D_FMT_B8G8R8A8_SRGB:
+        case PS4_3D_FMT_R8_SNORM:
+        case PS4_3D_FMT_R8G8_SNORM:
+        case PS4_3D_FMT_R8G8B8A8_SNORM:
+        case PS4_3D_FMT_R16_SNORM:
+        case PS4_3D_FMT_R16G16_SNORM:
+        case PS4_3D_FMT_R16G16B16A16_SNORM:
+            return TRUE;
+        default:
+            return Ps4WddmIsMsaaIntegerFormat(Format);
+    }
+}
+
+/* No probe drew these with the center sample pattern. */
+static __inline BOOLEAN
+Ps4WddmIsMsaaStandardPatternFormat(ULONG Format)
+{
+    return Format == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Format) ||
+           Ps4WddmIsMsaaExtendedFormat(Format);
 }
 
 static __inline ULONG
@@ -2339,12 +2420,32 @@ Ps4WddmMsaaColorBpp(ULONG Format)
 {
     switch (Format)
     {
-        case PS4_3D_FMT_B8G8R8A8_SRGB:
+        case PS4_3D_FMT_R8_UINT:
+        case PS4_3D_FMT_R8_SINT:
+            return 1UL;
+        case PS4_3D_FMT_R8G8_UINT:
+        case PS4_3D_FMT_R8G8_SINT:
+        case PS4_3D_FMT_R16_UINT:
+        case PS4_3D_FMT_R16_SINT:
+            return 2UL;
         case PS4_3D_FMT_R8G8B8A8_UINT:
         case PS4_3D_FMT_R8G8B8A8_SINT:
+        case PS4_3D_FMT_R10G10B10A2_UINT:
+        case PS4_3D_FMT_R16G16_UINT:
+        case PS4_3D_FMT_R16G16_SINT:
+        case PS4_3D_FMT_R32_UINT:
+        case PS4_3D_FMT_R32_SINT:
             return 4UL;
+        case PS4_3D_FMT_R16G16B16A16_UINT:
+        case PS4_3D_FMT_R16G16B16A16_SINT:
+        case PS4_3D_FMT_R32G32_UINT:
+        case PS4_3D_FMT_R32G32_SINT:
+            return 8UL;
+        case PS4_3D_FMT_R32G32B32A32_UINT:
+        case PS4_3D_FMT_R32G32B32A32_SINT:
+            return 16UL;
         default:
-            return Ps4WddmMsaaResolveBpp(Format);
+            return Ps4WddmMsaaResolveBpp(Format); /* D3D defines no resolve for integers. */
     }
 }
 
@@ -2367,7 +2468,7 @@ Ps4Gfx7Rgba8SrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
         !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV) ||
         (Srv->Flags & ~(PS4_3D_SRV_MSAA_CENTER | PS4_3D_SRV_MSAA_ARRAY)) !=
             (Log << PS4_3D_SRV_MSAA_SHIFT) ||
-        ((Srv->Format == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Srv->Format)) &&
+        (Ps4WddmIsMsaaStandardPatternFormat(Srv->Format) &&
          (Srv->Flags & PS4_3D_SRV_MSAA_CENTER)) ||
         (Log != 2UL && Log != 3UL) ||
         Srv->MipLevels != 1UL ||
@@ -2551,7 +2652,7 @@ Ps4Gfx7Rgba8TargetLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT 
     if (!PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ||
         !Ps4WddmLayoutTakesMsaa(Cmd) ||
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
-        ((Cmd->RtvFormat == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Cmd->RtvFormat)) &&
+        (Ps4WddmIsMsaaStandardPatternFormat(Cmd->RtvFormat) &&
          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)) ||
         !Ps4Gfx7LiverpoolColorMsaaLayout(Cmd->RtvWidth, Cmd->RtvHeight, Cmd->RtvSampleCount, Bpp, &Out) ||
         Cmd->RtvPitchBytes != Out.Color.Pitch * Bpp)

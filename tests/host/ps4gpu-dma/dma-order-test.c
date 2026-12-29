@@ -196,6 +196,7 @@ typedef struct
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
+    BOOLEAN MsaaFormatsProbePassed;
     BOOLEAN MsaaDepthSrvProbePassed;
     BOOLEAN MsaaD16SrvProbePassed;
     BOOLEAN MsaaD32S8SrvsProbePassed;
@@ -4156,20 +4157,19 @@ static void TestMsaaIntegerClearPacking(void)
     const float uint_color[4] = {-3.5f, 17.5f, 300.0f, 42.75f};
     const float sint_color[4] = {-300.0f, -18.5f, 126.75f, 3.5f};
     const float ties[4] = {-1.5f, -2.5f, 2.5f, 3.5f};
-    ULONG packed[2];
+    ULONG packed[4];
 
-    Ps4Gfx7PackMsaaIntegerClear(uint_color, FALSE, packed);
+    CHECK(Ps4Gfx7PackMsaaIntegerClear(uint_color, PS4_3D_FMT_R8G8B8A8_UINT, packed) == 2);
     CHECK(packed[0] == 0x00110000 && packed[1] == 0x002a00ff);
-    Ps4Gfx7PackMsaaIntegerClear(sint_color, TRUE, packed);
+    CHECK(Ps4Gfx7PackMsaaIntegerClear(sint_color, PS4_3D_FMT_R8G8B8A8_SINT, packed) == 2);
     CHECK(packed[0] == 0xffeeff80 && packed[1] == 0x0003007e);
-    Ps4Gfx7PackMsaaIntegerClear(ties, TRUE, packed);
+    Ps4Gfx7PackMsaaIntegerClear(ties, PS4_3D_FMT_R8G8B8A8_SINT, packed);
     CHECK(packed[0] == 0xfffeffff && packed[1] == 0x00030002);
 
     /* The boot probe must expect what the clear path writes. */
     for (UINT i = 0; i < RTL_NUMBER_OF(Ps4MsaaIntegerProbeCases); ++i)
     {
-        Ps4Gfx7PackMsaaIntegerClear(Ps4MsaaIntegerProbeCases[i].Color,
-                                    Ps4MsaaIntegerProbeCases[i].Format == PS4_3D_FMT_R8G8B8A8_SINT, packed);
+        Ps4Gfx7PackMsaaIntegerClear(Ps4MsaaIntegerProbeCases[i].Color, Ps4MsaaIntegerProbeCases[i].Format, packed);
         CHECK(Ps4MsaaIntegerProbeCases[i].Expected ==
               ((packed[0] & 0xff) | ((packed[0] >> 8) & 0xff00) |
                ((packed[1] & 0xff) << 16) | ((packed[1] << 8) & 0xff000000)));
@@ -4264,6 +4264,9 @@ static void TestTypedMsaaColorPackets(void)
             .RtvPitchBytes = pitch, .RtvSampleCount = samples};
         CHECK(Ps4Gfx7Rgba8TargetLayout(&cmd, &layout) && layout.Bytes == reference.Bytes);
         CHECK(!Ps4Gfx3dMsaaFormatQualified(&state, cases[i].Format));
+        state.MsaaFormatsProbePassed = TRUE;
+        CHECK(Ps4Gfx3dMsaaFormatQualified(&state, cases[i].Format) == (cases[i].Format == PS4_3D_FMT_B8G8R8A8_SRGB));
+        state.MsaaFormatsProbePassed = FALSE;
         state.MsaaSrgbProbePassed = TRUE;
         CHECK(Ps4Gfx3dMsaaFormatQualified(&state, cases[i].Format) == (cases[i].Format == PS4_3D_FMT_R8G8B8A8_SRGB));
         state.MsaaSrgbProbePassed = FALSE;
@@ -4297,12 +4300,132 @@ static void TestTypedMsaaColorPackets(void)
         CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) &&
               src_span == reference.AllocationBytes && dst_span == src_span);
         cmd.Op = PS4_3D_OP_RESOLVE_RGBA8;
-        CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) ==
-              (cases[i].Format == PS4_3D_FMT_R8G8B8A8_SRGB));
+        CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) == (cases[i].IntegerExport == 0));
         cmd.CopyFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
         CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) &&
               src_span == reference.AllocationBytes && dst_span == (ULONGLONG)pitch * 65);
     }
+}
+
+static void TestExtendedMsaaFormats(void)
+{
+    static const struct
+    {
+        ULONG Format, Bpp, Bits;
+        BOOLEAN Signed, Resolves;
+        ULONG ReadType; /* Image data and number format of the resolve, in storage order. */
+    } cases[] = {
+        {PS4_3D_FMT_A8_UNORM, 1, 0, FALSE, TRUE, 1},
+        {PS4_3D_FMT_R8_SNORM, 1, 0, FALSE, TRUE, 1 | 1 << 6},
+        {PS4_3D_FMT_R8G8_SNORM, 2, 0, FALSE, TRUE, 3 | 1 << 6},
+        {PS4_3D_FMT_R16_SNORM, 2, 0, FALSE, TRUE, 2 | 1 << 6},
+        {PS4_3D_FMT_R8G8B8A8_SNORM, 4, 0, FALSE, TRUE, 10 | 1 << 6},
+        {PS4_3D_FMT_R16G16_SNORM, 4, 0, FALSE, TRUE, 5 | 1 << 6},
+        {PS4_3D_FMT_B8G8R8A8_SRGB, 4, 0, FALSE, TRUE, 10 | 9 << 6},
+        {PS4_3D_FMT_R16G16B16A16_SNORM, 8, 0, FALSE, TRUE, 12 | 1 << 6},
+        {PS4_3D_FMT_R8_UINT, 1, 8, FALSE, FALSE, 0}, {PS4_3D_FMT_R8_SINT, 1, 8, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R8G8_UINT, 2, 8, FALSE, FALSE, 0}, {PS4_3D_FMT_R8G8_SINT, 2, 8, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R16_UINT, 2, 16, FALSE, FALSE, 0}, {PS4_3D_FMT_R16_SINT, 2, 16, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R10G10B10A2_UINT, 4, 10, FALSE, FALSE, 0},
+        {PS4_3D_FMT_R16G16_UINT, 4, 16, FALSE, FALSE, 0}, {PS4_3D_FMT_R16G16_SINT, 4, 16, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R32_UINT, 4, 32, FALSE, FALSE, 0}, {PS4_3D_FMT_R32_SINT, 4, 32, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R16G16B16A16_UINT, 8, 16, FALSE, FALSE, 0}, {PS4_3D_FMT_R16G16B16A16_SINT, 8, 16, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R32G32_UINT, 8, 32, FALSE, FALSE, 0}, {PS4_3D_FMT_R32G32_SINT, 8, 32, TRUE, FALSE, 0},
+        {PS4_3D_FMT_R32G32B32A32_UINT, 16, 32, FALSE, FALSE, 0}, {PS4_3D_FMT_R32G32B32A32_SINT, 16, 32, TRUE, FALSE, 0},
+    };
+    static const float color[4] = {-70000.0f, 17.5f, 5.0e9f, 42.75f};
+    PS4_GFX3D_STATE state = {.Initialized = TRUE, .ShaderBo = {.GpuMcAddr = 0xf400000000ULL}};
+    static ULONG slot[PS4_WDDM_3D_SLOT_MIN_BYTES / 4];
+    ULONG extended = 0;
+
+    for (ULONG format = 0; format < 128; ++format)
+        extended += Ps4WddmIsMsaaExtendedFormat(format);
+    CHECK(extended == RTL_NUMBER_OF(cases));
+    for (UINT i = 0; i < RTL_NUMBER_OF(cases); ++i)
+    {
+        const ULONG format = cases[i].Format, bits = cases[i].Bits;
+        PS4_WDDM_CB_FMT cb;
+        ULONG packed[4];
+        BOOLEAN is_signed;
+
+        CHECK(Ps4WddmIsMsaaExtendedFormat(format) && Ps4WddmIsMsaaStandardPatternFormat(format));
+        CHECK(Ps4WddmMsaaColorBpp(format) == cases[i].Bpp);
+        CHECK(Ps4WddmMsaaResolveBpp(format) == (cases[i].Resolves ? cases[i].Bpp : 0));
+        CHECK(Ps4WddmIntegerFormatBits(format, &is_signed) == bits && is_signed == cases[i].Signed);
+        CHECK(Ps4WddmMapCbFormat(format, &cb) && cb.BlendBypass == (bits != 0));
+        state.MsaaResolveProbePassed = state.MsaaSrgbProbePassed = state.MsaaIntegerProbePassed = TRUE;
+        state.MsaaFormatsProbePassed = FALSE;
+        CHECK(!Ps4Gfx3dMsaaFormatQualified(&state, format) && !Ps4Gfx3dMsaaSrvFormatQualified(&state, format));
+        state.MsaaFormatsProbePassed = TRUE;
+        CHECK(Ps4Gfx3dMsaaFormatQualified(&state, format) && Ps4Gfx3dMsaaSrvFormatQualified(&state, format));
+
+        CHECK(Ps4Gfx7PackMsaaIntegerClear(color, format, packed) == (!bits ? 0u : bits == 32 ? 4u : 2u));
+        CHECK((Ps4WddmNarrowIntegerExport(format) != 0) == (bits != 0 && bits != 32));
+        if (bits == 32)
+            CHECK(packed[0] == (is_signed ? (ULONG)-70000 : 0) && packed[1] == 17 &&
+                  packed[2] == (is_signed ? 0x7fffffffu : 0xffffffffu) && packed[3] == 42);
+        else if (bits == 16)
+            CHECK(packed[0] == (is_signed ? 0x00118000u : 0x00110000u) &&
+                  packed[1] == (is_signed ? 0x002a7fffu : 0x002affffu));
+        else if (bits == 10)
+            CHECK(packed[0] == 0x00110000 && packed[1] == 0x000303ff);
+
+        for (ULONG samples = 4; samples <= 8; samples *= 2)
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT layout, checked;
+            PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_CLEAR_RTV,
+                .Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR,
+                .RtvFormat = format, .RtvWidth = 137, .RtvHeight = 65, .RtvSampleCount = samples};
+            PS4_WDDM_3D_ADDRS addrs = {.Src = 0x1000000, .Dst = 0x5000000};
+            ULONGLONG ib_mc, src_span, dst_span;
+            ULONG ib_dwords;
+
+            if (samples == 8 && cases[i].Bpp == 16)
+            {
+                CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &checked));
+                continue;
+            }
+            CHECK(Ps4Gfx7LiverpoolColorMsaaLayout(137, 65, samples, cases[i].Bpp, &layout));
+            cmd.RtvPitchBytes = layout.Color.Pitch * cases[i].Bpp;
+            CHECK(Ps4Gfx7Rgba8TargetLayout(&cmd, &checked) && checked.AllocationBytes == layout.AllocationBytes);
+            cmd.Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER;
+            CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &checked));
+
+            cmd = (PS4_WDDM_3D_CMD){.Op = PS4_3D_OP_RESOLVE_RGBA8, .CopyFormat = format, .CopyBpp = samples,
+                .SrcWidth = 137, .DstWidth = 137, .SrcHeight = 65, .DstHeight = 65,
+                .SrcPitchBytes = layout.Color.Pitch * cases[i].Bpp, .DstPitchBytes = 256 * cases[i].Bpp};
+            CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) == cases[i].Resolves);
+            CHECK((Ps4Gfx3dBuildWddmResolveIb(&state, &cmd, &addrs, slot, sizeof(slot), 0x2000000,
+                                             &ib_mc, &ib_dwords) == STATUS_SUCCESS) == cases[i].Resolves);
+            if (cases[i].Resolves)
+            {
+                const ULONG *src = slot + PS4_3D_CS_TBL_SRV_OFFSET / 4, *dst = slot + PS4_3D_CS_TBL_UAV_OFFSET / 4;
+                CHECK(((src[1] >> 20) & 0x3ff) == cases[i].ReadType && (src[3] & 7) == 4 && (dst[3] & 7) == 4);
+                CHECK(((dst[1] >> 20) & 0x3ff) == (cases[i].ReadType & ~(9u << 6)) ||
+                      ((dst[1] >> 20) & 0x3ff) == cases[i].ReadType);
+                CHECK(((dst[1] >> 26) & 15) != 9);
+            }
+            cmd.Op = PS4_3D_OP_COPY_MSAA_RGBA8;
+            cmd.DstPitchBytes = cmd.SrcPitchBytes;
+            CHECK(Ps4Gfx7MsaaTransferSpans(&cmd, &src_span, &dst_span) &&
+                  src_span == layout.AllocationBytes && dst_span == src_span);
+
+            if (bits)
+            {
+                PS4_3D_SRV_BINDING binding = {.Format = format, .Width = 137, .Height = 65,
+                    .PitchBytes = layout.Color.Pitch * cases[i].Bpp, .DepthOrArray = 1, .MipLevels = 1};
+                ULONG src[8], dst[8], table[0x100] = {0};
+                Ps4WddmBuildSrvDesc(0x1000000, &binding, src);
+                Ps4Gfx3dSetMsaaSrv((samples == 4 ? 2UL : 3UL) << PS4_3D_SRV_MSAA_SHIFT, src);
+                binding.Format = is_signed ? PS4_3D_FMT_R32G32B32A32_SINT : PS4_3D_FMT_R32G32B32A32_UINT;
+                binding.PitchBytes = 192 * 16;
+                Ps4WddmBuildSrvDesc(0x5000000, &binding, dst);
+                CHECK(Ps4Gfx7PrepareMsaaReadDescriptors(table, src, dst, samples, MAXULONG, samples - 1));
+                CHECK(!Ps4Gfx7PrepareMsaaReadDescriptors(table, src, dst, samples, MAXULONG, MAXULONG));
+            }
+        }
+    }
+    puts("PASS: extended MSAA formats: gate, layout, clear, load, copy and resolve (4x/8x)");
 }
 
 static void TestOcclusionReductionRecord(void)
@@ -7798,6 +7921,7 @@ int main(void)
     TestSlicedMsaaSrv();
     TestMsaaIntegerClearPacking();
     TestTypedMsaaColorPackets();
+    TestExtendedMsaaFormats();
     TestOcclusionReductionRecord();
     TestResolveReadback();
     TestResolveNonuniformSamples();

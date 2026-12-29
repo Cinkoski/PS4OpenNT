@@ -88,7 +88,8 @@ C_ASSERT(PS4_GCN_CS_MSAA_ARRAY_OFFSET + sizeof(Ps4GcnCsMsaaArraySample) <= PS4_G
 C_ASSERT(PS4_GCN_VS_SO_DXBC_PROBE_OFFSET + sizeof(Ps4GcnVsSoDxbcProbe) <= PS4_GCN_CS_FMASK_ARRAY_OFFSET);
 C_ASSERT(PS4_GCN_CS_FMASK_ARRAY_OFFSET + sizeof(Ps4GcnCsFmaskArraySample) <= PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET);
 C_ASSERT(PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET + sizeof(Ps4GcnPsMsaaIntegerDraw) <= PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET);
-C_ASSERT(PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET + sizeof(Ps4SoSlotsProbeVsCode) <= PS4_GFX3D_SHADER_BO_BYTES);
+C_ASSERT(PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET + sizeof(Ps4SoSlotsProbeVsCode) <= PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET);
+C_ASSERT(PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET + sizeof(Ps4GcnPsMsaaInteger32Clear) <= PS4_GFX3D_SHADER_BO_BYTES);
 C_ASSERT(PS4_3D_VS_SO_SLOTS_DESC_OFFSET >= PS4_3D_VS_TBL_SIZE);
 C_ASSERT(PS4_WDDM_3D_SLOT_VS_TBL_OFF + PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
 C_ASSERT(PS4_VS_SO_DXBC_DESC_OFFSET >= PS4_3D_VS_TBL_META_OFFSET + 8 * sizeof(ULONG));
@@ -1475,6 +1476,7 @@ Ps4Gfx3dInit(
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_CS_FMASK_SAMPLE_OFFSET, Ps4GcnCsFmaskSample, sizeof(Ps4GcnCsFmaskSample));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_CS_SRGB_RESOLVE_OFFSET, Ps4GcnCsSrgbResolve, sizeof(Ps4GcnCsSrgbResolve));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_PS_MSAA_INTEGER_CLEAR_OFFSET, Ps4GcnPsMsaaIntegerClear, sizeof(Ps4GcnPsMsaaIntegerClear));
+    RtlCopyMemory(ShaderBaseVa + PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET, Ps4GcnPsMsaaInteger32Clear, sizeof(Ps4GcnPsMsaaInteger32Clear));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_SO_PROBE_OFFSET, Ps4GcnVsSoProbe, sizeof(Ps4GcnVsSoProbe));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_CS_MSAA_ARRAY_OFFSET, Ps4GcnCsMsaaArraySample, sizeof(Ps4GcnCsMsaaArraySample));
     RtlCopyMemory(ShaderBaseVa + PS4_GCN_VS_SO_DXBC_PROBE_OFFSET, Ps4GcnVsSoDxbcProbe, sizeof(Ps4GcnVsSoDxbcProbe));
@@ -5977,9 +5979,10 @@ Ps4Gfx3dBuildWddmResolveIb(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* Average BGRA8 in storage order, without the shader-visible R/B swizzle. */
-    Binding.Format = Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_UNORM ?
-                     PS4_3D_FMT_R8G8B8A8_UNORM : Cmd->CopyFormat;
+    /* Average BGRA8 and A8 in storage order, without the shader-visible swizzle. */
+    Binding.Format = Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_UNORM ? PS4_3D_FMT_R8G8B8A8_UNORM :
+                     Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_SRGB ? PS4_3D_FMT_R8G8B8A8_SRGB :
+                     Cmd->CopyFormat == PS4_3D_FMT_A8_UNORM ? PS4_3D_FMT_R8_UNORM : Cmd->CopyFormat;
     Binding.Width = Cmd->SrcWidth;
     Binding.Height = Cmd->SrcHeight;
     Binding.DepthOrArray = Binding.MipLevels = 1UL;
@@ -8685,7 +8688,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONG VbDesc[4];
             ULONG TargetW = Cmd->RtvWidth;
             ULONG TargetH = Cmd->RtvHeight;
-            ULONG Export = CIK_SPI_SHADER_32_ABGR, Packed[2];
+            ULONG Export = CIK_SPI_SHADER_32_ABGR, Packed[4], PackedCount = 0UL;
             ULONGLONG PsCode = Gfx3d->PsColorMcAddr;
             BOOLEAN Integer = PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) && Ps4WddmIsMsaaIntegerFormat(Cmd->RtvFormat);
 
@@ -8697,11 +8700,14 @@ Ps4Gfx3dBuildWddmCmdIb(
                 return STATUS_INVALID_PARAMETER;
             if (Integer)
             {
-                if (!Addrs->ProbeMsaa || (!Addrs->ProbeMsaaIntegerClear && !Gfx3d->MsaaIntegerProbePassed))
+                if (!Addrs->ProbeMsaa || (!Addrs->ProbeMsaaIntegerClear &&
+                                          !Ps4Gfx3dMsaaFormatQualified(Gfx3d, Cmd->RtvFormat)))
                     return STATUS_INVALID_PARAMETER;
-                Export = Ps4WddmNarrowIntegerExport(Cmd->RtvFormat);
-                Ps4Gfx7PackMsaaIntegerClear(Cmd->ClearColor, Cmd->RtvFormat == PS4_3D_FMT_R8G8B8A8_SINT, Packed);
-                PsCode = Gfx3d->ShaderBo.GpuMcAddr + PS4_GCN_PS_MSAA_INTEGER_CLEAR_OFFSET;
+                PackedCount = Ps4Gfx7PackMsaaIntegerClear(Cmd->ClearColor, Cmd->RtvFormat, Packed);
+                PsCode = Gfx3d->ShaderBo.GpuMcAddr + (PackedCount == 4UL ?
+                    PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET : PS4_GCN_PS_MSAA_INTEGER_CLEAR_OFFSET);
+                if (PackedCount == 2UL)
+                    Export = Ps4WddmNarrowIntegerExport(Cmd->RtvFormat);
             }
 
             if (!Ps4WddmComputeScissor(Cmd, TargetW, TargetH, &ScissorTl, &ScissorBr))
@@ -8791,16 +8797,13 @@ Ps4Gfx3dBuildWddmCmdIb(
             for (i = 0; i < 4; i++)
                 Ps4IbWrite(&Ib, VbDesc[i]);
 
-            Ps4IbSetShRegSeq(&Ib, mmSPI_SHADER_PGM_LO_PS, Integer ? 6UL : 4UL, FALSE);
+            Ps4IbSetShRegSeq(&Ib, mmSPI_SHADER_PGM_LO_PS, 4UL + PackedCount, FALSE);
             Ps4IbWrite(&Ib, (ULONG)(PsCode >> 8));
             Ps4IbWrite(&Ib, (ULONG)(PsCode >> 40));
             Ps4IbWrite(&Ib, Integer ? PS4_GCN_RSRC1_PS_OCCLUSION_PROBE : PS4_GCN_RSRC1_PS_COLOR);
-            Ps4IbWrite(&Ib, Integer ? 2UL << 1 : PS4_GCN_RSRC2_PS_COLOR);
-            if (Integer)
-            {
-                Ps4IbWrite(&Ib, Packed[0]);
-                Ps4IbWrite(&Ib, Packed[1]);
-            }
+            Ps4IbWrite(&Ib, Integer ? PackedCount << 1 : PS4_GCN_RSRC2_PS_COLOR);
+            for (i = 0; i < PackedCount; ++i)
+                Ps4IbWrite(&Ib, Packed[i]);
 
             Ps4IbSetUconfigReg(&Ib, mmVGT_PRIMITIVE_TYPE, CIK_DI_PT_TRILIST);
             Ps4IbWrite(&Ib, PM4_PACKET3(PM4_NUM_INSTANCES, 0UL));
