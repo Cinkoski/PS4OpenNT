@@ -151,6 +151,11 @@ template <class T> T *Test::Keep(T *Object)
     return Object;
 }
 
+void Test::Own(IUnknown *Object)
+{
+    Keep(Object);
+}
+
 void *Test::Memory(size_t Bytes)
 {
     void *Block = calloc(1, Bytes);
@@ -739,6 +744,7 @@ static const struct
      * so that their results can be compared with earlier runs. */
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"cs", ComputeCases, &ComputeCaseCount, D3D_FEATURE_LEVEL_11_0},
+    {"fl11", FeatureLevelCases, &FeatureLevelCaseCount, D3D_FEATURE_LEVEL_11_0},
 };
 
 static HRESULT NewDevice(const Options &Options, D3D_FEATURE_LEVEL Level, ID3D11Device **Device,
@@ -771,7 +777,7 @@ static void DescribeDevice(ID3D11Device *Device)
         }
         Dxgi->Release();
     }
-    Print("Feature level: 0x%x (tess and cs cases: 0xb000)", Device->GetFeatureLevel());
+    Print("Feature level: 0x%x (tess, cs and fl11 cases: 0xb000)", Device->GetFeatureLevel());
     for (UINT i = 0; i < ARRAYSIZE(Modules); ++i)
     {
         char Path[MAX_PATH] = "";
@@ -895,7 +901,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, tess, cs.\n"
+         "Without names every case runs. Suites: gs, so, srv, tess, cs, fl11.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -903,7 +909,7 @@ static void Usage(void)
          "  -gates off        close them again\n"
          "  -warp, -ref       software device, to check the tests themselves\n"
          "  -debug            create a debug device and fail on its errors\n"
-         "  -fl 10_0|10_1|11_0  default 10_1; the tess and cs cases always use 11_0\n"
+         "  -fl 10_0|10_1|11_0  default 10_1; the tess, cs and fl11 cases use 11_0\n"
          "  -timeout SECONDS  limit for one case (default 60)\n"
          "  -log FILE         default C:\\PS4-Tests\\ps4d3d11test-" ARCH ".log\n"
          "Exit code: 0 no failure, 1 failures, 2 cannot run, 3 hang.");
@@ -994,7 +1000,7 @@ static int Run(int argc, char **argv)
     {
         for (UINT s = 0; s < ARRAYSIZE(Suites); ++s)
             for (UINT i = 0; i < *Suites[s].Count; ++i)
-                printf("%-4s %-24s %s\n", Suites[s].Name, Suites[s].Cases[i].Name, Suites[s].Cases[i].What);
+                printf("%-4s %-30s %s\n", Suites[s].Name, Suites[s].Cases[i].Name, Suites[s].Cases[i].What);
         return 0;
     }
 
