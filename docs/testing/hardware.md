@@ -192,6 +192,34 @@ Both logs, complete, are the test result.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
 
+### Combined stream output cases
+
+These `so` and `gs` cases combine paths that already pass. They run at feature level 10
+with the default settings and need no opt-in:
+
+```bat
+ps4d3d11test so gs query_so_draws
+```
+
+| Cases | Checks |
+|---|---|
+| `so_gs_mrt`, `so_gs_layers`, `so_gs_clip_distance` | stream output and rasterization with two targets, array slices, or clip distances |
+| `so_vs_raster_primitive_id`, `so_vs_raster_small_buffer` | same without a geometry shader: `SV_PrimitiveID` in the pixel shader; a buffer too small for one vertex |
+| `so_gs_depth_only`, `so_gs_no_depth_test` | stream output without a pixel shader, with and without depth writes |
+| `so_vs_reads_view` | a streaming vertex shader that reads a buffer view |
+| `so_draw_auto_gs` | `DrawAuto` into a geometry shader |
+| `gs_own_views` | different views in the same slot of the vertex and pixel shader |
+| `gs_viewports_high_slot` | a viewport array with a vertex buffer in slot 11 |
+
+If only the `buffer` line fails, the streaming half of the draw is wrong; if only the
+`target` line fails, the raster half. Also compare `so_vs_raster`,
+`so_gs_raster`, `gs_mrt` and `gs_viewports` with an older log.
+
+DXVK on lavapipe draws nothing for rasterized stream output, so there `so_gs_mrt`,
+`so_gs_layers`, `so_gs_clip_distance`, `so_gs_depth_only` and `so_vs_raster_*` fail with a
+correct buffer. Their images are correct there without the stream-output declaration. It
+passes the others.
+
 ### Shader limit cases
 
 The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
@@ -276,7 +304,7 @@ ps4d3d11test queries fl11_predicate*
 |---|---|---|
 | `query_event`, `query_timestamps`, `query_occlusion` | none | event, time, exact sample counts of overlapping, empty and 1500-draw queries |
 | `query_statistics`, `query_statistics_gs` | `statistics`, the second also those of `gs` | all counters of the Direct3D 10 stages |
-| `query_so_draws` | those of `so` and `draw-auto` | active queries drop no stream-output draw and never report it as hidden |
+| `query_so_draws` | those of `so` and `draw-auto` | a rasterized stream-output draw and `DrawAuto` under active queries; exact sample count |
 | `predicate_commands`, `predicate_deferred`, `predicate_rebound` | none | `SetPredication` with both results and both values, and with `NULL`, for each command: draws, clears, copies, updates, `GenerateMips`, `ResolveSubresource`; `Map` always runs |
 | `predicate_hint` | none | same with `PREDICATEHINT`, which may run any command |
 | `predicate_overflow` | those of `so` and `so-stats` | same with `SO_OVERFLOW_PREDICATE` |
