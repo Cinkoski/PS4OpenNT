@@ -38,6 +38,8 @@ typedef uint8_t UCHAR, BYTE;
 #define S_OK 0
 #define MAXUINT UINT32_MAX
 #define E_NOTIMPL ((HRESULT)0x80004001u)
+#define E_OUTOFMEMORY ((HRESULT)0x8007000eu)
+#define PS4_D3D11_SCRATCH_RING_BYTES (32U * 1024U * 1024U)
 #define E_INVALIDARG ((HRESULT)0x80070057u)
 #define E_FAIL ((HRESULT)0x80004005u)
 #define SUCCEEDED(hr) ((hr) >= 0)
@@ -107,6 +109,7 @@ typedef struct
     UCHAR ParamRegMap[PS4_GCN_MAX_INTERP_PARAMS];
     PS4_GCN_PS_LANES PsLanes;
     UINT hCodeAllocation, CodeSizeBytes, PgmRsrc1, PgmRsrc2, LdsBytes, ThreadGroupSize[3];
+    UINT ScratchBytesPerWave;
     UINT UsedUavCounterMask, UsesVolumeMipLoads;
     UINT64 LastQueuedBatch;
 } PS4_D3D11_SHADER_VARIANT;
@@ -155,7 +158,9 @@ typedef struct
     const PS4_D3D11_SAMPLER_STATE *CsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
     PS4_D3D11_RESOURCE *CsConstantBuffers[PS4_GCN_LOGICAL_CBS];
     UINT CsConstantFirst[PS4_GCN_LOGICAL_CBS], CsConstantCount[PS4_GCN_LOGICAL_CBS];
-    BOOL HasHardwareCompute, HasExperimentalSrvExt;
+    BOOL HasHardwareCompute, HasExperimentalSrvExt, HasShaderScratch;
+    UINT hScratchRing, ScratchRingBytes, RingAllocations;
+    UINT64 ScratchRingBatch;
     PS4_D3D11_QUERY *PredicationQuery;
     struct { UINT ActiveQueries; } PipelineStats;
     BYTE *pCommandBuffer;
@@ -418,7 +423,7 @@ static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *srv, PS4_3D_SRV_BINDING *bind
 static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT cmdOff, UINT offset, UINT handle, UINT allocationOffset, BOOL write)
 {
     UINT i = dev->Count++;
-    CHECK(!write && i < sizeof(dev->patches) / sizeof(dev->patches[0]));
+    CHECK(write == (handle == dev->hScratchRing) && i < sizeof(dev->patches) / sizeof(dev->patches[0]));
     dev->patches[i].offset = cmdOff + offset;
     dev->patches[i].handle = handle;
     dev->patches[i].allocationOffset = allocationOffset;
@@ -572,7 +577,28 @@ static HRESULT Ps4RecordQuerySample(PS4_D3D11_DEVICE *dev, void *stream, PS4_WDD
     return S_OK;
 }
 
+static HRESULT Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *dev, UINT bytes, UINT *handle, UINT *aligned)
+{
+    *handle = 100 + ++dev->RingAllocations;
+    *aligned = bytes;
+    return S_OK;
+}
+static HRESULT Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *dev)
+{
+    (void)dev;
+    CHECK(!"no batch uses another ring");
+    return S_OK;
+}
+static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, UINT handle)
+{
+    (void)dev; (void)handle;
+    CHECK(!"the ring is large enough");
+}
+
 @Ps4InitCmdHeader@
+@Ps4ScratchSectionBytes@
+@Ps4EnsureScratchRing@
+@Ps4EmitScratchRing@
 @Ps4EmitDispatch@
 
 /* Every patch of a section must land on the binding of its slot. */
@@ -714,14 +740,14 @@ static void TestSrvSections(void)
 static void TestDispatchSrvs(void)
 {
     static PS4_D3D11_DEVICE dev;
-    static uint64_t buffer[2 * (sizeof(PS4_WDDM_3D_CMD) + 200 * sizeof(PS4_3D_SRV_BINDING)) / 8];
+    static uint64_t buffer[4 * (sizeof(PS4_WDDM_3D_CMD) + 200 * sizeof(PS4_3D_SRV_BINDING)) / 8];
     static PS4_D3D11_SHADER cs;
     static PS4_D3D11_RESOURCE resource;
     PS4_D3D11_SHADER_VARIANT *var = &cs.DefaultVariant;
     PS4_D3D11_SRV view = {.Resource = &resource, .ArraySize = 1, .MipLevels = 1, .Subresource = 512};
     PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)buffer;
     const PS4_EXT_SRVS stage = {PS4_3D_EXT_STAGE_CS, 0, var->SrvSlots, dev.CsSrvs};
-    UINT bindings;
+    UINT bindings, i;
 
     resource.hAllocation = 7;
     ClearSlots(var);
@@ -749,6 +775,31 @@ static void TestDispatchSrvs(void)
     CHECK(dev.Error == S_OK && dev.CommandOffset == sizeof(*cmd) + cmd->Size &&
           dev.Reserved == cmd->Size && dev.ReservedBindings == bindings + 1 && dev.Count == 5);
     CheckExtRecord(&dev, cmd, sizeof(*cmd), 4, &stage, 1, cmd->Size - sizeof(*cmd));
+
+    /* A scratch ring behind that section, and alone. */
+    var->ScratchBytesPerWave = 3 * PS4_3D_SCRATCH_WAVE_ALIGN;
+    for (i = 0; i < 2; ++i)
+    {
+        const UINT offset = dev.CommandOffset;
+        const PS4_3D_SRV_BINDING *ring;
+
+        cmd = (PS4_WDDM_3D_CMD *)((BYTE *)buffer + offset);
+        dev.HasShaderScratch = FALSE;
+        Ps4EmitDispatch(&dev, FALSE, 1, 1, 1, NULL, 0);
+        CHECK(dev.Error != S_OK && dev.CommandOffset == offset);
+        dev.Error = S_OK;
+        dev.HasShaderScratch = TRUE;
+        Ps4EmitDispatch(&dev, FALSE, 1, 1, 1, NULL, 0);
+        CHECK(dev.Error == S_OK && dev.CommandOffset == offset + cmd->Size && dev.Reserved == cmd->Size);
+        CHECK(Ps4WddmRecordSize(cmd, cmd->Size) == cmd->Size && Ps4WddmValidExtLayout(cmd));
+        ring = Ps4WddmScratchRing(cmd);
+        CHECK(ring && ring->Width == var->ScratchBytesPerWave && dev.RingAllocations == 1 &&
+              ring->ByteSize == PS4_3D_SCRATCH_MAX_WAVES * ring->Width);
+        CHECK(dev.patches[dev.Count - 1].handle == dev.hScratchRing &&
+              dev.patches[dev.Count - 1].offset == offset + (UINT)((const BYTE *)&ring->Address - (const BYTE *)cmd));
+        CHECK(Ps4WddmHasExtSrvs(cmd) == (i == 0));
+        var->SrvSlots[16] = PS4_GCN_UNUSED_BINDING;
+    }
 }
 
 static void TestSoCommandLayout(void)
