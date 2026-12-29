@@ -122,7 +122,8 @@ console went off or restarted.
 ## Direct3D 11 tests
 
 `ps4d3d11test` checks the feature level 10 geometry shader, stream output and
-shader resource paths of the display driver. It draws offscreen, compares every
+shader resource paths of the display driver, and tessellation when it is switched on
+([below](#tessellation-cases)). It draws offscreen, compares every
 pixel or buffer DWORD with values computed on the CPU, and prints one `PASS`,
 `FAIL` or `SKIP` line per case. Every image has the 64-bit build in
 `C:\Windows\System32` and the 32-bit one in `C:\Windows\SysWOW64`. The `Boot image`
@@ -161,11 +162,44 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so` or `srv` one group, `-list`
-  shows all. `-warp` runs on the software rasterizer of Windows, where all cases
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv` or `tess` one group,
+  `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
+
+### Tessellation cases
+
+The `tess` cases need `GfxTessProbe` and `GfxFeatureLevel11Test`, which are off by
+default; without them every `tess` case prints `SKIP`. They use a feature level 11_0
+device. The other groups keep their feature level 10 device, so one run covers all.
+
+Have a second boot medium ready: a tessellation probe that hangs the GPU can keep the
+driver from starting. Then, in a command prompt that runs as administrator:
+
+1. Switch everything on for one boot, and restart:
+
+   ```bat
+   ps4d3d11test -gates on
+   shutdown /r /t 0
+   ```
+
+2. After the logon, run both builds:
+
+   ```bat
+   ps4d3d11test
+   C:\Windows\SysWOW64\ps4d3d11test.exe
+   ```
+
+   The list of open gates must contain `tess` and `fl11`. If `tess` is closed, the
+   probe failed: the `ps4gpu: tessellation case=` lines of `ps4gpu.log` are the result.
+3. After a hang, restart, repeat step 1 and continue with
+   `ps4d3d11test -skip NAME tess`.
+4. Keep `C:\PS4-Tests\ps4d3d11test-x64.log`, `ps4d3d11test-x86.log` and `ps4gpu.log`.
+5. Restart. The logon in step 2 already removed the values, so this boot has the
+   defaults again. `ps4d3d11test -gates off` removes them if there was no logon.
+
+If only the `tess_winding_*` cases fail, the driver has CW and CCW swapped.
 
 ## Media deployment
 

@@ -234,4 +234,8 @@ so 1 to 4 need only a regression run on the console.
 | 11 | Report the hardware capability and compare with WARP | Policy masks | Unmodified SDK samples (SimpleBezier11, SubD11, DetailTessellation11, PNTriangles11), images compared with WARP |
 
 Split 3, 7 or 9 again when the diff is larger than about 500 lines without tests.
-Until 11, the driver does not report tessellation, and feature level 11_0 stays closed.
+Until 11, the driver does not report tessellation, and feature level 11_0 stays closed
+for applications. The `tess` group reaches it through the
+[test opt-in](dx10-11.md#test-opt-in-for-feature-level-11_0); its steps are in
+[hardware.md](../testing/hardware.md#tessellation-cases). It has not run on a console
+yet. One of its cases also issues an invalid draw, which the driver must drop.
