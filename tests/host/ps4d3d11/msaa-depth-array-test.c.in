@@ -41,7 +41,8 @@ typedef struct
 typedef struct
 {
     int Error;
-    BOOL HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+    BOOL HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs,
+         HasExperimentalMsaaD24S8;
 } PS4_D3D11_DEVICE;
 typedef struct
 {
@@ -65,11 +66,13 @@ static void Ps4SetError(PS4_D3D11_DEVICE *Dev, int Error)
 
 static PS4_3D_FORMAT Ps4DxgiToPs4Format(UINT Format)
 {
-    return Format == DXGI_FORMAT_D16_UNORM ? PS4_3D_FMT_D16_UNORM : PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    return Format == DXGI_FORMAT_D16_UNORM ? PS4_3D_FMT_D16_UNORM :
+           Format == DXGI_FORMAT_D24_UNORM_S8_UINT ? PS4_3D_FMT_D24_UNORM_S8_UINT : PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
 }
 
 @Ps4MsaaSlicePitch@
 @Ps4MsaaViewRangeValid@
+@Ps4MsaaTypelessDsvFormat@
 @Ps4CreateDepthStencilView@
 @Ps4ExperimentalMsaaDepthResourceFormat@
 @Ps4MsaaDepthViewFormat@
@@ -131,6 +134,25 @@ static void CheckSplitViews(ULONG Samples)
                               (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
     CHECK(!Dev.Error && Dsv.Resource == &Resource && Dsv.Ps4Format == Format && Dsv.Subresource == 0);
     Create.Format = DXGI_FORMAT_D32_FLOAT;
+    Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                              (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+    CHECK(Dev.Error == E_INVALIDARG && !Dsv.Resource);
+
+    Dev = (PS4_D3D11_DEVICE){.HasExperimentalMsaaD24S8 = TRUE};
+    CHECK(Ps4ExperimentalMsaaDepthResourceFormat(&Dev, DXGI_FORMAT_R24G8_TYPELESS) == PS4_3D_FMT_UNKNOWN);
+    Dev.HasExperimentalMsaaD32S8Srvs = TRUE;
+    Format = Ps4ExperimentalMsaaDepthResourceFormat(&Dev, DXGI_FORMAT_R24G8_TYPELESS);
+    CHECK(Format == PS4_3D_FMT_D24_UNORM_S8_UINT);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_R24_UNORM_X8_TYPELESS) == PS4_3D_FMT_MSAA_D32S8_Z);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_X24_TYPELESS_G8_UINT) == PS4_3D_FMT_MSAA_D32S8_S);
+    CHECK(Ps4MsaaDepthViewFormat(Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) == PS4_3D_FMT_UNKNOWN);
+    Resource.DxgiFormat = DXGI_FORMAT_R24G8_TYPELESS;
+    Resource.Ps4Format = Format;
+    Create.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                              (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+    CHECK(!Dev.Error && Dsv.Resource == &Resource && Dsv.Ps4Format == Format);
+    Create.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
                               (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
     CHECK(Dev.Error == E_INVALIDARG && !Dsv.Resource);

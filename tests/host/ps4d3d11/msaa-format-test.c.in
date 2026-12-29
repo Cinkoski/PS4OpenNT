@@ -31,6 +31,7 @@ typedef struct
     BOOL HasMsaaRgba8, HasMsaaBgra8, HasExperimentalMsaaSrgb, HasExperimentalMsaaInteger, HasExperimentalMsaaFormats;
     BOOL HasExperimentalMsaaPackedColor, HasExperimentalMsaaColor64, HasExperimentalMsaaColor128, HasExperimentalMsaaColorNarrow;
     BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+    BOOL HasExperimentalMsaaD24S8;
 } PS4_D3D11_DEVICE;
 
 static void Ps4CheckFormatSupport(D3D10DDI_HDEVICE Device, DXGI_FORMAT Format, UINT *Support)
@@ -62,7 +63,8 @@ static const DXGI_FORMAT Older[] =
     F(R32G32B32A32_FLOAT), F(R16G16B16A16_FLOAT), F(R16G16B16A16_UNORM), F(R32G32_FLOAT), F(R10G10B10A2_UNORM),
     F(R11G11B10_FLOAT), F(R8G8B8A8_UNORM), F(R8G8B8A8_UNORM_SRGB), F(R8G8B8A8_UINT), F(R8G8B8A8_SINT), F(B8G8R8A8_UNORM),
     F(R16G16_FLOAT), F(R16G16_UNORM), F(R32_FLOAT), F(R8G8_UNORM), F(R16_FLOAT), F(R16_UNORM), F(R8_UNORM),
-    F(D16_UNORM), F(D32_FLOAT), F(D32_FLOAT_S8X24_UINT),
+    F(D16_UNORM), F(D32_FLOAT), F(D32_FLOAT_S8X24_UINT), F(D24_UNORM_S8_UINT), F(R24G8_TYPELESS),
+    F(R24_UNORM_X8_TYPELESS), F(X24_TYPELESS_G8_UINT),
 };
 /* No feature level asks for samples in these, and no probe draws them. */
 static const DXGI_FORMAT Never[] =
@@ -111,6 +113,10 @@ int main(void)
     }
     for (i = 0; i < sizeof(Never) / sizeof(Never[0]); ++i)
         CHECK(!Levels(&All, Never[i], 4) && !Levels(&All, Never[i], 8));
+    Before = All;
+    Before.HasExperimentalMsaaD24S8 = FALSE;
+    CHECK(!Levels(&Before, DXGI_FORMAT_D24_UNORM_S8_UINT, 4) && !Levels(&Before, DXGI_FORMAT_R24G8_TYPELESS, 4) &&
+          !Levels(&Before, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, 4));
     puts("PASS: formats with samples");
     return 0;
 }

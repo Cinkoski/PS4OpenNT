@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -43,7 +43,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
               Ps4MsaaSlicePitch Ps4MsaaViewRangeValid Ps4CreateDepthStencilView
-              Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAuto
+              Ps4MsaaTypelessDsvFormat Ps4ExperimentalMsaaDepthResourceFormat Ps4MsaaDepthViewFormat Ps4SoSetTargets Ps4DrawAuto
               Ps4SetConstantBuffers Ps4SetShaderResources Ps4SetSamplers
               Ps4GsSetConstantBuffers Ps4GsSetShaderResources Ps4GsSetSamplers
               Ps4HsSetConstantBuffers Ps4HsSetShaderResources Ps4HsSetSamplers
