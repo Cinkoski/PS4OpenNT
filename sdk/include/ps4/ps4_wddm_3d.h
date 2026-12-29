@@ -2446,6 +2446,27 @@ Ps4Gfx7DepthSrvPatchSpan(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *S
     return TRUE;
 }
 
+/* The record layouts of a clear or draw that can bind multisampled targets. The other
+ * draw layouts add color targets, UAVs, stream output or volume tables, which no driver
+ * combines with samples. */
+static __inline BOOLEAN
+Ps4WddmLayoutTakesMsaa(const PS4_WDDM_3D_CMD *Cmd)
+{
+    switch (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd))
+    {
+        case PS4_WDDM_3D_CMD_VERSION:
+            return TRUE;
+        case PS4_WDDM_3D_CMD_VERSION_TESS:
+            return Cmd->Op == PS4_3D_OP_DRAW;
+        case PS4_WDDM_3D_CMD_VERSION_POINT_GS:
+        case PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS:
+        case PS4_WDDM_3D_CMD_VERSION_TESS_GS:
+            return Cmd->Op == PS4_3D_OP_DRAW && Ps4WddmLayers(Cmd) == 1UL;
+        default:
+            return FALSE;
+    }
+}
+
 static __inline BOOLEAN
 Ps4WddmIsMsaaDepthFormat(ULONG Format)
 {
@@ -2459,7 +2480,7 @@ Ps4Gfx7DsvMsaaLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT *Lay
     PS4_GFX7_MSAA_DEPTH_LAYOUT Out;
     ULONG Bpp = Cmd->DsvFormat == PS4_3D_FMT_D16_UNORM ? 2UL : 4UL;
     if (!PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) ||
-        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) != PS4_WDDM_3D_CMD_VERSION ||
+        !Ps4WddmLayoutTakesMsaa(Cmd) ||
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
         !Ps4WddmIsMsaaDepthFormat(Cmd->DsvFormat) ||
         !Ps4Gfx7LiverpoolDsvMsaaLayout(Cmd->DsvWidth, Cmd->DsvHeight, Cmd->RtvSampleCount, Bpp,
@@ -2492,7 +2513,7 @@ Ps4Gfx7Rgba8TargetLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT 
     PS4_GFX7_MSAA_COLOR_LAYOUT Out;
     ULONG Bpp = Ps4WddmMsaaColorBpp(Cmd->RtvFormat);
     if (!PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ||
-        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) != PS4_WDDM_3D_CMD_VERSION ||
+        !Ps4WddmLayoutTakesMsaa(Cmd) ||
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
         ((Cmd->RtvFormat == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Cmd->RtvFormat)) &&
          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)) ||
