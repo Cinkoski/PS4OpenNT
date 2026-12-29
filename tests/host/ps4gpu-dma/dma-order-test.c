@@ -201,6 +201,7 @@ typedef struct
     BOOLEAN MsaaD32S8SrvsProbePassed;
     BOOLEAN ExperimentalMsaaArrayEnabled;
     BOOLEAN MsaaResolveProbePassed;
+    BOOLEAN ShaderScratchEnabled;
 } PS4_GFX3D_STATE, *PPS4_GFX3D_STATE;
 typedef struct
 {
@@ -218,6 +219,7 @@ typedef struct
     ULONGLONG Rtv, Src, Dst, Predicate;
     ULONGLONG VsCode, PsCode, GsCode, GsCopyVsCode, PointGsRing;
     ULONGLONG TessHsCode, TessDsCode, TessRing;
+    ULONGLONG Scratch;
     ULONGLONG Vbs[PS4_3D_MAX_VBS];
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri;
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced;
@@ -2491,6 +2493,32 @@ static void TestExtendedSrvTables(void)
         for (i = 0; i < section->Count; ++i)
             CHECK(((PS4_3D_SRV_BINDING *)(section + 1))[i].Address == 0 &&
                   ((PS4_3D_SRV_BINDING *)(section + 1))[i].Height == 2);
+
+    /* The scratch ring takes no table slot here, and its address must be valid and aligned. */
+    {
+        PS4_GFX3D_STATE gfx3d = {0}, *old_gfx3d = FixtureDma->Gfx3d;
+        PS4_WDDM_3D_ADDRS addrs = {0};
+
+        cmd->Size = sizeof(*cmd);
+        CHECK(Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs) && !addrs.Scratch);
+        section = AppendExtSection(cmd, PS4_3D_EXT_STAGE_SCRATCH, 0, 1);
+        first = (PS4_3D_SRV_BINDING *)(section + 1);
+        first->Flags = PS4_3D_SRV_FLAG_BUFFER;
+        CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_SUCCESS);
+        CHECK(Ps4IsValid3dPatchSlot(cmd, (ULONG)((PUCHAR)&first->Address - (PUCHAR)cmd), &write, &dsv) &&
+              write && !dsv);
+        FixtureDma->Gfx3d = &gfx3d;
+        CHECK(!Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs));
+        gfx3d.ShaderScratchEnabled = TRUE;
+        CHECK(Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs) && addrs.Scratch == 0x20000);
+        first->Address += 128;
+        CHECK(!Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs));
+        first->Address = 0x13d00;
+        CHECK(!Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs));
+        first->Address = 0;
+        CHECK(!Ps4WddmTranslateScratch(FixtureDma, cmd, &addrs));
+        FixtureDma->Gfx3d = old_gfx3d;
+    }
 
     /* A dispatch fills the block behind the CS table. */
     cmd->Op = PS4_3D_OP_DISPATCH;

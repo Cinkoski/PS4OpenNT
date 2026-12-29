@@ -3530,6 +3530,10 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalSrvExt");
+    Context->Hw.Gfx3d.ShaderScratchEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxShaderScratch");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
@@ -6200,6 +6204,8 @@ SoftGpuPlatformFillUmdPrivateData(
     Info->Fl11HardwareQualified = 0UL;
     if (Context != NULL && Context->Hw.Gfx3d.ExperimentalSrvExtEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
+    if (Context != NULL && Context->Hw.Gfx3d.ShaderScratchEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_SHADER_SCRATCH;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
@@ -7093,7 +7099,12 @@ Ps4IsValid3dPatchSlot(
     *IsDsvSlot = FALSE;
 
     if (RecordOffset >= sizeof(*Cmd))
-        return Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset) != NULL;
+    {
+        const PS4_3D_SRV_BINDING *Srv = Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset);
+
+        *IsWriteTarget = Srv != NULL && Srv == Ps4WddmScratchRing(Cmd);
+        return Srv != NULL;
+    }
 
     if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) &&
         RecordOffset == PS4_3D_DRAW_AUTO_CURSOR_PATCH_OFFSET)
@@ -7497,6 +7508,8 @@ Ps4Compute3dPatchSpan(
         const PS4_3D_SRV_BINDING *Srv = Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset);
 
         if (Srv == NULL)
+            return FALSE;
+        if (Srv == Ps4WddmScratchRing(Cmd) && (AllocationOffset & 255UL) != 0UL)
             return FALSE;
         if (Ps4WddmIsMsaaSrv(Srv))
             return Ps4MsaaSrvPatchSpan(Cmd, Srv, AllocationOffset, OutSpan);
@@ -8440,7 +8453,9 @@ SoftGpuPlatformRender(
         if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
         {
             PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
-            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.ExperimentalSrvExtEnabled)
+            if (Context == NULL || !Context->WddmDma.Enabled ||
+                (Ps4WddmHasExtSrvs(Cmd) && !Context->Hw.Gfx3d.ExperimentalSrvExtEnabled) ||
+                (Ps4WddmScratchRing(Cmd) != NULL && !Context->Hw.Gfx3d.ShaderScratchEnabled))
                 return STATUS_NOT_SUPPORTED;
         }
         if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))

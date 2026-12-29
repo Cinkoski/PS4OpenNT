@@ -689,6 +689,150 @@ static NTSTATUS BuildDraw(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *A
     return STATUS_SUCCESS;
 }
 
+/* The stages that the last draw ran, by the register that holds their table pointer. */
+static ULONG ScratchTables(const PS4_WDDM_3D_CMD *Cmd, ULONG (*Tables)[2])
+{
+    const BOOLEAN Tess = PS4_WDDM_3D_CMD_HAS_TESS(Cmd);
+    const BOOLEAN Gs = PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ||
+                       (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && Cmd->GsSo.GeometryPresent);
+    ULONG Count = 0;
+
+    if (Tess)
+    {
+        Tables[Count][0] = 0x2D4C; /* LS */
+        Tables[Count++][1] = PS4_3D_VS_TBL_SCRATCH;
+        Tables[Count][0] = 0x2D0C; /* HS */
+        Tables[Count++][1] = PS4_3D_PS_TBL_SCRATCH;
+    }
+    Tables[Count][0] = Gs ? 0x2CCC : 0x2C4C; /* ES or VS, a DS after tessellation. */
+    Tables[Count++][1] = PS4_3D_VS_TBL_SCRATCH;
+    if (Gs)
+    {
+        Tables[Count][0] = 0x2C8C + 8; /* GS */
+        Tables[Count++][1] = PS4_3D_PS_TBL_SCRATCH;
+    }
+    if (Cmd->Ps.CodeSizeBytes)
+    {
+        Tables[Count][0] = 0x2C0C; /* PS */
+        Tables[Count++][1] = PS4_3D_PS_TBL_SCRATCH;
+    }
+    return Count;
+}
+
+static PS4_3D_SRV_BINDING *AppendSection(PS4_WDDM_3D_CMD *Cmd, ULONG Stage, ULONG FirstSlot)
+{
+    PS4_3D_EXT_HEADER *Header = (PS4_3D_EXT_HEADER *)(Cmd + 1);
+    PS4_3D_EXT_SECTION *Section;
+
+    if (Cmd->Size == sizeof(*Cmd))
+    {
+        *Header = (PS4_3D_EXT_HEADER){PS4_3D_EXT_MAGIC, 0};
+        Cmd->Size += sizeof(*Header);
+    }
+    Section = (PS4_3D_EXT_SECTION *)((PUCHAR)Cmd + Cmd->Size);
+    *Section = (PS4_3D_EXT_SECTION){Stage, FirstSlot, 1, 0};
+    memset(Section + 1, 0, sizeof(PS4_3D_SRV_BINDING));
+    ++Header->SectionCount;
+    Cmd->Size += sizeof(*Section) + sizeof(PS4_3D_SRV_BINDING);
+    return (PS4_3D_SRV_BINDING *)(Section + 1);
+}
+
+static const ULONGLONG ScratchMc = 0xAB12345600ULL;
+static const ULONG ScratchDesc[4] = {0x12345600, 0x800000AB, 0xFFFFFFFF, 0x00EA7FAC};
+
+/* A draw with a scratch ring has the state of the same draw without one, except for the
+ * ring registers and the V# that each stage finds in the table it receives. */
+static VOID CheckScratchDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDRS *BaseAddrs,
+                             const PS4_GPU_ALLOC *Slot)
+{
+    static struct { PS4_WDDM_3D_CMD Cmd; UCHAR Ext[256]; } Record;
+    static ULONG Reference[0x10000];
+    static UCHAR Tables[PS4_3D_TESS_TBL_END];
+    const BOOLEAN GsProbe = Gfx3d.GeometryGsProbePassed;
+    PS4_WDDM_3D_CMD *Cmd = &Record.Cmd;
+    PS4_WDDM_3D_ADDRS Addrs = *BaseAddrs;
+    PS4_3D_SRV_BINDING *Ring;
+    ULONG Stages[5][2], Count, With, i, j, VsFrame;
+
+    for (VsFrame = 0; VsFrame < 2; ++VsFrame)
+    {
+        *Cmd = *Base;
+        if (VsFrame && (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO ||
+                        PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO ||
+                        PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd) || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
+            break;
+        /* Only a GS that takes a table can use scratch. */
+        Gfx3d.GeometryGsProbePassed = TRUE;
+        if (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd))
+            Cmd->PointGs.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
+        else if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && Cmd->GsSo.GeometryPresent)
+            Cmd->GsSo.Geometry.Gs.PgmRsrc2 = PS4_3D_GS_TABLE_USER_SGPRS << 1;
+        if (VsFrame)
+            AppendSection(Cmd, PS4_3D_EXT_STAGE_VS, 0);
+        for (With = 0; With < 2; ++With)
+        {
+            if (With)
+            {
+                Ring = AppendSection(Cmd, PS4_3D_EXT_STAGE_SCRATCH, 0);
+                Ring->Address = Addrs.Scratch = ScratchMc;
+                Ring->Flags = PS4_3D_SRV_FLAG_BUFFER;
+                Ring->Width = 5 * 1024;
+                Ring->ByteSize = 64 << 20;
+                Cmd->Vs.PgmRsrc2 |= PS4_3D_RSRC2_SCRATCH_EN;
+                CHECK(Ps4WddmRecordSize(Cmd, sizeof(Record)) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
+                Gfx3d.ShaderScratchEnabled = FALSE;
+                CHECK(BuildDraw(Cmd, &Addrs, Slot) == STATUS_NOT_SUPPORTED);
+                Gfx3d.ShaderScratchEnabled = TRUE;
+                Addrs.Scratch = 0;
+                CHECK(BuildDraw(Cmd, &Addrs, Slot) == STATUS_INVALID_PARAMETER);
+                Addrs.Scratch = ScratchMc;
+            }
+            memset(Shadow, 0, sizeof(Shadow));
+            Shadow[0x2C47] = 0x1C;
+            memset(Slot->CpuVa, 0xCC, PS4_WDDM_GFX_IB_SLOT_SIZE);
+            CHECK(BuildDraw(Cmd, &Addrs, Slot) == STATUS_SUCCESS);
+            if (!With)
+            {
+                memcpy(Reference, Registers, sizeof(Reference));
+                memcpy(Tables, Slot->CpuVa, sizeof(Tables));
+                CHECK(Registers[0xA1BA] == 0 && Registers[0x2C47] == 0x1C);
+            }
+        }
+        /* 576 waves of 5 KiB. */
+        CHECK(Registers[0xA1BA] == (576 | 5 << 12) && Registers[0x2C47] == 0);
+        Count = ScratchTables(Cmd, Stages);
+        for (i = 0; i < Count; ++i)
+        {
+            const ULONG Offset = Registers[Stages[i][0]] - (ULONG)Slot->GpuMcAddr + Stages[i][1];
+
+            CHECK(Registers[Stages[i][0] + 1] == (ULONG)(Slot->GpuMcAddr >> 32));
+            CHECK(Offset < sizeof(Tables) && !memcmp((PUCHAR)Slot->CpuVa + Offset, ScratchDesc, 16));
+            memcpy(Tables + Offset, ScratchDesc, 16);
+        }
+        /* Nothing that a stage reads has moved or changed. */
+        for (i = 0; i < Count; ++i)
+        {
+            const ULONG Offset = Registers[Stages[i][0]] - (ULONG)Slot->GpuMcAddr;
+
+            CHECK(!memcmp((PUCHAR)Slot->CpuVa + Offset, Tables + Offset,
+                          Stages[i][1] == PS4_3D_VS_TBL_SCRATCH ? 0x300 : 0x500));
+        }
+        CHECK(!PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) ||
+              !memcmp((PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_UAV_OFF, Tables + PS4_WDDM_3D_SLOT_PS_UAV_OFF,
+                      PS4_3D_MAX_CS_UAVS * 32));
+        for (i = 0; i < RTL_NUMBER_OF(Registers); ++i)
+            if (Registers[i] != Reference[i] && i != 0xA1BA && i != 0x2C47)
+            {
+                /* RSRC2 of the vertex shader, wherever it runs. */
+                for (j = 0; j < 3 && i != (0x2C4BUL + (ULONG[]){0, 0x80, 0x100}[j]); ++j)
+                    ;
+                CHECK(j < 3 && Registers[i] == (Reference[i] | PS4_3D_RSRC2_SCRATCH_EN));
+            }
+    }
+    Gfx3d.GeometryGsProbePassed = GsProbe;
+    Gfx3d.ShaderScratchEnabled = FALSE;
+}
+
 static VOID TestTessellationDraws(VOID)
 {
     static PS4_WDDM_3D_CMD Cmd, Plain;
@@ -923,6 +1067,8 @@ static VOID TestTessellationGeometryDraws(VOID)
                 Gfx3d.TessGsProbePassed = TRUE;
             }
             CHECK(Case == GS ? Ps4WddmValidPointGsDraw(&Cmd) : Ps4WddmValidSoDraw(&Cmd));
+            CheckScratchDraw(&Cmd, &Addrs, &Slot);
+            memset(Shadow, 0, sizeof(Shadow));
             CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
 
             /* The ring of the ES and the buffers of the stream-output VS are in the table that
@@ -1114,6 +1260,8 @@ static VOID TestTessellationLayouts(VOID)
                 Patch->RingAddress = Addrs.TessRing = Target.GpuMcAddr + 0xA00000;
                 CHECK(Ps4WddmValidTessDraw(&Cmd));
             }
+            CheckScratchDraw(&Cmd, &Addrs, &Slot);
+            memset(Shadow, 0, sizeof(Shadow));
             CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
             if (!Tess)
             {
@@ -1720,6 +1868,51 @@ static VOID TestTessellationInstances(VOID)
     Report("tessellation instances");
 }
 
+/* The ring of a dispatch is in its own register and in the table of the compute shader. */
+static VOID TestScratchDispatch(VOID)
+{
+    static struct { PS4_WDDM_3D_CMD Cmd; UCHAR Ext[256]; } Record;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    PS4_WDDM_3D_CMD *Cmd = &Record.Cmd;
+    PS4_3D_SRV_BINDING *Ring;
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG i;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(4096, 4096, &Target) == STATUS_SUCCESS);
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Size = sizeof(*Cmd);
+    Cmd->Op = PS4_3D_OP_DISPATCH;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    Cmd->Cs.CodeSizeBytes = 4;
+    Cmd->Cs.CodeAddress = Addrs.CsCode = Target.GpuMcAddr;
+    Cmd->Cs.PgmRsrc2 = 0x20;
+    for (i = 0; i < 3; ++i)
+        Cmd->DispatchGroups[i] = 1;
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS && Shadow[0x2E18] == 0);
+    Ring = AppendSection(Cmd, PS4_3D_EXT_STAGE_SCRATCH, 0);
+    Ring->Address = Addrs.Scratch = ScratchMc;
+    Ring->Flags = PS4_3D_SRV_FLAG_BUFFER;
+    Ring->Width = 1024 * 1024;
+    Ring->ByteSize = 20 * 1024 * 1024 + 4096;
+    Cmd->Cs.PgmRsrc2 |= PS4_3D_RSRC2_SCRATCH_EN;
+    CHECK(Ps4WddmRecordSize(Cmd, sizeof(Record)) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_NOT_SUPPORTED);
+    Gfx3d.ShaderScratchEnabled = TRUE;
+    Shadow[0xA1BA] = 0x1234;
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CHECK(Shadow[0x2E18] == (20 | 1024 << 12) && Shadow[0xA1BA] == 0x1234);
+    CHECK((Shadow[0x2E13] & 1) != 0); /* COMPUTE_PGM_RSRC2 */
+    CHECK(!memcmp((PUCHAR)Slot.CpuVa + PS4_WDDM_3D_SLOT_CS_TBL_OFF + PS4_3D_CS_TBL_SCRATCH, ScratchDesc, 16));
+    /* The widest wave that the register can name. */
+    Ring->Width = PS4_3D_SCRATCH_MAX_WAVE;
+    Ring->ByteSize = 16 * PS4_3D_SCRATCH_MAX_WAVE;
+    CHECK(Ps4WddmValidExtLayout(Cmd) && BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CHECK(Shadow[0x2E18] == (16 | 0x1FFF << 12));
+    Gfx3d.ShaderScratchEnabled = FALSE;
+    Report("dispatch with a scratch ring");
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -1739,5 +1932,6 @@ int main(void)
     TestTessellationResources();
     TestTessellationVolumes();
     TestTessellationInstances();
+    TestScratchDispatch();
     return 0;
 }
