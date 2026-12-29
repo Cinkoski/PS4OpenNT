@@ -129,3 +129,56 @@ void resources_gs(triangle GeometryInput input[3], inout PointStream<GeometryRes
         output.Sum += results.Data[i];
     stream.Append(output);
 }
+
+/* Volumes: every control point loads from another mip, and so does the patch-constant function. */
+Texture3D<float4> Volume : register(t19);
+Texture3D<float4> OtherVolume : register(t20);
+
+struct Volumes
+{
+    float4 Data[3] : DATA;
+};
+
+Constants volumes_constants()
+{
+    Constants output;
+
+    output.Edges[0] = output.Edges[1] = output.Edges[2] = output.Edges[3] = 5;
+    output.Inside[0] = output.Inside[1] = 7;
+    output.Table = OtherVolume.Load(int4(3, 1, 1, 1));
+    return output;
+}
+
+[domain("quad")]
+[partitioning("integer")]
+[outputtopology("triangle_cw")]
+[outputcontrolpoints(4)]
+[patchconstantfunc("volumes_constants")]
+Volumes volumes_hs(InputPatch<Position, 4> patch, uint id : SV_OutputControlPointID)
+{
+    Volumes output;
+
+    output.Data[0] = Volume.Load(int4(0, 0, 0, id)) + Values[0].Load(0);
+    output.Data[1] = OtherVolume.Load(int4(id, 2, 3, id - 3));
+    output.Data[2] = Volume.Load(int4(0, 0, 0, id + 1)); /* There is no mip 4. */
+    return output;
+}
+
+struct DomainVolumes
+{
+    Volumes Data;
+    float4 Position : SV_Position;
+};
+
+[domain("quad")]
+DomainVolumes volumes_ds(Constants constants, float2 location : SV_DomainLocation,
+                         const OutputPatch<Volumes, 4> patch)
+{
+    DomainVolumes output;
+
+    output.Data.Data[0] = OtherVolume.Load(int4(1, 0, 0, 2)) + Values[0].Load(0);
+    output.Data.Data[1] = Volume.Load(int4(1, 1, 1, 1));
+    output.Data.Data[2] = Volume.Load(int4(5, 3, 2, 0));
+    output.Position = patch[3].Data[1 + (uint)location.x] + constants.Table;
+    return output;
+}
