@@ -602,7 +602,6 @@ static void
 TestRejection(void)
 {
     static PS4_D3D11_SHADER Gs;
-    static PS4_D3D11_RTV SecondRtv;
 
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
     CHECK(Draw(32) != NULL);
@@ -624,11 +623,6 @@ TestRejection(void)
     g_Dev.Ds = NULL;
     CheckRejected(E_INVALIDARG);
     g_Dev.Ds = &g_Ds;
-    SecondRtv = g_Rtv;
-    g_Dev.Rtvs[1] = &SecondRtv;
-    g_Dev.NumRtvs = 2;
-    CheckRejected(E_NOTIMPL);
-    g_Dev.NumRtvs = 1;
 
     CHECK(Draw(32) != NULL);
 
@@ -970,6 +964,68 @@ TestGeometryShader(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+/* Several targets behind the domain shader or a geometry shader. */
+static void
+TestRenderTargets(void)
+{
+    static PS4_D3D11_RESOURCE Target;
+    static PS4_D3D11_RTV Rtv;
+    PS4_D3D11_ELEMENT_LAYOUT Layout = {.NumElements = 1, .Elements = {
+        {.InputSlot = 5, .DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i;
+
+    Target = g_Target;
+    Target.hAllocation = 30;
+    Target.Subresources = &Target.InlineSubresource;
+    Rtv = g_Rtv;
+    Rtv.Resource = &Target;
+    g_Dev.Rtvs[2] = &Rtv;
+    g_Dev.NumRtvs = 3;
+    g_Dev.DefaultBlendState.Targets[2].ColorWriteMask = 5;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    g_Dev.VertexBuffers[5] = &g_Buffers[0];
+    g_Dev.VertexStrides[5] = 16;
+    for (i = 0; i < 2; ++i)
+    {
+        SetGeometryShader(i ? tess_probe_fill_gs_shex : NULL);
+        Cmd = Draw(33);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 32);
+        CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) ==
+              (i ? PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS_MRT));
+        CHECK(Cmd->RtvAddress == (UINT64)g_Target.hAllocation << 16 && Ps4WddmMrt(Cmd)->Rtvs[0].Address == 0);
+        CHECK(Ps4WddmMrt(Cmd)->Rtvs[1].Address == UINT64_C(30) << 16 && Ps4WddmMrt(Cmd)->Flags == 0);
+        /* The pixel shader writes only the first. */
+        CHECK(Ps4WddmMrt(Cmd)->ExportMask == 1 && Ps4WddmMrt(Cmd)->Rtvs[1].ColorWriteMask == 0);
+        CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
+        CHECK(Ps4WddmTess(Cmd)->Hs.CodeAddress ==
+              (UINT64)FindLinked(&g_Hs, PS4_GCN_STAGE_HS)->hCodeAllocation << 16);
+        CHECK(Ps4WddmTess(Cmd)->Ds.CodeAddress ==
+              (UINT64)FindLinked(&g_Ds, i ? PS4_GCN_STAGE_ES : PS4_GCN_STAGE_DS)->hCodeAllocation << 16);
+        if (i)
+        {
+            CHECK(Ps4WddmValidPointGsDraw(Cmd));
+            CheckGeometry(Cmd);
+        }
+    }
+
+    /* Vertex buffers 4..31 leave no place for the patches behind both parts. The draws
+     * above left out buffer 5, which their vertex shader does not read. */
+    SetPipeline(pipe_line_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
+    g_Dev.InputLayout = &Layout;
+    CheckRejected(E_NOTIMPL);
+    SetGeometryShader(NULL);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0);
+    CHECK(Cmd->ExtendedVbs[1].Address == UINT64_C(2) << 16);
+    g_Dev.InputLayout = NULL;
+    g_Dev.VertexBuffers[5] = NULL;
+    g_Dev.DefaultBlendState.Targets[2].ColorWriteMask = 0;
+    g_Dev.Rtvs[2] = NULL;
+    g_Dev.NumRtvs = 1;
+}
+
 /* 20 SRVs, five constant buffers and three samplers in each of the three stages. */
 static void
 TestGeometryResources(void)
@@ -1118,6 +1174,7 @@ int main(void)
     TestResources();
     TestBindingPlan();
     TestGeometryShader();
+    TestRenderTargets();
     TestGeometryResources();
     TestStreamOutput();
 
