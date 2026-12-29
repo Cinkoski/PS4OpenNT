@@ -5519,7 +5519,10 @@ Ps4CreateElementLayout(
     ZeroMemory(Layout, sizeof(*Layout));
     Count = pCreateLayout->NumElements;
     if (Count > PS4_GCN_MAX_INPUT_ELEMENTS)
-        Count = PS4_GCN_MAX_INPUT_ELEMENTS;
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
 
     for (i = 0; i < Count; ++i)
     {
