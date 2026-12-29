@@ -117,6 +117,21 @@ BtMtkWriteReg32(
     return BtMtkCmd53(FdoExt, TRUE, Register, TRUE, FdoExt->RegMdl, sizeof(ULONG));
 }
 
+/* Gives up block mode when the host rejects it or after repeated failures, not after one bus error */
+static
+VOID
+BtMtkBlockModeFailed(
+    _In_ PBTMTK_FDO_EXT FdoExt,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_INVALID_PARAMETER || Status == STATUS_NOT_SUPPORTED ||
+        ++FdoExt->BlockModeFailures >= BTMTK_BLOCK_MODE_MAX_FAILURES)
+    {
+        DPRINT1("btmtksdio: switching to byte mode\n");
+        FdoExt->ByteModeOnly = TRUE;
+    }
+}
+
 static
 NTSTATUS
 BtMtkFifoRead(
@@ -143,6 +158,7 @@ BtMtkFifoRead(
             Status = BtMtkCmd53(FdoExt, FALSE, Register, FALSE, &FdoExt->PieceMdl.Mdl, FullBlocks);
             if (NT_SUCCESS(Status))
             {
+                FdoExt->BlockModeFailures = 0;
                 Offset = FullBlocks;
             }
             else
@@ -152,8 +168,8 @@ BtMtkFifoRead(
                 if (Status == STATUS_DEVICE_REMOVED)
                     return Status;
 
-                DPRINT1("btmtksdio: block-mode RX failed 0x%08lx, using byte mode\n", Status);
-                FdoExt->ByteModeOnly = TRUE;
+                DPRINT1("btmtksdio: block-mode RX failed 0x%08lx\n", Status);
+                BtMtkBlockModeFailed(FdoExt, Status);
 
                 /*
                  * If the RX FIFO still advertises the exact untouched packet length,
@@ -205,13 +221,16 @@ BtMtkFifoWrite(
         MmBuildMdlForNonPagedPool(&FdoExt->PieceMdl.Mdl);
         Status = BtMtkCmd53(FdoExt, TRUE, Register, FALSE, &FdoExt->PieceMdl.Mdl, Length);
         if (NT_SUCCESS(Status))
+        {
+            FdoExt->BlockModeFailures = 0;
             return STATUS_SUCCESS;
+        }
 
         if (Status == STATUS_DEVICE_REMOVED)
             return Status;
 
-        DPRINT1("btmtksdio: block-mode TX failed 0x%08lx, switching to byte mode\n", Status);
-        FdoExt->ByteModeOnly = TRUE;
+        DPRINT1("btmtksdio: block-mode TX failed 0x%08lx\n", Status);
+        BtMtkBlockModeFailed(FdoExt, Status);
         /* Only retry immediately if rejected before touching the TX FIFO */
         if (Status != STATUS_INVALID_PARAMETER && Status != STATUS_NOT_SUPPORTED)
             return Status;
@@ -294,7 +313,20 @@ BtMtkTryCompleteInternalWait(
     if (FdoExt->WaitMode == BtMtkWaitWmtEvent &&
         Payload[0] == BTMTK_HCI_EV_WMT)
     {
-        Matched = TRUE;
+        /*
+         * A late response to a command that already timed out must not complete
+         * the wait for the next one. Short events are left to the waiter to reject.
+         */
+        if (Length < sizeof(MTK_HCI_WMT_EVT) ||
+            ((const MTK_HCI_WMT_EVT *)Payload)->WmtHdr.Op == FdoExt->WaitOpcode)
+        {
+            Matched = TRUE;
+        }
+        else
+        {
+            DPRINT1("btmtksdio: ignoring stale WMT op 0x%02x while waiting for 0x%02x\n",
+                    ((const MTK_HCI_WMT_EVT *)Payload)->WmtHdr.Op, FdoExt->WaitOpcode);
+        }
     }
     else if (FdoExt->WaitMode == BtMtkWaitCmdComplete &&
              Payload[0] == BTMTK_HCI_EV_CMD_COMPLETE &&
@@ -463,27 +495,52 @@ BtMtkFlushTxQueue(
     KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
 }
 
+/* Returns TRUE if there was any RX or TX activity */
 static
-VOID
+BOOLEAN
 BtMtkServiceChip(
     _In_ PBTMTK_FDO_EXT FdoExt)
 {
     BOOLEAN NeedAck;
+    BOOLEAN StatusRead = FALSE;
+    BOOLEAN Activity = FALSE;
+    BOOLEAN TxSent;
+    BOOLEAN TxFailed;
     ULONG IntStatus = 0;
     ULONG Iterations = 0;
+    ULONG BusyPolls = 0;
     NTSTATUS Status;
 
     NeedAck = (InterlockedExchange(&FdoExt->IrqPending, 0) != 0);
 
     if (!FdoExt->SurpriseRemoved)
     {
-        BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_CLR);
-
-        do
+        /*
+         * A timed poll usually finds nothing to do. Look at CHISR alone first so
+         * it costs one bus transfer instead of also toggling the interrupt enable.
+         */
+        if (!NeedAck && (!FdoExt->HwTxReady || FdoExt->TxQueueCount == 0))
         {
             Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
-            if (!NT_SUCCESS(Status))
-                break;
+            if (!NT_SUCCESS(Status) || IntStatus == 0)
+                return FALSE;
+            StatusRead = TRUE;
+        }
+
+        BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_CLR);
+
+        for (;;)
+        {
+            TxSent = FALSE;
+            TxFailed = FALSE;
+
+            if (!StatusRead)
+            {
+                Status = BtMtkReadReg32(FdoExt, MTK_REG_CHISR, &IntStatus);
+                if (!NT_SUCCESS(Status))
+                    break;
+            }
+            StatusRead = FALSE;
 
             /* Acknowledge CHISR (W1C) immediately before RX/TX to avoid losing new interrupts */
             if (IntStatus != 0)
@@ -508,15 +565,18 @@ BtMtkServiceChip(
                     if (NT_SUCCESS(Status))
                     {
                         ExFreePoolWithTag(Packet, BTMTK_TAG);
+                        TxSent = TRUE;
                     }
                     else if (!FdoExt->SurpriseRemoved &&
                              Status != STATUS_DEVICE_REMOVED &&
                              Packet->TxAttempts < BTMTK_MAX_TX_ATTEMPTS)
                     {
+                        TxFailed = TRUE;
                         BtMtkRequeueTxHead(FdoExt, Packet);
                     }
                     else
                     {
+                        TxFailed = TRUE;
                         DPRINT1("btmtksdio: TX type 0x%02x dropped after %u attempts (0x%08lx)\n",
                                 Packet->Type, Packet->TxAttempts, Status);
                         ExFreePoolWithTag(Packet, BTMTK_TAG);
@@ -536,7 +596,32 @@ BtMtkServiceChip(
                     BtMtkRxPacket(FdoExt, RxSize);
                 }
             }
-        } while (IntStatus != 0 && !FdoExt->StopWorker && !FdoExt->SurpriseRemoved && ++Iterations < 64);
+
+            if (FdoExt->StopWorker || FdoExt->SurpriseRemoved)
+                break;
+
+            /* Check CHISR again after a TX: TX_EMPTY or the response may already be up */
+            if (IntStatus != 0 || TxSent)
+            {
+                Activity = TRUE;
+                BusyPolls = 0;
+                if (++Iterations >= 64)
+                    break;
+                continue;
+            }
+
+            /*
+             * Busy poll only for the TX completion or init response that follows
+             * a transfer from this call, so a silent chip cannot burn CPU time.
+             */
+            if (!Activity || TxFailed ||
+                (FdoExt->HwTxReady && FdoExt->WaitMode == BtMtkWaitNone) ||
+                BusyPolls++ >= BTMTK_BUSY_POLLS)
+            {
+                break;
+            }
+            KeStallExecutionProcessor(BTMTK_BUSY_POLL_US);
+        }
 
         if (!FdoExt->SurpriseRemoved && !FdoExt->StopWorker)
             BtMtkWriteReg32(FdoExt, MTK_REG_CHLPCR, MTK_C_INT_EN_SET);
@@ -544,6 +629,7 @@ BtMtkServiceChip(
 
     if (NeedAck && FdoExt->InterruptRegistered && FdoExt->SdBus.AcknowledgeInterrupt)
         FdoExt->SdBus.AcknowledgeInterrupt(FdoExt->SdBus.Context);
+    return Activity;
 }
 
 static
@@ -553,27 +639,42 @@ BtMtkWorkerThread(
     _In_ PVOID StartContext)
 {
     PBTMTK_FDO_EXT FdoExt = (PBTMTK_FDO_EXT)StartContext;
+    ULONG RecentPasses = 0;
 
     while (!FdoExt->StopWorker)
     {
         LARGE_INTEGER Timeout;
-        BOOLEAN ActiveWait;
+        ULONG WaitMs;
 
-        BtMtkServiceChip(FdoExt);
+        if (BtMtkServiceChip(FdoExt))
+            RecentPasses = BTMTK_RECENT_PASSES;
+        else if (RecentPasses > 0)
+            RecentPasses--;
 
         if (FdoExt->StopWorker)
             break;
 
         /*
-         * Poll rapidly (1 ms) while an init command or TX packet is in flight
-         * so firmware upload completes quickly even on polled SDHCI controllers
-         * (e.g. PS4 Baikal SDHCI), and relax to 20 ms fallback when idle.
+         * Poll fast while an init command or TX packet is in flight, so firmware
+         * upload completes quickly even on polled SDHCI controllers (e.g. PS4
+         * Baikal SDHCI), moderately after recent traffic, and slowly when idle.
          */
-        ActiveWait = (FdoExt->WaitMode != BtMtkWaitNone) ||
-                     (!FdoExt->HwTxReady) ||
-                     (FdoExt->TxQueueCount > 0);
-        Timeout.QuadPart = ActiveWait ? -10000LL : -200000LL;
+        if (FdoExt->WaitMode != BtMtkWaitNone ||
+            !FdoExt->HwTxReady ||
+            FdoExt->TxQueueCount > 0)
+        {
+            WaitMs = BTMTK_WAIT_ACTIVE_MS;
+        }
+        else if (RecentPasses > 0)
+        {
+            WaitMs = BTMTK_WAIT_RECENT_MS;
+        }
+        else
+        {
+            WaitMs = BTMTK_WAIT_IDLE_MS;
+        }
 
+        Timeout.QuadPart = -10000LL * (LONGLONG)WaitMs;
         KeWaitForSingleObject(&FdoExt->WorkerEvent, Executive, KernelMode, FALSE, &Timeout);
     }
 
@@ -598,7 +699,11 @@ BtMtkEnqueueTxPacket(
     PBTMTK_PACKET Packet;
     KIRQL OldIrql;
 
-    if (FdoExt->Removing || FdoExt->SurpriseRemoved || FdoExt->StopWorker)
+    if (FdoExt->SurpriseRemoved || FdoExt->StopWorker)
+        return STATUS_DEVICE_REMOVED;
+
+    /* BtMtkHwStop still has to send the power-down command during removal */
+    if (!BypassReadyCheck && FdoExt->Removing)
         return STATUS_DEVICE_REMOVED;
 
     if (!BypassReadyCheck && !FdoExt->RadioReady)
@@ -619,6 +724,13 @@ BtMtkEnqueueTxPacket(
     RtlCopyMemory(Packet->Data, Data, Length);
 
     KeAcquireSpinLock(&FdoExt->TxLock, &OldIrql);
+    if (FdoExt->StopWorker)
+    {
+        /* BtMtkHwStop may already have flushed the queue */
+        KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
+        ExFreePoolWithTag(Packet, BTMTK_TAG);
+        return STATUS_DEVICE_REMOVED;
+    }
     if (FdoExt->TxQueueCount >= BTMTK_MAX_QUEUED_TX)
     {
         KeReleaseSpinLock(&FdoExt->TxLock, OldIrql);
@@ -679,7 +791,7 @@ BtMtkSendWmtSync(
 
     KeAcquireSpinLock(&FdoExt->WaitLock, &OldIrql);
     FdoExt->WaitMode = BtMtkWaitWmtEvent;
-    FdoExt->WaitOpcode = BTMTK_HCI_OP_WMT;
+    FdoExt->WaitOpcode = Op;
     FdoExt->WaitCompleted = FALSE;
     FdoExt->WaitResponseLen = 0;
     KeClearEvent(&FdoExt->WaitEvent);
@@ -721,13 +833,8 @@ BtMtkSendWmtSync(
         return STATUS_DATA_ERROR;
     }
 
+    /* BtMtkTryCompleteInternalWait has already matched the WMT op */
     WmtEvt = (PMTK_HCI_WMT_EVT)RespBuf;
-    if (WmtEvt->WmtHdr.Op != Op)
-    {
-        DPRINT1("btmtksdio: WMT op mismatch (got 0x%02x flag 0x%02x, expected 0x%02x)\n",
-                WmtEvt->WmtHdr.Op, WmtEvt->WmtHdr.Flag, Op);
-        return STATUS_IO_DEVICE_ERROR;
-    }
 
     if (RawFlagOut)
         *RawFlagOut = WmtEvt->WmtHdr.Flag;
@@ -1137,6 +1244,7 @@ BtMtkSetupRadio(
                 Status, HciStatus);
     }
 
+    BtMtkOpenRxChannels(FdoExt);
     FdoExt->RadioReady = TRUE;
     BtmtkLog("BT powered on, PDO MS_BTHX_BTHMINI ready");
     return STATUS_SUCCESS;
@@ -1263,6 +1371,8 @@ BtMtkHwStart(
     FdoExt->HwTxReady = FALSE;
     FdoExt->IrqPending = 0;
     FdoExt->IoErrors = 0;
+    FdoExt->ByteModeOnly = FALSE;
+    FdoExt->BlockModeFailures = 0;
 
     Status = BtMtkAllocateBuffers(FdoExt);
     if (!NT_SUCCESS(Status))
@@ -1392,18 +1502,24 @@ BtMtkHwStart(
                                        KernelMode,
                                        (PVOID *)&FdoExt->WorkerThread,
                                        NULL);
-    ZwClose(ThreadHandle);
     if (!NT_SUCCESS(Status))
     {
+        /* BtMtkHwStop frees the I/O buffers, so the worker must be gone first */
+        FdoExt->WorkerThread = NULL;
         FdoExt->StopWorker = TRUE;
         KeSetEvent(&FdoExt->WorkerEvent, IO_NO_INCREMENT, FALSE);
+        ZwWaitForSingleObject(ThreadHandle, FALSE, NULL);
+        ZwClose(ThreadHandle);
         goto Fail;
     }
+    ZwClose(ThreadHandle);
 
     FdoExt->HwStarted = TRUE;
 
     /* Run WMT firmware check/download, BT power-on, and 0xFC7A setup */
+    ExSetTimerResolution(BTMTK_SETUP_TIMER_RESOLUTION, TRUE);
     Status = BtMtkSetupRadio(FdoExt);
+    ExSetTimerResolution(0, FALSE);
     if (!NT_SUCCESS(Status))
         goto Fail;
 

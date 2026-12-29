@@ -16,11 +16,21 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Exported by ntoskrnl, but the WDM/NTDDK headers do not declare it */
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwWaitForSingleObject(
+    _In_ HANDLE Handle,
+    _In_ BOOLEAN Alertable,
+    _In_opt_ PLARGE_INTEGER Timeout);
+
 #define BTMTK_TAG                       'kMtB'
 
 /* SDIO Function 2 constants */
 #define BTMTK_DEFAULT_FUNCTION          2
 #define BTMTK_SDIO_BLOCK_SIZE           256
+#define BTMTK_BLOCK_MODE_MAX_FAILURES 3
 #define BTMTK_SDIO_MAX_ADDRESS          0x1FFFF
 #define BTMTK_TX_BUFFER_SIZE            4096
 #define BTMTK_RX_BUFFER_SIZE            4096
@@ -100,6 +110,19 @@
 #define BTMTK_MAX_TX_ATTEMPTS           3
 #define BTMTK_MAX_QUEUED_TX             128
 #define BTMTK_MAX_QUEUED_RX             64
+
+/*
+ * Worker pacing (software policy). A wait shorter than the clock tick, up to
+ * 15.6 ms, lasts until the next tick, so an answer that is due shortly is
+ * polled for without sleeping, for up to about 1 ms.
+ */
+#define BTMTK_BUSY_POLLS                32
+#define BTMTK_BUSY_POLL_US              25
+#define BTMTK_WAIT_ACTIVE_MS            1
+#define BTMTK_WAIT_RECENT_MS            5
+#define BTMTK_WAIT_IDLE_MS              20
+#define BTMTK_RECENT_PASSES             16
+#define BTMTK_SETUP_TIMER_RESOLUTION    10000 /* 1 ms in 100 ns units */
 
 /* Child PDO identity strings */
 #define BTMTK_PDO_DEVICE_ID             L"BTMTKSDIO\\MT7668_BT"
@@ -199,6 +222,8 @@ typedef struct _BTMTK_RX_CHANNEL
     LIST_ENTRY PacketList;
     ULONG PacketCount;
     BOOLEAN Pumping;
+    BOOLEAN Open; /* Accepts reads and packets; guarded by Lock */
+    struct _BTMTK_FDO_EXT *FdoExt;
 } BTMTK_RX_CHANNEL, *PBTMTK_RX_CHANNEL;
 
 typedef struct _BTMTK_COMMON_EXT
@@ -226,6 +251,7 @@ typedef struct _BTMTK_FDO_EXT
     BOOLEAN InterruptRegistered;
     BOOLEAN DriverOwnAcquired;
     BOOLEAN ByteModeOnly;
+    UCHAR BlockModeFailures;
     UCHAR FunctionNumber;
     ULONG IoErrors;
 
@@ -255,7 +281,7 @@ typedef struct _BTMTK_FDO_EXT
     KSPIN_LOCK WaitLock;
     KEVENT WaitEvent;
     BTMTK_WAIT_MODE WaitMode;
-    USHORT WaitOpcode;
+    USHORT WaitOpcode; /* HCI opcode, or WMT op for BtMtkWaitWmtEvent */
     BOOLEAN WaitCompleted;
     ULONG WaitResponseLen;
     UCHAR WaitResponse[260];
@@ -285,9 +311,8 @@ BtMtkDeliverRxPacket(
     _In_ ULONG Length);
 
 VOID
-BtMtkCancelAllReads(
-    _In_ PBTMTK_FDO_EXT FdoExt,
-    _In_ NTSTATUS CancelStatus);
+BtMtkOpenRxChannels(
+    _In_ PBTMTK_FDO_EXT FdoExt);
 
 /* btmtksdio_hw.c */
 NTSTATUS
