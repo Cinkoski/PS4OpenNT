@@ -4,8 +4,8 @@
  * PURPOSE:     Shaders of the tessellation boot probe of ps4gpu
  *
  * test_tess_probe_shex.h holds the output of FXC 47 for these entry points and
- * ps4_gfx7_tess_probe_shaders.h the translated programs. ps4_gfx7_tess_probe.h has
- * the CPU model. The shaders read no buffers: a failure can only come from the
+ * ps4_gfx7_tess_probe_shaders.h and ps4_gfx7_tess_gs_probe_shaders.h the translated
+ * programs. ps4_gfx7_tess_probe.h has the CPU model. The shaders read no buffers: a failure can only come from the
  * tessellation state, the rings or the programs.
  */
 
@@ -298,4 +298,27 @@ Output wide_ds(WideConstants constants, float2 location : SV_DomainLocation,
     result.Position = position(cell(primitive, 3, 16) + local + 0.5);
     result.Color = float4(points[index % 32].Data[index / 32 % WIDE_REGISTERS], constants.Value, primitive, 1.0);
     return result;
+}
+
+/* Geometry shaders behind quad_ds with FILL and behind shared_ds. The primitive ID of a
+ * triangle is that of its patch. */
+
+[maxvertexcount(3)]
+void fill_gs(triangle Output input[3], inout TriangleStream<Output> stream)
+{
+    [unroll]
+    for (uint i = 0; i < 3; ++i)
+        stream.Append(input[i]);
+}
+
+[maxvertexcount(3)]
+void shared_gs(triangle Output input[3], uint primitive : SV_PrimitiveID, inout TriangleStream<Output> stream)
+{
+    [unroll]
+    for (uint i = 0; i < 3; ++i)
+    {
+        Output result = input[i];
+        result.Color.y = primitive;
+        stream.Append(result);
+    }
 }

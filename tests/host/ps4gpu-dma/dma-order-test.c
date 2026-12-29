@@ -68,6 +68,7 @@
 #define RtlZeroMemory(p, n) memset(p, 0, n)
 #define RtlFillMemory(p, n, v) memset(p, v, n)
 #define RtlCopyMemory(d, s, n) memcpy(d, s, n)
+#define RtlMoveMemory(d, s, n) memmove(d, s, n)
 #define RtlCompareMemory(a, b, n) (memcmp(a, b, n) ? 0 : (n))
 #define KeMemoryBarrier() ((void)0)
 #define MAXULONG UINT32_MAX
@@ -189,7 +190,7 @@ typedef struct
     PPS4_GMC7_STATE Gmc;
     struct { PUCHAR CpuVa; ULONGLONG GpuMcAddr; } IbBo;
     struct { ULONGLONG GpuMcAddr; } ShaderBo;
-    PS4_GPU_ALLOC PointGsProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo;
+    PS4_GPU_ALLOC PointGsProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo, TessGsProbeBo;
     BOOLEAN AdvancedProbePending;
     BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessProbePassed, TessGsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
@@ -5091,6 +5092,7 @@ static void Ps4Gmc7VramFree(PPS4_GMC7_STATE gmc, PS4_GPU_ALLOC *allocation)
 #include "ps4_gfx7_geometry_gs_probe.h"
 #include "ps4_gfx7_gs_so_probe.h"
 #include "ps4_gfx7_tess_probe.h"
+#include "ps4_gfx7_tess_gs_probe.h"
 
 /* Tessellation raster fixtures */
 

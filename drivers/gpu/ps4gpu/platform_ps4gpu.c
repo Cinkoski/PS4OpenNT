@@ -1750,6 +1750,46 @@ Ps4GpuProbeEnabled(
     return Ps4GpuProbeValue(PhysicalDeviceObject, ValueName, 1) != 0;
 }
 
+static NTSTATUS
+Ps4GpuWriteDriverDword(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName,
+    _In_ ULONG Value)
+{
+    UNICODE_STRING Name;
+    HANDLE DriverKey;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, ValueName);
+    Status = IoOpenDeviceRegistryKey(PhysicalDeviceObject, PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &DriverKey);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = ZwSetValueKey(DriverKey, &Name, 0, REG_DWORD, &Value, sizeof(Value));
+    if (NT_SUCCESS(Status))
+        Status = ZwFlushKey(DriverKey);
+    ZwClose(DriverKey);
+    return Status;
+}
+
+/* For a probe that could hang the GPU or the console: the opt-in is off on the disk while
+ * the probe runs. The caller sets it again when the probe has returned with the GPU idle,
+ * so after a hang the next start skips the probe. */
+static BOOLEAN
+Ps4GpuDisarmProbe(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    NTSTATUS Status;
+
+    if (!Ps4GpuProbeEnabled(PhysicalDeviceObject, ValueName))
+        return FALSE;
+    Status = Ps4GpuWriteDriverDword(PhysicalDeviceObject, ValueName, 0UL);
+    if (!NT_SUCCESS(Status))
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: %ls skipped: cannot disarm it for the run (0x%08lx)\n",
+                  ValueName, (ULONG)Status);
+    return NT_SUCCESS(Status);
+}
+
 /* A path whose probe passed on a PS4 Slim is on unless its value is 0. The
  * probe still runs at every start and keeps the path closed if it fails. */
 static BOOLEAN
@@ -3019,6 +3059,14 @@ SoftGpuPlatformQueryStart(
                 {
                     HwStatus = Ps4Gfx3dProbeTessellation(&Context->Hw.Gfx3d);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation probe status=0x%08lx\n", (ULONG)HwStatus);
+                    if (HwStatus == STATUS_SUCCESS && Context->Hw.Gfx3d.GeometryGsProbePassed &&
+                        Ps4GpuDisarmProbe(Device->PhysicalDeviceObject, L"GfxTessGsProbe"))
+                    {
+                        HwStatus = Ps4Gfx3dProbeTessGeometry(&Context->Hw.Gfx3d);
+                        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: tessellation GS probe status=0x%08lx\n", (ULONG)HwStatus);
+                        if (!Context->Hw.Gfx3d.AdvancedProbePending)
+                            (VOID)Ps4GpuWriteDriverDword(Device->PhysicalDeviceObject, L"GfxTessGsProbe", 1UL);
+                    }
                 }
                 if (Context->Hw.Gfx3d.AdvancedProbePending)
                 {
