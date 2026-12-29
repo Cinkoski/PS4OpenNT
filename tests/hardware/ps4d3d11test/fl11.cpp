@@ -1374,5 +1374,7 @@ const Case FeatureLevelCases[] =
     {"fl11_msaa_8x_depth", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaDepth<8>, "same, 8 samples"},
     {"fl11_statistics", FL11 | GATE_STATISTICS | GATE_COMPUTE, Statistics, "pipeline statistics of draws and dispatches"},
     {"fl11_predicate", FL11 | GATE_PREDICATE, Predicates, "occlusion predicates decide about draws"},
+    {"fl11_predicate_compute", FL11 | GATE_COMPUTE, PredicatedCompute, "same about dispatches, UAV clears and CopyStructureCount"},
+    {"fl11_predicate_compute_gpu", FL11 | GATE_COMPUTE | GATE_PREDICATE | OPT_IN, PredicatedCompute, "same, the GPU decides about all of them"},
 };
 const UINT FeatureLevelCaseCount = ARRAYSIZE(FeatureLevelCases);
