@@ -88,7 +88,8 @@ typedef struct _PS4_D3D11_QUERY
     PS4_D3D11_EVENT_BATCH *EventBatch;
     HRESULT EventError;
     UINT64 StartVertices, EndVertices, StartPrimitives, EndPrimitives;
-    UINT64 FirstSample, EndSample, SamplesPassed, GpuTimestamp;
+    UINT64 FirstSample, EndSample, FirstMissed, SamplesPassed, GpuTimestamp;
+    BOOL Missed;
     UINT64 StartCsInvocations, EndCsInvocations;
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
     UINT64 SoWritten, SoNeeded;
@@ -112,7 +113,7 @@ typedef struct
 {
     PS4_D3D11_QUERY_PAGE *Head, *Tail, *Spare;
     PS4_D3D11_QUERY *Queries;
-    UINT64 Samples;
+    UINT64 Samples, Missed;
     UINT ActiveQueries;
 } PS4_D3D11_QUERY_STREAM;
 typedef struct
@@ -283,6 +284,8 @@ static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT command, UINT field,
 @Ps4ReadQuerySamples@
 @Ps4QueuePredicateResult@
 @Ps4GetDrawPredicate@
+@Ps4SampleQuery@
+@Ps4VisibleSamples@
 @Ps4PatchDrawPredicate@
 @Ps4PredicateAllows@
 @Ps4SetPredication@
@@ -654,6 +657,38 @@ static void CheckCpuPredicate(void)
         /* A query that goes away takes its answer along. */
         Destroy(0);
         CHECK(!Device.PredicateSkipQuery && Ps4PredicateAllows(&Device, TRUE));
+    }
+
+    /* A draw without a sample could have been visible: neither path hides anything for it. */
+    for (visible = 0; visible < 2; ++visible)
+    {
+        UINT64 samples = 0;
+
+        Reset();
+        Device.HasGpuPredication = TRUE;
+        CHECK(!Ps4SampleQuery(&Device.Occlusion, FALSE) && !Device.Occlusion.Missed);
+        Queries[0].Type = visible ? D3D10DDI_QUERY_OCCLUSION : D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+        Begin(0);
+        CHECK(Ps4SampleQuery(&Device.Occlusion, TRUE) && !Device.Occlusion.Missed);
+        OcclusionDraw(0);
+        CHECK(!Ps4SampleQuery(&Device.Occlusion, FALSE));
+        End(0);
+        CHECK(Queries[0].Missed && !Queries[0].PredicateReady);
+        if (!visible)
+        {
+            Ps4SetPredication(device, predicate, FALSE);
+            CHECK(Ps4PredicateAllows(&Device, TRUE) && Submits == 1);
+            Ps4SetPredication(device, (D3D10DDI_HQUERY){0}, FALSE);
+        }
+        CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+        Completed = Submits;
+        Ps4QueryGetData(device, predicate, &samples, sizeof(samples), 0);
+        CHECK((visible ? samples : *(BOOL *)&samples) == 1);
+        /* The next interval is exact again. */
+        Begin(0);
+        OcclusionDraw(0);
+        End(0);
+        CHECK(!Queries[0].Missed && Queries[0].PredicateReady == !visible);
     }
 
     /* A query without a result does not hold commands back. */

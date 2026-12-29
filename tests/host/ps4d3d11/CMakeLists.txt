@@ -25,7 +25,7 @@ endmacro()
 foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
-              Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SoStatsCovered
+              Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SampleQuery Ps4VisibleSamples
               Ps4QueryTypeSupported Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
@@ -231,7 +231,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4PlanGsBindings Ps4PlanTessBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitMappedBindings
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
               Ps4VsFitsSoRecord Ps4ResolveSoVsVariant
-              Ps4SoActiveSlots Ps4SoStatsCovered Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
+              Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4ViewportScissor Ps4LayerRows Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
