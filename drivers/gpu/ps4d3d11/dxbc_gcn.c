@@ -390,6 +390,7 @@
 #define CIK_IMG_BASE_LEVEL_MASK         (0xFu << CIK_IMG_BASE_LEVEL_SHIFT)
 #define CIK_IMG_DST_SEL_W_SHIFT         9u
 #define CIK_IMG_DST_SEL_ONE             1u
+#define CIK_RAW_BUFFER_WORD3            0x00024FACu /* XYZW, 32 uint; as Ps4Gfx3dBuildBufDesc */
 #define CIK_IMG_NUM_FORMAT_SHIFT        26u
 #define CIK_IMG_NUM_FORMAT_UINT         4u
 #define CIK_IMG_NUM_FORMAT_INT_MASK     0xEu /* UINT and SINT differ only in bit 0. */
@@ -753,7 +754,8 @@
 #define MAX_HS_PHASE_INSTANCES          128u
 #define MAX_TESS_FACTORS                6u
 #define MUBUF_MAX_OFFSET                0xfffu
-#define MAX_ICB_VEC4S                   256u
+#define MAX_ICB_VEC4S                   4096u
+#define MAX_SELECTED_ICB_VEC4S          256u /* A relative index into more reads them from memory. */
 
 #define RES_KIND_TYPED                  0u
 #define RES_KIND_RAW                    1u
@@ -772,8 +774,11 @@ typedef struct _DXBC_INDEX
     uint32_t RelRegIdx;
     uint32_t RelComp;
     int      RelHasSubIdx;
-    int      RelNested; /* The index register is itself indexed; not translated for HS. */
+    int      RelNested; /* The index register has a form that is not translated. */
     uint32_t RelSubIdx;
+    int      RelSubHasRel; /* The index register is x#[r# + RelSubIdx]. */
+    uint32_t RelSubRegIdx;
+    uint32_t RelSubComp;
 } DXBC_INDEX;
 
 typedef struct _DXBC_OPERAND
@@ -1085,6 +1090,7 @@ typedef struct _GCN_CTX
     /* Immediate constant buffer (dcl_immediateConstantBuffer) */
     uint32_t *IcbData;
     uint32_t  IcbVec4Count;
+    uint32_t  IcbCodePos; /* Of its copy in the code, 0 without one. */
 
     /* Scratch VGPR pool (24 VGPRs) */
     uint32_t ScratchRes[4];   /* 4 VGPRs: per-component output staging */
@@ -2598,11 +2604,18 @@ decode_operand(const uint32_t *stream, uint32_t end, uint32_t *ppos,
             op->Idx[i].RelRegType = rel.RegType;
             op->Idx[i].RelRegIdx  = (rel.Order >= 1u) ? rel.Idx[0].Imm : 0u;
             op->Idx[i].RelComp    = rel.Swizzle[0];
-            op->Idx[i].RelNested  = rel.Idx[0].HasRel || rel.Idx[1].HasRel || rel.Neg || rel.Abs;
+            op->Idx[i].RelNested  = rel.Idx[0].HasRel || rel.Neg || rel.Abs;
             if (rel.Order >= 2u)
             {
                 op->Idx[i].RelHasSubIdx = 1;
                 op->Idx[i].RelSubIdx = rel.Idx[1].Imm;
+                op->Idx[i].RelSubHasRel = rel.Idx[1].HasRel;
+                op->Idx[i].RelSubRegIdx = rel.Idx[1].RelRegIdx;
+                op->Idx[i].RelSubComp = rel.Idx[1].RelComp & 3u;
+                if (rel.Idx[1].HasRel &&
+                    (rel.RegType != SM4_RT_INDEXABLE_TEMP || rel.Idx[1].RelRegType != SM4_RT_TEMP ||
+                     rel.Idx[1].RelNested))
+                    op->Idx[i].RelNested = 1;
             }
         }
     }
@@ -2788,6 +2801,8 @@ note_operand_usage(GCN_CTX *c, const DXBC_OPERAND *op, int is_src)
     {
         if (op->Idx[i].HasRel && op->Idx[i].RelRegType == SM4_RT_TEMP)
             note_temp_use(c, op->Idx[i].RelRegIdx, 1u << (op->Idx[i].RelComp & 3u));
+        if (op->Idx[i].HasRel && op->Idx[i].RelSubHasRel)
+            note_temp_use(c, op->Idx[i].RelSubRegIdx, 1u << op->Idx[i].RelSubComp);
     }
 }
 
@@ -5920,10 +5935,55 @@ emit_gs_input_read(GCN_CTX *c, uint32_t dst, uint32_t base, uint32_t reg, uint32
     emit_waitcnt(c, WAITCNT_VM0);
 }
 
+/* Reads component comp of the element of x# that vidx selects, or of the first
+ * element for an index out of range. vk is clobbered. */
+static void
+emit_idx_temp_select(GCN_CTX *c, const IDX_TEMP_DECL *xt, uint32_t vidx, uint32_t vk, uint32_t comp, uint32_t dst_v)
+{
+    uint32_t k;
+
+    emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(xt->VgprBase + comp));
+    for (k = 1u; k < xt->Count; ++k)
+    {
+        if (k <= 64u)
+        {
+            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
+                      0x80u + k, GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
+        }
+        else
+        {
+            emit_v_mov_imm(c, vk, k);
+            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
+                      GCN_VSRC(vk), GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
+        }
+        emit_vop3(c, VOP3_CNDMASK_B32, dst_v, GCN_VSRC(dst_v),
+                  GCN_VSRC(xt->VgprBase + k * xt->Comps + comp),
+                  GCN_SRC_VCC_LO, 0u, 0u, 0u);
+    }
+}
+
 static uint32_t
 resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
 {
     uint32_t base_v = c->TempVgprBase;
+
+    if (idx->RelSubHasRel && !idx->RelNested)
+    {
+        /* These two hold nothing while operands are loaded. */
+        const uint32_t vidx = c->ScratchAux[2], vk = c->ScratchAux[3];
+        const IDX_TEMP_DECL *xt = idx->RelRegIdx < c->IdxTempCount ? &c->IdxTemps[idx->RelRegIdx] : NULL;
+
+        if (!xt || !xt->Declared || (idx->RelComp & 3u) >= xt->Comps || idx->RelSubRegIdx >= c->NumTemps)
+        {
+            ctx_fail(c, "Relative index register x%u is not declared", idx->RelRegIdx);
+            return dst_v;
+        }
+        emit_vop2_imm(c, VOP2_ADD_I32, vidx, idx->RelSubIdx, temp_vgpr(c, idx->RelSubRegIdx, idx->RelSubComp));
+        emit_idx_temp_select(c, xt, vidx, vk, idx->RelComp & 3u, dst_v);
+        if (idx->Imm)
+            emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, dst_v);
+        return dst_v;
+    }
     if (c->TessLayout && (idx->RelNested || idx->RelRegType == SM4_RT_INPUT ||
                           (idx->RelRegType == SM4_RT_TEMP && idx->RelRegIdx >= c->NumTemps) ||
                           (idx->RelRegType != SM4_RT_TEMP && idx->RelRegType != SM4_RT_INDEXABLE_TEMP)))
@@ -5999,8 +6059,40 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
             emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, base_v);
         return dst_v;
     }
-    emit_v_mov_imm(c, dst_v, idx->Imm);
+    ctx_fail(c, "Unsupported relative index register type 0x%x", idx->RelRegType);
     return dst_v;
+}
+
+/*
+ * Loads component comp of element vidx of a large immediate constant buffer. A
+ * select per element would make the shader huge, so the first use puts a copy
+ * into the code, and a buffer descriptor made from the program counter covers
+ * it. The copy ends with a zero element for all indices out of range.
+ */
+static void
+emit_icb_memory_load(GCN_CTX *c, uint32_t vidx, uint32_t comp, uint32_t dst_v)
+{
+    const uint32_t dwords = (c->IcbVec4Count + 1u) * 4u;
+    uint32_t i, delta;
+
+    if (!c->IcbCodePos)
+    {
+        emit_sopp(c, SOPP_BRANCH, (int16_t)dwords);
+        c->IcbCodePos = c->CodeLen;
+        for (i = 0u; i < dwords; ++i)
+            emit_dw(c, i < c->IcbVec4Count * 4u ? c->IcbData[i] : 0u);
+    }
+    emit_sop1(c, SOP1_GETPC_B64, SGPR_SCRATCH0, 0u); /* The address of the next instruction. */
+    delta = (c->IcbCodePos - c->CodeLen) * 4u;
+    emit_sop2(c, SOP2_ADD_U32, SGPR_SCRATCH0, SGPR_SCRATCH0, GCN_SRC_LITERAL);
+    emit_dw(c, delta);
+    emit_sop2(c, SOP2_ADDC_U32, SGPR_SCRATCH0 + 1u, SGPR_SCRATCH0 + 1u, GCN_SRC_NEG1_INT);
+    emit_sop1_lit(c, SOP1_MOV_B32, SGPR_SCRATCH0 + 2u, dwords * 4u);
+    emit_sop1_lit(c, SOP1_MOV_B32, SGPR_SCRATCH0 + 3u, CIK_RAW_BUFFER_WORD3);
+    emit_vop2_imm(c, VOP2_MIN_U32, vidx, c->IcbVec4Count, vidx);
+    emit_vop2_imm(c, VOP2_LSHLREV_B32, vidx, 4u, vidx);
+    emit_mubuf(c, MUBUF_LOAD_DWORD, dst_v, vidx, SGPR_SCRATCH0, GCN_SRC_ZERO, 1u, comp * 4u);
+    emit_waitcnt(c, WAITCNT_VM0);
 }
 
 static void
@@ -6396,6 +6488,11 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
                 uint32_t vval = c->ScratchAux[1];
                 uint32_t k;
                 resolve_rel_index_vgpr(c, idx, vidx);
+                if (c->IcbVec4Count > MAX_SELECTED_ICB_VEC4S)
+                {
+                    emit_icb_memory_load(c, vidx, comp, dst_v);
+                    break;
+                }
                 emit_v_mov_imm(c, dst_v, c->IcbData[comp]);
                 for (k = 1u; k < c->IcbVec4Count; ++k)
                 {
@@ -6440,26 +6537,8 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
                 {
                     uint32_t vidx = c->ScratchAux[0];
                     uint32_t vk = c->ScratchAux[1];
-                    uint32_t k;
                     resolve_rel_index_vgpr(c, eidx, vidx);
-                    emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(xt->VgprBase + c_idx));
-                    for (k = 1u; k < xt->Count; ++k)
-                    {
-                        if (k <= 64u)
-                        {
-                            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
-                                      0x80u + k, GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
-                        }
-                        else
-                        {
-                            emit_v_mov_imm(c, vk, k);
-                            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO,
-                                      GCN_VSRC(vk), GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
-                        }
-                        emit_vop3(c, VOP3_CNDMASK_B32, dst_v, GCN_VSRC(dst_v),
-                                  GCN_VSRC(xt->VgprBase + k * xt->Comps + c_idx),
-                                  GCN_SRC_VCC_LO, 0u, 0u, 0u);
-                    }
+                    emit_idx_temp_select(c, xt, vidx, vk, c_idx, dst_v);
                 }
             }
             break;
