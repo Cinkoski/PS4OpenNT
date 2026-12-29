@@ -132,6 +132,21 @@ target_compile_features(ps4d3d11_tessellation_test PRIVATE c_std_99)
 target_link_libraries(ps4d3d11_tessellation_test PRIVATE m)
 add_test(NAME ps4d3d11.tessellation COMMAND ps4d3d11_tessellation_test)
 
+# The later register layouts only serve shaders that do not fit, so force them on the others too.
+foreach(layout FIXED COMPACT)
+    string(TOLOWER "${layout}" name)
+    add_executable(ps4d3d11_register_limits_${name}_test
+        register-limits-test.c gcn2-semantic-vm.c "${gcn_dir}/dxbc_gcn.c")
+    target_compile_definitions(ps4d3d11_register_limits_${name}_test PRIVATE
+        GCN_FIRST_LAYOUT=GCN_LAYOUT_${layout})
+    target_include_directories(ps4d3d11_register_limits_${name}_test PRIVATE
+        "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+    target_compile_features(ps4d3d11_register_limits_${name}_test PRIVATE c_std_99)
+    target_link_libraries(ps4d3d11_register_limits_${name}_test PRIVATE m)
+    add_test(NAME ps4d3d11.register_limits_${name} COMMAND ps4d3d11_register_limits_${name}_test)
+endforeach()
+
 add_executable(ps4d3d11_shader_linkage_test shader-linkage-test.c "${gcn_dir}/dxbc_gcn.c")
 target_include_directories(ps4d3d11_shader_linkage_test PRIVATE "${gcn_dir}" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_shader_linkage_test PRIVATE c_std_99)

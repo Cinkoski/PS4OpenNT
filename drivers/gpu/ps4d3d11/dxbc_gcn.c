@@ -735,8 +735,8 @@
 
 /* Compiler limits */
 #define MAX_IO_REGS                     32u
-#define MAX_TEMPS                       48u
-#define MAX_IDX_TEMPS                   8u
+#define MAX_TEMPS                       4096u /* D3D limit of r# and x#[] registers together */
+#define MAX_FIXED_TEMPS                 48u   /* Above it, only the used components get VGPRs. */
 #define MAX_SRVS                        PS4_GCN_PHYSICAL_SRVS
 #define MAX_UAVS                        PS4_GCN_PHYSICAL_UAVS
 #define MAX_TGSMS                       16u
@@ -884,9 +884,36 @@ typedef struct _HS_PHASE
     uint32_t Begin, End; /* DWORDs of the phase, without its opcode. */
 } HS_PHASE;
 
+/*
+ * How an attempt to compile a shader places its registers. The fixed layout
+ * gives r# and x#[] consecutive VGPRs. A shader that exceeds a register budget
+ * is compiled again with the next layout, so a shader that fits never changes.
+ */
+typedef enum _GCN_LAYOUT
+{
+    GCN_LAYOUT_FIXED,
+    GCN_LAYOUT_COMPACT /* VGPRs only for the r# components that the shader names. */
+} GCN_LAYOUT;
+
+/* The host tests also run with the later layouts forced on every shader. */
+#ifndef GCN_FIRST_LAYOUT
+#define GCN_FIRST_LAYOUT GCN_LAYOUT_FIXED
+#endif
+
+typedef struct _GCN_ATTEMPT
+{
+    GCN_LAYOUT Layout;
+    int Retry; /* Set by an attempt that fails and has a next layout to try. */
+} GCN_ATTEMPT;
+
+/* Placement of an r# component that the shader does not name. */
+#define TEMP_UNUSED UINT32_MAX
+
 typedef struct _GCN_CTX
 {
     PS4_GCN_STAGE Stage;
+    GCN_LAYOUT Layout;
+    int OverBudget; /* The failure may not happen with another layout. */
     uint64_t Options;
     const PS4_GCN_SO_DECL *SoDecl;
     uint32_t SoDescOffset;
@@ -1019,10 +1046,14 @@ typedef struct _GCN_CTX
     IO_DECL       Inputs[MAX_IO_REGS];
     IO_DECL       Outputs[MAX_IO_REGS];
     uint32_t      NumTemps;
-    uint32_t      TempVgprBase;
+    uint32_t      TempVgprBase; /* Fixed layout. */
+    uint32_t     *TempUse; /* Other layouts: weighted uses per component, */
+    uint32_t     *TempLoc; /* and the VGPR of each component. */
+    uint32_t      LoopDepth;
     uint32_t      DepthOutVgpr;
     uint32_t      CoverageOutVgpr;
-    IDX_TEMP_DECL IdxTemps[MAX_IDX_TEMPS];
+    IDX_TEMP_DECL *IdxTemps;
+    uint32_t      IdxTempCount;
     uint32_t      ResDim[MAX_SRVS];
     uint32_t      SrvKind[MAX_SRVS];
     uint32_t      SrvStride[MAX_SRVS];
@@ -1081,11 +1112,29 @@ ctx_fail(GCN_CTX *c, const char *fmt, ...)
     va_end(ap);
 }
 
+/* Call in front of ctx_fail() when the shader needs too many registers. */
+static void
+note_over_budget(GCN_CTX *c)
+{
+    if (!c->Failed)
+        c->OverBudget = 1;
+}
+
+/* Decides what follows a failed attempt. */
+static void
+plan_retry(const GCN_CTX *c, GCN_ATTEMPT *attempt)
+{
+    attempt->Retry = c->OverBudget && attempt->Layout == GCN_LAYOUT_FIXED;
+    if (attempt->Retry)
+        attempt->Layout = GCN_LAYOUT_COMPACT;
+}
+
 static void
 touch_vgpr(GCN_CTX *c, uint32_t v)
 {
     if (v >= 256u)
     {
+        note_over_budget(c);
         ctx_fail(c, "VGPR overflow (v%u >= 256)", v);
         return;
     }
@@ -2598,6 +2647,27 @@ descriptor_binding_slot(GCN_CTX *c, const DXBC_OPERAND *op, int assign)
     return -1;
 }
 
+/* Counts the uses of r# components. An inner loop runs more often. */
+static void
+note_temp_use(GCN_CTX *c, uint32_t reg, uint32_t mask)
+{
+    const uint32_t weight = 1u << (3u * (c->LoopDepth < 4u ? c->LoopDepth : 4u));
+    uint32_t ch;
+
+    if (reg + 1u > c->NumTemps)
+        c->NumTemps = reg + 1u;
+    if (c->Layout == GCN_LAYOUT_FIXED || reg >= MAX_TEMPS)
+        return;
+    if (!c->TempUse && !(c->TempUse = calloc(MAX_TEMPS * 4u, sizeof(*c->TempUse))))
+    {
+        ctx_fail(c, "Out of memory counting temporary registers");
+        return;
+    }
+    for (ch = 0u; ch < 4u; ++ch)
+        if ((mask & (1u << ch)) && c->TempUse[reg * 4u + ch] < UINT32_MAX - weight)
+            c->TempUse[reg * 4u + ch] += weight;
+}
+
 static void
 note_operand_usage(GCN_CTX *c, const DXBC_OPERAND *op, int is_src)
 {
@@ -2607,8 +2677,12 @@ note_operand_usage(GCN_CTX *c, const DXBC_OPERAND *op, int is_src)
 
     if (op->RegType == SM4_RT_TEMP && op->Order >= 1u)
     {
-        if (op->Idx[0].Imm + 1u > c->NumTemps)
-            c->NumTemps = op->Idx[0].Imm + 1u;
+        uint32_t mask = op->WriteMask;
+
+        if (is_src)
+            for (mask = 0u, i = 0u; i < 4u; ++i)
+                mask |= 1u << (op->Swizzle[i] & 3u);
+        note_temp_use(c, op->Idx[0].Imm, mask);
     }
     else if (is_descriptor_binding(op->RegType))
         descriptor_binding_slot(c, op, 1);
@@ -2646,10 +2720,7 @@ note_operand_usage(GCN_CTX *c, const DXBC_OPERAND *op, int is_src)
     for (i = 0u; i < op->Order; ++i)
     {
         if (op->Idx[i].HasRel && op->Idx[i].RelRegType == SM4_RT_TEMP)
-        {
-            if (op->Idx[i].RelRegIdx + 1u > c->NumTemps)
-                c->NumTemps = op->Idx[i].RelRegIdx + 1u;
-        }
+            note_temp_use(c, op->Idx[i].RelRegIdx, 1u << (op->Idx[i].RelComp & 3u));
     }
 }
 
@@ -3115,10 +3186,24 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                     uint32_t idx   = stream[pos + 0u];
                     uint32_t count = stream[pos + 1u];
                     uint32_t comps = stream[pos + 2u];
-                    if (idx >= MAX_IDX_TEMPS)
+                    if (idx >= MAX_TEMPS || !count || count > MAX_TEMPS)
                     {
-                        ctx_fail(c, "Indexable temp x%u exceeds max %u", idx, MAX_IDX_TEMPS);
+                        ctx_fail(c, "Indexable temp x%u[%u] exceeds max %u registers", idx, count, MAX_TEMPS);
                         return -1;
+                    }
+                    if (idx >= c->IdxTempCount)
+                    {
+                        uint32_t new_count = (idx + 8u) & ~7u;
+                        IDX_TEMP_DECL *decls = realloc(c->IdxTemps, new_count * sizeof(*decls));
+
+                        if (!decls)
+                        {
+                            ctx_fail(c, "Out of memory declaring indexable temps");
+                            return -1;
+                        }
+                        memset(decls + c->IdxTempCount, 0, (new_count - c->IdxTempCount) * sizeof(*decls));
+                        c->IdxTemps = decls;
+                        c->IdxTempCount = new_count;
                     }
                     c->IdxTemps[idx].Declared = 1;
                     c->IdxTemps[idx].Count    = count;
@@ -3587,12 +3672,16 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                 {
                     uint32_t sgprs = opcode == SM4_OP_SWITCH ? 8u : 4u;
                     cf_depth++;
+                    if (opcode == SM4_OP_LOOP)
+                        c->LoopDepth++;
                     cf_sgprs += sgprs;
                     if (cf_sgprs > c->MaxCfSgprs)
                         c->MaxCfSgprs = cf_sgprs;
                 }
                 else if (opcode == SM4_OP_ENDIF || opcode == SM4_OP_ENDLOOP || opcode == SM4_OP_ENDSWITCH)
                 {
+                    if (opcode == SM4_OP_ENDLOOP && c->LoopDepth > 0u)
+                        c->LoopDepth--;
                     if (cf_depth > 0u)
                     {
                         cf_sgprs -= (opcode == SM4_OP_ENDSWITCH) ? 8u : 4u;
@@ -3772,9 +3861,12 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
         c->ThreadGroupSize[2] = 1u;
     }
 
-    if (c->NumTemps > MAX_TEMPS)
+    if (c->NumTemps > (c->Layout == GCN_LAYOUT_FIXED ? MAX_FIXED_TEMPS : MAX_TEMPS))
     {
-        ctx_fail(c, "Shader requires %u temp registers (max %u)", c->NumTemps, MAX_TEMPS);
+        if (c->NumTemps <= MAX_TEMPS)
+            note_over_budget(c);
+        ctx_fail(c, "Shader requires %u temp registers (max %u)", c->NumTemps,
+                 c->Layout == GCN_LAYOUT_FIXED ? MAX_FIXED_TEMPS : MAX_TEMPS);
         return -1;
     }
 
@@ -3801,6 +3893,25 @@ static int
 ds_loads_primitive_id(const GCN_CTX *c)
 {
     return c->TessReadsPrimitiveId || (c->Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID);
+}
+
+/* Gives every used r# component its own VGPR, in register order. */
+static int
+allocate_compact_temps(GCN_CTX *c, uint32_t *next_v)
+{
+    uint32_t i;
+
+    if (!c->NumTemps)
+        return 0;
+    c->TempLoc = malloc(c->NumTemps * 4u * sizeof(*c->TempLoc));
+    if (!c->TempLoc)
+    {
+        ctx_fail(c, "Out of memory placing temporary registers");
+        return -1;
+    }
+    for (i = 0u; i < c->NumTemps * 4u; ++i)
+        c->TempLoc[i] = c->TempUse && c->TempUse[i] ? (*next_v)++ : TEMP_UNUSED;
+    return 0;
 }
 
 static int
@@ -4088,10 +4199,13 @@ allocate_registers(GCN_CTX *c)
 
     /* Allocate DXBC temp registers r0..r(NumTemps-1) */
     c->TempVgprBase = next_v;
-    next_v += c->NumTemps * 4u;
+    if (c->Layout == GCN_LAYOUT_FIXED)
+        next_v += c->NumTemps * 4u;
+    else if (allocate_compact_temps(c, &next_v) != 0)
+        return -1;
 
-    /* Allocate indexable temps x0..x7 */
-    for (i = 0u; i < MAX_IDX_TEMPS; ++i)
+    /* Allocate indexable temps */
+    for (i = 0u; i < c->IdxTempCount; ++i)
     {
         if (!c->IdxTemps[i].Declared)
             continue;
@@ -4122,6 +4236,7 @@ allocate_registers(GCN_CTX *c)
 
     if (next_v > 256u)
     {
+        note_over_budget(c);
         ctx_fail(c, "VGPR budget exceeded (%u > 256)", next_v);
         return -1;
     }
@@ -5685,6 +5800,23 @@ load_tess_scalar(GCN_CTX *c, uint32_t reg_type, uint32_t dst_v)
     return 1;
 }
 
+/* The VGPR of an r# component. The caller has checked the register number. */
+static uint32_t
+temp_vgpr(GCN_CTX *c, uint32_t reg, uint32_t comp)
+{
+    uint32_t loc;
+
+    if (c->Layout == GCN_LAYOUT_FIXED)
+        return c->TempVgprBase + reg * 4u + comp;
+    loc = c->TempLoc[reg * 4u + comp];
+    if (loc == TEMP_UNUSED)
+    {
+        ctx_fail(c, "The scan missed a use of temp r%u component %u", reg, comp);
+        return 0u;
+    }
+    return loc;
+}
+
 static uint32_t
 resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
 {
@@ -5724,7 +5856,7 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
     }
     if (idx->RelRegType == SM4_RT_TEMP && idx->RelRegIdx < c->NumTemps)
     {
-        base_v = c->TempVgprBase + idx->RelRegIdx * 4u + (idx->RelComp & 3u);
+        base_v = temp_vgpr(c, idx->RelRegIdx, idx->RelComp & 3u);
         if (idx->Imm == 0u)
         {
             emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
@@ -5745,7 +5877,7 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
             emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, base_v);
         return dst_v;
     }
-    if (idx->RelRegType == SM4_RT_INDEXABLE_TEMP && idx->RelRegIdx < MAX_IDX_TEMPS &&
+    if (idx->RelRegType == SM4_RT_INDEXABLE_TEMP && idx->RelRegIdx < c->IdxTempCount &&
         c->IdxTemps[idx->RelRegIdx].Declared)
     {
         uint32_t sub = idx->RelHasSubIdx ? idx->RelSubIdx : 0u;
@@ -5985,7 +6117,7 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
                 ctx_fail(c, "Temp register r%u out of range (max %u)", r, c->NumTemps);
                 return;
             }
-            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(c->TempVgprBase + r * 4u + comp));
+            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(temp_vgpr(c, r, comp)));
             break;
         }
 
@@ -6133,7 +6265,7 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
         {
             uint32_t xid = (op->Order >= 1u) ? op->Idx[0].Imm : 0u;
             const DXBC_INDEX *eidx = (op->Order >= 2u) ? &op->Idx[1] : NULL;
-            if (xid >= MAX_IDX_TEMPS || !c->IdxTemps[xid].Declared)
+            if (xid >= c->IdxTempCount || !c->IdxTemps[xid].Declared)
             {
                 emit_v_mov_imm(c, dst_v, 0u);
             }
@@ -6286,7 +6418,7 @@ store_operand_ch(GCN_CTX *c, const DXBC_OPERAND *dst, uint32_t ch, uint32_t src_
                 ctx_fail(c, "Destination temp r%u out of range", r);
                 return;
             }
-            emit_vop1(c, VOP1_MOV_B32, c->TempVgprBase + r * 4u + ch, GCN_VSRC(src_v));
+            emit_vop1(c, VOP1_MOV_B32, temp_vgpr(c, r, ch), GCN_VSRC(src_v));
             break;
         }
 
@@ -6324,7 +6456,7 @@ store_operand_ch(GCN_CTX *c, const DXBC_OPERAND *dst, uint32_t ch, uint32_t src_
         {
             uint32_t xid = (dst->Order >= 1u) ? dst->Idx[0].Imm : 0u;
             const DXBC_INDEX *eidx = (dst->Order >= 2u) ? &dst->Idx[1] : NULL;
-            if (xid >= MAX_IDX_TEMPS || !c->IdxTemps[xid].Declared)
+            if (xid >= c->IdxTempCount || !c->IdxTemps[xid].Declared)
                 return;
             {
                 const IDX_TEMP_DECL *xt = &c->IdxTemps[xid];
@@ -9739,6 +9871,18 @@ free_linkage_metadata(GCN_CTX *c)
     free(c->Interfaces);
 }
 
+/* Everything but the code, which the program takes over. */
+static void
+free_context(GCN_CTX *c)
+{
+    free(c->IcbData);
+    free(c->Labels);
+    free(c->IdxTemps);
+    free(c->TempUse);
+    free(c->TempLoc);
+    free_linkage_metadata(c);
+}
+
 /* ============================================================================
  * Public Entry Points
  * ============================================================================ */
@@ -9831,7 +9975,8 @@ ds_layout_valid(const PS4_GCN_TESS_LAYOUT *layout, const PS4_GCN_ADVANCED_STAGE_
 }
 
 static int
-compile_dxbc(
+compile_dxbc_attempt(
+    GCN_ATTEMPT *Attempt,
     const uint32_t *pCode,
     uint32_t CodeDwords,
     const PS4_GCN_SIG_ENTRY *pInputSig,
@@ -9875,6 +10020,7 @@ compile_dxbc(
     memset(pOut, 0, sizeof(*pOut));
     memset(pOut->ParamRegMap, 0xFF, sizeof(pOut->ParamRegMap));
     memset(&ctx, 0, sizeof(ctx));
+    ctx.Layout = Attempt->Layout;
     ctx.FunctionTableIds = FunctionTableIds;
     ctx.FunctionTableIdCount = FunctionTableIdCount;
     ctx.CachedCbSlot = UINT32_MAX;
@@ -10229,21 +10375,59 @@ compile_dxbc(
     pOut->LdsBytes           = ctx.LdsBytes;
     pOut->ErrorMsg[0]     = '\0';
 
-    free(ctx.IcbData);
-    free(ctx.Labels);
-    free_linkage_metadata(&ctx);
+    free_context(&ctx);
     return 0;
 
 fail:
     free(ctx.Code);
-    free(ctx.IcbData);
-    free(ctx.Labels);
-    free_linkage_metadata(&ctx);
+    free_context(&ctx);
     if (ctx.ErrorMsg[0] != '\0')
         snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg), "%s", ctx.ErrorMsg);
     else
         snprintf(pOut->ErrorMsg, sizeof(pOut->ErrorMsg), "DXBC compilation failed");
+    plan_retry(&ctx, Attempt);
     return -1;
+}
+
+static int
+compile_dxbc(
+    const uint32_t *pCode,
+    uint32_t CodeDwords,
+    const PS4_GCN_SIG_ENTRY *pInputSig,
+    uint32_t InputSigCount,
+    const PS4_GCN_SIG_ENTRY *pOutputSig,
+    uint32_t OutputSigCount,
+    const PS4_GCN_INPUT_ELEMENT *pInputLayout,
+    uint32_t InputElementCount,
+    uint64_t Options,
+    uint32_t VsSrvTableOffset,
+    const PS4_GCN_SO_ENTRY *SoEntries,
+    uint32_t SoEntryCount,
+    const uint32_t *SoStrideBytes,
+    uint32_t SoStrideCount,
+    int WithStreamOutput,
+    const PS4_GCN_PS_LANES *PsLanes,
+    const PS4_GCN_POINT_GS_LAYOUT *EsLayout,
+    uint32_t EsDescOffset,
+    const PS4_GCN_LS_LAYOUT *LsLayout,
+    const PS4_GCN_TESS_LAYOUT *DsLayout,
+    const uint32_t *FunctionTableIds,
+    uint32_t FunctionTableIdCount,
+    PS4_GCN_PROGRAM *pOut)
+{
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    int result;
+
+    do
+    {
+        attempt.Retry = 0;
+        result = compile_dxbc_attempt(
+            &attempt, pCode, CodeDwords, pInputSig, InputSigCount, pOutputSig, OutputSigCount,
+            pInputLayout, InputElementCount, Options, VsSrvTableOffset, SoEntries, SoEntryCount,
+            SoStrideBytes, SoStrideCount, WithStreamOutput, PsLanes, EsLayout, EsDescOffset,
+            LsLayout, DsLayout, FunctionTableIds, FunctionTableIdCount, pOut);
+    } while (result != 0 && attempt.Retry);
+    return result;
 }
 
 int
@@ -10770,8 +10954,9 @@ gs_uses_descriptors(const GCN_CTX *c)
 }
 
 static int
-compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
-           PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
+                   const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
+                   PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     GCN_CTX c = {0};
     PS4_GCN_ADVANCED_STAGE_INFO info;
@@ -10807,6 +10992,7 @@ compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uin
         goto fail;
     }
     c.Stage = PS4_GCN_STAGE_GS;
+    c.Layout = Attempt->Layout;
     c.GsMaxVertices = info.GsMaxVertices;
     c.GsStreams = info.GsStreamMask;
     c.GsExportStream = ExportStream;
@@ -11038,9 +11224,7 @@ compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uin
                          (c.GsViewportOut ? PS4_GCN_GS_WRITES_VIEWPORT : 0u);
     layout.UsesPrimitiveId = c.GsReadsPrimitiveId;
     *Layout = layout;
-    free(c.IcbData);
-    free(c.Labels);
-    free_linkage_metadata(&c);
+    free_context(&c);
     return 0;
 
 bad_decl:
@@ -11048,11 +11232,25 @@ bad_decl:
     goto fail;
 fail:
     free(c.Code);
-    free(c.IcbData);
-    free(c.Labels);
-    free_linkage_metadata(&c);
+    free_context(&c);
     snprintf(Gs->ErrorMsg, sizeof(Gs->ErrorMsg), "%s", c.ErrorMsg);
+    plan_retry(&c, Attempt);
     return -1;
+}
+
+static int
+compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
+           PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+{
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    int result;
+
+    do
+    {
+        attempt.Retry = 0;
+        result = compile_gs_attempt(&attempt, Code, Dwords, So, ExportStream, Layout, Gs, CopyVs);
+    } while (result != 0 && attempt.Retry);
+    return result;
 }
 
 int
@@ -11140,6 +11338,14 @@ next_hs_phase(const uint32_t *stream, uint32_t *position, HS_PHASE *phase)
     return phase->Kind != HS_PHASE_NONE;
 }
 
+static void
+clear_idx_temps(GCN_CTX *c)
+{
+    free(c->IdxTemps);
+    c->IdxTemps = NULL;
+    c->IdxTempCount = 0u;
+}
+
 /* Every phase has its own declarations and temporaries. */
 static int
 scan_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase, const PS4_GCN_ADVANCED_STAGE_INFO *info)
@@ -11148,7 +11354,7 @@ scan_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase, const P
 
     memset(c->TessInputs, 0, sizeof(c->TessInputs));
     memset(c->Outputs, 0, sizeof(c->Outputs));
-    memset(c->IdxTemps, 0, sizeof(c->IdxTemps));
+    clear_idx_temps(c);
     c->TessReadsPrimitiveId = c->HsReadsPointId = c->HsReadsInstanceId = 0u;
     c->NumTemps = 0u;
     c->UsesEarlyRet = 0u;
@@ -11171,7 +11377,7 @@ scan_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase, const P
         }
         input->VgprBase = input->Declared ? (int)hs_output_vgpr(c, info->PatchConstantMask, i) : -1;
     }
-    for (i = 0u; i < MAX_IDX_TEMPS; ++i)
+    for (i = 0u; i < c->IdxTempCount; ++i)
         if (c->IdxTemps[i].Declared)
         {
             c->IdxTemps[i].VgprBase = vgpr;
@@ -11213,9 +11419,9 @@ count_registers(const uint8_t mask[MAX_IO_REGS])
     return count;
 }
 
-int
-Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LAYOUT *Layout,
-                    PS4_GCN_PROGRAM *Hs)
+static int
+compile_hs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
+                   const PS4_GCN_TESS_LAYOUT *Layout, PS4_GCN_PROGRAM *Hs)
 {
     GCN_CTX c = {0};
     PS4_GCN_ADVANCED_STAGE_INFO info;
@@ -11244,6 +11450,7 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
         goto fail;
     }
     c.Stage = PS4_GCN_STAGE_HS;
+    c.Layout = Attempt->Layout;
     c.TessLayout = Layout;
 
     /* Declarations in front of the first phase belong to all of them. */
@@ -11258,7 +11465,7 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
 
         if (scan_hs_phase(&c, stream, &phase, &info) != 0)
             goto fail;
-        for (i = 0u; i < MAX_IDX_TEMPS; ++i)
+        for (i = 0u; i < c.IdxTempCount; ++i)
             if (c.IdxTemps[i].Declared)
                 idx_temps += c.IdxTemps[i].Count * c.IdxTemps[i].Comps;
         if (temps < c.NumTemps)
@@ -11278,7 +11485,7 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
             ctx_fail(&c, "The hull shader does not write tess factor %u", i);
             goto fail;
         }
-    memset(c.IdxTemps, 0, sizeof(c.IdxTemps));
+    clear_idx_temps(&c);
     c.NumTemps = temps;
     c.UsesEarlyRet = early_ret;
     c.HsOutputRegisters = count_registers(info.PatchConstantMask);
@@ -11319,17 +11526,29 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
         goto fail;
     finish_point_program(&c, Hs, PS4_GCN_STAGE_HS, 16u);
     Hs->PgmRsrc2 |= PS4_PGM_RSRC2_OC_LDS_EN;
-    free(c.IcbData);
-    free(c.Labels);
-    free_linkage_metadata(&c);
+    free_context(&c);
     return 0;
 
 fail:
     free(c.Code);
-    free(c.IcbData);
-    free(c.Labels);
-    free_linkage_metadata(&c);
+    free_context(&c);
     snprintf(Hs->ErrorMsg, sizeof(Hs->ErrorMsg), "%s",
              c.ErrorMsg[0] ? c.ErrorMsg : "Hull shader compilation failed");
+    plan_retry(&c, Attempt);
     return -1;
+}
+
+int
+Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LAYOUT *Layout,
+                    PS4_GCN_PROGRAM *Hs)
+{
+    GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0};
+    int result;
+
+    do
+    {
+        attempt.Retry = 0;
+        result = compile_hs_attempt(&attempt, Code, Dwords, Layout, Hs);
+    } while (result != 0 && attempt.Retry);
+    return result;
 }
