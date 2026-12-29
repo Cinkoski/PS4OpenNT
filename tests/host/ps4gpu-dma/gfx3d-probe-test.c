@@ -243,6 +243,11 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
             LastDraw.MaxIndices = Ib[Pos + 1];
         else if (Op == PM4_SET_BASE && Ib[Pos + 1] == 1)
             IndirectMc = Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32;
+        else if (Op == 0x40) /* COPY_DATA, from memory to a register */
+        {
+            CHECK((Ib[Pos + 1] & 0xF0F) == 1 && Ib[Pos + 4] < RTL_NUMBER_OF(Shadow) && Ib[Pos + 5] == 0);
+            Shadow[Ib[Pos + 4]] = *(const ULONG *)FromMc(Ib[Pos + 2] | (ULONGLONG)Ib[Pos + 3] << 32, 4);
+        }
         if (Op == PM4_DRAW_INDEX_AUTO || Op == PM4_DRAW_INDEX_2 || Op == PM4_DRAW_INDIRECT || Op == PM4_DRAW_INDEX_INDIRECT)
         {
             ++Samples;
@@ -257,6 +262,8 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
                 LastDraw.Count = Ib[Pos + 4];
                 CHECK(Ib[Pos + 5] == 0); /* DI_SRC_SEL_DMA */
             }
+            else if (Ib[Pos + 2] & 1UL << 6) /* USE_OPAQUE: the size that the stream output has written. */
+                LastDraw.Count = (Shadow[0xA2CB] - Shadow[0xA2CA]) / Shadow[0xA2CC];
             else
                 LastDraw.Count = Ib[Pos + 1];
             DrawVertices = LastDraw.Count;
@@ -993,6 +1000,7 @@ static VOID TestTessellationLayouts(VOID)
         {PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_TESS_MRT},
         {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT},
         {PS4_WDDM_3D_CMD_VERSION_PS_UAVS, PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS},
+        {PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO, PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO},
     };
     static PS4_WDDM_3D_CMD Cmd;
     static PS4_WDDM_3D_ADDRS Addrs;
@@ -1075,6 +1083,17 @@ static VOID TestTessellationLayouts(VOID)
                     .PitchBytes = 4, .ByteSize = 256, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1,
                     .MipLevels = 1};
                 Cmd.CsUavs[1].Address = Addrs.CsUavs[1] = Target.GpuMcAddr + 0x80000;
+            }
+            if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(&Cmd))
+            {
+                Cmd.VertexOrIndexCount = 0;
+                Cmd.Vbs[0] = (PS4_3D_BUFFER_BINDING){.ByteSize = 4096 - 32, .Stride = 16};
+                Cmd.Vbs[0].Address = Addrs.Vbs[0] = Target.GpuMcAddr + 0x90020;
+                Cmd.DrawAuto.CursorAddress = Addrs.DrawAutoCursor = Target.GpuMcAddr + 0x80000;
+                Cmd.DrawAuto.OffsetBytes = 32;
+                Cmd.DrawAuto.StrideBytes = 16;
+                Cmd.DrawAuto.BufferBytes = 4096;
+                *(ULONG *)((UCHAR *)Target.CpuVa + 0x80000) = 32 + 48 * 16;
             }
             if (Tess)
             {
