@@ -18,6 +18,8 @@
 #define GCN2_SEM_LDS_BYTES    65536u
 #define GCN2_SEM_MAX_REGIONS  16u
 #define GCN2_SEM_MAX_MESSAGES 64u
+/* Where the PC sees Code[0]. The low half wraps inside a large shader. */
+#define GCN2_SEM_CODE_BASE    UINT64_C(0x12fffff800)
 
 typedef struct _GCN2_SEM_REGION
 {

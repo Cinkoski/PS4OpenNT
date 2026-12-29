@@ -165,6 +165,8 @@
 #define SOP1_MOV_B64                    0x04u
 #define SOP1_NOT_B64                    0x08u
 #define SOP1_WQM_B64                    0x0Au
+#define SOP1_GETPC_B64                  0x1Fu
+#define SOP1_SETPC_B64                  0x20u
 #define SOP1_AND_SAVEEXEC_B64           0x24u
 #define SOP1_OR_SAVEEXEC_B64            0x25u
 
@@ -1239,6 +1241,7 @@ static void
 emit_sop1(GCN_CTX *c, uint32_t op, uint32_t sdst, uint32_t ssrc0)
 {
     int is64 = (op == SOP1_MOV_B64 || op == SOP1_NOT_B64 || op == SOP1_WQM_B64 ||
+                op == SOP1_GETPC_B64 || op == SOP1_SETPC_B64 ||
                 op == SOP1_AND_SAVEEXEC_B64 || op == SOP1_OR_SAVEEXEC_B64);
     if (sdst < SGPR_MAX_USER)
         touch_sgpr_range(c, sdst, is64 ? 2u : 1u);
@@ -1302,6 +1305,12 @@ patch_branch(GCN_CTX *c, uint32_t branch_pos, uint32_t target_pos)
     if (c->Failed || branch_pos >= c->CodeLen)
         return;
     delta = (int32_t)target_pos - (int32_t)(branch_pos + 1u);
+    if (delta > 32767 && (c->Code[branch_pos] & 0xFFFF0000u) == (0xBF800000u | (SOPP_CBRANCH_EXECZ << 16)))
+    {
+        /* The skip only saves time: without active lanes the block has no effect. */
+        c->Code[branch_pos] = 0xBF800000u | (SOPP_NOP << 16);
+        return;
+    }
     if (delta < -32768 || delta > 32767)
     {
         ctx_fail(c, "SOPP branch offset out of int16 range (%d)", (int)delta);
@@ -1309,6 +1318,27 @@ patch_branch(GCN_CTX *c, uint32_t branch_pos, uint32_t target_pos)
     }
     c->Code[branch_pos] = (c->Code[branch_pos] & 0xFFFF0000u) |
                           ((uint32_t)(uint16_t)(int16_t)delta);
+}
+
+/* Repeats a loop while lanes remain, at any distance. */
+static void
+emit_loop_branch(GCN_CTX *c, uint32_t top)
+{
+    uint32_t skip, delta;
+
+    if (c->CodeLen - top < 32768u)
+    {
+        patch_branch(c, emit_sopp(c, SOPP_CBRANCH_EXECNZ, 0), top);
+        return;
+    }
+    skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
+    emit_sop1(c, SOP1_GETPC_B64, SGPR_SCRATCH0, 0u); /* The address of the next instruction. */
+    delta = (top - c->CodeLen) * 4u;
+    emit_sop2(c, SOP2_ADD_U32, SGPR_SCRATCH0, SGPR_SCRATCH0, GCN_SRC_LITERAL);
+    emit_dw(c, delta);
+    emit_sop2(c, SOP2_ADDC_U32, SGPR_SCRATCH0 + 1u, SGPR_SCRATCH0 + 1u, GCN_SRC_NEG1_INT);
+    emit_sop1(c, SOP1_SETPC_B64, 0u, SGPR_SCRATCH0);
+    patch_branch(c, skip, c->CodeLen);
 }
 
 static void
@@ -9772,7 +9802,6 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         case SM4_OP_ENDLOOP:
         {
             CF_FRAME *f;
-            uint32_t back_pos;
             if (c->CfDepth == 0u || c->CfStack[c->CfDepth - 1u].Kind != CF_LOOP)
             {
                 ctx_fail(c, "Mismatched ENDLOOP without LOOP");
@@ -9784,8 +9813,7 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             emit_mask_live_and_loops(c);
             if (f->HasContMask)
                 emit_cf_sop1(c, SOP1_MOV_B64, f->SgprAux2, GCN_SRC_ZERO);
-            back_pos = emit_sopp(c, SOPP_CBRANCH_EXECNZ, 0);
-            patch_branch(c, back_pos, f->PatchBranch1);
+            emit_loop_branch(c, f->PatchBranch1);
             /* Restore outer EXEC after exiting loop */
             emit_cf_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, f->SgprSaved);
             emit_mask_live_and_loops(c);
