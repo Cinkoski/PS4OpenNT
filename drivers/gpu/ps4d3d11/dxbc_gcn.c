@@ -11023,6 +11023,7 @@ compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uin
     finish_point_program(&c, Gs, PS4_GCN_STAGE_GS, c.GsUserSgprs);
     layout.OutputFlags = (c.GsLayerOut ? PS4_GCN_GS_WRITES_LAYER : 0u) |
                          (c.GsViewportOut ? PS4_GCN_GS_WRITES_VIEWPORT : 0u);
+    layout.UsesPrimitiveId = c.GsReadsPrimitiveId;
     *Layout = layout;
     free(c.IcbData);
     free(c.Labels);

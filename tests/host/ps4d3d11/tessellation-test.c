@@ -1458,7 +1458,7 @@ compile_probe_geometry(void)
                                  &g_Geometry[PS4_TESS_GS_PROBE_SHARED_GS],
                                  &g_Geometry[PS4_TESS_GS_PROBE_SHARED_COPY]) ||
         /* Both read and write a position and a color, so one ring size fits. */
-        memcmp(&layout, &g_GeometryLayout, sizeof(layout)) ||
+        !layout.UsesPrimitiveId || (layout.UsesPrimitiveId = 0u, memcmp(&layout, &g_GeometryLayout, sizeof(layout))) ||
         Ps4GcnCompileDxbcDsEs(shared->Ds, shared->DsLength, 0u, &shared->Layout, &layout, ES_RING_DESCRIPTOR,
                               &g_Geometry[PS4_TESS_GS_PROBE_SHARED_ES]))
         return -1;

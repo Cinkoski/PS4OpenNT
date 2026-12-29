@@ -104,3 +104,28 @@ DomainResults resources_ds(Constants constants, float2 location : SV_DomainLocat
     output.Position = patch[3].Data[Index] + constants.Table;
     return output;
 }
+
+struct GeometryResult
+{
+    float4 Position : SV_Position;
+    float4 Sum : SUM;
+};
+
+struct GeometryInput
+{
+    float4 First : DATA0; /* All 29 registers of three vertices do not fit the VGPRs. */
+};
+
+/* Behind resources_ds: one point for each triangle. */
+[maxvertexcount(1)]
+void resources_gs(triangle GeometryInput input[3], inout PointStream<GeometryResult> stream)
+{
+    const Results results = ReadAll();
+    GeometryResult output;
+
+    output.Position = input[2].First;
+    output.Sum = 0;
+    [unroll] for (uint i = 0; i < 28; ++i)
+        output.Sum += results.Data[i];
+    stream.Append(output);
+}

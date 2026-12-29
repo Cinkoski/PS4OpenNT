@@ -354,6 +354,7 @@ typedef struct _PS4_GCN_POINT_GS_LAYOUT
     uint32_t MaxVertices;    /* Across all streams. */
     uint32_t OutputPrimitive, InputVertices, Instances;
     uint32_t OutputFlags; /* PS4_GCN_GS_WRITES_* */
+    uint32_t UsesPrimitiveId;
 } PS4_GCN_POINT_GS_LAYOUT;
 
 /*
