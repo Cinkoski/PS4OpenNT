@@ -59,6 +59,10 @@ struct Case
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount;
 
+/* srv.cpp */
+ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
+char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
+
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];
 bool QueryGates(ID3D11Device *Device, UINT *Gates);
