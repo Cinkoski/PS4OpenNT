@@ -197,7 +197,7 @@ driver from starting. Then, in a command prompt that runs as administrator:
    ```
 
    The list of open gates must contain `tess` and `fl11`, `tess-gs` for the cases
-   `tess_gs_*` and `tess_so_*`, and `srv-ext` for the cases
+   `tess_gs_*` and `tess_so_*`, `ps-uav` for `tess_ps_uav`, and `srv-ext` for the cases
    `tess_stage_resources` and `tess_*_all_slots`. If `tess` is closed, the
    probe failed: the `ps4gpu: tessellation case=` lines of `ps4gpu.log` are the result.
 3. After a hang, restart, repeat step 1 and continue with
@@ -220,6 +220,8 @@ The cases `tess_mrt`, `tess_gs_mrt`, `tess_msaa` and `tess_predicate` check the 
 merger behind the patches. `tess_msaa` skips itself when the driver reports no 4x format.
 `tess_predicate` needs the gate `predicate`, which `-gates on` does not open: set
 `GfxConditionalExecProbe` and `GfxPipelineStatsProbe` to `1` as well to run it.
+`tess_ps_uav` needs the gate `ps-uav`, which `-gates on` opens with the value
+`GfxExperimentalPsUavs`. That value has no probe and is off by default.
 
 The cases `tess_gs_*` and `tess_so_*` put a geometry shader or stream output behind the
 patches. They also need the gate `tess-gs`, which `GfxTessGsProbe` opens. If it is closed
