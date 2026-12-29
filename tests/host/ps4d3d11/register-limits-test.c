@@ -729,6 +729,11 @@ main(void)
         {"51 temps",             51u, 0u,   0u, 40u,  3u, 0, 1u},
         {"sparse temps",         12u, 2u,  16u, 24u,  3u, 0, 372u},
     };
+    /* D3D allows 64 nested blocks. Each block also runs some statements of its own. */
+    static const SHAPE deep_shapes[] = {
+        {"15 nested blocks",     12u, 0u,   0u,  0u, 15u, 1, 1u},
+        {"64 nested blocks",     12u, 1u,  12u,  0u, 64u, 1, 1u},
+    };
     PROGRAM program = {0};
     uint32_t i, seed;
     int failures = 0;
@@ -739,6 +744,13 @@ main(void)
             g_Random = seed * 0x9e3779b9u;
             random_program(&program, &shapes[i]);
             failures += run_program(&program, shapes[i].Name, seed) != 0;
+        }
+    for (i = 0u; i < sizeof(deep_shapes) / sizeof(deep_shapes[0]); ++i)
+        for (seed = 1u; seed <= 3u; ++seed)
+        {
+            g_Random = seed * 0x9e3779b9u;
+            random_program(&program, &deep_shapes[i]);
+            failures += run_program(&program, deep_shapes[i].Name, seed) != 0;
         }
     for (i = 0u; i < MAX_ARRAYS; ++i)
         free(g_Model.Arrays[i]);
