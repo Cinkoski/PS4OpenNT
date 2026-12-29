@@ -40,7 +40,8 @@ enum
     GATE_TESS_GS = 1 << 10,     /* geometry shader and stream output behind patches */
     GATE_PREDICATE = 1 << 11,   /* occlusion predicates; -gates on does not open it */
     GATE_PS_UAV = 1 << 12,      /* pixel-shader UAVs */
-    GATE_COUNT = 13,
+    GATE_COMPUTE = 1 << 13,     /* dispatches; the driver tests them at every start */
+    GATE_COUNT = 14,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */
@@ -59,8 +60,8 @@ struct Case
     const char *What;
 };
 
-extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[];
-extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount;
+extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[];
+extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
@@ -126,15 +127,21 @@ public:
     ID3D11DomainShader *Ds(const char *Source, const D3D_SHADER_MACRO *Macros = NULL)
     { return Ds(Compile("ds_5_0", Source, Macros)); }
     ID3D11PixelShader *Ps(const char *Source, const char *Profile = "ps_4_0");
+    ID3D11ComputeShader *Cs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
     ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
 
-    ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes, UINT Misc = 0);
-    ID3D11Buffer *FilledBuffer(UINT Bind, UINT Bytes);
+    ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes, UINT Misc = 0, UINT Stride = 0);
+    ID3D11Buffer *FilledBuffer(UINT Bind, UINT Bytes, UINT Misc = 0, UINT Stride = 0);
     ID3D11Texture2D *Texture(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Slices, UINT Bind,
                              const void *Data = NULL, UINT Pitch = 0);
+    ID3D11Texture2D *Mips(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Levels, UINT Slices, UINT Bind,
+                          UINT Misc = 0, const D3D11_SUBRESOURCE_DATA *Initial = NULL);
+    ID3D11Texture1D *Texture1d(const D3D11_TEXTURE1D_DESC &Desc, const D3D11_SUBRESOURCE_DATA *Initial = NULL);
+    ID3D11Texture3D *Texture3d(const D3D11_TEXTURE3D_DESC &Desc, const D3D11_SUBRESOURCE_DATA *Initial = NULL);
     ID3D11ShaderResourceView *Srv(ID3D11Resource *Resource, const D3D11_SHADER_RESOURCE_VIEW_DESC *Desc = NULL);
     ID3D11ShaderResourceView *BufferSrv(const void *Data, UINT Bytes, DXGI_FORMAT Format, UINT Elements);
     ID3D11UnorderedAccessView *BufferUav(ID3D11Buffer *Buffer, DXGI_FORMAT Format, UINT Elements, UINT Flags = 0);
+    ID3D11UnorderedAccessView *Uav(ID3D11Resource *Resource, const D3D11_UNORDERED_ACCESS_VIEW_DESC *Desc = NULL);
     ID3D11RenderTargetView *Rtv(ID3D11Texture2D *Texture);
     ID3D11DepthStencilView *Dsv(ID3D11Texture2D *Texture);
     ID3D11SamplerState *Sampler(D3D11_FILTER Filter);
@@ -152,9 +159,17 @@ public:
     void Topology(D3D11_PRIMITIVE_TOPOLOGY Topology) { if (!Bad()) Ctx->IASetPrimitiveTopology(Topology); }
     void Draw(UINT Count, UINT First = 0) { if (!Bad()) Ctx->Draw(Count, First); }
 
+    /* Compute stage. A UAV keeps its counter unless Counter says otherwise. */
+    void CsUav(UINT Slot, ID3D11UnorderedAccessView *View, UINT Counter = ~0U)
+    { if (!Bad()) Ctx->CSSetUnorderedAccessViews(Slot, 1, &View, &Counter); }
+    void CsSrv(UINT Slot, ID3D11ShaderResourceView *View) { if (!Bad()) Ctx->CSSetShaderResources(Slot, 1, &View); }
+    void Dispatch(UINT x, UINT y = 1, UINT z = 1) { if (!Bad()) Ctx->Dispatch(x, y, z); }
+
     bool WaitIdle();
     bool Data(ID3D11Query *Query, void *Result, UINT Bytes);
     const UINT *ReadBuffer(ID3D11Buffer *Buffer, UINT Bytes);
+    /* The texels of one subresource of that size, without gaps between rows and slices. */
+    const void *ReadTexels(ID3D11Resource *Source, UINT Subresource, UINT Width, UINT Height, UINT Depth, UINT TexelBytes);
     Pixels ReadTexture(ID3D11Texture2D *Texture, UINT Slice = 0);
 
     void Expect(const Pixels &Expected, UINT Index = 0, UINT Slice = 0);
