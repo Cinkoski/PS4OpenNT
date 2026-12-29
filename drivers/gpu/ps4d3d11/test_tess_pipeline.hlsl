@@ -245,6 +245,24 @@ LinePoint line_vs(LinePoint input)
     return input;
 }
 
+/* What only an indexed or instanced draw changes. */
+struct DrawInput
+{
+    float2 PerVertex : VERTEX;
+    float2 PerInstance : INSTANCE;
+    float2 PerTwoInstances : TWO_INSTANCES;
+    uint VertexId : SV_VertexID;
+    uint InstanceId : SV_InstanceID;
+};
+
+LinePoint draw_vs(DrawInput input)
+{
+    LinePoint result;
+    result.Position = float4(input.PerVertex, input.PerInstance);
+    result.Data = float4(input.PerTwoInstances, input.VertexId, input.InstanceId);
+    return result;
+}
+
 LineConstants line_constants(InputPatch<LinePoint, LINE_POINTS> patch, OutputPatch<LinePoint, LINE_POINTS> points)
 {
     LineConstants result;

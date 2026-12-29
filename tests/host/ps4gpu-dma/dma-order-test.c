@@ -6184,9 +6184,7 @@ static void TestV18Tess(void)
     REJECT_SHAPE(cmd.VertexOrIndexCount = 0);
     REJECT_SHAPE(cmd.VertexOrIndexCount = 21);
     REJECT_SHAPE(cmd.InstanceCount = 0);
-    REJECT_SHAPE(cmd.InstanceCount = 2);
-    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDEXED);
-    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDIRECT);
+    REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDEX_32BIT);
     REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_SO_STATS);
     REJECT_SHAPE(cmd.Tess.Flags = 8);
     REJECT_SHAPE(cmd.Tess.HsBindings.Cbs[0] = 1);
@@ -6214,6 +6212,34 @@ static void TestV18Tess(void)
     REJECT(cmd.Ps.CodeAddress = 0);
 #undef REJECT_SHAPE
 #undef REJECT
+    /* Instanced, indexed and indirect draws. */
+    cmd = base;
+    cmd.InstanceCount = 1000;
+    cmd.StartInstanceLocation = 7;
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+    cmd.DrawFlags = PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_VS_INSTANCED;
+    CHECK(!Ps4WddmValidTessDraw(&cmd) && Ps4WddmValidTessDrawShape(&cmd, FALSE));
+    cmd.IndexBufferAddress = 0x10000;
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+    cmd.DrawFlags |= PS4_3D_DRAW_INDEX_32BIT;
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+    cmd.VertexOrIndexCount = 21;
+    CHECK(!Ps4WddmValidTessDraw(&cmd));
+    /* The record does not know the counts of an indirect draw. */
+    cmd.DrawFlags |= PS4_3D_DRAW_INDIRECT;
+    cmd.VertexOrIndexCount = cmd.InstanceCount = 0;
+    cmd.IndirectBufferByteSize = 20;
+    CHECK(!Ps4WddmValidTessDraw(&cmd) && Ps4WddmValidTessDrawShape(&cmd, FALSE));
+    cmd.IndirectBufferAddress = 0x10000;
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+    cmd.IndirectBufferByteSize = 16;
+    CHECK(!Ps4WddmValidTessDraw(&cmd) && !Ps4WddmValidTessDrawShape(&cmd, FALSE));
+    cmd.DrawFlags = PS4_3D_DRAW_INDIRECT;
+    cmd.IndexBufferAddress = 0;
+    CHECK(Ps4WddmValidTessDraw(&cmd));
+    cmd.IndirectBufferByteSize = 12;
+    CHECK(!Ps4WddmValidTessDraw(&cmd) && !Ps4WddmValidTessDrawShape(&cmd, FALSE));
+
     /* State that a tessellation draw shares with the other draws. */
     cmd = base;
     cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS |
@@ -6242,6 +6268,12 @@ static void TestV18Tess(void)
     CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress), &write, &dsv) && !write);
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress), &write, &dsv));
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress), &write, &dsv));
+    cmd.DrawFlags = PS4_3D_DRAW_INDEXED;
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress), &write, &dsv) && !write);
+    CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress), &write, &dsv));
+    cmd.DrawFlags = PS4_3D_DRAW_INDIRECT;
+    CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress), &write, &dsv));
+    CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress), &write, &dsv) && !write);
     cmd.Version = 12UL; /* The old triangle patch. */
     CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     CHECK(!Ps4TessPatchSpan(&cmd, PS4_3D_TESS_RING_PATCH_OFFSET, &span));

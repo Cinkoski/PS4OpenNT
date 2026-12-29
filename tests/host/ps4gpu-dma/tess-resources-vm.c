@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PS4OpenNT host-native tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Run compiled HS and DS programs on the registers and tables of a WDDM draw
+ * PURPOSE:     Run compiled LS, HS and DS programs on the registers and tables of a WDDM draw
  * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
  */
 
@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "test_tess_pipeline_shex.h"
 #include "test_tess_resources_shex.h"
 
 #define DWORDS(shex) (sizeof(shex) / sizeof((shex)[0]))
@@ -57,7 +58,7 @@ start(GCN2_SEM_VM *vm, const PS4_GCN_PROGRAM *program, const uint32_t *user_data
 {
     uint32_t i;
 
-    Gcn2SemInit(vm, program->Code, program->CodeDwords, (UINT64_C(1) << lanes) - 1u);
+    Gcn2SemInit(vm, program->Code, program->CodeDwords, lanes == 64u ? UINT64_MAX : (UINT64_C(1) << lanes) - 1u);
     Gcn2SemSetSgprs(vm, 0u, user_data, 16u);
     for (i = 0u; i < count; ++i)
         if (Gcn2SemMapMemory(vm, memory[i].Mc, memory[i].Cpu, memory[i].Bytes, 1))
@@ -139,5 +140,61 @@ TessResourcesRun(const uint32_t *hs_user, const uint32_t *ds_user, const TESS_RE
     for (slot = 0u; slot < Programs[1].ParamCount; ++slot)
         if (Programs[1].ParamRegMap[slot] < TESS_RESOURCES_RESULTS)
             memcpy(output->Data[1][Programs[1].ParamRegMap[slot]], vm.Exports[32u + slot][0], 16u);
+    return 0;
+}
+
+static PS4_GCN_TESS_LAYOUT DrawLayout;
+static PS4_GCN_PROGRAM DrawLs;
+
+int
+TessDrawCompile(TESS_RESOURCES_STAGE *ls, uint32_t *lds_bytes)
+{
+    static const PS4_GCN_INPUT_ELEMENT elements[] = {
+        {.InputSlot = 0u, .DxgiFormat = 16u /* R32G32_FLOAT */, .InputRegister = 0u},
+        {.InputSlot = 1u, .DxgiFormat = 16u, .InputRegister = 1u, .InputSlotClass = 1u, .InstanceStepRate = 1u},
+        {.InputSlot = 2u, .DxgiFormat = 16u, .InputRegister = 2u, .InputSlotClass = 1u, .InstanceStepRate = 2u},
+    };
+    PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
+
+    if (Ps4GcnReadAdvancedStageInfo(pipe_line_hs_shex, DWORDS(pipe_line_hs_shex), &hs) ||
+        Ps4GcnReadAdvancedStageInfo(pipe_line_ds_shex, DWORDS(pipe_line_ds_shex), &ds) ||
+        Ps4GcnPlanTessLayout(&hs, &ds, &DrawLayout) || DrawLayout.InputControlPoints != TESS_DRAW_POINTS ||
+        DrawLayout.Ls.VertexBytes != sizeof(((TESS_DRAW_VERTEX *)0)->Outputs) ||
+        Ps4GcnCompileDxbcLs(pipe_draw_vs_shex, DWORDS(pipe_draw_vs_shex), elements, DWORDS(elements), &DrawLayout.Ls,
+                            &DrawLs))
+    {
+        fprintf(stderr, "compile: %s\n", DrawLs.ErrorMsg);
+        return -1;
+    }
+    ls->Rsrc1 = DrawLs.PgmRsrc1;
+    ls->Rsrc2 = DrawLs.PgmRsrc2;
+    ls->Bytes = DrawLs.CodeBytes;
+    *lds_bytes = DrawLayout.LdsBytesPerPatch;
+    return 0;
+}
+
+int
+TessDrawRun(const uint32_t *ls_user, const TESS_RESOURCES_MEMORY *memory, uint32_t count, TESS_DRAW_VERTEX *vertices,
+            uint32_t vertex_count)
+{
+    static GCN2_SEM_VM vm;
+    uint32_t i;
+
+    if (vertex_count > TESS_DRAW_LANES || start(&vm, &DrawLs, ls_user, memory, count, vertex_count))
+        return -1;
+    for (i = 0u; i < vertex_count; ++i)
+    {
+        Gcn2SemSetLaneVgpr(&vm, 0u, i, vertices[i].VertexId);
+        Gcn2SemSetLaneVgpr(&vm, 1u, i, i);
+        Gcn2SemSetLaneVgpr(&vm, 2u, i, 0xdeadu); /* InstanceID / StepRate0, which no program reads. */
+        Gcn2SemSetLaneVgpr(&vm, 3u, i, vertices[i].InstanceId);
+    }
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "LS: %s\n", Gcn2SemError(&vm));
+        return -1;
+    }
+    for (i = 0u; i < vertex_count; ++i)
+        memcpy(vertices[i].Outputs, vm.Lds + i * sizeof(vertices[i].Outputs), sizeof(vertices[i].Outputs));
     return 0;
 }
