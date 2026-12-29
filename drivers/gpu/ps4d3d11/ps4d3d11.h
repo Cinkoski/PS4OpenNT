@@ -565,9 +565,11 @@ typedef struct _PS4_D3D11_DEVICE
     PS4_D3D11_SAMPLER_STATE DefaultSamplerState;
 
     /* Predication & Counters */
-    PS4_D3D11_QUERY *PredicationQuery;
+    PS4_D3D11_QUERY *PredicationQuery;   /* The GPU or Ps4PredicateAllows still has to decide. */
+    PS4_D3D11_QUERY *PredicateSkipQuery; /* Predicated commands do nothing. */
     BOOL PredicateValue;
     BOOL HasGpuPredication;
+    BOOL HasExperimentalPredication;
     BOOL HasMsaaRgba8;
     BOOL HasUvdDecode;
     BOOL HasExperimentalMsaaArray;

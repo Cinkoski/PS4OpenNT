@@ -82,7 +82,7 @@ static BOOL Ps4IsDepthFormat(DXGI_FORMAT Format) { return Format == DXGI_FORMAT_
 typedef struct { int Unused; } PS4_D3D11_QUERY;
 typedef struct
 {
-    BOOL HasGpuPredicatedCopy;
+    BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
     UCHAR *pCommandBuffer;
     UINT CommandOffset;
     HRESULT Error;
@@ -93,6 +93,7 @@ static D3DKMT_HANDLE PatchHandle[2];
 static UINT PatchOffset[2], LinearCopies;
 
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev) { (void)Dev; return NULL; }
+static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable) { (void)Dev; (void)GpuCapable; return TRUE; }
 static void Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr) { Dev->Error = Hr; }
 static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res) { (void)Dev; (void)Res; }
 

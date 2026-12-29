@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -30,7 +30,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
               Ps4SetPredication
-              Ps4QueuePredicateResult Ps4PatchDrawPredicate Ps4ReadQueryFence Ps4QueryGetData
+              Ps4QueuePredicateResult Ps4GetDrawPredicate Ps4PatchDrawPredicate Ps4PredicateAllows Ps4ReadQueryFence Ps4QueryGetData
               Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
               Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided

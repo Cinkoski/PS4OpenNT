@@ -86,7 +86,7 @@ typedef struct
     SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 } PS4_D3D11_RESOURCE;
 typedef struct {
-    UINT CommandOffset, CurrentBatch; HRESULT Error; BOOL HasGpuPredicatedCopy, HasGpuPredicatedClear;
+    UINT CommandOffset, CurrentBatch; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
     BYTE *pCommandBuffer;
     D3DKMT_HANDLE PredicateUpload; UINT PredicateUploadBytes; UINT64 PredicateUploadBatch;
     struct _PS4_D3D11_QUERY *PredicationQuery;
@@ -99,7 +99,7 @@ static PS4_D3D11_RESOURCE Resource;
 static D3D10DDI_MAPPED_SUBRESOURCE Mapped;
 static BYTE Storage[32];
 static BYTE Upload[32];
-static BOOL Predicated;
+static BOOL Predicated, Skipped;
 static PS4_D3D11_QUERY PredicateQuery;
 static UINT CopyCount, CopySource[4], CopyTarget[4], CopySize[4], UploadAllocationBytes;
 static HRESULT FlushResult, LockResult;
@@ -166,6 +166,11 @@ static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *dev)
     CHECK(dev == &Device);
     return Predicated ? &PredicateQuery : NULL;
 }
+static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *dev, BOOL gpu_capable)
+{
+    CHECK(dev == &Device && (gpu_capable || !Predicated));
+    return !Skipped;
+}
 static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE allocation)
 {
     CHECK(dev == &Device && allocation == 0);
@@ -225,7 +230,7 @@ static void Reset(void)
     Mapped = (D3D10DDI_MAPPED_SUBRESOURCE){0};
     FlushResult = LockResult = 0;
     Flushes = Locks = Unlocks = LockedAllocation = 0;
-    Predicated = FALSE;
+    Predicated = Skipped = FALSE;
     CopyCount = 0;
     UploadAllocationBytes = 16;
 }
@@ -333,6 +338,13 @@ static void CheckPredicatedUpload(void)
     Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
         0, &box, next, 4, 0);
     CHECK(Device.Error == E_INVALIDARG && Locks == 2 && CopyCount == 4);
+
+    /* The CPU has decided against the update. */
+    Reset();
+    Skipped = TRUE;
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, NULL, next, 0, 0);
+    CHECK(Device.Error == S_OK && !Flushes && !Locks && !CopyCount);
 }
 
 static void CheckPredicatedTiledBcUpload(void)
