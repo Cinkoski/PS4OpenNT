@@ -960,6 +960,8 @@ Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)
     }
     if ((Flags & ~PS4_3D_SRV_FLAG_DIM_MASK) != 0UL)
         return FALSE;
+    if (Ps4WddmIsBlockCompressedFormat(Srv->Format) && Dim == PS4_3D_SRV_DIM_CUBE)
+        return (Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL;
     if (Ps4WddmIsBlockCompressedFormat(Srv->Format) ||
         (Srv->Format >= PS4_3D_FMT_R8_UNORM && Srv->Format <= PS4_3D_FMT_R10G10B10A2_UNORM) ||
         Srv->Format == PS4_3D_FMT_R16_FLOAT ||
