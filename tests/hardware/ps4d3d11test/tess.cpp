@@ -2177,6 +2177,51 @@ static void PixelUavs(Test &T)
     T.Expect(Expected);
 }
 
+/* ------------------------------------------------------------ DrawAuto -- */
+
+/* The vertex shader alone writes the control points of 17 patches and three more vertices,
+ * in two draws. Then DrawAuto takes them as patches, from patch Skipped on. */
+static void AutoPatches(Test &T, UINT Skipped)
+{
+    static const char Source[] =
+        "struct VO { float4 p : SV_Position; uint id : ID; float f : FACTOR; };\n"
+        "VO main(uint id : ID, float f : FACTOR) { VO o; o.p = 0; o.id = id; o.f = f; return o; }\n";
+    static const D3D11_SO_DECLARATION_ENTRY Entries[] = {{0, "ID", 0, 0, 1, 0}, {0, "FACTOR", 0, 0, 1, 0}};
+    static const UINT Stride = sizeof(Vertex), Zero = 0, Append = ~0U;
+    const Shape S = Quad;
+    const UINT Patches = 17, Vertex0 = Skipped * S.In * Stride;
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_VERTEX_BUFFER, 24 * S.In * Stride);
+    ID3DBlob *Code = T.Compile("vs_5_0", Source);
+
+    T.Targets(120, 80);
+    T.Vs(Code);
+    Vertices(T, Code, 24 * S.In, S.In, MixedFactors);
+    T.Gs(Code, Entries, ARRAYSIZE(Entries), &Stride, 1);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    if (T.Bad())
+        return;
+    T.Ctx->SOSetTargets(1, &Buffer, &Zero);
+    T.Draw(5 * S.In + 1);
+    T.Ctx->SOSetTargets(0, NULL, NULL);
+    T.Ctx->SOSetTargets(1, &Buffer, &Append);
+    T.Draw((Patches - 5) * S.In + 2, 5 * S.In + 1);
+    T.Ctx->SOSetTargets(0, NULL, NULL);
+    T.Ctx->GSSetShader(NULL, NULL, 0);
+
+    Pipeline(T, S, FillDs, S.In, MixedFactors);
+    if (T.Bad())
+        return;
+    T.Ctx->IASetVertexBuffers(0, 1, &Buffer, &Stride, &Vertex0);
+    T.Ctx->DrawAuto();
+    Pixels Expected = T.Image();
+    for (UINT n = Skipped; n < Patches; ++n)
+        FillExpected(Expected, S, n, n - Skipped);
+    T.Expect(Expected);
+}
+
+static void DrawAuto(Test &T) { AutoPatches(T, 0); }
+static void DrawAutoOffset(Test &T) { AutoPatches(T, 3); }
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -2231,6 +2276,8 @@ const Case TessellationCases[] =
     {"tess_msaa", TESS, Multisampled, "four samples per pixel, resolved"},
     {"tess_predicate", TESS | GATE_PREDICATE, Predicated, "occlusion predicate of patches decides about patches"},
     {"tess_ps_uav", TESS | GATE_PS_UAV, PixelUavs, "pixel shader counts and names pixels in two buffers"},
+    {"tess_draw_auto", TESS | SO | GATE_DRAW_AUTO, DrawAuto, "DrawAuto of control points from stream output, incomplete patch"},
+    {"tess_draw_auto_offset", TESS | SO | GATE_DRAW_AUTO, DrawAutoOffset, "same with a vertex buffer offset"},
     {"tess_gs_quad", TESS_GS, GsQuad, "a geometry shader passes the triangles of quad patches on"},
     {"tess_gs_tri", TESS_GS, GsTri, "same, triangle patches"},
     {"tess_gs_lines", TESS_GS, GsLines, "same, lines of isoline patches"},
