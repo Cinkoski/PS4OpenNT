@@ -1856,11 +1856,14 @@ execute_mimg(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t dw1)
                     as_u32(sampled_value[component]);
             }
         }
-        else if (op == 0u || store)
+        else if (op == 0u || op == 1u || store)
         {
             uint32_t width = (vm->Sgprs[resource + 2u] & 0x3fffu) + 1u;
             if (x >= width)
                 continue;
+            /* LOAD_MIP: the level follows x and y. Images have one level. */
+            if (op == 1u && vm->Vgprs[address + 2u][lane])
+                return vm_fail(vm, "unsupported mip level at PC %u", vm->Pc);
             if (store)
             {
                 uint32_t values[4] = {0};

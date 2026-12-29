@@ -4221,6 +4221,7 @@ srv_block_offset(const GCN_CTX *c)
         case PS4_GCN_STAGE_VS: return PS4_3D_VS_TBL_SRV_BLOCK;
         case PS4_GCN_STAGE_CS: return PS4_3D_CS_TBL_SRV_BLOCK;
         case PS4_GCN_STAGE_GS: return PS4_3D_GS_TBL_SRV_BLOCK;
+        case PS4_GCN_STAGE_HS: return PS4_3D_HS_TBL_SRV_BLOCK;
         default:               return PS4_3D_PS_TBL_SRV_BLOCK;
     }
 }

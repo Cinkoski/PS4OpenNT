@@ -31,6 +31,10 @@ typedef struct _PS4_GFX7_TESS_DRAW
     ULONG Domain, Partitioning, Topology; /* D3D11 token values. */
     ULONG LdsBytesPerPatch, OffchipBytesPerPatch;
     BOOLEAN UsesPrimitiveId; /* The HS or the DS reads it. */
+    /* The tables may hold no valid descriptors when the programs read none. The V#s of
+     * b0 are zero for a stage without a table. */
+    ULONGLONG HsTableMc, DsTableMc;
+    ULONG HsCb0[4], DsCb0[4];
 } PS4_GFX7_TESS_DRAW;
 
 /* The DS or the PS behind it reads the primitive ID: v3 of the DS. */
@@ -43,11 +47,10 @@ Ps4Gfx7StageHasPrimitiveId(ULONG DsRsrc1)
 /* Replaces the standalone VS state of a draw: programs, rings, user SGPRs of the HS and
  * the DS, thread groups and the patch primitive type. Ls carries RSRC2 without LDS_SIZE.
  * The caller writes the LS user SGPRs and, when Ps4Gfx7StageHasPrimitiveId says so, GS
- * scenario A with VGT_PRIMITIVEID_EN. The tables may hold no valid descriptors when
- * the programs read none. */
+ * scenario A with VGT_PRIMITIVEID_EN. */
 static __inline BOOLEAN
 Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *VertexStage,
-                                const PS4_GFX7_TESS_DRAW *Tess, ULONGLONG HsTableMc, ULONGLONG DsTableMc)
+                                const PS4_GFX7_TESS_DRAW *Tess)
 {
     const ULONGLONG Limit = 1ULL << 40;
     const ULONG Patches = Ps4Gfx7PlanTessPatches(Tess->InputPoints, Tess->OutputPoints,
@@ -86,10 +89,10 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
 
     /* HS: s[0:1] table, s[2:5] CB0, s[6:9] off-chip ring, s[10:13] factor ring, s14 patches. */
     Ps4IbSetShRegSeq(Ib, PS4_GFX7_REG_USER_DATA_HS_0, 16UL, FALSE);
-    Ps4IbWrite(Ib, (ULONG)HsTableMc);
-    Ps4IbWrite(Ib, (ULONG)(HsTableMc >> 32));
+    Ps4IbWrite(Ib, (ULONG)Tess->HsTableMc);
+    Ps4IbWrite(Ib, (ULONG)(Tess->HsTableMc >> 32));
     for (i = 0UL; i < 4UL; ++i)
-        Ps4IbWrite(Ib, 0UL);
+        Ps4IbWrite(Ib, Tess->HsCb0[i]);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Offchip[i]);
     for (i = 0UL; i < 4UL; ++i)
@@ -98,10 +101,10 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
     Ps4IbWrite(Ib, 0UL);
     /* DS: s[0:1] table, s[2:5] CB0, s[6:9] off-chip ring, s10 patches. */
     Ps4IbSetShRegSeq(Ib, PS4_GFX7_REG_USER_DATA_VS_0, 16UL, FALSE);
-    Ps4IbWrite(Ib, (ULONG)DsTableMc);
-    Ps4IbWrite(Ib, (ULONG)(DsTableMc >> 32));
+    Ps4IbWrite(Ib, (ULONG)Tess->DsTableMc);
+    Ps4IbWrite(Ib, (ULONG)(Tess->DsTableMc >> 32));
     for (i = 0UL; i < 4UL; ++i)
-        Ps4IbWrite(Ib, 0UL);
+        Ps4IbWrite(Ib, Tess->DsCb0[i]);
     for (i = 0UL; i < 4UL; ++i)
         Ps4IbWrite(Ib, Offchip[i]);
     Ps4IbWrite(Ib, Patches);

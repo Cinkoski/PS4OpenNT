@@ -1210,7 +1210,7 @@ static NTSTATUS
 Ps4WddmBuildExtSrvTables(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
-    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpu)
+    _Inout_updates_bytes_(PS4_3D_TESS_TBL_END) PVOID SlotCpu)
 {
     const PS4_3D_EXT_SECTION *Section;
 

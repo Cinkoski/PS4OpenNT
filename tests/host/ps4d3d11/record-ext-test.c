@@ -91,6 +91,9 @@ main(void)
     const SECTION Stage[] = {{PS4_3D_EXT_STAGES, 16, 1}};
     const SECTION Private[] = {
         {PS4_3D_EXT_STAGE_VS, 0, 2}, {PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_GS, 0, 1}};
+    const SECTION Tess[] = {
+        {PS4_3D_EXT_STAGE_VS, 0, 1}, {PS4_3D_EXT_STAGE_HS, 3, 1}, {PS4_3D_EXT_STAGE_DS, 0, 1},
+        {PS4_3D_EXT_STAGE_DS, 16, 112}};
     const PS4_3D_EXT_SECTION *Section;
     ULONG Size, First, i, Seed = 1;
 
@@ -138,6 +141,23 @@ main(void)
     CHECK(!Ps4WddmValidExtLayout(Cmd));
     Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS;
     CHECK(!Ps4WddmValidExtLayout(Cmd));
+
+    /* HS and DS sections need a tessellation draw whose stage reads a table. */
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Tess, 4) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, &Tess[1], 1) == 0);
+    Build(Buffer, PS4_3D_OP_DRAW, Tess, 4);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    for (i = 0; i < 4; ++i)
+    {
+        Cmd->Tess.Flags = i * PS4_3D_TESS_HS_TABLE;
+        CHECK(Ps4WddmValidExtLayout(Cmd) == (Cmd->Tess.Flags == PS4_3D_TESS_TABLES));
+    }
+    Build(Buffer, PS4_3D_OP_DRAW, Tess, 1);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    Cmd->Tess.Flags = 0;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
     CHECK(!Ps4WddmFirstExtSection((Cmd->Size = sizeof(*Cmd), Cmd)));
 
     /* Truncated, padded and misaligned sizes. */
