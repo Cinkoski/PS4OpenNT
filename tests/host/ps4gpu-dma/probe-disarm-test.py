@@ -26,9 +26,11 @@ def extract(name):
     return match.group()
 
 
-begun = re.findall(r'Ps4GpuBeginProbe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\)', SOURCE)
+begun = re.findall(r'Ps4GpuBegin(?:Validated)?Probe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\)', SOURCE)
 ended = re.findall(r'Ps4GpuEndProbe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\);', SOURCE)
 assert begun and begun == ended and len(set(begun)) == len(begun), (begun, ended)
+validated = re.findall(r'Ps4GpuBeginValidatedProbe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\)', SOURCE)
+assert validated == ["GfxConditionalExecProbe", "GfxPipelineStatsProbe"], validated
 
 HARNESS = r"""
 #include <assert.h>
@@ -47,13 +49,23 @@ typedef unsigned long long ULONGLONG;
 typedef const wchar_t *PCWSTR;
 typedef void *PDEVICE_OBJECT;
 typedef struct { struct { ULONGLONG NextFence; } GfxRing; ULONGLONG Completed; } GFX;
-typedef struct { struct { GFX Gfx; struct { BOOLEAN AdvancedProbePending; } Gfx3d; } Hw; } PS4GPU_CONTEXT,
-    *PPS4GPU_CONTEXT;
+typedef struct { struct { GFX Gfx; struct { BOOLEAN AdvancedProbePending; } Gfx3d; } Hw; ULONG PciVendorId, PciDeviceId; }
+    PS4GPU_CONTEXT, *PPS4GPU_CONTEXT;
+#define PS4GPU_PCI_VENDOR_AMD 0x1002
+#define PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH 0x9923
+#define ABSENT 99UL
+#define STATUS_OBJECT_NAME_NOT_FOUND (-2)
 
 static ULONG Disk;
 static NTSTATUS WriteStatus;
 static ULONGLONG Ps4Gfx7QueryCompletedFence(GFX *Gfx, BOOLEAN IsCompute) { assert(!IsCompute); return Gfx->Completed; }
 static BOOLEAN Ps4GpuProbeEnabled(PDEVICE_OBJECT Object, PCWSTR Name) { (void)Object; (void)Name; return Disk == 1; }
+static NTSTATUS Ps4GpuReadDriverDword(PDEVICE_OBJECT Object, PCWSTR Name, ULONG *Value)
+{
+    (void)Object; (void)Name;
+    *Value = Disk;
+    return Disk == ABSENT ? STATUS_OBJECT_NAME_NOT_FOUND : 0;
+}
 static NTSTATUS Ps4GpuWriteDriverDword(PDEVICE_OBJECT Object, PCWSTR Name, ULONG Value)
 {
     (void)Object; (void)Name;
@@ -102,6 +114,23 @@ int main(void)
     Context.Hw.Gfx3d.AdvancedProbePending = FALSE;
     Context.Hw.Gfx.Completed = 3;
     assert(!Ps4GpuBeginProbe(&Context, NULL, L"Probe") && Disk == 1);
+
+    /* A validated probe also runs without a value, but only on the console that passed it. */
+    Context.Hw.Gfx.Completed = Context.Hw.Gfx.GfxRing.NextFence;
+    Disk = ABSENT;
+    assert(!Ps4GpuBeginValidatedProbe(&Context, NULL, L"Probe") && Disk == ABSENT);
+    Context.PciVendorId = PS4GPU_PCI_VENDOR_AMD;
+    Context.PciDeviceId = PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH;
+    assert(!Ps4GpuBeginProbe(&Context, NULL, L"Probe") && Disk == ABSENT);
+    assert(Ps4GpuBeginValidatedProbe(&Context, NULL, L"Probe") && Disk == 0);
+    /* The console hung: the value stays 0, as after an explicit 0. */
+    assert(!Ps4GpuBeginValidatedProbe(&Context, NULL, L"Probe") && Disk == 0);
+    Disk = 1;
+    assert(Ps4GpuBeginValidatedProbe(&Context, NULL, L"Probe") && Disk == 0);
+    Ps4GpuEndProbe(&Context, NULL, L"Probe");
+    assert(Disk == 1);
+    WriteStatus = -1;
+    assert(!Ps4GpuBeginValidatedProbe(&Context, NULL, L"Probe"));
     puts("self-disarming probes: ok");
     return 0;
 }
@@ -109,7 +138,8 @@ int main(void)
 
 functions = "\n\n".join(
     extract(name)
-    for name in ("Ps4GpuDisarmProbe", "Ps4GpuGfxRingIdle", "Ps4GpuBeginProbe", "Ps4GpuEndProbe")
+    for name in ("Ps4GpuHoldProbeOff", "Ps4GpuDisarmProbe", "Ps4GpuGfxRingIdle", "Ps4GpuBeginProbe", "Ps4GpuEndProbe",
+                 "Ps4GpuValidatedGate", "Ps4GpuBeginValidatedProbe")
 )
 with tempfile.TemporaryDirectory() as directory:
     source = Path(directory) / "probe-disarm.c"

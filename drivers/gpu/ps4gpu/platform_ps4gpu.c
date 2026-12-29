@@ -1771,23 +1771,29 @@ Ps4GpuWriteDriverDword(
     return Status;
 }
 
-/* For a probe that could hang the GPU or the console: the opt-in is off on the disk while
- * the probe runs. The caller sets it again when the probe has returned with the GPU idle,
- * so after a hang the next start skips the probe. */
+/* For a probe that could hang the GPU or the console: its value is 0 on the disk while the
+ * probe runs. The caller sets it again when the probe has returned with the GPU idle, so
+ * after a hang the next start skips the probe. */
+static BOOLEAN
+Ps4GpuHoldProbeOff(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    NTSTATUS Status = Ps4GpuWriteDriverDword(PhysicalDeviceObject, ValueName, 0UL);
+
+    if (!NT_SUCCESS(Status))
+        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: %ls skipped: cannot disarm it for the run (0x%08lx)\n",
+                  ValueName, (ULONG)Status);
+    return NT_SUCCESS(Status);
+}
+
 static BOOLEAN
 Ps4GpuDisarmProbe(
     _In_ PDEVICE_OBJECT PhysicalDeviceObject,
     _In_ PCWSTR ValueName)
 {
-    NTSTATUS Status;
-
-    if (!Ps4GpuProbeEnabled(PhysicalDeviceObject, ValueName))
-        return FALSE;
-    Status = Ps4GpuWriteDriverDword(PhysicalDeviceObject, ValueName, 0UL);
-    if (!NT_SUCCESS(Status))
-        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: %ls skipped: cannot disarm it for the run (0x%08lx)\n",
-                  ValueName, (ULONG)Status);
-    return NT_SUCCESS(Status);
+    return Ps4GpuProbeEnabled(PhysicalDeviceObject, ValueName) &&
+           Ps4GpuHoldProbeOff(PhysicalDeviceObject, ValueName);
 }
 
 static BOOLEAN
@@ -1844,6 +1850,21 @@ Ps4GpuValidatedGate(
         return FALSE;
     }
     return Value != 0;
+}
+
+/* Ps4GpuBeginProbe for a probe that has passed on a PS4 Slim: there an absent value starts
+ * it too. The first run writes the value, so a hang still keeps it off at the next start. */
+static BOOLEAN
+Ps4GpuBeginValidatedProbe(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ PCWSTR ValueName)
+{
+    if (Context->PciVendorId != PS4GPU_PCI_VENDOR_AMD || Context->PciDeviceId != PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH)
+        return Ps4GpuBeginProbe(Context, PhysicalDeviceObject, ValueName);
+    return !Context->Hw.Gfx3d.AdvancedProbePending && Ps4GpuGfxRingIdle(Context) &&
+           Ps4GpuValidatedGate(PhysicalDeviceObject, ValueName) &&
+           Ps4GpuHoldProbeOff(PhysicalDeviceObject, ValueName);
 }
 
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
@@ -3036,7 +3057,7 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.SeparateVsSrvsProbePassed = NT_SUCCESS(HwStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: separate VS SRV nine-texture draw/readback status=0x%08lx\n", (ULONG)HwStatus);
             }
-            if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTimestampProbe"))
+            if (VerifiedPciId && Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxTimestampProbe"))
             {
                 ULONG TimestampHz = 0UL;
                 HwStatus = Ps4GpuReadDriverDword(Device->PhysicalDeviceObject, L"GfxTimestampHz", &TimestampHz);
@@ -3048,8 +3069,9 @@ SoftGpuPlatformQueryStart(
                 }
                 HwStatus = Ps4Gfx3dProbeTimestamp(&Context->Hw.Gfx3d, TimestampHz);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamp probe status=0x%08lx\n", (ULONG)HwStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxTimestampProbe");
             }
-            if (VerifiedPciId && Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxConditionalExecProbe"))
+            if (VerifiedPciId && Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxConditionalExecProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeConditionalExecution(&Context->Hw.Gfx3d);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 cond_exec probe status=0x%08lx\n", (ULONG)HwStatus);
@@ -3079,7 +3101,7 @@ SoftGpuPlatformQueryStart(
                 }
                 Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxConditionalExecProbe");
             }
-            if (VerifiedPciId && Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxPipelineStatsProbe"))
+            if (VerifiedPciId && Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxPipelineStatsProbe"))
             {
                 HwStatus = Ps4Gfx3dProbePipelineStats(&Context->Hw.Gfx3d, FALSE);
                 Context->Hw.Gfx3d.PipelineStatsProbePassed = NT_SUCCESS(HwStatus);

@@ -144,7 +144,8 @@ Both logs, complete, are the test result.
 - To close a path, set its value in the display driver key to `0` as a
   `REG_DWORD` and restart. The values are `GfxVsSoDxbcProbe`, `GfxSoSlotsProbe`,
   `GfxDrawAutoProbe`, `GfxPointGsProbe`, `GfxGeometryGsProbe`, `GfxGsSoProbe`,
-  `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
+  `GfxSoStatsProbe`, `GfxExperimentalSrvExt`, `GfxConditionalExecProbe` and
+  `GfxPipelineStatsProbe`. Except for the last two, a probe that hangs the GPU can
   leave the driver not working on every boot until its value is `0`, so have a
   second boot medium ready.
 - `GfxTessProbe` is different: it is off by default, because tessellation is not
@@ -154,10 +155,15 @@ Both logs, complete, are the test result.
 - `GfxTessGsProbe` is off by default too. It checks a geometry shader and stream output
   behind patches after `GfxTessProbe` has passed, with one
   `ps4gpu: tessellation GS case=` line per case.
-- The driver holds the values of the tessellation, MSAA, `GfxConditionalExecProbe` and
-  `GfxPipelineStatsProbe` probes at `0` while the probe runs. After a hang the display
-  driver does not start, but the next start skips that probe. The value is `1` again when
-  the probe has returned with the GPU idle, also if it failed.
+- The driver holds the values of the tessellation, MSAA, `GfxTimestampProbe`,
+  `GfxConditionalExecProbe` and `GfxPipelineStatsProbe` probes at `0` while the probe
+  runs. After a hang the display driver does not start, but the next start skips that
+  probe. The value is `1` again when the probe has returned with the GPU idle, also if it
+  failed.
+- `GfxConditionalExecProbe` (gate `predicate`) and `GfxPipelineStatsProbe` (`statistics`)
+  are on by default on a PS4 Slim, where they have passed. `-gates off` keeps a `0` in
+  them, because it can mean that the probe hung; `-gates on` or deleting the value tries
+  the probe again.
 - `GfxMsaaFormatsProbe` needs a passed `GfxMsaaRasterProbe`. It writes one
   `ps4gpu: MSAA format` line per format and sample count, with the `PS4_3D_FMT_*` number
   of `ps4_wddm_3d.h`; all four error counts must be 0. One bad format keeps all of
@@ -171,10 +177,10 @@ Both logs, complete, are the test result.
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
-  (gates `msaa`, `msaa-depth` and `msaa-formats`), `GfxConditionalExecProbe` (`predicate`) and
-  `GfxPipelineStatsProbe` (`statistics`), which are off by default. It leaves out
-  `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
-  `GfxSeparateVsSrvProbe` and `GfxTimestampProbe`.
+  (gates `msaa`, `msaa-depth` and `msaa-formats`), which are off by default, and
+  `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
+  `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable` and
+  `GfxSeparateVsSrvProbe`.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:

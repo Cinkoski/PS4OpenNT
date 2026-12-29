@@ -8,8 +8,9 @@
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
  * starts. All but the last four run a probe on the GPU, and the path opens only
- * after the probe passed. The driver turns the values that are off by default off
- * while their probe runs, so that a hang happens only once. Do not add a value of a
+ * after the probe passed. The driver turns the values that are off by default, and
+ * those of the predicate and statistics probes, off while their probe runs, so that
+ * a hang happens only once. Do not add a value of a
  * probe without that protection, or GfxMsaaArrayRtvProbe, which stalled the GPU.
  */
 #include "test.h"
@@ -29,6 +30,7 @@ static const struct
 {
     const char *Name;
     bool DefaultOn;
+    bool KeepZero;      /* 0 is how the driver remembers that this default-on probe hung. */
 } GateValues[] =
 {
     {"GfxMsaaResolveProbe", false}, {"GfxMsaaRasterProbe", false}, {"GfxMsaaDepthProbe", false},
@@ -36,7 +38,8 @@ static const struct
     {"GfxMsaaD16SrvProbe", false}, {"GfxMsaaD32S8SrvsProbe", false}, {"GfxMsaaIntegerClearProbe", false},
     {"GfxMsaaFormatsProbe", false},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
-    {"GfxConditionalExecProbe", false}, {"GfxPipelineStatsProbe", false},
+    {"GfxTimestampProbe", false}, /* Only measures and logs the clock. */
+    {"GfxConditionalExecProbe", true, true}, {"GfxPipelineStatsProbe", true, true},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
@@ -250,7 +253,10 @@ int GateCommand(const char *Argument)
             Error = RegSetValueExA(Key, GateValues[i].Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
         else if (Argument)
         {
-            Error = RegDeleteValueA(Key, GateValues[i].Name);
+            if (!GateValues[i].KeepZero ||
+                RegQueryValueExA(Key, GateValues[i].Name, NULL, NULL, (BYTE *)&Value, &Bytes) != ERROR_SUCCESS ||
+                Value != 0)
+                Error = RegDeleteValueA(Key, GateValues[i].Name);
             if (Error == ERROR_FILE_NOT_FOUND)
                 Error = ERROR_SUCCESS;
         }
