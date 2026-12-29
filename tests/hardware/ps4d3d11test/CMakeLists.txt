@@ -12,6 +12,7 @@ ps4_add_console(ps4d3d11test
         geometry.cpp
         streamout.cpp
         srv.cpp
+        limits.cpp
         tess.cpp
         cs.cpp
         fl11.cpp

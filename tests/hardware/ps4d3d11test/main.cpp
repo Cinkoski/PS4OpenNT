@@ -740,6 +740,7 @@ static const struct
     {"gs", GeometryCases, &GeometryCaseCount, (D3D_FEATURE_LEVEL)0},
     {"so", StreamOutputCases, &StreamOutputCaseCount, (D3D_FEATURE_LEVEL)0},
     {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"limits", LimitCases, &LimitCaseCount, (D3D_FEATURE_LEVEL)0},
     /* Only the suites with 11_0 here need it. The others stay on 10_1 when the driver reports it,
      * so that their results can be compared with earlier runs. */
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
@@ -901,7 +902,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, tess, cs, fl11.\n"
+         "Without names every case runs. Suites: gs, so, srv, limits, tess, cs, fl11.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -1000,7 +1001,7 @@ static int Run(int argc, char **argv)
     {
         for (UINT s = 0; s < ARRAYSIZE(Suites); ++s)
             for (UINT i = 0; i < *Suites[s].Count; ++i)
-                printf("%-4s %-30s %s\n", Suites[s].Name, Suites[s].Cases[i].Name, Suites[s].Cases[i].What);
+                printf("%-6s %-30s %s\n", Suites[s].Name, Suites[s].Cases[i].Name, Suites[s].Cases[i].What);
         return 0;
     }
 
