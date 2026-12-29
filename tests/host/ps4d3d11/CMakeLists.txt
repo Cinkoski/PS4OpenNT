@@ -198,7 +198,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
               Ps4VsFitsSoRecord Ps4ResolveSoVsVariant
               Ps4SoActiveSlots Ps4SoStatsCovered Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
-              Ps4ViewportScissor Ps4EmitDraw)
+              Ps4ViewportScissor Ps4LayerRows Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()
@@ -241,6 +241,16 @@ add_executable(ps4d3d11_mip_layout_test mip-layout-test.c)
 target_include_directories(ps4d3d11_mip_layout_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_mip_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
+
+foreach(entry Ps4UseNativeMips Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
+              Ps4LayerRows Ps4ViewLayers)
+    umd_function(${entry})
+endforeach()
+configure_file(native-mips-test.c.in native-mips-test.c @ONLY)
+add_executable(ps4d3d11_native_mips_test "${CMAKE_CURRENT_BINARY_DIR}/native-mips-test.c")
+target_include_directories(ps4d3d11_native_mips_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_native_mips_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.native_mips COMMAND ps4d3d11_native_mips_test)
 
 add_executable(ps4d3d11_record_ext_test record-ext-test.c)
 target_include_directories(ps4d3d11_record_ext_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")

@@ -1,0 +1,255 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     PS4 D3D11 textures with the native mip layout, and their views
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef bool BOOL, BOOLEAN;
+typedef void VOID;
+typedef uint32_t ULONG;
+typedef uint64_t ULONGLONG, UINT64;
+typedef uint8_t UCHAR;
+typedef int32_t LONG;
+typedef float FLOAT;
+typedef unsigned int UINT, D3DKMT_HANDLE;
+typedef enum
+{
+    DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_ANY, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_NV12
+} DXGI_FORMAT;
+typedef enum
+{
+    D3D10DDIRESOURCE_BUFFER = 1, D3D10DDIRESOURCE_TEXTURE1D, D3D10DDIRESOURCE_TEXTURE2D,
+    D3D10DDIRESOURCE_TEXTURE3D, D3D10DDIRESOURCE_TEXTURECUBE
+} D3D10DDIRESOURCE_TYPE;
+#define TRUE true
+#define FALSE false
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define PS4_D3D11_SURFACE_ALIGN 256U
+#define D3D10_DDI_USAGE_DEFAULT 0
+#define D3D10_DDI_USAGE_IMMUTABLE 1
+#define D3D10_DDI_USAGE_DYNAMIC 2
+#define D3D10_DDI_BIND_SHADER_RESOURCE 0x8U
+#define D3D10_DDI_BIND_RENDER_TARGET 0x20U
+#define D3D10_DDI_BIND_DEPTH_STENCIL 0x40U
+#define D3D11_DDI_BIND_UNORDERED_ACCESS 0x100U
+#define D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP 0x1U
+#define D3D10_DDI_RESOURCE_MISC_SHARED 0x2U
+#define D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP 0x80U
+
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4gfx7_bc.h>
+#include <ps4/ps4gfx7_mip.h>
+
+@subresource_type@
+typedef struct { UINT TexelWidth, TexelHeight, TexelDepth; } D3D10DDI_MIPINFO;
+typedef struct
+{
+    const D3D10DDI_MIPINFO *pMipInfoList;
+    struct { UINT Count; } SampleDesc;
+} D3D11DDIARG_CREATERESOURCE;
+typedef struct
+{
+    UINT hAllocation, Dimension, Usage, BindFlags, MapFlags, MiscFlags, ByteSize, TotalAllocBytes;
+    UINT MipLevels, ArraySize, SubresourceCount, MsaaSamples, BytesPerPixel;
+    DXGI_FORMAT DxgiFormat;
+    PS4_3D_FORMAT Ps4Format;
+    BOOL IsPrimary, IsShared, MsaaCenter, IsBlockCompressed, NativeMip2d, NativeMips, BcTiled, BcExpanded;
+    FLOAT ResourceMinLod;
+    PS4_D3D11_SUBRESOURCE *Subresources;
+} PS4_D3D11_RESOURCE;
+@srv_type@
+@uav_type@
+
+static UINT Ps4AlignUpU32(UINT Value, UINT Align) { return (Value + Align - 1U) & ~(Align - 1U); }
+static BOOL Ps4IsDepthFormat(DXGI_FORMAT Format) { return Format == DXGI_FORMAT_D32_FLOAT; }
+
+@Ps4UseNativeMips@
+@Ps4PackResourceMinLod@
+@Ps4FillNativeMipsSrv@
+@Ps4FillSrvBinding@
+@Ps4FillUavBinding@
+@Ps4LayerRows@
+@Ps4ViewLayers@
+
+static PS4_D3D11_SUBRESOURCE Subs[15 * 12];
+
+/* What Ps4CreateResource does for a native mip chain. */
+static BOOL
+Create(PS4_D3D11_RESOURCE *Res, UINT Dimension, PS4_3D_FORMAT Format, UINT Bytes,
+       UINT Width, UINT Height, UINT Depth, UINT Layers, UINT Levels)
+{
+    const D3D10DDI_MIPINFO Mip = {Width, Height, Depth};
+    const D3D11DDIARG_CREATERESOURCE Args = {&Mip, {1}};
+    PS4_GFX7_MIP_LEVEL Native[PS4_GFX7_MIP_MAX_LEVELS];
+    ULONG Span;
+    UINT m, a;
+
+    *Res = (PS4_D3D11_RESOURCE){.hAllocation = 1, .Dimension = Dimension, .Usage = D3D10_DDI_USAGE_DEFAULT,
+        .BindFlags = Res->BindFlags ? Res->BindFlags : D3D10_DDI_BIND_SHADER_RESOURCE,
+        .MiscFlags = Res->MiscFlags, .MipLevels = Levels, .ArraySize = Layers,
+        .SubresourceCount = Levels * Layers, .BytesPerPixel = Bytes, .DxgiFormat = DXGI_FORMAT_ANY,
+        .Ps4Format = Format, .IsBlockCompressed = Ps4WddmIsBlockCompressedFormat(Format), .Subresources = Subs};
+    Res->NativeMips = Ps4UseNativeMips(Res, &Args, FALSE, Native, &Span);
+    if (!Res->NativeMips)
+        return FALSE;
+    Res->ByteSize = Span;
+    Res->TotalAllocBytes = (Span + 4095U) & ~4095U;
+    CHECK(Levels * Layers <= sizeof(Subs) / sizeof(Subs[0]));
+    for (m = 0; m < Levels; ++m)
+        for (a = 0; a < Layers; ++a)
+            Subs[m + a * Levels] = (PS4_D3D11_SUBRESOURCE){Native[m].Offset + a * Native[m].SliceBytes,
+                max(1U, Width >> m), max(1U, Height >> m), max(1U, Depth >> m),
+                Native[m].PitchBytes, Native[m].SliceBytes};
+    return TRUE;
+}
+
+static void
+TestLayoutChoice(void)
+{
+    const D3D10DDI_MIPINFO Mip = {16, 16, 1};
+    D3D11DDIARG_CREATERESOURCE Args = {&Mip, {1}};
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS];
+    PS4_D3D11_RESOURCE Res = {0}, Good;
+    ULONG Span;
+
+    Res.BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET | D3D11_DDI_BIND_UNORDERED_ACCESS;
+    Res.MiscFlags = D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP | 4U | D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP;
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURECUBE, PS4_3D_FMT_R16G16B16A16_FLOAT, 8, 16, 16, 1, 6, 5));
+    Good = Res;
+#define REJECTED(change) do { Res = Good; change; \
+        CHECK(!Ps4UseNativeMips(&Res, &Args, FALSE, Levels, &Span)); } while (0)
+    REJECTED(Res.MipLevels = 1);
+    REJECTED(Res.BindFlags = D3D10_DDI_BIND_RENDER_TARGET);
+    REJECTED(Res.BindFlags |= D3D10_DDI_BIND_DEPTH_STENCIL);
+    REJECTED(Res.Usage = D3D10_DDI_USAGE_DYNAMIC);
+    REJECTED(Res.IsPrimary = TRUE);
+    REJECTED(Res.IsShared = TRUE);
+    REJECTED(Res.MiscFlags |= D3D10_DDI_RESOURCE_MISC_SHARED);
+    REJECTED(Res.MsaaSamples = 4);
+    REJECTED(Res.BytesPerPixel = 12);
+    REJECTED(Res.DxgiFormat = DXGI_FORMAT_NV12);
+    Res = Good;
+    CHECK(!Ps4UseNativeMips(&Res, &Args, TRUE, Levels, &Span));
+    Args.pMipInfoList = NULL;
+    CHECK(!Ps4UseNativeMips(&Res, &Args, FALSE, Levels, &Span));
+}
+
+static void
+TestShaderResourceViews(void)
+{
+    PS4_D3D11_RESOURCE Res = {0};
+    PS4_D3D11_SRV Srv = {.Resource = &Res, .Ps4Format = PS4_3D_FMT_R16G16B16A16_FLOAT,
+        .Dimension = D3D10DDIRESOURCE_TEXTURE2D};
+    PS4_3D_SRV_BINDING Binding = {0};
+    UINT Offset = 1;
+
+    /* Slices 2 and 3 of the levels 1 and 2 of five slices, padded to eight. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURE2D, PS4_3D_FMT_R16G16B16A16_FLOAT, 8, 16, 16, 1, 5, 5));
+    Srv.MostDetailedMip = 1;
+    Srv.MipLevels = 2;
+    Srv.FirstArraySlice = 2;
+    Srv.ArraySize = 2;
+    Srv.Subresource = 1 + 2 * 5;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
+    CHECK(Offset == 0 && Binding.Width == 16 && Binding.Height == 16 && Binding.DepthOrArray == 2);
+    CHECK(Binding.MipLevels == 2 && Binding.PitchBytes == PS4_3D_SRV_NATIVE_SLICES(2, 5));
+    CHECK(Binding.Flags == (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY) |
+                            1UL << PS4_3D_SRV_MIP2D_FIRST_SHIFT));
+    CHECK(Binding.ByteSize == 8 * (128 * 16 + 64 * 8 + 64 * 8)); /* 4 x 4 texels need a pitch of 16. */
+    CHECK(Subs[3].Offset == Binding.ByteSize);
+    Res.TotalAllocBytes = Binding.ByteSize - 1;
+    CHECK(!Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
+
+    /* One level below the resource min LOD reads zero. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURE2D, PS4_3D_FMT_R16_FLOAT, 2, 16, 16, 1, 1, 5));
+    Res.ResourceMinLod = 1.5f;
+    Srv.Ps4Format = PS4_3D_FMT_R16_FLOAT;
+    Srv.MipLevels = Srv.ArraySize = 1;
+    Srv.FirstArraySlice = 0;
+    Srv.Subresource = 1;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
+    CHECK(PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == PS4_3D_SRV_MIP2D_MINLOD_EMPTY);
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == 0);
+
+    /* A volume counts the slices of level 0. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURE3D, PS4_3D_FMT_R16_FLOAT, 2, 16, 8, 6, 1, 4));
+    Srv.Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    Srv.MipLevels = 3;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
+    CHECK(Binding.Height == 8 && Binding.DepthOrArray == 6 && Binding.MipLevels == 3 &&
+          Binding.PitchBytes == PS4_3D_SRV_NATIVE_SLICES(0, 1) && Binding.ByteSize == Res.ByteSize);
+    CHECK(PS4_3D_SRV_IS_VOLUME(Binding.Flags));
+
+    /* The second cube. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURECUBE, PS4_3D_FMT_R16_FLOAT, 2, 16, 16, 1, 12, 5));
+    Srv.Dimension = D3D10DDIRESOURCE_TEXTURECUBE;
+    Srv.MostDetailedMip = 0;
+    Srv.MipLevels = 5;
+    Srv.ArraySize = Srv.FirstArraySlice = 6;
+    Srv.Subresource = 6 * 5;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
+    CHECK(Binding.DepthOrArray == 6 && Binding.PitchBytes == PS4_3D_SRV_NATIVE_SLICES(6, 12) &&
+          PS4_3D_SRV_FLAG_GET_DIM(Binding.Flags) == PS4_3D_SRV_DIM_CUBE && Binding.ByteSize == Res.ByteSize);
+
+    /* An integer view of the RGBA8 mip chain that has its own flag. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURE2D, PS4_3D_FMT_R8G8B8A8_UNORM, 4, 16, 16, 1, 1, 5));
+    Res.NativeMips = FALSE;
+    Res.NativeMip2d = TRUE;
+    Srv.Dimension = D3D10DDIRESOURCE_TEXTURE2D;
+    Srv.Ps4Format = PS4_3D_FMT_R8G8B8A8_UINT;
+    Srv.FirstArraySlice = Srv.Subresource = 0;
+    Srv.ArraySize = 1;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) &&
+          Binding.Flags == PS4_3D_SRV_FLAG_NATIVE_MIPS && Binding.ByteSize == Res.ByteSize);
+    Srv.Ps4Format = PS4_3D_FMT_R8G8B8A8_SRGB;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) &&
+          Binding.Flags == PS4_3D_SRV_FLAG_NATIVE_MIP2D && Binding.ByteSize == Res.ByteSize);
+}
+
+static void
+TestTargetViews(void)
+{
+    PS4_D3D11_RESOURCE Res = {0};
+    PS4_D3D11_UAV Uav = {.Resource = &Res, .Ps4Format = PS4_3D_FMT_R16_FLOAT,
+        .Dimension = D3D10DDIRESOURCE_TEXTURE2D, .Subresource = 1 + 2 * 3, .ArraySize = 3};
+    PS4_3D_SRV_BINDING Binding = {0};
+    UINT Offset = 0;
+
+    /* Level 1 is 20 x 5 texels in slices of eight rows. */
+    CHECK(Create(&Res, D3D10DDIRESOURCE_TEXTURE2D, PS4_3D_FMT_R16_FLOAT, 2, 40, 10, 1, 5, 3));
+    CHECK(Subs[1].RowPitch == 64 && Subs[1].SlicePitch == 512);
+    CHECK(Ps4LayerRows(&Res, &Subs[1]) == 8 && Ps4ViewLayers(&Res, &Subs[1], 1, 4, 0, FALSE) == 4);
+    CHECK(Ps4FillUavBinding(&Uav, &Binding, &Offset));
+    CHECK(Offset == Subs[1].Offset + 2 * 512 && Binding.Height == 5 && Binding.PitchBytes == 64 &&
+          Binding.ByteSize == 3 * 512 && Binding.DepthOrArray == 3);
+    CHECK(Binding.Flags == (PS4_3D_SRV_FLAG_PADDED_ROWS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)));
+    CHECK(Ps4WddmSliceRows(&Binding, Binding.Height) == 8);
+
+    Res.NativeMips = FALSE;
+    CHECK(Ps4LayerRows(&Res, &Subs[1]) == 5 && Ps4ViewLayers(&Res, &Subs[1], 1, 4, 0, FALSE) == 0);
+    CHECK(Ps4FillUavBinding(&Uav, &Binding, &Offset) && !(Binding.Flags & PS4_3D_SRV_FLAG_PADDED_ROWS));
+}
+
+int
+main(void)
+{
+    TestLayoutChoice();
+    TestShaderResourceViews();
+    TestTargetViews();
+    puts("PASS: native mip chains and their shader resource, storage and target views");
+    return 0;
+}

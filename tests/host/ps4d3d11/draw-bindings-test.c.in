@@ -72,7 +72,7 @@ typedef struct
     UINT TotalAllocBytes, SubresourceCount, ArraySize;
     PS4_D3D11_SUBRESOURCE *Subresources;
     PS4_3D_FORMAT Ps4Format;
-    BOOL DynamicRingEnabled, IsShared, IsOpened, IsMapped;
+    BOOL DynamicRingEnabled, IsShared, IsOpened, IsMapped, NativeMips;
 } PS4_D3D11_RESOURCE;
 typedef struct
 {
