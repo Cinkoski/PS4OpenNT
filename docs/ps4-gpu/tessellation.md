@@ -188,7 +188,7 @@ A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS
   every draw waits for the ones before it. Its content is scratch.
 - Versions 19 and 20 add a geometry shader and stream output, see
   [below](#geometry-shader-and-stream-output), and the later ones the
-  [output merger](#output-merger). Separate VS SRVs of version 7 cannot be combined with
+  [output merger and `DrawAuto`](#output-merger-and-drawauto). Separate VS SRVs of version 7 cannot be combined with
   patches; the driver uses an SRV section instead. The record bit
   `PRIMITIVE_ID` is not allowed either: the DS decides.
 - `DEPTH_BIAS` needs triangle output, as for the other draws.
@@ -241,13 +241,14 @@ The KMD accepts these records only after `GfxTessGsProbe` has passed, and then r
 `PS4GPU_UMD_FEATURE_TESS_GS`. Stream output also needs the probes of the paths without
 patches.
 
-### Output merger
+### Output merger and DrawAuto
 
 | Version | Content | Place of the patches |
 |---|---|---|
 | 21, `PS4_WDDM_3D_CMD_VERSION_TESS_MRT` | `Mrt` | `TessTail.Tess` |
 | 22, `PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT` | `GsMrt`: geometry shader and targets | `HighTess` |
 | 23, `PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS` | `CsUavs`: pixel-shader UAVs 1 to 7 | `TessTail.Tess` |
+| 24, `PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO` | `DrawAuto` | `TessTail.Tess` |
 
 The part without patches is where the version without patches has it, and it is validated,
 patched and emitted by the same code. No register depends on both parts; the host tests
@@ -260,6 +261,11 @@ does not read; a draw that needs one of the two ends with `E_NOTIMPL`.
 Version 23 has all limits of version 10: direct draws, one color target and buffers
 only, no depth buffer, MSAA, query, predicate, geometry shader or SRV section, and it
 needs `GfxExperimentalPsUavs`.
+
+Version 24 has a vertex count of 0. The draw packet is the one of version 16: the hardware
+divides the bytes that the stream output has written by the stride and, as for an indirect
+draw, leaves out an incomplete last patch. `DrawAuto` with a geometry shader, several
+targets, UAVs or an occlusion query stays unsupported, as without patches.
 
 MSAA, occlusion queries and predicates use record bits, not a layout, so tessellated draws
 have always taken them.
@@ -365,8 +371,8 @@ therefore skips the probe, and only the paths of this probe stay closed.
 - `Ps4PlanTessBindings` gives the bindings of the HS, the DS and then the GS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, and `Load` from a `Texture3D`
-  mip other than 0. The same holds for a draw whose stages use more than 28
+- Not supported yet, with `E_NOTIMPL`: `Load` from a `Texture3D` mip other than 0 in any
+  stage. The same holds for a draw whose stages use more than 28
   different constant buffers or 32 samplers together, and for one that needs SRV sections while
   `GfxExperimentalSrvExt` is closed.
 
