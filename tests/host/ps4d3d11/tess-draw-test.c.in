@@ -663,7 +663,7 @@ CheckStageResources(const PS4_WDDM_3D_CMD *Cmd, UINT Table, UINT Resources)
 {
     const PS4_D3D11_SHADER_VARIANT *Var = Table ? FindLinked(&g_Ds, PS4_GCN_STAGE_DS) :
                                                   FindLinked(&g_Hs, PS4_GCN_STAGE_HS);
-    const PS4_3D_GS_BINDING_MAP *Map = Table ? &Cmd->Tess.DsBindings : &Cmd->Tess.HsBindings;
+    const PS4_3D_GS_BINDING_MAP *Map = Table ? &Cmd->Tess.Ds.Bindings : &Cmd->Tess.Hs.Bindings;
     const ULONG Stage = Table ? PS4_3D_EXT_STAGE_DS : PS4_3D_EXT_STAGE_HS;
     UINT i, Slot;
 
@@ -768,10 +768,10 @@ TestResources(void)
     Cmd = Draw(32);
     CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
     for (i = 0; i < PS4_3D_SRV_SLOTS; ++i)
-        CHECK(SrvAddress(Cmd, &Cmd->Tess.HsBindings, PS4_3D_EXT_STAGE_HS, i) != (UINT64_C(200) << 16) + 256 * 3);
+        CHECK(SrvAddress(Cmd, &Cmd->Tess.Hs.Bindings, PS4_3D_EXT_STAGE_HS, i) != (UINT64_C(200) << 16) + 256 * 3);
     for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
         CHECK(FindLinked(&g_Ds, PS4_GCN_STAGE_DS)->CbSlots[i] != 1 ||
-              Cmd->Tess.DsBindings.Cbs[i] == PS4_3D_GS_BINDING_UNUSED);
+              Cmd->Tess.Ds.Bindings.Cbs[i] == PS4_3D_GS_BINDING_UNUSED);
     g_Dev.HsSrvs[3] = &g_StageSrvs[0][3];
     g_Dev.DsConstantBuffers[1] = &g_StageBuffers[1][1];
 

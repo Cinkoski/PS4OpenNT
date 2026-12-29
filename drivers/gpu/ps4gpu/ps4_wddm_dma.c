@@ -1248,9 +1248,10 @@ Ps4WddmTranslateTess(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _Inout_ PPS4_WDDM_3D_ADDRS OutAddrs)
 {
-    const PS4_3D_TESS_DRAW *Tess = &Cmd->Tess;
+    const PS4_3D_TESS_DRAW *Tess = Ps4WddmTess(Cmd);
 
-    return Wddm->Gfx3d->TessProbePassed && Ps4WddmValidTessDraw(Cmd) &&
+    return Ps4WddmTessQualified(Cmd, Wddm->Gfx3d->TessProbePassed, Wddm->Gfx3d->TessGsProbePassed) &&
+           Ps4WddmValidTessDraw(Cmd) &&
            Ps4WddmTranslateOptAddr(Wddm, Tess->Hs.CodeAddress, Tess->Hs.CodeSizeBytes,
                                    &OutAddrs->TessHsCode) &&
            Ps4WddmTranslateOptAddr(Wddm, Tess->Ds.CodeAddress, Tess->Ds.CodeSizeBytes,
@@ -1293,7 +1294,7 @@ Ps4WddmTranslate3dAddrs(
         return FALSE;
     if (So && (!Wddm->Gfx3d->CompiledVsSoProbePassed ||
                ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS ||
-                 PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO) &&
+                 PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)) &&
                 !Wddm->Gfx3d->MultiSlotSoProbePassed) ||
                (Ps4WddmSoNeedsGsProbe(Cmd) && !Wddm->Gfx3d->GsSoProbePassed) ||
                !Ps4WddmTranslateSo(Wddm, Cmd, OutAddrs)))
@@ -1544,7 +1545,7 @@ Ps4WddmTranslate3dAddrs(
                     continue;
                 BufferSize = Cmd->SoSlots[i].BufferBytes;
             }
-            else if (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GS_SO)
+            else if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
             {
                 if (!Cmd->GsSo.Targets[i].Enabled)
                     continue;
@@ -1696,9 +1697,9 @@ Ps4WddmCopyDirectBo3dAddrs(
     }
     if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {
-        OutAddrs->TessHsCode = Cmd->Tess.Hs.CodeAddress;
-        OutAddrs->TessDsCode = Cmd->Tess.Ds.CodeAddress;
-        OutAddrs->TessRing = Cmd->Tess.RingAddress;
+        OutAddrs->TessHsCode = Ps4WddmTess(Cmd)->Hs.CodeAddress;
+        OutAddrs->TessDsCode = Ps4WddmTess(Cmd)->Ds.CodeAddress;
+        OutAddrs->TessRing = Ps4WddmTess(Cmd)->RingAddress;
     }
 
     for (i = 0; i < Ps4WddmVbCount(Cmd); i++)

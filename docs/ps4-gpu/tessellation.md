@@ -214,8 +214,8 @@ argument fields as the other draws, and the miniport the same draw packets.
 
 ### HS and DS resources
 
-The record has no binding arrays for HS and DS. As for a GS, `HsBindings` and
-`DsBindings` say which slot of the VS and PS arrays holds each table entry, and
+The record has no binding arrays for HS and DS. As for a GS, `Hs.Bindings` and
+`Ds.Bindings` say which slot of the VS and PS arrays holds each table entry, and
 `PS4_3D_TESS_HS_TABLE` and `PS4_3D_TESS_DS_TABLE` say that the stage has a map. The miniport
 then builds a table of its own for the stage in the draw slot:
 

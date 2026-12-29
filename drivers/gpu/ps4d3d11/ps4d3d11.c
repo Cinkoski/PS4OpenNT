@@ -2154,20 +2154,22 @@ Ps4EnsureTessRing(PS4_D3D11_DEVICE *Dev)
 static VOID
 Ps4EmitTessStages(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, const PS4_TESS_PIPELINE *Tess)
 {
-    Cmd->Tess.Hs.CodeSizeBytes = Tess->Hs->CodeSizeBytes;
-    Cmd->Tess.Hs.PgmRsrc1 = Tess->Hs->PgmRsrc1;
-    Cmd->Tess.Hs.PgmRsrc2 = Tess->Hs->PgmRsrc2;
-    Cmd->Tess.Ds.CodeSizeBytes = Tess->Ds->CodeSizeBytes;
-    Cmd->Tess.Ds.PgmRsrc1 = Tess->Ds->PgmRsrc1;
-    Cmd->Tess.Ds.PgmRsrc2 = Tess->Ds->PgmRsrc2;
-    Cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
-    Cmd->Tess.Config = Tess->Config;
-    Cmd->Tess.LdsBytesPerPatch = Tess->Layout.LdsBytesPerPatch;
-    Cmd->Tess.OffchipBytesPerPatch = Tess->Layout.OffchipBytesPerPatch;
-    Cmd->Tess.Flags = Tess->Layout.UsesPrimitiveId ? PS4_3D_TESS_USES_PRIMITIVE_ID : 0UL;
-    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_HS_PATCH_OFFSET, Tess->Hs->hCodeAllocation, 0, FALSE);
-    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_DS_PATCH_OFFSET, Tess->Ds->hCodeAllocation, 0, FALSE);
-    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_RING_PATCH_OFFSET, Dev->hTessRing, 0, TRUE);
+    PS4_3D_TESS_DRAW *Draw = Ps4WddmTessMutable(Cmd);
+
+    Draw->Hs.CodeSizeBytes = Tess->Hs->CodeSizeBytes;
+    Draw->Hs.PgmRsrc1 = Tess->Hs->PgmRsrc1;
+    Draw->Hs.PgmRsrc2 = Tess->Hs->PgmRsrc2;
+    Draw->Ds.CodeSizeBytes = Tess->Ds->CodeSizeBytes;
+    Draw->Ds.PgmRsrc1 = Tess->Ds->PgmRsrc1;
+    Draw->Ds.PgmRsrc2 = Tess->Ds->PgmRsrc2;
+    Draw->RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    Draw->Config = Tess->Config;
+    Draw->LdsBytesPerPatch = Tess->Layout.LdsBytesPerPatch;
+    Draw->OffchipBytesPerPatch = Tess->Layout.OffchipBytesPerPatch;
+    Draw->Flags = Tess->Layout.UsesPrimitiveId ? PS4_3D_TESS_USES_PRIMITIVE_ID : 0UL;
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_HS_PATCH_OFFSET(Cmd), Tess->Hs->hCodeAllocation, 0, FALSE);
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_DS_PATCH_OFFSET(Cmd), Tess->Ds->hCodeAllocation, 0, FALSE);
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_RING_PATCH_OFFSET(Cmd), Dev->hTessRing, 0, TRUE);
     Tess->Hs->LastQueuedBatch = Dev->CurrentBatch;
     Tess->Ds->LastQueuedBatch = Dev->CurrentBatch;
 }
@@ -10919,11 +10921,11 @@ Ps4EmitDraw(
         Ps4EmitGsBindings(Dev, Cmd, CmdOff, &MappedBindings[0]);
     else if (TessTables)
     {
-        Cmd->Tess.Flags |= TessTables;
+        Ps4WddmTessMutable(Cmd)->Flags |= TessTables;
         if (TessTables & PS4_3D_TESS_HS_TABLE)
-            Cmd->Tess.HsBindings = MappedBindings[0].Map;
+            Ps4WddmTessMutable(Cmd)->Hs.Bindings = MappedBindings[0].Map;
         if (TessTables & PS4_3D_TESS_DS_TABLE)
-            Cmd->Tess.DsBindings = MappedBindings[1].Map;
+            Ps4WddmTessMutable(Cmd)->Ds.Bindings = MappedBindings[1].Map;
         Ps4EmitMappedBindings(Dev, Cmd, CmdOff, &MappedBindings[0]);
         Ps4EmitMappedBindings(Dev, Cmd, CmdOff, &MappedBindings[1]);
     }

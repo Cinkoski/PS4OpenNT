@@ -66,7 +66,7 @@ typedef struct
     BOOLEAN ExperimentalSrvExtEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
-    BOOLEAN DrawAutoProbePassed, TessProbePassed;
+    BOOLEAN DrawAutoProbePassed, TessProbePassed, TessGsProbePassed;
     BOOLEAN DrawPredicateProbePassed, DispatchPredicateProbePassed, ResourcePredicateProbePassed;
     BOOLEAN LinearCopyPredicateProbePassed, RectCopyPredicateProbePassed;
 } PS4_GFX3D_STATE;
@@ -319,7 +319,7 @@ static void TestTess(void)
     /* Patches into bytes that another layout has as an address. */
     AddPatch(&cmd->IndexBufferAddress, 0);
     CHECK(Render() == STATUS_INVALID_PARAMETER);
-    Patches[PatchCount - 1].PatchOffset = PS4_3D_TESS_RING_PATCH_OFFSET + 8;
+    Patches[PatchCount - 1].PatchOffset = PS4_3D_TESS_RING_PATCH_OFFSET(cmd) + 8;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     PatchCount--;
     /* HS and DS tables take addresses only from sections of their stage. */
@@ -327,12 +327,12 @@ static void TestTess(void)
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     cmd->Tess.Flags = PS4_3D_TESS_TABLES;
     CHECK(Render() == STATUS_SUCCESS); /* All zero maps name entry 0. */
-    cmd->Tess.DsBindings.Srvs[15] = PS4_3D_MAX_PS_SRVS;
+    cmd->Tess.Ds.Bindings.Srvs[15] = PS4_3D_MAX_PS_SRVS;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
-    cmd->Tess.DsBindings.Srvs[15] = PS4_3D_GS_BINDING_UNUSED;
-    cmd->Tess.HsBindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS;
+    cmd->Tess.Ds.Bindings.Srvs[15] = PS4_3D_GS_BINDING_UNUSED;
+    cmd->Tess.Hs.Bindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
-    cmd->Tess.HsBindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS - 1;
+    cmd->Tess.Hs.Bindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS - 1;
     CHECK(Render() == STATUS_SUCCESS);
     AddSection(cmd, PS4_3D_EXT_STAGE_HS, 5, 1);
     AddSection(cmd, PS4_3D_EXT_STAGE_DS, 16, 1);
@@ -341,7 +341,7 @@ static void TestTess(void)
     CHECK(Ps4WddmExtSrvs(Ps4WddmFirstExtSection(copy))->Address == 0x100000);
     cmd->Tess.Flags = PS4_3D_TESS_HS_TABLE;
     CHECK(Render() == STATUS_INVALID_PARAMETER); /* The DS map is not empty, and it has a section. */
-    memset(&cmd->Tess.DsBindings, 0, sizeof(cmd->Tess.DsBindings));
+    memset(&cmd->Tess.Ds.Bindings, 0, sizeof(cmd->Tess.Ds.Bindings));
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     cmd->Tess.Flags = PS4_3D_TESS_TABLES;
     Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = FALSE;
@@ -349,13 +349,70 @@ static void TestTess(void)
     Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
     cmd->Size = CommandBytes = sizeof(*cmd);
     cmd->Tess.Flags = 0;
-    memset(&cmd->Tess.HsBindings, 0, sizeof(cmd->Tess.HsBindings));
+    memset(&cmd->Tess.Hs.Bindings, 0, sizeof(cmd->Tess.Hs.Bindings));
     PatchCount -= 2;
     CHECK(Render() == STATUS_SUCCESS);
     /* A truncated record. */
     CommandBytes -= 8;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     CommandBytes += 8;
+    CHECK(Render() == STATUS_SUCCESS);
+}
+
+/* Stream output from the DS: the patch moves behind the stream-output part of the record. */
+static void TestTessSo(void)
+{
+    const UINT ring = 0x10100;
+    const PS4_WDDM_3D_CMD *copy = (const PS4_WDDM_3D_CMD *)Dma;
+    PS4_WDDM_3D_CMD *cmd;
+    PS4_3D_TESS_DRAW *tess;
+
+    CommandBytes = PatchCount = 0;
+    WriteOperation = 1;
+    AllocationSize = ring + PS4_GFX7_TESS_RING_BYTES;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    tess = &cmd->TessGs.Tess;
+    CommandBytes = cmd->Size;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS_SO;
+    cmd->Topology = PS4_3D_TOPO_PATCHLIST;
+    cmd->VertexOrIndexCount = 12;
+    cmd->InstanceCount = 1;
+    cmd->Vs.PgmRsrc2 = 0x20;
+    cmd->Vs.CodeSizeBytes = tess->Hs.CodeSizeBytes = tess->Ds.CodeSizeBytes = 256;
+    tess->Hs.PgmRsrc2 = 0xa0;
+    tess->Ds.PgmRsrc2 = 0x1fa0;
+    tess->Ds.PgmRsrc1 = 2UL << 24;
+    tess->RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    tess->Config = Ps4WddmTessConfig(2, 1, 3, 3, 3);
+    cmd->GsSo.RasterizedStream = 0xFFFFFFFFUL;
+    cmd->GsSo.Targets[0].BufferBytes = 256;
+    cmd->GsSo.Targets[0].StrideBytes = 16;
+    cmd->GsSo.Targets[0].Enabled = 1;
+    AddPatch(&cmd->Vs.CodeAddress, 0x100);
+    AddPatch(&tess->Hs.CodeAddress, 0x200);
+    AddPatch(&tess->Ds.CodeAddress, 0x300);
+    AddPatch(&tess->RingAddress, ring);
+    AddPatch(&cmd->GsSo.Targets[0].BufferAddress, 0x400);
+    AddPatch(&cmd->GsSo.Targets[0].CursorAddress, 0x500);
+
+    CHECK(Render() == STATUS_NOT_SUPPORTED); /* The probe of plain patches is not enough. */
+    Context.Hw.Gfx3d.TessGsProbePassed = TRUE;
+    CHECK(Render() == STATUS_SUCCESS && Ps4WddmValidTessDraw(copy) && Ps4WddmValidSoDraw(copy));
+    CHECK(copy->TessGs.Tess.Ds.CodeAddress == 0x100300 && copy->TessGs.Tess.RingAddress == 0x100000 + ring &&
+          copy->GsSo.Targets[0].BufferAddress == 0x100400);
+    Context.Hw.Gfx3d.TessProbePassed = FALSE;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.TessProbePassed = TRUE;
+    /* The DS of a draw without stream output takes the off-chip offset from another SGPR. */
+    tess->Ds.PgmRsrc2 = 0xa0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    tess->Ds.PgmRsrc2 = 0x1fa0;
+    AllocationSize--;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    AllocationSize++;
+    WriteOperation = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    WriteOperation = 1;
     CHECK(Render() == STATUS_SUCCESS);
 }
 
@@ -449,6 +506,7 @@ int main(void)
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
     TestSoStats();
     TestTess();
+    TestTessSo();
     puts("PASS: P43D records with SRV sections or tessellation are captured, zeroed, patched and span-checked");
     return 0;
 }
