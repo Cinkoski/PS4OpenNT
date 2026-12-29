@@ -385,6 +385,11 @@ int Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                             PS4_GCN_POINT_GS_LAYOUT *Layout,
                             PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
 
+/* The same programs, whose output stream Stream reaches the rasterizer in place of stream 0. */
+int Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream,
+                                   PS4_GCN_POINT_GS_LAYOUT *Layout,
+                                   PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
+
 /*
  * The same with stream output and up to four point streams. RasterizedStream is
  * 0..3 or UINT32_MAX; only its outputs are exported. The copy VS has 6 user
