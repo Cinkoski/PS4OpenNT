@@ -3435,6 +3435,8 @@ SoftGpuPlatformStartScanout(
         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalSrvExt");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
+    Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxFeatureLevel11Test");
     if (Context->CursorReady &&
         Context->WddmDma.Enabled &&
         Context->Hw.Engine2d.Enabled &&
@@ -6109,6 +6111,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_SO_STATS;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.TessProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_TESS;
+    if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_FL11_TEST;
 }
 
 ULONG

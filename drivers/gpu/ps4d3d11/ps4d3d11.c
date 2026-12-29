@@ -14900,6 +14900,21 @@ Ps4GetSupportedVersions(
     return S_OK;
 }
 
+static BOOL
+Ps4ReportsFeatureLevel11(const PS4_D3D11_ADAPTER *Adapter)
+{
+    WCHAR Value[2];
+
+    if (Adapter == NULL)
+        return FALSE;
+#if defined(PS4D3D11_ADVERTISE_FEATURE_LEVEL_11)
+    if (Ps4D3d11CanAdvertiseFl11(PS4D3D11_FL11_OFFLINE_QUALIFIED_MASK, Adapter->Fl11HardwareQualified))
+        return TRUE;
+#endif
+    return Ps4D3d11TestsFl11(Adapter->UmdFeatures,
+        GetEnvironmentVariableW(L"PS4_D3D11_FL11", Value, ARRAYSIZE(Value)) == 1U && Value[0] == L'1');
+}
+
 static HRESULT APIENTRY
 Ps4GetCaps(
     D3D10DDI_HADAPTER hAdapter,
@@ -14917,14 +14932,9 @@ Ps4GetCaps(
             ((D3D11DDI_3DPIPELINESUPPORT_CAPS *)pData->pData)->Caps =
                 D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0) |
                 D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1)
-#if defined(PS4D3D11_ADVERTISE_FEATURE_LEVEL_11)
-                | (Ps4D3d11CanAdvertiseFl11(
-                       PS4D3D11_FL11_OFFLINE_QUALIFIED_MASK,
-                       Adapter != NULL ? Adapter->Fl11HardwareQualified : 0UL)
+                | (Ps4ReportsFeatureLevel11(Adapter)
                     ? D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0)
-                    : 0U)
-#endif
-                ;
+                    : 0U);
             return S_OK;
 
         case D3D11DDICAPS_THREADING:

@@ -86,6 +86,25 @@ enum
 };
 #define D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(level) (1U << (level))
 
+typedef uint16_t WCHAR;
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+static const char *Asked; /* Value of PS4_D3D11_FL11, NULL when it is not set. */
+
+/* L"" has 32-bit characters here, so the name cannot be compared. */
+static UINT
+GetEnvironmentVariableW(const void *Name, WCHAR *Value, UINT Size)
+{
+    UINT Length = Asked ? (UINT)strlen(Asked) : 0U, i;
+
+    (void)Name;
+    if (Length >= Size)
+        return Asked ? Length + 1U : 0U;
+    for (i = 0; i < Length; ++i)
+        Value[i] = (WCHAR)Asked[i];
+    return Length;
+}
+
+@Ps4ReportsFeatureLevel11@
 @Ps4GetCaps@
 @Ps4QueryUmdPrivateInfo@
 
@@ -146,6 +165,21 @@ main(void)
     QueryMode = Required | (1UL << 31);
     Ps4QueryUmdPrivateInfo(&Adapter);
     CHECK(Adapter.Fl11HardwareQualified == Required);
+    CHECK(PipelineCaps(&Adapter) == Level10);
+
+    /* The test opt-in needs the registry value in the KMD and the process. */
+    Asked = "1";
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Adapter.UmdFeatures = ~(ULONG)PS4GPU_UMD_FEATURE_FL11_TEST;
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Adapter.UmdFeatures = PS4GPU_UMD_FEATURE_FL11_TEST;
+    CHECK(PipelineCaps(&Adapter) ==
+          (Level10 | D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0)));
+    Asked = NULL;
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Asked = "0";
+    CHECK(PipelineCaps(&Adapter) == Level10);
+    Asked = "10";
     CHECK(PipelineCaps(&Adapter) == Level10);
 
     return EXIT_SUCCESS;
