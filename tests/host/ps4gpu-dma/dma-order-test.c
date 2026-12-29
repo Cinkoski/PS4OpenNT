@@ -5019,15 +5019,25 @@ static void TestV15AndDrawAutoRecords(void)
         CHECK(Ps4WddmValidSoDraw(&cmd));
         cmd.DrawFlags &= ~PS4_3D_DRAW_SO_STATS;
         cmd.GsSo.Targets[2].Enabled = 0; /* Streams 0, 1 and 3 keep a buffer. */
-        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, TRUE);
+        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, FALSE, TRUE);
         CHECK(!ib.Overflow && ib.Pos == 14 && words[1] == PM4_EVENT_PIPELINESTAT_START);
         CHECK(words[3] == 0x320 && words[4] == 0 && words[5] == 0x1234 &&
               words[7] == 0x301 && words[8] == 16 && words[11] == 0x303 && words[12] == 48);
         ib.Pos = 0;
-        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, FALSE);
+        Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, FALSE, FALSE);
         CHECK(ib.Pos == 14 && words[1] == 0x320 && words[2] == 64 && words[10] == 112 &&
               words[13] == PM4_EVENT_PIPELINESTAT_STOP);
+        /* The pipeline statistics around them start and stop the same counters. */
+        for (i = 0; i < 2; ++i)
+        {
+            ib.Pos = 0;
+            Ps4WddmEmitSoStats(&ib, &cmd, 0x123400000000ull, TRUE, i == 0);
+            CHECK(ib.Pos == 12 && words[1] == 0x320 && words[2] == i * 64 && words[10] == 48 + i * 64);
+        }
         cmd.GsSo.Targets[2].Enabled = 1;
+        cmd.DrawFlags |= PS4_3D_DRAW_OCCLUSION; /* Only pixels have depth samples. */
+        CHECK(!Ps4WddmValidSoDraw(&cmd));
+        cmd.DrawFlags &= ~PS4_3D_DRAW_OCCLUSION;
     }
     cmd.GsSo.RasterizedStream = 2;
     cmd.Ps.CodeSizeBytes = 128;
@@ -5037,6 +5047,11 @@ static void TestV15AndDrawAutoRecords(void)
     cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
     Ps4WddmVbMutable(&cmd, PS4_3D_MAX_WDDM_VBS - 1)->ByteSize = 512;
     CHECK(Ps4WddmValidSoDraw(&cmd));
+    cmd.DrawFlags |= PS4_3D_DRAW_OCCLUSION;
+    CHECK(Ps4WddmValidSoDraw(&cmd));
+    cmd.DrawFlags |= PS4_3D_DRAW_SO_STATS; /* Both use DstAddress. */
+    CHECK(!Ps4WddmValidSoDraw(&cmd));
+    cmd.DrawFlags &= ~(PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_SO_STATS);
     CHECK(Ps4WddmGsSoRasterizes(&cmd) && Ps4Gfx3dHasSoTarget(&addrs));
     CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress),
                                 &write, &dsv) && write && !dsv);

@@ -141,9 +141,9 @@ extern "C" {
                            PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_SO) || \
       (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
                            PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_SO_SLOTS) || \
-      (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
+      (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | \
                            PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_GS_SO) || \
-      (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | \
+      (((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | \
                            PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS)) == PS4_WDDM_3D_CMD_VERSION_TESS_SO)) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) \
@@ -2028,6 +2028,9 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
                        PS4_3D_DRAW_STENCIL_ENABLE | PS4_3D_DRAW_PS_KILL_ENABLE |
                        PS4_3D_DRAW_DEPTH_CLIP_DISABLE | PS4_3D_DRAW_PS_DEPTH_EXPORT |
                        PS4_3D_DRAW_DUAL_SOURCE_BLEND | PS4_3D_DRAW_PROVOKING_LAST;
+        /* Both results have the same address in the record. */
+        if (Cmd->GsSo.RasterizedStream != 0xFFFFFFFFUL && !(Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS))
+            Allowed |= PS4_3D_DRAW_OCCLUSION;
         if (Cmd->DrawFlags & ~Allowed)
             return FALSE;
     }
