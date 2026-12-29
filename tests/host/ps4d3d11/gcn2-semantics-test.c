@@ -940,6 +940,91 @@ done:
     return result;
 }
 
+/* Feature levels 10_1 and 11_0 allow 32 elements. The last element feeds the first register. */
+static int
+test_vertex_fetch_32_elements(void)
+{
+    const char *name = "DXBC VS with 32 input elements";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    const uint64_t vb_base = UINT64_C(0x100000);
+    static float vertices[ACTIVE_LANES][PS4_GCN_MAX_INPUT_ELEMENTS][4];
+    uint32_t vb_desc[4] = {(uint32_t)vb_base, 0u, sizeof(vertices), 0u};
+    PS4_GCN_INPUT_ELEMENT input[PS4_GCN_MAX_INPUT_ELEMENTS] = {{0}};
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t start, lane, element, component;
+    int result = -1;
+
+    CHECK(name, PS4_GCN_MAX_INPUT_ELEMENTS == 32);
+    for (element = 0; element < PS4_GCN_MAX_INPUT_ELEMENTS; ++element)
+    {
+        input[element].AlignedByteOffset = element * 16u;
+        input[element].DxgiFormat = 2u; /* R32G32B32A32_FLOAT */
+        input[element].InputRegister = PS4_GCN_MAX_INPUT_ELEMENTS - 1u - element;
+        for (lane = 0; lane < ACTIVE_LANES; ++lane)
+            for (component = 0; component < 4u; ++component)
+                vertices[lane][element][component] = (float)(1000u * element + 10u * lane + component);
+    }
+
+    sm4_init(&builder, 1u);
+    for (element = 0; element < PS4_GCN_MAX_INPUT_ELEMENTS; ++element)
+    {
+        start = sm4_begin(&builder, 0x5fu);
+        sm4_destination(&builder, 1u, element, 15u);
+        sm4_end(&builder, start);
+    }
+    sm4_decl_outputs(&builder, 3u);
+    start = sm4_begin(&builder, 0x68u);
+    sm4_push(&builder, 1u);
+    sm4_end(&builder, start);
+    sm4_mov(&builder, 0u, 0u, 15u, 1u, 0u, 0xe4u);
+    for (element = 1; element < PS4_GCN_MAX_INPUT_ELEMENTS; ++element)
+    {
+        start = sm4_begin(&builder, 0x00u);
+        sm4_destination(&builder, 0u, 0u, 15u);
+        sm4_source(&builder, 0u, 0u, 0xe4u);
+        sm4_source(&builder, 1u, element, 0xe4u);
+        sm4_end(&builder, start);
+    }
+    sm4_mov(&builder, 2u, 0u, 15u, 0u, 0u, 0xe4u);
+    sm4_mov(&builder, 2u, 1u, 15u, 1u, 0u, 0xe4u);
+    sm4_mov(&builder, 2u, 2u, 15u, 1u, 31u, 0xe4u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, input,
+                                  PS4_GCN_MAX_INPUT_ELEMENTS, 0u, &program));
+    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    Gcn2SemSetSgprs(&vm, 6u, vb_desc, 4u);
+    vm.Sgprs[12] = sizeof(vertices[0]);
+    for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
+        Gcn2SemSetLaneVgpr(&vm, 0u, lane, lane);
+    CHECK(name, !Gcn2SemMapMemory(&vm, vb_base, vertices, sizeof(vertices), 0));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        for (component = 0; component < 4u; ++component)
+        {
+            float sum = 0.0f;
+            for (element = 0; element < PS4_GCN_MAX_INPUT_ELEMENTS; ++element)
+                sum += vertices[lane][element][component];
+            if (check_float_bits(name, vm.Exports[12][lane][component], sum, 0.0f, lane, 0u, component) ||
+                check_export_u32(name, &vm, &program, 1u, component, lane,
+                                 f32_bits(vertices[lane][31][component])) ||
+                check_export_u32(name, &vm, &program, 2u, component, lane,
+                                 f32_bits(vertices[lane][0][component])))
+                goto done;
+        }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
 static int
 test_compute_memory_and_atomics(void)
 {
@@ -3639,6 +3724,7 @@ main(int argc, char **argv)
     failures += test_float_control_flow() != 0;
     failures += test_float_math_and_conversion() != 0;
     failures += test_vertex_fetch_and_constant_buffer() != 0;
+    failures += test_vertex_fetch_32_elements() != 0;
     failures += test_compute_memory_and_atomics() != 0;
     failures += test_pixel_interpolation() != 0;
     failures += test_quad_derivatives() != 0;
