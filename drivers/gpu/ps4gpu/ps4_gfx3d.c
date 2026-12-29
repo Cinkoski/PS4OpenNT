@@ -158,10 +158,12 @@ C_ASSERT(PS4_3D_SRV_BASE_SLOTS == PS4_3D_MAX_PS_SRVS);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_3D_TESS_HS_TBL_OFFSET - PS4_3D_TESS_DS_TBL_OFFSET);
 C_ASSERT(PS4_3D_VS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
 C_ASSERT(PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 <= PS4_3D_TESS_HS_TBL_OFFSET - PS4_3D_TESS_DS_TBL_OFFSET);
-C_ASSERT(PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_TESS_DS_BLOCK);
+C_ASSERT(PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_TESS_HS_VOLUMES);
+C_ASSERT(PS4_3D_TESS_VOLUME_BYTES == PS4_3D_VOLUME_TABLE_SIZE);
 C_ASSERT(PS4_3D_TESS_DS_TBL_OFFSET + PS4_3D_VS_TBL_SRV_BLOCK == PS4_3D_TESS_DS_BLOCK);
 C_ASSERT((PS4_3D_TESS_DS_TBL_OFFSET & 255UL) == 0 && (PS4_3D_TESS_HS_TBL_OFFSET & 255UL) == 0 &&
-         (PS4_3D_TESS_TBL_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
+         (PS4_3D_TESS_TBL_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0 &&
+         (PS4_3D_TESS_VOLUME_END & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) + sizeof(PS4_3D_TESS_DRAW) <= FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo) == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo) &&
          FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo.Geometry) == FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs));
@@ -8129,6 +8131,31 @@ Ps4WddmBuildMappedTable(
     }
 }
 
+/* The mip descriptors of the volumes that a hull or domain shader reads. */
+static BOOLEAN
+Ps4WddmBuildMappedVolumes(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_ const PS4_3D_GS_BINDING_MAP *Map,
+    _Out_ PULONG Tbl)
+{
+    ULONGLONG Span;
+    ULONG i;
+
+    RtlZeroMemory(Tbl, PS4_3D_VOLUME_TABLE_SIZE);
+    for (i = 0; i < PS4_3D_MAX_VOLUME_SRVS; ++i)
+    {
+        const ULONG Source = Map->Srvs[i];
+
+        if (Source != PS4_3D_GS_BINDING_UNUSED && Addrs->PsSrvs[Source] != 0ULL &&
+            PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[Source].Flags) &&
+            !Ps4WddmVolumeSrvLayout(&Cmd->PsSrvs[Source], Addrs->PsSrvs[Source],
+                                    Tbl + i * (PS4_3D_VOLUME_SRV_SIZE / sizeof(ULONG)), &Span))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOLEAN
 Ps4Gfx3dEmitPointGsDraw(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -8317,7 +8344,8 @@ Ps4Gfx3dBuildWddmCmdIb(
     if (PS4_WDDM_3D_CMD_HAS_EXT(Cmd) || Ps4WddmDrawUsesTessTables(Cmd))
     {
         /* The caller fills the SRV tables of the extension in this gap. */
-        IbOffset = Ps4WddmDrawUsesTessTables(Cmd) ? PS4_3D_TESS_TBL_END : PS4_3D_SRV_EXT_END;
+        IbOffset = !Ps4WddmDrawUsesTessTables(Cmd) ? PS4_3D_SRV_EXT_END :
+                   VolumeMips != NULL ? PS4_3D_TESS_VOLUME_END : PS4_3D_TESS_TBL_END;
         if (SlotSizeBytes < IbOffset + PS4_WDDM_3D_SLOT_MIN_BYTES)
             return STATUS_BUFFER_TOO_SMALL;
     }
@@ -9059,7 +9087,9 @@ Ps4Gfx3dBuildWddmCmdIb(
                     }
                     if (!Ps4Gfx3dBuildBoundSrvDesc(Gfx3d, Cmd, Addrs, i, Dst))
                         return STATUS_INVALID_PARAMETER;
-                    if (VolumeMips != NULL && PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[i].Flags))
+                    /* The HS and DS also use the slots that no VS or PS loads volume mips from. */
+                    if (VolumeMips != NULL && PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[i].Flags) &&
+                        (i < PS4_3D_MAX_VOLUME_SRVS || !Ps4WddmDrawUsesTessTables(Cmd)))
                     {
                         ULONGLONG Span;
                         if (i >= PS4_3D_MAX_VOLUME_SRVS)
@@ -9095,6 +9125,14 @@ Ps4Gfx3dBuildWddmCmdIb(
                 if ((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_DS_TABLE) != 0UL)
                     Ps4WddmBuildMappedTable(&Ps4WddmTess(Cmd)->Ds.Bindings, (const UCHAR *)VsTbl, (const UCHAR *)PsTbl,
                                             TRUE, SlotBytes + PS4_3D_TESS_DS_TBL_OFFSET);
+                if (VolumeMips != NULL &&
+                    (((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_HS_TABLE) != 0UL &&
+                      !Ps4WddmBuildMappedVolumes(Cmd, Addrs, &Ps4WddmTess(Cmd)->Hs.Bindings,
+                                                 (PULONG)(SlotBytes + PS4_3D_TESS_HS_VOLUMES))) ||
+                     ((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_DS_TABLE) != 0UL &&
+                      !Ps4WddmBuildMappedVolumes(Cmd, Addrs, &Ps4WddmTess(Cmd)->Ds.Bindings,
+                                                 (PULONG)(SlotBytes + PS4_3D_TESS_DS_VOLUMES)))))
+                    return STATUS_INVALID_PARAMETER;
             }
             RtlCopyMemory(PsCb0,  PsTbl + (PS4_3D_PS_TBL_CB_OFFSET / 4UL),  sizeof(PsCb0));
             RtlCopyMemory(PsSrv0, PsTbl + (PS4_3D_PS_TBL_SRV_OFFSET / 4UL), sizeof(PsSrv0));

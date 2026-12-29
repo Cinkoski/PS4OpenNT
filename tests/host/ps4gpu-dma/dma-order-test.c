@@ -2410,6 +2410,7 @@ static void TestExtendedSrvTables(void)
     ULONG i, j;
 
     _Static_assert(PS4_3D_SRV_EXT_END == 0x7300 && PS4_3D_TESS_TBL_END == 0xb700, "Draw slot layout");
+    _Static_assert(PS4_3D_TESS_HS_VOLUMES == 0x8100 && PS4_3D_TESS_VOLUME_END == 0xc300, "Tessellation volumes");
     cmd->Op = PS4_3D_OP_DRAW;
     cmd->Version = PS4_WDDM_3D_CMD_VERSION;
     cmd->Size = sizeof(*cmd);
@@ -6201,7 +6202,7 @@ static void TestV18Tess(void)
     REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_SO_STATS);
     REJECT_SHAPE(cmd.Tess.Flags = 2); /* The old HS and DS tables. */
     REJECT_SHAPE(cmd.Tess.Flags = 4);
-    REJECT_SHAPE(cmd.Tess.Flags = 32);
+    REJECT_SHAPE(cmd.Tess.Flags = PS4_3D_TESS_VOLUME_MIPS << 1);
     REJECT_SHAPE(cmd.Tess.Hs.Bindings.Cbs[0] = 1);
     REJECT_SHAPE(cmd.Tess.Ds.Bindings.Reserved[1] = 1);
     REJECT_SHAPE((cmd.Tess.Flags = PS4_3D_TESS_HS_TABLE, cmd.Tess.Hs.Bindings.Samplers[15] = 32));
@@ -6227,6 +6228,10 @@ static void TestV18Tess(void)
     REJECT(cmd.Ps.CodeAddress = 0);
 #undef REJECT_SHAPE
 #undef REJECT
+    cmd = base;
+    CHECK(!PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd));
+    cmd.Tess.Flags = PS4_3D_TESS_VOLUME_MIPS;
+    CHECK(PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd) && Ps4WddmValidTessDraw(&cmd));
     /* Instanced, indexed and indirect draws. */
     cmd = base;
     cmd.InstanceCount = 1000;
@@ -6511,6 +6516,12 @@ static void TestTessLayouts(void)
         CHECK(!!PS4_WDDM_3D_CMD_HAS_POINT_GS(&base) == layouts[k].Gs && !PS4_WDDM_3D_CMD_HAS_SO(&base));
         CHECK(!!Ps4WddmTessHasGs(&base) == layouts[k].Gs && Ps4WddmValidTessDraw(&base));
         CHECK(!layouts[k].Gs || Ps4WddmValidPointGsDraw(&base));
+        /* Volumes with mips need the space that a GS, UAVs and DrawAuto use. */
+        cmd = base;
+        CHECK(!PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd));
+        Ps4WddmTessMutable(&cmd)->Flags |= PS4_3D_TESS_VOLUME_MIPS;
+        CHECK(!!PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd) == (layouts[k].Mrt && !layouts[k].Gs));
+        CHECK(!!Ps4WddmValidTessDraw(&cmd) == (layouts[k].Mrt && !layouts[k].Gs));
 
         for (i = FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs); i < sizeof(base); i += 4)
         {
