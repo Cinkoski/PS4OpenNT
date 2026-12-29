@@ -281,7 +281,7 @@ static const D3D11_SO_DECLARATION_ENTRY Drawable[] =
     {0, "ID", 0, 0, 1, 0},
 };
 
-static void DrawAutoCase(Test &T, UINT First, UINT Second, UINT VertexOffset)
+static void DrawAutoCase(Test &T, UINT First, UINT Second, UINT VertexOffset, bool Geometry = false)
 {
     static const D3D11_INPUT_ELEMENT_DESC Elements[] =
     {
@@ -304,7 +304,9 @@ static void DrawAutoCase(Test &T, UINT First, UINT Second, UINT VertexOffset)
     }
     Unbind(T);
 
-    ID3DBlob *Code = T.Compile("vs_4_0",
+    ID3DBlob *Code = T.Compile("vs_4_0", Geometry ?
+        "struct VO { uint id : ID; };\n"
+        "VO main(float4 p : POSITION, uint id : ID) { VO o; o.id = id; return o; }\n" :
         "GO main(float4 p : POSITION, uint id : ID) { GO o; o.p = p; o.c = Color(id, 1, 2, 3); return o; }\n");
     T.Vs(Code);
     T.Layout(Elements, 2, Code);
@@ -312,6 +314,13 @@ static void DrawAutoCase(Test &T, UINT First, UINT Second, UINT VertexOffset)
     if (T.Bad())
         return;
     T.Ctx->GSSetShader(NULL, NULL, 0);
+    if (Geometry)
+        T.Gs("struct VO { uint id : ID; };\n"
+             "[maxvertexcount(1)]\n"
+             "void main(point VO v[1], inout PointStream<GO> s) {\n"
+             "  GO o; o.p = Center(v[0].id, v[0].id * 2); o.c = Color(v[0].id, 1, 2, 3); s.Append(o); }\n");
+    if (T.Bad())
+        return;
     T.Ctx->IASetVertexBuffers(0, 1, &Buffer, &Stride, &VertexOffset);
     T.Ctx->DrawAuto();
     Pixels Expected = T.Image();
@@ -323,6 +332,7 @@ static void DrawAutoCase(Test &T, UINT First, UINT Second, UINT VertexOffset)
 static void DrawAuto(Test &T) { DrawAutoCase(T, 12, 0, 0); }
 static void DrawAutoAppend(Test &T) { DrawAutoCase(T, 5, 7, 0); }
 static void DrawAutoOffset(Test &T) { DrawAutoCase(T, 12, 0, 60); }
+static void DrawAutoGs(Test &T) { DrawAutoCase(T, 5, 7, 60, true); }
 
 /* ----------------------------------------------------- geometry shaders -- */
 
@@ -461,10 +471,11 @@ static void GsFourBuffers(Test &T)
         T.ExpectWords(Name, Buffers[i], Expected[i], 128);
 }
 
-static void VsRaster(Test &T)
+/* PrimitiveId: the pixel shader reads what only a draw without stream output has. */
+static void RasterizedVs(Test &T, UINT Bytes, bool PrimitiveId)
 {
     static const UINT Stride = 20, Offset = 0;
-    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, 20 * 12);
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, Bytes);
     UINT *Expected = Filled(T, 5 * 12);
     static const char Source[] =
         "struct VO { float4 p : SV_Position; float4 c : COLOR; uint id : ID; };\n"
@@ -477,7 +488,9 @@ static void VsRaster(Test &T)
     T.Vs(Code);
     T.Ids(Code, Values, 10);
     T.Gs(Code, Entries, 2, &Stride, 1);
-    T.Ps(PsColor);
+    T.Ps(PrimitiveId ?
+         "float4 main(float4 p : SV_Position, uint id : SV_PrimitiveID) : SV_Target { return Color(id, 4, 5, 6); }\n" :
+         PsColor);
     Bind(T, 1, &Buffer, &Offset);
     T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     T.Draw(10);
@@ -486,16 +499,193 @@ static void VsRaster(Test &T)
     for (UINT i = 0; i < 10; ++i)
     {
         const UINT id = i + 1;
+        Image.At(id, id * 2) = PIXEL(PrimitiveId ? i : id, 4, 5, 6);
+        if ((i + 1) * Stride > Bytes)
+            continue;
         Expected[i * 5] = id;
         Expected[i * 5 + 1] = Float((id + 0.5f) / 16 - 1);
         Expected[i * 5 + 2] = Float(1 - (id * 2 + 0.5f) / 16);
         Expected[i * 5 + 3] = Float(0.5f);
         Expected[i * 5 + 4] = Float(1.0f);
-        Image.At(id, id * 2) = PIXEL(id, 4, 5, 6);
     }
-    T.ExpectWords("buffer", Buffer, Expected, 5 * 12);
+    T.ExpectWords("buffer", Buffer, Expected, Bytes / 4);
     T.Expect(Image);
 }
+
+static void VsRaster(Test &T) { RasterizedVs(T, 20 * 12, false); }
+static void VsRasterPrimitiveId(Test &T) { RasterizedVs(T, 20 * 12, true); }
+static void VsRasterSmallBuffer(Test &T) { RasterizedVs(T, 16, false); }
+
+/* The vertex shader takes the values that it writes from a view. */
+static void VsReadsView(Test &T)
+{
+    static const UINT Stride = 4, Offset = 0;
+    static const D3D11_SO_DECLARATION_ENTRY Entry[] = {{0, "ID", 0, 0, 1, 0}};
+    static const UINT Values[] = {1, 2, 3, 4, 5, 6};
+    static const UINT Words[] = {90, 81, 72, 63, 54, 45, 36, 27};
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, 32);
+    UINT *Expected = Filled(T, 8);
+    ID3D11ShaderResourceView *View = T.BufferSrv(Words, sizeof(Words), DXGI_FORMAT_R32_UINT, 8);
+    ID3DBlob *Code = T.Compile("vs_4_0",
+        "Buffer<uint> b : register(t3);\n"
+        "struct VO { float4 p : SV_Position; uint id : ID; };\n"
+        "VO main(uint id : ID) { VO o; o.p = Center(id, id); o.id = b.Load(id); return o; }\n");
+
+    T.Vs(Code);
+    T.Ids(Code, Values, 6);
+    T.Gs(Code, Entry, 1, &Stride, 1);
+    Bind(T, 1, &Buffer, &Offset);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    if (T.Bad())
+        return;
+    T.Ctx->VSSetShaderResources(3, 1, &View);
+    T.Draw(6);
+    Unbind(T);
+    for (UINT i = 0; i < 6; ++i)
+        Expected[i] = Words[i + 1];
+    T.ExpectWords("buffer", Buffer, Expected, 8);
+}
+
+/* ---------------------------- rasterized geometry with other pipeline state -- */
+
+/* ID n makes a rectangle of 5 x 7 pixels at x = 8 n, y = 4. */
+static const char RectGs[] =
+    "#ifndef EXTRA\n"
+    "#define EXTRA\n"
+    "#define BODY\n"
+    "#endif\n"
+    "struct VO { float4 p : SV_Position; uint id : ID; float2 a : DATA0; float3 b : DATA1; };\n"
+    "struct RO { float4 p : SV_Position; float4 c : COLOR; uint tag : TAG; EXTRA };\n"
+    "[maxvertexcount(4)]\n"
+    "void main(point VO v[1], inout TriangleStream<RO> s) {\n"
+    "  RO o; uint id = v[0].id; o.c = Color(id, 20, 30, 40);\n"
+    "  for (uint k = 0; k < 4; ++k) {\n"
+    "    o.p = Corner(id * 8 + (k & 1) * 5, 4 + (k >> 1) * 7); o.tag = id * 256 + k; BODY s.Append(o); }\n"
+    "}\n";
+#define RECT_WORDS 32
+
+/* Binds the shader and a buffer for its tags. */
+static ID3D11Buffer *BindRects(Test &T, UINT Points, const char *Extra, const char *Body)
+{
+    static const D3D11_SO_DECLARATION_ENTRY Entry[] = {{0, "TAG", 0, 0, 1, 0}};
+    static const UINT Stride = 4, Offset = 0;
+    const D3D_SHADER_MACRO Macros[] = {{"EXTRA", Extra}, {"BODY", Body}, {}};
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, RECT_WORDS * 4);
+
+    VertexStage(T, Points);
+    T.Gs(T.Compile("gs_4_0", RectGs, Extra ? Macros : NULL), Entry, 1, &Stride, 1);
+    Bind(T, 1, &Buffer, &Offset);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    return Buffer;
+}
+
+static void ExpectRects(Test &T, ID3D11Buffer *Buffer, UINT Points)
+{
+    UINT *Expected = Filled(T, RECT_WORDS), *Out = Expected;
+
+    for (UINT id = 1; id <= Points; ++id)
+        for (UINT i = 0; i < 2; ++i)
+        {
+            UINT v[6];
+            PrimitiveVertices(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, i, 2, v);
+            for (UINT j = 0; j < 3; ++j)
+                *Out++ = id * 256 + v[j];
+        }
+    T.ExpectWords("buffer", Buffer, Expected, RECT_WORDS);
+}
+
+static void GsMrt(Test &T)
+{
+    T.Targets(32, 32, 2);
+    ID3D11Buffer *Buffer = BindRects(T, 3, NULL, NULL);
+    T.Ps("struct PO { float4 a : SV_Target0; float4 b : SV_Target1; };\n"
+         "PO main(float4 p : SV_Position, float4 c : COLOR) { PO o; o.a = c; o.b = c.wzyx; return o; }\n");
+    T.Draw(3);
+    Unbind(T);
+    ExpectRects(T, Buffer, 3);
+    Pixels First = T.Image(), Second = T.Image();
+    for (UINT id = 1; id <= 3; ++id)
+    {
+        First.Rect(id * 8, 4, 5, 7, PIXEL(id, 20, 30, 40));
+        Second.Rect(id * 8, 4, 5, 7, PIXEL(40, 30, 20, id));
+    }
+    T.Expect(First, 0);
+    T.Expect(Second, 1);
+}
+
+static void GsLayers(Test &T)
+{
+    T.Targets(32, 32, 1, 4);
+    ID3D11Buffer *Buffer = BindRects(T, 3, "uint l : SV_RenderTargetArrayIndex;", "o.l = id;");
+    T.Ps(PsColor);
+    T.Draw(3);
+    Unbind(T);
+    ExpectRects(T, Buffer, 3);
+    for (UINT l = 0; l < 4 && !T.Bad(); ++l)
+    {
+        Pixels Expected = T.Image();
+        if (l)
+            Expected.Rect(l * 8, 4, 5, 7, PIXEL(l, 20, 30, 40));
+        T.Expect(Expected, 0, l);
+    }
+}
+
+/* The centers of the last two pixel columns have a negative distance. */
+static void GsClipDistance(Test &T)
+{
+    T.Targets(32, 32);
+    ID3D11Buffer *Buffer = BindRects(T, 3, "float d : SV_ClipDistance0;", "o.d = 3 - (k & 1) * 5.0;");
+    T.Ps(PsColor);
+    T.Draw(3);
+    Unbind(T);
+    ExpectRects(T, Buffer, 3);
+    Pixels Expected = T.Image();
+    for (UINT id = 1; id <= 3; ++id)
+        Expected.Rect(id * 8, 4, 3, 7, PIXEL(id, 20, 30, 40));
+    T.Expect(Expected);
+}
+
+/* Without a pixel shader the rectangles reach only the depth test, if there is one. A full-target
+ * quad at the same depth then fails LESS where they are. */
+static void DepthTarget(Test &T, bool Enable)
+{
+    D3D11_DEPTH_STENCIL_DESC Desc = {};
+    ID3D11DepthStencilState *Off = NULL;
+
+    T.Targets(32, 32);
+    ID3D11DepthStencilView *Depth = T.Dsv(T.Texture(DXGI_FORMAT_D32_FLOAT, 32, 32, 1, D3D11_BIND_DEPTH_STENCIL));
+    ID3D11Buffer *Buffer = BindRects(T, 2, NULL, NULL);
+    Desc.DepthFunc = D3D11_COMPARISON_LESS;
+    if (T.Bad() || !T.Check(T.Dev->CreateDepthStencilState(&Desc, &Off), "CreateDepthStencilState"))
+        return;
+    T.Own(Off);
+    ID3D11RenderTargetView *View = T.TargetView(0);
+    T.Ctx->ClearDepthStencilView(Depth, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    T.Ctx->OMSetRenderTargets(0, NULL, Depth);
+    T.Ctx->OMSetDepthStencilState(Enable ? NULL : Off, 0);
+    T.Draw(2);
+    Unbind(T);
+    ExpectRects(T, Buffer, 2);
+    T.Gs("struct VO { float4 p : SV_Position; uint id : ID; float2 a : DATA0; float3 b : DATA1; };\n"
+         "[maxvertexcount(4)]\n"
+         "void main(point VO v[1], inout TriangleStream<GO> s) {\n"
+         "  GO o; o.c = Color(8 + v[0].id, 8, 7, 6);\n"
+         "  for (uint k = 0; k < 4; ++k) { o.p = Corner((k & 1) * 32, (k >> 1) * 32); s.Append(o); }\n"
+         "}\n");
+    T.Ps(PsColor);
+    if (T.Bad())
+        return;
+    T.Ctx->OMSetDepthStencilState(NULL, 0);
+    T.Ctx->OMSetRenderTargets(1, &View, Depth);
+    T.Draw(1);
+    Pixels Expected = T.Image(PIXEL(9, 8, 7, 6));
+    for (UINT id = 1; id <= 2 && Enable; ++id)
+        Expected.Rect(id * 8, 4, 5, 7, CLEAR);
+    T.Expect(Expected);
+}
+
+static void GsDepthOnly(Test &T) { DepthTarget(T, true); }
+static void GsNoDepthTest(Test &T) { DepthTarget(T, false); }
 
 /* The written buffer feeds a vertex shader through an SRV in the same batch. */
 static void ReadBack(Test &T)
@@ -611,11 +801,20 @@ const Case StreamOutputCases[] =
     {"so_draw_auto", SO | GATE_DRAW_AUTO, DrawAuto, "DrawAuto of a stream-output buffer"},
     {"so_draw_auto_append", SO | GATE_DRAW_AUTO, DrawAutoAppend, "same after an appended draw"},
     {"so_draw_auto_offset", SO | GATE_DRAW_AUTO, DrawAutoOffset, "same with a vertex buffer offset"},
+    {"so_draw_auto_gs", SOGS, DrawAutoGs, "same into a geometry shader, also with an offset"},
     {"so_gs", SOGS, GsOnly, "geometry shader triangle strips, no rasterization"},
     {"so_gs_raster", SOGS, GsRaster, "same, also rasterized"},
     {"so_gs_no_buffer", SOGS, GsNoBuffer, "same, rasterized without a buffer"},
     {"so_gs_four_buffers", SOGS, GsFourBuffers, "geometry shader points into four buffers"},
     {"so_vs_raster", SOGS, VsRaster, "vertex shader stream output, also rasterized"},
+    {"so_vs_raster_primitive_id", SOGS, VsRasterPrimitiveId, "same, SV_PrimitiveID in the pixel shader"},
+    {"so_vs_raster_small_buffer", SOGS, VsRasterSmallBuffer, "same, no vertex fits into the buffer"},
+    {"so_vs_reads_view", SO, VsReadsView, "the vertex shader writes values from a buffer view"},
+    {"so_gs_mrt", SOGS, GsMrt, "geometry shader stream output and two color targets"},
+    {"so_gs_layers", SOGS, GsLayers, "same, SV_RenderTargetArrayIndex"},
+    {"so_gs_clip_distance", SOGS, GsClipDistance, "same, SV_ClipDistance"},
+    {"so_gs_depth_only", SOGS, GsDepthOnly, "same, depth writes without a pixel shader"},
+    {"so_gs_no_depth_test", SOGS, GsNoDepthTest, "same with the depth test off, so nothing is rasterized"},
     {"so_read_as_srv", SO, ReadBack, "vertex shader reads the written buffer"},
     {"so_statistics", SOGS | GATE_SO_STATS, Statistics, "SO_STATISTICS, all primitives fit"},
     {"so_statistics_overflow", SOGS | GATE_SO_STATS, StatisticsOverflow, "same, the last one does not"},

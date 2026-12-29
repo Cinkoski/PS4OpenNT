@@ -618,7 +618,8 @@ static const char ViewportGs[] =
     "  o.p = float4(-1, -1, 0.5, 1); s.Append(o); o.p = float4(1, -1, 0.5, 1); s.Append(o);\n"
     "}\n";
 
-static void Viewports(Test &T, bool Scissor)
+/* Slot: that of the vertex buffer. */
+static void Viewports(Test &T, bool Scissor, UINT Slot = 0)
 {
     D3D11_VIEWPORT Views[16];
     D3D11_RECT Rects[16];
@@ -633,7 +634,19 @@ static void Viewports(Test &T, bool Scissor)
         Views[i] = View;
         Rects[i] = Rect;
     }
-    NumberedVertices(T, 16);
+    ID3DBlob *Code = NumberedVertices(T, 16);
+    if (Slot)
+    {
+        const D3D11_INPUT_ELEMENT_DESC Element =
+            {"ID", 0, DXGI_FORMAT_R32_UINT, Slot, 4, D3D11_INPUT_PER_VERTEX_DATA, 0};
+        UINT Values[32], Stride = 8, Offset = 0;
+        for (UINT i = 0; i < 32; ++i)
+            Values[i] = i % 2 ? i / 2 + 1 : 0;
+        ID3D11Buffer *Vertices = T.Buffer(D3D11_BIND_VERTEX_BUFFER, Values, sizeof(Values));
+        T.Layout(&Element, 1, Code);
+        if (!T.Bad())
+            T.Ctx->IASetVertexBuffers(Slot, 1, &Vertices, &Stride, &Offset);
+    }
     T.Gs(ViewportGs);
     T.Ps(PsColor);
     T.Cull(D3D11_CULL_BACK, Scissor);
@@ -657,6 +670,7 @@ static void Viewports(Test &T, bool Scissor)
 
 static void ViewportArray(Test &T) { Viewports(T, false); }
 static void ScissorArray(Test &T) { Viewports(T, true); }
+static void ViewportArraySlot(Test &T) { Viewports(T, false, 11); }
 
 static void ViewportAndLayer(Test &T)
 {
@@ -736,6 +750,37 @@ static void DepthOnly(Test &T)
     T.Expect(Expected);
 }
 
+/* The vertex and the pixel shader each have their own view in t0. */
+static void OwnViews(Test &T)
+{
+    static const UINT Ids[] = {0, 3, 1, 2}, Colors[] = {5, 6, 7, 8};
+    static const UINT Values[] = {1, 2, 3};
+
+    T.Targets(32, 32);
+    ID3D11ShaderResourceView *First = T.BufferSrv(Ids, sizeof(Ids), DXGI_FORMAT_R32_UINT, 4);
+    ID3D11ShaderResourceView *Second = T.BufferSrv(Colors, sizeof(Colors), DXGI_FORMAT_R32_UINT, 4);
+    ID3DBlob *Code = T.Compile("vs_4_0",
+        "Buffer<uint> b : register(t0);\n"
+        "struct VO { uint id : ID; };\n"
+        "VO main(uint id : ID) { VO o; o.id = b.Load(id); return o; }\n");
+    T.Vs(Code);
+    T.Ids(Code, Values, 3);
+    T.Gs(RectGs);
+    T.Ps("Buffer<uint> b : register(t0);\n"
+         "float4 main(float4 p : SV_Position, float4 c : COLOR) : SV_Target {\n"
+         "  uint id = (uint)(c.r * 255 + 0.5); return Color(id, b.Load(id), 30, 40); }\n");
+    if (T.Bad())
+        return;
+    T.Ctx->VSSetShaderResources(0, 1, &First);
+    T.Ctx->PSSetShaderResources(0, 1, &Second);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Draw(3);
+    Pixels Expected = T.Image();
+    for (UINT id = 1; id <= 3; ++id)
+        Expected.Rect(id * 8, 4, 5, 7, PIXEL(id, Colors[id], 30, 40));
+    T.Expect(Expected);
+}
+
 static void Occlusion(Test &T)
 {
     UINT64 Samples = ~0ULL;
@@ -796,8 +841,10 @@ const Case GeometryCases[] =
     {"gs_layers_depth", GATE_POINT_GS, LayersDepth, "same with a depth array"},
     {"gs_viewports", GATE_POINT_GS, ViewportArray, "SV_ViewportArrayIndex, 16 viewports"},
     {"gs_scissors", GATE_POINT_GS, ScissorArray, "same with 16 scissor rectangles"},
+    {"gs_viewports_high_slot", GATE_POINT_GS, ViewportArraySlot, "same with a vertex buffer in slot 11"},
     {"gs_viewport_and_layer", GATE_POINT_GS, ViewportAndLayer, "both indices at once"},
     {"gs_depth_only", GATE_POINT_GS, DepthOnly, "no pixel shader, depth writes"},
+    {"gs_own_views", GATE_POINT_GS, OwnViews, "different views in t0 of the vertex and pixel shader"},
     {"gs_occlusion", GATE_POINT_GS, Occlusion, "occlusion query around a GS draw"},
 };
 const UINT GeometryCaseCount = ARRAYSIZE(GeometryCases);
