@@ -187,8 +187,9 @@ A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS
 - The user-mode driver owns the ring. All draws of a device can share one, because
   every draw waits for the ones before it. Its content is scratch.
 - Versions 19 and 20 add a geometry shader and stream output, see
-  [below](#geometry-shader-and-stream-output). MRT, pixel-shader UAVs and separate VS
-  SRVs have their own record layouts, so they cannot be combined with tessellation yet. The record bit
+  [below](#geometry-shader-and-stream-output), and the later ones the
+  [output merger](#output-merger). Separate VS SRVs of version 7 cannot be combined with
+  patches; the driver uses an SRV section instead. The record bit
   `PRIMITIVE_ID` is not allowed either: the DS decides.
 - `DEPTH_BIAS` needs triangle output, as for the other draws.
 
@@ -239,6 +240,24 @@ argument fields as the other draws, and the miniport the same draw packets.
 The KMD accepts these records only after `GfxTessGsProbe` has passed, and then reports
 `PS4GPU_UMD_FEATURE_TESS_GS`. Stream output also needs the probes of the paths without
 patches.
+
+### Output merger
+
+| Version | Content | Place of the patches |
+|---|---|---|
+| 21, `PS4_WDDM_3D_CMD_VERSION_TESS_MRT` | `Mrt` | `TessTail.Tess` |
+| 22, `PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT` | `GsMrt`: geometry shader and targets | `HighTess` |
+
+The part without patches is where the version without patches has it, and it is validated,
+patched and emitted by the same code. No register depends on both parts; the host tests
+compare every register with the draw without patches.
+
+Version 22 has no room for vertex buffers 4 to 31 and viewports 1 to 15, because the
+patches take that place. The user-mode driver leaves out buffers that the vertex shader
+does not read; a draw that needs one of the two ends with `E_NOTIMPL`.
+
+MSAA, occlusion queries and predicates use record bits, not a layout, so tessellated draws
+have always taken them.
 
 ### HS and DS resources
 
@@ -341,7 +360,7 @@ therefore skips the probe, and only the paths of this probe stay closed.
 - `Ps4PlanTessBindings` gives the bindings of the HS, the DS and then the GS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
+- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, pixel-shader UAVs, and `Load` from a `Texture3D`
   mip other than 0. The same holds for a draw whose stages use more than 28
   different constant buffers or 32 samplers together, and for one that needs SRV sections while
   `GfxExperimentalSrvExt` is closed.
