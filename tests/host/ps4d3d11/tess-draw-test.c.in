@@ -89,6 +89,20 @@ typedef struct
     UINT NumPatchConstantSignatureEntries;
 } D3D11DDIARG_TESSELLATION_IO_SIGNATURES;
 
+typedef struct
+{
+    UINT Stream, OutputSlot, RegisterIndex;
+    BYTE RegisterMask;
+} D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY;
+typedef struct
+{
+    const UINT *pShaderCode;
+    const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pOutputStreamDecl;
+    UINT NumEntries;
+    const UINT *BufferStridesInBytes;
+    UINT NumStrides, RasterizedStream;
+} D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT;
+
 typedef enum
 {
     DXGI_FORMAT_UNKNOWN = 0,
@@ -204,15 +218,6 @@ static void Ps4CopySignatures11_1(const void *Signatures, PS4_D3D11_SHADER *Shad
 {
     UNREACHABLE((void)Signatures; (void)Shader);
 }
-static UINT Ps4SoActiveSlots(const PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER *So) { (void)Dev; (void)So; return 0; }
-static BOOL Ps4SoStatsCovered(const PS4_D3D11_SHADER *So, UINT Slots) { (void)So; (void)Slots; return TRUE; }
-static HRESULT Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return E_FAIL; }
-static HRESULT Ps4ResolveSoVsVariant(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return E_FAIL; }
-static HRESULT Ps4PrepareSoTargets(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return E_FAIL; }
-static HRESULT Ps4EnsurePointGsRing(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return E_FAIL; }
-static BOOL Ps4PlanGsBindings(const PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
-static BOOL Ps4GsSrvsFitSoRecord(const PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
-static void Ps4EmitGsBindings(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
 static UINT Ps4ViewLayers(const PS4_D3D11_RESOURCE *Res, ...) { UNREACHABLE((void)Res); return 0; }
 static BOOL Ps4PrepareSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
 static void Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
@@ -228,12 +233,15 @@ static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *Srv, PS4_3D_SRV_BINDING *Bind
     *Offset = Srv->FirstElement;
     return TRUE;
 }
-static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
-static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev) { (void)Dev; return NULL; }
+/* Only streams of the stream output are counted here. */
+static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream, PS4_WDDM_3D_CMD *Cmd,
+                                 UINT CmdOff, BOOL HasPixelShader);
+static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev) { return Dev->PredicationQuery; }
 static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff)
 {
-    (void)Dev; (void)Cmd; (void)CmdOff;
-    CHECK(Query == NULL);
+    (void)Dev; (void)CmdOff;
+    if (Query != NULL)
+        Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
 }
 static UINT Ps4DxgiFormatBpp(DXGI_FORMAT Format) { (void)Format; return 4; }
 static BOOL Ps4IsPitchAlignedForCb(UINT Pitch, UINT Bpp) { (void)Pitch; (void)Bpp; return TRUE; }
@@ -241,6 +249,14 @@ static UINT Ps4NarrowColorExportMode(DXGI_FORMAT Format) { (void)Format; return 
 static ULONG Ps4BlendFactorForOpaqueTarget(ULONG Factor) { return Factor; }
 
 @tess_functions@
+static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream, PS4_WDDM_3D_CMD *Cmd,
+                                 UINT CmdOff, BOOL HasPixelShader)
+{
+    (void)HasPixelShader;
+    CHECK(Stream == &Dev->SoStats);
+    Cmd->DrawFlags |= PS4_3D_DRAW_SO_STATS;
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress), 9, 0, TRUE);
+}
 
 /* ---- Draws ---- */
 
@@ -265,7 +281,7 @@ static const PIPELINE g_Pipelines[] =
 };
 
 static PS4_D3D11_DEVICE g_Dev;
-static PS4_D3D11_SHADER g_Vs, g_Hs, g_Ds, g_Ps;
+static PS4_D3D11_SHADER g_Vs, g_Hs, g_Ds, g_Gs, g_Ps;
 static PS4_D3D11_RESOURCE g_Target, g_Buffers[2];
 static PS4_D3D11_RTV g_Rtv;
 static BYTE g_Commands[65536];
@@ -657,17 +673,23 @@ static PS4_D3D11_SRV g_StageSrvs[3][PS4_D3D11_MAX_SRVS];
 static PS4_D3D11_SAMPLER_STATE g_StageSamplers[3][PS4_D3D11_MAX_SAMPLERS];
 
 /* Every table slot that the program reads holds the object of its register.
- * Table is 0 for the HS and 1 for the DS. */
+ * Table is 0 for the HS, 1 for the DS and 2 for the GS. */
 static void
 CheckStageResources(const PS4_WDDM_3D_CMD *Cmd, UINT Table, UINT Resources)
 {
-    const PS4_D3D11_SHADER_VARIANT *Var = Table ? FindLinked(&g_Ds, PS4_GCN_STAGE_DS) :
-                                                  FindLinked(&g_Hs, PS4_GCN_STAGE_HS);
-    const PS4_3D_GS_BINDING_MAP *Map = Table ? &Cmd->Tess.Ds.Bindings : &Cmd->Tess.Hs.Bindings;
-    const ULONG Stage = Table ? PS4_3D_EXT_STAGE_DS : PS4_3D_EXT_STAGE_HS;
+    static const ULONG Stages[] = {PS4_3D_EXT_STAGE_HS, PS4_3D_EXT_STAGE_DS, PS4_3D_EXT_STAGE_GS};
+    const PS4_3D_TESS_DRAW *Tess = Ps4WddmTess(Cmd);
+    const PS4_D3D11_SHADER_VARIANT *Var =
+        Table == 2 ? &g_Gs.DefaultVariant :
+        Table == 0 ? FindLinked(&g_Hs, PS4_GCN_STAGE_HS) :
+                     FindLinked(&g_Ds, Ps4WddmTessHasGs(Cmd) ? PS4_GCN_STAGE_ES : PS4_GCN_STAGE_DS);
+    const PS4_3D_GS_BINDING_MAP *Map = Table == 2 ? &Cmd->GsBindings :
+                                       Table ? &Tess->Ds.Bindings : &Tess->Hs.Bindings;
+    const ULONG Stage = Stages[Table];
     UINT i, Slot;
 
-    CHECK((Cmd->Tess.Flags & (Table ? PS4_3D_TESS_DS_TABLE : PS4_3D_TESS_HS_TABLE)) != 0);
+    CHECK(Table == 2 ? Ps4WddmDrawUsesGsTable(Cmd) :
+          (Tess->Flags & (Table ? PS4_3D_TESS_DS_TABLE : PS4_3D_TESS_HS_TABLE)) != 0);
     for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
     {
         if ((Slot = Var->CbSlots[i]) == PS4_GCN_UNUSED_BINDING)
@@ -704,7 +726,7 @@ BindStageResources(void)
 {
     UINT i, Stage;
 
-    for (Stage = 0; Stage < 3; ++Stage) /* HS, DS and objects for the other stages. */
+    for (Stage = 0; Stage < 3; ++Stage) /* HS, DS and GS. */
     {
         g_StageViews[Stage].hAllocation = 200 + Stage;
         g_StageViews[Stage].ByteSize = g_StageViews[Stage].TotalAllocBytes = 65536;
@@ -726,17 +748,21 @@ BindStageResources(void)
     {
         g_Dev.HsConstantBuffers[i] = &g_StageBuffers[0][i];
         g_Dev.DsConstantBuffers[i] = &g_StageBuffers[1][i];
+        g_Dev.GsConstantBuffers[i] = &g_StageBuffers[2][i];
+        g_Dev.GsConstantCount[i] = UINT32_MAX;
         g_Dev.VsConstantCount[i] = g_Dev.HsConstantCount[i] = g_Dev.DsConstantCount[i] = UINT32_MAX;
     }
     for (i = 0; i < PS4_D3D11_MAX_SRVS; ++i)
     {
         g_Dev.HsSrvs[i] = &g_StageSrvs[0][i];
         g_Dev.DsSrvs[i] = &g_StageSrvs[1][i];
+        g_Dev.GsSrvs[i] = &g_StageSrvs[2][i];
     }
     for (i = 0; i < PS4_D3D11_MAX_SAMPLERS; ++i)
     {
         g_Dev.HsSamplers[i] = &g_StageSamplers[0][i];
         g_Dev.DsSamplers[i] = &g_StageSamplers[1][i];
+        g_Dev.GsSamplers[i] = &g_StageSamplers[2][i];
     }
 }
 
@@ -796,7 +822,7 @@ static void
 TestBindingPlan(void)
 {
     static PS4_D3D11_SHADER_VARIANT Vs, Ps, Hs, Ds;
-    static PS4_GS_DRAW_BINDINGS Plan[2];
+    static PS4_GS_DRAW_BINDINGS Plan[3];
     UINT i;
 
     ClearSlots(&Vs);
@@ -811,7 +837,7 @@ TestBindingPlan(void)
         Hs.SrvSlots[i] = Ds.SrvSlots[i] = (UCHAR)i;
 
     /* Both stages fill the arrays; the DS SRVs go to sections. */
-    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan));
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, NULL, &Vs, NULL, FALSE, Plan));
     CHECK(!Plan[0].NeedsExt && Plan[1].NeedsExt && Plan[1].ExtBaseSlots == 0xffff);
     for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
         CHECK(Plan[0].Cbs[Plan[0].Map.Cbs[i]].Resource == &g_StageBuffers[0][i] &&
@@ -825,22 +851,252 @@ TestBindingPlan(void)
     /* One more constant buffer or sampler does not fit. */
     Vs.CbSlots[0] = 0;
     g_Dev.VsConstantBuffers[0] = &g_StageBuffers[2][0];
-    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan));
+    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, NULL, &Vs, NULL, FALSE, Plan));
     g_Dev.VsConstantBuffers[0] = &g_StageBuffers[1][0];
-    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan) &&
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, NULL, &Vs, NULL, FALSE, Plan) &&
           Plan[1].Map.Cbs[0] == 0 && Plan[1].Cbs[0].Resource == NULL);
     Ps.SamplerSlots[0] = 0;
     g_Dev.PsSamplers[0] = &g_StageSamplers[2][0];
-    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, &Ps, FALSE, Plan));
+    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, NULL, &Vs, &Ps, FALSE, Plan));
 
     /* What the DS shares with the HS takes no other slot. */
     memcpy(g_Dev.DsSrvs, g_Dev.HsSrvs, sizeof(g_Dev.DsSrvs));
     memcpy(g_Dev.DsSamplers, g_Dev.HsSamplers, sizeof(g_Dev.DsSamplers));
-    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, &Ps, FALSE, Plan) && !Plan[1].NeedsExt);
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, NULL, &Vs, &Ps, FALSE, Plan) && !Plan[1].NeedsExt);
     CHECK(!memcmp(Plan[0].Map.Srvs, Plan[1].Map.Srvs, sizeof(Plan[0].Map.Srvs)) && Plan[1].Srvs[0] == NULL);
 
     g_Dev.VsConstantBuffers[0] = NULL;
     g_Dev.PsSamplers[0] = NULL;
+}
+
+/* ---- A geometry shader and stream output behind the patches ---- */
+
+static PS4_D3D11_RESOURCE g_SoTargets[2];
+
+static void
+SetGeometryShader(const UINT *Code)
+{
+    g_Error = S_OK;
+    if (g_Dev.Gs != NULL)
+        Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Gs});
+    if (Code != NULL)
+        Ps4CreateGeometryShaderCommon((D3D10DDI_HDEVICE){&g_Dev}, Code, (D3D10DDI_HSHADER){&g_Gs},
+                                      (D3D10DDI_HRTSHADER){NULL}, NULL, NULL);
+    CHECK(g_Error == S_OK);
+    Ps4GsSetShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){Code != NULL ? &g_Gs : NULL});
+}
+
+/* Register 1 to buffer 0 and its first component to buffer 3. */
+static void
+SetStreamOutput(const UINT *Code, UINT RasterizedStream)
+{
+    static const D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY Entries[] = {{0, 0, 1, 15}, {0, 3, 1, 1}};
+    static const UINT Strides[] = {16, 0, 0, 4};
+    const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT Arguments = {
+        Code, Entries, ARRAYSIZE(Entries), Strides, ARRAYSIZE(Strides), RasterizedStream};
+
+    SetGeometryShader(NULL);
+    Ps4CreateGeometryShaderWithStreamOutputCommon((D3D10DDI_HDEVICE){&g_Dev}, &Arguments,
+                                                  (D3D10DDI_HSHADER){&g_Gs}, (D3D10DDI_HRTSHADER){NULL}, NULL, NULL);
+    CHECK(g_Error == S_OK);
+    Ps4GsSetShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Gs});
+}
+
+/* The GS is that of g_Gs and its ring that of the device. */
+static void
+CheckGeometry(const PS4_WDDM_3D_CMD *Cmd)
+{
+    /* PointGs and GsSo.Geometry are the first fields of their records. */
+    const PS4_3D_POINT_GS_DRAW *Draw = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) ? &Cmd->GsSo.Geometry : &Cmd->PointGs;
+
+    CHECK(Draw->Gs.CodeAddress == (UINT64)g_Gs.DefaultVariant.hCodeAllocation << 16);
+    CHECK(Draw->GsCopyVs.CodeAddress == (UINT64)g_Gs.GsCopyVsVariant.hCodeAllocation << 16);
+    CHECK(Draw->RingAddress == (UINT64)g_Dev.hPointGsRing << 16 && g_Dev.hPointGsRing != 0);
+    CHECK(Draw->EsItemDwords == g_Gs.PointGsLayout.EsItemDwords && Draw->InputVertices == 3);
+}
+
+static void
+TestGeometryShader(void)
+{
+    static PS4_D3D11_QUERY Predicate;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT Compilations;
+
+    g_Dev.HasPrivatePointGs = g_Dev.HasPrivateGeometryGs = g_Dev.HasPrivateGsSo = TRUE;
+    g_Dev.HasPrivateSo = g_Dev.HasPrivateSoSlots = TRUE;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    CheckRejected(E_NOTIMPL); /* The probe has not passed. */
+    g_Dev.HasTessellationGs = TRUE;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 32);
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS);
+    CHECK(Ps4WddmValidPointGsDraw(Cmd));
+    CheckGeometry(Cmd);
+    CHECK(Ps4WddmTess(Cmd)->Flags == 0 && Cmd->Vs.ParamCount == 1 && Cmd->Ps.ParamCount == 1);
+    CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
+    CHECK(Ps4WddmTess(Cmd)->Ds.CodeAddress ==
+          (UINT64)FindLinked(&g_Ds, PS4_GCN_STAGE_ES)->hCodeAllocation << 16);
+    CHECK(Ps4WddmTess(Cmd)->Hs.CodeAddress ==
+          (UINT64)FindLinked(&g_Hs, PS4_GCN_STAGE_HS)->hCodeAllocation << 16);
+
+    /* With and without the GS, the DS is another program and the rest is the same. */
+    Ps4GsSetShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){NULL});
+    Compilations = g_Compilations;
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS &&
+          Ps4WddmValidTessDraw(Cmd) && g_Compilations == Compilations + 1);
+    Ps4GsSetShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Gs});
+    CHECK(Draw(32) != NULL && g_Compilations == Compilations + 1);
+
+    /* A predicate goes with it as with any draw. */
+    g_Dev.PredicationQuery = &Predicate;
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_HAS_PREDICATE(Cmd) && Ps4WddmValidTessDraw(Cmd));
+    g_Dev.PredicationQuery = NULL;
+
+    /* The GS takes triangles, but the tessellator makes points. */
+    SetPipeline(tess_probe_vs_shex, tess_probe_quad_hs_shex, tess_probe_quad_ds_shex, 4);
+    CheckRejected(E_NOTIMPL);
+
+    /* The geometry shader reads the primitive ID, which the DS and the HS do not. */
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetGeometryShader(tess_probe_shared_gs_shex);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmTess(Cmd)->Flags == PS4_3D_TESS_USES_PRIMITIVE_ID);
+    /* Only the GS could give the primitive ID to the pixel shader. */
+    SetPixelShader(pipe_tri_ps_shex);
+    CheckRejected(E_NOTIMPL);
+    SetPixelShader(tess_probe_ps_shex);
+}
+
+/* 20 SRVs, five constant buffers and three samplers in each of the three stages. */
+static void
+TestGeometryResources(void)
+{
+    const PS4_WDDM_3D_CMD *Cmd;
+
+    BindStageResources();
+    SetPipeline(tess_resources_vs_shex, tess_resources_hs_shex, tess_resources_ds_shex, 4);
+    g_Dev.HasExperimentalSrvExt = TRUE;
+    SetGeometryShader(tess_resources_gs_shex);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmValidPointGsDraw(Cmd));
+    CheckStageResources(Cmd, 0, 28);
+    CheckStageResources(Cmd, 1, 28);
+    CheckStageResources(Cmd, 2, 28);
+
+    /* A GS with bindings behind an HS and a DS without them. */
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_TABLES) == 0);
+    CheckStageResources(Cmd, 2, 28);
+    g_Dev.HasExperimentalSrvExt = FALSE;
+}
+
+/* The buffers and cursors of SetStreamOutput. */
+static void
+CheckStreamOutput(const PS4_WDDM_3D_CMD *Cmd, UINT RasterizedStream)
+{
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmValidSoDraw(Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO);
+    CHECK(Cmd->GsSo.RasterizedStream == RasterizedStream);
+    CHECK(Cmd->GsSo.Targets[0].BufferAddress == UINT64_C(20) << 16 && Cmd->GsSo.Targets[0].StrideBytes == 16);
+    CHECK(Cmd->GsSo.Targets[3].BufferAddress == UINT64_C(21) << 16 && Cmd->GsSo.Targets[3].StrideBytes == 4);
+    CHECK(Cmd->GsSo.Targets[0].CursorAddress == (UINT64)g_SoTargets[0].hSoCursor << 16);
+    CHECK(!Cmd->GsSo.Targets[1].Enabled && !Cmd->GsSo.Targets[2].Enabled);
+    CHECK((Ps4WddmTess(Cmd)->Ds.PgmRsrc2 & 0x1f00) == (Cmd->GsSo.GeometryPresent ? 0 : 0x1f00));
+    /* The next draw appends. */
+    CHECK(g_Dev.SoOffsetBytes[0] == UINT_MAX && g_Dev.SoOffsetBytes[3] == UINT_MAX);
+}
+
+static void
+TestStreamOutput(void)
+{
+    static PS4_D3D11_RESOURCE Arguments = {.hAllocation = 4, .ByteSize = 64, .TotalAllocBytes = 64};
+    static PS4_D3D11_QUERY Predicate;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i, Compilations;
+
+    g_SoTargets[0].hAllocation = 20;
+    g_SoTargets[1].hAllocation = 21;
+    g_SoTargets[0].ByteSize = g_SoTargets[1].ByteSize = 65536;
+    g_Dev.SoTargets[0] = &g_SoTargets[0];
+    g_Dev.SoTargets[3] = &g_SoTargets[1];
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+
+    for (i = 0; i < 2; ++i)
+    {
+        const UINT *const Code = i ? tess_probe_shared_gs_shex : NULL;
+
+        /* Without rasterization. */
+        SetStreamOutput(Code, UINT_MAX);
+        g_Dev.SoOffsetBytes[0] = 32;
+        g_Dev.SoOffsetBytes[3] = 0;
+        Cmd = Draw(33);
+        CheckStreamOutput(Cmd, UINT_MAX);
+        CHECK(Cmd->VertexOrIndexCount == 32 && Cmd->Topology == PS4_3D_TOPO_PATCHLIST);
+        CHECK(Cmd->GsSo.Targets[0].OffsetBytes == 32 && Cmd->Ps.CodeSizeBytes == 0);
+        CHECK(Cmd->GsSo.GeometryPresent == i);
+        CHECK(Ps4WddmTess(Cmd)->Flags == (i ? PS4_3D_TESS_USES_PRIMITIVE_ID : 0U));
+        if (i)
+            CheckGeometry(Cmd);
+        Compilations = g_Compilations;
+        Cmd = DrawWith(&(ARGUMENTS){.Indirect = &Arguments});
+        CheckStreamOutput(Cmd, UINT_MAX);
+        CHECK(Cmd->GsSo.Targets[0].OffsetBytes == PS4_3D_SO_APPEND && g_Compilations == Compilations);
+
+        /* Queries count it; a predicate is as unsupported as without patches. */
+        g_Dev.SoStats.ActiveQueries = 1;
+        Cmd = Draw(32);
+        CheckStreamOutput(Cmd, UINT_MAX);
+        CHECK((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0);
+        g_Dev.SoStats.ActiveQueries = 0;
+        g_Dev.PredicationQuery = &Predicate;
+        CheckRejected(E_NOTIMPL);
+        g_Dev.PredicationQuery = NULL;
+
+        /* With rasterization. */
+        SetStreamOutput(Code, 0);
+        g_Dev.SoStats.ActiveQueries = 1;
+        Cmd = Draw(32);
+        CheckStreamOutput(Cmd, 0);
+        CHECK(Cmd->Ps.CodeSizeBytes != 0 && (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0);
+        g_Dev.SoStats.ActiveQueries = 0;
+        if (i)
+            CheckGeometry(Cmd);
+        /* Without buffers it is an ordinary draw. */
+        g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+        CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) ==
+              (i ? PS4_WDDM_3D_CMD_VERSION_TESS_GS : PS4_WDDM_3D_CMD_VERSION_TESS));
+        g_Dev.SoTargets[0] = &g_SoTargets[0];
+        g_Dev.SoTargets[3] = &g_SoTargets[1];
+
+        g_Dev.HasTessellationGs = FALSE;
+        CheckRejected(E_NOTIMPL);
+        g_Dev.HasTessellationGs = TRUE;
+    }
+
+    /* Points for a GS that takes triangles; the DS alone writes them. */
+    SetPipeline(tess_probe_vs_shex, tess_probe_quad_hs_shex, tess_probe_quad_ds_shex, 4);
+    SetStreamOutput(tess_probe_fill_gs_shex, UINT_MAX);
+    CheckRejected(E_NOTIMPL);
+    SetStreamOutput(NULL, UINT_MAX);
+    CheckStreamOutput(Draw(32), UINT_MAX);
+
+    /* Resources of the DS without rasterization. */
+    BindStageResources();
+    SetPipeline(pipe_quad_vs_shex, pipe_quad_hs_shex, pipe_quad_map_ds_shex, 4);
+    Cmd = Draw(32);
+    CheckStreamOutput(Cmd, UINT_MAX);
+    CheckStageResources(Cmd, 1, 4);
+
+    SetGeometryShader(NULL);
+    g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
+    for (i = 0; i < ARRAYSIZE(g_SoTargets); ++i)
+        Ps4DeallocateStandalone(&g_Dev, g_SoTargets[i].hSoCursor);
 }
 
 int main(void)
@@ -861,12 +1117,15 @@ int main(void)
     TestRejection();
     TestResources();
     TestBindingPlan();
+    TestGeometryShader();
+    TestGeometryResources();
+    TestStreamOutput();
 
-    /* Only the ring outlives the shaders. */
+    /* Only the rings of the tessellator and of the GS outlive the shaders. */
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ps});
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Vs});
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Hs});
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ds});
-    CHECK(g_LiveAllocations == 1 && g_RingAllocations == 1);
+    CHECK(g_LiveAllocations == 2 && g_RingAllocations == 1 && g_Dev.hPointGsRing != 0);
     return EXIT_SUCCESS;
 }

@@ -186,13 +186,17 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4InitCmdHeader Ps4DestroyShaderVariant Ps4VariantUsesDescriptors Ps4UsesExtSrvSlots
               Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
               Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
-              Ps4ResolveVsVariant Ps4PrepareTessDraw Ps4ResolveTessStage Ps4ResolveTessPipeline
-              Ps4EnsureTessRing Ps4EmitTessStages Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
+              Ps4ResolveVsVariant Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
+              Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
-              Ps4CreateTessShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
+              Ps4CreateTessShader Ps4CreateGeometryShaderCommon
+              Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
               Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
-              Ps4PlanTessBindings Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4ViewportScissor Ps4EmitDraw)
+              Ps4PlanGsBindings Ps4PlanTessBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitMappedBindings
+              Ps4EmitGsBindings Ps4TessTables Ps4EmitTessBindings Ps4VsFitsSoRecord Ps4ResolveSoVsVariant
+              Ps4SoActiveSlots Ps4SoStatsCovered Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
+              Ps4ViewportScissor Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()
