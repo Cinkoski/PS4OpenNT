@@ -139,7 +139,9 @@ user SGPR, so that shaders do not depend on it.
   domain is `1 - U - V`.
 - **DS user SGPRs.** As for a VS, with two differences: `s[6:9]` is the off-chip ring
   and `s10` the patches per group. The descriptor table is that of a VS. The hardware
-  adds an unused `s16` and then `s17`, the off-chip offset. `VGPR_COMP_CNT` is 3 only when the DS reads `vPrim`
+  adds an unused `s16` and then `s17`, the off-chip offset. With stream output, whose four
+  buffer offsets are always enabled, it adds `s16` to `s21` first, so the off-chip
+  offset is `s22`. An ES has it in `s16`, and the ES-GS offset in `s18`. `VGPR_COMP_CNT` is 3 only when the DS reads `vPrim`
   or a PS needs the primitive ID; `v3` is then the patch primitive ID, which is what
   D3D11 gives to the PS.
 - HS and DS thus use the same constant buffers, textures and samplers as the other
@@ -184,8 +186,9 @@ A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS
   holds whole patches.
 - The user-mode driver owns the ring. All draws of a device can share one, because
   every draw waits for the ones before it. Its content is scratch.
-- `Ps4WddmValidTessDraw` refuses what later steps add: stream output. MRT, pixel-shader UAVs and separate VS SRVs have their own
-  record layouts, so they cannot be combined with tessellation yet. The record bit
+- Versions 19 and 20 add a geometry shader and stream output, see
+  [below](#geometry-shader-and-stream-output). MRT, pixel-shader UAVs and separate VS
+  SRVs have their own record layouts, so they cannot be combined with tessellation yet. The record bit
   `PRIMITIVE_ID` is not allowed either: the DS decides.
 - `DEPTH_BIAS` needs triangle output, as for the other draws.
 
@@ -211,6 +214,31 @@ argument fields as the other draws, and the miniport the same draw packets.
   that nothing an application would use.
 - **Zero instances.** GFX7 treats an instance count of 0 in an argument buffer as 1, and
   Mesa knows no workaround. This holds for all indirect draws of this driver.
+
+### Geometry shader and stream output
+
+| Version | Content | DS runs as |
+|---|---|---|
+| 19, `PS4_WDDM_3D_CMD_VERSION_TESS_GS` | `PointGs`, then `TessGs.Tess` | ES |
+| 20, `PS4_WDDM_3D_CMD_VERSION_TESS_SO` | `GsSo`, then `TessGs.Tess` | ES with `GeometryPresent`, else VS |
+
+- `PointGs` and `GsSo` are where the versions without patches have them, so the
+  code that validates, patches and emits them is the same. `Ps4WddmTess` finds the patch
+  part, and `Ps4WddmStageTopology` gives the primitives that the geometry shader takes.
+- `VGT_SHADER_STAGES_EN` is `0x1AD` with a geometry shader and `0x145` without. The DS
+  goes to the ES registers, with `OC_LDS_EN` in `RSRC2_ES`.
+- `IA_MULTI_VGT_PARAM` always has `PARTIAL_VS_WAVE_ON` and `PARTIAL_ES_WAVE_ON` with a
+  geometry shader. `PS4_3D_TESS_USES_PRIMITIVE_ID` is also set when only the geometry shader
+  reads `SV_PrimitiveID`. That is the number of the patch.
+- `VGT_GS_MODE`, the ES-GS and GS-VS rings, `VGT_TF_PARAM` and the stream-output
+  registers are those of the paths that they come from. `VGT_PRIMITIVEID_EN` is 0 with a
+  geometry shader.
+- The descriptor of the ES-GS ring and the stream-output descriptors are in the table that
+  the DS reads: its own one if it has a map, else that of the VS.
+
+The KMD accepts these records only after `GfxTessGsProbe` has passed, and then reports
+`PS4GPU_UMD_FEATURE_TESS_GS`. Stream output also needs the probes of the paths without
+patches.
 
 ### HS and DS resources
 
@@ -305,10 +333,15 @@ therefore skips the probe, and only the paths of this probe stay closed.
 - The device allocates the ring at its first tessellated draw and keeps it.
 - A pixel shader that reads `SV_PrimitiveID` gets the patch ID from a DS compiled with
   `PS4_GCN_COMPILE_VS_PRIMITIVE_ID`.
-- `Ps4PlanTessBindings` gives the bindings of the HS and then the DS a slot of the VS
+- With `PS4GPU_UMD_FEATURE_TESS_GS`, `Ps4ResolveTessPipeline` compiles the DS as ES of the
+  bound geometry shader, or with the stream output of a shader object without code. Such a
+  draw keeps the limits that stream output has without patches: no MRT, MSAA,
+  occlusion or pipeline-statistics query, or predicate. Statistics and overflow queries
+  work. A draw with a geometry shader and no stream output takes predicates and queries.
+- `Ps4PlanTessBindings` gives the bindings of the HS, the DS and then the GS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, a GS, stream output, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
+- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
   mip other than 0. The same holds for a draw whose stages use more than 28
   different constant buffers or 32 samplers together, and for one that needs SRV sections while
   `GfxExperimentalSrvExt` is closed.
@@ -319,7 +352,11 @@ checks the records with the validation of the miniport. For resources,
 VM on the user SGPRs and the slot memory that the miniport wrote. The compiler, the
 table builder and the PM4 code thus have to agree, not only each with its own test. For
 step 9 the same test reads the draw packets, writes the indirect arguments to the
-registers that the packets name, and runs the LS on them.
+registers that the packets name, and runs the LS on them. For step 10,
+`ps4d3d11.tessellation` runs LS, HS and the DS as ES or with stream output, and checks
+every DWORD of the ES-GS ring and of the buffers; the GS itself has its own tests.
+`gfx3d-probe-test` compares every register of such a draw with those of the same draw
+without patches or without the geometry shader.
 
 ## Pull requests
 
@@ -346,4 +383,5 @@ for applications. The `tess` group reaches it through the
 [test opt-in](dx10-11.md#test-opt-in-for-feature-level-11_0); its steps are in
 [hardware.md](../testing/hardware.md#tessellation-cases). One of its cases also issues an
 invalid draw, which the driver must drop. The cases for steps 7 and 8 have passed on a
-console; the 14 cases for step 9 have not run there yet.
+console, and so have those for step 9. The `tess_gs_*` and `tess_so_*` cases for step 10
+have not run there yet.
