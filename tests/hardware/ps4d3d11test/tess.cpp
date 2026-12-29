@@ -1293,6 +1293,13 @@ static void HsResources(Test &T) { Resources(T, HS_POINT); }
 static void HsConstantResources(Test &T) { Resources(T, HS_CONSTANT); }
 static void DsResources(Test &T) { Resources(T, IN_DS); }
 
+static UINT MipSize(UINT Size, UINT Mip) { return Size >> Mip ? Size >> Mip : 1; }
+
+static UINT VolumeColor(UINT Volume, UINT Mip, UINT x, UINT y, UINT z)
+{
+    return PIXEL(1 + Volume * 4 + Mip, z * 64 + y * 8 + x, 90, 255);
+}
+
 static UINT TableColor(UINT Slot, UINT Stage) { return PIXEL(Slot, 255 - Slot, 50 + Stage, 255); }
 
 static void AllSlots(Test &T, UINT Where)
@@ -1408,6 +1415,91 @@ static void StageResources(Test &T)
         Expected.At(12, s) = s % 2 ? Pair[0] : Smooth;
     }
     StageRows(T, Body, 32, true);
+    T.Expect(Expected);
+}
+
+/* Four mips. Red and green name the volume, the mip and the texel. */
+static ID3D11ShaderResourceView *MippedVolume(Test &T, UINT Number, UINT Width, UINT Height, UINT Depth)
+{
+    D3D11_TEXTURE3D_DESC Desc = {};
+    D3D11_SUBRESOURCE_DATA Initial[4] = {};
+    ID3D11Texture3D *Volume = NULL;
+
+    for (UINT Mip = 0; Mip < 4; ++Mip)
+    {
+        const UINT w = MipSize(Width, Mip), h = MipSize(Height, Mip), d = MipSize(Depth, Mip);
+        UINT *Texels = (UINT *)T.Memory(w * h * d * 4);
+
+        if (T.Bad())
+            return NULL;
+        for (UINT i = 0; i < w * h * d; ++i)
+            Texels[i] = VolumeColor(Number, Mip, i % w, i / w % h, i / (w * h));
+        Initial[Mip].pSysMem = Texels;
+        Initial[Mip].SysMemPitch = w * 4;
+        Initial[Mip].SysMemSlicePitch = w * h * 4;
+    }
+    Desc.Width = Width;
+    Desc.Height = Height;
+    Desc.Depth = Depth;
+    Desc.MipLevels = 4;
+    Desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    Desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!T.Check(T.Dev->CreateTexture3D(&Desc, Initial, &Volume), "CreateTexture3D"))
+        return NULL;
+    ID3D11ShaderResourceView *View = T.Srv(Volume);
+    Volume->Release();
+    return View;
+}
+
+/* Neighbours load from different mips. Mip 4 does not exist and reads as zero. */
+static const char VolumeBody[] =
+    "Texture3D first : register(t3); Texture3D second : register(t9);\n"
+    "float4 Fetch(uint n) {\n"
+    "  uint m = n % 5; int3 a = int3(n % max(8u >> m, 1), n / 2 % max(4u >> m, 1), n / 4 % max(4u >> m, 1));\n"
+    "  int3 b = int3(n % max(4u >> m, 1), n / 2 % max(8u >> m, 1), n / 4 % max(2u >> m, 1));\n"
+    "  return n < 20 ? first.Load(int4(a, m)) : second.Load(int4(b, m)); }\n";
+
+static void ExpectVolumes(Pixels &Expected, UINT Row)
+{
+    for (UINT n = 0; n < 32; ++n)
+    {
+        const UINT m = n % 5, Second = n >= 20;
+        const UINT w = MipSize(Second ? 4 : 8, m), h = MipSize(Second ? 8 : 4, m), d = MipSize(Second ? 2 : 4, m);
+
+        Expected.At(n, Row) = m == 4 ? 0 : VolumeColor(Second, m, n % w, n / 2 % h, n / 4 % d);
+    }
+}
+
+static void Volumes(Test &T, UINT Where)
+{
+    const UINT Stage = Where == IN_DS ? ON_DS : ON_HS;
+
+    T.Targets(32, 1);
+    SetView(T, Stage, 3, MippedVolume(T, 0, 8, 4, 4));
+    SetView(T, Stage, 9, MippedVolume(T, 1, 4, 8, 2));
+    FetchPixels(T, Where, VolumeBody, 32);
+    Pixels Expected = T.Image();
+    ExpectVolumes(Expected, 0);
+    T.Expect(Expected);
+}
+
+static void HsVolumes(Test &T) { Volumes(T, HS_POINT); }
+static void HsConstantVolumes(Test &T) { Volumes(T, HS_CONSTANT); }
+static void DsVolumes(Test &T) { Volumes(T, IN_DS); }
+
+/* The same two views in the VS, HS, DS and PS. */
+static void StageVolumes(Test &T)
+{
+    T.Targets(32, STAGES);
+    ID3D11ShaderResourceView *First = MippedVolume(T, 0, 8, 4, 4), *Second = MippedVolume(T, 1, 4, 8, 2);
+    Pixels Expected = T.Image();
+    for (UINT s = 0; s < STAGES; ++s)
+    {
+        SetView(T, s, 3, First);
+        SetView(T, s, 9, Second);
+        ExpectVolumes(Expected, s);
+    }
+    StageRows(T, VolumeBody, 32, true);
     T.Expect(Expected);
 }
 
@@ -2266,6 +2358,10 @@ const Case TessellationCases[] =
     {"tess_hs_resources", TESS, HsResources, "constant buffers, views and samplers in the hull shader"},
     {"tess_hs_constant_resources", TESS, HsConstantResources, "same, in its patch constant function"},
     {"tess_ds_resources", TESS, DsResources, "same, in the domain shader"},
+    {"tess_hs_volume_mips", TESS, HsVolumes, "Texture3D.Load from varying mips in the hull shader"},
+    {"tess_hs_constant_volume_mips", TESS, HsConstantVolumes, "same, in its patch constant function"},
+    {"tess_ds_volume_mips", TESS, DsVolumes, "same, in the domain shader"},
+    {"tess_stage_volume_mips", TESS, StageVolumes, "same two volumes in VS, HS, DS and PS"},
     {"tess_displacement", TESS, Displacement, "factors from constants, points moved by a texture, new objects per draw"},
     {"tess_stage_resources", TESS | GATE_SRV_EXT, StageResources, "same registers, different objects in VS, HS, DS and PS"},
     {"tess_hs_all_slots", TESS | GATE_SRV_EXT, HsAllSlots, "hull shader reads all 128 slots, some unbound"},
