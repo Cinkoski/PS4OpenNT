@@ -2880,9 +2880,10 @@ test_geometry_gs_probe_fixture(void)
     return 0;
 }
 
-/* o1 = SV_VertexID + (0x100, 0x200, 0x300, 0x400), one component per buffer. */
+/* o1 = SV_VertexID + (0x100, 0x200, 0x300, 0x400), one component per buffer. The
+ * offsets come from the shader or from cb0[0]. */
 static int
-compile_so_slots_probe(PS4_GCN_PROGRAM *program)
+compile_so_slots_probe(PS4_GCN_PROGRAM *program, int constants)
 {
     static const PS4_GCN_SO_ENTRY entries[] = {
         {0u, 0u, 1u, 1u},
@@ -2895,13 +2896,22 @@ compile_so_slots_probe(PS4_GCN_PROGRAM *program)
     uint32_t start;
 
     sm4_init(&builder, 1u);
+    if (constants)
+    {
+        start = sm4_begin(&builder, 0x59u);
+        sm4_constant_buffer(&builder, 0u, 1u, 0xe4u);
+        sm4_end(&builder, start);
+    }
     sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
     sm4_decl_outputs(&builder, 2u);
     sm4_mov_immediate(&builder, 2u, 0u, 15u, f32_bits(1.0f));
     start = sm4_begin(&builder, 0x1eu);
     sm4_destination(&builder, 2u, 1u, 15u);
     sm4_source(&builder, 1u, 0u, 0u);
-    sm4_immediate4(&builder, 0x100u, 0x200u, 0x300u, 0x400u);
+    if (constants)
+        sm4_constant_buffer(&builder, 0u, 0u, 0xe4u);
+    else
+        sm4_immediate4(&builder, 0x100u, 0x200u, 0x300u, 0x400u);
     sm4_end(&builder, start);
     sm4_instruction0(&builder, 0x3eu);
     sm4_finish(&builder);
@@ -2916,7 +2926,7 @@ emit_so_slots_probe(void)
     PS4_GCN_PROGRAM program = {0};
     uint32_t i;
 
-    if (compile_so_slots_probe(&program))
+    if (compile_so_slots_probe(&program, 0))
         return 1;
     printf("/*\n"
            " * PROJECT:     LiberNT PS4 GPU miniport\n"
@@ -2940,9 +2950,12 @@ emit_so_slots_probe(void)
 
 /* Supplies what VGT provides for each draw and applies the shader's stores. */
 static int
-test_so_slots_probe_fixture(void)
+run_so_slots_probe(int constants)
 {
-    const char *name = "miniport four-buffer stream-output probe fixture";
+    const char *name = constants ? "four-buffer stream output with constants" :
+                                   "miniport four-buffer stream-output probe fixture";
+    const uint64_t constant_base = UINT64_C(0x5000000);
+    uint32_t values[4] = {0x100u, 0x200u, 0x300u, 0x400u}, constant_buffer[4];
     const uint64_t table_base = UINT64_C(0x200000000), data_base = UINT64_C(0x3000000);
     static uint32_t data[4][PS4_SO_SLOTS_PROBE_REGION_DWORDS];
     static GCN2_SEM_VM vm;
@@ -2951,17 +2964,18 @@ test_so_slots_probe_fixture(void)
     PS4_GCN_PROGRAM program = {0};
     uint32_t i, buffer, dword, first;
 
-    if (compile_so_slots_probe(&program))
+    if (compile_so_slots_probe(&program, constants))
     {
         fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
         return -1;
     }
     /* Regenerate the header with --emit-so-slots-probe if this fails. */
-    CHECK(name, sizeof(Ps4SoSlotsProbeVsCode) == program.CodeBytes &&
+    CHECK(name, constants || (sizeof(Ps4SoSlotsProbeVsCode) == program.CodeBytes &&
                 !memcmp(Ps4SoSlotsProbeVsCode, program.Code, program.CodeBytes) &&
                 program.PgmRsrc1 == PS4_SO_SLOTS_PROBE_RSRC1 &&
                 program.PgmRsrc2 == PS4_SO_SLOTS_PROBE_RSRC2 &&
-                program.ParamCount == PS4_SO_SLOTS_PROBE_PARAM_COUNT);
+                program.ParamCount == PS4_SO_SLOTS_PROBE_PARAM_COUNT));
+    set_buffer_descriptor(constant_buffer, constant_base, sizeof(values));
     for (i = 0u; i < ARRAY_SIZE(Ps4SoSlotsProbeCases); ++i)
     {
         const PS4_SO_SLOTS_PROBE_CASE *test = &Ps4SoSlotsProbeCases[i];
@@ -2972,6 +2986,8 @@ test_so_slots_probe_fixture(void)
         /* Lanes past the granted count carry real vertices that must not be stored. */
         Gcn2SemInit(&vm, program.Code, program.CodeDwords, 0xffu);
         Gcn2SemSetSgprs(&vm, 0u, address, 2u);
+        Gcn2SemSetSgprs(&vm, 2u, constant_buffer, 4u);
+        CHECK(name, !Gcn2SemMapMemory(&vm, constant_base, values, sizeof(values), 0));
         vm.Sgprs[16] = (test->Written - first) << 16;
         vm.Sgprs[17] = first;
         CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0));
@@ -3000,6 +3016,12 @@ test_so_slots_probe_fixture(void)
     }
     Ps4GcnFreeProgram(&program);
     return 0;
+}
+
+static int
+test_so_slots_probe_fixture(void)
+{
+    return run_so_slots_probe(0) || run_so_slots_probe(1) ? -1 : 0;
 }
 
 enum { GsSoProbeGs, GsSoProbeCopyVs0, GsSoProbeCopyVs1, GsSoProbeVs, GsSoProbePrograms };

@@ -125,6 +125,7 @@
 #define SGPR_TMP_DESC4                  28u /* s[28:31] VS temp V# (VB1..3 / CB1..3) */
 #define SGPR_TMP_DESC8                  32u /* s[32:39] PS/CS temp T#/V# / CB1..3 */
 #define SGPR_SAMP0_ALIGNED              40u /* s[40:43] PS preloaded SAMP0 S# */
+#define SGPR_VS_SO_SAVED                40u /* s[40:41] VS stream-output offsets 2 and 3, which the CB0 copy overwrites */
 #define SGPR_TMP_SAMP4                  44u /* s[44:47] PS temp S# / SRV_DIM4 */
 #define SGPR_SCRATCH0                   48u /* s[48:51] scalar scratch */
 #define SGPR_CF_BASE                    52u /* s52..s101 CF EXEC mask stack */
@@ -4869,6 +4870,19 @@ emit_ds_prologue(GCN_CTX *c)
     }
 }
 
+/* The system SGPRs behind the user data reach into the aligned copy of CB0. */
+static int
+vs_saves_so_offsets(const GCN_CTX *c)
+{
+    return c->CbSlots[0] != PS4_GCN_UNUSED_BINDING && c->SoDecl && c->SoSlotCount > 2u;
+}
+
+static uint32_t
+so_offset_sgpr(const GCN_CTX *c, uint32_t slot)
+{
+    return slot >= 2u && vs_saves_so_offsets(c) ? SGPR_VS_SO_SAVED + slot - 2u : c->SoSgpr + 2u + slot;
+}
+
 static void
 emit_prologue(GCN_CTX *c)
 {
@@ -4885,6 +4899,11 @@ emit_prologue(GCN_CTX *c)
         emit_sop1(c, SOP1_MOV_B64, c->SgprNotRetMask, GCN_SRC_EXEC_LO);
 
     /* Copy inline CB0 (s[2:5]) -> 4-aligned s[20:23] if CB0 is used */
+    if (vs_saves_so_offsets(c))
+    {
+        emit_sop1(c, SOP1_MOV_B64, SGPR_VS_SO_SAVED, c->SoSgpr + 4u);
+        touch_sgpr_range(c, SGPR_VS_SO_SAVED, 2u);
+    }
     if (c->CbSlots[0] != PS4_GCN_UNUSED_BINDING)
     {
         emit_sop1(c, SOP1_MOV_B64, SGPR_CB0_ALIGNED + 0u, SGPR_INLINE_CB0 + 0u);
@@ -5140,7 +5159,7 @@ emit_prologue(GCN_CTX *c)
 static void
 emit_vs_stream_output(GCN_CTX *c)
 {
-    const uint32_t config = c->SoSgpr, write_index = config + 1u, offsets = config + 2u;
+    const uint32_t config = c->SoSgpr, write_index = config + 1u;
     uint32_t i, slot, skip, addr = c->ScratchAddr[0], tmp = c->ScratchAddr[1];
     const uint32_t save_exec = SGPR_SCRATCH0;
 
@@ -5159,7 +5178,7 @@ emit_vs_stream_output(GCN_CTX *c)
         emit_vop2(c, VOP2_ADD_I32, addr, write_index, addr);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[0]);
         emit_vop3(c, VOP3_MUL_LO_U32, addr, GCN_VSRC(addr), GCN_VSRC(tmp), 0u, 0u, 0u, 0u);
-        emit_vop1(c, VOP1_MOV_B32, tmp, offsets);
+        emit_vop1(c, VOP1_MOV_B32, tmp, so_offset_sgpr(c, 0u));
         emit_vop2(c, VOP2_LSHLREV_B32, tmp, 0x80u + 2u, tmp);
         emit_vop2(c, VOP2_ADD_I32, addr, GCN_VSRC(tmp), addr);
         emit_waitcnt(c, WAITCNT_LGKM0);
@@ -5184,7 +5203,7 @@ emit_vs_stream_output(GCN_CTX *c)
         emit_vop2(c, VOP2_ADD_I32, slot_addr, write_index, lane_offset);
         emit_v_mov_imm(c, tmp, c->SoDecl->StrideBytes[slot]);
         emit_vop3(c, VOP3_MUL_LO_U32, slot_addr, GCN_VSRC(slot_addr), GCN_VSRC(tmp), 0u, 0u, 0u, 0u);
-        emit_vop1(c, VOP1_MOV_B32, tmp, offsets + slot);
+        emit_vop1(c, VOP1_MOV_B32, tmp, so_offset_sgpr(c, slot));
         emit_vop2(c, VOP2_LSHLREV_B32, tmp, 0x80u + 2u, tmp);
         emit_vop2(c, VOP2_ADD_I32, slot_addr, GCN_VSRC(tmp), slot_addr);
         emit_waitcnt(c, WAITCNT_LGKM0);
