@@ -6459,11 +6459,12 @@ static void TestTessLayouts(void)
     static const struct
     {
         ULONG Version, Slots; /* Patch slots from Cs to the end of the record. */
-        BOOLEAN Mrt, Gs, Uavs;
+        BOOLEAN Mrt, Gs, Uavs, DrawAuto;
     } layouts[] = {
-        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, 3 + 7, TRUE, FALSE, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, 3 + 7 + 3, TRUE, TRUE, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS, 3 + 7, FALSE, FALSE, TRUE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, 3 + 7, TRUE, FALSE, FALSE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, 3 + 7 + 3, TRUE, TRUE, FALSE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS, 3 + 7, FALSE, FALSE, TRUE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, 3 + 1, FALSE, FALSE, FALSE, TRUE},
     };
     PS4_GFX3D_STATE gfx3d = {.TessProbePassed = TRUE}, *const old_gfx3d = FixtureDma->Gfx3d;
     ULONG k, i;
@@ -6494,7 +6495,17 @@ static void TestTessLayouts(void)
             base.CsUavs[7] = (PS4_3D_SRV_BINDING){.Address = 0x13100, .Format = PS4_3D_FMT_R32_UINT, .Width = 8,
                 .Height = 1, .PitchBytes = 4, .ByteSize = 32, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1,
                 .MipLevels = 1};
+        if (layouts[k].DrawAuto)
+        {
+            CHECK(!Ps4WddmValidTessDraw(&base)); /* The count is not in the record. */
+            base.VertexOrIndexCount = 0;
+            base.Vbs[0] = (PS4_3D_BUFFER_BINDING){.Address = 0x12100, .ByteSize = 512, .Stride = 16};
+            base.DrawAuto = (PS4_3D_DRAW_AUTO_DRAW){.CursorAddress = 0x13100, .OffsetBytes = 256,
+                .StrideBytes = 16, .BufferBytes = 768};
+        }
         CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&base) && PS4_WDDM_3D_CMD_HAS_TESS(&base));
+        CHECK(!!PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(&base) == layouts[k].DrawAuto &&
+              !!Ps4WddmValidDrawAuto(&base) == layouts[k].DrawAuto);
         CHECK(!!PS4_WDDM_3D_CMD_HAS_MRT(&base) == layouts[k].Mrt);
         CHECK(!!PS4_WDDM_3D_CMD_HAS_PS_UAVS(&base) == layouts[k].Uavs);
         CHECK(!!PS4_WDDM_3D_CMD_HAS_POINT_GS(&base) == layouts[k].Gs && !PS4_WDDM_3D_CMD_HAS_SO(&base));
@@ -6559,10 +6570,23 @@ static void TestTessLayouts(void)
             cmd = base;
             cmd.Version |= PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
             CHECK(!Ps4WddmValidTessDrawShape(&cmd, FALSE));
-            cmd = base;
-            cmd.Size += 64;
-            CHECK(!Ps4WddmValidExtLayout(&cmd));
         }
+        if (layouts[k].DrawAuto)
+        {
+            cmd = base;
+            Ps4Zero3dCmdAddresses(&cmd);
+            CHECK(!cmd.DrawAuto.CursorAddress && cmd.DrawAuto.BufferBytes == 768);
+            CHECK(Ps4WddmValidDrawAutoShape(&cmd, FALSE) && !Ps4WddmValidDrawAuto(&cmd));
+            cmd = base;
+            cmd.VertexOrIndexCount = 4;
+            CHECK(!Ps4WddmValidTessDraw(&cmd) && !Ps4WddmValidDrawAuto(&cmd));
+            cmd = base;
+            cmd.InstanceCount = 2;
+            CHECK(!Ps4WddmValidTessDraw(&cmd));
+        }
+        cmd = base;
+        cmd.Size += 64;
+        CHECK(layouts[k].Mrt || !Ps4WddmValidExtLayout(&cmd));
     }
     FixtureDma->Gfx3d = old_gfx3d;
 }
