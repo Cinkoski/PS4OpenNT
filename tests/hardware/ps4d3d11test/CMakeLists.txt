@@ -13,6 +13,7 @@ ps4_add_console(ps4d3d11test
         streamout.cpp
         srv.cpp
         limits.cpp
+        msaa.cpp
         tess.cpp
         cs.cpp
         fl11.cpp
