@@ -487,13 +487,34 @@ int Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TES
  * The hardware adds s16, which holds nothing without stream output, and s17 =
  * off-chip byte offset (OC_LDS_EN, in PgmRsrc2); v0 = U, v1 = V, v2 = patch in the thread group and, when PgmRsrc1 asks for it,
  * v3 = patch primitive ID. PS4_GCN_COMPILE_VS_PRIMITIVE_ID exports the latter.
- * VsSrvTableOffset is that of Ps4GcnCompileDxbcWithVsSrvTable. There is no
- * stream output and no geometry shader behind the DS yet.
+ * VsSrvTableOffset is that of Ps4GcnCompileDxbcWithVsSrvTable.
  */
 int Ps4GcnCompileDxbcDs(const uint32_t *Code, uint32_t Dwords,
                         const PS4_GCN_SIG_ENTRY *OutputSig, uint32_t OutputSigCount,
                         uint64_t Options, uint32_t VsSrvTableOffset,
                         const PS4_GCN_TESS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ds);
+
+/*
+ * Domain shader as ES in front of a geometry shader. User SGPRs and VGPRs are those
+ * of Ps4GcnCompileDxbcDs. The hardware adds s16 = off-chip byte offset, s17, which
+ * holds nothing, and s18 = ESGS byte offset. GsLayout and RingDescOffset are those of
+ * Ps4GcnCompileDxbcPointEs; tessellation never makes primitives with adjacency.
+ */
+int Ps4GcnCompileDxbcDsEs(const uint32_t *Code, uint32_t Dwords, uint32_t VsSrvTableOffset,
+                          const PS4_GCN_TESS_LAYOUT *Layout, const PS4_GCN_POINT_GS_LAYOUT *GsLayout,
+                          uint32_t RingDescOffset, PS4_GCN_PROGRAM *Es);
+
+/*
+ * Domain shader as the hardware VS with stream output to up to four buffers, whose V#s
+ * are those of Ps4GcnCompileDxbcVsSoSlots. PgmRsrc2 always enables the four buffer
+ * offsets s[18:21], so the off-chip byte offset is in s22.
+ */
+int Ps4GcnCompileDxbcDsSo(const uint32_t *Code, uint32_t Dwords,
+                          const PS4_GCN_SIG_ENTRY *OutputSig, uint32_t OutputSigCount,
+                          uint64_t Options, uint32_t VsSrvTableOffset,
+                          const PS4_GCN_SO_ENTRY *Entries, uint32_t EntryCount,
+                          const uint32_t StrideBytes[PS4_GCN_SO_SLOTS],
+                          const PS4_GCN_TESS_LAYOUT *Layout, PS4_GCN_PROGRAM *Ds);
 
 /*
  * VS as LS: same user SGPRs as VS; v0 = vertex ID, v1 = index of the vertex in
