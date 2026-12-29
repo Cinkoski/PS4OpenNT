@@ -198,6 +198,11 @@ for filename, names in functions.items():
         if not z24_cases:
             raise RuntimeError("Could not extract the native Z24 probe cases")
         body.append(z24_cases.group())
+        integer_cases = re.search(r"^static const struct\n\{[^}]*\} Ps4MsaaIntegerProbeCases\[\] = \{.*?^\};",
+                                  source, re.MULTILINE | re.DOTALL)
+        if not integer_cases:
+            raise RuntimeError("Could not extract the MSAA integer probe cases")
+        body.append(integer_cases.group())
         body.extend(re.findall(r"^#define CIK_(?:COLOR|NUMBER|SWAP|SQ_TEX|SQ_SEL|SQ_RSRC|IMG|BUF|DI_PT)_\w+ .*$", source, re.MULTILINE))
         body.extend(re.findall(r"^#define mmCOMPUTE_\w+ .*$", source, re.MULTILINE))
         for name in ("PS4_WDDM_CB_FMT", "PS4_WDDM_IMG_FMT"):

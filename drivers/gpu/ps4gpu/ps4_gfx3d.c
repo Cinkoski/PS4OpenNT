@@ -6016,6 +6016,18 @@ Ps4Gfx3dRunIntegerProbeIbLocked(PPS4_GFX3D_STATE Gfx3d, ULONG Slot, ULONGLONG Ib
     return STATUS_SUCCESS;
 }
 
+/* A D3D11 clear drops the fraction of an integer channel and clamps the rest. The host test
+ * recomputes these results with the conversion of the driver. */
+static const struct
+{
+    ULONG Format;
+    float Color[4];
+    ULONG Expected;
+} Ps4MsaaIntegerProbeCases[] = {
+    {PS4_3D_FMT_R8G8B8A8_UINT, {-3.5f, 17.5f, 300.0f, 42.75f}, 0x2AFF1100UL},
+    {PS4_3D_FMT_R8G8B8A8_SINT, {-300.0f, -18.5f, 126.75f, 3.5f}, 0x037EEE80UL}
+};
+
 static NTSTATUS
 Ps4Gfx3dQualifyMsaaIntegerLocked(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
@@ -6035,15 +6047,6 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
     _In_ ULONG ReadbackRows,
     _Out_ PBOOLEAN InFlight)
 {
-    static const struct
-    {
-        ULONG Format;
-        float Color[4];
-        ULONG Expected;
-    } Cases[] = {
-        {PS4_3D_FMT_R8G8B8A8_UINT, {-3.5f, 17.5f, 300.0f, 42.75f}, 0x2BFF1200UL},
-        {PS4_3D_FMT_R8G8B8A8_SINT, {-300.0f, -18.5f, 126.75f, 3.5f}, 0x047FEE80UL}
-    };
     const ULONG Guard = 0xA1E7FA14UL;
     const ULONG Fmask = Samples == 4UL ? 0xE4E4E4E4UL : 0x76543210UL;
     const ULONG FmaskFirst = Layout->FmaskOffset / sizeof(ULONG);
@@ -6068,7 +6071,7 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
     Addrs.ProbeMsaa = &Target;
     Addrs.ProbeMsaaIntegerClear = TRUE;
 
-    for (c = 0; c < RTL_NUMBER_OF(Cases); ++c)
+    for (c = 0; c < RTL_NUMBER_OF(Ps4MsaaIntegerProbeCases); ++c)
     {
         ULONG i, Sample, Slot, IbDwords, Errors = 0, GuardErrors = 0, Checked = 0, First = 0;
         ULONG Src[8], Dst[8];
@@ -6079,12 +6082,12 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
 
         Cmd.Op = PS4_3D_OP_CLEAR_RTV;
         Cmd.Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
-        Cmd.RtvFormat = Cases[c].Format;
+        Cmd.RtvFormat = Ps4MsaaIntegerProbeCases[c].Format;
         Cmd.RtvWidth = Width;
         Cmd.RtvHeight = Height;
         Cmd.RtvPitchBytes = PitchBytes;
         Cmd.RtvSampleCount = Samples;
-        RtlCopyMemory(Cmd.ClearColor, Cases[c].Color, sizeof(Cmd.ClearColor));
+        RtlCopyMemory(Cmd.ClearColor, Ps4MsaaIntegerProbeCases[c].Color, sizeof(Cmd.ClearColor));
         for (i = 0; i < SourceWords; ++i)
             Pixels[i] = i >= FmaskFirst && i < FmaskEnd ? Fmask : Guard;
         Status = Ps4Gfx3dAcquireSlotLocked(Gfx3d, &Slot);
@@ -6108,13 +6111,13 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
                 if (!Checked)
                     First = Value;
                 ++Checked;
-                Errors += Value != Cases[c].Expected;
+                Errors += Value != Ps4MsaaIntegerProbeCases[c].Expected;
             }
             else
                 GuardErrors += Value != (i >= FmaskFirst && i < FmaskEnd ? Fmask : Guard);
         }
         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer clear %lux format=%lu samples=%lu first=%08lx expected=%08lx errors=%lu guard_errors=%lu\n",
-                  Samples, Cases[c].Format, Checked, First, Cases[c].Expected, Errors, GuardErrors);
+                  Samples, Ps4MsaaIntegerProbeCases[c].Format, Checked, First, Ps4MsaaIntegerProbeCases[c].Expected, Errors, GuardErrors);
         Bad |= Checked != Width * Height * Samples || Errors || GuardErrors;
 
         Cmd.Op = PS4_3D_OP_DRAW;
@@ -6155,7 +6158,7 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
                 Cmd.Size = sizeof(Cmd);
                 Cmd.Op = PS4_3D_OP_COPY_MSAA_RGBA8;
                 Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
-                Cmd.CopyFormat = Cases[c].Format;
+                Cmd.CopyFormat = Ps4MsaaIntegerProbeCases[c].Format;
                 Cmd.CopyBpp = Samples;
                 Cmd.SrcWidth = Cmd.DstWidth = Width;
                 Cmd.SrcHeight = Cmd.DstHeight = Height;
@@ -6181,14 +6184,14 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
                 GuardErrors += Value != Guard;
         }
         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer copy %lux format=%lu errors=%lu guard_errors=%lu\n",
-                  Samples, Cases[c].Format, Errors, GuardErrors);
+                  Samples, Ps4MsaaIntegerProbeCases[c].Format, Errors, GuardErrors);
         Bad |= Errors || GuardErrors;
 
         Binding.Width = Width;
         Binding.Height = Height;
         Binding.MipLevels = Binding.DepthOrArray = 1UL;
         Binding.PitchBytes = PitchBytes;
-        Binding.Format = Cases[c].Format;
+        Binding.Format = Ps4MsaaIntegerProbeCases[c].Format;
         Ps4WddmBuildSrvDesc(CopyMc, &Binding, Src);
         Ps4Gfx3dSetMsaaSrv(Ps4Gfx7MsaaLogSamples(Samples) << PS4_3D_SRV_MSAA_SHIFT, Src);
         Binding.PitchBytes = ReadbackPitch * 16UL;
@@ -6197,7 +6200,7 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
         Errors = GuardErrors = 0;
         for (Sample = 0; Sample < Samples; ++Sample)
         {
-            ULONG Expected = Sample & 1UL ? Cases[c].Expected : 0x352B1371UL;
+            ULONG Expected = Sample & 1UL ? Ps4MsaaIntegerProbeCases[c].Expected : 0x352B1371UL;
             for (i = 0; i < ReadbackPitch * ReadbackRows * 4UL; ++i)
                 Readback[i] = Guard;
             Status = Ps4Gfx3dAcquireSlotLocked(Gfx3d, &Slot);
@@ -6223,7 +6226,7 @@ Ps4Gfx3dQualifyMsaaIntegerLocked(
             }
         }
         Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA integer draw/load %lux format=%lu samples=%lu errors=%lu guard_errors=%lu\n",
-                  Samples, Cases[c].Format, Width * Height * Samples, Errors, GuardErrors);
+                  Samples, Ps4MsaaIntegerProbeCases[c].Format, Width * Height * Samples, Errors, GuardErrors);
         Bad |= Errors || GuardErrors;
     }
     return Bad ? STATUS_DATA_ERROR : STATUS_SUCCESS;
