@@ -1953,6 +1953,7 @@ Ps4CompilePointEsVariant(
     PS4_D3D11_DEVICE *Dev,
     PS4_D3D11_SHADER *Vs,
     const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    UINT64 Options,
     PS4_D3D11_SHADER_VARIANT *OutVar)
 {
     PS4_GCN_PROGRAM Prog;
@@ -1965,16 +1966,16 @@ Ps4CompilePointEsVariant(
         return E_NOTIMPL;
 
     ZeroMemory(&Prog, sizeof(Prog));
-    if (Ps4GcnCompileDxbcPointEs(Vs->CodeCopy, Vs->CodeDwords, Elems, ElemCount,
+    if (Ps4GcnCompileDxbcPointEs(Vs->CodeCopy, Vs->CodeDwords, Elems, ElemCount, Options,
                                   &Dev->Gs->PointGsLayout, PS4_GCN_VS_SO_DESC_OFFSET, &Prog) != 0)
     {
-        Ps4DumpFailedDxbc(Vs, 0, &Prog);
+        Ps4DumpFailedDxbc(Vs, Options, &Prog);
         Ps4GcnFreeProgram(&Prog);
         return E_NOTIMPL;
     }
     Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount,
                                  Layout ? Layout->LayoutHash : 0ULL,
-                                 0, FALSE, NULL, OutVar);
+                                 Options, FALSE, NULL, OutVar);
     if (SUCCEEDED(Hr))
     {
         OutVar->LinkStage = PS4_GCN_STAGE_ES;
@@ -2140,7 +2141,8 @@ Ps4ResolveVsVariant(
                (Dev->Gs->IsSoGeometry && Dev->Gs->SoRasterizedStream != UINT_MAX));
     if (PointEs)
         LinkHash = Ps4HashLinkLayout(&Dev->Gs->PointGsLayout, sizeof(Dev->Gs->PointGsLayout));
-    if (PointEs && (Options != 0 || SeparateSrvs))
+    if (PointEs && ((Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) != 0 ||
+                    SeparateSrvs))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return NULL;
@@ -2170,7 +2172,7 @@ Ps4ResolveVsVariant(
         return Slot;
     Slot = Ps4TakeVariantSlot(Vs);
     Hr = PointEs
-        ? Ps4CompilePointEsVariant(Dev, Vs, Layout, Slot)
+        ? Ps4CompilePointEsVariant(Dev, Vs, Layout, Options, Slot)
         : Ps4CompileShaderVariant(Dev, Vs, Layout ? Layout->Elements : NULL, Layout ? Layout->NumElements : 0,
                                   Layout ? Layout->LayoutHash : 0, Options, SeparateSrvs, NULL, Slot);
     if (FAILED(Hr))
@@ -9865,7 +9867,7 @@ Ps4ResolveSoVsVariant(
                                 ElementCount * sizeof(*Elements))))
     {
         Hr = So->IsSoGeometry
-            ? Ps4CompilePointEsVariant(Dev, Dev->Vs, ElementCount ? Layout : NULL, Var)
+            ? Ps4CompilePointEsVariant(Dev, Dev->Vs, ElementCount ? Layout : NULL, 0, Var)
             : Ps4CompileShaderVariantInternal(
                 Dev, Dev->Vs, Elements, ElementCount, 0, 0, FALSE, NULL, So, Slots, Var);
         if (FAILED(Hr))
@@ -10919,8 +10921,9 @@ Ps4EmitDrawRecord(
         if (Conflict)
         {
             UINT64 Options = VsVar->CompileOptions;
-            /* An ES or LS has no variant with moved bindings. */
-            if (PointGs || Tess || !Ps4BuildVsBindingMap(Dev, VsVar, PsVar, &Options, &SeparateSrvs))
+            /* An LS has no variant with moved bindings, and an ES has no table of its own. */
+            if (Tess || !Ps4BuildVsBindingMap(Dev, VsVar, PsVar, &Options, &SeparateSrvs) ||
+                (PointGs && SeparateSrvs))
             {
                 OutputDebugStringA("ps4d3d11: VS/PS bindings overflow the shared P43D table\n");
                 PrivateVsSrvs = TRUE;
@@ -10951,7 +10954,8 @@ Ps4EmitDrawRecord(
                 VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, Options, SeparateSrvs);
                 if (VsVar == NULL || VsVar->hCodeAllocation == 0)
                     return;
-                ExportVar = VsVar;
+                if (!PointGs)
+                    ExportVar = VsVar;
             }
             if (PrivateVsSrvs)
                 SeparateSrvs = FALSE;
