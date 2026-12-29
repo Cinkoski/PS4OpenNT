@@ -281,6 +281,18 @@ ID3D11PixelShader *Test::Ps(const char *Source, const char *Profile)
     return Keep(Shader);
 }
 
+ID3D11ComputeShader *Test::Cs(const char *Source, const D3D_SHADER_MACRO *Macros)
+{
+    ID3DBlob *Code = Compile("cs_5_0", Source, Macros);
+    ID3D11ComputeShader *Shader = NULL;
+
+    if (Bad() || !Check(Dev->CreateComputeShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
+                        "CreateComputeShader"))
+        return NULL;
+    Ctx->CSSetShader(Shader, NULL, 0);
+    return Keep(Shader);
+}
+
 ID3D11InputLayout *Test::Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code)
 {
     ID3D11InputLayout *Result = NULL;
@@ -292,7 +304,7 @@ ID3D11InputLayout *Test::Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT C
     return Keep(Result);
 }
 
-ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size, UINT Misc)
+ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size, UINT Misc, UINT Stride)
 {
     D3D11_BUFFER_DESC Desc = {};
     D3D11_SUBRESOURCE_DATA Initial = {};
@@ -303,19 +315,20 @@ ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size, UINT Misc)
     Desc.ByteWidth = Size;
     Desc.BindFlags = Bind;
     Desc.MiscFlags = Misc;
+    Desc.StructureByteStride = Stride;
     Initial.pSysMem = Bytes;
     if (!Check(Dev->CreateBuffer(&Desc, &Initial, &Result), "CreateBuffer"))
         return NULL;
     return Keep(Result);
 }
 
-ID3D11Buffer *Test::FilledBuffer(UINT Bind, UINT Bytes)
+ID3D11Buffer *Test::FilledBuffer(UINT Bind, UINT Bytes, UINT Misc, UINT Stride)
 {
     UINT *Words = (UINT *)Memory(Bytes);
 
     for (UINT i = 0; i < Bytes / 4; ++i)
         Words[i] = FILL;
-    return Buffer(Bind, Words, Bytes);
+    return Buffer(Bind, Words, Bytes, Misc, Stride);
 }
 
 ID3D11Texture2D *Test::Texture(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Slices, UINT Bind,
@@ -340,6 +353,36 @@ ID3D11Texture2D *Test::Texture(DXGI_FORMAT Format, UINT Width, UINT Height, UINT
         Initial[i].SysMemPitch = Pitch;
     }
     if (!Check(Dev->CreateTexture2D(&Desc, Bytes ? Initial : NULL, &Result), "CreateTexture2D"))
+        return NULL;
+    return Keep(Result);
+}
+
+ID3D11Texture2D *Test::Mips(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Levels, UINT Slices, UINT Bind,
+                            UINT Misc, const D3D11_SUBRESOURCE_DATA *Initial)
+{
+    const D3D11_TEXTURE2D_DESC Desc =
+        {Width, Height, Levels, Slices, Format, {1, 0}, D3D11_USAGE_DEFAULT, Bind, 0, Misc};
+    ID3D11Texture2D *Result = NULL;
+
+    if (Bad() || !Check(Dev->CreateTexture2D(&Desc, Initial, &Result), "CreateTexture2D"))
+        return NULL;
+    return Keep(Result);
+}
+
+ID3D11Texture1D *Test::Texture1d(const D3D11_TEXTURE1D_DESC &Desc, const D3D11_SUBRESOURCE_DATA *Initial)
+{
+    ID3D11Texture1D *Result = NULL;
+
+    if (Bad() || !Check(Dev->CreateTexture1D(&Desc, Initial, &Result), "CreateTexture1D"))
+        return NULL;
+    return Keep(Result);
+}
+
+ID3D11Texture3D *Test::Texture3d(const D3D11_TEXTURE3D_DESC &Desc, const D3D11_SUBRESOURCE_DATA *Initial)
+{
+    ID3D11Texture3D *Result = NULL;
+
+    if (Bad() || !Check(Dev->CreateTexture3D(&Desc, Initial, &Result), "CreateTexture3D"))
         return NULL;
     return Keep(Result);
 }
@@ -373,6 +416,15 @@ ID3D11UnorderedAccessView *Test::BufferUav(ID3D11Buffer *Buffer, DXGI_FORMAT For
     Desc.Buffer.NumElements = Elements;
     Desc.Buffer.Flags = Flags;
     if (Bad() || !Check(Dev->CreateUnorderedAccessView(Buffer, &Desc, &Result), "CreateUnorderedAccessView"))
+        return NULL;
+    return Keep(Result);
+}
+
+ID3D11UnorderedAccessView *Test::Uav(ID3D11Resource *Resource, const D3D11_UNORDERED_ACCESS_VIEW_DESC *Desc)
+{
+    ID3D11UnorderedAccessView *Result = NULL;
+
+    if (Bad() || !Check(Dev->CreateUnorderedAccessView(Resource, Desc, &Result), "CreateUnorderedAccessView"))
         return NULL;
     return Keep(Result);
 }
@@ -533,6 +585,56 @@ const UINT *Test::ReadBuffer(ID3D11Buffer *Source, UINT Bytes)
     return Copy;
 }
 
+const void *Test::ReadTexels(ID3D11Resource *Source, UINT Subresource, UINT Width, UINT Height, UINT Depth,
+                             UINT TexelBytes)
+{
+    D3D11_RESOURCE_DIMENSION Dimension;
+    D3D11_MAPPED_SUBRESOURCE Mapped = {};
+    ID3D11Resource *Staging = NULL;
+
+    if (Bad())
+        return NULL;
+    Source->GetType(&Dimension);
+    if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE1D)
+    {
+        D3D11_TEXTURE1D_DESC Desc;
+        ((ID3D11Texture1D *)Source)->GetDesc(&Desc);
+        const D3D11_TEXTURE1D_DESC Copy =
+            {Width, 1, 1, Desc.Format, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        Staging = Texture1d(Copy);
+    }
+    else if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D11_TEXTURE2D_DESC Desc;
+        ID3D11Texture2D *Texture = NULL;
+        ((ID3D11Texture2D *)Source)->GetDesc(&Desc);
+        const D3D11_TEXTURE2D_DESC Copy =
+            {Width, Height, 1, 1, Desc.Format, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        if (Check(Dev->CreateTexture2D(&Copy, NULL, &Texture), "CreateTexture2D (staging)"))
+            Staging = Keep(Texture);
+    }
+    else
+    {
+        D3D11_TEXTURE3D_DESC Desc;
+        ((ID3D11Texture3D *)Source)->GetDesc(&Desc);
+        const D3D11_TEXTURE3D_DESC Copy =
+            {Width, Height, Depth, 1, Desc.Format, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        Staging = Texture3d(Copy);
+    }
+    if (Bad())
+        return NULL;
+    Ctx->CopySubresourceRegion(Staging, 0, 0, 0, 0, Source, Subresource, NULL);
+    if (!WaitIdle() || !Check(Ctx->Map(Staging, 0, D3D11_MAP_READ, 0, &Mapped), "Map (texture)"))
+        return NULL;
+    BYTE *Result = (BYTE *)Memory(Width * Height * Depth * TexelBytes);
+    for (UINT z = 0; z < Depth; ++z)
+        for (UINT y = 0; y < Height; ++y)
+            memcpy(Result + (z * Height + y) * Width * TexelBytes,
+                   (const BYTE *)Mapped.pData + z * Mapped.DepthPitch + y * Mapped.RowPitch, Width * TexelBytes);
+    Ctx->Unmap(Staging, 0);
+    return Result;
+}
+
 Pixels Test::ReadTexture(ID3D11Texture2D *Source, UINT Slice)
 {
     D3D11_TEXTURE2D_DESC Desc;
@@ -633,9 +735,10 @@ static const struct
     {"gs", GeometryCases, &GeometryCaseCount, (D3D_FEATURE_LEVEL)0},
     {"so", StreamOutputCases, &StreamOutputCaseCount, (D3D_FEATURE_LEVEL)0},
     {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
-    /* Only this suite needs 11_0. The others stay on 10_1 when the driver reports it,
+    /* Only the suites with 11_0 here need it. The others stay on 10_1 when the driver reports it,
      * so that their results can be compared with earlier runs. */
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
+    {"cs", ComputeCases, &ComputeCaseCount, D3D_FEATURE_LEVEL_11_0},
 };
 
 static HRESULT NewDevice(const Options &Options, D3D_FEATURE_LEVEL Level, ID3D11Device **Device,
@@ -668,7 +771,7 @@ static void DescribeDevice(ID3D11Device *Device)
         }
         Dxgi->Release();
     }
-    Print("Feature level: 0x%x (tess cases: 0xb000)", Device->GetFeatureLevel());
+    Print("Feature level: 0x%x (tess and cs cases: 0xb000)", Device->GetFeatureLevel());
     for (UINT i = 0; i < ARRAYSIZE(Modules); ++i)
     {
         char Path[MAX_PATH] = "";
@@ -792,7 +895,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, tess.\n"
+         "Without names every case runs. Suites: gs, so, srv, tess, cs.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -800,7 +903,7 @@ static void Usage(void)
          "  -gates off        close them again\n"
          "  -warp, -ref       software device, to check the tests themselves\n"
          "  -debug            create a debug device and fail on its errors\n"
-         "  -fl 10_0|10_1|11_0  default 10_1; the tess cases always use 11_0\n"
+         "  -fl 10_0|10_1|11_0  default 10_1; the tess and cs cases always use 11_0\n"
          "  -timeout SECONDS  limit for one case (default 60)\n"
          "  -log FILE         default C:\\PS4-Tests\\ps4d3d11test-" ARCH ".log\n"
          "Exit code: 0 no failure, 1 failures, 2 cannot run, 3 hang.");

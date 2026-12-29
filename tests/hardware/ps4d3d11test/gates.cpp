@@ -18,7 +18,7 @@
 const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
-    "tess", "fl11", "tess-gs", "predicate", "ps-uav",
+    "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -72,6 +72,14 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_FL11_TEST, GATE_FL11},
         {PS4GPU_UMD_FEATURE_TESS_GS, GATE_TESS_GS},
     };
+    static const struct
+    {
+        ULONG Bit;
+        UINT Gate;
+    } CapBits[] =
+    {
+        {PS4GPU_CAP_COMPUTE_TEST_OK, GATE_COMPUTE},
+    };
     static PS4GPU_ESCAPE_QUERY_INFO Info;
     PS4GPU_UMD_PRIVATE_INFO Private = {};
     D3DKMT_CREATEDEVICE Device = {};
@@ -106,6 +114,9 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
     for (UINT i = 0; i < ARRAYSIZE(InfoBits); ++i)
         if (Info.Header.Reserved & InfoBits[i].Bit)
             *Gates |= InfoBits[i].Gate;
+    for (UINT i = 0; i < ARRAYSIZE(CapBits); ++i)
+        if (Info.Caps & CapBits[i].Bit)
+            *Gates |= CapBits[i].Gate;
     Ask.hAdapter = Adapter;
     Ask.Type = KMTQAITYPE_UMDRIVERPRIVATE;
     Ask.pPrivateDriverData = &Private;
