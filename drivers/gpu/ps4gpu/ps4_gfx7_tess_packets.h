@@ -18,9 +18,9 @@
 #define PS4_GFX7_REG_USER_DATA_VS_0     0x2C4CUL
 #define PS4_GFX7_REG_USER_DATA_ES_0     0x2CCCUL
 
-/* 16 user SGPRs and OC_LDS_EN, without scratch or stream output. */
+/* 16 user SGPRs and OC_LDS_EN, without stream output. */
 #define PS4_GFX7_TESS_STAGE_RSRC2       0xA0UL
-#define PS4_GFX7_TESS_STAGE_RSRC2_MASK  0xFFUL
+#define PS4_GFX7_TESS_STAGE_RSRC2_MASK  0xFEUL /* All but SCRATCH_EN. */
 
 /* A tessellation draw apart from its LS. The stages follow the user SGPR layout of
  * Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs. */
