@@ -37,7 +37,8 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
               Ps4InitDrawPool Ps4PlanMappedStage Ps4PlanGsBindings Ps4PlanTessBindings Ps4GsSrvsFitSoRecord
               Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4EmitGsBindings
-              Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader Ps4EmitDispatch
+              Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader
+              Ps4ScratchSectionBytes Ps4EnsureScratchRing Ps4EmitScratchRing Ps4EmitDispatch
               Ps4SoActiveSlots Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
               Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage Ps4LinkDrawInterpolators
@@ -209,7 +210,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
               Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
               Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
-              Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
+              Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
+              Ps4ScratchWaveBytes Ps4ScratchSectionBytes Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateTessShader Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
