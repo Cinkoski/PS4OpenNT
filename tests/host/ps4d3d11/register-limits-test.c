@@ -30,7 +30,8 @@ enum
 
 enum
 {
-    REG_TEMP = 0, REG_INPUT = 1, REG_OUTPUT = 2, REG_ARRAY = 3, REG_IMMEDIATE = 4
+    REG_TEMP = 0, REG_INPUT = 1, REG_OUTPUT = 2, REG_ARRAY = 3, REG_IMMEDIATE = 4,
+    REG_CONSTANTS = 9 /* Immediate constant buffer */
 };
 
 typedef struct _OPERAND
@@ -38,6 +39,7 @@ typedef struct _OPERAND
     uint32_t Type, Index, Element;
     int Relative;             /* Element is relative to RelIndex.RelComp. */
     uint32_t RelIndex, RelComp;
+    int RelArray;             /* RelIndex is instead an array, of which r0.w selects the element. */
     uint32_t Mask;            /* Destination */
     uint8_t Swizzle[4];       /* Source */
     uint32_t Value;           /* Immediate */
@@ -63,6 +65,7 @@ typedef struct _PROGRAM
     uint32_t Spread;
     ARRAY Arrays[MAX_ARRAYS];
     uint32_t ArrayCount;
+    uint32_t Constants;       /* Elements of the immediate constant buffer */
 } PROGRAM;
 
 static uint32_t g_Random;
@@ -85,6 +88,12 @@ fatal(const char *text)
 {
     fprintf(stderr, "FAIL: %s\n", text);
     exit(2);
+}
+
+static uint32_t
+constant(uint32_t element, uint32_t component)
+{
+    return (element + 1u) * 0x9e3779b1u ^ component * 0x55555555u;
 }
 
 /* ----- Program construction ----- */
@@ -184,17 +193,25 @@ encode_operand(const OPERAND *op, int destination)
         token |= (1u << 2) | (op->Swizzle[0] << 4) | (op->Swizzle[1] << 6) | (op->Swizzle[2] << 8) |
                  (op->Swizzle[3] << 10);
     if (op->Relative)
-        token |= 3u << 25; /* IMM32 + relative */
+        token |= 3u << (op->Type == REG_ARRAY ? 25 : 22); /* IMM32 + relative */
     push(token);
-    push(op->Type == REG_TEMP ? op->Index * g_Spread : op->Index);
+    push(op->Type == REG_TEMP ? op->Index * g_Spread : op->Type == REG_CONSTANTS ? op->Element : op->Index);
     if (op->Type == REG_ARRAY)
     {
         push(op->Element);
-        if (op->Relative)
-        {
-            push(2u | (2u << 2) | (op->RelComp << 4) | (REG_TEMP << 12) | (1u << 20));
-            push(op->RelIndex * g_Spread);
-        }
+    }
+    if (op->Relative && op->RelArray)
+    {
+        push(2u | (2u << 2) | (op->RelComp << 4) | (REG_ARRAY << 12) | (2u << 20) | (3u << 25));
+        push(op->RelIndex);
+        push(1u); /* x#[r0.w + 1] */
+        push(2u | (2u << 2) | (3u << 4) | (REG_TEMP << 12) | (1u << 20));
+        push(0u);
+    }
+    else if (op->Relative)
+    {
+        push(2u | (2u << 2) | (op->RelComp << 4) | (REG_TEMP << 12) | (1u << 20));
+        push(op->RelIndex * g_Spread);
     }
 }
 
@@ -228,6 +245,13 @@ encode(const PROGRAM *program)
         push(2u | (15u << 4) | (REG_OUTPUT << 12) | (1u << 20));
         push(i);
     }
+    if (program->Constants)
+    {
+        push(0x35u | (3u << 11));
+        push(2u + program->Constants * 4u);
+        for (i = 0u; i < program->Constants * 4u; ++i)
+            push(constant(i / 4u, i % 4u));
+    }
     if (program->Temps)
     {
         push(0x68u | (2u << 24));
@@ -255,6 +279,8 @@ encode(const PROGRAM *program)
 
 /* ----- CPU model of one lane ----- */
 
+static uint32_t *model_register(const struct _PROGRAM *program, const struct _OPERAND *op, uint32_t component);
+
 typedef struct _MODEL
 {
     uint32_t Temps[MAX_REGISTERS][4];
@@ -265,6 +291,23 @@ typedef struct _MODEL
 
 static MODEL g_Model;
 
+static uint32_t
+model_element(const PROGRAM *program, const OPERAND *op)
+{
+    if (op->Relative && op->RelArray)
+    {
+        OPERAND index = {0};
+
+        index.Type = REG_ARRAY;
+        index.Index = op->RelIndex;
+        index.Element = 1u;
+        index.Relative = 1;
+        index.RelComp = 3u;
+        return op->Element + *model_register(program, &index, op->RelComp);
+    }
+    return op->Element + (op->Relative ? g_Model.Temps[op->RelIndex][op->RelComp] : 0u);
+}
+
 static uint32_t *
 model_register(const PROGRAM *program, const OPERAND *op, uint32_t component)
 {
@@ -274,7 +317,7 @@ model_register(const PROGRAM *program, const OPERAND *op, uint32_t component)
         return &g_Model.Outputs[op->Index][component];
     if (op->Type == REG_ARRAY)
     {
-        uint32_t element = op->Element + (op->Relative ? g_Model.Temps[op->RelIndex][op->RelComp] : 0u);
+        uint32_t element = model_element(program, op);
 
         if (element >= program->Arrays[op->Index].Count || component >= program->Arrays[op->Index].Components)
             fatal("the test program leaves an array");
@@ -291,6 +334,12 @@ model_read(const PROGRAM *program, const OPERAND *op, uint32_t channel)
         return op->Value;
     if (op->Type == REG_INPUT)
         return g_Model.VertexId;
+    if (op->Type == REG_CONSTANTS)
+    {
+        const uint32_t element = model_element(program, op);
+
+        return element < program->Constants ? constant(element, op->Swizzle[channel]) : 0u;
+    }
     return *model_register(program, op, op->Swizzle[channel]);
 }
 
@@ -615,6 +664,7 @@ random_program(PROGRAM *program, const SHAPE *shape)
     program->Temps = shape->Temps;
     program->Spread = shape->Spread;
     program->ArrayCount = shape->ArrayCount;
+    program->Constants = 0u;
     for (i = 0u; i < shape->ArrayCount; ++i)
     {
         program->Arrays[i].Count = shape->ArrayElements / shape->ArrayCount;
@@ -687,6 +737,62 @@ random_program(PROGRAM *program, const SHAPE *shape)
     link_flow(program);
 }
 
+/* x#[x#[r0.w + 1].y + n] as source and destination, and relative indices into an
+ * immediate constant buffer, some of them out of range. */
+static void
+index_program(PROGRAM *program, uint32_t constants)
+{
+    OPERAND op;
+    uint32_t i;
+
+    program->Length = 0u;
+    program->Temps = 4u;
+    program->Spread = 1u;
+    program->ArrayCount = 2u;
+    program->Arrays[0].Count = 5u;
+    program->Arrays[0].Components = 2u;
+    program->Arrays[1].Count = 9u;
+    program->Arrays[1].Components = 4u;
+    program->Constants = constants;
+    ADD3(program, OP_AND, dst(REG_TEMP, 0u, 8u), scalar(REG_INPUT, 0u, 0u), imm(3u));
+    ADD3(program, OP_IADD, dst(REG_TEMP, 0u, 1u), scalar(REG_INPUT, 0u, 0u), imm(constants - 60u));
+    for (i = 0u; i < 5u; ++i)
+    {
+        op = dst(REG_ARRAY, 0u, 3u);
+        op.Element = i;
+        ADD3(program, OP_USHR, dst(REG_TEMP, 1u, 1u), scalar(REG_INPUT, 0u, 0u), imm(i));
+        ADD3(program, OP_AND, op, scalar(REG_TEMP, 1u, 0u), imm(3u));
+    }
+    for (i = 0u; i < 9u; ++i)
+    {
+        op = dst(REG_ARRAY, 1u, 15u);
+        op.Element = i;
+        ADD3(program, OP_XOR, op, scalar(REG_INPUT, 0u, 0u), imm(i * 0x1010u));
+    }
+    op = dst(REG_ARRAY, 1u, 6u);
+    op.Element = 4u;
+    op.Relative = 1;
+    op.RelArray = 1;
+    ADD2(program, OP_MOV, op, scalar(REG_INPUT, 0u, 0u));
+    op = src(REG_ARRAY, 1u, 3u, 2u, 1u, 0u);
+    op.Element = 5u;
+    op.Relative = 1;
+    op.RelComp = 1u;
+    op.RelArray = 1;
+    ADD2(program, OP_MOV, dst(REG_OUTPUT, 1u, 15u), op);
+    op.Element = 1u;
+    ADD3(program, OP_XOR, dst(REG_OUTPUT, 2u, 15u), op, src(REG_TEMP, 0u, 3u, 0u, 3u, 0u));
+    op = src(REG_CONSTANTS, 0u, 1u, 0u, 3u, 2u);
+    op.Relative = 1;
+    ADD2(program, OP_MOV, dst(REG_OUTPUT, 3u, 15u), op);
+    op.Element = 17u;
+    op.RelArray = 1;
+    ADD3(program, OP_XOR, dst(REG_OUTPUT, 4u, 15u), op, src(REG_CONSTANTS, 0u, 0u, 1u, 2u, 3u));
+    ADD2(program, OP_MOV, dst(REG_OUTPUT, 0u, 15u), imm(0u));
+    ADD0(program, OP_RET);
+    link_flow(program);
+}
+
 static int
 run_program(const PROGRAM *program, const char *name, uint32_t seed)
 {
@@ -702,6 +808,8 @@ run_program(const PROGRAM *program, const char *name, uint32_t seed)
         return -1;
     }
     Gcn2SemInit(&vm, shader.Code, shader.CodeDwords, UINT64_MAX);
+    if (Gcn2SemMapMemory(&vm, GCN2_SEM_CODE_BASE, shader.Code, shader.CodeDwords * sizeof(uint32_t), 0))
+        fatal("cannot map the code");
     for (lane = 0u; lane < LANES; ++lane)
         Gcn2SemSetLaneVgpr(&vm, 0u, lane, lane);
     if (Gcn2SemRun(&vm))
@@ -776,6 +884,11 @@ main(void)
         g_Random = seed * 0x9e3779b9u;
         random_program(&program, &long_shape);
         failures += run_program(&program, long_shape.Name, seed) != 0;
+    }
+    for (i = 257u; i <= 4096u; i += 3839u)
+    {
+        index_program(&program, i);
+        failures += run_program(&program, "nested indices", i) != 0;
     }
     if (!g_LongBranches)
         fatal("no loop needed a long branch");
