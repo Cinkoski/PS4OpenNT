@@ -1026,6 +1026,32 @@ TestRenderTargets(void)
     g_Dev.NumRtvs = 1;
 }
 
+/* State that the record has in the same place with and without patches. */
+static void
+TestOutputState(void)
+{
+    static PS4_D3D11_QUERY Predicate;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i;
+
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    for (i = 0; i < 2; ++i)
+    {
+        SetGeometryShader(i ? tess_probe_fill_gs_shex : NULL);
+        g_Target.MsaaSamples = 4;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->RtvSampleCount == 4);
+        CHECK((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR) != 0);
+        g_Target.MsaaSamples = 0;
+        g_Dev.PredicationQuery = &Predicate;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+        CHECK((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PREDICATE) != 0);
+        g_Dev.PredicationQuery = NULL;
+    }
+    SetGeometryShader(NULL);
+}
+
 /* 20 SRVs, five constant buffers and three samplers in each of the three stages. */
 static void
 TestGeometryResources(void)
@@ -1175,6 +1201,7 @@ int main(void)
     TestBindingPlan();
     TestGeometryShader();
     TestRenderTargets();
+    TestOutputState();
     TestGeometryResources();
     TestStreamOutput();
 

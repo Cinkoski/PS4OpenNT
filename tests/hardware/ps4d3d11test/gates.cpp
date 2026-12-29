@@ -18,7 +18,7 @@
 const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
-    "tess", "fl11", "tess-gs",
+    "tess", "fl11", "tess-gs", "predicate",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -59,6 +59,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_INFO_PRIVATE_GEOMETRY_GS, GATE_GEOMETRY_GS},
         {PS4GPU_INFO_PRIVATE_SO_SLOT0, GATE_SO},
         {PS4GPU_INFO_PRIVATE_SO_SLOTS, GATE_SO_SLOTS},
+        {PS4GPU_INFO_PREDICATED_DRAW_DISPATCH, GATE_PREDICATE},
     }, FeatureBits[] =
     {
         {PS4GPU_UMD_FEATURE_DRAW_AUTO, GATE_DRAW_AUTO},

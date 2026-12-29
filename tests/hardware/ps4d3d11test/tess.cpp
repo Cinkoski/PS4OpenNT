@@ -6,9 +6,8 @@
  */
 
 /*
- * The driver supports only one color target yet. Except in the cases for resources, the
- * factors come from the vertices, and the domain shaders compute the position of each
- * patch from its number.
+ * Except in the cases for resources, the factors come from the vertices, and the domain
+ * shaders compute the position of each patch from its number.
  *
  * No expected pixel depends on rounding: filled shapes end at pixel edges, points are
  * snapped to pixel centers, and lines pass 0.2 pixels beside the centers.
@@ -2008,6 +2007,130 @@ static void GsAlternating(Test &T)
         T.Fail("the buffer has more than %u vertices", Vertices);
 }
 
+/* ------------------------------------------------------ output merger -- */
+
+static const char TargetsPs[] =
+    "struct PO { float4 c[8] : SV_Target; };\n"
+    "PO main(float4 p : SV_Position, float4 c : COLOR) {\n"
+    "  PO o; [unroll] for (uint i = 0; i < 8; ++i) o.c[i] = float4(c.xyz, (200 + i) / 255.0); return o;\n"
+    "}\n";
+
+/* Two draws into eight targets, then one into the first target alone. */
+static void ManyTargets(Test &T, bool Geometry)
+{
+    const Shape S = Quad;
+    ID3D11RenderTargetView *First;
+
+    T.Targets(120, 80, 8);
+    Pipeline(T, S, FillDs, 24 * S.In, MixedFactors);
+    T.Ps(TargetsPs);
+    if (Geometry)
+        PassThrough(T, 3, false);
+    T.Draw(7 * S.In);
+    T.Draw(9 * S.In, 7 * S.In);
+    First = T.TargetView(0);
+    if (!T.Bad())
+        T.Ctx->OMSetRenderTargets(1, &First, NULL);
+    T.Draw(8 * S.In, 16 * S.In);
+    for (UINT i = 0; i < 8 && !T.Bad(); ++i)
+    {
+        Pixels Expected = T.Image();
+
+        for (UINT n = 0; n < (i ? 16U : 24U); ++n)
+            FillExpected(Expected, S, n, n < 7 ? n : n < 16 ? n - 7 : n - 16);
+        for (UINT k = 0; k < T.W * T.H; ++k)
+            if (Expected.Data[k] != CLEAR)
+                Expected.Data[k] = (Expected.Data[k] & 0xffffff) | (200 + i) << 24;
+        T.Expect(Expected, i);
+    }
+}
+
+static void MultipleTargets(Test &T) { ManyTargets(T, false); }
+static void GsMultipleTargets(Test &T) { ManyTargets(T, true); }
+
+/* The shapes end at pixel edges, so all samples of a pixel are equal. */
+static void Multisampled(Test &T)
+{
+    D3D11_TEXTURE2D_DESC Desc = {};
+    ID3D11Texture2D *Color = NULL;
+    ID3D11RenderTargetView *View;
+    UINT Levels = 0;
+    const float Clear[4] = {64 / 255.0f, 64 / 255.0f, 64 / 255.0f, 64 / 255.0f};
+
+    T.Targets(120, 80);
+    if (T.Bad())
+        return;
+    T.Dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &Levels);
+    if (!Levels)
+        return T.Skip("the driver reports no 4x R8G8B8A8_UNORM");
+    Desc.Width = T.W;
+    Desc.Height = T.H;
+    Desc.MipLevels = Desc.ArraySize = 1;
+    Desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    Desc.SampleDesc.Count = 4;
+    Desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (!T.Check(T.Dev->CreateTexture2D(&Desc, NULL, &Color), "CreateTexture2D, 4 samples"))
+        return;
+    View = T.Rtv(Color);
+    if (!T.Bad())
+    {
+        T.Ctx->ClearRenderTargetView(View, Clear);
+        T.Ctx->OMSetRenderTargets(1, &View, NULL);
+    }
+    Pipeline(T, Quad, FillDs, 24 * Quad.In, MixedFactors);
+    T.Draw(24 * Quad.In);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 24; ++i)
+        FillExpected(Expected, Quad, i, i);
+    if (!T.Bad())
+        T.Ctx->ResolveSubresource(T.Target(0), 0, Color, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Color->Release();
+    T.Expect(Expected);
+}
+
+/* An occlusion predicate of a tessellated draw decides about later ones. */
+static void Predicated(Test &T)
+{
+    static const UINT Quads = 6;
+    ID3D11Predicate *Predicates[2] = {};
+    D3D11_QUERY_DESC Desc = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+
+    T.Targets(120, 80);
+    Pipeline(T, Quad, FillDs, 24 * Quad.In, MixedFactors);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 2 && !T.Bad(); ++i)
+    {
+        /* The second one draws nothing. */
+        if (!T.Check(T.Dev->CreatePredicate(&Desc, &Predicates[i]), "CreatePredicate"))
+            break;
+        T.Ctx->Begin(Predicates[i]);
+        if (i == 0)
+            T.Draw(Quads * Quad.In);
+        T.Ctx->End(Predicates[i]);
+        BOOL Visible = 2;
+        if (!T.Data(Predicates[i], &Visible, sizeof(Visible)))
+            break;
+        if (Visible != (i == 0))
+            T.Fail("the predicate of draw %u is %d", i, Visible);
+    }
+    if (!T.Bad())
+    {
+        for (UINT i = 0; i < 3; ++i)
+        {
+            /* Drawn, skipped, drawn again without the predicate. */
+            T.Ctx->SetPredication(i < 2 ? Predicates[i] : NULL, FALSE);
+            T.Draw(Quads * Quad.In, (i + 1) * Quads * Quad.In);
+        }
+        for (UINT n = 0; n < 24; ++n)
+            if (n / Quads != 2)
+                FillExpected(Expected, Quad, n, n % Quads);
+    }
+    for (UINT i = 0; i < 2; ++i)
+        if (Predicates[i])
+            Predicates[i]->Release();
+    T.Expect(Expected);
+}
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -2058,6 +2181,9 @@ const Case TessellationCases[] =
     {"tess_hs_constant_all_slots", TESS | GATE_SRV_EXT, HsConstantAllSlots, "same, in its patch constant function"},
     {"tess_ds_all_slots", TESS | GATE_SRV_EXT, DsAllSlots, "same, in the domain shader"},
     {"tess_stage_all_slots", TESS | GATE_SRV_EXT, StageAllSlots, "384 textures, 128 each for HS, DS and PS"},
+    {"tess_mrt", TESS, MultipleTargets, "eight color targets, then one"},
+    {"tess_msaa", TESS, Multisampled, "four samples per pixel, resolved"},
+    {"tess_predicate", TESS | GATE_PREDICATE, Predicated, "occlusion predicate of patches decides about patches"},
     {"tess_gs_quad", TESS_GS, GsQuad, "a geometry shader passes the triangles of quad patches on"},
     {"tess_gs_tri", TESS_GS, GsTri, "same, triangle patches"},
     {"tess_gs_lines", TESS_GS, GsLines, "same, lines of isoline patches"},
@@ -2069,6 +2195,7 @@ const Case TessellationCases[] =
     {"tess_gs_indexed_instanced", TESS_GS, GsIndexedInstanced, "indexed instanced draw with a geometry shader"},
     {"tess_gs_indexed_indirect", TESS_GS, GsIndexedIndirect, "same, arguments from a buffer"},
     {"tess_gs_instanced_small", TESS_GS, GsSmallInstances, "same, 384 instances of one patch"},
+    {"tess_gs_mrt", TESS_GS, GsMultipleTargets, "eight color targets behind a geometry shader, then one"},
     {"tess_so_points", TESS_SO, SoDsPoints, "the domain shader writes its points to a buffer, append, no rasterization"},
     {"tess_so_triangles", TESS_SO, SoDsTriangles, "same, triangles"},
     {"tess_so_raster", TESS_SO, SoDsRaster, "same, also rasterized"},
