@@ -3995,6 +3995,7 @@ Ps4ResourceIsStagingBusy(
 }
 
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev);
+static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable);
 static HRESULT Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
                                        UINT Subresource, const D3D10_DDI_BOX *Box,
                                        const VOID *Data, UINT RowPitch, UINT DepthPitch);
@@ -4020,12 +4021,6 @@ Ps4ResourceUpdateSubresourceUP(
     {
         return;
     }
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
     if (Res->DxgiFormat == DXGI_FORMAT_NV12)
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -4037,7 +4032,11 @@ Ps4ResourceUpdateSubresourceUP(
         return;
     }
 
-    if (Dev->HasGpuPredicatedCopy && Ps4GetDrawPredicate(Dev))
+    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && Res->Ps4Format != PS4_3D_FMT_D32_FLOAT_S8X24_UINT &&
+                                 !(Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) &&
+                                 !Ps4IsDepthFormat(Res->DxgiFormat)))
+        return;
+    if (Dev->PredicationQuery != NULL)
     {
         Hr = Ps4QueuePredicatedUpdate(Dev, Res, DstSubresource, pDstBox, pSysMemUP, RowPitch, DepthPitch);
         if (FAILED(Hr))
@@ -4197,6 +4196,7 @@ Ps4ResourceUpdateSubresourceUP(
 static VOID Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Q,
                                   PS4_WDDM_3D_CMD *Cmd, UINT CmdOff);
 
+/* The caller has asked Ps4PredicateAllows. */
 static BOOL
 Ps4QueueLinearCopy(
     PS4_D3D11_DEVICE *Dev,
@@ -4209,11 +4209,6 @@ Ps4QueueLinearCopy(
     PS4_WDDM_3D_CMD *Cmd;
     UINT CmdOff;
 
-    if (Dev->PredicationQuery && !Predicate)
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return FALSE;
-    }
     if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
         return FALSE;
 
@@ -4538,12 +4533,6 @@ Ps4EmitCopyRegionInternal(
     const PS4_D3D11_SUBRESOURCE *SrcSub;
     BOOL IsBuffer;
 
-    if (Dev != NULL && Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
     if (Dev == NULL || Dst == NULL || Src == NULL ||
         DstSubIdx >= Dst->SubresourceCount || SrcSubIdx >= Src->SubresourceCount ||
         Dst->hAllocation == 0 || Src->hAllocation == 0)
@@ -4555,8 +4544,8 @@ Ps4EmitCopyRegionInternal(
     SrcSub = &Src->Subresources[SrcSubIdx];
     if (Src->MsaaSamples || Dst->MsaaSamples)
     {
-        PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
-        UINT Bindings = Predicate ? 3U : 2U;
+        PS4_D3D11_QUERY *Predicate;
+        UINT Bindings;
         UINT CmdOff;
         PS4_WDDM_3D_CMD *Cmd;
         if (!Ps4WddmIsMsaaColorFormat(Src->Ps4Format) &&
@@ -4572,11 +4561,10 @@ Ps4EmitCopyRegionInternal(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
-        if (Dev->PredicationQuery && !Predicate)
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
+        if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication))
             return;
-        }
+        Predicate = Ps4GetDrawPredicate(Dev);
+        Bindings = Predicate ? 3U : 2U;
         if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Bindings, Bindings))
             return;
         CmdOff = Dev->CommandOffset;
@@ -4614,8 +4602,9 @@ Ps4EmitCopyRegionInternal(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
-        if (Src->DxgiFormat == DXGI_FORMAT_NV12 &&
-            !(Dev->HasGpuPredicatedCopy && Ps4GetDrawPredicate(Dev)))
+        if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && Src->DxgiFormat != DXGI_FORMAT_NV12))
+            return;
+        if (Src->DxgiFormat == DXGI_FORMAT_NV12)
         {
             HRESULT Hr = Ps4CopyNv12Slice(Dev, Dst, DstSub, Src, SrcSub);
             if (FAILED(Hr))
@@ -4659,6 +4648,8 @@ Ps4EmitCopyRegionInternal(
         if (CopyBytes == 0)
             return;
 
+        if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy))
+            return;
         if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset + SrcOffset,
                                 Dst->hAllocation, DstSub->Offset + DstX, CopyBytes))
             return;
@@ -4755,6 +4746,8 @@ Ps4EmitCopyRegionInternal(
         if (CmdCopyW > CmdDstW - (UINT)CmdDstX) CmdCopyW = CmdDstW - (UINT)CmdDstX;
         if (CmdCopyH > CmdDstH - (UINT)CmdDstY) CmdCopyH = CmdDstH - (UINT)CmdDstY;
 
+        if (!Ps4PredicateAllows(Dev, NeedConvert ? Dev->HasExperimentalPredication : Dev->HasGpuPredicatedCopy))
+            return;
         if (Src->BcTiled || Dst->BcTiled)
         {
             for (z = 0; z < CopyD; ++z)
@@ -4933,13 +4926,6 @@ Ps4ResourceResolveSubresource(
         UINT CmdOff, Bindings;
         if (Dev == NULL)
             return;
-        Predicate = Dev->HasGpuPredicatedMsaaResolve ? Ps4GetDrawPredicate(Dev) : NULL;
-        if (Dev->PredicationQuery && !Predicate)
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
-            return;
-        }
-        Bindings = Predicate ? 3U : 2U;
         if (!Src->MsaaSamples || Dst->MsaaSamples ||
             !Ps4MsaaColorFormatSupported(Dev, ResolveFormat) ||
             !Ps4WddmMsaaResolveBpp(Ps4DxgiToPs4Format(ResolveFormat)) ||
@@ -4947,8 +4933,7 @@ Ps4ResourceResolveSubresource(
             !Ps4MsaaColorViewSupported(Dev, Dst->DxgiFormat, ResolveFormat) ||
             Dst->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dst->Usage != D3D10_DDI_USAGE_DEFAULT ||
             DstSubresource >= Dst->SubresourceCount || SrcSubresource >= Src->SubresourceCount ||
-            !Dst->hAllocation || !Src->hAllocation || Dst->hAllocation == Src->hAllocation ||
-            (Dev->PredicationQuery && !Predicate))
+            !Dst->hAllocation || !Src->hAllocation || Dst->hAllocation == Src->hAllocation)
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
@@ -4960,6 +4945,10 @@ Ps4ResourceResolveSubresource(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
+        if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedMsaaResolve))
+            return;
+        Predicate = Ps4GetDrawPredicate(Dev);
+        Bindings = Predicate ? 3U : 2U;
         if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd), Bindings, Bindings))
             return;
         CmdOff = Dev->CommandOffset;
@@ -5008,15 +4997,11 @@ Ps4GenMips(
 
     if (Dev == NULL || Srv == NULL || Srv->Resource == NULL || Srv->IsBuffer)
         return;
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedCopy || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
 
     Res = Srv->Resource;
     if (Res->MipLevels <= 1U || Res->hAllocation == 0 || Res->IsBlockCompressed)
+        return;
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication))
         return;
 
     LastArray = Srv->FirstArraySlice + (Srv->ArraySize ? Srv->ArraySize : 1U);
@@ -7442,6 +7427,9 @@ Ps4SetScissorRects(
     Dev->NumScissors = Count;
 }
 
+static BOOL Ps4IsSoOverflowQuery(D3D10DDI_QUERY Type);
+static BOOL Ps4QueryTypeSupported(const PS4_D3D11_DEVICE *Dev, D3D10DDI_QUERY Type);
+
 static VOID APIENTRY
 Ps4SetPredication(
     D3D10DDI_HDEVICE hDevice,
@@ -7453,19 +7441,12 @@ Ps4SetPredication(
 
     if (Dev == NULL)
         return;
+    Dev->PredicationQuery = NULL;
+    Dev->PredicateSkipQuery = NULL;
     if (Query == NULL)
-    {
-        Dev->PredicationQuery = NULL;
         return;
-    }
-    if (!Dev->HasGpuPredication)
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
-    if (Query->Type != D3D10DDI_QUERY_OCCLUSIONPREDICATE ||
-        Query->Active || !Query->Ended || !Query->PredicateReady ||
-        !Query->PredicateAllocation || FAILED(Query->SampleError))
+    if ((Query->Type != D3D10DDI_QUERY_OCCLUSIONPREDICATE && !Ps4IsSoOverflowQuery(Query->Type)) ||
+        !Ps4QueryTypeSupported(Dev, Query->Type) || Query->Active)
     {
         Ps4SetError(Dev, E_INVALIDARG);
         return;
@@ -7560,12 +7541,6 @@ Ps4ClearRenderTargetView(
 
     if (Dev == NULL || Rtv == NULL || Rtv->Resource == NULL || ColorRGBA == NULL)
         return;
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedClear || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
 
     Res = Rtv->Resource;
     Volume = Rtv->Dimension == D3D10DDIRESOURCE_TEXTURE3D;
@@ -7586,6 +7561,9 @@ Ps4ClearRenderTargetView(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication ||
+                                 (Dev->HasGpuPredicatedClear && IntegerBits == 0 && !Res->MsaaSamples)))
+        return;
 
     if (IntegerBits != 0 && !IntegerMsaa)
     {
@@ -7674,12 +7652,6 @@ Ps4ClearDepthStencilView(
 
     if (Dev == NULL || Dsv == NULL || Dsv->Resource == NULL)
         return;
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedClear || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
 
     if (Flags & D3D10_DDI_CLEAR_DEPTH)
         ClearFlags |= PS4_3D_CLEAR_DEPTH;
@@ -7695,6 +7667,8 @@ Ps4ClearDepthStencilView(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication))
+        return;
 
     for (i = 0; i < Slices; ++i)
     {
@@ -7761,12 +7735,6 @@ Ps4ClearRenderTargetRect(
         BytesPerPixel = Resource->BytesPerPixel;
     if (BytesPerPixel == 0)
         return FALSE;
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedClear || !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return FALSE;
-    }
     Format = (ULONG)(Rtv->Ps4Format != PS4_3D_FMT_UNKNOWN ?
         Rtv->Ps4Format : Resource->Ps4Format);
     IntegerBits = Ps4IntegerFormatBits(Rtv->DxgiFormat, &Signed);
@@ -7781,6 +7749,9 @@ Ps4ClearRenderTargetRect(
     if (!Ps4ClearViewRangeValid(
             Resource, Rtv->Subresource, Slices))
         return FALSE;
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication ||
+                                 (Dev->HasGpuPredicatedClear && IntegerBits == 0 && !Resource->MsaaSamples)))
+        return TRUE;
 
     for (i = 0; i < Slices; ++i)
     {
@@ -7915,18 +7886,12 @@ Ps4ClearDepthStencilRect(
         Ps4SetError(Dev, E_INVALIDARG);
         return FALSE;
     }
-    if (Dev->PredicationQuery &&
-        (!Dev->HasGpuPredicatedClear ||
-         !Ps4GetDrawPredicate(Dev)))
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return FALSE;
-    }
-
     Slices = max(1U, Dsv->ArraySize);
     if (!Ps4ClearViewRangeValid(
             Resource, Dsv->Subresource, Slices))
         return FALSE;
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication))
+        return TRUE;
     if (!(ClearDepth == ClearDepth))
         ClearDepth = 0.0f;
     else if (ClearDepth < 0.0f)
@@ -8537,12 +8502,9 @@ Ps4QueueClearUav(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
         Ps4SetError(Dev, E_NOTIMPL);
         return FALSE;
     }
-    Predicate = Dev->HasGpuPredicatedClear ? Ps4GetDrawPredicate(Dev) : NULL;
-    if (Dev->PredicationQuery && !Predicate)
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return FALSE;
-    }
+    if (!Ps4PredicateAllows(Dev, Dev->HasExperimentalPredication))
+        return TRUE;
+    Predicate = Ps4GetDrawPredicate(Dev);
     Bindings = Predicate ? 2U : 1U;
     if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings))
         return FALSE;
@@ -8756,6 +8718,46 @@ Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Q,
     Q->PredicateBatch = Dev->CurrentBatch;
 }
 
+static PS4_D3D11_QUERY_STREAM *Ps4GetQueryStream(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query);
+static HRESULT Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
+                                   PS4_D3D11_QUERY *Query, BOOL DoNotFlush, BOOL Wait);
+
+/* Asks whether a command that D3D predicates has to run. The GPU decides about a command that
+ * can carry the predicate. For the others this waits for the query once, and the answer holds
+ * until the next SetPredication, because an application cannot issue a bound query again. */
+static BOOL
+Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable)
+{
+    PS4_D3D11_QUERY *Query = Dev->PredicationQuery;
+    BOOL Hint, Result;
+    HRESULT Hr;
+
+    if (Dev->PredicateSkipQuery != NULL)
+        return FALSE;
+    if (Query == NULL || (GpuCapable && Ps4GetDrawPredicate(Dev) != NULL))
+        return TRUE;
+
+    Dev->PredicationQuery = NULL;
+    if (!Query->Ended)
+        return TRUE; /* There is no result yet to skip for. */
+    Hint = (Query->MiscFlags & D3D10DDI_QUERY_MISCFLAG_PREDICATEHINT) != 0;
+    Hr = Ps4ReadQuerySamples(Dev, Ps4GetQueryStream(Dev, Query), Query, Hint, !Hint);
+    if (Ps4IsWasStillDrawing(Hr))
+        return TRUE; /* A hint does not wait. */
+    if (FAILED(Hr))
+    {
+        OutputDebugStringA("ps4d3d11: GPU predicate lost\n");
+        Ps4SetError(Dev, D3DDDIERR_DEVICEREMOVED);
+        Dev->PredicateSkipQuery = Query;
+        return FALSE;
+    }
+    Result = Query->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE ? Query->SamplesPassed != 0 :
+                                                                Query->SoWritten != Query->SoNeeded;
+    if (Result == (Dev->PredicateValue != FALSE))
+        Dev->PredicateSkipQuery = Query;
+    return Dev->PredicateSkipQuery == NULL;
+}
+
 /* The SRVs of one stage that a record carries in sections. */
 typedef struct _PS4_EXT_SRVS
 {
@@ -8911,12 +8913,9 @@ Ps4EmitDispatch(
         }
     }
 
-    Predicate = Ps4GetDrawPredicate(Dev);
-    if (Dev->PredicationQuery && !Predicate)
-    {
-        Ps4SetError(Dev, E_INVALIDARG);
+    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredication))
         return;
-    }
+    Predicate = Ps4GetDrawPredicate(Dev);
     ExtSrvs.Stage = PS4_3D_EXT_STAGE_CS;
     ExtSrvs.BaseSlots = 0;
     ExtSrvs.Slots = CsVar->SrvSlots;
@@ -9905,8 +9904,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
 
     if (FAILED(Dev->SoWriteError))
         return Dev->SoWriteError;
-    if (!So || !So->SoEntries || !Dev->Vs ||
-        Dev->PredicationQuery || Dev->PipelineStats.ActiveQueries)
+    if (!So || !So->SoEntries || !Dev->Vs || Dev->PipelineStats.ActiveQueries)
         return E_NOTIMPL;
     Geometry = So->IsSoGeometry;
     Slots = Ps4SoActiveSlots(Dev, So);
@@ -10361,6 +10359,11 @@ Ps4EmitDraw(
             return;
         }
     }
+    /* The records of stream output, DrawAuto and pixel UAVs take no predicate. */
+    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredication && !DrawAuto &&
+                                 !(Dev->Gs != NULL && Dev->Gs->SoEntries != NULL) &&
+                                 !(Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U)))
+        return;
     if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
     {
         if (Dev->SoStats.ActiveQueries && !Ps4SoStatsCovered(Dev->Gs, Ps4SoActiveSlots(Dev, Dev->Gs)))
@@ -10733,7 +10736,7 @@ Ps4EmitDraw(
         }
     }
     if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
-                 TakeOcclusion || TakePipelineStats || Dev->PredicationQuery))
+                 TakeOcclusion || TakePipelineStats))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10835,15 +10838,10 @@ Ps4EmitDraw(
         return;
     }
     Predicate = Ps4GetDrawPredicate(Dev);
-    if (Dev->PredicationQuery && !Predicate)
-    {
-        Ps4SetError(Dev, E_INVALIDARG);
-        return;
-    }
     if (PsUavMask)
     {
         if (!Dev->HasExperimentalPsUavs || !HasRtv || Mrt || HasDsv || Samples || SeparateSrvs ||
-            UsesVolumeMipLoads || Dev->PredicationQuery || TakeOcclusion || TakePipelineStats ||
+            UsesVolumeMipLoads || TakeOcclusion || TakePipelineStats ||
             IntegerExports || PsVar->ForceEarlyDepthStencil || Indexed || IsIndirect ||
             PsVar->UsesDepthOut || DualSourceBlend || !(Dev->SampleMask & 1U) ||
             (Rs->DepthBias || Rs->SlopeScaledDepthBias != 0.0f) ||
@@ -11834,7 +11832,7 @@ Ps4QueryPageSlice(const PS4_D3D11_QUERY_PAGE *Page, UINT64 First, UINT64 End, UI
 
 static HRESULT
 Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
-                    PS4_D3D11_QUERY *Query, BOOL DoNotFlush)
+                    PS4_D3D11_QUERY *Query, BOOL DoNotFlush, BOOL Wait)
 {
     PS4_D3D11_QUERY_PAGE *Page;
     UINT64 FirstSample = Query->FirstSample;
@@ -11875,7 +11873,7 @@ Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
             if (FAILED(Hr))
                 break;
 
-            Hr = Ps4LockAllocation(Dev, Page->Allocation, TRUE, FALSE, TRUE, FALSE, &Data);
+            Hr = Ps4LockAllocation(Dev, Page->Allocation, TRUE, FALSE, !Wait, FALSE, &Data);
             if (Ps4IsWasStillDrawing(Hr))
                 goto Pending;
             if (FAILED(Hr))
@@ -12001,6 +11999,8 @@ Ps4DestroyQuery(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
 
     if (Dev->PredicationQuery == Q)
         Dev->PredicationQuery = NULL;
+    if (Dev->PredicateSkipQuery == Q)
+        Dev->PredicateSkipQuery = NULL;
     if (Q->PredicateAllocation)
     {
         if (Q->PredicateBatch == Dev->CurrentBatch && Dev->CommandOffset)
@@ -12031,7 +12031,7 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (Dev->PredicationQuery == Q)
+    if (Dev->PredicationQuery == Q || Dev->PredicateSkipQuery == Q)
     {
         Ps4SetError(Dev, E_INVALIDARG);
         return;
@@ -12183,12 +12183,8 @@ Ps4QueryEnd(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     if (Dev->HasGpuPredication && Q->Type == D3D10DDI_QUERY_OCCLUSIONPREDICATE &&
         (Q->Active || !Q->Ended))
     {
-        HRESULT Hr = Ps4QueuePredicateResult(Dev, Q);
-        if (FAILED(Hr))
-        {
-            Q->SampleError = Hr;
-            Ps4SetError(Dev, Hr);
-        }
+        if (FAILED(Ps4QueuePredicateResult(Dev, Q)))
+            OutputDebugStringA("ps4d3d11: the CPU reads this predicate\n");
     }
     if (Q->Active)
         Q->EndCsInvocations = Dev->TotalCsInvocations;
@@ -12301,7 +12297,7 @@ Ps4QueryGetData(
     Stream = Ps4GetQueryStream(Dev, Q);
     if (Stream != NULL)
     {
-        HRESULT Hr = Ps4ReadQuerySamples(Dev, Stream, Q, DoNotFlush);
+        HRESULT Hr = Ps4ReadQuerySamples(Dev, Stream, Q, DoNotFlush, FALSE);
 
         if (FAILED(Hr))
         {
@@ -15408,14 +15404,19 @@ Ps4CreateDevice(
             }
             if (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_DRAW_DISPATCH)
             {
-                WCHAR Enable[2];
-                Dev->HasGpuPredication = GetEnvironmentVariableW(L"PS4_D3D11_PREDICATION",
-                    Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
+                const BOOL HasValue = GetEnvironmentVariableW(L"PS4_D3D11_PREDICATION",
+                    Enable, ARRAYSIZE(Enable)) == 1U;
+
+                /* With 0 the CPU decides about every command, with 1 the GPU also about
+                 * those whose predicate has not run on a console yet. */
+                Dev->HasGpuPredication = !HasValue || Enable[0] != L'0';
                 Dev->HasGpuPredicatedClear = Dev->HasGpuPredication &&
                     (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_CLEAR) != 0;
                 Dev->HasGpuPredicatedCopy = Dev->HasGpuPredication &&
                     (Info.Header.Reserved & PS4GPU_INFO_PREDICATED_COPY) != 0;
-                Dev->HasGpuPredicatedMsaaResolve = Dev->HasGpuPredication &&
+                Dev->HasExperimentalPredication = Dev->HasGpuPredicatedClear && Dev->HasGpuPredicatedCopy &&
+                    HasValue && Enable[0] == L'1';
+                Dev->HasGpuPredicatedMsaaResolve = Dev->HasExperimentalPredication &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_PREDICATED_RESOLVE) != 0;
             }
             Dev->HasHardwareResourceMinLod = (Info.Caps & PS4GPU_CAP_GFX3D_RESOURCE_MINLOD) != 0;

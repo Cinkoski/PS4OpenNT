@@ -263,6 +263,13 @@ static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *Srv, PS4_3D_SRV_BINDING *Bind
 static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream, PS4_WDDM_3D_CMD *Cmd,
                                  UINT CmdOff, BOOL HasPixelShader);
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev) { return Dev->PredicationQuery; }
+/* The CPU decides about what the GPU cannot: here the command runs without the predicate. */
+static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable)
+{
+    if (!GpuCapable)
+        Dev->PredicationQuery = NULL;
+    return Dev->PredicateSkipQuery == NULL;
+}
 static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff)
 {
     (void)Dev; (void)CmdOff;
@@ -422,6 +429,7 @@ InitDevice(void)
     g_Dev.PatchLocationListSize = ARRAYSIZE(g_Patches);
     g_Dev.CurrentBatch = 1;
     g_Dev.SampleMask = UINT32_MAX;
+    g_Dev.HasGpuPredication = TRUE;
     g_Dev.HasTessellation = TRUE;
     g_Dev.DefaultBlendState.Targets[0].ColorWriteMask = 15;
     g_Dev.DefaultRasterizerState.DepthClipEnable = TRUE;
@@ -1261,18 +1269,26 @@ TestStreamOutput(void)
         CheckStreamOutput(Cmd, UINT_MAX);
         CHECK(Cmd->GsSo.Targets[0].OffsetBytes == PS4_3D_SO_APPEND && g_Compilations == Compilations);
 
-        /* Queries count it; a predicate is as unsupported as without patches. */
+        /* Queries count it; no such record takes a predicate, so the CPU asks for it. */
         g_Dev.SoStats.ActiveQueries = 1;
         Cmd = Draw(32);
         CheckStreamOutput(Cmd, UINT_MAX);
         CHECK((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0);
         g_Dev.SoStats.ActiveQueries = 0;
         g_Dev.PredicationQuery = &Predicate;
-        CheckRejected(E_NOTIMPL);
-        g_Dev.PredicationQuery = NULL;
+        Cmd = Draw(32);
+        CheckStreamOutput(Cmd, UINT_MAX);
+        CHECK(!PS4_WDDM_3D_CMD_HAS_PREDICATE(Cmd) && g_Dev.PredicationQuery == NULL);
+        g_Dev.PredicateSkipQuery = &Predicate;
+        CHECK(Draw(32) == NULL && g_Error == S_OK);
+        g_Dev.PredicateSkipQuery = NULL;
 
         /* With rasterization. */
         SetStreamOutput(Code, 0);
+        g_Dev.PredicationQuery = &Predicate;
+        Cmd = Draw(32);
+        CheckStreamOutput(Cmd, 0);
+        CHECK(!PS4_WDDM_3D_CMD_HAS_PREDICATE(Cmd) && g_Dev.PredicationQuery == NULL);
         g_Dev.SoStats.ActiveQueries = 1;
         Cmd = Draw(32);
         CheckStreamOutput(Cmd, 0);

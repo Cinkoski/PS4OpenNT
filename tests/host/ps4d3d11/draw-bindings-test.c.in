@@ -162,6 +162,7 @@ typedef struct
     UINT hScratchRing, ScratchRingBytes, RingAllocations;
     UINT64 ScratchRingBatch;
     PS4_D3D11_QUERY *PredicationQuery;
+    BOOL HasGpuPredication;
     struct { UINT ActiveQueries; } PipelineStats;
     BYTE *pCommandBuffer;
     UINT CommandOffset, Reserved, ReservedBindings;
@@ -563,6 +564,12 @@ static BOOL Ps4EnsureCommandSpace(PS4_D3D11_DEVICE *dev, UINT bytes, UINT alloca
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *dev)
 {
     return dev->PredicationQuery;
+}
+
+static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *dev, BOOL gpuCapable)
+{
+    (void)dev; (void)gpuCapable;
+    return TRUE;
 }
 
 static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *query, PS4_WDDM_3D_CMD *cmd, UINT cmdOff)

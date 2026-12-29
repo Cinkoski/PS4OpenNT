@@ -26,6 +26,7 @@
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) (!FAILED(hr))
 #define D3D10_DDI_GET_DATA_DO_NOT_FLUSH 1
+#define D3D10DDI_QUERY_MISCFLAG_PREDICATEHINT 1
 #define PS4_D3D11_PAGE_SIZE 4096
 #define ZeroMemory(ptr, size) memset(ptr, 0, size)
 #define CHECK(expr) do { if (!(expr)) { \
@@ -82,7 +83,7 @@ typedef struct _PS4_D3D11_EVENT_BATCH
 } PS4_D3D11_EVENT_BATCH;
 typedef struct _PS4_D3D11_QUERY
 {
-    UINT Type;
+    UINT Type, MiscFlags;
     BOOL Active, Ended;
     PS4_D3D11_EVENT_BATCH *EventBatch;
     HRESULT EventError;
@@ -128,7 +129,7 @@ typedef struct
     BOOL HasHardwarePipelineStats, HasSoStats;
     BOOL HasGpuPredication, PredicateValue;
     UINT ExperimentalTimestampHz;
-    PS4_D3D11_QUERY *PredicationQuery;
+    PS4_D3D11_QUERY *PredicationQuery, *PredicateSkipQuery;
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch, *LastEventBatch, *SpareEventBatches;
     HRESULT LastEventError;
     BOOL SoBatchQueued;
@@ -143,7 +144,7 @@ static struct { D3DKMT_HANDLE Allocation; UINT Offset, Command; BOOL Write; } Pa
 static UINT64 Pages[8][PS4_D3D11_PAGE_SIZE / sizeof(UINT64)];
 static HRESULT Error, SubmitResult, LockResult, AllocationResult;
 static UINT Submits, Locks, Unlocks, Allocations, Completed, LastWrite[8];
-static UINT Deallocations, SubmitAtDeallocation;
+static UINT Deallocations, SubmitAtDeallocation, Waits;
 static BOOL SkipTimestampWrites;
 static UINT64 TimestampBase;
 
@@ -208,7 +209,14 @@ static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
         BOOL read_only, BOOL write_only, BOOL do_not_wait, BOOL ignore_sync, VOID **data)
 {
     CHECK(dev == &Device && alloc >= 1 && alloc <= Allocations &&
-            read_only != write_only && do_not_wait && !ignore_sync);
+            read_only != write_only && !ignore_sync);
+    if (!do_not_wait)
+    {
+        CHECK(LastWrite[alloc] <= Submits); /* Only a submitted batch can end the wait. */
+        ++Waits;
+        if (Completed < LastWrite[alloc])
+            Completed = LastWrite[alloc];
+    }
     if (data)
         *data = Pages[alloc];
     ++Locks;
@@ -274,7 +282,9 @@ static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT command, UINT field,
 @Ps4QueryPageSlice@
 @Ps4ReadQuerySamples@
 @Ps4QueuePredicateResult@
+@Ps4GetDrawPredicate@
 @Ps4PatchDrawPredicate@
+@Ps4PredicateAllows@
 @Ps4SetPredication@
 @Ps4DestroyQuery@
 @Ps4QueryBegin@
@@ -307,6 +317,13 @@ static void Reset(void)
     {
         PS4_D3D11_QUERY_PAGE *page = Device.SoStats.Spare;
         Device.SoStats.Spare = page->Next;
+        Ps4Free(page);
+        ++i;
+    }
+    while (Device.Occlusion.Spare)
+    {
+        PS4_D3D11_QUERY_PAGE *page = Device.Occlusion.Spare;
+        Device.Occlusion.Spare = page->Next;
         Ps4Free(page);
         ++i;
     }
@@ -544,12 +561,8 @@ static void CheckPredicateLifecycle(void)
     Begin(0);
     CHECK(Error == E_INVALIDARG && Device.PredicationQuery == &Queries[0] &&
           Queries[0].PredicateReady && Queries[0].Ended);
-    Device.HasGpuPredication = FALSE;
     Ps4SetPredication(device, (D3D10DDI_HQUERY){0}, FALSE);
     CHECK(!Device.PredicationQuery);
-    Ps4SetPredication(device, predicate, FALSE);
-    CHECK(Error == E_NOTIMPL && !Device.PredicationQuery);
-    Device.HasGpuPredication = TRUE;
     Queries[0].Type = D3D10DDI_QUERY_OCCLUSION;
     Error = S_OK;
     Ps4SetPredication(device, predicate, FALSE);
@@ -558,6 +571,107 @@ static void CheckPredicateLifecycle(void)
     Destroy(0);
     CHECK(!Device.PredicationQuery && !Device.Occlusion.Queries && !Device.Occlusion.ActiveQueries);
     CHECK(Submits == 1 && !Device.CommandOffset && Deallocations == 1 && SubmitAtDeallocation == 1);
+}
+
+static void OcclusionDraw(UINT64 samples)
+{
+    PS4_WDDM_3D_CMD *cmd = &Commands[Device.CommandOffset / sizeof(*Commands)];
+    const UINT patch = Device.PatchLocationCount;
+    PS4_3D_OCCLUSION_RESULT *result;
+
+    Ps4InitCmdHeader(cmd, PS4_3D_OP_DRAW);
+    CHECK(Ps4RecordQuerySample(&Device, &Device.Occlusion, cmd, Device.CommandOffset, TRUE) == S_OK);
+    result = (PS4_3D_OCCLUSION_RESULT *)((BYTE *)Pages[Patches[patch].Allocation] + Patches[patch].Offset);
+    result->Counters[1][0] = PS4_3D_OCCLUSION_VALID | 7;
+    result->Counters[1][1] = PS4_3D_OCCLUSION_VALID | (7 + samples);
+    Device.CommandOffset += sizeof(*cmd);
+}
+
+/* The predicate of a command that the GPU cannot predicate. */
+static void CheckCpuPredicate(void)
+{
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HQUERY predicate = {&Queries[0]};
+    UINT visible, value, hint, end;
+
+    for (visible = 0; visible < 2; ++visible)
+        for (value = 0; value < 2; ++value)
+            for (hint = 0; hint < 2; ++hint)
+            {
+                Reset();
+                Device.HasGpuPredication = TRUE;
+                Waits = 0;
+                Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+                Queries[0].MiscFlags = hint ? D3D10DDI_QUERY_MISCFLAG_PREDICATEHINT : 0;
+                Begin(0);
+                OcclusionDraw(visible ? 3 : 0);
+                End(0);
+                CHECK(Error == S_OK && Queries[0].PredicateReady);
+                Ps4SetPredication(device, predicate, value);
+                /* The GPU decides without a flush. */
+                CHECK(Ps4PredicateAllows(&Device, TRUE) && Device.PredicationQuery == &Queries[0]);
+                CHECK(!Submits && !Waits);
+                if (hint)
+                {
+                    /* Nobody waits for a hint, and the command runs. */
+                    CHECK(Ps4PredicateAllows(&Device, FALSE) && !Submits && !Waits);
+                    Ps4SetPredication(device, predicate, value);
+                    CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
+                    CHECK(Ps4PredicateAllows(&Device, FALSE) && !Waits);
+                    Completed = Submits;
+                    Ps4SetPredication(device, predicate, value);
+                }
+                /* The CPU waits once, and its answer holds for the GPU's commands too. */
+                CHECK(Ps4PredicateAllows(&Device, FALSE) == (visible != value));
+                CHECK(Submits == 1 && Waits == !hint && !Device.PredicationQuery);
+                CHECK(Ps4PredicateAllows(&Device, TRUE) == (visible != value));
+                CHECK(Submits == 1 && Waits == !hint && Error == S_OK);
+                /* The query keeps its result, and the predicate is gone with the next one. */
+                Ps4SetPredication(device, predicate, !value);
+                CHECK(Ps4PredicateAllows(&Device, FALSE) == (visible == value) && Submits == 1);
+                Ps4SetPredication(device, (D3D10DDI_HQUERY){0}, FALSE);
+                CHECK(Ps4PredicateAllows(&Device, FALSE) && Ps4PredicateAllows(&Device, TRUE));
+                end = 2;
+                CHECK(GetData(0, (BOOL *)&end, 0) == S_OK && end == visible);
+            }
+
+    /* Without the path on the GPU, or without an answer from there, the CPU decides about all commands. */
+    for (end = 0; end < 2; ++end)
+    {
+        Reset();
+        Waits = 0;
+        Device.HasGpuPredication = end;
+        Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+        Begin(0);
+        OcclusionDraw(0);
+        if (end)
+            AllocationResult = E_OUTOFMEMORY;
+        End(0);
+        AllocationResult = S_OK;
+        CHECK(Error == S_OK && !Queries[0].PredicateReady);
+        Ps4SetPredication(device, predicate, FALSE);
+        CHECK(!Ps4PredicateAllows(&Device, TRUE) && Waits == 1 && Device.PredicateSkipQuery == &Queries[0]);
+        /* A query that goes away takes its answer along. */
+        Destroy(0);
+        CHECK(!Device.PredicateSkipQuery && Ps4PredicateAllows(&Device, TRUE));
+    }
+
+    /* A query without a result does not hold commands back. */
+    Reset();
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+    Ps4SetPredication(device, predicate, FALSE);
+    CHECK(Error == S_OK && Ps4PredicateAllows(&Device, TRUE) && !Submits);
+
+    /* A lost result skips the commands and is an error. */
+    Reset();
+    Queries[0].Type = D3D10DDI_QUERY_OCCLUSIONPREDICATE;
+    Begin(0);
+    OcclusionDraw(3);
+    End(0);
+    LockResult = E_FAIL;
+    Error = S_OK;
+    Ps4SetPredication(device, predicate, FALSE);
+    CHECK(!Ps4PredicateAllows(&Device, TRUE) && Error == D3DDDIERR_DEVICEREMOVED);
 }
 
 static void CheckQueryPageSlices(void)
@@ -707,10 +821,34 @@ static void CheckSoStats(void)
     Completed = 1;
     CHECK(GetData(0, &overflow, 0) == D3DDDIERR_DEVICEREMOVED);
 
-    /* GPU predication takes only occlusion predicates. */
-    Device.HasGpuPredication = TRUE;
-    Ps4SetPredication((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[0]}, TRUE);
-    CHECK(Error == E_INVALIDARG && !Device.PredicationQuery);
+    /* The CPU decides about an overflow predicate, also for commands that the GPU could predicate. */
+    for (i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    {
+        UINT value;
+
+        for (value = 0; value < 2; ++value)
+        {
+            Reset();
+            Waits = 0;
+            Device.HasSoStats = Device.HasGpuPredication = TRUE;
+            Queries[0].Type = cases[i].Type;
+            Begin(0);
+            SoDraw(3);
+            End(0);
+            SoCount(0, 0, 4, 4);
+            SoCount(0, 1, 3, 9);
+            Error = S_OK;
+            Ps4SetPredication((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HQUERY){&Queries[0]}, value);
+            if (!Ps4IsSoOverflowQuery(cases[i].Type))
+            {
+                CHECK(Error == E_INVALIDARG && !Device.PredicationQuery && Ps4PredicateAllows(&Device, TRUE));
+                continue;
+            }
+            CHECK(Error == S_OK && !Submits);
+            CHECK(Ps4PredicateAllows(&Device, TRUE) == (cases[i].Overflow != value));
+            CHECK(Submits == 1 && !Device.PredicationQuery);
+        }
+    }
 }
 
 int main(void)
@@ -779,6 +917,7 @@ int main(void)
     CheckQueryPageSlices();
     CheckPredicateReduction();
     CheckPredicateLifecycle();
+    CheckCpuPredicate();
     CheckSoStats();
     Reset();
     CHECK(Ps4QueryTypeSupported(&Device, D3D10DDI_QUERY_EVENT));
