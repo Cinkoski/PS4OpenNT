@@ -122,7 +122,7 @@ public:
     ID3D11PixelShader *Ps(const char *Source);
     ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
 
-    ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes);
+    ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes, UINT Misc = 0);
     ID3D11Buffer *FilledBuffer(UINT Bind, UINT Bytes);
     ID3D11Texture2D *Texture(DXGI_FORMAT Format, UINT Width, UINT Height, UINT Slices, UINT Bind,
                              const void *Data = NULL, UINT Pitch = 0);

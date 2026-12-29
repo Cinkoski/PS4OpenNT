@@ -293,7 +293,7 @@ ID3D11InputLayout *Test::Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT C
     return Keep(Result);
 }
 
-ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size)
+ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size, UINT Misc)
 {
     D3D11_BUFFER_DESC Desc = {};
     D3D11_SUBRESOURCE_DATA Initial = {};
@@ -303,6 +303,7 @@ ID3D11Buffer *Test::Buffer(UINT Bind, const void *Bytes, UINT Size)
         return NULL;
     Desc.ByteWidth = Size;
     Desc.BindFlags = Bind;
+    Desc.MiscFlags = Misc;
     Initial.pSysMem = Bytes;
     if (!Check(Dev->CreateBuffer(&Desc, &Initial, &Result), "CreateBuffer"))
         return NULL;
