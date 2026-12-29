@@ -63,8 +63,10 @@ struct Case
     const char *What;
 };
 
-extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[];
-extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount;
+extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
+                  FeatureLevelCases[];
+extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
+                  FeatureLevelCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
@@ -116,6 +118,7 @@ public:
     bool Check(HRESULT Hr, const char *What);
 
     void *Memory(size_t Bytes);
+    void Own(IUnknown *Object);     /* Release it at the end of the case. */
     Pixels Image(UINT Color = CLEAR);
 
     ID3DBlob *Compile(const char *Profile, const char *Source, const D3D_SHADER_MACRO *Macros = NULL);

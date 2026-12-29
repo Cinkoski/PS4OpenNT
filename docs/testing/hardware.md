@@ -173,7 +173,7 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `tess` or `cs` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `tess`, `cs` or `fl11` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -266,6 +266,28 @@ self-test passes at the start; `-gates on` has no value for it.
 
 DXVK on lavapipe passes all of them but `cs_uav_texture3d_slices`, where it ignores the
 first slice of the view.
+
+### Feature level 11_0 cases
+
+The `fl11` cases check what feature level 11_0 requires outside of its new shader stages.
+They need the same steps as the `tess` cases. Some of them test paths that the driver does
+not have yet, so they fail until these exist:
+
+| Cases | Expected result today |
+|---|---|
+| `fl11_mips_2d_rgba8`, `fl11_mips_lod` | `PASS`: the only layout that the driver samples with mips |
+| Other `fl11_mips_*`, `fl11_rendered_mips_*`, `fl11_generate_mips_sampled`, `fl11_texture_16k_mips` | `FAIL`: the shader reads the first mip instead of the others. `Load` from a `Texture3D` is right |
+| `fl11_mip_views_*`, `fl11_mip_chain`, other `fl11_generate_mips_*` | `PASS`: views of one mip, and GPU writes to mips |
+| `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `FAIL`: the message lists the formats without that sample count |
+| `fl11_texture_16k_*`, `fl11_texture_2048_slices`, `fl11_buffer_160mb`, `fl11_input_32_*`, `fl11_deferred_*` | `PASS` |
+| `fl11_msaa_*_resolve`, `fl11_msaa_*_depth`, `fl11_statistics`, `fl11_predicate` | `PASS` with the gates `msaa`, `msaa-depth`, `statistics` and `predicate`, which no console run has opened together yet |
+
+In the mip cases every block has its own color. The message of a failure therefore names the
+mip and the slice that the GPU read instead. `Out of memory` (`0x8007000e`) from
+`fl11_texture_16k_square` or `fl11_buffer_160mb` means that 128 or 160 MB did not fit.
+
+DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lacks, and
+`fl11_predicate`, because DXVK ignores predicates.
 
 ## Media deployment
 
