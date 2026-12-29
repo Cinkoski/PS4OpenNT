@@ -74,7 +74,8 @@ every pixel and error count of its seven cases:
 
 The tessellator, the factor ring, the positions and the primitive IDs were right.
 The host tests had the same two wrong assumptions as the code. They now have the values
-from the register headers and from Mesa. The fix has not run on a console yet.
+from the register headers and from Mesa. With the fix the probe reports `errors=0` for
+every case, and the first 25 `tess` cases of `ps4d3d11test` pass, x64 and x86.
 
 ## Memory layout
 
@@ -183,10 +184,34 @@ A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS
 - The user-mode driver owns the ring. All draws of a device can share one, because
   every draw waits for the ones before it. Its content is scratch.
 - `Ps4WddmValidTessDraw` refuses what later steps add: indexed, indirect and instanced
-  draws, and stream output. MRT, pixel-shader UAVs, VS SRVs and SRV extensions have their own
+  draws, and stream output. MRT, pixel-shader UAVs and separate VS SRVs have their own
   record layouts, so they cannot be combined with tessellation yet. The record bit
   `PRIMITIVE_ID` is not allowed either: the DS decides.
 - `DEPTH_BIAS` needs triangle output, as for the other draws.
+
+### HS and DS resources
+
+The record has no binding arrays for HS and DS. As for a GS, `HsBindings` and
+`DsBindings` say which slot of the VS and PS arrays holds each table entry, and
+`PS4_3D_TESS_HS_TABLE` and `PS4_3D_TESS_DS_TABLE` say that the stage has a map. The miniport
+then builds a table of its own for the stage in the draw slot:
+
+| Offset | Content |
+|---|---|
+| 0x7300 | DS table, 0x800 bytes, VS layout |
+| 0x7B00 | HS table, 0x800 bytes, PS layout |
+| 0x8D00 | SRVs 16 to 127 of the DS |
+| 0xA200 | SRVs 16 to 127 of the HS |
+| 0xB700 | PM4 of the draw |
+
+The table address goes to `s[0:1]` and the descriptor of `b0` to `s[2:5]`, which the
+compiled HS and DS have expected since steps 2 to 4. No user SGPR is new. A draw
+without tables or SRV sections keeps the former slot layout.
+
+SRV slots 16 to 127, and SRVs that find no free slot in the shared array, use SRV
+sections of the stages `PS4_3D_EXT_STAGE_HS` and `PS4_3D_EXT_STAGE_DS`, behind
+`GfxExperimentalSrvExt`. A VS whose SRVs conflict with those of the PS gets its own table
+in the same way.
 
 The KMD accepts such a record only after `GfxTessProbe` has passed, and then reports
 `PS4GPU_UMD_FEATURE_TESS`. The probe draws with the same records and the same builder.
@@ -233,12 +258,20 @@ registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then show
 - The device allocates the ring at its first tessellated draw and keeps it.
 - A pixel shader that reads `SV_PrimitiveID` gets the patch ID from a DS compiled with
   `PS4_GCN_COMPILE_VS_PRIMITIVE_ID`.
-- Not supported yet, with `E_NOTIMPL`: constant buffers, shader resources and samplers in
-  the HS or DS, indexed, instanced, indirect and `DrawAuto` draws, a GS, stream output,
-  MRT, pixel-shader UAVs, vertex-shader SRVs outside the shared table, SRV extensions.
+- `Ps4PlanTessBindings` gives the bindings of the HS and then the DS a slot of the VS
+  and PS arrays: the one that already holds the same object, or a free one. SRVs without
+  a slot go to a section.
+- Not supported yet, with `E_NOTIMPL`: indexed, instanced, indirect and `DrawAuto` draws,
+  a GS, stream output, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
+  mip other than 0. The same holds for a draw whose stages use more than 28
+  different constant buffers or 32 samplers together, and for one that needs SRV sections while
+  `GfxExperimentalSrvExt` is closed.
 
 `ps4d3d11.tess_draw` runs this code on the host with the shaders of the boot probe and
-checks the records with the validation of the miniport.
+checks the records with the validation of the miniport. For resources,
+`gfx3d-probe-test.py` runs the compiled HS and DS of `test_tess_resources.hlsl` in the GCN
+VM on the user SGPRs and the slot memory that the miniport wrote. The compiler, the
+table builder and the PM4 code thus have to agree, not only each with its own test.
 
 ## Pull requests
 
@@ -263,5 +296,6 @@ Split 3, 7 or 9 again when the diff is larger than about 500 lines without tests
 Until 11, the driver does not report tessellation, and feature level 11_0 stays closed
 for applications. The `tess` group reaches it through the
 [test opt-in](dx10-11.md#test-opt-in-for-feature-level-11_0); its steps are in
-[hardware.md](../testing/hardware.md#tessellation-cases). It has not run on a console
-yet. One of its cases also issues an invalid draw, which the driver must drop.
+[hardware.md](../testing/hardware.md#tessellation-cases). One of its cases also issues an
+invalid draw, which the driver must drop. The nine cases for step 8 have not run on a
+console yet.

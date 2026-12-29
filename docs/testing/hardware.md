@@ -147,8 +147,8 @@ Both logs, complete, are the test result.
   `GfxSoStatsProbe` and `GfxExperimentalSrvExt`. A probe that hangs the GPU can
   leave the driver not working on every boot until its value is `0`, so have a
   second boot medium ready.
-- `GfxTessProbe` is different: it is off by default, because general tessellation has
-  not run on a console yet. Set it to `1` or use `-gates on`. The probe writes one
+- `GfxTessProbe` is different: it is off by default, because tessellation is not
+  complete yet. Set it to `1` or use `-gates on`. The probe writes one
   `ps4gpu: tessellation case=` line per case to `ps4gpu.log` and more lines for a case
   that fails; that log is the result. `did not run` names the case that hung.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
@@ -191,13 +191,18 @@ driver from starting. Then, in a command prompt that runs as administrator:
    C:\Windows\SysWOW64\ps4d3d11test.exe
    ```
 
-   The list of open gates must contain `tess` and `fl11`. If `tess` is closed, the
+   The list of open gates must contain `tess` and `fl11`, and `srv-ext` for the cases
+   `tess_stage_resources` and `tess_*_all_slots`. If `tess` is closed, the
    probe failed: the `ps4gpu: tessellation case=` lines of `ps4gpu.log` are the result.
 3. After a hang, restart, repeat step 1 and continue with
    `ps4d3d11test -skip NAME tess`.
 4. Keep `C:\PS4-Tests\ps4d3d11test-x64.log`, `ps4d3d11test-x86.log` and `ps4gpu.log`.
 5. Restart. The logon in step 2 already removed the values, so this boot has the
    defaults again. `ps4d3d11test -gates off` removes them if there was no logon.
+
+The cases for constant buffers, views and samplers of the hull and domain shader are
+`tess_*_resources`, `tess_*_all_slots` and `tess_displacement`. When one fails, the
+column of the first wrong pixel names the binding: see `Fetch` in the source of the case.
 
 If only the `tess_winding_*` cases fail, the driver has CW and CCW swapped.
 
