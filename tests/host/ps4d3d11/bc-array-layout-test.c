@@ -41,7 +41,7 @@ main(void)
     ULONGLONG end;
     PS4_WDDM_3D_CMD cmd = {0};
     SOFTGPU_LINEAR_ALIGNED_ALLOCATION_DATA aligned = {
-        PS4_GFX7_TESS_TRI_RING_BYTES,
+        PS4_GFX7_TESS_RING_BYTES,
         SOFTGPU_LINEAR_ALIGNED_MAGIC,
         1UL << 19
     };

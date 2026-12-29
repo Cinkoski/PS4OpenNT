@@ -1147,7 +1147,6 @@ Ps4HwShutdown(
         if (!Hw->Gfx3d.AdvancedProbePending)
         {
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.PointGsProbeBo);
-            Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.CompiledTessProbeBo);
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.GeometryGsProbeBo);
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.GsSoProbeBo);
             Ps4Gmc7VramFree(&Hw->Gmc, &Hw->Gfx3d.TessProbeBo);
@@ -1155,7 +1154,7 @@ Ps4HwShutdown(
         else
         {
             /* CP halt does not prove retirement. Unmap the CPU views only. */
-            PS4_GPU_ALLOC *ProbeBos[] = {&Hw->Gfx3d.PointGsProbeBo, &Hw->Gfx3d.CompiledTessProbeBo,
+            PS4_GPU_ALLOC *ProbeBos[] = {&Hw->Gfx3d.PointGsProbeBo,
                                          &Hw->Gfx3d.GeometryGsProbeBo, &Hw->Gfx3d.GsSoProbeBo,
                                          &Hw->Gfx3d.TessProbeBo};
             for (Index = 0; Index < RTL_NUMBER_OF(ProbeBos); ++Index)
@@ -1315,8 +1314,6 @@ Ps4HwHandleQueryInfo(
     if (!Hw->Gfx3d.AdvancedProbePending &&
         Hw->Gfx3d.PointGsProbePassed && Hw->Gfx3d.GeometryGsProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_GEOMETRY_GS;
-    if (!Hw->Gfx3d.AdvancedProbePending && Hw->Gfx3d.TessTriProbePassed)
-        Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_TESS_TRI;
     Info->VramPhysBase = Hw->Gmc.VramPhysBase;
     Info->VramMcBase = Hw->Gmc.McFbBase;
     Info->VramTotalBytes = Hw->Gmc.VramSize;

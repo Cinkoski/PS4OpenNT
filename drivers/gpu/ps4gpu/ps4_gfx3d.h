@@ -56,7 +56,6 @@ typedef struct _PS4_GFX3D_STATE
     PS4_GPU_ALLOC   VboBo;
     PS4_GPU_ALLOC   ResolveProbeBo; /* Retained on fence timeout until shutdown. */
     PS4_GPU_ALLOC   PointGsProbeBo;
-    PS4_GPU_ALLOC   CompiledTessProbeBo;
     PS4_GPU_ALLOC   GeometryGsProbeBo;
     PS4_GPU_ALLOC   GsSoProbeBo;
     PS4_GPU_ALLOC   TessProbeBo;
@@ -98,7 +97,6 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         GeometryGsProbePassed;
     /* The probe allocations outlive a failed result, so they qualify nothing. */
     BOOLEAN         PointGsProbePassed;
-    BOOLEAN         TessTriProbePassed;
     BOOLEAN         TessProbePassed; /* Set only by Ps4Gfx3dProbeTessellation. */
     BOOLEAN         ResourceMinLodTestEnabled;
     ULONG           ExperimentalTimestampHz;
@@ -449,7 +447,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
     ULONGLONG   Ib;
     ULONGLONG   Indirect;
     ULONGLONG   VsCode;
-    ULONGLONG   TessLsCode, TessHsCode, TessDsCode, TessRing;
+    ULONGLONG   TessHsCode, TessDsCode, TessRing;
     ULONGLONG   GsCode;
     ULONGLONG   GsCopyVsCode;
     ULONGLONG   PointGsRing;
@@ -485,7 +483,7 @@ Ps4Gfx3dRetireTessTriProbe(PPS4_GFX3D_STATE Gfx3d, struct _PS4_GFX7_TESS_TRI_BAC
                           PULONGLONG Samples);
 
 NTSTATUS
-Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate);
+Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d);
 
 /* Streams one vertex shader output into four buffers, appends past the end of
  * one of them and repeats with an indexed, instanced line strip. Requires

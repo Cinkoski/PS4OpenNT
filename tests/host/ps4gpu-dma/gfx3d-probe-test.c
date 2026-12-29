@@ -258,12 +258,9 @@ static VOID Report(const char *Name)
  * submission, because their slot had room for only 384 DWORDs of commands. */
 static VOID TestAdvancedRaster(VOID)
 {
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&Gfx3d, FALSE) == STATUS_SUCCESS);
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&Gfx3d) == STATUS_SUCCESS);
     CHECK(Submits == 1 && Gfx3d.PointGsProbeBo.Size != 0);
     Report("point GS probe");
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&Gfx3d, TRUE) == STATUS_SUCCESS);
-    CHECK(Submits == 1 && Gfx3d.CompiledTessProbeBo.Size != 0);
-    Report("compiled tessellation probe");
 }
 
 static VOID ShadeGeometryGs(ULONG Submit)

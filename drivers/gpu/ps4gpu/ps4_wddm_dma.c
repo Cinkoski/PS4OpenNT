@@ -1275,7 +1275,6 @@ Ps4WddmTranslate3dAddrs(
     BOOLEAN So = PS4_WDDM_3D_CMD_HAS_SO(Cmd);
     BOOLEAN PointGs = PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd);
     BOOLEAN DrawAuto = PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd);
-    BOOLEAN TessTri = PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd);
     BOOLEAN Tess = PS4_WDDM_3D_CMD_HAS_TESS(Cmd);
     ULONG i;
 
@@ -1453,23 +1452,7 @@ Ps4WddmTranslate3dAddrs(
         return FALSE;
     }
 
-    if (TessTri)
-    {
-        if (!Ps4WddmTranslateOptAddr(Wddm, Cmd->TessTri.Ls.CodeAddress,
-                                     Cmd->TessTri.Ls.CodeSizeBytes, &OutAddrs->TessLsCode) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Cmd->TessTri.Hs.CodeAddress,
-                                     Cmd->TessTri.Hs.CodeSizeBytes, &OutAddrs->TessHsCode) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Cmd->TessTri.Ds.CodeAddress,
-                                     Cmd->TessTri.Ds.CodeSizeBytes, &OutAddrs->TessDsCode) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Cmd->TessTri.RingAddress,
-                                     Cmd->TessTri.RingBytes, &OutAddrs->TessRing) ||
-            !OutAddrs->TessLsCode || !OutAddrs->TessHsCode || !OutAddrs->TessDsCode ||
-            !OutAddrs->TessRing ||
-            (OutAddrs->TessLsCode & 0xFFULL) || (OutAddrs->TessHsCode & 0xFFULL) ||
-            (OutAddrs->TessDsCode & 0xFFULL) || (OutAddrs->TessRing & ((1ULL << 19) - 1ULL)))
-            return FALSE;
-    }
-    else if (!CsCounters && !Ps4WddmTranslateOptAddr(
+    if (!CsCounters && !Ps4WddmTranslateOptAddr(
                      Wddm, Cmd->Vs.CodeAddress,
                      (ULONGLONG)Cmd->Vs.CodeSizeBytes,
                      &OutAddrs->VsCode))
@@ -1526,7 +1509,7 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
     }
 
-    if (!Mrt && !So && !PointGs && !TessTri && !Tess && !DrawAuto &&
+    if (!Mrt && !So && !PointGs && !Tess && !DrawAuto &&
         !PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) &&
         !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) &&
         !Ps4WddmTranslateOptAddr(
@@ -1674,7 +1657,7 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
     }
 
-    for (i = 0; !Mrt && !So && !PointGs && !TessTri && !Tess && i < PS4_3D_MAX_CS_UAVS; i++)
+    for (i = 0; !Mrt && !So && !PointGs && !Tess && i < PS4_3D_MAX_CS_UAVS; i++)
     {
         ULONGLONG Span = Ps4WddmSrvSpanBytes(&Cmd->CsUavs[i]);
 
@@ -1710,13 +1693,6 @@ Ps4WddmCopyDirectBo3dAddrs(
         OutAddrs->GsCode = Cmd->PointGs.Gs.CodeAddress;
         OutAddrs->GsCopyVsCode = Cmd->PointGs.GsCopyVs.CodeAddress;
         OutAddrs->PointGsRing = Cmd->PointGs.RingAddress;
-    }
-    if (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd))
-    {
-        OutAddrs->TessLsCode = Cmd->TessTri.Ls.CodeAddress;
-        OutAddrs->TessHsCode = Cmd->TessTri.Hs.CodeAddress;
-        OutAddrs->TessDsCode = Cmd->TessTri.Ds.CodeAddress;
-        OutAddrs->TessRing = Cmd->TessTri.RingAddress;
     }
     if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {

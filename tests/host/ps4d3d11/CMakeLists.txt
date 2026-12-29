@@ -199,6 +199,12 @@ target_compile_features(ps4d3d11_tess_draw_test PRIVATE c_std_99)
 target_link_libraries(ps4d3d11_tess_draw_test PRIVATE m)
 add_test(NAME ps4d3d11.tess_draw COMMAND ps4d3d11_tess_draw_test)
 
+add_executable(ps4d3d11_point_gs_probe_test point-gs-probe-test.c "${gcn_dir}/dxbc_gcn.c")
+target_include_directories(ps4d3d11_point_gs_probe_test PRIVATE "${gcn_dir}"
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+target_compile_features(ps4d3d11_point_gs_probe_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.point_gs_probe COMMAND ps4d3d11_point_gs_probe_test)
+
 add_executable(ps4d3d11_fl11_policy_test fl11-policy-test.c)
 target_include_directories(ps4d3d11_fl11_policy_test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
@@ -246,19 +252,6 @@ if(Python3_Interpreter_FOUND)
             --root ${REACTOS_HOST_SOURCE_ROOT})
     set_tests_properties(ps4d3d11.deferred_command_list PROPERTIES SKIP_RETURN_CODE 77)
 endif()
-find_program(PS4D3D11_LLVM_MC llvm-mc)
-find_program(PS4D3D11_LLVM_OBJCOPY llvm-objcopy)
-if(Python3_Interpreter_FOUND AND PS4D3D11_LLVM_MC AND PS4D3D11_LLVM_OBJCOPY)
-    add_executable(ps4d3d11_tess_tri_lowering_test tess-tri-lowering-test.c "${gcn_dir}/dxbc_gcn.c")
-    target_include_directories(ps4d3d11_tess_tri_lowering_test PRIVATE "${gcn_dir}"
-        "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
-    target_compile_features(ps4d3d11_tess_tri_lowering_test PRIVATE c_std_99)
-    add_test(NAME ps4d3d11.tess_tri_lowering
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tess-tri-lowering-test.py
-            --compiler-test $<TARGET_FILE:ps4d3d11_tess_tri_lowering_test>
-            --llvm-mc ${PS4D3D11_LLVM_MC} --llvm-objcopy ${PS4D3D11_LLVM_OBJCOPY})
-endif()
-
 # The legacy ISA round-trip harness checks exercised encodings with llvm-mc.
 # Semantic execution is covered by ps4d3d11.gcn2_semantics without llvm-mc.
 if(EXISTS "/usr/bin/llvm-mc")

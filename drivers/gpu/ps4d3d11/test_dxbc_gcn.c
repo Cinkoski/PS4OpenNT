@@ -4654,11 +4654,6 @@ static int
 run_advanced_stage_metadata(void)
 {
 #define DECL(op, value) (0x01000000u | ((value) << 11) | (op))
-    uint32_t identity_vs[] = {
-        0x00010050u, 8u,
-        0x05000036u, 0x001020f2u, 0u, 0x00101e46u, 0u,
-        0x0100003eu
-    };
     uint32_t gs[] = {0x00020050u, 0u, DECL(0x5du, 7u), DECL(0x5cu, 5u),
         0x0200005eu, 256u, 0x020000ceu, 2u, 0x0300008fu, 0x00110000u, 0u, DECL(0x3eu, 0u)};
     uint32_t hs[] = {0x00030050u, 0u, DECL(0x71u, 0u), DECL(0x93u, 3u), DECL(0x94u, 4u),
@@ -4668,10 +4663,6 @@ run_advanced_stage_metadata(void)
     const uint32_t gs_len = sizeof(gs) / sizeof(gs[0]);
     const uint32_t hs_len = sizeof(hs) / sizeof(hs[0]);
     const uint32_t ds_len = sizeof(ds) / sizeof(ds[0]);
-
-    if (!Ps4GcnIsIdentityFloat4Vs(identity_vs, sizeof(identity_vs) / sizeof(identity_vs[0])) ||
-        Ps4GcnIsIdentityFloat4Vs(identity_vs, 7u))
-        return 1;
 
     gs[1] = gs_len;
     hs[1] = hs_len;
@@ -4776,10 +4767,7 @@ fail:
 static int
 run_tessellation_metadata(void)
 {
-    const PS4_GCN_ADVANCED_STAGE_INFO *unused = NULL;
     PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
-    uint32_t domain, partition, topology;
-    (void)unused;
 
     if (Ps4GcnReadAdvancedStageInfo(isoline_hs_shex,
             sizeof(isoline_hs_shex) / sizeof(isoline_hs_shex[0]), &hs) ||
@@ -4787,9 +4775,7 @@ run_tessellation_metadata(void)
             sizeof(isoline_ds_shex) / sizeof(isoline_ds_shex[0]), &ds) ||
         hs.InputControlPoints != 2u || hs.OutputControlPoints != 2u ||
         !Ps4GcnTessStagesMatch(&hs, &ds) ||
-        Ps4GcnTessMapCik(hs.TessDomain, hs.TessPartitioning,
-                         hs.TessOutputPrimitive, &domain, &partition, &topology) ||
-        domain != 0u || partition != 0u || topology != 1u)
+        hs.TessDomain != 1u || hs.TessPartitioning != 1u || hs.TessOutputPrimitive != 2u)
         return -1;
     if (Ps4GcnReadAdvancedStageInfo(quad_hs_shex,
             sizeof(quad_hs_shex) / sizeof(quad_hs_shex[0]), &hs) ||
@@ -4797,16 +4783,7 @@ run_tessellation_metadata(void)
             sizeof(quad_ds_shex) / sizeof(quad_ds_shex[0]), &ds) ||
         hs.InputControlPoints != 4u || hs.OutputControlPoints != 4u ||
         !Ps4GcnTessStagesMatch(&hs, &ds) ||
-        Ps4GcnTessMapCik(hs.TessDomain, hs.TessPartitioning,
-                         hs.TessOutputPrimitive, &domain, &partition, &topology) ||
-        domain != 2u || partition != 0u || topology != 2u)
-        return -1;
-    if (Ps4GcnTessMapCik(3u, 4u, 4u, &domain, &partition, &topology) != 0 ||
-        domain != 2u || partition != 3u || topology != 3u ||
-        Ps4GcnTessMapCik(2u, 3u, 1u, &domain, &partition, &topology) != 0 ||
-        domain != 1u || partition != 2u || topology != 0u ||
-        Ps4GcnTessMapCik(1u, 1u, 3u, &domain, &partition, &topology) == 0 ||
-        Ps4GcnTessMapCik(2u, 1u, 2u, &domain, &partition, &topology) == 0)
+        hs.TessDomain != 3u || hs.TessPartitioning != 1u || hs.TessOutputPrimitive != 3u)
         return -1;
     return 0;
 }

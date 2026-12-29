@@ -6,7 +6,6 @@
 
 #include "dxbc_gcn.h"
 #include "gcn2-semantic-vm.h"
-#include "test_tessellation_shex.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -1563,114 +1562,6 @@ set_buffer_descriptor(uint32_t descriptor[4], uint64_t base,
     descriptor[1] = (uint32_t)(base >> 32);
     descriptor[2] = bytes;
     descriptor[3] = 0u;
-}
-
-static int
-test_triangle_tessellation_pipeline(void)
-{
-    const char *name = "DXBC canonical triangle tessellation LS/HS/DS";
-    const uint64_t input_base = UINT64_C(0x5000000);
-    const uint64_t factors_base = UINT64_C(0x6000000);
-    const uint64_t offchip_base = UINT64_C(0x7000000);
-    float input[3][4] = {
-        {1.0f, 2.0f, 3.0f, 4.0f},
-        {5.0f, 6.0f, 7.0f, 8.0f},
-        {9.0f, 10.0f, 11.0f, 12.0f}
-    };
-    uint32_t factors[8] = {0};
-    uint32_t offchip[16] = {0};
-    uint32_t input_desc[4], factors_desc[4], offchip_desc[4];
-    PS4_GCN_TESS_TRI_PROGRAM program = {0};
-    GCN2_SEM_VM ls_vm, hs_vm, ds_vm;
-    uint32_t lane, component;
-    int result = -1;
-
-    CHECK(name, !Ps4GcnCompileTessTri(
-        tri_hs_shex, (uint32_t)ARRAY_SIZE(tri_hs_shex),
-        tri_ds_shex, (uint32_t)ARRAY_SIZE(tri_ds_shex), &program));
-    set_buffer_descriptor(input_desc, input_base, sizeof(input));
-    set_buffer_descriptor(factors_desc, factors_base, sizeof(factors));
-    set_buffer_descriptor(offchip_desc, offchip_base, sizeof(offchip));
-
-    Gcn2SemInit(&ls_vm, program.Ls.Code, program.Ls.Dwords, 7u);
-    Gcn2SemSetSgprs(&ls_vm, 0u, input_desc, 4u);
-    for (lane = 0; lane < 3u; ++lane)
-    {
-        Gcn2SemSetLaneVgpr(&ls_vm, 0u, lane, lane);
-        Gcn2SemSetLaneVgpr(&ls_vm, 1u, lane, lane);
-    }
-    CHECK(name, !Gcn2SemMapMemory(&ls_vm, input_base, input,
-                                  sizeof(input), 0));
-    CHECK(name, !Gcn2SemRun(&ls_vm));
-
-    Gcn2SemInit(&hs_vm, program.Hs.Code, program.Hs.Dwords, 7u);
-    Gcn2SemSetSgprs(&hs_vm, 0u, factors_desc, 4u);
-    Gcn2SemSetSgprs(&hs_vm, 4u, offchip_desc, 4u);
-    hs_vm.Sgprs[8] = 0u;
-    hs_vm.Sgprs[9] = 0u;
-    memcpy(hs_vm.Lds, ls_vm.Lds, sizeof(hs_vm.Lds));
-    for (lane = 0; lane < 3u; ++lane)
-        Gcn2SemSetLaneVgpr(&hs_vm, 1u, lane, lane << 8);
-    CHECK(name, !Gcn2SemMapMemory(&hs_vm, factors_base, factors,
-                                  sizeof(factors), 1));
-    CHECK(name, !Gcn2SemMapMemory(&hs_vm, offchip_base, offchip,
-                                  sizeof(offchip), 1));
-    if (Gcn2SemRun(&hs_vm))
-    {
-        fprintf(stderr, "FAIL [%s]: HS %s\n", name, Gcn2SemError(&hs_vm));
-        goto done;
-    }
-    for (lane = 0; lane < 3u; ++lane)
-        for (component = 0; component < 4u; ++component)
-            CHECK(name, offchip[lane * 4u + component] ==
-                        f32_bits(input[lane][component]));
-    CHECK(name, offchip[12] == f32_bits(input[0][3]));
-    CHECK(name, factors[0] == 0x80000000u);
-    if (factors[1] != 0x40000000u || factors[2] != 0x40400000u ||
-        factors[3] != 0x40800000u || factors[4] != 0x40400000u)
-    {
-        fprintf(stderr,
-                "FAIL [%s]: factors = 0x%08x 0x%08x 0x%08x 0x%08x\n",
-                name, factors[1], factors[2], factors[3], factors[4]);
-        goto done;
-    }
-
-    Gcn2SemInit(&ds_vm, program.Ds.Code, program.Ds.Dwords, 7u);
-    Gcn2SemSetSgprs(&ds_vm, 0u, offchip_desc, 4u);
-    ds_vm.Sgprs[4] = 0u;
-    for (lane = 0; lane < 3u; ++lane)
-    {
-        uint32_t u = f32_bits(lane == 0u ? 0.0f :
-                              lane == 1u ? 0.5f : 1.0f);
-        uint32_t v = f32_bits(lane == 2u ? 0.25f : 0.0f);
-        Gcn2SemSetLaneVgpr(&ds_vm, 0u, lane, u);
-        Gcn2SemSetLaneVgpr(&ds_vm, 1u, lane, v);
-    }
-    CHECK(name, !Gcn2SemMapMemory(&ds_vm, offchip_base, offchip,
-                                  sizeof(offchip), 0));
-    if (Gcn2SemRun(&ds_vm))
-    {
-        fprintf(stderr, "FAIL [%s]: DS %s\n", name, Gcn2SemError(&ds_vm));
-        goto done;
-    }
-    for (lane = 0; lane < 3u; ++lane)
-    {
-        CHECK(name, bits_f32(ds_vm.Exports[12][lane][0]) ==
-                    input[0][0] +
-                    bits_f32(ds_vm.Vgprs[0][lane]));
-        CHECK(name, bits_f32(ds_vm.Exports[12][lane][1]) ==
-                    input[0][1] +
-                    bits_f32(ds_vm.Vgprs[1][lane]));
-        if (check_float_bits(name, ds_vm.Exports[12][lane][2], 7.0f,
-                             0.0f, lane, 0u, 2u) ||
-            check_float_bits(name, ds_vm.Exports[12][lane][3], 4.0f,
-                             0.0f, lane, 0u, 3u))
-            goto done;
-    }
-    result = 0;
-done:
-    Ps4GcnFreeTessTri(&program);
-    return result;
 }
 
 /* Two patches of three control points: indexed vertices, a per-instance element,
@@ -3732,7 +3623,6 @@ main(int argc, char **argv)
     failures += test_pixel_discard_mask() != 0;
     failures += test_texture_sampling() != 0;
     failures += test_image_store_and_atomic() != 0;
-    failures += test_triangle_tessellation_pipeline() != 0;
     failures += test_vertex_shader_as_ls() != 0;
     failures += test_vertex_id_as_ls() != 0;
     failures += test_point_geometry_shader() != 0;
