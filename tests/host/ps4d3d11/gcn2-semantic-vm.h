@@ -20,6 +20,7 @@
 #define GCN2_SEM_MAX_MESSAGES 64u
 /* Where the PC sees Code[0]. The low half wraps inside a large shader. */
 #define GCN2_SEM_CODE_BASE    UINT64_C(0x12fffff800)
+#define GCN2_SEM_SCRATCH_BASE UINT64_C(0x7612340000)
 
 typedef struct _GCN2_SEM_REGION
 {
@@ -57,6 +58,10 @@ typedef struct _GCN2_SEM_VM
     /* Gcn2SemRun returns after an S_BARRIER with AtBarrier set, so that a test can
      * run the other waves of the thread group and then call it again. */
     int StopAtBarrier, AtBarrier;
+    /* Scratch memory of the wave: see Gcn2SemSetScratch. */
+    uint8_t *Scratch;
+    uint32_t ScratchBytes, ScratchWaveOffset, ScratchWaveSgpr, ScratchTableSgpr, ScratchTableOffset;
+    uint32_t ScratchDesc[4], ScratchTable[2];
 } GCN2_SEM_VM;
 
 void Gcn2SemInit(GCN2_SEM_VM *Vm, const uint32_t *Code, uint32_t CodeDwords,
@@ -70,6 +75,14 @@ void Gcn2SemSetInterpPlane(GCN2_SEM_VM *Vm, uint32_t Attribute,
                            uint32_t Lane, uint32_t Value);
 void Gcn2SemSetSgprs(GCN2_SEM_VM *Vm, uint32_t Base,
                      const uint32_t *Values, uint32_t Count);
+/*
+ * Gives the wave Bytes of scratch memory at WaveOffset in the scratch ring. At
+ * the start of the program SGPR WaveSgpr receives the offset, and the 16 bytes
+ * at TableOffset from the pointer in s[TableSgpr:TableSgpr+1] read as the V#.
+ * Every access to the ring outside the part of the wave fails.
+ */
+void Gcn2SemSetScratch(GCN2_SEM_VM *Vm, uint8_t *Data, uint32_t Bytes, uint32_t WaveOffset,
+                       uint32_t WaveSgpr, uint32_t TableSgpr, uint32_t TableOffset);
 int Gcn2SemRun(GCN2_SEM_VM *Vm);
 const char *Gcn2SemError(const GCN2_SEM_VM *Vm);
 

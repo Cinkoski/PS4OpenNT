@@ -133,14 +133,18 @@ target_link_libraries(ps4d3d11_tessellation_test PRIVATE m)
 add_test(NAME ps4d3d11.tessellation COMMAND ps4d3d11_tessellation_test)
 
 # The later register layouts only serve shaders that do not fit, so force them on the others too.
-foreach(test register_limits:FIXED register_limits:COMPACT gcn2_semantics:COMPACT tessellation:COMPACT)
+# In the scratch layout, at most the given number of VGPRs then holds the registers of the shader.
+foreach(test register_limits:FIXED:256 register_limits:COMPACT:256 register_limits:SCRATCH:4
+        gcn2_semantics:COMPACT:256 gcn2_semantics:SCRATCH:0 tessellation:COMPACT:256 tessellation:SCRATCH:0)
     string(REPLACE ":" ";" test "${test}")
     list(GET test 0 name)
     list(GET test 1 layout)
+    list(GET test 2 vgprs)
     string(REPLACE "_" "-" source "${name}-test.c")
     string(TOLOWER "${name}_${layout}" name)
     add_executable(ps4d3d11_${name}_test ${source} gcn2-semantic-vm.c "${gcn_dir}/dxbc_gcn.c")
-    target_compile_definitions(ps4d3d11_${name}_test PRIVATE GCN_FIRST_LAYOUT=GCN_LAYOUT_${layout})
+    target_compile_definitions(ps4d3d11_${name}_test PRIVATE
+        GCN_FIRST_LAYOUT=GCN_LAYOUT_${layout} GCN_SCRATCH_LAYOUT_VGPRS=${vgprs}u)
     target_include_directories(ps4d3d11_${name}_test PRIVATE
         "${gcn_dir}" "${CMAKE_CURRENT_SOURCE_DIR}"
         "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu" "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")

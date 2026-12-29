@@ -277,6 +277,14 @@ typedef struct _PS4_GCN_INPUT_ELEMENT
     uint32_t InstanceStepRate;  /* Instance step rate when per-instance */
 } PS4_GCN_INPUT_ELEMENT;
 
+/*
+ * A shader with more registers than VGPRs keeps some in scratch memory. It then
+ * has this bit in PgmRsrc2 and reads the swizzled V# of the scratch ring from
+ * PS4_3D_*_TBL_SCRATCH of ps4_3d_srv_table.h in the table of its stage. The
+ * hardware adds the byte offset of the wave behind the other system SGPRs.
+ */
+#define PS4_GCN_RSRC2_SCRATCH_EN    1u
+
 typedef struct _PS4_GCN_PROGRAM
 {
     PS4_GCN_STAGE Stage;
@@ -310,6 +318,7 @@ typedef struct _PS4_GCN_PROGRAM
     uint32_t UsedUavCounterMask; /* Bitmask of CS slots using hidden counters */
     uint32_t ThreadGroupSize[3];/* CS dcl_thread_group X, Y, Z */
     uint32_t LdsBytes;          /* Total TGSM / LDS bytes allocated (CS) */
+    uint32_t ScratchBytesPerWave; /* Whole KiB; zero without PS4_GCN_RSRC2_SCRATCH_EN */
     char     ErrorMsg[256];
 } PS4_GCN_PROGRAM;
 

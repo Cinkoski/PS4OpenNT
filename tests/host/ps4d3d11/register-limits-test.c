@@ -5,8 +5,7 @@
  * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
  */
 
-#include "dxbc_gcn.h"
-#include "gcn2-semantic-vm.h"
+#include "gcn2-program-vm.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -794,7 +793,7 @@ index_program(PROGRAM *program, uint32_t constants)
 }
 
 static int
-run_program(const PROGRAM *program, const char *name, uint32_t seed)
+run_program(const PROGRAM *program, const char *name, uint32_t seed, int expect_scratch)
 {
     static GCN2_SEM_VM vm;
     PS4_GCN_PROGRAM shader = {0};
@@ -807,7 +806,14 @@ run_program(const PROGRAM *program, const char *name, uint32_t seed)
         fprintf(stderr, "FAIL [%s, seed %u]: %s\n", name, seed, shader.ErrorMsg);
         return -1;
     }
-    Gcn2SemInit(&vm, shader.Code, shader.CodeDwords, UINT64_MAX);
+    if ((shader.ScratchBytesPerWave != 0u) != ((shader.PgmRsrc2 & 1u) != 0u) ||
+        (shader.ScratchBytesPerWave & 1023u) || (expect_scratch && !shader.ScratchBytesPerWave))
+    {
+        fprintf(stderr, "FAIL [%s, seed %u]: %u scratch bytes, PGM_RSRC2 0x%" PRIx32 "\n",
+                name, seed, shader.ScratchBytesPerWave, shader.PgmRsrc2);
+        goto done;
+    }
+    init_program_vm(&vm, &shader, UINT64_MAX);
     if (Gcn2SemMapMemory(&vm, GCN2_SEM_CODE_BASE, shader.Code, shader.CodeDwords * sizeof(uint32_t), 0))
         fatal("cannot map the code");
     for (lane = 0u; lane < LANES; ++lane)
@@ -859,6 +865,15 @@ main(void)
         {"15 nested blocks",     12u, 0u,   0u,  0u, 15u, 1, 1u, 0},
         {"64 nested blocks",     12u, 1u,  12u,  0u, 64u, 1, 1u, 0},
     };
+    /* Beyond all VGPRs, up to the D3D limit of 4096 registers. */
+    static const SHAPE scratch_shapes[] = {
+        {"70 temps",             70u, 0u,   0u, 40u,  3u, 0, 1u, 0},
+        {"200 temps and arrays", 200u, 3u, 90u, 40u,  3u, 0, 1u, 0},
+        {"large array",          12u, 1u, 700u, 40u,  3u, 0, 1u, 0},
+        {"64 blocks, 80 temps",  80u, 2u, 200u,  0u, 64u, 1, 1u, 0},
+        {"1500 temps",          1500u, 0u,  0u, 40u,  2u, 0, 1u, 0},
+        {"4096 registers",      2000u, 4u, 2096u, 60u, 2u, 0, 1u, 0},
+    };
     /* Loops around more code than a branch instruction can cross. */
     static const SHAPE long_shape = {"long loops", 12u, 1u, 32u, 1400u, 0u, 0, 1u, 1};
     PROGRAM program = {0};
@@ -870,25 +885,32 @@ main(void)
         {
             g_Random = seed * 0x9e3779b9u;
             random_program(&program, &shapes[i]);
-            failures += run_program(&program, shapes[i].Name, seed) != 0;
+            failures += run_program(&program, shapes[i].Name, seed, 0) != 0;
         }
     for (i = 0u; i < sizeof(deep_shapes) / sizeof(deep_shapes[0]); ++i)
         for (seed = 1u; seed <= 60u; ++seed)
         {
             g_Random = seed * 0x9e3779b9u;
             random_program(&program, &deep_shapes[i]);
-            failures += run_program(&program, deep_shapes[i].Name, seed) != 0;
+            failures += run_program(&program, deep_shapes[i].Name, seed, 0) != 0;
         }
     for (seed = 1u; seed <= 6u; ++seed)
     {
         g_Random = seed * 0x9e3779b9u;
         random_program(&program, &long_shape);
-        failures += run_program(&program, long_shape.Name, seed) != 0;
+        failures += run_program(&program, long_shape.Name, seed, 0) != 0;
     }
+    for (i = 0u; i < sizeof(scratch_shapes) / sizeof(scratch_shapes[0]); ++i)
+        for (seed = 1u; seed <= (i < 4u ? 12u : 2u); ++seed)
+        {
+            g_Random = seed * 0x9e3779b9u;
+            random_program(&program, &scratch_shapes[i]);
+            failures += run_program(&program, scratch_shapes[i].Name, seed, 1) != 0;
+        }
     for (i = 257u; i <= 4096u; i += 3839u)
     {
         index_program(&program, i);
-        failures += run_program(&program, "nested indices", i) != 0;
+        failures += run_program(&program, "nested indices", i, 0) != 0;
     }
     if (!g_LongBranches)
         fatal("no loop needed a long branch");
