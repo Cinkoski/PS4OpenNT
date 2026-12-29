@@ -12,6 +12,7 @@ ps4_add_console(ps4d3d11test
         geometry.cpp
         streamout.cpp
         srv.cpp
+        tess.cpp
     IMPORTS advapi32 msvcrt kernel32
     STATIC uuid)
 # The SDK's stdio.h redeclares two imported functions as inline in C++.
