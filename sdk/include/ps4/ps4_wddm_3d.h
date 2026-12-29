@@ -1024,7 +1024,22 @@ typedef struct _PS4_3D_POINT_GS_DRAW
     ULONG Layers : 16;      /* Slices of every bound target from its address; 0 means one. */
 } PS4_3D_POINT_GS_DRAW;
 
+#define PS4_3D_GS_BINDING_UNUSED    0xFFU
+
+/* Fills the table slots of a GS, HS or DS from the VS and PS bindings of the same
+ * draw. CBs count VsCbs then PsCbs, samplers VsSamplers then PsSamplers, SRVs PsSrvs. */
+typedef struct _PS4_3D_GS_BINDING_MAP
+{
+    unsigned char Cbs[PS4_3D_MAX_PS_CBS];
+    unsigned char Samplers[PS4_3D_MAX_PS_SAMPLERS];
+    unsigned char Srvs[PS4_3D_MAX_PS_SRVS];
+    unsigned char Reserved[2];
+} PS4_3D_GS_BINDING_MAP;
+
 #define PS4_3D_TESS_USES_PRIMITIVE_ID 1UL /* The HS or the DS reads SV_PrimitiveID. */
+#define PS4_3D_TESS_HS_TABLE          2UL /* The HS reads the table of HsBindings. */
+#define PS4_3D_TESS_DS_TABLE          4UL /* The DS reads the table of DsBindings. */
+#define PS4_3D_TESS_TABLES            (PS4_3D_TESS_HS_TABLE | PS4_3D_TESS_DS_TABLE)
 
 /* A tessellation draw. Vs of the record is the application's vertex shader compiled as
  * LS, with RSRC2 without LDS_SIZE; its ParamCount and VsDistanceMasks describe the DS.
@@ -1040,6 +1055,8 @@ typedef struct _PS4_3D_TESS_DRAW
     ULONG OffchipBytesPerPatch;
     ULONG Flags;                 /* PS4_3D_TESS_* */
     ULONG Reserved;
+    PS4_3D_GS_BINDING_MAP HsBindings; /* With PS4_3D_TESS_HS_TABLE, otherwise zero. */
+    PS4_3D_GS_BINDING_MAP DsBindings; /* With PS4_3D_TESS_DS_TABLE, otherwise zero. */
 } PS4_3D_TESS_DRAW;
 
 #define PS4_3D_TESS_CONFIG_DOMAIN_SHIFT       0UL
@@ -1144,22 +1161,11 @@ typedef struct _PS4_3D_RTV_BINDING
 
 /* A GS with this many user SGPRs reads a descriptor table through s[8:9]. */
 #define PS4_3D_GS_TABLE_USER_SGPRS  10U
-#define PS4_3D_GS_BINDING_UNUSED    0xFFU
 /* A copy VS with stream output reads the VS table through s[4:5]. */
 #define PS4_3D_GS_COPY_VS_USER_SGPRS    4U
 #define PS4_3D_GS_COPY_VS_SO_USER_SGPRS 6U
 #define PS4_3D_VS_RSRC2_SO_BITS         0x1F00UL /* SO_BASE0..3_EN | SO_EN */
 #define PS4_3D_GS_TBL_OFFSET        0xB00UL /* PS table layout; from the draw slot base. */
-
-/* Fills GS table slots from the VS and PS bindings of the same draw. CBs count
- * VsCbs then PsCbs, samplers VsSamplers then PsSamplers, SRVs PsSrvs. */
-typedef struct _PS4_3D_GS_BINDING_MAP
-{
-    unsigned char Cbs[PS4_3D_MAX_PS_CBS];
-    unsigned char Samplers[PS4_3D_MAX_PS_SAMPLERS];
-    unsigned char Srvs[PS4_3D_MAX_PS_SRVS];
-    unsigned char Reserved[2];
-} PS4_3D_GS_BINDING_MAP;
 
 typedef struct _PS4_3D_MRT_DRAW
 {
@@ -1582,9 +1588,8 @@ Ps4WddmDrawUsesGsTable(const PS4_WDDM_3D_CMD *Cmd)
 }
 
 static __inline int
-Ps4WddmValidGsBindings(const PS4_WDDM_3D_CMD *Cmd)
+Ps4WddmValidBindingMap(const PS4_3D_GS_BINDING_MAP *Map)
 {
-    const PS4_3D_GS_BINDING_MAP *Map = &Cmd->GsBindings;
     ULONG i;
 
     if (Map->Reserved[0] != 0U || Map->Reserved[1] != 0U)
@@ -1600,6 +1605,21 @@ Ps4WddmValidGsBindings(const PS4_WDDM_3D_CMD *Cmd)
     for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
         if (Map->Srvs[i] >= PS4_3D_MAX_PS_SRVS &&
             Map->Srvs[i] != PS4_3D_GS_BINDING_UNUSED)
+            return 0;
+    return 1;
+}
+
+/* An HS or DS without a table leaves its map zero. */
+static __inline int
+Ps4WddmValidTessBindings(const PS4_3D_GS_BINDING_MAP *Map, int UsesTable)
+{
+    const unsigned char *Bytes = (const unsigned char *)Map;
+    ULONG i;
+
+    if (UsesTable)
+        return Ps4WddmValidBindingMap(Map);
+    for (i = 0; i < sizeof(*Map); ++i)
+        if (Bytes[i] != 0U)
             return 0;
     return 1;
 }
@@ -1653,7 +1673,7 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
          Cmd->PointGs.InputVertices > 1UL) ||
         (Ps4WddmGsUsesTable(&Cmd->PointGs) &&
          (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
-          !Ps4WddmValidGsBindings(Cmd))) ||
+          !Ps4WddmValidBindingMap(&Cmd->GsBindings))) ||
         !Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) ||
         !Ps4WddmGeometryGsRingSizes(InputVertices, Cmd->PointGs.EsItemDwords,
                                     Cmd->PointGs.GsVertexDwords,
@@ -1662,6 +1682,12 @@ Ps4WddmValidPointGsDraw(const PS4_WDDM_3D_CMD *Cmd)
         Cmd->PointGs.RingBytes != RingBytes)
         return 0;
     return 1;
+}
+
+static __inline int
+Ps4WddmDrawUsesTessTables(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && (Cmd->Tess.Flags & PS4_3D_TESS_TABLES) != 0UL;
 }
 
 static __inline ULONG
@@ -1700,7 +1726,9 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         OutputPoints == 0UL || OutputPoints > PS4_GFX7_TESS_MAX_POINTS ||
         !Ps4Gfx7TessConfigValid(Domain, Partition, Topology) ||
         Tess->Config != Ps4WddmTessConfig(Domain, Partition, Topology, InputPoints, OutputPoints) ||
-        (Tess->Flags & ~PS4_3D_TESS_USES_PRIMITIVE_ID) != 0UL || Tess->Reserved != 0UL ||
+        (Tess->Flags & ~(PS4_3D_TESS_USES_PRIMITIVE_ID | PS4_3D_TESS_TABLES)) != 0UL || Tess->Reserved != 0UL ||
+        !Ps4WddmValidTessBindings(&Tess->HsBindings, (Tess->Flags & PS4_3D_TESS_HS_TABLE) != 0UL) ||
+        !Ps4WddmValidTessBindings(&Tess->DsBindings, (Tess->Flags & PS4_3D_TESS_DS_TABLE) != 0UL) ||
         Tess->LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||
         Tess->OffchipBytesPerPatch > PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES ||
         Tess->RingBytes != PS4_GFX7_TESS_RING_BYTES ||
@@ -1887,7 +1915,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
                Cmd->GsSo.Geometry.GsCopyVs.CodeSizeBytes != 0UL &&
                Ps4WddmGsCopyVsStreamOutput(Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc2) == 1 &&
                InputVertices != 0UL &&
-               (!Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry) || Ps4WddmValidGsBindings(Cmd)) &&
+               (!Ps4WddmGsUsesTable(&Cmd->GsSo.Geometry) || Ps4WddmValidBindingMap(&Cmd->GsBindings)) &&
                Ps4WddmGeometryGsTopologyValid(InputVertices, Cmd->Topology) &&
                Ps4WddmGeometryGsRingSizes(InputVertices,
                    Cmd->GsSo.Geometry.EsItemDwords,

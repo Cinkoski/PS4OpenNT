@@ -26,8 +26,8 @@
  *
  * PS and CS sections carry slots 16..127; PsSrvs still holds slots 0..15. A VS
  * section gives the vertex shader a private table: VS sections then carry all
- * its SRVs, and PsSrvs belongs to the PS alone. GS sections carry slots that
- * the GS binding map does not fill.
+ * its SRVs, and PsSrvs belongs to the PS alone. GS, HS and DS sections carry
+ * slots that the binding map of the stage does not fill.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
@@ -35,13 +35,14 @@
 #define PS4_3D_EXT_STAGE_PS         1UL
 #define PS4_3D_EXT_STAGE_CS         2UL
 #define PS4_3D_EXT_STAGE_GS         3UL
-#define PS4_3D_EXT_STAGES           4UL
+#define PS4_3D_EXT_STAGE_HS         4UL
+#define PS4_3D_EXT_STAGE_DS         5UL
+#define PS4_3D_EXT_STAGES           6UL
 #define PS4_3D_EXT_SRV_SLOTS        PS4_3D_SRV_SLOTS
 #define PS4_3D_EXT_FIRST_SRV(Stage) \
-    ((Stage) == PS4_3D_EXT_STAGE_VS || (Stage) == PS4_3D_EXT_STAGE_GS ? 0UL : \
-                                                                        PS4_3D_SRV_BASE_SLOTS)
-/* One section per slot of the three draw stages is the most a list can hold. */
-#define PS4_3D_EXT_MAX_SECTIONS     (2UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS)
+    ((Stage) == PS4_3D_EXT_STAGE_PS || (Stage) == PS4_3D_EXT_STAGE_CS ? PS4_3D_SRV_BASE_SLOTS : 0UL)
+/* One section per slot of the five draw stages is the most a list can hold. */
+#define PS4_3D_EXT_MAX_SECTIONS     (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS)
 
 typedef struct _PS4_3D_EXT_HEADER
 {
@@ -95,7 +96,7 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
         Section = (const PS4_3D_EXT_SECTION *)(Base + Offset);
         Offset += (ULONG)sizeof(*Section);
 
-        /* A draw has VS, PS and GS bindings, a dispatch only CS bindings. */
+        /* A dispatch has only CS bindings, a draw those of every other stage. */
         if (Section->Reserved != 0UL || Section->Stage >= PS4_3D_EXT_STAGES ||
             (Cmd->Op == PS4_3D_OP_DISPATCH) != (Section->Stage == PS4_3D_EXT_STAGE_CS))
             return 0UL;
@@ -180,9 +181,9 @@ Ps4WddmExtSrvPatchTarget(const PS4_WDDM_3D_CMD *Cmd, ULONG RecordOffset)
 
 /*
  * Extended draws keep to the record layouts whose tables lie below
- * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers. The
- * stream output, tessellation, draw auto, private VS SRV and pixel UAV layouts
- * stay fixed-size.
+ * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers, and
+ * to tessellation draws. The stream output, draw auto, private VS SRV and
+ * pixel UAV layouts stay fixed-size.
  */
 static __inline BOOLEAN
 Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
@@ -193,7 +194,12 @@ Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
         return TRUE;
     if (Layout != PS4_WDDM_3D_CMD_VERSION && !PS4_WDDM_3D_CMD_HAS_MRT(Cmd) &&
         !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
-        !PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd))
+        !PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && !PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+        return FALSE;
+    if ((Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_HS) &&
+         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Cmd->Tess.Flags & PS4_3D_TESS_HS_TABLE) == 0UL)) ||
+        (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_DS) &&
+         (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Cmd->Tess.Flags & PS4_3D_TESS_DS_TABLE) == 0UL)))
         return FALSE;
     return !Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_GS) || Ps4WddmDrawUsesGsTable(Cmd);
 }

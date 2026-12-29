@@ -26,9 +26,18 @@ with tempfile.TemporaryDirectory() as temp:
         (Path(temp) / name).write_text("")
     (Path(temp) / "wddm-slot-size.h").write_text(slot_size.group() + "\n")
     executable = Path(temp) / "gfx3d-probe"
+    host = args.root / "submodules/host-tests/ps4d3d11"
+    compiler = args.root / "dll/directx/ps4d3d11"
+    objects = []
+    for source in (Path(__file__).with_name("tess-resources-vm.c"), host / "gcn2-semantic-vm.c", compiler / "dxbc_gcn.c"):
+        objects.append(str(Path(temp) / source.with_suffix(".o").name))
+        subprocess.run([args.cc, "-std=c99", "-O1", "-c", "-I", str(host), "-I", str(compiler),
+                        "-I", str(args.root / "sdk/include"), "-I", str(driver), str(source), "-o", objects[-1]],
+                       check=True)
     # Most of the driver file is unreachable here; the linker drops it together
     # with its references to the rest of the driver.
     subprocess.run([args.cc, "-std=gnu11", "-w", "-O1", "-ffunction-sections", "-Wl,--gc-sections",
                     "-I", temp, "-I", str(args.root / "sdk/include"), "-I", str(driver),
-                    str(Path(__file__).with_name("gfx3d-probe-test.c")), "-o", str(executable)], check=True)
+                    str(Path(__file__).with_name("gfx3d-probe-test.c")), *objects, "-lm",
+                    "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

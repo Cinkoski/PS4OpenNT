@@ -118,6 +118,7 @@ static SIZE_T RtlCompareMemory(const void *A, const void *B, SIZE_T Bytes)
 #include "ps4_gfx3d.c"
 /* PS4_WDDM_GFX_IB_SLOT_SIZE, extracted from ps4_wddm_dma.h. */
 #include "wddm-slot-size.h"
+#include "tess-resources-vm.h"
 
 /* ------------------------------------------------------------ hardware -- */
 
@@ -661,6 +662,245 @@ static VOID TestTessellationDraws(VOID)
     Submits = MaxDwords = 0;
 }
 
+/* The content of a resource: every DWORD differs from those of the others. */
+enum { TESS_NEAR = 18, TESS_FAR, TESS_CB, TESS_RESOURCES = TESS_CB + 5, TESS_RESOURCE_DWORDS = 256 };
+static const UCHAR TessCbRegisters[] = {0, 1, 4, 5, 13}, TessSamplerRegisters[] = {0, 4, 15};
+
+static float TessResourceValue(ULONG Stage, ULONG Resource, ULONG Dword)
+{
+    return (float)((Stage * TESS_RESOURCES + Resource) * TESS_RESOURCE_DWORDS + Dword);
+}
+
+static ULONG TessIndex(ULONG Stage) { return Stage + 1; }
+
+/* Resource, or a register that names none. */
+static ULONG TessSrvResource(ULONG Register)
+{
+    return Register == 127 ? TESS_FAR : Register <= TESS_NEAR ? Register : MAXULONG;
+}
+
+static VOID CheckTessResults(ULONG Stage, const TESS_RESOURCES_OUTPUT *Output)
+{
+    const ULONG Index = TessIndex(Stage);
+    ULONG i, c;
+
+    for (i = 0; i < TESS_RESOURCES_RESULTS; ++i)
+        for (c = 0; c < 4; ++c)
+        {
+            static const ULONG Dimensions[] = {4, 2, 1, 32};
+            const float Expected =
+                i < 16 ? TessResourceValue(Stage, i, Index * 4 + c) :
+                i == 16 ? TessResourceValue(Stage, TESS_CB, c) :
+                i == 17 ? TessResourceValue(Stage, TESS_CB + 1, (Index + 1) * 4 + c) :
+                i == 18 ? TessResourceValue(Stage, TESS_CB + 2, c) :
+                i == 19 ? TessResourceValue(Stage, TESS_CB + 3, 4 + c) :
+                i == 20 ? TessResourceValue(Stage, TESS_CB + 4, c) :
+                i == 21 ? TessResourceValue(Stage, 16, (Index + 1) * 4 + c) :
+                i == 22 ? TessResourceValue(Stage, 17, 4 + c) :
+                i == 23 ? TessResourceValue(Stage, TESS_NEAR, 3 * 4 + c) :
+                i == 24 ? TessResourceValue(Stage, TESS_NEAR, 1 * 4 + c) :
+                i == 25 ? TessResourceValue(Stage, TESS_FAR, 64 + 1 * 4 + c) :
+                i == 26 ? TessResourceValue(Stage, TESS_FAR, 64 + Index * 4 + c) : (float)Dimensions[c];
+
+            if (Output->Data[Stage][i][c] != Expected)
+            {
+                fprintf(stderr, "%s result %u.%u is %g, expected %g\n", Stage ? "DS" : "HS", i, c,
+                        Output->Data[Stage][i][c], Expected);
+                exit(1);
+            }
+        }
+}
+
+/* Compiled shaders, the record of a draw and the memory that the builder leaves behind:
+ * the programs run on the user SGPRs from the command stream. */
+static VOID TestTessellationResources(VOID)
+{
+    enum { DataBytes = 2 * TESS_RESOURCES * TESS_RESOURCE_DWORDS * 4, RingOffset = 0x100000 };
+    static const UCHAR CbPool[2][5] = {{2, 16, 6, 19, 13}, {27, 0, 23, 9, 14}};
+    static const UCHAR SamplerPool[2][3] = {{3, 17, 12}, {31, 0, 20}};
+    static ULONGLONG Record[(sizeof(PS4_WDDM_3D_CMD) + 8192) / 8];
+    static UCHAR Commands[PS4_WDDM_GFX_IB_SLOT_SIZE - PS4_3D_TESS_TBL_END];
+    static PS4_WDDM_3D_ADDRS Addrs;
+    static TESS_RESOURCES_OUTPUT Output;
+    PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Record;
+    PS4_3D_EXT_HEADER *Header = (PS4_3D_EXT_HEADER *)(Cmd + 1);
+    const PS4_3D_EXT_SECTION *Section;
+    TESS_RESOURCES_STAGE Stages[2];
+    TESS_RESOURCES_MEMORY Memory[2];
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG Stage, i, Dword, Pool = 0, Slots[2] = {0};
+    float *Data;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(16UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    Data = Target.CpuVa;
+    for (Stage = 0; Stage < 2; ++Stage)
+        for (i = 0; i < TESS_RESOURCES; ++i)
+            for (Dword = 0; Dword < TESS_RESOURCE_DWORDS; ++Dword)
+                Data[(Stage * TESS_RESOURCES + i) * TESS_RESOURCE_DWORDS + Dword] = TessResourceValue(Stage, i, Dword);
+
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Size = sizeof(*Cmd) + sizeof(*Header);
+    Cmd->Op = PS4_3D_OP_DRAW;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+    Cmd->DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE;
+    Cmd->Topology = PS4_3D_TOPO_PATCHLIST;
+    Cmd->VertexOrIndexCount = 4;
+    Cmd->InstanceCount = 1;
+    Cmd->CullMode = PS4_3D_CULL_NONE;
+    Cmd->ColorWriteMask = 0xF;
+    Cmd->RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    Cmd->RtvWidth = Cmd->RtvHeight = 64;
+    Cmd->RtvPitchBytes = 256;
+    Cmd->ViewportWidth = Cmd->ViewportHeight = 64.0f;
+    Cmd->ViewportMaxDepth = 1.0f;
+    Cmd->ScissorRight = Cmd->ScissorBottom = 64;
+    Cmd->Vs.CodeSizeBytes = Cmd->Ps.CodeSizeBytes = 4;
+    Cmd->Vs.ParamCount = Cmd->Ps.ParamCount = 1;
+    Cmd->Ps.PsInputEna = 2;
+    Cmd->Vs.PgmRsrc2 = 0x20;
+    Cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    Cmd->Tess.Config = Ps4WddmTessConfig(3, 1, 3, 4, 4);
+    Cmd->Tess.Flags = PS4_3D_TESS_TABLES;
+    CHECK(!TessResourcesCompile(Stages, &Cmd->Tess.LdsBytesPerPatch, &Cmd->Tess.OffchipBytesPerPatch));
+    Cmd->Tess.Hs.PgmRsrc1 = Stages[0].Rsrc1;
+    Cmd->Tess.Hs.PgmRsrc2 = Stages[0].Rsrc2;
+    Cmd->Tess.Hs.CodeSizeBytes = Stages[0].Bytes;
+    Cmd->Tess.Ds.PgmRsrc1 = Stages[1].Rsrc1;
+    Cmd->Tess.Ds.PgmRsrc2 = Stages[1].Rsrc2;
+    Cmd->Tess.Ds.CodeSizeBytes = Stages[1].Bytes;
+    Cmd->Vs.CodeAddress = Addrs.VsCode = Target.GpuMcAddr + 0x80000;
+    Cmd->Ps.CodeAddress = Addrs.PsCode = Target.GpuMcAddr + 0x81000;
+    Cmd->Tess.Hs.CodeAddress = Addrs.TessHsCode = Target.GpuMcAddr + 0x90000;
+    Cmd->Tess.Ds.CodeAddress = Addrs.TessDsCode = Target.GpuMcAddr + 0xA0000;
+    Cmd->Tess.RingAddress = Addrs.TessRing = Target.GpuMcAddr + RingOffset;
+    Cmd->RtvAddress = Addrs.Rtv = Target.GpuMcAddr + 0xC0000;
+
+    Header->Magic = PS4_3D_EXT_MAGIC;
+    for (Stage = 0; Stage < 2; ++Stage)
+    {
+        const ULONGLONG Base = Target.GpuMcAddr + Stage * TESS_RESOURCES * TESS_RESOURCE_DWORDS * 4;
+        PS4_3D_GS_BINDING_MAP *Map = Stage ? &Cmd->Tess.DsBindings : &Cmd->Tess.HsBindings;
+        ULONG k;
+
+        RtlFillMemory(Map, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved), PS4_3D_GS_BINDING_UNUSED);
+        ((PULONG)Data)[(Stage * TESS_RESOURCES + TESS_CB) * TESS_RESOURCE_DWORDS + 4] = TessIndex(Stage);
+        for (i = 0; i < TESS_RESOURCES_CBS; ++i)
+            for (k = 0; k < RTL_NUMBER_OF(TessCbRegisters); ++k)
+                if (Stages[Stage].Cbs[i] == TessCbRegisters[k])
+                {
+                    const ULONG Entry = CbPool[Stage][k];
+                    const ULONGLONG Mc = Base + (TESS_CB + k) * TESS_RESOURCE_DWORDS * 4;
+
+                    Map->Cbs[i] = Entry;
+                    if (Entry < PS4_3D_MAX_VS_CBS)
+                    {
+                        Cmd->VsCbs[Entry].Address = Addrs.VsCbs[Entry] = Mc;
+                        Cmd->VsCbs[Entry].ByteSize = 64;
+                    }
+                    else
+                    {
+                        Cmd->PsCbs[Entry - PS4_3D_MAX_VS_CBS].Address = Addrs.PsCbs[Entry - PS4_3D_MAX_VS_CBS] = Mc;
+                        Cmd->PsCbs[Entry - PS4_3D_MAX_VS_CBS].ByteSize = 64;
+                    }
+                    ++Slots[Stage];
+                }
+        for (i = 0; i < TESS_RESOURCES_SAMPLERS; ++i)
+            for (k = 0; k < RTL_NUMBER_OF(TessSamplerRegisters); ++k)
+                if (Stages[Stage].Samplers[i] == TessSamplerRegisters[k])
+                {
+                    const ULONG Entry = SamplerPool[Stage][k];
+                    PS4_3D_SAMPLER_DESC *Sampler = Entry < PS4_3D_MAX_PS_SAMPLERS ?
+                        &Cmd->VsSamplers[Entry] : &Cmd->PsSamplers[Entry - PS4_3D_MAX_PS_SAMPLERS];
+
+                    Map->Samplers[i] = Entry;
+                    Sampler->AddressU = Sampler->AddressV = Sampler->AddressW = k ? PS4_3D_ADDR_WRAP : PS4_3D_ADDR_CLAMP;
+                    ++Slots[Stage];
+                }
+        /* Half of the first 16 slots take an entry of the record, the others a section. */
+        for (i = 0; i < TESS_RESOURCES_SRVS; ++i)
+        {
+            const ULONG Resource = TessSrvResource(Stages[Stage].Srvs[i]);
+            PS4_3D_SRV_BINDING Srv = {0};
+
+            if (Resource == MAXULONG)
+                continue;
+            Srv.Address = Base + Resource * TESS_RESOURCE_DWORDS * 4;
+            Srv.Format = PS4_3D_FMT_R32G32B32A32_FLOAT;
+            Srv.Width = Resource == 17 ? 128 : 32;
+            Srv.Height = Srv.DepthOrArray = Srv.MipLevels = 1;
+            Srv.PitchBytes = Resource == 17 ? 4 : 16;
+            Srv.ByteSize = 512;
+            Srv.Flags = PS4_3D_SRV_FLAG_BUFFER | (Resource < 16 ? PS4_3D_SRV_FLAG_TYPED_BUFFER : 0);
+            if (Resource >= TESS_NEAR)
+            {
+                Srv.Width = 4;
+                Srv.Height = 2;
+                Srv.PitchBytes = 256;
+                Srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D);
+            }
+            ++Slots[Stage];
+            if (i < PS4_3D_MAX_PS_SRVS && (i & 1) == Stage)
+            {
+                Map->Srvs[i] = Pool;
+                Cmd->PsSrvs[Pool] = Srv;
+                Addrs.PsSrvs[Pool++] = Srv.Address;
+            }
+            else
+            {
+                PS4_3D_EXT_SECTION *New = (PS4_3D_EXT_SECTION *)((PUCHAR)Cmd + Cmd->Size);
+
+                New->Stage = Stage ? PS4_3D_EXT_STAGE_DS : PS4_3D_EXT_STAGE_HS;
+                New->FirstSlot = i;
+                New->Count = 1;
+                *(PS4_3D_SRV_BINDING *)(New + 1) = Srv;
+                Cmd->Size += sizeof(*New) + sizeof(Srv);
+                ++Header->SectionCount;
+            }
+        }
+    }
+    CHECK(Slots[0] == 28 && Slots[1] == 28 && Pool == 16);
+    CHECK(Ps4WddmRecordSize(Cmd, sizeof(Record)) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
+    CHECK(Ps4WddmValidTessDraw(Cmd));
+
+    Gfx3d.TessProbePassed = TRUE;
+    memset(Slot.CpuVa, 0xCC, PS4_WDDM_GFX_IB_SLOT_SIZE);
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CheckTessState(Cmd, &Addrs, Registers[0x2D0C + 14]);
+    memcpy(Commands, (PUCHAR)Slot.CpuVa + PS4_3D_TESS_TBL_END, sizeof(Commands));
+    /* What Ps4WddmBuildExtSrvTables does after the builder. */
+    Ps4Gfx3dResetExtSrvTables(Cmd, Slot.CpuVa);
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        CHECK(Ps4Gfx3dWriteExtSrv(&Gfx3d, Cmd, Section->Stage, Section->FirstSlot, Ps4WddmExtSrvs(Section),
+                                  Ps4WddmExtSrvs(Section)->Address, FALSE, Slot.CpuVa));
+    CHECK(!memcmp(Commands, (PUCHAR)Slot.CpuVa + PS4_3D_TESS_TBL_END, sizeof(Commands)));
+
+    Memory[0] = (TESS_RESOURCES_MEMORY){Slot.GpuMcAddr, Slot.CpuVa, PS4_WDDM_GFX_IB_SLOT_SIZE};
+    Memory[1] = (TESS_RESOURCES_MEMORY){Target.GpuMcAddr, Target.CpuVa, 16UL << 20};
+    CHECK(!TessResourcesRun(&Registers[0x2D0C], &Registers[0x2C4C], Memory, 2, 32768, &Output));
+    CheckTessResults(0, &Output);
+    CheckTessResults(1, &Output);
+    CHECK(Output.Edge == TessResourceValue(0, TESS_CB + 3, 0) && Output.Inside == TessResourceValue(0, TESS_CB + 1, 0));
+    for (i = 0; i < 4; ++i)
+    {
+        CHECK(Output.Table[i] == TessResourceValue(0, 15, i) + TessResourceValue(0, TESS_CB + 4, i));
+        CHECK(Output.Position[i] == Output.Data[0][TessIndex(1)][i] + Output.Table[i]);
+    }
+
+    /* A stage without a table keeps zeroes for b0 and a valid table address. */
+    Cmd->Size = sizeof(*Cmd);
+    Cmd->Tess.Flags = PS4_3D_TESS_HS_TABLE;
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER); /* DsBindings has to be zero. */
+    memset(&Cmd->Tess.DsBindings, 0, sizeof(Cmd->Tess.DsBindings));
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+    CHECK(Registers[0x2C4C] == (ULONG)Slot.GpuMcAddr && !Registers[0x2C4E] && !Registers[0x2C50] && Registers[0x2D10]);
+    Cmd->Tess.Flags = 0;
+    memset(&Cmd->Tess.HsBindings, 0, sizeof(Cmd->Tess.HsBindings));
+    CHECK(BuildDraw(Cmd, &Addrs, &Slot) == STATUS_SUCCESS && !Registers[0x2D0E] && !Registers[0x2D10]);
+    Gfx3d.TessProbePassed = FALSE;
+    Report("tessellation resources");
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -675,5 +915,6 @@ int main(void)
     TestTessellation();
     TestLargestGeometryDraw();
     TestTessellationDraws();
+    TestTessellationResources();
     return 0;
 }

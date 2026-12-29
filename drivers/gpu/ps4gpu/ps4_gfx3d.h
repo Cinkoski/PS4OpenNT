@@ -603,11 +603,11 @@ Ps4Gfx3dExtSrvSpan(
     _Out_ PULONGLONG Bytes);
 
 /* Unbinds every slot that the SRV sections of Cmd may fill. The slot must hold
- * PS4_3D_SRV_EXT_END bytes and the tables that Ps4Gfx3dBuildWddmCmdIb wrote. */
+ * PS4_3D_TESS_TBL_END bytes and the tables that Ps4Gfx3dBuildWddmCmdIb wrote. */
 VOID
 Ps4Gfx3dResetExtSrvTables(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
-    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase);
+    _Inout_updates_bytes_(PS4_3D_TESS_TBL_END) PVOID SlotCpuBase);
 
 BOOLEAN
 Ps4Gfx3dWriteExtSrv(
@@ -618,7 +618,7 @@ Ps4Gfx3dWriteExtSrv(
     _In_ const PS4_3D_SRV_BINDING *Srv,
     _In_ ULONGLONG McAddr,
     _In_ BOOLEAN Msaa,
-    _Inout_updates_bytes_(PS4_3D_SRV_EXT_END) PVOID SlotCpuBase);
+    _Inout_updates_bytes_(PS4_3D_TESS_TBL_END) PVOID SlotCpuBase);
 
 BOOLEAN
 Ps4Gfx3dFormatIsBlockCompressed(

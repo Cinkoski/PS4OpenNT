@@ -306,6 +306,36 @@ static void TestTess(void)
     Patches[PatchCount - 1].PatchOffset = PS4_3D_TESS_RING_PATCH_OFFSET + 8;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     PatchCount--;
+    /* HS and DS tables take addresses only from sections of their stage. */
+    cmd->Tess.Flags = PS4_3D_TESS_TABLES << 1;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Tess.Flags = PS4_3D_TESS_TABLES;
+    CHECK(Render() == STATUS_SUCCESS); /* All zero maps name entry 0. */
+    cmd->Tess.DsBindings.Srvs[15] = PS4_3D_MAX_PS_SRVS;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Tess.DsBindings.Srvs[15] = PS4_3D_GS_BINDING_UNUSED;
+    cmd->Tess.HsBindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Tess.HsBindings.Cbs[13] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS - 1;
+    CHECK(Render() == STATUS_SUCCESS);
+    AddSection(cmd, PS4_3D_EXT_STAGE_HS, 5, 1);
+    AddSection(cmd, PS4_3D_EXT_STAGE_DS, 16, 1);
+    CommandBytes = cmd->Size;
+    CHECK(Render() == STATUS_SUCCESS);
+    CHECK(Ps4WddmExtSrvs(Ps4WddmFirstExtSection(copy))->Address == 0x100000);
+    cmd->Tess.Flags = PS4_3D_TESS_HS_TABLE;
+    CHECK(Render() == STATUS_INVALID_PARAMETER); /* The DS map is not empty, and it has a section. */
+    memset(&cmd->Tess.DsBindings, 0, sizeof(cmd->Tess.DsBindings));
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Tess.Flags = PS4_3D_TESS_TABLES;
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = FALSE;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
+    cmd->Size = CommandBytes = sizeof(*cmd);
+    cmd->Tess.Flags = 0;
+    memset(&cmd->Tess.HsBindings, 0, sizeof(cmd->Tess.HsBindings));
+    PatchCount -= 2;
+    CHECK(Render() == STATUS_SUCCESS);
     /* A truncated record. */
     CommandBytes -= 8;
     CHECK(Render() == STATUS_INVALID_PARAMETER);

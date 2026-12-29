@@ -2342,9 +2342,9 @@ static void TestSeparateVsSrvs(void)
  * table pointer of the stage. */
 static ULONG ExtSrvOffset(ULONG stage, ULONG slot, BOOLEAN dims)
 {
-    static const ULONG tables[4] = {0x4400, 0x300, 0, 0xb00};
-    static const ULONG blocks[4] = {0x1a00, 0x1700, 0x1a00, 0x2400};
-    ULONG base = tables[stage] + (stage == PS4_3D_EXT_STAGE_VS ? 0x300 : 0);
+    static const ULONG tables[] = {0x4400, 0x300, 0, 0xb00, 0x7b00, 0x7300};
+    static const ULONG blocks[] = {0x1a00, 0x1700, 0x1a00, 0x2400, 0x2700, 0x1a00};
+    ULONG base = tables[stage] + (stage == PS4_3D_EXT_STAGE_VS || stage == PS4_3D_EXT_STAGE_DS ? 0x300 : 0);
 
     if (slot >= 16)
         return tables[stage] + blocks[stage] + (dims ? 0xe00 + (slot - 16) * 16 : (slot - 16) * 32);
@@ -2388,11 +2388,12 @@ static PS4_3D_EXT_SECTION *AppendExtSection(PS4_WDDM_3D_CMD *cmd, ULONG stage, U
 
 static void TestExtendedSrvTables(void)
 {
-    enum { SlotBytes = PS4_3D_SRV_EXT_END };
+    enum { SlotBytes = PS4_3D_TESS_TBL_END };
     static const struct { ULONG Stage, First, Count; } sections[] = {
         {PS4_3D_EXT_STAGE_VS, 0, 1}, {PS4_3D_EXT_STAGE_VS, 15, 2}, {PS4_3D_EXT_STAGE_VS, 127, 1},
-        {PS4_3D_EXT_STAGE_PS, 16, 112}, {PS4_3D_EXT_STAGE_GS, 7, 2}, {PS4_3D_EXT_STAGE_GS, 127, 1}};
-    static ULONGLONG record[8192], slot[SlotBytes / sizeof(ULONGLONG)];
+        {PS4_3D_EXT_STAGE_PS, 16, 112}, {PS4_3D_EXT_STAGE_GS, 7, 2}, {PS4_3D_EXT_STAGE_GS, 127, 1},
+        {PS4_3D_EXT_STAGE_HS, 8, 9}, {PS4_3D_EXT_STAGE_DS, 0, 1}, {PS4_3D_EXT_STAGE_DS, 126, 2}};
+    static ULONGLONG record[8192 + 1024], slot[SlotBytes / sizeof(ULONGLONG)];
     static UCHAR written[SlotBytes];
     PS4_WDDM_3D_CMD *cmd = (PS4_WDDM_3D_CMD *)record;
     PS4_3D_SRV_BINDING srv, *first;
@@ -2402,7 +2403,7 @@ static void TestExtendedSrvTables(void)
     ULONGLONG span;
     ULONG i, j;
 
-    _Static_assert(PS4_3D_SRV_EXT_END == 0x7300, "Draw slot layout");
+    _Static_assert(PS4_3D_SRV_EXT_END == 0x7300 && PS4_3D_TESS_TBL_END == 0xb700, "Draw slot layout");
     cmd->Op = PS4_3D_OP_DRAW;
     cmd->Version = PS4_WDDM_3D_CMD_VERSION;
     cmd->Size = sizeof(*cmd);
@@ -2435,7 +2436,8 @@ static void TestExtendedSrvTables(void)
     for (i = 0; i < SlotBytes; ++i)
         if (!written[i])
         {
-            BOOLEAN cleared = (i >= 0x1a00 && i < 0x4400) || (i >= 0x4700 && i < 0x5b00) || i >= 0x5e00;
+            BOOLEAN cleared = (i >= 0x1a00 && i < 0x4400) || (i >= 0x4700 && i < 0x5b00) ||
+                              (i >= 0x5e00 && i < 0x7300) || i >= 0x8d00;
             CHECK(((PUCHAR)slot)[i] == (cleared ? 0 : 0xa5));
         }
 
@@ -2444,7 +2446,7 @@ static void TestExtendedSrvTables(void)
     first = (PS4_3D_SRV_BINDING *)(section + 1);
     first->Address = 0;
     CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_SUCCESS &&
-          words[ExtSrvOffset(PS4_3D_EXT_STAGE_GS, 127, FALSE) / 4] == 0);
+          words[ExtSrvOffset(PS4_3D_EXT_STAGE_DS, 126, FALSE) / 4] == 0);
     first->Address = 0x13d00;
     CHECK(Ps4WddmBuildExtSrvTables(FixtureDma, cmd, slot) == STATUS_INVALID_ADDRESS);
     first->Address = 0x10010;
@@ -6067,12 +6069,23 @@ static void TestV11PointGs(void)
         map->Srvs[0] = 15;
         map->Srvs[8] = 1;
         CHECK(Ps4WddmValidPointGsDraw(&cmd));
-        Ps4WddmBuildGsTable(map, vs_table, ps_table, gs_table);
+        Ps4WddmBuildMappedTable(map, vs_table, ps_table, FALSE, gs_table);
         CHECK(gs_table[0x000] == 0x01 && gs_table[0x010] == 0 && gs_table[0x200] == 0x0C &&
               gs_table[0x290] == 0xA0);
         CHECK(gs_table[0x140] == 0x17 && gs_table[0x350] == 0x97);
         CHECK(gs_table[0x040] == 0xC4 && gs_table[0x05F] == 0xC5 && gs_table[0x180] == 0xCD);
         CHECK(gs_table[0x360] == 0x86 && gs_table[0x460] == 0x99);
+        {
+            /* A domain shader: CBs and samplers in the places of a VS table. */
+            UCHAR ds_table[PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE];
+
+            Ps4WddmBuildMappedTable(map, vs_table, ps_table, TRUE, ds_table);
+            CHECK(ds_table[0x000] == 0x01 && ds_table[0x010] == 0 && ds_table[0x0B0] == 0x0C &&
+                  ds_table[0x140] == 0xA0);
+            CHECK(ds_table[0x150] == 0x17 && ds_table[0x240] == 0x97);
+            CHECK(ds_table[0x340] == 0xC4 && ds_table[0x480] == 0xCD);
+            CHECK(ds_table[0x660] == 0x86 && ds_table[0x760] == 0x99 && !ds_table[0x300]);
+        }
 
         map->Cbs[1] = PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS;
         CHECK(!Ps4WddmValidPointGsDraw(&cmd));
@@ -6134,7 +6147,7 @@ static void TestV18Tess(void)
     ULONGLONG span;
     ULONG i, accepted = 0;
 
-    CHECK(sizeof(cmd) == 4376 && sizeof(cmd.Tess) <= sizeof(cmd.PointGs));
+    CHECK(sizeof(cmd) == 4376 && sizeof(cmd.Tess) <= sizeof(cmd.VsSrvs));
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && PS4_WDDM_3D_CMD_HAS_TESS(&cmd) &&
           !PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd));
     CHECK(Ps4WddmRecordSize(&cmd, sizeof(cmd)) == sizeof(cmd) && !Ps4WddmRecordSize(&cmd, sizeof(cmd) - 1));
@@ -6175,7 +6188,12 @@ static void TestV18Tess(void)
     REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDEXED);
     REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_INDIRECT);
     REJECT_SHAPE(cmd.DrawFlags = PS4_3D_DRAW_SO_STATS);
-    REJECT_SHAPE(cmd.Tess.Flags = 2);
+    REJECT_SHAPE(cmd.Tess.Flags = 8);
+    REJECT_SHAPE(cmd.Tess.HsBindings.Cbs[0] = 1);
+    REJECT_SHAPE(cmd.Tess.DsBindings.Reserved[1] = 1);
+    REJECT_SHAPE((cmd.Tess.Flags = PS4_3D_TESS_HS_TABLE, cmd.Tess.HsBindings.Samplers[15] = 32));
+    REJECT_SHAPE((cmd.Tess.Flags = PS4_3D_TESS_DS_TABLE, cmd.Tess.DsBindings.Cbs[13] = 28));
+    REJECT_SHAPE((cmd.Tess.Flags = PS4_3D_TESS_DS_TABLE, cmd.Tess.DsBindings.Srvs[0] = 16));
     REJECT_SHAPE(cmd.Tess.Reserved = 1);
     REJECT_SHAPE(cmd.Tess.LdsBytesPerPatch = 32769);
     REJECT_SHAPE(cmd.Tess.OffchipBytesPerPatch = 32769);
