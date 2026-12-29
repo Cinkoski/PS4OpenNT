@@ -86,13 +86,13 @@ Ps4HashInputElements(const PS4_GCN_INPUT_ELEMENT *Elems, UINT Count)
 }
 
 static UINT64
-Ps4HashPointGsLayout(const PS4_GCN_POINT_GS_LAYOUT *Layout)
+Ps4HashLinkLayout(const VOID *Layout, SIZE_T Size)
 {
     const BYTE *Bytes = (const BYTE *)Layout;
     UINT64 Hash = 14695981039346656037ULL;
     SIZE_T i;
 
-    for (i = 0; i < sizeof(*Layout); ++i)
+    for (i = 0; i < Size; ++i)
     {
         Hash ^= (UINT64)Bytes[i];
         Hash *= 1099511628211ULL;
@@ -841,6 +841,15 @@ Ps4CalcSubresourceSlicePitch(
     return DepthPlaneBytes;
 }
 
+/* Control points of a patch list, otherwise zero. */
+static UINT
+Ps4PatchControlPoints(D3D10_DDI_PRIMITIVE_TOPOLOGY Topo)
+{
+    const UINT First = (UINT)D3D11_DDI_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
+
+    return (UINT)Topo >= First && (UINT)Topo - First < PS4_GFX7_TESS_MAX_POINTS ? (UINT)Topo - First + 1U : 0U;
+}
+
 static ULONG
 Ps4TranslateTopology(D3D10_DDI_PRIMITIVE_TOPOLOGY Topo)
 {
@@ -864,10 +873,8 @@ Ps4TranslateTopology(D3D10_DDI_PRIMITIVE_TOPOLOGY Topo)
             return PS4_3D_TOPO_TRILIST_ADJ;
         case D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST:
             return PS4_3D_TOPO_TRILIST;
-        case D3D11_DDI_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST:
-            return PS4_3D_TOPO_PATCHLIST_TRI;
         default:
-            return 0UL;
+            return Ps4PatchControlPoints(Topo) ? PS4_3D_TOPO_PATCHLIST : 0UL;
     }
 }
 
@@ -893,7 +900,6 @@ Ps4PrimitiveCountFromVertices(ULONG Topology, ULONG Count)
         case PS4_3D_TOPO_TRISTRIP_ADJ:
             return (Count >= 6U) ? (Count / 2U - 2U) : 0U;
         case PS4_3D_TOPO_TRILIST:
-        case PS4_3D_TOPO_PATCHLIST_TRI:
             return Count / 3U;
         default:
             return 0U;
@@ -1049,45 +1055,6 @@ Ps4AllocateStandaloneLinear(
     if (FAILED(Hr))
         return Hr;
 
-    *OutAlloc = Info.hAllocation;
-    if (OutAlignedBytes != NULL)
-        *OutAlignedBytes = LinearSize;
-    return S_OK;
-}
-
-static HRESULT
-Ps4AllocateStandaloneLinearAligned(
-    PS4_D3D11_DEVICE *Dev,
-    UINT ByteSize,
-    UINT Alignment,
-    D3DKMT_HANDLE *OutAlloc,
-    UINT *OutAlignedBytes)
-{
-    D3DDDICB_ALLOCATE Alloc;
-    D3DDDI_ALLOCATIONINFO Info;
-    SOFTGPU_LINEAR_ALIGNED_ALLOCATION_DATA LinearPrivate;
-    UINT LinearSize;
-    HRESULT Hr;
-
-    if (OutAlloc == NULL || Alignment < PS4_D3D11_PAGE_SIZE ||
-        Alignment > (1U << 20) || (Alignment & (Alignment - 1U)) != 0U)
-        return E_INVALIDARG;
-    *OutAlloc = 0;
-    LinearSize = Ps4AlignUpU32(ByteSize ? ByteSize : PS4_D3D11_PAGE_SIZE,
-                               PS4_D3D11_PAGE_SIZE);
-    LinearPrivate.Size = LinearSize;
-    LinearPrivate.Magic = SOFTGPU_LINEAR_ALIGNED_MAGIC;
-    LinearPrivate.Alignment = Alignment;
-    ZeroMemory(&Info, sizeof(Info));
-    Info.pPrivateDriverData = &LinearPrivate;
-    Info.PrivateDriverDataSize = sizeof(LinearPrivate);
-    ZeroMemory(&Alloc, sizeof(Alloc));
-    Alloc.hResource = NULL;
-    Alloc.NumAllocations = 1;
-    Alloc.pAllocationInfo = &Info;
-    Hr = Dev->KTCallbacks.pfnAllocateCb(Dev->hRTDevice.handle, &Alloc);
-    if (FAILED(Hr))
-        return Hr;
     *OutAlloc = Info.hAllocation;
     if (OutAlignedBytes != NULL)
         *OutAlignedBytes = LinearSize;
@@ -1607,6 +1574,23 @@ Ps4DestroyShaderVariant(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER_VARIANT *Var)
     Var->Valid = FALSE;
 }
 
+static BOOL
+Ps4VariantUsesDescriptors(const PS4_D3D11_SHADER_VARIANT *Var)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
+        if (Var->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    for (i = 0; i < ARRAYSIZE(Var->SamplerSlots); ++i)
+        if (Var->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
+            return TRUE;
+    return FALSE;
+}
+
 /* Table slots 16..127 have no place in the fixed record. */
 static BOOL
 Ps4UsesExtSrvSlots(const UCHAR *SrvSlots)
@@ -1713,108 +1697,6 @@ Ps4InstallShaderProgram(
     OutVar->UsesInstanceId = Prog->UsesInstanceId;
     memcpy(OutVar->ThreadGroupSize, Prog->ThreadGroupSize, sizeof(OutVar->ThreadGroupSize));
     OutVar->LdsBytes = Prog->LdsBytes;
-    return S_OK;
-}
-
-static VOID
-Ps4InvalidateTessTriPair(PS4_D3D11_DEVICE *Dev)
-{
-    if (Dev == NULL)
-        return;
-    if (Dev->TessRingBatch == Dev->CurrentBatch && Dev->CommandOffset != 0)
-        (VOID)Ps4FlushCommandBuffer(Dev);
-    Ps4DestroyShaderVariant(Dev, &Dev->TessLsVariant);
-    Ps4DestroyShaderVariant(Dev, &Dev->TessHsVariant);
-    Ps4DestroyShaderVariant(Dev, &Dev->TessDsVariant);
-    Ps4DeallocateStandalone(Dev, Dev->hTessRing);
-    Dev->hTessRing = 0;
-    Dev->TessRingBytes = 0;
-    Dev->TessRingBatch = 0;
-    Dev->TessConfig = 0;
-    Dev->TessHsSource = NULL;
-    Dev->TessDsSource = NULL;
-}
-
-static HRESULT
-Ps4InstallTessTriCode(
-    PS4_D3D11_DEVICE *Dev,
-    const PS4_GCN_TESS_TRI_CODE *Code,
-    PS4_D3D11_SHADER_VARIANT *OutVar)
-{
-    PS4_GCN_PROGRAM Prog;
-
-    ZeroMemory(&Prog, sizeof(Prog));
-    Prog.Code = Code->Code;
-    Prog.CodeDwords = Code->Dwords;
-    Prog.CodeBytes = Code->Dwords * sizeof(ULONG);
-    Prog.PgmRsrc1 = Code->Rsrc1;
-    Prog.PgmRsrc2 = Code->Rsrc2;
-    return Ps4InstallShaderProgram(Dev, &Prog, NULL, 0, 0, 0, FALSE, NULL, OutVar);
-}
-
-static HRESULT
-Ps4EnsureTessTriPair(PS4_D3D11_DEVICE *Dev)
-{
-    PS4_GCN_TESS_TRI_PROGRAM Program;
-    HRESULT Hr = S_OK;
-    UINT Aligned = 0, CikDomain, CikPartitioning, CikTopology;
-
-    if (Dev == NULL || Dev->Hs == NULL || Dev->Ds == NULL ||
-        !Dev->Hs->IsSupportedStage || !Dev->Ds->IsSupportedStage)
-        return E_NOTIMPL;
-    if (Dev->TessHsSource == Dev->Hs && Dev->TessDsSource == Dev->Ds &&
-        Dev->TessLsVariant.Valid && Dev->TessHsVariant.Valid &&
-        Dev->TessDsVariant.Valid && Dev->hTessRing != 0)
-        return S_OK;
-    if (Ps4GcnTessMapCik(Dev->Hs->AdvancedInfo.TessDomain,
-                         Dev->Hs->AdvancedInfo.TessPartitioning,
-                         Dev->Hs->AdvancedInfo.TessOutputPrimitive,
-                         &CikDomain, &CikPartitioning, &CikTopology) != 0 ||
-        Dev->Hs->AdvancedInfo.TessDomain != 2U ||
-        Dev->Hs->AdvancedInfo.InputControlPoints != 3U ||
-        Dev->Hs->AdvancedInfo.OutputControlPoints != 3U ||
-        Dev->Hs->AdvancedInfo.TessPartitioning != 1U ||
-        Dev->Hs->AdvancedInfo.TessOutputPrimitive != 3U ||
-        Dev->Ds->AdvancedInfo.TessDomain != Dev->Hs->AdvancedInfo.TessDomain ||
-        Dev->Ds->AdvancedInfo.InputControlPoints != 3U ||
-        !Ps4GcnTessStagesMatch(&Dev->Hs->AdvancedInfo, &Dev->Ds->AdvancedInfo))
-        return E_NOTIMPL;
-
-    Ps4InvalidateTessTriPair(Dev);
-    if (Ps4GcnCompileTessTri(Dev->Hs->CodeCopy, Dev->Hs->CodeDwords,
-                            Dev->Ds->CodeCopy, Dev->Ds->CodeDwords, &Program) != 0)
-    {
-        OutputDebugStringA(Program.ErrorMsg);
-        Ps4GcnFreeTessTri(&Program);
-        return E_NOTIMPL;
-    }
-    Hr = Ps4InstallTessTriCode(Dev, &Program.Ls, &Dev->TessLsVariant);
-    if (SUCCEEDED(Hr))
-        Hr = Ps4InstallTessTriCode(Dev, &Program.Hs, &Dev->TessHsVariant);
-    if (SUCCEEDED(Hr))
-        Hr = Ps4InstallTessTriCode(Dev, &Program.Ds, &Dev->TessDsVariant);
-    if (SUCCEEDED(Hr) &&
-        FAILED(Hr = Ps4AllocateStandaloneLinearAligned(
-            Dev, PS4_GFX7_TESS_TRI_RING_BYTES, 1UL << 19,
-            &Dev->hTessRing, &Aligned)))
-        Dev->hTessRing = 0;
-    Ps4GcnFreeTessTri(&Program);
-    if (FAILED(Hr))
-    {
-        Ps4InvalidateTessTriPair(Dev);
-        return Hr;
-    }
-    if (Aligned < PS4_GFX7_TESS_TRI_RING_BYTES)
-    {
-        Ps4InvalidateTessTriPair(Dev);
-        return E_OUTOFMEMORY;
-    }
-    Dev->TessRingBytes = Aligned;
-    Dev->TessHsSource = Dev->Hs;
-    Dev->TessDsSource = Dev->Ds;
-    Dev->TessConfig = Ps4WddmTessConfig(Program.Domain,
-        Program.Partitioning, Program.OutputTopology,
-        Program.InputControlPoints, Program.OutputControlPoints);
     return S_OK;
 }
 
@@ -1934,8 +1816,8 @@ Ps4CompilePointEsVariant(
                                  0, FALSE, NULL, OutVar);
     if (SUCCEEDED(Hr))
     {
-        OutVar->IsPointEs = TRUE;
-        OutVar->PointGsLayoutHash = Ps4HashPointGsLayout(&Dev->Gs->PointGsLayout);
+        OutVar->LinkStage = PS4_GCN_STAGE_ES;
+        OutVar->LinkLayoutHash = Ps4HashLinkLayout(&Dev->Gs->PointGsLayout, sizeof(Dev->Gs->PointGsLayout));
     }
     Ps4GcnFreeProgram(&Prog);
     return Hr;
@@ -2035,6 +1917,48 @@ Ps4ResolveVertexStreams(
     return S_OK;
 }
 
+/* LinkStage and LinkHash are zero for the plain variants of a shader. */
+static PS4_D3D11_SHADER_VARIANT *
+Ps4FindShaderVariant(
+    PS4_D3D11_SHADER *Shader,
+    PS4_GCN_STAGE LinkStage,
+    UINT64 LinkHash,
+    const PS4_D3D11_ELEMENT_LAYOUT *Layout,
+    UINT64 Options,
+    BOOL SeparateSrvs)
+{
+    const UINT64 Hash = Layout ? Layout->LayoutHash : 0;
+    const UINT ElemCount = Layout ? Layout->NumElements : 0;
+    UINT i;
+
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+    {
+        PS4_D3D11_SHADER_VARIANT *Var = &Shader->Variants[i];
+
+        if (Var->Valid && Var->LinkStage == LinkStage && Var->LinkLayoutHash == LinkHash &&
+            Var->CompileOptions == Options && Var->SeparateSrvs == SeparateSrvs &&
+            Var->LayoutHash == Hash && Var->ElementCount == ElemCount &&
+            (ElemCount == 0 || memcmp(Var->Elements, Layout->Elements, ElemCount * sizeof(*Layout->Elements)) == 0))
+            return Var;
+    }
+    return NULL;
+}
+
+/* An unused slot, or the next one in turn. */
+static PS4_D3D11_SHADER_VARIANT *
+Ps4TakeVariantSlot(PS4_D3D11_SHADER *Shader)
+{
+    PS4_D3D11_SHADER_VARIANT *Slot;
+    UINT i;
+
+    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
+        if (!Shader->Variants[i].Valid)
+            return &Shader->Variants[i];
+    Slot = &Shader->Variants[Shader->NextEvictSlot % PS4_D3D11_VS_CACHE_SIZE];
+    Shader->NextEvictSlot = (Shader->NextEvictSlot + 1U) % PS4_D3D11_VS_CACHE_SIZE;
+    return Slot;
+}
+
 static PS4_D3D11_SHADER_VARIANT *
 Ps4ResolveVsVariant(
     PS4_D3D11_DEVICE *Dev,
@@ -2043,13 +1967,9 @@ Ps4ResolveVsVariant(
     UINT64 Options,
     BOOL SeparateSrvs)
 {
-    UINT i;
-    UINT64 Hash;
-    UINT ElemCount;
-    const PS4_GCN_INPUT_ELEMENT *Elems;
     PS4_D3D11_SHADER_VARIANT *Slot;
     BOOL PointEs;
-    UINT64 PointGsLayoutHash = 0;
+    UINT64 LinkHash = 0;
     HRESULT Hr;
 
     if (Vs == NULL || !Vs->IsSupportedStage)
@@ -2058,7 +1978,7 @@ Ps4ResolveVsVariant(
               (Dev->Gs->SoEntries == NULL ||
                (Dev->Gs->IsSoGeometry && Dev->Gs->SoRasterizedStream != UINT_MAX));
     if (PointEs)
-        PointGsLayoutHash = Ps4HashPointGsLayout(&Dev->Gs->PointGsLayout);
+        LinkHash = Ps4HashLinkLayout(&Dev->Gs->PointGsLayout, sizeof(Dev->Gs->PointGsLayout));
     if (PointEs && (Options != 0 || SeparateSrvs))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -2083,51 +2003,174 @@ Ps4ResolveVsVariant(
         Layout = NULL;
     }
 
-    Hash = Layout ? Layout->LayoutHash : 0;
-    ElemCount = Layout ? Layout->NumElements : 0;
-    Elems = Layout ? Layout->Elements : NULL;
-
-    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
-    {
-        PS4_D3D11_SHADER_VARIANT *Var = &Vs->Variants[i];
-        if (Var->Valid &&
-            Var->IsPointEs == PointEs &&
-            (!PointEs || Var->PointGsLayoutHash == PointGsLayoutHash) &&
-            Var->CompileOptions == Options &&
-            Var->SeparateSrvs == SeparateSrvs &&
-            Var->LayoutHash == Hash &&
-            Var->ElementCount == ElemCount &&
-            (ElemCount == 0 || memcmp(Var->Elements, Elems, ElemCount * sizeof(*Elems)) == 0))
-        {
-            return Var;
-        }
-    }
-
-    /* Cache miss: choose an unused slot or evict round-robin */
-    Slot = NULL;
-    for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
-    {
-        if (!Vs->Variants[i].Valid)
-        {
-            Slot = &Vs->Variants[i];
-            break;
-        }
-    }
-    if (Slot == NULL)
-    {
-        Slot = &Vs->Variants[Vs->NextEvictSlot % PS4_D3D11_VS_CACHE_SIZE];
-        Vs->NextEvictSlot = (Vs->NextEvictSlot + 1U) % PS4_D3D11_VS_CACHE_SIZE;
-    }
-
+    Slot = Ps4FindShaderVariant(Vs, PointEs ? PS4_GCN_STAGE_ES : (PS4_GCN_STAGE)0, LinkHash,
+                                Layout, Options, SeparateSrvs);
+    if (Slot != NULL)
+        return Slot;
+    Slot = Ps4TakeVariantSlot(Vs);
     Hr = PointEs
         ? Ps4CompilePointEsVariant(Dev, Vs, Layout, Slot)
-        : Ps4CompileShaderVariant(Dev, Vs, Elems, ElemCount, Hash, Options, SeparateSrvs, NULL, Slot);
+        : Ps4CompileShaderVariant(Dev, Vs, Layout ? Layout->Elements : NULL, Layout ? Layout->NumElements : 0,
+                                  Layout ? Layout->LayoutHash : 0, Options, SeparateSrvs, NULL, Slot);
     if (FAILED(Hr))
     {
         Ps4SetError(Dev, Hr);
         return NULL;
     }
     return Slot;
+}
+
+/* The programs of a tessellated draw and what its record says about them. */
+typedef struct _PS4_TESS_PIPELINE
+{
+    PS4_D3D11_SHADER_VARIANT *Ls, *Hs, *Ds;
+    PS4_GCN_TESS_LAYOUT Layout;
+    ULONG Config; /* Ps4WddmTessConfig */
+} PS4_TESS_PIPELINE;
+
+/* The draw has a shape that P43D v18 can carry. An incomplete last patch does not
+ * draw; *VertexCount is zero when no patch is left. */
+static HRESULT
+Ps4PrepareTessDraw(const PS4_D3D11_DEVICE *Dev, BOOL Indexed, BOOL Indirect, UINT InstanceCount,
+                   UINT StartInstance, UINT *VertexCount)
+{
+    const UINT Points = Ps4PatchControlPoints(Dev->Topology);
+
+    if (Points == 0U || Points != Dev->Hs->AdvancedInfo.InputControlPoints)
+        return E_INVALIDARG;
+    if (!Dev->HasTessellation || Dev->Gs != NULL || Dev->DrawAutoSource != NULL ||
+        Indexed || Indirect || InstanceCount != 1U || StartInstance != 0U)
+    {
+        OutputDebugStringA("ps4d3d11: tessellation supports only direct non-instanced draws without a GS\n");
+        return E_NOTIMPL;
+    }
+    *VertexCount -= *VertexCount % Points;
+    return S_OK;
+}
+
+static HRESULT
+Ps4ResolveTessStage(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_SHADER *Shader,
+    PS4_GCN_STAGE Stage,
+    const PS4_D3D11_ELEMENT_LAYOUT *Elements,
+    const PS4_GCN_TESS_LAYOUT *Tess,
+    UINT64 Options,
+    PS4_D3D11_SHADER_VARIANT **OutVar)
+{
+    /* The LS depends only on what the HS reads. */
+    const UINT64 LinkHash = Stage == PS4_GCN_STAGE_LS ? Ps4HashLinkLayout(&Tess->Ls, sizeof(Tess->Ls)) :
+                                                        Ps4HashLinkLayout(Tess, sizeof(*Tess));
+    PS4_D3D11_SHADER_VARIANT *Var;
+    PS4_GCN_PROGRAM Prog;
+    HRESULT Hr;
+    int Result;
+
+    if (Elements != NULL && (Elements->NumElements == 0U || !Shader->HasVertexInputs))
+        Elements = NULL;
+    Var = Ps4FindShaderVariant(Shader, Stage, LinkHash, Elements, Options, FALSE);
+    if (Var == NULL)
+    {
+        ZeroMemory(&Prog, sizeof(Prog));
+        if (Stage == PS4_GCN_STAGE_LS)
+            Result = Ps4GcnCompileDxbcLs(Shader->CodeCopy, Shader->CodeDwords,
+                                         Elements ? Elements->Elements : NULL,
+                                         Elements ? Elements->NumElements : 0U, &Tess->Ls, &Prog);
+        else if (Stage == PS4_GCN_STAGE_HS)
+            Result = Ps4GcnCompileDxbcHs(Shader->CodeCopy, Shader->CodeDwords, Tess, &Prog);
+        else
+            Result = Ps4GcnCompileDxbcDs(Shader->CodeCopy, Shader->CodeDwords, Shader->OutputSig,
+                                         Shader->OutputSigCount, Options, 0U, Tess, &Prog);
+        if (Result != 0)
+        {
+            Ps4DumpFailedDxbc(Shader, Options, &Prog);
+            OutputDebugStringA(Prog.ErrorMsg);
+            Ps4GcnFreeProgram(&Prog);
+            return E_NOTIMPL;
+        }
+        Var = Ps4TakeVariantSlot(Shader);
+        Hr = Ps4InstallShaderProgram(Dev, &Prog, Elements ? Elements->Elements : NULL,
+                                     Elements ? Elements->NumElements : 0U,
+                                     Elements ? Elements->LayoutHash : 0ULL, Options, FALSE, NULL, Var);
+        Ps4GcnFreeProgram(&Prog);
+        if (FAILED(Hr))
+            return Hr;
+        Var->LinkStage = Stage;
+        Var->LinkLayoutHash = LinkHash;
+    }
+    if (Var->UsesVolumeMipLoads || (Stage != PS4_GCN_STAGE_LS && Ps4VariantUsesDescriptors(Var)))
+    {
+        OutputDebugStringA("ps4d3d11: tessellation record has no place for the resources of this shader\n");
+        return E_NOTIMPL;
+    }
+    *OutVar = Var;
+    return S_OK;
+}
+
+static HRESULT
+Ps4ResolveTessPipeline(
+    PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_ELEMENT_LAYOUT *Elements,
+    UINT64 DsOptions,
+    PS4_TESS_PIPELINE *Out)
+{
+    const PS4_GCN_ADVANCED_STAGE_INFO *Hs = &Dev->Hs->AdvancedInfo;
+    HRESULT Hr;
+
+    if (Dev->Vs->InterfaceCount != 0U || Dev->Hs->InterfaceCount != 0U || Dev->Ds->InterfaceCount != 0U)
+        return E_NOTIMPL;
+    ZeroMemory(Out, sizeof(*Out));
+    if (Ps4GcnPlanTessLayout(Hs, &Dev->Ds->AdvancedInfo, &Out->Layout) != 0)
+    {
+        OutputDebugStringA("ps4d3d11: hull and domain shader do not link\n");
+        return E_INVALIDARG;
+    }
+    Out->Config = Ps4WddmTessConfig(Hs->TessDomain, Hs->TessPartitioning, Hs->TessOutputPrimitive,
+                                    Hs->InputControlPoints, Hs->OutputControlPoints);
+    if (!Ps4Gfx7TessConfigValid(Hs->TessDomain, Hs->TessPartitioning, Hs->TessOutputPrimitive) ||
+        Out->Layout.LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||
+        Out->Layout.OffchipBytesPerPatch > PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES)
+    {
+        OutputDebugStringA("ps4d3d11: patch does not fit a thread group\n");
+        return E_NOTIMPL;
+    }
+    Hr = Ps4ResolveTessStage(Dev, Dev->Vs, PS4_GCN_STAGE_LS, Elements, &Out->Layout, 0U, &Out->Ls);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4ResolveTessStage(Dev, Dev->Hs, PS4_GCN_STAGE_HS, NULL, &Out->Layout, 0U, &Out->Hs);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4ResolveTessStage(Dev, Dev->Ds, PS4_GCN_STAGE_DS, NULL, &Out->Layout, DsOptions, &Out->Ds);
+    return Hr;
+}
+
+/* Every draw waits for the ones before it, so one ring is enough. */
+static HRESULT
+Ps4EnsureTessRing(PS4_D3D11_DEVICE *Dev)
+{
+    C_ASSERT((PS4_D3D11_PAGE_SIZE & 0xFFU) == 0U);
+    return Dev->hTessRing != 0 ? S_OK :
+           Ps4AllocateStandaloneLinear(Dev, PS4_GFX7_TESS_RING_BYTES, &Dev->hTessRing, NULL);
+}
+
+/* HS, DS and ring. The LS takes the path of every vertex shader. */
+static VOID
+Ps4EmitTessStages(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, const PS4_TESS_PIPELINE *Tess)
+{
+    Cmd->Tess.Hs.CodeSizeBytes = Tess->Hs->CodeSizeBytes;
+    Cmd->Tess.Hs.PgmRsrc1 = Tess->Hs->PgmRsrc1;
+    Cmd->Tess.Hs.PgmRsrc2 = Tess->Hs->PgmRsrc2;
+    Cmd->Tess.Ds.CodeSizeBytes = Tess->Ds->CodeSizeBytes;
+    Cmd->Tess.Ds.PgmRsrc1 = Tess->Ds->PgmRsrc1;
+    Cmd->Tess.Ds.PgmRsrc2 = Tess->Ds->PgmRsrc2;
+    Cmd->Tess.RingBytes = PS4_GFX7_TESS_RING_BYTES;
+    Cmd->Tess.Config = Tess->Config;
+    Cmd->Tess.LdsBytesPerPatch = Tess->Layout.LdsBytesPerPatch;
+    Cmd->Tess.OffchipBytesPerPatch = Tess->Layout.OffchipBytesPerPatch;
+    Cmd->Tess.Flags = Tess->Layout.UsesPrimitiveId ? PS4_3D_TESS_USES_PRIMITIVE_ID : 0UL;
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_HS_PATCH_OFFSET, Tess->Hs->hCodeAllocation, 0, FALSE);
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_DS_PATCH_OFFSET, Tess->Ds->hCodeAllocation, 0, FALSE);
+    Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_RING_PATCH_OFFSET, Dev->hTessRing, 0, TRUE);
+    Tess->Hs->LastQueuedBatch = Dev->CurrentBatch;
+    Tess->Ds->LastQueuedBatch = Dev->CurrentBatch;
 }
 
 static HRESULT
@@ -2227,7 +2270,7 @@ Ps4LinkDrawInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *
                         PS4_D3D11_SHADER_VARIANT **Ps, ULONG *Controls, UINT *Count)
 {
     const PS4_D3D11_SHADER_VARIANT *Var = *Ps;
-    const PS4_D3D11_SHADER *InputShader = Dev->Vs;
+    const PS4_D3D11_SHADER *InputShader = Dev->Ds ? Dev->Ds : Dev->Vs;
     PS4_GCN_PS_LANES Lanes = {0};
     BOOL Remap = FALSE;
     UINT i;
@@ -5562,8 +5605,6 @@ Ps4CreateVertexShaderCommon(
         pCode, pSignatures, pSignatures11_1);
     if (Shader->CodeCopy == NULL)
         return;
-    Shader->IsIdentityFloat4Vs =
-        Ps4GcnIsIdentityFloat4Vs(Shader->CodeCopy, Shader->CodeDwords);
 
     /*
      * Compile input-less vertex shaders immediately (e.g. DWM's SV_VertexID
@@ -5871,6 +5912,56 @@ Ps4GsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
     }
 }
 
+/* The programs depend on each other, so the first draw compiles them. */
+static VOID
+Ps4CreateTessShaderCommon(
+    D3D10DDI_HDEVICE hDevice,
+    PS4_GCN_STAGE Stage,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures,
+    const D3D11_1DDIARG_STAGE_IO_SIGNATURES *pSignatures11_1)
+{
+    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
+    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
+
+    if (Dev == NULL || Shader == NULL)
+    {
+        Ps4SetError(Dev, E_INVALIDARG);
+        return;
+    }
+    Ps4InitShaderBytecode(Dev, Shader, Stage, pCode, pSignatures, pSignatures11_1);
+    if (Shader->CodeCopy == NULL)
+        return;
+    Shader->IsSupportedStage =
+        Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
+                                    &Shader->AdvancedInfo) == 0 &&
+        Shader->AdvancedInfo.ShaderType == (Stage == PS4_GCN_STAGE_HS ? 3U : 4U);
+    if (!Shader->IsSupportedStage)
+        Ps4SetError(Dev, E_NOTIMPL);
+}
+
+static VOID
+Ps4CreateTessShader(
+    D3D10DDI_HDEVICE hDevice,
+    PS4_GCN_STAGE Stage,
+    const UINT *pCode,
+    D3D10DDI_HSHADER hShader,
+    const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+    D3D10DDIARG_STAGE_IO_SIGNATURES Io;
+
+    ZeroMemory(&Io, sizeof(Io));
+    if (pSignatures != NULL)
+    {
+        Io.pInputSignature = pSignatures->pInputSignature;
+        Io.NumInputSignatureEntries = pSignatures->NumInputSignatureEntries;
+        Io.pOutputSignature = pSignatures->pOutputSignature;
+        Io.NumOutputSignatureEntries = pSignatures->NumOutputSignatureEntries;
+    }
+    Ps4CreateTessShaderCommon(hDevice, Stage, pCode, hShader, &Io, NULL);
+}
+
 static VOID APIENTRY
 Ps4CreateHullShader(
     D3D10DDI_HDEVICE hDevice,
@@ -5879,27 +5970,8 @@ Ps4CreateHullShader(
     D3D10DDI_HRTSHADER hRTShader,
     const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
 {
-    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-
     (VOID)hRTShader;
-    (VOID)pSignatures;
-    if (Dev == NULL || Shader == NULL)
-    {
-        Ps4SetError(Dev, E_INVALIDARG);
-        return;
-    }
-    Ps4InitShaderBytecode(
-        Dev, Shader, PS4_GCN_STAGE_HS,
-        pCode, NULL, NULL);
-    if (Shader->CodeCopy == NULL)
-        return;
-    Shader->IsSupportedStage =
-        Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
-                                    &Shader->AdvancedInfo) == 0 &&
-        Shader->AdvancedInfo.ShaderType == 3U ? TRUE : FALSE;
-    if (!Shader->IsSupportedStage)
-        Ps4SetError(Dev, E_NOTIMPL);
+    Ps4CreateTessShader(hDevice, PS4_GCN_STAGE_HS, pCode, hShader, pSignatures);
 }
 
 static VOID APIENTRY
@@ -5910,27 +5982,8 @@ Ps4CreateDomainShader(
     D3D10DDI_HRTSHADER hRTShader,
     const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
 {
-    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    PS4_D3D11_SHADER *Shader = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-
     (VOID)hRTShader;
-    (VOID)pSignatures;
-    if (Dev == NULL || Shader == NULL)
-    {
-        Ps4SetError(Dev, E_INVALIDARG);
-        return;
-    }
-    Ps4InitShaderBytecode(
-        Dev, Shader, PS4_GCN_STAGE_DS,
-        pCode, NULL, NULL);
-    if (Shader->CodeCopy == NULL)
-        return;
-    Shader->IsSupportedStage =
-        Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
-                                    &Shader->AdvancedInfo) == 0 &&
-        Shader->AdvancedInfo.ShaderType == 4U ? TRUE : FALSE;
-    if (!Shader->IsSupportedStage)
-        Ps4SetError(Dev, E_NOTIMPL);
+    Ps4CreateTessShader(hDevice, PS4_GCN_STAGE_DS, pCode, hShader, pSignatures);
 }
 
 static VOID APIENTRY
@@ -5978,9 +6031,6 @@ Ps4DestroyShader(
         return;
 
     if (Dev->Vs == Shader) Dev->Vs = NULL;
-    if (Dev->Hs == Shader || Dev->Ds == Shader || Dev->TessHsSource == Shader ||
-        Dev->TessDsSource == Shader)
-        Ps4InvalidateTessTriPair(Dev);
     if (Dev->Hs == Shader) Dev->Hs = NULL;
     if (Dev->Ds == Shader) Dev->Ds = NULL;
     if (Dev->Gs == Shader) Dev->Gs = NULL;
@@ -6557,22 +6607,16 @@ static VOID APIENTRY
 Ps4HsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    if (Dev != NULL && Dev->Hs != (PS4_D3D11_SHADER *)hShader.pDrvPrivate)
-    {
-        Ps4InvalidateTessTriPair(Dev);
+    if (Dev != NULL)
         Dev->Hs = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-    }
 }
 
 static VOID APIENTRY
 Ps4DsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    if (Dev != NULL && Dev->Ds != (PS4_D3D11_SHADER *)hShader.pDrvPrivate)
-    {
-        Ps4InvalidateTessTriPair(Dev);
+    if (Dev != NULL)
         Dev->Ds = (PS4_D3D11_SHADER *)hShader.pDrvPrivate;
-    }
 }
 
 static HRESULT
@@ -8878,23 +8922,6 @@ typedef struct _PS4_GS_DRAW_BINDINGS
 } PS4_GS_DRAW_BINDINGS;
 
 static BOOL
-Ps4VariantUsesDescriptors(const PS4_D3D11_SHADER_VARIANT *Var)
-{
-    UINT i;
-
-    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
-        if (Var->CbSlots[i] != PS4_GCN_UNUSED_BINDING)
-            return TRUE;
-    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
-        if (Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
-            return TRUE;
-    for (i = 0; i < ARRAYSIZE(Var->SamplerSlots); ++i)
-        if (Var->SamplerSlots[i] != PS4_GCN_UNUSED_BINDING)
-            return TRUE;
-    return FALSE;
-}
-
-static BOOL
 Ps4ResolveDrawCb(PS4_D3D11_RESOURCE *const *Buffers, const UINT *First, const UINT *Count,
                  UINT Slot, PS4_DRAW_CB *Out)
 {
@@ -9652,7 +9679,9 @@ Ps4EmitDraw(
     BOOL PointGs = FALSE;
     BOOL RasterizedSo = FALSE;
     BOOL GsSo = FALSE;
-    BOOL TessTri = FALSE;
+    BOOL Tess;
+    PS4_TESS_PIPELINE TessPipeline;
+    const PS4_D3D11_SHADER_VARIANT *ExportVar; /* The program whose exports reach the rasterizer. */
     BOOL SeparateSrvs = FALSE;
     BOOL PrivateVsSrvs; /* The VS has its own table, which VS sections fill. */
     BOOL GsDescriptors = FALSE;
@@ -9671,7 +9700,7 @@ Ps4EmitDraw(
     PS4_WDDM_3D_CMD *Cmd;
     UINT CmdOff;
     ULONG DrawFlags = 0;
-    ULONG Topology;
+    ULONG Topology, RasterTopology;
     UINT64 VsOptions = 0;
     UINT TargetW = 0, TargetH = 0;
     UINT ActiveSoTargets = 0, SoSlots = 0;
@@ -9694,6 +9723,17 @@ Ps4EmitDraw(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
+    Tess = Dev->Hs != NULL;
+    Hr = Tess ? Ps4PrepareTessDraw(Dev, Indexed, IsIndirect, InstanceCount, StartInstanceLocation,
+                                   &VertexOrIndexCount) :
+                (Ps4PatchControlPoints(Dev->Topology) != 0U ? E_INVALIDARG : S_OK);
+    if (FAILED(Hr))
+    {
+        Ps4SetError(Dev, Hr);
+        return;
+    }
+    if (Tess && VertexOrIndexCount == 0U)
+        return;
     /* D3D11 does not rasterize without a pixel shader and depth-stencil. A
      * vertex shader has no stream but zero. */
     RasterizedSo = Dev->Gs != NULL && Dev->Gs->SoEntries != NULL &&
@@ -9711,10 +9751,8 @@ Ps4EmitDraw(
                     Dev->Gs->PointGsLayout.Instances > 1U || GsDescriptors) &&
         !Dev->HasPrivateGeometryGs)
         PointGs = FALSE;
-    TessTri = Dev->Hs != NULL && Dev->Ds != NULL;
-    if ((TessTri && (!Dev->HasPrivateTessTri || Dev->Gs != NULL)) ||
-        (Dev->Gs != NULL && Dev->Gs->IsSupportedStage &&
-         (Dev->Gs->SoEntries == NULL || RasterizedSo) && !PointGs))
+    if (Dev->Gs != NULL && Dev->Gs->IsSupportedStage &&
+        (Dev->Gs->SoEntries == NULL || RasterizedSo) && !PointGs)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -9879,9 +9917,20 @@ Ps4EmitDraw(
                             Dev->Gs->GsCopyVsVariant.ParamCount)))
         VsOptions |= PS4_GCN_COMPILE_VS_PRIMITIVE_ID;
     if (Dev->Gs == NULL &&
-        Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST)
+        (Tess ? Dev->Hs->AdvancedInfo.TessOutputPrimitive == 1U :
+                Ps4TranslateTopology(Dev->Topology) == PS4_3D_TOPO_POINTLIST))
         VsOptions |= PS4_GCN_COMPILE_VS_POINT_CLIP;
-    if (GsSo && !Dev->Gs->IsSoGeometry)
+    if (Tess)
+    {
+        Hr = Ps4ResolveTessPipeline(Dev, Layout, VsOptions, &TessPipeline);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
+        VsVar = TessPipeline.Ls;
+    }
+    else if (GsSo && !Dev->Gs->IsSoGeometry)
     {
         Hr = Ps4ResolveSoVsVariant(Dev, Dev->Gs, Layout, PS4_GCN_SO_SLOTS, &VsVar);
         if (FAILED(Hr))
@@ -9894,6 +9943,7 @@ Ps4EmitDraw(
         VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, VsOptions, FALSE);
     if (VsVar == NULL || VsVar->hCodeAllocation == 0)
         return;
+    ExportVar = PointGs ? &Dev->Gs->GsCopyVsVariant : Tess ? TessPipeline.Ds : VsVar;
 
     if (DualSourceBlend && (PsVar == NULL || (PsVar->ColorOutputMask & 3U) != 3U))
     {
@@ -10017,39 +10067,16 @@ Ps4EmitDraw(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
-    if (TessTri)
+    RasterTopology = Topology;
+    if (Tess)
     {
-        if (Indexed || IsIndirect ||
-            StartInstanceLocation != 0 || VertexOrIndexCount != 3U ||
-            Topology != PS4_3D_TOPO_PATCHLIST_TRI ||
-            Dev->NumRtvs != 1U || !HasRtv || Mrt || PsUavMask ||
-            SeparateSrvs || UsesVolumeMipLoads ||
-            !VsVar || VsVar->IsPointEs ||
-            Dev->Vs == NULL || !Dev->Vs->IsIdentityFloat4Vs ||
-            Layout == NULL || Layout->NumElements != 1U ||
-            Layout->Elements[0].DxgiFormat != DXGI_FORMAT_R32G32B32A32_FLOAT ||
-            Layout->Elements[0].AlignedByteOffset != 0U ||
-            Layout->Elements[0].InputRegister != 0U ||
-            Layout->Elements[0].InputSlot != 0U ||
-            Layout->Elements[0].InputSlotClass != 0U ||
-            Layout->Elements[0].InstanceStepRate != 0U ||
-            Streams[0].Resource == NULL || Streams[0].Stride != 16U ||
-            Streams[0].Offset != 0U || Streams[0].Resource->ByteSize < 3U * 16U ||
-            Streams[1].Resource != NULL || Streams[2].Resource != NULL ||
-            Streams[3].Resource != NULL)
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
-            return;
-        }
-        Hr = Ps4EnsureTessTriPair(Dev);
+        RasterTopology = Dev->Hs->AdvancedInfo.TessOutputPrimitive == 1U ? PS4_3D_TOPO_POINTLIST :
+                         Dev->Hs->AdvancedInfo.TessOutputPrimitive == 2U ? PS4_3D_TOPO_LINELIST :
+                                                                           PS4_3D_TOPO_TRILIST;
+        Hr = Mrt || PsUavMask ? E_NOTIMPL : Ps4EnsureTessRing(Dev);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
-            return;
-        }
-        if (PsVar != NULL && PsVar->ParamCount != 0U)
-        {
-            Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
     }
@@ -10125,8 +10152,8 @@ Ps4EmitDraw(
         if (Conflict)
         {
             UINT64 Options = VsVar->CompileOptions;
-            /* An ES has no variant with moved bindings. */
-            if (PointGs || !Ps4BuildVsBindingMap(Dev, VsVar, PsVar, &Options, &SeparateSrvs))
+            /* An ES or LS has no variant with moved bindings. */
+            if (PointGs || Tess || !Ps4BuildVsBindingMap(Dev, VsVar, PsVar, &Options, &SeparateSrvs))
             {
                 OutputDebugStringA("ps4d3d11: VS/PS bindings overflow the shared P43D table\n");
                 PrivateVsSrvs = TRUE;
@@ -10157,12 +10184,13 @@ Ps4EmitDraw(
                 VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, Options, SeparateSrvs);
                 if (VsVar == NULL || VsVar->hCodeAllocation == 0)
                     return;
+                ExportVar = VsVar;
             }
             if (PrivateVsSrvs)
                 SeparateSrvs = FALSE;
         }
     }
-    if (PrivateVsSrvs && !Dev->HasExperimentalSrvExt)
+    if (PrivateVsSrvs && (!Dev->HasExperimentalSrvExt || Tess))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10170,7 +10198,7 @@ Ps4EmitDraw(
 
     if (PsVar != NULL)
     {
-        Hr = Ps4LinkDrawInterpolators(Dev, VsVar, &PsVar, PsInputControls, &PsInputCount);
+        Hr = Ps4LinkDrawInterpolators(Dev, ExportVar, &PsVar, PsInputControls, &PsInputCount);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -10185,17 +10213,12 @@ Ps4EmitDraw(
     }
 
     UsesVolumeMipLoads = VsVar->UsesVolumeMipLoads || (PsVar != NULL && PsVar->UsesVolumeMipLoads);
-    if ((PointGs || GsSo) && UsesVolumeMipLoads)
+    if ((PointGs || GsSo || Tess) && UsesVolumeMipLoads)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (TessTri && UsesVolumeMipLoads)
-    {
-        Ps4SetError(Dev, E_NOTIMPL);
-        return;
-    }
-    if ((TessTri || GsSo) && (SeparateSrvs || PsUavMask))
+    if (GsSo && (SeparateSrvs || PsUavMask))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10296,7 +10319,7 @@ Ps4EmitDraw(
     /* Ps4WddmValidExtLayout lists the record layouts that take an extension. */
     if (!Ps4MeasureExtSrvs(ExtSrvs, ARRAYSIZE(ExtSrvs), &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 &&
-         (!Dev->HasExperimentalSrvExt || TessTri || GsSo || DrawAuto || PsUavMask || SeparateSrvs ||
+         (!Dev->HasExperimentalSrvExt || Tess || GsSo || DrawAuto || PsUavMask || SeparateSrvs ||
           (PrivateVsSrvs && VsVar->UsesVolumeMipLoads))))
     {
         OutputDebugStringA("ps4d3d11: draw outside the P43D SRV extension\n");
@@ -10318,23 +10341,18 @@ Ps4EmitDraw(
     if (DrawAuto && (Streams[0].Resource != Dev->DrawAutoSource ||
                      Streams[0].Offset != Dev->VertexOffsets[0] ||
                      Streams[0].Stride != Dev->VertexStrides[0] ||
-                     TessTri || PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
+                     PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
                      UsesVolumeMipLoads || Indexed || IsIndirect || TakeOcclusion))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
     /* VS, PS, DSV, index, indirect; then the VB, CB, SRV and RTV arrays. */
-    if (TessTri)
-        MaxDrawBindings = 4U + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_PS_CBS +
-                          PS4_3D_MAX_PS_SRVS + Dev->NumRtvs;
-    else
-        MaxDrawBindings = 5U + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS +
-                          PS4_3D_MAX_PS_SRVS + Dev->NumRtvs +
-                          (SeparateSrvs ? PS4_3D_MAX_VS_SRVS : 0U) +
-                          (PsUavMask ? PS4_3D_MAX_CS_UAVS : 0U) + (PointGs ? 3U : 0U) +
-                          (GsSo ? ActiveSoTargets * 2U : 0U) + (DrawAuto ? 1U : 0U);
-    MaxDrawBindings += ExtBindings;
+    MaxDrawBindings = 5U + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS +
+                      PS4_3D_MAX_PS_SRVS + Dev->NumRtvs +
+                      (SeparateSrvs ? PS4_3D_MAX_VS_SRVS : 0U) +
+                      (PsUavMask ? PS4_3D_MAX_CS_UAVS : 0U) + (PointGs || Tess ? 3U : 0U) +
+                      (GsSo ? ActiveSoTargets * 2U : 0U) + (DrawAuto ? 1U : 0U) + ExtBindings;
     if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD) + ExtBytes,
                                MaxDrawBindings + QueryPatch, MaxDrawBindings + QueryPatch))
     {
@@ -10347,8 +10365,8 @@ Ps4EmitDraw(
     if (DrawAuto)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
-    else if (TessTri)
-        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS_TRI |
+    else if (Tess)
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (GsSo)
     {
@@ -10410,7 +10428,7 @@ Ps4EmitDraw(
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER;
     if (PS4_3D_TOPO_IS_ADJACENCY(Topology))
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_ADJACENCY;
-    if ((HasDsv || Rs->DepthBias == 0) && PS4_3D_TOPO_IS_TRIANGLE(Topology) &&
+    if ((HasDsv || Rs->DepthBias == 0) && PS4_3D_TOPO_IS_TRIANGLE(RasterTopology) &&
         (Rs->DepthBias != 0 || Rs->SlopeScaledDepthBias != 0.0f))
     {
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
@@ -10592,57 +10610,25 @@ Ps4EmitDraw(
     }
 
     /* Vertex Shader */
-    if (!TessTri)
-    {
-        Cmd->Vs.CodeSizeBytes = VsVar->CodeSizeBytes;
-        Cmd->Vs.PgmRsrc1 = VsVar->PgmRsrc1;
-        Cmd->Vs.PgmRsrc2 = VsVar->PgmRsrc2;
-        Cmd->Vs.ParamCount = PointGs
-            ? Dev->Gs->GsCopyVsVariant.ParamCount : VsVar->ParamCount;
-    }
+    Cmd->Vs.CodeSizeBytes = VsVar->CodeSizeBytes;
+    Cmd->Vs.PgmRsrc1 = VsVar->PgmRsrc1;
+    Cmd->Vs.PgmRsrc2 = VsVar->PgmRsrc2;
+    Cmd->Vs.ParamCount = ExportVar->ParamCount;
     if (Cmd->Vs.ParamCount > PS4_3D_MAX_INTERP_PARAMS ||
         PsInputCount > PS4_3D_MAX_INTERP_PARAMS)
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP;
     if (VsVar->CompileOptions & PS4_GCN_COMPILE_VS_PRIMITIVE_ID)
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID;
-    if (PointGs ? Dev->Gs->GsCopyVsVariant.VsDistanceMasks : VsVar->VsDistanceMasks)
+    if (ExportVar->VsDistanceMasks)
     {
         Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES;
-        Cmd->Vs.VsDistanceMasks = PointGs ?
-            Dev->Gs->GsCopyVsVariant.VsDistanceMasks : VsVar->VsDistanceMasks;
+        Cmd->Vs.VsDistanceMasks = ExportVar->VsDistanceMasks;
     }
-    if (!TessTri)
-    {
-        Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress),
-                        VsVar->hCodeAllocation, 0, FALSE);
-        VsVar->LastQueuedBatch = Dev->CurrentBatch;
-    }
-    else
-    {
-        Cmd->TessTri.Ls.CodeSizeBytes = Dev->TessLsVariant.CodeSizeBytes;
-        Cmd->TessTri.Ls.PgmRsrc1 = Dev->TessLsVariant.PgmRsrc1;
-        Cmd->TessTri.Ls.PgmRsrc2 = Dev->TessLsVariant.PgmRsrc2;
-        Cmd->TessTri.Hs.CodeSizeBytes = Dev->TessHsVariant.CodeSizeBytes;
-        Cmd->TessTri.Hs.PgmRsrc1 = Dev->TessHsVariant.PgmRsrc1;
-        Cmd->TessTri.Hs.PgmRsrc2 = Dev->TessHsVariant.PgmRsrc2;
-        Cmd->TessTri.Ds.CodeSizeBytes = Dev->TessDsVariant.CodeSizeBytes;
-        Cmd->TessTri.Ds.PgmRsrc1 = Dev->TessDsVariant.PgmRsrc1;
-        Cmd->TessTri.Ds.PgmRsrc2 = Dev->TessDsVariant.PgmRsrc2;
-        Cmd->TessTri.RingBytes = PS4_GFX7_TESS_TRI_RING_BYTES;
-        Cmd->TessTri.Config = Dev->TessConfig;
-        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_LS_PATCH_OFFSET,
-                        Dev->TessLsVariant.hCodeAllocation, 0, FALSE);
-        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_HS_PATCH_OFFSET,
-                        Dev->TessHsVariant.hCodeAllocation, 0, FALSE);
-        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_DS_PATCH_OFFSET,
-                        Dev->TessDsVariant.hCodeAllocation, 0, FALSE);
-        Ps4AddPatchAddr(Dev, CmdOff, PS4_3D_TESS_TRI_RING_PATCH_OFFSET,
-                        Dev->hTessRing, 0, TRUE);
-        Dev->TessLsVariant.LastQueuedBatch = Dev->CurrentBatch;
-        Dev->TessHsVariant.LastQueuedBatch = Dev->CurrentBatch;
-        Dev->TessDsVariant.LastQueuedBatch = Dev->CurrentBatch;
-        Dev->TessRingBatch = Dev->CurrentBatch;
-    }
+    Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress),
+                    VsVar->hCodeAllocation, 0, FALSE);
+    VsVar->LastQueuedBatch = Dev->CurrentBatch;
+    if (Tess)
+        Ps4EmitTessStages(Dev, Cmd, CmdOff, &TessPipeline);
 
     if (PointGs && !GsSo)
     {
@@ -10878,7 +10864,8 @@ Ps4EmitDraw(
     if (!IsIndirect && !DrawAuto)
     {
         Dev->TotalVertices += (UINT64)VertexOrIndexCount * (UINT64)InstanceCount;
-        Dev->TotalPrimitives += (UINT64)Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount) *
+        Dev->TotalPrimitives += Tess ? VertexOrIndexCount / Dev->Hs->AdvancedInfo.InputControlPoints :
+                                (UINT64)Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount) *
                                 (UINT64)InstanceCount;
     }
 }
@@ -13176,7 +13163,8 @@ Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
     if (Dev->CommandOffset > 0)
         (VOID)Ps4FlushCommandBuffer(Dev);
     Ps4DestroyShaderVariant(Dev, &Dev->SoVariant);
-    Ps4InvalidateTessTriPair(Dev);
+    Ps4DeallocateStandalone(Dev, Dev->hTessRing);
+    Dev->hTessRing = 0;
     Ps4DeallocateStandalone(Dev, Dev->PredicateUpload);
     Ps4DeallocateStandalone(Dev, Dev->hPointGsRing);
     Dev->hPointGsRing = 0;
@@ -13835,6 +13823,27 @@ Ps4CreateGeometryShaderWithStreamOutput11_1(
         NULL, Signatures);
 }
 
+static VOID
+Ps4CreateTessShader11_1(
+    D3D10DDI_HDEVICE hDevice,
+    PS4_GCN_STAGE Stage,
+    const UINT *Code,
+    D3D10DDI_HSHADER hShader,
+    const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *Signatures)
+{
+    D3D11_1DDIARG_STAGE_IO_SIGNATURES Io;
+
+    ZeroMemory(&Io, sizeof(Io));
+    if (Signatures != NULL)
+    {
+        Io.pInputSignature = Signatures->pInputSignature;
+        Io.NumInputSignatureEntries = Signatures->NumInputSignatureEntries;
+        Io.pOutputSignature = Signatures->pOutputSignature;
+        Io.NumOutputSignatureEntries = Signatures->NumOutputSignatureEntries;
+    }
+    Ps4CreateTessShaderCommon(hDevice, Stage, Code, hShader, NULL, &Io);
+}
+
 static VOID APIENTRY
 Ps4CreateHullShader11_1(
     D3D10DDI_HDEVICE hDevice,
@@ -13843,9 +13852,8 @@ Ps4CreateHullShader11_1(
     D3D10DDI_HRTSHADER hRuntimeShader,
     const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *Signatures)
 {
-    (VOID)Signatures;
-    Ps4CreateHullShader(
-        hDevice, Code, hShader, hRuntimeShader, NULL);
+    (VOID)hRuntimeShader;
+    Ps4CreateTessShader11_1(hDevice, PS4_GCN_STAGE_HS, Code, hShader, Signatures);
 }
 
 static VOID APIENTRY
@@ -13856,9 +13864,8 @@ Ps4CreateDomainShader11_1(
     D3D10DDI_HRTSHADER hRuntimeShader,
     const D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES *Signatures)
 {
-    (VOID)Signatures;
-    Ps4CreateDomainShader(
-        hDevice, Code, hShader, hRuntimeShader, NULL);
+    (VOID)hRuntimeShader;
+    Ps4CreateTessShader11_1(hDevice, PS4_GCN_STAGE_DS, Code, hShader, Signatures);
 }
 
 static SIZE_T APIENTRY
@@ -14735,14 +14742,8 @@ Ps4CreateDevice(
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_PREDICATED_RESOLVE) != 0;
             }
             Dev->HasHardwareResourceMinLod = (Info.Caps & PS4GPU_CAP_GFX3D_RESOURCE_MINLOD) != 0;
-            {
-                WCHAR Enable[2];
-                Dev->HasPrivateTessTri =
-                    !IsD3D10 &&
-                    (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_TESS_TRI) != 0 &&
-                    GetEnvironmentVariableW(L"PS4_D3D11_TESS_TRI", Enable, ARRAYSIZE(Enable)) == 1U &&
-                    Enable[0] == L'1';
-            }
+            Dev->HasTessellation = !IsD3D10 &&
+                (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_TESS) != 0;
         }
     }
     /*
