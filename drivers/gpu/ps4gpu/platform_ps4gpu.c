@@ -2998,7 +2998,7 @@ SoftGpuPlatformQueryStart(
             {
                 if (Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxPointGsProbe"))
                 {
-                    HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d, FALSE);
+                    HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d);
                     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled point GS probe status=0x%08lx\n", (ULONG)HwStatus);
                     if (HwStatus == STATUS_SUCCESS &&
                         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxGeometryGsProbe"))
@@ -3013,12 +3013,6 @@ SoftGpuPlatformQueryStart(
                             Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: geometry stream output probe status=0x%08lx\n", (ULONG)HwStatus);
                         }
                     }
-                }
-                if (!Context->Hw.Gfx3d.AdvancedProbePending &&
-                    Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxCompiledTessTriProbe"))
-                {
-                    HwStatus = Ps4Gfx3dProbeAdvancedRaster(&Context->Hw.Gfx3d, TRUE);
-                    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: compiled triangle tessellation probe status=0x%08lx\n", (ULONG)HwStatus);
                 }
                 if (!Context->Hw.Gfx3d.AdvancedProbePending &&
                     Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTessProbe"))
@@ -7065,24 +7059,6 @@ Ps4IsValid3dPatchSlot(
             return FALSE;
     }
 
-    if (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd))
-    {
-        if (RecordOffset == PS4_3D_TESS_TRI_LS_PATCH_OFFSET ||
-            RecordOffset == PS4_3D_TESS_TRI_HS_PATCH_OFFSET ||
-            RecordOffset == PS4_3D_TESS_TRI_DS_PATCH_OFFSET)
-            return TRUE;
-        if (RecordOffset == PS4_3D_TESS_TRI_RING_PATCH_OFFSET)
-        {
-            *IsWriteTarget = TRUE;
-            return TRUE;
-        }
-        if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTri) &&
-             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress) ||
-            RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress))
-            return FALSE;
-    }
-
     if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {
         if (RecordOffset == PS4_3D_TESS_HS_PATCH_OFFSET || RecordOffset == PS4_3D_TESS_DS_PATCH_OFFSET)
@@ -7341,13 +7317,6 @@ Ps4Zero3dCmdAddresses(
     else if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
     {
         Cmd->DrawAuto.CursorAddress = 0ULL;
-    }
-    else if (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd))
-    {
-        Cmd->TessTri.Ls.CodeAddress = 0ULL;
-        Cmd->TessTri.Hs.CodeAddress = 0ULL;
-        Cmd->TessTri.Ds.CodeAddress = 0ULL;
-        Cmd->TessTri.RingAddress = 0ULL;
     }
     else if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {
@@ -7745,31 +7714,6 @@ Ps4Compute3dPatchSpan(
                 return FALSE;
             *OutSpan = TotalBytes;
             return TRUE;
-        }
-    }
-
-    if (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd))
-    {
-        if (RecordOffset == PS4_3D_TESS_TRI_LS_PATCH_OFFSET)
-        {
-            *OutSpan = Cmd->TessTri.Ls.CodeSizeBytes;
-            return *OutSpan != 0ULL && (AllocationOffset & 0xFFUL) == 0UL;
-        }
-        if (RecordOffset == PS4_3D_TESS_TRI_HS_PATCH_OFFSET)
-        {
-            *OutSpan = Cmd->TessTri.Hs.CodeSizeBytes;
-            return *OutSpan != 0ULL && (AllocationOffset & 0xFFUL) == 0UL;
-        }
-        if (RecordOffset == PS4_3D_TESS_TRI_DS_PATCH_OFFSET)
-        {
-            *OutSpan = Cmd->TessTri.Ds.CodeSizeBytes;
-            return *OutSpan != 0ULL && (AllocationOffset & 0xFFUL) == 0UL;
-        }
-        if (RecordOffset == PS4_3D_TESS_TRI_RING_PATCH_OFFSET)
-        {
-            *OutSpan = Cmd->TessTri.RingBytes;
-            return *OutSpan == PS4_GFX7_TESS_TRI_RING_BYTES &&
-                   (AllocationOffset & ((1ULL << 19) - 1ULL)) == 0ULL;
         }
     }
 

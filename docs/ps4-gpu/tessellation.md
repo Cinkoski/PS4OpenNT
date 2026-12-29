@@ -4,21 +4,15 @@ Design for general hull and domain shaders in `ps4d3d11` and `ps4gpu`, and the
 order of the pull requests. Console evidence belongs in
 [`docs/validation.md`](../validation.md).
 
-## Starting point
-
-- `Ps4GcnCompileTessTri` accepts one FXC token sequence: one patch, three control
-  points, tri domain, integer partitioning. `tess_tri_read_hs` and
-  `tess_tri_read_ds` compare every token and reject everything else, so another
-  shader draws nothing and sets `E_NOTIMPL`.
-- The branch `d3d11-fl11-wip` also has `tess_generic_read_hs` and
-  `tess_generic_read_ds`. They skip the instructions they do not know and take the
-  factors from the start of the immediate constant buffer, so they compile an
-  arbitrary shader into a wrong one. They are not on this branch. Do not port them.
-- P43D v12 carries that one draw. The new path replaces the v12 path, the token
-  readers and `Ps4GcnIsIdentityFloat4Vs`; it does not extend them.
+## Rules
 
 A shader that the compiler cannot translate completely must fail with a message.
-No step may guess.
+No step may guess. The branch `d3d11-fl11-wip` has `tess_generic_read_hs` and
+`tess_generic_read_ds`, which skip the instructions they do not know and take the
+factors from the start of the immediate constant buffer. Do not port them.
+
+P43D v12 and `Ps4GcnCompileTessTri`, which drew one fixed FXC triangle patch, are
+gone. Do not use record version 12 again.
 
 ## Hardware contract
 
@@ -62,7 +56,7 @@ then run on any compute unit, and the `LDS_SIZE` workaround for Bonaire and Kabi
 is not needed (`si_multiwave_lds_size_workaround`).
 
 Open for the console: the primitive restart and instancing bits above on Liverpool,
-and the winding. `Ps4GcnTessMapCik` maps D3D CW to `OUTPUT_TRIANGLE_CW`. Mesa swaps
+and the winding. The miniport maps D3D CW to `OUTPUT_TRIANGLE_CW`. Mesa swaps
 the two for OpenGL, where V points the other way. A culling test decides this.
 
 ## Memory layout
@@ -198,6 +192,28 @@ All cases run even when one has a wrong image. A failed case logs the first wron
 DWORD, its patch, the factors that the patch should have, and the start of the first
 four groups in the factor ring. A hang fails adapter start, as for the other probes.
 
+## User-mode driver
+
+`Ps4EmitDraw` takes the tessellation path when a hull shader is bound. It needs
+`PS4GPU_UMD_FEATURE_TESS`.
+
+- `Ps4PrepareTessDraw` checks the draw. A shader pair or a topology that D3D11 forbids
+  sets `E_INVALIDARG`; a valid draw that v18 cannot carry sets `E_NOTIMPL`. An
+  incomplete last patch is dropped, and a draw without a whole patch does nothing.
+- `Ps4ResolveTessPipeline` compiles the LS, HS and DS. Each shader keeps its variants
+  under the stage it runs as and a hash of the layout that it is linked with, so a
+  vertex shader can serve tessellated and other draws in turn.
+- The HS and DS are compiled at the first draw, because the layout needs both.
+- The device allocates the ring at its first tessellated draw and keeps it.
+- A pixel shader that reads `SV_PrimitiveID` gets the patch ID from a DS compiled with
+  `PS4_GCN_COMPILE_VS_PRIMITIVE_ID`.
+- Not supported yet, with `E_NOTIMPL`: constant buffers, shader resources and samplers in
+  the HS or DS, indexed, instanced, indirect and `DrawAuto` draws, a GS, stream output,
+  MRT, pixel-shader UAVs, vertex-shader SRVs outside the shared table, SRV extensions.
+
+`ps4d3d11.tess_draw` runs this code on the host with the shaders of the boot probe and
+checks the records with the validation of the miniport.
+
 ## Pull requests
 
 Each one is reviewable alone. Nothing before 6 changes what an application can draw,
@@ -211,7 +227,7 @@ so 1 to 4 need only a regression run on the console.
 | 4 | Compiler: DS as VS, linked to the PS | Execute LS, HS and DS in sequence and compare positions and attributes with a CPU model | Regression only |
 | 5 | Miniport: patches per group, LDS and ring sizes, general PM4 state; a boot probe with several patches and domains | Limits of the planner, PM4 words, probe code equal to compiler output | The probe line in the boot log; the system still starts |
 | 6 | P43D record for general tessellation draws in the miniport, behind the probe result | Record validation, address patching, truncated and conflicting records | Regression only |
-| 7 | UMD: direct draws with 1 to 32 control points and any input layout; remove the v12 path and the token readers | Draw-to-record tests, unsupported state sets an error | New `tess` group of `ps4d3d11test`: domains, partitioning, winding, wireframe, many patches |
+| 7 | UMD: direct draws with 1 to 32 control points and any input layout; removal of the v12 path and the token readers | Draw-to-record tests, unsupported state sets an error | New `tess` group of `ps4d3d11test`: domains, partitioning, winding, wireframe, many patches |
 | 8 | Constant buffers, shader resources and samplers of HS and DS | Table contents per stage, slots above 16 | Displacement map in the DS, camera-dependent factors in the HS |
 | 9 | Indexed, instanced and indirect draws | Index and instance offsets, `IA_MULTI_VGT_PARAM` per case | The same cases, also `SV_PrimitiveID` with instancing |
 | 10 | DS as ES: tessellation with a GS and with stream output | Execute all stages; ring sizes | Cases with GS, stream output and both |

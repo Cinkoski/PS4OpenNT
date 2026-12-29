@@ -3870,7 +3870,6 @@ Ps4WddmMapTopology(
         case PS4_3D_TOPO_LINESTRIP_ADJ: return CIK_DI_PT_LINESTRIP_ADJ;
         case PS4_3D_TOPO_TRILIST_ADJ:   return CIK_DI_PT_TRILIST_ADJ;
         case PS4_3D_TOPO_TRISTRIP_ADJ:  return CIK_DI_PT_TRISTRIP_ADJ;
-        case PS4_3D_TOPO_PATCHLIST_TRI: return 9UL;
         default:                    return CIK_DI_PT_TRILIST;
     }
 }
@@ -5447,7 +5446,6 @@ C_ASSERT(PS4_TESS_TRI_IB_BYTES >= PS4_WDDM_3D_SLOT_IB_OFF + 4096UL);
 
 C_ASSERT(PS4_PROBE_ES_RING_DESC_OFFSET + 4 * sizeof(ULONG) <= PS4_3D_VS_TBL_SIZE);
 C_ASSERT(sizeof(Ps4ProbeEsCode) <= 256 && sizeof(Ps4ProbeGsCode) <= 256 && sizeof(Ps4ProbeCopyVsCode) <= 256);
-C_ASSERT(sizeof(Ps4ProbeLsCode) <= 256 && sizeof(Ps4ProbeHsCode) <= 256 && sizeof(Ps4ProbeDsCode) <= 256);
 C_ASSERT(sizeof(Ps4GcnPsOcclusionProbe) <= 256);
 
 static VOID
@@ -8101,34 +8099,6 @@ Ps4Gfx3dEmitGsSoDraw(
                                    GsTable, VsTblMc, VsTbl);
 }
 
-static BOOLEAN
-Ps4Gfx3dEmitTessTriDraw(
-    _Inout_ PPS4_IB_BUILDER Ib,
-    _In_ const PS4_WDDM_3D_CMD *Cmd,
-    _In_ const PS4_WDDM_3D_ADDRS *Addrs)
-{
-    PS4_GFX7_STAGE Ls, Hs, Ds;
-
-    if (Ib == NULL || Cmd == NULL || Addrs == NULL ||
-        !Ps4WddmValidTessTriDraw(Cmd) ||
-        Addrs->Vbs[0] == 0ULL || Addrs->TessLsCode == 0ULL ||
-        Addrs->TessHsCode == 0ULL || Addrs->TessDsCode == 0ULL ||
-        Addrs->TessRing == 0ULL)
-        return FALSE;
-    Ls.Address = Addrs->TessLsCode;
-    Ls.Rsrc1 = Cmd->TessTri.Ls.PgmRsrc1;
-    Ls.Rsrc2 = Cmd->TessTri.Ls.PgmRsrc2;
-    Hs.Address = Addrs->TessHsCode;
-    Hs.Rsrc1 = Cmd->TessTri.Hs.PgmRsrc1;
-    Hs.Rsrc2 = Cmd->TessTri.Hs.PgmRsrc2;
-    Ds.Address = Addrs->TessDsCode;
-    Ds.Rsrc1 = Cmd->TessTri.Ds.PgmRsrc1;
-    Ds.Rsrc2 = Cmd->TessTri.Ds.PgmRsrc2;
-    return Ps4Gfx7EmitCompiledTessTriPipeline(
-        Ib, &Ls, &Hs, &Ds, Addrs->Vbs[0], Addrs->TessRing,
-        Cmd->TessTri.RingBytes);
-}
-
 /* The vertex shader of the record runs as LS, with the user SGPRs of a VS. */
 static BOOLEAN
 Ps4Gfx3dEmitTessDraw(
@@ -8214,7 +8184,6 @@ Ps4Gfx3dBuildWddmCmdIb(
         ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL &&
          (!PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) ||
           (!Gfx3d->SoStatsProbePassed && !Addrs->ProbeSoStats))) ||
-        (PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd) && !Gfx3d->TessTriProbePassed) ||
         (PS4_WDDM_3D_CMD_HAS_TESS(Cmd) && !Gfx3d->TessProbePassed && !Addrs->ProbeTess))
         return STATUS_NOT_SUPPORTED;
 
@@ -8645,7 +8614,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                            Cmd->GsSo.GeometryPresent;
             BOOLEAN RasterizedGsSo = PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) &&
                            Cmd->GsSo.RasterizedStream != UINT_MAX;
-            BOOLEAN TessTri = PS4_WDDM_3D_CMD_HAS_TESS_TRI(Cmd);
             BOOLEAN Tess = PS4_WDDM_3D_CMD_HAS_TESS(Cmd);
             ULONG RasterTopology = Tess ? Ps4WddmTessRasterTopology(Cmd) : Cmd->Topology;
             BOOLEAN ProbeDrawAuto = Addrs->ProbeDrawAutoCounter != 0ULL;
@@ -8742,13 +8710,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                  Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
                  Addrs->PointGsRing == 0ULL || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
-                return STATUS_INVALID_PARAMETER;
-            if (TessTri &&
-                (!Ps4WddmValidTessTriDraw(Cmd) || !D3dDraw ||
-                 StreamOutput || Predicated || ProbeVsSoPass || ProbeDrawAuto ||
-                 CountSamples || Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
-                 Addrs->Mrt || !HasUserPs || !HasRtv ||
-                 PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
                 return STATUS_INVALID_PARAMETER;
             if (Tess != (Cmd->Topology == PS4_3D_TOPO_PATCHLIST))
                 return STATUS_INVALID_PARAMETER;
@@ -8875,8 +8836,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                 TargetW = TargetH = PS4_WDDM_RASTER_MAX_DIM;
             }
 
-            if (!TessTri &&
-                (Addrs->VsCode == 0ULL || (Addrs->VsCode & 0xFFULL) != 0ULL))
+            if (Addrs->VsCode == 0ULL || (Addrs->VsCode & 0xFFULL) != 0ULL)
                 return STATUS_INVALID_PARAMETER;
 
             if (HasUserPs && (Addrs->PsCode & 0xFFULL) != 0ULL)
@@ -9226,7 +9186,7 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             /* A GS moves the vertex shader to ES; its copy shader takes the VS bank below. */
             VsPgmLo = PointGs || GsSo ? mmSPI_SHADER_PGM_LO_ES : mmSPI_SHADER_PGM_LO_VS;
-            if (!TessTri && !Tess)
+            if (!Tess)
                 Ps4WddmEmitVertexStage(&Ib, Cmd, Addrs, VsPgmLo, VsTblMc, VsTbl);
 
             if (ProbeVsSoPass)
@@ -9309,9 +9269,6 @@ Ps4Gfx3dBuildWddmCmdIb(
                 if (!Ps4Gfx3dEmitGsSoDraw(&Ib, Cmd, Addrs, GsTblMc, VsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
-            else if (TessTri &&
-                     !Ps4Gfx3dEmitTessTriDraw(&Ib, Cmd, Addrs))
-                return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             else if (Tess &&
                      !Ps4Gfx3dEmitTessDraw(&Ib, Cmd, Addrs, PsTblMc, VsTblMc, VsTbl))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
@@ -9386,8 +9343,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                     CountSamples || ProbeVsSoPass || StreamOutput || ProbeDrawAuto ||
                     !HasUserPs || !HasRtv || HasDsv || Addrs->ProbeMsaa || NativeMrt ||
                     PipelineStats || Cmd->InstanceCount != 1UL ||
-                    Cmd->Topology != (Addrs->ProbeAdvanced->Tessellate ? PS4_3D_TOPO_TRILIST : PS4_3D_TOPO_POINTLIST) ||
-                    Cmd->VertexOrIndexCount != (Addrs->ProbeAdvanced->Tessellate ? 3UL : 1UL) ||
+                    Cmd->Topology != PS4_3D_TOPO_POINTLIST ||
+                    Cmd->VertexOrIndexCount != 1UL ||
                     !Ps4Gfx7EmitAdvancedProbeDraw(&Ib, Addrs->ProbeAdvanced, VsTblMc, VsTbl))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             }
@@ -10280,40 +10237,26 @@ Done:
 }
 
 NTSTATUS
-Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
+Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d)
 {
     static const struct
     {
         const ULONG *Code;
         ULONG Bytes, Rsrc1, Rsrc2;
-    } Shaders[2][3] = {
-        {
-            {Ps4ProbeEsCode, sizeof(Ps4ProbeEsCode), PS4_PROBE_Es_RSRC1, PS4_PROBE_Es_RSRC2},
-            {Ps4ProbeGsCode, sizeof(Ps4ProbeGsCode), PS4_PROBE_Gs_RSRC1, PS4_PROBE_Gs_RSRC2},
-            {Ps4ProbeCopyVsCode, sizeof(Ps4ProbeCopyVsCode), PS4_PROBE_CopyVs_RSRC1, PS4_PROBE_CopyVs_RSRC2},
-        },
-        {
-            {Ps4ProbeLsCode, sizeof(Ps4ProbeLsCode), PS4_PROBE_Ls_RSRC1, PS4_PROBE_Ls_RSRC2},
-            {Ps4ProbeHsCode, sizeof(Ps4ProbeHsCode), PS4_PROBE_Hs_RSRC1, PS4_PROBE_Hs_RSRC2},
-            {Ps4ProbeDsCode, sizeof(Ps4ProbeDsCode), PS4_PROBE_Ds_RSRC1, PS4_PROBE_Ds_RSRC2},
-        },
+    } Shaders[3] = {
+        {Ps4ProbeEsCode, sizeof(Ps4ProbeEsCode), PS4_PROBE_Es_RSRC1, PS4_PROBE_Es_RSRC2},
+        {Ps4ProbeGsCode, sizeof(Ps4ProbeGsCode), PS4_PROBE_Gs_RSRC1, PS4_PROBE_Gs_RSRC2},
+        {Ps4ProbeCopyVsCode, sizeof(Ps4ProbeCopyVsCode), PS4_PROBE_CopyVs_RSRC1, PS4_PROBE_CopyVs_RSRC2},
     };
-    /* DS adds (u,v,cp0.w,0) to CP0. The scissor sample (1.5,6.5)
-     * lies strictly inside that triangle and is the exact GS point center. */
-    static const float Patch[3][4] = {
-        {-1.0f, -1.0f, -0.5f, 1.0f},
-        { 1.0f, -1.0f, -0.5f, 1.0f},
-        {-1.0f,  1.0f, -0.5f, 1.0f},
-    };
-    const ULONG Mode = Tessellate ? 1UL : 0UL;
-    const ULONG Align = Tessellate ? 1UL << 19 : 512UL;
+    /* The scissor sample (1.5,6.5) is the exact GS point center. */
+    const ULONG Align = 512UL;
     const ULONGLONG Limit = 1ULL << 40;
     PS4_WDDM_3D_CMD Cmd = {0};
     PS4_WDDM_3D_ADDRS Addrs = {0};
     PS4_GFX7_ADVANCED_PROBE Probe = {0};
     PS4_IB_BUILDER Ib;
     PPS4_GPU_ALLOC Bo;
-    ULONG i, CodeOffset, InputOffset, ZpassOffset, RtvOffset, SlotOffset, Bytes, Dwords;
+    ULONG EsBytes, GsBytes, i, CodeOffset, ZpassOffset, RtvOffset, SlotOffset, Bytes, Dwords;
     ULONGLONG Mc, IbMc, Fence = 0, Samples = 0;
     PUCHAR Cpu;
     NTSTATUS Status;
@@ -10324,26 +10267,18 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
         Gfx3d->Gfx->Config.NumShaderEngines != 2UL)
         return STATUS_NOT_SUPPORTED;
 
-    Probe.Tessellate = Tessellate;
-    if (Tessellate)
-        Probe.RingBytes = PS4_GFX7_TESS_TRI_RING_BYTES;
-    else
-    {
-        ULONG EsBytes, GsBytes;
-        if (!Ps4Gfx7PointGsRingSizes(2UL, PS4_PROBE_ES_ITEM_DWORDS, PS4_PROBE_GS_VERTEX_DWORDS,
-                                   PS4_PROBE_GS_MAX_VERTICES, &EsBytes, &GsBytes))
-            return STATUS_INVALID_PARAMETER;
-        Probe.RingBytes = (ULONGLONG)EsBytes + GsBytes;
-    }
+    if (!Ps4Gfx7PointGsRingSizes(2UL, PS4_PROBE_ES_ITEM_DWORDS, PS4_PROBE_GS_VERTEX_DWORDS,
+                               PS4_PROBE_GS_MAX_VERTICES, &EsBytes, &GsBytes))
+        return STATUS_INVALID_PARAMETER;
+    Probe.RingBytes = (ULONGLONG)EsBytes + GsBytes;
     CodeOffset = (ULONG)Probe.RingBytes;
-    InputOffset = CodeOffset + 4UL * 256UL;
-    ZpassOffset = InputOffset + 256UL;
+    ZpassOffset = CodeOffset + 4UL * 256UL;
     RtvOffset = ZpassOffset + ((sizeof(PS4_3D_OCCLUSION_RESULT) + 255UL) & ~255UL);
     SlotOffset = RtvOffset + 8UL * 256UL;
     Bytes = SlotOffset + PS4_TESS_TRI_IB_BYTES;
 
     KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
-    Bo = Tessellate ? &Gfx3d->CompiledTessProbeBo : &Gfx3d->PointGsProbeBo;
+    Bo = &Gfx3d->PointGsProbeBo;
     if (Gfx3d->AdvancedProbePending || Bo->Size)
     {
         Status = STATUS_INVALID_DEVICE_STATE;
@@ -10365,17 +10300,12 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     for (i = 0; i < RTL_NUMBER_OF(Probe.Stages); ++i)
     {
         ULONG Offset = CodeOffset + i * 256UL;
-        RtlCopyMemory(Cpu + Offset, Shaders[Mode][i].Code, Shaders[Mode][i].Bytes);
+        RtlCopyMemory(Cpu + Offset, Shaders[i].Code, Shaders[i].Bytes);
         Probe.Stages[i].Address = Mc + Offset;
-        Probe.Stages[i].Rsrc1 = Shaders[Mode][i].Rsrc1;
-        Probe.Stages[i].Rsrc2 = Shaders[Mode][i].Rsrc2;
+        Probe.Stages[i].Rsrc1 = Shaders[i].Rsrc1;
+        Probe.Stages[i].Rsrc2 = Shaders[i].Rsrc2;
     }
     RtlCopyMemory(Cpu + CodeOffset + 3UL * 256UL, Ps4GcnPsOcclusionProbe, sizeof(Ps4GcnPsOcclusionProbe));
-    if (Tessellate)
-    {
-        RtlCopyMemory(Cpu + InputOffset, Patch, sizeof(Patch));
-        Probe.InputMc = Mc + InputOffset;
-    }
     RtlZeroMemory(Cpu + ZpassOffset, sizeof(PS4_3D_OCCLUSION_RESULT));
     Probe.ZpassMc = Mc + ZpassOffset;
 
@@ -10384,8 +10314,8 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
     Cmd.Op = PS4_3D_OP_DRAW;
     Cmd.DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE;
-    Cmd.Topology = Tessellate ? PS4_3D_TOPO_TRILIST : PS4_3D_TOPO_POINTLIST;
-    Cmd.VertexOrIndexCount = Tessellate ? 3UL : 1UL;
+    Cmd.Topology = PS4_3D_TOPO_POINTLIST;
+    Cmd.VertexOrIndexCount = 1UL;
     Cmd.InstanceCount = 1UL;
     Cmd.CullMode = PS4_3D_CULL_NONE;
     Cmd.RtvFormat = PS4_3D_FMT_B8G8R8A8_UNORM;
@@ -10399,8 +10329,8 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     Cmd.ScissorRight = 2;
     Cmd.ScissorBottom = 7;
     /* The common raster builder requires VS metadata; the probe binds its
-     * actual copy VS or DS, including the user-data ABI, before the draw. */
-    Cmd.Vs.CodeSizeBytes = Shaders[Mode][2].Bytes;
+     * actual copy VS, including the user-data ABI, before the draw. */
+    Cmd.Vs.CodeSizeBytes = Shaders[2].Bytes;
     Cmd.Vs.PgmRsrc1 = Probe.Stages[2].Rsrc1;
     Cmd.Vs.PgmRsrc2 = Probe.Stages[2].Rsrc2;
     Cmd.Ps.CodeSizeBytes = sizeof(Ps4GcnPsOcclusionProbe);
@@ -10430,7 +10360,7 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     Gfx3d->AdvancedProbePending = TRUE;
     KeMemoryBarrier();
     Ps4Gmc7FlushHdp(Gfx3d->Gmc);
-    Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: advanced raster tess=%u submit dwords=%lu\n", (ULONG)Tessellate, Ib.Pos);
+    Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: advanced raster submit dwords=%lu\n", Ib.Pos);
     Status = Ps4Gfx7SubmitIb(Gfx3d->Gfx, FALSE, IbMc, Ib.Pos, 0UL, &Fence);
     if (Status != STATUS_SUCCESS)
     {
@@ -10452,11 +10382,9 @@ Ps4Gfx3dProbeAdvancedRaster(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Tessellate)
     if (!Ps4Gfx7ReadZpassCount((const volatile PS4_3D_OCCLUSION_RESULT *)(Cpu + ZpassOffset), &Samples) ||
         Samples != 1ULL)
         Status = STATUS_DATA_ERROR;
-    else if (Tessellate)
-        Gfx3d->TessTriProbePassed = TRUE;
     else
         Gfx3d->PointGsProbePassed = TRUE;
-    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: advanced raster tess=%u fence=%I64u samples=%I64u\n", (ULONG)Tessellate, Fence, Samples);
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: advanced raster fence=%I64u samples=%I64u\n", Fence, Samples);
     goto Done;
 
 FreeUnsubmitted:

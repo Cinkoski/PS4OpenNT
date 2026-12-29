@@ -189,9 +189,9 @@ typedef struct
     PPS4_GMC7_STATE Gmc;
     struct { PUCHAR CpuVa; ULONGLONG GpuMcAddr; } IbBo;
     struct { ULONGLONG GpuMcAddr; } ShaderBo;
-    PS4_GPU_ALLOC PointGsProbeBo, CompiledTessProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo;
+    PS4_GPU_ALLOC PointGsProbeBo, GeometryGsProbeBo, GsSoProbeBo, TessProbeBo;
     BOOLEAN AdvancedProbePending;
-    BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessTriProbePassed, TessProbePassed;
+    BOOLEAN GeometryGsProbePassed, PointGsProbePassed, TessProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
@@ -216,7 +216,7 @@ typedef struct
 {
     ULONGLONG Rtv, Src, Dst, Predicate;
     ULONGLONG VsCode, PsCode, GsCode, GsCopyVsCode, PointGsRing;
-    ULONGLONG TessLsCode, TessHsCode, TessDsCode, TessRing;
+    ULONGLONG TessHsCode, TessDsCode, TessRing;
     ULONGLONG Vbs[PS4_3D_MAX_VBS];
     const struct _PS4_GFX7_TESS_TRI_BACKING *ProbeTessTri;
     const struct _PS4_GFX7_ADVANCED_PROBE *ProbeAdvanced;
@@ -5048,33 +5048,6 @@ static void TestTessTriProbePackets(void)
     CHECK(ReadPm4Register(&ib, 0x79, 0x250) == 0x12345600);
     CHECK(ReadPm4Register(&ib, 0x69, 0x200002d6) == 0xc301);
     CHECK(ReadPm4Register(&ib, 0x79, 0x10000242) == 9);
-
-    {
-        const PS4_GFX7_STAGE compiled_ls = {ls.Address, 0x012c0001, 0x88};
-        const PS4_GFX7_STAGE compiled_hs = {hs.Address, 0x002c0041, 0x90};
-        const PS4_GFX7_STAGE compiled_ds = {ds.Address, 0x022c0001, 0x88};
-        const ULONGLONG input = 0x1200100000ULL, ring = 0x1200180000ULL;
-        const ULONGLONG ring_bytes = 0x808000ULL;
-
-        ib.Pos = 0;
-        CHECK(!Ps4Gfx7EmitCompiledTessTriPipeline(&ib, &ls, &compiled_hs, &compiled_ds,
-                                                input, ring, ring_bytes) && !ib.Pos);
-        CHECK(!Ps4Gfx7EmitCompiledTessTriPipeline(&ib, &compiled_ls, &compiled_hs, &compiled_ds,
-                                                ring, ring, ring_bytes) && !ib.Pos);
-        CHECK(!Ps4Gfx7EmitCompiledTessTriPipeline(&ib, &compiled_ls, &compiled_hs, &compiled_ds,
-                                                input, ring, ring_bytes - 1) && !ib.Pos);
-        CHECK(Ps4Gfx7EmitCompiledTessTriPipeline(&ib, &compiled_ls, &compiled_hs, &compiled_ds,
-                                               input, ring, ring_bytes));
-        CHECK(ReadPm4Register(&ib, 0x79, 0x250) == 0x12009700);
-        CHECK(ReadPm4Register(&ib, 0x76, 0x14c) == 0x00100000 &&
-              ReadPm4Register(&ib, 0x76, 0x14e) == 48);
-        CHECK(ReadPm4Register(&ib, 0x76, 0x10c) == 0x00970000 &&
-              ReadPm4Register(&ib, 0x76, 0x10e) == 0x18000);
-        CHECK(ReadPm4Register(&ib, 0x76, 0x110) == 0x00180000 &&
-              ReadPm4Register(&ib, 0x76, 0x112) == 0x7f0000);
-        for (ULONG i = 0; i < 4; ++i)
-            CHECK(ReadPm4Register(&ib, 0x76, 0x04c + i) == ReadPm4Register(&ib, 0x76, 0x110 + i));
-    }
 }
 
 static NTSTATUS Ps4Gmc7VramAlloc(PPS4_GMC7_STATE gmc, ULONGLONG bytes, ULONGLONG align,
@@ -5140,16 +5113,17 @@ static NTSTATUS TestBuildAdvancedRaster(const PS4_WDDM_3D_CMD *cmd, const PS4_WD
                                        void *cpu, ULONGLONG mc, ULONG bytes, PULONGLONG ib, PULONG dwords)
 {
     const PS4_GFX7_ADVANCED_PROBE *probe = addrs->ProbeAdvanced;
-    const PS4_GPU_ALLOC *bo = probe->Tessellate ? &SrvProbe->CompiledTessProbeBo : &SrvProbe->PointGsProbeBo;
+    const PS4_GPU_ALLOC *bo = &SrvProbe->PointGsProbeBo;
     PUCHAR base = bo->CpuVa;
     ULONG *table = cpu;
+    const ULONG *desc;
     PS4_IB_BUILDER stream;
     ULONG draw;
 
     CHECK(cmd->RtvWidth == 8 && cmd->RtvHeight == 8 && cmd->RtvPitchBytes == 256 &&
           cmd->ScissorLeft == 1 && cmd->ScissorTop == 6 && cmd->ScissorRight == 2 && cmd->ScissorBottom == 7 &&
-          cmd->Topology == (probe->Tessellate ? PS4_3D_TOPO_TRILIST : PS4_3D_TOPO_POINTLIST) &&
-          cmd->VertexOrIndexCount == (probe->Tessellate ? 3 : 1) && cmd->InstanceCount == 1);
+          cmd->Topology == PS4_3D_TOPO_POINTLIST &&
+          cmd->VertexOrIndexCount == 1 && cmd->InstanceCount == 1);
     CHECK(probe->RingMc == bo->GpuMcAddr && probe->RingMc + probe->RingBytes == probe->Stages[0].Address &&
           addrs->Rtv + 2048 == mc && mc + bytes <= bo->GpuMcAddr + bo->Size &&
           addrs->VsCode == probe->Stages[2].Address &&
@@ -5160,25 +5134,13 @@ static NTSTATUS TestBuildAdvancedRaster(const PS4_WDDM_3D_CMD *cmd, const PS4_WD
     CHECK(Ps4Gfx7EmitAdvancedProbeDraw(&stream, probe, mc, table));
     draw = stream.Pos - 10;
     CHECK(stream.Base[draw] == 0xc0012d00 && stream.Base[draw + 1] == cmd->VertexOrIndexCount);
-    if (probe->Tessellate)
-    {
-        const ULONG *patch = (const ULONG *)(base + (probe->InputMc - bo->GpuMcAddr));
-        CHECK(patch[0] == 0xbf800000 && patch[2] == 0xbf000000 && patch[3] == 0x3f800000);
-        CHECK(ReadPm4Register(&stream, 0x79, 0x10000242) == 9 &&
-              ReadPm4Register(&stream, 0x76, 0x14c) == (ULONG)probe->InputMc &&
-              ReadPm4Register(&stream, 0x76, 0x147) == 0xffff &&
-              ReadPm4Register(&stream, 0x69, 0x2d5) == 0x145);
-    }
-    else
-    {
-        const ULONG *desc = table + PS4_PROBE_ES_RING_DESC_OFFSET / sizeof(ULONG);
-        CHECK(desc[0] == (ULONG)probe->RingMc && desc[1] & (1u << 31));
-        CHECK(ReadPm4Register(&stream, 0x76, 0xcc) == (ULONG)mc &&
-              ReadPm4Register(&stream, 0x76, 0xcd) == (ULONG)(mc >> 32) &&
-              ReadPm4Register(&stream, 0x76, 0xc7) == 0xffff &&
-              ReadPm4Register(&stream, 0x76, 0x87) == 0xffff &&
-              ReadPm4Register(&stream, 0x69, 0x2d5) == 0xb0);
-    }
+    desc = table + PS4_PROBE_ES_RING_DESC_OFFSET / sizeof(ULONG);
+    CHECK(desc[0] == (ULONG)probe->RingMc && desc[1] & (1u << 31));
+    CHECK(ReadPm4Register(&stream, 0x76, 0xcc) == (ULONG)mc &&
+          ReadPm4Register(&stream, 0x76, 0xcd) == (ULONG)(mc >> 32) &&
+          ReadPm4Register(&stream, 0x76, 0xc7) == 0xffff &&
+          ReadPm4Register(&stream, 0x76, 0x87) == 0xffff &&
+          ReadPm4Register(&stream, 0x69, 0x2d5) == 0xb0);
     AdvancedZpass = (void *)(base + (probe->ZpassMc - bo->GpuMcAddr));
     *ib = mc + PS4_WDDM_3D_SLOT_IB_OFF;
     *dwords = stream.Pos;
@@ -5387,37 +5349,32 @@ static void TestAdvancedProbes(void)
     SrvProbeDraws = 0;
     AdvancedSamples = 1;
     AdvancedSubmitStatus = STATUS_INSUFFICIENT_RESOURCES;
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, FALSE) == STATUS_INSUFFICIENT_RESOURCES &&
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state) == STATUS_INSUFFICIENT_RESOURCES &&
           !state.AdvancedProbePending && !state.PointGsProbeBo.Size && gmc.Frees == 1 &&
           !state.PointGsProbePassed);
     AdvancedSubmitStatus = STATUS_SUCCESS;
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, FALSE) == STATUS_SUCCESS &&
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state) == STATUS_SUCCESS &&
           !state.AdvancedProbePending && state.PointGsProbeBo.Size && gmc.Frees == 1 &&
-          state.PointGsProbePassed && !state.TessTriProbePassed);
-    gmc.Address += 0x100000;
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_SUCCESS &&
-          !state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 1);
-    CHECK(state.TessTriProbePassed);
-    Ps4Gmc7VramFree(&gmc, &state.CompiledTessProbeBo);
-    state.TessTriProbePassed = FALSE;
+          state.PointGsProbePassed);
+    Ps4Gmc7VramFree(&gmc, &state.PointGsProbeBo);
+    state.PointGsProbePassed = FALSE;
 
     AdvancedSamples = 0;
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_DATA_ERROR &&
-          !state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 2 &&
-          !state.TessTriProbePassed);
-    Ps4Gmc7VramFree(&gmc, &state.CompiledTessProbeBo); /* End host allocation lifetime after completed fence. */
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state) == STATUS_DATA_ERROR &&
+          !state.AdvancedProbePending && state.PointGsProbeBo.Size && gmc.Frees == 2 &&
+          !state.PointGsProbePassed);
+    Ps4Gmc7VramFree(&gmc, &state.PointGsProbeBo); /* End host allocation lifetime after completed fence. */
 
     AdvancedSamples = 1;
-    SrvProbeTimeOutAt = 4;
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_IO_TIMEOUT &&
-          state.AdvancedProbePending && state.CompiledTessProbeBo.Size && gmc.Frees == 3 &&
-          !state.TessTriProbePassed);
-    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state, TRUE) == STATUS_INVALID_DEVICE_STATE &&
-          SrvProbeDraws == 4 && gmc.Allocations == 5);
+    SrvProbeTimeOutAt = 3;
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state) == STATUS_IO_TIMEOUT &&
+          state.AdvancedProbePending && state.PointGsProbeBo.Size && gmc.Frees == 3 &&
+          !state.PointGsProbePassed);
+    CHECK(Ps4Gfx3dProbeAdvancedRaster(&state) == STATUS_INVALID_DEVICE_STATE &&
+          SrvProbeDraws == 3 && gmc.Allocations == 4);
 
     /* End the host model's device lifetime; don't simulate GPU reset. */
     Ps4Gmc7VramFree(&gmc, &state.PointGsProbeBo);
-    Ps4Gmc7VramFree(&gmc, &state.CompiledTessProbeBo);
     SrvProbe = NULL;
     AdvancedZpass = NULL;
     SrvProbeTimeOutAt = 0;
@@ -6179,7 +6136,7 @@ static void TestV18Tess(void)
 
     CHECK(sizeof(cmd) == 4376 && sizeof(cmd.Tess) <= sizeof(cmd.PointGs));
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && PS4_WDDM_3D_CMD_HAS_TESS(&cmd) &&
-          !PS4_WDDM_3D_CMD_HAS_TESS_TRI(&cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd));
+          !PS4_WDDM_3D_CMD_HAS_POINT_GS(&cmd));
     CHECK(Ps4WddmRecordSize(&cmd, sizeof(cmd)) == sizeof(cmd) && !Ps4WddmRecordSize(&cmd, sizeof(cmd) - 1));
 
     /* Every value of the configuration field by field, then its unused bits. */
@@ -6266,7 +6223,8 @@ static void TestV18Tess(void)
     CHECK(Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vs.CodeAddress), &write, &dsv) && !write);
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress), &write, &dsv));
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress), &write, &dsv));
-    cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS_TRI;
+    cmd.Version = 12UL; /* The old triangle patch. */
+    CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     CHECK(!Ps4TessPatchSpan(&cmd, PS4_3D_TESS_RING_PATCH_OFFSET, &span));
 
     /* Forged addresses do not survive, and nothing else changes. */
@@ -6285,8 +6243,7 @@ static void TestV18Tess(void)
     CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
     gfx3d.TessProbePassed = TRUE;
     CHECK(Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
-    CHECK(addrs.TessHsCode == 0x20200 && addrs.TessDsCode == 0x20400 && addrs.TessRing == 0x80000100 &&
-          !addrs.TessLsCode);
+    CHECK(addrs.TessHsCode == 0x20200 && addrs.TessDsCode == 0x20400 && addrs.TessRing == 0x80000100);
     cmd.Tess.Hs.CodeAddress += 0x80;
     CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
     cmd = base;
@@ -6298,78 +6255,6 @@ static void TestV18Tess(void)
     cmd.Tess.Ds.CodeAddress = 0x13f00;
     CHECK(!Ps4WddmTranslateTess(FixtureDma, &cmd, &addrs));
     FixtureDma->Gfx3d = old_gfx3d;
-}
-
-static void TestV12TessTri(void)
-{
-    PS4_WDDM_3D_CMD cmd = {0};
-    PS4_WDDM_3D_ADDRS addrs = {0};
-    BOOLEAN write, dsv;
-    ULONG words[512];
-    PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
-
-    cmd.Version = PS4_WDDM_3D_CMD_VERSION_TESS_TRI |
-                  PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
-    cmd.Op = PS4_3D_OP_DRAW;
-    cmd.RtvAddress = 0x100000ULL;
-    cmd.Ps.CodeAddress = 0x400ULL;
-    cmd.Ps.CodeSizeBytes = 128;
-    cmd.Topology = PS4_3D_TOPO_PATCHLIST_TRI;
-    cmd.VertexOrIndexCount = 3;
-    cmd.InstanceCount = 1;
-    cmd.Vbs[0].Address = 0x1000ULL;
-    cmd.Vbs[0].Stride = 16;
-    cmd.Vbs[0].ByteSize = 48;
-    cmd.TessTri.Ls.CodeAddress = 0x100ULL;
-    cmd.TessTri.Ls.CodeSizeBytes = 64;
-    cmd.TessTri.Ls.PgmRsrc1 = 0x012c0001UL;
-    cmd.TessTri.Ls.PgmRsrc2 = 0x88UL;
-    cmd.TessTri.Hs.CodeAddress = 0x200ULL;
-    cmd.TessTri.Hs.CodeSizeBytes = 192;
-    cmd.TessTri.Hs.PgmRsrc1 = 0x002c0041UL;
-    cmd.TessTri.Hs.PgmRsrc2 = 0x90UL;
-    cmd.TessTri.Ds.CodeAddress = 0x300ULL;
-    cmd.TessTri.Ds.CodeSizeBytes = 128;
-    cmd.TessTri.Ds.PgmRsrc1 = 0x022c0002UL;
-    cmd.TessTri.Ds.PgmRsrc2 = 0x88UL;
-    cmd.TessTri.RingAddress = 0x100000ULL;
-    cmd.TessTri.RingBytes = PS4_GFX7_TESS_TRI_RING_BYTES;
-    cmd.TessTri.Config = Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL);
-
-    CHECK(sizeof(cmd) == 4376 && PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) &&
-          Ps4WddmValidTessTriDraw(&cmd));
-    cmd.InstanceCount = 7;
-    CHECK(Ps4WddmValidTessTriDraw(&cmd));
-    cmd.InstanceCount = 0;
-    CHECK(!Ps4WddmValidTessTriDraw(&cmd));
-    cmd.InstanceCount = 1;
-    cmd.TessTri.Config = Ps4WddmTessConfig(3UL, 1UL, 3UL, 4UL, 4UL);
-    CHECK(!Ps4WddmValidTessTriDraw(&cmd));
-    cmd.TessTri.Config = Ps4WddmTessConfig(2UL, 1UL, 3UL, 3UL, 3UL);
-    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_TESS_TRI_LS_PATCH_OFFSET, &write, &dsv) &&
-          !write && !dsv);
-    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_TESS_TRI_HS_PATCH_OFFSET, &write, &dsv) &&
-          !write && !dsv);
-    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_TESS_TRI_DS_PATCH_OFFSET, &write, &dsv) &&
-          !write && !dsv);
-    CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_TESS_TRI_RING_PATCH_OFFSET, &write, &dsv) &&
-          write && !dsv);
-
-    addrs.Vbs[0] = 0x80000ULL;
-    addrs.TessLsCode = 0x1000ULL;
-    addrs.TessHsCode = 0x1100ULL;
-    addrs.TessDsCode = 0x1200ULL;
-    addrs.TessRing = 0x10000000ULL;
-    addrs.PsCode = 0x1300ULL;
-    CHECK(Ps4Gfx3dEmitTessTriDraw(&ib, &cmd, &addrs) && ib.Pos != 0UL);
-
-    cmd.Vbs[0].Stride = 20;
-    CHECK(!Ps4WddmValidTessTriDraw(&cmd));
-    cmd.Vbs[0].Stride = 16;
-    Ps4Zero3dCmdAddresses(&cmd);
-    CHECK(!cmd.Vbs[0].Address && !cmd.TessTri.Ls.CodeAddress &&
-          !cmd.TessTri.Hs.CodeAddress && !cmd.TessTri.Ds.CodeAddress &&
-          !cmd.TessTri.RingAddress);
 }
 
 static void TestStencilSrv(void)
@@ -7387,7 +7272,6 @@ int main(void)
     TestV15AndDrawAutoRecords();
     TestV11PointGs();
     TestGeometryGsQualificationGate();
-    TestV12TessTri();
     TestV18Tess();
     TestDrawAutoZpass();
     TestTessellationPackets();

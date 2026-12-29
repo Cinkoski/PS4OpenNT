@@ -115,40 +115,6 @@ typedef struct _PS4_GCN_ADVANCED_STAGE_INFO
 
 int Ps4GcnReadAdvancedStageInfo(const uint32_t *Tokens, uint32_t Dwords, PS4_GCN_ADVANCED_STAGE_INFO *Out);
 int Ps4GcnTessStagesMatch(const PS4_GCN_ADVANCED_STAGE_INFO *Hs, const PS4_GCN_ADVANCED_STAGE_INFO *Ds);
-int Ps4GcnIsIdentityFloat4Vs(const uint32_t *Code, uint32_t Dwords);
-int Ps4GcnTessMapCik(uint32_t Domain, uint32_t Partitioning,
-                     uint32_t OutputTopology, uint32_t *CikDomain,
-                     uint32_t *CikPartitioning, uint32_t *CikTopology);
-
-typedef struct _PS4_GCN_TESS_TRI_CODE
-{
-    uint32_t *Code;
-    uint32_t Dwords;
-    uint32_t Vgprs, Sgprs; /* Explicit register counts; excludes special SGPRs. */
-    uint32_t Rsrc1, Rsrc2;
-} PS4_GCN_TESS_TRI_CODE;
-
-typedef struct _PS4_GCN_TESS_TRI_PROGRAM
-{
-    PS4_GCN_TESS_TRI_CODE Ls, Hs, Ds;
-    uint32_t InputControlPoints, OutputControlPoints;
-    uint32_t Domain, Partitioning, OutputTopology;
-    uint32_t EdgeFactors, InsideFactors;
-    uint32_t LdsBytes;       /* LS.LDS_SIZE must cover this many bytes. */
-    uint32_t OffchipBytes;   /* Payload within one VGT off-chip block. */
-    char ErrorMsg[256];
-} PS4_GCN_TESS_TRI_PROGRAM;
-
-/*
- * Offline GFX7 linkage for the canonical one-patch SM5 triangle fixture.
- * Isoline/quad metadata and mappings are validated separately, but are not
- * compiled until their HS/DS GFX7 system-input ABI is qualified. Unsupported
- * forms are rejected explicitly. Use a fresh Out and release it with
- * Ps4GcnFreeTessTri. Does not supply PM4 or enable a D3D11 feature.
- */
-int Ps4GcnCompileTessTri(const uint32_t *Hs, uint32_t HsDwords,
-                       const uint32_t *Ds, uint32_t DsDwords, PS4_GCN_TESS_TRI_PROGRAM *Out);
-void Ps4GcnFreeTessTri(PS4_GCN_TESS_TRI_PROGRAM *Program);
 
 #define PS4_GCN_SO_SLOTS          4u
 #define PS4_GCN_SO_STREAMS        4u
