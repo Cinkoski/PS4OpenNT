@@ -52,6 +52,7 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_TESS_SO 20UL /* v18 patches with v15 stream output. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_MRT 21UL /* v18 patches with v5 color targets. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT 22UL /* v18 patches with the v17 geometry stages and targets. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS 23UL /* v18 patches with v10 pixel-shader UAVs. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -169,14 +170,18 @@ extern "C" {
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
+/* A record with pixel-shader UAVs takes only these bits. */
+#define PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) \
+    ((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
+                        PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_BC_1D | \
+                        PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID | PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES))
 #define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
-     ((Cmd)->Version & ~(PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS | PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS | \
-                         PS4_WDDM_3D_CMD_VERSION_WIDE_INTERP | PS4_WDDM_3D_CMD_VERSION_BC_1D | \
-                         PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID | PS4_WDDM_3D_CMD_VERSION_VS_DISTANCES)) == \
-                        PS4_WDDM_3D_CMD_VERSION_PS_UAVS)
+     (PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_PS_UAVS || \
+      PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS))
 #define PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS && \
       ((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH)) || \
@@ -1419,7 +1424,7 @@ typedef struct _PS4_WDDM_3D_CMD
         struct
         {
             PS4_3D_SHADER_BINDING Cs;                     /* CS shader (ParamCount = LDS bytes) */
-            PS4_3D_SRV_BINDING CsUavs[PS4_3D_MAX_CS_UAVS]; /* Also CLEAR_UAV and PS UAVs for v10 DRAW. */
+            PS4_3D_SRV_BINDING CsUavs[PS4_3D_MAX_CS_UAVS]; /* Also CLEAR_UAV and PS UAVs for v10/23 DRAW. */
         };
         PS4_3D_MRT_DRAW Mrt; /* Version 5/21 DRAW only; overlays unused compute bindings. */
         PS4_3D_SRV_BINDING VsSrvs[PS4_3D_MAX_VS_SRVS]; /* Version 7 DRAW only. */
@@ -1448,9 +1453,9 @@ typedef struct _PS4_WDDM_3D_CMD
         } TessGs; /* Version 19/20 DRAW only. */
         struct
         {
-            ULONGLONG Other[52]; /* Mrt. */
+            ULONGLONG Other[52]; /* Mrt, or Cs and CsUavs. */
             PS4_3D_TESS_DRAW Tess;
-        } TessTail; /* Version 21 DRAW only. */
+        } TessTail; /* Version 21/23 DRAW only. */
     };
     union
     {
@@ -1837,6 +1842,8 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         Tess->RingBytes != PS4_GFX7_TESS_RING_BYTES ||
         !Ps4WddmValidTessCounts(Cmd, InputPoints, Relocated) ||
         ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)) ||
+        (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS &&
+         !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) ||
         /* The DS tells whether the hardware has to pass the primitive ID. */
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
         /* The patches lie where vertex buffers 4..31 and viewports 1..15 would. */

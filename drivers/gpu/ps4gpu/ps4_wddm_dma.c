@@ -1261,6 +1261,32 @@ Ps4WddmTranslateTess(
            ((OutAddrs->TessHsCode | OutAddrs->TessDsCode | OutAddrs->TessRing) & 0xFFULL) == 0ULL;
 }
 
+/* The UAVs of a dispatch, a clear or a pixel shader. */
+static BOOLEAN
+Ps4WddmTranslateUavs(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Inout_ PPS4_WDDM_3D_ADDRS OutAddrs)
+{
+    const BOOLEAN PsUavs = PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd);
+    ULONG i;
+
+    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+    {
+        const PS4_3D_SRV_BINDING *Uav = &Cmd->CsUavs[i];
+
+        if ((Uav->Address != 0ULL &&
+             ((PsUavs && (i == 0 || !Ps4WddmValidPsBufferUav(Uav))) ||
+              Uav->Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
+              Ps4WddmIsMsaaD32S8Srv(Uav->Format) || Ps4WddmIsMsaaDepthFormat(Uav->Format) ||
+              (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Ps4WddmSrvSpanBytes(Uav), &OutAddrs->CsUavs[i]) ||
+            (PsUavs && (OutAddrs->CsUavs[i] & 3ULL)))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOLEAN
 Ps4WddmTranslate3dAddrs(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
@@ -1659,20 +1685,9 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
     }
 
-    for (i = 0; !Mrt && !So && !PointGs && !Tess && i < PS4_3D_MAX_CS_UAVS; i++)
-    {
-        ULONGLONG Span = Ps4WddmSrvSpanBytes(&Cmd->CsUavs[i]);
-
-        if ((Cmd->CsUavs[i].Address != 0ULL &&
-             ((PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && (i == 0 || !Ps4WddmValidPsBufferUav(&Cmd->CsUavs[i]))) ||
-              Cmd->CsUavs[i].Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
-              Ps4WddmIsMsaaD32S8Srv(Cmd->CsUavs[i].Format) ||
-              Ps4WddmIsMsaaDepthFormat(Cmd->CsUavs[i].Format) ||
-              (Cmd->CsUavs[i].Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Cmd->CsUavs[i].Address, Span, &OutAddrs->CsUavs[i]) ||
-            (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && (OutAddrs->CsUavs[i] & 3ULL)))
-            return FALSE;
-    }
+    if (!Mrt && !So && !PointGs && (!Tess || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) &&
+        !Ps4WddmTranslateUavs(Wddm, Cmd, OutAddrs))
+        return FALSE;
 
     return !CsCounters || Ps4WddmTranslateCsCounters(Wddm, Cmd, OutAddrs);
 }
