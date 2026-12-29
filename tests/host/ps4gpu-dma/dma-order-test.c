@@ -4164,6 +4164,16 @@ static void TestMsaaIntegerClearPacking(void)
     CHECK(packed[0] == 0xffeeff80 && packed[1] == 0x0003007e);
     Ps4Gfx7PackMsaaIntegerClear(ties, TRUE, packed);
     CHECK(packed[0] == 0xfffeffff && packed[1] == 0x00030002);
+
+    /* The boot probe must expect what the clear path writes. */
+    for (UINT i = 0; i < RTL_NUMBER_OF(Ps4MsaaIntegerProbeCases); ++i)
+    {
+        Ps4Gfx7PackMsaaIntegerClear(Ps4MsaaIntegerProbeCases[i].Color,
+                                    Ps4MsaaIntegerProbeCases[i].Format == PS4_3D_FMT_R8G8B8A8_SINT, packed);
+        CHECK(Ps4MsaaIntegerProbeCases[i].Expected ==
+              ((packed[0] & 0xff) | ((packed[0] >> 8) & 0xff00) |
+               ((packed[1] & 0xff) << 16) | ((packed[1] << 8) & 0xff000000)));
+    }
 }
 
 static void TestSlicedMsaaSrv(void)
