@@ -33,6 +33,7 @@ typedef uint8_t UCHAR;
 typedef uint16_t USHORT;
 
 #include <ps4/ps4gpu_uapi.h>
+#include <ps4/ps4gfx7_mip.h>
 
 @mrt_regs@
 @blend_regs@

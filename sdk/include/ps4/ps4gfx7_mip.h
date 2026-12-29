@@ -69,6 +69,14 @@ Ps4Gfx7Mip2dLayout(ULONG Width, ULONG Height, ULONG Levels,
     return TRUE;
 }
 
+/* AddrLib 1 for GFX6 and later: a LINEAR_ALIGNED pitch is a multiple of 8 elements and 64
+ * bytes. Other pitches need LINEAR_GENERAL. */
+static __inline BOOLEAN
+Ps4Gfx7LinearAligned(ULONG PitchElements, ULONG ElementBytes)
+{
+    return (PitchElements & 7UL) == 0UL && ((PitchElements * ElementBytes) & 63UL) == 0UL;
+}
+
 #define PS4_GFX7_MIP_MAX_DIM      16384UL
 #define PS4_GFX7_MIP_MAX_SLICES   2048UL
 #define PS4_GFX7_MIP_MAX_LEVELS   15UL
