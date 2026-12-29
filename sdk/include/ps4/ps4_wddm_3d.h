@@ -185,10 +185,16 @@ extern "C" {
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
      (PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_PS_UAVS || \
       PS4_WDDM_3D_CMD_PS_UAV_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS))
+#define PS4_WDDM_3D_CMD_TESS_TAKES_VOLUME_MIPS(Cmd) \
+    ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT) && \
+     (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS && \
       ((Cmd)->Op == PS4_3D_OP_DRAW || (Cmd)->Op == PS4_3D_OP_DISPATCH)) || \
      (PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && (Ps4WddmMrt(Cmd)->Flags & PS4_3D_MRT_VOLUME_MIPS) != 0) || \
+     (PS4_WDDM_3D_CMD_TESS_TAKES_VOLUME_MIPS(Cmd) && \
+      (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_VOLUME_MIPS) != 0) || \
      (PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && ((Cmd)->CsCounters.Flags & PS4_3D_CS_COUNTER_VOLUME_MIPS) != 0))
 #define PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) \
     ((!((Cmd)->Version & PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS) || \
@@ -1065,6 +1071,8 @@ typedef struct _PS4_3D_POINT_GS_DRAW
 #define PS4_3D_TESS_HS_TABLE          8UL /* The HS reads the table of Hs.Bindings. */
 #define PS4_3D_TESS_DS_TABLE         16UL /* The DS reads the table of Ds.Bindings. */
 #define PS4_3D_TESS_TABLES            (PS4_3D_TESS_HS_TABLE | PS4_3D_TESS_DS_TABLE)
+/* A stage loads from the mips of a volume. Only without GS, stream output, UAVs and DrawAuto. */
+#define PS4_3D_TESS_VOLUME_MIPS      32UL
 
 /* A tessellation draw. Vs of the record is the application's vertex shader compiled as
  * LS, with RSRC2 without LDS_SIZE; its ParamCount and VsDistanceMasks describe the DS or
@@ -1840,7 +1848,9 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         OutputPoints == 0UL || OutputPoints > PS4_GFX7_TESS_MAX_POINTS ||
         !Ps4Gfx7TessConfigValid(Domain, Partition, Topology) ||
         Tess->Config != Ps4WddmTessConfig(Domain, Partition, Topology, InputPoints, OutputPoints) ||
-        (Tess->Flags & ~(PS4_3D_TESS_USES_PRIMITIVE_ID | PS4_3D_TESS_TABLES)) != 0UL || Tess->Reserved != 0UL ||
+        (Tess->Flags & ~(PS4_3D_TESS_USES_PRIMITIVE_ID | PS4_3D_TESS_TABLES |
+                         (PS4_WDDM_3D_CMD_TESS_TAKES_VOLUME_MIPS(Cmd) ? PS4_3D_TESS_VOLUME_MIPS : 0UL))) != 0UL ||
+        Tess->Reserved != 0UL ||
         !Ps4WddmValidTessBindings(&Tess->Hs.Bindings, (Tess->Flags & PS4_3D_TESS_HS_TABLE) != 0UL) ||
         !Ps4WddmValidTessBindings(&Tess->Ds.Bindings, (Tess->Flags & PS4_3D_TESS_DS_TABLE) != 0UL) ||
         Tess->LdsBytesPerPatch > PS4_GFX7_TESS_MAX_LDS_BYTES ||

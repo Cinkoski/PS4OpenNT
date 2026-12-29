@@ -323,10 +323,13 @@ static void TestTess(void)
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     PatchCount--;
     /* HS and DS tables take addresses only from sections of their stage. */
-    cmd->Tess.Flags = PS4_3D_TESS_TABLES << 1;
+    cmd->Tess.Flags = PS4_3D_TESS_VOLUME_MIPS << 1;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     cmd->Tess.Flags = PS4_3D_TESS_TABLES;
     CHECK(Render() == STATUS_SUCCESS); /* All zero maps name entry 0. */
+    cmd->Tess.Flags = PS4_3D_TESS_TABLES | PS4_3D_TESS_VOLUME_MIPS;
+    CHECK(Render() == STATUS_SUCCESS);
+    cmd->Tess.Flags = PS4_3D_TESS_TABLES;
     cmd->Tess.Ds.Bindings.Srvs[15] = PS4_3D_MAX_PS_SRVS;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     cmd->Tess.Ds.Bindings.Srvs[15] = PS4_3D_GS_BINDING_UNUSED;

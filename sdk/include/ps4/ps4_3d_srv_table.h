@@ -29,9 +29,13 @@
  *   0x7300  DS table: CBs and samplers like a VS table, SRVs like a PS table
  *           at +0x300
  *   0x7B00  HS table, like a PS table
+ *   0x8100  mip descriptors of the volumes that the HS reads
  *   0x8D00  DS block
  *   0xA200  HS block
- *   0xB700  PM4
+ *   0xB700  PM4, or the mip descriptors of the volumes that the DS reads:
+ *
+ *   0xB700  DS volumes
+ *   0xC300  PM4
  */
 #define PS4_3D_SRV_SLOTS            128U
 #define PS4_3D_SRV_BASE_SLOTS       16U
@@ -51,6 +55,11 @@
 #define PS4_3D_TESS_DS_BLOCK        (PS4_3D_TESS_DS_TBL_OFFSET + PS4_3D_SRV_EXT_BASE)
 #define PS4_3D_TESS_HS_BLOCK        (PS4_3D_TESS_DS_BLOCK + PS4_3D_SRV_EXT_BLOCK_BYTES)
 #define PS4_3D_TESS_TBL_END         (PS4_3D_TESS_HS_BLOCK + PS4_3D_SRV_EXT_BLOCK_BYTES)
+/* 12 mips of 32 bytes for each of the slots 0..7. */
+#define PS4_3D_TESS_VOLUME_BYTES    0xC00U
+#define PS4_3D_TESS_HS_VOLUMES      (PS4_3D_TESS_DS_BLOCK - PS4_3D_TESS_VOLUME_BYTES)
+#define PS4_3D_TESS_DS_VOLUMES      PS4_3D_TESS_TBL_END
+#define PS4_3D_TESS_VOLUME_END      (PS4_3D_TESS_DS_VOLUMES + PS4_3D_TESS_VOLUME_BYTES)
 
 /* From the table pointer of the stage. A DS uses the offset of a VS. */
 #define PS4_3D_VS_TBL_SRV_BLOCK     PS4_3D_SRV_EXT_BASE
@@ -58,6 +67,8 @@
 #define PS4_3D_PS_TBL_SRV_BLOCK     (PS4_3D_SRV_EXT_BASE - 0x300U)
 #define PS4_3D_GS_TBL_SRV_BLOCK     (PS4_3D_SRV_EXT_GS_BASE - 0xB00U)
 #define PS4_3D_HS_TBL_SRV_BLOCK     (PS4_3D_TESS_HS_BLOCK - PS4_3D_TESS_HS_TBL_OFFSET)
+#define PS4_3D_HS_TBL_VOLUMES       (PS4_3D_TESS_HS_VOLUMES - PS4_3D_TESS_HS_TBL_OFFSET)
+#define PS4_3D_DS_TBL_VOLUMES       (PS4_3D_TESS_DS_VOLUMES - PS4_3D_TESS_DS_TBL_OFFSET)
 
 #define PS4_3D_SRV_BLOCK_DESC(Block, Slot) \
     ((Block) + ((Slot) - PS4_3D_SRV_BASE_SLOTS) * 32U)
