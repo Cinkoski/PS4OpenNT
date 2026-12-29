@@ -29,9 +29,9 @@ the console has to confirm it.
 | HS VGPRs | v0 patch primitive ID; v1[7:0] patch in the group, v1[12:8] output control point | `ac_nir_to_llvm.c`, `si_nir_lower_abi.c` |
 | HS SGPRs after the user SGPRs | off-chip byte offset, then tess factor byte offset | `si_shader.c`, `MESA_SHADER_TESS_CTRL` |
 | DS VGPRs | v0 U, v1 V, v2 patch in the group, v3 patch primitive ID (`VGPR_COMP_CNT` 2 or 3) | `declare_tes_input_vgprs`, `si_shader_es` |
-| DS SGPRs after the user SGPRs | as VS: stream-output SGPRs if any, then the off-chip offset. As ES: off-chip offset, one unused, ES2GS offset | `si_shader.c`, `MESA_SHADER_TESS_EVAL` |
+| DS SGPRs after the user SGPRs | as VS: the stream-output SGPRs, or one unused SGPR without stream output, then the off-chip offset. As ES: off-chip offset, one unused, ES2GS offset | `si_shader.c`, `MESA_SHADER_TESS_EVAL` and `declare_streamout_params` |
 | `OC_LDS_EN` | set in RSRC2 of HS and of the DS stage (VS or ES) | `si_shader_hs`, `si_shader_es` |
-| `RSRC2_LS.LDS_SIZE` [15:7] | LDS of the whole group in 512-byte units, for LS and HS | `get_lds_granularity`, `si_update_tess_io_layout_state` |
+| `RSRC2_LS.LDS_SIZE` [15:7], not [23:15] as in `COMPUTE_PGM_RSRC2` | LDS of the whole group in 512-byte units, for LS and HS | `get_lds_granularity`, `si_update_tess_io_layout_state` |
 | `RSRC2_LS` write | twice, with another LS register between (GFX7 except Hawaii) | `gfx6_emit_tess_io_layout_state` |
 | `VGT_LS_HS_CONFIG` | `NUM_PATCHES` [7:0], input points [13:8], output points [19:14] | `gfx7.json` |
 | `IA_MULTI_VGT_PARAM` | `PRIMGROUP_SIZE` = patches per group - 1, `WD_SWITCH_ON_EOP` with up to two shader engines; `SWITCH_ON_EOI` and `PARTIAL_ES_WAVE_ON` when HS, DS or GS use the primitive ID; `PARTIAL_VS_WAVE_ON` on Bonaire with a GS, or with `SWITCH_ON_EOI` and instancing | `si_get_init_multi_vgt_param` |
@@ -57,7 +57,24 @@ is not needed (`si_multiwave_lds_size_workaround`).
 
 Open for the console: the primitive restart and instancing bits above on Liverpool,
 and the winding. The miniport maps D3D CW to `OUTPUT_TRIANGLE_CW`. Mesa swaps
-the two for OpenGL, where V points the other way. A culling test decides this.
+the two for OpenGL, where V points the other way. A culling test decides this; the first
+run points to a correct mapping, because its winding case drew the same 16 pixels with
+and without back-face culling.
+
+### First console run
+
+`GfxTessProbe` failed on a PS4 Slim on 2026-12-29, without a hang. Two defects explain
+every pixel and error count of its seven cases:
+
+- `LDS_SIZE` was at bit 15 of `RSRC2_LS`. The thread groups had no LDS, so every hull
+  shader read control points that made it take itself for patch 0. The factor ring
+  showed this: patch 16 had the factors of patch 0.
+- The DS took its off-chip offset from `s16`, the unused stream-output slot, instead of
+  `s17`. It read memory that no hull shader had written.
+
+The tessellator, the factor ring, the positions and the primitive IDs were right.
+The host tests had the same two wrong assumptions as the code. They now have the values
+from the register headers and from Mesa. The fix has not run on a console yet.
 
 ## Memory layout
 
@@ -121,7 +138,7 @@ user SGPR, so that shaders do not depend on it.
   domain is `1 - U - V`.
 - **DS user SGPRs.** As for a VS, with two differences: `s[6:9]` is the off-chip ring
   and `s10` the patches per group. The descriptor table is that of a VS. The hardware
-  adds `s16`, the off-chip offset. `VGPR_COMP_CNT` is 3 only when the DS reads `vPrim`
+  adds an unused `s16` and then `s17`, the off-chip offset. `VGPR_COMP_CNT` is 3 only when the DS reads `vPrim`
   or a PS needs the primitive ID; `v3` is then the patch primitive ID, which is what
   D3D11 gives to the PS.
 - HS and DS thus use the same constant buffers, textures and samplers as the other
@@ -190,7 +207,16 @@ probe compares every DWORD of each, with the guards around it:
 
 All cases run even when one has a wrong image. A failed case logs the first wrong
 DWORD, its patch, the factors that the patch should have, and the start of the first
-four groups in the factor ring. A hang fails adapter start, as for the other probes.
+four groups in the factor ring and of the first four off-chip blocks that were written.
+A hang fails adapter start, as for the other probes.
+
+After a failed case, one more draw runs the quad fill case with a DS that stores its input
+registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then shows:
+
+| Line | Correct values | If not |
+|---|---|---|
+| `off-chip block=` | case 0: one block starts with `00000000 3f800000 40000000 0ffc419e 3f800000 40800000 40e00000 0ffc419e`: vertices 0 and 1. `0ffc419e` is the fill | The HS did not get the LS outputs from LDS, or did not write the ring |
+| `DS patch=` | `s17` is a multiple of 0x8000 below 0x7f0000 whose block is in the list; `v2` is the patch in the group, `v3` the patch, `s10` is 10 hexadecimal | The input registers of the DS are different on this chip |
 
 ## User-mode driver
 
