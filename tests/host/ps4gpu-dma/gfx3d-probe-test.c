@@ -350,7 +350,8 @@ static VOID CheckTessState(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *
     CHECK(Registers[0xC24E] == 0x6000 && Registers[0xC24F] == 254 && Registers[0xC250] == (ULONG)(FactorMc >> 8));
 
     CHECK(Registers[0x2D48] == (ULONG)(Addrs->VsCode >> 8) && Registers[0x2D47] == 0xFFFF);
-    CHECK(Registers[0x2D4B] == (Cmd->Vs.PgmRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 15));
+    CHECK(Registers[0x2D4B] == (Cmd->Vs.PgmRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 7)); /* LDS_SIZE [15:7] */
+    CHECK((Registers[0x2D4B] >> 7 & 0x1FF) * 512 >= Patches * Tess->LdsBytesPerPatch && !(Registers[0x2D4B] >> 16));
     /* CIK needs RSRC2_LS twice, with another LS register in between. */
     CHECK(LsWriteCount >= 3 && LsWrites[LsWriteCount - 1] == 0x2D4B && LsWrites[LsWriteCount - 2] == 0x2D4A &&
           LsWrites[LsWriteCount - 3] == 0x2D4B);
