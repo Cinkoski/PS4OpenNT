@@ -986,6 +986,136 @@ static VOID TestTessellationGeometryDraws(VOID)
 }
 
 /* The content of a resource: every DWORD differs from those of the others. */
+/* Patches with the parts of other layouts take the state of those layouts without patches,
+ * except for the hardware stages of the vertex and the domain shader. */
+static VOID TestTessellationLayouts(VOID)
+{
+    static const ULONG Versions[][2] = {
+        {PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_TESS_MRT},
+        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT},
+    };
+    static PS4_WDDM_3D_CMD Cmd;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    static PS4_WDDM_3D_MRT Mrt;
+    static ULONG Reference[0x10000];
+    PS4_GPU_ALLOC Slot, Target;
+    ULONG Case, Tess, i, EsGsBytes, GsVsBytes;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(24UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    Gfx3d.TessProbePassed = Gfx3d.TessGsProbePassed = TRUE;
+    for (Case = 0; Case < RTL_NUMBER_OF(Versions); ++Case)
+        for (Tess = 0; Tess < 2; ++Tess)
+        {
+            BOOLEAN Gs;
+            ULONG Bank;
+
+            memset(&Cmd, 0, sizeof(Cmd));
+            memset(&Addrs, 0, sizeof(Addrs));
+            memset(&Mrt, 0, sizeof(Mrt));
+            memset(Shadow, 0, sizeof(Shadow));
+            memset(Slot.CpuVa, 0xCC, PS4_WDDM_GFX_IB_SLOT_SIZE);
+            Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+            Cmd.Size = sizeof(Cmd);
+            Cmd.Op = PS4_3D_OP_DRAW;
+            Cmd.Version = Versions[Case][Tess];
+            Gs = PS4_WDDM_3D_CMD_HAS_POINT_GS(&Cmd);
+            Bank = Gs ? 0x2CC8 : 0x2C48;
+            Cmd.Topology = PS4_3D_TOPO_TRILIST;
+            Cmd.VertexOrIndexCount = 48;
+            Cmd.InstanceCount = 1;
+            Cmd.CullMode = PS4_3D_CULL_NONE;
+            Cmd.ColorWriteMask = 0xF;
+            Cmd.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+            Cmd.RtvWidth = Cmd.RtvHeight = 64;
+            Cmd.RtvPitchBytes = 256;
+            Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+            Cmd.ViewportMaxDepth = 1.0f;
+            Cmd.Vs.CodeSizeBytes = Cmd.Ps.CodeSizeBytes = 4;
+            Cmd.Vs.ParamCount = Cmd.Ps.ParamCount = 1;
+            Cmd.Vs.PgmRsrc2 = 0x20;
+            Cmd.Ps.PsInputEna = 2;
+            Cmd.Vs.CodeAddress = Addrs.VsCode = Target.GpuMcAddr;
+            Cmd.Ps.CodeAddress = Addrs.PsCode = Target.GpuMcAddr + 0x100;
+            Cmd.RtvAddress = Addrs.Rtv = Target.GpuMcAddr + 0x10000;
+            if (Gs)
+            {
+                PS4_3D_POINT_GS_DRAW *Geometry = &Cmd.PointGs;
+
+                Geometry->Gs.CodeAddress = Addrs.GsCode = Target.GpuMcAddr + 0x400;
+                Geometry->GsCopyVs.CodeAddress = Addrs.GsCopyVsCode = Target.GpuMcAddr + 0x500;
+                Geometry->RingAddress = Addrs.PointGsRing = Target.GpuMcAddr + 0x100000;
+                Geometry->Gs.CodeSizeBytes = Geometry->GsCopyVs.CodeSizeBytes = 4;
+                Geometry->Gs.PgmRsrc2 = 8 << 1;
+                Geometry->GsCopyVs.PgmRsrc2 = PS4_3D_GS_COPY_VS_USER_SGPRS << 1;
+                Geometry->EsItemDwords = Geometry->GsVertexDwords = 8;
+                Geometry->MaxVertices = Geometry->InputVertices = 3;
+                Geometry->OutputPrimitive = 2;
+                Geometry->Instances = 1;
+                CHECK(Ps4WddmGeometryGsRingSizes(3, 8, 8, 3, &EsGsBytes, &GsVsBytes, &Geometry->RingBytes));
+            }
+            if (PS4_WDDM_3D_CMD_HAS_MRT(&Cmd))
+            {
+                PS4_3D_MRT_DRAW *Targets = Ps4WddmMrtMutable(&Cmd);
+
+                Addrs.Mrt = &Mrt;
+                Targets->ExportMask = Mrt.ExportMask = 0x85; /* 0, 2 and 7. */
+                for (i = 0; i < 7; ++i)
+                    if (Mrt.ExportMask >> (i + 1) & 1)
+                    {
+                        Mrt.Rtvs[i] = (PS4GPU_MRT_TARGET){Addrs.Rtv + 0x10000ULL * (i + 1),
+                            PS4_3D_FMT_R8G8B8A8_UNORM, 64, 64, 256, 1 + i, FALSE};
+                        Targets->Rtvs[i].Address = Mrt.Rtvs[i].Address;
+                        Targets->Rtvs[i].Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+                    }
+            }
+            if (Tess)
+            {
+                PS4_3D_TESS_DRAW *Patch = Ps4WddmTessMutable(&Cmd);
+
+                Cmd.Topology = PS4_3D_TOPO_PATCHLIST;
+                Patch->Hs.CodeSizeBytes = Patch->Ds.CodeSizeBytes = 4;
+                Patch->Hs.PgmRsrc2 = Patch->Ds.PgmRsrc2 = 0xA0;
+                Patch->Ds.PgmRsrc1 = 2UL << 24;
+                Patch->RingBytes = PS4_GFX7_TESS_RING_BYTES;
+                Patch->Config = Ps4WddmTessConfig(2, 1, 3, 3, 3);
+                Patch->LdsBytesPerPatch = Patch->OffchipBytesPerPatch = 512;
+                Patch->Flags = PS4_3D_TESS_TABLES;
+                memset(&Patch->Hs.Bindings, PS4_3D_GS_BINDING_UNUSED, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved));
+                memset(&Patch->Ds.Bindings, PS4_3D_GS_BINDING_UNUSED, FIELD_OFFSET(PS4_3D_GS_BINDING_MAP, Reserved));
+                Patch->Hs.CodeAddress = Addrs.TessHsCode = Target.GpuMcAddr + 0x200;
+                Patch->Ds.CodeAddress = Addrs.TessDsCode = Target.GpuMcAddr + 0x300;
+                Patch->RingAddress = Addrs.TessRing = Target.GpuMcAddr + 0xA00000;
+                CHECK(Ps4WddmValidTessDraw(&Cmd));
+            }
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
+            if (!Tess)
+            {
+                memcpy(Reference, Registers, sizeof(Reference));
+                continue;
+            }
+            for (i = 0; i < RTL_NUMBER_OF(Registers); ++i)
+                if (Registers[i] != Reference[i] && !IsTessRegister(i) && !(i >= Bank && i < Bank + 4 + 16))
+                {
+                    fprintf(stderr, "layout %u: register %04x is %08x, not %08x\n", Cmd.Version, i, Registers[i],
+                            Reference[i]);
+                    exit(1);
+                }
+            CHECK(Registers[Bank] == (ULONG)(Addrs.TessDsCode >> 8));
+            CHECK(Registers[0x2D48] == (ULONG)(Addrs.VsCode >> 8) && Registers[0x2D08] == (ULONG)(Addrs.TessHsCode >> 8));
+            CHECK(Registers[0xA2D5] == (Gs ? 0x1AD : 0x145) && Registers[0xC242] == 9);
+            if (Addrs.Mrt)
+            {
+                CHECK(Registers[mmCB_TARGET_MASK] == 0x7000020F && Registers[mmCB_TARGET_MASK + 1] == 0xF0000F0F);
+                /* A record without targets behind the first may not get them, nor the reverse. */
+                Addrs.Mrt = NULL;
+                CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_INVALID_PARAMETER);
+            }
+        }
+    Gfx3d.TessProbePassed = Gfx3d.TessGsProbePassed = FALSE;
+    Report("tessellation with other layouts");
+}
+
 enum { TESS_NEAR = 18, TESS_FAR, TESS_CB, TESS_RESOURCES = TESS_CB + 5, TESS_RESOURCE_DWORDS = 256 };
 static const UCHAR TessCbRegisters[] = {0, 1, 4, 5, 13}, TessSamplerRegisters[] = {0, 4, 15};
 
@@ -1432,6 +1562,7 @@ int main(void)
     TestLargestGeometryDraw();
     TestTessellationDraws();
     TestTessellationGeometryDraws();
+    TestTessellationLayouts();
     TestTessellationResources();
     TestTessellationInstances();
     return 0;

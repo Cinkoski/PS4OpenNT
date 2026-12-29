@@ -50,6 +50,8 @@ extern "C" {
 #define PS4_WDDM_3D_CMD_VERSION_TESS 18UL /* Hull and domain shader, any D3D11 patch. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_GS 19UL /* v18 patches with v14 geometry stages. */
 #define PS4_WDDM_3D_CMD_VERSION_TESS_SO 20UL /* v18 patches with v15 stream output. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_MRT 21UL /* v18 patches with v5 color targets. */
+#define PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT 22UL /* v18 patches with the v17 geometry stages and targets. */
 
 /* DRAW extension bits. Old readers reject unsupported rasterizer state. */
 #define PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES (1UL << 31)
@@ -122,7 +124,9 @@ extern "C" {
                                                   FIELD_OFFSET(PS4_WDDM_3D_CMD, PredicateAddress))
 #define PS4_WDDM_3D_CMD_HAS_MRT(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_MRT || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) \
     (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_CS_COUNTERS && (Cmd)->Op == PS4_3D_OP_DISPATCH)
@@ -157,12 +161,15 @@ extern "C" {
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_TESS(Cmd) \
     ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS || \
       PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS || \
-      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO) && \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_SO || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_MRT || \
+      PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT) && \
      (Cmd)->Op == PS4_3D_OP_DRAW)
 #define PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) \
     ((Cmd)->Op == PS4_3D_OP_DRAW && \
@@ -1414,7 +1421,7 @@ typedef struct _PS4_WDDM_3D_CMD
             PS4_3D_SHADER_BINDING Cs;                     /* CS shader (ParamCount = LDS bytes) */
             PS4_3D_SRV_BINDING CsUavs[PS4_3D_MAX_CS_UAVS]; /* Also CLEAR_UAV and PS UAVs for v10 DRAW. */
         };
-        PS4_3D_MRT_DRAW Mrt; /* Version 5 DRAW only; overlays unused compute bindings. */
+        PS4_3D_MRT_DRAW Mrt; /* Version 5/21 DRAW only; overlays unused compute bindings. */
         PS4_3D_SRV_BINDING VsSrvs[PS4_3D_MAX_VS_SRVS]; /* Version 7 DRAW only. */
         struct
         {
@@ -1427,23 +1434,29 @@ typedef struct _PS4_WDDM_3D_CMD
         PS4_3D_SO_TARGET SoSlots[4]; /* Version 13 DRAW only. */
         PS4_3D_GS_SO_DRAW GsSo; /* Version 15/20 DRAW only. */
         PS4_3D_DRAW_AUTO_DRAW DrawAuto; /* Version 16 DRAW only. */
-        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17/19 DRAW only. */
+        PS4_3D_POINT_GS_DRAW PointGs; /* Version 11/14/17/19/22 DRAW only. */
         struct
         {
             PS4_3D_POINT_GS_DRAW Geometry; /* Same place as PointGs. */
             PS4_3D_MRT_DRAW Mrt;
-        } GsMrt; /* Version 17 DRAW only. */
+        } GsMrt; /* Version 17/22 DRAW only. */
         PS4_3D_TESS_DRAW Tess; /* Version 18 DRAW only. */
         struct
         {
             PS4_3D_GS_SO_DRAW GsSo; /* Same place as GsSo and PointGs; v19 has only the latter. */
             PS4_3D_TESS_DRAW Tess;
         } TessGs; /* Version 19/20 DRAW only. */
+        struct
+        {
+            ULONGLONG Other[52]; /* Mrt. */
+            PS4_3D_TESS_DRAW Tess;
+        } TessTail; /* Version 21 DRAW only. */
     };
     union
     {
         PS4_3D_BUFFER_BINDING ExtendedVbs[PS4_3D_EXTENDED_VBS]; /* EXTENDED_VBS bit, DRAW only. */
         PS4_3D_VIEWPORT ExtraViewports[PS4_3D_MAX_VIEWPORTS - 1UL]; /* 1..15, GS_WRITES_VIEWPORT. */
+        PS4_3D_TESS_DRAW HighTess; /* Version 22 DRAW only, which has neither of the others. */
     };
 } PS4_WDDM_3D_CMD, *PPS4_WDDM_3D_CMD;
 
@@ -1451,30 +1464,43 @@ typedef struct _PS4_WDDM_3D_CMD
 static __inline const PS4_3D_MRT_DRAW *
 Ps4WddmMrt(const PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
-        ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
+    return PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
 }
 
 static __inline PS4_3D_MRT_DRAW *
 Ps4WddmMrtMutable(PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
-        ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
+    return PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ? &Cmd->GsMrt.Mrt : &Cmd->Mrt;
 }
 
-/* The patches of a PS4_WDDM_3D_CMD_HAS_TESS record. */
+/* The patches of a PS4_WDDM_3D_CMD_HAS_TESS record: where its other parts leave room. */
+static __inline ULONG
+Ps4WddmTessOffset(const PS4_WDDM_3D_CMD *Cmd)
+{
+    switch (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd))
+    {
+        case PS4_WDDM_3D_CMD_VERSION_TESS:
+            return FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess);
+        case PS4_WDDM_3D_CMD_VERSION_TESS_GS:
+        case PS4_WDDM_3D_CMD_VERSION_TESS_SO:
+            return FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.Tess);
+        case PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT:
+            return FIELD_OFFSET(PS4_WDDM_3D_CMD, HighTess);
+        default:
+            return FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTail.Tess);
+    }
+}
+
 static __inline const PS4_3D_TESS_DRAW *
 Ps4WddmTess(const PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS
-        ? &Cmd->Tess : &Cmd->TessGs.Tess;
+    return (const PS4_3D_TESS_DRAW *)((const unsigned char *)Cmd + Ps4WddmTessOffset(Cmd));
 }
 
 static __inline PS4_3D_TESS_DRAW *
 Ps4WddmTessMutable(PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS
-        ? &Cmd->Tess : &Cmd->TessGs.Tess;
+    return (PS4_3D_TESS_DRAW *)((unsigned char *)Cmd + Ps4WddmTessOffset(Cmd));
 }
 
 /* TRUE when the domain shader is the hardware ES. */
@@ -1491,7 +1517,7 @@ static __inline int
 Ps4WddmTessQualified(const PS4_WDDM_3D_CMD *Cmd, int TessQualified, int TessGsQualified)
 {
     return TessQualified &&
-           (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS || TessGsQualified);
+           ((!PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)) || TessGsQualified);
 }
 
 static __inline ULONG
@@ -1705,7 +1731,8 @@ Ps4WddmGeometryGsQualified(const PS4_WDDM_3D_CMD *Cmd,
     return PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
            ((PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS ||
              PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS ||
-             PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT) &&
+             PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT ||
+             PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT) &&
             GeometryGsQualified);
 }
 
@@ -1812,6 +1839,9 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         ((Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0UL && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd)) ||
         /* The DS tells whether the hardware has to pass the primitive ID. */
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
+        /* The patches lie where vertex buffers 4..31 and viewports 1..15 would. */
+        (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT &&
+         ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0UL || Ps4WddmUsesViewportArray(Cmd))) ||
         Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||
         (Cmd->Vs.PgmRsrc2 & (0x1FFUL << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT)) != 0UL ||
         /* 16 user SGPRs and OC_LDS_EN; the DS starts with u, v, the patch and maybe its ID. */
@@ -1854,8 +1884,7 @@ Ps4WddmValidTessDraw(const PS4_WDDM_3D_CMD *Cmd)
     (FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.GsCopyVs) + FIELD_OFFSET(PS4_3D_SHADER_BINDING, CodeAddress))
 #define PS4_3D_POINT_GS_RING_PATCH_OFFSET FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs.RingAddress)
 #define PS4_3D_TESS_PATCH_OFFSET(Cmd, Field) \
-    (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS ? \
-         FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess.Field) : FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.Tess.Field))
+    (Ps4WddmTessOffset(Cmd) + FIELD_OFFSET(PS4_3D_TESS_DRAW, Field))
 #define PS4_3D_TESS_HS_PATCH_OFFSET(Cmd)   PS4_3D_TESS_PATCH_OFFSET(Cmd, Hs.CodeAddress)
 #define PS4_3D_TESS_DS_PATCH_OFFSET(Cmd)   PS4_3D_TESS_PATCH_OFFSET(Cmd, Ds.CodeAddress)
 #define PS4_3D_TESS_RING_PATCH_OFFSET(Cmd) PS4_3D_TESS_PATCH_OFFSET(Cmd, RingAddress)
@@ -2509,7 +2538,7 @@ Ps4Gfx7MsaaTransferSpans(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG *SrcSize, ULONGLO
 static __inline ULONG
 Ps4WddmMrtPatchOffset(const PS4_WDDM_3D_CMD *Cmd, ULONG Index)
 {
-    return (ULONG)(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT
+    return (ULONG)(PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd)
         ? PS4_3D_GS_MRT_PATCH_OFFSET(Index) : PS4_3D_MRT_PATCH_OFFSET(Index));
 }
 

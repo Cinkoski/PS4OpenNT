@@ -165,6 +165,11 @@ C_ASSERT((PS4_3D_TESS_DS_TBL_OFFSET & 255UL) == 0 && (PS4_3D_TESS_HS_TBL_OFFSET 
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) + sizeof(PS4_3D_TESS_DRAW) <= FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo) == FIELD_OFFSET(PS4_WDDM_3D_CMD, GsSo) &&
          FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.GsSo.Geometry) == FIELD_OFFSET(PS4_WDDM_3D_CMD, PointGs));
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, Mrt) + sizeof(PS4_3D_MRT_DRAW) <= FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTail.Tess));
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, GsMrt.Mrt) + sizeof(PS4_3D_MRT_DRAW) <=
+         FIELD_OFFSET(PS4_WDDM_3D_CMD, HighTess));
+C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessTail.Tess) + sizeof(PS4_3D_TESS_DRAW) <=
+         FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
 C_ASSERT(FIELD_OFFSET(PS4_WDDM_3D_CMD, TessGs.Tess) + sizeof(PS4_3D_TESS_DRAW) <=
          FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs));
 C_ASSERT((PS4_3D_SRV_EXT_VS_FRAME & 255UL) == 0 &&
@@ -8792,7 +8797,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (Tess != (Cmd->Topology == PS4_3D_TOPO_PATCHLIST))
                 return STATUS_INVALID_PARAMETER;
             if (Tess &&
-                (!Ps4WddmValidTessDraw(Cmd) || !D3dDraw || Addrs->Mrt != NULL ||
+                (!Ps4WddmValidTessDraw(Cmd) || !D3dDraw || (Addrs->Mrt != NULL) != NativeMrt ||
                  ProbeVsSoPass || ProbeDrawAuto || Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
                  Addrs->TessHsCode == 0ULL || Addrs->TessDsCode == 0ULL || Addrs->TessRing == 0ULL ||
                  ((Addrs->TessHsCode | Addrs->TessDsCode) & 0xFFULL) != 0ULL))
