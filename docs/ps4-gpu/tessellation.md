@@ -319,7 +319,7 @@ probe compares every DWORD of each, with the guards around it:
 All cases run even when one has a wrong image. A failed case logs the first wrong
 DWORD, its patch, the factors that the patch should have, and the start of the first
 four groups in the factor ring and of the first four off-chip blocks that were written.
-A hang fails adapter start, as for the other probes.
+A hang fails adapter start. The value is `0` while the probe runs, so the next start skips it.
 
 After a failed case, one more draw runs the quad fill case with a DS that stores its input
 registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then shows:

@@ -115,6 +115,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.uvd_stop
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/uvd-stop-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    add_test(NAME ps4gpu.probe_disarm
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/probe-disarm-test.py
+            --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     add_test(NAME ps4gpu.dce_timeout
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dce-timeout-test.py
             --root ${REACTOS_HOST_SOURCE_ROOT})
