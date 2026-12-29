@@ -39,7 +39,8 @@ enum
     GATE_FL11 = 1 << 9,         /* the driver may report feature level 11_0 */
     GATE_TESS_GS = 1 << 10,     /* geometry shader and stream output behind patches */
     GATE_PREDICATE = 1 << 11,   /* occlusion predicates; -gates on does not open it */
-    GATE_COUNT = 12,
+    GATE_PS_UAV = 1 << 12,      /* pixel-shader UAVs */
+    GATE_COUNT = 13,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */
@@ -124,7 +125,7 @@ public:
     ID3D11DomainShader *Ds(ID3DBlob *Code);
     ID3D11DomainShader *Ds(const char *Source, const D3D_SHADER_MACRO *Macros = NULL)
     { return Ds(Compile("ds_5_0", Source, Macros)); }
-    ID3D11PixelShader *Ps(const char *Source);
+    ID3D11PixelShader *Ps(const char *Source, const char *Profile = "ps_4_0");
     ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
 
     ID3D11Buffer *Buffer(UINT Bind, const void *Data, UINT Bytes, UINT Misc = 0);
@@ -133,6 +134,7 @@ public:
                              const void *Data = NULL, UINT Pitch = 0);
     ID3D11ShaderResourceView *Srv(ID3D11Resource *Resource, const D3D11_SHADER_RESOURCE_VIEW_DESC *Desc = NULL);
     ID3D11ShaderResourceView *BufferSrv(const void *Data, UINT Bytes, DXGI_FORMAT Format, UINT Elements);
+    ID3D11UnorderedAccessView *BufferUav(ID3D11Buffer *Buffer, DXGI_FORMAT Format, UINT Elements, UINT Flags = 0);
     ID3D11RenderTargetView *Rtv(ID3D11Texture2D *Texture);
     ID3D11DepthStencilView *Dsv(ID3D11Texture2D *Texture);
     ID3D11SamplerState *Sampler(D3D11_FILTER Filter);
