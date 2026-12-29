@@ -97,7 +97,7 @@ functions = {
     ),
     # These follow the descriptor builders that they call.
     "drivers/directx/ps4gpu/ps4_wddm_dma.c": ("Ps4WddmTranslateMsaaSrv", "Ps4WddmBuildExtSrvTables",
-                                             "Ps4WddmSurfaceSpanBytes", "Ps4WddmSrvSpanBytes"),
+                                             "Ps4WddmSurfaceSpanBytes", "Ps4WddmSrvSpanBytes", "Ps4WddmTranslateUavs"),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
         "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses", "Ps4TessPatchSpan",

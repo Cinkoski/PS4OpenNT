@@ -7129,6 +7129,8 @@ Ps4IsValid3dPatchSlot(
     {
         if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) &&
              RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs) &&
+             /* The UAVs in front of the patches are checked at the end. */
+             !(PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && RecordOffset < Ps4WddmTessOffset(Cmd)) &&
              Ps4MrtPatchTarget(Cmd, RecordOffset) == NULL) ||
             (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) &&
              (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) == 0UL) ||
@@ -7388,7 +7390,7 @@ Ps4Zero3dCmdAddresses(
     {
         Cmd->DrawAuto.CursorAddress = 0ULL;
     }
-    else if (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+    else if (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
     {
         Cmd->Cs.CodeAddress = 0ULL;
         for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
