@@ -1081,6 +1081,8 @@ Ps4Gfx7TessConfigValid(ULONG Domain, ULONG Partitioning, ULONG Topology)
 /* One off-chip block (8K_DWORDS), and the LDS of one compute unit that a group can have. */
 #define PS4_GFX7_TESS_OFFCHIP_BLOCK_BYTES 32768UL
 #define PS4_GFX7_TESS_MAX_LDS_BYTES       32768UL
+/* SPI_SHADER_PGM_RSRC2_LS.LDS_SIZE is [15:7]; only COMPUTE_PGM_RSRC2 has it in [23:15]. */
+#define PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT  7UL
 
 /* Tessellation rings of two shader engines: 127 off-chip blocks of 8K DWORDs each,
  * then 48 KB of tess factors each. */
@@ -1709,7 +1711,7 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
         /* The DS tells whether the hardware has to pass the primitive ID. */
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID) != 0UL ||
         Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||
-        (Cmd->Vs.PgmRsrc2 & (0x1FFUL << 15)) != 0UL ||
+        (Cmd->Vs.PgmRsrc2 & (0x1FFUL << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT)) != 0UL ||
         /* 16 user SGPRs and OC_LDS_EN; the DS starts with u, v, the patch and maybe its ID. */
         (Tess->Hs.PgmRsrc2 & 0xFFUL) != 0xA0UL || (Tess->Ds.PgmRsrc2 & 0xFFUL) != 0xA0UL ||
         (Tess->Ds.PgmRsrc1 & (2UL << 24)) == 0UL)

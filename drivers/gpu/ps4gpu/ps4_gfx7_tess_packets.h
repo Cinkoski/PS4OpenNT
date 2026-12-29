@@ -58,13 +58,13 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
 
     if (!Patches || !Ps4Gfx7TessConfigValid(Tess->Domain, Tess->Partitioning, Tess->Topology) ||
         !Tess->RingMc || (Tess->RingMc & 255ULL) || Tess->RingMc > Limit - PS4_GFX7_TESS_RING_BYTES ||
-        (Ls.Rsrc2 & (0x1FFUL << 15)) != 0UL ||
+        (Ls.Rsrc2 & (0x1FFUL << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT)) != 0UL ||
         (Tess->Hs.Rsrc2 & PS4_GFX7_TESS_STAGE_RSRC2_MASK) != PS4_GFX7_TESS_STAGE_RSRC2 ||
         (Tess->Ds.Rsrc2 & PS4_GFX7_TESS_STAGE_RSRC2_MASK) != PS4_GFX7_TESS_STAGE_RSRC2 ||
         (Tess->Ds.Rsrc1 & (2UL << 24)) == 0UL)
         return FALSE;
 
-    Ls.Rsrc2 |= Ps4Gfx7TessLdsUnits(Patches, Tess->LdsBytesPerPatch) << 15;
+    Ls.Rsrc2 |= Ps4Gfx7TessLdsUnits(Patches, Tess->LdsBytesPerPatch) << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT;
     Ps4Gfx3dBuildBufDesc(Tess->RingMc, PS4_GFX7_TESS_OFFCHIP_BYTES, FALSE, Offchip);
     Ps4Gfx3dBuildBufDesc(FactorMc, PS4_GFX7_TESS_FACTOR_DWORDS * 4UL, FALSE, Factor);
     if (!Ps4Gfx7EmitTessellationRings(Ib, FactorMc, PS4_GFX7_TESS_FACTOR_DWORDS, PS4_GFX7_TESS_OFFCHIP_BLOCKS) ||

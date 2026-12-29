@@ -6184,6 +6184,7 @@ static void TestV18Tess(void)
     REJECT_SHAPE(cmd.Vs.CodeSizeBytes = 0);
     REJECT_SHAPE(cmd.Tess.Hs.CodeSizeBytes = 0);
     REJECT_SHAPE(cmd.Tess.Ds.CodeSizeBytes = 0);
+    REJECT_SHAPE(cmd.Vs.PgmRsrc2 |= 1UL << 7);
     REJECT_SHAPE(cmd.Vs.PgmRsrc2 |= 1UL << 15);
     REJECT_SHAPE(cmd.Tess.Hs.PgmRsrc2 = 0x20);
     REJECT_SHAPE(cmd.Tess.Ds.PgmRsrc2 = 0x90);
