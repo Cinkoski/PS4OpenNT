@@ -533,7 +533,7 @@ execute_sop1(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
     uint32_t destination = (dw0 >> 16) & 0x7fu;
     uint32_t source = dw0 & 0xffu;
     uint32_t literal = 0;
-    int is64 = op == 0x04u || op == 0x08u || op == 0x0Au ||
+    int is64 = op == 0x04u || op == 0x08u || op == 0x0Au || op == 0x20u ||
                op == 0x24u || op == 0x25u;
     uint64_t value64, result64;
 
@@ -570,6 +570,14 @@ execute_sop1(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
                 if (value64 & (UINT64_C(15) << lane))
                     result64 |= UINT64_C(15) << lane;
             vm->Exec = result64;
+            return 0;
+        case 0x1Fu: /* s_getpc_b64: the address of the next instruction */
+            return write_scalar64(vm, destination, GCN2_SEM_CODE_BASE + (uint64_t)*next_pc * 4u);
+        case 0x20u: /* s_setpc_b64 */
+            if (value64 < GCN2_SEM_CODE_BASE || (value64 & 3u) ||
+                (value64 - GCN2_SEM_CODE_BASE) / 4u >= vm->CodeDwords)
+                return vm_fail(vm, "s_setpc_b64 leaves the shader at PC %u", vm->Pc);
+            *next_pc = (uint32_t)((value64 - GCN2_SEM_CODE_BASE) / 4u);
             return 0;
         case 0x24u:
         {

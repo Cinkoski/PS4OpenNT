@@ -14,7 +14,7 @@
 #include <string.h>
 
 #define LANES           64u
-#define MAX_CODE        (1u << 18)
+#define MAX_CODE        (1u << 20)
 #define MAX_REGISTERS   4096u
 #define MAX_ARRAYS      40u
 #define OUTPUTS         4u
@@ -60,7 +60,7 @@ typedef struct _PROGRAM
     INSTRUCTION *Code;
     uint32_t Length, Capacity;
     uint32_t Temps;
-    uint32_t Spread;          /* The shader calls register n r#[n * Spread]. */
+    uint32_t Spread;
     ARRAY Arrays[MAX_ARRAYS];
     uint32_t ArrayCount;
 } PROGRAM;
@@ -69,6 +69,7 @@ static uint32_t g_Random;
 static uint32_t g_Tokens[MAX_CODE];
 static uint32_t g_TokenCount;
 static uint32_t g_Spread;
+static uint32_t g_LongBranches;
 
 static uint32_t
 rnd(uint32_t limit)
@@ -450,7 +451,8 @@ typedef struct _SHAPE
     uint32_t Statements;
     uint32_t Depth;
     int Straight;                       /* One nest of blocks as deep as Depth */
-    uint32_t Spread;                    /* Zero is the same as one. */
+    uint32_t Spread;                    /* The shader calls register n r#[n * Spread]. */
+    int Loop;                           /* All statements are in a loop and an if */
 } SHAPE;
 
 /* r0 holds the array index, r1 loop counters, r2 conditions. */
@@ -611,7 +613,7 @@ random_program(PROGRAM *program, const SHAPE *shape)
 
     program->Length = 0u;
     program->Temps = shape->Temps;
-    program->Spread = shape->Spread ? shape->Spread : 1u;
+    program->Spread = shape->Spread;
     program->ArrayCount = shape->ArrayCount;
     for (i = 0u; i < shape->ArrayCount; ++i)
     {
@@ -641,7 +643,21 @@ random_program(PROGRAM *program, const SHAPE *shape)
             ADD3(program, OP_XOR, op, scalar(REG_INPUT, 0u, 0u), imm((i << 24) + element * 0x10203u));
         }
     }
+    if (shape->Loop)
+    {
+        ADD0(program, OP_LOOP);
+        ADD3(program, OP_ULT, dst(REG_TEMP, 2u, 1u), imm(1u), scalar(REG_TEMP, 1u, 0u));
+        ADD1(program, OP_BREAKC, scalar(REG_TEMP, 2u, 0u));
+        ADD3(program, OP_IADD, dst(REG_TEMP, 1u, 1u), scalar(REG_TEMP, 1u, 0u), imm(1u));
+        random_condition(program);
+        ADD1(program, OP_IF, scalar(REG_TEMP, 2u, 0u));
+    }
     random_block(program, shape, 0u, 0u, shape->Statements);
+    if (shape->Loop)
+    {
+        ADD0(program, OP_ENDIF);
+        ADD0(program, OP_ENDLOOP);
+    }
     for (i = 1u; i <= OUTPUTS; ++i)
         ADD2(program, OP_MOV, dst(REG_OUTPUT, i, 15u), imm(i));
     ADD2(program, OP_MOV, dst(REG_OUTPUT, 0u, 15u), imm(0u));
@@ -693,6 +709,7 @@ run_program(const PROGRAM *program, const char *name, uint32_t seed)
         fprintf(stderr, "FAIL [%s, seed %u]: %s\n", name, seed, Gcn2SemError(&vm));
         goto done;
     }
+    g_LongBranches += vm.InstructionCounts[1][0x20u]; /* s_setpc_b64 */
     for (lane = 0u; lane < LANES; ++lane)
     {
         model_run(program, lane);
@@ -721,19 +738,21 @@ int
 main(void)
 {
     static const SHAPE shapes[] = {
-        {"small",                12u, 0u,   0u, 24u,  3u, 0, 1u},
-        {"small arrays",         12u, 3u,  24u, 24u,  3u, 0, 1u},
-        {"at the fixed limit",   48u, 0u,   0u, 40u,  3u, 0, 1u},
+        {"small",                12u, 0u,   0u, 24u,  3u, 0, 1u, 0},
+        {"small arrays",         12u, 3u,  24u, 24u,  3u, 0, 1u, 0},
+        {"at the fixed limit",   48u, 0u,   0u, 40u,  3u, 0, 1u, 0},
         /* Beyond the fixed layout, and still within the VGPRs. */
-        {"ten arrays",           12u, 10u, 40u, 24u,  3u, 0, 1u},
-        {"51 temps",             51u, 0u,   0u, 40u,  3u, 0, 1u},
-        {"sparse temps",         12u, 2u,  16u, 24u,  3u, 0, 372u},
+        {"ten arrays",           12u, 10u, 40u, 24u,  3u, 0, 1u, 0},
+        {"51 temps",             51u, 0u,   0u, 40u,  3u, 0, 1u, 0},
+        {"sparse temps",         12u, 2u,  16u, 24u,  3u, 0, 372u, 0},
     };
     /* D3D allows 64 nested blocks. Each block also runs some statements of its own. */
     static const SHAPE deep_shapes[] = {
-        {"15 nested blocks",     12u, 0u,   0u,  0u, 15u, 1, 1u},
-        {"64 nested blocks",     12u, 1u,  12u,  0u, 64u, 1, 1u},
+        {"15 nested blocks",     12u, 0u,   0u,  0u, 15u, 1, 1u, 0},
+        {"64 nested blocks",     12u, 1u,  12u,  0u, 64u, 1, 1u, 0},
     };
+    /* Loops around more code than a branch instruction can cross. */
+    static const SHAPE long_shape = {"long loops", 12u, 1u, 32u, 1400u, 0u, 0, 1u, 1};
     PROGRAM program = {0};
     uint32_t i, seed;
     int failures = 0;
@@ -746,12 +765,20 @@ main(void)
             failures += run_program(&program, shapes[i].Name, seed) != 0;
         }
     for (i = 0u; i < sizeof(deep_shapes) / sizeof(deep_shapes[0]); ++i)
-        for (seed = 1u; seed <= 3u; ++seed)
+        for (seed = 1u; seed <= 60u; ++seed)
         {
             g_Random = seed * 0x9e3779b9u;
             random_program(&program, &deep_shapes[i]);
             failures += run_program(&program, deep_shapes[i].Name, seed) != 0;
         }
+    for (seed = 1u; seed <= 6u; ++seed)
+    {
+        g_Random = seed * 0x9e3779b9u;
+        random_program(&program, &long_shape);
+        failures += run_program(&program, long_shape.Name, seed) != 0;
+    }
+    if (!g_LongBranches)
+        fatal("no loop needed a long branch");
     for (i = 0u; i < MAX_ARRAYS; ++i)
         free(g_Model.Arrays[i]);
     free(program.Code);
