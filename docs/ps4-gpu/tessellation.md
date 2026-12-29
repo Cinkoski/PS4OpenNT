@@ -55,7 +55,7 @@ detail in `o1`.
 then run on any compute unit, and the `LDS_SIZE` workaround for Bonaire and Kabini
 is not needed (`si_multiwave_lds_size_workaround`).
 
-Open for the console: the primitive restart and instancing bits above on Liverpool,
+Open for the console: the instancing bits above on Liverpool,
 and the winding. The miniport maps D3D CW to `OUTPUT_TRIANGLE_CW`. Mesa swaps
 the two for OpenGL, where V points the other way. A culling test decides this; the first
 run points to a correct mapping, because its winding case drew the same 16 pixels with
@@ -180,14 +180,37 @@ A tessellated draw is a P43D record of version 18, `PS4_WDDM_3D_CMD_VERSION_TESS
 - `Tess` has the HS and DS bindings, the ring address, `Ps4WddmTessConfig` (domain,
   partitioning, output topology, control points), the bytes per patch of
   `PS4_GCN_TESS_LAYOUT`, and `PS4_3D_TESS_USES_PRIMITIVE_ID`.
-- `Topology` is `PS4_3D_TOPO_PATCHLIST`. The vertex count holds whole patches.
+- `Topology` is `PS4_3D_TOPO_PATCHLIST`. The vertex or index count of a direct draw
+  holds whole patches.
 - The user-mode driver owns the ring. All draws of a device can share one, because
   every draw waits for the ones before it. Its content is scratch.
-- `Ps4WddmValidTessDraw` refuses what later steps add: indexed, indirect and instanced
-  draws, and stream output. MRT, pixel-shader UAVs and separate VS SRVs have their own
+- `Ps4WddmValidTessDraw` refuses what later steps add: stream output. MRT, pixel-shader UAVs and separate VS SRVs have their own
   record layouts, so they cannot be combined with tessellation yet. The record bit
   `PRIMITIVE_ID` is not allowed either: the DS decides.
 - `DEPTH_BIAS` needs triangle output, as for the other draws.
+
+### Indexed, instanced and indirect draws
+
+The record needs nothing new: a tessellated draw uses the same index, instance and
+argument fields as the other draws, and the miniport the same draw packets.
+
+- **Offsets.** The first vertex or base vertex is in `s10` and the first instance in
+  `s11`, now of the LS. `VGT_INDX_OFFSET` is 0, so `v0` is the plain index, which is
+  `SV_VertexID`; `v3` is `SV_InstanceID`. For an indirect draw the command processor
+  writes both SGPRs. The packet then names the registers from
+  `SPI_SHADER_USER_DATA_LS_0`, as `si_emit_draw_packets` does.
+- **Thread groups.** The hardware splits a draw at `PRIMGROUP_SIZE`, which is the number
+  of patches per group. The driver does not split large draws.
+- **Primitive ID with instancing.** `SV_PrimitiveID` restarts in every instance. When a
+  shader reads it, `SWITCH_ON_EOI` is set, and with more than one instance also
+  `PARTIAL_VS_WAVE_ON`, which Mesa sets for Bonaire. An indirect draw counts as instanced.
+- **Incomplete patches.** The user-mode driver removes the incomplete last patch of a
+  direct draw. For an indirect draw the hardware does this at the end of each instance.
+- **Strip cut.** The index reset stays off for patches, so index 0xFFFF is a vertex. The
+  functional specification (8.12) formally applies the cut to lists too, but calls
+  that nothing an application would use.
+- **Zero instances.** GFX7 treats an instance count of 0 in an argument buffer as 1, and
+  Mesa knows no workaround. This holds for all indirect draws of this driver.
 
 ### HS and DS resources
 
@@ -249,8 +272,8 @@ registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then show
 `PS4GPU_UMD_FEATURE_TESS`.
 
 - `Ps4PrepareTessDraw` checks the draw. A shader pair or a topology that D3D11 forbids
-  sets `E_INVALIDARG`; a valid draw that v18 cannot carry sets `E_NOTIMPL`. An
-  incomplete last patch is dropped, and a draw without a whole patch does nothing.
+  sets `E_INVALIDARG`; a valid draw that v18 cannot carry sets `E_NOTIMPL`. In a direct
+  draw, an incomplete last patch is dropped, and a draw without a whole patch does nothing.
 - `Ps4ResolveTessPipeline` compiles the LS, HS and DS. Each shader keeps its variants
   under the stage it runs as and a hash of the layout that it is linked with, so a
   vertex shader can serve tessellated and other draws in turn.
@@ -261,8 +284,7 @@ registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then show
 - `Ps4PlanTessBindings` gives the bindings of the HS and then the DS a slot of the VS
   and PS arrays: the one that already holds the same object, or a free one. SRVs without
   a slot go to a section.
-- Not supported yet, with `E_NOTIMPL`: indexed, instanced, indirect and `DrawAuto` draws,
-  a GS, stream output, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
+- Not supported yet, with `E_NOTIMPL`: `DrawAuto`, a GS, stream output, MRT, pixel-shader UAVs, and `Load` from a `Texture3D`
   mip other than 0. The same holds for a draw whose stages use more than 28
   different constant buffers or 32 samplers together, and for one that needs SRV sections while
   `GfxExperimentalSrvExt` is closed.
@@ -271,7 +293,9 @@ registers in the off-chip ring (`ps4_gfx7_tess_dump_probe.s`). The log then show
 checks the records with the validation of the miniport. For resources,
 `gfx3d-probe-test.py` runs the compiled HS and DS of `test_tess_resources.hlsl` in the GCN
 VM on the user SGPRs and the slot memory that the miniport wrote. The compiler, the
-table builder and the PM4 code thus have to agree, not only each with its own test.
+table builder and the PM4 code thus have to agree, not only each with its own test. For
+step 9 the same test reads the draw packets, writes the indirect arguments to the
+registers that the packets name, and runs the LS on them.
 
 ## Pull requests
 
@@ -297,5 +321,5 @@ Until 11, the driver does not report tessellation, and feature level 11_0 stays 
 for applications. The `tess` group reaches it through the
 [test opt-in](dx10-11.md#test-opt-in-for-feature-level-11_0); its steps are in
 [hardware.md](../testing/hardware.md#tessellation-cases). One of its cases also issues an
-invalid draw, which the driver must drop. The nine cases for step 8 have not run on a
-console yet.
+invalid draw, which the driver must drop. The cases for steps 7 and 8 have passed on a
+console; the 14 cases for step 9 have not run there yet.

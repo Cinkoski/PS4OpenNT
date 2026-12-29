@@ -204,6 +204,12 @@ The cases for constant buffers, views and samplers of the hull and domain shader
 `tess_*_resources`, `tess_*_all_slots` and `tess_displacement`. When one fails, the
 column of the first wrong pixel names the binding: see `Fetch` in the source of the case.
 
+The cases for indexed, instanced and indirect draws are `tess_indexed_*`,
+`tess_instanced*`, `tess_indirect*` and `tess_mixed_draws`. In a wrong pixel, red is the
+primitive number plus 1, green the vertex number, and blue and alpha are instance data with
+step rates 1 and 2. A patch in the wrong cell points to the base vertex, the first index or
+`SV_InstanceID`.
+
 If only the `tess_winding_*` cases fail, the driver has CW and CCW swapped.
 
 ## Media deployment
