@@ -758,6 +758,13 @@ Ps4D3d9CompileSmShader(
         InputSig, InputSigCount, OutputSig, OutputSigCount,
         Inputs, InputCount, 0, Out);
     free(Builder.Data);
+    if (Result == 0 && Out->ScratchBytesPerWave != 0u)
+    {
+        /* The records of this driver have no scratch ring. */
+        Ps4GcnFreeProgram(Out);
+        Ps4SmSetError(Out, "Translated D3D9 shader needs scratch memory");
+        return -1;
+    }
     return Result;
 
 Fail:
