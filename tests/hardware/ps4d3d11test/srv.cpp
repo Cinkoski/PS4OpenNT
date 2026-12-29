@@ -17,7 +17,7 @@ static const UINT EdgeSlots[] = {0, 15, 16, 127};
 enum Stage { STAGE_VS, STAGE_GS, STAGE_PS };
 
 /* An 8x4 texture; only texel (5, 2) has the expected color. */
-static ID3D11ShaderResourceView *Texel(Test &T, UINT Color)
+ID3D11ShaderResourceView *Texel(Test &T, UINT Color)
 {
     UINT Texels[8 * 4];
 
@@ -45,7 +45,7 @@ static UINT SlotColor(UINT Slot, UINT Tag)
 }
 
 /* "Fetch(n)" returns texel (5, 2) of the texture in slot n, for listed slots. */
-static char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail)
+char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail)
 {
     char *Text = (char *)T.Memory(Count * 160 + strlen(Tail) + 256), *Out = Text;
 

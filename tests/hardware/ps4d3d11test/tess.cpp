@@ -6,9 +6,9 @@
  */
 
 /*
- * The driver supports no constant buffers, resources or samplers in the HS and DS yet,
- * only one color target and only Draw(). So the factors come from the vertices, and
- * the domain shaders compute the position of each patch from its number.
+ * The driver supports only one color target and only Draw() yet. Except in the cases for
+ * resources, the factors come from the vertices, and the domain shaders compute the
+ * position of each patch from its number.
  *
  * No expected pixel depends on rounding: filled shapes end at pixel edges, points are
  * snapped to pixel centers, and lines pass 0.2 pixels beside the centers.
@@ -760,6 +760,408 @@ static void RejectedDraw(Test &T)
     T.Expect(Expected);
 }
 
+/* ----------------------------------------------------------- resources -- */
+
+enum { ON_VS, ON_HS, ON_DS, ON_PS, STAGES };
+
+static void SetView(Test &T, UINT Stage, UINT Slot, ID3D11ShaderResourceView *View)
+{
+    if (T.Bad())
+        return;
+    if (Stage == ON_VS)
+        T.Ctx->VSSetShaderResources(Slot, 1, &View);
+    else if (Stage == ON_HS)
+        T.Ctx->HSSetShaderResources(Slot, 1, &View);
+    else if (Stage == ON_DS)
+        T.Ctx->DSSetShaderResources(Slot, 1, &View);
+    else
+        T.Ctx->PSSetShaderResources(Slot, 1, &View);
+}
+
+static void SetSampler(Test &T, UINT Stage, UINT Slot, D3D11_FILTER Filter)
+{
+    ID3D11SamplerState *State = T.Sampler(Filter);
+
+    if (T.Bad())
+        return;
+    if (Stage == ON_VS)
+        T.Ctx->VSSetSamplers(Slot, 1, &State);
+    else if (Stage == ON_HS)
+        T.Ctx->HSSetSamplers(Slot, 1, &State);
+    else if (Stage == ON_DS)
+        T.Ctx->DSSetSamplers(Slot, 1, &State);
+    else
+        T.Ctx->PSSetSamplers(Slot, 1, &State);
+}
+
+static void SetConstants(Test &T, UINT Stage, UINT Slot, const Vec4 *Data, UINT Count)
+{
+    ID3D11Buffer *Buffer = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, Data, Count * sizeof(Vec4));
+
+    if (T.Bad())
+        return;
+    if (Stage == ON_VS)
+        T.Ctx->VSSetConstantBuffers(Slot, 1, &Buffer);
+    else if (Stage == ON_HS)
+        T.Ctx->HSSetConstantBuffers(Slot, 1, &Buffer);
+    else if (Stage == ON_DS)
+        T.Ctx->DSSetConstantBuffers(Slot, 1, &Buffer);
+    else
+        T.Ctx->PSSetConstantBuffers(Slot, 1, &Buffer);
+}
+
+/* Bind Count registers whose bytes are First, First + 1, ... and return their colors. */
+static void NumberedConstants(Test &T, UINT Stage, UINT Slot, UINT First, UINT Count, UINT *Colors)
+{
+    Vec4 Data[4];
+
+    for (UINT i = 0; i < Count; ++i)
+    {
+        const UINT b = First + i * 4;
+
+        Data[i].x = b / 255.0f;
+        Data[i].y = (b + 1) / 255.0f;
+        Data[i].z = (b + 2) / 255.0f;
+        Data[i].w = (b + 3) / 255.0f;
+        Colors[i] = PIXEL(b, b + 1, b + 2, b + 3);
+    }
+    SetConstants(T, Stage, Slot, Data, Count);
+}
+
+/* Where the "Fetch(n)" of a case runs. */
+enum { HS_POINT = 1, HS_CONSTANT = 2, IN_DS = 4 };
+
+/* Pixel n, in rows of 32, shows Fetch(n). Each control point has one, or each patch. */
+static void FetchPixels(Test &T, UINT Where, const char *Body, UINT Count)
+{
+    static const char Types[] =
+        "struct VO { uint id : ID; float f : FACTOR; };\n"
+        "struct HO { float4 c : POINT_VALUE; };\n"
+        "struct PC { float e[2] : SV_TessFactor; float4 c : PATCH_VALUE; uint n : PATCH; };\n";
+    static const char Hull[] =
+        "PC Constants(InputPatch<VO, IN> v) {\n"
+        "  PC c; c.e[0] = 1; c.e[1] = v[0].f; c.n = v[0].id; c.c = 0;\n"
+        "#if WHERE == 2\n  c.c = Fetch(v[0].id);\n#endif\n  return c; }\n"
+        "[domain(\"isoline\")] [partitioning(\"integer\")] [outputtopology(\"point\")]\n"
+        "[outputcontrolpoints(IN)] [patchconstantfunc(\"Constants\")]\n"
+        "HO main(InputPatch<VO, IN> v, uint i : SV_OutputControlPointID) {\n"
+        "  HO o; o.c = 0;\n"
+        "#if WHERE == 1\n  o.c = Fetch(v[i].id);\n#endif\n  return o; }\n";
+    static const char Domain[] =
+        "[domain(\"isoline\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<HO, IN> v) {\n"
+        "  GO o; uint i = min((uint)(d.x * c.e[1] + 0.5), IN - 1), n = c.n + i;\n"
+        "  o.p = Center(n % 32, n / 32); o.c = v[i].c + c.c;\n"
+        "#if WHERE == 4\n  o.c = Fetch(n);\n#endif\n  return o; }\n";
+    const UINT In = Where == HS_CONSTANT ? 1 : 32;
+    char InText[4], WhereText[4];
+    D3D_SHADER_MACRO Macros[] = {{"IN", InText}, {"WHERE", WhereText}, {NULL, NULL}};
+    char *Source = (char *)T.Memory(strlen(Body) + sizeof(Types) + sizeof(Hull) + sizeof(Domain));
+
+    sprintf(InText, "%u", In);
+    sprintf(WhereText, "%u", Where);
+    SpanPoints = In;
+    ID3DBlob *Code = T.Compile("vs_5_0", TessVs);
+    T.Vs(Code);
+    Vertices(T, Code, Count, In, SpanFactors);
+    sprintf(Source, "%s%s%s", Types, Where == IN_DS ? "" : Body, Hull);
+    T.Hs(Source, Macros);
+    sprintf(Source, "%s%s%s", Types, Where == IN_DS ? Body : "", Domain);
+    T.Ds(Source, Macros);
+    T.Ps(PsColor);
+    T.Topology(PatchList(In));
+    T.Draw(Count);
+}
+
+static void Resources(Test &T, UINT Where)
+{
+    /* Constant buffers in the user SGPRs (b0) and in the table, all kinds of views, two
+     * samplers, and registers where nothing is bound. */
+    static const char Body[] =
+        "cbuffer A : register(b0) { float4 a[4]; }; cbuffer B : register(b5) { float4 b[4]; };\n"
+        "cbuffer C : register(b13) { float4 c[4]; }; cbuffer None : register(b9) { float4 none; };\n"
+        "Texture2D texels : register(t0); Texture2D unbound : register(t1); Buffer<uint4> buf : register(t2);\n"
+        "Texture2DArray slices : register(t7); Texture2D pair : register(t15);\n"
+        "SamplerState nearest : register(s0); SamplerState smooth : register(s15);\n"
+        "float4 Fetch(uint n) {\n"
+        "  float4 r = 0; uint w, h, m; pair.GetDimensions(0, w, h, m);\n"
+        "  if (n < 4) r = a[n];\n"
+        "  else if (n < 8) r = b[n - 4];\n"
+        "  else if (n < 12) r = c[n - 8];\n"
+        "  else if (n < 16) r = buf.Load(n - 12) / 255.0;\n"
+        "  else if (n < 20) r = texels.Load(int3(n - 16, 1, 0));\n"
+        "  else if (n < 23) r = slices.Load(int4(n - 20, 3, n - 20, 0));\n"
+        "  else if (n == 23) r = pair.SampleLevel(smooth, float2(0.5, 0.5), 0);\n"
+        "  else if (n == 24) r = pair.SampleLevel(nearest, float2(0.4, 0.5), 0);\n"
+        "  else if (n == 25) r = pair.SampleLevel(nearest, float2(0.6, 0.5), 0);\n"
+        "  else if (n == 26) r = Color(w, h, m, 255);\n"
+        "  else if (n == 27) r = unbound.Load(int3(0, 0, 0));\n"
+        "  else if (n == 28) r = unbound.SampleLevel(smooth, float2(0.5, 0.5), 0);\n"
+        "  else if (n == 29) r = none;\n"
+        "  return r; }\n";
+    static const UINT Pair[2] = {PIXEL(10, 20, 30, 40), PIXEL(20, 40, 60, 80)};
+    const UINT Stage = Where == IN_DS ? ON_DS : ON_HS;
+    UINT Elements[4 * 4], Texels[4 * 4], Slices[4 * 4 * 3], Colors[12];
+
+    for (UINT i = 0; i < ARRAYSIZE(Elements); ++i)
+        Elements[i] = 100 + i;
+    for (UINT i = 0; i < ARRAYSIZE(Texels); ++i)
+        Texels[i] = PIXEL(120 + i, 1, 2, 3);
+    for (UINT i = 0; i < ARRAYSIZE(Slices); ++i)
+        Slices[i] = PIXEL(140 + i, 4, 5, 6);
+    T.Targets(32, 2);
+    NumberedConstants(T, Stage, 0, 20, 4, Colors);
+    NumberedConstants(T, Stage, 5, 40, 4, Colors + 4);
+    NumberedConstants(T, Stage, 13, 60, 4, Colors + 8);
+    SetView(T, Stage, 0, T.Srv(T.Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, 1, D3D11_BIND_SHADER_RESOURCE, Texels, 16)));
+    SetView(T, Stage, 2, T.BufferSrv(Elements, sizeof(Elements), DXGI_FORMAT_R32G32B32A32_UINT, 4));
+    SetView(T, Stage, 7, T.Srv(T.Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, 3, D3D11_BIND_SHADER_RESOURCE, Slices, 16)));
+    SetView(T, Stage, 15, T.Srv(T.Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 2, 1, 1, D3D11_BIND_SHADER_RESOURCE, Pair, 8)));
+    SetSampler(T, Stage, 0, D3D11_FILTER_MIN_MAG_MIP_POINT);
+    SetSampler(T, Stage, 15, D3D11_FILTER_MIN_MAG_MIP_LINEAR);
+    FetchPixels(T, Where, Body, 32);
+
+    Pixels Expected = T.Image();
+    Expected.Rect(0, 0, 32, 1, 0);
+    for (UINT i = 0; i < 12; ++i)
+        Expected.At(i, 0) = Colors[i];
+    for (UINT i = 0; i < 4; ++i)
+    {
+        Expected.At(12 + i, 0) = PIXEL(100 + i * 4, 101 + i * 4, 102 + i * 4, 103 + i * 4);
+        Expected.At(16 + i, 0) = Texels[4 + i];
+    }
+    for (UINT i = 0; i < 3; ++i)
+        Expected.At(20 + i, 0) = Slices[i * 16 + 12 + i];
+    Expected.At(23, 0) = PIXEL(15, 30, 45, 60);
+    Expected.At(24, 0) = Pair[0];
+    Expected.At(25, 0) = Pair[1];
+    Expected.At(26, 0) = PIXEL(2, 1, 1, 255);
+    T.Expect(Expected);
+}
+
+static void HsResources(Test &T) { Resources(T, HS_POINT); }
+static void HsConstantResources(Test &T) { Resources(T, HS_CONSTANT); }
+static void DsResources(Test &T) { Resources(T, IN_DS); }
+
+static UINT TableColor(UINT Slot, UINT Stage) { return PIXEL(Slot, 255 - Slot, 50 + Stage, 255); }
+
+static void AllSlots(Test &T, UINT Where)
+{
+    /* Every slot of the table. Those with a remainder of 2 stay unbound and read as zero. */
+    const UINT Stage = Where == IN_DS ? ON_DS : ON_HS;
+    UINT List[128];
+
+    for (UINT i = 0; i < 128; ++i)
+        List[i] = i;
+    T.Targets(32, 4);
+    Pixels Expected = T.Image(0);
+    for (UINT i = 0; i < 128; ++i)
+    {
+        if (i % 5 == 2)
+            continue;
+        Expected.At(i % 32, i / 32) = TableColor(i, Stage);
+        SetView(T, Stage, i, Texel(T, TableColor(i, Stage)));
+    }
+    FetchPixels(T, Where, FetchSource(T, List, 128, ""), 128);
+    T.Expect(Expected);
+}
+
+static void HsAllSlots(Test &T) { AllSlots(T, HS_POINT); }
+static void HsConstantAllSlots(Test &T) { AllSlots(T, HS_CONSTANT); }
+static void DsAllSlots(Test &T) { AllSlots(T, IN_DS); }
+
+/* Every stage runs Fetch(n) of Body for the same Count values of n, which is a multiple
+ * of 32, and shows them in its own rows of 32 pixels: VS, HS, DS, PS. */
+static void StageRows(Test &T, const char *Body, UINT Count, bool InVs)
+{
+    static const char Types[] =
+        "struct VO { uint id : ID; float f : FACTOR; float4 v : VS_DATA; };\n"
+        "struct HO { float4 v : VS_DATA; float4 h : HS_DATA; };\n"
+        "struct DO { float4 p : SV_Position; float4 v : VS_DATA; float4 h : HS_DATA; float4 d : DS_DATA; };\n"
+        "struct PC { float e[2] : SV_TessFactor; uint n : PATCH; };\n";
+    static const char Vertex[] =
+        "VO main(uint id : ID, float f : FACTOR) { VO o; o.id = id; o.f = f; o.v = Fetch(id % COUNT); return o; }\n";
+    static const char Hull[] =
+        "PC Constants(InputPatch<VO, 32> v) { PC c; c.e[0] = 1; c.e[1] = v[0].f; c.n = v[0].id; return c; }\n"
+        "[domain(\"isoline\")] [partitioning(\"integer\")] [outputtopology(\"point\")]\n"
+        "[outputcontrolpoints(32)] [patchconstantfunc(\"Constants\")]\n"
+        "HO main(InputPatch<VO, 32> v, uint i : SV_OutputControlPointID) {\n"
+        "  HO o; o.v = v[i].v; o.h = Fetch(v[i].id % COUNT); return o; }\n";
+    static const char Domain[] =
+        "[domain(\"isoline\")]\n"
+        "DO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<HO, 32> v) {\n"
+        "  DO o; uint i = (uint)(d.x * 31 + 0.5), n = c.n + i;\n"
+        "  o.p = Center(n % 32, n / 32); o.v = v[i].v; o.h = v[i].h; o.d = Fetch(n % COUNT); return o; }\n";
+    static const char Pixel[] =
+        "float4 main(DO i) : SV_Target {\n"
+        "  uint n = (uint)i.p.y * 32 + (uint)i.p.x, stage = n / COUNT; float4 c = Fetch(n % COUNT);\n"
+        "  return stage == 0 ? i.v : stage == 1 ? i.h : stage == 2 ? i.d : c; }\n";
+    static const char *const Empty = "float4 Fetch(uint n) { return 0; }\n";
+    char CountText[8];
+    const D3D_SHADER_MACRO Macros[] = {{"COUNT", CountText}, {NULL, NULL}};
+    char *Source = (char *)T.Memory(strlen(Body) + 2048);
+
+    sprintf(CountText, "%u", Count);
+    sprintf(Source, "%s%s%s", Types, InVs ? Body : Empty, Vertex);
+    ID3DBlob *Code = T.Compile("vs_5_0", Source, Macros);
+    T.Vs(Code);
+    SpanPoints = 32;
+    Vertices(T, Code, STAGES * Count, 32, SpanFactors);
+    sprintf(Source, "%s%s%s", Types, Body, Hull);
+    T.Hs(Source, Macros);
+    sprintf(Source, "%s%s%s", Types, Body, Domain);
+    T.Ds(Source, Macros);
+    sprintf(Source, "#define COUNT %u\n%s%s%s", Count, Types, Body, Pixel);
+    T.Ps(Source);
+    T.Topology(PatchList(32));
+    T.Draw(STAGES * Count);
+}
+
+static void StageResources(Test &T)
+{
+    /* The same registers in all stages, each with other objects. */
+    static const char Body[] =
+        "cbuffer A : register(b0) { float4 a[4]; }; cbuffer B : register(b13) { float4 b[4]; };\n"
+        "Texture2D t0 : register(t0); Texture2D t1 : register(t1); Texture2D pair : register(t2);\n"
+        "Texture2D t15 : register(t15); SamplerState s0 : register(s0); SamplerState s15 : register(s15);\n"
+        "float4 Fetch(uint n) {\n"
+        "  float4 r = 0;\n"
+        "  if (n < 4) r = a[n];\n"
+        "  else if (n < 8) r = b[n - 4];\n"
+        "  else if (n == 8) r = t0.Load(int3(5, 2, 0));\n"
+        "  else if (n == 9) r = t1.Load(int3(5, 2, 0));\n"
+        "  else if (n == 10) r = t15.Load(int3(5, 2, 0));\n"
+        "  else if (n == 11) r = pair.SampleLevel(s0, float2(0.375, 0.5), 0);\n"
+        "  else if (n == 12) r = pair.SampleLevel(s15, float2(0.375, 0.5), 0);\n"
+        "  return r; }\n";
+    /* One view for all stages. A quarter of the way, linear filtering gives 50, 60, 70, 80. */
+    static const UINT Pair[2] = {PIXEL(40, 50, 60, 70), PIXEL(80, 90, 100, 110)};
+    static const UINT Smooth = PIXEL(50, 60, 70, 80), Slots[] = {0, 1, 15};
+
+    T.Targets(32, STAGES);
+    Pixels Expected = T.Image(0);
+    ID3D11ShaderResourceView *Shared =
+        T.Srv(T.Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 2, 1, 1, D3D11_BIND_SHADER_RESOURCE, Pair, 8));
+    for (UINT s = 0; s < STAGES; ++s)
+    {
+        NumberedConstants(T, s, 0, 10 + s * 40, 4, &Expected.At(0, s));
+        NumberedConstants(T, s, 13, 30 + s * 40, 4, &Expected.At(4, s));
+        for (UINT i = 0; i < ARRAYSIZE(Slots); ++i)
+        {
+            Expected.At(8 + i, s) = TableColor(Slots[i], s);
+            SetView(T, s, Slots[i], Texel(T, TableColor(Slots[i], s)));
+        }
+        SetView(T, s, 2, Shared);
+        SetSampler(T, s, 0, s % 2 ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT);
+        SetSampler(T, s, 15, s % 2 ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR);
+        Expected.At(11, s) = s % 2 ? Smooth : Pair[0];
+        Expected.At(12, s) = s % 2 ? Pair[0] : Smooth;
+    }
+    StageRows(T, Body, 32, true);
+    T.Expect(Expected);
+}
+
+static void StageAllSlots(Test &T)
+{
+    /* 384 different textures in one draw: three full tables. */
+    UINT List[128];
+
+    for (UINT i = 0; i < 128; ++i)
+        List[i] = i;
+    T.Targets(32, STAGES * 4);
+    Pixels Expected = T.Image(0);
+    for (UINT s = ON_HS; s < STAGES; ++s)
+        for (UINT i = 0; i < 128; ++i)
+        {
+            Expected.At(i % 32, s * 4 + i / 32) = TableColor(i, s);
+            SetView(T, s, i, Texel(T, TableColor(i, s)));
+        }
+    StageRows(T, FetchSource(T, List, 128, ""), 128, false);
+    T.Expect(Expected);
+}
+
+static void Displacement(Test &T)
+{
+    /* The factors come from a constant buffer in the HS. In the DS a constant buffer places
+     * the patches, and a sampled texture moves and colors the points. New objects for each
+     * draw, and no texture for the last one. */
+    static const char Hull[] =
+        TESS_TYPES
+        "cbuffer Factors : register(b0) { float4 factors[2]; }; cbuffer Scale : register(b3) { float scale; };\n"
+        "PC Constants(InputPatch<VO, 4> v) {\n"
+        "  PC c; uint n = v[0].id / 4; float f = factors[n / 4][n % 4] * scale;\n"
+        "  [unroll] for (uint k = 0; k < 4; ++k) c.e[k] = f;\n"
+        "  c.i[0] = c.i[1] = f; c.patch_number = n; c.prim = 0; return c; }\n"
+        "[domain(\"quad\")] [partitioning(\"integer\")] [outputtopology(\"point\")]\n"
+        "[outputcontrolpoints(4)] [patchconstantfunc(\"Constants\")]\n"
+        "VO main(InputPatch<VO, 4> v, uint i : SV_OutputControlPointID) { return v[i]; }\n";
+    static const char Domain[] =
+        TESS_TYPES
+        "cbuffer Place : register(b0) { float4 origin; float4 stride; };\n"
+        "Texture2D map : register(t0); SamplerState nearest : register(s0);\n"
+        "[domain(\"quad\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, 4> v) {\n"
+        "  GO o; float2 k = floor(d * 16 + 0.5);\n"
+        "  float4 m = map.SampleLevel(nearest, (k + 0.5) / 17, 0);\n"
+        "  float2 p = origin.xy + stride.xy * c.patch_number + k * 2 + m.xy;\n"
+        "  o.p = Center(p.x, p.y); o.c = Color(c.patch_number + 1, (uint)m.z, (uint)origin.z, 255); return o; }\n";
+    static const D3D_SHADER_MACRO Macros[] = {{"DOMAIN", "4"}, {"PLAIN", ""}, {NULL, NULL}};
+    static const UINT Factors[8] = {1, 2, 4, 8, 8, 4, 2, 1}; /* Times 1 or 2 */
+    const UINT Patches = 6, Draws = 4, Cell = 36;
+
+    T.Targets(Patches * Cell, Draws * Cell);
+    ID3DBlob *Code = T.Compile("vs_5_0", TessVs);
+    T.Vs(Code);
+    Vertices(T, Code, Patches * 4, 4, Three);
+    T.Hs(Hull, Macros);
+    T.Ds(Domain, Macros);
+    T.Ps(PsColor);
+    T.Topology(PatchList(4));
+    SetSampler(T, ON_DS, 0, D3D11_FILTER_MIN_MAG_MIP_POINT);
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < Draws; ++n)
+    {
+        const UINT Scale = 1 + n % 2;
+        const Vec4 Place[2] = {{0, (float)(n * Cell), (float)(100 + n), 0}, {(float)Cell, 0, 0, 0}};
+        const Vec4 ScaleData = {(float)Scale, 0, 0, 0};
+        Vec4 FactorData[2], Map[17 * 17];
+
+        for (UINT i = 0; i < 2; ++i)
+        {
+            const UINT *f = Factors + (n / 2 * 4 + i * 4) % 8;
+            const Vec4 Four = {(float)f[0], (float)f[1], (float)f[2], (float)f[3]};
+            FactorData[i] = Four;
+        }
+        for (UINT i = 0; i < ARRAYSIZE(Map); ++i)
+        {
+            const Vec4 Texel = {(float)((i * 7 + n) % 3 == 0), (float)((i * 5 + n) % 4 == 0), (float)(i % 251 + 1), 0};
+            Map[i] = Texel;
+        }
+        SetConstants(T, ON_HS, 0, FactorData, 2);
+        SetConstants(T, ON_HS, 3, &ScaleData, 1);
+        SetConstants(T, ON_DS, 0, Place, 2);
+        SetView(T, ON_DS, 0, n == Draws - 1 ? NULL :
+                T.Srv(T.Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 17, 17, 1, D3D11_BIND_SHADER_RESOURCE, Map,
+                                17 * sizeof(Vec4))));
+        T.Draw(Patches * 4);
+        for (UINT p = 0; p < Patches; ++p)
+        {
+            const UINT Step = 16 / (Factors[(n / 2 * 4 + p) % 8] * Scale);
+
+            for (UINT y = 0; y <= 16; y += Step)
+                for (UINT x = 0; x <= 16; x += Step)
+                {
+                    static const Vec4 Nothing = {0, 0, 0, 0};
+                    const Vec4 &m = n == Draws - 1 ? Nothing : Map[y * 17 + x];
+
+                    Expected.At(p * Cell + x * 2 + (UINT)m.x, n * Cell + y * 2 + (UINT)m.y) =
+                        PIXEL(p + 1, (UINT)m.z, 100 + n, 255);
+                }
+        }
+    }
+    T.Expect(Expected);
+}
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -787,5 +1189,14 @@ const Case TessellationCases[] =
     {"tess_vertex_buffers", TESS, VertexBuffers, "control points from three vertex buffers"},
     {"tess_alternating", TESS, Alternating, "tessellated and plain draws take turns"},
     {"tess_rejected_draw", TESS, RejectedDraw, "a draw the driver drops does not hurt the next one"},
+    {"tess_hs_resources", TESS, HsResources, "constant buffers, views and samplers in the hull shader"},
+    {"tess_hs_constant_resources", TESS, HsConstantResources, "same, in its patch constant function"},
+    {"tess_ds_resources", TESS, DsResources, "same, in the domain shader"},
+    {"tess_displacement", TESS, Displacement, "factors from constants, points moved by a texture, new objects per draw"},
+    {"tess_stage_resources", TESS | GATE_SRV_EXT, StageResources, "same registers, different objects in VS, HS, DS and PS"},
+    {"tess_hs_all_slots", TESS | GATE_SRV_EXT, HsAllSlots, "hull shader reads all 128 slots, some unbound"},
+    {"tess_hs_constant_all_slots", TESS | GATE_SRV_EXT, HsConstantAllSlots, "same, in its patch constant function"},
+    {"tess_ds_all_slots", TESS | GATE_SRV_EXT, DsAllSlots, "same, in the domain shader"},
+    {"tess_stage_all_slots", TESS | GATE_SRV_EXT, StageAllSlots, "384 textures, 128 each for HS, DS and PS"},
 };
 const UINT TessellationCaseCount = ARRAYSIZE(TessellationCases);
