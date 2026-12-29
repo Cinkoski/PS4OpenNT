@@ -137,6 +137,8 @@
 #define SGPR_SCRATCH0                   48u /* s[48:51] scalar scratch */
 #define SGPR_CF_BASE                    52u /* s52..s101 CF EXEC mask stack */
 #define SGPR_PERSISTENT_CB4             96u /* s[96:99], when CF leaves this range unused */
+#define SGPR_SCRATCH_DESC               96u /* s[96:99] V# of the scratch ring, in shaders that spill */
+#define SGPR_SCRATCH_WAVE_OFFSET        100u /* s100 its part for this wave */
 #define SGPR_MAX_USER                   102u
 
 /* ============================================================================
@@ -876,6 +878,8 @@ typedef struct _IDX_TEMP_DECL
     uint32_t Count;
     uint32_t Comps;
     uint32_t VgprBase;
+    int      InScratch;     /* Then it has one more element, for all indices out of range. */
+    uint32_t ScratchOffset; /* In bytes per lane */
 } IDX_TEMP_DECL;
 
 /* Hull and domain shader inputs by register: declarations for each register type.
@@ -910,12 +914,17 @@ typedef struct _HS_PHASE
 typedef enum _GCN_LAYOUT
 {
     GCN_LAYOUT_FIXED,
-    GCN_LAYOUT_COMPACT /* VGPRs only for the r# components that the shader names. */
+    GCN_LAYOUT_COMPACT, /* VGPRs only for the r# components that the shader names. */
+    GCN_LAYOUT_SCRATCH  /* The same, with what exceeds the VGPRs in scratch memory. */
 } GCN_LAYOUT;
 
 /* The host tests also run with the later layouts forced on every shader. */
 #ifndef GCN_FIRST_LAYOUT
 #define GCN_FIRST_LAYOUT GCN_LAYOUT_FIXED
+#endif
+/* They also lower this limit, so that small shaders use scratch memory. */
+#ifndef GCN_SCRATCH_LAYOUT_VGPRS
+#define GCN_SCRATCH_LAYOUT_VGPRS 256u /* For r# and x#[] together. */
 #endif
 
 typedef struct _GCN_ATTEMPT
@@ -927,6 +936,10 @@ typedef struct _GCN_ATTEMPT
 
 /* Placement of an r# component that the shader does not name. */
 #define TEMP_UNUSED UINT32_MAX
+/* Placement of an r# component in scratch memory: this and its byte offset. */
+#define TEMP_IN_SCRATCH 0x80000000u
+/* COMPUTE_TMPRING_SIZE and SPI_TMPRING_SIZE count KiB per wave in 13 bits. */
+#define MAX_SCRATCH_DWORDS (8191u * 1024u / (64u * 4u))
 
 typedef struct _GCN_CTX
 {
@@ -1070,7 +1083,10 @@ typedef struct _GCN_CTX
     uint32_t      NumTemps;
     uint32_t      TempVgprBase; /* Fixed layout. */
     uint32_t     *TempUse; /* Other layouts: weighted uses per component, */
-    uint32_t     *TempLoc; /* and the VGPR of each component. */
+    uint32_t     *TempLoc; /* and the VGPR of each component, or its place in scratch memory. */
+    uint32_t      ScratchDwords;  /* Per lane; zero in a shader without scratch memory. */
+    uint32_t      ScratchVgpr;    /* Address of stores beyond the immediate offsets. */
+    uint32_t      ScratchWaveSgpr; /* The SGPR after all others that the hardware sets. */
     uint32_t      LoopDepth;
     uint32_t      DepthOutVgpr;
     uint32_t      CoverageOutVgpr;
@@ -1151,6 +1167,8 @@ plan_retry(const GCN_CTX *c, GCN_ATTEMPT *attempt)
     attempt->Retry = 1;
     if (c->OverBudget && attempt->Layout == GCN_LAYOUT_FIXED)
         attempt->Layout = GCN_LAYOUT_COMPACT;
+    else if (c->OverBudget && attempt->Layout == GCN_LAYOUT_COMPACT)
+        attempt->Layout = GCN_LAYOUT_SCRATCH;
     else if (c->OverFlowBudget && attempt->FlowVgprs < MAX_CF_DEPTH)
         attempt->FlowVgprs += attempt->FlowVgprs < 4u ? 1u : attempt->FlowVgprs;
     else
@@ -3977,22 +3995,113 @@ ds_loads_primitive_id(const GCN_CTX *c)
     return c->TessReadsPrimitiveId || (c->Options & PS4_GCN_COMPILE_VS_PRIMITIVE_ID);
 }
 
+/*
+ * Places what does not fit into the VGPRs in scratch memory: first the largest
+ * indexable arrays, which need a single access there instead of a select per
+ * element, then the r# components with the fewest uses. The arrays of a hull
+ * shader differ between its phases, so there they all go to scratch memory.
+ */
+static int
+allocate_scratch_temps(GCN_CTX *c, uint32_t first_vgpr, uint32_t other_vgprs)
+{
+    const uint32_t components = c->NumTemps * 4u;
+    uint32_t budget, temps = 0u, needed, i;
+
+    if (first_vgpr + other_vgprs > 256u)
+    {
+        ctx_fail(c, "VGPR budget exceeded (%u > 256) without temporary registers", first_vgpr + other_vgprs);
+        return -1;
+    }
+    budget = 256u - first_vgpr - other_vgprs;
+    if (budget > GCN_SCRATCH_LAYOUT_VGPRS)
+        budget = GCN_SCRATCH_LAYOUT_VGPRS;
+    for (i = 0u; c->TempUse && i < components; ++i)
+        temps += c->TempUse[i] != 0u;
+    needed = temps;
+    for (i = 0u; i < c->IdxTempCount; ++i)
+        if (c->IdxTemps[i].Declared)
+            needed += c->IdxTemps[i].Count * c->IdxTemps[i].Comps;
+    while (needed > budget)
+    {
+        IDX_TEMP_DECL *largest = NULL;
+
+        for (i = 0u; i < c->IdxTempCount; ++i)
+        {
+            IDX_TEMP_DECL *xt = &c->IdxTemps[i];
+
+            if (xt->Declared && !xt->InScratch &&
+                (!largest || xt->Count * xt->Comps > largest->Count * largest->Comps))
+                largest = xt;
+        }
+        if (!largest)
+            break;
+        largest->InScratch = 1;
+        largest->ScratchOffset = c->ScratchDwords * 4u;
+        c->ScratchDwords += (largest->Count + 1u) * largest->Comps;
+        needed -= largest->Count * largest->Comps;
+    }
+    if (needed > budget)
+    {
+        /* The highest use count of which some components have to go. */
+        uint32_t spill = needed - budget, low = 1u, high = UINT32_MAX;
+
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2u;
+            uint32_t count = 0u;
+
+            for (i = 0u; i < components; ++i)
+                count += c->TempUse[i] && c->TempUse[i] <= middle;
+            if (count >= spill)
+                high = middle;
+            else
+                low = middle + 1u;
+        }
+        for (i = 0u; i < components; ++i)
+            if (c->TempUse[i] && c->TempUse[i] < low)
+            {
+                c->TempLoc[i] = TEMP_IN_SCRATCH | (c->ScratchDwords++ * 4u);
+                --spill;
+            }
+        for (i = components; spill && i-- > 0u;)
+            if (c->TempUse[i] == low)
+            {
+                c->TempLoc[i] = TEMP_IN_SCRATCH | (c->ScratchDwords++ * 4u);
+                --spill;
+            }
+    }
+    if (c->HsIdxTempVgprs)
+    {
+        c->HsIdxTempBase = c->ScratchDwords * 4u;
+        c->ScratchDwords += c->HsIdxTempVgprs;
+        c->HsIdxTempVgprs = 0u;
+    }
+    if (c->ScratchDwords > MAX_SCRATCH_DWORDS)
+    {
+        ctx_fail(c, "Shader requires %u scratch DWORDs per lane (max %u)", c->ScratchDwords, MAX_SCRATCH_DWORDS);
+        return -1;
+    }
+    return 0;
+}
+
 /* Gives every used r# component its own VGPR, in register order. */
 static int
-allocate_compact_temps(GCN_CTX *c, uint32_t *next_v)
+allocate_compact_temps(GCN_CTX *c, uint32_t *next_v, uint32_t other_vgprs)
 {
     uint32_t i;
 
-    if (!c->NumTemps)
-        return 0;
-    c->TempLoc = malloc(c->NumTemps * 4u * sizeof(*c->TempLoc));
-    if (!c->TempLoc)
+    if (c->NumTemps && !(c->TempLoc = malloc(c->NumTemps * 4u * sizeof(*c->TempLoc))))
     {
         ctx_fail(c, "Out of memory placing temporary registers");
         return -1;
     }
     for (i = 0u; i < c->NumTemps * 4u; ++i)
-        c->TempLoc[i] = c->TempUse && c->TempUse[i] ? (*next_v)++ : TEMP_UNUSED;
+        c->TempLoc[i] = TEMP_UNUSED;
+    if (c->Layout == GCN_LAYOUT_SCRATCH && allocate_scratch_temps(c, *next_v, other_vgprs) != 0)
+        return -1;
+    for (i = 0u; i < c->NumTemps * 4u; ++i)
+        if (c->TempUse && c->TempUse[i] && c->TempLoc[i] == TEMP_UNUSED)
+            c->TempLoc[i] = (*next_v)++;
     return 0;
 }
 
@@ -4283,19 +4392,29 @@ allocate_registers(GCN_CTX *c)
     c->TempVgprBase = next_v;
     if (c->Layout == GCN_LAYOUT_FIXED)
         next_v += c->NumTemps * 4u;
-    else if (allocate_compact_temps(c, &next_v) != 0)
-        return -1;
+    else
+    {
+        /* The VGPRs that are allocated below, and at most one for ScratchVgpr. */
+        const uint32_t others = 24u + (c->HasIoIndexRange != 0u) + (c->Stage == PS4_GCN_STAGE_GS) +
+                                (c->PsSnappedPersp ? 9u : 0u) + (c->PsSnappedLinear ? 6u : 0u) + c->FlowVgprs + 1u;
+
+        if (allocate_compact_temps(c, &next_v, others) != 0)
+            return -1;
+    }
 
     /* Allocate indexable temps */
     for (i = 0u; i < c->IdxTempCount; ++i)
     {
-        if (!c->IdxTemps[i].Declared)
+        if (!c->IdxTemps[i].Declared || c->IdxTemps[i].InScratch)
             continue;
         c->IdxTemps[i].VgprBase = next_v;
         next_v += c->IdxTemps[i].Count * c->IdxTemps[i].Comps;
     }
-    c->HsIdxTempBase = next_v;
-    next_v += c->HsIdxTempVgprs;
+    if (c->Layout != GCN_LAYOUT_SCRATCH)
+    {
+        c->HsIdxTempBase = next_v;
+        next_v += c->HsIdxTempVgprs;
+    }
 
     /* Allocate the fixed scratch VGPR pool before the switch selectors. */
     for (i = 0u; i < 4u; ++i)  c->ScratchRes[i]  = next_v++;
@@ -4306,6 +4425,11 @@ allocate_registers(GCN_CTX *c)
         c->IoIndexVgpr = next_v++;
     if (c->Stage == PS4_GCN_STAGE_GS && c->Layout != GCN_LAYOUT_FIXED)
         c->GsRingVgpr = next_v++;
+    if (c->ScratchDwords)
+    {
+        c->ScratchVgpr = next_v++;
+        touch_sgpr(c, SGPR_SCRATCH_WAVE_OFFSET);
+    }
     if (c->PsSnappedPersp)
     {
         c->PsSnapPerspBase = next_v;
@@ -4339,7 +4463,7 @@ allocate_registers(GCN_CTX *c)
         c->SgprNotRetMask = c->SgprCfCursor;
         c->SgprCfCursor += 2u;
     }
-    if (c->CbSlots[4] == 4u &&
+    if (c->CbSlots[4] == 4u && c->Layout != GCN_LAYOUT_SCRATCH &&
         c->SgprCfCursor + c->MaxCfSgprs <= SGPR_PERSISTENT_CB4 &&
         c->LabelCount == 0u)
     {
@@ -5081,6 +5205,23 @@ emit_ds_prologue(GCN_CTX *c)
 }
 
 /* The system SGPRs behind the user data reach into the aligned copy of CB0. */
+/*
+ * Registers of the scratch ring, at the start of the program because the copy
+ * of CB0 overwrites some of the system SGPRs. Every stage finds the swizzled V#
+ * behind the slots of its table. The hardware adds the byte offset of the wave
+ * as the last system SGPR when SCRATCH_EN is set in PGM_RSRC2.
+ */
+static void
+emit_scratch_prologue(GCN_CTX *c)
+{
+    if (!c->ScratchDwords)
+        return;
+    emit_sop1(c, SOP1_MOV_B32, SGPR_SCRATCH_WAVE_OFFSET, c->ScratchWaveSgpr);
+    load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_SCRATCH_DESC,
+                   c->Stage == PS4_GCN_STAGE_VS ? PS4_3D_VS_TBL_SCRATCH :
+                   c->Stage == PS4_GCN_STAGE_CS ? PS4_3D_CS_TBL_SCRATCH : PS4_3D_PS_TBL_SCRATCH);
+}
+
 static int
 vs_saves_so_offsets(const GCN_CTX *c)
 {
@@ -5103,6 +5244,8 @@ static void
 emit_prologue(GCN_CTX *c)
 {
     uint32_t i, ch;
+
+    emit_scratch_prologue(c);
 
     /* Copy inline CB0 (s[2:5]) -> 4-aligned s[20:23] if CB0 is used */
     /* Save exact entry EXEC mask (and enter Whole Quad Mode for PS derivatives /
@@ -5508,6 +5651,7 @@ emit_hs_prologue(GCN_CTX *c)
 {
     const PS4_GCN_TESS_LAYOUT *layout = c->TessLayout;
 
+    emit_scratch_prologue(c);
     emit_sop1(c, SOP1_MOV_B32, GCN_SRC_M0, GCN_SRC_NEG1_INT); /* No LDS clamp. */
     /* The inline slots and the table follow the pixel shader, except that SRV0 and
      * SAMP0 have no inline copy. */
@@ -5886,6 +6030,39 @@ load_tess_scalar(GCN_CTX *c, uint32_t reg_type, uint32_t dst_v)
     return 1;
 }
 
+/* Loads or stores one DWORD of each lane's scratch memory, at offset or, unless addr_v is
+ * UINT32_MAX, at addr_v + offset. A load may use one VGPR for the address and the result. */
+static void
+emit_scratch_access(GCN_CTX *c, uint32_t op, uint32_t data_v, uint32_t addr_v, uint32_t offset)
+{
+    const int relative = addr_v != UINT32_MAX;
+
+    if (offset > MUBUF_MAX_OFFSET)
+    {
+        const uint32_t high_v = op == MUBUF_LOAD_DWORD ? data_v : c->ScratchVgpr;
+
+        if (relative)
+            emit_vop2_imm(c, VOP2_ADD_I32, high_v, offset & ~MUBUF_MAX_OFFSET, addr_v);
+        else
+            emit_v_mov_imm(c, high_v, offset & ~MUBUF_MAX_OFFSET);
+        addr_v = high_v;
+        offset &= MUBUF_MAX_OFFSET;
+    }
+    emit_mubuf(c, op, data_v, addr_v == UINT32_MAX ? 0u : addr_v, SGPR_SCRATCH_DESC,
+               SGPR_SCRATCH_WAVE_OFFSET, addr_v != UINT32_MAX, offset);
+    if (op == MUBUF_LOAD_DWORD)
+        emit_waitcnt(c, WAITCNT_VM0);
+}
+
+/* The same for component comp of the element that vidx selects. Clobbers vidx. */
+static void
+emit_scratch_element(GCN_CTX *c, uint32_t op, const IDX_TEMP_DECL *xt, uint32_t vidx, uint32_t comp, uint32_t data_v)
+{
+    emit_vop2_imm(c, VOP2_MIN_U32, vidx, xt->Count, vidx);
+    emit_vop2_imm(c, VOP2_MUL_I32_I24, vidx, xt->Comps * 4u, vidx);
+    emit_scratch_access(c, op, data_v, vidx, xt->ScratchOffset + comp * 4u);
+}
+
 /* The VGPR of an r# component. The caller has checked the register number. */
 static uint32_t
 temp_vgpr(GCN_CTX *c, uint32_t reg, uint32_t comp)
@@ -5935,13 +6112,41 @@ emit_gs_input_read(GCN_CTX *c, uint32_t dst, uint32_t base, uint32_t reg, uint32
     emit_waitcnt(c, WAITCNT_VM0);
 }
 
-/* Reads component comp of the element of x# that vidx selects, or of the first
- * element for an index out of range. vk is clobbered. */
+/* The VGPR of an r# component, which is load_v if a load from scratch memory is needed. */
+static uint32_t
+read_temp_vgpr(GCN_CTX *c, uint32_t reg, uint32_t comp, uint32_t load_v)
+{
+    const uint32_t v = temp_vgpr(c, reg, comp);
+
+    if (!(v & TEMP_IN_SCRATCH))
+        return v;
+    emit_scratch_access(c, MUBUF_LOAD_DWORD, load_v, UINT32_MAX, v & ~TEMP_IN_SCRATCH);
+    return load_v;
+}
+
+/* The same for an element of an indexable array. */
+static uint32_t
+read_idx_temp_vgpr(GCN_CTX *c, const IDX_TEMP_DECL *xt, uint32_t element, uint32_t comp, uint32_t load_v)
+{
+    if (!xt->InScratch)
+        return xt->VgprBase + element * xt->Comps + comp;
+    emit_scratch_access(c, MUBUF_LOAD_DWORD, load_v, UINT32_MAX,
+                        xt->ScratchOffset + (element * xt->Comps + comp) * 4u);
+    return load_v;
+}
+
+/* Reads component comp of the element of x# that vidx selects. An index out of range
+ * gives the first element, or in scratch memory an extra one. Clobbers vidx and vk. */
 static void
 emit_idx_temp_select(GCN_CTX *c, const IDX_TEMP_DECL *xt, uint32_t vidx, uint32_t vk, uint32_t comp, uint32_t dst_v)
 {
     uint32_t k;
 
+    if (xt->InScratch)
+    {
+        emit_scratch_element(c, MUBUF_LOAD_DWORD, xt, vidx, comp, dst_v);
+        return;
+    }
     emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(xt->VgprBase + comp));
     for (k = 1u; k < xt->Count; ++k)
     {
@@ -5978,7 +6183,8 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
             ctx_fail(c, "Relative index register x%u is not declared", idx->RelRegIdx);
             return dst_v;
         }
-        emit_vop2_imm(c, VOP2_ADD_I32, vidx, idx->RelSubIdx, temp_vgpr(c, idx->RelSubRegIdx, idx->RelSubComp));
+        emit_vop2_imm(c, VOP2_ADD_I32, vidx, idx->RelSubIdx,
+                      read_temp_vgpr(c, idx->RelSubRegIdx, idx->RelSubComp, vidx));
         emit_idx_temp_select(c, xt, vidx, vk, idx->RelComp & 3u, dst_v);
         if (idx->Imm)
             emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, dst_v);
@@ -6026,10 +6232,11 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
     }
     if (idx->RelRegType == SM4_RT_TEMP && idx->RelRegIdx < c->NumTemps)
     {
-        base_v = temp_vgpr(c, idx->RelRegIdx, idx->RelComp & 3u);
+        base_v = read_temp_vgpr(c, idx->RelRegIdx, idx->RelComp & 3u, dst_v);
         if (idx->Imm == 0u)
         {
-            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
+            if (base_v != dst_v)
+                emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
         }
         else
         {
@@ -6051,10 +6258,12 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
         c->IdxTemps[idx->RelRegIdx].Declared)
     {
         uint32_t sub = idx->RelHasSubIdx ? idx->RelSubIdx : 0u;
-        base_v = c->IdxTemps[idx->RelRegIdx].VgprBase +
-                 sub * c->IdxTemps[idx->RelRegIdx].Comps + (idx->RelComp & 3u);
+        base_v = read_idx_temp_vgpr(c, &c->IdxTemps[idx->RelRegIdx], sub, idx->RelComp & 3u, dst_v);
         if (idx->Imm == 0u)
-            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
+        {
+            if (base_v != dst_v)
+                emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(base_v));
+        }
         else
             emit_vop2_imm(c, VOP2_ADD_I32, dst_v, idx->Imm, base_v);
         return dst_v;
@@ -6364,7 +6573,12 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
                 ctx_fail(c, "Temp register r%u out of range (max %u)", r, c->NumTemps);
                 return;
             }
-            emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(temp_vgpr(c, r, comp)));
+            {
+                const uint32_t v = read_temp_vgpr(c, r, comp, dst_v);
+
+                if (v != dst_v)
+                    emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(v));
+            }
             break;
         }
 
@@ -6530,8 +6744,10 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
                 if (!eidx || !eidx->HasRel)
                 {
                     uint32_t e = (eidx && eidx->Imm < xt->Count) ? eidx->Imm : 0u;
-                    emit_vop1(c, VOP1_MOV_B32, dst_v,
-                              GCN_VSRC(xt->VgprBase + e * xt->Comps + c_idx));
+                    const uint32_t v = read_idx_temp_vgpr(c, xt, e, c_idx, dst_v);
+
+                    if (v != dst_v)
+                        emit_vop1(c, VOP1_MOV_B32, dst_v, GCN_VSRC(v));
                 }
                 else
                 {
@@ -6654,7 +6870,14 @@ store_operand_ch(GCN_CTX *c, const DXBC_OPERAND *dst, uint32_t ch, uint32_t src_
                 ctx_fail(c, "Destination temp r%u out of range", r);
                 return;
             }
-            emit_vop1(c, VOP1_MOV_B32, temp_vgpr(c, r, ch), GCN_VSRC(src_v));
+            {
+                const uint32_t v = temp_vgpr(c, r, ch);
+
+                if (v & TEMP_IN_SCRATCH)
+                    emit_scratch_access(c, MUBUF_STORE_DWORD, src_v, UINT32_MAX, v & ~TEMP_IN_SCRATCH);
+                else
+                    emit_vop1(c, VOP1_MOV_B32, v, GCN_VSRC(src_v));
+            }
             break;
         }
 
@@ -6701,7 +6924,12 @@ store_operand_ch(GCN_CTX *c, const DXBC_OPERAND *dst, uint32_t ch, uint32_t src_
                 if (!eidx || !eidx->HasRel)
                 {
                     uint32_t e = (eidx && eidx->Imm < xt->Count) ? eidx->Imm : 0u;
-                    emit_vop1(c, VOP1_MOV_B32, xt->VgprBase + e * xt->Comps + ch, GCN_VSRC(src_v));
+
+                    if (xt->InScratch)
+                        emit_scratch_access(c, MUBUF_STORE_DWORD, src_v, UINT32_MAX,
+                                            xt->ScratchOffset + (e * xt->Comps + ch) * 4u);
+                    else
+                        emit_vop1(c, VOP1_MOV_B32, xt->VgprBase + e * xt->Comps + ch, GCN_VSRC(src_v));
                 }
                 else
                 {
@@ -6709,6 +6937,11 @@ store_operand_ch(GCN_CTX *c, const DXBC_OPERAND *dst, uint32_t ch, uint32_t src_
                     uint32_t vk = c->ScratchAux[1];
                     uint32_t k;
                     resolve_rel_index_vgpr(c, eidx, vidx);
+                    if (xt->InScratch)
+                    {
+                        emit_scratch_element(c, MUBUF_STORE_DWORD, xt, vidx, ch, src_v);
+                        break;
+                    }
                     for (k = 0u; k < xt->Count; ++k)
                     {
                         uint32_t target_v = xt->VgprBase + k * xt->Comps + ch;
@@ -6903,7 +7136,8 @@ alloc_flow_vgpr(GCN_CTX *c)
 static uint32_t
 alloc_cf_mask(GCN_CTX *c)
 {
-    const uint32_t end = c->PersistentCb4Sgpr ? SGPR_PERSISTENT_CB4 : SGPR_MAX_USER;
+    const uint32_t end = c->PersistentCb4Sgpr ? SGPR_PERSISTENT_CB4 :
+                         c->ScratchDwords ? SGPR_SCRATCH_DESC : SGPR_MAX_USER;
     uint32_t s = c->SgprCfCursor;
 
     if (s + 2u > end)
@@ -10187,6 +10421,16 @@ free_linkage_metadata(GCN_CTX *c)
     free(c->Interfaces);
 }
 
+static void
+export_scratch(const GCN_CTX *c, PS4_GCN_PROGRAM *out)
+{
+    if (!c->ScratchDwords)
+        return;
+    out->PgmRsrc2 |= PS4_GCN_RSRC2_SCRATCH_EN;
+    /* The hardware allocates whole KiB for the 64 lanes of a wave. */
+    out->ScratchBytesPerWave = (c->ScratchDwords * 4u * 64u + 1023u) & ~1023u;
+}
+
 /* Everything but the code, which the program takes over. */
 static void
 free_context(GCN_CTX *c)
@@ -10575,6 +10819,13 @@ compile_dxbc_attempt(
             PS4_GCN_VS_SO_DESC_OFFSET : PS4_GCN_VS_SO_SLOTS_DESC_OFFSET;
     }
 
+    /* What the hardware puts behind the 16 user SGPRs, from Mesa's si_shader_args.c. */
+    ctx.ScratchWaveSgpr = ctx.Stage == PS4_GCN_STAGE_CS ? SGPR_CS_TGID_X + 3u :
+                          ctx.Stage == PS4_GCN_STAGE_PS ? SGPR_PS_PRIM_MASK + 1u :
+                          DsLayout && EsLayout ? SGPR_DS_ES_RING_OFFSET + 1u :
+                          DsLayout ? ctx.DsOffchipSgpr + 1u :
+                          EsLayout ? SGPR_ES_RING_OFFSET + 1u :
+                          ctx.SoDecl ? SGPR_VS_SO_OFFSET + ctx.SoSlotCount : 16u;
     if (allocate_registers(&ctx) != 0)
         goto fail;
     if (ctx.Stage == PS4_GCN_STAGE_PS && ctx.UsedUavMask && ctx.NeedsWqm)
@@ -10657,6 +10908,7 @@ compile_dxbc_attempt(
             pOut->PgmRsrc2 |= ctx.SoSlotCount > 1u ?
                 PS4_PGM_RSRC2_VS_SO_SLOTS : PS4_PGM_RSRC2_VS_SO_SLOT0;
     }
+    export_scratch(&ctx, pOut);
     pOut->ParamCount      = EsLayout || LsLayout ? 0u : ctx.ParamCount;
     pOut->VsDistanceMasks = (Options & PS4_GCN_COMPILE_VS_POINT_CLIP) ?
         0u : ctx.VsDistanceMasks;
@@ -10994,6 +11246,7 @@ finish_point_program(GCN_CTX *c, PS4_GCN_PROGRAM *out, PS4_GCN_STAGE stage, uint
     memcpy(out->ParamRegMap, c->ParamRegMap, sizeof(out->ParamRegMap));
     out->UsesVolumeMipLoads = c->UsesVolumeMipLoads;
     export_binding_slots(c, out);
+    export_scratch(c, out);
 }
 
 /* Reads one stream's vertex. Its items follow each other from the start of the
@@ -11468,7 +11721,9 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
                          So->Components[r].Stream, So->Components[r].Register, So->Components[r].Component);
                 goto fail;
             }
-    c.GsUserSgprs = gs_uses_descriptors(&c) ? PS4_GCN_GS_TABLE_USER_SGPRS : PS4_GCN_GS_USER_SGPRS;
+    c.GsUserSgprs = c.ScratchDwords || gs_uses_descriptors(&c) ? PS4_GCN_GS_TABLE_USER_SGPRS : PS4_GCN_GS_USER_SGPRS;
+    c.ScratchWaveSgpr = c.GsUserSgprs + 2u;
+    emit_scratch_prologue(&c);
 
     for (uint32_t vertex = 0u; vertex < layout.InputVertices; ++vertex)
     {
@@ -11688,7 +11943,13 @@ scan_hs_phase(GCN_CTX *c, const uint32_t *stream, const HS_PHASE *phase, const P
         input->VgprBase = input->Declared ? (int)hs_output_vgpr(c, info->PatchConstantMask, i) : -1;
     }
     for (i = 0u; i < c->IdxTempCount; ++i)
-        if (c->IdxTemps[i].Declared)
+        if (c->IdxTemps[i].Declared && c->Layout == GCN_LAYOUT_SCRATCH)
+        {
+            c->IdxTemps[i].InScratch = 1;
+            c->IdxTemps[i].ScratchOffset = vgpr;
+            vgpr += (c->IdxTemps[i].Count + 1u) * c->IdxTemps[i].Comps * 4u;
+        }
+        else if (c->IdxTemps[i].Declared)
         {
             c->IdxTemps[i].VgprBase = vgpr;
             vgpr += c->IdxTemps[i].Count * c->IdxTemps[i].Comps;
@@ -11763,6 +12024,7 @@ compile_hs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
     c.Layout = Attempt->Layout;
     c.FlowVgprs = Attempt->FlowVgprs;
     c.TessLayout = Layout;
+    c.ScratchWaveSgpr = SGPR_HS_FACTOR_OFFSET + 1u;
 
     /* Declarations in front of the first phase belong to all of them. */
     position = 2u;
@@ -11778,7 +12040,7 @@ compile_hs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
             goto fail;
         for (i = 0u; i < c.IdxTempCount; ++i)
             if (c.IdxTemps[i].Declared)
-                idx_temps += c.IdxTemps[i].Count * c.IdxTemps[i].Comps;
+                idx_temps += (c.IdxTemps[i].Count + c.IdxTemps[i].InScratch) * c.IdxTemps[i].Comps;
         if (temps < c.NumTemps)
             temps = c.NumTemps;
         if (c.HsIdxTempVgprs < idx_temps)

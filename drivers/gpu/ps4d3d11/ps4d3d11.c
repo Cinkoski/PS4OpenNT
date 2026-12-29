@@ -1632,6 +1632,11 @@ Ps4InstallShaderProgram(
 
     if (Prog == NULL || Prog->Code == NULL || Prog->CodeBytes == 0)
         return E_FAIL;
+    if (Prog->ScratchBytesPerWave != 0U)
+    {
+        OutputDebugStringA("ps4d3d11: shader needs scratch memory\n");
+        return E_NOTIMPL;
+    }
 
     Hr = Ps4AllocateStandaloneLinear(
         Dev,

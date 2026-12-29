@@ -6,7 +6,7 @@
  */
 
 #include "dxbc_gcn.h"
-#include "gcn2-semantic-vm.h"
+#include "gcn2-program-vm.h"
 #include "test_tess_pipeline_shex.h"
 #include "test_tess_probe_shex.h"
 #include "test_tessellation_shex.h"
@@ -571,7 +571,7 @@ run_ls(const PIPELINE *pipeline, FIXTURE *fixture)
     buffer_descriptor(descriptor, VERTEX_BASE, 0u, sizeof(fixture->Vertices));
     for (first = 0u; first < count; first += WAVE_LANES)
     {
-        Gcn2SemInit(&vm, fixture->Ls.Code, fixture->Ls.CodeDwords, wave_mask(count - first));
+        init_program_vm(&vm, &fixture->Ls, wave_mask(count - first));
         memcpy(vm.Lds, fixture->Lds, sizeof(vm.Lds));
         if (map_common(&vm, table, sizeof(table)) ||
             Gcn2SemMapMemory(&vm, VERTEX_BASE, fixture->Vertices, sizeof(fixture->Vertices), 0))
@@ -604,7 +604,7 @@ init_hs_wave(const PIPELINE *pipeline, FIXTURE *fixture, GCN2_SEM_VM *vm, uint32
     const uint32_t lanes = pipeline->Patches * pipeline->OutputPoints - first;
     uint32_t lane, descriptor[4];
 
-    Gcn2SemInit(vm, fixture->Hs.Code, fixture->Hs.CodeDwords, wave_mask(lanes));
+    init_program_vm(vm, &fixture->Hs, wave_mask(lanes));
     vm->StopAtBarrier = 1;
     if (map_common(vm, table, table_bytes) ||
         Gcn2SemMapMemory(vm, OFFCHIP_BASE, fixture->Offchip, sizeof(fixture->Offchip), 1) ||
@@ -681,7 +681,7 @@ start_ds(const PIPELINE *pipeline, FIXTURE *fixture, uint32_t table[0x800 / 4], 
     const int primitive_id = ((fixture->Ds.PgmRsrc1 >> 24) & 3u) == 3u;
     uint32_t lane, descriptor[4];
 
-    Gcn2SemInit(vm, fixture->Ds.Code, fixture->Ds.CodeDwords, UINT64_MAX);
+    init_program_vm(vm, &fixture->Ds, UINT64_MAX);
     if (map_common(vm, table, 0x800) ||
         Gcn2SemMapMemory(vm, TEXTURE_BASE, (void *)g_Texel, sizeof(g_Texel), 0) ||
         Gcn2SemMapMemory(vm, OFFCHIP_BASE, fixture->Offchip, sizeof(fixture->Offchip), 0))
@@ -810,7 +810,7 @@ check_ds_as_es(const PIPELINE *pipeline, FIXTURE *fixture)
     if (Ps4GcnCompileDxbcDsEs(pipeline->Ds, pipeline->DsLength, 0u, &fixture->Layout, &layout, RingDescriptor,
                               &fixture->Ds) ||
         /* 16 user SGPRs and OC_LDS_EN; the bits above are EXCP_EN and LDS_SIZE of an ES. */
-        fixture->Ds.PgmRsrc2 != 0xa0u || fixture->Ds.Stage != PS4_GCN_STAGE_ES || fixture->Ds.ParamCount)
+        (fixture->Ds.PgmRsrc2 & ~PS4_GCN_RSRC2_SCRATCH_EN) != 0xa0u || fixture->Ds.Stage != PS4_GCN_STAGE_ES || fixture->Ds.ParamCount)
     {
         fprintf(stderr, "FAIL [%s]: DS as ES: %s\n", pipeline->Name, fixture->Ds.ErrorMsg);
         return -1;
@@ -883,7 +883,7 @@ check_ds_stream_output(const PIPELINE *pipeline, FIXTURE *fixture)
     Ps4GcnFreeProgram(&fixture->Ds);
     if (Ps4GcnCompileDxbcDsSo(pipeline->Ds, pipeline->DsLength, NULL, 0u, 0u, 0u, entries, count, strides,
                               &fixture->Layout, &fixture->Ds) ||
-        fixture->Ds.PgmRsrc2 != 0x1fa0u || fixture->Ds.Stage != PS4_GCN_STAGE_VS)
+        (fixture->Ds.PgmRsrc2 & ~PS4_GCN_RSRC2_SCRATCH_EN) != 0x1fa0u || fixture->Ds.Stage != PS4_GCN_STAGE_VS)
     {
         fprintf(stderr, "FAIL [%s]: DS stream output: %s\n", pipeline->Name, fixture->Ds.ErrorMsg);
         return -1;
@@ -993,7 +993,7 @@ check_pixel_shader(const PIPELINE *pipeline, FIXTURE *fixture)
         ((fixture->Ds.PgmRsrc1 >> 24) & 3u) != 3u || run_ds(pipeline, fixture, &ds_vm) ||
         check_ds(pipeline, fixture, &ds_vm))
         goto done;
-    Gcn2SemInit(&ps_vm, ps.Code, ps.CodeDwords, UINT64_MAX);
+    init_program_vm(&ps_vm, &ps, UINT64_MAX);
     for (attribute = 0u; attribute < ps.ParamCount; ++attribute)
     {
         for (slot = 0u; slot < fixture->Ds.ParamCount; ++slot)
@@ -1624,7 +1624,7 @@ draw_probe_patch(const PS4_TESS_PROBE_CASE *model, const PROBE_PIPELINE *pipelin
     {
         const uint32_t lanes = count - first < WAVE_LANES ? count - first : WAVE_LANES;
 
-        Gcn2SemInit(&vm, pipeline->Programs[2].Code, pipeline->Programs[2].CodeDwords, wave_mask(lanes));
+        init_program_vm(&vm, &pipeline->Programs[2], wave_mask(lanes));
         if (Gcn2SemMapMemory(&vm, OFFCHIP_BASE, offchip, offchip_bytes, 0))
             return -1;
         Gcn2SemSetSgprs(&vm, 6u, descriptor, 4u);
@@ -1697,7 +1697,7 @@ test_probe_case(const PS4_TESS_PROBE_CASE *model)
         memset(factors, 0xcd, sizeof(factors));
         for (wave = 0u; wave < ls_waves; ++wave)
         {
-            Gcn2SemInit(&vm[wave], pipeline->Programs[0].Code, pipeline->Programs[0].CodeDwords,
+            init_program_vm(&vm[wave], &pipeline->Programs[0],
                         wave_mask(vertices - wave * WAVE_LANES));
             for (lane = 0u; lane < WAVE_LANES; ++lane)
             {
@@ -1709,7 +1709,7 @@ test_probe_case(const PS4_TESS_PROBE_CASE *model)
             return -1;
         for (wave = 0u; wave < hs_waves; ++wave)
         {
-            Gcn2SemInit(&vm[wave], pipeline->Programs[1].Code, pipeline->Programs[1].CodeDwords,
+            init_program_vm(&vm[wave], &pipeline->Programs[1],
                         wave_mask(points - wave * WAVE_LANES));
             vm[wave].StopAtBarrier = 1;
             if (Gcn2SemMapMemory(&vm[wave], OFFCHIP_BASE, offchip, sizeof(offchip), 1) ||

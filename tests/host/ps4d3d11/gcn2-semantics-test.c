@@ -5,7 +5,7 @@
  */
 
 #include "dxbc_gcn.h"
-#include "gcn2-semantic-vm.h"
+#include "gcn2-program-vm.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -332,7 +332,7 @@ compile_and_run(const char *name, const SM4_BUF *builder, uint64_t lane_mask,
     CHECK(name, !Ps4GcnCompileDxbc(builder->Data, builder->Len,
                                   NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                   program));
-    Gcn2SemInit(vm, program->Code, program->CodeDwords, lane_mask);
+    init_program_vm(vm, program, lane_mask);
     for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
         if (lane_mask & (UINT64_C(1) << lane))
         {
@@ -905,7 +905,7 @@ test_vertex_fetch_and_constant_buffer(void)
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                   NULL, 0u, NULL, 0u, &input, 1u, 0u,
                                   &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     Gcn2SemSetSgprs(&vm, 2u, cb_desc, 4u);
     Gcn2SemSetSgprs(&vm, 6u, vb_desc, 4u);
     vm.Sgprs[12] = 16u;
@@ -995,7 +995,7 @@ test_vertex_fetch_32_elements(void)
 
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, input,
                                   PS4_GCN_MAX_INPUT_ELEMENTS, 0u, &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     Gcn2SemSetSgprs(&vm, 6u, vb_desc, 4u);
     vm.Sgprs[12] = sizeof(vertices[0]);
     for (lane = 0; lane < GCN2_SEM_MAX_LANES; ++lane)
@@ -1127,7 +1127,7 @@ test_compute_memory_and_atomics(void)
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                   NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                   &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     descriptor[0] = (uint32_t)memory_base;
     descriptor[1] = (uint32_t)(memory_base >> 32);
     descriptor[2] = sizeof(memory);
@@ -1196,7 +1196,7 @@ test_pixel_interpolation(void)
         CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                       NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                       &program));
-        Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+        init_program_vm(&vm, &program, lanes);
         for (lane = 0; lane < ACTIVE_LANES; ++lane)
         {
             float i = (float)(lane % 4u) * 0.2f;
@@ -1283,7 +1283,7 @@ test_quad_derivatives(void)
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                   NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                   &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     for (lane = 0; lane < ACTIVE_LANES; ++lane)
     {
         static const float i[4] = {0.0f, 1.0f, 0.0f, 1.0f};
@@ -1351,7 +1351,7 @@ test_pixel_discard_mask(void)
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                   NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                   &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     for (lane = 0; lane < ACTIVE_LANES; ++lane)
     {
         float value = lane < 4u ? 0.25f : 0.75f;
@@ -1440,7 +1440,7 @@ test_texture_sampling(void)
         GCN2_SEM_VM vm;
         sampler[2] = (filter << 20) | (filter << 22);
         memcpy(&table[0x50u], sampler, sizeof(sampler));
-        Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+        init_program_vm(&vm, &program, lanes);
         Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){(uint32_t)table_base,
                                                     (uint32_t)(table_base >> 32)},
                         2u);
@@ -1594,7 +1594,7 @@ test_image_store_and_atomic(void)
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len,
                                   NULL, 0u, NULL, 0u, NULL, 0u, 0u,
                                   &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, lanes);
+    init_program_vm(&vm, &program, lanes);
     Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){
         (uint32_t)table_base_address,
         (uint32_t)(table_base_address >> 32)}, 2u);
@@ -1716,7 +1716,7 @@ test_vertex_shader_as_ls(void)
 
     set_buffer_descriptor(vertex_desc, vertex_base, sizeof(vertices));
     set_buffer_descriptor(&table[(PS4_3D_VS_TBL_VB_OFFSET + 16u) / 4u], instance_base, sizeof(instances));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, (1u << Vertices) - 1u);
+    init_program_vm(&vm, &program, (1u << Vertices) - 1u);
     memset(vm.Lds, 0xcd, sizeof(vm.Lds));
     Gcn2SemSetSgprs(&vm, 0u, table_address, 2u);
     Gcn2SemSetSgprs(&vm, 6u, vertex_desc, 4u);
@@ -1786,7 +1786,7 @@ test_vertex_id_as_ls(void)
     sm4_instruction0(&builder, 0x3eu);
     sm4_finish(&builder);
     CHECK(name, !Ps4GcnCompileDxbcLs(builder.Data, builder.Len, NULL, 0u, &layout, &program));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, 7u);
+    init_program_vm(&vm, &program, 7u);
     for (lane = 0u; lane < 3u; ++lane)
     {
         Gcn2SemSetLaneVgpr(&vm, 0u, lane, 70u + lane);
@@ -1833,7 +1833,7 @@ test_point_geometry_shader(void)
                 layout.GsVertexDwords == 4u);
     set_buffer_descriptor(input_desc, input_base, sizeof(input));
     set_buffer_descriptor(output_desc, output_base, sizeof(output));
-    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    init_program_vm(&vm, &geometry, 1u);
     Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
     Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
     vm.Sgprs[8] = 0u;
@@ -1855,7 +1855,7 @@ test_point_geometry_shader(void)
     for (component = 0; component < 4u; ++component)
         copy_ring[component * 16u] = output[component];
     set_buffer_descriptor(copy_desc, copy_base, sizeof(copy_ring));
-    Gcn2SemInit(&vm, copy_vs.Code, copy_vs.CodeDwords, 1u);
+    init_program_vm(&vm, &copy_vs, 1u);
     Gcn2SemSetSgprs(&vm, 0u, copy_desc, 4u);
     Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
     CHECK(name, !Gcn2SemMapMemory(&vm, copy_base, copy_ring,
@@ -1999,7 +1999,7 @@ test_dynamic_geometry_shader(void)
                         !vertex && !reg ? (component < 3u ? selectors[which][component] : 0u) :
                         0x100u * vertex + 0x10u * reg + component;
         memset(output, 0xff, sizeof(output));
-        Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords,
+        init_program_vm(&vm, &geometry,
                     lane == Lanes ? UINT64_MAX : UINT64_C(1) << lane);
         Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
         Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
@@ -2149,7 +2149,8 @@ test_geometry_shader_resources(void)
         fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
         return -1;
     }
-    CHECK(name, geometry.PgmRsrc2 == PS4_GCN_GS_TABLE_USER_SGPRS << 1 && copy_vs.PgmRsrc2 == 8u);
+    CHECK(name, (geometry.PgmRsrc2 & ~PS4_GCN_RSRC2_SCRATCH_EN) == PS4_GCN_GS_TABLE_USER_SGPRS << 1 &&
+                copy_vs.PgmRsrc2 == 8u);
     for (i = 0u; i < Buffers; ++i)
         CHECK(name, geometry.CbSlots[cb_slots[i]] == cb_slots[i] &&
                     copy_vs.CbSlots[cb_slots[i]] == PS4_GCN_UNUSED_BINDING);
@@ -2175,7 +2176,7 @@ test_geometry_shader_resources(void)
     set_buffer_descriptor(ring_desc, input_base, sizeof(input));
     set_buffer_descriptor(ring_desc + 4, output_base, sizeof(output));
     memset(output, 0xff, sizeof(output));
-    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    init_program_vm(&vm, &geometry, 1u);
     Gcn2SemSetSgprs(&vm, 0u, ring_desc, 8u);
     Gcn2SemSetSgprs(&vm, 8u, table_address, 2u);
     vm.Sgprs[10] = gsvs_offset;
@@ -2424,7 +2425,7 @@ test_srv_table_slots(void)
         }
 
         memset(output, 0xff, sizeof(output));
-        Gcn2SemInit(&vm, program.Code, program.CodeDwords, 1u);
+        init_program_vm(&vm, &program, 1u);
         Gcn2SemSetSgprs(&vm, sgpr, table_address, 2u);
         if (stage == 0u) /* The KMD also passes t0 in user SGPRs. */
             Gcn2SemSetSgprs(&vm, 6u, &table[srv_slot_offset(0u, 0u, 0) / 4u], 8u);
@@ -3069,7 +3070,7 @@ run_so_slots_probe(int constants)
         if (!test->Append)
             memset(data, 0xa5, sizeof(data));
         /* Lanes past the granted count carry real vertices that must not be stored. */
-        Gcn2SemInit(&vm, program.Code, program.CodeDwords, 0xffu);
+        init_program_vm(&vm, &program, 0xffu);
         Gcn2SemSetSgprs(&vm, 0u, address, 2u);
         Gcn2SemSetSgprs(&vm, 2u, constant_buffer, 4u);
         CHECK(name, !Gcn2SemMapMemory(&vm, constant_base, values, sizeof(values), 0));
@@ -3343,7 +3344,7 @@ run_gs_so_probe(const PS4_GCN_PROGRAM *programs, const PS4_GCN_POINT_GS_LAYOUT *
         esgs[point + 3u * 64u] = point ^ 15u;
     }
     memset(gsvs, 0xff, sizeof(gsvs));
-    Gcn2SemInit(&vm, programs[GsSoProbeGs].Code, programs[GsSoProbeGs].CodeDwords, exec);
+    init_program_vm(&vm, &programs[GsSoProbeGs], exec);
     set_buffer_descriptor(desc, esgs_base, sizeof(esgs));
     set_buffer_descriptor(desc + 4, gsvs_base, 64u);
     /* The descriptor that Ps4Gfx7BuildGeometryGsRings writes for stream 0. */
@@ -3405,7 +3406,7 @@ run_gs_so_probe(const PS4_GCN_PROGRAM *programs, const PS4_GCN_POINT_GS_LAYOUT *
                 before += Ps4WddmGsStreamDwords(layout->GsVertexDwords, k);
             ring = Ps4WddmGsStreamDwords(layout->GsVertexDwords, s) * layout->MaxVertices * 4u;
 
-            Gcn2SemInit(&vm, copy_vs->Code, copy_vs->CodeDwords, 0u);
+            init_program_vm(&vm, copy_vs, 0u);
             for (lanes = 0u, point = 0u; point < Points; ++point)
                 for (emit = 0u; emit < emits[s][point]; ++emit)
                 {
@@ -3530,7 +3531,7 @@ test_instanced_export_shader(void)
     }
     CHECK(name, program.Stage == PS4_GCN_STAGE_ES && program.UsesInstanceId);
     set_buffer_descriptor(&table[4], ring_base, sizeof(ring));
-    Gcn2SemInit(&vm, program.Code, program.CodeDwords, 1u);
+    init_program_vm(&vm, &program, 1u);
     Gcn2SemSetSgprs(&vm, 0u, table_address, 2u);
     vm.Sgprs[10] = vm.Sgprs[11] = 100u; /* Draw offsets */
     Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 5u);
@@ -3620,7 +3621,7 @@ test_geometry_shader_system_outputs(void)
         }
         CHECK(name, layout.OutputFlags == ((layer ? PS4_GCN_GS_WRITES_LAYER : 0u) |
                                            (viewport ? PS4_GCN_GS_WRITES_VIEWPORT : 0u)));
-        Gcn2SemInit(&vm, copy_vs.Code, copy_vs.CodeDwords, 1u);
+        init_program_vm(&vm, &copy_vs, 1u);
         Gcn2SemSetSgprs(&vm, 0u, ring_desc, 4u);
         Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
         CHECK(name, !Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 0));
@@ -3713,7 +3714,7 @@ test_wide_geometry_shader(void)
         for (reg = 0u; reg < Registers; ++reg)
             for (component = 0u; component < 4u; ++component)
                 input[vertex + (reg * 4u + component) * 64u] = 0x10000u * vertex + 0x100u * reg + component;
-    Gcn2SemInit(&vm, geometry.Code, geometry.CodeDwords, 1u);
+    init_program_vm(&vm, &geometry, 1u);
     Gcn2SemSetSgprs(&vm, 0u, input_desc, 4u);
     Gcn2SemSetSgprs(&vm, 4u, output_desc, 4u);
     Gcn2SemSetLaneVgpr(&vm, 1u, 0u, 1u);
