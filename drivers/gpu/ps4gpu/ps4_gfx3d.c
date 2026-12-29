@@ -6487,6 +6487,320 @@ Done:
     return Status;
 }
 
+/* Reads raw texels: A8 and BGRA8 through the UNORM view of their storage, integers through
+ * their own view into 32-bit channels. */
+static const struct
+{
+    ULONG Format, ReadFormat;
+} Ps4MsaaFormatProbeCases[] = {
+    {PS4_3D_FMT_A8_UNORM, PS4_3D_FMT_R8_UNORM},
+    {PS4_3D_FMT_B8G8R8A8_SRGB, PS4_3D_FMT_R8G8B8A8_UNORM},
+    {PS4_3D_FMT_R8_SNORM, PS4_3D_FMT_R8_SNORM},
+    {PS4_3D_FMT_R8G8_SNORM, PS4_3D_FMT_R8G8_SNORM},
+    {PS4_3D_FMT_R8G8B8A8_SNORM, PS4_3D_FMT_R8G8B8A8_SNORM},
+    {PS4_3D_FMT_R16_SNORM, PS4_3D_FMT_R16_SNORM},
+    {PS4_3D_FMT_R16G16_SNORM, PS4_3D_FMT_R16G16_SNORM},
+    {PS4_3D_FMT_R16G16B16A16_SNORM, PS4_3D_FMT_R16G16B16A16_SNORM},
+    {PS4_3D_FMT_R8_UINT, PS4_3D_FMT_R8_UINT}, {PS4_3D_FMT_R8_SINT, PS4_3D_FMT_R8_SINT},
+    {PS4_3D_FMT_R8G8_UINT, PS4_3D_FMT_R8G8_UINT}, {PS4_3D_FMT_R8G8_SINT, PS4_3D_FMT_R8G8_SINT},
+    {PS4_3D_FMT_R16_UINT, PS4_3D_FMT_R16_UINT}, {PS4_3D_FMT_R16_SINT, PS4_3D_FMT_R16_SINT},
+    {PS4_3D_FMT_R16G16_UINT, PS4_3D_FMT_R16G16_UINT}, {PS4_3D_FMT_R16G16_SINT, PS4_3D_FMT_R16G16_SINT},
+    {PS4_3D_FMT_R16G16B16A16_UINT, PS4_3D_FMT_R16G16B16A16_UINT},
+    {PS4_3D_FMT_R16G16B16A16_SINT, PS4_3D_FMT_R16G16B16A16_SINT},
+    {PS4_3D_FMT_R10G10B10A2_UINT, PS4_3D_FMT_R10G10B10A2_UINT},
+    {PS4_3D_FMT_R32_UINT, PS4_3D_FMT_R32_UINT}, {PS4_3D_FMT_R32_SINT, PS4_3D_FMT_R32_SINT},
+    {PS4_3D_FMT_R32G32_UINT, PS4_3D_FMT_R32G32_UINT}, {PS4_3D_FMT_R32G32_SINT, PS4_3D_FMT_R32G32_SINT},
+    {PS4_3D_FMT_R32G32B32A32_UINT, PS4_3D_FMT_R32G32B32A32_UINT},
+    {PS4_3D_FMT_R32G32B32A32_SINT, PS4_3D_FMT_R32G32B32A32_SINT},
+};
+
+static NTSTATUS
+Ps4Gfx3dRunMsaaFormatProbeLocked(
+    _Inout_ PPS4_GFX3D_STATE Gfx3d,
+    _In_opt_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_opt_ const PS4_WDDM_3D_ADDRS *Addrs,
+    _In_reads_opt_(8) const ULONG *Src,
+    _In_reads_opt_(8) const ULONG *Dst,
+    _In_ ULONG Samples,
+    _In_ ULONG Sample,
+    _Inout_ PBOOLEAN InFlight)
+{
+    ULONG Slot, IbDwords;
+    ULONGLONG SlotMc, IbMc;
+    PUCHAR SlotCpu;
+    NTSTATUS Status = Ps4Gfx3dAcquireSlotLocked(Gfx3d, &Slot);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+    SlotCpu = (PUCHAR)Gfx3d->IbBo.CpuVa + (SIZE_T)Slot * PS4_GFX3D_IB_SLOT_BYTES;
+    SlotMc = Gfx3d->IbBo.GpuMcAddr + (ULONGLONG)Slot * PS4_GFX3D_IB_SLOT_BYTES;
+    if (Cmd != NULL)
+        Status = Ps4Gfx3dBuildWddmCmdIb(Gfx3d, Cmd, Addrs, Cmd->Op == PS4_3D_OP_CLEAR_RTV || Cmd->Op == PS4_3D_OP_DRAW,
+                                       SlotCpu, SlotMc, PS4_GFX3D_IB_SLOT_BYTES, &IbMc, &IbDwords);
+    else
+        Status = Ps4Gfx3dBuildResolveIb(Gfx3d, Src, Dst, Samples, Sample, NULL, 0ULL, SlotCpu,
+                                       PS4_GFX3D_IB_SLOT_BYTES, SlotMc, &IbMc, &IbDwords);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    return Ps4Gfx3dRunIntegerProbeIbLocked(Gfx3d, Slot, IbMc, IbDwords, InFlight);
+}
+
+/* Compares one linear image: the texels of the target, and nothing written around them. */
+static ULONG
+Ps4Gfx3dCheckMsaaFormatImage(
+    _In_ const volatile UCHAR *Image,
+    _In_ ULONG ImageBytes,
+    _In_ ULONG PitchBytes,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Format,
+    _In_ ULONG Stage,
+    _In_ UCHAR Guard,
+    _Out_ PULONG FirstBad)
+{
+    BOOLEAN Signed;
+    const ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed);
+    const ULONG Bpp = Bits ? 16UL : Ps4WddmMsaaColorBpp(Format);
+    const ULONG ChannelBytes = Bits ? 4UL : Ps4Gfx7MsaaProbeChannelBytes(Format);
+    ULONG i, Errors = 0UL;
+
+    *FirstBad = MAXULONG;
+    for (i = 0; i < ImageBytes; i += ChannelBytes)
+    {
+        ULONG X = i % PitchBytes, Got = 0UL, k;
+        BOOLEAN Bad = FALSE;
+
+        for (k = 0; k < ChannelBytes; ++k)
+            Got |= (ULONG)Image[i + k] << (8UL * k);
+        if (i / PitchBytes < Height && X < Width * Bpp)
+            Bad = !Ps4Gfx7MsaaProbeChannelMatches(Format, Stage, X % Bpp / ChannelBytes, Got);
+        else
+            for (k = 0; k < ChannelBytes; ++k)
+                Bad |= ((Got >> (8UL * k)) & 255UL) != Guard;
+        if (Bad && !Errors++)
+            *FirstBad = i;
+    }
+    return Errors;
+}
+
+/* Every color format that no other probe covers: clear, masked draw, copy, a load of each
+ * sample and the resolve, all with the records that applications use. */
+NTSTATUS
+Ps4Gfx3dProbeMsaaFormats(
+    _Inout_ PPS4_GFX3D_STATE Gfx3d)
+{
+    enum { Width = 17, Height = 9, Rows = 16, Tile = 14, Reserve = PS4_GFX7_MSAA_BASE_ALIGN,
+           ReadbackBytes = 1024 * Rows };
+    const UCHAR Guard = 0xA5;
+    PS4_GPU_ALLOC *Bo = &Gfx3d->ResolveProbeBo;
+    const ULONG *Macro;
+    PUCHAR Source, Copy, Readback;
+    ULONGLONG SourceMc, CopyMc, ReadbackMc;
+    ULONG Samples, c;
+    BOOLEAN InFlight = FALSE, Bad = FALSE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    if (!Gfx3d->Initialized)
+        return STATUS_DEVICE_NOT_READY;
+    Macro = Gfx3d->Gfx->Config.MacroTileModeArray;
+    if (Macro[0] != PS4_GFX7_MSAA_FMASK4_MACRO || Macro[2] != PS4_GFX7_MSAA_FMASK8_MACRO ||
+        Macro[3] != PS4_GFX7_MSAA_COLOR_MACRO || Macro[4] != PS4_GFX7_MSAA_COLOR64_MACRO ||
+        Macro[5] != PS4_GFX7_MSAA_COLOR128_MACRO || (Gfx3d->Gfx->Config.TileModeArray[Tile] & 0x3CUL) != (4UL << 2))
+        return STATUS_NOT_SUPPORTED;
+
+    KeWaitForSingleObject(&Gfx3d->Lock, Executive, KernelMode, FALSE, NULL);
+    if (Bo->Size != 0ULL)
+    {
+        Status = STATUS_DEVICE_BUSY;
+        goto DoneFormats;
+    }
+    /* Source, a hole, copy, readback: the records reserve the alignment of each surface too. */
+    Status = Ps4Gmc7GttAlloc(Gfx3d->Gmc, 5ULL * Reserve + ReadbackBytes, FALSE, Bo);
+    if (!NT_SUCCESS(Status))
+        goto DoneFormats;
+    SourceMc = (Bo->GpuMcAddr + Reserve - 1ULL) & ~(Reserve - 1ULL);
+    CopyMc = SourceMc + 2ULL * Reserve;
+    ReadbackMc = CopyMc + 2ULL * Reserve;
+    Source = (PUCHAR)Bo->CpuVa + (SIZE_T)(SourceMc - Bo->GpuMcAddr);
+    Copy = Source + 2UL * Reserve;
+    Readback = Copy + 2UL * Reserve;
+
+    for (Samples = 4UL; Samples <= 8UL; Samples *= 2UL)
+    for (c = 0; c < RTL_NUMBER_OF(Ps4MsaaFormatProbeCases); ++c)
+    {
+        const ULONG Format = Ps4MsaaFormatProbeCases[c].Format;
+        const ULONG Bpp = Ps4WddmMsaaColorBpp(Format);
+        BOOLEAN Signed;
+        const ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed);
+        const ULONG ReadBpp = Bits ? 16UL : Bpp;
+        const ULONG ReadPitch = max(256UL, 64UL * ReadBpp);
+        const ULONG Fmask = Samples == 4UL ? 0xE4E4E4E4UL : 0x76543210UL;
+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+        PS4_GFX7_MSAA_DRAW_PROBE Target;
+        PS4_WDDM_3D_CMD Cmd = {0};
+        PS4_WDDM_3D_ADDRS Addrs = {0};
+        PS4_3D_SRV_BINDING Binding = {0};
+        ULONG Src[8], Dst[8], i, Sample, FirstBad, ReadErrors = 0UL, FirstSample = MAXULONG, FirstByte = MAXULONG;
+        ULONG MetadataErrors = 0UL, CopyErrors = 0UL, ResolveErrors = 0UL;
+
+        if (Samples == 8UL && Bpp == 16UL)
+            continue; /* The hardware layout ends at 4 samples. */
+        if (!Ps4Gfx7LiverpoolColorMsaaLayout(Width, Height, Samples, Bpp, &Layout) || Layout.Bytes > Reserve)
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            goto ReleaseFormats;
+        }
+        for (i = 0; i < Reserve / sizeof(ULONG); ++i)
+        {
+            ULONG Byte = i * sizeof(ULONG);
+            ((volatile ULONG *)Source)[i] = Byte >= Layout.FmaskOffset && Byte < Layout.FmaskOffset + Layout.Fmask.Bytes ?
+                                            Fmask : 0x01010101UL * Guard;
+            ((volatile ULONG *)Copy)[i] = 0x01010101UL * Guard;
+        }
+
+        Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+        Cmd.Size = sizeof(Cmd);
+        Cmd.Op = PS4_3D_OP_CLEAR_RTV;
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+        Cmd.RtvFormat = Format;
+        Cmd.RtvWidth = Width;
+        Cmd.RtvHeight = Height;
+        Cmd.RtvPitchBytes = Layout.Color.Pitch * Bpp;
+        Cmd.RtvSampleCount = Samples;
+        RtlCopyMemory(Cmd.ClearColor, Ps4Gfx7MsaaProbeClearColor(Format), sizeof(Cmd.ClearColor));
+        if (!Ps4Gfx3dPlaceMsaaColor(&Cmd, &Layout, SourceMc, &Addrs.Rtv, &Target) || Addrs.Rtv != SourceMc)
+        {
+            Status = STATUS_INVALID_ADDRESS;
+            goto ReleaseFormats;
+        }
+        Addrs.ProbeMsaa = &Target;
+        Addrs.ProbeMsaaIntegerClear = TRUE;
+        Status = Ps4Gfx3dRunMsaaFormatProbeLocked(Gfx3d, &Cmd, &Addrs, NULL, NULL, 0UL, 0UL, &InFlight);
+        if (!NT_SUCCESS(Status))
+            goto ReleaseFormats;
+
+        /* Only the even samples take the draw. */
+        Cmd.Op = PS4_3D_OP_DRAW;
+        Cmd.Topology = PS4_3D_TOPO_TRILIST;
+        Cmd.VertexOrIndexCount = 3UL;
+        Cmd.InstanceCount = 1UL;
+        Cmd.CullMode = PS4_3D_CULL_NONE;
+        Cmd.ViewportMaxDepth = 1.0f;
+        Cmd.ColorWriteMask = 15UL;
+        Cmd.RtvSampleMask = Target.Mask = 0x55UL;
+        Cmd.Vs.CodeSizeBytes = sizeof(Ps4GcnVsOcclusionProbe);
+        Cmd.Vs.PgmRsrc1 = PS4_GCN_RSRC1_VS_OCCLUSION_PROBE;
+        Cmd.Ps.PgmRsrc1 = PS4_GCN_RSRC1_PS_OCCLUSION_PROBE;
+        Addrs.VsCode = Gfx3d->ShaderBo.GpuMcAddr + PS4_GCN_VS_OCCLUSION_PROBE_OFFSET;
+        if (Ps4WddmNarrowIntegerExport(Format) != 0UL)
+        {
+            Cmd.Version |= PS4_WDDM_3D_CMD_VERSION_NARROW_INTEGER;
+            Cmd.Ps.CodeSizeBytes = sizeof(Ps4GcnPsMsaaIntegerDraw);
+            Addrs.PsCode = Gfx3d->ShaderBo.GpuMcAddr + PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET;
+        }
+        else
+        {
+            Cmd.Ps.CodeSizeBytes = sizeof(Ps4GcnPsOcclusionProbe);
+            Addrs.PsCode = Gfx3d->ShaderBo.GpuMcAddr + PS4_GCN_PS_OCCLUSION_PROBE_OFFSET;
+        }
+        Status = Ps4Gfx3dRunMsaaFormatProbeLocked(Gfx3d, &Cmd, &Addrs, NULL, NULL, 0UL, 0UL, &InFlight);
+        if (!NT_SUCCESS(Status))
+            goto ReleaseFormats;
+
+        RtlZeroMemory(&Cmd, sizeof(Cmd));
+        RtlZeroMemory(&Addrs, sizeof(Addrs));
+        Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+        Cmd.Size = sizeof(Cmd);
+        Cmd.Op = PS4_3D_OP_COPY_MSAA_RGBA8;
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+        Cmd.CopyFormat = Format;
+        Cmd.CopyBpp = Samples;
+        Cmd.SrcWidth = Cmd.DstWidth = Width;
+        Cmd.SrcHeight = Cmd.DstHeight = Height;
+        Cmd.SrcPitchBytes = Cmd.DstPitchBytes = Layout.Color.Pitch * Bpp;
+        Addrs.Src = SourceMc;
+        Addrs.Dst = CopyMc;
+        Status = Ps4Gfx3dRunMsaaFormatProbeLocked(Gfx3d, &Cmd, &Addrs, NULL, NULL, 0UL, 0UL, &InFlight);
+        if (!NT_SUCCESS(Status))
+            goto ReleaseFormats;
+        for (i = 0; i < Reserve / sizeof(ULONG); ++i)
+        {
+            ULONG Byte = i * sizeof(ULONG), Value = ((const volatile ULONG *)Source)[i];
+            BOOLEAN Color = Byte < Layout.Color.Bytes;
+
+            CopyErrors += ((const volatile ULONG *)Copy)[i] != (Color ? Value : 0x01010101UL * Guard);
+            MetadataErrors += !Color && Value != (Byte >= Layout.FmaskOffset &&
+                              Byte < Layout.FmaskOffset + Layout.Fmask.Bytes ? Fmask : 0x01010101UL * Guard);
+        }
+
+        Binding.Format = Ps4MsaaFormatProbeCases[c].ReadFormat;
+        Binding.Width = Width;
+        Binding.Height = Height;
+        Binding.DepthOrArray = Binding.MipLevels = 1UL;
+        Binding.PitchBytes = Cmd.SrcPitchBytes;
+        Ps4WddmBuildSrvDesc(CopyMc, &Binding, Src);
+        Ps4Gfx3dSetMsaaSrv(Ps4Gfx7MsaaLogSamples(Samples) << PS4_3D_SRV_MSAA_SHIFT, Src);
+        if (Bits)
+            Binding.Format = Signed ? PS4_3D_FMT_R32G32B32A32_SINT : PS4_3D_FMT_R32G32B32A32_UINT;
+        Binding.PitchBytes = ReadPitch;
+        Ps4WddmBuildSrvDesc(ReadbackMc, &Binding, Dst);
+        for (Sample = 0; Sample <= Samples; ++Sample)
+        {
+            const BOOLEAN Resolve = Sample == Samples;
+            ULONG Errors;
+
+            if (Resolve && !Ps4WddmMsaaResolveBpp(Format))
+                break;
+            for (i = 0; i < ReadbackBytes; ++i)
+                Readback[i] = Guard;
+            if (Resolve)
+            {
+                Cmd.Op = PS4_3D_OP_RESOLVE_RGBA8;
+                Cmd.DstPitchBytes = ReadPitch;
+                Addrs.Dst = ReadbackMc;
+                Status = Ps4Gfx3dRunMsaaFormatProbeLocked(Gfx3d, &Cmd, &Addrs, NULL, NULL, 0UL, 0UL, &InFlight);
+            }
+            else
+                Status = Ps4Gfx3dRunMsaaFormatProbeLocked(Gfx3d, NULL, NULL, Src, Dst, Samples, Sample, &InFlight);
+            if (!NT_SUCCESS(Status))
+                goto ReleaseFormats;
+            Errors = Ps4Gfx3dCheckMsaaFormatImage(Readback, ReadbackBytes, ReadPitch, Width, Height, Format,
+                Resolve ? PS4_GFX7_MSAA_PROBE_RESOLVED : Sample & 1UL ? PS4_GFX7_MSAA_PROBE_CLEARED :
+                PS4_GFX7_MSAA_PROBE_DRAWN, Guard, &FirstBad);
+            if (Errors)
+                Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA format %lu %lux sample=%lu bad byte %lu: %02x%02x%02x%02x (last to first)\n",
+                          Format, Samples, Sample, FirstBad, Readback[(FirstBad & ~3UL) + 3UL],
+                          Readback[(FirstBad & ~3UL) + 2UL], Readback[(FirstBad & ~3UL) + 1UL], Readback[FirstBad & ~3UL]);
+            if (Resolve)
+                ResolveErrors = Errors;
+            else
+            {
+                if (Errors && !ReadErrors)
+                {
+                    FirstSample = Sample;
+                    FirstByte = FirstBad;
+                }
+                ReadErrors += Errors;
+            }
+        }
+        Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA format %lu %lux bpp=%lu load_errors=%lu first=%ld/%ld copy_errors=%lu metadata_errors=%lu resolve_errors=%lu\n",
+                  Format, Samples, Bpp, ReadErrors, (LONG)FirstSample, (LONG)FirstByte, CopyErrors, MetadataErrors, ResolveErrors);
+        Bad |= ReadErrors || CopyErrors || MetadataErrors || ResolveErrors;
+    }
+    Status = Bad ? STATUS_DATA_ERROR : STATUS_SUCCESS;
+ReleaseFormats:
+    if (!InFlight)
+    {
+        Ps4Gmc7GttFree(Gfx3d->Gmc, Bo);
+        if (Bo->Size != 0)
+            Status = STATUS_DEVICE_NOT_READY;
+    }
+DoneFormats:
+    KeReleaseMutex(&Gfx3d->Lock, FALSE);
+    return Status;
+}
+
 static ULONG
 Ps4Gfx3dMsaaArrayTag(ULONG X, ULONG Y, ULONG Layer, ULONG Sample)
 {

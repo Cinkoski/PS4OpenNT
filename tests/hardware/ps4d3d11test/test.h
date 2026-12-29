@@ -45,7 +45,8 @@ enum
     GATE_MSAA_DEPTH = 1 << 15,
     GATE_STATISTICS = 1 << 16,  /* pipeline statistics that the GPU counts */
     GATE_SCRATCH = 1 << 17,     /* shaders that need more registers than the GPU has */
-    GATE_COUNT = 18,
+    GATE_MSAA_FORMATS = 1 << 18, /* the color formats that only GfxMsaaFormatsProbe covers */
+    GATE_COUNT = 19,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */

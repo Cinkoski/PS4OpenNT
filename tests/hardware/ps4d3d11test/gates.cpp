@@ -21,7 +21,7 @@ const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
     "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute", "msaa", "msaa-depth",
-    "statistics", "scratch",
+    "statistics", "scratch", "msaa-formats",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -34,6 +34,7 @@ static const struct
     {"GfxMsaaResolveProbe", false}, {"GfxMsaaRasterProbe", false}, {"GfxMsaaDepthProbe", false},
     {"GfxMsaaFmaskProbe", false}, {"GfxMsaaSrgbResolveProbe", false}, {"GfxMsaaDepthSrvProbe", false},
     {"GfxMsaaD16SrvProbe", false}, {"GfxMsaaD32S8SrvsProbe", false}, {"GfxMsaaIntegerClearProbe", false},
+    {"GfxMsaaFormatsProbe", false},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
     {"GfxConditionalExecProbe", false}, {"GfxPipelineStatsProbe", false},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
@@ -81,6 +82,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_FL11_TEST, GATE_FL11},
         {PS4GPU_UMD_FEATURE_TESS_GS, GATE_TESS_GS},
         {PS4GPU_UMD_FEATURE_SHADER_SCRATCH, GATE_SCRATCH},
+        {PS4GPU_UMD_FEATURE_MSAA_FORMATS, GATE_MSAA_FORMATS},
     };
     static const struct
     {
