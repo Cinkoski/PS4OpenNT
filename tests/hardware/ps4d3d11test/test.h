@@ -37,7 +37,8 @@ enum
     GATE_SRV_EXT = 1 << 7,
     GATE_TESS = 1 << 8,
     GATE_FL11 = 1 << 9,         /* the driver may report feature level 11_0 */
-    GATE_COUNT = 10,
+    GATE_TESS_GS = 1 << 10,     /* geometry shader and stream output behind patches */
+    GATE_COUNT = 11,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */
@@ -114,11 +115,14 @@ public:
     ID3DBlob *Compile(const char *Profile, const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
     ID3D11VertexShader *Vs(ID3DBlob *Code);
     ID3D11VertexShader *Vs(const char *Source) { return Vs(Compile("vs_4_0", Source)); }
-    ID3D11GeometryShader *Gs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
+    ID3D11GeometryShader *Gs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL,
+                             const char *Profile = "gs_4_0");
     ID3D11GeometryShader *Gs(ID3DBlob *Code, const D3D11_SO_DECLARATION_ENTRY *Entries, UINT Count,
                              const UINT *Strides, UINT StrideCount);
     ID3D11HullShader *Hs(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
-    ID3D11DomainShader *Ds(const char *Source, const D3D_SHADER_MACRO *Macros = NULL);
+    ID3D11DomainShader *Ds(ID3DBlob *Code);
+    ID3D11DomainShader *Ds(const char *Source, const D3D_SHADER_MACRO *Macros = NULL)
+    { return Ds(Compile("ds_5_0", Source, Macros)); }
     ID3D11PixelShader *Ps(const char *Source);
     ID3D11InputLayout *Layout(const D3D11_INPUT_ELEMENT_DESC *Elements, UINT Count, ID3DBlob *Code);
 

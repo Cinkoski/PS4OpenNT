@@ -196,7 +196,8 @@ driver from starting. Then, in a command prompt that runs as administrator:
    C:\Windows\SysWOW64\ps4d3d11test.exe
    ```
 
-   The list of open gates must contain `tess` and `fl11`, and `srv-ext` for the cases
+   The list of open gates must contain `tess` and `fl11`, `tess-gs` for the cases
+   `tess_gs_*` and `tess_so_*`, and `srv-ext` for the cases
    `tess_stage_resources` and `tess_*_all_slots`. If `tess` is closed, the
    probe failed: the `ps4gpu: tessellation case=` lines of `ps4gpu.log` are the result.
 3. After a hang, restart, repeat step 1 and continue with
@@ -214,6 +215,20 @@ The cases for indexed, instanced and indirect draws are `tess_indexed_*`,
 primitive number plus 1, green the vertex number, and blue and alpha are instance data with
 step rates 1 and 2. A patch in the wrong cell points to the base vertex, the first index or
 `SV_InstanceID`.
+
+The cases `tess_gs_*` and `tess_so_*` put a geometry shader or stream output behind the
+patches. They also need the gate `tess-gs`, which `GfxTessGsProbe` opens. If it is closed
+while `tess` is open, look at the `ps4gpu: tessellation GS case=` lines. When a case
+fails, these tell which part is wrong:
+
+- Start with `tess_gs_quad`, `tess_so_points` and `tess_so_gs`; the others build on them.
+- `feedface` in a message means that nothing was written there. A wrong `grid` or `tag`
+  that the domain shader read the wrong off-chip data.
+- Wrong green in an image is a wrong `SV_PrimitiveID` in the geometry shader.
+
+The checks accept any order of the points or triangles within one patch, which Direct3D
+does not define. DXVK on lavapipe fails the cases that write triangles from the domain
+shader or draw while they write, as it fails `so_vs_triangle_list` and `so_gs_raster`.
 
 If only the `tess_winding_*` cases fail, the driver has CW and CCW swapped.
 

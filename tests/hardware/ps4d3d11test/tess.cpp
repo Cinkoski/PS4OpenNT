@@ -15,7 +15,12 @@
  */
 #include "test.h"
 
-enum { TESS = GATE_TESS | GATE_FL11 };
+enum
+{
+    TESS = GATE_TESS | GATE_FL11,
+    TESS_GS = TESS | GS | GATE_TESS_GS,
+    TESS_SO = TESS_GS | SOGS,
+};
 
 static UINT Smaller(UINT a, UINT b) { return a < b ? a : b; }
 static UINT Larger(UINT a, UINT b) { return a > b ? a : b; }
@@ -122,8 +127,8 @@ static void Vertices(Test &T, ID3DBlob *Code, UINT Count, UINT In, FACTORS Facto
         T.Ctx->IASetVertexBuffers(0, 1, &Buffer, &Stride, &Offset);
 }
 
-/* Bind the hull shader of the shape and the domain shader in Source. */
-static void HullAndDomain(Test &T, const Shape &S, const char *Source)
+/* Bind the hull shader of the shape and the domain shader in Source; returns the latter. */
+static ID3DBlob *HullAndDomain(Test &T, const Shape &S, const char *Source)
 {
     static const char *const Names[] = {"\"isoline\"", "\"tri\"", "\"quad\""};
     char Text[8][16];
@@ -142,8 +147,10 @@ static void HullAndDomain(Test &T, const Shape &S, const char *Source)
     sprintf(Text[4], "%u", S.Cell);
     sprintf(Text[5], "%u.%u", (UINT)S.Size, (UINT)(S.Size * 10) % 10);
     T.Hs(TessHs, Macros);
-    T.Ds(Source, Macros);
+    ID3DBlob *Code = T.Compile("ds_5_0", Source, Macros);
+    T.Ds(Code);
     T.Topology(PatchList(S.In));
+    return Code;
 }
 
 static void Pipeline(Test &T, const Shape &S, const char *Source, UINT VertexCount, FACTORS Factors)
@@ -215,12 +222,16 @@ static const char LineDs[] =
     "  o.c = Color(n + 1, (uint)k + 1, v[1].id, 255); return o;\n"
     "}\n";
 
-static void IsolineDomain(Test &T)
+static void PassThrough(Test &T, UINT Points, bool Primitive);
+
+static void Isolines(Test &T, bool Geometry)
 {
     static const Shape S = {2, 2, 2, "\"integer\"", "\"line\"", 4, 32, 24.0f};
 
     T.Targets(128, 64);
     Pipeline(T, S, LineDs, 8 * S.In, LineFactors);
+    if (Geometry)
+        PassThrough(T, 2, false);
     T.Draw(8 * S.In);
     Pixels Expected = T.Image();
     for (UINT n = 0; n < 8; ++n)
@@ -228,6 +239,8 @@ static void IsolineDomain(Test &T)
             Expected.Rect(n % 4 * 32, n / 4 * 32 + k * 2, 24, 1, PIXEL(n + 1, k + 1, n * 2 + 1, 255));
     T.Expect(Expected);
 }
+
+static void IsolineDomain(Test &T) { Isolines(T, false); }
 
 /* -------------------------------------------------------- partitioning -- */
 
@@ -926,7 +939,7 @@ static Shape DrawShape(UINT Columns, UINT Cell, float Size)
 
 /* One draw of Patches * Instances cells in rows of 6. */
 static void DrawKind(Test &T, UINT Kind, DXGI_FORMAT Format, UINT Patches, UINT Instances, INT Base,
-                     UINT StartInstance, UINT Extra = 0)
+                     UINT StartInstance, UINT Extra = 0, bool Geometry = false)
 {
     const Shape S = DrawShape(6, 20, 17);
     const UINT Skipped = Kind & INDEXED ? 0 : 2;    /* Patches before the first vertex. */
@@ -935,6 +948,8 @@ static void DrawKind(Test &T, UINT Kind, DXGI_FORMAT Format, UINT Patches, UINT 
 
     T.Targets(120, (Cells * Instances + 5) / 6 * 20);
     DrawPipeline(T, S, (Cells + 1) * 4, Cells, MixedFactors);
+    if (Geometry)
+        PassThrough(T, 3, false);
     if (Kind & INDEXED)
         DrawIndices(T, Format, 8 + (Format == DXGI_FORMAT_R16_UINT ? 2 : 0), A.First, Patches, Base);
     DrawAs(T, Kind, A);
@@ -977,7 +992,7 @@ static void InstancedPrimitiveId(Test &T)
 }
 
 /* Without SV_PrimitiveID the hardware may put patches of several instances in one group. */
-static void SmallInstances(Test &T, bool NoPrimitive)
+static void SmallInstances(Test &T, bool NoPrimitive, bool Geometry = false)
 {
     Shape S = DrawShape(32, 4, 3);
     const DrawArguments One = {4, 384, 0, 0, 7};
@@ -985,6 +1000,8 @@ static void SmallInstances(Test &T, bool NoPrimitive)
     S.NoPrimitive = NoPrimitive;
     T.Targets(128, 48);
     DrawPipeline(T, S, 4, 1, Three);
+    if (Geometry)
+        PassThrough(T, 3, false);
     DrawAs(T, DIRECT, One);
     Pixels Expected = T.Image();
     DrawExpected(Expected, S, DIRECT, One, 1, 1, !NoPrimitive);
@@ -1496,6 +1513,501 @@ static void Displacement(Test &T)
     T.Expect(Expected);
 }
 
+/* ------------------------------------- geometry shader and stream output -- */
+
+/* Passes a primitive of 2 or 3 points on. With PRIMITIVE, green is SV_PrimitiveID + 1. */
+static const char PassGs[] =
+    "[maxvertexcount(POINTS)]\n"
+    "#if POINTS == 3\n"
+    "void main(triangle GO v[3], uint prim : SV_PrimitiveID, inout TriangleStream<GO> s) {\n"
+    "#else\n"
+    "void main(line GO v[2], uint prim : SV_PrimitiveID, inout LineStream<GO> s) {\n"
+    "#endif\n"
+    "  [unroll] for (uint k = 0; k < POINTS; ++k) {\n"
+    "    GO o = v[k];\n"
+    "#if PRIMITIVE\n    o.c.g = ((prim + 1) & 255) / 255.0;\n#endif\n"
+    "    s.Append(o); }\n"
+    "}\n";
+
+static void PassThrough(Test &T, UINT Points, bool Primitive)
+{
+    const D3D_SHADER_MACRO Macros[] =
+        {{"POINTS", Points == 3 ? "3" : "2"}, {"PRIMITIVE", Primitive ? "1" : "0"}, {NULL, NULL}};
+
+    T.Gs(PassGs, Macros);
+}
+
+static void GsFill(Test &T, Shape S, UINT Patches, UINT First, FACTORS Factors, bool Primitive)
+{
+    /* Two draws. With Primitive, only the geometry shader reads SV_PrimitiveID. */
+    T.Targets(S.Columns * S.Cell, (Patches + S.Columns - 1) / S.Columns * S.Cell);
+    S.NoPrimitive = Primitive;
+    Pipeline(T, S, FillDs, Patches * S.In, Factors);
+    PassThrough(T, 3, Primitive);
+    T.Draw(First * S.In);
+    T.Draw((Patches - First) * S.In, First * S.In);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < Patches; ++i)
+        FillExpected(Expected, S, i, i < First ? i : i - First);
+    T.Expect(Expected);
+}
+
+static void GsQuad(Test &T) { GsFill(T, Quad, 24, 24, MixedFactors, false); }
+static void GsTri(Test &T) { GsFill(T, Tri, 24, 24, MixedFactors, false); }
+static void GsPrimitiveId(Test &T) { GsFill(T, Quad, 24, 17, MixedFactors, true); }
+static void GsManyPatches(Test &T)
+{
+    static const Shape S = {4, 4, 4, "\"integer\"", "\"triangle_cw\"", 64, 3, 2.0f};
+    GsFill(T, S, 64 * 64, 64 * 63, Three, true);
+}
+
+static void GsLines(Test &T) { Isolines(T, true); }
+
+static void GsPoints(Test &T)
+{
+    /* Every domain point becomes a square of 3 x 3 pixels. */
+    static const char Domain[] =
+        TESS_TYPES
+        "[domain(\"quad\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, OUT> v) {\n"
+        "  GO o; uint n = c.patch_number; float2 k = floor(d * c.e[0] + 0.5);\n"
+        "  o.p = Center((n % COLUMNS) * CELL + k.x * 4 + 1, (n / COLUMNS) * CELL + k.y * 4 + 1);\n"
+        "  o.c = Color(n + 1, (uint)k.x + 1, (uint)k.y + 1, 255); return o;\n"
+        "}\n";
+    static const char Geometry[] =
+        "[maxvertexcount(4)]\n"
+        "void main(point GO v[1], inout TriangleStream<GO> s) {\n"
+        "  [unroll] for (uint k = 0; k < 4; ++k) {\n"
+        "    GO o = v[0]; o.p.x += (k % 2 ? 3.0 : -3.0) / W; o.p.y += (k / 2 ? -3.0 : 3.0) / H; s.Append(o); }\n"
+        "}\n";
+    static const Shape S = {4, 4, 4, "\"integer\"", "\"point\"", 4, 20, 16.0f};
+
+    T.Targets(80, 60);
+    Pipeline(T, S, Domain, 12 * S.In, [](UINT Patch, UINT) { return Patch % 4 + 1.0f; });
+    T.Gs(Geometry);
+    T.Draw(12 * S.In);
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < 12; ++n)
+        for (UINT y = 0; y <= n % 4 + 1; ++y)
+            for (UINT x = 0; x <= n % 4 + 1; ++x)
+                Expected.Rect(n % 4 * 20 + x * 4, n / 4 * 20 + y * 4, 3, 3, PIXEL(n + 1, x + 1, y + 1, 255));
+    T.Expect(Expected);
+}
+
+static void GsInstances(Test &T)
+{
+    /* Each of three hardware invocations draws the patches 40 pixels further down. */
+    static const char Geometry[] =
+        "[instance(3)] [maxvertexcount(3)]\n"
+        "void main(triangle GO v[3], uint n : SV_GSInstanceID, inout TriangleStream<GO> s) {\n"
+        "  [unroll] for (uint k = 0; k < 3; ++k) {\n"
+        "    GO o = v[k]; o.p.y -= n * 80.0 / H; o.c.a = (100 + n) / 255.0; s.Append(o); }\n"
+        "}\n";
+
+    T.Targets(120, 120);
+    Pipeline(T, Quad, FillDs, 12 * Quad.In, MixedFactors);
+    T.Gs(Geometry, NULL, "gs_5_0");
+    T.Draw(12 * Quad.In);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 3; ++i)
+        for (UINT n = 0; n < 12; ++n)
+            Expected.Rect(n % 6 * 20, i * 40 + n / 6 * 20, 17, 17,
+                          (FillColor(Quad, n, n) & 0xffffff) | ((100 + i) << 24));
+    T.Expect(Expected);
+}
+
+static void GsResources(Test &T)
+{
+    /* The same registers in HS, DS and GS, each with another object. */
+    static const char Hull[] =
+        TESS_TYPES
+        "cbuffer Factors : register(b0) { float4 factor; }; Texture2D view : register(t0);\n"
+        "PC Constants(InputPatch<VO, 4> v) {\n"
+        "  PC c; uint n = v[0].id / 4; float f = factor[n % 4];\n"
+        "  [unroll] for (uint k = 0; k < 4; ++k) c.e[k] = f;\n"
+        "  c.i[0] = c.i[1] = f; c.patch_number = n; c.prim = (uint)(view.Load(int3(5, 2, 0)).r * 255 + 0.5); return c; }\n"
+        "[domain(\"quad\")] [partitioning(\"integer\")] [outputtopology(\"triangle_cw\")]\n"
+        "[outputcontrolpoints(4)] [patchconstantfunc(\"Constants\")]\n"
+        "VO main(InputPatch<VO, 4> v, uint i : SV_OutputControlPointID) { return v[i]; }\n";
+    static const char Domain[] =
+        TESS_TYPES
+        "cbuffer Place : register(b0) { float4 origin; }; Texture2D view : register(t0);\n"
+        "[domain(\"quad\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, 4> v) {\n"
+        "  GO o; uint n = c.patch_number;\n"
+        "  o.p = Corner(origin.x + (n % 6) * 20 + d.x * 16, origin.y + (n / 6) * 20 + d.y * 16);\n"
+        "  o.c = float4(c.prim / 255.0, view.Load(int3(5, 2, 0)).g, 0, 1); return o; }\n";
+    static const char Geometry[] =
+        "cbuffer Shift : register(b0) { float4 shift; }; Texture2D view : register(t0);\n"
+        "SamplerState nearest : register(s0);\n"
+        "[maxvertexcount(3)]\n"
+        "void main(triangle GO v[3], inout TriangleStream<GO> s) {\n"
+        "  [unroll] for (uint k = 0; k < 3; ++k) {\n"
+        "    GO o = v[k]; o.p.xy += shift.xy * float2(2.0 / W, -2.0 / H);\n"
+        "    o.c.b = view.SampleLevel(nearest, float2(0.6875, 0.625), 0).b; s.Append(o); }\n"
+        "}\n";
+    static const D3D_SHADER_MACRO Macros[] = {{"DOMAIN", "4"}, {"PLAIN", ""}, {NULL, NULL}};
+    static const Vec4 Factors = {1, 2, 5, 16}, Place = {1, 1, 0, 0}, Shift = {2, 1, 0, 0};
+    ID3D11SamplerState *State;
+    ID3D11Buffer *Buffer;
+
+    T.Targets(120, 40);
+    ID3DBlob *Code = T.Compile("vs_5_0", TessVs);
+    T.Vs(Code);
+    Vertices(T, Code, 12 * 4, 4, Three);
+    T.Hs(Hull, Macros);
+    T.Ds(Domain, Macros);
+    T.Gs(Geometry);
+    T.Ps(PsColor);
+    T.Topology(PatchList(4));
+    SetConstants(T, ON_HS, 0, &Factors, 1);
+    SetConstants(T, ON_DS, 0, &Place, 1);
+    SetView(T, ON_HS, 0, Texel(T, PIXEL(11, 12, 13, 14)));
+    SetView(T, ON_DS, 0, Texel(T, PIXEL(21, 22, 23, 24)));
+    ID3D11ShaderResourceView *View = Texel(T, PIXEL(31, 32, 33, 34));
+    Buffer = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, &Shift, sizeof(Shift));
+    State = T.Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+    if (T.Bad())
+        return;
+    T.Ctx->GSSetConstantBuffers(0, 1, &Buffer);
+    T.Ctx->GSSetShaderResources(0, 1, &View);
+    T.Ctx->GSSetSamplers(0, 1, &State);
+    T.Draw(12 * 4);
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < 12; ++n)
+        Expected.Rect(n % 6 * 20 + 3, n / 6 * 20 + 2, 16, 16, PIXEL(11, 22, 33, 255));
+    T.Expect(Expected);
+}
+
+static void GsIndexedInstanced(Test &T)
+{
+    DrawKind(T, INDEXED, DXGI_FORMAT_R16_UINT, 7, 5, BASE_16, 3, 0, true);
+}
+static void GsIndexedIndirect(Test &T)
+{
+    DrawKind(T, INDEXED | INDIRECT, DXGI_FORMAT_R32_UINT, 7, 5, BASE_32, 3, 0, true);
+}
+static void GsSmallInstances(Test &T) { SmallInstances(T, false, true); }
+
+/* What the domain shader gives to the buffers: the patch, SV_PrimitiveID, the last vertex
+ * and a mark for the point; the point in the grid of the patch; and a mix of both. */
+#define SO_TYPES \
+    "struct SOUT { float4 p : SV_Position; nointerpolation uint4 tag : TAG;\n" \
+    "  nointerpolation uint2 k : GRID; nointerpolation uint4 mix : MIX; };\n"
+#define SO_DOMAIN \
+    TESS_TYPES SO_TYPES \
+    "#if CONSTANTS\ncbuffer Place : register(b0) { float4 add; };\n#endif\n" \
+    "[domain(\"quad\")]\n" \
+    "SOUT main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, OUT> v) {\n" \
+    "  SOUT o; uint n = c.patch_number;\n" \
+    "  o.p = Corner((n % COLUMNS) * CELL + d.x * SIZE, (n / COLUMNS) * CELL + d.y * SIZE);\n" \
+    "  o.k = (uint2)(d * c.e[0] + 0.5); o.tag = uint4(n, c.prim, v[OUT - 1].id, o.k.y * 16 + o.k.x);\n" \
+    "#if CONSTANTS\n  o.tag.z += (uint)add.x;\n#endif\n" \
+    "  o.mix = o.tag.wzyx * 3 + 1000; return o; }\n"
+static const char SoDs[] = "#define CONSTANTS 0\n" SO_DOMAIN;
+static const char SoConstantDs[] = "#define CONSTANTS 1\n" SO_DOMAIN;
+/* The same through a geometry shader, which adds SV_PrimitiveID. */
+static const char SoGs[] =
+    SO_TYPES
+    "#if CONSTANTS\ncbuffer Place : register(b0) { float4 add; };\n#endif\n"
+    "[maxvertexcount(3)]\n"
+    "void main(triangle SOUT v[3], uint prim : SV_PrimitiveID, inout TriangleStream<SOUT> s) {\n"
+    "  [unroll] for (uint k = 0; k < 3; ++k) {\n"
+    "    SOUT o = v[k]; o.tag.y += prim; o.mix.z += prim * 3;\n"
+    "#if CONSTANTS\n    o.tag.z += (uint)add.x; o.mix.y += (uint)add.x * 3;\n#endif\n"
+    "    s.Append(o); }\n"
+    "}\n";
+static const char SoPs[] =
+    SO_TYPES
+    "float4 main(SOUT i) : SV_Target { return Color((i.tag.x + 1) & 255, (i.tag.y + 1) & 255, i.tag.z & 255, 255); }\n";
+
+enum
+{
+    SO_GS = 1 << 0,             /* The geometry shader writes the buffers. */
+    SO_POINTS = 1 << 1,         /* The tessellator makes points, not triangles. */
+    SO_RASTER = 1 << 2,
+    SO_FOUR = 1 << 3,           /* Four buffers with their own offsets. */
+    SO_CONSTANTS = 1 << 4,
+    SO_INSTANCED = 1 << 5,
+    SO_INDIRECT = 1 << 6,
+};
+enum { SO_FACTOR = 3 };
+
+/* One written vertex, collected from all buffers. */
+struct Written
+{
+    UINT Tag[4], Grid[2], Mix[4];
+};
+
+/* Bind shaders for the shape S, which has uniform factors. */
+static void SoPipeline(Test &T, Shape S, UINT Flags, UINT Vertices, FACTORS Factors,
+                       const D3D11_SO_DECLARATION_ENTRY *Entries, UINT Count, const UINT *Strides, UINT StrideCount)
+{
+    const D3D_SHADER_MACRO Macros[] = {{"CONSTANTS", Flags & SO_CONSTANTS ? "1" : "0"}, {NULL, NULL}};
+    ID3DBlob *Code = T.Compile("vs_5_0", TessVs);
+
+    S.NoPrimitive = (Flags & SO_GS) != 0;
+    if (Flags & SO_POINTS)
+        S.Output = "\"point\"";
+    T.Vs(Code);
+    ::Vertices(T, Code, Vertices, S.In, Factors);
+    Code = HullAndDomain(T, S, Flags & SO_CONSTANTS ? SoConstantDs : SoDs);
+    if (Flags & SO_GS)
+        Code = T.Compile("gs_5_0", SoGs, Macros);
+    T.Gs(Code, Entries, Count, Strides, StrideCount);
+    if (Flags & SO_RASTER)
+        T.Ps(SoPs);
+}
+
+/* The points or triangles of a patch may have any order, but the patches do not. */
+static void CheckWritten(Test &T, const Written *Got, UINT Vertices, UINT Patch, UINT Primitive, UINT Add)
+{
+    bool Seen[SO_FACTOR + 1][SO_FACTOR + 1] = {};
+    int Area = 0;
+
+    for (UINT i = 0; i < Vertices && !T.Bad(); ++i)
+    {
+        const Written &v = Got[i];
+        const UINT x = v.Grid[0], y = v.Grid[1];
+        const UINT Tag[4] = {Patch, Primitive, Patch * 4 + 3 + Add, y * 16 + x};
+
+        for (UINT c = 0; c < 4; ++c)
+            if (v.Tag[c] != Tag[c] || v.Mix[c] != Tag[3 - c] * 3 + 1000 || x > SO_FACTOR || y > SO_FACTOR)
+            {
+                T.Fail("patch %u vertex %u: grid %x,%x tag %x %x %x %x mix %x %x %x %x, expected tag %x %x %x",
+                       Patch, i, x, y, v.Tag[0], v.Tag[1], v.Tag[2], v.Tag[3],
+                       v.Mix[0], v.Mix[1], v.Mix[2], v.Mix[3], Tag[0], Tag[1], Tag[2]);
+                return;
+            }
+        if (Vertices == (SO_FACTOR + 1) * (SO_FACTOR + 1))
+        {
+            if (Seen[y][x])
+                T.Fail("patch %u: point %u,%u is there twice", Patch, x, y);
+            Seen[y][x] = true;
+        }
+        else if (i % 3 == 2)
+        {
+            /* Clockwise, with Y down; all triangles together fill the patch. */
+            const UINT *a = Got[i - 2].Grid, *b = Got[i - 1].Grid;
+            const int Twice = (int)(b[0] - a[0]) * (int)(y - a[1]) - (int)(x - a[0]) * (int)(b[1] - a[1]);
+
+            if (Twice <= 0)
+                T.Fail("patch %u triangle %u: winding or area is wrong (%d)", Patch, i / 3, Twice);
+            Area += Twice;
+        }
+    }
+    if (!T.Bad() && Vertices % 3 == 0 && Area != 2 * SO_FACTOR * SO_FACTOR)
+        T.Fail("patch %u: area %d, expected %d", Patch, Area, 2 * SO_FACTOR * SO_FACTOR);
+}
+
+static void StreamOutput(Test &T, UINT Flags)
+{
+    static const D3D11_SO_DECLARATION_ENTRY One[] = {{0, "TAG", 0, 0, 4, 0}, {0, "GRID", 0, 0, 2, 0}, {0, "MIX", 0, 0, 4, 0}};
+    static const D3D11_SO_DECLARATION_ENTRY Four[] =
+        {{0, "TAG", 0, 0, 1, 0}, {0, "GRID", 0, 0, 2, 1}, {0, "TAG", 0, 1, 3, 2}, {0, "MIX", 0, 0, 4, 3}};
+    static const UINT OneStride[] = {40}, FourStrides[] = {4, 8, 12, 16};
+    static const UINT Offsets[] = {16, 8, 12, 4};
+    const bool Split = (Flags & SO_FOUR) != 0;
+    const UINT *Strides = Split ? FourStrides : OneStride;
+    const UINT Buffers = Split ? 4 : 1, Instances = Flags & SO_INSTANCED ? 3 : 1;
+    const UINT Points = Flags & SO_POINTS ? (SO_FACTOR + 1) * (SO_FACTOR + 1) : 2 * SO_FACTOR * SO_FACTOR * 3;
+    /* The second draw appends, and its SV_PrimitiveID starts again. */
+    const UINT Draws[2] = {14, 10}, Patches = 24, Vertices = Patches * Instances * Points;
+    const UINT Add = Flags & SO_CONSTANTS ? 500 + (Flags & SO_GS ? 7000 : 0) : 0;
+    ID3D11Buffer *Targets[4] = {};
+    const UINT *Got[4] = {};
+    Written *All = (Written *)T.Memory(Vertices * sizeof(*All));
+
+    if (Flags & SO_RASTER)
+        T.Targets(Quad.Columns * Quad.Cell, Patches / Quad.Columns * Quad.Cell);
+    SoPipeline(T, Quad, Flags, Patches * 4, Three, Split ? Four : One, Split ? 4 : 3, Strides, Buffers);
+    if (Flags & SO_CONSTANTS)
+    {
+        const Vec4 DsAdd = {500, 0, 0, 0}, GsAdd = {7000, 0, 0, 0};
+        ID3D11Buffer *Buffer = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, &GsAdd, sizeof(GsAdd));
+
+        SetConstants(T, ON_DS, 0, &DsAdd, 1);
+        if (!T.Bad())
+            T.Ctx->GSSetConstantBuffers(0, 1, &Buffer);
+    }
+    for (UINT b = 0; b < Buffers; ++b)
+        Targets[b] = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, Offsets[b] + Vertices * Strides[b] + 32);
+    if (T.Bad())
+        return;
+    T.Ctx->SOSetTargets(Buffers, Targets, Offsets);
+    for (UINT i = 0; i < 2; ++i)
+    {
+        const DrawArguments A = {Draws[i] * 4, Instances, i ? Draws[0] * 4 : 0, 0, 0};
+        DrawAs(T, Flags & SO_INDIRECT ? INDIRECT : DIRECT, A);
+    }
+    T.Ctx->SOSetTargets(0, NULL, NULL);
+
+    for (UINT b = 0; b < Buffers; ++b)
+    {
+        const UINT Used = (Offsets[b] + Vertices * Strides[b]) / 4, First = Offsets[b] / 4;
+
+        Got[b] = T.ReadBuffer(Targets[b], Used * 4 + 32);
+        if (T.Bad())
+            return;
+        for (UINT i = 0; i < Used + 8; ++i)
+            if ((i < First || i >= Used) && Got[b][i] != FILL)
+            {
+                T.Fail("buffer %u: word %u outside the vertices is %x", b, i, Got[b][i]);
+                return;
+            }
+        Got[b] += First;
+    }
+    for (UINT i = 0; i < Vertices; ++i)
+    {
+        Written &v = All[i];
+
+        if (!Split)
+        {
+            memcpy(&v, Got[0] + i * 10, sizeof(v));
+            continue;
+        }
+        v.Tag[0] = Got[0][i];
+        memcpy(v.Grid, Got[1] + i * 2, 8);
+        memcpy(v.Tag + 1, Got[2] + i * 3, 12);
+        memcpy(v.Mix, Got[3] + i * 4, 16);
+    }
+    for (UINT i = 0, First = 0; i < 2; First += Draws[i++])
+        for (UINT Instance = 0; Instance < Instances; ++Instance)
+            for (UINT n = 0; n < Draws[i]; ++n, All += Points)
+                CheckWritten(T, All, Points, First + n, n, Add);
+    if (!(Flags & SO_RASTER) || T.Bad())
+        return;
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < Patches; ++n)
+        FillExpected(Expected, Quad, n, n < Draws[0] ? n : n - Draws[0]);
+    T.Expect(Expected);
+}
+
+static void SoDsPoints(Test &T) { StreamOutput(T, SO_POINTS); }
+static void SoDsTriangles(Test &T) { StreamOutput(T, 0); }
+static void SoDsRaster(Test &T) { StreamOutput(T, SO_RASTER); }
+static void SoDsFour(Test &T) { StreamOutput(T, SO_FOUR); }
+static void SoDsInstanced(Test &T) { StreamOutput(T, SO_INSTANCED); }
+static void SoDsIndirect(Test &T) { StreamOutput(T, SO_INSTANCED | SO_INDIRECT); }
+static void SoDsConstants(Test &T) { StreamOutput(T, SO_CONSTANTS); }
+static void SoGsTriangles(Test &T) { StreamOutput(T, SO_GS); }
+static void SoGsRaster(Test &T) { StreamOutput(T, SO_GS | SO_RASTER); }
+static void SoGsFour(Test &T) { StreamOutput(T, SO_GS | SO_FOUR); }
+static void SoGsInstanced(Test &T) { StreamOutput(T, SO_GS | SO_INSTANCED); }
+static void SoGsConstants(Test &T) { StreamOutput(T, SO_GS | SO_CONSTANTS); }
+
+/* Two draws with 16 and 8 triangles. The buffer has room for Capacity of them. */
+static void SoCounters(Test &T, UINT Flags, UINT Capacity)
+{
+    static const D3D11_SO_DECLARATION_ENTRY Entry[] = {{0, "TAG", 0, 0, 2, 0}};
+    static const UINT Stride = 8, Offset = 0;
+    D3D11_QUERY_DATA_SO_STATISTICS Data = {~0ULL, ~0ULL};
+    BOOL Overflow = 0x55;
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, Capacity * 3 * Stride);
+    ID3D11Query *Statistics = T.Query(D3D11_QUERY_SO_STATISTICS);
+    ID3D11Query *Predicate = T.Query(D3D11_QUERY_SO_OVERFLOW_PREDICATE);
+
+    SoPipeline(T, Quad, Flags, 3 * 4, Two, Entry, 1, &Stride, 1);
+    if (T.Bad())
+        return;
+    T.Ctx->SOSetTargets(1, &Buffer, &Offset);
+    T.Ctx->Begin(Statistics);
+    T.Ctx->Begin(Predicate);
+    T.Draw(2 * 4);
+    T.Draw(4, 2 * 4);
+    T.Ctx->End(Predicate);
+    T.Ctx->End(Statistics);
+    T.Ctx->SOSetTargets(0, NULL, NULL);
+    if (T.Data(Statistics, &Data, sizeof(Data)) &&
+        (Data.NumPrimitivesWritten != Smaller(Capacity, 24) || Data.PrimitivesStorageNeeded != 24))
+        T.Fail("SO_STATISTICS: written %I64u needed %I64u, expected %u and 24",
+               Data.NumPrimitivesWritten, Data.PrimitivesStorageNeeded, Smaller(Capacity, 24));
+    if (T.Data(Predicate, &Overflow, sizeof(Overflow)) && Overflow != (Capacity < 24))
+        T.Fail("overflow predicate is %d, expected %d", Overflow, Capacity < 24);
+}
+
+static void SoDsStatistics(Test &T) { SoCounters(T, 0, 24); }
+static void SoDsOverflow(Test &T) { SoCounters(T, 0, 21); }
+static void SoGsStatistics(Test &T) { SoCounters(T, SO_GS, 24); }
+static void SoGsOverflow(Test &T) { SoCounters(T, SO_GS, 21); }
+
+static void GsAlternating(Test &T)
+{
+    /* Patches alone, with a geometry shader and with stream output, and triangles alone
+     * and with the geometry shader, take turns. */
+    static const char Source[] =
+        "struct VO { float4 p : SV_Position; float4 c : COLOR; uint id : ID; float f : FACTOR; };\n"
+        "VO main(uint id : ID, float f : FACTOR) {\n"
+        "  VO o; uint n = id / 6, k = id % 6; float2 q;\n"
+        "  q.x = k == 1 || k == 2 || k == 4; q.y = k == 2 || k == 4 || k == 5;\n"
+        "  o.id = id; o.f = f; o.p = Corner((n % 6) * 20 + q.x * 17, (n / 6) * 20 + q.y * 17);\n"
+        "  o.c = Color(n + 1, 77, 0, 255); return o; }\n";
+    static const D3D11_SO_DECLARATION_ENTRY Entry[] = {{0, "COLOR", 0, 0, 1, 0}};
+    static const UINT Stride = 4, Offset = 0;
+    const UINT Vertices = 30 / 5 * 6;   /* Two triangles for each square of factor 1 */
+    ID3D11GeometryShader *Pass, *Out;
+    ID3D11HullShader *Hull;
+    ID3D11DomainShader *Domain;
+    Shape S = Quad;
+
+    S.In = S.Out = 6;
+    S.Plain = "float4 p : SV_Position; float4 c : COLOR;";
+    T.Targets(120, 100);
+    ID3DBlob *Code = T.Compile("vs_5_0", Source);
+    T.Vs(Code);
+    ::Vertices(T, Code, 30 * 6, 6, [](UINT, UINT) { return 1.0f; });
+    T.Ps(PsColor);
+    Code = HullAndDomain(T, S, FillDs);
+    PassThrough(T, 3, false);
+    if (T.Bad())
+        return;
+    T.Ctx->GSGetShader(&Pass, NULL, NULL);
+    Pass->Release();        /* The test keeps them. */
+    T.Gs(Code, Entry, 1, &Stride, 1);
+    ID3D11Buffer *Buffer = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, Vertices * 4 + 16);
+    if (T.Bad())
+        return;
+    T.Ctx->GSGetShader(&Out, NULL, NULL);
+    T.Ctx->HSGetShader(&Hull, NULL, NULL);
+    T.Ctx->DSGetShader(&Domain, NULL, NULL);
+    Out->Release();
+    Hull->Release();
+    Domain->Release();
+    T.Ctx->SOSetTargets(1, &Buffer, &Offset);
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < 30; ++n)
+    {
+        const UINT Kind = n * 7 % 5;       /* Every kind six times */
+        const bool Tess = Kind < 3;
+
+        T.Ctx->HSSetShader(Tess ? Hull : NULL, NULL, 0);
+        T.Ctx->DSSetShader(Tess ? Domain : NULL, NULL, 0);
+        T.Ctx->GSSetShader(Kind == 1 || Kind == 4 ? Pass : Kind == 2 ? Out : NULL, NULL, 0);
+        T.Topology(Tess ? PatchList(6) : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        T.Draw(6, n * 6);
+        if (Tess)
+            FillExpected(Expected, S, n, 0);
+        else
+            Expected.Rect(n % 6 * 20, n / 6 * 20, 17, 17, PIXEL(n + 1, 77, 0, 255));
+    }
+    T.Ctx->SOSetTargets(0, NULL, NULL);
+    T.Expect(Expected);
+    const UINT *Got = T.ReadBuffer(Buffer, Vertices * 4 + 16);
+    if (T.Bad())
+        return;
+    for (UINT n = 0, i = 0; n < 30; ++n)
+        for (UINT k = 0; n * 7 % 5 == 2 && k < 6; ++k, ++i)
+        {
+            float Red;
+
+            memcpy(&Red, &Got[i], sizeof(Red));
+            if (!(Red * 255 > n + 0.9f && Red * 255 < n + 1.1f))
+                T.Fail("buffer word %u is %x, expected %u / 255", i, Got[i], n + 1);
+        }
+    if (Got[Vertices] != FILL)
+        T.Fail("the buffer has more than %u vertices", Vertices);
+}
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -1546,5 +2058,33 @@ const Case TessellationCases[] =
     {"tess_hs_constant_all_slots", TESS | GATE_SRV_EXT, HsConstantAllSlots, "same, in its patch constant function"},
     {"tess_ds_all_slots", TESS | GATE_SRV_EXT, DsAllSlots, "same, in the domain shader"},
     {"tess_stage_all_slots", TESS | GATE_SRV_EXT, StageAllSlots, "384 textures, 128 each for HS, DS and PS"},
+    {"tess_gs_quad", TESS_GS, GsQuad, "a geometry shader passes the triangles of quad patches on"},
+    {"tess_gs_tri", TESS_GS, GsTri, "same, triangle patches"},
+    {"tess_gs_lines", TESS_GS, GsLines, "same, lines of isoline patches"},
+    {"tess_gs_points", TESS_GS, GsPoints, "a geometry shader makes a square of every domain point"},
+    {"tess_gs_primitive_id", TESS_GS, GsPrimitiveId, "only the geometry shader reads SV_PrimitiveID"},
+    {"tess_gs_many_patches", TESS_GS, GsManyPatches, "same, 4096 patches"},
+    {"tess_gs_instances", TESS_GS, GsInstances, "three geometry shader instances per triangle"},
+    {"tess_gs_resources", TESS_GS, GsResources, "same registers, different objects in HS, DS and GS"},
+    {"tess_gs_indexed_instanced", TESS_GS, GsIndexedInstanced, "indexed instanced draw with a geometry shader"},
+    {"tess_gs_indexed_indirect", TESS_GS, GsIndexedIndirect, "same, arguments from a buffer"},
+    {"tess_gs_instanced_small", TESS_GS, GsSmallInstances, "same, 384 instances of one patch"},
+    {"tess_so_points", TESS_SO, SoDsPoints, "the domain shader writes its points to a buffer, append, no rasterization"},
+    {"tess_so_triangles", TESS_SO, SoDsTriangles, "same, triangles"},
+    {"tess_so_raster", TESS_SO, SoDsRaster, "same, also rasterized"},
+    {"tess_so_four_buffers", TESS_SO, SoDsFour, "same, four buffers with their own offsets"},
+    {"tess_so_instanced", TESS_SO, SoDsInstanced, "same, 3 instances"},
+    {"tess_so_indirect", TESS_SO, SoDsIndirect, "same, arguments from a buffer"},
+    {"tess_so_constants", TESS_SO, SoDsConstants, "same, with a constant buffer in the domain shader"},
+    {"tess_so_gs", TESS_SO, SoGsTriangles, "a geometry shader behind the patches writes, with SV_PrimitiveID"},
+    {"tess_so_gs_raster", TESS_SO, SoGsRaster, "same, also rasterized"},
+    {"tess_so_gs_four_buffers", TESS_SO, SoGsFour, "same, four buffers with their own offsets"},
+    {"tess_so_gs_instanced", TESS_SO, SoGsInstanced, "same, 3 instances"},
+    {"tess_so_gs_constants", TESS_SO, SoGsConstants, "same, with constant buffers in domain and geometry shader"},
+    {"tess_so_statistics", TESS_SO | GATE_SO_STATS, SoDsStatistics, "SO_STATISTICS and overflow predicate, all triangles fit"},
+    {"tess_so_statistics_overflow", TESS_SO | GATE_SO_STATS, SoDsOverflow, "same, the last three do not"},
+    {"tess_so_gs_statistics", TESS_SO | GATE_SO_STATS, SoGsStatistics, "same with a geometry shader, all fit"},
+    {"tess_so_gs_statistics_overflow", TESS_SO | GATE_SO_STATS, SoGsOverflow, "same with a geometry shader, not all fit"},
+    {"tess_gs_alternating", TESS_SO, GsAlternating, "patches and triangles, with and without GS and stream output, take turns"},
 };
 const UINT TessellationCaseCount = ARRAYSIZE(TessellationCases);

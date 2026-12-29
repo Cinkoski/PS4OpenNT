@@ -220,9 +220,9 @@ ID3D11VertexShader *Test::Vs(ID3DBlob *Code)
     return Keep(Shader);
 }
 
-ID3D11GeometryShader *Test::Gs(const char *Source, const D3D_SHADER_MACRO *Macros)
+ID3D11GeometryShader *Test::Gs(const char *Source, const D3D_SHADER_MACRO *Macros, const char *Profile)
 {
-    ID3DBlob *Code = Compile("gs_4_0", Source, Macros);
+    ID3DBlob *Code = Compile(Profile, Source, Macros);
     ID3D11GeometryShader *Shader = NULL;
 
     if (Bad() || !Check(Dev->CreateGeometryShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
@@ -258,9 +258,8 @@ ID3D11HullShader *Test::Hs(const char *Source, const D3D_SHADER_MACRO *Macros)
     return Keep(Shader);
 }
 
-ID3D11DomainShader *Test::Ds(const char *Source, const D3D_SHADER_MACRO *Macros)
+ID3D11DomainShader *Test::Ds(ID3DBlob *Code)
 {
-    ID3DBlob *Code = Compile("ds_5_0", Source, Macros);
     ID3D11DomainShader *Shader = NULL;
 
     if (Bad() || !Check(Dev->CreateDomainShader(Code->GetBufferPointer(), Code->GetBufferSize(), NULL, &Shader),
