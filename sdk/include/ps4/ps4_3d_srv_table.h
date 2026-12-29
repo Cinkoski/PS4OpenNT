@@ -70,6 +70,12 @@
 #define PS4_3D_HS_TBL_VOLUMES       (PS4_3D_TESS_HS_VOLUMES - PS4_3D_TESS_HS_TBL_OFFSET)
 #define PS4_3D_DS_TBL_VOLUMES       (PS4_3D_TESS_DS_VOLUMES - PS4_3D_TESS_DS_TBL_OFFSET)
 
+/* V# of the scratch ring, behind the slots of a table. LS, ES and DS use the offset
+ * of a VS, HS and GS that of a PS. */
+#define PS4_3D_VS_TBL_SCRATCH       0x290U
+#define PS4_3D_PS_TBL_SCRATCH       0x4E0U
+#define PS4_3D_CS_TBL_SCRATCH       0x6E0U
+
 #define PS4_3D_SRV_BLOCK_DESC(Block, Slot) \
     ((Block) + ((Slot) - PS4_3D_SRV_BASE_SLOTS) * 32U)
 #define PS4_3D_SRV_BLOCK_DIM(Block, Slot) \

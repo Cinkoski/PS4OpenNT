@@ -361,6 +361,23 @@ mem_access(GCN2_SEM_VM *vm, uint64_t address, size_t size, int write,
            uint8_t **data)
 {
     uint32_t i;
+
+    if (vm->ScratchBytes)
+    {
+        const uint64_t table = ((uint64_t)vm->ScratchTable[1] << 32 | vm->ScratchTable[0]) + vm->ScratchTableOffset;
+        const uint64_t wave = GCN2_SEM_SCRATCH_BASE + vm->ScratchWaveOffset;
+
+        if (!write && address >= table && address + size <= table + sizeof(vm->ScratchDesc))
+        {
+            *data = (uint8_t *)vm->ScratchDesc + (size_t)(address - table);
+            return 0;
+        }
+        if (address >= wave && address + size <= wave + vm->ScratchBytes)
+        {
+            *data = vm->Scratch + (size_t)(address - wave);
+            return 0;
+        }
+    }
     for (i = 0; i < vm->RegionCount; ++i)
     {
         GCN2_SEM_REGION *region = &vm->Regions[i];
@@ -431,6 +448,24 @@ Gcn2SemMapMemory(GCN2_SEM_VM *vm, uint64_t base, void *data, size_t size,
     region->Size = size;
     region->Writable = writable;
     return 0;
+}
+
+void
+Gcn2SemSetScratch(GCN2_SEM_VM *vm, uint8_t *data, uint32_t bytes, uint32_t wave_offset,
+                  uint32_t wave_sgpr, uint32_t table_sgpr, uint32_t table_offset)
+{
+    vm->Scratch = data;
+    vm->ScratchBytes = bytes;
+    vm->ScratchWaveOffset = wave_offset;
+    vm->ScratchWaveSgpr = wave_sgpr;
+    vm->ScratchTableSgpr = table_sgpr;
+    vm->ScratchTableOffset = table_offset;
+    /* Swizzle enable, no range check, R32_FLOAT, 4-byte elements, 64 lanes, ADD_TID_ENABLE. */
+    vm->ScratchDesc[0] = (uint32_t)GCN2_SEM_SCRATCH_BASE;
+    vm->ScratchDesc[1] = (uint32_t)(GCN2_SEM_SCRATCH_BASE >> 32) | (1u << 31);
+    vm->ScratchDesc[2] = UINT32_MAX;
+    vm->ScratchDesc[3] = 0x4u | (0x5u << 3) | (0x6u << 6) | (0x7u << 9) | (7u << 12) | (4u << 15) |
+                         (1u << 19) | (3u << 21) | (1u << 23);
 }
 
 void
@@ -2018,6 +2053,15 @@ Gcn2SemRun(GCN2_SEM_VM *vm)
 
     if (!vm->Code || vm->CodeDwords == 0u)
         return vm_fail(vm, "empty GCN2 program");
+    if (vm->Pc == 0u && vm->ScratchBytes)
+    {
+        /* The tests mark unused SGPRs with 0xdead. */
+        if (vm->Sgprs[vm->ScratchWaveSgpr] && vm->Sgprs[vm->ScratchWaveSgpr] != 0xdeadu)
+            return vm_fail(vm, "s%u has a value besides the scratch offset", vm->ScratchWaveSgpr);
+        vm->Sgprs[vm->ScratchWaveSgpr] = vm->ScratchWaveOffset;
+        vm->ScratchTable[0] = vm->Sgprs[vm->ScratchTableSgpr];
+        vm->ScratchTable[1] = vm->Sgprs[vm->ScratchTableSgpr + 1u];
+    }
     vm->AtBarrier = 0;
     while (!vm->Ended && !vm->AtBarrier && vm->Pc < vm->CodeDwords)
     {
