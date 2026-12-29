@@ -1,0 +1,116 @@
+/*
+ * PROJECT:     PS4OpenNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Verify which formats the driver reports with samples, and behind which gate
+ * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint32_t UINT, ULONG;
+typedef uint64_t UINT64, ULONGLONG;
+typedef int32_t LONG;
+typedef int BOOL;
+typedef unsigned char BOOLEAN;
+typedef void VOID;
+#define TRUE 1
+#define FALSE 0
+#define APIENTRY
+#define D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED 0x80000000U
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <psdk/dxgiformat.h>
+
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE;
+typedef struct
+{
+    BOOL HasMsaaRgba8, HasMsaaBgra8, HasExperimentalMsaaSrgb, HasExperimentalMsaaInteger, HasExperimentalMsaaFormats;
+    BOOL HasExperimentalMsaaPackedColor, HasExperimentalMsaaColor64, HasExperimentalMsaaColor128, HasExperimentalMsaaColorNarrow;
+    BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+} PS4_D3D11_DEVICE;
+
+static void Ps4CheckFormatSupport(D3D10DDI_HDEVICE Device, DXGI_FORMAT Format, UINT *Support)
+{
+    (void)Device;
+    *Support = Format == DXGI_FORMAT_UNKNOWN ? D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED : 0;
+}
+
+@Ps4DxgiFormatBpp@
+@Ps4DxgiToPs4Format@
+@Ps4MsaaColorFormatSupported@
+@Ps4ExperimentalMsaaDepthFormat@
+@Ps4ExperimentalMsaaDepthResourceFormat@
+@Ps4MsaaDepthViewFormat@
+@Ps4CheckMultisampleQualityLevels@
+
+#define F(name) DXGI_FORMAT_##name
+/* The first two have no 8 samples: feature level 11_0 does not ask for them. */
+static const DXGI_FORMAT Extended[] =
+{
+    F(R32G32B32A32_UINT), F(R32G32B32A32_SINT),
+    F(R16G16B16A16_UINT), F(R16G16B16A16_SNORM), F(R16G16B16A16_SINT), F(R32G32_UINT), F(R32G32_SINT),
+    F(R10G10B10A2_UINT), F(R8G8B8A8_SNORM), F(B8G8R8A8_UNORM_SRGB), F(R16G16_UINT), F(R16G16_SNORM), F(R16G16_SINT),
+    F(R32_UINT), F(R32_SINT), F(R8G8_UINT), F(R8G8_SNORM), F(R8G8_SINT), F(R16_UINT), F(R16_SNORM), F(R16_SINT),
+    F(R8_UINT), F(R8_SNORM), F(R8_SINT), F(A8_UNORM),
+};
+static const DXGI_FORMAT Older[] =
+{
+    F(R32G32B32A32_FLOAT), F(R16G16B16A16_FLOAT), F(R16G16B16A16_UNORM), F(R32G32_FLOAT), F(R10G10B10A2_UNORM),
+    F(R11G11B10_FLOAT), F(R8G8B8A8_UNORM), F(R8G8B8A8_UNORM_SRGB), F(R8G8B8A8_UINT), F(R8G8B8A8_SINT), F(B8G8R8A8_UNORM),
+    F(R16G16_FLOAT), F(R16G16_UNORM), F(R32_FLOAT), F(R8G8_UNORM), F(R16_FLOAT), F(R16_UNORM), F(R8_UNORM),
+    F(D16_UNORM), F(D32_FLOAT), F(D32_FLOAT_S8X24_UINT),
+};
+/* No feature level asks for samples in these, and no probe draws them. */
+static const DXGI_FORMAT Never[] =
+{
+    F(UNKNOWN), F(B8G8R8X8_UNORM), F(B8G8R8X8_UNORM_SRGB), F(B5G6R5_UNORM), F(B5G5R5A1_UNORM), F(B4G4R4A4_UNORM),
+    F(R9G9B9E5_SHAREDEXP), F(BC1_UNORM), F(BC7_UNORM_SRGB), F(NV12), F(B8G8R8X8_TYPELESS),
+};
+#undef F
+
+static UINT Levels(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format, UINT Samples)
+{
+    UINT Count = 77;
+
+    Ps4CheckMultisampleQualityLevels((D3D10DDI_HDEVICE){Dev}, Format, Samples, &Count);
+    CHECK(Count <= 1);
+    return Count;
+}
+
+static PS4_D3D11_DEVICE Everything(void)
+{
+    PS4_D3D11_DEVICE Dev;
+    BOOL *Flags = (BOOL *)&Dev;
+    size_t i;
+
+    for (i = 0; i < sizeof(Dev) / sizeof(BOOL); ++i)
+        Flags[i] = TRUE;
+    return Dev;
+}
+
+int main(void)
+{
+    PS4_D3D11_DEVICE Closed = {0}, All = Everything(), Before = All;
+    size_t i;
+
+    Before.HasExperimentalMsaaFormats = FALSE;
+    for (i = 0; i < sizeof(Extended) / sizeof(Extended[0]); ++i)
+    {
+        CHECK(!Levels(&Closed, Extended[i], 4) && !Levels(&Before, Extended[i], 4) && !Levels(&Before, Extended[i], 8));
+        CHECK(Levels(&All, Extended[i], 4) == 1 && Levels(&All, Extended[i], 8) == (i >= 2));
+        CHECK(!Levels(&All, Extended[i], 2) && !Levels(&All, Extended[i], 16) && Levels(&All, Extended[i], 1) == 1);
+    }
+    for (i = 0; i < sizeof(Older) / sizeof(Older[0]); ++i)
+    {
+        CHECK(!Levels(&Closed, Older[i], 4));
+        CHECK(Levels(&Before, Older[i], 4) == 1 && Levels(&Before, Older[i], 8) == (i >= 1));
+    }
+    for (i = 0; i < sizeof(Never) / sizeof(Never[0]); ++i)
+        CHECK(!Levels(&All, Never[i], 4) && !Levels(&All, Never[i], 8));
+    puts("PASS: formats with samples");
+    return 0;
+}

@@ -573,6 +573,7 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasExperimentalMsaaArray;
     BOOL HasExperimentalMsaaSrgb;
     BOOL HasExperimentalMsaaInteger;
+    BOOL HasExperimentalMsaaFormats; /* Every Ps4WddmIsMsaaExtendedFormat. */
     BOOL HasMsaaBgra8;
     BOOL HasExperimentalMsaaPackedColor;
     BOOL HasExperimentalMsaaColor64;
