@@ -7,7 +7,7 @@
 
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
- * starts. All but the last one run a probe on the GPU, and the path opens only
+ * starts. All but the last two run a probe on the GPU, and the path opens only
  * after the probe passed.
  */
 #include "test.h"
@@ -18,7 +18,7 @@
 const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
-    "tess",
+    "tess", "fl11",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -31,6 +31,7 @@ static const struct
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxExperimentalSrvExt", true},
+    {"GfxFeatureLevel11Test", false},
 };
 
 static const char ClassKey[] =
@@ -65,6 +66,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_SO_STATS, GATE_SO_STATS},
         {PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT, GATE_SRV_EXT},
         {PS4GPU_UMD_FEATURE_TESS, GATE_TESS},
+        {PS4GPU_UMD_FEATURE_FL11_TEST, GATE_FL11},
     };
     static PS4GPU_ESCAPE_QUERY_INFO Info;
     PS4GPU_UMD_PRIVATE_INFO Private = {};

@@ -150,6 +150,11 @@ Both logs, complete, are the test result.
   not run on a console yet. Set it to `1` or use `-gates on`. The probe writes one
   `ps4gpu: tessellation case=` line per case to `ps4gpu.log` and more lines for a case
   that fails; that log is the result. `did not run` names the case that hung.
+- `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
+  the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
+  its environment. `ps4d3d11test` sets the variable for itself. All other programs,
+  DWM included, keep feature level 10_1. See
+  [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The

@@ -853,6 +853,9 @@ static int Run(int argc, char **argv)
     else
         Print("Log: cannot write %s (error %lu)", LogPath, GetLastError());
 
+    /* With GfxFeatureLevel11Test the driver reports feature level 11_0 to a process that
+     * asks for it. The level of the other devices does not change. */
+    SetEnvironmentVariableA("PS4_D3D11_FL11", "1");
     D3d11 = LoadLibraryA("d3d11.dll");
     Compiler = LoadLibraryA("d3dcompiler_47.dll");
     CreateDevice = D3d11 ? (CREATE_DEVICE)(void *)GetProcAddress(D3d11, "D3D11CreateDevice") : NULL;

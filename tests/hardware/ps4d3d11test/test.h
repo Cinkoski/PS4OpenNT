@@ -36,7 +36,8 @@ enum
     GATE_SO_STATS = 1 << 6,
     GATE_SRV_EXT = 1 << 7,
     GATE_TESS = 1 << 8,
-    GATE_COUNT = 9,
+    GATE_FL11 = 1 << 9,         /* the driver may report feature level 11_0 */
+    GATE_COUNT = 10,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Sets of gates that the driver checks together. */
