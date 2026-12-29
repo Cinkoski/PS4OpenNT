@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT PlayStation 4 GPU WDDM Driver
  * LICENSE:     GPL-3.0-or-later
- * PURPOSE:     Native GFX7 LINEAR_ALIGNED mip layout for 32-bit 2D color
+ * PURPOSE:     Native GFX7 mip layouts: LINEAR_ALIGNED color and 1D_TILED_THIN1 BC
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */
 
@@ -66,5 +66,102 @@ Ps4Gfx7Mip2dLayout(ULONG Width, ULONG Height, ULONG Levels,
     }
 
     *Span = Offset;
+    return TRUE;
+}
+
+#define PS4_GFX7_MIP_MAX_DIM      16384UL
+#define PS4_GFX7_MIP_MAX_SLICES   2048UL
+#define PS4_GFX7_MIP_MAX_LEVELS   15UL
+
+typedef struct _PS4_GFX7_MIP_DESC
+{
+    ULONG Width;         /* Texels of level 0. */
+    ULONG Height;
+    ULONG Depth;         /* 1 except for volumes. */
+    ULONG Layers;        /* Array slices, 6 per cube; 1 for volumes. */
+    ULONG Levels;
+    ULONG ElementBytes;  /* Per texel, or per 4x4 block of a BC format. */
+    BOOLEAN BlockCompressed;
+} PS4_GFX7_MIP_DESC;
+
+typedef struct _PS4_GFX7_MIP_LEVEL
+{
+    ULONG Offset;
+    ULONG PitchBytes;    /* From one row of texels or blocks to the next. */
+    ULONG Rows;          /* Padded rows of texels or blocks in a slice. */
+    ULONG SliceBytes;    /* From one slice to the next, a multiple of 256. */
+} PS4_GFX7_MIP_LEVEL;
+
+/*
+ * The layout that the texture unit derives from an image descriptor with POW2_PAD, for
+ * any color format and dimension. It follows AMD AddrLib 1 as Mesa uses it for GFX7:
+ * a level holds all its slices one after another. Width, height and slice count are
+ * padded to powers of two on every level, level 0 included. The pitch of a level comes
+ * from the padded pitch of level 0. Color uses LINEAR_ALIGNED, whose pitch is a multiple
+ * of 64 bytes and 8 texels and grows until a slice covers whole groups of 256 bytes and
+ * 64 texels. BC uses 1D_TILED_THIN1, which pads to 8x8 blocks. Span is the end of the
+ * last level; Layout may be NULL.
+ */
+static __inline BOOLEAN
+Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULONG *Span)
+{
+    const ULONG Bytes = Desc->ElementBytes;
+    const ULONG Block = Desc->BlockCompressed ? 4UL : 1UL;
+    ULONG Width = Desc->Width, Height = Desc->Height, Depth = Desc->Depth;
+    ULONG Align, Group, Level, BasePitch = 0UL;
+    ULONGLONG Offset = 0ULL;
+
+    if (Width == 0UL || Width > PS4_GFX7_MIP_MAX_DIM || Height == 0UL || Height > PS4_GFX7_MIP_MAX_DIM ||
+        Depth == 0UL || Depth > PS4_GFX7_MIP_MAX_SLICES ||
+        Desc->Layers == 0UL || Desc->Layers > PS4_GFX7_MIP_MAX_SLICES ||
+        (Depth > 1UL && Desc->Layers > 1UL) ||
+        Desc->Levels == 0UL || Desc->Levels > PS4_GFX7_MIP_MAX_LEVELS ||
+        Bytes == 0UL || Bytes > 16UL || (Bytes & (Bytes - 1UL)) != 0UL ||
+        (Desc->BlockCompressed && Bytes < 8UL))
+        return FALSE;
+
+    Align = Desc->BlockCompressed || Bytes >= 8UL ? 8UL : 64UL / Bytes;
+    Group = Bytes >= 4UL ? 64UL : 256UL / Bytes;
+    for (Level = 0UL; Level < Desc->Levels; ++Level)
+    {
+        const ULONG Slices = Ps4Gfx7Mip2dRoundPow2(Depth) * Ps4Gfx7Mip2dRoundPow2(Desc->Layers);
+        const ULONG Texels = Level == 0UL ? Width : BasePitch >> Level;
+        ULONG Pitch = Ps4Gfx7Mip2dRoundPow2((Texels + Block - 1UL) / Block);
+        ULONG Rows = Ps4Gfx7Mip2dRoundPow2((Height + Block - 1UL) / Block);
+
+        /* All factors are powers of two, so a maximum aligns. */
+        if (Pitch < Align)
+            Pitch = Align;
+        if (Desc->BlockCompressed)
+        {
+            if (Rows < 8UL)
+                Rows = 8UL;
+        }
+        else if (Pitch * Rows < Group)
+            Pitch = Group / Rows;
+        if (Level == 0UL)
+            BasePitch = Pitch * Block;
+
+        if (Offset > MAXULONG)
+            return FALSE;
+        if (Layout != NULL)
+        {
+            Layout[Level].Offset = (ULONG)Offset;
+            Layout[Level].PitchBytes = Pitch * Bytes;
+            Layout[Level].Rows = Rows;
+            Layout[Level].SliceBytes = Pitch * Rows * Bytes;
+        }
+        Offset += (ULONGLONG)Pitch * Rows * Bytes * Slices;
+
+        if (Level + 1UL < Desc->Levels && Width == 1UL && Height == 1UL && Depth == 1UL)
+            return FALSE;
+        Width = Width > 1UL ? Width >> 1 : 1UL;
+        Height = Height > 1UL ? Height >> 1 : 1UL;
+        Depth = Depth > 1UL ? Depth >> 1 : 1UL;
+    }
+
+    if (Offset > MAXULONG)
+        return FALSE;
+    *Span = (ULONG)Offset;
     return TRUE;
 }
