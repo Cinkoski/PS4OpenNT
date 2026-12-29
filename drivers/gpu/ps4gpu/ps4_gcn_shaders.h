@@ -50,6 +50,7 @@
 #define PS4_GCN_CS_FMASK_ARRAY_OFFSET      0x1C00UL
 #define PS4_GCN_PS_MSAA_INTEGER_DRAW_OFFSET 0x1D00UL
 #define PS4_GCN_VS_SO_SLOTS_PROBE_OFFSET   0x1E00UL
+#define PS4_GCN_PS_MSAA_INTEGER32_CLEAR_OFFSET 0x2000UL
 #define PS4_GCN_RSRC1_VS_SO_PROBE          0x002C00C1UL /* 8 VGPRs, 32 SGPRs */
 #define PS4_GCN_RSRC1_CS_RESOLVE           0x000F0102UL /* 12 VGPRs, 40 SGPRs */
 #define PS4_GCN_CS_STORE_PROBE_VALUE        0x13579BDFUL
@@ -364,6 +365,14 @@ static const ULONG Ps4GcnPsMsaaIntegerClear[] =
 {
     0x7E000200UL, 0x7E020201UL, /* v_mov_b32 v0, s0; v_mov_b32 v1, s1 */
     0xF8001C0FUL, 0x00000100UL, /* exp mrt0, compressed RG/BA */
+    0xBF810000UL
+};
+
+static const ULONG Ps4GcnPsMsaaInteger32Clear[] =
+{
+    0x7E000200UL, 0x7E020201UL, /* v_mov_b32 v0, s0; v_mov_b32 v1, s1 */
+    0x7E040202UL, 0x7E060203UL, /* v_mov_b32 v2, s2; v_mov_b32 v3, s3 */
+    0xF800180FUL, 0x03020100UL, /* exp mrt0 v0, v1, v2, v3 done vm */
     0xBF810000UL
 };
 

@@ -330,13 +330,56 @@ Ps4Gfx7ResolveSrgbSource(const ULONG *Src)
     return (Src[1] & 0x3FF00000UL) == ((CIK_IMG_DATA_FORMAT_8_8_8_8 << 20) | (CIK_IMG_NUM_FORMAT_SRGB << 26));
 }
 
-static __inline VOID
-Ps4Gfx7PackMsaaIntegerClear(const float *Color, BOOLEAN Signed, PULONG Packed)
+/* The user SGPRs of the clear shader: two for a compressed 16-bit export, four for 32-bit
+ * channels. The CB does not clamp integers, so each value already fits its channel. */
+static __inline ULONG
+Ps4Gfx7PackMsaaIntegerClear(const float *Color, ULONG Format, PULONG Packed)
 {
-    ULONG i;
+    BOOLEAN Signed;
+    ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed), Values[4], i;
+
+    if (!Bits)
+        return 0UL;
+    for (i = 0; i < 4UL; ++i)
+        Values[i] = Ps4WddmFloatToClearInteger(Color[i], Bits == 10UL && i == 3UL ? 2UL : Bits, Signed);
+    if (Bits == 32UL)
+    {
+        for (i = 0; i < 4UL; ++i)
+            Packed[i] = Values[i];
+        return 4UL;
+    }
     for (i = 0; i < 2UL; ++i)
-        Packed[i] = (Ps4WddmFloatToClearInteger(Color[2UL * i], 8UL, Signed) & 0xFFFFUL) |
-                    (Ps4WddmFloatToClearInteger(Color[2UL * i + 1UL], 8UL, Signed) << 16);
+        Packed[i] = (Values[2UL * i] & 0xFFFFUL) | (Values[2UL * i + 1UL] << 16);
+    return 2UL;
+}
+
+/* Formats that the resolve shaders average in the encoding of the target. */
+static __inline BOOLEAN
+Ps4Gfx7ResolvableImageFormat(ULONG Format)
+{
+    ULONG Number = (Format >> 26) & 15UL;
+
+    switch ((Format >> 20) & 63UL)
+    {
+        case CIK_IMG_DATA_FORMAT_8:
+        case CIK_IMG_DATA_FORMAT_8_8:
+        case CIK_IMG_DATA_FORMAT_8_8_8_8:
+            return Number == CIK_IMG_NUM_FORMAT_UNORM || Number == CIK_IMG_NUM_FORMAT_SNORM;
+        case CIK_IMG_DATA_FORMAT_16:
+        case CIK_IMG_DATA_FORMAT_16_16:
+        case CIK_IMG_DATA_FORMAT_16_16_16_16:
+            return Number == CIK_IMG_NUM_FORMAT_UNORM || Number == CIK_IMG_NUM_FORMAT_SNORM ||
+                   Number == CIK_IMG_NUM_FORMAT_FLOAT;
+        case CIK_IMG_DATA_FORMAT_2_10_10_10:
+            return Number == CIK_IMG_NUM_FORMAT_UNORM;
+        case CIK_IMG_DATA_FORMAT_10_11_11:
+        case CIK_IMG_DATA_FORMAT_32:
+        case CIK_IMG_DATA_FORMAT_32_32:
+        case CIK_IMG_DATA_FORMAT_32_32_32_32:
+            return Number == CIK_IMG_NUM_FORMAT_FLOAT;
+        default:
+            return FALSE;
+    }
 }
 
 /* Color resolve uses a tiled 2DMS SRV and linear UAV. The private sRGB shader
@@ -359,7 +402,7 @@ Ps4Gfx7PrepareMsaaReadDescriptors(PULONG CsTable, const ULONG *Src, const ULONG 
         (Src[3] & 0xFFFUL) == (CIK_SQ_SEL_0 | (CIK_SQ_SEL_X << 3) |
                                (CIK_SQ_SEL_0 << 6) | (CIK_SQ_SEL_0 << 9));
     BOOLEAN Integer = Stencil || (!Array && Sample < Samples &&
-        (Format & (63UL << 20)) == (CIK_IMG_DATA_FORMAT_8_8_8_8 << 20) &&
+        ((Src[3] >> 20) & 31UL) == 14UL && (Src[3] & 7UL) == CIK_SQ_SEL_X &&
         (Number == (CIK_IMG_NUM_FORMAT_UINT << 26) || Number == (CIK_IMG_NUM_FORMAT_SINT << 26)));
     BOOLEAN Depth16 = !Array && SampleLog && Format == (CIK_IMG_DATA_FORMAT_16 << 20) &&
         ((Src[3] >> 20) & 31UL) == SampleLog - 1UL;
@@ -368,20 +411,7 @@ Ps4Gfx7PrepareMsaaReadDescriptors(PULONG CsTable, const ULONG *Src, const ULONG 
 
     if (!SampleLog || (Depth16 && Sample >= Samples))
         return FALSE;
-    if ((!Srgb && !Integer && Format != (CIK_IMG_DATA_FORMAT_8_8_8_8 << 20) &&
-         Format != (CIK_IMG_DATA_FORMAT_8 << 20) &&
-         Format != (CIK_IMG_DATA_FORMAT_8_8 << 20) &&
-         Format != (CIK_IMG_DATA_FORMAT_16 << 20) &&
-         Format != ((CIK_IMG_DATA_FORMAT_16 << 20) | Float) &&
-         Format != (CIK_IMG_DATA_FORMAT_2_10_10_10 << 20) &&
-         Format != (CIK_IMG_DATA_FORMAT_16_16 << 20) &&
-         Format != (CIK_IMG_DATA_FORMAT_16_16_16_16 << 20) &&
-         Format != ((CIK_IMG_DATA_FORMAT_10_11_11 << 20) | Float) &&
-         Format != ((CIK_IMG_DATA_FORMAT_16_16 << 20) | Float) &&
-         Format != ((CIK_IMG_DATA_FORMAT_16_16_16_16 << 20) | Float) &&
-         Format != ((CIK_IMG_DATA_FORMAT_32_32 << 20) | Float) &&
-         Format != ((CIK_IMG_DATA_FORMAT_32_32_32_32 << 20) | Float) &&
-         Format != ((CIK_IMG_DATA_FORMAT_32 << 20) | Float)) ||
+    if ((!Srgb && !Integer && !Ps4Gfx7ResolvableImageFormat(Format)) ||
         (Dst[1] & FormatMask) != (Integer ? ((CIK_IMG_DATA_FORMAT_32_32_32_32 << 20) | Number) :
                                  Depth16 ? ((CIK_IMG_DATA_FORMAT_32 << 20) | Float) :
                                  Srgb ? CIK_IMG_DATA_FORMAT_8_8_8_8 << 20 : Format) ||

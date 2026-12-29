@@ -77,6 +77,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ExperimentalMsaaArrayEnabled;
     BOOLEAN         MsaaSrgbProbePassed;
     BOOLEAN         MsaaIntegerProbePassed;
+    BOOLEAN         MsaaFormatsProbePassed; /* Every Ps4WddmIsMsaaExtendedFormat. */
     BOOLEAN         MsaaDepthProbePassed;
     BOOLEAN         MsaaDepthSrvProbePassed;
     BOOLEAN         MsaaD16SrvProbePassed;
@@ -121,12 +122,12 @@ typedef struct _PS4_GFX3D_STATE
 static __inline BOOLEAN
 Ps4Gfx3dMsaaFormatQualified(const PS4_GFX3D_STATE *Gfx3d, ULONG Format)
 {
+    if (Ps4WddmIsMsaaExtendedFormat(Format))
+        return Gfx3d->MsaaFormatsProbePassed;
     switch (Format)
     {
         case PS4_3D_FMT_R8G8B8A8_SRGB:
             return Gfx3d->MsaaSrgbProbePassed;
-        case PS4_3D_FMT_B8G8R8A8_SRGB:
-            return FALSE;
         case PS4_3D_FMT_R8G8B8A8_UINT:
         case PS4_3D_FMT_R8G8B8A8_SINT:
             return Gfx3d->MsaaIntegerProbePassed;
