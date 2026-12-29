@@ -377,8 +377,19 @@ static VOID ShadeTessellation(ULONG Submit)
     PULONG Target;
     ULONG X, Y, i;
 
-    CHECK(Work && Submit < RTL_NUMBER_OF(Ps4TessProbeCases) && RTL_NUMBER_OF(Groups) == RTL_NUMBER_OF(Ps4TessProbeCases));
     Ps4TessProbeLayout(&Layout);
+    if (Submit == RTL_NUMBER_OF(Ps4TessProbeCases))
+    {
+        /* The register dump: the quad fill draw with another DS, and room for its records. */
+        CHECK(TessCorruptWord && DrawVertices == 160 && Registers[0x2C4A] == 0x032C00C2 && Registers[0x2C4B] == 0xA0);
+        CHECK(Registers[0xA290] == 1 && Registers[0xA2A1] == 1); /* v3 is the primitive ID. */
+        CHECK(!memcmp(FromMc((ULONGLONG)Registers[0x2C48] << 8, sizeof(Ps4TessProbeDumpDsCode)),
+                      Ps4TessProbeDumpDsCode, sizeof(Ps4TessProbeDumpDsCode)));
+        CHECK(PS4_TESS_PROBE_DUMP_OFFSET == Ps4TessProbeDumpDsCode[4] && sizeof(PS4_TESS_PROBE_DUMP) == 32);
+        free(Work);
+        return;
+    }
+    CHECK(Work && Submit < RTL_NUMBER_OF(Ps4TessProbeCases) && RTL_NUMBER_OF(Groups) == RTL_NUMBER_OF(Ps4TessProbeCases));
     CHECK(Ps4TessProbeRecord(Case, &Layout, Gfx3d.TessProbeBo.GpuMcAddr, Work));
     CHECK(DrawVertices == Case->Patches * Pipeline->InputPoints);
     CheckTessState(&Work->Cmd, &Work->Addrs, Groups[Submit]);
@@ -422,12 +433,12 @@ static VOID TestTessellation(VOID)
     CHECK(Submits == RTL_NUMBER_OF(Ps4TessProbeCases) && Gfx3d.TessProbePassed);
     Report("tessellation probe");
     /* The rings stay allocated, so a second run is refused. A wrong guard DWORD fails every
-     * case, but all of them still run. */
+     * case, but all of them still run, and then the register dump. */
     CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_INVALID_DEVICE_STATE && !Gfx3d.TessProbePassed);
     Ps4Gmc7VramFree(&Gmc, &Gfx3d.TessProbeBo);
     TessCorruptWord = PS4_TESS_PROBE_TARGET_BYTES / sizeof(ULONG);
     CHECK(Ps4Gfx3dProbeTessellation(&Gfx3d) == STATUS_DATA_ERROR);
-    CHECK(Submits == RTL_NUMBER_OF(Ps4TessProbeCases) && !Gfx3d.TessProbePassed);
+    CHECK(Submits == RTL_NUMBER_OF(Ps4TessProbeCases) + 1 && !Gfx3d.TessProbePassed);
     TessCorruptWord = 0;
     Shade = NULL;
     Submits = MaxDwords = 0;
