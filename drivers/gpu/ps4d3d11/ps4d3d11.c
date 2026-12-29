@@ -2657,12 +2657,18 @@ Ps4UseNativeMips(
                                          D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP);
     const UINT Bind = Res->BindFlags & ~(D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET |
                                          D3D11_DDI_BIND_UNORDERED_ACCESS);
+    /* Other BC images with one level have the tiling of PS4_3D_SRV_FLAG_BC_1D. */
+    const BOOL SingleBc = Res->IsBlockCompressed && (Misc != Res->MiscFlags ||
+                                                     Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D);
     PS4_GFX7_MIP_DESC Desc = {0};
 
-    if (Res->MipLevels <= 1U || Res->IsBlockCompressed || IsDepth || Res->MsaaSamples || Res->IsPrimary ||
+    if ((Res->MipLevels <= 1U && !SingleBc) || IsDepth || Res->MsaaSamples || Res->IsPrimary ||
         Res->IsShared || Misc != 0U || Bind != 0U || !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) ||
         (Res->Usage != D3D10_DDI_USAGE_IMMUTABLE && Res->Usage != D3D10_DDI_USAGE_DEFAULT) ||
         Res->DxgiFormat == DXGI_FORMAT_NV12 || Args->pMipInfoList == NULL || Args->SampleDesc.Count != 1U)
+        return FALSE;
+    /* The CPU cannot map tiled images. */
+    if (Res->IsBlockCompressed && (Res->BindFlags != D3D10_DDI_BIND_SHADER_RESOURCE || Res->MapFlags != 0U))
         return FALSE;
 
     Desc.Width = Args->pMipInfoList[0].TexelWidth;
@@ -2671,6 +2677,7 @@ Ps4UseNativeMips(
     Desc.Layers = Res->ArraySize;
     Desc.Levels = Res->MipLevels;
     Desc.ElementBytes = Res->BytesPerPixel;
+    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
     return Ps4Gfx7MipLayout(&Desc, Levels, Span);
 }
 
@@ -2896,6 +2903,8 @@ Ps4CreateResource(
             Ps4Gfx7BcLayout(pCreateResource->pMipInfoList[0].TexelWidth,
                             pCreateResource->pMipInfoList[0].TexelHeight,
                             Res->BytesPerPixel, &BcPitch, &BcSpan);
+        if (Res->IsBlockCompressed && Res->NativeMips)
+            Res->BcTiled = TRUE;
         Res->BcExpanded = Res->IsBlockCompressed &&
             (Res->Ps4Format == PS4_3D_FMT_BC1_UNORM || Res->Ps4Format == PS4_3D_FMT_BC1_SRGB ||
              Res->Ps4Format == PS4_3D_FMT_BC2_UNORM || Res->Ps4Format == PS4_3D_FMT_BC2_SRGB ||
@@ -4034,10 +4043,12 @@ Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
     if (TiledBc)
     {
         ULONG Pitch, Span;
-        if (IsBuffer || !Res->IsBlockCompressed || Front != 0 || Depth != 1 ||
+        /* A native mip chain pads the pitch and the rows further. */
+        if (IsBuffer || !Res->IsBlockCompressed ||
             !Ps4Gfx7BcLayout(Sub->Width, Sub->Height, Bpp, &Pitch, &Span) ||
-            Pitch != Sub->RowPitch || Span != Sub->SlicePitch ||
-            (UINT64)Sub->Offset + Span > Res->TotalAllocBytes)
+            Sub->RowPitch < Pitch || Sub->RowPitch % (8U * Bpp) != 0U ||
+            Sub->SlicePitch < Span / Pitch * Sub->RowPitch ||
+            (UINT64)Sub->Offset + (UINT64)(Front + Depth) * Sub->SlicePitch > Res->TotalAllocBytes)
             return E_INVALIDARG;
     }
     else if ((UINT64)Left * Bpp + RowBytes > Sub->RowPitch ||
@@ -4075,12 +4086,16 @@ Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
 
     if (TiledBc)
     {
-        for (y = 0; y < Height; ++y)
+        /* Each pass takes one row of blocks. */
+        for (y = 0; y < Depth * Height; ++y)
         {
+            const UINT Row = Top + y % Height;
             UINT x = 0;
+            z = y / Height;
             while (x < Width)
             {
-                UINT Target = Ps4Gfx7BcBlockOffset(Left + x, Top + y, Sub->RowPitch, Bpp);
+                UINT Target = (Front + z) * Sub->SlicePitch +
+                              Ps4Gfx7BcBlockOffset(Left + x, Row, Sub->RowPitch, Bpp);
                 UINT Run = ((Left + x) & 1U) == 0 && Width - x >= 2U ? 2U : 1U;
                 if (!Ps4QueueLinearCopy(Dev, Dev->PredicateUpload, y * RowBytes + x * Bpp,
                                         Res->hAllocation, Sub->Offset + Target, Run * Bpp))
@@ -4107,28 +4122,31 @@ Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
 
 static VOID
 Ps4EmitBcTiledCopy(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst,
-                const PS4_D3D11_SUBRESOURCE *DstSub, UINT DstX, UINT DstY,
+                const PS4_D3D11_SUBRESOURCE *DstSub, UINT DstX, UINT DstY, UINT DstZ,
                 PS4_D3D11_RESOURCE *Src, const PS4_D3D11_SUBRESOURCE *SrcSub,
-                UINT SrcX, UINT SrcY, UINT Width, UINT Height)
+                UINT SrcX, UINT SrcY, UINT SrcZ, UINT Width, UINT Height)
 {
+    const UINT SrcBase = SrcSub->Offset + SrcZ * SrcSub->SlicePitch;
+    const UINT DstBase = DstSub->Offset + DstZ * DstSub->SlicePitch;
     PS4_D3D11_QUERY *Predicate = Dev->HasGpuPredicatedCopy ? Ps4GetDrawPredicate(Dev) : NULL;
     UINT Bindings = Predicate ? 3U : 2U;
     UINT X, Y;
     UINT BlockBytes = Src->BytesPerPixel;
 
-    if (Src->hAllocation == Dst->hAllocation)
+    if (Src->hAllocation == Dst->hAllocation && SrcBase == DstBase)
     {
-        if (SrcSub->Offset != DstSub->Offset || SrcX != DstX || SrcY != DstY)
+        if (SrcX != DstX || SrcY != DstY)
             Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
 
     if (Src->BcTiled && Dst->BcTiled && SrcX == 0U && SrcY == 0U && DstX == 0U && DstY == 0U &&
         SrcSub->Width == DstSub->Width && SrcSub->Height == DstSub->Height &&
+        SrcSub->RowPitch == DstSub->RowPitch && SrcSub->SlicePitch == DstSub->SlicePitch &&
         Width == Ps4Gfx7BcBlockCount(SrcSub->Width) && Height == Ps4Gfx7BcBlockCount(SrcSub->Height))
     {
-        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset,
-                                Dst->hAllocation, DstSub->Offset, SrcSub->SlicePitch))
+        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcBase,
+                                Dst->hAllocation, DstBase, SrcSub->SlicePitch))
         {
             Ps4SetError(Dev, E_FAIL);
             return;
@@ -4144,9 +4162,9 @@ Ps4EmitBcTiledCopy(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst,
         for (X = 0; X < Width && X < 8U;)
         {
             ULONG SrcColumn, DstColumn, SrcStride, DstStride;
-            ULONG SrcOff = SrcSub->Offset + Ps4Gfx7BcColumnBase(SrcX + X, SrcY + Y,
+            ULONG SrcOff = SrcBase + Ps4Gfx7BcColumnBase(SrcX + X, SrcY + Y,
                 SrcSub->RowPitch, BlockBytes, Src->BcTiled, &SrcColumn, &SrcStride);
-            ULONG DstOff = DstSub->Offset + Ps4Gfx7BcColumnBase(DstX + X, DstY + Y,
+            ULONG DstOff = DstBase + Ps4Gfx7BcColumnBase(DstX + X, DstY + Y,
                 DstSub->RowPitch, BlockBytes, Dst->BcTiled, &DstColumn, &DstStride);
             UINT Run = 1U;
             UINT Columns;
@@ -4485,13 +4503,9 @@ Ps4EmitCopyRegionInternal(
 
         if (Src->BcTiled || Dst->BcTiled)
         {
-            if (CopyD != 1U || SrcFront != 0 || DstZ != 0U)
-            {
-                Ps4SetError(Dev, E_INVALIDARG);
-                return;
-            }
-            Ps4EmitBcTiledCopy(Dev, Dst, DstSub, CmdDstX, CmdDstY, Src, SrcSub, CmdSrcX, CmdSrcY,
-                               CmdCopyW, CmdCopyH);
+            for (z = 0; z < CopyD; ++z)
+                Ps4EmitBcTiledCopy(Dev, Dst, DstSub, CmdDstX, CmdDstY, DstZ + z,
+                                   Src, SrcSub, CmdSrcX, CmdSrcY, (UINT)SrcFront + z, CmdCopyW, CmdCopyH);
             return;
         }
 

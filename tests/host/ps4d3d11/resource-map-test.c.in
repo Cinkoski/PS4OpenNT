@@ -359,6 +359,24 @@ static void CheckPredicatedTiledBcUpload(void)
     CHECK(Device.Error == S_OK && Locks == 1 && CopyCount == 2 && !memcmp(Upload, data, sizeof(data)));
     CHECK(CopySource[0] == 0 && CopySize[0] == 8 && CopyTarget[0] == 184);
     CHECK(CopySource[1] == 8 && CopySize[1] == 16 && CopyTarget[1] == 528);
+
+    /* Slice 1 of a native level with a wider pitch and more rows than its blocks need. */
+    {
+        static const PS4_D3D11_SUBRESOURCE level = {256, 256, 4096, 40, 32, 2};
+        const D3D10_DDI_BOX slice = {28, 4, 1, 40, 8, 2};
+
+        Resource.Subresources = &level;
+        Resource.TotalAllocBytes = 256 + 2 * 4096;
+        CopyCount = 0;
+        Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+            0, &slice, data, 24, 0);
+        CHECK(Device.Error == S_OK && CopyCount == 2);
+        CHECK(CopyTarget[0] == 256 + 4096 + 184 && CopyTarget[1] == 256 + 4096 + 528);
+        --Resource.TotalAllocBytes;
+        Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+            0, &slice, data, 24, 0);
+        CHECK(Device.Error == E_INVALIDARG && CopyCount == 2);
+    }
 }
 
 static void CheckBc1Expansion(void)
