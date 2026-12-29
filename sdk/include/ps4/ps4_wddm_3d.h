@@ -890,7 +890,21 @@ typedef struct _PS4_3D_SRV_BINDING
 #define PS4_3D_SRV_MSAA_CENTER         (1UL << 28)
 #define PS4_3D_PS_UAV_FLAG_STRUCTURED  (1UL << 29) /* v10 UAV entries only */
 #define PS4_3D_SRV_MSAA_ARRAY          (1UL << 30) /* Address = first reservation; ByteSize = whole view. */
+#define PS4_3D_SRV_FLAG_PADDED_ROWS    (1UL << 29) /* Image: slices are a power of two rows apart. */
 #define PS4_3D_SRV_MSAA_LOG(f)         (((f) & PS4_3D_SRV_MSAA_MASK) >> PS4_3D_SRV_MSAA_SHIFT)
+
+/*
+ * An image SRV over the native mip chain of Ps4Gfx7MipLayout, for every color or BC
+ * format and dimension; view mips and slices need no layout of their own. Address,
+ * Width and Height describe level 0 of the resource. PS4_3D_SRV_MIP2D_FIRST is the first
+ * level of the view, and MipLevels, one or more, its level count. DepthOrArray counts the
+ * slices of the view, or for a volume those of level 0. PitchBytes holds
+ * PS4_3D_SRV_NATIVE_SLICES instead of a pitch, and ByteSize the end of the last level.
+ */
+#define PS4_3D_SRV_FLAG_NATIVE_MIPS    (1UL << 31)
+#define PS4_3D_SRV_NATIVE_SLICES(First, ResourceLayers) ((First) | ((ResourceLayers) << 16))
+#define PS4_3D_SRV_NATIVE_FIRST_SLICE(PitchBytes)       ((PitchBytes) & 0xFFFFUL)
+#define PS4_3D_SRV_NATIVE_LAYERS(PitchBytes)            ((PitchBytes) >> 16)
 
 #define PS4_3D_SRV_DIM_2D               0UL
 #define PS4_3D_SRV_DIM_1D               1UL
@@ -934,6 +948,8 @@ Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)
     BOOLEAN Is2dView = (Dim == PS4_3D_SRV_DIM_2D && Srv->DepthOrArray == 1UL) ||
                        (Dim == PS4_3D_SRV_DIM_2D_ARRAY && Srv->DepthOrArray != 0UL);
 
+    if ((Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+        Flags &= ~(PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_MIP2D_FIRST_MASK);
     if (Srv->MipLevels != 1UL)
         return FALSE;
     if (Srv->Format == PS4_3D_FMT_R32_FLOAT || Srv->Format == PS4_3D_FMT_R16_UNORM)
@@ -983,6 +999,20 @@ Ps4WddmValidResourceMinLod(const PS4_3D_SRV_BINDING *Srv)
            (Flags & ~PS4_3D_SRV_MIP2D_FIRST_MASK) == PS4_3D_SRV_FLAG_NATIVE_MIP2D &&
            Srv->MipLevels >= 2UL && Srv->MipLevels <= 16UL &&
            (MinLod == PS4_3D_SRV_MIP2D_MINLOD_EMPTY || MinLod <= ((Srv->MipLevels - 1UL) << 8));
+}
+
+/* Rows from one slice of an image to the next, for a surface of Rows rows. */
+static __inline ULONG
+Ps4WddmSliceRows(const PS4_3D_SRV_BINDING *Srv, ULONG Rows)
+{
+    ULONG Padded = 1UL;
+
+    if ((Srv->Flags & (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_PADDED_ROWS)) != PS4_3D_SRV_FLAG_PADDED_ROWS ||
+        Rows > 16384UL)
+        return Rows;
+    while (Padded < Rows)
+        Padded <<= 1;
+    return Padded;
 }
 
 #define PS4_3D_SRV_IS_VOLUME(f)        (((f) & PS4_3D_SRV_FLAG_BUFFER) == 0 && \
@@ -1249,6 +1279,9 @@ typedef struct _PS4_3D_DRAW_AUTO_DRAW
  * pfnRenderCb submission!).
  * ============================================================================ */
 
+/* The volume has the levels of Ps4Gfx7MipLayout: slices are a power of two rows apart. */
+#define PS4_3D_BLT_VOLUME_NATIVE    (1UL << 31)
+
 typedef struct _PS4_WDDM_3D_CMD
 {
     /* Common header (16 bytes) */
@@ -1412,7 +1445,7 @@ typedef struct _PS4_WDDM_3D_CMD
         ULONG               DispatchGroups[3];            /* Direct dispatch X, Y, Z */
         struct
         {
-            ULONG           SrcDepth;
+            ULONG           SrcDepth;                    /* May include PS4_3D_BLT_VOLUME_NATIVE. */
             ULONG           DstDepth;
             ULONG           DstSlice;
         } BltVolume;

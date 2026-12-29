@@ -16,6 +16,7 @@
 #define _In_reads_(n)
 #define _Inout_
 #define _Out_
+#define _Out_writes_(count)
 #define TRUE true
 #define FALSE false
 #define NTAPI

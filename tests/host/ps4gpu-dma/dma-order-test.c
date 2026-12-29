@@ -1885,6 +1885,19 @@ static void TestVolumeBlitSpans(void)
     cmd.SrcPitchBytes = 512;
     cmd.CopyFormat = cmd.RtvFormat = PS4_3D_FMT_BC1_UNORM;
     CHECK(!Ps4Gfx3dVolumeBlitSpans(&cmd, &src, &dst));
+
+    /* Slices of a native mip chain are eight rows apart, and small levels have 64-byte rows. */
+    cmd.CopyFormat = cmd.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    cmd.BltVolume.SrcDepth = 5 | PS4_3D_BLT_VOLUME_NATIVE;
+    CHECK(Ps4Gfx3dVolumeBlitSpans(&cmd, &src, &dst));
+    CHECK(src == 512 * 8 * 5 && dst == 768);
+    cmd.SrcWidth = 15;
+    cmd.DstWidth = 7;
+    cmd.SrcPitchBytes = cmd.DstPitchBytes = 64;
+    CHECK(Ps4Gfx3dVolumeBlitSpans(&cmd, &src, &dst));
+    CHECK(src == 64 * 8 * 5 && dst == 64 * 3);
+    cmd.BltVolume.SrcDepth = 5;
+    CHECK(!Ps4Gfx3dVolumeBlitSpans(&cmd, &src, &dst));
 }
 
 static void TestVolumeMipLayout(void)
@@ -6657,6 +6670,103 @@ static void TestStencilSrv(void)
     CHECK(!Ps4Gfx3dStencilSrvSpan(&srv, &span));
 }
 
+static void TestNativeMipsSrv(void)
+{
+    /* Four padded slices of 8x8 blocks on each level, 2048 bytes. */
+    const PS4_3D_SRV_BINDING bc1 = {
+        .Format = PS4_3D_FMT_BC1_UNORM, .Width = 16, .Height = 16, .DepthOrArray = 2, .MipLevels = 2,
+        .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(1, 3), .ByteSize = 6144,
+        .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY) |
+                 1u << PS4_3D_SRV_MIP2D_FIRST_SHIFT};
+    PS4_3D_SRV_BINDING srv = bc1;
+    PS4_WDDM_3D_ADDRS addrs = {0};
+    PS4_WDDM_3D_CMD cmd = {0};
+    ULONG desc[8], dim[4], volume[3 * 8];
+    ULONGLONG span;
+
+    CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span) && span == 6144);
+    CHECK(Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span) && span == 6144);
+    Ps4WddmBuildSrvDesc(0x21800, &srv, desc);
+    CHECK(desc[0] == 0x218 && desc[2] == (15UL << 14 | 15UL));
+    CHECK((desc[3] >> 12) == (13UL << 16 | 1UL << 13 | 13UL << 8 | 2UL << 4 | 1UL));
+    CHECK(desc[4] == (31UL << 13 | 2UL) && desc[5] == (2UL << 13 | 1UL) && desc[6] == 0 && desc[7] == 0);
+    Ps4WddmBuildSrvDims(&srv, FALSE, dim);
+    CHECK(dim[0] == 8 && dim[1] == 8 && dim[2] == 2 && dim[3] == 2);
+
+    srv.ByteSize--;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.DepthOrArray = 3; /* Past the last slice. */
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.Flags |= PS4_3D_SRV_FLAG_BC_1D;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.Flags |= PS4_3D_SRV_FLAG_BUFFER;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.Format = PS4_3D_FMT_D32_FLOAT;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.MipLevels = 0;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv.MipLevels = MAXULONG;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    srv = bc1;
+    srv.Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS; /* A 2D view of an array. */
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+
+    /* The second cube of two: 16 padded slices of 16x16 texels, then 16 of 8x8. */
+    srv = (PS4_3D_SRV_BINDING){
+        .Format = PS4_3D_FMT_R16G16B16A16_FLOAT, .Width = 16, .Height = 16, .DepthOrArray = 6, .MipLevels = 2,
+        .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(6, 12), .ByteSize = 16 * (128 * 16 + 64 * 8),
+        .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_CUBE)};
+    CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+    CHECK((desc[3] >> 12) == (11UL << 16 | 1UL << 13 | 8UL << 8 | 1UL << 4));
+    CHECK(desc[4] == (15UL << 13 | 1UL) && desc[5] == (11UL << 13 | 6UL));
+    srv.Height = 15;
+    CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+
+    /* A BC3 volume of 5 slices, padded to 8, then 2 and 1: all of 8x8 blocks. */
+    srv = (PS4_3D_SRV_BINDING){
+        .Format = PS4_3D_FMT_BC3_UNORM, .Width = 20, .Height = 12, .DepthOrArray = 5, .MipLevels = 2,
+        .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(0, 1), .ByteSize = 1024 * (8 + 2 + 1),
+        .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D) |
+                 1u << PS4_3D_SRV_MIP2D_FIRST_SHIFT};
+    CHECK(Ps4Gfx3dVolumeSrvSpan(&srv, &span) && span == srv.ByteSize);
+    CHECK(!Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span)); /* No mip tables. */
+    CHECK(Ps4WddmVolumeSrvLayout(&srv, 0x100000, volume, &span));
+    CHECK(volume[0] == 0x1000 && volume[8] == 0x1000);
+    CHECK((volume[3] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 1UL << 4 | 1UL));
+    CHECK((volume[11] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 2UL << 4 | 2UL));
+    CHECK(volume[4] == (31UL << 13 | 4UL) && volume[12] == volume[4] && volume[5] == 0);
+    CHECK(!Ps4WddmVolumeSrvLayout(&srv, 0x100080, volume, &span));
+    Ps4WddmBuildSrvDims(&srv, FALSE, dim);
+    CHECK(dim[0] == 10 && dim[1] == 6 && dim[2] == 2 && dim[3] == 2);
+
+    /* A storage view of one level keeps its own pitch and only pads the slices. */
+    srv = (PS4_3D_SRV_BINDING){
+        .Format = PS4_3D_FMT_R32_UINT, .Width = 16, .Height = 5, .DepthOrArray = 2, .MipLevels = 1,
+        .PitchBytes = 256, .Flags = PS4_3D_SRV_FLAG_PADDED_ROWS |
+                                    PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)};
+    CHECK(Ps4WddmSrvSpanBytes(&srv) > 256 * 12 && Ps4WddmSrvSpanBytes(&srv) <= 256 * 16);
+    Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+    CHECK((desc[3] & 1UL << 25) != 0 && (desc[3] >> 12 & 0xFF) == 0);
+    cmd.Op = PS4_3D_OP_CLEAR_UAV;
+    cmd.CsUavs[0] = bc1;
+    cmd.CsUavs[0].Address = 1;
+    CHECK(!Ps4WddmTranslateUavs(FixtureDma, &cmd, &addrs));
+
+    srv = bc1;
+    srv.MipLevels = 1;
+    srv.ByteSize = 4096;
+    srv.Flags |= (ULONG)PS4_3D_SRV_MIP2D_MINLOD_EMPTY << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
+    CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+    CHECK(desc[7] == PS4_3D_SRV_MIP2D_MINLOD_EMPTY);
+}
+
 static void TestNativeMip2dSrv(void)
 {
     PS4_3D_SRV_BINDING srv = {
@@ -7659,6 +7769,7 @@ int main(void)
     TestDispatchPipelineStats();
     TestCustomBorderSampler();
     TestNativeMip2dSrv();
+    TestNativeMipsSrv();
     TestBcTiledSrv();
     TestLuminanceSrv();
     TestStencilSrv();

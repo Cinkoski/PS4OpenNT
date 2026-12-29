@@ -7886,6 +7886,8 @@ Ps4Compute3dPatchSpan(
                 return FALSE;
             if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
                 return Ps4Gfx3dStencilSrvSpan(&Cmd->PsSrvs[i], OutSpan);
+            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+                return Ps4Gfx3dNativeMipsSrvSpan(&Cmd->PsSrvs[i], OutSpan);
             if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
                 return Ps4Gfx3dBcTiledSrvSpan(Cmd, &Cmd->PsSrvs[i], OutSpan);
             if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
@@ -7922,7 +7924,7 @@ Ps4Compute3dPatchSpan(
                         Ps4Gfx3dFormatBytesPerPixel(Cmd->PsSrvs[i].Format));
 
                 if (!Ps4SafeMulU64(PitchBytes,
-                                   (ULONGLONG)HeightRows,
+                                   (ULONGLONG)Ps4WddmSliceRows(&Cmd->PsSrvs[i], HeightRows),
                                    &SliceBytes) ||
                     !Ps4SafeMulU64(SliceBytes,
                                    (ULONGLONG)Slices,
@@ -7947,6 +7949,8 @@ Ps4Compute3dPatchSpan(
             if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) &&
                 (i == 0 || (AllocationOffset & 3U) || !Ps4WddmValidPsBufferUav(&Cmd->CsUavs[i])))
                 return FALSE;
+            if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+                return FALSE;
             if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
             {
                 *OutSpan = (ULONGLONG)Cmd->CsUavs[i].ByteSize;
@@ -7969,7 +7973,7 @@ Ps4Compute3dPatchSpan(
                     HeightRows = 1UL;
 
                 if (!Ps4SafeMulU64((ULONGLONG)Cmd->CsUavs[i].PitchBytes,
-                                   (ULONGLONG)HeightRows,
+                                   (ULONGLONG)Ps4WddmSliceRows(&Cmd->CsUavs[i], HeightRows),
                                    &SliceBytes) ||
                     !Ps4SafeMulU64(SliceBytes,
                                    (ULONGLONG)Slices,

@@ -59,9 +59,11 @@ functions = {
     "ps4_gfx3d.c": (
         "Ps4Gfx3dAcquireSlotLocked", "Ps4WddmMapImgFormat", "Ps4Gfx3dVolumeBlitSpans",
         "Ps4Gfx3dFormatBytesPerPixel", "Ps4Gfx3dFormatIsBlockCompressed",
-        "Ps4Gfx3dBuildBufDesc", "Ps4WddmMapBufferSrvFormat", "Ps4WddmBuildSrvDesc", "Ps4Gfx3dSetMsaaSrv", "Ps4Gfx3dBcTiledSrvSpan",
+        "Ps4Gfx3dBuildBufDesc", "Ps4WddmMapBufferSrvFormat",
+        "Ps4WddmNativeMipsLayout", "Ps4Gfx3dNativeMipsSrvSpan", "Ps4WddmBuildNativeMipsDesc",
+        "Ps4WddmBuildSrvDesc", "Ps4Gfx3dSetMsaaSrv", "Ps4Gfx3dBcTiledSrvSpan",
         "Ps4Gfx3dStencilSrvSpan", "Ps4WddmBuildVsSrvTable", "Ps4WddmBuildPsUavTable",
-        "Ps4WddmVolumeSrvLayout", "Ps4WddmMapCbFormat",
+        "Ps4WddmVolumeSrvLayout", "Ps4Gfx3dVolumeSrvSpan", "Ps4WddmMapCbFormat",
         "Ps4WddmNarrowIntegerExport",
         "Ps4WddmValidRasterExtent", "Ps4WddmValidBltExtent", "Ps4WddmSurfaceTiles", "Ps4Gfx3dMrtColorSpan",
         "Ps4WddmMrtExportFormats", "Ps4IbInit", "Ps4IbWrite", "Ps4IbSetContextRegSeq",
