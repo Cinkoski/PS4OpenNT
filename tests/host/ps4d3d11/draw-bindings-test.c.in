@@ -110,6 +110,8 @@ typedef struct
     UINT UsedUavCounterMask, UsesVolumeMipLoads;
     UINT64 LastQueuedBatch;
 } PS4_D3D11_SHADER_VARIANT;
+@draw_pool_type@
+@mapped_stage_type@
 typedef struct
 {
     PS4_GCN_LINKAGE_SIGNATURE LinkageSignature;
@@ -130,7 +132,7 @@ typedef struct
     PS4_D3D11_SRV *VsSrvs[PS4_GCN_LOGICAL_SRVS], *PsSrvs[PS4_GCN_LOGICAL_SRVS];
     const PS4_D3D11_SAMPLER_STATE *VsSamplers[PS4_GCN_LOGICAL_SAMPLERS], *PsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
     PS4_D3D11_SRV *GsSrvs[PS4_GCN_LOGICAL_SRVS];
-    const PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
+    PS4_D3D11_SAMPLER_STATE *GsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
     PS4_D3D11_RESOURCE *VsConstantBuffers[PS4_GCN_LOGICAL_CBS], *PsConstantBuffers[PS4_GCN_LOGICAL_CBS],
         *GsConstantBuffers[PS4_GCN_LOGICAL_CBS];
     UINT VsConstantFirst[PS4_GCN_LOGICAL_CBS], VsConstantCount[PS4_GCN_LOGICAL_CBS];
@@ -446,10 +448,13 @@ static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res
 @Ps4MeasureExtSrvs@
 @Ps4VariantUsesDescriptors@
 @Ps4ResolveDrawCb@
+@Ps4InitDrawPool@
+@Ps4PlanMappedStage@
 @Ps4PlanGsBindings@
 @Ps4GsSrvsFitSoRecord@
 @Ps4EmitDrawCb@
 @Ps4EmitDrawSrv@
+@Ps4EmitMappedBindings@
 @Ps4EmitGsBindings@
 @Ps4EmitExtSrvs@
 
@@ -512,7 +517,7 @@ static void TestGeometryBindings(void)
     CHECK(plan.Map.Samplers[0] == 1 && plan.Map.Samplers[1] == 0 &&
           plan.Map.Samplers[2] == PS4_3D_GS_BINDING_UNUSED);
     Ps4EmitGsBindings(&dev, &cmd, sizeof(cmd), &plan);
-    CHECK(Ps4WddmValidGsBindings(&cmd) && !memcmp(&cmd.GsBindings, &plan.Map, sizeof(plan.Map)));
+    CHECK(Ps4WddmValidBindingMap(&cmd.GsBindings) && !memcmp(&cmd.GsBindings, &plan.Map, sizeof(plan.Map)));
     CHECK(dev.Count == 2 && buffers[0].Queued == 1 && !buffers[1].Queued && images[1].Queued == 1);
     CHECK(cmd.VsCbs[1].ByteSize == 32 && dev.patches[0].handle == 1 && dev.patches[0].allocationOffset == 64 &&
           dev.patches[0].offset == sizeof(cmd) + offsetof(PS4_WDDM_3D_CMD, VsCbs) + sizeof(PS4_3D_BUFFER_BINDING));
