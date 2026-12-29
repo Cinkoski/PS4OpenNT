@@ -35,7 +35,8 @@ foreach(entry Ps4ResourceMap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimension
               Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
-              Ps4PlanGsBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitGsBindings
+              Ps4InitDrawPool Ps4PlanMappedStage Ps4PlanGsBindings Ps4PlanTessBindings Ps4GsSrvsFitSoRecord
+              Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4EmitGsBindings
               Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader Ps4EmitDispatch
               Ps4SoActiveSlots Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
@@ -72,8 +73,10 @@ string(REGEX MATCH "typedef struct _PS4_D3D11_SUBRESOURCE[^}]*} PS4_D3D11_SUBRES
 string(REGEX MATCH "typedef struct _PS4_SEPARATE_DRAW_SRV[^}]*} PS4_SEPARATE_DRAW_SRV;" split_srv_type "${umd}")
 string(REGEX MATCH "typedef struct _PS4_DRAW_CB[^}]*} PS4_DRAW_CB;" draw_cb_type "${umd}")
 string(REGEX MATCH "typedef struct _PS4_GS_DRAW_BINDINGS[^}]*} PS4_GS_DRAW_BINDINGS;" gs_bindings_type "${umd}")
+string(REGEX MATCH "typedef struct _PS4_DRAW_POOL[^}]*} PS4_DRAW_POOL;" draw_pool_type "${umd}")
+string(REGEX MATCH "typedef struct _PS4_MAPPED_STAGE[^}]*} PS4_MAPPED_STAGE;" mapped_stage_type "${umd}")
 string(REGEX MATCH "typedef struct _PS4_EXT_SRVS[^}]*} PS4_EXT_SRVS;" ext_srvs_type "${umd}")
-if(NOT draw_cb_type OR NOT gs_bindings_type OR NOT ext_srvs_type)
+if(NOT draw_cb_type OR NOT draw_pool_type OR NOT mapped_stage_type OR NOT gs_bindings_type OR NOT ext_srvs_type)
     message(FATAL_ERROR "Could not find the draw binding types in ${umd_source}")
 endif()
 if(NOT srv_type OR NOT split_srv_type OR NOT uav_type OR NOT subresource_type)
@@ -188,7 +191,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateTessShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
-              Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4ViewportScissor Ps4EmitDraw)
+              Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
+              Ps4PlanTessBindings Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4ViewportScissor Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()

@@ -15,6 +15,7 @@
 #include "dxbc_gcn.h"
 #include "test_tess_pipeline_shex.h"
 #include "test_tess_probe_shex.h"
+#include "test_tess_resources_shex.h"
 
 #define APIENTRY
 #define CONST const
@@ -30,6 +31,7 @@
 #define FIELD_OFFSET(type, member) ((ULONG)offsetof(type, member))
 #define C_ASSERT(expr) typedef char c_assert[(expr) ? 1 : -1] __attribute__((unused))
 #define ZeroMemory(p, n) memset((p), 0, (n))
+#define FillMemory(p, n, v) memset((p), (v), (n))
 #define MAXUINT UINT32_MAX
 #define MAXSHORT 0x7fff
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -129,6 +131,8 @@ typedef struct _PS4_D3D11_VERTEX_STREAM
 } PS4_D3D11_VERTEX_STREAM;
 @split_srv_type@
 @draw_cb_type@
+@draw_pool_type@
+@mapped_stage_type@
 @gs_bindings_type@
 @ext_srvs_type@
 @tess_pipeline_type@
@@ -214,16 +218,15 @@ static void Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((v
 static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, ...) { UNREACHABLE((void)Uav); return FALSE; }
 static BOOL Ps4FillSrvBinding(const PS4_D3D11_SRV *Srv, PS4_3D_SRV_BINDING *Binding, UINT *Offset, BOOL MinLod)
 {
-    (void)Binding; (void)Offset; (void)MinLod;
-    CHECK(Srv == NULL);
-    return FALSE;
+    (void)MinLod;
+    if (Srv == NULL)
+        return FALSE;
+    /* The draws below bind only raw buffers. */
+    *Binding = (PS4_3D_SRV_BINDING){.Width = 64, .Height = 1, .PitchBytes = 4, .ByteSize = 256,
+                                    .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1, .MipLevels = 1};
+    *Offset = Srv->FirstElement;
+    return TRUE;
 }
-static void Ps4EmitDrawSrv(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT Slot, PS4_D3D11_SRV *Srv)
-{
-    (void)Dev; (void)Cmd; (void)CmdOff; (void)Slot;
-    CHECK(Srv == NULL);
-}
-static void Ps4EmitExtSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
 static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *Dev) { (void)Dev; return NULL; }
 static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff)
@@ -272,7 +275,8 @@ static D3DDDI_PATCHLOCATIONLIST g_Patches[512];
 static const PS4_WDDM_3D_CMD *
 Draw(UINT Count)
 {
-    static PS4_WDDM_3D_CMD Record;
+    static UINT64 Storage[sizeof(g_Commands) / sizeof(UINT64)];
+    PS4_WDDM_3D_CMD *const Record = (PS4_WDDM_3D_CMD *)Storage;
     const UINT Offset = g_Dev.CommandOffset, Patch = g_Dev.PatchLocationCount;
     UINT i;
 
@@ -280,18 +284,20 @@ Draw(UINT Count)
     Ps4EmitDraw(&g_Dev, FALSE, Count, 1, 6, 0, 0, NULL, 0);
     if (g_Dev.CommandOffset == Offset)
         return NULL;
-    CHECK(g_Error == S_OK && g_Dev.CommandOffset == Offset + sizeof(Record));
-    memcpy(&Record, g_Commands + Offset, sizeof(Record));
+    CHECK(g_Error == S_OK);
+    memcpy(Record, g_Commands + Offset, g_Dev.CommandOffset - Offset);
+    CHECK(Ps4WddmRecordSize(Record, sizeof(Storage)) == g_Dev.CommandOffset - Offset);
+    CHECK(Ps4WddmValidExtLayout(Record));
     for (i = Patch; i < g_Dev.PatchLocationCount; ++i)
     {
         const UINT Field = g_Patches[i].PatchOffset - Offset;
         const UINT64 Address = ((UINT64)g_Allocations[g_Patches[i].AllocationIndex].hAllocation << 16) +
                                g_Patches[i].AllocationOffset;
 
-        CHECK(Field <= sizeof(Record) - sizeof(Address) && (Field & 7U) == 0);
-        memcpy((BYTE *)&Record + Field, &Address, sizeof(Address));
+        CHECK(Field <= Record->Size - sizeof(Address) && (Field & 7U) == 0);
+        memcpy((BYTE *)Record + Field, &Address, sizeof(Address));
     }
-    return &Record;
+    return Record;
 }
 
 static void
@@ -560,14 +566,227 @@ TestRejection(void)
     g_Dev.Hs = g_Dev.Ds = NULL;
     CheckRejected(E_INVALIDARG);
 
-    /* Constant buffers in the HS, then a texture in the DS. */
-    SetPipeline(pipe_tri_vs_shex, pipe_tri_hs_shex, pipe_tri_ds_shex, 4);
-    CheckRejected(E_NOTIMPL);
-    SetPipeline(pipe_quad_vs_shex, pipe_quad_pass_hs_shex, pipe_quad_map_ds_shex, 4);
-    CheckRejected(E_NOTIMPL);
     /* Shaders that do not link. */
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_tri_ds_shex, 4);
     CheckRejected(E_INVALIDARG);
+}
+
+/* The only program that the draws compiled for Stage of Shader. */
+static const PS4_D3D11_SHADER_VARIANT *
+FindLinked(const PS4_D3D11_SHADER *Shader, PS4_GCN_STAGE Stage)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Shader->Variants); ++i)
+        if (Shader->Variants[i].Valid && Shader->Variants[i].LinkStage == Stage)
+            return &Shader->Variants[i];
+    CHECK(!"no program");
+    return NULL;
+}
+
+/* The address that table slot Slot of a stage gets, by the rules of the record. */
+static UINT64
+SrvAddress(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_GS_BINDING_MAP *Map, ULONG Stage, UINT Slot)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage == Stage && Slot >= Section->FirstSlot && Slot - Section->FirstSlot < Section->Count)
+            return Ps4WddmExtSrvs(Section)[Slot - Section->FirstSlot].Address;
+    if (Slot >= PS4_3D_MAX_PS_SRVS || Map->Srvs[Slot] == PS4_3D_GS_BINDING_UNUSED)
+        return 0;
+    return Cmd->PsSrvs[Map->Srvs[Slot]].Address;
+}
+
+static PS4_D3D11_RESOURCE g_StageBuffers[3][PS4_D3D11_MAX_CBS], g_StageViews[3];
+static PS4_D3D11_SRV g_StageSrvs[3][PS4_D3D11_MAX_SRVS];
+static PS4_D3D11_SAMPLER_STATE g_StageSamplers[3][PS4_D3D11_MAX_SAMPLERS];
+
+/* Every table slot that the program reads holds the object of its register.
+ * Table is 0 for the HS and 1 for the DS. */
+static void
+CheckStageResources(const PS4_WDDM_3D_CMD *Cmd, UINT Table, UINT Resources)
+{
+    const PS4_D3D11_SHADER_VARIANT *Var = Table ? FindLinked(&g_Ds, PS4_GCN_STAGE_DS) :
+                                                  FindLinked(&g_Hs, PS4_GCN_STAGE_HS);
+    const PS4_3D_GS_BINDING_MAP *Map = Table ? &Cmd->Tess.DsBindings : &Cmd->Tess.HsBindings;
+    const ULONG Stage = Table ? PS4_3D_EXT_STAGE_DS : PS4_3D_EXT_STAGE_HS;
+    UINT i, Slot;
+
+    CHECK((Cmd->Tess.Flags & (Table ? PS4_3D_TESS_DS_TABLE : PS4_3D_TESS_HS_TABLE)) != 0);
+    for (i = 0; i < ARRAYSIZE(Var->CbSlots); ++i)
+    {
+        if ((Slot = Var->CbSlots[i]) == PS4_GCN_UNUSED_BINDING)
+            continue;
+        CHECK(Map->Cbs[i] < PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS);
+        CHECK((Map->Cbs[i] < PS4_3D_MAX_VS_CBS ? Cmd->VsCbs[Map->Cbs[i]] :
+               Cmd->PsCbs[Map->Cbs[i] - PS4_3D_MAX_VS_CBS]).Address ==
+              (UINT64)g_StageBuffers[Table][Slot].hAllocation << 16);
+        --Resources;
+    }
+    for (i = 0; i < ARRAYSIZE(Var->SamplerSlots); ++i)
+    {
+        if ((Slot = Var->SamplerSlots[i]) == PS4_GCN_UNUSED_BINDING)
+            continue;
+        CHECK(Map->Samplers[i] < 2 * PS4_3D_MAX_PS_SAMPLERS);
+        CHECK((Map->Samplers[i] < PS4_3D_MAX_PS_SAMPLERS ? Cmd->VsSamplers[Map->Samplers[i]] :
+               Cmd->PsSamplers[Map->Samplers[i] - PS4_3D_MAX_PS_SAMPLERS]).BorderColor[0] ==
+              g_StageSamplers[Table][Slot].Desc.BorderColor[0]);
+        --Resources;
+    }
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+    {
+        if ((Slot = Var->SrvSlots[i]) == PS4_GCN_UNUSED_BINDING)
+            continue;
+        CHECK(SrvAddress(Cmd, Map, Stage, i) == ((UINT64)g_StageViews[Table].hAllocation << 16) + 256 * Slot);
+        --Resources;
+    }
+    CHECK(Resources == 0);
+}
+
+/* The hull and the domain shader have another object at every register. */
+static void
+BindStageResources(void)
+{
+    UINT i, Stage;
+
+    for (Stage = 0; Stage < 3; ++Stage) /* HS, DS and objects for the other stages. */
+    {
+        g_StageViews[Stage].hAllocation = 200 + Stage;
+        g_StageViews[Stage].ByteSize = g_StageViews[Stage].TotalAllocBytes = 65536;
+        for (i = 0; i < PS4_D3D11_MAX_CBS; ++i)
+        {
+            g_StageBuffers[Stage][i].hAllocation = 100 + Stage * PS4_D3D11_MAX_CBS + i;
+            g_StageBuffers[Stage][i].ByteSize = g_StageBuffers[Stage][i].TotalAllocBytes = 256;
+        }
+        for (i = 0; i < PS4_D3D11_MAX_SRVS; ++i)
+        {
+            g_StageSrvs[Stage][i].Resource = &g_StageViews[Stage];
+            g_StageSrvs[Stage][i].IsBuffer = TRUE;
+            g_StageSrvs[Stage][i].FirstElement = 256 * i;
+        }
+        for (i = 0; i < PS4_D3D11_MAX_SAMPLERS; ++i)
+            g_StageSamplers[Stage][i].Desc.BorderColor[0] = (float)(1 + Stage * PS4_D3D11_MAX_SAMPLERS + i);
+    }
+    for (i = 0; i < PS4_D3D11_MAX_CBS; ++i)
+    {
+        g_Dev.HsConstantBuffers[i] = &g_StageBuffers[0][i];
+        g_Dev.DsConstantBuffers[i] = &g_StageBuffers[1][i];
+        g_Dev.VsConstantCount[i] = g_Dev.HsConstantCount[i] = g_Dev.DsConstantCount[i] = UINT32_MAX;
+    }
+    for (i = 0; i < PS4_D3D11_MAX_SRVS; ++i)
+    {
+        g_Dev.HsSrvs[i] = &g_StageSrvs[0][i];
+        g_Dev.DsSrvs[i] = &g_StageSrvs[1][i];
+    }
+    for (i = 0; i < PS4_D3D11_MAX_SAMPLERS; ++i)
+    {
+        g_Dev.HsSamplers[i] = &g_StageSamplers[0][i];
+        g_Dev.DsSamplers[i] = &g_StageSamplers[1][i];
+    }
+}
+
+static void
+TestResources(void)
+{
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i;
+
+    BindStageResources();
+    /* A constant buffer, a buffer, a texture and a sampler in the DS. */
+    SetPipeline(pipe_quad_vs_shex, pipe_quad_hs_shex, pipe_quad_map_ds_shex, 4);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->Size == sizeof(*Cmd));
+    CheckStageResources(Cmd, 1, 4);
+
+    /* 20 SRVs in each stage need sections. */
+    SetPipeline(tess_resources_vs_shex, tess_resources_hs_shex, tess_resources_ds_shex, 4);
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalSrvExt = TRUE;
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->Size > sizeof(*Cmd));
+    CheckStageResources(Cmd, 0, 28);
+    CheckStageResources(Cmd, 1, 28);
+
+    /* Unbound resources leave empty slots. */
+    g_Dev.HsSrvs[3] = NULL;
+    g_Dev.DsConstantBuffers[1] = NULL;
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+    for (i = 0; i < PS4_3D_SRV_SLOTS; ++i)
+        CHECK(SrvAddress(Cmd, &Cmd->Tess.HsBindings, PS4_3D_EXT_STAGE_HS, i) != (UINT64_C(200) << 16) + 256 * 3);
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+        CHECK(FindLinked(&g_Ds, PS4_GCN_STAGE_DS)->CbSlots[i] != 1 ||
+              Cmd->Tess.DsBindings.Cbs[i] == PS4_3D_GS_BINDING_UNUSED);
+    g_Dev.HsSrvs[3] = &g_StageSrvs[0][3];
+    g_Dev.DsConstantBuffers[1] = &g_StageBuffers[1][1];
+
+    /* A section has no mip tables for a volume. */
+    g_StageSrvs[1][127].IsBuffer = FALSE;
+    g_StageSrvs[1][127].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    CheckRejected(E_NOTIMPL);
+    g_StageSrvs[1][127].IsBuffer = TRUE;
+    g_Dev.HasExperimentalSrvExt = FALSE;
+}
+
+static void
+ClearSlots(PS4_D3D11_SHADER_VARIANT *Var)
+{
+    memset(Var->SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(Var->SrvSlots));
+    memset(Var->SamplerSlots, PS4_GCN_UNUSED_BINDING, sizeof(Var->SamplerSlots));
+    memset(Var->CbSlots, PS4_GCN_UNUSED_BINDING, sizeof(Var->CbSlots));
+}
+
+/* Both stages draw on one pool, so a binding never lands on that of another stage. */
+static void
+TestBindingPlan(void)
+{
+    static PS4_D3D11_SHADER_VARIANT Vs, Ps, Hs, Ds;
+    static PS4_GS_DRAW_BINDINGS Plan[2];
+    UINT i;
+
+    ClearSlots(&Vs);
+    ClearSlots(&Ps);
+    ClearSlots(&Hs);
+    ClearSlots(&Ds);
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+        Hs.CbSlots[i] = Ds.CbSlots[i] = (UCHAR)i;
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+        Hs.SamplerSlots[i] = Ds.SamplerSlots[i] = (UCHAR)i;
+    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+        Hs.SrvSlots[i] = Ds.SrvSlots[i] = (UCHAR)i;
+
+    /* Both stages fill the arrays; the DS SRVs go to sections. */
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan));
+    CHECK(!Plan[0].NeedsExt && Plan[1].NeedsExt && Plan[1].ExtBaseSlots == 0xffff);
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+        CHECK(Plan[0].Cbs[Plan[0].Map.Cbs[i]].Resource == &g_StageBuffers[0][i] &&
+              Plan[1].Cbs[Plan[1].Map.Cbs[i]].Resource == &g_StageBuffers[1][i] &&
+              Plan[0].Cbs[Plan[1].Map.Cbs[i]].Resource == NULL);
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+        CHECK(Plan[0].Samplers[Plan[0].Map.Samplers[i]] == &g_StageSamplers[0][i] &&
+              Plan[1].Samplers[Plan[1].Map.Samplers[i]] == &g_StageSamplers[1][i] &&
+              Plan[0].Samplers[Plan[1].Map.Samplers[i]] == NULL);
+
+    /* One more constant buffer or sampler does not fit. */
+    Vs.CbSlots[0] = 0;
+    g_Dev.VsConstantBuffers[0] = &g_StageBuffers[2][0];
+    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan));
+    g_Dev.VsConstantBuffers[0] = &g_StageBuffers[1][0];
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, NULL, FALSE, Plan) &&
+          Plan[1].Map.Cbs[0] == 0 && Plan[1].Cbs[0].Resource == NULL);
+    Ps.SamplerSlots[0] = 0;
+    g_Dev.PsSamplers[0] = &g_StageSamplers[2][0];
+    CHECK(!Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, &Ps, FALSE, Plan));
+
+    /* What the DS shares with the HS takes no other slot. */
+    memcpy(g_Dev.DsSrvs, g_Dev.HsSrvs, sizeof(g_Dev.DsSrvs));
+    memcpy(g_Dev.DsSamplers, g_Dev.HsSamplers, sizeof(g_Dev.DsSamplers));
+    CHECK(Ps4PlanTessBindings(&g_Dev, &Hs, &Ds, &Vs, &Ps, FALSE, Plan) && !Plan[1].NeedsExt);
+    CHECK(!memcmp(Plan[0].Map.Srvs, Plan[1].Map.Srvs, sizeof(Plan[0].Map.Srvs)) && Plan[1].Srvs[0] == NULL);
+
+    g_Dev.VsConstantBuffers[0] = NULL;
+    g_Dev.PsSamplers[0] = NULL;
 }
 
 int main(void)
@@ -585,6 +804,8 @@ int main(void)
     TestPixelPrimitiveId();
     TestDepthBias();
     TestRejection();
+    TestResources();
+    TestBindingPlan();
 
     /* Only the ring outlives the shaders. */
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ps});
