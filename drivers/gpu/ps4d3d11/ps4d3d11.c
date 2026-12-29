@@ -682,10 +682,12 @@ Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 }
 
 static BOOL
-Ps4ExperimentalMsaaDepthFormat(DXGI_FORMAT Format)
+Ps4ExperimentalMsaaDepthFormat(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 {
-    return Format == DXGI_FORMAT_D16_UNORM || Format == DXGI_FORMAT_D32_FLOAT ||
-           Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    return (Dev->HasExperimentalMsaaDepth &&
+            (Format == DXGI_FORMAT_D16_UNORM || Format == DXGI_FORMAT_D32_FLOAT ||
+             Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT)) ||
+           (Dev->HasExperimentalMsaaD24S8 && Format == DXGI_FORMAT_D24_UNORM_S8_UINT);
 }
 
 static ULONG
@@ -697,7 +699,29 @@ Ps4ExperimentalMsaaDepthResourceFormat(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT 
         return PS4_3D_FMT_D16_UNORM;
     if (Dev->HasExperimentalMsaaD32S8Srvs && Format == DXGI_FORMAT_R32G8X24_TYPELESS)
         return PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
+    /* D24S8 has the planes of D32S8, so the same probe covers reading them. */
+    if (Dev->HasExperimentalMsaaD24S8 && Dev->HasExperimentalMsaaD32S8Srvs && Format == DXGI_FORMAT_R24G8_TYPELESS)
+        return PS4_3D_FMT_D24_UNORM_S8_UINT;
     return PS4_3D_FMT_UNKNOWN;
+}
+
+/* The only depth-stencil view of a multisampled typeless resource. */
+static DXGI_FORMAT
+Ps4MsaaTypelessDsvFormat(DXGI_FORMAT Format)
+{
+    switch (Format)
+    {
+        case DXGI_FORMAT_R16_TYPELESS:
+            return DXGI_FORMAT_D16_UNORM;
+        case DXGI_FORMAT_R32_TYPELESS:
+            return DXGI_FORMAT_D32_FLOAT;
+        case DXGI_FORMAT_R24G8_TYPELESS:
+            return DXGI_FORMAT_D24_UNORM_S8_UINT;
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+            return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        default:
+            return DXGI_FORMAT_UNKNOWN;
+    }
 }
 
 static ULONG
@@ -713,6 +737,12 @@ Ps4MsaaDepthViewFormat(ULONG ResourceFormat, DXGI_FORMAT ViewFormat)
             if (ViewFormat == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
                 return PS4_3D_FMT_MSAA_D32S8_Z;
             if (ViewFormat == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+                return PS4_3D_FMT_MSAA_D32S8_S;
+            break;
+        case PS4_3D_FMT_D24_UNORM_S8_UINT:
+            if (ViewFormat == DXGI_FORMAT_R24_UNORM_X8_TYPELESS)
+                return PS4_3D_FMT_MSAA_D32S8_Z;
+            if (ViewFormat == DXGI_FORMAT_X24_TYPELESS_G8_UINT)
                 return PS4_3D_FMT_MSAA_D32S8_S;
             break;
     }
@@ -2885,15 +2915,15 @@ Ps4CreateResource(
             PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
             ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
             BOOL DepthSrv = DepthSrvFormat != PS4_3D_FMT_UNKNOWN &&
-                Res->BindFlags == (D3D10_DDI_BIND_DEPTH_STENCIL | D3D10_DDI_BIND_SHADER_RESOURCE) &&
+                (Res->BindFlags & ~D3D10_DDI_BIND_SHADER_RESOURCE) == D3D10_DDI_BIND_DEPTH_STENCIL &&
                 pCreateResource->ArraySize == 1U &&
                 pCreateResource->SampleDesc.Quality != PS4_D3D11_CENTER_MULTISAMPLE_PATTERN;
             UINT Bpp = Res->DxgiFormat == DXGI_FORMAT_D16_UNORM ||
                        DepthSrvFormat == PS4_3D_FMT_D16_UNORM ? 2U : 4U;
-            if ((!DepthSrv && (!Dev->HasExperimentalMsaaDepth ||
-                 Res->BindFlags != D3D10_DDI_BIND_DEPTH_STENCIL || !Ps4ExperimentalMsaaDepthFormat(Res->DxgiFormat))) ||
+            if ((!DepthSrv && (Res->BindFlags != D3D10_DDI_BIND_DEPTH_STENCIL ||
+                 !Ps4ExperimentalMsaaDepthFormat(Dev, Res->DxgiFormat))) ||
                 !Ps4Gfx7LiverpoolDsvMsaaLayout(Mip->TexelWidth, Mip->TexelHeight, Samples, Bpp,
-                                              Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT, &Layout))
+                                              Ps4WddmDsvHasStencil(Res->Ps4Format) != 0, &Layout))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
                 return;
@@ -5354,13 +5384,10 @@ Ps4CreateDepthStencilView(
     Dsv->Flags = pCreateDSV->Flags;
 
     if (Res && Res->MsaaSamples &&
-        (Res->DxgiFormat == DXGI_FORMAT_R32_TYPELESS || Res->DxgiFormat == DXGI_FORMAT_R16_TYPELESS ||
-         Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS) &&
-        (Dsv->DxgiFormat != (Res->DxgiFormat == DXGI_FORMAT_R16_TYPELESS ? DXGI_FORMAT_D16_UNORM :
-                            Res->DxgiFormat == DXGI_FORMAT_R32_TYPELESS ? DXGI_FORMAT_D32_FLOAT :
-                            DXGI_FORMAT_D32_FLOAT_S8X24_UINT) ||
+        Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) != DXGI_FORMAT_UNKNOWN &&
+        (Dsv->DxgiFormat != Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) ||
          Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
-         (Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS &&
+         (Ps4WddmDsvHasStencil(Res->Ps4Format) &&
           (pCreateDSV->Tex2D.MipSlice || pCreateDSV->Tex2D.FirstArraySlice || pCreateDSV->Tex2D.ArraySize != 1U))))
     {
         Dsv->Resource = NULL;
@@ -12449,7 +12476,9 @@ Ps4CheckFormatSupport(
     if (Dev && ((Dev->HasExperimentalMsaaDepthSrv && Format == DXGI_FORMAT_R32_FLOAT) ||
                 (Dev->HasExperimentalMsaaD16Srv && Format == DXGI_FORMAT_R16_UNORM) ||
                 (Dev->HasExperimentalMsaaD32S8Srvs &&
-                 (Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))))
+                 (Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT ||
+                  (Dev->HasExperimentalMsaaD24S8 &&
+                   (Format == DXGI_FORMAT_R24_UNORM_X8_TYPELESS || Format == DXGI_FORMAT_X24_TYPELESS_G8_UINT))))))
         Caps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
     *pFormatCaps = Caps;
 }
@@ -12474,8 +12503,10 @@ Ps4CheckMultisampleQualityLevels(
             (Ps4MsaaColorFormatSupported(Dev, Format) ||
              Ps4ExperimentalMsaaDepthResourceFormat(Dev, Format) != PS4_3D_FMT_UNKNOWN ||
              (Dev->HasExperimentalMsaaD32S8Srvs &&
-              Ps4MsaaDepthViewFormat(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Format) != PS4_3D_FMT_UNKNOWN) ||
-             (Dev->HasExperimentalMsaaDepth && Ps4ExperimentalMsaaDepthFormat(Format))) ? 1U : 0U;
+              (Ps4MsaaDepthViewFormat(PS4_3D_FMT_D32_FLOAT_S8X24_UINT, Format) != PS4_3D_FMT_UNKNOWN ||
+               (Dev->HasExperimentalMsaaD24S8 &&
+                Ps4MsaaDepthViewFormat(PS4_3D_FMT_D24_UNORM_S8_UINT, Format) != PS4_3D_FMT_UNKNOWN))) ||
+             Ps4ExperimentalMsaaDepthFormat(Dev, Format)) ? 1U : 0U;
         return;
     }
 
@@ -15249,6 +15280,8 @@ Ps4CreateDevice(
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_D16_SRV) != 0;
                 Dev->HasExperimentalMsaaD32S8Srvs = Dev->HasExperimentalMsaaDepth &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_D32S8_SRVS) != 0;
+                Dev->HasExperimentalMsaaD24S8 = Dev->HasExperimentalMsaaDepth &&
+                    (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_D24S8) != 0;
                 Dev->HasExperimentalMsaaArray = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_MSAA_ARRAY) != 0;
                 Dev->HasExperimentalMsaaDepthCopy = Dev->HasExperimentalMsaaDepth &&
