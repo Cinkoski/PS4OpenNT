@@ -95,6 +95,7 @@ typedef enum
     DXGI_FORMAT_R32G32B32A32_FLOAT = 2,
     DXGI_FORMAT_R8G8B8A8_UNORM = 28,
     DXGI_FORMAT_R32_UINT = 42,
+    DXGI_FORMAT_R16_UINT = 57,
     DXGI_FORMAT_B8G8R8X8_UNORM_SRGB = 93
 } DXGI_FORMAT;
 
@@ -271,9 +272,18 @@ static BYTE g_Commands[65536];
 static D3DDDI_ALLOCATIONLIST g_Allocations[256];
 static D3DDDI_PATCHLOCATIONLIST g_Patches[512];
 
+typedef struct _ARGUMENTS
+{
+    BOOL Indexed;
+    UINT Count, Instances, Start, StartInstance;
+    INT BaseVertex;
+    PS4_D3D11_RESOURCE *Indirect;
+    UINT IndirectOffset;
+} ARGUMENTS;
+
 /* The draw of g_Dev, or NULL when it queued nothing. Relocated as the kernel does it. */
 static const PS4_WDDM_3D_CMD *
-Draw(UINT Count)
+DrawWith(const ARGUMENTS *Arguments)
 {
     static UINT64 Storage[sizeof(g_Commands) / sizeof(UINT64)];
     PS4_WDDM_3D_CMD *const Record = (PS4_WDDM_3D_CMD *)Storage;
@@ -281,7 +291,8 @@ Draw(UINT Count)
     UINT i;
 
     g_Error = S_OK;
-    Ps4EmitDraw(&g_Dev, FALSE, Count, 1, 6, 0, 0, NULL, 0);
+    Ps4EmitDraw(&g_Dev, Arguments->Indexed, Arguments->Count, Arguments->Instances, Arguments->Start,
+                Arguments->BaseVertex, Arguments->StartInstance, Arguments->Indirect, Arguments->IndirectOffset);
     if (g_Dev.CommandOffset == Offset)
         return NULL;
     CHECK(g_Error == S_OK);
@@ -298,6 +309,12 @@ Draw(UINT Count)
         memcpy((BYTE *)Record + Field, &Address, sizeof(Address));
     }
     return Record;
+}
+
+static const PS4_WDDM_3D_CMD *
+Draw(UINT Count)
+{
+    return DrawWith(&(ARGUMENTS){.Count = Count, .Instances = 1, .Start = 6});
 }
 
 static void
@@ -514,12 +531,62 @@ TestDepthBias(void)
     g_Dev.DefaultRasterizerState.SlopeScaledDepthBias = 0.0f;
 }
 
+/* Indexed, instanced and indirect draws reach the record as they are, apart from an
+ * incomplete last patch. */
+static void
+TestDrawKinds(void)
+{
+    static PS4_D3D11_RESOURCE Indices = {.hAllocation = 5, .ByteSize = 1024, .TotalAllocBytes = 4096};
+    static PS4_D3D11_RESOURCE Arguments = {.hAllocation = 4, .ByteSize = 64, .TotalAllocBytes = 64};
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT64 Vertices, Primitives;
+
+    SetPipeline(pipe_draw_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    Vertices = g_Dev.TotalVertices;
+    Primitives = g_Dev.TotalPrimitives;
+    Cmd = DrawWith(&(ARGUMENTS){.Count = 23, .Instances = 3, .Start = 2, .StartInstance = 9});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 20 && Cmd->InstanceCount == 3);
+    CHECK(Cmd->StartVertexOrIndex == 2 && Cmd->StartInstanceLocation == 9);
+    CHECK((Cmd->DrawFlags & (PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT)) ==
+          PS4_3D_DRAW_VS_INSTANCED);
+    CHECK(g_Dev.TotalVertices - Vertices == 60 && g_Dev.TotalPrimitives - Primitives == 15);
+    CHECK(DrawWith(&(ARGUMENTS){.Count = 20}) == NULL && g_Error == S_OK); /* No instance. */
+
+    /* Without an index buffer the draw is dropped, as without tessellation. */
+    CHECK(DrawWith(&(ARGUMENTS){.Indexed = TRUE, .Count = 20, .Instances = 1}) == NULL && g_Error == S_OK);
+    g_Dev.IndexBuffer = &Indices;
+    g_Dev.IndexOffset = 64;
+    g_Dev.IndexFormat = DXGI_FORMAT_R16_UINT;
+    Cmd = DrawWith(&(ARGUMENTS){.Indexed = TRUE, .Count = 21, .Instances = 2, .Start = 3, .BaseVertex = -7});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 20 && Cmd->InstanceCount == 2);
+    CHECK(Cmd->StartVertexOrIndex == 3 && Cmd->BaseVertexLocation == -7);
+    CHECK(Cmd->IndexBufferAddress == (UINT64_C(5) << 16) + 64 && Cmd->IndexBufferByteSize == 960);
+    CHECK((Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT)) == PS4_3D_DRAW_INDEXED);
+    g_Dev.IndexFormat = DXGI_FORMAT_R32_UINT;
+    Cmd = DrawWith(&(ARGUMENTS){.Indexed = TRUE, .Count = 20, .Instances = 1});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && (Cmd->DrawFlags & PS4_3D_DRAW_INDEX_32BIT) != 0);
+
+    /* The counts of an indirect draw stay in its buffer. */
+    Vertices = g_Dev.TotalVertices;
+    Cmd = DrawWith(&(ARGUMENTS){.Indirect = &Arguments, .IndirectOffset = 48});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->IndirectBufferByteSize == 16);
+    CHECK(Cmd->IndirectBufferAddress == (UINT64_C(4) << 16) + 48);
+    CHECK((Cmd->DrawFlags & (PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT)) ==
+          (PS4_3D_DRAW_VS_INSTANCED | PS4_3D_DRAW_INDIRECT));
+    Cmd = DrawWith(&(ARGUMENTS){.Indexed = TRUE, .Indirect = &Arguments, .IndirectOffset = 44});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->IndirectBufferByteSize == 20);
+    CHECK((Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) != 0 && Cmd->IndexBufferAddress != 0);
+    CHECK(DrawWith(&(ARGUMENTS){.Indexed = TRUE, .Indirect = &Arguments, .IndirectOffset = 48}) == NULL);
+    CHECK(DrawWith(&(ARGUMENTS){.Indirect = &Arguments, .IndirectOffset = 2}) == NULL);
+    CHECK(g_Dev.TotalVertices == Vertices);
+    g_Dev.IndexBuffer = NULL;
+}
+
 static void
 TestRejection(void)
 {
     static PS4_D3D11_SHADER Gs;
     static PS4_D3D11_RTV SecondRtv;
-    PS4_D3D11_RESOURCE Arguments = {.hAllocation = 4, .ByteSize = 64, .TotalAllocBytes = 64};
 
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
     CHECK(Draw(32) != NULL);
@@ -547,19 +614,6 @@ TestRejection(void)
     CheckRejected(E_NOTIMPL);
     g_Dev.NumRtvs = 1;
 
-    /* Instanced, indexed and indirect draws. */
-    g_Error = S_OK;
-    Ps4EmitDraw(&g_Dev, FALSE, 32, 2, 0, 0, 0, NULL, 0);
-    CHECK(g_Error == E_NOTIMPL);
-    g_Error = S_OK;
-    Ps4EmitDraw(&g_Dev, FALSE, 32, 1, 0, 0, 1, NULL, 0);
-    CHECK(g_Error == E_NOTIMPL);
-    g_Error = S_OK;
-    Ps4EmitDraw(&g_Dev, TRUE, 32, 1, 0, 0, 0, NULL, 0);
-    CHECK(g_Error == E_NOTIMPL);
-    g_Error = S_OK;
-    Ps4EmitDraw(&g_Dev, FALSE, 0, 0, 0, 0, 0, &Arguments, 0);
-    CHECK(g_Error == E_NOTIMPL);
     CHECK(Draw(32) != NULL);
 
     /* A patch list without a hull shader. */
@@ -803,6 +857,7 @@ int main(void)
     TestInputLayout();
     TestPixelPrimitiveId();
     TestDepthBias();
+    TestDrawKinds();
     TestRejection();
     TestResources();
     TestBindingPlan();
