@@ -28,6 +28,10 @@
  * section gives the vertex shader a private table: VS sections then carry all
  * its SRVs, and PsSrvs belongs to the PS alone. GS, HS and DS sections carry
  * slots that the binding map of the stage does not fill.
+ *
+ * The SCRATCH section of a draw or a dispatch holds one entry, the ring that
+ * its shaders spill registers to: Address, ByteSize, Flags = BUFFER, and Width
+ * as the bytes of one wave, which all stages of the record share.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
@@ -37,12 +41,22 @@
 #define PS4_3D_EXT_STAGE_GS         3UL
 #define PS4_3D_EXT_STAGE_HS         4UL
 #define PS4_3D_EXT_STAGE_DS         5UL
-#define PS4_3D_EXT_STAGES           6UL
+#define PS4_3D_EXT_STAGE_SCRATCH    6UL
+#define PS4_3D_EXT_STAGES           7UL
 #define PS4_3D_EXT_SRV_SLOTS        PS4_3D_SRV_SLOTS
 #define PS4_3D_EXT_FIRST_SRV(Stage) \
     ((Stage) == PS4_3D_EXT_STAGE_PS || (Stage) == PS4_3D_EXT_STAGE_CS ? PS4_3D_SRV_BASE_SLOTS : 0UL)
-/* One section per slot of the five draw stages is the most a list can hold. */
-#define PS4_3D_EXT_MAX_SECTIONS     (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS)
+/* One section per slot of the five draw stages and the ring is the most a list can hold. */
+#define PS4_3D_EXT_MAX_SECTIONS     (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS + 1UL)
+
+#define PS4_3D_RSRC2_SCRATCH_EN     1UL /* Bit 0 of PGM_RSRC2 in every stage. */
+/* WAVESIZE has 13 bits and counts KiB. */
+#define PS4_3D_SCRATCH_WAVE_ALIGN   1024UL
+#define PS4_3D_SCRATCH_MAX_WAVE     (0x1FFFUL * PS4_3D_SCRATCH_WAVE_ALIGN)
+/* A dispatch needs the waves of one thread group, 1024 threads, at the same time. */
+#define PS4_3D_SCRATCH_MIN_WAVES    16UL
+/* 32 per compute unit is all that the SPI keeps in flight. */
+#define PS4_3D_SCRATCH_MAX_WAVES    (32UL * 18UL)
 
 typedef struct _PS4_3D_EXT_HEADER
 {
@@ -98,7 +112,8 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
 
         /* A dispatch has only CS bindings, a draw those of every other stage. */
         if (Section->Reserved != 0UL || Section->Stage >= PS4_3D_EXT_STAGES ||
-            (Cmd->Op == PS4_3D_OP_DISPATCH) != (Section->Stage == PS4_3D_EXT_STAGE_CS))
+            (Section->Stage != PS4_3D_EXT_STAGE_SCRATCH &&
+             (Cmd->Op == PS4_3D_OP_DISPATCH) != (Section->Stage == PS4_3D_EXT_STAGE_CS)))
             return 0UL;
         if (i == 0UL || Section->Stage > PreviousStage)
             NextSlot = PS4_3D_EXT_FIRST_SRV(Section->Stage);
@@ -107,7 +122,9 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
         if (Section->FirstSlot < NextSlot || Section->FirstSlot >= PS4_3D_EXT_SRV_SLOTS ||
             Section->Count == 0UL ||
             Section->Count > PS4_3D_EXT_SRV_SLOTS - Section->FirstSlot ||
-            Section->Count > (Size - Offset) / sizeof(PS4_3D_SRV_BINDING))
+            Section->Count > (Size - Offset) / sizeof(PS4_3D_SRV_BINDING) ||
+            (Section->Stage == PS4_3D_EXT_STAGE_SCRATCH &&
+             (Section->FirstSlot != 0UL || Section->Count != 1UL)))
             return 0UL;
 
         PreviousStage = Section->Stage;
@@ -156,6 +173,60 @@ Ps4WddmHasExtStage(const PS4_WDDM_3D_CMD *Cmd, ULONG Stage)
     return FALSE;
 }
 
+/* The scratch ring of the record, or NULL. */
+static __inline const PS4_3D_SRV_BINDING *
+Ps4WddmScratchRing(const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage == PS4_3D_EXT_STAGE_SCRATCH)
+            return Ps4WddmExtSrvs(Section);
+    return (const PS4_3D_SRV_BINDING *)0;
+}
+
+/* Whether the record has any section besides the scratch ring. */
+static __inline BOOLEAN
+Ps4WddmHasExtSrvs(const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_EXT_SECTION *Section = Ps4WddmFirstExtSection(Cmd);
+
+    return Section && Section->Stage != PS4_3D_EXT_STAGE_SCRATCH;
+}
+
+static __inline BOOLEAN
+Ps4WddmValidScratchRing(const PS4_3D_SRV_BINDING *Ring)
+{
+    return Ring->Flags == PS4_3D_SRV_FLAG_BUFFER && Ring->Format == 0UL && Ring->Height == 0UL &&
+           Ring->PitchBytes == 0UL && Ring->DepthOrArray == 0UL && Ring->MipLevels == 0UL &&
+           Ring->Width != 0UL && Ring->Width <= PS4_3D_SCRATCH_MAX_WAVE &&
+           (Ring->Width & (PS4_3D_SCRATCH_WAVE_ALIGN - 1UL)) == 0UL &&
+           Ring->ByteSize / Ring->Width >= PS4_3D_SCRATCH_MIN_WAVES;
+}
+
+/* Whether a shader of the record has SCRATCH_EN set. */
+static __inline BOOLEAN
+Ps4WddmUsesScratch(const PS4_WDDM_3D_CMD *Cmd)
+{
+    ULONG Rsrc2;
+
+    if (Cmd->Op == PS4_3D_OP_DISPATCH)
+        Rsrc2 = Cmd->Cs.PgmRsrc2;
+    else if (Cmd->Op == PS4_3D_OP_DRAW || Cmd->Op == PS4_3D_OP_BO_PROG_DRAW)
+    {
+        Rsrc2 = Cmd->Vs.PgmRsrc2 | Cmd->Ps.PgmRsrc2;
+        if (PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd))
+            Rsrc2 |= Cmd->PointGs.Gs.PgmRsrc2 | Cmd->PointGs.GsCopyVs.PgmRsrc2;
+        else if (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && Cmd->GsSo.GeometryPresent)
+            Rsrc2 |= Cmd->GsSo.Geometry.Gs.PgmRsrc2 | Cmd->GsSo.Geometry.GsCopyVs.PgmRsrc2;
+        if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
+            Rsrc2 |= Ps4WddmTess(Cmd)->Hs.PgmRsrc2 | Ps4WddmTess(Cmd)->Ds.PgmRsrc2;
+    }
+    else
+        return FALSE;
+    return (Rsrc2 & PS4_3D_RSRC2_SCRATCH_EN) != 0UL;
+}
+
 /* The extension binding whose Address field is at RecordOffset, or NULL. */
 static __inline const PS4_3D_SRV_BINDING *
 Ps4WddmExtSrvPatchTarget(const PS4_WDDM_3D_CMD *Cmd, ULONG RecordOffset)
@@ -183,14 +254,19 @@ Ps4WddmExtSrvPatchTarget(const PS4_WDDM_3D_CMD *Cmd, ULONG RecordOffset)
  * Extended draws keep to the record layouts whose tables lie below
  * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers, and
  * to tessellation draws. The stream output, draw auto, private VS SRV and
- * pixel UAV layouts stay fixed-size.
+ * pixel UAV layouts take no SRV sections. Every layout takes the scratch ring,
+ * whose descriptor has its own place in each table. A shader that enables
+ * scratch would wait forever for a wave slot without a ring.
  */
 static __inline BOOLEAN
 Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
 {
     ULONG Layout = PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd);
+    const PS4_3D_SRV_BINDING *Scratch = Ps4WddmScratchRing(Cmd);
 
-    if (!PS4_WDDM_3D_CMD_HAS_EXT(Cmd))
+    if (Scratch ? !Ps4WddmValidScratchRing(Scratch) : Ps4WddmUsesScratch(Cmd))
+        return FALSE;
+    if (!Ps4WddmHasExtSrvs(Cmd))
         return TRUE;
     if (Layout != PS4_WDDM_3D_CMD_VERSION && !PS4_WDDM_3D_CMD_HAS_MRT(Cmd) &&
         !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&

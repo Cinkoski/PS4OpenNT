@@ -73,6 +73,105 @@ Check(UCHAR *Buffer, ULONG Op, const SECTION *Sections, ULONG SectionCount)
     return Ps4WddmRecordSize((const PS4_WDDM_3D_CMD *)Buffer, CAPACITY);
 }
 
+/* The ring that spilled registers go to: any draw or dispatch layout may carry it. */
+static void
+CheckScratch(UCHAR *Buffer)
+{
+    static const ULONG Layouts[] = {
+        PS4_WDDM_3D_CMD_VERSION, PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_VS_SRVS,
+        PS4_WDDM_3D_CMD_VERSION_SO, PS4_WDDM_3D_CMD_VERSION_SO_SLOTS, PS4_WDDM_3D_CMD_VERSION_PS_UAVS,
+        PS4_WDDM_3D_CMD_VERSION_GS_SO, PS4_WDDM_3D_CMD_VERSION_TESS, PS4_WDDM_3D_CMD_VERSION_TESS_SO};
+    const SECTION Alone[] = {{PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
+    const SECTION Behind[] = {{PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
+    const SECTION Before[] = {{PS4_3D_EXT_STAGE_SCRATCH, 0, 1}, {PS4_3D_EXT_STAGE_PS, 16, 1}};
+    const SECTION Compute[] = {{PS4_3D_EXT_STAGE_CS, 20, 4}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
+    const SECTION Slot[] = {{PS4_3D_EXT_STAGE_SCRATCH, 1, 1}};
+    const SECTION Two[] = {{PS4_3D_EXT_STAGE_SCRATCH, 0, 2}};
+    PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Buffer;
+    PS4_3D_SRV_BINDING *Ring;
+    ULONG i;
+
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Alone, 1) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Before, 2) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Slot, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Two, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_CLEAR_RTV, Alone, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, Alone, 1) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, Compute, 2) != 0);
+    CHECK(Ps4WddmHasExtSrvs(Cmd) && Ps4WddmScratchRing(Cmd));
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Behind, 2) != 0);
+    CHECK(Ps4WddmHasExtSrvs(Cmd) && Ps4WddmScratchRing(Cmd));
+
+    Build(Buffer, PS4_3D_OP_DRAW, Alone, 1);
+    CHECK(!Ps4WddmHasExtSrvs(Cmd));
+    Ring = (PS4_3D_SRV_BINDING *)Ps4WddmScratchRing(Cmd);
+    CHECK(Ring && Ps4WddmExtSrvPatchTarget(Cmd, (ULONG)((UCHAR *)&Ring->Address - Buffer)) == Ring);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Ring->Flags = PS4_3D_SRV_FLAG_BUFFER;
+    Ring->Width = 3 * 1024;
+    Ring->ByteSize = 16 * 3 * 1024;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->Ps.PgmRsrc2 = 1;
+    for (i = 0; i < sizeof(Layouts) / sizeof(Layouts[0]); ++i)
+    {
+        Cmd->Version = Layouts[i];
+        CHECK(Ps4WddmValidExtLayout(Cmd));
+    }
+    Ring->ByteSize -= 1;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Ring->ByteSize = 0xFFFFFFFF;
+    Ring->Width = 3 * 1024 + 4;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Ring->Width = 0x1FFF * 1024;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Ring->Width += 1024;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Ring->Width = 0;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Ring->Width = 1024;
+    Ring->Flags = 0;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+
+    /* A stage that enables scratch needs the ring. */
+    Build(Buffer, PS4_3D_OP_DRAW, NULL, 0);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    Cmd->Vs.PgmRsrc2 = 0x20;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->Vs.PgmRsrc2 = 0x21;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Cmd->Vs.PgmRsrc2 = 0x20;
+    Cmd->Ps.PgmRsrc2 = 0x21;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Cmd->Ps.PgmRsrc2 = 0x20;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->PointGs.Gs.PgmRsrc2 = 1;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    Build(Buffer, PS4_3D_OP_DRAW, NULL, 0);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_GS_SO;
+    Cmd->GsSo.Geometry.Gs.PgmRsrc2 = 1;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->GsSo.GeometryPresent = 1;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+    for (i = 0; i < 2; ++i)
+    {
+        Build(Buffer, PS4_3D_OP_DRAW, NULL, 0);
+        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_TESS;
+        CHECK(Ps4WddmValidExtLayout(Cmd));
+        if (i)
+            Cmd->Tess.Hs.PgmRsrc2 = 0xA1;
+        else
+            Cmd->Tess.Ds.PgmRsrc2 = 0xA1;
+        CHECK(!Ps4WddmValidExtLayout(Cmd));
+    }
+    Build(Buffer, PS4_3D_OP_DISPATCH, NULL, 0);
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(Ps4WddmValidExtLayout(Cmd));
+    Cmd->Cs.PgmRsrc2 = 1;
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+}
+
 int
 main(void)
 {
@@ -159,6 +258,8 @@ main(void)
     Cmd->Tess.Flags = 0;
     CHECK(Ps4WddmValidExtLayout(Cmd));
     CHECK(!Ps4WddmFirstExtSection((Cmd->Size = sizeof(*Cmd), Cmd)));
+
+    CheckScratch(Buffer);
 
     /* Truncated, padded and misaligned sizes. */
     Size = Build(Buffer, PS4_3D_OP_DRAW, Draw, 3);

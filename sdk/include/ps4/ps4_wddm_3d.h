@@ -1902,8 +1902,9 @@ Ps4WddmValidTessDrawShape(const PS4_WDDM_3D_CMD *Cmd, int Relocated)
          ((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0UL || Ps4WddmUsesViewportArray(Cmd))) ||
         Cmd->Vs.CodeSizeBytes == 0UL || Tess->Hs.CodeSizeBytes == 0UL || Tess->Ds.CodeSizeBytes == 0UL ||
         (Cmd->Vs.PgmRsrc2 & (0x1FFUL << PS4_GFX7_RSRC2_LS_LDS_SIZE_SHIFT)) != 0UL ||
-        /* 16 user SGPRs and OC_LDS_EN; the DS starts with u, v, the patch and maybe its ID. */
-        (Tess->Hs.PgmRsrc2 & 0xFFUL) != 0xA0UL || (Tess->Ds.PgmRsrc2 & 0xFFUL) != 0xA0UL ||
+        /* 16 user SGPRs and OC_LDS_EN, maybe SCRATCH_EN; the DS starts with u, v, the
+         * patch and maybe its ID. */
+        (Tess->Hs.PgmRsrc2 & 0xFEUL) != 0xA0UL || (Tess->Ds.PgmRsrc2 & 0xFEUL) != 0xA0UL ||
         /* The stream-output bits move the off-chip offset. In an ES, they enable exceptions. */
         (Tess->Ds.PgmRsrc2 & PS4_3D_VS_RSRC2_SO_BITS) !=
             (PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd) && !Ps4WddmTessHasGs(Cmd) ? PS4_3D_VS_RSRC2_SO_BITS : 0UL) ||
@@ -1976,7 +1977,7 @@ Ps4WddmValidSoDrawShape(const PS4_WDDM_3D_CMD *Cmd, BOOLEAN CheckAddresses)
     if (LayoutVersion == PS4_WDDM_3D_CMD_VERSION_SO)
         return Cmd->Topology == PS4_3D_TOPO_POINTLIST && Cmd->InstanceCount == 1UL &&
                Cmd->DrawFlags == 0UL && Cmd->Ps.CodeSizeBytes == 0UL &&
-               Cmd->Vs.PgmRsrc2 == 0x1120UL &&
+               (Cmd->Vs.PgmRsrc2 & ~1UL) == 0x1120UL && /* Bit 0 is SCRATCH_EN. */
                Cmd->So.BufferBytes >= sizeof(ULONG) && (Cmd->So.BufferBytes & 3UL) == 0UL &&
                Cmd->So.StrideBytes && Cmd->So.StrideBytes <= 2048UL &&
                (Cmd->So.StrideBytes & 3UL) == 0UL &&
