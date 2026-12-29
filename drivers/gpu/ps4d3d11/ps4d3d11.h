@@ -253,8 +253,8 @@ typedef struct _PS4_D3D11_ELEMENT_LAYOUT
 typedef struct _PS4_D3D11_SHADER_VARIANT
 {
     BOOL Valid;
-    BOOL IsPointEs;
-    UINT64 PointGsLayoutHash;
+    PS4_GCN_STAGE LinkStage; /* Another stage than that of the shader: VS as ES or LS, tessellation. */
+    UINT64 LinkLayoutHash;   /* The layout that a LinkStage variant shares with the next stage. */
     UINT64 LayoutHash;
     UINT64 CompileOptions;
     UINT ElementCount;
@@ -295,9 +295,8 @@ typedef struct _PS4_D3D11_SHADER_VARIANT
 typedef struct _PS4_D3D11_SHADER
 {
     PS4_GCN_STAGE Stage;
-    BOOL IsSupportedStage; /* TRUE for VS, PS, and CS; FALSE for dummy GS/HS/DS */
+    BOOL IsSupportedStage; /* FALSE for a GS, HS or DS that the compiler rejects. */
     BOOL HasVertexInputs;
-    BOOL IsIdentityFloat4Vs;
 
     UINT *CodeCopy;
     UINT CodeDwords;
@@ -623,17 +622,9 @@ typedef struct _PS4_D3D11_DEVICE
     D3DKMT_HANDLE hPointGsRing;
     UINT PointGsRingBytes;
     UINT64 PointGsRingBatch;
-    PS4_D3D11_SHADER *TessHsSource;
-    PS4_D3D11_SHADER *TessDsSource;
-    PS4_D3D11_SHADER_VARIANT TessLsVariant;
-    PS4_D3D11_SHADER_VARIANT TessHsVariant;
-    PS4_D3D11_SHADER_VARIANT TessDsVariant;
-    D3DKMT_HANDLE hTessRing;
-    UINT TessRingBytes;
-    ULONG TessConfig;
-    UINT64 TessRingBatch;
+    D3DKMT_HANDLE hTessRing; /* PS4_GFX7_TESS_RING_BYTES, shared by all draws. */
     BOOL HasHardwareResourceMinLod;
-    BOOL HasPrivateTessTri;
+    BOOL HasTessellation;
     UINT64 TotalVertices;
     UINT64 TotalPrimitives;
     UINT64 TotalDraws;

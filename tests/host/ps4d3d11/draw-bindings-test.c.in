@@ -148,7 +148,7 @@ typedef struct
     PS4_D3D11_DSV *Dsv;
     UINT NumRtvs;
     PS4_D3D11_SHADER *Vs, *Ps;
-    PS4_D3D11_SHADER *Gs, *Cs;
+    PS4_D3D11_SHADER *Gs, *Ds, *Cs;
     PS4_D3D11_SRV *CsSrvs[PS4_GCN_LOGICAL_SRVS];
     const PS4_D3D11_SAMPLER_STATE *CsSamplers[PS4_GCN_LOGICAL_SAMPLERS];
     PS4_D3D11_RESOURCE *CsConstantBuffers[PS4_GCN_LOGICAL_CBS];
@@ -882,6 +882,20 @@ static void TestDdiSignatureInterpolators(void)
     CHECK(count == 2 && controls[0] == 0 && controls[1] == 1);
     CHECK(out != &dev.PsTemplate && out->PsLanes.Xor[0] == 0xaa &&
           !memcmp(out->PsLanes.Input[0], "\0\0\2\2", 4));
+
+    /* With tessellation the domain shader feeds the pixel shader. */
+    {
+        PS4_D3D11_SHADER position = {.OutputSigCount = 1,
+            .OutputSig = {{.SystemValue = PS4_SV_POSITION, .Register = 0, .Mask = 15}}};
+        UINT compilations = dev.Compilations;
+
+        dev.Vs = &position;
+        dev.Ds = &vs;
+        out = &dev.PsTemplate;
+        CHECK(Ps4LinkDrawInterpolators(
+                  &dev, &producer, &out, controls, &count) == S_OK);
+        CHECK(count == 2 && controls[0] == 0 && controls[1] == 1 && dev.Compilations == compilations);
+    }
 }
 
 int main(void)

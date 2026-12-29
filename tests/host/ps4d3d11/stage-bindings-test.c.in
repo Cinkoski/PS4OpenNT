@@ -89,7 +89,6 @@ typedef struct
     PS4_D3D11_SAMPLER_STATE *DsSamplers[PS4_D3D11_MAX_SAMPLERS];
 } PS4_D3D11_DEVICE;
 
-static void Ps4InvalidateTessTriPair(PS4_D3D11_DEVICE *device) { (void)device; }
 static int SoForwarded;
 static void Ps4SetError(PS4_D3D11_DEVICE *device, int error) { device->Gs = (void *)(intptr_t)error; }
 static void Ps4CreateGeometryShaderWithStreamOutput(
