@@ -190,6 +190,8 @@ PS4-specific patch.
 
 The stack also carries `006-libernt-ntfs-cache-writeback.patch` and
 `007-libernt-ntfs-index-rollback.patch`, shared NTFS reliability fixes described in the [file map](../integration/libernt/FILE-MAP.md).
+`008-libernt-advapi32-timezone-years.patch` adds an `advapi32.dll` export that
+IL2CPP games import.
 
 The full image built by `ps4nt.py build-system` also lists the packaged PS4
 user-mode PE files in the kernel-owned Code Integrity catalog. This needs no
