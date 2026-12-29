@@ -346,3 +346,13 @@ float4 wide_ds(SingleConstants constants, float2 location : SV_DomainLocation,
 {
     return patch[31].Data[8] + patch[31].Data[Index] * location.x + patch[Index].Data[8] * location.y;
 }
+
+/* Behind any domain shader: counts its pixels. */
+
+RWByteAddressBuffer Pixels : register(u1);
+
+float4 uav_ps(float4 position : SV_Position) : SV_Target
+{
+    Pixels.InterlockedAdd(0, 1);
+    return 1;
+}
