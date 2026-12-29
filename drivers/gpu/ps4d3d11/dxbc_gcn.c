@@ -996,6 +996,7 @@ typedef struct _GCN_CTX
      * 1 + register * 4 + component; zero means the GS does not write them. */
     uint32_t GsLayerOut, GsViewportOut, GsPrimitiveIdOut;
     uint32_t IoIndexVgpr;
+    uint32_t GsRingVgpr; /* Not in the fixed layout: inputs stay in the ESGS ring until their use. */
     uint32_t PsReadsPosW;
     uint32_t PsNeedsLinearInterp;
     uint32_t PsNeedsPerspSample;
@@ -4230,7 +4231,7 @@ allocate_registers(GCN_CTX *c)
         touch_vgpr(c, next_v - 1u);
         for (i = 0u; i < MAX_IO_REGS; ++i)
         {
-            if (c->Inputs[i].Declared)
+            if (c->Inputs[i].Declared && c->Layout == GCN_LAYOUT_FIXED)
             {
                 for (vertex = 0u; vertex < input_vertices; ++vertex)
                 {
@@ -4288,6 +4289,8 @@ allocate_registers(GCN_CTX *c)
     for (i = 0u; i < 4u; ++i)  c->ScratchAux[i]  = next_v++;
     if (c->HasIoIndexRange)
         c->IoIndexVgpr = next_v++;
+    if (c->Stage == PS4_GCN_STAGE_GS && c->Layout != GCN_LAYOUT_FIXED)
+        c->GsRingVgpr = next_v++;
     if (c->PsSnappedPersp)
     {
         c->PsSnapPerspBase = next_v;
@@ -5885,6 +5888,38 @@ temp_vgpr(GCN_CTX *c, uint32_t reg, uint32_t comp)
     return loc;
 }
 
+static void
+emit_point_ring_read(GCN_CTX *c, uint32_t dst, uint32_t base, uint32_t addr,
+                     uint32_t component_offset, uint32_t slc)
+{
+    if (component_offset > 0xfffu)
+    {
+        emit_vop2_imm(c, VOP2_ADD_I32, addr, component_offset & ~0xfffu, base);
+        base = addr;
+    }
+    emit_mubuf_flags(c, MUBUF_LOAD_DWORD, dst, base, 0u, GCN_SRC_ZERO,
+                     1u, 0u, 1u, slc, component_offset & 0xfffu, 1u);
+}
+
+/* Input component of one GS vertex, straight from the ESGS ring. The prologue
+ * has turned the vertex offsets into bytes. */
+static void
+emit_gs_input_read(GCN_CTX *c, uint32_t dst, uint32_t base, uint32_t reg, uint32_t comp)
+{
+    uint32_t r, ch, item = 0u;
+
+    if (!(c->Inputs[reg].Mask & (1u << comp)))
+    {
+        emit_v_mov_imm(c, dst, 0u);
+        return;
+    }
+    for (r = 0u; r <= reg; ++r)
+        for (ch = 0u; ch < (r < reg ? 4u : comp); ++ch)
+            item += (c->Inputs[r].Mask >> ch) & 1u;
+    emit_point_ring_read(c, dst, base, dst, item * 64u * 4u, 0u);
+    emit_waitcnt(c, WAITCNT_VM0);
+}
+
 static uint32_t
 resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
 {
@@ -5906,6 +5941,13 @@ resolve_rel_index_vgpr(GCN_CTX *c, const DXBC_INDEX *idx, uint32_t dst_v)
             base_v = GS_PRIMITIVE_ID_VGPR;
         else if (idx->RelRegType == SM5_RT_GS_INSTANCE_ID && c->GsReadsInstanceId)
             base_v = GS_INSTANCE_ID_VGPR;
+        else if (idx->RelRegType == SM4_RT_INPUT && idx->RelHasSubIdx &&
+                 idx->RelRegIdx < c->GsInputVertices && idx->RelSubIdx < MAX_IO_REGS &&
+                 c->Layout != GCN_LAYOUT_FIXED)
+        {
+            emit_gs_input_read(c, dst_v, gs_vertex_offset_vgpr(idx->RelRegIdx), idx->RelSubIdx, idx->RelComp & 3u);
+            base_v = dst_v;
+        }
         else if (idx->RelRegType == SM4_RT_INPUT && idx->RelHasSubIdx &&
                  idx->RelRegIdx < c->GsInputVertices && idx->RelSubIdx < MAX_IO_REGS &&
                  c->Inputs[idx->RelSubIdx].GsVgprBase[idx->RelRegIdx] >= 0)
@@ -6008,6 +6050,45 @@ emit_relative_io_ch(GCN_CTX *c, const DXBC_OPERAND *op, IO_DECL *io, uint32_t co
     }
 }
 
+/* The same without preloaded inputs. Vertex and reg_v are UINT32_MAX for a
+ * relative vertex and a constant register. A lane outside its range reads zero. */
+static void
+load_relative_gs_ring_input(GCN_CTX *c, uint32_t vertex, uint32_t vertex_v, uint32_t reg_v,
+                            uint32_t first, uint32_t end, uint32_t comp, uint32_t dst_v)
+{
+    const uint32_t relative_vertex = vertex == UINT32_MAX;
+    uint32_t base = gs_vertex_offset_vgpr(relative_vertex ? 0u : vertex), r;
+
+    if (relative_vertex)
+    {
+        emit_vop1(c, VOP1_MOV_B32, c->GsRingVgpr, GCN_VSRC(base));
+        for (vertex = 1u; vertex < c->GsInputVertices; ++vertex)
+        {
+            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO + vertex, GCN_VSRC(vertex_v), 0u, 0u, 0u, 0u);
+            emit_vop3(c, VOP3_CNDMASK_B32, c->GsRingVgpr, GCN_VSRC(c->GsRingVgpr),
+                      GCN_VSRC(gs_vertex_offset_vgpr(vertex)), GCN_SRC_VCC_LO, 0u, 0u, 0u);
+        }
+        emit_vop3(c, VOP3_CMP_LT_U32, SGPR_SCRATCH0, GCN_VSRC(vertex_v), GCN_SRC_ZERO + c->GsInputVertices,
+                  0u, 0u, 0u, 0u);
+        emit_vop1(c, VOP1_MOV_B32, vertex_v, GCN_VSRC(c->GsRingVgpr));
+        base = vertex_v;
+    }
+    if (reg_v == UINT32_MAX)
+        emit_gs_input_read(c, dst_v, base, first, comp);
+    else
+        emit_v_mov_imm(c, dst_v, 0u);
+    for (r = first; reg_v != UINT32_MAX && r < end; ++r)
+    {
+        if (!(c->Inputs[r].Mask & (1u << comp)))
+            continue;
+        emit_gs_input_read(c, c->GsRingVgpr, base, r, comp);
+        emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO + r, GCN_VSRC(reg_v), 0u, 0u, 0u, 0u);
+        emit_vop3(c, VOP3_CNDMASK_B32, dst_v, GCN_VSRC(dst_v), GCN_VSRC(c->GsRingVgpr), GCN_SRC_VCC_LO, 0u, 0u, 0u);
+    }
+    if (relative_vertex)
+        emit_vop3(c, VOP3_CNDMASK_B32, dst_v, GCN_SRC_ZERO, GCN_VSRC(dst_v), SGPR_SCRATCH0, 0u, 0u, 0u);
+}
+
 /* Select v[vertex][register] when either index is relative. Every input is
  * already in VGPRs, so a lane outside the declared range reads zero. */
 static void
@@ -6035,6 +6116,12 @@ load_relative_gs_input(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t comp, uint32
     {
         first = c->Inputs[reg_idx->Imm].IndexFirst[comp];
         resolve_rel_index_vgpr(c, reg_idx, reg_v);
+    }
+    if (c->Layout != GCN_LAYOUT_FIXED)
+    {
+        load_relative_gs_ring_input(c, vertex_idx->HasRel ? UINT32_MAX : vertex, vertex_v,
+                                    reg_idx->HasRel ? reg_v : UINT32_MAX, first, end, comp, dst_v);
+        return;
     }
     emit_v_mov_imm(c, dst_v, 0u);
     for (; vertex < vertex_end; ++vertex)
@@ -6208,7 +6295,9 @@ load_operand_ch_typed(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t ch, uint32_t 
             {
             uint32_t r = c->Stage == PS4_GCN_STAGE_GS ? op->Idx[1].Imm :
                          (op->Order >= 1u) ? op->Idx[0].Imm : 0u;
-            if (op->Idx[0].HasRel)
+            if (c->Stage == PS4_GCN_STAGE_GS && c->Layout != GCN_LAYOUT_FIXED && r < MAX_IO_REGS)
+                emit_gs_input_read(c, dst_v, gs_vertex_offset_vgpr(vertex), r, comp);
+            else if (op->Idx[0].HasRel)
                 emit_relative_io_ch(c, op, c->Inputs, comp, dst_v, 0, NULL);
             else if (r < MAX_IO_REGS &&
                      (c->Stage == PS4_GCN_STAGE_GS ?
@@ -10807,19 +10896,6 @@ Ps4GcnCompileDxbcDsSo(const uint32_t *Code, uint32_t Dwords,
  * and si_shader_llvm_gs.c. Writers use swizzled descriptors with ADD_TID;
  * readers use linear descriptors and the hardware-supplied vertex offsets. */
 static void
-emit_point_ring_read(GCN_CTX *c, uint32_t dst, uint32_t base, uint32_t addr,
-                     uint32_t component_offset, uint32_t slc)
-{
-    if (component_offset > 0xfffu)
-    {
-        emit_vop2_imm(c, VOP2_ADD_I32, addr, component_offset & ~0xfffu, base);
-        base = addr;
-    }
-    emit_mubuf_flags(c, MUBUF_LOAD_DWORD, dst, base, 0u, GCN_SRC_ZERO,
-                     1u, 0u, 1u, slc, component_offset & 0xfffu, 1u);
-}
-
-static void
 finish_point_program(GCN_CTX *c, PS4_GCN_PROGRAM *out, PS4_GCN_STAGE stage, uint32_t user_sgprs)
 {
     uint32_t vgpr_blocks = c->MaxVgprUsed / 4u;
@@ -11317,6 +11393,11 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
 
     for (uint32_t vertex = 0u; vertex < layout.InputVertices; ++vertex)
     {
+        if (c.Layout != GCN_LAYOUT_FIXED)
+        {
+            emit_vop2_imm(&c, VOP2_LSHLREV_B32, gs_vertex_offset_vgpr(vertex), 2u, gs_vertex_offset_vgpr(vertex));
+            continue;
+        }
         emit_vop2_imm(&c, VOP2_LSHLREV_B32, c.ScratchAddr[0], 2u,
                       gs_vertex_offset_vgpr(vertex));
         item = 0u;
