@@ -21,6 +21,7 @@ functions = (
     ("ps4_gfx3d.c", (
         "Ps4WddmMapImgFormat", "Ps4Gfx3dFormatIsBlockCompressed", "Ps4Gfx3dFormatBytesPerPixel",
         "Ps4Gfx3dBcTiledSrvSpan", "Ps4Gfx3dStencilSrvSpan", "Ps4Gfx3dNativeMip2dSrvSpan",
+        "Ps4WddmNativeMipsLayout", "Ps4Gfx3dNativeMipsSrvSpan",
         "Ps4Gfx3dExtSrvSpan")),
     ("platform_ps4gpu.c", (
         "Ps4Validate3dOpenAllocation", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",

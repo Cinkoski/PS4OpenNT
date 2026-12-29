@@ -142,7 +142,7 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
         if (Level == 0UL)
             BasePitch = Pitch * Block;
 
-        if (Offset > MAXULONG)
+        if (Offset > 0xFFFFFFFFUL)
             return FALSE;
         if (Layout != NULL)
         {
@@ -160,7 +160,7 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
         Depth = Depth > 1UL ? Depth >> 1 : 1UL;
     }
 
-    if (Offset > MAXULONG)
+    if (Offset > 0xFFFFFFFFUL)
         return FALSE;
     *Span = (ULONG)Offset;
     return TRUE;

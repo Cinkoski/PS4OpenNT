@@ -3915,6 +3915,10 @@ Ps4Gfx3dVolumeBlitSpans(
     _Out_ PULONGLONG SrcBytes,
     _Out_ PULONGLONG DstBytes)
 {
+    const BOOLEAN Native = (Cmd->BltVolume.SrcDepth & PS4_3D_BLT_VOLUME_NATIVE) != 0UL;
+    const ULONG SrcDepth = Cmd->BltVolume.SrcDepth & ~PS4_3D_BLT_VOLUME_NATIVE;
+    const ULONG PitchAlign = Native ? 64UL : 256UL, PixelAlign = Native ? 8UL : 64UL;
+    const PS4_3D_SRV_BINDING Src = {.Flags = Native ? PS4_3D_SRV_FLAG_PADDED_ROWS : 0UL};
     PS4_WDDM_IMG_FMT ImgFmt;
     ULONG SrcPitchPixels, DstPitchPixels;
 
@@ -3922,13 +3926,13 @@ Ps4Gfx3dVolumeBlitSpans(
         Cmd->SrcHeight == 0 || Cmd->SrcHeight > PS4_GFX3D_MAX_DIM ||
         Cmd->DstWidth == 0 || Cmd->DstWidth > PS4_GFX3D_MAX_DIM ||
         Cmd->DstHeight == 0 || Cmd->DstHeight > PS4_GFX3D_MAX_DIM ||
-        Cmd->BltVolume.SrcDepth == 0 || Cmd->BltVolume.SrcDepth > 2048UL ||
-        Cmd->BltVolume.DstDepth == 0 || Cmd->BltVolume.DstDepth > Cmd->BltVolume.SrcDepth ||
+        SrcDepth == 0 || SrcDepth > 2048UL ||
+        Cmd->BltVolume.DstDepth == 0 || Cmd->BltVolume.DstDepth > SrcDepth ||
         Cmd->BltVolume.DstSlice >= Cmd->BltVolume.DstDepth ||
         Cmd->RtvFormat != Cmd->CopyFormat ||
         !Ps4WddmMapImgFormat(Cmd->CopyFormat, &ImgFmt) || ImgFmt.BlockCompressed ||
         ImgFmt.Depth1dTiled || ImgFmt.Bpp == 0UL ||
-        (Cmd->SrcPitchBytes % 256UL) != 0 || (Cmd->DstPitchBytes % 256UL) != 0 ||
+        (Cmd->SrcPitchBytes % PitchAlign) != 0 || (Cmd->DstPitchBytes % PitchAlign) != 0 ||
         (Cmd->SrcPitchBytes % ImgFmt.Bpp) != 0 || (Cmd->DstPitchBytes % ImgFmt.Bpp) != 0)
     {
         return FALSE;
@@ -3938,12 +3942,12 @@ Ps4Gfx3dVolumeBlitSpans(
     DstPitchPixels = Cmd->DstPitchBytes / ImgFmt.Bpp;
     if (SrcPitchPixels < Cmd->SrcWidth || SrcPitchPixels > 16384UL ||
         DstPitchPixels < Cmd->DstWidth || DstPitchPixels > 16384UL ||
-        (SrcPitchPixels % 64UL) != 0 || (DstPitchPixels % 64UL) != 0)
+        (SrcPitchPixels % PixelAlign) != 0 || (DstPitchPixels % PixelAlign) != 0)
     {
         return FALSE;
     }
 
-    *SrcBytes = (ULONGLONG)Cmd->SrcPitchBytes * Cmd->SrcHeight * Cmd->BltVolume.SrcDepth;
+    *SrcBytes = (ULONGLONG)Cmd->SrcPitchBytes * Ps4WddmSliceRows(&Src, Cmd->SrcHeight) * SrcDepth;
     *DstBytes = (ULONGLONG)Cmd->DstPitchBytes * Cmd->DstHeight;
     return TRUE;
 }
@@ -3973,6 +3977,145 @@ Ps4WddmMapBufferSrvFormat(
     Out->SelZ = CIK_SQ_SEL_Z;
     Out->SelW = CIK_SQ_SEL_1;
     Out->Bpp = 12UL;
+    return TRUE;
+}
+
+/* The size and slice count of a native mip view and the levels it needs. */
+static BOOLEAN
+Ps4WddmNativeMipsLayout(
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PS4_WDDM_IMG_FMT *Format,
+    _Out_writes_(PS4_GFX7_MIP_MAX_LEVELS) PS4_GFX7_MIP_LEVEL *Levels)
+{
+    const ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags);
+    const ULONG Layers = PS4_3D_SRV_NATIVE_LAYERS(Srv->PitchBytes);
+    const ULONG FirstSlice = PS4_3D_SRV_NATIVE_FIRST_SLICE(Srv->PitchBytes);
+    const ULONG FirstLevel = PS4_3D_SRV_MIP2D_FIRST(Srv->Flags);
+    const ULONG Slices = Srv->DepthOrArray;
+    PS4_GFX7_MIP_DESC Desc = {0};
+    ULONG Span;
+
+    if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_MIP2D_FIRST_MASK |
+                        PS4_3D_SRV_MIP2D_MINLOD_MASK)) != PS4_3D_SRV_FLAG_NATIVE_MIPS ||
+        !Ps4WddmValidResourceMinLod(Srv) ||
+        !Ps4WddmMapImgFormat(Srv->Format, Format) || Format->Depth1dTiled ||
+        Srv->MipLevels == 0UL || Srv->MipLevels > PS4_GFX7_MIP_MAX_LEVELS ||
+        FirstLevel > PS4_GFX7_MIP_MAX_LEVELS - Srv->MipLevels ||
+        Layers == 0UL || Layers > PS4_GFX7_MIP_MAX_SLICES || Slices == 0UL)
+        return FALSE;
+
+    Desc.Depth = 1UL;
+    switch (Dim)
+    {
+        case PS4_3D_SRV_DIM_3D:
+            if (Layers != 1UL || FirstSlice != 0UL || Srv->Width > 2048UL || Srv->Height > 2048UL)
+                return FALSE;
+            Desc.Depth = Slices;
+            break;
+        case PS4_3D_SRV_DIM_CUBE:
+            if (Srv->Width != Srv->Height || Slices % 6UL != 0UL || Layers % 6UL != 0UL)
+                return FALSE;
+            /* fall through */
+        case PS4_3D_SRV_DIM_1D_ARRAY:
+        case PS4_3D_SRV_DIM_2D_ARRAY:
+            if (FirstSlice >= Layers || Slices > Layers - FirstSlice)
+                return FALSE;
+            break;
+        case PS4_3D_SRV_DIM_1D:
+        case PS4_3D_SRV_DIM_2D:
+            if (Layers != 1UL || FirstSlice != 0UL || Slices != 1UL)
+                return FALSE;
+            break;
+        default:
+            return FALSE;
+    }
+    if ((Dim == PS4_3D_SRV_DIM_1D || Dim == PS4_3D_SRV_DIM_1D_ARRAY) && Srv->Height != 1UL)
+        return FALSE;
+
+    Desc.Width = Srv->Width;
+    Desc.Height = Srv->Height;
+    Desc.Layers = Layers;
+    Desc.Levels = FirstLevel + Srv->MipLevels;
+    Desc.ElementBytes = Format->Bpp;
+    Desc.BlockCompressed = Format->BlockCompressed != 0;
+    return Ps4Gfx7MipLayout(&Desc, Levels, &Span) && Srv->ByteSize == Span;
+}
+
+BOOLEAN
+Ps4Gfx3dNativeMipsSrvSpan(
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PULONGLONG Bytes)
+{
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS];
+    PS4_WDDM_IMG_FMT Format;
+
+    if (!Ps4WddmNativeMipsLayout(Srv, &Format, Levels))
+        return FALSE;
+    *Bytes = Srv->ByteSize;
+    return TRUE;
+}
+
+/* Describes the levels First to Last of a native mip chain. The texture unit computes
+ * their place from level 0 and the slice count of the resource, as in radeonsi. */
+static BOOLEAN
+Ps4WddmBuildNativeMipsDesc(
+    _In_ ULONGLONG McAddr,
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _In_ ULONG First,
+    _In_ ULONG Last,
+    _Out_writes_(8) PULONG Desc)
+{
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS];
+    PS4_WDDM_IMG_FMT Format;
+    const ULONG Layers = PS4_3D_SRV_NATIVE_LAYERS(Srv->PitchBytes);
+    const ULONG FirstSlice = PS4_3D_SRV_NATIVE_FIRST_SLICE(Srv->PitchBytes);
+    ULONG Type, Pitch, Depth = 0UL, LastSlice = 0UL;
+
+    RtlZeroMemory(Desc, 8 * sizeof(ULONG));
+    if (McAddr == 0ULL || (McAddr & 255ULL) != 0ULL || !Ps4WddmNativeMipsLayout(Srv, &Format, Levels))
+        return FALSE;
+
+    switch (PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags))
+    {
+        case PS4_3D_SRV_DIM_1D:
+            Type = CIK_SQ_RSRC_IMG_1D;
+            break;
+        case PS4_3D_SRV_DIM_1D_ARRAY:
+            Type = CIK_SQ_RSRC_IMG_1D_ARRAY;
+            break;
+        case PS4_3D_SRV_DIM_2D_ARRAY:
+            Type = CIK_SQ_RSRC_IMG_2D_ARRAY;
+            break;
+        case PS4_3D_SRV_DIM_CUBE:
+            Type = CIK_SQ_RSRC_IMG_CUBE;
+            break;
+        case PS4_3D_SRV_DIM_3D:
+            Type = CIK_SQ_RSRC_IMG_3D;
+            Depth = Srv->DepthOrArray - 1UL;
+            break;
+        default:
+            Type = CIK_SQ_RSRC_IMG_2D;
+            break;
+    }
+    if (Type != CIK_SQ_RSRC_IMG_3D)
+    {
+        Depth = (Type == CIK_SQ_RSRC_IMG_CUBE ? Layers / 6UL : Layers) - 1UL;
+        LastSlice = FirstSlice + Srv->DepthOrArray - 1UL;
+    }
+
+    /* The pitch counts texels, also for BC. */
+    Pitch = Levels[0].PitchBytes / Format.Bpp * (Format.BlockCompressed ? 4UL : 1UL);
+    Desc[0] = (ULONG)(McAddr >> 8);
+    Desc[1] = (ULONG)((McAddr >> 40) & 0xFFULL) | (Format.DataFormat << 20) | (Format.NumFormat << 26);
+    Desc[2] = (Srv->Width - 1UL) | ((Srv->Height - 1UL) << 14);
+    /* gfx_7_2_sh_mask.h: BASE_LEVEL, LAST_LEVEL, TILING_INDEX, POW2_PAD, TYPE. */
+    Desc[3] = Format.SelX | (Format.SelY << 3) | (Format.SelZ << 6) | (Format.SelW << 9) |
+              (First << 12) | (Last << 16) |
+              ((Format.BlockCompressed ? PS4_GFX3D_TILE_THIN_1D : PS4_GFX3D_TILE_LINEAR_ALIGNED) << 20) |
+              (1UL << 25) | (Type << 28);
+    Desc[4] = Depth | ((Pitch - 1UL) << 13);
+    Desc[5] = FirstSlice | (LastSlice << 13);
+    Desc[7] = PS4_3D_SRV_MIP2D_MINLOD(Srv->Flags);
     return TRUE;
 }
 
@@ -4025,6 +4168,13 @@ Ps4WddmBuildSrvDesc(
                                Srv->Format != PS4_3D_FMT_UNKNOWN);
             Ps4Gfx3dBuildBufDesc(McAddr, Srv->ByteSize, IsFloat, Desc);
         }
+        return;
+    }
+
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0)
+    {
+        const ULONG First = PS4_3D_SRV_MIP2D_FIRST(Srv->Flags);
+        (VOID)Ps4WddmBuildNativeMipsDesc(McAddr, Srv, First, First + Srv->MipLevels - 1UL, Desc);
         return;
     }
 
@@ -4135,6 +4285,8 @@ Ps4WddmBuildSrvDesc(
     Desc[4] = (DepthField & 0x1FFFUL) |
               (((PitchPixels - 1UL) & 0x3FFFUL) << 13);
     Desc[5] = (LastArrayField & 0x1FFFUL) << 13;
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_PADDED_ROWS) != 0UL)
+        Desc[3] |= 1UL << 25; /* POW2_PAD */
     Desc[6] = 0UL;
     /* gfx_7_2_sh_mask.h: WORD7 is unused by the image unit. */
     Desc[7] = PS4_3D_SRV_MIP2D_MINLOD(Srv->Flags);
@@ -4262,6 +4414,18 @@ Ps4WddmVolumeSrvLayout(
     ULONG Align, Mip, MipCount = Srv->MipLevels ? Srv->MipLevels : 1UL;
     ULONGLONG Span = 0ULL;
 
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+    {
+        const ULONG First = PS4_3D_SRV_MIP2D_FIRST(Srv->Flags);
+
+        if (!PS4_3D_SRV_IS_VOLUME(Srv->Flags) || !Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes))
+            return FALSE;
+        for (Mip = 0; Descs != NULL && Mip < Srv->MipLevels; ++Mip)
+            if (!Ps4WddmBuildNativeMipsDesc(McAddr, Srv, First + Mip, First + Mip,
+                                            Descs + Mip * (PS4_3D_VOLUME_MIP_SIZE / sizeof(ULONG))))
+                return FALSE;
+        return TRUE;
+    }
     if (!PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
         (Srv->Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0 ||
         MipCount > PS4_3D_VOLUME_MAX_MIPS ||
@@ -7877,6 +8041,8 @@ Ps4WddmBuildSrvDims(
 {
     ULONG SrvDim = PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags);
     ULONG DepthOrArray = Srv->DepthOrArray ? Srv->DepthOrArray : 1UL;
+    /* A native mip view gives the size of level 0 of the resource. */
+    ULONG First = (Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL ? PS4_3D_SRV_MIP2D_FIRST(Srv->Flags) : 0UL;
 
     if (Compute && (Srv->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
     {
@@ -7886,8 +8052,11 @@ Ps4WddmBuildSrvDims(
         Dim[3] = Srv->PitchBytes ? Srv->PitchBytes : 4UL;
         return;
     }
-    Dim[0] = Srv->Width;
-    Dim[1] = SrvDim == PS4_3D_SRV_DIM_1D_ARRAY ? DepthOrArray : Srv->Height;
+    if (SrvDim == PS4_3D_SRV_DIM_3D)
+        DepthOrArray = max(1UL, DepthOrArray >> First);
+    Dim[0] = First != 0UL ? max(1UL, Srv->Width >> First) : Srv->Width;
+    Dim[1] = SrvDim == PS4_3D_SRV_DIM_1D_ARRAY ? DepthOrArray :
+             First != 0UL ? max(1UL, Srv->Height >> First) : Srv->Height;
     Dim[2] = SrvDim == PS4_3D_SRV_DIM_CUBE ? (DepthOrArray >= 6UL ? DepthOrArray / 6UL : 1UL) :
                                              DepthOrArray;
     Dim[3] = Srv->MipLevels ? Srv->MipLevels : 1UL;
@@ -7990,6 +8159,8 @@ Ps4Gfx3dExtSrvSpan(
         return Ps4Gfx3dBcTiledSrvSpan(Cmd, Srv, Bytes);
     if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
         return Ps4Gfx3dNativeMip2dSrvSpan(Srv, Bytes);
+    if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+        return Dim != PS4_3D_SRV_DIM_3D && Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
 
     /* Volumes need the mip tables, which only the base slots have. */
     if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
@@ -9749,8 +9920,10 @@ Ps4Gfx3dBuildWddmCmdIb(
                 if (((Addrs->Src | DstMc) & 255ULL) != 0 ||
                     !Ps4Gfx3dVolumeBlitSpans(Cmd, &SrcBytes, &DstBytes))
                     return STATUS_INVALID_PARAMETER;
-                SrcSrv.DepthOrArray = Cmd->BltVolume.SrcDepth;
+                SrcSrv.DepthOrArray = Cmd->BltVolume.SrcDepth & ~PS4_3D_BLT_VOLUME_NATIVE;
                 SrcSrv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+                if ((Cmd->BltVolume.SrcDepth & PS4_3D_BLT_VOLUME_NATIVE) != 0UL)
+                    SrcSrv.Flags |= PS4_3D_SRV_FLAG_PADDED_ROWS;
             }
             Ps4WddmBuildSrvDesc(Addrs->Src, &SrcSrv, ImgDesc);
             if (ImgDesc[0] == 0 && ImgDesc[1] == 0)

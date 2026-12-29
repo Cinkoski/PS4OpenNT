@@ -588,6 +588,11 @@ Ps4Gfx3dNativeMip2dSrvSpan(
     _Out_ PULONGLONG Bytes);
 
 BOOLEAN
+Ps4Gfx3dNativeMipsSrvSpan(
+    _In_ const PS4_3D_SRV_BINDING *Srv,
+    _Out_ PULONGLONG Bytes);
+
+BOOLEAN
 Ps4Gfx3dVolumeSrvSpan(
     _In_ const PS4_3D_SRV_BINDING *Srv,
     _Out_ PULONGLONG Bytes);

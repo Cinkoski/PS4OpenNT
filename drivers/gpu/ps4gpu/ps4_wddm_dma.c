@@ -889,7 +889,7 @@ Ps4WddmSrvSpanBytes(
 
     /* The image descriptor never uses a pitch below the width. */
     PitchBytes = max(Srv->PitchBytes, WidthElems * Bpp);
-    SliceSpan = (ULONGLONG)PitchBytes * (ULONGLONG)HeightRows;
+    SliceSpan = (ULONGLONG)PitchBytes * (ULONGLONG)Ps4WddmSliceRows(Srv, HeightRows);
     if (Slices > 1UL)
     {
         TotalSpan = SliceSpan * (ULONGLONG)(Slices - 1UL) +
@@ -1279,7 +1279,8 @@ Ps4WddmTranslateUavs(
              ((PsUavs && (i == 0 || !Ps4WddmValidPsBufferUav(Uav))) ||
               Uav->Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
               Ps4WddmIsMsaaD32S8Srv(Uav->Format) || Ps4WddmIsMsaaDepthFormat(Uav->Format) ||
-              (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
+              (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIPS |
+                             PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
             !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Ps4WddmSrvSpanBytes(Uav), &OutAddrs->CsUavs[i]) ||
             (PsUavs && (OutAddrs->CsUavs[i] & 3ULL)))
             return FALSE;
@@ -1655,6 +1656,12 @@ Ps4WddmTranslate3dAddrs(
                 return FALSE;
         }
         else if (Cmd->PsSrvs[i].Address != 0ULL &&
+            (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+        {
+            if (!Ps4Gfx3dNativeMipsSrvSpan(&Cmd->PsSrvs[i], &Span))
+                return FALSE;
+        }
+        else if (Cmd->PsSrvs[i].Address != 0ULL &&
             (Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
         {
             if (!Ps4Gfx3dBcTiledSrvSpan(Cmd, &Cmd->PsSrvs[i], &Span))
@@ -1679,7 +1686,8 @@ Ps4WddmTranslate3dAddrs(
         }
 
         if (!Ps4WddmTranslateOptAddr(Wddm, Cmd->PsSrvs[i].Address, Span, &OutAddrs->PsSrvs[i]) ||
-            (((Cmd->PsSrvs[i].Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIP2D)) != 0UL ||
+            (((Cmd->PsSrvs[i].Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIP2D |
+                                       PS4_3D_SRV_FLAG_NATIVE_MIPS)) != 0UL ||
               Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y) &&
              (OutAddrs->PsSrvs[i] & 255ULL) != 0ULL))
             return FALSE;
