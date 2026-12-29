@@ -14,6 +14,7 @@ args = parser.parse_args()
 source = (args.root / "ntos/po/poshutdown.c").read_text()
 restart = (args.root / "ntos/ke/amd64/ps4restart.c").read_text()
 volumes = (args.root / "ntos/po/povolumes.c").read_text()
+sleep = (args.root / "ntos/po/sleep.c").read_text()
 adapter = (args.root / "drivers/directx/dxgkrnl/adapter.c").read_text()
 ps4ctl = (args.root / "base/applications/cmdutils/ps4ctl/ps4ctl.c").read_text()
 
@@ -359,6 +360,165 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "warmboot-bsp-pin.c"
     binary = path.with_suffix("")
     path.write_text(pin_fixture)
+    subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+levels = [re.search(pattern, sleep, re.M | re.S) for pattern in (
+    r"^#define POP_SHUTDOWN_LEVEL_TIMEOUT_MS \d+$",
+    r"^static\nBOOLEAN\nPopSleepSendToLevel\(.*?^\}",
+    r"^static\nVOID\nPopShutdownSendToLevel\(.*?^\}",
+    r"^static\nNTSTATUS\nPopSleepSendDevices\(.*?^\}",
+)]
+if not all(levels):
+    raise RuntimeError("Could not extract the S5 device levels")
+
+level_fixture = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef int BOOLEAN, LONG, NTSTATUS, POWER_ACTION, SYSTEM_POWER_STATE;
+typedef unsigned char UCHAR;
+typedef unsigned int ULONG;
+typedef void VOID, *PVOID, *PDEVICE_OBJECT;
+typedef struct { long long QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
+typedef struct { int Signaled; } KEVENT;
+typedef struct
+{
+    SYSTEM_POWER_STATE SystemState;
+    POWER_ACTION PowerAction;
+    PDEVICE_OBJECT PowerDevice;
+    ULONG Level;
+    UCHAR MinorFunction;
+    NTSTATUS Status;
+    volatile LONG Pending;
+    KEVENT Event;
+} POP_SLEEP_TRAVERSE, *PPOP_SLEEP_TRAVERSE;
+typedef NTSTATUS (*TRAVERSE)(PVOID, PVOID);
+typedef struct { TRAVERSE Action; PVOID Context; } DEVICETREE_TRAVERSE_CONTEXT;
+
+#define FALSE 0
+#define TRUE 1
+#define _In_
+#define _In_opt_
+#define _Inout_
+#define NT_SUCCESS(status) ((status) >= 0)
+#define STATUS_SUCCESS 0
+#define STATUS_TIMEOUT 0x102
+#define STATUS_IO_TIMEOUT (-6)
+#define STATUS_DEVICE_FAILED (-7)
+#define NonPagedPool 0
+#define POP_SLEEP_TAG 0
+#define NotificationEvent 0
+#define Executive 0
+#define KernelMode 0
+#define PowerSystemWorking 1
+#define PowerSystemSleeping3 4
+#define PowerSystemShutdown 6
+#define DEEPEST 6
+#define DPRINT1(...) ((void)0)
+#define InterlockedDecrement(value) (--*(value))
+#define ReadAcquire(value) (*(value))
+#define KeInitializeEvent(event, type, state) ((event)->Signaled = (state))
+#define KeClearEvent(event) ((event)->Signaled = 0)
+#define IopInitDeviceTreeTraverseContext(c, root, action, context) \
+    ((void)(root), (c)->Action = (action), (c)->Context = (context))
+
+static PVOID IopRootDeviceNode;
+static ULONG HungLevels, FailedLevel, Sent[2 * DEEPEST], SentCount, PowerDeviceCalls;
+static BOOLEAN NoMemory, MayWaitForever;
+static PPOP_SLEEP_TRAVERSE Late[DEEPEST + 1];
+
+static LONG InterlockedCompareExchange(volatile LONG *target, LONG value, LONG expected)
+{
+    LONG old = *target;
+    if (old == expected)
+        *target = value;
+    return old;
+}
+static PVOID ExAllocatePoolWithTag(int type, size_t size, int tag)
+{
+    (void)type, (void)tag;
+    return NoMemory ? NULL : malloc(size);
+}
+static NTSTATUS PopSleepDeepestLevelTraverse(PVOID node, PVOID context) { (void)node, (void)context; return 0; }
+static NTSTATUS PopSleepDeviceTraverse(PVOID node, PVOID context) { (void)node, (void)context; return 0; }
+static void IopTraverseDeviceTree(DEVICETREE_TRAVERSE_CONTEXT *context)
+{
+    PPOP_SLEEP_TRAVERSE traverse = context->Context;
+
+    if (context->Action == PopSleepDeepestLevelTraverse)
+    {
+        *(ULONG *)context->Context = DEEPEST;
+        return;
+    }
+    assert(traverse->Pending == 1);
+    Sent[SentCount++] = traverse->Level;
+    if (traverse->Level == FailedLevel)
+        traverse->Status = STATUS_DEVICE_FAILED;
+    if (HungLevels & (1u << traverse->Level))
+    {
+        traverse->Pending++;
+        Late[traverse->Level] = traverse;
+    }
+}
+static NTSTATUS KeWaitForSingleObject(KEVENT *event, int reason, int mode, int alertable, PLARGE_INTEGER timeout)
+{
+    (void)event, (void)reason, (void)mode, (void)alertable;
+    assert(timeout ? timeout->QuadPart == -100000000LL : MayWaitForever);
+    return timeout ? STATUS_TIMEOUT : STATUS_SUCCESS;
+}
+static NTSTATUS PopSleepSendToPowerDevice(PPOP_SLEEP_TRAVERSE traverse)
+{
+    (void)traverse;
+    PowerDeviceCalls++;
+    return STATUS_SUCCESS;
+}
+
+""" + "\n\n".join(level.group() for level in levels) + r"""
+
+static NTSTATUS Send(SYSTEM_POWER_STATE state)
+{
+    NTSTATUS status;
+    ULONG i;
+
+    SentCount = PowerDeviceCalls = 0;
+    status = PopSleepSendDevices(NULL, 0, state, 0);
+    assert(SentCount == DEEPEST);
+    for (i = 0; i < DEEPEST; i++)
+        assert(Sent[i] == (state == PowerSystemWorking ? i + 1 : DEEPEST - i));
+    return status;
+}
+
+int main(void)
+{
+    assert(Send(PowerSystemShutdown) == STATUS_SUCCESS && PowerDeviceCalls == 1);
+    FailedLevel = 5;
+    assert(Send(PowerSystemShutdown) == STATUS_DEVICE_FAILED);
+
+    /* A hung device holds up neither the levels below nor their results. */
+    FailedLevel = 0;
+    HungLevels = 1u << 5 | 1u << 3;
+    assert(Send(PowerSystemShutdown) == STATUS_IO_TIMEOUT);
+    /* It may still finish, on storage that no other level uses. */
+    assert(Late[5] != Late[3]);
+    assert(--Late[5]->Pending == 0 && --Late[3]->Pending == 0);
+
+    /* Sleep and wake wait as long as it takes, and so does S5 without memory. */
+    MayWaitForever = TRUE;
+    assert(Send(PowerSystemSleeping3) == STATUS_SUCCESS);
+    assert(Send(PowerSystemWorking) == STATUS_SUCCESS);
+    NoMemory = TRUE;
+    assert(Send(PowerSystemShutdown) == STATUS_SUCCESS);
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "shutdown-device-levels.c"
+    binary = path.with_suffix("")
+    path.write_text(level_fixture)
     subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

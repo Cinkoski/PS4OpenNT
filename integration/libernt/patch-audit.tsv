@@ -5,3 +5,4 @@ ntos/include/internal/po.h	platform	platform kernel	LiberNT, capability-gated	Re
 ntos/ntos.cmake	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	1	0	1	1	181
 ntos/po/poshutdown.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	40	2	6	0	193,207,215,229,238,263
 ntos/po/povolumes.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	21	4	5	0	293,313,322,330,339
+ntos/po/sleep.c	platform	platform kernel	LiberNT, capability-gated	Retain only confirmed system responsibility and a generic regression fix.	51	6	5	0	364,372,381,397,444
