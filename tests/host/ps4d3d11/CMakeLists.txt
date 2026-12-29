@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -103,6 +103,16 @@ add_executable(ps4d3d11_msaa_depth_array_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-
 target_include_directories(ps4d3d11_msaa_depth_array_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_features(ps4d3d11_msaa_depth_array_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.msaa_depth_array COMMAND ps4d3d11_msaa_depth_array_test)
+
+foreach(entry Ps4DxgiFormatBpp Ps4DxgiToPs4Format Ps4MsaaColorFormatSupported Ps4ExperimentalMsaaDepthFormat
+              Ps4CheckMultisampleQualityLevels)
+    umd_function(${entry})
+endforeach()
+configure_file(msaa-format-test.c.in msaa-format-test.c @ONLY)
+add_executable(ps4d3d11_msaa_format_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-format-test.c")
+target_include_directories(ps4d3d11_msaa_format_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_msaa_format_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.msaa_format COMMAND ps4d3d11_msaa_format_test)
 
 configure_file(msaa-array-descriptor-test.c.in msaa-array-descriptor-test.c @ONLY)
 add_executable(ps4d3d11_msaa_array_descriptor_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-array-descriptor-test.c")

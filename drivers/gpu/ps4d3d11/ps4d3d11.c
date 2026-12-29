@@ -676,7 +676,9 @@ Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
            (Dev->HasExperimentalMsaaColor128 && Format == DXGI_FORMAT_R32G32B32A32_FLOAT) ||
            (Dev->HasExperimentalMsaaColorNarrow &&
             (Format == DXGI_FORMAT_R8_UNORM || Format == DXGI_FORMAT_R8G8_UNORM ||
-             Format == DXGI_FORMAT_R16_UNORM || Format == DXGI_FORMAT_R16_FLOAT));
+             Format == DXGI_FORMAT_R16_UNORM || Format == DXGI_FORMAT_R16_FLOAT)) ||
+           (Dev->HasExperimentalMsaaFormats && Format != DXGI_FORMAT_B8G8R8X8_UNORM_SRGB &&
+            Ps4WddmIsMsaaExtendedFormat(Ps4DxgiToPs4Format(Format)));
 }
 
 static BOOL
@@ -2870,8 +2872,7 @@ Ps4CreateResource(
             pCreateResource->ArraySize == 0U ||
             (pCreateResource->SampleDesc.Quality != 0U && pCreateResource->SampleDesc.Quality != UINT_MAX &&
              !(Dev->HasExperimentalMsaaCenter &&
-               Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
-               !Ps4WddmIsMsaaIntegerFormat(Res->Ps4Format) &&
+               !Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
                pCreateResource->SampleDesc.Quality == PS4_D3D11_CENTER_MULTISAMPLE_PATTERN)) ||
             pCreateResource->pInitialDataUP != NULL || Mip == NULL)
         {
@@ -5223,7 +5224,7 @@ Ps4CreateRenderTargetView(
     Rtv->Dimension = pCreateRTV->ResourceDimension;
 
     if (Res && Res->MsaaSamples &&
-        (Res->DxgiFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || Ps4WddmIsMsaaIntegerFormat(Res->Ps4Format)) &&
+        Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
         (Rtv->DxgiFormat != Res->DxgiFormat || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !(Res->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) ||
          !Ps4MsaaViewRangeValid(1U, pCreateRTV->Tex2D.MipSlice,
@@ -7435,7 +7436,7 @@ Ps4ClearRenderTargetView(
     IntegerMsaa = IntegerBits != 0 && Res->MsaaSamples != 0;
 
     if (IntegerMsaa &&
-        (!Dev->HasExperimentalMsaaInteger || !Ps4WddmIsMsaaIntegerFormat(Format) || Format != Res->Ps4Format))
+        (!Ps4MsaaColorFormatSupported(Dev, Rtv->DxgiFormat) || Format != Res->Ps4Format))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -7626,8 +7627,7 @@ Ps4ClearRenderTargetRect(
     IntegerBits = Ps4IntegerFormatBits(Rtv->DxgiFormat, &Signed);
     IntegerMsaa = IntegerBits != 0 && Resource->MsaaSamples != 0;
     if (IntegerMsaa &&
-        (!Dev->HasExperimentalMsaaInteger ||
-         !Ps4WddmIsMsaaIntegerFormat(Format) ||
+        (!Ps4MsaaColorFormatSupported(Dev, Rtv->DxgiFormat) ||
          Format != Resource->Ps4Format))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -12470,7 +12470,7 @@ Ps4CheckMultisampleQualityLevels(
     if (SampleCount != 1U)
     {
         *pNumQualityLevels = Dev && (SampleCount == 4U || SampleCount == 8U) &&
-            (SampleCount == 4U || Format != DXGI_FORMAT_R32G32B32A32_FLOAT) &&
+            (SampleCount == 4U || Ps4DxgiFormatBpp(Format) < 16U) &&
             (Ps4MsaaColorFormatSupported(Dev, Format) ||
              Ps4ExperimentalMsaaDepthResourceFormat(Dev, Format) != PS4_3D_FMT_UNKNOWN ||
              (Dev->HasExperimentalMsaaD32S8Srvs &&
@@ -15233,6 +15233,8 @@ Ps4CreateDevice(
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR128) != 0;
                 Dev->HasExperimentalMsaaColorNarrow = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR_NARROW) != 0;
+                Dev->HasExperimentalMsaaFormats = ExperimentalMsaa &&
+                    (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_FORMATS) != 0;
                 Dev->HasExperimentalMsaaCenter = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_CENTER) != 0;
                 Dev->HasExperimentalMsaaPerSample = ExperimentalMsaa &&
