@@ -167,7 +167,7 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv` or `tess` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `tess` or `cs` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -243,6 +243,23 @@ does not define. DXVK on lavapipe fails the cases that write triangles from the 
 shader or draw while they write, as it fails `so_vs_triangle_list` and `so_gs_raster`.
 
 If only the `tess_winding_*` cases fail, the driver has CW and CCW swapped.
+
+### Compute cases
+
+The `cs` cases use a feature level 11_0 device, so they need `-gates on` and a restart like
+the `tess` cases, and the gate `compute`. The driver opens that gate itself when its compute
+self-test passes at the start; `-gates on` has no value for it.
+
+- Start with `cs_dispatch`: all other cases but the `cs_uav_*` ones write their results
+  the same way, into a structured buffer.
+- `feedface` in a message means that nothing was written there.
+- `cs_uav_*` has one case for each kind of UAV. The views start behind the first element,
+  and some threads write behind the end, which must have no effect.
+- `cs_atomics_*` runs each function with and without the old value. The message names the
+  function and the type.
+
+DXVK on lavapipe passes all of them but `cs_uav_texture3d_slices`, where it ignores the
+first slice of the view.
 
 ## Media deployment
 
