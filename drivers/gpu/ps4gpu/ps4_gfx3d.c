@@ -5665,12 +5665,14 @@ Ps4WddmEmitPipelineSnapshot(
 }
 
 /* Samples the counters of every stream with a buffer. As in Mesa's si_query.c,
- * they count only between PIPELINESTAT_START and PIPELINESTAT_STOP. */
+ * they count only between PIPELINESTAT_START and PIPELINESTAT_STOP, which are already
+ * around the samples if the draw also takes pipeline statistics. */
 static VOID
 Ps4WddmEmitSoStats(
     _Inout_ PPS4_IB_BUILDER Ib,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ ULONGLONG Address,
+    _In_ BOOLEAN Counting,
     _In_ BOOLEAN Before)
 {
     /* SAMPLE_STREAMOUTSTATS, then 1..3: gfx7.json, VGT_EVENT_TYPE. */
@@ -5680,9 +5682,9 @@ Ps4WddmEmitSoStats(
     for (i = 0; i < PS4_3D_SO_SLOTS; ++i)
         if (Cmd->GsSo.Targets[i].Enabled)
             Streams |= 1UL << (Cmd->GsSo.Streams[i] & 3UL);
-    if (Before)
+    if (Before && !Counting)
         Ps4IbEventWrite(Ib, PM4_EVENT_PIPELINESTAT_START, PM4_EVENT_INDEX_GENERIC);
-    else
+    if (!Before)
         Address += FIELD_OFFSET(PS4_3D_SO_STATS_RESULT, Counters[1]);
     for (i = 0; i < 4UL; ++i)
     {
@@ -5695,7 +5697,7 @@ Ps4WddmEmitSoStats(
         Ps4IbWrite(Ib, (ULONG)Sample);
         Ps4IbWrite(Ib, (ULONG)(Sample >> 32));
     }
-    if (!Before)
+    if (!Before && !Counting)
         Ps4IbEventWrite(Ib, PM4_EVENT_PIPELINESTAT_STOP, PM4_EVENT_INDEX_GENERIC);
 }
 
@@ -9395,7 +9397,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                 return STATUS_INVALID_PARAMETER;
             if (GsSo &&
                 (!Ps4WddmValidSoDraw(Cmd) || !D3dDraw || Predicated ||
-                 ProbeVsSoPass || ProbeDrawAuto || DrawAuto || CountSamples ||
+                 ProbeVsSoPass || ProbeDrawAuto || DrawAuto ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
                  Addrs->PointGsRing == 0ULL))
                 return STATUS_INVALID_PARAMETER;
@@ -9487,7 +9489,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
 
             if (CountStreams &&
-                (!StreamOutput || PipelineStats != 0ULL || Addrs->Dst == 0ULL || (Addrs->Dst & 7ULL) != 0ULL))
+                (!StreamOutput || CountSamples || Addrs->Dst == 0ULL || (Addrs->Dst & 7ULL) != 0ULL))
                 return STATUS_INVALID_PARAMETER;
 
             NoAttachments = ColorSlots == 0UL && !HasDsv;
@@ -10039,7 +10041,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                     }
                 }
                 if (CountStreams)
-                    Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, TRUE);
+                    Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, PipelineStats != 0ULL, TRUE);
                 if (!Ps4Gfx7EmitStreamOutputBegin(&Ib, SoBuffers, SoStarts, SoRestores,
                                                   RasterizedGsSo ? 1UL << Cmd->GsSo.RasterizedStream : 0UL))
                     return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
@@ -10188,7 +10190,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                 !Ps4Gfx7EmitStreamOutputEnd(&Ib, SoBuffers, SoSaves))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
             if (CountStreams)
-                Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, FALSE);
+                Ps4WddmEmitSoStats(&Ib, Cmd, Addrs->Dst, PipelineStats != 0ULL, FALSE);
             if (Predicated)
                 Ps4IbEndConditional(&Ib, PredicateLength);
 
