@@ -160,13 +160,15 @@ appears twice, with an older `pci.sys` none does.
 when its root bus gets the S5 request, which is after all PCI devices and after
 the volumes are written:
 
-- A device that never completes its S5 request would hold up the kernel forever.
-  30 seconds after the last-chance shutdown notification `pci.sys` sends the EMC
-  request anyway: a reset if a device request or a warm restart already named
-  one, otherwise a power-off.
+- A device that never completes its S5 request would hold up the kernel forever,
+  so the kernel patch (`ntos/po/sleep.c`) goes on to the next device level after
+  10 seconds. A warm restart needs this: it cannot go through the EMC.
+- A driver that does not return from its S5 request still holds up the kernel.
+  30 seconds after the last-chance shutdown notification, or 90 seconds for a warm
+  restart, `pci.sys` sends the EMC request anyway: a reset if a device request or
+  a warm restart already named one, otherwise a power-off.
 - A warm restart claims the reset beforehand (`sdk/include/ps4/ps4coldreset.h`)
-  and calls `pci.sys` for the cold reset if it fails. A hung device therefore
-  turns a warm restart into a cold reset.
+  and calls `pci.sys` for the cold reset if it fails.
 - After a crash `pci.sys` only leaves the reset request in the mailbox, because
   the dump is written later. The stub names the doorbell of the mailbox as the
   ACPI reset register, which the unmodified HAL writes when it restarts.

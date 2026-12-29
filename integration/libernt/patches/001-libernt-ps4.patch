@@ -357,3 +357,108 @@ index e5267029990..bb812752627 100644
  }
  
  /* The same, asked for from somewhere that cannot wait for disks itself */
+diff --git a/ntos/po/sleep.c b/ntos/po/sleep.c
+index 458dd837..fa057eae 100644
+--- a/ntos/po/sleep.c
++++ b/ntos/po/sleep.c
+@@ -48,6 +48,7 @@ typedef struct _POP_SLEEP_DISABLE
+ } POP_SLEEP_DISABLE, *PPOP_SLEEP_DISABLE;
+ 
+ #define POP_SLEEP_TAG 'lSoP'
++#define POP_SHUTDOWN_LEVEL_TIMEOUT_MS 10000
+ 
+ static POWER_STATE_HANDLER PopStateHandlers[PowerStateMaximum];
+ static KGUARDED_MUTEX PopStateHandlerLock;
+@@ -488,6 +489,8 @@ PopSleepIrpCompletion(
+     UNREFERENCED_PARAMETER(DeviceObject);
+ 
+     PopSleepRecordStatus(Traverse, IrpContext->DeviceNode, Irp->IoStatus.Status);
++    if (Traverse->SystemState == PowerSystemShutdown)
++        DPRINT1("S5 request done by %wZ\n", &IrpContext->DeviceNode->InstancePath);
+     IoFreeIrp(Irp);
+     ObDereferenceObject(IrpContext->PhysicalDeviceObject);
+     ObDereferenceObject(IrpContext->TopDeviceObject);
+@@ -558,11 +561,13 @@ PopSleepDeviceTraverse(
+     return STATUS_SUCCESS;
+ }
+ 
++/* Whether every device of the level answered in time */
+ static
+-VOID
++BOOLEAN
+ PopSleepSendToLevel(
+     _Inout_ PPOP_SLEEP_TRAVERSE Traverse,
+-    _In_ ULONG Level)
++    _In_ ULONG Level,
++    _In_opt_ PLARGE_INTEGER Timeout)
+ {
+     DEVICETREE_TRAVERSE_CONTEXT Context;
+ 
+@@ -575,9 +580,44 @@ PopSleepSendToLevel(
+                                      Traverse);
+     IopTraverseDeviceTree(&Context);
+ 
+-    if (InterlockedDecrement(&Traverse->Pending) != 0)
+-        KeWaitForSingleObject(&Traverse->Event, Executive, KernelMode, FALSE, NULL);
++    if (InterlockedDecrement(&Traverse->Pending) == 0)
++        return TRUE;
++    return KeWaitForSingleObject(&Traverse->Event, Executive, KernelMode, FALSE, Timeout) != STATUS_TIMEOUT;
+ }
++
++/*
++ * A device that never answers must not keep the machine from stopping. The levels
++ * below still get their requests: they hold the controllers that stop the DMA.
++ */
++static
++VOID
++PopShutdownSendToLevel(
++    _Inout_ PPOP_SLEEP_TRAVERSE Traverse,
++    _In_ ULONG Level)
++{
++    PPOP_SLEEP_TRAVERSE LevelTraverse;
++    LARGE_INTEGER Timeout;
++
++    LevelTraverse = ExAllocatePoolWithTag(NonPagedPool, sizeof(*LevelTraverse), POP_SLEEP_TAG);
++    if (LevelTraverse == NULL)
++    {
++        PopSleepSendToLevel(Traverse, Level, NULL);
++        return;
++    }
++
++    /* Never freed: a request may still complete after the time is up */
++    *LevelTraverse = *Traverse;
++    KeInitializeEvent(&LevelTraverse->Event, NotificationEvent, FALSE);
++    Timeout.QuadPart = -(POP_SHUTDOWN_LEVEL_TIMEOUT_MS * 10000LL);
++    if (!PopSleepSendToLevel(LevelTraverse, Level, &Timeout))
++    {
++        DPRINT1("Shutdown: %ld device(s) of level %lu did not finish S5 in %u s, going on without them\n",
++                ReadAcquire(&LevelTraverse->Pending), Level, POP_SHUTDOWN_LEVEL_TIMEOUT_MS / 1000);
++        InterlockedCompareExchange(&LevelTraverse->Status, STATUS_IO_TIMEOUT, STATUS_SUCCESS);
++    }
++    Traverse->Status = LevelTraverse->Status;
++}
++
+ static
+ NTSTATUS
+ PopSleepSendToPowerDevice(
+@@ -637,13 +677,18 @@ PopSleepSendDevices(
+             Traverse.Status = Status;
+ 
+         for (Level = 1; Level <= DeepestLevel; Level++)
+-            PopSleepSendToLevel(&Traverse, Level);
++            PopSleepSendToLevel(&Traverse, Level, NULL);
+ 
+         return Traverse.Status;
+     }
+ 
+     for (Level = DeepestLevel; Level > 0; Level--)
+-        PopSleepSendToLevel(&Traverse, Level);
++    {
++        if (SystemState == PowerSystemShutdown)
++            PopShutdownSendToLevel(&Traverse, Level);
++        else
++            PopSleepSendToLevel(&Traverse, Level, NULL);
++    }
+ 
+     if (!NT_SUCCESS(Traverse.Status))
+         return Traverse.Status;

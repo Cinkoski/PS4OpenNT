@@ -112,9 +112,12 @@ to hold the power button: it is the only way out of a failure.
    console then resets. Nobody has confirmed yet that the EMC takes the byte-wide
    doorbell write of the HAL, nor that it leaves the request alone until then.
 
-`the devices did not power down in 30 s` names a shutdown that hung on a device;
-the last `Sending the S5 set request to` lines show which ones were asked. Report
-it even though the console went off.
+Every `Sending the S5 set request to <device>` line needs a matching
+`S5 request done by <device>`. `Shutdown: <n> device(s) of level <n> did not finish
+S5` means that a device hung and the shutdown went on without it; `the devices did
+not power down in 30 s` (90 s for a warm restart) that a driver did not even
+return. Report either, with the devices that have no `done` line, even though the
+console went off or restarted.
 
 ## Media deployment
 
