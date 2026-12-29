@@ -624,9 +624,6 @@ TestRejection(void)
     g_Dev.Gs = &Gs;
     CheckRejected(E_NOTIMPL);
     g_Dev.Gs = NULL;
-    g_Dev.DrawAutoSource = &g_Buffers[0];
-    CheckRejected(E_NOTIMPL);
-    g_Dev.DrawAutoSource = NULL;
     g_Dev.Topology = PATCHLIST(3);
     CheckRejected(E_INVALIDARG);
     g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -1071,6 +1068,46 @@ TestPixelUavs(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+static void
+TestDrawAuto(void)
+{
+    static PS4_D3D11_RESOURCE Arguments = {.hAllocation = 32, .ByteSize = 64, .TotalAllocBytes = 64};
+    PS4_D3D11_ELEMENT_LAYOUT Layout = {.NumElements = 1, .Elements = {
+        {.InputSlot = 0, .DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+    PS4_D3D11_RESOURCE *const Buffer = &g_Buffers[1];
+    PS4_D3D11_RESOURCE *const Previous = g_Dev.VertexBuffers[0];
+    const UINT PreviousStride = g_Dev.VertexStrides[0], PreviousOffset = g_Dev.VertexOffsets[0];
+    const PS4_WDDM_3D_CMD *Cmd;
+
+    SetPipeline(pipe_line_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
+    g_Dev.InputLayout = &Layout;
+    Buffer->hSoCursor = 33;
+    g_Dev.VertexBuffers[0] = g_Dev.DrawAutoSource = Buffer;
+    g_Dev.VertexStrides[0] = 16;
+    g_Dev.VertexOffsets[0] = 32;
+    /* Ps4DrawAuto does not know the count and asks for one vertex. */
+    Cmd = DrawWith(&(ARGUMENTS){.Count = 1, .Instances = 1});
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmValidDrawAuto(Cmd));
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO);
+    CHECK(Cmd->VertexOrIndexCount == 0 && Cmd->Topology == PS4_3D_TOPO_PATCHLIST);
+    CHECK(Cmd->DrawAuto.CursorAddress == UINT64_C(33) << 16 && Cmd->DrawAuto.OffsetBytes == 32);
+    CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
+
+    /* The limits of the draws without patches. */
+    CHECK(DrawWith(&(ARGUMENTS){.Indirect = &Arguments}) == NULL && g_Error == E_NOTIMPL);
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    CHECK(DrawWith(&(ARGUMENTS){.Count = 1, .Instances = 1}) == NULL && g_Error == E_NOTIMPL);
+    SetGeometryShader(NULL);
+
+    g_Dev.DrawAutoSource = NULL;
+    g_Dev.InputLayout = NULL;
+    g_Dev.VertexBuffers[0] = Previous;
+    g_Dev.VertexStrides[0] = PreviousStride;
+    g_Dev.VertexOffsets[0] = PreviousOffset;
+    Buffer->hSoCursor = 0;
+}
+
 /* State that the record has in the same place with and without patches. */
 static void
 TestOutputState(void)
@@ -1248,6 +1285,7 @@ int main(void)
     TestRenderTargets();
     TestOutputState();
     TestPixelUavs();
+    TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();
 
