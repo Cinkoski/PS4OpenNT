@@ -7128,7 +7128,8 @@ Ps4IsValid3dPatchSlot(
     if (PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {
         if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) &&
-             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs)) ||
+             RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs) &&
+             Ps4MrtPatchTarget(Cmd, RecordOffset) == NULL) ||
             (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) &&
              (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) == 0UL) ||
             (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndirectBufferAddress) &&

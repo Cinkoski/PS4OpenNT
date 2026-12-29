@@ -6448,6 +6448,93 @@ static void TestTessGeometry(void)
     FixtureDma->Gfx3d = old_gfx3d;
 }
 
+/* Patches with the parts of other layouts: where they lie and which addresses they take. */
+static void TestTessLayouts(void)
+{
+    static const struct
+    {
+        ULONG Version, Slots; /* Patch slots from Cs to the end of the record. */
+        BOOLEAN Mrt, Gs;
+    } layouts[] = {
+        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, 3 + 7, TRUE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, 3 + 7 + 3, TRUE, TRUE},
+    };
+    PS4_GFX3D_STATE gfx3d = {.TessProbePassed = TRUE}, *const old_gfx3d = FixtureDma->Gfx3d;
+    ULONG k, i;
+
+    FixtureDma->Gfx3d = &gfx3d;
+    for (k = 0; k < RTL_NUMBER_OF(layouts); ++k)
+    {
+        PS4_WDDM_3D_CMD base = layouts[k].Gs ? TessGsRecord(PS4_WDDM_3D_CMD_VERSION_TESS_GS, TRUE) :
+                                               TessRecord(4, 16, 3, 1, 3), cmd;
+        const PS4_3D_TESS_DRAW tess = *Ps4WddmTess(&base);
+        PS4_WDDM_3D_ADDRS addrs = {0};
+        PS4_WDDM_3D_MRT targets;
+        BOOLEAN write, dsv;
+        ULONGLONG span;
+        ULONG slots = 0;
+
+        memset(Ps4WddmTessMutable(&base), 0, sizeof(tess));
+        base.Version = layouts[k].Version;
+        *Ps4WddmTessMutable(&base) = tess;
+        if (layouts[k].Mrt)
+        {
+            Ps4WddmMrtMutable(&base)->ExportMask = 0x80;
+            Ps4WddmMrtMutable(&base)->Rtvs[6] = (PS4_3D_RTV_BINDING){.Address = 0x13100,
+                .Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 129, .Height = 5, .PitchBytes = 768,
+                .ColorWriteMask = 6};
+        }
+        CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&base) && PS4_WDDM_3D_CMD_HAS_TESS(&base));
+        CHECK(!!PS4_WDDM_3D_CMD_HAS_MRT(&base) == layouts[k].Mrt);
+        CHECK(!!PS4_WDDM_3D_CMD_HAS_POINT_GS(&base) == layouts[k].Gs && !PS4_WDDM_3D_CMD_HAS_SO(&base));
+        CHECK(!!Ps4WddmTessHasGs(&base) == layouts[k].Gs && Ps4WddmValidTessDraw(&base));
+        CHECK(!layouts[k].Gs || Ps4WddmValidPointGsDraw(&base));
+
+        for (i = FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs); i < sizeof(base); i += 4)
+        {
+            const BOOLEAN ring = i == PS4_3D_TESS_RING_PATCH_OFFSET(&base);
+            const BOOLEAN code = i == PS4_3D_TESS_HS_PATCH_OFFSET(&base) || i == PS4_3D_TESS_DS_PATCH_OFFSET(&base);
+            const BOOLEAN valid = Ps4IsValid3dPatchSlot(&base, i, &write, &dsv);
+
+            CHECK(Ps4TessPatchSpan(&base, i, &span) == (ring || code));
+            if (ring || code)
+                CHECK(valid && write == ring && !dsv);
+            if (layouts[k].Mrt && Ps4MrtPatchTarget(&base, i))
+                CHECK(valid && write && !dsv);
+            slots += valid;
+        }
+        CHECK(slots == layouts[k].Slots);
+
+        cmd = base;
+        Ps4Zero3dCmdAddresses(&cmd);
+        CHECK(!Ps4WddmTess(&cmd)->Hs.CodeAddress && !Ps4WddmTess(&cmd)->Ds.CodeAddress &&
+              !Ps4WddmTess(&cmd)->RingAddress && Ps4WddmValidTessDrawShape(&cmd, FALSE));
+        CHECK(!layouts[k].Mrt || !Ps4WddmMrt(&cmd)->Rtvs[6].Address);
+        CHECK(!layouts[k].Gs || !cmd.PointGs.RingAddress);
+
+        /* A GS needs its own probe; vertex buffers 4..31 need the place of its patches. */
+        CHECK(Ps4WddmTranslateTess(FixtureDma, &base, &addrs) == !layouts[k].Gs);
+        gfx3d.TessGsProbePassed = TRUE;
+        CHECK(Ps4WddmTranslateTess(FixtureDma, &base, &addrs) && addrs.TessHsCode == 0x20200);
+        gfx3d.TessGsProbePassed = FALSE;
+        cmd = base;
+        cmd.Version |= PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS;
+        CHECK(Ps4WddmValidTessDrawShape(&cmd, FALSE) == !layouts[k].Gs);
+        cmd = base;
+        cmd.PointGs.OutputFlags = PS4_3D_GS_WRITES_VIEWPORT;
+        CHECK(!layouts[k].Gs || !Ps4WddmValidTessDrawShape(&cmd, FALSE));
+
+        if (layouts[k].Mrt)
+        {
+            CHECK(Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets));
+            CHECK(targets.Rtvs[6].Address == 0x23100 && targets.ExportMask == 0x80);
+            Ps4WddmMrtMutable(&base)->Flags = PS4_3D_MRT_VOLUME_MIPS;
+            CHECK(!Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets));
+        }
+    }
+    FixtureDma->Gfx3d = old_gfx3d;
+}
+
 static void TestStencilSrv(void)
 {
     PS4_3D_SRV_BINDING srv = {.Format = PS4_3D_FMT_S8_UINT_IN_Y, .Width = 16, .Height = 18,
@@ -7465,6 +7552,7 @@ int main(void)
     TestGeometryGsQualificationGate();
     TestV18Tess();
     TestTessGeometry();
+    TestTessLayouts();
     TestDrawAutoZpass();
     TestTessellationPackets();
     TestTessTriProbePackets();

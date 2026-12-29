@@ -942,7 +942,8 @@ Ps4WddmTranslateMrt(
     ULONG Slot;
     const PS4_3D_MRT_DRAW *Mrt = Ps4WddmMrt(Cmd);
 
-    if ((Mrt->Flags & ~(PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) ? 0UL : PS4_3D_MRT_VOLUME_MIPS)) != 0UL ||
+    if ((Mrt->Flags & ~(PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) || PS4_WDDM_3D_CMD_HAS_TESS(Cmd) ?
+                            0UL : PS4_3D_MRT_VOLUME_MIPS)) != 0UL ||
         Mrt->Reserved != 0UL ||
         (Cmd->DrawFlags & PS4_3D_DRAW_DUAL_SOURCE_BLEND) != 0UL || Cmd->Ps.Mrt0Export != 0UL ||
         (Cmd->Ps.CodeAddress == 0ULL && Mrt->ExportMask != 0UL))
