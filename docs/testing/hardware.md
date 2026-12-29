@@ -179,7 +179,8 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `tess`, `cs` or `fl11` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `msaa`, `tess`, `cs` or
+  `fl11` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -213,6 +214,48 @@ ps4d3d11test limits
 
 DXVK on lavapipe passes all of them but `limits_scratch_large_array`, for which it takes
 too long.
+
+### Multisample cases
+
+The `msaa` cases use a feature level 10 device, so Direct3D 10_1 applications depend on
+them too. They need `-gates on` and a restart:
+
+```bat
+ps4d3d11test msaa
+```
+
+Each case clears an image, draws into every second sample, copies the image, loads every
+sample of both images and, where Direct3D defines it, resolves. One run covers all formats
+of the case. The message lists each wrong one as `NAME:step(pixels, first color)` with the
+step `load`, `copy` or `resolve`. In the color `aabbggrr`, `rr` has one bit for each wrong
+channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the stencil.
+
+| Cases | Gates | Formats |
+|---|---|---|
+| `msaa_4x_color`, `msaa_8x_color` | `msaa` | the formats of the older probes; 128 bits only with 4 samples |
+| `msaa_4x_more_formats`, `msaa_8x_more_formats` | `msaa`, `msaa-formats` | SNORM, the other integers, `A8_UNORM`, `B8G8R8A8_UNORM_SRGB` |
+| `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
+| `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
+
+No console has run them yet. `unsupported` behind a name means that the driver reports no
+such sample count: a probe did not pass, or an environment variable is missing. The test
+sets the variables itself. For other programs, these switches open the formats:
+
+| Formats with 4 and 8 samples | Probes in the display driver key, all off by default | Environment |
+|---|---|---|
+| RGBA8 and BGRA8 UNORM | `GfxMsaaResolveProbe`, `GfxMsaaRasterProbe` | none for Direct3D 11 |
+| other UNORM and FLOAT | same | `PS4_D3D11_MSAA=1` |
+| RGBA8 sRGB | same and `GfxMsaaSrgbResolveProbe` | also `PS4_D3D11_MSAA_SRGB=1` |
+| RGBA8 UINT and SINT | same and `GfxMsaaIntegerClearProbe` | also `PS4_D3D11_MSAA_INTEGER=1` |
+| SNORM, other integers, A8, BGRA8 sRGB, typeless color | same and `GfxMsaaFormatsProbe` | `PS4_D3D11_MSAA=1` |
+| D16, D32, D32S8, D24S8 | same and `GfxMsaaDepthProbe` | `PS4_D3D11_MSAA=1` |
+| shader views of depth | also `GfxMsaaDepthSrvProbe`, `GfxMsaaD16SrvProbe`, `GfxMsaaD32S8SrvsProbe` (also D24S8) | `PS4_D3D11_MSAA=1` |
+
+Direct3D 10 devices need `PS4_D3D11_MSAA=1` for every format. To lift a gate, first let the
+probe and the `msaa` cases pass on a console at 4x and 8x, then make the probe run by
+default, and remove the environment check last.
+
+DXVK on lavapipe passes the 4x cases. It has no 8 samples, so the 8x cases fail there.
 
 ### Tessellation cases
 
@@ -313,7 +356,7 @@ not have yet, so they fail until these exist:
 | `fl11_mips_2d_rgba8`, `fl11_mips_lod` | `PASS`: the only layout that the driver samples with mips |
 | Other `fl11_mips_*`, `fl11_rendered_mips_*`, `fl11_generate_mips_sampled`, `fl11_texture_16k_mips` | `FAIL`: the shader reads the first mip instead of the others. `Load` from a `Texture3D` is right |
 | `fl11_mip_views_*`, `fl11_mip_chain`, other `fl11_generate_mips_*` | `PASS`: views of one mip, and GPU writes to mips |
-| `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `FAIL`: the message lists the formats without that sample count |
+| `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `PASS` with the gates `msaa`, `msaa-depth` and `msaa-formats`; otherwise the message lists the formats without that sample count |
 | `fl11_texture_16k_*`, `fl11_texture_2048_slices`, `fl11_buffer_160mb`, `fl11_input_32_*`, `fl11_deferred_*` | `PASS` |
 | `fl11_msaa_*_resolve`, `fl11_msaa_*_depth`, `fl11_statistics`, `fl11_predicate` | `PASS` with the gates `msaa`, `msaa-depth`, `statistics` and `predicate`, which no console run has opened together yet |
 

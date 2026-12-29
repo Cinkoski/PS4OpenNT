@@ -1164,14 +1164,13 @@ template <UINT SAMPLES> static void MsaaResolve(Test &T)
     }
 }
 
-/* A near square, then a far one behind it. The driver has no D24_UNORM_S8_UINT with samples
- * yet; the _formats cases report that. */
+/* A near square, then a far one behind it. */
 template <UINT SAMPLES> static void MsaaDepth(Test &T)
 {
     static const NamedFormat Kinds[] =
     {
         {DXGI_FORMAT_D16_UNORM, "D16_UNORM"}, {DXGI_FORMAT_D32_FLOAT, "D32_FLOAT"},
-        {DXGI_FORMAT_D32_FLOAT_S8X24_UINT, "D32_FLOAT_S8X24_UINT"},
+        {DXGI_FORMAT_D32_FLOAT_S8X24_UINT, "D32_FLOAT_S8X24_UINT"}, {DXGI_FORMAT_D24_UNORM_S8_UINT, "D24_UNORM_S8_UINT"},
     };
     static const float Black[4] = {0, 0, 0, 1};
 
@@ -1367,11 +1366,11 @@ const Case FeatureLevelCases[] =
     {"fl11_input_32_buffers", FL11, Buffers32, "32 input elements from 32 vertex buffers"},
     {"fl11_deferred_draws", FL11, DeferredDraws, "command list with draws, dynamic data and constants, executed three times"},
     {"fl11_deferred_dispatches", FL11 | GATE_COMPUTE, DeferredDispatches, "command list with dispatches"},
-    {"fl11_msaa_4x_formats", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaSupport<4>, "4 samples reported for all required formats"},
-    {"fl11_msaa_8x_formats", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaSupport<8>, "8 samples reported for all required formats"},
+    {"fl11_msaa_4x_formats", FL11 | GATE_MSAA | GATE_MSAA_DEPTH | GATE_MSAA_FORMATS, MsaaSupport<4>, "4 samples reported for all required formats"},
+    {"fl11_msaa_8x_formats", FL11 | GATE_MSAA | GATE_MSAA_DEPTH | GATE_MSAA_FORMATS, MsaaSupport<8>, "8 samples reported for all required formats"},
     {"fl11_msaa_4x_resolve", FL11 | GATE_MSAA, MsaaResolve<4>, "4 samples, sample mask, resolve"},
     {"fl11_msaa_8x_resolve", FL11 | GATE_MSAA, MsaaResolve<8>, "same, 8 samples"},
-    {"fl11_msaa_4x_depth", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaDepth<4>, "depth test with 4 samples, D16, D32 and D32 with stencil"},
+    {"fl11_msaa_4x_depth", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaDepth<4>, "depth test with 4 samples, every depth format"},
     {"fl11_msaa_8x_depth", FL11 | GATE_MSAA | GATE_MSAA_DEPTH, MsaaDepth<8>, "same, 8 samples"},
     {"fl11_statistics", FL11 | GATE_STATISTICS | GATE_COMPUTE, Statistics, "pipeline statistics of draws and dispatches"},
     {"fl11_predicate", FL11 | GATE_PREDICATE, Predicates, "occlusion predicates decide about draws"},
