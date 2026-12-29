@@ -15,6 +15,9 @@
 #define PS4_D3D11_MAX_SRVS 16U
 #define PS4_D3D11_MAX_SAMPLERS 16U
 #define PS4_GCN_SO_STREAM_DWORDS 16U
+#define PS4_GCN_SO_SLOTS 4
+#define FALSE 0
+#define TRUE 1
 #define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ZeroMemory(p, n) memset((p), 0, (n))
 #define E_INVALIDARG (-1)
@@ -33,7 +36,8 @@
 } while (0)
 
 typedef void VOID;
-typedef unsigned int UINT;
+typedef unsigned int UINT, ULONG;
+typedef int BOOL;
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE;
 typedef struct { void *pDrvPrivate; } D3D10DDI_HRESOURCE;
 typedef struct { void *pDrvPrivate; } D3D10DDI_HSHADERRESOURCEVIEW;
@@ -90,6 +94,7 @@ typedef struct
 } PS4_D3D11_DEVICE;
 
 static int SoForwarded;
+static UINT SoStrides[4];
 static void Ps4SetError(PS4_D3D11_DEVICE *device, int error) { device->Gs = (void *)(intptr_t)error; }
 static void Ps4CreateGeometryShaderWithStreamOutput(
     D3D10DDI_HDEVICE device,
@@ -99,14 +104,12 @@ static void Ps4CreateGeometryShaderWithStreamOutput(
 {
     (void)device; (void)shader; (void)rt_shader; (void)signatures;
     CHECK_VOID(create && create->pShaderCode && create->NumEntries == 2 &&
-          create->NumStrides == 1 && create->RasterizedStream == 0);
-    CHECK_VOID(create->BufferStridesInBytes && create->BufferStridesInBytes[0] == 24);
+          create->NumStrides == 4 && create->RasterizedStream == 0 && create->BufferStridesInBytes);
+    memcpy(SoStrides, create->BufferStridesInBytes, sizeof(SoStrides));
     CHECK_VOID(create->pOutputStreamDecl[0].Stream == 0 &&
-          create->pOutputStreamDecl[0].OutputSlot == 0 &&
           create->pOutputStreamDecl[0].RegisterIndex == 2 &&
           create->pOutputStreamDecl[0].RegisterMask == 0xf);
     CHECK_VOID(create->pOutputStreamDecl[1].Stream == 0 &&
-          create->pOutputStreamDecl[1].OutputSlot == 0 &&
           create->pOutputStreamDecl[1].RegisterIndex == 4 &&
           create->pOutputStreamDecl[1].RegisterMask == 0x3);
     ++SoForwarded;
@@ -186,7 +189,7 @@ main(void)
     CHECK(device.Gs == NULL && device.Hs == NULL && device.Ds == NULL);
     {
         const UINT code[] = {1};
-        const D3D10DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY entries[] = {
+        D3D10DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY entries[] = {
             {0, 2, 0xf}, {0, 4, 0x3}
         };
         const D3D10DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT create = {
@@ -195,7 +198,18 @@ main(void)
         Ps4CreateGeometryShaderWithStreamOutput10(
             hdevice, &create, (D3D10DDI_HSHADER){&shaders[0]},
             (D3D10DDI_HRTSHADER){NULL}, NULL);
-        CHECK(SoForwarded == 1);
+        CHECK(SoForwarded == 1 && SoStrides[0] == 24 && !SoStrides[1] && !SoStrides[2] && !SoStrides[3]);
+        /* The application gives no strides for several buffers. */
+        entries[1].OutputSlot = 3;
+        Ps4CreateGeometryShaderWithStreamOutput10(
+            hdevice, &create, (D3D10DDI_HSHADER){&shaders[0]},
+            (D3D10DDI_HRTSHADER){NULL}, NULL);
+        CHECK(SoForwarded == 2 && SoStrides[0] == 16 && !SoStrides[1] && !SoStrides[2] && SoStrides[3] == 8);
+        entries[1].OutputSlot = 4;
+        Ps4CreateGeometryShaderWithStreamOutput10(
+            hdevice, &create, (D3D10DDI_HSHADER){&shaders[0]},
+            (D3D10DDI_HRTSHADER){NULL}, NULL);
+        CHECK(SoForwarded == 2);
     }
     return EXIT_SUCCESS;
 }

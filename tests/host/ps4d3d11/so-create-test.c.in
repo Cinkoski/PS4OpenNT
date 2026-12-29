@@ -97,6 +97,17 @@ static void Ps4DumpFailedDxbc(const PS4_D3D11_SHADER *Shader, UINT64 Hash, const
     (void)Shader; (void)Hash; (void)Prog;
 }
 
+static UINT PlainShaders;
+
+static void Ps4CreateGeometryShaderCommon(D3D10DDI_HDEVICE Device, const UINT *Code, D3D10DDI_HSHADER Shader,
+                                          D3D10DDI_HRTSHADER RtShader, const void *Signatures,
+                                          const void *Signatures11_1)
+{
+    (void)Device; (void)Shader; (void)RtShader; (void)Signatures; (void)Signatures11_1;
+    CHECK(Code != NULL);
+    ++PlainShaders;
+}
+
 @Ps4CreateGeometryShaderWithStreamOutputCommon@
 
 /* Creates the shader with one entry of i + 1 components for buffer i, then
@@ -127,8 +138,26 @@ static void Check(const UINT *Strides, UINT Count)
     free(Shader.SoEntries);
 }
 
+/* A shader without entries has no stream output. */
+static void CheckNoEntries(void)
+{
+    static const UINT Code[] = {1};
+    D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT Create = {Code, NULL, 0, NULL, 0, 0};
+    static PS4_D3D11_SHADER Shader;
+    PS4_D3D11_DEVICE Device = {TRUE, TRUE, S_OK};
+
+    Ps4CreateGeometryShaderWithStreamOutputCommon(
+        (D3D10DDI_HDEVICE){&Device}, &Create, (D3D10DDI_HSHADER){&Shader}, (D3D10DDI_HRTSHADER){NULL}, NULL, NULL);
+    CHECK(Device.Error == S_OK && PlainShaders == 1);
+    Create.pShaderCode = NULL;
+    Ps4CreateGeometryShaderWithStreamOutputCommon(
+        (D3D10DDI_HDEVICE){&Device}, &Create, (D3D10DDI_HSHADER){&Shader}, (D3D10DDI_HRTSHADER){NULL}, NULL, NULL);
+    CHECK(Device.Error == E_NOTIMPL && PlainShaders == 1);
+}
+
 int main(void)
 {
+    CheckNoEntries();
     /* The four-buffer declaration of ps4d3d11test, then gaps and the largest stride. */
     Check((const UINT[]){4, 8, 12, 16}, 4);
     Check((const UINT[]){2048, 12, 16, 20}, 4);
