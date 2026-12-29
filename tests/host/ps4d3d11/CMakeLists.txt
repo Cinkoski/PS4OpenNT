@@ -194,7 +194,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
               Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
               Ps4PlanGsBindings Ps4PlanTessBindings Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitMappedBindings
-              Ps4EmitGsBindings Ps4TessTables Ps4EmitTessBindings Ps4VsFitsSoRecord Ps4ResolveSoVsVariant
+              Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
+              Ps4VsFitsSoRecord Ps4ResolveSoVsVariant
               Ps4SoActiveSlots Ps4SoStatsCovered Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4ViewportScissor Ps4EmitDraw)
     umd_function(${entry})

@@ -23,17 +23,23 @@ static PS4_GCN_TESS_LAYOUT Layout;
 static PS4_GCN_PROGRAM Programs[2];
 
 int
-TessResourcesCompile(TESS_RESOURCES_STAGE stages[2], uint32_t *lds_bytes, uint32_t *offchip_bytes)
+TessResourcesCompile(int volumes, TESS_RESOURCES_STAGE stages[2], uint32_t *lds_bytes, uint32_t *offchip_bytes)
 {
+    const uint32_t *hs_code = volumes ? tess_volumes_hs_shex : tess_resources_hs_shex;
+    const uint32_t *ds_code = volumes ? tess_volumes_ds_shex : tess_resources_ds_shex;
+    const uint32_t hs_dwords = volumes ? DWORDS(tess_volumes_hs_shex) : DWORDS(tess_resources_hs_shex);
+    const uint32_t ds_dwords = volumes ? DWORDS(tess_volumes_ds_shex) : DWORDS(tess_resources_ds_shex);
     PS4_GCN_ADVANCED_STAGE_INFO hs, ds;
     uint32_t i;
 
-    if (Ps4GcnReadAdvancedStageInfo(tess_resources_hs_shex, DWORDS(tess_resources_hs_shex), &hs) ||
-        Ps4GcnReadAdvancedStageInfo(tess_resources_ds_shex, DWORDS(tess_resources_ds_shex), &ds) ||
+    for (i = 0u; i < 2u; ++i)
+        Ps4GcnFreeProgram(&Programs[i]);
+    if (Ps4GcnReadAdvancedStageInfo(hs_code, hs_dwords, &hs) ||
+        Ps4GcnReadAdvancedStageInfo(ds_code, ds_dwords, &ds) ||
         Ps4GcnPlanTessLayout(&hs, &ds, &Layout) ||
-        Ps4GcnCompileDxbcHs(tess_resources_hs_shex, DWORDS(tess_resources_hs_shex), &Layout, &Programs[0]) ||
-        Ps4GcnCompileDxbcDs(tess_resources_ds_shex, DWORDS(tess_resources_ds_shex), NULL, 0u, 0u, 0u, &Layout,
-                            &Programs[1]))
+        Ps4GcnCompileDxbcHs(hs_code, hs_dwords, &Layout, &Programs[0]) ||
+        Ps4GcnCompileDxbcDs(ds_code, ds_dwords, NULL, 0u, 0u, 0u, &Layout, &Programs[1]) ||
+        Programs[0].UsesVolumeMipLoads != (uint32_t)volumes || Programs[1].UsesVolumeMipLoads != (uint32_t)volumes)
     {
         fprintf(stderr, "compile: %s%s\n", Programs[0].ErrorMsg, Programs[1].ErrorMsg);
         return -1;

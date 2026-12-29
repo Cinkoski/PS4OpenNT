@@ -1861,6 +1861,9 @@ execute_mimg(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t dw1)
             uint32_t width = (vm->Sgprs[resource + 2u] & 0x3fffu) + 1u;
             if (x >= width)
                 continue;
+            /* The slices of a linear volume follow each other without a gap. */
+            if (op == 0u && vm->Sgprs[resource + 3u] >> 28 == 10u)
+                y += vm->Vgprs[address + 2u][lane] * (((vm->Sgprs[resource + 2u] >> 14) & 0x3fffu) + 1u);
             /* LOAD_MIP: the level follows x and y. Images have one level. */
             if (op == 1u && vm->Vgprs[address + 2u][lane])
                 return vm_fail(vm, "unsupported mip level at PC %u", vm->Pc);

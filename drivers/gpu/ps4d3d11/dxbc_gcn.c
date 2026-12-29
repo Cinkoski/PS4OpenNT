@@ -6597,6 +6597,21 @@ find_innermost_call(GCN_CTX *c)
  * Texture Sampling / Load / Resinfo Emitters
  * ============================================================================ */
 
+/* The mip descriptors of the volumes in slots 0..7, from the table pointer of the stage. */
+static uint32_t
+volume_table_offset(const GCN_CTX *c)
+{
+    if (c->VsSrvTableOffset)
+        return c->VsSrvTableOffset + PS4_VS_SRV_VOLUME_OFFSET;
+    if (c->Stage == PS4_GCN_STAGE_CS)
+        return PS4_CS_TBL_VOLUME_BYTES;
+    if (c->Stage == PS4_GCN_STAGE_HS)
+        return PS4_3D_HS_TBL_VOLUMES;
+    if (is_domain_shader(c))
+        return PS4_3D_DS_TBL_VOLUMES;
+    return srv_table_bias(c) + PS4_PS_TBL_VOLUME_BYTES;
+}
+
 static void
 emit_volume_mip_load(GCN_CTX *c, uint32_t slot, uint32_t vaddr, uint32_t vdata)
 {
@@ -6606,9 +6621,6 @@ emit_volume_mip_load(GCN_CTX *c, uint32_t slot, uint32_t vaddr, uint32_t vdata)
     const uint32_t remaining = SGPR_SCRATCH0;
     const uint32_t saved = SGPR_SCRATCH0 + 2u;
     uint32_t skip, loop, i;
-    uint32_t offset = c->VsSrvTableOffset ? c->VsSrvTableOffset + PS4_VS_SRV_VOLUME_OFFSET :
-                      c->Stage == PS4_GCN_STAGE_CS ? PS4_CS_TBL_VOLUME_BYTES :
-                      srv_table_bias(c) + PS4_PS_TBL_VOLUME_BYTES;
 
     if (slot >= 8u)
     {
@@ -6625,7 +6637,7 @@ emit_volume_mip_load(GCN_CTX *c, uint32_t slot, uint32_t vaddr, uint32_t vdata)
     emit_vop3(c, VOP3_CMP_LT_U32, GCN_SRC_VCC_LO, GCN_VSRC(vmip), SGPR_TMP_SAMP4 + 3u, 0u, 0u, 0u, 0u);
     emit_sop1(c, SOP1_AND_SAVEEXEC_B64, saved, GCN_SRC_VCC_LO);
     skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
-    emit_sop1_lit(c, SOP1_MOV_B32, sbase, offset + slot * PS4_VOLUME_SRV_BYTES);
+    emit_sop1_lit(c, SOP1_MOV_B32, sbase, volume_table_offset(c) + slot * PS4_VOLUME_SRV_BYTES);
 
     /* A wave's image descriptor is scalar; load separately for each active mip. */
     loop = c->CodeLen;
@@ -10492,6 +10504,7 @@ finish_point_program(GCN_CTX *c, PS4_GCN_PROGRAM *out, PS4_GCN_STAGE stage, uint
     out->VsDistanceMasks = (c->Options & PS4_GCN_COMPILE_VS_POINT_CLIP) ?
         0u : c->VsDistanceMasks;
     memcpy(out->ParamRegMap, c->ParamRegMap, sizeof(out->ParamRegMap));
+    out->UsesVolumeMipLoads = c->UsesVolumeMipLoads;
     export_binding_slots(c, out);
 }
 
@@ -11301,11 +11314,6 @@ Ps4GcnCompileDxbcHs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_TESS_LA
             goto fail;
     emit_hs_patch_outputs(&c, info.PatchConstantMask);
     patch_branch(&c, skip, c.CodeLen);
-    if (c.UsesVolumeMipLoads)
-    {
-        ctx_fail(&c, "HS Texture3D loads support only mip 0");
-        goto fail;
-    }
     emit_sopp(&c, SOPP_ENDPGM, 0);
     if (c.Failed)
         goto fail;
