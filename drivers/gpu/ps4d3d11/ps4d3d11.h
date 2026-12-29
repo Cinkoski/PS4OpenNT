@@ -42,6 +42,8 @@ extern "C" {
 
 #define PS4_D3D11_MAX_PATCHES_PER_CMD   64U
 #define PS4_D3D11_MAX_ALLOCS_PER_CMD    64U
+/* More waves can run at once only if the ring does not get larger than this. */
+#define PS4_D3D11_SCRATCH_RING_BYTES    (32U * 1024U * 1024U)
 
 #define PS4_D3D11_PAGE_SIZE             4096U
 #define PS4_D3D11_SURFACE_ALIGN         256U
@@ -280,6 +282,7 @@ typedef struct _PS4_D3D11_SHADER_VARIANT
     UINT UsesInstanceId;
     UINT ThreadGroupSize[3];
     UINT LdsBytes;
+    UINT ScratchBytesPerWave; /* 0 if no register is spilled. */
     UINT64 LastQueuedBatch;
     BOOL SeparateSrvs;
 } PS4_D3D11_SHADER_VARIANT;
@@ -616,6 +619,10 @@ typedef struct _PS4_D3D11_DEVICE
     UINT PointGsRingBytes;
     UINT64 PointGsRingBatch;
     D3DKMT_HANDLE hTessRing; /* PS4_GFX7_TESS_RING_BYTES, shared by all draws. */
+    D3DKMT_HANDLE hScratchRing; /* Shared by all draws and dispatches. */
+    UINT ScratchRingBytes;
+    UINT64 ScratchRingBatch;
+    BOOL HasShaderScratch;
     BOOL HasHardwareResourceMinLod;
     BOOL HasTessellation;
     BOOL HasTessellationGs; /* With a geometry shader or stream output behind it. */

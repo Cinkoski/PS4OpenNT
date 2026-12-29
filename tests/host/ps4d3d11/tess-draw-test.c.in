@@ -158,22 +158,34 @@ typedef struct _PS4_D3D11_VERTEX_STREAM
 
 static HRESULT g_Error;
 static UINT g_NextAllocation, g_LiveAllocations, g_RingAllocations, g_Compilations;
+static UINT g_ScratchRings, g_LargestRing = UINT32_MAX;
 static UINT g_Memory[1 << 18];
 
 static void Ps4SetError(PS4_D3D11_DEVICE *Dev, HRESULT Hr) { (void)Dev; g_Error = Hr; }
 static void *Ps4Alloc(SIZE_T Size) { return calloc(1, Size); }
 static void Ps4Free(void *Ptr) { free(Ptr); }
 
+/* No program here is as large as the smallest ring. The ring of the GS is too, but it is made first. */
+static BOOL
+IsScratchRing(UINT ByteSize)
+{
+    return ByteSize >= 512U * 1024U;
+}
+
 static HRESULT
 Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *Dev, UINT ByteSize, D3DKMT_HANDLE *OutAlloc, UINT *OutAlignedBytes)
 {
     (void)Dev;
+    if (IsScratchRing(ByteSize) && ByteSize > g_LargestRing)
+        return E_OUTOFMEMORY;
     *OutAlloc = ++g_NextAllocation;
     ++g_LiveAllocations;
     if (ByteSize == PS4_GFX7_TESS_RING_BYTES)
         ++g_RingAllocations;
+    else if (IsScratchRing(ByteSize))
+        ++g_ScratchRings;
     else
-        ++g_Compilations; /* Only programs and the ring are allocated here. */
+        ++g_Compilations; /* Only programs and the rings are allocated here. */
     if (OutAlignedBytes != NULL)
         *OutAlignedBytes = Ps4AlignUpU32(ByteSize, PS4_D3D11_PAGE_SIZE);
     return S_OK;
@@ -1302,6 +1314,179 @@ TestStreamOutput(void)
         Ps4DeallocateStandalone(&g_Dev, g_SoTargets[i].hSoCursor);
 }
 
+/* ---- Shaders that spill registers ---- */
+
+/* Code with Count more temps, which do not fit in the registers. */
+static const UINT *
+WithTemps(const UINT *Code, UINT Count)
+{
+    static UINT Copies[8][8192];
+    static UINT Next;
+    UINT *const Out = Copies[Next++ % ARRAYSIZE(Copies)];
+    UINT In = 2, Length = 2, Temps = UINT_MAX, i, j;
+
+    memcpy(Out, Code, 2 * sizeof(UINT));
+    while (In < Code[1])
+    {
+        const UINT Opcode = Code[In] & 0x7ff;
+        const UINT Dwords = Opcode == 0x35 ? Code[In + 1] : (Code[In] >> 24) & 0x7f;
+
+        /* The first instruction behind the declarations. */
+        if (Count != 0 && !(Opcode >= 0x58 && Opcode <= 0x6a) && !(Opcode >= 0x71 && Opcode <= 0x74) &&
+            !(Opcode >= 0x8f && Opcode <= 0xa2))
+        {
+            CHECK(Length + 8 * Count + 2 < ARRAYSIZE(Copies[0]));
+            if (Temps == UINT_MAX)
+            {
+                Out[Length++] = 0x02000068; /* dcl_temps */
+                Out[Length++] = Count;
+                Temps = 0;
+            }
+            for (i = 0; i < Count; ++i)
+            {
+                Out[Length++] = 0x08000036; /* mov r#.xyzw, l(x, y, z, w) */
+                Out[Length++] = 0x001000f2;
+                Out[Length++] = Temps + i;
+                Out[Length++] = 0x00004002;
+                for (j = 0; j < 4; ++j)
+                    Out[Length++] = 4 * i + j;
+            }
+            Count = 0;
+        }
+        CHECK(Dwords != 0 && Length + Dwords < ARRAYSIZE(Copies[0]));
+        memcpy(Out + Length, Code + In, Dwords * sizeof(UINT));
+        if (Opcode == 0x68 && Temps == UINT_MAX)
+        {
+            Temps = Code[In + 1];
+            Out[Length + 1] += Count;
+        }
+        In += Dwords;
+        Length += Dwords;
+    }
+    CHECK(Count == 0);
+    Out[1] = Length;
+    return Out;
+}
+
+static const PS4_3D_SRV_BINDING *
+CheckScratch(const PS4_WDDM_3D_CMD *Cmd, UINT WaveBytes)
+{
+    const PS4_3D_SRV_BINDING *Ring;
+
+    CHECK(Cmd != NULL && Ps4WddmValidExtLayout(Cmd));
+    Ring = Ps4WddmScratchRing(Cmd);
+    CHECK(Ring != NULL && WaveBytes != 0 && Ring->Width == WaveBytes);
+    CHECK(Ring->Address == (UINT64)g_Dev.hScratchRing << 16 && Ring->ByteSize == g_Dev.ScratchRingBytes);
+    CHECK(Ring->ByteSize >= WaveBytes * PS4_3D_SCRATCH_MIN_WAVES);
+    return Ring;
+}
+
+static void
+SetTriangles(void)
+{
+    g_Dev.Hs = g_Dev.Ds = NULL;
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+}
+
+static void
+TestScratch(void)
+{
+    const PS4_WDDM_3D_CMD *Cmd;
+    static PS4_D3D11_SHADER Other;
+    const UINT Rings = g_ScratchRings;
+    UINT Small, Large, Batch, i;
+
+    g_Dev.HasShaderScratch = TRUE;
+    /* Pixels. */
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetTriangles();
+    CHECK(Ps4WddmScratchRing(Draw(3)) == NULL && g_Dev.hScratchRing == 0);
+    SetPixelShader(WithTemps(tess_probe_ps_shex, 100));
+    Small = g_Ps.DefaultVariant.ScratchBytesPerWave;
+    CheckScratch(Draw(3), Small);
+    CHECK(g_Dev.ScratchRingBytes >= Small * PS4_3D_SCRATCH_MAX_WAVES);
+    CheckScratch(Draw(3), Small);
+    CHECK(g_ScratchRings == Rings + 1);
+
+    /* The largest program sets the size of all; the old ring outlives the batch that uses it. */
+    Create(&Other, PS4_GCN_STAGE_VS, WithTemps(tess_probe_vs_shex, 600), NULL);
+    g_Dev.Vs = &Other;
+    Batch = (UINT)g_Dev.CurrentBatch;
+    CHECK(g_Dev.CommandOffset != 0);
+    /* Draw() cannot find a record in a new batch. */
+    Ps4EmitDraw(&g_Dev, FALSE, 3, 1, 6, 0, 0, NULL, 0);
+    CHECK(g_Error == S_OK && g_Dev.CurrentBatch == Batch + 1);
+    Cmd = Draw(3);
+    Large = Cmd != NULL && Ps4WddmScratchRing(Cmd) != NULL ? Ps4WddmScratchRing(Cmd)->Width : 0;
+    CHECK(Large > Small);
+    CheckScratch(Cmd, Large);
+    CHECK(g_ScratchRings == Rings + 2);
+    SetPixelShader(tess_probe_ps_shex);
+    CheckScratch(Draw(3), Large);
+    Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&Other});
+    g_Dev.Vs = &g_Vs;
+
+    /* Patches, with and without a GS; each of the stages alone. */
+    for (i = 0; i < 4; ++i)
+    {
+        SetPipeline(i == 0 ? WithTemps(tess_probe_vs_shex, 100) : tess_probe_vs_shex,
+                    i == 1 ? WithTemps(tess_probe_fill_hs_shex, 100) : tess_probe_fill_hs_shex,
+                    i == 2 ? WithTemps(tess_probe_fill_ds_shex, 100) : tess_probe_fill_ds_shex, 4);
+        SetGeometryShader(i == 3 ? WithTemps(tess_probe_fill_gs_shex, 100) : NULL);
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmScratchRing(Cmd) != NULL);
+        CheckScratch(Cmd, Ps4WddmScratchRing(Cmd)->Width);
+        CHECK(((Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_TABLES) != 0) == (i == 1 || i == 2));
+    }
+    SetGeometryShader(NULL);
+
+    /* Behind the SRV sections, and in a record of stream output. */
+    BindStageResources();
+    g_Dev.HasExperimentalSrvExt = TRUE;
+    SetPipeline(tess_resources_vs_shex, tess_resources_hs_shex, WithTemps(tess_resources_ds_shex, 100), 4);
+    Cmd = Draw(32);
+    CheckStageResources(Cmd, 1, 28);
+    CheckScratch(Cmd, Ps4WddmScratchRing(Cmd) != NULL ? Ps4WddmScratchRing(Cmd)->Width : 0);
+    g_Dev.HasExperimentalSrvExt = FALSE;
+    g_Dev.SoTargets[0] = &g_SoTargets[0];
+    g_Dev.SoTargets[3] = &g_SoTargets[1];
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    for (i = 0; i < 2; ++i)
+    {
+        SetStreamOutput(WithTemps(tess_probe_shared_gs_shex, 100), i ? 0 : UINT_MAX);
+        Cmd = Draw(32);
+        CheckStreamOutput(Cmd, i ? 0 : UINT_MAX);
+        CheckScratch(Cmd, Ps4WddmScratchRing(Cmd) != NULL ? Ps4WddmScratchRing(Cmd)->Width : 0);
+    }
+    SetGeometryShader(NULL);
+    g_Dev.SoTargets[0] = g_Dev.SoTargets[3] = NULL;
+
+    /* A ring with fewer waves if there is no memory for a large one. */
+    Ps4FlushCommandBuffer(&g_Dev);
+    Ps4DeallocateStandalone(&g_Dev, g_Dev.hScratchRing);
+    g_Dev.hScratchRing = g_Dev.ScratchRingBytes = 0;
+    SetTriangles();
+    SetPixelShader(WithTemps(tess_probe_ps_shex, 100));
+    g_LargestRing = Small * PS4_3D_SCRATCH_MIN_WAVES;
+    CheckScratch(Draw(3), Small);
+    CHECK(g_Dev.ScratchRingBytes < Small * PS4_3D_SCRATCH_MAX_WAVES);
+    Ps4FlushCommandBuffer(&g_Dev);
+    Ps4DeallocateStandalone(&g_Dev, g_Dev.hScratchRing);
+    g_Dev.hScratchRing = g_Dev.ScratchRingBytes = 0;
+    g_LargestRing = Small * PS4_3D_SCRATCH_MIN_WAVES - 1;
+    CHECK(Draw(3) == NULL && g_Error == E_OUTOFMEMORY);
+    g_LargestRing = UINT32_MAX;
+
+    /* A miniport without the feature gets no such shader. */
+    g_Dev.HasShaderScratch = FALSE;
+    Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ps});
+    Create(&g_Ps, PS4_GCN_STAGE_PS, WithTemps(tess_probe_ps_shex, 100), NULL);
+    CHECK(Ps4CompileShaderVariant(&g_Dev, &g_Ps, NULL, 0, 0, PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL,
+                                  &g_Ps.DefaultVariant) == E_NOTIMPL);
+    g_Dev.Ps = &g_Ps;
+    SetPixelShader(tess_probe_ps_shex);
+}
+
 int main(void)
 {
     UINT Points;
@@ -1328,6 +1513,7 @@ int main(void)
     TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();
+    TestScratch();
 
     /* Only the rings of the tessellator and of the GS outlive the shaders. */
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ps});
