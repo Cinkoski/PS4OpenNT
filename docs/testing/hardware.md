@@ -192,7 +192,7 @@ Both logs, complete, are the test result.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
-  `queries`, `tess`, `cs` or `fl11` one group,
+  `queries`, `tess`, `cs`, `fl11` or `omuav` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -518,6 +518,25 @@ self-test passes at the start; `-gates on` has no value for it.
 
 DXVK on lavapipe passes all of them but `cs_uav_texture3d_slices`, where it ignores the
 first slice of the view.
+
+### Output-merger UAV cases
+
+The `omuav` cases use a feature level 11_0 device and need the gate `ps-uav`, so they need
+`-gates on` and a restart like the `tess` cases. Without the gate all of them print `SKIP`.
+`GfxExperimentalPsUavs` has no probe, so nothing has tested the path before the first case.
+
+- Start with `om_uav_slots_1`: one target and the simplest stores. Then `om_uav_slots_0`, where
+  only the stores show that the shader ran.
+- `pixels` in a message counts runs of the pixel shader per rectangle. Too few in
+  `om_uav_depth_late` or `om_uav_color_mask` means that the hardware skipped pixels without a
+  visible result; too many in `om_uav_depth_early` means that the depth test came too late.
+- A failure of `om_uav_draw_to_draw`, `om_uav_indirect` or `om_uav_turns` alone means that a
+  flush between two commands is missing.
+- `om_uav_gs*`, `om_uav_msaa*`, `om_uav_predicate_gpu` and `om_uav_resources` also need the gates
+  of those paths. `tess_ps_uav` covers patches.
+
+DXVK on lavapipe passes all of them but `om_uav_predicate*`, because it ignores predicates, and
+`om_uav_gs_so`, because it draws nothing for rasterized stream output.
 
 ### Feature level 11_0 cases
 
