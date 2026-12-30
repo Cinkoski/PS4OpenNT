@@ -1304,8 +1304,6 @@ Ps4HwHandleQueryInfo(
         Info->Header.Reserved |= PS4GPU_INFO_MSAA_PREDICATED_RESOLVE;
     if (Hw->Gfx3d.SeparateVsSrvsProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_VS_SRVS;
-    if (Hw->Gfx3d.ExperimentalPsUavsEnabled)
-        Info->Header.Reserved |= PS4GPU_INFO_EXPERIMENTAL_PS_UAVS | PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS;
     if (Hw->Gfx3d.CompiledVsSoProbePassed)
         Info->Header.Reserved |= PS4GPU_INFO_PRIVATE_SO_SLOT0;
     if (Hw->Gfx3d.CompiledVsSoProbePassed && Hw->Gfx3d.MultiSlotSoProbePassed)

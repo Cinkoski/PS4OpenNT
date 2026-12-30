@@ -79,7 +79,7 @@ CheckScratch(UCHAR *Buffer)
 {
     static const ULONG Layouts[] = {
         PS4_WDDM_3D_CMD_VERSION, PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_VS_SRVS,
-        PS4_WDDM_3D_CMD_VERSION_SO, PS4_WDDM_3D_CMD_VERSION_SO_SLOTS, PS4_WDDM_3D_CMD_VERSION_PS_UAVS,
+        PS4_WDDM_3D_CMD_VERSION_SO, PS4_WDDM_3D_CMD_VERSION_SO_SLOTS, PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO,
         PS4_WDDM_3D_CMD_VERSION_GS_SO, PS4_WDDM_3D_CMD_VERSION_TESS, PS4_WDDM_3D_CMD_VERSION_TESS_SO};
     const SECTION Alone[] = {{PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
     const SECTION Behind[] = {{PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
@@ -209,8 +209,6 @@ CheckPixelUavs(UCHAR *Buffer)
         Cmd->Version = Layouts[i];
         CHECK(Ps4WddmValidExtLayout(Cmd));
     }
-    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS; /* Has them in the record. */
-    CHECK(!Ps4WddmValidExtLayout(Cmd));
 }
 
 int
@@ -279,7 +277,7 @@ main(void)
     CHECK(Ps4WddmValidExtLayout(Cmd));
     Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS;
     CHECK(!Ps4WddmValidExtLayout(Cmd));
-    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO;
     CHECK(!Ps4WddmValidExtLayout(Cmd));
 
     /* HS and DS sections need a tessellation draw whose stage reads a table. */

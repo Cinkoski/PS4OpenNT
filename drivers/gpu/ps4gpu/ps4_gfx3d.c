@@ -143,10 +143,7 @@ C_ASSERT(PS4_3D_VS_TBL_VB_STRIDE_EXT_OFFSET +
 C_ASSERT(PS4_3D_VS_SRV_TABLE_OFFSET + PS4_3D_VS_SRV_TABLE_BYTES <=
          PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF);
 C_ASSERT((PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_OFF < PS4_WDDM_3D_SLOT_IB_OFF);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_OFF + PS4_3D_MAX_CS_UAVS * 32UL <= PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
-         PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3D_IB_SLOT_BYTES);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_OFF + PS4_3D_MAX_CS_UAVS * 32UL <= PS4_WDDM_3D_SLOT_SCRATCH_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF + PS4_WDDM_BORDER_TABLE_BYTES +
          PS4_WDDM_3D_SLOT_MIN_BYTES <= PS4_GFX3D_IB_SLOT_BYTES);
 C_ASSERT((PS4_WDDM_3D_SLOT_VOLUME_IB_OFF & (PS4_WDDM_BORDER_TABLE_ALIGN - 1UL)) == 0);
@@ -7389,25 +7386,6 @@ Ps4WddmBuildPsUavDesc(
     return TRUE;
 }
 
-static BOOLEAN
-Ps4WddmBuildPsUavTable(
-    _In_ const PS4_WDDM_3D_CMD *Cmd,
-    _In_ const PS4_WDDM_3D_ADDRS *Addrs,
-    _Out_writes_(PS4_3D_MAX_CS_UAVS * 8) PULONG Table)
-{
-    ULONG i;
-
-    RtlZeroMemory(Table, PS4_3D_MAX_CS_UAVS * 32UL);
-    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
-    {
-        if (!Addrs->CsUavs[i])
-            continue;
-        if (i == 0 || !Ps4WddmBuildPsUavDesc(Addrs->CsUavs[i], &Cmd->CsUavs[i], Table + i * 8UL))
-            return FALSE;
-    }
-    return TRUE;
-}
-
 static VOID
 Ps4WddmBuildVsSrvTable(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
@@ -8085,20 +8063,7 @@ Ps4Gfx3dBuildWddmCmdIb(
     }
 
     SlotBytes = (PUCHAR)SlotCpuBase;
-    if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
-    {
-        if (!Addrs->Rtv || Addrs->Dsv || !Addrs->VsCode ||
-            Addrs->Mrt || Addrs->ProbeMsaa || Addrs->MsaaSrvMask ||
-            (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT |
-                               PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_PS_DEPTH_EXPORT)))
-            return STATUS_INVALID_PARAMETER;
-        IbOffset = PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF;
-        if (SlotSizeBytes < IbOffset + PS4_WDDM_3D_SLOT_MIN_BYTES)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (!Ps4WddmBuildPsUavTable(Cmd, Addrs, (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_PS_UAV_OFF)))
-            return STATUS_INVALID_PARAMETER;
-    }
-    else if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
+    if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
     {
         if (!Gfx3d->SeparateVsSrvsProbePassed && !Addrs->ProbeSeparateVsSrvs)
             return STATUS_NOT_SUPPORTED;
@@ -8599,7 +8564,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                  StreamOutput || ProbeVsSoPass || ProbeDrawAuto ||
                  Addrs->ProbeAdvanced || Addrs->ProbeTessTri ||
                  Addrs->GsCode == 0ULL || Addrs->GsCopyVsCode == 0ULL ||
-                 Addrs->PointGsRing == 0ULL || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)))
+                 Addrs->PointGsRing == 0ULL))
                 return STATUS_INVALID_PARAMETER;
             if (Tess != (Cmd->Topology == PS4_3D_TOPO_PATCHLIST))
                 return STATUS_INVALID_PARAMETER;

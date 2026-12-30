@@ -2240,68 +2240,43 @@ static void TestExtendedVertexBindings(void)
     }
 }
 
-static void TestPixelUavTable(void)
+static void TestPixelUavDescriptors(void)
 {
-    PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_DRAW, .Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS};
-    PS4_WDDM_3D_ADDRS addrs = {0};
     const PS4_3D_SRV_BINDING raw = {.Format = PS4_3D_FMT_R32_UINT, .Width = 8, .Height = 1,
         .PitchBytes = 4, .ByteSize = 32, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1, .MipLevels = 1};
-    ULONG table[PS4_3D_MAX_CS_UAVS * 8 + 2];
-    const UINT first = FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs);
-    const UINT last = first + 7 * sizeof(raw);
-    BOOLEAN write, dsv;
+    const ULONGLONG mc = 0x100041000ULL;
+    PS4_3D_SRV_BINDING uav = raw;
+    ULONG desc[8];
 
-    _Static_assert(sizeof(cmd) == 4376, "P43D record size changed");
-    CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && !PS4_WDDM_3D_CMD_HAS_MRT(&cmd));
-    CHECK(!Ps4IsValid3dPatchSlot(&cmd, first, &write, &dsv));
-    CHECK(Ps4IsValid3dPatchSlot(&cmd, last, &write, &dsv) && write && !dsv);
-    CHECK(!Ps4IsValid3dPatchSlot(&cmd, last + sizeof(ULONGLONG), &write, &dsv));
-    CHECK(!Ps4IsValid3dPatchSlot(&cmd, FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs.CodeAddress), &write, &dsv));
-    cmd.CsUavs[1] = cmd.CsUavs[7] = raw;
-    cmd.CsUavs[7].Address = 0xdeadbeef;
-    Ps4Zero3dCmdAddresses(&cmd);
-    CHECK(cmd.CsUavs[7].Address == 0 && cmd.CsUavs[7].ByteSize == raw.ByteSize);
-    addrs.CsUavs[1] = 0x100041000ULL;
-    addrs.CsUavs[7] = 0x100084000ULL;
-    memset(table, 0xa5, sizeof(table));
-    CHECK(Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    CHECK(table[0] == 0xa5a5a5a5 && table[RTL_NUMBER_OF(table) - 1] == 0xa5a5a5a5);
-    CHECK(table[1] == 0 && table[1 + 2 * 8] == 0);
-    CHECK(table[1 + 1 * 8] == 0x41000 && table[2 + 1 * 8] == 1 && table[3 + 1 * 8] == 32);
-    CHECK(table[1 + 7 * 8] == 0x84000 && table[2 + 7 * 8] == 1 && table[3 + 7 * 8] == 32);
-    cmd.CsUavs[1].Flags |= PS4_3D_PS_UAV_FLAG_STRUCTURED;
-    cmd.CsUavs[1].PitchBytes = 16;
-    cmd.CsUavs[1].Width = 2;
-    cmd.CsUavs[7].Flags |= PS4_3D_SRV_FLAG_TYPED_BUFFER;
-    cmd.CsUavs[7].Format = PS4_3D_FMT_R32_SINT;
-    CHECK(Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    CHECK(table[1 + 8] == 0x41000 && table[2 + 8] == 0x100001 && table[3 + 8] == 2);
-    CHECK(table[1 + 56] == 0x84000 && table[2 + 56] == 0x40001 && table[3 + 56] == 8);
-    CHECK(((table[4 + 56] >> 12) & 7) == CIK_IMG_NUM_FORMAT_SINT && table[5 + 56] == 0);
-    cmd.CsUavs[1].PitchBytes = 4;
-    cmd.CsUavs[1].Width = 8;
-    CHECK(Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    CHECK(table[2 + 8] == 0x40001 && table[3 + 8] == 8); /* Not a raw descriptor even at stride 4. */
-    cmd.CsUavs[1].PitchBytes = 2052;
-    cmd.CsUavs[1].ByteSize = 2052 * cmd.CsUavs[1].Width;
-    CHECK(!Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    cmd.CsUavs[1] = raw;
-    cmd.CsUavs[7].Format = PS4_3D_FMT_R32G32_UINT;
-    CHECK(!Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    cmd.CsUavs[7].Format = PS4_3D_FMT_R32_FLOAT;
-    CHECK(Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    CHECK(((table[4 + 56] >> 12) & 7) == CIK_IMG_NUM_FORMAT_FLOAT);
-    addrs.CsUavs[7]++;
-    CHECK(!Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    addrs.CsUavs[7]--;
-    cmd.CsUavs[7].ByteSize = 31;
-    CHECK(!Ps4WddmBuildPsUavTable(&cmd, &addrs, table + 1));
-    cmd.Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
-    CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
-    cmd.Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS;
-    cmd.Op = PS4_3D_OP_DISPATCH;
-    CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
-    puts("PASS P43D v10: writable slots and isolated raw, structured and typed UAV descriptors");
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    CHECK(desc[0] == 0x41000 && desc[1] == 1 && desc[2] == 32);
+    CHECK(!Ps4WddmBuildPsUavDesc(mc + 1, &uav, desc));
+    uav.Flags |= PS4_3D_PS_UAV_FLAG_STRUCTURED;
+    uav.PitchBytes = 16;
+    uav.Width = 2;
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    CHECK(desc[0] == 0x41000 && desc[1] == 0x100001 && desc[2] == 2);
+    uav.PitchBytes = 4;
+    uav.Width = 8;
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    CHECK(desc[1] == 0x40001 && desc[2] == 8); /* Not a raw descriptor even at stride 4. */
+    uav.PitchBytes = 2052;
+    uav.ByteSize = 2052 * uav.Width;
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    uav = raw;
+    uav.Flags |= PS4_3D_SRV_FLAG_TYPED_BUFFER;
+    uav.Format = PS4_3D_FMT_R32_SINT;
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    CHECK(desc[0] == 0x41000 && desc[1] == 0x40001 && desc[2] == 8);
+    CHECK(((desc[3] >> 12) & 7) == CIK_IMG_NUM_FORMAT_SINT && desc[4] == 0);
+    uav.Format = PS4_3D_FMT_R32_FLOAT;
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc) && ((desc[3] >> 12) & 7) == CIK_IMG_NUM_FORMAT_FLOAT);
+    uav.Format = PS4_3D_FMT_R32G32_UINT;
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    uav = raw;
+    uav.ByteSize = 31;
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    puts("PASS raw, structured and typed pixel UAV descriptors");
 }
 
 static void TestSeparateVsSrvs(void)
@@ -3464,9 +3439,8 @@ static void TestPrivateMsaaColorTarget(void)
         {PS4_WDDM_3D_CMD_VERSION_TESS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_TESS_GS, TRUE},
         {PS4_WDDM_3D_CMD_VERSION_POINT_GS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS, TRUE},
         {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_TESS_SO, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS, FALSE}, {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_PS_UAVS, FALSE}};
+        {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS, FALSE}};
     for (ULONG i = 0; i < RTL_NUMBER_OF(layouts); ++i)
     {
         PS4_GFX7_MSAA_DEPTH_LAYOUT depth;
@@ -6762,12 +6736,11 @@ static void TestTessLayouts(void)
     static const struct
     {
         ULONG Version, Slots; /* Patch slots from Cs to the end of the record. */
-        BOOLEAN Mrt, Gs, Uavs, DrawAuto;
+        BOOLEAN Mrt, Gs, DrawAuto;
     } layouts[] = {
-        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, 3 + 7, TRUE, FALSE, FALSE, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, 3 + 7 + 3, TRUE, TRUE, FALSE, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS, 3 + 7, FALSE, FALSE, TRUE, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, 3 + 1, FALSE, FALSE, FALSE, TRUE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, 3 + 7, TRUE, FALSE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, 3 + 7 + 3, TRUE, TRUE, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, 3 + 1, FALSE, FALSE, TRUE},
     };
     PS4_GFX3D_STATE gfx3d = {.TessProbePassed = TRUE}, *const old_gfx3d = FixtureDma->Gfx3d;
     ULONG k, i;
@@ -6794,10 +6767,6 @@ static void TestTessLayouts(void)
                 .Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 129, .Height = 5, .PitchBytes = 768,
                 .ColorWriteMask = 6};
         }
-        if (layouts[k].Uavs)
-            base.CsUavs[7] = (PS4_3D_SRV_BINDING){.Address = 0x13100, .Format = PS4_3D_FMT_R32_UINT, .Width = 8,
-                .Height = 1, .PitchBytes = 4, .ByteSize = 32, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1,
-                .MipLevels = 1};
         if (layouts[k].DrawAuto)
         {
             CHECK(!Ps4WddmValidTessDraw(&base)); /* The count is not in the record. */
@@ -6810,11 +6779,10 @@ static void TestTessLayouts(void)
         CHECK(!!PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(&base) == layouts[k].DrawAuto &&
               !!Ps4WddmValidDrawAuto(&base) == layouts[k].DrawAuto);
         CHECK(!!PS4_WDDM_3D_CMD_HAS_MRT(&base) == layouts[k].Mrt);
-        CHECK(!!PS4_WDDM_3D_CMD_HAS_PS_UAVS(&base) == layouts[k].Uavs);
         CHECK(!!PS4_WDDM_3D_CMD_HAS_POINT_GS(&base) == layouts[k].Gs && !PS4_WDDM_3D_CMD_HAS_SO(&base));
         CHECK(!!Ps4WddmTessHasGs(&base) == layouts[k].Gs && Ps4WddmValidTessDraw(&base));
         CHECK(!layouts[k].Gs || Ps4WddmValidPointGsDraw(&base));
-        /* Volumes with mips need the space that a GS, UAVs and DrawAuto use. */
+        /* Volumes with mips need the space that a GS and DrawAuto use. */
         cmd = base;
         CHECK(!PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(&cmd));
         Ps4WddmTessMutable(&cmd)->Flags |= PS4_3D_TESS_VOLUME_MIPS;
@@ -6832,8 +6800,6 @@ static void TestTessLayouts(void)
                 CHECK(valid && write == ring && !dsv);
             if (layouts[k].Mrt && Ps4MrtPatchTarget(&base, i))
                 CHECK(valid && write && !dsv);
-            if (layouts[k].Uavs && i >= FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) && i < PS4_3D_TESS_HS_PATCH_OFFSET(&base))
-                CHECK(!valid || (write && !dsv));
             slots += valid;
         }
         CHECK(slots == layouts[k].Slots);
@@ -6843,7 +6809,6 @@ static void TestTessLayouts(void)
         CHECK(!Ps4WddmTess(&cmd)->Hs.CodeAddress && !Ps4WddmTess(&cmd)->Ds.CodeAddress &&
               !Ps4WddmTess(&cmd)->RingAddress && Ps4WddmValidTessDrawShape(&cmd, FALSE));
         CHECK(!layouts[k].Mrt || !Ps4WddmMrt(&cmd)->Rtvs[6].Address);
-        CHECK(!layouts[k].Uavs || (!cmd.CsUavs[7].Address && cmd.CsUavs[7].ByteSize == 32));
         CHECK(!layouts[k].Gs || !cmd.PointGs.RingAddress);
 
         /* A GS needs its own probe; vertex buffers 4..31 need the place of its patches. */
@@ -6864,21 +6829,6 @@ static void TestTessLayouts(void)
             CHECK(targets.Rtvs[6].Address == 0x23100 && targets.ExportMask == 0x80);
             Ps4WddmMrtMutable(&base)->Flags = PS4_3D_MRT_VOLUME_MIPS;
             CHECK(!Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets));
-        }
-        if (layouts[k].Uavs)
-        {
-            CHECK(Ps4WddmTranslateUavs(FixtureDma, &base, &addrs));
-            CHECK(addrs.CsUavs[7] == 0x23100 && !addrs.CsUavs[1]);
-            cmd = base;
-            cmd.CsUavs[0] = cmd.CsUavs[7];
-            CHECK(!Ps4WddmTranslateUavs(FixtureDma, &cmd, &addrs));
-            /* The state that a draw with UAVs does not take without patches either. */
-            cmd = base;
-            cmd.Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
-            CHECK(!Ps4WddmValidTessDrawShape(&cmd, FALSE));
-            cmd = base;
-            cmd.Version |= PS4_WDDM_3D_CMD_VERSION_DEPTH_BIAS;
-            CHECK(!Ps4WddmValidTessDrawShape(&cmd, FALSE));
         }
         if (layouts[k].DrawAuto)
         {
@@ -8056,7 +8006,7 @@ int main(void)
     TestViewportArrayDraw();
     TestExtendedVertexBindings();
     TestSeparateVsSrvs();
-    TestPixelUavTable();
+    TestPixelUavDescriptors();
     TestSeparateVsSrvsProbe();
     TestLargeBlt();
     TestLargeRenderTargets();

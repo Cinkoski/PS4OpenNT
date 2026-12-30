@@ -536,7 +536,6 @@ Ps4Gfx3dProbeGeometryStreamOutput(PPS4_GFX3D_STATE Gfx3d, BOOLEAN Statistics);
 #define PS4_WDDM_3D_SLOT_VOLUME_DATA_OFF    (PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_VOLUME_OFFSET)
 #define PS4_WDDM_3D_SLOT_IB_OFF             0x1A00UL /* PM4 after all descriptor overlays */
 #define PS4_WDDM_3D_SLOT_VS_SRV_IB_OFF      0x1A00UL /* PM4 for P43D v7 */
-#define PS4_WDDM_3D_SLOT_PS_UAV_IB_OFF      0x1A00UL /* PM4 for P43D v10 */
 #define PS4_WDDM_3D_SLOT_VOLUME_IB_OFF      0x1A00UL /* PM4 after volume + extended VB data */
 #define PS4_WDDM_3D_SLOT_MIN_BYTES          0x700UL
 

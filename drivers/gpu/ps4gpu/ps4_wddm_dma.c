@@ -1288,14 +1288,13 @@ Ps4WddmTranslateTess(
            ((OutAddrs->TessHsCode | OutAddrs->TessDsCode | OutAddrs->TessRing) & 0xFFULL) == 0ULL;
 }
 
-/* The UAVs of a dispatch, a clear or a pixel shader. */
+/* The UAVs of a dispatch or a clear. */
 static BOOLEAN
 Ps4WddmTranslateUavs(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _Inout_ PPS4_WDDM_3D_ADDRS OutAddrs)
 {
-    const BOOLEAN PsUavs = PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd);
     ULONG i;
 
     for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
@@ -1303,13 +1302,11 @@ Ps4WddmTranslateUavs(
         const PS4_3D_SRV_BINDING *Uav = &Cmd->CsUavs[i];
 
         if ((Uav->Address != 0ULL &&
-             ((PsUavs && (i == 0 || !Ps4WddmValidPsBufferUav(Uav))) ||
-              Uav->Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
+             (Uav->Format == PS4_3D_FMT_B8G8R8X8_SRGB ||
               Ps4WddmIsMsaaD32S8Srv(Uav->Format) || Ps4WddmIsMsaaDepthFormat(Uav->Format) ||
               (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIPS |
                              PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Ps4WddmSrvSpanBytes(Uav), &OutAddrs->CsUavs[i]) ||
-            (PsUavs && (OutAddrs->CsUavs[i] & 3ULL)))
+            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Ps4WddmSrvSpanBytes(Uav), &OutAddrs->CsUavs[i]))
             return FALSE;
     }
     return TRUE;
@@ -1569,7 +1566,6 @@ Ps4WddmTranslate3dAddrs(
 
     if (!Mrt && !So && !PointGs && !Tess && !DrawAuto &&
         !PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) &&
-        !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) &&
         !Ps4WddmTranslateOptAddr(
             Wddm, Cmd->Cs.CodeAddress,
             (ULONGLONG)Cmd->Cs.CodeSizeBytes,
@@ -1722,7 +1718,7 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
     }
 
-    if (!Mrt && !So && !PointGs && (!Tess || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) &&
+    if (!Mrt && !So && !PointGs && !Tess &&
         !Ps4WddmTranslateUavs(Wddm, Cmd, OutAddrs))
         return FALSE;
 
