@@ -95,6 +95,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ShaderScratchEnabled; /* The GfxShaderScratch gate. */
     BOOLEAN         TextureFormatsEnabled; /* The GfxTextureFormats gate. */
     BOOLEAN         DepthMipsEnabled; /* The GfxDepthMips gate. */
+    BOOLEAN         HtileEnabled; /* The GfxHiZ switch. */
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */
@@ -454,6 +455,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
 {
     ULONGLONG   Rtv;
     ULONGLONG   Dsv;
+    ULONGLONG   DsvHtile;            /* Inside the span checked for Dsv, or 0. */
     ULONGLONG   Src;
     ULONGLONG   Dst;
     ULONGLONG   Predicate;
@@ -652,6 +654,7 @@ typedef struct _PS4_GFX3D_TARGETS
     PS4_GFX3D_TARGET Slots[PS4_3D_MAX_RTVS + 1UL]; /* The last one is depth. */
     ULONG       DsvStencilOffset;
     ULONG       DepthActive;
+    ULONGLONG   DsvHtileOffset;
     ULONGLONG   Bound;
 } PS4_GFX3D_TARGETS, *PPS4_GFX3D_TARGETS;
 

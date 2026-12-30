@@ -480,6 +480,13 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define CIK_STENCIL_INVALID                 0x00UL
 #define CIK_STENCIL_8                       0x01UL
 #define CIK_DB_Z_INFO_ZRANGE_PRECISION      (1UL << 31)
+/* HTILE state, gfx_7_2_sh_mask.h and gfx_7_2_enum.h */
+#define CIK_DB_Z_INFO_TILE_SURFACE_ENABLE   (1UL << 29)
+#define CIK_DB_STENCIL_INFO_TILE_DISABLE    (1UL << 29)
+#define CIK_DB_RENDER_STENCIL_COMPRESS_DISABLE (1UL << 5)
+#define CIK_DB_RENDER_DEPTH_COMPRESS_DISABLE   (1UL << 6)
+#define CIK_DB_OVERRIDE_DISABLE_HIS         ((2UL << 2) | (2UL << 4)) /* FORCE_HIS_ENABLE0/1 = FORCE_DISABLE */
+#define CIK_DB_HTILE_FULL_CACHE             (1UL << 1)
 
 /* Blend factor & comb enums (V_028780_*) */
 #define CIK_BLEND_ZERO                      0x00UL
@@ -4383,6 +4390,35 @@ Ps4WddmEmitDsv(
     return TRUE;
 }
 
+/*
+ * Adds HTILE to the depth surface that Ps4WddmEmitDsv has just set, in the state that PAL calls
+ * DepthStencilDecomprWithHiZ: the DB rejects tiles by their depth range, but leaves the planes
+ * expanded. Shaders, copies and the CPU can thus read the planes without a decompression, and a
+ * record without HTILE can follow at any time. Only depth written behind the back of the DB
+ * makes the ranges wrong, and the D3D driver stops using them then.
+ */
+static VOID
+Ps4WddmEmitHtile(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONGLONG HtileMcAddr)
+{
+    const BOOLEAN IsD16 = Cmd->DsvFormat == PS4_3D_FMT_D16_UNORM;
+    const ULONG Pixels = Cmd->DsvPitchBytes / (IsD16 ? 2UL : 4UL) * ((Cmd->DsvHeight + 7UL) & ~7UL);
+
+    Ps4IbSetContextReg(Ib, mmDB_RENDER_CONTROL,
+                       CIK_DB_RENDER_DEPTH_COMPRESS_DISABLE | CIK_DB_RENDER_STENCIL_COMPRESS_DISABLE);
+    Ps4IbSetContextReg(Ib, mmDB_RENDER_OVERRIDE, CIK_DB_OVERRIDE_DISABLE_HIS);
+    Ps4IbSetContextReg(Ib, mmDB_HTILE_DATA_BASE, (ULONG)(HtileMcAddr >> 8));
+    /* PAL uses the whole cache from 256K pixels for each of the 8 RBs of Liverpool. */
+    Ps4IbSetContextReg(Ib, mmDB_HTILE_SURFACE, Pixels > 8UL * 256UL * 1024UL ? CIK_DB_HTILE_FULL_CACHE : 0UL);
+    Ps4IbSetContextRegSeq(Ib, mmDB_Z_INFO, 2UL);
+    Ps4IbWrite(Ib, (IsD16 ? CIK_Z_16 : CIK_Z_32_FLOAT) | (PS4_GFX3D_TILE_DEPTH_1D << 20) |
+                   CIK_DB_Z_INFO_TILE_SURFACE_ENABLE | CIK_DB_Z_INFO_ZRANGE_PRECISION);
+    Ps4IbWrite(Ib, Ps4WddmDsvHasStencil(Cmd->DsvFormat) ? CIK_STENCIL_8 | (PS4_GFX3D_TILE_DEPTH_1D << 20) :
+                                                          CIK_DB_STENCIL_INFO_TILE_DISABLE);
+}
+
 /* PA_CL_VS_OUT_CNTL and SPI_SHADER_POS_FORMAT of the hardware vertex stage.
  * GFX7 position exports are consecutive: POS0, the misc vector of a GS copy
  * shader that writes a layer or viewport index, then each live distance vector. */
@@ -4812,6 +4848,22 @@ Ps4WddmEmitPostFlush(
     Ps4IbEventWrite(Ib, PM4_EVENT_PS_PARTIAL_FLUSH, PM4_EVENT_INDEX_PARTIAL_FLUSH);
     Ps4IbEventWrite(Ib, PM4_EVENT_CACHE_FLUSH_AND_INV, PM4_EVENT_INDEX_GENERIC);
     Ps4IbSurfaceSync(Ib, Coher);
+}
+
+/* Gives every tile the full depth range, whatever the memory holds. The DB must not write back
+ * older ranges afterwards, so its caches are flushed first. */
+static VOID
+Ps4WddmResetHtile(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONGLONG HtileMcAddr,
+    _In_ ULONG Bytes)
+{
+    Ps4WddmEmitPostFlush(Ib, 0UL, TRUE);
+    Ps4Gfx7EmitDmaFill(Ib, Ps4WddmDsvHasStencil(Cmd->DsvFormat) ? PS4_3D_HTILE_RESET_STENCIL : PS4_3D_HTILE_RESET_DEPTH,
+                       HtileMcAddr, Bytes);
+    /* The fill goes through L2, and the DB reads memory. */
+    Ps4IbSurfaceSync(Ib, PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA);
 }
 
 static VOID
@@ -7956,6 +8008,14 @@ Ps4Gfx3dGetDrawTargets(
     if (!Targets->Bound)
         return FALSE;
     Targets->DsvStencilOffset = Cmd->DsvAddress != 0ULL ? Cmd->DsvStencilOffset : 0UL;
+    if (Cmd->DsvAddress != 0ULL && (Cmd->DrawFlags & PS4_3D_DRAW_HTILE) != 0UL)
+    {
+        ULONGLONG Bytes;
+
+        if (!Ps4WddmRecordHtile(Cmd, &Targets->DsvHtileOffset, &Bytes))
+            return FALSE;
+        Targets->Slots[PS4_3D_MAX_RTVS].Bytes = Targets->DsvHtileOffset + Bytes;
+    }
     /* The flush behind a draw covers the depth caches only if the draw tests depth or stencil. */
     Targets->DepthActive = Cmd->DsvAddress != 0ULL &&
         ((Cmd->DrawFlags & PS4_3D_DRAW_DEPTH_ENABLE) != 0UL ||
@@ -8767,6 +8827,14 @@ Ps4Gfx3dBuildWddmCmdIb(
                                  (0x01UL << 24);
             }
 
+            if (Addrs->DsvHtile != 0ULL && (Cmd->DrawFlags & PS4_3D_DRAW_HTILE_RESET) != 0UL)
+            {
+                ULONGLONG HtileOffset, HtileBytes;
+
+                if (!Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                    return STATUS_INVALID_PARAMETER;
+                Ps4WddmResetHtile(&Ib, Cmd, Addrs->DsvHtile, (ULONG)HtileBytes);
+            }
             if (!Ps4WddmEmitDsv(&Ib,
                                 Addrs->Dsv,
                                 Cmd->DsvFormat,
@@ -8782,6 +8850,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             {
                 return STATUS_INVALID_PARAMETER;
             }
+            if (Addrs->DsvHtile != 0ULL)
+                Ps4WddmEmitHtile(&Ib, Cmd, Addrs->DsvHtile);
             if (Addrs->ProbeMsaa &&
                 !Ps4Gfx7EmitMsaaRasterState(&Ib, Addrs->ProbeMsaa->Samples, MAXULONG, FALSE, FALSE,
                                           CIK_PA_SC_VPORT_SCISSOR_ENABLE, 0UL))
@@ -9413,6 +9483,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+                if (Addrs->DsvHtile != 0ULL)
+                    Ps4WddmEmitHtile(&Ib, Cmd, Addrs->DsvHtile);
             }
             else
             {

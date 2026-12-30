@@ -65,6 +65,8 @@
 /* GfxExperimentalMsaaTargets is set: the KMD accepts P43D records with several multisampled
  * color targets, and array SRVs of every multisampled format, depth and stencil included. */
 #define PS4GPU_UMD_FEATURE_MSAA_TARGETS            (1UL << 15)
+/* GfxHiZ is set: the KMD accepts PS4_3D_DRAW_HTILE in P43D records. */
+#define PS4GPU_UMD_FEATURE_HTILE                   (1UL << 16)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {
