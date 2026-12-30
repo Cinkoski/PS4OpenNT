@@ -175,6 +175,7 @@ table names other values.
 | `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
 | `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
 | `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
+| `GfxHiZ` | Direct3D 10 and 11 on Liverpool: the depth unit keeps the depth range of every 8x8 tile (HTILE) and rejects hidden tiles without reading their depth. `ps4gpu.log` then has a line that starts with `GfxHiZ=1` | a restart |
 
 `WddmCachedRam` is for a slow desktop: the CPU reads write-combined memory many times slower
 than cached memory, and scrolling, blending and text read the surface. Writes can become
@@ -198,6 +199,23 @@ engine only when the other is idle, so each such copy otherwise drains the GFX r
 It has an effect only if the predicated linear copy probe passed at startup. Copies that
 overlap, are not aligned to 4 bytes or are longer stay on SDMA, like copies of linear textures.
 Stale or missing vertices, indices or constants point at this value.
+
+`GfxHiZ` helps programs that draw much geometry behind other geometry; it does not make a draw
+cheaper whose pixels are visible. It covers `DEFAULT` textures of up to 4096x4096 texels with
+depth or depth and stencil, one mip, one slice and no MSAA, that are not shared. Each grows by at
+most 1 MiB. The other rules:
+
+- The planes stay expanded, the state that AMD's PAL calls `DepthStencilDecomprWithHiZ`. Shader
+  views, copies and the CPU read the same texels as without HTILE, so nothing is decompressed.
+- There is no compression and no fast clear. Both leave planes that nothing but the depth unit can
+  read, and need an expansion before every other use, which the driver does not have.
+- The use starts with `ClearDepthStencilView` of the whole depth, without predication. That clear
+  first fills the HTILE with full ranges.
+- `UpdateSubresource`, a copy to the depth, or a failed submission makes the ranges wrong. The
+  driver then ignores HTILE for the texture until the next such clear.
+
+Tested only by host tests of the records and register values. Geometry that is missing in blocks of
+8x8 pixels, or that flickers, points at this value.
 
 ## Limiting UART Diagnostics
 
