@@ -1228,26 +1228,36 @@ Ps4WddmTranslateMsaaSrv(
     _Out_ PULONGLONG OutMc)
 {
     BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
+    BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
     ULONGLONG Mc;
+
+    if (Array && !Ps4Gfx3dMsaaArrayEnabled(Wddm->Gfx3d, Srv->Format))
+        return FALSE;
 
     if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) && Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
     {
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
 
-        return Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) &&
-               Srv->Address != 0ULL && Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) &&
-               Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) &&
-               (Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, OutMc) :
+        if (!Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) ||
+            Srv->Address == 0ULL || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc))
+            return FALSE;
+        if (Array)
+        {
+            ULONGLONG First;
+
+            *OutMc = Mc; /* The descriptor needs the first reservation. */
+            return Ps4Gfx7PlaceMsaaSlices(Srv, Layout.Bytes, Mc, &First, NULL);
+        }
+        return (Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, OutMc) :
                         Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, OutMc));
     }
     else
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-        BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
         ULONGLONG First;
 
         if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
-            (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
             !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
             !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
             !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
