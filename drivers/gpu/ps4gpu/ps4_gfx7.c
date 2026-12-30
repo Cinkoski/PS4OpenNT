@@ -71,6 +71,14 @@
 #define mmGRBM_STATUS                       0x2004UL
 #define GRBM_STATUS_GUI_ACTIVE              (1UL << 31) /* gfx_7_2_sh_mask.h */
 #define mmGRBM_SOFT_RESET                   0x2008UL
+#define mmGRBM_STATUS_SE0                   0x2005UL
+#define mmGRBM_STATUS_SE1                   0x2006UL
+#define mmGRBM_STATUS_SE2                   0x200EUL
+#define mmGRBM_STATUS_SE3                   0x200FUL
+#define mmSPI_DEBUG_BUSY                    0x2450UL
+#define mmSPI_SLAVE_DEBUG_BUSY              0x24D3UL
+#define mmSQ_IND_INDEX                      0x2378UL
+#define mmSQ_IND_DATA                       0x2379UL
 #define mmSQ_CMD                            0x237BUL
 #define mmGRBM_CAM_INDEX                    0x3000UL
 #define mmGRBM_CAM_DATA                     0x3001UL
@@ -78,6 +86,18 @@
 
 /* SQ_CMD wave-kill for VMID 0 (matches Linux gfx_v7_0_ring_soft_recovery) */
 #define SQ_CMD_KILL_VMID0                   ((3UL << 0) | (1UL << 4) | (1UL << 7) | (0UL << 28))
+
+/* SQ_IND_INDEX: WAVE_ID [3:0], SIMD_ID [5:4], FORCE_READ, INDEX [31:16] */
+#define SQ_IND_INDEX_FORCE_READ             (1UL << 13)
+#define ixSQ_WAVE_STATUS                    0x012UL
+#define ixSQ_WAVE_GPR_ALLOC                 0x015UL
+#define ixSQ_WAVE_IB_STS                    0x017UL
+#define ixSQ_WAVE_PC_LO                     0x018UL
+#define ixSQ_WAVE_PC_HI                     0x019UL
+#define ixSQ_WAVE_INST_DW0                  0x01AUL
+#define ixSQ_WAVE_EXEC_LO                   0x27EUL
+#define ixSQ_WAVE_EXEC_HI                   0x27FUL
+#define SQ_WAVE_STATUS_VALID                (1UL << 16)
 
 /* Scratch & CP Semaphores */
 #define mmSCRATCH_UMSK                      0xC050UL
@@ -3275,6 +3295,87 @@ Ps4Gfx7Init(
     return STATUS_SUCCESS;
 }
 
+#define PS4_GFX7_SIMDS_PER_CU               4UL
+#define PS4_GFX7_WAVES_PER_SIMD             10UL
+#define PS4_GFX7_HANG_WAVE_LINES            12UL
+
+static ULONG
+Ps4Gfx7ReadWave(
+    _In_ PPS4_GMC7_STATE Gmc,
+    _In_ ULONG Simd,
+    _In_ ULONG Wave,
+    _In_ ULONG Register)
+{
+    Ps4Gfx7Write32(Gmc, mmSQ_IND_INDEX, Wave | (Simd << 4) | SQ_IND_INDEX_FORCE_READ | (Register << 16));
+    return Ps4Gfx7Read32(Gmc, mmSQ_IND_DATA);
+}
+
+/*
+ * What a hang waits for, from before the reset clears it. SPI_DEBUG_BUSY names the stages
+ * with waves to start in bits 0 (LS), 1 (HS), 2 (ES), 3 (GS), 4 (VS), 5 and 6 (PS), and an
+ * allocation in progress in bits 18 and 19. VGT_CNTL_STATUS has HS in bit 8 and the
+ * tessellator in bit 9. Without a valid wave, the SPI cannot place the next one. The wave
+ * registers are those of gfx_v7_0_read_wave_data() in Linux amdgpu.
+ */
+static VOID
+Ps4Gfx7LogHang(
+    _In_ PPS4_GFX7_STATE Gfx,
+    _In_z_ const CHAR *Phase)
+{
+    static const ULONG SeStatus[4] =
+    {
+        mmGRBM_STATUS_SE0, mmGRBM_STATUS_SE1, mmGRBM_STATUS_SE2, mmGRBM_STATUS_SE3
+    };
+    PPS4_GMC7_STATE Gmc = Gfx->Gmc;
+    const ULONG CuMask = (1UL << Gfx->Config.MaxCuPerSh) - 1UL;
+    const ULONG Status = Ps4Gfx7Read32(Gmc, mmGRBM_STATUS);
+    ULONG Se, Sh, Cu, Simd, Wave, Waves = 0;
+
+    if (Status == MAXULONG || (Status & GRBM_STATUS_GUI_ACTIVE) == 0UL)
+        return;
+    for (Se = 0; Se < Gfx->Config.NumShaderEngines && Se < RTL_NUMBER_OF(SeStatus); ++Se)
+        for (Sh = 0; Sh < Gfx->Config.NumShPerSe; ++Sh)
+        {
+            ULONG Active;
+
+            Ps4Gfx7SelectSeSh(Gmc, Se, Sh, 0xFFFFFFFFUL);
+            Active = ~((Ps4Gfx7Read32(Gmc, mmCC_GC_SHADER_ARRAY_CONFIG) |
+                        Ps4Gfx7Read32(Gmc, mmGC_USER_SHADER_ARRAY_CONFIG)) >> 16) & CuMask;
+            Ps4GpuLog(Ps4GpuLogError,
+                      "ps4gpu: GFX7 hang %s: SE%lu SH%lu GRBM_SE=%08lx SPI=%08lx SPIS=%08lx VGT=%08lx CUs=%08lx\n",
+                      Phase, Se, Sh, Ps4Gfx7Read32(Gmc, SeStatus[Se]), Ps4Gfx7Read32(Gmc, mmSPI_DEBUG_BUSY),
+                      Ps4Gfx7Read32(Gmc, mmSPI_SLAVE_DEBUG_BUSY), Ps4Gfx7Read32(Gmc, mmVGT_CNTL_STATUS), Active);
+            for (Cu = 0; Cu < Gfx->Config.MaxCuPerSh; ++Cu)
+            {
+                if ((Active & (1UL << Cu)) == 0UL)
+                    continue;
+                Ps4Gfx7SelectSeSh(Gmc, Se, Sh, Cu);
+                for (Simd = 0; Simd < PS4_GFX7_SIMDS_PER_CU; ++Simd)
+                    for (Wave = 0; Wave < PS4_GFX7_WAVES_PER_SIMD; ++Wave)
+                    {
+                        const ULONG WaveStatus = Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_STATUS);
+
+                        if (WaveStatus == MAXULONG || (WaveStatus & SQ_WAVE_STATUS_VALID) == 0UL ||
+                            ++Waves > PS4_GFX7_HANG_WAVE_LINES)
+                            continue;
+                        Ps4GpuLog(Ps4GpuLogError,
+                                  "ps4gpu: GFX7 hang wave SE%lu SH%lu CU%lu.%lu.%lu status=%08lx pc=%02lx%08lx "
+                                  "exec=%08lx%08lx gpr=%08lx ib=%08lx inst=%08lx\n",
+                                  Se, Sh, Cu, Simd, Wave, WaveStatus,
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_PC_HI) & 0xFFUL,
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_PC_LO),
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_EXEC_HI),
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_EXEC_LO),
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_GPR_ALLOC),
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_IB_STS),
+                                  Ps4Gfx7ReadWave(Gmc, Simd, Wave, ixSQ_WAVE_INST_DW0));
+                    }
+            }
+        }
+    Ps4Gfx7SelectSeSh(Gmc, 0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL);
+    Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX7 hang %s: GRBM=%08lx valid waves=%lu\n", Phase, Status, Waves);
+}
+
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
 NTSTATUS
 Ps4Gfx7ResetEngineForWddm(
@@ -3306,6 +3407,7 @@ Ps4Gfx7ResetEngineForWddm(
     }
 
     PreviousFence = Ring->NextFence;
+    Ps4Gfx7LogHang(Gfx, "before reset");
     Gfx->ResetQuarantined = TRUE;
     Gfx->CpReady = FALSE;
     Gfx->RlcReady = FALSE;
@@ -4362,6 +4464,8 @@ Ps4Gfx7RecoverFromTimeout(
     Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX7 TDR pre-kill GRBM=0x%08lX GRBM2=0x%08lX SRBM=0x%08lX CP_STAT=0x%08lX RB0 rptr=%lu wptr=%lu fence=%I64u/%I64u (wb=0x%08lX)\n",
               GrbmStatus, GrbmStatus2, SrbmStatus, CpStat,
               Rb0Rptr, Rb0Wptr, CompletedFence, NextFence, HwFenceLo);
+    if (Rb0Rptr != MAXULONG)
+        Ps4Gfx7LogHang(Gfx, "before kill");
 
     /* If GFX7 GUI/SQ is active or fences are stuck, issue CIK SQ_CMD wave-kill
      * for VMID 0 (matches Linux gfx_v7_0_ring_soft_recovery) to unstuck hung
