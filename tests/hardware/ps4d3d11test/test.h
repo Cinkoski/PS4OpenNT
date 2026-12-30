@@ -47,7 +47,8 @@ enum
     GATE_SCRATCH = 1 << 17,     /* shaders that need more registers than the GPU has */
     GATE_MSAA_FORMATS = 1 << 18, /* the color formats that only GfxMsaaFormatsProbe covers */
     GATE_TEXTURE_FORMATS = 1 << 19, /* textures of R32G32B32, R8G8_B8G8 and G8R8_G8B8 */
-    GATE_COUNT = 20,
+    GATE_MSAA_OPAQUE = 1 << 20, /* B5G6R5 and B8G8R8X8 with samples */
+    GATE_COUNT = 21,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Not a gate: the case takes the GPU paths that a process has to ask for. */

@@ -167,7 +167,8 @@ Both logs, complete, are the test result.
 - `GfxMsaaFormatsProbe` needs a passed `GfxMsaaRasterProbe`. It writes one
   `ps4gpu: MSAA format` line per format and sample count, with the `PS4_3D_FMT_*` number
   of `ps4_wddm_3d.h`; all four error counts must be 0. One bad format keeps all of
-  them closed.
+  them closed. `GfxMsaaOpaqueFormatsProbe` does the same for `B5G6R5` (44) and
+  `B8G8R8X8` (2) alone.
 - `GfxShaderScratch` is off by default, because no console has run the scratch ring
   yet. Set it to `1` or use `-gates on`.
 - `GfxTextureFormats` is off by default for the same reason: no console has read textures
@@ -179,7 +180,7 @@ Both logs, complete, are the test result.
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
-  (gates `msaa`, `msaa-depth` and `msaa-formats`), which are off by default, and
+  (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), which are off by default, and
   `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable` and
   `GfxSeparateVsSrvProbe`.
@@ -304,6 +305,7 @@ channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the sten
 |---|---|---|
 | `msaa_4x_color`, `msaa_8x_color` | `msaa` | the formats of the older probes; 128 bits only with 4 samples |
 | `msaa_4x_more_formats`, `msaa_8x_more_formats` | `msaa`, `msaa-formats` | SNORM, the other integers, `A8_UNORM`, `B8G8R8A8_UNORM_SRGB` |
+| `msaa_4x_opaque_formats`, `msaa_8x_opaque_formats` | `msaa`, `msaa-formats`, `msaa-opaque` | `B5G6R5_UNORM`, `B8G8R8X8_UNORM`, `B8G8R8X8_UNORM_SRGB` |
 | `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
 | `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
 
@@ -318,7 +320,8 @@ sets the variables itself. For other programs, these switches open the formats:
 | RGBA8 sRGB | same and `GfxMsaaSrgbResolveProbe` | also `PS4_D3D11_MSAA_SRGB=1` |
 | RGBA8 UINT and SINT | same and `GfxMsaaIntegerClearProbe` | also `PS4_D3D11_MSAA_INTEGER=1` |
 | SNORM, other integers, A8, BGRA8 sRGB, typeless color | same and `GfxMsaaFormatsProbe` | `PS4_D3D11_MSAA=1` |
-| D16, D32, D32S8, D24S8 | same and `GfxMsaaDepthProbe` | `PS4_D3D11_MSAA=1` |
+| `B5G6R5_UNORM`, `B8G8R8X8_UNORM` | same and `GfxMsaaOpaqueFormatsProbe`; for `B8G8R8X8_UNORM_SRGB` also `GfxMsaaFormatsProbe` | `PS4_D3D11_MSAA=1` |
+| D16, D32, D32S8, D24S8 | same as for RGBA8 and `GfxMsaaDepthProbe` | `PS4_D3D11_MSAA=1` |
 | shader views of depth | also `GfxMsaaDepthSrvProbe`, `GfxMsaaD16SrvProbe`, `GfxMsaaD32S8SrvsProbe` (also D24S8) | `PS4_D3D11_MSAA=1` |
 
 Direct3D 10 devices need `PS4_D3D11_MSAA=1` for every format. To lift a gate, first let the
@@ -466,7 +469,7 @@ not have yet, so they fail until these exist:
 | `fl11_mips_2d_rgba8`, `fl11_mips_lod` | `PASS`: the only layout that the driver samples with mips |
 | Other `fl11_mips_*`, `fl11_rendered_mips_*`, `fl11_generate_mips_sampled`, `fl11_texture_16k_mips` | `FAIL`: the shader reads the first mip instead of the others. `Load` from a `Texture3D` is right |
 | `fl11_mip_views_*`, `fl11_mip_chain`, other `fl11_generate_mips_*` | `PASS`: views of one mip, and GPU writes to mips |
-| `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `PASS` with the gates `msaa`, `msaa-depth` and `msaa-formats`; otherwise the message lists the formats without that sample count |
+| `fl11_msaa_4x_formats`, `fl11_msaa_8x_formats` | `PASS` with the gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`; otherwise the message lists the formats without that sample count |
 | `fl11_texture_16k_*`, `fl11_texture_2048_slices`, `fl11_buffer_160mb`, `fl11_input_32_*`, `fl11_deferred_*` | `PASS` |
 | `fl11_msaa_*_resolve`, `fl11_msaa_*_depth`, `fl11_statistics`, `fl11_predicate` | `PASS` with the gates `msaa`, `msaa-depth`, `statistics` and `predicate`; the last two cases have passed on a PS4 Slim |
 | `fl11_predicate_compute*` | see [Query and predication cases](#query-and-predication-cases) |

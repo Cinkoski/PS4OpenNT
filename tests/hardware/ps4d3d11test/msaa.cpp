@@ -34,6 +34,7 @@ static const ColorFormat MoreFormats[] =
     F(R16G16_SINT), F(R32_UINT), F(R32_SINT), F(R8G8_UINT), F(R8G8_SNORM), F(R8G8_SINT), F(R16_UINT),
     F(R16_SNORM), F(R16_SINT), F(R8_UINT), F(R8_SNORM), F(R8_SINT), F(A8_UNORM),
 };
+static const ColorFormat OpaqueFormats[] = {F(B5G6R5_UNORM), F(B8G8R8X8_UNORM), F(B8G8R8X8_UNORM_SRGB)};
 #undef F
 
 static const char TriangleVs[] =
@@ -44,7 +45,7 @@ static const char TriangleVs[] =
 static const char ReadPs[] =
     "Texture2DMS<TYPE> Samples : register(t0);\n"
     "Texture2D<float4> Resolved : register(t1);\n"
-    "cbuffer C : register(b0) { float4 Cleared, Drawn; };\n"
+    "cbuffer C : register(b0) { float4 Cleared, Drawn, Slack; };\n"
     "float4 main(float4 p : SV_Position) : SV_Target {\n"
     "  int2 xy = (int2)p.xy % 16;\n"
     "  uint i = (uint)(xy.x + xy.y) % COUNT;\n"
@@ -54,7 +55,7 @@ static const char ReadPs[] =
     "#else\n"
     "  float4 v = (float4)Samples.Load(xy, i), e = inside && i % 2 == 0 ? Drawn : Cleared;\n"
     "#endif\n"
-    "  bool4 bad = abs(v - e) > 0.01;\n"
+    "  bool4 bad = abs(v - e) > 0.01 + Slack;\n"
     "  uint mask = (bad.x ? 1 : 0) + (bad.y ? 2 : 0) + (bad.z ? 4 : 0) + (bad.w ? 8 : 0);\n"
     "  return mask ? Color(mask, 0, i, 255) : Color(0, 255, 0, 255); }\n";
 
@@ -225,7 +226,7 @@ static void ColorFormats(Test &T, const ColorFormat *Formats, UINT Count, UINT S
         const Kind Kind = KindOf(Format.Name);
         const bool Integer = Kind == KIND_UINT || Kind == KIND_SINT, Alpha2 = Format.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
         const UINT Bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        float Values[2][4];
+        float Values[3][4] = {};
 
         if (!QualityLevels(T, Format.Format, Samples))
         {
@@ -240,6 +241,7 @@ static void ColorFormats(Test &T, const ColorFormat *Formats, UINT Count, UINT S
 
             Values[0][c] = Present ? Cleared[Kind][c] : c == 3 ? 1.0f : 0.0f;
             Values[1][c] = Present ? (Alpha2 && c == 3 ? 1.0f : Drawn[Kind][c]) : Values[0][c];
+            Values[2][c] = Format.Format == DXGI_FORMAT_B5G6R5_UNORM ? 0.03f : 0.0f;
         }
 
         ID3D11Texture2D *Source = Image(T, Format.Format, Samples, Bind);
@@ -295,6 +297,11 @@ template <UINT SAMPLES> static void More(Test &T)
     ColorFormats(T, MoreFormats + First, ARRAYSIZE(MoreFormats) - First, SAMPLES);
 }
 
+template <UINT SAMPLES> static void Opaque(Test &T)
+{
+    ColorFormats(T, OpaqueFormats, ARRAYSIZE(OpaqueFormats), SAMPLES);
+}
+
 /* Draw through an sRGB view, load the stored values through a UNORM view, copy to a typed image. */
 template <UINT SAMPLES> static void Typeless(Test &T)
 {
@@ -310,8 +317,8 @@ template <UINT SAMPLES> static void Typeless(Test &T)
     static const char *const Tiles[] = {"load", "copy", "resolve"};
     static const float Clear[4] = {0.25f, 0.5f, 0.75f, 1};
     /* The two colors in the sRGB encoding, then as linear values for the resolved image. */
-    static const float Encoded[2][4] = {{0.5371f, 0.7354f, 0.8808f, 1}, {1, 0.5371f, 0.7354f, 0}};
-    static const float Linear[2][4] = {{0.25f, 0.5f, 0.75f, 1}, {1, 0.25f, 0.5f, 0}};
+    static const float Encoded[3][4] = {{0.5371f, 0.7354f, 0.8808f, 1}, {1, 0.5371f, 0.7354f, 0}};
+    static const float Linear[3][4] = {{0.25f, 0.5f, 0.75f, 1}, {1, 0.25f, 0.5f, 0}};
     ID3D11PixelShader *Draw, *Read, *Resolve;
     ID3D11Buffer *Constants[2];
     char Errors[480] = "";
@@ -459,6 +466,8 @@ const Case MsaaCases[] =
     {"msaa_8x_color", GATE_MSAA, Base<8>, "same, 17 formats with 8 samples"},
     {"msaa_4x_more_formats", GATE_MSAA | GATE_MSAA_FORMATS, More<4>, "same for SNORM, the other integers, A8 and BGRA8 sRGB"},
     {"msaa_8x_more_formats", GATE_MSAA | GATE_MSAA_FORMATS, More<8>, "same, 8 samples"},
+    {"msaa_4x_opaque_formats", GATE_MSAA | GATE_MSAA_FORMATS | GATE_MSAA_OPAQUE, Opaque<4>, "same for B5G6R5 and B8G8R8X8"},
+    {"msaa_8x_opaque_formats", GATE_MSAA | GATE_MSAA_FORMATS | GATE_MSAA_OPAQUE, Opaque<8>, "same, 8 samples"},
     {"msaa_4x_typeless", GATE_MSAA | GATE_MSAA_FORMATS, Typeless<4>, "sRGB and UNORM views of one typeless image"},
     {"msaa_8x_typeless", GATE_MSAA | GATE_MSAA_FORMATS, Typeless<8>, "same, 8 samples"},
     {"msaa_4x_depth_planes", GATE_MSAA | GATE_MSAA_DEPTH, DepthPlanes<4>, "load and copy depth and stencil with 4 samples"},

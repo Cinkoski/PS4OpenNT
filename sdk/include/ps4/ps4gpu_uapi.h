@@ -54,6 +54,8 @@
 #define PS4GPU_UMD_FEATURE_MSAA_D24S8              (1UL << 9)
 /* GfxTextureFormats is set: the KMD accepts image SRVs of the PS4_FMT_EXTRA formats. */
 #define PS4GPU_UMD_FEATURE_TEXTURE_FORMATS         (1UL << 10)
+/* The KMD accepts every Ps4WddmIsMsaaOpaqueFormat with 4 and 8 samples. */
+#define PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS     (1UL << 11)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

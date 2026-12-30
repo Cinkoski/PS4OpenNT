@@ -389,7 +389,10 @@ Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
             (Format == DXGI_FORMAT_R8_UNORM || Format == DXGI_FORMAT_R8G8_UNORM ||
              Format == DXGI_FORMAT_R16_UNORM || Format == DXGI_FORMAT_R16_FLOAT)) ||
            (Dev->HasExperimentalMsaaFormats && Format != DXGI_FORMAT_B8G8R8X8_UNORM_SRGB &&
-            Ps4WddmIsMsaaExtendedFormat(Ps4DxgiToPs4Format(Format)));
+            Ps4WddmIsMsaaExtendedFormat(Ps4DxgiToPs4Format(Format))) ||
+           (Dev->HasExperimentalMsaaOpaqueFormats &&
+            (Format == DXGI_FORMAT_B5G6R5_UNORM || Format == DXGI_FORMAT_B8G8R8X8_UNORM ||
+             (Dev->HasExperimentalMsaaFormats && Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)));
 }
 
 /* The typeless group of a format that can have samples, UNKNOWN for other formats. */
@@ -407,6 +410,7 @@ Ps4MsaaTypelessColorSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 {
     return Dev->HasExperimentalMsaaFormats && Format != DXGI_FORMAT_UNKNOWN &&
            Format != DXGI_FORMAT_R24G8_TYPELESS && Format != DXGI_FORMAT_R32G8X24_TYPELESS &&
+           (Dev->HasExperimentalMsaaOpaqueFormats || Format != DXGI_FORMAT_B8G8R8X8_TYPELESS) &&
            Ps4MsaaTypelessFormat(Format) == Format;
 }
 
@@ -15185,6 +15189,8 @@ Ps4CreateDevice(
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR_NARROW) != 0;
                 Dev->HasExperimentalMsaaFormats = ExperimentalMsaa &&
                     (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_FORMATS) != 0;
+                Dev->HasExperimentalMsaaOpaqueFormats = ExperimentalMsaa &&
+                    (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS) != 0;
                 Dev->HasExperimentalMsaaCenter = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_CENTER) != 0;
                 Dev->HasExperimentalMsaaPerSample = ExperimentalMsaa &&

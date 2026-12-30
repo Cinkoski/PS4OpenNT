@@ -30,6 +30,7 @@ typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE;
 typedef struct
 {
     BOOL HasMsaaRgba8, HasMsaaBgra8, HasExperimentalMsaaSrgb, HasExperimentalMsaaInteger, HasExperimentalMsaaFormats;
+    BOOL HasExperimentalMsaaOpaqueFormats;
     BOOL HasExperimentalMsaaPackedColor, HasExperimentalMsaaColor64, HasExperimentalMsaaColor128, HasExperimentalMsaaColorNarrow;
     BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
     BOOL HasExperimentalMsaaD24S8;
@@ -80,15 +81,19 @@ static const DXGI_FORMAT Older[] =
 /* No probe draws these with samples. */
 static const DXGI_FORMAT Never[] =
 {
-    F(UNKNOWN), F(B8G8R8X8_UNORM), F(B8G8R8X8_UNORM_SRGB), F(B5G6R5_UNORM), F(B5G5R5A1_UNORM), F(B4G4R4A4_UNORM),
-    F(R9G9B9E5_SHAREDEXP), F(BC1_UNORM), F(BC7_UNORM_SRGB), F(NV12), F(B8G8R8X8_TYPELESS),
+    F(UNKNOWN), F(B5G5R5A1_UNORM), F(B4G4R4A4_UNORM), F(R9G9B9E5_SHAREDEXP), F(BC1_UNORM), F(BC7_UNORM_SRGB), F(NV12),
+};
+/* These have a gate of their own. The last two need the extended formats too. */
+static const DXGI_FORMAT Opaque[] =
+{
+    F(B5G6R5_UNORM), F(B8G8R8X8_UNORM), F(B8G8R8X8_UNORM_SRGB), F(B8G8R8X8_TYPELESS),
 };
 /* These need the extended formats too. */
 static const DXGI_FORMAT Typeless[] =
 {
     F(R32G32B32A32_TYPELESS), F(R16G16B16A16_TYPELESS), F(R32G32_TYPELESS), F(R10G10B10A2_TYPELESS),
     F(R8G8B8A8_TYPELESS), F(B8G8R8A8_TYPELESS), F(R16G16_TYPELESS), F(R32_TYPELESS), F(R8G8_TYPELESS),
-    F(R16_TYPELESS), F(R8_TYPELESS),
+    F(R16_TYPELESS), F(R8_TYPELESS), F(B8G8R8X8_TYPELESS),
 };
 #undef F
 
@@ -197,6 +202,17 @@ int main(void)
     Before = All;
     Before.HasExperimentalMsaaFormats = FALSE;
     CheckTypeless(&All, &Before);
+    Before = All;
+    Before.HasExperimentalMsaaOpaqueFormats = FALSE;
+    for (i = 0; i < sizeof(Opaque) / sizeof(Opaque[0]); ++i)
+    {
+        CHECK(!Levels(&Closed, Opaque[i], 4) && !Levels(&Before, Opaque[i], 4) && !Levels(&Before, Opaque[i], 8));
+        CHECK(Levels(&All, Opaque[i], 4) == 1 && Levels(&All, Opaque[i], 8) == 1);
+    }
+    Before = Closed;
+    Before.HasExperimentalMsaaOpaqueFormats = TRUE;
+    CHECK(Levels(&Before, DXGI_FORMAT_B5G6R5_UNORM, 4) == 1 && Levels(&Before, DXGI_FORMAT_B8G8R8X8_UNORM, 8) == 1);
+    CHECK(!Levels(&Before, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, 4) && !Levels(&Before, DXGI_FORMAT_B8G8R8X8_TYPELESS, 4));
     puts("PASS: formats with samples");
     return 0;
 }

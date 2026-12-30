@@ -23,6 +23,7 @@ const char *const GateNames[GATE_COUNT] =
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
     "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute", "msaa", "msaa-depth",
     "statistics", "scratch", "msaa-formats", "texture-formats",
+    "msaa-opaque",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -36,7 +37,7 @@ static const struct
     {"GfxMsaaResolveProbe", false}, {"GfxMsaaRasterProbe", false}, {"GfxMsaaDepthProbe", false},
     {"GfxMsaaFmaskProbe", false}, {"GfxMsaaSrgbResolveProbe", false}, {"GfxMsaaDepthSrvProbe", false},
     {"GfxMsaaD16SrvProbe", false}, {"GfxMsaaD32S8SrvsProbe", false}, {"GfxMsaaIntegerClearProbe", false},
-    {"GfxMsaaFormatsProbe", false},
+    {"GfxMsaaFormatsProbe", false}, {"GfxMsaaOpaqueFormatsProbe", false},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
     {"GfxTimestampProbe", false}, /* Only measures and logs the clock. */
     {"GfxConditionalExecProbe", true, true}, {"GfxPipelineStatsProbe", true, true},
@@ -88,6 +89,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_SHADER_SCRATCH, GATE_SCRATCH},
         {PS4GPU_UMD_FEATURE_MSAA_FORMATS, GATE_MSAA_FORMATS},
         {PS4GPU_UMD_FEATURE_TEXTURE_FORMATS, GATE_TEXTURE_FORMATS},
+        {PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS, GATE_MSAA_OPAQUE},
     };
     static const struct
     {
