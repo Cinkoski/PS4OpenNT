@@ -7,6 +7,7 @@
 
 #include "ps4d3d9.h"
 
+#include <ps4/ps4_umd_stats.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -200,6 +201,7 @@ Ps4D3d9LockAllocation(
     VOID **OutData)
 {
     D3DDDICB_LOCK Lock;
+    LONGLONG Started;
     HRESULT Hr;
 
     if (OutData != NULL)
@@ -212,7 +214,9 @@ Ps4D3d9LockAllocation(
     Lock.Flags.LockEntire = 1;
     Lock.Flags.ReadOnly = ReadOnly ? 1 : 0;
     Lock.Flags.DonotWait = DoNotWait ? 1 : 0;
+    Started = DoNotWait ? 0 : Ps4UmdStatsLockBegin();
     Hr = Device->Callbacks.pfnLockCb(Device->hRuntimeDevice, &Lock);
+    Ps4UmdStatsLockEnd(Started);
     if (SUCCEEDED(Hr) && OutData != NULL)
         *OutData = Lock.pData;
     return Hr;
@@ -623,7 +627,10 @@ Ps4D3d9EnsureCommandSpace(
         Device->AllocationCount + Allocations > Device->AllocationListSize ||
         Device->PatchCount + Patches > Device->PatchLocationSize)
     {
-        HRESULT Hr = Ps4D3d9Flush(Device);
+        HRESULT Hr;
+
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Device->CommandOffset != 0);
+        Hr = Ps4D3d9Flush(Device);
         if (FAILED(Hr))
             return Hr;
     }
@@ -741,6 +748,7 @@ Ps4D3d9Flush(PS4_D3D9_DEVICE *Device)
     Render.NewPatchLocationListSize = Device->PatchLocationSize;
     Render.hContext = Device->hContext;
     Hr = Device->Callbacks.pfnRenderCb(Device->hRuntimeDevice, &Render);
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSHES, 1);
     if (FAILED(Hr))
     {
         Device->CommandOffset = 0;
@@ -1113,10 +1121,13 @@ Ps4D3d9Lock(HANDLE hDevice, D3DDDIARG_LOCK *Args)
     /* With NOOVERWRITE the caller leaves the data of queued draws alone. */
     if (!Args->Flags.NoOverwrite)
     {
+        const UINT64 Batch = Device->Batch;
+
         Hr = Ps4D3d9FlushIfQueued(
             Device, Subresource->hAllocation, Args->Flags.ReadOnly != 0);
         if (FAILED(Hr))
             return Hr;
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_MAP, Device->Batch != Batch);
     }
     Hr = Ps4D3d9LockAllocation(
         Device, Subresource->hAllocation,
@@ -1373,6 +1384,7 @@ Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
 
     if (!Ps4D3d9ConstantRingNext(Ring, &Buffer, &Slot))
     {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Device->CommandOffset != 0);
         Hr = Ps4D3d9Flush(Device);
         if (FAILED(Hr))
             return Hr;
@@ -1570,6 +1582,7 @@ Ps4D3d9Draw(
         if (Device->Textures[Index] != NULL)
             ++Bindings;
     Patches = Bindings;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
     Ps4D3d9UpdateFixedConstants(Device);
     Command = Ps4D3d9NewDraw(Device, Patches, &Offset);
     if (Command == NULL)
@@ -2104,9 +2117,11 @@ Ps4D3d9PresentResource(
         Source->SubresourceCount == 0 ||
         Device->Callbacks.pfnPresentCb == NULL)
         return E_INVALIDARG;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_PRESENT, Device->CommandOffset != 0);
     Hr = Ps4D3d9Flush(Device);
     if (FAILED(Hr))
         return Hr;
+    Ps4UmdStatsPresent("d3d9");
     ZeroMemory(&Present, sizeof(Present));
     Present.hSrcAllocation = Source->Subresources[0].hAllocation;
     Present.hDstAllocation = Destination != NULL &&
@@ -2448,6 +2463,7 @@ Ps4D3d9UpdateSubresourceUP(
         RequiredSourceBytes > (UINT64)(SIZE_T)-1)
         return E_INVALIDARG;
 
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_UPDATE, Device->CommandOffset != 0);
     Hr = Ps4D3d9Flush(Device);
     if (FAILED(Hr))
         return Hr;
@@ -2703,6 +2719,7 @@ Ps4D3d9CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *Args)
     Device->Funcs = *Args->pDeviceFuncs;
     Args->hDevice = (HANDLE)Device;
     InterlockedIncrement(&Adapter->DeviceCount);
+    Ps4UmdStatsInitialize();
     return S_OK;
 
 ContextFail:

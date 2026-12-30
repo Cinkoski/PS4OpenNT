@@ -39,6 +39,7 @@ typedef float FLOAT;
 typedef uint64_t UINT64, ULONGLONG;
 
 #include <ps4/ps4_wddm_3d.h>
+#include <ps4/ps4_umd_stats.h>
 #include "ps4d3d9_policy.h"
 
 typedef struct { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
