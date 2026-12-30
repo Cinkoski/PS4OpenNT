@@ -241,6 +241,7 @@ typedef struct _PS4_D3D11_SRV
     UINT FirstArraySlice;
     UINT ArraySize;
     UINT Subresource;
+    UINT NativeSpan; /* Bytes of the levels and slices of a native mip chain, 0 if not computed. */
 } PS4_D3D11_SRV;
 
 typedef struct _PS4_D3D11_UAV
@@ -366,6 +367,17 @@ typedef struct _PS4_D3D11_SHADER
     PS4_D3D11_SHADER_VARIANT Variants[PS4_D3D11_VS_CACHE_SIZE];
     UINT NextEvictSlot;
 } PS4_D3D11_SHADER;
+
+/* What Ps4LinkDrawInterpolators returned for the shaders of a draw. */
+typedef struct _PS4_D3D11_LINK
+{
+    UINT64 Epoch;                               /* Of PS4_D3D11_DEVICE.LinkEpoch. */
+    const PS4_D3D11_SHADER *Vs, *Ds, *Gs;
+    const PS4_D3D11_SHADER_VARIANT *ExportVar, *PsIn;
+    PS4_D3D11_SHADER_VARIANT *PsOut;
+    UINT Count;
+    ULONG Controls[PS4_GCN_MAX_INTERP_PARAMS];
+} PS4_D3D11_LINK;
 
 typedef struct _PS4_D3D11_BLEND_TARGET
 {
@@ -524,6 +536,9 @@ typedef struct _PS4_D3D11_DEVICE
     D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
     UINT PatchLocationListSize;
     UINT PatchLocationCount;
+    /* The allocation list by handle, as chains of 1-based indices. */
+    USHORT AllocationHeads[256];
+    USHORT AllocationNext[SOFTGPU_CONTEXT_LARGE_ALLOCATIONS];
     UINT64 CurrentBatch;
     UINT64 QueuedBytes; /* resources that the queued commands use */
     UINT RenameBytes;   /* rename slots beyond the first PS4_D3D11_DYNAMIC_RING_SIZE */
@@ -545,6 +560,10 @@ typedef struct _PS4_D3D11_DEVICE
     PS4_D3D11_SHADER *Gs;
     PS4_D3D11_SHADER *Ps;
     PS4_D3D11_SHADER *Cs;
+
+    PS4_D3D11_LINK Links[64];
+    UINT64 LinkEpoch; /* Grows when a program goes away, as its address can come back. */
+    BOOL DumpDraws;   /* PS4_D3D11_DXBC_DUMP_DIR */
 
     /* Bound Input Assembler state */
     PS4_D3D11_ELEMENT_LAYOUT *InputLayout;

@@ -21,6 +21,11 @@
 
 C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 C_ASSERT(PS4_3D_MAX_VS_SRVS == PS4_3D_MAX_PS_SRVS);
+/* What Ps4UsesExtSrvSlots reads at a time, and the bits of the hashes of the device. */
+C_ASSERT(PS4_GCN_UNUSED_BINDING == 0xFFU);
+C_ASSERT((PS4_3D_SRV_SLOTS - PS4_3D_SRV_BASE_SLOTS) % sizeof(UINT64) == 0);
+C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->AllocationHeads) == 256U);
+C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->Links) == 64U);
 C_ASSERT((PS4_3D_MRT_PATCH_OFFSET(0) & 7) == 0);
 C_ASSERT((PS4_3D_CS_COUNTER_PATCH_OFFSET(0) & 7) == 0);
 C_ASSERT((sizeof(PS4_3D_RTV_BINDING) & 7) == 0);
@@ -229,7 +234,7 @@ Ps4DumpDraw(
     const PS4_D3D11_SRV *Srv0 = NULL, *Srv1 = NULL;
     HANDLE File;
 
-    if (Dev->Vs == NULL ||
+    if (!Dev->DumpDraws || Dev->Vs == NULL ||
         GetEnvironmentVariableA("PS4_D3D11_DXBC_DUMP_DIR",
                                 Directory, RTL_NUMBER_OF(Directory)) == 0)
         return;
@@ -1025,19 +1030,28 @@ Ps4UnlockAllocation(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE hAlloc)
 static UINT
 Ps4AddAllocationRef(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE hAlloc, BOOL IsWrite)
 {
+    USHORT *Head = &Dev->AllocationHeads[(UINT)(hAlloc * 2654435769U) >> 24];
     UINT i;
 
-    for (i = 0; i < Dev->AllocationCount; ++i)
+    if (Dev->AllocationCount == 0)
+        ZeroMemory(Dev->AllocationHeads, sizeof(Dev->AllocationHeads));
+    for (i = *Head; i != 0; i = Dev->AllocationNext[i - 1U])
     {
-        if (Dev->pAllocationList[i].hAllocation == hAlloc)
+        if (Dev->pAllocationList[i - 1U].hAllocation == hAlloc)
         {
             if (IsWrite)
-                Dev->pAllocationList[i].WriteOperation = 1;
-            return i;
+                Dev->pAllocationList[i - 1U].WriteOperation = 1;
+            return i - 1U;
         }
     }
 
     i = Dev->AllocationCount++;
+    /* An entry without a link is only listed again if the command uses it again. */
+    if (i < RTL_NUMBER_OF(Dev->AllocationNext))
+    {
+        Dev->AllocationNext[i] = *Head;
+        *Head = (USHORT)(i + 1U);
+    }
     ZeroMemory(&Dev->pAllocationList[i], sizeof(Dev->pAllocationList[i]));
     Dev->pAllocationList[i].hAllocation = hAlloc;
     Dev->pAllocationList[i].WriteOperation = IsWrite ? 1 : 0;
@@ -1481,6 +1495,8 @@ Ps4DestroyShaderVariant(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER_VARIANT *Var)
     if (Var == NULL)
         return;
 
+    if (Dev != NULL)
+        ++Dev->LinkEpoch;
     if (Var->hCodeAllocation != 0)
     {
         if (Dev != NULL && Dev->CommandOffset > 0 && Var->LastQueuedBatch == Dev->CurrentBatch)
@@ -1518,11 +1534,15 @@ Ps4VariantUsesDescriptors(const PS4_D3D11_SHADER_VARIANT *Var)
 static BOOL
 Ps4UsesExtSrvSlots(const UCHAR *SrvSlots)
 {
+    UINT64 Slots;
     UINT i;
 
-    for (i = PS4_3D_SRV_BASE_SLOTS; i < PS4_3D_SRV_SLOTS; ++i)
-        if (SrvSlots[i] != PS4_GCN_UNUSED_BINDING)
+    for (i = PS4_3D_SRV_BASE_SLOTS; i < PS4_3D_SRV_SLOTS; i += sizeof(Slots))
+    {
+        memcpy(&Slots, &SrvSlots[i], sizeof(Slots));
+        if (Slots != ~0ULL)
             return TRUE;
+    }
     return FALSE;
 }
 
@@ -2542,6 +2562,40 @@ Ps4LinkDrawInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *
     }
 
     return Remap ? Ps4ResolvePsVariant(Dev, Var->CompileOptions, &Lanes, Ps) : S_OK;
+}
+
+/* The same for every draw with the same programs, so match their signatures once. */
+static HRESULT
+Ps4LinkCachedInterpolators(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_SHADER_VARIANT *ExportVar,
+                           PS4_D3D11_SHADER_VARIANT **Ps, ULONG *Controls, UINT *Count)
+{
+    const PS4_D3D11_SHADER_VARIANT *PsIn = *Ps;
+    const UINT Hash = ((UINT)((ULONG_PTR)PsIn >> 4) * 31U + (UINT)((ULONG_PTR)ExportVar >> 4)) * 2654435769U;
+    PS4_D3D11_LINK *Link = &Dev->Links[Hash >> 26];
+    HRESULT Hr;
+
+    if (Link->PsIn == PsIn && Link->ExportVar == ExportVar && Link->Epoch == Dev->LinkEpoch &&
+        Link->Vs == Dev->Vs && Link->Ds == Dev->Ds && Link->Gs == Dev->Gs)
+    {
+        *Ps = Link->PsOut;
+        *Count = Link->Count;
+        memcpy(Controls, Link->Controls, Link->Count * sizeof(Controls[0]));
+        return S_OK;
+    }
+
+    Hr = Ps4LinkDrawInterpolators(Dev, ExportVar, Ps, Controls, Count);
+    if (FAILED(Hr))
+        return Hr;
+    Link->Epoch = Dev->LinkEpoch;
+    Link->Vs = Dev->Vs;
+    Link->Ds = Dev->Ds;
+    Link->Gs = Dev->Gs;
+    Link->ExportVar = ExportVar;
+    Link->PsIn = PsIn;
+    Link->PsOut = *Ps;
+    Link->Count = *Count;
+    memcpy(Link->Controls, Controls, *Count * sizeof(Controls[0]));
+    return Hr;
 }
 
 static VOID
@@ -5330,6 +5384,8 @@ Ps4GenMips(
  * Views (SRV, RTV, DSV, UAV)
  * ============================================================================ */
 
+static UINT Ps4NativeMipsSpan(const PS4_D3D11_SRV *Srv);
+
 static SIZE_T APIENTRY
 Ps4CalcPrivateShaderResourceViewSize(
     D3D10DDI_HDEVICE hDevice,
@@ -5556,6 +5612,8 @@ Ps4CreateShaderResourceView(
     /* Without the native layout, a view only reaches its first level. */
     if (Res != NULL && Res->DepthTiled && !Res->NativeDepth)
         Srv->MipLevels = 1U;
+    if (Res != NULL && !Srv->IsBuffer && (Res->NativeMips || Res->NativeMip2d || Res->NativeDepth))
+        Srv->NativeSpan = Ps4NativeMipsSpan(Srv);
 }
 
 static VOID APIENTRY
@@ -8342,6 +8400,29 @@ Ps4PackResourceMinLod(
     return Encoded << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
 }
 
+/* The size of the chain up to the last level of the view, or 0. The layout of a resource never
+ * changes, but its computation takes longer than the rest of a binding. */
+static UINT
+Ps4NativeMipsSpan(const PS4_D3D11_SRV *Srv)
+{
+    const PS4_D3D11_RESOURCE *Res = Srv->Resource;
+    const PS4_D3D11_SUBRESOURCE *Base = &Res->Subresources[0];
+    const UINT FirstLevel = Srv->Subresource % Res->MipLevels;
+    const BOOL Stencil = Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y;
+    PS4_GFX7_MIP_DESC Desc = {0};
+    ULONG Span;
+
+    Desc.Width = Base->Width;
+    Desc.Height = Base->Height;
+    Desc.Depth = Base->Depth;
+    Desc.Layers = Res->ArraySize;
+    Desc.Levels = FirstLevel + min(Srv->MipLevels ? Srv->MipLevels : 1U, Res->MipLevels - FirstLevel);
+    Desc.ElementBytes = Stencil ? 1U : Res->BytesPerPixel;
+    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
+    Desc.DepthTiled = Res->NativeDepth != FALSE;
+    return Ps4Gfx7MipLayout(&Desc, NULL, &Span) ? Span : 0U;
+}
+
 /* Describes a view of a native mip chain from level 0 of the resource. */
 static BOOL
 Ps4FillNativeMipsSrv(
@@ -8357,18 +8438,9 @@ Ps4FillNativeMipsSrv(
     const UINT Levels = min(Srv->MipLevels ? Srv->MipLevels : 1U, Res->MipLevels - FirstLevel);
     const BOOL Stencil = Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y;
     const UINT Offset = Stencil ? Base->StencilOffset : Base->Offset;
-    PS4_GFX7_MIP_DESC Desc = {0};
-    ULONG Span;
+    const UINT Span = Srv->NativeSpan != 0U ? Srv->NativeSpan : Ps4NativeMipsSpan(Srv);
 
-    Desc.Width = Base->Width;
-    Desc.Height = Base->Height;
-    Desc.Depth = Base->Depth;
-    Desc.Layers = Res->ArraySize;
-    Desc.Levels = FirstLevel + Levels;
-    Desc.ElementBytes = Stencil ? 1U : Res->BytesPerPixel;
-    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
-    Desc.DepthTiled = Res->NativeDepth != FALSE;
-    if (Srv->Ps4Format == PS4_3D_FMT_UNKNOWN || !Ps4Gfx7MipLayout(&Desc, NULL, &Span) ||
+    if (Srv->Ps4Format == PS4_3D_FMT_UNKNOWN || Span == 0U ||
         Span > Res->TotalAllocBytes || (UINT64)Offset + Span > Res->TotalAllocBytes)
         return FALSE;
 
@@ -10145,6 +10217,7 @@ Ps4PrepareSeparateDrawSrvs(const PS4_D3D11_DEVICE *Dev,
 {
     UINT i;
 
+    ZeroMemory(Out, PS4_3D_MAX_PS_SRVS * sizeof(Out[0]));
     for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
     {
         UINT Slot = Var->SrvSlots[i];
@@ -10842,9 +10915,9 @@ Ps4EmitDrawRecord(
     PS4_EXT_SRVS ExtSrvs[5] = {{0}}; /* VS, PS, then the mapped stages. */
     UINT ExtBytes, ExtBindings, ScratchBytes;
     UINT PsUavMask = 0, FirstPsUav = 0, PsUavCount = 0, PsCounterCount = 0;
-    PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS] = {0};
+    PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS]; /* Only set with PsUavMask. */
     UINT PsUavOffsets[PS4_3D_MAX_CS_UAVS];
-    PS4_SEPARATE_DRAW_SRV SplitVs[PS4_3D_MAX_VS_SRVS] = {0}, SplitPs[PS4_3D_MAX_PS_SRVS] = {0};
+    PS4_SEPARATE_DRAW_SRV SplitVs[PS4_3D_MAX_VS_SRVS], SplitPs[PS4_3D_MAX_PS_SRVS]; /* Only set with SeparateSrvs. */
     BOOL IsIndirect = (IndirectBuf != NULL);
     BOOL DrawAuto = (Dev != NULL && Dev->DrawAutoSource != NULL);
     UINT QueryPatch, MaxDrawBindings;
@@ -11400,7 +11473,7 @@ Ps4EmitDrawRecord(
 
     if (PsVar != NULL)
     {
-        Hr = Ps4LinkDrawInterpolators(Dev, ExportVar, &PsVar, PsInputControls, &PsInputCount);
+        Hr = Ps4LinkCachedInterpolators(Dev, ExportVar, &PsVar, PsInputControls, &PsInputCount);
         if (FAILED(Hr))
         {
             Ps4SetError(Dev, Hr);
@@ -11440,6 +11513,7 @@ Ps4EmitDrawRecord(
             Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
+        ZeroMemory(PsUavBindings, sizeof(PsUavBindings));
         PsCounterCount = Ps4SlotRange(PsVar->UsedUavCounterMask, &FirstPsUav);
         PsUavCount = Ps4SlotRange(PsUavMask, &FirstPsUav);
         for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
@@ -11508,7 +11582,7 @@ Ps4EmitDrawRecord(
         ExtSrvs[0].Slots = VsVar->SrvSlots;
         ExtSrvs[0].Views = Dev->VsSrvs;
     }
-    if (PsVar != NULL)
+    if (PsVar != NULL && Ps4UsesExtSrvSlots(PsVar->SrvSlots))
     {
         ExtSrvs[1].Stage = PS4_3D_EXT_STAGE_PS;
         ExtSrvs[1].Slots = PsVar->SrvSlots;
@@ -16260,6 +16334,9 @@ Ps4CreateDevice(
                          "UmdDepthInVram", RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS &&
             Value == 1;
     }
+
+    /* A lookup takes locks and memory, so draws do not ask again. */
+    Dev->DumpDraws = GetEnvironmentVariableA("PS4_D3D11_DXBC_DUMP_DIR", NULL, 0) != 0;
 
     Ps4UmdStatsInitialize();
     if (Ps4UmdStatsPresents != 0)

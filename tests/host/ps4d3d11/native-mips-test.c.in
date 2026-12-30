@@ -173,6 +173,7 @@ Ps4Alloc(SIZE_T Bytes)
 @Ps4EmitBcTiledCopy@
 @Ps4StencilOffset@
 @Ps4PackResourceMinLod@
+@Ps4NativeMipsSpan@
 @Ps4FillNativeMipsSrv@
 @Ps4FillSrvBinding@
 @Ps4FillUavBinding@
@@ -313,6 +314,12 @@ TestShaderResourceViews(void)
           PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == PS4_3D_SRV_MIP2D_MINLOD_EMPTY);
     Res.ResourceMinLod = 0.0f;
     CHECK(Subs[3].Offset == Binding.ByteSize);
+    /* The view keeps the span that a draw would compute. */
+    CHECK(Ps4NativeMipsSpan(&Srv) == Binding.ByteSize);
+    Srv.NativeSpan = Binding.ByteSize - 8;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) && Binding.ByteSize == Srv.NativeSpan);
+    Srv.NativeSpan = 0;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) && Binding.ByteSize == Subs[3].Offset);
     Res.TotalAllocBytes = Binding.ByteSize - 1;
     CHECK(!Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));
 
