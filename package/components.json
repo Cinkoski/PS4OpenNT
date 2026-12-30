@@ -215,6 +215,14 @@
       "artifacts": ["ps4d3d11test.exe"],
       "install_amd64": "Windows/System32",
       "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4d3d9test",
+      "source": "tests/hardware/ps4d3d9test",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4d3d9test.exe"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
     }
   ],
   "driver_packages": [
