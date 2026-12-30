@@ -1528,8 +1528,7 @@ test_texture_sampling(void)
     descriptor[1] = (uint32_t)((texture_base >> 40) & 0xffu) |
                     (0x0eu << 20) | (7u << 26);
     descriptor[2] = (width - 1u) | ((height - 1u) << 14);
-    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) |
-                    (8u << 28);
+    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9); /* No image type, like an unbound slot. */
     descriptor[4] = (width - 1u) << 13;
 
     sm4_init(&builder, 0u);
@@ -1664,8 +1663,7 @@ test_image_store_and_atomic(void)
     descriptor[1] = (uint32_t)((image_base_address >> 40) & 0xffu) |
                     (0x0eu << 20) | (4u << 26);
     descriptor[2] = 7u | (1u << 14);
-    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) |
-                    (8u << 28);
+    descriptor[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9); /* No image type, like an unbound slot. */
     descriptor[4] = 7u << 13;
     memcpy(&table[0x80u], descriptor, sizeof(descriptor));
 
@@ -2532,7 +2530,7 @@ test_srv_table_slots(void)
             {
                 entry[0] = (uint32_t)(base >> 8);
                 entry[1] = (0x0eu << 20) | (7u << 26);
-                entry[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 28);
+                entry[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9); /* No image type, like an unbound slot. */
             }
             else
                 set_buffer_descriptor(entry, base, sizeof(data[0]));
