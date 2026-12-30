@@ -237,7 +237,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
               Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
-              Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
+              Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetLayerCopyVs Ps4DestroyLayerCopies Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
               Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
@@ -246,7 +246,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
-              Ps4ViewportScissor Ps4LayerRows Ps4DsvStencilOffset Ps4EmitDrawRecord Ps4TryDrawRecord
+              Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers Ps4SlicePasses Ps4ViewportScissor Ps4DsvStencilOffset
+              Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
               Ps4OutputsPosition Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
@@ -293,7 +294,7 @@ add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
 
 foreach(entry Ps4IsPitchAlignedForCb Ps4NativeMipLayout Ps4SetNativeMips Ps4UseNativeMips Ps4OpenNativeMips
               Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
-              Ps4EmitBcTiledCopy Ps4StencilOffset Ps4LayerRows Ps4ViewLayers)
+              Ps4EmitBcTiledCopy Ps4StencilOffset Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers)
     umd_function(${entry})
 endforeach()
 configure_file(native-mips-test.c.in native-mips-test.c @ONLY)

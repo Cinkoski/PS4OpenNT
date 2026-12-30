@@ -362,6 +362,8 @@ int Ps4GcnCompileDxbcLinked(
 /* The copy VS exports a misc position vector when either flag is set. */
 #define PS4_GCN_GS_WRITES_LAYER    1u
 #define PS4_GCN_GS_WRITES_VIEWPORT 2u
+/* Where Ps4GcnCompileDxbcGsLayer sends the primitives of other layers. */
+#define PS4_GCN_GS_EMPTY_VIEWPORT  15u
 
 /* GS user SGPR counts without and with a descriptor-table pointer in s[8:9]. */
 #define PS4_GCN_GS_USER_SGPRS       8u
@@ -404,6 +406,12 @@ int Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
 int Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream,
                                    PS4_GCN_POINT_GS_LAYOUT *Layout,
                                    PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs);
+
+/* Another copy VS for the GS that Ps4GcnCompileDxbcGsRasterStream makes. It exports no layer, only
+ * a viewport: the one the GS wrote, or 0, for the primitives of Layer, and
+ * PS4_GCN_GS_EMPTY_VIEWPORT, which must not cover a pixel, for all others. */
+int Ps4GcnCompileDxbcGsLayer(const uint32_t *Code, uint32_t Dwords, uint32_t Stream, uint32_t Layer,
+                             PS4_GCN_PROGRAM *CopyVs);
 
 /*
  * The same with stream output and up to four point streams. RasterizedStream is
