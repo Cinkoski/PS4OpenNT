@@ -1444,6 +1444,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x04u: mnem = "s_mov_b64"; break;
                     case 0x08u: mnem = "s_not_b64"; break;
                     case 0x0Au: mnem = "s_wqm_b64"; break;
+                    case 0x1Du: mnem = "s_bitset1_b32"; break;
                     case 0x24u: mnem = "s_and_saveexec_b64"; break;
                     case 0x25u: mnem = "s_or_saveexec_b64"; break;
                     default: break;
@@ -6577,25 +6578,32 @@ run_synth_ps_raw_uav(void)
         return -1;
     }
     b.Len--;
-    s = sm4_begin_inst(&b, 0x0bu); /* deriv_rtx: side effects cannot run on helper lanes. */
+    s = sm4_begin_inst(&b, 0x0bu); /* deriv_rtx: helper lanes run, too, but must not write. */
     sm4_op_dst(&b, 0u, 0u, 1u);
     sm4_op_imm1(&b, 0u);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x3eu);
     sm4_end_inst(&b, s);
     sm4_finish(&b);
-    if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
-    {
-        Ps4GcnFreeProgram(&prog);
-        fprintf(stderr, "FAIL %s: accepted whole-quad execution\n", name);
-        return -1;
-    }
-    if (!strstr(prog.ErrorMsg, "whole-quad"))
+    if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
     {
         fprintf(stderr, "FAIL %s: %s\n", name, prog.ErrorMsg);
         return -1;
     }
-    printf("PASS %s: u0 store, returning u7 atomic, whole-quad rejection\n", name);
+    for (i = 1, stores = atomics = 0; i < prog.CodeDwords; ++i)
+    {
+        /* s_and_saveexec_b64 s[48:49], s[52:53]: only the pixels of the first instruction. */
+        const int exact = prog.Code[i - 1] == 0xbeb02434u;
+        stores += exact && (prog.Code[i] & 0xfffc0000u) == 0xe0700000u;
+        atomics += exact && (prog.Code[i] & 0xfffc4000u) == 0xe0c84000u;
+    }
+    Ps4GcnFreeProgram(&prog);
+    if (stores != 1u || atomics != 1u)
+    {
+        fprintf(stderr, "FAIL %s: helper lanes can write\n", name);
+        return -1;
+    }
+    printf("PASS %s: u0 store, returning u7 atomic, exact writes in whole quads\n", name);
     return 0;
 }
 
@@ -6682,9 +6690,9 @@ run_synth_ps_buffer_uavs(void)
     for (i = 0; i < 4u; ++i)
     {
         const uint32_t pos[] = {struct_decl, struct_stride, typed_decl, typed_return};
-        const uint32_t bits[] = {0x00800000u, 2u, 5u << 11, 0x1111u};
+        const uint32_t bits[] = {0x00020000u, 2u, 5u << 11, 0x1111u};
         const char *error = i == 3u ? "require an integer" : "Unsupported pixel UAV declaration";
-        b.Data[pos[i]] ^= bits[i]; /* Counter, unaligned stride, MSAA texture, float atomic. */
+        b.Data[pos[i]] ^= bits[i]; /* ROV, unaligned stride, MSAA texture, float atomic. */
         if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
         {
             Ps4GcnFreeProgram(&prog);

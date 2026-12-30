@@ -65,6 +65,7 @@
 #define PS4_CS_TBL_UAV_DW(slot)         (0x80u + ((slot) * 8u))   /* +0x200: UAV0..UAV7 */
 #define PS4_PS_TBL_UAV_BYTES(slot)      (0x600u + (slot) * 32u)
 #define PS4_PS_TBL_UAV_DIM_BYTES(slot)  (0x500u + (slot) * 16u)
+#define PS4_PS_TBL_COUNTER_BYTES(slot)  (0x580u + (slot) * 16u)
 #define PS4_CS_TBL_UAV_DIM_DW(slot)     (0xC0u + ((slot) * 4u))   /* +0x300: UAV_DIM0..7 */
 #define PS4_CS_TBL_COUNTER_DW(slot)     (0xE0u + ((slot) * 4u))   /* +0x380: COUNTER0..7 */
 #define PS4_VS_TO_PS_TBL_BYTES         0x300u
@@ -168,6 +169,7 @@
 #define SOP1_MOV_B64                    0x04u
 #define SOP1_NOT_B64                    0x08u
 #define SOP1_WQM_B64                    0x0Au
+#define SOP1_BITSET1_B32                0x1Du
 #define SOP1_GETPC_B64                  0x1Fu
 #define SOP1_SETPC_B64                  0x20u
 #define SOP1_AND_SAVEEXEC_B64           0x24u
@@ -3563,7 +3565,8 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
 
                     if ((stream[0] & 0xffu) != 0x50u || op.RegType != SM5_RT_UAV || op.Order != 1u ||
                         op.Idx[0].HasRel || slot >= MAX_UAVS || c->PsUavs[slot].Type ||
-                        !((PS_UAV_DIMS >> dim) & 1u) || (tok & 0x00820000u) || /* Counter or ROV. */
+                        !((PS_UAV_DIMS >> dim) & 1u) || (tok & 0x00020000u) || /* ROV */
+                        (kind != RES_KIND_STRUCTURED && (tok & 0x00800000u)) || /* Counter */
                         (kind == RES_KIND_STRUCTURED && (stride < 4u || stride > 2048u || (stride & 3u))) ||
                         (kind == RES_KIND_TYPED && (type < PS4_GCN_PS_UAV_UNORM || type > PS4_GCN_PS_UAV_FLOAT)))
                     {
@@ -4624,6 +4627,21 @@ load_srv_table(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t byte_offset)
     emit_waitcnt(c, WAITCNT_LGKM0);
 }
 
+/* An image instruction with an all-zero descriptor, that of an unbound slot, can hang GFX7. Any
+ * image type prevents that (null_texture_descriptor in si_descriptors.c of Mesa), and all of
+ * them have bit 31 of the fourth word set. */
+static void
+emit_image_type(GCN_CTX *c, uint32_t desc)
+{
+    emit_sop1(c, SOP1_BITSET1_B32, desc + 3u, GCN_SRC_ZERO + 31u);
+}
+
+static int
+is_image_srv(const GCN_CTX *c, uint32_t slot)
+{
+    return c->SrvKind[slot] == RES_KIND_TYPED && c->ResDim[slot] > SM4_RES_DIM_BUFFER;
+}
+
 static uint32_t
 get_srv_sgpr(GCN_CTX *c, uint32_t slot)
 {
@@ -4633,6 +4651,8 @@ get_srv_sgpr(GCN_CTX *c, uint32_t slot)
     {
         c->CachedCbSlot = UINT32_MAX;
         load_srv_table(c, SMRD_LOAD_DWORDX8, SGPR_TMP_DESC8, srv_desc_offset(c, slot));
+        if (is_image_srv(c, slot))
+            emit_image_type(c, SGPR_TMP_DESC8);
         return SGPR_TMP_DESC8;
     }
     return SGPR_SRV0_ALIGNED;
@@ -4661,6 +4681,8 @@ get_uav_sgpr(GCN_CTX *c, uint32_t slot, int is_buf)
         emit_smrd(c, is_buf ? SMRD_LOAD_DWORDX4 : SMRD_LOAD_DWORDX8,
                   SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_UAV_DW(slot));
         emit_waitcnt(c, WAITCNT_LGKM0);
+        if (!is_buf)
+            emit_image_type(c, SGPR_TMP_DESC8);
         return SGPR_TMP_DESC8;
     }
     return SGPR_UAV0_ALIGNED;
@@ -4683,6 +4705,30 @@ valid_ps_uav_operand(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t kind)
         return 1;
     ctx_fail(c, "Invalid pixel UAV operand u%u", slot);
     return 0;
+}
+
+/* Helper and discarded pixels run a shader that needs whole quads, but must not write memory.
+ * Only the write itself stands between the two functions, and its operands come before. */
+static void
+begin_memory_write(GCN_CTX *c)
+{
+    if (c->NeedsWqm)
+        emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, c->SgprLiveMask);
+}
+
+/* If returned is not UINT32_MAX, that VGPR gets the value of helper there. D3D leaves the result
+ * of an atomic in a helper pixel undefined, but a loop that waits for one has to end there, too. */
+static void
+end_memory_write(GCN_CTX *c, uint32_t returned, uint32_t helper)
+{
+    if (!c->NeedsWqm)
+        return;
+    if (returned != UINT32_MAX)
+    {
+        emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0, c->SgprLiveMask);
+        emit_vop1(c, VOP1_MOV_B32, returned, helper);
+    }
+    emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0);
 }
 
 static uint32_t
@@ -5374,6 +5420,8 @@ emit_prologue(GCN_CTX *c)
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 2u, SGPR_INLINE_SRV0 + 2u);
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 4u, SGPR_INLINE_SRV0 + 4u);
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 6u, SGPR_INLINE_SRV0 + 6u);
+            if (is_image_srv(c, 0u))
+                emit_image_type(c, SGPR_SRV0_ALIGNED);
         }
 
         /* Preload SAMP0 from PS descriptor table (+0x140 = DWORD 0x50) if used */
@@ -7740,6 +7788,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
     {
         srsrc = SGPR_TMP_DESC8;
         load_srv_table(c, SMRD_LOAD_DWORDX8, srsrc, srv_desc_offset(c, srv_slot));
+        emit_image_type(c, srsrc);
     }
     else
         srsrc = get_srv_sgpr(c, srv_slot);
@@ -8641,6 +8690,7 @@ emit_store_raw_or_struct(GCN_CTX *c, int is_struct, const DXBC_OPERAND *ops, uin
         }
 
         srsrc = get_uav_sgpr(c, slot, 1);
+        begin_memory_write(c);
         if (mask == 0x1u || mask == 0x3u || mask == 0x7u || mask == 0xFu)
         {
             uint32_t cnt = (mask == 0x1u) ? 1u : (mask == 0x3u) ? 2u : (mask == 0x7u) ? 3u : 4u;
@@ -8661,6 +8711,7 @@ emit_store_raw_or_struct(GCN_CTX *c, int is_struct, const DXBC_OPERAND *ops, uin
                 }
             }
         }
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
         return;
     }
@@ -8745,8 +8796,10 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
         uint32_t vidx = c->ScratchAddr[0];
         load_operand_ch(c, addr, 0u, vidx);
         srsrc = get_uav_sgpr(c, slot, 1);
+        begin_memory_write(c);
         emit_mubuf_ex(c, MUBUF_STORE_FORMAT_XYZW, c->ScratchRes[0], vidx, srsrc,
                       GCN_SRC_ZERO, 0u, 1u, 1u, 0u, 4u);
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
     }
     else
@@ -8760,8 +8813,10 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
         if (dim == SM4_RES_DIM_TEXTURE3D || dim == SM4_RES_DIM_TEXTURE2DARRAY)
             load_operand_ch(c, addr, 2u, vaddr + naddr++);
         srsrc = get_uav_sgpr(c, slot, 0);
+        begin_memory_write(c);
         emit_mimg_ex(c, MIMG_STORE, c->ScratchRes[0], vaddr, srsrc, 0u,
                      0xFu, 1u, da, 1u, 4u, naddr);
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
     }
 }
@@ -8774,9 +8829,9 @@ emit_uav_counter_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32
     uint32_t value = c->ScratchRes[0];
     int consume = opcode == SM5_OP_IMM_ATOMIC_CONSUME;
 
-    if (c->Stage != PS4_GCN_STAGE_CS)
+    if (c->Stage != PS4_GCN_STAGE_CS && c->Stage != PS4_GCN_STAGE_PS)
     {
-        ctx_fail(c, "UAV counter opcode 0x%x requires a compute shader", opcode);
+        ctx_fail(c, "UAV counter opcode 0x%x requires a compute or pixel shader", opcode);
         return;
     }
     if (num_ops != 2u || ops[1].RegType != SM5_RT_UAV ||
@@ -8793,13 +8848,15 @@ emit_uav_counter_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32
     }
 
     c->UsedUavCounterMask |= 1u << slot;
-    emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_COUNTER_DW(slot));
-    emit_waitcnt(c, WAITCNT_LGKM0);
+    load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8,
+                   c->Stage == PS4_GCN_STAGE_PS ? PS4_PS_TBL_COUNTER_BYTES(slot) : PS4_CS_TBL_COUNTER_DW(slot) * 4u);
     emit_vop1(c, VOP1_MOV_B32, vaddr, GCN_SRC_ZERO);
     emit_vop1(c, VOP1_MOV_B32, value, consume ? GCN_SRC_NEG1_INT : GCN_SRC_ONE_INT);
+    begin_memory_write(c);
     emit_mubuf_ex(c, MUBUF_ATOMIC_ADD, value, vaddr, SGPR_TMP_DESC8,
                   GCN_SRC_ZERO, 1u, 0u, 1u, 0u, 1u);
     emit_waitcnt(c, WAITCNT_VM0);
+    end_memory_write(c, value, GCN_SRC_ZERO);
 
     if (ops[0].RegType == SM4_RT_NULL)
         return;
@@ -8893,6 +8950,9 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
         uint32_t dim  = (slot < MAX_UAVS && c->UavDim[slot] != 0u) ? c->UavDim[slot] : SM4_RES_DIM_BUFFER;
         uint32_t vdata_cnt = is_cmpswap ? 2u : 1u;
         int ps_struct = c->Stage == PS4_GCN_STAGE_PS && kind == RES_KIND_STRUCTURED;
+        /* A compare-exchange succeeds in a helper pixel, and the others find 0. */
+        const uint32_t returned = has_rtn ? c->ScratchRes[0] : UINT32_MAX;
+        const uint32_t helper = is_cmpswap ? GCN_VSRC(c->ScratchRes[1]) : GCN_SRC_ZERO;
 
         if (c->Stage == PS4_GCN_STAGE_PS)
         {
@@ -8938,9 +8998,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
                 load_operand_ch(c, addr, 0u, vaddr);
             }
             srsrc = get_uav_sgpr(c, slot, 1);
+            begin_memory_write(c);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vaddr, srsrc,
                           GCN_SRC_ZERO, 1u, ps_struct, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
         else if (dim == SM4_RES_DIM_BUFFER)
         {
@@ -8948,9 +9010,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             uint32_t srsrc;
             load_operand_ch(c, addr, 0u, vidx);
             srsrc = get_uav_sgpr(c, slot, 1);
+            begin_memory_write(c);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vidx, srsrc,
                           GCN_SRC_ZERO, 0u, 1u, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
         else
         {
@@ -8965,9 +9029,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             if (dim == SM4_RES_DIM_TEXTURE3D || dim == SM4_RES_DIM_TEXTURE2DARRAY)
                 load_operand_ch(c, addr, 2u, vaddr + naddr++);
             srsrc = get_uav_sgpr(c, slot, 0);
+            begin_memory_write(c);
             emit_mimg_ex(c, mimg_op, c->ScratchRes[0], vaddr, srsrc, 0u,
                          dmask, 1u, da, has_rtn ? 1u : 0u, vdata_cnt, naddr);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
     }
     else
@@ -10875,11 +10941,6 @@ compile_dxbc_attempt(
                           ctx.SoDecl ? SGPR_VS_SO_OFFSET + ctx.SoSlotCount : 16u;
     if (allocate_registers(&ctx) != 0)
         goto fail;
-    if (ctx.Stage == PS4_GCN_STAGE_PS && ctx.UsedUavMask && ctx.NeedsWqm)
-    {
-        ctx_fail(&ctx, "Pixel UAV writes with whole-quad execution are unsupported");
-        goto fail;
-    }
 
     emit_prologue(&ctx);
     if (ctx.Failed)

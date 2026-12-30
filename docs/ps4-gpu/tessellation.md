@@ -262,7 +262,7 @@ patches take that place. The user-mode driver leaves out buffers that the vertex
 does not read; a draw that needs one of the two ends with `E_NOTIMPL`.
 
 Version 23 no longer exists. Pixel-shader UAVs are a section of the record extension, which
-goes with every version here, and need `GfxExperimentalPsUavs`.
+goes with every version here. `GfxExperimentalPsUavs=0` turns them off.
 
 Version 24 has a vertex count of 0. The draw packet is the one of version 16: the hardware
 divides the bytes that the stream output has written by the stride and, as for an indirect

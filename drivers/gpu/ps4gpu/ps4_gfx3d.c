@@ -105,7 +105,8 @@ C_ASSERT(PS4_3D_PS_TBL_SRV_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 32UL ==
 C_ASSERT(PS4_3D_PS_TBL_DIM_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 16UL ==
          PS4_3D_PS_TBL_SIZE);
 C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + PS4_3D_MAX_CS_UAVS * 16UL <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + PS4_3D_MAX_CS_UAVS * 16UL <= PS4_WDDM_3D_SLOT_PS_UAV_COUNTER_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_COUNTER_OFF + PS4_3D_MAX_CS_UAVS * 16UL <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + 0x100UL <= PS4_3D_GS_TBL_OFFSET);
 C_ASSERT(PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_VS_TBL_VB_EXT_OFFSET);
 C_ASSERT(sizeof(PS4_3D_GS_BINDING_MAP) == 48);
@@ -7736,6 +7737,7 @@ Ps4Gfx3dResetExtSrvTables(
 
         RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_OFF, PS4_3D_MAX_CS_UAVS * 32UL);
         RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF, PS4_3D_MAX_CS_UAVS * 16UL);
+        RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_COUNTER_OFF, PS4_3D_MAX_CS_UAVS * 16UL);
         for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
         {
             ULONG i;
@@ -7743,7 +7745,8 @@ Ps4Gfx3dResetExtSrvTables(
             /* From si_descriptors.c of RadeonSI: a null image needs any valid type, a null buffer
              * must be zero, or the hardware hangs. */
             for (i = 0; Section->Stage == PS4_3D_EXT_STAGE_PS_UAV && i < Section->Count; ++i)
-                if (Ps4WddmExtSrvs(Section)[i].Flags == PS4_3D_PS_UAV_NULL_IMAGE)
+                if (Ps4WddmExtSrvs(Section)[i].Flags == PS4_3D_PS_UAV_NULL_IMAGE &&
+                    Section->FirstSlot + i < PS4_3D_MAX_CS_UAVS)
                     ((PULONG)(Slot + PS4_WDDM_3D_SLOT_PS_UAV_OFF))[(Section->FirstSlot + i) * 8UL + 3UL] =
                         CIK_SQ_RSRC_IMG_1D << 28;
         }
@@ -7770,6 +7773,14 @@ Ps4Gfx3dWriteExtSrv(
     {
         if (!Ps4WddmBuildPsUavDesc(McAddr, Srv, Desc))
             return FALSE;
+        if (Slot >= PS4_3D_MAX_CS_UAVS)
+        {
+            if (Srv->Flags != PS4_3D_SRV_FLAG_BUFFER || Srv->ByteSize != PS4_3D_CS_COUNTER_BYTES)
+                return FALSE;
+            RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_COUNTER_OFF +
+                              (Slot - PS4_3D_MAX_CS_UAVS) * 16UL, Desc, 4UL * sizeof(ULONG));
+            return TRUE;
+        }
         Ps4WddmBuildSrvDims(Srv, TRUE, Dim);
         RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_OFF + Slot * 32UL, Desc, sizeof(Desc));
         RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + Slot * 16UL, Dim, sizeof(Dim));
