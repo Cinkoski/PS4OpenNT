@@ -2913,9 +2913,12 @@ Ps4CreateResource(
     {
         const D3D10DDI_MIPINFO *Mip = pCreateResource->pMipInfoList;
         UINT Samples = pCreateResource->SampleDesc.Count;
+        /* A shader can load from no more slices, and D3D11 allows no larger arrays. */
+        const UINT MaxSlices = 2048U;
+
         if (Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Res->Usage != D3D10_DDI_USAGE_DEFAULT || Res->MapFlags != 0 ||
             Res->MiscFlags != 0 || Res->IsPrimary || pCreateResource->MipLevels != 1U ||
-            pCreateResource->ArraySize == 0U ||
+            pCreateResource->ArraySize == 0U || pCreateResource->ArraySize > MaxSlices ||
             (pCreateResource->SampleDesc.Quality != 0U && pCreateResource->SampleDesc.Quality != UINT_MAX &&
              !(Dev->HasExperimentalMsaaCenter &&
                !Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
@@ -2933,7 +2936,7 @@ Ps4CreateResource(
             ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
             BOOL DepthSrv = DepthSrvFormat != PS4_3D_FMT_UNKNOWN &&
                 (Res->BindFlags & ~D3D10_DDI_BIND_SHADER_RESOURCE) == D3D10_DDI_BIND_DEPTH_STENCIL &&
-                pCreateResource->ArraySize == 1U &&
+                (pCreateResource->ArraySize == 1U || Dev->HasMsaaTargets) &&
                 pCreateResource->SampleDesc.Quality != PS4_D3D11_CENTER_MULTISAMPLE_PATTERN;
             UINT Bpp = Res->DxgiFormat == DXGI_FORMAT_D16_UNORM ||
                        DepthSrvFormat == PS4_3D_FMT_D16_UNORM ? 2U : 4U;
@@ -2958,10 +2961,10 @@ Ps4CreateResource(
             if ((!Ps4MsaaColorFormatSupported(Dev, Res->DxgiFormat) &&
                  !Ps4MsaaTypelessColorSupported(Dev, Res->DxgiFormat)) ||
                 !Res->BindFlags || (Res->BindFlags & ~Bindable) ||
-                (pCreateResource->ArraySize > 1U &&
+                (pCreateResource->ArraySize > 1U && !Dev->HasMsaaTargets &&
                  ((Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM && Res->DxgiFormat != DXGI_FORMAT_B8G8R8A8_UNORM) ||
                   (Res->BindFlags != D3D10_DDI_BIND_RENDER_TARGET &&
-                   (!Dev->HasExperimentalMsaaArray || pCreateResource->ArraySize > 2048U)))) ||
+                   !Dev->HasExperimentalMsaaArray))) ||
                 !Ps4Gfx7LiverpoolColorMsaaLayout(Mip->TexelWidth, Mip->TexelHeight, Samples, Bpp, &Layout))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
@@ -5006,7 +5009,9 @@ Ps4ResourceResolveSubresource(
         UINT CmdOff, Bindings;
         if (Dev == NULL)
             return;
+        /* D3D11 resolves no depth; shaders load its samples. */
         if (!Src->MsaaSamples || Dst->MsaaSamples ||
+            ((Src->BindFlags | Dst->BindFlags) & D3D10_DDI_BIND_DEPTH_STENCIL) ||
             !Ps4MsaaColorFormatSupported(Dev, ResolveFormat) ||
             !Ps4WddmMsaaResolveBpp(Ps4DxgiToPs4Format(ResolveFormat)) ||
             !Ps4MsaaColorViewSupported(Dev, Src->DxgiFormat, ResolveFormat) ||
@@ -5232,7 +5237,8 @@ Ps4CreateShaderResourceView(
             UINT Count = pCreateSRV->Tex2D.ArraySize;
             if (Count == UINT_MAX && First < Res->ArraySize)
                 Count = Res->ArraySize - First;
-            if (!Dev->HasExperimentalMsaaArray || DepthSrvFormat != PS4_3D_FMT_UNKNOWN ||
+            if ((!Dev->HasMsaaTargets &&
+                 (!Dev->HasExperimentalMsaaArray || DepthSrvFormat != PS4_3D_FMT_UNKNOWN)) ||
                 (pCreateSRV->Tex2D.MipLevels > 1U && pCreateSRV->Tex2D.MipLevels != UINT_MAX) ||
                 !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateSRV->Tex2D.MostDetailedMip, First, Count))
             {
@@ -5456,7 +5462,7 @@ Ps4CreateRenderTargetView(
         (Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) || Rtv->DxgiFormat != Res->DxgiFormat) &&
         (!Ps4MsaaColorViewSupported(Dev, Res->DxgiFormat, Rtv->DxgiFormat) || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !(Res->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) ||
-         !Ps4MsaaViewRangeValid(1U, pCreateRTV->Tex2D.MipSlice,
+         !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateRTV->Tex2D.MipSlice,
                                 pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
     {
         Rtv->Resource = NULL;
@@ -5465,7 +5471,7 @@ Ps4CreateRenderTargetView(
     }
 
     if (Res && Res->MsaaSamples && Res->ArraySize > 1U &&
-        (Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Rtv->DxgiFormat != Res->DxgiFormat ||
+        (Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateRTV->Tex2D.MipSlice,
                                 pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
     {
@@ -5587,7 +5593,8 @@ Ps4CreateDepthStencilView(
         (Dsv->DxgiFormat != Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) ||
          Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          (Ps4WddmDsvHasStencil(Res->Ps4Format) &&
-          (pCreateDSV->Tex2D.MipSlice || pCreateDSV->Tex2D.FirstArraySlice || pCreateDSV->Tex2D.ArraySize != 1U))))
+          !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateDSV->Tex2D.MipSlice,
+                                 pCreateDSV->Tex2D.FirstArraySlice, pCreateDSV->Tex2D.ArraySize))))
     {
         Dsv->Resource = NULL;
         Ps4SetError(Dev, E_INVALIDARG);
@@ -5596,7 +5603,9 @@ Ps4CreateDepthStencilView(
 
     if (Res && Res->MsaaSamples && Res->ArraySize > 1U)
     {
-        if (Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dsv->DxgiFormat != Res->DxgiFormat ||
+        if (Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+            (Dsv->DxgiFormat != Res->DxgiFormat &&
+             Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) == DXGI_FORMAT_UNKNOWN) ||
             !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateDSV->Tex2D.MipSlice,
                                   pCreateDSV->Tex2D.FirstArraySlice, pCreateDSV->Tex2D.ArraySize))
         {
@@ -5604,7 +5613,7 @@ Ps4CreateDepthStencilView(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
-        if (pCreateDSV->Tex2D.ArraySize != 1U)
+        if (pCreateDSV->Tex2D.ArraySize != 1U && !Dev->HasMsaaTargets)
         {
             Dsv->Resource = NULL;
             Ps4SetError(Dev, E_NOTIMPL);

@@ -42,7 +42,7 @@ typedef struct
 {
     int Error;
     BOOL HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs,
-         HasExperimentalMsaaD24S8;
+         HasExperimentalMsaaD24S8, HasMsaaTargets;
 } PS4_D3D11_DEVICE;
 typedef struct
 {
@@ -109,6 +109,29 @@ static void CheckViews(void)
             CHECK(Dsv.Resource == NULL);
         else
             CHECK(Dsv.Resource == &Resource && Dsv.Subresource == Create.Tex2D.FirstArraySlice);
+
+        /* The gate for layered draws adds the views of several slices. */
+        Dev = (PS4_D3D11_DEVICE){.HasMsaaTargets = TRUE};
+        Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                                  (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+        CHECK(Dev.Error == (Cases[i].Error == E_NOTIMPL ? 0 : Cases[i].Error));
+        CHECK(Dev.Error || Dsv.ArraySize == Create.Tex2D.ArraySize);
+    }
+    /* A typeless array with stencil. */
+    {
+        PS4_D3D11_DEVICE Dev = {.HasMsaaTargets = TRUE};
+        PS4_D3D11_DSV Dsv;
+
+        Resource = (PS4_D3D11_RESOURCE){DXGI_FORMAT_R24G8_TYPELESS, PS4_3D_FMT_D24_UNORM_S8_UINT, 4, 1, 3, 3};
+        Create.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        Create.Tex2D = (DSV_TEXTURE){0, 1, 2};
+        Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                                  (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+        CHECK(!Dev.Error && Dsv.Subresource == 1 && Dsv.ArraySize == 2);
+        Create.Tex2D.ArraySize = 3;
+        Ps4CreateDepthStencilView((D3D10DDI_HDEVICE){&Dev}, &Create,
+                                  (D3D10DDI_HDEPTHSTENCILVIEW){&Dsv}, (D3D10DDI_HRTDEPTHSTENCILVIEW){0});
+        CHECK(Dev.Error == E_INVALIDARG && Dsv.Resource == NULL);
     }
 }
 
