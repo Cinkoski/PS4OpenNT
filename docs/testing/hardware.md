@@ -170,6 +170,8 @@ Both logs, complete, are the test result.
   them closed.
 - `GfxShaderScratch` is off by default, because no console has run the scratch ring
   yet. Set it to `1` or use `-gates on`.
+- `GfxTextureFormats` is off by default for the same reason: no console has read textures
+  of `R32G32B32`, `R8G8_B8G8` or `G8R8_G8B8` yet.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
   the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
   its environment. `ps4d3d11test` sets the variable for itself. All other programs,
@@ -185,8 +187,8 @@ Both logs, complete, are the test result.
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
-- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `limits`, `msaa`, `queries`,
-  `tess`, `cs` or `fl11` one group,
+- `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
+  `queries`, `tess`, `cs` or `fl11` one group,
   `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   but `dynamic_linkage` should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -219,6 +221,40 @@ DXVK on lavapipe draws nothing for rasterized stream output, so there `so_gs_mrt
 `so_gs_layers`, `so_gs_clip_distance`, `so_gs_depth_only` and `so_vs_raster_*` fail with a
 correct buffer. Their images are correct there without the stream-output declaration. It
 passes the others.
+
+### Format cases
+
+The `formats` cases use a feature level 10 device and test each use that `CheckFormatSupport`
+reports, for all formats that have it. Most of them need no gate:
+
+```bat
+ps4d3d11test formats
+```
+
+The processor encodes and decodes the texels itself. A failure names the first wrong format,
+texel and channel, so the formats behind it were not tested in that run.
+
+| Cases | Checks |
+|---|---|
+| `formats_report` | the uses that feature levels 10_0 and 10_1 require are reported |
+| `formats_load`, `formats_load_cast`, `formats_bc` | `Load` from typed and typeless textures; BC1 to BC5 blocks with both orders of the ends |
+| `formats_sample`, `formats_gather` | the linear filter; `Gather` of red |
+| `formats_render`, `formats_render_cast`, `formats_blend` | the bits that a draw leaves in the target; the sum of two draws |
+| `formats_vertex`, `formats_index`, `formats_buffer` | vertex attributes, indices, typed buffers |
+| `formats_generate_mips`, `formats_copy`, `formats_copy_bc` | two generated levels; uploads and copied rectangles |
+| `formats_depth` | the depth and stencil planes through shader views |
+| `formats_rgb32`, `formats_pairs` | the textures behind the gate `texture-formats` |
+| `formats_uav_texture`, `formats_uav_buffer` | stores into typed UAVs; they need the steps of the `cs` cases |
+
+- Only `formats_rgb32` and `formats_pairs` need `-gates on`. If one hangs, set
+  `GfxTextureFormats` to `0` or use `-gates off`, and restart.
+- `B5G6R5_UNORM` in `formats_render` shows red and blue in the wrong order with a miniport
+  from before the format tables.
+- `formats_depth` fails in the stencil of `D24_UNORM_S8_UINT` with an older `ps4d3d11.dll`.
+
+DXVK on lavapipe passes all but four: lavapipe cannot blend SNORM (`formats_report`), DXVK
+does not set the alpha of `B8G8R8X8_UNORM` in vertices and buffers (`formats_vertex`,
+`formats_buffer`), and it exchanges red and blue of `R8G8_B8G8_UNORM` (`formats_pairs`).
 
 ### Shader limit cases
 
