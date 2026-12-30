@@ -54,6 +54,7 @@ typedef float FLOAT;
 typedef int NTSTATUS;
 
 #include <ps4/ps4_wddm_3d_ext.h>
+#include <ps4/ps4_formats.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 
