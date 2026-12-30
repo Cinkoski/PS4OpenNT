@@ -34,7 +34,7 @@ functions = {
         "Ps4WddmSlotIsPs43dPtr", "Ps4WddmHeadEngineLocked", "Ps4WddmSlotHwDone",
         "Ps4WddmReclaimCompletedHeadLocked",
         "Ps4WddmDrainEngines", "Ps4WddmWaitForVidMmTransfer", "Ps4WddmDmaCloseAdmission",
-        "Ps4WddmDmaQuiesceForWarmRestart", "Ps4WddmDmaShutdown",
+        "Ps4WddmDmaQuiesceForWarmRestart", "Ps4WddmRaiseClock", "Ps4WddmDmaShutdown",
         "Ps4WddmDmaResumeAfterPower",
         "Ps4WddmDmaQueryState",
         "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",

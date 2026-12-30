@@ -72,7 +72,7 @@ typedef struct {
     PPS4_GFX3D_STATE Gfx3d;
     PPS4_IH_STATE Ih;
     int Lock, VidMmTransferLock, WatchdogTimer, WatchdogDpc, RetireDpc;
-    BOOLEAN TimerInitialized, Initialized, Enabled, SlabMapUncertain, BounceAllocated, Gfx3dReady;
+    BOOLEAN TimerInitialized, Initialized, Enabled, SlabMapUncertain, BounceAllocated, Gfx3dReady, ClockRaised;
     PPS4_WDDM_PENDING_SLOT PendingRing;
     PS4_GPU_ALLOC SlabGart, BounceVram, GfxIbPool;
     ULONGLONG SlabPhysBase, GfxIbSlotFence[PS4_WDDM_GFX_IB_SLOTS];
@@ -82,6 +82,7 @@ typedef struct {
     int PreemptionProbeArmed;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 static int MapMode, PoolMode, PoolCalls, RingFrees;
+static void Ps4WddmRaiseClock(PPS4_WDDM_DMA_STATE wddm, BOOLEAN raise) { wddm->ClockRaised = raise; }
 static void Ps4WddmWatchdogDpcRoutine(void) {}
 static void Ps4WddmRetireDpcRoutine(void) {}
 static void *ExAllocatePoolWithTag(int pool, SIZE_T size, int tag)
@@ -156,7 +157,7 @@ int main(void)
         NTSTATUS status = Ps4WddmDmaInit(&wddm, &device, &gmc, &sdma, &gfx, &gfx3d, NULL);
         if (trial == 0 || trial == 3)
         {
-            assert(status == STATUS_SUCCESS && wddm.Initialized && wddm.Enabled &&
+            assert(status == STATUS_SUCCESS && wddm.Initialized && wddm.Enabled && wddm.ClockRaised &&
                    wddm.Gfx3dReady && !wddm.SlabMapUncertain);
             assert(wddm.GfxIbSlotCount == (trial == 3 ? PS4_WDDM_GFX_IB_FALLBACK : PS4_WDDM_GFX_IB_SLOTS));
             assert(PoolCalls == (trial == 3 ? 2 : 1));
@@ -165,7 +166,7 @@ int main(void)
         else if (trial == 1 || trial == 2)
         {
             assert(status == (trial == 1 ? STATUS_INVALID_PARAMETER : STATUS_IO_TIMEOUT));
-            assert(!wddm.Initialized && !wddm.Enabled && !wddm.PendingRing && RingFrees == 1);
+            assert(!wddm.Initialized && !wddm.Enabled && !wddm.ClockRaised && !wddm.PendingRing && RingFrees == 1);
             assert(wddm.SlabMapUncertain == (trial == 2) &&
                    gmc.GartMdlInvalidationFailed == (trial == 2) && PoolCalls == 0);
         }
