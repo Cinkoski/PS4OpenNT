@@ -9,8 +9,8 @@
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
  * starts. All but the last six run a probe on the GPU, and the path opens only
  * after the probe passed. The driver turns the values that are off by default, and
- * those of the predicate and statistics probes, off while their probe runs, so that
- * a hang happens only once. Do not add a value of a
+ * those of the MSAA, predicate and statistics probes, off while their probe runs, so
+ * that a hang happens only once. Do not add a value of a
  * probe without that protection, or GfxMsaaArrayRtvProbe, which stalled the GPU. Nor
  * GfxResourceMinLodTest: it changes the shaders of every process, DWM included.
  */
@@ -35,10 +35,10 @@ static const struct
     bool KeepZero;      /* 0 is how the driver remembers that this default-on probe hung. */
 } GateValues[] =
 {
-    {"GfxMsaaResolveProbe", false}, {"GfxMsaaRasterProbe", false}, {"GfxMsaaDepthProbe", false},
-    {"GfxMsaaFmaskProbe", false}, {"GfxMsaaSrgbResolveProbe", false}, {"GfxMsaaDepthSrvProbe", false},
-    {"GfxMsaaD16SrvProbe", false}, {"GfxMsaaD32S8SrvsProbe", false}, {"GfxMsaaIntegerClearProbe", false},
-    {"GfxMsaaFormatsProbe", false}, {"GfxMsaaOpaqueFormatsProbe", false},
+    {"GfxMsaaResolveProbe", true, true}, {"GfxMsaaRasterProbe", true}, {"GfxMsaaDepthProbe", true},
+    {"GfxMsaaFmaskProbe", false}, {"GfxMsaaSrgbResolveProbe", true, true}, {"GfxMsaaDepthSrvProbe", true, true},
+    {"GfxMsaaD16SrvProbe", true, true}, {"GfxMsaaD32S8SrvsProbe", true, true}, {"GfxMsaaIntegerClearProbe", true, true},
+    {"GfxMsaaFormatsProbe", true, true}, {"GfxMsaaOpaqueFormatsProbe", true, true},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
     {"GfxTimestampProbe", false}, /* Only measures and logs the clock. */
     {"GfxConditionalExecProbe", true, true}, {"GfxPipelineStatsProbe", true, true},
@@ -46,7 +46,7 @@ static const struct
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
     {"GfxExperimentalPsUavs", false}, {"GfxShaderScratch", true},
-    {"GfxTextureFormats", false}, {"GfxDepthMips", false},
+    {"GfxTextureFormats", true}, {"GfxDepthMips", true},
 };
 
 static const char ClassKey[] =

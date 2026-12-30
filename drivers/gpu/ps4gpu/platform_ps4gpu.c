@@ -2903,14 +2903,14 @@ SoftGpuPlatformQueryStart(
             else if (VerifiedPciId && Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce"))
                 Ps4GpuProbeLiverpoolOnce(Context, Device->PhysicalDeviceObject, L"UvdBar5ProbeOnce", TRUE, FALSE, TRUE, Ps4UvdProbeTimeoutBar5, 2);
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe"))
             {
                 HwStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA resolve probe status=0x%08lx\n", (ULONG)HwStatus);
                 if (NT_SUCCESS(HwStatus))
                 {
-                    BOOLEAN TestDepth = Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaDepthProbe");
-                    if (Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaRasterProbe"))
+                    BOOLEAN TestDepth = Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxMsaaDepthProbe");
+                    if (Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxMsaaRasterProbe"))
                     {
                         HwStatus = Ps4Gfx3dProbeMsaaRaster(&Context->Hw.Gfx3d,
                             Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaFmaskProbe"), TestDepth, FALSE);
@@ -2927,7 +2927,7 @@ SoftGpuPlatformQueryStart(
                 Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaResolveProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, TRUE, FALSE);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA sRGB resolve probe status=0x%08lx\n", (ULONG)ProbeStatus);
@@ -2940,7 +2940,7 @@ SoftGpuPlatformQueryStart(
                 Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaSrgbResolveProbe");
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaDepthSrvProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D32_FLOAT);
                 Context->Hw.Gfx3d.MsaaDepthSrvProbePassed = NT_SUCCESS(ProbeStatus);
@@ -2949,7 +2949,7 @@ SoftGpuPlatformQueryStart(
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaDepthProbePassed &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD16SrvProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaDepthSrv(&Context->Hw.Gfx3d, PS4_3D_FMT_D16_UNORM);
                 Context->Hw.Gfx3d.MsaaD16SrvProbePassed = NT_SUCCESS(ProbeStatus);
@@ -2958,7 +2958,7 @@ SoftGpuPlatformQueryStart(
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaDepthProbePassed &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaD32S8SrvsProbe"))
             {
                 NTSTATUS ProbeStatus;
                 Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: MSAA D32S8 SRVs probe begin\n");
@@ -2998,7 +2998,7 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
                 Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxMsaaSliceSrvEnable");
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaIntegerClearProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaResolve(&Context->Hw.Gfx3d, FALSE, TRUE);
                 Context->Hw.Gfx3d.MsaaIntegerProbePassed = NT_SUCCESS(ProbeStatus);
@@ -3007,7 +3007,7 @@ SoftGpuPlatformQueryStart(
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d, FALSE);
                 Context->Hw.Gfx3d.MsaaFormatsProbePassed = NT_SUCCESS(ProbeStatus);
@@ -3016,7 +3016,7 @@ SoftGpuPlatformQueryStart(
             }
             if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
-                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaOpaqueFormatsProbe"))
+                Ps4GpuBeginValidatedProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaOpaqueFormatsProbe"))
             {
                 NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d, TRUE);
                 Context->Hw.Gfx3d.MsaaOpaqueFormatsProbePassed = NT_SUCCESS(ProbeStatus);
@@ -3578,11 +3578,11 @@ SoftGpuPlatformStartScanout(
     Context->Hw.Gfx3d.TextureFormatsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTextureFormats");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxTextureFormats");
     Context->Hw.Gfx3d.DepthMipsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDepthMips");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxDepthMips");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&

@@ -155,6 +155,9 @@ Both logs, complete, are the test result.
 - `GfxTessGsProbe` is off by default too. It checks a geometry shader and stream output
   behind patches after `GfxTessProbe` has passed, with one
   `ps4gpu: tessellation GS case=` line per case.
+- The MSAA probes are on by default on a PS4 Slim, where the `msaa` cases have passed.
+  `GfxMsaaFmaskProbe` only checks more and stays off. Like the two probes above, `-gates off`
+  keeps a `0` in the values that the driver writes itself.
 - The driver holds the values of the tessellation, MSAA, `GfxTimestampProbe`,
   `GfxConditionalExecProbe` and `GfxPipelineStatsProbe` probes at `0` while the probe
   runs. After a hang the display driver does not start, but the next start skips that
@@ -171,11 +174,11 @@ Both logs, complete, are the test result.
   `B8G8R8X8` (2) alone.
 - `GfxShaderScratch` is on by default on a PS4 Slim, where the scratch cases have passed.
   Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
-- `GfxTextureFormats` is off by default, because no console has read textures
-  of `R32G32B32`, `R8G8_B8G8` or `G8R8_G8B8` yet.
-- `GfxDepthMips` is off by default too: with the value `1`, a depth texture with mips and
-  shader resource views gets the layout that the texture unit derives, so that one view can
-  read several levels of the depth or the stencil. No console has read one yet.
+- `GfxTextureFormats` is on by default on a PS4 Slim. It opens textures of `R32G32B32`,
+  `R8G8_B8G8` and `G8R8_G8B8`. Set it to `0` to close the path.
+- `GfxDepthMips` is on by default on a PS4 Slim: a depth texture with mips and shader
+  resource views gets the layout that the texture unit derives, so that one view can read
+  several levels of the depth or the stencil. Set it to `0` to close the path.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
   the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
   its environment. `ps4d3d11test` sets the variable for itself. All other programs,
@@ -183,7 +186,7 @@ Both logs, complete, are the test result.
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
-  (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), which are off by default, and
+  (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`) and
   `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
   `GfxSeparateVsSrvProbe` and `GfxResourceMinLodTest`.
@@ -250,8 +253,8 @@ texel and channel, so the formats behind it were not tested in that run.
 | `formats_rgb32`, `formats_pairs` | the textures behind the gate `texture-formats` |
 | `formats_uav_texture`, `formats_uav_buffer` | stores into typed UAVs; they need the steps of the `cs` cases |
 
-- Only `formats_rgb32` and `formats_pairs` need `-gates on`. If one hangs, set
-  `GfxTextureFormats` to `0` or use `-gates off`, and restart.
+- `formats_rgb32` and `formats_pairs` use the gate `texture-formats`. If one hangs, set
+  `GfxTextureFormats` to `0` and restart.
 - `B5G6R5_UNORM` in `formats_render` shows red and blue in the wrong order with a miniport
   from before the format tables.
 - `formats_depth` fails in the stencil of `D24_UNORM_S8_UINT` with an older `ps4d3d11.dll`.
@@ -280,7 +283,7 @@ ps4d3d11test mips
 | `mips_rgb32` | `texture-formats` | `R32G32B32` levels and slices: `Load`, copies, readback |
 | `mips_resource_min_lod` | `min-lod` | `SetResourceMinLOD` with 2D, array, cube, volume and BC4 views |
 
-- `-gates on` opens `depth-mips` and `texture-formats`, but not `min-lod`, because
+- `depth-mips` and `texture-formats` are open by default. `-gates on` does not open `min-lod`, because
   `GfxResourceMinLodTest` changes the shaders of every process, DWM included. To run that case,
   set the value to `1` in the display driver key and restart; delete it afterwards.
 - A message names the format, the level, the slice and the texel. A right level with the
@@ -350,7 +353,7 @@ too long.
 ### Multisample cases
 
 The `msaa` cases use a feature level 10 device, so Direct3D 10_1 applications depend on
-them too. They need `-gates on` and a restart:
+them too. Their gates are open by default on a PS4 Slim:
 
 ```bat
 ps4d3d11test msaa
@@ -370,24 +373,21 @@ channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the sten
 | `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
 | `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
 
-No console has run them yet. `unsupported` behind a name means that the driver reports no
-such sample count: a probe did not pass, or an environment variable is missing. The test
-sets the variables itself. For other programs, these switches open the formats:
+`unsupported` behind a name means that the driver reports no such sample count, because a
+probe did not pass. These probes in the display driver key open the formats:
 
-| Formats with 4 and 8 samples | Probes in the display driver key, all off by default | Environment |
-|---|---|---|
-| RGBA8 and BGRA8 UNORM | `GfxMsaaResolveProbe`, `GfxMsaaRasterProbe` | none for Direct3D 11 |
-| other UNORM and FLOAT | same | `PS4_D3D11_MSAA=1` |
-| RGBA8 sRGB | same and `GfxMsaaSrgbResolveProbe` | also `PS4_D3D11_MSAA_SRGB=1` |
-| RGBA8 UINT and SINT | same and `GfxMsaaIntegerClearProbe` | also `PS4_D3D11_MSAA_INTEGER=1` |
-| SNORM, other integers, A8, BGRA8 sRGB, typeless color | same and `GfxMsaaFormatsProbe` | `PS4_D3D11_MSAA=1` |
-| `B5G6R5_UNORM`, `B8G8R8X8_UNORM` | same and `GfxMsaaOpaqueFormatsProbe`; for `B8G8R8X8_UNORM_SRGB` also `GfxMsaaFormatsProbe` | `PS4_D3D11_MSAA=1` |
-| D16, D32, D32S8, D24S8 | same as for RGBA8 and `GfxMsaaDepthProbe` | `PS4_D3D11_MSAA=1` |
-| shader views of depth | also `GfxMsaaDepthSrvProbe`, `GfxMsaaD16SrvProbe`, `GfxMsaaD32S8SrvsProbe` (also D24S8) | `PS4_D3D11_MSAA=1` |
+| Formats with 4 and 8 samples | Probes, all on by default on a PS4 Slim |
+|---|---|
+| RGBA8 and BGRA8 UNORM, other UNORM and FLOAT | `GfxMsaaResolveProbe`, `GfxMsaaRasterProbe` |
+| RGBA8 sRGB | same and `GfxMsaaSrgbResolveProbe` |
+| RGBA8 UINT and SINT | same and `GfxMsaaIntegerClearProbe` |
+| SNORM, other integers, A8, BGRA8 sRGB, typeless color | same and `GfxMsaaFormatsProbe` |
+| `B5G6R5_UNORM`, `B8G8R8X8_UNORM` | same and `GfxMsaaOpaqueFormatsProbe`; for `B8G8R8X8_UNORM_SRGB` also `GfxMsaaFormatsProbe` |
+| D16, D32, D32S8, D24S8 | same as for RGBA8 and `GfxMsaaDepthProbe` |
+| shader views of depth | also `GfxMsaaDepthSrvProbe`, `GfxMsaaD16SrvProbe`, `GfxMsaaD32S8SrvsProbe` (also D24S8) |
 
-Direct3D 10 devices need `PS4_D3D11_MSAA=1` for every format. To lift a gate, first let the
-probe and the `msaa` cases pass on a console at 4x and 8x, then make the probe run by
-default, and remove the environment check last.
+Direct3D 10 devices still need `PS4_D3D11_MSAA=1` for every format, because no console has
+run them. The center sample pattern and array views also still need it.
 
 DXVK on lavapipe passes the 4x cases. It has no 8 samples, so the 8x cases fail there.
 

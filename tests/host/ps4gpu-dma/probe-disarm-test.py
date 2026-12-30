@@ -30,7 +30,9 @@ begun = re.findall(r'Ps4GpuBegin(?:Validated)?Probe\(Context, Device->PhysicalDe
 ended = re.findall(r'Ps4GpuEndProbe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\);', SOURCE)
 assert begun and begun == ended and len(set(begun)) == len(begun), (begun, ended)
 validated = re.findall(r'Ps4GpuBeginValidatedProbe\(Context, Device->PhysicalDeviceObject, L"(\w+)"\)', SOURCE)
-assert validated == ["GfxConditionalExecProbe", "GfxPipelineStatsProbe"], validated
+assert validated == ["GfxMsaaResolveProbe", "GfxMsaaSrgbResolveProbe", "GfxMsaaDepthSrvProbe", "GfxMsaaD16SrvProbe",
+                     "GfxMsaaD32S8SrvsProbe", "GfxMsaaIntegerClearProbe", "GfxMsaaFormatsProbe",
+                     "GfxMsaaOpaqueFormatsProbe", "GfxConditionalExecProbe", "GfxPipelineStatsProbe"], validated
 
 HARNESS = r"""
 #include <assert.h>
