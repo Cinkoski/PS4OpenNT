@@ -40,9 +40,10 @@ def function(name, source):
 types = "\n".join([
     find(r"^#define PS4_GFX7_MAX_BATCH_IBS .*?$", gfx_header), struct("PS4_GFX7_IB", gfx_header),
     struct("PS4_GFX3D_TARGET", gfx3d_header), struct("PS4_GFX3D_TARGETS", gfx3d_header),
-    *re.findall(r"^#define PS4_WDDM_GFX_BATCH_\w+ .*$", dma_header, re.MULTILINE),
+    *re.findall(r"^#define PS4_WDDM_GFX_(?:BATCH|COPY)_\w+ .*$", dma_header, re.MULTILINE),
     struct("PS4_WDDM_GFX_BATCH", dma_header)])
 functions = "\n\n".join([
+    function("Ps4WddmBufferCopyFitsGfx", dma), function("Ps4WddmRecordEngine", dma),
     function("Ps4Gfx7SubmitIbsNonBlocking", gfx), function("Ps4WddmSubmitGfxBatchLocked", dma),
     function("Ps4WddmAppendGfxBatchLocked", dma), function("Ps4WddmTryEmit3dGfxRunLocked", dma)])
 fixture = Path(__file__).with_name("gfx-batch-test.c").read_text()

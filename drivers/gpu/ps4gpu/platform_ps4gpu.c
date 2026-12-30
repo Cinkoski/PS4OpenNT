@@ -1712,6 +1712,23 @@ Ps4GpuConfigureDrawBatch(
                   Value == PS4_WDDM_GFX_BATCH_FLUSHES ? " and their cache flush" : "");
 }
 
+/* Experiment: copy small buffers with CP DMA on the GFX ring, so that a copy between draws
+ * does not wait for the GFX ring to drain. The startup probe must have passed the packets. */
+static VOID
+Ps4GpuConfigureBufferCopies(
+    _Inout_ PPS4_GFX3D_STATE Gfx3d)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Gfx3d->GfxBufferCopies = NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxBufferCopies", &Value)) &&
+                             Value == 1 && Gfx3d->LinearCopyPredicateProbePassed;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxBufferCopies=%lu: buffer copies up to %lu KiB use %s\n",
+                  Value, PS4_WDDM_GFX_COPY_MAX_BYTES / 1024UL, Gfx3d->GfxBufferCopies ? "CP DMA" : "SDMA");
+}
+
 /* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
  * the audio clock correction off. */
 static VOID
@@ -3446,6 +3463,7 @@ SoftGpuPlatformStartScanout(
         else
         {
             Ps4GpuConfigureDrawBatch(&Context->WddmDma);
+            Ps4GpuConfigureBufferCopies(&Context->Hw.Gfx3d);
         }
     }
 

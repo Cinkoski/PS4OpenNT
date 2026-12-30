@@ -87,6 +87,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         DispatchPredicateProbePassed;
     BOOLEAN         ResourcePredicateProbePassed;
     BOOLEAN         LinearCopyPredicateProbePassed;
+    BOOLEAN         GfxBufferCopies; /* Small buffer copies use CP DMA instead of SDMA. */
     BOOLEAN         RectCopyPredicateProbePassed;
     BOOLEAN         SeparateVsSrvsProbePassed;
     BOOLEAN         ExperimentalPsUavsEnabled;
