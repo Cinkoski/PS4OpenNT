@@ -119,6 +119,7 @@ static LONG64 InterlockedCompareExchange64(volatile LONG64 *Value, LONG64 Exchan
     return __atomic_load_n(Value, __ATOMIC_ACQUIRE);
 }
 #include <ps4/ps4_wddm_3d_ext.h>
+#include <ps4/ps4_formats.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 #include "ps4_vram_reservation.h"

@@ -21,6 +21,7 @@
 #include "ps4_vs_so_dxbc_probe.h"
 #include "ps4_log.h"
 #include <ps4/ps4gpu_model.h>
+#include <ps4/ps4_formats.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 
@@ -460,33 +461,6 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define CIK_SPI_SHADER_SINT16_ABGR          0x08UL
 #define CIK_SPI_PS_PERSP_CENTER_ENA         (1UL << 1)
 
-#define CIK_COLOR_INVALID                   0x00UL
-#define CIK_COLOR_8                         0x01UL
-#define CIK_COLOR_16                        0x02UL
-#define CIK_COLOR_8_8                       0x03UL
-#define CIK_COLOR_32                        0x04UL
-#define CIK_COLOR_16_16                     0x05UL
-#define CIK_COLOR_10_11_11                  0x06UL
-#define CIK_COLOR_2_10_10_10                0x09UL
-#define CIK_COLOR_8_8_8_8                   0x0AUL
-#define CIK_COLOR_32_32                     0x0BUL
-#define CIK_COLOR_16_16_16_16               0x0CUL
-#define CIK_COLOR_32_32_32_32               0x0EUL
-#define CIK_COLOR_5_6_5                     0x10UL
-#define CIK_COLOR_1_5_5_5                   0x11UL
-#define CIK_COLOR_4_4_4_4                   0x12UL
-
-#define CIK_NUMBER_UNORM                    0x00UL
-#define CIK_NUMBER_SNORM                    0x01UL
-#define CIK_NUMBER_UINT                     0x04UL
-#define CIK_NUMBER_SINT                     0x05UL
-#define CIK_NUMBER_SRGB                     0x06UL
-#define CIK_NUMBER_FLOAT                    0x07UL
-
-#define CIK_SWAP_STD                        0x00UL /* R, G, B, A */
-#define CIK_SWAP_ALT                        0x01UL /* RGBA shader -> BGRA mem (LE 0xAARRGGBB) */
-#define CIK_SWAP_STD_REV                    0x02UL /* A, B, G, R */
-#define CIK_SWAP_ALT_REV                    0x03UL /* A, R, G, B (A8 maps alpha to byte 0) */
 
 #define CIK_CB_INFO_LINEAR_GENERAL          (1UL << 7)
 #define CIK_CB_INFO_BLEND_CLAMP             (1UL << 15)
@@ -551,45 +525,6 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define CIK_SQ_RSRC_IMG_CUBE                0x0BUL
 #define CIK_SQ_RSRC_IMG_1D_ARRAY            0x0CUL
 #define CIK_SQ_RSRC_IMG_2D_ARRAY            0x0DUL
-#define CIK_SQ_SEL_0                        0x00UL
-#define CIK_SQ_SEL_1                        0x01UL
-#define CIK_SQ_SEL_X                        0x04UL
-#define CIK_SQ_SEL_Y                        0x05UL
-#define CIK_SQ_SEL_Z                        0x06UL
-#define CIK_SQ_SEL_W                        0x07UL
-#define CIK_BUF_DATA_FORMAT_32              0x04UL
-#define CIK_BUF_DATA_FORMAT_32_32_32        0x0DUL
-#define CIK_BUF_NUM_FORMAT_UINT             0x04UL
-#define CIK_BUF_NUM_FORMAT_FLOAT            0x07UL
-#define CIK_IMG_DATA_FORMAT_8               0x01UL
-#define CIK_IMG_DATA_FORMAT_16              0x02UL
-#define CIK_IMG_DATA_FORMAT_8_8             0x03UL
-#define CIK_IMG_DATA_FORMAT_32              0x04UL
-#define CIK_IMG_DATA_FORMAT_16_16           0x05UL
-#define CIK_IMG_DATA_FORMAT_10_11_11        0x06UL
-#define CIK_IMG_DATA_FORMAT_2_10_10_10      0x09UL
-#define CIK_IMG_DATA_FORMAT_8_8_8_8         0x0AUL
-#define CIK_IMG_DATA_FORMAT_32_32           0x0BUL
-#define CIK_IMG_DATA_FORMAT_16_16_16_16     0x0CUL
-#define CIK_IMG_DATA_FORMAT_32_32_32_32     0x0EUL
-#define CIK_IMG_DATA_FORMAT_5_6_5           0x10UL
-#define CIK_IMG_DATA_FORMAT_1_5_5_5         0x11UL
-#define CIK_IMG_DATA_FORMAT_4_4_4_4         0x12UL
-#define CIK_IMG_DATA_FORMAT_8_24            0x14UL
-#define CIK_IMG_DATA_FORMAT_5_9_9_9         0x22UL
-#define CIK_IMG_DATA_FORMAT_BC1             0x23UL
-#define CIK_IMG_DATA_FORMAT_BC2             0x24UL
-#define CIK_IMG_DATA_FORMAT_BC3             0x25UL
-#define CIK_IMG_DATA_FORMAT_BC4             0x26UL
-#define CIK_IMG_DATA_FORMAT_BC5             0x27UL
-#define CIK_IMG_DATA_FORMAT_BC6             0x28UL
-#define CIK_IMG_DATA_FORMAT_BC7             0x29UL
-#define CIK_IMG_NUM_FORMAT_UNORM            0x00UL
-#define CIK_IMG_NUM_FORMAT_SNORM            0x01UL
-#define CIK_IMG_NUM_FORMAT_UINT             0x04UL
-#define CIK_IMG_NUM_FORMAT_SINT             0x05UL
-#define CIK_IMG_NUM_FORMAT_FLOAT            0x07UL
-#define CIK_IMG_NUM_FORMAT_SRGB             0x09UL
 #define CIK_SQ_TEX_WRAP                     0x00UL
 #define CIK_SQ_TEX_MIRROR                   0x01UL
 #define CIK_SQ_TEX_CLAMP_LAST_TEXEL         0x02UL
@@ -2863,97 +2798,16 @@ BOOLEAN
 Ps4Gfx3dFormatIsBlockCompressed(
     _In_ ULONG Format)
 {
-    return Ps4WddmIsBlockCompressedFormat(Format);
+    return (Ps4FormatInfo(Format)->Flags & PS4_FMT_BLOCK) != 0U;
 }
 
 ULONG
 Ps4Gfx3dFormatBytesPerPixel(
     _In_ ULONG Format)
 {
-    switch ((PS4_3D_FORMAT)Format)
-    {
-        case PS4_3D_FMT_R8_UNORM:
-        case PS4_3D_FMT_R8_SNORM:
-        case PS4_3D_FMT_R8_UINT:
-        case PS4_3D_FMT_R8_SINT:
-        case PS4_3D_FMT_A8_UNORM:
-        case PS4_3D_FMT_S8_UINT_IN_Y:
-            return 1UL;
+    const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
 
-        case PS4_3D_FMT_R8G8_UNORM:
-        case PS4_3D_FMT_R8G8_SNORM:
-        case PS4_3D_FMT_R8G8_UINT:
-        case PS4_3D_FMT_R8G8_SINT:
-        case PS4_3D_FMT_R16_UNORM:
-        case PS4_3D_FMT_R16_SNORM:
-        case PS4_3D_FMT_R16_FLOAT:
-        case PS4_3D_FMT_R16_UINT:
-        case PS4_3D_FMT_R16_SINT:
-        case PS4_3D_FMT_D16_UNORM:
-        case PS4_3D_FMT_B5G6R5_UNORM:
-        case PS4_3D_FMT_B5G5R5A1_UNORM:
-        case PS4_3D_FMT_B4G4R4A4_UNORM:
-        case PS4_3D_FMT_B4G4R4A4_SRGB:
-            return 2UL;
-
-        case PS4_3D_FMT_B8G8R8A8_UNORM:
-        case PS4_3D_FMT_B8G8R8X8_UNORM:
-        case PS4_3D_FMT_B8G8R8X8_SRGB:
-        case PS4_3D_FMT_R8G8B8A8_UNORM:
-        case PS4_3D_FMT_R8G8B8A8_SNORM:
-        case PS4_3D_FMT_R8G8B8A8_UINT:
-        case PS4_3D_FMT_R8G8B8A8_SINT:
-        case PS4_3D_FMT_B8G8R8A8_SRGB:
-        case PS4_3D_FMT_R8G8B8A8_SRGB:
-        case PS4_3D_FMT_R16G16_UNORM:
-        case PS4_3D_FMT_R16G16_SNORM:
-        case PS4_3D_FMT_R16G16_FLOAT:
-        case PS4_3D_FMT_R16G16_UINT:
-        case PS4_3D_FMT_R16G16_SINT:
-        case PS4_3D_FMT_R10G10B10A2_UNORM:
-        case PS4_3D_FMT_R10G10B10A2_UINT:
-        case PS4_3D_FMT_R11G11B10_FLOAT:
-        case PS4_3D_FMT_R9G9B9E5_SHAREDEXP:
-        case PS4_3D_FMT_R32_FLOAT:
-        case PS4_3D_FMT_R32_UINT:
-        case PS4_3D_FMT_R32_SINT:
-        case PS4_3D_FMT_D32_FLOAT:
-        case PS4_3D_FMT_D24_UNORM_S8_UINT:
-        case PS4_3D_FMT_D32_FLOAT_S8X24_UINT:
-            return 4UL;
-
-        case PS4_3D_FMT_R16G16B16A16_FLOAT:
-        case PS4_3D_FMT_R16G16B16A16_UNORM:
-        case PS4_3D_FMT_R16G16B16A16_SNORM:
-        case PS4_3D_FMT_R16G16B16A16_UINT:
-        case PS4_3D_FMT_R16G16B16A16_SINT:
-        case PS4_3D_FMT_R32G32_FLOAT:
-        case PS4_3D_FMT_R32G32_UINT:
-        case PS4_3D_FMT_R32G32_SINT:
-        case PS4_3D_FMT_BC1_UNORM:
-        case PS4_3D_FMT_BC1_SRGB:
-        case PS4_3D_FMT_BC4_UNORM:
-        case PS4_3D_FMT_BC4_SNORM:
-            return 8UL;
-
-        case PS4_3D_FMT_R32G32B32A32_FLOAT:
-        case PS4_3D_FMT_R32G32B32A32_UINT:
-        case PS4_3D_FMT_R32G32B32A32_SINT:
-        case PS4_3D_FMT_BC2_UNORM:
-        case PS4_3D_FMT_BC2_SRGB:
-        case PS4_3D_FMT_BC3_UNORM:
-        case PS4_3D_FMT_BC3_SRGB:
-        case PS4_3D_FMT_BC5_UNORM:
-        case PS4_3D_FMT_BC5_SNORM:
-        case PS4_3D_FMT_BC6H_UF16:
-        case PS4_3D_FMT_BC6H_SF16:
-        case PS4_3D_FMT_BC7_UNORM:
-        case PS4_3D_FMT_BC7_SRGB:
-            return 16UL;
-
-        default:
-            return 0UL;
-    }
+    return (Info->Flags & PS4_FMT_BUFFER_ONLY) != 0U ? 0UL : Info->Bytes;
 }
 
 typedef struct _PS4_WDDM_CB_FMT
@@ -2971,288 +2825,17 @@ Ps4WddmMapCbFormat(
     _In_ ULONG Format,
     _Out_ PS4_WDDM_CB_FMT *Out)
 {
+    const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
+
     RtlZeroMemory(Out, sizeof(*Out));
-
-    switch ((PS4_3D_FORMAT)Format)
-    {
-        case PS4_3D_FMT_B8G8R8A8_UNORM:
-        case PS4_3D_FMT_B8G8R8X8_UNORM:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_ALT;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_UNORM:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_B8G8R8A8_SRGB:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            Out->NumberType = CIK_NUMBER_SRGB;
-            Out->CompSwap = CIK_SWAP_ALT;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_SRGB:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            Out->NumberType = CIK_NUMBER_SRGB;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8_UNORM:
-            Out->CbFormat = CIK_COLOR_8;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 1UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_A8_UNORM:
-            Out->CbFormat = CIK_COLOR_8;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_ALT_REV;
-            Out->Bpp = 1UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8_UNORM:
-            Out->CbFormat = CIK_COLOR_8_8;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_UNORM:
-            Out->CbFormat = CIK_COLOR_16;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_FLOAT:
-            Out->CbFormat = CIK_COLOR_16;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_UNORM:
-            Out->CbFormat = CIK_COLOR_16_16;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_FLOAT:
-            Out->CbFormat = CIK_COLOR_16_16;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R10G10B10A2_UNORM:
-            Out->CbFormat = CIK_COLOR_2_10_10_10;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R32_FLOAT:
-            Out->CbFormat = CIK_COLOR_32;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32_UINT:
-        case PS4_3D_FMT_R32_SINT:
-            Out->CbFormat = CIK_COLOR_32;
-            Out->NumberType = Format == PS4_3D_FMT_R32_UINT ? CIK_NUMBER_UINT : CIK_NUMBER_SINT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendBypass = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8_UINT:
-        case PS4_3D_FMT_R8_SINT:
-            Out->CbFormat = CIK_COLOR_8;
-            break;
-        case PS4_3D_FMT_R8G8_UINT:
-        case PS4_3D_FMT_R8G8_SINT:
-            Out->CbFormat = CIK_COLOR_8_8;
-            break;
-        case PS4_3D_FMT_R8G8B8A8_UINT:
-        case PS4_3D_FMT_R8G8B8A8_SINT:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            break;
-        case PS4_3D_FMT_R16_UINT:
-        case PS4_3D_FMT_R16_SINT:
-            Out->CbFormat = CIK_COLOR_16;
-            break;
-        case PS4_3D_FMT_R16G16_UINT:
-        case PS4_3D_FMT_R16G16_SINT:
-            Out->CbFormat = CIK_COLOR_16_16;
-            break;
-        case PS4_3D_FMT_R16G16B16A16_UINT:
-        case PS4_3D_FMT_R16G16B16A16_SINT:
-            Out->CbFormat = CIK_COLOR_16_16_16_16;
-            break;
-        case PS4_3D_FMT_R10G10B10A2_UINT:
-            Out->CbFormat = CIK_COLOR_2_10_10_10;
-            break;
-
-        case PS4_3D_FMT_R32G32_FLOAT:
-            Out->CbFormat = CIK_COLOR_32_32;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32_UINT:
-        case PS4_3D_FMT_R32G32_SINT:
-            Out->CbFormat = CIK_COLOR_32_32;
-            Out->NumberType = Format == PS4_3D_FMT_R32G32_UINT ? CIK_NUMBER_UINT : CIK_NUMBER_SINT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 8UL;
-            Out->BlendBypass = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_FLOAT:
-            Out->CbFormat = CIK_COLOR_16_16_16_16;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_UNORM:
-            Out->CbFormat = CIK_COLOR_16_16_16_16;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 8UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32B32A32_FLOAT:
-            Out->CbFormat = CIK_COLOR_32_32_32_32;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 16UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32B32A32_UINT:
-        case PS4_3D_FMT_R32G32B32A32_SINT:
-            Out->CbFormat = CIK_COLOR_32_32_32_32;
-            Out->NumberType = Format == PS4_3D_FMT_R32G32B32A32_UINT ? CIK_NUMBER_UINT : CIK_NUMBER_SINT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 16UL;
-            Out->BlendBypass = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8_SNORM:
-            Out->CbFormat = CIK_COLOR_8;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 1UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8_SNORM:
-            Out->CbFormat = CIK_COLOR_8_8;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_SNORM:
-            Out->CbFormat = CIK_COLOR_8_8_8_8;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_SNORM:
-            Out->CbFormat = CIK_COLOR_16;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_SNORM:
-            Out->CbFormat = CIK_COLOR_16_16;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_SNORM:
-            Out->CbFormat = CIK_COLOR_16_16_16_16;
-            Out->NumberType = CIK_NUMBER_SNORM;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 8UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R11G11B10_FLOAT:
-            Out->CbFormat = CIK_COLOR_10_11_11;
-            Out->NumberType = CIK_NUMBER_FLOAT;
-            Out->CompSwap = CIK_SWAP_STD;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B5G6R5_UNORM:
-            Out->CbFormat = CIK_COLOR_5_6_5;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_ALT;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_B5G5R5A1_UNORM:
-            Out->CbFormat = CIK_COLOR_1_5_5_5;
-            Out->NumberType = CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_ALT;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_B4G4R4A4_UNORM:
-        case PS4_3D_FMT_B4G4R4A4_SRGB:
-            Out->CbFormat = CIK_COLOR_4_4_4_4;
-            Out->NumberType = Ps4WddmFormatIsSrgb(Format)
-                ? CIK_NUMBER_SRGB : CIK_NUMBER_UNORM;
-            Out->CompSwap = CIK_SWAP_ALT;
-            Out->Bpp = 2UL;
-            Out->BlendClamp = TRUE;
-            return TRUE;
-
-        default:
-            return FALSE;
-    }
-
-    Out->NumberType = (Format == PS4_3D_FMT_R8_SINT || Format == PS4_3D_FMT_R8G8_SINT ||
-                       Format == PS4_3D_FMT_R8G8B8A8_SINT || Format == PS4_3D_FMT_R16_SINT ||
-                       Format == PS4_3D_FMT_R16G16_SINT || Format == PS4_3D_FMT_R16G16B16A16_SINT)
-                    ? CIK_NUMBER_SINT : CIK_NUMBER_UINT;
-    Out->CompSwap = CIK_SWAP_STD;
-    Out->Bpp = Ps4Gfx3dFormatBytesPerPixel(Format);
-    Out->BlendBypass = TRUE;
+    if (Info->CbFormat == CIK_COLOR_INVALID)
+        return FALSE;
+    Out->CbFormat = Info->CbFormat;
+    Out->NumberType = Info->CbNumber;
+    Out->CompSwap = Info->CbSwap;
+    Out->Bpp = Info->Bytes;
+    Out->BlendClamp = (Info->Flags & PS4_FMT_CLAMP) != 0U;
+    Out->BlendBypass = (Info->Flags & PS4_FMT_BYPASS) != 0U;
     return TRUE;
 }
 
@@ -3283,452 +2866,34 @@ typedef struct _PS4_WDDM_IMG_FMT
     BOOLEAN BlockCompressed;
 } PS4_WDDM_IMG_FMT;
 
+static VOID
+Ps4WddmFillImgFormat(
+    _In_ const PS4_FORMAT_INFO *Info,
+    _Out_ PS4_WDDM_IMG_FMT *Out)
+{
+    Out->DataFormat = Info->ImgData;
+    Out->NumFormat = Info->ImgNumber;
+    Out->SelX = Info->Sel[0];
+    Out->SelY = Info->Sel[1];
+    Out->SelZ = Info->Sel[2];
+    Out->SelW = Info->Sel[3];
+    Out->Bpp = Info->Bytes;
+    Out->Depth1dTiled = (Info->Flags & PS4_FMT_DEPTH_1D) != 0U;
+    Out->BlockCompressed = (Info->Flags & PS4_FMT_BLOCK) != 0U;
+}
+
 static BOOLEAN
 Ps4WddmMapImgFormat(
     _In_ ULONG Format,
     _Out_ PS4_WDDM_IMG_FMT *Out)
 {
+    const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
+
     RtlZeroMemory(Out, sizeof(*Out));
-
-    switch ((PS4_3D_FORMAT)Format)
-    {
-        case PS4_3D_FMT_B8G8R8A8_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B8G8R8X8_UNORM:
-        case PS4_3D_FMT_B8G8R8X8_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = (Format == PS4_3D_FMT_B8G8R8X8_SRGB)
-                ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B8G8R8A8_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SRGB;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SRGB;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 1UL;
-            return TRUE;
-
-        case PS4_3D_FMT_A8_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_0; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_X;
-            Out->Bpp = 1UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R10G10B10A2_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_2_10_10_10;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32_UINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32B32A32_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32_32_32_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 16UL;
-            return TRUE;
-
-        case PS4_3D_FMT_D32_FLOAT:
-        case PS4_3D_FMT_D24_UNORM_S8_UINT:
-            /* Both D32F and D24S8 are stored as 1D depth micro-tiled Z_32_FLOAT on CIK */
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            Out->Depth1dTiled = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_D16_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            Out->Depth1dTiled = TRUE;
-            return TRUE;
-
-        /* Hardware BC1-BC7 4x4 block-compressed textures (verified against gfx_7_2_enum.h) */
-        case PS4_3D_FMT_BC1_UNORM:
-        case PS4_3D_FMT_BC1_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC1;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC1_SRGB) ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 8UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC2_UNORM:
-        case PS4_3D_FMT_BC2_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC2;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC2_SRGB) ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 16UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC3_UNORM:
-        case PS4_3D_FMT_BC3_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC3;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC3_SRGB) ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 16UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC4_UNORM:
-        case PS4_3D_FMT_BC4_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC4;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC4_SNORM) ? CIK_IMG_NUM_FORMAT_SNORM : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 8UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC5_UNORM:
-        case PS4_3D_FMT_BC5_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC5;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC5_SNORM) ? CIK_IMG_NUM_FORMAT_SNORM : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 16UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC6H_UF16:
-        case PS4_3D_FMT_BC6H_SF16:
-            /* CIK BC6H uses IMG_NUM_FORMAT_UNORM for unsigned float16, SNORM for signed float16 */
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC6;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC6H_SF16) ? CIK_IMG_NUM_FORMAT_SNORM : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 16UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_BC7_UNORM:
-        case PS4_3D_FMT_BC7_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_BC7;
-            Out->NumFormat = (Format == PS4_3D_FMT_BC7_SRGB) ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 16UL;
-            Out->BlockCompressed = TRUE;
-            return TRUE;
-
-        /* SNORM and packed HDR/16-bit formats */
-        case PS4_3D_FMT_R8_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 1UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_SNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16_16_16;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SNORM;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R11G11B10_FLOAT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_10_11_11;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B5G6R5_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_5_6_5;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B5G5R5A1_UNORM:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_1_5_5_5;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_B4G4R4A4_UNORM:
-        case PS4_3D_FMT_B4G4R4A4_SRGB:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_4_4_4_4;
-            Out->NumFormat = Ps4WddmFormatIsSrgb(Format)
-                ? CIK_IMG_NUM_FORMAT_SRGB : CIK_IMG_NUM_FORMAT_UNORM;
-            Out->SelX = CIK_SQ_SEL_Z; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_X; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R9G9B9E5_SHAREDEXP:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_5_9_9_9;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_FLOAT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_SINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32_UINT:
-        case PS4_3D_FMT_R32G32_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32_32;
-            Out->NumFormat = (Format == PS4_3D_FMT_R32G32_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R32G32B32A32_UINT:
-        case PS4_3D_FMT_R32G32B32A32_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_32_32_32_32;
-            Out->NumFormat = (Format == PS4_3D_FMT_R32G32B32A32_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 16UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16_UINT:
-        case PS4_3D_FMT_R16_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16;
-            Out->NumFormat = (Format == PS4_3D_FMT_R16_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16_UINT:
-        case PS4_3D_FMT_R16G16_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16;
-            Out->NumFormat = (Format == PS4_3D_FMT_R16G16_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R16G16B16A16_UINT:
-        case PS4_3D_FMT_R16G16B16A16_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_16_16_16_16;
-            Out->NumFormat = (Format == PS4_3D_FMT_R16G16B16A16_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 8UL;
-            return TRUE;
-
-        case PS4_3D_FMT_S8_UINT_IN_Y:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_0; Out->SelY = CIK_SQ_SEL_X;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_0;
-            Out->Bpp = 1UL;
-            Out->Depth1dTiled = TRUE;
-            return TRUE;
-
-        case PS4_3D_FMT_R8_UINT:
-        case PS4_3D_FMT_R8_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8;
-            Out->NumFormat = (Format == PS4_3D_FMT_R8_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_0;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 1UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8_UINT:
-        case PS4_3D_FMT_R8G8_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8;
-            Out->NumFormat = (Format == PS4_3D_FMT_R8G8_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_0; Out->SelW = CIK_SQ_SEL_1;
-            Out->Bpp = 2UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R8G8B8A8_UINT:
-        case PS4_3D_FMT_R8G8B8A8_SINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_8_8_8_8;
-            Out->NumFormat = (Format == PS4_3D_FMT_R8G8B8A8_SINT) ? CIK_IMG_NUM_FORMAT_SINT : CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        case PS4_3D_FMT_R10G10B10A2_UINT:
-            Out->DataFormat = CIK_IMG_DATA_FORMAT_2_10_10_10;
-            Out->NumFormat = CIK_IMG_NUM_FORMAT_UINT;
-            Out->SelX = CIK_SQ_SEL_X; Out->SelY = CIK_SQ_SEL_Y;
-            Out->SelZ = CIK_SQ_SEL_Z; Out->SelW = CIK_SQ_SEL_W;
-            Out->Bpp = 4UL;
-            return TRUE;
-
-        default:
-            return FALSE;
-    }
+    if (Info->ImgData == 0U || (Info->Flags & PS4_FMT_BUFFER_ONLY) != 0U)
+        return FALSE;
+    Ps4WddmFillImgFormat(Info, Out);
+    return TRUE;
 }
 
 static ULONG
@@ -3969,26 +3134,13 @@ Ps4WddmMapBufferSrvFormat(
     _In_ ULONG Format,
     _Out_ PS4_WDDM_IMG_FMT *Out)
 {
-    ULONG NumFormat;
-
-    switch (Format)
-    {
-        case PS4_3D_FMT_R32G32B32_FLOAT: NumFormat = CIK_IMG_NUM_FORMAT_FLOAT; break;
-        case PS4_3D_FMT_R32G32B32_UINT:  NumFormat = CIK_IMG_NUM_FORMAT_UINT;  break;
-        case PS4_3D_FMT_R32G32B32_SINT:  NumFormat = CIK_IMG_NUM_FORMAT_SINT;  break;
-        default:
-            return Ps4WddmMapImgFormat(Format, Out) && !Out->BlockCompressed &&
-                   Out->DataFormat <= 15UL && Out->NumFormat <= 7UL;
-    }
+    const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
 
     RtlZeroMemory(Out, sizeof(*Out));
-    Out->DataFormat = CIK_BUF_DATA_FORMAT_32_32_32;
-    Out->NumFormat = NumFormat;
-    Out->SelX = CIK_SQ_SEL_X;
-    Out->SelY = CIK_SQ_SEL_Y;
-    Out->SelZ = CIK_SQ_SEL_Z;
-    Out->SelW = CIK_SQ_SEL_1;
-    Out->Bpp = 12UL;
+    if ((Info->Flags & (PS4_FMT_BUFFER | PS4_FMT_BUFFER_ONLY)) == 0U)
+        return FALSE;
+    /* BUF_DATA_FORMAT_* and BUF_NUM_FORMAT_* number these formats as the image enums do. */
+    Ps4WddmFillImgFormat(Info, Out);
     return TRUE;
 }
 

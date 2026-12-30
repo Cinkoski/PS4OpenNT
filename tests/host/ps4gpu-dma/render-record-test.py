@@ -19,7 +19,7 @@ driver = args.root / "drivers/directx/ps4gpu"
 functions = (
     ("ps4_gfx3d.h", ("Ps4WddmIsMsaaSrv",)),
     ("ps4_gfx3d.c", (
-        "Ps4WddmMapImgFormat", "Ps4Gfx3dFormatIsBlockCompressed", "Ps4Gfx3dFormatBytesPerPixel",
+        "Ps4WddmFillImgFormat", "Ps4WddmMapImgFormat", "Ps4Gfx3dFormatIsBlockCompressed", "Ps4Gfx3dFormatBytesPerPixel",
         "Ps4Gfx3dBcTiledSrvSpan", "Ps4Gfx3dStencilSrvSpan", "Ps4Gfx3dNativeMip2dSrvSpan",
         "Ps4WddmNativeMipsLayout", "Ps4Gfx3dNativeMipsSrvSpan",
         "Ps4Gfx3dExtSrvSpan")),

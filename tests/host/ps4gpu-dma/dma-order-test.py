@@ -58,7 +58,7 @@ functions = {
         "Ps4Gfx3dHasSoTarget",
     ),
     "ps4_gfx3d.c": (
-        "Ps4Gfx3dAcquireSlotLocked", "Ps4WddmMapImgFormat", "Ps4Gfx3dVolumeBlitSpans",
+        "Ps4Gfx3dAcquireSlotLocked", "Ps4WddmFillImgFormat", "Ps4WddmMapImgFormat", "Ps4Gfx3dVolumeBlitSpans",
         "Ps4Gfx3dFormatBytesPerPixel", "Ps4Gfx3dFormatIsBlockCompressed",
         "Ps4Gfx3dBuildBufDesc", "Ps4WddmMapBufferSrvFormat",
         "Ps4WddmNativeMipsLayout", "Ps4Gfx3dNativeMipsSrvSpan", "Ps4WddmBuildNativeMipsDesc",
