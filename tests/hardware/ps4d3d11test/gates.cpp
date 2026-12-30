@@ -7,7 +7,7 @@
 
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
- * starts. All but the last four run a probe on the GPU, and the path opens only
+ * starts. All but the last five run a probe on the GPU, and the path opens only
  * after the probe passed. The driver turns the values that are off by default, and
  * those of the predicate and statistics probes, off while their probe runs, so that
  * a hang happens only once. Do not add a value of a
@@ -22,7 +22,7 @@ const char *const GateNames[GATE_COUNT] =
 {
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
     "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute", "msaa", "msaa-depth",
-    "statistics", "scratch", "msaa-formats",
+    "statistics", "scratch", "msaa-formats", "texture-formats",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -44,6 +44,7 @@ static const struct
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
     {"GfxExperimentalPsUavs", false}, {"GfxShaderScratch", false},
+    {"GfxTextureFormats", false},
 };
 
 static const char ClassKey[] =
@@ -86,6 +87,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_TESS_GS, GATE_TESS_GS},
         {PS4GPU_UMD_FEATURE_SHADER_SCRATCH, GATE_SCRATCH},
         {PS4GPU_UMD_FEATURE_MSAA_FORMATS, GATE_MSAA_FORMATS},
+        {PS4GPU_UMD_FEATURE_TEXTURE_FORMATS, GATE_TEXTURE_FORMATS},
     };
     static const struct
     {

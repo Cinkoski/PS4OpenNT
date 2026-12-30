@@ -46,7 +46,8 @@ enum
     GATE_STATISTICS = 1 << 16,  /* pipeline statistics that the GPU counts */
     GATE_SCRATCH = 1 << 17,     /* shaders that need more registers than the GPU has */
     GATE_MSAA_FORMATS = 1 << 18, /* the color formats that only GfxMsaaFormatsProbe covers */
-    GATE_COUNT = 19,
+    GATE_TEXTURE_FORMATS = 1 << 19, /* textures of R32G32B32, R8G8_B8G8 and G8R8_G8B8 */
+    GATE_COUNT = 20,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Not a gate: the case takes the GPU paths that a process has to ask for. */
@@ -69,9 +70,10 @@ struct Case
 };
 
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
-                  FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[];
+                  FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[], FormatCases[], FormatUavCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
-                  FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount, QueryCaseCount;
+                  FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount, QueryCaseCount,
+                  FormatCaseCount, FormatUavCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);

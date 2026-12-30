@@ -740,6 +740,7 @@ static const struct
     {"gs", GeometryCases, &GeometryCaseCount, (D3D_FEATURE_LEVEL)0},
     {"so", StreamOutputCases, &StreamOutputCaseCount, (D3D_FEATURE_LEVEL)0},
     {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"formats", FormatCases, &FormatCaseCount, (D3D_FEATURE_LEVEL)0},
     {"limits", LimitCases, &LimitCaseCount, (D3D_FEATURE_LEVEL)0},
     {"msaa", MsaaCases, &MsaaCaseCount, (D3D_FEATURE_LEVEL)0},
     {"queries", QueryCases, &QueryCaseCount, (D3D_FEATURE_LEVEL)0},
@@ -748,6 +749,7 @@ static const struct
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"cs", ComputeCases, &ComputeCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"fl11", FeatureLevelCases, &FeatureLevelCaseCount, D3D_FEATURE_LEVEL_11_0},
+    {"formats", FormatUavCases, &FormatUavCaseCount, D3D_FEATURE_LEVEL_11_0},
 };
 
 static HRESULT NewDevice(const Options &Options, D3D_FEATURE_LEVEL Level, ID3D11Device **Device,
@@ -907,7 +909,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, limits, msaa, queries, tess, cs, fl11.\n"
+         "Without names every case runs. Suites: gs, so, srv, formats, limits, msaa, queries, tess, cs, fl11.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
