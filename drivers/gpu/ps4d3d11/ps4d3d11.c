@@ -7879,20 +7879,10 @@ Ps4FillSrvBinding(
             Out->Format = (ULONG)((Srv->Ps4Format != PS4_3D_FMT_UNKNOWN)
                 ? Srv->Ps4Format : Res->Ps4Format);
         }
-        else if (Res->Ps4Format == PS4_3D_FMT_BC1_UNORM ||
-                 Res->Ps4Format == PS4_3D_FMT_BC1_SRGB)
-        {
-            Out->Format = Res->Ps4Format == PS4_3D_FMT_BC1_SRGB
-                ? PS4_3D_FMT_R8G8B8A8_SRGB : PS4_3D_FMT_R8G8B8A8_UNORM;
-        }
-        else if (Res->Ps4Format == PS4_3D_FMT_BC2_SRGB ||
-                 Res->Ps4Format == PS4_3D_FMT_BC3_SRGB)
-        {
-            Out->Format = PS4_3D_FMT_R8G8B8A8_SRGB;
-        }
         else
         {
-            Out->Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+            /* The texels are decoded, so only the encoding of the view is left. */
+            Out->Format = Ps4WddmFormatIsSrgb(Srv->Ps4Format) ? PS4_3D_FMT_R8G8B8A8_SRGB : PS4_3D_FMT_R8G8B8A8_UNORM;
         }
         Out->Width = Sub->Width;
         Out->Height = Sub->Height;
