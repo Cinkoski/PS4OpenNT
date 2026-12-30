@@ -90,6 +90,7 @@ typedef struct _PS4_GMC7_STATE
     BOOLEAN         Initialized;
     BOOLEAN         GartReady;
     BOOLEAN         GartMdlInvalidationFailed;
+    BOOLEAN         UnsnoopedSlab;      /* WddmUnsnoopedRam: the WDDM RAM segment is write-combined */
     volatile LONG   DmaAdmissionState;
     BOOLEAN         ClkUnlocked;
     ULONG           SclkMhz;

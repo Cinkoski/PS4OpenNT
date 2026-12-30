@@ -2044,6 +2044,7 @@ Ps4Gmc7GartMapExternalPages(
     _In_opt_ const PFN_NUMBER *Pfns,
     _In_ ULONG PageCount,
     _In_ BOOLEAN Writable,
+    _In_ BOOLEAN Snooped,
     _Out_ PPS4_GPU_ALLOC Alloc,
     _Out_ PBOOLEAN RetainBacking)
 {
@@ -2104,7 +2105,7 @@ Ps4Gmc7GartMapExternalPages(
         ULONGLONG Pte = (PagePhys & PS4_GMC7_PAGE_ADDR_MASK) |
                         PS4_GMC7_VM_PTE_VALID |
                         PS4_GMC7_VM_PTE_SYSTEM |
-                        PS4_GMC7_VM_PTE_SNOOPED |
+                        (Snooped ? PS4_GMC7_VM_PTE_SNOOPED : 0) |
                         PS4_GMC7_VM_PTE_READABLE |
                         (Writable ? PS4_GMC7_VM_PTE_WRITEABLE : 0);
         GartPt[FirstPage + p] = Pte;
@@ -2163,7 +2164,8 @@ Ps4Gmc7GartMapExternalContiguous(
     if (Size > PS4_GMC7_GART_SIZE_BYTES)
         return STATUS_INSUFFICIENT_RESOURCES;
     return Ps4Gmc7GartMapExternalPages(Gmc, BasePhys, NULL,
-                                      (ULONG)((Size + PAGE_SIZE - 1) >> PAGE_SHIFT), TRUE, Alloc, RetainBacking);
+                                      (ULONG)((Size + PAGE_SIZE - 1) >> PAGE_SHIFT), TRUE,
+                                      !Gmc->UnsnoopedSlab, Alloc, RetainBacking);
 }
 
 NTSTATUS
@@ -2197,7 +2199,7 @@ Ps4Gmc7GartMapExternalMdl(
     ByteOffset = (ULONG)(Start & (PAGE_SIZE - 1));
     PageCount = (ULONG)(((ULONGLONG)ByteOffset + Size + PAGE_SIZE - 1) >> PAGE_SHIFT);
     Status = Ps4Gmc7GartMapExternalPages(Gmc, 0, MmGetMdlPfnArray(Mdl) + (Start >> PAGE_SHIFT),
-                                        PageCount, Writable, Alloc, RetainBacking);
+                                        PageCount, Writable, TRUE, Alloc, RetainBacking);
     if (NT_SUCCESS(Status))
         *DmaAddress = Alloc->GpuMcAddr + ByteOffset;
     return Status;

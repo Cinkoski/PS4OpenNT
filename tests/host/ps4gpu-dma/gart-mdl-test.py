@@ -192,6 +192,7 @@ typedef struct {
 } PS4_GPU_VM, *PPS4_GPU_VM;
 typedef struct {
     int Initialized, GartReady, AllocLock, GartMdlInvalidationFailed;
+    BOOLEAN UnsnoopedSlab;
     volatile LONG DmaAdmissionState;
     ULONG PciDeviceId;
     void *GartBitmap;
@@ -3978,6 +3979,7 @@ static void TestContiguousGartDetach(void)
 
     assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, 2 * PAGE_SIZE, &slab, &retain) == STATUS_SUCCESS);
     assert(!retain);
+    assert((ptes[1] & PS4_GMC7_VM_PTE_SNOOPED) && (ptes[2] & PS4_GMC7_VM_PTE_SNOOPED));
     assert(Ps4Gmc7ConfirmGartTlb(&gmc) == STATUS_SUCCESS);
     assert(Ps4Gmc7GartUnmapExternal(&gmc, &slab) == STATUS_SUCCESS);
     assert(Freed == freed + 2 && slab.GpuMcAddr == 0 && gmc.GartUsedPages == 0);
@@ -3998,6 +4000,28 @@ static void TestContiguousGartDetach(void)
     TlbResponse = 3; /* A late response cannot release the quarantined slab. */
     assert(Ps4Gmc7GartUnmapExternal(&gmc, &slab) == STATUS_DEVICE_NOT_READY);
     assert(Freed == freed + 2 && slab.GpuMcAddr == address && TlbRequests == requests);
+}
+
+/* WddmUnsnoopedRam changes the write-combined segment, never an MDL of cached pages. */
+static void TestUnsnoopedSlab(void)
+{
+    ULONGLONG ptes[PS4_GMC7_GART_PAGE_COUNT] = {0};
+    PS4_GMC7_STATE gmc = {
+        .Initialized = TRUE, .GartReady = TRUE, .GartBitmap = ptes, .GartPtVa = ptes,
+        .MmioBase = ptes, .MmioLength = 4096, .DummyPagePhys = 0x2000, .UnsnoopedSlab = TRUE
+    };
+    PS4_GPU_ALLOC slab, pages;
+    typeof(*((PMDL)0)) mdl = {.MdlFlags = MDL_PAGES_LOCKED, .ByteCount = PAGE_SIZE, .Pfn = {0x19}};
+    ULONGLONG dma;
+    BOOLEAN retain;
+
+    assert(Ps4Gmc7GartMapExternalContiguous(&gmc, 0x12000, PAGE_SIZE, &slab, &retain) == STATUS_SUCCESS);
+    ULONGLONG pte = ptes[slab.GartStartPage];
+    assert(!(pte & PS4_GMC7_VM_PTE_SNOOPED) && (pte & PS4_GMC7_PAGE_ADDR_MASK) == 0x12000);
+    assert((pte & PS4_GMC7_VM_PTE_SYSTEM) && (pte & PS4_GMC7_VM_PTE_VALID) &&
+           (pte & PS4_GMC7_VM_PTE_READABLE) && (pte & PS4_GMC7_VM_PTE_WRITEABLE));
+    assert(Ps4Gmc7GartMapExternalMdl(&gmc, &mdl, 0, PAGE_SIZE, TRUE, &pages, &dma, &retain) == STATUS_SUCCESS);
+    assert(ptes[pages.GartStartPage] & PS4_GMC7_VM_PTE_SNOOPED);
 }
 
 static void TestContiguousGartMapFailure(void)
@@ -4226,6 +4250,7 @@ int main(void)
     TestSdmaDrainChecksPublishedPointer();
     TestSdmaSelfTestLifetime();
     TestContiguousGartDetach();
+    TestUnsnoopedSlab();
     TestContiguousGartMapFailure();
     TestGartHeadroom();
     TestGttAllocInvalidation();

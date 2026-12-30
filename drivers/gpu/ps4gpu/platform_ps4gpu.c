@@ -1673,6 +1673,27 @@ Ps4GpuReadParameterDword(
     return Status;
 }
 
+/*
+ * Experiment: let the GPU access the WDDM RAM segment without probing the CPU caches.
+ * Only the segment changes, and only if the CPU maps it write-combined. Rings, IBs,
+ * fences and MDL mappings are cached by the CPU and always stay snooped.
+ */
+static VOID
+Ps4GpuConfigureUnsnoopedRam(
+    _In_ const SOFTGPU_DEVICE *Device,
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Gmc->UnsnoopedSlab = NT_SUCCESS(Ps4GpuReadParameterDword(L"WddmUnsnoopedRam", &Value)) &&
+                         Value == 1 && Device->FrameBufferCacheType == MmWriteCombined;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: WddmUnsnoopedRam=%lu: RAM segment is %s\n",
+                  Value, Gmc->UnsnoopedSlab ? "unsnooped" : "snooped");
+}
+
 /* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
  * the audio clock correction off. */
 static VOID
@@ -3387,13 +3408,16 @@ SoftGpuPlatformStartScanout(
     if (!Context->StartupDmaQuarantined && Context->Hw.Gmc.Initialized && Context->Hw.Sdma.Initialized &&
         !Ps4Gfx7StartupAdmissionBlocked(&Context->Hw.Gfx))
     {
-        NTSTATUS WddmStatus = Ps4WddmDmaInit(&Context->WddmDma,
-                                             Device,
-                                             &Context->Hw.Gmc,
-                                             &Context->Hw.Sdma,
-                                             &Context->Hw.Gfx,
-                                             &Context->Hw.Gfx3d,
-                                             &Context->Hw.Ih);
+        NTSTATUS WddmStatus;
+
+        Ps4GpuConfigureUnsnoopedRam(Device, &Context->Hw.Gmc);
+        WddmStatus = Ps4WddmDmaInit(&Context->WddmDma,
+                                    Device,
+                                    &Context->Hw.Gmc,
+                                    &Context->Hw.Sdma,
+                                    &Context->Hw.Gfx,
+                                    &Context->Hw.Gfx3d,
+                                    &Context->Hw.Ih);
         if (Context->Hw.Gmc.GartMdlInvalidationFailed)
             Ps4GpuQuarantineStartupDma(Context, "WDDM GART mapping unconfirmed");
         if (!NT_SUCCESS(WddmStatus))
