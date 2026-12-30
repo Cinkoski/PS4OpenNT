@@ -7571,10 +7571,7 @@ Ps4Compute3dPatchSpan(
         if (Srv == NULL)
             return FALSE;
         if (Ps4WddmIsExtPsUav(Cmd, Srv))
-        {
-            *OutSpan = Srv->ByteSize;
-            return (AllocationOffset & 3UL) == 0UL && Ps4WddmValidPsBufferUav(Srv);
-        }
+            return Ps4WddmValidPsUav(Srv, AllocationOffset, OutSpan);
         if (Srv == Ps4WddmScratchRing(Cmd) && (AllocationOffset & 255UL) != 0UL)
             return FALSE;
         if (Ps4WddmIsMsaaSrv(Srv))

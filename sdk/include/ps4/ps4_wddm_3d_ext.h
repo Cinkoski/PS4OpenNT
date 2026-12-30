@@ -9,6 +9,8 @@
 
 #include <ps4/ps4_3d_srv_table.h>
 #include <ps4/ps4_wddm_3d.h>
+#include <ps4/ps4_formats.h>
+#include <ps4/ps4gfx7_mip.h>
 
 /*
  * A record is the fixed PS4_WDDM_3D_CMD, optionally followed by an extension
@@ -35,7 +37,8 @@
  *
  * The PS_UAV section of a draw holds the output-merger UAVs. Its slots are the
  * u# registers 0..7 of the pixel shader. Each entry with an address passes
- * Ps4WddmValidPsBufferUav; an unbound one reads zero and drops writes.
+ * Ps4WddmValidPsUav; an unbound one reads zero and drops writes. Its flags are
+ * PS4_3D_PS_UAV_NULL_IMAGE if the shader declares a texture, and 0 otherwise.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
@@ -207,6 +210,59 @@ static __inline BOOLEAN
 Ps4WddmHasPsUavs(const PS4_WDDM_3D_CMD *Cmd)
 {
     return Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV);
+}
+
+/*
+ * Whether a pixel shader can have the UAV at Address, which may also be the offset in an
+ * allocation. Span receives the bytes from there on that the view covers. Images are single
+ * levels with linear rows, as the resources of ps4d3d11.dll are.
+ */
+static __inline BOOLEAN
+Ps4WddmValidPsUav(const PS4_3D_SRV_BINDING *Uav, ULONGLONG Address, ULONGLONG *Span)
+{
+    const PS4_FORMAT_INFO *Format = Ps4FormatInfo(Uav->Format);
+    const ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Uav->Flags);
+    /* The formats that buffers have, too, except those with three words. */
+    const BOOLEAN Typed = (Format->Flags & (PS4_FMT_BUFFER | PS4_FMT_EXTRA)) == PS4_FMT_BUFFER;
+    ULONGLONG Rows;
+
+    *Span = Uav->ByteSize;
+    if (Uav->MipLevels != 1UL || Uav->Width == 0UL || Uav->Height == 0UL || Uav->DepthOrArray == 0UL)
+        return FALSE;
+
+    if ((Uav->Flags & PS4_3D_SRV_FLAG_BUFFER) != 0UL)
+    {
+        if (Uav->Height != 1UL || Uav->DepthOrArray != 1UL ||
+            (ULONGLONG)Uav->Width * Uav->PitchBytes != Uav->ByteSize)
+            return FALSE;
+        switch (Uav->Flags)
+        {
+            case PS4_3D_SRV_FLAG_BUFFER:
+                return Uav->PitchBytes == 4UL && Uav->Format == PS4_3D_FMT_R32_UINT && (Address & 3ULL) == 0ULL;
+            case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED:
+                return Uav->Format == PS4_3D_FMT_R32_UINT && (Address & 3ULL) == 0ULL &&
+                       Uav->PitchBytes >= 4UL && Uav->PitchBytes <= 2048UL && (Uav->PitchBytes & 3UL) == 0UL;
+            case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER:
+                return Typed && Uav->PitchBytes == Format->Bytes &&
+                       (Address & (Format->Bytes < 4U ? Format->Bytes - 1ULL : 3ULL)) == 0ULL;
+            default:
+                return FALSE;
+        }
+    }
+
+    if ((Uav->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_PADDED_ROWS)) != 0UL ||
+        Dim > PS4_3D_SRV_DIM_3D || (Address & 255ULL) != 0ULL || !Typed ||
+        ((Dim == PS4_3D_SRV_DIM_1D || Dim == PS4_3D_SRV_DIM_1D_ARRAY) && Uav->Height != 1UL) ||
+        ((Dim == PS4_3D_SRV_DIM_1D || Dim == PS4_3D_SRV_DIM_2D) && Uav->DepthOrArray != 1UL) ||
+        Uav->Height > PS4_GFX7_MIP_MAX_DIM || Uav->DepthOrArray > PS4_GFX7_MIP_MAX_SLICES ||
+        Uav->PitchBytes % Format->Bytes != 0UL || Uav->PitchBytes / Format->Bytes < Uav->Width ||
+        Uav->PitchBytes / Format->Bytes > PS4_GFX7_MIP_MAX_DIM ||
+        !Ps4Gfx7LinearAligned(Uav->PitchBytes / Format->Bytes, Format->Bytes))
+        return FALSE;
+    Rows = (ULONGLONG)Ps4WddmSliceRows(Uav, Uav->Height) * Uav->DepthOrArray;
+    if (Rows * Uav->PitchBytes > *Span)
+        *Span = Rows * Uav->PitchBytes;
+    return TRUE;
 }
 
 static __inline BOOLEAN
