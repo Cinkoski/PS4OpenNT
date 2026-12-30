@@ -36,7 +36,7 @@ typedef struct _PS4_DXGI_FORMAT_INFO
     [DXGI_FORMAT_##Name] = {DXGI_FORMAT_##Typeless, PS4_3D_FMT_##Ps4Format, Bytes, 1, Flags}
 
 /* GFX7 buffers have no 5:6:5, 1:5:5:5, 4:4:4:4 or sRGB formats. XR_BIAS resources only store what views of the
- * group write. tests/host/ps4d3d11/format-table-test.c checks the rows against what the feature levels require. */
+ * group write. tests/host/ps4d3d11/format-table-test.c.in checks the rows against what the feature levels require. */
 static __inline const PS4_DXGI_FORMAT_INFO *
 Ps4DxgiFormatInfo(unsigned int Format)
 {
