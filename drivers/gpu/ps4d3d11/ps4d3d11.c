@@ -13002,6 +13002,8 @@ Ps4CopyStructureCount(
         Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
+    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy))
+        return;
 
     if (!Ps4QueueLinearCopy(Dev, Uav->hCounterAllocation, 0,
                             Dst->hAllocation, Dst->Subresources[0].Offset + Offset, PS4_3D_CS_COUNTER_BYTES))

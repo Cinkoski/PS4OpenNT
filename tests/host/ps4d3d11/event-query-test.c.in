@@ -47,7 +47,7 @@ typedef BOOL BOOLEAN;
 #include <stddef.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 typedef struct { int64_t QuadPart; } LARGE_INTEGER;
-typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HQUERY;
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HQUERY, D3D10DDI_HRESOURCE, D3D11DDI_HUNORDEREDACCESSVIEW;
 typedef struct { VOID *handle; } D3D10DDI_HRTDEVICE;
 typedef struct { D3DKMT_HANDLE hAllocation; BOOL WriteOperation; } D3DDDI_ALLOCATIONLIST;
 typedef struct
@@ -59,6 +59,7 @@ typedef struct
     D3DDDI_ALLOCATIONLIST *pNewAllocationList;
     VOID *pNewPatchLocationList;
 } D3DDDICB_RENDER;
+enum { D3D10DDIRESOURCE_BUFFER = 1, D3D11DDIRESOURCE_BUFFEREX = 6 };
 enum
 {
     D3D10DDI_QUERY_EVENT, D3D10DDI_QUERY_OCCLUSION, D3D10DDI_QUERY_OCCLUSIONPREDICATE,
@@ -128,7 +129,7 @@ typedef struct
     struct { HRESULT (*pfnRenderCb)(VOID *, D3DDDICB_RENDER *); } KTCallbacks;
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     BOOL HasHardwarePipelineStats, HasSoStats;
-    BOOL HasGpuPredication, PredicateValue;
+    BOOL HasGpuPredication, HasGpuPredicatedCopy, PredicateValue;
     UINT ExperimentalTimestampHz;
     PS4_D3D11_QUERY *PredicationQuery, *PredicateSkipQuery;
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch, *LastEventBatch, *SpareEventBatches;
@@ -136,6 +137,15 @@ typedef struct
     BOOL SoBatchQueued;
     HRESULT SoWriteError;
 } PS4_D3D11_DEVICE;
+
+typedef struct { UINT Offset; } PS4_D3D11_SUBRESOURCE;
+typedef struct
+{
+    D3DKMT_HANDLE hAllocation;
+    UINT Dimension, SubresourceCount, ByteSize;
+    PS4_D3D11_SUBRESOURCE *Subresources;
+} PS4_D3D11_RESOURCE;
+typedef struct { D3DKMT_HANDLE hCounterAllocation; UINT64 CounterLastQueuedBatch; } PS4_D3D11_UAV;
 
 static PS4_D3D11_DEVICE Device;
 static PS4_D3D11_QUERY Queries[3];
@@ -289,6 +299,20 @@ static void Ps4AddPatchAddr(PS4_D3D11_DEVICE *dev, UINT command, UINT field,
 @Ps4PatchDrawPredicate@
 @Ps4PredicateAllows@
 @Ps4SetPredication@
+
+static UINT CountCopies;
+
+static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT src_offset,
+                               D3DKMT_HANDLE dst, UINT dst_offset, UINT bytes)
+{
+    CHECK(dev == &Device && src == 7 && !src_offset && dst == 6 && dst_offset == 4 && bytes == 4);
+    ++CountCopies;
+    return TRUE;
+}
+
+static VOID Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res) { CHECK(dev == &Device && res); }
+
+@Ps4CopyStructureCount@
 @Ps4DestroyQuery@
 @Ps4QueryBegin@
 @Ps4QueryEnd@
@@ -590,6 +614,20 @@ static void OcclusionDraw(UINT64 samples)
     Device.CommandOffset += sizeof(*cmd);
 }
 
+/* Whether a copy of a counter was queued. */
+static BOOL CopyCount(void)
+{
+    PS4_D3D11_SUBRESOURCE sub = {0};
+    PS4_D3D11_RESOURCE buffer = {6, D3D10DDIRESOURCE_BUFFER, 1, 64, &sub};
+    PS4_D3D11_UAV uav = {7, 0};
+    const UINT before = CountCopies;
+
+    Ps4CopyStructureCount((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&buffer}, 4,
+                          (D3D11DDI_HUNORDEREDACCESSVIEW){&uav});
+    CHECK(Error == S_OK);
+    return CountCopies != before;
+}
+
 /* The predicate of a command that the GPU cannot predicate. */
 static void CheckCpuPredicate(void)
 {
@@ -628,6 +666,7 @@ static void CheckCpuPredicate(void)
                 CHECK(Ps4PredicateAllows(&Device, FALSE) == (visible != value));
                 CHECK(Submits == 1 && Waits == !hint && !Device.PredicationQuery);
                 CHECK(Ps4PredicateAllows(&Device, TRUE) == (visible != value));
+                CHECK(CopyCount() == (visible != value));
                 CHECK(Submits == 1 && Waits == !hint && Error == S_OK);
                 /* The query keeps its result, and the predicate is gone with the next one. */
                 Ps4SetPredication(device, predicate, !value);
