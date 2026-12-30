@@ -615,6 +615,60 @@ Ps4DsvStencilOffset(const PS4_D3D11_SUBRESOURCE *Sub)
     return Sub->StencilOffset ? (Sub->StencilOffset - Sub->Offset) / 256U : 0UL;
 }
 
+/*
+ * Adds HTILE behind the planes of a depth texture with one subresource. The bind flags leave
+ * the DB, copies and updates as its only writers.
+ */
+static VOID
+Ps4PlaceHtile(const PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT *Size)
+{
+    const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[0];
+    const ULONG Format = Ps4HasSeparateStencilPlane(Res->DxgiFormat, Res->Ps4Format) ? PS4_3D_FMT_D24_UNORM_S8_UINT :
+                         Res->BytesPerPixel == 2U ? PS4_3D_FMT_D16_UNORM : PS4_3D_FMT_D32_FLOAT;
+    ULONGLONG Offset, Bytes;
+
+    if (!Dev->HasHtile || !Res->DepthTiled || Res->SubresourceCount != 1U ||
+        Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Res->Usage != D3D10_DDI_USAGE_DEFAULT ||
+        Res->MapFlags != 0 || Res->MiscFlags != 0 || Res->IsPrimary || Res->IsShared ||
+        (Res->BindFlags & ~D3D10_DDI_BIND_SHADER_RESOURCE) != D3D10_DDI_BIND_DEPTH_STENCIL ||
+        !Ps4WddmHtileLayout(Format, Sub->Width, Sub->Height, Sub->RowPitch, &Offset, &Bytes) ||
+        Offset < *Size || Offset + Bytes > UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U))
+        return;
+    Res->HtileOffset = (UINT)Offset;
+    *Size = (UINT)(Offset + Bytes);
+}
+
+/* Something other than a record with HTILE writes the depth. */
+static VOID
+Ps4DropHtile(PS4_D3D11_RESOURCE *Res)
+{
+    Res->HtileEpoch = 0U;
+}
+
+/*
+ * Lets a record that is about to be queued use HTILE. A clear of the whole depth plane starts
+ * the use, because the KMD never skips it. The caller has set the DSV fields of the record.
+ */
+static VOID
+Ps4UseHtile(const PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, PS4_WDDM_3D_CMD *Cmd, BOOL WholeClear)
+{
+    const ULONG Flags = Cmd->DrawFlags;
+    ULONGLONG Offset, Bytes;
+
+    if (Res->HtileOffset == 0U || (!WholeClear && Res->HtileEpoch != Dev->HtileEpoch))
+        return;
+    Cmd->DrawFlags |= PS4_3D_DRAW_HTILE;
+    if (Res->HtileEpoch != Dev->HtileEpoch)
+        Cmd->DrawFlags |= PS4_3D_DRAW_HTILE_RESET;
+    if (Ps4WddmRecordHtile(Cmd, &Offset, &Bytes) && Offset == Res->HtileOffset)
+    {
+        Res->HtileEpoch = Dev->HtileEpoch;
+        return;
+    }
+    Cmd->DrawFlags = Flags;
+    Ps4DropHtile(Res);
+}
+
 static VOID
 Ps4GetDepthSlice(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub, VOID *Base, PS4_DEPTH_SLICE *Out)
 {
@@ -1243,6 +1297,8 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
         Ps4FailQueryPages(&Dev->PipelineStats, Dev->CurrentBatch, Hr);
         Ps4FailQueryPages(&Dev->Timestamps, Dev->CurrentBatch, Hr);
         Ps4FailQueryPages(&Dev->SoStats, Dev->CurrentBatch, Hr);
+        if (++Dev->HtileEpoch == 0U) /* The lost records may have written depth or HTILE. */
+            Dev->HtileEpoch = 1U;
         Ps4SetError(Dev, Hr);
     }
 
@@ -3308,6 +3364,7 @@ Ps4CreateResource(
             return;
         }
         Res->ByteSize = Offset;
+        Ps4PlaceHtile(Dev, Res, &Offset);
         if (Res->BcTiled && Res->Usage == D3D10_DDI_USAGE_DYNAMIC)
         {
             Res->BcShadow = (BYTE *)Ps4Alloc(Offset);
@@ -4435,6 +4492,7 @@ Ps4ResourceUpdateSubresourceUP(
 
     if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && !Res->DepthTiled))
         return;
+    Ps4DropHtile(Res);
     if (Dev->PredicationQuery != NULL)
     {
         Hr = Ps4QueuePredicatedUpdate(Dev, Res, DstSubresource, pDstBox, pSysMemUP, RowPitch, DepthPitch);
@@ -4930,6 +4988,7 @@ Ps4CopyDepthSlice(
         return S_OK;
     Right = min(Right, Left + (DstSub->Width - DstX));
     Bottom = min(Bottom, Top + (DstSub->Height - DstY));
+    Ps4DropHtile(Dst);
 
     if (Src->DepthTiled && Dst->DepthTiled && SrcSub->Width == DstSub->Width && SrcSub->Height == DstSub->Height &&
         SrcSub->RowPitch == DstSub->RowPitch && Left == 0U && Top == 0U && DstX == 0U && DstY == 0U &&
@@ -8335,6 +8394,7 @@ Ps4ClearDepthStencilView(
         Cmd->ClearDepth = Depth;
         Cmd->ClearStencil = Stencil;
         Cmd->ClearFlags = ClearFlags;
+        Ps4UseHtile(Dev, Res, Cmd, Predicate == NULL && (ClearFlags & PS4_3D_CLEAR_DEPTH) != 0UL);
 
         Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress),
                         Res->hAllocation, Sub->Offset, TRUE);
@@ -8580,6 +8640,7 @@ Ps4ClearDepthStencilRect(
         Cmd->ClearDepth = ClearDepth;
         Cmd->ClearStencil = Stencil;
         Cmd->ClearFlags = ClearFlags;
+        Ps4UseHtile(Dev, Resource, Cmd, FALSE);
         Ps4AddPatchAddr(
             Dev, CmdOffset,
             FIELD_OFFSET(PS4_WDDM_3D_CMD, DsvAddress),
@@ -12026,6 +12087,9 @@ Ps4EmitDrawRecord(
         Cmd->DsvHeight = Layers > 1U ? Ps4LayerRows(Res, Sub) : Sub->Height;
         Cmd->DsvPitchBytes = Sub->RowPitch;
         Cmd->DsvStencilOffset = Ps4DsvStencilOffset(Sub);
+        if ((Cmd->DrawFlags & (PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_STENCIL_ENABLE)) != 0)
+            Ps4UseHtile(Dev, Res, Cmd, FALSE);
+        DsvWrite |= (Cmd->DrawFlags & PS4_3D_DRAW_HTILE) != 0;
         if (TargetW == 0)
         {
             TargetW = Sub->Width;
@@ -16354,6 +16418,7 @@ Ps4CreateDevice(
             Dev->HasShaderScratch = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SHADER_SCRATCH) != 0;
             Dev->HasDepthPlanes = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_PLANES) != 0;
             Dev->HasDepthMips = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_MIPS) != 0;
+            Dev->HasHtile = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_HTILE) != 0;
             Dev->HasTextureFormats = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_TEXTURE_FORMATS) != 0;
             Dev->HasExperimentalPsUavs = !IsD3D10 &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_PS_UAVS) != 0;
@@ -16549,6 +16614,7 @@ Ps4CreateDevice(
         Dxgi->pfnResolveSharedResource = Ps4DxgiResolveSharedResource;
     }
 
+    Dev->HtileEpoch = 1U;
     Dev->DepthInVram = Ps4ReadParameter("UmdDepthInVram", 0) == 1;
     Dev->StageUpdates = Ps4ReadParameter("UmdStagedUpdates", 1) != 0;
 
