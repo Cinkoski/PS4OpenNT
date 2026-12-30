@@ -174,6 +174,8 @@ Both logs, complete, are the test result.
   `B8G8R8X8` (2) alone.
 - `GfxShaderScratch` is on by default on a PS4 Slim, where the scratch cases have passed.
   Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
+- `GfxExperimentalPsUavs` is on by default on a PS4 Slim, where the full suite has passed
+  with pixel-shader UAVs of buffers and textures. Set it to `0` to close the path.
 - `GfxTextureFormats` is on by default on a PS4 Slim. It opens textures of `R32G32B32`,
   `R8G8_B8G8` and `G8R8_G8B8`. Set it to `0` to close the path.
 - `GfxDepthMips` is on by default on a PS4 Slim: a depth texture with mips and shader
@@ -480,8 +482,7 @@ The cases `tess_mrt`, `tess_gs_mrt`, `tess_msaa` and `tess_predicate` check the 
 merger behind the patches. `tess_msaa` skips itself when the driver reports no 4x format.
 `tess_predicate` needs the gate `predicate`, which `GfxConditionalExecProbe` and
 `GfxPipelineStatsProbe` open together.
-`tess_ps_uav` needs the gate `ps-uav`, which `-gates on` opens with the value
-`GfxExperimentalPsUavs`. That value has no probe and is off by default.
+`tess_ps_uav` needs the gate `ps-uav`, which is open unless `GfxExperimentalPsUavs` is `0`.
 
 `tess_draw_auto` and `tess_draw_auto_offset` need the gates `so`, `so-slots` and
 `draw-auto`. When they fail, first look at `so_draw_auto`, which uses no patches.
@@ -521,9 +522,9 @@ first slice of the view.
 
 ### Output-merger UAV cases
 
-The `omuav` cases use a feature level 11_0 device and need the gate `ps-uav`, so they need
-`-gates on` and a restart like the `tess` cases. Without the gate all of them print `SKIP`.
-`GfxExperimentalPsUavs` has no probe, so nothing has tested the path before the first case.
+The `omuav` cases use a feature level 11_0 device, so they need `-gates on` and a restart
+like the `tess` cases, and the gate `ps-uav`, which is open unless `GfxExperimentalPsUavs` is
+`0`. That value has no probe, so nothing has tested the path before the first case.
 
 - Start with `om_uav_slots_1`: one target and the simplest stores. Then `om_uav_slots_0`, where
   only the stores show that the shader ran.
