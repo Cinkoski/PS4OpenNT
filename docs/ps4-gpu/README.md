@@ -176,12 +176,31 @@ table names other values.
 | `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
 | `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
 | `GfxHiZ` | Direct3D 10 and 11 on Liverpool: the depth unit keeps the depth range of every 8x8 tile (HTILE) and rejects hidden tiles without reading their depth. `ps4gpu.log` then has a line that starts with `GfxHiZ=1` | a restart |
+| `ScanoutFlip` | each new frame is copied to a hidden buffer in VRAM, and the display controller shows it from the next vertical blank on, instead of a copy to the picture on the screen. `ps4gpu.log` then has a line that starts with `ScanoutFlip=1` and, after the first frame, `ScanoutFlip: the first flip reached the screen` | a restart |
 
 `WddmCachedRam` is for a slow desktop: the CPU reads write-combined memory many times slower
 than cached memory, and scrolling, blending and text read the surface. Writes can become
 slower, because the CPU first loads each cache line, and so can the GPU, whose probes then
 find data. Stale rectangles or stripes mean that something reads the memory without a probe:
 delete the value and restart. A program that reads back with `Map` gains from it too.
+
+`ScanoutFlip` is for tearing: without it, the copy of a frame races the beam. It does not save
+the copy. The surfaces that dxgkrnl presents lie in the RAM segment, and the display controller
+reads VRAM only, so the driver flips between three buffers of its own and cannot show a surface
+of a program or of DWM directly. The rules:
+
+- A frame appears at the vertical blank after its copy, up to one refresh later than without the
+  value. The driver does not wait for it: a newer frame replaces one that still waits, so the
+  frame rate does not change. Pacing and the present queue of dxgkrnl, with a depth of one, do
+  not change either.
+- The three buffers share the 32 MiB scanout window, so 1920x1080 works and 2560x1440 or 3840x2160
+  keeps the copies, and the log line says `copied to the screen`.
+- The buffers are never freed while the device runs, so no freed surface can be on the screen.
+- Partial updates, a hidden source, a mode change, the stop of the device, a warm restart and the
+  stop screen first go back to the fixed scanout, which is the first of the three buffers.
+- If the display controller does not report the buffer in use, or the first flip does not reach
+  the screen within 50 ms, the log has a line `ScanoutFlip is off until the next start` with the
+  reason, and frames are copied as before.
 
 Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
 delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
