@@ -4950,6 +4950,18 @@ Ps4CreateShaderResourceView(
         Srv->Ps4Format = (Srv->DxgiFormat == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
             ? PS4_3D_FMT_S8_UINT_IN_Y : PS4_3D_FMT_D32_FLOAT;
     }
+    /* D24S8 has the planes of D32S8, and the depth plane is what the format of the resource describes. */
+    else if (Res != NULL && Res->Ps4Format == PS4_3D_FMT_D24_UNORM_S8_UINT &&
+             Srv->DxgiFormat == DXGI_FORMAT_X24_TYPELESS_G8_UINT)
+    {
+        if (Srv->MipLevels != 1U || Srv->ArraySize != 1U)
+        {
+            Srv->Resource = NULL;
+            Ps4SetError(Dev, E_NOTIMPL);
+            return;
+        }
+        Srv->Ps4Format = PS4_3D_FMT_S8_UINT_IN_Y;
+    }
 }
 
 static VOID APIENTRY
@@ -7858,7 +7870,7 @@ Ps4FillSrvBinding(
         if (!Ps4Gfx7ArraySpan(0, Sub->SlicePitch, DepthOrArray, 1U, &SpanEnd))
             return FALSE;
         TotalSpan = SpanEnd;
-        if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+        if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT || Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y)
         {
             UINT HeightAligned = Ps4AlignUpU32(Sub->Height, 8U);
             if (Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y)
