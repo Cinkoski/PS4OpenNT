@@ -237,6 +237,9 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
               Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
+              Ps4CreateVertexShaderCommon Ps4CreatePixelShaderCommon Ps4CreateComputeShader Ps4BindShaderInterfaces
+              Ps4VsSetShader Ps4PsSetShader Ps4CsSetShader
+              Ps4VsSetShaderWithIfaces Ps4PsSetShaderWithIfaces Ps4CsSetShaderWithIfaces
               Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetLayerCopyVs Ps4DestroyLayerCopies Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
@@ -254,7 +257,11 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
 endforeach()
 configure_file(tess-draw-test.c.in tess-draw-test.c @ONLY)
 add_executable(ps4d3d11_tess_draw_test "${CMAKE_CURRENT_BINARY_DIR}/tess-draw-test.c" "${gcn_dir}/dxbc_gcn.c")
-target_include_directories(ps4d3d11_tess_draw_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}")
+# The shaders and instances of the hardware cases. The view of the sources has only links to tests/host.
+get_filename_component(real_dir "${CMAKE_CURRENT_LIST_FILE}" REALPATH)
+get_filename_component(real_dir "${real_dir}" DIRECTORY)
+target_include_directories(ps4d3d11_tess_draw_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include" "${gcn_dir}"
+    "${real_dir}" "${real_dir}/../../hardware/ps4d3d11test")
 target_compile_features(ps4d3d11_tess_draw_test PRIVATE c_std_99)
 target_link_libraries(ps4d3d11_tess_draw_test PRIVATE m)
 add_test(NAME ps4d3d11.tess_draw COMMAND ps4d3d11_tess_draw_test)
