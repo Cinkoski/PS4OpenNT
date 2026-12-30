@@ -3551,11 +3551,11 @@ Ps4OglTryDwmGpuPresent(
                 ULONGLONG CurFence = Context->LastHwFence;
                 if (Context->DwmDropFence != 0ULL && Context->KmtDevice != NULL)
                 {
-                    if (!NT_SUCCESS(Ps4OglTimedWaitFence(Context->KmtDevice,
-                                                   PS4GPU_RING_GFX,
-                                                   Context->DwmDropFence,
-                                                   500u,
-                                                   NULL)))
+                    if (!NT_SUCCESS(Ps4KmtWaitFence(Context->KmtDevice,
+                                              PS4GPU_RING_GFX,
+                                              Context->DwmDropFence,
+                                              500u,
+                                              NULL)))
                     {
                         return FALSE;
                     }
