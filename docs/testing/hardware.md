@@ -169,9 +169,9 @@ Both logs, complete, are the test result.
   of `ps4_wddm_3d.h`; all four error counts must be 0. One bad format keeps all of
   them closed. `GfxMsaaOpaqueFormatsProbe` does the same for `B5G6R5` (44) and
   `B8G8R8X8` (2) alone.
-- `GfxShaderScratch` is off by default, because no console has run the scratch ring
-  yet. Set it to `1` or use `-gates on`.
-- `GfxTextureFormats` is off by default for the same reason: no console has read textures
+- `GfxShaderScratch` is on by default on a PS4 Slim, where the scratch cases have passed.
+  Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
+- `GfxTextureFormats` is off by default, because no console has read textures
   of `R32G32B32`, `R8G8_B8G8` or `G8R8_G8B8` yet.
 - `GfxDepthMips` is off by default too: with the value `1`, a depth texture with mips and
   shader resource views gets the layout that the texture unit derives, so that one view can
@@ -306,11 +306,10 @@ ps4d3d11test limits
   more with the `d3dcompiler_47.dll` of Microsoft, but the one of Wine copies the table and
   the inputs into arrays, which need the gate `scratch`.
 - `limits_scratch_*` need the gate `scratch`: their shaders keep registers and arrays in a
-  scratch buffer. No console has run this path yet, and it has no probe at the start.
-  Start with `limits_scratch_array`, whose shader is the shortest.
+  scratch buffer. A PS4 Slim has passed them, but the path has no probe at the start.
 - All shaders that need no scratch buffer send the same commands with the gate open or
   closed. If a `limits_scratch_*` case hangs, set `GfxShaderScratch` to `0` as a
-  `REG_DWORD` in the display driver key, or use `-gates off`, and restart. Such shaders are then rejected.
+  `REG_DWORD` in the display driver key and restart. Such shaders are then rejected.
 - If only `limits_scratch_ps_waves` fails, waves that run at the same time share a part of
   the buffer. If only `limits_scratch_mixed` fails, a draw changed the buffer while an
   earlier one used it. A failure of one stage alone points to the register in which the
