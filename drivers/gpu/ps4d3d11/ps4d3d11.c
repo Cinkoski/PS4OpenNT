@@ -2628,16 +2628,18 @@ Ps4UseNativeMips(
     const UINT Bind = Res->BindFlags & ~(D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET |
                                          D3D11_DDI_BIND_UNORDERED_ACCESS);
     /* Other BC images with one level have the tiling of PS4_3D_SRV_FLAG_BC_1D. */
+    const BOOL DynamicBc = Res->IsBlockCompressed && Res->Usage == D3D10_DDI_USAGE_DYNAMIC && !Res->IsShared;
     const BOOL SingleBc = Res->IsBlockCompressed && (Misc != Res->MiscFlags ||
                                                      Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D);
 
     if ((Res->MipLevels <= 1U && !SingleBc) || IsDepth || Res->MsaaSamples || Res->IsPrimary ||
         Misc != 0U || Bind != 0U || !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) ||
-        (Res->Usage != D3D10_DDI_USAGE_IMMUTABLE && Res->Usage != D3D10_DDI_USAGE_DEFAULT) ||
+        (Res->Usage != D3D10_DDI_USAGE_IMMUTABLE && Res->Usage != D3D10_DDI_USAGE_DEFAULT && !DynamicBc) ||
         Res->DxgiFormat == DXGI_FORMAT_NV12 || Args->pMipInfoList == NULL || Args->SampleDesc.Count != 1U)
         return FALSE;
-    /* The CPU cannot map tiled images. */
-    if (Res->IsBlockCompressed && (Res->BindFlags != D3D10_DDI_BIND_SHADER_RESOURCE || Res->MapFlags != 0U))
+    /* The CPU maps a tiled image through its linear copy, which only dynamic textures have. */
+    if (Res->IsBlockCompressed && (Res->BindFlags != D3D10_DDI_BIND_SHADER_RESOURCE ||
+                                   (Res->MapFlags != 0U && !DynamicBc)))
         return FALSE;
 
     return Ps4NativeMipLayout(Res, Args->pMipInfoList[0].TexelWidth, Args->pMipInfoList[0].TexelHeight,
@@ -2852,8 +2854,9 @@ Ps4CreateResource(
             (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D ||
              Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
             MipLevels == 1U && !Res->IsPrimary && Res->MiscFlags == 0U &&
-            (Res->Usage == D3D10_DDI_USAGE_IMMUTABLE || Res->Usage == D3D10_DDI_USAGE_DEFAULT) &&
-            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE && Res->MapFlags == 0U &&
+            (((Res->Usage == D3D10_DDI_USAGE_IMMUTABLE || Res->Usage == D3D10_DDI_USAGE_DEFAULT) &&
+              Res->MapFlags == 0U) || Res->Usage == D3D10_DDI_USAGE_DYNAMIC) &&
+            Res->BindFlags == D3D10_DDI_BIND_SHADER_RESOURCE &&
             pCreateResource->SampleDesc.Count == 1U && pCreateResource->pMipInfoList != NULL &&
             Ps4Gfx7BcLayout(pCreateResource->pMipInfoList[0].TexelWidth,
                             pCreateResource->pMipInfoList[0].TexelHeight,
@@ -2977,6 +2980,18 @@ Ps4CreateResource(
         if (Res->NativeMip2d || Res->NativeMips)
             Offset = NativeSpan;
         Res->ByteSize = Offset;
+        if (Res->BcTiled && Res->Usage == D3D10_DDI_USAGE_DYNAMIC)
+        {
+            Res->BcShadow = (BYTE *)Ps4Alloc(Offset);
+            if (Res->BcShadow == NULL)
+            {
+                if (Res->Subresources != &Res->InlineSubresource)
+                    Ps4Free(Res->Subresources);
+                Res->Subresources = NULL;
+                Ps4SetError(Dev, E_OUTOFMEMORY);
+                return;
+            }
+        }
         Res->PitchAlignedForRtv = (!Res->IsBlockCompressed) &&
                                   Ps4IsPitchAlignedForCb(
                                       Res->Subresources[0].RowPitch, Res->BytesPerPixel);
@@ -3092,6 +3107,8 @@ Ps4CreateResource(
             Ps4Free(Res->Subresources);
             Res->Subresources = NULL;
         }
+        Ps4Free(Res->BcShadow);
+        Res->BcShadow = NULL;
         Ps4SetError(Dev, Hr);
         return;
     }
@@ -3099,9 +3116,11 @@ Ps4CreateResource(
     Res->hKMResource = Alloc.hKMResource;
     Res->hAllocation = AllocInfo.hAllocation;
 
-    /* Enable a 4-slot rename ring for non-shared dynamic buffers to avoid GPU stalls. */
+    /* Enable a 4-slot rename ring for non-shared dynamic buffers to avoid GPU stalls. A tiled
+     * texture is written by the driver, so the pitch and one subresource stay its own. */
     if ((Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
-         Res->Dimension == D3D11DDIRESOURCE_BUFFEREX) &&
+         Res->Dimension == D3D11DDIRESOURCE_BUFFEREX ||
+         (Res->BcShadow != NULL && Res->SubresourceCount == 1U)) &&
         Res->Usage == D3D10_DDI_USAGE_DYNAMIC &&
         !Res->IsShared && !Res->IsPrimary)
     {
@@ -3584,7 +3603,9 @@ Ps4DestroyResource(
 
     if (Res->Subresources != NULL && Res->Subresources != &Res->InlineSubresource)
         Ps4Free(Res->Subresources);
+    Ps4Free(Res->BcShadow);
 
+    Res->BcShadow = NULL;
     Res->Subresources = NULL;
     Res->hAllocation = 0;
     Res->hKMResource = 0;
@@ -3614,7 +3635,7 @@ Ps4ResourceMap(
     HRESULT Hr;
 
     if (Dev == NULL || Res == NULL || pMappedResource == NULL ||
-        Subresource >= Res->SubresourceCount || Res->BcTiled || Res->MsaaSamples)
+        Subresource >= Res->SubresourceCount || (Res->BcTiled && Res->BcShadow == NULL) || Res->MsaaSamples)
     {
         Ps4SetError(Dev, E_INVALIDARG);
         return;
@@ -3625,7 +3646,7 @@ Ps4ResourceMap(
     if (Res->IsMapped && Res->MappedPtr != NULL)
     {
         Res->MapRefCount++;
-        pMappedResource->pData = (BYTE *)Res->MappedPtr + Sub->Offset;
+        pMappedResource->pData = (Res->BcShadow ? Res->BcShadow : (BYTE *)Res->MappedPtr) + Sub->Offset;
         pMappedResource->RowPitch = Sub->RowPitch;
         pMappedResource->DepthPitch = Sub->SlicePitch;
         return;
@@ -3691,7 +3712,7 @@ Ps4ResourceMap(
     Res->MappedAllocation = MapAllocation;
     Res->MappedPtr = BasePtr;
 
-    pMappedResource->pData = (BYTE *)BasePtr + Sub->Offset;
+    pMappedResource->pData = (Res->BcShadow ? Res->BcShadow : (BYTE *)BasePtr) + Sub->Offset;
     pMappedResource->RowPitch = Sub->RowPitch;
     pMappedResource->DepthPitch = Sub->SlicePitch;
 }
@@ -3705,9 +3726,22 @@ Ps4ResourceUnmap(
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
     PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
 
-    (VOID)Subresource;
     if (Dev == NULL || Res == NULL || !Res->IsMapped)
         return;
+
+    if (Res->BcShadow != NULL && Res->MappedPtr != NULL && Subresource < Res->SubresourceCount)
+    {
+        const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Subresource];
+        UINT z;
+
+        for (z = 0; z < Sub->Depth; ++z)
+        {
+            const UINT Offset = Sub->Offset + z * Sub->SlicePitch;
+            Ps4UploadBcBlocks((BYTE *)Res->MappedPtr + Offset, Sub->RowPitch, 0, 0, Res->BcShadow + Offset,
+                              Sub->RowPitch, Ps4Gfx7BcBlockCount(Sub->Width), Ps4Gfx7BcBlockCount(Sub->Height),
+                              Res->BytesPerPixel);
+        }
+    }
 
     if (Res->MapRefCount > 1U)
     {
