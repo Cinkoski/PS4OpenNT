@@ -2316,8 +2316,9 @@ static void DrawAutoOffset(Test &T) { AutoPatches(T, 3); }
 
 /* --------------------------------------------------------- many registers -- */
 
-/* COUNT values in one stage and 8 in the others: VS, both functions of the HS, DS. */
-static void Scratch(Test &T)
+/* 800 values in one stage and 8 in the others: VS, both functions of the HS, DS. Then 800 in all.
+ * The time goes into compiling the shaders, about half a second for 100 values. */
+static void ScratchStages(Test &T, UINT First, UINT Last)
 {
     static const char Types[] =
         "struct VO { uint v : V; uint id : ID; };\n"
@@ -2346,7 +2347,7 @@ static void Scratch(Test &T)
     T.Ps(PsColor);
     T.Topology(PatchList(4));
     Pixels Expected = T.Image();
-    for (UINT Stage = 0; Stage < 4 && !T.Bad(); ++Stage)
+    for (UINT Stage = First; Stage <= Last && !T.Bad(); ++Stage)
     {
         const char *const Tails[] = {Vs, Hs, Ds};
         UINT Counts[3];
@@ -2362,7 +2363,7 @@ static void Scratch(Test &T)
         T.Vs(Code);
         T.Hs(Text[1]);
         T.Ds(Text[2]);
-        if (Stage == 0)
+        if (Stage == First)
             Vertices(T, Code, 4 * Patches * 4, 4, Two, &Element, 1);
         T.Draw(4 * Patches, Stage * 4 * Patches);
         for (UINT n = Stage * Patches; n < (Stage + 1) * Patches; ++n)
@@ -2377,6 +2378,11 @@ static void Scratch(Test &T)
     }
     T.Expect(Expected);
 }
+
+static void Scratch(Test &T) { ScratchStages(T, 0, 3); }
+static void ScratchVs(Test &T) { ScratchStages(T, 0, 0); }
+static void ScratchHs(Test &T) { ScratchStages(T, 1, 1); }
+static void ScratchDs(Test &T) { ScratchStages(T, 2, 2); }
 
 const Case TessellationCases[] =
 {
@@ -2468,5 +2474,8 @@ const Case TessellationCases[] =
     {"tess_so_gs_statistics_overflow", TESS_SO | GATE_SO_STATS, SoGsOverflow, "same with a geometry shader, not all fit"},
     {"tess_gs_alternating", TESS_SO, GsAlternating, "patches and triangles, with and without GS and stream output, take turns"},
     {"tess_scratch", TESS | GATE_SCRATCH, Scratch, "200 registers in VS, HS or DS, then in all of them"},
+    {"tess_scratch_vs", TESS | GATE_SCRATCH, ScratchVs, "only the draw with 200 registers in the VS"},
+    {"tess_scratch_hs", TESS | GATE_SCRATCH, ScratchHs, "same, HS"},
+    {"tess_scratch_ds", TESS | GATE_SCRATCH, ScratchDs, "same, DS"},
 };
 const UINT TessellationCaseCount = ARRAYSIZE(TessellationCases);
