@@ -12137,7 +12137,7 @@ Ps4OutputsPosition(const PS4_D3D11_SHADER *Shader)
 /* A rasterized draw with stream output takes one record if it can. Otherwise one writes the
  * buffers, and one without stream output rasterizes. */
 static VOID
-Ps4EmitDraw(
+Ps4EmitDrawRecords(
     PS4_D3D11_DEVICE *Dev,
     BOOL Indexed,
     UINT Count,
@@ -12152,9 +12152,6 @@ Ps4EmitDraw(
     PS4_D3D11_SHADER *Raster = NULL;
     BOOL Written;
 
-    if (Dev == NULL)
-        return;
-    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
     if (Dev->Vs == NULL || !Ps4SoRasterizes(Dev))
     {
         Ps4EmitDrawSlices(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
@@ -12189,6 +12186,29 @@ Ps4EmitDraw(
     Ps4EmitDrawSlices(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
                       IndirectBuf, IndirectOffset);
     Dev->Gs = So;
+}
+
+static VOID
+Ps4EmitDraw(
+    PS4_D3D11_DEVICE *Dev,
+    BOOL Indexed,
+    UINT Count,
+    UINT InstanceCount,
+    UINT Start,
+    INT BaseVertex,
+    UINT StartInstance,
+    PS4_D3D11_RESOURCE *IndirectBuf,
+    UINT IndirectOffset)
+{
+    LONGLONG Started;
+
+    if (Dev == NULL)
+        return;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
+    Started = Ps4UmdStatsLockBegin();
+    Ps4EmitDrawRecords(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                       IndirectBuf, IndirectOffset);
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_DRAW_MICROSECONDS, Started);
 }
 
 static VOID APIENTRY
@@ -13420,6 +13440,59 @@ static VOID APIENTRY Ps4CommandListExecute(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMAND
  * DXGI 1.1 Base DDI Functions
  * ============================================================================ */
 
+/*
+ * Write what the kernel driver counted since the last call as fields of the statistics
+ * line. The first call only takes the starting point, and starts the kernel counters.
+ */
+static VOID
+Ps4DescribeKernelTimes(
+    PS4_D3D11_DEVICE *Dev,
+    CHAR *Text,
+    UINT TextSize)
+{
+    static volatile LONG Last[8], Started;
+    PS4GPU_ESCAPE_QUERY_WDDM_TIMES Times = {0};
+    D3DDDICB_ESCAPE Escape = {0};
+    ULONG Delta[ARRAYSIZE(Last)];
+    UINT i;
+
+    Text[0] = 0;
+    if (Dev->KTCallbacks.pfnEscapeCb == NULL)
+        return;
+
+    Times.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+    Times.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES;
+    Times.Header.Size = sizeof(Times);
+    Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Escape.hDevice = Dev->hRTDevice.handle;
+    Escape.pPrivateDriverData = &Times;
+    Escape.PrivateDriverDataSize = sizeof(Times);
+    /* An older kernel driver does not know the query. */
+    if (FAILED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) ||
+        Times.Header.Status != 0)
+        return;
+
+    {
+        const ULONGLONG Now[ARRAYSIZE(Last)] =
+        {
+            Times.GpuBusyUs, Times.GpuUnsureUs, Times.GpuStarts, Times.RenderUs,
+            Times.EmitUs, Times.Submits, Times.QueuedAhead, Times.Stalls
+        };
+
+        /* The low halves are enough for a difference. */
+        for (i = 0; i < ARRAYSIZE(Last); ++i)
+            Delta[i] = (ULONG)Now[i] - (ULONG)InterlockedExchange(&Last[i], (LONG)(ULONG)Now[i]);
+    }
+    if (InterlockedExchange(&Started, 1) == 0)
+        return;
+
+    _snprintf(Text, TextSize - 1U,
+              " gpu_us=%lu gpu_unsure_us=%lu gpu_starts=%lu kmd_render_us=%lu kmd_emit_us=%lu "
+              "kmd_submits=%lu kmd_queued=%lu kmd_stalls=%lu",
+              Delta[0], Delta[1], Delta[2], Delta[3], Delta[4], Delta[5], Delta[6], Delta[7]);
+    Text[TextSize - 1U] = 0;
+}
+
 static HRESULT APIENTRY
 Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
 {
@@ -13448,7 +13521,13 @@ Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
     Hr = Ps4FlushCommandBuffer(Dev);
     if (FAILED(Hr))
         return Hr;
-    Ps4UmdStatsPresent("d3d11");
+    if (Ps4UmdStatsDue())
+    {
+        CHAR Kernel[256];
+
+        Ps4DescribeKernelTimes(Dev, Kernel, sizeof(Kernel));
+        Ps4UmdStatsWrite("d3d11", Kernel);
+    }
 
     ZeroMemory(&PresentCb, sizeof(PresentCb));
     PresentCb.hSrcAllocation = Src->hAllocation;
@@ -16163,6 +16242,15 @@ Ps4CreateDevice(
     }
 
     Ps4UmdStatsInitialize();
+    if (Ps4UmdStatsPresents != 0)
+    {
+        static volatile LONG Counting;
+        CHAR Kernel[256];
+
+        /* The first device of the process sets the starting point of the kernel counters. */
+        if (InterlockedExchange(&Counting, 1) == 0)
+            Ps4DescribeKernelTimes(Dev, Kernel, sizeof(Kernel));
+    }
     return S_OK;
 }
 

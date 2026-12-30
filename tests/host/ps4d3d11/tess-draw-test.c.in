@@ -56,6 +56,7 @@ typedef void VOID, *HANDLE;
 typedef int32_t HRESULT, BOOL, INT, LONG;
 typedef uint32_t UINT, *PUINT, ULONG, *PULONG, D3DKMT_HANDLE;
 typedef uint64_t UINT64, ULONGLONG;
+typedef long long LONGLONG;
 typedef uint16_t USHORT;
 typedef int64_t LARGE_INTEGER;
 typedef size_t SIZE_T;
