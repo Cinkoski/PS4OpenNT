@@ -6277,6 +6277,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.MsaaDepthProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_D24S8;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.ExperimentalPsUavsEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_PS_UAVS;
     if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_FL11_TEST;
 }
@@ -7163,7 +7165,7 @@ Ps4IsValid3dPatchSlot(
     {
         const PS4_3D_SRV_BINDING *Srv = Ps4WddmExtSrvPatchTarget(Cmd, RecordOffset);
 
-        *IsWriteTarget = Srv != NULL && Srv == Ps4WddmScratchRing(Cmd);
+        *IsWriteTarget = Srv != NULL && (Srv == Ps4WddmScratchRing(Cmd) || Ps4WddmIsExtPsUav(Cmd, Srv));
         return Srv != NULL;
     }
 
@@ -7570,6 +7572,11 @@ Ps4Compute3dPatchSpan(
 
         if (Srv == NULL)
             return FALSE;
+        if (Ps4WddmIsExtPsUav(Cmd, Srv))
+        {
+            *OutSpan = Srv->ByteSize;
+            return (AllocationOffset & 3UL) == 0UL && Ps4WddmValidPsBufferUav(Srv);
+        }
         if (Srv == Ps4WddmScratchRing(Cmd) && (AllocationOffset & 255UL) != 0UL)
             return FALSE;
         if (Ps4WddmIsMsaaSrv(Srv))
@@ -8471,7 +8478,7 @@ Ps4RecordImageFormatsQualified(
          !Ps4ImageFormatsQualified(Gfx3d, Cmd->CsUavs, RTL_NUMBER_OF(Cmd->CsUavs), TRUE)))
         return FALSE;
     for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
-        if (Section->Stage != PS4_3D_EXT_STAGE_SCRATCH &&
+        if (Section->Stage < PS4_3D_EXT_STAGE_SCRATCH &&
             !Ps4ImageFormatsQualified(Gfx3d, Ps4WddmExtSrvs(Section), Section->Count, FALSE))
             return FALSE;
     return TRUE;
@@ -8573,7 +8580,7 @@ SoftGpuPlatformRender(
                 (Ps4WddmScratchRing(Cmd) != NULL && !Context->Hw.Gfx3d.ShaderScratchEnabled))
                 return STATUS_NOT_SUPPORTED;
         }
-        if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+        if (Ps4WddmHasPsUavs(Cmd))
         {
             PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
             if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.ExperimentalPsUavsEnabled)

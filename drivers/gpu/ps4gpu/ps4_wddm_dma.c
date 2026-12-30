@@ -1207,7 +1207,7 @@ Ps4WddmTranslateMsaaSrv(
 }
 
 /*
- * Writes the tables of the SRV sections behind the base record straight into
+ * Writes the tables of the SRV and UAV sections behind the base record straight into
  * the draw slot, so that their addresses never need stack or state storage.
  */
 static NTSTATUS
@@ -1235,7 +1235,14 @@ Ps4WddmBuildExtSrvTables(
 
             if (Srv->Address == 0ULL)
                 continue;
-            if (Msaa ? !Ps4WddmTranslateMsaaSrv(Wddm, Cmd, Srv, &Mc) :
+            if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV)
+            {
+                if (!Ps4WddmValidPsBufferUav(Srv) ||
+                    !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc))
+                    return STATUS_INVALID_ADDRESS;
+                Msaa = FALSE;
+            }
+            else if (Msaa ? !Ps4WddmTranslateMsaaSrv(Wddm, Cmd, Srv, &Mc) :
                        (!Ps4Gfx3dExtSrvSpan(Cmd, Srv, &Span) ||
                         !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Span, &Mc)))
                 return STATUS_INVALID_ADDRESS;
@@ -2247,12 +2254,12 @@ Ps4WddmTryEmit3dGfxRunLocked(
             continue;
         }
 
-        if (Ps4WddmHasExtSrvs(Cmd))
+        if (Ps4WddmHasExtSrvs(Cmd) || Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV))
         {
             Status = Ps4WddmBuildExtSrvTables(Wddm, Cmd, SlotCpu);
             if (!NT_SUCCESS(Status))
             {
-                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: extended SRV tables op=%lu failed 0x%08lX\n",
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: extended tables op=%lu failed 0x%08lX\n",
                           Cmd->Op, (ULONG)Status);
                 return Status;
             }

@@ -433,6 +433,7 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z   (1UL << 4)
 #define CIK_DB_SHADER_KILL_ENABLE           (1UL << 6)
 #define CIK_DB_SHADER_MASK_EXPORT_ENABLE    (1UL << 8)
+#define CIK_DB_SHADER_EXEC_ON_HIER_FAIL     (1UL << 9) /* gfx_7_2_sh_mask.h */
 #define CIK_DB_SHADER_EXEC_ON_NOOP          (1UL << 10) /* gfx_7_2_sh_mask.h */
 #define CIK_DB_SHADER_DEPTH_BEFORE_SHADER   (1UL << 12)
 #define CIK_PA_CL_DX_RASTERIZATION_KILL     (1UL << 22) /* gfx_7_2_sh_mask.h */
@@ -7345,9 +7346,21 @@ Ps4WddmDrawDbShaderControl(
     _In_ BOOLEAN PsDepthExport,
     _In_ BOOLEAN EarlyDepthStencil,
     _In_ BOOLEAN ExecOnNoop,
+    _In_ BOOLEAN PsUavs,
     _In_ ULONG DrawFlags)
 {
     ULONG Control = PsDepthExport ? CIK_DB_SHADER_Z_EXPORT_ENABLE : CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z;
+
+    /*
+     * Memory writes must happen even when CB and DB have no work, and also for
+     * pixels that fail the depth test, unless the shader forces an early test.
+     */
+    if (PsUavs)
+    {
+        Control |= CIK_DB_SHADER_EXEC_ON_NOOP;
+        if (!EarlyDepthStencil)
+            Control = (Control & ~CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z) | CIK_DB_SHADER_EXEC_ON_HIER_FAIL;
+    }
 
     if ((DrawFlags & PS4_3D_DRAW_PS_KILL_ENABLE) != 0)
         Control |= CIK_DB_SHADER_KILL_ENABLE;
@@ -7356,6 +7369,24 @@ Ps4WddmDrawDbShaderControl(
     if (ExecOnNoop)
         Control |= CIK_DB_SHADER_EXEC_ON_NOOP;
     return Control;
+}
+
+static BOOLEAN
+Ps4WddmBuildPsUavDesc(
+    _In_ ULONGLONG McAddr,
+    _In_ const PS4_3D_SRV_BINDING *Uav,
+    _Out_writes_(8) PULONG Desc)
+{
+    if ((McAddr & 3ULL) != 0ULL || !Ps4WddmValidPsBufferUav(Uav))
+        return FALSE;
+    Ps4WddmBuildSrvDesc(McAddr, Uav, Desc);
+    if (Uav->Flags & PS4_3D_PS_UAV_FLAG_STRUCTURED)
+    {
+        /* GFX7 NUM_RECORDS counts elements when STRIDE is nonzero. */
+        Desc[1] |= Uav->PitchBytes << 16;
+        Desc[2] = Uav->Width;
+    }
+    return TRUE;
 }
 
 static BOOLEAN
@@ -7369,20 +7400,10 @@ Ps4WddmBuildPsUavTable(
     RtlZeroMemory(Table, PS4_3D_MAX_CS_UAVS * 32UL);
     for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
     {
-        const PS4_3D_SRV_BINDING *Uav = &Cmd->CsUavs[i];
-        PULONG Desc = Table + i * 8UL;
-
         if (!Addrs->CsUavs[i])
             continue;
-        if (i == 0 || (Addrs->CsUavs[i] & 3ULL) || !Ps4WddmValidPsBufferUav(Uav))
+        if (i == 0 || !Ps4WddmBuildPsUavDesc(Addrs->CsUavs[i], &Cmd->CsUavs[i], Table + i * 8UL))
             return FALSE;
-        Ps4WddmBuildSrvDesc(Addrs->CsUavs[i], Uav, Desc);
-        if (Uav->Flags & PS4_3D_PS_UAV_FLAG_STRUCTURED)
-        {
-            /* GFX7 NUM_RECORDS counts elements when STRIDE is nonzero. */
-            Desc[1] |= Uav->PitchBytes << 16;
-            Desc[2] = Uav->Width;
-        }
     }
     return TRUE;
 }
@@ -7727,6 +7748,8 @@ Ps4Gfx3dResetExtSrvTables(
         RtlZeroMemory(Slot + PS4_3D_SRV_EXT_VS_FRAME + PS4_3D_VS_TBL_SRV_BLOCK,
                       PS4_3D_SRV_EXT_BLOCK_BYTES);
     }
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV))
+        RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_OFF, PS4_3D_MAX_CS_UAVS * 32UL);
 }
 
 BOOLEAN
@@ -7745,6 +7768,9 @@ Ps4Gfx3dWriteExtSrv(
                                 (Srv->Flags & PS4_3D_SRV_FLAG_TYPED_BUFFER) == 0UL ? 3ULL : 0ULL;
     ULONG Desc[8], Dim[4], DescOffset, DimOffset;
 
+    if (Stage == PS4_3D_EXT_STAGE_PS_UAV)
+        return Ps4WddmBuildPsUavDesc(McAddr, Srv,
+                                     (PULONG)((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_OFF + Slot * 32UL));
     if ((McAddr & AlignMask) != 0ULL || PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
         !Ps4WddmExtSrvOffsets(Stage, Slot, &DescOffset, &DimOffset) ||
         !Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, Srv, McAddr, Msaa, Desc))
@@ -8050,12 +8076,18 @@ Ps4Gfx3dBuildWddmCmdIb(
     if (ScratchRing != NULL && Addrs->Scratch == 0ULL)
         return STATUS_INVALID_PARAMETER;
 
-    SlotBytes = (PUCHAR)SlotCpuBase;
-    if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+    if (Ps4WddmHasPsUavs(Cmd))
     {
         if (!Gfx3d->ExperimentalPsUavsEnabled)
             return STATUS_NOT_SUPPORTED;
-        if (!D3dDraw || !Addrs->Rtv || Addrs->Dsv || !Addrs->VsCode || !Addrs->PsCode ||
+        if (!D3dDraw || Addrs->PsCode == 0ULL)
+            return STATUS_INVALID_PARAMETER;
+    }
+
+    SlotBytes = (PUCHAR)SlotCpuBase;
+    if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+    {
+        if (!Addrs->Rtv || Addrs->Dsv || !Addrs->VsCode ||
             Addrs->Mrt || Addrs->ProbeMsaa || Addrs->MsaaSrvMask ||
             (Cmd->DrawFlags & (PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDIRECT |
                                PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_PS_DEPTH_EXPORT)))
@@ -8514,6 +8546,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             BOOLEAN CountSamples = (Cmd->DrawFlags & PS4_3D_DRAW_OCCLUSION) != 0;
             BOOLEAN CountStreams = (Cmd->DrawFlags & PS4_3D_DRAW_SO_STATS) != 0;
             BOOLEAN NoAttachments;
+            const BOOLEAN PsUavs = Ps4WddmHasPsUavs(Cmd);
             ULONG TargetW = HasRtv ? Cmd->RtvWidth : Cmd->DsvWidth;
             ULONG TargetH = HasRtv ? Cmd->RtvHeight : Cmd->DsvHeight;
             ULONG ClipCntl;
@@ -8676,7 +8709,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             NoAttachments = ColorSlots == 0UL && !HasDsv;
             if ((!Indirect && !DrawAuto && Cmd->VertexOrIndexCount == 0) ||
                 (NoAttachments && !StreamOutput && (!D3dDraw || (CountSamples && !HasUserPs) ||
-                                   (!CountSamples && PipelineStats == 0ULL))))
+                                   (!CountSamples && PipelineStats == 0ULL && !PsUavs))))
             {
                 if (CountSamples)
                     return STATUS_INVALID_PARAMETER;
@@ -8995,10 +9028,7 @@ Ps4Gfx3dBuildWddmCmdIb(
 
             /* DSV setup */
             DbShaderCntl = Ps4WddmDrawDbShaderControl(PsDepthExport, EarlyDepthStencil,
-                                                     NoAttachments && HasUserPs, Cmd->DrawFlags);
-            /* Memory side effects must run even when CB/DB have no work. */
-            if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
-                DbShaderCntl = (DbShaderCntl & ~CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z) | CIK_DB_SHADER_EXEC_ON_NOOP;
+                                                     NoAttachments && HasUserPs, PsUavs, Cmd->DrawFlags);
             if (PsMaskExport)
             {
                 DbShaderCntl |= CIK_DB_SHADER_MASK_EXPORT_ENABLE;

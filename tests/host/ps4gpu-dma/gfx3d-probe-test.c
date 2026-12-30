@@ -848,6 +848,70 @@ static VOID CheckScratchDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDR
     Gfx3d.ShaderScratchEnabled = FALSE;
 }
 
+static ULONG NoTargetDraws;
+
+/* UAVs of the pixel shader change only the depth order and their own table, in every layout. */
+static VOID CheckPsUavDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDRS *Addrs, const PS4_GPU_ALLOC *Slot)
+{
+    static struct { PS4_WDDM_3D_CMD Cmd; UCHAR Ext[512]; } Record;
+    static ULONG Reference[0x10000];
+    static UCHAR Tables[PS4_WDDM_3D_SLOT_IB_OFF];
+    const ULONGLONG Mc = 0x1234567804ULL;
+    const BOOLEAN Gate = Gfx3d.ExperimentalPsUavsEnabled;
+    PS4_WDDM_3D_CMD *Cmd = &Record.Cmd;
+    PS4_3D_SRV_BINDING *Uav;
+    const ULONG *Table = (const ULONG *)((PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_UAV_TBL_OFFSET);
+    ULONG i;
+
+    *Cmd = *Base;
+    if (Cmd->Ps.CodeSizeBytes == 0 || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+        return;
+    memset(Shadow, 0, sizeof(Shadow));
+    memset(Slot->CpuVa, 0xCC, PS4_WDDM_GFX_IB_SLOT_SIZE);
+    CHECK(BuildDraw(Cmd, Addrs, Slot) == STATUS_SUCCESS);
+    memcpy(Reference, Registers, sizeof(Reference));
+    memcpy(Tables, Slot->CpuVa, sizeof(Tables));
+
+    Uav = AppendSection(Cmd, PS4_3D_EXT_STAGE_PS_UAV, 7);
+    *Uav = (PS4_3D_SRV_BINDING){.Address = 1, .Format = PS4_3D_FMT_R32_UINT, .Width = 4, .Height = 1,
+        .PitchBytes = 24, .ByteSize = 96, .Flags = PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED,
+        .DepthOrArray = 1, .MipLevels = 1};
+    CHECK(Ps4WddmRecordSize(Cmd, sizeof(Record)) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
+    Gfx3d.ExperimentalPsUavsEnabled = FALSE;
+    CHECK(BuildDraw(Cmd, Addrs, Slot) == STATUS_NOT_SUPPORTED);
+    Gfx3d.ExperimentalPsUavsEnabled = TRUE;
+    memset(Shadow, 0, sizeof(Shadow));
+    memset(Slot->CpuVa, 0xCC, PS4_WDDM_GFX_IB_SLOT_SIZE);
+    CHECK(BuildDraw(Cmd, Addrs, Slot) == STATUS_SUCCESS);
+    Ps4Gfx3dResetExtSrvTables(Cmd, Slot->CpuVa);
+    CHECK(Ps4Gfx3dWriteExtSrv(&Gfx3d, Cmd, PS4_3D_EXT_STAGE_PS_UAV, 7, Uav, Mc, FALSE, Slot->CpuVa));
+    CHECK(!Ps4Gfx3dWriteExtSrv(&Gfx3d, Cmd, PS4_3D_EXT_STAGE_PS_UAV, 7, Uav, Mc + 1, FALSE, Slot->CpuVa));
+    for (i = 0; i < 7 * 8; ++i)
+        CHECK(Table[i] == 0);
+    CHECK(Table[56] == 0x34567804 && Table[57] == (0x12 | 24 << 16) && Table[58] == 4);
+    CHECK(Registers[mmSPI_SHADER_USER_DATA_PS_0] == (ULONG)Slot->GpuMcAddr + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
+    CHECK((Registers[mmDB_SHADER_CONTROL] & (CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z | CIK_DB_SHADER_EXEC_ON_HIER_FAIL |
+                                             CIK_DB_SHADER_EXEC_ON_NOOP)) ==
+          (CIK_DB_SHADER_EXEC_ON_HIER_FAIL | CIK_DB_SHADER_EXEC_ON_NOOP));
+    for (i = 0; i < RTL_NUMBER_OF(Registers); ++i)
+        CHECK(Registers[i] == Reference[i] || i == mmDB_SHADER_CONTROL);
+    /* The tables of the other stages are where they were. */
+    memcpy(Tables + PS4_WDDM_3D_SLOT_PS_UAV_OFF, (PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_UAV_OFF, 8 * 32);
+    CHECK(!memcmp(Slot->CpuVa, Tables, sizeof(Tables)));
+    if (!Addrs->Mrt && !Addrs->Dsv && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
+    {
+        /* Writes to memory are a reason to draw without any target. */
+        PS4_WDDM_3D_ADDRS Plain = *Addrs;
+
+        Plain.Rtv = Cmd->RtvAddress = 0;
+        DrawVertices = 0;
+        CHECK(BuildDraw(Cmd, &Plain, Slot) == STATUS_SUCCESS && DrawVertices != 0);
+        CHECK((Registers[mmCB_TARGET_MASK] & 0xF) == 0);
+        NoTargetDraws++;
+    }
+    Gfx3d.ExperimentalPsUavsEnabled = Gate;
+}
+
 static VOID TestTessellationDraws(VOID)
 {
     static const ULONG HsBlocks[] = {15, 16, 0, 63}; /* 64, 68, 4 and 256 VGPRs */
@@ -1091,6 +1155,7 @@ static VOID TestTessellationGeometryDraws(VOID)
             }
             CHECK(Case == GS ? Ps4WddmValidPointGsDraw(&Cmd) : Ps4WddmValidSoDraw(&Cmd));
             CheckScratchDraw(&Cmd, &Addrs, &Slot);
+            CheckPsUavDraw(&Cmd, &Addrs, &Slot);
             memset(Shadow, 0, sizeof(Shadow));
             CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
 
@@ -1386,6 +1451,7 @@ static VOID TestTessellationLayouts(VOID)
                 CHECK(Ps4WddmValidTessDraw(&Cmd));
             }
             CheckScratchDraw(&Cmd, &Addrs, &Slot);
+            CheckPsUavDraw(&Cmd, &Addrs, &Slot);
             memset(Shadow, 0, sizeof(Shadow));
             CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 48);
             if (!Tess)
@@ -1425,6 +1491,7 @@ static VOID TestTessellationLayouts(VOID)
             }
         }
     Gfx3d.TessProbePassed = Gfx3d.TessGsProbePassed = Gfx3d.ExperimentalPsUavsEnabled = FALSE;
+    CHECK(NoTargetDraws >= 2);
     Report("tessellation with other layouts");
 }
 

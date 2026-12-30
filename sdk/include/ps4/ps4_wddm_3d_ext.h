@@ -32,6 +32,10 @@
  * The SCRATCH section of a draw or a dispatch holds one entry, the ring that
  * its shaders spill registers to: Address, ByteSize, Flags = BUFFER, and Width
  * as the bytes of one wave, which all stages of the record share.
+ *
+ * The PS_UAV section of a draw holds the output-merger UAVs. Its slots are the
+ * u# registers 0..7 of the pixel shader. Each entry with an address passes
+ * Ps4WddmValidPsBufferUav; an unbound one reads zero and drops writes.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
@@ -42,12 +46,17 @@
 #define PS4_3D_EXT_STAGE_HS         4UL
 #define PS4_3D_EXT_STAGE_DS         5UL
 #define PS4_3D_EXT_STAGE_SCRATCH    6UL
-#define PS4_3D_EXT_STAGES           7UL
+#define PS4_3D_EXT_STAGE_PS_UAV     7UL
+#define PS4_3D_EXT_STAGES           8UL
 #define PS4_3D_EXT_SRV_SLOTS        PS4_3D_SRV_SLOTS
 #define PS4_3D_EXT_FIRST_SRV(Stage) \
     ((Stage) == PS4_3D_EXT_STAGE_PS || (Stage) == PS4_3D_EXT_STAGE_CS ? PS4_3D_SRV_BASE_SLOTS : 0UL)
-/* One section per slot of the five draw stages and the ring is the most a list can hold. */
-#define PS4_3D_EXT_MAX_SECTIONS     (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS + 1UL)
+#define PS4_3D_EXT_STAGE_SLOTS(Stage) \
+    ((Stage) == PS4_3D_EXT_STAGE_SCRATCH ? 1UL : \
+     (Stage) == PS4_3D_EXT_STAGE_PS_UAV ? PS4_3D_MAX_CS_UAVS : PS4_3D_EXT_SRV_SLOTS)
+/* One section per slot of the five draw stages, the ring and the UAVs is the most a list can hold. */
+#define PS4_3D_EXT_MAX_SECTIONS \
+    (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS + 1UL + PS4_3D_MAX_CS_UAVS)
 
 #define PS4_3D_RSRC2_SCRATCH_EN     1UL /* Bit 0 of PGM_RSRC2 in every stage. */
 /* WAVESIZE has 13 bits and counts KiB. */
@@ -119,12 +128,11 @@ Ps4WddmRecordSize(const PS4_WDDM_3D_CMD *Cmd, ULONG Available)
             NextSlot = PS4_3D_EXT_FIRST_SRV(Section->Stage);
         else if (Section->Stage < PreviousStage)
             return 0UL;
-        if (Section->FirstSlot < NextSlot || Section->FirstSlot >= PS4_3D_EXT_SRV_SLOTS ||
+        if (Section->FirstSlot < NextSlot ||
+            Section->FirstSlot >= PS4_3D_EXT_STAGE_SLOTS(Section->Stage) ||
             Section->Count == 0UL ||
-            Section->Count > PS4_3D_EXT_SRV_SLOTS - Section->FirstSlot ||
-            Section->Count > (Size - Offset) / sizeof(PS4_3D_SRV_BINDING) ||
-            (Section->Stage == PS4_3D_EXT_STAGE_SCRATCH &&
-             (Section->FirstSlot != 0UL || Section->Count != 1UL)))
+            Section->Count > PS4_3D_EXT_STAGE_SLOTS(Section->Stage) - Section->FirstSlot ||
+            Section->Count > (Size - Offset) / sizeof(PS4_3D_SRV_BINDING))
             return 0UL;
 
         PreviousStage = Section->Stage;
@@ -185,13 +193,20 @@ Ps4WddmScratchRing(const PS4_WDDM_3D_CMD *Cmd)
     return (const PS4_3D_SRV_BINDING *)0;
 }
 
-/* Whether the record has any section besides the scratch ring. */
+/* Whether the record has any SRV section. They come before the other ones. */
 static __inline BOOLEAN
 Ps4WddmHasExtSrvs(const PS4_WDDM_3D_CMD *Cmd)
 {
     const PS4_3D_EXT_SECTION *Section = Ps4WddmFirstExtSection(Cmd);
 
-    return Section && Section->Stage != PS4_3D_EXT_STAGE_SCRATCH;
+    return Section && Section->Stage < PS4_3D_EXT_STAGE_SCRATCH;
+}
+
+/* Whether the pixel shader of the record has UAVs. */
+static __inline BOOLEAN
+Ps4WddmHasPsUavs(const PS4_WDDM_3D_CMD *Cmd)
+{
+    return PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) || Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV);
 }
 
 static __inline BOOLEAN
@@ -250,13 +265,26 @@ Ps4WddmExtSrvPatchTarget(const PS4_WDDM_3D_CMD *Cmd, ULONG RecordOffset)
     return (const PS4_3D_SRV_BINDING *)0;
 }
 
+/* Whether the binding, a result of Ps4WddmExtSrvPatchTarget, is a pixel UAV. */
+static __inline BOOLEAN
+Ps4WddmIsExtPsUav(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Binding)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV)
+            return Binding >= Ps4WddmExtSrvs(Section); /* The last stage of the list. */
+    return FALSE;
+}
+
 /*
  * Extended draws keep to the record layouts whose tables lie below
  * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers, and
  * to tessellation draws. The stream output, draw auto, private VS SRV and
  * pixel UAV layouts take no SRV sections. Every layout takes the scratch ring,
  * whose descriptor has its own place in each table. A shader that enables
- * scratch would wait forever for a wave slot without a ring.
+ * scratch would wait forever for a wave slot without a ring. Every layout with
+ * a pixel shader takes the PS_UAV section, whose table no layout uses.
  */
 static __inline BOOLEAN
 Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
@@ -265,6 +293,9 @@ Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
     const PS4_3D_SRV_BINDING *Scratch = Ps4WddmScratchRing(Cmd);
 
     if (Scratch ? !Ps4WddmValidScratchRing(Scratch) : Ps4WddmUsesScratch(Cmd))
+        return FALSE;
+    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV) &&
+        (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) || Cmd->Ps.CodeSizeBytes == 0UL))
         return FALSE;
     if (!Ps4WddmHasExtSrvs(Cmd))
         return TRUE;

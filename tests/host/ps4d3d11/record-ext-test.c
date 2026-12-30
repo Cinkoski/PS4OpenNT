@@ -172,6 +172,47 @@ CheckScratch(UCHAR *Buffer)
     CHECK(!Ps4WddmValidExtLayout(Cmd));
 }
 
+/* The UAVs of a pixel shader: any draw layout with a pixel shader may carry them. */
+static void
+CheckPixelUavs(UCHAR *Buffer)
+{
+    static const ULONG Layouts[] = {
+        PS4_WDDM_3D_CMD_VERSION, PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS,
+        PS4_WDDM_3D_CMD_VERSION_VS_SRVS, PS4_WDDM_3D_CMD_VERSION_GS_SO, PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO,
+        PS4_WDDM_3D_CMD_VERSION_TESS, PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT};
+    const SECTION All[] = {{PS4_3D_EXT_STAGE_PS_UAV, 0, 8}};
+    const SECTION Behind[] = {{PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1},
+                              {PS4_3D_EXT_STAGE_PS_UAV, 1, 1}, {PS4_3D_EXT_STAGE_PS_UAV, 7, 1}};
+    const SECTION Before[] = {{PS4_3D_EXT_STAGE_PS_UAV, 0, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
+    const SECTION Past[] = {{PS4_3D_EXT_STAGE_PS_UAV, 7, 2}};
+    const SECTION Slot[] = {{PS4_3D_EXT_STAGE_PS_UAV, 8, 1}};
+    PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Buffer;
+    const PS4_3D_EXT_SECTION *Section;
+    ULONG i;
+
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Before, 2) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Past, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Slot, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DISPATCH, All, 1) == 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, Behind, 4) != 0);
+    CHECK(Ps4WddmHasExtSrvs(Cmd) && Ps4WddmScratchRing(Cmd) && Ps4WddmHasPsUavs(Cmd));
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        CHECK(Ps4WddmIsExtPsUav(Cmd, Ps4WddmExtSrvs(Section)) == (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV));
+
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, All, 1) != 0);
+    CHECK(!Ps4WddmHasExtSrvs(Cmd) && !Ps4WddmScratchRing(Cmd) && Ps4WddmHasPsUavs(Cmd));
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    CHECK(!Ps4WddmValidExtLayout(Cmd)); /* No pixel shader. */
+    Cmd->Ps.CodeSizeBytes = 4;
+    for (i = 0; i < sizeof(Layouts) / sizeof(Layouts[0]); ++i)
+    {
+        Cmd->Version = Layouts[i];
+        CHECK(Ps4WddmValidExtLayout(Cmd));
+    }
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS; /* Has them in the record. */
+    CHECK(!Ps4WddmValidExtLayout(Cmd));
+}
+
 int
 main(void)
 {
@@ -260,6 +301,7 @@ main(void)
     CHECK(!Ps4WddmFirstExtSection((Cmd->Size = sizeof(*Cmd), Cmd)));
 
     CheckScratch(Buffer);
+    CheckPixelUavs(Buffer);
 
     /* Truncated, padded and misaligned sizes. */
     Size = Build(Buffer, PS4_3D_OP_DRAW, Draw, 3);
