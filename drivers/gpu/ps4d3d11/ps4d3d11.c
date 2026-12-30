@@ -5059,6 +5059,14 @@ Ps4ResourceResolveSubresource(
         Src, SrcSubresource, NULL, NeedConvert);
 }
 
+/* GenerateMips samples and renders in one format. B8G8R8X8_SRGB only exists for shader views;
+ * the unused channel may hold anything, so its render format serves both. */
+static ULONG
+Ps4MipBlitFormat(ULONG ViewFormat)
+{
+    return ViewFormat == PS4_3D_FMT_B8G8R8X8_SRGB ? PS4_3D_FMT_B8G8R8A8_SRGB : ViewFormat;
+}
+
 static VOID APIENTRY
 Ps4GenMips(
     D3D10DDI_HDEVICE hDevice,
@@ -5110,7 +5118,7 @@ Ps4GenMips(
                 CmdOff = Dev->CommandOffset;
                 Cmd = (PS4_WDDM_3D_CMD *)(Dev->pCommandBuffer + CmdOff);
                 Ps4InitCmdHeader(Cmd, IsVolume ? PS4_3D_OP_BLT_VOLUME_SLICE : PS4_3D_OP_BLT_CONVERT);
-                Cmd->CopyFormat = (ULONG)((Srv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Srv->Ps4Format : Res->Ps4Format);
+                Cmd->CopyFormat = Ps4MipBlitFormat((Srv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Srv->Ps4Format : Res->Ps4Format);
                 Cmd->RtvFormat = Cmd->CopyFormat;
                 Cmd->SrcPitchBytes = SrcSub->RowPitch;
                 Cmd->DstPitchBytes = DstSub->RowPitch;

@@ -50,6 +50,7 @@ static UINT Current;
 @Ps4MsaaDepthViewFormat@
 @Ps4IntegerFormatBits@
 @Ps4DxgiFormatHasGather@
+@Ps4MipBlitFormat@
 @Ps4CheckFormatSupport@
 @Ps4CheckMultisampleQualityLevels@
 
@@ -189,8 +190,10 @@ static BOOL Supports(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format, char Need)
             return (Support & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) != 0;
         case 'G':
             return (Support & D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER) != 0;
-        case 'M': /* A level is drawn from the one before. */
-            return (Support & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) && (Support & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET);
+        case 'M': /* A level is drawn from the one before, in the format of the shader view. */
+            return Ps4FormatInfo(Ps4MipBlitFormat(Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB ?
+                       PS4_3D_FMT_B8G8R8X8_SRGB : Info->Ps4Format))->CbFormat != CIK_COLOR_INVALID &&
+                   (Support & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) && (Support & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET);
         case 'R':
             return (Support & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET) != 0;
         case 'B':

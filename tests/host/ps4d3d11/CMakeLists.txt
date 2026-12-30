@@ -116,7 +116,7 @@ target_include_directories(ps4d3d11_msaa_format_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_msaa_format_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.msaa_format COMMAND ps4d3d11_msaa_format_test)
 
-foreach(entry Ps4DxgiToTextureFormat Ps4DxgiIsPacked422 Ps4IntegerFormatBits Ps4DxgiFormatHasGather Ps4CheckFormatSupport)
+foreach(entry Ps4DxgiToTextureFormat Ps4DxgiIsPacked422 Ps4IntegerFormatBits Ps4DxgiFormatHasGather Ps4CheckFormatSupport Ps4MipBlitFormat)
     umd_function(${entry})
 endforeach()
 file(STRINGS "${REACTOS_HOST_SOURCE_ROOT}/sdk/include/ddk/d3d10umddi.h" format_support_bits
