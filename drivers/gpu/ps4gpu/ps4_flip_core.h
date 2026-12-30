@@ -64,7 +64,7 @@ Ps4FlipPick(
     }
     if (!Flip->Ready || Shown == PS4_FLIP_BUFFERS)
         return PS4_FLIP_NONE;
-    for (Index = 0; Index == Shown; ++Index)
+    for (Index = 0; Index == Shown || Index == Flip->Latest; ++Index)
         continue;
     return Index;
 }
