@@ -46,6 +46,7 @@ typedef BOOL BOOLEAN;
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #include <stddef.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <ps4/ps4_umd_stats.h>
 typedef struct { int64_t QuadPart; } LARGE_INTEGER;
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HQUERY, D3D10DDI_HRESOURCE, D3D11DDI_HUNORDEREDACCESSVIEW;
 typedef struct { VOID *handle; } D3D10DDI_HRTDEVICE;
