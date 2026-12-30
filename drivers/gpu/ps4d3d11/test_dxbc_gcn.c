@@ -13,6 +13,7 @@
 
 #include "dxbc_gcn.h"
 #include "test_tessellation_shex.h"
+#include "test_linkage_shex.h"
 #include "test_tess_pipeline_shex.h"
 #include "../ps4gpu/ps4_vs_so_dxbc_probe.h"
 
@@ -1486,7 +1487,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                 uint32_t sdst = (dw0 >> 16) & 0x7Fu;
                 uint32_t ssrc1 = (dw0 >> 8) & 0xFFu;
                 uint32_t ssrc0 = dw0 & 0xFFu;
-                int is64 = (op == 0x0Fu || op == 0x11u || op == 0x13u || op == 0x15u);
+                int is64 = (op == 0x0Bu || op == 0x0Fu || op == 0x11u || op == 0x13u || op == 0x15u);
                 uint32_t lit = 0u;
                 char dstr[32], s0str[32], s1str[32];
                 const char *mnem = NULL;
@@ -1498,6 +1499,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x07u: mnem = "s_min_u32"; break;
                     case 0x09u: mnem = "s_max_u32"; break;
                     case 0x0Au: mnem = "s_cselect_b32"; break;
+                    case 0x0Bu: mnem = "s_cselect_b64"; break;
                     case 0x0Eu: mnem = "s_and_b32"; break;
                     case 0x0Fu: mnem = "s_and_b64"; break;
                     case 0x10u: mnem = "s_or_b32"; break;
@@ -3006,7 +3008,7 @@ run_synth_dynamic_linking(void)
     const uint32_t pointer_data[2] = {0u, 0u};
     const uint32_t nonzero_pointer_data[2] = {0u, 1u << 20};
     SM4_BUF b;
-    PS4_GCN_PROGRAM missing = {0}, static_prog = {0}, dynamic_prog = {0};
+    PS4_GCN_PROGRAM missing = {0}, static_prog = {0}, dynamic_prog = {0}, with_data = {0};
     VERIFY_STATS stats = {0};
     FILE *af;
     const char *asm_path = "./ps4_gcn_dynamic_link_test.s";
@@ -3099,9 +3101,10 @@ run_synth_dynamic_linking(void)
     if (Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u,
                                 NULL, 0u, 0u, tables, 2u,
                                 nonzero_pointer_data, 2u, NULL,
-                                &missing) == 0 ||
-        !strstr(missing.ErrorMsg, "pointer data is unsupported"))
-        goto done;
+                                &with_data) != 0 ||
+        with_data.CodeDwords != dynamic_prog.CodeDwords ||
+        memcmp(with_data.Code, dynamic_prog.Code, with_data.CodeDwords * 4u) != 0)
+        goto done; /* No class of this shader reads its data. */
     af = fopen(asm_path, "w");
     if (!af)
         goto done;
@@ -3139,7 +3142,197 @@ done:
     Ps4GcnFreeProgram(&missing);
     Ps4GcnFreeProgram(&static_prog);
     Ps4GcnFreeProgram(&dynamic_prog);
+    Ps4GcnFreeProgram(&with_data);
     return ok ? 0 : -1;
+}
+
+/* The fields of D3D11DDIARG_POINTERDATA */
+#define POINTER_DATA(cb, vector, texture, sampler) \
+    ((uint32_t)(vector) | (uint32_t)(cb) << 12 | (uint32_t)(sampler) << 16 | (uint32_t)(texture) << 20)
+#define POINTER_DATA_NO_IMAGE(cb, vector) POINTER_DATA(cb, vector, 127u, 15u)
+
+static uint32_t
+binding_mask(const uint8_t *slots, uint32_t count)
+{
+    uint32_t mask = 0u, i;
+
+    for (i = 0u; i < count; ++i)
+        if (slots[i] < 32u)
+            mask |= 1u << slots[i];
+    return mask;
+}
+
+static int
+link_fxc_shader(const uint32_t *data, PS4_GCN_PROGRAM *out)
+{
+    static const uint32_t tables[8] = {2u, 2u, 0u, 0u, 1u, 3u, 2u, 0u};
+
+    return Ps4GcnCompileDxbcLinked(linkage_indexed_ps_shex, sizeof(linkage_indexed_ps_shex) / 4u, NULL, 0u,
+                                   NULL, 0u, NULL, 0u, 0u, tables, 8u, data, 8u, NULL, out);
+}
+
+static int
+run_fxc_instance_data(void)
+{
+    static const char *const name = "FXC_PS_InstanceData", *const asm_path = "./ps4_gcn_instance_data_test.s";
+    uint32_t data[8] = {
+        POINTER_DATA_NO_IMAGE(2, 3), POINTER_DATA_NO_IMAGE(5, 14), POINTER_DATA(2, 5, 0, 0), POINTER_DATA(5, 10, 2, 1),
+        POINTER_DATA_NO_IMAGE(2, 6), POINTER_DATA_NO_IMAGE(0, 0), POINTER_DATA_NO_IMAGE(5, 0), POINTER_DATA(5, 1, 0, 1)
+    };
+    PS4_GCN_PROGRAM first = {0}, second = {0};
+    VERIFY_STATS stats = {0};
+    uint32_t i, moved = 0u;
+    FILE *af;
+    int ok = 0;
+
+    if (link_fxc_shader(data, &first) != 0 ||
+        binding_mask(first.CbSlots, PS4_GCN_PHYSICAL_CBS) != 0x25u ||
+        binding_mask(first.SrvSlots, PS4_GCN_PHYSICAL_SRVS) != 0xfu ||
+        binding_mask(first.SamplerSlots, PS4_GCN_PHYSICAL_SAMPLERS) != 0x3u)
+        goto done;
+    af = fopen(asm_path, "w");
+    if (!af)
+        goto done;
+    disassemble_gcn11(first.Code, first.CodeDwords, af, &stats);
+    fclose(af);
+    if (stats.UnknownCount || stats.BadBranchTargets || verify_with_llvm_mc(name, &first, asm_path) != 0)
+        goto done;
+
+    /* Another offset changes only the constant that this[0].y of the shader returns. */
+    data[0] = POINTER_DATA_NO_IMAGE(2, 9);
+    if (link_fxc_shader(data, &second) != 0 || second.CodeDwords != first.CodeDwords)
+        goto done;
+    for (i = 0u; i < first.CodeDwords; ++i)
+        if (first.Code[i] != second.Code[i])
+        {
+            if (second.Code[i] - first.Code[i] != 6u)
+                goto done;
+            ++moved;
+        }
+    if (moved != 1u)
+        goto done;
+
+    /* Slots that the shader does not declare: t9 and t10 from an instance, t127 and s15 from one
+     * without images. There is no t128. */
+    Ps4GcnFreeProgram(&second);
+    memset(&second, 0, sizeof(second));
+    data[2] = POINTER_DATA(13, 4095, 9, 7);
+    data[3] = POINTER_DATA_NO_IMAGE(15, 0);
+    if (link_fxc_shader(data, &second) != 0 ||
+        binding_mask(second.CbSlots, PS4_GCN_PHYSICAL_CBS) != 0x2025u ||
+        (binding_mask(second.SrvSlots, PS4_GCN_PHYSICAL_SRVS) & 0x600u) != 0x600u ||
+        !memchr(second.SrvSlots, 127, PS4_GCN_PHYSICAL_SRVS) || memchr(second.SrvSlots, 128, PS4_GCN_PHYSICAL_SRVS) ||
+        (binding_mask(second.SamplerSlots, PS4_GCN_PHYSICAL_SAMPLERS) & 0x8080u) != 0x8080u)
+        goto done;
+    ok = 1;
+done:
+    remove(asm_path);
+    if (!ok)
+        fprintf(stderr, "FAIL [%s]: %s %s moved=%u cb=%x t=%x s=%x\n", name, first.ErrorMsg, second.ErrorMsg, moved,
+                binding_mask(second.CbSlots, PS4_GCN_PHYSICAL_CBS), binding_mask(second.SrvSlots, PS4_GCN_PHYSICAL_SRVS),
+                binding_mask(second.SamplerSlots, PS4_GCN_PHYSICAL_SAMPLERS));
+    Ps4GcnFreeProgram(&first);
+    Ps4GcnFreeProgram(&second);
+    return ok ? 0 : -1;
+}
+
+/* The buffer of cb[r0.x] must stay known until this instruction: a value that some lanes, or an
+ * earlier iteration, may have replaced must fail instead of selecting a wrong buffer. */
+static int
+run_synth_instance_data_flow(void)
+{
+    static const struct
+    {
+        const char *name;
+        uint32_t open, close; /* Block around the write, 0 without. */
+        int write, write_after_read, known;
+    } cases[] = {
+        {"straight", 0u, 0u, 0, 0, 1},
+        {"overwritten", 0u, 0u, 1, 0, 0},
+        {"overwritten in if", 0x1fu, 0x15u, 1, 0, 0},
+        {"unchanged by if", 0x1fu, 0x15u, 0, 0, 1},
+        {"overwritten in loop", 0x30u, 0x16u, 0, 1, 0},
+        {"unchanged by loop", 0x30u, 0x16u, 0, 0, 1},
+    };
+    const uint32_t table = 0u, data = POINTER_DATA_NO_IMAGE(6, 4);
+    uint32_t i, s;
+    int failures = 0;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        const int loop = cases[i].open == 0x30u;
+        PS4_GCN_PROGRAM prog = {0};
+        SM4_BUF b;
+        int result, pass;
+
+        sm4_init(&b, 0u, 5u, 0u);
+        s = sm4_begin_inst(&b, 0x62u); sm4_op_dst(&b, 1u, 0u, 1u); sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x65u); sm4_op_dst(&b, 2u, 0u, 0xfu); sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x68u); sm4_push(&b, 1u); sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x90u); sm4_push(&b, 0u); sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x91u);
+        sm4_push(&b, 0u); sm4_push(&b, 1u); sm4_push(&b, 0u);
+        sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x92u);
+        sm4_push(&b, 0u); sm4_push(&b, 1u); sm4_push(&b, (1u << 16) | 1u); sm4_push(&b, 0u);
+        sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x36u); /* mov r0.xy, this[0].xyxx */
+        sm4_op_dst(&b, 0u, 0u, 3u);
+        sm4_op_src(&b, 0x1du, 0u, 0x04u, 0, 0);
+        sm4_end_inst(&b, s);
+        if (cases[i].open)
+        {
+            s = sm4_begin_inst(&b, cases[i].open);
+            if (!loop)
+                sm4_op_src_scalar(&b, 1u, 0u, 0u);
+            sm4_end_inst(&b, s);
+        }
+        if (cases[i].write)
+        {
+            s = sm4_begin_inst(&b, 0x36u); /* mov r0.x, v0.x */
+            sm4_op_dst(&b, 0u, 0u, 1u); sm4_op_src_scalar(&b, 1u, 0u, 0u);
+            sm4_end_inst(&b, s);
+        }
+        if (cases[i].open && !loop)
+        {
+            s = sm4_begin_inst(&b, cases[i].close); sm4_end_inst(&b, s);
+        }
+        s = sm4_begin_inst(&b, 0x36u); /* mov o0, cb[r0.x + 0][r0.y + 1] */
+        sm4_op_dst(&b, 2u, 0u, 0xfu);
+        sm4_push(&b, 2u | (1u << 2) | (0xe4u << 4) | (8u << 12) | (2u << 20) | (3u << 22) | (3u << 25));
+        sm4_push(&b, 0u); sm4_op_src_scalar(&b, 0u, 0u, 0u);
+        sm4_push(&b, 1u); sm4_op_src_scalar(&b, 0u, 0u, 1u);
+        sm4_end_inst(&b, s);
+        if (loop)
+        {
+            s = sm4_begin_inst(&b, 0x03u); sm4_op_src_scalar(&b, 1u, 0u, 0u); sm4_end_inst(&b, s);
+            if (cases[i].write_after_read)
+            {
+                s = sm4_begin_inst(&b, 0x36u);
+                sm4_op_dst(&b, 0u, 0u, 1u); sm4_op_src_scalar(&b, 1u, 0u, 0u);
+                sm4_end_inst(&b, s);
+            }
+            s = sm4_begin_inst(&b, cases[i].close); sm4_end_inst(&b, s);
+        }
+        s = sm4_begin_inst(&b, 0x3eu); sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x2cu); /* label fb0 */
+        sm4_push(&b, 0x00111000u); sm4_push(&b, 0u);
+        sm4_end_inst(&b, s);
+        s = sm4_begin_inst(&b, 0x3eu); sm4_end_inst(&b, s);
+        sm4_finish(&b);
+
+        result = Ps4GcnCompileDxbcLinked(b.Data, b.Len, NULL, 0u, NULL, 0u, NULL, 0u, 0u,
+                                         &table, 1u, &data, 1u, NULL, &prog);
+        pass = cases[i].known ? result == 0 && binding_mask(prog.CbSlots, PS4_GCN_PHYSICAL_CBS) == 0x40u :
+                                result != 0 && strstr(prog.ErrorMsg, "not known when linking");
+        if (!pass)
+        {
+            fprintf(stderr, "FAIL [Synth_PS_InstanceDataFlow %s]: %d %s\n", cases[i].name, result, prog.ErrorMsg);
+            ++failures;
+        }
+        Ps4GcnFreeProgram(&prog);
+    }
+    return failures ? -1 : 0;
 }
 
 static int
@@ -7147,6 +7340,8 @@ main(void)
     failures += (check_fp16_export("DWM_WindowPS", g_WindowPS, sizeof(g_WindowPS) / 4u, 0, 0) != 0);
     failures += (check_fp16_export("DWM_ShadowPS", g_ShadowPS, sizeof(g_ShadowPS) / 4u, 0, 0) != 0);
     failures += (run_synth_dynamic_linking() != 0);
+    failures += (run_fxc_instance_data() != 0);
+    failures += (run_synth_instance_data_flow() != 0);
     failures += (run_synth_ps_fp16_mrt0_with_mrt1() != 0);
     failures += (run_synth_ps_sparse_mrt() != 0);
 
