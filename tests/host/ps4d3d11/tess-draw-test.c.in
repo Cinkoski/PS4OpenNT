@@ -136,6 +136,9 @@ typedef enum
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4_wddm_3d_ext.h>
 #include <ps4/ps4_umd_stats.h>
+typedef UINT D3DDDIFORMAT;
+typedef struct { LONG left, top, right, bottom; } RECT;
+#include <ps4/softgpu_2d_shared.h>
 #include "fl11_policy.h"
 
 @tess_types@

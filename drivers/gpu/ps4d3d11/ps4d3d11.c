@@ -1072,6 +1072,8 @@ Ps4MarkResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
 {
     if (Res == NULL)
         return;
+    if (Res->LastQueuedBatch != Dev->CurrentBatch)
+        Dev->QueuedBytes += Res->TotalAllocBytes;
     Res->LastQueuedBatch = Dev->CurrentBatch;
     if (Res->DynamicRingEnabled && Res->DynamicSlotIndex < Res->DynamicSlotCount)
         Res->DynamicRing[Res->DynamicSlotIndex].LastQueuedBatch = Dev->CurrentBatch;
@@ -1239,6 +1241,7 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
     Dev->CommandOffset = 0;
     Dev->AllocationCount = 0;
     Dev->PatchLocationCount = 0;
+    Dev->QueuedBytes = 0;
     Dev->CurrentBatch++;
     return Hr;
 }
@@ -1284,13 +1287,25 @@ Ps4EnsureCommandSpace(
     UINT MaxAllocs,
     UINT MaxPatches)
 {
+    UINT Bytes, Allocations, Patches;
+
     if (Dev == NULL || Dev->pCommandBuffer == NULL)
         return FALSE;
 
+    Bytes = Dev->CommandBufferSize;
+    Allocations = Dev->AllocationListSize;
+    Patches = Dev->PatchLocationListSize;
+    if (Dev->QueuedBytes > PS4_D3D11_LARGE_BATCH_BYTES)
+    {
+        Bytes = min(Bytes, SOFTGPU_CONTEXT_COMMAND_BYTES);
+        Allocations = min(Allocations, SOFTGPU_CONTEXT_ALLOCATIONS);
+        Patches = min(Patches, SOFTGPU_CONTEXT_PATCHES);
+    }
+
     /* Always reserve one allocation slot for the EVENT fence on flush. */
-    if (Dev->CommandOffset + CmdBytes > Dev->CommandBufferSize ||
-        Dev->AllocationCount + MaxAllocs + 1U > Dev->AllocationListSize ||
-        Dev->PatchLocationCount + MaxPatches > Dev->PatchLocationListSize)
+    if (Dev->CommandOffset + CmdBytes > Bytes ||
+        Dev->AllocationCount + MaxAllocs + 1U > Allocations ||
+        Dev->PatchLocationCount + MaxPatches > Patches)
     {
         Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Dev->CommandOffset != 0);
         if (FAILED(Ps4FlushCommandBuffer(Dev)))
@@ -15879,6 +15894,7 @@ Ps4CreateDevice(
     PS4_D3D11_ADAPTER *Adapter = (PS4_D3D11_ADAPTER *)hAdapter.pDrvPrivate;
     PS4_D3D11_DEVICE *Dev;
     D3DDDICB_CREATECONTEXT Ctx;
+    ULONG LargeBatch = SOFTGPU_CONTEXT_LARGE_BATCH_MAGIC;
     BOOL IsD3D10;
     BOOL IsD3D11_1;
     ULONG Caps = 0;
@@ -16081,6 +16097,8 @@ Ps4CreateDevice(
     ZeroMemory(&Ctx, sizeof(Ctx));
     Ctx.NodeOrdinal = 0;
     Ctx.EngineAffinity = 1;
+    Ctx.pPrivateDriverData = &LargeBatch;
+    Ctx.PrivateDriverDataSize = sizeof(LargeBatch);
     Hr = Dev->KTCallbacks.pfnCreateContextCb(Dev->hRTDevice.handle, &Ctx);
     if (FAILED(Hr))
         return Hr;

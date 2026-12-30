@@ -37,6 +37,9 @@ extern "C" {
 #define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
 #define PS4_D3D11_DYNAMIC_RING_MAX_BYTES (4U * 1024U * 1024U)
 #define PS4_D3D11_DYNAMIC_DEVICE_BYTES  (32U * 1024U * 1024U)
+/* A submission keeps everything it uses resident. With more than this, it stops at the size
+ * of a normal context, so that a batch cannot need most of the memory segment. */
+#define PS4_D3D11_LARGE_BATCH_BYTES     (64U * 1024U * 1024U)
 #define PS4_D3D11_VS_CACHE_SIZE         8U
 
 #define PS4_D3D11_MAX_RTVS              8U
@@ -522,6 +525,7 @@ typedef struct _PS4_D3D11_DEVICE
     UINT PatchLocationListSize;
     UINT PatchLocationCount;
     UINT64 CurrentBatch;
+    UINT64 QueuedBytes; /* resources that the queued commands use */
     UINT RenameBytes;   /* rename slots beyond the first PS4_D3D11_DYNAMIC_RING_SIZE */
 
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch;
