@@ -329,7 +329,9 @@ ps4d3d11test limits
   counts the valid waves. With waves, the lines above it have the program counter and the
   instruction at which they stand. Without waves, the GPU could not start the next one, and
   `SPI` names the stages that wait: bit 0 is LS (the vertex shader before a hull shader),
-  1 HS, 4 VS, 5 and 6 PS.
+  1 HS, 4 VS, 5 and 6 PS. `HS1` has the hull shader registers in bits 5:0 (blocks of four,
+  minus one), `LS3` the allowed compute units in bits 15:0, and `RESERVE` and `EN` the
+  reservations of CU0 and CU1.
 - After a device removal, the message has the time that the case waited for the GPU. Two
   seconds or more mean a hang, and next to nothing means that a driver refused the
   commands or had no memory. Save the kernel log before the next restart; it has the reason.
