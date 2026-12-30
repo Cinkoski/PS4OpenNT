@@ -1506,7 +1506,8 @@ Ps4WddmTranslateUavs(
               Ps4WddmIsMsaaD32S8Srv(Uav->Format) || Ps4WddmIsMsaaDepthFormat(Uav->Format) ||
               (Uav->Flags & (PS4_3D_SRV_FLAG_BC_1D | PS4_3D_SRV_FLAG_NATIVE_MIPS |
                              PS4_3D_SRV_MSAA_MASK)) != 0UL)) ||
-            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Ps4WddmSrvSpanBytes(Uav), &OutAddrs->CsUavs[i]))
+            !Ps4WddmTranslateOptAddr(Wddm, Uav->Address, Uav->Address != 0ULL ? Ps4WddmSrvSpanBytes(Uav) : 0ULL,
+                                     &OutAddrs->CsUavs[i]))
             return FALSE;
     }
     return TRUE;
@@ -1912,7 +1913,7 @@ Ps4WddmTranslate3dAddrs(
         }
         else
         {
-            Span = Ps4WddmSrvSpanBytes(&Cmd->PsSrvs[i]);
+            Span = Srv->Address != 0ULL ? Ps4WddmSrvSpanBytes(Srv) : 0ULL;
         }
 
         if (!Ps4WddmTranslateOptAddr(Wddm, Cmd->PsSrvs[i].Address, Span, &OutAddrs->PsSrvs[i]) ||
