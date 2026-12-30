@@ -208,6 +208,7 @@ static HRESULT Deallocate(void *device, const D3DDDICB_DEALLOCATE *args)
 @Ps4ResourceMap@
 @Ps4ResourceUnmap@
 @Ps4FlushIfResourceQueued@
+@Ps4NoteReadAfterWrite@
 @Ps4ResourceReadAfterWriteHazard@
 @Ps4ShaderResourceViewReadAfterWriteHazard@
 @Ps4ExpandBc123Blocks@
@@ -701,30 +702,24 @@ static void CheckBc1Expansion(void)
         CHECK(pixels[i] == 0x800000FFUL);
 }
 
-static void CheckHazardFlush(void)
+/* The GPU orders commands of one batch; only a CPU read needs their submission. */
+static void CheckHazards(void)
 {
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HRESOURCE resource = {&Resource};
     PS4_D3D11_SRV srv = {&Resource};
 
     Reset();
+    Resource.DynamicRingEnabled = FALSE;
     Resource.LastQueuedBatch = Device.CurrentBatch;
     Device.CommandOffset = 1;
-    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HRESOURCE){&Resource});
-    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
-
-    Reset();
-    Resource.LastQueuedBatch = Device.CurrentBatch;
-    Device.CommandOffset = 1;
-    Ps4ShaderResourceViewReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HSHADERRESOURCEVIEW){&srv}, (D3D10DDI_HRESOURCE){&Resource});
-    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
-
-    Reset();
-    Resource.LastQueuedBatch = 0;
-    Device.CommandOffset = 1;
-    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HRESOURCE){&Resource});
+    Ps4ResourceReadAfterWriteHazard(device, resource);
+    Ps4ShaderResourceViewReadAfterWriteHazard(device, (D3D10DDI_HSHADERRESOURCEVIEW){&srv}, resource);
+    Ps4ShaderResourceViewReadAfterWriteHazard(device, (D3D10DDI_HSHADERRESOURCEVIEW){NULL}, resource);
+    Ps4ResourceReadAfterWriteHazard(device, (D3D10DDI_HRESOURCE){NULL});
     CHECK(Flushes == 0 && Device.CommandOffset == 1 && Device.Error == S_OK);
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(Flushes == 1 && Resource.IsMapped && Device.Error == S_OK);
 }
 
 static void TestMsaaCpuAccessRejected(void)
@@ -817,7 +812,7 @@ int main(void)
     CheckPredicatedTiledBcUpload();
     CheckDepthUpload();
     CheckBc1Expansion();
-    CheckHazardFlush();
+    CheckHazards();
     TestDiscardLockFailure();
     TestDynamicBc();
     TestDiscardFlushFailure();
