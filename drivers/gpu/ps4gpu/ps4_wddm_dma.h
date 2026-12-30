@@ -98,6 +98,9 @@ typedef struct _PS4_WDDM_TIMES
 #define PS4_WDDM_GFX_BATCH_FENCES   1UL /* Several IBs share them, with every cache flush. */
 #define PS4_WDDM_GFX_BATCH_FLUSHES  2UL /* As 1, but draws without hazards also share the flush. */
 
+/* GfxBufferCopies: a longer copy stays on SDMA, where it does not block the draws. */
+#define PS4_WDDM_GFX_COPY_MAX_BYTES (256UL * 1024UL)
+
 /* IBs that are built and wait for their submission. They take the slots from
  * GfxIbNextSlot on, which only the submission moves. Empty outside of Lock. */
 typedef struct _PS4_WDDM_GFX_BATCH

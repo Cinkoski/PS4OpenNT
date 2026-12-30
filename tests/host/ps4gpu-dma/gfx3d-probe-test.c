@@ -2599,6 +2599,35 @@ static void TestSamplerSlots(void)
     }
 }
 
+/* A buffer copy on the GFX ring needs the switch, and flushes on both sides. */
+static void TestBufferCopy(void)
+{
+    static ULONG memory[PS4_WDDM_GFX_IB_SLOT_SIZE / 4];
+    const ULONG flush = PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA;
+    const ULONG expected[] = {
+        PM4_PACKET3(PM4_SURFACE_SYNC, 3), flush, 0xffffffff, 0, 10,
+        PM4_PACKET3(0x50, 5), 0xe0300000, 0x23450000, 1, 0x23460000, 1, 0x400,
+        PM4_PACKET3(PM4_SURFACE_SYNC, 3), flush, 0xffffffff, 0, 10,
+        PM4_PACKET3(PM4_PFP_SYNC_ME, 0), 0};
+    PS4_WDDM_3D_CMD cmd = {.Magic = PS4_WDDM_3D_CMD_MAGIC, .Version = PS4_WDDM_3D_CMD_VERSION,
+                           .Size = sizeof(cmd), .Op = PS4_3D_OP_COPY_LINEAR, .CopyWidth = 0x400};
+    PS4_WDDM_3D_ADDRS addrs = {.Src = 0x123450000ULL, .Dst = 0x123460000ULL};
+    ULONGLONG mc;
+    ULONG dwords;
+
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_NOT_SUPPORTED);
+    Gfx3d.GfxBufferCopies = TRUE;
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_SUCCESS);
+    CHECK(dwords >= RTL_NUMBER_OF(expected) &&
+          !memcmp((PUCHAR)memory + (mc - 0x100000), expected, sizeof(expected)));
+    addrs.Dst = addrs.Src + 0x3fc;
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_INVALID_ADDRESS);
+    Gfx3d.GfxBufferCopies = FALSE;
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -2613,6 +2642,7 @@ int main(void)
     TestTessellation();
     TestLargestGeometryDraw();
     TestSamplerSlots();
+    TestBufferCopy();
     TestDrawHazards();
     TestTessellationDraws();
     TestTessellationGeometryDraws();

@@ -8528,14 +8528,22 @@ Ps4Gfx3dBuildWddmCmdIb(
             break;
 
         case PS4_3D_OP_COPY_LINEAR:
-            if (!PredicateResource)
+            if (!PredicateResource && !Gfx3d->GfxBufferCopies)
                 return STATUS_NOT_SUPPORTED;
             if (!Ps4Gfx7LinearDmaValid(Addrs->Src, Addrs->Dst, Cmd->CopyWidth))
                 return STATUS_INVALID_ADDRESS;
             if (Addrs->Src == Addrs->Dst)
                 return STATUS_SUCCESS;
+            if (!PredicateResource) /* The predicate begins with the same flush. */
+                Ps4IbSurfaceSync(&Ib, PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA);
             Ps4Gfx7EmitLinearDma(&Ib, Addrs->Src, Addrs->Dst, Cmd->CopyWidth);
             Ps4IbSurfaceSync(&Ib, PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA);
+            if (!PredicateResource)
+            {
+                /* The PFP must not fetch the indices or arguments of the next draw too early. */
+                Ps4IbWrite(&Ib, PM4_PACKET3(PM4_PFP_SYNC_ME, 0UL));
+                Ps4IbWrite(&Ib, 0UL);
+            }
             break;
 
         case PS4_3D_OP_CLEAR_RTV:
