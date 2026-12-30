@@ -58,6 +58,7 @@ typedef uint32_t UINT, *PUINT, ULONG, *PULONG, D3DKMT_HANDLE;
 typedef uint64_t UINT64, ULONGLONG;
 typedef long long LONGLONG;
 typedef uint16_t USHORT;
+typedef uintptr_t ULONG_PTR;
 typedef int64_t LARGE_INTEGER;
 typedef size_t SIZE_T;
 typedef float FLOAT;
@@ -2030,6 +2031,91 @@ TestScratch(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+/* The allocation list holds a handle once, in the order of the first uses. */
+static void
+TestAllocationList(void)
+{
+    /* Handles that share a chain and handles that do not. */
+    static const D3DKMT_HANDLE Steps[] = {1, 0x40, 0x40000000U, 0xC0000040U};
+    UINT s, i, Count;
+
+    for (s = 0; s < ARRAYSIZE(Steps); ++s)
+    {
+        Ps4FlushCommandBuffer(&g_Dev);
+        for (Count = 1; Count < ARRAYSIZE(g_Allocations) && Count * (UINT64)Steps[s] <= UINT32_MAX; ++Count)
+            CHECK(Ps4AddAllocationRef(&g_Dev, Count * Steps[s], Count & 1U) == Count - 1);
+        for (i = 1; i < Count; ++i)
+        {
+            CHECK(g_Allocations[i - 1].hAllocation == i * Steps[s] && g_Allocations[i - 1].WriteOperation == (i & 1U));
+            CHECK(Ps4AddAllocationRef(&g_Dev, i * Steps[s], FALSE) == i - 1);
+            CHECK(g_Allocations[i - 1].WriteOperation == (i & 1U)); /* A read does not undo a write. */
+            CHECK(Ps4AddAllocationRef(&g_Dev, i * Steps[s], TRUE) == i - 1 && g_Allocations[i - 1].WriteOperation);
+        }
+        CHECK(g_Dev.AllocationCount == Count - 1);
+    }
+    /* A new batch starts without the handles of the last one, whatever the list still holds. */
+    Ps4FlushCommandBuffer(&g_Dev);
+    CHECK(Ps4AddAllocationRef(&g_Dev, 0xC0000040U, FALSE) == 0 && !g_Allocations[0].WriteOperation);
+    CHECK(Ps4AddAllocationRef(&g_Dev, 0x40, FALSE) == 1 && g_Dev.AllocationCount == 2);
+    Ps4FlushCommandBuffer(&g_Dev);
+}
+
+/* The linkage of a draw is kept for the same shaders and the same programs only. */
+static void
+TestLinkCache(void)
+{
+    static PS4_D3D11_SHADER Vs, Ps, Gs;
+    PS4_D3D11_SHADER *const Bound[] = {g_Dev.Vs, g_Dev.Hs, g_Dev.Ds, g_Dev.Gs, g_Dev.Ps};
+    PS4_D3D11_SHADER_VARIANT *Out;
+    PS4_D3D11_LINK *Link = NULL;
+    ULONG Controls[PS4_GCN_MAX_INTERP_PARAMS];
+    const UINT64 Epoch = g_Dev.LinkEpoch;
+    UINT Count, i;
+
+    /* The PS reads the second output of the VS. */
+    Vs.OutputSigCount = 2;
+    Vs.OutputSig[0].Register = 1;
+    Vs.OutputSig[1].Register = 2;
+    Vs.DefaultVariant.ParamCount = 2;
+    Vs.DefaultVariant.ParamRegMap[0] = 1;
+    Vs.DefaultVariant.ParamRegMap[1] = 2;
+    Ps.DefaultVariant.ParamCount = 1;
+    Ps.DefaultVariant.ParamRegMap[0] = 2;
+    g_Dev.Vs = &Vs;
+    g_Dev.Ps = &Ps;
+    g_Dev.Hs = g_Dev.Ds = g_Dev.Gs = NULL;
+#define LINK() (Out = &Ps.DefaultVariant, \
+                Ps4LinkCachedInterpolators(&g_Dev, &Vs.DefaultVariant, &Out, Controls, &Count))
+    CHECK(LINK() == S_OK && Out == &Ps.DefaultVariant);
+    for (i = 0; i < ARRAYSIZE(g_Dev.Links); ++i)
+        if (g_Dev.Links[i].PsIn == &Ps.DefaultVariant)
+            Link = &g_Dev.Links[i];
+    CHECK(Link != NULL && Link->Count == Count && Link->Epoch == Epoch);
+
+    /* A marked entry shows where the answer comes from. */
+#define MARK() (Link->Count = 1, Link->Controls[0] = 0x1234)
+#define HIT() (LINK() == S_OK && Count == 1 && Controls[0] == 0x1234)
+    MARK();
+    CHECK(HIT());
+    g_Dev.Gs = &Gs;
+    CHECK(!HIT());
+    g_Dev.Gs = NULL;
+    CHECK(!HIT());
+    MARK();
+    CHECK(HIT());
+    /* Another program can take the address of a destroyed one. */
+    Ps4DestroyShaderVariant(&g_Dev, &Gs.DefaultVariant);
+    CHECK(g_Dev.LinkEpoch == Epoch + 1);
+    CHECK(!HIT() && Link->Epoch == Epoch + 1);
+#undef HIT
+#undef MARK
+#undef LINK
+    g_Dev.Vs = Bound[0];
+    g_Dev.Hs = Bound[1];
+    g_Dev.Ds = Bound[2];
+    g_Dev.Gs = Bound[3];
+    g_Dev.Ps = Bound[4];
+}
 #include "class-linkage.h"
 
 int main(void)
@@ -2041,6 +2127,8 @@ int main(void)
     CHECK(Ps4PatchControlPoints(PATCHLIST(0)) == 0 && Ps4PatchControlPoints(PATCHLIST(33)) == 0);
     InitDevice();
     SetPixelShader(tess_probe_ps_shex);
+    TestAllocationList();
+    TestLinkCache();
     TestPipelines();
     TestShaderCache();
     TestInputLayout();

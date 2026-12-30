@@ -38,6 +38,8 @@ typedef unsigned int UINT, D3DKMT_HANDLE;
 typedef UINT D3D10DDI_QUERY;
 typedef uint64_t UINT64;
 typedef unsigned char BYTE, UCHAR;
+typedef uint16_t USHORT;
+#define RTL_NUMBER_OF(a) (sizeof(a) / sizeof((a)[0]))
 typedef uint32_t ULONG;
 typedef int32_t LONG;
 typedef float FLOAT;
@@ -128,6 +130,7 @@ typedef struct
 {
     UINT CommandOffset, CommandBufferSize, ActiveOcclusionQueries;
     UINT AllocationCount, AllocationListSize, PatchLocationCount, PatchLocationListSize;
+    USHORT AllocationHeads[256], AllocationNext[SOFTGPU_CONTEXT_LARGE_ALLOCATIONS];
     UINT64 CurrentBatch, QueuedBytes, TotalVertices, TotalPrimitives, TotalCsInvocations;
     VOID *hContext, *pPatchLocationList;
     BYTE *pCommandBuffer;
