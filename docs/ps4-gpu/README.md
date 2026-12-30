@@ -98,7 +98,7 @@ creates a device. Every line goes to the debug output and to
 `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`:
 
 ```text
-ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 hazard=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=0 submit_us=96000 present_us=150000
+ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 hazard=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=0 submit_us=96000 present_us=150000 slots=0
 ```
 
 | Field | Meaning, since the line before |
@@ -115,6 +115,7 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `dxgi`, `destroy` | Direct3D 10 and 11: DXGI blt, buffer rotation, mode set and shared resolve; destroyed objects that queued commands use |
 | `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
 | `submit_us`, `present_us` | Direct3D 10 and 11: the microseconds in the submission and present calls of the kernel |
+| `slots` | Direct3D 10 and 11: allocations added because the GPU still used every copy of a buffer that the program discarded; it falls to zero when the copies are enough or a limit is reached |
 
 `ps4ogl.dll` uses the same line: `draws` counts draws of GLSL programs (one per
 instance), `flushes` their kernel escapes, `locks` and `lock_us` fence waits, and

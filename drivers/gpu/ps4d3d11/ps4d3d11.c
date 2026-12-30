@@ -3330,17 +3330,23 @@ Ps4CreateResource(
     Res->hKMResource = Alloc.hKMResource;
     Res->hAllocation = AllocInfo.hAllocation;
 
-    /* Enable a 4-slot rename ring for non-shared dynamic buffers to avoid GPU stalls. A tiled
-     * texture is written by the driver, so the pitch and one subresource stay its own. */
-    if ((Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
-         Res->Dimension == D3D11DDIRESOURCE_BUFFEREX ||
-         (Res->BcShadow != NULL && Res->SubresourceCount == 1U)) &&
-        Res->Usage == D3D10_DDI_USAGE_DYNAMIC &&
+    /* Enable a rename ring for non-shared dynamic buffers to avoid GPU stalls. A tiled
+     * texture is written by the driver, so the pitch and one subresource stay its own.
+     * Programs also replace whole constant buffers with UpdateSubresource. */
+    if ((((Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
+           Res->Dimension == D3D11DDIRESOURCE_BUFFEREX ||
+           (Res->BcShadow != NULL && Res->SubresourceCount == 1U)) &&
+          Res->Usage == D3D10_DDI_USAGE_DYNAMIC) ||
+         (Res->Dimension == D3D10DDIRESOURCE_BUFFER &&
+          Res->Usage == D3D10_DDI_USAGE_DEFAULT && Res->MapFlags == 0 &&
+          Res->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER)) &&
         !Res->IsShared && !Res->IsPrimary)
     {
         Res->DynamicRingEnabled = TRUE;
         Res->DynamicSlotIndex = 0;
         Res->DynamicSlotCount = 1;
+        Res->DynamicSlotCapacity = ARRAYSIZE(Res->InlineRing);
+        Res->DynamicRing = Res->InlineRing;
         Res->DynamicRing[0].hAllocation = Res->hAllocation;
         Res->DynamicRing[0].LastQueuedBatch = 0;
     }
@@ -3735,6 +3741,38 @@ Ps4OpenResource(
     }
 }
 
+/* The caller has submitted every command that uses a slot. The runtime owns slot 0. */
+static VOID
+Ps4DestroyRenameSlots(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+{
+    D3DKMT_HANDLE Handles[32];
+    UINT i, Count = 0;
+
+    for (i = 1; i < Res->DynamicSlotCount; ++i)
+    {
+        Handles[Count++] = Res->DynamicRing[i].hAllocation;
+        if (Count == ARRAYSIZE(Handles) || i + 1U == Res->DynamicSlotCount)
+        {
+            D3DDDICB_DEALLOCATE Dealloc;
+
+            ZeroMemory(&Dealloc, sizeof(Dealloc));
+            Dealloc.NumAllocations = Count;
+            Dealloc.HandleList = Handles;
+            if (Dev->KTCallbacks.pfnDeallocateCb != NULL)
+                (VOID)Dev->KTCallbacks.pfnDeallocateCb(Dev->hRTDevice.handle, &Dealloc);
+            Count = 0;
+        }
+    }
+    if (Res->DynamicSlotCount > PS4_D3D11_DYNAMIC_RING_SIZE)
+        Dev->RenameBytes -= (Res->DynamicSlotCount - PS4_D3D11_DYNAMIC_RING_SIZE) * Res->TotalAllocBytes;
+    if (Res->DynamicRing != Res->InlineRing)
+        Ps4Free(Res->DynamicRing);
+    Res->DynamicRing = Res->InlineRing;
+    Res->DynamicSlotCapacity = ARRAYSIZE(Res->InlineRing);
+    Res->DynamicSlotIndex = 0;
+    Res->DynamicSlotCount = 1;
+}
+
 static VOID APIENTRY
 Ps4DestroyResource(
     D3D10DDI_HDEVICE hDevice,
@@ -3801,18 +3839,8 @@ Ps4DestroyResource(
         if (Dev->CsConstantBuffers[i] == Res) Dev->CsConstantBuffers[i] = NULL;
     }
 
-    /* Destroy extra standalone allocations from the dynamic rename ring (slots 1..N-1) */
     if (Res->DynamicRingEnabled)
-    {
-        for (i = 1; i < Res->DynamicSlotCount; ++i)
-        {
-            if (Res->DynamicRing[i].hAllocation != 0)
-            {
-                Ps4DeallocateStandalone(Dev, Res->DynamicRing[i].hAllocation);
-                Res->DynamicRing[i].hAllocation = 0;
-            }
-        }
-    }
+        Ps4DestroyRenameSlots(Dev, Res);
 
     /* Deallocate primary resource allocation via runtime resource handle */
     if (Res->hRTResource.handle != NULL && Dev->KTCallbacks.pfnDeallocateCb != NULL)
@@ -3837,6 +3865,91 @@ Ps4DestroyResource(
     Res->hKMResource = 0;
 }
 
+/* Add a slot after the current one, where the next discard looks. FALSE: at a limit. */
+static BOOL
+Ps4AddRenameSlot(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+{
+    const UINT Count = Res->DynamicSlotCount;
+    const UINT Slot = Res->DynamicSlotIndex + 1U;
+    const BOOL Extra = Count >= PS4_D3D11_DYNAMIC_RING_SIZE;
+    D3DKMT_HANDLE NewAllocation = 0;
+
+    if (Extra && (Count >= PS4_D3D11_DYNAMIC_RING_MAX_SLOTS ||
+                  Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_RING_MAX_BYTES / (Count + 1U) ||
+                  Dev->RenameBytes + Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_DEVICE_BYTES))
+        return FALSE;
+
+    if (Count == Res->DynamicSlotCapacity)
+    {
+        PS4_D3D11_DYNAMIC_SLOT *Ring = Ps4Alloc((SIZE_T)Count * 2U * sizeof(*Ring));
+
+        if (Ring == NULL)
+            return FALSE;
+        memcpy(Ring, Res->DynamicRing, Count * sizeof(*Ring));
+        if (Res->DynamicRing != Res->InlineRing)
+            Ps4Free(Res->DynamicRing);
+        Res->DynamicRing = Ring;
+        Res->DynamicSlotCapacity = Count * 2U;
+    }
+
+    if (FAILED(Ps4AllocateStandaloneLinear(Dev, Res->TotalAllocBytes, &NewAllocation, NULL)))
+        return FALSE;
+    memmove(&Res->DynamicRing[Slot + 1U], &Res->DynamicRing[Slot],
+            (Count - Slot) * sizeof(*Res->DynamicRing));
+    Res->DynamicRing[Slot].hAllocation = NewAllocation;
+    Res->DynamicRing[Slot].LastQueuedBatch = 0;
+    Res->DynamicSlotCount = Count + 1U;
+    if (Extra)
+        Dev->RenameBytes += Res->TotalAllocBytes;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_RENAME_SLOTS, 1);
+    return TRUE;
+}
+
+/*
+ * Lock an allocation whose old content nobody needs and make it the current one. Neither
+ * queued commands nor the GPU may still use it. Take the oldest slot if it is idle, else a
+ * new one; submit commands and wait only when the ring cannot grow. A failure changes nothing
+ * that the program can see.
+ */
+static HRESULT
+Ps4LockDiscardSlot(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, BOOL DoNotWait,
+                   UINT Reason, VOID **OutData)
+{
+    UINT Slot = Res->DynamicSlotIndex;
+    HRESULT Hr;
+
+    /* No command has used the current slot since its last discard. */
+    if (Res->DynamicRing[Slot].LastQueuedBatch == 0)
+        return Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, DoNotWait, FALSE, OutData);
+
+    Slot = (Slot + 1U) % Res->DynamicSlotCount;
+    Hr = PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+    if (Res->DynamicRing[Slot].LastQueuedBatch != Dev->CurrentBatch)
+        Hr = Ps4LockAllocation(Dev, Res->DynamicRing[Slot].hAllocation, FALSE, TRUE, TRUE, FALSE, OutData);
+    if (Ps4IsWasStillDrawing(Hr))
+    {
+        if (Ps4AddRenameSlot(Dev, Res))
+            Slot = Res->DynamicSlotIndex + 1U;
+        else if (Dev->CommandOffset > 0 &&
+                 Res->DynamicRing[Slot].LastQueuedBatch == Dev->CurrentBatch)
+        {
+            Ps4UmdStatsAdd(Reason, 1);
+            Hr = Ps4FlushCommandBuffer(Dev);
+            if (FAILED(Hr))
+                return Hr;
+        }
+        Hr = Ps4LockAllocation(Dev, Res->DynamicRing[Slot].hAllocation, FALSE, TRUE, DoNotWait, FALSE, OutData);
+    }
+    if (FAILED(Hr))
+        return Hr;
+
+    Res->DynamicSlotIndex = Slot;
+    Res->DynamicRing[Slot].LastQueuedBatch = 0;
+    Res->hAllocation = Res->DynamicRing[Slot].hAllocation;
+    Res->LastQueuedBatch = 0;
+    return Hr;
+}
+
 static VOID APIENTRY
 Ps4ResourceMap(
     D3D10DDI_HDEVICE hDevice,
@@ -3856,8 +3969,6 @@ Ps4ResourceMap(
                       MapType == D3D10_DDI_MAP_WRITE_NOOVERWRITE);
     BOOL IgnoreSync = (MapType == D3D10_DDI_MAP_WRITE_NOOVERWRITE);
     VOID *BasePtr = NULL;
-    D3DKMT_HANDLE MapAllocation;
-    UINT MapSlot;
     HRESULT Hr;
 
     if (Dev == NULL || Res == NULL || pMappedResource == NULL ||
@@ -3878,51 +3989,28 @@ Ps4ResourceMap(
         return;
     }
 
-    const UINT64 Batch = Dev->CurrentBatch;
-    MapAllocation = Res->hAllocation;
-    MapSlot = Res->DynamicSlotIndex;
     if (MapType == D3D10_DDI_MAP_WRITE_DISCARD && Res->DynamicRingEnabled)
     {
-        MapSlot = (MapSlot + 1U) % PS4_D3D11_DYNAMIC_RING_SIZE;
-
-        if (MapSlot >= Res->DynamicSlotCount)
-        {
-            D3DKMT_HANDLE NewAlloc = 0;
-            if (SUCCEEDED(Ps4AllocateStandaloneLinear(Dev, Res->TotalAllocBytes, &NewAlloc, NULL)))
-            {
-                Res->DynamicRing[MapSlot].hAllocation = NewAlloc;
-                Res->DynamicRing[MapSlot].LastQueuedBatch = 0;
-                Res->DynamicSlotCount = MapSlot + 1U;
-            }
-            else
-            {
-                MapSlot = 0;
-            }
-        }
-
-        MapAllocation = Res->DynamicRing[MapSlot].hAllocation;
-        if (Dev->CommandOffset > 0 &&
-            Res->DynamicRing[MapSlot].LastQueuedBatch == Dev->CurrentBatch &&
-            FAILED(Ps4FlushCommandBuffer(Dev)))
-        {
-            return;
-        }
+        Hr = Ps4LockDiscardSlot(Dev, Res, DoNotWait, PS4_UMD_STAT_FLUSH_MAP, &BasePtr);
     }
-    else if (!IgnoreSync && Dev->CommandOffset > 0 &&
-             (ReadOnly || MapType == D3D10_DDI_MAP_READWRITE ||
-              Res->LastQueuedBatch == Dev->CurrentBatch))
+    else
     {
         /*
          * Flush queued commands referencing this resource before CPU read or
          * destructive write so unsubmitted draws do not see overwritten data
-         * and CPU reads see freshly rendered pixels.
+         * and CPU reads see freshly rendered pixels. Another handle of a shared
+         * resource can have queued commands too.
          */
-        if (FAILED(Ps4FlushCommandBuffer(Dev)))
-            return;
+        if (!IgnoreSync && Dev->CommandOffset > 0 &&
+            (Res->LastQueuedBatch == Dev->CurrentBatch ||
+             (!WriteOnly && (Res->IsShared || Res->IsOpened))))
+        {
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_MAP, 1);
+            if (FAILED(Ps4FlushCommandBuffer(Dev)))
+                return;
+        }
+        Hr = Ps4LockAllocation(Dev, Res->hAllocation, ReadOnly, WriteOnly, DoNotWait, IgnoreSync, &BasePtr);
     }
-
-    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_MAP, Dev->CurrentBatch != Batch);
-    Hr = Ps4LockAllocation(Dev, MapAllocation, ReadOnly, WriteOnly, DoNotWait, IgnoreSync, &BasePtr);
     if (FAILED(Hr))
     {
         if (Ps4IsWasStillDrawing(Hr))
@@ -3932,12 +4020,10 @@ Ps4ResourceMap(
         return;
     }
 
-    Res->DynamicSlotIndex = MapSlot;
-    Res->hAllocation = MapAllocation;
     Res->IsMapped = TRUE;
     Res->MapRefCount = 1;
     Res->MappedSubresource = Subresource;
-    Res->MappedAllocation = MapAllocation;
+    Res->MappedAllocation = Res->hAllocation;
     Res->MappedPtr = BasePtr;
 
     pMappedResource->pData = (Res->BcShadow ? Res->BcShadow : (BYTE *)BasePtr) + Sub->Offset;
@@ -4062,11 +4148,19 @@ Ps4ResourceUpdateSubresourceUP(
 
     Sub = &Res->Subresources[DstSubresource];
 
-    /* Flush unsubmitted draws referencing this resource before CPU overwrite */
-    if (FAILED(Ps4FlushIfResourceQueued(Dev, Res, PS4_UMD_STAT_FLUSH_UPDATE)))
-        return;
-
-    Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+    if (Res->DynamicRingEnabled && Res->BcShadow == NULL && !Res->IsMapped &&
+        (pDstBox == NULL || (pDstBox->left == 0 && pDstBox->right >= (LONG)Sub->Width)))
+    {
+        /* The update replaces the whole buffer. */
+        Hr = Ps4LockDiscardSlot(Dev, Res, FALSE, PS4_UMD_STAT_FLUSH_UPDATE, &BasePtr);
+    }
+    else
+    {
+        /* Flush unsubmitted draws referencing this resource before CPU overwrite */
+        if (FAILED(Ps4FlushIfResourceQueued(Dev, Res, PS4_UMD_STAT_FLUSH_UPDATE)))
+            return;
+        Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+    }
     if (FAILED(Hr) || BasePtr == NULL)
     {
         Ps4SetError(Dev, FAILED(Hr) ? Hr : E_FAIL);
