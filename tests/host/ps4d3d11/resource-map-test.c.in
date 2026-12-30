@@ -96,7 +96,7 @@ typedef struct
     PS4_D3D11_DYNAMIC_SLOT *DynamicRing, InlineRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 } PS4_D3D11_RESOURCE;
 typedef struct {
-    UINT CommandOffset, CurrentBatch, RenameBytes; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
+    UINT CommandOffset, CurrentBatch, RenameBytes; UINT64 QueuedBytes; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
     BYTE *pCommandBuffer;
     D3DKMT_HANDLE PredicateUpload; UINT PredicateUploadBytes; UINT64 PredicateUploadBatch;
     struct _PS4_D3D11_QUERY *PredicationQuery;
@@ -251,12 +251,7 @@ static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT sr
     ++dev->CommandOffset;
     return TRUE;
 }
-static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res)
-{
-    res->LastQueuedBatch = dev->CurrentBatch;
-    if (res->DynamicRingEnabled)
-        res->DynamicRing[res->DynamicSlotIndex].LastQueuedBatch = dev->CurrentBatch;
-}
+@Ps4MarkResourceQueued@
 @Ps4QueuePredicatedUpdate@
 @Ps4ResourceUpdateSubresourceUP@
 
@@ -375,6 +370,10 @@ static void TestDiscardGrowth(void)
     CHECK(!Flushes && !Waits && Allocations == 20 && Resource.DynamicSlotCount == 21);
     CHECK(Resource.DynamicRing != Resource.InlineRing);
     CHECK(Device.RenameBytes == 17 * 16);
+    CHECK(Device.QueuedBytes == 20 * 16); /* every copy counts for the batch, once */
+    Draw();
+    Draw();
+    CHECK(Device.QueuedBytes == 21 * 16);
 
     /* Submitted: the oldest slot is idle, the next one is not. */
     Draw();

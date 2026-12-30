@@ -106,7 +106,7 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `ms`, `presents` | elapsed time and presents; `presents * 1000 / ms` is the frame rate |
 | `draws` | draw calls of the program |
 | `flushes` | submissions to the kernel |
-| `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws |
+| `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws, and the 256 KiB one of Direct3D 10 and 11 holds 59, or 14 if the queued draws use more than 64 MiB of resources |
 | `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use |
 | `present`, `other` | presents, and the rest of `flushes` |
 | `api`, `query` | Direct3D 10 and 11: `Flush` of the program or the runtime, and reads of a query of queued commands |

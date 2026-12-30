@@ -48,6 +48,11 @@ typedef BOOL BOOLEAN;
 #include <stddef.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4_umd_stats.h>
+typedef UINT D3DDDIFORMAT;
+typedef struct { LONG left, top, right, bottom; } RECT;
+#include <ps4/softgpu_2d_shared.h>
+#define PS4_D3D11_LARGE_BATCH_BYTES (64U * 1024U * 1024U)
+#define min(a, b) ((a) < (b) ? (a) : (b))
 typedef struct { int64_t QuadPart; } LARGE_INTEGER;
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HQUERY, D3D10DDI_HRESOURCE, D3D11DDI_HUNORDEREDACCESSVIEW;
 typedef struct { VOID *handle; } D3D10DDI_HRTDEVICE;
@@ -123,7 +128,7 @@ typedef struct
 {
     UINT CommandOffset, CommandBufferSize, ActiveOcclusionQueries;
     UINT AllocationCount, AllocationListSize, PatchLocationCount, PatchLocationListSize;
-    UINT64 CurrentBatch, TotalVertices, TotalPrimitives, TotalCsInvocations;
+    UINT64 CurrentBatch, QueuedBytes, TotalVertices, TotalPrimitives, TotalCsInvocations;
     VOID *hContext, *pPatchLocationList;
     BYTE *pCommandBuffer;
     D3DDDI_ALLOCATIONLIST *pAllocationList;
@@ -927,9 +932,47 @@ static void CheckSoStats(void)
     }
 }
 
+/* A large batch ends early only when its resources are large too. */
+static void CheckLargeBatch(void)
+{
+    const ULONG magic = SOFTGPU_CONTEXT_LARGE_BATCH_MAGIC, other = 1;
+    const UINT command = sizeof(PS4_WDDM_3D_CMD);
+    UINT i;
+
+    CHECK(SoftGpuContextWantsLargeBatch(&magic, sizeof(magic)));
+    CHECK(!SoftGpuContextWantsLargeBatch(NULL, sizeof(magic)) && !SoftGpuContextWantsLargeBatch(&magic, 0));
+    CHECK(!SoftGpuContextWantsLargeBatch(&magic, 8) && !SoftGpuContextWantsLargeBatch(&other, sizeof(other)));
+
+    for (i = 0; i < 3; ++i)
+    {
+        Reset();
+        Device.CommandBufferSize = SOFTGPU_CONTEXT_LARGE_COMMAND_BYTES;
+        Device.AllocationListSize = SOFTGPU_CONTEXT_LARGE_ALLOCATIONS;
+        Device.PatchLocationListSize = SOFTGPU_CONTEXT_LARGE_PATCHES;
+        Device.CommandOffset = i ? command : SOFTGPU_CONTEXT_COMMAND_BYTES;
+        Device.PatchLocationCount = i == 1 ? SOFTGPU_CONTEXT_PATCHES : 0;
+        Device.QueuedBytes = PS4_D3D11_LARGE_BATCH_BYTES;
+        CHECK(Ps4EnsureCommandSpace(&Device, command, 1, 1) && !Submits);
+        ++Device.QueuedBytes;
+        /* The third batch is small, so its resources do not matter. */
+        CHECK(Ps4EnsureCommandSpace(&Device, command, 1, 1) && Submits == (i < 2));
+        CHECK(!Device.QueuedBytes == (i < 2));
+    }
+
+    /* The real limits still hold for small resources. */
+    Reset();
+    Device.CommandBufferSize = SOFTGPU_CONTEXT_LARGE_COMMAND_BYTES;
+    Device.CommandOffset = SOFTGPU_CONTEXT_LARGE_COMMAND_BYTES - command;
+    CHECK(Ps4EnsureCommandSpace(&Device, command, 1, 1) && !Submits);
+    Device.CommandOffset += command;
+    CHECK(Ps4EnsureCommandSpace(&Device, command, 1, 1) && Submits == 1);
+}
+
 int main(void)
 {
     BOOL result = FALSE;
+
+    CheckLargeBatch();
 
     Reset();
     CHECK(GetData(0, &result, 0) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !result);
