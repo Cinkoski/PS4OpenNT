@@ -23,7 +23,12 @@
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) (!FAILED(hr))
 #define PS4_D3D10_MAP_FLAG_DONOTWAIT 1
-#define PS4_D3D11_DYNAMIC_RING_SIZE 4
+#define PS4_D3D11_DYNAMIC_RING_SIZE 4U
+#define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
+#define PS4_D3D11_DYNAMIC_RING_MAX_BYTES 8192U /* smaller than the driver, for the test */
+#define PS4_D3D11_DYNAMIC_DEVICE_BYTES 32768U
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define ZeroMemory(p, n) memset(p, 0, n)
 #define D3D10DDIRESOURCE_BUFFER 1
 #define D3D11DDIRESOURCE_BUFFEREX 2
 #define D3D10DDIRESOURCE_TEXTURE1D 3
@@ -73,10 +78,11 @@ typedef enum
 typedef struct { VOID *pData; UINT RowPitch, DepthPitch; } D3D10DDI_MAPPED_SUBRESOURCE;
 typedef struct { UINT Offset, RowPitch, SlicePitch, Width, Height, Depth; } PS4_D3D11_SUBRESOURCE;
 typedef struct { UINT unused; } PS4_DEPTH_SLICE;
-typedef struct { D3DKMT_HANDLE hAllocation; UINT LastQueuedBatch; } SLOT;
+typedef struct { D3DKMT_HANDLE hAllocation; UINT64 LastQueuedBatch; } PS4_D3D11_DYNAMIC_SLOT;
+typedef struct { UINT NumAllocations; const D3DKMT_HANDLE *HandleList; } D3DDDICB_DEALLOCATE;
 typedef struct
 {
-    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded, DepthTiled;
+    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded, DepthTiled, IsShared, IsOpened;
     UINT MsaaSamples;
     UINT SubresourceCount, TotalAllocBytes, DynamicSlotIndex, DynamicSlotCount;
     UINT LastQueuedBatch, MapRefCount, MappedSubresource;
@@ -86,13 +92,16 @@ typedef struct
     D3DKMT_HANDLE hAllocation, MappedAllocation;
     VOID *MappedPtr;
     const PS4_D3D11_SUBRESOURCE *Subresources;
-    SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+    UINT DynamicSlotCapacity;
+    PS4_D3D11_DYNAMIC_SLOT *DynamicRing, InlineRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 } PS4_D3D11_RESOURCE;
 typedef struct {
-    UINT CommandOffset, CurrentBatch; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
+    UINT CommandOffset, CurrentBatch, RenameBytes; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
     BYTE *pCommandBuffer;
     D3DKMT_HANDLE PredicateUpload; UINT PredicateUploadBytes; UINT64 PredicateUploadBatch;
     struct _PS4_D3D11_QUERY *PredicationQuery;
+    struct { void *handle; } hRTDevice;
+    struct { HRESULT (*pfnDeallocateCb)(void *, const D3DDDICB_DEALLOCATE *); } KTCallbacks;
 } PS4_D3D11_DEVICE;
 typedef struct _PS4_D3D11_QUERY { UINT unused; } PS4_D3D11_QUERY;
 typedef struct { PS4_D3D11_RESOURCE *Resource; } PS4_D3D11_SRV;
@@ -109,7 +118,8 @@ static PS4_D3D11_QUERY PredicateQuery;
 static UINT CopyCount, CopySource[4], CopyTarget[4], CopySize[4], UploadAllocationBytes;
 static HRESULT FlushResult, LockResult;
 static D3DKMT_HANDLE LockedAllocation;
-static UINT Flushes, Locks, Unlocks;
+static UINT Flushes, Locks, Unlocks, Waits, Allocations, Deallocated;
+static BOOL Busy[1024], AllocationFails;
 
 static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
 {
@@ -120,8 +130,10 @@ static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
 static HRESULT Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *dev, UINT bytes,
         D3DKMT_HANDLE *alloc, VOID *data)
 {
-    CHECK(dev == &Device && bytes == (Predicated ? UploadAllocationBytes : sizeof(Storage)) && data == NULL);
-    *alloc = 20;
+    CHECK(dev == &Device && bytes == (Predicated ? UploadAllocationBytes : Resource.TotalAllocBytes) && data == NULL);
+    if (AllocationFails)
+        return E_FAIL;
+    *alloc = 20 + Allocations++;
     return 0;
 }
 
@@ -139,8 +151,25 @@ static HRESULT Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *dev)
 static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
         BOOL read_only, BOOL write_only, BOOL do_not_wait, BOOL ignore_sync, VOID **base)
 {
-    CHECK(dev == &Device && read_only != write_only && !do_not_wait && !ignore_sync);
-    CHECK(dev->CommandOffset == 0);
+    CHECK(dev == &Device && read_only != write_only && !ignore_sync);
+    /* Nothing that the unsubmitted commands use may be locked for the CPU. */
+    if (Resource.DynamicRingEnabled && !Predicated)
+    {
+        UINT i;
+        for (i = 0; i < Resource.DynamicSlotCount && Resource.DynamicRing[i].hAllocation != alloc; ++i)
+            ;
+        CHECK(i < Resource.DynamicSlotCount);
+        CHECK(!dev->CommandOffset || Resource.DynamicRing[i].LastQueuedBatch != dev->CurrentBatch);
+    }
+    else
+        CHECK(!dev->CommandOffset || Resource.LastQueuedBatch != dev->CurrentBatch);
+    if (alloc < ARRAYSIZE(Busy) && Busy[alloc])
+    {
+        if (do_not_wait)
+            return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+        Waits++;
+        Busy[alloc] = FALSE;
+    }
     Locks++;
     LockedAllocation = alloc;
     if (Predicated)
@@ -160,7 +189,22 @@ static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
     Unlocks++;
 }
 
+static void *Ps4Alloc(SIZE_T bytes) { return calloc(1, bytes); }
+static void Ps4Free(void *memory) { free(memory); }
+static HRESULT Deallocate(void *device, const D3DDDICB_DEALLOCATE *args)
+{
+    UINT i;
+    CHECK(!device && args->NumAllocations && args->NumAllocations <= 32);
+    for (i = 0; i < args->NumAllocations; ++i)
+        CHECK(args->HandleList[i] >= 20 && args->HandleList[i] < 20 + Allocations);
+    Deallocated += args->NumAllocations;
+    return S_OK;
+}
+
 @Ps4UploadBcBlocks@
+@Ps4AddRenameSlot@
+@Ps4LockDiscardSlot@
+@Ps4DestroyRenameSlots@
 @Ps4ResourceMap@
 @Ps4ResourceUnmap@
 @Ps4FlushIfResourceQueued@
@@ -210,6 +254,8 @@ static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT sr
 static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res)
 {
     res->LastQueuedBatch = dev->CurrentBatch;
+    if (res->DynamicRingEnabled)
+        res->DynamicRing[res->DynamicSlotIndex].LastQueuedBatch = dev->CurrentBatch;
 }
 @Ps4QueuePredicatedUpdate@
 @Ps4ResourceUpdateSubresourceUP@
@@ -243,11 +289,17 @@ static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *predic
 static void Reset(void)
 {
     static const PS4_D3D11_SUBRESOURCE sub = {0, sizeof(Storage), sizeof(Storage), sizeof(Storage), 1, 1};
-    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 3};
+    if (Resource.DynamicRing != Resource.InlineRing)
+        free(Resource.DynamicRing);
+    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 3, .KTCallbacks = {Deallocate}};
     Resource = (PS4_D3D11_RESOURCE){
         .hAllocation = 10, .DynamicRingEnabled = TRUE, .DynamicSlotCount = 1,
         .Subresources = &sub, .SubresourceCount = 1, .TotalAllocBytes = sizeof(Storage),
-        .DynamicRing = {{10, 0}}};
+        .DynamicRing = Resource.InlineRing, .DynamicSlotCapacity = PS4_D3D11_DYNAMIC_RING_SIZE,
+        .InlineRing = {{10, 0}}};
+    memset(Busy, 0, sizeof(Busy));
+    Waits = Allocations = Deallocated = 0;
+    AllocationFails = FALSE;
     Mapped = (D3D10DDI_MAPPED_SUBRESOURCE){0};
     FlushResult = LockResult = 0;
     Flushes = Locks = Unlocks = LockedAllocation = 0;
@@ -269,20 +321,173 @@ static void CheckNotMapped(void)
     CHECK(!Mapped.pData);
 }
 
+static void Unmap(void)
+{
+    Ps4ResourceUnmap((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource}, 0);
+}
+
+/* A draw queues commands that use the resource. */
+static void Draw(void)
+{
+    Ps4MarkResourceQueued(&Device, &Resource);
+    ++Device.CommandOffset;
+}
+
 static void TestDiscardLockFailure(void)
 {
     Reset();
+    Draw();
     LockResult = E_FAIL;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(Device.Error == E_FAIL && Locks == 1 && LockedAllocation == 20);
+    CHECK(Device.Error == E_FAIL && Locks == 1 && LockedAllocation == 20 && Flushes == 0);
     CheckNotMapped();
 
     LockResult = Device.Error = 0;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(!Device.Error && Locks == 2 && LockedAllocation == 20);
+    CHECK(!Device.Error && Locks == 2 && LockedAllocation == 20 && Allocations == 1);
     CHECK(Resource.hAllocation == 20 && Resource.DynamicSlotIndex == 1);
     CHECK(Resource.IsMapped && Resource.MapRefCount == 1 && Resource.MappedAllocation == 20);
     CHECK(Mapped.pData == Storage && Mapped.RowPitch == sizeof(Storage) && Mapped.DepthPitch == sizeof(Storage));
+}
+
+/* The program discards the buffer for every draw of a batch, then the GPU falls behind. */
+static void TestDiscardGrowth(void)
+{
+    UINT i;
+
+    Reset();
+    Resource.TotalAllocBytes = 16;
+    /* Without a use, a second discard gets the same memory. */
+    for (i = 0; i < 2; ++i)
+    {
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        CHECK(Resource.hAllocation == 10 && !Allocations);
+        Unmap();
+    }
+    for (i = 0; i < 20; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        CHECK(!Device.Error && Resource.IsMapped && Resource.hAllocation == 20 + i);
+        CHECK(Resource.DynamicRing[0].hAllocation == 10 && !Resource.LastQueuedBatch);
+        Unmap();
+    }
+    CHECK(!Flushes && !Waits && Allocations == 20 && Resource.DynamicSlotCount == 21);
+    CHECK(Resource.DynamicRing != Resource.InlineRing);
+    CHECK(Device.RenameBytes == 17 * 16);
+
+    /* Submitted: the oldest slot is idle, the next one is not. */
+    Draw();
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 10 && Allocations == 20 && !Waits);
+    Unmap();
+    Draw();
+    Busy[20] = TRUE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 40 && Resource.DynamicSlotIndex == 1 && !Waits);
+    CHECK(Resource.DynamicRing[2].hAllocation == 20 && Resource.DynamicSlotCount == 22);
+    Unmap();
+    Draw();
+    Busy[20] = FALSE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 20 && Allocations == 21 && Flushes == 1);
+    Unmap();
+    CHECK(Resource.DynamicRing[0].hAllocation == 10);
+
+    /* No memory: wait for the oldest slot, submit commands only if they use it. */
+    Draw();
+    AllocationFails = TRUE;
+    Busy[21] = TRUE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Resource.hAllocation == 21 && Waits == 1 && Flushes == 1);
+    Unmap();
+
+    Ps4DestroyRenameSlots(&Device, &Resource);
+    CHECK(Deallocated == 21 && !Device.RenameBytes && Resource.DynamicRing == Resource.InlineRing);
+}
+
+static void TestDiscardLimits(void)
+{
+    UINT i;
+
+    /* Four slots are always allowed, five of 1536 bytes fit into 8192 and six do not. */
+    Reset();
+    for (i = 0; i < 4; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        Unmap();
+    }
+    CHECK(Resource.DynamicSlotCount == 5 && !Flushes);
+    Draw();
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Resource.DynamicSlotCount == 5 && Flushes == 1 && Resource.hAllocation == 10);
+    Unmap();
+
+    /* The device has no room for a fifth slot. */
+    Reset();
+    Device.RenameBytes = PS4_D3D11_DYNAMIC_DEVICE_BYTES - sizeof(Storage) + 1;
+    for (i = 0; i < 4; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        Unmap();
+    }
+    CHECK(Resource.DynamicSlotCount == 4 && Flushes == 1 && Resource.hAllocation == 10);
+
+    /* A program that does not want to wait gets the error of the lock. */
+    Reset();
+    AllocationFails = TRUE;
+    Draw();
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Busy[10] = TRUE;
+    Ps4ResourceMap((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource}, 0,
+                   D3D10_DDI_MAP_WRITE_DISCARD, PS4_D3D10_MAP_FLAG_DONOTWAIT, &Mapped);
+    CHECK(Device.Error == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !Waits);
+    CheckNotMapped();
+}
+
+/* A read needs a submission only for commands that use the resource. */
+static void TestReadFlush(void)
+{
+    Reset();
+    Resource.DynamicRingEnabled = FALSE;
+    Device.CommandOffset = 1;
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(!Device.Error && Resource.IsMapped && !Flushes);
+
+    Reset();
+    Resource.DynamicRingEnabled = FALSE;
+    Resource.IsShared = TRUE;
+    Device.CommandOffset = 1;
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(!Device.Error && Resource.IsMapped && Flushes == 1);
+}
+
+/* An update of a whole constant buffer does not touch the copy that queued draws use. */
+static void TestUploadRename(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 16, 16, 16, 1, 1};
+    static const BYTE data[16] = {1, 2, 3};
+    static const D3D10_DDI_BOX whole = {0, 0, 0, 16, 1, 1}, part = {4, 0, 0, 16, 1, 1};
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HRESOURCE resource = {&Resource};
+
+    Reset();
+    Resource.Dimension = D3D10DDIRESOURCE_BUFFER;
+    Resource.Subresources = &sub;
+    Draw();
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, NULL, data, 0, 0);
+    CHECK(!Device.Error && !Flushes && Resource.hAllocation == 20 && Unlocks == 1);
+    CHECK(!memcmp(Storage, data, sizeof(data)));
+    Draw();
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, &whole, data, 0, 0);
+    CHECK(!Device.Error && !Flushes && Resource.hAllocation == 21 && Unlocks == 2);
+    /* The rest of the content must stay. */
+    Draw();
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, &part, data, 0, 0);
+    CHECK(!Device.Error && Flushes == 1 && Resource.hAllocation == 21 && Unlocks == 3);
 }
 
 /* The CPU writes rows of blocks, and Unmap tiles the subresource that it closes. */
@@ -307,7 +512,7 @@ static void TestDynamicBc(void)
     for (i = 0; i < sizeof(Shadow); ++i)
         Shadow[i] = (BYTE)(i / 8 + 1);
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(!Device.Error && Mapped.pData == Shadow && Mapped.RowPitch == 128 && Resource.hAllocation == 20);
+    CHECK(!Device.Error && Mapped.pData == Shadow && Mapped.RowPitch == 128 && Resource.hAllocation == 10);
     Ps4ResourceUnmap(device, resource, 0);
     CHECK(Unlocks == 1 && !Resource.IsMapped);
     for (y = 0; y < 2; ++y)
@@ -335,9 +540,8 @@ static void TestDynamicBc(void)
 static void TestDiscardFlushFailure(void)
 {
     Reset();
-    Resource.DynamicSlotCount = 2;
-    Resource.DynamicRing[1] = (SLOT){20, Device.CurrentBatch};
-    Device.CommandOffset = 1;
+    AllocationFails = TRUE;
+    Draw();
     FlushResult = E_FAIL;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
     CHECK(Device.Error == E_FAIL && Flushes == 1 && Locks == 0);
@@ -618,6 +822,10 @@ int main(void)
     TestDiscardLockFailure();
     TestDynamicBc();
     TestDiscardFlushFailure();
+    TestDiscardGrowth();
+    TestDiscardLimits();
+    TestReadFlush();
+    TestUploadRename();
     TestStagingFlushFailure(D3D10_DDI_MAP_READ);
     TestStagingFlushFailure(D3D10_DDI_MAP_WRITE);
     TestUpload(E_FAIL);
