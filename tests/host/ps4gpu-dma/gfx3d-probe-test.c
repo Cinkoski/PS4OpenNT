@@ -421,7 +421,9 @@ static VOID CheckTessState(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *
     CHECK(Registers[0xC242] == 9 && RegisterIndex[0xC242] == 1);
     CHECK(Registers[0xC24E] == 0x6000 && Registers[0xC24F] == 254 && Registers[0xC250] == (ULONG)(FactorMc >> 8));
 
-    CHECK(Registers[0x2D48] == (ULONG)(Addrs->VsCode >> 8) && Registers[0x2D47] == 0xFFFF);
+    CHECK(Registers[0x2D48] == (ULONG)(Addrs->VsCode >> 8));
+    /* An HS with more than 64 VGPRs keeps the LS off CU0 and CU1. */
+    CHECK(Registers[0x2D47] == ((Tess->Hs.PgmRsrc1 & 63) > 15 ? 0xFFFC : 0xFFFF));
     CHECK(Registers[0x2D4B] == (Cmd->Vs.PgmRsrc2 | (Patches * Tess->LdsBytesPerPatch + 511) / 512 << 7)); /* LDS_SIZE [15:7] */
     CHECK((Registers[0x2D4B] >> 7 & 0x1FF) * 512 >= Patches * Tess->LdsBytesPerPatch && !(Registers[0x2D4B] >> 16));
     /* CIK needs RSRC2_LS twice, with another LS register in between. */
@@ -848,6 +850,7 @@ static VOID CheckScratchDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDR
 
 static VOID TestTessellationDraws(VOID)
 {
+    static const ULONG HsBlocks[] = {15, 16, 0, 63}; /* 64, 68, 4 and 256 VGPRs */
     static PS4_WDDM_3D_CMD Cmd, Plain;
     static PS4_WDDM_3D_ADDRS Addrs;
     PS4_GPU_ALLOC Slot, Target;
@@ -912,6 +915,13 @@ static VOID TestTessellationDraws(VOID)
     CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && DrawVertices == 160);
     CheckTessState(&Cmd, &Addrs, 1);
     CHECK(Registers[0x2D4C] == (ULONG)Slot.GpuMcAddr); /* The LS reads the VS table. */
+    for (i = 0; i < RTL_NUMBER_OF(HsBlocks); ++i)
+    {
+        Cmd.Tess.Hs.PgmRsrc1 = 0x2C0180 | HsBlocks[i];
+        CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS && Registers[0x2D47] == (i & 1 ? 0xFFFC : 0xFFFF));
+        CheckTessState(&Cmd, &Addrs, 1);
+    }
+    Cmd.Tess.Hs.PgmRsrc1 = 0;
     /* An indexed indirect draw has the most packets. */
     Cmd.DrawFlags |= PS4_3D_DRAW_INDEXED | PS4_3D_DRAW_INDEX_32BIT | PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_VS_INSTANCED;
     Cmd.IndirectBufferByteSize = 20;

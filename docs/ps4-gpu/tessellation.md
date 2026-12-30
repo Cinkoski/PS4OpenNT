@@ -171,6 +171,11 @@ Register types: 1 `v` (the input control points in the control-point phase, as
   (`PS4_GFX7_TESS_RING_BYTES`). The base needs 256-byte alignment.
 - The rings are programmed at every draw, behind `VS_PARTIAL_FLUSH` and `VGT_FLUSH`. That
   is correct and slow; Mesa does it once per context.
+- `RSRC3_LS.CU_EN` leaves out CU0 and CU1 when the HS has more than 64 VGPRs
+  (`Ps4Gfx7TessLsCuEnable`). An HS wave runs on the CU of its LS wave, and the golden
+  registers reserve resources there from all stages but the LS (CU0) or the LS and ES (CU1).
+  An HS of 256 VGPRs hung a PS4 Slim although each draw was one thread group on an idle GPU.
+  The reservation is the likely reason, not a proven one, and no console has run this rule.
 - With `VGPR_COMP_CNT` 3, the DS needs GS scenario A and `VGT_PRIMITIVEID_EN`
   (`si_shader_vs`). The miniport takes this from the DS and not from the record.
 
