@@ -49,6 +49,7 @@ typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
 #include <ps4/ps4gfx7_mip.h>
+#include <ps4/ps4_umd_stats.h>
 
 @subresource_type@
 @depth_slice_type@
@@ -70,9 +71,10 @@ static UINT Locked, LinearCopies;
 static UINT Ps4AlignUpU32(UINT Value, UINT Align) { return (Value + Align - 1U) & ~(Align - 1U); }
 static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *Dev, BOOL GpuCapable) { (void)Dev; (void)GpuCapable; return TRUE; }
 static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res) { (void)Dev; (void)Res; }
-static HRESULT Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+static HRESULT Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT Reason)
 {
     (void)Dev; (void)Res;
+    CHECK(Reason == PS4_UMD_STAT_FLUSH_CPU);
     return S_OK;
 }
 
