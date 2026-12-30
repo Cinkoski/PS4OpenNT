@@ -4250,7 +4250,8 @@ Ps4WddmEmitDsv(
               ((PS4_GFX3D_TILE_DEPTH_1D & 0x7UL) << 20) |
               CIK_DB_Z_INFO_ZRANGE_PRECISION;
 
-    if (HasStencil)
+    /* With samples, the probe or the record layout has already placed the stencil plane. */
+    if (HasStencil && !Probe)
     {
         ZBytes = Ps4WddmDsvStencilStart((ULONGLONG)DsvPitchBytes * (ULONGLONG)HeightAligned, DsvStencilOffset);
         if (ZBytes == 0ULL)

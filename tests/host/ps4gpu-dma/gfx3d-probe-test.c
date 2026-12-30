@@ -2220,6 +2220,32 @@ static VOID TestMsaaFormats(VOID)
     Submits = MaxDwords = 0;
 }
 
+/* The fixture does not raster, so the probes report wrong data. They must still build and
+ * submit every command: a rejected one closes the gates of all MSAA formats. */
+static VOID TestMsaaProbeCommands(VOID)
+{
+    ULONG Combined;
+
+    Gfx.Config.TileModeArray[1] = 0x800B10;
+    Gfx.Config.TileModeArray[2] = 0x801310;
+    Gfx.Config.MacroTileModeArray[1] = 0xD4;
+    CHECK(Ps4Gfx3dProbeMsaaRaster(&Gfx3d, FALSE, FALSE, FALSE) == STATUS_DATA_ERROR);
+    Combined = Submits + 3 * (4 + 2) + 3 * (8 + 2);
+    Report("MSAA raster probe");
+    CHECK(Ps4Gfx3dProbeMsaaRaster(&Gfx3d, FALSE, TRUE, FALSE) == STATUS_DATA_ERROR && Submits == Combined);
+    Report("MSAA raster probe with depth");
+    CHECK(Ps4Gfx3dProbeMsaaRaster(&Gfx3d, FALSE, FALSE, TRUE) == STATUS_DATA_ERROR);
+    Report("MSAA sRGB raster probe");
+    CHECK(Ps4Gfx3dProbeMsaaDepth(&Gfx3d, FALSE) == STATUS_DATA_ERROR);
+    Report("MSAA depth probe");
+    CHECK(Ps4Gfx3dProbeMsaaDepth(&Gfx3d, TRUE) == STATUS_DATA_ERROR);
+    Report("MSAA Z24 probe");
+    CHECK(Ps4Gfx3dProbeMsaaDepthSrv(&Gfx3d, PS4_3D_FMT_D16_UNORM) == STATUS_DATA_ERROR);
+    CHECK(Ps4Gfx3dProbeMsaaDepthSrv(&Gfx3d, PS4_3D_FMT_D32_FLOAT) == STATUS_DATA_ERROR);
+    CHECK(Ps4Gfx3dProbeMsaaDepthSrv(&Gfx3d, PS4_3D_FMT_D32_FLOAT_S8X24_UINT) == STATUS_DATA_ERROR);
+    Report("MSAA depth SRV probes");
+}
+
 static VOID TestScratchDispatch(VOID)
 {
     static struct { PS4_WDDM_3D_CMD Cmd; UCHAR Ext[256]; } Record;
@@ -2286,5 +2312,6 @@ int main(void)
     TestTessellationInstances();
     TestScratchDispatch();
     TestMsaaFormats();
+    TestMsaaProbeCommands();
     return 0;
 }
