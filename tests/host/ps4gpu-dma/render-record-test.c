@@ -119,6 +119,7 @@ UNREACHED(Ps4HwPrepareWaitGfxForSdma)
 UNREACHED(Ps4Gfx3dVolumeBlitSpans)
 UNREACHED(Ps4Gfx3dVolumeSrvSpan)
 UNREACHED(Ps4Gfx3dMsaaSrvFormatQualified)
+UNREACHED(Ps4Gfx3dMsaaArrayEnabled)
 /* As on a console whose probes have not passed B8G8R8A8_SRGB. */
 static BOOLEAN Ps4Gfx3dMsaaFormatQualified(const PS4_GFX3D_STATE *Gfx3d, ULONG Format)
 {

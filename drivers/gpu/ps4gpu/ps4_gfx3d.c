@@ -7054,13 +7054,14 @@ Ps4Gfx3dBuildSrvBindingDesc(
 
     if (Split && !Msaa)
         return FALSE;
-    if (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY)
+    if ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) && (!Msaa || !Ps4Gfx3dMsaaArrayEnabled(Gfx3d, Srv->Format)))
+        return FALSE;
+    if ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) && !DepthBpp)
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
         ULONGLONG First;
         ULONG Metadata = (Srv->Flags & PS4_3D_SRV_MSAA_CENTER) != 0UL;
-        if (!Msaa || !Gfx3d->ExperimentalMsaaArrayEnabled ||
-            !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
+        if (!Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
             !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, &Metadata))
             return FALSE;
         Ps4WddmBuildSrvDesc(First, Srv, Desc);
@@ -7072,9 +7073,21 @@ Ps4Gfx3dBuildSrvBindingDesc(
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
         PS4_GFX7_MSAA_DEPTH Depth;
         ULONG Samples = 1UL << PS4_3D_SRV_MSAA_LOG(Srv->Flags);
+        ULONG Metadata = 0UL;
+
         if (!Ps4Gfx3dMsaaSrvFormatQualified(Gfx3d, Srv->Format) ||
-            !Mc || (Mc & (PS4_GFX7_MSAA_BASE_ALIGN - 1UL)) ||
-            !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+            !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout))
+            return FALSE;
+        if (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY)
+        {
+            ULONGLONG First;
+
+            if (!Ps4Gfx7PlaceMsaaSlices(Srv, Layout.Bytes, Mc, &First, &Metadata))
+                return FALSE;
+            /* The stencil plane has the same place in every slice. */
+            Mc = First + (Srv->Format == PS4_3D_FMT_MSAA_D32S8_S ? Layout.StencilOffset : 0UL);
+        }
+        if (!Mc || (Mc & (PS4_GFX7_MSAA_BASE_ALIGN - 1UL)) ||
             !Ps4Gfx7LiverpoolMsaaDepth(Srv->Width, Srv->Height, Samples, Split ? 4UL : DepthBpp, Split,
                 Gfx3d->Gfx->Config.TileModeArray, Gfx3d->Gfx->Config.MacroTileModeArray, &Depth) ||
             RtlCompareMemory(&Depth.Z, &Layout.Z, sizeof(Depth.Z)) != sizeof(Depth.Z) ||
@@ -7082,6 +7095,7 @@ Ps4Gfx3dBuildSrvBindingDesc(
             return FALSE;
         Ps4Gfx3dBuildMsaaDepthSrv(Mc, Srv->Width, Srv->Height, Samples, DepthBpp,
                                 Srv->Format == PS4_3D_FMT_MSAA_D32S8_S, &Depth, Desc);
+        Desc[7] |= Metadata;
     }
     else
     {
