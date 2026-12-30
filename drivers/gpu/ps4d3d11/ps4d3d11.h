@@ -682,6 +682,7 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasShaderScratch;
     BOOL HasDepthPlanes;    /* Records have DsvStencilOffset. */
     BOOL HasDepthMips;      /* PS4_3D_SRV_FLAG_NATIVE_MIPS views of depth planes. */
+    BOOL DepthInVram;       /* UmdDepthInVram: private depth textures prefer local memory. */
     BOOL HasTextureFormats; /* Textures of the PS4_DXGI_EXTRA formats can be read by shaders. */
     BOOL HasHardwareResourceMinLod;
     BOOL HasTessellation;
