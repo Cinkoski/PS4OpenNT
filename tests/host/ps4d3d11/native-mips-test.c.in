@@ -73,7 +73,7 @@ typedef struct
     UINT MipLevels, ArraySize, SubresourceCount, MsaaSamples, BytesPerPixel;
     DXGI_FORMAT DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
-    BOOL IsPrimary, IsShared, MsaaCenter, PitchAlignedForRtv, IsBlockCompressed, NativeMip2d, NativeMips, BcTiled, BcExpanded;
+    BOOL IsPrimary, IsShared, MsaaCenter, PitchAlignedForRtv, IsBlockCompressed, NativeMip2d, NativeMips, BcTiled, BcExpanded, NativeDepth;
     FLOAT ResourceMinLod;
     PS4_D3D11_SUBRESOURCE InlineSubresource, *Subresources;
 } PS4_D3D11_RESOURCE;
@@ -168,6 +168,7 @@ Ps4Alloc(SIZE_T Bytes)
 @Ps4UseNativeMips@
 @Ps4OpenNativeMips@
 @Ps4EmitBcTiledCopy@
+@Ps4StencilOffset@
 @Ps4PackResourceMinLod@
 @Ps4FillNativeMipsSrv@
 @Ps4FillSrvBinding@
@@ -372,7 +373,7 @@ TestStencilViews(void)
     UINT Offset, i, a;
 
     for (a = 0; a < 3; ++a)
-        Subs[a] = (PS4_D3D11_SUBRESOURCE){a * Slice, 100, 30, 1, 512, Slice};
+        Subs[a] = (PS4_D3D11_SUBRESOURCE){a * Slice, 100, 30, 1, 512, Slice, 0};
     Res.ByteSize = Res.TotalAllocBytes = 3 * Slice;
     for (i = 0; i < 2; ++i)
     {
@@ -389,6 +390,45 @@ TestStencilViews(void)
         Srv.Ps4Format = i ? PS4_3D_FMT_D32_FLOAT : PS4_3D_FMT_D24_UNORM_S8_UINT;
         CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == 2 * Slice && Binding.PitchBytes == 512);
     }
+
+    /* Contiguous planes: the view of the last two slices of either. */
+    Res.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    for (a = 0; a < 3; ++a)
+        Subs[a] = (PS4_D3D11_SUBRESOURCE){a * Depth, 100, 30, 1, 512, Depth, 3 * Depth + a * 128 * 32};
+    Srv.Subresource = Srv.FirstArraySlice = 1;
+    Srv.ArraySize = 2;
+    Srv.Ps4Format = PS4_3D_FMT_S8_UINT_IN_Y;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == 3 * Depth + 128 * 32);
+    CHECK(Binding.DepthOrArray == 2 && Binding.ByteSize == 2 * 128 * 32 && Binding.PitchBytes == 128);
+    Srv.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == Depth && Binding.ByteSize == 2 * Depth);
+    CHECK(!Ps4ViewLayers(&Res, &Subs[0], 0, 3, 0, TRUE)); /* A record takes no layers with a stencil. */
+    Subs[0].StencilOffset = 0;
+    CHECK(Ps4ViewLayers(&Res, &Subs[0], 0, 3, 0, TRUE) == 3);
+
+    /* The native layout of 100 x 30 texels with two levels: pitches of 128 and 64, rows of 32 and 16. */
+    Res.NativeDepth = TRUE;
+    Res.MipLevels = 2;
+    Res.SubresourceCount = 6;
+    for (a = 0; a < 3; ++a)
+    {
+        Subs[2 * a] = (PS4_D3D11_SUBRESOURCE){a * Depth, 100, 30, 1, 512, Depth, 5 * Depth + a * 4096};
+        Subs[2 * a + 1] = (PS4_D3D11_SUBRESOURCE){4 * Depth + a * Depth / 4, 50, 15, 1, 256, Depth / 4,
+                                                 5 * Depth + 4 * 4096 + a * 1024};
+    }
+    Res.ByteSize = Res.TotalAllocBytes = 5 * (Depth + 4096);
+    Srv.Subresource = 1 * 2;
+    Srv.MipLevels = 2;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == 0 && Binding.ByteSize == 5 * Depth);
+    CHECK(Binding.PitchBytes == PS4_3D_SRV_NATIVE_SLICES(1, 3) && Binding.MipLevels == 2 && Binding.DepthOrArray == 2);
+    CHECK(Binding.Flags == (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
+                            PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)));
+    Srv.Ps4Format = PS4_3D_FMT_S8_UINT_IN_Y;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == 5 * Depth && Binding.ByteSize == 5 * 4096);
+    CHECK(Ps4LayerRows(&Res, &Subs[1]) == 16);
+    Res.NativeDepth = FALSE;
+    Srv.MipLevels = Srv.ArraySize = Res.MipLevels = 1;
+    Res.SubresourceCount = 3;
 
     /* Decoded BC textures have the encoding of the view. */
     Res.BcExpanded = TRUE;

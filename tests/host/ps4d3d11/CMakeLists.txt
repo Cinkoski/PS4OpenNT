@@ -245,7 +245,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
-              Ps4ViewportScissor Ps4LayerRows Ps4EmitDrawRecord Ps4TryDrawRecord
+              Ps4ViewportScissor Ps4LayerRows Ps4DsvStencilOffset Ps4EmitDrawRecord Ps4TryDrawRecord
               Ps4OutputsPosition Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
@@ -292,7 +292,7 @@ add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
 
 foreach(entry Ps4IsPitchAlignedForCb Ps4NativeMipLayout Ps4SetNativeMips Ps4UseNativeMips Ps4OpenNativeMips
               Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
-              Ps4EmitBcTiledCopy Ps4LayerRows Ps4ViewLayers)
+              Ps4EmitBcTiledCopy Ps4StencilOffset Ps4LayerRows Ps4ViewLayers)
     umd_function(${entry})
 endforeach()
 configure_file(native-mips-test.c.in native-mips-test.c @ONLY)
@@ -301,7 +301,7 @@ target_include_directories(ps4d3d11_native_mips_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_native_mips_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.native_mips COMMAND ps4d3d11_native_mips_test)
 
-foreach(entry Ps4HasSeparateStencilPlane Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice)
+foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice)
     umd_function(${entry})
 endforeach()
 configure_file(depth-texture-test.c.in depth-texture-test.c @ONLY)

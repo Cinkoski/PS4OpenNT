@@ -594,12 +594,27 @@ Ps4UploadBcBlocks(BYTE *Dst, UINT DstPitch, UINT DstX, UINT DstY,
     }
 }
 
+/* From the start of the allocation to the stencil of a tiled slice that has one. */
+static UINT
+Ps4StencilOffset(const PS4_D3D11_SUBRESOURCE *Sub)
+{
+    return Sub->StencilOffset ? Sub->StencilOffset : Sub->Offset +
+        Ps4AlignUpU32(Sub->RowPitch * Ps4AlignUpU32(Sub->Height, 8U), PS4_D3D11_SURFACE_ALIGN);
+}
+
+/* DsvStencilOffset of a record. */
+static ULONG
+Ps4DsvStencilOffset(const PS4_D3D11_SUBRESOURCE *Sub)
+{
+    return Sub->StencilOffset ? (Sub->StencilOffset - Sub->Offset) / 256U : 0UL;
+}
+
 static VOID
 Ps4GetDepthSlice(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub, VOID *Base, PS4_DEPTH_SLICE *Out)
 {
     Out->Texels = (BYTE *)Base + Sub->Offset;
     Out->Stencil = Res->DepthTiled && Ps4HasSeparateStencilPlane(Res->DxgiFormat, Res->Ps4Format) ?
-        Out->Texels + Ps4AlignUpU32(Sub->RowPitch * Ps4AlignUpU32(Sub->Height, 8U), PS4_D3D11_SURFACE_ALIGN) : NULL;
+        (BYTE *)Base + Ps4StencilOffset(Sub) : NULL;
     Out->RowPitch = Sub->RowPitch;
     Out->TexelBytes = Res->BytesPerPixel;
     Out->Tiled = Res->DepthTiled;
@@ -2732,6 +2747,83 @@ Ps4UseNativeMips(
                               Args->pMipInfoList[0].TexelDepth, Levels, Span);
 }
 
+/*
+ * Places the slices of a depth texture that has several, with the pitches and offsets already
+ * set for stencil planes between the slices. The depth of all slices of a level must be
+ * contiguous for views of them, and so must the stencil. Views of several levels need the
+ * native mip layout of both planes, whose sampling has a gate. FALSE if the size overflows.
+ */
+static BOOL
+Ps4PlaceDepthPlanes(const PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT *Size)
+{
+    const BOOL HasStencil = Ps4HasSeparateStencilPlane(Res->DxgiFormat, Res->Ps4Format);
+    const PS4_D3D11_SUBRESOURCE *Base = &Res->Subresources[0];
+    PS4_GFX7_MIP_LEVEL Depth[PS4_GFX7_MIP_MAX_LEVELS], Stencil[PS4_GFX7_MIP_MAX_LEVELS];
+    PS4_GFX7_MIP_DESC Desc = {0};
+    ULONG DepthSpan, StencilSpan = 0;
+    UINT64 End = 0;
+    UINT m, a;
+
+    if (!Res->DepthTiled || Res->IsShared || Res->SubresourceCount <= 1U)
+        return TRUE;
+    Desc.Width = Base->Width;
+    Desc.Height = Base->Height;
+    Desc.Depth = 1U;
+    Desc.Layers = Res->ArraySize;
+    Desc.Levels = Res->MipLevels;
+    Desc.DepthTiled = TRUE;
+    if (Dev->HasDepthMips && Dev->HasDepthPlanes && Res->MipLevels > 1U &&
+        (Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) != 0U)
+    {
+        Desc.ElementBytes = 1U;
+        Res->NativeDepth = !HasStencil || Ps4Gfx7MipLayout(&Desc, Stencil, &StencilSpan);
+        Desc.ElementBytes = Res->BytesPerPixel;
+        Res->NativeDepth = Res->NativeDepth && Ps4Gfx7MipLayout(&Desc, Depth, &DepthSpan);
+    }
+    if (Res->NativeDepth)
+        End = (UINT64)DepthSpan + StencilSpan;
+    else if (!HasStencil || !Dev->HasDepthPlanes)
+        return TRUE;
+    else
+        for (m = 0; m < Res->MipLevels; ++m)
+        {
+            const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[m];
+
+            Depth[m].Offset = (ULONG)End;
+            Depth[m].PitchBytes = Sub->RowPitch;
+            Depth[m].SliceBytes = Sub->RowPitch * Ps4AlignUpU32(Sub->Height, 8U);
+            End += (UINT64)Depth[m].SliceBytes * Res->ArraySize;
+        }
+    if (End > UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U))
+        return FALSE;
+    if (!Res->NativeDepth)
+    {
+        DepthSpan = (ULONG)End;
+        for (m = 0; m < Res->MipLevels; ++m)
+        {
+            Stencil[m].Offset = (ULONG)End - DepthSpan;
+            Stencil[m].SliceBytes = Depth[m].SliceBytes / Res->BytesPerPixel;
+            End += (UINT64)Stencil[m].SliceBytes * Res->ArraySize;
+        }
+        if (End > UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U))
+            return FALSE;
+    }
+
+    for (m = 0; m < Res->MipLevels; ++m)
+        for (a = 0; a < Res->ArraySize; ++a)
+        {
+            PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[m + a * Res->MipLevels];
+
+            Sub->Offset = Depth[m].Offset + a * Depth[m].SliceBytes;
+            Sub->RowPitch = Depth[m].PitchBytes;
+            Sub->SlicePitch = Depth[m].SliceBytes;
+            if (HasStencil)
+                Sub->StencilOffset = DepthSpan + Stencil[m].Offset + a * Stencil[m].SliceBytes;
+        }
+    *Size = (UINT)End;
+    return TRUE;
+}
+
 static VOID APIENTRY
 Ps4CreateResource(
     D3D10DDI_HDEVICE hDevice,
@@ -3071,6 +3163,14 @@ Ps4CreateResource(
         }
         if (Res->NativeMip2d || Res->NativeMips)
             Offset = NativeSpan;
+        if (!Ps4PlaceDepthPlanes(Dev, Res, &Offset))
+        {
+            if (Res->Subresources != &Res->InlineSubresource)
+                Ps4Free(Res->Subresources);
+            Res->Subresources = NULL;
+            Ps4SetError(Dev, E_OUTOFMEMORY);
+            return;
+        }
         Res->ByteSize = Offset;
         if (Res->BcTiled && Res->Usage == D3D10_DDI_USAGE_DYNAMIC)
         {
@@ -5249,8 +5349,9 @@ Ps4CreateShaderResourceView(
         if (Res->DxgiFormat != DXGI_FORMAT_R32G8X24_TYPELESS ||
             (Srv->DxgiFormat != DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS &&
              Srv->DxgiFormat != DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ||
-            (Srv->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Srv->Dimension != D3D10DDIRESOURCE_TEXTURE2D) ||
-            Srv->MipLevels != 1U || Srv->ArraySize != 1U)
+            (Srv->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Srv->Dimension != D3D10DDIRESOURCE_TEXTURE2D &&
+             Srv->Dimension != D3D10DDIRESOURCE_TEXTURECUBE) ||
+            (Srv->ArraySize != 1U && Res->Subresources[Srv->Subresource].StencilOffset == 0U))
         {
             Srv->Resource = NULL;
             Ps4SetError(Dev, E_NOTIMPL);
@@ -5263,7 +5364,7 @@ Ps4CreateShaderResourceView(
     else if (Res != NULL && Res->Ps4Format == PS4_3D_FMT_D24_UNORM_S8_UINT &&
              Srv->DxgiFormat == DXGI_FORMAT_X24_TYPELESS_G8_UINT)
     {
-        if (Srv->MipLevels != 1U || Srv->ArraySize != 1U)
+        if (Srv->ArraySize != 1U && Res->Subresources[Srv->Subresource].StencilOffset == 0U)
         {
             Srv->Resource = NULL;
             Ps4SetError(Dev, E_NOTIMPL);
@@ -5271,6 +5372,9 @@ Ps4CreateShaderResourceView(
         }
         Srv->Ps4Format = PS4_3D_FMT_S8_UINT_IN_Y;
     }
+    /* Without the native layout, a view only reaches its first level. */
+    if (Res != NULL && Res->DepthTiled && !Res->NativeDepth)
+        Srv->MipLevels = 1U;
 }
 
 static VOID APIENTRY
@@ -7719,6 +7823,7 @@ Ps4ClearDepthStencilView(
         Cmd->DsvWidth = Sub->Width;
         Cmd->DsvHeight = Sub->Height;
         Cmd->DsvPitchBytes = Sub->RowPitch;
+        Cmd->DsvStencilOffset = Ps4DsvStencilOffset(Sub);
         if (Res->MsaaSamples)
         {
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
@@ -7958,6 +8063,7 @@ Ps4ClearDepthStencilRect(
         Cmd->DsvWidth = Sub->Width;
         Cmd->DsvHeight = Sub->Height;
         Cmd->DsvPitchBytes = Sub->RowPitch;
+        Cmd->DsvStencilOffset = Ps4DsvStencilOffset(Sub);
         Cmd->DrawFlags |= PS4_3D_DRAW_SCISSOR_ENABLE;
         Cmd->ScissorLeft = Rect->left;
         Cmd->ScissorTop = Rect->top;
@@ -8014,6 +8120,8 @@ Ps4FillNativeMipsSrv(
     const UINT FirstLevel = Srv->Subresource % Res->MipLevels;
     const UINT FirstSlice = Srv->Subresource / Res->MipLevels;
     const UINT Levels = min(Srv->MipLevels ? Srv->MipLevels : 1U, Res->MipLevels - FirstLevel);
+    const BOOL Stencil = Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y;
+    const UINT Offset = Stencil ? Base->StencilOffset : Base->Offset;
     PS4_GFX7_MIP_DESC Desc = {0};
     ULONG Span;
 
@@ -8022,10 +8130,11 @@ Ps4FillNativeMipsSrv(
     Desc.Depth = Base->Depth;
     Desc.Layers = Res->ArraySize;
     Desc.Levels = FirstLevel + Levels;
-    Desc.ElementBytes = Res->BytesPerPixel;
+    Desc.ElementBytes = Stencil ? 1U : Res->BytesPerPixel;
     Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
+    Desc.DepthTiled = Res->NativeDepth != FALSE;
     if (Srv->Ps4Format == PS4_3D_FMT_UNKNOWN || !Ps4Gfx7MipLayout(&Desc, NULL, &Span) ||
-        Span > Res->TotalAllocBytes || (UINT64)Base->Offset + Span > Res->TotalAllocBytes)
+        Span > Res->TotalAllocBytes || (UINT64)Offset + Span > Res->TotalAllocBytes)
         return FALSE;
 
     Out->Format = (ULONG)Srv->Ps4Format;
@@ -8037,7 +8146,9 @@ Ps4FillNativeMipsSrv(
     Out->ByteSize = Span;
     Out->Flags = PS4_3D_SRV_FLAG_SET_DIM(SrvDim) | PS4_3D_SRV_FLAG_NATIVE_MIPS |
                  (FirstLevel << PS4_3D_SRV_MIP2D_FIRST_SHIFT);
-    *OutAllocOff = Base->Offset;
+    if (Res->NativeDepth)
+        Out->Flags |= PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
+    *OutAllocOff = Offset;
     return TRUE;
 }
 
@@ -8164,7 +8275,7 @@ Ps4FillSrvBinding(
                 break;
         }
 
-        if (Res->NativeMips ||
+        if (Res->NativeMips || Res->NativeDepth ||
             (Res->NativeMip2d && Srv->MipLevels > 1U && Srv->Ps4Format != PS4_3D_FMT_UNKNOWN &&
              !Ps4WddmIsNativeMip2dColorFormat(Srv->Ps4Format)))
         {
@@ -8181,13 +8292,12 @@ Ps4FillSrvBinding(
         TotalSpan = SpanEnd;
         if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT || Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y)
         {
-            UINT HeightAligned = Ps4AlignUpU32(Sub->Height, 8U);
             if (Srv->Ps4Format == PS4_3D_FMT_S8_UINT_IN_Y)
             {
-                AllocOff += Ps4AlignUpU32(Pitch * HeightAligned, PS4_D3D11_SURFACE_ALIGN);
+                AllocOff = Ps4StencilOffset(Sub);
                 Pitch /= 4U;
             }
-            TotalSpan = (UINT64)Pitch * HeightAligned;
+            TotalSpan = (UINT64)Pitch * Ps4AlignUpU32(Sub->Height, 8U) * DepthOrArray;
             if (AllocOff >= Res->TotalAllocBytes ||
                 TotalSpan > (UINT64)(Res->TotalAllocBytes - AllocOff))
                 return FALSE;
@@ -10258,7 +10368,7 @@ Ps4DrawMayBeElided(
 static UINT
 Ps4LayerRows(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub)
 {
-    return Res->NativeMips ? Sub->SlicePitch / Sub->RowPitch : Sub->Height;
+    return Res->NativeMips || Res->NativeDepth ? Sub->SlicePitch / Sub->RowPitch : Sub->Height;
 }
 
 /* Slices a draw can reach through a view, or 0 if the array layout has padding
@@ -10282,7 +10392,7 @@ Ps4ViewLayers(
         Layers = min(ArraySize, Res->ArraySize - FirstArraySlice);
     if (Layers <= 1U)
         return 1U;
-    if (Res->MsaaSamples || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Ps4LayerRows(Res, Sub), Depth))
+    if (Res->MsaaSamples || Sub->StencilOffset || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Ps4LayerRows(Res, Sub), Depth))
         return 0U;
     return min(Layers, PS4_3D_MAX_LAYERS);
 }
@@ -10809,7 +10919,7 @@ Ps4EmitDrawRecord(
             Layers = min(Layers, Ps4ViewLayers(Dsv->Resource,
                                                &Dsv->Resource->Subresources[Dsv->Subresource],
                                                Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE));
-        /* 0 also covers MSAA arrays and depth arrays with a stencil plane per slice. */
+        /* 0 also covers MSAA arrays and depth arrays with stencil. */
         if (Layers == 0U)
         {
             Ps4SetError(Dev, E_NOTIMPL);
@@ -11250,8 +11360,9 @@ Ps4EmitDrawRecord(
 
         Cmd->DsvFormat = (ULONG)((Dsv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Dsv->Ps4Format : Res->Ps4Format);
         Cmd->DsvWidth = Sub->Width;
-        Cmd->DsvHeight = Sub->Height;
+        Cmd->DsvHeight = Layers > 1U ? Ps4LayerRows(Res, Sub) : Sub->Height;
         Cmd->DsvPitchBytes = Sub->RowPitch;
+        Cmd->DsvStencilOffset = Ps4DsvStencilOffset(Sub);
         if (TargetW == 0)
         {
             TargetW = Sub->Width;
@@ -15441,6 +15552,8 @@ Ps4CreateDevice(
             Dev->HasExperimentalSrvExt = !IsD3D10 &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT) != 0;
             Dev->HasShaderScratch = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SHADER_SCRATCH) != 0;
+            Dev->HasDepthPlanes = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_PLANES) != 0;
+            Dev->HasDepthMips = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_MIPS) != 0;
             Dev->HasTextureFormats = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_TEXTURE_FORMATS) != 0;
             Dev->HasExperimentalPsUavs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_UAVS) != 0;
             Dev->HasExperimentalPsBufferUavs = Dev->HasExperimentalPsUavs &&
