@@ -3566,7 +3566,7 @@ SoftGpuPlatformStartScanout(
     Context->Hw.Gfx3d.ExperimentalPsUavsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
     Context->Hw.Gfx3d.ExperimentalSrvExtEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
