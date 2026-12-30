@@ -894,6 +894,70 @@ Ps4Dce8SetPrimary(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Unlike Ps4Dce8SetPrimary, change nothing but the surface address, with the same
+ * register sequence. It always releases the update lock and neither waits nor
+ * allocates, so the stop screen can use it at any IRQL.
+ */
+NTSTATUS
+Ps4Dce8QueueFlip(
+    _Inout_ PPS4_DCE8_STATE State,
+    _In_ ULONGLONG CpuPhysAddr)
+{
+    NTSTATUS Status;
+    ULONGLONG McAddr;
+    ULONG PitchPixels;
+    ULONG Pipe;
+    ULONG GrphUpdate;
+    ULONG FlipCtrl;
+    ULONG AddrHigh;
+    ULONG AddrLow;
+
+    if (State == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = Ps4Dce8ValidatePrimarySurface(State,
+                                           CpuPhysAddr,
+                                           State->ActivePitchBytes,
+                                           State->ActiveWidth,
+                                           State->ActiveHeight,
+                                           &McAddr,
+                                           &PitchPixels);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Pipe = State->ActiveCrtc;
+    if (!Ps4Dce8PipeRegInBounds(State, Pipe, PS4_DCE8_GRPH_FLIP_CONTROL))
+        return STATUS_INVALID_DEVICE_STATE;
+
+    AddrHigh = (ULONG)((McAddr >> 32) & PS4_DCE8_GRPH_ADDR_HIGH_MASK);
+    AddrLow = (ULONG)(McAddr & PS4_DCE8_GRPH_ADDR_LOW_MASK);
+
+    GrphUpdate = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_GRPH_UPDATE);
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_UPDATE,
+                       GrphUpdate | PS4_DCE8_GRPH_UPDATE_LOCK);
+
+    /* Take the address at the vertical blank, not at the next line. */
+    FlipCtrl = Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_GRPH_FLIP_CONTROL);
+    if ((FlipCtrl & PS4_DCE8_GRPH_FLIP_H_RETRACE_EN) != 0)
+    {
+        Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_FLIP_CONTROL,
+                           FlipCtrl & ~PS4_DCE8_GRPH_FLIP_H_RETRACE_EN);
+    }
+
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_PRIMARY_SURFACE_ADDRESS_HIGH, AddrHigh);
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_SECONDARY_SURFACE_ADDRESS_HIGH, AddrHigh);
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_PRIMARY_SURFACE_ADDRESS, AddrLow);
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_SECONDARY_SURFACE_ADDRESS, AddrLow);
+
+    Ps4Dce8PipeWrite32(State, Pipe, PS4_DCE8_GRPH_UPDATE,
+                       GrphUpdate & ~PS4_DCE8_GRPH_UPDATE_LOCK);
+    (VOID)Ps4Dce8PipeRead32(State, Pipe, PS4_DCE8_GRPH_UPDATE);
+
+    State->ActivePrimaryMc = McAddr;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 Ps4Dce8SetMode(
     _Inout_ PPS4_DCE8_STATE State,
