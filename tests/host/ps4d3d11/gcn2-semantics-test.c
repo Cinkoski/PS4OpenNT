@@ -1321,6 +1321,96 @@ test_quad_derivatives(void)
     return 0;
 }
 
+/* A shader with a derivative writes UAVs. Lanes 1 to 3 and 7 are helper pixels, and lane 5
+ * discards itself, so that only lanes 0, 4 and 6 may write. A lock around the count shows that
+ * a helper pixel does not wait for a value that it cannot store. */
+static int
+test_helper_pixel_writes(void)
+{
+    const char *name = "DXBC pixel UAVs without writes of helper pixels";
+    const uint64_t memory_base = UINT64_C(0x1000000), table_base = UINT64_C(0x2000000);
+    const uint32_t descriptor[4] = {(uint32_t)memory_base, 0u, 256u, 0u};
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    GCN2_SEM_VM vm;
+    uint32_t memory[64] = {0}, table[0x200] = {0};
+    uint32_t start, lane;
+
+    sm4_init(&builder, 0u);
+    start = sm4_begin(&builder, 0x9du);
+    sm5_resource_operand(&builder, 0x1eu, 1u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x62u);
+    sm4_destination(&builder, 1u, 0u, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x65u);
+    sm4_destination(&builder, 2u, 0u, 15u);
+    sm4_end(&builder, start);
+    sm4_decl_temps(&builder, 2u);
+    sm4_unary(&builder, 0x7au, 0u, 1u, 15u, 1u, 0u, 0x00u);     /* deriv_rtx_coarse r1, v0.x */
+    sm4_unary(&builder, 0x1cu, 0u, 0u, 1u, 1u, 0u, 0x00u);      /* ftou r0.x, v0.x: 4 * lane */
+    sm4_binary_imm(&builder, 0x20u, 0u, 0u, 2u, 0u, 0u, 0u, 20u);
+    start = sm4_begin(&builder, sm4_token(0x0du, 0, 1));        /* discard_nz r0.y */
+    sm4_source_scalar(&builder, 0u, 0u, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa6u);                         /* store_raw u1.x, r0.x, 42 */
+    sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_immediate_scalar(&builder, 42u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x30u);                          /* loop */
+    start = sm4_begin(&builder, 0xb8u);                         /* imm_atomic_exch r0.z, u1, 128, 1 */
+    sm4_destination(&builder, 0u, 0u, 4u);
+    sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+    sm4_immediate_scalar(&builder, 128u);
+    sm4_immediate_scalar(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x1fu);                         /* if_z r0.z */
+    sm4_source_scalar(&builder, 0u, 0u, 2u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xadu);                         /* atomic_iadd u1, 132, 1 */
+    sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+    sm4_immediate_scalar(&builder, 132u);
+    sm4_immediate_scalar(&builder, 1u);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0xa6u);                         /* store_raw u1.x, 128, 0 */
+    sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+    sm4_immediate_scalar(&builder, 128u);
+    sm4_immediate_scalar(&builder, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x02u);
+    sm4_instruction0(&builder, 0x15u);
+    sm4_instruction0(&builder, 0x16u);
+    sm4_mov(&builder, 2u, 0u, 15u, 0u, 1u, 0xe4u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, NULL, 0u, 0u, &program));
+    init_program_vm(&vm, &program, 0x71u);
+    memcpy(&table[(0x600u + 32u) / 4u], descriptor, sizeof(descriptor));
+    Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){(uint32_t)table_base, 0u}, 2u);
+    CHECK(name, !Gcn2SemMapMemory(&vm, memory_base, memory, sizeof(memory), 1));
+    CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0));
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        for (start = 0; start < 3u; ++start)
+            Gcn2SemSetInterpPlane(&vm, 0u, 0u, start, lane, f32_bits(lane * 4.0f));
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        Ps4GcnFreeProgram(&program);
+        return -1;
+    }
+    for (lane = 0; lane < ACTIVE_LANES; ++lane)
+        CHECK(name, memory[lane] == ((0x51u >> lane) & 1u ? 42u : 0u));
+    CHECK(name, memory[32] == 0u && memory[33] == 3u);
+    CHECK(name, vm.ExportExec[0] == 0x51u);
+    for (lane = 0; lane < ACTIVE_LANES; ++lane) /* The helper pixels still give the derivative. */
+        if ((0x51u >> lane) & 1u)
+            CHECK(name, vm.Exports[0][lane][0] == f32_bits(4.0f));
+    Ps4GcnFreeProgram(&program);
+    return 0;
+}
+
 static int
 test_pixel_discard_mask(void)
 {
@@ -3880,6 +3970,7 @@ main(int argc, char **argv)
     failures += test_pixel_interpolation() != 0;
     failures += test_quad_derivatives() != 0;
     failures += test_pixel_discard_mask() != 0;
+    failures += test_helper_pixel_writes() != 0;
     failures += test_texture_sampling() != 0;
     failures += test_image_store_and_atomic() != 0;
     failures += test_vertex_shader_as_ls() != 0;

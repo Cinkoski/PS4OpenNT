@@ -4685,6 +4685,30 @@ valid_ps_uav_operand(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t kind)
     return 0;
 }
 
+/* Helper and discarded pixels run a shader that needs whole quads, but must not write memory.
+ * Only the write itself stands between the two functions, and its operands come before. */
+static void
+begin_memory_write(GCN_CTX *c)
+{
+    if (c->NeedsWqm)
+        emit_sop1(c, SOP1_AND_SAVEEXEC_B64, SGPR_SCRATCH0, c->SgprLiveMask);
+}
+
+/* If returned is not UINT32_MAX, that VGPR gets the value of helper there. D3D leaves the result
+ * of an atomic in a helper pixel undefined, but a loop that waits for one has to end there, too. */
+static void
+end_memory_write(GCN_CTX *c, uint32_t returned, uint32_t helper)
+{
+    if (!c->NeedsWqm)
+        return;
+    if (returned != UINT32_MAX)
+    {
+        emit_sop2(c, SOP2_ANDN2_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0, c->SgprLiveMask);
+        emit_vop1(c, VOP1_MOV_B32, returned, helper);
+    }
+    emit_sop1(c, SOP1_MOV_B64, GCN_SRC_EXEC_LO, SGPR_SCRATCH0);
+}
+
 static uint32_t
 get_samp_sgpr(GCN_CTX *c, uint32_t slot)
 {
@@ -8641,6 +8665,7 @@ emit_store_raw_or_struct(GCN_CTX *c, int is_struct, const DXBC_OPERAND *ops, uin
         }
 
         srsrc = get_uav_sgpr(c, slot, 1);
+        begin_memory_write(c);
         if (mask == 0x1u || mask == 0x3u || mask == 0x7u || mask == 0xFu)
         {
             uint32_t cnt = (mask == 0x1u) ? 1u : (mask == 0x3u) ? 2u : (mask == 0x7u) ? 3u : 4u;
@@ -8661,6 +8686,7 @@ emit_store_raw_or_struct(GCN_CTX *c, int is_struct, const DXBC_OPERAND *ops, uin
                 }
             }
         }
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
         return;
     }
@@ -8745,8 +8771,10 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
         uint32_t vidx = c->ScratchAddr[0];
         load_operand_ch(c, addr, 0u, vidx);
         srsrc = get_uav_sgpr(c, slot, 1);
+        begin_memory_write(c);
         emit_mubuf_ex(c, MUBUF_STORE_FORMAT_XYZW, c->ScratchRes[0], vidx, srsrc,
                       GCN_SRC_ZERO, 0u, 1u, 1u, 0u, 4u);
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
     }
     else
@@ -8760,8 +8788,10 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
         if (dim == SM4_RES_DIM_TEXTURE3D || dim == SM4_RES_DIM_TEXTURE2DARRAY)
             load_operand_ch(c, addr, 2u, vaddr + naddr++);
         srsrc = get_uav_sgpr(c, slot, 0);
+        begin_memory_write(c);
         emit_mimg_ex(c, MIMG_STORE, c->ScratchRes[0], vaddr, srsrc, 0u,
                      0xFu, 1u, da, 1u, 4u, naddr);
+        end_memory_write(c, UINT32_MAX, 0u);
         emit_waitcnt(c, WAITCNT_VM0);
     }
 }
@@ -8893,6 +8923,9 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
         uint32_t dim  = (slot < MAX_UAVS && c->UavDim[slot] != 0u) ? c->UavDim[slot] : SM4_RES_DIM_BUFFER;
         uint32_t vdata_cnt = is_cmpswap ? 2u : 1u;
         int ps_struct = c->Stage == PS4_GCN_STAGE_PS && kind == RES_KIND_STRUCTURED;
+        /* A compare-exchange succeeds in a helper pixel, and the others find 0. */
+        const uint32_t returned = has_rtn ? c->ScratchRes[0] : UINT32_MAX;
+        const uint32_t helper = is_cmpswap ? GCN_VSRC(c->ScratchRes[1]) : GCN_SRC_ZERO;
 
         if (c->Stage == PS4_GCN_STAGE_PS)
         {
@@ -8938,9 +8971,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
                 load_operand_ch(c, addr, 0u, vaddr);
             }
             srsrc = get_uav_sgpr(c, slot, 1);
+            begin_memory_write(c);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vaddr, srsrc,
                           GCN_SRC_ZERO, 1u, ps_struct, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
         else if (dim == SM4_RES_DIM_BUFFER)
         {
@@ -8948,9 +8983,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             uint32_t srsrc;
             load_operand_ch(c, addr, 0u, vidx);
             srsrc = get_uav_sgpr(c, slot, 1);
+            begin_memory_write(c);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vidx, srsrc,
                           GCN_SRC_ZERO, 0u, 1u, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
         else
         {
@@ -8965,9 +9002,11 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             if (dim == SM4_RES_DIM_TEXTURE3D || dim == SM4_RES_DIM_TEXTURE2DARRAY)
                 load_operand_ch(c, addr, 2u, vaddr + naddr++);
             srsrc = get_uav_sgpr(c, slot, 0);
+            begin_memory_write(c);
             emit_mimg_ex(c, mimg_op, c->ScratchRes[0], vaddr, srsrc, 0u,
                          dmask, 1u, da, has_rtn ? 1u : 0u, vdata_cnt, naddr);
             emit_waitcnt(c, WAITCNT_VM0);
+            end_memory_write(c, returned, helper);
         }
     }
     else
@@ -10875,11 +10914,6 @@ compile_dxbc_attempt(
                           ctx.SoDecl ? SGPR_VS_SO_OFFSET + ctx.SoSlotCount : 16u;
     if (allocate_registers(&ctx) != 0)
         goto fail;
-    if (ctx.Stage == PS4_GCN_STAGE_PS && ctx.UsedUavMask && ctx.NeedsWqm)
-    {
-        ctx_fail(&ctx, "Pixel UAV writes with whole-quad execution are unsupported");
-        goto fail;
-    }
 
     emit_prologue(&ctx);
     if (ctx.Failed)
