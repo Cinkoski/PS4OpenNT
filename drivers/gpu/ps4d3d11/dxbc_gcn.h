@@ -330,7 +330,7 @@ typedef struct _PS4_GCN_PROGRAM
     uint32_t UsedVbMask;        /* Bitmask of vb0..vb3 used */
     uint32_t UsedUavMask;       /* Bitmask of u0..u7 used (CS/PS) */
     PS4_GCN_PS_UAV PsUavs[PS4_GCN_PHYSICAL_UAVS];
-    uint32_t UsedUavCounterMask; /* Bitmask of CS slots using hidden counters */
+    uint32_t UsedUavCounterMask; /* Bitmask of CS or PS slots using hidden counters */
     uint32_t ThreadGroupSize[3];/* CS dcl_thread_group X, Y, Z */
     uint32_t LdsBytes;          /* Total TGSM / LDS bytes allocated (CS) */
     uint32_t ScratchBytesPerWave; /* Whole KiB; zero without PS4_GCN_RSRC2_SCRATCH_EN */

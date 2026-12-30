@@ -65,6 +65,7 @@
 #define PS4_CS_TBL_UAV_DW(slot)         (0x80u + ((slot) * 8u))   /* +0x200: UAV0..UAV7 */
 #define PS4_PS_TBL_UAV_BYTES(slot)      (0x600u + (slot) * 32u)
 #define PS4_PS_TBL_UAV_DIM_BYTES(slot)  (0x500u + (slot) * 16u)
+#define PS4_PS_TBL_COUNTER_BYTES(slot)  (0x580u + (slot) * 16u)
 #define PS4_CS_TBL_UAV_DIM_DW(slot)     (0xC0u + ((slot) * 4u))   /* +0x300: UAV_DIM0..7 */
 #define PS4_CS_TBL_COUNTER_DW(slot)     (0xE0u + ((slot) * 4u))   /* +0x380: COUNTER0..7 */
 #define PS4_VS_TO_PS_TBL_BYTES         0x300u
@@ -3563,7 +3564,8 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
 
                     if ((stream[0] & 0xffu) != 0x50u || op.RegType != SM5_RT_UAV || op.Order != 1u ||
                         op.Idx[0].HasRel || slot >= MAX_UAVS || c->PsUavs[slot].Type ||
-                        !((PS_UAV_DIMS >> dim) & 1u) || (tok & 0x00820000u) || /* Counter or ROV. */
+                        !((PS_UAV_DIMS >> dim) & 1u) || (tok & 0x00020000u) || /* ROV */
+                        (kind != RES_KIND_STRUCTURED && (tok & 0x00800000u)) || /* Counter */
                         (kind == RES_KIND_STRUCTURED && (stride < 4u || stride > 2048u || (stride & 3u))) ||
                         (kind == RES_KIND_TYPED && (type < PS4_GCN_PS_UAV_UNORM || type > PS4_GCN_PS_UAV_FLOAT)))
                     {
@@ -8804,9 +8806,9 @@ emit_uav_counter_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32
     uint32_t value = c->ScratchRes[0];
     int consume = opcode == SM5_OP_IMM_ATOMIC_CONSUME;
 
-    if (c->Stage != PS4_GCN_STAGE_CS)
+    if (c->Stage != PS4_GCN_STAGE_CS && c->Stage != PS4_GCN_STAGE_PS)
     {
-        ctx_fail(c, "UAV counter opcode 0x%x requires a compute shader", opcode);
+        ctx_fail(c, "UAV counter opcode 0x%x requires a compute or pixel shader", opcode);
         return;
     }
     if (num_ops != 2u || ops[1].RegType != SM5_RT_UAV ||
@@ -8823,13 +8825,15 @@ emit_uav_counter_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32
     }
 
     c->UsedUavCounterMask |= 1u << slot;
-    emit_smrd(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_COUNTER_DW(slot));
-    emit_waitcnt(c, WAITCNT_LGKM0);
+    load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8,
+                   c->Stage == PS4_GCN_STAGE_PS ? PS4_PS_TBL_COUNTER_BYTES(slot) : PS4_CS_TBL_COUNTER_DW(slot) * 4u);
     emit_vop1(c, VOP1_MOV_B32, vaddr, GCN_SRC_ZERO);
     emit_vop1(c, VOP1_MOV_B32, value, consume ? GCN_SRC_NEG1_INT : GCN_SRC_ONE_INT);
+    begin_memory_write(c);
     emit_mubuf_ex(c, MUBUF_ATOMIC_ADD, value, vaddr, SGPR_TMP_DESC8,
                   GCN_SRC_ZERO, 1u, 0u, 1u, 0u, 1u);
     emit_waitcnt(c, WAITCNT_VM0);
+    end_memory_write(c, value, GCN_SRC_ZERO);
 
     if (ops[0].RegType == SM4_RT_NULL)
         return;

@@ -1323,13 +1323,15 @@ test_quad_derivatives(void)
 
 /* A shader with a derivative writes UAVs. Lanes 1 to 3 and 7 are helper pixels, and lane 5
  * discards itself, so that only lanes 0, 4 and 6 may write. A lock around the count shows that
- * a helper pixel does not wait for a value that it cannot store. */
+ * a helper pixel does not wait for a value that it cannot store. The hidden counter of u2 gives
+ * three values and takes them back. */
 static int
 test_helper_pixel_writes(void)
 {
     const char *name = "DXBC pixel UAVs without writes of helper pixels";
     const uint64_t memory_base = UINT64_C(0x1000000), table_base = UINT64_C(0x2000000);
     const uint32_t descriptor[4] = {(uint32_t)memory_base, 0u, 256u, 0u};
+    const uint32_t counter[4] = {(uint32_t)memory_base + 160u, 0u, 4u, 0u};
     SM4_BUF builder;
     PS4_GCN_PROGRAM program = {0};
     GCN2_SEM_VM vm;
@@ -1339,6 +1341,10 @@ test_helper_pixel_writes(void)
     sm4_init(&builder, 0u);
     start = sm4_begin(&builder, 0x9du);
     sm5_resource_operand(&builder, 0x1eu, 1u, 0u, 1);
+    sm4_end(&builder, start);
+    start = sm4_begin(&builder, 0x9eu | (1u << 23));            /* dcl_uav_structured_opc u2, 4 */
+    sm5_resource_operand(&builder, 0x1eu, 2u, 0u, 1);
+    sm4_push(&builder, 4u);
     sm4_end(&builder, start);
     start = sm4_begin(&builder, 0x62u);
     sm4_destination(&builder, 1u, 0u, 1u);
@@ -1381,13 +1387,37 @@ test_helper_pixel_writes(void)
     sm4_instruction0(&builder, 0x02u);
     sm4_instruction0(&builder, 0x15u);
     sm4_instruction0(&builder, 0x16u);
+    for (lane = 0; lane < 2u; ++lane)
+    {
+        start = sm4_begin(&builder, 0xb2u + lane);              /* imm_atomic_alloc/consume r0.w, u2 */
+        sm4_destination(&builder, 0u, 0u, 8u);
+        sm5_resource_operand(&builder, 0x1eu, 2u, 0u, 1);
+        sm4_end(&builder, start);
+        start = sm4_begin(&builder, 0x29u);                     /* ishl r0.w, 1, r0.w */
+        sm4_destination(&builder, 0u, 0u, 8u);
+        sm4_immediate_scalar(&builder, 1u);
+        sm4_source_scalar(&builder, 0u, 0u, 3u);
+        sm4_end(&builder, start);
+        start = sm4_begin(&builder, 0xaau);                     /* atomic_or u1, 136 + 4 * n, r0.w */
+        sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+        sm4_immediate_scalar(&builder, 136u + 4u * lane);
+        sm4_source_scalar(&builder, 0u, 0u, 3u);
+        sm4_end(&builder, start);
+        start = sm4_begin(&builder, 0xadu);                     /* atomic_iadd u1, 144 + 4 * n, r0.w */
+        sm5_resource_operand(&builder, 0x1eu, 1u, 1u, 1);
+        sm4_immediate_scalar(&builder, 144u + 4u * lane);
+        sm4_source_scalar(&builder, 0u, 0u, 3u);
+        sm4_end(&builder, start);
+    }
     sm4_mov(&builder, 2u, 0u, 15u, 0u, 1u, 0xe4u);
     sm4_instruction0(&builder, 0x3eu);
     sm4_finish(&builder);
 
     CHECK(name, !Ps4GcnCompileDxbc(builder.Data, builder.Len, NULL, 0u, NULL, 0u, NULL, 0u, 0u, &program));
+    CHECK(name, program.UsedUavMask == 6u && program.UsedUavCounterMask == 4u);
     init_program_vm(&vm, &program, 0x71u);
     memcpy(&table[(0x600u + 32u) / 4u], descriptor, sizeof(descriptor));
+    memcpy(&table[(0x580u + 32u) / 4u], counter, sizeof(counter));
     Gcn2SemSetSgprs(&vm, 0u, (const uint32_t[]){(uint32_t)table_base, 0u}, 2u);
     CHECK(name, !Gcn2SemMapMemory(&vm, memory_base, memory, sizeof(memory), 1));
     CHECK(name, !Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0));
@@ -1403,6 +1433,9 @@ test_helper_pixel_writes(void)
     for (lane = 0; lane < ACTIVE_LANES; ++lane)
         CHECK(name, memory[lane] == ((0x51u >> lane) & 1u ? 42u : 0u));
     CHECK(name, memory[32] == 0u && memory[33] == 3u);
+    for (lane = 0; lane < 4u; ++lane) /* Bits 0 to 2, each once. */
+        CHECK(name, memory[34 + lane] == 7u);
+    CHECK(name, memory[40] == 0u);
     CHECK(name, vm.ExportExec[0] == 0x51u);
     for (lane = 0; lane < ACTIVE_LANES; ++lane) /* The helper pixels still give the derivative. */
         if ((0x51u >> lane) & 1u)

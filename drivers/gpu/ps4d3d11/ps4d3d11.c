@@ -8498,7 +8498,7 @@ Ps4FillPsUavBinding(
     const PS4_FORMAT_INFO *Format;
     ULONGLONG Span;
 
-    /* The shader compiler refuses counters, so a view that has one is a plain view here. */
+    /* The counter of a view has a slot of its own. */
     if (Uav->IsBuffer != (Decl->Dim == PS4_GCN_UAV_BUFFER) || !Ps4FillUavBinding(Uav, Out, OutAllocOff))
         return FALSE;
 
@@ -8575,6 +8575,46 @@ Ps4EmitPsUavs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT Fir
         Ps4AddPatchAddr(Dev, CmdOff, (UINT)((BYTE *)&Uavs[i].Address - (BYTE *)Cmd), Res->hAllocation,
                         Offsets[First + i], TRUE);
         Ps4MarkResourceQueued(Dev, Res);
+    }
+}
+
+/* The number of slots from the first to the last one in the mask. */
+static UINT
+Ps4SlotRange(UINT Mask, UINT *First)
+{
+    UINT Count = 0U;
+
+    *First = 0U;
+    while (Mask != 0U && ((Mask >> *First) & 1U) == 0U)
+        ++*First;
+    while ((Mask >> *First) >> Count)
+        ++Count;
+    return Count;
+}
+
+/* The same for the counters that the pixel shader uses. One without a buffer keeps no value. */
+static VOID
+Ps4EmitPsUavCounters(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT Mask)
+{
+    PS4_3D_SRV_BINDING *Counters;
+    UINT First, Count = Ps4SlotRange(Mask, &First), i;
+
+    if (Count == 0U)
+        return;
+    Counters = Ps4AppendExtSection(Cmd, PS4_3D_EXT_STAGE_PS_UAV, PS4_3D_PS_UAV_COUNTER_SLOT(First), Count);
+    for (i = 0; i < Count; ++i)
+    {
+        PS4_D3D11_UAV *Uav = Dev->PsUavs[First + i];
+
+        if (((Mask >> (First + i)) & 1U) == 0U || Uav == NULL || Uav->hCounterAllocation == 0)
+            continue;
+        Counters[i].Format = PS4_3D_FMT_R32_UINT;
+        Counters[i].Width = Counters[i].Height = Counters[i].DepthOrArray = Counters[i].MipLevels = 1UL;
+        Counters[i].PitchBytes = Counters[i].ByteSize = PS4_3D_CS_COUNTER_BYTES;
+        Counters[i].Flags = PS4_3D_SRV_FLAG_BUFFER;
+        Ps4AddPatchAddr(Dev, CmdOff, (UINT)((BYTE *)&Counters[i].Address - (BYTE *)Cmd), Uav->hCounterAllocation,
+                        0, TRUE);
+        Uav->CounterLastQueuedBatch = Dev->CurrentBatch;
     }
 }
 
@@ -10542,7 +10582,7 @@ Ps4EmitDrawRecord(
     const PS4_GS_DRAW_BINDINGS *GsBindings;
     PS4_EXT_SRVS ExtSrvs[5] = {{0}}; /* VS, PS, then the mapped stages. */
     UINT ExtBytes, ExtBindings, ScratchBytes;
-    UINT PsUavMask = 0, FirstPsUav = 0, PsUavCount = 0;
+    UINT PsUavMask = 0, FirstPsUav = 0, PsUavCount = 0, PsCounterCount = 0;
     PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS] = {0};
     UINT PsUavOffsets[PS4_3D_MAX_CS_UAVS];
     PS4_SEPARATE_DRAW_SRV SplitVs[PS4_3D_MAX_VS_SRVS] = {0}, SplitPs[PS4_3D_MAX_PS_SRVS] = {0};
@@ -11107,13 +11147,12 @@ Ps4EmitDrawRecord(
             Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
+        PsCounterCount = Ps4SlotRange(PsVar->UsedUavCounterMask, &FirstPsUav);
+        PsUavCount = Ps4SlotRange(PsUavMask, &FirstPsUav);
         for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
         {
             if ((PsUavMask & (1U << i)) == 0U)
                 continue;
-            if (PsUavCount == 0U)
-                FirstPsUav = i;
-            PsUavCount = i + 1U - FirstPsUav;
             if (Dev->PsUavs[i] == NULL && PsVar->PsUavs[i].Dim != PS4_GCN_UAV_BUFFER)
                 PsUavBindings[i].Flags = PS4_3D_PS_UAV_NULL_IMAGE;
             if (Dev->PsUavs[i] != NULL &&
@@ -11246,11 +11285,12 @@ Ps4EmitDrawRecord(
     MaxDrawBindings = 5U + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS +
                       PS4_3D_MAX_PS_SRVS + Dev->NumRtvs +
                       (SeparateSrvs ? PS4_3D_MAX_VS_SRVS : 0U) +
-                      PsUavCount + (PointGs ? 3U : 0U) + (Tess ? 3U : 0U) +
+                      PsUavCount + PsCounterCount + (PointGs ? 3U : 0U) + (Tess ? 3U : 0U) +
                       (GsSo ? ActiveSoTargets * 2U : 0U) + (DrawAuto ? 1U : 0U) + ExtBindings +
                       (ScratchBytes != 0U ? 1U : 0U);
     ExtBytes += Ps4ExtSectionBytes(ScratchBytes != 0U, ExtBytes);
     ExtBytes += Ps4ExtSectionBytes(PsUavCount, ExtBytes);
+    ExtBytes += Ps4ExtSectionBytes(PsCounterCount, ExtBytes);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD) + ExtBytes,
                                MaxDrawBindings + QueryPatch, MaxDrawBindings + QueryPatch))
     {
@@ -11744,6 +11784,8 @@ Ps4EmitDrawRecord(
         Ps4EmitExtSrvs(Dev, Cmd, CmdOff, ExtSrvs, ARRAYSIZE(ExtSrvs));
     Ps4EmitScratchRing(Dev, Cmd, CmdOff, ScratchBytes);
     Ps4EmitPsUavs(Dev, Cmd, CmdOff, FirstPsUav, PsUavCount, PsUavBindings, PsUavOffsets);
+    if (PsCounterCount != 0U)
+        Ps4EmitPsUavCounters(Dev, Cmd, CmdOff, PsVar->UsedUavCounterMask);
     if (TakeOcclusion)
         Ps4RecordQuerySample(Dev, &Dev->Occlusion, Cmd, CmdOff, PsVar != NULL);
     if (TakePipelineStats)
