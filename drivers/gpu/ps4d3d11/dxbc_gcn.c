@@ -8889,7 +8889,9 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
                 return;
             }
         }
-        /* MUBUF/MIMG cmpswap order: vdata[0] = src (val1), vdata[1] = cmp (val0) */
+        /* The descriptor comes last, because an operand can load that of a constant buffer
+         * into the same registers.
+         * MUBUF/MIMG cmpswap order: vdata[0] = src (val1), vdata[1] = cmp (val0) */
         if (is_cmpswap)
         {
             load_operand_ch(c, val1, 0u, c->ScratchRes[0]);
@@ -8903,7 +8905,7 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
         if (kind == RES_KIND_RAW || kind == RES_KIND_STRUCTURED)
         {
             uint32_t vaddr = c->ScratchAddr[0];
-            uint32_t srsrc = get_uav_sgpr(c, slot, 1);
+            uint32_t srsrc;
             if (ps_struct)
                 emit_ps_struct_addr(c, addr, addr, 1u, c->UavStride[slot], 4u);
             else if (kind == RES_KIND_STRUCTURED)
@@ -8918,6 +8920,7 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             {
                 load_operand_ch(c, addr, 0u, vaddr);
             }
+            srsrc = get_uav_sgpr(c, slot, 1);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vaddr, srsrc,
                           GCN_SRC_ZERO, 1u, ps_struct, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
@@ -8925,8 +8928,9 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
         else if (dim == SM4_RES_DIM_BUFFER)
         {
             uint32_t vidx = c->ScratchAddr[0];
-            uint32_t srsrc = get_uav_sgpr(c, slot, 1);
+            uint32_t srsrc;
             load_operand_ch(c, addr, 0u, vidx);
+            srsrc = get_uav_sgpr(c, slot, 1);
             emit_mubuf_ex(c, mubuf_op, c->ScratchRes[0], vidx, srsrc,
                           GCN_SRC_ZERO, 0u, 1u, has_rtn ? 1u : 0u, 0u, vdata_cnt);
             emit_waitcnt(c, WAITCNT_VM0);
@@ -8936,13 +8940,14 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
             uint32_t vaddr = c->ScratchAddr[0];
             uint32_t naddr = 0u;
             uint32_t da = (dim == SM4_RES_DIM_TEXTURE1DARRAY || dim == SM4_RES_DIM_TEXTURE2DARRAY) ? 1u : 0u;
-            uint32_t srsrc = get_uav_sgpr(c, slot, 0);
+            uint32_t srsrc;
             uint32_t dmask = is_cmpswap ? 0x3u : 0x1u;
             load_operand_ch(c, addr, 0u, vaddr + naddr++);
             if (dim != SM4_RES_DIM_TEXTURE1D)
                 load_operand_ch(c, addr, 1u, vaddr + naddr++);
             if (dim == SM4_RES_DIM_TEXTURE3D || dim == SM4_RES_DIM_TEXTURE2DARRAY)
                 load_operand_ch(c, addr, 2u, vaddr + naddr++);
+            srsrc = get_uav_sgpr(c, slot, 0);
             emit_mimg_ex(c, mimg_op, c->ScratchRes[0], vaddr, srsrc, 0u,
                          dmask, 1u, da, has_rtn ? 1u : 0u, vdata_cnt, naddr);
             emit_waitcnt(c, WAITCNT_VM0);
