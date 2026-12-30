@@ -327,6 +327,22 @@ Ps4DxgiToPs4Format(DXGI_FORMAT Format)
     return (PS4_3D_FORMAT)Ps4DxgiFormatInfo(Format)->Ps4Format;
 }
 
+/* The format of a texture or its view, UNKNOWN if its gate is off. */
+static PS4_3D_FORMAT
+Ps4DxgiToTextureFormat(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
+{
+    const PS4_DXGI_FORMAT_INFO *Info = Ps4DxgiFormatInfo(Format);
+
+    return (Info->Flags & PS4_DXGI_EXTRA) != 0U && !Dev->HasTextureFormats ?
+        PS4_3D_FMT_UNKNOWN : (PS4_3D_FORMAT)Info->Ps4Format;
+}
+
+static BOOL
+Ps4DxgiIsPacked422(DXGI_FORMAT Format)
+{
+    return Format == DXGI_FORMAT_R8G8_B8G8_UNORM || Format == DXGI_FORMAT_G8R8_G8B8_UNORM;
+}
+
 static BOOL
 Ps4IsBgraOrBgrxFormat(DXGI_FORMAT Format, BOOL *OutIsBgrx)
 {
@@ -555,7 +571,8 @@ Ps4AlignTextureRowPitch(UINT Width, UINT Bpp, BOOL IsBlockCompressed)
         Align = 64U * Bpp;
     if (RawBytes == 0)
         RawBytes = Align;
-    return Ps4AlignUpU32(RawBytes, Align);
+    /* 12-byte texels have an alignment that is not a power of two. */
+    return (RawBytes + Align - 1U) / Align * Align;
 }
 
 static VOID
@@ -2638,7 +2655,7 @@ Ps4CreateResource(
     Res->MapFlags = pCreateResource->MapFlags;
     Res->MiscFlags = pCreateResource->MiscFlags;
     Res->DxgiFormat = pCreateResource->Format;
-    Res->Ps4Format = Ps4DxgiToPs4Format(pCreateResource->Format);
+    Res->Ps4Format = Ps4DxgiToTextureFormat(Dev, pCreateResource->Format);
     Res->BytesPerPixel = Ps4DxgiFormatBpp(pCreateResource->Format);
     Res->StructureByteStride = pCreateResource->ByteStride;
     Res->IsBlockCompressed = Ps4DxgiIsBlockCompressed(pCreateResource->Format);
@@ -2863,6 +2880,8 @@ Ps4CreateResource(
                 d = pCreateResource->pMipInfoList[m].TexelDepth;
             }
             if (w == 0) w = 1;
+            /* Small levels still hold whole pairs of texels. */
+            if (Ps4DxgiIsPacked422(Res->DxgiFormat)) w = Ps4AlignUpU32(w, 2U);
             if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D || h == 0) h = 1;
             if (Res->Dimension != D3D10DDIRESOURCE_TEXTURE3D || d == 0) d = 1;
 
@@ -3225,7 +3244,7 @@ Ps4OpenResource(
 
         Res->Dimension = D3D10DDIRESOURCE_TEXTURE2D;
         Res->DxgiFormat = Fmt;
-        Res->Ps4Format = Ps4DxgiToPs4Format(Fmt);
+        Res->Ps4Format = Ps4DxgiToTextureFormat(Dev, Fmt);
         Res->BytesPerPixel = Bpp;
         Res->MipLevels = 1;
         Res->ArraySize = 1;
@@ -3252,7 +3271,7 @@ Ps4OpenResource(
 
         Res->Dimension = (D3D10DDIRESOURCE_TYPE)SharedDesc->ResourceDimension;
         Res->DxgiFormat = (DXGI_FORMAT)SharedDesc->DxgiFormat;
-        Res->Ps4Format = Ps4DxgiToPs4Format(Res->DxgiFormat);
+        Res->Ps4Format = Ps4DxgiToTextureFormat(Dev, Res->DxgiFormat);
         if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
         {
             Ps4SetError(Dev, E_NOTIMPL);
@@ -4774,7 +4793,7 @@ Ps4CreateShaderResourceView(
     Srv->DxgiFormat = (pCreateSRV->Format != DXGI_FORMAT_UNKNOWN)
         ? pCreateSRV->Format : (Res ? Res->DxgiFormat : DXGI_FORMAT_UNKNOWN);
     Srv->Ps4Format = (Srv->DxgiFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
-        ? PS4_3D_FMT_B8G8R8X8_SRGB : Ps4DxgiToPs4Format(Srv->DxgiFormat);
+        ? PS4_3D_FMT_B8G8R8X8_SRGB : Ps4DxgiToTextureFormat(Dev, Srv->DxgiFormat);
     Srv->Dimension = pCreateSRV->ResourceDimension;
 
     if (Res && Res->MsaaSamples)
@@ -4904,15 +4923,7 @@ Ps4CreateShaderResourceView(
     }
 
     if (Srv->IsBuffer && !Srv->IsRawBuffer && !Srv->IsStructuredBuffer)
-    {
-        switch (Srv->DxgiFormat)
-        {
-            case DXGI_FORMAT_R32G32B32_FLOAT: Srv->Ps4Format = PS4_3D_FMT_R32G32B32_FLOAT; break;
-            case DXGI_FORMAT_R32G32B32_UINT:  Srv->Ps4Format = PS4_3D_FMT_R32G32B32_UINT;  break;
-            case DXGI_FORMAT_R32G32B32_SINT:  Srv->Ps4Format = PS4_3D_FMT_R32G32B32_SINT;  break;
-            default: break;
-        }
-    }
+        Srv->Ps4Format = Ps4DxgiToPs4Format(Srv->DxgiFormat);
 
     if (Res != NULL && !Srv->IsBuffer)
     {
@@ -12342,10 +12353,11 @@ Ps4CheckFormatSupport(
     if (Format == DXGI_FORMAT_NV12 && Dev && Dev->HasUvdDecode)
         Caps = D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT;
     /* Level 10_0 makes XR_BIAS optional, and nothing here scans it out. Higher levels report it anyway. */
-    else if (!Info->Known || Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM)
+    else if (!Info->Known || Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM ||
+             (Ps4DxgiIsPacked422(Format) && (!Dev || !Dev->HasTextureFormats)))
         Caps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
     /* The runtime takes the depth-stencil use of a format without DDI bits from the format. */
-    if (Info->Flags & PS4_DXGI_SAMPLE)
+    if ((Info->Flags & PS4_DXGI_SAMPLE) || ((Info->Flags & PS4_DXGI_EXTRA) && Dev && Dev->HasTextureFormats))
         Caps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
     if (Info->Flags & PS4_DXGI_RENDER)
         Caps |= D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
@@ -15131,6 +15143,7 @@ Ps4CreateDevice(
             Dev->HasExperimentalSrvExt = !IsD3D10 &&
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT) != 0;
             Dev->HasShaderScratch = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SHADER_SCRATCH) != 0;
+            Dev->HasTextureFormats = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_TEXTURE_FORMATS) != 0;
             Dev->HasExperimentalPsUavs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_UAVS) != 0;
             Dev->HasExperimentalPsBufferUavs = Dev->HasExperimentalPsUavs &&
                 (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS) != 0;

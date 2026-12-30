@@ -2805,9 +2805,7 @@ ULONG
 Ps4Gfx3dFormatBytesPerPixel(
     _In_ ULONG Format)
 {
-    const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
-
-    return (Info->Flags & PS4_FMT_BUFFER_ONLY) != 0U ? 0UL : Info->Bytes;
+    return Ps4FormatInfo(Format)->Bytes;
 }
 
 typedef struct _PS4_WDDM_CB_FMT
@@ -2890,7 +2888,7 @@ Ps4WddmMapImgFormat(
     const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
 
     RtlZeroMemory(Out, sizeof(*Out));
-    if (Info->ImgData == 0U || (Info->Flags & PS4_FMT_BUFFER_ONLY) != 0U)
+    if (Info->ImgData == 0U)
         return FALSE;
     Ps4WddmFillImgFormat(Info, Out);
     return TRUE;
@@ -3137,7 +3135,7 @@ Ps4WddmMapBufferSrvFormat(
     const PS4_FORMAT_INFO *Info = Ps4FormatInfo(Format);
 
     RtlZeroMemory(Out, sizeof(*Out));
-    if ((Info->Flags & (PS4_FMT_BUFFER | PS4_FMT_BUFFER_ONLY)) == 0U)
+    if ((Info->Flags & PS4_FMT_BUFFER) == 0U)
         return FALSE;
     /* BUF_DATA_FORMAT_* and BUF_NUM_FORMAT_* number these formats as the image enums do. */
     Ps4WddmFillImgFormat(Info, Out);
@@ -3597,7 +3595,7 @@ Ps4WddmVolumeSrvLayout(
         Level.DepthOrArray == 0 || Level.DepthOrArray > 2048UL ||
         !Ps4WddmMapImgFormat(Srv->Format, &Format) ||
         Format.BlockCompressed || Format.Depth1dTiled ||
-        Format.Bpp == 0 || (Format.Bpp & (Format.Bpp - 1UL)) != 0 ||
+        Format.Bpp == 0 ||
         (McAddr & 255ULL) != 0)
     {
         return FALSE;
@@ -3608,7 +3606,7 @@ Ps4WddmVolumeSrvLayout(
     Align = max(256UL, 64UL * Format.Bpp);
     for (Mip = 0; Mip < MipCount; ++Mip)
     {
-        Level.PitchBytes = (Level.Width * Format.Bpp + Align - 1UL) & ~(Align - 1UL);
+        Level.PitchBytes = (Level.Width * Format.Bpp + Align - 1UL) / Align * Align;
         if (Mip == 0 && Level.PitchBytes != Srv->PitchBytes)
             return FALSE;
         if (Descs != NULL)
@@ -3842,7 +3840,7 @@ Ps4WddmValidBltExtent(
     PS4_WDDM_IMG_FMT ImgFmt;
     ULONG PitchPixels;
 
-    if (SrcFormat == PS4_3D_FMT_S8_UINT_IN_Y ||
+    if (SrcFormat == PS4_3D_FMT_S8_UINT_IN_Y || (Ps4FormatInfo(SrcFormat)->Flags & PS4_FMT_EXTRA) != 0U ||
         !Ps4WddmValidRasterExtent(Cmd->SrcWidth, Cmd->SrcHeight) ||
         !Ps4WddmValidRasterExtent(DstWidth, DstHeight))
         return FALSE;

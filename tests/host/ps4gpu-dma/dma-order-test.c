@@ -7219,8 +7219,41 @@ static void TestRgb32BufferSrv(void)
         srv.ByteSize = 23;
         Ps4WddmBuildSrvDesc(base, &srv, desc);
         CHECK(desc[2] == 1);
-        CHECK(!Ps4WddmMapImgFormat(formats[i], &image));
+        CHECK(Ps4WddmMapImgFormat(formats[i], &image) && image.Bpp == 12);
     }
+}
+
+/* Images that need the GfxTextureFormats gate: 12-byte texels, and pairs of texels in 4 bytes. */
+static void TestExtraImageSrvs(void)
+{
+    static const struct { ULONG Format, Data, Number, Bytes; } rows[] = {
+        {PS4_3D_FMT_R32G32B32_FLOAT, 13, 7, 12}, {PS4_3D_FMT_R32G32B32_UINT, 13, 4, 12},
+        {PS4_3D_FMT_R32G32B32_SINT, 13, 5, 12}, {PS4_3D_FMT_R8G8_B8G8_UNORM, 32, 0, 2},
+        {PS4_3D_FMT_G8R8_G8B8_UNORM, 33, 0, 2}};
+    const PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_DRAW};
+    PS4_WDDM_3D_CMD blit = {.Op = PS4_3D_OP_BLT_CONVERT, .SrcWidth = 16, .SrcHeight = 16};
+    ULONG desc[8];
+    ULONGLONG span;
+
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
+    {
+        PS4_3D_SRV_BINDING srv = {.Format = rows[i].Format, .Width = 100, .Height = 3, .DepthOrArray = 2,
+                                  .MipLevels = 1, .PitchBytes = 128 * rows[i].Bytes,
+                                  .Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)};
+        PS4_WDDM_CB_FMT color;
+
+        Ps4WddmBuildSrvDesc(0x120000, &srv, desc);
+        CHECK(desc[0] == 0x1200 && desc[1] == (rows[i].Data << 20 | rows[i].Number << 26));
+        CHECK(desc[2] == (99UL | 2UL << 14) && desc[3] == (13UL << 28 | 8UL << 20 | 0x3acUL));
+        CHECK(desc[4] == (127UL << 13 | 1UL) && desc[5] == 1UL << 13);
+        CHECK(Ps4WddmSrvSpanBytes(&srv) == (128 * 5 + 100) * rows[i].Bytes);
+        CHECK(Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span) && span >= Ps4WddmSrvSpanBytes(&srv));
+        srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+        CHECK(Ps4Gfx3dVolumeSrvSpan(&srv, &span) && span == 128 * 6 * rows[i].Bytes);
+        CHECK(!Ps4WddmMapCbFormat(rows[i].Format, &color));
+        CHECK(!Ps4WddmValidBltExtent(&blit, rows[i].Format, 0x1000, 16, 16));
+    }
+    CHECK(Ps4WddmValidBltExtent(&blit, PS4_3D_FMT_R8G8B8A8_UNORM, 0x1000, 16, 16));
 }
 
 static void TestLocalResourceTranslation(void)
@@ -7979,6 +8012,7 @@ int main(void)
     TestStencilSrv();
     TestBgrxSrgbSrv();
     TestRgb32BufferSrv();
+    TestExtraImageSrvs();
     TestExtendedSrvTables();
     puts("PASS: DMA ordering, retries, volume layouts, MRT, CS counters, 1x draws, indexed cuts, early depth/stencil and integer RTVs");
     return 0;

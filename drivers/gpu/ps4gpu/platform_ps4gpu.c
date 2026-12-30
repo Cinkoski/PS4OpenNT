@@ -3565,6 +3565,10 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxShaderScratch");
+    Context->Hw.Gfx3d.TextureFormatsEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTextureFormats");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
@@ -6237,6 +6241,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT;
     if (Context != NULL && Context->Hw.Gfx3d.ShaderScratchEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_SHADER_SCRATCH;
+    if (Context != NULL && Context->Hw.Gfx3d.TextureFormatsEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_TEXTURE_FORMATS;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
@@ -8397,6 +8403,48 @@ Ps4MsaaSrvsQualified(
     return TRUE;
 }
 
+/* FALSE if an image view has a format that images do not have, or that needs its gate. */
+static BOOLEAN
+Ps4ImageFormatsQualified(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_reads_(Count) const PS4_3D_SRV_BINDING *Views,
+    _In_ ULONG Count,
+    _In_ BOOLEAN Uavs)
+{
+    ULONG i;
+
+    for (i = 0; i < Count; ++i)
+        if ((Views[i].Flags & PS4_3D_SRV_FLAG_BUFFER) == 0UL &&
+            (Ps4FormatInfo(Views[i].Format)->Flags & PS4_FMT_EXTRA) != 0U &&
+            (Uavs || !Gfx3d->TextureFormatsEnabled ||
+             /* The UMD pads 12-byte rows to 64 texels, and they have no known mip layout. */
+             (Views[i].Format != PS4_3D_FMT_R8G8_B8G8_UNORM && Views[i].Format != PS4_3D_FMT_G8R8_G8B8_UNORM &&
+              ((Views[i].Flags & (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_NATIVE_MIP2D)) != 0UL ||
+               Views[i].PitchBytes % 768UL != 0UL))))
+            return FALSE;
+    return TRUE;
+}
+
+static BOOLEAN
+Ps4RecordImageFormatsQualified(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    if (!Ps4ImageFormatsQualified(Gfx3d, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS, FALSE) ||
+        (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) &&
+         !Ps4ImageFormatsQualified(Gfx3d, Cmd->VsSrvs, PS4_3D_MAX_VS_SRVS, FALSE)) ||
+        ((Cmd->Op == PS4_3D_OP_DISPATCH || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) &&
+         !Ps4ImageFormatsQualified(Gfx3d, Cmd->CsUavs, RTL_NUMBER_OF(Cmd->CsUavs), TRUE)))
+        return FALSE;
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage != PS4_3D_EXT_STAGE_SCRATCH &&
+            !Ps4ImageFormatsQualified(Gfx3d, Ps4WddmExtSrvs(Section), Section->Count, FALSE))
+            return FALSE;
+    return TRUE;
+}
+
 NTSTATUS
 SoftGpuPlatformRender(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -8538,6 +8586,12 @@ SoftGpuPlatformRender(
                  Section = Ps4WddmNextExtSection(Cmd, Section))
                 if (!Ps4MsaaSrvsQualified(&Context->Hw.Gfx3d, Ps4WddmExtSrvs(Section), Section->Count))
                     return STATUS_NOT_SUPPORTED;
+        }
+        if (Cmd->Op == PS4_3D_OP_DRAW || Cmd->Op == PS4_3D_OP_DISPATCH)
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+            if (Context != NULL && !Ps4RecordImageFormatsQualified(&Context->Hw.Gfx3d, Cmd))
+                return STATUS_NOT_SUPPORTED;
         }
         if (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd))
         {

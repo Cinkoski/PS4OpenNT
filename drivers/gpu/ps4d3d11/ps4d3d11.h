@@ -636,6 +636,7 @@ typedef struct _PS4_D3D11_DEVICE
     UINT ScratchRingBytes;
     UINT64 ScratchRingBatch;
     BOOL HasShaderScratch;
+    BOOL HasTextureFormats; /* Textures of the PS4_DXGI_EXTRA formats can be read by shaders. */
     BOOL HasHardwareResourceMinLod;
     BOOL HasTessellation;
     BOOL HasTessellationGs; /* With a geometry shader or stream output behind it. */
