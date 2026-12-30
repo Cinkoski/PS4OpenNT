@@ -31,7 +31,7 @@ foreach(entry Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockDisca
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
               Ps4SetPredication Ps4CopyStructureCount
               Ps4QueuePredicateResult Ps4GetDrawPredicate Ps4PatchDrawPredicate Ps4PredicateAllows Ps4ReadQueryFence Ps4QueryGetData
-              Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
+              Ps4NoteReadAfterWrite Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
               Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
