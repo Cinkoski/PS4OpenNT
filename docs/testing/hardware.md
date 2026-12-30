@@ -536,8 +536,13 @@ The `omuav` cases use a feature level 11_0 device and need the gate `ps-uav`, so
   formats and `GetDimensions`. They come last; start with `om_uav_texture`. A message about one
   of the formats names it, and its counterpart in `formats_uav_*` does the same with a compute
   shader, so a failure of only one of the two is not about the format itself.
-- `om_uav_texture_unbound` runs last, because a wrong descriptor of an empty slot can hang the
-  GPU.
+- `om_uav_counters`, `om_uav_append` and `om_uav_append_draw` cover counters. If only
+  `om_uav_append_draw` fails, look at the copy of the count into the arguments of the draw.
+- `om_uav_helpers` draws small rectangles with derivatives and `Sample`. Too many `pixels`, or
+  a count above 1 in `runs`, means that helper pixels stored something; a wrong blue channel
+  means that the derivatives after a discard are wrong, and a wrong alpha channel the mip.
+- `om_uav_texture_unbound` and `om_uav_compute_unbound` run last, because a wrong descriptor of
+  an empty slot can hang the GPU.
 - `om_uav_gs*`, `om_uav_msaa*`, `om_uav_predicate_gpu` and `om_uav_resources` also need the gates
   of those paths. `tess_ps_uav` covers patches.
 
