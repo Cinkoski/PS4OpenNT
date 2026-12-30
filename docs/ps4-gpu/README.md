@@ -98,7 +98,7 @@ creates a device. Every line goes to the debug output and to
 `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`:
 
 ```text
-ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 other=0) locks=95 lock_us=210400
+ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 hazard=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=0 submit_us=96000 present_us=150000
 ```
 
 | Field | Meaning, since the line before |
@@ -108,19 +108,25 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `flushes` | submissions to the kernel |
 | `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws |
 | `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use |
-| `present`, `other` | presents, and all other reasons: queries, `Flush`, copies on the CPU, destroyed objects |
+| `present`, `other` | presents, and the rest of `flushes` |
+| `api`, `query` | Direct3D 10 and 11: `Flush` of the program or the runtime, and reads of a query of queued commands |
+| `hazard` | Direct3D 10 and 11: the runtime reports a read of a resource that queued commands write |
+| `cpu` | Direct3D 10 and 11: a copy or `DrawAuto` that the CPU does |
+| `dxgi`, `destroy` | Direct3D 10 and 11: DXGI blt, buffer rotation, mode set and shared resolve; destroyed objects that queued commands use |
 | `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
+| `submit_us`, `present_us` | Direct3D 10 and 11: the microseconds in the submission and present calls of the kernel |
 
 `ps4ogl.dll` uses the same line: `draws` counts draws of GLSL programs (one per
 instance), `flushes` their kernel escapes, `locks` and `lock_us` fence waits, and
-`full`, `map`, `update` and `present` stay zero. It also fills three fields that are
-zero for Direct3D: `draw_us` is the CPU time inside program draws, `submit_us` the part
-of it in draw escapes, and `present_us` the time in `SwapBuffers`. A large
-`draw_us - submit_us` means that the CPU spends its time preparing vertices and state.
+all reasons except `other` stay zero. There, `draw_us` is the CPU time inside program
+draws, `submit_us` the part of it in draw escapes, and `present_us` the time in
+`SwapBuffers`. A large `draw_us - submit_us` means that the CPU spends its time
+preparing vertices and state. Direct3D leaves `draw_us` at zero, and Direct3D 9 also
+the other two.
 
-A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. Time in
-the submission and present calls of the kernel is not in it. A program that ends or
-stops presenting loses the counts since its last line.
+A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. A
+`submit_us` near it means that submission waits, as when too much work is queued. A
+program that ends or stops presenting loses the counts since its last line.
 
 ## Limiting UART Diagnostics
 
