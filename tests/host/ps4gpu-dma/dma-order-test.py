@@ -306,6 +306,14 @@ submit = re.search(r"^NTSTATUS\nPs4WddmDmaSubmitCommand\(.*?^\}$",
                    dma_source, re.MULTILINE | re.DOTALL)
 gart_gate = re.search(r"^static BOOLEAN\nPs4WddmFailOnGartQuarantineLocked\(.*?^\}$",
                       dma_source, re.MULTILINE | re.DOTALL)
+dma_view = re.search(r"^static const UCHAR \*\nPs4WddmGetDmaView\(.*?^\}$", dma_source, re.MULTILINE | re.DOTALL)
+map_buffer = re.search(r"^static BOOLEAN\nPs4WddmMapDmaBuffer\(.*?^\}\n\nstatic VOID\nPs4WddmUnmapDmaBuffer\(.*?^\}$",
+                       dma_source, re.MULTILINE | re.DOTALL)
+dma_header = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.h").read_text()
+view_type = re.search(r"^#define PS4_WDDM_DMA_VIEW_MAGIC.*?^\} PS4_WDDM_DMA_VIEW, \*PPS4_WDDM_DMA_VIEW;$",
+                      dma_header, re.MULTILINE | re.DOTALL)
+if not dma_view or not map_buffer or not view_type:
+    raise RuntimeError("Could not extract the DMA buffer mapping")
 if not submit or not gart_gate or "    PendingCount =" not in submit.group():
     raise RuntimeError("Could not extract WDDM submit admission")
 # Exercise the unmodified admission prefix; the rest of the submit path is a stub.
@@ -319,7 +327,18 @@ typedef bool BOOLEAN;
 typedef uint32_t ULONG, *PULONG;
 typedef uint64_t ULONGLONG;
 typedef int NTSTATUS, KIRQL;
+typedef unsigned char UCHAR;
+typedef void *PVOID;
+typedef size_t SIZE_T;
+typedef uintptr_t ULONG_PTR;
+typedef BOOLEAN *PBOOLEAN;
+typedef union { int64_t QuadPart; } PHYSICAL_ADDRESS;
+#define VOID void
+#define MmCached 1
+#define NT_SUCCESS(status) ((status) >= 0)
 #define _In_
+#define _In_opt_
+#define _Out_
 #define _Inout_
 #define TRUE true
 #define FALSE false
@@ -341,14 +360,18 @@ typedef struct {
     NTSTATUS FaultStatus;
     GMC *Gmc;
     int Lock;
+    PVOID SlabCpuVa;
+    ULONGLONG SlabPhysBase;
+    SIZE_T SlabSize;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 typedef struct { SOFTGPU_ENGINE Engines[1]; } SOFTGPU_DEVICE, *PSOFTGPU_DEVICE;
 typedef struct {
     ULONG NodeOrdinal, EngineOrdinal, SubmissionFenceId;
     struct { BOOLEAN NullRendering; } Flags;
-    struct { int64_t QuadPart; } DmaBufferPhysicalAddress;
-    ULONG DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset;
-    void *hContext;
+    PHYSICAL_ADDRESS DmaBufferPhysicalAddress;
+    ULONG DmaBufferSubmissionStartOffset, DmaBufferSubmissionEndOffset, DmaBufferPrivateDataSize;
+    ULONGLONG DmaBufferVirtualAddress;
+    void *pDmaBufferPrivateData, *hContext;
 } DXGKARG_SUBMITCOMMAND;
 static void KeAcquireSpinLock(int *lock, KIRQL *irql) { assert(!*lock); *lock = 1; *irql = 0; }
 static void KeReleaseSpinLock(int *lock, KIRQL irql) { (void)irql; assert(*lock); *lock = 0; }
@@ -357,7 +380,16 @@ static void Ps4WddmFailLocked(PPS4_WDDM_DMA_STATE w, ULONG fence, NTSTATUS statu
 static void Ps4WddmArmTimerLocked(PPS4_WDDM_DMA_STATE w, ULONG delay)
 { assert(w->Lock && delay == PS4_WDDM_PUMP_MS); w->TimerArmed = TRUE; }
 static PSOFTGPU_PROCESS SubmitOwner;
-""" + gart_gate.group() + "\n" + submit_prefix + r"""
+static UCHAR Memory[256];
+static int64_t MappedPhys;
+static SIZE_T MappedBytes;
+static PVOID MmMapIoSpace(PHYSICAL_ADDRESS phys, SIZE_T bytes, int cache)
+{ assert(!MappedBytes && cache == MmCached); MappedPhys = phys.QuadPart; MappedBytes = bytes; return Memory + phys.QuadPart - 0x1000; }
+static void MmUnmapIoSpace(PVOID va, SIZE_T bytes)
+{ assert(va == Memory + MappedPhys - 0x1000 && bytes == MappedBytes); MappedBytes = 0; }
+static NTSTATUS SoftGpu2dResolveSlabRange(ULONGLONG base, SIZE_T size, ULONGLONG address, ULONGLONG length, SIZE_T *offset)
+{ (void)base; (void)size; (void)address; (void)length; (void)offset; assert(0); return -1; }
+""" + view_type.group() + "\n" + dma_view.group() + "\n" + map_buffer.group() + "\n" + gart_gate.group() + "\n" + submit_prefix + r"""
     SubmitOwner = Process;
     KeReleaseSpinLock(&Wddm->Lock, OldIrql);
     return STATUS_NOT_SUPPORTED;
@@ -379,6 +411,40 @@ int main(void)
     command.SubmissionFenceId = 41;
     assert(Ps4WddmDmaSubmitCommand(&w, &device, &command) == STATUS_SUCCESS);
     assert(w.FaultedFence == 40 && device.Engines[0].CurrentFence == 41 && !w.Lock);
+
+    /* Only the private data of the render path names a mapping, and only for its own buffer. */
+    PS4_WDDM_DMA_VIEW view = {.Magic=PS4_WDDM_DMA_VIEW_MAGIC, .Bytes=128, .Phys={0x1000}, .Va=Memory};
+    const UCHAR *base;
+    BOOLEAN mapped;
+    command.Flags.NullRendering = FALSE;
+    command.DmaBufferPhysicalAddress.QuadPart = 0x1000;
+    command.DmaBufferSubmissionEndOffset = 128;
+    assert(!Ps4WddmGetDmaView(&command));
+    command.pDmaBufferPrivateData = &view;
+    command.DmaBufferPrivateDataSize = sizeof(view) - 1;
+    assert(!Ps4WddmGetDmaView(&command));
+    command.DmaBufferPrivateDataSize = sizeof(view);
+    assert(Ps4WddmGetDmaView(&command) == Memory);
+    command.DmaBufferVirtualAddress = 0x100000;
+    assert(!Ps4WddmGetDmaView(&command));
+    command.DmaBufferVirtualAddress = 0;
+    command.DmaBufferSubmissionEndOffset = 129;
+    assert(!Ps4WddmGetDmaView(&command));
+    command.DmaBufferSubmissionEndOffset = 128;
+    view.Phys.QuadPart++;
+    assert(!Ps4WddmGetDmaView(&command));
+    view.Phys.QuadPart--;
+    view.Magic = 0;
+    assert(!Ps4WddmGetDmaView(&command));
+
+    /* A known mapping costs nothing; otherwise only the range is mapped. */
+    assert(Ps4WddmMapDmaBuffer(&w, view.Phys, Memory, 64, 128, &base, &mapped));
+    assert(base == Memory && !mapped && !MappedBytes);
+    Ps4WddmUnmapDmaBuffer(base, 64, 128, mapped);
+    assert(Ps4WddmMapDmaBuffer(&w, view.Phys, NULL, 64, 128, &base, &mapped));
+    assert(base == Memory && mapped && MappedPhys == 0x1040 && MappedBytes == 64);
+    Ps4WddmUnmapDmaBuffer(base, 64, 128, mapped);
+    assert(!MappedBytes && !Ps4WddmMapDmaBuffer(&w, view.Phys, Memory, 64, 64, &base, &mapped));
     return 0;
 }
 """
