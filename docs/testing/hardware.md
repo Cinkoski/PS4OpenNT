@@ -532,11 +532,18 @@ The `omuav` cases use a feature level 11_0 device and need the gate `ps-uav`, so
   visible result; too many in `om_uav_depth_early` means that the depth test came too late.
 - A failure of `om_uav_draw_to_draw`, `om_uav_indirect` or `om_uav_turns` alone means that a
   flush between two commands is missing.
+- `om_uav_texture*`, `om_uav_format_*` and `om_uav_dimensions` cover textures, the other typed
+  formats and `GetDimensions`. They come last; start with `om_uav_texture`. A message about one
+  of the formats names it, and its counterpart in `formats_uav_*` does the same with a compute
+  shader, so a failure of only one of the two is not about the format itself.
+- `om_uav_texture_unbound` runs last, because a wrong descriptor of an empty slot can hang the
+  GPU.
 - `om_uav_gs*`, `om_uav_msaa*`, `om_uav_predicate_gpu` and `om_uav_resources` also need the gates
   of those paths. `tess_ps_uav` covers patches.
 
-DXVK on lavapipe passes all of them but `om_uav_predicate*`, because it ignores predicates, and
-`om_uav_gs_so`, because it draws nothing for rasterized stream output.
+DXVK on lavapipe passes all of them but `om_uav_predicate*`, because it ignores predicates,
+`om_uav_gs_so`, because it draws nothing for rasterized stream output, and
+`om_uav_texture_slices`, where it ignores the first slice of the view.
 
 ### Feature level 11_0 cases
 
