@@ -66,6 +66,7 @@ typedef int NTSTATUS;
 typedef struct
 {
     BOOLEAN ExperimentalSrvExtEnabled, ShaderScratchEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
+    BOOLEAN TextureFormatsEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN DrawAutoProbePassed, TessProbePassed, TessGsProbePassed;
@@ -297,6 +298,58 @@ static void TestScratch(void)
         CHECK(Render() == STATUS_SUCCESS);
     }
     Context.Hw.Gfx3d.ShaderScratchEnabled = FALSE;
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
+}
+
+/* Images of the formats without hardware proof need their gate in every table, and are never written. */
+static void TestTextureFormats(void)
+{
+    const BOOLEAN srv_ext = Context.Hw.Gfx3d.ExperimentalSrvExtEnabled;
+    const PS4_3D_SRV_BINDING rgb32 = {.Format = PS4_3D_FMT_R32G32B32_FLOAT, .Width = 20, .Height = 2,
+                                      .PitchBytes = 768, .DepthOrArray = 1, .MipLevels = 1};
+    PS4_WDDM_3D_CMD *cmd;
+    PS4_3D_SRV_BINDING *srv;
+    ULONG i;
+
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = TRUE;
+    for (i = 0; i < 3; ++i)
+    {
+        CommandBytes = PatchCount = 0;
+        cmd = BeginRecord(i == 2 ? PS4_3D_OP_DISPATCH : PS4_3D_OP_DRAW);
+        CommandBytes = cmd->Size;
+        if (i == 1)
+        {
+            srv = AddSection(cmd, PS4_3D_EXT_STAGE_PS, 16, 1);
+            CommandBytes = cmd->Size;
+            *srv = rgb32;
+        }
+        else
+        {
+            srv = &cmd->PsSrvs[3];
+            *srv = rgb32;
+            AddPatch(&srv->Address, 0);
+        }
+        Context.Hw.Gfx3d.TextureFormatsEnabled = FALSE;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        Context.Hw.Gfx3d.TextureFormatsEnabled = TRUE;
+        CHECK(Render() == STATUS_SUCCESS);
+        srv->PitchBytes = 1024;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        srv->PitchBytes = 256;
+        srv->Format = PS4_3D_FMT_R8G8_B8G8_UNORM;
+        CHECK(Render() == STATUS_SUCCESS);
+        Context.Hw.Gfx3d.TextureFormatsEnabled = FALSE;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        /* A typed buffer has no gate. */
+        *srv = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R32G32B32_FLOAT, .Width = 4, .PitchBytes = 12, .ByteSize = 48,
+                                    .Flags = PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER};
+        CHECK(Render() == STATUS_SUCCESS);
+    }
+    PatchCount = 0;
+    Context.Hw.Gfx3d.TextureFormatsEnabled = TRUE;
+    cmd->CsUavs[0] = rgb32;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.TextureFormatsEnabled = FALSE;
     Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
 }
 
@@ -570,6 +623,7 @@ int main(void)
     copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
     TestScratch();
+    TestTextureFormats();
     WriteOperation = 0;
     TestSoStats();
     TestTess();

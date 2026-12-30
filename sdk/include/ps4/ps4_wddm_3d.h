@@ -387,7 +387,7 @@ typedef enum _PS4_3D_FORMAT
     PS4_3D_FMT_R8G8B8A8_SINT    = 63,
     PS4_3D_FMT_R10G10B10A2_UINT = 64,
     PS4_3D_FMT_B8G8R8X8_SRGB    = 65, /* SRV only */
-    PS4_3D_FMT_R32G32B32_FLOAT  = 66, /* Typed buffer SRV only */
+    PS4_3D_FMT_R32G32B32_FLOAT  = 66, /* SRV only; images need GfxTextureFormats */
     PS4_3D_FMT_R32G32B32_UINT   = 67,
     PS4_3D_FMT_R32G32B32_SINT   = 68,
     PS4_3D_FMT_D32_FLOAT_S8X24_UINT = 69, /* DSV only */
@@ -395,7 +395,9 @@ typedef enum _PS4_3D_FORMAT
     PS4_3D_FMT_MSAA_D32S8_Z    = 71, /* MSAA SRV; allocation base, Z plane */
     PS4_3D_FMT_MSAA_D32S8_S    = 72, /* MSAA SRV; allocation base, S8 plane */
     PS4_3D_FMT_B4G4R4A4_UNORM  = 73,
-    PS4_3D_FMT_B4G4R4A4_SRGB   = 74
+    PS4_3D_FMT_B4G4R4A4_SRGB   = 74,
+    PS4_3D_FMT_R8G8_B8G8_UNORM = 75, /* SRV only; 4 bytes hold 2 texels */
+    PS4_3D_FMT_G8R8_G8B8_UNORM = 76
 } PS4_3D_FORMAT;
 
 static inline int
