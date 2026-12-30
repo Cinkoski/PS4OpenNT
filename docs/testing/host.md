@@ -31,6 +31,9 @@ texture, buffer, LDS and atomic results with independent reference values.
 same model. It compares every DWORD of the tessellation rings and the exports of the
 domain shader with a CPU model. `ps4d3d11.tess_draw` runs the draw path of the user-mode
 driver and checks the tessellation records with the validation of the miniport.
+`ps4d3d9.constants` runs the constant upload, flush and lock paths of the D3D9 driver
+against a GPU model that runs each batch as late as it may, and compares the constants
+and vertices that each queued draw reads.
 `ps4ogl.glsl_gcn_semantics` applies the same execution model to linked GLSL
 vertex and fragment shaders.
 `ps4d3d11.dxbc_gcn` remains an additional `llvm-mc` encoding round-trip test;
