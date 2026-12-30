@@ -535,11 +535,12 @@ static void RenderFormats(Test &T, bool Typeless)
 static void Render(Test &T) { RenderFormats(T, false); }
 static void RenderCast(Test &T) { RenderFormats(T, true); }
 
-/* The sum of two draws, in linear space for sRGB. */
+/* The sum of two draws, in linear space for sRGB. One run reports every wrong format. */
 static void Blend(Test &T)
 {
     D3D11_BLEND_DESC Desc = {};
     ID3D11BlendState *Add = NULL;
+    UINT Wrong = 0;
 
     T.W = EDGE_X;
     T.H = EDGE_Y;
@@ -589,7 +590,15 @@ static void Blend(Test &T)
         DrawValues(T, F, Second);
         ExpectCodes(T, F, Sum, (const BYTE *)T.ReadTexels(Texture, 0, EDGE_X, EDGE_Y, 1, F.Bytes), TEXELS, 1, "sum");
         Blame(T, F.Name);
+        if (T.Status == 1 && SUCCEEDED(T.Error))
+        {
+            Print("  %s", T.Message);
+            T.Status = 0;
+            ++Wrong;
+        }
     }
+    if (Wrong)
+        T.Fail("%u formats wrong, see the lines above", Wrong);
 }
 
 /* Point i shows the attribute of vertex i. */
