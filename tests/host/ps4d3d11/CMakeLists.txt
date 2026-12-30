@@ -29,7 +29,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4
               Ps4QueryTypeSupported Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
-              Ps4SetPredication
+              Ps4SetPredication Ps4CopyStructureCount
               Ps4QueuePredicateResult Ps4GetDrawPredicate Ps4PatchDrawPredicate Ps4PredicateAllows Ps4ReadQueryFence Ps4QueryGetData
               Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
               Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
