@@ -12311,6 +12311,18 @@ Ps4QueryGetData(
  * Format & Capability Queries
  * ============================================================================ */
 
+/* gather4 reads what a sampler can filter: no integers, and no resource formats without a view. */
+static BOOL
+Ps4DxgiFormatHasGather(DXGI_FORMAT Format)
+{
+    const PS4_DXGI_FORMAT_INFO *Info = Ps4DxgiFormatInfo(Format);
+    BOOL Signed;
+
+    return (Info->Flags & PS4_DXGI_SAMPLE) != 0U && Format != (DXGI_FORMAT)Info->Typeless &&
+           Ps4IntegerFormatBits(Format, &Signed) == 0U && Format != DXGI_FORMAT_X24_TYPELESS_G8_UINT &&
+           Format != DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+}
+
 static VOID APIENTRY
 Ps4CheckFormatSupport(
     D3D10DDI_HDEVICE hDevice,
@@ -12327,7 +12339,8 @@ Ps4CheckFormatSupport(
     Info = Ps4DxgiFormatInfo(Format);
     if (Format == DXGI_FORMAT_NV12 && Dev && Dev->HasUvdDecode)
         Caps = D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT;
-    else if (!Info->Known)
+    /* Level 10_0 makes XR_BIAS optional, and nothing here scans it out. Higher levels report it anyway. */
+    else if (!Info->Known || Format == DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM)
         Caps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
     /* The runtime takes the depth-stencil use of a format without DDI bits from the format. */
     if (Info->Flags & PS4_DXGI_SAMPLE)
@@ -12342,6 +12355,8 @@ Ps4CheckFormatSupport(
         Caps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
     if (Info->Flags & PS4_DXGI_UAV)
         Caps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES | D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
+    if (Ps4DxgiFormatHasGather(Format))
+        Caps |= D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER;
 
     if (Dev && Ps4MsaaColorFormatSupported(Dev, Format))
         Caps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET | D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
