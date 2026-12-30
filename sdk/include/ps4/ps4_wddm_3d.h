@@ -209,6 +209,7 @@ extern "C" {
 #define PS4_3D_MAX_CS_UAVS          8UL
 #define PS4_3D_SO_SLOTS             4UL
 #define PS4_3D_PS_UAV_DIM_OFFSET    0x500UL /* Relative to PS s[0:1]; 8 x 16 B like the SRV dimensions. */
+#define PS4_3D_PS_UAV_COUNTER_OFFSET 0x580UL /* The same; buffers of the hidden counters. */
 #define PS4_3D_PS_UAV_TBL_OFFSET    0x600UL /* The same; 8 x 32 B. */
 #define PS4_3D_MAX_INTERP_PARAMS    16UL
 #define PS4_3D_MAX_WIDE_INTERP_PARAMS (2UL * PS4_3D_MAX_INTERP_PARAMS)

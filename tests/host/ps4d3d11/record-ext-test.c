@@ -180,12 +180,12 @@ CheckPixelUavs(UCHAR *Buffer)
         PS4_WDDM_3D_CMD_VERSION, PS4_WDDM_3D_CMD_VERSION_MRT, PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS,
         PS4_WDDM_3D_CMD_VERSION_VS_SRVS, PS4_WDDM_3D_CMD_VERSION_GS_SO, PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO,
         PS4_WDDM_3D_CMD_VERSION_TESS, PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT};
-    const SECTION All[] = {{PS4_3D_EXT_STAGE_PS_UAV, 0, 8}};
+    const SECTION All[] = {{PS4_3D_EXT_STAGE_PS_UAV, 0, 8}, {PS4_3D_EXT_STAGE_PS_UAV, 8, 8}};
     const SECTION Behind[] = {{PS4_3D_EXT_STAGE_PS, 16, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1},
                               {PS4_3D_EXT_STAGE_PS_UAV, 1, 1}, {PS4_3D_EXT_STAGE_PS_UAV, 7, 1}};
     const SECTION Before[] = {{PS4_3D_EXT_STAGE_PS_UAV, 0, 1}, {PS4_3D_EXT_STAGE_SCRATCH, 0, 1}};
-    const SECTION Past[] = {{PS4_3D_EXT_STAGE_PS_UAV, 7, 2}};
-    const SECTION Slot[] = {{PS4_3D_EXT_STAGE_PS_UAV, 8, 1}};
+    const SECTION Past[] = {{PS4_3D_EXT_STAGE_PS_UAV, 15, 2}};
+    const SECTION Slot[] = {{PS4_3D_EXT_STAGE_PS_UAV, 16, 1}};
     PS4_WDDM_3D_CMD *Cmd = (PS4_WDDM_3D_CMD *)Buffer;
     const PS4_3D_EXT_SECTION *Section;
     ULONG i;
@@ -199,7 +199,7 @@ CheckPixelUavs(UCHAR *Buffer)
     for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
         CHECK(Ps4WddmIsExtPsUav(Cmd, Ps4WddmExtSrvs(Section)) == (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV));
 
-    CHECK(Check(Buffer, PS4_3D_OP_DRAW, All, 1) != 0);
+    CHECK(Check(Buffer, PS4_3D_OP_DRAW, All, 2) != 0);
     CHECK(!Ps4WddmHasExtSrvs(Cmd) && !Ps4WddmScratchRing(Cmd) && Ps4WddmHasPsUavs(Cmd));
     Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
     CHECK(!Ps4WddmValidExtLayout(Cmd)); /* No pixel shader. */
