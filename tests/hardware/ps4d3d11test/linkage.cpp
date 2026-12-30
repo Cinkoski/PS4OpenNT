@@ -14,37 +14,10 @@
  * console has no interfaces.
  */
 #include "test.h"
+#include "linkage_instances.h"
 #include "linkage_shaders.h"
 
-enum { VECTORS = 16, MAX_SLOTS = 8 };
-
-/* The number behind the name of an instance is its first vector in b2 or b5. */
-enum Kind { CONSTANT, SUM, LOOP, IMAGE };
-static const char *const ClassNames[] = {"CFixed", "CSum", "CLoop", "CImage"};
-
-struct Paint
-{
-    const char *Name;       /* NULL: only the application knows the instance. */
-    UINT Index;
-    Kind Class;
-    UINT Buffer, Vector, Texture, Sampler;
-};
-
-static const Paint Paints[] =
-{
-    {"b2_3", 0, SUM, 2, 3, 0, 0},
-    {"b5_0", 0, SUM, 5, 0, 0, 0},
-    {"b5_0", 1, SUM, 5, 2, 0, 0},
-    {"b5_0", 2, SUM, 5, 4, 0, 0},
-    {"b2_5", 0, IMAGE, 2, 5, 0, 0},
-    {"b5_10", 0, IMAGE, 5, 10, 2, 1},
-    {NULL, 0, CONSTANT, 0, 0, 0, 0},    /* An instance without data has no name. */
-    {"b2_6", 0, LOOP, 2, 6, 0, 0},
-    {NULL, 0, SUM, 2, 9, 0, 0},
-    {NULL, 0, SUM, 5, 14, 0, 0},
-    {NULL, 0, IMAGE, 5, 1, 0, 1},
-    {NULL, 0, IMAGE, 2, 12, 2, 0},
-};
+enum { VECTORS = 16 };
 
 static UINT Constant(UINT Buffer, UINT Vector, UINT Component)
 {
@@ -147,26 +120,57 @@ static ID3D11ClassLinkage *Linkage(Test &T)
     return Result;
 }
 
+/* Like T.Check(). Without support for interfaces the runtime of LiberNT refuses the shader or
+ * the instance itself, and the driver never sees them: that is not a failure of the driver. */
+static bool Linked(Test &T, ID3D11ClassLinkage *Library, HRESULT Hr, const char *What)
+{
+    ID3D11ClassInstance *Probe = NULL;
+
+    if (Hr != E_NOTIMPL)
+        return T.Check(Hr, What);
+    /* A runtime with class linkage knows no such instance, but it knows the method. */
+    if (Library->GetClassInstance("", 0, &Probe) == E_NOTIMPL)
+        T.Skip("the Direct3D runtime, not the driver, has no class linkage: %s returned E_NOTIMPL", What);
+    else
+        T.Check(Hr, What);
+    if (Probe)
+        Probe->Release();
+    return false;
+}
+
 static ID3D11ClassInstance *Instance(Test &T, ID3D11ClassLinkage *Library, const Paint &P)
 {
     ID3D11ClassInstance *Result = NULL;
+    char What[64];
     HRESULT Hr;
 
     if (T.Bad())
         return NULL;
-    Hr = P.Name ? Library->GetClassInstance(P.Name, P.Index, &Result) :
-                  Library->CreateClassInstance(ClassNames[P.Class], P.Buffer, P.Vector, P.Texture, P.Sampler, &Result);
-    if (!T.Check(Hr, P.Name ? "GetClassInstance" : "CreateClassInstance"))
+    if (P.Name)
+    {
+        sprintf(What, "GetClassInstance(%s[%u])", P.Name, P.Index);
+        Hr = Library->GetClassInstance(P.Name, P.Index, &Result);
+    }
+    else
+    {
+        sprintf(What, "CreateClassInstance(%s, b%u, %u, t%u, s%u)", ClassNames[P.Class], P.Buffer, P.Vector,
+                P.Texture, P.Sampler);
+        Hr = Library->CreateClassInstance(ClassNames[P.Class], P.Buffer, P.Vector, P.Texture, P.Sampler, &Result);
+    }
+    if (!Linked(T, Library, Hr, What))
         return NULL;
     T.Own(Result);
     return Result;
 }
 
-static ID3D11PixelShader *Ps(Test &T, ID3D11ClassLinkage *Library, const void *Code, SIZE_T Bytes)
+/* The arguments of Ps() for an array of linkage_shaders.h */
+#define PIXEL_SHADER(Array) Array, sizeof(Array), "CreatePixelShader(" #Array ")"
+
+static ID3D11PixelShader *Ps(Test &T, ID3D11ClassLinkage *Library, const void *Code, SIZE_T Bytes, const char *What)
 {
     ID3D11PixelShader *Shader = NULL;
 
-    if (T.Bad() || !T.Check(T.Dev->CreatePixelShader(Code, Bytes, Library, &Shader), "CreatePixelShader"))
+    if (T.Bad() || !Linked(T, Library, T.Dev->CreatePixelShader(Code, Bytes, Library, &Shader), What))
         return NULL;
     T.Own(Shader);
     return Shader;
@@ -203,10 +207,11 @@ static void Functions(Test &T)
     ID3D11ClassInstance *Slot[3];
 
     Setup(T, 6);
-    Shader = Ps(T, Library, LinkageFunctionsPs, sizeof(LinkageFunctionsPs));
+    Shader = Ps(T, Library, PIXEL_SHADER(LinkageFunctionsPs));
     for (UINT i = 0; i < 3; ++i)
     {
-        if (T.Bad() || !T.Check(Library->CreateClassInstance(Names[i], 0, 0, 0, 0, &Slot[i]), "CreateClassInstance"))
+        if (T.Bad() || !Linked(T, Library, Library->CreateClassInstance(Names[i], 0, 0, 0, 0, &Slot[i]),
+                                      Names[i]))
             return;
         T.Own(Slot[i]);
     }
@@ -230,7 +235,7 @@ static void Single(Test &T, UINT Classes)
     UINT x = 0;
 
     Setup(T, ARRAYSIZE(Paints));
-    Shader = Ps(T, Library, LinkageSinglePs, sizeof(LinkageSinglePs));
+    Shader = Ps(T, Library, PIXEL_SHADER(LinkageSinglePs));
     Pixels Image = T.Image();
     for (UINT i = 0; i < ARRAYSIZE(Paints) && !T.Bad(); ++i)
     {
@@ -250,22 +255,21 @@ static void Images(Test &T) { Single(T, 1 << IMAGE); }
 static void Mixed(Test &T) { Single(T, ~0U); }
 
 /* Eight instances of all classes; the shader adds up a range of them. */
-static void Range(Test &T, const void *Code, SIZE_T Bytes)
+static void Range(Test &T, const void *Code, SIZE_T Bytes, const char *What)
 {
-    static const BYTE Sets[2][MAX_SLOTS] = {{0, 1, 2, 3, 4, 5, 6, 7}, {10, 6, 1, 9, 11, 8, 5, 0}};
     static const BYTE Ranges[][2] = {{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {6, 1}, {7, 1}, {6, 2}, {0, 0}};
     ID3D11ClassLinkage *Library = Linkage(T);
     ID3D11PixelShader *Shader;
 
     Setup(T, 2 * ARRAYSIZE(Ranges));
-    Shader = Ps(T, Library, Code, Bytes);
+    Shader = Ps(T, Library, Code, Bytes, What);
     Pixels Image = T.Image();
     for (UINT s = 0; s < 2 && !T.Bad(); ++s)
     {
         ID3D11ClassInstance *Slots[MAX_SLOTS];
 
         for (UINT i = 0; i < MAX_SLOTS; ++i)
-            Slots[i] = Instance(T, Library, Paints[Sets[s][i]]);
+            Slots[i] = Instance(T, Library, Paints[PaintSets[s][i]]);
         if (T.Bad())
             return;
         T.Ctx->PSSetShader(Shader, Slots, MAX_SLOTS);
@@ -280,7 +284,7 @@ static void Range(Test &T, const void *Code, SIZE_T Bytes)
             T.Ctx->PSSetConstantBuffers(0, 1, &Constants);
             DrawPixel(T, x);
             for (UINT i = 0; i < Values[1]; ++i)
-                Evaluate(Paints[Sets[s][Values[0] + i]], Sum);
+                Evaluate(Paints[PaintSets[s][Values[0] + i]], Sum);
             Image.At(x, 0) = Pack(Sum);
         }
     }
@@ -289,13 +293,13 @@ static void Range(Test &T, const void *Code, SIZE_T Bytes)
 
 static void Indexed(Test &T)
 {
-    Range(T, LinkageIndexedPs, sizeof(LinkageIndexedPs));
+    Range(T, PIXEL_SHADER(LinkageIndexedPs));
 }
 
 /* FXC moves parts of the called functions in front of a call with a constant index. */
 static void Branches(Test &T)
 {
-    Range(T, LinkageBranchesPs, sizeof(LinkageBranchesPs));
+    Range(T, PIXEL_SHADER(LinkageBranchesPs));
 }
 
 static void VertexShader(Test &T)
@@ -323,8 +327,8 @@ static void VertexShader(Test &T)
     T.Ctx->IASetVertexBuffers(0, 1, &Vertices, &Stride, &Offset);
     T.Ps(PsColor);
     T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-    if (T.Bad() || !T.Check(T.Dev->CreateVertexShader(LinkageVertexVs, sizeof(LinkageVertexVs), Library, &Shader),
-                            "CreateVertexShader"))
+    if (T.Bad() || !Linked(T, Library, T.Dev->CreateVertexShader(LinkageVertexVs, sizeof(LinkageVertexVs), Library,
+                                                                  &Shader), "CreateVertexShader(LinkageVertexVs)"))
         return;
     T.Own(Shader);
     T.Ctx->VSSetConstantBuffers(0, 6, R.Constants);
@@ -347,7 +351,6 @@ static void VertexShader(Test &T)
 static void ComputeShader(Test &T)
 {
     /* The group ID indexes the instances: all lanes of a group agree. */
-    static const BYTE Set[MAX_SLOTS] = {11, 0, 7, 5, 6, 9, 4, 3};
     const Resources R = Create(T);
     ID3D11ClassLinkage *Library = Linkage(T);
     ID3D11Buffer *Output = T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, MAX_SLOTS * 16,
@@ -357,14 +360,14 @@ static void ComputeShader(Test &T)
     UINT Sums[MAX_SLOTS][4] = {};
 
     T.CsUav(0, T.Uav(Output));
-    if (T.Bad() || !T.Check(T.Dev->CreateComputeShader(LinkageComputeCs, sizeof(LinkageComputeCs), Library, &Shader),
-                            "CreateComputeShader"))
+    if (T.Bad() || !Linked(T, Library, T.Dev->CreateComputeShader(LinkageComputeCs, sizeof(LinkageComputeCs), Library,
+                                                                   &Shader), "CreateComputeShader(LinkageComputeCs)"))
         return;
     T.Own(Shader);
     for (UINT i = 0; i < MAX_SLOTS; ++i)
     {
-        Slots[i] = Instance(T, Library, Paints[Set[i]]);
-        Evaluate(Paints[Set[i]], Sums[i]);
+        Slots[i] = Instance(T, Library, Paints[ComputeSet[i]]);
+        Evaluate(Paints[ComputeSet[i]], Sums[i]);
     }
     if (T.Bad())
         return;
