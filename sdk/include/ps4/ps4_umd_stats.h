@@ -24,6 +24,9 @@ enum
     PS4_UMD_STAT_FLUSH_PRESENT,
     PS4_UMD_STAT_LOCKS,             /* lock calls that may wait for the GPU */
     PS4_UMD_STAT_LOCK_MICROSECONDS,
+    PS4_UMD_STAT_DRAW_MICROSECONDS,     /* OpenGL: CPU time in program draws */
+    PS4_UMD_STAT_SUBMIT_MICROSECONDS,   /* OpenGL: the part spent in draw escapes */
+    PS4_UMD_STAT_PRESENT_MICROSECONDS,  /* OpenGL: time in SwapBuffers */
     PS4_UMD_STAT_COUNT
 };
 
@@ -58,7 +61,7 @@ Ps4UmdStatsInitialize(VOID)
         InterlockedExchange(&Ps4UmdStatsLastTick, (LONG)GetTickCount());
 }
 
-/* Time a lock that may wait for the GPU: pass the result of Begin to End. */
+/* Time a call: pass the result of Begin to one of the End functions. */
 static inline LONGLONG
 Ps4UmdStatsLockBegin(VOID)
 {
@@ -71,7 +74,7 @@ Ps4UmdStatsLockBegin(VOID)
 }
 
 static inline VOID
-Ps4UmdStatsLockEnd(LONGLONG Begin)
+Ps4UmdStatsTimeEnd(UINT Counter, LONGLONG Begin)
 {
     LARGE_INTEGER Now, Frequency;
 
@@ -79,9 +82,17 @@ Ps4UmdStatsLockEnd(LONGLONG Begin)
         return;
     QueryPerformanceCounter(&Now);
     QueryPerformanceFrequency(&Frequency);
+    Ps4UmdStatsAdd(Counter, (LONG)((Now.QuadPart - Begin) * 1000000 / Frequency.QuadPart));
+}
+
+/* A lock or fence wait that may wait for the GPU. */
+static inline VOID
+Ps4UmdStatsLockEnd(LONGLONG Begin)
+{
+    if (Begin == 0)
+        return;
     Ps4UmdStatsAdd(PS4_UMD_STAT_LOCKS, 1);
-    Ps4UmdStatsAdd(PS4_UMD_STAT_LOCK_MICROSECONDS,
-                   (LONG)((Now.QuadPart - Begin) * 1000000 / Frequency.QuadPart));
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_LOCK_MICROSECONDS, Begin);
 }
 
 static VOID
@@ -108,13 +119,16 @@ Ps4UmdStatsWrite(const CHAR *Api)
     /* Another thread can count between the exchanges above, so guard "other". */
     _snprintf(Line, sizeof(Line) - 1U,
               "ps4umd: %s %.64s pid=%lu ms=%lu presents=%ld draws=%lu flushes=%lu "
-              "(full=%lu map=%lu update=%lu present=%lu other=%lu) locks=%lu lock_us=%lu\r\n",
+              "(full=%lu map=%lu update=%lu present=%lu other=%lu) locks=%lu lock_us=%lu "
+              "draw_us=%lu submit_us=%lu present_us=%lu\r\n",
               Api, Name, (ULONG)GetCurrentProcessId(), Milliseconds, Ps4UmdStatsPresents,
               Value[PS4_UMD_STAT_DRAWS], Value[PS4_UMD_STAT_FLUSHES],
               Value[PS4_UMD_STAT_FLUSH_FULL], Value[PS4_UMD_STAT_FLUSH_MAP],
               Value[PS4_UMD_STAT_FLUSH_UPDATE], Value[PS4_UMD_STAT_FLUSH_PRESENT],
               Value[PS4_UMD_STAT_FLUSHES] > Known ? Value[PS4_UMD_STAT_FLUSHES] - Known : 0UL,
-              Value[PS4_UMD_STAT_LOCKS], Value[PS4_UMD_STAT_LOCK_MICROSECONDS]);
+              Value[PS4_UMD_STAT_LOCKS], Value[PS4_UMD_STAT_LOCK_MICROSECONDS],
+              Value[PS4_UMD_STAT_DRAW_MICROSECONDS], Value[PS4_UMD_STAT_SUBMIT_MICROSECONDS],
+              Value[PS4_UMD_STAT_PRESENT_MICROSECONDS]);
     Line[sizeof(Line) - 1U] = 0;
     OutputDebugStringA(Line);
 
@@ -132,7 +146,7 @@ Ps4UmdStatsWrite(const CHAR *Api)
     CloseHandle(File);
 }
 
-/* Call this once for every present, with "d3d9" or "d3d11". */
+/* Call this once for every present, with "d3d9", "d3d11" or "opengl". */
 static inline VOID
 Ps4UmdStatsPresent(const CHAR *Api)
 {

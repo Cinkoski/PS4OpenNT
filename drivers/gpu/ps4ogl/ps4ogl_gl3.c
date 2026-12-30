@@ -4676,11 +4676,16 @@ Ps4Gl3SubmitIndexedDraw(
     ULONG I;
 
     /* Fast path: full programmable AMD GCN 1.1 hardware execution (all GLSL shaders + all primitives). */
-    if (Program->GcnCompiled &&
-        Ps4Gl3TrySubmitProgDraw(State, Program, Vao, Mode, First, Count,
-                                OptionalIndices, IndexType, BaseVertex, InstanceId))
+    if (Program->GcnCompiled)
     {
-        return TRUE;
+        const LONGLONG Started = Ps4OglStatsDrawBegin();
+        const BOOL Submitted =
+            Ps4Gl3TrySubmitProgDraw(State, Program, Vao, Mode, First, Count,
+                                    OptionalIndices, IndexType, BaseVertex, InstanceId);
+
+        Ps4OglStatsDrawEnd(Started);
+        if (Submitted)
+            return TRUE;
     }
 
     {
