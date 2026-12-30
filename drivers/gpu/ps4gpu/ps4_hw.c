@@ -3129,7 +3129,12 @@ Ps4HwHandleGfx3dProgDraw(
         if (Ps4WddmDsvHasStencil(Cmd->DsvFormat))
         {
             ULONG PitchPixels = Cmd->DsvPitchBytes / 4UL;
-            ULONGLONG ZAligned = (ZBytes + 255ULL) & ~255ULL;
+            ULONGLONG ZAligned = Ps4WddmDsvStencilStart(ZBytes, Cmd->DsvStencilOffset);
+            if (ZAligned == 0ULL)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                goto Release;
+            }
             DsvBytes = ZAligned + (ULONGLONG)PitchPixels * (ULONGLONG)HeightAligned;
         }
         Status = Ps4HwProgResolveBo(Hw, OwnerDevice, OwnerPid,

@@ -92,6 +92,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ExperimentalSrvExtEnabled;
     BOOLEAN         ShaderScratchEnabled; /* The GfxShaderScratch gate. */
     BOOLEAN         TextureFormatsEnabled; /* The GfxTextureFormats gate. */
+    BOOLEAN         DepthMipsEnabled; /* The GfxDepthMips gate. */
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */

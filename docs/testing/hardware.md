@@ -173,6 +173,9 @@ Both logs, complete, are the test result.
   yet. Set it to `1` or use `-gates on`.
 - `GfxTextureFormats` is off by default for the same reason: no console has read textures
   of `R32G32B32`, `R8G8_B8G8` or `G8R8_G8B8` yet.
+- `GfxDepthMips` is off by default too: with the value `1`, a depth texture with mips and
+  shader resource views gets the layout that the texture unit derives, so that one view can
+  read several levels of the depth or the stencil. No console has read one yet.
 - `GfxFeatureLevel11Test` is also off by default. With the value `1` the driver reports
   the unqualified feature level 11_0 to every process that has `PS4_D3D11_FL11=1` in
   its environment. `ps4d3d11test` sets the variable for itself. All other programs,

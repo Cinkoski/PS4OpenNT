@@ -67,6 +67,7 @@ typedef struct
 {
     BOOLEAN ExperimentalSrvExtEnabled, ShaderScratchEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
     BOOLEAN TextureFormatsEnabled;
+    BOOLEAN DepthMipsEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN DrawAutoProbePassed, TessProbePassed, TessGsProbePassed;
@@ -347,6 +348,14 @@ static void TestTextureFormats(void)
         CHECK(Render() == STATUS_SUCCESS);
         Context.Hw.Gfx3d.TextureFormatsEnabled = FALSE;
         CHECK(Render() == STATUS_NOT_SUPPORTED);
+        /* So do the mips of depth planes. */
+        *srv = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_D32_FLOAT, .Width = 20, .Height = 2, .DepthOrArray = 1,
+                                    .MipLevels = 2, .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(0, 1), .ByteSize = 1536,
+                                    .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_DEPTH_1D_TILED};
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        Context.Hw.Gfx3d.DepthMipsEnabled = TRUE;
+        CHECK(Render() == STATUS_SUCCESS);
+        Context.Hw.Gfx3d.DepthMipsEnabled = FALSE;
         /* A typed buffer has no gate. */
         *srv = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R32G32B32_FLOAT, .Width = 4, .PitchBytes = 12, .ByteSize = 48,
                                     .Flags = PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER};

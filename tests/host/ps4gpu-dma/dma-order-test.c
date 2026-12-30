@@ -2947,8 +2947,12 @@ static void TestAdjacency(void)
 
 static void TestD32S8Span(void)
 {
-    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D32_FLOAT_S8X24_UINT) == 5120);
-    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D32_FLOAT) == 4096);
+    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 0) == 5120);
+    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D32_FLOAT, 0) == 4096);
+    /* A stencil plane further back, and one inside the depth plane. */
+    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D24_UNORM_S8_UINT, 40) == 40 * 256 + 1024);
+    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D24_UNORM_S8_UINT, 16) == 5120);
+    CHECK(Ps4WddmDsvSpanBytes(9, 256, PS4_3D_FMT_D24_UNORM_S8_UINT, 15) == ~0ULL);
 }
 
 static void TestSrvPitchSpan(void)
@@ -3498,7 +3502,7 @@ static void TestPrivateMsaaDepthLayout(void)
     CHECK(depth.Stencil.Pitch == 256 && depth.Stencil.Rows == 128 && depth.Stencil.Bytes == 131072);
     CHECK(depth.DepthInfo == 0x001a8c40 && depth.ZInfo == 0x8000200b && depth.StencilInfo == 0x2001);
     CHECK(Ps4WddmEmitMsaaProbeTarget(&ib, &cmd, &probe));
-    CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024,
+    CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024, 0,
                         0, 0, 0, 0, &probe));
     CHECK(!ib.Overflow);
     CHECK(ReadPm4Register(&ib, 0x69, 0x2f8) == 0x20c012);
@@ -3511,11 +3515,18 @@ static void TestPrivateMsaaDepthLayout(void)
     CHECK(ReadPm4Register(&ib, 0x69, 0x013) == 0x12000 && ReadPm4Register(&ib, 0x69, 0x015) == 0x12000);
     CHECK(ReadPm4Register(&ib, 0x69, 0x016) == 0x781f && ReadPm4Register(&ib, 0x69, 0x017) == 511);
     ib.Pos = 0;
-    CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024,
+    CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024, 0,
                         0, 0, 0, 0, NULL));
     CHECK(ReadPm4Register(&ib, 0x69, 0x00f) == 0xc20 && ReadPm4Register(&ib, 0x69, 0x010) == 0x80500003);
     CHECK(ReadPm4Register(&ib, 0x69, 0x013) == 0x10120 && ReadPm4Register(&ib, 0x69, 0x015) == 0x10120);
     CHECK(ReadPm4Register(&ib, 0x69, 0x016) == 0x401f && ReadPm4Register(&ib, 0x69, 0x017) == 287);
+    ib.Pos = 0;
+    CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024, 0x300,
+                        0, 0, 0, 0, NULL));
+    CHECK(ReadPm4Register(&ib, 0x69, 0x012) == 0x10000 && ReadPm4Register(&ib, 0x69, 0x014) == 0x10000);
+    CHECK(ReadPm4Register(&ib, 0x69, 0x013) == 0x10300 && ReadPm4Register(&ib, 0x69, 0x015) == 0x10300);
+    CHECK(!Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024, 0x11f,
+                         0, 0, 0, 0, NULL));
     cmd.Op = PS4_3D_OP_DRAW;
     cmd.Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
     cmd.RtvSampleCount = 4;
@@ -3543,7 +3554,7 @@ static void TestPrivateMsaaDepthLayout(void)
     CHECK(!Ps4Gfx7DsvMsaaLayout(&cmd, &layout));
     probe.Stencil++;
     ib.Pos = 0;
-    CHECK(!Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024,
+    CHECK(!Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024, 0,
                          0, 0, 0, 0, &probe) && !ib.Pos);
     CHECK(Ps4Gfx7LiverpoolMsaaDepth(17, 9, 8, 2, FALSE, tile, macro, &depth));
     CHECK(depth.Z.Pitch == 128 && depth.Z.Rows == 64 && depth.Z.Bytes == 131072);
@@ -3586,18 +3597,18 @@ static void TestNativeZ24Precision(void)
         CHECK(Ps4Gfx7DsvMsaaLayout(&cmd, &layout) && layout.StencilOffset &&
               !memcmp(&layout.Z, &depth.Z, sizeof(depth.Z)) &&
               !memcmp(&layout.Stencil, &depth.Stencil, sizeof(depth.Stencil)));
-        CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024,
+        CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024, 0,
                             0, 0, 0, 0, &probe));
         CHECK(ReadPm4Register(&ib, 0x69, 0x010) == depth.ZInfo && (depth.ZInfo & 3) == CIK_Z_32_FLOAT);
         ib.Pos = 0;
         depth.ZInfo = (depth.ZInfo & ~(3u | CIK_DB_Z_INFO_ZRANGE_PRECISION)) | CIK_Z_24;
-        CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024,
+        CHECK(Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D24_UNORM_S8_UINT, 137, 65, 1024, 0,
                             0, 0, 0, 0, &probe));
         CHECK(ReadPm4Register(&ib, 0x69, 0x010) == (samples == 4 ? 0x200a : 0x400e));
         CHECK(ReadPm4Register(&ib, 0x69, 0x011) == (samples == 4 ? 0x2001 : 0x4001));
         CHECK(ReadPm4Register(&ib, 0x69, 0x005) == 0); /* DB_HTILE_DATA_BASE */
         ib.Pos = 0;
-        CHECK(!Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024,
+        CHECK(!Ps4WddmEmitDsv(&ib, 0x1000000, PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 137, 65, 1024, 0,
                              0, 0, 0, 0, &probe));
 
         enum { Quantized, FloatClear, FloatWrite, CorruptStencilClear, FloatCompare };
@@ -6906,8 +6917,49 @@ static void TestStencilSrv(void)
     srv.MipLevels = 1;
     srv.Flags |= PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY);
     CHECK(Ps4Gfx3dStencilSrvSpan(&srv, &span));
+    /* The slices of the plane are contiguous. */
     srv.DepthOrArray = 2;
     CHECK(!Ps4Gfx3dStencilSrvSpan(&srv, &span));
+    srv.ByteSize *= 2;
+    CHECK(Ps4Gfx3dStencilSrvSpan(&srv, &span) && span == 3072);
+    Ps4WddmBuildSrvDesc(0x21800, &srv, desc);
+    CHECK(desc[4] == (63UL << 13 | 1UL) && desc[5] == 1UL << 13);
+    srv.Flags = PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
+    CHECK(!Ps4Gfx3dStencilSrvSpan(&srv, &span));
+}
+
+/* Levels 1 and 2 of 40 x 20 texels in three slices: a pitch of 64, 32 and 16 texels in both planes. */
+static void TestDepthMipsSrv(void)
+{
+    static const struct { ULONG Format, Bytes, Data, Num; } planes[] = {
+        {PS4_3D_FMT_D32_FLOAT, 4, 4, 7}, {PS4_3D_FMT_D24_UNORM_S8_UINT, 4, 4, 7}, {PS4_3D_FMT_R32_FLOAT, 4, 4, 7},
+        {PS4_3D_FMT_D16_UNORM, 2, 2, 0}, {PS4_3D_FMT_R16_UNORM, 2, 2, 0}, {PS4_3D_FMT_S8_UINT_IN_Y, 1, 1, 4},
+    };
+    ULONGLONG span;
+    ULONG desc[8], i;
+
+    for (i = 0; i < RTL_NUMBER_OF(planes); ++i)
+    {
+        const ULONG last = planes[i].Bytes == 1 ? 256 : 128 * planes[i].Bytes; /* Stencil slices take 256 bytes. */
+        PS4_3D_SRV_BINDING srv = {
+            .Format = planes[i].Format, .Width = 40, .Height = 20, .DepthOrArray = 2, .MipLevels = 2,
+            .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(1, 3),
+            .ByteSize = 4 * (64 * 32 * planes[i].Bytes + 32 * 16 * planes[i].Bytes + last),
+            .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
+                     PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY) | 1u << PS4_3D_SRV_MIP2D_FIRST_SHIFT};
+
+        CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span) && span == srv.ByteSize);
+        CHECK(Ps4Gfx3dStencilSrvSpan(&srv, &span) == (planes[i].Bytes == 1));
+        Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+        CHECK((desc[1] >> 20 & 63) == planes[i].Data && desc[1] >> 26 == planes[i].Num);
+        CHECK((desc[3] >> 12) == (13UL << 16 | 1UL << 13 | (ULONG)PS4_GFX3D_TILE_DEPTH_1D << 8 | 2UL << 4 | 1UL));
+        CHECK(desc[4] == (63UL << 13 | 2UL) && desc[5] == (2UL << 13 | 1UL));
+        srv.Flags |= 1UL << (PS4_3D_SRV_MIP2D_MINLOD_SHIFT + 8);
+        CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+        srv.Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
+                    PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+        CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    }
 }
 
 static void TestNativeMipsSrv(void)
@@ -8067,6 +8119,7 @@ int main(void)
     TestBcTiledSrv();
     TestLuminanceSrv();
     TestStencilSrv();
+    TestDepthMipsSrv();
     TestBgrxSrgbSrv();
     TestRgb32BufferSrv();
     TestExtraImageSrvs();
