@@ -4020,9 +4020,8 @@ SoftGpuDdiGetScanLine(
  * Allocates a SOFTGPU_CONTEXT and fills in the DMA buffer geometry that
  * dxgkrnl propagates to the user-mode driver.
  *
- * DmaBufferSize: 64 KB — sufficient for a Vista-era render command batch.
- * AllocationListSize: 512 entries.
- * PatchLocationListSize: 512 entries.
+ * The sizes are SOFTGPU_CONTEXT_*, or SOFTGPU_CONTEXT_LARGE_* if the private
+ * data of the user-mode driver asks for them.
  *
  * IRQL: PASSIVE_LEVEL
  */
@@ -4037,6 +4036,7 @@ SoftGpuDdiCreateContext(
     PSOFTGPU_DEVICE     Device;
     PSOFTGPU_PROCESS    Process;
     PSOFTGPU_CONTEXT    Ctx;
+    BOOLEAN             LargeBatch;
 
     if (CreateContext == NULL ||
         KmdDevice == NULL ||
@@ -4086,20 +4086,21 @@ SoftGpuDdiCreateContext(
 
     /*
      * Fill in DMA buffer geometry for the UMD via DXGK_CONTEXTINFO.
-     * DmaBufferSize:            64 KB — sufficient for a Vista-era command batch.
-     * AllocationListSize:       512 entries, so that one draw with 128 SRVs
-     *                           in each of three stages fits.
-     * PatchLocationListSize:    512 entries.
      * DmaBufferSegmentSet:      selected by the linked platform provider.
      * DmaBufferPrivateDataSize: selected by the linked platform provider.
      */
-    CreateContext->ContextInfo.DmaBufferSize            = 64 * 1024;
+    LargeBatch = SoftGpuContextWantsLargeBatch(CreateContext->pPrivateDriverData,
+                                               CreateContext->PrivateDriverDataSize);
+    CreateContext->ContextInfo.DmaBufferSize            =
+        LargeBatch ? SOFTGPU_CONTEXT_LARGE_COMMAND_BYTES : SOFTGPU_CONTEXT_COMMAND_BYTES;
     CreateContext->ContextInfo.DmaBufferSegmentSet      =
         SoftGpuPlatformDmaBufferSegmentSet();
     CreateContext->ContextInfo.DmaBufferPrivateDataSize =
         SoftGpuPlatformDmaBufferPrivateDataSize();
-    CreateContext->ContextInfo.AllocationListSize       = 512;
-    CreateContext->ContextInfo.PatchLocationListSize    = 512;
+    CreateContext->ContextInfo.AllocationListSize       =
+        LargeBatch ? SOFTGPU_CONTEXT_LARGE_ALLOCATIONS : SOFTGPU_CONTEXT_ALLOCATIONS;
+    CreateContext->ContextInfo.PatchLocationListSize    =
+        LargeBatch ? SOFTGPU_CONTEXT_LARGE_PATCHES : SOFTGPU_CONTEXT_PATCHES;
     CreateContext->ContextInfo.Caps.Value               = 0;
 
     CreateContext->hContext = (HANDLE)Ctx;

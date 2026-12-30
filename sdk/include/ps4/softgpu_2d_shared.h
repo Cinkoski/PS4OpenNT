@@ -41,6 +41,27 @@
 #define SOFTGPU_LINEAR_VRAM_PREFERRED_MAGIC   0x4c564753UL
 #define SOFTGPU_LINEAR_ALIGNED_MAGIC          0x4c414753UL
 
+/*
+ * Batch sizes of a context. A driver whose private context data is this ULONG gets the large
+ * ones. It must check the sizes that it receives, because an older miniport ignores the
+ * request. A submission keeps all its allocations resident until it is done, so such a
+ * driver must also bound the bytes that one large batch uses.
+ */
+#define SOFTGPU_CONTEXT_LARGE_BATCH_MAGIC     0x42504753UL /* 'SGPB' */
+#define SOFTGPU_CONTEXT_COMMAND_BYTES         (64UL * 1024UL)
+#define SOFTGPU_CONTEXT_ALLOCATIONS           512UL /* one draw with 128 SRVs in three stages fits */
+#define SOFTGPU_CONTEXT_PATCHES               512UL
+#define SOFTGPU_CONTEXT_LARGE_COMMAND_BYTES   (256UL * 1024UL)
+#define SOFTGPU_CONTEXT_LARGE_ALLOCATIONS     1024UL
+#define SOFTGPU_CONTEXT_LARGE_PATCHES         2048UL
+
+static __inline int
+SoftGpuContextWantsLargeBatch(const void *PrivateData, ULONG Size)
+{
+    return PrivateData != NULL && Size == sizeof(ULONG) &&
+           *(const ULONG *)PrivateData == SOFTGPU_CONTEXT_LARGE_BATCH_MAGIC;
+}
+
 typedef struct _SOFTGPU_LINEAR_ALLOCATION_DATA
 {
     ULONG Size;
