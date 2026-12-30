@@ -665,6 +665,7 @@
 #define SM4_RT_COVERAGEOUT              0x0Fu
 #define SM4_RT_RASTERIZER               0x0Eu
 #define SM4_RT_OMASK                    0x0Fu
+#define SM5_RT_FUNCTION_BODY            0x11u /* fb#, the label of an interface function */
 #define SM5_RT_FUNCTION_POINTER         0x13u
 #define SM5_RT_OUTPUT_CONTROL_POINT_ID  0x16u /* vOutputControlPointID */
 #define SM5_RT_FORK_INSTANCE_ID         0x17u /* vForkInstanceID */
@@ -846,6 +847,9 @@ typedef struct _DXBC_LABEL
 {
     uint32_t Id, Begin, End;
 } DXBC_LABEL;
+
+/* Function bodies fb# have their own numbers. */
+#define FUNCTION_BODY_LABEL 0x80000000u
 
 typedef struct _DXBC_FUNCTION_TABLE
 {
@@ -2907,8 +2911,14 @@ declare_output(GCN_CTX *c, uint32_t r, uint32_t mask, uint32_t sysval)
 static int
 is_static_label(const DXBC_OPERAND *op)
 {
-    return op->RegType == SM4_RT_LABEL && op->NumComps == 0u && op->Order == 1u &&
+    return (op->RegType == SM4_RT_LABEL || op->RegType == SM5_RT_FUNCTION_BODY) && op->NumComps == 0u && op->Order == 1u &&
            op->Idx[0].Rep == 0u && !op->Neg && !op->Abs;
+}
+
+static uint32_t
+static_label_id(const DXBC_OPERAND *op)
+{
+    return op->Idx[0].Imm | (op->RegType == SM5_RT_FUNCTION_BODY ? FUNCTION_BODY_LABEL : 0u);
 }
 
 static int
@@ -3273,7 +3283,7 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                     ctx_fail(c, "Invalid DXBC subroutine label at dword %u", inst_start);
                     return -1;
                 }
-                if (record_static_label(c, op.Idx[0].Imm, inst_start, inst_end, total_dwords) != 0)
+                if (record_static_label(c, static_label_id(&op), inst_start, inst_end, total_dwords) != 0)
                     return -1;
                 break;
             }
@@ -3282,10 +3292,7 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                 break;
 
             case SM5_OP_DCL_FUNCTION_BODY:
-                if (pos + 1u != inst_end ||
-                    record_static_label(c, stream[pos], inst_start, inst_end,
-                                        total_dwords) != 0)
-                    return -1;
+                /* Only announces fb#; its code follows a label. */
                 break;
 
             case SM5_OP_DCL_FUNCTION_TABLE:
@@ -9237,7 +9244,7 @@ emit_static_call(GCN_CTX *c, const uint32_t *stream, uint32_t id,
         }
     if (!label)
     {
-        ctx_fail(c, "Unresolved DXBC subroutine label %u", id);
+        ctx_fail(c, "Unresolved DXBC subroutine label %#x", id);
         return -1;
     }
     for (i = 0u; i < entry_depth; ++i)
@@ -9334,7 +9341,7 @@ resolve_interface_body(const GCN_CTX *c, const DXBC_INTERFACE *iface,
     table = find_function_table(c, selected_table);
     if (!table || table->BodyCount <= call_site)
         return -1;
-    *body_id = table->BodyIds[call_site];
+    *body_id = table->BodyIds[call_site] | FUNCTION_BODY_LABEL;
     return 0;
 }
 
@@ -10161,7 +10168,8 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
         case SM4_OP_CALLC:
         {
             uint32_t index = opcode == SM4_OP_CALLC ? 1u : 0u;
-            if (num_ops != index + 1u || !is_static_label(&ops[index]))
+            if (num_ops != index + 1u || !is_static_label(&ops[index]) ||
+                ops[index].RegType != SM4_RT_LABEL)
             {
                 ctx_fail(c, "Invalid DXBC call operands");
                 return -1;
