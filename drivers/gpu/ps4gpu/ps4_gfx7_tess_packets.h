@@ -22,6 +22,24 @@
 #define PS4_GFX7_TESS_STAGE_RSRC2       0xA0UL
 #define PS4_GFX7_TESS_STAGE_RSRC2_MASK  0xFEUL /* All but SCRATCH_EN. */
 
+#define PS4_GFX7_LS_CU_EN_ALL           0xFFFFUL
+/* All but CU0 and CU1. */
+#define PS4_GFX7_LS_CU_EN_WIDE_HS       0xFFFCUL
+/* 64 VGPRs, for RSRC1.VGPRS (blocks of four, minus one). The PS4 ran these on every CU. */
+#define PS4_GFX7_WIDE_HS_VGPR_BLOCKS    15UL
+
+/* CU_EN of the LS. The HS has none: its waves run on the CU of their LS wave and cannot go
+ * to another one, so a CU without room for them hangs the GPU. SPI_RESOURCE_RESERVE_EN_CU_0
+ * and _1 of the golden registers hold back resources of CU0 and CU1 from most stages, the HS
+ * among them, but let the LS in. A PS4 Slim hung in 3 of 3 runs with an HS of 256 VGPRs:
+ * HS waves waited on a GPU without any wave. That the reservation causes this is likely and
+ * not proven. PAL takes CU1 from the LS for another deadlock (PipelineChunkLsHs::LateInit). */
+static __inline ULONG
+Ps4Gfx7TessLsCuEnable(ULONG HsRsrc1)
+{
+    return (HsRsrc1 & 0x3FUL) > PS4_GFX7_WIDE_HS_VGPR_BLOCKS ? PS4_GFX7_LS_CU_EN_WIDE_HS : PS4_GFX7_LS_CU_EN_ALL;
+}
+
 /* A tessellation draw apart from its LS. The stages follow the user SGPR layout of
  * Ps4GcnCompileDxbcHs and Ps4GcnCompileDxbcDs. */
 typedef struct _PS4_GFX7_TESS_DRAW
@@ -79,7 +97,7 @@ Ps4Gfx7EmitTessellationPipeline(PPS4_IB_BUILDER Ib, const PS4_GFX7_STAGE *Vertex
                                      Tess->OutputPoints, Tess->Domain - 1UL, Tess->Partitioning - 1UL,
                                      Tess->Topology - 1UL, Tess->Geometry))
         return FALSE;
-    Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_LS, 0xFFFFUL, FALSE); /* CU_EN */
+    Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_LS, Ps4Gfx7TessLsCuEnable(Tess->Hs.Rsrc1), FALSE);
     Ps4IbSetShReg(Ib, PS4_GFX7_REG_PGM_RSRC3_HS, 0UL, FALSE);      /* No WAVE_LIMIT. */
 
     /* One primitive group is one thread group. WD_SWITCH_ON_EOP with up to two shader
