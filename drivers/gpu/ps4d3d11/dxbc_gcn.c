@@ -1175,13 +1175,29 @@ plan_retry(const GCN_CTX *c, GCN_ATTEMPT *attempt)
         attempt->Retry = 0;
 }
 
+/*
+ * The VGPRs that a wave may use. All waves of a thread group run at once on one
+ * compute unit, where each of the four SIMDs has 256 VGPRs for its waves, in
+ * blocks of four. The dispatcher waits forever for a group that needs more.
+ */
+static uint32_t
+vgpr_limit(const GCN_CTX *c)
+{
+    uint32_t threads;
+
+    if (c->Stage != PS4_GCN_STAGE_CS)
+        return 256u;
+    threads = c->ThreadGroupSize[0] * c->ThreadGroupSize[1] * c->ThreadGroupSize[2];
+    return threads <= 256u ? 256u : (256u / ((threads + 255u) / 256u)) & ~3u;
+}
+
 static void
 touch_vgpr(GCN_CTX *c, uint32_t v)
 {
-    if (v >= 256u)
+    if (v >= vgpr_limit(c))
     {
         note_over_budget(c);
-        ctx_fail(c, "VGPR overflow (v%u >= 256)", v);
+        ctx_fail(c, "VGPR overflow (v%u >= %u)", v, vgpr_limit(c));
         return;
     }
     if (v > c->MaxVgprUsed)
@@ -4004,15 +4020,15 @@ ds_loads_primitive_id(const GCN_CTX *c)
 static int
 allocate_scratch_temps(GCN_CTX *c, uint32_t first_vgpr, uint32_t other_vgprs)
 {
-    const uint32_t components = c->NumTemps * 4u;
+    const uint32_t components = c->NumTemps * 4u, limit = vgpr_limit(c);
     uint32_t budget, temps = 0u, needed, i;
 
-    if (first_vgpr + other_vgprs > 256u)
+    if (first_vgpr + other_vgprs > limit)
     {
-        ctx_fail(c, "VGPR budget exceeded (%u > 256) without temporary registers", first_vgpr + other_vgprs);
+        ctx_fail(c, "VGPR budget exceeded (%u > %u) without temporary registers", first_vgpr + other_vgprs, limit);
         return -1;
     }
-    budget = 256u - first_vgpr - other_vgprs;
+    budget = limit - first_vgpr - other_vgprs;
     if (budget > GCN_SCRATCH_LAYOUT_VGPRS)
         budget = GCN_SCRATCH_LAYOUT_VGPRS;
     for (i = 0u; c->TempUse && i < components; ++i)
@@ -4442,12 +4458,12 @@ allocate_registers(GCN_CTX *c)
     }
     c->FlowVgprCursor = next_v;
     next_v += c->FlowVgprs;
-    c->FlowVgprEnd = c->Layout == GCN_LAYOUT_FIXED ? 256u : next_v;
+    c->FlowVgprEnd = c->Layout == GCN_LAYOUT_FIXED ? vgpr_limit(c) : next_v;
 
-    if (next_v > 256u)
+    if (next_v > vgpr_limit(c))
     {
         note_over_budget(c);
-        ctx_fail(c, "VGPR budget exceeded (%u > 256)", next_v);
+        ctx_fail(c, "VGPR budget exceeded (%u > %u)", next_v, vgpr_limit(c));
         return -1;
     }
 
