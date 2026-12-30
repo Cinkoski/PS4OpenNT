@@ -157,9 +157,12 @@ to compare frame rates. Neither has been qualified on hardware.
 | Value (`REG_DWORD`) | Effect of `1` | Applies after |
 |---|---|---|
 | `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
+| `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
 
-Corrupted images or a hang mean that something depends on the probes: delete the value and
-restart, from safe mode if necessary.
+Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
+delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
+program slower if its depth textures push color textures out of VRAM, or if it reads depth
+back with the CPU.
 
 ## Limiting UART Diagnostics
 
@@ -173,7 +176,7 @@ On PS4, `pci.sys` copies KD prints to UART (`drivers/platform/ps4pci/ps4uart.c`)
 
 Before reserving, the miniport checks the physical RAM range list returned by `MmGetPhysicalMemoryRanges`; an unavailable or unreliable list, a GART collision, or an MC/CPU size mismatch at the candidate range blocks the reservation. Page-table ownership metadata is allocated from the resulting reservation size rather than a fixed-capacity array.
 
-`PS4GPU_ENABLE_VIDMM_VRAM=ON` (default `ON`) maps this range as write-combined and exposes it to VidMm as a separate local segment, provided the hardware WDDM and GFX3D queues have started. Nonshared linear D3D11 `DEFAULT` buffers without application-declared CPU access prefer this segment at creation and when placed again after eviction, with RAM/GART as a fallback. Scanout and the 2D path continue to use segment 1. VidMm zeroes new locations before exposing them and, by default, copies linear contents through a CPU mapping; GFX and SDMA use a separate MC base. The default build also enables the implemented WDDM GPUVA submission and preemption/reset paths; destructive qualification probes remain registry opt-ins and are not enabled by this change.
+`PS4GPU_ENABLE_VIDMM_VRAM=ON` (default `ON`) maps this range as write-combined and exposes it to VidMm as a separate local segment, provided the hardware WDDM and GFX3D queues have started. Nonshared linear D3D11 `DEFAULT` buffers and color textures without application-declared CPU access prefer this segment at creation and when placed again after eviction, with RAM/GART as a fallback. Scanout and the 2D path continue to use segment 1. VidMm zeroes new locations before exposing them and, by default, copies linear contents through a CPU mapping; GFX and SDMA use a separate MC base. The default build also enables the implemented WDDM GPUVA submission and preemption/reset paths; destructive qualification probes remain registry opt-ins and are not enabled by this change.
 
 `ps4ctl gpu gart [samples]` reads GART occupancy and the largest contiguous free range in 4 KiB pages, without mapping pages or submitting GPU work. `peak_used_pages`, `peak_end_page` (exclusive end), and `failed_fits` are counters since controller startup; `largest_free_pages` applies at the time of the read. This is not a measurement of free ranges *within* the VidMm pool. `PS4GPU_WDDM_RAM_MIB` defaults to `192`; the `208` variant is intended to compare capacity under the same workload without changing eviction policy. The value denotes the preferred physical-allocation size, not a guaranteed allocation. Before comparing, confirm the actual segment size and the available GART level.
 

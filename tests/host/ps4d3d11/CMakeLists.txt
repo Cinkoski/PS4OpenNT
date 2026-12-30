@@ -339,7 +339,8 @@ target_include_directories(ps4d3d11_native_mips_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_native_mips_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.native_mips COMMAND ps4d3d11_native_mips_test)
 
-foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice)
+foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice
+              Ps4TexturePrefersVram)
     umd_function(${entry})
 endforeach()
 configure_file(depth-texture-test.c.in depth-texture-test.c @ONLY)
