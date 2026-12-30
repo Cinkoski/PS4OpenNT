@@ -1,0 +1,338 @@
+/*
+ * PROJECT:     PS4OpenNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Check the format tables against each other and against what the feature levels require
+ * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint32_t UINT, ULONG;
+typedef uint64_t UINT64, ULONGLONG;
+typedef int32_t LONG;
+typedef int BOOL;
+typedef unsigned char BOOLEAN;
+typedef void VOID;
+#define TRUE 1
+#define FALSE 0
+#define APIENTRY
+@format_support_bits@
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: format %u: %s\n", __FILE__, __LINE__, (unsigned)Current, #expr); exit(1); } } while (0)
+#include <libernt/drivers/directx/ps4_wddm_3d.h>
+#include <psdk/dxgiformat.h>
+#include <ps4/ps4_dxgi_formats.h>
+
+typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE;
+typedef struct
+{
+    BOOL HasMsaaRgba8, HasMsaaBgra8, HasExperimentalMsaaSrgb, HasExperimentalMsaaInteger, HasExperimentalMsaaFormats;
+    BOOL HasExperimentalMsaaPackedColor, HasExperimentalMsaaColor64, HasExperimentalMsaaColor128, HasExperimentalMsaaColorNarrow;
+    BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
+    BOOL HasExperimentalMsaaD24S8, HasTextureFormats, HasUvdDecode;
+} PS4_D3D11_DEVICE;
+
+static UINT Current;
+
+@Ps4DxgiFormatBpp@
+@Ps4DxgiToPs4Format@
+@Ps4DxgiToTextureFormat@
+@Ps4DxgiIsPacked422@
+@Ps4MsaaColorFormatSupported@
+@Ps4MsaaTypelessFormat@
+@Ps4MsaaTypelessColorSupported@
+@Ps4ExperimentalMsaaDepthFormat@
+@Ps4ExperimentalMsaaDepthResourceFormat@
+@Ps4MsaaDepthViewFormat@
+@Ps4IntegerFormatBits@
+@Ps4DxgiFormatHasGather@
+@Ps4CheckFormatSupport@
+@Ps4CheckMultisampleQualityLevels@
+
+/*
+ * What the "Format Support for Direct3D Feature Level" tables of Microsoft mark as required for
+ * hardware at level 10_0, and what 10_1 and 11_0 add. 11_1 adds nothing to the formats below. The
+ * video formats are not in the list. T is any texture, L is ld, S is sample, G is gather4, R and B are
+ * a render target and its blending, V, I and F are vertex, index and typed buffers, M is mip
+ * generation, D is depth-stencil, U is a typed UAV, 4 and 8 are samples and C is a cast in the
+ * typeless group.
+ */
+#define R(Name, Level100, Level101, Level110) {DXGI_FORMAT_##Name, {Level100, Level101, Level110}}
+static const struct { DXGI_FORMAT Format; const char *Needs[3]; } Required[] =
+{
+    R(R32G32B32A32_TYPELESS, "TC", "", ""),
+    R(R32G32B32A32_FLOAT, "TLRBVFMC", "S", "GU4"),
+    R(R32G32B32A32_UINT, "TLRVFC", "", "U4"),
+    R(R32G32B32A32_SINT, "TLRVFC", "", "U4"),
+    R(R32G32B32_TYPELESS, "TC", "", ""),
+    R(R32G32B32_FLOAT, "TLVFC", "", ""),
+    R(R32G32B32_UINT, "TLVFC", "", ""),
+    R(R32G32B32_SINT, "TLVFC", "", ""),
+    R(R16G16B16A16_TYPELESS, "TC", "", ""),
+    R(R16G16B16A16_FLOAT, "TLSRBVFMC", "", "GU48"),
+    R(R16G16B16A16_UNORM, "TLSRVFMC", "B", "GU48"),
+    R(R16G16B16A16_UINT, "TLRVFC", "", "U48"),
+    R(R16G16B16A16_SNORM, "TLSRVFMC", "B", "GU48"),
+    R(R16G16B16A16_SINT, "TLRVFC", "", "U48"),
+    R(R32G32_TYPELESS, "TC", "", ""),
+    R(R32G32_FLOAT, "TLRBVFMC", "S", "GU48"),
+    R(R32G32_UINT, "TLRVFC", "", "U48"),
+    R(R32G32_SINT, "TLRVFC", "", "U48"),
+    R(R32G8X24_TYPELESS, "TC", "", ""),
+    R(D32_FLOAT_S8X24_UINT, "TDC", "", "48"),
+    R(R32_FLOAT_X8X24_TYPELESS, "TLC", "SG", ""),
+    R(X32_TYPELESS_G8X24_UINT, "TLC", "", ""),
+    R(R10G10B10A2_TYPELESS, "TC", "", ""),
+    R(R10G10B10A2_UNORM, "TLSRBVFMC", "4", "GU8"),
+    R(R10G10B10A2_UINT, "TLRVFC", "4", "U8"),
+    R(R11G11B10_FLOAT, "TLSRBVFM", "4", "GU8"),
+    R(R8G8B8A8_TYPELESS, "TC", "", ""),
+    R(R8G8B8A8_UNORM, "TLSRBVFMC", "4", "GU8"),
+    R(R8G8B8A8_UNORM_SRGB, "TLSRBMC", "4", "G8"),
+    R(R8G8B8A8_UINT, "TLRVFC", "4", "U8"),
+    R(R8G8B8A8_SNORM, "TLSRVFMC", "B4", "GU8"),
+    R(R8G8B8A8_SINT, "TLRVFC", "4", "U8"),
+    R(R16G16_TYPELESS, "TC", "", ""),
+    R(R16G16_FLOAT, "TLSRBVFMC", "4", "GU8"),
+    R(R16G16_UNORM, "TLSRVFMC", "B4", "GU8"),
+    R(R16G16_UINT, "TLRVFC", "4", "U8"),
+    R(R16G16_SNORM, "TLSRVFMC", "B4", "GU8"),
+    R(R16G16_SINT, "TLRVFC", "4", "U8"),
+    R(R32_TYPELESS, "TC", "", ""),
+    R(D32_FLOAT, "TDC", "4", "8"),
+    R(R32_FLOAT, "TLRBVFMC", "SG4", "U8"),
+    R(R32_UINT, "TLRVIFC", "4", "U8"),
+    R(R32_SINT, "TLRVFC", "4", "U8"),
+    R(R24G8_TYPELESS, "TC", "", ""),
+    R(D24_UNORM_S8_UINT, "TDC", "4", "8"),
+    R(R24_UNORM_X8_TYPELESS, "TLC", "SG", ""),
+    R(X24_TYPELESS_G8_UINT, "TLC", "", ""),
+    R(R8G8_TYPELESS, "TC", "", ""),
+    R(R8G8_UNORM, "TLSRBVFMC", "4", "GU8"),
+    R(R8G8_UINT, "TLRVFC", "4", "U8"),
+    R(R8G8_SNORM, "TLSRVFMC", "B4", "GU8"),
+    R(R8G8_SINT, "TLRVFC", "4", "U8"),
+    R(R16_TYPELESS, "TC", "", ""),
+    R(R16_FLOAT, "TLSRBVFMC", "G4", "U8"),
+    R(D16_UNORM, "TDC", "4", "8"),
+    R(R16_UNORM, "TLSRVFMC", "GB4", "U8"),
+    R(R16_UINT, "TLRVIFC", "4", "U8"),
+    R(R16_SNORM, "TLSRVFMC", "GB4", "U8"),
+    R(R16_SINT, "TLRVFC", "4", "U8"),
+    R(R8_TYPELESS, "TC", "", ""),
+    R(R8_UNORM, "TLSRBVFMC", "G4", "U8"),
+    R(R8_UINT, "TLRVFC", "4", "U8"),
+    R(R8_SNORM, "TLSRVFMC", "GB4", "U8"),
+    R(R8_SINT, "TLRVFC", "4", "U8"),
+    R(A8_UNORM, "TLSRBM", "4", "GU8"),
+    R(R9G9B9E5_SHAREDEXP, "TLS", "", "G"),
+    R(R8G8_B8G8_UNORM, "TLS", "", "G"),
+    R(G8R8_G8B8_UNORM, "TLS", "", "G"),
+    R(BC1_TYPELESS, "TC", "", ""),
+    R(BC1_UNORM, "TLSC", "", "G"),
+    R(BC1_UNORM_SRGB, "TLSC", "", "G"),
+    R(BC2_TYPELESS, "TC", "", ""),
+    R(BC2_UNORM, "TLSC", "", "G"),
+    R(BC2_UNORM_SRGB, "TLSC", "", "G"),
+    R(BC3_TYPELESS, "TC", "", ""),
+    R(BC3_UNORM, "TLSC", "", "G"),
+    R(BC3_UNORM_SRGB, "TLSC", "", "G"),
+    R(BC4_TYPELESS, "TC", "", ""),
+    R(BC4_UNORM, "TLSC", "", "G"),
+    R(BC4_SNORM, "TLSC", "", "G"),
+    R(BC5_TYPELESS, "TC", "", ""),
+    R(BC5_UNORM, "TLSC", "", "G"),
+    R(BC5_SNORM, "TLSC", "", "G"),
+    R(B5G6R5_UNORM, "TLSRBM", "48", "G"),
+    R(B5G5R5A1_UNORM, "TLS", "", "G"),
+    R(B8G8R8A8_UNORM, "TLSRBVFMC", "4", "G8"),
+    R(B8G8R8X8_UNORM, "TLSRBVFMC", "4", "G8"),
+    R(R10G10B10_XR_BIAS_A2_UNORM, "TC", "", ""),
+    R(B8G8R8A8_TYPELESS, "TC", "", ""),
+    R(B8G8R8A8_UNORM_SRGB, "TLSRBMC", "4", "G8"),
+    R(B8G8R8X8_TYPELESS, "TC", "", ""),
+    R(B8G8R8X8_UNORM_SRGB, "TLSRBMC", "4", "G8"),
+    R(BC6H_TYPELESS, "", "", "TC"),
+    R(BC6H_UF16, "", "", "TLSGC"),
+    R(BC6H_SF16, "", "", "TLSGC"),
+    R(BC7_TYPELESS, "", "", "TC"),
+    R(BC7_UNORM, "", "", "TLSGC"),
+    R(BC7_UNORM_SRGB, "", "", "TLSGC"),
+    R(B4G4R4A4_UNORM, "TLS", "", "G"),
+};
+#undef R
+
+/* What the driver does not do. The feature levels still report these bits: see dx10-11.md. */
+static const struct { DXGI_FORMAT Format; const char *Missing; } Gaps[] =
+{
+    {DXGI_FORMAT_B5G6R5_UNORM, "48"}, {DXGI_FORMAT_B8G8R8X8_UNORM, "48"}, {DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, "48"},
+};
+
+static BOOL IsGap(DXGI_FORMAT Format, char Need)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof(Gaps) / sizeof(Gaps[0]); ++i)
+        if (Gaps[i].Format == Format && strchr(Gaps[i].Missing, Need))
+            return TRUE;
+    return FALSE;
+}
+
+static UINT Caps(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
+{
+    UINT Support = 0;
+
+    Ps4CheckFormatSupport((D3D10DDI_HDEVICE){Dev}, Format, &Support);
+    return Support;
+}
+
+static BOOL Supports(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format, char Need)
+{
+    const PS4_DXGI_FORMAT_INFO *Info = Ps4DxgiFormatInfo(Format);
+    const UINT Support = Caps(Dev, Format);
+    UINT Quality = 0;
+
+    switch (Need)
+    {
+        case 'T':
+            return Info->Known && Info->Ps4Format != PS4_3D_FMT_UNKNOWN;
+        case 'L':
+        case 'S':
+            return (Support & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) != 0;
+        case 'G':
+            return (Support & D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER) != 0;
+        case 'M': /* A level is drawn from the one before. */
+            return (Support & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) && (Support & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET);
+        case 'R':
+            return (Support & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET) != 0;
+        case 'B':
+            return (Support & D3D10_DDI_FORMAT_SUPPORT_BLENDABLE) != 0;
+        case 'V':
+            return (Support & D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER) != 0;
+        case 'F':
+            return (Support & D3D11_1DDI_FORMAT_SUPPORT_BUFFER) != 0;
+        case 'I':
+            return Format == DXGI_FORMAT_R16_UINT || Format == DXGI_FORMAT_R32_UINT;
+        case 'D':
+            return (Info->Flags & PS4_DXGI_DEPTH) != 0;
+        case 'U':
+            return (Support & D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES) != 0;
+        case 'C':
+            return Info->Typeless != DXGI_FORMAT_UNKNOWN;
+        case '4':
+        case '8':
+            Ps4CheckMultisampleQualityLevels((D3D10DDI_HDEVICE){Dev}, Format, (UINT)(Need - '0'), &Quality);
+            return Quality != 0;
+        default:
+            CHECK(!"known letter");
+            return FALSE;
+    }
+}
+
+/* Each bit of a DXGI format needs a hardware format that has the use. */
+static void TestHardware(DXGI_FORMAT Format)
+{
+    const PS4_DXGI_FORMAT_INFO *Info = Ps4DxgiFormatInfo(Format);
+    const PS4_FORMAT_INFO *Hw = Ps4FormatInfo(Info->Ps4Format);
+    const PS4_DXGI_FORMAT_INFO *Group = Ps4DxgiFormatInfo(Info->Typeless);
+    /* The planes of D32S8 have views of their own. */
+    const BOOL Planes = Info->Typeless == DXGI_FORMAT_R32G8X24_TYPELESS;
+    BOOL Signed;
+
+    CHECK(Info->Known == 1);
+    if (Info->Typeless != DXGI_FORMAT_UNKNOWN)
+        CHECK(Group->Known && Group->Typeless == Info->Typeless && Group->Bytes == Info->Bytes);
+    CHECK(Planes || (Hw->Bytes == Info->Bytes && Hw->ImgData != 0U));
+    if ((Info->Flags & PS4_DXGI_SAMPLE) && !Planes)
+        CHECK(!(Hw->Flags & PS4_FMT_EXTRA));
+    CHECK(!(Info->Flags & PS4_DXGI_EXTRA) == !(Hw->Flags & PS4_FMT_EXTRA));
+    CHECK(!(Info->Flags & PS4_DXGI_EXTRA) || !(Info->Flags & (PS4_DXGI_SAMPLE | PS4_DXGI_RENDER | PS4_DXGI_UAV)));
+    if (Info->Flags & PS4_DXGI_RENDER)
+        CHECK(Hw->CbFormat != CIK_COLOR_INVALID);
+    if (Info->Flags & PS4_DXGI_BLEND)
+        CHECK((Info->Flags & PS4_DXGI_RENDER) && !(Hw->Flags & PS4_FMT_BYPASS));
+    if (Info->Flags & (PS4_DXGI_BUFFER | PS4_DXGI_UAV))
+        CHECK(Hw->Flags & PS4_FMT_BUFFER);
+    if (Info->Flags & PS4_DXGI_UAV)
+        CHECK(!(Hw->Flags & (PS4_FMT_BLOCK | PS4_FMT_DEPTH_1D)) && Hw->ImgNumber != CIK_IMG_NUM_FORMAT_SRGB);
+    if (Info->Flags & PS4_DXGI_DEPTH)
+        CHECK(Planes || (Hw->Flags & PS4_FMT_DEPTH_1D));
+    CHECK(!(Hw->Flags & PS4_FMT_BLOCK) || Info->Flags == PS4_DXGI_SAMPLE);
+    /* Render targets and UAVs convert to integers for the integer formats only. */
+    if ((Info->Flags & (PS4_DXGI_RENDER | PS4_DXGI_UAV)) && Info->Typeless != Format)
+        CHECK((Ps4IntegerFormatBits(Format, &Signed) != 0U) ==
+              (Hw->ImgNumber == CIK_IMG_NUM_FORMAT_UINT || Hw->ImgNumber == CIK_IMG_NUM_FORMAT_SINT));
+}
+
+int main(void)
+{
+    PS4_D3D11_DEVICE None = {0}, All;
+    BOOL *Flags = (BOOL *)&All;
+    UINT Level, i;
+    size_t j;
+
+    for (j = 0; j < sizeof(All) / sizeof(BOOL); ++j)
+        Flags[j] = TRUE;
+
+    for (i = 0; i < sizeof(Required) / sizeof(Required[0]); ++i)
+    {
+        const DXGI_FORMAT Format = Required[i].Format;
+
+        Current = Format;
+        TestHardware(Format);
+        for (Level = 0; Level < 3; ++Level)
+        {
+            const char *Need;
+
+            for (Need = Required[i].Needs[Level]; *Need; ++Need)
+            {
+                /* The Z and S planes have no format of their own until a view picks one. */
+                if (*Need == 'T' && (Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))
+                    continue;
+                if (Supports(&All, Format, *Need) == IsGap(Format, *Need))
+                {
+                    fprintf(stderr, "format %u: requirement %c is %s\n", (unsigned)Format, *Need,
+                            IsGap(Format, *Need) ? "no longer a gap" : "not met");
+                    return 1;
+                }
+                /* Only samples and the formats of GfxTextureFormats have gates. */
+                if (!strchr("48", *Need) && !IsGap(Format, *Need) && !(Ps4DxgiFormatInfo(Format)->Flags & PS4_DXGI_EXTRA))
+                    CHECK(Supports(&None, Format, *Need));
+            }
+        }
+        CHECK(!(Caps(&None, Format) & (D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET | D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD)));
+        CHECK(!(Ps4DxgiFormatInfo(Format)->Flags & PS4_DXGI_EXTRA) ||
+              ((Caps(&None, Format) & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE) == 0 &&
+               Ps4DxgiToTextureFormat(&None, Format) == PS4_3D_FMT_UNKNOWN &&
+               Ps4DxgiToTextureFormat(&All, Format) == Ps4DxgiToPs4Format(Format)));
+    }
+
+    /* The other formats are unknown to the driver. */
+    for (Current = 0; Current < 256; ++Current)
+    {
+        for (i = 0; i < sizeof(Required) / sizeof(Required[0]); ++i)
+            if (Required[i].Format == (DXGI_FORMAT)Current)
+                break;
+        if (i != sizeof(Required) / sizeof(Required[0]) || Current == DXGI_FORMAT_NV12)
+            continue;
+        CHECK(!Ps4DxgiFormatInfo(Current)->Known && Caps(&All, (DXGI_FORMAT)Current) == D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED);
+    }
+    Current = DXGI_FORMAT_R8G8_B8G8_UNORM;
+    CHECK(Caps(&None, DXGI_FORMAT_R8G8_B8G8_UNORM) == D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED);
+
+    /* The helpers that the drivers share say the same as the table. */
+    for (Current = 0; Current < 256; ++Current)
+    {
+        const PS4_FORMAT_INFO *Hw = Ps4FormatInfo(Current);
+
+        CHECK(!Ps4WddmIsBlockCompressedFormat(Current) == !(Hw->Flags & PS4_FMT_BLOCK));
+        CHECK(!Ps4WddmFormatIsSrgb(Current) == (Hw->ImgNumber != CIK_IMG_NUM_FORMAT_SRGB));
+        CHECK(Hw->ImgData == 0U || Hw->Bytes != 0U);
+        CHECK(!Ps4WddmMsaaColorBpp(Current) || Ps4WddmMsaaColorBpp(Current) == Hw->Bytes);
+    }
+    puts("PASS: the format tables cover the required uses, apart from the listed gaps");
+    return 0;
+}

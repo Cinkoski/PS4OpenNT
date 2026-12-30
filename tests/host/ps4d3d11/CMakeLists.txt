@@ -115,6 +115,18 @@ target_include_directories(ps4d3d11_msaa_format_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_msaa_format_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.msaa_format COMMAND ps4d3d11_msaa_format_test)
 
+foreach(entry Ps4DxgiToTextureFormat Ps4DxgiIsPacked422 Ps4IntegerFormatBits Ps4DxgiFormatHasGather Ps4CheckFormatSupport)
+    umd_function(${entry})
+endforeach()
+file(STRINGS "${REACTOS_HOST_SOURCE_ROOT}/sdk/include/ddk/d3d10umddi.h" format_support_bits
+    REGEX "^#define D3D[A-Z0-9_]*DDI_FORMAT_SUPPORT_[A-Z_]+ +")
+string(REPLACE ";" "\n" format_support_bits "${format_support_bits}")
+configure_file(format-table-test.c.in format-table-test.c @ONLY)
+add_executable(ps4d3d11_format_table_test "${CMAKE_CURRENT_BINARY_DIR}/format-table-test.c")
+target_include_directories(ps4d3d11_format_table_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
+target_compile_features(ps4d3d11_format_table_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.format_table COMMAND ps4d3d11_format_table_test)
+
 configure_file(msaa-array-descriptor-test.c.in msaa-array-descriptor-test.c @ONLY)
 add_executable(ps4d3d11_msaa_array_descriptor_test "${CMAKE_CURRENT_BINARY_DIR}/msaa-array-descriptor-test.c")
 target_include_directories(ps4d3d11_msaa_array_descriptor_test PRIVATE "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
