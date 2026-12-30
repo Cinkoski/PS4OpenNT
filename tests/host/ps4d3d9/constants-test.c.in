@@ -1,0 +1,368 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     Queued PS4 D3D9 draws keep their constants and resource data
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APIENTRY
+#define CONST const
+#define TRUE 1
+#define FALSE 0
+#define S_OK 0
+#define E_FAIL (-1)
+#define E_NOTIMPL (-2)
+#define E_INVALIDARG (-3)
+#define FAILED(hr) ((hr) < 0)
+#define SUCCEEDED(hr) (!FAILED(hr))
+#define ZeroMemory(ptr, size) memset(ptr, 0, size)
+#define CopyMemory memcpy
+#define FIELD_OFFSET(type, member) offsetof(type, member)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef void VOID;
+typedef VOID *HANDLE;
+typedef int BOOL, HRESULT, BOOLEAN;
+typedef unsigned int UINT, D3DKMT_HANDLE;
+typedef unsigned char BYTE, UCHAR;
+typedef uint16_t USHORT;
+typedef uint32_t ULONG;
+typedef int32_t LONG;
+typedef float FLOAT;
+typedef uint64_t UINT64, ULONGLONG;
+
+#include <ps4/ps4_wddm_3d.h>
+#include "ps4d3d9_policy.h"
+
+typedef struct { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
+typedef struct { UINT AllocationIndex, AllocationOffset, PatchOffset; } D3DDDI_PATCHLOCATIONLIST;
+typedef struct
+{
+    UINT CommandLength, NumAllocations, NumPatchLocations;
+    UINT NewCommandBufferSize, NewAllocationListSize, NewPatchLocationListSize;
+    HANDLE hContext;
+    VOID *pNewCommandBuffer;
+    D3DDDI_ALLOCATIONLIST *pNewAllocationList;
+    D3DDDI_PATCHLOCATIONLIST *pNewPatchLocationList;
+} D3DDDICB_RENDER;
+typedef struct { UINT ReadOnly, NoOverwrite, DoNotWait; } LOCK_FLAGS;
+typedef struct
+{
+    HANDLE hResource;
+    UINT SubResourceIndex, Pitch, SlicePitch;
+    LOCK_FLAGS Flags;
+    VOID *pSurfData;
+} D3DDDIARG_LOCK;
+typedef struct
+{
+    PS4D3D9_RESOURCE_LAYOUT Layout;
+    D3DKMT_HANDLE hAllocation;
+    BOOL Locked;
+    VOID *MappedData;
+} PS4_D3D9_SUBRESOURCE;
+typedef struct { UINT SubresourceCount; PS4_D3D9_SUBRESOURCE *Subresources; } PS4_D3D9_RESOURCE;
+typedef struct
+{
+    struct { HRESULT (*pfnRenderCb)(HANDLE, D3DDDICB_RENDER *); } Callbacks;
+    HANDLE hRuntimeDevice, hContext;
+    VOID *CommandBuffer;
+    D3DDDI_ALLOCATIONLIST *AllocationList;
+    D3DDDI_PATCHLOCATIONLIST *PatchLocations;
+    UINT CommandBufferSize, AllocationListSize, PatchLocationSize;
+    UINT CommandOffset, AllocationCount, PatchCount;
+    UINT64 Batch;
+    PS4D3D9_CONSTANT_RING ConstantRing;
+    D3DKMT_HANDLE hConstants[PS4D3D9_CONSTANT_BUFFERS];
+    D3DKMT_HANDLE hMappedConstants;
+    BYTE *MappedConstants;
+    float VertexConstants[256][4], PixelConstants[32][4];
+    float UploadedVertexConstants[256][4], UploadedPixelConstants[32][4];
+} PS4_D3D9_DEVICE;
+
+/* The GPU of this test runs a batch as late as it may: when a lock waits for it. */
+#define VERTEX_BUFFER 100u
+#define TARGET 101u
+#define ALLOCATIONS 128u
+#define ALLOCATION_BYTES (PS4D3D9_CONSTANT_SLOTS * PS4D3D9_CONSTANT_SLOT_BYTES)
+#define MAX_DRAWS 512u
+
+typedef struct
+{
+    UINT Bytes, Allocations, Patches;
+    BYTE Commands[64 * 1024];
+    D3DDDI_ALLOCATIONLIST List[512];
+    D3DDDI_PATCHLOCATIONLIST Patch[512];
+} BATCH;
+
+static BATCH Submitted[MAX_DRAWS], Queued;
+static BYTE *Memory[ALLOCATIONS];
+static BOOL Mapped[ALLOCATIONS];
+static UINT SubmittedCount, CompletedCount, LockCount, WaitCount, DrawCount;
+static HRESULT LockResult, RenderResult;
+static float Seen[MAX_DRAWS][3], Wanted[MAX_DRAWS][3];
+
+static float ReadPatch(const BATCH *Batch, UINT Record, UINT Field)
+{
+    const UINT Offset = Record * (UINT)sizeof(PS4_WDDM_3D_CMD) + Field;
+    UINT Index, Found = ~0u;
+    float Value;
+
+    for (Index = 0; Index < Batch->Patches; ++Index)
+        if (Batch->Patch[Index].PatchOffset == Offset)
+        {
+            CHECK(Found == ~0u);
+            Found = Index;
+        }
+    CHECK(Found != ~0u);
+    CHECK(Batch->Patch[Found].AllocationOffset < ALLOCATION_BYTES);
+    memcpy(&Value, Memory[Batch->List[Batch->Patch[Found].AllocationIndex].hAllocation] +
+                       Batch->Patch[Found].AllocationOffset, sizeof(Value));
+    return Value;
+}
+
+static VOID RunBatches(UINT Count)
+{
+    for (; CompletedCount < Count; ++CompletedCount)
+    {
+        const BATCH *Batch = &Submitted[CompletedCount];
+        UINT Record;
+
+        for (Record = 0; Record < Batch->Bytes / sizeof(PS4_WDDM_3D_CMD); ++Record, ++DrawCount)
+        {
+            const PS4_WDDM_3D_CMD *Command = (const PS4_WDDM_3D_CMD *)Batch->Commands + Record;
+            CHECK(Command->Op == PS4_3D_OP_DRAW);
+            CHECK(Command->VsCbs[0].ByteSize == 4096 && Command->PsCbs[0].ByteSize == 512);
+            Seen[DrawCount][0] = ReadPatch(Batch, Record, FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs));
+            Seen[DrawCount][1] = ReadPatch(Batch, Record, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs));
+            Seen[DrawCount][2] = ReadPatch(Batch, Record, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs));
+        }
+    }
+}
+
+static HRESULT Render(HANDLE Runtime, D3DDDICB_RENDER *Args)
+{
+    BATCH *Batch = &Submitted[SubmittedCount];
+    UINT Index;
+
+    (VOID)Runtime;
+    if (FAILED(RenderResult))
+        return RenderResult;
+    CHECK(SubmittedCount < MAX_DRAWS);
+    memcpy(Batch, &Queued, sizeof(*Batch));
+    Batch->Bytes = Args->CommandLength;
+    Batch->Allocations = Args->NumAllocations;
+    Batch->Patches = Args->NumPatchLocations;
+    for (Index = 0; Index < Batch->Allocations; ++Index)
+        CHECK(!Mapped[Batch->List[Index].hAllocation]);
+    ++SubmittedCount;
+    Args->pNewCommandBuffer = Queued.Commands;
+    Args->pNewAllocationList = Queued.List;
+    Args->pNewPatchLocationList = Queued.Patch;
+    return S_OK;
+}
+
+static HRESULT Ps4D3d9LockAllocation(PS4_D3D9_DEVICE *Device, D3DKMT_HANDLE Allocation,
+                                     BOOL ReadOnly, BOOL DoNotWait, VOID **Data)
+{
+    UINT Batch, Index, Last = 0;
+
+    (VOID)Device;
+    (VOID)ReadOnly;
+    (VOID)DoNotWait;
+    *Data = NULL;
+    ++LockCount;
+    if (FAILED(LockResult))
+        return LockResult;
+    CHECK(Allocation != 0 && !Mapped[Allocation]);
+    for (Batch = CompletedCount; Batch < SubmittedCount; ++Batch)
+        for (Index = 0; Index < Submitted[Batch].Allocations; ++Index)
+            if (Submitted[Batch].List[Index].hAllocation == Allocation)
+                Last = Batch + 1;
+    WaitCount += Last != 0;
+    RunBatches(Last);
+    Mapped[Allocation] = TRUE;
+    *Data = Memory[Allocation];
+    return S_OK;
+}
+
+static VOID Ps4D3d9UnlockAllocation(PS4_D3D9_DEVICE *Device, D3DKMT_HANDLE Allocation)
+{
+    (VOID)Device;
+    CHECK(Mapped[Allocation]);
+    Mapped[Allocation] = FALSE;
+}
+
+static PS4_D3D9_DEVICE *Ps4D3d9Device(HANDLE Handle) { return Handle; }
+static PS4_D3D9_RESOURCE *Ps4D3d9Resource(PS4_D3D9_DEVICE *Device, HANDLE Handle)
+{
+    (VOID)Device;
+    return Handle;
+}
+static HRESULT Ps4D3d9SetLastError(PS4_D3D9_DEVICE *Device, HRESULT Hr)
+{
+    (VOID)Device;
+    return Hr;
+}
+
+@umd_functions@
+
+static PS4_D3D9_DEVICE Device;
+static PS4_D3D9_SUBRESOURCE BufferData = {.hAllocation = VERTEX_BUFFER}, TargetData = {.hAllocation = TARGET};
+static PS4_D3D9_RESOURCE Buffer = {1, &BufferData}, Target = {1, &TargetData};
+static UINT Expected;
+
+static VOID Reset(UINT CommandBytes)
+{
+    UINT Index;
+
+    RunBatches(SubmittedCount);
+    SubmittedCount = CompletedCount = LockCount = WaitCount = DrawCount = Expected = 0;
+    LockResult = RenderResult = S_OK;
+    memset(&Device, 0, sizeof(Device));
+    memset(Mapped, 0, sizeof(Mapped));
+    Device.Callbacks.pfnRenderCb = Render;
+    Device.hContext = &Device;
+    Device.CommandBuffer = Queued.Commands;
+    Device.AllocationList = Queued.List;
+    Device.PatchLocations = Queued.Patch;
+    Device.CommandBufferSize = CommandBytes;
+    Device.AllocationListSize = Device.PatchLocationSize = 512;
+    for (Index = 0; Index < PS4D3D9_CONSTANT_BUFFERS; ++Index)
+        Device.hConstants[Index] = Index + 1;
+    BufferData.Locked = TargetData.Locked = FALSE;
+}
+
+static HRESULT Draw(float Vertex, float Pixel)
+{
+    PS4_WDDM_3D_CMD *Command;
+    UINT Offset;
+
+    Device.VertexConstants[0][0] = Vertex;
+    Device.PixelConstants[0][0] = Pixel;
+    Command = Ps4D3d9NewDraw(&Device, 4, &Offset);
+    if (Command == NULL)
+        return E_FAIL;
+    CHECK(SUCCEEDED(Ps4D3d9PatchConstants(&Device, Command, Offset)));
+    CHECK(SUCCEEDED(Ps4D3d9AddPatch(&Device, Offset, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs), VERTEX_BUFFER, 0, FALSE)));
+    CHECK(SUCCEEDED(Ps4D3d9AddPatch(&Device, Offset, FIELD_OFFSET(PS4_WDDM_3D_CMD, RtvAddress), TARGET, 0, TRUE)));
+    Device.CommandOffset += sizeof(*Command);
+    Wanted[Expected][0] = Vertex;
+    Wanted[Expected][1] = Pixel;
+    memcpy(&Wanted[Expected][2], Memory[VERTEX_BUFFER], sizeof(float));
+    ++Expected;
+    return S_OK;
+}
+
+static VOID Finish(VOID)
+{
+    CHECK(SUCCEEDED(Ps4D3d9Flush(&Device)));
+    CHECK(Device.hMappedConstants == 0);
+    RunBatches(SubmittedCount);
+    CHECK(DrawCount == Expected);
+    CHECK(memcmp(Seen, Wanted, Expected * sizeof(Seen[0])) == 0);
+}
+
+static HRESULT Lock(PS4_D3D9_RESOURCE *Resource, LOCK_FLAGS Flags, float *Value)
+{
+    D3DDDIARG_LOCK Args = {.hResource = Resource, .Flags = Flags};
+    HRESULT Hr = Ps4D3d9Lock(&Device, &Args);
+
+    if (SUCCEEDED(Hr))
+    {
+        if (Value != NULL)
+            memcpy(Args.pSurfData, Value, sizeof(*Value));
+        Ps4D3d9UnlockAllocation(&Device, Resource->Subresources[0].hAllocation);
+        Resource->Subresources[0].Locked = FALSE;
+    }
+    return Hr;
+}
+
+int main(VOID)
+{
+    const LOCK_FLAGS Write = {0}, Read = {.ReadOnly = 1}, NoOverwrite = {.NoOverwrite = 1};
+    float Value;
+    UINT Index;
+
+    for (Index = 0; Index < ALLOCATIONS; ++Index)
+        CHECK((Memory[Index] = calloc(1, ALLOCATION_BYTES)) != NULL);
+
+    /* Two draws in one batch, one map and no wait. */
+    Reset(64 * 1024);
+    CHECK(SUCCEEDED(Draw(1.0f, 10.0f)) && SUCCEEDED(Draw(2.0f, 10.0f)));
+    CHECK(SubmittedCount == 0 && LockCount == 1 && WaitCount == 0);
+    Finish();
+    CHECK(SubmittedCount == 1);
+
+    /* Unchanged constants keep their slot, also in later batches. */
+    Reset(64 * 1024);
+    for (Index = 0; Index < 100; ++Index)
+        CHECK(SUCCEEDED(Draw(3.0f, 4.0f)));
+    CHECK(LockCount == 1 && Device.ConstantRing.Slot == 0);
+    CHECK(SUCCEEDED(Draw(3.0f, 5.0f)));
+    Finish();
+
+    /* Many batches: the ring wraps and waits only for its oldest batch. */
+    Reset(64 * 1024);
+    for (Index = 0; Index < 400; ++Index)
+        CHECK(SUCCEEDED(Draw((float)(Index / 2), (float)(Index / 3))));
+    CHECK(SubmittedCount == 399 / 14);
+    CHECK(LockCount == SubmittedCount + 1);
+    CHECK(SubmittedCount - CompletedCount >= PS4D3D9_CONSTANT_BUFFERS - 1);
+    Finish();
+
+    /* One batch that needs more slots than the ring has is split. */
+    Reset(MAX_DRAWS * sizeof(PS4_WDDM_3D_CMD));
+    Device.CommandBufferSize = sizeof(Queued.Commands);
+    for (Index = 0; Index < 14; ++Index)
+        CHECK(SUCCEEDED(Draw((float)Index, 0.0f)));
+    memset(Device.ConstantRing.Queued, 1, sizeof(Device.ConstantRing.Queued));
+    Device.ConstantRing.Slot = PS4D3D9_CONSTANT_SLOTS - 1u;
+    Device.CommandOffset -= sizeof(PS4_WDDM_3D_CMD);    /* Leave room for one more. */
+    Device.PatchCount -= 4;
+    --Expected;
+    CHECK(SUCCEEDED(Draw(99.0f, 1.0f)));
+    CHECK(SubmittedCount == 1 && Device.CommandOffset == sizeof(PS4_WDDM_3D_CMD));
+    CHECK(Device.ConstantRing.Queued[Device.ConstantRing.Buffer]);
+    Finish();
+
+    /* A failed map or submission leaves a usable device. */
+    Reset(64 * 1024);
+    LockResult = E_FAIL;
+    CHECK(FAILED(Draw(1.0f, 1.0f)));
+    CHECK(Device.CommandOffset == 0 && Device.PatchCount == 0);
+    LockResult = S_OK;
+    CHECK(SUCCEEDED(Draw(1.0f, 1.0f)));
+    RenderResult = E_FAIL;
+    CHECK(FAILED(Ps4D3d9Flush(&Device)));
+    RenderResult = S_OK;
+    Expected = 0;
+    CHECK(SUCCEEDED(Draw(1.0f, 1.0f)) && SUCCEEDED(Draw(2.0f, 1.0f)));
+    Finish();
+
+    /* A lock submits the queued draws that it could disturb, and no others. */
+    Reset(64 * 1024);
+    CHECK(SUCCEEDED(Draw(1.0f, 1.0f)));
+    CHECK(SUCCEEDED(Lock(&Buffer, Read, NULL)) && SubmittedCount == 0);
+    CHECK(SUCCEEDED(Lock(&Buffer, NoOverwrite, NULL)) && SubmittedCount == 0);
+    Value = 5.0f;
+    CHECK(SUCCEEDED(Lock(&Buffer, Write, &Value)) && SubmittedCount == 1);
+    CHECK(SUCCEEDED(Draw(1.0f, 1.0f)));
+    CHECK(SUCCEEDED(Lock(&Target, Read, NULL)) && SubmittedCount == 2 && CompletedCount == 2);
+    CHECK(SUCCEEDED(Lock(&Target, Write, NULL)) && SubmittedCount == 2);
+    CHECK(SUCCEEDED(Draw(2.0f, 1.0f)));
+    RenderResult = E_FAIL;
+    CHECK(FAILED(Lock(&Target, Write, NULL)) && !TargetData.Locked);
+    RenderResult = S_OK;
+    --Expected;
+    Finish();
+
+    puts("PASS: queued PS4 D3D9 draws keep their constants and resource data");
+    return 0;
+}

@@ -45,6 +45,22 @@ extern "C" {
 #define PS4D3D9_PRESENT_INTERVAL_ONE              0x00000001u
 #define PS4D3D9_PRESENT_INTERVAL_IMMEDIATE        0x80000000u
 
+/* A slot holds the vertex and pixel shader constants of one draw. A 64 KiB
+ * command buffer takes 14 draws, so one buffer serves a whole batch. */
+#define PS4D3D9_CONSTANT_PIXEL_OFFSET 4096u
+#define PS4D3D9_CONSTANT_SLOT_BYTES   4608u
+#define PS4D3D9_CONSTANT_SLOTS        16u
+#define PS4D3D9_CONSTANT_BUFFERS      8u
+
+typedef struct _PS4D3D9_CONSTANT_RING
+{
+    uint32_t Buffer;        /* buffer and slot of the last upload */
+    uint32_t Slot;
+    int Uploaded;           /* Buffer and Slot are valid */
+    int Open;               /* the last upload belongs to the queued batch */
+    uint8_t Queued[PS4D3D9_CONSTANT_BUFFERS]; /* used by the queued batch */
+} PS4D3D9_CONSTANT_RING;
+
 typedef struct _PS4D3D9_RESOURCE_LAYOUT
 {
     uint32_t BytesPerPixel;
@@ -129,6 +145,52 @@ Ps4D3d9RangeValid(
         return 0;
     Range = (uint64_t)Count * Stride;
     return Range <= ByteSize - Offset;
+}
+
+/*
+ * Choose the slot for new constants. A submitted batch keeps its buffers to
+ * itself, so that a write never waits for the batch before it. Returns zero if
+ * the queued batch uses the whole ring and must be submitted first.
+ */
+static inline int
+Ps4D3d9ConstantRingNext(
+    const PS4D3D9_CONSTANT_RING *Ring,
+    uint32_t *Buffer,
+    uint32_t *Slot)
+{
+    if (Ring->Open && Ring->Slot + 1u < PS4D3D9_CONSTANT_SLOTS)
+    {
+        *Buffer = Ring->Buffer;
+        *Slot = Ring->Slot + 1u;
+        return 1;
+    }
+    *Buffer = (Ring->Buffer + 1u) % PS4D3D9_CONSTANT_BUFFERS;
+    *Slot = 0;
+    return !Ring->Queued[*Buffer];
+}
+
+/* The constants are in the slot that Ps4D3d9ConstantRingNext chose. */
+static inline void
+Ps4D3d9ConstantRingUploaded(
+    PS4D3D9_CONSTANT_RING *Ring,
+    uint32_t Buffer,
+    uint32_t Slot)
+{
+    Ring->Buffer = Buffer;
+    Ring->Slot = Slot;
+    Ring->Uploaded = 1;
+    Ring->Open = 1;
+}
+
+/* The queued commands left the command buffer. */
+static inline void
+Ps4D3d9ConstantRingSubmitted(PS4D3D9_CONSTANT_RING *Ring)
+{
+    uint32_t Index;
+
+    Ring->Open = 0;
+    for (Index = 0; Index < PS4D3D9_CONSTANT_BUFFERS; ++Index)
+        Ring->Queued[Index] = 0;
 }
 
 static inline int
