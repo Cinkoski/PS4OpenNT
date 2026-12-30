@@ -15586,33 +15586,29 @@ Ps4CreateDevice(
             {
                 Dev->HasMsaaRgba8 = TRUE;
                 Dev->HasMsaaBgra8 = (Info.Header.Reserved & PS4GPU_INFO_MSAA_BGRA8) != 0;
-                Dev->HasExperimentalMsaaSrgb = ExperimentalMsaa &&
-                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_SRGB) != 0 &&
-                    GetEnvironmentVariableW(L"PS4_D3D11_MSAA_SRGB", Enable, ARRAYSIZE(Enable)) == 1U &&
-                    Enable[0] == L'1';
-                Dev->HasExperimentalMsaaInteger = ExperimentalMsaa &&
-                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_INTEGER) != 0 &&
-                    GetEnvironmentVariableW(L"PS4_D3D11_MSAA_INTEGER", Enable, ARRAYSIZE(Enable)) == 1U &&
-                    Enable[0] == L'1';
-                Dev->HasExperimentalMsaaPackedColor = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaSrgb =
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_SRGB) != 0;
+                Dev->HasExperimentalMsaaInteger =
+                    (Info.Header.Reserved & PS4GPU_INFO_MSAA_RGBA8_INTEGER) != 0;
+                Dev->HasExperimentalMsaaPackedColor =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_PACKED_COLOR) != 0;
-                Dev->HasExperimentalMsaaColor64 = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaColor64 =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR64) != 0;
-                Dev->HasExperimentalMsaaColor128 = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaColor128 =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR128) != 0;
-                Dev->HasExperimentalMsaaColorNarrow = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaColorNarrow =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COLOR_NARROW) != 0;
-                Dev->HasExperimentalMsaaFormats = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaFormats =
                     (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_FORMATS) != 0;
-                Dev->HasExperimentalMsaaOpaqueFormats = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaOpaqueFormats =
                     (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS) != 0;
                 Dev->HasExperimentalMsaaCenter = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_CENTER) != 0;
-                Dev->HasExperimentalMsaaPerSample = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaPerSample =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_PER_SAMPLE) != 0;
                 Dev->HasExperimentalMsaaCoverage = Dev->HasExperimentalMsaaPerSample &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_COVERAGE) != 0;
-                Dev->HasExperimentalMsaaDepth = ExperimentalMsaa &&
+                Dev->HasExperimentalMsaaDepth =
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH) != 0;
                 Dev->HasExperimentalMsaaDepthSrv = Dev->HasExperimentalMsaaDepth &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH_SRV) != 0;
