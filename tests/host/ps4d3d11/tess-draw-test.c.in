@@ -1094,7 +1094,8 @@ TestRenderTargets(void)
     g_Dev.NumRtvs = 1;
 }
 
-/* Whether the record has exactly one section of pixel UAVs, for these slots. */
+/* Whether the record has exactly one section of pixel UAVs, for these slots. A section of
+ * counters can follow it. */
 static BOOL
 PixelUavs(const PS4_WDDM_3D_CMD *Cmd, UINT First, UINT Count, const PS4_3D_SRV_BINDING **Bound)
 {
@@ -1102,7 +1103,7 @@ PixelUavs(const PS4_WDDM_3D_CMD *Cmd, UINT First, UINT Count, const PS4_3D_SRV_B
 
     CHECK(Ps4WddmRecordSize(Cmd, Cmd->Size) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
     for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
-        if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV)
+        if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV && Section->FirstSlot < PS4_3D_MAX_CS_UAVS)
         {
             CHECK(Found == NULL);
             Found = Section;
@@ -1118,8 +1119,10 @@ TestPixelUavs(void)
 {
     static PS4_D3D11_RESOURCE Buffer = {.hAllocation = 31, .ByteSize = 96, .TotalAllocBytes = 96}, Arguments;
     static PS4_D3D11_UAV Uav = {.Resource = &Buffer};
+    static PS4_D3D11_UAV Counted = {.Resource = &Buffer, .hCounterAllocation = 32};
     const PS4_WDDM_3D_CMD *Cmd;
     const PS4_3D_SRV_BINDING *Bound;
+    const PS4_3D_EXT_SECTION *Section;
     ULONGLONG Span;
 
     Arguments = Buffer;
@@ -1150,6 +1153,22 @@ TestPixelUavs(void)
     Cmd = Draw(33);
     CHECK(Cmd != NULL && Cmd->RtvAddress == 0 && PixelUavs(Cmd, 1, 1, &Bound) && Bound->Address != 0);
     g_Dev.NumRtvs = 1;
+    /* Counters have a section of their own, from the first to the last that the shader uses. */
+    g_Ps.DefaultVariant.UsedUavCounterMask = 0x2a;
+    g_Dev.PsUavs[3] = &Uav;
+    g_Dev.PsUavs[5] = &Counted;
+    g_Dev.CurrentBatch = 77;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && PixelUavs(Cmd, 1, 1, &Bound) && Bound->Address != 0);
+    Section = Ps4WddmNextExtSection(Cmd, (const PS4_3D_EXT_SECTION *)Bound - 1);
+    CHECK(Section != NULL && Section->Stage == PS4_3D_EXT_STAGE_PS_UAV && Section->Count == 5 &&
+          Section->FirstSlot == PS4_3D_PS_UAV_COUNTER_SLOT(1));
+    Bound = Ps4WddmExtSrvs(Section);
+    CHECK(Bound[0].Address == 0 && Bound[2].Address == 0 && Bound[4].Address == UINT64_C(32) << 16);
+    CHECK(Ps4WddmValidPsUav(&Bound[4], 0, &Span) && Span == PS4_3D_CS_COUNTER_BYTES);
+    CHECK(Counted.CounterLastQueuedBatch == 77 && Uav.CounterLastQueuedBatch == 0);
+    g_Ps.DefaultVariant.UsedUavCounterMask = 0;
+    g_Dev.PsUavs[3] = g_Dev.PsUavs[5] = NULL;
     /* A slot without a view reads zero and drops writes. */
     g_Dev.PsUavs[1] = NULL;
     Cmd = Draw(33);

@@ -241,7 +241,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
               Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
-              Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitPsUavs Ps4EmitMappedBindings
+              Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitPsUavs
+              Ps4SlotRange Ps4EmitPsUavCounters Ps4EmitMappedBindings
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw

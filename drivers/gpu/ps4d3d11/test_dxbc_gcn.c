@@ -6689,9 +6689,9 @@ run_synth_ps_buffer_uavs(void)
     for (i = 0; i < 4u; ++i)
     {
         const uint32_t pos[] = {struct_decl, struct_stride, typed_decl, typed_return};
-        const uint32_t bits[] = {0x00800000u, 2u, 5u << 11, 0x1111u};
+        const uint32_t bits[] = {0x00020000u, 2u, 5u << 11, 0x1111u};
         const char *error = i == 3u ? "require an integer" : "Unsupported pixel UAV declaration";
-        b.Data[pos[i]] ^= bits[i]; /* Counter, unaligned stride, MSAA texture, float atomic. */
+        b.Data[pos[i]] ^= bits[i]; /* ROV, unaligned stride, MSAA texture, float atomic. */
         if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
         {
             Ps4GcnFreeProgram(&prog);
