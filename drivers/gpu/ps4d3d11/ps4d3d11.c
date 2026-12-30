@@ -15,6 +15,7 @@
 #include <ps4/ps4gfx7_bc.h>
 #include <ps4/ps4gpu_uapi.h>
 #include <ps4/ps4_wddm_3d_ext.h>
+#include <ps4/ps4_umd_stats.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -978,6 +979,7 @@ Ps4LockAllocation(
     VOID **OutData)
 {
     D3DDDICB_LOCK Lock;
+    LONGLONG Started;
     HRESULT Hr;
 
     if (OutData != NULL)
@@ -993,7 +995,9 @@ Ps4LockAllocation(
     Lock.Flags.DonotWait = DoNotWait ? 1 : 0;
     Lock.Flags.IgnoreSync = IgnoreSync ? 1 : 0;
 
+    Started = DoNotWait || IgnoreSync ? 0 : Ps4UmdStatsLockBegin();
     Hr = Dev->KTCallbacks.pfnLockCb(Dev->hRTDevice.handle, &Lock);
+    Ps4UmdStatsLockEnd(Started);
     if (FAILED(Hr) && IgnoreSync)
     {
         Lock.Flags.IgnoreSync = 0;
@@ -1201,6 +1205,7 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
     Render.hContext = Dev->hContext;
 
     Hr = Dev->KTCallbacks.pfnRenderCb(Dev->hRTDevice.handle, &Render);
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSHES, 1);
     if (Dev->SoBatchQueued && FAILED(Hr))
         Dev->SoWriteError = Hr;
     Dev->SoBatchQueued = FALSE;
@@ -1284,6 +1289,7 @@ Ps4EnsureCommandSpace(
         Dev->AllocationCount + MaxAllocs + 1U > Dev->AllocationListSize ||
         Dev->PatchLocationCount + MaxPatches > Dev->PatchLocationListSize)
     {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Dev->CommandOffset != 0);
         if (FAILED(Ps4FlushCommandBuffer(Dev)))
             return FALSE;
     }
@@ -3861,6 +3867,7 @@ Ps4ResourceMap(
         return;
     }
 
+    const UINT64 Batch = Dev->CurrentBatch;
     MapAllocation = Res->hAllocation;
     MapSlot = Res->DynamicSlotIndex;
     if (MapType == D3D10_DDI_MAP_WRITE_DISCARD && Res->DynamicRingEnabled)
@@ -3903,6 +3910,7 @@ Ps4ResourceMap(
             return;
     }
 
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_MAP, Dev->CurrentBatch != Batch);
     Hr = Ps4LockAllocation(Dev, MapAllocation, ReadOnly, WriteOnly, DoNotWait, IgnoreSync, &BasePtr);
     if (FAILED(Hr))
     {
@@ -4044,8 +4052,10 @@ Ps4ResourceUpdateSubresourceUP(
     Sub = &Res->Subresources[DstSubresource];
 
     /* Flush unsubmitted draws referencing this resource before CPU overwrite */
+    const UINT64 Batch = Dev->CurrentBatch;
     if (FAILED(Ps4FlushIfResourceQueued(Dev, Res)))
         return;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_UPDATE, Dev->CurrentBatch != Batch);
 
     Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
     if (FAILED(Hr) || BasePtr == NULL)
@@ -11782,6 +11792,7 @@ Ps4EmitDraw(
 
     if (Dev == NULL)
         return;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
     if (Dev->Vs == NULL || !Ps4SoRasterizes(Dev))
     {
         Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
@@ -13057,9 +13068,11 @@ Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
     }
 
     /* Do not flip the compositor primary when its draws were not submitted. */
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_PRESENT, Dev->CommandOffset != 0);
     Hr = Ps4FlushCommandBuffer(Dev);
     if (FAILED(Hr))
         return Hr;
+    Ps4UmdStatsPresent("d3d11");
 
     ZeroMemory(&PresentCb, sizeof(PresentCb));
     PresentCb.hSrcAllocation = Src->hAllocation;
@@ -15754,6 +15767,7 @@ Ps4CreateDevice(
         Dxgi->pfnResolveSharedResource = Ps4DxgiResolveSharedResource;
     }
 
+    Ps4UmdStatsInitialize();
     return S_OK;
 }
 

@@ -60,6 +60,7 @@ typedef struct
 } D3D11DDIARG_CREATERESOURCE;
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
+#include <ps4/ps4_umd_stats.h>
 #include "fl11_policy.h"
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
     D3D10DDI_HSHADERRESOURCEVIEW;

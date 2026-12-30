@@ -132,6 +132,7 @@ typedef enum
 
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4_wddm_3d_ext.h>
+#include <ps4/ps4_umd_stats.h>
 #include "fl11_policy.h"
 
 @tess_types@
