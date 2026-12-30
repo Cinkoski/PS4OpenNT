@@ -231,7 +231,7 @@ set(tess_functions "")
 foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4TranslateTopology
               Ps4PrimitiveCountFromVertices Ps4AddAllocationRef Ps4AddPatchAddr Ps4EnsureCommandSpace
               Ps4InitCmdHeader Ps4DestroyShaderVariant Ps4VariantUsesDescriptors Ps4UsesExtSrvSlots
-              Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
+              Ps4SrvSlotsSupported Ps4InstallShaderProgram Ps4LogShaderError Ps4CompileShaderVariantInternal Ps4CompileShaderVariant
               Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
               Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PackLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
