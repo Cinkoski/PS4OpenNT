@@ -30,7 +30,13 @@ extern "C" {
 /* The mip layout of the texture unit. A UMD that does not know it must not open the resource. */
 #define PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS 2UL
 
+/* Every buffer may have DYNAMIC_RING_SIZE rename slots. It gets more, up to MAX_SLOTS, only
+ * while its slots fit into MAX_BYTES and those of the device beyond the first ones into
+ * DEVICE_BYTES: the WDDM memory segment has just 192 MiB for everything. */
 #define PS4_D3D11_DYNAMIC_RING_SIZE     4U
+#define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
+#define PS4_D3D11_DYNAMIC_RING_MAX_BYTES (4U * 1024U * 1024U)
+#define PS4_D3D11_DYNAMIC_DEVICE_BYTES  (32U * 1024U * 1024U)
 #define PS4_D3D11_VS_CACHE_SIZE         8U
 
 #define PS4_D3D11_MAX_RTVS              8U
@@ -168,11 +174,14 @@ typedef struct _PS4_D3D11_RESOURCE
     PS4_D3D11_SUBRESOURCE InlineSubresource;
     PS4_D3D11_SUBRESOURCE *Subresources;
 
-    /* Dynamic WRITE_DISCARD ring (slots 1..N-1 allocated lazily as standalone allocs) */
+    /* Rename ring for WRITE_DISCARD and whole updates, oldest slot after the current one.
+     * Slot 0 is the allocation of the runtime, the others are standalone. */
     BOOL DynamicRingEnabled;
     UINT DynamicSlotIndex;
     UINT DynamicSlotCount;
-    PS4_D3D11_DYNAMIC_SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+    UINT DynamicSlotCapacity;
+    PS4_D3D11_DYNAMIC_SLOT *DynamicRing;    /* InlineRing or heap */
+    PS4_D3D11_DYNAMIC_SLOT InlineRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 
     /* Hazard tracking and CPU map state */
     D3DKMT_HANDLE hSoCursor; /* Dedicated to hAllocation; SO excludes renamed/shared buffers. */
@@ -513,6 +522,7 @@ typedef struct _PS4_D3D11_DEVICE
     UINT PatchLocationListSize;
     UINT PatchLocationCount;
     UINT64 CurrentBatch;
+    UINT RenameBytes;   /* rename slots beyond the first PS4_D3D11_DYNAMIC_RING_SIZE */
 
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch;
     PS4_D3D11_EVENT_BATCH *LastEventBatch;

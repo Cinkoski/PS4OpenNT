@@ -22,7 +22,7 @@ macro(umd_function entry)
     math(EXPR length "${end} + 2")
     string(SUBSTRING "${body}" 0 ${length} ${entry})
 endmacro()
-foreach(entry Ps4ResourceMap Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
+foreach(entry Ps4ResourceMap Ps4AddRenameSlot Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
               Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SampleQuery Ps4VisibleSamples

@@ -34,6 +34,7 @@ enum
     PS4_UMD_STAT_DRAW_MICROSECONDS,     /* OpenGL: CPU time in program draws */
     PS4_UMD_STAT_SUBMIT_MICROSECONDS,   /* OpenGL draw escapes or pfnRenderCb */
     PS4_UMD_STAT_PRESENT_MICROSECONDS,  /* SwapBuffers or pfnPresentCb */
+    PS4_UMD_STAT_RENAME_SLOTS,          /* Direct3D 10 and 11: new allocations of rename rings */
     PS4_UMD_STAT_COUNT
 };
 
@@ -128,7 +129,7 @@ Ps4UmdStatsWrite(const CHAR *Api)
               "ps4umd: %s %.64s pid=%lu ms=%lu presents=%ld draws=%lu flushes=%lu "
               "(full=%lu map=%lu update=%lu present=%lu api=%lu query=%lu hazard=%lu cpu=%lu "
               "dxgi=%lu destroy=%lu other=%lu) locks=%lu lock_us=%lu "
-              "draw_us=%lu submit_us=%lu present_us=%lu\r\n",
+              "draw_us=%lu submit_us=%lu present_us=%lu slots=%lu\r\n",
               Api, Name, (ULONG)GetCurrentProcessId(), Milliseconds, Ps4UmdStatsPresents,
               Value[PS4_UMD_STAT_DRAWS], Value[PS4_UMD_STAT_FLUSHES],
               Value[PS4_UMD_STAT_FLUSH_FULL], Value[PS4_UMD_STAT_FLUSH_MAP],
@@ -139,7 +140,7 @@ Ps4UmdStatsWrite(const CHAR *Api)
               Value[PS4_UMD_STAT_FLUSHES] > Known ? Value[PS4_UMD_STAT_FLUSHES] - Known : 0UL,
               Value[PS4_UMD_STAT_LOCKS], Value[PS4_UMD_STAT_LOCK_MICROSECONDS],
               Value[PS4_UMD_STAT_DRAW_MICROSECONDS], Value[PS4_UMD_STAT_SUBMIT_MICROSECONDS],
-              Value[PS4_UMD_STAT_PRESENT_MICROSECONDS]);
+              Value[PS4_UMD_STAT_PRESENT_MICROSECONDS], Value[PS4_UMD_STAT_RENAME_SLOTS]);
     Line[sizeof(Line) - 1U] = 0;
     OutputDebugStringA(Line);
 
