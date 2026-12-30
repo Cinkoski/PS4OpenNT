@@ -213,33 +213,33 @@ static void TestPixelBufferUavView(void)
     PS4_3D_SRV_BINDING binding = {0};
     UINT off;
 
-    CHECK(!Ps4FillPsUavBinding(&uav, &structured, FALSE, &binding, &off));
-    CHECK(Ps4FillPsUavBinding(&uav, &structured, TRUE, &binding, &off));
+    CHECK(Ps4FillPsUavBinding(&uav, &structured, &binding, &off));
     CHECK(off == 16 && binding.ByteSize == 32 &&
           binding.Flags == (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED));
     uav.ElementStride = 12;
-    CHECK(!Ps4FillPsUavBinding(&uav, &structured, TRUE, &binding, &off));
+    CHECK(!Ps4FillPsUavBinding(&uav, &structured, &binding, &off));
     uav.ElementStride = 16;
     ++uav.NumElements;
-    CHECK(!Ps4FillPsUavBinding(&uav, &structured, TRUE, &binding, &off)); /* Do not truncate the view. */
+    CHECK(!Ps4FillPsUavBinding(&uav, &structured, &binding, &off)); /* Do not truncate the view. */
     --uav.NumElements;
-    uav.BufferFlags = 4;
-    CHECK(!Ps4FillPsUavBinding(&uav, &structured, TRUE, &binding, &off));
+    uav.BufferFlags = 4; /* A counter that the shader does not use. */
+    uav.hCounterAllocation = 19;
+    CHECK(Ps4FillPsUavBinding(&uav, &structured, &binding, &off));
+    uav.hCounterAllocation = 0;
 
     uav.IsStructuredBuffer = FALSE;
     uav.IsRawBuffer = TRUE;
     uav.BufferFlags = 1;
     uav.ElementStride = 4;
-    CHECK(Ps4FillPsUavBinding(&uav, &raw, FALSE, &binding, &off) && off == 4 && binding.ByteSize == 8);
+    CHECK(Ps4FillPsUavBinding(&uav, &raw, &binding, &off) && off == 4 && binding.ByteSize == 8);
     uav.IsRawBuffer = FALSE;
     uav.BufferFlags = 0;
     uav.DxgiFormat = DXGI_FORMAT_R32_UINT;
-    CHECK(!Ps4FillPsUavBinding(&uav, &typed, FALSE, &binding, &off));
-    CHECK(Ps4FillPsUavBinding(&uav, &typed, TRUE, &binding, &off));
+    CHECK(Ps4FillPsUavBinding(&uav, &typed, &binding, &off));
     CHECK(binding.Flags == (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER));
     uav.Ps4Format = PS4_3D_FMT_R32_SINT;
-    CHECK(!Ps4FillPsUavBinding(&uav, &typed, TRUE, &binding, &off));
-    puts("PASS P43D v10 UMD: negotiated buffer views, declaration matching and raw compatibility");
+    CHECK(!Ps4FillPsUavBinding(&uav, &typed, &binding, &off));
+    puts("PASS pixel UAVs: buffer views and declaration matching");
 }
 
 static void TestPixelUavOmBindings(void)
@@ -638,7 +638,8 @@ static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, UINT handle)
 }
 
 @Ps4InitCmdHeader@
-@Ps4ScratchSectionBytes@
+@Ps4ExtSectionBytes@
+@Ps4AppendExtSection@
 @Ps4EnsureScratchRing@
 @Ps4EmitScratchRing@
 @Ps4EmitDispatch@

@@ -2180,13 +2180,37 @@ Ps4ScratchWaveBytes(UINT WaveBytes, const PS4_D3D11_SHADER_VARIANT *Var)
     return Var != NULL && Var->ScratchBytesPerWave > WaveBytes ? Var->ScratchBytesPerWave : WaveBytes;
 }
 
-/* What the scratch ring adds to a record with ExtBytes of SRV sections. */
+/* What a section adds to a record with ExtBytes of sections. */
 static UINT
-Ps4ScratchSectionBytes(UINT WaveBytes, UINT ExtBytes)
+Ps4ExtSectionBytes(UINT Count, UINT ExtBytes)
 {
-    return WaveBytes == 0U ? 0U :
+    return Count == 0U ? 0U :
            (UINT)((ExtBytes == 0U ? sizeof(PS4_3D_EXT_HEADER) : 0U) +
-                  sizeof(PS4_3D_EXT_SECTION) + sizeof(PS4_3D_SRV_BINDING));
+                  sizeof(PS4_3D_EXT_SECTION) + Count * sizeof(PS4_3D_SRV_BINDING));
+}
+
+/* Appends a section of unbound slots. The caller has reserved Ps4ExtSectionBytes. */
+static PS4_3D_SRV_BINDING *
+Ps4AppendExtSection(PS4_WDDM_3D_CMD *Cmd, UINT Stage, UINT FirstSlot, UINT Count)
+{
+    PS4_3D_EXT_HEADER *Header = (PS4_3D_EXT_HEADER *)(Cmd + 1);
+    PS4_3D_EXT_SECTION *Section;
+
+    if (Cmd->Size == sizeof(*Cmd))
+    {
+        Header->Magic = PS4_3D_EXT_MAGIC;
+        Header->SectionCount = 0;
+        Cmd->Size += sizeof(*Header);
+    }
+    Section = (PS4_3D_EXT_SECTION *)((BYTE *)Cmd + Cmd->Size);
+    Section->Stage = Stage;
+    Section->FirstSlot = FirstSlot;
+    Section->Count = Count;
+    Section->Reserved = 0;
+    ZeroMemory(Section + 1, Count * sizeof(PS4_3D_SRV_BINDING));
+    ++Header->SectionCount;
+    Cmd->Size += (ULONG)(sizeof(*Section) + Count * sizeof(PS4_3D_SRV_BINDING));
+    return (PS4_3D_SRV_BINDING *)(Section + 1);
 }
 
 /* Every record waits for the ones before it, so one ring is enough. A ring with fewer
@@ -2239,36 +2263,20 @@ Ps4EnsureScratchRing(PS4_D3D11_DEVICE *Dev, UINT WaveBytes)
 }
 
 /* Appends the scratch section, which is behind the SRV sections. The caller has reserved
- * Ps4ScratchSectionBytes and one patch. */
+ * Ps4ExtSectionBytes and one patch. */
 static VOID
 Ps4EmitScratchRing(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT WaveBytes)
 {
-    PS4_3D_EXT_HEADER *Header = (PS4_3D_EXT_HEADER *)(Cmd + 1);
-    PS4_3D_EXT_SECTION *Section;
     PS4_3D_SRV_BINDING *Ring;
 
     if (WaveBytes == 0U)
         return;
-    if (Cmd->Size == sizeof(*Cmd))
-    {
-        Header->Magic = PS4_3D_EXT_MAGIC;
-        Header->SectionCount = 0;
-        Cmd->Size += sizeof(*Header);
-    }
-    Section = (PS4_3D_EXT_SECTION *)((BYTE *)Cmd + Cmd->Size);
-    Section->Stage = PS4_3D_EXT_STAGE_SCRATCH;
-    Section->FirstSlot = 0;
-    Section->Count = 1;
-    Section->Reserved = 0;
-    Ring = (PS4_3D_SRV_BINDING *)(Section + 1);
-    ZeroMemory(Ring, sizeof(*Ring));
+    Ring = Ps4AppendExtSection(Cmd, PS4_3D_EXT_STAGE_SCRATCH, 0U, 1U);
     Ring->Flags = PS4_3D_SRV_FLAG_BUFFER;
     Ring->Width = WaveBytes;
     Ring->ByteSize = Dev->ScratchRingBytes;
     Ps4AddPatchAddr(Dev, CmdOff, (UINT)((BYTE *)&Ring->Address - (BYTE *)Cmd), Dev->hScratchRing, 0, TRUE);
     Dev->ScratchRingBatch = Dev->CurrentBatch;
-    ++Header->SectionCount;
-    Cmd->Size += sizeof(*Section) + sizeof(*Ring);
 }
 
 static HRESULT
@@ -8484,15 +8492,13 @@ static BOOL
 Ps4FillPsUavBinding(
     const PS4_D3D11_UAV *Uav,
     const PS4_GCN_PS_UAV *Decl,
-    BOOL HasBufferUavs,
     PS4_3D_SRV_BINDING *Out,
     UINT *OutAllocOff)
 {
     ULONG Format;
 
-    if (!Uav || !Uav->IsBuffer || Uav->hCounterAllocation || (Uav->BufferFlags & ~1U) ||
-        (Decl->Type != PS4_GCN_PS_UAV_RAW && !HasBufferUavs) ||
-        !Ps4FillUavBinding(Uav, Out, OutAllocOff))
+    /* The shader compiler refuses counters, so a view that has one is a plain view here. */
+    if (!Uav->IsBuffer || !Ps4FillUavBinding(Uav, Out, OutAllocOff))
         return FALSE;
 
     switch (Decl->Type)
@@ -8519,6 +8525,32 @@ Ps4FillPsUavBinding(
     }
 
     return Ps4WddmValidPsBufferUav(Out);
+}
+
+/* Appends the UAVs of the pixel shader, from the first to the last that it declares. The
+ * caller has reserved Ps4ExtSectionBytes and Count patches. */
+static VOID
+Ps4EmitPsUavs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT First, UINT Count,
+              const PS4_3D_SRV_BINDING *Bindings, const UINT *Offsets)
+{
+    PS4_3D_SRV_BINDING *Uavs;
+    UINT i;
+
+    if (Count == 0U)
+        return;
+    Uavs = Ps4AppendExtSection(Cmd, PS4_3D_EXT_STAGE_PS_UAV, First, Count);
+    for (i = 0; i < Count; ++i)
+    {
+        PS4_D3D11_RESOURCE *Res;
+
+        if (Bindings[First + i].ByteSize == 0U)
+            continue; /* Not declared or not bound. */
+        Res = Dev->PsUavs[First + i]->Resource;
+        Uavs[i] = Bindings[First + i];
+        Ps4AddPatchAddr(Dev, CmdOff, (UINT)((BYTE *)&Uavs[i].Address - (BYTE *)Cmd), Res->hAllocation,
+                        Offsets[First + i], TRUE);
+        Ps4MarkResourceQueued(Dev, Res);
+    }
 }
 
 static BOOL
@@ -9078,7 +9110,7 @@ Ps4EmitDispatch(
     ExtraPatches = (Dev->PipelineStats.ActiveQueries != 0) + (Predicate != NULL) + ExtBindings +
                    (CsVar->ScratchBytesPerWave != 0U);
     if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD) + ExtBytes +
-                                   Ps4ScratchSectionBytes(CsVar->ScratchBytesPerWave, ExtBytes),
+                                   Ps4ExtSectionBytes(CsVar->ScratchBytesPerWave != 0U, ExtBytes),
                                PS4_D3D11_MAX_ALLOCS_PER_CMD + ExtraPatches,
                                PS4_D3D11_MAX_PATCHES_PER_CMD + ExtraPatches))
     {
@@ -10181,7 +10213,7 @@ Ps4QueueSoDraw(PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCou
                  (GsDescriptors || TessTables ? PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS : 0) +
                  (Indexed ? 1 : 0) + (IndirectBuf ? 1 : 0) + (Dev->SoStats.ActiveQueries ? 1 : 0) +
                  (TakePipelineStats ? 1 : 0);
-    if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd) + Ps4ScratchSectionBytes(ScratchBytes, 0U),
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(*Cmd) + Ps4ExtSectionBytes(ScratchBytes != 0U, 0U),
                                PatchCount, PatchCount))
         return E_FAIL;
 
@@ -10485,7 +10517,7 @@ Ps4EmitDrawRecord(
     const PS4_GS_DRAW_BINDINGS *GsBindings;
     PS4_EXT_SRVS ExtSrvs[5] = {{0}}; /* VS, PS, then the mapped stages. */
     UINT ExtBytes, ExtBindings, ScratchBytes;
-    UINT PsUavMask = 0;
+    UINT PsUavMask = 0, FirstPsUav = 0, PsUavCount = 0;
     PS4_3D_SRV_BINDING PsUavBindings[PS4_3D_MAX_CS_UAVS] = {0};
     UINT PsUavOffsets[PS4_3D_MAX_CS_UAVS];
     PS4_SEPARATE_DRAW_SRV SplitVs[PS4_3D_MAX_VS_SRVS] = {0}, SplitPs[PS4_3D_MAX_PS_SRVS] = {0};
@@ -10560,10 +10592,9 @@ Ps4EmitDrawRecord(
             return;
         }
     }
-    /* The records of stream output, DrawAuto and pixel UAVs take no predicate. */
+    /* The records of stream output and DrawAuto take no predicate. */
     if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredication && !DrawAuto &&
-                                 !(Dev->Gs != NULL && Dev->Gs->SoEntries != NULL) &&
-                                 !(Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U)))
+                                 !(Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)))
         return;
     if (Dev->Gs != NULL && Dev->Gs->SoEntries != NULL)
     {
@@ -10683,10 +10714,9 @@ Ps4EmitDrawRecord(
                            Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U,
                            GsSo))
         return;
-    if (GsSo || DrawAuto || (Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U))
+    if (GsSo || DrawAuto)
     {
-        const BOOL Allowed = Dev->HasExperimentalQuerySamples && (GsSo || DrawAuto) &&
-                             (Dev->Ps == NULL || Dev->Ps->DefaultVariant.UsedUavMask == 0U);
+        const BOOL Allowed = Dev->HasExperimentalQuerySamples;
 
         /* The record has one address for the samples of occlusion and of stream output. */
         const BOOL AllowOcclusion = Allowed && !(GsSo && Dev->SoStats.ActiveQueries != 0);
@@ -10900,8 +10930,7 @@ Ps4EmitDrawRecord(
     if (PointGs &&
         (!Ps4WddmGeometryGsTopologyValid(
              Dev->Gs->PointGsLayout.InputVertices, RasterTopology) ||
-         PsUavMask || SeparateSrvs ||
-         !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
+         SeparateSrvs || !Dev->Gs->DefaultVariant.Valid || !Dev->Gs->GsCopyVsVariant.Valid))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -10939,7 +10968,7 @@ Ps4EmitDrawRecord(
                                               &Dev->Rtvs[i]->Resource->Subresources[Dev->Rtvs[i]->Subresource]);
         }
     }
-    if (GsSo && (Mrt || !PsVar || PsUavMask || SeparateSrvs || Samples || DepthSamples ||
+    if (GsSo && (Mrt || !PsVar || SeparateSrvs || Samples || DepthSamples ||
                  (PointGs && Dev->Gs->PointGsLayout.OutputFlags != 0U) ||
                  (Tess && !PointGs && (ExportVar->VsDistanceMasks != 0U ||
                                        ExportVar->ParamCount > PS4_3D_MAX_INTERP_PARAMS))))
@@ -11034,7 +11063,7 @@ Ps4EmitDrawRecord(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (GsSo && (SeparateSrvs || PsUavMask))
+    if (GsSo && SeparateSrvs)
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
@@ -11048,33 +11077,20 @@ Ps4EmitDrawRecord(
     Predicate = Ps4GetDrawPredicate(Dev);
     if (PsUavMask)
     {
-        if (!Dev->HasExperimentalPsUavs || !HasRtv || Mrt || HasDsv || Samples || SeparateSrvs ||
-            UsesVolumeMipLoads ||
-            IntegerExports || PsVar->ForceEarlyDepthStencil || Indexed || IsIndirect ||
-            PsVar->UsesDepthOut || DualSourceBlend || !(Dev->SampleMask & 1U) ||
-            (Rs->DepthBias || Rs->SlopeScaledDepthBias != 0.0f) ||
-            PS4_3D_TOPO_IS_ADJACENCY(Topology) || (PsUavMask & 1U))
+        if (!Dev->HasExperimentalPsUavs)
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
-        for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
-        {
-            UINT VsSlot = VsVar->SrvSlots[i], PsSlot = PsVar->SrvSlots[i];
-            PS4_D3D11_SRV *Srv = VsSlot != PS4_GCN_UNUSED_BINDING ? Dev->VsSrvs[VsSlot] :
-                                 PsSlot != PS4_GCN_UNUSED_BINDING ? Dev->PsSrvs[PsSlot] : NULL;
-            if (Srv && Srv->Resource && Srv->Resource->MsaaSamples)
-            {
-                Ps4SetError(Dev, E_NOTIMPL);
-                return;
-            }
-        }
         for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
         {
-            PS4_D3D11_UAV *Uav = Dev->PsUavs[i];
-            if ((PsUavMask & (1U << i)) &&
-                !Ps4FillPsUavBinding(Uav, &PsVar->PsUavs[i], Dev->HasExperimentalPsBufferUavs,
-                                     &PsUavBindings[i], &PsUavOffsets[i]))
+            if ((PsUavMask & (1U << i)) == 0U)
+                continue;
+            if (PsUavCount == 0U)
+                FirstPsUav = i;
+            PsUavCount = i + 1U - FirstPsUav;
+            if (Dev->PsUavs[i] != NULL &&
+                !Ps4FillPsUavBinding(Dev->PsUavs[i], &PsVar->PsUavs[i], &PsUavBindings[i], &PsUavOffsets[i]))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
                 return;
@@ -11160,7 +11176,7 @@ Ps4EmitDrawRecord(
     /* Ps4WddmValidExtLayout lists the record layouts that take an extension. */
     if (!Ps4MeasureExtSrvs(ExtSrvs, ARRAYSIZE(ExtSrvs), &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 &&
-         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || PsUavMask || SeparateSrvs ||
+         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || SeparateSrvs ||
           (PrivateVsSrvs && VsVar->UsesVolumeMipLoads))))
     {
         OutputDebugStringA("ps4d3d11: draw outside the P43D SRV extension\n");
@@ -11182,7 +11198,7 @@ Ps4EmitDrawRecord(
     if (DrawAuto && (Streams[0].Resource != Dev->DrawAutoSource ||
                      Streams[0].Offset != Dev->VertexOffsets[0] ||
                      Streams[0].Stride != Dev->VertexStrides[0] ||
-                     PointGs || GsSo || Mrt || SeparateSrvs || PsUavMask ||
+                     PointGs || GsSo || Mrt || SeparateSrvs ||
                      UsesVolumeMipLoads || Indexed || IsIndirect))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -11203,11 +11219,12 @@ Ps4EmitDrawRecord(
     MaxDrawBindings = 5U + PS4_3D_MAX_WDDM_VBS + PS4_3D_MAX_VS_CBS + PS4_3D_MAX_PS_CBS +
                       PS4_3D_MAX_PS_SRVS + Dev->NumRtvs +
                       (SeparateSrvs ? PS4_3D_MAX_VS_SRVS : 0U) +
-                      (PsUavMask ? PS4_3D_MAX_CS_UAVS : 0U) + (PointGs ? 3U : 0U) + (Tess ? 3U : 0U) +
+                      PsUavCount + (PointGs ? 3U : 0U) + (Tess ? 3U : 0U) +
                       (GsSo ? ActiveSoTargets * 2U : 0U) + (DrawAuto ? 1U : 0U) + ExtBindings +
                       (ScratchBytes != 0U ? 1U : 0U);
-    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD) + ExtBytes +
-                                   Ps4ScratchSectionBytes(ScratchBytes, ExtBytes),
+    ExtBytes += Ps4ExtSectionBytes(ScratchBytes != 0U, ExtBytes);
+    ExtBytes += Ps4ExtSectionBytes(PsUavCount, ExtBytes);
+    if (!Ps4EnsureCommandSpace(Dev, sizeof(PS4_WDDM_3D_CMD) + ExtBytes,
                                MaxDrawBindings + QueryPatch, MaxDrawBindings + QueryPatch))
     {
         return;
@@ -11222,8 +11239,7 @@ Ps4EmitDrawRecord(
     else if (Tess)
         Cmd->Version = (GsSo ? PS4_WDDM_3D_CMD_VERSION_TESS_SO :
                         PointGs ? (Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS_GS) :
-                        Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_MRT :
-                        PsUavMask ? PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS : PS4_WDDM_3D_CMD_VERSION_TESS) |
+                        Mrt ? PS4_WDDM_3D_CMD_VERSION_TESS_MRT : PS4_WDDM_3D_CMD_VERSION_TESS) |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (GsSo)
     {
@@ -11244,9 +11260,6 @@ Ps4EmitDrawRecord(
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (SeparateSrvs)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS |
-                       PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
-    else if (PsUavMask)
-        Cmd->Version = PS4_WDDM_3D_CMD_VERSION_PS_UAVS |
                        PS4_WDDM_3D_CMD_VERSION_EXTENDED_BINDINGS;
     else if (UsesVolumeMipLoads)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS |
@@ -11700,22 +11713,10 @@ Ps4EmitDrawRecord(
         Ps4EmitGsBindings(Dev, Cmd, CmdOff, GsBindings);
     if (Tess)
         Ps4EmitTessBindings(Dev, Cmd, CmdOff, TessTables, MappedBindings);
-    if (ExtBytes != 0)
+    if (ExtBindings != 0)
         Ps4EmitExtSrvs(Dev, Cmd, CmdOff, ExtSrvs, ARRAYSIZE(ExtSrvs));
     Ps4EmitScratchRing(Dev, Cmd, CmdOff, ScratchBytes);
-
-    for (i = 0; PsUavMask && i < PS4_3D_MAX_CS_UAVS; ++i)
-    {
-        if (PsUavMask & (1U << i))
-        {
-            PS4_D3D11_RESOURCE *Res = Dev->PsUavs[i]->Resource;
-            Cmd->CsUavs[i] = PsUavBindings[i]; /* v10 and v23 use the dispatch tail. */
-            Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
-                            i * sizeof(PS4_3D_SRV_BINDING) + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
-                            Res->hAllocation, PsUavOffsets[i], TRUE);
-            Ps4MarkResourceQueued(Dev, Res);
-        }
-    }
+    Ps4EmitPsUavs(Dev, Cmd, CmdOff, FirstPsUav, PsUavCount, PsUavBindings, PsUavOffsets);
     if (TakeOcclusion)
         Ps4RecordQuerySample(Dev, &Dev->Occlusion, Cmd, CmdOff, PsVar != NULL);
     if (TakePipelineStats)
@@ -15563,9 +15564,8 @@ Ps4CreateDevice(
             Dev->HasDepthPlanes = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_PLANES) != 0;
             Dev->HasDepthMips = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_MIPS) != 0;
             Dev->HasTextureFormats = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_TEXTURE_FORMATS) != 0;
-            Dev->HasExperimentalPsUavs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_UAVS) != 0;
-            Dev->HasExperimentalPsBufferUavs = Dev->HasExperimentalPsUavs &&
-                (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS) != 0;
+            Dev->HasExperimentalPsUavs = !IsD3D10 &&
+                (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_PS_UAVS) != 0;
             Dev->HasPrivateSo =
                 (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_SO_SLOT0) != 0;
             Dev->HasPrivateSoSlots = Dev->HasPrivateSo &&

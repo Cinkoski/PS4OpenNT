@@ -241,14 +241,11 @@ static void Ps4CopySignatures11_1(const void *Signatures, PS4_D3D11_SHADER *Shad
 static UINT Ps4ViewLayers(const PS4_D3D11_RESOURCE *Res, ...) { UNREACHABLE((void)Res); return 0; }
 static BOOL Ps4PrepareSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
 static void Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
-static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, const PS4_GCN_PS_UAV *Decl, BOOL HasBufferUavs,
+static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, const PS4_GCN_PS_UAV *Decl,
                                 PS4_3D_SRV_BINDING *Out, UINT *OutAllocOff)
 {
     /* The draws below bind only raw buffers. */
-    (void)HasBufferUavs;
-    CHECK(Decl->Type == PS4_GCN_PS_UAV_RAW);
-    if (Uav == NULL)
-        return FALSE;
+    CHECK(Uav != NULL && Decl->Type == PS4_GCN_PS_UAV_RAW);
     *Out = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R32_UINT, .Width = 8, .Height = 1, .PitchBytes = 4,
                                 .ByteSize = 32, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1, .MipLevels = 1};
     *OutAllocOff = 64;
@@ -1097,12 +1094,32 @@ TestRenderTargets(void)
     g_Dev.NumRtvs = 1;
 }
 
+/* Whether the record has exactly one section of pixel UAVs, for these slots. */
+static BOOL
+PixelUavs(const PS4_WDDM_3D_CMD *Cmd, UINT First, UINT Count, const PS4_3D_SRV_BINDING **Bound)
+{
+    const PS4_3D_EXT_SECTION *Section, *Found = NULL;
+
+    CHECK(Ps4WddmRecordSize(Cmd, Cmd->Size) == Cmd->Size && Ps4WddmValidExtLayout(Cmd));
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section; Section = Ps4WddmNextExtSection(Cmd, Section))
+        if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV)
+        {
+            CHECK(Found == NULL);
+            Found = Section;
+        }
+    if (Found == NULL || Found->FirstSlot != First || Found->Count != Count)
+        return FALSE;
+    *Bound = Ps4WddmExtSrvs(Found);
+    return TRUE;
+}
+
 static void
 TestPixelUavs(void)
 {
     static PS4_D3D11_RESOURCE Buffer = {.hAllocation = 31, .ByteSize = 96, .TotalAllocBytes = 96}, Arguments;
     static PS4_D3D11_UAV Uav = {.Resource = &Buffer};
     const PS4_WDDM_3D_CMD *Cmd;
+    const PS4_3D_SRV_BINDING *Bound;
 
     Arguments = Buffer;
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
@@ -1112,20 +1129,30 @@ TestPixelUavs(void)
     g_Dev.HasExperimentalPsUavs = TRUE;
     Cmd = Draw(33);
     CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 32);
-    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS);
-    CHECK(PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && Ps4WddmValidPsBufferUav(&Cmd->CsUavs[1]));
-    CHECK(Cmd->CsUavs[1].Address == (UINT64_C(31) << 16) + 64 && Cmd->CsUavs[2].Address == 0);
+    CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS);
+    CHECK(PixelUavs(Cmd, 1, 1, &Bound) && Ps4WddmValidPsBufferUav(Bound));
+    CHECK(Bound->Address == (UINT64_C(31) << 16) + 64);
     CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
     CHECK(Ps4WddmTess(Cmd)->Ds.CodeAddress ==
           (UINT64)FindLinked(&g_Ds, PS4_GCN_STAGE_DS)->hCodeAllocation << 16);
 
-    /* The limits of the draws without patches. */
-    CHECK(DrawWith(&(ARGUMENTS){.Indirect = &Arguments}) == NULL && g_Error == E_NOTIMPL);
+    /* The UAVs go with every other state of a draw. */
+    Cmd = DrawWith(&(ARGUMENTS){.Indirect = &Arguments});
+    CHECK(Cmd != NULL && (Cmd->DrawFlags & PS4_3D_DRAW_INDIRECT) != 0 && PixelUavs(Cmd, 1, 1, &Bound));
     SetGeometryShader(tess_probe_fill_gs_shex);
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS_GS);
+    CHECK(PixelUavs(Cmd, 1, 1, &Bound) && Bound->Address != 0);
     SetGeometryShader(NULL);
+    /* A draw without targets still writes to them. */
+    g_Dev.NumRtvs = 0;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Cmd->RtvAddress == 0 && PixelUavs(Cmd, 1, 1, &Bound) && Bound->Address != 0);
+    g_Dev.NumRtvs = 1;
+    /* A slot without a view reads zero and drops writes. */
     g_Dev.PsUavs[1] = NULL;
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && PixelUavs(Cmd, 1, 1, &Bound) && Bound->Address == 0 && Bound->ByteSize == 0);
     g_Dev.HasExperimentalPsUavs = FALSE;
     SetPixelShader(tess_probe_ps_shex);
 }
