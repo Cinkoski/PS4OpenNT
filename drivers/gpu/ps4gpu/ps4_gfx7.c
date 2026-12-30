@@ -77,6 +77,12 @@
 #define mmGRBM_STATUS_SE3                   0x200FUL
 #define mmSPI_DEBUG_BUSY                    0x2450UL
 #define mmSPI_SLAVE_DEBUG_BUSY              0x24D3UL
+#define mmSPI_SHADER_PGM_RSRC1_HS           0x2D0AUL
+#define mmSPI_SHADER_PGM_RSRC3_LS           0x2D47UL
+#define mmSPI_RESOURCE_RESERVE_CU_0         0x31DCUL
+#define mmSPI_RESOURCE_RESERVE_CU_1         0x31DDUL
+#define mmSPI_RESOURCE_RESERVE_EN_CU_0      0x31E6UL
+#define mmSPI_RESOURCE_RESERVE_EN_CU_1      0x31E7UL
 #define mmSQ_IND_INDEX                      0x2378UL
 #define mmSQ_IND_DATA                       0x2379UL
 #define mmSQ_CMD                            0x237BUL
@@ -3314,8 +3320,10 @@ Ps4Gfx7ReadWave(
  * What a hang waits for, from before the reset clears it. SPI_DEBUG_BUSY names the stages
  * with waves to start in bits 0 (LS), 1 (HS), 2 (ES), 3 (GS), 4 (VS), 5 and 6 (PS), and an
  * allocation in progress in bits 18 and 19. VGT_CNTL_STATUS has HS in bit 8 and the
- * tessellator in bit 9. Without a valid wave, the SPI cannot place the next one. The wave
- * registers are those of gfx_v7_0_read_wave_data() in Linux amdgpu.
+ * tessellator in bit 9. Without a valid wave, the SPI cannot place the next one. HS1 has the
+ * VGPR blocks of the hull shader in bits 5:0 and LS3 the CUs of its LS; the reservations are
+ * those of CU0 and CU1. The wave registers are those of gfx_v7_0_read_wave_data() in Linux
+ * amdgpu.
  */
 static VOID
 Ps4Gfx7LogHang(
@@ -3345,6 +3353,13 @@ Ps4Gfx7LogHang(
                       "ps4gpu: GFX7 hang %s: SE%lu SH%lu GRBM_SE=%08lx SPI=%08lx SPIS=%08lx VGT=%08lx CUs=%08lx\n",
                       Phase, Se, Sh, Ps4Gfx7Read32(Gmc, SeStatus[Se]), Ps4Gfx7Read32(Gmc, mmSPI_DEBUG_BUSY),
                       Ps4Gfx7Read32(Gmc, mmSPI_SLAVE_DEBUG_BUSY), Ps4Gfx7Read32(Gmc, mmVGT_CNTL_STATUS), Active);
+            Ps4GpuLog(Ps4GpuLogError,
+                      "ps4gpu: GFX7 hang %s: SE%lu SH%lu HS1=%08lx LS3=%08lx RESERVE=%08lx/%08lx EN=%08lx/%08lx\n",
+                      Phase, Se, Sh, Ps4Gfx7Read32(Gmc, mmSPI_SHADER_PGM_RSRC1_HS),
+                      Ps4Gfx7Read32(Gmc, mmSPI_SHADER_PGM_RSRC3_LS),
+                      Ps4Gfx7Read32(Gmc, mmSPI_RESOURCE_RESERVE_CU_0), Ps4Gfx7Read32(Gmc, mmSPI_RESOURCE_RESERVE_CU_1),
+                      Ps4Gfx7Read32(Gmc, mmSPI_RESOURCE_RESERVE_EN_CU_0),
+                      Ps4Gfx7Read32(Gmc, mmSPI_RESOURCE_RESERVE_EN_CU_1));
             for (Cu = 0; Cu < Gfx->Config.MaxCuPerSh; ++Cu)
             {
                 if ((Active & (1UL << Cu)) == 0UL)
