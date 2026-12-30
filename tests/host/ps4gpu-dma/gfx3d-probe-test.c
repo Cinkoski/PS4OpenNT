@@ -418,6 +418,7 @@ static VOID CheckTessState(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *
     CHECK(!Registers[0xA2A5]); /* No index resets a patch list. */
     CHECK(RegisterIndex[0xA2AA] == 1);
     CHECK(Registers[0xA290] == DsId && Registers[0xA2A1] == DsId); /* Scenario A, primitive ID. */
+    CHECK(Registers[0xA291] == (64 | 4 << 11)); /* Zero can hang Bonaire, even without a GS. */
     CHECK(Registers[0xC242] == 9 && RegisterIndex[0xC242] == 1);
     CHECK(Registers[0xC24E] == 0x6000 && Registers[0xC24F] == 254 && Registers[0xC250] == (ULONG)(FactorMc >> 8));
 
@@ -950,6 +951,7 @@ static VOID TestTessellationDraws(VOID)
     Plain.Vs.ParamCount = Plain.Ps.ParamCount = 1;
     CHECK(BuildDraw(&Plain, &Addrs, &Slot) == STATUS_SUCCESS);
     CHECK(!Registers[0xA2D5] && !Registers[0xA290] && !Registers[0xA2A1] && Registers[0xA2AA] == 0xFF);
+    CHECK(Registers[0xA291] == (64 | 4 << 11));
     CHECK(Registers[0xC242] == CIK_DI_PT_TRILIST && Registers[0x2C48] == (ULONG)(Addrs.VsCode >> 8));
     /* Only a tessellation record can draw patches. */
     Plain.Topology = PS4_3D_TOPO_PATCHLIST;
