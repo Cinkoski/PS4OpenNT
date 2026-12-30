@@ -27,7 +27,7 @@ functions = (
         "Ps4Validate3dOpenAllocation", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
         "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4SafeMulU64", "Ps4SafeAddU64",
         "Ps4SafeAlignUpU64", "Ps4Zero3dCmdAddresses", "Ps4MsaaSrvPatchSpan", "Ps4TessPatchSpan", "Ps4Compute3dPatchSpan",
-        "Ps4MsaaSrvsQualified", "Ps4ImageFormatsQualified", "Ps4RecordImageFormatsQualified",
+        "Ps4CheckMsaaTargets", "Ps4MsaaSrvsQualified", "Ps4ImageFormatsQualified", "Ps4RecordImageFormatsQualified",
         "SoftGpuPlatformRender")),
 )
 body = []

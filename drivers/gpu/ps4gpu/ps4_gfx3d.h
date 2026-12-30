@@ -75,6 +75,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         DrawPredicateProbePassed;
     BOOLEAN         MsaaResolveProbePassed;
     BOOLEAN         ExperimentalMsaaArrayEnabled;
+    BOOLEAN         MsaaTargetsEnabled; /* The GfxExperimentalMsaaTargets gate. */
     BOOLEAN         MsaaSrgbProbePassed;
     BOOLEAN         MsaaIntegerProbePassed;
     BOOLEAN         MsaaFormatsProbePassed; /* Every Ps4WddmIsMsaaExtendedFormat. */

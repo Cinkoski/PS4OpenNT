@@ -66,6 +66,7 @@ typedef int NTSTATUS;
 typedef struct
 {
     BOOLEAN ExperimentalSrvExtEnabled, ShaderScratchEnabled, ExperimentalPsUavsEnabled, ExperimentalMsaaArrayEnabled;
+    BOOLEAN MsaaTargetsEnabled;
     BOOLEAN TextureFormatsEnabled;
     BOOLEAN DepthMipsEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
@@ -118,7 +119,11 @@ UNREACHED(Ps4HwPrepareWaitGfxForSdma)
 UNREACHED(Ps4Gfx3dVolumeBlitSpans)
 UNREACHED(Ps4Gfx3dVolumeSrvSpan)
 UNREACHED(Ps4Gfx3dMsaaSrvFormatQualified)
-UNREACHED(Ps4Gfx3dMsaaFormatQualified)
+/* As on a console whose probes have not passed B8G8R8A8_SRGB. */
+static BOOLEAN Ps4Gfx3dMsaaFormatQualified(const PS4_GFX3D_STATE *Gfx3d, ULONG Format)
+{
+    return Gfx3d != NULL && Format != PS4_3D_FMT_B8G8R8A8_SRGB;
+}
 static BOOLEAN Ps4Gfx3dMrtColorSpan(ULONG Format, ULONG Width, ULONG Height, ULONG Pitch, PULONGLONG Span)
 {
     *Span = 0;
@@ -300,6 +305,51 @@ static void TestScratch(void)
     }
     Context.Hw.Gfx3d.ShaderScratchEnabled = FALSE;
     Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
+}
+
+/* Several targets with samples need their gate; each gets a layout, a format check and a span. */
+static void TestMsaaMrt(void)
+{
+    const PS4_GFX3D_STATE saved = Context.Hw.Gfx3d;
+    const UINT old_size = AllocationSize;
+    PS4_GFX7_MSAA_COLOR_LAYOUT layout, layout64;
+    PS4_WDDM_3D_CMD *cmd, *out = (PS4_WDDM_3D_CMD *)Dma;
+
+    CHECK(Ps4Gfx7LiverpoolColorMsaaLayout(137, 65, 8, 4, &layout) &&
+          Ps4Gfx7LiverpoolColorMsaaLayout(137, 65, 8, 8, &layout64));
+    const UINT second = (layout64.AllocationBytes + 4095) & ~4095U;
+    CommandBytes = PatchCount = 0;
+    WriteOperation = 1;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    CommandBytes = cmd->Size;
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION_MRT | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+    cmd->RtvSampleCount = 8;
+    cmd->RtvSampleMask = MAXULONG;
+    cmd->Mrt.Rtvs[0] = (PS4_3D_RTV_BINDING){.Format = PS4_3D_FMT_R16G16B16A16_FLOAT, .Width = 137, .Height = 65,
+                                            .PitchBytes = layout64.Color.Pitch * 8};
+    cmd->Mrt.Rtvs[6] = (PS4_3D_RTV_BINDING){.Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 137, .Height = 65,
+                                            .PitchBytes = layout.Color.Pitch * 4};
+    AddPatch(&cmd->Mrt.Rtvs[0].Address, 0);
+    AddPatch(&cmd->Mrt.Rtvs[6].Address, second);
+    AllocationSize = second + layout.AllocationBytes;
+    Context.Hw.Gfx3d.MsaaResolveProbePassed = TRUE;
+    Context.Hw.Gfx3d.MsaaTargetsEnabled = FALSE;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.MsaaTargetsEnabled = TRUE;
+    CHECK(Render() == STATUS_SUCCESS && out->RtvAddress == 0 && out->Mrt.Rtvs[0].Address == 0x100000 &&
+          out->Mrt.Rtvs[6].Address == 0x100000 + second);
+    --AllocationSize;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    ++AllocationSize;
+    cmd->Mrt.Rtvs[6].Format = PS4_3D_FMT_B8G8R8A8_SRGB;
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    cmd->Mrt.Rtvs[6].Format = PS4_3D_FMT_R16G16B16A16_FLOAT;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Mrt.Rtvs[6].Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+    cmd->Mrt.Rtvs[6].PitchBytes += 256;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Context.Hw.Gfx3d = saved;
+    AllocationSize = old_size;
 }
 
 /* Images of the formats without hardware proof need their gate in every table, and are never written. */
@@ -697,6 +747,7 @@ int main(void)
     copy = (PS4_3D_SRV_BINDING *)&((PS4_WDDM_3D_CMD *)User)->PsSrvs[15];
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
     TestScratch();
+    TestMsaaMrt();
     TestTextureFormats();
     TestPixelUavs();
     WriteOperation = 0;
