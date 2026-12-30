@@ -262,6 +262,14 @@ Ps4D3d9VideoDecodeExecute(
         ++Mapped;
     }
 
+    /* Queued draws still read the previous picture in this surface. */
+    Hr = Ps4D3d9FlushIfQueued(
+        Device,
+        Decoder->Output->Subresources[
+            Decoder->OutputSubresource].hAllocation,
+        FALSE);
+    if (FAILED(Hr))
+        goto Cleanup;
     Hr = Ps4D3d9LockAllocation(
         Device,
         Decoder->Output->Subresources[

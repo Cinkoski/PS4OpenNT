@@ -148,8 +148,10 @@ typedef struct _PS4_D3D9_DEVICE
     BOOL HasUvdDecode;
     PPS4KMT_DEVICE UvdTransport;
     struct _PS4_D3D9_VIDEO_DECODER *ActiveVideoDecoder;
-    D3DKMT_HANDLE hVertexConstants;
-    D3DKMT_HANDLE hPixelConstants;
+    PS4D3D9_CONSTANT_RING ConstantRing;
+    D3DKMT_HANDLE hConstants[PS4D3D9_CONSTANT_BUFFERS];
+    D3DKMT_HANDLE hMappedConstants; /* stays mapped until the next flush */
+    BYTE *MappedConstants;
 
     DWORD Fvf;
     D3DPRIMITIVETYPE PrimitiveType;
@@ -164,6 +166,8 @@ typedef struct _PS4_D3D9_DEVICE
     DWORD SamplerStates[8][16];
     float VertexConstants[256][4];
     float PixelConstants[32][4];
+    float UploadedVertexConstants[256][4];
+    float UploadedPixelConstants[32][4];
     UINT PixelShaderConstantMask[256];
     UINT VertexShaderConstantMask[256];
 
@@ -192,6 +196,8 @@ PS4_3D_FORMAT Ps4D3d9MapFormat(D3DDDIFORMAT Format, UINT *BytesPerPixel,
                                BOOL *BlockCompressed);
 HRESULT Ps4D3d9PopulateCaps(const PS4_D3D9_ADAPTER *Adapter, D3DCAPS9 *Caps);
 HRESULT Ps4D3d9Flush(PS4_D3D9_DEVICE *Device);
+HRESULT Ps4D3d9FlushIfQueued(PS4_D3D9_DEVICE *Device,
+                             D3DKMT_HANDLE Allocation, BOOL ReadOnly);
 HRESULT Ps4D3d9PresentResource(PS4_D3D9_DEVICE *Device,
                                PS4_D3D9_RESOURCE *Source,
                                PS4_D3D9_RESOURCE *Destination);
