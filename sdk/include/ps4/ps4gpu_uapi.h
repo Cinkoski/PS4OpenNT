@@ -171,10 +171,9 @@ typedef struct _PS4GPU_UMD_PRIVATE_INFO
 #define PS4GPU_INFO_MSAA_D16_SRV            (1UL << 21)
 #define PS4GPU_INFO_PRIVATE_SO_SLOT0        (1UL << 22) /* Qualified P43D v8 handshake, not D3D caps. */
 #define PS4GPU_INFO_PRIVATE_POINT_GS        (1UL << 23) /* Qualified P43D v11 point GS. */
-#define PS4GPU_INFO_EXPERIMENTAL_PS_UAVS    (1UL << 25) /* Private v10 opt-in, not D3D caps. */
+/* Bits 25 and 28 announced pixel UAVs in P43D v10 records. */
 #define PS4GPU_INFO_MSAA_D32S8_SRVS         (1UL << 26)
 #define PS4GPU_INFO_EXPERIMENTAL_MSAA_ARRAY (1UL << 27) /* Private slice-SRV opt-in, not qualification. */
-#define PS4GPU_INFO_EXPERIMENTAL_PS_BUFFER_UAVS (1UL << 28) /* v10 also accepts typed/structured buffers. */
 #define PS4GPU_INFO_UVD_H264_HD              (1UL << 29) /* Live reservations up to 1920x1088. */
 #define PS4GPU_INFO_PRIVATE_SO_SLOTS         (1UL << 30) /* Qualified P43D v13 four-slot SO. */
 #define PS4GPU_INFO_PRIVATE_GEOMETRY_GS     (1UL << 31) /* Qualified P43D v14 line/triangle GS. */

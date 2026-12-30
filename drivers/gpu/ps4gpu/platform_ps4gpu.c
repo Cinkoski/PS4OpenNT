@@ -7252,8 +7252,6 @@ Ps4IsValid3dPatchSlot(
     {
         if ((RecordOffset >= FIELD_OFFSET(PS4_WDDM_3D_CMD, Tess) &&
              RecordOffset < FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs) &&
-             /* The UAVs in front of the patches are checked at the end. */
-             !(PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) && RecordOffset < Ps4WddmTessOffset(Cmd)) &&
              Ps4MrtPatchTarget(Cmd, RecordOffset) == NULL) ||
             (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, IndexBufferAddress) &&
              (Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) == 0UL) ||
@@ -7363,9 +7361,9 @@ Ps4IsValid3dPatchSlot(
         return Ps4SeparateSrvPatchTarget(Cmd, RecordOffset) != NULL;
 
     if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs.CodeAddress))
-        return !PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd);
+        return TRUE;
 
-    for (i = PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) ? 1 : 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
     {
         if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
                             i * sizeof(PS4_3D_SRV_BINDING) +
@@ -7513,7 +7511,7 @@ Ps4Zero3dCmdAddresses(
     {
         Cmd->DrawAuto.CursorAddress = 0ULL;
     }
-    else if (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd))
+    else if (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
     {
         Cmd->Cs.CodeAddress = 0ULL;
         for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
@@ -8033,9 +8031,6 @@ Ps4Compute3dPatchSpan(
                             i * sizeof(PS4_3D_SRV_BINDING) +
                             FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
         {
-            if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) &&
-                (i == 0 || (AllocationOffset & 3U) || !Ps4WddmValidPsBufferUav(&Cmd->CsUavs[i])))
-                return FALSE;
             if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
                 return FALSE;
             if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
@@ -8474,7 +8469,7 @@ Ps4RecordImageFormatsQualified(
     if (!Ps4ImageFormatsQualified(Gfx3d, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS, FALSE) ||
         (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) &&
          !Ps4ImageFormatsQualified(Gfx3d, Cmd->VsSrvs, PS4_3D_MAX_VS_SRVS, FALSE)) ||
-        ((Cmd->Op == PS4_3D_OP_DISPATCH || PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd)) &&
+        (Cmd->Op == PS4_3D_OP_DISPATCH &&
          !Ps4ImageFormatsQualified(Gfx3d, Cmd->CsUavs, RTL_NUMBER_OF(Cmd->CsUavs), TRUE)))
         return FALSE;
     for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))

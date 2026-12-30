@@ -206,7 +206,7 @@ Ps4WddmHasExtSrvs(const PS4_WDDM_3D_CMD *Cmd)
 static __inline BOOLEAN
 Ps4WddmHasPsUavs(const PS4_WDDM_3D_CMD *Cmd)
 {
-    return PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) || Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV);
+    return Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV);
 }
 
 static __inline BOOLEAN
@@ -280,8 +280,8 @@ Ps4WddmIsExtPsUav(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Binding)
 /*
  * Extended draws keep to the record layouts whose tables lie below
  * PS4_3D_SRV_EXT_BASE and whose stages take the standard table pointers, and
- * to tessellation draws. The stream output, draw auto, private VS SRV and
- * pixel UAV layouts take no SRV sections. Every layout takes the scratch ring,
+ * to tessellation draws. The stream output, draw auto and private VS
+ * SRV layouts take no SRV sections. Every layout takes the scratch ring,
  * whose descriptor has its own place in each table. A shader that enables
  * scratch would wait forever for a wave slot without a ring. Every layout with
  * a pixel shader takes the PS_UAV section, whose table no layout uses.
@@ -294,8 +294,7 @@ Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
 
     if (Scratch ? !Ps4WddmValidScratchRing(Scratch) : Ps4WddmUsesScratch(Cmd))
         return FALSE;
-    if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV) &&
-        (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) || Cmd->Ps.CodeSizeBytes == 0UL))
+    if (Ps4WddmHasPsUavs(Cmd) && Cmd->Ps.CodeSizeBytes == 0UL)
         return FALSE;
     if (!Ps4WddmHasExtSrvs(Cmd))
         return TRUE;
@@ -303,7 +302,7 @@ Ps4WddmValidExtLayout(const PS4_WDDM_3D_CMD *Cmd)
         !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && !PS4_WDDM_3D_CMD_HAS_POINT_GS(Cmd) &&
         !PS4_WDDM_3D_CMD_HAS_CS_COUNTERS(Cmd) && !PS4_WDDM_3D_CMD_HAS_TESS(Cmd))
         return FALSE;
-    if (PS4_WDDM_3D_CMD_HAS_PS_UAVS(Cmd) || PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
+    if (PS4_WDDM_3D_CMD_HAS_DRAW_AUTO(Cmd))
         return FALSE;
     if ((Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_HS) &&
          (!PS4_WDDM_3D_CMD_HAS_TESS(Cmd) || (Ps4WddmTess(Cmd)->Flags & PS4_3D_TESS_HS_TABLE) == 0UL)) ||
