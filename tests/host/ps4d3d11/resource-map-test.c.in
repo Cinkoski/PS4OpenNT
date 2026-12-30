@@ -100,7 +100,7 @@ typedef struct
     BOOL HasSoftGpuPrivate;
     UINT MsaaSamples, Usage, MapFlags, MiscFlags;
     UINT SubresourceCount, TotalAllocBytes, DynamicSlotIndex, DynamicSlotCount;
-    UINT LastQueuedBatch, MapRefCount, MappedSubresource;
+    UINT LastQueuedBatch, MapRefCount, MappedSubresource, HtileEpoch;
     UINT Dimension, BytesPerPixel, BindFlags, DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
     BYTE *BcShadow;
@@ -318,6 +318,7 @@ static VOID Ps4EmitCopyRegionInternal(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE 
 }
 @Ps4LockUpload@
 @Ps4StageUpdate@
+@Ps4DropHtile@
 @Ps4ResourceUpdateSubresourceUP@
 
 static BOOL Ps4EnsureCommandSpace(PS4_D3D11_DEVICE *dev, UINT bytes, UINT allocations, UINT patches)
@@ -543,7 +544,9 @@ static void TestUploadRename(void)
     Resource.Dimension = D3D10DDIRESOURCE_BUFFER;
     Resource.Subresources = &sub;
     Draw();
+    Resource.HtileEpoch = 1;
     Ps4ResourceUpdateSubresourceUP(device, resource, 0, NULL, data, 0, 0);
+    CHECK(!Resource.HtileEpoch);
     CHECK(!Device.Error && !Flushes && Resource.hAllocation == 20 && Unlocks == 1);
     CHECK(!memcmp(Storage, data, sizeof(data)));
     Draw();

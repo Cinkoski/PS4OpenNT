@@ -190,6 +190,8 @@ typedef struct _PS4_D3D11_RESOURCE
     BOOL BcExpanded;
     BOOL NativeDepth;       /* Native mip chains of the depth and the stencil plane. */
     BOOL DepthTiled;        /* Depth micro tiles, with float depth and a stencil plane for D24S8 and D32S8. */
+    UINT HtileOffset;       /* Of the depth ranges behind the planes, or 0. */
+    UINT HtileEpoch;        /* The ranges describe the planes if this equals that of the device. */
     BYTE *BcShadow;         /* Linear rows of blocks that the CPU maps while BcTiled is set. */
     FLOAT ResourceMinLod;
 
@@ -727,6 +729,8 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasShaderScratch;
     BOOL HasDepthPlanes;    /* Records have DsvStencilOffset. */
     BOOL HasDepthMips;      /* PS4_3D_SRV_FLAG_NATIVE_MIPS views of depth planes. */
+    BOOL HasHtile;          /* GfxHiZ: records may have PS4_3D_DRAW_HTILE. */
+    UINT HtileEpoch;        /* From 1; changes if a batch is lost. */
     BOOL DepthInVram;       /* UmdDepthInVram: private depth textures prefer local memory. */
     BOOL HasTextureFormats; /* Textures of the PS4_DXGI_EXTRA formats can be read by shaders. */
     BOOL HasHardwareResourceMinLod;
