@@ -64,6 +64,7 @@
 #define PS4_PS_TBL_DIM_DW(slot)         (0x60u + ((slot) * 4u))   /* +0x180: SRV_DIM0..7 */
 #define PS4_CS_TBL_UAV_DW(slot)         (0x80u + ((slot) * 8u))   /* +0x200: UAV0..UAV7 */
 #define PS4_PS_TBL_UAV_BYTES(slot)      (0x600u + (slot) * 32u)
+#define PS4_PS_TBL_UAV_DIM_BYTES(slot)  (0x500u + (slot) * 16u)
 #define PS4_CS_TBL_UAV_DIM_DW(slot)     (0xC0u + ((slot) * 4u))   /* +0x300: UAV_DIM0..7 */
 #define PS4_CS_TBL_COUNTER_DW(slot)     (0xE0u + ((slot) * 4u))   /* +0x380: COUNTER0..7 */
 #define PS4_VS_TO_PS_TBL_BYTES         0x300u
@@ -746,6 +747,9 @@
 #define MAX_FIXED_TEMPS                 48u   /* Above it, only the used components get VGPRs. */
 #define MAX_SRVS                        PS4_GCN_PHYSICAL_SRVS
 #define MAX_UAVS                        PS4_GCN_PHYSICAL_UAVS
+#define PS_UAV_DIMS                     (1u << SM4_RES_DIM_BUFFER | 1u << SM4_RES_DIM_TEXTURE1D | \
+                                         1u << SM4_RES_DIM_TEXTURE2D | 1u << SM4_RES_DIM_TEXTURE3D | \
+                                         1u << SM4_RES_DIM_TEXTURE1DARRAY | 1u << SM4_RES_DIM_TEXTURE2DARRAY)
 #define MAX_TGSMS                       16u
 #define MAX_LDS_BYTES                   32768u
 #define MAX_SAMPLERS                    PS4_GCN_PHYSICAL_SAMPLERS
@@ -3559,13 +3563,14 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
 
                     if ((stream[0] & 0xffu) != 0x50u || op.RegType != SM5_RT_UAV || op.Order != 1u ||
                         op.Idx[0].HasRel || slot >= MAX_UAVS || c->PsUavs[slot].Type ||
-                        dim != SM4_RES_DIM_BUFFER || (tok & 0x00820000u) || /* Counter or ROV. */
+                        !((PS_UAV_DIMS >> dim) & 1u) || (tok & 0x00820000u) || /* Counter or ROV. */
                         (kind == RES_KIND_STRUCTURED && (stride < 4u || stride > 2048u || (stride & 3u))) ||
-                        (kind == RES_KIND_TYPED && (type < PS4_GCN_PS_UAV_SINT || type > PS4_GCN_PS_UAV_FLOAT)))
+                        (kind == RES_KIND_TYPED && (type < PS4_GCN_PS_UAV_UNORM || type > PS4_GCN_PS_UAV_FLOAT)))
                     {
-                        ctx_fail(c, "Unsupported pixel buffer UAV declaration for u%u", slot);
+                        ctx_fail(c, "Unsupported pixel UAV declaration for u%u", slot);
                         return -1;
                     }
+                    c->PsUavs[slot].Dim = (uint8_t)dim;
                     c->PsUavs[slot].Type = (uint8_t)type;
                     c->PsUavs[slot].Stride = (uint16_t)stride;
                 }
@@ -4638,12 +4643,14 @@ get_uav_sgpr(GCN_CTX *c, uint32_t slot, int is_buf)
 {
     if (c->Stage == PS4_GCN_STAGE_PS)
     {
-        if (!is_buf || slot >= MAX_UAVS || !c->PsUavs[slot].Type)
+        if (slot >= MAX_UAVS || !c->PsUavs[slot].Type || is_buf != (c->UavDim[slot] == SM4_RES_DIM_BUFFER))
         {
-            ctx_fail(c, "Pixel UAV u%u requires a buffer declaration", slot);
+            ctx_fail(c, "Pixel UAV u%u requires a matching declaration", slot);
             return SGPR_TMP_DESC8;
         }
-        load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC8, PS4_PS_TBL_UAV_BYTES(slot));
+        c->CachedCbSlot = UINT32_MAX;
+        load_srv_table(c, is_buf ? SMRD_LOAD_DWORDX4 : SMRD_LOAD_DWORDX8, SGPR_TMP_DESC8,
+                       PS4_PS_TBL_UAV_BYTES(slot));
         return SGPR_TMP_DESC8;
     }
     if (c->Stage == PS4_GCN_STAGE_CS && slot == 0u && is_buf)
@@ -4659,6 +4666,13 @@ get_uav_sgpr(GCN_CTX *c, uint32_t slot, int is_buf)
     return SGPR_UAV0_ALIGNED;
 }
 
+/* Offset of Width, Height, DepthOrArray and MipLevels; a buffer has its elements in the first. */
+static uint32_t
+uav_dim_offset(const GCN_CTX *c, uint32_t slot)
+{
+    return c->Stage == PS4_GCN_STAGE_PS ? PS4_PS_TBL_UAV_DIM_BYTES(slot) : PS4_CS_TBL_UAV_DIM_DW(slot) * 4u;
+}
+
 static int
 valid_ps_uav_operand(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t kind)
 {
@@ -4667,7 +4681,7 @@ valid_ps_uav_operand(GCN_CTX *c, const DXBC_OPERAND *op, uint32_t kind)
     if (op->RegType == SM5_RT_UAV && op->Order == 1u && !op->Idx[0].HasRel &&
         slot < MAX_UAVS && c->PsUavs[slot].Type && c->UavKind[slot] == kind)
         return 1;
-    ctx_fail(c, "Invalid pixel buffer UAV operand u%u", slot);
+    ctx_fail(c, "Invalid pixel UAV operand u%u", slot);
     return 0;
 }
 
@@ -8258,10 +8272,12 @@ emit_resinfo(GCN_CTX *c, uint32_t flags, const DXBC_OPERAND *ops, uint32_t num_o
     }
     is_uav = (res_op->RegType == SM5_RT_UAV);
     slot = (res_op->Order >= 1u) ? res_op->Idx[0].Imm : 0u;
+    if (is_uav && c->Stage == PS4_GCN_STAGE_PS && !valid_ps_uav_operand(c, res_op, RES_KIND_TYPED))
+        return;
     if (is_uav)
     {
         dim = (slot < MAX_UAVS) ? c->UavDim[slot] : SM4_RES_DIM_TEXTURE2D;
-        tbl_offset = PS4_CS_TBL_UAV_DIM_DW(slot < MAX_UAVS ? slot : 0u) * 4u;
+        tbl_offset = uav_dim_offset(c, slot < MAX_UAVS ? slot : 0u);
     }
     else
     {
@@ -8365,13 +8381,13 @@ emit_bufinfo(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
     is_uav = (res->RegType == SM5_RT_UAV);
     slot = res->Idx[0].Imm;
     if (res->Order != 1u || res->Idx[0].HasRel ||
-        (is_uav ? c->Stage != PS4_GCN_STAGE_CS || slot >= MAX_UAVS || c->UavDim[slot] != SM4_RES_DIM_BUFFER
+        (is_uav ? slot >= MAX_UAVS || c->UavDim[slot] != SM4_RES_DIM_BUFFER
                 : res->RegType != SM4_RT_RESOURCE || slot >= MAX_SRVS || c->ResDim[slot] != SM4_RES_DIM_BUFFER))
     {
-        ctx_fail(c, "bufinfo requires a declared buffer SRV or compute UAV");
+        ctx_fail(c, "bufinfo requires a declared buffer SRV or UAV");
         return;
     }
-    tbl_offset = is_uav ? PS4_CS_TBL_UAV_DIM_DW(slot) * 4u : srv_dim_offset(c, slot);
+    tbl_offset = is_uav ? uav_dim_offset(c, slot) : srv_dim_offset(c, slot);
     kind = is_uav ? c->UavKind[slot] : c->SrvKind[slot];
 
     load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4, tbl_offset);
@@ -8710,7 +8726,6 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
     const DXBC_OPERAND *addr = &ops[1];
     const DXBC_OPERAND *src = &ops[2];
     uint32_t slot, dim, srsrc, ch;
-    uint32_t count = c->Stage == PS4_GCN_STAGE_PS ? 1u : 4u;
 
     if (num_ops < 3u)
     {
@@ -8722,7 +8737,7 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
     slot = (uav->Order >= 1u) ? uav->Idx[0].Imm : 0u;
     dim = (slot < MAX_UAVS && c->UavDim[slot] != 0u) ? c->UavDim[slot] : SM4_RES_DIM_BUFFER;
 
-    for (ch = 0u; ch < count; ++ch)
+    for (ch = 0u; ch < 4u; ++ch)
         load_operand_ch(c, src, ch, c->ScratchRes[ch]);
 
     if (dim == SM4_RES_DIM_BUFFER)
@@ -8730,8 +8745,8 @@ emit_store_uav_typed(GCN_CTX *c, const DXBC_OPERAND *ops, uint32_t num_ops)
         uint32_t vidx = c->ScratchAddr[0];
         load_operand_ch(c, addr, 0u, vidx);
         srsrc = get_uav_sgpr(c, slot, 1);
-        emit_mubuf_ex(c, count == 1u ? MUBUF_STORE_FORMAT_X : MUBUF_STORE_FORMAT_XYZW,
-                      c->ScratchRes[0], vidx, srsrc, GCN_SRC_ZERO, 0u, 1u, 1u, 0u, count);
+        emit_mubuf_ex(c, MUBUF_STORE_FORMAT_XYZW, c->ScratchRes[0], vidx, srsrc,
+                      GCN_SRC_ZERO, 0u, 1u, 1u, 0u, 4u);
         emit_waitcnt(c, WAITCNT_VM0);
     }
     else
@@ -8883,7 +8898,9 @@ emit_atomic_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t nu
         {
             if (!valid_ps_uav_operand(c, target, kind))
                 return;
-            if (c->PsUavs[slot].Type == PS4_GCN_PS_UAV_FLOAT)
+            c->PsUavs[slot].Atomic = 1u;
+            if (kind == RES_KIND_TYPED && c->PsUavs[slot].Type != PS4_GCN_PS_UAV_SINT &&
+                c->PsUavs[slot].Type != PS4_GCN_PS_UAV_UINT)
             {
                 ctx_fail(c, "Pixel atomics require an integer or untyped UAV");
                 return;

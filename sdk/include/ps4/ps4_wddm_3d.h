@@ -946,30 +946,6 @@ typedef struct _PS4_3D_SRV_BINDING
 #define PS4_3D_SRV_FLAG_SET_DIM(d)      (((ULONG)(d) & 0x7UL) << PS4_3D_SRV_FLAG_DIM_SHIFT)
 #define PS4_3D_SRV_FLAG_GET_DIM(f)      (((ULONG)(f) & PS4_3D_SRV_FLAG_DIM_MASK) >> PS4_3D_SRV_FLAG_DIM_SHIFT)
 
-static __inline BOOLEAN
-Ps4WddmValidPsBufferUav(const PS4_3D_SRV_BINDING *Uav)
-{
-    if (Uav->Height != 1UL || Uav->DepthOrArray != 1UL || Uav->MipLevels != 1UL ||
-        Uav->Width == 0UL || (ULONGLONG)Uav->Width * Uav->PitchBytes != Uav->ByteSize)
-        return FALSE;
-
-    switch (Uav->Flags)
-    {
-        case PS4_3D_SRV_FLAG_BUFFER:
-            return Uav->PitchBytes == 4UL && Uav->Format == PS4_3D_FMT_R32_UINT;
-        case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED:
-            return Uav->Format == PS4_3D_FMT_R32_UINT &&
-                   Uav->PitchBytes >= 4UL && Uav->PitchBytes <= 2048UL &&
-                   (Uav->PitchBytes & 3UL) == 0;
-        case PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER:
-            return Uav->PitchBytes == 4UL &&
-                   (Uav->Format == PS4_3D_FMT_R32_UINT || Uav->Format == PS4_3D_FMT_R32_SINT ||
-                    Uav->Format == PS4_3D_FMT_R32_FLOAT);
-        default:
-            return FALSE;
-    }
-}
-
 /* The flags of a pixel UAV slot that the shader declares as a texture and that has no view.
  * Its image descriptor needs a type, while that of a buffer without a view must be zero. */
 #define PS4_3D_PS_UAV_NULL_IMAGE        PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_1D)
