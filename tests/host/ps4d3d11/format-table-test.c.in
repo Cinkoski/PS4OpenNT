@@ -318,6 +318,15 @@ int main(void)
         CHECK(!Ps4WddmIsBlockCompressedFormat(Current) == !(Hw->Flags & PS4_FMT_BLOCK));
         CHECK(!Ps4WddmFormatIsSrgb(Current) == (Hw->ImgNumber != CIK_IMG_NUM_FORMAT_SRGB));
         CHECK(Hw->ImgData == 0U || Hw->Bytes != 0U);
+        /* Floats of up to 16 bits and normalized channels of up to 10 are blended from FP16_ABGR. */
+        if (Current != PS4_3D_FMT_B8G8R8X8_UNORM)
+            CHECK(!Ps4WddmNeedsPackedBlendExport((PS4_3D_FORMAT)Current) ==
+                  (Hw->CbFormat == CIK_COLOR_INVALID || (Hw->Flags & PS4_FMT_BYPASS) ||
+                   Hw->CbFormat == CIK_COLOR_32 || Hw->CbFormat == CIK_COLOR_32_32 ||
+                   Hw->CbFormat == CIK_COLOR_32_32_32_32 ||
+                   (Hw->CbNumber != CIK_NUMBER_FLOAT &&
+                    (Hw->CbFormat == CIK_COLOR_16 || Hw->CbFormat == CIK_COLOR_16_16 ||
+                     Hw->CbFormat == CIK_COLOR_16_16_16_16))));
         CHECK(!Ps4WddmMsaaColorBpp(Current) || Ps4WddmMsaaColorBpp(Current) == Hw->Bytes);
     }
     /* gfx_7_2_enum.h: 5_5_5_1, which no DXGI format has, is 0x12 and 4_4_4_4 is 0x13. */
