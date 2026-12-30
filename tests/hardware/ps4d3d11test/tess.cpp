@@ -2432,6 +2432,13 @@ static void HullWaves(Test &T, const char *Function, UINT (*Value)(UINT, UINT), 
     T.Expect(Expected);
 }
 
+/* The counts give the hull shader the GPU registers that the name has, when Microsoft's
+ * d3dcompiler_47.dll compiles it. The GPU allocates registers in blocks of four. */
+static void Hull128(Test &T) { HullWaves(T, "Many", Many, 70); }
+static void Hull192(Test &T) { HullWaves(T, "Many", Many, 135); }
+static void Hull224(Test &T) { HullWaves(T, "Many", Many, 168); }
+static void Hull240(Test &T) { HullWaves(T, "Many", Many, 184); }
+static void Hull252(Test &T) { HullWaves(T, "Many", Many, 195); }
 static void HullWide(Test &T) { HullWaves(T, "Many", Many, 200); }
 static void HullArray(Test &T) { HullWaves(T, "Array", Array, 300); }
 static void HullScratch(Test &T) { HullWaves(T, "Many", Many, 800); }
@@ -2529,6 +2536,11 @@ const Case TessellationCases[] =
     {"tess_scratch_vs", TESS | GATE_SCRATCH, ScratchVs, "only the draw with 200 registers in the VS"},
     {"tess_scratch_hs", TESS | GATE_SCRATCH, ScratchHs, "same, HS"},
     {"tess_scratch_ds", TESS | GATE_SCRATCH, ScratchDs, "same, DS"},
+    {"tess_hs_128", TESS | GATE_SCRATCH, Hull128, "64 draws, HS with 128 GPU registers, no scratch buffer"},
+    {"tess_hs_192", TESS | GATE_SCRATCH, Hull192, "same, 192 GPU registers"},
+    {"tess_hs_224", TESS | GATE_SCRATCH, Hull224, "same, 224 GPU registers"},
+    {"tess_hs_240", TESS | GATE_SCRATCH, Hull240, "same, 240 GPU registers"},
+    {"tess_hs_252", TESS | GATE_SCRATCH, Hull252, "same, 252 GPU registers"},
     {"tess_hs_wide", TESS | GATE_SCRATCH, HullWide, "64 draws, HS with all 256 GPU registers, no scratch buffer"},
     {"tess_hs_array", TESS | GATE_SCRATCH, HullArray, "same, 64 GPU registers and an array in the scratch buffer"},
     {"tess_hs_wide_scratch", TESS | GATE_SCRATCH, HullScratch, "same, 256 GPU registers and the scratch buffer"},
