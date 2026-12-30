@@ -2572,6 +2572,42 @@ Ps4CalcPrivateOpenedResourceSize(
     return sizeof(PS4_D3D11_RESOURCE);
 }
 
+static BOOL
+Ps4NativeMipLayout(
+    const PS4_D3D11_RESOURCE *Res,
+    UINT Width,
+    UINT Height,
+    UINT Depth,
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS],
+    ULONG *Span)
+{
+    PS4_GFX7_MIP_DESC Desc = {0};
+
+    Desc.Width = Width;
+    Desc.Height = Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D ? 1U : Height;
+    Desc.Depth = Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D ? Depth : 1U;
+    Desc.Layers = Res->ArraySize;
+    Desc.Levels = Res->MipLevels;
+    Desc.ElementBytes = Res->BytesPerPixel;
+    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
+    return Ps4Gfx7MipLayout(&Desc, Levels, Span);
+}
+
+/* Marks a resource with the span of the native mip layout by the views that it has. */
+static VOID
+Ps4SetNativeMips(PS4_D3D11_RESOURCE *Res, UINT Width, UINT Height, ULONG Span)
+{
+    PS4_GFX7_MIP2D_LEVEL Levels[PS4_GFX7_MIP2D_MAX_LEVELS];
+    ULONG Mip2dSpan;
+
+    /* Both layouts are the same here, but only these views support a resource min LOD. */
+    Res->NativeMip2d = Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D && Res->ArraySize == 1U &&
+                       Ps4WddmIsNativeMip2dColorFormat(Res->Ps4Format) &&
+                       Ps4Gfx7Mip2dLayout(Width, Height, Res->MipLevels, Levels, &Mip2dSpan) && Mip2dSpan == Span;
+    Res->NativeMips = !Res->NativeMip2d;
+    Res->BcTiled = Res->IsBlockCompressed;
+}
+
 /*
  * TRUE if the resource gets the mip layout of the texture unit. The unit derives the place
  * of every level but the first of a view, so only this layout can be sampled with mips.
@@ -2586,16 +2622,17 @@ Ps4UseNativeMips(
 {
     /* 4 is D3D11_RESOURCE_MISC_TEXTURECUBE, which the DDI does not name. */
     const UINT Misc = Res->MiscFlags & ~(D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP | 4U |
-                                         D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP);
+                                         D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP |
+                                         /* The last two ask for a keyed mutex and for an NT handle. */
+                                         D3D10_DDI_RESOURCE_MISC_SHARED | 0x100U | 0x800U);
     const UINT Bind = Res->BindFlags & ~(D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_RENDER_TARGET |
                                          D3D11_DDI_BIND_UNORDERED_ACCESS);
     /* Other BC images with one level have the tiling of PS4_3D_SRV_FLAG_BC_1D. */
     const BOOL SingleBc = Res->IsBlockCompressed && (Misc != Res->MiscFlags ||
                                                      Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D);
-    PS4_GFX7_MIP_DESC Desc = {0};
 
     if ((Res->MipLevels <= 1U && !SingleBc) || IsDepth || Res->MsaaSamples || Res->IsPrimary ||
-        Res->IsShared || Misc != 0U || Bind != 0U || !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) ||
+        Misc != 0U || Bind != 0U || !(Res->BindFlags & D3D10_DDI_BIND_SHADER_RESOURCE) ||
         (Res->Usage != D3D10_DDI_USAGE_IMMUTABLE && Res->Usage != D3D10_DDI_USAGE_DEFAULT) ||
         Res->DxgiFormat == DXGI_FORMAT_NV12 || Args->pMipInfoList == NULL || Args->SampleDesc.Count != 1U)
         return FALSE;
@@ -2603,14 +2640,8 @@ Ps4UseNativeMips(
     if (Res->IsBlockCompressed && (Res->BindFlags != D3D10_DDI_BIND_SHADER_RESOURCE || Res->MapFlags != 0U))
         return FALSE;
 
-    Desc.Width = Args->pMipInfoList[0].TexelWidth;
-    Desc.Height = Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D ? 1U : Args->pMipInfoList[0].TexelHeight;
-    Desc.Depth = Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D ? Args->pMipInfoList[0].TexelDepth : 1U;
-    Desc.Layers = Res->ArraySize;
-    Desc.Levels = Res->MipLevels;
-    Desc.ElementBytes = Res->BytesPerPixel;
-    Desc.BlockCompressed = Res->IsBlockCompressed != FALSE;
-    return Ps4Gfx7MipLayout(&Desc, Levels, Span);
+    return Ps4NativeMipLayout(Res, Args->pMipInfoList[0].TexelWidth, Args->pMipInfoList[0].TexelHeight,
+                              Args->pMipInfoList[0].TexelDepth, Levels, Span);
 }
 
 static VOID APIENTRY
@@ -2806,8 +2837,7 @@ Ps4CreateResource(
     else
     {
         PS4_GFX7_MIP_LEVEL NativeLevels[PS4_GFX7_MIP_MAX_LEVELS];
-        PS4_GFX7_MIP2D_LEVEL Mip2dLevels[PS4_GFX7_MIP2D_MAX_LEVELS];
-        ULONG NativeSpan, Mip2dSpan;
+        ULONG NativeSpan;
         ULONG BcPitch, BcSpan;
 
         MipLevels = pCreateResource->MipLevels ? pCreateResource->MipLevels : 1U;
@@ -2815,17 +2845,9 @@ Ps4CreateResource(
         SubCount = MipLevels * ArraySize;
         Res->MipLevels = MipLevels;
         Res->ArraySize = ArraySize;
-        Res->NativeMips = Ps4UseNativeMips(Res, pCreateResource, IsDepth, NativeLevels, &NativeSpan);
-        /* Both layouts are the same here, but only these views support a resource min LOD. */
-        if (Res->NativeMips && Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D && ArraySize == 1U &&
-            Ps4WddmIsNativeMip2dColorFormat(Res->Ps4Format) &&
-            Ps4Gfx7Mip2dLayout(pCreateResource->pMipInfoList[0].TexelWidth,
-                               pCreateResource->pMipInfoList[0].TexelHeight,
-                               MipLevels, Mip2dLevels, &Mip2dSpan) && Mip2dSpan == NativeSpan)
-        {
-            Res->NativeMip2d = TRUE;
-            Res->NativeMips = FALSE;
-        }
+        if (Ps4UseNativeMips(Res, pCreateResource, IsDepth, NativeLevels, &NativeSpan))
+            Ps4SetNativeMips(Res, pCreateResource->pMipInfoList[0].TexelWidth,
+                             pCreateResource->pMipInfoList[0].TexelHeight, NativeSpan);
         Res->BcTiled = Res->IsBlockCompressed &&
             (Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D ||
              Res->Dimension == D3D10DDIRESOURCE_TEXTURECUBE) &&
@@ -3043,7 +3065,8 @@ Ps4CreateResource(
     {
         ZeroMemory(&SharedDesc, sizeof(SharedDesc));
         SharedDesc.Magic = PS4_D3D11_SHARED_DESC_MAGIC;
-        SharedDesc.Version = PS4_D3D11_SHARED_DESC_VERSION;
+        SharedDesc.Version = Res->NativeMip2d || Res->NativeMips ? PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS :
+                                                                   PS4_D3D11_SHARED_DESC_VERSION;
         SharedDesc.ResourceDimension = (ULONG)Res->Dimension;
         SharedDesc.DxgiFormat = (ULONG)Res->DxgiFormat;
         SharedDesc.Width = Res->Subresources[0].Width;
@@ -3158,6 +3181,51 @@ Ps4CreateResource(
     }
 }
 
+/* Rebuilds the native mip layout of a shared texture whose format and dimension are set. */
+static HRESULT
+Ps4OpenNativeMips(PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SHARED_RESOURCE_DESC *Desc)
+{
+    PS4_GFX7_MIP_LEVEL Levels[PS4_GFX7_MIP_MAX_LEVELS];
+    PS4_D3D11_SUBRESOURCE *Subresources = &Res->InlineSubresource;
+    ULONG Span;
+    UINT m, a;
+
+    Res->MipLevels = Desc->MipLevels;
+    Res->ArraySize = Desc->ArraySize;
+    if (!Ps4NativeMipLayout(Res, Desc->Width, Desc->Height, Desc->Depth, Levels, &Span) || Span != Desc->ByteSize ||
+        Span > UINT_MAX - (PS4_D3D11_PAGE_SIZE - 1U))
+        return E_INVALIDARG;
+    if (Res->MipLevels * Res->ArraySize > 1U)
+    {
+        Subresources = (PS4_D3D11_SUBRESOURCE *)Ps4Alloc(
+            (SIZE_T)Res->MipLevels * Res->ArraySize * sizeof(*Subresources));
+        if (Subresources == NULL)
+            return E_OUTOFMEMORY;
+    }
+    Res->Subresources = Subresources;
+    Res->SubresourceCount = Res->MipLevels * Res->ArraySize;
+    for (m = 0; m < Res->MipLevels; ++m)
+        for (a = 0; a < Res->ArraySize; ++a)
+        {
+            PS4_D3D11_SUBRESOURCE *Sub = &Subresources[m + a * Res->MipLevels];
+
+            Sub->Offset = Levels[m].Offset + a * Levels[m].SliceBytes;
+            Sub->Width = max(1U, Desc->Width >> m);
+            Sub->Height = Res->Dimension == D3D10DDIRESOURCE_TEXTURE1D ? 1U : max(1U, Desc->Height >> m);
+            Sub->Depth = Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D ? max(1U, Desc->Depth >> m) : 1U;
+            Sub->RowPitch = Levels[m].PitchBytes;
+            Sub->SlicePitch = Levels[m].SliceBytes;
+        }
+    Ps4SetNativeMips(Res, Desc->Width, Desc->Height, Span);
+    Res->ByteSize = Span;
+    Res->TotalAllocBytes = Ps4AlignUpU32(Span, PS4_D3D11_PAGE_SIZE);
+    Res->PitchAlignedForRtv = !Res->IsBlockCompressed &&
+                              Ps4IsPitchAlignedForCb(Subresources[0].RowPitch, Res->BytesPerPixel);
+    if (Res->IsBlockCompressed)
+        Res->BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE;
+    return S_OK;
+}
+
 static VOID APIENTRY
 Ps4OpenResource(
     D3D10DDI_HDEVICE hDevice,
@@ -3211,7 +3279,8 @@ Ps4OpenResource(
         const PS4_D3D11_SHARED_RESOURCE_DESC *Candidate =
             (const PS4_D3D11_SHARED_RESOURCE_DESC *)pOpenResource->pPrivateDriverData;
         if (Candidate->Magic == PS4_D3D11_SHARED_DESC_MAGIC &&
-            Candidate->Version == PS4_D3D11_SHARED_DESC_VERSION)
+            (Candidate->Version == PS4_D3D11_SHARED_DESC_VERSION ||
+             Candidate->Version == PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS))
         {
             SharedDesc = Candidate;
         }
@@ -3286,6 +3355,13 @@ Ps4OpenResource(
         IsDepth = Ps4IsDepthFormat(Res->DxgiFormat);
         if (IsDepth)
             Res->BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_DEPTH_STENCIL;
+        if (SharedDesc->Version == PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS)
+        {
+            HRESULT Hr = Ps4OpenNativeMips(Res, SharedDesc);
+            if (FAILED(Hr))
+                Ps4SetError(Dev, Hr);
+            return;
+        }
 
         if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
             Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
