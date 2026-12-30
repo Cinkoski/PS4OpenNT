@@ -107,7 +107,7 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `draws` | draw calls of the program |
 | `flushes` | submissions to the kernel |
 | `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws, and the 256 KiB one of Direct3D 10 and 11 holds 59, or 14 if the queued draws use more than 64 MiB of resources |
-| `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use |
+| `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use; updates that the GPU copies later (`UmdStagedUpdates`) do not count |
 | `present`, `other` | presents, and the rest of `flushes` |
 | `api`, `query` | Direct3D 10 and 11: `Flush` of the program or the runtime, and reads of a query of queued commands |
 | `cpu` | Direct3D 10 and 11: a copy or `DrawAuto` that the CPU does |
@@ -115,7 +115,7 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
 | `draw_us` | Direct3D 10 and 11: the CPU time inside draw calls, including the submissions that they cause (`full`); up to 1 microsecond per draw is lost to rounding |
 | `submit_us`, `present_us` | Direct3D 10 and 11: the microseconds in the submission and present calls of the kernel |
-| `slots` | Direct3D 10 and 11: allocations added because the GPU still used every copy of a buffer that the program discarded; it falls to zero when the copies are enough or a limit is reached |
+| `slots` | Direct3D 10 and 11: allocations added because the GPU still used every copy of a buffer or dynamic texture that the program discarded; it falls to zero when the copies are enough or a limit is reached |
 | `hazards` | Direct3D 10 and 11: reports of the runtime that a draw will read what queued commands write; the GPU handles this without a submission |
 
 `ps4ogl.dll` uses the same line: `draws` counts draws of GLSL programs (one per
@@ -151,16 +151,36 @@ A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. 
 `submit_us` near it means that submission waits, as when too much work is queued. A
 program that ends or stops presenting loses the counts since its last line.
 
+**Updates without a wait.** Direct3D 10 and 11 do not wait when a program calls
+`UpdateSubresource` for part of a buffer, or for a texture, that the GPU still uses. The driver
+writes the data to upload memory, at most 16 MiB per device, and queues a GPU copy behind the
+commands that use the old content. The CPU still waits for more than 32 copies in a batch, data
+that is not made of whole DWORDs, parts of block-compressed textures, depth textures, shared
+resources, and when the upload memory is in use. To compare, set `UmdStagedUpdates` (`REG_DWORD`,
+in the same registry key) to `0` and restart the program. `Map` with `WRITE_DISCARD` of a
+dynamic texture with one subresource of up to 8 MiB gets other memory, as it does for buffers.
+Buffer copies run on SDMA, so `GfxBufferCopies` can make many small updates cheaper.
+
+The debug files of `PS4_D3D11_DXBC_DUMP_DIR` need the variable when the program creates the
+device; draws do not look it up again.
+
 **Experiments.** These values are in the same registry key, are off by default, and exist
 to compare frame rates. None has been qualified on hardware. Use `1`, except where the
 table names other values.
 
 | Value (`REG_DWORD`) | Effect | Applies after |
 |---|---|---|
+| `WddmCachedRam` | the CPU maps the RAM segment, which holds the surfaces of GDI and DWM and staging textures, cached instead of write-combined, and the GPU always probes the CPU caches for it; `WddmUnsnoopedRam` then has no effect. `ps4gpu.log` has a line that starts with `WddmCachedRam=1` | a restart |
 | `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
 | `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
 | `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
 | `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
+
+`WddmCachedRam` is for a slow desktop: the CPU reads write-combined memory many times slower
+than cached memory, and scrolling, blending and text read the surface. Writes can become
+slower, because the CPU first loads each cache line, and so can the GPU, whose probes then
+find data. Stale rectangles or stripes mean that something reads the memory without a probe:
+delete the value and restart. A program that reads back with `Map` gains from it too.
 
 Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
 delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
