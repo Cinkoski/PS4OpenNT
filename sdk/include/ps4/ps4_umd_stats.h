@@ -30,7 +30,7 @@ enum
     PS4_UMD_STAT_FLUSH_DESTROY,     /* destroyed objects that queued commands use */
     PS4_UMD_STAT_LOCKS,             /* lock calls that may wait for the GPU */
     PS4_UMD_STAT_LOCK_MICROSECONDS,
-    PS4_UMD_STAT_DRAW_MICROSECONDS,     /* OpenGL: CPU time in program draws */
+    PS4_UMD_STAT_DRAW_MICROSECONDS,     /* OpenGL, Direct3D 10 and 11: CPU time in program draws */
     PS4_UMD_STAT_SUBMIT_MICROSECONDS,   /* OpenGL draw escapes or pfnRenderCb */
     PS4_UMD_STAT_PRESENT_MICROSECONDS,  /* SwapBuffers or pfnPresentCb */
     PS4_UMD_STAT_RENAME_SLOTS,          /* Direct3D 10 and 11: new allocations of rename rings */
@@ -103,11 +103,12 @@ Ps4UmdStatsLockEnd(LONGLONG Begin)
     Ps4UmdStatsTimeEnd(PS4_UMD_STAT_LOCK_MICROSECONDS, Begin);
 }
 
+/* Extra goes to the end of the line: empty, or fields with a space before each. */
 static VOID
-Ps4UmdStatsWrite(const CHAR *Api)
+Ps4UmdStatsWrite(const CHAR *Api, const CHAR *Extra)
 {
     ULONG Value[PS4_UMD_STAT_COUNT], Known, Milliseconds;
-    CHAR Line[768], Path[MAX_PATH + 40], Image[MAX_PATH];
+    CHAR Line[1024], Path[MAX_PATH + 40], Image[MAX_PATH];
     const CHAR *Name = Image, *Next;
     DWORD Written, Tick = GetTickCount();
     HANDLE File;
@@ -129,7 +130,7 @@ Ps4UmdStatsWrite(const CHAR *Api)
               "ps4umd: %s %.64s pid=%lu ms=%lu presents=%ld draws=%lu flushes=%lu "
               "(full=%lu map=%lu update=%lu present=%lu api=%lu query=%lu cpu=%lu "
               "dxgi=%lu destroy=%lu other=%lu) locks=%lu lock_us=%lu "
-              "draw_us=%lu submit_us=%lu present_us=%lu slots=%lu hazards=%lu\r\n",
+              "draw_us=%lu submit_us=%lu present_us=%lu slots=%lu hazards=%lu%.300s\r\n",
               Api, Name, (ULONG)GetCurrentProcessId(), Milliseconds, Ps4UmdStatsPresents,
               Value[PS4_UMD_STAT_DRAWS], Value[PS4_UMD_STAT_FLUSHES],
               Value[PS4_UMD_STAT_FLUSH_FULL], Value[PS4_UMD_STAT_FLUSH_MAP],
@@ -141,7 +142,7 @@ Ps4UmdStatsWrite(const CHAR *Api)
               Value[PS4_UMD_STAT_LOCKS], Value[PS4_UMD_STAT_LOCK_MICROSECONDS],
               Value[PS4_UMD_STAT_DRAW_MICROSECONDS], Value[PS4_UMD_STAT_SUBMIT_MICROSECONDS],
               Value[PS4_UMD_STAT_PRESENT_MICROSECONDS], Value[PS4_UMD_STAT_RENAME_SLOTS],
-              Value[PS4_UMD_STAT_HAZARDS]);
+              Value[PS4_UMD_STAT_HAZARDS], Extra);
     Line[sizeof(Line) - 1U] = 0;
     OutputDebugStringA(Line);
 
@@ -159,14 +160,21 @@ Ps4UmdStatsWrite(const CHAR *Api)
     CloseHandle(File);
 }
 
-/* Call this once for every present, with "d3d9", "d3d11" or "opengl". */
-static inline VOID
-Ps4UmdStatsPresent(const CHAR *Api)
+/* Count a present. TRUE: write a line now. */
+static inline BOOL
+Ps4UmdStatsDue(VOID)
 {
     const LONG Presents = Ps4UmdStatsPresents;
 
-    if (Presents != 0 && (ULONG)InterlockedIncrement(&Ps4UmdStatsPresented) % (ULONG)Presents == 0)
-        Ps4UmdStatsWrite(Api);
+    return Presents != 0 && (ULONG)InterlockedIncrement(&Ps4UmdStatsPresented) % (ULONG)Presents == 0;
+}
+
+/* Call this once for every present, with "d3d9" or "opengl". */
+static inline VOID
+Ps4UmdStatsPresent(const CHAR *Api)
+{
+    if (Ps4UmdStatsDue())
+        Ps4UmdStatsWrite(Api, "");
 }
 
 #else
