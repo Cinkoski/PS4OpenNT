@@ -327,6 +327,9 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define mmVGT_MULTI_PRIM_IB_RESET_EN        0xA2A5UL
 #define mmIA_MULTI_VGT_PARAM                0xA2AAUL
 #define mmVGT_GS_MODE                       0xA290UL
+#define mmVGT_GS_ONCHIP_CNTL                0xA291UL
+/* 64 ES vertices and 4 GS primitives. Mesa: "If this is 0, Bonaire can hang even if GS isn't being used." */
+#define CIK_VGT_GS_ONCHIP_CNTL_SAFE         (64UL | (4UL << 11))
 #define mmVGT_PRIMITIVEID_EN                0xA2A1UL
 #define mmVGT_REUSE_OFF                     0xA2ADUL
 #define mmVGT_VTX_CNT_EN                    0xA2AEUL
@@ -1186,6 +1189,7 @@ Ps4Gfx3dEmitBase3dState(
     Ps4IbSetContextReg(Ib, mmVGT_MULTI_PRIM_IB_RESET_EN, 0UL);
     Ps4IbSetContextReg(Ib, mmIA_MULTI_VGT_PARAM, 0x000000FFUL);
     Ps4IbSetContextReg(Ib, mmVGT_GS_MODE, 0UL);
+    Ps4IbSetContextReg(Ib, mmVGT_GS_ONCHIP_CNTL, CIK_VGT_GS_ONCHIP_CNTL_SAFE);
     Ps4IbSetContextReg(Ib, mmVGT_PRIMITIVEID_EN, 0UL);
     Ps4IbSetContextRegSeq(Ib, mmVGT_REUSE_OFF, 2UL);
     Ps4IbWrite(Ib, 0UL);
@@ -4640,6 +4644,7 @@ Ps4WddmEmitCommonContext(
     Ps4IbSetContextReg(Ib, mmIA_MULTI_VGT_PARAM, 0x000000FFUL);
     /* Scenario A supplies VSPrimID in v2 with the GS stage disabled. */
     Ps4IbSetContextReg(Ib, mmVGT_GS_MODE, PrimitiveId ? 1UL : 0UL);
+    Ps4IbSetContextReg(Ib, mmVGT_GS_ONCHIP_CNTL, CIK_VGT_GS_ONCHIP_CNTL_SAFE);
     Ps4IbSetContextReg(Ib, mmVGT_PRIMITIVEID_EN, PrimitiveId ? 1UL : 0UL);
     Ps4IbSetContextRegSeq(Ib, mmVGT_REUSE_OFF, 2UL);
     Ps4IbWrite(Ib, 0UL);
