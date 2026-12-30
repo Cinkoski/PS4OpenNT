@@ -152,17 +152,25 @@ A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. 
 program that ends or stops presenting loses the counts since its last line.
 
 **Experiments.** These values are in the same registry key, are off by default, and exist
-to compare frame rates. Neither has been qualified on hardware.
+to compare frame rates. None has been qualified on hardware. Use `1`, except where the
+table names other values.
 
-| Value (`REG_DWORD`) | Effect of `1` | Applies after |
+| Value (`REG_DWORD`) | Effect | Applies after |
 |---|---|---|
 | `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
 | `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
+| `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
 
 Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
 delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
 program slower if its depth textures push color textures out of VRAM, or if it reads depth
 back with the CPU.
+
+For `GfxDrawBatch`, compare `1` first and `2` afterwards. Draws with a geometry shader,
+tessellation, stream output, UAVs, MSAA, queries or predication, compute work and copies
+keep a submission of their own. If only `2` corrupts images, the rules in
+`Ps4Gfx3dGetDrawTargets` miss a hazard. `gpu_us` is less exact with either value, because
+the driver sees fewer completions.
 
 ## Limiting UART Diagnostics
 
