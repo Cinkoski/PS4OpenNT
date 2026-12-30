@@ -3781,6 +3781,32 @@ Ps4WddmBuildBorderSamplerDesc(
     }
 }
 
+/* As above for the slots of a draw in order. Desc keeps the descriptor of the slot before,
+ * which most unused slots share. Slots with a border table differ by their index. */
+static VOID
+Ps4WddmBuildNextSamplerDesc(
+    _In_reads_(Slot + 1) const PS4_3D_SAMPLER_DESC *Samplers,
+    _In_ ULONG Slot,
+    _In_ ULONG Index,
+    _Inout_opt_ PULONG Table,
+    _Inout_updates_(4) PULONG Desc)
+{
+    if (Slot != 0UL && Table == NULL)
+    {
+        const ULONG *Samp = (const ULONG *)&Samplers[Slot];
+        const ULONG *Previous = (const ULONG *)&Samplers[Slot - 1UL];
+        ULONG Difference = 0UL;
+        ULONG i;
+
+        C_ASSERT(sizeof(PS4_3D_SAMPLER_DESC) % sizeof(ULONG) == 0);
+        for (i = 0; i < sizeof(PS4_3D_SAMPLER_DESC) / sizeof(ULONG); ++i)
+            Difference |= Samp[i] ^ Previous[i];
+        if (Difference == 0UL)
+            return;
+    }
+    Ps4WddmBuildBorderSamplerDesc(&Samplers[Slot], Index, Table, Desc);
+}
+
 static VOID
 Ps4WddmSetBorderTable(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -8870,6 +8896,7 @@ Ps4Gfx3dBuildWddmCmdIb(
             ULONGLONG GsTblMc = 0ULL;
             PULONG VsTbl = (PULONG)(SlotBytes + VsTblOffset);
             PULONG PsTbl = (PULONG)(SlotBytes + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
+            ULONG SamplerDesc[4];
             ULONG PsCb0[4];
             ULONG PsSrv0[8];
             PS4_GFX7_SO_BUFFER SoBuffers[4] = {{0}};
@@ -9135,8 +9162,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
             {
-                PULONG Dst = VsTbl + PS4_3D_VS_TBL_SAMP_OFFSET / 4UL + i * 4UL;
-                Ps4WddmBuildBorderSamplerDesc(&Cmd->VsSamplers[i], i, BorderTable, Dst);
+                Ps4WddmBuildNextSamplerDesc(Cmd->VsSamplers, i, i, BorderTable, SamplerDesc);
+                RtlCopyMemory(VsTbl + PS4_3D_VS_TBL_SAMP_OFFSET / 4UL + i * 4UL, SamplerDesc, sizeof(SamplerDesc));
             }
 
             /* Build PS Resource Descriptor Table at Slot + 0x300. */
@@ -9187,9 +9214,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             }
             for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; i++)
             {
-                PULONG Dst = PsTbl + Ps4WddmPsTableSamplerOffset(i) / 4UL;
-                Ps4WddmBuildBorderSamplerDesc(&Cmd->PsSamplers[i],
-                                              PS4_3D_MAX_PS_SAMPLERS + i, BorderTable, Dst);
+                Ps4WddmBuildNextSamplerDesc(Cmd->PsSamplers, i, PS4_3D_MAX_PS_SAMPLERS + i, BorderTable, SamplerDesc);
+                RtlCopyMemory(PsTbl + Ps4WddmPsTableSamplerOffset(i) / 4UL, SamplerDesc, sizeof(SamplerDesc));
             }
             if (Ps4WddmDrawUsesGsTable(Cmd))
             {

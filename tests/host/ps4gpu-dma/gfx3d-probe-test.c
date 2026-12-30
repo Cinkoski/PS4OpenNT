@@ -2573,6 +2573,32 @@ static VOID TestScratchDispatch(VOID)
     Report("dispatch with a scratch ring");
 }
 
+/* A slot that repeats the one before keeps its descriptor; every other one gets its own. */
+static void TestSamplerSlots(void)
+{
+    PS4_3D_SAMPLER_DESC samplers[8] = {0};
+    ULONG table[8 * 4], kept_table[8 * 4], desc[4], kept[4], pass, i;
+
+    samplers[1].MaxLod = samplers[2].MaxLod = samplers[3].MaxLod = 4.0f;
+    samplers[3].ComparisonFunc = PS4_3D_CMP_LESS;
+    samplers[3].Flags = PS4_3D_SAMP_COMPARISON;
+    samplers[4].BorderColor[3] = samplers[5].BorderColor[3] = 0.25f;
+    samplers[4].AddressW = samplers[5].AddressW = PS4_3D_ADDR_BORDER;
+    samplers[6].MipLodBias = samplers[7].MipLodBias = -1.0f;
+    for (pass = 0; pass < 2; ++pass)
+    {
+        memset(table, 0, sizeof(table));
+        memset(kept_table, 0, sizeof(kept_table));
+        for (i = 0; i < 8; ++i)
+        {
+            Ps4WddmBuildBorderSamplerDesc(&samplers[i], i, pass ? table : NULL, desc);
+            Ps4WddmBuildNextSamplerDesc(samplers, i, i, pass ? kept_table : NULL, kept);
+            CHECK(!memcmp(desc, kept, sizeof(desc)));
+        }
+        CHECK(!memcmp(table, kept_table, sizeof(table)));
+    }
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -2586,6 +2612,7 @@ int main(void)
     TestGeometrySo();
     TestTessellation();
     TestLargestGeometryDraw();
+    TestSamplerSlots();
     TestDrawHazards();
     TestTessellationDraws();
     TestTessellationGeometryDraws();
