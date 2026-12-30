@@ -236,7 +236,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PackLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
               Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
-              Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
+              Ps4LinkDrawInterpolators Ps4LinkCachedInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetLayerCopyVs Ps4DestroyLayerCopies Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
@@ -293,7 +293,7 @@ target_compile_features(ps4d3d11_mip_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
 
 foreach(entry Ps4IsPitchAlignedForCb Ps4NativeMipLayout Ps4SetNativeMips Ps4UseNativeMips Ps4OpenNativeMips
-              Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
+              Ps4PackResourceMinLod Ps4NativeMipsSpan Ps4FillNativeMipsSrv Ps4FillSrvBinding
               Ps4EmitBcTiledCopy Ps4StencilOffset Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers)
     umd_function(${entry})
 endforeach()
