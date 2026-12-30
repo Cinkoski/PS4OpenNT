@@ -7,11 +7,12 @@
 
 /*
  * ps4gpu.sys reads these REG_DWORD values from its driver key when the adapter
- * starts. All but the last five run a probe on the GPU, and the path opens only
+ * starts. All but the last six run a probe on the GPU, and the path opens only
  * after the probe passed. The driver turns the values that are off by default, and
  * those of the predicate and statistics probes, off while their probe runs, so that
  * a hang happens only once. Do not add a value of a
- * probe without that protection, or GfxMsaaArrayRtvProbe, which stalled the GPU.
+ * probe without that protection, or GfxMsaaArrayRtvProbe, which stalled the GPU. Nor
+ * GfxResourceMinLodTest: it changes the shaders of every process, DWM included.
  */
 #include "test.h"
 #include <dxgi.h>
@@ -23,7 +24,7 @@ const char *const GateNames[GATE_COUNT] =
     "point-gs", "geometry-gs", "so", "so-slots", "draw-auto", "gs-so", "so-stats", "srv-ext",
     "tess", "fl11", "tess-gs", "predicate", "ps-uav", "compute", "msaa", "msaa-depth",
     "statistics", "scratch", "msaa-formats", "texture-formats",
-    "msaa-opaque",
+    "msaa-opaque", "depth-mips", "min-lod",
 };
 
 /* In the order of the probes: a failed one keeps the later ones closed. */
@@ -45,7 +46,7 @@ static const struct
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
     {"GfxExperimentalPsUavs", false}, {"GfxShaderScratch", false},
-    {"GfxTextureFormats", false},
+    {"GfxTextureFormats", false}, {"GfxDepthMips", false},
 };
 
 static const char ClassKey[] =
@@ -90,6 +91,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
         {PS4GPU_UMD_FEATURE_MSAA_FORMATS, GATE_MSAA_FORMATS},
         {PS4GPU_UMD_FEATURE_TEXTURE_FORMATS, GATE_TEXTURE_FORMATS},
         {PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS, GATE_MSAA_OPAQUE},
+        {PS4GPU_UMD_FEATURE_DEPTH_MIPS, GATE_DEPTH_MIPS},
     };
     static const struct
     {
@@ -99,6 +101,7 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
     {
         {PS4GPU_CAP_COMPUTE_TEST_OK, GATE_COMPUTE},
         {PS4GPU_CAP_GFX3D_PIPELINE_STATS, GATE_STATISTICS},
+        {PS4GPU_CAP_GFX3D_RESOURCE_MINLOD, GATE_MIN_LOD},
     };
     static PS4GPU_ESCAPE_QUERY_INFO Info;
     PS4GPU_UMD_PRIVATE_INFO Private = {};

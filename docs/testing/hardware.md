@@ -185,8 +185,8 @@ Both logs, complete, are the test result.
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
   (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), which are off by default, and
   `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
-  `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable` and
-  `GfxSeparateVsSrvProbe`.
+  `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
+  `GfxSeparateVsSrvProbe` and `GfxResourceMinLodTest`.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
   probes need a PS4 Slim.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
@@ -259,6 +259,38 @@ texel and channel, so the formats behind it were not tested in that run.
 DXVK on lavapipe passes all but four: lavapipe cannot blend SNORM (`formats_report`), DXVK
 does not set the alpha of `B8G8R8X8_UNORM` in vertices and buffers (`formats_vertex`,
 `formats_buffer`), and it exchanges red and blue of `R8G8_B8G8_UNORM` (`formats_pairs`).
+
+### Mip and slice cases
+
+The `mips` cases use a feature level 10 device. They check the layouts of depth, shared,
+block compressed and 12-byte textures. Most of them need no gate:
+
+```bat
+ps4d3d11test mips
+```
+
+| Cases | Gate | Checks |
+|---|---|---|
+| `mips_depth_array`, `mips_depth_cube` | | every slice and face of `D16`, `D32`, `D24S8` and `D32S8` through one view |
+| `mips_depth_level_views` | | clears and draws to each depth level, read through a view of that level |
+| `mips_depth_all_levels` | `depth-mips` | the same through one view of all levels |
+| `mips_depth_copy`, `mips_depth_upload` | | copies, readback, initial data and staging uploads of both planes |
+| `mips_dynamic_bc` | | a dynamic BC3 or BC4 texture that is mapped before each draw |
+| `mips_shared` | | a second device opens a texture with mips and slices, reads it and changes one level |
+| `mips_rgb32` | `texture-formats` | `R32G32B32` levels and slices: `Load`, copies, readback |
+| `mips_resource_min_lod` | `min-lod` | `SetResourceMinLOD` with 2D, array, cube, volume and BC4 views |
+
+- `-gates on` opens `depth-mips` and `texture-formats`, but not `min-lod`, because
+  `GfxResourceMinLodTest` changes the shaders of every process, DWM included. To run that case,
+  set the value to `1` in the display driver key and restart; delete it afterwards.
+- A message names the format, the level, the slice and the texel. A right level with the
+  depth of another slice means a wrong slice size, and wrong texels in a right level a wrong
+  pitch.
+- An older `ps4gpu.sys` with a new `ps4d3d11.dll` fails `mips_depth_array` with stencil
+  formats. Install both files of one build.
+
+DXVK on lavapipe passes all but two: it cannot create shared handles there
+(`mips_shared`), and it ignores `SetResourceMinLOD` (`mips_resource_min_lod`).
 
 ### Shader limit cases
 
