@@ -317,6 +317,10 @@ int main(void)
         CHECK(Hw->ImgData == 0U || Hw->Bytes != 0U);
         CHECK(!Ps4WddmMsaaColorBpp(Current) || Ps4WddmMsaaColorBpp(Current) == Hw->Bytes);
     }
+    /* gfx_7_2_enum.h: 5_5_5_1, which no DXGI format has, is 0x12 and 4_4_4_4 is 0x13. */
+    CHECK(Ps4FormatInfo(PS4_3D_FMT_B5G5R5A1_UNORM)->ImgData == 0x11 && Ps4FormatInfo(PS4_3D_FMT_B5G5R5A1_UNORM)->CbFormat == 0x11);
+    CHECK(Ps4FormatInfo(PS4_3D_FMT_B4G4R4A4_UNORM)->ImgData == 0x13 && Ps4FormatInfo(PS4_3D_FMT_B4G4R4A4_UNORM)->CbFormat == 0x13);
+    CHECK(Ps4FormatInfo(PS4_3D_FMT_B4G4R4A4_SRGB)->ImgData == 0x13 && Ps4FormatInfo(PS4_3D_FMT_B4G4R4A4_SRGB)->CbFormat == 0x13);
     puts("PASS: the format tables cover the required uses, apart from the listed gaps");
     return 0;
 }
