@@ -199,7 +199,7 @@ static NTSTATUS Render(void)
     NTSTATUS status;
 
     memset(Dma, 0xcc, sizeof(Dma));
-    status = SoftGpuPlatformRender(&Device, &KmdDevice, &render);
+    status = Ps4RenderP43d(&Device, &KmdDevice, &render);
     if (NT_SUCCESS(status))
         CHECK(render.pDmaBuffer == (PUCHAR)Dma + CommandBytes &&
               render.pPatchLocationListOut == PatchesOut + PatchCount);

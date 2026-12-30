@@ -260,8 +260,10 @@ typedef enum
 {
     Ps4SdmaVidMmNoProbe, Ps4SdmaVidMmBeforeFetch, Ps4SdmaVidMmAfterPrefix
 } PS4_SDMA_VIDMM_PROBE;
+/* WDDM times */
 typedef struct
 {
+    PS4_WDDM_TIMES Times;
     BOOLEAN Initialized, Enabled, Resetting, RestartReady, Preempting, TimerInitialized, TimerArmed, FaultReported, SwBusy;
     ULONG PreemptionFenceId;
     BOOLEAN SwHandoffActive, Gfx3dReady, BounceAllocated;
@@ -434,6 +436,14 @@ static ULONGLONG Ps4Gfx7QueryCompletedFence(HW_RING *ring, BOOLEAN compute)
     CHECK((LockDepth == 2 || LockDepth == 0) && ring == &Gfx && !compute);
     FenceReads++;
     return ring->Done;
+}
+
+static LONG64 QpcTicks;
+static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
+{
+    if (frequency)
+        frequency->QuadPart = 2000000; /* Two ticks are a microsecond. */
+    return (LARGE_INTEGER){.QuadPart = QpcTicks};
 }
 
 static PPS4_GFX3D_STATE SrvProbe;
@@ -1167,6 +1177,67 @@ static void Pump(void)
 {
     Ps4WddmDmaProcessDpc(FixtureDma, &Device);
     CHECK(!LockDepth);
+}
+
+static PS4GPU_ESCAPE_QUERY_WDDM_TIMES QueryTimes(void)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_TIMES times = {0};
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Device.FenceLock, &irql);
+    CHECK(Ps4WddmDmaQueryTimes(FixtureDma, &times) == STATUS_SUCCESS);
+    KeReleaseSpinLock(&Device.FenceLock, irql);
+    return times;
+}
+
+static void StartGpuWork(ULONGLONG fence)
+{
+    LockDepth = 2;
+    Ps4WddmTimesStartLocked(FixtureDma);
+    LockDepth = 0;
+    FixtureDma->LastGfxFence = fence;
+}
+
+static void TestWddmTimes(void)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_TIMES times = {0};
+
+    /* Nothing is read or counted before the first query. */
+    Reset(0);
+    QpcTicks = 1000;
+    CHECK(Ps4WddmDmaQueryTimes(FixtureDma, &times) == STATUS_DEVICE_NOT_READY);
+    FixtureDma->Initialized = TRUE;
+    StartGpuWork(1);
+    Pump();
+    CHECK(Ps4WddmTimesBegin(FixtureDma) == 0 && !FenceReads && !FixtureDma->Times.Starts);
+    Gfx.Done = 1;
+    times = QueryTimes();
+    CHECK(!times.GpuBusyUs && !times.GpuUnsureUs && !times.GpuStarts);
+
+    /* Two overlapping IBs: 100 us busy, then 50 us in which the last one completed. */
+    QpcTicks += 500;
+    StartGpuWork(2);
+    QpcTicks += 80;
+    StartGpuWork(3);
+    QpcTicks += 120;
+    Gfx.Done = 2;
+    Pump();
+    QpcTicks += 100;
+    Gfx.Done = 3;
+    Pump();
+    QpcTicks += 4000; /* Idle time does not count. */
+    Pump();
+    times = QueryTimes();
+    CHECK(times.GpuBusyUs == 100 && times.GpuUnsureUs == 50 && times.GpuStarts == 1);
+
+    LockDepth = 2;
+    Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 60, TRUE);
+    Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 20, FALSE);
+    Ps4WddmTimesEmittedLocked(FixtureDma, 0, TRUE);
+    LockDepth = 0;
+    FixtureDma->Times.RenderTicks = 14;
+    times = QueryTimes();
+    CHECK(times.EmitUs == 40 && times.Stalls == 1 && times.RenderUs == 7);
 }
 
 static void TestDpcRetireBudget(void)
@@ -7978,6 +8049,7 @@ static void TestVidMmSdmaRam(void)
 
 int main(void)
 {
+    TestWddmTimes();
     TestLocalResourceTranslation();
     TestLocalMemoryPaging();
     TestVidMmSdmaLateRetirement();

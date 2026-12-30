@@ -26,6 +26,8 @@ functions = {
         "SoftGpuExecutePage", "SoftGpuExecuteFillLinear",
     ),
     "ps4_wddm_dma.c": (
+        "Ps4WddmTimesBegin", "Ps4WddmTimesUpdateLocked", "Ps4WddmTimesStartLocked",
+        "Ps4WddmTimesEmittedLocked", "Ps4WddmDmaQueryTimes",
         "Ps4WddmTransitionSlotLocked",
         "Ps4WddmDmaTranslateSlabAddr", "Ps4WddmTranslateResourceAddr",
         "Ps4WddmReleaseVirtualDmaCopyLocked",
@@ -138,8 +140,19 @@ query_state = re.search(
 if not query_state:
     raise RuntimeError("Could not extract PS4GPU_ESCAPE_QUERY_WDDM_STATE")
 body.append(query_state.group())
+body.append(re.search(
+    r"^typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_TIMES\n\{.*?^\} PS4GPU_ESCAPE_QUERY_WDDM_TIMES, \*PPS4GPU_ESCAPE_QUERY_WDDM_TIMES;$",
+    uapi, re.MULTILINE | re.DOTALL).group())
 ps4_wddm = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.h").read_text()
 dma_implementation = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.c").read_text()
+times = re.search(r"^typedef struct _PS4_WDDM_TIMES\n\{.*?^\} PS4_WDDM_TIMES, \*PPS4_WDDM_TIMES;$",
+                  ps4_wddm, re.MULTILINE | re.DOTALL).group()
+fixture = fixture.replace("/* WDDM times */", times, 1)
+# Every submission to a ring marks the GPU busy first.
+submits = re.findall(r"^( +)Status = Ps4(?:Gfx7SubmitIbNonBlocking|SdmaBatchCommit)\(", dma_implementation, re.MULTILINE)
+assert len(submits) == 4 and len(re.findall(
+    r"^ +Ps4WddmTimesStartLocked\(Wddm\);\n +Status = Ps4(?:Gfx7SubmitIbNonBlocking|SdmaBatchCommit)\(",
+    dma_implementation, re.MULTILINE)) == 4
 assert "ASSERT(Ps4WddmSetSlotState" not in dma_implementation
 assert "Ps4WddmTransitionSlotLocked" in dma_implementation
 body.append(re.search(r"^#define PS4_WDDM_VIDMM_DIRECT_UPLOAD_MAX_BYTES .*$",
