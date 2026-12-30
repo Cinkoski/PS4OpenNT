@@ -119,6 +119,24 @@ not power down in 30 s` (90 s for a warm restart) that a driver did not even
 return. Report either, with the devices that have no `done` line, even though the
 console went off or restarted.
 
+## Direct3D 9 tests
+
+`ps4d3d9test` draws offscreen through the Direct3D 9 driver and compares every pixel.
+Its cases change only a viewport, a transform or the vertex data between draws of one
+submission, so a driver that lets queued draws share their constants or data fails.
+Every image has the 64-bit build in `C:\Windows\System32` and the 32-bit one in
+`C:\Windows\SysWOW64`; the `Boot image` workflow also uploads both as
+`ps4d3d9test-<commit>`. Run both:
+
+```bat
+ps4d3d9test
+C:\Windows\SysWOW64\ps4d3d9test.exe
+```
+
+They print one `PASS` or `FAIL` line per case and append to
+`C:\PS4-Tests\ps4d3d9test-x64.log` and `ps4d3d9test-x86.log`. The first line must say
+`ps4d3d9.dll loaded`; otherwise another Direct3D 9 implementation ran the cases.
+
 ## Direct3D 11 tests
 
 `ps4d3d11test` checks the feature level 10 geometry shader, stream output and
