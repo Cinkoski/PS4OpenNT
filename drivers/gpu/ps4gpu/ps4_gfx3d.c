@@ -378,6 +378,7 @@ C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + PS4_3D_TIMESTAMP_BYTES <= PS4_WDDM_3D_SL
 #define PM4_INDEX_BASE                      0x26UL
 #define PM4_COND_EXEC                       0x22UL /* AMD CIK packet3 */
 #define PM4_DRAW_INDEX_2                    0x27UL
+#define PM4_NOP                             0x10UL
 #define PM4_CONTEXT_CONTROL                 0x28UL
 #define PM4_INDEX_TYPE                      0x2AUL
 #define PM4_DRAW_INDEX_AUTO                 0x2DUL
@@ -4718,6 +4719,8 @@ Ps4WddmValidInterpolation(
     return !PrimitiveId || (HasUserPs && Cmd->Vs.ParamCount != 0UL && Cmd->Ps.ParamCount != 0UL);
 }
 
+#define PS4_WDDM_POST_FLUSH_DWORDS 9UL
+
 static VOID
 Ps4WddmEmitPostFlush(
     _Inout_ PPS4_IB_BUILDER Ib,
@@ -7705,6 +7708,241 @@ Ps4Gfx3dExtSrvSpan(
 
     Span = (ULONGLONG)Srv->PitchBytes * Rows * Slices;
     *Bytes = max(Span, (ULONGLONG)Srv->ByteSize);
+    return TRUE;
+}
+
+/*
+ * Whether several of these records can share one fence: clears and draws that neither
+ * count, stream out, take arguments or conditions from memory, nor use a ring, a UAV or
+ * samples. Everything else keeps a submission of its own.
+ */
+BOOLEAN
+Ps4Gfx3dIsPlainRecord(
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_EXT_SECTION *Section;
+
+    if (Cmd->Op == PS4_3D_OP_CLEAR_RTV || Cmd->Op == PS4_3D_OP_CLEAR_DSV)
+        return Cmd->Version == PS4_WDDM_3D_CMD_VERSION;
+    if (Cmd->Op != PS4_3D_OP_DRAW ||
+        (Cmd->Version & (PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS | PS4_WDDM_3D_CMD_VERSION_PREDICATE |
+                         PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV |
+                         PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH | PS4_WDDM_3D_CMD_MSAA_DRAW_FLAGS)) != 0UL ||
+        (Cmd->DrawFlags & (PS4_3D_DRAW_INDIRECT | PS4_3D_DRAW_OCCLUSION | PS4_3D_DRAW_SO_STATS)) != 0UL)
+        return FALSE;
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
+    {
+        if (Section->Stage != PS4_3D_EXT_STAGE_VS && Section->Stage != PS4_3D_EXT_STAGE_PS)
+            return FALSE;
+    }
+
+    switch (PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd))
+    {
+        case PS4_WDDM_3D_CMD_VERSION:
+        case PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS:
+        case PS4_WDDM_3D_CMD_VERSION_MRT:
+        case PS4_WDDM_3D_CMD_VERSION_VS_SRVS:
+            return TRUE;
+        default: /* GS, tessellation, stream output, draw auto and whatever comes next. */
+            return FALSE;
+    }
+}
+
+static BOOLEAN
+Ps4Gfx3dTargetsOverlap(
+    _In_ const PS4_GFX3D_TARGETS *Targets,
+    _In_ ULONGLONG Address,
+    _In_ ULONGLONG Bytes)
+{
+    ULONG i;
+
+    if (Address == 0ULL || Bytes == 0ULL)
+        return FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(Targets->Slots); ++i)
+    {
+        const PS4_GFX3D_TARGET *Target = &Targets->Slots[i];
+
+        /* Bytes can be MAXULONGLONG, so do not add it to the address. */
+        if (Target->Address != 0ULL && Address < Target->Address + Target->Bytes &&
+            (Address >= Target->Address || Target->Address - Address < Bytes))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+Ps4Gfx3dTargetsReadBySrvs(
+    _In_ const PS4_GFX3D_TARGETS *Targets,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_reads_(Count) const PS4_3D_SRV_BINDING *Srvs,
+    _In_ ULONG Count)
+{
+    ULONG i;
+
+    for (i = 0; i < Count; ++i)
+    {
+        ULONGLONG Bytes;
+
+        /* A view of unknown size can reach everything behind its address. */
+        if (Srvs[i].Address != 0ULL &&
+            Ps4Gfx3dTargetsOverlap(Targets, Srvs[i].Address,
+                                   Ps4Gfx3dExtSrvSpan(Cmd, &Srvs[i], &Bytes) ? Bytes : MAXULONGLONG))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * Collects the targets of a draw, by the addresses of the record. Returns whether the
+ * draw may overlap a neighbor with equal targets in the pipeline: it writes nothing but
+ * its targets, reads none of them, and has only state that the GPU keeps per context or
+ * per draw. With equal targets, neither draw then reads what the other one writes, and
+ * the CB and DB keep the order of their pixels.
+ */
+BOOLEAN
+Ps4Gfx3dGetDrawTargets(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Out_ PPS4_GFX3D_TARGETS Targets)
+{
+    const PS4_3D_EXT_SECTION *Section;
+    ULONG i;
+
+    RtlZeroMemory(Targets, sizeof(*Targets));
+    if (Cmd->Op != PS4_3D_OP_DRAW || !Ps4Gfx3dIsPlainRecord(Cmd) || Ps4WddmLayers(Cmd) != 1UL ||
+        (Cmd->Version & (PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES | PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID |
+                         PS4_WDDM_3D_CMD_VERSION_ADJACENCY)) != 0UL)
+        return FALSE;
+
+    for (i = 0; i <= PS4_3D_MAX_RTVS; ++i)
+    {
+        PS4_GFX3D_TARGET *Target = &Targets->Slots[i];
+        ULONG Rows;
+
+        if (i == PS4_3D_MAX_RTVS)
+        {
+            Target->Address = Cmd->DsvAddress;
+            Target->Format = Cmd->DsvFormat;
+            Target->Width = Cmd->DsvWidth;
+            Target->Height = Cmd->DsvHeight;
+            Target->PitchBytes = Cmd->DsvPitchBytes;
+        }
+        else if (i == 0UL)
+        {
+            Target->Address = Cmd->RtvAddress;
+            Target->Format = Cmd->RtvFormat;
+            Target->Width = Cmd->RtvWidth;
+            Target->Height = Cmd->RtvHeight;
+            Target->PitchBytes = Cmd->RtvPitchBytes;
+        }
+        else if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
+        {
+            const PS4_3D_RTV_BINDING *Rtv = &Ps4WddmMrt(Cmd)->Rtvs[i - 1UL];
+
+            Target->Address = Rtv->Address;
+            Target->Format = Rtv->Format;
+            Target->Width = Rtv->Width;
+            Target->Height = Rtv->Height;
+            Target->PitchBytes = Rtv->PitchBytes;
+        }
+        if (Target->Address == 0ULL)
+        {
+            RtlZeroMemory(Target, sizeof(*Target));
+            continue;
+        }
+        if (Target->Width == 0UL || Target->Height == 0UL || Target->Height > PS4_WDDM_RASTER_MAX_DIM ||
+            Target->PitchBytes == 0UL)
+            return FALSE;
+        Rows = (Target->Height + 7UL) & ~7UL;
+        Target->Bytes = (ULONGLONG)Target->PitchBytes * Rows;
+        if (i == PS4_3D_MAX_RTVS && Ps4WddmDsvHasStencil(Target->Format))
+        {
+            ULONGLONG Stencil = Ps4WddmDsvStencilStart(Target->Bytes, Cmd->DsvStencilOffset);
+
+            if (Stencil == 0ULL)
+                return FALSE;
+            Target->Bytes = Stencil + ((ULONGLONG)Target->PitchBytes + 3ULL) / 4ULL * Rows;
+        }
+        Targets->Bound = TRUE;
+    }
+    if (!Targets->Bound)
+        return FALSE;
+    Targets->DsvStencilOffset = Cmd->DsvAddress != 0ULL ? Cmd->DsvStencilOffset : 0UL;
+    /* The flush behind a draw covers the depth caches only if the draw tests depth or stencil. */
+    Targets->DepthActive = Cmd->DsvAddress != 0ULL &&
+        ((Cmd->DrawFlags & PS4_3D_DRAW_DEPTH_ENABLE) != 0UL ||
+         ((Cmd->DrawFlags & PS4_3D_DRAW_STENCIL_ENABLE) != 0UL && Ps4WddmDsvHasStencil(Cmd->DsvFormat)));
+
+    /* The base address of the border colors is one register for all draws. */
+    for (i = 0; i < PS4_3D_MAX_PS_SAMPLERS; ++i)
+    {
+        if (Ps4WddmSamplerNeedsBorderTable(&Cmd->PsSamplers[i]) ||
+            Ps4WddmSamplerNeedsBorderTable(&Cmd->VsSamplers[i]))
+            return FALSE;
+    }
+
+    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
+    {
+        if (Ps4Gfx3dTargetsOverlap(Targets, Ps4WddmVb(Cmd, i)->Address, Ps4WddmVb(Cmd, i)->ByteSize))
+            return FALSE;
+    }
+    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+    {
+        if (Ps4Gfx3dTargetsOverlap(Targets, Cmd->VsCbs[i].Address, Cmd->VsCbs[i].ByteSize))
+            return FALSE;
+    }
+    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    {
+        if (Ps4Gfx3dTargetsOverlap(Targets, Cmd->PsCbs[i].Address, Cmd->PsCbs[i].ByteSize))
+            return FALSE;
+    }
+    if (((Cmd->DrawFlags & PS4_3D_DRAW_INDEXED) != 0UL &&
+         Ps4Gfx3dTargetsOverlap(Targets, Cmd->IndexBufferAddress,
+                                max((ULONGLONG)Cmd->IndexBufferByteSize,
+                                    ((ULONGLONG)Cmd->StartVertexOrIndex + Cmd->VertexOrIndexCount) * 4ULL))) ||
+        Ps4Gfx3dTargetsOverlap(Targets, Cmd->Vs.CodeAddress, Cmd->Vs.CodeSizeBytes) ||
+        Ps4Gfx3dTargetsOverlap(Targets, Cmd->Ps.CodeAddress, Cmd->Ps.CodeSizeBytes) ||
+        Ps4Gfx3dTargetsReadBySrvs(Targets, Cmd, Cmd->PsSrvs, PS4_3D_MAX_PS_SRVS) ||
+        (PS4_WDDM_3D_CMD_HAS_VS_SRVS(Cmd) &&
+         Ps4Gfx3dTargetsReadBySrvs(Targets, Cmd, Cmd->VsSrvs, PS4_3D_MAX_VS_SRVS)))
+        return FALSE;
+    for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
+    {
+        if (Ps4Gfx3dTargetsReadBySrvs(Targets, Cmd, Ps4WddmExtSrvs(Section), Section->Count))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * Removes the wait and the cache flush at the end of the IB of one draw, and the cache
+ * invalidation at the start of the next one. The caller has found that the draws may
+ * overlap. Changes nothing and returns FALSE if either packet is not where
+ * Ps4WddmEmitPostFlush and Ps4WddmEmitCommonContext put them.
+ */
+BOOLEAN
+Ps4Gfx3dJoinDraws(
+    _In_ const ULONG *PreviousIb,
+    _Inout_ PULONG PreviousDwords,
+    _Inout_ PULONG NextIb,
+    _In_ ULONG NextDwords)
+{
+    const ULONG *Flush;
+
+    if (*PreviousDwords <= PS4_WDDM_POST_FLUSH_DWORDS || NextDwords <= 8UL)
+        return FALSE;
+    Flush = PreviousIb + *PreviousDwords - PS4_WDDM_POST_FLUSH_DWORDS;
+    if (Flush[0] != PM4_PACKET3(PM4_EVENT_WRITE, 0UL) ||
+        Flush[1] != (PM4_EVENT_PS_PARTIAL_FLUSH | (PM4_EVENT_INDEX_PARTIAL_FLUSH << 8)) ||
+        Flush[2] != PM4_PACKET3(PM4_EVENT_WRITE, 0UL) ||
+        Flush[3] != (PM4_EVENT_CACHE_FLUSH_AND_INV | (PM4_EVENT_INDEX_GENERIC << 8)) ||
+        Flush[4] != PM4_PACKET3(PM4_SURFACE_SYNC, 3UL) ||
+        /* A CLEAR_STATE behind the context control moves the invalidation. */
+        NextIb[0] != PM4_PACKET3(PM4_CONTEXT_CONTROL, 1UL) ||
+        NextIb[3] != PM4_PACKET3(PM4_SURFACE_SYNC, 3UL))
+        return FALSE;
+
+    *PreviousDwords -= PS4_WDDM_POST_FLUSH_DWORDS;
+    NextIb[3] = PM4_PACKET3(PM4_NOP, 3UL);
     return TRUE;
 }
 
