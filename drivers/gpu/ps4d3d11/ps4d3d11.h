@@ -37,6 +37,17 @@ extern "C" {
 #define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
 #define PS4_D3D11_DYNAMIC_RING_MAX_BYTES (4U * 1024U * 1024U)
 #define PS4_D3D11_DYNAMIC_DEVICE_BYTES  (32U * 1024U * 1024U)
+/* A dynamic texture may be renamed up to this size. Beyond SMALL, DEVICE_BYTES counts every
+ * slot of a texture that it gets in addition to its own allocation. */
+#define PS4_D3D11_DYNAMIC_TEXTURE_BYTES (8U * 1024U * 1024U)
+#define PS4_D3D11_DYNAMIC_TEXTURE_SMALL (1U * 1024U * 1024U)
+/* Memory for updates that the GPU copies because it still uses the target. */
+#define PS4_D3D11_UPLOAD_CHUNKS         8U
+#define PS4_D3D11_UPLOAD_CHUNK_BYTES    (1U * 1024U * 1024U)
+#define PS4_D3D11_UPLOAD_MAX_BYTES      (16U * 1024U * 1024U)
+#define PS4_D3D11_UPLOAD_ALIGN          256U
+/* More copies than this in a batch cost the GPU more than a wait costs the CPU. */
+#define PS4_D3D11_MAX_STAGED_COPIES     32U
 /* A submission keeps everything it uses resident. With more than this, it stops at the size
  * of a normal context, so that a batch cannot need most of the memory segment. */
 #define PS4_D3D11_LARGE_BATCH_BYTES     (64U * 1024U * 1024U)
@@ -135,6 +146,15 @@ typedef struct _PS4_D3D11_DYNAMIC_SLOT
     D3DKMT_HANDLE hAllocation;
     UINT64 LastQueuedBatch;
 } PS4_D3D11_DYNAMIC_SLOT;
+
+/* Memory that updates fill from the start. It starts again when the GPU has copied everything. */
+typedef struct _PS4_D3D11_UPLOAD
+{
+    D3DKMT_HANDLE hAllocation;
+    UINT Bytes;
+    UINT Used;
+    UINT64 LastQueuedBatch;
+} PS4_D3D11_UPLOAD;
 
 typedef struct _PS4_D3D11_RESOURCE
 {
@@ -664,6 +684,12 @@ typedef struct _PS4_D3D11_DEVICE
     D3DKMT_HANDLE PredicateUpload;
     UINT PredicateUploadBytes;
     UINT64 PredicateUploadBatch;
+    BOOL StageUpdates; /* UmdStagedUpdates */
+    PS4_D3D11_UPLOAD Uploads[PS4_D3D11_UPLOAD_CHUNKS];
+    UINT UploadIndex;
+    UINT UploadBytes;  /* of all chunks */
+    UINT StagedCopies; /* in StagedBatch */
+    UINT64 StagedBatch;
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;

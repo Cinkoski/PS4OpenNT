@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -22,7 +22,7 @@ macro(umd_function entry)
     math(EXPR length "${end} + 2")
     string(SUBSTRING "${body}" 0 ${length} ${entry})
 endmacro()
-foreach(entry Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
+foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockUpload Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
               Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SampleQuery Ps4VisibleSamples
