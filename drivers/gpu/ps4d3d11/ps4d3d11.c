@@ -4443,12 +4443,10 @@ Ps4EmitBcTiledCopy(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst,
                 Cmd->CopyBpp = BlockBytes;
                 Cmd->CopyFormat = (ULONG)Src->Ps4Format;
                 Cmd->RtvFormat = (ULONG)Dst->Ps4Format;
-                if (Predicate)
-                {
-                    Cmd->SrcWidth = SrcColumn + Run;
-                    Cmd->DstWidth = DstColumn + Run;
-                    Cmd->SrcHeight = Cmd->DstHeight = ColumnRows;
-                }
+                /* The miniport copies equal formats with the CP and checks these extents. */
+                Cmd->SrcWidth = SrcColumn + Run;
+                Cmd->DstWidth = DstColumn + Run;
+                Cmd->SrcHeight = Cmd->DstHeight = ColumnRows;
                 Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, SrcAddress),
                                 Src->hAllocation, ChunkSrcOff, FALSE);
                 Ps4AddPatchAddr(Dev, CmdOff, FIELD_OFFSET(PS4_WDDM_3D_CMD, DstAddress),
