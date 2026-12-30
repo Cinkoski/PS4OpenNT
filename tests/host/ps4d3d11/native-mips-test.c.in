@@ -133,11 +133,14 @@ Ps4AddPatchAddr(PS4_D3D11_DEVICE *Dev, UINT CmdOff, UINT Offset, D3DKMT_HANDLE H
 static void
 Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff)
 {
+    PS4_3D_COPY_RECT Rect;
     ULONG y;
 
     (void)Dev;
     (void)Query;
     (void)CmdOff;
+    /* The miniport removes the device if this fails. */
+    CHECK(Ps4WddmCopyRectLayout(Cmd, &Rect));
     for (y = 0; y < Cmd->CopyHeight; ++y)
         memcpy(Memory[PatchHandle[1]] + PatchOffset[1] + y * Cmd->DstPitchBytes + Cmd->DstX * Cmd->CopyBpp,
                Memory[PatchHandle[0]] + PatchOffset[0] + y * Cmd->SrcPitchBytes + Cmd->SrcX * Cmd->CopyBpp,
