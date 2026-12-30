@@ -27,6 +27,8 @@ extern "C" {
 
 #define PS4_D3D11_SHARED_DESC_MAGIC     0x52533450UL /* 'P4SR' */
 #define PS4_D3D11_SHARED_DESC_VERSION   1UL
+/* The mip layout of the texture unit. A UMD that does not know it must not open the resource. */
+#define PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS 2UL
 
 #define PS4_D3D11_DYNAMIC_RING_SIZE     4U
 #define PS4_D3D11_VS_CACHE_SIZE         8U

@@ -289,7 +289,8 @@ target_include_directories(ps4d3d11_mip_layout_test PRIVATE "${REACTOS_HOST_SOUR
 target_compile_features(ps4d3d11_mip_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
 
-foreach(entry Ps4UseNativeMips Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
+foreach(entry Ps4IsPitchAlignedForCb Ps4NativeMipLayout Ps4SetNativeMips Ps4UseNativeMips Ps4OpenNativeMips
+              Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
               Ps4EmitBcTiledCopy Ps4LayerRows Ps4ViewLayers)
     umd_function(${entry})
 endforeach()
