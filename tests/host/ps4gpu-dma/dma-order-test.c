@@ -2273,10 +2273,32 @@ static void TestPixelUavDescriptors(void)
     CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc) && ((desc[3] >> 12) & 7) == CIK_IMG_NUM_FORMAT_FLOAT);
     uav.Format = PS4_3D_FMT_R32G32_UINT;
     CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    uav.PitchBytes = 8;
+    uav.Width = 4;
+    CHECK(Ps4WddmBuildPsUavDesc(mc + 4, &uav, desc) && desc[1] == 0x80001 && desc[2] == 4);
     uav = raw;
     uav.ByteSize = 31;
     CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
-    puts("PASS raw, structured and typed pixel UAV descriptors");
+
+    uav = (PS4_3D_SRV_BINDING){.Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 24, .Height = 12,
+        .PitchBytes = 256, .ByteSize = 3 * 256 * 12, .DepthOrArray = 3, .MipLevels = 1,
+        .Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)};
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc) && desc[0] == 0x1000410);
+    CHECK((desc[2] & 0x3FFF) == 23 && ((desc[2] >> 14) & 0x3FFF) == 11);
+    CHECK(desc[3] >> 28 == CIK_SQ_RSRC_IMG_2D_ARRAY && (desc[4] & 0x1FFF) == 2);
+    CHECK(((desc[4] >> 13) & 0x3FFF) == 63 && ((desc[5] >> 13) & 0x1FFF) == 2);
+    CHECK(!Ps4WddmBuildPsUavDesc(mc + 128, &uav, desc));
+    uav.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc) && desc[3] >> 28 == CIK_SQ_RSRC_IMG_3D);
+    uav.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D);
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc)); /* Three slices. */
+    uav.DepthOrArray = 1;
+    CHECK(Ps4WddmBuildPsUavDesc(mc, &uav, desc) && desc[3] >> 28 == CIK_SQ_RSRC_IMG_2D);
+    uav.Format = PS4_3D_FMT_R32G32B32A32_FLOAT;
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc)); /* The rows are too short. */
+    uav.Format = PS4_3D_FMT_BC1_UNORM;
+    CHECK(!Ps4WddmBuildPsUavDesc(mc, &uav, desc));
+    puts("PASS raw, structured, typed and texture pixel UAV descriptors");
 }
 
 static void TestSeparateVsSrvs(void)

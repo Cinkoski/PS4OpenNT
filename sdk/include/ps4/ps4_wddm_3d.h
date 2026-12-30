@@ -208,7 +208,8 @@ extern "C" {
 #define PS4_3D_MAX_PS_SAMPLERS      16UL
 #define PS4_3D_MAX_CS_UAVS          8UL
 #define PS4_3D_SO_SLOTS             4UL
-#define PS4_3D_PS_UAV_TBL_OFFSET    0x600UL /* Relative to PS s[0:1]; 8 x 32 B. */
+#define PS4_3D_PS_UAV_DIM_OFFSET    0x500UL /* Relative to PS s[0:1]; 8 x 16 B like the SRV dimensions. */
+#define PS4_3D_PS_UAV_TBL_OFFSET    0x600UL /* The same; 8 x 32 B. */
 #define PS4_3D_MAX_INTERP_PARAMS    16UL
 #define PS4_3D_MAX_WIDE_INTERP_PARAMS (2UL * PS4_3D_MAX_INTERP_PARAMS)
 #define PS4_GFX7_POINT_GS_SHADER_ENGINES 2UL
@@ -968,6 +969,10 @@ Ps4WddmValidPsBufferUav(const PS4_3D_SRV_BINDING *Uav)
             return FALSE;
     }
 }
+
+/* The flags of a pixel UAV slot that the shader declares as a texture and that has no view.
+ * Its image descriptor needs a type, while that of a buffer without a view must be zero. */
+#define PS4_3D_PS_UAV_NULL_IMAGE        PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_1D)
 
 static __inline BOOLEAN
 Ps4WddmResourceMinLodSingleMip(const PS4_3D_SRV_BINDING *Srv)

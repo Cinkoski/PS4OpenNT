@@ -104,7 +104,8 @@ C_ASSERT(PS4_3D_PS_TBL_SRV_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 32UL ==
          PS4_3D_PS_TBL_DIM_EXT_OFFSET);
 C_ASSERT(PS4_3D_PS_TBL_DIM_EXT_OFFSET + (PS4_3D_MAX_PS_SRVS - 8UL) * 16UL ==
          PS4_3D_PS_TBL_SIZE);
-C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SIZE <= PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF);
+C_ASSERT(PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + PS4_3D_MAX_CS_UAVS * 16UL <= PS4_WDDM_3D_SLOT_PS_UAV_OFF);
 C_ASSERT(PS4_WDDM_3D_SLOT_SCRATCH_OFF + 0x100UL <= PS4_3D_GS_TBL_OFFSET);
 C_ASSERT(PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SIZE <= PS4_3D_VS_TBL_VB_EXT_OFFSET);
 C_ASSERT(sizeof(PS4_3D_GS_BINDING_MAP) == 48);
@@ -153,7 +154,7 @@ C_ASSERT(PS4_3D_VS_TBL_SCRATCH >= PS4_3D_VS_SO_SLOTS_DESC_OFFSET + 4 * 16 &&
          PS4_3D_VS_TBL_SCRATCH >= PS4_3D_VS_TBL_SIZE &&
          PS4_3D_VS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_PS_TBL_OFF);
 C_ASSERT(PS4_3D_PS_TBL_SCRATCH >= PS4_3D_PS_TBL_SIZE &&
-         PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_PS_UAV_OFF &&
+         PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF &&
          PS4_3D_GS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_3D_VS_TBL_VB_EXT_OFFSET &&
          PS4_3D_TESS_HS_TBL_OFFSET + PS4_3D_PS_TBL_SCRATCH + 16 <= PS4_3D_TESS_HS_VOLUMES);
 C_ASSERT(PS4_3D_CS_TBL_SCRATCH >= PS4_3D_CS_TBL_SIZE &&
@@ -7374,10 +7375,13 @@ Ps4WddmBuildPsUavDesc(
     _In_ const PS4_3D_SRV_BINDING *Uav,
     _Out_writes_(8) PULONG Desc)
 {
-    if ((McAddr & 3ULL) != 0ULL || !Ps4WddmValidPsBufferUav(Uav))
+    const ULONG Structured = PS4_3D_SRV_FLAG_BUFFER | PS4_3D_PS_UAV_FLAG_STRUCTURED;
+    ULONGLONG Span;
+
+    if (!Ps4WddmValidPsUav(Uav, McAddr, &Span))
         return FALSE;
     Ps4WddmBuildSrvDesc(McAddr, Uav, Desc);
-    if (Uav->Flags & PS4_3D_PS_UAV_FLAG_STRUCTURED)
+    if ((Uav->Flags & Structured) == Structured)
     {
         /* GFX7 NUM_RECORDS counts elements when STRIDE is nonzero. */
         Desc[1] |= Uav->PitchBytes << 16;
@@ -7727,7 +7731,23 @@ Ps4Gfx3dResetExtSrvTables(
                       PS4_3D_SRV_EXT_BLOCK_BYTES);
     }
     if (Ps4WddmHasExtStage(Cmd, PS4_3D_EXT_STAGE_PS_UAV))
+    {
+        const PS4_3D_EXT_SECTION *Section;
+
         RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_OFF, PS4_3D_MAX_CS_UAVS * 32UL);
+        RtlZeroMemory(Slot + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF, PS4_3D_MAX_CS_UAVS * 16UL);
+        for (Section = Ps4WddmFirstExtSection(Cmd); Section != NULL; Section = Ps4WddmNextExtSection(Cmd, Section))
+        {
+            ULONG i;
+
+            /* From si_descriptors.c of RadeonSI: a null image needs any valid type, a null buffer
+             * must be zero, or the hardware hangs. */
+            for (i = 0; Section->Stage == PS4_3D_EXT_STAGE_PS_UAV && i < Section->Count; ++i)
+                if (Ps4WddmExtSrvs(Section)[i].Flags == PS4_3D_PS_UAV_NULL_IMAGE)
+                    ((PULONG)(Slot + PS4_WDDM_3D_SLOT_PS_UAV_OFF))[(Section->FirstSlot + i) * 8UL + 3UL] =
+                        CIK_SQ_RSRC_IMG_1D << 28;
+        }
+    }
 }
 
 BOOLEAN
@@ -7747,8 +7767,14 @@ Ps4Gfx3dWriteExtSrv(
     ULONG Desc[8], Dim[4], DescOffset, DimOffset;
 
     if (Stage == PS4_3D_EXT_STAGE_PS_UAV)
-        return Ps4WddmBuildPsUavDesc(McAddr, Srv,
-                                     (PULONG)((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_OFF + Slot * 32UL));
+    {
+        if (!Ps4WddmBuildPsUavDesc(McAddr, Srv, Desc))
+            return FALSE;
+        Ps4WddmBuildSrvDims(Srv, TRUE, Dim);
+        RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_OFF + Slot * 32UL, Desc, sizeof(Desc));
+        RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + Slot * 16UL, Dim, sizeof(Dim));
+        return TRUE;
+    }
     if ((McAddr & AlignMask) != 0ULL || PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
         !Ps4WddmExtSrvOffsets(Stage, Slot, &DescOffset, &DimOffset) ||
         !Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, Srv, McAddr, Msaa, Desc))

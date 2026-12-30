@@ -1237,8 +1237,8 @@ Ps4WddmBuildExtSrvTables(
                 continue;
             if (Section->Stage == PS4_3D_EXT_STAGE_PS_UAV)
             {
-                if (!Ps4WddmValidPsBufferUav(Srv) ||
-                    !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc))
+                if (!Ps4WddmValidPsUav(Srv, Srv->Address, &Span) ||
+                    !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Span, &Mc))
                     return STATUS_INVALID_ADDRESS;
                 Msaa = FALSE;
             }
