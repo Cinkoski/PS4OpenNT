@@ -2318,12 +2318,14 @@ Ps4WddmMsaaResolveBpp(ULONG Format)
         case PS4_3D_FMT_R16_UNORM:
         case PS4_3D_FMT_R16_SNORM:
         case PS4_3D_FMT_R16_FLOAT:
+        case PS4_3D_FMT_B5G6R5_UNORM:
             return 2UL;
         case PS4_3D_FMT_R8G8B8A8_UNORM:
         case PS4_3D_FMT_R8G8B8A8_SNORM:
         case PS4_3D_FMT_R8G8B8A8_SRGB:
         case PS4_3D_FMT_B8G8R8A8_UNORM:
         case PS4_3D_FMT_B8G8R8A8_SRGB:
+        case PS4_3D_FMT_B8G8R8X8_UNORM:
         case PS4_3D_FMT_R10G10B10A2_UNORM:
         case PS4_3D_FMT_R11G11B10_FLOAT:
         case PS4_3D_FMT_R16G16_UNORM:
@@ -2414,12 +2416,21 @@ Ps4WddmIsMsaaExtendedFormat(ULONG Format)
     }
 }
 
+/* The color formats without alpha that only the GfxMsaaOpaqueFormatsProbe qualifies.
+ * B8G8R8X8_SRGB is a shader view of a B8G8R8A8_SRGB target. */
+static __inline BOOLEAN
+Ps4WddmIsMsaaOpaqueFormat(ULONG Format)
+{
+    return Format == PS4_3D_FMT_B5G6R5_UNORM || Format == PS4_3D_FMT_B8G8R8X8_UNORM ||
+           Format == PS4_3D_FMT_B8G8R8X8_SRGB;
+}
+
 /* No probe drew these with the center sample pattern. */
 static __inline BOOLEAN
 Ps4WddmIsMsaaStandardPatternFormat(ULONG Format)
 {
     return Format == PS4_3D_FMT_R8G8B8A8_SRGB || Ps4WddmIsMsaaIntegerFormat(Format) ||
-           Ps4WddmIsMsaaExtendedFormat(Format);
+           Ps4WddmIsMsaaExtendedFormat(Format) || Ps4WddmIsMsaaOpaqueFormat(Format);
 }
 
 static __inline ULONG
@@ -2442,6 +2453,7 @@ Ps4WddmMsaaColorBpp(ULONG Format)
         case PS4_3D_FMT_R16G16_SINT:
         case PS4_3D_FMT_R32_UINT:
         case PS4_3D_FMT_R32_SINT:
+        case PS4_3D_FMT_B8G8R8X8_SRGB:
             return 4UL;
         case PS4_3D_FMT_R16G16B16A16_UINT:
         case PS4_3D_FMT_R16G16B16A16_SINT:

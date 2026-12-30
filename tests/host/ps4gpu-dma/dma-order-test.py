@@ -88,7 +88,7 @@ functions = {
         "Ps4Gfx3dPlaceMsaaColor", "Ps4WddmEmitMsaaProbeTarget", "Ps4WddmEmitDsv",
         "Ps4WddmPositionExports", "Ps4WddmEmitGsOutputState",
         "Ps4WddmEmitColorLayers", "Ps4WddmEmitLayeredViews", "Ps4WddmEmitViewportArray",
-        "Ps4Gfx3dMsaaCopyDepth", "Ps4Gfx3dMsaaTransferAddresses", "Ps4Gfx3dBuildWddmResolveIb",
+        "Ps4Gfx3dMsaaCopyDepth", "Ps4Gfx3dMsaaTransferAddresses", "Ps4Gfx3dBuildStorageDesc", "Ps4Gfx3dBuildWddmResolveIb",
         "Ps4WddmEmitOcclusionReduction",
         "Ps4Gfx3dNativeMip2dSrvSpan", "Ps4WddmSetNativeMip2d", "Ps4Gfx3dProbeSeparateVsSrvs",
         "Ps4WddmVertexStage", "Ps4WddmDomainStage",

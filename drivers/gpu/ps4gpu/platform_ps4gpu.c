@@ -3009,10 +3009,19 @@ SoftGpuPlatformQueryStart(
                 Context->Hw.Gfx3d.MsaaResolveProbePassed &&
                 Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe"))
             {
-                NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d);
+                NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d, FALSE);
                 Context->Hw.Gfx3d.MsaaFormatsProbePassed = NT_SUCCESS(ProbeStatus);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA formats probe status=0x%08lx\n", (ULONG)ProbeStatus);
                 Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaFormatsProbe");
+            }
+            if (VerifiedPciId && Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+                Context->Hw.Gfx3d.MsaaResolveProbePassed &&
+                Ps4GpuBeginProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaOpaqueFormatsProbe"))
+            {
+                NTSTATUS ProbeStatus = Ps4Gfx3dProbeMsaaFormats(&Context->Hw.Gfx3d, TRUE);
+                Context->Hw.Gfx3d.MsaaOpaqueFormatsProbePassed = NT_SUCCESS(ProbeStatus);
+                Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: MSAA opaque formats probe status=0x%08lx\n", (ULONG)ProbeStatus);
+                Ps4GpuEndProbe(Context, Device->PhysicalDeviceObject, L"GfxMsaaOpaqueFormatsProbe");
             }
             if (Context->Hw.Gfx3d.AdvancedProbePending)
             {
@@ -6256,6 +6265,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_TESS_GS;
     if (Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaFormatsProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_FORMATS;
+    if (Context->Hw.Gfx3d.MsaaResolveProbePassed && Context->Hw.Gfx3d.MsaaOpaqueFormatsProbePassed)
+        Info->Features |= PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.MsaaDepthProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_D24S8;
     if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)

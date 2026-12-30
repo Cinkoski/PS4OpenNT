@@ -198,6 +198,7 @@ typedef struct
     BOOLEAN MsaaSrgbProbePassed;
     BOOLEAN MsaaIntegerProbePassed;
     BOOLEAN MsaaFormatsProbePassed;
+    BOOLEAN MsaaOpaqueFormatsProbePassed;
     BOOLEAN MsaaDepthSrvProbePassed;
     BOOLEAN MsaaD16SrvProbePassed;
     BOOLEAN MsaaD32S8SrvsProbePassed;
@@ -4320,6 +4321,34 @@ static void TestTypedMsaaColorPackets(void)
     }
 }
 
+static void TestOpaqueMsaaFormats(void)
+{
+    static const struct { ULONG Format, Bpp, ResolveBpp, Swizzle; } cases[] = {
+        {PS4_3D_FMT_B5G6R5_UNORM, 2, 2, 0x32E}, {PS4_3D_FMT_B8G8R8X8_UNORM, 4, 4, 0x32E},
+        {PS4_3D_FMT_B8G8R8X8_SRGB, 4, 0, 0x32E},
+    };
+    PS4_GFX3D_STATE state = {.MsaaFormatsProbePassed = TRUE};
+
+    for (UINT i = 0; i < RTL_NUMBER_OF(cases); ++i)
+    {
+        const ULONG format = cases[i].Format;
+        PS4_3D_SRV_BINDING binding = {.Format = format, .Width = 137, .Height = 65, .DepthOrArray = 1, .MipLevels = 1,
+                                      .PitchBytes = 1024};
+        ULONG image[8];
+
+        CHECK(Ps4WddmIsMsaaOpaqueFormat(format) && !Ps4WddmIsMsaaExtendedFormat(format));
+        CHECK(Ps4WddmIsMsaaStandardPatternFormat(format));
+        CHECK(Ps4WddmMsaaColorBpp(format) == cases[i].Bpp && Ps4WddmMsaaResolveBpp(format) == cases[i].ResolveBpp);
+        state.MsaaOpaqueFormatsProbePassed = FALSE;
+        CHECK(!Ps4Gfx3dMsaaFormatQualified(&state, format) && !Ps4Gfx3dMsaaSrvFormatQualified(&state, format));
+        state.MsaaOpaqueFormatsProbePassed = TRUE;
+        CHECK(Ps4Gfx3dMsaaFormatQualified(&state, format) && Ps4Gfx3dMsaaSrvFormatQualified(&state, format));
+        /* Shaders read blue from the lowest bits and 1 for alpha. */
+        Ps4WddmBuildSrvDesc(0x1200000, &binding, image);
+        CHECK((image[3] & 0xfff) == cases[i].Swizzle);
+    }
+}
+
 static void TestExtendedMsaaFormats(void)
 {
     static const struct
@@ -7983,6 +8012,7 @@ int main(void)
     TestMsaaIntegerClearPacking();
     TestTypedMsaaColorPackets();
     TestExtendedMsaaFormats();
+    TestOpaqueMsaaFormats();
     TestOcclusionReductionRecord();
     TestResolveReadback();
     TestResolveNonuniformSamples();

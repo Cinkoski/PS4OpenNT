@@ -30,6 +30,7 @@ typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE;
 typedef struct
 {
     BOOL HasMsaaRgba8, HasMsaaBgra8, HasExperimentalMsaaSrgb, HasExperimentalMsaaInteger, HasExperimentalMsaaFormats;
+    BOOL HasExperimentalMsaaOpaqueFormats;
     BOOL HasExperimentalMsaaPackedColor, HasExperimentalMsaaColor64, HasExperimentalMsaaColor128, HasExperimentalMsaaColorNarrow;
     BOOL HasExperimentalMsaaDepth, HasExperimentalMsaaDepthSrv, HasExperimentalMsaaD16Srv, HasExperimentalMsaaD32S8Srvs;
     BOOL HasExperimentalMsaaD24S8, HasTextureFormats, HasUvdDecode;
@@ -165,22 +166,6 @@ static const struct { DXGI_FORMAT Format; const char *Needs[3]; } Required[] =
 };
 #undef R
 
-/* What the driver does not do. The feature levels still report these bits: see dx10-11.md. */
-static const struct { DXGI_FORMAT Format; const char *Missing; } Gaps[] =
-{
-    {DXGI_FORMAT_B5G6R5_UNORM, "48"}, {DXGI_FORMAT_B8G8R8X8_UNORM, "48"}, {DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, "48"},
-};
-
-static BOOL IsGap(DXGI_FORMAT Format, char Need)
-{
-    size_t i;
-
-    for (i = 0; i < sizeof(Gaps) / sizeof(Gaps[0]); ++i)
-        if (Gaps[i].Format == Format && strchr(Gaps[i].Missing, Need))
-            return TRUE;
-    return FALSE;
-}
-
 static UINT Caps(PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 {
     UINT Support = 0;
@@ -292,14 +277,13 @@ int main(void)
                 /* The Z and S planes have no format of their own until a view picks one. */
                 if (*Need == 'T' && (Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || Format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))
                     continue;
-                if (Supports(&All, Format, *Need) == IsGap(Format, *Need))
+                if (!Supports(&All, Format, *Need))
                 {
-                    fprintf(stderr, "format %u: requirement %c is %s\n", (unsigned)Format, *Need,
-                            IsGap(Format, *Need) ? "no longer a gap" : "not met");
+                    fprintf(stderr, "format %u: requirement %c is not met\n", (unsigned)Format, *Need);
                     return 1;
                 }
                 /* Only samples and the formats of GfxTextureFormats have gates. */
-                if (!strchr("48", *Need) && !IsGap(Format, *Need) && !(Ps4DxgiFormatInfo(Format)->Flags & PS4_DXGI_EXTRA))
+                if (!strchr("48", *Need) && !(Ps4DxgiFormatInfo(Format)->Flags & PS4_DXGI_EXTRA))
                     CHECK(Supports(&None, Format, *Need));
             }
         }

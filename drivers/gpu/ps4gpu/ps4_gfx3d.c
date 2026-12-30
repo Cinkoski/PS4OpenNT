@@ -5112,6 +5112,15 @@ Ps4Gfx3dMsaaTransferAddresses(
     return STATUS_SUCCESS;
 }
 
+/* B5G6R5 has no second format with its channels in storage order, so change the selectors. */
+static VOID
+Ps4Gfx3dBuildStorageDesc(ULONGLONG McAddr, const PS4_3D_SRV_BINDING *Binding, PULONG Desc)
+{
+    Ps4WddmBuildSrvDesc(McAddr, Binding, Desc);
+    if (Binding->Format == PS4_3D_FMT_B5G6R5_UNORM)
+        Desc[3] = (Desc[3] & ~0xFFFUL) | CIK_SQ_SEL_X | (CIK_SQ_SEL_Y << 3) | (CIK_SQ_SEL_Z << 6) | (CIK_SQ_SEL_1 << 9);
+}
+
 static NTSTATUS
 Ps4Gfx3dBuildWddmResolveIb(
     _In_ PPS4_GFX3D_STATE Gfx3d,
@@ -5132,19 +5141,20 @@ Ps4Gfx3dBuildWddmResolveIb(
         return Status;
 
     /* Average BGRA8 and A8 in storage order, without the shader-visible swizzle. */
-    Binding.Format = Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_UNORM ? PS4_3D_FMT_R8G8B8A8_UNORM :
+    Binding.Format = Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_UNORM || Cmd->CopyFormat == PS4_3D_FMT_B8G8R8X8_UNORM ?
+                         PS4_3D_FMT_R8G8B8A8_UNORM :
                      Cmd->CopyFormat == PS4_3D_FMT_B8G8R8A8_SRGB ? PS4_3D_FMT_R8G8B8A8_SRGB :
                      Cmd->CopyFormat == PS4_3D_FMT_A8_UNORM ? PS4_3D_FMT_R8_UNORM : Cmd->CopyFormat;
     Binding.Width = Cmd->SrcWidth;
     Binding.Height = Cmd->SrcHeight;
     Binding.DepthOrArray = Binding.MipLevels = 1UL;
     Binding.PitchBytes = Cmd->SrcPitchBytes;
-    Ps4WddmBuildSrvDesc(Color, &Binding, Src);
+    Ps4Gfx3dBuildStorageDesc(Color, &Binding, Src);
     Ps4Gfx3dSetMsaaSrv(Ps4Gfx7MsaaLogSamples(Cmd->CopyBpp) << PS4_3D_SRV_MSAA_SHIFT, Src);
     if (Binding.Format == PS4_3D_FMT_R8G8B8A8_SRGB)
         Binding.Format = PS4_3D_FMT_R8G8B8A8_UNORM;
     Binding.PitchBytes = Cmd->DstPitchBytes;
-    Ps4WddmBuildSrvDesc(Target, &Binding, Dst);
+    Ps4Gfx3dBuildStorageDesc(Target, &Binding, Dst);
     return Ps4Gfx3dBuildResolveIb(Gfx3d, Src, Dst, Cmd->CopyBpp, MAXULONG, NULL, Addrs->Predicate,
                                  Slot, SlotSize, SlotMc, IbMc, IbDwords);
 }
@@ -5641,10 +5651,12 @@ Done:
 
 /* Reads raw texels: A8 and BGRA8 through the UNORM view of their storage, integers through
  * their own view into 32-bit channels. */
-static const struct
+typedef struct _PS4_MSAA_FORMAT_PROBE_CASE
 {
     ULONG Format, ReadFormat;
-} Ps4MsaaFormatProbeCases[] = {
+} PS4_MSAA_FORMAT_PROBE_CASE;
+
+static const PS4_MSAA_FORMAT_PROBE_CASE Ps4MsaaFormatProbeCases[] = {
     {PS4_3D_FMT_A8_UNORM, PS4_3D_FMT_R8_UNORM},
     {PS4_3D_FMT_B8G8R8A8_SRGB, PS4_3D_FMT_R8G8B8A8_UNORM},
     {PS4_3D_FMT_R8_SNORM, PS4_3D_FMT_R8_SNORM},
@@ -5664,6 +5676,11 @@ static const struct
     {PS4_3D_FMT_R32G32_UINT, PS4_3D_FMT_R32G32_UINT}, {PS4_3D_FMT_R32G32_SINT, PS4_3D_FMT_R32G32_SINT},
     {PS4_3D_FMT_R32G32B32A32_UINT, PS4_3D_FMT_R32G32B32A32_UINT},
     {PS4_3D_FMT_R32G32B32A32_SINT, PS4_3D_FMT_R32G32B32A32_SINT},
+};
+
+/* B8G8R8X8_SRGB adds only a selector to a format of the other list. */
+static const PS4_MSAA_FORMAT_PROBE_CASE Ps4MsaaOpaqueFormatProbeCases[] = {
+    {PS4_3D_FMT_B5G6R5_UNORM, PS4_3D_FMT_B5G6R5_UNORM}, {PS4_3D_FMT_B8G8R8X8_UNORM, PS4_3D_FMT_R8G8B8A8_UNORM},
 };
 
 static NTSTATUS
@@ -5735,15 +5752,18 @@ Ps4Gfx3dCheckMsaaFormatImage(
     return Errors;
 }
 
-/* Every color format that no other probe covers: clear, masked draw, copy, a load of each
+/* The color formats of one list, which no other probe covers: clear, masked draw, copy, a load of each
  * sample and the resolve, all with the records that applications use. */
 NTSTATUS
 Ps4Gfx3dProbeMsaaFormats(
-    _Inout_ PPS4_GFX3D_STATE Gfx3d)
+    _Inout_ PPS4_GFX3D_STATE Gfx3d,
+    _In_ BOOLEAN Opaque)
 {
     enum { Width = 17, Height = 9, Rows = 16, Tile = 14, Reserve = PS4_GFX7_MSAA_BASE_ALIGN,
            ReadbackBytes = 1024 * Rows };
     const UCHAR Guard = 0xA5;
+    const PS4_MSAA_FORMAT_PROBE_CASE *Cases = Opaque ? Ps4MsaaOpaqueFormatProbeCases : Ps4MsaaFormatProbeCases;
+    const ULONG CaseCount = Opaque ? RTL_NUMBER_OF(Ps4MsaaOpaqueFormatProbeCases) : RTL_NUMBER_OF(Ps4MsaaFormatProbeCases);
     PS4_GPU_ALLOC *Bo = &Gfx3d->ResolveProbeBo;
     const ULONG *Macro;
     PUCHAR Source, Copy, Readback;
@@ -5779,9 +5799,9 @@ Ps4Gfx3dProbeMsaaFormats(
     Readback = Copy + 2UL * Reserve;
 
     for (Samples = 4UL; Samples <= 8UL; Samples *= 2UL)
-    for (c = 0; c < RTL_NUMBER_OF(Ps4MsaaFormatProbeCases); ++c)
+    for (c = 0; c < CaseCount; ++c)
     {
-        const ULONG Format = Ps4MsaaFormatProbeCases[c].Format;
+        const ULONG Format = Cases[c].Format;
         const ULONG Bpp = Ps4WddmMsaaColorBpp(Format);
         BOOLEAN Signed;
         const ULONG Bits = Ps4WddmIntegerFormatBits(Format, &Signed);
@@ -5886,17 +5906,17 @@ Ps4Gfx3dProbeMsaaFormats(
                               Byte < Layout.FmaskOffset + Layout.Fmask.Bytes ? Fmask : 0x01010101UL * Guard);
         }
 
-        Binding.Format = Ps4MsaaFormatProbeCases[c].ReadFormat;
+        Binding.Format = Cases[c].ReadFormat;
         Binding.Width = Width;
         Binding.Height = Height;
         Binding.DepthOrArray = Binding.MipLevels = 1UL;
         Binding.PitchBytes = Cmd.SrcPitchBytes;
-        Ps4WddmBuildSrvDesc(CopyMc, &Binding, Src);
+        Ps4Gfx3dBuildStorageDesc(CopyMc, &Binding, Src);
         Ps4Gfx3dSetMsaaSrv(Ps4Gfx7MsaaLogSamples(Samples) << PS4_3D_SRV_MSAA_SHIFT, Src);
         if (Bits)
             Binding.Format = Signed ? PS4_3D_FMT_R32G32B32A32_SINT : PS4_3D_FMT_R32G32B32A32_UINT;
         Binding.PitchBytes = ReadPitch;
-        Ps4WddmBuildSrvDesc(ReadbackMc, &Binding, Dst);
+        Ps4Gfx3dBuildStorageDesc(ReadbackMc, &Binding, Dst);
         for (Sample = 0; Sample <= Samples; ++Sample)
         {
             const BOOLEAN Resolve = Sample == Samples;
