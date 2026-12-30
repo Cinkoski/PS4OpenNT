@@ -92,6 +92,12 @@ Ps4Dce8SetPrimary(
     _In_ ULONG Width,
     _In_ ULONG Height);
 
+/* Show another surface with the current geometry from the next vertical blank on. */
+NTSTATUS
+Ps4Dce8QueueFlip(
+    _Inout_ PPS4_DCE8_STATE State,
+    _In_ ULONGLONG CpuPhysAddr);
+
 NTSTATUS
 Ps4Dce8SetMode(
     _Inout_ PPS4_DCE8_STATE State,
