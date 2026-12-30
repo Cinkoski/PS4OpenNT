@@ -243,6 +243,15 @@ TestShaderResourceViews(void)
     CHECK(Binding.Flags == (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY) |
                             1UL << PS4_3D_SRV_MIP2D_FIRST_SHIFT));
     CHECK(Binding.ByteSize == 8 * (128 * 16 + 64 * 8 + 64 * 8)); /* 4 x 4 texels need a pitch of 16. */
+    /* The min LOD counts from the first level of the view. */
+    Res.ResourceMinLod = 1.5f;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) && PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == 0x80);
+    CHECK(Ps4WddmValidResourceMinLod(&Binding));
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == 0);
+    Res.ResourceMinLod = 2.5f;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE) &&
+          PS4_3D_SRV_MIP2D_MINLOD(Binding.Flags) == PS4_3D_SRV_MIP2D_MINLOD_EMPTY);
+    Res.ResourceMinLod = 0.0f;
     CHECK(Subs[3].Offset == Binding.ByteSize);
     Res.TotalAllocBytes = Binding.ByteSize - 1;
     CHECK(!Ps4FillSrvBinding(&Srv, &Binding, &Offset, TRUE));

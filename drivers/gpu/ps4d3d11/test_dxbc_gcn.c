@@ -5204,9 +5204,28 @@ run_synth_resource_min_lod(uint32_t dim)
     }
     disassemble_gcn11(prog.Code, prog.CodeDwords, af, &st);
     fclose(af);
+    if (load && dim != 5u)
+    {
+        /* The clamp compares the mip, which follows the coordinates and the slice. */
+        uint32_t clamped = ~0u, loaded = ~0u;
+
+        for (i = 0u; i + 1u < prog.CodeDwords && loaded == ~0u; ++i)
+        {
+            if ((prog.Code[i] & 0xFE0001FFu) == ((0x13u << 25) | 0x8Fu)) /* v_min_u32 vN, 15, mip */
+                clamped = (prog.Code[i] >> 9) & 0xFFu;
+            else if ((prog.Code[i] & 0xFDFC0000u) == (0xF0000000u | (1u << 18))) /* image_load_mip */
+                loaded = prog.Code[i + 1u] & 0xFFu;
+        }
+        if (loaded == ~0u || clamped != loaded + (dim == 8u ? 3u : 2u))
+        {
+            fprintf(stderr, "FAIL [%s]: the clamp reads v%u, the load starts at v%u\n", name, clamped, loaded);
+            Ps4GcnFreeProgram(&prog);
+            return -1;
+        }
+    }
     if (st.UnknownCount || st.BadBranchTargets ||
-        st.BranchCount != 6u + 2u * gather + 2u * load + 29u * compare + 2u * (dim == 5u) +
-                          4u * compare_sample * (14u + (dim == 3u)) ||
+        st.BranchCount != 7u + 2u * gather + 2u * load + 28u * compare + 3u * (dim == 5u) +
+                          4u * compare_sample * 15u ||
         st.Gather4Count != (uint32_t)(gather + 2 * compare))
     {
         fprintf(stderr, "FAIL [%s]: resource clamp branches=%u bad_targets=%u unknown=%u gathers=%u\n",

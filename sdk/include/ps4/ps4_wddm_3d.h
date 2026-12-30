@@ -1001,10 +1001,14 @@ Ps4WddmValidResourceMinLod(const PS4_3D_SRV_BINDING *Srv)
     if (Srv->MipLevels == 1UL)
         return MinLod == PS4_3D_SRV_MIP2D_MINLOD_EMPTY &&
                Ps4WddmResourceMinLodSingleMip(Srv);
+    if (Srv->MipLevels < 2UL || Srv->MipLevels > 16UL ||
+        (MinLod != PS4_3D_SRV_MIP2D_MINLOD_EMPTY && MinLod > ((Srv->MipLevels - 1UL) << 8)))
+        return FALSE;
+    Flags &= ~PS4_3D_SRV_MIP2D_FIRST_MASK;
+    if ((Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+        return (Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_NATIVE_MIPS)) == 0UL;
     return Srv->DepthOrArray == 1UL && Ps4WddmIsNativeMip2dColorFormat((PS4_3D_FORMAT)Srv->Format) &&
-           (Flags & ~PS4_3D_SRV_MIP2D_FIRST_MASK) == PS4_3D_SRV_FLAG_NATIVE_MIP2D &&
-           Srv->MipLevels >= 2UL && Srv->MipLevels <= 16UL &&
-           (MinLod == PS4_3D_SRV_MIP2D_MINLOD_EMPTY || MinLod <= ((Srv->MipLevels - 1UL) << 8));
+           Flags == PS4_3D_SRV_FLAG_NATIVE_MIP2D;
 }
 
 /* Rows from one slice of an image to the next, for a surface of Rows rows. */
