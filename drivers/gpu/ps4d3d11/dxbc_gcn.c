@@ -169,6 +169,7 @@
 #define SOP1_MOV_B64                    0x04u
 #define SOP1_NOT_B64                    0x08u
 #define SOP1_WQM_B64                    0x0Au
+#define SOP1_BITSET1_B32                0x1Du
 #define SOP1_GETPC_B64                  0x1Fu
 #define SOP1_SETPC_B64                  0x20u
 #define SOP1_AND_SAVEEXEC_B64           0x24u
@@ -4626,6 +4627,21 @@ load_srv_table(GCN_CTX *c, uint32_t op, uint32_t dst, uint32_t byte_offset)
     emit_waitcnt(c, WAITCNT_LGKM0);
 }
 
+/* An image instruction with an all-zero descriptor, that of an unbound slot, can hang GFX7. Any
+ * image type prevents that (null_texture_descriptor in si_descriptors.c of Mesa), and all of
+ * them have bit 31 of the fourth word set. */
+static void
+emit_image_type(GCN_CTX *c, uint32_t desc)
+{
+    emit_sop1(c, SOP1_BITSET1_B32, desc + 3u, GCN_SRC_ZERO + 31u);
+}
+
+static int
+is_image_srv(const GCN_CTX *c, uint32_t slot)
+{
+    return c->SrvKind[slot] == RES_KIND_TYPED && c->ResDim[slot] > SM4_RES_DIM_BUFFER;
+}
+
 static uint32_t
 get_srv_sgpr(GCN_CTX *c, uint32_t slot)
 {
@@ -4635,6 +4651,8 @@ get_srv_sgpr(GCN_CTX *c, uint32_t slot)
     {
         c->CachedCbSlot = UINT32_MAX;
         load_srv_table(c, SMRD_LOAD_DWORDX8, SGPR_TMP_DESC8, srv_desc_offset(c, slot));
+        if (is_image_srv(c, slot))
+            emit_image_type(c, SGPR_TMP_DESC8);
         return SGPR_TMP_DESC8;
     }
     return SGPR_SRV0_ALIGNED;
@@ -4663,6 +4681,8 @@ get_uav_sgpr(GCN_CTX *c, uint32_t slot, int is_buf)
         emit_smrd(c, is_buf ? SMRD_LOAD_DWORDX4 : SMRD_LOAD_DWORDX8,
                   SGPR_TMP_DESC8, table_ptr_sgpr(c), 1u, PS4_CS_TBL_UAV_DW(slot));
         emit_waitcnt(c, WAITCNT_LGKM0);
+        if (!is_buf)
+            emit_image_type(c, SGPR_TMP_DESC8);
         return SGPR_TMP_DESC8;
     }
     return SGPR_UAV0_ALIGNED;
@@ -5400,6 +5420,8 @@ emit_prologue(GCN_CTX *c)
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 2u, SGPR_INLINE_SRV0 + 2u);
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 4u, SGPR_INLINE_SRV0 + 4u);
             emit_sop1(c, SOP1_MOV_B64, SGPR_SRV0_ALIGNED + 6u, SGPR_INLINE_SRV0 + 6u);
+            if (is_image_srv(c, 0u))
+                emit_image_type(c, SGPR_SRV0_ALIGNED);
         }
 
         /* Preload SAMP0 from PS descriptor table (+0x140 = DWORD 0x50) if used */
@@ -7766,6 +7788,7 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
     {
         srsrc = SGPR_TMP_DESC8;
         load_srv_table(c, SMRD_LOAD_DWORDX8, srsrc, srv_desc_offset(c, srv_slot));
+        emit_image_type(c, srsrc);
     }
     else
         srsrc = get_srv_sgpr(c, srv_slot);

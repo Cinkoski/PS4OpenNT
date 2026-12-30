@@ -606,6 +606,9 @@ execute_sop1(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t *next_pc)
                     result64 |= UINT64_C(15) << lane;
             vm->Exec = result64;
             return 0;
+        case 0x1Du: /* s_bitset1_b32 */
+            return write_scalar32(vm, destination,
+                                  read_scalar32(vm, destination, 0u) | 1u << (value64 & 31u));
         case 0x1Fu: /* s_getpc_b64: the address of the next instruction */
             return write_scalar64(vm, destination, GCN2_SEM_CODE_BASE + (uint64_t)*next_pc * 4u);
         case 0x20u: /* s_setpc_b64 */
@@ -1891,6 +1894,8 @@ execute_mimg(GCN2_SEM_VM *vm, uint32_t dw0, uint32_t dw1)
             GCN2_SEM_MAX_VGPRS)
         return vm_fail(vm, "MIMG register range out of bounds at PC %u",
                        vm->Pc);
+    if (!(vm->Sgprs[resource + 3u] >> 31)) /* GFX7 can hang. */
+        return vm_fail(vm, "MIMG descriptor without an image type at PC %u", vm->Pc);
     /* SAMPLE, SAMPLE_L and SAMPLE_LZ. Images have one level, so the LOD has no effect. */
     if (sampled && op != 0x20u && op != 0x24u && op != 0x27u)
         return vm_fail(vm, "unsupported MIMG sampling opcode 0x%x at PC %u",

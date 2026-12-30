@@ -1444,6 +1444,7 @@ disassemble_gcn11(const uint32_t *code, uint32_t dwords, FILE *asm_out, VERIFY_S
                     case 0x04u: mnem = "s_mov_b64"; break;
                     case 0x08u: mnem = "s_not_b64"; break;
                     case 0x0Au: mnem = "s_wqm_b64"; break;
+                    case 0x1Du: mnem = "s_bitset1_b32"; break;
                     case 0x24u: mnem = "s_and_saveexec_b64"; break;
                     case 0x25u: mnem = "s_or_saveexec_b64"; break;
                     default: break;
