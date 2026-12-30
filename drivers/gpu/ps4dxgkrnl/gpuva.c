@@ -3358,6 +3358,17 @@ GpuVaWriteZeroTableSpan(
     return STATUS_SUCCESS;
 }
 
+/* Whether the CPU maps the segment cached. The GPU must then snoop its pages, whatever the
+ * allocation in them is. Segment zero is system memory, where the allocation decides. */
+static BOOLEAN
+GpuVaSegmentIsCoherent(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ ULONG SegmentId)
+{
+    return SegmentId != 0 && Adapter->Segments != NULL && SegmentId <= Adapter->SegmentCount &&
+           ((PDXGKRNL_SEGMENT)Adapter->Segments)[SegmentId - 1].Flags.CacheCoherent;
+}
+
 /*
  * GpuVaWritePteSpan
  * Write leaf PTEs for [Address, Address + SizeInBytes).  With an allocation
@@ -3430,7 +3441,7 @@ GpuVaWritePteSpan(
             Pte.Valid = 1;
             Pte.CacheCoherent =
                 Process->Adapter->GpuMmuCaps.CacheCoherentMemorySupported &&
-                Allocation->Cached ? 1 : 0;
+                (Allocation->Cached || GpuVaSegmentIsCoherent(Process->Adapter, SegmentId)) ? 1 : 0;
             /* Protection bits are only valid when the miniport advertised
              * support for them in DXGK_GPUMMUCAPS.  Intel's N100 node reports
              * neither capability; emitting ReadOnly/NoExecute there creates
@@ -4298,7 +4309,8 @@ GpuVaMapSegmentWindow(
         GpuVaMarkChunkPage(Leaf, Index, FALSE);
         Leaf->Entries[Index].Valid = 1;
         Leaf->Entries[Index].CacheCoherent =
-            SegmentId == 0 && Process->Adapter->GpuMmuCaps.CacheCoherentMemorySupported ? 1 : 0;
+            (SegmentId == 0 || GpuVaSegmentIsCoherent(Process->Adapter, SegmentId)) &&
+            Process->Adapter->GpuMmuCaps.CacheCoherentMemorySupported ? 1 : 0;
         Leaf->Entries[Index].Segment = SegmentId;
         Leaf->Entries[Index].PageAddress = GpuVaPteAddress(SegmentOffset + Offset);
         Status = GpuVaNotifyPageTableUpdate(Process, Leaf, Index, 1, Address + Offset);
