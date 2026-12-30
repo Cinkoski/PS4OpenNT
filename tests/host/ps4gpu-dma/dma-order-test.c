@@ -143,6 +143,7 @@ typedef struct
     PS4_WDDM_ENGINE Engine;
     ULONG WddmFenceId;
     ULONGLONG HwFence, DmaPhys, DmaGpuVa;
+    const UCHAR *DmaVa;
     BOOLEAN VirtualAddressing;
     ULONG StartOffset, NextOffset, EndOffset;
     BOOLEAN NullRendering;
@@ -839,11 +840,11 @@ static BOOLEAN Ps4WddmEnqueueToSoftGpuLocked(PPS4_WDDM_DMA_STATE wddm, PSOFTGPU_
     return TRUE;
 }
 
-static NTSTATUS Ps4WddmTryEmitHwDma(PPS4_WDDM_DMA_STATE wddm, ULONGLONG phys,
+static NTSTATUS Ps4WddmTryEmitHwDma(PPS4_WDDM_DMA_STATE wddm, ULONGLONG phys, const UCHAR *va,
         ULONG start, ULONG end, BOOLEAN null_rendering, PS4_WDDM_ENGINE active,
         PS4_WDDM_ENGINE *engine, PULONGLONG fence, PULONG next, PBOOLEAN is_ps43d)
 {
-    CHECK(LockDepth == 2 && wddm == FixtureDma && phys == 1 && !null_rendering);
+    CHECK(LockDepth == 2 && wddm == FixtureDma && phys == 1 && va == (const UCHAR *)&Pending && !null_rendering);
     CHECK(active == Ps4WddmEngineNone && start == 8 && end == 16);
     Emits++;
     *is_ps43d = TRUE;
@@ -1127,7 +1128,7 @@ static void AddSlot(ULONG fence, PS4_WDDM_SLOT_STATE state, PS4_WDDM_ENGINE engi
     CHECK(FixtureDma->PendingTail - FixtureDma->PendingHead < PS4_WDDM_PENDING_RING_SIZE);
     FixtureDma->PendingRing[FixtureDma->PendingTail % PS4_WDDM_PENDING_RING_SIZE] = (PS4_WDDM_PENDING_SLOT){
         .State = state, .Engine = engine, .WddmFenceId = fence, .HwFence = hw_fence,
-        .DmaPhys = 1, .StartOffset = 8, .NextOffset = next, .EndOffset = 16};
+        .DmaPhys = 1, .DmaVa = (const UCHAR *)&Pending, .StartOffset = 8, .NextOffset = next, .EndOffset = 16};
     *Ps4WddmSlotIsPs43dPtr(FixtureDma, FixtureDma->PendingTail++) = is_ps43d;
 }
 

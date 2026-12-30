@@ -6338,7 +6338,7 @@ SoftGpuPlatformFillUmdPrivateData(
 ULONG
 SoftGpuPlatformDmaBufferPrivateDataSize(VOID)
 {
-    return 0;
+    return sizeof(PS4_WDDM_DMA_VIEW);
 }
 
 ULONG
@@ -9007,6 +9007,25 @@ Ps4RenderP43d(
     return STATUS_SUCCESS;
 }
 
+/* Tell the submission where the records are mapped, so that it need not map them again. */
+static VOID
+Ps4AttachDmaView(
+    _Inout_ PDXGKARG_RENDER Render,
+    _In_ const UCHAR *DmaBase)
+{
+    PPS4_WDDM_DMA_VIEW View = Render->pDmaBufferPrivateData;
+
+    if (View == NULL || Render->DmaBufferPrivateDataSize < sizeof(*View))
+        return;
+
+    View->Magic = PS4_WDDM_DMA_VIEW_MAGIC;
+    View->Bytes = Render->CommandLength;
+    View->Phys = Render->DmaBufferPhysicalAddress;
+    View->Va = DmaBase;
+    Render->pDmaBufferPrivateData = View + 1;
+    Render->DmaBufferPrivateDataSize -= sizeof(*View);
+}
+
 NTSTATUS
 SoftGpuPlatformRender(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -9015,8 +9034,11 @@ SoftGpuPlatformRender(
 {
     PPS4GPU_CONTEXT Context = Device != NULL ? (PPS4GPU_CONTEXT)Device->PlatformContext : NULL;
     const ULONGLONG Begin = Context != NULL ? Ps4WddmTimesBegin(&Context->WddmDma) : 0ULL;
+    const UCHAR *DmaBase = Render != NULL ? Render->pDmaBuffer : NULL;
     const NTSTATUS Status = Ps4RenderP43d(Device, KmdDevice, Render);
 
+    if (NT_SUCCESS(Status))
+        Ps4AttachDmaView(Render, DmaBase);
     if (Begin != 0ULL)
         InterlockedAdd64(&Context->WddmDma.Times.RenderTicks,
                          (LONG64)(Ps4WddmTimesBegin(&Context->WddmDma) - Begin));

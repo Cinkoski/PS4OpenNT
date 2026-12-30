@@ -34,6 +34,18 @@ typedef enum _PS4_WDDM_ENGINE
     Ps4WddmEngineGfx
 } PS4_WDDM_ENGINE;
 
+/* Private data that the render path attaches to a DMA buffer of 3D records: where the
+ * kernel has it mapped. Only the KMD writes it for a physical submission. */
+#define PS4_WDDM_DMA_VIEW_MAGIC 0x56444d41UL
+
+typedef struct _PS4_WDDM_DMA_VIEW
+{
+    ULONG            Magic;
+    ULONG            Bytes;
+    PHYSICAL_ADDRESS Phys;
+    const UCHAR     *Va;
+} PS4_WDDM_DMA_VIEW, *PPS4_WDDM_DMA_VIEW;
+
 typedef struct _PS4_WDDM_PENDING_SLOT
 {
     PS4_WDDM_SLOT_STATE State;
@@ -41,6 +53,7 @@ typedef struct _PS4_WDDM_PENDING_SLOT
     ULONG               WddmFenceId;
     ULONGLONG           HwFence;
     PHYSICAL_ADDRESS    DmaPhys;
+    const UCHAR        *DmaVa; /* The mapping that owns the DMA buffer, or NULL. */
     ULONGLONG           DmaGpuVa;
     BOOLEAN             VirtualAddressing;
     ULONG               StartOffset;

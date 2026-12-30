@@ -399,10 +399,33 @@ Ps4WddmWatchdogDpcRoutine(
     Ps4WddmDmaProcessDpc(Wddm, Wddm->Device);
 }
 
+/* The mapping that Render left in the private data of a physical submission. A virtual
+ * submission has private data of the UMD instead, which is never used. */
+static const UCHAR *
+Ps4WddmGetDmaView(
+    _In_ const DXGKARG_SUBMITCOMMAND *SubmitCommand)
+{
+    const PS4_WDDM_DMA_VIEW *View = SubmitCommand->pDmaBufferPrivateData;
+
+    if (View == NULL || SubmitCommand->DmaBufferPrivateDataSize < sizeof(*View) ||
+        SubmitCommand->DmaBufferVirtualAddress != 0 || SubmitCommand->Flags.NullRendering ||
+        View->Magic != PS4_WDDM_DMA_VIEW_MAGIC ||
+        View->Phys.QuadPart != SubmitCommand->DmaBufferPhysicalAddress.QuadPart ||
+        View->Bytes < SubmitCommand->DmaBufferSubmissionEndOffset)
+    {
+        return NULL;
+    }
+    return View->Va;
+}
+
+/* The base through which the bytes from StartOffset to EndOffset can be read. Without a
+ * known mapping, only the pages of that range get one. */
 static BOOLEAN
 Ps4WddmMapDmaBuffer(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ PHYSICAL_ADDRESS DmaPhys,
+    _In_opt_ const UCHAR *DmaVa,
+    _In_ ULONG StartOffset,
     _In_ ULONG EndOffset,
     _Out_ const UCHAR **OutBaseVa,
     _Out_ PBOOLEAN OutMappedIoSpace)
@@ -413,8 +436,14 @@ Ps4WddmMapDmaBuffer(
     *OutBaseVa = NULL;
     *OutMappedIoSpace = FALSE;
 
-    if (DmaPhys.QuadPart == 0 || EndOffset == 0)
+    if (DmaPhys.QuadPart == 0 || EndOffset <= StartOffset)
         return FALSE;
+
+    if (DmaVa != NULL)
+    {
+        *OutBaseVa = DmaVa;
+        return TRUE;
+    }
 
     if (Wddm->SlabCpuVa != NULL &&
         NT_SUCCESS(SoftGpu2dResolveSlabRange(
@@ -428,11 +457,12 @@ Ps4WddmMapDmaBuffer(
         return TRUE;
     }
 
-    MapVa = MmMapIoSpace(DmaPhys, EndOffset, MmCached);
+    DmaPhys.QuadPart += StartOffset;
+    MapVa = MmMapIoSpace(DmaPhys, EndOffset - StartOffset, MmCached);
     if (MapVa == NULL)
         return FALSE;
 
-    *OutBaseVa = (const UCHAR *)MapVa;
+    *OutBaseVa = (const UCHAR *)((ULONG_PTR)MapVa - StartOffset);
     *OutMappedIoSpace = TRUE;
     return TRUE;
 }
@@ -440,11 +470,12 @@ Ps4WddmMapDmaBuffer(
 static VOID
 Ps4WddmUnmapDmaBuffer(
     _In_opt_ const UCHAR *BaseVa,
+    _In_ ULONG StartOffset,
     _In_ ULONG EndOffset,
     _In_ BOOLEAN MappedIoSpace)
 {
     if (MappedIoSpace && BaseVa != NULL)
-        MmUnmapIoSpace((PVOID)BaseVa, EndOffset);
+        MmUnmapIoSpace((PVOID)(BaseVa + StartOffset), EndOffset - StartOffset);
 }
 
 BOOLEAN
@@ -2672,6 +2703,7 @@ static BOOLEAN
 Ps4WddmProbeIsPs43dDma(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ PHYSICAL_ADDRESS DmaPhys,
+    _In_opt_ const UCHAR *DmaVa,
     _In_ ULONG StartOffset,
     _In_ ULONG EndOffset,
     _In_ BOOLEAN NullRendering)
@@ -2686,11 +2718,12 @@ Ps4WddmProbeIsPs43dDma(
         return FALSE;
     }
 
-    if (!Ps4WddmMapDmaBuffer(Wddm, DmaPhys, EndOffset, &DmaBase, &MappedIo))
+    EndOffset = StartOffset + sizeof(ULONG);
+    if (!Ps4WddmMapDmaBuffer(Wddm, DmaPhys, DmaVa, StartOffset, EndOffset, &DmaBase, &MappedIo))
         return FALSE;
 
     IsPs43d = (*(const ULONG *)(DmaBase + StartOffset) == PS4_WDDM_3D_CMD_MAGIC);
-    Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+    Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
     return IsPs43d;
 }
 
@@ -2698,6 +2731,7 @@ static NTSTATUS
 Ps4WddmTryEmitHwDma(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _In_ PHYSICAL_ADDRESS DmaPhys,
+    _In_opt_ const UCHAR *DmaVa,
     _In_ ULONG StartOffset,
     _In_ ULONG EndOffset,
     _In_ BOOLEAN NullRendering,
@@ -2750,7 +2784,7 @@ Ps4WddmTryEmitHwDma(
     if (EndOffset < StartOffset || (EndOffset - StartOffset) < sizeof(ULONG))
         return STATUS_NOT_SUPPORTED;
 
-    if (!Ps4WddmMapDmaBuffer(Wddm, DmaPhys, EndOffset, &DmaBase, &MappedIo))
+    if (!Ps4WddmMapDmaBuffer(Wddm, DmaPhys, DmaVa, StartOffset, EndOffset, &DmaBase, &MappedIo))
         return STATUS_NOT_SUPPORTED;
 
     Magic = *(const ULONG *)(DmaBase + StartOffset);
@@ -2766,7 +2800,7 @@ Ps4WddmTryEmitHwDma(
 
         if ((EndOffset - StartOffset) < sizeof(PS4_WDDM_3D_CMD))
         {
-            Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+            Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
             return STATUS_INVALID_PARAMETER;
         }
 
@@ -2774,21 +2808,21 @@ Ps4WddmTryEmitHwDma(
         if (!PS4_WDDM_3D_CMD_VALID_VERSION(FirstCmd) ||
             Ps4WddmRecordSize(FirstCmd, EndOffset - StartOffset) == 0UL)
         {
-            Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+            Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
             return STATUS_INVALID_PARAMETER;
         }
 
         WantEngine = Ps4Wddm3dCmdTargetEngine(FirstCmd);
         if (WantEngine == Ps4WddmEngineNone)
         {
-            Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+            Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
             return STATUS_INVALID_PARAMETER;
         }
 
         /* Enforce strict FIFO cross-engine barrier on Node 0 */
         if (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != WantEngine)
         {
-            Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+            Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
             return STATUS_DEVICE_BUSY;
         }
 
@@ -2805,27 +2839,27 @@ Ps4WddmTryEmitHwDma(
                 OutEngine, OutHwFence, OutNextOffset);
         }
 
-        Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+        Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
         return Status;
     }
 
     /* ---- Legacy SOFTGPU_CMD_MAGIC 2D / Paging Stream (sDMA0) ---- */
     if (!Ps4WddmCanRunOnHardware(Wddm, DmaBase, StartOffset, EndOffset, &TotalFillRows))
     {
-        Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+        Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
         return STATUS_NOT_SUPPORTED;
     }
 
     if (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != Ps4WddmEngineSdma)
     {
-        Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+        Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
         return STATUS_DEVICE_BUSY;
     }
 
     Status = Ps4SdmaBatchBegin(Wddm->Sdma, &Batch);
     if (!NT_SUCCESS(Status))
     {
-        Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+        Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
         return Status;
     }
 
@@ -2969,7 +3003,7 @@ Ps4WddmTryEmitHwDma(
     if (!NT_SUCCESS(Status))
         goto Abort;
 
-    Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+    Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
 
     *OutEngine = Ps4WddmEngineSdma;
     *OutNextOffset = EndOffset;
@@ -2991,7 +3025,7 @@ Ps4WddmTryEmitHwDma(
 
 Abort:
     Ps4SdmaBatchAbort(&Batch);
-    Ps4WddmUnmapDmaBuffer(DmaBase, EndOffset, MappedIo);
+    Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
     if (Status == STATUS_BUFFER_TOO_SMALL)
         return STATUS_NOT_SUPPORTED;
     return Status;
@@ -5083,6 +5117,7 @@ Ps4WddmDmaSubmitCommand(
     BOOLEAN CanPipeline;
     PS4_WDDM_ENGINE ActiveEngine = Ps4WddmEngineNone;
     BOOLEAN NullRendering;
+    const UCHAR *DmaVa;
     PS4_WDDM_ENGINE EmitEngine = Ps4WddmEngineNone;
     ULONGLONG HwFence = 0;
     ULONG NextOffset = 0;
@@ -5112,6 +5147,7 @@ Ps4WddmDmaSubmitCommand(
         return STATUS_NOT_SUPPORTED;
     }
 
+    DmaVa = Ps4WddmGetDmaView(SubmitCommand);
     Context = (PSOFTGPU_CONTEXT)SubmitCommand->hContext;
     if (Context != NULL && Context->Magic == SOFTGPU_CONTEXT_MAGIC)
         Process = Context->Process;
@@ -5196,6 +5232,7 @@ Ps4WddmDmaSubmitCommand(
                 Slot->Engine = Ps4WddmEngineGfx;
                 Slot->HwFence = HwFence;
                 Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+                Slot->DmaVa = DmaVa;
                 Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
                 Slot->VirtualAddressing =
                     SubmitCommand->DmaBufferVirtualAddress != 0;
@@ -5230,6 +5267,7 @@ Ps4WddmDmaSubmitCommand(
         EmitStatus = Ps4WddmTryEmitHwDma(
             Wddm,
             SubmitCommand->DmaBufferPhysicalAddress,
+            DmaVa,
             SubmitCommand->DmaBufferSubmissionStartOffset,
             SubmitCommand->DmaBufferSubmissionEndOffset,
             NullRendering,
@@ -5258,6 +5296,7 @@ Ps4WddmDmaSubmitCommand(
             Slot->Engine = EmitEngine;
             Slot->HwFence = HwFence;
             Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+            Slot->DmaVa = DmaVa;
             Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
             Slot->VirtualAddressing =
                 SubmitCommand->DmaBufferVirtualAddress != 0;
@@ -5347,6 +5386,7 @@ Ps4WddmDmaSubmitCommand(
         Slot->Engine = Ps4WddmEngineNone;
         Slot->HwFence = 0;
         Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+        Slot->DmaVa = DmaVa;
         Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
         Slot->VirtualAddressing =
             SubmitCommand->DmaBufferVirtualAddress != 0;
@@ -5385,6 +5425,7 @@ Ps4WddmDmaSubmitCommand(
     Slot->Engine = Ps4WddmEngineNone;
     Slot->HwFence = 0;
     Slot->DmaPhys = SubmitCommand->DmaBufferPhysicalAddress;
+    Slot->DmaVa = DmaVa;
     Slot->DmaGpuVa = SubmitCommand->DmaBufferVirtualAddress;
     Slot->VirtualAddressing =
         SubmitCommand->DmaBufferVirtualAddress != 0;
@@ -5395,6 +5436,7 @@ Ps4WddmDmaSubmitCommand(
     *Ps4WddmSlotIsPs43dPtr(Wddm, Wddm->PendingTail) = Ps4WddmProbeIsPs43dDma(
         Wddm,
         SubmitCommand->DmaBufferPhysicalAddress,
+        DmaVa,
         SubmitCommand->DmaBufferSubmissionStartOffset,
         SubmitCommand->DmaBufferSubmissionEndOffset,
         NullRendering);
@@ -5978,6 +6020,7 @@ Ps4WddmDmaProcessDpc(
                     NTSTATUS EmitStatus = Ps4WddmTryEmitHwDma(
                         Wddm,
                         Slot->DmaPhys,
+                        Slot->DmaVa,
                         Slot->StartOffset,
                         Slot->EndOffset,
                         Slot->NullRendering,
