@@ -213,7 +213,7 @@ TestLayoutChoice(void)
     REJECTED(Res.IsShared = TRUE);
     REJECTED(Res.MiscFlags |= D3D10_DDI_RESOURCE_MISC_SHARED);
     REJECTED(Res.MsaaSamples = 4);
-    REJECTED(Res.BytesPerPixel = 12);
+    REJECTED(Res.BytesPerPixel = 6);
     REJECTED(Res.DxgiFormat = DXGI_FORMAT_NV12);
     Res = Good;
     CHECK(!Ps4UseNativeMips(&Res, &Args, TRUE, Levels, &Span));

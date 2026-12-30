@@ -2762,7 +2762,7 @@ Ps4WddmCopyRectLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_3D_COPY_RECT *Out)
     const ULONGLONG RowBytes = (ULONGLONG)Width * Bpp;
     ULONG SrcX, SrcY, DstX, DstY;
 
-    if (!Width || !Height || (Bpp != 1UL && Bpp != 2UL && Bpp != 4UL && Bpp != 8UL && Bpp != 16UL) ||
+    if (!Width || !Height || (Bpp != 1UL && Bpp != 2UL && Bpp != 4UL && Bpp != 8UL && Bpp != 12UL && Bpp != 16UL) ||
         Cmd->SrcX < 0 || Cmd->SrcY < 0 || Cmd->DstX < 0 || Cmd->DstY < 0)
         return FALSE;
     SrcX = (ULONG)Cmd->SrcX; SrcY = (ULONG)Cmd->SrcY;

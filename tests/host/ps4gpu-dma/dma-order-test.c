@@ -3215,6 +3215,14 @@ static void TestPredicatedRectCopy(void)
         cmd.CopyHeight = 129;
         CHECK(PS4_WDDM_3D_CMD_COPY_2D_RAW(&cmd) &&
               !PS4_WDDM_3D_CMD_COPY_2D_RAW_DMA(&cmd));
+        /* A 12-byte texel, in rows that are not a whole number of texels. */
+        cmd.CopyWidth = cmd.SrcWidth = cmd.DstWidth = 5;
+        cmd.CopyHeight = 2;
+        cmd.CopyBpp = 12;
+        cmd.SrcPitchBytes = 64;
+        CHECK(!Ps4WddmCopyRectLayout(&cmd, &rect));
+        cmd.DstPitchBytes = 256;
+        CHECK(Ps4WddmCopyRectLayout(&cmd, &rect) && rect.RowBytes == 60 && rect.SrcEnd == 124 && rect.DstEnd == 316);
     }
 }
 
@@ -6959,6 +6967,15 @@ static void TestNativeMipsSrv(void)
     CHECK(desc[4] == (15UL << 13 | 1UL) && desc[5] == (11UL << 13 | 6UL));
     srv.Height = 15;
     CHECK(!Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+
+    /* 20 texels of 12 bytes are 60 elements in a row of 64, which is 21 whole texels. */
+    srv = (PS4_3D_SRV_BINDING){
+        .Format = PS4_3D_FMT_R32G32B32_FLOAT, .Width = 20, .Height = 16, .DepthOrArray = 1, .MipLevels = 2,
+        .PitchBytes = PS4_3D_SRV_NATIVE_SLICES(0, 1), .ByteSize = 256 * 16 + 128 * 8,
+        .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D)};
+    CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span) && span == srv.ByteSize);
+    Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+    CHECK(desc[4] == 20UL << 13 && (desc[1] >> 20 & 63) == 13 && (desc[3] >> 20 & 31) == PS4_GFX3D_TILE_LINEAR_ALIGNED);
 
     /* A BC3 volume of 5 slices, padded to 8, then 2 and 1: all of 8x8 blocks. */
     srv = (PS4_3D_SRV_BINDING){

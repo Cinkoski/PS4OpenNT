@@ -107,13 +107,16 @@ typedef struct _PS4_GFX7_MIP_LEVEL
  * padded to powers of two on every level, level 0 included. The pitch of a level comes
  * from the padded pitch of level 0. Color uses LINEAR_ALIGNED, whose pitch is a multiple
  * of 64 bytes and 8 texels and grows until a slice covers whole groups of 256 bytes and
- * 64 texels. BC uses 1D_TILED_THIN1, which pads to 8x8 blocks. Span is the end of the
- * last level; Layout may be NULL.
+ * 64 texels. BC uses 1D_TILED_THIN1, which pads to 8x8 blocks. A 12-byte texel is three
+ * 32-bit elements to AddrLib, so its pitch is a power of two of elements and not a whole
+ * number of texels. Span is the end of the last level; Layout may be NULL.
  */
 static __inline BOOLEAN
 Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULONG *Span)
 {
-    const ULONG Bytes = Desc->ElementBytes;
+    /* The elements of a texel. */
+    const ULONG Parts = Desc->ElementBytes == 12UL ? 3UL : 1UL;
+    const ULONG Bytes = Desc->ElementBytes / Parts;
     const ULONG Block = Desc->BlockCompressed ? 4UL : 1UL;
     ULONG Width = Desc->Width, Height = Desc->Height, Depth = Desc->Depth;
     ULONG Align, Group, Level, BasePitch = 0UL;
@@ -133,7 +136,7 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
     for (Level = 0UL; Level < Desc->Levels; ++Level)
     {
         const ULONG Slices = Ps4Gfx7Mip2dRoundPow2(Depth) * Ps4Gfx7Mip2dRoundPow2(Desc->Layers);
-        const ULONG Texels = Level == 0UL ? Width : BasePitch >> Level;
+        const ULONG Texels = Level == 0UL ? Width * Parts : BasePitch >> Level;
         ULONG Pitch = Ps4Gfx7Mip2dRoundPow2((Texels + Block - 1UL) / Block);
         ULONG Rows = Ps4Gfx7Mip2dRoundPow2((Height + Block - 1UL) / Block);
 
