@@ -688,7 +688,8 @@ static void Commands(Test &T, Decider By, bool Deferred, bool Compute)
     }
     if (Failed)
         T.Fail("%u of %u commands wrong, see the lines above", Failed, End - First);
-    for (UINT i = 0; i < 2 && !T.Bad(); ++i)
+    /* D3D returns no data of a hint. */
+    for (UINT i = 0; i < 2 && By != HINT && !T.Bad(); ++i)
     {
         BOOL Result = 0x55;
         if (T.Data(Predicates[i], &Result, sizeof(Result)) && Result != (BOOL)i)
