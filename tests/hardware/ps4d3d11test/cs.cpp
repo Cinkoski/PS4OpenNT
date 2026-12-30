@@ -387,8 +387,8 @@ static void EightUavs(Test &T)
 /* --------------------------------------------------------- texture UAVs -- */
 
 /* Compare one mip and slice of a texture whose texels have Words words. */
-static void ExpectTexels(Test &T, const char *What, ID3D11Resource *Texture, UINT Subresource, UINT Width, UINT Height,
-                         UINT Depth, UINT Words, const UINT *Expected)
+void ExpectTexels(Test &T, const char *What, ID3D11Resource *Texture, UINT Subresource, UINT Width, UINT Height,
+                  UINT Depth, UINT Words, const UINT *Expected)
 {
     const UINT *Got = (const UINT *)T.ReadTexels(Texture, Subresource, Width, Height, Depth, Words * 4);
     const UINT Total = Width * Height * Depth * Words;

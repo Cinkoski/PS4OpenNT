@@ -83,6 +83,13 @@ extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, Tessel
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
 char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
 
+/* cs.cpp */
+void ExpectTexels(Test &T, const char *What, ID3D11Resource *Texture, UINT Subresource, UINT Width, UINT Height,
+                  UINT Depth, UINT Words, const UINT *Expected);
+
+/* formats.cpp */
+void TypedUavs(Test &T, bool Texture, bool Pixel);
+
 /* limits.cpp */
 UINT Many(UINT Seed, UINT Count);
 UINT Array(UINT Seed, UINT Count);
