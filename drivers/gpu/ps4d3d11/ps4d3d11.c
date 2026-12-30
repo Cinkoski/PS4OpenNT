@@ -1168,6 +1168,7 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
     D3DDDICB_RENDER Render;
     PS4_D3D11_EVENT_BATCH *Batch;
     HRESULT FenceHr = S_OK;
+    LONGLONG Started;
     HRESULT Hr;
 
     if (Dev == NULL || Dev->hContext == NULL || Dev->CommandOffset == 0)
@@ -1204,7 +1205,9 @@ Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *Dev)
     Render.NumPatchLocations = Dev->PatchLocationCount;
     Render.hContext = Dev->hContext;
 
+    Started = Ps4UmdStatsLockBegin();
     Hr = Dev->KTCallbacks.pfnRenderCb(Dev->hRTDevice.handle, &Render);
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_SUBMIT_MICROSECONDS, Started);
     Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSHES, 1);
     if (Dev->SoBatchQueued && FAILED(Hr))
         Dev->SoWriteError = Hr;
@@ -1305,13 +1308,15 @@ Ps4EnsureCommandSpace(
     return TRUE;
 }
 
+/* Reason is the PS4_UMD_STAT_FLUSH_* counter of the caller. */
 static HRESULT
-Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
+Ps4FlushIfResourceQueued(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT Reason)
 {
     if (Dev != NULL && Res != NULL &&
         Dev->CommandOffset > 0 &&
         Res->LastQueuedBatch == Dev->CurrentBatch)
     {
+        Ps4UmdStatsAdd(Reason, 1);
         return Ps4FlushCommandBuffer(Dev);
     }
     return S_OK;
@@ -1464,7 +1469,10 @@ Ps4DestroyShaderVariant(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER_VARIANT *Var)
     if (Var->hCodeAllocation != 0)
     {
         if (Dev != NULL && Dev->CommandOffset > 0 && Var->LastQueuedBatch == Dev->CurrentBatch)
+        {
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DESTROY, 1);
             (VOID)Ps4FlushCommandBuffer(Dev);
+        }
         Ps4DeallocateStandalone(Dev, Var->hCodeAllocation);
         Var->hCodeAllocation = 0;
     }
@@ -3779,7 +3787,10 @@ Ps4DestroyResource(
             }
         }
         if (NeedFlush)
+        {
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DESTROY, 1);
             (VOID)Ps4FlushCommandBuffer(Dev);
+        }
     }
 
     if (Res->IsMapped && Res->MappedAllocation != 0)
@@ -4076,10 +4087,8 @@ Ps4ResourceUpdateSubresourceUP(
     Sub = &Res->Subresources[DstSubresource];
 
     /* Flush unsubmitted draws referencing this resource before CPU overwrite */
-    const UINT64 Batch = Dev->CurrentBatch;
-    if (FAILED(Ps4FlushIfResourceQueued(Dev, Res)))
+    if (FAILED(Ps4FlushIfResourceQueued(Dev, Res, PS4_UMD_STAT_FLUSH_UPDATE)))
         return;
-    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_UPDATE, Dev->CurrentBatch != Batch);
 
     Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
     if (FAILED(Hr) || BasePtr == NULL)
@@ -4341,6 +4350,7 @@ Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
 
     if (Dev->PredicateUpload && Dev->PredicateUploadBatch == Dev->CurrentBatch)
     {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_UPDATE, Dev->CommandOffset != 0);
         Hr = Ps4FlushCommandBuffer(Dev);
         if (FAILED(Hr))
             return Hr;
@@ -4564,9 +4574,9 @@ Ps4CopyDepthSlice(
     /* No engine that the driver uses can convert the tiling or the format. */
     if (!Ps4PredicateAllows(Dev, FALSE))
         return S_OK;
-    Hr = Ps4FlushIfResourceQueued(Dev, Src);
+    Hr = Ps4FlushIfResourceQueued(Dev, Src, PS4_UMD_STAT_FLUSH_CPU);
     if (SUCCEEDED(Hr))
-        Hr = Ps4FlushIfResourceQueued(Dev, Dst);
+        Hr = Ps4FlushIfResourceQueued(Dev, Dst, PS4_UMD_STAT_FLUSH_CPU);
     if (FAILED(Hr))
         return Hr;
     Hr = Ps4LockAllocation(Dev, Src->hAllocation, !SameAllocation, FALSE, FALSE, FALSE, &SrcData);
@@ -4609,9 +4619,9 @@ Ps4CopyNv12Slice(
 
     /* Decode output is CPU-backed. Do not make the entire decoder pool
      * GPU-resident just to transfer one slice. */
-    Hr = Ps4FlushIfResourceQueued(Dev, Src);
+    Hr = Ps4FlushIfResourceQueued(Dev, Src, PS4_UMD_STAT_FLUSH_CPU);
     if (SUCCEEDED(Hr))
-        Hr = Ps4FlushIfResourceQueued(Dev, Dst);
+        Hr = Ps4FlushIfResourceQueued(Dev, Dst, PS4_UMD_STAT_FLUSH_CPU);
     if (FAILED(Hr))
         return Hr;
 
@@ -5900,7 +5910,10 @@ Ps4DestroyUnorderedAccessView(
     if (Uav->hCounterAllocation != 0)
     {
         if (Dev->CommandOffset != 0 && Uav->CounterLastQueuedBatch == Dev->CurrentBatch)
+        {
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DESTROY, 1);
             (VOID)Ps4FlushCommandBuffer(Dev);
+        }
         Ps4DeallocateStandalone(Dev, Uav->hCounterAllocation);
         Uav->hCounterAllocation = 0;
     }
@@ -12120,7 +12133,7 @@ Ps4DrawAutoCounted(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Buffer)
 {
     const ULONG *Cursor;
     ULONG Filled;
-    HRESULT Hr = Ps4FlushIfResourceQueued(Dev, Buffer);
+    HRESULT Hr = Ps4FlushIfResourceQueued(Dev, Buffer, PS4_UMD_STAT_FLUSH_CPU);
 
     if (SUCCEEDED(Hr))
         Hr = Dev->SoWriteError;
@@ -12208,7 +12221,10 @@ Ps4Flush(D3D10DDI_HDEVICE hDevice)
 {
     PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
     if (Dev != NULL)
+    {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_API, Dev->CommandOffset != 0);
         (VOID)Ps4FlushCommandBuffer(Dev);
+    }
 }
 
 /* ============================================================================
@@ -12435,6 +12451,7 @@ Ps4ReadQuerySamples(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream,
             {
                 if (DoNotFlush)
                     goto Pending;
+                Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_QUERY, Dev->CommandOffset != 0);
                 Hr = Ps4FlushCommandBuffer(Dev);
                 if (FAILED(Hr))
                     break;
@@ -12575,7 +12592,10 @@ Ps4DestroyQuery(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     if (Q->PredicateAllocation)
     {
         if (Q->PredicateBatch == Dev->CurrentBatch && Dev->CommandOffset)
+        {
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DESTROY, 1);
             (VOID)Ps4FlushCommandBuffer(Dev);
+        }
         Ps4DeallocateStandalone(Dev, Q->PredicateAllocation);
     }
     Ps4ReleaseEventBatch(Dev, Q->EventBatch);
@@ -12803,6 +12823,7 @@ Ps4ReadQueryFence(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY *Query, BOOL DoNotFlush
         {
             if (DoNotFlush)
                 return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+            Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_QUERY, Dev->CommandOffset != 0);
             Hr = Ps4FlushCommandBuffer(Dev);
             if (SUCCEEDED(Hr) && Batch == Dev->QueuedEventBatch)
                 Hr = E_FAIL;
@@ -13203,7 +13224,7 @@ Ps4ResourceReadAfterWriteHazard(
     PS4_D3D11_RESOURCE *Resource = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
     HRESULT Hr;
 
-    Hr = Ps4FlushIfResourceQueued(Dev, Resource);
+    Hr = Ps4FlushIfResourceQueued(Dev, Resource, PS4_UMD_STAT_FLUSH_HAZARD);
     if (FAILED(Hr))
         Ps4SetError(Dev, Hr);
 }
@@ -13220,7 +13241,7 @@ Ps4ShaderResourceViewReadAfterWriteHazard(
                                                 : (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
     HRESULT Hr;
 
-    Hr = Ps4FlushIfResourceQueued(Dev, Resource);
+    Hr = Ps4FlushIfResourceQueued(Dev, Resource, PS4_UMD_STAT_FLUSH_HAZARD);
     if (FAILED(Hr))
         Ps4SetError(Dev, Hr);
 }
@@ -13292,6 +13313,7 @@ Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
     PS4_D3D11_RESOURCE *Src;
     PS4_D3D11_RESOURCE *Dst;
     DXGIDDICB_PRESENT PresentCb;
+    LONGLONG Started;
     HRESULT Hr;
 
     if (pPresentData == NULL)
@@ -13321,8 +13343,11 @@ Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
     PresentCb.hContext = Dev->hContext;
     PresentCb.BroadcastContextCount = 0;
 
-    return Dev->DXGICallbacks->pfnPresentCb(
+    Started = Ps4UmdStatsLockBegin();
+    Hr = Dev->DXGICallbacks->pfnPresentCb(
         Dev->hRTDevice.handle, &PresentCb);
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_PRESENT_MICROSECONDS, Started);
+    return Hr;
 }
 
 static HRESULT APIENTRY
@@ -13357,6 +13382,7 @@ Ps4DxgiSetDisplayMode(DXGI_DDI_ARG_SETDISPLAYMODE *pDisplayModeData)
     if (Dev->KTCallbacks.pfnSetDisplayModeCb == NULL)
         return S_OK;
 
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DXGI, Dev->CommandOffset != 0);
     (VOID)Ps4FlushCommandBuffer(Dev);
 
     ZeroMemory(&Cb, sizeof(Cb));
@@ -13521,7 +13547,10 @@ Ps4DxgiRotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *pRotate
 
     Dev = (PS4_D3D11_DEVICE *)(ULONG_PTR)pRotateData->hDevice;
     if (Dev != NULL && Dev->CommandOffset > 0)
+    {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DXGI, 1);
         (VOID)Ps4FlushCommandBuffer(Dev);
+    }
 
     for (i = 0; i < pRotateData->Resources; ++i)
     {
@@ -13673,6 +13702,7 @@ Ps4DxgiBlt(DXGI_DDI_ARG_BLT *pBltData)
     Ps4MarkResourceQueued(Dev, Src);
     Ps4MarkResourceQueued(Dev, Dst);
 
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DXGI, Dev->CommandOffset != 0);
     return Ps4FlushCommandBuffer(Dev);
 }
 
@@ -13690,6 +13720,7 @@ Ps4DxgiResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pResolveData)
         (PS4_D3D11_RESOURCE *)(ULONG_PTR)pResolveData->hResource;
     if (Dev == NULL || Resource == NULL)
         return E_INVALIDARG;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DXGI, Dev->CommandOffset != 0);
     return Dev->CommandOffset != 0 ? Ps4FlushCommandBuffer(Dev) : S_OK;
 }
 
@@ -14279,7 +14310,10 @@ Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
     }
 
     if (Dev->CommandOffset > 0)
+    {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_DESTROY, 1);
         (VOID)Ps4FlushCommandBuffer(Dev);
+    }
     Ps4DestroyShaderVariant(Dev, &Dev->SoVariant);
     Ps4DeallocateStandalone(Dev, Dev->hTessRing);
     Dev->hTessRing = 0;
@@ -14746,8 +14780,10 @@ Ps4Flush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
     if ((FlushFlags & D3D11_1DDI_FLUSH_UNLESS_NO_COMMANDS) &&
         Dev != NULL && Dev->CommandOffset == 0)
         return TRUE;
-    return Dev != NULL &&
-        SUCCEEDED(Ps4FlushCommandBuffer(Dev));
+    if (Dev == NULL)
+        return FALSE;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_API, Dev->CommandOffset != 0);
+    return SUCCEEDED(Ps4FlushCommandBuffer(Dev));
 }
 
 static VOID APIENTRY

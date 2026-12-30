@@ -22,11 +22,18 @@ enum
     PS4_UMD_STAT_FLUSH_MAP,         /* Map or Lock */
     PS4_UMD_STAT_FLUSH_UPDATE,      /* UpdateSubresource */
     PS4_UMD_STAT_FLUSH_PRESENT,
+    /* The rest are for Direct3D 10 and 11 only. */
+    PS4_UMD_STAT_FLUSH_API,         /* Flush of the program or the runtime */
+    PS4_UMD_STAT_FLUSH_QUERY,       /* the program reads a query of queued commands */
+    PS4_UMD_STAT_FLUSH_HAZARD,      /* read-after-write callbacks of the runtime */
+    PS4_UMD_STAT_FLUSH_CPU,         /* a copy or DrawAuto that needs the CPU */
+    PS4_UMD_STAT_FLUSH_DXGI,        /* Blt, buffer rotation, mode set, shared resolve */
+    PS4_UMD_STAT_FLUSH_DESTROY,     /* destroyed objects that queued commands use */
     PS4_UMD_STAT_LOCKS,             /* lock calls that may wait for the GPU */
     PS4_UMD_STAT_LOCK_MICROSECONDS,
     PS4_UMD_STAT_DRAW_MICROSECONDS,     /* OpenGL: CPU time in program draws */
-    PS4_UMD_STAT_SUBMIT_MICROSECONDS,   /* OpenGL: the part spent in draw escapes */
-    PS4_UMD_STAT_PRESENT_MICROSECONDS,  /* OpenGL: time in SwapBuffers */
+    PS4_UMD_STAT_SUBMIT_MICROSECONDS,   /* OpenGL draw escapes or pfnRenderCb */
+    PS4_UMD_STAT_PRESENT_MICROSECONDS,  /* SwapBuffers or pfnPresentCb */
     PS4_UMD_STAT_COUNT
 };
 
@@ -99,7 +106,7 @@ static VOID
 Ps4UmdStatsWrite(const CHAR *Api)
 {
     ULONG Value[PS4_UMD_STAT_COUNT], Known, Milliseconds;
-    CHAR Line[512], Path[MAX_PATH + 40], Image[MAX_PATH];
+    CHAR Line[768], Path[MAX_PATH + 40], Image[MAX_PATH];
     const CHAR *Name = Image, *Next;
     DWORD Written, Tick = GetTickCount();
     HANDLE File;
@@ -108,8 +115,8 @@ Ps4UmdStatsWrite(const CHAR *Api)
     Milliseconds = Tick - (DWORD)InterlockedExchange(&Ps4UmdStatsLastTick, (LONG)Tick);
     for (i = 0; i < PS4_UMD_STAT_COUNT; ++i)
         Value[i] = (ULONG)InterlockedExchange(&Ps4UmdStats[i], 0);
-    Known = Value[PS4_UMD_STAT_FLUSH_FULL] + Value[PS4_UMD_STAT_FLUSH_MAP] +
-            Value[PS4_UMD_STAT_FLUSH_UPDATE] + Value[PS4_UMD_STAT_FLUSH_PRESENT];
+    for (Known = 0, i = PS4_UMD_STAT_FLUSH_FULL; i <= PS4_UMD_STAT_FLUSH_DESTROY; ++i)
+        Known += Value[i];
 
     Length = GetModuleFileNameA(NULL, Image, ARRAYSIZE(Image));
     Image[Length < ARRAYSIZE(Image) ? Length : ARRAYSIZE(Image) - 1U] = 0;
@@ -119,12 +126,16 @@ Ps4UmdStatsWrite(const CHAR *Api)
     /* Another thread can count between the exchanges above, so guard "other". */
     _snprintf(Line, sizeof(Line) - 1U,
               "ps4umd: %s %.64s pid=%lu ms=%lu presents=%ld draws=%lu flushes=%lu "
-              "(full=%lu map=%lu update=%lu present=%lu other=%lu) locks=%lu lock_us=%lu "
+              "(full=%lu map=%lu update=%lu present=%lu api=%lu query=%lu hazard=%lu cpu=%lu "
+              "dxgi=%lu destroy=%lu other=%lu) locks=%lu lock_us=%lu "
               "draw_us=%lu submit_us=%lu present_us=%lu\r\n",
               Api, Name, (ULONG)GetCurrentProcessId(), Milliseconds, Ps4UmdStatsPresents,
               Value[PS4_UMD_STAT_DRAWS], Value[PS4_UMD_STAT_FLUSHES],
               Value[PS4_UMD_STAT_FLUSH_FULL], Value[PS4_UMD_STAT_FLUSH_MAP],
               Value[PS4_UMD_STAT_FLUSH_UPDATE], Value[PS4_UMD_STAT_FLUSH_PRESENT],
+              Value[PS4_UMD_STAT_FLUSH_API], Value[PS4_UMD_STAT_FLUSH_QUERY],
+              Value[PS4_UMD_STAT_FLUSH_HAZARD], Value[PS4_UMD_STAT_FLUSH_CPU],
+              Value[PS4_UMD_STAT_FLUSH_DXGI], Value[PS4_UMD_STAT_FLUSH_DESTROY],
               Value[PS4_UMD_STAT_FLUSHES] > Known ? Value[PS4_UMD_STAT_FLUSHES] - Known : 0UL,
               Value[PS4_UMD_STAT_LOCKS], Value[PS4_UMD_STAT_LOCK_MICROSECONDS],
               Value[PS4_UMD_STAT_DRAW_MICROSECONDS], Value[PS4_UMD_STAT_SUBMIT_MICROSECONDS],
@@ -160,5 +171,8 @@ Ps4UmdStatsPresent(const CHAR *Api)
 
 /* The host tests compile driver functions without the Windows API. */
 #define Ps4UmdStatsAdd(Counter, Value) ((void)(Value))
+#define Ps4UmdStatsLockBegin() 0
+#define Ps4UmdStatsTimeEnd(Counter, Begin) ((void)(Begin))
+#define Ps4UmdStatsLockEnd(Begin) ((void)(Begin))
 
 #endif

@@ -42,6 +42,7 @@ typedef uint32_t ULONG;
 typedef int32_t LONG;
 typedef float FLOAT;
 typedef uint64_t ULONGLONG;
+typedef int64_t LONGLONG;
 typedef BOOL BOOLEAN;
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #include <stddef.h>
