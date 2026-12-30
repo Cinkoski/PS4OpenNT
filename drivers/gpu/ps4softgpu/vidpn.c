@@ -1701,6 +1701,7 @@ SoftGpuDdiSystemDisplayEnable(
                       (SIZE_T)Device->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL);
     }
     KeMemoryBarrier();
+    SoftGpuPlatformPrepareSystemDisplay(Device);
 
     *Width = Device->Width;
     *Height = Device->Height;

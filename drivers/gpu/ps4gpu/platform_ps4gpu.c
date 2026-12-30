@@ -14,6 +14,7 @@
 #include "ps4_hdmi.h"
 #include "ps4_hw.h"
 #include "ps4_vram_window.h"
+#include "ps4_flip_core.h"
 #include "ps4_uvd.h"
 #include "ps4_fw.h"
 #include "ps4_uvd_test_idr.h"
@@ -54,6 +55,7 @@
 #define PS4GPU_MAX_WIDTH                3840UL
 #define PS4GPU_MAX_HEIGHT               2160UL
 #define PS4GPU_VBLANK_TIMEOUT_MS        25UL
+#define PS4GPU_FLIP_TIMEOUT_MS          50UL
 #define PS4GPU_VBLANK_MIN_PERIOD_US     4000ULL
 #define PS4GPU_VBLANK_MAX_PERIOD_US     50000ULL
 
@@ -106,6 +108,7 @@ typedef struct _PS4GPU_CONTEXT
     PHYSICAL_ADDRESS    ScanoutPhys;
     ULONGLONG           ScanoutMcAddr;
     ULONGLONG           ScanoutSize;
+    PS4_FLIP_STATE      Flip; /* Protected by Device->ScanoutMutex. */
     PHYSICAL_ADDRESS    CursorPhys;
     ULONG               CursorSize;
     PVOID               CursorVa;
@@ -1278,6 +1281,136 @@ Ps4GpuCleanupContext(
     return STATUS_SUCCESS;
 }
 
+/* Wait until the buffer programmed last is on the screen. */
+static BOOLEAN
+Ps4GpuWaitForFlip(
+    _In_ const PS4GPU_CONTEXT *Context)
+{
+    const PS4_FLIP_STATE *Flip = &Context->Flip;
+    const ULONGLONG Deadline = KeQueryInterruptTime() + PS4GPU_FLIP_TIMEOUT_MS * 10000ULL;
+    const PHYSICAL_ADDRESS Unknown = {0};
+    LARGE_INTEGER Interval;
+
+    Interval.QuadPart = -10000LL; /* 1 ms */
+    for (;;)
+    {
+        if ((ULONGLONG)Ps4Dce8GetScanoutAddress(&Context->Dce8, Unknown).QuadPart ==
+            Flip->Buffer[Flip->Latest])
+        {
+            return TRUE;
+        }
+        if (KeQueryInterruptTime() >= Deadline)
+            return FALSE;
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    }
+}
+
+/*
+ * Move the picture back to the fixed scanout, for everything that writes to it
+ * directly. Without a working SDMA engine the picture there is an older one.
+ */
+static VOID
+Ps4GpuRestoreScanout(
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    PS4_FLIP_STATE *Flip = &Context->Flip;
+    ULONGLONG Fence = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (!Flip->Ready || Flip->Latest == 0)
+        return;
+
+    /* Until then the fixed scanout can still be on the screen. */
+    (VOID)Ps4GpuWaitForFlip(Context);
+    Status = Ps4SdmaCopy2D(&Context->Hw.Sdma,
+                           Context->ScanoutMcAddr,
+                           Context->Dce8.ActivePitchBytes,
+                           0UL,
+                           0UL,
+                           Context->ScanoutMcAddr + (Flip->Buffer[Flip->Latest] - Flip->Buffer[0]),
+                           Context->Dce8.ActivePitchBytes,
+                           0UL,
+                           0UL,
+                           Context->Dce8.ActiveWidth,
+                           Context->Dce8.ActiveHeight,
+                           SOFTGPU_DISPLAY_BYTES_PER_PIXEL,
+                           &Fence);
+    if (NT_SUCCESS(Status))
+    {
+        Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
+        (VOID)Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+    }
+    (VOID)Ps4Dce8QueueFlip(&Context->Dce8, Flip->Buffer[0]);
+    Flip->Latest = 0;
+}
+
+static VOID
+Ps4GpuDisableFlips(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ PCSTR Reason)
+{
+    Ps4GpuRestoreScanout(Context);
+    Context->Flip.Requested = FALSE;
+    Context->Flip.Ready = FALSE;
+    Ps4GpuLog(Ps4GpuLogError, "PS4GPU: ScanoutFlip is off until the next start: %s\n", Reason);
+}
+
+/* Return a hidden buffer for the next frame, or PS4_FLIP_NONE to write to the fixed scanout. */
+static ULONG
+Ps4GpuBeginFlip(
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    const PHYSICAL_ADDRESS Unknown = {0};
+    ULONG Slot;
+
+    PAGED_CODE();
+
+    if (!Context->Flip.Ready)
+        return PS4_FLIP_NONE;
+
+    Slot = Ps4FlipPick(&Context->Flip,
+                       (ULONGLONG)Ps4Dce8GetScanoutAddress(&Context->Dce8, Unknown).QuadPart);
+    /* After a mode change, a buffer of the old layout can be on the screen for a frame. */
+    if (Slot == PS4_FLIP_NONE && Ps4GpuWaitForFlip(Context))
+        Slot = Ps4FlipPick(&Context->Flip, Context->Flip.Buffer[Context->Flip.Latest]);
+    if (Slot == PS4_FLIP_NONE)
+        Ps4GpuDisableFlips(Context, "the display controller does not report its surface");
+    return Slot;
+}
+
+/*
+ * Show a finished frame from the next vertical blank on, without waiting for it. A
+ * frame that still waits is replaced, so a fast program is not throttled here. The
+ * first flip has to reach the screen before the driver relies on them.
+ */
+static VOID
+Ps4GpuEndFlip(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ ULONG Slot)
+{
+    PS4_FLIP_STATE *Flip = &Context->Flip;
+
+    PAGED_CODE();
+
+    Flip->Latest = Slot;
+    if (!NT_SUCCESS(Ps4Dce8QueueFlip(&Context->Dce8, Flip->Buffer[Slot])))
+    {
+        Ps4GpuDisableFlips(Context, "the display controller rejected a buffer");
+        return;
+    }
+    if (Flip->Verified)
+        return;
+    if (!Ps4GpuWaitForFlip(Context))
+    {
+        Ps4GpuDisableFlips(Context, "the first flip did not reach the screen");
+        return;
+    }
+    Flip->Verified = TRUE;
+    Ps4GpuLog(Ps4GpuLogBoot, "PS4GPU: ScanoutFlip: the first flip reached the screen\n");
+}
+
 static NTSTATUS
 Ps4GpuSetMode(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -1304,6 +1437,8 @@ Ps4GpuSetMode(
              Context->Dce8.ActiveWidth, Context->Dce8.ActiveHeight,
              Context->Dce8.ActivePitchBytes, Context->Dce8.DisplayPoweredOn ? 1U : 0U);
 
+    Ps4GpuRestoreScanout(Context);
+
     /*
      * Fast path: if DCE8 already has this exact active resolution (even if
      * temporarily blanked via SetDisplayPower(FALSE) during a VidPN commit),
@@ -1324,6 +1459,8 @@ Ps4GpuSetMode(
         if (NT_SUCCESS(Status))
         {
             Ps4Dce8FlushHdp(&Context->Dce8);
+            Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                        Context->ScanoutSize, HwMode->Pitch, HwMode->Height);
 
             if (KeGetCurrentIrql() == PASSIVE_LEVEL)
             {
@@ -1358,6 +1495,8 @@ Ps4GpuSetMode(
         (VOID)Ps4HdmiSetAvMute(&Context->Hdmi, FALSE);
         return Status;
     }
+    Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                Context->ScanoutSize, HwMode->Pitch, HwMode->Height);
 
     /* Program DCE8 DP audio BEFORE bridge audio init so DP audio packets/clock are live. */
     {
@@ -1727,6 +1866,25 @@ Ps4GpuConfigureBufferCopies(
     if (Value != 0)
         Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxBufferCopies=%lu: buffer copies up to %lu KiB use %s\n",
                   Value, PS4_WDDM_GFX_COPY_MAX_BYTES / 1024UL, Gfx3d->GfxBufferCopies ? "CP DMA" : "SDMA");
+}
+
+/* Experiment: copy each frame to a hidden buffer and show it at the vertical blank. */
+static VOID
+Ps4GpuConfigureFlips(
+    _In_ const SOFTGPU_DEVICE *Device,
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Context->Flip.Requested = NT_SUCCESS(Ps4GpuReadParameterDword(L"ScanoutFlip", &Value)) &&
+                              Value == 1 && Device->PlatformDirectScanout;
+    Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                Context->ScanoutSize, Device->ScanoutPitch, Device->Height);
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: ScanoutFlip=%lu: frames are %s\n",
+                  Value, Context->Flip.Ready ? "flipped at the vertical blank" : "copied to the screen");
 }
 
 /* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
@@ -3675,6 +3833,7 @@ SoftGpuPlatformStartScanout(
     {
         Device->PlatformDirectScanout = TRUE;
     }
+    Ps4GpuConfigureFlips(Device, Context);
 
     Ps4GpuLog(Ps4GpuLogBoot, "PS4GPU: StartScanout ok: %lux%lu pitch=%lu scanout=0x%I64x(mc=0x%I64x) va=%p HwCursor=%u IH=%u(%s) WddmDma=%u PlatformDirectScanout=%u\n",
              Device->Width,
@@ -3780,11 +3939,22 @@ static NTSTATUS NTAPI
 Ps4GpuQuiesceForWarmRestart(_In_ PVOID OpaqueContext)
 {
     PPS4GPU_CONTEXT Context = OpaqueContext;
+    PSOFTGPU_DEVICE Device = Context->WddmDma.Device;
+    LARGE_INTEGER Timeout;
     NTSTATUS Status;
 
     PAGED_CODE();
     if (InterlockedExchange(&Ps4WarmDmaSealed, 1) != 0)
         return STATUS_INVALID_DEVICE_STATE;
+
+    /* The next kernel draws to the fixed scanout. The seal stops later presents. */
+    Timeout.QuadPart = -10000000LL; /* 1 s */
+    if (Context->Flip.Ready && Device != NULL &&
+        KeWaitForSingleObject(&Device->ScanoutMutex, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS)
+    {
+        Ps4GpuRestoreScanout(Context);
+        KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+    }
 
     Status = Ps4GpuStopUvdForWarmRestart(Context);
     if (Status != STATUS_SUCCESS)
@@ -5700,10 +5870,23 @@ SoftGpuPlatformStopScanout(
             2000UL);
         if (!NT_SUCCESS(Status))
             return Status;
+        /* The next owner of the display and the next start expect the fixed scanout. */
+        Ps4GpuRestoreScanout((PPS4GPU_CONTEXT)Device->PlatformContext);
     }
 
     InterlockedExchange(&Device->ScanoutVBlankAvailable, 0);
     return Ps4GpuCleanupContext(Device);
+}
+
+VOID
+SoftGpuPlatformPrepareSystemDisplay(
+    _Inout_ PSOFTGPU_DEVICE Device)
+{
+    PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+
+    /* Do not trust Latest: the bugcheck can have stopped a flip halfway. */
+    if (Context != NULL && Context->Flip.Ready)
+        (VOID)Ps4Dce8QueueFlip(&Context->Dce8, Context->Flip.Buffer[0]);
 }
 
 NTSTATUS
@@ -5735,6 +5918,7 @@ SoftGpuPlatformSetPrimary(
         SIZE_T ClearBytes;
         KIRQL OldIrql;
 
+        Ps4GpuRestoreScanout(Context);
         KeAcquireSpinLock(&Device->ScanoutLock, &OldIrql);
         ClearBytes = min(Device->ScanoutSize,
                          (SIZE_T)Device->ScanoutPitch * (SIZE_T)Device->Height);
@@ -5886,15 +6070,25 @@ SoftGpuPlatformSetPrimary(
         {
             ULONGLONG Fence = 0;
             ULONGLONG WaitAddress;
+            ULONGLONG DstMcAddr = Context->ScanoutMcAddr;
             ULONG WaitRef;
+            ULONG FlipSlot = PS4_FLIP_NONE;
 
             Status = Ps4HwPrepareWaitGfxForSdma(&Context->Hw, PendingGfxFence,
                                                 &WaitAddress, &WaitRef);
             if (!NT_SUCCESS(Status))
                 return Status;
 
+            /* A hidden buffer holds an old picture, so only a whole frame may go there. */
+            if (CopyWidth == DstWidth && CopyHeight == DstHeight)
+                FlipSlot = Ps4GpuBeginFlip(Context);
+            if (FlipSlot != PS4_FLIP_NONE)
+                DstMcAddr += Context->Flip.Buffer[FlipSlot] - Context->Flip.Buffer[0];
+            else
+                Ps4GpuRestoreScanout(Context);
+
             Status = Ps4SdmaCopy2DWithWait(&Context->Hw.Sdma,
-                                          Context->ScanoutMcAddr,
+                                          DstMcAddr,
                                           DstPitch,
                                           0UL,
                                           0UL,
@@ -5910,11 +6104,15 @@ SoftGpuPlatformSetPrimary(
                                           &Fence);
             if (NT_SUCCESS(Status))
             {
-                /* The source and fixed scanout remain in use until SDMA retires. */
+                /* The source and the scanout remain in use until SDMA retires. */
                 Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
                 Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
                 if (NT_SUCCESS(Status))
+                {
+                    if (FlipSlot != PS4_FLIP_NONE)
+                        Ps4GpuEndFlip(Context, FlipSlot);
                     Ps4WddmDmaKickRetire(&Context->WddmDma);
+                }
                 return Status;
             }
             {
@@ -5931,6 +6129,8 @@ SoftGpuPlatformSetPrimary(
         {
             RECT CopyRect;
 
+            if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+                Ps4GpuRestoreScanout(Context);
             if (PendingGfxFence != 0)
             {
                 Status = Ps4Gfx7WaitFence(&Context->Hw.Gfx, FALSE, PendingGfxFence, 200UL);
@@ -6038,6 +6238,9 @@ SoftGpuPlatformPresentDisplayOnly(
     Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* Everything below and the callers' fallbacks update parts of the fixed scanout. */
+    Ps4GpuRestoreScanout(Context);
 
     /* Fall back to CPU composite path when software cursor compositing is required */
     if (!Device->PlatformHardwarePointer)
