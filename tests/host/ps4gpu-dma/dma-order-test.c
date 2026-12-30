@@ -6997,6 +6997,16 @@ static void TestNativeMipsSrv(void)
     CHECK(Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
     Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
     CHECK(desc[7] == PS4_3D_SRV_MIP2D_MINLOD_EMPTY);
+
+    /* Views of several levels take any min LOD up to their last level. */
+    srv = bc1;
+    CHECK(srv.MipLevels > 1);
+    srv.Flags |= ((srv.MipLevels - 1) << 8) << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
+    CHECK(Ps4WddmValidResourceMinLod(&srv) && Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
+    Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+    CHECK(desc[7] == (srv.MipLevels - 1) << 8);
+    srv.Flags += 1UL << PS4_3D_SRV_MIP2D_MINLOD_SHIFT;
+    CHECK(!Ps4WddmValidResourceMinLod(&srv) && !Ps4Gfx3dNativeMipsSrvSpan(&srv, &span));
 }
 
 static void TestNativeMip2dSrv(void)

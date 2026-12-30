@@ -7876,8 +7876,8 @@ Ps4FillSrvBinding(
         {
             if (!Ps4FillNativeMipsSrv(Srv, SrvDim, Out, OutAllocOff))
                 return FALSE;
-            if (HasHardwareResourceMinLod && Ps4WddmResourceMinLodSingleMip(Out))
-                Out->Flags |= Ps4PackResourceMinLod(Res->ResourceMinLod, Srv->MostDetailedMip, 1U);
+            if (HasHardwareResourceMinLod && (Out->MipLevels > 1U || Ps4WddmResourceMinLodSingleMip(Out)))
+                Out->Flags |= Ps4PackResourceMinLod(Res->ResourceMinLod, Srv->MostDetailedMip, Out->MipLevels);
             return TRUE;
         }
 

@@ -7519,8 +7519,8 @@ emit_min_lod_cmp_oob(GCN_CTX *c, uint32_t vdata, uint32_t ssamp, uint32_t ref, u
 
 static void
 emit_image_min_lod(GCN_CTX *c, uint32_t opcode, uint32_t mimg_op,
-                   uint32_t vaddr, uint32_t vdata, uint32_t srsrc,
-                   uint32_t ssamp, uint32_t alpha_mask, int gather, int native_mips,
+                   uint32_t vmip, uint32_t vdata, uint32_t srsrc,
+                   uint32_t ssamp, uint32_t alpha_mask, int gather,
                    uint32_t cmp_count, uint32_t cmp_ref)
 {
     const uint32_t floor = SGPR_SCRATCH0;
@@ -7538,9 +7538,9 @@ emit_image_min_lod(GCN_CTX *c, uint32_t opcode, uint32_t mimg_op,
 
     /* The empty marker has floor 16, above every possible mip. */
     mip = GCN_SRC_ZERO + PS4_IMG_MINLOD_MAX_VALID_MIP;
-    if (native_mips && opcode == SM4_OP_LD && mimg_op == MIMG_LOAD_MIP)
+    if (opcode == SM4_OP_LD && mimg_op == MIMG_LOAD_MIP)
     {
-        emit_vop2(c, VOP2_MIN_U32, c->ScratchSrc[0], mip, vaddr + 2u);
+        emit_vop2(c, VOP2_MIN_U32, c->ScratchSrc[0], mip, vmip);
         mip = GCN_VSRC(c->ScratchSrc[0]);
     }
     else if (opcode == SM4_OP_LD || gather)
@@ -8012,12 +8012,20 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
         uint32_t done = 0u;
         if (clamp)
         {
-            uint32_t load;
-            /* For volumes, only a single-mip empty view has nonzero metadata. */
+            uint32_t load, some;
             emit_sop2(c, SOP2_OR_B32, SGPR_SCRATCH0, srsrc + 7u, GCN_SRC_ZERO);
             load = emit_sopp(c, SOPP_CBRANCH_SCC0, 0);
+            emit_sop2(c, SOP2_AND_B32, SGPR_SCRATCH0, srsrc + 7u, GCN_SRC_LITERAL);
+            emit_dw(c, PS4_IMG_MINLOD_EMPTY);
+            some = emit_sopp(c, SOPP_CBRANCH_SCC0, 0);
             emit_image_min_lod_oob(c, vdata_base, srsrc, 0x8u);
             done = emit_sopp(c, SOPP_BRANCH, 0);
+            patch_branch(c, some, c->CodeLen);
+            /* The load below returns zero for a mip that the view does not have. */
+            emit_sop2(c, SOP2_LSHR_B32, SGPR_SCRATCH0, srsrc + 7u, GCN_SRC_ZERO + PS4_IMG_MINLOD_FRACTION_BITS);
+            emit_vop3(c, VOP3_CMP_GE_U32, GCN_SRC_VCC_LO, GCN_VSRC(vaddr_base + 3u), SGPR_SCRATCH0, 0u, 0u, 0u, 0u);
+            emit_vop3(c, VOP3_CNDMASK_B32, vaddr_base + 3u, GCN_SRC_NEG1_INT, GCN_VSRC(vaddr_base + 3u),
+                      GCN_SRC_VCC_LO, 0u, 0u, 0u);
             patch_branch(c, load, c->CodeLen);
         }
         emit_volume_mip_load(c, srv_slot, vaddr_base, vdata_base);
@@ -8100,13 +8108,14 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
         {
             uint32_t alpha_mask = (is_cmp || gather_cmp) ? 0u :
                                   is_gather ? (dmask == 0x8u ? 0xfu : 0u) : 0x8u;
-            if (samp && !is_gather && dim == SM4_RES_DIM_TEXTURE2D)
+            if (samp && !is_gather)
             {
                 emit_sampler_resource_min_lod(c, srsrc, ssamp);
                 ssamp = SGPR_TMP_SAMP4;
             }
-            emit_image_min_lod(c, opcode, mimg_op, vaddr_base, vdata_base, srsrc, ssamp,
-                               alpha_mask, is_gather, dim == SM4_RES_DIM_TEXTURE2D,
+            /* The mip of a load is its last address. */
+            emit_image_min_lod(c, opcode, mimg_op, vaddr_base + naddr - 1u, vdata_base, srsrc, ssamp,
+                               alpha_mask, is_gather,
                                gather_cmp ? 4u : is_cmp ? 1u : 0u, cmp_ref);
             skip = emit_sopp(c, SOPP_CBRANCH_EXECZ, 0);
         }
