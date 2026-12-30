@@ -242,6 +242,10 @@ DxgkpRenderReleaseAllocations(
  * ====================================================================== */
 /* Passes one command buffer may take before translation is deemed stuck. */
 #define DXGKP_RENDER_MAX_PASSES 64
+/* How long a render call waits for the GPU to retire one packet while the context queue is
+ * full. A user-mode driver loses the commands when this fails, and one packet can hold many
+ * slow draws, so wait longer than the other producers, but less than TdrDelay (2 s). */
+#define DXGKP_RENDER_BACKPRESSURE_MS 1000
 
 NTSTATUS
 NTAPI
@@ -700,7 +704,7 @@ RetryTrackedSubmit:
                 {
                     BackpressureDeadline =
                         KeQueryInterruptTime() +
-                        (ULONGLONG)VIDSCH_CONTEXT_BACKPRESSURE_MS * 10000ULL;
+                        (ULONGLONG)DXGKP_RENDER_BACKPRESSURE_MS * 10000ULL;
                 }
                 Status = DxgkYieldKmdTransactionForContextRoom(Adapter,
                                                                Context,
