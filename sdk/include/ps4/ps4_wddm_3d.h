@@ -448,14 +448,38 @@ Ps4WddmFormatIsSrgb(ULONG Format)
            Format == PS4_3D_FMT_B4G4R4A4_SRGB;
 }
 
-/* Liverpool2 needs packed color exports when blending these 8:8:8:8 formats. */
+/* Blending needs FP16_ABGR exports for floats of up to 16 bits and normalized channels of up to
+ * 10, as in ac_choose_spi_color_formats of Mesa. With 32_ABGR the sums are wrong. The normalized
+ * 16-bit and all 32-bit channels are blended from 32_ABGR. The D3D driver blends
+ * B8G8R8X8_UNORM as B8G8R8A8_UNORM. */
 static inline int
 Ps4WddmNeedsPackedBlendExport(PS4_3D_FORMAT Format)
 {
-    return Format == PS4_3D_FMT_B8G8R8A8_UNORM ||
-           Format == PS4_3D_FMT_R8G8B8A8_UNORM ||
-           Format == PS4_3D_FMT_B8G8R8A8_SRGB ||
-           Format == PS4_3D_FMT_R8G8B8A8_SRGB;
+    switch (Format)
+    {
+        case PS4_3D_FMT_B8G8R8A8_UNORM:
+        case PS4_3D_FMT_R8G8B8A8_UNORM:
+        case PS4_3D_FMT_B8G8R8A8_SRGB:
+        case PS4_3D_FMT_R8G8B8A8_SRGB:
+        case PS4_3D_FMT_R8G8B8A8_SNORM:
+        case PS4_3D_FMT_R8G8_UNORM:
+        case PS4_3D_FMT_R8G8_SNORM:
+        case PS4_3D_FMT_R8_UNORM:
+        case PS4_3D_FMT_R8_SNORM:
+        case PS4_3D_FMT_A8_UNORM:
+        case PS4_3D_FMT_R10G10B10A2_UNORM:
+        case PS4_3D_FMT_B5G6R5_UNORM:
+        case PS4_3D_FMT_B5G5R5A1_UNORM:
+        case PS4_3D_FMT_B4G4R4A4_UNORM:
+        case PS4_3D_FMT_B4G4R4A4_SRGB:
+        case PS4_3D_FMT_R11G11B10_FLOAT:
+        case PS4_3D_FMT_R16_FLOAT:
+        case PS4_3D_FMT_R16G16_FLOAT:
+        case PS4_3D_FMT_R16G16B16A16_FLOAT:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 /* ============================================================================
