@@ -45,12 +45,11 @@ functions = {
         "Ps4WddmDmaRunVidMmQualification", "Ps4WddmDmaEnableVidMmTransfer",
         "Ps4WddmDmaCheckDirectWcPattern", "Ps4WddmDmaRunDirectWcCopy", "Ps4WddmDmaWitnessDirectWcMismatch",
         "Ps4WddmDmaProbeDirectWc", "Ps4WddmDmaReleaseVidMmTransfer",
-        "Ps4WddmDmaProcessDpc", "Ps4WddmTranslateMrt",
+        "Ps4WddmDmaProcessDpc",
         "Ps4WddmNotifyPreemptionSynchronized", "Ps4WddmNotifyPreemption",
         "Ps4WddmDmaPreemptCommand", "Ps4WddmDmaResetEngine", "Ps4WddmDmaEngineResponsive",
         "Ps4WddmTranslateCsCounters", "Ps4Wddm3dCmdTargetEngine", "Ps4WddmTranslateSo", "Ps4WddmTranslateScratch",
         "Ps4WddmTranslateTess",
-        "Ps4WddmRangesOverlap",
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
     "ps4_gfx3d.h": (
@@ -85,7 +84,7 @@ functions = {
         "Ps4WddmValidPipelineStatsAddress", "Ps4WddmEmitComputeSetup", "Ps4WddmComputeRsrc2",
         "Ps4WddmEmitDispatch", "Ps4Gfx3dBuildMsaaReadIb", "Ps4Gfx3dBuildResolveIb",
         "Ps4Gfx3dBuildMsaaDepthSrv", "Ps4Gfx3dBuildSrvBindingDesc", "Ps4Gfx3dBuildBoundSrvDesc",
-        "Ps4Gfx3dPlaceMsaaColor", "Ps4WddmEmitMsaaProbeTarget", "Ps4WddmEmitDsv",
+        "Ps4Gfx3dPlaceMsaaColor", "Ps4WddmEmitMsaaColor", "Ps4WddmEmitMsaaProbeTarget", "Ps4WddmEmitMsaaMrt", "Ps4WddmEmitDsv",
         "Ps4WddmPositionExports", "Ps4WddmEmitGsOutputState",
         "Ps4WddmEmitColorLayers", "Ps4WddmEmitLayeredViews", "Ps4WddmEmitViewportArray",
         "Ps4Gfx3dMsaaCopyDepth", "Ps4Gfx3dMsaaTransferAddresses", "Ps4Gfx3dBuildStorageDesc", "Ps4Gfx3dBuildWddmResolveIb",
@@ -99,7 +98,8 @@ functions = {
         "Ps4Gfx3dResetExtSrvTables", "Ps4Gfx3dWriteExtSrv",
     ),
     # These follow the descriptor builders that they call.
-    "drivers/directx/ps4gpu/ps4_wddm_dma.c": ("Ps4WddmTranslateMsaaSrv", "Ps4WddmBuildExtSrvTables",
+    "drivers/directx/ps4gpu/ps4_wddm_dma.c": ("Ps4WddmRangesOverlap", "Ps4WddmTranslateMsaaTarget", "Ps4WddmTranslateMrt",
+                                             "Ps4WddmTranslateMsaaSrv", "Ps4WddmBuildExtSrvTables",
                                              "Ps4WddmSurfaceSpanBytes", "Ps4WddmSrvSpanBytes", "Ps4WddmTranslateUavs"),
     "platform_ps4gpu.c": (
         "SoftGpuPlatformDpcRoutine", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
