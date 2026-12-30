@@ -367,6 +367,22 @@ Ps4WddmArmTimerLocked(
     KeSetTimer(&Wddm->WatchdogTimer, DueTime, &Wddm->WatchdogDpc);
 }
 
+/*
+ * A timer expires on a clock tick, and the default tick is up to 15.6 ms. Ask for a 1 ms
+ * tick while the timer above can run, or PS4_WDDM_PUMP_MS would mean a whole frame.
+ */
+static VOID
+Ps4WddmRaiseClock(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ BOOLEAN Raise)
+{
+    if (Wddm->ClockRaised == Raise)
+        return;
+
+    Wddm->ClockRaised = Raise;
+    (VOID)ExSetTimerResolution(Raise ? PS4_WDDM_PUMP_MS * 10000UL : 0UL, Raise);
+}
+
 static VOID
 NTAPI
 Ps4WddmWatchdogDpcRoutine(
@@ -3593,6 +3609,7 @@ Ps4WddmDmaInit(
 
     Wddm->Initialized = TRUE;
     Wddm->Enabled = TRUE;
+    Ps4WddmRaiseClock(Wddm, TRUE);
 
     Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: WDDM_DMA: READY slab phys=0x%I64x -> GART MC=0x%I64x (%I64u MiB) "
               "bounce=%u (%I64u MiB MC=0x%I64x) gfx3d=%u (%lu slots x %lu B MC=0x%I64x)\n",
@@ -4795,6 +4812,7 @@ Ps4WddmDmaShutdown(
     if (!Wddm->Initialized)
         return STATUS_SUCCESS;
 
+    Ps4WddmRaiseClock(Wddm, FALSE);
     if (Wddm->VidMmDirectMapUncertain)
         return STATUS_DEVICE_NOT_READY;
     if (Wddm->VidMmDirectSource.Size != 0)

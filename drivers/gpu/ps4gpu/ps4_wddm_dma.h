@@ -223,6 +223,7 @@ typedef struct _PS4_WDDM_DMA_STATE
     volatile LONG64         DeferredSoftGpu;
     volatile LONG64         VirtualSubmits;
     volatile LONG64         WatchdogTicks;
+    BOOLEAN                 ClockRaised;    /* PASSIVE_LEVEL start and stop only. */
     volatile LONG64         DmaFaults;
     volatile LONG64         TdrResets;
     volatile LONG64         PreemptionRequests;
