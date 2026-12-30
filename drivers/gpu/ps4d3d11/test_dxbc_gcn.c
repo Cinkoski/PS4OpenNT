@@ -6605,7 +6605,7 @@ run_synth_ps_buffer_uavs(void)
     const char *name = "Synth_PS_Buffer_UAVs";
     /* Bonaire ISA: structured idxen+offen; typed idxen only. */
     const uint32_t expected[] = {0xe0347004u, 0xe0747000u, 0xe0c87000u,
-                                 0xe00c6000u, 0xe0106000u, 0xe0c86000u};
+                                 0xe00c6000u, 0xe01c6000u, 0xe0c86000u};
     SM4_BUF b;
     PS4_GCN_PROGRAM prog;
     uint32_t s, i, n = 0, struct_decl, typed_decl, typed_return, struct_stride;
@@ -6682,9 +6682,9 @@ run_synth_ps_buffer_uavs(void)
     for (i = 0; i < 4u; ++i)
     {
         const uint32_t pos[] = {struct_decl, struct_stride, typed_decl, typed_return};
-        const uint32_t bits[] = {0x00800000u, 2u, 2u << 11, 0x1111u};
-        const char *error = i == 3u ? "require an integer" : "Unsupported pixel buffer UAV declaration";
-        b.Data[pos[i]] ^= bits[i]; /* Counter, unaligned stride, texture, float atomic. */
+        const uint32_t bits[] = {0x00800000u, 2u, 5u << 11, 0x1111u};
+        const char *error = i == 3u ? "require an integer" : "Unsupported pixel UAV declaration";
+        b.Data[pos[i]] ^= bits[i]; /* Counter, unaligned stride, MSAA texture, float atomic. */
         if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
         {
             Ps4GcnFreeProgram(&prog);
@@ -6699,6 +6699,103 @@ run_synth_ps_buffer_uavs(void)
         b.Data[pos[i]] ^= bits[i];
     }
     printf("PASS %s: structured/typed load, store, atomic and declaration guards\n", name);
+    return 0;
+}
+
+/* Whether the instruction Op follows s_mov_b32 s48, Offset; s_load_dword* [s0:1], s48; s_waitcnt.
+ * So the descriptor of a UAV is loaded after the address, which can come from a constant buffer. */
+static int
+has_ps_table_op(const PS4_GCN_PROGRAM *prog, uint32_t offset, uint32_t load, uint32_t op)
+{
+    uint32_t i;
+
+    for (i = 0; i + 4u < prog->CodeDwords; ++i)
+        if (prog->Code[i] == 0xbeb003ffu && prog->Code[i + 1u] == offset && prog->Code[i + 2u] == load &&
+            prog->Code[i + 3u] == 0xbf8c007fu && (op == 0u || prog->Code[i + 4u] == op))
+            return 1;
+    return 0;
+}
+
+static int
+run_synth_ps_texture_uavs(void)
+{
+    /* DXBC dimensions and return types: 2D uint, 2D array unorm, 3D sint, 1D float, buffer snorm. */
+    static const uint32_t dims[] = {3u, 8u, 5u, 2u, 1u}, types[] = {4u, 1u, 3u, 5u, 2u};
+    const char *name = "Synth_PS_Texture_UAVs";
+    SM4_BUF b;
+    PS4_GCN_PROGRAM prog;
+    uint32_t s, i, atomic_slot;
+    int ok;
+
+    sm4_init(&b, 0u, 5u, 0u);
+    s = sm4_begin_inst(&b, 0x59u); sm4_push(&b, 0x208e46u); sm4_push(&b, 1u); sm4_push(&b, 1u); sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x68u); sm4_push(&b, 1u); sm4_end_inst(&b, s);
+    for (i = 0; i < 5u; ++i)
+    {
+        s = sm4_begin_inst(&b, 0x9cu | dims[i] << 11);
+        sm4_op_res_or_samp(&b, 0x1eu, i + 1u, 0u, 0);
+        sm4_push(&b, types[i] * 0x1111u);
+        sm4_end_inst(&b, s);
+    }
+    s = sm4_begin_inst(&b, 0xa3u); /* ld_uav_typed r0, cb1[0], u2 */
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_cb(&b, 1u, 0u, 0xe4u);
+    sm5_op_uav_or_tgsm_src(&b, 0x1eu, 2u, 0xe4u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xa4u); /* store_uav_typed u4, cb1[0], r0 */
+    sm5_op_uav_or_tgsm_dst(&b, 0x1eu, 4u, 0xfu);
+    sm4_op_cb(&b, 1u, 0u, 0xe4u);
+    sm4_op_src(&b, 0u, 0u, 0xe4u, 0, 0);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0xadu); /* atomic_iadd u1, cb1[0], 1 */
+    atomic_slot = b.Len + 1u;
+    sm5_op_uav_or_tgsm_dst(&b, 0x1eu, 1u, 1u);
+    sm4_op_cb(&b, 1u, 0u, 0xe4u);
+    sm4_op_imm1(&b, 1u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3du | 2u << 11); /* resinfo_uint r0, 0, u3 */
+    sm4_op_dst(&b, 0u, 0u, 0xfu);
+    sm4_op_imm1(&b, 0u);
+    sm5_op_uav_or_tgsm_src(&b, 0x1eu, 3u, 0xe4u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x79u); /* bufinfo r0.x, u5 */
+    sm4_op_dst(&b, 0u, 0u, 1u);
+    sm5_op_uav_or_tgsm_src(&b, 0x1eu, 5u, 0xe4u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x3eu); sm4_end_inst(&b, s);
+    sm4_finish(&b);
+
+    if (compile_and_verify_ex(name, b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0,
+                              0, 0, 0, NULL, NULL) != 0)
+        return -1;
+    if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+        return -1;
+    ok = prog.UsedUavMask == 0x3eu;
+    for (i = 0; i < 5u; ++i)
+        ok &= prog.PsUavs[i + 1u].Dim == dims[i] && prog.PsUavs[i + 1u].Type == types[i] &&
+              prog.PsUavs[i + 1u].Atomic == (i == 0u);
+    /* image_load with DA for the array, image_store and image_atomic_add, all with UNRM. */
+    ok &= has_ps_table_op(&prog, 0x640u, 0xc0d00030u, 0xf0007f00u);
+    ok &= has_ps_table_op(&prog, 0x680u, 0xc0d00030u, 0xf0203f00u);
+    ok &= has_ps_table_op(&prog, 0x620u, 0xc0d00030u, 0xf0441100u);
+    ok &= has_ps_table_op(&prog, 0x530u, 0xc0960030u, 0u); /* The sizes of u3 and u5. */
+    ok &= has_ps_table_op(&prog, 0x550u, 0xc0160030u, 0u);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL %s: incorrect metadata, descriptors or dimensions\n", name);
+        Ps4GcnFreeProgram(&prog);
+        return -1;
+    }
+    Ps4GcnFreeProgram(&prog);
+
+    b.Data[atomic_slot] = 2u;
+    if (!Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0, 0, &prog))
+    {
+        Ps4GcnFreeProgram(&prog);
+        fprintf(stderr, "FAIL %s: accepted an atomic on UNORM\n", name);
+        return -1;
+    }
+    printf("PASS %s: image load, store, atomic and sizes\n", name);
     return 0;
 }
 
@@ -7132,6 +7229,7 @@ main(void)
     failures += (run_synth_cs_raw_structured_typed_uav() != 0);
     failures += (run_synth_ps_raw_uav() != 0);
     failures += (run_synth_ps_buffer_uavs() != 0);
+    failures += (run_synth_ps_texture_uavs() != 0);
     failures += (run_synth_cs_uav_fence(0x04u) != 0);
     failures += (run_synth_cs_uav_fence(0x08u) != 0);
     failures += (run_synth_cs_uav_fence(0x0bu) != 0);

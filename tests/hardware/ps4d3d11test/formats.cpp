@@ -1023,9 +1023,14 @@ static void Depth(Test &T)
 
 /* ---------------------------------------------------------- typed UAVs -- */
 
-static void TypedUavs(Test &T, bool Texture)
+/* Stores texels of every format, from a dispatch, or from a draw without a target. */
+void TypedUavs(Test &T, bool Texture, bool Pixel)
 {
     ID3D11ComputeShader *Shaders[6] = {};
+    ID3D11PixelShader *PixelShaders[6] = {};
+
+    if (Pixel)
+        Cover(T);
 
     for (UINT i = 0; i < ARRAYSIZE(Formats) && !T.Bad(); ++i)
     {
@@ -1037,41 +1042,59 @@ static void TypedUavs(Test &T, bool Texture)
         /* A8_UNORM is a format for textures alone. */
         if (F.Kind > FLOAT_ || (Support(T, F.Dxgi) & Need) != Need)
             continue;
-        if (!Shaders[F.Kind])
+        if (!Shaders[F.Kind] && !PixelShaders[F.Kind])
         {
             char Text[768];
 
             sprintf(Text, "cbuffer Values : register(b0) { uint4 v[32]; };\n"
                     "%s<%s> u : register(u0);\n"
-                    "[numthreads(8, 4, 1)] void main(uint3 i : SV_DispatchThreadID) {\n"
+                    "%s\n"
                     "  uint n = i.y * 8 + i.x; u[%s] = %s(v[n]); }\n", Texture ? "RWTexture2D" : "RWBuffer", Names[F.Kind],
+                    Pixel ? "void main(float4 p : SV_Position) { uint2 i = (uint2)p.xy;" :
+                            "[numthreads(8, 4, 1)] void main(uint3 i : SV_DispatchThreadID) {",
                     Texture ? "i.xy" : "n", Integer(F) ? Types[TypeOf(F)] : "asfloat");
-            Shaders[F.Kind] = T.Cs(Text);
+            if (Pixel)
+                PixelShaders[F.Kind] = T.Ps(Text, "ps_5_0");
+            else
+                Shaders[F.Kind] = T.Cs(Text);
         }
         BYTE *Data = Image(T, F, i * 67 + 21);
         ID3D11Buffer *Constants = Values(T, F, Data);
         ID3D11Texture2D *Image2d = NULL;
         ID3D11Buffer *Buffer = NULL;
+        ID3D11UnorderedAccessView *View;
         if (Texture)
-            T.CsUav(0, T.Uav(Image2d = T.Texture(F.Dxgi, EDGE_X, EDGE_Y, 1, D3D11_BIND_UNORDERED_ACCESS)));
+            View = T.Uav(Image2d = T.Texture(F.Dxgi, EDGE_X, EDGE_Y, 1, D3D11_BIND_UNORDERED_ACCESS));
         else
-            T.CsUav(0, T.BufferUav(Buffer = T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, TEXELS * F.Bytes), F.Dxgi, TEXELS));
+            View = T.BufferUav(Buffer = T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, TEXELS * F.Bytes), F.Dxgi, TEXELS);
         if (T.Bad())
         {
             Blame(T, F.Name);
             break;
         }
-        T.Ctx->CSSetShader(Shaders[F.Kind], NULL, 0);
-        T.Ctx->CSSetConstantBuffers(0, 1, &Constants);
-        T.Dispatch(1);
+        if (Pixel)
+        {
+            T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, 1, &View, NULL);
+            T.Viewport(0, 0, EDGE_X, EDGE_Y);
+            T.Ctx->PSSetShader(PixelShaders[F.Kind], NULL, 0);
+            T.Ctx->PSSetConstantBuffers(0, 1, &Constants);
+            T.Draw(3);
+        }
+        else
+        {
+            T.CsUav(0, View);
+            T.Ctx->CSSetShader(Shaders[F.Kind], NULL, 0);
+            T.Ctx->CSSetConstantBuffers(0, 1, &Constants);
+            T.Dispatch(1);
+        }
         ExpectCodes(T, F, Data, Texture ? (const BYTE *)T.ReadTexels(Image2d, 0, EDGE_X, EDGE_Y, 1, F.Bytes) :
                                           (const BYTE *)T.ReadBuffer(Buffer, TEXELS * F.Bytes), TEXELS, 0, "store");
         Blame(T, F.Name);
     }
 }
 
-static void UavTextures(Test &T) { TypedUavs(T, true); }
-static void UavBuffers(Test &T) { TypedUavs(T, false); }
+static void UavTextures(Test &T) { TypedUavs(T, true, false); }
+static void UavBuffers(Test &T) { TypedUavs(T, false, false); }
 
 /* ------------------------------------------------- GfxTextureFormats -- */
 

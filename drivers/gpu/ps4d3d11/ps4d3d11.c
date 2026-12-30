@@ -8627,10 +8627,11 @@ Ps4FillPsUavBinding(
     PS4_3D_SRV_BINDING *Out,
     UINT *OutAllocOff)
 {
-    ULONG Format;
+    const PS4_FORMAT_INFO *Format;
+    ULONGLONG Span;
 
     /* The shader compiler refuses counters, so a view that has one is a plain view here. */
-    if (!Uav->IsBuffer || !Ps4FillUavBinding(Uav, Out, OutAllocOff))
+    if (Uav->IsBuffer != (Decl->Dim == PS4_GCN_UAV_BUFFER) || !Ps4FillUavBinding(Uav, Out, OutAllocOff))
         return FALSE;
 
     switch (Decl->Type)
@@ -8644,19 +8645,43 @@ Ps4FillPsUavBinding(
                 return FALSE;
             Out->Flags |= PS4_3D_PS_UAV_FLAG_STRUCTURED;
             break;
-        case PS4_GCN_PS_UAV_SINT:
-        case PS4_GCN_PS_UAV_UINT:
-        case PS4_GCN_PS_UAV_FLOAT:
-            Format = Decl->Type == PS4_GCN_PS_UAV_SINT ? PS4_3D_FMT_R32_SINT :
-                     Decl->Type == PS4_GCN_PS_UAV_UINT ? PS4_3D_FMT_R32_UINT : PS4_3D_FMT_R32_FLOAT;
-            if (!(Out->Flags & PS4_3D_SRV_FLAG_TYPED_BUFFER) || Out->Format != Format)
+        default:
+            if (Uav->IsBuffer && !(Out->Flags & PS4_3D_SRV_FLAG_TYPED_BUFFER))
+                return FALSE;
+            /* Shaders often declare float for UNORM and SNORM views. */
+            Format = Ps4FormatInfo(Out->Format);
+            if (Format->ImgNumber == CIK_IMG_NUM_FORMAT_UINT ? Decl->Type != PS4_GCN_PS_UAV_UINT :
+                Format->ImgNumber == CIK_IMG_NUM_FORMAT_SINT ? Decl->Type != PS4_GCN_PS_UAV_SINT :
+                Decl->Type == PS4_GCN_PS_UAV_UINT || Decl->Type == PS4_GCN_PS_UAV_SINT)
+                return FALSE;
+            if (Decl->Atomic && Format->ImgData != CIK_IMG_DATA_FORMAT_32)
                 return FALSE;
             break;
-        default:
-            return FALSE;
     }
 
-    return Ps4WddmValidPsBufferUav(Out);
+    if (!Uav->IsBuffer)
+    {
+        /* The DDI does not tell a view of one slice from one that is no array. The shader does.
+         * A cube is a 2D array for a UAV. */
+        const BOOL Is1d = Decl->Dim == PS4_GCN_UAV_TEXTURE1D || Decl->Dim == PS4_GCN_UAV_TEXTURE1DARRAY;
+        const BOOL Is3d = Decl->Dim == PS4_GCN_UAV_TEXTURE3D;
+        const BOOL Array = Decl->Dim == PS4_GCN_UAV_TEXTURE1DARRAY || Decl->Dim == PS4_GCN_UAV_TEXTURE2DARRAY;
+        const ULONG Dim = Is3d ? PS4_3D_SRV_DIM_3D :
+                          Is1d ? (Array ? PS4_3D_SRV_DIM_1D_ARRAY : PS4_3D_SRV_DIM_1D) :
+                                 (Array ? PS4_3D_SRV_DIM_2D_ARRAY : PS4_3D_SRV_DIM_2D);
+
+        if (Is1d != (Uav->Dimension == D3D10DDIRESOURCE_TEXTURE1D) ||
+            Is3d != (Uav->Dimension == D3D10DDIRESOURCE_TEXTURE3D))
+            return FALSE;
+        if (!Array && !Is3d)
+        {
+            Out->ByteSize /= Out->DepthOrArray;
+            Out->DepthOrArray = 1UL;
+        }
+        Out->Flags = (Out->Flags & ~PS4_3D_SRV_FLAG_DIM_MASK) | PS4_3D_SRV_FLAG_SET_DIM(Dim);
+    }
+
+    return Ps4WddmValidPsUav(Out, *OutAllocOff, &Span);
 }
 
 /* Appends the UAVs of the pixel shader, from the first to the last that it declares. The
@@ -8675,10 +8700,10 @@ Ps4EmitPsUavs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff, UINT Fir
     {
         PS4_D3D11_RESOURCE *Res;
 
-        if (Bindings[First + i].ByteSize == 0U)
+        Uavs[i] = Bindings[First + i];
+        if (Uavs[i].ByteSize == 0U)
             continue; /* Not declared or not bound. */
         Res = Dev->PsUavs[First + i]->Resource;
-        Uavs[i] = Bindings[First + i];
         Ps4AddPatchAddr(Dev, CmdOff, (UINT)((BYTE *)&Uavs[i].Address - (BYTE *)Cmd), Res->hAllocation,
                         Offsets[First + i], TRUE);
         Ps4MarkResourceQueued(Dev, Res);
@@ -11221,6 +11246,8 @@ Ps4EmitDrawRecord(
             if (PsUavCount == 0U)
                 FirstPsUav = i;
             PsUavCount = i + 1U - FirstPsUav;
+            if (Dev->PsUavs[i] == NULL && PsVar->PsUavs[i].Dim != PS4_GCN_UAV_BUFFER)
+                PsUavBindings[i].Flags = PS4_3D_PS_UAV_NULL_IMAGE;
             if (Dev->PsUavs[i] != NULL &&
                 !Ps4FillPsUavBinding(Dev->PsUavs[i], &PsVar->PsUavs[i], &PsUavBindings[i], &PsUavOffsets[i]))
             {

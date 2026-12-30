@@ -61,11 +61,24 @@ enum
 
 enum
 {
-    PS4_GCN_PS_UAV_RAW = 1,
-    PS4_GCN_PS_UAV_STRUCTURED,
-    PS4_GCN_PS_UAV_SINT,  /* Typed values match DXBC resource return types. */
+    PS4_GCN_PS_UAV_UNORM = 1, /* Typed values match DXBC resource return types. */
+    PS4_GCN_PS_UAV_SNORM,
+    PS4_GCN_PS_UAV_SINT,
     PS4_GCN_PS_UAV_UINT,
-    PS4_GCN_PS_UAV_FLOAT
+    PS4_GCN_PS_UAV_FLOAT,
+    PS4_GCN_PS_UAV_RAW,
+    PS4_GCN_PS_UAV_STRUCTURED
+};
+
+/* The values match DXBC resource dimensions. */
+enum
+{
+    PS4_GCN_UAV_BUFFER = 1,
+    PS4_GCN_UAV_TEXTURE1D = 2,
+    PS4_GCN_UAV_TEXTURE2D = 3,
+    PS4_GCN_UAV_TEXTURE3D = 5,
+    PS4_GCN_UAV_TEXTURE1DARRAY = 7,
+    PS4_GCN_UAV_TEXTURE2DARRAY = 8
 };
 
 #define PS4_GCN_GS_MAX_OUTPUT_SCALARS 1024u
@@ -74,7 +87,9 @@ enum
 typedef struct PS4_GCN_PS_UAV
 {
     uint16_t Stride;
-    uint8_t Type;
+    uint8_t Type;   /* PS4_GCN_PS_UAV_*, 0 without a declaration. */
+    uint8_t Dim;    /* PS4_GCN_UAV_* */
+    uint8_t Atomic; /* An atomic operation uses the typed view. */
 } PS4_GCN_PS_UAV;
 #define PS4_GCN_UNUSED_BINDING     0xffu
 

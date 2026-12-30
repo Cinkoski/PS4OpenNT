@@ -858,6 +858,7 @@ static VOID CheckPsUavDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDRS 
     PS4_WDDM_3D_CMD *Cmd = &Record.Cmd;
     PS4_3D_SRV_BINDING *Uav;
     const ULONG *Table = (const ULONG *)((PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_UAV_TBL_OFFSET);
+    const ULONG *Dims = (const ULONG *)((PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_TBL_OFF + PS4_3D_PS_UAV_DIM_OFFSET);
     ULONG i;
 
     *Cmd = *Base;
@@ -886,6 +887,9 @@ static VOID CheckPsUavDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDRS 
     for (i = 0; i < 7 * 8; ++i)
         CHECK(Table[i] == 0);
     CHECK(Table[56] == 0x34567804 && Table[57] == (0x12 | 24 << 16) && Table[58] == 4);
+    for (i = 0; i < 7 * 4; ++i)
+        CHECK(Dims[i] == 0);
+    CHECK(Dims[28] == 4);
     CHECK(Registers[mmSPI_SHADER_USER_DATA_PS_0] == (ULONG)Slot->GpuMcAddr + PS4_WDDM_3D_SLOT_PS_TBL_OFF);
     CHECK((Registers[mmDB_SHADER_CONTROL] & (CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z | CIK_DB_SHADER_EXEC_ON_HIER_FAIL |
                                              CIK_DB_SHADER_EXEC_ON_NOOP)) ==
@@ -894,7 +898,21 @@ static VOID CheckPsUavDraw(const PS4_WDDM_3D_CMD *Base, const PS4_WDDM_3D_ADDRS 
         CHECK(Registers[i] == Reference[i] || i == mmDB_SHADER_CONTROL);
     /* The tables of the other stages are where they were. */
     memcpy(Tables + PS4_WDDM_3D_SLOT_PS_UAV_OFF, (PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_UAV_OFF, 8 * 32);
+    memcpy(Tables + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF, (PUCHAR)Slot->CpuVa + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF, 8 * 16);
     CHECK(!memcmp(Slot->CpuVa, Tables, sizeof(Tables)));
+    /* Without a view, a texture has a descriptor with a type and without a size. */
+    *Uav = (PS4_3D_SRV_BINDING){.Flags = PS4_3D_PS_UAV_NULL_IMAGE};
+    Ps4Gfx3dResetExtSrvTables(Cmd, Slot->CpuVa);
+    for (i = 0; i < 8 * 8; ++i)
+        CHECK(Table[i] == (i == 59 ? CIK_SQ_RSRC_IMG_1D << 28 : 0));
+    CHECK(Dims[28] == 0);
+    *Uav = (PS4_3D_SRV_BINDING){.Address = 1, .Format = PS4_3D_FMT_R32_UINT, .Width = 24, .Height = 12,
+        .PitchBytes = 256, .ByteSize = 3 * 256 * 12, .DepthOrArray = 3, .MipLevels = 1,
+        .Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D)};
+    CHECK(!Ps4Gfx3dWriteExtSrv(&Gfx3d, Cmd, PS4_3D_EXT_STAGE_PS_UAV, 7, Uav, Mc, FALSE, Slot->CpuVa));
+    CHECK(Ps4Gfx3dWriteExtSrv(&Gfx3d, Cmd, PS4_3D_EXT_STAGE_PS_UAV, 7, Uav, Mc & ~255ULL, FALSE, Slot->CpuVa));
+    CHECK(Table[56] == 0x12345678 && Table[59] >> 28 == CIK_SQ_RSRC_IMG_3D);
+    CHECK(Dims[28] == 24 && Dims[29] == 12 && Dims[30] == 3 && Dims[31] == 1);
     if (!Addrs->Mrt && !Addrs->Dsv && !PS4_WDDM_3D_CMD_HAS_GS_SO(Cmd))
     {
         /* Writes to memory are a reason to draw without any target. */

@@ -408,6 +408,18 @@ static void TestPixelUavs(void)
     uav[1] = saved;
     uav[1].Width = 17;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
+    /* A texture covers whole rows of all its slices. */
+    uav[1] = (PS4_3D_SRV_BINDING){.Address = 1, .Format = PS4_3D_FMT_R32_UINT, .Width = 16, .Height = 2,
+        .PitchBytes = 256, .ByteSize = 256, .DepthOrArray = 2, .MipLevels = 1,
+        .Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)};
+    uav[0].Flags = PS4_3D_PS_UAV_NULL_IMAGE;
+    Patches[0].AllocationOffset = AllocationSize - 1024;
+    CHECK((AllocationSize & 255) == 0 && Render() == STATUS_SUCCESS);
+    Patches[0].AllocationOffset += 256;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = 260;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    uav[0].Flags = 0;
     uav[1] = saved;
     cmd->Ps.CodeSizeBytes = 0;
     CHECK(Render() == STATUS_INVALID_PARAMETER);

@@ -208,9 +208,9 @@ static void TestPixelBufferUavView(void)
     PS4_D3D11_RESOURCE resource = {.hAllocation = 5, .ByteSize = 48, .TotalAllocBytes = 64};
     PS4_D3D11_UAV uav = {.Resource = &resource, .IsBuffer = TRUE, .FirstElement = 1, .NumElements = 2,
         .ElementStride = 16, .IsStructuredBuffer = TRUE, .Ps4Format = PS4_3D_FMT_R32_UINT};
-    const PS4_GCN_PS_UAV structured = {.Type = PS4_GCN_PS_UAV_STRUCTURED, .Stride = 16};
-    const PS4_GCN_PS_UAV raw = {.Type = PS4_GCN_PS_UAV_RAW};
-    const PS4_GCN_PS_UAV typed = {.Type = PS4_GCN_PS_UAV_UINT};
+    const PS4_GCN_PS_UAV structured = {.Type = PS4_GCN_PS_UAV_STRUCTURED, .Stride = 16, .Dim = PS4_GCN_UAV_BUFFER};
+    const PS4_GCN_PS_UAV raw = {.Type = PS4_GCN_PS_UAV_RAW, .Dim = PS4_GCN_UAV_BUFFER};
+    const PS4_GCN_PS_UAV typed = {.Type = PS4_GCN_PS_UAV_UINT, .Dim = PS4_GCN_UAV_BUFFER};
     PS4_3D_SRV_BINDING binding = {0};
     UINT off;
 
@@ -240,7 +240,80 @@ static void TestPixelBufferUavView(void)
     CHECK(binding.Flags == (PS4_3D_SRV_FLAG_BUFFER | PS4_3D_SRV_FLAG_TYPED_BUFFER));
     uav.Ps4Format = PS4_3D_FMT_R32_SINT;
     CHECK(!Ps4FillPsUavBinding(&uav, &typed, &binding, &off));
+    uav.ElementStride = 8;
+    uav.Ps4Format = PS4_3D_FMT_R16G16B16A16_UINT;
+    uav.FirstElement = 1;
+    CHECK(Ps4FillPsUavBinding(&uav, &typed, &binding, &off) && off == 8 && binding.PitchBytes == 8);
     puts("PASS pixel UAVs: buffer views and declaration matching");
+}
+
+static void TestPixelTextureUavView(void)
+{
+    /* 32 x 8 texels of four bytes, in slices of 2 KiB, and a smaller level. */
+    PS4_D3D11_SUBRESOURCE subs[2] = {
+        {.Offset = 0, .Width = 32, .Height = 8, .Depth = 4, .RowPitch = 256, .SlicePitch = 2048},
+        {.Offset = 8192, .Width = 16, .Height = 4, .Depth = 2, .RowPitch = 256, .SlicePitch = 1024}};
+    PS4_D3D11_RESOURCE resource = {.hAllocation = 5, .TotalAllocBytes = 16384, .SubresourceCount = 2,
+        .Subresources = subs, .ArraySize = 1, .Ps4Format = PS4_3D_FMT_R8G8B8A8_UNORM};
+    PS4_D3D11_UAV uav = {.Resource = &resource, .Dimension = D3D10DDIRESOURCE_TEXTURE2D, .ArraySize = 1,
+        .Ps4Format = PS4_3D_FMT_R8G8B8A8_UNORM};
+    PS4_GCN_PS_UAV decl = {.Type = PS4_GCN_PS_UAV_FLOAT, .Dim = PS4_GCN_UAV_TEXTURE2D};
+    PS4_3D_SRV_BINDING binding = {0};
+    UINT off;
+
+    /* A shader may declare float or unorm for a UNORM view, but no integer. */
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    CHECK(off == 0 && binding.Width == 32 && binding.Height == 8 && binding.PitchBytes == 256 &&
+          PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_2D);
+    decl.Type = PS4_GCN_PS_UAV_UNORM;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    decl.Type = PS4_GCN_PS_UAV_UINT;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    uav.Ps4Format = PS4_3D_FMT_R32_UINT;
+    decl.Atomic = 1;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    uav.Ps4Format = PS4_3D_FMT_R16G16_UINT;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off)); /* No atomics on two components. */
+    decl.Atomic = 0;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    uav.Subresource = 1;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && off == 8192 && binding.Width == 16);
+    decl.Dim = PS4_GCN_UAV_BUFFER;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+
+    /* The shader tells whether a view of one slice of an array is an array. */
+    uav.Subresource = 0;
+    resource.ArraySize = 4;
+    decl.Dim = PS4_GCN_UAV_TEXTURE2D;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && binding.DepthOrArray == 1 &&
+          PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_2D);
+    decl.Dim = PS4_GCN_UAV_TEXTURE2DARRAY;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && binding.DepthOrArray == 1 &&
+          PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_2D_ARRAY);
+    uav.ArraySize = 3;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && binding.DepthOrArray == 3 && binding.ByteSize == 6144);
+    decl.Dim = PS4_GCN_UAV_TEXTURE2D;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && binding.DepthOrArray == 1 && binding.ByteSize == 2048);
+    subs[0].Offset = 128;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off)); /* Image addresses have 256-byte units. */
+    subs[0].Offset = 0;
+
+    resource.ArraySize = uav.ArraySize = 1;
+    uav.Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    uav.FirstW = 1;
+    uav.WSize = 2;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    decl.Dim = PS4_GCN_UAV_TEXTURE3D;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) && off == 2048 && binding.DepthOrArray == 2 &&
+          PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_3D);
+
+    uav.Dimension = D3D10DDIRESOURCE_TEXTURE1D;
+    subs[0].Height = 1;
+    CHECK(!Ps4FillPsUavBinding(&uav, &decl, &binding, &off));
+    decl.Dim = PS4_GCN_UAV_TEXTURE1DARRAY;
+    CHECK(Ps4FillPsUavBinding(&uav, &decl, &binding, &off) &&
+          PS4_3D_SRV_FLAG_GET_DIM(binding.Flags) == PS4_3D_SRV_DIM_1D_ARRAY);
+    puts("PASS pixel UAVs: texture views, formats and slices");
 }
 
 static void TestPixelUavOmBindings(void)
@@ -1016,6 +1089,7 @@ int main(void)
     CHECK(!Ps4DrawMayBeElided(TRUE, TRUE, FALSE, FALSE, FALSE));
     TestPixelUavOmBindings();
     TestPixelBufferUavView();
+    TestPixelTextureUavView();
     TestSoBinding();
     PS4_D3D11_DEVICE dev = {0};
     PS4_D3D11_SHADER_VARIANT vs = {0}, ps = {0};

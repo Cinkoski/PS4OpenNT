@@ -1124,6 +1124,7 @@ TestPixelUavs(void)
     static PS4_D3D11_UAV Uav = {.Resource = &Buffer};
     const PS4_WDDM_3D_CMD *Cmd;
     const PS4_3D_SRV_BINDING *Bound;
+    ULONGLONG Span;
 
     Arguments = Buffer;
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
@@ -1134,7 +1135,7 @@ TestPixelUavs(void)
     Cmd = Draw(33);
     CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Cmd->VertexOrIndexCount == 32);
     CHECK(PS4_WDDM_3D_CMD_LAYOUT_VERSION(Cmd) == PS4_WDDM_3D_CMD_VERSION_TESS);
-    CHECK(PixelUavs(Cmd, 1, 1, &Bound) && Ps4WddmValidPsBufferUav(Bound));
+    CHECK(PixelUavs(Cmd, 1, 1, &Bound) && Ps4WddmValidPsUav(Bound, 64, &Span) && Span == Bound->ByteSize);
     CHECK(Bound->Address == (UINT64_C(31) << 16) + 64);
     CHECK(Ps4WddmTess(Cmd)->RingAddress == (UINT64)g_Dev.hTessRing << 16);
     CHECK(Ps4WddmTess(Cmd)->Ds.CodeAddress ==
