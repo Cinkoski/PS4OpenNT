@@ -3023,6 +3023,12 @@ run_synth_dynamic_linking(void)
     s = sm4_begin_inst(&b, 0x68u); /* dcl_temps */
     sm4_push(&b, 1u);
     sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb10 */
+    sm4_push(&b, 10u);
+    sm4_end_inst(&b, s);
+    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb11 */
+    sm4_push(&b, 11u);
+    sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x91u); /* dcl_function_table ft7 = {fb10} */
     sm4_push(&b, 7u);
     sm4_push(&b, 1u);
@@ -3055,7 +3061,8 @@ run_synth_dynamic_linking(void)
     s = sm4_begin_inst(&b, 0x3eu);
     sm4_end_inst(&b, s);
 
-    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb10 */
+    s = sm4_begin_inst(&b, 0x2cu); /* label fb10 */
+    sm4_push(&b, 0x00111000u);
     sm4_push(&b, 10u);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x36u);
@@ -3065,7 +3072,8 @@ run_synth_dynamic_linking(void)
     s = sm4_begin_inst(&b, 0x3eu);
     sm4_end_inst(&b, s);
 
-    s = sm4_begin_inst(&b, 0x90u); /* dcl_function_body fb11 */
+    s = sm4_begin_inst(&b, 0x2cu); /* label fb11 */
+    sm4_push(&b, 0x00111000u);
     sm4_push(&b, 11u);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x36u);
