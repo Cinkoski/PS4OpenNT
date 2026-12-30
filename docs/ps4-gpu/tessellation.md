@@ -251,7 +251,6 @@ patches.
 |---|---|---|
 | 21, `PS4_WDDM_3D_CMD_VERSION_TESS_MRT` | `Mrt` | `TessTail.Tess` |
 | 22, `PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT` | `GsMrt`: geometry shader and targets | `HighTess` |
-| 23, `PS4_WDDM_3D_CMD_VERSION_TESS_PS_UAVS` | `CsUavs`: pixel-shader UAVs 1 to 7 | `TessTail.Tess` |
 | 24, `PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO` | `DrawAuto` | `TessTail.Tess` |
 
 The part without patches is where the version without patches has it, and it is validated,
@@ -262,9 +261,8 @@ Version 22 has no room for vertex buffers 4 to 31 and viewports 1 to 15, because
 patches take that place. The user-mode driver leaves out buffers that the vertex shader
 does not read; a draw that needs one of the two ends with `E_NOTIMPL`.
 
-Version 23 has all limits of version 10: direct draws, one color target and buffers
-only, no depth buffer, MSAA, query, predicate, geometry shader or SRV section, and it
-needs `GfxExperimentalPsUavs`.
+Version 23 no longer exists. Pixel-shader UAVs are a section of the record extension, which
+goes with every version here, and need `GfxExperimentalPsUavs`.
 
 Version 24 has a vertex count of 0. The draw packet is the one of version 16: the hardware
 divides the bytes that the stream output has written by the stride and, as for an indirect
