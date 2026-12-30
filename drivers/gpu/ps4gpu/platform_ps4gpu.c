@@ -1694,6 +1694,24 @@ Ps4GpuConfigureUnsnoopedRam(
                   Value, Gmc->UnsnoopedSlab ? "unsnooped" : "snooped");
 }
 
+/* Experiment: let consecutive draws share a fence (1) and also a cache flush (2). */
+static VOID
+Ps4GpuConfigureDrawBatch(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxDrawBatch", &Value)) || Value > PS4_WDDM_GFX_BATCH_FLUSHES)
+        Value = PS4_WDDM_GFX_BATCH_OFF;
+    Wddm->GfxBatchMode = Value;
+    if (Value != PS4_WDDM_GFX_BATCH_OFF)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxDrawBatch=%lu: up to %lu draws share a fence%s\n",
+                  Value, PS4_GFX7_MAX_BATCH_IBS,
+                  Value == PS4_WDDM_GFX_BATCH_FLUSHES ? " and their cache flush" : "");
+}
+
 /* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
  * the audio clock correction off. */
 static VOID
@@ -3424,6 +3442,10 @@ SoftGpuPlatformStartScanout(
         {
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4WddmDmaInit failed (0x%08lx), using software WDDM DMA\n",
                       WddmStatus);
+        }
+        else
+        {
+            Ps4GpuConfigureDrawBatch(&Context->WddmDma);
         }
     }
 

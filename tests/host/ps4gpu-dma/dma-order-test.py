@@ -149,9 +149,9 @@ times = re.search(r"^typedef struct _PS4_WDDM_TIMES\n\{.*?^\} PS4_WDDM_TIMES, \*
                   ps4_wddm, re.MULTILINE | re.DOTALL).group()
 fixture = fixture.replace("/* WDDM times */", times, 1)
 # Every submission to a ring marks the GPU busy first.
-submits = re.findall(r"^( +)Status = Ps4(?:Gfx7SubmitIbNonBlocking|SdmaBatchCommit)\(", dma_implementation, re.MULTILINE)
+submits = re.findall(r"^( +)Status = Ps4(?:Gfx7SubmitIbsNonBlocking|SdmaBatchCommit)\(", dma_implementation, re.MULTILINE)
 assert len(submits) == 4 and len(re.findall(
-    r"^ +Ps4WddmTimesStartLocked\(Wddm\);\n +Status = Ps4(?:Gfx7SubmitIbNonBlocking|SdmaBatchCommit)\(",
+    r"^ +Ps4WddmTimesStartLocked\(Wddm\);\n +Status = Ps4(?:Gfx7SubmitIbsNonBlocking|SdmaBatchCommit)\(",
     dma_implementation, re.MULTILINE)) == 4
 assert "ASSERT(Ps4WddmSetSlotState" not in dma_implementation
 assert "Ps4WddmTransitionSlotLocked" in dma_implementation

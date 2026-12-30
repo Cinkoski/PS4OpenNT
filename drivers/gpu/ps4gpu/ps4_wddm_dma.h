@@ -80,6 +80,28 @@ typedef struct _PS4_WDDM_TIMES
     ULONGLONG       Stalls;
 } PS4_WDDM_TIMES, *PPS4_WDDM_TIMES;
 
+/* GfxDrawBatch: how the draws and clears of a submission go to the GFX ring. */
+#define PS4_WDDM_GFX_BATCH_OFF      0UL /* Each IB has a fence and an interrupt of its own. */
+#define PS4_WDDM_GFX_BATCH_FENCES   1UL /* Several IBs share them, with every cache flush. */
+#define PS4_WDDM_GFX_BATCH_FLUSHES  2UL /* As 1, but draws without hazards also share the flush. */
+
+/* IBs that are built and wait for their submission. They take the slots from
+ * GfxIbNextSlot on, which only the submission moves. Empty outside of Lock. */
+typedef struct _PS4_WDDM_GFX_BATCH
+{
+    PS4_GFX7_IB             Ibs[PS4_GFX7_MAX_BATCH_IBS];
+    ULONG                   Count;
+    ULONG                   StartOffset;    /* Of the first record, to build it again. */
+    ULONG                   Draws;
+    ULONG                   Clears;
+    ULONG                   Blts;
+    ULONG                   Dispatches;
+    PULONG                  LastIb;
+    BOOLEAN                 LastCanOverlap; /* LastTargets is valid. */
+    PS4_GFX3D_TARGETS       LastTargets;
+    PS4_GFX3D_TARGETS       NextTargets;
+} PS4_WDDM_GFX_BATCH, *PPS4_WDDM_GFX_BATCH;
+
 typedef struct _PS4_WDDM_DMA_STATE
 {
     PSOFTGPU_DEVICE         Device;
@@ -131,6 +153,8 @@ typedef struct _PS4_WDDM_DMA_STATE
     ULONG                   GfxIbNextSlot;
     ULONGLONG               GfxIbSlotFence[PS4_WDDM_GFX_IB_SLOTS];
     BOOLEAN                 Gfx3dReady;
+    ULONG                   GfxBatchMode;   /* PS4_WDDM_GFX_BATCH_*; set at start. */
+    PS4_WDDM_GFX_BATCH      GfxBatch;
 
     /* Lock order (MUST match SoftGpuDdiSubmitCommand):
      *   Device->FenceLock -> WddmDma->Lock -> (Sdma->Engine[0].RingLock | Gfx->GfxRing.RingLock) */

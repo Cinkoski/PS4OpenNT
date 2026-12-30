@@ -65,7 +65,7 @@ gfx_submit = re.search(
     re.MULTILINE | re.DOTALL,
 ).group()
 gfx_nonblock = re.search(
-    r"^NTSTATUS\nPs4Gfx7SubmitIbNonBlocking\(.*?^\}",
+    r"^NTSTATUS\nPs4Gfx7SubmitIbsNonBlocking\(.*?^\}",
     gfx,
     re.MULTILINE | re.DOTALL,
 ).group()

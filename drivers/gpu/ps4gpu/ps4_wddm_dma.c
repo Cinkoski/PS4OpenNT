@@ -246,8 +246,8 @@ Ps4WddmTimesBegin(
 
 /*
  * Close the interval since the last call. It was busy if work is still outstanding. If
- * not, the work completed somewhere in it. A completion interrupt per IB keeps the
- * intervals short.
+ * not, the work completed somewhere in it. A completion interrupt per IB, or per batch
+ * of them, keeps the intervals short.
  */
 static VOID
 Ps4WddmTimesUpdateLocked(
@@ -2206,10 +2206,118 @@ Abort:
 }
 
 /*
+ * Submit the IBs of the batch with one fence. The batch is empty afterwards in any case;
+ * after a failure its records can be built again from StartOffset.
+ */
+static NTSTATUS
+Ps4WddmSubmitGfxBatchLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Out_ PULONGLONG OutHwFence)
+{
+    PPS4_WDDM_GFX_BATCH Batch = &Wddm->GfxBatch;
+    const ULONG Count = Batch->Count;
+    NTSTATUS Status;
+    ULONG i;
+
+    Batch->Count = 0UL;
+    Batch->LastCanOverlap = FALSE;
+    KeMemoryBarrier();
+
+    Ps4WddmTimesStartLocked(Wddm);
+    Status = Ps4Gfx7SubmitIbsNonBlocking(Wddm->Gfx, Batch->Ibs, Count, OutHwFence);
+    if (!NT_SUCCESS(Status))
+    {
+        /* One of the IBs may have had the CLEAR_STATE. */
+        if (Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF)
+            InterlockedExchange(&Wddm->Gfx3d->WddmNeedsClearState, 1);
+        return Status;
+    }
+
+    /* WDDM 3D IB modified GFX7 context/SH state; force ps4ogl's next draw to CLEAR_STATE + I$ flush */
+    InterlockedExchange(&Wddm->Gfx3d->BaseStateInitialized, 0);
+
+    for (i = 0; i < Count; ++i)
+    {
+        Wddm->GfxIbSlotFence[Wddm->GfxIbNextSlot] = *OutHwFence;
+        Wddm->GfxIbNextSlot = (Wddm->GfxIbNextSlot + 1UL) % Wddm->GfxIbSlotCount;
+    }
+    Wddm->LastGfxFence = *OutHwFence;
+
+    if (Batch->Draws + Batch->Dispatches != 0UL)
+        InterlockedAdd64(&Wddm->HwGfx3dDraws, (LONG64)Batch->Draws + Batch->Dispatches);
+    if (Batch->Clears != 0UL)
+        InterlockedAdd64(&Wddm->HwGfx3dClears, (LONG64)Batch->Clears);
+    if (Batch->Blts != 0UL)
+        InterlockedAdd64(&Wddm->HwGfx3dBlts, (LONG64)Batch->Blts);
+    if (Batch->Dispatches != 0UL)
+        InterlockedAdd64(&Wddm->Gfx3d->ComputeCount, (LONG64)Batch->Dispatches);
+    return STATUS_SUCCESS;
+}
+
+/* Add the IB of the record at Offset, which is in the slot behind those of the batch. */
+static VOID
+Ps4WddmAppendGfxBatchLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG Op,
+    _In_ BOOLEAN Batchable,
+    _In_ ULONG Offset,
+    _Inout_ PULONG IbCpu,
+    _In_ ULONGLONG IbMcAddr,
+    _In_ ULONG IbDwords)
+{
+    PPS4_WDDM_GFX_BATCH Batch = &Wddm->GfxBatch;
+    PPS4_GFX7_IB Ib = &Batch->Ibs[Batch->Count];
+
+    if (Batch->Count == 0UL)
+    {
+        Batch->StartOffset = Offset;
+        Batch->Draws = Batch->Clears = Batch->Blts = Batch->Dispatches = 0UL;
+        Batch->LastCanOverlap = FALSE;
+    }
+
+    Ib->McAddr = IbMcAddr;
+    Ib->Dwords = IbDwords;
+    Ib->JoinsNext = FALSE;
+
+    if (Batchable && Wddm->GfxBatchMode == PS4_WDDM_GFX_BATCH_FLUSHES)
+    {
+        BOOLEAN CanOverlap = Ps4Gfx3dGetDrawTargets(Cmd, &Batch->NextTargets);
+
+        if (Batch->LastCanOverlap && CanOverlap &&
+            RtlEqualMemory(&Batch->LastTargets, &Batch->NextTargets, sizeof(Batch->LastTargets)))
+        {
+            PPS4_GFX7_IB Previous = Ib - 1;
+
+            Previous->JoinsNext = Ps4Gfx3dJoinDraws(Batch->LastIb, &Previous->Dwords, IbCpu, IbDwords);
+        }
+        else if (CanOverlap)
+        {
+            Batch->LastTargets = Batch->NextTargets;
+        }
+        Batch->LastCanOverlap = CanOverlap;
+        Batch->LastIb = IbCpu;
+    }
+
+    if (Op == PS4_3D_OP_DRAW)
+        Batch->Draws++;
+    else if (Op == PS4_3D_OP_CLEAR_RTV || Op == PS4_3D_OP_CLEAR_DSV || Op == PS4_3D_OP_CLEAR_UAV)
+        Batch->Clears++;
+    else if (Op == PS4_3D_OP_DISPATCH)
+        Batch->Dispatches++;
+    else if (Op == PS4_3D_OP_BLT_CONVERT || Op == PS4_3D_OP_BLT_VOLUME_SLICE)
+        Batch->Blts++;
+    Batch->Count++;
+}
+
+/*
  * Emit a contiguous run of GFX7 3D commands (CLEAR_RTV, CLEAR_DSV, DRAW,
  * BLT_CONVERT) from a PS4_WDDM_3D_CMD stream onto GFX Ring 0 using the
  * dedicated circular GTT IB + descriptor-table pool.
  * Caller holds Wddm->Lock. Never blocks at DISPATCH_LEVEL.
+ *
+ * Every record has its own slot with its IB and tables. GfxBatchMode decides how many
+ * consecutive plain records share a submission; without it, that is always one.
  */
 static NTSTATUS
 Ps4WddmTryEmit3dGfxRunLocked(
@@ -2224,10 +2332,11 @@ Ps4WddmTryEmit3dGfxRunLocked(
     ULONG Offset = StartOffset;
     ULONGLONG DoneGfx;
     ULONGLONG LastFence = 0ULL;
+    PPS4_WDDM_GFX_BATCH Batch = &Wddm->GfxBatch;
     ULONG EmittedIbs = 0UL;
-    ULONG BatchDraws = 0UL;
-    ULONG BatchClears = 0UL;
-    ULONG BatchBlts = 0UL;
+    ULONG Limit = 1UL;
+    BOOLEAN SubmitNow = FALSE;
+    NTSTATUS Status;
 
     *OutEngine = Ps4WddmEngineNone;
     *OutHwFence = 0ULL;
@@ -2240,9 +2349,55 @@ Ps4WddmTryEmit3dGfxRunLocked(
     }
 
     DoneGfx = Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE);
+    Batch->Count = 0UL;
 
-    while (Offset <= EndOffset - sizeof(PS4_WDDM_3D_CMD))
+    /* An idle GPU gets the first record at once and the next ones in growing batches. */
+    if (Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF && DoneGfx < Wddm->LastGfxFence)
+        Limit = PS4_GFX7_MAX_BATCH_IBS;
+
+    for (;;)
     {
+        const BOOLEAN AtEnd = Offset > EndOffset - sizeof(PS4_WDDM_3D_CMD);
+
+        if (Batch->Count != 0UL && (AtEnd || SubmitNow || Batch->Count >= Limit))
+        {
+            const ULONG Count = Batch->Count;
+            ULONGLONG BatchFence = 0ULL;
+
+            SubmitNow = FALSE;
+            if (Count > 1UL &&
+                InterlockedCompareExchange(&Wddm->Gfx3d->WddmNeedsClearState, 0, 0) != 0)
+            {
+                /* ps4ogl used the ring after a record of the batch was built, so its first
+                 * record needs the CLEAR_STATE. Build that one again, and submit it alone. */
+                Offset = Batch->StartOffset;
+                Batch->Count = 0UL;
+                Limit = 1UL;
+                continue;
+            }
+
+            Status = Ps4WddmSubmitGfxBatchLocked(Wddm, &BatchFence);
+            if (Status == STATUS_DEVICE_BUSY)
+            {
+                Offset = Batch->StartOffset;
+                if (EmittedIbs != 0UL)
+                    break;
+                return STATUS_DEVICE_BUSY;
+            }
+            if (!NT_SUCCESS(Status))
+            {
+                Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: SubmitIbsNonBlocking count=%lu failed 0x%08lX\n",
+                          Count, (ULONG)Status);
+                return Status;
+            }
+            LastFence = BatchFence;
+            EmittedIbs += Count;
+            if (Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF)
+                Limit = min(Limit * 2UL, PS4_GFX7_MAX_BATCH_IBS);
+        }
+        if (AtEnd)
+            break;
+
         const PS4_WDDM_3D_CMD *Cmd = (const PS4_WDDM_3D_CMD *)(DmaBase + Offset);
         PS4_WDDM_3D_CMD LocalCmd;
         const PS4_WDDM_3D_CMD *BuildCmd = Cmd;
@@ -2257,18 +2412,31 @@ Ps4WddmTryEmit3dGfxRunLocked(
         ULONGLONG SlotMc;
         ULONGLONG IbMcAddr = 0ULL;
         ULONG IbDwords = 0UL;
-        ULONGLONG CmdFence = 0ULL;
-        NTSTATUS Status;
+        BOOLEAN Batchable;
 
         if (Cmd->Magic != PS4_WDDM_3D_CMD_MAGIC ||
             !PS4_WDDM_3D_CMD_VALID_VERSION(Cmd) ||
             (RecordSize = Ps4WddmRecordSize(Cmd, EndOffset - Offset)) == 0UL ||
             !Ps4WddmValidExtLayout(Cmd))
         {
-            return STATUS_INVALID_PARAMETER;
+            Status = STATUS_INVALID_PARAMETER;
+            goto Fail;
         }
         if (Ps4WddmHasExtSrvs(Cmd) && !Wddm->Gfx3d->ExperimentalSrvExtEnabled)
-            return STATUS_NOT_SUPPORTED;
+        {
+            Status = STATUS_NOT_SUPPORTED;
+            goto Fail;
+        }
+
+        /* Submit the batch before a record that is no part of it, and before a build that
+         * would take the CLEAR_STATE from its first record. */
+        Batchable = Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF && Ps4Gfx3dIsPlainRecord(Cmd);
+        if (Batch->Count != 0UL &&
+            (!Batchable || InterlockedCompareExchange(&Wddm->Gfx3d->WddmNeedsClearState, 0, 0) != 0))
+        {
+            SubmitNow = TRUE;
+            continue;
+        }
 
         if (Ps4Wddm3dCmdTargetEngine(Cmd) != Ps4WddmEngineGfx)
             break;
@@ -2297,13 +2465,18 @@ Ps4WddmTryEmit3dGfxRunLocked(
         }
 
         /* Ensure the next circular IB+descriptor slot is no longer read by GPU */
-        SlotIdx = Wddm->GfxIbNextSlot;
+        SlotIdx = (Wddm->GfxIbNextSlot + Batch->Count) % Wddm->GfxIbSlotCount;
         if (Wddm->GfxIbSlotFence[SlotIdx] != 0ULL &&
             DoneGfx < Wddm->GfxIbSlotFence[SlotIdx])
         {
             DoneGfx = Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE);
             if (DoneGfx < Wddm->GfxIbSlotFence[SlotIdx])
             {
+                if (Batch->Count != 0UL)
+                {
+                    SubmitNow = TRUE;
+                    continue;
+                }
                 if (EmittedIbs != 0UL)
                     break;
                 return STATUS_DEVICE_BUSY;
@@ -2328,7 +2501,8 @@ Ps4WddmTryEmit3dGfxRunLocked(
         else if (!Ps4WddmTranslate3dAddrs(Wddm, Cmd, &Addrs, &Mrt, &Msaa, &MsaaDepth))
         {
             Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: address translation failed for op=%lu\n", Cmd->Op);
-            return STATUS_INVALID_ADDRESS;
+            Status = STATUS_INVALID_ADDRESS;
+            goto Fail;
         }
 
         SlotCpu = (PUCHAR)Wddm->GfxIbPool.CpuVa + ((SIZE_T)SlotIdx * PS4_WDDM_GFX_IB_SLOT_SIZE);
@@ -2348,7 +2522,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
         {
             Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: BuildWddmCmdIb op=%lu failed 0x%08lX\n",
                       Cmd->Op, (ULONG)Status);
-            return Status;
+            goto Fail;
         }
 
         if (IbDwords == 0UL)
@@ -2365,69 +2539,31 @@ Ps4WddmTryEmit3dGfxRunLocked(
             {
                 Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: extended tables op=%lu failed 0x%08lX\n",
                           Cmd->Op, (ULONG)Status);
-                return Status;
+                goto Fail;
             }
         }
 
-        KeMemoryBarrier();
-
-        Ps4WddmTimesStartLocked(Wddm);
-        Status = Ps4Gfx7SubmitIbNonBlocking(Wddm->Gfx, IbMcAddr, IbDwords, &CmdFence);
-        if (Status == STATUS_DEVICE_BUSY)
-        {
-            if (EmittedIbs != 0UL)
-                break;
-            return STATUS_DEVICE_BUSY;
-        }
-        if (!NT_SUCCESS(Status))
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: WDDM_3D: SubmitIbNonBlocking op=%lu failed 0x%08lX\n",
-                      Cmd->Op, (ULONG)Status);
-            return Status;
-        }
-
-        /* WDDM 3D IB modified GFX7 context/SH state; force ps4ogl's next draw to CLEAR_STATE + I$ flush */
-        InterlockedExchange(&Wddm->Gfx3d->BaseStateInitialized, 0);
-
-        Wddm->GfxIbSlotFence[SlotIdx] = CmdFence;
-        Wddm->GfxIbNextSlot = (SlotIdx + 1UL) % Wddm->GfxIbSlotCount;
-        LastFence = CmdFence;
-        Wddm->LastGfxFence = CmdFence;
-        EmittedIbs++;
+        Ps4WddmAppendGfxBatchLocked(Wddm, Cmd, BuildCmd->Op, Batchable, Offset,
+                                    (PULONG)(SlotCpu + (SIZE_T)(IbMcAddr - SlotMc)), IbMcAddr, IbDwords);
+        SubmitNow = !Batchable;
 
         if (BuildCmd->Op == PS4_3D_OP_DRAW)
         {
-            BatchDraws++;
             if (IsBoOp)
             {
                 if (InterlockedCompareExchange(&Wddm->LoggedFirstBoGfx3dDraw, 1, 0) == 0)
                 {
-                    Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: WDDM BO GFX7 programmable 3D draw ACTIVE (rtv=%lux%lu fmt=%lu topo=%lu cnt=%lu fence=%I64u)\n",
+                    Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: WDDM BO GFX7 programmable 3D draw ACTIVE (rtv=%lux%lu fmt=%lu topo=%lu cnt=%lu)\n",
                               BuildCmd->RtvWidth, BuildCmd->RtvHeight, BuildCmd->RtvFormat,
-                              BuildCmd->Topology, BuildCmd->VertexOrIndexCount, CmdFence);
+                              BuildCmd->Topology, BuildCmd->VertexOrIndexCount);
                 }
             }
             else if (InterlockedCompareExchange(&Wddm->LoggedFirstGfx3dDraw, 1, 0) == 0)
             {
-                Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: WDDM GFX7 programmable 3D draw ACTIVE (rtv=%lux%lu fmt=%lu topo=%lu cnt=%lu fence=%I64u)\n",
+                Ps4GpuLog(Ps4GpuLogTrace, "ps4gpu: WDDM GFX7 programmable 3D draw ACTIVE (rtv=%lux%lu fmt=%lu topo=%lu cnt=%lu)\n",
                           BuildCmd->RtvWidth, BuildCmd->RtvHeight, BuildCmd->RtvFormat,
-                      BuildCmd->Topology, BuildCmd->VertexOrIndexCount, CmdFence);
+                      BuildCmd->Topology, BuildCmd->VertexOrIndexCount);
             }
-        }
-        else if (BuildCmd->Op == PS4_3D_OP_CLEAR_RTV ||
-                 BuildCmd->Op == PS4_3D_OP_CLEAR_DSV ||
-                 BuildCmd->Op == PS4_3D_OP_CLEAR_UAV)
-        {
-            BatchClears++;
-        }
-        else if (BuildCmd->Op == PS4_3D_OP_DISPATCH)
-        {
-            InterlockedIncrement64(&Wddm->Gfx3d->ComputeCount);
-            BatchDraws++;
-        }
-        else if (BuildCmd->Op == PS4_3D_OP_BLT_CONVERT || BuildCmd->Op == PS4_3D_OP_BLT_VOLUME_SLICE)
-        {
-            BatchBlts++;
         }
 
         Offset += RecordSize;
@@ -2439,15 +2575,15 @@ Ps4WddmTryEmit3dGfxRunLocked(
         *OutEngine = Ps4WddmEngineGfx;
         *OutHwFence = LastFence;
         InterlockedIncrement64(&Wddm->HwGfx3dSubmits);
-        if (BatchDraws != 0UL)
-            InterlockedAdd64(&Wddm->HwGfx3dDraws, (LONG64)BatchDraws);
-        if (BatchClears != 0UL)
-            InterlockedAdd64(&Wddm->HwGfx3dClears, (LONG64)BatchClears);
-        if (BatchBlts != 0UL)
-            InterlockedAdd64(&Wddm->HwGfx3dBlts, (LONG64)BatchBlts);
     }
 
     return STATUS_SUCCESS;
+
+Fail:
+    /* The records in front of the bad one still run. */
+    if (Batch->Count != 0UL)
+        (VOID)Ps4WddmSubmitGfxBatchLocked(Wddm, &LastFence);
+    return Status;
 }
 
 /*
