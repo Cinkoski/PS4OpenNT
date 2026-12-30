@@ -98,7 +98,7 @@ creates a device. Every line goes to the debug output and to
 `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`:
 
 ```text
-ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=0 submit_us=96000 present_us=150000 slots=0 hazards=0
+ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=130000 submit_us=96000 present_us=150000 slots=0 hazards=0 gpu_us=3900000 gpu_unsure_us=210000 gpu_starts=2400 kmd_render_us=20000 kmd_emit_us=60000 kmd_submits=1010 kmd_queued=1300 kmd_stalls=700
 ```
 
 | Field | Meaning, since the line before |
@@ -113,6 +113,7 @@ ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=
 | `cpu` | Direct3D 10 and 11: a copy or `DrawAuto` that the CPU does |
 | `dxgi`, `destroy` | Direct3D 10 and 11: DXGI blt, buffer rotation, mode set and shared resolve; destroyed objects that queued commands use |
 | `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
+| `draw_us` | Direct3D 10 and 11: the CPU time inside draw calls, including the submissions that they cause (`full`); up to 1 microsecond per draw is lost to rounding |
 | `submit_us`, `present_us` | Direct3D 10 and 11: the microseconds in the submission and present calls of the kernel |
 | `slots` | Direct3D 10 and 11: allocations added because the GPU still used every copy of a buffer that the program discarded; it falls to zero when the copies are enough or a limit is reached |
 | `hazards` | Direct3D 10 and 11: reports of the runtime that a draw will read what queued commands write; the GPU handles this without a submission |
@@ -122,8 +123,29 @@ instance), `flushes` their kernel escapes, `locks` and `lock_us` fence waits, an
 all reasons except `other` stay zero. There, `draw_us` is the CPU time inside program
 draws, `submit_us` the part of it in draw escapes, and `present_us` the time in
 `SwapBuffers`. A large `draw_us - submit_us` means that the CPU spends its time
-preparing vertices and state. Direct3D leaves `draw_us` at zero, and Direct3D 9 also
-the other two.
+preparing vertices and state. Direct3D 9 leaves these three at zero.
+
+The line of Direct3D 10 and 11 ends with counters of `ps4gpu.sys`. They cover the WDDM
+queue (GFX ring and SDMA engine 0) of all processes, DWM included. They are missing if
+the kernel driver is older, and start when the first program asks for them.
+
+| Field | Meaning, since the line before |
+|---|---|
+| `gpu_us` | work was certainly outstanding on the GPU |
+| `gpu_unsure_us` | intervals in which the last outstanding work completed; the driver does not know when. The busy time is between `gpu_us` and `gpu_us + gpu_unsure_us` |
+| `gpu_starts` | command buffers and copies that found the GPU idle |
+| `kmd_render_us` | CPU time for checking and patching draw records, inside `submit_us` |
+| `kmd_emit_us` | CPU time for building GPU commands and writing the rings; part of it runs in interrupts, outside `submit_us` |
+| `kmd_submits`, `kmd_queued` | submissions to the queue, and the sum of the submissions that waited in front of each; `kmd_queued / kmd_submits` is the average queue length |
+| `kmd_stalls` | attempts that left work for later, because command buffer slots or an engine were busy |
+
+Busy means submitted and not completed. It includes cache flushes and waiting behind
+other work of the same ring, so it is not the load of the shader cores. It excludes
+draws of `ps4ogl.dll`, VidMm copies on SDMA engine 1 and video decoding.
+
+`gpu_us` near `ms * 1000` means that the GPU limits the frame rate. If
+`gpu_us + gpu_unsure_us` is far below it, the CPU does. `submit_us - kmd_render_us -
+kmd_emit_us` is about the time in `dxgkrnl.sys`, including its waits for queue room.
 
 A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. A
 `submit_us` near it means that submission waits, as when too much work is queued. A

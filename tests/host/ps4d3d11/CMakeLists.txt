@@ -246,7 +246,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4ViewportScissor Ps4LayerRows Ps4DsvStencilOffset Ps4EmitDrawRecord Ps4TryDrawRecord
-              Ps4OutputsPosition Ps4EmitDraw)
+              Ps4OutputsPosition Ps4EmitDrawRecords Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()
