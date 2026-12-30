@@ -69,6 +69,10 @@ static const CASE Cases[] = {
     {{16, 16, 8, 1, 1, 16, TRUE}, {{0, 128, 8, 1024}}, 0x2000},
     /* A row texture: every level is a single row of at least 256 bytes. */
     {{64, 1, 1, 1, 3, 2, FALSE}, {{0, 256, 1, 256}, {0x100, 256, 1, 256}, {0x200, 256, 1, 256}}, 0x300},
+    /* 12 bytes per texel: 60 elements pad to 64, and the last level holds one texel of 64. */
+    {{20, 16, 1, 2, 5, 12, FALSE},
+     {{0, 256, 16, 4096}, {0x2000, 128, 8, 1024}, {0x2800, 64, 4, 256}, {0x2a00, 128, 2, 256}, {0x2c00, 256, 1, 256}},
+     0x2e00},
 };
 
 /* The older layout for 32-bit 2D color has run on hardware; both must agree. */
@@ -133,7 +137,7 @@ main(void)
     Desc.Levels = 15;
     Desc.ElementBytes = 16; /* 5.3 GB */
     CHECK(!Ps4Gfx7MipLayout(&Desc, Levels, &Span));
-    Desc.ElementBytes = 12;
+    Desc.ElementBytes = 6;
     CHECK(!Ps4Gfx7MipLayout(&Desc, Levels, &Span));
     Desc = (PS4_GFX7_MIP_DESC){16, 16, 4, 2, 2, 4, FALSE};
     CHECK(!Ps4Gfx7MipLayout(&Desc, Levels, &Span));

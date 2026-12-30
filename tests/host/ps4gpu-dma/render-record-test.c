@@ -335,6 +335,13 @@ static void TestTextureFormats(void)
         CHECK(Render() == STATUS_SUCCESS);
         srv->PitchBytes = 1024;
         CHECK(Render() == STATUS_NOT_SUPPORTED);
+        srv->Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS;
+        srv->PitchBytes = PS4_3D_SRV_NATIVE_SLICES(0, 1);
+        srv->ByteSize = 512;
+        CHECK(Render() == STATUS_SUCCESS);
+        srv->Flags = PS4_3D_SRV_FLAG_NATIVE_MIP2D;
+        CHECK(Render() == STATUS_NOT_SUPPORTED);
+        srv->Flags = srv->ByteSize = 0;
         srv->PitchBytes = 256;
         srv->Format = PS4_3D_FMT_R8G8_B8G8_UNORM;
         CHECK(Render() == STATUS_SUCCESS);

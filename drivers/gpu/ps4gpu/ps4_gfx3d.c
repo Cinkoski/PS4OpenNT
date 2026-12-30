@@ -3265,7 +3265,7 @@ Ps4WddmBuildNativeMipsDesc(
         LastSlice = FirstSlice + Srv->DepthOrArray - 1UL;
     }
 
-    /* The pitch counts texels, also for BC. */
+    /* The pitch counts texels, also for BC. radeonsi rounds a 12-byte pitch down. */
     Pitch = Levels[0].PitchBytes / Format.Bpp * (Format.BlockCompressed ? 4UL : 1UL);
     Desc[0] = (ULONG)(McAddr >> 8);
     Desc[1] = (ULONG)((McAddr >> 40) & 0xFFULL) | (Format.DataFormat << 20) | (Format.NumFormat << 26);

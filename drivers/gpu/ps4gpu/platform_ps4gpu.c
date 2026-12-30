@@ -8429,9 +8429,10 @@ Ps4ImageFormatsQualified(
         if ((Views[i].Flags & PS4_3D_SRV_FLAG_BUFFER) == 0UL &&
             (Ps4FormatInfo(Views[i].Format)->Flags & PS4_FMT_EXTRA) != 0U &&
             (Uavs || !Gfx3d->TextureFormatsEnabled ||
-             /* The UMD pads 12-byte rows to 64 texels, and they have no known mip layout. */
+             /* The UMD pads 12-byte rows to 64 texels, except in a native mip chain. */
              (Views[i].Format != PS4_3D_FMT_R8G8_B8G8_UNORM && Views[i].Format != PS4_3D_FMT_G8R8_G8B8_UNORM &&
-              ((Views[i].Flags & (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_NATIVE_MIP2D)) != 0UL ||
+              (Views[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) == 0UL &&
+              ((Views[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL ||
                Views[i].PitchBytes % 768UL != 0UL))))
             return FALSE;
     return TRUE;
