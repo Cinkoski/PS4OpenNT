@@ -40,6 +40,10 @@ typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
 #define PS4_D3D11_SURFACE_ALIGN 256U
 #define PS4_D3D11_PAGE_SIZE 4096U
 #define D3D10_DDI_BIND_SHADER_RESOURCE 0x8U
+#define D3D10_DDI_BIND_RENDER_TARGET 0x20U
+#define D3D10_DDI_BIND_DEPTH_STENCIL 0x40U
+enum { D3D10DDIRESOURCE_BUFFER = 1, D3D10DDIRESOURCE_TEXTURE2D = 3 };
+enum { D3D10_DDI_USAGE_DEFAULT, D3D10_DDI_USAGE_IMMUTABLE, D3D10_DDI_USAGE_DYNAMIC };
 #define S_OK 0
 #define E_FAIL ((HRESULT)0x80004005u)
 #define E_INVALIDARG ((HRESULT)0x80070057u)
@@ -59,10 +63,12 @@ typedef struct
     DXGI_FORMAT DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
     BOOL DepthTiled, IsMapped, IsShared, NativeDepth;
+    BOOL IsPrimary;
+    UINT Dimension, Usage, MapFlags, MiscFlags, MsaaSamples;
     UINT BindFlags, MipLevels, ArraySize, SubresourceCount;
     PS4_D3D11_SUBRESOURCE *Subresources;
 } PS4_D3D11_RESOURCE;
-typedef struct { BOOL HasGpuPredicatedCopy, HasDepthPlanes, HasDepthMips; } PS4_D3D11_DEVICE;
+typedef struct { BOOL HasGpuPredicatedCopy, HasDepthPlanes, HasDepthMips, DepthInVram; } PS4_D3D11_DEVICE;
 
 enum { WIDTH = 20, HEIGHT = 11 };
 static BYTE Memory[3][32768]; /* By allocation handle. */
@@ -115,6 +121,7 @@ Ps4QueueLinearCopy(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE Src, UINT SrcOffset,
 @Ps4CopyDepthTexels@
 @Ps4GetDepthSource@
 @Ps4CopyDepthSlice@
+@Ps4TexturePrefersVram@
 
 static ULONG
 Bits32(const BYTE *Data)
@@ -297,9 +304,40 @@ TestPlanes(void)
     CHECK(!Ps4PlaceDepthPlanes(&Dev, &Res, &Size));
 }
 
+static void
+TestVramPreference(void)
+{
+    const PS4_D3D11_DEVICE Off = {0}, On = {.DepthInVram = TRUE};
+    const PS4_D3D11_RESOURCE Depth = {.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT, .Dimension = D3D10DDIRESOURCE_TEXTURE2D,
+        .Usage = D3D10_DDI_USAGE_DEFAULT, .BindFlags = D3D10_DDI_BIND_DEPTH_STENCIL | D3D10_DDI_BIND_SHADER_RESOURCE};
+    PS4_D3D11_RESOURCE Res = Depth;
+
+    CHECK(!Ps4TexturePrefersVram(&Off, &Res, TRUE) && Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res.BindFlags = D3D10_DDI_BIND_DEPTH_STENCIL;
+    CHECK(Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res.BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE; /* A depth format that is never a target. */
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res = Depth, Res.MsaaSamples = 4;
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res = Depth, Res.IsShared = TRUE;
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res = Depth, Res.MapFlags = 1;
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, TRUE));
+    Res = Depth, Res.Usage = D3D10_DDI_USAGE_DYNAMIC;
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, TRUE));
+
+    /* The switch does not change color textures. */
+    Res = Depth, Res.Ps4Format = PS4_3D_FMT_R32_FLOAT;
+    Res.BindFlags = D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE;
+    CHECK(Ps4TexturePrefersVram(&Off, &Res, FALSE) && Ps4TexturePrefersVram(&On, &Res, FALSE));
+    Res.IsPrimary = TRUE;
+    CHECK(!Ps4TexturePrefersVram(&On, &Res, FALSE));
+}
+
 int
 main(void)
 {
+    TestVramPreference();
     TestPlanes();
     TestStencilFormat(TRUE);
     TestStencilFormat(FALSE);

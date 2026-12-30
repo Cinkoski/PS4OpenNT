@@ -2861,6 +2861,26 @@ Ps4PlaceDepthPlanes(const PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT *
     return TRUE;
 }
 
+/* Use the linear VRAM preference only for private GPU textures, not for resources used
+ * for display, sharing, GDI, or CPU mapping. Depth textures need the opt-in switch. */
+static BOOL
+Ps4TexturePrefersVram(
+    const PS4_D3D11_DEVICE *Dev,
+    const PS4_D3D11_RESOURCE *Res,
+    BOOL IsDepth)
+{
+    if (Res->IsPrimary || Res->IsShared || Res->MiscFlags != 0 || Res->MapFlags != 0 ||
+        Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Res->MsaaSamples ||
+        Res->Ps4Format == PS4_3D_FMT_UNKNOWN)
+        return FALSE;
+    if (IsDepth)
+        return Dev->DepthInVram && Res->Usage == D3D10_DDI_USAGE_DEFAULT &&
+               (Res->BindFlags & ~D3D10_DDI_BIND_SHADER_RESOURCE) == D3D10_DDI_BIND_DEPTH_STENCIL;
+    return (Res->Usage == D3D10_DDI_USAGE_DEFAULT || Res->Usage == D3D10_DDI_USAGE_IMMUTABLE) &&
+           Res->BindFlags != 0 &&
+           !(Res->BindFlags & ~(D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE));
+}
+
 static VOID APIENTRY
 Ps4CreateResource(
     D3D10DDI_HDEVICE hDevice,
@@ -2879,7 +2899,7 @@ Ps4CreateResource(
     BOOL IsBgrx = FALSE;
     BOOL IsDepth = FALSE;
     BOOL UseSoftGpuPrivate = FALSE;
-    BOOL PreferLocalColor;
+    BOOL PreferLocal;
     UINT MipLevels;
     UINT ArraySize;
     UINT SubCount;
@@ -3226,23 +3246,14 @@ Ps4CreateResource(
                                       Res->Subresources[0].RowPitch, Res->BytesPerPixel);
     }
 
-    /* Use the linear VRAM preference only for private GPU color textures,
-     * not resources used for display, sharing, GDI, or CPU mapping. */
-    PreferLocalColor = !Res->IsPrimary && !Res->IsShared && Res->MiscFlags == 0 &&
-        Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D &&
-        (Res->Usage == D3D10_DDI_USAGE_DEFAULT ||
-         Res->Usage == D3D10_DDI_USAGE_IMMUTABLE) && Res->MapFlags == 0 &&
-        !Res->MsaaSamples &&
-        Res->BindFlags != 0 &&
-        !(Res->BindFlags & ~(D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE)) &&
-        !IsDepth && Res->Ps4Format != PS4_3D_FMT_UNKNOWN;
+    PreferLocal = Ps4TexturePrefersVram(Dev, Res, IsDepth);
 
     /*
      * Single-mip single-slice 2D BGRA8/BGRX8 surfaces use SOFTGPU_ALLOCATION_PRIVATE_DATA
      * so they are directly compatible with WDDM Present, GDI, and DWM shared surface
      * validation (SoftGpuDdiCreateAllocation / SoftGpuValidateSurfaceOpen).
      */
-    if (!PreferLocalColor && !IsDepth && !Res->MsaaSamples &&
+    if (!PreferLocal && !IsDepth && !Res->MsaaSamples &&
         Res->Dimension == D3D10DDIRESOURCE_TEXTURE2D &&
         Res->MipLevels == 1 &&
         Res->ArraySize == 1 &&
@@ -3286,7 +3297,7 @@ Ps4CreateResource(
             Offset ? Offset : PS4_D3D11_PAGE_SIZE, PS4_D3D11_PAGE_SIZE);
         AllocInfo.pPrivateDriverData = &LinearSize;
         AllocInfo.PrivateDriverDataSize = sizeof(LinearSize);
-        if (PreferLocalColor ||
+        if (PreferLocal ||
             (pCreateResource->pPrimaryDesc == NULL && !Res->IsShared &&
              Res->Dimension == D3D10DDIRESOURCE_BUFFER &&
              Res->Usage == D3D10_DDI_USAGE_DEFAULT && Res->MapFlags == 0))
@@ -16024,6 +16035,15 @@ Ps4CreateDevice(
         Dxgi->pfnRotateResourceIdentities = Ps4DxgiRotateResourceIdentities;
         Dxgi->pfnBlt = Ps4DxgiBlt;
         Dxgi->pfnResolveSharedResource = Ps4DxgiResolveSharedResource;
+    }
+
+    {
+        DWORD Value = 0, Size = sizeof(Value);
+
+        Dev->DepthInVram =
+            RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\ps4gpu\\Parameters",
+                         "UmdDepthInVram", RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS &&
+            Value == 1;
     }
 
     Ps4UmdStatsInitialize();
