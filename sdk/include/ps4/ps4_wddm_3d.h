@@ -622,6 +622,8 @@ Ps4WddmIsSrc1BlendFactor(ULONG Factor)
 #define PS4_3D_DRAW_DUAL_SOURCE_BLEND   (1UL << 17) /* PS exports both sources for RTV0 */
 #define PS4_3D_DRAW_PROVOKING_LAST      (1UL << 18) /* default is first for existing D3D callers */
 #define PS4_3D_DRAW_SO_STATS            (1UL << 19) /* v15: DstAddress is a PS4_3D_SO_STATS_RESULT */
+#define PS4_3D_DRAW_HTILE               (1UL << 20) /* DRAW and CLEAR_DSV: see Ps4WddmHtileLayout */
+#define PS4_3D_DRAW_HTILE_RESET         (1UL << 21) /* CLEAR_DSV with HTILE: forget all depth ranges first */
 
 /* CIK EVENT_WRITE(ZPASS_DONE) stores one 64-bit counter per render backend,
  * at 16-byte intervals. Begin and end use addresses eight bytes apart. */
@@ -1722,6 +1724,54 @@ Ps4WddmLayeredSpan(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG LayerBytes, ULONGLONG *
         return 0;
     *Span += LayerBytes * (Layers - 1UL);
     return 1;
+}
+
+/*
+ * HTILE holds one DWORD with the depth range of each 8x8 tile, so that the DB can reject tiles
+ * without their texels. AddrLib (Lib::ComputeTileDataWidthAndHeight, with 16384 bits of cache
+ * for each of the 8 pipes of GB_ADDR_CONFIG 0x12011003) pads it to blocks of 512x512 pixels,
+ * and EgBasedLib::HwlComputeHtileBaseAlign aligns it to a pipe interleave of 256 bytes for each
+ * pipe. It follows the planes of a depth surface with one slice and one sample.
+ */
+#define PS4_3D_HTILE_BLOCK_PIXELS   512UL
+#define PS4_3D_HTILE_ALIGN          2048UL
+#define PS4_3D_HTILE_MAX_BYTES      0x100000UL /* 4096x4096 pixels; fits one DMA_DATA. */
+/* The planes stay expanded: depth from 0 to 1, no compressed or cleared tile. */
+#define PS4_3D_HTILE_RESET_DEPTH    0xFFFC000FUL
+#define PS4_3D_HTILE_RESET_STENCIL  0xFFFFF30FUL
+
+static __inline int
+Ps4WddmHtileLayout(ULONG Format, ULONG Width, ULONG Height, ULONG PitchBytes,
+                   ULONGLONG *Offset, ULONGLONG *Bytes)
+{
+    const ULONG Bpp = Format == PS4_3D_FMT_D16_UNORM ? 2UL : 4UL;
+    const ULONG Pitch = PitchBytes / Bpp;
+    ULONGLONG End, Rows;
+
+    if ((Format != PS4_3D_FMT_D16_UNORM && Format != PS4_3D_FMT_D32_FLOAT && !Ps4WddmDsvHasStencil(Format)) ||
+        Width == 0UL || Height == 0UL || Pitch < Width || Pitch > 16384UL || Height > 16384UL ||
+        (PitchBytes % (8UL * Bpp)) != 0UL)
+        return 0;
+    Rows = (Height + 7UL) & ~7UL;
+    End = PitchBytes * Rows;
+    if (Ps4WddmDsvHasStencil(Format))
+        End = Ps4WddmDsvStencilStart(End, 0UL) + Pitch * Rows;
+    *Offset = (End + PS4_3D_HTILE_ALIGN - 1UL) & ~(ULONGLONG)(PS4_3D_HTILE_ALIGN - 1UL);
+    *Bytes = (ULONGLONG)((Pitch + PS4_3D_HTILE_BLOCK_PIXELS - 1UL) & ~(PS4_3D_HTILE_BLOCK_PIXELS - 1UL)) *
+             ((Rows + PS4_3D_HTILE_BLOCK_PIXELS - 1UL) & ~(ULONGLONG)(PS4_3D_HTILE_BLOCK_PIXELS - 1UL)) / 16UL;
+    return *Bytes <= PS4_3D_HTILE_MAX_BYTES;
+}
+
+/* From DsvAddress to the HTILE of a record that uses it. FALSE if the record must not. */
+static __inline int
+Ps4WddmRecordHtile(const PS4_WDDM_3D_CMD *Cmd, ULONGLONG *Offset, ULONGLONG *Bytes)
+{
+    if ((Cmd->DrawFlags & PS4_3D_DRAW_HTILE) == 0UL ||
+        (Cmd->Op != PS4_3D_OP_CLEAR_DSV &&
+         (Cmd->Op != PS4_3D_OP_DRAW || (Cmd->DrawFlags & PS4_3D_DRAW_HTILE_RESET) != 0UL)) ||
+        PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) || Ps4WddmLayers(Cmd) != 1UL || Cmd->DsvStencilOffset != 0UL)
+        return 0;
+    return Ps4WddmHtileLayout(Cmd->DsvFormat, Cmd->DsvWidth, Cmd->DsvHeight, Cmd->DsvPitchBytes, Offset, Bytes);
 }
 
 static __inline int
