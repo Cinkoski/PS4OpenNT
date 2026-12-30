@@ -848,6 +848,76 @@ done:
     return result;
 }
 
+/* A compute shader that keeps all its registers live. */
+static void
+encode_compute(uint32_t threads, uint32_t temps)
+{
+    uint32_t i, pass;
+
+    g_TokenCount = 0u;
+    push((5u << 16) | 0x50u); /* cs_5_0 */
+    push(0u);
+    push(0x9du | (3u << 24)); /* dcl_uav_raw u0 */
+    push((0x1eu << 12) | (1u << 20));
+    push(0u);
+    push(0x68u | (2u << 24));
+    push(temps);
+    push(0x9bu | (4u << 24)); /* dcl_thread_group */
+    push(threads);
+    push(1u);
+    push(1u);
+    for (pass = 0u; pass < 2u; ++pass)
+        for (i = 0u; i < temps; ++i)
+        {
+            const uint32_t start = g_TokenCount;
+            const OPERAND d = dst(REG_TEMP, i, 15u), a = src(REG_TEMP, (i + 1u) % temps, 0u, 1u, 2u, 3u);
+            const OPERAND value = imm(i);
+
+            push(0u);
+            encode_operand(&d, 1);
+            encode_operand(pass ? &a : &value, 0);
+            g_Tokens[start] = OP_MOV | ((g_TokenCount - start) << 24);
+        }
+    push(OP_RET | (1u << 24));
+    g_Tokens[1] = g_TokenCount;
+}
+
+/* The waves of a group have to fit on one compute unit, or the dispatch never starts. */
+static int
+check_groups(void)
+{
+    static const uint32_t threads[] = {1u, 64u, 256u, 257u, 512u, 513u, 768u, 769u, 1024u};
+    static const uint32_t temps[] = {2u, 12u, 20u, 40u, 70u, 200u};
+    int failures = 0;
+    uint32_t i, k;
+
+    g_Spread = 1u;
+    for (i = 0u; i < sizeof(threads) / sizeof(threads[0]); ++i)
+        for (k = 0u; k < sizeof(temps) / sizeof(temps[0]); ++k)
+        {
+            const uint32_t waves = (threads[i] + 63u) / 64u;
+            PS4_GCN_PROGRAM shader = {0};
+            uint32_t vgprs;
+
+            encode_compute(threads[i], temps[k]);
+            if (Ps4GcnCompileDxbc(g_Tokens, g_TokenCount, NULL, 0u, NULL, 0u, NULL, 0u, 0u, &shader))
+            {
+                fprintf(stderr, "FAIL [%u threads, %u temps]: %s\n", threads[i], temps[k], shader.ErrorMsg);
+                ++failures;
+                continue;
+            }
+            vgprs = ((shader.PgmRsrc1 & 0x3fu) + 1u) * 4u;
+            if ((waves + 3u) / 4u * vgprs > 256u)
+            {
+                fprintf(stderr, "FAIL [%u threads, %u temps]: %u waves with %u VGPRs on a compute unit\n",
+                        threads[i], temps[k], waves, vgprs);
+                ++failures;
+            }
+            Ps4GcnFreeProgram(&shader);
+        }
+    return failures;
+}
+
 int
 main(void)
 {
@@ -912,6 +982,7 @@ main(void)
         index_program(&program, i);
         failures += run_program(&program, "nested indices", i, 0) != 0;
     }
+    failures += check_groups();
     if (!g_LongBranches)
         fatal("no loop needed a long branch");
     for (i = 0u; i < MAX_ARRAYS; ++i)
