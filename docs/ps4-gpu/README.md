@@ -69,6 +69,51 @@ In the GFX and 2D escape paths, a nonzero fence remains assigned to the BO even 
 
 BO release and shutdown retain the backing description after a failed GTT release; shutdown rejects BOs with active references. BO creation reserves an entry before allocation, and the backing description for a failed GTT allocation is retained in the GMC state under quarantine. Once shutdown begins, no new frames or UVD reservations are accepted. After a GART quarantine is observed, WDDM resumes are also rejected. GART locks down admission before changing a PTE and waits only for short, already accepted ring publications; GFX, SDMA, and UVD must obtain an atomic token before ringing the doorbell. After a failure, tokens are rejected, and WDDM submit/DPC reports a DMA fault. The control does not replace evidence that work already physically executing on UVD/GFX/SDMA has stopped.
 
+## Performance Counters
+
+Two sources show where the time of a slow program goes. Both work on a normal image.
+
+**GPU clock.** `C:\Windows\ps4gpu.log` has one line per start that needs no setting:
+
+```text
+PS4GPU: Phase 2/3 ready: PCI 1002:9923, ... SCLK=800 MHz (unlocked=1), ...
+```
+
+`unlocked=0` means that the driver could not raise the clock; the error line before it
+gives the reason, and `SCLK` is the clock that the GPU kept. `SCLK` follows from the
+divider and the fuses; it is not a measurement. A PS4 Pro (9924) always reports
+`SCLK=0 MHz (unlocked=0)`, because the driver leaves its clock alone.
+
+**User-mode drivers.** `ps4d3d11.dll` (Direct3D 10 and 11) and `ps4d3d9.dll` count per
+process. The counters are off by default. Set the number of presents per line, then
+start the program again; DWM needs a new logon or a restart:
+
+```cmd
+reg add HKLM\SYSTEM\CurrentControlSet\Services\ps4gpu\Parameters /v UmdStatsPresents /t REG_DWORD /d 300 /f
+```
+
+`0` or deleting the value switches them off. Drivers read the value when a program
+creates a device. Every line goes to the debug output and to
+`C:\Windows\Temp\ps4umd-<d3d9|d3d11>-<pid>.log`:
+
+```text
+ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 other=0) locks=95 lock_us=210400
+```
+
+| Field | Meaning, since the line before |
+|---|---|
+| `ms`, `presents` | elapsed time and presents; `presents * 1000 / ms` is the frame rate |
+| `draws` | draw calls of the program |
+| `flushes` | submissions to the kernel |
+| `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws |
+| `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use |
+| `present`, `other` | presents, and all other reasons: queries, `Flush`, copies on the CPU, destroyed objects |
+| `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
+
+A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. Time in
+the submission and present calls of the kernel is not in it. A program that ends or
+stops presenting loses the counts since its last line.
+
 ## Limiting UART Diagnostics
 
 On an image that supports this option, add `KDGPUONLY=1` to the `loadoptions` of the LiberNT BCD entry actually in use, retaining the other options. There is no need to enable the debugger or configure a COM port. After booting, confirm `KDGPUONLY=1` in the current `SystemStartOptions`; removing the option or setting `KDGPUONLY=0` restores normal logging on the next boot. The option is read by `pci.sys`; the kernel and the HAL do not know it.
