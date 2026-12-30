@@ -53,7 +53,7 @@ functions = {
         "Ps4WddmDsvSpanBytes", "Ps4WddmTranslatePredicate", "Ps4WddmTranslateSeparateSrvs",
     ),
     "ps4_gfx3d.h": (
-        "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4WddmIsMsaaSrv", "Ps4Gfx3dResetVsDrawTable",
+        "Ps4Gfx3dMsaaSrvFormatQualified", "Ps4Gfx3dMsaaArrayEnabled", "Ps4WddmIsMsaaSrv", "Ps4Gfx3dResetVsDrawTable",
         "Ps4Gfx3dHasSoTarget",
     ),
     "ps4_gfx3d.c": (

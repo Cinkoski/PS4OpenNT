@@ -8471,7 +8471,7 @@ Ps4MsaaSrvsQualified(
     ULONG i;
 
     for (i = 0; i < Count; ++i)
-        if (((Srvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) && !Gfx3d->ExperimentalMsaaArrayEnabled) ||
+        if (((Srvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) && !Ps4Gfx3dMsaaArrayEnabled(Gfx3d, Srvs[i].Format)) ||
             ((Srvs[i].Flags & PS4_3D_SRV_MSAA_MASK) &&
              !Ps4Gfx3dMsaaSrvFormatQualified(Gfx3d, Srvs[i].Format)))
             return FALSE;
