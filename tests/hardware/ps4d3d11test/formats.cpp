@@ -1023,7 +1023,10 @@ static void TypedUavs(Test &T, bool Texture)
         static const char *const Names[] = {"unorm float4", "snorm float4", "uint4", "int4", "float4"};
         const Format &F = Formats[i];
 
-        if (F.Kind > FLOAT_ || !(Support(T, F.Dxgi) & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW))
+        const UINT Need = D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW | (Texture ? 0 : D3D11_FORMAT_SUPPORT_BUFFER);
+
+        /* A8_UNORM is a format for textures alone. */
+        if (F.Kind > FLOAT_ || (Support(T, F.Dxgi) & Need) != Need)
             continue;
         if (!Shaders[F.Kind])
         {
