@@ -22,7 +22,7 @@ macro(umd_function entry)
     math(EXPR length "${end} + 2")
     string(SUBSTRING "${body}" 0 ${length} ${entry})
 endmacro()
-foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockUpload Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
+foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockUpload Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4DropHtile Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
               Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SampleQuery Ps4VisibleSamples
@@ -250,7 +250,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers Ps4SlicePasses Ps4ViewportScissor Ps4DsvStencilOffset
-              Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
+              Ps4DropHtile Ps4UseHtile Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
               Ps4OutputsPosition Ps4EmitDrawRecords Ps4EmitDraw)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
@@ -339,7 +339,7 @@ target_include_directories(ps4d3d11_native_mips_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_native_mips_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.native_mips COMMAND ps4d3d11_native_mips_test)
 
-foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice
+foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceHtile Ps4DropHtile Ps4UseHtile Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice
               Ps4TexturePrefersVram)
     umd_function(${entry})
 endforeach()

@@ -43,7 +43,7 @@ typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
 #define D3D10_DDI_BIND_RENDER_TARGET 0x20U
 #define D3D10_DDI_BIND_DEPTH_STENCIL 0x40U
 enum { D3D10DDIRESOURCE_BUFFER = 1, D3D10DDIRESOURCE_TEXTURE2D = 3 };
-enum { D3D10_DDI_USAGE_DEFAULT, D3D10_DDI_USAGE_IMMUTABLE, D3D10_DDI_USAGE_DYNAMIC };
+enum { D3D10_DDI_USAGE_DEFAULT, D3D10_DDI_USAGE_IMMUTABLE, D3D10_DDI_USAGE_DYNAMIC, D3D10_DDI_USAGE_STAGING };
 #define S_OK 0
 #define E_FAIL ((HRESULT)0x80004005u)
 #define E_INVALIDARG ((HRESULT)0x80070057u)
@@ -66,9 +66,14 @@ typedef struct
     BOOL IsPrimary;
     UINT Dimension, Usage, MapFlags, MiscFlags, MsaaSamples;
     UINT BindFlags, MipLevels, ArraySize, SubresourceCount;
+    UINT HtileOffset, HtileEpoch;
     PS4_D3D11_SUBRESOURCE *Subresources;
 } PS4_D3D11_RESOURCE;
-typedef struct { BOOL HasGpuPredicatedCopy, HasDepthPlanes, HasDepthMips, DepthInVram; } PS4_D3D11_DEVICE;
+typedef struct
+{
+    BOOL HasGpuPredicatedCopy, HasDepthPlanes, HasDepthMips, DepthInVram, HasHtile;
+    UINT HtileEpoch;
+} PS4_D3D11_DEVICE;
 
 enum { WIDTH = 20, HEIGHT = 11 };
 static BYTE Memory[3][32768]; /* By allocation handle. */
@@ -116,6 +121,9 @@ Ps4QueueLinearCopy(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE Src, UINT SrcOffset,
 @Ps4HasSeparateStencilPlane@
 @Ps4StencilOffset@
 @Ps4DsvStencilOffset@
+@Ps4PlaceHtile@
+@Ps4DropHtile@
+@Ps4UseHtile@
 @Ps4PlaceDepthPlanes@
 @Ps4GetDepthSlice@
 @Ps4CopyDepthTexels@
@@ -334,6 +342,77 @@ TestVramPreference(void)
     CHECK(!Ps4TexturePrefersVram(&On, &Res, FALSE));
 }
 
+/* Which textures get HTILE, and which records may use it. */
+static void
+TestHtile(void)
+{
+    enum { DEPTH_BYTES = 7680 * 1080, OFFSET = DEPTH_BYTES * 5 / 4 };
+    PS4_D3D11_SUBRESOURCE Sub = {0, 1920, 1080, 1, 7680, OFFSET, 0};
+    PS4_D3D11_DEVICE Dev = {.HasHtile = TRUE, .HtileEpoch = 1};
+    const PS4_D3D11_RESOURCE Depth = {.hAllocation = 1, .BytesPerPixel = 4, .DxgiFormat = DXGI_FORMAT_R24G8_TYPELESS,
+        .Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT, .DepthTiled = TRUE, .Dimension = D3D10DDIRESOURCE_TEXTURE2D,
+        .Usage = D3D10_DDI_USAGE_DEFAULT, .BindFlags = D3D10_DDI_BIND_DEPTH_STENCIL | D3D10_DDI_BIND_SHADER_RESOURCE,
+        .MipLevels = 1, .ArraySize = 1, .SubresourceCount = 1, .Subresources = &Sub};
+    const PS4_WDDM_3D_CMD Clear = {.Magic = PS4_WDDM_3D_CMD_MAGIC, .Version = PS4_WDDM_3D_CMD_VERSION,
+        .Size = sizeof(PS4_WDDM_3D_CMD), .Op = PS4_3D_OP_CLEAR_DSV, .DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT,
+        .DsvWidth = 1920, .DsvHeight = 1080, .DsvPitchBytes = 7680};
+    const ULONG Reset = PS4_3D_DRAW_HTILE | PS4_3D_DRAW_HTILE_RESET;
+    PS4_D3D11_RESOURCE Res, Other;
+    PS4_WDDM_3D_CMD Cmd, Draw = Clear;
+    UINT Size, Expected = ((OFFSET + 2047U) & ~2047U);
+
+#define NOT_PLACED(...) do { Res = Depth; Size = OFFSET; __VA_ARGS__; Ps4PlaceHtile(&Dev, &Res, &Size); \
+                             CHECK(Size == OFFSET && !Res.HtileOffset); } while (0)
+    NOT_PLACED(Dev.HasHtile = FALSE);
+    Dev.HasHtile = TRUE;
+    NOT_PLACED(Res.DepthTiled = FALSE); /* MSAA, and everything else that is not depth. */
+    NOT_PLACED(Res.SubresourceCount = 2);
+    NOT_PLACED(Res.Usage = D3D10_DDI_USAGE_STAGING);
+    NOT_PLACED(Res.MapFlags = 1);
+    NOT_PLACED(Res.MiscFlags = 1);
+    NOT_PLACED(Res.IsShared = TRUE);
+    NOT_PLACED(Res.IsPrimary = TRUE);
+    NOT_PLACED(Res.BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE);
+    NOT_PLACED(Res.BindFlags |= D3D10_DDI_BIND_RENDER_TARGET);
+#undef NOT_PLACED
+    Res = Depth;
+    Size = OFFSET;
+    Ps4PlaceHtile(&Dev, &Res, &Size);
+    CHECK(Res.HtileOffset == Expected && Size == Expected + 2048 * 1536 / 16 && !Res.HtileEpoch);
+
+    /* The memory is undefined until the first clear of the whole depth plane. */
+    Draw.Op = PS4_3D_OP_DRAW;
+    Draw.DrawFlags = PS4_3D_DRAW_DEPTH_ENABLE;
+    Cmd = Draw, Ps4UseHtile(&Dev, &Res, &Cmd, FALSE);
+    CHECK(Cmd.DrawFlags == PS4_3D_DRAW_DEPTH_ENABLE);
+    Cmd = Clear, Ps4UseHtile(&Dev, &Res, &Cmd, FALSE);
+    CHECK(!Cmd.DrawFlags);
+    Cmd = Clear, Ps4UseHtile(&Dev, &Res, &Cmd, TRUE);
+    CHECK(Cmd.DrawFlags == Reset);
+    Cmd = Draw, Ps4UseHtile(&Dev, &Res, &Cmd, FALSE);
+    CHECK(Cmd.DrawFlags == (PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_HTILE));
+    Cmd = Clear, Ps4UseHtile(&Dev, &Res, &Cmd, TRUE);
+    CHECK(Cmd.DrawFlags == PS4_3D_DRAW_HTILE);
+
+    /* A lost batch, and a record that cannot have HTILE but may write depth. */
+    ++Dev.HtileEpoch;
+    Cmd = Draw, Ps4UseHtile(&Dev, &Res, &Cmd, FALSE);
+    CHECK(Cmd.DrawFlags == PS4_3D_DRAW_DEPTH_ENABLE);
+    Cmd = Clear, Ps4UseHtile(&Dev, &Res, &Cmd, TRUE);
+    CHECK(Cmd.DrawFlags == Reset);
+    Cmd = Draw, Cmd.DsvHeight = 8, Ps4UseHtile(&Dev, &Res, &Cmd, FALSE);
+    CHECK(Cmd.DrawFlags == PS4_3D_DRAW_DEPTH_ENABLE && !Res.HtileEpoch);
+
+    /* A copy to the depth ends the use, a copy from it does not. */
+    Cmd = Clear, Ps4UseHtile(&Dev, &Res, &Cmd, TRUE);
+    CHECK(Cmd.DrawFlags == Reset && Res.HtileEpoch == Dev.HtileEpoch);
+    Sub = (PS4_D3D11_SUBRESOURCE){256, WIDTH, HEIGHT, 1, 256, 256 * 16 + 64 * 16, 0};
+    Other = Res;
+    Other.hAllocation = 0;
+    CHECK(Ps4CopyDepthSlice(&Dev, &Other, &Sub, 0, 0, &Res, &Sub, NULL) == S_OK);
+    CHECK(Res.HtileEpoch == Dev.HtileEpoch && !Other.HtileEpoch);
+}
+
 int
 main(void)
 {
@@ -343,6 +422,7 @@ main(void)
     TestStencilFormat(FALSE);
     TestDepthFormat(DXGI_FORMAT_D16_UNORM, PS4_3D_FMT_D16_UNORM, 2);
     TestDepthFormat(DXGI_FORMAT_R32_TYPELESS, PS4_3D_FMT_R32_FLOAT, 4);
+    TestHtile();
     puts("PASS: depth and stencil planes, and their copies to and from linear texels");
     return 0;
 }

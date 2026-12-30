@@ -140,7 +140,7 @@ typedef struct
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     BOOL HasHardwarePipelineStats, HasSoStats;
     BOOL HasGpuPredication, HasGpuPredicatedCopy, PredicateValue;
-    UINT ExperimentalTimestampHz;
+    UINT ExperimentalTimestampHz, HtileEpoch;
     PS4_D3D11_QUERY *PredicationQuery, *PredicateSkipQuery;
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch, *LastEventBatch, *SpareEventBatches;
     HRESULT LastEventError;
@@ -553,7 +553,9 @@ static void CheckTimestampSourceAndValidity(void)
         End(1);
         SkipTimestampWrites = TRUE;
         SubmitResult = failedSubmit ? E_FAIL : S_OK;
+        Device.HtileEpoch = UINT32_MAX;
         CHECK(Ps4FlushCommandBuffer(&Device) == SubmitResult);
+        CHECK(Device.HtileEpoch == (failedSubmit ? 1U : UINT32_MAX));
         Completed = 1;
         disjoint = (D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT){123, FALSE};
         if (failedSubmit)
