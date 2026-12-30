@@ -2956,6 +2956,28 @@ Ps4TexturePrefersVram(
            !(Res->BindFlags & ~(D3D10_DDI_BIND_RENDER_TARGET | D3D10_DDI_BIND_SHADER_RESOURCE));
 }
 
+/* Whether a discard may give the resource another allocation, so that it does not wait for the
+ * GPU. The program must not depend on the content of what it does not write, so a texture needs
+ * to be a single subresource. Programs also replace whole constant buffers with UpdateSubresource. */
+static BOOL
+Ps4WantsRenameRing(const PS4_D3D11_RESOURCE *Res)
+{
+    if (Res->IsShared || Res->IsPrimary)
+        return FALSE;
+    if (Res->Dimension == D3D10DDIRESOURCE_BUFFER && Res->Usage == D3D10_DDI_USAGE_DEFAULT)
+        return Res->MapFlags == 0 && Res->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER;
+    if (Res->Usage != D3D10_DDI_USAGE_DYNAMIC)
+        return FALSE;
+    if (Res->Dimension == D3D10DDIRESOURCE_BUFFER || Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+        return TRUE;
+    if (Res->SubresourceCount != 1U)
+        return FALSE;
+    return Res->BcShadow != NULL ||
+           (Res->MiscFlags == 0 && !Res->HasSoftGpuPrivate && Res->MsaaSamples == 0 && !Res->DepthTiled &&
+            !Res->BcTiled && !Res->BcExpanded && Res->DxgiFormat != DXGI_FORMAT_NV12 &&
+            Res->TotalAllocBytes <= PS4_D3D11_DYNAMIC_TEXTURE_BYTES);
+}
+
 static VOID APIENTRY
 Ps4CreateResource(
     D3D10DDI_HDEVICE hDevice,
@@ -3434,17 +3456,7 @@ Ps4CreateResource(
     Res->hKMResource = Alloc.hKMResource;
     Res->hAllocation = AllocInfo.hAllocation;
 
-    /* Enable a rename ring for non-shared dynamic buffers to avoid GPU stalls. A tiled
-     * texture is written by the driver, so the pitch and one subresource stay its own.
-     * Programs also replace whole constant buffers with UpdateSubresource. */
-    if ((((Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
-           Res->Dimension == D3D11DDIRESOURCE_BUFFEREX ||
-           (Res->BcShadow != NULL && Res->SubresourceCount == 1U)) &&
-          Res->Usage == D3D10_DDI_USAGE_DYNAMIC) ||
-         (Res->Dimension == D3D10DDIRESOURCE_BUFFER &&
-          Res->Usage == D3D10_DDI_USAGE_DEFAULT && Res->MapFlags == 0 &&
-          Res->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER)) &&
-        !Res->IsShared && !Res->IsPrimary)
+    if (Ps4WantsRenameRing(Res))
     {
         Res->DynamicRingEnabled = TRUE;
         Res->DynamicSlotIndex = 0;
@@ -3845,6 +3857,14 @@ Ps4OpenResource(
     }
 }
 
+/* The slots that a resource gets without a look at the memory of the other ones. */
+static UINT
+Ps4FreeRenameSlots(const PS4_D3D11_RESOURCE *Res)
+{
+    return Res->Dimension != D3D10DDIRESOURCE_BUFFER && Res->Dimension != D3D11DDIRESOURCE_BUFFEREX &&
+           Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_TEXTURE_SMALL ? 1U : PS4_D3D11_DYNAMIC_RING_SIZE;
+}
+
 /* The caller has submitted every command that uses a slot. The runtime owns slot 0. */
 static VOID
 Ps4DestroyRenameSlots(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
@@ -3867,8 +3887,8 @@ Ps4DestroyRenameSlots(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
             Count = 0;
         }
     }
-    if (Res->DynamicSlotCount > PS4_D3D11_DYNAMIC_RING_SIZE)
-        Dev->RenameBytes -= (Res->DynamicSlotCount - PS4_D3D11_DYNAMIC_RING_SIZE) * Res->TotalAllocBytes;
+    if (Res->DynamicSlotCount > Ps4FreeRenameSlots(Res))
+        Dev->RenameBytes -= (Res->DynamicSlotCount - Ps4FreeRenameSlots(Res)) * Res->TotalAllocBytes;
     if (Res->DynamicRing != Res->InlineRing)
         Ps4Free(Res->DynamicRing);
     Res->DynamicRing = Res->InlineRing;
@@ -3975,12 +3995,13 @@ Ps4AddRenameSlot(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res)
 {
     const UINT Count = Res->DynamicSlotCount;
     const UINT Slot = Res->DynamicSlotIndex + 1U;
-    const BOOL Extra = Count >= PS4_D3D11_DYNAMIC_RING_SIZE;
+    const BOOL Extra = Count >= Ps4FreeRenameSlots(Res);
     D3DKMT_HANDLE NewAllocation = 0;
 
-    if (Extra && (Count >= PS4_D3D11_DYNAMIC_RING_MAX_SLOTS ||
-                  Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_RING_MAX_BYTES / (Count + 1U) ||
-                  Dev->RenameBytes + Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_DEVICE_BYTES))
+    if ((Extra && Dev->RenameBytes + Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_DEVICE_BYTES) ||
+        (Count >= PS4_D3D11_DYNAMIC_RING_SIZE &&
+         (Count >= PS4_D3D11_DYNAMIC_RING_MAX_SLOTS ||
+          Res->TotalAllocBytes > PS4_D3D11_DYNAMIC_RING_MAX_BYTES / (Count + 1U))))
         return FALSE;
 
     if (Count == Res->DynamicSlotCapacity)
@@ -4208,6 +4229,198 @@ static HRESULT Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURC
                                        UINT Subresource, const D3D10_DDI_BOX *Box,
                                        const VOID *Data, UINT RowPitch, UINT DepthPitch);
 
+static VOID Ps4EmitCopyRegionInternal(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst, UINT DstSubIdx,
+                                      UINT DstX, UINT DstY, UINT DstZ, PS4_D3D11_RESOURCE *Src,
+                                      UINT SrcSubIdx, const D3D10_DDI_BOX *pSrcBox, BOOL ForceConvert);
+
+/*
+ * Lock Bytes of memory that no command uses. The caller queues the copies from it, then sets
+ * LastQueuedBatch. Never waits: NULL if the GPU still uses too much of the memory.
+ */
+static PS4_D3D11_UPLOAD *
+Ps4LockUpload(PS4_D3D11_DEVICE *Dev, UINT Bytes, UINT *Offset, BYTE **Data)
+{
+    PS4_D3D11_UPLOAD *Chunk = &Dev->Uploads[Dev->UploadIndex];
+    PS4_D3D11_UPLOAD *Spare = NULL;
+    VOID *Base = NULL;
+    UINT Size, i;
+
+    if (Bytes == 0U || Bytes > PS4_D3D11_UPLOAD_MAX_BYTES)
+        return NULL;
+    Bytes = Ps4AlignUpU32(Bytes, PS4_D3D11_UPLOAD_ALIGN);
+
+    /* The commands of the GPU use only what lies before Used. */
+    if (Chunk->hAllocation != 0 && Bytes <= Chunk->Bytes - Chunk->Used)
+    {
+        if (FAILED(Ps4LockAllocation(Dev, Chunk->hAllocation, FALSE, TRUE, FALSE, TRUE, &Base)) || Base == NULL)
+            return NULL;
+        *Offset = Chunk->Used;
+        *Data = (BYTE *)Base + Chunk->Used;
+        Chunk->Used += Bytes;
+        return Chunk;
+    }
+
+    /* The next chunk is the oldest one. */
+    for (i = 1; i <= PS4_D3D11_UPLOAD_CHUNKS; ++i)
+    {
+        Chunk = &Dev->Uploads[(Dev->UploadIndex + i) % PS4_D3D11_UPLOAD_CHUNKS];
+        if (Chunk->hAllocation != 0)
+        {
+            if (Chunk->LastQueuedBatch == Dev->CurrentBatch ||
+                FAILED(Ps4LockAllocation(Dev, Chunk->hAllocation, FALSE, TRUE, TRUE, FALSE, &Base)))
+                continue;
+            if (Base != NULL && Bytes <= Chunk->Bytes)
+                break;
+            /* Idle, but too small. */
+            Ps4UnlockAllocation(Dev, Chunk->hAllocation);
+            Ps4DeallocateStandalone(Dev, Chunk->hAllocation);
+            Dev->UploadBytes -= Chunk->Bytes;
+            ZeroMemory(Chunk, sizeof(*Chunk));
+        }
+        if (Spare == NULL)
+            Spare = Chunk;
+    }
+    if (i > PS4_D3D11_UPLOAD_CHUNKS)
+    {
+        Chunk = Spare;
+        Size = max(Bytes, PS4_D3D11_UPLOAD_CHUNK_BYTES);
+        if (Chunk == NULL || Size > PS4_D3D11_UPLOAD_MAX_BYTES - Dev->UploadBytes ||
+            FAILED(Ps4AllocateStandaloneLinear(Dev, Size, &Chunk->hAllocation, NULL)))
+            return NULL;
+        Chunk->Bytes = Size;
+        Dev->UploadBytes += Size;
+        if (FAILED(Ps4LockAllocation(Dev, Chunk->hAllocation, FALSE, TRUE, FALSE, FALSE, &Base)) || Base == NULL)
+            return NULL;
+    }
+    Dev->UploadIndex = (UINT)(Chunk - Dev->Uploads);
+    Chunk->Used = Bytes;
+    *Offset = 0;
+    *Data = (BYTE *)Base;
+    return Chunk;
+}
+
+/*
+ * Let the GPU copy an update after the commands that still use the target, instead of waiting
+ * for them. FALSE: nothing has happened, and the CPU must write the target.
+ */
+static BOOL
+Ps4StageUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res, UINT Subresource, const D3D10_DDI_BOX *Box,
+               const BYTE *Data, UINT RowPitch, UINT DepthPitch)
+{
+    const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Subresource];
+    const BOOL IsBuffer = Res->Dimension == D3D10DDIRESOURCE_BUFFER || Res->Dimension == D3D11DDIRESOURCE_BUFFEREX;
+    const UINT Bpp = IsBuffer ? 1U : Res->BytesPerPixel;
+    UINT Left = 0, Top = 0, Front = 0, Right = Sub->Width;
+    UINT Bottom = IsBuffer ? 1U : Sub->Height, Back = IsBuffer ? 1U : Sub->Depth;
+    UINT Columns, Rows, Slices, RowBytes, Copies, Offset, z, y;
+    PS4_D3D11_SUBRESOURCE SourceSub;
+    PS4_D3D11_RESOURCE Source;
+    PS4_D3D11_UPLOAD *Chunk;
+    BYTE *Upload;
+    UINT64 Bytes;
+
+    if (Box != NULL)
+    {
+        if (Box->left < 0 || Box->left >= Box->right ||
+            (!IsBuffer && (Box->top < 0 || Box->front < 0 || Box->top >= Box->bottom || Box->front >= Box->back)))
+            return FALSE;
+        Left = (UINT)Box->left;
+        Right = min(Right, (UINT)Box->right);
+        if (!IsBuffer)
+        {
+            Top = (UINT)Box->top;
+            Front = (UINT)Box->front;
+            Bottom = min(Bottom, (UINT)Box->bottom);
+            Back = min(Back, (UINT)Box->back);
+        }
+        if (Left >= Right || Top >= Bottom || Front >= Back)
+            return FALSE;
+    }
+    Columns = Right - Left;
+    Rows = Bottom - Top;
+    Slices = Back - Front;
+
+    ZeroMemory(&SourceSub, sizeof(SourceSub));
+    SourceSub.Width = Columns;
+    SourceSub.Height = Rows;
+    SourceSub.Depth = Slices;
+    if (Res->IsBlockCompressed)
+    {
+        /* Tiled blocks are one range for the GPU only if they are the whole slice. */
+        if (!Res->BcTiled || Columns != Sub->Width || Rows != Sub->Height)
+            return FALSE;
+        Columns = Ps4Gfx7BcBlockCount(Columns);
+        Rows = Ps4Gfx7BcBlockCount(Rows);
+        SourceSub.RowPitch = Sub->RowPitch;
+        SourceSub.SlicePitch = Sub->SlicePitch;
+        RowBytes = Columns * Bpp;
+        Copies = Slices;
+    }
+    else
+    {
+        /* The CP and SDMA copy whole DWORDs best, and 96-bit texels are no format of theirs. */
+        if ((Bpp != 1U && Bpp != 2U && Bpp != 4U && Bpp != 8U && Bpp != 16U) ||
+            (UINT64)Columns * Bpp > MAXUINT || ((Left * Bpp | Columns * Bpp | Sub->Offset) & 3U) != 0U ||
+            (!IsBuffer && Res->Ps4Format == PS4_3D_FMT_UNKNOWN))
+            return FALSE;
+        RowBytes = Columns * Bpp;
+        if ((UINT64)RowBytes * Rows > PS4_D3D11_UPLOAD_MAX_BYTES)
+            return FALSE;
+        SourceSub.RowPitch = RowBytes;
+        SourceSub.SlicePitch = RowBytes * Rows;
+        Copies = (Rows + 127U) / 128U * Slices;
+    }
+    Bytes = (UINT64)SourceSub.SlicePitch * Slices;
+
+    if (Dev->StagedBatch != Dev->CurrentBatch)
+    {
+        Dev->StagedBatch = Dev->CurrentBatch;
+        Dev->StagedCopies = 0;
+    }
+    if (Bytes > PS4_D3D11_UPLOAD_MAX_BYTES || Copies > PS4_D3D11_MAX_STAGED_COPIES - Dev->StagedCopies)
+        return FALSE;
+    Chunk = Ps4LockUpload(Dev, (UINT)Bytes, &Offset, &Upload);
+    if (Chunk == NULL)
+        return FALSE;
+
+    if (RowPitch == 0U || IsBuffer)
+        RowPitch = RowBytes;
+    if (DepthPitch == 0U)
+        DepthPitch = RowPitch * Rows;
+    for (z = 0; z < Slices; ++z)
+    {
+        const BYTE *From = Data + (SIZE_T)z * DepthPitch;
+        BYTE *To = Upload + (SIZE_T)z * SourceSub.SlicePitch;
+
+        if (Res->IsBlockCompressed)
+            Ps4UploadBcBlocks(To, SourceSub.RowPitch, 0, 0, From, RowPitch, Columns, Rows, Bpp);
+        else
+            for (y = 0; y < Rows; ++y)
+                memcpy(To + (SIZE_T)y * RowBytes, From + (SIZE_T)y * RowPitch, RowBytes);
+    }
+    Ps4UnlockAllocation(Dev, Chunk->hAllocation);
+
+    /* The memory as a resource of the same kind that is as large as the update. */
+    ZeroMemory(&Source, sizeof(Source));
+    SourceSub.Offset = Offset;
+    Source.hAllocation = Chunk->hAllocation;
+    Source.TotalAllocBytes = Chunk->Bytes;
+    Source.Dimension = Res->Dimension;
+    Source.DxgiFormat = Res->DxgiFormat;
+    Source.Ps4Format = Res->Ps4Format;
+    Source.BytesPerPixel = Res->BytesPerPixel;
+    Source.IsBlockCompressed = Res->IsBlockCompressed;
+    Source.BcTiled = Res->BcTiled;
+    Source.SubresourceCount = 1U;
+    Source.Subresources = &SourceSub;
+    /* The batch counts the bytes of a chunk only once. */
+    Source.LastQueuedBatch = Chunk->LastQueuedBatch;
+    Dev->StagedCopies += Copies;
+    Ps4EmitCopyRegionInternal(Dev, Res, Subresource, Left, Top, Front, &Source, 0, NULL, FALSE);
+    Chunk->LastQueuedBatch = Dev->CurrentBatch;
+    return TRUE;
+}
+
 static VOID APIENTRY
 Ps4ResourceUpdateSubresourceUP(
     D3D10DDI_HDEVICE hDevice,
@@ -4222,6 +4435,7 @@ Ps4ResourceUpdateSubresourceUP(
     PS4_D3D11_RESOURCE *Res = (PS4_D3D11_RESOURCE *)hDstResource.pDrvPrivate;
     const PS4_D3D11_SUBRESOURCE *Sub;
     VOID *BasePtr = NULL;
+    BOOL IsBuffer;
     HRESULT Hr;
 
     if (Dev == NULL || Res == NULL || pSysMemUP == NULL ||
@@ -4251,8 +4465,9 @@ Ps4ResourceUpdateSubresourceUP(
     }
 
     Sub = &Res->Subresources[DstSubresource];
+    IsBuffer = Res->Dimension == D3D10DDIRESOURCE_BUFFER || Res->Dimension == D3D11DDIRESOURCE_BUFFEREX;
 
-    if (Res->DynamicRingEnabled && Res->BcShadow == NULL && !Res->IsMapped &&
+    if (Res->DynamicRingEnabled && IsBuffer && !Res->IsMapped &&
         (pDstBox == NULL || (pDstBox->left == 0 && pDstBox->right >= (LONG)Sub->Width)))
     {
         /* The update replaces the whole buffer. */
@@ -4260,10 +4475,23 @@ Ps4ResourceUpdateSubresourceUP(
     }
     else
     {
-        /* Flush unsubmitted draws referencing this resource before CPU overwrite */
-        if (FAILED(Ps4FlushIfResourceQueued(Dev, Res, PS4_UMD_STAT_FLUSH_UPDATE)))
-            return;
-        Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+        Hr = PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+        if (Dev->StageUpdates && Res->Usage == D3D10_DDI_USAGE_DEFAULT && Res->MapFlags == 0 && !Res->IsMapped &&
+            !Res->IsShared && !Res->IsOpened && !Res->IsPrimary && !Res->DepthTiled && !Res->BcExpanded)
+        {
+            if (Dev->CommandOffset == 0 || Res->LastQueuedBatch != Dev->CurrentBatch)
+                Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, TRUE, FALSE, &BasePtr);
+            if (Ps4IsWasStillDrawing(Hr) &&
+                Ps4StageUpdate(Dev, Res, DstSubresource, pDstBox, (const BYTE *)pSysMemUP, RowPitch, DepthPitch))
+                return;
+        }
+        if (Ps4IsWasStillDrawing(Hr))
+        {
+            /* Flush unsubmitted draws referencing this resource before CPU overwrite */
+            if (FAILED(Ps4FlushIfResourceQueued(Dev, Res, PS4_UMD_STAT_FLUSH_UPDATE)))
+                return;
+            Hr = Ps4LockAllocation(Dev, Res->hAllocation, FALSE, TRUE, FALSE, FALSE, &BasePtr);
+        }
     }
     if (FAILED(Hr) || BasePtr == NULL)
     {
@@ -4271,8 +4499,7 @@ Ps4ResourceUpdateSubresourceUP(
         return;
     }
 
-    if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
-        Res->Dimension == D3D11DDIRESOURCE_BUFFEREX)
+    if (IsBuffer)
     {
         UINT Left = 0;
         UINT Right = Sub->Width;
@@ -14599,6 +14826,9 @@ Ps4DestroyDevice(D3D10DDI_HDEVICE hDevice)
     Dev->hScratchRing = 0;
     Dev->ScratchRingBytes = 0;
     Ps4DeallocateStandalone(Dev, Dev->PredicateUpload);
+    for (i = 0; i < ARRAYSIZE(Dev->Uploads); ++i)
+        Ps4DeallocateStandalone(Dev, Dev->Uploads[i].hAllocation);
+    ZeroMemory(Dev->Uploads, sizeof(Dev->Uploads));
     Ps4DeallocateStandalone(Dev, Dev->hPointGsRing);
     Dev->hPointGsRing = 0;
 
@@ -16055,6 +16285,16 @@ Ps4CalcPrivateDeviceSize(
 #define PS4_D3D11_REQUIRED_CAPS \
     (PS4GPU_CAP_SDMA0 | PS4GPU_CAP_GFX7_RING | PS4GPU_CAP_GFX3D_PIPELINE)
 
+/* A REG_DWORD of the parameters of ps4gpu, or Default if there is none. */
+static DWORD
+Ps4ReadParameter(const CHAR *Name, DWORD Default)
+{
+    DWORD Value = 0, Size = sizeof(Value);
+
+    return RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\ps4gpu\\Parameters",
+                        Name, RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS ? Value : Default;
+}
+
 static HRESULT APIENTRY
 Ps4CreateDevice(
     D3D10DDI_HADAPTER hAdapter,
@@ -16326,14 +16566,8 @@ Ps4CreateDevice(
         Dxgi->pfnResolveSharedResource = Ps4DxgiResolveSharedResource;
     }
 
-    {
-        DWORD Value = 0, Size = sizeof(Value);
-
-        Dev->DepthInVram =
-            RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\ps4gpu\\Parameters",
-                         "UmdDepthInVram", RRF_RT_REG_DWORD, NULL, &Value, &Size) == ERROR_SUCCESS &&
-            Value == 1;
-    }
+    Dev->DepthInVram = Ps4ReadParameter("UmdDepthInVram", 0) == 1;
+    Dev->StageUpdates = Ps4ReadParameter("UmdStagedUpdates", 1) != 0;
 
     /* A lookup takes locks and memory, so draws do not ask again. */
     Dev->DumpDraws = GetEnvironmentVariableA("PS4_D3D11_DXBC_DUMP_DIR", NULL, 0) != 0;
