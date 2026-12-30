@@ -39,6 +39,8 @@
  * u# registers 0..7 of the pixel shader. Each entry with an address passes
  * Ps4WddmValidPsUav; an unbound one reads zero and drops writes. Its flags are
  * PS4_3D_PS_UAV_NULL_IMAGE if the shader declares a texture, and 0 otherwise.
+ * Slot PS4_3D_PS_UAV_COUNTER_SLOT(u) holds the hidden counter of u#, a raw
+ * buffer of PS4_3D_CS_COUNTER_BYTES.
  */
 
 #define PS4_3D_EXT_MAGIC            0x54584534UL /* '4EXT' */
@@ -52,14 +54,16 @@
 #define PS4_3D_EXT_STAGE_PS_UAV     7UL
 #define PS4_3D_EXT_STAGES           8UL
 #define PS4_3D_EXT_SRV_SLOTS        PS4_3D_SRV_SLOTS
+#define PS4_3D_PS_UAV_COUNTER_SLOT(Uav) (PS4_3D_MAX_CS_UAVS + (Uav))
+#define PS4_3D_PS_UAV_SLOTS         PS4_3D_PS_UAV_COUNTER_SLOT(PS4_3D_MAX_CS_UAVS)
 #define PS4_3D_EXT_FIRST_SRV(Stage) \
     ((Stage) == PS4_3D_EXT_STAGE_PS || (Stage) == PS4_3D_EXT_STAGE_CS ? PS4_3D_SRV_BASE_SLOTS : 0UL)
 #define PS4_3D_EXT_STAGE_SLOTS(Stage) \
     ((Stage) == PS4_3D_EXT_STAGE_SCRATCH ? 1UL : \
-     (Stage) == PS4_3D_EXT_STAGE_PS_UAV ? PS4_3D_MAX_CS_UAVS : PS4_3D_EXT_SRV_SLOTS)
+     (Stage) == PS4_3D_EXT_STAGE_PS_UAV ? PS4_3D_PS_UAV_SLOTS : PS4_3D_EXT_SRV_SLOTS)
 /* One section per slot of the five draw stages, the ring and the UAVs is the most a list can hold. */
 #define PS4_3D_EXT_MAX_SECTIONS \
-    (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS + 1UL + PS4_3D_MAX_CS_UAVS)
+    (4UL * PS4_3D_SRV_SLOTS + PS4_3D_SRV_EXT_SLOTS + 1UL + PS4_3D_PS_UAV_SLOTS)
 
 #define PS4_3D_RSRC2_SCRATCH_EN     1UL /* Bit 0 of PGM_RSRC2 in every stage. */
 /* WAVESIZE has 13 bits and counts KiB. */
