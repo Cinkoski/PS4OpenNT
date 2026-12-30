@@ -294,6 +294,7 @@ static void ExpectValues(Test &T, const Format &F, const BYTE *Data, UINT Stride
 }
 
 /* The codes in memory, apart from bits that belong to no channel. */
+/* Slack is for blending, which also loses the sign of -0 + -0 on the PS4. */
 static void ExpectCodes(Test &T, const Format &F, const BYTE *Want, const BYTE *Have, UINT Count, UINT Slack,
                         const char *What)
 {
@@ -306,6 +307,8 @@ static void ExpectCodes(Test &T, const Format &F, const BYTE *Want, const BYTE *
             const UINT h = GetBits(Have + i * F.Bytes, F.Position[c], F.Bits[c]);
             const UINT Off = (h - w) & Mask(F.Bits[c]), Limit = Linear(F, c) ? Slack : Slack + 1;
 
+            if (Slack && F.Kind == FLOAT_ && F.Bits[c] >= 16 && !((w | h) << 1 & Mask(F.Bits[c])))
+                continue;
             if (Off > Limit && Off < Mask(F.Bits[c]) - Limit + 1)
                 return T.Fail("%s: texel %u channel %u has code 0x%x, expected 0x%x", What, i, c, h, w);
         }

@@ -243,7 +243,7 @@ texel and channel, so the formats behind it were not tested in that run.
 | `formats_report` | the uses that feature levels 10_0 and 10_1 require are reported |
 | `formats_load`, `formats_load_cast`, `formats_bc` | `Load` from typed and typeless textures; BC1 to BC5 blocks with both orders of the ends |
 | `formats_sample`, `formats_gather` | the linear filter; `Gather` of red |
-| `formats_render`, `formats_render_cast`, `formats_blend` | the bits that a draw leaves in the target; the sum of two draws |
+| `formats_render`, `formats_render_cast`, `formats_blend` | the bits that a draw leaves in the target; the sum of two draws, where -0 may become +0 |
 | `formats_vertex`, `formats_index`, `formats_buffer` | vertex attributes, indices, typed buffers |
 | `formats_generate_mips`, `formats_copy`, `formats_copy_bc` | two generated levels; uploads and copied rectangles |
 | `formats_depth` | the depth and stencil planes through shader views |
