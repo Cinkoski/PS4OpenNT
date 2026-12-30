@@ -14,6 +14,7 @@ ps4_add_console(ps4d3d11test
         srv.cpp
         formats.cpp
         limits.cpp
+        mips.cpp
         msaa.cpp
         queries.cpp
         tess.cpp

@@ -741,6 +741,7 @@ static const struct
     {"so", StreamOutputCases, &StreamOutputCaseCount, (D3D_FEATURE_LEVEL)0},
     {"srv", SrvCases, &SrvCaseCount, (D3D_FEATURE_LEVEL)0},
     {"formats", FormatCases, &FormatCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"mips", MipCases, &MipCaseCount, (D3D_FEATURE_LEVEL)0},
     {"limits", LimitCases, &LimitCaseCount, (D3D_FEATURE_LEVEL)0},
     {"msaa", MsaaCases, &MsaaCaseCount, (D3D_FEATURE_LEVEL)0},
     {"queries", QueryCases, &QueryCaseCount, (D3D_FEATURE_LEVEL)0},
@@ -909,7 +910,7 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, formats, limits, msaa, queries, tess, cs, fl11.\n"
+         "Without names every case runs. Suites: gs, so, srv, formats, mips, limits, msaa, queries, tess, cs, fl11.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"

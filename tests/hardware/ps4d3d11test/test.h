@@ -48,7 +48,9 @@ enum
     GATE_MSAA_FORMATS = 1 << 18, /* the color formats that only GfxMsaaFormatsProbe covers */
     GATE_TEXTURE_FORMATS = 1 << 19, /* textures of R32G32B32, R8G8_B8G8 and G8R8_G8B8 */
     GATE_MSAA_OPAQUE = 1 << 20, /* B5G6R5 and B8G8R8X8 with samples */
-    GATE_COUNT = 21,
+    GATE_DEPTH_MIPS = 1 << 21,  /* one view of several depth levels */
+    GATE_MIN_LOD = 1 << 22,     /* SetResourceMinLOD; not a part of -gates on */
+    GATE_COUNT = 23,
     GATE_ALL = (1 << GATE_COUNT) - 1,
 
     /* Not a gate: the case takes the GPU paths that a process has to ask for. */
@@ -71,10 +73,11 @@ struct Case
 };
 
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
-                  FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[], FormatCases[], FormatUavCases[];
+                  FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[], FormatCases[], FormatUavCases[],
+                  MipCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
                   FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount, QueryCaseCount,
-                  FormatCaseCount, FormatUavCaseCount;
+                  FormatCaseCount, FormatUavCaseCount, MipCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
