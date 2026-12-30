@@ -266,7 +266,8 @@ typedef enum
 typedef struct
 {
     PS4_WDDM_TIMES Times;
-    BOOLEAN Initialized, Enabled, Resetting, RestartReady, Preempting, TimerInitialized, TimerArmed, FaultReported, SwBusy;
+    BOOLEAN Initialized, Enabled, Resetting, RestartReady, Preempting, TimerInitialized, TimerArmed, FaultReported, SwBusy,
+            ClockRaised;
     ULONG PreemptionFenceId;
     BOOLEAN SwHandoffActive, Gfx3dReady, BounceAllocated;
     HW_RING *Gfx, *Sdma;
@@ -869,6 +870,14 @@ static void Ps4WddmArmTimerLocked(PPS4_WDDM_DMA_STATE wddm, ULONG delay)
     RetryMs = delay;
 }
 
+static ULONG ClockRequests;
+static ULONG ExSetTimerResolution(ULONG resolution, BOOLEAN set)
+{
+    CHECK(!LockDepth && resolution == (set ? 10000 : 0) && set == !ClockRequests);
+    ClockRequests = set;
+    return resolution;
+}
+
 static void KeCancelTimer(int *timer)
 {
     CHECK((LockDepth == 2 || LockDepth == 0) && timer == &FixtureDma->WatchdogTimer);
@@ -1307,6 +1316,8 @@ static void TestFailedDrainRetainsOwnership(void)
     Gfx.ComputeQueuePublished = Gfx.ComputeRing.Ready = TRUE;
     DrainSdmaStatus = STATUS_DEVICE_NOT_READY;
     Device.Stopped = TRUE;
+    Ps4WddmRaiseClock(FixtureDma, TRUE);
+    Ps4WddmRaiseClock(FixtureDma, TRUE);
     CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_DEVICE_NOT_READY);
     CHECK(!FixtureDma->Enabled && FixtureDma->Initialized && !ResourceReleases);
     CHECK(FixtureDma->SlabGart.GpuMcAddr == 0x1000 && FixtureDma->PendingRing == Pending.Slots);
@@ -1316,13 +1327,14 @@ static void TestFailedDrainRetainsOwnership(void)
     StopMecStatus = STATUS_IO_TIMEOUT;
     CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_IO_TIMEOUT);
     CHECK(!Gfx.ComputeRing.Ready && Gfx.ComputeQueuePublished && StopMecAttempts == 1);
-    CHECK(FixtureDma->Initialized && !ResourceReleases);
+    CHECK(FixtureDma->Initialized && !ResourceReleases && ClockRequests);
     CHECK(FixtureDma->SlabGart.GpuMcAddr == 0x1000 && FixtureDma->PendingRing == Pending.Slots);
 
     StopMecStatus = STATUS_SUCCESS;
     CHECK(Ps4WddmDmaShutdown(FixtureDma, &Gfx, &Sdma) == STATUS_SUCCESS);
     CHECK(!Gfx.ComputeQueuePublished && StopMecAttempts == 2);
     CHECK(!FixtureDma->Initialized && FixtureDma->PendingRing == NULL && ResourceReleases == 4);
+    CHECK(!FixtureDma->ClockRaised && !ClockRequests);
 }
 
 static void TestFailedSlabDetachRetainsOwnership(void)
