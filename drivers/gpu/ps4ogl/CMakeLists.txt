@@ -21,7 +21,7 @@ include(Ps4OpenNT)
 ps4_add_ps4kmt(ps4kmt)
 ps4_add_win32_dll(ps4ogl ENTRYPOINT DllMain
     SOURCES ${PS4OGL_SOURCES}
-    IMPORTS opengl32 gdi32 user32 msvcrt kernel32 ntdll
+    IMPORTS opengl32 advapi32 gdi32 user32 msvcrt kernel32 ntdll
     STATIC wine pseh
     LOCAL ps4kmt)
 ps4_generate_module_definition(ps4ogl
