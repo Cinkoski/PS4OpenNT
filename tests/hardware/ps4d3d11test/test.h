@@ -85,6 +85,7 @@ char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
 
 /* limits.cpp */
 UINT Many(UINT Seed, UINT Count);
+UINT Array(UINT Seed, UINT Count);
 char *ManySource(Test &T, UINT Count, const char *Tail);
 
 /* queries.cpp */

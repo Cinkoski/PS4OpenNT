@@ -321,6 +321,15 @@ ps4d3d11test limits
   need the steps of the `cs` and `tess` cases. `tess_scratch` takes about 32 seconds, nearly
   all of them to compile the shaders on the CPU. `tess_scratch_vs`, `_hs` and `_ds` repeat
   its draws for one stage each.
+- `tess_hs_wide`, `tess_hs_array` and `tess_hs_wide_scratch` tell the reasons for a hang of
+  `tess_scratch_hs` apart. Each has 64 draws of one hull shader: with all 256 registers and
+  no scratch buffer, with 64 registers and the scratch buffer, and with both. If
+  `tess_hs_wide` hangs, the scratch buffer is not the cause.
+- For a hang, the kernel log has lines with `GFX7 hang` from before the reset. The last one
+  counts the valid waves. With waves, the lines above it have the program counter and the
+  instruction at which they stand. Without waves, the GPU could not start the next one, and
+  `SPI` names the stages that wait: bit 0 is LS (the vertex shader before a hull shader),
+  1 HS, 4 VS, 5 and 6 PS.
 - After a device removal, the message has the time that the case waited for the GPU. Two
   seconds or more mean a hang, and next to nothing means that a driver refused the
   commands or had no memory. Save the kernel log before the next restart; it has the reason.
