@@ -12369,7 +12369,7 @@ Ps4CheckFormatSupport(
         Caps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
     if (Info->Flags & PS4_DXGI_UAV)
         Caps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES | D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
-    if (Ps4DxgiFormatHasGather(Format))
+    if (Ps4DxgiFormatHasGather(Format) || (Ps4DxgiIsPacked422(Format) && Dev && Dev->HasTextureFormats))
         Caps |= D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER;
 
     if (Dev && Ps4MsaaColorFormatSupported(Dev, Format))
