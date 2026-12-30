@@ -80,6 +80,7 @@ typedef struct
     UINT LastQueuedBatch, MapRefCount, MappedSubresource;
     UINT Dimension, BytesPerPixel, BindFlags, DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
+    BYTE *BcShadow;
     D3DKMT_HANDLE hAllocation, MappedAllocation;
     VOID *MappedPtr;
     const PS4_D3D11_SUBRESOURCE *Subresources;
@@ -97,7 +98,7 @@ typedef struct { PS4_D3D11_RESOURCE *Resource; } PS4_D3D11_SRV;
 static PS4_D3D11_DEVICE Device;
 static PS4_D3D11_RESOURCE Resource;
 static D3D10DDI_MAPPED_SUBRESOURCE Mapped;
-static BYTE Storage[32];
+static BYTE Storage[1536], Shadow[1536];
 static BYTE Upload[32];
 static BOOL Predicated, Skipped;
 static PS4_D3D11_QUERY PredicateQuery;
@@ -155,11 +156,12 @@ static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
     Unlocks++;
 }
 
+@Ps4UploadBcBlocks@
 @Ps4ResourceMap@
+@Ps4ResourceUnmap@
 @Ps4FlushIfResourceQueued@
 @Ps4ResourceReadAfterWriteHazard@
 @Ps4ShaderResourceViewReadAfterWriteHazard@
-@Ps4UploadBcBlocks@
 @Ps4ExpandBc123Blocks@
 static PS4_D3D11_QUERY *Ps4GetDrawPredicate(PS4_D3D11_DEVICE *dev)
 {
@@ -262,6 +264,53 @@ static void TestDiscardLockFailure(void)
     CHECK(Resource.hAllocation == 20 && Resource.DynamicSlotIndex == 1);
     CHECK(Resource.IsMapped && Resource.MapRefCount == 1 && Resource.MappedAllocation == 20);
     CHECK(Mapped.pData == Storage && Mapped.RowPitch == sizeof(Storage) && Mapped.DepthPitch == sizeof(Storage));
+}
+
+/* The CPU writes rows of blocks, and Unmap tiles the subresource that it closes. */
+static void TestDynamicBc(void)
+{
+    /* Two slices of 9 x 2 blocks. The second starts at 512 and has two padded slices of its own. */
+    static const PS4_D3D11_SUBRESOURCE subs[] = {{0, 128, 1024, 36, 8, 1}, {512, 128, 512, 20, 7, 2}};
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HRESOURCE resource = {&Resource};
+    UINT i, x, y, z;
+
+    Reset();
+    Resource.Subresources = subs;
+    Resource.IsBlockCompressed = Resource.BcTiled = TRUE;
+    Resource.BytesPerPixel = 8;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Device.Error == E_INVALIDARG && !Resource.IsMapped);
+
+    Device.Error = S_OK;
+    Resource.BcShadow = Shadow;
+    memset(Storage, 0, sizeof(Storage));
+    for (i = 0; i < sizeof(Shadow); ++i)
+        Shadow[i] = (BYTE)(i / 8 + 1);
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Mapped.pData == Shadow && Mapped.RowPitch == 128 && Resource.hAllocation == 20);
+    Ps4ResourceUnmap(device, resource, 0);
+    CHECK(Unlocks == 1 && !Resource.IsMapped);
+    for (y = 0; y < 2; ++y)
+        for (x = 0; x < 9; ++x)
+            CHECK(!memcmp(Storage + Ps4Gfx7BcBlockOffset(x, y, 128, 8), Shadow + y * 128 + x * 8, 8));
+    CHECK(!Storage[Ps4Gfx7BcBlockOffset(0, 2, 128, 8)] && !Storage[Ps4Gfx7BcBlockOffset(10, 0, 128, 8)]);
+
+    Resource.DynamicRingEnabled = FALSE;
+    Resource.SubresourceCount = 2;
+    memset(Storage, 0, sizeof(Storage));
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    Ps4ResourceMap(device, resource, 1, D3D10_DDI_MAP_WRITE_DISCARD, 0, &Mapped);
+    CHECK(Mapped.pData == Shadow + 512 && Resource.MapRefCount == 2);
+    Ps4ResourceUnmap(device, resource, 1);
+    CHECK(Resource.IsMapped && !Storage[0]);
+    for (z = 0; z < 2; ++z)
+        for (y = 0; y < 2; ++y)
+            for (x = 0; x < 5; ++x)
+                CHECK(!memcmp(Storage + 512 + z * 512 + Ps4Gfx7BcBlockOffset(x, y, 128, 8),
+                              Shadow + 512 + z * 512 + y * 128 + x * 8, 8));
+    Ps4ResourceUnmap(device, resource, 0);
+    CHECK(!Resource.IsMapped && Storage[0] == 1);
 }
 
 static void TestDiscardFlushFailure(void)
@@ -530,6 +579,7 @@ int main(void)
     CheckBc1Expansion();
     CheckHazardFlush();
     TestDiscardLockFailure();
+    TestDynamicBc();
     TestDiscardFlushFailure();
     TestStagingFlushFailure(D3D10_DDI_MAP_READ);
     TestStagingFlushFailure(D3D10_DDI_MAP_WRITE);

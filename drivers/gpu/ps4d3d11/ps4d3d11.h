@@ -147,6 +147,7 @@ typedef struct _PS4_D3D11_RESOURCE
     BOOL NativeMips;        /* Native mip chain with PS4_3D_SRV_FLAG_NATIVE_MIPS views. */
     BOOL BcTiled;
     BOOL BcExpanded;
+    BYTE *BcShadow;         /* Linear rows of blocks that the CPU maps while BcTiled is set. */
     FLOAT ResourceMinLod;
 
     /* Subresource layout table: uses InlineSubresource when SubresourceCount == 1 */
