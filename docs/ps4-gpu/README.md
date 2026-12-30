@@ -160,7 +160,7 @@ table names other values.
 | `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
 | `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
 | `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
-| `GfxBufferCopies` | buffer copies of up to 256 KiB, such as the update of a constant buffer between draws, run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
+| `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
 
 Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
 delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
@@ -176,7 +176,7 @@ the driver sees fewer completions.
 `GfxBufferCopies` is for programs that copy between draws: the driver starts work on one
 engine only when the other is idle, so each such copy otherwise drains the GFX ring twice.
 It has an effect only if the predicated linear copy probe passed at startup. Copies that
-overlap, are not aligned to 4 bytes or are longer stay on SDMA, like all texture copies.
+overlap, are not aligned to 4 bytes or are longer stay on SDMA, like copies of linear textures.
 Stale or missing vertices, indices or constants point at this value.
 
 ## Limiting UART Diagnostics
