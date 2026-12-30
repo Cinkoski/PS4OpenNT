@@ -614,6 +614,7 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasExperimentalMsaaD32S8Srvs;
     BOOL HasExperimentalMsaaD24S8;
     BOOL HasExperimentalMsaaDepthCopy;
+    BOOL HasMsaaTargets; /* PS4GPU_UMD_FEATURE_MSAA_TARGETS */
     BOOL HasGpuPredicatedClear;
     BOOL HasGpuPredicatedCopy;
     D3DKMT_HANDLE PredicateUpload;

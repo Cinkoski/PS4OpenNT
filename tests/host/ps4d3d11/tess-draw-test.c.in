@@ -1280,6 +1280,57 @@ TestOutputState(void)
     SetGeometryShader(NULL);
 }
 
+/* Samples in several targets, with and without patches and a GS. */
+static void
+TestMsaaTargets(void)
+{
+    static PS4_D3D11_RESOURCE Target;
+    static PS4_D3D11_RTV Rtv;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i, Samples;
+
+    Target = g_Target;
+    Target.hAllocation = 30;
+    Target.Subresources = &Target.InlineSubresource;
+    Rtv = g_Rtv;
+    Rtv.Resource = &Target;
+    g_Dev.Rtvs[2] = &Rtv;
+    g_Dev.NumRtvs = 3;
+    g_Target.MsaaSamples = Target.MsaaSamples = 4;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasMsaaTargets = g_Dev.HasExperimentalMsaaPerSample = TRUE;
+    for (i = 0; i < 4; ++i)
+    {
+        Samples = i & 1 ? 8 : 4;
+        g_Target.MsaaSamples = Target.MsaaSamples = Samples;
+        SetGeometryShader(i & 2 ? tess_probe_fill_gs_shex : NULL);
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmLayoutTakesMsaa(Cmd));
+        CHECK(PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd));
+        CHECK(Cmd->RtvSampleCount == Samples && Cmd->RtvSampleMask == UINT32_MAX);
+        CHECK(Ps4WddmMrt(Cmd)->Rtvs[1].Address == UINT64_C(30) << 16 && Ps4WddmMrt(Cmd)->ExportMask == 1);
+        /* The first slot can stay empty. */
+        g_Dev.Rtvs[0] = NULL;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) && Cmd->RtvAddress == 0);
+        CHECK(Cmd->RtvSampleCount == Samples && Ps4WddmMrt(Cmd)->ExportMask == 0);
+        g_Dev.Rtvs[0] = &g_Rtv;
+    }
+    SetGeometryShader(NULL);
+    /* All targets have the same samples. */
+    Target.MsaaSamples = 4;
+    CheckRejected(E_INVALIDARG);
+    Target.MsaaSamples = 0;
+    CheckRejected(E_INVALIDARG);
+    g_Target.MsaaSamples = 0;
+    Target.MsaaSamples = 4;
+    CheckRejected(E_INVALIDARG);
+    g_Dev.HasMsaaTargets = g_Dev.HasExperimentalMsaaPerSample = FALSE;
+    g_Dev.Rtvs[2] = NULL;
+    g_Dev.NumRtvs = 1;
+}
+
 /* 20 SRVs, five constant buffers and three samplers in each of the three stages. */
 static void
 TestGeometryResources(void)
@@ -1857,6 +1908,7 @@ int main(void)
     TestGeometryShader();
     TestRenderTargets();
     TestOutputState();
+    TestMsaaTargets();
     TestPixelUavs();
     TestVolumes();
     TestDrawAuto();
