@@ -22,7 +22,7 @@
 #define CIK_COLOR_32_32_32_32               0x0EUL
 #define CIK_COLOR_5_6_5                     0x10UL
 #define CIK_COLOR_1_5_5_5                   0x11UL
-#define CIK_COLOR_4_4_4_4                   0x12UL
+#define CIK_COLOR_4_4_4_4                   0x13UL
 
 #define CIK_NUMBER_UNORM                    0x00UL
 #define CIK_NUMBER_SNORM                    0x01UL
@@ -61,7 +61,7 @@
 #define CIK_IMG_DATA_FORMAT_32_32_32_32     0x0EUL
 #define CIK_IMG_DATA_FORMAT_5_6_5           0x10UL
 #define CIK_IMG_DATA_FORMAT_1_5_5_5         0x11UL
-#define CIK_IMG_DATA_FORMAT_4_4_4_4         0x12UL
+#define CIK_IMG_DATA_FORMAT_4_4_4_4         0x13UL
 #define CIK_IMG_DATA_FORMAT_8_24            0x14UL
 #define CIK_IMG_DATA_FORMAT_GB_GR           0x20UL
 #define CIK_IMG_DATA_FORMAT_BG_RG           0x21UL
