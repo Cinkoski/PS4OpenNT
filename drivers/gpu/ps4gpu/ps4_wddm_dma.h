@@ -64,6 +64,22 @@ typedef struct _PS4_WDDM_VIDMM_RAM_TIMING
     ULONGLONG Total100ns;
 } PS4_WDDM_VIDMM_RAM_TIMING, *PPS4_WDDM_VIDMM_RAM_TIMING;
 
+/* PS4GPU_ESCAPE_QUERY_WDDM_TIMES; ticks of the performance counter, under Lock. */
+typedef struct _PS4_WDDM_TIMES
+{
+    volatile LONG   Enabled;     /* Set by the first query, never cleared. */
+    BOOLEAN         Busy;        /* Work was outstanding at Since. */
+    ULONGLONG       Since;
+    ULONGLONG       BusyTicks;
+    ULONGLONG       UnsureTicks;
+    ULONGLONG       EmitTicks;
+    volatile LONG64 RenderTicks; /* Not under Lock. */
+    ULONGLONG       Starts;
+    ULONGLONG       Submits;
+    ULONGLONG       QueuedAhead;
+    ULONGLONG       Stalls;
+} PS4_WDDM_TIMES, *PPS4_WDDM_TIMES;
+
 typedef struct _PS4_WDDM_DMA_STATE
 {
     PSOFTGPU_DEVICE         Device;
@@ -172,6 +188,7 @@ typedef struct _PS4_WDDM_DMA_STATE
     volatile LONG64         PreemptionRequests;
     volatile LONG64         PreemptionsCompleted;
     volatile LONG           PreemptionProbeArmed;
+    PS4_WDDM_TIMES          Times;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
@@ -307,6 +324,17 @@ VOID
 Ps4WddmDmaQueryState(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _Out_ PPS4GPU_ESCAPE_QUERY_WDDM_STATE State);
+
+/* Fills everything but the header, and starts the counters. */
+NTSTATUS
+Ps4WddmDmaQueryTimes(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times);
+
+/* The current tick, or zero while nobody asked for the counters. */
+ULONGLONG
+Ps4WddmTimesBegin(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm);
 
 /* Called from SoftGpuPlatformResetFromTimeout / RestartFromTimeout at PASSIVE_LEVEL */
 NTSTATUS

@@ -6900,6 +6900,29 @@ SoftGpuPlatformEscape(
         return STATUS_SUCCESS;
     }
 
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES)
+    {
+        PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Output =
+            (PPS4GPU_ESCAPE_QUERY_WDDM_TIMES)Escape->pPrivateDriverData;
+        PS4GPU_ESCAPE_QUERY_WDDM_TIMES Times = {0};
+
+        if (Escape->PrivateDriverDataSize != sizeof(*Output) ||
+            Hdr->Size != sizeof(*Output) ||
+            Hdr->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION ||
+            Hdr->Reserved != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Times.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Times.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES;
+        Times.Header.Size = sizeof(Times);
+        Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Times.Header.Status = Ps4WddmDmaQueryTimes(&Context->WddmDma, &Times);
+        *Output = Times;
+        return STATUS_SUCCESS;
+    }
+
     if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS)
     {
         PPS4GPU_ESCAPE_QUERY_VIDEO_CAPS Output =
@@ -8524,8 +8547,8 @@ Ps4RecordImageFormatsQualified(
     return TRUE;
 }
 
-NTSTATUS
-SoftGpuPlatformRender(
+static NTSTATUS
+Ps4RenderP43d(
     _Inout_ PSOFTGPU_DEVICE Device,
     _In_ struct _SOFTGPU_KMD_DEVICE *KmdDevice,
     _Inout_ PDXGKARG_RENDER Render)
@@ -8946,6 +8969,22 @@ SoftGpuPlatformRender(
     Render->pPatchLocationListOut += Render->PatchLocationListInSize;
     Render->MultipassOffset = 0;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+SoftGpuPlatformRender(
+    _Inout_ PSOFTGPU_DEVICE Device,
+    _In_ struct _SOFTGPU_KMD_DEVICE *KmdDevice,
+    _Inout_ PDXGKARG_RENDER Render)
+{
+    PPS4GPU_CONTEXT Context = Device != NULL ? (PPS4GPU_CONTEXT)Device->PlatformContext : NULL;
+    const ULONGLONG Begin = Context != NULL ? Ps4WddmTimesBegin(&Context->WddmDma) : 0ULL;
+    const NTSTATUS Status = Ps4RenderP43d(Device, KmdDevice, Render);
+
+    if (Begin != 0ULL)
+        InterlockedAdd64(&Context->WddmDma.Times.RenderTicks,
+                         (LONG64)(Ps4WddmTimesBegin(&Context->WddmDma) - Begin));
+    return Status;
 }
 
 NTSTATUS
