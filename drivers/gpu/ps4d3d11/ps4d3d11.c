@@ -1668,7 +1668,7 @@ Ps4CompileShaderVariantInternal(
         if (Prog.ErrorMsg[0])
             OutputDebugStringA(Prog.ErrorMsg);
         Ps4GcnFreeProgram(&Prog);
-        return E_FAIL;
+        return Shader->InterfaceCount != 0U ? E_NOTIMPL : E_FAIL;
     }
 
     Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount, LayoutHash, CompileOptions,
@@ -7192,8 +7192,10 @@ Ps4BindShaderInterfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    /* The SDK leaves this type incomplete; the DDI defines one 32-bit field set per slot. */
+    /* The SDK leaves this type incomplete. From bit 0: uCBOffset : 12 in vectors, uCBID : 4,
+     * uBaseSamp : 4, uBaseTex : 7, uReserved : 5. The compiler takes them apart. */
     const UINT *PointerData = (const UINT *)pPointerData;
+    HRESULT Hr = S_OK;
     SIZE_T Bytes;
     UINT i;
 
@@ -7216,21 +7218,19 @@ Ps4BindShaderInterfaces(
     for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
         Ps4DestroyShaderVariant(Dev, &Shader->Variants[i]);
 
-    /* Class instance data (member variables, resources) is not translated. */
-    for (i = 0; i < NumClassInstances; ++i)
-        if (PointerData[i] != 0U)
-            return E_NOTIMPL;
     memcpy(Shader->InterfaceTableIds, pIfaces, Bytes);
     memcpy(Shader->InterfacePointerData, PointerData, Bytes);
     Shader->InterfacesBound = TRUE;
 
+    /* Vertex shaders with inputs compile per input layout. */
     if (Shader->Stage == PS4_GCN_STAGE_PS)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
             PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
-    if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
+    else if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
             FALSE, NULL, &Shader->DefaultVariant);
-    return S_OK; /* vertex shaders with inputs compile per input layout */
+    Shader->InterfacesBound = SUCCEEDED(Hr);
+    return Hr;
 }
 
 static VOID APIENTRY
