@@ -68,7 +68,7 @@ typedef struct { PPS4_GMC7_STATE Gmc; BOOLEAN Initialized; PS4_GFX7_RING GfxRing
 typedef struct
 {
     volatile LONG BaseStateInitialized, WddmNeedsClearState;
-    BOOLEAN ExperimentalSrvExtEnabled;
+    BOOLEAN ExperimentalSrvExtEnabled, GfxBufferCopies;
     volatile LONG64 ComputeCount;
 } PS4_GFX3D_STATE;
 typedef struct
@@ -142,7 +142,7 @@ static VOID Ps4WddmTimesStartLocked(PPS4_WDDM_DMA_STATE State) { }
 
 static PS4_WDDM_ENGINE Ps4Wddm3dCmdTargetEngine(const PS4_WDDM_3D_CMD *Cmd)
 {
-    return Cmd->Op == PS4_3D_OP_COPY_2D ? Ps4WddmEngineSdma : Ps4WddmEngineGfx;
+    return Cmd->Op == PS4_3D_OP_COPY_2D || Cmd->Op == PS4_3D_OP_COPY_LINEAR ? Ps4WddmEngineSdma : Ps4WddmEngineGfx;
 }
 static VOID Ps4WddmCopyDirectBo3dAddrs(const PS4_WDDM_3D_CMD *Cmd, PS4_WDDM_3D_ADDRS *Addrs) { }
 static BOOLEAN Ps4WddmTranslate3dAddrs(const PS4_WDDM_DMA_STATE *State, const PS4_WDDM_3D_CMD *Cmd,
@@ -197,7 +197,7 @@ static BOOLEAN Ps4Gfx3dJoinDraws(const ULONG *PreviousIb, PULONG PreviousDwords,
 /* Driver functions */
 
 /* A..Z: draw to target 1; after '2', to target 2; after '0', without overlap. '-' clears,
- * '+' is a dispatch, '?' a draw with a query, '=' an SDMA copy. */
+ * '+' is a dispatch, '?' a draw with a query, '=' an SDMA copy, '~' a buffer copy. */
 static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
 {
     ULONG Count = 0, Target = 1;
@@ -216,7 +216,13 @@ static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
         Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
         Cmd->Size = sizeof(*Cmd);
         Cmd->Op = *Records == '-' ? PS4_3D_OP_CLEAR_RTV : *Records == '+' ? PS4_3D_OP_DISPATCH :
-                  *Records == '=' ? PS4_3D_OP_COPY_2D : PS4_3D_OP_DRAW;
+                  *Records == '=' ? PS4_3D_OP_COPY_2D : *Records == '~' ? PS4_3D_OP_COPY_LINEAR : PS4_3D_OP_DRAW;
+        if (*Records == '~')
+        {
+            Cmd->SrcAddress = 0x10000;
+            Cmd->DstAddress = 0x20000;
+            Cmd->CopyWidth = 256;
+        }
         Cmd->Topology = *Records == '?' ? 9 : 0;
         Cmd->VertexOrIndexCount = *Records;
         Cmd->InstanceCount = Target;
@@ -281,6 +287,28 @@ static VOID Expect(ULONG Mode, BOOLEAN Busy, const char *Records, const char *Ex
     }
 }
 
+/* SDMA keeps the copies that CP DMA cannot do or should not do. */
+static VOID TestCopyLimits(const PS4_WDDM_3D_CMD *Copy)
+{
+    static const struct { ULONGLONG Src, Dst; ULONG Bytes; BOOLEAN Gfx; } Cases[] = {
+        {0x10000, 0x10100, 256, TRUE}, {0x10100, 0x10000, 256, TRUE}, {0x10000, 0x100fc, 256, FALSE},
+        {0x100fc, 0x10000, 256, FALSE}, {0x10000, 0x10000, 256, FALSE}, {0x10000, 0x20000, 0, FALSE},
+        {0, 0x20000, 256, FALSE}, {0x10000, 0, 256, FALSE}, {0x10001, 0x20000, 256, FALSE},
+        {0x10000, 0x20002, 256, FALSE}, {0x10000, 0x20000, 255, FALSE},
+        {0x100000, 0x200000, PS4_WDDM_GFX_COPY_MAX_BYTES, TRUE},
+        {0x100000, 0x200000, PS4_WDDM_GFX_COPY_MAX_BYTES + 4, FALSE}};
+    PS4_WDDM_3D_CMD Cmd = *Copy;
+    ULONG i;
+
+    for (i = 0; i < sizeof(Cases) / sizeof(Cases[0]); ++i)
+    {
+        Cmd.SrcAddress = Cases[i].Src;
+        Cmd.DstAddress = Cases[i].Dst;
+        Cmd.CopyWidth = Cases[i].Bytes;
+        CHECK(Ps4WddmRecordEngine(&Wddm, &Cmd) == (Cases[i].Gfx ? Ps4WddmEngineGfx : Ps4WddmEngineSdma));
+    }
+}
+
 int main(void)
 {
     ULONG Count, i;
@@ -316,6 +344,19 @@ int main(void)
     /* The run ends at a copy. */
     Count = Setup(1, TRUE, "AB=C");
     CHECK(Resume(0, Count) == STATUS_SUCCESS && Next == 2 && !strcmp(Trace, "HASBSF"));
+
+    /* So it does at a buffer copy, unless that may use CP DMA on this ring. */
+    Count = Setup(1, TRUE, "AB~C");
+    CHECK(Resume(0, Count) == STATUS_SUCCESS && Next == 2 && !strcmp(Trace, "HASBSF"));
+    CHECK(Ps4WddmRecordEngine(&Wddm, &Cmds[2]) == Ps4WddmEngineSdma);
+    Count = Setup(1, TRUE, "AB~C");
+    Gfx3d.GfxBufferCopies = TRUE;
+    CHECK(Resume(0, Count) == STATUS_SUCCESS && Next == 4 && !strcmp(Trace, "HASBSFH~SFHCSF"));
+    CHECK(Ps4WddmRecordEngine(&Wddm, &Cmds[2]) == Ps4WddmEngineGfx);
+    Wddm.Gfx3dReady = FALSE;
+    CHECK(Ps4WddmRecordEngine(&Wddm, &Cmds[2]) == Ps4WddmEngineSdma);
+    Wddm.Gfx3dReady = TRUE;
+    TestCopyLimits(&Cmds[2]);
 
     /* A full ring gives the whole batch back, and the retry builds it again. */
     Count = Setup(2, TRUE, "ABCD");

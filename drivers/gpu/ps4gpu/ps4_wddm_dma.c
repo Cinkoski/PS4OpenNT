@@ -2003,6 +2003,34 @@ Ps4Wddm3dCmdTargetEngine(
     }
 }
 
+/* Whether CP DMA can do a buffer copy that SDMA does by default. SDMA keeps large copies,
+ * for which a drained ring matters little, and overlapping ones, which need a bounce buffer. */
+static BOOLEAN
+Ps4WddmBufferCopyFitsGfx(
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    const ULONGLONG Src = Cmd->SrcAddress;
+    const ULONGLONG Dst = Cmd->DstAddress;
+    const ULONG Bytes = Cmd->CopyWidth;
+
+    return Cmd->Op == PS4_3D_OP_COPY_LINEAR && !PS4_WDDM_3D_CMD_HAS_PREDICATE(Cmd) &&
+           Bytes != 0UL && Bytes <= PS4_WDDM_GFX_COPY_MAX_BYTES && Src != 0ULL && Dst != 0ULL &&
+           ((Src | Dst | Bytes) & 3ULL) == 0ULL &&
+           (Src > Dst ? Src - Dst : Dst - Src) >= Bytes;
+}
+
+/* The engine for the record. It must not change between two attempts to emit a record. */
+static PS4_WDDM_ENGINE
+Ps4WddmRecordEngine(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    if (Wddm->Gfx3dReady && Wddm->Gfx3d != NULL && Wddm->Gfx3d->GfxBufferCopies &&
+        Ps4WddmBufferCopyFitsGfx(Cmd))
+        return Ps4WddmEngineGfx;
+    return Ps4Wddm3dCmdTargetEngine(Cmd);
+}
+
 /*
  * Emit a contiguous run of PS4_3D_OP_COPY_2D / PS4_3D_OP_COPY_LINEAR commands
  * from a PS4_WDDM_3D_CMD stream onto sDMA0 in a single atomic batch.
@@ -2046,7 +2074,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
             goto Abort;
         }
 
-        if (Ps4Wddm3dCmdTargetEngine(Cmd) != Ps4WddmEngineSdma)
+        if (Ps4WddmRecordEngine(Wddm, Cmd) != Ps4WddmEngineSdma)
             break;
 
         if (Cmd->Op == PS4_3D_OP_COPY_LINEAR)
@@ -2537,7 +2565,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             continue;
         }
 
-        if (Ps4Wddm3dCmdTargetEngine(Cmd) != Ps4WddmEngineGfx)
+        if (Ps4WddmRecordEngine(Wddm, Cmd) != Ps4WddmEngineGfx)
             break;
 
         /* The append IB reads the cursor written by an earlier IB. Do not
@@ -2813,7 +2841,7 @@ Ps4WddmTryEmitHwDma(
             return STATUS_INVALID_PARAMETER;
         }
 
-        WantEngine = Ps4Wddm3dCmdTargetEngine(FirstCmd);
+        WantEngine = Ps4WddmRecordEngine(Wddm, FirstCmd);
         if (WantEngine == Ps4WddmEngineNone)
         {
             Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
