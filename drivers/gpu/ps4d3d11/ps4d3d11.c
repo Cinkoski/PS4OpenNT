@@ -10,6 +10,7 @@
 
 #include "ps4d3d11.h"
 #include <d3d11.h>
+#include <ps4/ps4_dxgi_formats.h>
 #include <ps4/ps4gfx7_mip.h>
 #include <ps4/ps4gfx7_bc.h>
 #include <ps4/ps4gpu_uapi.h>
@@ -309,317 +310,21 @@ Ps4DumpDraw(
 static BOOL
 Ps4DxgiIsBlockCompressed(DXGI_FORMAT Format)
 {
-    switch (Format)
-    {
-        case DXGI_FORMAT_BC1_TYPELESS:
-        case DXGI_FORMAT_BC1_UNORM:
-        case DXGI_FORMAT_BC1_UNORM_SRGB:
-        case DXGI_FORMAT_BC2_TYPELESS:
-        case DXGI_FORMAT_BC2_UNORM:
-        case DXGI_FORMAT_BC2_UNORM_SRGB:
-        case DXGI_FORMAT_BC3_TYPELESS:
-        case DXGI_FORMAT_BC3_UNORM:
-        case DXGI_FORMAT_BC3_UNORM_SRGB:
-        case DXGI_FORMAT_BC4_TYPELESS:
-        case DXGI_FORMAT_BC4_UNORM:
-        case DXGI_FORMAT_BC4_SNORM:
-        case DXGI_FORMAT_BC5_TYPELESS:
-        case DXGI_FORMAT_BC5_UNORM:
-        case DXGI_FORMAT_BC5_SNORM:
-        case DXGI_FORMAT_BC6H_TYPELESS:
-        case DXGI_FORMAT_BC6H_UF16:
-        case DXGI_FORMAT_BC6H_SF16:
-        case DXGI_FORMAT_BC7_TYPELESS:
-        case DXGI_FORMAT_BC7_UNORM:
-        case DXGI_FORMAT_BC7_UNORM_SRGB:
-            return TRUE;
-        default:
-            return FALSE;
-    }
+    return (Ps4FormatInfo(Ps4DxgiFormatInfo(Format)->Ps4Format)->Flags & PS4_FMT_BLOCK) != 0U;
 }
 
 static UINT
 Ps4DxgiFormatBpp(DXGI_FORMAT Format)
 {
-    switch (Format)
-    {
-        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-        case DXGI_FORMAT_R32G32B32A32_FLOAT:
-        case DXGI_FORMAT_R32G32B32A32_UINT:
-        case DXGI_FORMAT_R32G32B32A32_SINT:
-        case DXGI_FORMAT_BC2_TYPELESS:
-        case DXGI_FORMAT_BC2_UNORM:
-        case DXGI_FORMAT_BC2_UNORM_SRGB:
-        case DXGI_FORMAT_BC3_TYPELESS:
-        case DXGI_FORMAT_BC3_UNORM:
-        case DXGI_FORMAT_BC3_UNORM_SRGB:
-        case DXGI_FORMAT_BC5_TYPELESS:
-        case DXGI_FORMAT_BC5_UNORM:
-        case DXGI_FORMAT_BC5_SNORM:
-        case DXGI_FORMAT_BC6H_TYPELESS:
-        case DXGI_FORMAT_BC6H_UF16:
-        case DXGI_FORMAT_BC6H_SF16:
-        case DXGI_FORMAT_BC7_TYPELESS:
-        case DXGI_FORMAT_BC7_UNORM:
-        case DXGI_FORMAT_BC7_UNORM_SRGB:
-            return 16;
+    const UINT Bytes = Ps4DxgiFormatInfo(Format)->Bytes;
 
-        case DXGI_FORMAT_R32G32B32_TYPELESS:
-        case DXGI_FORMAT_R32G32B32_FLOAT:
-        case DXGI_FORMAT_R32G32B32_UINT:
-        case DXGI_FORMAT_R32G32B32_SINT:
-            return 12;
-
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R16G16B16A16_UNORM:
-        case DXGI_FORMAT_R16G16B16A16_UINT:
-        case DXGI_FORMAT_R16G16B16A16_SNORM:
-        case DXGI_FORMAT_R16G16B16A16_SINT:
-        case DXGI_FORMAT_R32G32_TYPELESS:
-        case DXGI_FORMAT_R32G32_FLOAT:
-        case DXGI_FORMAT_R32G32_UINT:
-        case DXGI_FORMAT_R32G32_SINT:
-        case DXGI_FORMAT_R32G8X24_TYPELESS:
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
-        case DXGI_FORMAT_BC1_TYPELESS:
-        case DXGI_FORMAT_BC1_UNORM:
-        case DXGI_FORMAT_BC1_UNORM_SRGB:
-        case DXGI_FORMAT_BC4_TYPELESS:
-        case DXGI_FORMAT_BC4_UNORM:
-        case DXGI_FORMAT_BC4_SNORM:
-            return 8;
-
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        case DXGI_FORMAT_R10G10B10A2_UNORM:
-        case DXGI_FORMAT_R10G10B10A2_UINT:
-        case DXGI_FORMAT_R11G11B10_FLOAT:
-        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        case DXGI_FORMAT_R8G8B8A8_UINT:
-        case DXGI_FORMAT_R8G8B8A8_SNORM:
-        case DXGI_FORMAT_R8G8B8A8_SINT:
-        case DXGI_FORMAT_R16G16_TYPELESS:
-        case DXGI_FORMAT_R16G16_FLOAT:
-        case DXGI_FORMAT_R16G16_UNORM:
-        case DXGI_FORMAT_R16G16_UINT:
-        case DXGI_FORMAT_R16G16_SNORM:
-        case DXGI_FORMAT_R16G16_SINT:
-        case DXGI_FORMAT_R32_TYPELESS:
-        case DXGI_FORMAT_D32_FLOAT:
-        case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_R32_UINT:
-        case DXGI_FORMAT_R32_SINT:
-        case DXGI_FORMAT_R24G8_TYPELESS:
-        case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_B8G8R8X8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-            return 4;
-
-        case DXGI_FORMAT_R8G8_TYPELESS:
-        case DXGI_FORMAT_R8G8_UNORM:
-        case DXGI_FORMAT_R8G8_UINT:
-        case DXGI_FORMAT_R8G8_SNORM:
-        case DXGI_FORMAT_R8G8_SINT:
-        case DXGI_FORMAT_R16_TYPELESS:
-        case DXGI_FORMAT_R16_FLOAT:
-        case DXGI_FORMAT_D16_UNORM:
-        case DXGI_FORMAT_R16_UNORM:
-        case DXGI_FORMAT_R16_UINT:
-        case DXGI_FORMAT_R16_SNORM:
-        case DXGI_FORMAT_R16_SINT:
-        case DXGI_FORMAT_B5G6R5_UNORM:
-        case DXGI_FORMAT_B5G5R5A1_UNORM:
-        case DXGI_FORMAT_B4G4R4A4_UNORM:
-            return 2;
-
-        case DXGI_FORMAT_R8_TYPELESS:
-        case DXGI_FORMAT_R8_UNORM:
-        case DXGI_FORMAT_R8_UINT:
-        case DXGI_FORMAT_R8_SNORM:
-        case DXGI_FORMAT_R8_SINT:
-        case DXGI_FORMAT_A8_UNORM:
-            return 1;
-
-        default:
-            return 4;
-    }
+    return Bytes != 0U ? Bytes : 4U;
 }
 
 static PS4_3D_FORMAT
 Ps4DxgiToPs4Format(DXGI_FORMAT Format)
 {
-    switch (Format)
-    {
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-            return PS4_3D_FMT_B8G8R8A8_UNORM;
-        case DXGI_FORMAT_B8G8R8X8_UNORM:
-        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-            return PS4_3D_FMT_B8G8R8X8_UNORM;
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-            return PS4_3D_FMT_R8G8B8A8_UNORM;
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-            return PS4_3D_FMT_B8G8R8A8_SRGB;
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-            return PS4_3D_FMT_R8G8B8A8_SRGB;
-        case DXGI_FORMAT_R8_UNORM:
-        case DXGI_FORMAT_R8_TYPELESS:
-            return PS4_3D_FMT_R8_UNORM;
-        case DXGI_FORMAT_A8_UNORM:
-            return PS4_3D_FMT_A8_UNORM;
-        case DXGI_FORMAT_R8G8_UNORM:
-        case DXGI_FORMAT_R8G8_TYPELESS:
-            return PS4_3D_FMT_R8G8_UNORM;
-        case DXGI_FORMAT_R16G16_UNORM:
-        case DXGI_FORMAT_R16G16_TYPELESS:
-            return PS4_3D_FMT_R16G16_UNORM;
-        case DXGI_FORMAT_R16G16_FLOAT:
-            return PS4_3D_FMT_R16G16_FLOAT;
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-            return PS4_3D_FMT_R16G16B16A16_FLOAT;
-        case DXGI_FORMAT_R16G16B16A16_UNORM:
-            return PS4_3D_FMT_R16G16B16A16_UNORM;
-        case DXGI_FORMAT_R10G10B10A2_UNORM:
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-            return PS4_3D_FMT_R10G10B10A2_UNORM;
-        case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_R32_TYPELESS:
-            return PS4_3D_FMT_R32_FLOAT;
-        case DXGI_FORMAT_R32G32_FLOAT:
-        case DXGI_FORMAT_R32G32_TYPELESS:
-            return PS4_3D_FMT_R32G32_FLOAT;
-        case DXGI_FORMAT_R32G32B32A32_FLOAT:
-        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-            return PS4_3D_FMT_R32G32B32A32_FLOAT;
-        case DXGI_FORMAT_D32_FLOAT:
-            return PS4_3D_FMT_D32_FLOAT;
-        case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        case DXGI_FORMAT_R24G8_TYPELESS:
-        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
-            return PS4_3D_FMT_D24_UNORM_S8_UINT;
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        case DXGI_FORMAT_R32G8X24_TYPELESS:
-            return PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
-        case DXGI_FORMAT_D16_UNORM:
-            return PS4_3D_FMT_D16_UNORM;
-        case DXGI_FORMAT_R32_UINT:
-            return PS4_3D_FMT_R32_UINT;
-        case DXGI_FORMAT_R16_UNORM:
-        case DXGI_FORMAT_R16_TYPELESS:
-            return PS4_3D_FMT_R16_UNORM;
-        case DXGI_FORMAT_R16_FLOAT:
-            return PS4_3D_FMT_R16_FLOAT;
-        case DXGI_FORMAT_BC1_UNORM:
-        case DXGI_FORMAT_BC1_TYPELESS:
-            return PS4_3D_FMT_BC1_UNORM;
-        case DXGI_FORMAT_BC1_UNORM_SRGB:
-            return PS4_3D_FMT_BC1_SRGB;
-        case DXGI_FORMAT_BC2_UNORM:
-        case DXGI_FORMAT_BC2_TYPELESS:
-            return PS4_3D_FMT_BC2_UNORM;
-        case DXGI_FORMAT_BC2_UNORM_SRGB:
-            return PS4_3D_FMT_BC2_SRGB;
-        case DXGI_FORMAT_BC3_UNORM:
-        case DXGI_FORMAT_BC3_TYPELESS:
-            return PS4_3D_FMT_BC3_UNORM;
-        case DXGI_FORMAT_BC3_UNORM_SRGB:
-            return PS4_3D_FMT_BC3_SRGB;
-        case DXGI_FORMAT_BC4_UNORM:
-        case DXGI_FORMAT_BC4_TYPELESS:
-            return PS4_3D_FMT_BC4_UNORM;
-        case DXGI_FORMAT_BC4_SNORM:
-            return PS4_3D_FMT_BC4_SNORM;
-        case DXGI_FORMAT_BC5_UNORM:
-        case DXGI_FORMAT_BC5_TYPELESS:
-            return PS4_3D_FMT_BC5_UNORM;
-        case DXGI_FORMAT_BC5_SNORM:
-            return PS4_3D_FMT_BC5_SNORM;
-        case DXGI_FORMAT_BC6H_UF16:
-        case DXGI_FORMAT_BC6H_TYPELESS:
-            return PS4_3D_FMT_BC6H_UF16;
-        case DXGI_FORMAT_BC6H_SF16:
-            return PS4_3D_FMT_BC6H_SF16;
-        case DXGI_FORMAT_BC7_UNORM:
-        case DXGI_FORMAT_BC7_TYPELESS:
-            return PS4_3D_FMT_BC7_UNORM;
-        case DXGI_FORMAT_BC7_UNORM_SRGB:
-            return PS4_3D_FMT_BC7_SRGB;
-        case DXGI_FORMAT_R8_SNORM:
-            return PS4_3D_FMT_R8_SNORM;
-        case DXGI_FORMAT_R8G8_SNORM:
-            return PS4_3D_FMT_R8G8_SNORM;
-        case DXGI_FORMAT_R8G8B8A8_SNORM:
-            return PS4_3D_FMT_R8G8B8A8_SNORM;
-        case DXGI_FORMAT_R16_SNORM:
-            return PS4_3D_FMT_R16_SNORM;
-        case DXGI_FORMAT_R16G16_SNORM:
-            return PS4_3D_FMT_R16G16_SNORM;
-        case DXGI_FORMAT_R16G16B16A16_SNORM:
-            return PS4_3D_FMT_R16G16B16A16_SNORM;
-        case DXGI_FORMAT_R11G11B10_FLOAT:
-            return PS4_3D_FMT_R11G11B10_FLOAT;
-        case DXGI_FORMAT_B5G6R5_UNORM:
-            return PS4_3D_FMT_B5G6R5_UNORM;
-        case DXGI_FORMAT_B5G5R5A1_UNORM:
-            return PS4_3D_FMT_B5G5R5A1_UNORM;
-        case DXGI_FORMAT_B4G4R4A4_UNORM:
-            return PS4_3D_FMT_B4G4R4A4_UNORM;
-        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
-            return PS4_3D_FMT_R9G9B9E5_SHAREDEXP;
-        case DXGI_FORMAT_R32_SINT:
-            return PS4_3D_FMT_R32_SINT;
-        case DXGI_FORMAT_R32G32_UINT:
-            return PS4_3D_FMT_R32G32_UINT;
-        case DXGI_FORMAT_R32G32_SINT:
-            return PS4_3D_FMT_R32G32_SINT;
-        case DXGI_FORMAT_R32G32B32A32_UINT:
-            return PS4_3D_FMT_R32G32B32A32_UINT;
-        case DXGI_FORMAT_R32G32B32A32_SINT:
-            return PS4_3D_FMT_R32G32B32A32_SINT;
-        case DXGI_FORMAT_R16_UINT:
-            return PS4_3D_FMT_R16_UINT;
-        case DXGI_FORMAT_R16_SINT:
-            return PS4_3D_FMT_R16_SINT;
-        case DXGI_FORMAT_R16G16_UINT:
-            return PS4_3D_FMT_R16G16_UINT;
-        case DXGI_FORMAT_R16G16_SINT:
-            return PS4_3D_FMT_R16G16_SINT;
-        case DXGI_FORMAT_R16G16B16A16_UINT:
-            return PS4_3D_FMT_R16G16B16A16_UINT;
-        case DXGI_FORMAT_R16G16B16A16_SINT:
-            return PS4_3D_FMT_R16G16B16A16_SINT;
-        case DXGI_FORMAT_R8_UINT:
-            return PS4_3D_FMT_R8_UINT;
-        case DXGI_FORMAT_R8_SINT:
-            return PS4_3D_FMT_R8_SINT;
-        case DXGI_FORMAT_R8G8_UINT:
-            return PS4_3D_FMT_R8G8_UINT;
-        case DXGI_FORMAT_R8G8_SINT:
-            return PS4_3D_FMT_R8G8_SINT;
-        case DXGI_FORMAT_R8G8B8A8_UINT:
-            return PS4_3D_FMT_R8G8B8A8_UINT;
-        case DXGI_FORMAT_R8G8B8A8_SINT:
-            return PS4_3D_FMT_R8G8B8A8_SINT;
-        case DXGI_FORMAT_R10G10B10A2_UINT:
-            return PS4_3D_FMT_R10G10B10A2_UINT;
-        default:
-            return PS4_3D_FMT_UNKNOWN;
-    }
+    return (PS4_3D_FORMAT)Ps4DxgiFormatInfo(Format)->Ps4Format;
 }
 
 static BOOL
@@ -645,22 +350,7 @@ Ps4IsBgraOrBgrxFormat(DXGI_FORMAT Format, BOOL *OutIsBgrx)
 static BOOL
 Ps4IsDepthFormat(DXGI_FORMAT Format)
 {
-    switch (Format)
-    {
-        case DXGI_FORMAT_D32_FLOAT:
-        case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        case DXGI_FORMAT_D16_UNORM:
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        case DXGI_FORMAT_R24G8_TYPELESS:
-        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
-        case DXGI_FORMAT_R32G8X24_TYPELESS:
-        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
-            return TRUE;
-        default:
-            return FALSE;
-    }
+    return (Ps4DxgiFormatInfo(Format)->Flags & PS4_DXGI_DEPTH) != 0U;
 }
 
 static BOOL
@@ -690,82 +380,9 @@ Ps4MsaaColorFormatSupported(const PS4_D3D11_DEVICE *Dev, DXGI_FORMAT Format)
 static DXGI_FORMAT
 Ps4MsaaTypelessFormat(DXGI_FORMAT Format)
 {
-    switch (Format)
-    {
-        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-        case DXGI_FORMAT_R32G32B32A32_FLOAT:
-        case DXGI_FORMAT_R32G32B32A32_UINT:
-        case DXGI_FORMAT_R32G32B32A32_SINT:
-            return DXGI_FORMAT_R32G32B32A32_TYPELESS;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R16G16B16A16_UNORM:
-        case DXGI_FORMAT_R16G16B16A16_UINT:
-        case DXGI_FORMAT_R16G16B16A16_SNORM:
-        case DXGI_FORMAT_R16G16B16A16_SINT:
-            return DXGI_FORMAT_R16G16B16A16_TYPELESS;
-        case DXGI_FORMAT_R32G32_TYPELESS:
-        case DXGI_FORMAT_R32G32_FLOAT:
-        case DXGI_FORMAT_R32G32_UINT:
-        case DXGI_FORMAT_R32G32_SINT:
-            return DXGI_FORMAT_R32G32_TYPELESS;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        case DXGI_FORMAT_R10G10B10A2_UNORM:
-        case DXGI_FORMAT_R10G10B10A2_UINT:
-            return DXGI_FORMAT_R10G10B10A2_TYPELESS;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        case DXGI_FORMAT_R8G8B8A8_UINT:
-        case DXGI_FORMAT_R8G8B8A8_SNORM:
-        case DXGI_FORMAT_R8G8B8A8_SINT:
-            return DXGI_FORMAT_R8G8B8A8_TYPELESS;
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-            return DXGI_FORMAT_B8G8R8A8_TYPELESS;
-        case DXGI_FORMAT_R16G16_TYPELESS:
-        case DXGI_FORMAT_R16G16_FLOAT:
-        case DXGI_FORMAT_R16G16_UNORM:
-        case DXGI_FORMAT_R16G16_UINT:
-        case DXGI_FORMAT_R16G16_SNORM:
-        case DXGI_FORMAT_R16G16_SINT:
-            return DXGI_FORMAT_R16G16_TYPELESS;
-        case DXGI_FORMAT_R32_TYPELESS:
-        case DXGI_FORMAT_D32_FLOAT:
-        case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_R32_UINT:
-        case DXGI_FORMAT_R32_SINT:
-            return DXGI_FORMAT_R32_TYPELESS;
-        case DXGI_FORMAT_R8G8_TYPELESS:
-        case DXGI_FORMAT_R8G8_UNORM:
-        case DXGI_FORMAT_R8G8_UINT:
-        case DXGI_FORMAT_R8G8_SNORM:
-        case DXGI_FORMAT_R8G8_SINT:
-            return DXGI_FORMAT_R8G8_TYPELESS;
-        case DXGI_FORMAT_R16_TYPELESS:
-        case DXGI_FORMAT_R16_FLOAT:
-        case DXGI_FORMAT_D16_UNORM:
-        case DXGI_FORMAT_R16_UNORM:
-        case DXGI_FORMAT_R16_UINT:
-        case DXGI_FORMAT_R16_SNORM:
-        case DXGI_FORMAT_R16_SINT:
-            return DXGI_FORMAT_R16_TYPELESS;
-        case DXGI_FORMAT_R8_TYPELESS:
-        case DXGI_FORMAT_R8_UNORM:
-        case DXGI_FORMAT_R8_UINT:
-        case DXGI_FORMAT_R8_SNORM:
-        case DXGI_FORMAT_R8_SINT:
-            return DXGI_FORMAT_R8_TYPELESS;
-        case DXGI_FORMAT_R24G8_TYPELESS:
-        case DXGI_FORMAT_D24_UNORM_S8_UINT:
-            return DXGI_FORMAT_R24G8_TYPELESS;
-        case DXGI_FORMAT_R32G8X24_TYPELESS:
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-            return DXGI_FORMAT_R32G8X24_TYPELESS;
-        default:
-            return DXGI_FORMAT_UNKNOWN;
-    }
+    const PS4_DXGI_FORMAT_INFO *Info = Ps4DxgiFormatInfo(Format);
+
+    return (Info->Flags & PS4_DXGI_MSAA) != 0U ? (DXGI_FORMAT)Info->Typeless : DXGI_FORMAT_UNKNOWN;
 }
 
 /* TRUE for a typeless format whose color views can have samples. */
@@ -12701,165 +12318,30 @@ Ps4CheckFormatSupport(
     UINT *pFormatCaps)
 {
     const PS4_D3D11_DEVICE *Dev = hDevice.pDrvPrivate;
+    const PS4_DXGI_FORMAT_INFO *Info;
     UINT Caps = 0;
 
     if (pFormatCaps == NULL)
         return;
 
-    switch (Format)
-    {
-        case DXGI_FORMAT_NV12:
-            Caps = Dev && Dev->HasUvdDecode ? D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT :
-                                             D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
-            break;
-
-        /* Blendable, renderable, sampleable color formats with typed UAV read/write */
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R32G32B32A32_FLOAT:
-        case DXGI_FORMAT_R16G16B16A16_UNORM:
-        case DXGI_FORMAT_R10G10B10A2_UNORM:
-        case DXGI_FORMAT_R16G16_UNORM:
-        case DXGI_FORMAT_R16G16_FLOAT:
-        case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_R32G32_FLOAT:
-        case DXGI_FORMAT_R8_UNORM:
-        case DXGI_FORMAT_A8_UNORM:
-        case DXGI_FORMAT_R8G8_UNORM:
-        case DXGI_FORMAT_R16_UNORM:
-        case DXGI_FORMAT_R16_FLOAT:
-        case DXGI_FORMAT_R8_SNORM:
-        case DXGI_FORMAT_R8G8_SNORM:
-        case DXGI_FORMAT_R8G8B8A8_SNORM:
-        case DXGI_FORMAT_R16_SNORM:
-        case DXGI_FORMAT_R16G16_SNORM:
-        case DXGI_FORMAT_R16G16B16A16_SNORM:
-        case DXGI_FORMAT_R11G11B10_FLOAT:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
-                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
-                   D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
-                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES |
-                   D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
-            break;
-
-        /* Blendable, renderable, sampleable color formats without UAV support (per MSDN) */
-        case DXGI_FORMAT_B8G8R8X8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        case DXGI_FORMAT_B5G6R5_UNORM:
-        case DXGI_FORMAT_B5G5R5A1_UNORM:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
-                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
-                   D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
-                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
-            break;
-
-        /* Hardware BC1-BC7 block-compressed & RGB9E5 sampleable texture formats */
-        case DXGI_FORMAT_BC1_TYPELESS:
-        case DXGI_FORMAT_BC1_UNORM:
-        case DXGI_FORMAT_BC1_UNORM_SRGB:
-        case DXGI_FORMAT_BC2_TYPELESS:
-        case DXGI_FORMAT_BC2_UNORM:
-        case DXGI_FORMAT_BC2_UNORM_SRGB:
-        case DXGI_FORMAT_BC3_TYPELESS:
-        case DXGI_FORMAT_BC3_UNORM:
-        case DXGI_FORMAT_BC3_UNORM_SRGB:
-        case DXGI_FORMAT_BC4_TYPELESS:
-        case DXGI_FORMAT_BC4_UNORM:
-        case DXGI_FORMAT_BC4_SNORM:
-        case DXGI_FORMAT_BC5_TYPELESS:
-        case DXGI_FORMAT_BC5_UNORM:
-        case DXGI_FORMAT_BC5_SNORM:
-        case DXGI_FORMAT_BC6H_TYPELESS:
-        case DXGI_FORMAT_BC6H_UF16:
-        case DXGI_FORMAT_BC6H_SF16:
-        case DXGI_FORMAT_BC7_TYPELESS:
-        case DXGI_FORMAT_BC7_UNORM:
-        case DXGI_FORMAT_BC7_UNORM_SRGB:
-        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
-            break;
-
-        /* Non-blendable integer color/index/buffer/UAV formats */
-        case DXGI_FORMAT_R32_UINT:
-        case DXGI_FORMAT_R32_SINT:
-        case DXGI_FORMAT_R32G32_UINT:
-        case DXGI_FORMAT_R32G32_SINT:
-        case DXGI_FORMAT_R32G32B32A32_UINT:
-        case DXGI_FORMAT_R32G32B32A32_SINT:
-        case DXGI_FORMAT_R16_UINT:
-        case DXGI_FORMAT_R16_SINT:
-        case DXGI_FORMAT_R16G16_UINT:
-        case DXGI_FORMAT_R16G16_SINT:
-        case DXGI_FORMAT_R16G16B16A16_UINT:
-        case DXGI_FORMAT_R16G16B16A16_SINT:
-        case DXGI_FORMAT_R8_UINT:
-        case DXGI_FORMAT_R8_SINT:
-        case DXGI_FORMAT_R8G8_UINT:
-        case DXGI_FORMAT_R8G8_SINT:
-        case DXGI_FORMAT_R8G8B8A8_UINT:
-        case DXGI_FORMAT_R8G8B8A8_SINT:
-        case DXGI_FORMAT_R10G10B10A2_UINT:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
-                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
-                   D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES |
-                   D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
-            break;
-
-        /* Depth / stencil formats (return 0 without NOT_SUPPORTED per native.cpp) */
-        case DXGI_FORMAT_D32_FLOAT:
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        case DXGI_FORMAT_D16_UNORM:
-            Caps = 0;
-            break;
-
-        /* Typeless color equivalents */
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-        case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        case DXGI_FORMAT_R16G16_TYPELESS:
-        case DXGI_FORMAT_R32G32_TYPELESS:
-        case DXGI_FORMAT_R32_TYPELESS:
-        case DXGI_FORMAT_R16_TYPELESS:
-        case DXGI_FORMAT_R8G8_TYPELESS:
-        case DXGI_FORMAT_R8_TYPELESS:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
-                   D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
-            break;
-
-        /* Depth-typeless SRV formats */
-        case DXGI_FORMAT_R24G8_TYPELESS:
-        case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-        case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
-        case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-        case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
-            break;
-
-        /* 3-channel vertex / buffer formats */
-        case DXGI_FORMAT_R32G32B32_FLOAT:
-        case DXGI_FORMAT_R32G32B32_UINT:
-        case DXGI_FORMAT_R32G32B32_SINT:
-        case DXGI_FORMAT_R32G32B32_TYPELESS:
-            Caps = D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER |
-                   D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
-            break;
-
-        default:
-            Caps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
-            break;
-    }
+    Info = Ps4DxgiFormatInfo(Format);
+    if (Format == DXGI_FORMAT_NV12 && Dev && Dev->HasUvdDecode)
+        Caps = D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT;
+    else if (!Info->Known)
+        Caps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
+    /* The runtime takes the depth-stencil use of a format without DDI bits from the format. */
+    if (Info->Flags & PS4_DXGI_SAMPLE)
+        Caps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
+    if (Info->Flags & PS4_DXGI_RENDER)
+        Caps |= D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
+    if (Info->Flags & PS4_DXGI_BLEND)
+        Caps |= D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
+    if (Info->Flags & PS4_DXGI_VERTEX)
+        Caps |= D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
+    if (Info->Flags & PS4_DXGI_BUFFER)
+        Caps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
+    if (Info->Flags & PS4_DXGI_UAV)
+        Caps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES | D3DWDDM2_0DDI_FORMAT_SUPPORT_UAV_READS;
 
     if (Dev && Ps4MsaaColorFormatSupported(Dev, Format))
         Caps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET | D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;

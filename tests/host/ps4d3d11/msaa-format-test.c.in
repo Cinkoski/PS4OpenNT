@@ -24,6 +24,7 @@ typedef void VOID;
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <psdk/dxgiformat.h>
+#include <ps4/ps4_dxgi_formats.h>
 
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE;
 typedef struct
