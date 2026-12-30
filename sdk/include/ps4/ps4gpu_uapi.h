@@ -112,6 +112,7 @@ typedef struct _PS4GPU_UMD_PRIVATE_INFO
 #define PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE 31UL
 #define PS4GPU_ESCAPE_OP_ARM_PREEMPT_PROBE 32UL
 #define PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS 33UL
+#define PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES 34UL
 /* Escape numbers 34-37 are reserved (removed VCE encoder, docs/ps4-gpu/vce.md). */
 
 /* Capability flags reported in PS4GPU_ESCAPE_QUERY_INFO.Caps */
@@ -544,6 +545,25 @@ typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_STATE
     ULONGLONG PreemptionRequests;
     ULONGLONG PreemptionsCompleted;
 } PS4GPU_ESCAPE_QUERY_WDDM_STATE, *PPS4GPU_ESCAPE_QUERY_WDDM_STATE;
+
+/*
+ * Counters of the WDDM queue (GFX ring and sDMA0) of all processes. They start with the
+ * first query and only grow, so a client subtracts two queries. The driver sees a
+ * completion when it looks, not when it happens: the busy time of the GPU is between
+ * GpuBusyUs and GpuBusyUs + GpuUnsureUs.
+ */
+typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_TIMES
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    ULONGLONG GpuBusyUs;   /* Work was outstanding at both ends of the interval. */
+    ULONGLONG GpuUnsureUs; /* The last work completed somewhere in the interval. */
+    ULONGLONG GpuStarts;   /* IBs and copies that found the GPU without work. */
+    ULONGLONG RenderUs;    /* Checking and patching P43D records in DxgkDdiRender. */
+    ULONGLONG EmitUs;      /* Building IBs and copies and writing the rings. */
+    ULONGLONG Submits;
+    ULONGLONG QueuedAhead; /* Sum over the submissions of those in front of them. */
+    ULONGLONG Stalls;      /* Attempts that left work for a later interrupt or timer. */
+} PS4GPU_ESCAPE_QUERY_WDDM_TIMES, *PPS4GPU_ESCAPE_QUERY_WDDM_TIMES;
 
 typedef struct _PS4GPU_ESCAPE_QUERY_GART
 {

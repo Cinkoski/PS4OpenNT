@@ -237,6 +237,113 @@ Ps4WddmDmaQueryState(
         KeReleaseSpinLock(&Wddm->Lock, OldIrql);
 }
 
+ULONGLONG
+Ps4WddmTimesBegin(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm)
+{
+    return Wddm->Times.Enabled != 0 ? (ULONGLONG)KeQueryPerformanceCounter(NULL).QuadPart : 0ULL;
+}
+
+/*
+ * Close the interval since the last call. It was busy if work is still outstanding. If
+ * not, the work completed somewhere in it. A completion interrupt per IB keeps the
+ * intervals short.
+ */
+static VOID
+Ps4WddmTimesUpdateLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    PPS4_WDDM_TIMES Times = &Wddm->Times;
+    ULONGLONG Now;
+    BOOLEAN Busy;
+
+    if (Times->Enabled == 0)
+        return;
+
+    Busy = Ps4SdmaQueryCompletedFence(Wddm->Sdma) < Wddm->LastSdmaFence ||
+           (Wddm->Gfx != NULL && Wddm->Gfx->Initialized &&
+            Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE) < Wddm->LastGfxFence);
+    Now = Ps4WddmTimesBegin(Wddm);
+    if (Times->Busy)
+    {
+        if (Busy)
+            Times->BusyTicks += Now - Times->Since;
+        else
+            Times->UnsureTicks += Now - Times->Since;
+    }
+    Times->Busy = Busy;
+    Times->Since = Now;
+}
+
+/* Call this right before an IB or a copy goes to its ring. */
+static VOID
+Ps4WddmTimesStartLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    if (Wddm->Times.Enabled == 0)
+        return;
+
+    Ps4WddmTimesUpdateLocked(Wddm);
+    if (!Wddm->Times.Busy)
+    {
+        Wddm->Times.Starts++;
+        Wddm->Times.Busy = TRUE;
+    }
+}
+
+/* Count one Ps4WddmTryEmitHwDma that began at Begin. */
+static VOID
+Ps4WddmTimesEmittedLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONGLONG Begin,
+    _In_ BOOLEAN Stalled)
+{
+    if (Begin == 0ULL)
+        return;
+
+    Wddm->Times.EmitTicks += Ps4WddmTimesBegin(Wddm) - Begin;
+    if (Stalled)
+        Wddm->Times.Stalls++;
+}
+
+NTSTATUS
+Ps4WddmDmaQueryTimes(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times)
+{
+    LARGE_INTEGER Frequency;
+    ULONGLONG Ticks[4], Hz;
+    ULONG i;
+    KIRQL OldIrql;
+
+    if (!Wddm->Initialized || !Wddm->Enabled)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
+    Wddm->Times.Enabled = 1;
+    Ps4WddmTimesUpdateLocked(Wddm);
+    Ticks[0] = Wddm->Times.BusyTicks;
+    Ticks[1] = Wddm->Times.UnsureTicks;
+    Ticks[2] = Wddm->Times.EmitTicks;
+    Times->GpuStarts = Wddm->Times.Starts;
+    Times->Submits = Wddm->Times.Submits;
+    Times->QueuedAhead = Wddm->Times.QueuedAhead;
+    Times->Stalls = Wddm->Times.Stalls;
+    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+    Ticks[3] = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.RenderTicks, 0, 0);
+
+    (VOID)KeQueryPerformanceCounter(&Frequency);
+    Hz = (ULONGLONG)Frequency.QuadPart;
+    /* The product of the whole tick count would overflow. */
+    for (i = 0; i < RTL_NUMBER_OF(Ticks); ++i)
+        Ticks[i] = Ticks[i] / Hz * 1000000ULL + Ticks[i] % Hz * 1000000ULL / Hz;
+    Times->GpuBusyUs = Ticks[0];
+    Times->GpuUnsureUs = Ticks[1];
+    Times->EmitUs = Ticks[2];
+    Times->RenderUs = Ticks[3];
+    return STATUS_SUCCESS;
+}
+
 static VOID
 Ps4WddmArmTimerLocked(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
@@ -2148,6 +2255,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
         return STATUS_SUCCESS;
     }
 
+    Ps4WddmTimesStartLocked(Wddm);
     Status = Ps4SdmaBatchCommit(&Batch, TRUE, OutHwFence);
     if (!NT_SUCCESS(Status))
         goto Abort;
@@ -2330,6 +2438,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
 
         KeMemoryBarrier();
 
+        Ps4WddmTimesStartLocked(Wddm);
         Status = Ps4Gfx7SubmitIbNonBlocking(Wddm->Gfx, IbMcAddr, IbDwords, &CmdFence);
         if (Status == STATUS_DEVICE_BUSY)
         {
@@ -2487,6 +2596,7 @@ Ps4WddmTryEmitHwDma(
         if (!NT_SUCCESS(Status))
             return Status;
 
+        Ps4WddmTimesStartLocked(Wddm);
         Status = Ps4SdmaBatchCommit(&Batch, TRUE, OutHwFence);
         if (!NT_SUCCESS(Status))
         {
@@ -2718,6 +2828,7 @@ Ps4WddmTryEmitHwDma(
         Offset += Cmd->Size;
     }
 
+    Ps4WddmTimesStartLocked(Wddm);
     Status = Ps4SdmaBatchCommit(&Batch, TRUE, OutHwFence);
     if (!NT_SUCCESS(Status))
         goto Abort;
@@ -4841,6 +4952,7 @@ Ps4WddmDmaSubmitCommand(
     ULONG NextOffset = 0;
     NTSTATUS EmitStatus;
     ULONG PendingCount;
+    ULONGLONG Begin;
     KIRQL OldIrql;
 
     if (Wddm == NULL || !Wddm->Enabled || Device == NULL || SubmitCommand == NULL)
@@ -4904,6 +5016,12 @@ Ps4WddmDmaSubmitCommand(
             KeReleaseSpinLock(&Wddm->Lock, OldIrql);
             return STATUS_SUCCESS;
         }
+    }
+
+    if (Wddm->Times.Enabled != 0)
+    {
+        Wddm->Times.Submits++;
+        Wddm->Times.QueuedAhead += Wddm->PendingTail - Wddm->PendingHead;
     }
 
     SoftGpuBusy = Ps4WddmSoftGpuEngineBusyLocked(Wddm, Device);
@@ -4972,6 +5090,7 @@ Ps4WddmDmaSubmitCommand(
         }
 #endif
 
+        Begin = Ps4WddmTimesBegin(Wddm);
         EmitStatus = Ps4WddmTryEmitHwDma(
             Wddm,
             SubmitCommand->DmaBufferPhysicalAddress,
@@ -4983,6 +5102,9 @@ Ps4WddmDmaSubmitCommand(
             &HwFence,
             &NextOffset,
             &IsPs43d);
+        Ps4WddmTimesEmittedLocked(
+            Wddm, Begin, EmitStatus == STATUS_DEVICE_BUSY ||
+            (NT_SUCCESS(EmitStatus) && NextOffset < SubmitCommand->DmaBufferSubmissionEndOffset));
 
         if (NT_SUCCESS(EmitStatus))
         {
@@ -5522,6 +5644,8 @@ Ps4WddmDmaProcessDpc(
         return;
     }
 
+    Ps4WddmTimesUpdateLocked(Wddm);
+
     if (Wddm->PendingHead == Wddm->PendingTail)
         goto Finish;
 
@@ -5714,6 +5838,7 @@ Ps4WddmDmaProcessDpc(
                     ULONG NextOffset = Slot->EndOffset;
                     BOOLEAN SlotIsPs43d = *Ps4WddmSlotIsPs43dPtr(Wddm, Scan);
                     BOOLEAN DetectedPs43d = FALSE;
+                    const ULONGLONG Begin = Ps4WddmTimesBegin(Wddm);
                     NTSTATUS EmitStatus = Ps4WddmTryEmitHwDma(
                         Wddm,
                         Slot->DmaPhys,
@@ -5725,6 +5850,9 @@ Ps4WddmDmaProcessDpc(
                         &HwFence,
                         &NextOffset,
                         &DetectedPs43d);
+                    Ps4WddmTimesEmittedLocked(
+                        Wddm, Begin, EmitStatus == STATUS_DEVICE_BUSY ||
+                        (NT_SUCCESS(EmitStatus) && NextOffset < Slot->EndOffset));
 
                     if (DetectedPs43d)
                     {
