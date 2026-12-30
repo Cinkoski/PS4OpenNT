@@ -6534,13 +6534,13 @@ run_synth_ps_raw_uav(void)
     sm4_push(&b, 1u);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x9du);
-    sm4_op_res_or_samp(&b, 0x1eu, 1u, 0u, 0);
+    sm4_op_res_or_samp(&b, 0x1eu, 0u, 0u, 0);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0x9du);
     sm4_op_res_or_samp(&b, 0x1eu, 7u, 0u, 0);
     sm4_end_inst(&b, s);
     s = sm4_begin_inst(&b, 0xa6u);
-    sm5_op_uav_or_tgsm_dst(&b, 0x1eu, 1u, 1u);
+    sm5_op_uav_or_tgsm_dst(&b, 0x1eu, 0u, 1u);
     sm4_op_imm1(&b, 0u);
     sm4_op_imm1(&b, 42u);
     sm4_end_inst(&b, s);
@@ -6564,14 +6564,14 @@ run_synth_ps_raw_uav(void)
         const uint32_t dw = prog.Code[i];
         if (i + 2 < prog.CodeDwords && dw == 0xbeb003ffu && prog.Code[i + 2] == 0xc0900030u)
         {
-            offsets |= (prog.Code[i + 1] == 0x620u) ? 1u : (prog.Code[i + 1] == 0x6e0u) ? 2u : 0u;
+            offsets |= (prog.Code[i + 1] == 0x600u) ? 1u : (prog.Code[i + 1] == 0x6e0u) ? 2u : 0u;
         }
         stores += (dw & 0xfffc0000u) == 0xe0700000u;
         atomics += (dw & 0xfffc4000u) == 0xe0c84000u; /* Returning atomic: GLC must be set. */
     }
     i = prog.UsedUavMask;
     Ps4GcnFreeProgram(&prog);
-    if (i != 0x82u || stores != 1u || atomics != 1u || offsets != 3u)
+    if (i != 0x81u || stores != 1u || atomics != 1u || offsets != 3u)
     {
         fprintf(stderr, "FAIL %s: mask=%#x store=%u atomic=%u offsets=%u\n", name, i, stores, atomics, offsets);
         return -1;
@@ -6595,7 +6595,7 @@ run_synth_ps_raw_uav(void)
         fprintf(stderr, "FAIL %s: %s\n", name, prog.ErrorMsg);
         return -1;
     }
-    printf("PASS %s: u1 store, returning u7 atomic, whole-quad rejection\n", name);
+    printf("PASS %s: u0 store, returning u7 atomic, whole-quad rejection\n", name);
     return 0;
 }
 

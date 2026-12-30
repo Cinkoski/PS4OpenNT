@@ -3558,7 +3558,7 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                                     kind == RES_KIND_RAW ? PS4_GCN_PS_UAV_RAW : PS4_GCN_PS_UAV_STRUCTURED;
 
                     if ((stream[0] & 0xffu) != 0x50u || op.RegType != SM5_RT_UAV || op.Order != 1u ||
-                        op.Idx[0].HasRel || slot == 0u || slot >= MAX_UAVS || c->PsUavs[slot].Type ||
+                        op.Idx[0].HasRel || slot >= MAX_UAVS || c->PsUavs[slot].Type ||
                         dim != SM4_RES_DIM_BUFFER || (tok & 0x00820000u) || /* Counter or ROV. */
                         (kind == RES_KIND_STRUCTURED && (stride < 4u || stride > 2048u || (stride & 3u))) ||
                         (kind == RES_KIND_TYPED && (type < PS4_GCN_PS_UAV_SINT || type > PS4_GCN_PS_UAV_FLOAT)))

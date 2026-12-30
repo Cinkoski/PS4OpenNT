@@ -627,7 +627,6 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasPrivateVsSrvs;
     BOOL HasExperimentalSrvExt;
     BOOL HasExperimentalPsUavs;
-    BOOL HasExperimentalPsBufferUavs;
     BOOL HasPrivateSo;
     BOOL HasPrivateSoSlots;
     BOOL HasPrivatePointGs;
