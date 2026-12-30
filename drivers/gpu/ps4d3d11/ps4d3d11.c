@@ -1600,6 +1600,20 @@ Ps4InstallShaderProgram(
     return S_OK;
 }
 
+/* One line that says which shader the driver cannot use, and why. */
+static VOID
+Ps4LogShaderError(const PS4_D3D11_SHADER *Shader, const CHAR *Message)
+{
+    static const CHAR *const Stages[] = {"PS", "VS", "CS", "GS", "ES", "GS copy VS", "HS", "DS", "LS"};
+    CHAR Line[384];
+
+    C_ASSERT(ARRAYSIZE(Stages) == PS4_GCN_STAGE_LS + 1);
+    _snprintf(Line, sizeof(Line) - 1, "ps4d3d11: %s of %u DWORDs, %u interface slots: %s\n",
+              Stages[Shader->Stage], Shader->CodeDwords, Shader->InterfaceCount, Message);
+    Line[sizeof(Line) - 1] = 0;
+    OutputDebugStringA(Line);
+}
+
 static HRESULT
 Ps4CompileShaderVariantInternal(
     PS4_D3D11_DEVICE *Dev,
@@ -1622,7 +1636,10 @@ Ps4CompileShaderVariantInternal(
     ZeroMemory(&Prog, sizeof(Prog));
     memset(Prog.ParamRegMap, 0xFF, sizeof(Prog.ParamRegMap));
     if (So != NULL && Shader->InterfaceCount != 0U)
+    {
+        Ps4LogShaderError(Shader, "no class linkage with stream output");
         return E_NOTIMPL;
+    }
     if (So != NULL)
     {
         CompileRes = Ps4GcnCompileDxbcVsSoSlots(Shader->CodeCopy, Shader->CodeDwords,
@@ -1633,7 +1650,11 @@ Ps4CompileShaderVariantInternal(
     else if (Shader->InterfaceCount != 0U)
     {
         if (!Shader->InterfacesBound || SeparateSrvs)
+        {
+            Ps4LogShaderError(Shader, SeparateSrvs ? "no class linkage with an SRV table for the VS" :
+                                                     "no class instances are bound");
             return E_NOTIMPL;
+        }
         CompileRes = Ps4GcnCompileDxbcLinked(
             Shader->CodeCopy, Shader->CodeDwords,
             Shader->InputSigCount ? Shader->InputSig : NULL, Shader->InputSigCount,
@@ -1666,7 +1687,7 @@ Ps4CompileShaderVariantInternal(
     {
         Ps4DumpFailedDxbc(Shader, CompileOptions, &Prog);
         if (Prog.ErrorMsg[0])
-            OutputDebugStringA(Prog.ErrorMsg);
+            Ps4LogShaderError(Shader, Prog.ErrorMsg);
         Ps4GcnFreeProgram(&Prog);
         return Shader->InterfaceCount != 0U ? E_NOTIMPL : E_FAIL;
     }

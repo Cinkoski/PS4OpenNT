@@ -37,6 +37,7 @@
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define OutputDebugStringA(s) ((void)(s))
+#define _snprintf snprintf
 #define S_OK 0
 #define E_NOTIMPL ((HRESULT)0x80004001)
 #define E_FAIL ((HRESULT)0x80004005)
@@ -60,6 +61,7 @@ typedef int64_t LARGE_INTEGER;
 typedef size_t SIZE_T;
 typedef float FLOAT;
 typedef unsigned char UCHAR, BYTE, BOOLEAN;
+typedef char CHAR;
 
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HSHADER, D3D10DDI_HRTSHADER;
 typedef struct { void *handle; } D3D10DDI_HRTRESOURCE, D3D10DDI_HRTDEVICE, D3D10DDI_HRTADAPTER, D3D10DDI_HRTCORELAYER;
