@@ -45,7 +45,7 @@ static const struct
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
-    {"GfxExperimentalPsUavs", false}, {"GfxShaderScratch", false},
+    {"GfxExperimentalPsUavs", false}, {"GfxShaderScratch", true},
     {"GfxTextureFormats", false}, {"GfxDepthMips", false},
 };
 
