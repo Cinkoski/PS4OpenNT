@@ -1041,12 +1041,61 @@ Ps4WddmDsvSpanBytes(
 }
 
 static BOOLEAN
+Ps4WddmRangesOverlap(
+    ULONGLONG A,
+    ULONGLONG ABytes,
+    ULONGLONG B,
+    ULONGLONG BBytes)
+{
+    return A != 0ULL && B != 0ULL && ABytes != 0ULL && BBytes != 0ULL &&
+           A < B + BBytes && B < A + ABytes;
+}
+
+/* The placed planes of one of several targets with samples. Msaa is what the raster state needs
+ * for all of them; the first target also leaves its metadata there. */
+static BOOLEAN
+Ps4WddmTranslateMsaaTarget(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_3D_RTV_BINDING *Rtv,
+    _In_ BOOLEAN First,
+    _Out_ PULONGLONG Mc,
+    _Inout_ PS4_GFX7_MSAA_DRAW_PROBE *Msaa)
+{
+    PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+    PS4_GFX7_MSAA_DEPTH_LAYOUT Depth;
+    PS4_GFX7_MSAA_DRAW_PROBE Target;
+    ULONGLONG Raw;
+
+    if (!Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Rtv->Format) ||
+        !Ps4Gfx7MsaaTargetLayout(Cmd, Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, &Layout) ||
+        (Cmd->DsvAddress != 0ULL &&
+         (!Ps4Gfx7DsvMsaaLayout(Cmd, &Depth) ||
+          Ps4WddmRangesOverlap(Rtv->Address, Layout.AllocationBytes, Cmd->DsvAddress, Depth.AllocationBytes))) ||
+        !Ps4WddmTranslateOptAddr(Wddm, Rtv->Address, Layout.AllocationBytes, &Raw) ||
+        !Ps4Gfx3dPlaceMsaaColor(Cmd, &Layout, Raw, Mc, &Target))
+        return FALSE;
+    if (First)
+        *Msaa = Target;
+    else if (Msaa->Samples == 0UL)
+    {
+        Msaa->Samples = Target.Samples;
+        Msaa->Mask = Target.Mask;
+        Msaa->PerSample = Target.PerSample;
+        Msaa->Center = Target.Center;
+    }
+    return TRUE;
+}
+
+static BOOLEAN
 Ps4WddmTranslateMrt(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _Out_ PPS4_WDDM_3D_ADDRS OutAddrs,
-    _Out_ PPS4_WDDM_3D_MRT OutMrt)
+    _Out_ PPS4_WDDM_3D_MRT OutMrt,
+    _Inout_ PS4_GFX7_MSAA_DRAW_PROBE *Msaa)
 {
+    const BOOLEAN HasMsaa = PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) != 0;
     ULONG BoundMask = 0UL;
     ULONG ExpectedFp16 = 0UL;
     ULONG Slot;
@@ -1056,7 +1105,8 @@ Ps4WddmTranslateMrt(
                             0UL : PS4_3D_MRT_VOLUME_MIPS)) != 0UL ||
         Mrt->Reserved != 0UL ||
         (Cmd->DrawFlags & PS4_3D_DRAW_DUAL_SOURCE_BLEND) != 0UL || Cmd->Ps.Mrt0Export != 0UL ||
-        (Cmd->Ps.CodeAddress == 0ULL && Mrt->ExportMask != 0UL))
+        (Cmd->Ps.CodeAddress == 0ULL && Mrt->ExportMask != 0UL) ||
+        (HasMsaa && (!Wddm->Gfx3d->MsaaResolveProbePassed || !Wddm->Gfx3d->MsaaTargetsEnabled)))
     {
         return FALSE;
     }
@@ -1080,7 +1130,20 @@ Ps4WddmTranslateMrt(
 
         if (Format == PS4_3D_FMT_UNKNOWN && Address == 0ULL)
             continue;
-        if (Address == 0ULL || (Address & 255ULL) != 0ULL ||
+        if (HasMsaa)
+        {
+            PS4_3D_RTV_BINDING Target = {0};
+
+            Target.Address = Address;
+            Target.Format = Format;
+            Target.Width = Width;
+            Target.Height = Height;
+            Target.PitchBytes = Pitch;
+            if (Address == 0ULL || Mask > 0xFUL || BlendEnable > 1UL ||
+                !Ps4WddmTranslateMsaaTarget(Wddm, Cmd, &Target, Slot == 0UL, Mc, Msaa))
+                return FALSE;
+        }
+        else if (Address == 0ULL || (Address & 255ULL) != 0ULL ||
             Mask > 0xFUL || BlendEnable > 1UL ||
             !Ps4Gfx3dMrtColorSpan(Format, Width, Height, Pitch, &Span) ||
             !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Pitch, Height, FALSE), &Span) ||
@@ -1265,17 +1328,6 @@ Ps4WddmTranslateSo(
 }
 
 static BOOLEAN
-Ps4WddmRangesOverlap(
-    ULONGLONG A,
-    ULONGLONG ABytes,
-    ULONGLONG B,
-    ULONGLONG BBytes)
-{
-    return A != 0ULL && B != 0ULL && ABytes != 0ULL && BBytes != 0ULL &&
-           A < B + BBytes && B < A + ABytes;
-}
-
-static BOOLEAN
 Ps4WddmTranslateMsaaSrv(
     _In_ const PS4_WDDM_DMA_STATE *Wddm,
     _In_ const PS4_WDDM_3D_CMD *Cmd,
@@ -1283,26 +1335,36 @@ Ps4WddmTranslateMsaaSrv(
     _Out_ PULONGLONG OutMc)
 {
     BOOLEAN Split = Ps4WddmIsMsaaD32S8Srv(Srv->Format);
+    BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
     ULONGLONG Mc;
+
+    if (Array && !Ps4Gfx3dMsaaArrayEnabled(Wddm->Gfx3d, Srv->Format))
+        return FALSE;
 
     if (Split || ((Srv->Flags & PS4_3D_SRV_MSAA_MASK) && Ps4WddmMsaaDepthSrvBpp(Srv->Format)))
     {
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
 
-        return Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) &&
-               Srv->Address != 0ULL && Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) &&
-               Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Layout.AllocationBytes, &Mc) &&
-               (Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, OutMc) :
+        if (!Ps4Gfx3dMsaaSrvFormatQualified(Wddm->Gfx3d, Srv->Format) ||
+            Srv->Address == 0ULL || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+            !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc))
+            return FALSE;
+        if (Array)
+        {
+            ULONGLONG First;
+
+            *OutMc = Mc; /* The descriptor needs the first reservation. */
+            return Ps4Gfx7PlaceMsaaSlices(Srv, Layout.Bytes, Mc, &First, NULL);
+        }
+        return (Split ? Ps4Gfx7PlaceD32S8Srv(Mc, &Layout, Srv->Format, OutMc) :
                         Ps4Gfx7PlaceMsaa(Mc, Layout.AllocationBytes, Layout.Z.Bytes, OutMc));
     }
     else
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
-        BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
         ULONGLONG First;
 
         if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Srv->Address ||
-            (Array && !Wddm->Gfx3d->ExperimentalMsaaArrayEnabled) ||
             !Ps4Gfx3dMsaaFormatQualified(Wddm->Gfx3d, Srv->Format) ||
             !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
             !Ps4WddmTranslateOptAddr(Wddm, Srv->Address, Srv->ByteSize, &Mc) ||
@@ -1497,7 +1559,17 @@ Ps4WddmTranslate3dAddrs(
                Ps4WddmTranslateOptAddr(Wddm, Cmd->DstAddress, DstSpan, &OutAddrs->Dst);
     }
 
-    if (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
+    if (Mrt)
+    {
+        const BOOLEAN Msaa = PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) != 0;
+
+        if ((Cmd->DsvAddress != 0ULL && Msaa != (PS4_WDDM_3D_CMD_HAS_MSAA_DEPTH(Cmd) != 0)) ||
+            !Ps4WddmTranslateMrt(Wddm, Cmd, OutAddrs, OutMrt, OutMsaa))
+            return FALSE;
+        if (Msaa)
+            OutAddrs->ProbeMsaa = OutMsaa;
+    }
+    else if (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
         if (!Wddm->Gfx3d->MsaaResolveProbePassed || !Cmd->RtvAddress ||
@@ -1509,11 +1581,6 @@ Ps4WddmTranslate3dAddrs(
             return FALSE;
         MsaaColorSpan = Layout.AllocationBytes;
         OutAddrs->ProbeMsaa = OutMsaa;
-    }
-    else if (Mrt)
-    {
-        if (!Ps4WddmTranslateMrt(Wddm, Cmd, OutAddrs, OutMrt))
-            return FALSE;
     }
     else
     {
@@ -1531,7 +1598,7 @@ Ps4WddmTranslate3dAddrs(
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
         ULONGLONG Mc;
         if (!Wddm->Gfx3d->MsaaDepthProbePassed || !Cmd->DsvAddress ||
-            (Cmd->RtvAddress && (!MsaaColorBase || Cmd->DsvWidth != Cmd->RtvWidth || Cmd->DsvHeight != Cmd->RtvHeight)) ||
+            (Cmd->RtvAddress && ((!Mrt && !MsaaColorBase) || Cmd->DsvWidth != Cmd->RtvWidth || Cmd->DsvHeight != Cmd->RtvHeight)) ||
             !Ps4Gfx7DsvMsaaLayout(Cmd, &Layout) ||
             !Ps4WddmTranslateOptAddr(Wddm, Cmd->DsvAddress, Layout.AllocationBytes, &Mc) ||
             (MsaaColorBase && Mc < MsaaColorBase + MsaaColorSpan && MsaaColorBase < Mc + Layout.AllocationBytes) ||

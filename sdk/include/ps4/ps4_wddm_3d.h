@@ -2490,6 +2490,18 @@ Ps4WddmIsMsaaColorFormat(ULONG Format)
     return Ps4WddmMsaaColorBpp(Format) != 0UL;
 }
 
+/* The slices of a view are reservations of AllocationBytes, each rounded up to pages. */
+static __inline BOOLEAN
+Ps4Gfx7MsaaSrvBytes(const PS4_3D_SRV_BINDING *Srv, ULONG AllocationBytes)
+{
+    const ULONGLONG PageMask = (1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL;
+
+    if (!(Srv->Flags & PS4_3D_SRV_MSAA_ARRAY))
+        return Srv->DepthOrArray == 1UL && Srv->ByteSize == AllocationBytes;
+    return Srv->DepthOrArray != 0UL && Srv->DepthOrArray <= 2048UL &&
+           (((ULONGLONG)AllocationBytes + PageMask) & ~PageMask) * Srv->DepthOrArray == Srv->ByteSize;
+}
+
 static __inline BOOLEAN
 Ps4Gfx7Rgba8SrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
                       PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
@@ -2497,8 +2509,6 @@ Ps4Gfx7Rgba8SrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
     PS4_GFX7_MSAA_COLOR_LAYOUT Out;
     ULONG Log = PS4_3D_SRV_MSAA_LOG(Srv->Flags);
     ULONG Bpp = Ps4WddmMsaaColorBpp(Srv->Format);
-    BOOLEAN Array = (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) != 0UL;
-    const ULONGLONG PageMask = (1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL;
     if ((Cmd->Op != PS4_3D_OP_DRAW && Cmd->Op != PS4_3D_OP_DISPATCH) ||
         !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV) ||
         (Srv->Flags & ~(PS4_3D_SRV_MSAA_CENTER | PS4_3D_SRV_MSAA_ARRAY)) !=
@@ -2508,17 +2518,8 @@ Ps4Gfx7Rgba8SrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
         (Log != 2UL && Log != 3UL) ||
         Srv->MipLevels != 1UL ||
         !Ps4Gfx7LiverpoolColorMsaaLayout(Srv->Width, Srv->Height, 1UL << Log, Bpp, &Out) ||
-        Srv->PitchBytes != Out.Color.Pitch * Bpp)
-        return FALSE;
-    if (Array)
-    {
-        ULONGLONG Stride = ((ULONGLONG)Out.AllocationBytes + PageMask) & ~PageMask;
-        if ((Srv->Format != PS4_3D_FMT_R8G8B8A8_UNORM && Srv->Format != PS4_3D_FMT_B8G8R8A8_UNORM) ||
-            !Srv->DepthOrArray || Srv->DepthOrArray > 2048UL ||
-            Stride * Srv->DepthOrArray != Srv->ByteSize)
-            return FALSE;
-    }
-    else if (Srv->DepthOrArray != 1UL || Srv->ByteSize != Out.AllocationBytes)
+        Srv->PitchBytes != Out.Color.Pitch * Bpp ||
+        !Ps4Gfx7MsaaSrvBytes(Srv, Out.AllocationBytes))
         return FALSE;
     *Layout = Out;
     return TRUE;
@@ -2537,27 +2538,35 @@ Ps4Gfx7ColorSrvPatchSpan(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *S
     return TRUE;
 }
 
+/* The surface in the first of several slices, and what a shader needs to find the others. */
 static __inline BOOLEAN
-Ps4Gfx7PlaceColorSrv(const PS4_3D_SRV_BINDING *Srv, const PS4_GFX7_MSAA_COLOR_LAYOUT *Layout,
-                    ULONGLONG Raw, ULONGLONG *First, ULONG *Metadata)
+Ps4Gfx7PlaceMsaaSlices(const PS4_3D_SRV_BINDING *Srv, ULONG SurfaceBytes,
+                       ULONGLONG Raw, ULONGLONG *First, ULONG *Metadata)
 {
     ULONG Stride;
     ULONGLONG Last, LastBase;
-    if (!(Srv->Flags & PS4_3D_SRV_MSAA_ARRAY))
-        return Ps4Gfx7PlaceRgba8Msaa(Raw, Layout->AllocationBytes, Layout, First);
 
     /* The layout validator has checked a whole number of page-rounded reservations. */
     if (!Srv->DepthOrArray || (Raw & ((1ULL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) - 1ULL)) ||
-        !Ps4Gfx7PlaceMsaa(Raw, Srv->ByteSize, Layout->Bytes, First))
+        !Ps4Gfx7PlaceMsaa(Raw, Srv->ByteSize, SurfaceBytes, First))
         return FALSE;
     Stride = Srv->ByteSize / Srv->DepthOrArray;
     Last = Raw + (ULONGLONG)(Srv->DepthOrArray - 1UL) * Stride;
-    if (!Ps4Gfx7PlaceMsaa(Last, Stride, Layout->Bytes, &LastBase))
+    if (!Ps4Gfx7PlaceMsaa(Last, Stride, SurfaceBytes, &LastBase))
         return FALSE;
     if (Metadata)
         *Metadata |= ((Stride >> PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) << PS4_GFX7_MSAA_SLICE_STRIDE_SHIFT) |
                      ((ULONG)((*First - Raw) >> PS4_GFX7_MSAA_SLICE_PAGE_SHIFT) << PS4_GFX7_MSAA_SLICE_PAD_SHIFT);
     return TRUE;
+}
+
+static __inline BOOLEAN
+Ps4Gfx7PlaceColorSrv(const PS4_3D_SRV_BINDING *Srv, const PS4_GFX7_MSAA_COLOR_LAYOUT *Layout,
+                    ULONGLONG Raw, ULONGLONG *First, ULONG *Metadata)
+{
+    if (!(Srv->Flags & PS4_3D_SRV_MSAA_ARRAY))
+        return Ps4Gfx7PlaceRgba8Msaa(Raw, Layout->AllocationBytes, Layout, First);
+    return Ps4Gfx7PlaceMsaaSlices(Srv, Layout->Bytes, Raw, First, Metadata);
 }
 
 static __inline ULONG
@@ -2586,10 +2595,10 @@ Ps4Gfx7DepthSrvLayout(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *Srv,
     if ((Cmd->Op != PS4_3D_OP_DRAW && Cmd->Op != PS4_3D_OP_DISPATCH) ||
         !(Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV) ||
         !Bpp || (Log != 2UL && Log != 3UL) ||
-        Srv->Flags != (Log << PS4_3D_SRV_MSAA_SHIFT) || Srv->DepthOrArray != 1UL || Srv->MipLevels != 1UL ||
+        (Srv->Flags & ~PS4_3D_SRV_MSAA_ARRAY) != (Log << PS4_3D_SRV_MSAA_SHIFT) || Srv->MipLevels != 1UL ||
         !Ps4Gfx7LiverpoolDsvMsaaLayout(Srv->Width, Srv->Height, 1UL << Log, Split ? 4UL : Bpp, Split, &Out) ||
         Srv->PitchBytes != (Stencil ? Out.Stencil.Pitch : Out.Z.Pitch * Bpp) ||
-        Srv->ByteSize != Out.AllocationBytes)
+        !Ps4Gfx7MsaaSrvBytes(Srv, Out.AllocationBytes))
         return FALSE;
     *Layout = Out;
     return TRUE;
@@ -2612,15 +2621,16 @@ Ps4Gfx7DepthSrvPatchSpan(const PS4_WDDM_3D_CMD *Cmd, const PS4_3D_SRV_BINDING *S
                          ULONG AllocationOffset, ULONGLONG *Span)
 {
     PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
-    if (AllocationOffset || !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout))
+    if (!Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+        ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) ?
+         AllocationOffset % (Srv->ByteSize / Srv->DepthOrArray) : AllocationOffset) != 0UL)
         return FALSE;
-    *Span = Layout.AllocationBytes;
+    *Span = Srv->ByteSize;
     return TRUE;
 }
 
 /* The record layouts of a clear or draw that can bind multisampled targets. The other
- * draw layouts add color targets, UAVs, stream output or volume tables, which no driver
- * combines with samples. */
+ * draw layouts add stream output or volume tables, which no driver combines with samples. */
 static __inline BOOLEAN
 Ps4WddmLayoutTakesMsaa(const PS4_WDDM_3D_CMD *Cmd)
 {
@@ -2629,10 +2639,14 @@ Ps4WddmLayoutTakesMsaa(const PS4_WDDM_3D_CMD *Cmd)
         case PS4_WDDM_3D_CMD_VERSION:
             return TRUE;
         case PS4_WDDM_3D_CMD_VERSION_TESS:
+        case PS4_WDDM_3D_CMD_VERSION_MRT:
+        case PS4_WDDM_3D_CMD_VERSION_TESS_MRT:
             return Cmd->Op == PS4_3D_OP_DRAW;
         case PS4_WDDM_3D_CMD_VERSION_POINT_GS:
         case PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS:
         case PS4_WDDM_3D_CMD_VERSION_TESS_GS:
+        case PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT:
+        case PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT:
             return Cmd->Op == PS4_3D_OP_DRAW && Ps4WddmLayers(Cmd) == 1UL;
         default:
             return FALSE;
@@ -2680,20 +2694,28 @@ Ps4Gfx7DsvMsaaCopyLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_DEPTH_LAYOUT 
 }
 
 static __inline BOOLEAN
-Ps4Gfx7Rgba8TargetLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
+Ps4Gfx7MsaaTargetLayout(const PS4_WDDM_3D_CMD *Cmd, ULONG Format, ULONG Width, ULONG Height,
+                        ULONG PitchBytes, PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
 {
     PS4_GFX7_MSAA_COLOR_LAYOUT Out;
-    ULONG Bpp = Ps4WddmMsaaColorBpp(Cmd->RtvFormat);
+    ULONG Bpp = Ps4WddmMsaaColorBpp(Format);
     if (!PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ||
         !Ps4WddmLayoutTakesMsaa(Cmd) ||
         (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES) ||
-        (Ps4WddmIsMsaaStandardPatternFormat(Cmd->RtvFormat) &&
+        (Ps4WddmIsMsaaStandardPatternFormat(Format) &&
          (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_CENTER)) ||
-        !Ps4Gfx7LiverpoolColorMsaaLayout(Cmd->RtvWidth, Cmd->RtvHeight, Cmd->RtvSampleCount, Bpp, &Out) ||
-        Cmd->RtvPitchBytes != Out.Color.Pitch * Bpp)
+        !Ps4Gfx7LiverpoolColorMsaaLayout(Width, Height, Cmd->RtvSampleCount, Bpp, &Out) ||
+        PitchBytes != Out.Color.Pitch * Bpp)
         return FALSE;
     *Layout = Out;
     return TRUE;
+}
+
+static __inline BOOLEAN
+Ps4Gfx7Rgba8TargetLayout(const PS4_WDDM_3D_CMD *Cmd, PS4_GFX7_MSAA_COLOR_LAYOUT *Layout)
+{
+    return Ps4Gfx7MsaaTargetLayout(Cmd, Cmd->RtvFormat, Cmd->RtvWidth, Cmd->RtvHeight,
+                                   Cmd->RtvPitchBytes, Layout);
 }
 
 static __inline BOOLEAN

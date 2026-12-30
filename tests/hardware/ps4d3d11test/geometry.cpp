@@ -584,11 +584,11 @@ static void LayersMrt(Test &T)
     }
 }
 
-static void LayersDepth(Test &T)
+static void LayersDepth(Test &T, DXGI_FORMAT Format)
 {
     /* Cleared to 0.5, LESS: layers 0 and 1 (0.25, 0.375) pass, 2..5 do not. */
     T.Targets(32, 32, 1, 6);
-    ID3D11DepthStencilView *Depth = T.Dsv(T.Texture(DXGI_FORMAT_D32_FLOAT, 32, 32, 6, D3D11_BIND_DEPTH_STENCIL));
+    ID3D11DepthStencilView *Depth = T.Dsv(T.Texture(Format, 32, 32, 6, D3D11_BIND_DEPTH_STENCIL));
     NumberedVertices(T, 2);
     T.Gs(LayerGs);
     T.Ps(PsColor);
@@ -607,6 +607,9 @@ static void LayersDepth(Test &T)
         T.Expect(Expected, 0, l);
     }
 }
+
+static void LayersZ(Test &T) { LayersDepth(T, DXGI_FORMAT_D32_FLOAT); }
+static void LayersStencil(Test &T) { LayersDepth(T, DXGI_FORMAT_D24_UNORM_S8_UINT); }
 
 static const char ViewportGs[] =
     "struct VO { uint id : ID; };\n"
@@ -838,7 +841,8 @@ const Case GeometryCases[] =
     {"gs_no_input", GATE_POINT_GS, NoInput, "GS that reads only SV_PrimitiveID"},
     {"gs_layers", GATE_POINT_GS, Layers, "SV_RenderTargetArrayIndex, six slices"},
     {"gs_layers_mrt", GS, LayersMrt, "same with two targets"},
-    {"gs_layers_depth", GATE_POINT_GS, LayersDepth, "same with a depth array"},
+    {"gs_layers_depth", GATE_POINT_GS, LayersZ, "same with a depth array"},
+    {"gs_layers_stencil", GATE_POINT_GS | GATE_MSAA_TARGETS, LayersStencil, "same with stencil, one record for each layer"},
     {"gs_viewports", GATE_POINT_GS, ViewportArray, "SV_ViewportArrayIndex, 16 viewports"},
     {"gs_scissors", GATE_POINT_GS, ScissorArray, "same with 16 scissor rectangles"},
     {"gs_viewports_high_slot", GATE_POINT_GS, ViewportArraySlot, "same with a vertex buffer in slot 11"},

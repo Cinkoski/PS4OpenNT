@@ -177,6 +177,7 @@ Ps4Alloc(SIZE_T Bytes)
 @Ps4FillSrvBinding@
 @Ps4FillUavBinding@
 @Ps4LayerRows@
+@Ps4ViewSliceCount@
 @Ps4ViewLayers@
 
 static PS4_D3D11_SUBRESOURCE Subs[15 * 12];

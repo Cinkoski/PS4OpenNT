@@ -4067,40 +4067,89 @@ Ps4Gfx3dPlaceMsaaDepth(
     return TRUE;
 }
 
+/* Replaces the registers of a color target that Ps4WddmEmitRtv has set for one sample. */
 static BOOLEAN
-Ps4WddmEmitMsaaProbeTarget(
+Ps4WddmEmitMsaaColor(
     _Inout_ PPS4_IB_BUILDER Ib,
-    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ ULONG Slot,
+    _In_ ULONG Format,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG PitchBytes,
     _In_ const PS4_GFX7_MSAA_DRAW_PROBE *Probe)
 {
     const ULONG Tile = 14UL;
-    ULONG Bpp = Ps4WddmMsaaColorBpp(Cmd->RtvFormat);
+    const ULONG RegOffset = Slot * PS4_CB_COLOR_REG_STRIDE;
+    ULONG Bpp = Ps4WddmMsaaColorBpp(Format);
     ULONG Pitch, Slice, FmaskPitch, FmaskSlice;
 
     if (!Ps4Gfx7MsaaLogSamples(Probe->Samples) || !Probe->Fmask || !Probe->Cmask ||
         Probe->FirstSlice >= 2048UL || Probe->CmaskSliceTileMax > 0x3FFFUL ||
         ((Probe->Fmask | Probe->Cmask) & 255ULL) ||
         Probe->Fmask >= (1ULL << 40) || Probe->Cmask >= (1ULL << 40) ||
-        Cmd->RtvHeight > Probe->ColorRows || Cmd->RtvHeight > Probe->FmaskRows ||
-        !Bpp || !Ps4WddmSurfaceTiles(Cmd->RtvWidth, Probe->ColorRows, Cmd->RtvPitchBytes, Bpp, FALSE, &Pitch, &Slice) ||
-        !Ps4WddmSurfaceTiles(Cmd->RtvWidth, Probe->FmaskRows, Probe->FmaskPitch, 1UL, FALSE,
+        Height > Probe->ColorRows || Height > Probe->FmaskRows ||
+        !Bpp || !Ps4WddmSurfaceTiles(Width, Probe->ColorRows, PitchBytes, Bpp, FALSE, &Pitch, &Slice) ||
+        !Ps4WddmSurfaceTiles(Width, Probe->FmaskRows, Probe->FmaskPitch, 1UL, FALSE,
                             &FmaskPitch, &FmaskSlice))
         return FALSE;
 
-    Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_PITCH, 2UL);
+    Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_PITCH + RegOffset, 2UL);
     Ps4IbWrite(Ib, Pitch | (FmaskPitch << 20));
     Ps4IbWrite(Ib, Slice);
     if (Probe->FirstSlice)
-        Ps4IbSetContextReg(Ib, mmCB_COLOR0_VIEW, Probe->FirstSlice | (Probe->FirstSlice << 13));
-    Ps4IbSetContextReg(Ib, mmCB_COLOR0_CMASK, (ULONG)(Probe->Cmask >> 8));
+        Ps4IbSetContextReg(Ib, mmCB_COLOR0_VIEW + RegOffset, Probe->FirstSlice | (Probe->FirstSlice << 13));
+    Ps4IbSetContextReg(Ib, mmCB_COLOR0_CMASK + RegOffset, (ULONG)(Probe->Cmask >> 8));
     if (Probe->FirstSlice)
-        Ps4IbSetContextReg(Ib, mmCB_COLOR0_CMASK + 1UL, Probe->CmaskSliceTileMax);
-    Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_FMASK, 2UL);
+        Ps4IbSetContextReg(Ib, mmCB_COLOR0_CMASK + RegOffset + 1UL, Probe->CmaskSliceTileMax);
+    Ps4IbSetContextRegSeq(Ib, mmCB_COLOR0_FMASK + RegOffset, 2UL);
     Ps4IbWrite(Ib, (ULONG)(Probe->Fmask >> 8));
     Ps4IbWrite(Ib, FmaskSlice);
-    return Ps4Gfx7EmitMsaaSurfaceSamples(Ib, Probe->Samples, 0UL, Tile | (Tile << 5), NULL) &&
+    return Ps4Gfx7EmitMsaaSurfaceSamples(Ib, Probe->Samples, Slot, Tile | (Tile << 5), NULL);
+}
+
+static BOOLEAN
+Ps4WddmEmitMsaaProbeTarget(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ const PS4_GFX7_MSAA_DRAW_PROBE *Probe)
+{
+    return Ps4WddmEmitMsaaColor(Ib, 0UL, Cmd->RtvFormat, Cmd->RtvWidth, Cmd->RtvHeight,
+                                Cmd->RtvPitchBytes, Probe) &&
            Ps4Gfx7EmitMsaaRasterState(Ib, Probe->Samples, Probe->Mask, Probe->PerSample, Probe->Center,
                                      CIK_PA_SC_VPORT_SCISSOR_ENABLE, 0UL);
+}
+
+/* The targets behind the first one, whose translated addresses are those of placed planes. A
+ * slot without a target may still hold one with another sample count, so it becomes invalid. */
+static BOOLEAN
+Ps4WddmEmitMsaaMrt(
+    _Inout_ PPS4_IB_BUILDER Ib,
+    _In_ const PS4_WDDM_3D_MRT *Mrt,
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    for (ULONG Slot = 1UL; Slot < PS4GPU_MRT_MAX_TARGETS; ++Slot)
+    {
+        const PS4GPU_MRT_TARGET *Rtv = &Mrt->Rtvs[Slot - 1UL];
+        PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+        PS4_GFX7_MSAA_DRAW_PROBE Target = {0};
+
+        if (Rtv->Address == 0ULL || (Mrt->ExportMask & (1UL << Slot)) == 0UL)
+        {
+            Ps4IbSetContextReg(Ib, mmCB_COLOR0_INFO + Slot * PS4_CB_COLOR_REG_STRIDE, 0UL);
+            continue;
+        }
+        if (!Ps4Gfx7MsaaTargetLayout(Cmd, Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, &Layout))
+            return FALSE;
+        Target.Samples = Cmd->RtvSampleCount;
+        Target.Fmask = Rtv->Address + Layout.FmaskOffset;
+        Target.Cmask = Rtv->Address + Layout.CmaskOffset;
+        Target.ColorRows = Layout.Color.Rows;
+        Target.FmaskPitch = Layout.Fmask.Pitch;
+        Target.FmaskRows = Layout.Fmask.Rows;
+        if (!Ps4WddmEmitMsaaColor(Ib, Slot, Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, &Target))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 static VOID
@@ -7008,13 +7057,14 @@ Ps4Gfx3dBuildSrvBindingDesc(
 
     if (Split && !Msaa)
         return FALSE;
-    if (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY)
+    if ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) && (!Msaa || !Ps4Gfx3dMsaaArrayEnabled(Gfx3d, Srv->Format)))
+        return FALSE;
+    if ((Srv->Flags & PS4_3D_SRV_MSAA_ARRAY) && !DepthBpp)
     {
         PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
         ULONGLONG First;
         ULONG Metadata = (Srv->Flags & PS4_3D_SRV_MSAA_CENTER) != 0UL;
-        if (!Msaa || !Gfx3d->ExperimentalMsaaArrayEnabled ||
-            !Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
+        if (!Ps4Gfx7Rgba8SrvLayout(Cmd, Srv, &Layout) ||
             !Ps4Gfx7PlaceColorSrv(Srv, &Layout, Mc, &First, &Metadata))
             return FALSE;
         Ps4WddmBuildSrvDesc(First, Srv, Desc);
@@ -7026,9 +7076,21 @@ Ps4Gfx3dBuildSrvBindingDesc(
         PS4_GFX7_MSAA_DEPTH_LAYOUT Layout;
         PS4_GFX7_MSAA_DEPTH Depth;
         ULONG Samples = 1UL << PS4_3D_SRV_MSAA_LOG(Srv->Flags);
+        ULONG Metadata = 0UL;
+
         if (!Ps4Gfx3dMsaaSrvFormatQualified(Gfx3d, Srv->Format) ||
-            !Mc || (Mc & (PS4_GFX7_MSAA_BASE_ALIGN - 1UL)) ||
-            !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout) ||
+            !Ps4Gfx7DepthSrvLayout(Cmd, Srv, &Layout))
+            return FALSE;
+        if (Srv->Flags & PS4_3D_SRV_MSAA_ARRAY)
+        {
+            ULONGLONG First;
+
+            if (!Ps4Gfx7PlaceMsaaSlices(Srv, Layout.Bytes, Mc, &First, &Metadata))
+                return FALSE;
+            /* The stencil plane has the same place in every slice. */
+            Mc = First + (Srv->Format == PS4_3D_FMT_MSAA_D32S8_S ? Layout.StencilOffset : 0UL);
+        }
+        if (!Mc || (Mc & (PS4_GFX7_MSAA_BASE_ALIGN - 1UL)) ||
             !Ps4Gfx7LiverpoolMsaaDepth(Srv->Width, Srv->Height, Samples, Split ? 4UL : DepthBpp, Split,
                 Gfx3d->Gfx->Config.TileModeArray, Gfx3d->Gfx->Config.MacroTileModeArray, &Depth) ||
             RtlCompareMemory(&Depth.Z, &Layout.Z, sizeof(Depth.Z)) != sizeof(Depth.Z) ||
@@ -7036,6 +7098,7 @@ Ps4Gfx3dBuildSrvBindingDesc(
             return FALSE;
         Ps4Gfx3dBuildMsaaDepthSrv(Mc, Srv->Width, Srv->Height, Samples, DepthBpp,
                                 Srv->Format == PS4_3D_FMT_MSAA_D32S8_S, &Depth, Desc);
+        Desc[7] |= Metadata;
     }
     else
     {
@@ -8830,8 +8893,8 @@ Ps4Gfx3dBuildWddmCmdIb(
                                   ProbeVsSoPass || ProbeDrawAuto)) ||
                 (ProbeVsSoPass && (!D3dDraw || Indexed || Indirect || Predicated || ProbeDrawAuto ||
                   ProbeVsSoPass > 2UL || Cmd->Topology != PS4_3D_TOPO_POINTLIST)) ||
-                (Addrs->ProbeMsaa && (!D3dDraw || Addrs->Mrt ||
-                 HasDsv != (Addrs->ProbeMsaa->Depth != NULL) || (!HasRtv && !HasDsv) ||
+                (Addrs->ProbeMsaa && (!D3dDraw || (Addrs->Mrt && !NativeMrt) ||
+                 HasDsv != (Addrs->ProbeMsaa->Depth != NULL) || (!HasRtv && !HasDsv && !Addrs->Mrt) ||
                  (HasRtv && !Ps4WddmIsMsaaColorFormat(Cmd->RtvFormat)))))
                 return STATUS_INVALID_PARAMETER;
             if (PointGs &&
@@ -9265,6 +9328,8 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (Addrs->ProbeMsaa && HasRtv &&
                 !Ps4WddmEmitMsaaProbeTarget(&Ib, Cmd, Addrs->ProbeMsaa))
                 return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
+            if (Addrs->ProbeMsaa && Addrs->Mrt && !Ps4WddmEmitMsaaMrt(&Ib, Addrs->Mrt, Cmd))
+                return Ib.Overflow ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
 
             /* DSV setup */
             DbShaderCntl = Ps4WddmDrawDbShaderControl(PsDepthExport, EarlyDepthStencil,
@@ -9660,7 +9725,13 @@ Ps4Gfx3dBuildWddmCmdIb(
             if (AlphaCoverage)
                 Ps4IbSetContextReg(&Ib, mmDB_ALPHA_TO_MASK, 0UL);
             if (Addrs->ProbeMsaa)
+            {
                 Ps4WddmResetProbeMsaa(&Ib);
+                /* A draw with one target does not write the other slots. */
+                for (i = 1UL; i < PS4GPU_MRT_MAX_TARGETS; ++i)
+                    if ((ColorSlots & (1UL << i)) != 0UL)
+                        Ps4IbSetContextReg(&Ib, mmCB_COLOR0_INFO + i * PS4_CB_COLOR_REG_STRIDE, 0UL);
+            }
             if (PipelineStats != 0ULL)
                 Ps4WddmEmitPipelineSnapshot(&Ib, PipelineStats, FALSE);
             break;

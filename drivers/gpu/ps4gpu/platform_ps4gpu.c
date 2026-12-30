@@ -3613,6 +3613,10 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalPsUavs");
+    Context->Hw.Gfx3d.MsaaTargetsEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady && Context->Hw.Gfx3d.MsaaResolveProbePassed &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalMsaaTargets");
     Context->Hw.Gfx3d.ExperimentalSrvExtEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
@@ -6325,6 +6329,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_MSAA_D24S8;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.ExperimentalPsUavsEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_PS_UAVS;
+    if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.MsaaTargetsEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_MSAA_TARGETS;
     if (Context->Hw.Gfx3d.FeatureLevel11TestEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_FL11_TEST;
 }
@@ -7733,6 +7739,14 @@ Ps4Compute3dPatchSpan(
     if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
     {
         const PS4_3D_RTV_BINDING *Rtv = Ps4MrtPatchTarget(Cmd, RecordOffset);
+        if (Rtv != NULL && PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+            if (!Ps4Gfx7MsaaTargetLayout(Cmd, Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, &Layout))
+                return FALSE;
+            *OutSpan = Layout.AllocationBytes;
+            return TRUE;
+        }
         if (Rtv != NULL)
             return Ps4Gfx3dMrtColorSpan(Rtv->Format, Rtv->Width, Rtv->Height, Rtv->PitchBytes, OutSpan) &&
                    Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Rtv->PitchBytes, Rtv->Height, FALSE), OutSpan);
@@ -8483,6 +8497,40 @@ Ps4TranslateBo3dCmd(
     return STATUS_SUCCESS;
 }
 
+/* Every target of a draw or clear with samples. STATUS_INVALID_PARAMETER if one has no such
+ * layout, STATUS_NOT_SUPPORTED if one has a format, or the draw a number of them, that a probe
+ * or gate has not allowed. */
+static NTSTATUS
+Ps4CheckMsaaTargets(
+    _In_ const PS4_GFX3D_STATE *Gfx3d,
+    _In_ const PS4_WDDM_3D_CMD *Cmd)
+{
+    const PS4_3D_RTV_BINDING *Rtvs = PS4_WDDM_3D_CMD_HAS_MRT(Cmd) ? Ps4WddmMrt(Cmd)->Rtvs : NULL;
+    PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+    ULONG i;
+
+    if (Rtvs != NULL && !Gfx3d->MsaaTargetsEnabled)
+        return STATUS_NOT_SUPPORTED;
+    if (Rtvs == NULL || Cmd->RtvFormat != PS4_3D_FMT_UNKNOWN)
+    {
+        if (!Ps4Gfx3dMsaaFormatQualified(Gfx3d, Cmd->RtvFormat))
+            return STATUS_NOT_SUPPORTED;
+        if (!Ps4Gfx7Rgba8TargetLayout(Cmd, &Layout))
+            return STATUS_INVALID_PARAMETER;
+    }
+    for (i = 0; Rtvs != NULL && i < PS4_3D_MAX_RTVS - 1UL; ++i)
+    {
+        if (Rtvs[i].Format == PS4_3D_FMT_UNKNOWN)
+            continue;
+        if (!Ps4Gfx3dMsaaFormatQualified(Gfx3d, Rtvs[i].Format))
+            return STATUS_NOT_SUPPORTED;
+        if (!Ps4Gfx7MsaaTargetLayout(Cmd, Rtvs[i].Format, Rtvs[i].Width, Rtvs[i].Height,
+                                     Rtvs[i].PitchBytes, &Layout))
+            return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+
 static BOOLEAN
 Ps4MsaaSrvsQualified(
     _In_ const PS4_GFX3D_STATE *Gfx3d,
@@ -8492,7 +8540,7 @@ Ps4MsaaSrvsQualified(
     ULONG i;
 
     for (i = 0; i < Count; ++i)
-        if (((Srvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) && !Gfx3d->ExperimentalMsaaArrayEnabled) ||
+        if (((Srvs[i].Flags & PS4_3D_SRV_MSAA_ARRAY) && !Ps4Gfx3dMsaaArrayEnabled(Gfx3d, Srvs[i].Format)) ||
             ((Srvs[i].Flags & PS4_3D_SRV_MSAA_MASK) &&
              !Ps4Gfx3dMsaaSrvFormatQualified(Gfx3d, Srvs[i].Format)))
             return FALSE;
@@ -8656,22 +8704,28 @@ Ps4RenderP43d(
                 (Cmd->CopyHeight & ~PS4_3D_OCCLUSION_REDUCE_ACCUMULATE))
                 return STATUS_INVALID_PARAMETER;
         }
-        if (Cmd->Op == PS4_3D_OP_RESOLVE_RGBA8 || Cmd->Op == PS4_3D_OP_COPY_MSAA_RGBA8 ||
-            PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
+        if (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd))
         {
             PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
-            PS4_GFX7_MSAA_COLOR_LAYOUT Layout;
+            NTSTATUS Status;
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.MsaaResolveProbePassed)
+                return STATUS_NOT_SUPPORTED;
+            Status = Ps4CheckMsaaTargets(&Context->Hw.Gfx3d, Cmd);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+        if (Cmd->Op == PS4_3D_OP_RESOLVE_RGBA8 || Cmd->Op == PS4_3D_OP_COPY_MSAA_RGBA8)
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
             ULONGLONG Src, Dst;
             if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.MsaaResolveProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (!Ps4Gfx3dMsaaFormatQualified(&Context->Hw.Gfx3d,
-                PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ? Cmd->RtvFormat : Cmd->CopyFormat))
+            if (!Ps4Gfx3dMsaaFormatQualified(&Context->Hw.Gfx3d, Cmd->CopyFormat))
                 return STATUS_NOT_SUPPORTED;
             if (Cmd->Op == PS4_3D_OP_COPY_MSAA_RGBA8 && Ps4WddmIsMsaaDepthFormat(Cmd->CopyFormat) &&
                 !Context->Hw.Gfx3d.MsaaDepthProbePassed)
                 return STATUS_NOT_SUPPORTED;
-            if (!(PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) ? Ps4Gfx7Rgba8TargetLayout(Cmd, &Layout) :
-                                                       Ps4Gfx7MsaaTransferSpans(Cmd, &Src, &Dst)))
+            if (!Ps4Gfx7MsaaTransferSpans(Cmd, &Src, &Dst))
                 return STATUS_INVALID_PARAMETER;
         }
         if (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_MSAA_SRV)
@@ -8740,6 +8794,7 @@ Ps4RenderP43d(
                 return STATUS_NOT_SUPPORTED;
             if (!Ps4Gfx7DsvMsaaLayout(Cmd, &Layout) ||
                 (PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) &&
+                 (!PS4_WDDM_3D_CMD_HAS_MRT(Cmd) || Cmd->RtvFormat != PS4_3D_FMT_UNKNOWN) &&
                  (Cmd->DsvWidth != Cmd->RtvWidth || Cmd->DsvHeight != Cmd->RtvHeight)))
                 return STATUS_INVALID_PARAMETER;
         }

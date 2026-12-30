@@ -243,7 +243,6 @@ static void Ps4CopySignatures11_1(const void *Signatures, PS4_D3D11_SHADER *Shad
 {
     UNREACHABLE((void)Signatures; (void)Shader);
 }
-static UINT Ps4ViewLayers(const PS4_D3D11_RESOURCE *Res, ...) { UNREACHABLE((void)Res); return 0; }
 static BOOL Ps4PrepareSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); return FALSE; }
 static void Ps4EmitSeparateDrawSrvs(PS4_D3D11_DEVICE *Dev, ...) { UNREACHABLE((void)Dev); }
 static BOOL Ps4FillPsUavBinding(const PS4_D3D11_UAV *Uav, const PS4_GCN_PS_UAV *Decl,
@@ -345,17 +344,17 @@ typedef struct _ARGUMENTS
     UINT IndirectOffset;
 } ARGUMENTS;
 
-/* What the last draw queued: one record, or two for one with stream output. */
-static const PS4_WDDM_3D_CMD *g_Records[2];
+/* What the last draw queued: one record, two for one with stream output, or one for each layer. */
+static const PS4_WDDM_3D_CMD *g_Records[4];
 
 /* The draw of g_Dev, or NULL when it queued nothing. Relocated as the kernel does it. */
 static const PS4_WDDM_3D_CMD *
 DrawWith(const ARGUMENTS *Arguments)
 {
-    static UINT64 Storage[2][sizeof(g_Commands) / sizeof(UINT64) / 2];
+    static UINT64 Storage[ARRAYSIZE(g_Records)][sizeof(g_Commands) / sizeof(UINT64) / 2];
     UINT Offset, Patch, i, r;
 
-    g_Records[0] = g_Records[1] = NULL;
+    memset(g_Records, 0, sizeof(g_Records));
 
     /* A flush within the draw would move the record. */
     if (g_Dev.CommandOffset > sizeof(g_Commands) / 2 || g_Dev.PatchLocationCount > ARRAYSIZE(g_Patches) / 2 ||
@@ -1285,6 +1284,193 @@ TestOutputState(void)
     SetGeometryShader(NULL);
 }
 
+/* Samples in several targets, with and without patches and a GS. */
+static void
+TestMsaaTargets(void)
+{
+    static PS4_D3D11_RESOURCE Target;
+    static PS4_D3D11_RTV Rtv;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT i, Samples;
+
+    Target = g_Target;
+    Target.hAllocation = 30;
+    Target.Subresources = &Target.InlineSubresource;
+    Rtv = g_Rtv;
+    Rtv.Resource = &Target;
+    g_Dev.Rtvs[2] = &Rtv;
+    g_Dev.NumRtvs = 3;
+    g_Target.MsaaSamples = Target.MsaaSamples = 4;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasMsaaTargets = g_Dev.HasExperimentalMsaaPerSample = TRUE;
+    for (i = 0; i < 4; ++i)
+    {
+        Samples = i & 1 ? 8 : 4;
+        g_Target.MsaaSamples = Target.MsaaSamples = Samples;
+        SetGeometryShader(i & 2 ? tess_probe_fill_gs_shex : NULL);
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && Ps4WddmLayoutTakesMsaa(Cmd));
+        CHECK(PS4_WDDM_3D_CMD_HAS_MRT(Cmd) && PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd));
+        CHECK(Cmd->RtvSampleCount == Samples && Cmd->RtvSampleMask == UINT32_MAX);
+        CHECK(Ps4WddmMrt(Cmd)->Rtvs[1].Address == UINT64_C(30) << 16 && Ps4WddmMrt(Cmd)->ExportMask == 1);
+        /* The first slot can stay empty. */
+        g_Dev.Rtvs[0] = NULL;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_HAS_MSAA_COLOR(Cmd) && Cmd->RtvAddress == 0);
+        CHECK(Cmd->RtvSampleCount == Samples && Ps4WddmMrt(Cmd)->ExportMask == 0);
+        g_Dev.Rtvs[0] = &g_Rtv;
+    }
+    SetGeometryShader(NULL);
+    /* All targets have the same samples. */
+    Target.MsaaSamples = 4;
+    CheckRejected(E_INVALIDARG);
+    Target.MsaaSamples = 0;
+    CheckRejected(E_INVALIDARG);
+    g_Target.MsaaSamples = 0;
+    Target.MsaaSamples = 4;
+    CheckRejected(E_INVALIDARG);
+    g_Dev.HasMsaaTargets = g_Dev.HasExperimentalMsaaPerSample = FALSE;
+    g_Dev.Rtvs[2] = NULL;
+    g_Dev.NumRtvs = 1;
+}
+
+/* The GS that passes its triangle on, with a layer in o2.x and maybe a viewport in o3.x. */
+static const UINT *
+LayeredGs(BOOL Viewport)
+{
+    enum { AFTER_OUTPUTS = 24 };
+    static const UINT Outputs[] = {0x04000067, 0x00102012, 2, 4, 0x04000067, 0x00102012, 3, 5};
+    static UINT Code[ARRAYSIZE(tess_probe_fill_gs_shex) + ARRAYSIZE(Outputs)];
+    const UINT Count = Viewport ? 8 : 4;
+
+    CHECK(tess_probe_fill_gs_shex[AFTER_OUTPUTS] == 0x0200005e);
+    memcpy(Code, tess_probe_fill_gs_shex, AFTER_OUTPUTS * sizeof(UINT));
+    memcpy(Code + AFTER_OUTPUTS, Outputs, Count * sizeof(UINT));
+    memcpy(Code + AFTER_OUTPUTS + Count, tess_probe_fill_gs_shex + AFTER_OUTPUTS,
+           sizeof(tess_probe_fill_gs_shex) - AFTER_OUTPUTS * sizeof(UINT));
+    Code[1] += Count;
+    return Code;
+}
+
+/* Layered draws to targets with samples or stencil take a record for each layer. */
+static void
+TestSlicePasses(void)
+{
+    enum { SLICES = 4, SLICE_BYTES = 0x20000 };
+    static PS4_D3D11_SUBRESOURCE Color[SLICES], Depth[2 * SLICES];
+    static PS4_D3D11_RESOURCE Target, DepthTarget;
+    static PS4_D3D11_RTV Rtv;
+    static PS4_D3D11_DSV Dsv;
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT64 CopyVs[SLICES] = {0};
+    UINT i, r, Live;
+
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    for (i = 0; i < 2 * SLICES; ++i)
+    {
+        Depth[i] = (PS4_D3D11_SUBRESOURCE){i * SLICE_BYTES, 64, 64, 1, 256, 16384};
+        Depth[i].StencilOffset = 16384;
+    }
+    for (i = 0; i < SLICES; ++i)
+        Color[i] = (PS4_D3D11_SUBRESOURCE){i * SLICE_BYTES, 64, 64, 1, 256, 16384};
+    Target = g_Target;
+    Target.hAllocation = 30;
+    Target.Subresources = Color;
+    Target.SubresourceCount = Target.ArraySize = SLICES;
+    Target.MipLevels = 1;
+    Target.TotalAllocBytes = SLICES * SLICE_BYTES;
+    Target.MsaaSamples = 4;
+    Rtv = g_Rtv;
+    Rtv.Resource = &Target;
+    Rtv.Subresource = Rtv.FirstArraySlice = 1;
+    Rtv.ArraySize = 3;
+    g_Dev.Rtvs[0] = &Rtv;
+    SetGeometryShader(LayeredGs(TRUE));
+    CHECK(Draw(32) == NULL && g_Error == E_NOTIMPL);
+    g_Dev.HasMsaaTargets = TRUE;
+    g_Dev.NumViewports = 2;
+    g_Dev.Viewports[0] = (D3D10_DDI_VIEWPORT){0, 0, 64, 64, 0, 1};
+    g_Dev.Viewports[1] = (D3D10_DDI_VIEWPORT){0, 0, 32, 32, 0, 1};
+    Live = g_LiveAllocations;
+    for (r = 0; r < 2; ++r)
+    {
+        const UINT64 Draws = g_Dev.TotalDraws;
+
+        CHECK(Draw(32) != NULL && g_Records[2] != NULL && g_Records[3] == NULL);
+        CHECK(g_Dev.TotalDraws == Draws + 1 && g_Dev.SlicePass == 0);
+        for (i = 0; i < 3; ++i)
+        {
+            Cmd = g_Records[i];
+            CHECK(Ps4WddmValidPointGsDraw(Cmd) && Ps4WddmLayoutTakesMsaa(Cmd) && Cmd->RtvSampleCount == 4);
+            CHECK(Cmd->RtvAddress == (UINT64_C(30) << 16) + (i + 1) * SLICE_BYTES);
+            CHECK(Cmd->PointGs.Layers == 1 && Cmd->PointGs.OutputFlags == PS4_3D_GS_WRITES_VIEWPORT);
+            CHECK(Cmd->ExtraViewports[0].Width == 32);
+            CHECK(Ps4WddmGsScissor(Cmd, 1)[0] != Ps4WddmGsScissor(Cmd, 1)[1]);
+            CHECK(Ps4WddmGsScissor(Cmd, PS4_GCN_GS_EMPTY_VIEWPORT)[0] == 0 &&
+                  Ps4WddmGsScissor(Cmd, PS4_GCN_GS_EMPTY_VIEWPORT)[1] == 0);
+            CHECK(r == 0 || Cmd->PointGs.GsCopyVs.CodeAddress == CopyVs[i]);
+            CopyVs[i] = Cmd->PointGs.GsCopyVs.CodeAddress;
+            CHECK(CopyVs[i] != (UINT64)g_Gs.GsCopyVsVariant.hCodeAllocation << 16);
+        }
+        CHECK(CopyVs[0] != CopyVs[1] && CopyVs[1] != CopyVs[2] && CopyVs[0] != CopyVs[2]);
+        CHECK(g_LiveAllocations >= Live + 3);
+        if (r == 0)
+            Live = g_LiveAllocations - 3;
+    }
+    /* Only the last viewport has to be free, and only if the shader selects one. */
+    g_Dev.NumViewports = 16;
+    CHECK(Draw(32) == NULL && g_Error == E_NOTIMPL);
+    SetGeometryShader(LayeredGs(FALSE));
+    CHECK(Draw(32) != NULL && g_Records[2] != NULL &&
+          Ps4WddmGsScissor(g_Records[0], PS4_GCN_GS_EMPTY_VIEWPORT)[1] == 0);
+    g_Dev.NumViewports = 1;
+
+    /* Depth with stencil, whose slices also have mips. The smaller view limits the layers. */
+    DepthTarget = Target;
+    DepthTarget.hAllocation = 31;
+    DepthTarget.Subresources = Depth;
+    DepthTarget.MipLevels = 2;
+    DepthTarget.SubresourceCount = 2 * SLICES;
+    DepthTarget.TotalAllocBytes = 2 * SLICES * SLICE_BYTES;
+    DepthTarget.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    Dsv.Resource = &DepthTarget;
+    Dsv.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    Dsv.ArraySize = 2;
+    Dsv.FirstArraySlice = 1;
+    Dsv.Subresource = 3; /* Mip 1 of slice 1. */
+    g_Dev.Dsv = &Dsv;
+    for (r = 0; r < 3; ++r)
+    {
+        const UINT Samples = r == 1 ? 0 : 4;
+
+        Target.MsaaSamples = DepthTarget.MsaaSamples = Samples;
+        g_Dev.Rtvs[0] = r == 2 ? NULL : &Rtv;
+        CHECK(Draw(32) != NULL && g_Records[1] != NULL && g_Records[2] == NULL);
+        for (i = 0; i < 2; ++i)
+        {
+            Cmd = g_Records[i];
+            CHECK(Ps4WddmValidPointGsDraw(Cmd) && Cmd->RtvSampleCount == Samples);
+            CHECK(Cmd->DsvAddress == (UINT64_C(31) << 16) + (3 + 2 * i) * SLICE_BYTES);
+            CHECK(Cmd->RtvAddress == (r == 2 ? 0 : (UINT64_C(30) << 16) + (i + 1) * SLICE_BYTES));
+        }
+    }
+    /* A view with one slice, or a GS that selects none, needs no more than one record. */
+    Target.MsaaSamples = DepthTarget.MsaaSamples = 4;
+    g_Dev.Dsv = NULL;
+    g_Dev.Rtvs[0] = &Rtv;
+    SetGeometryShader(tess_probe_fill_gs_shex);
+    CHECK(Draw(32) != NULL && g_Records[1] == NULL);
+    CHECK(g_Records[0]->RtvAddress == (UINT64_C(30) << 16) + SLICE_BYTES);
+    SetGeometryShader(LayeredGs(FALSE));
+    Rtv.ArraySize = 1;
+    CHECK(Draw(32) != NULL && g_Records[1] == NULL && g_Records[0]->PointGs.Layers == 1);
+    SetGeometryShader(NULL);
+    g_Dev.HasMsaaTargets = FALSE;
+    g_Dev.NumViewports = 0;
+    g_Dev.Rtvs[0] = &g_Rtv;
+}
+
 /* 20 SRVs, five constant buffers and three samplers in each of the three stages. */
 static void
 TestGeometryResources(void)
@@ -1862,6 +2048,8 @@ int main(void)
     TestGeometryShader();
     TestRenderTargets();
     TestOutputState();
+    TestMsaaTargets();
+    TestSlicePasses();
     TestPixelUavs();
     TestVolumes();
     TestDrawAuto();

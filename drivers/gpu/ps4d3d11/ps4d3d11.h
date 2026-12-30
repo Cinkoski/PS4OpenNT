@@ -316,6 +316,14 @@ typedef struct _PS4_D3D11_SHADER_VARIANT
     BOOL SeparateSrvs;
 } PS4_D3D11_SHADER_VARIANT;
 
+/* The copy VS of a GS for one layer of targets that a draw cannot bind as layers. */
+typedef struct _PS4_D3D11_LAYER_COPY
+{
+    struct _PS4_D3D11_LAYER_COPY *Next;
+    UINT Layer;
+    PS4_D3D11_SHADER_VARIANT CopyVs;
+} PS4_D3D11_LAYER_COPY;
+
 typedef struct _PS4_D3D11_SHADER
 {
     PS4_GCN_STAGE Stage;
@@ -350,6 +358,9 @@ typedef struct _PS4_D3D11_SHADER
     PS4_D3D11_SHADER_VARIANT PackedDualSourceVariant;
     PS4_D3D11_SHADER_VARIANT GsCopyVsVariant;
     PS4_GCN_POINT_GS_LAYOUT PointGsLayout;
+    const struct _PS4_D3D11_SHADER *GsSource; /* The owner of the code of a rasterizing GS. */
+    UINT GsStream;
+    struct _PS4_D3D11_LAYER_COPY *LayerCopies; /* Made on first use. */
 
     /* Per-input-layout VS or per-export-layout PS variants. */
     PS4_D3D11_SHADER_VARIANT Variants[PS4_D3D11_VS_CACHE_SIZE];
@@ -628,6 +639,7 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasExperimentalMsaaD32S8Srvs;
     BOOL HasExperimentalMsaaD24S8;
     BOOL HasExperimentalMsaaDepthCopy;
+    BOOL HasMsaaTargets; /* PS4GPU_UMD_FEATURE_MSAA_TARGETS */
     BOOL HasGpuPredicatedClear;
     BOOL HasGpuPredicatedCopy;
     D3DKMT_HANDLE PredicateUpload;
@@ -655,6 +667,7 @@ typedef struct _PS4_D3D11_DEVICE
     UINT SoOffsetBytes[PS4_GCN_SO_SLOTS];
     BOOL SoBatchQueued;
     HRESULT SoWriteError;
+    UINT SlicePass; /* 1 + the layer of the record of a draw that takes one for each, else 0. */
     BOOL SoHalfDraw; /* Only the stream output of a draw in two records. */
     BOOL TrialDraw; /* E_NOTIMPL only sets TrialFailed; the caller draws in another way. */
     BOOL TrialFailed;

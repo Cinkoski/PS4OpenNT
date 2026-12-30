@@ -2962,9 +2962,12 @@ Ps4CreateResource(
     {
         const D3D10DDI_MIPINFO *Mip = pCreateResource->pMipInfoList;
         UINT Samples = pCreateResource->SampleDesc.Count;
+        /* A shader can load from no more slices, and D3D11 allows no larger arrays. */
+        const UINT MaxSlices = 2048U;
+
         if (Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Res->Usage != D3D10_DDI_USAGE_DEFAULT || Res->MapFlags != 0 ||
             Res->MiscFlags != 0 || Res->IsPrimary || pCreateResource->MipLevels != 1U ||
-            pCreateResource->ArraySize == 0U ||
+            pCreateResource->ArraySize == 0U || pCreateResource->ArraySize > MaxSlices ||
             (pCreateResource->SampleDesc.Quality != 0U && pCreateResource->SampleDesc.Quality != UINT_MAX &&
              !(Dev->HasExperimentalMsaaCenter &&
                !Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) &&
@@ -2982,7 +2985,7 @@ Ps4CreateResource(
             ULONG DepthSrvFormat = Ps4ExperimentalMsaaDepthResourceFormat(Dev, Res->DxgiFormat);
             BOOL DepthSrv = DepthSrvFormat != PS4_3D_FMT_UNKNOWN &&
                 (Res->BindFlags & ~D3D10_DDI_BIND_SHADER_RESOURCE) == D3D10_DDI_BIND_DEPTH_STENCIL &&
-                pCreateResource->ArraySize == 1U &&
+                (pCreateResource->ArraySize == 1U || Dev->HasMsaaTargets) &&
                 pCreateResource->SampleDesc.Quality != PS4_D3D11_CENTER_MULTISAMPLE_PATTERN;
             UINT Bpp = Res->DxgiFormat == DXGI_FORMAT_D16_UNORM ||
                        DepthSrvFormat == PS4_3D_FMT_D16_UNORM ? 2U : 4U;
@@ -3007,10 +3010,10 @@ Ps4CreateResource(
             if ((!Ps4MsaaColorFormatSupported(Dev, Res->DxgiFormat) &&
                  !Ps4MsaaTypelessColorSupported(Dev, Res->DxgiFormat)) ||
                 !Res->BindFlags || (Res->BindFlags & ~Bindable) ||
-                (pCreateResource->ArraySize > 1U &&
+                (pCreateResource->ArraySize > 1U && !Dev->HasMsaaTargets &&
                  ((Res->DxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM && Res->DxgiFormat != DXGI_FORMAT_B8G8R8A8_UNORM) ||
                   (Res->BindFlags != D3D10_DDI_BIND_RENDER_TARGET &&
-                   (!Dev->HasExperimentalMsaaArray || pCreateResource->ArraySize > 2048U)))) ||
+                   !Dev->HasExperimentalMsaaArray))) ||
                 !Ps4Gfx7LiverpoolColorMsaaLayout(Mip->TexelWidth, Mip->TexelHeight, Samples, Bpp, &Layout))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
@@ -5146,7 +5149,9 @@ Ps4ResourceResolveSubresource(
         UINT CmdOff, Bindings;
         if (Dev == NULL)
             return;
+        /* D3D11 resolves no depth; shaders load its samples. */
         if (!Src->MsaaSamples || Dst->MsaaSamples ||
+            ((Src->BindFlags | Dst->BindFlags) & D3D10_DDI_BIND_DEPTH_STENCIL) ||
             !Ps4MsaaColorFormatSupported(Dev, ResolveFormat) ||
             !Ps4WddmMsaaResolveBpp(Ps4DxgiToPs4Format(ResolveFormat)) ||
             !Ps4MsaaColorViewSupported(Dev, Src->DxgiFormat, ResolveFormat) ||
@@ -5372,7 +5377,8 @@ Ps4CreateShaderResourceView(
             UINT Count = pCreateSRV->Tex2D.ArraySize;
             if (Count == UINT_MAX && First < Res->ArraySize)
                 Count = Res->ArraySize - First;
-            if (!Dev->HasExperimentalMsaaArray || DepthSrvFormat != PS4_3D_FMT_UNKNOWN ||
+            if ((!Dev->HasMsaaTargets &&
+                 (!Dev->HasExperimentalMsaaArray || DepthSrvFormat != PS4_3D_FMT_UNKNOWN)) ||
                 (pCreateSRV->Tex2D.MipLevels > 1U && pCreateSRV->Tex2D.MipLevels != UINT_MAX) ||
                 !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateSRV->Tex2D.MostDetailedMip, First, Count))
             {
@@ -5596,7 +5602,7 @@ Ps4CreateRenderTargetView(
         (Ps4WddmIsMsaaStandardPatternFormat(Res->Ps4Format) || Rtv->DxgiFormat != Res->DxgiFormat) &&
         (!Ps4MsaaColorViewSupported(Dev, Res->DxgiFormat, Rtv->DxgiFormat) || Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !(Res->BindFlags & D3D10_DDI_BIND_RENDER_TARGET) ||
-         !Ps4MsaaViewRangeValid(1U, pCreateRTV->Tex2D.MipSlice,
+         !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateRTV->Tex2D.MipSlice,
                                 pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
     {
         Rtv->Resource = NULL;
@@ -5605,7 +5611,7 @@ Ps4CreateRenderTargetView(
     }
 
     if (Res && Res->MsaaSamples && Res->ArraySize > 1U &&
-        (Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Rtv->DxgiFormat != Res->DxgiFormat ||
+        (Rtv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateRTV->Tex2D.MipSlice,
                                 pCreateRTV->Tex2D.FirstArraySlice, pCreateRTV->Tex2D.ArraySize)))
     {
@@ -5727,7 +5733,8 @@ Ps4CreateDepthStencilView(
         (Dsv->DxgiFormat != Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) ||
          Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
          (Ps4WddmDsvHasStencil(Res->Ps4Format) &&
-          (pCreateDSV->Tex2D.MipSlice || pCreateDSV->Tex2D.FirstArraySlice || pCreateDSV->Tex2D.ArraySize != 1U))))
+          !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateDSV->Tex2D.MipSlice,
+                                 pCreateDSV->Tex2D.FirstArraySlice, pCreateDSV->Tex2D.ArraySize))))
     {
         Dsv->Resource = NULL;
         Ps4SetError(Dev, E_INVALIDARG);
@@ -5736,7 +5743,9 @@ Ps4CreateDepthStencilView(
 
     if (Res && Res->MsaaSamples && Res->ArraySize > 1U)
     {
-        if (Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D || Dsv->DxgiFormat != Res->DxgiFormat ||
+        if (Dsv->Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
+            (Dsv->DxgiFormat != Res->DxgiFormat &&
+             Ps4MsaaTypelessDsvFormat(Res->DxgiFormat) == DXGI_FORMAT_UNKNOWN) ||
             !Ps4MsaaViewRangeValid(Res->ArraySize, pCreateDSV->Tex2D.MipSlice,
                                   pCreateDSV->Tex2D.FirstArraySlice, pCreateDSV->Tex2D.ArraySize))
         {
@@ -5744,7 +5753,7 @@ Ps4CreateDepthStencilView(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
-        if (pCreateDSV->Tex2D.ArraySize != 1U)
+        if (pCreateDSV->Tex2D.ArraySize != 1U && !Dev->HasMsaaTargets)
         {
             Dsv->Resource = NULL;
             Ps4SetError(Dev, E_NOTIMPL);
@@ -6307,6 +6316,8 @@ Ps4BuildGeometryPrograms(
         if (SUCCEEDED(Hr))
         {
             Shader->PointGsLayout = Layout;
+            Shader->GsSource = Source;
+            Shader->GsStream = Stream;
             (VOID)Ps4GcnReadAdvancedStageInfo(Source->CodeCopy, Source->CodeDwords,
                                               &Shader->AdvancedInfo);
         }
@@ -6320,6 +6331,54 @@ Ps4BuildGeometryPrograms(
     Ps4GcnFreeProgram(&GsProg);
     Ps4GcnFreeProgram(&CopyVsProg);
     return Hr;
+}
+
+/* The copy VS of Gs that drops all primitives outside one layer, or NULL. */
+static PS4_D3D11_SHADER_VARIANT *
+Ps4GetLayerCopyVs(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER *Gs, UINT Layer)
+{
+    PS4_D3D11_LAYER_COPY *Copy;
+    PS4_GCN_PROGRAM Prog;
+    HRESULT Hr = E_NOTIMPL;
+
+    for (Copy = Gs->LayerCopies; Copy != NULL; Copy = Copy->Next)
+        if (Copy->Layer == Layer)
+            return &Copy->CopyVs;
+    Copy = (PS4_D3D11_LAYER_COPY *)Ps4Alloc(sizeof(*Copy));
+    if (Copy == NULL)
+    {
+        Ps4SetError(Dev, E_OUTOFMEMORY);
+        return NULL;
+    }
+    ZeroMemory(&Prog, sizeof(Prog));
+    if (Gs->GsSource != NULL &&
+        Ps4GcnCompileDxbcGsLayer(Gs->GsSource->CodeCopy, Gs->GsSource->CodeDwords, Gs->GsStream,
+                                 Layer, &Prog) == 0)
+        Hr = Ps4InstallShaderProgram(Dev, &Prog, NULL, 0, 0, 0, FALSE, NULL, &Copy->CopyVs);
+    Ps4GcnFreeProgram(&Prog);
+    if (FAILED(Hr))
+    {
+        Ps4Free(Copy);
+        Ps4SetError(Dev, Hr);
+        return NULL;
+    }
+    Copy->Layer = Layer;
+    Copy->Next = Gs->LayerCopies;
+    Gs->LayerCopies = Copy;
+    return &Copy->CopyVs;
+}
+
+static VOID
+Ps4DestroyLayerCopies(PS4_D3D11_DEVICE *Dev, PS4_D3D11_SHADER *Shader)
+{
+    while (Shader->LayerCopies != NULL)
+    {
+        PS4_D3D11_LAYER_COPY *Copy = Shader->LayerCopies;
+
+        Shader->LayerCopies = Copy->Next;
+        Ps4DestroyShaderVariant(Dev, &Copy->CopyVs);
+        Ps4Free(Copy);
+    }
 }
 
 /* The geometry shader without stream output that rasterizes what So makes, or NULL. */
@@ -6684,8 +6743,10 @@ Ps4DestroyShader(
     {
         Ps4DestroyShaderVariant(Dev, &Shader->SoRasterGs->DefaultVariant);
         Ps4DestroyShaderVariant(Dev, &Shader->SoRasterGs->GsCopyVsVariant);
+        Ps4DestroyLayerCopies(Dev, Shader->SoRasterGs);
         Ps4Free(Shader->SoRasterGs);
     }
+    Ps4DestroyLayerCopies(Dev, Shader);
 
     Ps4DestroyShaderVariant(Dev, &Shader->DefaultVariant);
     Ps4DestroyShaderVariant(Dev, &Shader->PackedMrt0Variant);
@@ -10617,6 +10678,16 @@ Ps4LayerRows(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub)
     return Res->NativeMips || Res->NativeDepth ? Sub->SlicePitch / Sub->RowPitch : Sub->Height;
 }
 
+static UINT
+Ps4ViewSliceCount(const PS4_D3D11_RESOURCE *Res, UINT FirstArraySlice, UINT ArraySize, UINT WSize)
+{
+    if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+        return max(WSize, 1U);
+    if (FirstArraySlice >= Res->ArraySize)
+        return 1U;
+    return max(min(ArraySize, Res->ArraySize - FirstArraySlice), 1U);
+}
+
 /* Slices a draw can reach through a view, or 0 if the array layout has padding
  * that the CB/DB slice registers cannot describe. */
 static UINT
@@ -10628,19 +10699,47 @@ Ps4ViewLayers(
     UINT WSize,
     BOOL Depth)
 {
-    UINT Layers;
+    const UINT Layers = Ps4ViewSliceCount(Res, FirstArraySlice, ArraySize, WSize);
 
-    if (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
-        Layers = WSize;
-    else if (FirstArraySlice >= Res->ArraySize)
-        Layers = 1U;
-    else
-        Layers = min(ArraySize, Res->ArraySize - FirstArraySlice);
     if (Layers <= 1U)
         return 1U;
     if (Res->MsaaSamples || Sub->StencilOffset || Sub->SlicePitch != Ps4WddmLayerBytes(Sub->RowPitch, Ps4LayerRows(Res, Sub), Depth))
         return 0U;
     return min(Layers, PS4_3D_MAX_LAYERS);
+}
+
+/* How many records a draw with a GS that selects layers needs: one for each layer if a target
+ * cannot be bound with several, as with samples or a stencil plane, otherwise 0. */
+static UINT
+Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
+{
+    const PS4_D3D11_DSV *Dsv = Dev->Dsv;
+    UINT Slices = UINT_MAX, i;
+    BOOL Split = FALSE;
+
+    if (!Dev->HasMsaaTargets || Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
+        Dev->Gs->SoEntries != NULL ||
+        !(Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
+        return 0;
+    for (i = 0; i < Dev->NumRtvs; ++i)
+    {
+        const PS4_D3D11_RTV *View = Dev->Rtvs[i];
+
+        if (View == NULL)
+            continue;
+        if (View->Resource == NULL || View->Subresource >= View->Resource->SubresourceCount)
+            return 0;
+        Slices = min(Slices, Ps4ViewSliceCount(View->Resource, View->FirstArraySlice, View->ArraySize, View->WSize));
+        Split |= Ps4ViewLayers(View->Resource, &View->Resource->Subresources[View->Subresource],
+                               View->FirstArraySlice, View->ArraySize, View->WSize, FALSE) == 0U;
+    }
+    if (Dsv != NULL && Dsv->Resource != NULL && Dsv->Subresource < Dsv->Resource->SubresourceCount)
+    {
+        Slices = min(Slices, Ps4ViewSliceCount(Dsv->Resource, Dsv->FirstArraySlice, Dsv->ArraySize, 1U));
+        Split |= Ps4ViewLayers(Dsv->Resource, &Dsv->Resource->Subresources[Dsv->Subresource],
+                               Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE) == 0U;
+    }
+    return Split ? Slices : 0;
 }
 
 /* Pixels a viewport slot can cover; empty for a slot without viewport or scissor. */
@@ -10742,6 +10841,9 @@ Ps4EmitDrawRecord(
     UINT TargetW = 0, TargetH = 0;
     UINT ActiveSoTargets = 0, SoSlots = 0;
     UINT Layers = 1;
+    const UINT Slice = Dev != NULL && Dev->SlicePass != 0 ? Dev->SlicePass - 1U : 0U;
+    UINT DsvSubresource = 0;
+    PS4_D3D11_SHADER_VARIANT *GsCopyVar = NULL;
     BOOL ViewportArray = FALSE;
     D3D10_DDI_RECT Scissor;
     UINT i;
@@ -10839,31 +10941,40 @@ Ps4EmitDrawRecord(
         const PS4_D3D11_SUBRESOURCE *Sub;
         PS4_3D_RTV_BINDING *Rtv = &Rtvs[i];
         ULONGLONG Offset;
-        UINT Bpp;
+        UINT Bpp, Subresource;
 
         if (View == NULL)
             continue;
         Res = View->Resource;
-        if (Res == NULL || Res->hAllocation == 0 || View->Subresource >= Res->SubresourceCount)
+        Subresource = View->Subresource;
+        if (Res != NULL && Res->Dimension != D3D10DDIRESOURCE_TEXTURE3D)
+            Subresource += Slice * Res->MipLevels;
+        if (Res == NULL || Res->hAllocation == 0 || Subresource >= Res->SubresourceCount)
         {
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
         if (Res->MsaaSamples)
         {
-            if (i != 0U || View->ArraySize > 1U ||
+            if (((BoundRtvs || i != 0U || View->ArraySize > 1U) && !Dev->HasMsaaTargets) ||
                 (BlendState->AlphaToCoverage && !Dev->HasExperimentalMsaaCoverage))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
                 return;
             }
-            Samples = Res->MsaaSamples;
-            Center = Res->MsaaCenter;
         }
-        Sub = &Res->Subresources[View->Subresource];
+        if (BoundRtvs && (Samples != Res->MsaaSamples || Center != Res->MsaaCenter))
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        Samples = Res->MsaaSamples;
+        Center = Res->MsaaCenter;
+        Sub = &Res->Subresources[Subresource];
         Bpp = (View->DxgiFormat != DXGI_FORMAT_UNKNOWN) ?
               Ps4DxgiFormatBpp(View->DxgiFormat) : Res->BytesPerPixel;
-        Offset = (ULONGLONG)Sub->Offset + (ULONGLONG)View->FirstW * Sub->SlicePitch;
+        Offset = (ULONGLONG)Sub->Offset + (ULONGLONG)(View->FirstW +
+                 (Res->Dimension == D3D10DDIRESOURCE_TEXTURE3D ? Slice : 0U)) * Sub->SlicePitch;
         if (!Ps4IsPitchAlignedForCb(Sub->RowPitch, Bpp) || Offset >= Res->TotalAllocBytes ||
             (Offset & (PS4_D3D11_SURFACE_ALIGN - 1U)) != 0)
         {
@@ -10898,18 +11009,21 @@ Ps4EmitDrawRecord(
     Mrt = (BoundRtvs & ~1U) != 0;
     HasDsv = (Dsv != NULL && Dsv->Resource != NULL &&
               Dsv->Resource->hAllocation != 0 &&
-              Dsv->Subresource < Dsv->Resource->SubresourceCount);
+              Dsv->Subresource + Slice * Dsv->Resource->MipLevels < Dsv->Resource->SubresourceCount);
     if (HasDsv)
+    {
+        DsvSubresource = Dsv->Subresource + Slice * Dsv->Resource->MipLevels;
         DepthSamples = Dsv->Resource->MsaaSamples;
+    }
     if ((Samples || DepthSamples) &&
-        (Mrt || (HasRtv && HasDsv && (Samples != DepthSamples || Center != Dsv->Resource->MsaaCenter ||
-          Dsv->Resource->Subresources[Dsv->Subresource].Width != TargetW ||
-          Dsv->Resource->Subresources[Dsv->Subresource].Height != TargetH))))
+        (BoundRtvs != 0 && HasDsv && (Samples != DepthSamples || Center != Dsv->Resource->MsaaCenter ||
+          Dsv->Resource->Subresources[DsvSubresource].Width != TargetW ||
+          Dsv->Resource->Subresources[DsvSubresource].Height != TargetH)))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (!HasRtv)
+    if (BoundRtvs == 0)
     {
         Samples = DepthSamples;
         Center = HasDsv && Dsv->Resource->MsaaCenter;
@@ -10917,7 +11031,8 @@ Ps4EmitDrawRecord(
     NoAttachments = (BoundRtvs == 0 && !HasDsv);
     TakeOcclusion = Dev->Occlusion.ActiveQueries != 0 &&
         (!NoAttachments || (Dev->HasHardwarePipelineStats && Dev->Ps && Dev->Ps->IsSupportedStage));
-    TakePipelineStats = Dev->PipelineStats.ActiveQueries != 0;
+    /* Every record of a draw with one for each layer runs the same vertices. */
+    TakePipelineStats = Dev->PipelineStats.ActiveQueries != 0 && Slice == 0U;
     if (Ps4DrawMayBeElided(NoAttachments, TakeOcclusion, TakePipelineStats,
                            Dev->Ps != NULL && Dev->Ps->DefaultVariant.UsedUavMask != 0U,
                            GsSo))
@@ -10951,7 +11066,8 @@ Ps4EmitDrawRecord(
     }
     /* The records store the viewports 1..15, or the patches behind a GS and several targets, in
      * place of vertex buffers 4..31. */
-    ViewportArray = PointGs && !GsSo && (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT);
+    ViewportArray = PointGs && !GsSo &&
+                    (Dev->SlicePass != 0 || (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT));
     if ((ViewportArray || (Tess && PointGs && Mrt)) &&
         ((ViewportArray && Tess && Mrt) || !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams)))
     {
@@ -11000,7 +11116,24 @@ Ps4EmitDrawRecord(
         VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout, VsOptions, FALSE);
     if (VsVar == NULL || VsVar->hCodeAllocation == 0)
         return;
-    ExportVar = PointGs ? &Dev->Gs->GsCopyVsVariant : Tess ? TessPipeline.Ds : VsVar;
+    if (PointGs)
+    {
+        GsCopyVar = &Dev->Gs->GsCopyVsVariant;
+        if (Dev->SlicePass != 0)
+        {
+            /* The primitives of the other layers go to the last viewport. */
+            if ((Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT) &&
+                Dev->NumViewports > PS4_GCN_GS_EMPTY_VIEWPORT)
+            {
+                Ps4SetError(Dev, E_NOTIMPL);
+                return;
+            }
+            GsCopyVar = Ps4GetLayerCopyVs(Dev, Dev->Gs, Slice);
+            if (GsCopyVar == NULL)
+                return;
+        }
+    }
+    ExportVar = PointGs ? GsCopyVar : Tess ? TessPipeline.Ds : VsVar;
 
     if (DualSourceBlend && (PsVar == NULL || (PsVar->ColorOutputMask & 3U) != 3U))
     {
@@ -11143,7 +11276,7 @@ Ps4EmitDrawRecord(
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (PointGs && !NoAttachments &&
+    if (PointGs && !NoAttachments && Dev->SlicePass == 0 &&
         (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
     {
         /* D3D11 requires equal array sizes; never address past the smallest view. */
@@ -11162,7 +11295,7 @@ Ps4EmitDrawRecord(
             Layers = min(Layers, Ps4ViewLayers(Dsv->Resource,
                                                &Dsv->Resource->Subresources[Dsv->Subresource],
                                                Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE));
-        /* 0 also covers MSAA arrays and depth arrays with stencil. */
+        /* 0 also covers MSAA arrays and depth arrays with stencil, which Ps4SlicePasses splits. */
         if (Layers == 0U)
         {
             Ps4SetError(Dev, E_NOTIMPL);
@@ -11485,7 +11618,7 @@ Ps4EmitDrawRecord(
     }
     if (Samples)
     {
-        if (HasRtv)
+        if (BoundRtvs != 0)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
         if (HasDsv)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
@@ -11495,7 +11628,7 @@ Ps4EmitDrawRecord(
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE;
         if (PsVar && PsVar->ExportsSampleMask)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT;
-        else if (PsVar && HasRtv && BlendState->AlphaToCoverage)
+        else if (PsVar && HasRtv && BlendState->AlphaToCoverage && (!Mrt || (Exports & 1U)))
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE;
         Cmd->RtvSampleCount = Samples;
         Cmd->RtvSampleMask = Dev->SampleMask;
@@ -11584,7 +11717,7 @@ Ps4EmitDrawRecord(
     if (HasDsv)
     {
         PS4_D3D11_RESOURCE *Res = Dsv->Resource;
-        const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[Dsv->Subresource];
+        const PS4_D3D11_SUBRESOURCE *Sub = &Res->Subresources[DsvSubresource];
         BOOL DsvWrite = ((Cmd->DrawFlags & (PS4_3D_DRAW_DEPTH_WRITE | PS4_3D_DRAW_STENCIL_ENABLE)) != 0);
 
         Cmd->DsvFormat = (ULONG)((Dsv->Ps4Format != PS4_3D_FMT_UNKNOWN) ? Dsv->Ps4Format : Res->Ps4Format);
@@ -11718,7 +11851,7 @@ Ps4EmitDrawRecord(
     if (PointGs && !GsSo)
     {
         PS4_D3D11_SHADER_VARIANT *GsVar = &Dev->Gs->DefaultVariant;
-        PS4_D3D11_SHADER_VARIANT *CopyVar = &Dev->Gs->GsCopyVsVariant;
+        PS4_D3D11_SHADER_VARIANT *CopyVar = GsCopyVar;
         Cmd->PointGs.Gs.CodeSizeBytes = GsVar->CodeSizeBytes;
         Cmd->PointGs.Gs.PgmRsrc1 = GsVar->PgmRsrc1;
         Cmd->PointGs.Gs.PgmRsrc2 = GsVar->PgmRsrc2;
@@ -11732,13 +11865,14 @@ Ps4EmitDrawRecord(
         Cmd->PointGs.OutputPrimitive = Dev->Gs->PointGsLayout.OutputPrimitive;
         Cmd->PointGs.InputVertices = Dev->Gs->PointGsLayout.InputVertices;
         Cmd->PointGs.Instances = Dev->Gs->PointGsLayout.Instances;
-        if (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER)
+        if (Dev->SlicePass == 0 && (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
             Cmd->PointGs.OutputFlags |= PS4_3D_GS_WRITES_LAYER;
         Cmd->PointGs.Layers = Layers;
         if (ViewportArray)
         {
             Cmd->PointGs.OutputFlags |= PS4_3D_GS_WRITES_VIEWPORT;
-            for (i = 1; i < min(Dev->NumViewports, PS4_3D_MAX_VIEWPORTS); ++i)
+            for (i = 1; i < min(Dev->NumViewports, Dev->SlicePass != 0 ? PS4_GCN_GS_EMPTY_VIEWPORT :
+                                                                         PS4_3D_MAX_VIEWPORTS); ++i)
             {
                 const D3D10_DDI_VIEWPORT *Vp = &Dev->Viewports[i];
                 PS4_3D_VIEWPORT *Out = &Cmd->ExtraViewports[i - 1];
@@ -11938,6 +12072,8 @@ Ps4EmitDrawRecord(
     Ps4PatchDrawPredicate(Dev, Predicate, Cmd, CmdOff);
 
     Dev->CommandOffset += Cmd->Size;
+    if (Slice != 0U)
+        return; /* The first record has counted the draw. */
     Dev->TotalDraws++;
     if (!IsIndirect && !DrawAuto)
     {
@@ -11947,6 +12083,24 @@ Ps4EmitDrawRecord(
                                 Ps4PrimitiveCountFromVertices(Topology, VertexOrIndexCount)) *
                                 (UINT64)InstanceCount;
     }
+}
+
+/* A draw without stream output: one record, or one for each layer of the targets. */
+static VOID
+Ps4EmitDrawSlices(
+    PS4_D3D11_DEVICE *Dev, BOOL Indexed, UINT Count, UINT InstanceCount, UINT Start,
+    INT BaseVertex, UINT StartInstance, PS4_D3D11_RESOURCE *IndirectBuf, UINT IndirectOffset)
+{
+    const UINT Passes = Ps4SlicePasses(Dev);
+    UINT i;
+
+    for (i = 0; i < max(Passes, 1U); ++i)
+    {
+        Dev->SlicePass = Passes != 0 ? i + 1U : 0U;
+        Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+                          IndirectBuf, IndirectOffset);
+    }
+    Dev->SlicePass = 0;
 }
 
 /* A draw that another way can replace: FALSE, and no error, if one record cannot carry it. */
@@ -11994,7 +12148,7 @@ Ps4EmitDrawRecords(
 
     if (Dev->Vs == NULL || !Ps4SoRasterizes(Dev))
     {
-        Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+        Ps4EmitDrawSlices(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
                           IndirectBuf, IndirectOffset);
         return;
     }
@@ -12023,7 +12177,7 @@ Ps4EmitDrawRecords(
             return;
     }
     Dev->Gs = Raster;
-    Ps4EmitDrawRecord(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
+    Ps4EmitDrawSlices(Dev, Indexed, Count, InstanceCount, Start, BaseVertex, StartInstance,
                       IndirectBuf, IndirectOffset);
     Dev->Gs = So;
 }
@@ -15943,6 +16097,8 @@ Ps4CreateDevice(
                     (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_D24S8) != 0;
                 Dev->HasExperimentalMsaaArray = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_MSAA_ARRAY) != 0;
+                Dev->HasMsaaTargets =
+                    (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_TARGETS) != 0;
                 Dev->HasExperimentalMsaaDepthCopy = Dev->HasExperimentalMsaaDepth &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH_COPY) != 0;
             }

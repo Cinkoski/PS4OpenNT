@@ -194,6 +194,9 @@ Both logs, complete, are the test result.
   Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
 - `GfxExperimentalPsUavs` is on by default on a PS4 Slim, where the full suite has passed
   with pixel-shader UAVs of buffers and textures. Set it to `0` to close the path.
+- `GfxExperimentalMsaaTargets` (gate `msaa-targets`) is off by default, because no console has
+  run it. It opens several render targets with samples, arrays with samples of every format,
+  and layered draws to them. It has no probe of its own and needs the MSAA probes.
 - `GfxTextureFormats` is on by default on a PS4 Slim. It opens textures of `R32G32B32`,
   `R8G8_B8G8` and `G8R8_G8B8`. Set it to `0` to close the path.
 - `GfxDepthMips` is on by default on a PS4 Slim: a depth texture with mips and shader
@@ -206,7 +209,7 @@ Both logs, complete, are the test result.
   [dx10-11.md](../ps4-gpu/dx10-11.md#test-opt-in-for-feature-level-11_0).
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
-  (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`) and
+  (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), `GfxExperimentalMsaaTargets` and
   `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
   `GfxSeparateVsSrvProbe` and `GfxResourceMinLodTest`.
@@ -392,6 +395,13 @@ channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the sten
 | `msaa_4x_opaque_formats`, `msaa_8x_opaque_formats` | `msaa`, `msaa-formats`, `msaa-opaque` | `B5G6R5_UNORM`, `B8G8R8X8_UNORM`, `B8G8R8X8_UNORM_SRGB` |
 | `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
 | `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
+| `msaa_*_mrt` | `msaa`, `msaa-depth`, `msaa-targets` | several targets at once, up to eight |
+| `msaa_*_color_array`, `msaa_*_depth_array` | same | slices of color and depth arrays |
+| `msaa_*_layers` | same | layers that a geometry shader selects |
+
+The last three rows need `-gates on` and a restart. They run in this order, the riskiest
+last, and check through sample loads. `gs_layers_stencil` covers the same layer path without
+samples; run it first when only `msaa_*_layers` fails.
 
 `unsupported` behind a name means that the driver reports no such sample count, because a
 probe did not pass. These probes in the display driver key open the formats:
@@ -407,7 +417,7 @@ probe did not pass. These probes in the display driver key open the formats:
 | shader views of depth | also `GfxMsaaDepthSrvProbe`, `GfxMsaaD16SrvProbe`, `GfxMsaaD32S8SrvsProbe` (also D24S8) |
 
 Direct3D 10 devices still need `PS4_D3D11_MSAA=1` for every format, because no console has
-run them. The center sample pattern and array views also still need it.
+run them. The center sample pattern also still needs it.
 
 DXVK on lavapipe passes the 4x cases. It has no 8 samples, so the 8x cases fail there.
 

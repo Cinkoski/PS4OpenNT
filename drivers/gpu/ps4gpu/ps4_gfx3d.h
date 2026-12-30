@@ -75,6 +75,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         DrawPredicateProbePassed;
     BOOLEAN         MsaaResolveProbePassed;
     BOOLEAN         ExperimentalMsaaArrayEnabled;
+    BOOLEAN         MsaaTargetsEnabled; /* The GfxExperimentalMsaaTargets gate. */
     BOOLEAN         MsaaSrgbProbePassed;
     BOOLEAN         MsaaIntegerProbePassed;
     BOOLEAN         MsaaFormatsProbePassed; /* Every Ps4WddmIsMsaaExtendedFormat. */
@@ -153,6 +154,17 @@ Ps4Gfx3dMsaaSrvFormatQualified(
     if (Format == PS4_3D_FMT_D32_FLOAT)
         return Gfx3d->MsaaDepthSrvProbePassed;
     return Ps4Gfx3dMsaaFormatQualified(Gfx3d, Format);
+}
+
+/* Whether a gate allows views of several multisampled slices with this format. */
+static __inline BOOLEAN
+Ps4Gfx3dMsaaArrayEnabled(
+    const PS4_GFX3D_STATE *Gfx3d,
+    ULONG Format)
+{
+    return Gfx3d->MsaaTargetsEnabled ||
+           (Gfx3d->ExperimentalMsaaArrayEnabled &&
+            (Format == PS4_3D_FMT_R8G8B8A8_UNORM || Format == PS4_3D_FMT_B8G8R8A8_UNORM));
 }
 
 NTSTATUS

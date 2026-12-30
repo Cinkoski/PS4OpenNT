@@ -1019,6 +1019,7 @@ typedef struct _GCN_CTX
     /* GS outputs the copy VS also routes to fixed hardware destinations, as
      * 1 + register * 4 + component; zero means the GS does not write them. */
     uint32_t GsLayerOut, GsViewportOut, GsPrimitiveIdOut;
+    uint32_t GsOneLayer; /* 1 + the layer that the copy VS keeps, 0 to export the layer. */
     uint32_t IoIndexVgpr;
     uint32_t GsRingVgpr; /* Not in the fixed layout: inputs stay in the ESGS ring until their use. */
     uint32_t PsReadsPosW;
@@ -5981,7 +5982,19 @@ emit_epilogue(GCN_CTX *c)
 
         /* The misc vector precedes the distances: Z = render target array index,
          * W = viewport array index. */
-        if (misc)
+        if (c->GsLayerOut && c->GsOneLayer)
+        {
+            const uint32_t slot = c->ScratchRes[0];
+
+            /* The scissor of the last viewport is empty, which drops the other layers. */
+            emit_vop2_imm(c, VOP2_XOR_B32, slot, c->GsOneLayer - 1u, gs_output_vgpr(c, c->GsLayerOut));
+            emit_vop3(c, VOP3_CMP_EQ_U32, GCN_SRC_VCC_LO, GCN_SRC_ZERO, GCN_VSRC(slot), 0u, 0u, 0u, 0u);
+            emit_vop3(c, VOP3_CNDMASK_B32, slot, GCN_SRC_ZERO + PS4_GCN_GS_EMPTY_VIEWPORT,
+                      c->GsViewportOut ? GCN_VSRC(gs_output_vgpr(c, c->GsViewportOut)) : GCN_SRC_ZERO,
+                      GCN_SRC_VCC_LO, 0u, 0u, 0u);
+            emit_exp(c, EXP_POS0 + 1u, 0u, 0u, 0u, slot, 8u, distance_count == 0u, 0u);
+        }
+        else if (misc)
             emit_exp(c, EXP_POS0 + 1u, 0u, 0u,
                      c->GsLayerOut ? gs_output_vgpr(c, c->GsLayerOut) : 0u,
                      c->GsViewportOut ? gs_output_vgpr(c, c->GsViewportOut) : 0u,
@@ -11382,7 +11395,7 @@ emit_copy_vs_stream(GCN_CTX *c, const GCN_CTX *gs, uint32_t stream, uint32_t max
 
 static int
 compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_primitive,
-                      PS4_GCN_PROGRAM *out)
+                      uint32_t one_layer, PS4_GCN_PROGRAM *out)
 {
     GCN_CTX c = {0};
     const PS4_GCN_SO_DECL *so = gs->SoDecl;
@@ -11399,6 +11412,7 @@ compile_point_copy_vs(const GCN_CTX *gs, uint32_t max_vertices, uint32_t output_
     c.GsLayerOut = so ? 0u : gs->GsLayerOut;
     c.GsViewportOut = so ? 0u : gs->GsViewportOut;
     c.GsPrimitiveIdOut = gs->GsPrimitiveIdOut;
+    c.GsOneLayer = one_layer;
     /* Streams with nothing to store or export need no code. */
     if (gs->GsStreams & (1u << gs->GsExportStream))
         handled = 1u << gs->GsExportStream;
@@ -11621,7 +11635,7 @@ gs_uses_descriptors(const GCN_CTX *c)
 
 static int
 compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
-                   const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
+                   const PS4_GCN_SO_DECL *So, uint32_t ExportStream, uint32_t OneLayer,
                    PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     GCN_CTX c = {0};
@@ -11888,7 +11902,7 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
     emit_sopp(&c, SOPP_ENDPGM, 0);
     if (c.Failed)
         goto fail;
-    if (compile_point_copy_vs(&c, layout.MaxVertices, layout.OutputPrimitive, CopyVs) != 0)
+    if (compile_point_copy_vs(&c, layout.MaxVertices, layout.OutputPrimitive, OneLayer, CopyVs) != 0)
     {
         ctx_fail(&c, "Point GS copy VS: %s", CopyVs->ErrorMsg);
         goto fail;
@@ -11914,7 +11928,7 @@ fail:
 
 static int
 compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uint32_t ExportStream,
-           PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+           uint32_t OneLayer, PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     GCN_ATTEMPT attempt = {GCN_FIRST_LAYOUT, 0u, 0};
     int result;
@@ -11922,7 +11936,7 @@ compile_gs(const uint32_t *Code, uint32_t Dwords, const PS4_GCN_SO_DECL *So, uin
     do
     {
         attempt.Retry = 0;
-        result = compile_gs_attempt(&attempt, Code, Dwords, So, ExportStream, Layout, Gs, CopyVs);
+        result = compile_gs_attempt(&attempt, Code, Dwords, So, ExportStream, OneLayer, Layout, Gs, CopyVs);
     } while (result != 0 && attempt.Retry);
     return result;
 }
@@ -11931,12 +11945,12 @@ int
 Ps4GcnCompileDxbcPointGs(const uint32_t *Code, uint32_t Dwords,
                         PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
-    return compile_gs(Code, Dwords, NULL, 0u, Layout, Gs, CopyVs);
+    return compile_gs(Code, Dwords, NULL, 0u, 0u, Layout, Gs, CopyVs);
 }
 
-int
-Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream,
-                               PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+static int
+compile_gs_raster_stream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream, uint32_t OneLayer,
+                         PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
 {
     PS4_GCN_SIG_ENTRY in_sig[PS4_GCN_MAX_SIG_ENTRIES], out_sig[PS4_GCN_MAX_SIG_ENTRIES];
     uint32_t in_count, out_count, available, pos, length;
@@ -11945,7 +11959,7 @@ Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t 
     int result = -1;
 
     if (Stream == 0u)
-        return Ps4GcnCompileDxbcPointGs(Code, Dwords, Layout, Gs, CopyVs);
+        return compile_gs(Code, Dwords, NULL, 0u, OneLayer, Layout, Gs, CopyVs);
     if (!Gs || !CopyVs || !Code || Dwords < 2u || Stream >= PS4_GCN_SO_STREAMS)
         return -1;
     memset(Gs, 0, sizeof(*Gs));
@@ -11987,9 +12001,36 @@ Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t 
             *number = *number == 0u ? Stream : *number == Stream ? 0u : *number;
         }
     }
-    result = Ps4GcnCompileDxbcPointGs(copy, Dwords, Layout, Gs, CopyVs);
+    result = compile_gs(copy, Dwords, NULL, 0u, OneLayer, Layout, Gs, CopyVs);
 done:
     free(copy);
+    return result;
+}
+
+int
+Ps4GcnCompileDxbcGsRasterStream(const uint32_t *Code, uint32_t Dwords, uint32_t Stream,
+                               PS4_GCN_POINT_GS_LAYOUT *Layout, PS4_GCN_PROGRAM *Gs, PS4_GCN_PROGRAM *CopyVs)
+{
+    return compile_gs_raster_stream(Code, Dwords, Stream, 0u, Layout, Gs, CopyVs);
+}
+
+int
+Ps4GcnCompileDxbcGsLayer(const uint32_t *Code, uint32_t Dwords, uint32_t Stream, uint32_t Layer,
+                         PS4_GCN_PROGRAM *CopyVs)
+{
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM gs = {0};
+    int result;
+
+    if (Layer == UINT32_MAX)
+        return -1;
+    result = compile_gs_raster_stream(Code, Dwords, Stream, Layer + 1u, &layout, &gs, CopyVs);
+    if (result == 0 && !(layout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
+    {
+        Ps4GcnFreeProgram(CopyVs);
+        result = -1;
+    }
+    Ps4GcnFreeProgram(&gs);
     return result;
 }
 
@@ -12011,7 +12052,7 @@ Ps4GcnCompileDxbcGsStreamOutput(const uint32_t *Code, uint32_t Dwords,
         return -1;
     }
     /* Stream 0 keeps its exports when nothing is rasterized, like radeonsi. */
-    return compile_gs(Code, Dwords, &decl, RasterizedStream == UINT32_MAX ? 0u : RasterizedStream,
+    return compile_gs(Code, Dwords, &decl, RasterizedStream == UINT32_MAX ? 0u : RasterizedStream, 0u,
                       Layout, Gs, CopyVs);
 }
 

@@ -3829,6 +3829,33 @@ test_geometry_shader_system_outputs(void)
         Ps4GcnFreeProgram(&geometry);
         Ps4GcnFreeProgram(&copy_vs);
 
+        /* One layer: its primitives keep their viewport, the others get the empty one. */
+        for (i = 0u; i < 2u; ++i)
+        {
+            const uint32_t failed = Ps4GcnCompileDxbcGsLayer(builder.Data, builder.Len, 0u,
+                                                             i ? 3u : 0x3f800004u, &copy_vs) != 0;
+
+            CHECK(name, failed == !layer);
+            if (failed)
+                break;
+            init_program_vm(&vm, &copy_vs, 1u);
+            Gcn2SemSetSgprs(&vm, 0u, ring_desc, 4u);
+            Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 0u);
+            CHECK(name, !Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 0));
+            if (Gcn2SemRun(&vm))
+            {
+                fprintf(stderr, "FAIL [%s] one layer %u: %s\n", name, variant, Gcn2SemError(&vm));
+                goto done;
+            }
+            CHECK(name, vm.ExportMask[Position] == 0xfu && vm.ExportMask[Misc] == 8u);
+            CHECK(name, vm.Exports[Misc][0][3] == (i ? PS4_GCN_GS_EMPTY_VIEWPORT :
+                                                   viewport ? 0x3f800006u : 0u));
+            /* The pixel shader can still read the layer. */
+            CHECK(name, vm.Exports[Param][0][0] == 0x3f800004u &&
+                        vm.ExportMask[Distance] == (distance ? 3u : 0u));
+            Ps4GcnFreeProgram(&copy_vs);
+        }
+
         /* A record with stream output has no state for the layer and the viewport. */
         CHECK(name, !Ps4GcnCompileDxbcGsStreamOutput(builder.Data, builder.Len, &position, 1u, &stride, 1u,
                                                      0u, &layout, &geometry, &copy_vs));

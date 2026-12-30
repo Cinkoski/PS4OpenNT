@@ -203,6 +203,7 @@ typedef struct
     BOOLEAN MsaaD16SrvProbePassed;
     BOOLEAN MsaaD32S8SrvsProbePassed;
     BOOLEAN ExperimentalMsaaArrayEnabled;
+    BOOLEAN MsaaTargetsEnabled;
     BOOLEAN MsaaResolveProbePassed;
     BOOLEAN ShaderScratchEnabled;
 } PS4_GFX3D_STATE, *PPS4_GFX3D_STATE;
@@ -479,6 +480,11 @@ static BOOLEAN Ps4WddmTranslateOptAddr(const PS4_WDDM_DMA_STATE *wddm,
     {
         *out = addr + 0x40000000;
         return span <= 0x41000000 - addr;
+    }
+    if (addr >= 0x100000000 && addr <= 0x110000000) /* Room for planes with samples. */
+    {
+        *out = addr + 0x40000000;
+        return span <= 0x110000000 - addr;
     }
     if (addr < 0x10000 || addr > 0x14000 || span > 0x14000 - addr)
         return FALSE;
@@ -2023,19 +2029,19 @@ static void TestMrtDraw(void)
     cmd.Ps.CodeAddress = 0x10000;
     *rtv7 = (PS4_3D_RTV_BINDING){.Address = 0x13100, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
         .Width = 129, .Height = 5, .PitchBytes = 768, .ColorWriteMask = 6, .BlendEnable = 1};
-    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     CHECK(addrs.Mrt == &translated && addrs.Rtv == 0 && translated.ExportMask == 0x80);
     CHECK(translated.Rtvs[6].Address == 0x23100 && translated.Rtvs[6].ColorWriteMask == 6);
     rtv7->Address += 0x100; /* A 3840-byte target would extend past the slab. */
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     rtv7->Address = 0;
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     rtv7->Address = 0x13100;
     rtv7->Width = 193;
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     rtv7->Width = 129;
     mrt->Fp16Mask = 0;
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
 
     Ps4WddmMrtExportFormats(0x89, 0x80, 0, FALSE, &spi, &shader_mask);
     CHECK(spi == 0x499 && shader_mask == 0xf000f00f);
@@ -2058,7 +2064,7 @@ static void TestMrtDraw(void)
             .Format = PS4_3D_FMT_R8G8B8A8_UNORM, .Width = 8, .Height = 4, .PitchBytes = 256,
             .ColorWriteMask = 1u << (i % 4), .BlendEnable = i == 6};
     }
-    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     CHECK(addrs.Rtv == 0x20100 && translated.ExportMask == 0xff);
     for (UINT i = 0; i < RTL_NUMBER_OF(mrt->Rtvs); ++i)
     {
@@ -2112,11 +2118,11 @@ static void TestGeometryMrtRecord(void)
     cmd.Ps.CodeAddress = 0x10000;
     mrt->Rtvs[6] = (PS4_3D_RTV_BINDING){.Address = 0x13100, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
         .Width = 129, .Height = 5, .PitchBytes = 768, .ColorWriteMask = 6};
-    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     CHECK(addrs.Mrt == &translated && translated.ExportMask == 0x80 &&
           translated.Rtvs[6].Address == 0x23100 && translated.Rtvs[6].ColorWriteMask == 6);
     mrt->Flags = PS4_3D_MRT_VOLUME_MIPS;
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
 }
 
 static ULONG ReadPm4Register(const PS4_IB_BUILDER *Ib, ULONG Opcode, ULONG Register);
@@ -2166,9 +2172,9 @@ static void TestLayeredGeometryDraw(void)
     mrt->Rtvs[0] = (PS4_3D_RTV_BINDING){.Address = 0x10000, .Format = PS4_3D_FMT_R8G8B8A8_UNORM,
         .Width = 64, .Height = 16, .PitchBytes = 256, .ColorWriteMask = 15};
     cmd.PointGs.Layers = 5; /* One 4 KiB slice past the end of the fixture mapping. */
-    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     cmd.PointGs.Layers = 4;
-    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated));
+    CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &translated, NULL));
     cmd.PointGs.Layers = 6;
 
     addrs.Rtv = 0x100000;
@@ -3524,22 +3530,25 @@ static void TestPrivateMsaaColorTarget(void)
     cmd.Op = PS4_3D_OP_COPY_2D;
     CHECK(!PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
     cmd.Op = PS4_3D_OP_DRAW;
-    cmd.Version = PS4_WDDM_3D_CMD_VERSION_MRT | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
+    cmd.Version = PS4_WDDM_3D_CMD_VERSION_SO_SLOTS | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
     CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &layout));
 
-    /* Draws with a hull or geometry shader keep their targets in the same fields. */
+    /* Draws with a hull or geometry shader or several targets keep their targets in the same fields. */
     static const struct { ULONG Version; BOOLEAN Takes; } layouts[] = {
         {PS4_WDDM_3D_CMD_VERSION_TESS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_TESS_GS, TRUE},
         {PS4_WDDM_3D_CMD_VERSION_POINT_GS, TRUE}, {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS, TRUE},
-        {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_TESS_SO, FALSE},
+        {PS4_WDDM_3D_CMD_VERSION_MRT, TRUE}, {PS4_WDDM_3D_CMD_VERSION_TESS_MRT, TRUE},
+        {PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT, TRUE}, {PS4_WDDM_3D_CMD_VERSION_TESS_SO, FALSE},
         {PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO, FALSE},
-        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, FALSE}, {PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS, FALSE}};
+        {PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, TRUE}, {PS4_WDDM_3D_CMD_VERSION_VOLUME_MIPS, FALSE}};
     for (ULONG i = 0; i < RTL_NUMBER_OF(layouts); ++i)
     {
         PS4_GFX7_MSAA_DEPTH_LAYOUT depth;
         BOOLEAN geometry = layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_TESS_GS ||
             layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_POINT_GS ||
-            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS;
+            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS ||
+            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT ||
+            layouts[i].Version == PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT;
         cmd.PointGs.Layers = 0;
         cmd.DsvWidth = cmd.RtvWidth;
         cmd.DsvHeight = cmd.RtvHeight;
@@ -3554,6 +3563,106 @@ static void TestPrivateMsaaColorTarget(void)
         if (geometry)
             CHECK(!Ps4Gfx7Rgba8TargetLayout(&cmd, &layout) && !Ps4Gfx7DsvMsaaLayout(&cmd, &depth));
     }
+}
+
+/* Every bound target gets the registers of its own planes; the others become invalid. */
+static void TestMsaaMrt(void)
+{
+    static const ULONG formats[PS4_3D_MAX_RTVS] = {
+        PS4_3D_FMT_R8G8B8A8_UNORM, PS4_3D_FMT_R16G16B16A16_FLOAT, PS4_3D_FMT_R8_UNORM, PS4_3D_FMT_UNKNOWN,
+        PS4_3D_FMT_R32G32_FLOAT, PS4_3D_FMT_R8G8B8A8_UINT, PS4_3D_FMT_R16_FLOAT, PS4_3D_FMT_B8G8R8A8_UNORM};
+    PS4_GFX3D_STATE state = {0}, *saved = FixtureDma->Gfx3d;
+    const ULONGLONG resource = 0x100000000, stride = 16 << 20;
+
+    FixtureDma->Gfx3d = &state;
+    for (ULONG samples = 4; samples <= 8; samples *= 2)
+    for (ULONG gap = 0; gap < 2; ++gap) /* Without the first target. */
+    {
+        PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_DRAW,
+            .Version = PS4_WDDM_3D_CMD_VERSION_MRT | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR |
+                       PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH,
+            .RtvSampleCount = samples, .RtvSampleMask = 5, .Ps = {.CodeAddress = 0x10000},
+            .DsvFormat = PS4_3D_FMT_D32_FLOAT, .DsvWidth = 137, .DsvHeight = 65,
+            .DsvAddress = resource + 9 * stride};
+        PS4_WDDM_3D_ADDRS addrs = {0};
+        PS4_WDDM_3D_MRT mrt;
+        PS4_GFX7_MSAA_DRAW_PROBE msaa = {0};
+        PS4_GFX7_MSAA_DEPTH_LAYOUT depth;
+        ULONG words[256] = {0};
+        PS4_IB_BUILDER ib = {.Base = words, .MaxDwords = RTL_NUMBER_OF(words)};
+
+        CHECK(Ps4Gfx7LiverpoolDsvMsaaLayout(137, 65, samples, 4, FALSE, &depth));
+        cmd.DsvPitchBytes = depth.Z.Pitch * 4;
+        for (ULONG slot = gap; slot < PS4_3D_MAX_RTVS; ++slot)
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT layout;
+            PS4_3D_RTV_BINDING rtv = {.Address = resource + slot * stride + 0x3000 * slot, .Format = formats[slot],
+                                      .Width = 137, .Height = 65, .ColorWriteMask = 15};
+
+            if (rtv.Format == PS4_3D_FMT_UNKNOWN)
+                continue;
+            CHECK(Ps4Gfx7LiverpoolColorMsaaLayout(137, 65, samples, Ps4WddmMsaaColorBpp(rtv.Format), &layout));
+            rtv.PitchBytes = layout.Color.Pitch * Ps4WddmMsaaColorBpp(rtv.Format);
+            cmd.Mrt.ExportMask |= 1UL << slot;
+            if (slot != 0)
+            {
+                cmd.Mrt.Rtvs[slot - 1] = rtv;
+                continue;
+            }
+            cmd.RtvAddress = rtv.Address;
+            cmd.RtvFormat = rtv.Format;
+            cmd.RtvWidth = rtv.Width;
+            cmd.RtvHeight = rtv.Height;
+            cmd.RtvPitchBytes = rtv.PitchBytes;
+            cmd.ColorWriteMask = rtv.ColorWriteMask;
+        }
+        state.MsaaResolveProbePassed = state.MsaaIntegerProbePassed = TRUE;
+        state.MsaaTargetsEnabled = FALSE;
+        CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd));
+        CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+        state.MsaaTargetsEnabled = TRUE;
+        CHECK(Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+        CHECK((addrs.Rtv == 0) == (gap != 0) && (msaa.Fmask == 0) == (gap != 0));
+        CHECK(msaa.Samples == samples && msaa.Mask == 5 && !msaa.PerSample);
+
+        CHECK(Ps4WddmEmitMsaaMrt(&ib, &mrt, &cmd) && !ib.Overflow);
+        for (ULONG slot = 1; slot < PS4_3D_MAX_RTVS; ++slot)
+        {
+            const ULONG reg = 0x318 + 15 * slot;
+            const PS4_3D_RTV_BINDING *rtv = &cmd.Mrt.Rtvs[slot - 1];
+            PS4_GFX7_MSAA_COLOR_LAYOUT layout;
+            ULONGLONG base;
+
+            if (formats[slot] == PS4_3D_FMT_UNKNOWN)
+            {
+                CHECK(mrt.Rtvs[slot - 1].Address == 0 && ReadPm4Register(&ib, 0x69, reg + 4) == 0);
+                continue;
+            }
+            CHECK(Ps4Gfx7MsaaTargetLayout(&cmd, rtv->Format, 137, 65, rtv->PitchBytes, &layout));
+            base = (rtv->Address + 0x40000000 + PS4_GFX7_MSAA_BASE_ALIGN - 1) & ~(PS4_GFX7_MSAA_BASE_ALIGN - 1ULL);
+            CHECK(mrt.Rtvs[slot - 1].Address == base);
+            CHECK((ReadPm4Register(&ib, 0x69, reg + 1) & 0x7ff) == layout.Color.Pitch / 8 - 1);
+            CHECK(ReadPm4Register(&ib, 0x69, reg + 1) >> 20 == layout.Fmask.Pitch / 8 - 1);
+            CHECK(ReadPm4Register(&ib, 0x69, reg + 2) == layout.Color.Pitch * layout.Color.Rows / 64 - 1);
+            CHECK(ReadPm4Register(&ib, 0x69, reg + 5) == (samples == 4 ? 0x121ceu : 0x1b1ceu));
+            CHECK(ReadPm4Register(&ib, 0x69, reg + 7) == (base + layout.CmaskOffset) >> 8);
+            CHECK(ReadPm4Register(&ib, 0x69, reg + 9) == (base + layout.FmaskOffset) >> 8);
+        }
+
+        /* Planes that touch the depth, end behind the memory, or have another pitch. */
+        const ULONGLONG address = cmd.Mrt.Rtvs[6].Address;
+        cmd.Mrt.Rtvs[6].Address = cmd.DsvAddress + 0x1000;
+        CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+        cmd.Mrt.Rtvs[6].Address = resource + (256 << 20) - 0x1000;
+        CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+        cmd.Mrt.Rtvs[6].Address = address;
+        cmd.Mrt.Rtvs[6].PitchBytes += 256;
+        CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+        cmd.Mrt.Rtvs[6].PitchBytes -= 256;
+        state.MsaaIntegerProbePassed = FALSE;
+        CHECK(!Ps4WddmTranslateMrt(FixtureDma, &cmd, &addrs, &mrt, &msaa));
+    }
+    FixtureDma->Gfx3d = saved;
 }
 
 static void TestPrivateMsaaDepthLayout(void)
@@ -4320,7 +4429,12 @@ static void TestSlicedMsaaSrv(void)
         state.ExperimentalMsaaArrayEnabled = FALSE;
         addrs.PsSrvs[0] = (1ULL << 36) + 2 * stride + page;
         CHECK(!Ps4Gfx3dBuildBoundSrvDesc(&state, &cmd, &addrs, 0, image));
+        /* This gate alone covers two formats. */
+        CHECK(!Ps4Gfx3dMsaaArrayEnabled(&state, srv->Format));
         state.ExperimentalMsaaArrayEnabled = TRUE;
+        CHECK(Ps4Gfx3dMsaaArrayEnabled(&state, srv->Format));
+        CHECK(!Ps4Gfx3dMsaaArrayEnabled(&state, PS4_3D_FMT_R16G16B16A16_FLOAT));
+        CHECK(!Ps4Gfx3dMsaaArrayEnabled(&state, PS4_3D_FMT_D32_FLOAT));
         for (ULONG phase = 0; phase < align; phase += page)
         {
             ULONGLONG raw = (1ULL << 36) + 2 * stride + phase;
@@ -4338,6 +4452,88 @@ static void TestSlicedMsaaSrv(void)
             }
         }
     }
+}
+
+/* Slices of depth, stencil and the other color formats, from a view at slice 2. */
+static void TestSlicedMsaaSrvFormats(void)
+{
+    static const ULONG formats[] = {PS4_3D_FMT_D16_UNORM, PS4_3D_FMT_D32_FLOAT, PS4_3D_FMT_MSAA_D32S8_Z,
+                                    PS4_3D_FMT_MSAA_D32S8_S, PS4_3D_FMT_R16G16B16A16_FLOAT, PS4_3D_FMT_R8_UINT};
+    const ULONG page = 1UL << PS4_GFX7_MSAA_SLICE_PAGE_SHIFT, align = PS4_GFX7_MSAA_BASE_ALIGN;
+    HW_RING gfx = {.Config = {.TileModeArray = {0, 0x800b10, 0x801310},
+                              .MacroTileModeArray = {0xe8, 0xd4, 0xd0}}};
+    PS4_GFX3D_STATE state = {.Gfx = &gfx, .MsaaResolveProbePassed = TRUE, .MsaaDepthSrvProbePassed = TRUE,
+        .MsaaD16SrvProbePassed = TRUE, .MsaaD32S8SrvsProbePassed = TRUE, .MsaaFormatsProbePassed = TRUE};
+    PS4_GFX3D_STATE *const saved = FixtureDma->Gfx3d;
+    PS4_WDDM_3D_CMD cmd = {.Op = PS4_3D_OP_DRAW,
+        .Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV};
+    PS4_WDDM_3D_ADDRS addrs = {.MsaaSrvMask = 1UL};
+    PS4_3D_SRV_BINDING *srv = &cmd.PsSrvs[0];
+
+    FixtureDma->Gfx3d = &state;
+    for (ULONG samples = 4; samples <= 8; samples *= 2)
+    for (ULONG i = 0; i < RTL_NUMBER_OF(formats); ++i)
+    {
+        const BOOLEAN split = Ps4WddmIsMsaaD32S8Srv(formats[i]);
+        const BOOLEAN stencil = formats[i] == PS4_3D_FMT_MSAA_D32S8_S;
+        const ULONG depth_bpp = Ps4WddmMsaaDepthSrvBpp(formats[i]);
+        ULONG allocation, bytes, pitch, offset = 0, stride, image[8];
+        ULONGLONG span, base;
+
+        if (depth_bpp)
+        {
+            PS4_GFX7_MSAA_DEPTH_LAYOUT layout;
+            CHECK(Ps4Gfx7LiverpoolDsvMsaaLayout(137, 65, samples, split ? 4 : depth_bpp, split, &layout));
+            allocation = layout.AllocationBytes;
+            bytes = layout.Bytes;
+            pitch = stencil ? layout.Stencil.Pitch : layout.Z.Pitch * depth_bpp;
+            offset = stencil ? layout.StencilOffset : 0;
+        }
+        else
+        {
+            PS4_GFX7_MSAA_COLOR_LAYOUT layout;
+            const ULONG bpp = Ps4WddmMsaaColorBpp(formats[i]);
+            CHECK(Ps4Gfx7LiverpoolColorMsaaLayout(137, 65, samples, bpp, &layout));
+            allocation = layout.AllocationBytes;
+            bytes = layout.Bytes;
+            pitch = layout.Color.Pitch * bpp;
+        }
+        stride = (allocation + page - 1) & ~(page - 1);
+        *srv = (PS4_3D_SRV_BINDING){.Address = 0x100000000ULL + 2 * stride, .Width = 137, .Height = 65,
+            .PitchBytes = pitch, .Format = formats[i], .ByteSize = 3 * stride, .DepthOrArray = 3, .MipLevels = 1,
+            .Flags = PS4_3D_SRV_MSAA_ARRAY | ((samples == 4 ? 2UL : 3UL) << PS4_3D_SRV_MSAA_SHIFT)};
+        CHECK((depth_bpp ? Ps4Gfx7DepthSrvPatchSpan(&cmd, srv, 2 * stride, &span) :
+                           Ps4Gfx7ColorSrvPatchSpan(&cmd, srv, 2 * stride, &span)) && span == 3 * stride);
+        CHECK(!(depth_bpp ? Ps4Gfx7DepthSrvPatchSpan(&cmd, srv, 2 * stride + page, &span) :
+                            Ps4Gfx7ColorSrvPatchSpan(&cmd, srv, 2 * stride + page, &span)));
+
+        state.MsaaTargetsEnabled = FALSE;
+        state.ExperimentalMsaaArrayEnabled = TRUE;
+        CHECK(!Ps4WddmTranslateMsaaSrv(FixtureDma, &cmd, srv, &addrs.PsSrvs[0]));
+        addrs.PsSrvs[0] = (1ULL << 36) + 2 * stride;
+        CHECK(!Ps4Gfx3dBuildBoundSrvDesc(&state, &cmd, &addrs, 0, image));
+        state.MsaaTargetsEnabled = TRUE;
+        state.ExperimentalMsaaArrayEnabled = FALSE;
+        CHECK(Ps4WddmTranslateMsaaSrv(FixtureDma, &cmd, srv, &addrs.PsSrvs[0]));
+        CHECK(addrs.PsSrvs[0] == srv->Address + 0x40000000);
+        for (ULONG phase = 0; phase < align; phase += 16 * page)
+        {
+            const ULONGLONG raw = (1ULL << 36) + 2 * stride + phase;
+            addrs.PsSrvs[0] = raw;
+            CHECK(Ps4Gfx3dBuildBoundSrvDesc(&state, &cmd, &addrs, 0, image));
+            CHECK(image[3] >> 28 == 14 && ((image[3] >> 16) & 15) == (samples == 4 ? 2 : 3));
+            CHECK((image[4] & 0x1fff) == 0 && image[5] == 0 && (image[7] & 1) == 0);
+            const ULONG step = ((image[7] >> 1) & 0xfffff) * (page / 256);
+            const ULONG first = image[0] - (image[7] >> 21) * (page / 256);
+            for (ULONG layer = 0; layer < srv->DepthOrArray; ++layer)
+            {
+                const ULONG address = (first + layer * step + align / 256 - 1) & ~(align / 256 - 1);
+                CHECK(Ps4Gfx7PlaceMsaa(raw + layer * stride, stride, bytes, &base));
+                CHECK((ULONGLONG)address * 256 == base + offset);
+            }
+        }
+    }
+    FixtureDma->Gfx3d = saved;
 }
 
 static void TestTypedMsaaColorPackets(void)
@@ -6918,10 +7114,10 @@ static void TestTessLayouts(void)
 
         if (layouts[k].Mrt)
         {
-            CHECK(Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets));
+            CHECK(Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets, NULL));
             CHECK(targets.Rtvs[6].Address == 0x23100 && targets.ExportMask == 0x80);
             Ps4WddmMrtMutable(&base)->Flags = PS4_3D_MRT_VOLUME_MIPS;
-            CHECK(!Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets));
+            CHECK(!Ps4WddmTranslateMrt(FixtureDma, &base, &addrs, &targets, NULL));
         }
         if (layouts[k].DrawAuto)
         {
@@ -8129,6 +8325,7 @@ int main(void)
     TestPredicatedDrawPackets();
     TestMsaaAndResolvePackets();
     TestPrivateMsaaColorTarget();
+    TestMsaaMrt();
     TestPrivateMsaaDepthLayout();
     TestNativeZ24Precision();
     TestPrivateMsaaDepthSrvDescriptor();
@@ -8137,6 +8334,7 @@ int main(void)
     TestPrivateArrayRelocation();
     TestPrivateArrayCopyPlan();
     TestSlicedMsaaSrv();
+    TestSlicedMsaaSrvFormats();
     TestMsaaIntegerClearPacking();
     TestTypedMsaaColorPackets();
     TestExtendedMsaaFormats();
