@@ -407,6 +407,17 @@ Ps4WddmDsvHasStencil(ULONG Format)
            Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT;
 }
 
+/* The first byte of the stencil plane behind ZBytes of depth; 0 if it would overlap them. */
+static inline ULONGLONG
+Ps4WddmDsvStencilStart(ULONGLONG ZBytes, ULONG DsvStencilOffset)
+{
+    const ULONGLONG Start = (ZBytes + 255ULL) & ~255ULL;
+
+    if (DsvStencilOffset == 0UL)
+        return Start;
+    return ((ULONGLONG)DsvStencilOffset << 8) < Start ? 0ULL : (ULONGLONG)DsvStencilOffset << 8;
+}
+
 static inline int
 Ps4WddmIsBlockCompressedFormat(ULONG Format)
 {
@@ -904,6 +915,7 @@ typedef struct _PS4_3D_SRV_BINDING
  * level of the view, and MipLevels, one or more, its level count. DepthOrArray counts the
  * slices of the view, or for a volume those of level 0. PitchBytes holds
  * PS4_3D_SRV_NATIVE_SLICES instead of a pitch, and ByteSize the end of the last level.
+ * PS4_3D_SRV_FLAG_DEPTH_1D_TILED selects the layout of a depth or stencil plane.
  */
 #define PS4_3D_SRV_FLAG_NATIVE_MIPS    (1UL << 31)
 #define PS4_3D_SRV_NATIVE_SLICES(First, ResourceLayers) ((First) | ((ResourceLayers) << 16))
@@ -1006,7 +1018,8 @@ Ps4WddmValidResourceMinLod(const PS4_3D_SRV_BINDING *Srv)
         return FALSE;
     Flags &= ~PS4_3D_SRV_MIP2D_FIRST_MASK;
     if ((Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
-        return (Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_NATIVE_MIPS)) == 0UL;
+        return (Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
+                          PS4_3D_SRV_FLAG_NATIVE_MIPS)) == 0UL;
     return Srv->DepthOrArray == 1UL && Ps4WddmIsNativeMip2dColorFormat((PS4_3D_FORMAT)Srv->Format) &&
            Flags == PS4_3D_SRV_FLAG_NATIVE_MIP2D;
 }
@@ -1323,7 +1336,13 @@ typedef struct _PS4_WDDM_3D_CMD
     float       ClearDepth;     /* 0.0..1.0 for CLEAR_DSV */
     ULONG       ClearStencil;   /* 8-bit stencil for CLEAR_DSV */
     ULONG       ClearFlags;     /* PS4_3D_CLEAR_* */
-    ULONG       CopyFormat;     /* PS4_3D_FORMAT for COPY_2D / BLT_CONVERT */
+    union
+    {
+        ULONG   CopyFormat;     /* PS4_3D_FORMAT for COPY_2D / BLT_CONVERT */
+        /* DRAW and CLEAR_DSV without samples: from DsvAddress to the stencil plane in units
+         * of 256 bytes, or 0 if the stencil follows the depth plane of DsvHeight rows. */
+        ULONG   DsvStencilOffset;
+    };
 
     union
     {

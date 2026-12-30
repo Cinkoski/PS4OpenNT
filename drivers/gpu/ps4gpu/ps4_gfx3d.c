@@ -3157,10 +3157,11 @@ Ps4WddmNativeMipsLayout(
     PS4_GFX7_MIP_DESC Desc = {0};
     ULONG Span;
 
-    if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_MIP2D_FIRST_MASK |
+    Desc.DepthTiled = (Srv->Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL;
+    if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_MIP2D_FIRST_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
                         PS4_3D_SRV_MIP2D_MINLOD_MASK)) != PS4_3D_SRV_FLAG_NATIVE_MIPS ||
         !Ps4WddmValidResourceMinLod(Srv) ||
-        !Ps4WddmMapImgFormat(Srv->Format, Format) || Format->Depth1dTiled ||
+        !Ps4WddmMapImgFormat(Srv->Format, Format) || (Format->Depth1dTiled && !Desc.DepthTiled) ||
         Srv->MipLevels == 0UL || Srv->MipLevels > PS4_GFX7_MIP_MAX_LEVELS ||
         FirstLevel > PS4_GFX7_MIP_MAX_LEVELS - Srv->MipLevels ||
         Layers == 0UL || Layers > PS4_GFX7_MIP_MAX_SLICES || Slices == 0UL)
@@ -3273,7 +3274,8 @@ Ps4WddmBuildNativeMipsDesc(
     /* gfx_7_2_sh_mask.h: BASE_LEVEL, LAST_LEVEL, TILING_INDEX, POW2_PAD, TYPE. */
     Desc[3] = Format.SelX | (Format.SelY << 3) | (Format.SelZ << 6) | (Format.SelW << 9) |
               (First << 12) | (Last << 16) |
-              ((Format.BlockCompressed ? PS4_GFX3D_TILE_THIN_1D : PS4_GFX3D_TILE_LINEAR_ALIGNED) << 20) |
+              (((Srv->Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL ? PS4_GFX3D_TILE_DEPTH_1D :
+                Format.BlockCompressed ? PS4_GFX3D_TILE_THIN_1D : PS4_GFX3D_TILE_LINEAR_ALIGNED) << 20) |
               (1UL << 25) | (Type << 28);
     Desc[4] = Depth | ((Pitch - 1UL) << 13);
     Desc[5] = FirstSlice | (LastSlice << 13);
@@ -3501,18 +3503,22 @@ Ps4Gfx3dStencilSrvSpan(
     ULONG Dim = PS4_3D_SRV_FLAG_GET_DIM(Srv->Flags);
     ULONGLONG Span;
 
+    if (Srv->Format == PS4_3D_FMT_S8_UINT_IN_Y && (Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+        return Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
     if (Srv->Format != PS4_3D_FMT_S8_UINT_IN_Y ||
         Srv->Flags != (PS4_3D_SRV_FLAG_DEPTH_1D_TILED | PS4_3D_SRV_FLAG_SET_DIM(Dim)) ||
         (Dim != PS4_3D_SRV_DIM_1D && Dim != PS4_3D_SRV_DIM_2D &&
-         Dim != PS4_3D_SRV_DIM_1D_ARRAY && Dim != PS4_3D_SRV_DIM_2D_ARRAY) ||
+         Dim != PS4_3D_SRV_DIM_1D_ARRAY && Dim != PS4_3D_SRV_DIM_2D_ARRAY && Dim != PS4_3D_SRV_DIM_CUBE) ||
         ((Dim == PS4_3D_SRV_DIM_1D || Dim == PS4_3D_SRV_DIM_1D_ARRAY) && Srv->Height != 1UL) ||
-        Srv->DepthOrArray != 1UL || Srv->MipLevels != 1UL ||
+        ((Dim == PS4_3D_SRV_DIM_1D || Dim == PS4_3D_SRV_DIM_2D) && Srv->DepthOrArray != 1UL) ||
+        (Dim == PS4_3D_SRV_DIM_CUBE && (Srv->Width != Srv->Height || Srv->DepthOrArray % 6UL != 0UL)) ||
+        Srv->DepthOrArray == 0UL || Srv->DepthOrArray > PS4_GFX7_MIP_MAX_SLICES || Srv->MipLevels != 1UL ||
         Srv->Width == 0UL || Srv->Height == 0UL || Srv->Height > PS4_WDDM_RASTER_MAX_DIM ||
         Srv->PitchBytes < Srv->Width || Srv->PitchBytes > PS4_WDDM_RASTER_MAX_DIM ||
         (Srv->PitchBytes & 63UL) != 0UL)
         return FALSE;
 
-    Span = (ULONGLONG)Srv->PitchBytes * ((Srv->Height + 7UL) & ~7UL);
+    Span = (ULONGLONG)Srv->PitchBytes * ((Srv->Height + 7UL) & ~7UL) * Srv->DepthOrArray;
     if (Srv->ByteSize != Span)
         return FALSE;
     *Bytes = Span;
@@ -4186,6 +4192,7 @@ Ps4WddmEmitDsv(
     _In_ ULONG DsvWidth,
     _In_ ULONG DsvHeight,
     _In_ ULONG DsvPitchBytes,
+    _In_ ULONG DsvStencilOffset,
     _In_ ULONG DepthControl,
     _In_ ULONG StencilControl,
     _In_ ULONG StencilRefMask,
@@ -4214,7 +4221,7 @@ Ps4WddmEmitDsv(
         case PS4_3D_FMT_D24_UNORM_S8_UINT:
         case PS4_3D_FMT_D32_FLOAT_S8X24_UINT:
             /* Public D24 currently uses Z_32_FLOAT; the Z_24 candidate is probe-only.
-             * Non-MSAA split stencil is stored after the 256B-aligned Z plane. */
+             * Without samples, the stencil is behind the depth plane or at DsvStencilOffset. */
             ZFormat = CIK_Z_32_FLOAT;
             Bpp = 4UL;
             break;
@@ -4245,7 +4252,9 @@ Ps4WddmEmitDsv(
 
     if (HasStencil)
     {
-        ZBytes = ((ULONGLONG)DsvPitchBytes * (ULONGLONG)HeightAligned + 255ULL) & ~255ULL;
+        ZBytes = Ps4WddmDsvStencilStart((ULONGLONG)DsvPitchBytes * (ULONGLONG)HeightAligned, DsvStencilOffset);
+        if (ZBytes == 0ULL)
+            return FALSE;
         StencilMcAddr = DsvMcAddr + ZBytes;
         DbStencilInfo = CIK_STENCIL_8 |
                         ((PS4_GFX3D_TILE_DEPTH_1D & 0x7UL) << 20);
@@ -8394,6 +8403,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                                 TargetW,
                                 TargetH,
                                 Cmd->DsvPitchBytes,
+                                Cmd->DsvStencilOffset,
                                 DepthCtrl,
                                 StencilCtrl,
                                 StencilRefMask,
@@ -9024,6 +9034,7 @@ Ps4Gfx3dBuildWddmCmdIb(
                                     Cmd->DsvWidth,
                                     Cmd->DsvHeight,
                                     Cmd->DsvPitchBytes,
+                                    Cmd->DsvStencilOffset,
                                     DepthCtrl,
                                     StencilCtrl,
                                     StencilRefMask,

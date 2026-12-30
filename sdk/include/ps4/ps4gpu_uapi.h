@@ -56,6 +56,10 @@
 #define PS4GPU_UMD_FEATURE_TEXTURE_FORMATS         (1UL << 10)
 /* The KMD accepts every Ps4WddmIsMsaaOpaqueFormat with 4 and 8 samples. */
 #define PS4GPU_UMD_FEATURE_MSAA_OPAQUE_FORMATS     (1UL << 11)
+/* The KMD reads DsvStencilOffset of P43D records, and accepts stencil SRVs of several slices. */
+#define PS4GPU_UMD_FEATURE_DEPTH_PLANES            (1UL << 12)
+/* GfxDepthMips is set: the KMD accepts PS4_3D_SRV_FLAG_NATIVE_MIPS views of depth and stencil planes. */
+#define PS4GPU_UMD_FEATURE_DEPTH_MIPS              (1UL << 13)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

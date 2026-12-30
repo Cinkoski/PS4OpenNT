@@ -73,6 +73,12 @@ static const CASE Cases[] = {
     {{20, 16, 1, 2, 5, 12, FALSE},
      {{0, 256, 16, 4096}, {0x2000, 128, 8, 1024}, {0x2800, 64, 4, 256}, {0x2a00, 128, 2, 256}, {0x2c00, 256, 1, 256}},
      0x2e00},
+    /* Depth of 20x12: a pitch of 32, then 16 and 8 texels in rows of 16 and 8. */
+    {{20, 12, 1, 1, 5, 4, FALSE, TRUE},
+     {{0, 128, 16, 2048}, {0x800, 64, 8, 512}, {0xa00, 32, 8, 256}, {0xb00, 32, 8, 256}, {0xc00, 32, 8, 256}}, 0xd00},
+    /* Its stencil has the same pitch where there is more than one row of tiles. */
+    {{20, 12, 1, 1, 5, 1, FALSE, TRUE},
+     {{0, 32, 16, 512}, {0x200, 32, 8, 256}, {0x300, 32, 8, 256}, {0x400, 32, 8, 256}, {0x500, 32, 8, 256}}, 0x600},
 };
 
 /* The older layout for 32-bit 2D color has run on hardware; both must agree. */
@@ -102,6 +108,37 @@ TestAgainstMip2d(void)
             }
 }
 
+/* The depth unit reads both planes with the pitch of the depth. */
+static void
+TestDepthPitch(void)
+{
+    static const ULONG Sizes[] = {1, 7, 8, 9, 31, 33, 64, 100, 300, 2048};
+    PS4_GFX7_MIP_LEVEL Depth[PS4_GFX7_MIP_MAX_LEVELS], Stencil[PS4_GFX7_MIP_MAX_LEVELS];
+    ULONG w, h, i, Bytes, Span;
+
+    for (w = 0; w < COUNT(Sizes); ++w)
+        for (h = 0; h < COUNT(Sizes); ++h)
+            for (Bytes = 2; Bytes <= 4; Bytes += 2)
+            {
+                PS4_GFX7_MIP_DESC Desc = {Sizes[w], Sizes[h], 1, 3, 1, 0, FALSE, TRUE};
+
+                while (Sizes[w] >> Desc.Levels || Sizes[h] >> Desc.Levels)
+                    ++Desc.Levels;
+                Desc.ElementBytes = Bytes;
+                CHECK(Ps4Gfx7MipLayout(&Desc, Depth, &Span));
+                Desc.ElementBytes = 1;
+                CHECK(Ps4Gfx7MipLayout(&Desc, Stencil, &Span));
+                for (i = 0; i < Desc.Levels; ++i)
+                {
+                    CHECK(Depth[i].Rows == Stencil[i].Rows && !(Depth[i].Offset % 256) && !(Stencil[i].Offset % 256));
+                    CHECK(Depth[i].PitchBytes / Bytes == Stencil[i].PitchBytes || Depth[i].Rows == 8);
+                    CHECK(Depth[i].PitchBytes / Bytes >= Sizes[w] >> i && Depth[i].PitchBytes % (8 * Bytes) == 0);
+                }
+                ++Desc.Levels;
+                CHECK(!Ps4Gfx7MipLayout(&Desc, NULL, &Span));
+            }
+}
+
 int
 main(void)
 {
@@ -128,6 +165,7 @@ main(void)
         CHECK(Ps4Gfx7MipLayout(&Cases[c].Desc, NULL, &Span) && Span == Cases[c].Span);
     }
     TestAgainstMip2d();
+    TestDepthPitch();
 
     /* 16384 texels have 15 levels. */
     Desc = (PS4_GFX7_MIP_DESC){16384, 16384, 1, 1, 15, 4, FALSE};

@@ -910,7 +910,8 @@ static ULONGLONG
 Ps4WddmDsvSpanBytes(
     _In_ ULONG Height,
     _In_ ULONG PitchBytes,
-    _In_ ULONG Format)
+    _In_ ULONG Format,
+    _In_ ULONG StencilOffset)
 {
     ULONGLONG HeightAligned;
     ULONGLONG ZBytes;
@@ -922,9 +923,11 @@ Ps4WddmDsvSpanBytes(
     ZBytes = (ULONGLONG)PitchBytes * HeightAligned;
     if (Ps4WddmDsvHasStencil(Format))
     {
-        ULONGLONG ZAligned = (ZBytes + 255ULL) & ~255ULL;
+        ULONGLONG Start = Ps4WddmDsvStencilStart(ZBytes, StencilOffset);
         ULONGLONG StencilPitch = ((ULONGLONG)PitchBytes + 3ULL) / 4ULL;
-        return ZAligned + StencilPitch * HeightAligned;
+        if (Start == 0ULL)
+            return ~0ULL; /* Never inside an allocation. */
+        return Start + StencilPitch * HeightAligned;
     }
 
     return ZBytes;
@@ -1427,7 +1430,7 @@ Ps4WddmTranslate3dAddrs(
     }
     else
     {
-        DstSpan = Ps4WddmDsvSpanBytes(Cmd->DsvHeight, Cmd->DsvPitchBytes, Cmd->DsvFormat);
+        DstSpan = Ps4WddmDsvSpanBytes(Cmd->DsvHeight, Cmd->DsvPitchBytes, Cmd->DsvFormat, Cmd->DsvStencilOffset);
         if ((Cmd->DsvAddress != 0ULL &&
              !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Cmd->DsvPitchBytes, Cmd->DsvHeight, TRUE),
                                  &DstSpan)) ||

@@ -3579,6 +3579,10 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTextureFormats");
+    Context->Hw.Gfx3d.DepthMipsEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
+        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDepthMips");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
@@ -6253,6 +6257,10 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_SHADER_SCRATCH;
     if (Context != NULL && Context->Hw.Gfx3d.TextureFormatsEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_TEXTURE_FORMATS;
+    if (Context != NULL && Context->WddmDma.Enabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_PLANES;
+    if (Context != NULL && Context->Hw.Gfx3d.DepthMipsEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_MIPS;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
@@ -7695,6 +7703,12 @@ Ps4Compute3dPatchSpan(
 
             if (ZBytes != 0ULL && !Ps4SafeAlignUpU64(ZBytes, 256ULL, &ZAligned))
                 return FALSE;
+            if (ZAligned != 0ULL)
+            {
+                ZAligned = Ps4WddmDsvStencilStart(ZBytes, Cmd->DsvStencilOffset);
+                if (ZAligned == 0ULL)
+                    return FALSE;
+            }
             if (!Ps4SafeMulU64(StencilPitch, HeightAligned, &StencilBytes))
                 return FALSE;
             return Ps4SafeAddU64(ZAligned, StencilBytes, OutSpan);
@@ -8271,7 +8285,9 @@ Ps4TranslateBo3dCmd(
         if (Ps4WddmDsvHasStencil(Cmd->DsvFormat))
         {
             ULONG PitchPixels = Cmd->DsvPitchBytes / 4UL;
-            ULONGLONG ZAligned = (ZBytes + 255ULL) & ~255ULL;
+            ULONGLONG ZAligned = Ps4WddmDsvStencilStart(ZBytes, Cmd->DsvStencilOffset);
+            if (ZAligned == 0ULL)
+                return STATUS_INVALID_PARAMETER;
             DsvBytes = ZAligned + (ULONGLONG)PitchPixels * (ULONGLONG)HeightAligned;
         }
         Status = Ps4ResolveWddmBoSlot(&Context->Hw, KmdDevice, OwnerPid,
@@ -8415,7 +8431,7 @@ Ps4MsaaSrvsQualified(
     return TRUE;
 }
 
-/* FALSE if an image view has a format that images do not have, or that needs its gate. */
+/* FALSE if an image view has a format that images do not have, or if it needs a closed gate. */
 static BOOLEAN
 Ps4ImageFormatsQualified(
     _In_ const PS4_GFX3D_STATE *Gfx3d,
@@ -8426,7 +8442,10 @@ Ps4ImageFormatsQualified(
     ULONG i;
 
     for (i = 0; i < Count; ++i)
-        if ((Views[i].Flags & PS4_3D_SRV_FLAG_BUFFER) == 0UL &&
+        if (!Gfx3d->DepthMipsEnabled &&
+            (~Views[i].Flags & (PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_DEPTH_1D_TILED)) == 0UL)
+            return FALSE;
+        else if ((Views[i].Flags & PS4_3D_SRV_FLAG_BUFFER) == 0UL &&
             (Ps4FormatInfo(Views[i].Format)->Flags & PS4_FMT_EXTRA) != 0U &&
             (Uavs || !Gfx3d->TextureFormatsEnabled ||
              /* The UMD pads 12-byte rows to 64 texels, except in a native mip chain. */

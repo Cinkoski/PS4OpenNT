@@ -1,7 +1,7 @@
 /*
  * PROJECT:     LiberNT PlayStation 4 GPU WDDM Driver
  * LICENSE:     GPL-3.0-or-later
- * PURPOSE:     Native GFX7 mip layouts: LINEAR_ALIGNED color and 1D_TILED_THIN1 BC
+ * PURPOSE:     Native GFX7 mip layouts: LINEAR_ALIGNED color, 1D_TILED_THIN1 BC and depth
  * COPYRIGHT:   Copyright 2026 LiberNT Project
  */
 
@@ -90,6 +90,7 @@ typedef struct _PS4_GFX7_MIP_DESC
     ULONG Levels;
     ULONG ElementBytes;  /* Per texel, or per 4x4 block of a BC format. */
     BOOLEAN BlockCompressed;
+    BOOLEAN DepthTiled;  /* A depth or stencil plane. */
 } PS4_GFX7_MIP_DESC;
 
 typedef struct _PS4_GFX7_MIP_LEVEL
@@ -109,7 +110,10 @@ typedef struct _PS4_GFX7_MIP_LEVEL
  * of 64 bytes and 8 texels and grows until a slice covers whole groups of 256 bytes and
  * 64 texels. BC uses 1D_TILED_THIN1, which pads to 8x8 blocks. A 12-byte texel is three
  * 32-bit elements to AddrLib, so its pitch is a power of two of elements and not a whole
- * number of texels. Span is the end of the last level; Layout may be NULL.
+ * number of texels. Depth planes use 1D_TILED_THIN1 in 8x8 tiles of texels. The depth
+ * unit has one pitch for depth and stencil, so level 0 is at least 32 texels wide and as
+ * wide as it is high: then the pitch of both planes only differs on levels of one tile
+ * row, where it does not matter. Span is the end of the last level; Layout may be NULL.
  */
 static __inline BOOLEAN
 Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULONG *Span)
@@ -128,11 +132,19 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
         (Depth > 1UL && Desc->Layers > 1UL) ||
         Desc->Levels == 0UL || Desc->Levels > PS4_GFX7_MIP_MAX_LEVELS ||
         Bytes == 0UL || Bytes > 16UL || (Bytes & (Bytes - 1UL)) != 0UL ||
-        (Desc->BlockCompressed && Bytes < 8UL))
+        (Desc->BlockCompressed && Bytes < 8UL) ||
+        (Desc->DepthTiled && (Desc->BlockCompressed || Parts != 1UL || Bytes > 4UL || Depth != 1UL)))
         return FALSE;
 
-    Align = Desc->BlockCompressed || Bytes >= 8UL ? 8UL : 64UL / Bytes;
+    Align = Desc->BlockCompressed || Desc->DepthTiled || Bytes >= 8UL ? 8UL : 64UL / Bytes;
     Group = Bytes >= 4UL ? 64UL : 256UL / Bytes;
+    if (Desc->DepthTiled)
+    {
+        if (Width < 32UL)
+            Width = 32UL;
+        if (Width < Height)
+            Width = Height;
+    }
     for (Level = 0UL; Level < Desc->Levels; ++Level)
     {
         const ULONG Slices = Ps4Gfx7Mip2dRoundPow2(Depth) * Ps4Gfx7Mip2dRoundPow2(Desc->Layers);
@@ -143,12 +155,9 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
         /* All factors are powers of two, so a maximum aligns. */
         if (Pitch < Align)
             Pitch = Align;
-        if (Desc->BlockCompressed)
-        {
-            if (Rows < 8UL)
-                Rows = 8UL;
-        }
-        else if (Pitch * Rows < Group)
+        if ((Desc->BlockCompressed || Desc->DepthTiled) && Rows < 8UL)
+            Rows = 8UL;
+        if (!Desc->BlockCompressed && Pitch * Rows < Group)
             Pitch = Group / Rows;
         if (Level == 0UL)
             BasePitch = Pitch * Block;
@@ -164,9 +173,8 @@ Ps4Gfx7MipLayout(const PS4_GFX7_MIP_DESC *Desc, PS4_GFX7_MIP_LEVEL *Layout, ULON
         }
         Offset += (ULONGLONG)Pitch * Rows * Bytes * Slices;
 
-        if (Level + 1UL < Desc->Levels && Width == 1UL && Height == 1UL && Depth == 1UL)
+        if (Level + 1UL < Desc->Levels && Desc->Width >> Level <= 1UL && Height == 1UL && Depth == 1UL)
             return FALSE;
-        Width = Width > 1UL ? Width >> 1 : 1UL;
         Height = Height > 1UL ? Height >> 1 : 1UL;
         Depth = Depth > 1UL ? Depth >> 1 : 1UL;
     }
