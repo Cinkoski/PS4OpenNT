@@ -659,6 +659,40 @@ static void TestTessSo(void)
     CHECK(Render() == STATUS_SUCCESS);
 }
 
+/* The computed slots are those that a scan of every address in the record finds. */
+static void TestPatchIndexes(void)
+{
+    static PS4_WDDM_3D_CMD Cmd;
+    const struct { UINT First, Stride, Count; } Arrays[] = {
+        { FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs[0].Address), sizeof(Cmd.VsCbs[0]), PS4_3D_MAX_VS_CBS },
+        { FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs[0].Address), sizeof(Cmd.PsCbs[0]), PS4_3D_MAX_PS_CBS },
+        { FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs[0].Address), sizeof(Cmd.PsSrvs[0]), PS4_3D_MAX_PS_SRVS },
+        { FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address), sizeof(Cmd.CsUavs[0]), PS4_3D_MAX_CS_UAVS },
+    };
+    UINT offset, array, i, index, extended;
+
+    for (offset = 0; offset < sizeof(Cmd) + 64; ++offset)
+    {
+        for (array = 0; array < RTL_NUMBER_OF(Arrays); ++array)
+        {
+            for (i = 0; i < Arrays[array].Count && offset != Arrays[array].First + i * Arrays[array].Stride; ++i)
+                ;
+            CHECK(Ps4BindingPatchIndex(offset, Arrays[array].First, Arrays[array].Stride, Arrays[array].Count,
+                                       &index) == (i < Arrays[array].Count));
+            CHECK(i == Arrays[array].Count || index == i);
+        }
+        for (extended = 0; extended < 2; ++extended)
+        {
+            Cmd.Version = extended ? PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS : 0;
+            for (i = 0; i < Ps4WddmVbCount(&Cmd) &&
+                        offset != PS4_3D_VB_PATCH_OFFSET(i) + FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address); ++i)
+                ;
+            CHECK(Ps4VbPatchIndex(&Cmd, offset, &index) == (i < Ps4WddmVbCount(&Cmd)));
+            CHECK(i == Ps4WddmVbCount(&Cmd) || index == i);
+        }
+    }
+}
+
 int main(void)
 {
     PS4_WDDM_3D_CMD *cmd, *next;
@@ -667,6 +701,7 @@ int main(void)
     ULONG first, i;
 
     Context.WddmDma.Enabled = TRUE;
+    TestPatchIndexes();
 
     /* Plain records keep working without the opt-in. */
     cmd = BeginRecord(PS4_3D_OP_DRAW);
