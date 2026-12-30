@@ -552,7 +552,15 @@ bool Test::Data(ID3D11Query *Object, void *Result, UINT Bytes)
         }
         Sleep(1);
     }
-    return Check(Hr, "GetData");
+    if (FAILED(Hr))
+    {
+        /* 2 s, the timeout of the kernel, or more: a hang. Next to nothing: refused commands. */
+        Error = Hr;
+        Fail("GetData returned 0x%08lx after %lu ms (device state 0x%08lx)", (ULONG)Hr,
+             GetTickCount() - Start, (ULONG)Dev->GetDeviceRemovedReason());
+        return false;
+    }
+    return true;
 }
 
 bool Test::WaitIdle()

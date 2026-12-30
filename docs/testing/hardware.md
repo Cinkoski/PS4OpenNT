@@ -318,7 +318,12 @@ ps4d3d11test limits
 - `Out of memory` (`0x8007000e`) from `limits_scratch_large_array` means that its 64 MB
   did not fit.
 - `cs_scratch` and `tess_scratch` do the same for the stages of feature level 11_0. They
-  need the steps of the `cs` and `tess` cases.
+  need the steps of the `cs` and `tess` cases. `tess_scratch` takes about 32 seconds, nearly
+  all of them to compile the shaders on the CPU. `tess_scratch_vs`, `_hs` and `_ds` repeat
+  its draws for one stage each.
+- After a device removal, the message has the time that the case waited for the GPU. Two
+  seconds or more mean a hang, and next to nothing means that a driver refused the
+  commands or had no memory. Save the kernel log before the next restart; it has the reason.
 
 DXVK on lavapipe passes all of them but `limits_scratch_large_array`, for which it takes
 too long.
