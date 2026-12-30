@@ -3655,11 +3655,15 @@ SoftGpuPlatformStartScanout(
     Context->Hw.Gfx3d.HtileEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady;
-    if (Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxHiZ"))
-        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxHiZ=1: HTILE for D3D10/11 depth is %s\n",
-                  Context->Hw.Gfx3d.HtileEnabled ? "on" : "unavailable");
-    else
-        Context->Hw.Gfx3d.HtileEnabled = FALSE;
+    {
+        ULONG HiZ = 0UL;
+
+        if (NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxHiZ", &HiZ)) && HiZ == 1UL)
+            Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxHiZ=1: HTILE for D3D10/11 depth is %s\n",
+                      Context->Hw.Gfx3d.HtileEnabled ? "on" : "unavailable");
+        else
+            Context->Hw.Gfx3d.HtileEnabled = FALSE;
+    }
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
