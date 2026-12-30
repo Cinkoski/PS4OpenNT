@@ -3651,6 +3651,15 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxDepthMips");
+    /* The HTILE layout is that of the 8 pipes and 8 RBs of Liverpool. */
+    Context->Hw.Gfx3d.HtileEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady;
+    if (Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxHiZ"))
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxHiZ=1: HTILE for D3D10/11 depth is %s\n",
+                  Context->Hw.Gfx3d.HtileEnabled ? "on" : "unavailable");
+    else
+        Context->Hw.Gfx3d.HtileEnabled = FALSE;
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
@@ -6329,6 +6338,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_PLANES;
     if (Context != NULL && Context->Hw.Gfx3d.DepthMipsEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_MIPS;
+    if (Context != NULL && Context->Hw.Gfx3d.HtileEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_HTILE;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
@@ -7817,6 +7828,17 @@ Ps4Compute3dPatchSpan(
         ULONGLONG HeightAligned = 0ULL;
         ULONGLONG ZBytes = 0ULL;
 
+        if ((Cmd->DrawFlags & PS4_3D_DRAW_HTILE) != 0UL)
+        {
+            ULONGLONG HtileOffset, HtileBytes;
+
+            /* A depth plane at the start of a page keeps the alignment of the HTILE behind it. */
+            if ((AllocationOffset & (PS4_3D_HTILE_ALIGN - 1UL)) != 0UL ||
+                !Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                return FALSE;
+            *OutSpan = HtileOffset + HtileBytes;
+            return TRUE;
+        }
         if (Cmd->DsvHeight != 0UL &&
             !Ps4SafeAlignUpU64((ULONGLONG)Cmd->DsvHeight, 8ULL, &HeightAligned))
         {
@@ -8713,6 +8735,16 @@ Ps4RenderP43d(
                 (Ps4WddmScratchRing(Cmd) != NULL && !Context->Hw.Gfx3d.ShaderScratchEnabled))
                 return STATUS_NOT_SUPPORTED;
         }
+        if ((Cmd->DrawFlags & (PS4_3D_DRAW_HTILE | PS4_3D_DRAW_HTILE_RESET)) != 0UL)
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+            ULONGLONG HtileOffset, HtileBytes;
+
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.HtileEnabled)
+                return STATUS_NOT_SUPPORTED;
+            if (!Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                return STATUS_INVALID_PARAMETER;
+        }
         if (Ps4WddmHasPsUavs(Cmd))
         {
             PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
@@ -8978,7 +9010,8 @@ Ps4RenderP43d(
              * and any DRAW with depth writes or stencil enabled. */
             BOOLEAN RequiresWrite = (!IsDsvSlot ||
                                      Cmd->Op == PS4_3D_OP_CLEAR_DSV ||
-                                     (Cmd->DrawFlags & (PS4_3D_DRAW_DEPTH_WRITE |
+                                     (Cmd->DrawFlags & (PS4_3D_DRAW_HTILE |
+                                                        PS4_3D_DRAW_DEPTH_WRITE |
                                                         PS4_3D_DRAW_STENCIL_ENABLE)) != 0);
             if (RequiresWrite && !Allocation->WriteOperation)
                 return STATUS_INVALID_PARAMETER;

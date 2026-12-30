@@ -1656,12 +1656,26 @@ Ps4WddmTranslate3dAddrs(
     }
     else
     {
+        ULONGLONG HtileOffset = 0ULL, HtileBytes;
+
         DstSpan = Ps4WddmDsvSpanBytes(Cmd->DsvHeight, Cmd->DsvPitchBytes, Cmd->DsvFormat, Cmd->DsvStencilOffset);
+        if (Cmd->DsvAddress != 0ULL && (Cmd->DrawFlags & PS4_3D_DRAW_HTILE) != 0UL)
+        {
+            if (!Wddm->Gfx3d->HtileEnabled || !Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                return FALSE;
+            DstSpan = HtileOffset + HtileBytes;
+        }
         if ((Cmd->DsvAddress != 0ULL &&
              !Ps4WddmLayeredSpan(Cmd, Ps4WddmLayerBytes(Cmd->DsvPitchBytes, Cmd->DsvHeight, TRUE),
                                  &DstSpan)) ||
             !Ps4WddmTranslateOptAddr(Wddm, Cmd->DsvAddress, DstSpan, &OutAddrs->Dsv))
             return FALSE;
+        if (HtileOffset != 0ULL)
+        {
+            OutAddrs->DsvHtile = OutAddrs->Dsv + HtileOffset;
+            if ((OutAddrs->DsvHtile & (PS4_3D_HTILE_ALIGN - 1UL)) != 0ULL)
+                return FALSE;
+        }
     }
 
     if (Cmd->Op == PS4_3D_OP_COPY_2D &&

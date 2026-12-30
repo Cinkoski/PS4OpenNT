@@ -69,6 +69,7 @@ typedef struct
     BOOLEAN MsaaTargetsEnabled;
     BOOLEAN TextureFormatsEnabled;
     BOOLEAN DepthMipsEnabled;
+    BOOLEAN HtileEnabled;
     BOOLEAN MsaaResolveProbePassed, MsaaDepthProbePassed, SeparateVsSrvsProbePassed;
     BOOLEAN CompiledVsSoProbePassed, MultiSlotSoProbePassed, GsSoProbePassed, SoStatsProbePassed;
     BOOLEAN DrawAutoProbePassed, TessProbePassed, TessGsProbePassed;
@@ -350,6 +351,85 @@ static void TestMsaaMrt(void)
     cmd->Mrt.Rtvs[6].PitchBytes += 256;
     CHECK(Render() == STATUS_INVALID_PARAMETER);
     Context.Hw.Gfx3d = saved;
+    AllocationSize = old_size;
+}
+
+/* HTILE: its gate, its records, its place in the allocation, and that the GPU writes it. */
+static void TestHtile(void)
+{
+    static const struct { ULONG Format, Width, Height, Pitch; ULONGLONG Offset, Bytes; } layouts[] = {
+        {PS4_3D_FMT_D32_FLOAT, 1920, 1080, 7680, 7680 * 1080 + 0, 2048 * 1536 / 16},
+        {PS4_3D_FMT_D16_UNORM, 1920, 1080, 3840, 3840 * 1080 + 0, 2048 * 1536 / 16},
+        {PS4_3D_FMT_D24_UNORM_S8_UINT, 1920, 1080, 7680, 7680 * 1080 / 4 * 5, 2048 * 1536 / 16},
+        {PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 1, 1, 256, 256 * 8 + 64 * 8, 16384},
+        {PS4_3D_FMT_D32_FLOAT, 512, 512, 2048, 1 << 20, 16384},
+        {PS4_3D_FMT_D32_FLOAT, 513, 513, 2304, 2304 * 520, 65536},
+        {PS4_3D_FMT_D32_FLOAT, 4096, 4096, 16384, 1 << 26, 1 << 20},
+        {PS4_3D_FMT_D32_FLOAT, 4097, 4096, 16640, 0, 0},
+        {PS4_3D_FMT_D32_FLOAT, 65, 8, 256, 0, 0},
+        {PS4_3D_FMT_D32_FLOAT, 8, 8, 240, 0, 0},
+        {PS4_3D_FMT_D32_FLOAT, 0, 8, 256, 0, 0},
+        {PS4_3D_FMT_R32_FLOAT, 64, 8, 256, 0, 0}};
+    const UINT old_size = AllocationSize;
+    ULONGLONG offset, bytes;
+    PS4_WDDM_3D_CMD *cmd;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(layouts); ++i)
+    {
+        const BOOLEAN valid = Ps4WddmHtileLayout(layouts[i].Format, layouts[i].Width, layouts[i].Height,
+                                                 layouts[i].Pitch, &offset, &bytes);
+
+        CHECK(valid == (layouts[i].Bytes != 0));
+        CHECK(!valid || (offset == ((layouts[i].Offset + 2047) & ~2047ULL) && bytes == layouts[i].Bytes));
+    }
+
+    CommandBytes = PatchCount = 0;
+    WriteOperation = 1;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    CommandBytes = cmd->Size;
+    cmd->DrawFlags = PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_HTILE;
+    cmd->DsvFormat = PS4_3D_FMT_D32_FLOAT;
+    cmd->DsvWidth = cmd->DsvHeight = 64;
+    cmd->DsvPitchBytes = 256;
+    AddPatch(&cmd->DsvAddress, 4096);
+    AllocationSize = 4096 + 16384 + 16384; /* 16 KB of depth, and one HTILE block. */
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.HtileEnabled = TRUE;
+    CHECK(Render() == STATUS_SUCCESS && ((PS4_WDDM_3D_CMD *)Dma)->DsvAddress == 0x101000);
+    --AllocationSize;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->DrawFlags &= ~PS4_3D_DRAW_HTILE;
+    CHECK(Render() == STATUS_SUCCESS);
+    WriteOperation = 0;
+    CHECK(Render() == STATUS_SUCCESS); /* The depth is read-only. */
+    ++AllocationSize;
+    cmd->DrawFlags |= PS4_3D_DRAW_HTILE;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    WriteOperation = 1;
+    Patches[0].AllocationOffset = 1024;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = 2048;
+    CHECK(Render() == STATUS_SUCCESS);
+
+    /* Only a clear resets, and only with HTILE. */
+    cmd->DrawFlags |= PS4_3D_DRAW_HTILE_RESET;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->Op = PS4_3D_OP_CLEAR_DSV;
+    cmd->ClearFlags = PS4_3D_CLEAR_DEPTH;
+    CHECK(Render() == STATUS_SUCCESS);
+    cmd->DrawFlags = PS4_3D_DRAW_HTILE_RESET;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->DrawFlags = PS4_3D_DRAW_HTILE;
+    cmd->DsvStencilOffset = 64;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    cmd->DsvStencilOffset = 0;
+    cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
+    CHECK(Render() != STATUS_SUCCESS);
+    cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    cmd->Op = PS4_3D_OP_CLEAR_RTV;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Context.Hw.Gfx3d.HtileEnabled = FALSE;
     AllocationSize = old_size;
 }
 
@@ -785,6 +865,7 @@ int main(void)
     TestScratch();
     TestMsaaMrt();
     TestTextureFormats();
+    TestHtile();
     TestPixelUavs();
     WriteOperation = 0;
     TestSoStats();

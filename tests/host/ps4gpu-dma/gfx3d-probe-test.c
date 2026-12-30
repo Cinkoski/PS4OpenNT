@@ -253,6 +253,15 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
         }
         else if (Op == PM4_DISPATCH_DIRECT)
             ++Dispatches;
+        else if (Op == 0x50 && (Ib[Pos + 1] >> 29 & 3) == 2) /* DMA_DATA, a DWORD to memory */
+        {
+            PULONG Dst = (PULONG)FromMc(Ib[Pos + 4] | (ULONGLONG)Ib[Pos + 5] << 32, Ib[Pos + 6]);
+            ULONG i;
+
+            CHECK(Ib[Pos + 6] <= 0x1FFFFF && !(Ib[Pos + 6] & 3));
+            for (i = 0; i < Ib[Pos + 6] / 4; ++i)
+                Dst[i] = Ib[Pos + 2];
+        }
         else if (Op == 0x50) /* DMA_DATA, from memory to memory */
         {
             const ULONG Bytes = Ib[Pos + 6] & 0x1FFFFF;
@@ -888,6 +897,89 @@ static VOID TestDrawHazards(VOID)
     CHECK(Ibs[1][Before - 5] == PM4_PACKET3(PM4_SURFACE_SYNC, 3UL));
     CHECK(!Ps4Gfx3dJoinDraws(Ibs[0], &Dwords[0], Ibs[1], Dwords[1])); /* Once only. */
     printf("PASS: draw hazards\n");
+}
+
+/* The HTILE state of draws and clears, and that a record without it does not change. */
+static VOID TestHtile(VOID)
+{
+    static const struct { ULONG Format, Pitch, Height, Reset, ZInfo, StencilInfo, Surface; } Cases[] = {
+        {PS4_3D_FMT_D32_FLOAT, 2560, 360, 0xFFFC000F, 0xA0500003, 0x20000000, 0},
+        {PS4_3D_FMT_D16_UNORM, 1280, 360, 0xFFFC000F, 0xA0500001, 0x20000000, 0},
+        {PS4_3D_FMT_D24_UNORM_S8_UINT, 2560, 360, 0xFFFFF30F, 0xA0500003, 0x00500001, 0},
+        {PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 7680, 1096, 0xFFFFF30F, 0xA0500003, 0x00500001, 2}};
+    static PS4_WDDM_3D_CMD Cmd;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    static ULONG Plain[0x10000];
+    PS4_GFX3D_TARGETS First, Second;
+    PS4_GPU_ALLOC Slot, Target;
+    ULONGLONG Offset, Bytes, j;
+    PULONG Words;
+    ULONG i, Op;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(16UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    for (i = 0; i < RTL_NUMBER_OF(Cases); ++i)
+    {
+        memset(&Cmd, 0, sizeof(Cmd));
+        memset(&Addrs, 0, sizeof(Addrs));
+        Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+        Cmd.Size = sizeof(Cmd);
+        Cmd.Topology = PS4_3D_TOPO_TRILIST;
+        Cmd.CullMode = PS4_3D_CULL_NONE;
+        Cmd.DepthFunc = PS4_3D_CMP_LESS;
+        Cmd.VertexOrIndexCount = 3;
+        Cmd.InstanceCount = 1;
+        Cmd.DsvFormat = Cases[i].Format;
+        Cmd.DsvWidth = 600;
+        Cmd.DsvHeight = Cases[i].Height;
+        Cmd.DsvPitchBytes = Cases[i].Pitch;
+        Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+        Cmd.ViewportMaxDepth = Cmd.ClearDepth = 1.0f;
+        Cmd.ClearFlags = PS4_3D_CLEAR_DEPTH;
+        Cmd.Vs.CodeSizeBytes = 4;
+        Addrs.VsCode = Target.GpuMcAddr;
+        Cmd.DsvAddress = Addrs.Dsv = Target.GpuMcAddr + 0x10000;
+        for (Op = 0; Op < 2; ++Op)
+        {
+            Cmd.Op = Op ? PS4_3D_OP_DRAW : PS4_3D_OP_CLEAR_DSV;
+            Cmd.DrawFlags = Op ? PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_DEPTH_WRITE : 0;
+            Addrs.DsvHtile = 0;
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+            memcpy(Plain, Registers, sizeof(Plain));
+            CHECK(!Registers[0xA000] && !Registers[0xA003] && !Registers[0xA005] && !Registers[0xA2AF] &&
+                  !(Registers[0xA010] >> 29 & 1));
+
+            Cmd.DrawFlags |= PS4_3D_DRAW_HTILE | (Op ? 0 : PS4_3D_DRAW_HTILE_RESET);
+            CHECK(Ps4WddmRecordHtile(&Cmd, &Offset, &Bytes) && !(Offset & 2047));
+            Addrs.DsvHtile = Addrs.Dsv + Offset;
+            Words = (PULONG)((PUCHAR)Target.CpuVa + 0x10000 + Offset);
+            CHECK(0x10000 + Offset + Bytes + 4 <= Target.Size);
+            Words[-1] = Words[Bytes / 4] = 0x12345678;
+            for (j = 0; j < Bytes / 4; ++j)
+                Words[j] = 0xCCCCCCCC;
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+            /* Only the reset of the clear writes, and all of it. */
+            CHECK(Words[-1] == 0x12345678 && Words[Bytes / 4] == 0x12345678);
+            for (j = 0; j < Bytes / 4; ++j)
+                CHECK(Words[j] == (Op ? 0xCCCCCCCC : Cases[i].Reset));
+            CHECK(Registers[0xA000] == 0x60); /* DB_RENDER_CONTROL: the planes stay expanded. */
+            CHECK(Registers[0xA003] == 0x28); /* DB_RENDER_OVERRIDE: no HiS. */
+            CHECK(Registers[0xA005] == (ULONG)(Addrs.DsvHtile >> 8) && Registers[0xA2AF] == Cases[i].Surface);
+            CHECK(Registers[0xA010] == Cases[i].ZInfo && Registers[0xA011] == Cases[i].StencilInfo);
+            /* Nothing else differs from the record without HTILE. */
+            Plain[0xA000] = Registers[0xA000], Plain[0xA003] = Registers[0xA003], Plain[0xA005] = Registers[0xA005];
+            Plain[0xA010] = Registers[0xA010], Plain[0xA011] = Registers[0xA011], Plain[0xA2AF] = Registers[0xA2AF];
+            CHECK(!memcmp(Plain, Registers, sizeof(Plain)));
+        }
+    }
+
+    /* Draws with HTILE overlap each other, but not one without. */
+    CHECK(CanOverlap(&Cmd, &Cmd) && Ps4Gfx3dGetDrawTargets(&Cmd, &First));
+    CHECK(First.DsvHtileOffset == Offset && First.Slots[PS4_3D_MAX_RTVS].Bytes == Offset + Bytes);
+    Cmd.DrawFlags &= ~PS4_3D_DRAW_HTILE;
+    CHECK(Ps4Gfx3dGetDrawTargets(&Cmd, &Second) && memcmp(&First, &Second, sizeof(First)));
+    printf("PASS: HTILE state\n");
 }
 
 /* The stages that the last draw ran, by the register that holds their table pointer. */
@@ -2644,6 +2736,7 @@ int main(void)
     TestSamplerSlots();
     TestBufferCopy();
     TestDrawHazards();
+    TestHtile();
     TestTessellationDraws();
     TestTessellationGeometryDraws();
     TestStreamOutputDrawState();
