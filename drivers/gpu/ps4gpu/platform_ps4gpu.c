@@ -6589,10 +6589,26 @@ SoftGpuPlatformQueryDescriptor(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Experiment: map the WDDM RAM segment cached, so that the CPU reads surfaces in it fast. The
+ * type holds for the whole segment, because no page may have two of them. The GPU snoops the
+ * segment unless UnsnoopedSlab is set, which needs a write-combined one. The display controller
+ * does not snoop, but it only scans out copies in VRAM.
+ */
 MEMORY_CACHING_TYPE
 SoftGpuPlatformSegmentCacheType(VOID)
 {
-    return MmWriteCombined;
+    ULONG Value = 0;
+    MEMORY_CACHING_TYPE CacheType;
+
+    PAGED_CODE();
+
+    CacheType = NT_SUCCESS(Ps4GpuReadParameterDword(L"WddmCachedRam", &Value)) && Value == 1 ?
+                MmCached : MmWriteCombined;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: WddmCachedRam=%lu: the CPU maps the RAM segment %s\n",
+                  Value, CacheType == MmCached ? "cached" : "write-combined");
+    return CacheType;
 }
 
 NTSTATUS
