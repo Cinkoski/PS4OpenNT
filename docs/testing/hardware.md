@@ -176,9 +176,10 @@ Both logs, complete, are the test result.
   Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
 - `GfxExperimentalPsUavs` is on by default on a PS4 Slim, where the full suite has passed
   with pixel-shader UAVs of buffers and textures. Set it to `0` to close the path.
-- `GfxExperimentalMsaaTargets` (gate `msaa-targets`) is off by default, because no console has
-  run it. It opens several render targets with samples, arrays with samples of every format,
-  and layered draws to them. It has no probe of its own and needs the MSAA probes.
+- `GfxExperimentalMsaaTargets` (gate `msaa-targets`) is on by default on a PS4 Slim, where the
+  full suite has passed with it. It opens several render targets with samples, arrays with
+  samples of every format, and layered draws to them. It has no probe of its own and needs
+  the MSAA probes. Set it to `0` to close the path.
 - `GfxTextureFormats` is on by default on a PS4 Slim. It opens textures of `R32G32B32`,
   `R8G8_B8G8` and `G8R8_G8B8`. Set it to `0` to close the path.
 - `GfxDepthMips` is on by default on a PS4 Slim: a depth texture with mips and shader
