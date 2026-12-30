@@ -71,10 +71,11 @@ typedef enum
 } D3D10_DDI_MAP;
 typedef struct { VOID *pData; UINT RowPitch, DepthPitch; } D3D10DDI_MAPPED_SUBRESOURCE;
 typedef struct { UINT Offset, RowPitch, SlicePitch, Width, Height, Depth; } PS4_D3D11_SUBRESOURCE;
+typedef struct { UINT unused; } PS4_DEPTH_SLICE;
 typedef struct { D3DKMT_HANDLE hAllocation; UINT LastQueuedBatch; } SLOT;
 typedef struct
 {
-    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded;
+    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded, DepthTiled;
     UINT MsaaSamples;
     UINT SubresourceCount, TotalAllocBytes, DynamicSlotIndex, DynamicSlotCount;
     UINT LastQueuedBatch, MapRefCount, MappedSubresource;
@@ -101,6 +102,8 @@ static D3D10DDI_MAPPED_SUBRESOURCE Mapped;
 static BYTE Storage[1536], Shadow[1536];
 static BYTE Upload[32];
 static BOOL Predicated, Skipped;
+static UINT DepthUploads;
+static const VOID *DepthSource;
 static PS4_D3D11_QUERY PredicateQuery;
 static UINT CopyCount, CopySource[4], CopyTarget[4], CopySize[4], UploadAllocationBytes;
 static HRESULT FlushResult, LockResult;
@@ -177,7 +180,22 @@ static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE allocat
 {
     CHECK(dev == &Device && allocation == 0);
 }
-static BOOL Ps4IsDepthFormat(UINT format) { (void)format; return FALSE; }
+/* Another test covers the depth planes. */
+static void Ps4GetDepthSlice(const PS4_D3D11_RESOURCE *res, const PS4_D3D11_SUBRESOURCE *sub, VOID *base, PS4_DEPTH_SLICE *out)
+{
+    CHECK(res->DepthTiled && sub && base == Storage && out);
+}
+static void Ps4GetDepthSource(const PS4_D3D11_RESOURCE *res, const VOID *data, UINT row_pitch, UINT width, PS4_DEPTH_SLICE *out)
+{
+    CHECK(res && row_pitch == 24 && width == 2 && out);
+    DepthSource = data;
+}
+static void Ps4CopyDepthTexels(const PS4_DEPTH_SLICE *dst, UINT dst_x, UINT dst_y, const PS4_DEPTH_SLICE *src,
+                               UINT src_x, UINT src_y, UINT width, UINT height)
+{
+    CHECK(dst && src && dst_x == 1 && dst_y == 0 && !src_x && !src_y && width == 2 && height == 2);
+    ++DepthUploads;
+}
 static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT src_offset,
     D3DKMT_HANDLE dst, UINT dst_offset, UINT bytes)
 {
@@ -440,6 +458,23 @@ static void CheckPredicatedTiledBcUpload(void)
     }
 }
 
+/* The CPU converts depth texels, also with a predicate that it has read. */
+static void CheckDepthUpload(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 256, 2560, 20, 8, 1};
+    const D3D10_DDI_BOX box = {1, 0, 0, 3, 2, 1};
+    const BYTE data[24 + 8] = {0};
+
+    Reset();
+    Resource.Subresources = &sub;
+    Resource.BytesPerPixel = 4;
+    Resource.DepthTiled = TRUE;
+    Device.HasGpuPredicatedCopy = TRUE;
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource},
+        0, &box, data, 24, 0);
+    CHECK(Device.Error == S_OK && Locks == 1 && Unlocks == 1 && DepthUploads == 1 && DepthSource == data);
+}
+
 static void CheckBc1Expansion(void)
 {
     const BYTE red[8] = {0x00, 0xF8, 0xE0, 0x07, 0, 0, 0, 0};
@@ -576,6 +611,7 @@ int main(void)
 {
     CheckPredicatedUpload();
     CheckPredicatedTiledBcUpload();
+    CheckDepthUpload();
     CheckBc1Expansion();
     CheckHazardFlush();
     TestDiscardLockFailure();

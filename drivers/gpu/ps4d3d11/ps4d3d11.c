@@ -594,6 +594,92 @@ Ps4UploadBcBlocks(BYTE *Dst, UINT DstPitch, UINT DstX, UINT DstY,
     }
 }
 
+static VOID
+Ps4GetDepthSlice(const PS4_D3D11_RESOURCE *Res, const PS4_D3D11_SUBRESOURCE *Sub, VOID *Base, PS4_DEPTH_SLICE *Out)
+{
+    Out->Texels = (BYTE *)Base + Sub->Offset;
+    Out->Stencil = Res->DepthTiled && Ps4HasSeparateStencilPlane(Res->DxgiFormat, Res->Ps4Format) ?
+        Out->Texels + Ps4AlignUpU32(Sub->RowPitch * Ps4AlignUpU32(Sub->Height, 8U), PS4_D3D11_SURFACE_ALIGN) : NULL;
+    Out->RowPitch = Sub->RowPitch;
+    Out->TexelBytes = Res->BytesPerPixel;
+    Out->Tiled = Res->DepthTiled;
+    Out->IsD24 = Res->Ps4Format == PS4_3D_FMT_D24_UNORM_S8_UINT;
+}
+
+/*
+ * Copies texels between slices of the same format. A tiled slice keeps the depth of D24S8 as
+ * a float, and its stencil in a plane of its own.
+ */
+static VOID
+Ps4CopyDepthTexels(const PS4_DEPTH_SLICE *Dst, UINT DstX, UINT DstY,
+                   const PS4_DEPTH_SLICE *Src, UINT SrcX, UINT SrcY, UINT Width, UINT Height)
+{
+    const PS4_DEPTH_SLICE *Tiled = Dst->Tiled ? Dst : Src;
+    const PS4_DEPTH_SLICE *Linear = Dst->Tiled ? Src : Dst;
+    UINT x, y;
+
+    for (y = 0; y < Height; ++y)
+        for (x = 0; x < Width; ++x)
+        {
+            const UINT DstTile = Ps4Gfx7BcBlockOffset(DstX + x, DstY + y, Dst->RowPitch, Dst->TexelBytes);
+            const UINT SrcTile = Ps4Gfx7BcBlockOffset(SrcX + x, SrcY + y, Src->RowPitch, Src->TexelBytes);
+            BYTE *To = Dst->Texels +
+                (Dst->Tiled ? DstTile : (SIZE_T)(DstY + y) * Dst->RowPitch + (DstX + x) * Dst->TexelBytes);
+            const BYTE *From = Src->Texels +
+                (Src->Tiled ? SrcTile : (SIZE_T)(SrcY + y) * Src->RowPitch + (SrcX + x) * Src->TexelBytes);
+            BYTE *StencilTo = Dst->Stencil ? Dst->Stencil + DstTile / Dst->TexelBytes : NULL;
+            const BYTE *StencilFrom = Src->Stencil ? Src->Stencil + SrcTile / Src->TexelBytes : NULL;
+            ULONG Bits;
+            FLOAT Value;
+
+            if (Dst->Tiled == Src->Tiled || Tiled->Stencil == NULL)
+            {
+                memcpy(To, From, Tiled->TexelBytes < Linear->TexelBytes ? Tiled->TexelBytes : Linear->TexelBytes);
+                if (StencilTo != NULL && StencilFrom != NULL)
+                    *StencilTo = *StencilFrom;
+            }
+            else if (!Tiled->IsD24)
+            {
+                /* D32_FLOAT_S8X24: the stencil follows the depth, then 24 unused bits. */
+                memcpy(To, From, sizeof(FLOAT));
+                if (Dst->Tiled)
+                    *StencilTo = From[4];
+                else
+                {
+                    Bits = *StencilFrom;
+                    memcpy(To + 4, &Bits, sizeof(Bits));
+                }
+            }
+            else if (Dst->Tiled)
+            {
+                memcpy(&Bits, From, sizeof(Bits));
+                Value = (FLOAT)((double)(Bits & 0xFFFFFFU) / 16777215.0);
+                memcpy(To, &Value, sizeof(Value));
+                *StencilTo = (BYTE)(Bits >> 24);
+            }
+            else
+            {
+                memcpy(&Value, From, sizeof(Value));
+                Value = Value > 0.0f ? (Value < 1.0f ? Value : 1.0f) : 0.0f;
+                Bits = (ULONG)((double)Value * 16777215.0 + 0.5) | ((ULONG)*StencilFrom << 24);
+                memcpy(To, &Bits, sizeof(Bits));
+            }
+        }
+}
+
+/* The texels of an application, for Ps4CopyDepthTexels. */
+static VOID
+Ps4GetDepthSource(const PS4_D3D11_RESOURCE *Res, const VOID *Data, UINT RowPitch, UINT Width, PS4_DEPTH_SLICE *Out)
+{
+    Out->Texels = (BYTE *)(ULONG_PTR)Data;
+    Out->Stencil = NULL;
+    /* A tiled D32S8 texture has only the depth in its texels. */
+    Out->TexelBytes = Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT ? 8U : Res->BytesPerPixel;
+    Out->RowPitch = RowPitch ? RowPitch : Width * Out->TexelBytes;
+    Out->Tiled = FALSE;
+    Out->IsD24 = Res->Ps4Format == PS4_3D_FMT_D24_UNORM_S8_UINT;
+}
+
 static UINT
 Ps4CalcSubresourceSlicePitch(
     UINT Width,
@@ -2718,6 +2804,10 @@ Ps4CreateResource(
     }
     IsDepth = ((Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) != 0) ||
               Ps4IsDepthFormat(Res->DxgiFormat);
+    /* The application maps the texels of a staging texture. */
+    if (Res->Usage == D3D10_DDI_USAGE_STAGING)
+        IsDepth = FALSE;
+    Res->DepthTiled = IsDepth && pCreateResource->SampleDesc.Count <= 1U;
 
     if (pCreateResource->SampleDesc.Count > 1U)
     {
@@ -2796,16 +2886,18 @@ Ps4CreateResource(
         UINT AllowedBindFlags = D3D10_DDI_BIND_DEPTH_STENCIL;
         if (Res->DxgiFormat == DXGI_FORMAT_R32G8X24_TYPELESS)
             AllowedBindFlags |= D3D10_DDI_BIND_SHADER_RESOURCE;
-        if ((Res->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D) ||
-            Res->Usage != D3D10_DDI_USAGE_DEFAULT || Res->MapFlags != 0 ||
-            (Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) == 0 ||
-            (Res->BindFlags & ~AllowedBindFlags) != 0 || Res->MiscFlags != 0 ||
-            (pCreateResource->SampleDesc.Count != 1U && !Res->MsaaSamples) || pCreateResource->pInitialDataUP != NULL)
+        if ((Res->Dimension != D3D10DDIRESOURCE_TEXTURE1D && Res->Dimension != D3D10DDIRESOURCE_TEXTURE2D &&
+             Res->Dimension != D3D10DDIRESOURCE_TEXTURECUBE) ||
+            (IsDepth ? Res->MapFlags != 0 || (Res->Usage != D3D10_DDI_USAGE_DEFAULT &&
+                                             Res->Usage != D3D10_DDI_USAGE_IMMUTABLE) : Res->BindFlags != 0) ||
+            (Res->BindFlags & ~AllowedBindFlags) != 0 || Res->IsShared || Res->IsPrimary ||
+            (pCreateResource->SampleDesc.Count != 1U && !Res->MsaaSamples))
         {
             Ps4SetError(Dev, E_NOTIMPL);
             return;
         }
-        Res->BytesPerPixel = 4U; /* Physical Z plane, with a separate S8 plane. */
+        if (IsDepth)
+            Res->BytesPerPixel = 4U; /* Physical Z plane, with a separate S8 plane. */
     }
 
     if (Res->Dimension == D3D10DDIRESOURCE_BUFFER ||
@@ -3179,7 +3271,15 @@ Ps4CreateResource(
                 {
                     const BYTE *SrcSlice = SrcBase + (SIZE_T)z * SrcSlicePitch;
                     BYTE *DstSlice = DstBase + (SIZE_T)z * Sub->SlicePitch;
-                    if (Res->BcExpanded)
+                    if (Res->DepthTiled)
+                    {
+                        PS4_DEPTH_SLICE Dst, Src;
+
+                        Ps4GetDepthSlice(Res, Sub, BasePtr, &Dst);
+                        Ps4GetDepthSource(Res, SrcSlice, Init->SysMemPitch, Sub->Width, &Src);
+                        Ps4CopyDepthTexels(&Dst, 0, 0, &Src, 0, 0, Sub->Width, Sub->Height);
+                    }
+                    else if (Res->BcExpanded)
                         Ps4ExpandBc123Blocks(DstSlice, Sub->RowPitch, 0, 0,
                                            Sub->Width, Sub->Height, SrcSlice, SrcPitch,
                                            ElemsX, ElemsY, Res->Ps4Format);
@@ -3374,6 +3474,7 @@ Ps4OpenResource(
         IsDepth = Ps4IsDepthFormat(Res->DxgiFormat);
         if (IsDepth)
             Res->BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_DEPTH_STENCIL;
+        Res->DepthTiled = IsDepth;
         if (SharedDesc->Version == PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS)
         {
             HRESULT Hr = Ps4OpenNativeMips(Res, SharedDesc);
@@ -3822,21 +3923,13 @@ Ps4ResourceUpdateSubresourceUP(
         return;
     }
 
-    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && Res->Ps4Format != PS4_3D_FMT_D32_FLOAT_S8X24_UINT &&
-                                 !(Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) &&
-                                 !Ps4IsDepthFormat(Res->DxgiFormat)))
+    if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && !Res->DepthTiled))
         return;
     if (Dev->PredicationQuery != NULL)
     {
         Hr = Ps4QueuePredicatedUpdate(Dev, Res, DstSubresource, pDstBox, pSysMemUP, RowPitch, DepthPitch);
         if (FAILED(Hr))
             Ps4SetError(Dev, Hr);
-        return;
-    }
-
-    if (Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
-    {
-        Ps4SetError(Dev, E_INVALIDARG);
         return;
     }
 
@@ -3913,7 +4006,15 @@ Ps4ResourceUpdateSubresourceUP(
         CopyH = (UINT)(Bottom - Top);
         CopyD = (UINT)(Back - Front);
 
-        if (Res->IsBlockCompressed)
+        if (Res->DepthTiled)
+        {
+            PS4_DEPTH_SLICE Dst, Src;
+
+            Ps4GetDepthSlice(Res, Sub, BasePtr, &Dst);
+            Ps4GetDepthSource(Res, pSysMemUP, RowPitch, CopyW, &Src);
+            Ps4CopyDepthTexels(&Dst, (UINT)Left, (UINT)Top, &Src, 0, 0, CopyW, CopyH);
+        }
+        else if (Res->IsBlockCompressed)
         {
             UINT SubBlocksX = (Sub->Width + 3U) / 4U;
             UINT SubBlocksY = (Sub->Height + 3U) / 4U;
@@ -4031,9 +4132,9 @@ Ps4QueuePredicatedUpdate(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Res,
     VOID *Upload = NULL;
     HRESULT Hr;
 
-    if (!Res->hAllocation || !Bpp || Res->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT)
+    if (!Res->hAllocation || !Bpp)
         return E_INVALIDARG;
-    if ((Res->BindFlags & D3D10_DDI_BIND_DEPTH_STENCIL) || Ps4IsDepthFormat(Res->DxgiFormat))
+    if (Res->DepthTiled)
         return E_NOTIMPL;
     if (Box)
     {
@@ -4263,6 +4364,94 @@ Ps4EmitBcTiledCopy(PS4_D3D11_DEVICE *Dev, PS4_D3D11_RESOURCE *Dst,
     }
 }
 
+/* Copies part of a slice when at least one side has the depth tiling. */
+static HRESULT
+Ps4CopyDepthSlice(
+    PS4_D3D11_DEVICE *Dev,
+    PS4_D3D11_RESOURCE *Dst,
+    const PS4_D3D11_SUBRESOURCE *DstSub,
+    UINT DstX,
+    UINT DstY,
+    PS4_D3D11_RESOURCE *Src,
+    const PS4_D3D11_SUBRESOURCE *SrcSub,
+    const D3D10_DDI_BOX *Box)
+{
+    const BOOL SameAllocation = Src->hAllocation == Dst->hAllocation;
+    const BOOL HasStencil = Ps4HasSeparateStencilPlane(Src->DxgiFormat, Src->Ps4Format);
+    UINT Left = 0, Top = 0, Right = SrcSub->Width, Bottom = SrcSub->Height;
+    PS4_DEPTH_SLICE To, From;
+    VOID *SrcData, *DstData;
+    HRESULT Hr;
+
+    if (Src->IsMapped || Dst->IsMapped || HasStencil != Ps4HasSeparateStencilPlane(Dst->DxgiFormat, Dst->Ps4Format) ||
+        (HasStencil ? Src->Ps4Format != Dst->Ps4Format : Src->BytesPerPixel != Dst->BytesPerPixel) ||
+        (SameAllocation && SrcSub->Offset == DstSub->Offset))
+        return E_INVALIDARG;
+    if (Box != NULL)
+    {
+        if (Box->left >= Box->right || Box->top >= Box->bottom || Box->front > 0 || Box->back < 1)
+            return S_OK;
+        Left = Box->left > 0 ? (UINT)Box->left : 0U;
+        Top = Box->top > 0 ? (UINT)Box->top : 0U;
+        Right = Box->right > 0 ? min(Right, (UINT)Box->right) : 0U;
+        Bottom = Box->bottom > 0 ? min(Bottom, (UINT)Box->bottom) : 0U;
+    }
+    if (Left >= Right || Top >= Bottom || DstX >= DstSub->Width || DstY >= DstSub->Height)
+        return S_OK;
+    Right = min(Right, Left + (DstSub->Width - DstX));
+    Bottom = min(Bottom, Top + (DstSub->Height - DstY));
+
+    if (Src->DepthTiled && Dst->DepthTiled && SrcSub->Width == DstSub->Width && SrcSub->Height == DstSub->Height &&
+        SrcSub->RowPitch == DstSub->RowPitch && Left == 0U && Top == 0U && DstX == 0U && DstY == 0U &&
+        Right == SrcSub->Width && Bottom == SrcSub->Height)
+    {
+        const UINT Bytes = SrcSub->RowPitch * Ps4AlignUpU32(SrcSub->Height, 8U);
+
+        if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy))
+            return S_OK;
+        Ps4GetDepthSlice(Src, SrcSub, NULL, &From);
+        Ps4GetDepthSlice(Dst, DstSub, NULL, &To);
+        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset, Dst->hAllocation, DstSub->Offset, Bytes) ||
+            (HasStencil &&
+             !Ps4QueueLinearCopy(Dev, Src->hAllocation, (UINT)(ULONG_PTR)From.Stencil,
+                                 Dst->hAllocation, (UINT)(ULONG_PTR)To.Stencil, Bytes / Src->BytesPerPixel)))
+            return E_FAIL;
+        Ps4MarkResourceQueued(Dev, Src);
+        Ps4MarkResourceQueued(Dev, Dst);
+        return S_OK;
+    }
+
+    /* No engine that the driver uses can convert the tiling or the format. */
+    if (!Ps4PredicateAllows(Dev, FALSE))
+        return S_OK;
+    Hr = Ps4FlushIfResourceQueued(Dev, Src);
+    if (SUCCEEDED(Hr))
+        Hr = Ps4FlushIfResourceQueued(Dev, Dst);
+    if (FAILED(Hr))
+        return Hr;
+    Hr = Ps4LockAllocation(Dev, Src->hAllocation, !SameAllocation, FALSE, FALSE, FALSE, &SrcData);
+    if (FAILED(Hr))
+        return Hr;
+    DstData = SrcData;
+    if (!SameAllocation)
+        Hr = Ps4LockAllocation(Dev, Dst->hAllocation, FALSE, FALSE, FALSE, FALSE, &DstData);
+    if (SUCCEEDED(Hr))
+    {
+        if (SrcData && DstData)
+        {
+            Ps4GetDepthSlice(Src, SrcSub, SrcData, &From);
+            Ps4GetDepthSlice(Dst, DstSub, DstData, &To);
+            Ps4CopyDepthTexels(&To, DstX, DstY, &From, Left, Top, Right - Left, Bottom - Top);
+        }
+        else
+            Hr = E_FAIL;
+        if (!SameAllocation)
+            Ps4UnlockAllocation(Dev, Dst->hAllocation);
+    }
+    Ps4UnlockAllocation(Dev, Src->hAllocation);
+    return Hr;
+}
+
 static HRESULT
 Ps4CopyNv12Slice(
     PS4_D3D11_DEVICE *Dev,
@@ -4374,10 +4563,17 @@ Ps4EmitCopyRegionInternal(
         Ps4MarkResourceQueued(Dev, Dst);
         return;
     }
-    if (Src->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT ||
-        Dst->Ps4Format == PS4_3D_FMT_D32_FLOAT_S8X24_UINT ||
-        Src->DxgiFormat == DXGI_FORMAT_NV12 || Dst->DxgiFormat == DXGI_FORMAT_NV12)
+    if (Src->DepthTiled || Dst->DepthTiled)
     {
+        HRESULT Hr = DstZ != 0U ? E_INVALIDARG :
+                                  Ps4CopyDepthSlice(Dev, Dst, DstSub, DstX, DstY, Src, SrcSub, pSrcBox);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
+        return;
+    }
+    if (Src->DxgiFormat == DXGI_FORMAT_NV12 || Dst->DxgiFormat == DXGI_FORMAT_NV12)
+    {
+        HRESULT Hr;
         if (ForceConvert || Src->Ps4Format != Dst->Ps4Format ||
             ((Src->DxgiFormat == DXGI_FORMAT_NV12) != (Dst->DxgiFormat == DXGI_FORMAT_NV12)) ||
             DstX != 0U || DstY != 0U || DstZ != 0U ||
@@ -4392,23 +4588,11 @@ Ps4EmitCopyRegionInternal(
             Ps4SetError(Dev, E_INVALIDARG);
             return;
         }
-        if (!Ps4PredicateAllows(Dev, Dev->HasGpuPredicatedCopy && Src->DxgiFormat != DXGI_FORMAT_NV12))
+        if (!Ps4PredicateAllows(Dev, FALSE))
             return;
-        if (Src->DxgiFormat == DXGI_FORMAT_NV12)
-        {
-            HRESULT Hr = Ps4CopyNv12Slice(Dev, Dst, DstSub, Src, SrcSub);
-            if (FAILED(Hr))
-                Ps4SetError(Dev, Hr);
-            return;
-        }
-        if (!Ps4QueueLinearCopy(Dev, Src->hAllocation, SrcSub->Offset,
-                                Dst->hAllocation, DstSub->Offset, SrcSub->SlicePitch))
-        {
-            Ps4SetError(Dev, E_FAIL);
-            return;
-        }
-        Ps4MarkResourceQueued(Dev, Src);
-        Ps4MarkResourceQueued(Dev, Dst);
+        Hr = Ps4CopyNv12Slice(Dev, Dst, DstSub, Src, SrcSub);
+        if (FAILED(Hr))
+            Ps4SetError(Dev, Hr);
         return;
     }
 

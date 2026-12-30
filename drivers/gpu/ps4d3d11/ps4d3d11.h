@@ -109,6 +109,17 @@ typedef struct _PS4_D3D11_SUBRESOURCE
     UINT SlicePitch;
 } PS4_D3D11_SUBRESOURCE;
 
+/* A slice of a texture with a depth format in CPU memory. */
+typedef struct _PS4_DEPTH_SLICE
+{
+    BYTE *Texels;           /* The depth plane if tiled, otherwise texels as D3D defines them. */
+    BYTE *Stencil;          /* The stencil plane of a tiled slice, or NULL. */
+    UINT RowPitch;
+    UINT TexelBytes;
+    BOOL Tiled;
+    BOOL IsD24;
+} PS4_DEPTH_SLICE;
+
 typedef struct _PS4_D3D11_DYNAMIC_SLOT
 {
     D3DKMT_HANDLE hAllocation;
@@ -147,6 +158,7 @@ typedef struct _PS4_D3D11_RESOURCE
     BOOL NativeMips;        /* Native mip chain with PS4_3D_SRV_FLAG_NATIVE_MIPS views. */
     BOOL BcTiled;
     BOOL BcExpanded;
+    BOOL DepthTiled;        /* Depth micro tiles, with float depth and a stencil plane for D24S8 and D32S8. */
     BYTE *BcShadow;         /* Linear rows of blocks that the CPU maps while BcTiled is set. */
     FLOAT ResourceMinLod;
 
