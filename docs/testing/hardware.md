@@ -534,7 +534,9 @@ first slice of the view.
 ### Class linkage cases
 
 The `linkage` cases use a feature level 11_0 device, so they need `-gates on` and a restart
-like the `tess` cases. Start with `linkage_functions`, whose classes have no data.
+like the `tess` cases.
+Their shaders are compiled ahead of time from `linkage.hlsl`, because Wine's `d3dcompiler_47.dll`
+has no interfaces. Start with `linkage_functions`, whose classes have no data.
 
 - `linkage_members` fails only for the instances with a first vector above 0 if the runtime
   passes the offset of an instance in bytes and not in vectors.
