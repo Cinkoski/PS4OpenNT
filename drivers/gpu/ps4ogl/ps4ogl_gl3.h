@@ -417,6 +417,10 @@ BOOL Ps4OglCreateShaderBo(
 VOID Ps4OglDestroyShaderBo(
     _In_opt_ PVOID KmtDeviceOpaque,
     _In_ ULONG BoHandle);
+/* Opt-in counters of program draws, see <ps4/ps4_umd_stats.h>. */
+LONGLONG Ps4OglStatsDrawBegin(VOID);
+VOID Ps4OglStatsDrawEnd(_In_ LONGLONG Started);
+
 BOOL Ps4OglSubmitGl3ProgDraw(
     _In_ const PS4OGL_PROG_DRAW_DESC *Desc);
 BOOL Ps4OglSubmitBuiltinColorDraw(
