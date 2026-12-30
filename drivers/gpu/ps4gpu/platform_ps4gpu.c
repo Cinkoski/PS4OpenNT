@@ -19,6 +19,7 @@
 #include "ps4_uvd_test_idr.h"
 #include "ps4_wddm_dma.h"
 #include "ps4_wddm_state_core.h"
+#include <ps4/ps4_formats.h>
 #include <ps4/ps4gpu_model.h>
 #include <ps4/ps4warmdma.h>
 #include <ps4/rxgkvidmmtransfer.h>
