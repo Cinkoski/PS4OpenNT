@@ -293,6 +293,49 @@ TestShaderResourceViews(void)
           Binding.Flags == PS4_3D_SRV_FLAG_NATIVE_MIP2D && Binding.ByteSize == Res.ByteSize);
 }
 
+/* D24S8 and D32S8 both keep float depth and a stencil plane behind it. */
+static void
+TestStencilViews(void)
+{
+    PS4_D3D11_RESOURCE Res = {.hAllocation = 1, .Dimension = D3D10DDIRESOURCE_TEXTURE2D,
+        .BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE | D3D10_DDI_BIND_DEPTH_STENCIL, .MipLevels = 1, .ArraySize = 3,
+        .SubresourceCount = 3, .BytesPerPixel = 4, .DxgiFormat = DXGI_FORMAT_D32_FLOAT, .Subresources = Subs};
+    PS4_D3D11_SRV Srv = {.Resource = &Res, .Dimension = D3D10DDIRESOURCE_TEXTURE2D, .MipLevels = 1, .ArraySize = 1};
+    /* 100 x 30 texels: a pitch of 128 and 32 rows. */
+    const UINT Depth = 128 * 4 * 32, Slice = Depth + 128 * 32;
+    const PS4_3D_FORMAT Formats[] = {PS4_3D_FMT_D24_UNORM_S8_UINT, PS4_3D_FMT_D32_FLOAT_S8X24_UINT};
+    PS4_3D_SRV_BINDING Binding = {0};
+    UINT Offset, i, a;
+
+    for (a = 0; a < 3; ++a)
+        Subs[a] = (PS4_D3D11_SUBRESOURCE){a * Slice, 100, 30, 1, 512, Slice};
+    Res.ByteSize = Res.TotalAllocBytes = 3 * Slice;
+    for (i = 0; i < 2; ++i)
+    {
+        Res.Ps4Format = Formats[i];
+        Srv.Subresource = Srv.FirstArraySlice = 2;
+        Srv.Ps4Format = PS4_3D_FMT_S8_UINT_IN_Y;
+        CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE));
+        CHECK(Offset == 2 * Slice + Depth && Binding.Format == PS4_3D_FMT_S8_UINT_IN_Y && Binding.PitchBytes == 128 &&
+              Binding.Width == 100 && Binding.Height == 30 && Binding.ByteSize == 128 * 32 && Binding.DepthOrArray == 1);
+        CHECK(Binding.Flags == (PS4_3D_SRV_FLAG_DEPTH_1D_TILED | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D_ARRAY)));
+        Res.TotalAllocBytes -= 1;
+        CHECK(!Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE));
+        Res.TotalAllocBytes += 1;
+        Srv.Ps4Format = i ? PS4_3D_FMT_D32_FLOAT : PS4_3D_FMT_D24_UNORM_S8_UINT;
+        CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Offset == 2 * Slice && Binding.PitchBytes == 512);
+    }
+
+    /* Decoded BC textures have the encoding of the view. */
+    Res.BcExpanded = TRUE;
+    Res.Ps4Format = PS4_3D_FMT_BC1_UNORM;
+    Srv.Ps4Format = PS4_3D_FMT_BC1_SRGB;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Binding.Format == PS4_3D_FMT_R8G8B8A8_SRGB);
+    Res.Ps4Format = PS4_3D_FMT_BC3_SRGB;
+    Srv.Ps4Format = PS4_3D_FMT_BC3_UNORM;
+    CHECK(Ps4FillSrvBinding(&Srv, &Binding, &Offset, FALSE) && Binding.Format == PS4_3D_FMT_R8G8B8A8_UNORM);
+}
+
 static void
 TestTargetViews(void)
 {
@@ -385,6 +428,7 @@ main(void)
 {
     TestLayoutChoice();
     TestShaderResourceViews();
+    TestStencilViews();
     TestTargetViews();
     TestBlockCompressed();
     puts("PASS: native mip chains and their shader resource, storage and target views");
