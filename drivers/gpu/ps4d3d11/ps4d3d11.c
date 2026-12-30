@@ -10708,15 +10708,20 @@ Ps4EmitDrawRecord(
         }
         if (Res->MsaaSamples)
         {
-            if (i != 0U || View->ArraySize > 1U ||
+            if (((BoundRtvs || i != 0U) && !Dev->HasMsaaTargets) || View->ArraySize > 1U ||
                 (BlendState->AlphaToCoverage && !Dev->HasExperimentalMsaaCoverage))
             {
                 Ps4SetError(Dev, E_NOTIMPL);
                 return;
             }
-            Samples = Res->MsaaSamples;
-            Center = Res->MsaaCenter;
         }
+        if (BoundRtvs && (Samples != Res->MsaaSamples || Center != Res->MsaaCenter))
+        {
+            Ps4SetError(Dev, E_INVALIDARG);
+            return;
+        }
+        Samples = Res->MsaaSamples;
+        Center = Res->MsaaCenter;
         Sub = &Res->Subresources[View->Subresource];
         Bpp = (View->DxgiFormat != DXGI_FORMAT_UNKNOWN) ?
               Ps4DxgiFormatBpp(View->DxgiFormat) : Res->BytesPerPixel;
@@ -10759,14 +10764,14 @@ Ps4EmitDrawRecord(
     if (HasDsv)
         DepthSamples = Dsv->Resource->MsaaSamples;
     if ((Samples || DepthSamples) &&
-        (Mrt || (HasRtv && HasDsv && (Samples != DepthSamples || Center != Dsv->Resource->MsaaCenter ||
+        (BoundRtvs != 0 && HasDsv && (Samples != DepthSamples || Center != Dsv->Resource->MsaaCenter ||
           Dsv->Resource->Subresources[Dsv->Subresource].Width != TargetW ||
-          Dsv->Resource->Subresources[Dsv->Subresource].Height != TargetH))))
+          Dsv->Resource->Subresources[Dsv->Subresource].Height != TargetH)))
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
     }
-    if (!HasRtv)
+    if (BoundRtvs == 0)
     {
         Samples = DepthSamples;
         Center = HasDsv && Dsv->Resource->MsaaCenter;
@@ -11342,7 +11347,7 @@ Ps4EmitDrawRecord(
     }
     if (Samples)
     {
-        if (HasRtv)
+        if (BoundRtvs != 0)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR;
         if (HasDsv)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH;
@@ -11352,7 +11357,7 @@ Ps4EmitDrawRecord(
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_PER_SAMPLE;
         if (PsVar && PsVar->ExportsSampleMask)
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_MASK_EXPORT;
-        else if (PsVar && HasRtv && BlendState->AlphaToCoverage)
+        else if (PsVar && HasRtv && BlendState->AlphaToCoverage && (!Mrt || (Exports & 1U)))
             Cmd->Version |= PS4_WDDM_3D_CMD_VERSION_MSAA_ALPHA_COVERAGE;
         Cmd->RtvSampleCount = Samples;
         Cmd->RtvSampleMask = Dev->SampleMask;
@@ -15689,6 +15694,8 @@ Ps4CreateDevice(
                     (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_D24S8) != 0;
                 Dev->HasExperimentalMsaaArray = ExperimentalMsaa &&
                     (Info.Header.Reserved & PS4GPU_INFO_EXPERIMENTAL_MSAA_ARRAY) != 0;
+                Dev->HasMsaaTargets =
+                    (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_MSAA_TARGETS) != 0;
                 Dev->HasExperimentalMsaaDepthCopy = Dev->HasExperimentalMsaaDepth &&
                     (Info.Header.Reserved & PS4GPU_INFO_MSAA_DEPTH_COPY) != 0;
             }
