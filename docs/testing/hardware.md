@@ -325,6 +325,15 @@ ps4d3d11test limits
   `tess_scratch_hs` apart. Each has 64 draws of one hull shader: with all 256 registers and
   no scratch buffer, with 64 registers and the scratch buffer, and with both. If
   `tess_hs_wide` hangs, the scratch buffer is not the cause.
+- `tess_hs_wide` hung a PS4 Slim in 3 of 3 runs on 2026-12-30, and `tess_hs_array` passed 10
+  of 10. The hull shader waited for a compute unit on an idle GPU. The driver now keeps the
+  vertex shader in front of a hull shader with more than 64 registers off CU0 and CU1, where
+  the golden registers reserve resources. No console has tested this. `tess_hs_128`, `_192`,
+  `_224`, `_240` and `_252` are the same draws with that many registers, to find the limit
+  if it still hangs.
+- Several hangs within a minute end in a blue screen. Run one of these cases for each
+  command, in ascending order of the registers. **Stop at the first failure**, do not repeat
+  it, and save the kernel log: a later case would only hang again.
 - For a hang, the kernel log has lines with `GFX7 hang` from before the reset. The last one
   counts the valid waves. With waves, the lines above it have the program counter and the
   instruction at which they stand. Without waves, the GPU could not start the next one, and
