@@ -13324,18 +13324,27 @@ Ps4SoSetTargets(D3D10DDI_HDEVICE hDevice, UINT Count, UINT ClearCount,
     memcpy(Dev->SoTargets, Targets, sizeof(Targets));
     memcpy(Dev->SoOffsetBytes, TargetOffsets, sizeof(TargetOffsets));
 }
+/*
+ * The runtime reports that a later command reads what an earlier one wrote. The miniport runs
+ * the commands in order, flushes the caches after each of them and waits between engines, both
+ * within one submission and across two, so submitting here would only cost time. Functions that
+ * read with the CPU submit the commands themselves.
+ */
+static VOID
+Ps4NoteReadAfterWrite(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_RESOURCE *Res)
+{
+    if (Dev != NULL && Res != NULL)
+        Ps4UmdStatsAdd(PS4_UMD_STAT_HAZARDS,
+                       Dev->CommandOffset > 0 && Res->LastQueuedBatch == Dev->CurrentBatch);
+}
+
 static VOID APIENTRY
 Ps4ResourceReadAfterWriteHazard(
     D3D10DDI_HDEVICE hDevice,
     D3D10DDI_HRESOURCE hResource)
 {
-    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    PS4_D3D11_RESOURCE *Resource = (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
-    HRESULT Hr;
-
-    Hr = Ps4FlushIfResourceQueued(Dev, Resource, PS4_UMD_STAT_FLUSH_HAZARD);
-    if (FAILED(Hr))
-        Ps4SetError(Dev, Hr);
+    Ps4NoteReadAfterWrite((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                          (const PS4_D3D11_RESOURCE *)hResource.pDrvPrivate);
 }
 
 static VOID APIENTRY
@@ -13344,15 +13353,11 @@ Ps4ShaderResourceViewReadAfterWriteHazard(
     D3D10DDI_HSHADERRESOURCEVIEW hView,
     D3D10DDI_HRESOURCE hResource)
 {
-    PS4_D3D11_DEVICE *Dev = (PS4_D3D11_DEVICE *)hDevice.pDrvPrivate;
-    PS4_D3D11_SRV *View = (PS4_D3D11_SRV *)hView.pDrvPrivate;
-    PS4_D3D11_RESOURCE *Resource = View != NULL ? View->Resource
-                                                : (PS4_D3D11_RESOURCE *)hResource.pDrvPrivate;
-    HRESULT Hr;
+    const PS4_D3D11_SRV *View = (const PS4_D3D11_SRV *)hView.pDrvPrivate;
 
-    Hr = Ps4FlushIfResourceQueued(Dev, Resource, PS4_UMD_STAT_FLUSH_HAZARD);
-    if (FAILED(Hr))
-        Ps4SetError(Dev, Hr);
+    Ps4NoteReadAfterWrite((PS4_D3D11_DEVICE *)hDevice.pDrvPrivate,
+                          View != NULL ? View->Resource
+                                       : (const PS4_D3D11_RESOURCE *)hResource.pDrvPrivate);
 }
 static VOID APIENTRY Ps4NoopSetTextFilterSize(D3D10DDI_HDEVICE d, UINT w, UINT h) { (VOID)d; (VOID)w; (VOID)h; }
 static VOID APIENTRY
