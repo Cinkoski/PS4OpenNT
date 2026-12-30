@@ -295,14 +295,16 @@ DXVK on lavapipe passes all but two: it cannot create shared handles there
 ### Shader limit cases
 
 The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
-device. Only the `limits_scratch_*` cases need `-gates on`:
+device. All but the first two need `-gates on`:
 
 ```bat
 ps4d3d11test limits
 ```
 
-- `limits_temps`, `limits_nested_blocks`, `limits_constant_table` and `limits_gs_inputs`
-  use only the registers of the GPU. A failure there is one of the shader compiler.
+- `limits_temps` and `limits_nested_blocks` use only the registers of the GPU. A failure
+  there is one of the shader compiler. `limits_constant_table` and `limits_gs_inputs` need no
+  more with the `d3dcompiler_47.dll` of Microsoft, but the one of Wine copies the table and
+  the inputs into arrays, which need the gate `scratch`.
 - `limits_scratch_*` need the gate `scratch`: their shaders keep registers and arrays in a
   scratch buffer. No console has run this path yet, and it has no probe at the start.
   Start with `limits_scratch_array`, whose shader is the shortest.

@@ -340,8 +340,9 @@ const Case LimitCases[] =
 {
     {"limits_temps", 0, Temps, "pixel shader with 54 registers of four components, no scratch buffer"},
     {"limits_nested_blocks", 0, NestedBlocks, "57 conditions and 3 loops within one another"},
-    {"limits_constant_table", 0, ConstantTable, "table of 1500 constants in the code"},
-    {"limits_gs_inputs", GS, GsInputs, "geometry shader reads 6 vertices of 15 vectors"},
+    /* The HLSL compiler of Wine copies the table and the inputs into arrays, which need the scratch buffer. */
+    {"limits_constant_table", GATE_SCRATCH, ConstantTable, "table of 1500 constants in the code"},
+    {"limits_gs_inputs", GS | GATE_SCRATCH, GsInputs, "geometry shader reads 6 vertices of 15 vectors"},
     {"limits_scratch_ps", GATE_SCRATCH, PsTemps, "pixel shader with 200 registers"},
     {"limits_scratch_ps_waves", GATE_SCRATCH, PsWaves, "same, 100 registers, 512x512 pixels"},
     {"limits_scratch_array", GATE_SCRATCH, PsArray, "pixel shader with an array of 300 elements"},
