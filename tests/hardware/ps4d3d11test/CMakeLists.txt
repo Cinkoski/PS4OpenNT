@@ -21,6 +21,7 @@ ps4_add_console(ps4d3d11test
         cs.cpp
         fl11.cpp
         omuav.cpp
+        linkage.cpp
     IMPORTS advapi32 msvcrt kernel32
     STATIC uuid)
 # The SDK's stdio.h redeclares two imported functions as inline in C++.
