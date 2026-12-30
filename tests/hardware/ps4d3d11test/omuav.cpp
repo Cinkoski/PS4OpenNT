@@ -1226,6 +1226,596 @@ static void Rebinding(Test &T)
     T.ExpectWords("second view", Counters[1], Other, 8);
 }
 
+/* ------------------------------------------------------------- textures -- */
+
+/* First and Count are the slices of an array or a volume. */
+static ID3D11UnorderedAccessView *View(Test &T, ID3D11Resource *Texture, DXGI_FORMAT Format,
+                                       D3D11_UAV_DIMENSION Dimension, UINT Mip = 0, UINT First = 0, UINT Count = 0)
+{
+    D3D11_UNORDERED_ACCESS_VIEW_DESC Desc = {};
+
+    Desc.Format = Format;
+    Desc.ViewDimension = Dimension;
+    /* The members of the other dimensions have the same places. */
+    Desc.Texture2DArray.MipSlice = Mip;
+    Desc.Texture2DArray.FirstArraySlice = First;
+    Desc.Texture2DArray.ArraySize = Count;
+    return T.Uav(Texture, &Desc);
+}
+
+static UINT *Filler(Test &T, UINT Words)
+{
+    UINT *Result = (UINT *)T.Memory(Words * 4);
+
+    for (UINT i = 0; i < Words; ++i)
+        Result[i] = FILL;
+    return Result;
+}
+
+/* Textures of 32-bit texels in which every texel is FILL. */
+static ID3D11Texture1D *Line(Test &T, DXGI_FORMAT Format, UINT Width, UINT Slices)
+{
+    const D3D11_TEXTURE1D_DESC Desc = {Width, 1, Slices, Format, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_SUBRESOURCE_DATA Slice = {Filler(T, Width), Width * 4, Width * 4};
+    D3D11_SUBRESOURCE_DATA Initial[8];
+
+    for (UINT i = 0; i < Slices; ++i)
+        Initial[i] = Slice;
+    return T.Texture1d(Desc, Initial);
+}
+
+static ID3D11Texture2D *Image2d(Test &T, DXGI_FORMAT Format, UINT Width, UINT Height, UINT Slices)
+{
+    return T.Texture(Format, Width, Height, Slices, D3D11_BIND_UNORDERED_ACCESS, Filler(T, Width * Height * Slices), Width * 4);
+}
+
+/* Levels of 32-bit texels in which every texel is FILL. */
+static ID3D11Texture2D *Levels2d(Test &T, UINT Width, UINT Height, UINT Levels, UINT Slices)
+{
+    D3D11_SUBRESOURCE_DATA Initial[16];
+
+    for (UINT i = 0; i < Levels * Slices; ++i)
+    {
+        Initial[i].pSysMem = Filler(T, Width * Height);
+        Initial[i].SysMemPitch = Width * 4;
+        Initial[i].SysMemSlicePitch = 0;
+    }
+    return T.Mips(DXGI_FORMAT_R32_UINT, Width, Height, Levels, Slices, D3D11_BIND_UNORDERED_ACCESS, 0, Initial);
+}
+
+static ID3D11Texture3D *Volume(Test &T, DXGI_FORMAT Format, UINT Width, UINT Height, UINT Depth, UINT Levels = 1)
+{
+    const D3D11_TEXTURE3D_DESC Desc = {Width, Height, Depth, Levels, Format, D3D11_USAGE_DEFAULT,
+                                       D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_SUBRESOURCE_DATA Level = {Filler(T, Width * Height * Depth), Width * 4, Width * Height * 4};
+    const D3D11_SUBRESOURCE_DATA Initial[4] = {Level, Level, Level, Level};
+
+    return T.Texture3d(Desc, Initial);
+}
+
+/* A draw stores into each texel, and another one replaces it by a function of itself. */
+static void Texture(Test &T)
+{
+    static const char Store[] =
+        PS_IN
+        "RWTexture2D<uint> Image : register(u1);\n"
+        "float4 main(PI i) : SV_Target { uint k = At(i); Image[(uint2)i.p.xy] = k * 3 + 1; return Color(1, 2, 3, 4); }\n";
+    static const char Update[] =
+        PS_IN
+        "RWTexture2D<uint> Image : register(u1);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint v = Image[(uint2)i.p.xy]; Image[(uint2)i.p.xy] = v * 2;\n"
+        "  return Color(v & 255, v >> 8, 7, 8); }\n";
+    UINT Expected[PIXELS];
+    ID3D11Texture2D *Image = Image2d(T, DXGI_FORMAT_R32_UINT, SIDE, SIDE, 1);
+    ID3D11UnorderedAccessView *Uav = T.Uav(Image);
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    T.Ps(Store, "ps_5_0");
+    Bind(T, 1, NULL, 1, 1, &Uav);
+    T.Draw(6);
+    T.Ps(Update, "ps_5_0");
+    T.Draw(6);
+    Pixels Color = T.Image();
+    for (UINT k = 0; k < PIXELS; ++k)
+    {
+        const UINT v = k * 3 + 1;
+        Expected[k] = v * 2;
+        Color.Data[k] = PIXEL(v & 255, v >> 8, 7, 8);
+    }
+    T.Expect(Color);
+    ExpectTexels(T, "Texture2D", Image, 0, SIDE, SIDE, 1, 1, Expected);
+}
+
+/* Like Types, with one texture of each dimension. The last one is UNORM, but the shader says
+ * float4, as many applications do. */
+static void TextureKinds(Test &T)
+{
+#define KINDS \
+    PS_IN \
+    "RWTexture1D<int> Line : register(u1);\n" \
+    "RWTexture1DArray<float> Lines : register(u2);\n" \
+    "RWTexture2D<uint> Image : register(u3);\n" \
+    "RWTexture2DArray<uint> Images : register(u4);\n" \
+    "RWTexture3D<uint> Volume : register(u5);\n" \
+    "RWTexture2D<float4> Colors : register(u6);\n"
+    static const char Store[] =
+        KINDS
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint k = At(i); uint2 p = (uint2)i.p.xy;\n"
+        "  Line[p.x] = 5 - (int)p.x; Lines[uint2(p.x, p.y & 3)] = p.x * 0.5 + (p.y & 3);\n"
+        "  Image[p] = k * 7; Images[uint3(p, 0)] = k + 1; Images[uint3(p, 1)] = k * 5;\n"
+        "  Volume[uint3(p, k & 3)] = k + 9; Colors[p] = Color(p.x, p.y, 51, 255);\n"
+        "  return Color(1, 2, 3, 4); }\n";
+    static const char Load[] =
+        KINDS
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint k = At(i), bad = 0; uint2 p = (uint2)i.p.xy;\n"
+        "  uint a = Image[p], b = Images[uint3(p, 0)], c = Images[uint3(p, 1)], d = Volume[uint3(p, k & 3)];\n"
+        "  if (Line[p.x] != 5 - (int)p.x) bad |= 1;\n"
+        "  if (Lines[uint2(p.x, p.y & 3)] != p.x * 0.5 + (p.y & 3)) bad |= 2;\n"
+        "  if (a != k * 7) bad |= 4;\n"
+        "  if (b != k + 1 || c != k * 5) bad |= 8;\n"
+        "  if (d != k + 9 || Volume[uint3(p, (k + 1) & 3)] != 0xfeedface) bad |= 16;\n"
+        "  Image[p] = b; Images[uint3(p, 0)] = c; Images[uint3(p, 1)] = d; Volume[uint3(p, k & 3)] = a;\n"
+        "  return Color(bad, 9, 9, 9); }\n";
+#undef KINDS
+    enum { SLICES = 6, LAYERS = 5, DEPTH = 4 };
+    UINT Expected[PIXELS], *Texels = Filler(T, PIXELS * DEPTH);
+    ID3D11Texture1D *Line1 = Line(T, DXGI_FORMAT_R32_SINT, SIDE, 1);
+    ID3D11Texture1D *Lines = Line(T, DXGI_FORMAT_R32_FLOAT, SIDE, SLICES);
+    ID3D11Texture2D *Image = Image2d(T, DXGI_FORMAT_R32_UINT, SIDE, SIDE, 1);
+    ID3D11Texture2D *Images = Image2d(T, DXGI_FORMAT_R32_UINT, SIDE, SIDE, LAYERS);
+    ID3D11Texture3D *Volume3 = Volume(T, DXGI_FORMAT_R32_UINT, SIDE, SIDE, DEPTH);
+    ID3D11Texture2D *Colors = Image2d(T, DXGI_FORMAT_R8G8B8A8_UNORM, SIDE, SIDE, 1);
+    ID3D11UnorderedAccessView *Views[6] =
+    {
+        T.Uav(Line1), View(T, Lines, DXGI_FORMAT_R32_FLOAT, D3D11_UAV_DIMENSION_TEXTURE1DARRAY, 0, 1, 4), T.Uav(Image),
+        View(T, Images, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 0, 2, 2), T.Uav(Volume3), T.Uav(Colors),
+    };
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    T.Ps(Store, "ps_5_0");
+    Bind(T, 1, NULL, 1, 6, Views);
+    T.Draw(6);
+    T.Ps(Load, "ps_5_0");
+    T.Draw(6);
+    T.Expect(T.Image(PIXEL(0, 9, 9, 9)));
+    for (UINT x = 0; x < SIDE; ++x)
+        Expected[x] = 5U - x;
+    ExpectTexels(T, "Texture1D", Line1, 0, SIDE, 1, 1, 1, Expected);
+    for (UINT s = 0; s < SLICES; ++s)
+    {
+        for (UINT x = 0; x < SIDE; ++x)
+        {
+            const float Value = x * 0.5f + (s - 1);
+            Expected[x] = FILL;
+            if (s >= 1 && s < 5)
+                memcpy(&Expected[x], &Value, 4);
+        }
+        ExpectTexels(T, "Texture1DArray", Lines, s, SIDE, 1, 1, 1, Expected);
+    }
+    for (UINT k = 0; k < PIXELS; ++k)
+    {
+        Expected[k] = k + 1;
+        Texels[(k & 3) * PIXELS + k] = k * 7;
+    }
+    ExpectTexels(T, "Texture2D", Image, 0, SIDE, SIDE, 1, 1, Expected);
+    ExpectTexels(T, "Texture3D", Volume3, 0, SIDE, SIDE, DEPTH, 1, Texels);
+    for (UINT s = 0; s < LAYERS; ++s)
+    {
+        for (UINT k = 0; k < PIXELS; ++k)
+            Expected[k] = s == 2 ? k * 5 : s == 3 ? k + 9 : FILL;
+        ExpectTexels(T, "Texture2DArray", Images, s, SIDE, SIDE, 1, 1, Expected);
+    }
+    for (UINT k = 0; k < PIXELS; ++k)
+        Expected[k] = PIXEL(k % SIDE, k / SIDE, 51, 255);
+    ExpectTexels(T, "UNORM", Colors, 0, SIDE, SIDE, 1, 1, Expected);
+}
+
+/* Each view is one level, of sizes that are no powers of two; what else the resources hold
+ * stays. Stores behind the edges of the smaller levels do nothing. */
+static void TextureLevels(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "RWTexture2DArray<uint> L0 : register(u1);\n"
+        "RWTexture2DArray<uint> L1 : register(u2);\n"
+        "RWTexture2D<uint> L2 : register(u3);\n"
+        "RWTexture3D<uint> V1 : register(u4);\n"
+        "void main(PI i) {\n"
+        "  uint2 p = (uint2)i.p.xy; uint v = p.x | p.y << 8;\n"
+        "  L0[uint3(p, 0)] = v | 1 << 16; L1[uint3(p, 0)] = v | 2 << 16; L1[uint3(p, 1)] = v | 3 << 16;\n"
+        "  L2[p] = v | 4 << 16;\n"
+        "  for (uint z = 0; z < 4; ++z) V1[uint3(p, z)] = v | (5 + z) << 16; }\n";
+    enum { WIDTH = 20, HEIGHT = 12, LEVELS = 3, SLICES = 3, DEPTH = 6 };
+    ID3D11Texture2D *Array = Levels2d(T, WIDTH, HEIGHT, LEVELS, SLICES);
+    ID3D11Texture2D *Single = Levels2d(T, WIDTH, HEIGHT, LEVELS, 1);
+    ID3D11Texture3D *Volume3 = Volume(T, DXGI_FORMAT_R32_UINT, WIDTH, HEIGHT, DEPTH, LEVELS);
+    ID3D11UnorderedAccessView *Views[4] =
+    {
+        View(T, Array, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 0, 2, 1),
+        View(T, Array, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 1, 0, 2),
+        View(T, Single, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2D, 2),
+        View(T, Volume3, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE3D, 1, 0, DEPTH / 2),
+    };
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 0, NULL, 1, 4, Views);
+    T.Draw(6);
+    for (UINT m = 0; m < LEVELS; ++m)
+    {
+        const UINT w = WIDTH >> m, h = HEIGHT >> m, d = DEPTH >> m ? DEPTH >> m : 1;
+        UINT *Expected = (UINT *)T.Memory(w * h * d * 4);
+
+        for (UINT s = 0; s < SLICES + 1; ++s)
+        {
+            const UINT Mark = s == SLICES ? (m == 2 ? 4 : 0) : m == 0 ? (s == 2 ? 1 : 0) : m == 1 && s < 2 ? 2 + s : 0;
+            char What[32];
+
+            for (UINT i = 0; i < w * h; ++i)
+                Expected[i] = Mark ? i % w | i / w << 8 | Mark << 16 : FILL;
+            sprintf(What, "level %u slice %u%s", m, s, s == SLICES ? ", the Texture2D" : "");
+            ExpectTexels(T, What, s == SLICES ? Single : Array, s == SLICES ? m : s * LEVELS + m, w, h, 1, 1, Expected);
+        }
+        for (UINT i = 0; i < w * h * d; ++i)
+            Expected[i] = m == 1 ? i % w | i / w % h << 8 | (5 + i / w / h) << 16 : FILL;
+        ExpectTexels(T, "Texture3D level", Volume3, m, w, h, d, 1, Expected);
+    }
+}
+
+/* A view of slices 1 to 3 of six. */
+static void VolumeSlices(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "RWTexture3D<uint> Volume : register(u1);\n"
+        "void main(PI i) {\n"
+        "  uint3 p = uint3(i.p.xy, 0);\n"
+        "  for (; p.z < 4; ++p.z) { uint v = Volume[p]; Volume[p] = v == 0xfeedface ? p.x | p.y << 8 | p.z << 16 : 1; } }\n";
+    enum { WIDTH = 20, HEIGHT = 12, DEPTH = 6 };
+    UINT *Expected = Filler(T, WIDTH * HEIGHT * DEPTH);
+    ID3D11Texture3D *Volume3 = Volume(T, DXGI_FORMAT_R32_UINT, WIDTH, HEIGHT, DEPTH);
+    ID3D11UnorderedAccessView *Uav = View(T, Volume3, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE3D, 0, 1, 3);
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, WIDTH, HEIGHT, 0, 0);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 0, NULL, 1, 1, &Uav);
+    T.Draw(6);
+    for (UINT i = 0; i < WIDTH * HEIGHT * 3; ++i)
+        Expected[WIDTH * HEIGHT + i] = i % WIDTH | i / WIDTH % HEIGHT << 8 | i / WIDTH / HEIGHT << 16;
+    ExpectTexels(T, "Texture3D", Volume3, 0, WIDTH, HEIGHT, DEPTH, 1, Expected);
+}
+
+/* Like Atomics. The constants make the compiler use them as an address. */
+static void TextureAtomics(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "cbuffer C : register(b2) { uint4 At1; uint4 Value; };\n"
+        "RWTexture2D<uint> Image : register(u0);\n"
+        "RWTexture3D<int> Volume : register(u1);\n"
+        "RWTexture1DArray<uint> Lines : register(u2);\n"
+        "RWTexture1D<uint> Line : register(u3);\n"
+        "RWByteAddressBuffer Marks : register(u4);\n"
+        "void main(PI i) {\n"
+        "  uint k = At(i) + i.n * 1024, t, old;\n"
+        "  InterlockedAdd(Image[uint2(3, 5)], 1, t); Marks.InterlockedAdd((t & 4095) * 4, 1);\n"
+        "  InterlockedAdd(Image[At1.xy], Value.x);\n"
+        "  InterlockedMin(Image[uint2(7, 0)], k + 5); InterlockedMax(Image[uint2(0, 7)], k);\n"
+        "  InterlockedOr(Image[uint2(1, 0)], 1u << (k & 31)); InterlockedAnd(Image[uint2(2, 0)], ~(1u << (k & 15)));\n"
+        "  InterlockedXor(Image[uint2(3, 0)], k * 0x10001);\n"
+        "  InterlockedCompareExchange(Image[uint2(4, 4)], 0, 77, old); if (old == 0) InterlockedAdd(Line[1], 1);\n"
+        "  InterlockedExchange(Image[uint2(5, 4)], 88, old); if (old == 0) InterlockedAdd(Line[2], 1);\n"
+        "  InterlockedMin(Volume[uint3(1, 2, 3)], 9 - (int)k); InterlockedMax(Volume[uint3(3, 0, 1)], (int)k - 5000);\n"
+        "  InterlockedAdd(Lines[uint2(k & 3, 2)], 1);\n"
+        "  InterlockedAdd(Lines[At1.zw], 1, t); Marks.InterlockedAdd((t & 4095) * 4, 256); }\n";
+    enum { LAYERS = 4, RUNS = LAYERS * PIXELS, SIZE = 8 };
+    static const UINT Constants[8] = {6, 1, 3, 1, 2, 0, 0, 0};
+    UINT Image[SIZE * SIZE] = {}, Ints[64] = {}, Slices[4 * 3] = {}, Single[8] = {};
+    UINT *Marks = (UINT *)T.Memory(RUNS * 4);
+    const D3D11_TEXTURE1D_DESC LineDesc = {8, 1, 1, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_TEXTURE1D_DESC LinesDesc = {4, 1, 3, DXGI_FORMAT_R32_UINT, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_TEXTURE3D_DESC VolumeDesc = {4, 4, 4, 1, DXGI_FORMAT_R32_SINT, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_SUBRESOURCE_DATA IntData = {Ints, 16, 64}, SingleData = {Single, 32, 32};
+    const D3D11_SUBRESOURCE_DATA SliceData[3] = {{Slices, 16, 16}, {Slices, 16, 16}, {Slices, 16, 16}};
+    ID3D11Texture2D *Texture2;
+    ID3D11Texture3D *Texture3;
+    ID3D11Texture1D *Texture1, *Array1;
+    ID3D11Buffer *MarkBuffer = Zeros(T, RUNS), *Constant = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, Constants, sizeof(Constants));
+    ID3D11UnorderedAccessView *Views[5];
+    Rects R = {};
+
+    Image[7] = Image[2] = ~0U;
+    Ints[1 * 16 + 3] = 0x80000000U;
+    Texture2 = T.Texture(DXGI_FORMAT_R32_UINT, SIZE, SIZE, 1, D3D11_BIND_UNORDERED_ACCESS, Image, SIZE * 4);
+    Texture3 = T.Texture3d(VolumeDesc, &IntData);
+    Array1 = T.Texture1d(LinesDesc, SliceData);
+    Texture1 = T.Texture1d(LineDesc, &SingleData);
+    Views[0] = T.Uav(Texture2);
+    Views[1] = T.Uav(Texture3);
+    Views[2] = T.Uav(Array1);
+    Views[3] = T.Uav(Texture1);
+    Views[4] = RawView(T, MarkBuffer, RUNS);
+    T.Targets(SIDE, SIDE);
+    for (UINT n = 0; n < LAYERS; ++n)
+        R.Add(0, 0, SIDE, SIDE, 0, n);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 0, NULL, 0, 5, Views);
+    if (T.Bad())
+        return;
+    T.Ctx->PSSetConstantBuffers(2, 1, &Constant);
+    T.Draw(R.Count);
+    for (UINT k = 0; k < RUNS; ++k)
+    {
+        Image[1] |= 1U << (k & 31);
+        Image[2] &= ~(1U << (k & 15));
+        Image[3] ^= k * 0x10001;
+        Marks[k] = 0x101;
+    }
+    Image[5 * SIZE + 3] = RUNS;
+    Image[1 * SIZE + 6] = 2 * RUNS;
+    Image[7] = 5;
+    Image[7 * SIZE] = RUNS - 1;
+    Image[4 * SIZE + 4] = 77;
+    Image[4 * SIZE + 5] = 88;
+    Single[1] = Single[2] = 1;
+    Ints[3 * 16 + 2 * 4 + 1] = 9U - (RUNS - 1);
+    Ints[1 * 16 + 3] = RUNS - 1 - 5000U;
+    Slices[1 * 4 + 3] = RUNS;
+    for (UINT i = 0; i < 4; ++i)
+        Slices[2 * 4 + i] = RUNS / 4;
+    ExpectTexels(T, "Texture2D", Texture2, 0, SIZE, SIZE, 1, 1, Image);
+    ExpectTexels(T, "Texture3D", Texture3, 0, 4, 4, 4, 1, Ints);
+    ExpectTexels(T, "Texture1D", Texture1, 0, 8, 1, 1, 1, Single);
+    for (UINT s = 0; s < 3; ++s)
+        ExpectTexels(T, "Texture1DArray", Array1, s, 4, 1, 1, 1, Slices + s * 4);
+    T.ExpectWords("returned values", MarkBuffer, Marks, RUNS);
+    T.Expect(T.Image());
+}
+
+/* Like Bounds: the textures are smaller than the target, and one has slices around the view. */
+static void TextureBounds(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "RWTexture1D<uint> Line : register(u1);\n"
+        "RWTexture2D<uint> Image : register(u2);\n"
+        "RWTexture2DArray<uint> Images : register(u3);\n"
+        "RWTexture3D<uint> Volume : register(u4);\n"
+        "RWByteAddressBuffer Runs : register(u5);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint bad = 0; uint2 p = (uint2)i.p.xy; bool In = p.x < 12 && p.y < 10;\n"
+        "  if (Line[p.x] != (p.x < 12 ? 0xfeedface : 0)) bad |= 1;\n"
+        "  if (Image[p] != (In ? 0xfeedface : 0)) bad |= 2;\n"
+        "  if (Images[uint3(p, 1)] != (In ? 0xfeedface : 0)) bad |= 4;\n"
+        "  if (Images[uint3(p, 2)] != 0) bad |= 8;\n"
+        "  if (Volume[uint3(p, 2)] != (In ? 0xfeedface : 0)) bad |= 16;\n"
+        "  if (Volume[uint3(p, 3)] != 0) bad |= 32;\n"
+        "  if (Image[uint2(0x80000000 + p.x, p.y)] != 0 || Image[uint2(p.x, ~p.y)] != 0) bad |= 64;\n"
+        "  Line[p.x + 12] = 1; Image[p + uint2(12, 0)] = 2; Image[p + uint2(0, 10)] = 3; Image[~p] = 4;\n"
+        "  Images[uint3(p + uint2(12, 0), 0)] = 5; Images[uint3(p, 2)] = 6; Images[uint3(p, ~0u)] = 7;\n"
+        "  Volume[uint3(p, 3)] = 8; Volume[uint3(p + uint2(0, 10), 0)] = 9;\n"
+        "  Runs.InterlockedAdd(0, 1);\n"
+        "  return Color(bad, 5, 6, 7); }\n";
+    enum { WIDTH = 12, HEIGHT = 10 };
+    UINT *Expected = Filler(T, WIDTH * HEIGHT * 3), Runs[4] = {PIXELS};
+    ID3D11Texture1D *Line1 = Line(T, DXGI_FORMAT_R32_UINT, WIDTH, 1);
+    ID3D11Texture2D *Image = Image2d(T, DXGI_FORMAT_R32_UINT, WIDTH, HEIGHT, 1);
+    ID3D11Texture2D *Images = Image2d(T, DXGI_FORMAT_R32_UINT, WIDTH, HEIGHT, 4);
+    ID3D11Texture3D *Volume3 = Volume(T, DXGI_FORMAT_R32_UINT, WIDTH, HEIGHT, 3);
+    ID3D11Buffer *Counter = Zeros(T, 4);
+    ID3D11UnorderedAccessView *Views[5] =
+    {
+        T.Uav(Line1), T.Uav(Image), View(T, Images, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 0, 1, 2),
+        T.Uav(Volume3), RawView(T, Counter, 4),
+    };
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 1, NULL, 1, 5, Views);
+    T.Draw(6);
+    T.Expect(T.Image(PIXEL(0, 5, 6, 7)));
+    ExpectTexels(T, "Texture1D", Line1, 0, WIDTH, 1, 1, 1, Expected);
+    ExpectTexels(T, "Texture2D", Image, 0, WIDTH, HEIGHT, 1, 1, Expected);
+    for (UINT s = 0; s < 4; ++s)
+        ExpectTexels(T, "Texture2DArray", Images, s, WIDTH, HEIGHT, 1, 1, Expected);
+    ExpectTexels(T, "Texture3D", Volume3, 0, WIDTH, HEIGHT, 3, 1, Expected);
+    T.ExpectWords("pixels", Counter, Runs, 4);
+}
+
+/* Slots without a view return 0, drop stores and have no size. */
+static void TextureUnbound(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "RWTexture1D<uint> Line : register(u1);\n"
+        "RWTexture1DArray<float> Lines : register(u2);\n"
+        "RWTexture2D<uint> Image : register(u3);\n"
+        "RWTexture2DArray<int> Images : register(u4);\n"
+        "RWTexture3D<uint> Volume : register(u5);\n"
+        "RWTexture2D<unorm float4> Colors : register(u6);\n"
+        "RWByteAddressBuffer Runs : register(u7);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint k = At(i), bad = 0; uint2 p = (uint2)i.p.xy; uint3 s, t; uint4 u;\n"
+        "  if (Line[p.x] != 0 || Lines[p] != 0) bad |= 1;\n"
+        "  if (Image[p] != 0 || Images[uint3(p, 0)] != 0) bad |= 2;\n"
+        "  if (Volume[uint3(p, 0)] != 0) bad |= 4;\n"
+        "  Line.GetDimensions(s.x); Image.GetDimensions(s.y, s.z); Images.GetDimensions(t.x, t.y, t.z);\n"
+        "  Volume.GetDimensions(u.x, u.y, u.z); Lines.GetDimensions(u.w, k);\n"
+        "  if (any(s) || any(t) || any(u) || k) bad |= 8;\n"
+        "  Line[p.x] = 1; Lines[p] = 1; Image[p] = 1; Images[uint3(p, 0)] = 1; Volume[uint3(p, 0)] = 1; Colors[p] = 1;\n"
+        "  Runs.InterlockedAdd(0, 1);\n"
+        "  return Color(bad, 5, 6, 7); }\n";
+    UINT Runs[4] = {PIXELS};
+    ID3D11Buffer *Counter = Zeros(T, 4);
+    ID3D11UnorderedAccessView *Views[7] = {};
+    Rects R = {};
+
+    Views[6] = RawView(T, Counter, 4);
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 1, NULL, 1, 7, Views);
+    T.Draw(6);
+    T.Expect(T.Image(PIXEL(0, 5, 6, 7)));
+    T.ExpectWords("pixels", Counter, Runs, 4);
+}
+
+/* GetDimensions of a view of each kind. Every pixel stores the same words. */
+static void Dimensions(Test &T)
+{
+    static const char Textures[] =
+        "RWByteAddressBuffer Out : register(u0);\n"
+        "RWTexture1D<uint> Line : register(u1);\n"
+        "RWTexture1DArray<uint> Lines : register(u2);\n"
+        "RWTexture2D<uint> Image : register(u3);\n"
+        "RWTexture2DArray<uint> Images : register(u4);\n"
+        "RWTexture2DArray<uint> One : register(u5);\n"
+        "RWTexture3D<uint> Volume : register(u6);\n"
+        "void main() {\n"
+        "  uint3 s; float2 f;\n"
+        "  Line.GetDimensions(s.x); Out.Store(0, s.x);\n"
+        "  Lines.GetDimensions(s.x, s.y); Out.Store2(4, s.xy);\n"
+        "  Image.GetDimensions(s.x, s.y); Out.Store2(12, s.xy);\n"
+        "  Images.GetDimensions(s.x, s.y, s.z); Out.Store3(20, s);\n"
+        "  One.GetDimensions(s.x, s.y, s.z); Out.Store3(32, s);\n"
+        "  Volume.GetDimensions(s.x, s.y, s.z); Out.Store3(44, s);\n"
+        "  Image.GetDimensions(f.x, f.y); Out.Store2(56, asuint(f)); }\n";
+    static const char Buffers[] =
+        "RWByteAddressBuffer Out : register(u0);\n"
+        "RWByteAddressBuffer Raw : register(u1);\n"
+        "struct S { float3 a; };\n"
+        "RWStructuredBuffer<S> Structs : register(u2);\n"
+        "RWBuffer<uint> Typed : register(u3);\n"
+        "RWByteAddressBuffer NoRaw : register(u4);\n"
+        "RWStructuredBuffer<S> NoStructs : register(u5);\n"
+        "RWBuffer<float> NoTyped : register(u6);\n"
+        "void main() {\n"
+        "  uint3 s, t; uint n;\n"
+        "  Raw.GetDimensions(s.x); Structs.GetDimensions(s.y, n); Typed.GetDimensions(s.z);\n"
+        "  NoRaw.GetDimensions(t.x); NoStructs.GetDimensions(t.y, n); NoTyped.GetDimensions(t.z);\n"
+        "  Out.Store3(64, s); Out.Store3(76, t); Out.Store(88, n); }\n";
+    static const float Size[2] = {10, 6};
+    UINT Expected[24] = {31, 17, 3, 10, 6, 10, 6, 2, 9, 5, 1, 12, 6, 3, 0, 0, 40, 5, 11, 0, 0, 0, 12, FILL};
+    ID3D11Buffer *Out = T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, sizeof(Expected), RAW);
+    ID3D11Texture2D *Array = Levels2d(T, 20, 12, 3, 4);
+    ID3D11UnorderedAccessView *Views[7] =
+    {
+        RawView(T, Out, 24), T.Uav(Line(T, DXGI_FORMAT_R32_UINT, 31, 1)),
+        View(T, Line(T, DXGI_FORMAT_R32_UINT, 17, 6), DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE1DARRAY, 0, 2, 3),
+        View(T, Levels2d(T, 20, 12, 3, 1), DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2D, 1),
+        View(T, Array, DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 1, 1, 2),
+        View(T, Image2d(T, DXGI_FORMAT_R32_UINT, 9, 5, 1), DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE2DARRAY, 0, 0, 1),
+        View(T, Volume(T, DXGI_FORMAT_R32_UINT, 24, 12, 6, 2), DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_TEXTURE3D, 1, 0, 3),
+    };
+    Rects R = {};
+
+    memcpy(&Expected[14], Size, sizeof(Size));
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, 8, 8, 0, 0);
+    Shape(T, R);
+    T.Ps(Textures, "ps_5_0");
+    Bind(T, 0, NULL, 0, 7, Views);
+    T.Draw(6);
+    Views[1] = Part(T, T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, 256, RAW), DXGI_FORMAT_R32_TYPELESS, 8, 10,
+                    D3D11_BUFFER_UAV_FLAG_RAW);
+    Views[2] = Part(T, T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, 240, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 12),
+                    DXGI_FORMAT_UNKNOWN, 2, 5);
+    Views[3] = Part(T, T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS, 256), DXGI_FORMAT_R16_UINT, 3, 11);
+    Views[4] = Views[5] = Views[6] = NULL;
+    T.Ps(Buffers, "ps_5_0");
+    Bind(T, 0, NULL, 0, 7, Views);
+    T.Draw(6);
+    T.ExpectWords("sizes", Out, Expected, 24);
+}
+
+static void FormatTextures(Test &T) { TypedUavs(T, true, true); }
+static void FormatBuffers(Test &T) { TypedUavs(T, false, true); }
+
+/* One texture is a target, a view of a draw and of a dispatch, and a resource in turn. */
+static void TextureTurns(Test &T)
+{
+    static const char Render[] =
+        PS_IN
+        "uint main(PI i) : SV_Target { return At(i) * 3 + i.n; }\n";
+    static const char Update[] =
+        PS_IN
+        "RWTexture2D<uint> Image : register(u1);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint v = Image[(uint2)i.p.xy]; Image[(uint2)i.p.xy] = v * 2 + i.n; return Color(v & 255, v >> 8, 1, 1); }\n";
+    static const char Add[] =
+        "RWTexture2D<uint> Image : register(u0);\n"
+        "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { Image[id.xy] = Image[id.xy] + id.x; }\n";
+    static const char Read[] =
+        PS_IN
+        "Texture2D<uint> Image : register(t1);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint v = Image.Load(int3(i.p.xy, 0)); return Color(v & 255, v >> 8 & 255, v >> 16, i.n); }\n";
+    static const UINT Seven[4] = {7, 7, 7, 7};
+    UINT Values[PIXELS];
+    ID3D11Texture2D *Image = T.Texture(DXGI_FORMAT_R32_UINT, SIDE, SIDE, 1, D3D11_BIND_UNORDERED_ACCESS |
+                                       D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    ID3D11UnorderedAccessView *Uav = T.Uav(Image), *None = NULL;
+    ID3D11ShaderResourceView *Srv = T.Srv(Image), *NoSrv = NULL;
+    ID3D11RenderTargetView *Rtv = T.Rtv(Image);
+    ID3D11PixelShader *RenderPs = T.Ps(Render, "ps_5_0"), *UpdatePs = T.Ps(Update, "ps_5_0"), *ReadPs = T.Ps(Read, "ps_5_0");
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    for (UINT n = 1; n < 4; ++n)
+        R.Add(0, 0, SIDE, n == 1 ? SIDE / 2 : SIDE, 0, n);
+    Shape(T, R);
+    T.Cs(Add);
+    if (T.Bad())
+        return;
+    for (UINT Round = 0; Round < 2; ++Round)
+    {
+        T.Ctx->ClearUnorderedAccessViewUint(Uav, Seven);
+        T.Ctx->OMSetRenderTargets(1, &Rtv, NULL);
+        T.Ctx->PSSetShader(RenderPs, NULL, 0);
+        T.Draw(6);                              /* the upper half: k * 3 + 1 */
+        Bind(T, 1, NULL, 1, 1, &Uav);
+        T.Ctx->PSSetShader(UpdatePs, NULL, 0);
+        T.Draw(6, 6);                           /* * 2 + 2 */
+        T.Draw(6, 12);                          /* * 2 + 3 */
+        Bind(T, 1, NULL, 1, 1, &None);
+        T.CsUav(0, Uav);
+        T.Dispatch(SIDE / 8, SIDE / 8);         /* + x */
+        T.CsUav(0, NULL);
+        T.Ctx->PSSetShaderResources(1, 1, &Srv);
+        T.Ctx->PSSetShader(ReadPs, NULL, 0);
+        T.Draw(6, 12);
+        T.Ctx->PSSetShaderResources(1, 1, &NoSrv);
+    }
+    Pixels Expected = T.Image();
+    for (UINT k = 0; k < PIXELS; ++k)
+    {
+        Values[k] = ((k < PIXELS / 2 ? k * 3 + 1 : 7) * 2 + 2) * 2 + 3 + k % SIDE;
+        Expected.Data[k] = PIXEL(Values[k] & 255, Values[k] >> 8, 0, 3);
+    }
+    T.Expect(Expected);
+    ExpectTexels(T, "Texture2D", Image, 0, SIDE, SIDE, 1, 1, Values);
+}
+
 const Case OmUavCases[] =
 {
     /* The simple ones first, so that a hang in a later one costs least. */
@@ -1256,5 +1846,16 @@ const Case OmUavCases[] =
     {"om_uav_msaa", OM | GATE_MSAA, SampleShading, "4 samples: runs per pixel and per sample"},
     {"om_uav_msaa_depth_late", OM_MSAA, LateDepthSamples, "om_uav_depth_late with 4 samples"},
     {"om_uav_msaa_depth_early", OM_MSAA, EarlyDepthSamples, "om_uav_depth_early with 4 samples"},
+    {"om_uav_texture", OM, Texture, "stores and loads of one RWTexture2D"},
+    {"om_uav_texture_kinds", OM, TextureKinds, "textures of all dimensions, and arrays with an offset"},
+    {"om_uav_texture_levels", OM, TextureLevels, "views of single mip levels"},
+    {"om_uav_texture_slices", OM, VolumeSlices, "a view of some depth slices"},
+    {"om_uav_texture_atomics", OM, TextureAtomics, "all atomics on textures"},
+    {"om_uav_texture_bounds", OM, TextureBounds, "accesses past every edge of a texture"},
+    {"om_uav_format_textures", OM, FormatTextures, "stores into RWTexture2D of every format"},
+    {"om_uav_format_buffers", OM, FormatBuffers, "stores into RWBuffer of every format"},
+    {"om_uav_dimensions", OM, Dimensions, "GetDimensions of textures and buffers"},
+    {"om_uav_texture_turns", OM | GATE_COMPUTE, TextureTurns, "one texture as target, UAV and resource"},
+    {"om_uav_texture_unbound", OM, TextureUnbound, "texture slots without a view"},
 };
 const UINT OmUavCaseCount = ARRAYSIZE(OmUavCases);
