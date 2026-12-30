@@ -200,9 +200,9 @@ Both logs, complete, are the test result.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
-  `queries`, `tess`, `cs`, `fl11` or `omuav` one group,
-  `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
-  but `dynamic_linkage` should pass; that has not been tried.
+  `queries`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
+  group, `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
+  should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
 
@@ -529,6 +529,18 @@ self-test passes at the start; `-gates on` has no value for it.
 
 DXVK on lavapipe passes all of them but `cs_uav_texture3d_slices`, where it ignores the
 first slice of the view.
+
+### Class linkage cases
+
+The `linkage` cases use a feature level 11_0 device, so they need `-gates on` and a restart
+like the `tess` cases. Start with `linkage_functions`, whose classes have no data.
+
+- `linkage_members` fails only for the instances with a first vector above 0 if the runtime
+  passes the offset of an instance in bytes and not in vectors.
+- `linkage_images` and `linkage_mixed` need the textures `t0` to `t3` and the samplers `s0` and `s1`:
+  a linear filter adds 10 to each byte.
+- `linkage_indexed` and `linkage_branches` draw with one shader object and 8 instances, then with
+  8 others. Pixels 0 to 9 belong to the first set.
 
 ### Output-merger UAV cases
 
