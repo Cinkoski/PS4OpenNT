@@ -2384,6 +2384,58 @@ static void ScratchVs(Test &T) { ScratchStages(T, 0, 0); }
 static void ScratchHs(Test &T) { ScratchStages(T, 1, 1); }
 static void ScratchDs(Test &T) { ScratchStages(T, 2, 2); }
 
+/* 64 draws of one hull shader, so that its waves come to every compute unit. The hardware
+ * runs the hull shader on the compute unit of the vertex shader and cannot move it. */
+static void HullWaves(Test &T, const char *Function, UINT (*Value)(UINT, UINT), UINT Count)
+{
+    static const char Types[] =
+        "struct VO { uint v : V; };\n"
+        "struct PC { float e[4] : SV_TessFactor; float i[2] : SV_InsideTessFactor; uint n : NUMBER; };\n";
+    static const char Vs[] = "struct VO { uint v : V; }; VO main(uint id : ID) { VO o; o.v = id + 1; return o; }\n";
+    static const char Hs[] =
+        "PC Constants(InputPatch<VO, 4> v) {\n"
+        "  PC c; c.e[0] = c.e[1] = c.e[2] = c.e[3] = c.i[0] = c.i[1] = 2; c.n = (v[0].v - 1) / 4; return c; }\n"
+        "[domain(\"quad\")] [partitioning(\"integer\")] [outputtopology(\"triangle_cw\")]\n"
+        "[outputcontrolpoints(4)] [patchconstantfunc(\"Constants\")]\n"
+        "VO main(InputPatch<VO, 4> v, uint i : SV_OutputControlPointID) {\n"
+        "  VO o; o.v = %s(v[i].v); return o; }\n";
+    static const char Ds[] =
+        "[domain(\"quad\")]\n"
+        "GO main(PC c, float2 d : SV_DomainLocation, const OutputPatch<VO, 4> v) {\n"
+        "  GO o; o.p = Corner((c.n % 8 + d.x) * 4, (c.n / 8 + d.y) * 4);\n"
+        "  uint r = v[0].v ^ v[1].v ^ v[2].v ^ v[3].v;\n"
+        "  o.c = Color(r & 255, r >> 8 & 255, r >> 16 & 255, r >> 24); return o; }\n";
+    static const D3D11_INPUT_ELEMENT_DESC Element = VertexElements[0];
+    const UINT Patches = 16;
+    char *HsText = (char *)T.Memory(sizeof(Types) + sizeof(Hs) + 16);
+    char *DsText = (char *)T.Memory(sizeof(Types) + sizeof(Ds));
+
+    strcpy(HsText, Types);
+    sprintf(HsText + strlen(HsText), Hs, Function);
+    sprintf(DsText, "%s%s", Types, Ds);
+    T.Targets(32, 32);
+    ID3DBlob *Code = T.Compile("vs_5_0", Vs);
+    T.Vs(Code);
+    T.Hs(ManySource(T, Count, HsText));
+    T.Ds(DsText);
+    T.Ps(PsColor);
+    Vertices(T, Code, 4 * Patches * 4, 4, Two, &Element, 1);
+    T.Topology(PatchList(4));
+    for (UINT i = 0; i < 64 && !T.Bad(); ++i)
+        T.Draw(4 * Patches, i % 4 * 4 * Patches);
+    if (T.Bad())
+        return;
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < 4 * Patches; ++n)
+        Expected.Rect(n % 8 * 4, n / 8 * 4, 4, 4, Value(n * 4 + 1, Count) ^ Value(n * 4 + 2, Count) ^
+                      Value(n * 4 + 3, Count) ^ Value(n * 4 + 4, Count));
+    T.Expect(Expected);
+}
+
+static void HullWide(Test &T) { HullWaves(T, "Many", Many, 200); }
+static void HullArray(Test &T) { HullWaves(T, "Array", Array, 300); }
+static void HullScratch(Test &T) { HullWaves(T, "Many", Many, 800); }
+
 const Case TessellationCases[] =
 {
     {"tess_quad", TESS, QuadDomain, "quad patches, a different factor for every edge"},
@@ -2477,5 +2529,8 @@ const Case TessellationCases[] =
     {"tess_scratch_vs", TESS | GATE_SCRATCH, ScratchVs, "only the draw with 200 registers in the VS"},
     {"tess_scratch_hs", TESS | GATE_SCRATCH, ScratchHs, "same, HS"},
     {"tess_scratch_ds", TESS | GATE_SCRATCH, ScratchDs, "same, DS"},
+    {"tess_hs_wide", TESS | GATE_SCRATCH, HullWide, "64 draws, HS with all 256 GPU registers, no scratch buffer"},
+    {"tess_hs_array", TESS | GATE_SCRATCH, HullArray, "same, 64 GPU registers and an array in the scratch buffer"},
+    {"tess_hs_wide_scratch", TESS | GATE_SCRATCH, HullScratch, "same, 256 GPU registers and the scratch buffer"},
 };
 const UINT TessellationCaseCount = ARRAYSIZE(TessellationCases);

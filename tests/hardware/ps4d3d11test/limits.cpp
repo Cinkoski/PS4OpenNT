@@ -60,7 +60,7 @@ char *ManySource(Test &T, UINT Count, const char *Tail)
     return Text;
 }
 
-static UINT Array(UINT Seed, UINT Count)
+UINT Array(UINT Seed, UINT Count)
 {
     UINT (*a)[4] = (UINT (*)[4])malloc(Count * sizeof(*a)), v = Seed, r = 0;
 
