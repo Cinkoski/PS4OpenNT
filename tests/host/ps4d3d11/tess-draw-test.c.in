@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PS4OpenNT host-native tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     A tessellated D3D11 draw becomes a P43D record that the miniport accepts
+ * PURPOSE:     D3D11 draws, tessellated or with class linkage, become P43D records that the miniport accepts
  * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
  */
 
@@ -65,6 +65,7 @@ typedef char CHAR;
 
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HSHADER, D3D10DDI_HRTSHADER;
 typedef struct { void *handle; } D3D10DDI_HRTRESOURCE, D3D10DDI_HRTDEVICE, D3D10DDI_HRTADAPTER, D3D10DDI_HRTCORELAYER;
+typedef struct D3D11DDIARG_POINTERDATA D3D11DDIARG_POINTERDATA; /* Incomplete, as in the SDK. */
 typedef struct { int Unused; } D3DDDI_ADAPTERCALLBACKS, D3DDDI_DEVICECALLBACKS, D3D11DDI_CORELAYER_DEVICECALLBACKS,
     DXGI_DDI_BASE_CALLBACKS, PS4_D3D11_VIDEO_DECODER;
 typedef void *PPS4KMT_DEVICE;
@@ -2024,6 +2025,8 @@ TestScratch(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+#include "class-linkage.h"
+
 int main(void)
 {
     UINT Points;
@@ -2054,6 +2057,7 @@ int main(void)
     TestStreamOutput();
     TestPlainStreamOutput();
     TestScratch();
+    TestClassLinkage();
 
     /* Only the rings of the tessellator and of the GS outlive the shaders. */
     Ps4DestroyShader((D3D10DDI_HDEVICE){&g_Dev}, (D3D10DDI_HSHADER){&g_Ps});
