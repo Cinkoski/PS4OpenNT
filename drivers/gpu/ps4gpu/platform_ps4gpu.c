@@ -3578,11 +3578,11 @@ SoftGpuPlatformStartScanout(
     Context->Hw.Gfx3d.TextureFormatsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxTextureFormats");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxTextureFormats");
     Context->Hw.Gfx3d.DepthMipsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxDepthMips");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxDepthMips");
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
