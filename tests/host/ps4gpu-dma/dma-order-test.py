@@ -63,7 +63,7 @@ functions = {
         "Ps4Gfx3dBuildBufDesc", "Ps4WddmMapBufferSrvFormat",
         "Ps4WddmNativeMipsLayout", "Ps4Gfx3dNativeMipsSrvSpan", "Ps4WddmBuildNativeMipsDesc",
         "Ps4WddmBuildSrvDesc", "Ps4Gfx3dSetMsaaSrv", "Ps4Gfx3dBcTiledSrvSpan",
-        "Ps4Gfx3dStencilSrvSpan", "Ps4WddmBuildVsSrvTable", "Ps4WddmBuildPsUavTable",
+        "Ps4Gfx3dStencilSrvSpan", "Ps4WddmBuildVsSrvTable", "Ps4WddmBuildPsUavDesc", "Ps4WddmBuildPsUavTable",
         "Ps4WddmVolumeSrvLayout", "Ps4Gfx3dVolumeSrvSpan", "Ps4WddmMapCbFormat",
         "Ps4WddmNarrowIntegerExport",
         "Ps4WddmValidRasterExtent", "Ps4WddmValidBltExtent", "Ps4WddmSurfaceTiles", "Ps4Gfx3dMrtColorSpan",
@@ -246,7 +246,8 @@ for filename, names in functions.items():
                      "mmSPI_PS_INPUT_ENA", "mmSPI_VS_OUT_CONFIG", "mmSPI_PS_IN_CONTROL",
                      "mmSPI_PS_INPUT_CNTL_0", "CIK_SPI_PS_PERSP_CENTER_ENA", "CIK_SPI_INTERP_FLAT_SHADE_ENA",
                      "CIK_DB_SHADER_Z_EXPORT_ENABLE", "CIK_DB_SHADER_EARLY_Z_THEN_LATE_Z",
-                     "CIK_DB_SHADER_KILL_ENABLE", "CIK_DB_SHADER_EXEC_ON_NOOP",
+                     "CIK_DB_SHADER_KILL_ENABLE", "CIK_DB_SHADER_EXEC_ON_HIER_FAIL",
+                     "CIK_DB_SHADER_EXEC_ON_NOOP",
                      "CIK_DB_SHADER_DEPTH_BEFORE_SHADER"):
             definition = re.search(rf"^#define {name}(?:\(|\s).*$", source, re.MULTILINE)
             if not definition:

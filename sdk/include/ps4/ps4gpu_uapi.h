@@ -60,6 +60,8 @@
 #define PS4GPU_UMD_FEATURE_DEPTH_PLANES            (1UL << 12)
 /* GfxDepthMips is set: the KMD accepts PS4_3D_SRV_FLAG_NATIVE_MIPS views of depth and stencil planes. */
 #define PS4GPU_UMD_FEATURE_DEPTH_MIPS              (1UL << 13)
+/* GfxExperimentalPsUavs is set: the KMD accepts the pixel UAV section of P43D records. */
+#define PS4GPU_UMD_FEATURE_PS_UAVS                 (1UL << 14)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {

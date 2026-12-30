@@ -2836,11 +2836,16 @@ static void TestEarlyDepthStencil(void)
         .Version = PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL,
         .Op = PS4_3D_OP_DRAW,
     };
-    CHECK(Ps4WddmDrawDbShaderControl(FALSE, TRUE, FALSE, 0) == 0x1010);
-    CHECK(Ps4WddmDrawDbShaderControl(FALSE, TRUE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x1050);
-    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x50);
-    CHECK(Ps4WddmDrawDbShaderControl(TRUE, FALSE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x41);
-    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, TRUE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x450);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, TRUE, FALSE, FALSE, 0) == 0x1010);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, TRUE, FALSE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x1050);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, FALSE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x50);
+    CHECK(Ps4WddmDrawDbShaderControl(TRUE, FALSE, FALSE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x41);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, TRUE, FALSE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x450);
+    /* Memory writes: also behind a failed late test, but not behind a failed early one. */
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, FALSE, TRUE, 0) == 0x600);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, FALSE, TRUE, TRUE, PS4_3D_DRAW_PS_KILL_ENABLE) == 0x640);
+    CHECK(Ps4WddmDrawDbShaderControl(TRUE, FALSE, FALSE, TRUE, 0) == 0x601);
+    CHECK(Ps4WddmDrawDbShaderControl(FALSE, TRUE, FALSE, TRUE, 0) == 0x1410);
     CHECK(PS4_WDDM_3D_CMD_VALID_VERSION(&cmd) && !PS4_WDDM_3D_CMD_HAS_MRT(&cmd));
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_MRT | PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES |
                   PS4_WDDM_3D_CMD_VERSION_EARLY_DEPTH_STENCIL;

@@ -369,6 +369,52 @@ static void TestTextureFormats(void)
     Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
 }
 
+/* The UAVs of a pixel shader: written by the GPU, behind their own gate. */
+static void TestPixelUavs(void)
+{
+    const BOOLEAN srv_ext = Context.Hw.Gfx3d.ExperimentalSrvExtEnabled;
+    PS4_WDDM_3D_CMD *cmd;
+    PS4_3D_SRV_BINDING *uav, saved;
+
+    CommandBytes = PatchCount = 0;
+    WriteOperation = 1;
+    cmd = BeginRecord(PS4_3D_OP_DRAW);
+    cmd->Ps.CodeSizeBytes = 256;
+    uav = AddSection(cmd, PS4_3D_EXT_STAGE_PS_UAV, 0, 2);
+    CommandBytes = cmd->Size;
+    PatchCount = 0;
+    memset(uav, 0, 2 * sizeof(*uav));
+    uav[1] = (PS4_3D_SRV_BINDING){.Address = 1, .Format = PS4_3D_FMT_R32_UINT, .Width = 16, .Height = 1,
+        .PitchBytes = 4, .ByteSize = 64, .Flags = PS4_3D_SRV_FLAG_BUFFER, .DepthOrArray = 1, .MipLevels = 1};
+    AddPatch(&uav[1].Address, 260);
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = FALSE; /* Not the gate of these views. */
+    CHECK(Render() == STATUS_NOT_SUPPORTED);
+    Context.Hw.Gfx3d.ExperimentalPsUavsEnabled = TRUE;
+    CHECK(Render() == STATUS_SUCCESS);
+    CHECK(((PS4_3D_SRV_BINDING *)((PUCHAR)Dma + ((PUCHAR)&uav[1] - (PUCHAR)User)))->Address == 0x100000 + 260);
+    CHECK(((PS4_3D_SRV_BINDING *)((PUCHAR)Dma + ((PUCHAR)&uav[0] - (PUCHAR)User)))->Address == 0);
+    WriteOperation = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    WriteOperation = 1;
+    Patches[0].AllocationOffset = 258;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = AllocationSize - 60;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Patches[0].AllocationOffset = AllocationSize - 64;
+    CHECK(Render() == STATUS_SUCCESS);
+    saved = uav[1];
+    uav[1].Flags = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    uav[1] = saved;
+    uav[1].Width = 17;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    uav[1] = saved;
+    cmd->Ps.CodeSizeBytes = 0;
+    CHECK(Render() == STATUS_INVALID_PARAMETER);
+    Context.Hw.Gfx3d.ExperimentalPsUavsEnabled = FALSE;
+    Context.Hw.Gfx3d.ExperimentalSrvExtEnabled = srv_ext;
+}
+
 /* A tessellation draw, with its ring in the same allocation as its programs. */
 static void TestTess(void)
 {
@@ -640,6 +686,7 @@ int main(void)
     CHECK(copy->Address == 1 && Render() == STATUS_SUCCESS);
     TestScratch();
     TestTextureFormats();
+    TestPixelUavs();
     WriteOperation = 0;
     TestSoStats();
     TestTess();
