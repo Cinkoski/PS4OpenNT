@@ -7245,12 +7245,10 @@ Ps4VsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4VsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7265,12 +7263,10 @@ Ps4PsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4PsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7397,12 +7393,10 @@ Ps4CsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4CsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
