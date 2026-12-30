@@ -8,7 +8,9 @@ reach UART, or when a probe result cannot write at the current IRQL or
 with APCs disabled. No normal GPU log line is sent to all three sinks.
 
 The default boot milestones are `LiberNT PS4 GPU AddDevice`, `Phase 2/3 ready`,
-`QueryStart ready`, and `StartScanout ok`. `WDDM VSync source=` is a
+`QueryStart ready`, and `StartScanout ok`. `Phase 2/3 ready` also
+gives the final GPU clock and whether the clock unlock succeeded, as
+`SCLK=<MHz> MHz (unlocked=<0|1>)`. `WDDM VSync source=` is a
 source-transition message at `DISPATCH_LEVEL`, so it uses KD only. The file also
 retains the timed SDMA/GFX self-tests and GFX3D render/compute smoke tests,
 including shader/CP/writeback evidence from the failure-only constant-store
