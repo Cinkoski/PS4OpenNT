@@ -5,6 +5,7 @@
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -37,6 +38,8 @@ typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
 #define FIELD_OFFSET(type, member) offsetof(type, member)
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define PS4_D3D11_SURFACE_ALIGN 256U
+#define PS4_D3D11_PAGE_SIZE 4096U
+#define D3D10_DDI_BIND_SHADER_RESOURCE 0x8U
 #define S_OK 0
 #define E_FAIL ((HRESULT)0x80004005u)
 #define E_INVALIDARG ((HRESULT)0x80070057u)
@@ -45,6 +48,7 @@ typedef struct { LONG left, top, front, right, bottom, back; } D3D10_DDI_BOX;
 
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
+#include <ps4/ps4gfx7_mip.h>
 
 @subresource_type@
 @depth_slice_type@
@@ -53,9 +57,11 @@ typedef struct
     UINT hAllocation, BytesPerPixel;
     DXGI_FORMAT DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
-    BOOL DepthTiled, IsMapped;
+    BOOL DepthTiled, IsMapped, IsShared, NativeDepth;
+    UINT BindFlags, MipLevels, ArraySize, SubresourceCount;
+    PS4_D3D11_SUBRESOURCE *Subresources;
 } PS4_D3D11_RESOURCE;
-typedef struct { BOOL HasGpuPredicatedCopy; } PS4_D3D11_DEVICE;
+typedef struct { BOOL HasGpuPredicatedCopy, HasDepthPlanes, HasDepthMips; } PS4_D3D11_DEVICE;
 
 enum { WIDTH = 20, HEIGHT = 11 };
 static BYTE Memory[3][32768]; /* By allocation handle. */
@@ -100,6 +106,9 @@ Ps4QueueLinearCopy(PS4_D3D11_DEVICE *Dev, D3DKMT_HANDLE Src, UINT SrcOffset,
 }
 
 @Ps4HasSeparateStencilPlane@
+@Ps4StencilOffset@
+@Ps4DsvStencilOffset@
+@Ps4PlaceDepthPlanes@
 @Ps4GetDepthSlice@
 @Ps4CopyDepthTexels@
 @Ps4GetDepthSource@
@@ -119,13 +128,13 @@ TestStencilFormat(BOOL IsD24)
 {
     const UINT TexelBytes = IsD24 ? 4 : 8;
     /* A pitch of 64 texels and 16 rows, so the stencil is 4 KB behind the depth. */
-    const PS4_D3D11_SUBRESOURCE TiledSub = {256, WIDTH, HEIGHT, 1, 256, 256 * 16 + 64 * 16};
-    const PS4_D3D11_SUBRESOURCE LinearSub = {512, WIDTH, HEIGHT, 1, 512, 512 * HEIGHT};
+    const PS4_D3D11_SUBRESOURCE TiledSub = {256, WIDTH, HEIGHT, 1, 256, 256 * 16 + 64 * 16, 0};
+    const PS4_D3D11_SUBRESOURCE LinearSub = {512, WIDTH, HEIGHT, 1, 512, 512 * HEIGHT, 0};
     PS4_D3D11_RESOURCE Tiled = {1, 4, IsD24 ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_R32G8X24_TYPELESS,
-        IsD24 ? PS4_3D_FMT_D24_UNORM_S8_UINT : PS4_3D_FMT_D32_FLOAT_S8X24_UINT, TRUE, FALSE};
+        IsD24 ? PS4_3D_FMT_D24_UNORM_S8_UINT : PS4_3D_FMT_D32_FLOAT_S8X24_UINT, .DepthTiled = TRUE};
     PS4_D3D11_RESOURCE Linear = Tiled, Other = Tiled;
     const D3D10_DDI_BOX Box = {8, 9, 0, 13, 40, 1};
-    PS4_D3D11_DEVICE Dev = {FALSE};
+    PS4_D3D11_DEVICE Dev = {0};
     PS4_DEPTH_SLICE To, From;
     BYTE Source[HEIGHT][WIDTH * 8 + 4];
     UINT x, y;
@@ -202,10 +211,10 @@ TestStencilFormat(BOOL IsD24)
 static void
 TestDepthFormat(DXGI_FORMAT Format, PS4_3D_FORMAT Ps4Format, UINT Bytes)
 {
-    const PS4_D3D11_SUBRESOURCE TiledSub = {0, WIDTH, HEIGHT, 1, 256, 4096};
-    const PS4_D3D11_SUBRESOURCE LinearSub = {0, WIDTH, HEIGHT, 1, 256, 256 * HEIGHT};
-    PS4_D3D11_RESOURCE Tiled = {1, Bytes, Format, Ps4Format, TRUE, FALSE}, Linear = Tiled;
-    PS4_D3D11_DEVICE Dev = {FALSE};
+    const PS4_D3D11_SUBRESOURCE TiledSub = {0, WIDTH, HEIGHT, 1, 256, 4096, 0};
+    const PS4_D3D11_SUBRESOURCE LinearSub = {0, WIDTH, HEIGHT, 1, 256, 256 * HEIGHT, 0};
+    PS4_D3D11_RESOURCE Tiled = {1, Bytes, Format, Ps4Format, .DepthTiled = TRUE}, Linear = Tiled;
+    PS4_D3D11_DEVICE Dev = {0};
     UINT i, x, y;
 
     Linear.hAllocation = 2;
@@ -220,9 +229,76 @@ TestDepthFormat(DXGI_FORMAT Format, PS4_3D_FORMAT Ps4Format, UINT Bytes)
     CHECK(Ps4CopyDepthSlice(&Dev, &Tiled, &TiledSub, 0, 0, &Linear, &LinearSub, NULL) == E_INVALIDARG);
 }
 
+/* Two slices of 100 x 30 and 50 x 15 texels: the slices of a plane follow each other in every level. */
+static void
+TestPlanes(void)
+{
+    PS4_D3D11_SUBRESOURCE Subs[4], Legacy[4];
+    PS4_D3D11_RESOURCE Res = {.BytesPerPixel = 4, .DxgiFormat = DXGI_FORMAT_R24G8_TYPELESS,
+        .Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT, .DepthTiled = TRUE, .BindFlags = D3D10_DDI_BIND_SHADER_RESOURCE,
+        .MipLevels = 2, .ArraySize = 2, .SubresourceCount = 4, .Subresources = Subs};
+    PS4_D3D11_DEVICE Dev = {0};
+    const UINT Big = 512 * 32, Small = 256 * 16;
+    UINT Size = 77, a;
+
+    for (a = 0; a < 2; ++a)
+    {
+        Legacy[2 * a] = (PS4_D3D11_SUBRESOURCE){a * (Big + Big / 4), 100, 30, 1, 512, Big + Big / 4, 0};
+        Legacy[2 * a + 1] = (PS4_D3D11_SUBRESOURCE){2 * (Big + Big / 4) + a * (Small + Small / 4), 50, 15, 1, 256,
+                                                   Small + Small / 4, 0};
+    }
+    memcpy(Subs, Legacy, sizeof(Subs));
+
+    /* An older miniport finds the stencil only behind its slice. */
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Size == 77 && !memcmp(Subs, Legacy, sizeof(Subs)));
+    CHECK(Ps4StencilOffset(&Subs[1]) == Subs[1].Offset + Small && !Ps4DsvStencilOffset(&Subs[1]));
+    Dev.HasDepthPlanes = TRUE;
+    Res.IsShared = TRUE;
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Size == 77 && !memcmp(Subs, Legacy, sizeof(Subs)));
+    Res.IsShared = FALSE;
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Size == 2 * (Big + Small) * 5 / 4 && !Res.NativeDepth);
+    for (a = 0; a < 2; ++a)
+    {
+        const PS4_D3D11_SUBRESOURCE *Sub = &Subs[2 * a];
+
+        CHECK(Sub[0].Offset == a * Big && Sub[0].RowPitch == 512 && Sub[0].SlicePitch == Big);
+        CHECK(Sub[1].Offset == 2 * Big + a * Small && Sub[1].RowPitch == 256 && Sub[1].SlicePitch == Small);
+        CHECK(Sub[0].StencilOffset == 2 * (Big + Small) + a * Big / 4);
+        CHECK(Sub[1].StencilOffset == 2 * (Big + Small) + 2 * Big / 4 + a * Small / 4);
+        CHECK(Ps4StencilOffset(&Sub[1]) == Sub[1].StencilOffset);
+        CHECK(Sub[1].Offset + 256 * Ps4DsvStencilOffset(&Sub[1]) == Sub[1].StencilOffset);
+    }
+
+    /* The texture unit derives smaller pitches, here 128 and 64 texels as well. */
+    Dev.HasDepthMips = TRUE;
+    memcpy(Subs, Legacy, sizeof(Subs));
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Res.NativeDepth && Size == 2 * (Big + Small) * 5 / 4);
+    CHECK(Subs[1].Offset == 2 * Big && Subs[3].StencilOffset == Size - Small / 4);
+
+    /* Without stencil only the mips matter, and without a view nothing does. */
+    Res.DxgiFormat = DXGI_FORMAT_R32_TYPELESS;
+    Res.Ps4Format = PS4_3D_FMT_R32_FLOAT;
+    Res.NativeDepth = FALSE;
+    memcpy(Subs, Legacy, sizeof(Subs));
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Res.NativeDepth && Size == 2 * (Big + Small) &&
+          !Subs[1].StencilOffset);
+    Res.BindFlags = 0;
+    Res.NativeDepth = FALSE;
+    memcpy(Subs, Legacy, sizeof(Subs));
+    Size = 77;
+    CHECK(Ps4PlaceDepthPlanes(&Dev, &Res, &Size) && Size == 77 && !Res.NativeDepth);
+
+    /* 2 x 2 GB. */
+    Res.DxgiFormat = DXGI_FORMAT_R24G8_TYPELESS;
+    Res.Ps4Format = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    Subs[0].RowPitch = 1U << 26;
+    CHECK(!Ps4PlaceDepthPlanes(&Dev, &Res, &Size));
+}
+
 int
 main(void)
 {
+    TestPlanes();
     TestStencilFormat(TRUE);
     TestStencilFormat(FALSE);
     TestDepthFormat(DXGI_FORMAT_D16_UNORM, PS4_3D_FMT_D16_UNORM, 2);
