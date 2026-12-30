@@ -151,6 +151,16 @@ A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. 
 `submit_us` near it means that submission waits, as when too much work is queued. A
 program that ends or stops presenting loses the counts since its last line.
 
+**Experiments.** These values are in the same registry key, are off by default, and exist
+to compare frame rates. Neither has been qualified on hardware.
+
+| Value (`REG_DWORD`) | Effect of `1` | Applies after |
+|---|---|---|
+| `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
+
+Corrupted images or a hang mean that something depends on the probes: delete the value and
+restart, from safe mode if necessary.
+
 ## Limiting UART Diagnostics
 
 On an image that supports this option, add `KDGPUONLY=1` to the `loadoptions` of the LiberNT BCD entry actually in use, retaining the other options. There is no need to enable the debugger or configure a COM port. After booting, confirm `KDGPUONLY=1` in the current `SystemStartOptions`; removing the option or setting `KDGPUONLY=0` restores normal logging on the next boot. The option is read by `pci.sys`; the kernel and the HAL do not know it.
