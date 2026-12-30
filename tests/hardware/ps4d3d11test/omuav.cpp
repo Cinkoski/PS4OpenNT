@@ -1816,6 +1816,437 @@ static void TextureTurns(Test &T)
     ExpectTexels(T, "Texture2D", Image, 0, SIDE, SIDE, 1, 1, Values);
 }
 
+/* ------------------------------------------------------------- counters -- */
+
+static ID3D11Buffer *Structs(Test &T, UINT Count, UINT Stride, UINT Bind = 0)
+{
+    return T.FilledBuffer(D3D11_BIND_UNORDERED_ACCESS | Bind, Count * Stride, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+                          Stride);
+}
+
+static void ExpectCount(Test &T, const char *What, ID3D11UnorderedAccessView *View, UINT Count)
+{
+    const UINT Expected[4] = {FILL, Count, FILL, FILL};
+    ID3D11Buffer *Copy = T.FilledBuffer(D3D11_BIND_VERTEX_BUFFER, sizeof(Expected));
+
+    if (T.Bad())
+        return;
+    T.Ctx->CopyStructureCount(Copy, 4, View);
+    T.ExpectWords(What, Copy, Expected, ARRAYSIZE(Expected));
+}
+
+/* The values, whose order is open, must be First to First + Count - 1. */
+static void ExpectOnce(Test &T, const char *What, const UINT *Values, UINT Stride, UINT First, UINT Count)
+{
+    if (T.Bad())
+        return;
+    BYTE *Seen = (BYTE *)T.Memory(Count);
+    for (UINT i = 0; i < Count; ++i)
+    {
+        const UINT Value = Values[i * Stride];
+
+        if (Value - First >= Count || Seen[Value - First]++)
+            return T.Fail("%s: value %u of %u is %08x, %s", What, i, Count, Value,
+                          Value - First >= Count ? "out of range" : "the second time");
+    }
+}
+
+/* Two draws append behind the three elements that the initial count skips, and a third one
+ * consumes the last elements. */
+static void AppendConsume(Test &T)
+{
+    static const char Append[] =
+        PS_IN
+        "AppendStructuredBuffer<uint2> List : register(u1);\n"
+        "float4 main(PI i) : SV_Target { uint k = At(i) + i.n; List.Append(uint2(k, ~k)); return Color(1, 2, 3, 4); }\n";
+    static const char Consume[] =
+        PS_IN
+        "ConsumeStructuredBuffer<uint2> List : register(u1);\n"
+        "RWStructuredBuffer<uint2> Out : register(u2);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  Out[((uint)i.p.y & 7) * 8 + ((uint)i.p.x & 7)] = List.Consume(); return Color(5, 6, 7, 8); }\n";
+    enum { OLD = 3, FIRST = 512, NEW = FIRST + 128, TAKEN = 64, SPACE = 700 };
+    const UINT Start = OLD, Keep[2] = {~0U, ~0U};
+    ID3D11Buffer *List = Structs(T, SPACE, 8), *Out = Structs(T, TAKEN, 8);
+    ID3D11UnorderedAccessView *Views[2];
+    ID3D11RenderTargetView *Target;
+    const UINT *Got, *Taken;
+    Rects R = {};
+
+    Views[0] = T.BufferUav(List, DXGI_FORMAT_UNKNOWN, SPACE, D3D11_BUFFER_UAV_FLAG_APPEND);
+    Views[1] = T.BufferUav(Out, DXGI_FORMAT_UNKNOWN, TAKEN);
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE / 2, 0, 0);              /* k is 0 to 511 */
+    R.Add(0, SIDE / 2, SIDE, 4, 0, 0);              /* k is 512 to 639 */
+    R.Add(8, 24, 8, 8, 0, 0);
+    Shape(T, R);
+    T.Ps(Append, "ps_5_0");
+    if (T.Bad())
+        return;
+    Target = T.TargetView(0);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 1, Views, &Start);
+    T.Draw(6);
+    ExpectCount(T, "count after the first draw", Views[0], OLD + FIRST);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 1, Views, Keep);
+    T.Draw(6, 6);
+    ExpectCount(T, "count after the second draw", Views[0], OLD + NEW);
+    Got = T.ReadBuffer(List, SPACE * 8);
+    if (T.Bad())
+        return;
+    ExpectOnce(T, "appended elements", Got + 2 * OLD, 2, 0, NEW);
+    for (UINT i = 0; i < SPACE; ++i)
+        if (Got[2 * i + 1] != (i >= OLD && i < OLD + NEW ? ~Got[2 * i] : FILL))
+            return T.Fail("element %u: %08x %08x", i, Got[2 * i], Got[2 * i + 1]);
+
+    T.Ps(Consume, "ps_5_0");
+    if (T.Bad())
+        return;
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 2, Views, Keep);
+    T.Draw(6, 12);
+    ExpectCount(T, "count after Consume", Views[0], OLD + NEW - TAKEN);
+    Taken = T.ReadBuffer(Out, TAKEN * 8);
+    if (T.Bad())
+        return;
+    for (UINT i = 0; i < TAKEN; ++i)
+    {
+        const UINT *Element = Got + 2 * (OLD + NEW - TAKEN + i);
+        UINT Found = 0;
+
+        for (UINT k = 0; k < TAKEN; ++k)
+            Found += Taken[2 * k] == Element[0] && Taken[2 * k + 1] == Element[1];
+        if (Found != 1)
+            return T.Fail("Consume returned element %u %u times", OLD + NEW - TAKEN + i, Found);
+    }
+    Pixels Expected = T.Image();
+    Expected.Rect(0, 0, SIDE, SIDE / 2 + 4, PIXEL(1, 2, 3, 4));
+    Expected.Rect(8, 24, 8, 8, PIXEL(5, 6, 7, 8));
+    T.Expect(Expected);
+}
+
+/* Two counters in the first and the last slot, both directions, shared with a dispatch, and
+ * an initial count for a view that is bound already. */
+static void Counters(Test &T)
+{
+    static const char Head[] =
+        PS_IN
+        "RWStructuredBuffer<uint> A : register(u0);\n"
+        "RWStructuredBuffer<uint> B : register(u7);\n"
+        "RWStructuredBuffer<uint2> Out : register(u3);\n"
+        "void main(PI i) { uint2 v; v.x = A.IncrementCounter(); v.y = B.%s(); Out[At(i)] = v; }\n";
+    static const char Compute[] =
+        "RWStructuredBuffer<uint> A : register(u5);\n"
+        "[numthreads(64, 1, 1)] void main() { A.IncrementCounter(); }\n";
+    enum { FIRST_A = 10, FIRST_B = 1000, THREADS = 64 };
+    char Up[sizeof(Head) + 32], Down[sizeof(Head) + 32];
+    UINT Counts[8] = {FIRST_A, ~0U, ~0U, ~0U, ~0U, ~0U, ~0U, FIRST_B};
+    ID3D11Buffer *Out = Structs(T, PIXELS, 8);
+    ID3D11UnorderedAccessView *Views[8] = {};
+    ID3D11PixelShader *UpPs, *DownPs;
+    Rects R = {};
+
+    Views[0] = T.BufferUav(Structs(T, 4, 4), DXGI_FORMAT_UNKNOWN, 4, D3D11_BUFFER_UAV_FLAG_COUNTER);
+    Views[3] = T.BufferUav(Out, DXGI_FORMAT_UNKNOWN, PIXELS);
+    Views[7] = T.BufferUav(Structs(T, 4, 4), DXGI_FORMAT_UNKNOWN, 4, D3D11_BUFFER_UAV_FLAG_COUNTER);
+    sprintf(Up, Head, "IncrementCounter");
+    sprintf(Down, Head, "DecrementCounter");
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 0);
+    Shape(T, R);
+    DownPs = T.Ps(Down, "ps_5_0");
+    UpPs = T.Ps(Up, "ps_5_0");
+    T.Cs(Compute);
+    if (T.Bad())
+        return;
+    T.Ctx->PSSetShader(UpPs, NULL, 0);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, 8, Views, Counts);
+    T.Draw(6);
+    const UINT *Got = T.ReadBuffer(Out, PIXELS * 8);
+    ExpectOnce(T, "IncrementCounter of u0", Got, 2, FIRST_A, PIXELS);
+    ExpectOnce(T, "IncrementCounter of u7", Got + 1, 2, FIRST_B, PIXELS);
+    ExpectCount(T, "u0 after the first draw", Views[0], FIRST_A + PIXELS);
+    ExpectCount(T, "u7 after the first draw", Views[7], FIRST_B + PIXELS);
+    if (T.Bad())
+        return;
+
+    T.Ctx->PSSetShader(DownPs, NULL, 0);
+    T.Draw(6);
+    Got = T.ReadBuffer(Out, PIXELS * 8);
+    ExpectOnce(T, "second IncrementCounter of u0", Got, 2, FIRST_A + PIXELS, PIXELS);
+    ExpectOnce(T, "DecrementCounter of u7", Got + 1, 2, FIRST_B, PIXELS);
+    ExpectCount(T, "u0 after the second draw", Views[0], FIRST_A + 2 * PIXELS);
+    ExpectCount(T, "u7 after the second draw", Views[7], FIRST_B);
+    if (T.Bad())
+        return;
+
+    T.CsUav(5, Views[0]);
+    T.Dispatch(1);
+    T.CsUav(5, NULL);
+    Counts[0] = ~0U;
+    Counts[7] = 5;
+    T.Ctx->PSSetShader(UpPs, NULL, 0);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, 8, Views, Counts);
+    T.Draw(6);
+    Got = T.ReadBuffer(Out, PIXELS * 8);
+    ExpectOnce(T, "IncrementCounter of u0 after a dispatch", Got, 2, FIRST_A + 2 * PIXELS + THREADS, PIXELS);
+    ExpectOnce(T, "IncrementCounter of u7 with a new count", Got + 1, 2, 5, PIXELS);
+    ExpectCount(T, "u0 at the end", Views[0], FIRST_A + 3 * PIXELS + THREADS);
+    ExpectCount(T, "u7 at the end", Views[7], 5 + PIXELS);
+    T.Expect(T.Image());
+}
+
+/* Each appended element becomes an instance of the next draw, whose arguments get the count. */
+static void AppendedInstances(Test &T)
+{
+    static const char Append[] =
+        PS_IN
+        "AppendStructuredBuffer<uint> List : register(u1);\n"
+        "float4 main(PI i) : SV_Target { if (((uint)i.p.x & 3) == 1) List.Append(1023 - At(i)); return Color(1, 2, 3, 4); }\n";
+    static const char Draw[] =
+        "StructuredBuffer<uint> List : register(t0);\n"
+        "struct VO { float4 p : SV_Position; nointerpolation uint n : N; };\n"
+        "VO main(uint id : ID, uint i : SV_InstanceID) {\n"
+        "  uint k = List[i]; VO o; o.n = k & 255;\n"
+        "  o.p = Corner((k & 31) + (id & 1), (k >> 5) + (id >> 7 & 1)); return o; }\n";
+    static const UINT Arguments[8] = {6, 0, 6, 0, ~0U, ~0U, ~0U, ~0U};
+    const UINT Zero = 0;
+    ID3D11Buffer *List = Structs(T, PIXELS, 4, D3D11_BIND_SHADER_RESOURCE);
+    ID3D11Buffer *Indirect = T.Buffer(0, Arguments, sizeof(Arguments), D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+    ID3D11UnorderedAccessView *View = T.BufferUav(List, DXGI_FORMAT_UNKNOWN, PIXELS, D3D11_BUFFER_UAV_FLAG_APPEND);
+    ID3D11ShaderResourceView *Srv = T.Srv(List);
+    ID3D11RenderTargetView *Target;
+    Rects R = {};
+
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, 8, 0, 0);
+    R.Add(0, 0, 1, 1, 0, 0);
+    Shape(T, R);
+    T.Ps(Append, "ps_5_0");
+    if (T.Bad())
+        return;
+    Target = T.TargetView(0);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 1, &View, &Zero);
+    T.Draw(6);
+    T.Ctx->CopyStructureCount(Indirect, 4, View);
+    T.Ctx->OMSetRenderTargets(1, &Target, NULL);
+    ID3DBlob *Code = T.Compile("vs_5_0", Draw);
+    T.Vs(Code);
+    T.Ps(PS_IN "float4 main(PI i) : SV_Target { return Color(i.n, 5, 6, 7); }\n", "ps_5_0");
+    if (T.Bad())
+        return;
+    T.Ctx->VSSetShaderResources(0, 1, &Srv);
+    T.Ctx->DrawInstancedIndirect(Indirect, 0);
+    Pixels Expected = T.Image();
+    Expected.Rect(0, 0, SIDE, 8, PIXEL(1, 2, 3, 4));
+    for (UINT k = 0; k < SIDE * 8; ++k)
+        if ((k & 3) == 1)
+            Expected.Data[1023 - k] = PIXEL((1023 - k) & 255, 5, 6, 7);
+    T.Expect(Expected);
+    ExpectCount(T, "count", View, SIDE * 8 / 4);
+}
+
+/* -------------------------------------------------------- helper pixels -- */
+
+/* Derivatives and Sample need whole quads. The pixels that only complete a quad, at odd edges,
+ * on diagonals and after a discard, must not store, count or append. */
+static void Helpers(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "Texture2D<float4> Image : register(t0); SamplerState Nearest : register(s0);\n"
+        "RWByteAddressBuffer Counts : register(u1);\n"
+        "RWStructuredBuffer<uint> Marks : register(u2);\n"
+        "RWTexture2D<uint> Runs : register(u3);\n"
+        "RWBuffer<uint> Olds : register(u4);\n"
+        "AppendStructuredBuffer<uint> List : register(u5);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint k = At(i), old;\n"
+        "  Counts.InterlockedAdd(0, 1, old); InterlockedAdd(Olds[old & 1023], 1);\n"
+        "  Counts.InterlockedAdd(8 + i.n * 4, 1);\n"
+        "  InterlockedAdd(Marks[Marks.IncrementCounter() & 1023], 1);\n"
+        "  InterlockedAdd(Runs[(uint2)i.p.xy], 1);\n"
+        "  List.Append(k);\n"
+        "  float2 d = float2(ddx(i.p.x * 3), ddy(i.p.y * 5));\n"
+        "  clip(k % 3 == 1 ? -1 : 1);\n"
+        "  Counts.InterlockedAdd(4, 1);\n"
+        "  float e = ddx(i.p.x * 7) + ddy(i.p.y * 4), t = Image.Sample(Nearest, i.p.xy / 32).x;\n"
+        "  return float4(d, e, t * 255) / 255; }\n";
+    static const UINT Areas[][4] =
+    {
+        {1, 1, 7, 5}, {9, 2, 1, 9}, {13, 3, 1, 1}, {17, 5, 13, 11}, {3, 15, 9, 13}, {20, 20, 5, 5}, {30, 1, 1, 30},
+    };
+    const UINT Start[5] = {~0U, 0, ~0U, ~0U, 0};
+    UINT *Marks = Filler(T, PIXELS), *Runs = (UINT *)T.Memory(PIXELS * 4), *Olds = (UINT *)T.Memory(PIXELS * 4);
+    UINT Counts[16] = {}, Total = 0, *Texels[3];
+    D3D11_SUBRESOURCE_DATA Initial[3];
+    ID3D11Buffer *Buffers[4];
+    ID3D11Texture2D *Image, *RunImage;
+    ID3D11UnorderedAccessView *Views[5];
+    ID3D11ShaderResourceView *Srv;
+    ID3D11SamplerState *Nearest = T.Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+    ID3D11RenderTargetView *Target;
+    Rects R = {};
+
+    /* Two texels per pixel ask for the second level, which has its own color. */
+    for (UINT i = 0; i < 3; ++i)
+    {
+        const UINT Size = 64 >> i;
+
+        Texels[i] = (UINT *)T.Memory(Size * Size * 4);
+        for (UINT k = 0; k < Size * Size; ++k)
+            Texels[i][k] = PIXEL(50 + 50 * i, 0, 0, 0);
+        Initial[i].pSysMem = Texels[i];
+        Initial[i].SysMemPitch = Size * 4;
+        Initial[i].SysMemSlicePitch = 0;
+    }
+    Image = T.Mips(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, 3, 1, D3D11_BIND_SHADER_RESOURCE, 0, Initial);
+    Srv = T.Srv(Image);
+    RunImage = T.Texture(DXGI_FORMAT_R32_UINT, SIDE, SIDE, 1, D3D11_BIND_UNORDERED_ACCESS, T.Memory(PIXELS * 4),
+                         SIDE * 4);
+    Buffers[0] = Zeros(T, 16);
+    Buffers[1] = Structs(T, PIXELS, 4);
+    Buffers[2] = Zeros(T, PIXELS);
+    Buffers[3] = Structs(T, PIXELS, 4);
+    Views[0] = RawView(T, Buffers[0], 16);
+    Views[1] = T.BufferUav(Buffers[1], DXGI_FORMAT_UNKNOWN, PIXELS, D3D11_BUFFER_UAV_FLAG_COUNTER);
+    Views[2] = T.Uav(RunImage);
+    Views[3] = T.BufferUav(Buffers[2], DXGI_FORMAT_R32_UINT, PIXELS);
+    Views[4] = T.BufferUav(Buffers[3], DXGI_FORMAT_UNKNOWN, PIXELS, D3D11_BUFFER_UAV_FLAG_APPEND);
+    T.Targets(SIDE, SIDE);
+    for (UINT n = 0; n < ARRAYSIZE(Areas); ++n)
+        R.Add(Areas[n][0], Areas[n][1], Areas[n][2], Areas[n][3], 0, n);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    if (T.Bad())
+        return;
+    Target = T.TargetView(0);
+    T.Ctx->PSSetShaderResources(0, 1, &Srv);
+    T.Ctx->PSSetSamplers(0, 1, &Nearest);
+    T.Ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &Target, NULL, 1, 5, Views, Start);
+    T.Draw(R.Count);
+
+    Pixels Expected = T.Image();
+    for (UINT n = 0; n < ARRAYSIZE(Areas); ++n)
+        for (UINT y = Areas[n][1]; y < Areas[n][1] + Areas[n][3]; ++y)
+            for (UINT x = Areas[n][0]; x < Areas[n][0] + Areas[n][2]; ++x)
+            {
+                const UINT k = y * SIDE + x;
+
+                Runs[k] = 1;
+                Olds[Total] = 1;
+                Marks[Total++] = FILL + 1;
+                ++Counts[2 + n];
+                if (k % 3 == 1)
+                    continue;
+                ++Counts[1];
+                Expected.Data[k] = PIXEL(3, 5, 11, 100);
+            }
+    Counts[0] = Total;
+    T.Expect(Expected);
+    T.ExpectWords("pixels", Buffers[0], Counts, 16);
+    ExpectTexels(T, "runs", RunImage, 0, SIDE, SIDE, 1, 1, Runs);
+    T.ExpectWords("returned values", Buffers[2], Olds, PIXELS);
+    T.ExpectWords("returned counts", Buffers[1], Marks, PIXELS);
+    ExpectCount(T, "counter", Views[1], Total);
+    ExpectCount(T, "appended", Views[4], Total);
+    const UINT *List = T.ReadBuffer(Buffers[3], PIXELS * 4);
+    for (UINT i = 0; i < PIXELS && !T.Bad(); ++i)
+        if (i >= Total ? List[i] != FILL : List[i] >= PIXELS || !Runs[List[i]]--)
+            T.Fail("appended element %u is %08x", i, List[i]);
+}
+
+/* Clears between draws, while the views stay bound. */
+static void TextureClears(Test &T)
+{
+    static const char Source[] =
+        PS_IN
+        "RWTexture2D<uint> Numbers : register(u1);\n"
+        "RWTexture2DArray<unorm float4> Colors : register(u2);\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint2 p = (uint2)i.p.xy; InterlockedAdd(Numbers[p], 100 * i.n);\n"
+        "  Colors[uint3(p, 0)] = Color(p.x, p.y, i.n, 9); return Color(1, 2, 3, i.n); }\n";
+    static const UINT Seven[4] = {7, 7, 7, 7};
+    static const float Fifths[4] = {0.2f, 0.4f, 0.6f, 0.8f};
+    UINT *Numbers = (UINT *)T.Memory(PIXELS * 4), *Colors = (UINT *)T.Memory(PIXELS * 4), *Rest = Filler(T, PIXELS);
+    ID3D11Texture2D *NumberImage = Image2d(T, DXGI_FORMAT_R32_UINT, SIDE, SIDE, 1);
+    ID3D11Texture2D *ColorImage = Image2d(T, DXGI_FORMAT_R8G8B8A8_UNORM, SIDE, SIDE, 2);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC Desc = {};
+    ID3D11UnorderedAccessView *Views[2];
+    Rects R = {};
+
+    Desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    Desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+    Desc.Texture2DArray.FirstArraySlice = 1;
+    Desc.Texture2DArray.ArraySize = 1;
+    Views[0] = T.Uav(NumberImage);
+    Views[1] = T.Uav(ColorImage, &Desc);
+    T.Targets(SIDE, SIDE);
+    R.Add(0, 0, SIDE, SIDE, 0, 1);
+    R.Add(5, 3, 17, 9, 0, 2);
+    R.Add(9, 6, 17, 20, 0, 3);
+    Shape(T, R);
+    T.Ps(Source, "ps_5_0");
+    Bind(T, 1, NULL, 1, 2, Views);
+    if (T.Bad())
+        return;
+    T.Draw(6);
+    T.Ctx->ClearUnorderedAccessViewUint(Views[0], Seven);
+    T.Draw(6, 6);
+    T.Ctx->ClearUnorderedAccessViewFloat(Views[1], Fifths);
+    T.Draw(6, 12);
+    Pixels Expected = T.Image(PIXEL(1, 2, 3, 1));
+    Expected.Rect(5, 3, 17, 9, PIXEL(1, 2, 3, 2));
+    Expected.Rect(9, 6, 17, 20, PIXEL(1, 2, 3, 3));
+    for (UINT k = 0; k < PIXELS; ++k)
+    {
+        const UINT x = k % SIDE, y = k / SIDE;
+        const bool Third = x >= 9 && x < 26 && y >= 6 && y < 26;
+
+        Numbers[k] = 7 + (x >= 5 && x < 22 && y >= 3 && y < 12 ? 200 : 0) + (Third ? 300 : 0);
+        Colors[k] = Third ? PIXEL(x, y, 3, 9) : PIXEL(51, 102, 153, 204);
+    }
+    T.Expect(Expected);
+    ExpectTexels(T, "numbers", NumberImage, 0, SIDE, SIDE, 1, 1, Numbers);
+    ExpectTexels(T, "colors", ColorImage, 1, SIDE, SIDE, 1, 1, Colors);
+    ExpectTexels(T, "other slice", ColorImage, 0, SIDE, SIDE, 1, 1, Rest);
+}
+
+/* The counterpart of TextureUnbound for a compute shader, whose descriptors the shader completes. */
+static void ComputeUnbound(Test &T)
+{
+    static const char Source[] =
+        "RWByteAddressBuffer Out : register(u0);\n"
+        "RWTexture1D<uint> Line : register(u1);\n"
+        "RWTexture2D<uint> Image : register(u2);\n"
+        "RWTexture2DArray<int> Images : register(u3);\n"
+        "RWTexture3D<uint> Volume : register(u4);\n"
+        "Texture2D<float4> Colors : register(t0);\n"
+        "Texture2DArray<uint> Slices : register(t1);\n"
+        "Texture3D<float4> Cells : register(t2);\n"
+        "TextureCube<float4> Sides : register(t3);\n"
+        "SamplerState Nearest : register(s0);\n"
+        "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "  uint bad = 0, w = 0, h = 0, d = 0;\n"
+        "  if (any(Colors.Load(int3(id.xy, 0))) || Slices.Load(int4(id.xy, 0, 0)) != 0) bad |= 1;\n"
+        "  if (any(Colors.SampleLevel(Nearest, id.xy / 8.0, 0)) || any(Cells.SampleLevel(Nearest, id.xyz / 8.0, 0))) bad |= 2;\n"
+        "  if (any(Sides.SampleLevel(Nearest, float3(1, id.xy / 8.0), 0))) bad |= 4;\n"
+        "  if (Line[id.x] != 0 || Image[id.xy] != 0 || Images[id] != 0 || Volume[id] != 0) bad |= 8;\n"
+        "  Image.GetDimensions(w, h); if (w || h) bad |= 16;\n"
+        "  Volume.GetDimensions(w, h, d); if (w || h || d) bad |= 32;\n"
+        "  Line[id.x] = 1; Image[id.xy] = 1; Images[id] = 1; Volume[id] = 1;\n"
+        "  Out.InterlockedAdd(0, 1); Out.InterlockedOr(4, bad); }\n";
+    const UINT Expected[4] = {64};
+    ID3D11Buffer *Out = Zeros(T, 4);
+    ID3D11SamplerState *Nearest = T.Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+
+    T.CsUav(0, RawView(T, Out, 4));
+    T.Cs(Source);
+    if (T.Bad())
+        return;
+    T.Ctx->CSSetSamplers(0, 1, &Nearest);
+    T.Dispatch(1);
+    T.ExpectWords("threads and failed checks", Out, Expected, 4);
+}
+
 const Case OmUavCases[] =
 {
     /* The simple ones first, so that a hang in a later one costs least. */
@@ -1856,6 +2287,12 @@ const Case OmUavCases[] =
     {"om_uav_format_buffers", OM, FormatBuffers, "stores into RWBuffer of every format"},
     {"om_uav_dimensions", OM, Dimensions, "GetDimensions of textures and buffers"},
     {"om_uav_texture_turns", OM | GATE_COMPUTE, TextureTurns, "one texture as target, UAV and resource"},
+    {"om_uav_counters", OM | GATE_COMPUTE, Counters, "IncrementCounter and DecrementCounter with initial counts"},
+    {"om_uav_append", OM, AppendConsume, "append and consume with initial counts"},
+    {"om_uav_append_draw", OM, AppendedInstances, "appended elements become the instances of a draw"},
+    {"om_uav_helpers", OM, Helpers, "derivatives and Sample: only covered pixels store and count"},
+    {"om_uav_texture_clears", OM, TextureClears, "clears of bound textures between draws"},
     {"om_uav_texture_unbound", OM, TextureUnbound, "texture slots without a view"},
+    {"om_uav_compute_unbound", OM | GATE_COMPUTE, ComputeUnbound, "same in a compute shader, resources included"},
 };
 const UINT OmUavCaseCount = ARRAYSIZE(OmUavCases);
