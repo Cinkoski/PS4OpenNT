@@ -205,6 +205,7 @@ Ps4WddmDmaQueryState(
 
     if (Wddm->Gfx != NULL)
     {
+        State->GfxEngineResets = (ULONG)InterlockedCompareExchange(&Wddm->Gfx->EngineResets, 0, 0);
         State->GfxRingNextFence = Wddm->Gfx->GfxRing.NextFence;
         State->GfxRingCompletedFence = Wddm->Gfx->GfxRing.CompletedFence;
     }

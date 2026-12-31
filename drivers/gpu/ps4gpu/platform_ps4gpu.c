@@ -3322,7 +3322,7 @@ SoftGpuPlatformQueryStart(
                 {
                     TimestampHz = 0UL;
                     if (HwStatus != STATUS_OBJECT_NAME_NOT_FOUND)
-                        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: GfxTimestampHz unavailable (0x%08lx); calibration only\n", (ULONG)HwStatus);
+                        Ps4GpuLog(Ps4GpuLogError, "PS4GPU: GfxTimestampHz unavailable (0x%08lx); using the measured clock\n", (ULONG)HwStatus);
                 }
                 HwStatus = Ps4Gfx3dProbeTimestamp(&Context->Hw.Gfx3d, TimestampHz);
                 Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamp probe status=0x%08lx\n", (ULONG)HwStatus);

@@ -2664,6 +2664,9 @@ Ps4Gfx7ResetBlocks(
     const ULONG StallMask = GMCON_DEBUG_GFX_STALL_CLEAR;
     const CHAR *Phase = "RLC_PG";
 
+    /* The RLC owns the clock counter that timestamps sample, and is reset below. */
+    InterlockedIncrement(&Gfx->EngineResets);
+
     /* Slim can inherit static per-CU power gating even with global PG off. */
     if (!Ps4Gfx7SetResetControl(Gmc, mmRLC_PG_CNTL, RLC_PG_GFX_ENABLE_MASK, 0))
         goto ControlFailed;

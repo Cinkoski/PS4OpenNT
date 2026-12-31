@@ -11975,10 +11975,27 @@ Ps4Gfx3dTimestampHzRange(
     return TRUE;
 }
 
+/* The frequency that timestamps report, or 0 if the calibration does not support one. */
+static ULONG
+Ps4Gfx3dSelectTimestampHz(
+    _In_ ULONGLONG LowHz,
+    _In_ ULONGLONG HighHz,
+    _In_ ULONG ConfiguredHz)
+{
+    if (LowHz == 0ULL || LowHz > HighHz)
+        return 0UL;
+    if (ConfiguredHz != 0UL)
+        return ConfiguredHz >= LowHz && ConfiguredHz <= HighHz ? ConfiguredHz : 0UL;
+    /* The middle of the interval is then at most 0.25% off. */
+    if (HighHz > MAXULONG || HighHz - LowHz > LowHz / 200ULL)
+        return 0UL;
+    return (ULONG)(LowHz + (HighHz - LowHz) / 2ULL);
+}
+
 NTSTATUS
 Ps4Gfx3dProbeTimestamp(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
-    _In_ ULONG ExpectedHz)
+    _In_ ULONG ConfiguredHz)
 {
     static const LONG DelayMs[] = {0, 100, 300};
     LARGE_INTEGER Before, After, Freq, Delay;
@@ -12042,15 +12059,15 @@ Ps4Gfx3dProbeTimestamp(
         return STATUS_DATA_ERROR;
     }
     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamp calibration hz-low=%I64u hz-high=%I64u\n", LowHz, HighHz);
-    if (ExpectedHz != 0UL)
+    Gfx3d->ExperimentalTimestampHz = Ps4Gfx3dSelectTimestampHz(LowHz, HighHz, ConfiguredHz);
+    if (Gfx3d->ExperimentalTimestampHz == 0UL)
     {
-        if (ExpectedHz < LowHz || ExpectedHz > HighHz)
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: configured timestamp frequency %lu Hz disagrees with calibration\n", ExpectedHz);
-            return STATUS_DATA_ERROR;
-        }
-        Gfx3d->ExperimentalTimestampHz = ExpectedHz;
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX7 timestamps stay off: configured %lu Hz, measured %I64u to %I64u Hz\n",
+                  ConfiguredHz, LowHz, HighHz);
+        return STATUS_DATA_ERROR;
     }
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamps use %lu Hz (%s)\n", Gfx3d->ExperimentalTimestampHz,
+              ConfiguredHz != 0UL ? "configured" : "measured");
     return STATUS_SUCCESS;
 }
 

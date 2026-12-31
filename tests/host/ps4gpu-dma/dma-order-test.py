@@ -81,7 +81,7 @@ functions = {
         "Ps4WddmStencilOps", "Ps4WddmBuildStencilState",
         "Ps4WddmMapTexClamp", "Ps4WddmBuildSamplerDesc",
         "Ps4IbSetShRegSeq", "Ps4IbSetShReg", "Ps4IbSetUconfigReg", "Ps4WddmSamplerNeedsBorderTable", "Ps4WddmBuildBorderSamplerDesc",
-        "Ps4WddmSetBorderTable", "Ps4WddmEmitTimestamp", "Ps4Gfx3dTimestampHzRange",
+        "Ps4WddmSetBorderTable", "Ps4WddmEmitTimestamp", "Ps4Gfx3dTimestampHzRange", "Ps4Gfx3dSelectTimestampHz",
         "Ps4IbEventWrite", "Ps4IbSurfaceSync", "Ps4IbBeginPredicate", "Ps4WddmEmitPipelineSnapshot",
         "Ps4WddmEmitSoStats",
         "Ps4WddmEmitZpassSnapshot", "Ps4IbSetColorBlend", "Ps4WddmDisableRtv0",
