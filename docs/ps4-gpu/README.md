@@ -175,6 +175,7 @@ table names other values.
 | `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
 | `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
 | `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
+| `GfxEngineWait` | draws on the GFX ring and copies on SDMA wait for each other on the GPU, so the driver submits the next work without waiting until the other engine is idle; `ps4gpu.log` then has a line `GfxEngineWait=1: GFX and SDMA wait for each other on the GPU` | a restart |
 | `GfxHiZ` | Direct3D 10 and 11 on Liverpool: the depth unit keeps the depth range of every 8x8 tile (HTILE) and rejects hidden tiles without reading their depth. `ps4gpu.log` then has a line that starts with `GfxHiZ=1` | a restart |
 | `ScanoutFlip` | each new frame is copied to a hidden buffer in VRAM, and the display controller shows it from the next vertical blank on, instead of a copy to the picture on the screen. `ps4gpu.log` then has a line that starts with `ScanoutFlip=1` and, after the first frame, `ScanoutFlip: the first flip reached the screen` | a restart |
 
@@ -214,10 +215,27 @@ keep a submission of their own. If only `2` corrupts images, the rules in
 the driver sees fewer completions.
 
 `GfxBufferCopies` is for programs that copy between draws: the driver starts work on one
-engine only when the other is idle, so each such copy otherwise drains the GFX ring twice.
+engine only when the other is idle, so each such copy otherwise drains the GFX ring twice,
+unless `GfxEngineWait` is on.
 It has an effect only if the predicated linear copy probe passed at startup. Copies that
 overlap, are not aligned to 4 bytes or are longer stay on SDMA, like copies of linear textures.
 Stale or missing vertices, indices or constants point at this value.
+
+`GfxEngineWait` is for the same programs, and covers every copy, also large and linear ones.
+Compare both values off, each alone, and both on. Expect lower `kmd_stalls`, `gpu_starts` and
+`submit_us`. The rules:
+
+- The first submission after a change of the engine waits until the fence of the other engine
+  in memory has the last value that work got. Later ones on the same ring need no wait.
+- Shortly before the low 32 bits of a fence wrap, the driver waits on the CPU as without the value.
+- Work for the software renderer still waits until both engines are idle.
+- While such a wait is open, preemption does not reset the GFX engine, because that would release
+  copies before the draws in front of them run again. It waits for both engines, and a hang goes
+  to TDR. Do not combine the value with the preemption probe, which holds the GFX ring on purpose.
+- Frame copies and other users of SDMA0 also queue behind a copy that waits for draws.
+
+Stale or missing textures and buffers, or new `tdrs=` or `faults=` in `ps4ctl gpu state`, point at
+this value: delete it and restart.
 
 `GfxHiZ` helps programs that draw much geometry behind other geometry; it does not make a draw
 cheaper whose pixels are visible. It covers `DEFAULT` textures of up to 4096x4096 texels with
