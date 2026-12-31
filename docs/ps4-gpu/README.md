@@ -208,6 +208,7 @@ table names other values.
 | `GfxEngineWait` | draws on the GFX ring and copies on SDMA wait for each other on the GPU, so the driver submits the next work without waiting until the other engine is idle; `ps4gpu.log` then has a line `GfxEngineWait=1: GFX and SDMA wait for each other on the GPU` | a restart |
 | `GfxHiZ` | Direct3D 10 and 11 on Liverpool: the depth unit keeps the depth range of every 8x8 tile (HTILE) and rejects hidden tiles without reading their depth. `ps4gpu.log` then has a line that starts with `GfxHiZ=1` | a restart |
 | `ScanoutFlip` | each new frame is copied to a hidden buffer in VRAM, and the display controller shows it from the next vertical blank on, instead of a copy to the picture on the screen. `ps4gpu.log` then has a line that starts with `ScanoutFlip=1` and, after the first frame, `ScanoutFlip: the first flip reached the screen` | a restart |
+| `PresentSourceWait` | the copy of a frame to the display waits for the last draw that uses the frame, and not for the draws of all programs; `ps4gpu.log` then has a line `PresentSourceWait=1: frames wait for their own draws` | a restart |
 
 `WddmCachedRam` is for a slow desktop: the CPU reads write-combined memory many times slower
 than cached memory, and scrolling, blending and text read the surface. Writes can become
@@ -232,6 +233,16 @@ of a program or of DWM directly. The rules:
 - If the display controller does not report the buffer in use, or the first flip does not reach
   the screen within 50 ms, the log has a line `ScanoutFlip is off until the next start` with the
   reason, and frames are copied as before.
+
+`PresentSourceWait` is for a desktop that stutters while another program keeps the GPU busy.
+Expect a lower `frame_copy_us / frame_copies`. The rules:
+
+- The driver remembers the last GFX submission that uses each of the 8 surfaces presented last. A
+  surface that is not among them waits for all draws, as without the value.
+- A draw of ps4ogl into a buffer object counts as a use of every surface.
+- The copy still runs behind all earlier copies of SDMA0. With `GfxEngineWait`, one of those can
+  wait for the draws of another program.
+- An unfinished frame on the screen means that the driver missed a use: delete the value and restart.
 
 Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
 delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
