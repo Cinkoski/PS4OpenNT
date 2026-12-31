@@ -61,17 +61,18 @@ PR 147 provides the per-program `ps4umd:` line, the kernel times (escape op 34),
 | Waiting on buffer locks | `lock_us` |
 | Waiting in dxgkrnl | `submit_us - kmd_render_us - kmd_emit_us` |
 | Average queue ahead | `kmd_queued / kmd_submits` |
-| Submissions the KMD delayed | `kmd_stalls` |
-| Fences per frame | delta of `gfx=next/` and `sdma=next/`, divided by presents |
+| Attempts the KMD delayed, by cause | `kmd_stalls` and `(engine= slots= ring= stream= other=)` |
+| Engine changes per frame | `engine_changes / frame_copies` |
+| CPU wait per presented frame | `frame_copy_us / frame_copies` |
+| Fences per frame | `(gfx_fences + sdma_fences) / frame_copies` |
 
 Kernel fields cover the whole system; `draws` covers one process.
 
-### Remaining work (one small PR)
+### Counters by cause (done, not run on a console)
 
-- `kmd_stalls` mixes engine switches, full IB pool or ring, and stream-output waits. Split it, and add IBs, fences, GFX/SDMA switches, and present-copy wait time.
-- Op 34 checks the exact structure size. Add op 35 instead of growing op 34.
-- Files: `ps4gpu_uapi.h`, `ps4_wddm_dma.c/.h`, `platform_ps4gpu.c`, `ps4d3d11.c`. Check the line buffers in `Ps4DescribeKernelTimes` callers.
-- No switch: counters do not change submissions. Host-testable.
+- Escape op 35 (`PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS`) splits `kmd_stalls` by cause and adds IBs, GFX and SDMA fences, engine changes, engine waits, and present copies with their CPU wait. Op 34 checks its exact size and is unchanged.
+- An older kernel driver refuses op 35, and the line then ends with `kmd_stalls`. An older UMD never sends it.
+- The fields are described in `docs/ps4-gpu/README.md`. No switch: counters do not change submissions.
 
 ## Step 1: ordering on the GPU
 
