@@ -674,6 +674,13 @@ struct _PS4OGL_GL3_INPUT_STATE
     BOOL ConditionalRenderDiscard;
     GLenum ProvokingVertexMode;
     GLfloat GenericAttribs[PS4OGL_GL3_MAX_ATTRIBS][4];
+    /* Per context: sharing contexts may draw on different threads. */
+    PPS4GPU_VERTEX DrawScratch;
+    ULONG DrawScratchCapacity;
+    UCHAR *ProgVertexScratch;
+    SIZE_T ProgVertexScratchCapacity;
+    ULONG *ProgIndexScratch;
+    ULONG ProgIndexScratchCapacity;
 };
 
 typedef struct _PS4OGL_GL3_SYNC_OBJ
@@ -722,13 +729,6 @@ struct _PS4OGL_GL3_STATE
     GLenum BlendDstAlpha;
     GLenum ClampReadColor;
     GLbitfield SampleMask;
-
-    PPS4GPU_VERTEX DrawScratch;
-    ULONG DrawScratchCapacity;
-    UCHAR *ProgVertexScratch;
-    SIZE_T ProgVertexScratchCapacity;
-    ULONG *ProgIndexScratch;
-    ULONG ProgIndexScratchCapacity;
 };
 
 static VOID
@@ -3197,16 +3197,18 @@ Ps4Gl3ComputeProgramMvp(
 
 static PPS4GPU_VERTEX
 Ps4Gl3EnsureDrawScratch(
-    _Inout_ PPS4OGL_GL3_STATE State,
     _In_ ULONG VertexCount)
 {
+    PPS4OGL_GL3_INPUT_STATE Input = Ps4OglGetCurrentGl3InputState();
     ULONG NewCap;
     PPS4GPU_VERTEX NewBuf;
 
-    if (VertexCount <= State->DrawScratchCapacity && State->DrawScratch != NULL)
-        return State->DrawScratch;
+    if (Input == NULL)
+        return NULL;
+    if (VertexCount <= Input->DrawScratchCapacity && Input->DrawScratch != NULL)
+        return Input->DrawScratch;
 
-    NewCap = (State->DrawScratchCapacity == 0) ? 256u : State->DrawScratchCapacity;
+    NewCap = (Input->DrawScratchCapacity == 0) ? 256u : Input->DrawScratchCapacity;
     while (NewCap < VertexCount)
     {
         if (NewCap > 0x40000000u)
@@ -3217,15 +3219,15 @@ Ps4Gl3EnsureDrawScratch(
         NewCap *= 2u;
     }
 
-    if (State->DrawScratch == NULL)
+    if (Input->DrawScratch == NULL)
         NewBuf = (PPS4GPU_VERTEX)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)NewCap * sizeof(PS4GPU_VERTEX));
     else
-        NewBuf = (PPS4GPU_VERTEX)HeapReAlloc(GetProcessHeap(), 0, State->DrawScratch, (SIZE_T)NewCap * sizeof(PS4GPU_VERTEX));
+        NewBuf = (PPS4GPU_VERTEX)HeapReAlloc(GetProcessHeap(), 0, Input->DrawScratch, (SIZE_T)NewCap * sizeof(PS4GPU_VERTEX));
     if (NewBuf == NULL)
         return NULL;
 
-    State->DrawScratch = NewBuf;
-    State->DrawScratchCapacity = NewCap;
+    Input->DrawScratch = NewBuf;
+    Input->DrawScratchCapacity = NewCap;
     return NewBuf;
 }
 
@@ -3566,18 +3568,20 @@ Ps4Gl3FillBuiltinUniforms(
 
 static UCHAR *
 Ps4Gl3EnsureProgVertexScratch(
-    _Inout_ PPS4OGL_GL3_STATE State,
     _In_ SIZE_T NeededBytes)
 {
+    PPS4OGL_GL3_INPUT_STATE Input = Ps4OglGetCurrentGl3InputState();
     UCHAR *NewBuf;
     SIZE_T NewCap;
 
+    if (Input == NULL)
+        return NULL;
     if (NeededBytes == 0)
-        return State->ProgVertexScratch;
-    if (State->ProgVertexScratchCapacity >= NeededBytes && State->ProgVertexScratch != NULL)
-        return State->ProgVertexScratch;
+        return Input->ProgVertexScratch;
+    if (Input->ProgVertexScratchCapacity >= NeededBytes && Input->ProgVertexScratch != NULL)
+        return Input->ProgVertexScratch;
 
-    NewCap = (State->ProgVertexScratchCapacity > 0) ? State->ProgVertexScratchCapacity : 65536u;
+    NewCap = (Input->ProgVertexScratchCapacity > 0) ? Input->ProgVertexScratchCapacity : 65536u;
     while (NewCap < NeededBytes)
     {
         if (NewCap > (((SIZE_T)1 << 30) >> 1))
@@ -3588,32 +3592,34 @@ Ps4Gl3EnsureProgVertexScratch(
         NewCap *= 2u;
     }
 
-    if (State->ProgVertexScratch == NULL)
+    if (Input->ProgVertexScratch == NULL)
         NewBuf = (UCHAR *)HeapAlloc(GetProcessHeap(), 0, NewCap);
     else
-        NewBuf = (UCHAR *)HeapReAlloc(GetProcessHeap(), 0, State->ProgVertexScratch, NewCap);
+        NewBuf = (UCHAR *)HeapReAlloc(GetProcessHeap(), 0, Input->ProgVertexScratch, NewCap);
     if (NewBuf == NULL)
         return NULL;
 
-    State->ProgVertexScratch = NewBuf;
-    State->ProgVertexScratchCapacity = NewCap;
+    Input->ProgVertexScratch = NewBuf;
+    Input->ProgVertexScratchCapacity = NewCap;
     return NewBuf;
 }
 
 static ULONG *
 Ps4Gl3EnsureProgIndexScratch(
-    _Inout_ PPS4OGL_GL3_STATE State,
     _In_ ULONG NeededIndices)
 {
+    PPS4OGL_GL3_INPUT_STATE Input = Ps4OglGetCurrentGl3InputState();
     ULONG *NewBuf;
     ULONG NewCap;
 
+    if (Input == NULL)
+        return NULL;
     if (NeededIndices == 0)
-        return State->ProgIndexScratch;
-    if (State->ProgIndexScratchCapacity >= NeededIndices && State->ProgIndexScratch != NULL)
-        return State->ProgIndexScratch;
+        return Input->ProgIndexScratch;
+    if (Input->ProgIndexScratchCapacity >= NeededIndices && Input->ProgIndexScratch != NULL)
+        return Input->ProgIndexScratch;
 
-    NewCap = (State->ProgIndexScratchCapacity > 0) ? State->ProgIndexScratchCapacity : 4096u;
+    NewCap = (Input->ProgIndexScratchCapacity > 0) ? Input->ProgIndexScratchCapacity : 4096u;
     while (NewCap < NeededIndices)
     {
         if (NewCap > 0x10000000u)
@@ -3624,15 +3630,15 @@ Ps4Gl3EnsureProgIndexScratch(
         NewCap *= 2u;
     }
 
-    if (State->ProgIndexScratch == NULL)
+    if (Input->ProgIndexScratch == NULL)
         NewBuf = (ULONG *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)NewCap * sizeof(ULONG));
     else
-        NewBuf = (ULONG *)HeapReAlloc(GetProcessHeap(), 0, State->ProgIndexScratch, (SIZE_T)NewCap * sizeof(ULONG));
+        NewBuf = (ULONG *)HeapReAlloc(GetProcessHeap(), 0, Input->ProgIndexScratch, (SIZE_T)NewCap * sizeof(ULONG));
     if (NewBuf == NULL)
         return NULL;
 
-    State->ProgIndexScratch = NewBuf;
-    State->ProgIndexScratchCapacity = NewCap;
+    Input->ProgIndexScratch = NewBuf;
+    Input->ProgIndexScratchCapacity = NewCap;
     return NewBuf;
 }
 
@@ -4053,7 +4059,7 @@ Ps4Gl3TrySubmitProgDraw(
         /* Procedural VS with zero vertex attributes (e.g. full-screen triangle via gl_VertexID). */
         if (OptionalIndices != NULL)
         {
-            ULONG *IdxBuf = Ps4Gl3EnsureProgIndexScratch(State, OutVertCount);
+            ULONG *IdxBuf = Ps4Gl3EnsureProgIndexScratch(OutVertCount);
             if (IdxBuf == NULL)
                 return FALSE;
             if (IsNativeTopo)
@@ -4138,7 +4144,7 @@ Ps4Gl3TrySubmitProgDraw(
     else if (Program->Gcn.Vs.UsesVertexId && OptionalIndices != NULL && IsNativeTopo)
     {
         /* Preserve exact hardware gl_VertexID for indexed native-topology draws. */
-        ULONG *IdxBuf = Ps4Gl3EnsureProgIndexScratch(State, OutVertCount);
+        ULONG *IdxBuf = Ps4Gl3EnsureProgIndexScratch(OutVertCount);
         ULONG MaxIdx = 0u;
         ULONG VCount;
         if (IdxBuf == NULL)
@@ -4154,7 +4160,7 @@ Ps4Gl3TrySubmitProgDraw(
         {
             VCount = MaxIdx + 1u;
             VbBytes = VCount * Stride;
-            VbData = Ps4Gl3EnsureProgVertexScratch(State, VbBytes);
+            VbData = Ps4Gl3EnsureProgVertexScratch(VbBytes);
             if (VbData == NULL)
                 return FALSE;
             ZeroMemory(VbData, VbBytes);
@@ -4273,7 +4279,7 @@ Ps4Gl3TrySubmitProgDraw(
                 BOOL Bgra = (R1->IsBgra != 0);
 
                 VbBytes = OutVertCount * 32u;
-                VbData = Ps4Gl3EnsureProgVertexScratch(State, VbBytes);
+                VbData = Ps4Gl3EnsureProgVertexScratch(VbBytes);
                 if (VbData == NULL)
                     return FALSE;
                 {
@@ -4331,7 +4337,7 @@ Ps4Gl3TrySubmitProgDraw(
                 INT Sz1 = R1->Size;
 
                 VbBytes = OutVertCount * 32u;
-                VbData = Ps4Gl3EnsureProgVertexScratch(State, VbBytes);
+                VbData = Ps4Gl3EnsureProgVertexScratch(VbBytes);
                 if (VbData == NULL)
                     return FALSE;
                 {
@@ -4375,7 +4381,7 @@ Ps4Gl3TrySubmitProgDraw(
             return FALSE;
 
         VbBytes = PackCount * Stride;
-        VbData = Ps4Gl3EnsureProgVertexScratch(State, VbBytes);
+        VbData = Ps4Gl3EnsureProgVertexScratch(VbBytes);
         if (VbData == NULL)
             return FALSE;
         if (PackBaseOffset > 0u)
@@ -4871,7 +4877,7 @@ Ps4Gl3SubmitIndexedDraw(
                 }
                 else
                 {
-                    UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(State, NeededVerts * 32u);
+                    UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(NeededVerts * 32u);
                     if (Scratch != NULL)
                     {
                         const UCHAR *PosPtr = PosBase;
@@ -4902,7 +4908,7 @@ Ps4Gl3SubmitIndexedDraw(
                 ColAttr.Normalized &&
                 (ULONGLONG)NeededVerts * 32ULL <= (32ULL * 1024ULL * 1024ULL))
             {
-                UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(State, NeededVerts * 32u);
+                UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(NeededVerts * 32u);
                 if (Scratch != NULL)
                 {
                     const GLfloat *U8 = Ps4Gl3GetU8ToF32Lut();
@@ -4982,7 +4988,7 @@ Ps4Gl3SubmitIndexedDraw(
                 TexAttrPtr->Size >= 2 &&
                 (ULONGLONG)NeededVerts * 48ULL <= (32ULL * 1024ULL * 1024ULL))
             {
-                UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(State, NeededVerts * 48u);
+                UCHAR *Scratch = Ps4Gl3EnsureProgVertexScratch(NeededVerts * 48u);
                 if (Scratch != NULL)
                 {
                     const UCHAR *PosPtr = PosBase;
@@ -5032,7 +5038,7 @@ Ps4Gl3SubmitIndexedDraw(
         }
         else
         {
-            OutBuf = Ps4Gl3EnsureDrawScratch(State, NeededVerts);
+            OutBuf = Ps4Gl3EnsureDrawScratch(NeededVerts);
             if (OutBuf == NULL)
                 return FALSE;
         }
@@ -5419,15 +5425,6 @@ Ps4OglGl3DestroyState(
     if (State->Syncs != NULL)
         HeapFree(GetProcessHeap(), 0, State->Syncs);
 
-    if (State->DrawScratch != NULL)
-        HeapFree(GetProcessHeap(), 0, State->DrawScratch);
-
-    if (State->ProgVertexScratch != NULL)
-        HeapFree(GetProcessHeap(), 0, State->ProgVertexScratch);
-
-    if (State->ProgIndexScratch != NULL)
-        HeapFree(GetProcessHeap(), 0, State->ProgIndexScratch);
-
     HeapFree(GetProcessHeap(), 0, State);
 }
 
@@ -5468,6 +5465,12 @@ Ps4OglGl3DestroyInputState(
         Ps4Gl3ReleaseOcclusionBo(&Input->Queries[I]);
     if (Input->Queries != NULL)
         HeapFree(GetProcessHeap(), 0, Input->Queries);
+    if (Input->DrawScratch != NULL)
+        HeapFree(GetProcessHeap(), 0, Input->DrawScratch);
+    if (Input->ProgVertexScratch != NULL)
+        HeapFree(GetProcessHeap(), 0, Input->ProgVertexScratch);
+    if (Input->ProgIndexScratch != NULL)
+        HeapFree(GetProcessHeap(), 0, Input->ProgIndexScratch);
     HeapFree(GetProcessHeap(), 0, Input);
 }
 
