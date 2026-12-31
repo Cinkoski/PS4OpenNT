@@ -191,7 +191,8 @@ PS4-specific patch.
 The stack also carries `006-libernt-ntfs-cache-writeback.patch` and
 `007-libernt-ntfs-index-rollback.patch`, shared NTFS reliability fixes described in the [file map](../integration/libernt/FILE-MAP.md).
 `008-libernt-advapi32-timezone-years.patch` adds an `advapi32.dll` export that
-IL2CPP games import.
+IL2CPP games import. `009-libernt-d3d11-class-linkage.patch` adds class linkage
+to `d3d11.dll`, see [below](#class-linkage-in-d3d11dll).
 
 The full image built by `ps4nt.py build-system` also lists the packaged PS4
 user-mode PE files in the kernel-owned Code Integrity catalog. This needs no
@@ -199,6 +200,32 @@ patch: `integration/libernt/cmake/ps4-ci-catalog.cmake` is passed as
 `CMAKE_PROJECT_REACTOS_INCLUDE` and appends them to the catalog inputs. DWM,
 Win32k, GDI and other UI patches are not part of the PS4 integration and are
 deliberately not applied.
+
+### Class linkage in d3d11.dll
+
+`native_linkage.inl` reads the `IFCE` chunk of a shader and registers its types
+and instances by name with the `ID3D11ClassLinkage`. `*SetShader` turns the
+instances into function table IDs and `D3D11DDIARG_POINTERDATA` and calls
+`pfn*SetShaderWithIfaces`, the only DDI function that this needs. The tables
+themselves are in the tokens that the driver gets at creation.
+
+- A shader needs one fitting instance for each interface slot. Without them it
+  gets disabled, as documented: the runtime binds no shader, and `*GetShader`
+  returns none.
+- `GetClassInstance` fails with `E_INVALIDARG` for a name or index that no shader
+  of the linkage has. Before the first shader it accepts any name, because
+  instances may be older than their shader. `CreateClassInstance` accepts any type
+  for the same reason; an unknown one disables the shader.
+- If two shaders of a linkage have the same instance in different places, each
+  shader gets the place it was compiled with. `GetDesc` reports the first one.
+- `*GetShader`, command lists, `FinishCommandList`, `ExecuteCommandList` and
+  `SwapDeviceContextState` keep the instances.
+- A malformed `IFCE` chunk fails with `E_INVALIDARG`, and a driver without the DDI
+  function with `E_NOTIMPL`.
+
+Microsoft does not document the error codes, nor what `*GetShader` does with an
+array that is too short; this runtime fills it. `ps4d3d11.linkage_runtime` tests
+this code on the host up to the driver calls, but not the state copies.
 
 ## UEFI
 
