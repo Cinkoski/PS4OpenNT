@@ -181,6 +181,10 @@ typedef struct _PS4_WDDM_DMA_STATE
     ULONGLONG               LastSdmaFence;
     ULONGLONG               LastGfxFence;
 
+    /* The last submission of each engine that waits for the other engine on the ring. */
+    ULONGLONG               WaitingSdmaFence;
+    ULONGLONG               WaitingGfxFence;
+
     /* Tracks in-flight handoff to SoftGpu SW DPC until NotifiedFence catches up */
     BOOLEAN                 SwHandoffActive;
     ULONG                   SwHandoffFence;
