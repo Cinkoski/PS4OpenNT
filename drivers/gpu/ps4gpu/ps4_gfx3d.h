@@ -87,6 +87,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         DispatchPredicateProbePassed;
     BOOLEAN         ResourcePredicateProbePassed;
     BOOLEAN         LinearCopyPredicateProbePassed;
+    BOOLEAN         GfxBufferCopies; /* Small buffer copies use CP DMA instead of SDMA. */
     BOOLEAN         RectCopyPredicateProbePassed;
     BOOLEAN         SeparateVsSrvsProbePassed;
     BOOLEAN         ExperimentalPsUavsEnabled;
@@ -94,6 +95,7 @@ typedef struct _PS4_GFX3D_STATE
     BOOLEAN         ShaderScratchEnabled; /* The GfxShaderScratch gate. */
     BOOLEAN         TextureFormatsEnabled; /* The GfxTextureFormats gate. */
     BOOLEAN         DepthMipsEnabled; /* The GfxDepthMips gate. */
+    BOOLEAN         HtileEnabled; /* The GfxHiZ switch. */
     BOOLEAN         CompiledVsSoProbePassed;
     BOOLEAN         MultiSlotSoProbePassed;
     BOOLEAN         GsSoProbePassed; /* Set only by Ps4Gfx3dProbeGeometryStreamOutput. */
@@ -453,6 +455,7 @@ typedef struct _PS4_WDDM_3D_ADDRS
 {
     ULONGLONG   Rtv;
     ULONGLONG   Dsv;
+    ULONGLONG   DsvHtile;            /* Inside the span checked for Dsv, or 0. */
     ULONGLONG   Src;
     ULONGLONG   Dst;
     ULONGLONG   Predicate;
@@ -637,6 +640,40 @@ Ps4Gfx3dExtSrvSpan(
     _In_ const PS4_WDDM_3D_CMD *Cmd,
     _In_ const PS4_3D_SRV_BINDING *Srv,
     _Out_ PULONGLONG Bytes);
+
+/* What a draw writes. Equal bytes mean equal targets: unused fields are zero. */
+typedef struct _PS4_GFX3D_TARGET
+{
+    ULONGLONG   Address;
+    ULONGLONG   Bytes;
+    ULONG       Format, Width, Height, PitchBytes;
+} PS4_GFX3D_TARGET;
+
+typedef struct _PS4_GFX3D_TARGETS
+{
+    PS4_GFX3D_TARGET Slots[PS4_3D_MAX_RTVS + 1UL]; /* The last one is depth. */
+    ULONG       DsvStencilOffset;
+    ULONG       DepthActive;
+    ULONGLONG   DsvHtileOffset;
+    ULONGLONG   Bound;
+} PS4_GFX3D_TARGETS, *PPS4_GFX3D_TARGETS;
+
+/* The first two take records that Ps4WddmRecordSize accepted. */
+BOOLEAN
+Ps4Gfx3dIsPlainRecord(
+    _In_ const PS4_WDDM_3D_CMD *Cmd);
+
+BOOLEAN
+Ps4Gfx3dGetDrawTargets(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _Out_ PPS4_GFX3D_TARGETS Targets);
+
+BOOLEAN
+Ps4Gfx3dJoinDraws(
+    _In_ const ULONG *PreviousIb,
+    _Inout_ PULONG PreviousDwords,
+    _Inout_ PULONG NextIb,
+    _In_ ULONG NextDwords);
 
 /* Unbinds every slot that the SRV sections of Cmd may fill. The slot must hold
  * PS4_3D_TESS_TBL_END bytes and the tables that Ps4Gfx3dBuildWddmCmdIb wrote. */

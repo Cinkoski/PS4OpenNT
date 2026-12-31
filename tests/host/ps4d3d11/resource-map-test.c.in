@@ -23,7 +23,19 @@
 #define FAILED(hr) ((hr) < 0)
 #define SUCCEEDED(hr) (!FAILED(hr))
 #define PS4_D3D10_MAP_FLAG_DONOTWAIT 1
-#define PS4_D3D11_DYNAMIC_RING_SIZE 4
+#define PS4_D3D11_DYNAMIC_RING_SIZE 4U
+#define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
+#define PS4_D3D11_DYNAMIC_RING_MAX_BYTES 8192U /* smaller than the driver, for the test */
+#define PS4_D3D11_DYNAMIC_DEVICE_BYTES 32768U
+#define PS4_D3D11_DYNAMIC_TEXTURE_BYTES 16384U
+#define PS4_D3D11_DYNAMIC_TEXTURE_SMALL 2048U
+#define PS4_D3D11_UPLOAD_CHUNKS 3U
+#define PS4_D3D11_UPLOAD_CHUNK_BYTES 1024U
+#define PS4_D3D11_UPLOAD_MAX_BYTES 4096U
+#define PS4_D3D11_UPLOAD_ALIGN 256U
+#define PS4_D3D11_MAX_STAGED_COPIES 4U
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define ZeroMemory(p, n) memset(p, 0, n)
 #define D3D10DDIRESOURCE_BUFFER 1
 #define D3D11DDIRESOURCE_BUFFEREX 2
 #define D3D10DDIRESOURCE_TEXTURE1D 3
@@ -31,6 +43,12 @@
 #define D3D10DDIRESOURCE_TEXTURE3D 5
 #define D3D10DDIRESOURCE_TEXTURECUBE 6
 #define D3D10_DDI_BIND_DEPTH_STENCIL 64
+#define D3D10_DDI_BIND_CONSTANT_BUFFER 4
+#define D3D10_DDI_BIND_VERTEX_BUFFER 1
+#define D3D10_DDI_USAGE_DEFAULT 0
+#define D3D10_DDI_USAGE_DYNAMIC 2
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
 #define DXGI_FORMAT_NV12 103
 #define MAXUINT UINT32_MAX
 #define PS4_D3D11_MAX_TEXTURE3D_DIMENSION 2048U
@@ -60,6 +78,7 @@ typedef struct
 } D3D11DDIARG_CREATERESOURCE;
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4gfx7_bc.h>
+#include <ps4/ps4_umd_stats.h>
 #include "fl11_policy.h"
 typedef struct { VOID *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE,
     D3D10DDI_HSHADERRESOURCEVIEW;
@@ -72,26 +91,34 @@ typedef enum
 typedef struct { VOID *pData; UINT RowPitch, DepthPitch; } D3D10DDI_MAPPED_SUBRESOURCE;
 typedef struct { UINT Offset, RowPitch, SlicePitch, Width, Height, Depth; } PS4_D3D11_SUBRESOURCE;
 typedef struct { UINT unused; } PS4_DEPTH_SLICE;
-typedef struct { D3DKMT_HANDLE hAllocation; UINT LastQueuedBatch; } SLOT;
+typedef struct { D3DKMT_HANDLE hAllocation; UINT64 LastQueuedBatch; } PS4_D3D11_DYNAMIC_SLOT;
+typedef struct { D3DKMT_HANDLE hAllocation; UINT Bytes, Used; UINT64 LastQueuedBatch; } PS4_D3D11_UPLOAD;
+typedef struct { UINT NumAllocations; const D3DKMT_HANDLE *HandleList; } D3DDDICB_DEALLOCATE;
 typedef struct
 {
-    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded, DepthTiled;
-    UINT MsaaSamples;
+    BOOL DynamicRingEnabled, IsMapped, IsBlockCompressed, BcTiled, BcExpanded, DepthTiled, IsShared, IsOpened, IsPrimary;
+    BOOL HasSoftGpuPrivate;
+    UINT MsaaSamples, Usage, MapFlags, MiscFlags;
     UINT SubresourceCount, TotalAllocBytes, DynamicSlotIndex, DynamicSlotCount;
-    UINT LastQueuedBatch, MapRefCount, MappedSubresource;
+    UINT LastQueuedBatch, MapRefCount, MappedSubresource, HtileEpoch;
     UINT Dimension, BytesPerPixel, BindFlags, DxgiFormat;
     PS4_3D_FORMAT Ps4Format;
     BYTE *BcShadow;
     D3DKMT_HANDLE hAllocation, MappedAllocation;
     VOID *MappedPtr;
     const PS4_D3D11_SUBRESOURCE *Subresources;
-    SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+    UINT DynamicSlotCapacity;
+    PS4_D3D11_DYNAMIC_SLOT *DynamicRing, InlineRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 } PS4_D3D11_RESOURCE;
 typedef struct {
-    UINT CommandOffset, CurrentBatch; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
+    UINT CommandOffset, CurrentBatch, RenameBytes; UINT64 QueuedBytes; HRESULT Error; BOOL HasGpuPredicatedCopy, HasExperimentalPredication;
     BYTE *pCommandBuffer;
     D3DKMT_HANDLE PredicateUpload; UINT PredicateUploadBytes; UINT64 PredicateUploadBatch;
+    BOOL StageUpdates; PS4_D3D11_UPLOAD Uploads[PS4_D3D11_UPLOAD_CHUNKS];
+    UINT UploadIndex, UploadBytes, StagedCopies; UINT64 StagedBatch;
     struct _PS4_D3D11_QUERY *PredicationQuery;
+    struct { void *handle; } hRTDevice;
+    struct { HRESULT (*pfnDeallocateCb)(void *, const D3DDDICB_DEALLOCATE *); } KTCallbacks;
 } PS4_D3D11_DEVICE;
 typedef struct _PS4_D3D11_QUERY { UINT unused; } PS4_D3D11_QUERY;
 typedef struct { PS4_D3D11_RESOURCE *Resource; } PS4_D3D11_SRV;
@@ -103,12 +130,18 @@ static BYTE Storage[1536], Shadow[1536];
 static BYTE Upload[32];
 static BOOL Predicated, Skipped;
 static UINT DepthUploads;
+/* The memory of staged updates, by allocation, and what the GPU was told to copy from it. */
+static BYTE Chunks[8][4096];
+static UINT ChunkCount, ChunkFrees, StagedCount;
+static struct { PS4_D3D11_RESOURCE Source; PS4_D3D11_SUBRESOURCE Sub; UINT X, Y, Z; } Staged;
+#define FIRST_CHUNK 900U
 static const VOID *DepthSource;
 static PS4_D3D11_QUERY PredicateQuery;
 static UINT CopyCount, CopySource[4], CopyTarget[4], CopySize[4], UploadAllocationBytes;
 static HRESULT FlushResult, LockResult;
 static D3DKMT_HANDLE LockedAllocation;
-static UINT Flushes, Locks, Unlocks;
+static UINT Flushes, Locks, Unlocks, Waits, Allocations, Deallocated;
+static BOOL Busy[1024], AllocationFails;
 
 static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
 {
@@ -119,8 +152,18 @@ static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
 static HRESULT Ps4AllocateStandaloneLinear(PS4_D3D11_DEVICE *dev, UINT bytes,
         D3DKMT_HANDLE *alloc, VOID *data)
 {
-    CHECK(dev == &Device && bytes == (Predicated ? UploadAllocationBytes : sizeof(Storage)) && data == NULL);
-    *alloc = 20;
+    if (dev->StageUpdates && bytes >= PS4_D3D11_UPLOAD_CHUNK_BYTES && !Resource.DynamicRingEnabled)
+    {
+        CHECK(ChunkCount < ARRAYSIZE(Chunks) && bytes <= sizeof(Chunks[0]) && data == NULL);
+        if (AllocationFails)
+            return E_FAIL;
+        *alloc = FIRST_CHUNK + ChunkCount++;
+        return 0;
+    }
+    CHECK(dev == &Device && bytes == (Predicated ? UploadAllocationBytes : Resource.TotalAllocBytes) && data == NULL);
+    if (AllocationFails)
+        return E_FAIL;
+    *alloc = 20 + Allocations++;
     return 0;
 }
 
@@ -138,8 +181,34 @@ static HRESULT Ps4FlushCommandBuffer(PS4_D3D11_DEVICE *dev)
 static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
         BOOL read_only, BOOL write_only, BOOL do_not_wait, BOOL ignore_sync, VOID **base)
 {
-    CHECK(dev == &Device && read_only != write_only && !do_not_wait && !ignore_sync);
-    CHECK(dev->CommandOffset == 0);
+    if (alloc >= FIRST_CHUNK && alloc < FIRST_CHUNK + ChunkCount)
+    {
+        CHECK(!read_only && write_only && (ignore_sync || do_not_wait || !Busy[alloc]));
+        if (!ignore_sync && Busy[alloc])
+            return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+        LockedAllocation = alloc;
+        *base = Chunks[alloc - FIRST_CHUNK];
+        return S_OK;
+    }
+    CHECK(dev == &Device && read_only != write_only && !ignore_sync);
+    /* Nothing that the unsubmitted commands use may be locked for the CPU. */
+    if (Resource.DynamicRingEnabled && !Predicated)
+    {
+        UINT i;
+        for (i = 0; i < Resource.DynamicSlotCount && Resource.DynamicRing[i].hAllocation != alloc; ++i)
+            ;
+        CHECK(i < Resource.DynamicSlotCount);
+        CHECK(!dev->CommandOffset || Resource.DynamicRing[i].LastQueuedBatch != dev->CurrentBatch);
+    }
+    else
+        CHECK(!dev->CommandOffset || Resource.LastQueuedBatch != dev->CurrentBatch);
+    if (alloc < ARRAYSIZE(Busy) && Busy[alloc])
+    {
+        if (do_not_wait)
+            return PS4_DXGI_DDI_ERR_WASSTILLDRAWING;
+        Waits++;
+        Busy[alloc] = FALSE;
+    }
     Locks++;
     LockedAllocation = alloc;
     if (Predicated)
@@ -159,10 +228,28 @@ static void Ps4UnlockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc)
     Unlocks++;
 }
 
+static void *Ps4Alloc(SIZE_T bytes) { return calloc(1, bytes); }
+static void Ps4Free(void *memory) { free(memory); }
+static HRESULT Deallocate(void *device, const D3DDDICB_DEALLOCATE *args)
+{
+    UINT i;
+    CHECK(!device && args->NumAllocations && args->NumAllocations <= 32);
+    for (i = 0; i < args->NumAllocations; ++i)
+        CHECK(args->HandleList[i] >= 20 && args->HandleList[i] < 20 + Allocations);
+    Deallocated += args->NumAllocations;
+    return S_OK;
+}
+
 @Ps4UploadBcBlocks@
+@Ps4WantsRenameRing@
+@Ps4FreeRenameSlots@
+@Ps4AddRenameSlot@
+@Ps4LockDiscardSlot@
+@Ps4DestroyRenameSlots@
 @Ps4ResourceMap@
 @Ps4ResourceUnmap@
 @Ps4FlushIfResourceQueued@
+@Ps4NoteReadAfterWrite@
 @Ps4ResourceReadAfterWriteHazard@
 @Ps4ShaderResourceViewReadAfterWriteHazard@
 @Ps4ExpandBc123Blocks@
@@ -178,7 +265,12 @@ static BOOL Ps4PredicateAllows(PS4_D3D11_DEVICE *dev, BOOL gpu_capable)
 }
 static void Ps4DeallocateStandalone(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE allocation)
 {
-    CHECK(dev == &Device && allocation == 0);
+    CHECK(dev == &Device);
+    if (allocation)
+    {
+        CHECK(allocation >= FIRST_CHUNK && !Busy[allocation]);
+        ++ChunkFrees;
+    }
 }
 /* Another test covers the depth planes. */
 static void Ps4GetDepthSlice(const PS4_D3D11_RESOURCE *res, const PS4_D3D11_SUBRESOURCE *sub, VOID *base, PS4_DEPTH_SLICE *out)
@@ -206,11 +298,27 @@ static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT sr
     ++dev->CommandOffset;
     return TRUE;
 }
-static void Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res)
-{
-    res->LastQueuedBatch = dev->CurrentBatch;
-}
+@Ps4MarkResourceQueued@
 @Ps4QueuePredicatedUpdate@
+static UINT Ps4AlignUpU32(UINT value, UINT align) { return (value + align - 1) & ~(align - 1); }
+static VOID Ps4EmitCopyRegionInternal(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *dst, UINT dst_sub, UINT x, UINT y,
+    UINT z, PS4_D3D11_RESOURCE *src, UINT src_sub, const D3D10_DDI_BOX *box, BOOL convert)
+{
+    CHECK(dev == &Device && dst == &Resource && dst_sub < dst->SubresourceCount && !src_sub && !box && !convert);
+    CHECK(src->TotalAllocBytes >= src->Subresources[0].Offset + src->Subresources[0].SlicePitch * src->Subresources[0].Depth);
+    Staged.Source = *src;
+    Staged.Sub = src->Subresources[0];
+    Staged.X = x;
+    Staged.Y = y;
+    Staged.Z = z;
+    ++StagedCount;
+    ++dev->CommandOffset;
+    Ps4MarkResourceQueued(dev, src);
+    Ps4MarkResourceQueued(dev, dst);
+}
+@Ps4LockUpload@
+@Ps4StageUpdate@
+@Ps4DropHtile@
 @Ps4ResourceUpdateSubresourceUP@
 
 static BOOL Ps4EnsureCommandSpace(PS4_D3D11_DEVICE *dev, UINT bytes, UINT allocations, UINT patches)
@@ -242,17 +350,24 @@ static void Ps4PatchDrawPredicate(PS4_D3D11_DEVICE *dev, PS4_D3D11_QUERY *predic
 static void Reset(void)
 {
     static const PS4_D3D11_SUBRESOURCE sub = {0, sizeof(Storage), sizeof(Storage), sizeof(Storage), 1, 1};
-    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 3};
+    if (Resource.DynamicRing != Resource.InlineRing)
+        free(Resource.DynamicRing);
+    Device = (PS4_D3D11_DEVICE){.CurrentBatch = 3, .KTCallbacks = {Deallocate}};
     Resource = (PS4_D3D11_RESOURCE){
         .hAllocation = 10, .DynamicRingEnabled = TRUE, .DynamicSlotCount = 1,
         .Subresources = &sub, .SubresourceCount = 1, .TotalAllocBytes = sizeof(Storage),
-        .DynamicRing = {{10, 0}}};
+        .DynamicRing = Resource.InlineRing, .DynamicSlotCapacity = PS4_D3D11_DYNAMIC_RING_SIZE,
+        .InlineRing = {{10, 0}}};
+    memset(Busy, 0, sizeof(Busy));
+    Waits = Allocations = Deallocated = 0;
+    AllocationFails = FALSE;
     Mapped = (D3D10DDI_MAPPED_SUBRESOURCE){0};
     FlushResult = LockResult = 0;
     Flushes = Locks = Unlocks = LockedAllocation = 0;
     Predicated = Skipped = FALSE;
     CopyCount = 0;
     UploadAllocationBytes = 16;
+    ChunkCount = ChunkFrees = StagedCount = 0;
 }
 
 static void Map(D3D10_DDI_MAP type)
@@ -268,20 +383,179 @@ static void CheckNotMapped(void)
     CHECK(!Mapped.pData);
 }
 
+static void Unmap(void)
+{
+    Ps4ResourceUnmap((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource}, 0);
+}
+
+/* A draw queues commands that use the resource. */
+static void Draw(void)
+{
+    Ps4MarkResourceQueued(&Device, &Resource);
+    ++Device.CommandOffset;
+}
+
 static void TestDiscardLockFailure(void)
 {
     Reset();
+    Draw();
     LockResult = E_FAIL;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(Device.Error == E_FAIL && Locks == 1 && LockedAllocation == 20);
+    CHECK(Device.Error == E_FAIL && Locks == 1 && LockedAllocation == 20 && Flushes == 0);
     CheckNotMapped();
 
     LockResult = Device.Error = 0;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(!Device.Error && Locks == 2 && LockedAllocation == 20);
+    CHECK(!Device.Error && Locks == 2 && LockedAllocation == 20 && Allocations == 1);
     CHECK(Resource.hAllocation == 20 && Resource.DynamicSlotIndex == 1);
     CHECK(Resource.IsMapped && Resource.MapRefCount == 1 && Resource.MappedAllocation == 20);
     CHECK(Mapped.pData == Storage && Mapped.RowPitch == sizeof(Storage) && Mapped.DepthPitch == sizeof(Storage));
+}
+
+/* The program discards the buffer for every draw of a batch, then the GPU falls behind. */
+static void TestDiscardGrowth(void)
+{
+    UINT i;
+
+    Reset();
+    Resource.TotalAllocBytes = 16;
+    /* Without a use, a second discard gets the same memory. */
+    for (i = 0; i < 2; ++i)
+    {
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        CHECK(Resource.hAllocation == 10 && !Allocations);
+        Unmap();
+    }
+    for (i = 0; i < 20; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        CHECK(!Device.Error && Resource.IsMapped && Resource.hAllocation == 20 + i);
+        CHECK(Resource.DynamicRing[0].hAllocation == 10 && !Resource.LastQueuedBatch);
+        Unmap();
+    }
+    CHECK(!Flushes && !Waits && Allocations == 20 && Resource.DynamicSlotCount == 21);
+    CHECK(Resource.DynamicRing != Resource.InlineRing);
+    CHECK(Device.RenameBytes == 17 * 16);
+    CHECK(Device.QueuedBytes == 20 * 16); /* every copy counts for the batch, once */
+    Draw();
+    Draw();
+    CHECK(Device.QueuedBytes == 21 * 16);
+
+    /* Submitted: the oldest slot is idle, the next one is not. */
+    Draw();
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 10 && Allocations == 20 && !Waits);
+    Unmap();
+    Draw();
+    Busy[20] = TRUE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 40 && Resource.DynamicSlotIndex == 1 && !Waits);
+    CHECK(Resource.DynamicRing[2].hAllocation == 20 && Resource.DynamicSlotCount == 22);
+    Unmap();
+    Draw();
+    Busy[20] = FALSE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(Resource.hAllocation == 20 && Allocations == 21 && Flushes == 1);
+    Unmap();
+    CHECK(Resource.DynamicRing[0].hAllocation == 10);
+
+    /* No memory: wait for the oldest slot, submit commands only if they use it. */
+    Draw();
+    AllocationFails = TRUE;
+    Busy[21] = TRUE;
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Resource.hAllocation == 21 && Waits == 1 && Flushes == 1);
+    Unmap();
+
+    Ps4DestroyRenameSlots(&Device, &Resource);
+    CHECK(Deallocated == 21 && !Device.RenameBytes && Resource.DynamicRing == Resource.InlineRing);
+}
+
+static void TestDiscardLimits(void)
+{
+    UINT i;
+
+    /* Four slots are always allowed, five of 1536 bytes fit into 8192 and six do not. */
+    Reset();
+    for (i = 0; i < 4; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        Unmap();
+    }
+    CHECK(Resource.DynamicSlotCount == 5 && !Flushes);
+    Draw();
+    Map(D3D10_DDI_MAP_WRITE_DISCARD);
+    CHECK(!Device.Error && Resource.DynamicSlotCount == 5 && Flushes == 1 && Resource.hAllocation == 10);
+    Unmap();
+
+    /* The device has no room for a fifth slot. */
+    Reset();
+    Device.RenameBytes = PS4_D3D11_DYNAMIC_DEVICE_BYTES - sizeof(Storage) + 1;
+    for (i = 0; i < 4; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        Unmap();
+    }
+    CHECK(Resource.DynamicSlotCount == 4 && Flushes == 1 && Resource.hAllocation == 10);
+
+    /* A program that does not want to wait gets the error of the lock. */
+    Reset();
+    AllocationFails = TRUE;
+    Draw();
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Busy[10] = TRUE;
+    Ps4ResourceMap((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource}, 0,
+                   D3D10_DDI_MAP_WRITE_DISCARD, PS4_D3D10_MAP_FLAG_DONOTWAIT, &Mapped);
+    CHECK(Device.Error == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !Waits);
+    CheckNotMapped();
+}
+
+/* A read needs a submission only for commands that use the resource. */
+static void TestReadFlush(void)
+{
+    Reset();
+    Resource.DynamicRingEnabled = FALSE;
+    Device.CommandOffset = 1;
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(!Device.Error && Resource.IsMapped && !Flushes);
+
+    Reset();
+    Resource.DynamicRingEnabled = FALSE;
+    Resource.IsShared = TRUE;
+    Device.CommandOffset = 1;
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(!Device.Error && Resource.IsMapped && Flushes == 1);
+}
+
+/* An update of a whole constant buffer does not touch the copy that queued draws use. */
+static void TestUploadRename(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 16, 16, 16, 1, 1};
+    static const BYTE data[16] = {1, 2, 3};
+    static const D3D10_DDI_BOX whole = {0, 0, 0, 16, 1, 1}, part = {4, 0, 0, 16, 1, 1};
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HRESOURCE resource = {&Resource};
+
+    Reset();
+    Resource.Dimension = D3D10DDIRESOURCE_BUFFER;
+    Resource.Subresources = &sub;
+    Draw();
+    Resource.HtileEpoch = 1;
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, NULL, data, 0, 0);
+    CHECK(!Resource.HtileEpoch);
+    CHECK(!Device.Error && !Flushes && Resource.hAllocation == 20 && Unlocks == 1);
+    CHECK(!memcmp(Storage, data, sizeof(data)));
+    Draw();
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, &whole, data, 0, 0);
+    CHECK(!Device.Error && !Flushes && Resource.hAllocation == 21 && Unlocks == 2);
+    /* The rest of the content must stay. */
+    Draw();
+    Ps4ResourceUpdateSubresourceUP(device, resource, 0, &part, data, 0, 0);
+    CHECK(!Device.Error && Flushes == 1 && Resource.hAllocation == 21 && Unlocks == 3);
 }
 
 /* The CPU writes rows of blocks, and Unmap tiles the subresource that it closes. */
@@ -306,7 +580,7 @@ static void TestDynamicBc(void)
     for (i = 0; i < sizeof(Shadow); ++i)
         Shadow[i] = (BYTE)(i / 8 + 1);
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
-    CHECK(!Device.Error && Mapped.pData == Shadow && Mapped.RowPitch == 128 && Resource.hAllocation == 20);
+    CHECK(!Device.Error && Mapped.pData == Shadow && Mapped.RowPitch == 128 && Resource.hAllocation == 10);
     Ps4ResourceUnmap(device, resource, 0);
     CHECK(Unlocks == 1 && !Resource.IsMapped);
     for (y = 0; y < 2; ++y)
@@ -331,12 +605,252 @@ static void TestDynamicBc(void)
     CHECK(!Resource.IsMapped && Storage[0] == 1);
 }
 
+/* A default resource that queued draws use, with the driver allowed to stage updates. */
+static void ResetStaged(UINT dimension, const PS4_D3D11_SUBRESOURCE *subs)
+{
+    Reset();
+    Device.StageUpdates = TRUE;
+    Resource.DynamicRingEnabled = FALSE;
+    Resource.Dimension = dimension;
+    Resource.Subresources = subs;
+    Resource.Ps4Format = PS4_3D_FMT_R8G8B8A8_UNORM;
+    Resource.BytesPerPixel = 4;
+    memset(Storage, 0, sizeof(Storage));
+}
+
+static void Update(const D3D10_DDI_BOX *box, const VOID *data, UINT row, UINT depth)
+{
+    Ps4ResourceUpdateSubresourceUP((D3D10DDI_HDEVICE){&Device}, (D3D10DDI_HRESOURCE){&Resource}, 0, box, data, row, depth);
+}
+
+/* Part of a buffer that the GPU uses goes through other memory, without a flush or a wait. */
+static void TestStagedBuffer(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 1024, 1024, 1024, 1, 1};
+    static const D3D10_DDI_BOX part = {16, 0, 0, 32, 1, 1}, odd = {17, 0, 0, 33, 1, 1};
+    static const BYTE data[16] = {1, 2, 3}, more[16] = {4, 5, 6};
+
+    ResetStaged(D3D10DDIRESOURCE_BUFFER, &sub);
+    /* Idle: the CPU writes the buffer. */
+    Update(&part, data, 0, 0);
+    CHECK(!Device.Error && Locks == 1 && Unlocks == 1 && !StagedCount && !memcmp(Storage + 16, data, 16));
+
+    Draw();
+    Update(&part, more, 0, 0);
+    CHECK(!Device.Error && !Flushes && !Waits && Locks == 1 && StagedCount == 1 && ChunkCount == 1);
+    CHECK(!memcmp(Storage + 16, data, 16) && !memcmp(Chunks[0], more, 16));
+    CHECK(Staged.X == 16 && Staged.Sub.Width == 16 && !Staged.Sub.Offset && Staged.Source.hAllocation == FIRST_CHUNK);
+    CHECK(Device.QueuedBytes == Resource.TotalAllocBytes + PS4_D3D11_UPLOAD_CHUNK_BYTES);
+    /* The next one has memory of its own in the same allocation, which counts only once. */
+    Update(&part, data, 0, 0);
+    CHECK(StagedCount == 2 && Staged.Sub.Offset == PS4_D3D11_UPLOAD_ALIGN && ChunkCount == 1);
+    CHECK(!memcmp(Chunks[0], more, 16) && !memcmp(Chunks[0] + PS4_D3D11_UPLOAD_ALIGN, data, 16));
+    CHECK(Device.QueuedBytes == Resource.TotalAllocBytes + PS4_D3D11_UPLOAD_CHUNK_BYTES);
+
+    /* Submitted, but the GPU is not done. */
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Busy[10] = Busy[FIRST_CHUNK] = TRUE;
+    Update(&part, more, 0, 0);
+    CHECK(!Device.Error && Flushes == 1 && !Waits && StagedCount == 3 && Staged.Sub.Offset == 2 * PS4_D3D11_UPLOAD_ALIGN);
+
+    /* A partial write of a constant buffer keeps its slot. */
+    Resource.DynamicRingEnabled = TRUE;
+    Update(&part, data, 0, 0);
+    CHECK(StagedCount == 4 && Resource.hAllocation == 10 && Resource.DynamicRing[0].LastQueuedBatch == Device.CurrentBatch);
+    Resource.DynamicRingEnabled = FALSE;
+
+    /* The copy engines get whole DWORDs only. */
+    Update(&odd, data, 0, 0);
+    CHECK(!Device.Error && StagedCount == 4 && Flushes == 2 && Waits == 1 && !memcmp(Storage + 17, data, 16));
+}
+
+static void TestStagedLimits(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 1024, 1024, 1024, 1, 1};
+    static const D3D10_DDI_BOX part = {0, 0, 0, 16, 1, 1}, large = {0, 0, 0, 768, 1, 1};
+    static const BYTE data[8192] = {9};
+    UINT i, offset;
+    BYTE *memory;
+
+    /* At the limit of a batch, the CPU waits once and the count starts again. */
+    ResetStaged(D3D10DDIRESOURCE_BUFFER, &sub);
+    Draw();
+    for (i = 0; i < PS4_D3D11_MAX_STAGED_COPIES; ++i)
+        Update(&part, data, 0, 0);
+    CHECK(StagedCount == PS4_D3D11_MAX_STAGED_COPIES && !Flushes);
+    Update(&part, data, 0, 0);
+    CHECK(!Device.Error && StagedCount == PS4_D3D11_MAX_STAGED_COPIES && Flushes == 1 && Storage[0] == 9);
+    Draw();
+    Update(&part, data, 0, 0);
+    CHECK(StagedCount == PS4_D3D11_MAX_STAGED_COPIES + 1 && Flushes == 1);
+
+    /* A full chunk is used again when the GPU is done with it, not before. */
+    ResetStaged(D3D10DDIRESOURCE_BUFFER, &sub);
+    Draw();
+    Update(&large, data, 0, 0);
+    Update(&large, data, 0, 0);
+    CHECK(ChunkCount == 2 && Staged.Source.hAllocation == FIRST_CHUNK + 1);
+    CHECK(SUCCEEDED(Ps4FlushCommandBuffer(&Device)));
+    Busy[FIRST_CHUNK] = Busy[FIRST_CHUNK + 1] = Busy[10] = TRUE;
+    Update(&large, data, 0, 0);
+    CHECK(ChunkCount == 3 && Staged.Source.hAllocation == FIRST_CHUNK + 2);
+    Busy[FIRST_CHUNK] = FALSE;
+    Update(&large, data, 0, 0);
+    CHECK(ChunkCount == 3 && Staged.Source.hAllocation == FIRST_CHUNK && !Staged.Sub.Offset);
+    /* None is idle and the list is full. */
+    CHECK(!Waits && StagedCount == 4);
+    Device.StagedCopies = 0;
+    Update(&large, data, 0, 0);
+    CHECK(!Device.Error && StagedCount == 4 && Waits == 1 && Flushes == 2);
+
+    /* Idle chunks that are too small make room for a larger one, up to the limit of the device. */
+    memset(Busy, 0, sizeof(Busy));
+    Device.CurrentBatch += 1;
+    CHECK(Ps4LockUpload(&Device, 3000, &offset, &memory) != NULL && ChunkCount == 4 && ChunkFrees == 3 && !offset);
+    CHECK(Device.UploadBytes == 3072 && memory == Chunks[3]);
+    Busy[FIRST_CHUNK + 3] = TRUE;
+    CHECK(Ps4LockUpload(&Device, 1025, &offset, &memory) == NULL && ChunkCount == 4);
+    CHECK(Ps4LockUpload(&Device, PS4_D3D11_UPLOAD_MAX_BYTES + 1, &offset, &memory) == NULL);
+    CHECK(Ps4LockUpload(&Device, 1024, &offset, &memory) != NULL && ChunkCount == 5);
+
+    /* Without memory, everything works as before. */
+    ResetStaged(D3D10DDIRESOURCE_BUFFER, &sub);
+    AllocationFails = TRUE;
+    Draw();
+    Update(&part, data, 0, 0);
+    CHECK(!Device.Error && !StagedCount && Flushes == 1 && Storage[0] == 9);
+}
+
+static void TestStagedTexture(void)
+{
+    /* The second slice of 8 x 4 texels starts at 256. */
+    static const PS4_D3D11_SUBRESOURCE sub = {64, 64, 256, 8, 4, 2};
+    static const D3D10_DDI_BOX box = {2, 1, 1, 5, 9, 2};
+    BYTE data[3 * 20 + 12];
+    UINT i;
+
+    for (i = 0; i < sizeof(data); ++i)
+        data[i] = (BYTE)i;
+    ResetStaged(D3D10DDIRESOURCE_TEXTURE3D, &sub);
+    Draw();
+    Update(&box, data, 20, 0);
+    CHECK(!Device.Error && !Flushes && StagedCount == 1 && Staged.X == 2 && Staged.Y == 1 && Staged.Z == 1);
+    CHECK(Staged.Sub.Width == 3 && Staged.Sub.Height == 3 && Staged.Sub.Depth == 1 && Staged.Sub.RowPitch == 12);
+    CHECK(Staged.Source.Ps4Format == Resource.Ps4Format && Staged.Source.BytesPerPixel == 4);
+    CHECK(Staged.Source.Dimension == D3D10DDIRESOURCE_TEXTURE3D && !Staged.Source.BcTiled);
+    for (i = 0; i < 3; ++i)
+        CHECK(!memcmp(Chunks[0] + i * 12, data + i * 20, 12));
+    /* Outside of the texture. */
+    CHECK(!Storage[64]);
+
+    /* Both slices, with the default pitches. */
+    {
+        BYTE all[2 * 4 * 32];
+        for (i = 0; i < sizeof(all); ++i)
+            all[i] = (BYTE)(i * 7);
+        Update(NULL, all, 0, 0);
+        CHECK(StagedCount == 2 && Staged.Sub.Depth == 2 && Staged.Sub.SlicePitch == 128 && !Staged.X && !Staged.Z);
+        CHECK(!memcmp(Chunks[0] + Staged.Sub.Offset, all, sizeof(all)));
+    }
+}
+
+/* The CPU tiles the blocks, so that the GPU copies a slice as one range. */
+static void TestStagedBc(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 128, 1024, 36, 8, 1};
+    static const D3D10_DDI_BOX part = {0, 0, 0, 4, 4, 1}, whole = {0, 0, 0, 36, 8, 1};
+    BYTE data[2 * 72];
+    UINT i, x, y;
+
+    for (i = 0; i < sizeof(data); ++i)
+        data[i] = (BYTE)(i / 8 + 1);
+    ResetStaged(D3D10DDIRESOURCE_TEXTURE2D, &sub);
+    Resource.IsBlockCompressed = Resource.BcTiled = TRUE;
+    Resource.BytesPerPixel = 8;
+    Draw();
+    Update(&whole, data, 72, 0);
+    CHECK(!Device.Error && !Flushes && StagedCount == 1 && Staged.Source.BcTiled && Staged.Source.IsBlockCompressed);
+    CHECK(Staged.Sub.Width == 36 && Staged.Sub.Height == 8 && Staged.Sub.RowPitch == 128 && Staged.Sub.SlicePitch == 1024);
+    for (y = 0; y < 2; ++y)
+        for (x = 0; x < 9; ++x)
+            CHECK(!memcmp(Chunks[0] + Ps4Gfx7BcBlockOffset(x, y, 128, 8), data + y * 72 + x * 8, 8));
+    Update(&part, data, 8, 0);
+    CHECK(!Device.Error && StagedCount == 1 && Flushes == 1);
+}
+
+/* The CPU still waits for what the GPU cannot copy or another program sees. */
+static void TestStagedRejected(void)
+{
+    static const PS4_D3D11_SUBRESOURCE sub = {0, 1024, 1024, 256, 1, 1};
+    static const BYTE data[1024] = {5};
+
+#define CLASSIC(change) do { ResetStaged(D3D10DDIRESOURCE_TEXTURE2D, &sub); change; Draw(); Update(NULL, data, 0, 0); \
+        CHECK(!Device.Error && !StagedCount && Flushes == 1 && Storage[0] == 5); } while (0)
+    CLASSIC(Device.StageUpdates = FALSE);
+    CLASSIC(Resource.IsShared = TRUE);
+    CLASSIC(Resource.IsOpened = TRUE);
+    CLASSIC(Resource.IsPrimary = TRUE);
+    CLASSIC(Resource.IsMapped = TRUE);
+    CLASSIC(Resource.MapFlags = 1);
+    CLASSIC(Resource.Usage = D3D10_DDI_USAGE_DYNAMIC);
+    CLASSIC(Resource.Ps4Format = PS4_3D_FMT_UNKNOWN);
+    CLASSIC(Resource.BytesPerPixel = 3);
+#undef CLASSIC
+}
+
+static void TestRingChoice(void)
+{
+    PS4_D3D11_RESOURCE good = {.Dimension = D3D10DDIRESOURCE_TEXTURE2D, .Usage = D3D10_DDI_USAGE_DYNAMIC,
+                               .SubresourceCount = 1, .TotalAllocBytes = PS4_D3D11_DYNAMIC_TEXTURE_BYTES}, res;
+
+    CHECK(Ps4WantsRenameRing(&good));
+#define RING(expected, change) do { res = good; change; CHECK(Ps4WantsRenameRing(&res) == (expected)); } while (0)
+    RING(FALSE, res.IsShared = TRUE);
+    RING(FALSE, res.IsPrimary = TRUE);
+    RING(FALSE, res.HasSoftGpuPrivate = TRUE);
+    RING(FALSE, res.SubresourceCount = 2);
+    RING(FALSE, res.MiscFlags = 1);
+    RING(FALSE, res.MsaaSamples = 4);
+    RING(FALSE, res.DxgiFormat = DXGI_FORMAT_NV12);
+    RING(FALSE, res.DepthTiled = TRUE);
+    RING(FALSE, res.BcTiled = TRUE);
+    RING(TRUE, (res.BcTiled = TRUE, res.BcShadow = Shadow));
+    RING(FALSE, ++res.TotalAllocBytes);
+    RING(FALSE, res.Usage = D3D10_DDI_USAGE_DEFAULT);
+    good.Dimension = D3D10DDIRESOURCE_BUFFER;
+    good.BindFlags = D3D10_DDI_BIND_CONSTANT_BUFFER;
+    RING(TRUE, ++res.TotalAllocBytes);
+    RING(TRUE, res.Usage = D3D10_DDI_USAGE_DEFAULT);
+    RING(FALSE, (res.Usage = D3D10_DDI_USAGE_DEFAULT, res.MapFlags = 1));
+    RING(FALSE, (res.Usage = D3D10_DDI_USAGE_DEFAULT, res.BindFlags = D3D10_DDI_BIND_VERTEX_BUFFER));
+#undef RING
+}
+
+/* Every further slot of a large texture counts for the device. */
+static void TestTextureRing(void)
+{
+    UINT i;
+
+    Reset();
+    Resource.Dimension = D3D10DDIRESOURCE_TEXTURE2D;
+    Resource.TotalAllocBytes = 12288;
+    for (i = 0; i < 3; ++i)
+    {
+        Draw();
+        Map(D3D10_DDI_MAP_WRITE_DISCARD);
+        Unmap();
+        CHECK(Device.RenameBytes == min(i + 1, 2) * 12288);
+    }
+    CHECK(!Device.Error && Resource.DynamicSlotCount == 3 && Flushes == 1 && Resource.hAllocation == 10);
+    Ps4DestroyRenameSlots(&Device, &Resource);
+    CHECK(Deallocated == 2 && !Device.RenameBytes);
+}
+
 static void TestDiscardFlushFailure(void)
 {
     Reset();
-    Resource.DynamicSlotCount = 2;
-    Resource.DynamicRing[1] = (SLOT){20, Device.CurrentBatch};
-    Device.CommandOffset = 1;
+    AllocationFails = TRUE;
+    Draw();
     FlushResult = E_FAIL;
     Map(D3D10_DDI_MAP_WRITE_DISCARD);
     CHECK(Device.Error == E_FAIL && Flushes == 1 && Locks == 0);
@@ -497,30 +1011,24 @@ static void CheckBc1Expansion(void)
         CHECK(pixels[i] == 0x800000FFUL);
 }
 
-static void CheckHazardFlush(void)
+/* The GPU orders commands of one batch; only a CPU read needs their submission. */
+static void CheckHazards(void)
 {
+    const D3D10DDI_HDEVICE device = {&Device};
+    const D3D10DDI_HRESOURCE resource = {&Resource};
     PS4_D3D11_SRV srv = {&Resource};
 
     Reset();
+    Resource.DynamicRingEnabled = FALSE;
     Resource.LastQueuedBatch = Device.CurrentBatch;
     Device.CommandOffset = 1;
-    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HRESOURCE){&Resource});
-    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
-
-    Reset();
-    Resource.LastQueuedBatch = Device.CurrentBatch;
-    Device.CommandOffset = 1;
-    Ps4ShaderResourceViewReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HSHADERRESOURCEVIEW){&srv}, (D3D10DDI_HRESOURCE){&Resource});
-    CHECK(Flushes == 1 && Device.CommandOffset == 0 && Device.Error == S_OK);
-
-    Reset();
-    Resource.LastQueuedBatch = 0;
-    Device.CommandOffset = 1;
-    Ps4ResourceReadAfterWriteHazard((D3D10DDI_HDEVICE){&Device},
-        (D3D10DDI_HRESOURCE){&Resource});
+    Ps4ResourceReadAfterWriteHazard(device, resource);
+    Ps4ShaderResourceViewReadAfterWriteHazard(device, (D3D10DDI_HSHADERRESOURCEVIEW){&srv}, resource);
+    Ps4ShaderResourceViewReadAfterWriteHazard(device, (D3D10DDI_HSHADERRESOURCEVIEW){NULL}, resource);
+    Ps4ResourceReadAfterWriteHazard(device, (D3D10DDI_HRESOURCE){NULL});
     CHECK(Flushes == 0 && Device.CommandOffset == 1 && Device.Error == S_OK);
+    Map(D3D10_DDI_MAP_READ);
+    CHECK(Flushes == 1 && Resource.IsMapped && Device.Error == S_OK);
 }
 
 static void TestMsaaCpuAccessRejected(void)
@@ -613,10 +1121,21 @@ int main(void)
     CheckPredicatedTiledBcUpload();
     CheckDepthUpload();
     CheckBc1Expansion();
-    CheckHazardFlush();
+    CheckHazards();
     TestDiscardLockFailure();
     TestDynamicBc();
     TestDiscardFlushFailure();
+    TestDiscardGrowth();
+    TestDiscardLimits();
+    TestReadFlush();
+    TestUploadRename();
+    TestStagedBuffer();
+    TestStagedLimits();
+    TestStagedTexture();
+    TestStagedBc();
+    TestStagedRejected();
+    TestRingChoice();
+    TestTextureRing();
     TestStagingFlushFailure(D3D10_DDI_MAP_READ);
     TestStagingFlushFailure(D3D10_DDI_MAP_WRITE);
     TestUpload(E_FAIL);

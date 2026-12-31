@@ -253,6 +253,15 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
         }
         else if (Op == PM4_DISPATCH_DIRECT)
             ++Dispatches;
+        else if (Op == 0x50 && (Ib[Pos + 1] >> 29 & 3) == 2) /* DMA_DATA, a DWORD to memory */
+        {
+            PULONG Dst = (PULONG)FromMc(Ib[Pos + 4] | (ULONGLONG)Ib[Pos + 5] << 32, Ib[Pos + 6]);
+            ULONG i;
+
+            CHECK(Ib[Pos + 6] <= 0x1FFFFF && !(Ib[Pos + 6] & 3));
+            for (i = 0; i < Ib[Pos + 6] / 4; ++i)
+                Dst[i] = Ib[Pos + 2];
+        }
         else if (Op == 0x50) /* DMA_DATA, from memory to memory */
         {
             const ULONG Bytes = Ib[Pos + 6] & 0x1FFFFF;
@@ -300,10 +309,6 @@ NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG IbMc,
 NTSTATUS Ps4Gfx7WaitFence(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute, ULONGLONG Fence, ULONG TimeoutMs)
 {
     return STATUS_SUCCESS;
-}
-NTSTATUS Ps4Gfx7SubmitIbNonBlocking(PPS4_GFX7_STATE Gfx, ULONGLONG IbMc, ULONG Dwords, PULONGLONG Fence)
-{
-    return Ps4Gfx7SubmitIb(Gfx, FALSE, IbMc, Dwords, 0, Fence);
 }
 
 ULONGLONG Ps4Gfx7QueryCompletedFence(PPS4_GFX7_STATE Gfx, BOOLEAN IsCompute)
@@ -702,6 +707,279 @@ static NTSTATUS BuildDraw(const PS4_WDDM_3D_CMD *Cmd, const PS4_WDDM_3D_ADDRS *A
     CHECK(Ps4Gfx7SubmitIb(&Gfx, FALSE, IbMc, Dwords, 0, &Fence) == STATUS_SUCCESS);
     CHECK(IbMc + (Dwords + 256) * sizeof(ULONG) <= Slot->GpuMcAddr + Slot->Size);
     return STATUS_SUCCESS;
+}
+
+/* Whether two draws could follow each other without a cache flush. */
+static BOOLEAN CanOverlap(const PS4_WDDM_3D_CMD *A, const PS4_WDDM_3D_CMD *B)
+{
+    PS4_GFX3D_TARGETS Targets[2];
+    BOOLEAN First = Ps4Gfx3dGetDrawTargets(A, &Targets[0]), Second = Ps4Gfx3dGetDrawTargets(B, &Targets[1]);
+
+    return First && Second && !memcmp(&Targets[0], &Targets[1], sizeof(Targets[0]));
+}
+
+/* The rules of GfxDrawBatch, and what they do to IBs of the real record builder. */
+static VOID TestDrawHazards(VOID)
+{
+    static const ULONG SoloVersions[] = {
+        PS4_WDDM_3D_CMD_VERSION_SO, PS4_WDDM_3D_CMD_VERSION_POINT_GS, PS4_WDDM_3D_CMD_VERSION_SO_SLOTS,
+        PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS, PS4_WDDM_3D_CMD_VERSION_GS_SO, PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO,
+        PS4_WDDM_3D_CMD_VERSION_GEOMETRY_GS_MRT, PS4_WDDM_3D_CMD_VERSION_TESS, PS4_WDDM_3D_CMD_VERSION_TESS_GS,
+        PS4_WDDM_3D_CMD_VERSION_TESS_SO, PS4_WDDM_3D_CMD_VERSION_TESS_MRT, PS4_WDDM_3D_CMD_VERSION_TESS_GS_MRT,
+        PS4_WDDM_3D_CMD_VERSION_TESS_DRAW_AUTO,
+        PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_PIPELINE_STATS,
+        PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_PREDICATE,
+        PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_COLOR,
+        PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_SRV,
+        PS4_WDDM_3D_CMD_VERSION | PS4_WDDM_3D_CMD_VERSION_MSAA_DEPTH};
+    static const ULONG SoloFlags[] = {PS4_3D_DRAW_INDIRECT, PS4_3D_DRAW_OCCLUSION, PS4_3D_DRAW_SO_STATS};
+    static const ULONG FlushVersions[] = {PS4_WDDM_3D_CMD_VERSION_NO_SAMPLES,
+        PS4_WDDM_3D_CMD_VERSION_PRIMITIVE_ID, PS4_WDDM_3D_CMD_VERSION_ADJACENCY};
+    static const ULONG Ops[] = {PS4_3D_OP_COPY_2D, PS4_3D_OP_COPY_LINEAR, PS4_3D_OP_BLT_CONVERT, PS4_3D_OP_DISPATCH,
+        PS4_3D_OP_CLEAR_UAV, PS4_3D_OP_BO_CLEAR_RTV, PS4_3D_OP_BO_PROG_DRAW, PS4_3D_OP_TIMESTAMP,
+        PS4_3D_OP_REDUCE_OCCLUSION, PS4_3D_OP_RESOLVE_RGBA8, PS4_3D_OP_COPY_MSAA_RGBA8};
+    static struct
+    {
+        PS4_WDDM_3D_CMD Cmd;
+        PS4_3D_EXT_HEADER Header;
+        PS4_3D_EXT_SECTION Section;
+        PS4_3D_SRV_BINDING Srv;
+    } Ext;
+    static PS4_WDDM_3D_CMD A, B;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    const ULONGLONG Rtv = 0x1000000, Dsv = 0x2000000, Texture = 0x3000000;
+    const PS4_3D_SRV_BINDING Srv = {Texture, PS4_3D_FMT_R8G8B8A8_UNORM, 64, 64, 256, 64 * 256, 0, 1, 1};
+    PS4_GPU_ALLOC Slots[2], Code;
+    PULONG Ibs[2];
+    ULONG Dwords[2], Before, i;
+
+    A.Magic = PS4_WDDM_3D_CMD_MAGIC;
+    A.Version = PS4_WDDM_3D_CMD_VERSION;
+    A.Size = sizeof(A);
+    A.Op = PS4_3D_OP_DRAW;
+    A.DrawFlags = PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_DEPTH_WRITE;
+    A.Topology = PS4_3D_TOPO_TRILIST;
+    A.CullMode = PS4_3D_CULL_NONE;
+    A.DepthFunc = PS4_3D_CMP_ALWAYS;
+    A.VertexOrIndexCount = 3;
+    A.InstanceCount = 1;
+    A.ColorWriteMask = 0xF;
+    A.RtvAddress = Rtv;
+    A.RtvFormat = PS4_3D_FMT_R8G8B8A8_UNORM;
+    A.RtvWidth = A.RtvHeight = A.DsvWidth = A.DsvHeight = 64;
+    A.RtvPitchBytes = A.DsvPitchBytes = 256;
+    A.DsvAddress = Dsv;
+    A.DsvFormat = PS4_3D_FMT_D24_UNORM_S8_UINT;
+    A.ViewportWidth = A.ViewportHeight = 64.0f;
+    A.ViewportMaxDepth = 1.0f;
+    A.PsSrvs[0] = Srv;
+
+    /* Other shaders, buffers and state do not matter. */
+    B = A;
+    B.Vs.CodeAddress = 0x4000000;
+    B.Vs.CodeSizeBytes = 256;
+    B.VsCbs[0] = (PS4_3D_BUFFER_BINDING){0x5000000, 4096, 0};
+    B.Vbs[0] = (PS4_3D_BUFFER_BINDING){0x6000000, 4096, 16};
+    B.PsSrvs[0].Address += 0x100000;
+    B.DrawFlags = PS4_3D_DRAW_STENCIL_ENABLE | PS4_3D_DRAW_BLEND_ENABLE | PS4_3D_DRAW_INDEXED;
+    B.IndexBufferAddress = 0x7000000;
+    B.IndexBufferByteSize = 6;
+    CHECK(Ps4Gfx3dIsPlainRecord(&A) && Ps4Gfx3dIsPlainRecord(&B) && CanOverlap(&A, &B) && CanOverlap(&B, &A));
+
+#define HAZARD(...) do { B = A; __VA_ARGS__; CHECK(!CanOverlap(&A, &B) && !CanOverlap(&B, &A)); } while (0)
+    /* Other targets, or another view of the same ones. */
+    HAZARD(B.RtvAddress += 0x100000);
+    HAZARD(B.RtvAddress = 0);
+    HAZARD(B.RtvFormat = PS4_3D_FMT_B8G8R8A8_UNORM);
+    HAZARD(B.RtvWidth = 32);
+    HAZARD(B.RtvHeight = 32);
+    HAZARD(B.RtvPitchBytes = 512);
+    HAZARD(B.DsvAddress += 0x100000);
+    HAZARD(B.DsvAddress = 0);
+    HAZARD(B.DsvFormat = PS4_3D_FMT_D32_FLOAT);
+    HAZARD(B.DsvStencilOffset = 0x1000);
+    HAZARD(B.DrawFlags = 0); /* Its flush would not cover the depth caches. */
+    HAZARD(B.Version = PS4_WDDM_3D_CMD_VERSION_MRT;
+           B.Mrt.Rtvs[2] = (PS4_3D_RTV_BINDING){Rtv + 0x100000, PS4_3D_FMT_R8G8B8A8_UNORM, 64, 64, 256, 0xF});
+    /* A target that the draw also reads: first and last byte of color, depth and stencil. */
+    HAZARD(B.PsSrvs[0].Address = Rtv);
+    HAZARD(B.PsSrvs[15] = Srv; B.PsSrvs[15].Address = Rtv - 64 * 256 + 256);
+    HAZARD(B.PsSrvs[1] = Srv; B.PsSrvs[1].Address = Dsv + 64 * 256);
+    HAZARD(B.PsSrvs[1] = Srv; B.PsSrvs[1].Address = Rtv - 0x100000; B.PsSrvs[1].PitchBytes = 3); /* Unknown size. */
+    HAZARD(B.Vbs[3] = (PS4_3D_BUFFER_BINDING){Rtv + 64 * 256 - 1, 4, 4});
+    HAZARD(B.VsCbs[13] = (PS4_3D_BUFFER_BINDING){Dsv + 64 * 256 + 64 * 64 - 1, 16, 0});
+    HAZARD(B.PsCbs[13] = (PS4_3D_BUFFER_BINDING){Dsv - 1, 2, 0});
+    HAZARD(B.DrawFlags |= PS4_3D_DRAW_INDEXED; B.IndexBufferAddress = Rtv - 2; B.IndexBufferByteSize = 4);
+    HAZARD(B.DrawFlags |= PS4_3D_DRAW_INDEXED; B.IndexBufferAddress = Rtv - 8; B.StartVertexOrIndex = 1);
+    HAZARD(B.Ps.CodeAddress = Rtv; B.Ps.CodeSizeBytes = 256);
+    HAZARD(B.PsSamplers[2].AddressU = PS4_3D_ADDR_BORDER; B.PsSamplers[2].BorderColor[0] = 0.5f);
+    HAZARD(B.VsSamplers[2].AddressU = PS4_3D_ADDR_BORDER; B.VsSamplers[2].BorderColor[0] = 0.5f);
+    HAZARD(B.RtvAddress = B.DsvAddress = 0);
+    for (i = 0; i < RTL_NUMBER_OF(FlushVersions); ++i)
+    {
+        HAZARD(B.Version |= FlushVersions[i]);
+        CHECK(Ps4Gfx3dIsPlainRecord(&B));
+    }
+#undef HAZARD
+
+    /* Right next to the targets is no hazard. */
+    B = A;
+    B.PsSrvs[1] = B.PsSrvs[2] = Srv;
+    B.PsSrvs[1].Address = Rtv - 64 * 256;
+    B.PsSrvs[2].Address = Rtv + 64 * 256;
+    B.VsCbs[1] = (PS4_3D_BUFFER_BINDING){Dsv + 64 * 256 + 64 * 64, 16, 0};
+    CHECK(CanOverlap(&A, &B));
+
+    /* Records that get a submission of their own. */
+    for (i = 0; i < RTL_NUMBER_OF(SoloVersions); ++i)
+    {
+        B = A;
+        B.Version = SoloVersions[i];
+        CHECK(!Ps4Gfx3dIsPlainRecord(&B) && !CanOverlap(&B, &B));
+    }
+    for (i = 0; i < RTL_NUMBER_OF(SoloFlags); ++i)
+    {
+        B = A;
+        B.DrawFlags |= SoloFlags[i];
+        CHECK(!Ps4Gfx3dIsPlainRecord(&B) && !CanOverlap(&B, &B));
+    }
+    for (i = 0; i < RTL_NUMBER_OF(Ops); ++i)
+    {
+        B = A;
+        B.Op = Ops[i];
+        CHECK(!Ps4Gfx3dIsPlainRecord(&B) && !CanOverlap(&B, &B));
+    }
+    B = A;
+    B.Op = PS4_3D_OP_CLEAR_DSV;
+    CHECK(Ps4Gfx3dIsPlainRecord(&B) && !CanOverlap(&B, &B));
+    B.Version |= PS4_WDDM_3D_CMD_VERSION_PREDICATE;
+    CHECK(!Ps4Gfx3dIsPlainRecord(&B));
+
+    /* The sections behind the record. */
+    Ext.Cmd = A;
+    Ext.Cmd.Size = sizeof(Ext);
+    Ext.Header = (PS4_3D_EXT_HEADER){PS4_3D_EXT_MAGIC, 1};
+    Ext.Section = (PS4_3D_EXT_SECTION){PS4_3D_EXT_STAGE_PS, 16, 1, 0};
+    Ext.Srv = Srv;
+    CHECK(Ps4WddmRecordSize(&Ext.Cmd, sizeof(Ext)) == sizeof(Ext) && CanOverlap(&A, &Ext.Cmd));
+    Ext.Srv.Address = Rtv;
+    CHECK(Ps4Gfx3dIsPlainRecord(&Ext.Cmd) && !CanOverlap(&A, &Ext.Cmd));
+    Ext.Srv.Address = Texture;
+    Ext.Section = (PS4_3D_EXT_SECTION){PS4_3D_EXT_STAGE_PS_UAV, 0, 1, 0};
+    CHECK(!Ps4Gfx3dIsPlainRecord(&Ext.Cmd));
+    Ext.Section.Stage = PS4_3D_EXT_STAGE_SCRATCH;
+    CHECK(!Ps4Gfx3dIsPlainRecord(&Ext.Cmd));
+
+    /* The real IBs: only the flush behind the first and the invalidation in the second go. */
+    CHECK(Allocate(4096, 4096, &Code) == STATUS_SUCCESS);
+    A.PsSrvs[0].Address = 0;
+    A.Vs.CodeSizeBytes = 4;
+    Addrs.Rtv = Rtv;
+    Addrs.Dsv = Dsv;
+    Addrs.VsCode = Code.GpuMcAddr;
+    InterlockedExchange(&Gfx3d.WddmNeedsClearState, 1);
+    for (i = 0; i < 2; ++i)
+    {
+        ULONGLONG IbMc;
+
+        CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slots[i]) == STATUS_SUCCESS);
+        CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &A, &Addrs, TRUE, Slots[i].CpuVa, Slots[i].GpuMcAddr,
+                                     PS4_WDDM_GFX_IB_SLOT_SIZE, &IbMc, &Dwords[i]) == STATUS_SUCCESS);
+        Ibs[i] = (PULONG)((PUCHAR)Slots[i].CpuVa + (IbMc - Slots[i].GpuMcAddr));
+    }
+    CHECK(Dwords[0] == Dwords[1] + 2); /* CLEAR_STATE */
+    Before = Dwords[1];
+    CHECK(!Ps4Gfx3dJoinDraws(Ibs[1], &Dwords[1], Ibs[0], Dwords[0]) && Dwords[1] == Before);
+    CHECK(Ps4Gfx3dJoinDraws(Ibs[0], &Dwords[0], Ibs[1], Dwords[1]) && Dwords[0] == Before + 2 - 9 &&
+          Dwords[1] == Before);
+    CHECK(Ibs[0][Dwords[0] - 3] == PM4_PACKET3(PM4_DRAW_INDEX_AUTO, 1UL)); /* The last packet is the draw. */
+    CHECK(Ibs[1][3] == PM4_PACKET3(PM4_NOP, 3UL) && Ibs[1][8] >> 30 == 3);
+    CHECK(Ibs[1][Before - 5] == PM4_PACKET3(PM4_SURFACE_SYNC, 3UL));
+    CHECK(!Ps4Gfx3dJoinDraws(Ibs[0], &Dwords[0], Ibs[1], Dwords[1])); /* Once only. */
+    printf("PASS: draw hazards\n");
+}
+
+/* The HTILE state of draws and clears, and that a record without it does not change. */
+static VOID TestHtile(VOID)
+{
+    static const struct { ULONG Format, Pitch, Height, Reset, ZInfo, StencilInfo, Surface; } Cases[] = {
+        {PS4_3D_FMT_D32_FLOAT, 2560, 360, 0xFFFC000F, 0xA0500003, 0x20000000, 0},
+        {PS4_3D_FMT_D16_UNORM, 1280, 360, 0xFFFC000F, 0xA0500001, 0x20000000, 0},
+        {PS4_3D_FMT_D24_UNORM_S8_UINT, 2560, 360, 0xFFFFF30F, 0xA0500003, 0x00500001, 0},
+        {PS4_3D_FMT_D32_FLOAT_S8X24_UINT, 7680, 1096, 0xFFFFF30F, 0xA0500003, 0x00500001, 2}};
+    static PS4_WDDM_3D_CMD Cmd;
+    static PS4_WDDM_3D_ADDRS Addrs;
+    static ULONG Plain[0x10000];
+    PS4_GFX3D_TARGETS First, Second;
+    PS4_GPU_ALLOC Slot, Target;
+    ULONGLONG Offset, Bytes, j;
+    PULONG Words;
+    ULONG i, Op;
+
+    CHECK(Allocate(PS4_WDDM_GFX_IB_SLOT_SIZE, 4096, &Slot) == STATUS_SUCCESS);
+    CHECK(Allocate(16UL << 20, 4096, &Target) == STATUS_SUCCESS);
+    for (i = 0; i < RTL_NUMBER_OF(Cases); ++i)
+    {
+        memset(&Cmd, 0, sizeof(Cmd));
+        memset(&Addrs, 0, sizeof(Addrs));
+        Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+        Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+        Cmd.Size = sizeof(Cmd);
+        Cmd.Topology = PS4_3D_TOPO_TRILIST;
+        Cmd.CullMode = PS4_3D_CULL_NONE;
+        Cmd.DepthFunc = PS4_3D_CMP_LESS;
+        Cmd.VertexOrIndexCount = 3;
+        Cmd.InstanceCount = 1;
+        Cmd.DsvFormat = Cases[i].Format;
+        Cmd.DsvWidth = 600;
+        Cmd.DsvHeight = Cases[i].Height;
+        Cmd.DsvPitchBytes = Cases[i].Pitch;
+        Cmd.ViewportWidth = Cmd.ViewportHeight = 64.0f;
+        Cmd.ViewportMaxDepth = Cmd.ClearDepth = 1.0f;
+        Cmd.ClearFlags = PS4_3D_CLEAR_DEPTH;
+        Cmd.Vs.CodeSizeBytes = 4;
+        Addrs.VsCode = Target.GpuMcAddr;
+        Cmd.DsvAddress = Addrs.Dsv = Target.GpuMcAddr + 0x10000;
+        for (Op = 0; Op < 2; ++Op)
+        {
+            Cmd.Op = Op ? PS4_3D_OP_DRAW : PS4_3D_OP_CLEAR_DSV;
+            Cmd.DrawFlags = Op ? PS4_3D_DRAW_DEPTH_ENABLE | PS4_3D_DRAW_DEPTH_WRITE : 0;
+            Addrs.DsvHtile = 0;
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+            memcpy(Plain, Registers, sizeof(Plain));
+            CHECK(!Registers[0xA000] && !Registers[0xA003] && !Registers[0xA005] && !Registers[0xA2AF] &&
+                  !(Registers[0xA010] >> 29 & 1));
+
+            Cmd.DrawFlags |= PS4_3D_DRAW_HTILE | (Op ? 0 : PS4_3D_DRAW_HTILE_RESET);
+            CHECK(Ps4WddmRecordHtile(&Cmd, &Offset, &Bytes) && !(Offset & 2047));
+            Addrs.DsvHtile = Addrs.Dsv + Offset;
+            Words = (PULONG)((PUCHAR)Target.CpuVa + 0x10000 + Offset);
+            CHECK(0x10000 + Offset + Bytes + 4 <= Target.Size);
+            Words[-1] = Words[Bytes / 4] = 0x12345678;
+            for (j = 0; j < Bytes / 4; ++j)
+                Words[j] = 0xCCCCCCCC;
+            CHECK(BuildDraw(&Cmd, &Addrs, &Slot) == STATUS_SUCCESS);
+            /* Only the reset of the clear writes, and all of it. */
+            CHECK(Words[-1] == 0x12345678 && Words[Bytes / 4] == 0x12345678);
+            for (j = 0; j < Bytes / 4; ++j)
+                CHECK(Words[j] == (Op ? 0xCCCCCCCC : Cases[i].Reset));
+            CHECK(Registers[0xA000] == 0x60); /* DB_RENDER_CONTROL: the planes stay expanded. */
+            CHECK(Registers[0xA003] == 0x28); /* DB_RENDER_OVERRIDE: no HiS. */
+            CHECK(Registers[0xA005] == (ULONG)(Addrs.DsvHtile >> 8) && Registers[0xA2AF] == Cases[i].Surface);
+            CHECK(Registers[0xA010] == Cases[i].ZInfo && Registers[0xA011] == Cases[i].StencilInfo);
+            /* Nothing else differs from the record without HTILE. */
+            Plain[0xA000] = Registers[0xA000], Plain[0xA003] = Registers[0xA003], Plain[0xA005] = Registers[0xA005];
+            Plain[0xA010] = Registers[0xA010], Plain[0xA011] = Registers[0xA011], Plain[0xA2AF] = Registers[0xA2AF];
+            CHECK(!memcmp(Plain, Registers, sizeof(Plain)));
+        }
+    }
+
+    /* Draws with HTILE overlap each other, but not one without. */
+    CHECK(CanOverlap(&Cmd, &Cmd) && Ps4Gfx3dGetDrawTargets(&Cmd, &First));
+    CHECK(First.DsvHtileOffset == Offset && First.Slots[PS4_3D_MAX_RTVS].Bytes == Offset + Bytes);
+    Cmd.DrawFlags &= ~PS4_3D_DRAW_HTILE;
+    CHECK(Ps4Gfx3dGetDrawTargets(&Cmd, &Second) && memcmp(&First, &Second, sizeof(First)));
+    printf("PASS: HTILE state\n");
 }
 
 /* The stages that the last draw ran, by the register that holds their table pointer. */
@@ -2387,6 +2665,61 @@ static VOID TestScratchDispatch(VOID)
     Report("dispatch with a scratch ring");
 }
 
+/* A slot that repeats the one before keeps its descriptor; every other one gets its own. */
+static void TestSamplerSlots(void)
+{
+    PS4_3D_SAMPLER_DESC samplers[8] = {0};
+    ULONG table[8 * 4], kept_table[8 * 4], desc[4], kept[4], pass, i;
+
+    samplers[1].MaxLod = samplers[2].MaxLod = samplers[3].MaxLod = 4.0f;
+    samplers[3].ComparisonFunc = PS4_3D_CMP_LESS;
+    samplers[3].Flags = PS4_3D_SAMP_COMPARISON;
+    samplers[4].BorderColor[3] = samplers[5].BorderColor[3] = 0.25f;
+    samplers[4].AddressW = samplers[5].AddressW = PS4_3D_ADDR_BORDER;
+    samplers[6].MipLodBias = samplers[7].MipLodBias = -1.0f;
+    for (pass = 0; pass < 2; ++pass)
+    {
+        memset(table, 0, sizeof(table));
+        memset(kept_table, 0, sizeof(kept_table));
+        for (i = 0; i < 8; ++i)
+        {
+            Ps4WddmBuildBorderSamplerDesc(&samplers[i], i, pass ? table : NULL, desc);
+            Ps4WddmBuildNextSamplerDesc(samplers, i, i, pass ? kept_table : NULL, kept);
+            CHECK(!memcmp(desc, kept, sizeof(desc)));
+        }
+        CHECK(!memcmp(table, kept_table, sizeof(table)));
+    }
+}
+
+/* A buffer copy on the GFX ring needs the switch, and flushes on both sides. */
+static void TestBufferCopy(void)
+{
+    static ULONG memory[PS4_WDDM_GFX_IB_SLOT_SIZE / 4];
+    const ULONG flush = PM4_TC_WB_ACTION_ENA | PM4_TC_ACTION_ENA | PM4_TCL1_ACTION_ENA;
+    const ULONG expected[] = {
+        PM4_PACKET3(PM4_SURFACE_SYNC, 3), flush, 0xffffffff, 0, 10,
+        PM4_PACKET3(0x50, 5), 0xe0300000, 0x23450000, 1, 0x23460000, 1, 0x400,
+        PM4_PACKET3(PM4_SURFACE_SYNC, 3), flush, 0xffffffff, 0, 10,
+        PM4_PACKET3(PM4_PFP_SYNC_ME, 0), 0};
+    PS4_WDDM_3D_CMD cmd = {.Magic = PS4_WDDM_3D_CMD_MAGIC, .Version = PS4_WDDM_3D_CMD_VERSION,
+                           .Size = sizeof(cmd), .Op = PS4_3D_OP_COPY_LINEAR, .CopyWidth = 0x400};
+    PS4_WDDM_3D_ADDRS addrs = {.Src = 0x123450000ULL, .Dst = 0x123460000ULL};
+    ULONGLONG mc;
+    ULONG dwords;
+
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_NOT_SUPPORTED);
+    Gfx3d.GfxBufferCopies = TRUE;
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_SUCCESS);
+    CHECK(dwords >= RTL_NUMBER_OF(expected) &&
+          !memcmp((PUCHAR)memory + (mc - 0x100000), expected, sizeof(expected)));
+    addrs.Dst = addrs.Src + 0x3fc;
+    CHECK(Ps4Gfx3dBuildWddmCmdIb(&Gfx3d, &cmd, &addrs, FALSE, memory, 0x100000, sizeof(memory),
+                                 &mc, &dwords) == STATUS_INVALID_ADDRESS);
+    Gfx3d.GfxBufferCopies = FALSE;
+}
+
 int main(void)
 {
     Gmc.Initialized = Gmc.GartReady = Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -2400,6 +2733,10 @@ int main(void)
     TestGeometrySo();
     TestTessellation();
     TestLargestGeometryDraw();
+    TestSamplerSlots();
+    TestBufferCopy();
+    TestDrawHazards();
+    TestHtile();
     TestTessellationDraws();
     TestTessellationGeometryDraws();
     TestStreamOutputDrawState();

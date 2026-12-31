@@ -69,6 +69,233 @@ In the GFX and 2D escape paths, a nonzero fence remains assigned to the BO even 
 
 BO release and shutdown retain the backing description after a failed GTT release; shutdown rejects BOs with active references. BO creation reserves an entry before allocation, and the backing description for a failed GTT allocation is retained in the GMC state under quarantine. Once shutdown begins, no new frames or UVD reservations are accepted. After a GART quarantine is observed, WDDM resumes are also rejected. GART locks down admission before changing a PTE and waits only for short, already accepted ring publications; GFX, SDMA, and UVD must obtain an atomic token before ringing the doorbell. After a failure, tokens are rejected, and WDDM submit/DPC reports a DMA fault. The control does not replace evidence that work already physically executing on UVD/GFX/SDMA has stopped.
 
+## Performance Counters
+
+Two sources show where the time of a slow program goes. Both work on a normal image.
+
+**GPU clock.** `C:\Windows\ps4gpu.log` has one line per start that needs no setting:
+
+```text
+PS4GPU: Phase 2/3 ready: PCI 1002:9923, ... SCLK=800 MHz (unlocked=1), ...
+```
+
+`unlocked=0` means that the driver could not raise the clock; the error line before it
+gives the reason, and `SCLK` is the clock that the GPU kept. `SCLK` follows from the
+divider and the fuses; it is not a measurement. A PS4 Pro (9924) always reports
+`SCLK=0 MHz (unlocked=0)`, because the driver leaves its clock alone.
+
+**User-mode drivers.** `ps4d3d11.dll` (Direct3D 10 and 11), `ps4d3d9.dll` and
+`ps4ogl.dll` (OpenGL, and therefore Direct3D 9 and older programs, which reach it
+through WineD3D) count per process. The counters are off by default. Set the number of presents per line, then
+start the program again; DWM needs a new logon or a restart:
+
+```cmd
+reg add HKLM\SYSTEM\CurrentControlSet\Services\ps4gpu\Parameters /v UmdStatsPresents /t REG_DWORD /d 300 /f
+```
+
+`0` or deleting the value switches them off. Drivers read the value when a program
+creates a device. Every line goes to the debug output and to
+`C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`:
+
+```text
+ps4umd: d3d11 dwm.exe pid=812 ms=5004 presents=300 draws=9120 flushes=960 (full=610 map=40 update=10 present=300 api=0 query=0 cpu=0 dxgi=0 destroy=0 other=0) locks=95 lock_us=210400 draw_us=130000 submit_us=96000 present_us=150000 slots=0 hazards=0 gpu_us=3900000 gpu_unsure_us=210000 gpu_starts=2400 kmd_render_us=20000 kmd_emit_us=60000 kmd_submits=1010 kmd_queued=1300 kmd_stalls=700 (engine=640 slots=10 ring=0 stream=0 other=50) gfx_ibs=9000 gfx_fences=8900 sdma_fences=340 engine_changes=600 engine_waits=0 frame_copies=300 frame_copy_us=540000
+```
+
+| Field | Meaning, since the line before |
+|---|---|
+| `ms`, `presents` | elapsed time and presents; `presents * 1000 / ms` is the frame rate |
+| `draws` | draw calls of the program |
+| `flushes` | submissions to the kernel |
+| `full` | the command buffer or a list had no room; a 64 KiB buffer holds 14 plain draws, and the 256 KiB one of Direct3D 10 and 11 holds 59, or 14 if the queued draws use more than 64 MiB of resources |
+| `map`, `update` | `Map` or `Lock`, and `UpdateSubresource`, of a resource that queued commands use; updates that the GPU copies later (`UmdStagedUpdates`) do not count |
+| `present`, `other` | presents, and the rest of `flushes` |
+| `api`, `query` | Direct3D 10 and 11: `Flush` of the program or the runtime, and reads of a query of queued commands |
+| `cpu` | Direct3D 10 and 11: a copy or `DrawAuto` that the CPU does |
+| `dxgi`, `destroy` | Direct3D 10 and 11: DXGI blt, buffer rotation, mode set and shared resolve; destroyed objects that queued commands use |
+| `locks`, `lock_us` | allocation locks that may wait for the GPU, and the microseconds in them |
+| `draw_us` | Direct3D 10 and 11: the CPU time inside draw calls, including the submissions that they cause (`full`); up to 1 microsecond per draw is lost to rounding |
+| `submit_us`, `present_us` | Direct3D 10 and 11: the microseconds in the submission and present calls of the kernel |
+| `slots` | Direct3D 10 and 11: allocations added because the GPU still used every copy of a buffer or dynamic texture that the program discarded; it falls to zero when the copies are enough or a limit is reached |
+| `hazards` | Direct3D 10 and 11: reports of the runtime that a draw will read what queued commands write; the GPU handles this without a submission |
+
+`ps4ogl.dll` uses the same line: `draws` counts draws of GLSL programs (one per
+instance), `flushes` their kernel escapes, `locks` and `lock_us` fence waits, and
+all reasons except `other` stay zero. There, `draw_us` is the CPU time inside program
+draws, `submit_us` the part of it in draw escapes, and `present_us` the time in
+`SwapBuffers`. A large `draw_us - submit_us` means that the CPU spends its time
+preparing vertices and state. Direct3D 9 leaves these three at zero.
+
+The line of Direct3D 10 and 11 ends with counters of `ps4gpu.sys`. They cover the WDDM
+queue (GFX ring and SDMA engine 0) of all processes, DWM included. They start when the
+first program asks for them. The two drivers may have different versions: with an older
+`ps4gpu.sys`, the fields that it does not count are missing (those from `(engine=` on, or all
+of them), and an older `ps4d3d11.dll` writes the fields that it knows.
+
+| Field | Meaning, since the line before |
+|---|---|
+| `gpu_us` | work was certainly outstanding on the GPU |
+| `gpu_unsure_us` | intervals in which the last outstanding work completed; the driver does not know when. The busy time is between `gpu_us` and `gpu_us + gpu_unsure_us` |
+| `gpu_starts` | command buffers and copies that found the GPU idle |
+| `kmd_render_us` | CPU time for checking and patching draw records, inside `submit_us` |
+| `kmd_emit_us` | CPU time for building GPU commands and writing the rings; part of it runs in interrupts, outside `submit_us` |
+| `kmd_submits`, `kmd_queued` | submissions to the queue, and the sum of the submissions that waited in front of each; `kmd_queued / kmd_submits` is the average queue length |
+| `kmd_stalls` | attempts that left work for later, for one of the causes behind it. One wait can take several attempts |
+| `engine` | the next record needs the other engine, and work of this one had to complete first |
+| `slots`, `ring` | the GPU still used the next command buffer slot; a ring had no room |
+| `stream` | an appending stream output or `DrawAuto` waited for the draws before it |
+| `other` | a run of more than 64 copies, or records that need no GPU work. The rest is submitted at the next attempt |
+| `gfx_ibs`, `gfx_fences` | command buffers, and submissions to the GFX ring with one fence each; they are equal without `GfxDrawBatch` |
+| `sdma_fences` | batches of copies and empty submissions on SDMA |
+| `engine_changes` | submissions to another engine than the submission before |
+| `engine_waits` | submissions that wait on the GPU for the other engine (`GfxEngineWait`) |
+| `frame_copies`, `frame_copy_us` | frames that SDMA copied for the display, and the time that the CPU waited for them. It includes the draws and copies in front of the frame copy |
+
+Busy means submitted and not completed. It includes cache flushes and waiting behind
+other work of the same ring, so it is not the load of the shader cores. It excludes
+draws of `ps4ogl.dll`, VidMm copies on SDMA engine 1 and video decoding. The fences and
+changes exclude the frame copies too.
+
+`gpu_us` near `ms * 1000` means that the GPU limits the frame rate. If
+`gpu_us + gpu_unsure_us` is far below it, the CPU does. `submit_us - kmd_render_us -
+kmd_emit_us` is about the time in `dxgkrnl.sys`, including its waits for queue room.
+
+A `lock_us` near `ms * 1000` means that the program waits for the GPU in locks. A
+`submit_us` near it means that submission waits, as when too much work is queued. A
+program that ends or stops presenting loses the counts since its last line.
+
+**Measure on a console.** To compare builds or values:
+
+1. Record the LiberNT revision, the PS4OpenNT commit, the console model, and the hashes of
+   `ps4gpu.sys`, `dxgkrnl.sys`, `dxgmms2.sys` and the AMD64 and i386 user-mode drivers.
+2. Set `UmdStatsPresents` to `300` and restart the program, or the console for DWM.
+3. Record the `SCLK=` line of `C:\Windows\ps4gpu.log`.
+4. Run `ps4ctl gpu state` before and after each scene, and record `PS4_WDDM_COUNTS` and
+   `PS4_WDDM_FENCES`.
+5. Measure an idle desktop, a window dragged for 30 seconds, one Direct3D 9 program and one
+   Direct3D 11 program, with at least five lines each. The kernel fields cover the whole system,
+   so read them from one Direct3D 10 or 11 process, such as DWM.
+6. Repeat with one value changed at a time, and restart in between.
+
+Divide the counts by the frames of the whole system (`frame_copies`), not by `presents` of one
+process: `gfx_fences / frame_copies` is the cost of small submissions, `engine_changes /
+frame_copies` and `engine` that of copies between draws, and `frame_copy_us / frame_copies` the
+wait of each frame.
+
+**Updates without a wait.** Direct3D 10 and 11 do not wait when a program calls
+`UpdateSubresource` for part of a buffer, or for a texture, that the GPU still uses. The driver
+writes the data to upload memory, at most 16 MiB per device, and queues a GPU copy behind the
+commands that use the old content. The CPU still waits for more than 32 copies in a batch, data
+that is not made of whole DWORDs, parts of block-compressed textures, depth textures, shared
+resources, and when the upload memory is in use. To compare, set `UmdStagedUpdates` (`REG_DWORD`,
+in the same registry key) to `0` and restart the program. `Map` with `WRITE_DISCARD` of a
+dynamic texture with one subresource of up to 8 MiB gets other memory, as it does for buffers.
+Buffer copies run on SDMA, so `GfxBufferCopies` can make many small updates cheaper.
+
+The debug files of `PS4_D3D11_DXBC_DUMP_DIR` need the variable when the program creates the
+device; draws do not look it up again.
+
+**Experiments.** These values are in the same registry key, are off by default, and exist
+to compare frame rates. None has been qualified on hardware. Use `1`, except where the
+table names other values.
+
+| Value (`REG_DWORD`) | Effect | Applies after |
+|---|---|---|
+| `WddmCachedRam` | the CPU maps the RAM segment, which holds the surfaces of GDI and DWM and staging textures, cached instead of write-combined, and the GPU always probes the CPU caches for it; `WddmUnsnoopedRam` then has no effect. `ps4gpu.log` has a line that starts with `WddmCachedRam=1` | a restart |
+| `WddmUnsnoopedRam` | the GPU accesses the write-combined RAM segment without probing the CPU caches; `ps4gpu.log` then has a line `WddmUnsnoopedRam=1: RAM segment is unsnooped` | a restart |
+| `UmdDepthInVram` | Direct3D 10 and 11: depth textures without MSAA that the CPU does not map and other programs do not share prefer the local VRAM segment, as color textures always do; without room they stay in RAM | a restart of the program |
+| `GfxDrawBatch` | `1`: up to 16 consecutive plain draws and clears of a submission share one fence and one interrupt, with every cache flush between them; `2`: in addition, consecutive draws to the same targets run without a flush between them if neither reads a target. `ps4gpu.log` then has a line that starts with `GfxDrawBatch=` | a restart |
+| `GfxBufferCopies` | byte copies of up to 256 KiB (`CopyResource` and `CopySubresourceRegion` between buffers, and small tiled textures) run as CP DMA on the GFX ring instead of on SDMA; `ps4gpu.log` then has a line that starts with `GfxBufferCopies=` and names the engine | a restart |
+| `GfxEngineWait` | draws on the GFX ring and copies on SDMA wait for each other on the GPU, so the driver submits the next work without waiting until the other engine is idle; `ps4gpu.log` then has a line `GfxEngineWait=1: GFX and SDMA wait for each other on the GPU` | a restart |
+| `GfxHiZ` | Direct3D 10 and 11 on Liverpool: the depth unit keeps the depth range of every 8x8 tile (HTILE) and rejects hidden tiles without reading their depth. `ps4gpu.log` then has a line that starts with `GfxHiZ=1` | a restart |
+| `ScanoutFlip` | each new frame is copied to a hidden buffer in VRAM, and the display controller shows it from the next vertical blank on, instead of a copy to the picture on the screen. `ps4gpu.log` then has a line that starts with `ScanoutFlip=1` and, after the first frame, `ScanoutFlip: the first flip reached the screen` | a restart |
+| `PresentSourceWait` | the copy of a frame to the display waits for the last draw that uses the frame, and not for the draws of all programs; `ps4gpu.log` then has a line `PresentSourceWait=1: frames wait for their own draws` | a restart |
+
+`WddmCachedRam` is for a slow desktop: the CPU reads write-combined memory many times slower
+than cached memory, and scrolling, blending and text read the surface. Writes can become
+slower, because the CPU first loads each cache line, and so can the GPU, whose probes then
+find data. Stale rectangles or stripes mean that something reads the memory without a probe:
+delete the value and restart. A program that reads back with `Map` gains from it too.
+
+`ScanoutFlip` is for tearing: without it, the copy of a frame races the beam. It does not save
+the copy. The surfaces that dxgkrnl presents lie in the RAM segment, and the display controller
+reads VRAM only, so the driver flips between three buffers of its own and cannot show a surface
+of a program or of DWM directly. The rules:
+
+- A frame appears at the vertical blank after its copy, up to one refresh later than without the
+  value. The driver does not wait for it: a newer frame replaces one that still waits, so the
+  frame rate does not change. Pacing and the present queue of dxgkrnl, with a depth of one, do
+  not change either.
+- The three buffers share the 32 MiB scanout window, so 1920x1080 works and 2560x1440 or 3840x2160
+  keeps the copies, and the log line says `copied to the screen`.
+- The buffers are never freed while the device runs, so no freed surface can be on the screen.
+- Partial updates, a hidden source, a mode change, the stop of the device, a warm restart and the
+  stop screen first go back to the fixed scanout, which is the first of the three buffers.
+- If the display controller does not report the buffer in use, or the first flip does not reach
+  the screen within 50 ms, the log has a line `ScanoutFlip is off until the next start` with the
+  reason, and frames are copied as before.
+
+`PresentSourceWait` is for a desktop that stutters while another program keeps the GPU busy.
+Expect a lower `frame_copy_us / frame_copies`. The rules:
+
+- The driver remembers the last GFX submission that uses each of the 8 surfaces presented last. A
+  surface that is not among them waits for all draws, as without the value.
+- A draw of ps4ogl into a buffer object counts as a use of every surface.
+- The copy still runs behind all earlier copies of SDMA0. With `GfxEngineWait`, one of those can
+  wait for the draws of another program.
+- An unfinished frame on the screen means that the driver missed a use: delete the value and restart.
+
+Corrupted images or a hang with `WddmUnsnoopedRam` mean that something depends on the probes:
+delete the value and restart, from safe mode if necessary. `UmdDepthInVram` can make a
+program slower if its depth textures push color textures out of VRAM, or if it reads depth
+back with the CPU.
+
+For `GfxDrawBatch`, compare `1` first and `2` afterwards. Draws with a geometry shader,
+tessellation, stream output, UAVs, MSAA, queries or predication, compute work and copies
+keep a submission of their own. If only `2` corrupts images, the rules in
+`Ps4Gfx3dGetDrawTargets` miss a hazard. `gpu_us` is less exact with either value, because
+the driver sees fewer completions.
+
+`GfxBufferCopies` is for programs that copy between draws: the driver starts work on one
+engine only when the other is idle, so each such copy otherwise drains the GFX ring twice,
+unless `GfxEngineWait` is on.
+It has an effect only if the predicated linear copy probe passed at startup. Copies that
+overlap, are not aligned to 4 bytes or are longer stay on SDMA, like copies of linear textures.
+Stale or missing vertices, indices or constants point at this value.
+
+`GfxEngineWait` is for the same programs, and covers every copy, also large and linear ones.
+Compare both values off, each alone, and both on. Expect `engine` of `kmd_stalls` near zero, and
+lower `gpu_starts` and `submit_us`; `GfxEngineWait` moves those stalls to `engine_waits`, and
+`GfxBufferCopies` lowers `engine_changes`. The rules:
+
+- The first submission after a change of the engine waits until the fence of the other engine
+  in memory has the last value that work got. Later ones on the same ring need no wait.
+- Shortly before the low 32 bits of a fence wrap, the driver waits on the CPU as without the value.
+- Work for the software renderer still waits until both engines are idle.
+- While such a wait is open, preemption does not reset the GFX engine, because that would release
+  copies before the draws in front of them run again. It waits for both engines, and a hang goes
+  to TDR. Do not combine the value with the preemption probe, which holds the GFX ring on purpose.
+- Frame copies and other users of SDMA0 also queue behind a copy that waits for draws.
+
+Stale or missing textures and buffers, or new `tdrs=` or `faults=` in `ps4ctl gpu state`, point at
+this value: delete it and restart.
+
+`GfxHiZ` helps programs that draw much geometry behind other geometry; it does not make a draw
+cheaper whose pixels are visible. It covers `DEFAULT` textures of up to 4096x4096 texels with
+depth or depth and stencil, one mip, one slice and no MSAA, that are not shared. Each grows by at
+most 1 MiB. The other rules:
+
+- The planes stay expanded, the state that AMD's PAL calls `DepthStencilDecomprWithHiZ`. Shader
+  views, copies and the CPU read the same texels as without HTILE, so nothing is decompressed.
+- There is no compression and no fast clear. Both leave planes that nothing but the depth unit can
+  read, and need an expansion before every other use, which the driver does not have.
+- The use starts with `ClearDepthStencilView` of the whole depth, without predication. That clear
+  first fills the HTILE with full ranges.
+- `UpdateSubresource`, a copy to the depth, or a failed submission makes the ranges wrong. The
+  driver then ignores HTILE for the texture until the next such clear.
+
+Tested only by host tests of the records and register values. Geometry that is missing in blocks of
+8x8 pixels, or that flickers, points at this value.
+
 ## Limiting UART Diagnostics
 
 On an image that supports this option, add `KDGPUONLY=1` to the `loadoptions` of the LiberNT BCD entry actually in use, retaining the other options. There is no need to enable the debugger or configure a COM port. After booting, confirm `KDGPUONLY=1` in the current `SystemStartOptions`; removing the option or setting `KDGPUONLY=0` restores normal logging on the next boot. The option is read by `pci.sys`; the kernel and the HAL do not know it.
@@ -81,7 +308,7 @@ On PS4, `pci.sys` copies KD prints to UART (`drivers/platform/ps4pci/ps4uart.c`)
 
 Before reserving, the miniport checks the physical RAM range list returned by `MmGetPhysicalMemoryRanges`; an unavailable or unreliable list, a GART collision, or an MC/CPU size mismatch at the candidate range blocks the reservation. Page-table ownership metadata is allocated from the resulting reservation size rather than a fixed-capacity array.
 
-`PS4GPU_ENABLE_VIDMM_VRAM=ON` (default `ON`) maps this range as write-combined and exposes it to VidMm as a separate local segment, provided the hardware WDDM and GFX3D queues have started. Nonshared linear D3D11 `DEFAULT` buffers without application-declared CPU access prefer this segment at creation and when placed again after eviction, with RAM/GART as a fallback. Scanout and the 2D path continue to use segment 1. VidMm zeroes new locations before exposing them and, by default, copies linear contents through a CPU mapping; GFX and SDMA use a separate MC base. The default build also enables the implemented WDDM GPUVA submission and preemption/reset paths; destructive qualification probes remain registry opt-ins and are not enabled by this change.
+`PS4GPU_ENABLE_VIDMM_VRAM=ON` (default `ON`) maps this range as write-combined and exposes it to VidMm as a separate local segment, provided the hardware WDDM and GFX3D queues have started. Nonshared linear D3D11 `DEFAULT` buffers and color textures without application-declared CPU access prefer this segment at creation and when placed again after eviction, with RAM/GART as a fallback. Scanout and the 2D path continue to use segment 1. VidMm zeroes new locations before exposing them and, by default, copies linear contents through a CPU mapping; GFX and SDMA use a separate MC base. The default build also enables the implemented WDDM GPUVA submission and preemption/reset paths; destructive qualification probes remain registry opt-ins and are not enabled by this change.
 
 `ps4ctl gpu gart [samples]` reads GART occupancy and the largest contiguous free range in 4 KiB pages, without mapping pages or submitting GPU work. `peak_used_pages`, `peak_end_page` (exclusive end), and `failed_fits` are counters since controller startup; `largest_free_pages` applies at the time of the read. This is not a measurement of free ranges *within* the VidMm pool. `PS4GPU_WDDM_RAM_MIB` defaults to `192`; the `208` variant is intended to compare capacity under the same workload without changing eviction policy. The value denotes the preferred physical-allocation size, not a guaranteed allocation. Before comparing, confirm the actual segment size and the available GART level.
 

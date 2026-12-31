@@ -14,6 +14,7 @@
 #include "ps4_hdmi.h"
 #include "ps4_hw.h"
 #include "ps4_vram_window.h"
+#include "ps4_flip_core.h"
 #include "ps4_uvd.h"
 #include "ps4_fw.h"
 #include "ps4_uvd_test_idr.h"
@@ -54,6 +55,7 @@
 #define PS4GPU_MAX_WIDTH                3840UL
 #define PS4GPU_MAX_HEIGHT               2160UL
 #define PS4GPU_VBLANK_TIMEOUT_MS        25UL
+#define PS4GPU_FLIP_TIMEOUT_MS          50UL
 #define PS4GPU_VBLANK_MIN_PERIOD_US     4000ULL
 #define PS4GPU_VBLANK_MAX_PERIOD_US     50000ULL
 
@@ -106,6 +108,7 @@ typedef struct _PS4GPU_CONTEXT
     PHYSICAL_ADDRESS    ScanoutPhys;
     ULONGLONG           ScanoutMcAddr;
     ULONGLONG           ScanoutSize;
+    PS4_FLIP_STATE      Flip; /* Protected by Device->ScanoutMutex. */
     PHYSICAL_ADDRESS    CursorPhys;
     ULONG               CursorSize;
     PVOID               CursorVa;
@@ -1278,6 +1281,136 @@ Ps4GpuCleanupContext(
     return STATUS_SUCCESS;
 }
 
+/* Wait until the buffer programmed last is on the screen. */
+static BOOLEAN
+Ps4GpuWaitForFlip(
+    _In_ const PS4GPU_CONTEXT *Context)
+{
+    const PS4_FLIP_STATE *Flip = &Context->Flip;
+    const ULONGLONG Deadline = KeQueryInterruptTime() + PS4GPU_FLIP_TIMEOUT_MS * 10000ULL;
+    const PHYSICAL_ADDRESS Unknown = {0};
+    LARGE_INTEGER Interval;
+
+    Interval.QuadPart = -10000LL; /* 1 ms */
+    for (;;)
+    {
+        if ((ULONGLONG)Ps4Dce8GetScanoutAddress(&Context->Dce8, Unknown).QuadPart ==
+            Flip->Buffer[Flip->Latest])
+        {
+            return TRUE;
+        }
+        if (KeQueryInterruptTime() >= Deadline)
+            return FALSE;
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    }
+}
+
+/*
+ * Move the picture back to the fixed scanout, for everything that writes to it
+ * directly. Without a working SDMA engine the picture there is an older one.
+ */
+static VOID
+Ps4GpuRestoreScanout(
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    PS4_FLIP_STATE *Flip = &Context->Flip;
+    ULONGLONG Fence = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (!Flip->Ready || Flip->Latest == 0)
+        return;
+
+    /* Until then the fixed scanout can still be on the screen. */
+    (VOID)Ps4GpuWaitForFlip(Context);
+    Status = Ps4SdmaCopy2D(&Context->Hw.Sdma,
+                           Context->ScanoutMcAddr,
+                           Context->Dce8.ActivePitchBytes,
+                           0UL,
+                           0UL,
+                           Context->ScanoutMcAddr + (Flip->Buffer[Flip->Latest] - Flip->Buffer[0]),
+                           Context->Dce8.ActivePitchBytes,
+                           0UL,
+                           0UL,
+                           Context->Dce8.ActiveWidth,
+                           Context->Dce8.ActiveHeight,
+                           SOFTGPU_DISPLAY_BYTES_PER_PIXEL,
+                           &Fence);
+    if (NT_SUCCESS(Status))
+    {
+        Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
+        (VOID)Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+    }
+    (VOID)Ps4Dce8QueueFlip(&Context->Dce8, Flip->Buffer[0]);
+    Flip->Latest = 0;
+}
+
+static VOID
+Ps4GpuDisableFlips(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ PCSTR Reason)
+{
+    Ps4GpuRestoreScanout(Context);
+    Context->Flip.Requested = FALSE;
+    Context->Flip.Ready = FALSE;
+    Ps4GpuLog(Ps4GpuLogError, "PS4GPU: ScanoutFlip is off until the next start: %s\n", Reason);
+}
+
+/* Return a hidden buffer for the next frame, or PS4_FLIP_NONE to write to the fixed scanout. */
+static ULONG
+Ps4GpuBeginFlip(
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    const PHYSICAL_ADDRESS Unknown = {0};
+    ULONG Slot;
+
+    PAGED_CODE();
+
+    if (!Context->Flip.Ready)
+        return PS4_FLIP_NONE;
+
+    Slot = Ps4FlipPick(&Context->Flip,
+                       (ULONGLONG)Ps4Dce8GetScanoutAddress(&Context->Dce8, Unknown).QuadPart);
+    /* After a mode change, a buffer of the old layout can be on the screen for a frame. */
+    if (Slot == PS4_FLIP_NONE && Ps4GpuWaitForFlip(Context))
+        Slot = Ps4FlipPick(&Context->Flip, Context->Flip.Buffer[Context->Flip.Latest]);
+    if (Slot == PS4_FLIP_NONE)
+        Ps4GpuDisableFlips(Context, "the display controller does not report its surface");
+    return Slot;
+}
+
+/*
+ * Show a finished frame from the next vertical blank on, without waiting for it. A
+ * frame that still waits is replaced, so a fast program is not throttled here. The
+ * first flip has to reach the screen before the driver relies on them.
+ */
+static VOID
+Ps4GpuEndFlip(
+    _Inout_ PPS4GPU_CONTEXT Context,
+    _In_ ULONG Slot)
+{
+    PS4_FLIP_STATE *Flip = &Context->Flip;
+
+    PAGED_CODE();
+
+    Flip->Latest = Slot;
+    if (!NT_SUCCESS(Ps4Dce8QueueFlip(&Context->Dce8, Flip->Buffer[Slot])))
+    {
+        Ps4GpuDisableFlips(Context, "the display controller rejected a buffer");
+        return;
+    }
+    if (Flip->Verified)
+        return;
+    if (!Ps4GpuWaitForFlip(Context))
+    {
+        Ps4GpuDisableFlips(Context, "the first flip did not reach the screen");
+        return;
+    }
+    Flip->Verified = TRUE;
+    Ps4GpuLog(Ps4GpuLogBoot, "PS4GPU: ScanoutFlip: the first flip reached the screen\n");
+}
+
 static NTSTATUS
 Ps4GpuSetMode(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -1304,6 +1437,8 @@ Ps4GpuSetMode(
              Context->Dce8.ActiveWidth, Context->Dce8.ActiveHeight,
              Context->Dce8.ActivePitchBytes, Context->Dce8.DisplayPoweredOn ? 1U : 0U);
 
+    Ps4GpuRestoreScanout(Context);
+
     /*
      * Fast path: if DCE8 already has this exact active resolution (even if
      * temporarily blanked via SetDisplayPower(FALSE) during a VidPN commit),
@@ -1324,6 +1459,8 @@ Ps4GpuSetMode(
         if (NT_SUCCESS(Status))
         {
             Ps4Dce8FlushHdp(&Context->Dce8);
+            Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                        Context->ScanoutSize, HwMode->Pitch, HwMode->Height);
 
             if (KeGetCurrentIrql() == PASSIVE_LEVEL)
             {
@@ -1358,6 +1495,8 @@ Ps4GpuSetMode(
         (VOID)Ps4HdmiSetAvMute(&Context->Hdmi, FALSE);
         return Status;
     }
+    Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                Context->ScanoutSize, HwMode->Pitch, HwMode->Height);
 
     /* Program DCE8 DP audio BEFORE bridge audio init so DP audio packets/clock are live. */
     {
@@ -1671,6 +1810,114 @@ Ps4GpuReadParameterDword(
         ZwClose(Key);
     }
     return Status;
+}
+
+/*
+ * Experiment: let the GPU access the WDDM RAM segment without probing the CPU caches.
+ * Only the segment changes, and only if the CPU maps it write-combined. Rings, IBs,
+ * fences and MDL mappings are cached by the CPU and always stay snooped.
+ */
+static VOID
+Ps4GpuConfigureUnsnoopedRam(
+    _In_ const SOFTGPU_DEVICE *Device,
+    _Inout_ PPS4_GMC7_STATE Gmc)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Gmc->UnsnoopedSlab = NT_SUCCESS(Ps4GpuReadParameterDword(L"WddmUnsnoopedRam", &Value)) &&
+                         Value == 1 && Device->FrameBufferCacheType == MmWriteCombined;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: WddmUnsnoopedRam=%lu: RAM segment is %s\n",
+                  Value, Gmc->UnsnoopedSlab ? "unsnooped" : "snooped");
+}
+
+/* Experiment: let consecutive draws share a fence (1) and also a cache flush (2). */
+static VOID
+Ps4GpuConfigureDrawBatch(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxDrawBatch", &Value)) || Value > PS4_WDDM_GFX_BATCH_FLUSHES)
+        Value = PS4_WDDM_GFX_BATCH_OFF;
+    Wddm->GfxBatchMode = Value;
+    if (Value != PS4_WDDM_GFX_BATCH_OFF)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxDrawBatch=%lu: up to %lu draws share a fence%s\n",
+                  Value, PS4_GFX7_MAX_BATCH_IBS,
+                  Value == PS4_WDDM_GFX_BATCH_FLUSHES ? " and their cache flush" : "");
+}
+
+/* Experiment: draws and copies wait for each other on the rings, so that a copy between draws
+ * does not wait until the CPU has seen the GFX ring drain. */
+static VOID
+Ps4GpuConfigureEngineWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Wddm->GfxEngineWait = NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxEngineWait", &Value)) && Value == 1;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxEngineWait=%lu: GFX and SDMA wait for each other on the %s\n",
+                  Value, Wddm->GfxEngineWait ? "GPU" : "CPU");
+}
+
+/* Experiment: the copy of a frame to the scanout waits for the draws that use that frame,
+ * and not for all draws of all programs. */
+static VOID
+Ps4GpuConfigurePresentSourceWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Ps4GpuReadParameterDword(L"PresentSourceWait", &Value)) && Value == 1)
+        Wddm->ScanoutTrack = &Wddm->ScanoutTrackStorage;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: PresentSourceWait=%lu: frames wait for %s\n",
+                  Value, Wddm->ScanoutTrack != NULL ? "their own draws" : "all draws");
+}
+
+/* Experiment: copy small buffers with CP DMA on the GFX ring, so that a copy between draws
+ * does not wait for the GFX ring to drain. The startup probe must have passed the packets. */
+static VOID
+Ps4GpuConfigureBufferCopies(
+    _Inout_ PPS4_GFX3D_STATE Gfx3d)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Gfx3d->GfxBufferCopies = NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxBufferCopies", &Value)) &&
+                             Value == 1 && Gfx3d->LinearCopyPredicateProbePassed;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxBufferCopies=%lu: buffer copies up to %lu KiB use %s\n",
+                  Value, PS4_WDDM_GFX_COPY_MAX_BYTES / 1024UL, Gfx3d->GfxBufferCopies ? "CP DMA" : "SDMA");
+}
+
+/* Experiment: copy each frame to a hidden buffer and show it at the vertical blank. */
+static VOID
+Ps4GpuConfigureFlips(
+    _In_ const SOFTGPU_DEVICE *Device,
+    _Inout_ PPS4GPU_CONTEXT Context)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Context->Flip.Requested = NT_SUCCESS(Ps4GpuReadParameterDword(L"ScanoutFlip", &Value)) &&
+                              Value == 1 && Device->PlatformDirectScanout;
+    Ps4FlipPlan(&Context->Flip, (ULONGLONG)Context->ScanoutPhys.QuadPart,
+                Context->ScanoutSize, Device->ScanoutPitch, Device->Height);
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: ScanoutFlip=%lu: frames are %s\n",
+                  Value, Context->Flip.Ready ? "flipped at the vertical blank" : "copied to the screen");
 }
 
 /* Optional replacement for the DPREFCLK spread that the VBIOS reports; 0 turns
@@ -3387,19 +3634,29 @@ SoftGpuPlatformStartScanout(
     if (!Context->StartupDmaQuarantined && Context->Hw.Gmc.Initialized && Context->Hw.Sdma.Initialized &&
         !Ps4Gfx7StartupAdmissionBlocked(&Context->Hw.Gfx))
     {
-        NTSTATUS WddmStatus = Ps4WddmDmaInit(&Context->WddmDma,
-                                             Device,
-                                             &Context->Hw.Gmc,
-                                             &Context->Hw.Sdma,
-                                             &Context->Hw.Gfx,
-                                             &Context->Hw.Gfx3d,
-                                             &Context->Hw.Ih);
+        NTSTATUS WddmStatus;
+
+        Ps4GpuConfigureUnsnoopedRam(Device, &Context->Hw.Gmc);
+        WddmStatus = Ps4WddmDmaInit(&Context->WddmDma,
+                                    Device,
+                                    &Context->Hw.Gmc,
+                                    &Context->Hw.Sdma,
+                                    &Context->Hw.Gfx,
+                                    &Context->Hw.Gfx3d,
+                                    &Context->Hw.Ih);
         if (Context->Hw.Gmc.GartMdlInvalidationFailed)
             Ps4GpuQuarantineStartupDma(Context, "WDDM GART mapping unconfirmed");
         if (!NT_SUCCESS(WddmStatus))
         {
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: Ps4WddmDmaInit failed (0x%08lx), using software WDDM DMA\n",
                       WddmStatus);
+        }
+        else
+        {
+            Ps4GpuConfigureDrawBatch(&Context->WddmDma);
+            Ps4GpuConfigureEngineWait(&Context->WddmDma);
+            Ps4GpuConfigurePresentSourceWait(&Context->WddmDma);
+            Ps4GpuConfigureBufferCopies(&Context->Hw.Gfx3d);
         }
     }
 
@@ -3587,6 +3844,19 @@ SoftGpuPlatformStartScanout(
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
         Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxDepthMips");
+    /* The HTILE layout is that of the 8 pipes and 8 RBs of Liverpool. */
+    Context->Hw.Gfx3d.HtileEnabled = Context->PciIdsVerified &&
+        Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
+        Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady;
+    {
+        ULONG HiZ = 0UL;
+
+        if (NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxHiZ", &HiZ)) && HiZ == 1UL)
+            Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxHiZ=1: HTILE for D3D10/11 depth is %s\n",
+                      Context->Hw.Gfx3d.HtileEnabled ? "on" : "unavailable");
+        else
+            Context->Hw.Gfx3d.HtileEnabled = FALSE;
+    }
     Context->Hw.Gfx3d.ResourceMinLodTestEnabled = Context->WddmDma.Enabled &&
         Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxResourceMinLodTest");
     Context->Hw.Gfx3d.FeatureLevel11TestEnabled = Context->WddmDma.Enabled &&
@@ -3598,6 +3868,7 @@ SoftGpuPlatformStartScanout(
     {
         Device->PlatformDirectScanout = TRUE;
     }
+    Ps4GpuConfigureFlips(Device, Context);
 
     Ps4GpuLog(Ps4GpuLogBoot, "PS4GPU: StartScanout ok: %lux%lu pitch=%lu scanout=0x%I64x(mc=0x%I64x) va=%p HwCursor=%u IH=%u(%s) WddmDma=%u PlatformDirectScanout=%u\n",
              Device->Width,
@@ -3703,11 +3974,22 @@ static NTSTATUS NTAPI
 Ps4GpuQuiesceForWarmRestart(_In_ PVOID OpaqueContext)
 {
     PPS4GPU_CONTEXT Context = OpaqueContext;
+    PSOFTGPU_DEVICE Device = Context->WddmDma.Device;
+    LARGE_INTEGER Timeout;
     NTSTATUS Status;
 
     PAGED_CODE();
     if (InterlockedExchange(&Ps4WarmDmaSealed, 1) != 0)
         return STATUS_INVALID_DEVICE_STATE;
+
+    /* The next kernel draws to the fixed scanout. The seal stops later presents. */
+    Timeout.QuadPart = -10000000LL; /* 1 s */
+    if (Context->Flip.Ready && Device != NULL &&
+        KeWaitForSingleObject(&Device->ScanoutMutex, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS)
+    {
+        Ps4GpuRestoreScanout(Context);
+        KeReleaseMutex(&Device->ScanoutMutex, FALSE);
+    }
 
     Status = Ps4GpuStopUvdForWarmRestart(Context);
     if (Status != STATUS_SUCCESS)
@@ -5623,10 +5905,23 @@ SoftGpuPlatformStopScanout(
             2000UL);
         if (!NT_SUCCESS(Status))
             return Status;
+        /* The next owner of the display and the next start expect the fixed scanout. */
+        Ps4GpuRestoreScanout((PPS4GPU_CONTEXT)Device->PlatformContext);
     }
 
     InterlockedExchange(&Device->ScanoutVBlankAvailable, 0);
     return Ps4GpuCleanupContext(Device);
+}
+
+VOID
+SoftGpuPlatformPrepareSystemDisplay(
+    _Inout_ PSOFTGPU_DEVICE Device)
+{
+    PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+
+    /* Do not trust Latest: the bugcheck can have stopped a flip halfway. */
+    if (Context != NULL && Context->Flip.Ready)
+        (VOID)Ps4Dce8QueueFlip(&Context->Dce8, Context->Flip.Buffer[0]);
 }
 
 NTSTATUS
@@ -5658,6 +5953,7 @@ SoftGpuPlatformSetPrimary(
         SIZE_T ClearBytes;
         KIRQL OldIrql;
 
+        Ps4GpuRestoreScanout(Context);
         KeAcquireSpinLock(&Device->ScanoutLock, &OldIrql);
         ClearBytes = min(Device->ScanoutSize,
                          (SIZE_T)Device->ScanoutPitch * (SIZE_T)Device->Height);
@@ -5756,6 +6052,12 @@ SoftGpuPlatformSetPrimary(
 
             KeAcquireSpinLock(&Context->WddmDma.Lock, &OldIrql);
             PendingGfxFence = Context->WddmDma.LastGfxFence;
+            if (Context->WddmDma.ScanoutTrack != NULL)
+            {
+                PendingGfxFence = Ps4ScanoutTrackPresent(Context->WddmDma.ScanoutTrack,
+                                                         (ULONGLONG)PrimaryAddress.QuadPart,
+                                                         SrcSpanBytes, PendingGfxFence);
+            }
             PendingSdmaFence = Context->WddmDma.LastSdmaFence;
             HasPendingSlots = (Context->WddmDma.PendingHead != Context->WddmDma.PendingTail);
             KeReleaseSpinLock(&Context->WddmDma.Lock, OldIrql);
@@ -5809,15 +6111,25 @@ SoftGpuPlatformSetPrimary(
         {
             ULONGLONG Fence = 0;
             ULONGLONG WaitAddress;
+            ULONGLONG DstMcAddr = Context->ScanoutMcAddr;
             ULONG WaitRef;
+            ULONG FlipSlot = PS4_FLIP_NONE;
 
             Status = Ps4HwPrepareWaitGfxForSdma(&Context->Hw, PendingGfxFence,
                                                 &WaitAddress, &WaitRef);
             if (!NT_SUCCESS(Status))
                 return Status;
 
+            /* A hidden buffer holds an old picture, so only a whole frame may go there. */
+            if (CopyWidth == DstWidth && CopyHeight == DstHeight)
+                FlipSlot = Ps4GpuBeginFlip(Context);
+            if (FlipSlot != PS4_FLIP_NONE)
+                DstMcAddr += Context->Flip.Buffer[FlipSlot] - Context->Flip.Buffer[0];
+            else
+                Ps4GpuRestoreScanout(Context);
+
             Status = Ps4SdmaCopy2DWithWait(&Context->Hw.Sdma,
-                                          Context->ScanoutMcAddr,
+                                          DstMcAddr,
                                           DstPitch,
                                           0UL,
                                           0UL,
@@ -5833,11 +6145,18 @@ SoftGpuPlatformSetPrimary(
                                           &Fence);
             if (NT_SUCCESS(Status))
             {
-                /* The source and fixed scanout remain in use until SDMA retires. */
+                const ULONGLONG Begin = Ps4WddmTimesBegin(&Context->WddmDma);
+
+                /* The source and the scanout remain in use until SDMA retires. */
                 Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
                 Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+                Ps4WddmDmaCountPresentCopy(&Context->WddmDma, Begin);
                 if (NT_SUCCESS(Status))
+                {
+                    if (FlipSlot != PS4_FLIP_NONE)
+                        Ps4GpuEndFlip(Context, FlipSlot);
                     Ps4WddmDmaKickRetire(&Context->WddmDma);
+                }
                 return Status;
             }
             {
@@ -5854,6 +6173,8 @@ SoftGpuPlatformSetPrimary(
         {
             RECT CopyRect;
 
+            if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+                Ps4GpuRestoreScanout(Context);
             if (PendingGfxFence != 0)
             {
                 Status = Ps4Gfx7WaitFence(&Context->Hw.Gfx, FALSE, PendingGfxFence, 200UL);
@@ -5961,6 +6282,9 @@ SoftGpuPlatformPresentDisplayOnly(
     Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* Everything below and the callers' fallbacks update parts of the fixed scanout. */
+    Ps4GpuRestoreScanout(Context);
 
     /* Fall back to CPU composite path when software cursor compositing is required */
     if (!Device->PlatformHardwarePointer)
@@ -6265,6 +6589,8 @@ SoftGpuPlatformFillUmdPrivateData(
         Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_PLANES;
     if (Context != NULL && Context->Hw.Gfx3d.DepthMipsEnabled)
         Info->Features |= PS4GPU_UMD_FEATURE_DEPTH_MIPS;
+    if (Context != NULL && Context->Hw.Gfx3d.HtileEnabled)
+        Info->Features |= PS4GPU_UMD_FEATURE_HTILE;
     if (Context != NULL && Context->WddmDma.Enabled && Context->Hw.Gfx3d.DrawAutoProbePassed)
         Info->Features |= PS4GPU_UMD_FEATURE_DRAW_AUTO;
     if (Context->WddmDma.Enabled && Context->Hw.Gfx3d.GsSoProbePassed)
@@ -6292,7 +6618,7 @@ SoftGpuPlatformFillUmdPrivateData(
 ULONG
 SoftGpuPlatformDmaBufferPrivateDataSize(VOID)
 {
-    return 0;
+    return sizeof(PS4_WDDM_DMA_VIEW);
 }
 
 ULONG
@@ -6525,10 +6851,26 @@ SoftGpuPlatformQueryDescriptor(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Experiment: map the WDDM RAM segment cached, so that the CPU reads surfaces in it fast. The
+ * type holds for the whole segment, because no page may have two of them. The GPU snoops the
+ * segment unless UnsnoopedSlab is set, which needs a write-combined one. The display controller
+ * does not snoop, but it only scans out copies in VRAM.
+ */
 MEMORY_CACHING_TYPE
 SoftGpuPlatformSegmentCacheType(VOID)
 {
-    return MmWriteCombined;
+    ULONG Value = 0;
+    MEMORY_CACHING_TYPE CacheType;
+
+    PAGED_CODE();
+
+    CacheType = NT_SUCCESS(Ps4GpuReadParameterDword(L"WddmCachedRam", &Value)) && Value == 1 ?
+                MmCached : MmWriteCombined;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: WddmCachedRam=%lu: the CPU maps the RAM segment %s\n",
+                  Value, CacheType == MmCached ? "cached" : "write-combined");
+    return CacheType;
 }
 
 NTSTATUS
@@ -6900,6 +7242,52 @@ SoftGpuPlatformEscape(
         return STATUS_SUCCESS;
     }
 
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES)
+    {
+        PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Output =
+            (PPS4GPU_ESCAPE_QUERY_WDDM_TIMES)Escape->pPrivateDriverData;
+        PS4GPU_ESCAPE_QUERY_WDDM_TIMES Times = {0};
+
+        if (Escape->PrivateDriverDataSize != sizeof(*Output) ||
+            Hdr->Size != sizeof(*Output) ||
+            Hdr->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION ||
+            Hdr->Reserved != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Times.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Times.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES;
+        Times.Header.Size = sizeof(Times);
+        Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Times.Header.Status = Ps4WddmDmaQueryTimes(&Context->WddmDma, &Times);
+        *Output = Times;
+        return STATUS_SUCCESS;
+    }
+
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS)
+    {
+        PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Output =
+            (PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS)Escape->pPrivateDriverData;
+        PS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts = {0};
+
+        if (Escape->PrivateDriverDataSize != sizeof(*Output) ||
+            Hdr->Size != sizeof(*Output) ||
+            Hdr->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION ||
+            Hdr->Reserved != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Counts.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Counts.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS;
+        Counts.Header.Size = sizeof(Counts);
+        Counts.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Counts.Header.Status = Ps4WddmDmaQueryCounts(&Context->WddmDma, &Counts);
+        *Output = Counts;
+        return STATUS_SUCCESS;
+    }
+
     if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS)
     {
         PPS4GPU_ESCAPE_QUERY_VIDEO_CAPS Output =
@@ -7106,6 +7494,37 @@ Ps4Validate3dOpenAllocation(
         return STATUS_INVALID_BUFFER_SIZE;
 
     return STATUS_SUCCESS;
+}
+
+/* Whether RecordOffset is that of an address in an array of bindings, and of which one. */
+static __inline BOOLEAN
+Ps4BindingPatchIndex(
+    _In_ UINT RecordOffset,
+    _In_ UINT FirstAddress,
+    _In_ UINT Stride,
+    _In_ UINT Count,
+    _Out_ UINT *Index)
+{
+    const UINT Delta = RecordOffset - FirstAddress;
+
+    *Index = Delta / Stride;
+    return RecordOffset >= FirstAddress && *Index < Count && Delta % Stride == 0U;
+}
+
+static __inline BOOLEAN
+Ps4VbPatchIndex(
+    _In_ const PS4_WDDM_3D_CMD *Cmd,
+    _In_ UINT RecordOffset,
+    _Out_ UINT *Index)
+{
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, Vbs[0].Address),
+                             sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_MAX_VBS, Index))
+        return TRUE;
+    if (!Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, ExtendedVbs[0].Address),
+                              sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_EXTENDED_VBS, Index))
+        return FALSE;
+    *Index += PS4_3D_MAX_VBS;
+    return *Index < Ps4WddmVbCount(Cmd);
 }
 
 static const PS4_3D_RTV_BINDING *
@@ -7321,43 +7740,27 @@ Ps4IsValid3dPatchSlot(
         return TRUE;
     }
 
-    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
+    if (Ps4VbPatchIndex(Cmd, RecordOffset, &i))
     {
-        if (RecordOffset == PS4_3D_VB_PATCH_OFFSET(i) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            return TRUE;
-        }
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs[0].Address),
+                             sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_MAX_VS_CBS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            return TRUE;
-        }
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs[0].Address),
+                             sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_MAX_PS_CBS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            return TRUE;
-        }
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs[0].Address),
+                             sizeof(PS4_3D_SRV_BINDING), PS4_3D_MAX_PS_SRVS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
-                            i * sizeof(PS4_3D_SRV_BINDING) +
-                            FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
-        {
-            return TRUE;
-        }
+        return TRUE;
     }
 
     if (PS4_WDDM_3D_CMD_HAS_MRT(Cmd))
@@ -7369,15 +7772,11 @@ Ps4IsValid3dPatchSlot(
     if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, Cs.CodeAddress))
         return TRUE;
 
-    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address),
+                             sizeof(PS4_3D_SRV_BINDING), PS4_3D_MAX_CS_UAVS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
-                            i * sizeof(PS4_3D_SRV_BINDING) +
-                            FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
-        {
-            *IsWriteTarget = TRUE;
-            return TRUE;
-        }
+        *IsWriteTarget = TRUE;
+        return TRUE;
     }
 
     return FALSE;
@@ -7703,6 +8102,17 @@ Ps4Compute3dPatchSpan(
         ULONGLONG HeightAligned = 0ULL;
         ULONGLONG ZBytes = 0ULL;
 
+        if ((Cmd->DrawFlags & PS4_3D_DRAW_HTILE) != 0UL)
+        {
+            ULONGLONG HtileOffset, HtileBytes;
+
+            /* A depth plane at the start of a page keeps the alignment of the HTILE behind it. */
+            if ((AllocationOffset & (PS4_3D_HTILE_ALIGN - 1UL)) != 0UL ||
+                !Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                return FALSE;
+            *OutSpan = HtileOffset + HtileBytes;
+            return TRUE;
+        }
         if (Cmd->DsvHeight != 0UL &&
             !Ps4SafeAlignUpU64((ULONGLONG)Cmd->DsvHeight, 8ULL, &HeightAligned))
         {
@@ -7937,148 +8347,127 @@ Ps4Compute3dPatchSpan(
         return TRUE;
     }
 
-    for (i = 0; i < Ps4WddmVbCount(Cmd); ++i)
+    if (Ps4VbPatchIndex(Cmd, RecordOffset, &i))
     {
-        const PS4_3D_BUFFER_BINDING *Binding = Ps4WddmVb(Cmd, i);
-        if (RecordOffset == PS4_3D_VB_PATCH_OFFSET(i) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            *OutSpan = (ULONGLONG)Binding->ByteSize;
-            return TRUE;
-        }
+        *OutSpan = (ULONGLONG)Ps4WddmVb(Cmd, i)->ByteSize;
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_VS_CBS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs[0].Address),
+                             sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_MAX_VS_CBS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            *OutSpan = (ULONGLONG)Cmd->VsCbs[i].ByteSize;
-            return TRUE;
-        }
+        *OutSpan = (ULONGLONG)Cmd->VsCbs[i].ByteSize;
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_PS_CBS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs[0].Address),
+                             sizeof(PS4_3D_BUFFER_BINDING), PS4_3D_MAX_PS_CBS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
-                            i * sizeof(PS4_3D_BUFFER_BINDING) +
-                            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address))
-        {
-            *OutSpan = (ULONGLONG)Cmd->PsCbs[i].ByteSize;
-            return TRUE;
-        }
+        *OutSpan = (ULONGLONG)Cmd->PsCbs[i].ByteSize;
+        return TRUE;
     }
 
-    for (i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs[0].Address),
+                             sizeof(PS4_3D_SRV_BINDING), PS4_3D_MAX_PS_SRVS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, PsSrvs) +
-                            i * sizeof(PS4_3D_SRV_BINDING) +
-                            FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
+        if (Ps4WddmIsMsaaSrv(&Cmd->PsSrvs[i]))
+            return Ps4MsaaSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
+        if (!Ps4WddmValidResourceMinLod(&Cmd->PsSrvs[i]))
+            return FALSE;
+        if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
+            return Ps4Gfx3dStencilSrvSpan(&Cmd->PsSrvs[i], OutSpan);
+        if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+            return Ps4Gfx3dNativeMipsSrvSpan(&Cmd->PsSrvs[i], OutSpan);
+        if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
+            return Ps4Gfx3dBcTiledSrvSpan(Cmd, &Cmd->PsSrvs[i], OutSpan);
+        if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
+            return Ps4Gfx3dNativeMip2dSrvSpan(&Cmd->PsSrvs[i], OutSpan);
+        if (PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[i].Flags))
+            return Ps4Gfx3dVolumeSrvSpan(&Cmd->PsSrvs[i], OutSpan);
+        if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
         {
-            if (Ps4WddmIsMsaaSrv(&Cmd->PsSrvs[i]))
-                return Ps4MsaaSrvPatchSpan(Cmd, &Cmd->PsSrvs[i], AllocationOffset, OutSpan);
-            if (!Ps4WddmValidResourceMinLod(&Cmd->PsSrvs[i]))
+            *OutSpan = (ULONGLONG)Cmd->PsSrvs[i].ByteSize;
+            return TRUE;
+        }
+        else
+        {
+            ULONG HeightRows = Cmd->PsSrvs[i].Height;
+            ULONG Slices = (Cmd->PsSrvs[i].DepthOrArray != 0UL)
+                ? Cmd->PsSrvs[i].DepthOrArray
+                : 1UL;
+            ULONGLONG SliceBytes = 0ULL;
+            ULONGLONG RectSpan = 0ULL;
+
+            if (Ps4Gfx3dFormatIsBlockCompressed(Cmd->PsSrvs[i].Format))
+                HeightRows = (HeightRows + 3UL) / 4UL;
+            else if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL)
+                HeightRows = (HeightRows + 7UL) & ~7UL;
+            if (HeightRows == 0UL)
+                HeightRows = 1UL;
+
+            /* The image descriptor never uses a pitch below the width. */
+            ULONG WidthElems = Ps4Gfx3dFormatIsBlockCompressed(Cmd->PsSrvs[i].Format)
+                ? (Cmd->PsSrvs[i].Width + 3UL) / 4UL
+                : Cmd->PsSrvs[i].Width;
+            ULONGLONG PitchBytes = max((ULONGLONG)Cmd->PsSrvs[i].PitchBytes,
+                (ULONGLONG)WidthElems *
+                    Ps4Gfx3dFormatBytesPerPixel(Cmd->PsSrvs[i].Format));
+
+            if (!Ps4SafeMulU64(PitchBytes,
+                               (ULONGLONG)Ps4WddmSliceRows(&Cmd->PsSrvs[i], HeightRows),
+                               &SliceBytes) ||
+                !Ps4SafeMulU64(SliceBytes,
+                               (ULONGLONG)Slices,
+                               &RectSpan))
+            {
                 return FALSE;
-            if (Cmd->PsSrvs[i].Format == PS4_3D_FMT_S8_UINT_IN_Y)
-                return Ps4Gfx3dStencilSrvSpan(&Cmd->PsSrvs[i], OutSpan);
-            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
-                return Ps4Gfx3dNativeMipsSrvSpan(&Cmd->PsSrvs[i], OutSpan);
-            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BC_1D) != 0UL)
-                return Ps4Gfx3dBcTiledSrvSpan(Cmd, &Cmd->PsSrvs[i], OutSpan);
-            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
-                return Ps4Gfx3dNativeMip2dSrvSpan(&Cmd->PsSrvs[i], OutSpan);
-            if (PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd) && PS4_3D_SRV_IS_VOLUME(Cmd->PsSrvs[i].Flags))
-                return Ps4Gfx3dVolumeSrvSpan(&Cmd->PsSrvs[i], OutSpan);
-            if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
-            {
-                *OutSpan = (ULONGLONG)Cmd->PsSrvs[i].ByteSize;
-                return TRUE;
             }
-            else
-            {
-                ULONG HeightRows = Cmd->PsSrvs[i].Height;
-                ULONG Slices = (Cmd->PsSrvs[i].DepthOrArray != 0UL)
-                    ? Cmd->PsSrvs[i].DepthOrArray
-                    : 1UL;
-                ULONGLONG SliceBytes = 0ULL;
-                ULONGLONG RectSpan = 0ULL;
-
-                if (Ps4Gfx3dFormatIsBlockCompressed(Cmd->PsSrvs[i].Format))
-                    HeightRows = (HeightRows + 3UL) / 4UL;
-                else if ((Cmd->PsSrvs[i].Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL)
-                    HeightRows = (HeightRows + 7UL) & ~7UL;
-                if (HeightRows == 0UL)
-                    HeightRows = 1UL;
-
-                /* The image descriptor never uses a pitch below the width. */
-                ULONG WidthElems = Ps4Gfx3dFormatIsBlockCompressed(Cmd->PsSrvs[i].Format)
-                    ? (Cmd->PsSrvs[i].Width + 3UL) / 4UL
-                    : Cmd->PsSrvs[i].Width;
-                ULONGLONG PitchBytes = max((ULONGLONG)Cmd->PsSrvs[i].PitchBytes,
-                    (ULONGLONG)WidthElems *
-                        Ps4Gfx3dFormatBytesPerPixel(Cmd->PsSrvs[i].Format));
-
-                if (!Ps4SafeMulU64(PitchBytes,
-                                   (ULONGLONG)Ps4WddmSliceRows(&Cmd->PsSrvs[i], HeightRows),
-                                   &SliceBytes) ||
-                    !Ps4SafeMulU64(SliceBytes,
-                                   (ULONGLONG)Slices,
-                                   &RectSpan))
-                {
-                    return FALSE;
-                }
-                *OutSpan = ((ULONGLONG)Cmd->PsSrvs[i].ByteSize > RectSpan)
-                    ? (ULONGLONG)Cmd->PsSrvs[i].ByteSize
-                    : RectSpan;
-                return TRUE;
-            }
+            *OutSpan = ((ULONGLONG)Cmd->PsSrvs[i].ByteSize > RectSpan)
+                ? (ULONGLONG)Cmd->PsSrvs[i].ByteSize
+                : RectSpan;
+            return TRUE;
         }
     }
 
-    for (i = 0; i < PS4_3D_MAX_CS_UAVS; ++i)
+    if (Ps4BindingPatchIndex(RecordOffset, FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs[0].Address),
+                             sizeof(PS4_3D_SRV_BINDING), PS4_3D_MAX_CS_UAVS, &i))
     {
-        if (RecordOffset == FIELD_OFFSET(PS4_WDDM_3D_CMD, CsUavs) +
-                            i * sizeof(PS4_3D_SRV_BINDING) +
-                            FIELD_OFFSET(PS4_3D_SRV_BINDING, Address))
+        if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+            return FALSE;
+        if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
         {
-            if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
+            *OutSpan = (ULONGLONG)Cmd->CsUavs[i].ByteSize;
+            return TRUE;
+        }
+        else
+        {
+            ULONG HeightRows = Cmd->CsUavs[i].Height;
+            ULONG Slices = (Cmd->CsUavs[i].DepthOrArray != 0UL)
+                ? Cmd->CsUavs[i].DepthOrArray
+                : 1UL;
+            ULONGLONG SliceBytes = 0ULL;
+            ULONGLONG RectSpan = 0ULL;
+
+            if (Ps4Gfx3dFormatIsBlockCompressed(Cmd->CsUavs[i].Format))
+                HeightRows = (HeightRows + 3UL) / 4UL;
+            else if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL)
+                HeightRows = (HeightRows + 7UL) & ~7UL;
+            if (HeightRows == 0UL)
+                HeightRows = 1UL;
+
+            if (!Ps4SafeMulU64((ULONGLONG)Cmd->CsUavs[i].PitchBytes,
+                               (ULONGLONG)Ps4WddmSliceRows(&Cmd->CsUavs[i], HeightRows),
+                               &SliceBytes) ||
+                !Ps4SafeMulU64(SliceBytes,
+                               (ULONGLONG)Slices,
+                               &RectSpan))
+            {
                 return FALSE;
-            if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_BUFFER) != 0)
-            {
-                *OutSpan = (ULONGLONG)Cmd->CsUavs[i].ByteSize;
-                return TRUE;
             }
-            else
-            {
-                ULONG HeightRows = Cmd->CsUavs[i].Height;
-                ULONG Slices = (Cmd->CsUavs[i].DepthOrArray != 0UL)
-                    ? Cmd->CsUavs[i].DepthOrArray
-                    : 1UL;
-                ULONGLONG SliceBytes = 0ULL;
-                ULONGLONG RectSpan = 0ULL;
-
-                if (Ps4Gfx3dFormatIsBlockCompressed(Cmd->CsUavs[i].Format))
-                    HeightRows = (HeightRows + 3UL) / 4UL;
-                else if ((Cmd->CsUavs[i].Flags & PS4_3D_SRV_FLAG_DEPTH_1D_TILED) != 0UL)
-                    HeightRows = (HeightRows + 7UL) & ~7UL;
-                if (HeightRows == 0UL)
-                    HeightRows = 1UL;
-
-                if (!Ps4SafeMulU64((ULONGLONG)Cmd->CsUavs[i].PitchBytes,
-                                   (ULONGLONG)Ps4WddmSliceRows(&Cmd->CsUavs[i], HeightRows),
-                                   &SliceBytes) ||
-                    !Ps4SafeMulU64(SliceBytes,
-                                   (ULONGLONG)Slices,
-                                   &RectSpan))
-                {
-                    return FALSE;
-                }
-                *OutSpan = ((ULONGLONG)Cmd->CsUavs[i].ByteSize > RectSpan)
-                    ? (ULONGLONG)Cmd->CsUavs[i].ByteSize
-                    : RectSpan;
-                return TRUE;
-            }
+            *OutSpan = ((ULONGLONG)Cmd->CsUavs[i].ByteSize > RectSpan)
+                ? (ULONGLONG)Cmd->CsUavs[i].ByteSize
+                : RectSpan;
+            return TRUE;
         }
     }
 
@@ -8524,8 +8913,8 @@ Ps4RecordImageFormatsQualified(
     return TRUE;
 }
 
-NTSTATUS
-SoftGpuPlatformRender(
+static NTSTATUS
+Ps4RenderP43d(
     _Inout_ PSOFTGPU_DEVICE Device,
     _In_ struct _SOFTGPU_KMD_DEVICE *KmdDevice,
     _Inout_ PDXGKARG_RENDER Render)
@@ -8619,6 +9008,16 @@ SoftGpuPlatformRender(
                 (Ps4WddmHasExtSrvs(Cmd) && !Context->Hw.Gfx3d.ExperimentalSrvExtEnabled) ||
                 (Ps4WddmScratchRing(Cmd) != NULL && !Context->Hw.Gfx3d.ShaderScratchEnabled))
                 return STATUS_NOT_SUPPORTED;
+        }
+        if ((Cmd->DrawFlags & (PS4_3D_DRAW_HTILE | PS4_3D_DRAW_HTILE_RESET)) != 0UL)
+        {
+            PPS4GPU_CONTEXT Context = (PPS4GPU_CONTEXT)Device->PlatformContext;
+            ULONGLONG HtileOffset, HtileBytes;
+
+            if (Context == NULL || !Context->WddmDma.Enabled || !Context->Hw.Gfx3d.HtileEnabled)
+                return STATUS_NOT_SUPPORTED;
+            if (!Ps4WddmRecordHtile(Cmd, &HtileOffset, &HtileBytes))
+                return STATUS_INVALID_PARAMETER;
         }
         if (Ps4WddmHasPsUavs(Cmd))
         {
@@ -8885,7 +9284,8 @@ SoftGpuPlatformRender(
              * and any DRAW with depth writes or stencil enabled. */
             BOOLEAN RequiresWrite = (!IsDsvSlot ||
                                      Cmd->Op == PS4_3D_OP_CLEAR_DSV ||
-                                     (Cmd->DrawFlags & (PS4_3D_DRAW_DEPTH_WRITE |
+                                     (Cmd->DrawFlags & (PS4_3D_DRAW_HTILE |
+                                                        PS4_3D_DRAW_DEPTH_WRITE |
                                                         PS4_3D_DRAW_STENCIL_ENABLE)) != 0);
             if (RequiresWrite && !Allocation->WriteOperation)
                 return STATUS_INVALID_PARAMETER;
@@ -8946,6 +9346,44 @@ SoftGpuPlatformRender(
     Render->pPatchLocationListOut += Render->PatchLocationListInSize;
     Render->MultipassOffset = 0;
     return STATUS_SUCCESS;
+}
+
+/* Tell the submission where the records are mapped, so that it need not map them again. */
+static VOID
+Ps4AttachDmaView(
+    _Inout_ PDXGKARG_RENDER Render,
+    _In_ const UCHAR *DmaBase)
+{
+    PPS4_WDDM_DMA_VIEW View = Render->pDmaBufferPrivateData;
+
+    if (View == NULL || Render->DmaBufferPrivateDataSize < sizeof(*View))
+        return;
+
+    View->Magic = PS4_WDDM_DMA_VIEW_MAGIC;
+    View->Bytes = Render->CommandLength;
+    View->Phys = Render->DmaBufferPhysicalAddress;
+    View->Va = DmaBase;
+    Render->pDmaBufferPrivateData = View + 1;
+    Render->DmaBufferPrivateDataSize -= sizeof(*View);
+}
+
+NTSTATUS
+SoftGpuPlatformRender(
+    _Inout_ PSOFTGPU_DEVICE Device,
+    _In_ struct _SOFTGPU_KMD_DEVICE *KmdDevice,
+    _Inout_ PDXGKARG_RENDER Render)
+{
+    PPS4GPU_CONTEXT Context = Device != NULL ? (PPS4GPU_CONTEXT)Device->PlatformContext : NULL;
+    const ULONGLONG Begin = Context != NULL ? Ps4WddmTimesBegin(&Context->WddmDma) : 0ULL;
+    const UCHAR *DmaBase = Render != NULL ? Render->pDmaBuffer : NULL;
+    const NTSTATUS Status = Ps4RenderP43d(Device, KmdDevice, Render);
+
+    if (NT_SUCCESS(Status))
+        Ps4AttachDmaView(Render, DmaBase);
+    if (Begin != 0ULL)
+        InterlockedAdd64(&Context->WddmDma.Times.RenderTicks,
+                         (LONG64)(Ps4WddmTimesBegin(&Context->WddmDma) - Begin));
+    return Status;
 }
 
 NTSTATUS

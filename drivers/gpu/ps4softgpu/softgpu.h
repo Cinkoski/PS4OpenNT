@@ -477,6 +477,11 @@ NTSTATUS
 SoftGpuPlatformStopScanout(
     _Inout_ PSOFTGPU_DEVICE Device);
 
+/* Show Device->Scanout again. A bugcheck calls it at any IRQL: no locks or waits. */
+VOID
+SoftGpuPlatformPrepareSystemDisplay(
+    _Inout_ PSOFTGPU_DEVICE Device);
+
 NTSTATUS
 SoftGpuPlatformSetPrimary(
     _Inout_ PSOFTGPU_DEVICE Device,
@@ -541,6 +546,7 @@ SoftGpuPlatformQueryDescriptor(
     _In_ PSOFTGPU_DEVICE Device,
     _Inout_ PDXGK_DEVICE_DESCRIPTOR DeviceDescriptor);
 
+/* For a new segment, at PASSIVE_LEVEL. FrameBufferCacheType has the type of the present one. */
 MEMORY_CACHING_TYPE
 SoftGpuPlatformSegmentCacheType(VOID);
 

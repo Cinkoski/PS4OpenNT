@@ -65,6 +65,8 @@
 /* GfxExperimentalMsaaTargets is set: the KMD accepts P43D records with several multisampled
  * color targets, and array SRVs of every multisampled format, depth and stencil included. */
 #define PS4GPU_UMD_FEATURE_MSAA_TARGETS            (1UL << 15)
+/* GfxHiZ is set: the KMD accepts PS4_3D_DRAW_HTILE in P43D records. */
+#define PS4GPU_UMD_FEATURE_HTILE                   (1UL << 16)
 
 typedef struct _PS4GPU_UMD_PRIVATE_INFO
 {
@@ -112,6 +114,8 @@ typedef struct _PS4GPU_UMD_PRIVATE_INFO
 #define PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE 31UL
 #define PS4GPU_ESCAPE_OP_ARM_PREEMPT_PROBE 32UL
 #define PS4GPU_ESCAPE_OP_QUERY_VIDEO_CAPS 33UL
+#define PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES 34UL
+#define PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS 35UL
 /* Escape numbers 34-37 are reserved (removed VCE encoder, docs/ps4-gpu/vce.md). */
 
 /* Capability flags reported in PS4GPU_ESCAPE_QUERY_INFO.Caps */
@@ -544,6 +548,48 @@ typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_STATE
     ULONGLONG PreemptionRequests;
     ULONGLONG PreemptionsCompleted;
 } PS4GPU_ESCAPE_QUERY_WDDM_STATE, *PPS4GPU_ESCAPE_QUERY_WDDM_STATE;
+
+/*
+ * Counters of the WDDM queue (GFX ring and sDMA0) of all processes. They start with the
+ * first query and only grow, so a client subtracts two queries. The driver sees a
+ * completion when it looks, not when it happens: the busy time of the GPU is between
+ * GpuBusyUs and GpuBusyUs + GpuUnsureUs.
+ */
+typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_TIMES
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    ULONGLONG GpuBusyUs;   /* Work was outstanding at both ends of the interval. */
+    ULONGLONG GpuUnsureUs; /* The last work completed somewhere in the interval. */
+    ULONGLONG GpuStarts;   /* IBs and copies that found the GPU without work. */
+    ULONGLONG RenderUs;    /* Checking and patching P43D records in DxgkDdiRender. */
+    ULONGLONG EmitUs;      /* Building IBs and copies and writing the rings. */
+    ULONGLONG Submits;
+    ULONGLONG QueuedAhead; /* Sum over the submissions of those in front of them. */
+    ULONGLONG Stalls;      /* Attempts that left work for a later interrupt or timer. */
+} PS4GPU_ESCAPE_QUERY_WDDM_TIMES, *PPS4GPU_ESCAPE_QUERY_WDDM_TIMES;
+
+/*
+ * More counters of the same queue. They start with the first query of either structure.
+ * Each query demands its exact size, so neither may grow: a driver of another version
+ * would refuse it. Add an operation instead.
+ */
+typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_COUNTS
+{
+    PS4GPU_ESCAPE_HEADER Header;
+    /* The causes add up to Stalls of PS4GPU_ESCAPE_QUERY_WDDM_TIMES. */
+    ULONGLONG StallsEngine;  /* The next record needs the other engine, which had work. */
+    ULONGLONG StallsSlots;   /* The GPU still read the next IB slot. */
+    ULONGLONG StallsRing;    /* The GFX or sDMA ring had no room. */
+    ULONGLONG StallsStream;  /* Stream output append or DrawAuto behind earlier draws. */
+    ULONGLONG StallsOther;   /* The limit of copies in a batch, or records without work. */
+    ULONGLONG GfxIbs;
+    ULONGLONG GfxFences;     /* Submissions to the GFX ring; each has one fence. */
+    ULONGLONG SdmaFences;    /* Batches of copies and empty submissions on sDMA0. */
+    ULONGLONG EngineChanges; /* Submissions to another engine than the one before. */
+    ULONGLONG EngineWaits;   /* Submissions with a wait for the other engine on the ring. */
+    ULONGLONG PresentCopies; /* Frames that sDMA0 copied for the display. */
+    ULONGLONG PresentWaitUs; /* CPU time waiting for those copies and the work before them. */
+} PS4GPU_ESCAPE_QUERY_WDDM_COUNTS, *PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS;
 
 typedef struct _PS4GPU_ESCAPE_QUERY_GART
 {

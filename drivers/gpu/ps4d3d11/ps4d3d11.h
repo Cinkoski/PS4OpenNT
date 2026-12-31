@@ -30,7 +30,27 @@ extern "C" {
 /* The mip layout of the texture unit. A UMD that does not know it must not open the resource. */
 #define PS4_D3D11_SHARED_DESC_VERSION_NATIVE_MIPS 2UL
 
+/* Every buffer may have DYNAMIC_RING_SIZE rename slots. It gets more, up to MAX_SLOTS, only
+ * while its slots fit into MAX_BYTES and those of the device beyond the first ones into
+ * DEVICE_BYTES: the WDDM memory segment has just 192 MiB for everything. */
 #define PS4_D3D11_DYNAMIC_RING_SIZE     4U
+#define PS4_D3D11_DYNAMIC_RING_MAX_SLOTS 256U
+#define PS4_D3D11_DYNAMIC_RING_MAX_BYTES (4U * 1024U * 1024U)
+#define PS4_D3D11_DYNAMIC_DEVICE_BYTES  (32U * 1024U * 1024U)
+/* A dynamic texture may be renamed up to this size. Beyond SMALL, DEVICE_BYTES counts every
+ * slot of a texture that it gets in addition to its own allocation. */
+#define PS4_D3D11_DYNAMIC_TEXTURE_BYTES (8U * 1024U * 1024U)
+#define PS4_D3D11_DYNAMIC_TEXTURE_SMALL (1U * 1024U * 1024U)
+/* Memory for updates that the GPU copies because it still uses the target. */
+#define PS4_D3D11_UPLOAD_CHUNKS         8U
+#define PS4_D3D11_UPLOAD_CHUNK_BYTES    (1U * 1024U * 1024U)
+#define PS4_D3D11_UPLOAD_MAX_BYTES      (16U * 1024U * 1024U)
+#define PS4_D3D11_UPLOAD_ALIGN          256U
+/* More copies than this in a batch cost the GPU more than a wait costs the CPU. */
+#define PS4_D3D11_MAX_STAGED_COPIES     32U
+/* A submission keeps everything it uses resident. With more than this, it stops at the size
+ * of a normal context, so that a batch cannot need most of the memory segment. */
+#define PS4_D3D11_LARGE_BATCH_BYTES     (64U * 1024U * 1024U)
 #define PS4_D3D11_VS_CACHE_SIZE         8U
 
 #define PS4_D3D11_MAX_RTVS              8U
@@ -127,6 +147,15 @@ typedef struct _PS4_D3D11_DYNAMIC_SLOT
     UINT64 LastQueuedBatch;
 } PS4_D3D11_DYNAMIC_SLOT;
 
+/* Memory that updates fill from the start. It starts again when the GPU has copied everything. */
+typedef struct _PS4_D3D11_UPLOAD
+{
+    D3DKMT_HANDLE hAllocation;
+    UINT Bytes;
+    UINT Used;
+    UINT64 LastQueuedBatch;
+} PS4_D3D11_UPLOAD;
+
 typedef struct _PS4_D3D11_RESOURCE
 {
     D3D10DDI_HRTRESOURCE hRTResource;
@@ -161,6 +190,8 @@ typedef struct _PS4_D3D11_RESOURCE
     BOOL BcExpanded;
     BOOL NativeDepth;       /* Native mip chains of the depth and the stencil plane. */
     BOOL DepthTiled;        /* Depth micro tiles, with float depth and a stencil plane for D24S8 and D32S8. */
+    UINT HtileOffset;       /* Of the depth ranges behind the planes, or 0. */
+    UINT HtileEpoch;        /* The ranges describe the planes if this equals that of the device. */
     BYTE *BcShadow;         /* Linear rows of blocks that the CPU maps while BcTiled is set. */
     FLOAT ResourceMinLod;
 
@@ -168,11 +199,14 @@ typedef struct _PS4_D3D11_RESOURCE
     PS4_D3D11_SUBRESOURCE InlineSubresource;
     PS4_D3D11_SUBRESOURCE *Subresources;
 
-    /* Dynamic WRITE_DISCARD ring (slots 1..N-1 allocated lazily as standalone allocs) */
+    /* Rename ring for WRITE_DISCARD and whole updates, oldest slot after the current one.
+     * Slot 0 is the allocation of the runtime, the others are standalone. */
     BOOL DynamicRingEnabled;
     UINT DynamicSlotIndex;
     UINT DynamicSlotCount;
-    PS4_D3D11_DYNAMIC_SLOT DynamicRing[PS4_D3D11_DYNAMIC_RING_SIZE];
+    UINT DynamicSlotCapacity;
+    PS4_D3D11_DYNAMIC_SLOT *DynamicRing;    /* InlineRing or heap */
+    PS4_D3D11_DYNAMIC_SLOT InlineRing[PS4_D3D11_DYNAMIC_RING_SIZE];
 
     /* Hazard tracking and CPU map state */
     D3DKMT_HANDLE hSoCursor; /* Dedicated to hAllocation; SO excludes renamed/shared buffers. */
@@ -229,6 +263,7 @@ typedef struct _PS4_D3D11_SRV
     UINT FirstArraySlice;
     UINT ArraySize;
     UINT Subresource;
+    UINT NativeSpan; /* Bytes of the levels and slices of a native mip chain, 0 if not computed. */
 } PS4_D3D11_SRV;
 
 typedef struct _PS4_D3D11_UAV
@@ -354,6 +389,17 @@ typedef struct _PS4_D3D11_SHADER
     PS4_D3D11_SHADER_VARIANT Variants[PS4_D3D11_VS_CACHE_SIZE];
     UINT NextEvictSlot;
 } PS4_D3D11_SHADER;
+
+/* What Ps4LinkDrawInterpolators returned for the shaders of a draw. */
+typedef struct _PS4_D3D11_LINK
+{
+    UINT64 Epoch;                               /* Of PS4_D3D11_DEVICE.LinkEpoch. */
+    const PS4_D3D11_SHADER *Vs, *Ds, *Gs;
+    const PS4_D3D11_SHADER_VARIANT *ExportVar, *PsIn;
+    PS4_D3D11_SHADER_VARIANT *PsOut;
+    UINT Count;
+    ULONG Controls[PS4_GCN_MAX_INTERP_PARAMS];
+} PS4_D3D11_LINK;
 
 typedef struct _PS4_D3D11_BLEND_TARGET
 {
@@ -512,7 +558,12 @@ typedef struct _PS4_D3D11_DEVICE
     D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
     UINT PatchLocationListSize;
     UINT PatchLocationCount;
+    /* The allocation list by handle, as chains of 1-based indices. */
+    USHORT AllocationHeads[256];
+    USHORT AllocationNext[SOFTGPU_CONTEXT_LARGE_ALLOCATIONS];
     UINT64 CurrentBatch;
+    UINT64 QueuedBytes; /* resources that the queued commands use */
+    UINT RenameBytes;   /* rename slots beyond the first PS4_D3D11_DYNAMIC_RING_SIZE */
 
     PS4_D3D11_EVENT_BATCH *QueuedEventBatch;
     PS4_D3D11_EVENT_BATCH *LastEventBatch;
@@ -531,6 +582,10 @@ typedef struct _PS4_D3D11_DEVICE
     PS4_D3D11_SHADER *Gs;
     PS4_D3D11_SHADER *Ps;
     PS4_D3D11_SHADER *Cs;
+
+    PS4_D3D11_LINK Links[64];
+    UINT64 LinkEpoch; /* Grows when a program goes away, as its address can come back. */
+    BOOL DumpDraws;   /* PS4_D3D11_DXBC_DUMP_DIR */
 
     /* Bound Input Assembler state */
     PS4_D3D11_ELEMENT_LAYOUT *InputLayout;
@@ -631,6 +686,12 @@ typedef struct _PS4_D3D11_DEVICE
     D3DKMT_HANDLE PredicateUpload;
     UINT PredicateUploadBytes;
     UINT64 PredicateUploadBatch;
+    BOOL StageUpdates; /* UmdStagedUpdates */
+    PS4_D3D11_UPLOAD Uploads[PS4_D3D11_UPLOAD_CHUNKS];
+    UINT UploadIndex;
+    UINT UploadBytes;  /* of all chunks */
+    UINT StagedCopies; /* in StagedBatch */
+    UINT64 StagedBatch;
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     UINT ExperimentalTimestampHz;
     BOOL HasHardwarePipelineStats;
@@ -668,6 +729,9 @@ typedef struct _PS4_D3D11_DEVICE
     BOOL HasShaderScratch;
     BOOL HasDepthPlanes;    /* Records have DsvStencilOffset. */
     BOOL HasDepthMips;      /* PS4_3D_SRV_FLAG_NATIVE_MIPS views of depth planes. */
+    BOOL HasHtile;          /* GfxHiZ: records may have PS4_3D_DRAW_HTILE. */
+    UINT HtileEpoch;        /* From 1; changes if a batch is lost. */
+    BOOL DepthInVram;       /* UmdDepthInVram: private depth textures prefer local memory. */
     BOOL HasTextureFormats; /* Textures of the PS4_DXGI_EXTRA formats can be read by shaders. */
     BOOL HasHardwareResourceMinLod;
     BOOL HasTessellation;

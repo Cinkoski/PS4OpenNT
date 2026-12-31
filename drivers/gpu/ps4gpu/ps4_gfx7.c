@@ -4062,11 +4062,15 @@ Ps4Gfx7SubmitIbWithWait(
     return STATUS_SUCCESS;
 }
 
+/* Submits the IBs in order behind one HDP flush and with one fence and interrupt. If
+ * WaitMemGpuAddr is not zero, the ring first waits until the ULONG there is >= WaitMemRef. */
 NTSTATUS
-Ps4Gfx7SubmitIbNonBlocking(
+Ps4Gfx7SubmitIbsNonBlocking(
     _Inout_ PPS4_GFX7_STATE Gfx,
-    _In_ ULONGLONG IbMcAddr,
-    _In_ ULONG IbDwords,
+    _In_reads_(Count) const PS4_GFX7_IB *Ibs,
+    _In_ ULONG Count,
+    _In_ ULONGLONG WaitMemGpuAddr,
+    _In_ ULONG WaitMemRef,
     _Out_ PULONGLONG FenceValue)
 {
     PPS4_GMC7_STATE Gmc;
@@ -4075,17 +4079,23 @@ Ps4Gfx7SubmitIbNonBlocking(
     ULONGLONG FenceGpuAddr;
     KIRQL OldIrql;
     NTSTATUS Status;
+    ULONG i;
 
-    if (Gfx == NULL || Gfx->Gmc == NULL || FenceValue == NULL)
+    if (Gfx == NULL || Gfx->Gmc == NULL || FenceValue == NULL ||
+        Ibs == NULL || Count == 0UL || Count > PS4_GFX7_MAX_BATCH_IBS ||
+        (WaitMemGpuAddr & 3ULL) != 0ULL)
         return STATUS_INVALID_PARAMETER;
 
     if (!Gfx->Initialized || !Gfx->GfxRing.Ready)
         return STATUS_DEVICE_NOT_READY;
 
-    if (IbMcAddr == 0ULL || (IbMcAddr & 3ULL) != 0ULL ||
-        IbDwords == 0UL || IbDwords > 0x000FFFFFUL)
+    for (i = 0; i < Count; ++i)
     {
-        return STATUS_INVALID_PARAMETER;
+        if (Ibs[i].McAddr == 0ULL || (Ibs[i].McAddr & 3ULL) != 0ULL ||
+            Ibs[i].Dwords == 0UL || Ibs[i].Dwords > 0x000FFFFFUL)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
     }
 
     Gmc = Gfx->Gmc;
@@ -4093,8 +4103,10 @@ Ps4Gfx7SubmitIbNonBlocking(
 
     KeAcquireSpinLock(&Ring->RingLock, &OldIrql);
 
-    /* HDP(7) + IB(4) + PostSync(7) + Fence(12) = 30 DW; reserve 48 DW */
-    if (!Ps4Gfx7RingHasSpaceLocked(Gfx, FALSE, 48UL))
+    /* HDP(7) + IB(4) + PostSync(7) + Fence(12) = 30 DW; reserve 48 DW.
+     * Every further IB adds IB(4) + PostSync(5), and a wait adds Wait(7) + Sync(5). */
+    if (!Ps4Gfx7RingHasSpaceLocked(Gfx, FALSE, 48UL + (Count - 1UL) * 9UL +
+                                               (WaitMemGpuAddr != 0ULL ? 12UL : 0UL)))
     {
         KeReleaseSpinLock(&Ring->RingLock, OldIrql);
         return STATUS_DEVICE_BUSY;
@@ -4107,8 +4119,18 @@ Ps4Gfx7SubmitIbNonBlocking(
         return Status;
     }
     Ps4Gfx7EmitHdpFlush(Ring, FALSE);
-    Ps4Gfx7EmitIb(Ring, FALSE, IbMcAddr, IbDwords, 0UL);
-    Ps4Gfx7EmitSurfaceSync(Ring, FALSE);
+    if (WaitMemGpuAddr != 0ULL)
+    {
+        Ps4Gfx7EmitWaitMemGe(Ring, FALSE, WaitMemGpuAddr, WaitMemRef);
+        /* The caches may hold what the awaited work has overwritten. */
+        Ps4Gfx7EmitSurfaceSync(Ring, FALSE);
+    }
+    for (i = 0; i < Count; ++i)
+    {
+        Ps4Gfx7EmitIb(Ring, FALSE, Ibs[i].McAddr, Ibs[i].Dwords, 0UL);
+        if (!Ibs[i].JoinsNext || i + 1UL == Count)
+            Ps4Gfx7EmitSurfaceSync(Ring, FALSE);
+    }
 
     Fence = Ring->NextFence + 1ULL;
     FenceGpuAddr = Ps4Gmc7WbGpuAddr(Gmc, Ring->FenceWbSlot);

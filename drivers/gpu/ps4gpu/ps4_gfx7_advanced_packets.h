@@ -107,6 +107,19 @@ Ps4Gfx7EmitLinearDma(PPS4_IB_BUILDER Ib, ULONGLONG Src, ULONGLONG Dst, ULONG Byt
     }
 }
 
+/* DMA_DATA with SRC_SEL = data, otherwise like Ps4Gfx7EmitLinearDma. Less than 2 MB of DWORDs. */
+static __inline VOID
+Ps4Gfx7EmitDmaFill(PPS4_IB_BUILDER Ib, ULONG Value, ULONGLONG Dst, ULONG Bytes)
+{
+    Ps4IbWrite(Ib, PM4_PACKET3(0x50UL, 5UL));
+    Ps4IbWrite(Ib, (1UL << 31) | (2UL << 29) | (3UL << 20));
+    Ps4IbWrite(Ib, Value);
+    Ps4IbWrite(Ib, 0UL);
+    Ps4IbWrite(Ib, (ULONG)Dst);
+    Ps4IbWrite(Ib, (ULONG)(Dst >> 32));
+    Ps4IbWrite(Ib, Bytes);
+}
+
 static __inline BOOLEAN
 Ps4Gfx7RectDmaValid(const PS4_3D_COPY_RECT *Rect, ULONGLONG Src, ULONGLONG Dst, BOOLEAN EqualPitch)
 {

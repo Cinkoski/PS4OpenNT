@@ -21,6 +21,7 @@
 #include <ps4/ps4gpu_uapi.h>
 #include <ps4/ps4gpu_model.h>
 #include <ps4/ps4kmt.h>
+#include <ps4/ps4_umd_stats.h>
 
 #include "ps4ogl_gl3.h"
 #include "ps4ogl_fbo.h"
@@ -895,6 +896,21 @@ Ps4OglOnGfxFenceCompleted(
     }
 }
 
+static LONG
+Ps4OglTimedWaitFence(
+    _In_ PPS4KMT_DEVICE Device,
+    _In_ ULONG Ring,
+    _In_ ULONGLONG Fence,
+    _In_ ULONG TimeoutMs,
+    _Out_opt_ PULONGLONG Completed)
+{
+    const LONGLONG Started = Ps4UmdStatsLockBegin();
+    const LONG Status = Ps4KmtWaitFence(Device, Ring, Fence, TimeoutMs, Completed);
+
+    Ps4UmdStatsLockEnd(Started);
+    return Status;
+}
+
 static VOID
 Ps4OglWaitFrontPresentFences(
     _Inout_ PPS4OGL_CONTEXT Context)
@@ -914,7 +930,7 @@ Ps4OglWaitFrontPresentFences(
     Context->FrontPresentNext = 0u;
 
     if (MaxFence != 0ULL && Context->KmtDevice != NULL)
-        Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_SDMA0, MaxFence, 2000u, NULL);
+        Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_SDMA0, MaxFence, 2000u, NULL);
 }
 
 static VOID
@@ -961,11 +977,11 @@ Ps4OglWaitTargetSlotReady(
         /* GFX ran after any earlier sDMA on this slot (ordered on GPU via WAIT_REG_MEM). */
         ULONGLONG WaitFence = Slot->LastGfxFence;
         ULONGLONG Completed = 0;
-        LONG Status = Ps4KmtWaitFence(Context->KmtDevice,
-                                      PS4GPU_RING_GFX,
-                                      WaitFence,
-                                      2000,
-                                      &Completed);
+        LONG Status = Ps4OglTimedWaitFence(Context->KmtDevice,
+                                           PS4GPU_RING_GFX,
+                                           WaitFence,
+                                           2000,
+                                           &Completed);
         if (NT_SUCCESS(Status) || Completed >= WaitFence)
         {
             if (Completed < WaitFence)
@@ -986,11 +1002,11 @@ Ps4OglWaitTargetSlotReady(
     {
         /* sDMA ran after any earlier GFX on this slot (ordered on GPU via POLL_REG_MEM). */
         ULONGLONG SavedGfxFence = Slot->LastGfxFence;
-        LONG Status = Ps4KmtWaitFence(Context->KmtDevice,
-                                      PS4GPU_RING_SDMA0,
-                                      Slot->LastSdmaFence,
-                                      2000,
-                                      NULL);
+        LONG Status = Ps4OglTimedWaitFence(Context->KmtDevice,
+                                           PS4GPU_RING_SDMA0,
+                                           Slot->LastSdmaFence,
+                                           2000,
+                                           NULL);
         if (NT_SUCCESS(Status))
         {
             Slot->LastSdmaFence = 0;
@@ -1006,11 +1022,11 @@ Ps4OglWaitTargetSlotReady(
     {
         ULONGLONG WaitFence = Slot->LastGfxFence;
         ULONGLONG Completed = 0;
-        LONG Status = Ps4KmtWaitFence(Context->KmtDevice,
-                                      PS4GPU_RING_GFX,
-                                      WaitFence,
-                                      2000,
-                                      &Completed);
+        LONG Status = Ps4OglTimedWaitFence(Context->KmtDevice,
+                                           PS4GPU_RING_GFX,
+                                           WaitFence,
+                                           2000,
+                                           &Completed);
         if (NT_SUCCESS(Status) || Completed >= WaitFence)
         {
             if (Completed < WaitFence)
@@ -1072,7 +1088,7 @@ Ps4OglWaitVertexRingRange(
     if (MaxFence != 0)
     {
         ULONGLONG Completed = 0;
-        LONG Status = Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, MaxFence, 2000, &Completed);
+        LONG Status = Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, MaxFence, 2000, &Completed);
 
         if (!NT_SUCCESS(Status) && Completed < MaxFence)
         {
@@ -1168,7 +1184,7 @@ Ps4OglDestroyTargetBo(
 
         if (Context->LastHwFence != 0)
         {
-            Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
+            Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
             Ps4OglOnGfxIdle(Context);
         }
 
@@ -1234,7 +1250,7 @@ Ps4OglDestroyVertexUploadBo(
 
     if (Context->KmtDevice != NULL && MaxFence != 0)
     {
-        Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, MaxFence, 2000, NULL);
+        Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, MaxFence, 2000, NULL);
         Ps4OglOnGfxIdle(Context);
     }
 
@@ -1708,7 +1724,7 @@ Ps4OglReadDrawableSlot(PPS4OGL_CONTEXT Context, ULONG Slot, ULONG *Pixels)
 
     if (Context->LastHwFence != 0)
     {
-        Status = Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
+        Status = Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
         if (!NT_SUCCESS(Status))
             return FALSE;
         Ps4OglOnGfxIdle(Context);
@@ -1736,11 +1752,11 @@ Ps4OglReadDrawableSlot(PPS4OGL_CONTEXT Context, ULONG Slot, ULONG *Pixels)
         Status = Ps4KmtBlt2d(Context->KmtDevice, &Blt);
         if (Status == STATUS_PENDING && Blt.Fence != 0)
         {
-            Status = Ps4KmtWaitFence(Context->KmtDevice,
-                                     PS4GPU_RING_SDMA0,
-                                     Blt.Fence,
-                                     2000,
-                                     NULL);
+            Status = Ps4OglTimedWaitFence(Context->KmtDevice,
+                                          PS4GPU_RING_SDMA0,
+                                          Blt.Fence,
+                                          2000,
+                                          NULL);
         }
         if (NT_SUCCESS(Status))
             ReadHandle = Context->ReadbackGttBoHandle;
@@ -2478,7 +2494,7 @@ Ps4OglFlushHwBatch(
                 Ps4OglWaitTargetSlotReady(Context, Context->ActiveTargetSlot);
             if (Context->LastHwFence != 0 && Context->KmtDevice != NULL)
             {
-                Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
+                Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
                 Ps4OglOnGfxIdle(Context);
             }
             if (Context->ActiveTargetSlot < Context->TargetRingCount &&
@@ -3306,7 +3322,7 @@ Ps4OglTryDirectHwPresent(
             return FALSE;
         if (Context->LastHwFence != 0)
         {
-            Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
+            Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
             Ps4OglOnGfxIdle(Context);
         }
     }
@@ -3317,7 +3333,7 @@ Ps4OglTryDirectHwPresent(
         ULONGLONG OldFrontFence = Context->FrontPresentFence[Context->FrontPresentNext];
         if (OldFrontFence != 0ULL)
         {
-            Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_SDMA0, OldFrontFence, 2000, NULL);
+            Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_SDMA0, OldFrontFence, 2000, NULL);
             Context->FrontPresentFence[Context->FrontPresentNext] = 0ULL;
         }
     }
@@ -3347,7 +3363,7 @@ Ps4OglTryDirectHwPresent(
         RotateRing = FALSE;
         if (Context->LastHwFence != 0)
         {
-            Ps4KmtWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
+            Ps4OglTimedWaitFence(Context->KmtDevice, PS4GPU_RING_GFX, Context->LastHwFence, 2000, NULL);
             Ps4OglOnGfxIdle(Context);
         }
         Present.Flags &= ~PS4GPU_PRESENT_FLAG_ASYNC;
@@ -3536,10 +3552,10 @@ Ps4OglTryDwmGpuPresent(
                 if (Context->DwmDropFence != 0ULL && Context->KmtDevice != NULL)
                 {
                     if (!NT_SUCCESS(Ps4KmtWaitFence(Context->KmtDevice,
-                                                   PS4GPU_RING_GFX,
-                                                   Context->DwmDropFence,
-                                                   500u,
-                                                   NULL)))
+                                              PS4GPU_RING_GFX,
+                                              Context->DwmDropFence,
+                                              500u,
+                                              NULL)))
                     {
                         return FALSE;
                     }
@@ -6444,6 +6460,7 @@ Ps4OglSubmitGl3ProgDrawInternal(
     BOOL UseMrt;
     BOOL CountOcclusion;
     BOOL BroadcastColor;
+    LONGLONG SubmitStarted;
     ULONG TargetWidth = 0u, TargetHeight = 0u;
     ULONG CullMode = PS4_3D_CULL_NONE;
     ULONG DrawFlags = PS4_3D_DRAW_GL_CLIP_Z;
@@ -7266,6 +7283,7 @@ Ps4OglSubmitGl3ProgDrawInternal(
 
     if (CountOcclusion)
         Ps4OglGl3PrepareOcclusionDraw(&Req);
+    SubmitStarted = Ps4UmdStatsLockBegin();
     if (UseMrt)
     {
         MrtReq.Draw = Req;
@@ -7276,6 +7294,8 @@ Ps4OglSubmitGl3ProgDrawInternal(
     {
         Status = Ps4KmtGfx3dProgDraw(Context->KmtDevice, &Req);
     }
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_SUBMIT_MICROSECONDS, SubmitStarted);
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSHES, 1);
     if (!NT_SUCCESS(Status))
         return FALSE;
     if (Req.OcclusionBoHandle != 0u)
@@ -7352,6 +7372,20 @@ Ps4OglSubmitGl3ProgDrawInternal(
         Context->HwTriangles += (Req.Cmd.VertexOrIndexCount - 2u) * Req.Cmd.InstanceCount;
 
     return TRUE;
+}
+
+LONGLONG
+Ps4OglStatsDrawBegin(VOID)
+{
+    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
+    return Ps4UmdStatsLockBegin();
+}
+
+VOID
+Ps4OglStatsDrawEnd(
+    _In_ LONGLONG Started)
+{
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_DRAW_MICROSECONDS, Started);
 }
 
 BOOL
@@ -13145,6 +13179,7 @@ DrvCreateContext(
     Context->CurrentColorArgb = 0xFFFFFFFFu;
     Context->BufferMode = Context->DoubleBuffered ? GL_BACK : GL_FRONT;
     Ps4OglRegisterContext(Context);
+    Ps4UmdStatsInitialize();
     return (DHGLRC)Context;
 
 Failure:
@@ -13513,6 +13548,8 @@ DrvSwapBuffers(
     _In_ HDC Hdc)
 {
     PPS4OGL_CONTEXT Context;
+    LONGLONG Started;
+    BOOL Result;
 
     if (Hdc == NULL)
     {
@@ -13524,7 +13561,11 @@ DrvSwapBuffers(
     if (Context == NULL)
         return TRUE;
 
-    return Ps4OglPresent(Context, Hdc);
+    Started = Ps4UmdStatsLockBegin();
+    Result = Ps4OglPresent(Context, Hdc);
+    Ps4UmdStatsTimeEnd(PS4_UMD_STAT_PRESENT_MICROSECONDS, Started);
+    Ps4UmdStatsPresent("opengl");
+    return Result;
 }
 
 BOOL WINAPI

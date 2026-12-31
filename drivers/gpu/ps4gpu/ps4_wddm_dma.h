@@ -15,6 +15,7 @@
 #include "ps4_gfx7.h"
 #include "ps4_gfx3d.h"
 #include "ps4_ih.h"
+#include "ps4_scanout_track.h"
 #include "ps4_wddm_state_core.h"
 #include <ps4/ps4gpu_uapi.h>
 
@@ -34,6 +35,18 @@ typedef enum _PS4_WDDM_ENGINE
     Ps4WddmEngineGfx
 } PS4_WDDM_ENGINE;
 
+/* Private data that the render path attaches to a DMA buffer of 3D records: where the
+ * kernel has it mapped. Only the KMD writes it for a physical submission. */
+#define PS4_WDDM_DMA_VIEW_MAGIC 0x56444d41UL
+
+typedef struct _PS4_WDDM_DMA_VIEW
+{
+    ULONG            Magic;
+    ULONG            Bytes;
+    PHYSICAL_ADDRESS Phys;
+    const UCHAR     *Va;
+} PS4_WDDM_DMA_VIEW, *PPS4_WDDM_DMA_VIEW;
+
 typedef struct _PS4_WDDM_PENDING_SLOT
 {
     PS4_WDDM_SLOT_STATE State;
@@ -41,6 +54,7 @@ typedef struct _PS4_WDDM_PENDING_SLOT
     ULONG               WddmFenceId;
     ULONGLONG           HwFence;
     PHYSICAL_ADDRESS    DmaPhys;
+    const UCHAR        *DmaVa; /* The mapping that owns the DMA buffer, or NULL. */
     ULONGLONG           DmaGpuVa;
     BOOLEAN             VirtualAddressing;
     ULONG               StartOffset;
@@ -63,6 +77,75 @@ typedef struct _PS4_WDDM_VIDMM_RAM_TIMING
     ULONGLONG Fence100ns;
     ULONGLONG Total100ns;
 } PS4_WDDM_VIDMM_RAM_TIMING, *PPS4_WDDM_VIDMM_RAM_TIMING;
+
+/* Why an attempt to emit left work for later. */
+typedef enum _PS4_WDDM_STALL
+{
+    Ps4WddmStallEngine,
+    Ps4WddmStallSlots,
+    Ps4WddmStallRing,
+    Ps4WddmStallStream,
+    Ps4WddmStallOther,
+    Ps4WddmStallCount
+} PS4_WDDM_STALL;
+
+/* PS4GPU_ESCAPE_QUERY_WDDM_TIMES and _COUNTS; ticks of the performance counter, under Lock. */
+typedef struct _PS4_WDDM_TIMES
+{
+    volatile LONG   Enabled;     /* Set by the first query, never cleared. */
+    BOOLEAN         Busy;        /* Work was outstanding at Since. */
+    ULONGLONG       Since;
+    ULONGLONG       BusyTicks;
+    ULONGLONG       UnsureTicks;
+    ULONGLONG       EmitTicks;
+    volatile LONG64 RenderTicks; /* Not under Lock. */
+    ULONGLONG       Starts;
+    ULONGLONG       Submits;
+    ULONGLONG       QueuedAhead;
+    ULONGLONG       Stalls[Ps4WddmStallCount];
+    PS4_WDDM_STALL  StallCause;  /* Of the current attempt, if it stalls. Always kept. */
+    BOOLEAN         AnySubmit;   /* LastWasGfx is valid. */
+    BOOLEAN         LastWasGfx;
+    ULONGLONG       GfxIbs;
+    ULONGLONG       GfxFences;
+    ULONGLONG       SdmaFences;
+    ULONGLONG       EngineChanges;
+    ULONGLONG       EngineWaits;
+    volatile LONG64 PresentCopies;    /* Not under Lock. */
+    volatile LONG64 PresentWaitTicks; /* Not under Lock. */
+} PS4_WDDM_TIMES, *PPS4_WDDM_TIMES;
+
+/* GfxDrawBatch: how the draws and clears of a submission go to the GFX ring. */
+#define PS4_WDDM_GFX_BATCH_OFF      0UL /* Each IB has a fence and an interrupt of its own. */
+#define PS4_WDDM_GFX_BATCH_FENCES   1UL /* Several IBs share them, with every cache flush. */
+#define PS4_WDDM_GFX_BATCH_FLUSHES  2UL /* As 1, but draws without hazards also share the flush. */
+
+/* GfxBufferCopies: a longer copy stays on SDMA, where it does not block the draws. */
+#define PS4_WDDM_GFX_COPY_MAX_BYTES (256UL * 1024UL)
+
+/* IBs that are built and wait for their submission. They take the slots from
+ * GfxIbNextSlot on, which only the submission moves. Empty outside of Lock. */
+typedef struct _PS4_WDDM_GFX_BATCH
+{
+    PS4_GFX7_IB             Ibs[PS4_GFX7_MAX_BATCH_IBS];
+    ULONG                   Count;
+    ULONG                   StartOffset;    /* Of the first record, to build it again. */
+    ULONG                   Draws;
+    ULONG                   Clears;
+    ULONG                   Blts;
+    ULONG                   Dispatches;
+    PULONG                  LastIb;
+    BOOLEAN                 LastCanOverlap; /* LastTargets is valid. */
+    PS4_GFX3D_TARGETS       LastTargets;
+    PS4_GFX3D_TARGETS       NextTargets;
+} PS4_WDDM_GFX_BATCH, *PPS4_WDDM_GFX_BATCH;
+
+/* A wait for the other engine that the next submission takes along; McAddr zero: none. */
+typedef struct _PS4_WDDM_ENGINE_WAIT
+{
+    ULONGLONG   McAddr;
+    ULONGLONG   Fence;
+} PS4_WDDM_ENGINE_WAIT, *PPS4_WDDM_ENGINE_WAIT;
 
 typedef struct _PS4_WDDM_DMA_STATE
 {
@@ -115,6 +198,8 @@ typedef struct _PS4_WDDM_DMA_STATE
     ULONG                   GfxIbNextSlot;
     ULONGLONG               GfxIbSlotFence[PS4_WDDM_GFX_IB_SLOTS];
     BOOLEAN                 Gfx3dReady;
+    ULONG                   GfxBatchMode;   /* PS4_WDDM_GFX_BATCH_*; set at start. */
+    PS4_WDDM_GFX_BATCH      GfxBatch;
 
     /* Lock order (MUST match SoftGpuDdiSubmitCommand):
      *   Device->FenceLock -> WddmDma->Lock -> (Sdma->Engine[0].RingLock | Gfx->GfxRing.RingLock) */
@@ -124,6 +209,19 @@ typedef struct _PS4_WDDM_DMA_STATE
     ULONG                   PendingTail;
     ULONGLONG               LastSdmaFence;
     ULONGLONG               LastGfxFence;
+
+    /* GfxEngineWait: the engines wait for each other on their rings, not on the CPU. */
+    BOOLEAN                 GfxEngineWait;  /* Set at start. */
+    PS4_WDDM_ENGINE_WAIT    NextWait;       /* Valid within one Ps4WddmTryEmitHwDma. */
+    ULONGLONG               SdmaWaitedGfxFence; /* The last fence that the other ring waited for. */
+    ULONGLONG               GfxWaitedSdmaFence;
+    /* The last submission of each engine that waits for the other engine on the ring. */
+    ULONGLONG               WaitingSdmaFence;
+    ULONGLONG               WaitingGfxFence;
+
+    /* PresentSourceWait: NULL without the switch, and set at start. */
+    PPS4_SCANOUT_TRACK      ScanoutTrack;
+    PS4_SCANOUT_TRACK       ScanoutTrackStorage;
 
     /* Tracks in-flight handoff to SoftGpu SW DPC until NotifiedFence catches up */
     BOOLEAN                 SwHandoffActive;
@@ -167,11 +265,13 @@ typedef struct _PS4_WDDM_DMA_STATE
     volatile LONG64         DeferredSoftGpu;
     volatile LONG64         VirtualSubmits;
     volatile LONG64         WatchdogTicks;
+    BOOLEAN                 ClockRaised;    /* PASSIVE_LEVEL start and stop only. */
     volatile LONG64         DmaFaults;
     volatile LONG64         TdrResets;
     volatile LONG64         PreemptionRequests;
     volatile LONG64         PreemptionsCompleted;
     volatile LONG           PreemptionProbeArmed;
+    PS4_WDDM_TIMES          Times;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
@@ -307,6 +407,29 @@ VOID
 Ps4WddmDmaQueryState(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _Out_ PPS4GPU_ESCAPE_QUERY_WDDM_STATE State);
+
+/* Fills everything but the header, and starts the counters. */
+NTSTATUS
+Ps4WddmDmaQueryTimes(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times);
+
+/* The same for the other structure. */
+NTSTATUS
+Ps4WddmDmaQueryCounts(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts);
+
+/* The current tick, or zero while nobody asked for the counters. */
+ULONGLONG
+Ps4WddmTimesBegin(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm);
+
+/* Count a frame copy that the CPU has waited for since Begin. */
+VOID
+Ps4WddmDmaCountPresentCopy(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONGLONG Begin);
 
 /* Called from SoftGpuPlatformResetFromTimeout / RestartFromTimeout at PASSIVE_LEVEL */
 NTSTATUS

@@ -1471,7 +1471,11 @@ SoftGpuScanoutWorker(
     _In_ PVOID Context)
 {
     PSOFTGPU_DEVICE Device = (PSOFTGPU_DEVICE)Context;
+    KPRIORITY OldPriority;
 
+    /* Busy programs must not delay a frame past its refresh. The thread
+     * belongs to the system pool, so give its priority back at the end. */
+    OldPriority = KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     for (;;)
     {
         NTSTATUS Status =
@@ -1493,6 +1497,7 @@ SoftGpuScanoutWorker(
             break;
     }
 
+    (VOID)KeSetPriorityThread(KeGetCurrentThread(), OldPriority);
     ExReleaseRundownProtection(&Device->ScanoutRundown);
 }
 
@@ -1701,6 +1706,7 @@ SoftGpuDdiSystemDisplayEnable(
                       (SIZE_T)Device->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL);
     }
     KeMemoryBarrier();
+    SoftGpuPlatformPrepareSystemDisplay(Device);
 
     *Width = Device->Width;
     *Height = Device->Height;
@@ -2062,7 +2068,7 @@ SoftGpuScheduleScanout(
     if (QueueWork)
     {
         ExQueueWorkItem(&Device->ScanoutWorkItem,
-                        DelayedWorkQueue);
+                        CriticalWorkQueue);
         /* The queued worker owns this rundown reference. */
         return STATUS_SUCCESS;
     }

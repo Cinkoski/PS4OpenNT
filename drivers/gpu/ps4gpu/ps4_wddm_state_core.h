@@ -74,6 +74,34 @@ Ps4WddmSetSlotState(
     return TRUE;
 }
 
+typedef enum _PS4_WDDM_ENGINE_WAIT_PLAN
+{
+    Ps4WddmEngineWaitNone = 0,  /* The other engine is done, or an earlier wait covers it. */
+    Ps4WddmEngineWaitGpu,       /* Wait on the ring until the 32-bit fence is >= the last one. */
+    Ps4WddmEngineWaitCpu        /* Do not submit until the other engine is done. */
+} PS4_WDDM_ENGINE_WAIT_PLAN;
+
+/*
+ * How the next submission to one engine waits for the work of the other engine. LastFence is
+ * the last one that work has, and WaitedFence the last one that this engine waited for. A ring
+ * compares only 32 bits, so the CPU waits while the low half is about to wrap or has wrapped.
+ */
+static __inline PS4_WDDM_ENGINE_WAIT_PLAN
+Ps4WddmPlanEngineWait(
+    _In_ ULONGLONG LastFence,
+    _In_ ULONGLONG CompletedFence,
+    _In_ ULONGLONG WaitedFence,
+    _In_ ULONGLONG FenceMcAddr)
+{
+    if (CompletedFence >= LastFence || WaitedFence >= LastFence)
+        return Ps4WddmEngineWaitNone;
+    if (FenceMcAddr == 0ULL || (FenceMcAddr & 3ULL) != 0ULL ||
+        (LastFence >> 32) != (CompletedFence >> 32) ||
+        (ULONG)LastFence >= 0xFFFF0000UL)
+        return Ps4WddmEngineWaitCpu;
+    return Ps4WddmEngineWaitGpu;
+}
+
 static __inline PS4_WDDM_TABLE_OWNERSHIP
 Ps4WddmClassifyTableOwnership(
     _In_ const PS4_WDDM_TABLE_OWNER *Owners,

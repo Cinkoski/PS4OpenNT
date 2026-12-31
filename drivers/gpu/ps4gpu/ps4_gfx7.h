@@ -164,11 +164,22 @@ Ps4Gfx7ProbeCopyIb(
     _Out_ PULONGLONG Fence);
 #endif
 
+#define PS4_GFX7_MAX_BATCH_IBS 16UL
+
+typedef struct _PS4_GFX7_IB
+{
+    ULONGLONG   McAddr;
+    ULONG       Dwords;
+    BOOLEAN     JoinsNext; /* No cache flush before the next IB of the batch. */
+} PS4_GFX7_IB, *PPS4_GFX7_IB;
+
 NTSTATUS
-Ps4Gfx7SubmitIbNonBlocking(
+Ps4Gfx7SubmitIbsNonBlocking(
     _Inout_ PPS4_GFX7_STATE Gfx,
-    _In_ ULONGLONG IbMcAddr,
-    _In_ ULONG IbDwords,
+    _In_reads_(Count) const PS4_GFX7_IB *Ibs,
+    _In_ ULONG Count,
+    _In_ ULONGLONG WaitMemGpuAddr,
+    _In_ ULONG WaitMemRef,
     _Out_ PULONGLONG FenceValue);
 
 NTSTATUS

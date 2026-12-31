@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -22,7 +22,7 @@ macro(umd_function entry)
     math(EXPR length "${end} + 2")
     string(SUBSTRING "${body}" 0 ${length} ${entry})
 endmacro()
-foreach(entry Ps4ResourceMap Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
+foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMap Ps4MarkResourceQueued Ps4AddRenameSlot Ps4LockUpload Ps4LockDiscardSlot Ps4DestroyRenameSlots Ps4ResourceUnmap Ps4DropHtile Ps4ResourceUpdateSubresourceUP Ps4ResourceDimensionsSupported
               Ps4FlushIfResourceQueued Ps4UploadBcBlocks Ps4ExpandBc123Blocks Ps4QueuePredicatedUpdate Ps4QueueClearUav
               Ps4AddAllocationRef Ps4AcquireEventBatch Ps4ReleaseEventBatch Ps4FlushCommandBuffer Ps4EnsureCommandSpace
               Ps4SoQueryStreams Ps4IsSoOverflowQuery Ps4AccumulateSoStats Ps4SampleQuery Ps4VisibleSamples
@@ -31,7 +31,7 @@ foreach(entry Ps4ResourceMap Ps4ResourceUnmap Ps4ResourceUpdateSubresourceUP Ps4
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
               Ps4SetPredication Ps4CopyStructureCount
               Ps4QueuePredicateResult Ps4GetDrawPredicate Ps4PatchDrawPredicate Ps4PredicateAllows Ps4ReadQueryFence Ps4QueryGetData
-              Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
+              Ps4NoteReadAfterWrite Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
               Ps4ResolveVertexStreams Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4PrepareSeparateDrawSrvs Ps4EmitSeparateDrawSrvs Ps4DrawMayBeElided
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
@@ -236,7 +236,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PackLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
               Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
-              Ps4LinkDrawInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
+              Ps4LinkDrawInterpolators Ps4LinkCachedInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateVertexShaderCommon Ps4CreatePixelShaderCommon Ps4CreateComputeShader Ps4BindShaderInterfaces
               Ps4VsSetShader Ps4PsSetShader Ps4CsSetShader
               Ps4VsSetShaderWithIfaces Ps4PsSetShaderWithIfaces Ps4CsSetShaderWithIfaces
@@ -250,8 +250,8 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4VsFitsPlainSoRecord Ps4ResolveSoVsVariant Ps4SoRasterizes
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers Ps4SlicePasses Ps4ViewportScissor Ps4DsvStencilOffset
-              Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
-              Ps4OutputsPosition Ps4EmitDraw Ps4CreateDevice)
+              Ps4DropHtile Ps4UseHtile Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
+              Ps4OutputsPosition Ps4EmitDrawRecords Ps4EmitDraw Ps4CreateDevice)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()
@@ -329,7 +329,7 @@ target_compile_features(ps4d3d11_mip_layout_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.mip_layout COMMAND ps4d3d11_mip_layout_test)
 
 foreach(entry Ps4IsPitchAlignedForCb Ps4NativeMipLayout Ps4SetNativeMips Ps4UseNativeMips Ps4OpenNativeMips
-              Ps4PackResourceMinLod Ps4FillNativeMipsSrv Ps4FillSrvBinding
+              Ps4PackResourceMinLod Ps4NativeMipsSpan Ps4FillNativeMipsSrv Ps4FillSrvBinding
               Ps4EmitBcTiledCopy Ps4StencilOffset Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers)
     umd_function(${entry})
 endforeach()
@@ -339,7 +339,8 @@ target_include_directories(ps4d3d11_native_mips_test PRIVATE "${REACTOS_HOST_SOU
 target_compile_features(ps4d3d11_native_mips_test PRIVATE c_std_99)
 add_test(NAME ps4d3d11.native_mips COMMAND ps4d3d11_native_mips_test)
 
-foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice)
+foreach(entry Ps4HasSeparateStencilPlane Ps4StencilOffset Ps4DsvStencilOffset Ps4PlaceHtile Ps4DropHtile Ps4UseHtile Ps4PlaceDepthPlanes Ps4GetDepthSlice Ps4CopyDepthTexels Ps4GetDepthSource Ps4CopyDepthSlice
+              Ps4TexturePrefersVram)
     umd_function(${entry})
 endforeach()
 configure_file(depth-texture-test.c.in depth-texture-test.c @ONLY)

@@ -7,12 +7,18 @@
 
 #include "ps4d3d9.h"
 
+#include <ps4/ps4_umd_stats.h>
 #include <stdio.h>
 #include <string.h>
 
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == 0x11007);
 C_ASSERT(D3D_UMD_INTERFACE_VERSION == D3D_UMD_INTERFACE_VERSION_WDDM2_1_4);
 C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
+C_ASSERT(RTL_FIELD_SIZE(PS4_D3D9_DEVICE, VertexConstants) <=
+         PS4D3D9_CONSTANT_PIXEL_OFFSET);
+C_ASSERT(PS4D3D9_CONSTANT_PIXEL_OFFSET +
+         RTL_FIELD_SIZE(PS4_D3D9_DEVICE, PixelConstants) <=
+         PS4D3D9_CONSTANT_SLOT_BYTES);
 
 static CRITICAL_SECTION Ps4D3d9ObjectLock;
 static PS4_D3D9_ADAPTER *Ps4D3d9Adapters;
@@ -195,6 +201,7 @@ Ps4D3d9LockAllocation(
     VOID **OutData)
 {
     D3DDDICB_LOCK Lock;
+    LONGLONG Started;
     HRESULT Hr;
 
     if (OutData != NULL)
@@ -207,7 +214,9 @@ Ps4D3d9LockAllocation(
     Lock.Flags.LockEntire = 1;
     Lock.Flags.ReadOnly = ReadOnly ? 1 : 0;
     Lock.Flags.DonotWait = DoNotWait ? 1 : 0;
+    Started = DoNotWait ? 0 : Ps4UmdStatsLockBegin();
     Hr = Device->Callbacks.pfnLockCb(Device->hRuntimeDevice, &Lock);
+    Ps4UmdStatsLockEnd(Started);
     if (SUCCEEDED(Hr) && OutData != NULL)
         *OutData = Lock.pData;
     return Hr;
@@ -618,7 +627,10 @@ Ps4D3d9EnsureCommandSpace(
         Device->AllocationCount + Allocations > Device->AllocationListSize ||
         Device->PatchCount + Patches > Device->PatchLocationSize)
     {
-        HRESULT Hr = Ps4D3d9Flush(Device);
+        HRESULT Hr;
+
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Device->CommandOffset != 0);
+        Hr = Ps4D3d9Flush(Device);
         if (FAILED(Hr))
             return Hr;
     }
@@ -703,6 +715,16 @@ Ps4D3d9NewCommand(
     return Command;
 }
 
+static VOID
+Ps4D3d9UnmapConstants(PS4_D3D9_DEVICE *Device)
+{
+    if (Device->hMappedConstants == 0)
+        return;
+    Ps4D3d9UnlockAllocation(Device, Device->hMappedConstants);
+    Device->hMappedConstants = 0;
+    Device->MappedConstants = NULL;
+}
+
 HRESULT
 Ps4D3d9Flush(PS4_D3D9_DEVICE *Device)
 {
@@ -711,6 +733,8 @@ Ps4D3d9Flush(PS4_D3D9_DEVICE *Device)
 
     if (Device == NULL || Device->hContext == NULL)
         return E_INVALIDARG;
+    Ps4D3d9UnmapConstants(Device);
+    Ps4D3d9ConstantRingSubmitted(&Device->ConstantRing);
     if (Device->CommandOffset == 0)
         return S_OK;
     if (Device->Callbacks.pfnRenderCb == NULL)
@@ -724,6 +748,7 @@ Ps4D3d9Flush(PS4_D3D9_DEVICE *Device)
     Render.NewPatchLocationListSize = Device->PatchLocationSize;
     Render.hContext = Device->hContext;
     Hr = Device->Callbacks.pfnRenderCb(Device->hRuntimeDevice, &Render);
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSHES, 1);
     if (FAILED(Hr))
     {
         Device->CommandOffset = 0;
@@ -749,6 +774,25 @@ Ps4D3d9Flush(PS4_D3D9_DEVICE *Device)
     Device->AllocationCount = 0;
     Device->PatchCount = 0;
     ++Device->Batch;
+    return S_OK;
+}
+
+/* A lock waits only for submitted commands. Submit the queued ones first if they
+ * use the allocation; a read has to wait only for those that write it. */
+HRESULT
+Ps4D3d9FlushIfQueued(
+    PS4_D3D9_DEVICE *Device,
+    D3DKMT_HANDLE Allocation,
+    BOOL ReadOnly)
+{
+    UINT Index;
+
+    for (Index = 0; Index < Device->AllocationCount; ++Index)
+    {
+        if (Device->AllocationList[Index].hAllocation == Allocation)
+            return !ReadOnly || Device->AllocationList[Index].WriteOperation ?
+                Ps4D3d9Flush(Device) : S_OK;
+    }
     return S_OK;
 }
 
@@ -1074,6 +1118,17 @@ Ps4D3d9Lock(HANDLE hDevice, D3DDDIARG_LOCK *Args)
     Subresource = &Resource->Subresources[Args->SubResourceIndex];
     if (Subresource->Locked)
         return E_FAIL;
+    /* With NOOVERWRITE the caller leaves the data of queued draws alone. */
+    if (!Args->Flags.NoOverwrite)
+    {
+        const UINT64 Batch = Device->Batch;
+
+        Hr = Ps4D3d9FlushIfQueued(
+            Device, Subresource->hAllocation, Args->Flags.ReadOnly != 0);
+        if (FAILED(Hr))
+            return Hr;
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_MAP, Device->Batch != Batch);
+    }
     Hr = Ps4D3d9LockAllocation(
         Device, Subresource->hAllocation,
         Args->Flags.ReadOnly != 0,
@@ -1254,12 +1309,9 @@ Ps4D3d9Topology(D3DPRIMITIVETYPE Type)
     }
 }
 
-static HRESULT
-Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
+static VOID
+Ps4D3d9UpdateFixedConstants(PS4_D3D9_DEVICE *Device)
 {
-    VOID *Vertex = NULL, *Pixel = NULL;
-    HRESULT Hr;
-
     if (Device->VertexShader == NULL &&
         (Device->Fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW)
     {
@@ -1311,21 +1363,99 @@ Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
         Device->VertexConstants[2][2] = 1.0f;
         Device->VertexConstants[2][3] = 1.0f;
     }
+}
 
-    Hr = Ps4D3d9LockAllocation(
-        Device, Device->hVertexConstants, FALSE, FALSE, &Vertex);
-    if (FAILED(Hr))
-        return Hr;
-    CopyMemory(Vertex, Device->VertexConstants, sizeof(Device->VertexConstants));
-    Ps4D3d9UnlockAllocation(Device, Device->hVertexConstants);
+/* Every queued draw reads its own slot, because the GPU runs the draws of a batch
+ * only after the last of them has been queued. Can submit the queued commands. */
+static HRESULT
+Ps4D3d9UploadConstants(PS4_D3D9_DEVICE *Device)
+{
+    PS4D3D9_CONSTANT_RING *Ring = &Device->ConstantRing;
+    uint32_t Buffer, Slot;
+    BYTE *Data;
+    HRESULT Hr;
 
-    Hr = Ps4D3d9LockAllocation(
-        Device, Device->hPixelConstants, FALSE, FALSE, &Pixel);
-    if (FAILED(Hr))
-        return Hr;
-    CopyMemory(Pixel, Device->PixelConstants, sizeof(Device->PixelConstants));
-    Ps4D3d9UnlockAllocation(Device, Device->hPixelConstants);
+    if (Ring->Uploaded &&
+        memcmp(Device->UploadedVertexConstants, Device->VertexConstants,
+               sizeof(Device->VertexConstants)) == 0 &&
+        memcmp(Device->UploadedPixelConstants, Device->PixelConstants,
+               sizeof(Device->PixelConstants)) == 0)
+        return S_OK;
+
+    if (!Ps4D3d9ConstantRingNext(Ring, &Buffer, &Slot))
+    {
+        Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_FULL, Device->CommandOffset != 0);
+        Hr = Ps4D3d9Flush(Device);
+        if (FAILED(Hr))
+            return Hr;
+        (VOID)Ps4D3d9ConstantRingNext(Ring, &Buffer, &Slot);
+    }
+    if (Device->hMappedConstants != Device->hConstants[Buffer])
+    {
+        Ps4D3d9UnmapConstants(Device);
+        /* Waits until the GPU has finished the last batch that used the buffer. */
+        Hr = Ps4D3d9LockAllocation(
+            Device, Device->hConstants[Buffer], FALSE, FALSE, (VOID **)&Data);
+        if (FAILED(Hr))
+            return Hr;
+        Device->hMappedConstants = Device->hConstants[Buffer];
+        Device->MappedConstants = Data;
+        if (Data == NULL)
+        {
+            Ps4D3d9UnmapConstants(Device);
+            return E_FAIL;
+        }
+    }
+    Data = Device->MappedConstants + Slot * PS4D3D9_CONSTANT_SLOT_BYTES;
+    CopyMemory(Data, Device->VertexConstants, sizeof(Device->VertexConstants));
+    CopyMemory(Data + PS4D3D9_CONSTANT_PIXEL_OFFSET,
+               Device->PixelConstants, sizeof(Device->PixelConstants));
+    CopyMemory(Device->UploadedVertexConstants, Device->VertexConstants,
+               sizeof(Device->VertexConstants));
+    CopyMemory(Device->UploadedPixelConstants, Device->PixelConstants,
+               sizeof(Device->PixelConstants));
+    Ps4D3d9ConstantRingUploaded(Ring, Buffer, Slot);
     return S_OK;
+}
+
+/* Reserve a draw record and the constants it reads. */
+static PS4_WDDM_3D_CMD *
+Ps4D3d9NewDraw(PS4_D3D9_DEVICE *Device, UINT Bindings, UINT *Offset)
+{
+    /* Make room first: a flush between the upload and the record would free the
+     * slot. The space check of the record cannot flush again. */
+    if (FAILED(Ps4D3d9EnsureCommandSpace(
+            Device, sizeof(PS4_WDDM_3D_CMD), Bindings, Bindings)) ||
+        FAILED(Ps4D3d9UploadConstants(Device)))
+        return NULL;
+    Device->ConstantRing.Queued[Device->ConstantRing.Buffer] = 1;
+    return Ps4D3d9NewCommand(
+        Device, PS4_3D_OP_DRAW, Bindings, Bindings, Offset);
+}
+
+static HRESULT
+Ps4D3d9PatchConstants(
+    PS4_D3D9_DEVICE *Device,
+    PS4_WDDM_3D_CMD *Command,
+    UINT Offset)
+{
+    const PS4D3D9_CONSTANT_RING *Ring = &Device->ConstantRing;
+    const UINT SlotOffset = Ring->Slot * PS4D3D9_CONSTANT_SLOT_BYTES;
+    HRESULT Hr;
+
+    Command->VsCbs[0].ByteSize = sizeof(Device->VertexConstants);
+    Hr = Ps4D3d9AddPatch(Device, Offset,
+        FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
+            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+        Device->hConstants[Ring->Buffer], SlotOffset, FALSE);
+    if (FAILED(Hr))
+        return Hr;
+    Command->PsCbs[0].ByteSize = sizeof(Device->PixelConstants);
+    return Ps4D3d9AddPatch(Device, Offset,
+        FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
+            FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
+        Device->hConstants[Ring->Buffer],
+        SlotOffset + PS4D3D9_CONSTANT_PIXEL_OFFSET, FALSE);
 }
 
 static HRESULT
@@ -1452,13 +1582,11 @@ Ps4D3d9Draw(
         if (Device->Textures[Index] != NULL)
             ++Bindings;
     Patches = Bindings;
-    Command = Ps4D3d9NewCommand(
-        Device, PS4_3D_OP_DRAW, Patches, Patches, &Offset);
+    Ps4UmdStatsAdd(PS4_UMD_STAT_DRAWS, 1);
+    Ps4D3d9UpdateFixedConstants(Device);
+    Command = Ps4D3d9NewDraw(Device, Patches, &Offset);
     if (Command == NULL)
         return E_FAIL;
-    Hr = Ps4D3d9UploadConstants(Device);
-    if (FAILED(Hr))
-        return Hr;
 
     Command->RtvFormat = Target->Ps4Format;
     Command->RtvWidth = Target->Width;
@@ -1578,17 +1706,7 @@ Ps4D3d9Draw(
                 Indices->Subresources[0].hAllocation, 0, FALSE)))
             return E_INVALIDARG;
     }
-    Command->VsCbs[0].ByteSize = sizeof(Device->VertexConstants);
-    if (FAILED(Ps4D3d9AddPatch(Device, Offset,
-            FIELD_OFFSET(PS4_WDDM_3D_CMD, VsCbs) +
-                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
-            Device->hVertexConstants, 0, FALSE)))
-        return E_INVALIDARG;
-    Command->PsCbs[0].ByteSize = sizeof(Device->PixelConstants);
-    if (FAILED(Ps4D3d9AddPatch(Device, Offset,
-            FIELD_OFFSET(PS4_WDDM_3D_CMD, PsCbs) +
-                FIELD_OFFSET(PS4_3D_BUFFER_BINDING, Address),
-            Device->hPixelConstants, 0, FALSE)))
+    if (FAILED(Ps4D3d9PatchConstants(Device, Command, Offset)))
         return E_INVALIDARG;
     for (Index = 0; Index < 8; ++Index)
     {
@@ -1999,9 +2117,11 @@ Ps4D3d9PresentResource(
         Source->SubresourceCount == 0 ||
         Device->Callbacks.pfnPresentCb == NULL)
         return E_INVALIDARG;
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_PRESENT, Device->CommandOffset != 0);
     Hr = Ps4D3d9Flush(Device);
     if (FAILED(Hr))
         return Hr;
+    Ps4UmdStatsPresent("d3d9");
     ZeroMemory(&Present, sizeof(Present));
     Present.hSrcAllocation = Source->Subresources[0].hAllocation;
     Present.hDstAllocation = Destination != NULL &&
@@ -2343,6 +2463,7 @@ Ps4D3d9UpdateSubresourceUP(
         RequiredSourceBytes > (UINT64)(SIZE_T)-1)
         return E_INVALIDARG;
 
+    Ps4UmdStatsAdd(PS4_UMD_STAT_FLUSH_UPDATE, Device->CommandOffset != 0);
     Hr = Ps4D3d9Flush(Device);
     if (FAILED(Hr))
         return Hr;
@@ -2387,10 +2508,12 @@ Ps4D3d9DestroyDevice(HANDLE hDevice)
     PS4_D3D9_DEVICE *Device = Ps4D3d9Device(hDevice);
     PS4_D3D9_SHADER *Shader;
     D3DDDICB_DESTROYCONTEXT DestroyContext;
+    UINT Index;
     HRESULT Hr;
 
     if (Device == NULL)
         return E_INVALIDARG;
+    Ps4D3d9UnmapConstants(Device);
     if (Device->CommandOffset != 0)
     {
         Hr = Ps4D3d9Flush(Device);
@@ -2428,21 +2551,12 @@ Ps4D3d9DestroyDevice(HANDLE hDevice)
         Ps4D3d9DestroyShader(Device, Device->FixedPixelShader);
         Device->FixedPixelShader = NULL;
     }
-    if (Device->hVertexConstants != 0)
+    for (Index = 0; Index < PS4D3D9_CONSTANT_BUFFERS; ++Index)
     {
-        Hr = Ps4D3d9DeallocateLinear(
-            Device, Device->hVertexConstants);
+        Hr = Ps4D3d9DeallocateLinear(Device, Device->hConstants[Index]);
         if (FAILED(Hr))
             return Hr;
-        Device->hVertexConstants = 0;
-    }
-    if (Device->hPixelConstants != 0)
-    {
-        Hr = Ps4D3d9DeallocateLinear(
-            Device, Device->hPixelConstants);
-        if (FAILED(Hr))
-            return Hr;
-        Device->hPixelConstants = 0;
+        Device->hConstants[Index] = 0;
     }
     if (Device->UvdTransport != NULL)
     {
@@ -2506,6 +2620,7 @@ Ps4D3d9CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *Args)
     PS4_D3D9_DEVICE *Device = NULL;
     D3DDDICB_CREATECONTEXT Context;
     D3DDDICB_DESTROYCONTEXT DestroyContext;
+    UINT Index;
     HRESULT Hr;
 
     if (Adapter == NULL || Args == NULL ||
@@ -2592,25 +2707,24 @@ Ps4D3d9CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *Args)
     Hr = Ps4D3d9QueryHardware(Device);
     if (FAILED(Hr))
         goto ContextFail;
-    Hr = Ps4D3d9AllocateLinear(
-        Device, sizeof(Device->VertexConstants), PS4D3D9_PAGE_SIZE,
-        &Device->hVertexConstants);
-    if (FAILED(Hr))
-        goto ContextFail;
-    Hr = Ps4D3d9AllocateLinear(
-        Device, sizeof(Device->PixelConstants), PS4D3D9_PAGE_SIZE,
-        &Device->hPixelConstants);
-    if (FAILED(Hr))
-        goto ContextFail;
+    for (Index = 0; Index < PS4D3D9_CONSTANT_BUFFERS; ++Index)
+    {
+        Hr = Ps4D3d9AllocateLinear(
+            Device, PS4D3D9_CONSTANT_SLOTS * PS4D3D9_CONSTANT_SLOT_BYTES,
+            PS4D3D9_PAGE_SIZE, &Device->hConstants[Index]);
+        if (FAILED(Hr))
+            goto ContextFail;
+    }
     Ps4D3d9PopulateDeviceFuncs(Args->pDeviceFuncs);
     Device->Funcs = *Args->pDeviceFuncs;
     Args->hDevice = (HANDLE)Device;
     InterlockedIncrement(&Adapter->DeviceCount);
+    Ps4UmdStatsInitialize();
     return S_OK;
 
 ContextFail:
-    Ps4D3d9DeallocateLinear(Device, Device->hVertexConstants);
-    Ps4D3d9DeallocateLinear(Device, Device->hPixelConstants);
+    for (Index = 0; Index < PS4D3D9_CONSTANT_BUFFERS; ++Index)
+        Ps4D3d9DeallocateLinear(Device, Device->hConstants[Index]);
     if (Device->hContext != NULL)
     {
         ZeroMemory(&DestroyContext, sizeof(DestroyContext));
