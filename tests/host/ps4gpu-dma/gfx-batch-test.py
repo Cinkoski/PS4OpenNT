@@ -47,6 +47,7 @@ types = "\n".join([
     find(r"^typedef enum _PS4_WDDM_STALL\n\{.*?^\} PS4_WDDM_STALL;$", dma_header), struct("PS4_WDDM_TIMES", dma_header),
     find(r"^#define PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH .*?$", dma)])
 functions = "\n\n".join([
+    function("Ps4WddmTranslateOptAddr", dma),
     function("Ps4WddmBufferCopyFitsGfx", dma), function("Ps4WddmRecordEngine", dma),
     function("Ps4WddmPlanEngineWait", state_core), function("Ps4WddmPrepareEngineLocked", dma),
     function("Ps4WddmTimesSubmittedLocked", dma), function("Ps4WddmCommitEngineWaitLocked", dma), function("Ps4WddmBeginSdmaBatchLocked", dma),
@@ -54,6 +55,13 @@ functions = "\n\n".join([
     function("Ps4Gfx7SubmitIbsNonBlocking", gfx), function("Ps4WddmSubmitGfxBatchLocked", dma),
     function("Ps4WddmAppendGfxBatchLocked", dma), function("Ps4WddmTryEmit3dGfxRunLocked", dma),
     function("Ps4WddmTryEmitHwDma", dma)])
+
+# PresentSourceWait sees a use of a frame only in Ps4WddmTranslateOptAddr, so the translation of
+# a 3D record must not take any other way to an address.
+translation = dma[dma.index("Ps4WddmSurfaceSpanBytes("):dma.index("Ps4WddmCopyDirectBo3dAddrs(")]
+if re.search(r"TranslateSlabAddr|TranslateResourceAddr|SlabGart", translation):
+    raise RuntimeError("A 3D record address does not go through Ps4WddmTranslateOptAddr")
+
 fixture = Path(__file__).with_name("gfx-batch-test.c").read_text()
 for marker, text in (("/* Driver types */", types), ("/* Driver functions */", functions)):
     if fixture.count(marker) != 1:
@@ -65,6 +73,6 @@ with tempfile.TemporaryDirectory() as temp:
     executable = source.with_suffix("")
     source.write_text(fixture)
     subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                    "-Wno-format", "-I", str(args.root / "sdk/include"), str(source), "-o", str(executable)],
+                    "-Wno-format", "-I", str(args.root / "sdk/include"), "-I", str(driver), str(source), "-o", str(executable)],
                    check=True)
     subprocess.run([str(executable)], check=True)

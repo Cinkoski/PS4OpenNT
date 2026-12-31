@@ -61,6 +61,7 @@ typedef size_t SIZE_T;
 #define SLOT_MC 0x100000ULL
 
 /* Driver types */
+#include "ps4_scanout_track.h"
 
 typedef enum { Ps4WddmEngineNone, Ps4WddmEngineSdma, Ps4WddmEngineGfx } PS4_WDDM_ENGINE;
 typedef struct { int Unused; } PS4_WDDM_3D_ADDRS, PS4_WDDM_3D_MRT, PS4_GFX7_MSAA_DRAW_PROBE, PS4_GFX7_MSAA_DEPTH;
@@ -106,6 +107,8 @@ typedef struct
     PS4_WDDM_GFX_BATCH GfxBatch;
     volatile LONG LoggedFirstGfx3dDraw, LoggedFirstBoGfx3dDraw;
     volatile LONG64 HwGfx3dSubmits, HwGfx3dDraws, HwGfx3dClears, HwGfx3dBlts;
+    PPS4_SCANOUT_TRACK ScanoutTrack;
+    PS4_SCANOUT_TRACK ScanoutTrackStorage;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 
 static PS4_GMC7_STATE Gmc;
@@ -262,10 +265,17 @@ static PS4_WDDM_ENGINE Ps4Wddm3dCmdTargetEngine(const PS4_WDDM_3D_CMD *Cmd)
     return Cmd->Op == PS4_3D_OP_COPY_2D || Cmd->Op == PS4_3D_OP_COPY_LINEAR ? Ps4WddmEngineSdma : Ps4WddmEngineGfx;
 }
 static VOID Ps4WddmCopyDirectBo3dAddrs(const PS4_WDDM_3D_CMD *Cmd, PS4_WDDM_3D_ADDRS *Addrs) { }
+#define SURFACE(target) (0x1000000ULL * (target))
+#define SURFACE_BYTES 0x10000ULL
+static BOOLEAN Ps4WddmTranslateOptAddr(const PS4_WDDM_DMA_STATE *State, ULONGLONG Address, ULONGLONG Bytes, PULONGLONG Mc);
 static BOOLEAN Ps4WddmTranslate3dAddrs(const PS4_WDDM_DMA_STATE *State, const PS4_WDDM_3D_CMD *Cmd,
     PS4_WDDM_3D_ADDRS *Addrs, PS4_WDDM_3D_MRT *Mrt, PS4_GFX7_MSAA_DRAW_PROBE *Msaa, PS4_GFX7_MSAA_DEPTH *Depth)
 {
-    return Cmd->VertexOrIndexCount != 'X';
+    ULONGLONG Mc;
+
+    /* The target of a draw, or the null address without one. */
+    return Ps4WddmTranslateOptAddr(State, SURFACE(Cmd->InstanceCount), SURFACE_BYTES, &Mc) &&
+           Cmd->VertexOrIndexCount != 'X';
 }
 static NTSTATUS Ps4WddmBuildExtSrvTables(const PS4_WDDM_DMA_STATE *State, const PS4_WDDM_3D_CMD *Cmd, PVOID Slot)
 {
@@ -463,6 +473,82 @@ static VOID TestRingWait(VOID)
     FreeSubmits = 0;
     CHECK(Ps4Gfx7SubmitIbsNonBlocking(&Gfx, Ibs, 2, 0x2004, 77, &Fence) == STATUS_DEVICE_BUSY);
     CHECK(!Trace[0] && Gfx.GfxRing.NextFence == 12);
+}
+
+static ULONGLONG PresentFence(ULONG Target)
+{
+    return Ps4ScanoutTrackPresent(&Wddm.ScanoutTrackStorage, SURFACE(Target), SURFACE_BYTES, Wddm.LastGfxFence);
+}
+
+/* A frame waits for the last submission that uses it, and never for less. */
+static VOID TestPresentSource(ULONG Mode)
+{
+    char Off[sizeof(Trace)];
+    ULONG Count, i;
+
+    /* The packets do not depend on the switch. */
+    Count = Setup(Mode, TRUE, "AB2CD1E?F-");
+    CHECK(Resume(0, Count) == STATUS_SUCCESS);
+    strcpy(Off, Trace);
+    Count = Setup(Mode, TRUE, "AB2CD1E?F-");
+    Wddm.ScanoutTrack = &Wddm.ScanoutTrackStorage;
+    CHECK(Resume(0, Count) == STATUS_SUCCESS && !strcmp(Trace, Off));
+
+    /* The first present of a surface waits for all work. */
+    Setup(Mode, TRUE, "");
+    Wddm.ScanoutTrack = &Wddm.ScanoutTrackStorage;
+    CHECK(PresentFence(1) == 10 && PresentFence(2) == 10);
+
+    /* The last use counts, also the one in the middle of a batch. */
+    Count = Script(Cmds, "1A2B");
+    CHECK(Resume(0, Count) == STATUS_SUCCESS);
+    CHECK(PresentFence(1) == 11 && PresentFence(2) == (Mode ? 11 : 12));
+
+    /* Other surfaces do not. */
+    Count = Script(Cmds, "3ABCDEF");
+    CHECK(Resume(0, Count) == STATUS_SUCCESS && Wddm.LastGfxFence > PresentFence(2));
+    CHECK(PresentFence(1) == 11 && PresentFence(2) == (Mode ? 11 : 12));
+    CHECK(PresentFence(3) == Wddm.LastGfxFence);
+
+    /* A batch that the ring refused counts when the retry submits it. */
+    Count = Script(Cmds, "1A");
+    FreeSubmits = 0;
+    CHECK(Resume(0, Count) == STATUS_DEVICE_BUSY && PresentFence(1) == 11);
+    FreeSubmits = 100;
+    CHECK(Resume(0, Count) == STATUS_SUCCESS && PresentFence(1) == Wddm.LastGfxFence);
+    CHECK(PresentFence(2) == (Mode ? 11 : 12));
+
+    /* A bad record behind a good one submits the good one. */
+    Count = Script(Cmds, "2A3X");
+    CHECK(Resume(0, Count) == STATUS_INVALID_ADDRESS && PresentFence(2) == Wddm.LastGfxFence);
+
+    /* The addresses of a buffer object are not translated, so its draw uses every surface. */
+    Count = Script(Cmds, "9A");
+    Cmds[0].Op = PS4_3D_OP_BO_PROG_DRAW;
+    CHECK(Resume(0, Count) == STATUS_SUCCESS);
+    for (i = 1; i <= 3; ++i)
+        CHECK(PresentFence(i) == Wddm.LastGfxFence);
+
+    /* One shared byte is a use, a neighbour is not, and a larger frame is a new surface. */
+    {
+        PS4_SCANOUT_TRACK Track = {0};
+
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x1000, 0x100, 5) == 5);
+        Ps4ScanoutTrackUse(&Track, 0xF00, 0x100);
+        Ps4ScanoutTrackUse(&Track, 0x1100, 0x100);
+        Ps4ScanoutTrackSubmit(&Track, 6);
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x1000, 0x100, 6) == 5);
+        Ps4ScanoutTrackUse(&Track, 0x10FF, 1);
+        Ps4ScanoutTrackSubmit(&Track, 7);
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x1000, 0x80, 8) == 7);
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x1000, 0x200, 9) == 9);
+
+        /* The table forgets the oldest surface, which then waits for all work again. */
+        for (i = 0; i < PS4_SCANOUT_TRACK_SOURCES; ++i)
+            CHECK(Ps4ScanoutTrackPresent(&Track, 0x100000 + 0x1000 * i, 0x100, 20 + i) == 20 + i);
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x1000, 0x200, 40) == 40);
+        CHECK(Ps4ScanoutTrackPresent(&Track, 0x102000, 0x100, 41) == 22);
+    }
 }
 
 static PS4_WDDM_ENGINE EmittedEngine;
@@ -687,6 +773,8 @@ int main(void)
     TestEngineWaits();
     TestStallCauses();
     TestSubmissionCounts();
+    for (i = 0; i < 3; ++i)
+        TestPresentSource(i);
 
     /* Without the switch, every record has the ring packets it always had. */
     Expect(0, TRUE, "ABC-+D", "HASFHBSFHCSFH-SFH+SFHDSF");

@@ -15,6 +15,7 @@
 #include "ps4_gfx7.h"
 #include "ps4_gfx3d.h"
 #include "ps4_ih.h"
+#include "ps4_scanout_track.h"
 #include "ps4_wddm_state_core.h"
 #include <ps4/ps4gpu_uapi.h>
 
@@ -217,6 +218,10 @@ typedef struct _PS4_WDDM_DMA_STATE
     /* The last submission of each engine that waits for the other engine on the ring. */
     ULONGLONG               WaitingSdmaFence;
     ULONGLONG               WaitingGfxFence;
+
+    /* PresentSourceWait: NULL without the switch, and set at start. */
+    PPS4_SCANOUT_TRACK      ScanoutTrack;
+    PS4_SCANOUT_TRACK       ScanoutTrackStorage;
 
     /* Tracks in-flight handoff to SoftGpu SW DPC until NotifiedFence catches up */
     BOOLEAN                 SwHandoffActive;

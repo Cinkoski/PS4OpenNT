@@ -1059,6 +1059,10 @@ Ps4WddmTranslateOptAddr(
     if (MinBytes == 0ULL)
         MinBytes = 4ULL;
 
+    /* Every address of a GFX record except those of buffer objects comes through here. */
+    if (Wddm->ScanoutTrack != NULL)
+        Ps4ScanoutTrackUse(Wddm->ScanoutTrack, PhysAddr, MinBytes);
+
     return Ps4WddmTranslateResourceAddr(Wddm, PhysAddr, MinBytes, OutMcAddr);
 }
 
@@ -2581,6 +2585,8 @@ Ps4WddmSubmitGfxBatchLocked(
         Wddm->GfxIbNextSlot = (Wddm->GfxIbNextSlot + 1UL) % Wddm->GfxIbSlotCount;
     }
     Wddm->LastGfxFence = *OutHwFence;
+    if (Wddm->ScanoutTrack != NULL)
+        Ps4ScanoutTrackSubmit(Wddm->ScanoutTrack, *OutHwFence);
     Ps4WddmTimesSubmittedLocked(Wddm, TRUE, Count);
     Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineGfx, *OutHwFence);
 
@@ -2844,6 +2850,8 @@ Ps4WddmTryEmit3dGfxRunLocked(
                 LocalCmd.Op = PS4_3D_OP_DRAW;
             BuildCmd = &LocalCmd;
             Ps4WddmCopyDirectBo3dAddrs(&LocalCmd, &Addrs);
+            if (Wddm->ScanoutTrack != NULL)
+                Ps4ScanoutTrackUseAll(Wddm->ScanoutTrack);
         }
         else if (!Ps4WddmTranslate3dAddrs(Wddm, Cmd, &Addrs, &Mrt, &Msaa, &MsaaDepth))
         {
