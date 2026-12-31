@@ -50,6 +50,9 @@ NTSTATUS DxgkResidencyCoreBudgetRelease(_Inout_ PDXGK_RESIDENCY_BUDGET Budget, _
 BOOLEAN DxgkResidencyCoreBudgetIsOver(_In_ const DXGK_RESIDENCY_BUDGET *Budget);
 /* Bytes the caller must free to get back inside budget; 0 when within it. */
 ULONGLONG DxgkResidencyCoreBudgetTrimTarget(_In_ const DXGK_RESIDENCY_BUDGET *Budget);
+/* What to tell a process it can use: the memory other processes left, but at
+ * least an equal share and its reservation.  Charging still uses the limits. */
+ULONGLONG DxgkResidencyCoreBudgetReport(_In_ const DXGK_RESIDENCY_BUDGET *Budget, _In_ ULONGLONG OtherBytes, _In_ ULONG OtherProcesses);
 /* Usage below the reservation is protected from trimming under pressure. */
 BOOLEAN DxgkResidencyCoreBudgetIsProtected(_In_ const DXGK_RESIDENCY_BUDGET *Budget);
 

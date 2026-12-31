@@ -8392,8 +8392,7 @@ DxgkpQueryStatisticsProcessSegmentGroup(
 
     Information->Budget = Budget;
     Information->Usage = Usage;
-    /* What the process asked to be guaranteed is its reservation; a budget
-     * this tree never lowers means nothing was ever demoted out of it. */
+    /* What the process asked to be guaranteed is its reservation. */
     Information->Requested = Reservation;
     return STATUS_SUCCESS;
 }

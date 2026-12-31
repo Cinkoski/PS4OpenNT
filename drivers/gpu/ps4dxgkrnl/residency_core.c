@@ -168,6 +168,24 @@ DxgkResidencyCoreBudgetTrimTarget(
     return Budget->CurrentUsage - Budget->Budget;
 }
 
+ULONGLONG
+DxgkResidencyCoreBudgetReport(
+    _In_ const DXGK_RESIDENCY_BUDGET *Budget,
+    _In_ ULONGLONG OtherBytes,
+    _In_ ULONG OtherProcesses)
+{
+    ULONGLONG Report;
+
+    if (!Budget->Initialized)
+        return 0;
+    Report = Budget->Maximum > OtherBytes ? Budget->Maximum - OtherBytes : 0;
+    /* Shared placements are charged to every process, so OtherBytes can be
+     * larger than the segments. */
+    Report = max(Report, Budget->Maximum / ((ULONGLONG)OtherProcesses + 1));
+    Report = max(Report, Budget->Reservation);
+    return min(Report, Budget->Budget);
+}
+
 BOOLEAN
 DxgkResidencyCoreBudgetIsProtected(
     _In_ const DXGK_RESIDENCY_BUDGET *Budget)

@@ -19742,6 +19742,8 @@ DxgkVidMmQueryProcessBudget(
     PDXGKVMM_PROCESS_BUDGET Record;
     PLIST_ENTRY Entry;
     ULONGLONG OtherReservations = 0;
+    ULONGLONG OtherBytes = 0;
+    ULONG OtherProcesses = 0;
     ULONG GroupIndex;
     NTSTATUS Status;
 
@@ -19764,7 +19766,6 @@ DxgkVidMmQueryProcessBudget(
         return Status;
     GroupIndex = DxgkpVidMmBudgetGroupIndex(MemorySegmentGroup);
     ExAcquireFastMutex(&DxgkVidMmProcessBudgetLock);
-    *Budget = Record->Groups[GroupIndex].Budget;
     *CurrentUsage = Record->Groups[GroupIndex].CurrentUsage;
     *CurrentReservation = Record->Groups[GroupIndex].Reservation;
     for (Entry = DxgkVidMmProcessBudgetListHead.Flink;
@@ -19776,11 +19777,20 @@ DxgkVidMmQueryProcessBudget(
 
         if (Other != Record && Other->Adapter == Adapter)
         {
+            const ULONGLONG Claimed = max(Other->Groups[GroupIndex].CurrentUsage,
+                                          Other->Groups[GroupIndex].Reservation);
+
             DxgkpVidMmSaturatingAdd(
                 &OtherReservations,
                 Other->Groups[GroupIndex].Reservation);
+            DxgkpVidMmSaturatingAdd(&OtherBytes, Claimed);
+            if (Claimed != 0)
+                OtherProcesses++;
         }
     }
+    *Budget = DxgkResidencyCoreBudgetReport(&Record->Groups[GroupIndex],
+                                            OtherBytes,
+                                            OtherProcesses);
     *AvailableForReservation =
         (OtherReservations >= Record->Groups[GroupIndex].Maximum)
             ? 0
