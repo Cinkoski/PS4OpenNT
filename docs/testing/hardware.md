@@ -1,6 +1,6 @@
 # PS4 hardware test and rollback procedure
 
-To test the GPU drivers of every pull request without manual steps, set up the
+To test the GPU drivers of a pull request without manual steps, set up the
 [automatic GPU tests](gpu-automation.md).
 
 Use SSH for textual PS4 tests. An image has no SSH server; add it with

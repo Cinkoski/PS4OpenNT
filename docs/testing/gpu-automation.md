@@ -1,14 +1,14 @@
 # Automatic GPU tests on a PS4
 
-A PC in the same network as the console tests every pull request and reports to GitHub. After
-the setup nobody touches the console, unless it needs a start by hand. No console has run this
-yet: the first run is also the test of the tools.
+A PC in the same network as the console tests the pull requests that you name and reports to
+GitHub. After the setup nobody touches the console, unless it needs a start by hand. No console
+has run this yet: the first run is also the test of the tools.
 
 | Tool in `tests/hardware/ps4-lan` | Purpose |
 |---|---|
 | `add-ssh.py` | adds SSH and firmware to a disk, because an image has neither |
 | `gpu-session.py` | tests one driver build on the console |
-| `gpu-agent.py` | finds the pull requests, runs a session for each, reports the result |
+| `gpu-agent.py` | runs a session for each named pull request and reports the result |
 
 ## Setup, once
 
@@ -36,22 +36,25 @@ The PC needs Python 3.9 or later, OpenSSH, Go 1.21 or later and the
 
 4. Sign in with `gh auth login`. A fine-grained token for this repository alone is better:
    read access to Actions and Contents, write access to Commit statuses and Pull requests.
-5. Start the agent from a separate clone that stays on `main`, and keep it running, for example
-   as a systemd user service or a task of the Windows Task Scheduler:
+## Testing pull requests
 
-   ```sh
-   python3 tests/hardware/ps4-lan/gpu-agent.py --console <console-ipv4>
-   ```
+Run the agent from a separate clone that stays on `main`, with the numbers of the pull requests:
+
+```sh
+python3 tests/hardware/ps4-lan/gpu-agent.py --console <console-ipv4> --pr 160 --pr 161
+```
+
+It waits for the *Boot image* workflow and for the console, tests the newest commit of each
+pull request, and exits, with code 1 if one did not succeed. Name a pull request again to repeat
+its test.
 
 Repeat steps 1 to 3 when the kernel, the HAL, the loader or a boot driver on the console should
 change. The agent never updates its own clone; run `git pull` there.
 
 ## What is tested
 
-The agent looks at GitHub every two minutes. It tests the newest commit of each open pull
-request, and of `main`, after the *Boot image* workflow has built it. It answers with the commit
-status `PS4 GPU tests` and a comment that has the failures and the related lines of
-`ps4gpu.log`:
+The agent answers with the commit status `PS4 GPU tests` and a comment that has the failures and
+the related lines of `ps4gpu.log`:
 
 | Status | Meaning |
 |---|---|
@@ -60,10 +63,11 @@ status `PS4 GPU tests` and a comment that has the failures and the related lines
 | error | not tested; the text says why, for example that only new media can activate the change |
 | pending | the test runs, or the console is off or needs a start by hand |
 
-A commit with a result is not tested again; push another commit to repeat a test. The newest
-complete run of `main` is the baseline. A case that fails there too does not count, and a case
-that passed there must not be skipped. The first run of `main` has no baseline, so its expected
-[feature level 11_0 failures](hardware.md#feature-level-11_0-cases) make it a failure.
+Before the first pull request, and when the drivers or tests on `main` have changed, the agent
+tests `main`. The newest complete run of `main` is the baseline. A case that fails there too does
+not count, and a case that passed there must not be skipped. The first run of `main` has no
+baseline, so its expected [feature level 11_0 failures](hardware.md#feature-level-11_0-cases)
+make it a failure.
 
 The complete logs stay on the PC in `out/gpu-agent/sessions`, because `lastboot.log` can describe
 your network.
