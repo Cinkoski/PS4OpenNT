@@ -9587,6 +9587,7 @@ typedef struct _PS4_EXT_SRVS
     UINT BaseSlots;              /* Mask of the slots below 16; the rest always belong to sections. */
     const UCHAR *Slots;          /* t# per table slot; NULL if the stage has no sections. */
     PS4_D3D11_SRV *const *Views; /* By t#. */
+    BOOL VolumeMips;             /* The program reads mips of volumes through the tables of the base slots. */
 } PS4_EXT_SRVS;
 
 static BOOL
@@ -9618,9 +9619,10 @@ Ps4MeasureExtSrvs(const PS4_EXT_SRVS *Stages, UINT StageCount, UINT *Bytes, UINT
             if (!Used)
                 continue;
             ++*Bindings;
-            /* Only base slots have the mip tables of a volume. */
+            /* The mip tables of a volume are built from the fixed record. The compiler gives
+             * them to base slots only, so the volumes of other slots do not need them. */
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
-            if (Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+            if (Stages[i].VolumeMips && Slot < PS4_3D_SRV_BASE_SLOTS && Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
                 return FALSE;
         }
     }
@@ -9742,6 +9744,7 @@ Ps4EmitDispatch(
     ExtSrvs.BaseSlots = 0;
     ExtSrvs.Slots = CsVar->SrvSlots;
     ExtSrvs.Views = Dev->CsSrvs;
+    ExtSrvs.VolumeMips = CsVar->UsesVolumeMipLoads;
     if (!Ps4MeasureExtSrvs(&ExtSrvs, 1, &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 && !Dev->HasExperimentalSrvExt))
     {
@@ -11873,6 +11876,7 @@ Ps4EmitDrawRecord(
         ExtSrvs[0].BaseSlots = (1U << PS4_3D_SRV_BASE_SLOTS) - 1U;
         ExtSrvs[0].Slots = VsVar->SrvSlots;
         ExtSrvs[0].Views = Dev->VsSrvs;
+        ExtSrvs[0].VolumeMips = VsVar->UsesVolumeMipLoads;
     }
     if (PsVar != NULL && Ps4UsesExtSrvSlots(PsVar->SrvSlots))
     {
@@ -11893,16 +11897,17 @@ Ps4EmitDrawRecord(
         ExtSrvs[3].BaseSlots = MappedBindings[0].ExtBaseSlots;
         ExtSrvs[3].Slots = TessPipeline.Hs->SrvSlots;
         ExtSrvs[3].Views = Dev->HsSrvs;
+        ExtSrvs[3].VolumeMips = TessPipeline.Hs->UsesVolumeMipLoads;
         ExtSrvs[4].Stage = PS4_3D_EXT_STAGE_DS;
         ExtSrvs[4].BaseSlots = MappedBindings[1].ExtBaseSlots;
         ExtSrvs[4].Slots = TessPipeline.Ds->SrvSlots;
         ExtSrvs[4].Views = Dev->DsSrvs;
+        ExtSrvs[4].VolumeMips = TessPipeline.Ds->UsesVolumeMipLoads;
     }
     /* Ps4WddmValidExtLayout lists the record layouts that take an extension. */
     if (!Ps4MeasureExtSrvs(ExtSrvs, ARRAYSIZE(ExtSrvs), &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 &&
-         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || SeparateSrvs ||
-          (PrivateVsSrvs && VsVar->UsesVolumeMipLoads))))
+         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || SeparateSrvs)))
     {
         OutputDebugStringA("ps4d3d11: draw outside the P43D SRV extension\n");
         Ps4SetError(Dev, E_NOTIMPL);

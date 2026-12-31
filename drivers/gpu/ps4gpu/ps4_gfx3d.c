@@ -7820,12 +7820,12 @@ Ps4Gfx3dExtSrvSpan(
     if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
         return Ps4Gfx3dNativeMip2dSrvSpan(Srv, Bytes);
     if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
-        return Dim != PS4_3D_SRV_DIM_3D && Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
+        return Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
 
-    /* Volumes need the mip tables, which only the base slots have. */
+    /* The descriptor of a linear volume has level 0 only, and its slices have no padding. */
     if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
                         PS4_3D_SRV_FLAG_LUMINANCE | PS4_3D_SRV_MIP2D_MINLOD_MASK)) != 0UL ||
-        Dim == PS4_3D_SRV_DIM_3D || Dim > PS4_3D_SRV_DIM_CUBE ||
+        Dim > PS4_3D_SRV_DIM_CUBE || (Dim == PS4_3D_SRV_DIM_3D && Slices > 2048UL) ||
         (Dim == PS4_3D_SRV_DIM_CUBE && Slices < 6UL) || Slices > 2048UL * 6UL ||
         Srv->Width == 0UL || Srv->Width > PS4_WDDM_RASTER_MAX_DIM ||
         Srv->Height == 0UL || Srv->Height > PS4_WDDM_RASTER_MAX_DIM ||
@@ -7840,7 +7840,7 @@ Ps4Gfx3dExtSrvSpan(
     /* The descriptor holds the pitch in texels, 14 bits wide. */
     if (PitchElements < Elements ||
         PitchElements > PS4_WDDM_RASTER_MAX_DIM / (Format.BlockCompressed ? 4UL : 1UL) ||
-        (Tiled && Format.BlockCompressed) ||
+        (Tiled && (Format.BlockCompressed || Dim == PS4_3D_SRV_DIM_3D)) ||
         /* LINEAR_ALIGNED and tiled surfaces have a 256-byte pitch granularity. */
         ((Tiled || (PitchElements & 63UL) == 0UL) && (Srv->PitchBytes & 255UL) != 0UL))
         return FALSE;
@@ -8173,7 +8173,7 @@ Ps4Gfx3dWriteExtSrv(
         RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + Slot * 16UL, Dim, sizeof(Dim));
         return TRUE;
     }
-    if ((McAddr & AlignMask) != 0ULL || PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
+    if ((McAddr & AlignMask) != 0ULL ||
         !Ps4WddmExtSrvOffsets(Stage, Slot, &DescOffset, &DimOffset) ||
         !Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, Srv, McAddr, Msaa, Desc))
         return FALSE;

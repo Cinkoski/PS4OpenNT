@@ -823,10 +823,16 @@ static void TestSrvSections(void)
     CHECK((cmd->Version & PS4_WDDM_3D_CMD_VERSION_BC_1D) && dev.Count == 9);
     CheckExtRecord(&dev, cmd, cmdOff, 0, stages, 3, bytes);
 
-    /* A volume needs the mip tables of a base slot. */
-    views[91].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    /* A volume only needs a base slot of the record if the program loads from its mips
+     * through the tables, which it does for base slots. */
+    views[91].Dimension = views[1].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    CHECK(Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings) && bindings == 10);
+    stages[1].VolumeMips = TRUE;
+    CHECK(Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings) && bindings == 10);
+    stages[0].VolumeMips = TRUE;
     CHECK(!Ps4MeasureExtSrvs(stages, 3, &bytes, &bindings));
-    views[91].Dimension = 0;
+    stages[0].VolumeMips = stages[1].VolumeMips = FALSE;
+    views[91].Dimension = views[1].Dimension = 0;
 
     /* The GS cannot share the slots of a VS with a private table. */
     ClearSlots(&vs);

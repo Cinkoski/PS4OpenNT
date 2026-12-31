@@ -946,10 +946,12 @@ TestResources(void)
     g_Dev.HsSrvs[3] = &g_StageSrvs[0][3];
     g_Dev.DsConstantBuffers[1] = &g_StageBuffers[1][1];
 
-    /* A section has no mip tables for a volume. */
+    /* A section takes a volume. Ps4FillSrvBinding of this test makes it a buffer. */
     g_StageSrvs[1][127].IsBuffer = FALSE;
     g_StageSrvs[1][127].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+    CheckStageResources(Cmd, 1, 28);
     g_StageSrvs[1][127].IsBuffer = TRUE;
     g_Dev.HasExperimentalSrvExt = FALSE;
 }

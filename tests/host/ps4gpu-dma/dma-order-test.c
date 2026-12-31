@@ -2867,7 +2867,13 @@ static void TestExtendedSrvTables(void)
     srv.DepthOrArray = 12;
     CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 10 * 12);
     srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 10 * 12);
+    srv.Flags |= PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
     CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    srv.DepthOrArray = 2049;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.DepthOrArray = 12;
     srv.Flags = 1UL << 31;
     CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
     srv.Flags = 0;
@@ -7527,7 +7533,26 @@ static void TestNativeMipsSrv(void)
         .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D) |
                  1u << PS4_3D_SRV_MIP2D_FIRST_SHIFT};
     CHECK(Ps4Gfx3dVolumeSrvSpan(&srv, &span) && span == srv.ByteSize);
-    CHECK(!Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span)); /* No mip tables. */
+    CHECK(Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span) && span == srv.ByteSize);
+    {
+        /* A section holds the descriptor that the fixed record would give the volume. */
+        static ULONG table[PS4_3D_TESS_TBL_END / sizeof(ULONG)];
+        ULONG descOffset, dimOffset, stage;
+
+        Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+        Ps4WddmBuildSrvDims(&srv, FALSE, dim);
+        CHECK((desc[3] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 2UL << 4 | 1UL));
+        for (stage = PS4_3D_EXT_STAGE_VS; stage <= PS4_3D_EXT_STAGE_PS; ++stage)
+        {
+            const ULONG slot = stage == PS4_3D_EXT_STAGE_VS ? 3 : 16;
+
+            CHECK(Ps4WddmExtSrvOffsets(stage, slot, &descOffset, &dimOffset));
+            CHECK(Ps4Gfx3dWriteExtSrv(NULL, &cmd, stage, slot, &srv, 0x100000, FALSE, table));
+            CHECK(!memcmp(&table[descOffset / sizeof(ULONG)], desc, sizeof(desc)) &&
+                  !memcmp(&table[dimOffset / sizeof(ULONG)], dim, sizeof(dim)));
+        }
+        CHECK(!Ps4Gfx3dWriteExtSrv(NULL, &cmd, PS4_3D_EXT_STAGE_PS, 16, &srv, 0x100080, FALSE, table));
+    }
     CHECK(Ps4WddmVolumeSrvLayout(&srv, 0x100000, volume, &span));
     CHECK(volume[0] == 0x1000 && volume[8] == 0x1000);
     CHECK((volume[3] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 1UL << 4 | 1UL));
