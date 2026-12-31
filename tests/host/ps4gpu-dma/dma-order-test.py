@@ -32,6 +32,7 @@ functions = {
         "Ps4WddmDmaTranslateSlabAddr", "Ps4WddmTranslateResourceAddr",
         "Ps4WddmReleaseVirtualDmaCopyLocked",
         "Ps4WddmSlotIsPs43dPtr", "Ps4WddmHeadEngineLocked", "Ps4WddmSlotHwDone",
+        "Ps4WddmGetPipelineStateLocked",
         "Ps4WddmReclaimCompletedHeadLocked",
         "Ps4WddmDrainEngines", "Ps4WddmWaitForVidMmTransfer", "Ps4WddmDmaCloseAdmission",
         "Ps4WddmDmaQuiesceForWarmRestart", "Ps4WddmRaiseClock", "Ps4WddmDmaShutdown",

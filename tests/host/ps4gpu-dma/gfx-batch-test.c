@@ -15,6 +15,8 @@
 #define _In_reads_(n)
 #define _Inout_
 #define _Out_
+#define _In_opt_
+#define _Out_opt_
 #define _Out_writes_(n)
 #define FALSE 0
 #define TRUE 1
@@ -25,6 +27,7 @@
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000D)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3)
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BB)
+#define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023)
 #define STATUS_INVALID_ADDRESS ((NTSTATUS)0xC0000141)
 #define RtlZeroMemory(p, n) memset(p, 0, n)
 #define RtlCopyMemory(d, s, n) memcpy(d, s, n)
@@ -43,7 +46,7 @@
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
 
 typedef void *PVOID;
-typedef unsigned char UCHAR, *PUCHAR, BOOLEAN, KIRQL;
+typedef unsigned char UCHAR, *PUCHAR, BOOLEAN, *PBOOLEAN, KIRQL;
 typedef uint16_t USHORT;
 typedef int32_t LONG, NTSTATUS;
 typedef uint32_t ULONG, *PULONG;
@@ -63,7 +66,7 @@ typedef enum { Ps4WddmEngineNone, Ps4WddmEngineSdma, Ps4WddmEngineGfx } PS4_WDDM
 typedef struct { int Unused; } PS4_WDDM_3D_ADDRS, PS4_WDDM_3D_MRT, PS4_GFX7_MSAA_DRAW_PROBE, PS4_GFX7_MSAA_DEPTH;
 typedef struct { ULONG Ih; } PS4_GMC7_STATE, *PPS4_GMC7_STATE;
 typedef struct { BOOLEAN Enabled; } IH;
-typedef struct { int RingLock; BOOLEAN Ready; ULONGLONG NextFence; ULONG FenceWbSlot; } PS4_GFX7_RING, *PPS4_GFX7_RING;
+typedef struct { int RingLock; BOOLEAN Ready; ULONGLONG NextFence, FenceWbGpuAddr; ULONG FenceWbSlot; } PS4_GFX7_RING, *PPS4_GFX7_RING;
 typedef struct { PPS4_GMC7_STATE Gmc; BOOLEAN Initialized; PS4_GFX7_RING GfxRing; IH *Ih; } PS4_GFX7_STATE, *PPS4_GFX7_STATE;
 typedef struct
 {
@@ -71,8 +74,27 @@ typedef struct
     BOOLEAN ExperimentalSrvExtEnabled, GfxBufferCopies;
     volatile LONG64 ComputeCount;
 } PS4_GFX3D_STATE;
+typedef struct { struct { ULONG FenceWbSlot; ULONGLONG NextFence; } Engine[2]; } PS4_SDMA_STATE, *PPS4_SDMA_STATE;
+typedef struct { PPS4_SDMA_STATE Sdma; size_t Start; } PS4_SDMA_BATCH, *PPS4_SDMA_BATCH;
+typedef struct { ULONGLONG QuadPart; } PHYSICAL_ADDRESS;
+typedef struct { LONG left, top, right, bottom; } RECT;
 typedef struct
 {
+    ULONG Magic, Op, Size, SrcPitch, DstPitch, Color, ByteCount;
+    ULONGLONG SrcAddress, DstAddress, SlabAddress;
+    RECT SrcRect, DstRect;
+} SOFTGPU_CMD;
+enum { SOFTGPU_CMD_OP_NOP, SOFTGPU_CMD_OP_BLT, SOFTGPU_CMD_OP_FILL, SOFTGPU_CMD_OP_FILL_LINEAR };
+#define SOFTGPU_DISPLAY_BYTES_PER_PIXEL 4UL
+typedef struct
+{
+    PPS4_GMC7_STATE Gmc;
+    PPS4_SDMA_STATE Sdma;
+    SIZE_T SlabSize;
+    BOOLEAN GfxEngineWait;
+    PS4_WDDM_ENGINE_WAIT NextWait;
+    ULONGLONG LastSdmaFence, SdmaWaitedGfxFence, GfxWaitedSdmaFence, WaitingSdmaFence, WaitingGfxFence;
+    volatile LONG64 HwSubmits, Hw3dSdmaCopies, HwNops, HwBlts, HwOverlapBlts, HwFills, HwLinearFills;
     PPS4_GFX7_STATE Gfx;
     PS4_GFX3D_STATE *Gfx3d;
     struct { PVOID CpuVa; ULONGLONG GpuMcAddr; } GfxIbPool;
@@ -93,11 +115,15 @@ static PS4_WDDM_DMA_STATE Wddm;
 static UCHAR Pool[SLOTS * PS4_WDDM_GFX_IB_SLOT_SIZE];
 
 /* What the ring got: H = HDP flush, W = wait for a fence in memory, a letter = the IB of
- * that record, S = surface sync, F = fence. A lower case letter is an IB that lost its flush at the end. */
+ * that record, S = surface sync, F = fence. A batch of copies has < for a poll of the
+ * GFX fence, = for a copy, _ for a fill and > for its own fence. A lower case letter is an IB that lost its flush at the end. */
 static char Trace[1024];
 static ULONGLONG Completed;
 static ULONG FreeSubmits, OglBeforeBuild, Builds, ClearStates, Reserved, WaitRef;
-static ULONGLONG WaitAddress;
+static ULONGLONG WaitAddress, SdmaCompleted;
+static PS4_SDMA_STATE Sdma;
+static BOOLEAN SdmaPollFull, SdmaCommitFull, BatchOpen;
+static ULONG Mappings;
 
 static VOID Emit(char Event)
 {
@@ -145,9 +171,90 @@ static BOOLEAN Ps4Gfx7RingHasSpaceLocked(PPS4_GFX7_STATE State, BOOLEAN Compute,
 }
 static NTSTATUS Ps4Gmc7AcquireDmaAdmissionStatus(PPS4_GMC7_STATE State) { return STATUS_SUCCESS; }
 static VOID Ps4Gmc7ReleaseDmaAdmission(PPS4_GMC7_STATE State) { }
-static ULONGLONG Ps4Gmc7WbGpuAddr(PPS4_GMC7_STATE State, ULONG Slot) { return 0x1000; }
+static ULONGLONG Ps4Gmc7WbGpuAddr(PPS4_GMC7_STATE State, ULONG Slot) { return 0x1000 + Slot * 4; }
 static ULONGLONG Ps4Gfx7QueryCompletedFence(PPS4_GFX7_STATE State, BOOLEAN Compute) { return Completed; }
 static VOID Ps4WddmTimesStartLocked(PPS4_WDDM_DMA_STATE State) { }
+
+static ULONGLONG Ps4SdmaQueryCompletedFence(PPS4_SDMA_STATE State) { return SdmaCompleted; }
+static NTSTATUS Ps4SdmaBatchBegin(PPS4_SDMA_STATE State, PPS4_SDMA_BATCH Batch)
+{
+    CHECK(State == &Sdma && !BatchOpen);
+    BatchOpen = TRUE;
+    *Batch = (PS4_SDMA_BATCH){State, strlen(Trace)};
+    return STATUS_SUCCESS;
+}
+static VOID Ps4SdmaBatchAbort(PPS4_SDMA_BATCH Batch)
+{
+    CHECK(BatchOpen);
+    BatchOpen = FALSE;
+    Trace[Batch->Start] = 0;
+}
+static NTSTATUS Ps4SdmaBatchPollMemGe(PPS4_SDMA_BATCH Batch, ULONGLONG Address, ULONG Ref, BOOLEAN NonBlocking)
+{
+    /* The poll must be the first packet, and nobody may block here. */
+    CHECK(BatchOpen && NonBlocking && strlen(Trace) == Batch->Start);
+    if (SdmaPollFull)
+        return STATUS_DEVICE_BUSY;
+    WaitAddress = Address;
+    WaitRef = Ref;
+    Emit('<');
+    return STATUS_SUCCESS;
+}
+static NTSTATUS Ps4SdmaBatchCommit(PPS4_SDMA_BATCH Batch, BOOLEAN NonBlocking, PULONGLONG Fence)
+{
+    CHECK(BatchOpen && NonBlocking);
+    if (SdmaCommitFull)
+        return STATUS_DEVICE_BUSY;
+    BatchOpen = FALSE;
+    *Fence = ++Sdma.Engine[0].NextFence;
+    Emit('>');
+    return STATUS_SUCCESS;
+}
+static NTSTATUS EmitCopy(int Event, ...)
+{
+    CHECK(BatchOpen);
+    Emit((char)Event);
+    return STATUS_SUCCESS;
+}
+#define Ps4SdmaBatchCopyLinear(...) EmitCopy('=', __VA_ARGS__)
+#define Ps4SdmaBatchCopy2D(...) EmitCopy('=', __VA_ARGS__)
+#define Ps4SdmaBatchFill2D(...) EmitCopy('_', __VA_ARGS__)
+#define Ps4SdmaBatchFillLinear(...) EmitCopy('_', __VA_ARGS__)
+#define Ps4WddmEmitOverlapLinear(...) EmitCopy('=', __VA_ARGS__)
+#define Ps4WddmEmitOverlapBltBpp(...) EmitCopy('=', __VA_ARGS__)
+static ULONG Ps4Gfx3dFormatBytesPerPixel(ULONG Format) { return 4; }
+static BOOLEAN Ps4WddmTranslateResourceAddr(const PS4_WDDM_DMA_STATE *State, ULONGLONG Address,
+                                            ULONGLONG Length, PULONGLONG Mc)
+{
+    *Mc = Address;
+    return TRUE;
+}
+static BOOLEAN Ps4WddmDmaTranslateSlabAddr(const PS4_WDDM_DMA_STATE *State, ULONGLONG Address,
+                                           ULONGLONG Length, PULONGLONG Mc, SIZE_T *Offset)
+{
+    *Mc = Address;
+    if (Offset)
+        *Offset = 0;
+    return TRUE;
+}
+static NTSTATUS SoftGpu2dRectRange(SIZE_T Size, ULONG Pitch, const RECT *Rect, SIZE_T *Offset, SIZE_T *Row, SIZE_T *Span)
+{
+    *Offset = *Row = *Span = 0;
+    return STATUS_SUCCESS;
+}
+static BOOLEAN Ps4WddmCanRunOnHardware(const PS4_WDDM_DMA_STATE *State, const UCHAR *Base, ULONG Start, ULONG End, PULONG Rows)
+{
+    return TRUE;
+}
+static BOOLEAN Ps4WddmMapDmaBuffer(const PS4_WDDM_DMA_STATE *State, PHYSICAL_ADDRESS Phys, const UCHAR *Va,
+                                   ULONG Start, ULONG End, const UCHAR **Base, PBOOLEAN MappedIo)
+{
+    ++Mappings;
+    *Base = Va;
+    *MappedIo = FALSE;
+    return TRUE;
+}
+static VOID Ps4WddmUnmapDmaBuffer(const UCHAR *Base, ULONG Start, ULONG End, BOOLEAN MappedIo) { --Mappings; }
 
 static PS4_WDDM_ENGINE Ps4Wddm3dCmdTargetEngine(const PS4_WDDM_3D_CMD *Cmd)
 {
@@ -232,6 +339,13 @@ static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
             Cmd->DstAddress = 0x20000;
             Cmd->CopyWidth = 256;
         }
+        if (*Records == '=')
+        {
+            Cmd->SrcAddress = 0x10000;
+            Cmd->DstAddress = 0x20000;
+            Cmd->CopyWidth = Cmd->CopyHeight = 1;
+            Cmd->SrcPitchBytes = Cmd->DstPitchBytes = 256;
+        }
         Cmd->Topology = *Records == '?' ? 9 : 0;
         Cmd->VertexOrIndexCount = *Records;
         Cmd->InstanceCount = Target;
@@ -267,6 +381,13 @@ static ULONG Setup(ULONG Mode, BOOLEAN Busy, const char *Records)
     memset(&Wddm, 0, sizeof(Wddm));
     memset(&Gfx, 0, sizeof(Gfx));
     memset(&Gfx3d, 0, sizeof(Gfx3d));
+    memset(&Sdma, 0, sizeof(Sdma));
+    Wddm.Gmc = &Gmc;
+    Wddm.Sdma = &Sdma;
+    Wddm.LastSdmaFence = Sdma.Engine[0].NextFence = SdmaCompleted = 20;
+    Sdma.Engine[0].FenceWbSlot = 3;
+    SdmaPollFull = SdmaCommitFull = FALSE;
+    Gfx.GfxRing.FenceWbGpuAddr = 0x1000;
     Gfx.Gmc = &Gmc;
     Gfx.Ih = &Ih;
     Gfx.Initialized = Gfx.GfxRing.Ready = TRUE;
@@ -341,11 +462,131 @@ static VOID TestRingWait(VOID)
     CHECK(!Trace[0] && Gfx.GfxRing.NextFence == 12);
 }
 
+static PS4_WDDM_ENGINE EmittedEngine;
+
+static NTSTATUS EmitDma(const VOID *Buffer, ULONG Start, ULONG End, BOOLEAN Null, PS4_WDDM_ENGINE Active)
+{
+    ULONGLONG Fence;
+    BOOLEAN IsPs43d;
+    NTSTATUS Status = Ps4WddmTryEmitHwDma(&Wddm, (PHYSICAL_ADDRESS){0}, Buffer, Start, End, Null, Active,
+                                          &EmittedEngine, &Fence, &Next, &IsPs43d);
+
+    CHECK(!Mappings && !BatchOpen);
+    return Status;
+}
+
+static ULONG SetupWaits(BOOLEAN Busy, const char *Records)
+{
+    const ULONG Bytes = Setup(0, Busy, Records) * sizeof(Cmds[0]);
+
+    Wddm.GfxEngineWait = TRUE;
+    Trace[0] = 0;
+    return Bytes;
+}
+
+/* Emit a whole buffer the way the DPC does, while nothing completes. */
+static VOID ExpectWaits(const char *Records, const char *Expected)
+{
+    const ULONG End = SetupWaits(TRUE, Records);
+    PS4_WDDM_ENGINE Active = Ps4WddmEngineGfx;
+    ULONG Offset;
+
+    for (Offset = 0; Offset != End; Offset = Next)
+    {
+        CHECK(EmitDma(Cmds, Offset, End, FALSE, Active) == STATUS_SUCCESS && Next > Offset);
+        if (EmittedEngine != Ps4WddmEngineNone)
+            Active = EmittedEngine;
+    }
+    if (strcmp(Trace, Expected) != 0)
+    {
+        fprintf(stderr, "waits %s: %s instead of %s\n", Records, Trace, Expected);
+        exit(1);
+    }
+}
+
+static VOID TestEngineWaits(VOID)
+{
+    const SOFTGPU_CMD Fill = {.Magic = 1, .Op = SOFTGPU_CMD_OP_FILL_LINEAR, .Size = sizeof(Fill), .ByteCount = 4};
+    const ULONG Record = sizeof(Cmds[0]);
+    ULONG End, i;
+
+    /* Without the switch, the other engine must be idle, and no packet waits. */
+    End = SetupWaits(TRUE, "A=B");
+    Wddm.GfxEngineWait = FALSE;
+    CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS);
+    CHECK(EmitDma(Cmds, Record, End, FALSE, Ps4WddmEngineGfx) == STATUS_DEVICE_BUSY);
+    CHECK(EmitDma(NULL, 0, 0, TRUE, Ps4WddmEngineGfx) == STATUS_DEVICE_BUSY);
+    CHECK(EmitDma(&Fill, 0, sizeof(Fill), FALSE, Ps4WddmEngineGfx) == STATUS_DEVICE_BUSY);
+    CHECK(EmitDma(Cmds, Record, End, FALSE, Ps4WddmEngineNone) == STATUS_SUCCESS);
+    CHECK(EmitDma(Cmds, 2 * Record, End, FALSE, Ps4WddmEngineSdma) == STATUS_DEVICE_BUSY);
+    CHECK(EmitDma(Cmds, 2 * Record, End, FALSE, Ps4WddmEngineNone) == STATUS_SUCCESS);
+    CHECK(EmitDma(&Fill, 0, sizeof(Fill), FALSE, Ps4WddmEngineNone) == STATUS_SUCCESS);
+    CHECK(EmitDma(NULL, 0, 0, TRUE, Ps4WddmEngineSdma) == STATUS_SUCCESS);
+    CHECK(!strcmp(Trace, "HASF=>HBSF_>>") && !Wddm.WaitingGfxFence && !Wddm.WaitingSdmaFence);
+
+    /* With it, the first submission behind a switch waits, and only that one. */
+    ExpectWaits("AB=C", "HASFHBSF<=>HWSCSF");
+    CHECK(WaitAddress == 0x100c && WaitRef == 21);
+    CHECK(Wddm.SdmaWaitedGfxFence == 12 && Wddm.WaitingSdmaFence == 21);
+    CHECK(Wddm.GfxWaitedSdmaFence == 21 && Wddm.WaitingGfxFence == 13);
+    ExpectWaits("A==BC=D", "HASF<==>HWSBSFHCSF<=>HWSDSF");
+    /* The draws in front of the buffer count too. */
+    ExpectWaits("=", "<=>");
+    CHECK(WaitAddress == 0x1000 && WaitRef == 10);
+
+    /* Fills and empty submissions wait like copies, once for each fence. */
+    (VOID)SetupWaits(TRUE, "");
+    CHECK(EmitDma(&Fill, 0, sizeof(Fill), FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS && !strcmp(Trace, "<_>"));
+    CHECK(EmitDma(NULL, 0, 0, TRUE, Ps4WddmEngineGfx) == STATUS_SUCCESS && !strcmp(Trace, "<_>>"));
+    Wddm.LastGfxFence = Gfx.GfxRing.NextFence = 11;
+    CHECK(EmitDma(NULL, 0, 0, TRUE, Ps4WddmEngineGfx) == STATUS_SUCCESS && !strcmp(Trace, "<_>><>"));
+    CHECK(WaitRef == 11);
+
+    /* Finished work needs no wait. */
+    End = SetupWaits(FALSE, "=A");
+    CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineNone) == STATUS_SUCCESS);
+    SdmaCompleted = 21;
+    CHECK(EmitDma(Cmds, Record, End, FALSE, Ps4WddmEngineNone) == STATUS_SUCCESS && !strcmp(Trace, "=>HASF"));
+
+    /* A full ring takes the wait back, and the retry has it again. */
+    for (i = 0; i < 2; ++i)
+    {
+        End = SetupWaits(TRUE, "=A");
+        SdmaPollFull = i == 0;
+        SdmaCommitFull = i == 1;
+        CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_DEVICE_BUSY && !Trace[0]);
+        CHECK(!Wddm.SdmaWaitedGfxFence && !Wddm.WaitingSdmaFence && Wddm.LastSdmaFence == 20);
+        SdmaPollFull = SdmaCommitFull = FALSE;
+        CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS && !strcmp(Trace, "<=>"));
+        FreeSubmits = 0;
+        CHECK(EmitDma(Cmds, Record, End, FALSE, Ps4WddmEngineSdma) == STATUS_DEVICE_BUSY);
+        CHECK(!strcmp(Trace, "<=>") && !Wddm.GfxWaitedSdmaFence && !Wddm.WaitingGfxFence);
+        FreeSubmits = 1;
+        CHECK(EmitDma(Cmds, Record, End, FALSE, Ps4WddmEngineSdma) == STATUS_SUCCESS);
+        /* The IB that never ran may have had the CLEAR_STATE. */
+        CHECK(!strcmp(Trace, "<=>HWS!ASF"));
+    }
+
+    /* A batch without copies leaves no poll behind. */
+    End = SetupWaits(TRUE, "=A");
+    Cmds[0].CopyWidth = 0;
+    CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS);
+    CHECK(EmittedEngine == Ps4WddmEngineNone && Next == Record && !Trace[0] && !Wddm.WaitingSdmaFence);
+
+    /* Near the wrap of the 32-bit fence, the CPU waits until the other engine is done. */
+    End = SetupWaits(TRUE, "=");
+    Wddm.LastGfxFence = 0xFFFF0001ULL;
+    CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_DEVICE_BUSY && !Trace[0]);
+    Completed = 0xFFFF0001ULL;
+    CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS && !strcmp(Trace, "=>"));
+}
+
 int main(void)
 {
     ULONG Count, i;
 
     TestRingWait();
+    TestEngineWaits();
 
     /* Without the switch, every record has the ring packets it always had. */
     Expect(0, TRUE, "ABC-+D", "HASFHBSFHCSFH-SFH+SFHDSF");
@@ -434,6 +675,6 @@ int main(void)
         CHECK(i == 1 ? !strcmp(Trace, "HASFH!bcDSF") : !strncmp(Trace, "H!ASF", 5));
     }
 
-    printf("PASS: draw batches\n");
+    printf("PASS: draw batches and engine waits\n");
     return 0;
 }
