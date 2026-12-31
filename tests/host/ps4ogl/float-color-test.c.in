@@ -1,0 +1,272 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     PS4 OpenGL float color storage layout and pixel conversion
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+#define _In_
+#define _Out_
+#define TRUE 1
+#define FALSE 0
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define ZeroMemory(p, n) memset(p, 0, n)
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef int BOOL, BOOLEAN, INT;
+typedef int32_t LONG;
+typedef uint32_t ULONG, *PULONG;
+typedef int64_t LONGLONG;
+typedef uint64_t ULONGLONG, *PULONGLONG;
+typedef size_t SIZE_T;
+typedef void VOID, *PVOID;
+typedef uint8_t UCHAR;
+typedef uint16_t USHORT;
+
+#include <ps4/ps4gpu_uapi.h>
+
+#define PS4OGL_FBO_MAX_DIM 8192u
+#define HEAP_ZERO_MEMORY 8
+#define GetProcessHeap() 0
+#define HeapFree(heap, flags, p) free(p)
+
+typedef struct { ULONG Handle, Domain; ULONGLONG ActualSize; } PS4KMT_BO;
+typedef int *PPS4KMT_DEVICE;
+typedef struct { PPS4KMT_DEVICE Kmt; } *PPS4OGL_FBO_STATE;
+typedef struct
+{
+    ULONG BoHandle, BoDomain, Width, Height, Depth, PitchPixels, PendingClearArgb, LastFenceRing;
+    GLenum InternalFormat;
+    ULONGLONG BoBytes, LastFence;
+    BOOL IsDepthStencil, PendingClear, InMipSnapshot;
+    PVOID MappedVa;
+    ULONG *CpuFallback;
+} PS4OGL_SURFACE_STORAGE, *PPS4OGL_SURFACE_STORAGE;
+typedef struct
+{
+    PS4KMT_BO Bo;
+    PVOID Va;
+    ULONGLONG LastFence;
+    ULONG LastFenceRing;
+} *PPS4OGL_FBO_STAGING_SLOT;
+
+static UCHAR *BoData;
+static SIZE_T BoSize, LastAlloc;
+
+static void *HeapAlloc(int heap, ULONG flags, SIZE_T bytes)
+{
+    (void)heap;
+    (void)flags;
+    LastAlloc = bytes;
+    return calloc(1, bytes);
+}
+static BOOL Ps4FboIsDepthOrStencilFormat(GLenum f) { return f == GL_DEPTH24_STENCIL8; }
+static ULONGLONG Ps4OglStencilPlaneOffset(ULONG p, ULONG h) { return 4ull * p * ((h + 7) & ~7u); }
+static PPS4KMT_DEVICE Ps4FboGetKmt(PPS4OGL_FBO_STATE s) { return s->Kmt; }
+static BOOL Ps4FboWaitSurfaceFence(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE i) { (void)s; (void)i; return TRUE; }
+static void Ps4FboFlushPendingClear(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE i) { (void)s; CHECK(!i->PendingClear); }
+static void Ps4FboFreeStorage(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE i)
+{
+    (void)s;
+    free(i->CpuFallback);
+    memset(i, 0, sizeof(*i));
+}
+static LONG Ps4KmtBoCreate(PPS4KMT_DEVICE k, ULONGLONG size, ULONGLONG align, ULONG domain, ULONG flags, PS4KMT_BO *bo)
+{
+    (void)k; (void)align; (void)flags;
+    free(BoData);
+    BoData = calloc(1, size);
+    BoSize = size;
+    bo->Handle = 7;
+    bo->Domain = domain;
+    bo->ActualSize = size;
+    return 0;
+}
+static LONG Ps4KmtBoMap(PPS4KMT_DEVICE k, ULONG h, PVOID *va, ULONGLONG *size) { (void)k; (void)h; (void)va; (void)size; return -1; }
+static LONG Ps4KmtBoRead(PPS4KMT_DEVICE k, ULONG h, ULONGLONG off, void *p, ULONG n)
+{
+    (void)k;
+    CHECK(h == 7 && off + n <= BoSize && n <= PS4GPU_BO_RW_LARGE_MAX_BYTES);
+    memcpy(p, BoData + off, n);
+    return 0;
+}
+static LONG Ps4KmtBoWrite(PPS4KMT_DEVICE k, ULONG h, ULONGLONG off, const void *p, ULONG n)
+{
+    (void)k;
+    CHECK(h == 7 && off + n <= BoSize && n <= PS4GPU_BO_RW_LARGE_MAX_BYTES);
+    memcpy(BoData + off, p, n);
+    return 0;
+}
+static PPS4OGL_FBO_STAGING_SLOT Ps4FboAcquireStagingSlot(PPS4OGL_FBO_STATE s, PPS4KMT_DEVICE k, ULONGLONG n)
+{
+    (void)s; (void)k; (void)n;
+    return NULL;
+}
+static LONG Ps4FboBlt2d(PPS4OGL_FBO_STATE s, PPS4KMT_DEVICE k, PS4GPU_ESCAPE_BLT_2D *b) { (void)s; (void)k; (void)b; return -1; }
+
+/* Only the 8_8_8_8_REV/BGRA layout, which matches the native BGRA8 word. */
+static void Ps4FboUnpackRowToBgra(const UCHAR *src, ULONG *dst, ULONG n, GLenum f, GLenum t, BOOL opaque)
+{
+    CHECK(f == GL_BGRA && t == GL_UNSIGNED_INT_8_8_8_8_REV && !opaque);
+    memcpy(dst, src, n * 4u);
+}
+static void Ps4FboPackRowFromBgra(const ULONG *src, UCHAR *dst, ULONG n, GLenum f, GLenum t)
+{
+    CHECK(f == GL_BGRA && t == GL_UNSIGNED_INT_8_8_8_8_REV);
+    memcpy(dst, src, n * 4u);
+}
+
+@float_align_pitch@
+@float_clamp_u8@
+@half_to_float@
+@float_to_half@
+@float_format@
+@float_words@
+@float_decode@
+@float_mini@
+@float_encode@
+@float_bpp@
+@float_from_scalar@
+@float_to_scalar@
+@float_transfer@
+@float_alloc@
+@float_read@
+@float_write@
+
+static void check_formats(void)
+{
+    static const struct { GLenum Internal; ULONG Format, Words; } Formats[] = {
+        {GL_R16F, PS4_3D_FMT_R32_FLOAT, 1}, {GL_R32F, PS4_3D_FMT_R32_FLOAT, 1},
+        {GL_RG16F, PS4_3D_FMT_R16G16_FLOAT, 1}, {GL_RG32F, PS4_3D_FMT_R32G32_FLOAT, 2},
+        {GL_RGB16F, PS4_3D_FMT_R16G16B16A16_FLOAT, 2}, {GL_RGBA16F, PS4_3D_FMT_R16G16B16A16_FLOAT, 2},
+        {GL_RGB32F, PS4_3D_FMT_R32G32B32A32_FLOAT, 4}, {GL_RGBA32F, PS4_3D_FMT_R32G32B32A32_FLOAT, 4},
+        {GL_R11F_G11F_B10F, PS4_3D_FMT_R11G11B10_FLOAT, 1},
+        {GL_RGBA8, PS4_3D_FMT_UNKNOWN, 1}, {GL_DEPTH_COMPONENT32F, PS4_3D_FMT_UNKNOWN, 1}
+    };
+    ULONG i, words;
+    for (i = 0; i < sizeof(Formats) / sizeof(Formats[0]); ++i)
+        CHECK(Ps4OglFboFloatFormat(Formats[i].Internal, &words) == Formats[i].Format && words == Formats[i].Words);
+}
+
+static void check_codec(void)
+{
+    const GLfloat hdr[8] = {4.0f, -2.5f, 1024.0f, 0.25f, 0.5f, 100.0f, 0.0f, 3.0f};
+    ULONG native[8], packed;
+    GLfloat out[8];
+
+    Ps4FboEncodeFloatRow(GL_RGBA16F, hdr, native, 2);
+    CHECK(native[0] == 0xc1004400u && native[1] == 0x34006400u);
+    Ps4FboDecodeFloatRow(GL_RGBA16F, native, out, 2);
+    CHECK(memcmp(out, hdr, sizeof(hdr)) == 0);
+    Ps4FboEncodeFloatRow(GL_RGBA32F, hdr, native, 2);
+    CHECK(memcmp(native, hdr, sizeof(hdr)) == 0);
+
+    /* Three-channel storage has a real alpha channel that must stay opaque. */
+    Ps4FboEncodeFloatRow(GL_RGB16F, hdr, native, 1);
+    CHECK(native[1] == 0x3c006400u);
+    Ps4FboEncodeFloatRow(GL_R16F, hdr, native, 2);
+    Ps4FboDecodeFloatRow(GL_R16F, native, out, 2);
+    CHECK(out[0] == 4.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 1.0f && out[4] == 0.5f);
+
+    Ps4FboEncodeFloatRow(GL_R11F_G11F_B10F, hdr, &packed, 1);
+    Ps4FboDecodeFloatRow(GL_R11F_G11F_B10F, &packed, out, 1);
+    CHECK(out[0] == 4.0f && out[1] == 0.0f && out[2] == 1024.0f && out[3] == 1.0f);
+    CHECK(Ps4FboPackMiniFloat(1.0f, 4) == 0x3c0 && Ps4FboPackMiniFloat(1.0f, 5) == 0x1e0);
+    CHECK(Ps4FboPackMiniFloat(65504.0f, 4) == 0x7bf && Ps4FboPackMiniFloat(INFINITY, 4) == 0x7c0);
+    CHECK(Ps4FboPackMiniFloat(-INFINITY, 5) == 0 && Ps4FboPackMiniFloat(NAN, 5) == 0x3e1);
+}
+
+static void check_transfer(void)
+{
+    const GLfloat bgr[3] = {7.0f, 8.0f, 9.0f};
+    GLfloat rgba[4], hdr[4] = {2.0f, -1.0f, 0.5f, 1.0f};
+    const USHORT rg[2] = {0x4400, 0x3800};
+    UCHAR bytes[16];
+    GLbyte sbytes[4];
+    GLint ints[4];
+    ULONG word = 0xff800040u;
+
+    CHECK(Ps4FboTransferFloatRow(rgba, (UCHAR *)bgr, 1, GL_BGR, GL_FLOAT, TRUE));
+    CHECK(rgba[0] == 9.0f && rgba[1] == 8.0f && rgba[2] == 7.0f && rgba[3] == 1.0f);
+    CHECK(Ps4FboTransferFloatRow(rgba, (UCHAR *)rg, 1, GL_RG, GL_HALF_FLOAT, TRUE));
+    CHECK(rgba[0] == 4.0f && rgba[1] == 0.5f && rgba[2] == 0.0f && rgba[3] == 1.0f);
+
+    /* Normalized readback clamps; float readback does not. */
+    memset(bytes, 0x5a, sizeof(bytes));
+    CHECK(Ps4FboTransferFloatRow(hdr, bytes, 1, GL_RGBA, GL_UNSIGNED_BYTE, FALSE));
+    CHECK(bytes[0] == 255 && bytes[1] == 0 && bytes[2] == 128 && bytes[3] == 255 && bytes[4] == 0x5a);
+    CHECK(Ps4FboTransferFloatRow(hdr, (UCHAR *)sbytes, 1, GL_RGBA, GL_BYTE, FALSE));
+    CHECK(sbytes[0] == 127 && sbytes[1] == -128 && sbytes[3] == 127);
+    CHECK(Ps4FboTransferFloatRow(hdr, (UCHAR *)ints, 1, GL_RGBA, GL_INT, FALSE));
+    CHECK(ints[0] == INT32_MAX && ints[1] == INT32_MIN);
+    CHECK(Ps4FboTransferFloatRow(hdr, (UCHAR *)rgba, 1, GL_RGBA, GL_FLOAT, FALSE));
+    CHECK(memcmp(rgba, hdr, sizeof(hdr)) == 0);
+    CHECK(Ps4FboTransferFloatRow(rgba, (UCHAR *)&word, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, TRUE));
+    CHECK(rgba[0] == 128 / 255.0f && rgba[1] == 0.0f && rgba[2] == 64 / 255.0f && rgba[3] == 1.0f);
+    word = 0;
+    CHECK(Ps4FboTransferFloatRow(rgba, (UCHAR *)&word, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, FALSE));
+    CHECK(word == 0xff800040u);
+
+    CHECK(!Ps4FboTransferFloatRow(NULL, NULL, 0, GL_RGBA_INTEGER, GL_INT, TRUE));
+    CHECK(!Ps4FboTransferFloatRow(NULL, NULL, 0, GL_RGB, GL_UNSIGNED_INT_5_9_9_9_REV, FALSE));
+    CHECK(!Ps4FboTransferFloatRow(NULL, NULL, 0, GL_RGBA, GL_UNSIGNED_INT_10F_11F_11F_REV, FALSE));
+}
+
+static void check_storage(PPS4KMT_DEVICE kmt, ULONG width, ULONG height, GLenum format, ULONG words)
+{
+    PS4OGL_SURFACE_STORAGE image = {0};
+    struct { PPS4KMT_DEVICE Kmt; } state = {kmt};
+    PPS4OGL_FBO_STATE s = (PPS4OGL_FBO_STATE)&state;
+    ULONG row = (width - 1) * words, i;
+    ULONG *in = malloc((size_t)row * 2 * 4), *out = malloc((size_t)row * 2 * 4);
+    ULONGLONG expected = 4ull * words * ((width + 63) & ~63u) * ((height + 7) & ~7u);
+    const ULONG *base;
+
+    CHECK(Ps4FboAllocStorage(s, &image, width, height, 1, format, FALSE));
+    CHECK((kmt ? BoSize : LastAlloc) == max(expected, 4096));
+    base = kmt ? (const ULONG *)BoData : image.CpuFallback;
+    for (i = 0; i < row * 2; ++i)
+        in[i] = i + 1;
+    CHECK(Ps4FboWriteStorageRect(s, &image, 0, 1, height - 2, width - 1, 2, in, row));
+    CHECK(base[(SIZE_T)(height - 2) * image.PitchPixels * words + words - 1] == 0);
+    CHECK(base[(SIZE_T)(height - 2) * image.PitchPixels * words + words] == 1);
+    CHECK(base[(SIZE_T)(height - 1) * image.PitchPixels * words + words] == row + 1);
+    CHECK(Ps4FboReadStorageRect(s, &image, 0, 1, height - 2, width - 1, 2, out, row));
+    CHECK(memcmp(in, out, (size_t)row * 2 * 4) == 0);
+    CHECK(!Ps4FboReadStorageRect(s, &image, 0, 2, 0, width - 1, 1, out, row));
+
+    /* A narrower image may be redefined as a wider texel only with enough memory. */
+    if (words == 1)
+    {
+        CHECK(Ps4FboAllocStorage(s, &image, width, height, 1, GL_RGBA32F, FALSE));
+        CHECK(image.BoBytes >= expected * 4);
+    }
+    free(image.CpuFallback);
+    free(in);
+    free(out);
+}
+
+int main(void)
+{
+    int device = 0;
+    check_formats();
+    check_codec();
+    check_transfer();
+    check_storage(NULL, 65, 9, GL_RGBA8, 1);
+    check_storage(NULL, 65, 9, GL_RGBA16F, 2);
+    check_storage(&device, 65, 9, GL_R11F_G11F_B10F, 1);
+    check_storage(&device, 65, 9, GL_RGBA32F, 4);
+    check_storage(&device, 8192, 9, GL_RGBA32F, 4);
+    free(BoData);
+    return 0;
+}

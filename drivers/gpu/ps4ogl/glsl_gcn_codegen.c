@@ -6263,6 +6263,8 @@ emit_local_var_decl(CG_STAGE *c, const AST_NODE *d)
             for (uint32_t k = 0u; k < n; ++k)
                 emit_vop1(c, VOP1_MOV_B32, base + k,
                           GCN_VSRC(iv.vgpr + ((k < iv.nregs) ? k : 0u)));
+            /* The initializer temporaries are dead once copied to the local. */
+            c->vgpr_cur = base + n;
             if (d->u.var_decl.storage == GLSL_STOR_CONST && n == 1u)
             {
                 if (iv.is_const_i32) { v->has_const_i32 = 1u; v->const_i32 = iv.const_i32; }
@@ -6281,8 +6283,10 @@ static void
 emit_scoped_stmt(CG_STAGE *c, const AST_NODE *n)
 {
     uint32_t saved_vars = c->var_count;
+    uint32_t mark = c->vgpr_cur;
     emit_stmt(c, n);
     c->var_count = saved_vars;
+    c->vgpr_cur = mark;
 }
 
 static void
@@ -6296,11 +6300,13 @@ emit_stmt(CG_STAGE *c, const AST_NODE *n)
         case AST_BLOCK:
         {
             uint32_t saved_vars = c->var_count;
+            uint32_t mark = c->vgpr_cur;
             c->scope_depth++;
             for (uint32_t i = 0u; i < n->u.block.stmts.count && !c->failed; ++i)
                 emit_stmt(c, n->u.block.stmts.items[i]);
             c->scope_depth--;
             c->var_count = saved_vars;
+            c->vgpr_cur = mark;
             break;
         }
 
