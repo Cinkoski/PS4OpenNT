@@ -6121,9 +6121,12 @@ SoftGpuPlatformSetPrimary(
                                           &Fence);
             if (NT_SUCCESS(Status))
             {
+                const ULONGLONG Begin = Ps4WddmTimesBegin(&Context->WddmDma);
+
                 /* The source and the scanout remain in use until SDMA retires. */
                 Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
                 Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+                Ps4WddmDmaCountPresentCopy(&Context->WddmDma, Begin);
                 if (NT_SUCCESS(Status))
                 {
                     if (FlipSlot != PS4_FLIP_NONE)
@@ -7235,6 +7238,29 @@ SoftGpuPlatformEscape(
         Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
         Times.Header.Status = Ps4WddmDmaQueryTimes(&Context->WddmDma, &Times);
         *Output = Times;
+        return STATUS_SUCCESS;
+    }
+
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS)
+    {
+        PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Output =
+            (PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS)Escape->pPrivateDriverData;
+        PS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts = {0};
+
+        if (Escape->PrivateDriverDataSize != sizeof(*Output) ||
+            Hdr->Size != sizeof(*Output) ||
+            Hdr->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION ||
+            Hdr->Reserved != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Counts.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Counts.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS;
+        Counts.Header.Size = sizeof(Counts);
+        Counts.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Counts.Header.Status = Ps4WddmDmaQueryCounts(&Context->WddmDma, &Counts);
+        *Output = Counts;
         return STATUS_SUCCESS;
     }
 

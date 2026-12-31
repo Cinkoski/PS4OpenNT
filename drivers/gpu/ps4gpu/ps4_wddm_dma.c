@@ -303,7 +303,61 @@ Ps4WddmTimesEmittedLocked(
 
     Wddm->Times.EmitTicks += Ps4WddmTimesBegin(Wddm) - Begin;
     if (Stalled)
-        Wddm->Times.Stalls++;
+        Wddm->Times.Stalls[Wddm->Times.StallCause]++;
+}
+
+/* Count a submission right after it went to its ring, before its planned wait is committed. */
+static VOID
+Ps4WddmTimesSubmittedLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ BOOLEAN IsGfx,
+    _In_ ULONG Ibs)
+{
+    PPS4_WDDM_TIMES Times = &Wddm->Times;
+
+    if (Times->Enabled == 0)
+        return;
+
+    if (IsGfx)
+    {
+        Times->GfxIbs += Ibs;
+        Times->GfxFences++;
+    }
+    else
+    {
+        Times->SdmaFences++;
+    }
+    if (Times->AnySubmit && Times->LastWasGfx != IsGfx)
+        Times->EngineChanges++;
+    if (Wddm->NextWait.McAddr != 0ULL)
+        Times->EngineWaits++;
+    Times->AnySubmit = TRUE;
+    Times->LastWasGfx = IsGfx;
+}
+
+VOID
+Ps4WddmDmaCountPresentCopy(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONGLONG Begin)
+{
+    if (Begin == 0ULL)
+        return;
+
+    InterlockedAdd64(&Wddm->Times.PresentWaitTicks, (LONG64)(Ps4WddmTimesBegin(Wddm) - Begin));
+    InterlockedIncrement64(&Wddm->Times.PresentCopies);
+}
+
+static ULONGLONG
+Ps4WddmTicksToUs(
+    _In_ ULONGLONG Ticks)
+{
+    LARGE_INTEGER Frequency;
+    ULONGLONG Hz;
+
+    (VOID)KeQueryPerformanceCounter(&Frequency);
+    Hz = (ULONGLONG)Frequency.QuadPart;
+    /* The product of the whole tick count would overflow. */
+    return Ticks / Hz * 1000000ULL + Ticks % Hz * 1000000ULL / Hz;
 }
 
 NTSTATUS
@@ -311,8 +365,6 @@ Ps4WddmDmaQueryTimes(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times)
 {
-    LARGE_INTEGER Frequency;
-    ULONGLONG Ticks[4], Hz;
     ULONG i;
     KIRQL OldIrql;
 
@@ -322,25 +374,52 @@ Ps4WddmDmaQueryTimes(
     KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
     Wddm->Times.Enabled = 1;
     Ps4WddmTimesUpdateLocked(Wddm);
-    Ticks[0] = Wddm->Times.BusyTicks;
-    Ticks[1] = Wddm->Times.UnsureTicks;
-    Ticks[2] = Wddm->Times.EmitTicks;
+    Times->GpuBusyUs = Wddm->Times.BusyTicks;
+    Times->GpuUnsureUs = Wddm->Times.UnsureTicks;
+    Times->EmitUs = Wddm->Times.EmitTicks;
     Times->GpuStarts = Wddm->Times.Starts;
     Times->Submits = Wddm->Times.Submits;
     Times->QueuedAhead = Wddm->Times.QueuedAhead;
-    Times->Stalls = Wddm->Times.Stalls;
+    Times->Stalls = 0ULL;
+    for (i = 0; i < Ps4WddmStallCount; ++i)
+        Times->Stalls += Wddm->Times.Stalls[i];
     KeReleaseSpinLock(&Wddm->Lock, OldIrql);
-    Ticks[3] = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.RenderTicks, 0, 0);
+    Times->RenderUs = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.RenderTicks, 0, 0);
 
-    (VOID)KeQueryPerformanceCounter(&Frequency);
-    Hz = (ULONGLONG)Frequency.QuadPart;
-    /* The product of the whole tick count would overflow. */
-    for (i = 0; i < RTL_NUMBER_OF(Ticks); ++i)
-        Ticks[i] = Ticks[i] / Hz * 1000000ULL + Ticks[i] % Hz * 1000000ULL / Hz;
-    Times->GpuBusyUs = Ticks[0];
-    Times->GpuUnsureUs = Ticks[1];
-    Times->EmitUs = Ticks[2];
-    Times->RenderUs = Ticks[3];
+    Times->GpuBusyUs = Ps4WddmTicksToUs(Times->GpuBusyUs);
+    Times->GpuUnsureUs = Ps4WddmTicksToUs(Times->GpuUnsureUs);
+    Times->EmitUs = Ps4WddmTicksToUs(Times->EmitUs);
+    Times->RenderUs = Ps4WddmTicksToUs(Times->RenderUs);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+Ps4WddmDmaQueryCounts(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts)
+{
+    const PS4_WDDM_TIMES *Times = &Wddm->Times;
+    KIRQL OldIrql;
+
+    if (!Wddm->Initialized || !Wddm->Enabled)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
+    Wddm->Times.Enabled = 1;
+    Counts->StallsEngine = Times->Stalls[Ps4WddmStallEngine];
+    Counts->StallsSlots = Times->Stalls[Ps4WddmStallSlots];
+    Counts->StallsRing = Times->Stalls[Ps4WddmStallRing];
+    Counts->StallsStream = Times->Stalls[Ps4WddmStallStream];
+    Counts->StallsOther = Times->Stalls[Ps4WddmStallOther];
+    Counts->GfxIbs = Times->GfxIbs;
+    Counts->GfxFences = Times->GfxFences;
+    Counts->SdmaFences = Times->SdmaFences;
+    Counts->EngineChanges = Times->EngineChanges;
+    Counts->EngineWaits = Times->EngineWaits;
+    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+    Counts->PresentCopies = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.PresentCopies, 0, 0);
+    Counts->PresentWaitUs = Ps4WddmTicksToUs(
+        (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.PresentWaitTicks, 0, 0));
     return STATUS_SUCCESS;
 }
 
@@ -2078,8 +2157,12 @@ Ps4WddmPrepareEngineLocked(
 
     Wddm->NextWait.McAddr = 0ULL;
     if (!Wddm->GfxEngineWait)
-        return (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != Engine) ?
-            STATUS_DEVICE_BUSY : STATUS_SUCCESS;
+    {
+        if (RequiredEngine == Ps4WddmEngineNone || RequiredEngine == Engine)
+            return STATUS_SUCCESS;
+        Wddm->Times.StallCause = Ps4WddmStallEngine;
+        return STATUS_DEVICE_BUSY;
+    }
 
     if (Engine == Ps4WddmEngineGfx)
     {
@@ -2109,6 +2192,7 @@ Ps4WddmPrepareEngineLocked(
             return STATUS_SUCCESS;
 
         default:
+            Wddm->Times.StallCause = Ps4WddmStallEngine;
             return STATUS_DEVICE_BUSY;
     }
 }
@@ -2431,6 +2515,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
     if (EmittedCopies == 0UL)
     {
         Ps4SdmaBatchAbort(&Batch);
+        Wddm->Times.StallCause = Ps4WddmStallOther;
         *OutEngine = Ps4WddmEngineNone;
         *OutHwFence = 0ULL;
         *OutNextOffset = Offset;
@@ -2445,6 +2530,9 @@ Ps4WddmTryEmit3dSdmaRunLocked(
     *OutEngine = Ps4WddmEngineSdma;
     *OutNextOffset = Offset;
     Wddm->LastSdmaFence = *OutHwFence;
+    Wddm->Times.StallCause = ProcessedCmds < PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH ?
+                             Ps4WddmStallEngine : Ps4WddmStallOther;
+    Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
     Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
     InterlockedIncrement64(&Wddm->HwSubmits);
     InterlockedAdd64(&Wddm->Hw3dSdmaCopies, (LONG64)EmittedCopies);
@@ -2493,6 +2581,7 @@ Ps4WddmSubmitGfxBatchLocked(
         Wddm->GfxIbNextSlot = (Wddm->GfxIbNextSlot + 1UL) % Wddm->GfxIbSlotCount;
     }
     Wddm->LastGfxFence = *OutHwFence;
+    Ps4WddmTimesSubmittedLocked(Wddm, TRUE, Count);
     Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineGfx, *OutHwFence);
 
     if (Batch->Draws + Batch->Dispatches != 0UL)
@@ -2631,6 +2720,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             Status = Ps4WddmSubmitGfxBatchLocked(Wddm, &BatchFence);
             if (Status == STATUS_DEVICE_BUSY)
             {
+                Wddm->Times.StallCause = Ps4WddmStallRing;
                 Offset = Batch->StartOffset;
                 if (EmittedIbs != 0UL)
                     break;
@@ -2691,7 +2781,10 @@ Ps4WddmTryEmit3dGfxRunLocked(
         }
 
         if (Ps4WddmRecordEngine(Wddm, Cmd) != Ps4WddmEngineGfx)
+        {
+            Wddm->Times.StallCause = EmittedIbs != 0UL ? Ps4WddmStallEngine : Ps4WddmStallOther;
             break;
+        }
 
         /* The append IB reads the cursor written by an earlier IB. Do not
          * issue that read until the previous GFX end-of-pipe write retires. */
@@ -2710,6 +2803,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             DoneGfx = Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE);
             if (DoneGfx < Wddm->LastGfxFence)
             {
+                Wddm->Times.StallCause = Ps4WddmStallStream;
                 if (EmittedIbs != 0UL)
                     break;
                 return STATUS_DEVICE_BUSY;
@@ -2729,6 +2823,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
                     SubmitNow = TRUE;
                     continue;
                 }
+                Wddm->Times.StallCause = Ps4WddmStallSlots;
                 if (EmittedIbs != 0UL)
                     break;
                 return STATUS_DEVICE_BUSY;
@@ -2908,6 +3003,8 @@ Ps4WddmTryEmitHwDma(
     *OutEngine = Ps4WddmEngineNone;
     *OutHwFence = 0;
     *OutNextOffset = EndOffset;
+    /* A stall that names no other cause is a ring without room. */
+    Wddm->Times.StallCause = Ps4WddmStallRing;
     if (OutIsPs43d != NULL)
         *OutIsPs43d = FALSE;
 
@@ -2931,6 +3028,7 @@ Ps4WddmTryEmitHwDma(
 
         *OutEngine = Ps4WddmEngineSdma;
         Wddm->LastSdmaFence = *OutHwFence;
+        Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
         Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
         InterlockedIncrement64(&Wddm->HwSubmits);
         InterlockedIncrement64(&Wddm->HwNops);
@@ -3166,6 +3264,7 @@ Ps4WddmTryEmitHwDma(
     *OutEngine = Ps4WddmEngineSdma;
     *OutNextOffset = EndOffset;
     Wddm->LastSdmaFence = *OutHwFence;
+    Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
     Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
 
     InterlockedIncrement64(&Wddm->HwSubmits);

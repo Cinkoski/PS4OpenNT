@@ -44,11 +44,12 @@ types = "\n".join([
     *re.findall(r"^#define PS4_WDDM_GFX_(?:BATCH|COPY)_\w+ .*$", dma_header, re.MULTILINE),
     struct("PS4_WDDM_GFX_BATCH", dma_header), struct("PS4_WDDM_ENGINE_WAIT", dma_header),
     find(r"^typedef enum _PS4_WDDM_ENGINE_WAIT_PLAN\n\{.*?^\} PS4_WDDM_ENGINE_WAIT_PLAN;$", state_core),
+    find(r"^typedef enum _PS4_WDDM_STALL\n\{.*?^\} PS4_WDDM_STALL;$", dma_header), struct("PS4_WDDM_TIMES", dma_header),
     find(r"^#define PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH .*?$", dma)])
 functions = "\n\n".join([
     function("Ps4WddmBufferCopyFitsGfx", dma), function("Ps4WddmRecordEngine", dma),
     function("Ps4WddmPlanEngineWait", state_core), function("Ps4WddmPrepareEngineLocked", dma),
-    function("Ps4WddmCommitEngineWaitLocked", dma), function("Ps4WddmBeginSdmaBatchLocked", dma),
+    function("Ps4WddmTimesSubmittedLocked", dma), function("Ps4WddmCommitEngineWaitLocked", dma), function("Ps4WddmBeginSdmaBatchLocked", dma),
     function("Ps4WddmTryEmit3dSdmaRunLocked", dma),
     function("Ps4Gfx7SubmitIbsNonBlocking", gfx), function("Ps4WddmSubmitGfxBatchLocked", dma),
     function("Ps4WddmAppendGfxBatchLocked", dma), function("Ps4WddmTryEmit3dGfxRunLocked", dma),

@@ -198,6 +198,10 @@ static NTSTATUS Ps4_2dWaitScanoutFence(PS4_2D_STATE *Engine, ULONG Timeout)
     (void)Engine; (void)Timeout;
     return FailFence ? STATUS_TIMEOUT_ERROR : STATUS_SUCCESS;
 }
+static int CountedCopies;
+static ULONGLONG Ps4WddmTimesBegin(const void *Wddm) { assert(Wddm == &Context.WddmDma); return Clock; }
+static void Ps4WddmDmaCountPresentCopy(void *Wddm, ULONGLONG Begin)
+{ assert(Wddm == &Context.WddmDma && Begin <= Clock); ++CountedCopies; }
 static void Ps4_2dPublishScanoutFence(PS4_2D_STATE *Engine, ULONGLONG Fence)
 { (void)Engine; assert(Fence != 0); }
 static NTSTATUS Ps4SdmaCopy2DWithWait(PS4_SDMA_STATE *Sdma, ULONGLONG Dst, ULONG DstPitch, ULONG Dx, ULONG Dy,
@@ -310,7 +314,11 @@ int main(void)
         assert(Context.Flip.Ready == (Setting == 1));
         if (Setting != 1)
         {
+            CountedCopies = 0;
             assert(Present(5, WIDTH, TRUE) == STATUS_SUCCESS && Pending() == 0 && Frame[0] == 5);
+            /* A frame that the CPU copies has no wait for SDMA. */
+            FailCopy = 1;
+            assert(Present(5, WIDTH, TRUE) == STATUS_SUCCESS && CpuCopies == 1 && CountedCopies == 1);
         }
     }
     Setting = 1;
