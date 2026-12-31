@@ -2381,7 +2381,7 @@ Ps4WddmSubmitGfxBatchLocked(
     KeMemoryBarrier();
 
     Ps4WddmTimesStartLocked(Wddm);
-    Status = Ps4Gfx7SubmitIbsNonBlocking(Wddm->Gfx, Batch->Ibs, Count, OutHwFence);
+    Status = Ps4Gfx7SubmitIbsNonBlocking(Wddm->Gfx, Batch->Ibs, Count, 0ULL, 0UL, OutHwFence);
     if (!NT_SUCCESS(Status))
     {
         /* One of the IBs may have had the CLEAR_STATE. */

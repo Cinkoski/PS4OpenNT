@@ -92,11 +92,12 @@ static PS4_GFX3D_STATE Gfx3d;
 static PS4_WDDM_DMA_STATE Wddm;
 static UCHAR Pool[SLOTS * PS4_WDDM_GFX_IB_SLOT_SIZE];
 
-/* What the ring got: H = HDP flush, a letter = the IB of that record, S = surface sync,
- * F = fence. A lower case letter is an IB that lost its flush at the end. */
+/* What the ring got: H = HDP flush, W = wait for a fence in memory, a letter = the IB of
+ * that record, S = surface sync, F = fence. A lower case letter is an IB that lost its flush at the end. */
 static char Trace[1024];
 static ULONGLONG Completed;
-static ULONG FreeSubmits, OglBeforeBuild, Builds, ClearStates;
+static ULONG FreeSubmits, OglBeforeBuild, Builds, ClearStates, Reserved, WaitRef;
+static ULONGLONG WaitAddress;
 
 static VOID Emit(char Event)
 {
@@ -107,6 +108,13 @@ static VOID Emit(char Event)
 }
 
 static VOID Ps4Gfx7EmitHdpFlush(PPS4_GFX7_RING Ring, BOOLEAN Compute) { CHECK(!Compute); Emit('H'); }
+static VOID Ps4Gfx7EmitWaitMemGe(PPS4_GFX7_RING Ring, BOOLEAN Compute, ULONGLONG Address, ULONG Ref)
+{
+    CHECK(!Compute);
+    WaitAddress = Address;
+    WaitRef = Ref;
+    Emit('W');
+}
 static VOID Ps4Gfx7EmitSurfaceSync(PPS4_GFX7_RING Ring, BOOLEAN Compute) { CHECK(!Compute); Emit('S'); }
 static VOID Ps4Gfx7EmitIb(PPS4_GFX7_RING Ring, BOOLEAN Compute, ULONGLONG Mc, ULONG Dwords, ULONG Vmid)
 {
@@ -131,7 +139,8 @@ static VOID Ps4Gfx7RingCommit(PPS4_GFX7_STATE State, BOOLEAN Compute, ULONGLONG 
 }
 static BOOLEAN Ps4Gfx7RingHasSpaceLocked(PPS4_GFX7_STATE State, BOOLEAN Compute, ULONG Dwords)
 {
-    CHECK(Dwords >= 48 && Dwords <= 48 + 15 * 9);
+    CHECK(Dwords >= 48 && Dwords <= 48 + 15 * 9 + 12);
+    Reserved = Dwords;
     return FreeSubmits != 0;
 }
 static NTSTATUS Ps4Gmc7AcquireDmaAdmissionStatus(PPS4_GMC7_STATE State) { return STATUS_SUCCESS; }
@@ -309,9 +318,34 @@ static VOID TestCopyLimits(const PS4_WDDM_3D_CMD *Copy)
     }
 }
 
+/* The wait is behind the HDP flush and in front of the first IB, with room of its own. */
+static VOID TestRingWait(VOID)
+{
+    const PS4_GFX7_IB Ibs[2] = {{SLOT_MC, 32, FALSE}, {SLOT_MC, 32, FALSE}};
+    ULONGLONG Fence = 0;
+
+    (VOID)Setup(0, FALSE, "");
+    ((PULONG)Pool)[0] = 'A';
+    ((PULONG)Pool)[1] = 0;
+    Trace[0] = 0;
+    CHECK(Ps4Gfx7SubmitIbsNonBlocking(&Gfx, Ibs, 2, 0, 0, &Fence) == STATUS_SUCCESS);
+    CHECK(!strcmp(Trace, "HASASF") && Reserved == 48 + 9 && Fence == 11);
+    Trace[0] = 0;
+    CHECK(Ps4Gfx7SubmitIbsNonBlocking(&Gfx, Ibs, 2, 0x2004, 77, &Fence) == STATUS_SUCCESS);
+    CHECK(!strcmp(Trace, "HWSASASF") && Reserved == 48 + 9 + 12 && Fence == 12);
+    CHECK(WaitAddress == 0x2004 && WaitRef == 77);
+    Trace[0] = 0;
+    CHECK(Ps4Gfx7SubmitIbsNonBlocking(&Gfx, Ibs, 2, 0x2002, 77, &Fence) == STATUS_INVALID_PARAMETER);
+    FreeSubmits = 0;
+    CHECK(Ps4Gfx7SubmitIbsNonBlocking(&Gfx, Ibs, 2, 0x2004, 77, &Fence) == STATUS_DEVICE_BUSY);
+    CHECK(!Trace[0] && Gfx.GfxRing.NextFence == 12);
+}
+
 int main(void)
 {
     ULONG Count, i;
+
+    TestRingWait();
 
     /* Without the switch, every record has the ring packets it always had. */
     Expect(0, TRUE, "ABC-+D", "HASFHBSFHCSFH-SFH+SFHDSF");
