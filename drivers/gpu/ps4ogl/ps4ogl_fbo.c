@@ -8929,6 +8929,85 @@ Ps4FboStageBlitColorChannels(PPS4OGL_FBO_STATE State, PPS4KMT_DEVICE Kmt,
     return GL_NO_ERROR;
 }
 
+/* Copy a scaled, flipped, or converted rectangle with the GPU. From and To hold {x0, y0, x1, y1} in
+ * memory rows after BaseRow and may run backwards; Clip bounds the written area. *Fence stays zero
+ * if nothing was drawn. */
+static BOOL
+Ps4FboDrawConvertedRect(
+    PPS4OGL_FBO_STATE State, const PS4OGL_HW_SURFACE_DESC *Src, const LONGLONG From[4],
+    const PS4OGL_HW_SURFACE_DESC *Dst, const LONGLONG To[4], const LONGLONG Clip[4],
+    BOOL Linear, PULONGLONG Fence)
+{
+    PS4OGL_HW_SURFACE_DESC Image = *Src;
+    PPS4OGL_FBO_STAGING_SLOT Slot = NULL;
+    LONGLONG X0 = max(max(Clip[0], 0), min(To[0], To[2]));
+    LONGLONG Y0 = max(max(Clip[1], 0), min(To[1], To[3]));
+    LONGLONG X1 = min(min(Clip[2], (LONGLONG)Dst->Width), max(To[0], To[2]));
+    LONGLONG Y1 = min(min(Clip[3], (LONGLONG)Dst->Height), max(To[1], To[3]));
+    LONGLONG SrcDx = From[2] - From[0], SrcDy = From[3] - From[1];
+    LONGLONG DstDx = To[2] - To[0], DstDy = To[3] - To[1];
+    ULONG SrcMask, DstMask, Fill, Keep, Rect[4], I;
+    GLfloat Verts[4][12];
+
+    *Fence = 0ULL;
+    if (X0 >= X1 || Y0 >= Y1)
+        return TRUE;
+    if (!State->Host.SubmitConvertQuad || Src->BoHandle == 0u || Dst->BoHandle == 0u)
+        return FALSE;
+
+    if (Src->BoHandle == Dst->BoHandle)
+    {
+        /* The areas may overlap, and one BO must not be a texture and a target in one draw. */
+        const LONGLONG Full[4] = {0, 0, Src->Width, Src->Height};
+        ULONGLONG Bytes = (ULONGLONG)Src->PitchPixels * ((Src->Height + 7ULL) & ~7ULL) *
+                          Ps4FboTexelWords(Src->InternalFormat) * sizeof(ULONG);
+        Slot = Ps4FboAcquireStagingSlot(State, Ps4FboGetKmt(State), Bytes);
+        if (!Slot)
+            return FALSE;
+        Image.BoHandle = Slot->Bo.Handle;
+        Image.BaseRow = 0u;
+        if (!Ps4FboDrawConvertedRect(State, Src, Full, &Image, Full, Full, FALSE, Fence))
+            return FALSE;
+        Slot->LastFence = *Fence;
+        Slot->LastFenceRing = PS4GPU_RING_GFX;
+    }
+
+    /* Samples hit texel centers without scaling. */
+    if ((SrcDx == DstDx || SrcDx == -DstDx) && (SrcDy == DstDy || SrcDy == -DstDy))
+        Linear = FALSE;
+    /* Missing color reads as zero and missing alpha as one. */
+    Ps4FboGetColorReadMask(Src->InternalFormat, &SrcMask, &Fill);
+    Ps4FboGetColorReadMask(Dst->InternalFormat, &DstMask, &Fill);
+    Keep = SrcMask & DstMask;
+
+    Rect[0] = (ULONG)X0;
+    Rect[1] = (ULONG)Y0;
+    Rect[2] = (ULONG)X1;
+    Rect[3] = (ULONG)Y1;
+    ZeroMemory(Verts, sizeof(Verts));
+    for (I = 0u; I < 4u; ++I)
+    {
+        /* Map the clipped corners, because far-away ones lose precision as floats. */
+        double X = (double)((I & 1u) != 0u ? X1 : X0);
+        double Y = (double)((I & 2u) != 0u ? Y1 : Y0);
+        Verts[I][0] = (GLfloat)(2.0 * X / Dst->Width - 1.0);
+        Verts[I][1] = (GLfloat)(1.0 - 2.0 * Y / Dst->Height);
+        Verts[I][3] = 1.0f;
+        Verts[I][4] = (GLfloat)((From[0] + (X - To[0]) * SrcDx / DstDx) / Src->Width);
+        Verts[I][5] = (GLfloat)((From[1] + (Y - To[1]) * SrcDy / DstDy) / Src->Height);
+        Verts[I][8] = (Keep & 0x00FF0000u) != 0u ? 1.0f : 0.0f;
+        Verts[I][9] = (Keep & 0x0000FF00u) != 0u ? 1.0f : 0.0f;
+        Verts[I][10] = (Keep & 0x000000FFu) != 0u ? 1.0f : 0.0f;
+        Verts[I][11] = (Keep & 0xFF000000u) != 0u ? 1.0f : 0.0f;
+    }
+    if (!State->Host.SubmitConvertQuad(State->Host.Context, Dst, &Image, (const GLfloat (*)[12])Verts,
+                                       Rect, Linear, Fence))
+        return FALSE;
+    if (Slot)
+        Slot->LastFence = *Fence;
+    return TRUE;
+}
+
 static BOOL
 Ps4FboBlitColor(
     PPS4OGL_FBO_STATE State, PS4OGL_HW_SURFACE_DESC DstDesc, GLuint DrawSlot, BOOL DrawFront, BOOL Multiple,
@@ -9019,7 +9098,9 @@ Ps4FboBlitColor(
             return TRUE;
     }
 
-    if (State->CoreProfile)
+    FloatColor = Ps4OglFboFloatFormat(DstDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
+                 Ps4OglFboFloatFormat(SrcDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN;
+    if (State->CoreProfile || FloatColor)
     {
         LONGLONG Y0 = DstDesc.IsDefaultFb ? DstDesc.Height - ClipMemY1 : ClipMemY0;
         LONGLONG Y1 = DstDesc.IsDefaultFb ? DstDesc.Height - ClipMemY0 : ClipMemY1;
@@ -9067,14 +9148,6 @@ Ps4FboBlitColor(
     }
 
     Kmt = Ps4FboGetKmt(State);
-    FloatColor = Ps4OglFboFloatFormat(DstDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
-                 Ps4OglFboFloatFormat(SrcDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN;
-    if (FloatColor && (sDx != dDx || sDy != dDy))
-    {
-        /* The scaling quad path samples and renders BGRA8 only. */
-        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float scale or flip)");
-        return FALSE;
-    }
     if (ReadFront && SrcDesc.BoHandle == 0u)
     {
         SrcSlot = Ps4FboStageFrontColor(State, Kmt, &SrcDesc, FrontPixels);
@@ -9135,15 +9208,13 @@ Ps4FboBlitColor(
         if (FloatColor)
         {
             ULONGLONG Fence;
-            if (!Ps4FboCopyFloatRect(State, &SrcDesc, (ULONG)sx, SrcDesc.BaseRow + (ULONG)sy,
-                                     &DstDesc, (ULONG)dx, DstDesc.BaseRow + (ULONG)dy, (ULONG)w, (ULONG)h, &Fence))
+            if (Ps4FboCopyFloatRect(State, &SrcDesc, (ULONG)sx, SrcDesc.BaseRow + (ULONG)sy,
+                                    &DstDesc, (ULONG)dx, DstDesc.BaseRow + (ULONG)dy, (ULONG)w, (ULONG)h, &Fence))
             {
-                State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float conversion)");
-                return FALSE;
+                Ps4OglFboMarkDrawSurfaceDirtyAt(State, DrawSlot, Fence, PS4GPU_RING_SDMA0);
+                Ps4FboMarkBlitSourceUsed(State, SrcSlot, Fence, PS4GPU_RING_SDMA0);
+                return TRUE;
             }
-            Ps4OglFboMarkDrawSurfaceDirtyAt(State, DrawSlot, Fence, PS4GPU_RING_SDMA0);
-            Ps4FboMarkBlitSourceUsed(State, SrcSlot, Fence, PS4GPU_RING_SDMA0);
-            return TRUE;
         }
         else
         {
@@ -9178,8 +9249,26 @@ Ps4FboBlitColor(
 
     if (FloatColor)
     {
-        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float)");
-        return FALSE;
+        const LONGLONG From[4] = {srcX0, sRow0, srcX1, sRow1};
+        const LONGLONG To[4] = {dstX0, dRow0, dstX1, dRow1};
+        const LONGLONG Clip[4] = {ClipMemX0, ClipMemY0, ClipMemX1, ClipMemY1};
+        ULONGLONG Fence;
+
+        if (!Ps4FboDrawConvertedRect(State, &SrcDesc, From, &DstDesc, To, Clip, filter == GL_LINEAR, &Fence))
+        {
+            State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float)");
+            return FALSE;
+        }
+        if (Fence == 0ULL)
+            return TRUE;
+        if (DeferDropDstClear)
+            DstStorage->PendingClear = FALSE;
+        if (DstDesc.IsDefaultFb)
+            State->Host.MarkDefaultFbHwDirty(State->Host.Context, DrawFront, Fence, PS4GPU_RING_GFX);
+        else
+            Ps4OglFboMarkDrawSurfaceDirtyAt(State, DrawSlot, Fence, PS4GPU_RING_GFX);
+        Ps4FboMarkBlitSourceUsed(State, SrcSlot, Fence, PS4GPU_RING_GFX);
+        return TRUE;
     }
 
     /* Fast path 2: Hardware GFX7 textured quad draw (handles stretch, X/Y flip, self-blit, scissor) */
@@ -10106,14 +10195,35 @@ Ps4FboCopyImageSub(
     if (Ps4OglFboFloatFormat(Dst->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
         (Src != NULL && Ps4OglFboFloatFormat(Src->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN))
     {
-        PS4OGL_HW_SURFACE_DESC From, To;
+        PS4OGL_HW_SURFACE_DESC From = Default, To;
+        PPS4OGL_FBO_STAGING_SLOT Slot = NULL;
+        ULONG Ring = PS4GPU_RING_SDMA0;
         ULONGLONG Fence;
-        if (!Ps4FboFillDescFromStorage(Src, &From) || !Ps4FboFillDescFromStorage(Dst, &To) ||
-            !Ps4FboCopyFloatRect(State, &From, SrcX, SrcBaseRow + SrcY, &To, DstX, DstBaseRow + DstY, W, H, &Fence))
+
+        Ps4FboFlushPendingClear(State, Src);
+        Ps4FboFlushPendingClear(State, Dst);
+        if ((Src != NULL && !Ps4FboFillDescFromStorage(Src, &From)) || !Ps4FboFillDescFromStorage(Dst, &To))
             return GL_INVALID_OPERATION;
-        Ps4OglFboMarkReadSurfaceUsed(State, Fence, PS4GPU_RING_SDMA0);
-        Dst->LastFence = Fence;
-        Dst->LastFenceRing = PS4GPU_RING_SDMA0;
+        if (From.BoHandle == 0u && (Slot = Ps4FboStageFrontColor(State, Kmt, &From, Drawable)) == NULL)
+            return GL_OUT_OF_MEMORY;
+        if (!Ps4FboCopyFloatRect(State, &From, SrcX, SrcBaseRow + SrcY, &To, DstX, DstBaseRow + DstY, W, H, &Fence))
+        {
+            /* Window rows run down, so a copy from the window turns them over. */
+            LONGLONG Row0 = From.IsDefaultFb ? (LONGLONG)SrcHeight - SrcY : SrcY;
+            const LONGLONG SrcRect[4] = {SrcX, Row0, (LONGLONG)SrcX + W, From.IsDefaultFb ? Row0 - H : Row0 + H};
+            const LONGLONG DstRect[4] = {DstX, DstY, (LONGLONG)DstX + W, (LONGLONG)DstY + H};
+            From.BaseRow = SrcBaseRow;
+            To.BaseRow = DstBaseRow;
+            Ring = PS4GPU_RING_GFX;
+            if (!Ps4FboDrawConvertedRect(State, &From, SrcRect, &To, DstRect, DstRect, FALSE, &Fence))
+                return GL_INVALID_OPERATION;
+        }
+        if (Fence != 0ULL)
+        {
+            Ps4FboMarkBlitSourceUsed(State, Slot, Fence, Ring);
+            Dst->LastFence = Fence;
+            Dst->LastFenceRing = Ring;
+        }
         return GL_NO_ERROR;
     }
     if (Src != NULL && State->CoreProfile)

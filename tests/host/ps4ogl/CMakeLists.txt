@@ -238,6 +238,48 @@ target_compile_features(ps4ogl_float_color_test PRIVATE c_std_99)
 target_link_libraries(ps4ogl_float_color_test PRIVATE m)
 add_test(NAME ps4ogl.float_color COMMAND ps4ogl_float_color_test)
 
+set(fbo_header "${REACTOS_HOST_SOURCE_ROOT}/dll/opengl/ps4ogl/ps4ogl_fbo.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${fbo_header}")
+file(READ "${fbo_header}" fbo_h)
+string(REPLACE "\r\n" "\n" fbo_h "${fbo_h}")
+string(REGEX MATCH "typedef struct _PS4OGL_BUILTIN_PROG\n\\{[^}]*\\}[^;]*;" builtin_type "${wgl}")
+string(REGEX MATCH "typedef struct _PS4OGL_HW_SURFACE_DESC\n\\{[^}]*\\}[^;]*;" surface_type "${fbo_h}")
+if(NOT builtin_type OR NOT surface_type)
+    message(FATAL_ERROR "Could not find the built-in program and surface types")
+endif()
+ps4ogl_extract_function(fbo Ps4FboHasAlphaChannel "static BOOL" has_alpha)
+ps4ogl_extract_function(fbo Ps4FboGetFormatChannelBits "static VOID" channel_bits)
+ps4ogl_extract_function(fbo Ps4FboGetColorReadMask "static VOID" color_read_mask)
+ps4ogl_extract_function(fbo Ps4FboMaskColorRow "static VOID" mask_color_row)
+ps4ogl_extract_function(fbo Ps4FboClipBlitAxis "static VOID" clip_blit_axis)
+ps4ogl_extract_function(fbo Ps4FboDescribeStorage "static BOOL" describe_storage)
+ps4ogl_extract_function(fbo Ps4FboFillDescFromStorage "static BOOL" fill_desc)
+ps4ogl_extract_function(fbo Ps4FboStageFrontColor "static PPS4OGL_FBO_STAGING_SLOT" stage_front)
+ps4ogl_extract_function(fbo Ps4FboCopyFloatRect "static BOOL" copy_float_rect)
+ps4ogl_extract_function(fbo Ps4FboDrawConvertedRect "static BOOL" draw_converted)
+ps4ogl_extract_function(fbo Ps4FboBlitColor "static BOOL" blit_color)
+# Skip the forward declaration.
+string(FIND "${fbo}" "\nPs4FboCopyDepthImageSub(" copy_start)
+string(SUBSTRING "${fbo}" ${copy_start} -1 fbo_copies)
+ps4ogl_extract_function(fbo_copies Ps4FboCopyImageSub "static GLenum" copy_image_sub)
+ps4ogl_extract_function(wgl Ps4OglEnsureBuiltinProg "static BOOL" ensure_builtin)
+ps4ogl_extract_function(wgl Ps4OglEnsureConvertProg "static BOOL" ensure_convert)
+ps4ogl_extract_function(wgl Ps4OglBuildConvertQuad "static VOID" build_convert)
+configure_file(float-blit-test.c.in float-blit-test.c @ONLY)
+
+add_executable(ps4ogl_float_blit_test
+    "${CMAKE_CURRENT_BINARY_DIR}/float-blit-test.c"
+    ../ps4d3d11/gcn2-semantic-vm.c
+    "${glsl_gcn_dir}/glsl_gcn_parse.c"
+    "${glsl_gcn_dir}/glsl_gcn_codegen.c")
+target_include_directories(ps4ogl_float_blit_test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include"
+    "${glsl_gcn_dir}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ps4d3d11")
+target_compile_features(ps4ogl_float_blit_test PRIVATE c_std_99)
+target_link_libraries(ps4ogl_float_blit_test PRIVATE m)
+add_test(NAME ps4ogl.float_blit COMMAND ps4ogl_float_blit_test)
+
 ps4ogl_extract_function(fbo Ps4FboValidateClearBuffer "static BOOL" validate_clear_buffer)
 ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferfv "static void APIENTRY" clear_fv)
 ps4ogl_extract_function(fbo Ps4Fbo_glClearBufferiv "static void APIENTRY" clear_iv)
