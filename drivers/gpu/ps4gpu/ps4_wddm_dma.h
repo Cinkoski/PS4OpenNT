@@ -118,6 +118,13 @@ typedef struct _PS4_WDDM_GFX_BATCH
     PS4_GFX3D_TARGETS       NextTargets;
 } PS4_WDDM_GFX_BATCH, *PPS4_WDDM_GFX_BATCH;
 
+/* A wait for the other engine that the next submission takes along; McAddr zero: none. */
+typedef struct _PS4_WDDM_ENGINE_WAIT
+{
+    ULONGLONG   McAddr;
+    ULONGLONG   Fence;
+} PS4_WDDM_ENGINE_WAIT, *PPS4_WDDM_ENGINE_WAIT;
+
 typedef struct _PS4_WDDM_DMA_STATE
 {
     PSOFTGPU_DEVICE         Device;
@@ -181,6 +188,11 @@ typedef struct _PS4_WDDM_DMA_STATE
     ULONGLONG               LastSdmaFence;
     ULONGLONG               LastGfxFence;
 
+    /* GfxEngineWait: the engines wait for each other on their rings, not on the CPU. */
+    BOOLEAN                 GfxEngineWait;  /* Set at start. */
+    PS4_WDDM_ENGINE_WAIT    NextWait;       /* Valid within one Ps4WddmTryEmitHwDma. */
+    ULONGLONG               SdmaWaitedGfxFence; /* The last fence that the other ring waited for. */
+    ULONGLONG               GfxWaitedSdmaFence;
     /* The last submission of each engine that waits for the other engine on the ring. */
     ULONGLONG               WaitingSdmaFence;
     ULONGLONG               WaitingGfxFence;

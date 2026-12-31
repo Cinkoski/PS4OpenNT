@@ -1851,6 +1851,22 @@ Ps4GpuConfigureDrawBatch(
                   Value == PS4_WDDM_GFX_BATCH_FLUSHES ? " and their cache flush" : "");
 }
 
+/* Experiment: draws and copies wait for each other on the rings, so that a copy between draws
+ * does not wait until the CPU has seen the GFX ring drain. */
+static VOID
+Ps4GpuConfigureEngineWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Wddm->GfxEngineWait = NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxEngineWait", &Value)) && Value == 1;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxEngineWait=%lu: GFX and SDMA wait for each other on the %s\n",
+                  Value, Wddm->GfxEngineWait ? "GPU" : "CPU");
+}
+
 /* Experiment: copy small buffers with CP DMA on the GFX ring, so that a copy between draws
  * does not wait for the GFX ring to drain. The startup probe must have passed the packets. */
 static VOID
@@ -3621,6 +3637,7 @@ SoftGpuPlatformStartScanout(
         else
         {
             Ps4GpuConfigureDrawBatch(&Context->WddmDma);
+            Ps4GpuConfigureEngineWait(&Context->WddmDma);
             Ps4GpuConfigureBufferCopies(&Context->Hw.Gfx3d);
         }
     }
