@@ -1532,6 +1532,8 @@ TestSlicePasses(void)
 
         Target.MsaaSamples = DepthTarget.MsaaSamples = Samples;
         g_Dev.Rtvs[0] = r == 2 ? NULL : &Rtv;
+        /* A shadow map without samples does not depend on the support of MSAA targets. */
+        g_Dev.HasMsaaTargets = Samples != 0;
         CHECK(Draw(32) != NULL && g_Records[1] != NULL && g_Records[2] == NULL);
         for (i = 0; i < 2; ++i)
         {
@@ -1541,6 +1543,9 @@ TestSlicePasses(void)
             CHECK(Cmd->RtvAddress == (r == 2 ? 0 : (UINT64_C(30) << 16) + (i + 1) * SLICE_BYTES));
         }
     }
+    g_Dev.HasMsaaTargets = FALSE;
+    CHECK(Draw(32) == NULL && g_Error == E_NOTIMPL);
+    g_Dev.HasMsaaTargets = TRUE;
     /* A view with one slice, or a GS that selects none, needs no more than one record. */
     Target.MsaaSamples = DepthTarget.MsaaSamples = 4;
     g_Dev.Dsv = NULL;

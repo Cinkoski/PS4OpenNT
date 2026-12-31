@@ -11087,7 +11087,8 @@ Ps4ViewLayers(
 }
 
 /* How many records a draw with a GS that selects layers needs: one for each layer if a target
- * cannot be bound with several, as with samples or a stencil plane, otherwise 0. */
+ * cannot be bound with several, as with samples or a stencil plane, otherwise 0. Only targets
+ * with samples need HasMsaaTargets, which Direct3D 10 devices do not have by default. */
 static UINT
 Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
 {
@@ -11095,7 +11096,7 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
     UINT Slices = UINT_MAX, i;
     BOOL Split = FALSE;
 
-    if (!Dev->HasMsaaTargets || Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
+    if (Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
         Dev->Gs->SoEntries != NULL ||
         !(Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
         return 0;
@@ -11105,7 +11106,8 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
 
         if (View == NULL)
             continue;
-        if (View->Resource == NULL || View->Subresource >= View->Resource->SubresourceCount)
+        if (View->Resource == NULL || View->Subresource >= View->Resource->SubresourceCount ||
+            (View->Resource->MsaaSamples && !Dev->HasMsaaTargets))
             return 0;
         Slices = min(Slices, Ps4ViewSliceCount(View->Resource, View->FirstArraySlice, View->ArraySize, View->WSize));
         Split |= Ps4ViewLayers(View->Resource, &View->Resource->Subresources[View->Subresource],
@@ -11113,6 +11115,8 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
     }
     if (Dsv != NULL && Dsv->Resource != NULL && Dsv->Subresource < Dsv->Resource->SubresourceCount)
     {
+        if (Dsv->Resource->MsaaSamples && !Dev->HasMsaaTargets)
+            return 0;
         Slices = min(Slices, Ps4ViewSliceCount(Dsv->Resource, Dsv->FirstArraySlice, Dsv->ArraySize, 1U));
         Split |= Ps4ViewLayers(Dsv->Resource, &Dsv->Resource->Subresources[Dsv->Subresource],
                                Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE) == 0U;
