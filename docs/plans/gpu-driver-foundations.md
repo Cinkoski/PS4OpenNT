@@ -165,6 +165,8 @@ Files: `ps4_wddm_dma.c`, `ps4_gfx3d.c`, `ps4_gfx7.c`. Modes keep their numbers; 
 
 Host tests build the same draw through both records and require identical IBs for AMD64 and i386 layouts. Files: `sdk/include/ps4/`, `platform_ps4gpu.c`, `ps4_wddm_dma.c`, `ps4_gfx3d.c`, and the three UMDs. Console metrics: `flushes (full=)`, `kmd_render_us`, `submit_us`.
 
+OpenGL today bypasses WDDM with private buffer objects (256 slots for the whole adapter) and escapes. Its producer step therefore also moves it to WDDM allocations and submission; design that together with the record.
+
 The record does not lift every refusal: some come from the shader compiler's descriptor slots. List those before resuming FL11.
 
 ## Step 4: flip-based present
@@ -190,6 +192,10 @@ Order:
 3. Run translated GFX IBs in one nonzero VMID, behind a probe.
 4. Use one VMID per process, with invalidation on reuse. Switch, default 0.
 5. Then replace the fixed RAM segment with scattered pages.
+
+Start the design from how the miniport presents system RAM to VidMm (one small contiguous segment treated as VRAM, no aperture segment), not from `vidmm.c`.
+
+Separate small fix, not blocked by this step: under memory pressure `DxgkRender` returns `STATUS_DEVICE_BUSY` without waiting for a fence, and D3D11 drops the whole command buffer (`ps4dxgkrnl/dma.c`, `vidmm.c`).
 
 Do not write 3 to 5 before 2 has console evidence. Until then, treat the driver as having no isolation between GPU clients.
 
