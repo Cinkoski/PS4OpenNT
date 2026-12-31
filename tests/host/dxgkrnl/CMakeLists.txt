@@ -100,6 +100,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.submit_backpressure dxgkrnl-submit-backpressure-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(dxgkrnl.present_worker_priority present-worker-priority-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.zero_reservation dxgkrnl-zero-reservation-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.vidpn_targets dxgkrnl-vidpn-targets-test.py
