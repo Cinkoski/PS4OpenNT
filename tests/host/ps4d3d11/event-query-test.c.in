@@ -39,6 +39,7 @@ typedef UINT D3D10DDI_QUERY;
 typedef uint64_t UINT64;
 typedef unsigned char BYTE, UCHAR;
 typedef uint16_t USHORT;
+typedef char CHAR;
 #define RTL_NUMBER_OF(a) (sizeof(a) / sizeof((a)[0]))
 typedef uint32_t ULONG;
 typedef int32_t LONG;
@@ -50,6 +51,7 @@ typedef BOOL BOOLEAN;
 #include <stddef.h>
 #include <libernt/drivers/directx/ps4_wddm_3d.h>
 #include <ps4/ps4_umd_stats.h>
+#include <ps4/ps4gpu_uapi.h>
 typedef UINT D3DDDIFORMAT;
 typedef struct { LONG left, top, right, bottom; } RECT;
 #include <ps4/softgpu_2d_shared.h>
@@ -68,6 +70,7 @@ typedef struct
     D3DDDI_ALLOCATIONLIST *pNewAllocationList;
     VOID *pNewPatchLocationList;
 } D3DDDICB_RENDER;
+typedef struct { VOID *hDevice, *pPrivateDriverData; UINT PrivateDriverDataSize; } D3DDDICB_ESCAPE;
 enum { D3D10DDIRESOURCE_BUFFER = 1, D3D11DDIRESOURCE_BUFFEREX = 6 };
 enum
 {
@@ -99,6 +102,8 @@ typedef struct _PS4_D3D11_QUERY
     HRESULT EventError;
     UINT64 StartVertices, EndVertices, StartPrimitives, EndPrimitives;
     UINT64 FirstSample, EndSample, FirstMissed, SamplesPassed, GpuTimestamp;
+    ULONG StartResets;
+    BOOL StartResetsKnown;
     BOOL Missed;
     UINT64 StartCsInvocations, EndCsInvocations;
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
@@ -136,7 +141,12 @@ typedef struct
     BYTE *pCommandBuffer;
     D3DDDI_ALLOCATIONLIST *pAllocationList;
     D3D10DDI_HRTDEVICE hRTDevice;
-    struct { HRESULT (*pfnRenderCb)(VOID *, D3DDDICB_RENDER *); } KTCallbacks;
+    struct
+    {
+        HRESULT (*pfnRenderCb)(VOID *, D3DDDICB_RENDER *);
+        HRESULT (*pfnEscapeCb)(VOID *, D3DDDICB_ESCAPE *);
+    } KTCallbacks;
+    struct { struct { VOID *handle; } hRTAdapter; } *Adapter;
     PS4_D3D11_QUERY_STREAM Occlusion, PipelineStats, Timestamps, SoStats;
     BOOL HasHardwarePipelineStats, HasSoStats;
     BOOL HasGpuPredication, HasGpuPredicatedCopy, PredicateValue;
@@ -168,6 +178,8 @@ static UINT Submits, Locks, Unlocks, Allocations, Completed, LastWrite[8];
 static UINT Deallocations, SubmitAtDeallocation, Waits;
 static BOOL SkipTimestampWrites;
 static UINT64 TimestampBase;
+static UINT GfxResets, StateVersion, Escapes;
+static HRESULT EscapeResult;
 
 static void Ps4SetError(PS4_D3D11_DEVICE *dev, HRESULT hr)
 {
@@ -224,6 +236,20 @@ static HRESULT Render(VOID *device, D3DDDICB_RENDER *render)
     render->NewCommandBufferSize = sizeof(Commands);
     render->NewPatchLocationListSize = sizeof(Patches) / sizeof(*Patches);
     return S_OK;
+}
+
+/* The miniport's answer to a state query. */
+static HRESULT EscapeCb(VOID *adapter, D3DDDICB_ESCAPE *escape)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_STATE *state = escape->pPrivateDriverData;
+
+    CHECK(adapter == &Device && escape->hDevice == &Device && escape->PrivateDriverDataSize == sizeof(*state));
+    CHECK(state->Header.Magic == PS4GPU_ESCAPE_MAGIC && state->Header.Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE &&
+          state->Header.Size == sizeof(*state) && !state->Header.Reserved);
+    ++Escapes;
+    state->Version = StateVersion;
+    state->GfxEngineResets = StateVersion < 3 ? 0 : GfxResets;
+    return EscapeResult;
 }
 
 static HRESULT Ps4LockAllocation(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE alloc,
@@ -323,6 +349,9 @@ static BOOL Ps4QueueLinearCopy(PS4_D3D11_DEVICE *dev, D3DKMT_HANDLE src, UINT sr
 static VOID Ps4MarkResourceQueued(PS4_D3D11_DEVICE *dev, PS4_D3D11_RESOURCE *res) { CHECK(dev == &Device && res); }
 
 @Ps4CopyStructureCount@
+@Ps4QueryKernelCounters@
+@Ps4ReadGfxResets@
+@Ps4GpuClockDisjoint@
 @Ps4DestroyQuery@
 @Ps4QueryBegin@
 @Ps4QueryEnd@
@@ -337,6 +366,7 @@ static void Destroy(UINT i)
 
 static void Reset(void)
 {
+    static __typeof__(*Device.Adapter) adapter = {{&Device}};
     UINT i;
     for (i = 0; i < sizeof(Queries) / sizeof(*Queries); ++i)
         Destroy(i);
@@ -376,7 +406,10 @@ static void Reset(void)
         .hRTDevice = {&Device}, .pCommandBuffer = (BYTE *)Commands, .CommandBufferSize = sizeof(Commands),
         .PatchLocationListSize = sizeof(Patches) / sizeof(*Patches),
         .pAllocationList = AllocationList, .AllocationListSize = sizeof(AllocationList) / sizeof(*AllocationList),
-        .KTCallbacks = {Render}};
+        .KTCallbacks = {Render, EscapeCb}, .Adapter = &adapter};
+    GfxResets = Escapes = 0;
+    StateVersion = PS4GPU_WDDM_STATE_VERSION;
+    EscapeResult = S_OK;
     Error = SubmitResult = LockResult = AllocationResult = S_OK;
     SkipTimestampWrites = FALSE;
     TimestampBase = 0;
@@ -499,7 +532,8 @@ static void CheckDisjointLifecycle(void)
     CHECK(GetDisjoint(2, &disjoint) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING &&
           disjoint.Frequency == 123 && !disjoint.Disjoint);
     CHECK(Submits == 1);
-    TimestampBase = 50; /* Model the counter moving backwards across submissions. */
+    TimestampBase = 50; /* A reset between the submissions restarts the counter. */
+    ++GfxResets;
     CHECK(Ps4FlushCommandBuffer(&Device) == S_OK);
     CHECK(GetTimestamp(0, &last, pending) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING && !last);
     Completed = 2;
@@ -511,6 +545,41 @@ static void CheckDisjointLifecycle(void)
     CHECK(GetData(2, NULL, pending) == PS4_DXGI_DDI_ERR_WASSTILLDRAWING);
     End(2);
     CHECK(GetData(2, NULL, pending) == S_OK);
+    /* That reset does not count against the next interval. */
+    CHECK(GetDisjoint(2, &disjoint) == S_OK && !disjoint.Disjoint);
+    ++GfxResets;
+    CHECK(GetDisjoint(2, &disjoint) == S_OK && disjoint.Disjoint);
+
+    /* Without a kernel driver that counts resets, at either end, nothing vouches for the clock. */
+    for (UINT failure = 0; failure < 6; ++failure)
+    {
+        const BOOL at_begin = failure < 3;
+        for (UINT step = 0; step < 2; ++step)
+        {
+            if (step == !at_begin)
+            {
+                if (failure % 3 == 0)
+                    StateVersion = 2;
+                else if (failure % 3 == 1)
+                    EscapeResult = E_FAIL;
+                else
+                    Device.KTCallbacks.pfnEscapeCb = NULL;
+            }
+            if (!step)
+                Begin(2);
+            else
+            {
+                End(2);
+                CHECK(GetDisjoint(2, &disjoint) == S_OK && disjoint.Disjoint);
+            }
+            StateVersion = PS4GPU_WDDM_STATE_VERSION;
+            EscapeResult = S_OK;
+            Device.KTCallbacks.pfnEscapeCb = EscapeCb;
+        }
+    }
+    Begin(2);
+    End(2);
+    CHECK(GetDisjoint(2, &disjoint) == S_OK && !disjoint.Disjoint);
 }
 
 static void CheckTimestampSourceAndValidity(void)
@@ -539,7 +608,8 @@ static void CheckTimestampSourceAndValidity(void)
             CHECK(!Device.CommandOffset && !Device.PatchLocationCount);
         CHECK(GetTimestamp(0, &ticks, pending) == S_OK && ticks == (source ? 100 : 1000));
         CHECK(GetDisjoint(1, &disjoint) == S_OK && disjoint.Frequency == 10000000 &&
-              disjoint.Disjoint == (BOOL)source);
+              !disjoint.Disjoint);
+        CHECK(Escapes == (source ? 2 : 0));
     }
 
     for (UINT failedSubmit = 0; failedSubmit < 2; ++failedSubmit)
@@ -562,7 +632,7 @@ static void CheckTimestampSourceAndValidity(void)
             CHECK(GetDisjoint(1, &disjoint) == D3DDDIERR_DEVICEREMOVED &&
                   disjoint.Frequency == 123 && !disjoint.Disjoint);
         else
-            CHECK(GetDisjoint(1, &disjoint) == S_OK && disjoint.Disjoint &&
+            CHECK(GetDisjoint(1, &disjoint) == S_OK && !disjoint.Disjoint &&
                   disjoint.Frequency == Device.ExperimentalTimestampHz);
         ticks = 123;
         CHECK(GetTimestamp(0, &ticks, pending) == D3DDDIERR_DEVICEREMOVED && ticks == 123);

@@ -211,7 +211,7 @@ Both logs, complete, are the test result.
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
   (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), `GfxExperimentalMsaaTargets` and
-  `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
+  `GfxTimestampProbe`, which also makes the driver take timestamps from the GPU clock. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
   `GfxSeparateVsSrvProbe` and `GfxResourceMinLodTest`.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
@@ -457,7 +457,18 @@ A line `Draw: ran with result 1 value 1` names the command, the query result and
 `_gpu` cases pass on a console.
 
 `query_timestamps` prints the values and the frequency. The driver takes them from the CPU
-unless `GfxTimestampProbe` and `GfxTimestampHz` are set.
+unless `GfxTimestampProbe` is `1`. To qualify the GPU clock, after which it can be on by
+default on a PS4 Slim:
+
+1. Run `ps4d3d11test -gates on` and restart. `ps4gpu.log` must have
+   `GFX7 timestamps use N Hz (measured)` with nearly the same N in several boots. An earlier
+   run used 99,762,000 Hz.
+2. `query_timestamps` must print that frequency and `disjoint 0`, and pass. Repeat it after
+   several minutes of idle time and while another process renders.
+3. `dxgi_apitest query_order` with `PS4_D3D11_TIMESTAMP=1` must pass on a feature level 11_0
+   device, which needs `GfxFeatureLevel11Test`.
+4. Repeat 2 after a recovered GPU reset (`tdrs` of the `PS4_WDDM_COUNTS` line of `ps4ctl` has grown), to
+   show that the clock runs at the same rate afterwards.
 
 DXVK on lavapipe ignores predicates and rejects the overflow predicate, so there the
 `predicate_*` cases fail except `predicate_hint`. It also draws nothing for rasterized

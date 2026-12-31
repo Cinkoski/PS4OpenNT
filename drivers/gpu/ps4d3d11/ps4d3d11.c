@@ -13113,6 +13113,51 @@ Ps4DestroyQuery(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     }
 }
 
+/* FALSE if the kernel driver does not know the query or this size of it. */
+static BOOL
+Ps4QueryKernelCounters(
+    PS4_D3D11_DEVICE *Dev,
+    ULONG Op,
+    PS4GPU_ESCAPE_HEADER *Query,
+    UINT Size)
+{
+    D3DDDICB_ESCAPE Escape = {0};
+
+    ZeroMemory(Query, Size);
+    Query->Magic = PS4GPU_ESCAPE_MAGIC;
+    Query->Op = Op;
+    Query->Size = Size;
+    Query->AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Escape.hDevice = Dev->hRTDevice.handle;
+    Escape.pPrivateDriverData = Query;
+    Escape.PrivateDriverDataSize = Size;
+    return SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) &&
+           Query->Status == 0;
+}
+
+/* How often the GFX engine was reset. FALSE if the kernel driver cannot tell. */
+static BOOL
+Ps4ReadGfxResets(PS4_D3D11_DEVICE *Dev, ULONG *Resets)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_STATE State;
+
+    if (Dev->KTCallbacks.pfnEscapeCb == NULL ||
+        !Ps4QueryKernelCounters(Dev, PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE, &State.Header, sizeof(State)) ||
+        State.Version < 3U)
+        return FALSE;
+    *Resets = State.GfxEngineResets;
+    return TRUE;
+}
+
+/* The counter runs from a fixed clock, so only a reset since Begin can break it. */
+static BOOL
+Ps4GpuClockDisjoint(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query)
+{
+    ULONG Resets;
+
+    return !Query->StartResetsKnown || !Ps4ReadGfxResets(Dev, &Resets) || Resets != Query->StartResets;
+}
+
 static VOID APIENTRY
 Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
 {
@@ -13165,6 +13210,8 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     Q->StartVertices = Dev->TotalVertices;
     Q->StartPrimitives = Dev->TotalPrimitives;
     Q->StartCsInvocations = Dev->TotalCsInvocations;
+    if (Dev->ExperimentalTimestampHz && Q->Type == D3D10DDI_QUERY_TIMESTAMPDISJOINT)
+        Q->StartResetsKnown = Ps4ReadGfxResets(Dev, &Q->StartResets);
 }
 
 static HRESULT
@@ -13458,8 +13505,7 @@ Ps4QueryGetData(
                 if (Dev->ExperimentalTimestampHz)
                 {
                     Out->Frequency = Dev->ExperimentalTimestampHz;
-                    /* Boot calibration alone cannot certify continuity across GPU resets. */
-                    Out->Disjoint = TRUE;
+                    Out->Disjoint = Ps4GpuClockDisjoint(Dev, Q);
                 }
                 else
                 {
@@ -13818,28 +13864,6 @@ static VOID APIENTRY Ps4CommandListExecute(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMAND
 
 /* Room for the fields of Ps4DescribeKernelTimes with ten digits each. */
 #define PS4_KERNEL_TIMES_TEXT 512U
-
-/* FALSE if the kernel driver does not know the query or this size of it. */
-static BOOL
-Ps4QueryKernelCounters(
-    PS4_D3D11_DEVICE *Dev,
-    ULONG Op,
-    PS4GPU_ESCAPE_HEADER *Query,
-    UINT Size)
-{
-    D3DDDICB_ESCAPE Escape = {0};
-
-    ZeroMemory(Query, Size);
-    Query->Magic = PS4GPU_ESCAPE_MAGIC;
-    Query->Op = Op;
-    Query->Size = Size;
-    Query->AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
-    Escape.hDevice = Dev->hRTDevice.handle;
-    Escape.pPrivateDriverData = Query;
-    Escape.PrivateDriverDataSize = Size;
-    return SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) &&
-           Query->Status == 0;
-}
 
 /* The change of every counter since the last call. FALSE for the first call. */
 static BOOL

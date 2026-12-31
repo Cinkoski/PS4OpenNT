@@ -40,7 +40,7 @@ static const struct
     {"GfxMsaaD16SrvProbe", true, true}, {"GfxMsaaD32S8SrvsProbe", true, true}, {"GfxMsaaIntegerClearProbe", true, true},
     {"GfxMsaaFormatsProbe", true, true}, {"GfxMsaaOpaqueFormatsProbe", true, true},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
-    {"GfxTimestampProbe", false}, /* Only measures and logs the clock. */
+    {"GfxTimestampProbe", false}, /* Also takes timestamps from the GPU clock. */
     {"GfxConditionalExecProbe", true, true}, {"GfxPipelineStatsProbe", true, true},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
