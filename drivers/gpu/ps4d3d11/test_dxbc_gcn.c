@@ -4617,7 +4617,16 @@ run_point_gs(void)
         goto done;
     sm4[10] = 1u;
     Ps4GcnFreeProgram(&es);
-    layout.InputMask[7] = 1u; /* not provided by VS */
+    memset(&layout, 0, sizeof(layout));
+    layout.InputVertices = 1u;
+    layout.InputMask[7] = 1u; /* The VS does not provide it, so the ring gets zero. */
+    layout.EsItemDwords = 1u;
+    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
+                                 PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
+        !es.Code || verify_point_program("MissingOutputES", &es))
+        goto done;
+    Ps4GcnFreeProgram(&es);
+    layout.EsItemDwords = 2u;
     if (!Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                    PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
         es.Code || !es.ErrorMsg[0])

@@ -3772,6 +3772,59 @@ done:
     return result;
 }
 
+/* The GS reads o0.xyzw, o1.xyzw and o2.x. The vertex shader has only o0.xyzw and o1.xy. */
+static int
+test_export_shader_missing_outputs(void)
+{
+    const char *name = "DXBC vertex shader as ES without all GS inputs";
+    const uint64_t table_base = UINT64_C(0x100000), ring_base = UINT64_C(0x9000000);
+    const PS4_GCN_POINT_GS_LAYOUT layout = {
+        .InputMask = {0xfu, 0xfu, 0x1u}, .EsItemDwords = 9u, .InputVertices = 1u
+    };
+    uint32_t table[8] = {0}, ring[10], table_address[2] = {(uint32_t)table_base, 0u}, start, i;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    static GCN2_SEM_VM vm;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 1u);
+    start = sm4_begin(&builder, 0x65u);
+    sm4_destination(&builder, 2u, 1u, 3u);
+    sm4_end(&builder, start);
+    sm4_mov(&builder, 2u, 0u, 15u, 1u, 0u, 0x00u);
+    sm4_mov(&builder, 2u, 1u, 3u, 1u, 0u, 0x00u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+    if (Ps4GcnCompileDxbcPointEs(builder.Data, builder.Len, NULL, 0u, 0u, &layout, 16u, &program))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, program.ErrorMsg);
+        return -1;
+    }
+    memset(ring, 0xcd, sizeof(ring));
+    set_buffer_descriptor(&table[4], ring_base, sizeof(ring));
+    init_program_vm(&vm, &program, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, table_address, 2u);
+    Gcn2SemSetLaneVgpr(&vm, 0u, 0u, 5u);
+    if (Gcn2SemMapMemory(&vm, table_base, table, sizeof(table), 0) ||
+        Gcn2SemMapMemory(&vm, ring_base, ring, sizeof(ring), 1) || Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (i = 0u; i < ARRAY_SIZE(ring); ++i)
+        if (ring[i] != (i < 6u ? 5u : i < 9u ? 0u : 0xcdcdcdcdu))
+        {
+            fprintf(stderr, "FAIL [%s]: ring DWORD %u = 0x%08x\n", name, i, ring[i]);
+            goto done;
+        }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
 static int
 test_geometry_shader_system_outputs(void)
 {
@@ -4089,6 +4142,7 @@ main(int argc, char **argv)
     failures += test_gs_so_probe_fixture() != 0;
 #endif
     failures += test_instanced_export_shader() != 0;
+    failures += test_export_shader_missing_outputs() != 0;
     failures += test_gs_raster_stream() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
     failures += test_wide_geometry_shader() != 0;

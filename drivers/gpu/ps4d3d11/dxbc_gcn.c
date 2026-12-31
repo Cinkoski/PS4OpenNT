@@ -5671,14 +5671,27 @@ static void
 emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t desc_offset)
 {
     const uint32_t ring_offset = is_domain_shader(c) ? SGPR_DS_ES_RING_OFFSET : SGPR_ES_RING_OFFSET;
+    const uint32_t zero = c->ScratchAddr[0];
     uint32_t r, ch, item = 0u;
+    int has_zero = 0;
 
     load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, desc_offset);
     for (r = 0u; r < MAX_IO_REGS; ++r)
         for (ch = 0u; ch < 4u; ++ch)
-            if (layout->InputMask[r] & (1u << ch))
-                emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 0u, SGPR_TMP_DESC4, ring_offset, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
+        {
+            /* Direct3D leaves an input that no output supplies undefined; the GS reads zero. */
+            const int supplied = (c->Outputs[r].Mask & (1u << ch)) != 0u;
+
+            if (!(layout->InputMask[r] & (1u << ch)))
+                continue;
+            if (!supplied && !has_zero)
+            {
+                emit_v_mov_imm(c, zero, 0u);
+                has_zero = 1;
+            }
+            emit_mubuf_flags(c, MUBUF_STORE_DWORD, supplied ? (uint32_t)c->Outputs[r].VgprBase + ch : zero,
+                             0u, SGPR_TMP_DESC4, ring_offset, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
+        }
     emit_waitcnt(c, WAITCNT_VM0);
     emit_sopp(c, SOPP_ENDPGM, 0);
 }
@@ -10863,14 +10876,8 @@ compile_dxbc_attempt(
         }
         for (r = 0u; r < MAX_IO_REGS; ++r)
         {
-            uint32_t mask = EsLayout->InputMask[r];
-            if (mask & ~ctx.Outputs[r].Mask)
-            {
-                ctx_fail(&ctx, "ES does not supply all GS input components of register %u", r);
-                goto fail;
-            }
             for (ch = 0u; ch < 4u; ++ch)
-                items += (mask >> ch) & 1u;
+                items += (EsLayout->InputMask[r] >> ch) & 1u;
         }
         /* A GS without vertex inputs still has a one-DWORD ring item. */
         if (!items)
