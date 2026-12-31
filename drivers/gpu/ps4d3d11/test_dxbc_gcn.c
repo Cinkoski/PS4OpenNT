@@ -18,6 +18,7 @@
 #include "../ps4gpu/ps4_vs_so_dxbc_probe.h"
 
 #include <stdint.h>
+#include <ps4/ps4_3d_srv_table.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2628,6 +2629,33 @@ run_synth_vs_input_layout(void)
         fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: missing VB31 usage mask 0x%08x\n",
                 meta.UsedVbMask);
         return -1;
+    }
+    {
+        /* A buffer behind an SRV slot: its V# and, in the dimensions, its stride. */
+        const uint32_t desc = PS4_3D_SRV_BLOCK_DESC(PS4_3D_VS_TBL_SRV_BLOCK, PS4_GCN_FIRST_VB_SRV);
+        const uint32_t dims = PS4_3D_SRV_BLOCK_DIM(PS4_3D_VS_TBL_SRV_BLOCK, PS4_GCN_FIRST_VB_SRV);
+        PS4_GCN_INPUT_ELEMENT spilled[4];
+        PS4_GCN_PROGRAM prog;
+        uint32_t i, found = 0u;
+
+        memcpy(spilled, layout, sizeof(spilled));
+        for (i = 0u; i < 4u; ++i)
+            if (spilled[i].InputSlot == 31u)
+                spilled[i].InputSlot = PS4_GCN_FIRST_VB_SRV;
+        if (Ps4GcnCompileDxbc(b.Data, b.Len, isgn, 5u, osgn, 3u, spilled, 4u, 0, &prog))
+        {
+            fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: %s\n", prog.ErrorMsg);
+            return -1;
+        }
+        for (i = 0u; i < prog.CodeDwords; ++i)
+            found |= (prog.Code[i] == desc) | (prog.Code[i] == dims) << 1;
+        if (found != 3u || prog.UsedVbMask != 1u || prog.CodeDwords != meta.CodeDwords)
+        {
+            fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: vertex buffer in an SRV slot, %u\n", found);
+            Ps4GcnFreeProgram(&prog);
+            return -1;
+        }
+        Ps4GcnFreeProgram(&prog);
     }
     if (!st.HasAddS10V0)
     {

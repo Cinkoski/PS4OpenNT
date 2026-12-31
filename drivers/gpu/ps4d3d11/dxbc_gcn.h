@@ -285,9 +285,13 @@ typedef struct _PS4_GCN_PS_LANES
 
 uint8_t Ps4GcnPackComponentLinkage(const PS4_GCN_COMPONENT_LINKAGE *Plan);
 
+/* An input slot from here to 127 names a vertex buffer behind that slot of the VS SRV table: a
+ * raw buffer whose width is the vertex stride. For records without vertex buffers 4..31. */
+#define PS4_GCN_FIRST_VB_SRV 100u
+
 typedef struct _PS4_GCN_INPUT_ELEMENT
 {
-    uint32_t InputSlot;         /* Vertex buffer slot 0..3 */
+    uint32_t InputSlot;         /* Vertex buffer slot 0..31, or from PS4_GCN_FIRST_VB_SRV */
     uint32_t AlignedByteOffset; /* Byte offset within vertex stride */
     uint32_t DxgiFormat;        /* DXGI_FORMAT value */
     uint32_t InputRegister;     /* VS v# input register index */

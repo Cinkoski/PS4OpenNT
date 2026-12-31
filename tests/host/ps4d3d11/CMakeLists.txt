@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|const PS4_D3D11_VERTEX_STREAM \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -38,7 +38,7 @@ foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMa
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
               Ps4InitDrawPool Ps4PlanMappedStage Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord
               Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4EmitGsBindings
-              Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader
+              Ps4UsesExtSrvSlots Ps4ExtSrvVb Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader
               Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4EmitDispatch
               Ps4SoActiveSlots Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
@@ -244,7 +244,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetLayerCopyVs Ps4DestroyLayerCopies Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
-              Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
+              Ps4ExtSrvVb Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
               Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitPsUavs
               Ps4SlotRange Ps4EmitPsUavCounters Ps4EmitMappedBindings
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings

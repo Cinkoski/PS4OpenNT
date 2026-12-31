@@ -23,6 +23,7 @@ C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 C_ASSERT(PS4_3D_MAX_VS_SRVS == PS4_3D_MAX_PS_SRVS);
 /* What Ps4UsesExtSrvSlots reads at a time, and the bits of the hashes of the device. */
 C_ASSERT(PS4_GCN_UNUSED_BINDING == 0xFFU);
+C_ASSERT(PS4_GCN_FIRST_VB_SRV + PS4_3D_EXTENDED_VBS == PS4_3D_SRV_SLOTS);
 C_ASSERT((PS4_3D_SRV_SLOTS - PS4_3D_SRV_BASE_SLOTS) % sizeof(UINT64) == 0);
 C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->AllocationHeads) == 256U);
 C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->Links) == 64U);
@@ -2075,19 +2076,23 @@ Ps4KeepLowStreams(
     return TRUE;
 }
 
-/* Moves the vertex buffers that the vertex shader reads to slots 0..3, if there are no more
- * than four. Runs after Ps4ResolveVertexStreams, and Layout may already be Remapped. */
+/* Moves the vertex buffers that the vertex shader reads to slots 0..3. If Spilled is not NULL,
+ * the rest goes there, for the SRV slots from PS4_GCN_FIRST_VB_SRV; FALSE if that is not
+ * possible. Runs after Ps4ResolveVertexStreams, and Layout may already be Remapped. */
 static BOOL
 Ps4PackLowStreams(
     const PS4_D3D11_DEVICE *Dev,
     const PS4_D3D11_ELEMENT_LAYOUT **Layout,
     PS4_D3D11_ELEMENT_LAYOUT *Remapped,
-    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS])
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS],
+    PS4_D3D11_VERTEX_STREAM Spilled[PS4_3D_EXTENDED_VBS],
+    UINT *SpilledCount)
 {
     PS4_D3D11_VERTEX_STREAM Packed[PS4_3D_MAX_VBS] = {0};
     UCHAR Slots[PS4_3D_MAX_WDDM_VBS];
     UINT Used = 0, i;
 
+    *SpilledCount = 0;
     if (Ps4KeepLowStreams(Dev, *Layout, Streams))
         return TRUE;
     FillMemory(Slots, sizeof(Slots), 0xFF);
@@ -2098,10 +2103,19 @@ Ps4PackLowStreams(
 
         if (Slots[*Slot] == 0xFFU)
         {
-            if (Used == PS4_3D_MAX_VBS)
-                return FALSE;
-            Packed[Used] = Streams[*Slot];
-            Slots[*Slot] = (UCHAR)Used++;
+            if (Used < PS4_3D_MAX_VBS)
+            {
+                Packed[Used] = Streams[*Slot];
+                Slots[*Slot] = (UCHAR)Used++;
+            }
+            else
+            {
+                /* The descriptor of a raw SRV has a whole dword as its base. */
+                if (Spilled == NULL || (Streams[*Slot].Offset & 3U) != 0)
+                    return FALSE;
+                Spilled[*SpilledCount] = Streams[*Slot];
+                Slots[*Slot] = (UCHAR)(PS4_GCN_FIRST_VB_SRV + (*SpilledCount)++);
+            }
         }
         *Slot = Slots[*Slot];
     }
@@ -9606,11 +9620,23 @@ typedef struct _PS4_EXT_SRVS
     const UCHAR *Slots;          /* t# per table slot; NULL if the stage has no sections. */
     PS4_D3D11_SRV *const *Views; /* By t#. */
     BOOL VolumeMips;             /* The program reads mips of volumes through the tables of the base slots. */
+    const PS4_D3D11_VERTEX_STREAM *Vbs; /* Vertex buffers of the slots from PS4_GCN_FIRST_VB_SRV. */
+    UINT VbCount;
 } PS4_EXT_SRVS;
+
+/* The vertex buffer of a slot, or NULL if it is for a view. */
+static const PS4_D3D11_VERTEX_STREAM *
+Ps4ExtSrvVb(const PS4_EXT_SRVS *Srvs, UINT Slot)
+{
+    return Slot >= PS4_GCN_FIRST_VB_SRV && Slot - PS4_GCN_FIRST_VB_SRV < Srvs->VbCount ?
+           &Srvs->Vbs[Slot - PS4_GCN_FIRST_VB_SRV] : NULL;
+}
 
 static BOOL
 Ps4IsExtSrvSlot(const PS4_EXT_SRVS *Srvs, UINT Slot)
 {
+    if (Ps4ExtSrvVb(Srvs, Slot) != NULL)
+        return TRUE;
     return Srvs->Slots[Slot] != PS4_GCN_UNUSED_BINDING &&
            (Slot >= PS4_3D_SRV_BASE_SLOTS || (Srvs->BaseSlots & (1U << Slot)) != 0);
 }
@@ -9637,6 +9663,13 @@ Ps4MeasureExtSrvs(const PS4_EXT_SRVS *Stages, UINT StageCount, UINT *Bytes, UINT
             if (!Used)
                 continue;
             ++*Bindings;
+            if (Ps4ExtSrvVb(&Stages[i], Slot) != NULL)
+            {
+                /* The shader has a view in the slot of a vertex buffer. */
+                if (Stages[i].Slots[Slot] != PS4_GCN_UNUSED_BINDING)
+                    return FALSE;
+                continue;
+            }
             /* The mip tables of a volume are built from the fixed record. The compiler gives
              * them to base slots only, so the volumes of other slots do not need them. */
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
@@ -9668,6 +9701,7 @@ Ps4EmitExtSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
 
         for (Slot = 0; Stages[i].Slots != NULL && Slot < PS4_3D_SRV_SLOTS; ++Slot)
         {
+            const PS4_D3D11_VERTEX_STREAM *Vb;
             PS4_D3D11_SRV *Srv;
             PS4_3D_SRV_BINDING *Binding;
             UINT AllocOff = 0;
@@ -9689,6 +9723,27 @@ Ps4EmitExtSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
             }
             Binding = (PS4_3D_SRV_BINDING *)((BYTE *)Cmd + Offset);
             ZeroMemory(Binding, sizeof(*Binding));
+            Vb = Ps4ExtSrvVb(&Stages[i], Slot);
+            if (Vb != NULL)
+            {
+                if (Vb->Resource != NULL && Vb->Resource->hAllocation != 0 &&
+                    Vb->Offset < Vb->Resource->ByteSize && Vb->Offset < Vb->Resource->TotalAllocBytes)
+                {
+                    /* The same descriptor as in the vertex buffer slots. */
+                    Binding->Format = PS4_3D_FMT_R32_FLOAT;
+                    Binding->Width = Vb->Stride;
+                    Binding->Height = Binding->DepthOrArray = Binding->MipLevels = 1U;
+                    Binding->PitchBytes = 4U;
+                    Binding->ByteSize = Vb->Resource->ByteSize - Vb->Offset;
+                    Binding->Flags = PS4_3D_SRV_FLAG_BUFFER;
+                    Ps4AddPatchAddr(Dev, CmdOff, Offset + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                                    Vb->Resource->hAllocation, Vb->Offset, FALSE);
+                    Ps4MarkResourceQueued(Dev, Vb->Resource);
+                }
+                Offset += (UINT)sizeof(*Binding);
+                ++Section->Count;
+                continue;
+            }
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
             if (Ps4FillSrvBinding(Srv, Binding, &AllocOff, Dev->HasHardwareResourceMinLod) &&
                 Binding->ByteSize != 0)
@@ -9724,7 +9779,7 @@ Ps4EmitDispatch(
     PS4_WDDM_3D_CMD *Cmd;
     UINT CmdOff;
     UINT i, ExtraPatches, ExtBytes, ExtBindings;
-    PS4_EXT_SRVS ExtSrvs;
+    PS4_EXT_SRVS ExtSrvs = {0};
     PS4_D3D11_QUERY *Predicate;
 
     if (Dev == NULL || Dev->Cs == NULL || !Dev->Cs->IsSupportedStage)
@@ -11221,6 +11276,8 @@ Ps4EmitDrawRecord(
     const PS4_D3D11_SHADER_VARIANT *ExportVar; /* The program whose exports reach the rasterizer. */
     BOOL SeparateSrvs = FALSE;
     BOOL PrivateVsSrvs; /* The VS has its own table, which VS sections fill. */
+    PS4_D3D11_VERTEX_STREAM SpilledVbs[PS4_3D_EXTENDED_VBS]; /* In the private table of the VS. */
+    UINT SpilledVbCount = 0;
     BOOL GsDescriptors = FALSE;
     ULONG TessTables = 0; /* PS4_3D_TESS_*_TABLE */
     PS4_GS_DRAW_BINDINGS MappedBindings[3]; /* GS, or HS, DS and GS. */
@@ -11468,11 +11525,13 @@ Ps4EmitDrawRecord(
         return;
     }
     /* The records store the viewports 1..15, or the patches behind a GS and several targets, in
-     * place of vertex buffers 4..31. */
+     * place of vertex buffers 4..31, which then go to SRV slots of the VS. */
     ViewportArray = PointGs && !GsSo &&
                     (Dev->SlicePass != 0 || (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT));
     if ((ViewportArray || (Tess && PointGs && Mrt)) &&
-        ((ViewportArray && Tess && Mrt) || !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams)))
+        ((ViewportArray && Tess && Mrt) ||
+         !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams,
+                            Dev->HasExperimentalSrvExt ? SpilledVbs : NULL, &SpilledVbCount)))
     {
         OutputDebugStringA("ps4d3d11: no space for the vertex buffers in the P43D record\n");
         Ps4SetError(Dev, E_NOTIMPL);
@@ -11721,7 +11780,7 @@ Ps4EmitDrawRecord(
         return;
     }
 
-    PrivateVsSrvs = Ps4UsesExtSrvSlots(VsVar->SrvSlots);
+    PrivateVsSrvs = SpilledVbCount != 0 || Ps4UsesExtSrvSlots(VsVar->SrvSlots);
     if (PsVar != NULL && !PrivateVsSrvs)
     {
         BOOL Conflict = FALSE;
@@ -11918,6 +11977,8 @@ Ps4EmitDrawRecord(
         ExtSrvs[0].Slots = VsVar->SrvSlots;
         ExtSrvs[0].Views = Dev->VsSrvs;
         ExtSrvs[0].VolumeMips = VsVar->UsesVolumeMipLoads;
+        ExtSrvs[0].Vbs = SpilledVbs;
+        ExtSrvs[0].VbCount = SpilledVbCount;
     }
     if (PsVar != NULL && Ps4UsesExtSrvSlots(PsVar->SrvSlots))
     {
