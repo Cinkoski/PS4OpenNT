@@ -6515,7 +6515,9 @@ Ps4CreateTessShaderCommon(
         Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
                                     &Shader->AdvancedInfo) == 0 &&
         Shader->AdvancedInfo.ShaderType == (Stage == PS4_GCN_STAGE_HS ? 3U : 4U);
-    if (!Shader->IsSupportedStage)
+    if (Shader->InterfaceCount != 0U)
+        Ps4LogShaderError(Shader, "no class linkage in this stage");
+    if (!Shader->IsSupportedStage || Shader->InterfaceCount != 0U)
         Ps4SetError(Dev, E_NOTIMPL);
 }
 
