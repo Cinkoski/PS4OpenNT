@@ -23,7 +23,8 @@ application patch for PS4 components. `patch-audit.tsv` classifies every
 remaining file and `SDK-BOUNDARY.md` records the retention policy. DWM and
 Win32k/GDI are consumed unchanged from LiberNT and must not appear in the
 patch. PS4 UMD loading, capabilities and shader metadata are not patched into
-the LiberNT D3D runtimes.
+the LiberNT D3D runtimes. The one change to a D3D runtime is
+`009-libernt-d3d11-class-linkage.patch`, which has nothing PS4-specific.
 
 `001-libernt-ps4.patch` and the patches below are the only supported
 LiberNT patches. The full system build (`tools/ps4nt.py build-system`) adds the packaged PS4 user-mode PE files
@@ -45,3 +46,8 @@ existing names. Remove it once the pin contains that commit.
 `GetDynamicTimeZoneInformationEffectiveYears` from `advapi32.dll`, which IL2CPP
 games import. It backports LiberNT commit e1ae5f19c0de. Remove it once the pin
 contains that commit.
+
+`009-libernt-d3d11-class-linkage.patch` adds Direct3D 11 class linkage to
+`d3d11.dll`, which refused such shaders before they reached a driver. A
+standalone module cannot replace it, because the runtime owns shader creation
+and `SetShader`. LiberNT has no equivalent; remove the patch once it does.

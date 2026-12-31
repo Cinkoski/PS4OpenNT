@@ -63,6 +63,7 @@ paths = [
     root / "integration/libernt/patches/006-libernt-ntfs-cache-writeback.patch",
     root / "integration/libernt/patches/007-libernt-ntfs-index-rollback.patch",
     root / "integration/libernt/patches/008-libernt-advapi32-timezone-years.patch",
+    root / "integration/libernt/patches/009-libernt-d3d11-class-linkage.patch",
     root / "integration/libernt/residual-source-map.tsv",
 ]
 for line in (root / "integration/libernt/residual-source-map.tsv").read_text(
@@ -153,6 +154,7 @@ prepare_residual_tree() {
         "$ROOT/integration/libernt/patches/006-libernt-ntfs-cache-writeback.patch"
         "$ROOT/integration/libernt/patches/007-libernt-ntfs-index-rollback.patch"
         "$ROOT/integration/libernt/patches/008-libernt-advapi32-timezone-years.patch"
+        "$ROOT/integration/libernt/patches/009-libernt-d3d11-class-linkage.patch"
     )
     for patch in "${patches[@]}"; do
         git -C "$tree" apply --check "$patch"

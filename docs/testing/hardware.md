@@ -176,9 +176,10 @@ Both logs, complete, are the test result.
   Set it to `0` to close the path; `-gates off` removes the value and so opens it again.
 - `GfxExperimentalPsUavs` is on by default on a PS4 Slim, where the full suite has passed
   with pixel-shader UAVs of buffers and textures. Set it to `0` to close the path.
-- `GfxExperimentalMsaaTargets` (gate `msaa-targets`) is off by default, because no console has
-  run it. It opens several render targets with samples, arrays with samples of every format,
-  and layered draws to them. It has no probe of its own and needs the MSAA probes.
+- `GfxExperimentalMsaaTargets` (gate `msaa-targets`) is on by default on a PS4 Slim, where the
+  full suite has passed with it. It opens several render targets with samples, arrays with
+  samples of every format, and layered draws to them. It has no probe of its own and needs
+  the MSAA probes. Set it to `0` to close the path.
 - `GfxTextureFormats` is on by default on a PS4 Slim. It opens textures of `R32G32B32`,
   `R8G8_B8G8` and `G8R8_G8B8`. Set it to `0` to close the path.
 - `GfxDepthMips` is on by default on a PS4 Slim: a depth texture with mips and shader
@@ -200,9 +201,9 @@ Both logs, complete, are the test result.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
-  `queries`, `tess`, `cs`, `fl11` or `omuav` one group,
-  `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
-  but `dynamic_linkage` should pass; that has not been tried.
+  `queries`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
+  group, `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
+  should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
   start and 3 after a hang.
 
@@ -529,6 +530,24 @@ self-test passes at the start; `-gates on` has no value for it.
 
 DXVK on lavapipe passes all of them but `cs_uav_texture3d_slices`, where it ignores the
 first slice of the view.
+
+### Class linkage cases
+
+The `linkage` cases use a feature level 11_0 device, so they need `-gates on` and a restart
+like the `tess` cases.
+Their shaders are compiled ahead of time from `linkage.hlsl`, because Wine's `d3dcompiler_47.dll`
+has no interfaces. Start with `linkage_functions`, whose classes have no data.
+
+They need the `d3d11.dll` of an image that was built with `009-libernt-d3d11-class-linkage.patch`;
+new drivers on an older image are not enough, so [deploy the complete system](../build-and-deploy.md).
+If all of them print `SKIP` because the runtime has no class linkage, the image is older than the patch.
+
+- `linkage_members` fails only for the instances with a first vector above 0 if the runtime
+  passes the offset of an instance in bytes and not in vectors.
+- `linkage_images` and `linkage_mixed` need the textures `t0` to `t3` and the samplers `s0` and `s1`:
+  a linear filter adds 10 to each byte.
+- `linkage_indexed` and `linkage_branches` draw with one shader object and 8 instances, then with
+  8 others. Pixels 0 to 9 belong to the first set.
 
 ### Output-merger UAV cases
 

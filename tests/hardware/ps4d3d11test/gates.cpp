@@ -47,7 +47,7 @@ static const struct
     {"GfxExperimentalSrvExt", true}, {"GfxFeatureLevel11Test", false},
     {"GfxExperimentalPsUavs", true}, {"GfxShaderScratch", true},
     {"GfxTextureFormats", true}, {"GfxDepthMips", true},
-    {"GfxExperimentalMsaaTargets", false},
+    {"GfxExperimentalMsaaTargets", true},
 };
 
 static const char ClassKey[] =

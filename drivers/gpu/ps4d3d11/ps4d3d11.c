@@ -1600,6 +1600,20 @@ Ps4InstallShaderProgram(
     return S_OK;
 }
 
+/* One line that says which shader the driver cannot use, and why. */
+static VOID
+Ps4LogShaderError(const PS4_D3D11_SHADER *Shader, const CHAR *Message)
+{
+    static const CHAR *const Stages[] = {"PS", "VS", "CS", "GS", "ES", "GS copy VS", "HS", "DS", "LS"};
+    CHAR Line[384];
+
+    C_ASSERT(ARRAYSIZE(Stages) == PS4_GCN_STAGE_LS + 1);
+    _snprintf(Line, sizeof(Line) - 1, "ps4d3d11: %s of %u DWORDs, %u interface slots: %s\n",
+              Stages[Shader->Stage], Shader->CodeDwords, Shader->InterfaceCount, Message);
+    Line[sizeof(Line) - 1] = 0;
+    OutputDebugStringA(Line);
+}
+
 static HRESULT
 Ps4CompileShaderVariantInternal(
     PS4_D3D11_DEVICE *Dev,
@@ -1622,7 +1636,10 @@ Ps4CompileShaderVariantInternal(
     ZeroMemory(&Prog, sizeof(Prog));
     memset(Prog.ParamRegMap, 0xFF, sizeof(Prog.ParamRegMap));
     if (So != NULL && Shader->InterfaceCount != 0U)
+    {
+        Ps4LogShaderError(Shader, "no class linkage with stream output");
         return E_NOTIMPL;
+    }
     if (So != NULL)
     {
         CompileRes = Ps4GcnCompileDxbcVsSoSlots(Shader->CodeCopy, Shader->CodeDwords,
@@ -1633,7 +1650,11 @@ Ps4CompileShaderVariantInternal(
     else if (Shader->InterfaceCount != 0U)
     {
         if (!Shader->InterfacesBound || SeparateSrvs)
+        {
+            Ps4LogShaderError(Shader, SeparateSrvs ? "no class linkage with an SRV table for the VS" :
+                                                     "no class instances are bound");
             return E_NOTIMPL;
+        }
         CompileRes = Ps4GcnCompileDxbcLinked(
             Shader->CodeCopy, Shader->CodeDwords,
             Shader->InputSigCount ? Shader->InputSig : NULL, Shader->InputSigCount,
@@ -1666,9 +1687,9 @@ Ps4CompileShaderVariantInternal(
     {
         Ps4DumpFailedDxbc(Shader, CompileOptions, &Prog);
         if (Prog.ErrorMsg[0])
-            OutputDebugStringA(Prog.ErrorMsg);
+            Ps4LogShaderError(Shader, Prog.ErrorMsg);
         Ps4GcnFreeProgram(&Prog);
-        return E_FAIL;
+        return Shader->InterfaceCount != 0U ? E_NOTIMPL : E_FAIL;
     }
 
     Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount, LayoutHash, CompileOptions,
@@ -6494,7 +6515,9 @@ Ps4CreateTessShaderCommon(
         Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
                                     &Shader->AdvancedInfo) == 0 &&
         Shader->AdvancedInfo.ShaderType == (Stage == PS4_GCN_STAGE_HS ? 3U : 4U);
-    if (!Shader->IsSupportedStage)
+    if (Shader->InterfaceCount != 0U)
+        Ps4LogShaderError(Shader, "no class linkage in this stage");
+    if (!Shader->IsSupportedStage || Shader->InterfaceCount != 0U)
         Ps4SetError(Dev, E_NOTIMPL);
 }
 
@@ -7192,8 +7215,10 @@ Ps4BindShaderInterfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    /* The SDK leaves this type incomplete; the DDI defines one 32-bit field set per slot. */
+    /* The SDK leaves this type incomplete. From bit 0: uCBOffset : 12 in vectors, uCBID : 4,
+     * uBaseSamp : 4, uBaseTex : 7, uReserved : 5. The compiler takes them apart. */
     const UINT *PointerData = (const UINT *)pPointerData;
+    HRESULT Hr = S_OK;
     SIZE_T Bytes;
     UINT i;
 
@@ -7216,21 +7241,19 @@ Ps4BindShaderInterfaces(
     for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
         Ps4DestroyShaderVariant(Dev, &Shader->Variants[i]);
 
-    /* Class instance data (member variables, resources) is not translated. */
-    for (i = 0; i < NumClassInstances; ++i)
-        if (PointerData[i] != 0U)
-            return E_NOTIMPL;
     memcpy(Shader->InterfaceTableIds, pIfaces, Bytes);
     memcpy(Shader->InterfacePointerData, PointerData, Bytes);
     Shader->InterfacesBound = TRUE;
 
+    /* Vertex shaders with inputs compile per input layout. */
     if (Shader->Stage == PS4_GCN_STAGE_PS)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
             PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
-    if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
+    else if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
             FALSE, NULL, &Shader->DefaultVariant);
-    return S_OK; /* vertex shaders with inputs compile per input layout */
+    Shader->InterfacesBound = SUCCEEDED(Hr);
+    return Hr;
 }
 
 static VOID APIENTRY
@@ -7245,12 +7268,10 @@ Ps4VsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4VsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7265,12 +7286,10 @@ Ps4PsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4PsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7397,12 +7416,10 @@ Ps4CsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4CsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
