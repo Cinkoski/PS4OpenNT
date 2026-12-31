@@ -504,7 +504,8 @@ Dxgmms2VidMmCoreQuerySegment(
 
 /*
  * Lowest-priority resident placement, skipping anything the caller has
- * marked as pinned.  Offered content is the preferred victim.
+ * marked as pinned.  Offered content is the preferred victim, and an idle
+ * placement goes before an active one of the same priority.
  */
 BOOLEAN
 Dxgmms2VidMmCoreFindEvictionCandidate(
@@ -536,7 +537,9 @@ Dxgmms2VidMmCoreFindEvictionCandidate(
         }
         VictimOffered = ((Victim->Flags & DXGMMS2_VIDMM_RANGE_OFFERED) != 0);
         if ((RangeOffered && !VictimOffered) ||
-            (RangeOffered == VictimOffered && Range->Priority < Victim->Priority))
+            (RangeOffered == VictimOffered && Range->Priority < Victim->Priority) ||
+            (RangeOffered == VictimOffered && Range->Priority == Victim->Priority &&
+             (Range->Flags & ~Victim->Flags & DXGMMS2_VIDMM_RANGE_IDLE) != 0))
             Victim = Range;
     }
     if (Victim == NULL)
@@ -550,6 +553,14 @@ Dxgmms2VidMmRangeIsMovable(
     _In_ const DXGMMS2_VIDMM_RANGE *Range)
 {
     return (Range->Flags & (DXGMMS2_VIDMM_RANGE_MOVABLE | DXGMMS2_VIDMM_RANGE_PINNED)) == DXGMMS2_VIDMM_RANGE_MOVABLE;
+}
+
+/* Bytes the eviction has to copy: an active placement is copied back too. */
+static ULONGLONG
+Dxgmms2VidMmEvictionCost(
+    _In_ const DXGMMS2_VIDMM_RANGE *Range)
+{
+    return (Range->Flags & DXGMMS2_VIDMM_RANGE_IDLE) != 0 ? Range->AlignedSize : 2 * Range->AlignedSize;
 }
 
 NTSTATUS
@@ -570,8 +581,8 @@ Dxgmms2VidMmCoreFindMovableRegion(
     ULONGLONG Limit;
     ULONGLONG Start = 0;
     ULONGLONG Aligned;
-    ULONGLONG Bytes = 0;
-    ULONGLONG BestBytes = MAXULONGLONG;
+    ULONGLONG Cost = 0;
+    ULONGLONG BestCost = MAXULONGLONG;
     ULONG Fixed = 0;
     BOOLEAN Found = FALSE;
 
@@ -602,7 +613,7 @@ Dxgmms2VidMmCoreFindMovableRegion(
 
             if (!Dxgmms2VidMmRangeIsMovable(Range))
                 Fixed++;
-            Bytes += Range->AlignedSize;
+            Cost += Dxgmms2VidMmEvictionCost(Range);
             Last = Last->Flink;
         }
         while (First != Last)
@@ -613,7 +624,7 @@ Dxgmms2VidMmCoreFindMovableRegion(
                 break;
             if (!Dxgmms2VidMmRangeIsMovable(Range))
                 Fixed--;
-            Bytes -= Range->AlignedSize;
+            Cost -= Dxgmms2VidMmEvictionCost(Range);
             First = First->Flink;
         }
         while (BlockingReclaim != &Segment->ReclaimList &&
@@ -621,14 +632,14 @@ Dxgmms2VidMmCoreFindMovableRegion(
         {
             BlockingReclaim = BlockingReclaim->Flink;
         }
-        if (Fixed == 0 && (!Found || Bytes < BestBytes) &&
+        if (Fixed == 0 && (!Found || Cost < BestCost) &&
             (BlockingReclaim == &Segment->ReclaimList ||
              CONTAINING_RECORD(BlockingReclaim, DXGMMS2_VIDMM_RANGE, Entry)->Offset >= Aligned + AlignedSize))
         {
             Found = TRUE;
-            BestBytes = Bytes;
+            BestCost = Cost;
             *OutOffset = Aligned;
-            if (Bytes == 0)
+            if (Cost == 0)
                 break;
         }
         Next = Dxgmms2VidMmNextRange(Segment, &NextPlacement, &NextReclaim, TRUE);

@@ -454,6 +454,8 @@ typedef struct _DXGKVMM_ALLOCATION
      * long-lived overlay placement pin. */
     KSPIN_LOCK          TrackedSubmissionLock;
     volatile LONG       SubmissionResidencyPinCount;
+    /* Interrupt time of creation or of the last submission pin release. */
+    volatile ULONGLONG  LastUseTime;
     volatile LONG       GpuVaMappingPinCount;
     volatile LONG       GpuVaCommandPinCount;
     LIST_ENTRY          TrackedSubmissions;

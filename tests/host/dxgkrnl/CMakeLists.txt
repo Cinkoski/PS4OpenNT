@@ -76,6 +76,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.vsync_fallback dxgkrnl-vsync-fallback-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(dxgkrnl.eviction_cost dxgmms2-eviction-cost-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.gpuva_coherence dxgkrnl-gpuva-coherence-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.lock_busy dxgkrnl-lock-busy-test.py

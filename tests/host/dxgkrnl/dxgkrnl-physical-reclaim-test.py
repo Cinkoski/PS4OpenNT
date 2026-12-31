@@ -68,6 +68,9 @@ fixture = r'''
 #define DXGMMS2_VIDMM_RANGE_PINNED 2
 #define DXGMMS2_VIDMM_RANGE_RESIDENCY_REFERENCED 4
 #define DXGMMS2_VIDMM_RANGE_MOVABLE 8
+#define DXGMMS2_VIDMM_RANGE_IDLE 16
+#define TEST_NOW 50000000ULL
+#define KeQueryInterruptTime() TEST_NOW
 #define DXGMMS2_VIDMM_RANGE_BLOCK_SHIFT 8
 #define DXGK_TRACE_PIN_POLICY_UNOBSERVED 0xff
 #define D3DDDI_ID_UNINITIALIZED ((ULONG)-1)
@@ -113,7 +116,7 @@ enum { DxgTracePinPageInTransaction, DxgTracePinPageIn };
 typedef struct
 {
     LIST_ENTRY SegmentEntry;
-    ULONGLONG SegmentOffset, Alignment, Size;
+    ULONGLONG SegmentOffset, Alignment, Size, LastUseTime;
     ULONG SegmentId, SupportedWriteSegmentSet, Handle;
     ULONG Offered, OfferPriority, AllocationPriority;
     ULONG SubmissionResidencyPinCount, ResidencyReferenceCount;
@@ -230,6 +233,9 @@ static NTSTATUS SetState(void *ctx, ULONG seg, ULONGLONG cookie, LONG priority, 
 {
     DXGKVMM_ALLOCATION *a = (DXGKVMM_ALLOCATION *)(ULONG_PTR)cookie;
 
+    /* One victim is exactly one second old, everything else is newer. */
+    assert(((flags & DXGMMS2_VIDMM_RANGE_IDLE) != 0) == (a == &Victims[1]));
+    flags &= ~DXGMMS2_VIDMM_RANGE_IDLE;
     if (a->SubmissionResidencyPinCount)
         assert(flags == (DXGMMS2_VIDMM_RANGE_PINNED |
                          (Dxgmms2VidMmBlockSubmission << DXGMMS2_VIDMM_RANGE_BLOCK_SHIFT)));
@@ -341,13 +347,15 @@ static void Test(NTSTATUS reserve, BOOLEAN contend, NTSTATUS save, NTSTATUS expe
     seg.Flags.PopulatedFromSystemMemory = traceRam;
     seg.AllocationList.Flink = &Victims[0].SegmentEntry;
     const DXGKVMM_ALLOCATION candidate = {
-        .Alignment = 1, .Resident = TRUE, .AccessedPhysically = TRUE,
+        .Alignment = 1, .LastUseTime = TEST_NOW - 10000000 + 1, .Resident = TRUE, .AccessedPhysically = TRUE,
         .PrimaryVidPnSourceId = D3DDDI_ID_UNINITIALIZED, .Device = &Adapter, .Resource = &Adapter
     };
     Victims[0] = Victims[1] = Outside = candidate;
     Victims[0].SegmentEntry.Flink = &Victims[1].SegmentEntry;
     Victims[1].SegmentEntry.Flink = &Outside.SegmentEntry;
     Victims[1].SegmentOffset = 1;
+    Victims[1].LastUseTime--;
+    Outside.LastUseTime = TEST_NOW + 1; /* Used after the plan read the clock. */
     Outside.SegmentEntry.Flink = &seg.AllocationList;
     Outside.SegmentOffset = 2;
     if (reserve == STATUS_NO_MEMORY)
@@ -436,10 +444,16 @@ if '!Adapter->GpuMmuCapsValid' in resident_source:
     raise RuntimeError('physically accessed allocations must retain multi-victim '
                        'reclaim when GPU MMU caps are present')
 
+idle_age = re.search(r'^#define DXGKP_VIDMM_IDLE_AGE .*$', source, re.M)[0] + '\n'
+if not re.search(r'(?s)DxgkVidMmReleaseSubmissionResidencyPin\([^)]*\)\n\{[^}]*'
+                 r'LastUseTime = KeQueryInterruptTime\(\);\s*'
+                 r'Released = DxgkSubmissionResidencyPinRelease', source):
+    raise RuntimeError('last use must be recorded before the submission pin is dropped')
+
 with tempfile.TemporaryDirectory() as directory:
     test = pathlib.Path(directory) / 'test.c'
     binary = test.with_suffix('')
-    test.write_text(fixture + extract('DxgkpVidMmPhysicalEvictionBlock', 'DXGMMS2_VIDMM_BLOCK_REASON') +
+    test.write_text(fixture + idle_age + extract('DxgkpVidMmPhysicalEvictionBlock', 'DXGMMS2_VIDMM_BLOCK_REASON') +
                     extract('DxgkpVidMmAnnotatePinLayout', 'VOID') +
                     extract('DxgkpVidMmEvictPhysicalVictims') +
                     extract('DxgkpVidMmApplyPhysicalEvictionPlan') +

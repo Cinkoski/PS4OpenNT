@@ -1182,6 +1182,7 @@ DxgkpVidMmInitializeAllocationLifetime(
     InitializeListHead(&Allocation->ResidencyBudgetChargeList);
 #endif
     Allocation->SubmissionResidencyPinCount = 0;
+    Allocation->LastUseTime = KeQueryInterruptTime();
     Allocation->GpuVaMappingPinCount = 0;
     KeInitializeSpinLock(&Allocation->TrackedSubmissionLock);
     InitializeListHead(&Allocation->TrackedSubmissions);
@@ -12894,6 +12895,10 @@ CleanupBinding:
 #endif
 
 
+/* One second, in 100 ns units.  Long enough that everything a client draws
+ * each frame stays active at any usable frame rate. */
+#define DXGKP_VIDMM_IDLE_AGE 10000000ULL
+
 /*
  * VidMmFindLowestPriorityResident
  *
@@ -12915,6 +12920,7 @@ VidMmFindLowestPriorityResident(
     PLIST_ENTRY         Entry;
     ULONGLONG           VictimCookie = 0;
     ULONG               ExcludeFlags;
+    const ULONGLONG     Now = KeQueryInterruptTime();
 
     if (IsListEmpty(&Segment->AllocationList))
         return NULL;
@@ -12942,6 +12948,8 @@ VidMmFindLowestPriorityResident(
             Flags |= DXGMMS2_VIDMM_RANGE_RESIDENCY_REFERENCED;
         if (Candidate->Offered)
             Flags |= DXGMMS2_VIDMM_RANGE_OFFERED;
+        if (Candidate->LastUseTime + DXGKP_VIDMM_IDLE_AGE <= Now)
+            Flags |= DXGMMS2_VIDMM_RANGE_IDLE;
         (VOID)VidMm->SetPlacementState(VidMm->VidMmHandle,
                                        Segment->SegmentId - 1,
                                        (ULONGLONG)(ULONG_PTR)Candidate,
@@ -13544,6 +13552,7 @@ DxgkpVidMmApplyPhysicalEvictionPlan(
     _Inout_opt_ DXGK_TRACE_PIN_FAILURE *Failure)
 {
     const ULONG SegmentIndex = Segment->SegmentId - 1;
+    const ULONGLONG Now = KeQueryInterruptTime();
     PDXGMMS2_VIDMM_PRESSURE_V1 Pressure = Failure != NULL ? &Failure->Pressure : NULL;
     PDXGMMS2_VIDMM_LAYOUT_V1 Layout = NULL;
     UCHAR *AfterTransient;
@@ -13589,6 +13598,8 @@ DxgkpVidMmApplyPhysicalEvictionPlan(
             Block = DxgkpVidMmPhysicalEvictionBlock(Candidate, Priority, FALSE);
         if (InterlockedCompareExchange(&Candidate->ResidencyReferenceCount, 0, 0) != 0)
             Flags |= DXGMMS2_VIDMM_RANGE_RESIDENCY_REFERENCED;
+        if (Candidate->LastUseTime + DXGKP_VIDMM_IDLE_AGE <= Now)
+            Flags |= DXGMMS2_VIDMM_RANGE_IDLE;
         if (Block == Dxgmms2VidMmBlockCount)
             Flags |= DXGMMS2_VIDMM_RANGE_MOVABLE;
         else if (Pressure != NULL)
@@ -17384,6 +17395,8 @@ DxgkVidMmReleaseSubmissionResidencyPin(
     BOOLEAN Released;
 
     ASSERT(Allocation != NULL);
+    /* The allocation can be destroyed as soon as the pin is gone. */
+    Allocation->LastUseTime = KeQueryInterruptTime();
     Released = DxgkSubmissionResidencyPinRelease(&Allocation->SubmissionResidencyPinCount);
     ASSERT(Released);
 }
