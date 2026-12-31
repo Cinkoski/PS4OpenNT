@@ -3982,6 +3982,86 @@ done:
 }
 
 /* Three vertices with 16 inputs each and 16 outputs need more VGPRs than there are. */
+/* SV_VertexID and SV_InstanceID that the VS passed on come from the ring, next to another input. */
+static int
+test_geometry_shader_passed_ids(void)
+{
+    const char *name = "DXBC geometry shader with SV_VertexID and SV_InstanceID inputs";
+    const uint64_t input_base = UINT64_C(0x8000000), output_base = UINT64_C(0x9000000);
+    static const uint32_t ids[2] = {PS4_SV_VERTEX_ID, PS4_SV_INSTANCE_ID};
+    uint32_t input[512] = {0}, output[16] = {0}, desc[8], start, i;
+    SM4_BUF builder;
+    PS4_GCN_POINT_GS_LAYOUT layout;
+    PS4_GCN_PROGRAM geometry = {0}, copy_vs = {0};
+    static GCN2_SEM_VM vm;
+    int result = -1;
+
+    sm4_init(&builder, 2u);
+    start = sm4_begin(&builder, 0x61u); /* dcl_input_siv v[1][0].xyzw, position */
+    sm4_input_vertex(&builder, 0xf2u, 1u, 0u);
+    sm4_push(&builder, PS4_SV_POSITION);
+    sm4_end(&builder, start);
+    for (i = 0u; i < ARRAY_SIZE(ids); ++i)
+    {
+        start = sm4_begin(&builder, 0x60u); /* dcl_input_sgv v[1][1].x and .y */
+        sm4_input_vertex(&builder, 0x02u | (0x10u << i), 1u, 1u);
+        sm4_push(&builder, ids[i]);
+        sm4_end(&builder, start);
+    }
+    start = sm4_begin(&builder, 0x5fu); /* dcl_input v[1][1].zw */
+    sm4_input_vertex(&builder, 0xc2u, 1u, 1u);
+    sm4_end(&builder, start);
+    sm4_push(&builder, 0x0100085du);
+    sm4_push(&builder, 0x0100085cu);
+    sm4_decl_outputs(&builder, 2u);
+    sm4_push(&builder, 0x0200005eu);
+    sm4_push(&builder, 1u);
+    for (i = 0u; i < 2u; ++i)
+    {
+        start = sm4_begin(&builder, 0x36u);
+        sm4_destination(&builder, 2u, i, 15u);
+        sm4_input_vertex(&builder, 0xe46u, 0u, i);
+        sm4_end(&builder, start);
+    }
+    sm4_instruction0(&builder, 0x13u);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+    if (Ps4GcnCompileDxbcPointGs(builder.Data, builder.Len, &layout, &geometry, &copy_vs))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, geometry.ErrorMsg);
+        return -1;
+    }
+    if (layout.InputMask[0] != 15u || layout.InputMask[1] != 15u || layout.EsItemDwords != 8u ||
+        layout.GsVertexDwords != 8u)
+    {
+        fprintf(stderr, "FAIL [%s]: ring layout\n", name);
+        goto done;
+    }
+    for (i = 0u; i < 8u; ++i)
+        input[i * 64u] = 0x100u + i;
+    set_buffer_descriptor(desc, input_base, sizeof(input));
+    set_buffer_descriptor(desc + 4u, output_base, sizeof(output));
+    init_program_vm(&vm, &geometry, 1u);
+    Gcn2SemSetSgprs(&vm, 0u, desc, 8u);
+    if (Gcn2SemMapMemory(&vm, input_base, input, sizeof(input), 0) ||
+        Gcn2SemMapMemory(&vm, output_base, output, sizeof(output), 1) || Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "FAIL [%s]: %s\n", name, Gcn2SemError(&vm));
+        goto done;
+    }
+    for (i = 0u; i < 8u; ++i)
+        if (output[i] != 0x100u + i)
+        {
+            fprintf(stderr, "FAIL [%s]: output %u = 0x%08x\n", name, i, output[i]);
+            goto done;
+        }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&geometry);
+    Ps4GcnFreeProgram(&copy_vs);
+    return result;
+}
+
 static int
 test_wide_geometry_shader(void)
 {
@@ -4145,6 +4225,7 @@ main(int argc, char **argv)
     failures += test_export_shader_missing_outputs() != 0;
     failures += test_gs_raster_stream() != 0;
     failures += test_geometry_shader_system_outputs() != 0;
+    failures += test_geometry_shader_passed_ids() != 0;
     failures += test_wide_geometry_shader() != 0;
     failures += test_wave64_divergent_loop() != 0;
     if (failures)

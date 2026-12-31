@@ -3698,12 +3698,10 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                                           opcode == SM4_OP_DCL_INPUT_PS_SGV ||
                                           opcode == SM4_OP_DCL_INPUT_PS_SIV) && pos < inst_end;
                         uint32_t sysval = has_sysval ? stream[pos] & 0xFFFFu : PS4_SV_UNDEFINED;
+                        /* These are what the VS passed on, so they arrive like any other input. */
                         if (c->Stage == PS4_GCN_STAGE_GS &&
-                            sysval == PS4_SV_INSTANCE_ID)
-                        {
-                            ctx_fail(c, "GS instance ID has no qualified GFX7 input lane ABI");
-                            return -1;
-                        }
+                            (sysval == PS4_SV_VERTEX_ID || sysval == PS4_SV_INSTANCE_ID))
+                            has_sysval = 0;
                         c->Inputs[r].Declared = 1;
                         c->Inputs[r].Mask |= (op.WriteMask & 0xFu);
                         if (c->Stage == PS4_GCN_STAGE_PS && sysval == PS4_SV_SAMPLE_INDEX)
@@ -11731,10 +11729,12 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
                 c.GsReadsInstanceId = 1u;
         }
         else if (opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
+                 opcode == SM4_OP_DCL_INPUT_SGV ||
                  opcode == SM4_OP_DCL_OUTPUT || opcode == SM4_OP_DCL_OUTPUT_SIV ||
                  opcode == SM4_OP_DCL_OUTPUT_SGV)
         {
-            int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV;
+            int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
+                        opcode == SM4_OP_DCL_INPUT_SGV;
             int has_value = opcode != SM4_OP_DCL_INPUT && opcode != SM4_OP_DCL_OUTPUT;
             /* Other streams only store their system values. */
             int exported = input || output_stream == ExportStream;
@@ -11751,7 +11751,9 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
                  system_value != PS4_SV_CLIP_DISTANCE &&
                  system_value != PS4_SV_CULL_DISTANCE &&
                  /* A value the VS wrote arrives like any other input. */
-                 (!input || (system_value != PS4_SV_RENDERTARGET_IDX &&
+                 (!input || (opcode == SM4_OP_DCL_INPUT_SGV ?
+                             system_value != PS4_SV_VERTEX_ID && system_value != PS4_SV_INSTANCE_ID :
+                             system_value != PS4_SV_RENDERTARGET_IDX &&
                              system_value != PS4_SV_VIEWPORT_IDX))))
                 goto bad_decl;
             r = stream[body + 2u + input];
