@@ -1305,6 +1305,99 @@ TestVolumes(void)
     CHECK(Cmd != NULL && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
 }
 
+/* Records without the tables of volume mips take volumes that have a native mip chain. */
+static void
+TestNativeVolumes(void)
+{
+    enum { TEXTURES = 8, DECLARATION = 4, LOAD = 7 };
+    /* ld o0, v1, t0 with a mip in v1.w */
+    static const UINT VolumePs[] = {0x00000040, 20, 0x04002858, 0x00107000, 0, 0x5555, 0x03001062, 0x001010f2, 1,
+                                    0x03000065, 0x001020f2, 0, 0x0700002d, 0x001020f2, 0, 0x00101e46, 1,
+                                    0x00107e46, 0, 0x0100003e};
+    /* ld o0, v0.xxxx, t0 and mov o1, v0.xxxx with the vertex ID in v0 */
+    static const UINT VolumeVs[] = {0x00010040, 30, 0x04002858, 0x00107000, 0, 0x5555, 0x04000060, 0x00101012, 0, 6,
+                                    0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+                                    0x0700002d, 0x001020f2, 0, 0x00101006, 0, 0x00107e46, 0,
+                                    0x05000036, 0x001020f2, 1, 0x00101006, 0, 0x0100003e};
+    static UINT TexturesPs[ARRAYSIZE(VolumePs) + (TEXTURES - 1) * (DECLARATION + LOAD)];
+    static PS4_D3D11_RESOURCE Volume = {.hAllocation = 40, .ByteSize = 65536, .TotalAllocBytes = 65536};
+    static PS4_D3D11_RESOURCE Texture = {.hAllocation = 41, .ByteSize = 65536, .TotalAllocBytes = 65536};
+    static PS4_D3D11_SRV View, TextureViews[TEXTURES];
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT *Code = TexturesPs, i;
+
+    View.Resource = &Volume;
+    View.Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    View.MipLevels = 3;
+    g_Dev.PsSrvs[0] = g_Dev.VsSrvs[0] = &View;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetPixelShader(VolumePs);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    for (i = 0; i < 2; ++i)
+    {
+        g_Target.MsaaSamples = i == 0 ? 4 : 0;
+        SetGeometryShader(i == 0 ? NULL : tess_probe_fill_gs_shex);
+        Volume.NativeMips = FALSE;
+        CheckRejected(E_NOTIMPL);
+        View.MipLevels = 1;
+        CHECK(Draw(32) != NULL);
+        View.MipLevels = 3;
+        Volume.NativeMips = TRUE;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+        CHECK(Cmd->PsSrvs[0].Address == UINT64_C(40) << 16);
+    }
+
+    /* The vertex shader in front of the GS. */
+    SetPipeline(VolumeVs, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    g_Dev.Hs = g_Dev.Ds = NULL;
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidPointGsDraw(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    Volume.NativeMips = FALSE;
+    CheckRejected(E_NOTIMPL);
+    Volume.NativeMips = TRUE;
+    SetGeometryShader(NULL);
+
+    /* Eight textures of the pixel shader leave the volume no slot that has mip tables. */
+    *Code++ = VolumePs[0];
+    *Code++ = ARRAYSIZE(TexturesPs);
+    for (i = 0; i < TEXTURES; ++i, Code += DECLARATION)
+    {
+        memcpy(Code, &VolumePs[2], DECLARATION * sizeof(UINT));
+        Code[0] = 0x04001858;
+        Code[2] = i;
+        TextureViews[i].Resource = &Texture;
+        TextureViews[i].FirstElement = 256 * i;
+        g_Dev.PsSrvs[i] = &TextureViews[i];
+    }
+    memcpy(Code, &VolumePs[6], 6 * sizeof(UINT));
+    Code += 6;
+    for (i = 0; i < TEXTURES; ++i, Code += LOAD)
+    {
+        memcpy(Code, &VolumePs[12], LOAD * sizeof(UINT));
+        Code[LOAD - 1] = i;
+    }
+    *Code++ = 0x0100003e;
+    CHECK(Code == TexturesPs + ARRAYSIZE(TexturesPs));
+    SetPixelShader(TexturesPs);
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalSrvExt = TRUE;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidExtLayout(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    CHECK(Ps4WddmFirstExtSection(Cmd)->Stage == PS4_3D_EXT_STAGE_VS &&
+          Ps4WddmExtSrvs(Ps4WddmFirstExtSection(Cmd))->Address == UINT64_C(40) << 16);
+    CHECK(Cmd->PsSrvs[0].Address == UINT64_C(41) << 16);
+    Volume.NativeMips = FALSE;
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalSrvExt = FALSE;
+    memset(g_Dev.PsSrvs, 0, sizeof(g_Dev.PsSrvs));
+    memset(g_Dev.VsSrvs, 0, sizeof(g_Dev.VsSrvs));
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetPixelShader(tess_probe_ps_shex);
+}
+
 static void
 TestDrawAuto(void)
 {
@@ -2291,6 +2384,7 @@ int main(void)
     TestSlicePasses();
     TestPixelUavs();
     TestVolumes();
+    TestNativeVolumes();
     TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();

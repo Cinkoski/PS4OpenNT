@@ -8197,7 +8197,8 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
             mimg_op += MIMG_SAMPLE_O - MIMG_SAMPLE;
     }
 
-    if (mimg_op == MIMG_LOAD_MIP && dim == SM4_RES_DIM_TEXTURE3D)
+    if (mimg_op == MIMG_LOAD_MIP && dim == SM4_RES_DIM_TEXTURE3D &&
+        !(c->Options & PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS))
     {
         uint32_t done = 0u;
         if (clamp)
@@ -11202,7 +11203,7 @@ compile_dxbc_attempt(
     uint32_t eff_isgn_cnt, eff_osgn_cnt;
     uint32_t version, prog_type, total_dwords;
     uint32_t num_vgprs, num_sgprs, vgpr_blocks, sgpr_blocks;
-    const uint64_t StageOptions = Options & ~(uint64_t)PS4_GCN_COMPILE_RESOURCE_MINLOD;
+    uint64_t StageOptions = Options & ~(uint64_t)PS4_GCN_COMPILE_RESOURCE_MINLOD;
 
     if (!pOut)
         return -1;
@@ -11313,6 +11314,8 @@ compile_dxbc_attempt(
     }
     ctx.VsSrvTableOffset = VsSrvTableOffset;
 
+    if (ctx.Stage == PS4_GCN_STAGE_VS || ctx.Stage == PS4_GCN_STAGE_PS)
+        StageOptions &= ~(uint64_t)PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS;
     if (StageOptions && (ctx.Stage == PS4_GCN_STAGE_VS ?
                     (StageOptions & ~(PS4_GCN_COMPILE_VS_PRIMITIVE_ID |
                                      PS4_GCN_COMPILE_VS_POINT_CLIP |
@@ -11751,7 +11754,8 @@ Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
     if (!Es)
         return -1;
     if (!Layout || Layout->InputVertices < 1u || Layout->InputVertices > 6u ||
-        (Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
+        (Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK |
+                     PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS)) || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
         (InputCount && !InputLayout))
     {
         memset(Es, 0, sizeof(*Es));

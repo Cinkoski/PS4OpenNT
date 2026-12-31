@@ -2006,7 +2006,8 @@ Ps4ResolveVsVariant(
                (Dev->Gs->IsSoGeometry && Dev->Gs->SoRasterizedStream != UINT_MAX));
     if (PointEs)
         LinkHash = Ps4HashLinkLayout(&Dev->Gs->PointGsLayout, sizeof(Dev->Gs->PointGsLayout));
-    if (PointEs && ((Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) != 0 ||
+    if (PointEs && ((Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK |
+                                 PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS)) != 0 ||
                     SeparateSrvs))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -2430,6 +2431,23 @@ Ps4ResolvePsVariant(PS4_D3D11_DEVICE *Dev, UINT64 Options, const PS4_GCN_PS_LANE
     if (SUCCEEDED(Hr))
         Shader->NextEvictSlot = (Shader->NextEvictSlot + 1U) % RTL_NUMBER_OF(Shader->Variants);
     return Hr;
+}
+
+/* Whether PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS suits the volumes that a program reads. */
+static BOOL
+Ps4VolumesHaveNativeMips(const PS4_D3D11_SHADER_VARIANT *Var, PS4_D3D11_SRV *const *Views)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+    {
+        const PS4_D3D11_SRV *Srv = Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING ? Views[Var->SrvSlots[i]] : NULL;
+
+        if (Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D &&
+            Srv->Resource != NULL && !Srv->Resource->NativeMips && Srv->MipLevels > 1U)
+            return FALSE;
+    }
+    return TRUE;
 }
 
 /* Raw DDI SHDR carries no DXBC semantic names. Match user entries by ordinal,
@@ -11764,6 +11782,29 @@ Ps4EmitDrawRecord(
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
+    }
+
+    /* Records with a GS, stream output or samples and private VS tables have no space for the
+     * mips of volumes. The mip chain of the texture unit does without. */
+    if (VsVar->UsesVolumeMipLoads && !Tess && !(GsSo && !PointGs) &&
+        (PointGs || Samples || PrivateVsSrvs) && Ps4VolumesHaveNativeMips(VsVar, Dev->VsSrvs))
+    {
+        VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout,
+                                    VsVar->CompileOptions | PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, FALSE);
+        if (VsVar == NULL || VsVar->hCodeAllocation == 0)
+            return;
+        if (!PointGs)
+            ExportVar = VsVar;
+    }
+    if (PsVar != NULL && PsVar->UsesVolumeMipLoads && (PointGs || GsSo || Samples) &&
+        Ps4VolumesHaveNativeMips(PsVar, Dev->PsSrvs))
+    {
+        Hr = Ps4ResolvePsVariant(Dev, PsVar->CompileOptions | PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, NULL, &PsVar);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
     }
 
     if (PsVar != NULL)

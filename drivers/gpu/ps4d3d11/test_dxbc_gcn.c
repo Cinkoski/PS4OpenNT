@@ -5487,6 +5487,37 @@ run_synth_volume_mip_load(int vs)
         fprintf(stderr, "FAIL [%s]: missing v4 descriptor table or wrong shared SRV slot\n", name);
         return -1;
     }
+    {
+        const char *asm_path = "./ps4_gcn_test_volume.s";
+        PS4_GCN_PROGRAM native;
+        FILE *af;
+        uint32_t i, loads = 0u;
+
+        /* One image_load_mip of four addresses with the descriptor of the slot. */
+        if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0,
+                              PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, &native))
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, native.ErrorMsg);
+            return -1;
+        }
+        for (i = 0u; i + 1u < native.CodeDwords; ++i)
+            loads += (native.Code[i] & 0xFDFC0000u) == (0xF0000000u | (1u << 18));
+        af = fopen(asm_path, "w");
+        if (af)
+        {
+            disassemble_gcn11(native.Code, native.CodeDwords, af, &st);
+            fclose(af);
+        }
+        i = !af || st.UnknownCount || native.UsesVolumeMipLoads || native.SrvSlots[0] != 1u || loads != 1u ||
+            verify_with_llvm_mc(name, &native, asm_path) != 0;
+        remove(asm_path);
+        Ps4GcnFreeProgram(&native);
+        if (i)
+        {
+            fprintf(stderr, "FAIL [%s]: %u loads from the native mip chain\n", name, loads);
+            return -1;
+        }
+    }
     if (vs)
     {
         PS4_GCN_PROGRAM separate;
