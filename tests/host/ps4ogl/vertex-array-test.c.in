@@ -54,6 +54,7 @@ typedef struct
 @buffer_types@
 @input_binding_types@
 @query_type@
+typedef void *PPS4GPU_VERTEX;
 @input_types@
 
 typedef struct
