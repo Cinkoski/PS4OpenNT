@@ -85,7 +85,7 @@ ReadContainer(LINKAGE_SHADER *Shader)
 /*
  * The IFCE chunk: 7 DWORDs with the numbers of instances, types, interface variables and slots, and
  * the offsets of those three lists.
- *   type       name offset, then 16-bit: id, cb vectors, textures, samplers
+ *   type       name offset, then 16-bit: 0, cb vectors, textures, samplers
  *   instance   name offset, then 16-bit: type, array size, cb, vector, texture, sampler; 0xffff: none
  *   variable   slots, types, offset of 16-bit types, offset of 32-bit function tables
  */
