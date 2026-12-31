@@ -9639,8 +9639,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             {
                 if (!(mask & (1u << ch))) continue;
                 load_operand_ch(c, &ops[2], ch, c->ScratchSrc[0]);
-                /* GCN v_sin/cos_f32 take turns = radians / (2*pi) */
+                /* GCN v_sin/cos_f32 take turns = radians / (2*pi), and return 0 or 1 beyond 256 turns. */
                 emit_vop2_imm(c, VOP2_MUL_F32, c->ScratchSrc[0], 0x3E22F983u, c->ScratchSrc[0]);
+                emit_vop1(c, VOP1_FRACT_F32, c->ScratchSrc[0], GCN_VSRC(c->ScratchSrc[0]));
                 if (ops[0].RegType != SM4_RT_NULL && (ops[0].WriteMask & (1u << ch)))
                     emit_vop1(c, VOP1_SIN_F32, c->ScratchRes[ch], GCN_VSRC(c->ScratchSrc[0]));
                 if (ops[1].RegType != SM4_RT_NULL && (ops[1].WriteMask & (1u << ch)))

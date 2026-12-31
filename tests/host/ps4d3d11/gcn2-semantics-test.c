@@ -861,6 +861,51 @@ done:
 }
 
 static int
+test_sincos_large_angles(void)
+{
+    const char *name = "DXBC sincos of angles beyond 256 turns";
+    const uint64_t lanes = (UINT64_C(1) << ACTIVE_LANES) - 1u;
+    SM4_BUF builder;
+    PS4_GCN_PROGRAM program = {0};
+    static GCN2_SEM_VM vm;
+    uint32_t start, lane;
+    int result = -1;
+
+    sm4_init(&builder, 1u);
+    sm4_destination_declaration(&builder, 0x60u, 0u, 1u, 1, PS4_SV_VERTEX_ID);
+    sm4_decl_outputs(&builder, 2u);
+    sm4_decl_temps(&builder, 1u);
+    /* angle = (float)(SV_VertexID - 4) * 1500 */
+    sm4_binary_imm(&builder, 0x1eu, 0u, 0u, 1u, 1u, 0u, 0u, (uint32_t)-4);
+    sm4_unary(&builder, 0x2bu, 0u, 0u, 1u, 0u, 0u, 0u);
+    sm4_binary_imm(&builder, 0x38u, 0u, 0u, 1u, 0u, 0u, 0u, f32_bits(1500.0f));
+    start = sm4_begin(&builder, 0x4du);
+    sm4_destination(&builder, 2u, 1u, 1u);
+    sm4_destination(&builder, 2u, 1u, 2u);
+    sm4_source_scalar(&builder, 0u, 0u, 0u);
+    sm4_end(&builder, start);
+    sm4_instruction0(&builder, 0x3eu);
+    sm4_finish(&builder);
+
+    if (compile_and_run(name, &builder, lanes, &program, &vm))
+        goto done;
+    for (lane = 0u; lane < ACTIVE_LANES; ++lane)
+    {
+        const uint32_t *value = vm.Exports[export_target(&program, 1u)][lane];
+        const float angle = ((float)lane - 4.0f) * 1500.0f;
+
+        /* Single precision leaves about 4e-4 radians of error at 6000 radians. */
+        if (check_float_bits(name, value[0], sinf(angle), 1.0e-3f, lane, 1u, 0u) ||
+            check_float_bits(name, value[1], cosf(angle), 1.0e-3f, lane, 1u, 1u))
+            goto done;
+    }
+    result = 0;
+done:
+    Ps4GcnFreeProgram(&program);
+    return result;
+}
+
+static int
 test_vertex_fetch_and_constant_buffer(void)
 {
     const char *name = "DXBC VS vertex fetch and CB0 ABI";
@@ -4022,6 +4067,7 @@ main(int argc, char **argv)
     failures += test_integer_alu() != 0;
     failures += test_float_control_flow() != 0;
     failures += test_float_math_and_conversion() != 0;
+    failures += test_sincos_large_angles() != 0;
     failures += test_vertex_fetch_and_constant_buffer() != 0;
     failures += test_vertex_fetch_32_elements() != 0;
     failures += test_compute_memory_and_atomics() != 0;

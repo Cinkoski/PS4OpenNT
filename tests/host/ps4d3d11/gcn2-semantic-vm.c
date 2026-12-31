@@ -771,8 +771,9 @@ vop1_result(GCN2_SEM_VM *vm, uint32_t op, uint32_t value, uint32_t vdst,
         case 0x2Au: return as_u32(1.0f / f);
         case 0x2Eu: return as_u32(1.0f / sqrtf(f));
         case 0x33u: return as_u32(sqrtf(f));
-        case 0x35u: return as_u32(sinf(f * (2.0f * 3.14159265358979323846f)));
-        case 0x36u: return as_u32(cosf(f * (2.0f * 3.14159265358979323846f)));
+        /* The hardware takes at most 256 turns in either direction. */
+        case 0x35u: return as_u32(fabsf(f) > 256.0f ? 0.0f : sinf(f * (2.0f * 3.14159265358979323846f)));
+        case 0x36u: return as_u32(fabsf(f) > 256.0f ? 1.0f : cosf(f * (2.0f * 3.14159265358979323846f)));
         case 0x37u: return ~value;
         case 0x38u:
         {
