@@ -246,6 +246,64 @@ DxgkpRenderReleaseAllocations(
  * full. A user-mode driver loses the commands when this fails, and one packet can hold many
  * slow draws, so wait longer than the other producers, but less than TdrDelay (2 s). */
 #define DXGKP_RENDER_BACKPRESSURE_MS 1000
+/* Retries without a submission to wait for. A residency change of another thread can also make
+ * an allocation busy, and it ends without a retirement. */
+#define DXGKP_RENDER_BUSY_IDLE_RETRIES 3
+
+typedef struct _DXGKP_RENDER_BUSY_WAIT
+{
+    ULONGLONG Deadline;
+    LONG RetireTarget;
+    UINT IdleRetries;
+} DXGKP_RENDER_BUSY_WAIT, *PDXGKP_RENDER_BUSY_WAIT;
+
+/* An allocation does not fit while submissions pin the memory that it needs. Waits for one of
+ * them to release its pins, and returns STATUS_SUCCESS if the caller must pin again. Gives up
+ * once all submissions that were outstanding at the first call have retired, so that a working
+ * set that never fits costs no more than that work. The caller holds no pins and no KMD
+ * transaction: its own pins could be what another waiter needs. */
+static NTSTATUS
+DxgkpRenderWaitForResidency(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKRNL_DEVICE Device,
+    _In_ PDXGKRNL_CONTEXT Context,
+    _Inout_ PDXGKP_RENDER_BUSY_WAIT Wait)
+{
+    LONG Retired;
+    ULONG Outstanding;
+
+    PAGED_CODE();
+
+    Outstanding = DxgkQueryTrackedDmaRetirement(Adapter, &Retired);
+    if (Wait->Deadline == 0)
+    {
+        Wait->Deadline = KeQueryInterruptTime() + (ULONGLONG)DXGKP_RENDER_BACKPRESSURE_MS * 10000ULL;
+        Wait->RetireTarget = (LONG)((ULONG)Retired + Outstanding);
+    }
+    else if (Outstanding != 0 && (LONG)((ULONG)Retired - (ULONG)Wait->RetireTarget) >= 0)
+    {
+        return STATUS_DEVICE_BUSY;
+    }
+
+    if (Outstanding == 0 || !DxgkWaitForTrackedDmaRetirement(Adapter, Retired, Wait->Deadline))
+    {
+        LARGE_INTEGER Delay;
+
+        if (KeQueryInterruptTime() >= Wait->Deadline || Wait->IdleRetries++ >= DXGKP_RENDER_BUSY_IDLE_RETRIES)
+            return STATUS_DEVICE_BUSY;
+        Delay.QuadPart = -(LONGLONG)(1 * 10 * 1000);
+        (VOID)KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+
+    if (InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
+        return STATUS_DELETE_PENDING;
+    if (InterlockedCompareExchange(&Device->ExecutionState, 0, 0) != D3DKMT_DEVICEEXECUTION_ACTIVE ||
+        InterlockedCompareExchange(&Context->Destroying, 0, 0) != 0)
+    {
+        return STATUS_DEVICE_REMOVED;
+    }
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS
 NTAPI
@@ -280,6 +338,7 @@ DxgkRender(
     BOOLEAN *TrackWrites = InlineTrackWrites;
     UINT TrackCount = 0;
     UINT PlacementRestarts = 0;
+    DXGKP_RENDER_BUSY_WAIT BusyWait = {0};
     UINT AllocationCapacity = VIDSCH_INLINE_ALLOCATIONS;
     UINT PatchCapacity = VIDSCH_INLINE_PATCHES;
     PVOID ListStorage = NULL;
@@ -488,6 +547,21 @@ DxgkRender(
             DxgkVidMmDereferenceAllocation(Reference);
             ReferencedCount = 0;
             TrackCount = 0;
+            VisitedAllocations = 0;
+            NextAllocation = Index;
+            continue;
+        }
+        if (Status == STATUS_DEVICE_BUSY)
+        {
+            /* Submissions of any process hold the memory. The user-mode driver
+             * loses its commands if this call fails, so let one retire first. */
+            DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);
+            DxgkVidMmDereferenceAllocation(Reference);
+            ReferencedCount = 0;
+            TrackCount = 0;
+            Status = DxgkpRenderWaitForResidency(Adapter, Device, Context, &BusyWait);
+            if (!NT_SUCCESS(Status))
+                goto Cleanup;
             VisitedAllocations = 0;
             NextAllocation = Index;
             continue;

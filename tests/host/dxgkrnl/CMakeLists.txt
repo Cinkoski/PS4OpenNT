@@ -94,6 +94,8 @@ if(Python3_Interpreter_FOUND)
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.primary_placement dxgkrnl-primary-placement-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
+    ps4_add_python_test(dxgkrnl.render_busy dxgkrnl-render-busy-test.py
+        --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.render_driver dxgkrnl-render-driver-test.py
         --root ${REACTOS_HOST_SOURCE_ROOT} --cc ${CMAKE_C_COMPILER})
     ps4_add_python_test(dxgkrnl.submit_backpressure dxgkrnl-submit-backpressure-test.py
