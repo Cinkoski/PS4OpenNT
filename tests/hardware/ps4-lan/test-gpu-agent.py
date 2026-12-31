@@ -32,7 +32,8 @@ class AgentTest(unittest.TestCase):
         self.state = Path(temporary.name)
         self.agent = AGENT.Agent(types.SimpleNamespace(
             repo=REPO, console="192.168.1.50", ssh_config="config", state=self.state, skip=[]))
-        self.pulls, self.files, self.builds = [], {}, [run("main", event="push")]
+        self.pulls, self.files, self.builds = {}, {}, [run("main", event="push")]
+        self.pending, self.results = [], {}
         self.artifacts = [{"id": 7, "name": "ps4-drivers-merge", "expired": False}]
         self.statuses, self.comments, self.sessions = {}, [], []
         self.verdict, self.reason, self.blocked = "pass", "no new failure", None
@@ -75,8 +76,8 @@ class AgentTest(unittest.TestCase):
             data = {"sha": "main"}
         elif path.endswith("/status?per_page=100"):
             data = {"statuses": self.statuses.get(path.split("/")[1], [])[:1]}
-        elif path.startswith("pulls?"):
-            data = self.pulls
+        elif path.startswith("pulls/") and "/" not in path.removeprefix("pulls/"):
+            data = self.pulls[int(path.split("/")[1])]
         elif path.startswith("pulls/"):
             data = [{"filename": name} for name in self.files[int(path.split("/")[1])]]
         elif path.startswith("compare/"):
@@ -89,55 +90,81 @@ class AgentTest(unittest.TestCase):
             raise AssertionError(path)
         return subprocess.CompletedProcess(command, 0, json.dumps(data).encode(), b"")
 
-    def pull(self, number, sha, files, repo=REPO):
-        self.pulls.append({"number": number, "head": {
-            "sha": sha, "repo": {"full_name": repo} if repo else None}})
+    def pull(self, number, sha, files, repo=REPO, chosen=True):
+        self.pulls[number] = {"number": number, "head": {
+            "sha": sha, "repo": {"full_name": repo} if repo else None}}
         self.files[number] = files
+        if chosen:
+            self.pending.append(number)
+
+    def poll(self):
+        self.agent.poll(self.pending, self.results)
 
     def last(self, sha):
         return self.statuses[sha][0]["state"]
 
     def with_baseline(self):
-        self.agent.poll()
+        self.pull(99, "docs-only", ["docs/a.md"])
+        self.poll()
         self.assertEqual(self.last("main"), "success")
         self.assertEqual(json.loads((self.state / "baseline.json").read_text())["commit"], "main")
+        self.poll()
         self.sessions.clear()
 
     def test_main_becomes_the_baseline_of_pull_requests(self):
         self.pull(1, "a", [GPU_FILE])
         self.builds.append(run("a"))
-        self.with_baseline()
-        self.agent.poll()
+        self.poll()
+        self.sessions.clear()
+        self.poll()
         self.assertEqual(self.sessions[0]["baseline"], {"ps4d3d9test-x64": {"one": "PASS"}})
-        self.assertEqual(self.last("a"), "success")
+        self.assertEqual((self.last("a"), self.results, self.pending), ("success", {1: "success"}, []))
         self.assertEqual([path for path, _ in self.comments], ["issues/1/comments"])
-        self.agent.poll()
+        self.poll()
         self.assertEqual(len(self.sessions), 1, "a tested commit was tested again")
 
-    def test_forks_are_never_tested(self):
+    def test_only_chosen_pull_requests_are_tested_and_tested_again(self):
         self.with_baseline()
-        self.pull(1, "a", [GPU_FILE], "stranger/repo")
-        self.pull(2, "b", [GPU_FILE], None)
+        self.pull(1, "a", [GPU_FILE])
+        self.pull(2, "b", [GPU_FILE], chosen=False)
+        self.builds = [run("a"), run("b")]
+        self.statuses["a"] = [{"context": AGENT.CONTEXT, "state": "failure", "description": "old"}]
+        self.poll()
+        self.poll()
+        self.assertEqual((len(self.sessions), self.last("a")), (1, "success"))
+        self.assertNotIn("b", self.statuses)
+
+    def test_forks_are_never_tested(self):
+        self.pull(1, "a", [GPU_FILE], "stranger/repo", chosen=False)
+        self.pull(2, "b", [GPU_FILE], None, chosen=False)
+        for number in (1, 2):
+            with self.assertRaisesRegex(ValueError, "fork"):
+                self.agent.pull(number)
+        self.with_baseline()
         # The same commit in a pull request of the repository, but built for the fork.
+        self.pending[:] = []
         self.pull(3, "c", [GPU_FILE])
-        self.builds = [run("a"), run("b"), run("c", "stranger/repo")]
-        self.agent.poll()
-        self.assertEqual((self.sessions, set(self.statuses)), ([], {"main"}))
+        self.builds = [run("c", "stranger/repo")]
+        self.poll()
+        self.assertEqual((self.sessions, self.pending), ([], [3]))
+        self.assertNotIn("c", self.statuses)
 
     def test_changes_without_a_driver_are_answered(self):
         self.with_baseline()
         self.pull(1, "docs", ["docs/a.md"])
         self.pull(2, "boot", ["boot/uefi/a.c"])
-        self.agent.poll()
+        self.poll()
+        self.poll()
         self.assertEqual((self.last("docs"), self.last("boot"), self.sessions),
                          ("success", "error", []))
+        self.assertEqual(self.results, {99: "success", 1: "success", 2: "error"})
 
     def test_comment_is_private_and_names_what_was_not_tested(self):
         self.with_baseline()
         self.pull(1, "a", [GPU_FILE, "integration/libernt/LIBERNT_REVISION"])
         self.builds = [run("a")]
         self.verdict, self.reason = "fail", "ssh: 192.168.1.50 refused"
-        self.agent.poll()
+        self.poll()
         body = self.comments[0][1]
         self.assertIn("**Not tested**, because only new boot media can activate it: "
                       "`integration/libernt`", body)
@@ -147,39 +174,42 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.last("a"), "failure")
 
     def test_console_that_is_off_is_reported_once(self):
+        self.pull(1, "a", [GPU_FILE])
         self.blocked = "no answer"
         for _ in range(3):
-            self.agent.poll()
+            self.poll()
         self.assertEqual([item["state"] for item in self.statuses["main"]], ["pending"])
+        self.assertEqual(self.pending, [1])
         self.blocked = None
-        self.agent.poll()
+        self.poll()
         self.assertEqual(self.last("main"), "success")
 
     def test_missing_build_and_package(self):
         self.with_baseline()
         self.pull(1, "a", [GPU_FILE])
-        self.agent.poll()
+        self.poll()
         self.assertNotIn("a", self.statuses)
+        self.assertEqual(self.pending, [1])
         self.builds, self.artifacts = [run("a")], []
-        self.agent.poll()
-        self.assertEqual(self.last("a"), "error")
+        self.poll()
+        self.assertEqual((self.last("a"), self.pending), ("error", []))
 
     def test_driver_that_did_not_boot_is_replaced_first(self):
         self.with_baseline()
         self.pull(1, "a", [GPU_FILE])
         self.builds = [run("a")]
         self.verdict = "lost"
-        self.agent.poll()
+        self.poll()
         self.assertEqual(self.last("a"), "failure")
         self.pull(2, "b", [GPU_FILE])
         self.builds, self.verdict = [run("b")], "pass"
         console = AGENT.SESSION.CONSOLE.Console
         with mock.patch.object(console, "check_help", side_effect=ValueError("off")):
-            self.agent.poll()
+            self.poll()
         self.assertEqual(len(self.sessions), 1)
         with mock.patch.object(console, "check_help"), mock.patch.object(
                 AGENT.SESSION, "restore_session", return_value="ready") as restore:
-            self.agent.poll()
+            self.poll()
         self.assertEqual(restore.call_args.args[1].name, "previous")
         self.assertEqual((len(self.sessions), self.last("b")), (2, "success"))
 

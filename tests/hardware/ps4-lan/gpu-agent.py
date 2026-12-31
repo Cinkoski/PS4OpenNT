@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Test the GPU drivers of every pull request on the PS4 in this network.
+"""Test the GPU drivers of chosen pull requests on the PS4 in this network.
 
-Runs on a PC next to the console. It polls GitHub with the gh tool, downloads the driver
-package that the "Boot image" workflow built, runs gpu-session.py, and reports a commit status
-and a comment. Only branches of the repository itself are tested, never those of forks.
+Runs on a PC next to the console. For each pull request given with --pr it waits for the
+"Boot image" workflow, downloads the driver package with the gh tool, runs gpu-session.py,
+reports a commit status and a comment, and exits. It tests main first when the baseline is
+missing or old. Only branches of the repository itself are tested, never those of forks.
 No code of a pull request runs on the PC. See docs/testing/gpu-automation.md.
 """
 
@@ -86,21 +87,27 @@ class Agent:
 
     # ---- what to test
 
-    def candidates(self):
-        """Yield (commit, pull request number or None, changed files) that need a test."""
+    def pull(self, number):
+        """Return the pull request, which has to be a branch of this repository."""
+        pull = self.get(f"pulls/{number}")
+        # A fork's branch is code of a stranger. The repository of a deleted fork is null.
+        require((pull["head"]["repo"] or {}).get("full_name") == self.args.repo,
+                f"pull request {number} comes from a fork and is never tested")
+        return pull
+
+    def old_baseline(self):
+        """Return (commit, changed files) if main has to be tested first, else None."""
         head = self.get("commits/main")["sha"]
+        changed = []
         if self.baseline.is_file():
             tested = json.loads(self.baseline.read_text(encoding="utf-8"))["commit"]
             changed = [] if tested == head else self.changes(f"compare/{tested}...{head}")
-        else:
-            changed = None  # the first run
-        if changed is None or any(path.startswith(TESTED) for path in changed):
-            yield head, None, changed or []
-        for pull in self.get("pulls?state=open&per_page=100"):
-            # A fork's branch is code of a stranger. The repository of a deleted fork is null.
-            if (pull["head"]["repo"] or {}).get("full_name") == self.args.repo:
-                yield (pull["head"]["sha"], pull["number"],
-                       self.changes(f"pulls/{pull['number']}/files?per_page=100"))
+            if not any(path.startswith(TESTED) for path in changed):
+                return None
+        # A result that main already has is not repeated.
+        if self.status(head)[0] not in (None, "pending"):
+            return None
+        return head, changed
 
     def changes(self, path):
         data = self.get(path)
@@ -124,22 +131,21 @@ class Agent:
     # ---- testing
 
     def test(self, sha, number, changed):
-        """Return True if the console was used, or should have been."""
-        if self.status(sha)[0] not in (None, "pending"):
-            return False
+        """Return the reported state, None without a build, "wait" without a console."""
         if number and not any(path.startswith(TESTED) for path in changed):
             media = [path for path in changed if path.startswith(MEDIA)]
             if media:
                 self.report(sha, "error", "Not tested: these changes need new boot media")
-            else:
-                self.report(sha, "success", "Not needed: no change to the GPU drivers")
-            return False
+                return "error"
+            self.report(sha, "success", "Not needed: no change to the GPU drivers")
+            return "success"
         artifact = self.package(sha)
         if artifact is None:
-            return False
+            print(f"waiting for the image build of {sha}", flush=True)
+            return None
         if artifact is False:
             self.report(sha, "error", "Not tested: the build has no driver package, or it expired")
-            return False
+            return "error"
 
         # Before the download, so that a console that is off costs one SSH attempt per poll.
         console = SESSION.CONSOLE.Console(self.args.console, self.args.ssh_config)
@@ -148,7 +154,7 @@ class Agent:
         except SESSION.Blocked as error:
             self.report(sha, "pending", f"Waiting for the console: {error}")
             print(f"waiting for the console: {error}", flush=True)
-            return True
+            return "wait"
         name = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{sha[:12]}"
         output = self.args.state / "sessions" / name
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -165,13 +171,13 @@ class Agent:
                 baseline=baseline, skip=self.args.skip)
         except FAILURES as error:
             self.report(sha, "error", f"Not tested: {describe(error)}")
-            return True
+            return "error"
         finally:
             package.unlink()
         print(SESSION.summary(result), end="", flush=True)
         if result["verdict"] == "blocked":
             self.report(sha, "pending", f"Waiting for the console: {result['reason']}")
-            return True
+            return "wait"
         if result["verdict"] == "lost" and not result["programs"]:
             self.restore.write_text(str(output / "previous"), encoding="utf-8")
         self.report(sha, STATES[result["verdict"]], result["reason"])
@@ -181,7 +187,7 @@ class Agent:
                                         for program in result["programs"]):
             self.baseline.write_text(json.dumps({**result, "commit": sha}, indent=2) + "\n",
                                      encoding="utf-8")
-        return True
+        return STATES[result["verdict"]]
 
     def comment(self, sha, result, changed, output):
         log = output / "gpu-after-tests.log"
@@ -222,19 +228,30 @@ class Agent:
         print(f"previous drivers: {state}", flush=True)
         return state.startswith("ready")
 
-    def poll(self):
-        if not self.bring_back_drivers():
+    def poll(self, pending, results):
+        """Run at most one test. Move a finished pull request from pending to results."""
+        if not self.bring_back_drivers() or not pending:
             return
-        for candidate in self.candidates():
-            # Look at GitHub again after each test, which takes long.
-            if self.test(*candidate):
-                return
+        main = self.old_baseline()
+        if main and self.test(main[0], None, main[1]) is not None:
+            return
+        for number in pending:
+            state = self.test(self.pull(number)["head"]["sha"], number,
+                              self.changes(f"pulls/{number}/files?per_page=100"))
+            if state is None:
+                continue
+            if state != "wait":
+                results[number] = state
+                pending.remove(number)
+            return
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--console", required=True, help="PS4 IPv4 address")
+    parser.add_argument("--pr", required=True, type=int, action="append", metavar="NUMBER",
+                        help="pull request to test; repeatable")
     parser.add_argument("--repo", default="Cinkoski/PS4OpenNT", help="default: %(default)s")
     parser.add_argument("--ssh-config", type=Path,
                         default=Path("~/.ssh/ps4-libernt/build-config").expanduser())
@@ -242,22 +259,28 @@ def main():
                         help="folder for the baseline and the logs")
     parser.add_argument("--skip", action="append", default=[], metavar="CASE",
                         help="leave out a case, suite or prefix* of ps4d3d11test; repeatable")
-    parser.add_argument("--interval", type=int, default=120, help="seconds between polls")
-    parser.add_argument("--once", action="store_true", help="poll once and exit")
+    parser.add_argument("--interval", type=int, default=120,
+                        help="seconds between looks at a missing build or console")
     args = parser.parse_args()
     args.state = args.state.resolve()
     args.state.mkdir(parents=True, exist_ok=True)
     agent = Agent(args)
+    pending, results = list(dict.fromkeys(args.pr)), {}
+    for number in pending:
+        agent.pull(number)  # a wrong number or a fork ends here
     while True:
         try:
-            agent.poll()
+            agent.poll(pending, results)
         except FAILURES as error:
-            if args.once:
-                raise
             print(f"error: {describe(error)}", flush=True)
-        if args.once:
-            return
+        # A driver that did not boot still has to be replaced.
+        if not pending and not agent.restore.is_file():
+            break
         time.sleep(args.interval)
+    for number, state in results.items():
+        print(f"pull request {number}: {state}")
+    if any(state != "success" for state in results.values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
