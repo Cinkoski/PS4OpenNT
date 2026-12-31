@@ -1021,6 +1021,122 @@ template <UINT SAMPLES> static void Layered(Test &T)
         T.Fail("%u samples:%s", SAMPLES, Errors);
 }
 
+/* A chain whose buffers have samples. DXGI resolves each frame into its own image and copies, or
+ * for the last two formats converts, that image for the window. The driver sees no other blit. */
+static bool PresentSamples(Test &T, HWND Window, const ColorFormat &Format, UINT Samples)
+{
+    DXGI_SWAP_CHAIN_DESC Desc = {};
+    IDXGIDevice *Device = NULL;
+    IDXGIAdapter *Adapter = NULL;
+    IDXGIFactory *Factory = NULL;
+    IDXGISwapChain *Chain = NULL;
+    ID3D11Texture2D *Buffer = NULL;
+    D3D11_TEXTURE2D_DESC Got = {};
+    HRESULT Hr;
+
+    Desc.BufferDesc.Width = Desc.BufferDesc.Height = SIZE;
+    Desc.BufferDesc.Format = Format.Format;
+    Desc.SampleDesc.Count = Samples;
+    Desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT;
+    Desc.BufferCount = 1;
+    Desc.OutputWindow = Window;
+    Desc.Windowed = TRUE;
+    Desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    Hr = T.Dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&Device);
+    if (SUCCEEDED(Hr))
+        Hr = Device->GetAdapter(&Adapter);
+    if (SUCCEEDED(Hr))
+        Hr = Adapter->GetParent(__uuidof(IDXGIFactory), (void **)&Factory);
+    if (SUCCEEDED(Hr))
+        Hr = Factory->CreateSwapChain(T.Dev, &Desc, &Chain);
+    T.Own(Factory);
+    T.Own(Adapter);
+    T.Own(Device);
+    T.Own(Chain);
+    if (!T.Check(Hr, "CreateSwapChain (multisampled)") ||
+        !T.Check(Chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&Buffer), "GetBuffer"))
+        return false;
+    T.Own(Buffer);
+    Buffer->GetDesc(&Got);
+    if (Got.SampleDesc.Count != Samples)
+    {
+        T.Fail("the buffer has %u samples, expected %u", Got.SampleDesc.Count, Samples);
+        return false;
+    }
+
+    static const float Cleared[4] = {0.25f, 0.5f, 0.75f, 1};
+    ID3D11RenderTargetView *View = SamplesTarget(T, Buffer, Format.Format);
+    ID3D11Texture2D *Single = T.Texture(Format.Format, SIZE, SIZE, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    ID3D11ShaderResourceView *SingleView = T.Srv(Single);
+    ID3D11PixelShader *Draw = Shader(T, "float4 main() : SV_Target { return float4(1, 0.25, 0.5, 1); }\n", "float4",
+                                     Samples, "NONE");
+    if (T.Bad())
+        return false;
+    for (UINT Frame = 0; Frame < 3; ++Frame)
+    {
+        T.Ctx->ClearRenderTargetView(View, Cleared);
+        DrawEvenSamples(T, View, NULL, Draw);
+        /* The buffer has no defined content after Present. */
+        T.Ctx->ResolveSubresource(Single, 0, Buffer, 0, Format.Format);
+        Hr = Chain->Present(0, 0);
+        if (Hr == DXGI_STATUS_OCCLUDED)
+        {
+            T.Skip("the window is not visible, so nothing was presented");
+            return false;
+        }
+        if (!T.Check(Hr, "Present"))
+            return false;
+    }
+    T.Ctx->PSSetShaderResources(1, 1, &SingleView);
+    return true;
+}
+
+template <UINT SAMPLES> static void SwapChain(Test &T)
+{
+    static const ColorFormat Formats[] =
+    {
+        {DXGI_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"}, {DXGI_FORMAT_B8G8R8A8_UNORM, "B8G8R8A8_UNORM"},
+        {DXGI_FORMAT_R10G10B10A2_UNORM, "R10G10B10A2_UNORM"}, {DXGI_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"},
+    };
+    static const float Values[3][4] = {{0.25f, 0.5f, 0.75f, 1}, {1, 0.25f, 0.5f, 1}};
+    static const char *const Tiles[] = {"resolve"};
+    ID3D11PixelShader *Resolve;
+    ID3D11Buffer *Constants;
+    char Errors[480] = "";
+    HWND Window;
+
+    T.Targets(SIZE, SIZE);
+    T.Vs(TriangleVs);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    Resolve = Shader(T, ReadPs, "float4", SAMPLES, "RESOLVED");
+    Constants = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, Values, sizeof(Values));
+    if (T.Bad())
+        return;
+    Window = CreateWindowExA(WS_EX_TOPMOST | WS_EX_NOACTIVATE, "STATIC", "ps4d3d11test", WS_POPUP | WS_VISIBLE, 0, 0,
+                             SIZE, SIZE, NULL, NULL, NULL, NULL);
+    if (Window == NULL)
+    {
+        T.Fail("CreateWindowEx failed with error %lu", GetLastError());
+        return;
+    }
+    for (UINT n = 0; n < ARRAYSIZE(Formats) && !T.Bad(); ++n)
+    {
+        if (!QualityLevels(T, Formats[n].Format, SAMPLES))
+        {
+            sprintf(Errors + strlen(Errors), " %s:unsupported", Formats[n].Name);
+            continue;
+        }
+        if (!PresentSamples(T, Window, Formats[n], SAMPLES))
+            break;
+        T.Ctx->PSSetConstantBuffers(0, 1, &Constants);
+        ReadTo(T, 0, Resolve);
+        Judge(T, Formats[n].Name, Tiles, 1, Errors, sizeof(Errors));
+    }
+    DestroyWindow(Window);
+    if (Errors[0])
+        T.Fail("%u samples:%s", SAMPLES, Errors);
+}
+
 #define TARGETS (GATE_MSAA | GATE_MSAA_DEPTH | GATE_MSAA_TARGETS)
 
 const Case MsaaCases[] =
@@ -1035,6 +1151,8 @@ const Case MsaaCases[] =
     {"msaa_8x_typeless", GATE_MSAA | GATE_MSAA_FORMATS, Typeless<8>, "same, 8 samples"},
     {"msaa_4x_depth_planes", GATE_MSAA | GATE_MSAA_DEPTH, DepthPlanes<4>, "load and copy depth and stencil with 4 samples"},
     {"msaa_8x_depth_planes", GATE_MSAA | GATE_MSAA_DEPTH, DepthPlanes<8>, "same, 8 samples"},
+    {"msaa_4x_swap_chain", GATE_MSAA, SwapChain<4>, "present from buffers with 4 samples in a window"},
+    {"msaa_8x_swap_chain", GATE_MSAA, SwapChain<8>, "same, 8 samples"},
     /* The riskiest last: several targets, then slices, then one record for each slice. */
     {"msaa_4x_mrt", TARGETS, Mrt<4>, "two to eight targets with 4 samples, depth, gaps, blending"},
     {"msaa_8x_mrt", TARGETS, Mrt<8>, "same, 8 samples"},
