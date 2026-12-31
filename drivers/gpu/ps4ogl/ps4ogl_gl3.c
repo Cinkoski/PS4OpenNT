@@ -6090,7 +6090,7 @@ Ps4OglGl3HandleGetIntegerv(
             *Params = PS4OGL_FBO_MAX_VOLUME_DIM;
             return TRUE;
         case GL_MAX_TEXTURE_IMAGE_UNITS:
-            *Params = 16;
+            *Params = GLSL_GCN_MAX_SAMPLERS;
             return TRUE;
         case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
         case GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS:
@@ -6108,14 +6108,15 @@ Ps4OglGl3HandleGetIntegerv(
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
         case GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
-            *Params = 4096;
+            /* Both stages share one constant block. */
+            *Params = GLSL_GCN_MAX_CB0_BYTES / 4u / 2u;
             return TRUE;
         case GL_MAX_GEOMETRY_UNIFORM_COMPONENTS:
             *Params = 0;
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_VECTORS:
         case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
-            *Params = 1024;
+            *Params = GLSL_GCN_MAX_CB0_BYTES / 16u / 2u;
             return TRUE;
         case GL_MAX_VARYING_COMPONENTS:
         case GL_MAX_FRAGMENT_INPUT_COMPONENTS:
@@ -6157,13 +6158,13 @@ Ps4OglGl3HandleGetIntegerv(
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_BLOCKS:
         case GL_MAX_FRAGMENT_UNIFORM_BLOCKS:
-            *Params = 12;
+            *Params = GLSL_GCN_MAX_UBOS;
             return TRUE;
         case GL_MAX_GEOMETRY_UNIFORM_BLOCKS:
             *Params = 0;
             return TRUE;
         case GL_MAX_COMBINED_UNIFORM_BLOCKS:
-            *Params = 24;
+            *Params = GLSL_GCN_MAX_UBOS; /* A block used by both stages takes one slot. */
             return TRUE;
         case GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT:
             *Params = 16;
