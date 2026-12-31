@@ -54,6 +54,41 @@ check_float(const char *name, uint32_t actual, float expected,
     return 0;
 }
 
+/*
+ * Initializer temporaries must be released: with one vec4 local per statement
+ * the 256 VGPR budget is only enough if each statement keeps four registers.
+ */
+static int
+check_initialized_locals(const char *vs)
+{
+    char ps[4096];
+    GLSL_GCN_LINK_INPUT input = {0};
+    GLSL_GCN_PROGRAM_OUT output = {0};
+    size_t used;
+    int i, linked;
+
+    used = (size_t)snprintf(ps, sizeof(ps),
+                            "#version 330 core\n"
+                            "in vec4 vColor;\n"
+                            "in vec4 vMath;\n"
+                            "out vec4 FragColor;\n"
+                            "void main() {\n"
+                            "  vec4 a0 = vColor + vMath;\n");
+    for (i = 1; i < 40; ++i)
+        used += (size_t)snprintf(ps + used, sizeof(ps) - used,
+                                 "  vec4 a%d = a%d + vColor * 2.0;\n",
+                                 i, i - 1);
+    snprintf(ps + used, sizeof(ps) - used, "  FragColor = a39;\n}\n");
+
+    input.VsSource = vs;
+    input.FsSource = ps;
+    linked = GlslGcnLinkProgram(&input, &output);
+    if (!linked)
+        fprintf(stderr, "FAIL [GLSL initialized locals]: %s\n", output.ErrorLog);
+    GlslGcnFreeProgram(&output);
+    return linked ? 0 : -1;
+}
+
 int
 main(void)
 {
@@ -85,6 +120,9 @@ main(void)
     uint64_t active = (UINT64_C(1) << ACTIVE_LANES) - 1u;
     uint32_t lane, component;
     int result = 1;
+
+    if (check_initialized_locals(vs))
+        return 1;
 
     input.VsSource = vs;
     input.FsSource = ps;
