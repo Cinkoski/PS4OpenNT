@@ -50,7 +50,7 @@ PR 147 provides the per-program `ps4umd:` line, the kernel times (escape op 34),
 5. Measure an idle desktop, a window dragged for 30 s, one D3D9 program, and one D3D11 program, each for at least five report lines. Read `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`.
 6. Repeat with one switch changed at a time. Restart between runs.
 
-7. DWM smoothness: drag a window and scroll a long page for 30 s each with all switches at 0, then with `ScanoutFlip=1`, then with `WddmCachedRam=1`, then with both. Note stutter and tearing besides the counters, and keep the `ScanoutFlip` lines of `ps4gpu.log`.
+7. DWM smoothness: drag a window and scroll a long page for 30 s each with all switches at 0, then with `ScanoutFlip=1`, then with `WddmCachedRam=1`, then with both. Repeat the first and the last run with `PresentSourceWait=1` while a game runs in a window, and look for unfinished frames. Note stutter and tearing besides the counters, and keep the `ScanoutFlip` lines of `ps4gpu.log`.
 
 ### Reading the line
 
@@ -129,7 +129,12 @@ Only where step 0 shows `lock_us` or a flush reason: more than 32 staged copies 
 
 ### 1d. `STATUS_DEVICE_BUSY` under memory pressure
 
-`DxgkRender` returns `STATUS_DEVICE_BUSY` without waiting for a fence when residency cannot be satisfied, and D3D11 drops the whole command buffer (`ps4dxgkrnl/dma.c`, `vidmm.c`). Wait for the blocking fence and retry. Only the submission path changes here; residency policy belongs to the memory work.
+Done, not run on a console. `DxgkRender` returned `STATUS_DEVICE_BUSY` at once when an allocation did not fit beside the memory that other submissions pin, and D3D11 then dropped the whole command buffer.
+
+- It now drops its own pins, waits until a submission retires, and pins again (`DxgkpRenderWaitForResidency` in `ps4dxgkrnl/dma.c`, `DxgkWaitForTrackedDmaRetirement` in `adapter.c`). `vidmm.c` and residency policy do not change.
+- It gives up after 1 s, or once the submissions that were outstanding at the first failure have retired, so a working set that never fits still fails.
+- No switch: the wait is bounded and only on a path that failed before. `dxgkrnl.render_busy` covers it on the host.
+- Still open: `STATUS_DEVICE_BUSY` from the allocation of the DMA buffer itself, and the UMD still drops the commands when the call fails in the end.
 
 ## Step 2: batching
 
@@ -188,10 +193,10 @@ PR 147 has `ScanoutFlip=1` (default 0): three buffers in the 32 MiB scanout wind
 
 A DWM present waits for a vertical blank, passes two threads of normal priority, and copies the whole screen. The copy also waits for the newest GPU work of any process. In order:
 
-1. The copy to the screen stops waiting for the work of other processes. Small change.
+1. The copy to the screen stops waiting for the work of other processes. Done behind `PresentSourceWait` (default 0), not run on a console. The driver tracks the last GFX fence of the 8 most recent sources by address (`ps4_scanout_track.h`) and waits for all work if it does not know the source. A missed use would show an unfinished frame, hence the switch. SDMA0 still runs the copy behind the copies of all programs.
 2. Run `ScanoutFlip=1` on the console. If it passes, make it the default in its own PR (1080p only).
 3. With a working flip, present at once instead of waiting for the next vertical blank. May save up to one frame of latency. Same as 4a.
-4. Raise the priority of the vertical blank and copy threads, so that a loaded CPU does not delay them.
+4. Raise the priority of the vertical blank and copy threads, so that a loaded CPU does not delay them. Done, not run on a console: the vertical blank, flip, and scanout copy workers use the critical work queue at the lowest realtime priority (`dxgkrnl.present_worker_priority`). No switch: they block while they wait for the GPU.
 5. Later, copy only the changed parts of the screen (dirty rectangles), and in the end do not copy at all (4b).
 
 Items 1 and 4 need no console result first. A change with a risk of tearing or a hang gets a switch. Exclusive fullscreen already bypasses DWM composition, and without vsync it also skips the vertical blank queue.
