@@ -901,12 +901,18 @@ Ps4Gmc7ClearTlbResponse(PPS4_GMC7_STATE Gmc, ULONG Mask, PULONG Response)
     return (*Response & Mask) == 0 ? STATUS_SUCCESS : STATUS_DEVICE_HARDWARE_ERROR;
 }
 
+#define PS4_GMC7_TLB_ACK_SPIN_US 1000UL
+#define PS4_GMC7_TLB_ACK_SLEEP_MS 250UL
+
 static NTSTATUS
 Ps4Gmc7RequestTlbInvalidate(PPS4_GMC7_STATE Gmc, ULONG Mask, PULONG Response)
 {
+    LARGE_INTEGER Delay;
+    ULONGLONG Start;
+
     Ps4Gmc7FlushHdp(Gmc);
     Ps4RegWrite32(Gmc->MmioBase, Gmc->MmioLength, mmVM_INVALIDATE_REQUEST, Mask);
-    for (ULONG Iter = 0; Iter < 1000UL; ++Iter)
+    for (ULONG Iter = 0; Iter < PS4_GMC7_TLB_ACK_SPIN_US; ++Iter)
     {
         *Response = Ps4RegRead32(Gmc->MmioBase, Gmc->MmioLength, mmVM_INVALIDATE_RESPONSE);
         if (*Response == MAXULONG)
@@ -914,6 +920,26 @@ Ps4Gmc7RequestTlbInvalidate(PPS4_GMC7_STATE Gmc, ULONG Mask, PULONG Response)
         if ((*Response & Mask) == Mask)
             return STATUS_SUCCESS;
         KeStallExecutionProcessor(1);
+    }
+
+    /* Giving up closes DMA admission until the next boot, because a later
+     * response could not be told apart from this one. Keep waiting for the
+     * response to this same request before accepting that. */
+    Delay.QuadPart = -10LL * 1000LL;
+    Start = KeQueryInterruptTime();
+    while (KeGetCurrentIrql() < DISPATCH_LEVEL &&
+           KeQueryInterruptTime() - Start < PS4_GMC7_TLB_ACK_SLEEP_MS * 10000ULL)
+    {
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        *Response = Ps4RegRead32(Gmc->MmioBase, Gmc->MmioLength, mmVM_INVALIDATE_RESPONSE);
+        if (*Response == MAXULONG)
+            return STATUS_DEVICE_NOT_CONNECTED;
+        if ((*Response & Mask) == Mask)
+        {
+            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: TLB invalidate confirmed late: mask=0x%08lx after %lu us\n",
+                      Mask, PS4_GMC7_TLB_ACK_SPIN_US + (ULONG)((KeQueryInterruptTime() - Start) / 10ULL));
+            return STATUS_SUCCESS;
+        }
     }
     return STATUS_IO_TIMEOUT;
 }
