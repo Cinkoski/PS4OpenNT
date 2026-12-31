@@ -4988,6 +4988,9 @@ DxgkpFreeTrackedDmaBufferEntry(
     ExFreePoolWithTag(Entry, TAG_DXGK_SUBMITDMA);
 }
 
+/* The most submissions one pass of the retirement worker takes from the list. */
+#define DXGKP_SUBMIT_DMA_RETIRE_BATCH 64
+
 static VOID NTAPI
 DxgkpRetireSubmittedDmaBuffersWorker(
     _In_ PVOID Context)
@@ -5006,7 +5009,7 @@ DxgkpRetireSubmittedDmaBuffersWorker(
         InitializeListHead(&FreeList);
         InitializeListHead(&BufferList);
         KeAcquireSpinLock(&Adapter->SubmitDmaLock, &OldIrql);
-        for (Batch = 0; Batch < 64 && !IsListEmpty(&Adapter->SubmitDmaRetireListHead); Batch++)
+        for (Batch = 0; Batch < DXGKP_SUBMIT_DMA_RETIRE_BATCH && !IsListEmpty(&Adapter->SubmitDmaRetireListHead); Batch++)
         {
             PLIST_ENTRY Link = RemoveHeadList(&Adapter->SubmitDmaRetireListHead);
 
@@ -5044,6 +5047,8 @@ DxgkpRetireSubmittedDmaBuffersWorker(
                 Adapter->MiniportDeviceContext != NULL &&
                     (Adapter->State == DxgkAdapterStateStarted ||
                      Adapter->State == DxgkAdapterStateStopping));
+            InterlockedIncrement(&Adapter->SubmitDmaRetiredCount);
+            KeSetEvent(&Adapter->SubmitDmaRetiredEvent, IO_NO_INCREMENT, FALSE);
         }
 
         DxgkVidMmReapRetiredBackings(Adapter, FALSE);
@@ -5061,6 +5066,64 @@ DxgkpRetireSubmittedDmaBuffersWorker(
         KeSetEvent(&Adapter->SubmitDmaRetireDrainedEvent, IO_NO_INCREMENT, FALSE);
         KeReleaseSpinLock(&Adapter->SubmitDmaLock, OldIrql);
         return;
+    }
+}
+
+/* Reports how many submissions can still release residency pins, and how many already did.
+ * The entries that a running worker took are not on a list, so assume a full batch. */
+ULONG
+NTAPI
+DxgkQueryTrackedDmaRetirement(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_ PLONG RetiredCount)
+{
+    PLIST_ENTRY Link;
+    ULONG Outstanding = 0;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->SubmitDmaLock, &OldIrql);
+    *RetiredCount = InterlockedCompareExchange(&Adapter->SubmitDmaRetiredCount, 0, 0);
+    for (Link = Adapter->SubmitDmaListHead.Flink; Link != &Adapter->SubmitDmaListHead; Link = Link->Flink)
+        ++Outstanding;
+    for (Link = Adapter->SubmitDmaRetireListHead.Flink; Link != &Adapter->SubmitDmaRetireListHead; Link = Link->Flink)
+        ++Outstanding;
+    if (InterlockedCompareExchange(&Adapter->SubmitDmaRetireActiveWorkers, 0, 0) != 0)
+        Outstanding += DXGKP_SUBMIT_DMA_RETIRE_BATCH;
+    KeReleaseSpinLock(&Adapter->SubmitDmaLock, OldIrql);
+    return Outstanding;
+}
+
+/* Waits until a submission after RetiredCount has released its residency pins. Returns FALSE
+ * if none can, or none did before Deadline. The caller must not hold a KMD transaction. */
+BOOLEAN
+NTAPI
+DxgkWaitForTrackedDmaRetirement(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ LONG RetiredCount,
+    _In_ ULONGLONG Deadline)
+{
+    LARGE_INTEGER Slice;
+
+    PAGED_CODE();
+
+    /* Another waiter can clear the shared event, so never sleep on it for long. */
+    Slice.QuadPart = -(LONGLONG)(10 * 10 * 1000);
+    for (;;)
+    {
+        LONG Current;
+        ULONG Outstanding;
+
+        DxgkRetireCompletedDmaBuffers(Adapter);
+        KeClearEvent(&Adapter->SubmitDmaRetiredEvent);
+        Outstanding = DxgkQueryTrackedDmaRetirement(Adapter, &Current);
+        if (Current != RetiredCount)
+            return TRUE;
+        if (Outstanding == 0 || KeQueryInterruptTime() >= Deadline ||
+            InterlockedCompareExchange(&Adapter->SubmitDmaStopping, 0, 0) != 0)
+        {
+            return FALSE;
+        }
+        (VOID)KeWaitForSingleObject(&Adapter->SubmitDmaRetiredEvent, Executive, KernelMode, FALSE, &Slice);
     }
 }
 
@@ -19128,6 +19191,8 @@ DxgkpAddDeviceRegistered(
     Adapter->ChildRelationsEnumerated = 0;
     DxgkVidPnInitializeHotPlugWorker(Adapter);
     KeInitializeEvent(&Adapter->SubmitDmaRetireDrainedEvent, NotificationEvent, TRUE);
+    Adapter->SubmitDmaRetiredCount = 0;
+    KeInitializeEvent(&Adapter->SubmitDmaRetiredEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&Adapter->SubmitDmaReservationsDrainedEvent, NotificationEvent, TRUE);
     KeInitializeEvent(&Adapter->PresentQueueCallsDrainedEvent, NotificationEvent, TRUE);
     KeInitializeEvent(&Adapter->PresentStopEvent, NotificationEvent, TRUE);
