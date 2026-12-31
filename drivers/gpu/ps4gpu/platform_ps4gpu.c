@@ -3710,7 +3710,7 @@ SoftGpuPlatformStartScanout(
             Device->LocalMemory = Mapping;
 #if (PS4GPU_WDDM_TARGET_LEVEL >= 2000)
             if (GfxResetProbe == 0)
-                GpuVaProbe = Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"WddmGpuVaProbe", 22);
+                GpuVaProbe = Ps4GpuConsumeProbeOptIn(Device->PhysicalDeviceObject, L"WddmGpuVaProbe", 23);
             if (!Ps4GpuCanPublishVramAfterGpuVaProbe(Device, GpuVaProbe))
             {
                 Ps4GpuLog(Ps4GpuLogError, "PS4GPU: WDDM GPUVA probe failed; local segment not published\n");
@@ -5106,19 +5106,23 @@ Ps4GpuProbeWddmPageTables(
     const BOOLEAN GarlicFlush = Mode == 11;
     const BOOLEAN GfxPfpHold = Mode == 19 || Mode == 20;
     const BOOLEAN GfxTranslatedPfpHalt = Mode == 21;
+    /* Both end in a timeout and a reset: 22 waits on memory inside a mapped
+     * IB, 23 fetches the IB itself through an unmapped page. */
     const BOOLEAN GfxHardHang = Mode == 22;
+    const BOOLEAN GfxFetchFault = Mode == 23;
+    const BOOLEAN GfxTimeout = GfxHardHang || GfxFetchFault;
     const BOOLEAN GfxMcOnly = Mode == 12 || GfxPfpHold;
     const BOOLEAN GfxIsolation = Mode == 18;
     const BOOLEAN GfxCopy = GfxMcOnly || Mode == 13 || GfxIsolation ||
-                            GfxTranslatedPfpHalt || GfxHardHang;
+                            GfxTranslatedPfpHalt || GfxTimeout;
     const BOOLEAN EnableMaskedVmids = Mode == 17 || GfxIsolation ||
-                                      GfxTranslatedPfpHalt || GfxHardHang;
+                                      GfxTranslatedPfpHalt || GfxTimeout;
     const BOOLEAN Isolation = Mode == 14 || Mode == 17 || GfxIsolation;
     const BOOLEAN RangeControl = Mode == 7;
     const BOOLEAN NegativeControl = RangeControl || Mode == 8;
     const ULONG DirectoryIndex = Mode == 5 ? 1 : 0;
     const ULONG RequestedVmId = NegativeControl || SystemLeaf || Flat || Isolation ||
-                                 GfxTranslatedPfpHalt || GfxHardHang ? 1 : (Mode == 6 ? 8 : 0);
+                                 GfxTranslatedPfpHalt || GfxTimeout ? 1 : (Mode == 6 ? 8 : 0);
     const ULONGLONG VirtualBase = (ULONGLONG)DirectoryIndex * PS4_GPUVM_PT_ENTRIES * PAGE_SIZE;
     ULONG Run = 0, VmId = 0, PeerVmId = 0, SavedControl = 0;
     ULONG SavedDisable = 0;
@@ -5208,7 +5212,7 @@ Ps4GpuProbeWddmPageTables(
         ULONGLONG SrcAddress = VirtualBase + (CopySourcePte + 1) * PAGE_SIZE;
         ULONGLONG DstAddress = VirtualBase + 3 * PAGE_SIZE;
         PS4_IH_VM_FAULT Before, After;
-        ULONGLONG Fence = 0;
+        ULONGLONG Fence = 0, FetchAddress;
 
         if (Isolation)
             Ib = (PULONG)(Memory + CopyIbPage * PAGE_SIZE);
@@ -5449,6 +5453,19 @@ Ps4GpuProbeWddmPageTables(
             }
             IbAddress = RangeControl ? IbAddress + PS4_GPUVM_MAX_BYTES : VirtualBase + GuardIndex * PAGE_SIZE;
         }
+        FetchAddress = IbAddress;
+        if (GfxFetchFault && Translate)
+        {
+            const volatile ULONGLONG *Leaf = (const volatile ULONGLONG *)(Memory + LeafPage * PAGE_SIZE);
+
+            if (Leaf[UnmappedLeafIndex] != 0)
+            {
+                Stage = "fetch-fault-guard";
+                Status = STATUS_DATA_ERROR;
+                goto Cleanup;
+            }
+            FetchAddress = VirtualBase + UnmappedLeafIndex * PAGE_SIZE;
+        }
         Stage = "vm-config";
         CopyVmId = Peer ? PeerVmId : VmId;
         CopyRootMc = Peer ? PeerProcess.NativeRootMcAddress : Reuse ? Process.NativeRootMcAddress : ProbeRootMc;
@@ -5479,7 +5496,7 @@ Ps4GpuProbeWddmPageTables(
         (VOID)Ps4IhDrain(Ih);
         Ps4IhGetVmFault(Ih, &Before);
         if (GfxCopy)
-            Status = Ps4Gfx7ProbeCopyIb(&Platform->Hw.Gfx, Ib, IbAddress, SrcAddress, DstAddress,
+            Status = Ps4Gfx7ProbeCopyIb(&Platform->Hw.Gfx, Ib, FetchAddress, SrcAddress, DstAddress,
                                        CopyVmId,
                                        GfxPfpHold || (GfxTranslatedPfpHalt && Translate) ||
                                            (GfxHardHang && Translate),
@@ -5498,7 +5515,20 @@ Ps4GpuProbeWddmPageTables(
             Ps4GpuLog(Ps4GpuLogError, "PS4GPU: WDDM GPUVA GFX late retirement run=%lu fence=%I64u drain=0x%08lx\n",
                       Run, Fence, (ULONG)DrainStatus);
         }
-        if (GfxHardHang && Translate && Status == STATUS_IO_TIMEOUT &&
+        if (GfxFetchFault && Translate && DmaRetired && Fence != 0)
+        {
+            /* CP got past the fault, so this run says nothing about a reset. */
+            Stage = "fetch-fault-no-stall";
+            (VOID)Ps4IhDrain(Ih);
+            Ps4IhGetVmFault(Ih, &After);
+            if (After.Count != Before.Count)
+                LastFault = After;
+            Ps4GpuLog(Ps4GpuLogError, "PS4GPU: WDDM GPUVA unmapped IB did not stall GFX fence=%I64u faults=%I64u\n",
+                      Fence, After.Count - Before.Count);
+            Status = STATUS_DATA_ERROR;
+            goto Cleanup;
+        }
+        if (GfxTimeout && Translate && Status == STATUS_IO_TIMEOUT &&
             Fence != 0 && !DmaRetired)
         {
             NTSTATUS ResetStatus;
@@ -5525,6 +5555,23 @@ Ps4GpuProbeWddmPageTables(
             }
             DmaRetired = TRUE;
 
+            if (GfxFetchFault)
+            {
+                const ULONGLONG FaultsBefore = Before.Count;
+
+                /* The provoked fault is expected; the recovery copy must not add one. */
+                (VOID)Ps4IhDrain(Ih);
+                Ps4IhGetVmFault(Ih, &Before);
+                Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: WDDM GPUVA unmapped IB stalled GFX addr=0x%I64x status=0x%08lx client=0x%08lx faults=%I64u\n",
+                          Before.Address, Before.Status, Before.Client, Before.Count - FaultsBefore);
+                if (Before.Count == FaultsBefore)
+                {
+                    Stage = "fetch-fault-unreported";
+                    Status = STATUS_DATA_ERROR;
+                    goto Cleanup;
+                }
+                LastFault = Before;
+            }
             Stage = "hard-hang-recovery-submit";
             RecoveryStatus = Ps4Gfx7ProbeCopyIb(
                 &Platform->Hw.Gfx, Ib, IbAddress, SrcAddress, DstAddress,
@@ -5607,7 +5654,7 @@ Ps4GpuProbeWddmPageTables(
         }
         if (!Translate)
             Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: WDDM GPUVA MC control PASSED (fence=%I64u)\n", Fence);
-        if (GfxMcOnly || (GfxHardHang && Translate))
+        if (GfxMcOnly || (GfxTimeout && Translate))
             break;
     }
 
@@ -5711,6 +5758,9 @@ Cleanup:
     else if (NT_SUCCESS(Status) && GfxHardHang)
         Ps4GpuLog(Ps4GpuLogProbe,
                   "PS4GPU: WDDM GPUVA probe PASSED: native GFX hard hang, reset, restart and recovery submit\n");
+    else if (NT_SUCCESS(Status) && GfxFetchFault)
+        Ps4GpuLog(Ps4GpuLogProbe,
+                  "PS4GPU: WDDM GPUVA probe PASSED: unmapped GFX IB fault, reset, restart and recovery submit\n");
     else if (NT_SUCCESS(Status) && GfxMcOnly)
         Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: WDDM GPUVA probe PASSED: GFX MC control only\n");
     else if (NT_SUCCESS(Status) && Isolation)

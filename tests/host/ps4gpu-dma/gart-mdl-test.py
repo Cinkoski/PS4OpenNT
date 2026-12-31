@@ -1259,6 +1259,8 @@ static NTSTATUS SubmitModelIb(PPS4_SDMA_STATE sdma, ULONGLONG va, ULONG dwords, 
 }
 
 static PS4_IH_STATE *ProbeGfxIh;
+/* What CP does with an IB behind the unmapped page. */
+static enum { FetchStalls, FetchStallsSilently, FetchSkipped } ProbeFetchFault;
 
 static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG va, ULONG dwords,
                                ULONG vmid, PULONGLONG fence)
@@ -1271,6 +1273,26 @@ static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG 
         assert(gfx->ProbeSubmits < RTL_NUMBER_OF(vmids) && vmid == vmids[gfx->ProbeSubmits]);
         assert(ProbeVmRegisters[mmVM_CONTEXTS_DISABLE] ==
                (vmid == 0 ? FirmwareContextDisable : FirmwareContextDisable & ~6U));
+    }
+    if (vmid != 0 && va == 4 * PAGE_SIZE)
+    {
+        assert(vmid == 1 && dwords == 8 && gfx->ProbeSubmits == 1);
+        assert(NativeTable[PS4_GPUVM_PDE_COUNT + 1] != 0 && NativeTable[PS4_GPUVM_PDE_COUNT + 4] == 0);
+        *fence = ++gfx->GfxRing.NextFence;
+        ++gfx->ProbeSubmits;
+        gfx->GfxRing.WptrDwords += dwords;
+        GfxRegisters[mmCP_RB0_WPTR] = gfx->GfxRing.WptrDwords;
+        if (ProbeFetchFault != FetchStallsSilently)
+        {
+            ++ProbeGfxIh->Pending.Count;
+            ProbeGfxIh->Pending.Address = va;
+        }
+        if (ProbeFetchFault == FetchSkipped)
+        {
+            GfxRegisters[mmCP_RB0_RPTR] = gfx->GfxRing.WptrDwords;
+            gfx->GfxRing.CompletedFence = *fence;
+        }
+        return STATUS_SUCCESS;
     }
     const ULONG *ib = LookupProbeIb(gfx->Gmc, vmid, va, gfx->ProbeSubmits);
     if (dwords == 15)
@@ -3735,6 +3757,27 @@ static void TestWddmGpuVaProbe(void)
     assert(WddmProbeFlushed[0] == 22 && WddmProbeFlushed[1] == 1 &&
            WddmProbeFlushed[2] == Ps4WddmGpuVaFinished &&
            WddmProbeFlushed[3] == STATUS_SUCCESS);
+
+    for (ProbeFetchFault = FetchStalls; ProbeFetchFault <= FetchSkipped; ++ProbeFetchFault)
+    {
+        const BOOLEAN pass = ProbeFetchFault == FetchStalls;
+        const ULONG resets = ProbeFetchFault != FetchSkipped;
+
+        ProbeGfxIh = &context.Hw.Ih;
+        memset(gmc->Vms, 0, sizeof(gmc->Vms));
+        RootPfns[1] = gmc->IdleVmPageDir.GpuMcAddr >> PAGE_SHIFT;
+        gfx->ProbeSubmits = 0;
+        ProbeResetCalls = ProbeRestartCalls = 0;
+        assert(Ps4GpuCanPublishVramAfterGpuVaProbe(&device, 23) == pass);
+        assert(ProbeResetCalls == resets && ProbeRestartCalls == resets);
+        assert(gfx->ProbeSubmits == (pass ? 3 : 2));
+        assert(!context.StartupDmaQuarantined && !gmc->Vms[1].Active);
+        assert(ProbeVmRegisters[mmVM_CONTEXTS_DISABLE] == FirmwareContextDisable);
+        assert(WddmProbeFlushed[0] == 23 && WddmProbeFlushed[1] == 1 &&
+               WddmProbeFlushed[2] == Ps4WddmGpuVaFinished &&
+               WddmProbeFlushed[3] == (ULONG)(pass ? STATUS_SUCCESS : STATUS_DATA_ERROR));
+        assert(WddmProbeFlushed[4] == (ProbeFetchFault == FetchStallsSilently ? 0 : 4 * PAGE_SIZE));
+    }
     free(context.NativeTableTracking);
 }
 
