@@ -304,7 +304,7 @@ typedef struct
     LONG64 HwFills, HwLinearFills, HwNops, HwGfx3dSubmits, HwGfx3dDraws, HwGfx3dClears;
     LONG64 HwGfx3dBlts, Hw3dSdmaCopies, WatchdogTicks, DmaFaults;
     int Lock, PendingNotifyDpc, WatchdogTimer;
-    ULONGLONG LastSdmaFence, LastGfxFence;
+    ULONGLONG LastSdmaFence, LastGfxFence, WaitingSdmaFence, WaitingGfxFence;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 typedef struct
 {
@@ -1564,6 +1564,54 @@ static void TestPreemptionUsesResetAndNotify(void)
           FixtureDma->PreemptionRequests == 1 &&
           FixtureDma->PreemptionsCompleted == 1 &&
           GfxResetEngineAttempts == 1);
+}
+
+/* A GFX reset would release the copies that wait for the aborted draws. */
+static void TestPreemptionDrainsEngineWaits(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE};
+    DXGKARG_PREEMPTCOMMAND preempt = {
+        .NodeOrdinal = 0, .EngineOrdinal = 0, .PreemptionFenceId = 80
+    };
+
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        const BOOLEAN copy_waits = i % 3 == 0, draw_waits = i % 3 == 1, hangs = i < 3;
+        const BOOLEAN outstanding = copy_waits || draw_waits;
+
+        Reset(0);
+        FixtureDma->Device = &Device;
+        FixtureDma->Initialized = TRUE;
+        FixtureDma->Gmc = &gmc;
+        Device.Engines[0].CompletedFence = 70;
+        Device.DxgkInterface.DxgkCbNotifyInterrupt = NotifyPreemption;
+        AddSlot(71, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 9, 16, TRUE);
+        AddSlot(72, Ps4WddmSlotHwInFlight, Ps4WddmEngineSdma, 5, 16, TRUE);
+        Gfx.GfxRing.NextFence = 9;
+        Gfx.Done = 8;
+        Sdma.Done = 4;
+        /* Waits that are over do not count. */
+        FixtureDma->WaitingSdmaFence = copy_waits ? 5 : 4;
+        FixtureDma->WaitingGfxFence = draw_waits ? 9 : 8;
+        DrainGfxStatus = hangs ? STATUS_IO_TIMEOUT : STATUS_SUCCESS;
+        GfxResetEngineStatus = STATUS_SUCCESS;
+
+        if (outstanding && hangs)
+        {
+            /* The node stays closed with all its work until TDR resets it. */
+            CHECK(Ps4WddmDmaPreemptCommand(FixtureDma, &Device, &preempt) == STATUS_IO_TIMEOUT);
+            CHECK(!GfxResetEngineAttempts && !PreemptNoticeCount && FixtureDma->Resetting &&
+                  !FixtureDma->RestartReady && FixtureDma->PendingTail - FixtureDma->PendingHead == 2);
+            CHECK(Ps4WddmDmaResetFromTimeout(FixtureDma, &Device, &Gfx, &Sdma) == STATUS_SUCCESS);
+            CHECK(GfxResetEngineAttempts == 1 && FixtureDma->TdrResets == 1);
+            CHECK(Ps4WddmDmaRestartFromTimeout(FixtureDma) == STATUS_SUCCESS);
+            CHECK(!FixtureDma->Resetting && !FixtureDma->Preempting);
+            continue;
+        }
+        CHECK(Ps4WddmDmaPreemptCommand(FixtureDma, &Device, &preempt) == STATUS_SUCCESS);
+        CHECK(GfxResetEngineAttempts == (outstanding ? 0 : 1) && PreemptNoticeCount == 1);
+        CHECK(!FixtureDma->Resetting && FixtureDma->PreemptionsCompleted == 1);
+    }
 }
 
 static void TestPreemptionRejectsUnpublishedCompletedPrefix(void)
@@ -8286,6 +8334,7 @@ int main(void)
     TestFailedGfxResetRetainsOwnership();
     TestResumeAfterPower();
     TestPreemptionUsesResetAndNotify();
+    TestPreemptionDrainsEngineWaits();
     TestPreemptionRejectsUnpublishedCompletedPrefix();
     TestPreemptionNotificationFailureLeavesNodeQuiesced();
     TestResetEngineReturnsAbortedFence();

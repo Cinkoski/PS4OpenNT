@@ -4885,6 +4885,16 @@ Ps4WddmDmaShutdown(
     return STATUS_SUCCESS;
 }
 
+/* Whether a submission may still wait on its ring for the other engine. */
+static BOOLEAN
+Ps4WddmEngineWaitOutstanding(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ ULONGLONG DoneSdma,
+    _In_ ULONGLONG DoneGfx)
+{
+    return DoneSdma < Wddm->WaitingSdmaFence || DoneGfx < Wddm->WaitingGfxFence;
+}
+
 static NTSTATUS
 Ps4WddmDmaResetNode(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
@@ -4927,6 +4937,19 @@ Ps4WddmDmaResetNode(
 
     ResetGfxForPreemption = Preemption && Gfx->Initialized &&
         Ps4Gfx7QueryCompletedFence(Gfx, FALSE) < Gfx->GfxRing.NextFence;
+    if (ResetGfxForPreemption && Wddm->Initialized)
+    {
+        /* The recovery fence of a GFX reset also releases the copies that wait for the aborted
+         * draws. They would run before the draws are submitted again. Drain the engines
+         * instead, and leave a hang to TDR, which does not submit the work again. */
+        KeAcquireSpinLock(&Device->FenceLock, &FenceIrql);
+        KeAcquireSpinLock(&Wddm->Lock, &WddmIrql);
+        if (Ps4WddmEngineWaitOutstanding(Wddm, Ps4SdmaQueryCompletedFence(Sdma),
+                                         Ps4Gfx7QueryCompletedFence(Gfx, FALSE)))
+            ResetGfxForPreemption = FALSE;
+        KeReleaseSpinLock(&Wddm->Lock, WddmIrql);
+        KeReleaseSpinLock(&Device->FenceLock, FenceIrql);
+    }
     if (ResetGfxForPreemption)
     {
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM

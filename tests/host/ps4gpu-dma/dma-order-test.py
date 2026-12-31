@@ -37,7 +37,7 @@ functions = {
         "Ps4WddmDmaQuiesceForWarmRestart", "Ps4WddmRaiseClock", "Ps4WddmDmaShutdown",
         "Ps4WddmDmaResumeAfterPower",
         "Ps4WddmDmaQueryState",
-        "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",
+        "Ps4WddmEngineWaitOutstanding", "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",
         "Ps4WddmDmaRestartFromTimeout",
         "Ps4WddmFailOnGartQuarantineLocked",
         "Ps4WddmDmaRetireVidMmTransfer", "Ps4WddmDmaVidMmTime100ns",
