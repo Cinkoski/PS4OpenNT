@@ -72,6 +72,9 @@ cd tests/hardware/ps4-lan
 python3 -m unittest -v \
   test-deploy-system.py \
   test-deploy-live-system.py \
+  test-add-ssh.py \
+  test-gpu-session.py \
+  test-gpu-agent.py \
   vidmm-animation-probe-test.py \
   vidmm-run-test.py \
   check-vidmm-sdma-ram-test.py
