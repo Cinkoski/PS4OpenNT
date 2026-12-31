@@ -24,10 +24,7 @@ functions = (
         "Ps4Gfx3dStencilSrvSpan", "Ps4Gfx3dNativeMip2dSrvSpan",
         "Ps4Gfx3dExtSrvSpan")),
     ("platform_ps4gpu.c", (
-        "Ps4Validate3dOpenAllocation", "Ps4BindingPatchIndex", "Ps4VbPatchIndex", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
-        "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4SafeMulU64", "Ps4SafeAddU64",
-        "Ps4SafeAlignUpU64", "Ps4Zero3dCmdAddresses", "Ps4MsaaSrvPatchSpan", "Ps4TessPatchSpan", "Ps4Compute3dPatchSpan",
-        "Ps4CheckMsaaTargets", "Ps4MsaaSrvsQualified", "Ps4ImageFormatsQualified", "Ps4RecordImageFormatsQualified",
+        "Ps4Validate3dOpenAllocation", "Ps4CheckMsaaTargets", "Ps4MsaaSrvsQualified", "Ps4ImageFormatsQualified", "Ps4RecordImageFormatsQualified",
         "Ps4RenderP43d")),
 )
 body = []
@@ -38,6 +35,8 @@ body.append(re.search(r"^typedef struct _PS4_WDDM_IMG_FMT\n\{.*?^\} PS4_WDDM_IMG
                       gfx3d, re.MULTILINE | re.DOTALL).group())
 for filename, names in functions:
     source = (driver / filename).read_text()
+    if filename == "platform_ps4gpu.c":
+        body.append('#include "ps4_wddm_3d_slots.h"')
     for name in names:
         match = re.search(rf"^{name}\([^;{{]*\)\n\{{.*?^\}}$", source, re.MULTILINE | re.DOTALL)
         if not match:
@@ -56,6 +55,6 @@ with tempfile.TemporaryDirectory() as temp:
     generated.write_text(fixture.replace(
         marker, "\n\n".join(body) + '\n#line 1 "render-record-test.c (cases)"', 1))
     subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                    "-Wno-unused-parameter", "-I", str(args.root / "sdk/include"),
+                    "-Wno-unused-parameter", "-I", str(args.root / "sdk/include"), "-I", str(driver),
                     str(generated), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
