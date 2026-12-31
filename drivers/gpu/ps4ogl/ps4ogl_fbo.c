@@ -790,6 +790,106 @@ Ps4FboFloatToHalf(float F)
     return (USHORT)(Sign | (((ULONG)Exp << 10) + (Mant >> Shift)));
 }
 
+ULONG
+Ps4OglFboFloatFormat(GLenum InternalFormat, PULONG TexelWords)
+{
+    ULONG Format = PS4_3D_FMT_UNKNOWN, Words = 1u;
+
+    /* Every color texel is a whole number of 32-bit words; all other color formats use BGRA8. */
+    switch (InternalFormat)
+    {
+        case GL_R16F: /* Widened: there is no 16-bit texel storage. */
+        case GL_R32F: Format = PS4_3D_FMT_R32_FLOAT; break;
+        case GL_RG16F: Format = PS4_3D_FMT_R16G16_FLOAT; break;
+        case GL_R11F_G11F_B10F: Format = PS4_3D_FMT_R11G11B10_FLOAT; break;
+        case GL_RG32F: Format = PS4_3D_FMT_R32G32_FLOAT; Words = 2u; break;
+        case GL_RGB16F: /* Alpha is kept at one by every writer. */
+        case GL_RGBA16F: Format = PS4_3D_FMT_R16G16B16A16_FLOAT; Words = 2u; break;
+        case GL_RGB32F:
+        case GL_RGBA32F: Format = PS4_3D_FMT_R32G32B32A32_FLOAT; Words = 4u; break;
+        default: break;
+    }
+    if (TexelWords)
+        *TexelWords = Words;
+    return Format;
+}
+
+static ULONG
+Ps4FboTexelWords(GLenum InternalFormat)
+{
+    ULONG Words;
+    Ps4OglFboFloatFormat(InternalFormat, &Words);
+    return Words;
+}
+
+static VOID
+Ps4FboDecodeFloatRow(GLenum InternalFormat, const ULONG *Src, GLfloat *Rgba, ULONG Count)
+{
+    ULONG Words, Format = Ps4OglFboFloatFormat(InternalFormat, &Words), C;
+
+    for (; Count != 0u; --Count, Src += Words, Rgba += 4)
+    {
+        Rgba[0] = Rgba[1] = Rgba[2] = 0.0f;
+        Rgba[3] = 1.0f;
+        if (Format == PS4_3D_FMT_R11G11B10_FLOAT)
+        {
+            Rgba[0] = Ps4FboHalfToFloat((USHORT)((Src[0] & 0x7FFu) << 4));
+            Rgba[1] = Ps4FboHalfToFloat((USHORT)(((Src[0] >> 11) & 0x7FFu) << 4));
+            Rgba[2] = Ps4FboHalfToFloat((USHORT)((Src[0] >> 22) << 5));
+        }
+        else if (Format == PS4_3D_FMT_R16G16_FLOAT || Format == PS4_3D_FMT_R16G16B16A16_FLOAT)
+        {
+            for (C = 0u; C < Words * 2u; ++C)
+                Rgba[C] = Ps4FboHalfToFloat((USHORT)(Src[C / 2u] >> ((C & 1u) * 16u)));
+        }
+        else
+            memcpy(Rgba, Src, Words * sizeof(*Src));
+        if (InternalFormat == GL_RGB16F || InternalFormat == GL_RGB32F)
+            Rgba[3] = 1.0f;
+    }
+}
+
+static ULONG
+Ps4FboPackMiniFloat(GLfloat Value, ULONG DropBits)
+{
+    ULONG Half = Ps4FboFloatToHalf(Value);
+    ULONG Infinity = 0x7C00u >> DropBits;
+
+    if ((Half & 0x7FFFu) > 0x7C00u)
+        return Infinity | 1u;
+    if ((Half & 0x8000u) != 0u)
+        return 0u;
+    if (Half == 0x7C00u)
+        return Infinity;
+    /* Finite values saturate at the largest finite encoding. */
+    return min((Half + (1u << (DropBits - 1u))) >> DropBits, Infinity - 1u);
+}
+
+static VOID
+Ps4FboEncodeFloatRow(GLenum InternalFormat, const GLfloat *Rgba, ULONG *Dst, ULONG Count)
+{
+    ULONG Words, Format = Ps4OglFboFloatFormat(InternalFormat, &Words), C;
+    BOOL Opaque = InternalFormat == GL_RGB16F || InternalFormat == GL_RGB32F;
+
+    for (; Count != 0u; --Count, Dst += Words, Rgba += 4)
+    {
+        GLfloat Texel[4] = {Rgba[0], Rgba[1], Rgba[2], Opaque ? 1.0f : Rgba[3]};
+        if (Format == PS4_3D_FMT_R11G11B10_FLOAT)
+        {
+            Dst[0] = Ps4FboPackMiniFloat(Texel[0], 4u) | (Ps4FboPackMiniFloat(Texel[1], 4u) << 11) |
+                     (Ps4FboPackMiniFloat(Texel[2], 5u) << 22);
+        }
+        else if (Format == PS4_3D_FMT_R16G16_FLOAT || Format == PS4_3D_FMT_R16G16B16A16_FLOAT)
+        {
+            for (C = 0u; C < Words; ++C)
+                Dst[C] = Ps4FboFloatToHalf(Texel[C * 2u]) |
+                         ((ULONG)Ps4FboFloatToHalf(Texel[C * 2u + 1u]) << 16);
+        }
+        else
+            memcpy(Dst, Texel, Words * sizeof(*Dst));
+    }
+}
+
 static BOOL
 Ps4FboIsDepthOrStencilFormat(GLenum Fmt)
 {
@@ -1024,6 +1124,8 @@ Ps4FboGetFormatChannelBits(
             *R = 4; *G = 4; *B = 4; *A = 4; return;
         case GL_RGB10_A2:
             *R = 10; *G = 10; *B = 10; *A = 2; return;
+        case GL_R11F_G11F_B10F:
+            *R = 11; *G = 11; *B = 10; return;
         case GL_RGB:
         case GL_RGB8:
         case GL_BGR:
@@ -1365,7 +1467,8 @@ Ps4FboAllocStorage(
     else
     {
         /* Keep tightly spaced layers for texture fetch, with padding after the last RTV slice. */
-        NeededBytes = (ULONGLONG)Pitch * ((ULONGLONG)Height * (Depth - 1u) + ((Height + 7u) & ~7u)) * 4ULL;
+        NeededBytes = (ULONGLONG)Pitch * ((ULONGLONG)Height * (Depth - 1u) + ((Height + 7u) & ~7u)) *
+                      sizeof(ULONG) * Ps4FboTexelWords(InternalFormat);
     }
     if (NeededBytes > (SIZE_T)-1)
         return FALSE;
@@ -1477,9 +1580,9 @@ Ps4FboReadStorageRect(
     ULONG W,
     ULONG H,
     ULONG *DstPixels,
-    ULONG DstStridePixels)
+    ULONG DstStrideWords)
 {
-    ULONG Row;
+    ULONG Row, Words, PitchWords;
     PPS4KMT_DEVICE Kmt;
 
     if (!S || !DstPixels || W == 0u || H == 0u)
@@ -1487,6 +1590,10 @@ Ps4FboReadStorageRect(
     if (X + W > S->Width || Y + H > S->Height)
         return FALSE;
     Y += BaseRow;
+    Words = Ps4FboTexelWords(S->InternalFormat);
+    PitchWords = S->PitchPixels * Words;
+    X *= Words;
+    W *= Words;
 
     Ps4FboFlushPendingClear(State, S);
 
@@ -1497,8 +1604,8 @@ Ps4FboReadStorageRect(
             return FALSE;
         for (Row = 0u; Row < H; Row++)
         {
-            memcpy(DstPixels + (SIZE_T)Row * DstStridePixels,
-                   Src + (SIZE_T)(Y + Row) * S->PitchPixels + X,
+            memcpy(DstPixels + (SIZE_T)Row * DstStrideWords,
+                   Src + (SIZE_T)(Y + Row) * PitchWords + X,
                    (SIZE_T)W * 4u);
         }
         return TRUE;
@@ -1525,7 +1632,7 @@ Ps4FboReadStorageRect(
             Blt.DstBoHandle = StageSlot->Bo.Handle;
             Blt.SrcBoHandle = S->BoHandle;
             Blt.DstPitchBytes = StagingPitch * 4u;
-            Blt.SrcPitchBytes = S->PitchPixels * 4u;
+            Blt.SrcPitchBytes = PitchWords * 4u;
             Blt.DstX = 0u;
             Blt.DstY = 0u;
             Blt.SrcX = X;
@@ -1542,7 +1649,7 @@ Ps4FboReadStorageRect(
                 StageSlot->LastFence = 0ULL;
                 for (Row = 0u; Row < H; Row++)
                 {
-                    memcpy(DstPixels + (SIZE_T)Row * DstStridePixels,
+                    memcpy(DstPixels + (SIZE_T)Row * DstStrideWords,
                            Src + (SIZE_T)Row * StagingPitch,
                            (SIZE_T)W * 4u);
                 }
@@ -1554,16 +1661,16 @@ Ps4FboReadStorageRect(
             return FALSE;
 
         /* Fallback: Ps4KmtBoRead */
-        if (X == 0u && W == S->PitchPixels && (ULONGLONG)H * S->PitchPixels * 4ULL <= PS4GPU_BO_RW_LARGE_MAX_BYTES)
+        if (X == 0u && W == PitchWords && (ULONGLONG)H * PitchWords * 4ULL <= PS4GPU_BO_RW_LARGE_MAX_BYTES)
         {
-            ULONG TotalBytes = H * S->PitchPixels * 4u;
-            if (DstStridePixels == S->PitchPixels)
+            ULONG TotalBytes = H * PitchWords * 4u;
+            if (DstStrideWords == PitchWords)
             {
-                return Ps4KmtBoRead(Kmt, S->BoHandle, (ULONGLONG)Y * S->PitchPixels * 4ULL, DstPixels, TotalBytes) == 0;
+                return Ps4KmtBoRead(Kmt, S->BoHandle, (ULONGLONG)Y * PitchWords * 4ULL, DstPixels, TotalBytes) == 0;
             }
         }
         {
-            ULONG RowBytes = S->PitchPixels * 4u;
+            ULONG RowBytes = PitchWords * 4u;
             ULONG MaxChunkRows = (RowBytes > 0u) ? (PS4GPU_BO_RW_LARGE_MAX_BYTES / RowBytes) : 1u;
             if (MaxChunkRows == 0u)
                 MaxChunkRows = 1u;
@@ -1591,8 +1698,8 @@ Ps4FboReadStorageRect(
                         }
                         for (Row = 0u; Row < Batch; Row++)
                         {
-                            memcpy(DstPixels + (SIZE_T)(Done + Row) * DstStridePixels,
-                                   Chunk + (SIZE_T)Row * S->PitchPixels + X,
+                            memcpy(DstPixels + (SIZE_T)(Done + Row) * DstStrideWords,
+                                   Chunk + (SIZE_T)Row * PitchWords + X,
                                    (SIZE_T)W * 4u);
                         }
                         Done += Batch;
@@ -1604,9 +1711,9 @@ Ps4FboReadStorageRect(
 
             for (Row = 0u; Row < H; Row++)
             {
-                ULONGLONG Off = ((ULONGLONG)(Y + Row) * S->PitchPixels + X) * 4ULL;
+                ULONGLONG Off = ((ULONGLONG)(Y + Row) * PitchWords + X) * 4ULL;
                 if (Ps4KmtBoRead(Kmt, S->BoHandle, Off,
-                                 DstPixels + (SIZE_T)Row * DstStridePixels, W * 4u) != 0)
+                                 DstPixels + (SIZE_T)Row * DstStrideWords, W * 4u) != 0)
                     return FALSE;
             }
             return TRUE;
@@ -1617,8 +1724,8 @@ Ps4FboReadStorageRect(
     {
         for (Row = 0u; Row < H; Row++)
         {
-            memcpy(DstPixels + (SIZE_T)Row * DstStridePixels,
-                   S->CpuFallback + (SIZE_T)(Y + Row) * S->PitchPixels + X,
+            memcpy(DstPixels + (SIZE_T)Row * DstStrideWords,
+                   S->CpuFallback + (SIZE_T)(Y + Row) * PitchWords + X,
                    (SIZE_T)W * 4u);
         }
         return TRUE;
@@ -1637,9 +1744,9 @@ Ps4FboWriteStorageRect(
     ULONG W,
     ULONG H,
     const ULONG *SrcPixels,
-    ULONG SrcStridePixels)
+    ULONG SrcStrideWords)
 {
-    ULONG Row;
+    ULONG Row, Words, PitchWords;
     PPS4KMT_DEVICE Kmt;
 
     if (!S || !SrcPixels || W == 0u || H == 0u)
@@ -1656,6 +1763,10 @@ Ps4FboWriteStorageRect(
             Ps4FboFlushPendingClear(State, S);
     }
     Y += BaseRow;
+    Words = Ps4FboTexelWords(S->InternalFormat);
+    PitchWords = S->PitchPixels * Words;
+    X *= Words;
+    W *= Words;
 
     if (S->MappedVa != NULL)
     {
@@ -1664,8 +1775,8 @@ Ps4FboWriteStorageRect(
             return FALSE;
         for (Row = 0u; Row < H; Row++)
         {
-            memcpy(Dst + (SIZE_T)(Y + Row) * S->PitchPixels + X,
-                   SrcPixels + (SIZE_T)Row * SrcStridePixels,
+            memcpy(Dst + (SIZE_T)(Y + Row) * PitchWords + X,
+                   SrcPixels + (SIZE_T)Row * SrcStrideWords,
                    (SIZE_T)W * 4u);
         }
         return TRUE;
@@ -1691,14 +1802,14 @@ Ps4FboWriteStorageRect(
             for (Row = 0u; Row < H; Row++)
             {
                 memcpy(DstStage + (SIZE_T)Row * StagingPitch,
-                       SrcPixels + (SIZE_T)Row * SrcStridePixels,
+                       SrcPixels + (SIZE_T)Row * SrcStrideWords,
                        (SIZE_T)W * 4u);
             }
             ZeroMemory(&Blt, sizeof(Blt));
             Blt.BltOp = PS4GPU_BLT_OP_COPY_2D;
             Blt.DstBoHandle = S->BoHandle;
             Blt.SrcBoHandle = StageSlot->Bo.Handle;
-            Blt.DstPitchBytes = S->PitchPixels * 4u;
+            Blt.DstPitchBytes = PitchWords * 4u;
             Blt.SrcPitchBytes = StagingPitch * 4u;
             Blt.DstX = X;
             Blt.DstY = Y;
@@ -1722,9 +1833,9 @@ Ps4FboWriteStorageRect(
             return FALSE;
 
         /* Fallback: Ps4KmtBoWrite */
-        if (X == 0u && W == S->Width)
+        if (X == 0u && W == S->Width * Words)
         {
-            ULONG RowBytes = S->PitchPixels * 4u;
+            ULONG RowBytes = PitchWords * 4u;
             ULONG MaxChunkRows = (RowBytes > 0u) ? (PS4GPU_BO_RW_LARGE_MAX_BYTES / RowBytes) : 1u;
             if (MaxChunkRows > H)
                 MaxChunkRows = H;
@@ -1742,8 +1853,8 @@ Ps4FboWriteStorageRect(
                             Batch = MaxChunkRows;
                         for (Row = 0u; Row < Batch; Row++)
                         {
-                            memcpy(Chunk + (SIZE_T)Row * S->PitchPixels,
-                                   SrcPixels + (SIZE_T)(Done + Row) * SrcStridePixels,
+                            memcpy(Chunk + (SIZE_T)Row * PitchWords,
+                                   SrcPixels + (SIZE_T)(Done + Row) * SrcStrideWords,
                                    (SIZE_T)W * 4u);
                         }
                         if (Ps4KmtBoWrite(Kmt, S->BoHandle,
@@ -1763,9 +1874,9 @@ Ps4FboWriteStorageRect(
 
         for (Row = 0u; Row < H; Row++)
         {
-            ULONGLONG Off = ((ULONGLONG)(Y + Row) * S->PitchPixels + X) * 4ULL;
+            ULONGLONG Off = ((ULONGLONG)(Y + Row) * PitchWords + X) * 4ULL;
             if (Ps4KmtBoWrite(Kmt, S->BoHandle, Off,
-                              SrcPixels + (SIZE_T)Row * SrcStridePixels, W * 4u) != 0)
+                              SrcPixels + (SIZE_T)Row * SrcStrideWords, W * 4u) != 0)
                 return FALSE;
         }
         return TRUE;
@@ -1775,8 +1886,8 @@ Ps4FboWriteStorageRect(
     {
         for (Row = 0u; Row < H; Row++)
         {
-            memcpy(S->CpuFallback + (SIZE_T)(Y + Row) * S->PitchPixels + X,
-                   SrcPixels + (SIZE_T)Row * SrcStridePixels,
+            memcpy(S->CpuFallback + (SIZE_T)(Y + Row) * PitchWords + X,
+                   SrcPixels + (SIZE_T)Row * SrcStrideWords,
                    (SIZE_T)W * 4u);
         }
         return TRUE;
@@ -3982,6 +4093,88 @@ Ps4FboClearStorage(
 }
 
 static BOOL
+Ps4FboClearFloatStorage(
+    PPS4OGL_FBO_STATE State, PPS4OGL_SURFACE_STORAGE S, const GLfloat Color[4], BOOL UseScissor,
+    ULONG X, ULONG Y, ULONG W, ULONG H, ULONG ColorMask)
+{
+    PPS4KMT_DEVICE Kmt = Ps4FboGetKmt(State);
+    ULONG Words, Format = Ps4OglFboFloatFormat(S->InternalFormat, &Words);
+    ULONG Present = 0xFu, Row, Col, C;
+    GLfloat *Line;
+    ULONG *Native;
+    BOOL Ok = TRUE;
+
+    if (!UseScissor)
+    {
+        X = Y = 0u;
+        W = S->Width;
+        H = S->Height;
+    }
+    if (X >= S->Width || Y >= S->Height || W == 0u || H == 0u)
+        return TRUE;
+    W = min(W, S->Width - X);
+    H = min(H, S->Height - Y);
+
+    if (!Ps4FboHasAlphaChannel(S->InternalFormat))
+        Present = Format == PS4_3D_FMT_R32_FLOAT ? 1u :
+                  Format == PS4_3D_FMT_R16G16_FLOAT || Format == PS4_3D_FMT_R32G32_FLOAT ? 3u : 7u;
+    ColorMask &= Present;
+    if (ColorMask == 0u)
+        return TRUE;
+    S->InMipSnapshot = FALSE;
+
+    if (ColorMask == Present && S->BoHandle != 0u && Kmt)
+    {
+        PS4GPU_ESCAPE_GFX3D_PROG_DRAW Req;
+        ZeroMemory(&Req, sizeof(Req));
+        Req.RtvBoHandle = S->BoHandle;
+        Req.Cmd.Magic = PS4_WDDM_3D_CMD_MAGIC;
+        Req.Cmd.Version = PS4_WDDM_3D_CMD_VERSION;
+        Req.Cmd.Op = PS4_3D_OP_CLEAR_RTV;
+        Req.Cmd.Size = sizeof(Req.Cmd);
+        Req.Cmd.RtvFormat = Format;
+        Req.Cmd.RtvWidth = S->Width;
+        Req.Cmd.RtvHeight = S->Height;
+        Req.Cmd.RtvPitchBytes = S->PitchPixels * Words * sizeof(ULONG);
+        for (C = 0u; C < 4u; ++C)
+            Req.Cmd.ClearColor[C] = (Present & (1u << C)) != 0u ? Color[C] : 1.0f;
+        Req.Cmd.DrawFlags = PS4_3D_DRAW_SCISSOR_ENABLE;
+        Req.Cmd.ScissorLeft = X;
+        Req.Cmd.ScissorRight = X + W;
+        Req.Cmd.ScissorTop = Y;
+        Req.Cmd.ScissorBottom = Y + H;
+        if (Ps4KmtGfx3dProgDraw(Kmt, &Req) == 0)
+        {
+            Ps4FboRecordFence(State, Req.Fence, PS4GPU_RING_GFX);
+            S->LastFence = Req.Fence;
+            S->LastFenceRing = PS4GPU_RING_GFX;
+            return TRUE;
+        }
+    }
+
+    /* The clear packet has no channel mask, so merge masked clears on the CPU. */
+    Line = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)W * (4u * sizeof(*Line) + Words * sizeof(*Native)));
+    if (!Line)
+        return FALSE;
+    Native = (ULONG *)(Line + (SIZE_T)W * 4u);
+    for (Row = Y; Ok && Row < Y + H; ++Row)
+    {
+        Ok = Ps4FboReadStorageRect(State, S, 0u, X, Row, W, 1u, Native, W * Words);
+        if (!Ok)
+            break;
+        Ps4FboDecodeFloatRow(S->InternalFormat, Native, Line, W);
+        for (Col = 0u; Col < W; ++Col)
+            for (C = 0u; C < 4u; ++C)
+                if ((ColorMask & (1u << C)) != 0u)
+                    Line[Col * 4u + C] = Color[C];
+        Ps4FboEncodeFloatRow(S->InternalFormat, Line, Native, W);
+        Ok = Ps4FboWriteStorageRect(State, S, 0u, X, Row, W, 1u, Native, W * Words);
+    }
+    HeapFree(GetProcessHeap(), 0, Line);
+    return Ok;
+}
+
+static BOOL
 Ps4FboClearDrawColor(
     PPS4OGL_FBO_STATE State, GLint DrawBufIndex, ULONG Argb, const GLfloat Linear[4], BOOL UseScissor,
     ULONG ScX, ULONG ScY, ULONG ScW, ULONG ScH, ULONG ColorMask)
@@ -4004,7 +4197,14 @@ Ps4FboClearDrawColor(
     {
         if (Layer != 0u)
             S = Ps4FboResolveAttachmentLayer(State, Att, Layer, &BaseRow);
-        if (!S || !Ps4FboClearStorage(State, S, BaseRow, Argb, UseScissor, ScX, ScY, ScW, ScH, ColorMask))
+        if (!S)
+            return FALSE;
+        if (Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+        {
+            if (!Ps4FboClearFloatStorage(State, S, Linear, UseScissor, ScX, ScY, ScW, ScH, ColorMask))
+                return FALSE;
+        }
+        else if (!Ps4FboClearStorage(State, S, BaseRow, Argb, UseScissor, ScX, ScY, ScW, ScH, ColorMask))
             return FALSE;
     }
     return TRUE;
@@ -4413,6 +4613,11 @@ Ps4FboValidateCoreColorRead(GLenum Format, GLenum Type)
     }
 }
 
+static GLenum
+Ps4FboReadFloatImage(
+    PPS4OGL_FBO_STATE State, PPS4OGL_SURFACE_STORAGE S, ULONG X, ULONG Y, ULONG W, ULONG H,
+    GLenum Format, GLenum Type, UCHAR *Client, SIZE_T RowStride);
+
 BOOL
 Ps4OglFboHandleReadPixels(
     _In_ PPS4OGL_FBO_STATE State,
@@ -4553,6 +4758,18 @@ Ps4OglFboHandleReadPixels(
     CopyY0 = max(Y, 0);
     CopyX1 = (GLint)min((LONGLONG)X + Width, (LONGLONG)SurfW);
     CopyY1 = (GLint)min((LONGLONG)Y + Height, (LONGLONG)SurfH);
+
+    if (S && Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+    {
+        GLenum Error = GL_NO_ERROR;
+        if (CopyX1 > CopyX0 && CopyY1 > CopyY0)
+            Error = Ps4FboReadFloatImage(State, S, CopyX0, CopyY0, CopyX1 - CopyX0, CopyY1 - CopyY0, Format, Type,
+                                         OutBase + (SIZE_T)(CopyY0 - Y) * Pack.RowStride + (SIZE_T)(CopyX0 - X) * Bpp,
+                                         Pack.RowStride);
+        if (Error != GL_NO_ERROR)
+            State->Host.SetError(State->Host.Context, Error, "glReadPixels(float)");
+        return TRUE;
+    }
 
     if (FAILED(SizeTMult(Width, Bpp, &RowBytes)) ||
         FAILED(SizeTMult(Width, sizeof(*TmpBgra), &NativeBytes)) ||
@@ -5018,6 +5235,263 @@ Ps4FboUnpackImageRow(
     Ps4FboUnpackRowToBgra(Data, Dst, Width, Format, Type, ForceOpaque);
 }
 
+static GLfloat
+Ps4FboScalarToFloat(ULONG Bits, GLenum Type)
+{
+    GLfloat Value;
+
+    switch (Type)
+    {
+        /* Signed pixel transfers to non-SNORM images use the full signed range. */
+        case GL_BYTE:           return (GLfloat)((2.0 * (GLbyte)Bits + 1.0) / 255.0);
+        case GL_UNSIGNED_BYTE:  return (GLfloat)(Bits / 255.0);
+        case GL_SHORT:          return (GLfloat)((2.0 * (GLshort)Bits + 1.0) / 65535.0);
+        case GL_UNSIGNED_SHORT: return (GLfloat)(Bits / 65535.0);
+        case GL_INT:            return (GLfloat)((2.0 * (GLint)Bits + 1.0) / 4294967295.0);
+        case GL_UNSIGNED_INT:   return (GLfloat)(Bits / 4294967295.0);
+        case GL_HALF_FLOAT:     return Ps4FboHalfToFloat((USHORT)Bits);
+        default:                memcpy(&Value, &Bits, sizeof(Value)); return Value;
+    }
+}
+
+static ULONG
+Ps4FboFloatToScalar(GLfloat Value, GLenum Type)
+{
+    BOOL Signed = Type == GL_BYTE || Type == GL_SHORT || Type == GL_INT;
+    double Max = Type == GL_BYTE || Type == GL_UNSIGNED_BYTE ? 255.0 :
+                 Type == GL_SHORT || Type == GL_UNSIGNED_SHORT ? 65535.0 : 4294967295.0;
+    double Low = Signed ? -1.0 : 0.0, Normalized;
+    ULONG Bits;
+
+    if (Type == GL_HALF_FLOAT)
+        return Ps4FboFloatToHalf(Value);
+    if (Type == GL_FLOAT)
+    {
+        memcpy(&Bits, &Value, sizeof(Bits));
+        return Bits;
+    }
+    Normalized = Value > Low ? min((double)Value, 1.0) : Value <= Low ? Low : 0.0;
+    /* Table 4.9: scale to the full range before the signed bias and truncation. */
+    return Signed ? (ULONG)(LONGLONG)((Normalized * Max - 1.0) / 2.0) : (ULONG)(Normalized * Max + 0.5);
+}
+
+/* Convert one row of client pixels to or from RGBA float. FALSE means the format/type pair is
+ * not supported; a zero Count only checks the pair. */
+static BOOL
+Ps4FboTransferFloatRow(GLfloat *Rgba, UCHAR *Client, ULONG Count, GLenum Format, GLenum Type, BOOL Unpack)
+{
+    static const UCHAR Channels[][5] = {
+        {1, 0}, {1, 1}, {1, 2}, {1, 3}, {2, 0, 1}, {2, 0, 3},
+        {3, 0, 1, 2}, {3, 2, 1, 0}, {4, 0, 1, 2, 3}, {4, 2, 1, 0, 3}
+    };
+    const UCHAR *Map;
+    ULONG Unit = Ps4FboBytesPerPixel(GL_RED, Type), Bpp = Ps4FboBytesPerPixel(Format, Type), C;
+
+    switch (Format)
+    {
+        case GL_LUMINANCE:
+        case GL_RED:   Map = Channels[0]; break;
+        case GL_GREEN: Map = Channels[1]; break;
+        case GL_BLUE:  Map = Channels[2]; break;
+        case GL_ALPHA: Map = Channels[3]; break;
+        case GL_RG:    Map = Channels[4]; break;
+        case GL_LUMINANCE_ALPHA: Map = Channels[5]; break;
+        case GL_RGB:   Map = Channels[6]; break;
+        case GL_BGR:   Map = Channels[7]; break;
+        case GL_RGBA:  Map = Channels[8]; break;
+        case GL_BGRA:  Map = Channels[9]; break;
+        default: return FALSE;
+    }
+
+    switch (Type)
+    {
+        case GL_BYTE:
+        case GL_UNSIGNED_BYTE:
+        case GL_SHORT:
+        case GL_UNSIGNED_SHORT:
+        case GL_INT:
+        case GL_UNSIGNED_INT:
+        case GL_HALF_FLOAT:
+        case GL_FLOAT:
+            for (; Count != 0u; --Count, Rgba += 4)
+            {
+                if (Unpack)
+                {
+                    Rgba[0] = Rgba[1] = Rgba[2] = 0.0f;
+                    Rgba[3] = 1.0f;
+                }
+                for (C = 1u; C <= Map[0]; ++C, Client += Unit)
+                {
+                    ULONG Bits = 0u;
+                    if (Unpack)
+                    {
+                        memcpy(&Bits, Client, Unit);
+                        Rgba[Map[C]] = Ps4FboScalarToFloat(Bits, Type);
+                    }
+                    else
+                    {
+                        Bits = Ps4FboFloatToScalar(Rgba[Map[C]], Type);
+                        memcpy(Client, &Bits, Unit);
+                    }
+                }
+                if (Unpack && (Format == GL_LUMINANCE || Format == GL_LUMINANCE_ALPHA))
+                    Rgba[1] = Rgba[2] = Rgba[0];
+            }
+            return TRUE;
+        case GL_UNSIGNED_INT_10F_11F_11F_REV:
+            if (Format != GL_RGB)
+                return FALSE;
+            for (; Count != 0u; --Count, Rgba += 4, Client += Bpp)
+            {
+                ULONG Packed;
+                if (Unpack)
+                {
+                    memcpy(&Packed, Client, sizeof(Packed));
+                    Ps4FboDecodeFloatRow(GL_R11F_G11F_B10F, &Packed, Rgba, 1u);
+                }
+                else
+                {
+                    Ps4FboEncodeFloatRow(GL_R11F_G11F_B10F, Rgba, &Packed, 1u);
+                    memcpy(Client, &Packed, sizeof(Packed));
+                }
+            }
+            return TRUE;
+        case GL_UNSIGNED_BYTE_3_3_2:
+        case GL_UNSIGNED_BYTE_2_3_3_REV:
+        case GL_UNSIGNED_SHORT_5_6_5:
+        case GL_UNSIGNED_SHORT_5_6_5_REV:
+        case GL_UNSIGNED_SHORT_4_4_4_4:
+        case GL_UNSIGNED_SHORT_4_4_4_4_REV:
+        case GL_UNSIGNED_SHORT_5_5_5_1:
+        case GL_UNSIGNED_SHORT_1_5_5_5_REV:
+        case GL_UNSIGNED_INT_8_8_8_8:
+        case GL_UNSIGNED_INT_8_8_8_8_REV:
+            /* These normalized types have at most eight bits per channel. */
+            for (; Count != 0u; --Count, Rgba += 4, Client += Bpp)
+            {
+                ULONG Pixel;
+                if (Unpack)
+                {
+                    Ps4FboUnpackRowToBgra(Client, &Pixel, 1u, Format, Type, FALSE);
+                    Rgba[0] = ((Pixel >> 16) & 0xFFu) / 255.0f;
+                    Rgba[1] = ((Pixel >> 8) & 0xFFu) / 255.0f;
+                    Rgba[2] = (Pixel & 0xFFu) / 255.0f;
+                    Rgba[3] = (Pixel >> 24) / 255.0f;
+                }
+                else
+                {
+                    Pixel = ((ULONG)Ps4FboClampU8(Rgba[3]) << 24) | ((ULONG)Ps4FboClampU8(Rgba[0]) << 16) |
+                            ((ULONG)Ps4FboClampU8(Rgba[1]) << 8) | Ps4FboClampU8(Rgba[2]);
+                    Ps4FboPackRowFromBgra(&Pixel, Client, 1u, Format, Type);
+                }
+            }
+            return TRUE;
+        default:
+            /* 10_10_10_2 and shared exponents would silently lose precision or range. */
+            return FALSE;
+    }
+}
+
+static GLenum
+Ps4FboUploadFloatImage(
+    PPS4OGL_FBO_STATE State, PPS4OGL_SURFACE_STORAGE S, ULONG X, ULONG Y, ULONG W, ULONG H,
+    GLenum Format, GLenum Type, const PS4OGL_UNPACK_SOURCE *Source)
+{
+    ULONG Words = Ps4FboTexelWords(S->InternalFormat), Row;
+    SIZE_T RowWords = (SIZE_T)W * Words, LineBytes = (SIZE_T)W * 4u * sizeof(GLfloat);
+    GLenum Error = GL_NO_ERROR;
+    ULONG *Native;
+    GLfloat *Line;
+    UCHAR *Scratch;
+
+    if (!Ps4FboTransferFloatRow(NULL, NULL, 0u, Format, Type, TRUE))
+        return GL_INVALID_OPERATION;
+    /* PS4OGL_FBO_MAX_DIM bounds the image to 1 GiB, so these sizes cannot overflow. */
+    Native = HeapAlloc(GetProcessHeap(), 0, RowWords * H * sizeof(*Native) + LineBytes + Source->RowBytes);
+    if (!Native)
+        return GL_OUT_OF_MEMORY;
+    Line = (GLfloat *)(Native + RowWords * H);
+    Scratch = (UCHAR *)Line + LineBytes;
+    for (Row = 0u; Row < H; ++Row)
+    {
+        memcpy(Scratch, Source->Data + (SIZE_T)Row * Source->RowStride, Source->RowBytes);
+        if (Source->SwapUnit > 1u)
+            Ps4FboSwapPixelElements(Scratch, Source->RowBytes, Source->SwapUnit);
+        Ps4FboTransferFloatRow(Line, Scratch, W, Format, Type, TRUE);
+        Ps4FboEncodeFloatRow(S->InternalFormat, Line, Native + Row * RowWords, W);
+    }
+    if (!Ps4FboWriteStorageRect(State, S, 0u, X, Y, W, H, Native, (ULONG)RowWords))
+        Error = GL_INVALID_OPERATION;
+    HeapFree(GetProcessHeap(), 0, Native);
+    return Error;
+}
+
+static GLenum
+Ps4FboReadFloatImage(
+    PPS4OGL_FBO_STATE State, PPS4OGL_SURFACE_STORAGE S, ULONG X, ULONG Y, ULONG W, ULONG H,
+    GLenum Format, GLenum Type, UCHAR *Client, SIZE_T RowStride)
+{
+    ULONG Words = Ps4FboTexelWords(S->InternalFormat), Row;
+    ULONG Unit = Ps4FboBytesPerPixel(GL_RED, Type);
+    SIZE_T RowWords = (SIZE_T)W * Words;
+    GLenum Error = GL_NO_ERROR;
+    ULONG *Native;
+    GLfloat *Line;
+
+    if (!Ps4FboTransferFloatRow(NULL, NULL, 0u, Format, Type, FALSE))
+        return GL_INVALID_OPERATION;
+    Native = HeapAlloc(GetProcessHeap(), 0, RowWords * H * sizeof(*Native) + (SIZE_T)W * 4u * sizeof(*Line));
+    if (!Native)
+        return GL_OUT_OF_MEMORY;
+    Line = (GLfloat *)(Native + RowWords * H);
+    if (!Ps4FboReadStorageRect(State, S, 0u, X, Y, W, H, Native, (ULONG)RowWords))
+        Error = GL_INVALID_OPERATION;
+    for (Row = 0u; Row < H && Error == GL_NO_ERROR; ++Row, Client += RowStride)
+    {
+        Ps4FboDecodeFloatRow(S->InternalFormat, Native + Row * RowWords, Line, W);
+        Ps4FboTransferFloatRow(Line, Client, W, Format, Type, FALSE);
+        if (State->PackSwapBytes && Unit > 1u)
+            Ps4FboSwapPixelElements(Client, (SIZE_T)W * Ps4FboBytesPerPixel(Format, Type), Unit);
+    }
+    HeapFree(GetProcessHeap(), 0, Native);
+    return Error;
+}
+
+/* Copy texels between float images of the same layout; anything else needs a conversion. */
+static BOOL
+Ps4FboCopyFloatRect(
+    PPS4OGL_FBO_STATE State, const PS4OGL_HW_SURFACE_DESC *Src, ULONG SrcX, ULONG SrcY,
+    const PS4OGL_HW_SURFACE_DESC *Dst, ULONG DstX, ULONG DstY, ULONG W, ULONG H, PULONGLONG Fence)
+{
+    PPS4KMT_DEVICE Kmt = Ps4FboGetKmt(State);
+    PS4GPU_ESCAPE_BLT_2D Blt;
+    ULONG Words, Format = Ps4OglFboFloatFormat(Src->InternalFormat, &Words);
+
+    if (!Kmt || Src->BoHandle == 0u || Dst->BoHandle == 0u || Src->BoHandle == Dst->BoHandle ||
+        Format == PS4_3D_FMT_UNKNOWN || Format != Ps4OglFboFloatFormat(Dst->InternalFormat, NULL) ||
+        (Ps4FboHasAlphaChannel(Src->InternalFormat) && !Ps4FboHasAlphaChannel(Dst->InternalFormat)))
+        return FALSE;
+
+    /* The DMA engine copies up to 32 bits per element, so address each texel as whole words. */
+    ZeroMemory(&Blt, sizeof(Blt));
+    Blt.BltOp = PS4GPU_BLT_OP_COPY_2D;
+    Blt.DstBoHandle = Dst->BoHandle;
+    Blt.SrcBoHandle = Src->BoHandle;
+    Blt.DstPitchBytes = Dst->PitchPixels * Words * sizeof(ULONG);
+    Blt.SrcPitchBytes = Src->PitchPixels * Words * sizeof(ULONG);
+    Blt.DstX = DstX * Words;
+    Blt.DstY = DstY;
+    Blt.SrcX = SrcX * Words;
+    Blt.SrcY = SrcY;
+    Blt.Width = W * Words;
+    Blt.Height = H;
+    Blt.BytesPerPixel = sizeof(ULONG);
+    if (Ps4FboBlt2d(State, Kmt, &Blt) != 0)
+        return FALSE;
+    *Fence = Blt.Fence;
+    return TRUE;
+}
+
 static GLenum
 Ps4FboUploadSubImage(
     PPS4OGL_FBO_STATE State,
@@ -5035,6 +5509,8 @@ Ps4FboUploadSubImage(
     GLenum Error = GL_NO_ERROR;
     ULONG Row;
 
+    if (Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+        return Ps4FboUploadFloatImage(State, S, XOffset, YOffset, Width, Height, Format, Type, Source);
     if (Source->SwapUnit > 1u)
     {
         Scratch = HeapAlloc(GetProcessHeap(), 0, Source->RowBytes);
@@ -5296,6 +5772,9 @@ Ps4FboTransferMip(
 
     if (Error != GL_NO_ERROR)
         return Error;
+    /* Float images exist only as single-level storage outside this path. */
+    if (Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+        return GL_INVALID_OPERATION;
     if (W == 0 || H == 0 || D == 0)
         return GL_NO_ERROR;
     if (!Ps4FboVolumePixelLayout(State, Unpack, Target, W, H, D, Bpp, &Layout) ||
@@ -5992,6 +6471,13 @@ Ps4OglFbo_glTexImage2D(
         Error = GL_OUT_OF_MEMORY;
     else if (Source.Data)
         Error = Ps4FboUploadSubImage(State, S, 0u, 0u, width, height, format, type, &Source);
+    else if (internalFormat == GL_RGB16F || internalFormat == GL_RGB32F)
+    {
+        /* The spare channel must read as opaque even before the first write. */
+        const GLfloat Black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        Error = Ps4FboClearFloatStorage(State, S, Black, FALSE, 0u, 0u, 0u, 0u, 0xFu)
+            ? GL_NO_ERROR : GL_INVALID_OPERATION;
+    }
     else
         Error = GL_NO_ERROR;
     if (Error != GL_NO_ERROR)
@@ -6151,6 +6637,14 @@ Ps4OglFbo_glGetTexImage(
         OutBase = (UCHAR *)(UINT_PTR)Offset;
     }
 
+    if (Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+    {
+        GLenum Error = Ps4FboReadFloatImage(State, S, 0u, 0u, S->Width, S->Height, format, type,
+                                           OutBase, Pack.RowStride);
+        if (Error != GL_NO_ERROR)
+            State->Host.SetError(State->Host.Context, Error, "glGetTexImage(float)");
+        return;
+    }
     Ps4FboFlushPendingClear(State, S);
     SrcPitch = S->PitchPixels;
     if (S->MappedVa != NULL)
@@ -6349,6 +6843,14 @@ Ps4OglFbo_glCopyTexSubImage2D(
 
     if (!Ps4OglFboGetReadSurface(State, &SrcDesc))
         return;
+    if (Ps4OglFboFloatFormat(Dst->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
+        Ps4OglFboFloatFormat(SrcDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+    {
+        GLenum Error = Ps4FboCopyImageSub(State, Dst, xoffset, yoffset, 0u, x, y, width, height);
+        if (Error != GL_NO_ERROR)
+            State->Host.SetError(State->Host.Context, Error, "glCopyTexSubImage2D(float)");
+        return;
+    }
 
     Dst->InMipSnapshot = FALSE;
     if (Dst->PendingClear)
@@ -7815,6 +8317,22 @@ Ps4OglFboCheckFramebufferStatus(
         return GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS;
     if (LayeredTarget == 0u && !HasNonLayered)
         return GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+    if (target != GL_READ_FRAMEBUFFER)
+    {
+        ULONG Active = 0u;
+        BOOL Float = FALSE;
+        for (i = 0u; i < (ULONG)Fbo->DrawBufferCount; ++i)
+        {
+            PPS4OGL_SURFACE_STORAGE S = Ps4FboGetFboDrawStorage(State, Fbo->Id, (GLint)i, NULL);
+            if (!S)
+                continue;
+            ++Active;
+            Float |= Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN;
+            /* The kernel MRT command accepts only BGRA8, so a float target must be alone in slot 0. */
+            if (Float && (Active > 1u || i != 0u))
+                return GL_FRAMEBUFFER_UNSUPPORTED;
+        }
+    }
     if (State->CoreProfile)
     {
         for (i = 0u; i < (ULONG)Fbo->DrawBufferCount; ++i)
@@ -7986,7 +8504,9 @@ Ps4Fbo_glGetFramebufferAttachmentParameteriv(
             *params = S && Ps4OglFboIsSrgbFormat(S->InternalFormat) ? GL_SRGB : GL_LINEAR;
             break;
         case GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE:
-            *params = S && S->InternalFormat == GL_DEPTH_COMPONENT32F ? GL_FLOAT : GL_UNSIGNED_NORMALIZED;
+            *params = S && (S->InternalFormat == GL_DEPTH_COMPONENT32F ||
+                            Ps4OglFboFloatFormat(S->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+                ? GL_FLOAT : GL_UNSIGNED_NORMALIZED;
             break;
         case GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE: *params = R; break;
         case GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE: *params = G; break;
@@ -8427,6 +8947,7 @@ Ps4FboBlitColor(
     BOOL ReadFront;
     BOOL ScissorOn = FALSE;
     BOOL DeferDropDstClear = FALSE;
+    BOOL FloatColor;
     GLint ScX = 0, ScY = 0;
     GLsizei ScW = 0, ScH = 0;
     LONGLONG ClipMemX0, ClipMemY0, ClipMemX1, ClipMemY1;
@@ -8546,6 +9067,14 @@ Ps4FboBlitColor(
     }
 
     Kmt = Ps4FboGetKmt(State);
+    FloatColor = Ps4OglFboFloatFormat(DstDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
+                 Ps4OglFboFloatFormat(SrcDesc.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN;
+    if (FloatColor && (sDx != dDx || sDy != dDy))
+    {
+        /* The scaling quad path samples and renders BGRA8 only. */
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float scale or flip)");
+        return FALSE;
+    }
     if (ReadFront && SrcDesc.BoHandle == 0u)
     {
         SrcSlot = Ps4FboStageFrontColor(State, Kmt, &SrcDesc, FrontPixels);
@@ -8555,7 +9084,7 @@ Ps4FboBlitColor(
             return FALSE;
         }
     }
-    if (State->CoreProfile && !SrcDesc.IsDefaultFb)
+    if (State->CoreProfile && !SrcDesc.IsDefaultFb && !FloatColor)
     {
         ULONG SrcMask, SrcFill, DstMask, DstFill;
         Ps4FboGetColorReadMask(SrcDesc.InternalFormat, &SrcMask, &SrcFill);
@@ -8603,6 +9132,20 @@ Ps4FboBlitColor(
         if (w <= 0 || h <= 0)
             return TRUE;
 
+        if (FloatColor)
+        {
+            ULONGLONG Fence;
+            if (!Ps4FboCopyFloatRect(State, &SrcDesc, (ULONG)sx, SrcDesc.BaseRow + (ULONG)sy,
+                                     &DstDesc, (ULONG)dx, DstDesc.BaseRow + (ULONG)dy, (ULONG)w, (ULONG)h, &Fence))
+            {
+                State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float conversion)");
+                return FALSE;
+            }
+            Ps4OglFboMarkDrawSurfaceDirtyAt(State, DrawSlot, Fence, PS4GPU_RING_SDMA0);
+            Ps4FboMarkBlitSourceUsed(State, SrcSlot, Fence, PS4GPU_RING_SDMA0);
+            return TRUE;
+        }
+        else
         {
             PS4GPU_ESCAPE_BLT_2D Blt;
             ZeroMemory(&Blt, sizeof(Blt));
@@ -8631,6 +9174,12 @@ Ps4FboBlitColor(
                 return TRUE;
             }
         }
+    }
+
+    if (FloatColor)
+    {
+        State->Host.SetError(State->Host.Context, GL_INVALID_OPERATION, "glBlitFramebuffer(float)");
+        return FALSE;
     }
 
     /* Fast path 2: Hardware GFX7 textured quad draw (handles stretch, X/Y flip, self-blit, scissor) */
@@ -9554,6 +10103,19 @@ Ps4FboCopyImageSub(
     H = (ULONG)EndY - SrcY;
 
     Dst->InMipSnapshot = FALSE;
+    if (Ps4OglFboFloatFormat(Dst->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN ||
+        (Src != NULL && Ps4OglFboFloatFormat(Src->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN))
+    {
+        PS4OGL_HW_SURFACE_DESC From, To;
+        ULONGLONG Fence;
+        if (!Ps4FboFillDescFromStorage(Src, &From) || !Ps4FboFillDescFromStorage(Dst, &To) ||
+            !Ps4FboCopyFloatRect(State, &From, SrcX, SrcBaseRow + SrcY, &To, DstX, DstBaseRow + DstY, W, H, &Fence))
+            return GL_INVALID_OPERATION;
+        Ps4OglFboMarkReadSurfaceUsed(State, Fence, PS4GPU_RING_SDMA0);
+        Dst->LastFence = Fence;
+        Dst->LastFenceRing = PS4GPU_RING_SDMA0;
+        return GL_NO_ERROR;
+    }
     if (Src != NULL && State->CoreProfile)
         Ps4FboGetColorReadMask(Src->InternalFormat, &ReadMask, &ReadFill);
     if (!Ps4FboHasAlphaChannel(Dst->InternalFormat) ||
