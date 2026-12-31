@@ -22,7 +22,7 @@ Evidence: everything below comes from reading the source. Nothing in this plan w
 | 2 Batching | 1 for best results | Console run of PR 147 code |
 | 3 Command record | PRs 150 and 151 merged | Host tests, then console |
 | 4 Flip present | Console run of `ScanoutFlip=1` | Console run |
-| 5 Memory | Residency plan, reset qualification | Console probes |
+| 5 Memory | Moved out of this plan | |
 | 6 Compiler | Data from 0 after 1 to 4 | Decision only |
 
 Steps 0 and 1 can be written now. Step 4a does not depend on step 3.
@@ -49,6 +49,8 @@ PR 147 provides the per-program `ps4umd:` line, the kernel times (escape op 34),
 4. Run `ps4ctl gpu state` before and after each scene. Record `PS4_WDDM_COUNTS` and `PS4_WDDM_FENCES`.
 5. Measure an idle desktop, a window dragged for 30 s, one D3D9 program, and one D3D11 program, each for at least five report lines. Read `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`.
 6. Repeat with one switch changed at a time. Restart between runs.
+
+7. DWM smoothness: drag a window and scroll a long page for 30 s each with all switches at 0, then with `ScanoutFlip=1`, then with `WddmCachedRam=1`, then with both. Note stutter and tearing besides the counters, and keep the `ScanoutFlip` lines of `ps4gpu.log`.
 
 ### Reading the line
 
@@ -125,6 +127,10 @@ Replace the CPU wait on earlier GFX work (`NeedsPreviousGfx`) with a wait on the
 
 Only where step 0 shows `lock_us` or a flush reason: more than 32 staged copies per batch, block-compressed subrectangles, unaligned data, D3D9 locks, OpenGL fence waits. `Map(READ)` waits are inherent.
 
+### 1d. `STATUS_DEVICE_BUSY` under memory pressure
+
+`DxgkRender` returns `STATUS_DEVICE_BUSY` without waiting for a fence when residency cannot be satisfied, and D3D11 drops the whole command buffer (`ps4dxgkrnl/dma.c`, `vidmm.c`). Wait for the blocking fence and retry. Only the submission path changes here; residency policy belongs to the memory work.
+
 ## Step 2: batching
 
 PR 147 has `GfxDrawBatch` (default 0): `1` puts up to 16 plain draws behind one fence and interrupt; `2` also drops flushes between draws with identical targets and no hazard. `ps4gpu.gfx_batch` covers it on the host.
@@ -178,27 +184,23 @@ PR 147 has `ScanoutFlip=1` (default 0): three buffers in the 32 MiB scanout wind
 - **4b.** Create primaries and full-screen swap chain buffers in the local VRAM segment with DCE pitch and address alignment. Pin a buffer while it is shown or queued. Accept segment 2 in `SoftGpuDdiSetVidPnSourceAddress` and flip to it. On any failed check, copy as today. Switch `ScanoutDirect`, default 0.
 - **4c.** Report MMIO flip capabilities and a longer flip queue after 4b passes.
 
+### DWM smoothness
+
+A DWM present waits for a vertical blank, passes two threads of normal priority, and copies the whole screen. The copy also waits for the newest GPU work of any process. In order:
+
+1. The copy to the screen stops waiting for the work of other processes. Small change.
+2. Run `ScanoutFlip=1` on the console. If it passes, make it the default in its own PR (1080p only).
+3. With a working flip, present at once instead of waiting for the next vertical blank. May save up to one frame of latency. Same as 4a.
+4. Raise the priority of the vertical blank and copy threads, so that a loaded CPU does not delay them.
+5. Later, copy only the changed parts of the screen (dirty rectangles), and in the end do not copy at all (4b).
+
+Items 1 and 4 need no console result first. A change with a risk of tearing or a hang gets a switch. Exclusive fullscreen already bypasses DWM composition, and without vsync it also skips the vertical blank queue.
+
 Bugcheck, mode change, stop, and TDR always return to the fixed scanout buffer. Files: `ps4softgpu/softgpu.c`, `ps4softgpu/vidpn.c`, `ps4_dce8.c`, `platform_ps4gpu.c`, `ps4_flip_core.h`. Alignment, pin lifetime, and fallback are host-testable (`scanout-flip-test.py`). Tearing, underflow, and latching need the console. Metrics: `present_us`, frame rate, SDMA fences per frame.
 
-## Step 5: memory
+## Step 5: memory (moved)
 
-All WDDM draws run in VMID 0 with physical addresses. Shader code comes from user-writable memory, so record validation cannot isolate processes. Only a VMID per process can. The RAM segment is a fixed 192 or 208 MiB.
-
-PR 147 adds switches for cached and unsnooped RAM, depth in VRAM, and HiZ, all default 0. It does not change VMIDs or the segment size.
-
-Order:
-
-1. Finish the [memory residency plan](gpu-memory-residency.md).
-2. Prove that a stalled translated IB can be stopped and its VMID recovered.
-3. Run translated GFX IBs in one nonzero VMID, behind a probe.
-4. Use one VMID per process, with invalidation on reuse. Switch, default 0.
-5. Then replace the fixed RAM segment with scattered pages.
-
-Start the design from how the miniport presents system RAM to VidMm (one small contiguous segment treated as VRAM, no aperture segment), not from `vidmm.c`.
-
-Separate small fix, not blocked by this step: under memory pressure `DxgkRender` returns `STATUS_DEVICE_BUSY` without waiting for a fence, and D3D11 drops the whole command buffer (`ps4dxgkrnl/dma.c`, `vidmm.c`).
-
-Do not write 3 to 5 before 2 has console evidence. Until then, treat the driver as having no isolation between GPU clients.
+Memory management, VMIDs, GPUVA, and residency are no longer part of this plan. The separate work on GPU memory management owns them, together with the [memory residency plan](gpu-memory-residency.md). The `STATUS_DEVICE_BUSY` failure of `DxgkRender` stays here as step 1d.
 
 ## Step 6: shader compiler
 
