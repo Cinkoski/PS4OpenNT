@@ -1,0 +1,206 @@
+# GPU driver foundations plan
+
+## Goal
+
+Fix the structural limits of the PS4 WDDM driver before more feature-level work. Current state is in [the GPU guide](../ps4-gpu/README.md); PR 147 is the baseline and has not run on PS4 hardware.
+
+Evidence: everything below comes from reading the source. Nothing in this plan was built, tested, or measured. Sizes marked "estimate" are estimates.
+
+## Rules
+
+- Every change that can corrupt an image or hang a ring has a `REG_DWORD` in `HKLM\SYSTEM\CurrentControlSet\Services\ps4gpu\Parameters`, default 0, read at start, with one boot line in `C:\Windows\ps4gpu.log`.
+- With the switch at 0, the emitted packets are identical to today. A host test proves this.
+- A default changes only after a console run on a frozen candidate, in its own PR.
+- No new `PS4_WDDM_3D_CMD` layout version or flag bit until step 3 is finished.
+
+## Order
+
+| Step | Depends on | Next gate |
+| --- | --- | --- |
+| 0 Measure | PR 147 | Console run |
+| 1 GPU-side ordering | PR 147 | Host tests, then console |
+| 2 Batching | 1 for best results | Console run of PR 147 code |
+| 3 Command record | PRs 150 and 151 merged | Host tests, then console |
+| 4 Flip present | Console run of `ScanoutFlip=1` | Console run |
+| 5 Memory | Residency plan, reset qualification | Console probes |
+| 6 Compiler | Data from 0 after 1 to 4 | Decision only |
+
+Steps 0 and 1 can be written now. Step 4a does not depend on step 3.
+
+FL11 overlap:
+
+- PR 150 (MSAA targets by default) changes one line in `platform_ps4gpu.c`, plus documentation and test gates. It can merge at any time.
+- PR 151 (class instance data) changes `dxbc_gcn.c` and `ps4d3d11.c`. It overlaps steps 3 and 6, not 0 to 2. Merge it before step 3 starts.
+
+## Step 0: measure
+
+PR 147 provides the per-program `ps4umd:` line, the kernel times (escape op 34), and the GPU clock line.
+
+### Console procedure
+
+1. Record the LiberNT revision, PS4OpenNT commit, console model, and hashes of `ps4gpu.sys`, `dxgkrnl.sys`, `dxgmms2.sys`, and the AMD64 and i386 UMDs.
+2. Enable the counters, then restart the program (for DWM, restart the console):
+
+   ```bat
+   reg add HKLM\SYSTEM\CurrentControlSet\Services\ps4gpu\Parameters /v UmdStatsPresents /t REG_DWORD /d 300 /f
+   ```
+
+3. In `C:\Windows\ps4gpu.log`, record `PS4GPU: Phase 2/3 ready: ... SCLK=`.
+4. Run `ps4ctl gpu state` before and after each scene. Record `PS4_WDDM_COUNTS` and `PS4_WDDM_FENCES`.
+5. Measure an idle desktop, a window dragged for 30 s, one D3D9 program, and one D3D11 program, each for at least five report lines. Read `C:\Windows\Temp\ps4umd-<d3d9|d3d11|opengl>-<pid>.log`.
+6. Repeat with one switch changed at a time. Restart between runs.
+
+### Reading the line
+
+| Question | Value |
+| --- | --- |
+| Frame rate | `presents * 1000 / ms` |
+| Draws per frame | `draws / presents` |
+| GPU-limited | `gpu_us` close to `ms * 1000` |
+| CPU- or wait-limited | `gpu_us + gpu_unsure_us` far below `ms * 1000` |
+| Waiting on buffer locks | `lock_us` |
+| Waiting in dxgkrnl | `submit_us - kmd_render_us - kmd_emit_us` |
+| Average queue ahead | `kmd_queued / kmd_submits` |
+| Submissions the KMD delayed | `kmd_stalls` |
+| Fences per frame | delta of `gfx=next/` and `sdma=next/`, divided by presents |
+
+Kernel fields cover the whole system; `draws` covers one process.
+
+### Remaining work (one small PR)
+
+- `kmd_stalls` mixes engine switches, full IB pool or ring, and stream-output waits. Split it, and add IBs, fences, GFX/SDMA switches, and present-copy wait time.
+- Op 34 checks the exact structure size. Add op 35 instead of growing op 34.
+- Files: `ps4gpu_uapi.h`, `ps4_wddm_dma.c/.h`, `platform_ps4gpu.c`, `ps4d3d11.c`. Check the line buffers in `Ps4DescribeKernelTimes` callers.
+- No switch: counters do not change submissions. Host-testable.
+
+## Step 1: ordering on the GPU
+
+PR 147 already grows rename rings on `DISCARD`, stages `UpdateSubresource` (`UmdStagedUpdates`, default 1), stops flushing on read-after-write, and can move small linear copies to the GFX ring (`GfxBufferCopies=1`, default 0).
+
+It does not change cross-engine ordering. A GFX/SDMA0 switch still waits for a CPU drain: `Ps4WddmTryEmitHwDma` returns `STATUS_DEVICE_BUSY`, and `Ps4WddmDmaProcessDpc` does not continue a partial slot until its chunk completes. Staged updates add such switches inside a batch, so this is now more important.
+
+### 1a. `GfxEngineWait` (recommended first PR)
+
+Primitive: memory waits on the existing fence writeback slots, not `MEM_SEMAPHORE`. Production paths already use both sides:
+
+- GFX: `WAIT_REG_MEM` (>=, PFP) as in `Ps4Gfx7SubmitIbWithWait`.
+- SDMA: `POLL_REG_MEM` (>=) as in `Ps4SdmaBatchPollMemGe`.
+
+Design:
+
+- Pure planner: last fence, completed fence, and writeback address give one of *none*, *GPU wait*, or *CPU drain*. It never blocks, because it runs under `Wddm->Lock`. Near a 32-bit fence wrap it returns *CPU drain*, which is today's behavior.
+- The first submission after a switch waits on the other engine's last WDDM fence. Remember that fence to avoid repeating the wait.
+- A wait only names a fence already committed to a ring, so no cycle can form.
+- Each switch covers all earlier work of the other engine, so the last (engine, fence) of a slot still proves the whole slot complete.
+- GFX: optional wait and `SURFACE_SYNC` ahead of the IBs in `Ps4Gfx7SubmitIbsNonBlocking`; reserve the extra ring space first.
+- SDMA: the poll is the first packet of all three emitters (3D copy run, legacy 2D stream, linear). A batch abort rolls it back.
+- The DPC and submit fast path may continue a partial slot. Keep the DPC step limit. SoftGPU slots still require a full drain.
+
+Preemption and reset:
+
+- A GFX reset publishes a recovery fence, which also releases SDMA polls. TDR drains SDMA before clearing slots, so this is memory-safe there.
+- `Ps4WddmDmaPreemptCommand` can reset GFX and resubmit. Released copies would then run before the aborted draws. With an engine wait outstanding, preemption must drain normally, and on timeout fail so that TDR follows. It must never reset GFX and report the work as resumable.
+- An SDMA0 hang remains unrecoverable, as today.
+- Other SDMA0 users (present copy, 2D) can queue behind a poll.
+
+Commits:
+
+1. Planner and optional ring wait, no caller change.
+2. Preemption rule.
+3. Emission and pump behind `GfxEngineWait`.
+4. Documentation of the switch.
+
+Files: `ps4_wddm_dma.c/.h`, `ps4_gfx7.c/.h`, `platform_ps4gpu.c`, `docs/ps4-gpu/README.md`. Tests: `gfx-batch-test`, `dma-order-test`, and `scheduler-preemption-test.py` in `tests/host/ps4gpu-dma/`. Size (estimate): 250 to 300 driver lines and 300 test lines.
+
+Host tests: packet order for GFX-SDMA-GFX, off-path identity, wrap fallback, full ring rollback, partial slots, preemption with a wait outstanding, reset. Hardware only: cache coherency across engines, SDMA poll duration, TDR.
+
+Console comparison: all off, `GfxBufferCopies=1`, `GfxEngineWait=1`, both. Expect lower `kmd_stalls`, `gpu_starts`, and `submit_us`. Any wrong texture, new `tdrs=`, or `faults=` fails the run.
+
+### 1b. Stream output and `DrawAuto`
+
+Replace the CPU wait on earlier GFX work (`NeedsPreviousGfx`) with a wait on the GFX ring's own fence, under the same switch. Separate PR after 1a.
+
+### 1c. Remaining UMD waits
+
+Only where step 0 shows `lock_us` or a flush reason: more than 32 staged copies per batch, block-compressed subrectangles, unaligned data, D3D9 locks, OpenGL fence waits. `Map(READ)` waits are inherent.
+
+## Step 2: batching
+
+PR 147 has `GfxDrawBatch` (default 0): `1` puts up to 16 plain draws behind one fence and interrupt; `2` also drops flushes between draws with identical targets and no hazard. `ps4gpu.gfx_batch` covers it on the host.
+
+1. Qualify `1`, then `2`, on the console. Compare `kmd_emit_us`, `gpu_starts`, and fences per frame. Look for missing or stale pixels.
+2. Replace the "identical targets" rule with tracked address ranges: a flush is needed only when a draw reads or rewrites an unflushed range.
+3. Widen the plain set in this order, one PR each: MSAA, tessellation, geometry, queries. Leave stream output, UAVs, and predication last.
+4. If `kmd_emit_us` still dominates, emit one IB per batch and skip unchanged state. The pool has 64 IB slots, so this also raises the queue depth.
+
+Files: `ps4_wddm_dma.c`, `ps4_gfx3d.c`, `ps4_gfx7.c`. Modes keep their numbers; the range tracker is mode `3`. Tracker and packets are host-testable; the needed flushes are not.
+
+## Step 3: variable-length command record
+
+`PS4_WDDM_3D_CMD` is 4376 bytes for every operation. A 64 KiB buffer holds 14. Layout versions 3 to 24 and all free `Version` bits are used, and unions overlay unrelated features. Feature combinations are therefore refused in the UMD. PR 147 only made patch lookup faster. `ps4_wddm_3d_ext.h` is a tested precedent for typed sections.
+
+### Format
+
+- New magic, separate from `P43D`. Header: magic, ABI version, operation, size, section count, flags. All sizes are 8-byte aligned.
+- Sections: type, index, count, size. Strictly ascending (type, index), no duplicates. Fixed-width types with size asserts, equal for AMD64 and i386.
+- Sections cover raster, blend, and depth state; viewports; color and depth targets; MSAA; shader per stage; CB, SRV, sampler, and UAV per stage; vertex and index buffers; draw, dispatch, and indirect arguments; stream output; tessellation; queries; predicate; scratch; copy and clear.
+- Records are self-contained. No state is inherited, so partial emission, rebuild, and preemption keep working.
+- An unknown section, flag, or version rejects the submission. New features add a section type; they never overlay an existing one.
+- Typical draw: 700 to 900 bytes (estimate).
+
+### Validation and patching
+
+- Keep today's order: copy to the kernel buffer, then validate the copy.
+- One table per section type (entry size, count limit, address offset, read or write, span function) drives size checks, address zeroing, patch slot checks, and span checks. It replaces `Ps4Zero3dCmdAddresses`, `Ps4IsValid3dPatchSlot`, and `Ps4Compute3dPatchSpan`.
+- An unpatched address is zero and means unbound. A required but unbound address rejects the record.
+
+### Migration
+
+1. Table-driven validation of the current record. No format change.
+2. Internal decoded draw state; the IB builder consumes only that.
+3. New decoder and validator, with malformed-input tests.
+4. `UmdCommandRecord` switch (default 0) and the next free `PS4GPU_UMD_FEATURE_*` bit (17). A UMD without the bit uses the old record.
+5. Producers one PR each: D3D11 graphics, D3D11 compute and copies, D3D9, OpenGL.
+6. Console run, default change, then removal of the old record.
+
+Host tests build the same draw through both records and require identical IBs for AMD64 and i386 layouts. Files: `sdk/include/ps4/`, `platform_ps4gpu.c`, `ps4_wddm_dma.c`, `ps4_gfx3d.c`, and the three UMDs. Console metrics: `flushes (full=)`, `kmd_render_us`, `submit_us`.
+
+The record does not lift every refusal: some come from the shader compiler's descriptor slots. List those before resuming FL11.
+
+## Step 4: flip-based present
+
+PR 147 has `ScanoutFlip=1` (default 0): three buffers in the 32 MiB scanout window, one copy, then a flip at vertical blank. The copy remains, and only 1080p fits. Expected lines: `ps4gpu: ScanoutFlip=1: frames are flipped at the vertical blank` and `PS4GPU: ScanoutFlip: the first flip reached the screen`.
+
+- **4a.** Remove the CPU wait of up to 200 ms in `SoftGpuPlatformSetPrimary`. Program the flip from the SDMA fence interrupt or next vertical blank. Same switch, value `2`.
+- **4b.** Create primaries and full-screen swap chain buffers in the local VRAM segment with DCE pitch and address alignment. Pin a buffer while it is shown or queued. Accept segment 2 in `SoftGpuDdiSetVidPnSourceAddress` and flip to it. On any failed check, copy as today. Switch `ScanoutDirect`, default 0.
+- **4c.** Report MMIO flip capabilities and a longer flip queue after 4b passes.
+
+Bugcheck, mode change, stop, and TDR always return to the fixed scanout buffer. Files: `ps4softgpu/softgpu.c`, `ps4softgpu/vidpn.c`, `ps4_dce8.c`, `platform_ps4gpu.c`, `ps4_flip_core.h`. Alignment, pin lifetime, and fallback are host-testable (`scanout-flip-test.py`). Tearing, underflow, and latching need the console. Metrics: `present_us`, frame rate, SDMA fences per frame.
+
+## Step 5: memory
+
+All WDDM draws run in VMID 0 with physical addresses. Shader code comes from user-writable memory, so record validation cannot isolate processes. Only a VMID per process can. The RAM segment is a fixed 192 or 208 MiB.
+
+PR 147 adds switches for cached and unsnooped RAM, depth in VRAM, and HiZ, all default 0. It does not change VMIDs or the segment size.
+
+Order:
+
+1. Finish the [memory residency plan](gpu-memory-residency.md).
+2. Prove that a stalled translated IB can be stopped and its VMID recovered.
+3. Run translated GFX IBs in one nonzero VMID, behind a probe.
+4. Use one VMID per process, with invalidation on reuse. Switch, default 0.
+5. Then replace the fixed RAM segment with scattered pages.
+
+Do not write 3 to 5 before 2 has console evidence. Until then, treat the driver as having no isolation between GPU clients.
+
+## Step 6: shader compiler
+
+No IR work now. Reconsider only if, after steps 1 to 4, a scene still has `gpu_us` close to `ms * 1000` at the expected GPU clock, and the time scales with resolution. First compare instruction counts and wait states of its hottest shaders. Correctness fixes are not blocked.
+
+## Acceptance
+
+- Host tests and AMD64 and i386 builds pass in CI for each PR.
+- With all switches at 0, packets match the baseline.
+- Each default change cites a console run with the step 0 identity data, before and after counters, and no new `tdrs=` or `faults=`.
+- Results from one console model are not claimed for another.
+- FL11 resumes on the step 3 record, without new legacy layouts.
