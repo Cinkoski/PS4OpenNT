@@ -63,15 +63,67 @@ typedef unsigned char UCHAR, BYTE, BOOLEAN;
 
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HSHADER, D3D10DDI_HRTSHADER;
 typedef struct { void *handle; } D3D10DDI_HRTRESOURCE, D3D10DDI_HRTDEVICE, D3D10DDI_HRTADAPTER, D3D10DDI_HRTCORELAYER;
-typedef struct { int Unused; } D3DDDI_ADAPTERCALLBACKS, D3DDDI_DEVICECALLBACKS, D3D11DDI_CORELAYER_DEVICECALLBACKS,
-    DXGI_DDI_BASE_CALLBACKS, PS4_D3D11_VIDEO_DECODER;
+typedef struct { int Unused; } D3DDDI_ADAPTERCALLBACKS, D3D11DDI_CORELAYER_DEVICECALLBACKS,
+    D3D10DDI_CORELAYER_DEVICECALLBACKS, DXGI_DDI_BASE_CALLBACKS, PS4_D3D11_VIDEO_DECODER, D3D10DDI_DEVICEFUNCS,
+    D3D11DDI_DEVICEFUNCS, D3D11_1DDI_DEVICEFUNCS;
+typedef struct { void *hDevice, *pPrivateDriverData; UINT PrivateDriverDataSize; } D3DDDICB_ESCAPE;
+typedef struct
+{
+    UINT NodeOrdinal, EngineAffinity;
+    void *hContext, *pCommandBuffer;
+    UINT CommandBufferSize, AllocationListSize, PatchLocationListSize;
+    struct _D3DDDI_ALLOCATIONLIST *pAllocationList;
+    struct _D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+} D3DDDICB_CREATECONTEXT;
+typedef struct
+{
+    HRESULT (*pfnEscapeCb)(HANDLE, D3DDDICB_ESCAPE *);
+    HRESULT (*pfnCreateContextCb)(HANDLE, D3DDDICB_CREATECONTEXT *);
+    HRESULT (*pfnRenderCb)(void), (*pfnAllocateCb)(void), (*pfnLockCb)(void), (*pfnUnlockCb)(void);
+} D3DDDI_DEVICECALLBACKS;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HADAPTER;
+typedef struct
+{
+    void *pfnPresent, *pfnGetGammaCaps, *pfnSetDisplayMode, *pfnSetResourcePriority, *pfnQueryResourceResidency,
+        *pfnRotateResourceIdentities, *pfnBlt, *pfnResolveSharedResource;
+} DXGI_DDI_BASE_FUNCTIONS, DXGI1_1_DDI_BASE_FUNCTIONS;
+typedef struct
+{
+    D3D10DDI_HDEVICE hDrvDevice;
+    D3D10DDI_HRTDEVICE hRTDevice;
+    D3D10DDI_HRTCORELAYER hRTCoreLayer;
+    UINT Interface, Version, Flags;
+    const D3DDDI_DEVICECALLBACKS *pKTCallbacks;
+    D3D10DDI_DEVICEFUNCS *pDeviceFuncs;
+    D3D11DDI_DEVICEFUNCS *p11DeviceFuncs;
+    D3D11_1DDI_DEVICEFUNCS *p11_1DeviceFuncs;
+    const D3D10DDI_CORELAYER_DEVICECALLBACKS *pUMCallbacks;
+    const D3D11DDI_CORELAYER_DEVICECALLBACKS *p11UMCallbacks;
+    struct
+    {
+        const DXGI_DDI_BASE_CALLBACKS *pDXGIBaseCallbacks;
+        DXGI_DDI_BASE_FUNCTIONS *pDXGIDDIBaseFunctions;
+        DXGI1_1_DDI_BASE_FUNCTIONS *pDXGIDDIBaseFunctions2;
+    } DXGIBaseDDI;
+    void **ppfnRetrieveSubObject;
+} D3D10DDIARG_CREATEDEVICE;
+#define D3D10_0_DDI_INTERFACE_VERSION 0x000a0001U
+#define D3D11_0_DDI_INTERFACE_VERSION 0x000b0001U
+#define D3D11_1_DDI_INTERFACE_VERSION 0x000b0002U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK  0x3f8U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK2 0x1c00U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_SHIFT 3U
+#define D3D11DDI_3DPIPELINELEVEL_11_0 3U
 typedef void *PPS4KMT_DEVICE;
 typedef enum { D3D10DDIRESOURCE_TEXTURE3D = 4 } D3D10DDIRESOURCE_TYPE;
 typedef UINT D3D10DDI_QUERY;
 typedef struct { FLOAT TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth; } D3D10_DDI_VIEWPORT;
 typedef struct { LONG left, top, right, bottom; } D3D10_DDI_RECT;
-typedef struct { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
-typedef struct { UINT AllocationIndex, AllocationOffset, PatchOffset; } D3DDDI_PATCHLOCATIONLIST;
+typedef struct _D3DDDI_ALLOCATIONLIST { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
+typedef struct _D3DDDI_PATCHLOCATIONLIST
+{
+    UINT AllocationIndex, AllocationOffset, PatchOffset;
+} D3DDDI_PATCHLOCATIONLIST;
 typedef struct { UINT SystemValue, Register; UCHAR Mask; } D3D10DDIARG_SIGNATURE_ENTRY;
 typedef struct
 {
@@ -282,6 +334,29 @@ static UINT Ps4DxgiFormatBpp(DXGI_FORMAT Format) { (void)Format; return 4; }
 static BOOL Ps4IsPitchAlignedForCb(UINT Pitch, UINT Bpp) { (void)Pitch; (void)Bpp; return TRUE; }
 static UINT Ps4NarrowColorExportMode(DXGI_FORMAT Format) { (void)Format; return 0; }
 static ULONG Ps4BlendFactorForOpaqueTarget(ULONG Factor) { return Factor; }
+
+/* ---- What a new device gets from the runtime and the miniport ---- */
+
+#define PS4_D3D11_REQUIRED_CAPS (PS4GPU_CAP_SDMA0 | PS4GPU_CAP_GFX7_RING | PS4GPU_CAP_GFX3D_PIPELINE)
+#define DXGI_ERROR_UNSUPPORTED ((HRESULT)0x887A0004)
+typedef wchar_t WCHAR;
+typedef LONG NTSTATUS;
+#define GetEnvironmentVariableW(name, value, size) ((void)(name), (value)[0] = 0, 0U)
+#define Ps4DxgiPresent NULL
+#define Ps4DxgiGetGammaCaps NULL
+#define Ps4DxgiSetDisplayMode NULL
+#define Ps4DxgiSetResourcePriority NULL
+#define Ps4DxgiQueryResourceResidency NULL
+#define Ps4DxgiRotateResourceIdentities NULL
+#define Ps4DxgiBlt NULL
+#define Ps4DxgiResolveSharedResource NULL
+#define Ps4RetrieveSubObject NULL
+#define Ps4KmtOpenUvdRuntime(escape, context, device) \
+    ((void)(context), (void)(device), (NTSTATUS)-1)
+static void Ps4InitDefaultDeviceStates(PS4_D3D11_DEVICE *Dev) { (void)Dev; }
+static void Ps4PopulateDeviceFuncs10(D3D10DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 10; }
+static void Ps4PopulateDeviceFuncs(D3D11DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 11; }
+static void Ps4PopulateDeviceFuncs11_1(D3D11_1DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 12; }
 
 @tess_functions@
 static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream, PS4_WDDM_3D_CMD *Cmd,
@@ -2022,6 +2097,61 @@ TestScratch(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+static ULONG g_InfoFlags;
+
+static HRESULT
+EscapeCb(HANDLE Adapter, D3DDDICB_ESCAPE *Escape)
+{
+    PS4GPU_ESCAPE_QUERY_INFO *Info = Escape->pPrivateDriverData;
+
+    (void)Adapter;
+    CHECK(Escape->PrivateDriverDataSize == sizeof(*Info) && Info->Header.Op == PS4GPU_ESCAPE_OP_QUERY_INFO);
+    Info->Header.Status = 0;
+    Info->Header.Reserved = g_InfoFlags;
+    Info->Caps = PS4_D3D11_REQUIRED_CAPS;
+    return S_OK;
+}
+
+static HRESULT CreateContextCb(HANDLE Device, D3DDDICB_CREATECONTEXT *Ctx) { (void)Device; (void)Ctx; return S_OK; }
+static HRESULT UnusedCb(void) { return E_FAIL; }
+
+/* The SRV paths depend on the miniport, not on the interface of the application. */
+static void
+TestCreateDevice(void)
+{
+    static const UINT Interfaces[] = {
+        D3D10_0_DDI_INTERFACE_VERSION, D3D11_0_DDI_INTERFACE_VERSION, D3D11_1_DDI_INTERFACE_VERSION
+    };
+    static PS4_D3D11_DEVICE Dev;
+    const D3DDDI_DEVICECALLBACKS Callbacks = {EscapeCb, CreateContextCb, UnusedCb, UnusedCb, UnusedCb, UnusedCb};
+    PS4_D3D11_ADAPTER Adapter = {0};
+    D3D10DDI_DEVICEFUNCS Funcs10;
+    D3D11DDI_DEVICEFUNCS Funcs11;
+    D3D11_1DDI_DEVICEFUNCS Funcs11_1;
+    PS4_GCN_PROGRAM Wide = {0};
+    UINT i, Features;
+
+    memset(Wide.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(Wide.SrvSlots));
+    Wide.SrvSlots[PS4_3D_SRV_BASE_SLOTS] = 16;
+    for (i = 0; i < ARRAYSIZE(Interfaces); ++i)
+        for (Features = 0; Features < 4; ++Features)
+        {
+            D3D10DDIARG_CREATEDEVICE Create = {.hDrvDevice = {&Dev}, .Interface = Interfaces[i],
+                .pKTCallbacks = &Callbacks, .pDeviceFuncs = &Funcs10, .p11DeviceFuncs = &Funcs11,
+                .p11_1DeviceFuncs = &Funcs11_1};
+
+            g_InfoFlags = Features & 1 ? PS4GPU_INFO_PRIVATE_VS_SRVS : 0;
+            Adapter.UmdFeatures = PS4GPU_UMD_FEATURE_PS_UAVS | PS4GPU_UMD_FEATURE_TESS |
+                                  (Features & 2 ? PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT : 0);
+            CHECK(Ps4CreateDevice((D3D10DDI_HADAPTER){&Adapter}, &Create) == S_OK);
+            CHECK(Dev.HasPrivateVsSrvs == ((Features & 1) != 0));
+            CHECK(Dev.HasExperimentalSrvExt == ((Features & 2) != 0));
+            CHECK(Ps4SrvSlotsSupported(&Dev, &Wide) == ((Features & 2) != 0));
+            /* Direct3D 10 has neither of these. */
+            CHECK(Dev.HasExperimentalPsUavs == (i != 0) && Dev.HasTessellation == (i != 0));
+        }
+}
+
 int main(void)
 {
     UINT Points;
@@ -2029,6 +2159,7 @@ int main(void)
     for (Points = 1; Points <= 32; ++Points)
         CHECK(Ps4PatchControlPoints(PATCHLIST(Points)) == Points);
     CHECK(Ps4PatchControlPoints(PATCHLIST(0)) == 0 && Ps4PatchControlPoints(PATCHLIST(33)) == 0);
+    TestCreateDevice();
     InitDevice();
     SetPixelShader(tess_probe_ps_shex);
     TestPipelines();

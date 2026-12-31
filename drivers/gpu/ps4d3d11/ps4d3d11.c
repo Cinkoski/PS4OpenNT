@@ -15780,8 +15780,8 @@ Ps4CreateDevice(
             Dev->HasExperimentalQuerySamples = GetEnvironmentVariableW(L"PS4_D3D11_QUERY_SAMPLES",
                 Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
             Dev->HasHardwareCompute = (Info.Caps & PS4GPU_CAP_COMPUTE_TEST_OK) != 0;
-            Dev->HasPrivateVsSrvs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
-            Dev->HasExperimentalSrvExt = !IsD3D10 &&
+            Dev->HasPrivateVsSrvs = (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
+            Dev->HasExperimentalSrvExt =
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT) != 0;
             Dev->HasShaderScratch = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SHADER_SCRATCH) != 0;
             Dev->HasDepthPlanes = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_PLANES) != 0;
