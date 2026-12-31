@@ -5450,6 +5450,25 @@ Ps4OglDefaultFbNeedsDrawEx(VOID)
     return FALSE;
 }
 
+/* The fixed-function EX2 packets hard-code BGRA8 for the target and the texture. */
+static BOOL
+Ps4OglRefuseFloatDrawEx(
+    _In_ PPS4OGL_CONTEXT Context,
+    _In_ const PS4OGL_HW_SURFACE_DESC *Dst,
+    _In_ BOOL Textured,
+    _In_ ULONG TextureUnit)
+{
+    PS4OGL_HW_SURFACE_DESC Tex;
+
+    if (Ps4OglFboFloatFormat(Dst->InternalFormat, NULL) == PS4_3D_FMT_UNKNOWN &&
+        !(Textured && Context->FboState != NULL &&
+          Ps4OglFboGetBoundTexture2D(Context->FboState, TextureUnit, &Tex) &&
+          Ps4OglFboFloatFormat(Tex.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN))
+        return FALSE;
+    Ps4OglFboHost_SetError(Context, GL_INVALID_OPERATION, "fallback draw with a float image");
+    return TRUE;
+}
+
 PPS4GPU_VERTEX
 Ps4OglBeginGl3DrawEx(
     _In_ ULONG VertexCount,
@@ -5515,6 +5534,11 @@ Ps4OglBeginGl3DrawEx(
     {
         if (!Ps4OglFboHost_GetDefaultDrawFb(Context, &Dst))
             return NULL;
+    }
+    if (Ps4OglRefuseFloatDrawEx(Context, &Dst, Textured, TextureUnit))
+    {
+        OutToken->NoOp = TRUE;
+        return NULL;
     }
 
     if (Native != NULL)
@@ -5848,6 +5872,8 @@ Ps4OglSubmitGl3DrawEx(
         NeedClear = Context->PendingHwClear && !Ps4OglFboDrawsFrontColor(Context->FboState);
         ClearColorArgb = Context->PendingClearArgb;
     }
+    if (Ps4OglRefuseFloatDrawEx(Context, &Dst, Textured, TextureUnit))
+        return TRUE;
 
     if (Native != NULL)
     {
@@ -6376,6 +6402,9 @@ Ps4OglDestroyShaderBo(
 static ULONG
 Ps4OglGetProgRtvFormat(const PS4OGL_HW_SURFACE_DESC *Surface, BOOL FramebufferSrgb)
 {
+    ULONG Float = Ps4OglFboFloatFormat(Surface->InternalFormat, NULL);
+    if (Float != PS4_3D_FMT_UNKNOWN)
+        return Float;
     if (FramebufferSrgb && Ps4OglFboIsSrgbFormat(Surface->InternalFormat))
         return PS4_3D_FMT_B8G8R8A8_SRGB;
     return Surface->Depth > 1u && (Surface->InternalFormat == GL_RGB || Surface->InternalFormat == GL_RGB8)
@@ -6519,6 +6548,19 @@ Ps4OglSubmitGl3ProgDrawInternal(
             if (UseMrt && Desc->PsColorExportMask == 1u &&
                 (PackedBlend || Format == PS4_3D_FMT_B8G8R8A8_SRGB))
                 UseMrt = FALSE;
+            if (UseMrt && Ps4OglFboFloatFormat(Dst.InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+            {
+                /* It doesn't accept float targets either. */
+                if ((Desc->PsColorExportMask & ~1u) != 0u)
+                {
+                    Ps4OglFboHost_SetError(Context, GL_INVALID_OPERATION, "draw several outputs to a float target");
+                    return TRUE;
+                }
+                if (Desc->PsColorExportMask != 0u)
+                    UseMrt = FALSE;
+                else
+                    ZeroMemory(&Dst, sizeof(Dst));
+            }
         }
         if (UseMrt)
         {
@@ -6692,6 +6734,8 @@ Ps4OglSubmitGl3ProgDrawInternal(
     }
     if (Ps4OglFboDefaultColorWritesDisabled(Context->FboState))
         HwColorMask = 0u;
+    if (Dst.InternalFormat == GL_RGB16F || Dst.InternalFormat == GL_RGB32F)
+        HwColorMask &= 0x7u; /* The storage has an alpha channel that must stay one. */
 
     if (ExtraDefaultFront || ExtraDefaultBack)
     {
@@ -6963,12 +7007,14 @@ Ps4OglSubmitGl3ProgDrawInternal(
 
     if (Dst.BoHandle != 0u && (!(ExtraDefaultFront || ExtraDefaultBack) || HwColorMask != 0u))
     {
+        ULONG Words;
+        Ps4OglFboFloatFormat(Dst.InternalFormat, &Words);
         Req.RtvBoHandle = Dst.BoHandle;
-        Req.Cmd.RtvAddress = (ULONGLONG)Dst.BaseRow * Dst.PitchPixels * sizeof(ULONG);
+        Req.Cmd.RtvAddress = (ULONGLONG)Dst.BaseRow * Dst.PitchPixels * Words * sizeof(ULONG);
         Req.Cmd.RtvFormat = Ps4OglGetProgRtvFormat(&Dst, FramebufferSrgb && !UseMrt);
         Req.Cmd.RtvWidth = Dst.Width;
         Req.Cmd.RtvHeight = Dst.Height;
-        Req.Cmd.RtvPitchBytes = Dst.PitchPixels * 4u;
+        Req.Cmd.RtvPitchBytes = Dst.PitchPixels * Words * sizeof(ULONG);
     }
 
     if (HasDsv)
@@ -7093,6 +7139,7 @@ Ps4OglSubmitGl3ProgDrawInternal(
             ULONG SampIndex = Desc->DrawSamplerIndex[S];
             ULONG Dim = PS4_3D_SRV_DIM_2D;
             ULONG Depth = 1u;
+            ULONG Words, FloatFormat = Ps4OglFboFloatFormat(Tex.InternalFormat, &Words);
             BOOL Incomplete = FALSE;
             const PS4OGL_HW_SAMPLER_DESC *UseSamp =
                 Desc->HasSamplerOverride[S] ? &Desc->SamplerOverride[S] : &TexSamp;
@@ -7122,9 +7169,11 @@ Ps4OglSubmitGl3ProgDrawInternal(
             if ((Context->CoreProfile || Dim != PS4_3D_SRV_DIM_2D) &&
                 (Tex.InternalFormat == GL_RGB || Tex.InternalFormat == GL_RGB8))
                 Req.Cmd.PsSrvs[S].Format = PS4_3D_FMT_B8G8R8X8_UNORM;
+            if (FloatFormat != PS4_3D_FMT_UNKNOWN)
+                Req.Cmd.PsSrvs[S].Format = FloatFormat;
             Req.Cmd.PsSrvs[S].Width = Tex.Width;
             Req.Cmd.PsSrvs[S].Height = Tex.Height;
-            Req.Cmd.PsSrvs[S].PitchBytes = Tex.PitchPixels * 4u;
+            Req.Cmd.PsSrvs[S].PitchBytes = Tex.PitchPixels * Words * sizeof(ULONG);
             Req.Cmd.PsSrvs[S].ByteSize = Req.Cmd.PsSrvs[S].PitchBytes * Tex.Height * Depth;
             Req.Cmd.PsSrvs[S].Flags = PS4_3D_SRV_FLAG_SET_DIM(Dim);
             Req.Cmd.PsSrvs[S].DepthOrArray = Depth;
@@ -10350,10 +10399,11 @@ Ps4OglApiClearColor(GLclampf Red, GLclampf Green, GLclampf Blue, GLclampf Alpha)
     PPS4OGL_NATIVE_STATE State;
     if (!Ps4OglCurrentCanChangeState(&State, "glClearColor"))
         return;
-    State->Color.ClearColor[0] = Red < 0.0f ? 0.0f : Red > 1.0f ? 1.0f : Red;
-    State->Color.ClearColor[1] = Green < 0.0f ? 0.0f : Green > 1.0f ? 1.0f : Green;
-    State->Color.ClearColor[2] = Blue < 0.0f ? 0.0f : Blue > 1.0f ? 1.0f : Blue;
-    State->Color.ClearColor[3] = Alpha < 0.0f ? 0.0f : Alpha > 1.0f ? 1.0f : Alpha;
+    /* Float targets take the unclamped value; normalized clears clamp when they encode it. */
+    State->Color.ClearColor[0] = Red;
+    State->Color.ClearColor[1] = Green;
+    State->Color.ClearColor[2] = Blue;
+    State->Color.ClearColor[3] = Alpha;
     {
         PPS4OGL_CONTEXT Context = Ps4OglCurrentContext();
         Context->ClearColorArgb = Ps4OglPackArgb(
