@@ -1,0 +1,743 @@
+diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
+index 5889e8f7..274a66f4 100644
+--- a/dll/directx/wine/d3d11/native.cpp
++++ b/dll/directx/wine/d3d11/native.cpp
+@@ -796,6 +796,8 @@ public:
+     ID3D11HullShader *hull_shader = NULL;
+     ID3D11DomainShader *domain_shader = NULL;
+     ID3D11ComputeShader *compute_shader = NULL;
++    ID3D11ClassInstance *class_instances[6][D3D11_SHADER_MAX_INTERFACES] = {};
++    UINT class_instance_counts[6] = {};
+     ID3D11ShaderResourceView *shader_resources[6][128] = {};
+     ID3D11SamplerState *samplers[6][16] = {};
+     ID3D11Buffer *constant_buffers[6][14] = {};
+@@ -833,6 +835,8 @@ public:
+     void RestoreConstantBuffers(NativeContext *destination, UINT stage, UINT start, UINT count);
+     void SetSamplers(UINT stage, UINT start, UINT count, ID3D11SamplerState *const *states);
+     void SetShaderResources(UINT stage, UINT start, UINT count, ID3D11ShaderResourceView *const *views);
++    void KeepClassInstances(UINT stage, ID3D11ClassInstance *const *instances, UINT count);
++    void GetClassInstances(UINT stage, ID3D11ClassInstance **out, UINT *count);
+     UINT CountBindings(const void *object) const;
+     void UnbindObject(const void *object);
+     explicit NativeContext(NativeDevice *d, bool recording = false) : device(d), deferred(recording)
+@@ -1933,23 +1937,7 @@ public:
+     void STDMETHODCALLTYPE GetDesc(D3D11_DEPTH_STENCIL_VIEW_DESC *out) override { if (out) *out = desc; }
+ };
+ 
+-class NativeClassLinkage : public NativeChild<ID3D11ClassLinkage, &IID_ID3D11ClassLinkage>
+-{
+-public:
+-    explicit NativeClassLinkage(NativeDevice *d) : NativeChild(d) {}
+-    HRESULT STDMETHODCALLTYPE GetClassInstance(const char *name, UINT index, ID3D11ClassInstance **out) override
+-    {
+-        if (out) *out = NULL;
+-        FIXME("Class instance %s[%u] is not available without shader interfaces.\n", debugstr_a(name), index);
+-        return E_NOTIMPL;
+-    }
+-    HRESULT STDMETHODCALLTYPE CreateClassInstance(const char *type, UINT, UINT, UINT, UINT, ID3D11ClassInstance **out) override
+-    {
+-        if (out) *out = NULL;
+-        FIXME("Class instance of type %s is not available without shader interfaces.\n", debugstr_a(type));
+-        return E_NOTIMPL;
+-    }
+-};
++#include "native_linkage.inl"
+ 
+ HRESULT STDMETHODCALLTYPE NativeDevice::CreateClassLinkage(ID3D11ClassLinkage **out)
+ {
+@@ -2089,13 +2077,27 @@ public:
+     IUnknown *D3D10Facet(REFIID requested) override;
+     D3D10DDI_HSHADER handle = {};
+     bool created = false;
++    NativeShaderInterfaces *interfaces = NULL;
++    NativeClassLinkage *linkage = NULL;
+     explicit NativeShader(NativeDevice *d) : NativeChild<Interface, iid>(d) {}
+     ~NativeShader()
+     {
++        delete interfaces;
++        if (linkage) linkage->Drop();
+         NativeLock guard(this->device);
+         if (created) this->device->functions.pfnDestroyShader(this->device->driver_device, handle);
+         HeapFree(GetProcessHeap(), 0, handle.pDrvPrivate);
+     }
++    /* The shader takes over the description of its interfaces. */
++    HRESULT Link(NativeShaderInterfaces **described, NativeClassLinkage *library)
++    {
++        interfaces = *described;
++        *described = NULL;
++        if (!interfaces || !library) return S_OK;
++        linkage = library;
++        linkage->Retain();
++        return linkage->Register(interfaces);
++    }
+ };
+ using NativeVertexShader = NativeShader<ID3D11VertexShader, &IID_ID3D11VertexShader>;
+ using NativePixelShader = NativeShader<ID3D11PixelShader, &IID_ID3D11PixelShader>;
+@@ -7051,13 +7053,14 @@ class NativeShaderBytecode
+     bool output_signature_streams = false;
+ public:
+     const UINT *tokens = NULL;
+-    bool interfaces = false;
++    NativeShaderInterfaces *interfaces = NULL;
+     D3D10DDIARG_STAGE_IO_SIGNATURES signatures = {};
+     D3D11_1DDIARG_STAGE_IO_SIGNATURES modern_signatures = {};
+     D3D11DDIARG_TESSELLATION_IO_SIGNATURES tessellation = {};
+     D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES modern_tessellation = {};
+     ~NativeShaderBytecode()
+     {
++        delete interfaces;
+         HeapFree(GetProcessHeap(), 0, signatures.pInputSignature);
+         HeapFree(GetProcessHeap(), 0, signatures.pOutputSignature);
+         HeapFree(GetProcessHeap(), 0, modern_signatures.pInputSignature);
+@@ -7130,6 +7133,18 @@ public:
+     }
+     bool level9 = false;
+ 
++    /* A driver that cannot bind class instances cannot run a shader that needs them. */
++    HRESULT CheckLinkage(NativeDevice *device, ID3D11ClassLinkage *linkage, UINT type) const
++    {
++        const auto &f = device->functions;
++        if (!linkage) return S_OK;
++        if (static_cast<NativeClassLinkage *>(linkage)->device != device) return E_INVALIDARG;
++        if (!interfaces || !interfaces->SlotCount()) return S_OK;
++        return (type == 0 ? f.pfnPsSetShaderWithIfaces : type == 1 ? f.pfnVsSetShaderWithIfaces
++                : type == 2 ? f.pfnGsSetShaderWithIfaces : type == 3 ? f.pfnHsSetShaderWithIfaces
++                : type == 4 ? f.pfnDsSetShaderWithIfaces : f.pfnCsSetShaderWithIfaces) ? S_OK : E_NOTIMPL;
++    }
++
+     /* A driver sees the outputs of the stream that is drawn, and none when no stream is. */
+     void KeepOutputStream(UINT stream)
+     {
+@@ -7174,7 +7189,11 @@ public:
+             else if (tag == 0x396e6f41)
+                 level9 = true;
+             else if (tag == 0x45434649)
+-                interfaces = true;
++            {
++                if (interfaces) return E_INVALIDARG;
++                HRESULT hr = NativeShaderInterfaces::Create(chunk, chunk_size, &interfaces);
++                if (FAILED(hr)) return hr;
++            }
+             else if (tag == 0x4e475349 || tag == 0x31475349 || tag == 0x4e47534f || tag == 0x3147534f
+                     || tag == 0x3547534f || tag == 0x47534350 || tag == 0x31475350)
+             {
+@@ -7257,7 +7276,8 @@ static HRESULT CreateNativeShader(NativeDevice *device, const void *code, SIZE_T
+                     || system_value == D3D10_SB_NAME_VIEWPORT_ARRAY_INDEX) return E_INVALIDARG;
+         }
+     }
+-    if (linkage && bytecode.interfaces) return E_NOTIMPL;
++    hr = bytecode.CheckLinkage(device, linkage, type);
++    if (FAILED(hr)) return hr;
+     auto &f = device->functions;
+     auto &m = device->wddm20_functions;
+     PFND3D10DDI_CREATEVERTEXSHADER create = type == 0 ? f.pfnCreatePixelShader
+@@ -7311,6 +7331,8 @@ static HRESULT CreateNativeShader(NativeDevice *device, const void *code, SIZE_T
+     hr = device->operation_error;
+     if (FAILED(hr)) { shader->Release(); return hr; }
+     shader->created = true;
++    hr = shader->Link(&bytecode.interfaces, static_cast<NativeClassLinkage *>(linkage));
++    if (FAILED(hr)) { shader->Release(); return hr; }
+     *out = shader;
+     return S_OK;
+ }
+@@ -7795,6 +7817,7 @@ NATIVE_BINDING(ID3D11HullShader, NativeHullShader)
+ NATIVE_BINDING(ID3D11DomainShader, NativeDomainShader)
+ NATIVE_BINDING(ID3D11ComputeShader, NativeComputeShader)
+ NATIVE_BINDING(ID3D11UnorderedAccessView, NativeUnorderedAccessView)
++NATIVE_BINDING(ID3D11ClassInstance, NativeClassInstance)
+ #undef NATIVE_BINDING
+ 
+ template<class Interface>
+@@ -7807,30 +7830,48 @@ static void ReplaceObject(Interface *&slot, Interface *value)
+     if (old) NativeBindingObject(old)->Drop();
+ }
+ 
+-#define NATIVE_SET_SHADER(Method, Interface, Object, Member, Function) \
+-void STDMETHODCALLTYPE NativeContext::Method(Interface *shader, ID3D11ClassInstance *const *, UINT count) \
++void NativeContext::KeepClassInstances(UINT stage, ID3D11ClassInstance *const *instances, UINT count)
++{
++    const UINT used = max(count, class_instance_counts[stage]);
++    for (UINT i = 0; i < used; ++i) ReplaceObject(class_instances[stage][i], i < count ? instances[i] : NULL);
++    class_instance_counts[stage] = count;
++}
++
++/* The stages are in the order of constant_buffers. */
++#define NATIVE_SET_SHADER(Prefix, Function, Stage, Interface, Object, Member) \
++void STDMETHODCALLTYPE NativeContext::Prefix##SetShader(Interface *shader, ID3D11ClassInstance *const *instances, UINT count) \
+ { \
+     if (StateCallIgnored()) return; \
+-    if (count) { Unimplemented(#Method " class instances"); return; } \
+     Object *object = static_cast<Object *>(shader); \
+     if ((object && object->device != device) || !device->functions.Function) return; \
++    UINT tables[D3D11_SHADER_MAX_INTERFACES]; \
++    D3D11DDIARG_POINTERDATA pointers[D3D11_SHADER_MAX_INTERFACES]; \
+     NativeLock guard(device); \
++    /* A disabled shader is no shader. */ \
++    if (object && !NativeLinkShader(object->interfaces, object->linkage, instances, count, tables, pointers)) \
++        shader = object = NULL; \
++    if (!object) count = 0; \
+     D3D10DDI_HSHADER handle = {}; \
+     if (object) handle = object->handle; \
+     if (deferred && !recording_disabled) \
+     { \
+         NativeCommandRef<Interface> retained(shader); \
+-        Record([=](NativeContext *context) { context->Method(retained.Get(), NULL, 0); }); \
++        NativeCommandArray<ID3D11ClassInstance *> linked(count, instances); \
++        if (Captured(linked)) \
++            Record([=](NativeContext *context) { context->Prefix##SetShader(retained.Get(), linked.Data(), count); }); \
+     } \
+-    if (!deferred) device->functions.Function(device->driver_device, handle); \
++    if (!deferred && count) \
++        device->functions.Function##WithIfaces(device->driver_device, handle, count, tables, pointers); \
++    else if (!deferred) device->functions.Function(device->driver_device, handle); \
+     ReplaceObject(Member, shader); \
+-}
+-NATIVE_SET_SHADER(VSSetShader, ID3D11VertexShader, NativeVertexShader, vertex_shader, pfnVsSetShader)
+-NATIVE_SET_SHADER(PSSetShader, ID3D11PixelShader, NativePixelShader, pixel_shader, pfnPsSetShader)
+-NATIVE_SET_SHADER(GSSetShader, ID3D11GeometryShader, NativeGeometryShader, geometry_shader, pfnGsSetShader)
+-NATIVE_SET_SHADER(HSSetShader, ID3D11HullShader, NativeHullShader, hull_shader, pfnHsSetShader)
+-NATIVE_SET_SHADER(DSSetShader, ID3D11DomainShader, NativeDomainShader, domain_shader, pfnDsSetShader)
+-NATIVE_SET_SHADER(CSSetShader, ID3D11ComputeShader, NativeComputeShader, compute_shader, pfnCsSetShader)
++    KeepClassInstances(Stage, instances, count); \
++}
++NATIVE_SET_SHADER(VS, pfnVsSetShader, 0, ID3D11VertexShader, NativeVertexShader, vertex_shader)
++NATIVE_SET_SHADER(PS, pfnPsSetShader, 1, ID3D11PixelShader, NativePixelShader, pixel_shader)
++NATIVE_SET_SHADER(GS, pfnGsSetShader, 2, ID3D11GeometryShader, NativeGeometryShader, geometry_shader)
++NATIVE_SET_SHADER(HS, pfnHsSetShader, 3, ID3D11HullShader, NativeHullShader, hull_shader)
++NATIVE_SET_SHADER(DS, pfnDsSetShader, 4, ID3D11DomainShader, NativeDomainShader, domain_shader)
++NATIVE_SET_SHADER(CS, pfnCsSetShader, 5, ID3D11ComputeShader, NativeComputeShader, compute_shader)
+ #undef NATIVE_SET_SHADER
+ 
+ void NativeContext::SetConstantBuffers(UINT stage, UINT start, UINT count, ID3D11Buffer *const *buffers,
+@@ -11484,6 +11525,15 @@ static void NativeReturnObject(Interface *object, Interface **out)
+     if (object) object->AddRef();
+ }
+ 
++/* With an array *count is its capacity, and then the number of elements that were set. */
++void NativeContext::GetClassInstances(UINT stage, ID3D11ClassInstance **out, UINT *count)
++{
++    if (!count) return;
++    const UINT bound = out ? min(*count, class_instance_counts[stage]) : class_instance_counts[stage];
++    for (UINT i = 0; out && i < *count; ++i) NativeReturnObject(i < bound ? class_instances[stage][i] : NULL, out + i);
++    *count = bound;
++}
++
+ template<class Interface, UINT capacity>
+ static void NativeGetSlots(NativeDevice *device, Interface *const (&slots)[capacity], UINT start, UINT count, Interface **out)
+ {
+@@ -11497,8 +11547,8 @@ void STDMETHODCALLTYPE NativeContext::Prefix##GetConstantBuffers(UINT start, UIN
+ void STDMETHODCALLTYPE NativeContext::Prefix##GetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **out) { NativeGetSlots(device, shader_resources[Stage], start, count, out); } \
+ void STDMETHODCALLTYPE NativeContext::Prefix##GetSamplers(UINT start, UINT count, ID3D11SamplerState **out) \
+ { if (Stage == 1 && StateCallIgnored()) return; NativeGetSlots(device, samplers[Stage], start, count, out); } \
+-void STDMETHODCALLTYPE NativeContext::Prefix##GetShader(Interface **out, ID3D11ClassInstance **, UINT *count) \
+-{ NativeLock guard(device); NativeReturnObject(Shader, out); if (count) *count = 0; }
++void STDMETHODCALLTYPE NativeContext::Prefix##GetShader(Interface **out, ID3D11ClassInstance **instances, UINT *count) \
++{ NativeLock guard(device); NativeReturnObject(Shader, out); GetClassInstances(Stage, instances, count); }
+ NATIVE_STAGE_GETTERS(VS, 0, ID3D11VertexShader, vertex_shader)
+ NATIVE_STAGE_GETTERS(PS, 1, ID3D11PixelShader, pixel_shader)
+ NATIVE_STAGE_GETTERS(GS, 2, ID3D11GeometryShader, geometry_shader)
+diff --git a/dll/directx/wine/d3d11/native_commands.inl b/dll/directx/wine/d3d11/native_commands.inl
+index fe34077e..545be23e 100644
+--- a/dll/directx/wine/d3d11/native_commands.inl
++++ b/dll/directx/wine/d3d11/native_commands.inl
+@@ -225,12 +225,12 @@ void NativeContext::ClearLocalState()
+ void NativeContext::CopyStateTo(NativeContext *destination)
+ {
+     destination->ClearState();
+-    destination->VSSetShader(vertex_shader, NULL, 0);
+-    destination->PSSetShader(pixel_shader, NULL, 0);
+-    destination->GSSetShader(geometry_shader, NULL, 0);
+-    destination->HSSetShader(hull_shader, NULL, 0);
+-    destination->DSSetShader(domain_shader, NULL, 0);
+-    destination->CSSetShader(compute_shader, NULL, 0);
++    destination->VSSetShader(vertex_shader, class_instances[0], class_instance_counts[0]);
++    destination->PSSetShader(pixel_shader, class_instances[1], class_instance_counts[1]);
++    destination->GSSetShader(geometry_shader, class_instances[2], class_instance_counts[2]);
++    destination->HSSetShader(hull_shader, class_instances[3], class_instance_counts[3]);
++    destination->DSSetShader(domain_shader, class_instances[4], class_instance_counts[4]);
++    destination->CSSetShader(compute_shader, class_instances[5], class_instance_counts[5]);
+     destination->OMSetRenderTargetsAndUnorderedAccessViews(render_target_count, render_targets, depth_view,
+             render_target_count, device->OutputUavSlots() - render_target_count, pixel_uavs + render_target_count, NULL);
+     destination->CSSetUnorderedAccessViews(0, device->ComputeUavSlots(), compute_uavs, NULL);
+diff --git a/dll/directx/wine/d3d11/native_linkage.inl b/dll/directx/wine/d3d11/native_linkage.inl
+new file mode 100644
+index 00000000..70b2131f
+--- /dev/null
++++ b/dll/directx/wine/d3d11/native_linkage.inl
+@@ -0,0 +1,417 @@
++/*
++ * PROJECT: LiberNT Direct3D 11 runtime
++ * LICENSE: GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
++ * PURPOSE: Dynamic shader linkage: class linkage, class instances and SetShader with interfaces
++ */
++
++/* The DDI header leaves this type incomplete. The offset counts vectors, as CreateClassInstance does. */
++struct D3D11DDIARG_POINTERDATA
++{
++    UINT uCBOffset : 12;
++    UINT uCBID : 4;
++    UINT uBaseSamp : 4;
++    UINT uBaseTex : 7;
++    UINT uReserved : 5;
++};
++static_assert(sizeof(D3D11DDIARG_POINTERDATA) == sizeof(UINT), "D3D11DDIARG_POINTERDATA layout");
++
++/* What GetDesc documents for an instance without textures or samplers. */
++static const UINT NATIVE_NO_TEXTURE = 127, NATIVE_NO_SAMPLER = 15;
++
++static void NativeCopyName(const char *name, char *out, SIZE_T *length)
++{
++    if (!length) return;
++    const SIZE_T needed = strlen(name) + 1;
++    if (out && *length)
++    {
++        const SIZE_T copied = min(needed, *length) - 1;
++        memcpy(out, name, copied);
++        out[copied] = 0;
++    }
++    *length = needed;
++}
++
++static char *NativeDuplicateName(const char *name)
++{
++    const SIZE_T size = strlen(name) + 1;
++    char *copy = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, size));
++    if (copy) memcpy(copy, name, size);
++    return copy;
++}
++
++/* Data of an instance; the units are constant buffer slots, vectors, t# and s#. */
++struct NativeInstanceData
++{
++    UINT buffer, vector, texture, sampler;
++};
++
++struct NativeClassType
++{
++    const char *name;
++    UINT vectors, textures, samplers;
++};
++
++/* A variable of a class type in the shader, possibly an array. */
++struct NativeClassVariable
++{
++    const char *name;
++    UINT type, count;
++    NativeInstanceData data;
++    NativeInstanceData Element(const NativeClassType &of, UINT index) const
++    {
++        NativeInstanceData result = {0, 0, NATIVE_NO_TEXTURE, NATIVE_NO_SAMPLER};
++        if (of.vectors) { result.buffer = data.buffer; result.vector = data.vector + index * of.vectors; }
++        if (of.textures) result.texture = data.texture + index * of.textures;
++        if (of.samplers) result.sampler = data.sampler + index * of.samplers;
++        return result;
++    }
++};
++
++/*
++ * The IFCE chunk of a shader. Seven DWORDs: the numbers of instances, types, interface variables and
++ * interface slots, and the offsets of the first three lists.
++ *   type       name offset, then 16 bits each: 0, vectors, textures, samplers
++ *   instance   name offset, then 16 bits each: type, array size, buffer, vector, texture, sampler
++ *   variable   slots, types, offset of the 16-bit types, offset of the 32-bit function table IDs
++ * A type is an index into the list of types, and the variables follow the order of their slots.
++ */
++class NativeShaderInterfaces : public NativeAllocation
++{
++    BYTE *chunk = NULL;
++    UINT size = 0;
++    UINT Dword(UINT offset) const { UINT value; memcpy(&value, chunk + offset, sizeof(value)); return value; }
++    UINT Word(UINT offset) const { USHORT value; memcpy(&value, chunk + offset, sizeof(value)); return value; }
++    bool HasList(UINT offset, UINT count, UINT stride) const { return offset <= size && count <= (size - offset) / stride; }
++    bool HasName(UINT offset) const { return offset < size && memchr(chunk + offset, 0, size - offset); }
++    const char *Name(UINT offset) const { return reinterpret_cast<const char *>(chunk + offset); }
++    bool Valid() const
++    {
++        if (size < 7 * sizeof(UINT) || !HasList(Dword(16), InstanceCount(), 16)
++                || !HasList(Dword(20), TypeCount(), 12) || !HasList(Dword(24), Dword(8), 16)
++                || SlotCount() > D3D11_SHADER_MAX_INTERFACES) return false;
++        for (UINT i = 0; i < TypeCount(); ++i)
++            if (!HasName(Dword(Dword(20) + 12 * i))) return false;
++        for (UINT i = 0; i < InstanceCount(); ++i)
++            if (!HasName(Dword(Dword(16) + 16 * i)) || Word(Dword(16) + 16 * i + 4) >= TypeCount()) return false;
++        UINT slots = 0;
++        for (UINT i = 0; i < Dword(8); ++i)
++        {
++            const UINT variable = Dword(24) + 16 * i, types = Dword(variable + 4);
++            if (Dword(variable) > SlotCount() - slots || !HasList(Dword(variable + 8), types, 2)
++                    || !HasList(Dword(variable + 12), types, 4)) return false;
++            slots += Dword(variable);
++            for (UINT t = 0; t < types; ++t)
++                if (Word(Dword(variable + 8) + 2 * t) >= TypeCount()) return false;
++        }
++        return slots == SlotCount();
++    }
++public:
++    /* What the class linkage calls the types and instances of this shader. */
++    UINT *type_ids = NULL, *instance_ids = NULL;
++    ~NativeShaderInterfaces()
++    {
++        HeapFree(GetProcessHeap(), 0, chunk);
++        HeapFree(GetProcessHeap(), 0, type_ids);
++        HeapFree(GetProcessHeap(), 0, instance_ids);
++    }
++    UINT InstanceCount() const { return Dword(0); }
++    UINT TypeCount() const { return Dword(4); }
++    UINT SlotCount() const { return Dword(12); }
++    NativeClassType Type(UINT index) const
++    {
++        const UINT entry = Dword(20) + 12 * index;
++        return {Name(Dword(entry)), Word(entry + 6), Word(entry + 8), Word(entry + 10)};
++    }
++    NativeClassVariable Instance(UINT index) const
++    {
++        const UINT entry = Dword(16) + 16 * index;
++        return {Name(Dword(entry)), Word(entry + 4), Word(entry + 6),
++                {Word(entry + 8), Word(entry + 10), Word(entry + 12), Word(entry + 14)}};
++    }
++    /* False if no class of this type fits the interface of the slot. */
++    bool FindTable(UINT slot, UINT type, UINT *table) const
++    {
++        UINT variable = Dword(24);
++        for (; slot >= Dword(variable); variable += 16) slot -= Dword(variable);
++        for (UINT t = 0; t < Dword(variable + 4); ++t)
++        {
++            if (Word(Dword(variable + 8) + 2 * t) != type) continue;
++            *table = Dword(Dword(variable + 12) + 4 * t);
++            return true;
++        }
++        return false;
++    }
++    static HRESULT Create(const BYTE *data, UINT bytes, NativeShaderInterfaces **out)
++    {
++        NativeShaderInterfaces *result = new NativeShaderInterfaces;
++        if (!result) return E_OUTOFMEMORY;
++        HRESULT hr = E_OUTOFMEMORY;
++        result->chunk = static_cast<BYTE *>(HeapAlloc(GetProcessHeap(), 0, bytes ? bytes : 1));
++        if (result->chunk)
++        {
++            memcpy(result->chunk, data, bytes);
++            result->size = bytes;
++            hr = result->Valid() ? S_OK : E_INVALIDARG;
++        }
++        if (FAILED(hr)) { delete result; return hr; }
++        *out = result;
++        return S_OK;
++    }
++};
++
++/* Collects the types and instances of all shaders that were created with it, by name. */
++class NativeClassLinkage : public NativeChild<ID3D11ClassLinkage, &IID_ID3D11ClassLinkage>
++{
++    template<class T> static T *Append(T *&items, UINT count)
++    {
++        /* The capacity is the next power of two. */
++        if (!(count & (count - 1)))
++        {
++            const SIZE_T bytes = (count ? 2 * static_cast<SIZE_T>(count) : 1) * sizeof(T);
++            void *grown = items ? HeapReAlloc(GetProcessHeap(), 0, items, bytes) : HeapAlloc(GetProcessHeap(), 0, bytes);
++            if (!grown) return NULL;
++            items = static_cast<T *>(grown);
++        }
++        return items + count;
++    }
++    template<class T> static UINT Find(const T *items, UINT count, const char *name)
++    {
++        for (UINT i = 0; i < count; ++i) if (!strcmp(items[i].name, name)) return i;
++        return NOT_FOUND;
++    }
++    template<class T> static UINT Add(T *&items, UINT *count, const T &value)
++    {
++        const UINT found = Find(items, *count, value.name);
++        if (found != NOT_FOUND) return found;
++        char *name = NativeDuplicateName(value.name);
++        T *item = name ? Append(items, *count) : NULL;
++        if (!item) { HeapFree(GetProcessHeap(), 0, name); return NOT_FOUND; }
++        *item = value;
++        item->name = name;
++        return (*count)++;
++    }
++public:
++    static const UINT NOT_FOUND = ~0u;
++    NativeClassType *types = NULL;
++    NativeClassVariable *instances = NULL;
++    UINT type_count = 0, instance_count = 0;
++    explicit NativeClassLinkage(NativeDevice *d) : NativeChild(d) {}
++    ~NativeClassLinkage()
++    {
++        for (UINT i = 0; i < type_count; ++i) HeapFree(GetProcessHeap(), 0, const_cast<char *>(types[i].name));
++        for (UINT i = 0; i < instance_count; ++i) HeapFree(GetProcessHeap(), 0, const_cast<char *>(instances[i].name));
++        HeapFree(GetProcessHeap(), 0, types);
++        HeapFree(GetProcessHeap(), 0, instances);
++    }
++    UINT FindType(const char *name) const { return Find(types, type_count, name); }
++    UINT FindInstance(const char *name) const { return Find(instances, instance_count, name); }
++    /* The caller holds the device lock. */
++    HRESULT Register(NativeShaderInterfaces *shader)
++    {
++        const UINT type_total = shader->TypeCount(), instance_total = shader->InstanceCount();
++        UINT *type_ids = static_cast<UINT *>(HeapAlloc(GetProcessHeap(), 0, (type_total + 1) * sizeof(UINT)));
++        UINT *instance_ids = static_cast<UINT *>(HeapAlloc(GetProcessHeap(), 0, (instance_total + 1) * sizeof(UINT)));
++        shader->type_ids = type_ids;
++        shader->instance_ids = instance_ids;
++        if (!type_ids || !instance_ids) return E_OUTOFMEMORY;
++        for (UINT i = 0; i < type_total; ++i)
++            if ((type_ids[i] = Add(types, &type_count, shader->Type(i))) == NOT_FOUND) return E_OUTOFMEMORY;
++        for (UINT i = 0; i < instance_total; ++i)
++        {
++            NativeClassVariable instance = shader->Instance(i);
++            const UINT elements = instance.count;
++            instance.type = type_ids[instance.type];
++            if ((instance_ids[i] = Add(instances, &instance_count, instance)) == NOT_FOUND) return E_OUTOFMEMORY;
++            NativeClassVariable &known = instances[instance_ids[i]];
++            known.count = max(known.count, elements);
++        }
++        return S_OK;
++    }
++    HRESULT STDMETHODCALLTYPE GetClassInstance(const char *name, UINT index, ID3D11ClassInstance **out) override;
++    HRESULT STDMETHODCALLTYPE CreateClassInstance(const char *type, UINT buffer, UINT vector, UINT texture,
++            UINT sampler, ID3D11ClassInstance **out) override;
++};
++
++/* An instance may exist before the shader that declares its name or type, so the name is looked up
++ * again until a shader has registered it. */
++class NativeClassInstance : public NativeChild<ID3D11ClassInstance, &IID_ID3D11ClassInstance>
++{
++    UINT id = NativeClassLinkage::NOT_FOUND;
++public:
++    NativeClassLinkage *linkage;
++    char *name = NULL;
++    const bool application;     /* From CreateClassInstance: the name is that of the type. */
++    UINT index = 0;
++    NativeInstanceData data = {0, 0, NATIVE_NO_TEXTURE, NATIVE_NO_SAMPLER};
++    NativeClassInstance(NativeClassLinkage *owner, bool created)
++        : NativeChild(owner->device), linkage(owner), application(created) { linkage->Retain(); }
++    ~NativeClassInstance()
++    {
++        HeapFree(GetProcessHeap(), 0, name);
++        linkage->Drop();
++    }
++    /* The type in the linkage, or NOT_FOUND. The caller holds the device lock. */
++    UINT Type()
++    {
++        if (id == NativeClassLinkage::NOT_FOUND)
++        {
++            id = application ? linkage->FindType(name) : linkage->FindInstance(name);
++            if (id == NativeClassLinkage::NOT_FOUND) return id;
++            if (!application)
++                data = linkage->instances[id].Element(linkage->types[linkage->instances[id].type], index);
++        }
++        return application ? id : linkage->instances[id].type;
++    }
++    UINT InstanceId() { return application || Type() == NativeClassLinkage::NOT_FOUND ? 0 : id; }
++
++    /* What the DDI needs to know about this instance in a slot of the shader. */
++    bool Link(const NativeShaderInterfaces *shader, UINT slot, UINT *table, D3D11DDIARG_POINTERDATA *pointer)
++    {
++        const UINT linkage_type = Type();
++        NativeInstanceData place = data;
++        UINT type = 0;
++        bool declared = false;
++
++        if (linkage_type == NativeClassLinkage::NOT_FOUND) return false;
++        /* Another shader may have the same instance in another place. */
++        for (UINT i = 0; !application && !declared && i < shader->InstanceCount(); ++i)
++        {
++            if (shader->instance_ids[i] != id) continue;
++            const NativeClassVariable instance = shader->Instance(i);
++            if (index >= instance.count) return false;
++            type = instance.type;
++            place = instance.Element(shader->Type(type), index);
++            declared = true;
++        }
++        if (!declared)
++        {
++            if (!application && index >= linkage->instances[id].count) return false;
++            while (type < shader->TypeCount() && shader->type_ids[type] != linkage_type) ++type;
++        }
++        if (type == shader->TypeCount() || !shader->FindTable(slot, type, table)) return false;
++
++        const NativeClassType needs = shader->Type(type);
++        ZeroMemory(pointer, sizeof(*pointer));
++        pointer->uBaseTex = NATIVE_NO_TEXTURE;
++        pointer->uBaseSamp = NATIVE_NO_SAMPLER;
++        if (needs.vectors)
++        {
++            if (place.buffer >= D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT
++                    || needs.vectors > D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT
++                    || place.vector > D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT - needs.vectors) return false;
++            pointer->uCBID = place.buffer;
++            pointer->uCBOffset = place.vector;
++        }
++        if (needs.textures)
++        {
++            if (needs.textures > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT
++                    || place.texture > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - needs.textures) return false;
++            pointer->uBaseTex = place.texture;
++        }
++        if (needs.samplers)
++        {
++            if (needs.samplers > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT
++                    || place.sampler > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT - needs.samplers) return false;
++            pointer->uBaseSamp = place.sampler;
++        }
++        return true;
++    }
++    void STDMETHODCALLTYPE GetClassLinkage(ID3D11ClassLinkage **out) override
++    {
++        if (out) { *out = linkage; linkage->AddRef(); }
++    }
++    void STDMETHODCALLTYPE GetDesc(D3D11_CLASS_INSTANCE_DESC *out) override
++    {
++        if (!out) return;
++        NativeLock guard(device);
++        const UINT type = Type();
++        out->InstanceId = InstanceId();
++        out->InstanceIndex = index;
++        out->TypeId = type == NativeClassLinkage::NOT_FOUND ? 0 : type;
++        out->ConstantBuffer = data.buffer;
++        out->BaseConstantBufferOffset = data.vector;
++        out->BaseTexture = data.texture;
++        out->BaseSampler = data.sampler;
++        out->Created = application;
++    }
++    void STDMETHODCALLTYPE GetInstanceName(char *out, SIZE_T *length) override
++    {
++        NativeCopyName(application ? "" : name, out, length);
++    }
++    void STDMETHODCALLTYPE GetTypeName(char *out, SIZE_T *length) override
++    {
++        NativeLock guard(device);
++        const UINT type = Type();
++        NativeCopyName(application ? name : type == NativeClassLinkage::NOT_FOUND ? "" : linkage->types[type].name,
++                out, length);
++    }
++};
++
++static HRESULT NativeNewInstance(NativeClassLinkage *linkage, bool application, const char *name,
++        NativeClassInstance **out)
++{
++    NativeClassInstance *instance = new NativeClassInstance(linkage, application);
++    if (!instance) return E_OUTOFMEMORY;
++    instance->name = NativeDuplicateName(name);
++    if (!instance->name) { instance->Release(); return E_OUTOFMEMORY; }
++    *out = instance;
++    return S_OK;
++}
++
++HRESULT STDMETHODCALLTYPE NativeClassLinkage::GetClassInstance(const char *name, UINT index, ID3D11ClassInstance **out)
++{
++    if (!out) return E_INVALIDARG;
++    *out = NULL;
++    if (!name) return E_INVALIDARG;
++    NativeLock guard(device);
++    const UINT found = FindInstance(name);
++    /* Before the first shader any name may still appear. Afterwards an unknown one is an error, which
++     * tells the application to use CreateClassInstance for a class without data. */
++    if (found == NOT_FOUND ? type_count != 0 : index >= instances[found].count)
++    {
++        WARN("No shader declares the class instance %s[%u].\n", debugstr_a(name), index);
++        return E_INVALIDARG;
++    }
++    NativeClassInstance *instance;
++    HRESULT hr = NativeNewInstance(this, false, name, &instance);
++    if (FAILED(hr)) return hr;
++    instance->index = index;
++    *out = instance;
++    return S_OK;
++}
++
++HRESULT STDMETHODCALLTYPE NativeClassLinkage::CreateClassInstance(const char *type, UINT buffer, UINT vector,
++        UINT texture, UINT sampler, ID3D11ClassInstance **out)
++{
++    if (!out) return E_INVALIDARG;
++    *out = NULL;
++    if (!type) return E_INVALIDARG;
++    NativeClassInstance *instance;
++    HRESULT hr = NativeNewInstance(this, true, type, &instance);
++    if (FAILED(hr)) return hr;
++    instance->data = {buffer, vector, texture, sampler};
++    *out = instance;
++    return S_OK;
++}
++
++/* "Each interface used by a shader must have a corresponding class instance or the shader will get
++ * disabled": false if the instances do not fit. The caller holds the device lock. */
++static bool NativeLinkShader(const NativeShaderInterfaces *interfaces, NativeClassLinkage *linkage,
++        ID3D11ClassInstance *const *instances, UINT count, UINT *tables, D3D11DDIARG_POINTERDATA *pointers)
++{
++    const UINT slots = interfaces ? interfaces->SlotCount() : 0;
++    if (count != slots || (count && (!instances || !linkage)))
++    {
++        WARN("The shader has %u interface slots, but SetShader got %u class instances.\n", slots, count);
++        return false;
++    }
++    for (UINT i = 0; i < count; ++i)
++    {
++        NativeClassInstance *instance = static_cast<NativeClassInstance *>(instances[i]);
++        if (instance && instance->linkage == linkage && instance->Link(interfaces, i, &tables[i], &pointers[i])) continue;
++        WARN("The class instance %s does not fit interface slot %u.\n",
++                debugstr_a(instance ? instance->name : NULL), i);
++        return false;
++    }
++    return true;
++}
+diff --git a/dll/directx/wine/d3d11/native_so.inl b/dll/directx/wine/d3d11/native_so.inl
+index 44ad7f7d..a71a61f0 100644
+--- a/dll/directx/wine/d3d11/native_so.inl
++++ b/dll/directx/wine/d3d11/native_so.inl
+@@ -33,7 +33,8 @@ HRESULT STDMETHODCALLTYPE NativeDevice::CreateGeometryShaderWithStreamOutput(con
+         if ((model != 0x40 && model != 0x41 && model != 0x50) || model > maximum
+                 || (type == 4 && (model != 0x50 || fl10))) return E_INVALIDARG;
+     }
+-    if (linkage) return E_NOTIMPL;
++    hr = bytecode.CheckLinkage(this, linkage, 2);
++    if (FAILED(hr)) return hr;
+ 
+     NativeCommandArray<D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY> translated(count, NULL);
+     if (!translated.Valid()) return E_OUTOFMEMORY;
+@@ -166,6 +167,8 @@ HRESULT STDMETHODCALLTYPE NativeDevice::CreateGeometryShaderWithStreamOutput(con
+     hr = operation_error;
+     if (FAILED(hr)) { shader->Release(); return hr; }
+     shader->created = true;
++    if (!passthrough) hr = shader->Link(&bytecode.interfaces, static_cast<NativeClassLinkage *>(linkage));
++    if (FAILED(hr)) { shader->Release(); return hr; }
+     *out = shader;
+     return S_OK;
+ }
+diff --git a/dll/directx/wine/d3d11/native_wddm20.inl b/dll/directx/wine/d3d11/native_wddm20.inl
+index a74635c2..cd3f9706 100644
+--- a/dll/directx/wine/d3d11/native_wddm20.inl
++++ b/dll/directx/wine/d3d11/native_wddm20.inl
+@@ -316,9 +316,12 @@ static void APIENTRY NativeWddm20State##Name(D3D10DDI_HRTCORELAYER layer) \
+     NativeContext *context = static_cast<NativeDevice *>(layer.handle)->context; \
+     if (context) NativeStateBypass(context)->Expression; \
+ }
+-NATIVE_WDDM20_REFRESH(VsShader, VSSetShader(context->vertex_shader, NULL, 0))
+-NATIVE_WDDM20_REFRESH(PsShader, PSSetShader(context->pixel_shader, NULL, 0))
+-NATIVE_WDDM20_REFRESH(GsShader, GSSetShader(context->geometry_shader, NULL, 0))
++NATIVE_WDDM20_REFRESH(VsShader, VSSetShader(context->vertex_shader, context->class_instances[0],
++        context->class_instance_counts[0]))
++NATIVE_WDDM20_REFRESH(PsShader, PSSetShader(context->pixel_shader, context->class_instances[1],
++        context->class_instance_counts[1]))
++NATIVE_WDDM20_REFRESH(GsShader, GSSetShader(context->geometry_shader, context->class_instances[2],
++        context->class_instance_counts[2]))
+ NATIVE_WDDM20_REFRESH(IaInputLayout, IASetInputLayout(context->input_layout))
+ NATIVE_WDDM20_REFRESH(IaIndexBuf, IASetIndexBuffer(context->index_buffer, context->index_format, context->index_offset))
+ NATIVE_WDDM20_REFRESH(IaPrimitiveTopology, IASetPrimitiveTopology(context->topology))
+@@ -328,9 +331,12 @@ NATIVE_WDDM20_REFRESH(OmDepthState, OMSetDepthStencilState(context->depth_stenci
+ NATIVE_WDDM20_REFRESH(RsRastState, RSSetState(context->rasterizer_state))
+ NATIVE_WDDM20_REFRESH(RsViewports, RSSetViewports(context->viewport_count, context->viewports))
+ NATIVE_WDDM20_REFRESH(RsScissor, RSSetScissorRects(context->scissor_count, context->scissors))
+-NATIVE_WDDM20_REFRESH(HsShader, HSSetShader(context->hull_shader, NULL, 0))
+-NATIVE_WDDM20_REFRESH(DsShader, DSSetShader(context->domain_shader, NULL, 0))
+-NATIVE_WDDM20_REFRESH(CsShader, CSSetShader(context->compute_shader, NULL, 0))
++NATIVE_WDDM20_REFRESH(HsShader, HSSetShader(context->hull_shader, context->class_instances[3],
++        context->class_instance_counts[3]))
++NATIVE_WDDM20_REFRESH(DsShader, DSSetShader(context->domain_shader, context->class_instances[4],
++        context->class_instance_counts[4]))
++NATIVE_WDDM20_REFRESH(CsShader, CSSetShader(context->compute_shader, context->class_instances[5],
++        context->class_instance_counts[5]))
+ #undef NATIVE_WDDM20_REFRESH
+ 
+ static void APIENTRY NativeWddm20StateIaVertexBuf(D3D10DDI_HRTCORELAYER layer, UINT base, UINT count)
