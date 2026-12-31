@@ -1867,6 +1867,23 @@ Ps4GpuConfigureEngineWait(
                   Value, Wddm->GfxEngineWait ? "GPU" : "CPU");
 }
 
+/* Experiment: the copy of a frame to the scanout waits for the draws that use that frame,
+ * and not for all draws of all programs. */
+static VOID
+Ps4GpuConfigurePresentSourceWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Ps4GpuReadParameterDword(L"PresentSourceWait", &Value)) && Value == 1)
+        Wddm->ScanoutTrack = &Wddm->ScanoutTrackStorage;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: PresentSourceWait=%lu: frames wait for %s\n",
+                  Value, Wddm->ScanoutTrack != NULL ? "their own draws" : "all draws");
+}
+
 /* Experiment: copy small buffers with CP DMA on the GFX ring, so that a copy between draws
  * does not wait for the GFX ring to drain. The startup probe must have passed the packets. */
 static VOID
@@ -3638,6 +3655,7 @@ SoftGpuPlatformStartScanout(
         {
             Ps4GpuConfigureDrawBatch(&Context->WddmDma);
             Ps4GpuConfigureEngineWait(&Context->WddmDma);
+            Ps4GpuConfigurePresentSourceWait(&Context->WddmDma);
             Ps4GpuConfigureBufferCopies(&Context->Hw.Gfx3d);
         }
     }
@@ -6034,6 +6052,12 @@ SoftGpuPlatformSetPrimary(
 
             KeAcquireSpinLock(&Context->WddmDma.Lock, &OldIrql);
             PendingGfxFence = Context->WddmDma.LastGfxFence;
+            if (Context->WddmDma.ScanoutTrack != NULL)
+            {
+                PendingGfxFence = Ps4ScanoutTrackPresent(Context->WddmDma.ScanoutTrack,
+                                                         (ULONGLONG)PrimaryAddress.QuadPart,
+                                                         SrcSpanBytes, PendingGfxFence);
+            }
             PendingSdmaFence = Context->WddmDma.LastSdmaFence;
             HasPendingSlots = (Context->WddmDma.PendingHead != Context->WddmDma.PendingTail);
             KeReleaseSpinLock(&Context->WddmDma.Lock, OldIrql);
