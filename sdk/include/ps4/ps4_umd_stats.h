@@ -108,7 +108,7 @@ static VOID
 Ps4UmdStatsWrite(const CHAR *Api, const CHAR *Extra)
 {
     ULONG Value[PS4_UMD_STAT_COUNT], Known, Milliseconds;
-    CHAR Line[1024], Path[MAX_PATH + 40], Image[MAX_PATH];
+    CHAR Line[1280], Path[MAX_PATH + 40], Image[MAX_PATH];
     const CHAR *Name = Image, *Next;
     DWORD Written, Tick = GetTickCount();
     HANDLE File;
@@ -130,7 +130,7 @@ Ps4UmdStatsWrite(const CHAR *Api, const CHAR *Extra)
               "ps4umd: %s %.64s pid=%lu ms=%lu presents=%ld draws=%lu flushes=%lu "
               "(full=%lu map=%lu update=%lu present=%lu api=%lu query=%lu cpu=%lu "
               "dxgi=%lu destroy=%lu other=%lu) locks=%lu lock_us=%lu "
-              "draw_us=%lu submit_us=%lu present_us=%lu slots=%lu hazards=%lu%.300s\r\n",
+              "draw_us=%lu submit_us=%lu present_us=%lu slots=%lu hazards=%lu%.511s\r\n",
               Api, Name, (ULONG)GetCurrentProcessId(), Milliseconds, Ps4UmdStatsPresents,
               Value[PS4_UMD_STAT_DRAWS], Value[PS4_UMD_STAT_FLUSHES],
               Value[PS4_UMD_STAT_FLUSH_FULL], Value[PS4_UMD_STAT_FLUSH_MAP],

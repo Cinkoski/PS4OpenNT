@@ -27,17 +27,19 @@ functions = {
     ),
     "ps4_wddm_dma.c": (
         "Ps4WddmTimesBegin", "Ps4WddmTimesUpdateLocked", "Ps4WddmTimesStartLocked",
-        "Ps4WddmTimesEmittedLocked", "Ps4WddmDmaQueryTimes",
+        "Ps4WddmTimesEmittedLocked", "Ps4WddmDmaCountPresentCopy",
+        "Ps4WddmTicksToUs", "Ps4WddmDmaQueryTimes", "Ps4WddmDmaQueryCounts",
         "Ps4WddmTransitionSlotLocked",
         "Ps4WddmDmaTranslateSlabAddr", "Ps4WddmTranslateResourceAddr",
         "Ps4WddmReleaseVirtualDmaCopyLocked",
         "Ps4WddmSlotIsPs43dPtr", "Ps4WddmHeadEngineLocked", "Ps4WddmSlotHwDone",
+        "Ps4WddmGetPipelineStateLocked",
         "Ps4WddmReclaimCompletedHeadLocked",
         "Ps4WddmDrainEngines", "Ps4WddmWaitForVidMmTransfer", "Ps4WddmDmaCloseAdmission",
         "Ps4WddmDmaQuiesceForWarmRestart", "Ps4WddmRaiseClock", "Ps4WddmDmaShutdown",
         "Ps4WddmDmaResumeAfterPower",
         "Ps4WddmDmaQueryState",
-        "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",
+        "Ps4WddmEngineWaitOutstanding", "Ps4WddmDmaResetNode", "Ps4WddmDmaResetFromTimeout",
         "Ps4WddmDmaRestartFromTimeout",
         "Ps4WddmFailOnGartQuarantineLocked",
         "Ps4WddmDmaRetireVidMmTransfer", "Ps4WddmDmaVidMmTime100ns",
@@ -140,12 +142,12 @@ query_state = re.search(
 if not query_state:
     raise RuntimeError("Could not extract PS4GPU_ESCAPE_QUERY_WDDM_STATE")
 body.append(query_state.group())
-body.append(re.search(
-    r"^typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_TIMES\n\{.*?^\} PS4GPU_ESCAPE_QUERY_WDDM_TIMES, \*PPS4GPU_ESCAPE_QUERY_WDDM_TIMES;$",
-    uapi, re.MULTILINE | re.DOTALL).group())
+for name in ("PS4GPU_ESCAPE_QUERY_WDDM_TIMES", "PS4GPU_ESCAPE_QUERY_WDDM_COUNTS"):
+    body.append(re.search(rf"^typedef struct _{name}\n\{{.*?^\}} {name}, \*P{name};$",
+                          uapi, re.MULTILINE | re.DOTALL).group())
 ps4_wddm = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.h").read_text()
 dma_implementation = (args.root / "drivers/directx/ps4gpu/ps4_wddm_dma.c").read_text()
-times = re.search(r"^typedef struct _PS4_WDDM_TIMES\n\{.*?^\} PS4_WDDM_TIMES, \*PPS4_WDDM_TIMES;$",
+times = re.search(r"^typedef enum _PS4_WDDM_STALL\n\{.*?^\} PS4_WDDM_STALL;\n.*?^typedef struct _PS4_WDDM_TIMES\n\{.*?^\} PS4_WDDM_TIMES, \*PPS4_WDDM_TIMES;$",
                   ps4_wddm, re.MULTILINE | re.DOTALL).group()
 fixture = fixture.replace("/* WDDM times */", times, 1)
 # Every submission to a ring marks the GPU busy first.

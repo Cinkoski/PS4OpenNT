@@ -93,6 +93,7 @@ struct _PS4_IH_STATE;
 """ + re.search(r"^typedef struct _PS4_DCE8_STATE.*?^\} PS4_DCE8_STATE, \*PPS4_DCE8_STATE;$",
                 (driver / "ps4_dce8.h").read_text(), re.MULTILINE | re.DOTALL).group() + r"""
 #include "ps4_flip_core.h"
+#include "ps4_scanout_track.h"
 
 typedef struct { int Initialized; } PS4_SDMA_STATE;
 typedef struct { int Initialized; } PS4_2D_STATE;
@@ -102,7 +103,8 @@ typedef struct
     struct { PS4_SDMA_STATE Sdma; PS4_2D_STATE Engine2d; int Gfx, Ih; } Hw;
     struct { int Enabled, Lock; ULONGLONG LastGfxFence, LastSdmaFence; ULONG PendingHead, PendingTail;
              LONGLONG HwSubmits, HwGfx3dSubmits, HwGfx3dDraws, QueuedHwPumps, DeferredSoftGpu,
-             WatchdogTicks, DmaFaults; } WddmDma;
+             WatchdogTicks, DmaFaults;
+             PPS4_SCANOUT_TRACK ScanoutTrack; PS4_SCANOUT_TRACK ScanoutTrackStorage; } WddmDma;
     PHYSICAL_ADDRESS ScanoutPhys;
     ULONGLONG ScanoutMcAddr, ScanoutSize;
     BOOLEAN StartupDmaQuarantined;
@@ -131,7 +133,7 @@ typedef struct
 static ULONG Regs[0x10000];
 static int Frame[4];             /* The picture in each buffer of the window; 3 is outside. */
 static int Source, FailCopy, FailFence, Latches = 1, ReportsAddress = 1, Setting = 1, CpuCopies;
-static ULONGLONG Clock;
+static ULONGLONG Clock, WaitedGfxFence;
 static LONG Ps4WarmDmaSealed;
 static PS4GPU_CONTEXT Context;
 static SOFTGPU_DEVICE Device;
@@ -198,6 +200,10 @@ static NTSTATUS Ps4_2dWaitScanoutFence(PS4_2D_STATE *Engine, ULONG Timeout)
     (void)Engine; (void)Timeout;
     return FailFence ? STATUS_TIMEOUT_ERROR : STATUS_SUCCESS;
 }
+static int CountedCopies;
+static ULONGLONG Ps4WddmTimesBegin(const void *Wddm) { assert(Wddm == &Context.WddmDma); return Clock; }
+static void Ps4WddmDmaCountPresentCopy(void *Wddm, ULONGLONG Begin)
+{ assert(Wddm == &Context.WddmDma && Begin <= Clock); ++CountedCopies; }
 static void Ps4_2dPublishScanoutFence(PS4_2D_STATE *Engine, ULONGLONG Fence)
 { (void)Engine; assert(Fence != 0); }
 static NTSTATUS Ps4SdmaCopy2DWithWait(PS4_SDMA_STATE *Sdma, ULONGLONG Dst, ULONG DstPitch, ULONG Dx, ULONG Dy,
@@ -241,8 +247,8 @@ static NTSTATUS SoftGpu2dCopyRect(const void *Src, SIZE_T SrcSize, ULONG SrcPitc
     return STATUS_SUCCESS;
 }
 #define SoftGpu2dResolveSlabRange(b, s, p, n, o) (*(o) = 0, STATUS_SUCCESS)
-#define Ps4HwPrepareWaitGfxForSdma(h, f, a, r) ((void)(h), (void)(f), *(a) = 0, *(r) = 0, STATUS_SUCCESS)
-#define Ps4Gfx7WaitFence(g, c, f, t) STATUS_SUCCESS
+#define Ps4HwPrepareWaitGfxForSdma(h, f, a, r) ((void)(h), WaitedGfxFence = (f), *(a) = 0, *(r) = 0, STATUS_SUCCESS)
+#define Ps4Gfx7WaitFence(g, c, f, t) (WaitedGfxFence = (f), STATUS_SUCCESS)
 #define Ps4SdmaWaitFence(s, f, t) STATUS_SUCCESS
 #define Ps4WddmDmaKickRetire(w) ((void)(w))
 #define Ps4WddmDmaTranslateSlabAddr(w, p, n, m, o) ((void)(w), *(m) = (p) - RAM + 0x1000, *(o) = 0, TRUE)
@@ -310,7 +316,11 @@ int main(void)
         assert(Context.Flip.Ready == (Setting == 1));
         if (Setting != 1)
         {
+            CountedCopies = 0;
             assert(Present(5, WIDTH, TRUE) == STATUS_SUCCESS && Pending() == 0 && Frame[0] == 5);
+            /* A frame that the CPU copies has no wait for SDMA. */
+            FailCopy = 1;
+            assert(Present(5, WIDTH, TRUE) == STATUS_SUCCESS && CpuCopies == 1 && CountedCopies == 1);
         }
     }
     Setting = 1;
@@ -372,6 +382,26 @@ int main(void)
     assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && Pending() != 0);
     FailCopy = 1;
     assert(Present(2, WIDTH, TRUE) == STATUS_SUCCESS && CpuCopies == 1 && Pending() == 0 && Frame[0] == 2);
+
+    /* PresentSourceWait: the copy waits for the last draw to the frame, and not for later ones. */
+    for (Picture = 0; Picture < 2; ++Picture)
+    {
+        Start();
+        FailCopy = Picture; /* The CPU copy waits for the same fence. */
+        Context.WddmDma.LastGfxFence = 7;
+        assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && WaitedGfxFence == 7);
+        Context.WddmDma.LastGfxFence = 8;
+        assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && WaitedGfxFence == 8);
+        Context.WddmDma.ScanoutTrack = &Context.WddmDma.ScanoutTrackStorage;
+        assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && WaitedGfxFence == 8);
+        Context.WddmDma.LastGfxFence = 9;
+        assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && WaitedGfxFence == 8);
+        /* The last byte of the frame is a part of it. */
+        Ps4ScanoutTrackUse(Context.WddmDma.ScanoutTrack, RAM + 0x100000 + (ULONGLONG)PITCH * HEIGHT - 1, 1);
+        Ps4ScanoutTrackSubmit(Context.WddmDma.ScanoutTrack, 10);
+        Context.WddmDma.LastGfxFence = 11;
+        assert(Present(1, WIDTH, TRUE) == STATUS_SUCCESS && WaitedGfxFence == 10);
+    }
 
     /* A bugcheck can stop a flip halfway, with the update locked. */
     Start();

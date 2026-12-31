@@ -1459,6 +1459,9 @@ struct _DXGKRNL_ADAPTER
     volatile LONG               SubmitDmaRetireWorkQueued;
     volatile LONG               SubmitDmaRetireActiveWorkers;
     KEVENT                      SubmitDmaRetireDrainedEvent;
+    /* Submissions whose residency pins are released. The event is only a hint. */
+    volatile LONG               SubmitDmaRetiredCount;
+    KEVENT                      SubmitDmaRetiredEvent;
     volatile LONG               SubmitDmaStopping;
     volatile LONG               SubmitDmaActiveReservations;
     KEVENT                      SubmitDmaReservationsDrainedEvent;
@@ -5211,6 +5214,19 @@ VOID
 NTAPI
 DxgkRetireCompletedDmaBuffers(
     _In_ PDXGKRNL_ADAPTER Adapter);
+
+ULONG
+NTAPI
+DxgkQueryTrackedDmaRetirement(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_ PLONG RetiredCount);
+
+BOOLEAN
+NTAPI
+DxgkWaitForTrackedDmaRetirement(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ LONG RetiredCount,
+    _In_ ULONGLONG Deadline);
 
 VOID
 NTAPI

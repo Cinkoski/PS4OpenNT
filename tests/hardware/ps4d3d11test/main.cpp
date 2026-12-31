@@ -759,6 +759,7 @@ static const struct
     {"cs", ComputeCases, &ComputeCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"fl11", FeatureLevelCases, &FeatureLevelCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"omuav", OmUavCases, &OmUavCaseCount, D3D_FEATURE_LEVEL_11_0},
+    {"linkage", LinkageCases, &LinkageCaseCount, D3D_FEATURE_LEVEL_11_0},
     {"formats", FormatUavCases, &FormatUavCaseCount, D3D_FEATURE_LEVEL_11_0},
 };
 
@@ -792,7 +793,7 @@ static void DescribeDevice(ID3D11Device *Device)
         }
         Dxgi->Release();
     }
-    Print("Feature level: 0x%x (tess, cs, fl11 and omuav cases: 0xb000)", Device->GetFeatureLevel());
+    Print("Feature level: 0x%x (tess, cs, fl11, omuav and linkage cases: 0xb000)", Device->GetFeatureLevel());
     for (UINT i = 0; i < ARRAYSIZE(Modules); ++i)
     {
         char Path[MAX_PATH] = "";
@@ -920,7 +921,7 @@ static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
          "Without names every case runs. Suites: gs, so, srv, formats, mips, limits, msaa, queries, tess, cs, fl11,\n"
-         "omuav.\n"
+         "omuav, linkage.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"
@@ -928,7 +929,7 @@ static void Usage(void)
          "  -gates off        close them again\n"
          "  -warp, -ref       software device, to check the tests themselves\n"
          "  -debug            create a debug device and fail on its errors\n"
-         "  -fl 10_0|10_1|11_0  default 10_1; the tess, cs, fl11 and omuav cases use 11_0\n"
+         "  -fl 10_0|10_1|11_0  default 10_1; the tess, cs, fl11, omuav and linkage cases use 11_0\n"
          "  -timeout SECONDS  limit for one case (default 60)\n"
          "  -log FILE         default C:\\PS4-Tests\\ps4d3d11test-" ARCH ".log\n"
          "Exit code: 0 no failure, 1 failures, 2 cannot run, 3 hang.");

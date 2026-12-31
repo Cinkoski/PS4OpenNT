@@ -1705,6 +1705,20 @@ Ps4InstallShaderProgram(
     return S_OK;
 }
 
+/* One line that says which shader the driver cannot use, and why. */
+static VOID
+Ps4LogShaderError(const PS4_D3D11_SHADER *Shader, const CHAR *Message)
+{
+    static const CHAR *const Stages[] = {"PS", "VS", "CS", "GS", "ES", "GS copy VS", "HS", "DS", "LS"};
+    CHAR Line[384];
+
+    C_ASSERT(ARRAYSIZE(Stages) == PS4_GCN_STAGE_LS + 1);
+    _snprintf(Line, sizeof(Line) - 1, "ps4d3d11: %s of %u DWORDs, %u interface slots: %s\n",
+              Stages[Shader->Stage], Shader->CodeDwords, Shader->InterfaceCount, Message);
+    Line[sizeof(Line) - 1] = 0;
+    OutputDebugStringA(Line);
+}
+
 static HRESULT
 Ps4CompileShaderVariantInternal(
     PS4_D3D11_DEVICE *Dev,
@@ -1727,7 +1741,10 @@ Ps4CompileShaderVariantInternal(
     ZeroMemory(&Prog, sizeof(Prog));
     memset(Prog.ParamRegMap, 0xFF, sizeof(Prog.ParamRegMap));
     if (So != NULL && Shader->InterfaceCount != 0U)
+    {
+        Ps4LogShaderError(Shader, "no class linkage with stream output");
         return E_NOTIMPL;
+    }
     if (So != NULL)
     {
         CompileRes = Ps4GcnCompileDxbcVsSoSlots(Shader->CodeCopy, Shader->CodeDwords,
@@ -1738,7 +1755,11 @@ Ps4CompileShaderVariantInternal(
     else if (Shader->InterfaceCount != 0U)
     {
         if (!Shader->InterfacesBound || SeparateSrvs)
+        {
+            Ps4LogShaderError(Shader, SeparateSrvs ? "no class linkage with an SRV table for the VS" :
+                                                     "no class instances are bound");
             return E_NOTIMPL;
+        }
         CompileRes = Ps4GcnCompileDxbcLinked(
             Shader->CodeCopy, Shader->CodeDwords,
             Shader->InputSigCount ? Shader->InputSig : NULL, Shader->InputSigCount,
@@ -1771,9 +1792,9 @@ Ps4CompileShaderVariantInternal(
     {
         Ps4DumpFailedDxbc(Shader, CompileOptions, &Prog);
         if (Prog.ErrorMsg[0])
-            OutputDebugStringA(Prog.ErrorMsg);
+            Ps4LogShaderError(Shader, Prog.ErrorMsg);
         Ps4GcnFreeProgram(&Prog);
-        return E_FAIL;
+        return Shader->InterfaceCount != 0U ? E_NOTIMPL : E_FAIL;
     }
 
     Hr = Ps4InstallShaderProgram(Dev, &Prog, Elems, ElemCount, LayoutHash, CompileOptions,
@@ -6981,7 +7002,9 @@ Ps4CreateTessShaderCommon(
         Ps4GcnReadAdvancedStageInfo(Shader->CodeCopy, Shader->CodeDwords,
                                     &Shader->AdvancedInfo) == 0 &&
         Shader->AdvancedInfo.ShaderType == (Stage == PS4_GCN_STAGE_HS ? 3U : 4U);
-    if (!Shader->IsSupportedStage)
+    if (Shader->InterfaceCount != 0U)
+        Ps4LogShaderError(Shader, "no class linkage in this stage");
+    if (!Shader->IsSupportedStage || Shader->InterfaceCount != 0U)
         Ps4SetError(Dev, E_NOTIMPL);
 }
 
@@ -7679,8 +7702,10 @@ Ps4BindShaderInterfaces(
     const UINT *pIfaces,
     const D3D11DDIARG_POINTERDATA *pPointerData)
 {
-    /* The SDK leaves this type incomplete; the DDI defines one 32-bit field set per slot. */
+    /* The SDK leaves this type incomplete. From bit 0: uCBOffset : 12 in vectors, uCBID : 4,
+     * uBaseSamp : 4, uBaseTex : 7, uReserved : 5. The compiler takes them apart. */
     const UINT *PointerData = (const UINT *)pPointerData;
+    HRESULT Hr = S_OK;
     SIZE_T Bytes;
     UINT i;
 
@@ -7703,21 +7728,19 @@ Ps4BindShaderInterfaces(
     for (i = 0; i < PS4_D3D11_VS_CACHE_SIZE; ++i)
         Ps4DestroyShaderVariant(Dev, &Shader->Variants[i]);
 
-    /* Class instance data (member variables, resources) is not translated. */
-    for (i = 0; i < NumClassInstances; ++i)
-        if (PointerData[i] != 0U)
-            return E_NOTIMPL;
     memcpy(Shader->InterfaceTableIds, pIfaces, Bytes);
     memcpy(Shader->InterfacePointerData, PointerData, Bytes);
     Shader->InterfacesBound = TRUE;
 
+    /* Vertex shaders with inputs compile per input layout. */
     if (Shader->Stage == PS4_GCN_STAGE_PS)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0,
             PS4_GCN_COMPILE_MRT0_ONLY, FALSE, NULL, &Shader->DefaultVariant);
-    if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
-        return Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
+    else if (Shader->Stage == PS4_GCN_STAGE_CS || !Shader->HasVertexInputs)
+        Hr = Ps4CompileShaderVariant(Dev, Shader, NULL, 0, 0, 0,
             FALSE, NULL, &Shader->DefaultVariant);
-    return S_OK; /* vertex shaders with inputs compile per input layout */
+    Shader->InterfacesBound = SUCCEEDED(Hr);
+    return Hr;
 }
 
 static VOID APIENTRY
@@ -7732,12 +7755,10 @@ Ps4VsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4VsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7752,12 +7773,10 @@ Ps4PsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4PsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -7884,12 +7903,10 @@ Ps4CsSetShaderWithIfaces(
     HRESULT Hr = Ps4BindShaderInterfaces(Dev, (PS4_D3D11_SHADER *)hShader.pDrvPrivate,
                                          NumClassInstances, pIfaces, pPointerData);
 
-    if (FAILED(Hr))
-    {
-        Ps4SetError(Dev, Hr);
-        return;
-    }
+    /* Also after a failure: the draws must fail then, not use the last shader. */
     Ps4CsSetShader(hDevice, hShader);
+    if (FAILED(Hr))
+        Ps4SetError(Dev, Hr);
 }
 
 static VOID APIENTRY
@@ -13799,9 +13816,52 @@ static VOID APIENTRY Ps4CommandListExecute(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMAND
  * DXGI 1.1 Base DDI Functions
  * ============================================================================ */
 
+/* Room for the fields of Ps4DescribeKernelTimes with ten digits each. */
+#define PS4_KERNEL_TIMES_TEXT 512U
+
+/* FALSE if the kernel driver does not know the query or this size of it. */
+static BOOL
+Ps4QueryKernelCounters(
+    PS4_D3D11_DEVICE *Dev,
+    ULONG Op,
+    PS4GPU_ESCAPE_HEADER *Query,
+    UINT Size)
+{
+    D3DDDICB_ESCAPE Escape = {0};
+
+    ZeroMemory(Query, Size);
+    Query->Magic = PS4GPU_ESCAPE_MAGIC;
+    Query->Op = Op;
+    Query->Size = Size;
+    Query->AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Escape.hDevice = Dev->hRTDevice.handle;
+    Escape.pPrivateDriverData = Query;
+    Escape.PrivateDriverDataSize = Size;
+    return SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) &&
+           Query->Status == 0;
+}
+
+/* The change of every counter since the last call. FALSE for the first call. */
+static BOOL
+Ps4KernelCounterDeltas(
+    volatile LONG *Started,
+    volatile LONG *Last,
+    const ULONGLONG *Now,
+    ULONG *Delta,
+    UINT Count)
+{
+    UINT i;
+
+    /* The low halves are enough for a difference. */
+    for (i = 0; i < Count; ++i)
+        Delta[i] = (ULONG)Now[i] - (ULONG)InterlockedExchange(&Last[i], (LONG)(ULONG)Now[i]);
+    return InterlockedExchange(Started, 1) != 0;
+}
+
 /*
  * Write what the kernel driver counted since the last call as fields of the statistics
  * line. The first call only takes the starting point, and starts the kernel counters.
+ * An older kernel driver knows only the first query, or none: its fields are missing.
  */
 static VOID
 Ps4DescribeKernelTimes(
@@ -13809,47 +13869,54 @@ Ps4DescribeKernelTimes(
     CHAR *Text,
     UINT TextSize)
 {
-    static volatile LONG Last[8], Started;
-    PS4GPU_ESCAPE_QUERY_WDDM_TIMES Times = {0};
-    D3DDDICB_ESCAPE Escape = {0};
-    ULONG Delta[ARRAYSIZE(Last)];
-    UINT i;
+    static volatile LONG LastTimes[8], LastCounts[12], TimesStarted, CountsStarted;
+    PS4GPU_ESCAPE_QUERY_WDDM_TIMES Times;
+    PS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts;
+    ULONG Delta[ARRAYSIZE(LastCounts)];
+    UINT Length = 0;
 
     Text[0] = 0;
     if (Dev->KTCallbacks.pfnEscapeCb == NULL)
         return;
 
-    Times.Header.Magic = PS4GPU_ESCAPE_MAGIC;
-    Times.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES;
-    Times.Header.Size = sizeof(Times);
-    Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
-    Escape.hDevice = Dev->hRTDevice.handle;
-    Escape.pPrivateDriverData = &Times;
-    Escape.PrivateDriverDataSize = sizeof(Times);
-    /* An older kernel driver does not know the query. */
-    if (FAILED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) ||
-        Times.Header.Status != 0)
-        return;
-
+    if (Ps4QueryKernelCounters(Dev, PS4GPU_ESCAPE_OP_QUERY_WDDM_TIMES, &Times.Header, sizeof(Times)))
     {
-        const ULONGLONG Now[ARRAYSIZE(Last)] =
+        const ULONGLONG Now[ARRAYSIZE(LastTimes)] =
         {
             Times.GpuBusyUs, Times.GpuUnsureUs, Times.GpuStarts, Times.RenderUs,
             Times.EmitUs, Times.Submits, Times.QueuedAhead, Times.Stalls
         };
 
-        /* The low halves are enough for a difference. */
-        for (i = 0; i < ARRAYSIZE(Last); ++i)
-            Delta[i] = (ULONG)Now[i] - (ULONG)InterlockedExchange(&Last[i], (LONG)(ULONG)Now[i]);
+        if (Ps4KernelCounterDeltas(&TimesStarted, LastTimes, Now, Delta, ARRAYSIZE(Now)))
+        {
+            _snprintf(Text, TextSize - 1U,
+                      " gpu_us=%lu gpu_unsure_us=%lu gpu_starts=%lu kmd_render_us=%lu kmd_emit_us=%lu "
+                      "kmd_submits=%lu kmd_queued=%lu kmd_stalls=%lu",
+                      Delta[0], Delta[1], Delta[2], Delta[3], Delta[4], Delta[5], Delta[6], Delta[7]);
+            Text[TextSize - 1U] = 0;
+            Length = (UINT)strlen(Text);
+        }
     }
-    if (InterlockedExchange(&Started, 1) == 0)
-        return;
 
-    _snprintf(Text, TextSize - 1U,
-              " gpu_us=%lu gpu_unsure_us=%lu gpu_starts=%lu kmd_render_us=%lu kmd_emit_us=%lu "
-              "kmd_submits=%lu kmd_queued=%lu kmd_stalls=%lu",
-              Delta[0], Delta[1], Delta[2], Delta[3], Delta[4], Delta[5], Delta[6], Delta[7]);
-    Text[TextSize - 1U] = 0;
+    if (Ps4QueryKernelCounters(Dev, PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS, &Counts.Header, sizeof(Counts)))
+    {
+        const ULONGLONG Now[ARRAYSIZE(LastCounts)] =
+        {
+            Counts.StallsEngine, Counts.StallsSlots, Counts.StallsRing, Counts.StallsStream,
+            Counts.StallsOther, Counts.GfxIbs, Counts.GfxFences, Counts.SdmaFences,
+            Counts.EngineChanges, Counts.EngineWaits, Counts.PresentCopies, Counts.PresentWaitUs
+        };
+
+        if (Ps4KernelCounterDeltas(&CountsStarted, LastCounts, Now, Delta, ARRAYSIZE(Now)))
+        {
+            _snprintf(Text + Length, TextSize - Length - 1U,
+                      " (engine=%lu slots=%lu ring=%lu stream=%lu other=%lu) gfx_ibs=%lu gfx_fences=%lu "
+                      "sdma_fences=%lu engine_changes=%lu engine_waits=%lu frame_copies=%lu frame_copy_us=%lu",
+                      Delta[0], Delta[1], Delta[2], Delta[3], Delta[4], Delta[5], Delta[6], Delta[7],
+                      Delta[8], Delta[9], Delta[10], Delta[11]);
+            Text[TextSize - 1U] = 0;
+        }
+    }
 }
 
 static HRESULT APIENTRY
@@ -13882,7 +13949,7 @@ Ps4DxgiPresent(DXGI_DDI_ARG_PRESENT *pPresentData)
         return Hr;
     if (Ps4UmdStatsDue())
     {
-        CHAR Kernel[256];
+        CHAR Kernel[PS4_KERNEL_TIMES_TEXT];
 
         Ps4DescribeKernelTimes(Dev, Kernel, sizeof(Kernel));
         Ps4UmdStatsWrite("d3d11", Kernel);
@@ -16625,7 +16692,7 @@ Ps4CreateDevice(
     if (Ps4UmdStatsPresents != 0)
     {
         static volatile LONG Counting;
-        CHAR Kernel[256];
+        CHAR Kernel[PS4_KERNEL_TIMES_TEXT];
 
         /* The first device of the process sets the starting point of the kernel counters. */
         if (InterlockedExchange(&Counting, 1) == 0)

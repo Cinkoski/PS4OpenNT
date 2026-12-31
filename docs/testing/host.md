@@ -34,6 +34,8 @@ driver and checks the tessellation records with the validation of the miniport.
 `ps4d3d9.constants` runs the constant upload, flush and lock paths of the D3D9 driver
 against a GPU model that runs each batch as late as it may, and compares the constants
 and vertices that each queued draw reads.
+`ps4d3d11.linkage_runtime` runs the class linkage of the patched LiberNT `d3d11.dll` with a
+recording driver.
 `ps4ogl.glsl_gcn_semantics` applies the same execution model to linked GLSL
 vertex and fragment shaders.
 `ps4d3d11.dxbc_gcn` remains an additional `llvm-mc` encoding round-trip test;

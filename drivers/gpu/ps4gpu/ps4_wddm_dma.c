@@ -303,7 +303,61 @@ Ps4WddmTimesEmittedLocked(
 
     Wddm->Times.EmitTicks += Ps4WddmTimesBegin(Wddm) - Begin;
     if (Stalled)
-        Wddm->Times.Stalls++;
+        Wddm->Times.Stalls[Wddm->Times.StallCause]++;
+}
+
+/* Count a submission right after it went to its ring, before its planned wait is committed. */
+static VOID
+Ps4WddmTimesSubmittedLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ BOOLEAN IsGfx,
+    _In_ ULONG Ibs)
+{
+    PPS4_WDDM_TIMES Times = &Wddm->Times;
+
+    if (Times->Enabled == 0)
+        return;
+
+    if (IsGfx)
+    {
+        Times->GfxIbs += Ibs;
+        Times->GfxFences++;
+    }
+    else
+    {
+        Times->SdmaFences++;
+    }
+    if (Times->AnySubmit && Times->LastWasGfx != IsGfx)
+        Times->EngineChanges++;
+    if (Wddm->NextWait.McAddr != 0ULL)
+        Times->EngineWaits++;
+    Times->AnySubmit = TRUE;
+    Times->LastWasGfx = IsGfx;
+}
+
+VOID
+Ps4WddmDmaCountPresentCopy(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONGLONG Begin)
+{
+    if (Begin == 0ULL)
+        return;
+
+    InterlockedAdd64(&Wddm->Times.PresentWaitTicks, (LONG64)(Ps4WddmTimesBegin(Wddm) - Begin));
+    InterlockedIncrement64(&Wddm->Times.PresentCopies);
+}
+
+static ULONGLONG
+Ps4WddmTicksToUs(
+    _In_ ULONGLONG Ticks)
+{
+    LARGE_INTEGER Frequency;
+    ULONGLONG Hz;
+
+    (VOID)KeQueryPerformanceCounter(&Frequency);
+    Hz = (ULONGLONG)Frequency.QuadPart;
+    /* The product of the whole tick count would overflow. */
+    return Ticks / Hz * 1000000ULL + Ticks % Hz * 1000000ULL / Hz;
 }
 
 NTSTATUS
@@ -311,8 +365,6 @@ Ps4WddmDmaQueryTimes(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times)
 {
-    LARGE_INTEGER Frequency;
-    ULONGLONG Ticks[4], Hz;
     ULONG i;
     KIRQL OldIrql;
 
@@ -322,25 +374,52 @@ Ps4WddmDmaQueryTimes(
     KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
     Wddm->Times.Enabled = 1;
     Ps4WddmTimesUpdateLocked(Wddm);
-    Ticks[0] = Wddm->Times.BusyTicks;
-    Ticks[1] = Wddm->Times.UnsureTicks;
-    Ticks[2] = Wddm->Times.EmitTicks;
+    Times->GpuBusyUs = Wddm->Times.BusyTicks;
+    Times->GpuUnsureUs = Wddm->Times.UnsureTicks;
+    Times->EmitUs = Wddm->Times.EmitTicks;
     Times->GpuStarts = Wddm->Times.Starts;
     Times->Submits = Wddm->Times.Submits;
     Times->QueuedAhead = Wddm->Times.QueuedAhead;
-    Times->Stalls = Wddm->Times.Stalls;
+    Times->Stalls = 0ULL;
+    for (i = 0; i < Ps4WddmStallCount; ++i)
+        Times->Stalls += Wddm->Times.Stalls[i];
     KeReleaseSpinLock(&Wddm->Lock, OldIrql);
-    Ticks[3] = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.RenderTicks, 0, 0);
+    Times->RenderUs = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.RenderTicks, 0, 0);
 
-    (VOID)KeQueryPerformanceCounter(&Frequency);
-    Hz = (ULONGLONG)Frequency.QuadPart;
-    /* The product of the whole tick count would overflow. */
-    for (i = 0; i < RTL_NUMBER_OF(Ticks); ++i)
-        Ticks[i] = Ticks[i] / Hz * 1000000ULL + Ticks[i] % Hz * 1000000ULL / Hz;
-    Times->GpuBusyUs = Ticks[0];
-    Times->GpuUnsureUs = Ticks[1];
-    Times->EmitUs = Ticks[2];
-    Times->RenderUs = Ticks[3];
+    Times->GpuBusyUs = Ps4WddmTicksToUs(Times->GpuBusyUs);
+    Times->GpuUnsureUs = Ps4WddmTicksToUs(Times->GpuUnsureUs);
+    Times->EmitUs = Ps4WddmTicksToUs(Times->EmitUs);
+    Times->RenderUs = Ps4WddmTicksToUs(Times->RenderUs);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+Ps4WddmDmaQueryCounts(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts)
+{
+    const PS4_WDDM_TIMES *Times = &Wddm->Times;
+    KIRQL OldIrql;
+
+    if (!Wddm->Initialized || !Wddm->Enabled)
+        return STATUS_DEVICE_NOT_READY;
+
+    KeAcquireSpinLock(&Wddm->Lock, &OldIrql);
+    Wddm->Times.Enabled = 1;
+    Counts->StallsEngine = Times->Stalls[Ps4WddmStallEngine];
+    Counts->StallsSlots = Times->Stalls[Ps4WddmStallSlots];
+    Counts->StallsRing = Times->Stalls[Ps4WddmStallRing];
+    Counts->StallsStream = Times->Stalls[Ps4WddmStallStream];
+    Counts->StallsOther = Times->Stalls[Ps4WddmStallOther];
+    Counts->GfxIbs = Times->GfxIbs;
+    Counts->GfxFences = Times->GfxFences;
+    Counts->SdmaFences = Times->SdmaFences;
+    Counts->EngineChanges = Times->EngineChanges;
+    Counts->EngineWaits = Times->EngineWaits;
+    KeReleaseSpinLock(&Wddm->Lock, OldIrql);
+    Counts->PresentCopies = (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.PresentCopies, 0, 0);
+    Counts->PresentWaitUs = Ps4WddmTicksToUs(
+        (ULONGLONG)InterlockedCompareExchange64(&Wddm->Times.PresentWaitTicks, 0, 0));
     return STATUS_SUCCESS;
 }
 
@@ -979,6 +1058,10 @@ Ps4WddmTranslateOptAddr(
 
     if (MinBytes == 0ULL)
         MinBytes = 4ULL;
+
+    /* Every address of a GFX record except those of buffer objects comes through here. */
+    if (Wddm->ScanoutTrack != NULL)
+        Ps4ScanoutTrackUse(Wddm->ScanoutTrack, PhysAddr, MinBytes);
 
     return Ps4WddmTranslateResourceAddr(Wddm, PhysAddr, MinBytes, OutMcAddr);
 }
@@ -2062,6 +2145,103 @@ Ps4WddmRecordEngine(
 }
 
 /*
+ * Decide how work for Engine keeps its order behind the other engine, before any of it is
+ * built. Without GfxEngineWait the other engine must be idle. With it, the next submission
+ * waits on its ring for the last fence of the other engine. Every such fence is already in
+ * a ring, so two waits never form a cycle, and the last fence of a slot still proves that
+ * the work of both engines in it is done.
+ */
+static NTSTATUS
+Ps4WddmPrepareEngineLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ PS4_WDDM_ENGINE Engine,
+    _In_ PS4_WDDM_ENGINE RequiredEngine)
+{
+    ULONGLONG Last, Done, Waited, McAddr;
+
+    Wddm->NextWait.McAddr = 0ULL;
+    if (!Wddm->GfxEngineWait)
+    {
+        if (RequiredEngine == Ps4WddmEngineNone || RequiredEngine == Engine)
+            return STATUS_SUCCESS;
+        Wddm->Times.StallCause = Ps4WddmStallEngine;
+        return STATUS_DEVICE_BUSY;
+    }
+
+    if (Engine == Ps4WddmEngineGfx)
+    {
+        Last = Wddm->LastSdmaFence;
+        Waited = Wddm->GfxWaitedSdmaFence;
+        Done = Ps4SdmaQueryCompletedFence(Wddm->Sdma);
+        McAddr = Ps4Gmc7WbGpuAddr(Wddm->Gmc, Wddm->Sdma->Engine[0].FenceWbSlot);
+    }
+    else
+    {
+        if (Wddm->Gfx == NULL || !Wddm->Gfx->Initialized)
+            return STATUS_SUCCESS;
+        Last = Wddm->LastGfxFence;
+        Waited = Wddm->SdmaWaitedGfxFence;
+        Done = Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE);
+        McAddr = Wddm->Gfx->GfxRing.FenceWbGpuAddr;
+    }
+
+    switch (Ps4WddmPlanEngineWait(Last, Done, Waited, McAddr))
+    {
+        case Ps4WddmEngineWaitNone:
+            return STATUS_SUCCESS;
+
+        case Ps4WddmEngineWaitGpu:
+            Wddm->NextWait.McAddr = McAddr;
+            Wddm->NextWait.Fence = Last;
+            return STATUS_SUCCESS;
+
+        default:
+            Wddm->Times.StallCause = Ps4WddmStallEngine;
+            return STATUS_DEVICE_BUSY;
+    }
+}
+
+/* The submission with HwFence took the planned wait along, if there was one. */
+static VOID
+Ps4WddmCommitEngineWaitLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ PS4_WDDM_ENGINE Engine,
+    _In_ ULONGLONG HwFence)
+{
+    if (Wddm->NextWait.McAddr == 0ULL)
+        return;
+
+    if (Engine == Ps4WddmEngineGfx)
+    {
+        Wddm->GfxWaitedSdmaFence = Wddm->NextWait.Fence;
+        Wddm->WaitingGfxFence = HwFence;
+    }
+    else
+    {
+        Wddm->SdmaWaitedGfxFence = Wddm->NextWait.Fence;
+        Wddm->WaitingSdmaFence = HwFence;
+    }
+    Wddm->NextWait.McAddr = 0ULL;
+}
+
+/* Begin a batch of copies with the planned wait. After a failure there is no batch. */
+static NTSTATUS
+Ps4WddmBeginSdmaBatchLocked(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Out_ PPS4_SDMA_BATCH Batch)
+{
+    NTSTATUS Status = Ps4SdmaBatchBegin(Wddm->Sdma, Batch);
+
+    if (NT_SUCCESS(Status) && Wddm->NextWait.McAddr != 0ULL)
+    {
+        Status = Ps4SdmaBatchPollMemGe(Batch, Wddm->NextWait.McAddr, (ULONG)Wddm->NextWait.Fence, TRUE);
+        if (!NT_SUCCESS(Status))
+            Ps4SdmaBatchAbort(Batch);
+    }
+    return Status;
+}
+
+/*
  * Emit a contiguous run of PS4_3D_OP_COPY_2D / PS4_3D_OP_COPY_LINEAR commands
  * from a PS4_WDDM_3D_CMD stream onto sDMA0 in a single atomic batch.
  * Caller holds Wddm->Lock.
@@ -2086,7 +2266,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
     *OutHwFence = 0;
     *OutNextOffset = StartOffset;
 
-    Status = Ps4SdmaBatchBegin(Wddm->Sdma, &Batch);
+    Status = Ps4WddmBeginSdmaBatchLocked(Wddm, &Batch);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -2339,6 +2519,7 @@ Ps4WddmTryEmit3dSdmaRunLocked(
     if (EmittedCopies == 0UL)
     {
         Ps4SdmaBatchAbort(&Batch);
+        Wddm->Times.StallCause = Ps4WddmStallOther;
         *OutEngine = Ps4WddmEngineNone;
         *OutHwFence = 0ULL;
         *OutNextOffset = Offset;
@@ -2353,6 +2534,10 @@ Ps4WddmTryEmit3dSdmaRunLocked(
     *OutEngine = Ps4WddmEngineSdma;
     *OutNextOffset = Offset;
     Wddm->LastSdmaFence = *OutHwFence;
+    Wddm->Times.StallCause = ProcessedCmds < PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH ?
+                             Ps4WddmStallEngine : Ps4WddmStallOther;
+    Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
+    Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
     InterlockedIncrement64(&Wddm->HwSubmits);
     InterlockedAdd64(&Wddm->Hw3dSdmaCopies, (LONG64)EmittedCopies);
     return STATUS_SUCCESS;
@@ -2381,11 +2566,12 @@ Ps4WddmSubmitGfxBatchLocked(
     KeMemoryBarrier();
 
     Ps4WddmTimesStartLocked(Wddm);
-    Status = Ps4Gfx7SubmitIbsNonBlocking(Wddm->Gfx, Batch->Ibs, Count, OutHwFence);
+    Status = Ps4Gfx7SubmitIbsNonBlocking(Wddm->Gfx, Batch->Ibs, Count, Wddm->NextWait.McAddr,
+                                         (ULONG)Wddm->NextWait.Fence, OutHwFence);
     if (!NT_SUCCESS(Status))
     {
         /* One of the IBs may have had the CLEAR_STATE. */
-        if (Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF)
+        if (Wddm->GfxBatchMode != PS4_WDDM_GFX_BATCH_OFF || Wddm->GfxEngineWait)
             InterlockedExchange(&Wddm->Gfx3d->WddmNeedsClearState, 1);
         return Status;
     }
@@ -2399,6 +2585,10 @@ Ps4WddmSubmitGfxBatchLocked(
         Wddm->GfxIbNextSlot = (Wddm->GfxIbNextSlot + 1UL) % Wddm->GfxIbSlotCount;
     }
     Wddm->LastGfxFence = *OutHwFence;
+    if (Wddm->ScanoutTrack != NULL)
+        Ps4ScanoutTrackSubmit(Wddm->ScanoutTrack, *OutHwFence);
+    Ps4WddmTimesSubmittedLocked(Wddm, TRUE, Count);
+    Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineGfx, *OutHwFence);
 
     if (Batch->Draws + Batch->Dispatches != 0UL)
         InterlockedAdd64(&Wddm->HwGfx3dDraws, (LONG64)Batch->Draws + Batch->Dispatches);
@@ -2536,6 +2726,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             Status = Ps4WddmSubmitGfxBatchLocked(Wddm, &BatchFence);
             if (Status == STATUS_DEVICE_BUSY)
             {
+                Wddm->Times.StallCause = Ps4WddmStallRing;
                 Offset = Batch->StartOffset;
                 if (EmittedIbs != 0UL)
                     break;
@@ -2596,7 +2787,10 @@ Ps4WddmTryEmit3dGfxRunLocked(
         }
 
         if (Ps4WddmRecordEngine(Wddm, Cmd) != Ps4WddmEngineGfx)
+        {
+            Wddm->Times.StallCause = EmittedIbs != 0UL ? Ps4WddmStallEngine : Ps4WddmStallOther;
             break;
+        }
 
         /* The append IB reads the cursor written by an earlier IB. Do not
          * issue that read until the previous GFX end-of-pipe write retires. */
@@ -2615,6 +2809,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
             DoneGfx = Ps4Gfx7QueryCompletedFence(Wddm->Gfx, FALSE);
             if (DoneGfx < Wddm->LastGfxFence)
             {
+                Wddm->Times.StallCause = Ps4WddmStallStream;
                 if (EmittedIbs != 0UL)
                     break;
                 return STATUS_DEVICE_BUSY;
@@ -2634,6 +2829,7 @@ Ps4WddmTryEmit3dGfxRunLocked(
                     SubmitNow = TRUE;
                     continue;
                 }
+                Wddm->Times.StallCause = Ps4WddmStallSlots;
                 if (EmittedIbs != 0UL)
                     break;
                 return STATUS_DEVICE_BUSY;
@@ -2654,6 +2850,8 @@ Ps4WddmTryEmit3dGfxRunLocked(
                 LocalCmd.Op = PS4_3D_OP_DRAW;
             BuildCmd = &LocalCmd;
             Ps4WddmCopyDirectBo3dAddrs(&LocalCmd, &Addrs);
+            if (Wddm->ScanoutTrack != NULL)
+                Ps4ScanoutTrackUseAll(Wddm->ScanoutTrack);
         }
         else if (!Ps4WddmTranslate3dAddrs(Wddm, Cmd, &Addrs, &Mrt, &Msaa, &MsaaDepth))
         {
@@ -2751,7 +2949,7 @@ Fail:
  * RequiredEngine enforces strict FIFO cross-engine barriers: if another engine
  * is currently in flight on Node 0 and this buffer needs a different engine,
  * returns STATUS_DEVICE_BUSY so the slot stays QueuedHw until prior engine
- * work retires.
+ * work retires. With GfxEngineWait the submission waits on its ring instead.
  *
  * Returns:
  *   STATUS_SUCCESS          -> committed onto hardware (OutEngine, OutHwFence, OutNextOffset valid)
@@ -2813,15 +3011,18 @@ Ps4WddmTryEmitHwDma(
     *OutEngine = Ps4WddmEngineNone;
     *OutHwFence = 0;
     *OutNextOffset = EndOffset;
+    /* A stall that names no other cause is a ring without room. */
+    Wddm->Times.StallCause = Ps4WddmStallRing;
     if (OutIsPs43d != NULL)
         *OutIsPs43d = FALSE;
 
     if (NullRendering)
     {
-        if (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != Ps4WddmEngineSdma)
-            return STATUS_DEVICE_BUSY;
+        Status = Ps4WddmPrepareEngineLocked(Wddm, Ps4WddmEngineSdma, RequiredEngine);
+        if (!NT_SUCCESS(Status))
+            return Status;
 
-        Status = Ps4SdmaBatchBegin(Wddm->Sdma, &Batch);
+        Status = Ps4WddmBeginSdmaBatchLocked(Wddm, &Batch);
         if (!NT_SUCCESS(Status))
             return Status;
 
@@ -2835,6 +3036,8 @@ Ps4WddmTryEmitHwDma(
 
         *OutEngine = Ps4WddmEngineSdma;
         Wddm->LastSdmaFence = *OutHwFence;
+        Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
+        Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
         InterlockedIncrement64(&Wddm->HwSubmits);
         InterlockedIncrement64(&Wddm->HwNops);
         return STATUS_SUCCESS;
@@ -2879,10 +3082,11 @@ Ps4WddmTryEmitHwDma(
         }
 
         /* Enforce strict FIFO cross-engine barrier on Node 0 */
-        if (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != WantEngine)
+        Status = Ps4WddmPrepareEngineLocked(Wddm, WantEngine, RequiredEngine);
+        if (!NT_SUCCESS(Status))
         {
             Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
-            return STATUS_DEVICE_BUSY;
+            return Status;
         }
 
         if (WantEngine == Ps4WddmEngineSdma)
@@ -2909,13 +3113,14 @@ Ps4WddmTryEmitHwDma(
         return STATUS_NOT_SUPPORTED;
     }
 
-    if (RequiredEngine != Ps4WddmEngineNone && RequiredEngine != Ps4WddmEngineSdma)
+    Status = Ps4WddmPrepareEngineLocked(Wddm, Ps4WddmEngineSdma, RequiredEngine);
+    if (!NT_SUCCESS(Status))
     {
         Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
-        return STATUS_DEVICE_BUSY;
+        return Status;
     }
 
-    Status = Ps4SdmaBatchBegin(Wddm->Sdma, &Batch);
+    Status = Ps4WddmBeginSdmaBatchLocked(Wddm, &Batch);
     if (!NT_SUCCESS(Status))
     {
         Ps4WddmUnmapDmaBuffer(DmaBase, StartOffset, EndOffset, MappedIo);
@@ -3067,6 +3272,8 @@ Ps4WddmTryEmitHwDma(
     *OutEngine = Ps4WddmEngineSdma;
     *OutNextOffset = EndOffset;
     Wddm->LastSdmaFence = *OutHwFence;
+    Ps4WddmTimesSubmittedLocked(Wddm, FALSE, 0UL);
+    Ps4WddmCommitEngineWaitLocked(Wddm, Ps4WddmEngineSdma, *OutHwFence);
 
     InterlockedIncrement64(&Wddm->HwSubmits);
     if (BatchBlts != 0)
@@ -3420,7 +3627,7 @@ Ps4WddmGetPipelineStateLocked(
         {
             if (Active == Ps4WddmEngineNone)
                 Active = Slot->Engine;
-            else if (Active != Slot->Engine)
+            else if (Active != Slot->Engine && !Wddm->GfxEngineWait)
                 return FALSE;
         }
     }
@@ -4885,6 +5092,16 @@ Ps4WddmDmaShutdown(
     return STATUS_SUCCESS;
 }
 
+/* Whether a submission may still wait on its ring for the other engine. */
+static BOOLEAN
+Ps4WddmEngineWaitOutstanding(
+    _In_ const PS4_WDDM_DMA_STATE *Wddm,
+    _In_ ULONGLONG DoneSdma,
+    _In_ ULONGLONG DoneGfx)
+{
+    return DoneSdma < Wddm->WaitingSdmaFence || DoneGfx < Wddm->WaitingGfxFence;
+}
+
 static NTSTATUS
 Ps4WddmDmaResetNode(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
@@ -4927,6 +5144,19 @@ Ps4WddmDmaResetNode(
 
     ResetGfxForPreemption = Preemption && Gfx->Initialized &&
         Ps4Gfx7QueryCompletedFence(Gfx, FALSE) < Gfx->GfxRing.NextFence;
+    if (ResetGfxForPreemption && Wddm->Initialized)
+    {
+        /* The recovery fence of a GFX reset also releases the copies that wait for the aborted
+         * draws. They would run before the draws are submitted again. Drain the engines
+         * instead, and leave a hang to TDR, which does not submit the work again. */
+        KeAcquireSpinLock(&Device->FenceLock, &FenceIrql);
+        KeAcquireSpinLock(&Wddm->Lock, &WddmIrql);
+        if (Ps4WddmEngineWaitOutstanding(Wddm, Ps4SdmaQueryCompletedFence(Sdma),
+                                         Ps4Gfx7QueryCompletedFence(Gfx, FALSE)))
+            ResetGfxForPreemption = FALSE;
+        KeReleaseSpinLock(&Wddm->Lock, WddmIrql);
+        KeReleaseSpinLock(&Device->FenceLock, FenceIrql);
+    }
     if (ResetGfxForPreemption)
     {
 #ifdef PS4GPU_ENABLE_VIDMM_VRAM
@@ -5339,7 +5569,8 @@ Ps4WddmDmaSubmitCommand(
             &IsPs43d);
         Ps4WddmTimesEmittedLocked(
             Wddm, Begin, EmitStatus == STATUS_DEVICE_BUSY ||
-            (NT_SUCCESS(EmitStatus) && NextOffset < SubmitCommand->DmaBufferSubmissionEndOffset));
+            (NT_SUCCESS(EmitStatus) && !Wddm->GfxEngineWait &&
+             NextOffset < SubmitCommand->DmaBufferSubmissionEndOffset));
 
         if (NT_SUCCESS(EmitStatus))
         {
@@ -5394,6 +5625,9 @@ Ps4WddmDmaSubmitCommand(
             }
             else
             {
+                /* The rest of the buffer does not have to wait for this chunk. */
+                if (Wddm->GfxEngineWait && NextOffset < Slot->EndOffset)
+                    (VOID)KeInsertQueueDpc(&Wddm->RetireDpc, NULL, NULL);
                 Ps4WddmArmTimerLocked(Wddm, Ps4WddmInFlightPollDelayMs(Wddm, EmitEngine));
             }
 
@@ -5977,7 +6211,9 @@ Ps4WddmDmaProcessDpc(
     }
 
     /* Phase 2: pump queued entries once preceding work has cleared, strictly
-     * preserving cross-engine FIFO ordering between sDMA0, GFX7, and SoftGpu. */
+     * preserving cross-engine FIFO ordering between sDMA0, GFX7, and SoftGpu.
+     * With GfxEngineWait, sDMA0 and GFX7 keep that order on their rings, so a slot
+     * whose first chunks are in flight gets its next one at once. */
     if (Wddm->FaultedFence == 0 && !NeedRetryTimer &&
         Wddm->PendingHead != Wddm->PendingTail)
     {
@@ -6002,9 +6238,12 @@ Ps4WddmDmaProcessDpc(
                 PPS4_WDDM_PENDING_SLOT Slot =
                     &Wddm->PendingRing[Scan % PS4_WDDM_PENDING_RING_SIZE];
 
-                if (Slot->State == Ps4WddmSlotHwInFlight)
+                const BOOLEAN Partial = Slot->State == Ps4WddmSlotHwInFlight &&
+                                        Slot->NextOffset < Slot->EndOffset;
+
+                if (Slot->State == Ps4WddmSlotHwInFlight && !(Partial && Wddm->GfxEngineWait))
                 {
-                    if (Slot->NextOffset < Slot->EndOffset)
+                    if (Partial)
                     {
                         /* Wait for in-flight multi-chunk slot to finish current chunk */
                         break;
@@ -6013,7 +6252,7 @@ Ps4WddmDmaProcessDpc(
                     {
                         if (ActiveEngine == Ps4WddmEngineNone)
                             ActiveEngine = Slot->Engine;
-                        else if (ActiveEngine != Slot->Engine)
+                        else if (ActiveEngine != Slot->Engine && !Wddm->GfxEngineWait)
                             break;
                     }
                     Scan++;
@@ -6070,7 +6309,7 @@ Ps4WddmDmaProcessDpc(
                     break;
                 }
 
-                if (Slot->State == Ps4WddmSlotQueuedHw)
+                if (Slot->State == Ps4WddmSlotQueuedHw || Partial)
                 {
                     PS4_WDDM_ENGINE EmitEngine = Ps4WddmEngineNone;
                     ULONGLONG HwFence = 0;
@@ -6082,7 +6321,7 @@ Ps4WddmDmaProcessDpc(
                         Wddm,
                         Slot->DmaPhys,
                         Slot->DmaVa,
-                        Slot->StartOffset,
+                        Partial ? Slot->NextOffset : Slot->StartOffset,
                         Slot->EndOffset,
                         Slot->NullRendering,
                         ActiveEngine,
@@ -6092,12 +6331,26 @@ Ps4WddmDmaProcessDpc(
                         &DetectedPs43d);
                     Ps4WddmTimesEmittedLocked(
                         Wddm, Begin, EmitStatus == STATUS_DEVICE_BUSY ||
-                        (NT_SUCCESS(EmitStatus) && NextOffset < Slot->EndOffset));
+                        (NT_SUCCESS(EmitStatus) && !Wddm->GfxEngineWait && NextOffset < Slot->EndOffset));
 
                     if (DetectedPs43d)
                     {
                         SlotIsPs43d = TRUE;
                         *Ps4WddmSlotIsPs43dPtr(Wddm, Scan) = TRUE;
+                    }
+
+                    if (NT_SUCCESS(EmitStatus) && Partial)
+                    {
+                        /* Records without packets keep the fence of the chunk before them. */
+                        if (EmitEngine != Ps4WddmEngineNone)
+                        {
+                            Slot->Engine = ActiveEngine = EmitEngine;
+                            Slot->HwFence = HwFence;
+                            InterlockedIncrement64(&Wddm->QueuedHwPumps);
+                        }
+                        Slot->NextOffset = NextOffset;
+                        Phase2Progress++;
+                        continue;
                     }
 
                     if (NT_SUCCESS(EmitStatus))
@@ -6149,6 +6402,8 @@ Ps4WddmDmaProcessDpc(
 
                         if (NextOffset < Slot->EndOffset)
                         {
+                            if (Wddm->GfxEngineWait)
+                                continue;
                             /* Multi-chunk slot: wait for this chunk's IRQ before next chunk */
                             break;
                         }
@@ -6168,7 +6423,7 @@ Ps4WddmDmaProcessDpc(
                         break;
                     }
 
-                    if (SlotIsPs43d)
+                    if (SlotIsPs43d || Partial)
                     {
                         Ps4WddmFailLocked(Wddm, Slot->WddmFenceId, EmitStatus);
                         goto Finish;

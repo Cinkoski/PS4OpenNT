@@ -178,6 +178,8 @@ Ps4Gfx7SubmitIbsNonBlocking(
     _Inout_ PPS4_GFX7_STATE Gfx,
     _In_reads_(Count) const PS4_GFX7_IB *Ibs,
     _In_ ULONG Count,
+    _In_ ULONGLONG WaitMemGpuAddr,
+    _In_ ULONG WaitMemRef,
     _Out_ PULONGLONG FenceValue);
 
 NTSTATUS

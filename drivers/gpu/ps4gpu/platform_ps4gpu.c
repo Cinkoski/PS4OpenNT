@@ -1851,6 +1851,39 @@ Ps4GpuConfigureDrawBatch(
                   Value == PS4_WDDM_GFX_BATCH_FLUSHES ? " and their cache flush" : "");
 }
 
+/* Experiment: draws and copies wait for each other on the rings, so that a copy between draws
+ * does not wait until the CPU has seen the GFX ring drain. */
+static VOID
+Ps4GpuConfigureEngineWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    Wddm->GfxEngineWait = NT_SUCCESS(Ps4GpuReadParameterDword(L"GfxEngineWait", &Value)) && Value == 1;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: GfxEngineWait=%lu: GFX and SDMA wait for each other on the %s\n",
+                  Value, Wddm->GfxEngineWait ? "GPU" : "CPU");
+}
+
+/* Experiment: the copy of a frame to the scanout waits for the draws that use that frame,
+ * and not for all draws of all programs. */
+static VOID
+Ps4GpuConfigurePresentSourceWait(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm)
+{
+    ULONG Value = 0;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Ps4GpuReadParameterDword(L"PresentSourceWait", &Value)) && Value == 1)
+        Wddm->ScanoutTrack = &Wddm->ScanoutTrackStorage;
+    if (Value != 0)
+        Ps4GpuLog(Ps4GpuLogBoot, "ps4gpu: PresentSourceWait=%lu: frames wait for %s\n",
+                  Value, Wddm->ScanoutTrack != NULL ? "their own draws" : "all draws");
+}
+
 /* Experiment: copy small buffers with CP DMA on the GFX ring, so that a copy between draws
  * does not wait for the GFX ring to drain. The startup probe must have passed the packets. */
 static VOID
@@ -3621,6 +3654,8 @@ SoftGpuPlatformStartScanout(
         else
         {
             Ps4GpuConfigureDrawBatch(&Context->WddmDma);
+            Ps4GpuConfigureEngineWait(&Context->WddmDma);
+            Ps4GpuConfigurePresentSourceWait(&Context->WddmDma);
             Ps4GpuConfigureBufferCopies(&Context->Hw.Gfx3d);
         }
     }
@@ -3792,7 +3827,7 @@ SoftGpuPlatformStartScanout(
     Context->Hw.Gfx3d.MsaaTargetsEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady && Context->Hw.Gfx3d.MsaaResolveProbePassed &&
-        Ps4GpuProbeEnabled(Device->PhysicalDeviceObject, L"GfxExperimentalMsaaTargets");
+        Ps4GpuValidatedGate(Device->PhysicalDeviceObject, L"GfxExperimentalMsaaTargets");
     Context->Hw.Gfx3d.ExperimentalSrvExtEnabled = Context->PciIdsVerified &&
         Context->PciVendorId == PS4GPU_PCI_VENDOR_AMD && Context->PciDeviceId == PS4GPU_PCI_DEVICE_LIVERPOOL_REFRESH &&
         Context->WddmDma.Enabled && Context->WddmDma.Gfx3dReady &&
@@ -6067,6 +6102,12 @@ SoftGpuPlatformSetPrimary(
 
             KeAcquireSpinLock(&Context->WddmDma.Lock, &OldIrql);
             PendingGfxFence = Context->WddmDma.LastGfxFence;
+            if (Context->WddmDma.ScanoutTrack != NULL)
+            {
+                PendingGfxFence = Ps4ScanoutTrackPresent(Context->WddmDma.ScanoutTrack,
+                                                         (ULONGLONG)PrimaryAddress.QuadPart,
+                                                         SrcSpanBytes, PendingGfxFence);
+            }
             PendingSdmaFence = Context->WddmDma.LastSdmaFence;
             HasPendingSlots = (Context->WddmDma.PendingHead != Context->WddmDma.PendingTail);
             KeReleaseSpinLock(&Context->WddmDma.Lock, OldIrql);
@@ -6154,9 +6195,12 @@ SoftGpuPlatformSetPrimary(
                                           &Fence);
             if (NT_SUCCESS(Status))
             {
+                const ULONGLONG Begin = Ps4WddmTimesBegin(&Context->WddmDma);
+
                 /* The source and the scanout remain in use until SDMA retires. */
                 Ps4_2dPublishScanoutFence(&Context->Hw.Engine2d, Fence);
                 Status = Ps4_2dWaitScanoutFence(&Context->Hw.Engine2d, 200UL);
+                Ps4WddmDmaCountPresentCopy(&Context->WddmDma, Begin);
                 if (NT_SUCCESS(Status))
                 {
                     if (FlipSlot != PS4_FLIP_NONE)
@@ -7268,6 +7312,29 @@ SoftGpuPlatformEscape(
         Times.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
         Times.Header.Status = Ps4WddmDmaQueryTimes(&Context->WddmDma, &Times);
         *Output = Times;
+        return STATUS_SUCCESS;
+    }
+
+    if (Hdr->Op == PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS)
+    {
+        PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Output =
+            (PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS)Escape->pPrivateDriverData;
+        PS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts = {0};
+
+        if (Escape->PrivateDriverDataSize != sizeof(*Output) ||
+            Hdr->Size != sizeof(*Output) ||
+            Hdr->AbiVersion != PS4GPU_ESCAPE_ABI_VERSION ||
+            Hdr->Reserved != 0)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        Counts.Header.Magic = PS4GPU_ESCAPE_MAGIC;
+        Counts.Header.Op = PS4GPU_ESCAPE_OP_QUERY_WDDM_COUNTS;
+        Counts.Header.Size = sizeof(Counts);
+        Counts.Header.AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+        Counts.Header.Status = Ps4WddmDmaQueryCounts(&Context->WddmDma, &Counts);
+        *Output = Counts;
         return STATUS_SUCCESS;
     }
 

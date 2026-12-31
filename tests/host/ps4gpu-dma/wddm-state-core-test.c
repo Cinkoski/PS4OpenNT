@@ -143,6 +143,21 @@ int main(void)
                Owners, 2, &ProcessA, FALSE, 0x400000) ==
            Ps4WddmTableOwnershipConflict);
 
+    /* Nothing to wait for. */
+    assert(Ps4WddmPlanEngineWait(0, 0, 0, 0x1000) == Ps4WddmEngineWaitNone);
+    assert(Ps4WddmPlanEngineWait(7, 7, 0, 0x1000) == Ps4WddmEngineWaitNone);
+    assert(Ps4WddmPlanEngineWait(7, 6, 7, 0x1000) == Ps4WddmEngineWaitNone);
+    /* An earlier wait does not cover newer work. */
+    assert(Ps4WddmPlanEngineWait(8, 6, 7, 0x1000) == Ps4WddmEngineWaitGpu);
+    assert(Ps4WddmPlanEngineWait(0xFFFEFFFFULL, 6, 0, 0x1000) == Ps4WddmEngineWaitGpu);
+    assert(Ps4WddmPlanEngineWait(0x100000005ULL, 0x100000004ULL, 0, 0x1000) == Ps4WddmEngineWaitGpu);
+    /* The ring cannot compare across the wrap of the low half. */
+    assert(Ps4WddmPlanEngineWait(0xFFFF0000ULL, 6, 0, 0x1000) == Ps4WddmEngineWaitCpu);
+    assert(Ps4WddmPlanEngineWait(0x100000005ULL, 0xFFFFFFFFULL, 0, 0x1000) == Ps4WddmEngineWaitCpu);
+    assert(Ps4WddmPlanEngineWait(0x100000005ULL, 0x100000005ULL, 0, 0x1000) == Ps4WddmEngineWaitNone);
+    assert(Ps4WddmPlanEngineWait(7, 6, 0, 0) == Ps4WddmEngineWaitCpu);
+    assert(Ps4WddmPlanEngineWait(7, 6, 0, 0x1002) == Ps4WddmEngineWaitCpu);
+
     Copy = &ProcessA;
     Ps4WddmClaimVirtualDmaCopy(&Stored, &StoredSize, &Copy, 0x1000);
     assert(Copy == NULL && Stored == &ProcessA && StoredSize == 0x1000);

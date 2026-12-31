@@ -304,7 +304,8 @@ typedef struct
     LONG64 HwFills, HwLinearFills, HwNops, HwGfx3dSubmits, HwGfx3dDraws, HwGfx3dClears;
     LONG64 HwGfx3dBlts, Hw3dSdmaCopies, WatchdogTicks, DmaFaults;
     int Lock, PendingNotifyDpc, WatchdogTimer;
-    ULONGLONG LastSdmaFence, LastGfxFence;
+    BOOLEAN GfxEngineWait;
+    ULONGLONG LastSdmaFence, LastGfxFence, WaitingSdmaFence, WaitingGfxFence;
 } PS4_WDDM_DMA_STATE, *PPS4_WDDM_DMA_STATE;
 typedef struct
 {
@@ -841,11 +842,31 @@ static BOOLEAN Ps4WddmEnqueueToSoftGpuLocked(PPS4_WDDM_DMA_STATE wddm, PSOFTGPU_
     return TRUE;
 }
 
+/* One letter per emission: S or G is a chunk of eight bytes on that ring, - has no packets,
+ * B is a busy ring and X a bad record. NULL selects the fixed emission of the older cases. */
+static const char *EmitScript;
+static ULONG EmitStarts[80];
+static ULONGLONG EmitFences[3];
+
 static NTSTATUS Ps4WddmTryEmitHwDma(PPS4_WDDM_DMA_STATE wddm, ULONGLONG phys, const UCHAR *va,
         ULONG start, ULONG end, BOOLEAN null_rendering, PS4_WDDM_ENGINE active,
         PS4_WDDM_ENGINE *engine, PULONGLONG fence, PULONG next, PBOOLEAN is_ps43d)
 {
     CHECK(LockDepth == 2 && wddm == FixtureDma && phys == 1 && va == (const UCHAR *)&Pending && !null_rendering);
+    if (EmitScript)
+    {
+        const char step = *EmitScript++;
+
+        CHECK(step && start < end && Emits < RTL_NUMBER_OF(EmitStarts));
+        EmitStarts[Emits++] = start;
+        *is_ps43d = TRUE;
+        if (step == 'B' || step == 'X')
+            return step == 'B' ? STATUS_DEVICE_BUSY : STATUS_NOT_SUPPORTED;
+        *engine = step == 'S' ? Ps4WddmEngineSdma : step == 'G' ? Ps4WddmEngineGfx : Ps4WddmEngineNone;
+        *fence = step == '-' ? 0 : ++EmitFences[*engine];
+        *next = start + 8;
+        return STATUS_SUCCESS;
+    }
     CHECK(active == Ps4WddmEngineNone && start == 8 && end == 16);
     Emits++;
     *is_ps43d = TRUE;
@@ -891,9 +912,14 @@ static int InterlockedExchange(int *target, int value)
     return previous;
 }
 
-static LONG64 InterlockedIncrement64(LONG64 *target)
+static LONG64 InterlockedIncrement64(volatile LONG64 *target)
 {
     return ++*target;
+}
+
+static LONG64 InterlockedAdd64(volatile LONG64 *target, LONG64 value)
+{
+    return *target += value;
 }
 
 static void IgnoreGpuLog(const char *format, ...) { (void)format; }
@@ -1129,6 +1155,8 @@ static void Reset(ULONG head)
     FixtureTransferOutstanding = FALSE;
     NotifySucceeds = TRUE;
     EmitStatus = STATUS_SUCCESS;
+    EmitScript = NULL;
+    memset(EmitFences, 0, sizeof(EmitFences));
 }
 
 static void AddSlot(ULONG fence, PS4_WDDM_SLOT_STATE state, PS4_WDDM_ENGINE engine,
@@ -1217,6 +1245,8 @@ static void StartGpuWork(ULONGLONG fence)
 static void TestWddmTimes(void)
 {
     PS4GPU_ESCAPE_QUERY_WDDM_TIMES times = {0};
+    PS4GPU_ESCAPE_QUERY_WDDM_COUNTS counts = {0};
+    KIRQL irql;
 
     /* Nothing is read or counted before the first query. */
     Reset(0);
@@ -1247,13 +1277,39 @@ static void TestWddmTimes(void)
     CHECK(times.GpuBusyUs == 100 && times.GpuUnsureUs == 50 && times.GpuStarts == 1);
 
     LockDepth = 2;
+    FixtureDma->Times.StallCause = Ps4WddmStallSlots;
     Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 60, TRUE);
+    FixtureDma->Times.StallCause = Ps4WddmStallStream;
     Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 20, FALSE);
     Ps4WddmTimesEmittedLocked(FixtureDma, 0, TRUE);
     LockDepth = 0;
     FixtureDma->Times.RenderTicks = 14;
     times = QueryTimes();
     CHECK(times.EmitUs == 40 && times.Stalls == 1 && times.RenderUs == 7);
+
+    /* The other query has the causes of the same stalls, and starts the counters too. */
+    LockDepth = 2;
+    for (ULONG cause = 0; cause < Ps4WddmStallCount; ++cause)
+        for (ULONG i = 0; i < cause; ++i)
+        {
+            FixtureDma->Times.StallCause = cause;
+            Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks, TRUE);
+        }
+    LockDepth = 0;
+    Ps4WddmDmaCountPresentCopy(FixtureDma, QpcTicks - 600);
+    Ps4WddmDmaCountPresentCopy(FixtureDma, 0);
+    KeAcquireSpinLock(&Device.FenceLock, &irql);
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_SUCCESS);
+    KeReleaseSpinLock(&Device.FenceLock, irql);
+    CHECK(counts.StallsEngine == 0 && counts.StallsSlots == 2 && counts.StallsRing == 2 &&
+          counts.StallsStream == 3 && counts.StallsOther == 4 && QueryTimes().Stalls == 11);
+    CHECK(counts.PresentCopies == 1 && counts.PresentWaitUs == 300);
+    FixtureDma->Times.Enabled = 0;
+    KeAcquireSpinLock(&Device.FenceLock, &irql);
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_SUCCESS && FixtureDma->Times.Enabled);
+    FixtureDma->Initialized = FALSE;
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_DEVICE_NOT_READY);
+    KeReleaseSpinLock(&Device.FenceLock, irql);
 }
 
 static void TestDpcRetireBudget(void)
@@ -1566,6 +1622,54 @@ static void TestPreemptionUsesResetAndNotify(void)
           GfxResetEngineAttempts == 1);
 }
 
+/* A GFX reset would release the copies that wait for the aborted draws. */
+static void TestPreemptionDrainsEngineWaits(void)
+{
+    PS4_GMC7_STATE gmc = {.Initialized = TRUE};
+    DXGKARG_PREEMPTCOMMAND preempt = {
+        .NodeOrdinal = 0, .EngineOrdinal = 0, .PreemptionFenceId = 80
+    };
+
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        const BOOLEAN copy_waits = i % 3 == 0, draw_waits = i % 3 == 1, hangs = i < 3;
+        const BOOLEAN outstanding = copy_waits || draw_waits;
+
+        Reset(0);
+        FixtureDma->Device = &Device;
+        FixtureDma->Initialized = TRUE;
+        FixtureDma->Gmc = &gmc;
+        Device.Engines[0].CompletedFence = 70;
+        Device.DxgkInterface.DxgkCbNotifyInterrupt = NotifyPreemption;
+        AddSlot(71, Ps4WddmSlotHwInFlight, Ps4WddmEngineGfx, 9, 16, TRUE);
+        AddSlot(72, Ps4WddmSlotHwInFlight, Ps4WddmEngineSdma, 5, 16, TRUE);
+        Gfx.GfxRing.NextFence = 9;
+        Gfx.Done = 8;
+        Sdma.Done = 4;
+        /* Waits that are over do not count. */
+        FixtureDma->WaitingSdmaFence = copy_waits ? 5 : 4;
+        FixtureDma->WaitingGfxFence = draw_waits ? 9 : 8;
+        DrainGfxStatus = hangs ? STATUS_IO_TIMEOUT : STATUS_SUCCESS;
+        GfxResetEngineStatus = STATUS_SUCCESS;
+
+        if (outstanding && hangs)
+        {
+            /* The node stays closed with all its work until TDR resets it. */
+            CHECK(Ps4WddmDmaPreemptCommand(FixtureDma, &Device, &preempt) == STATUS_IO_TIMEOUT);
+            CHECK(!GfxResetEngineAttempts && !PreemptNoticeCount && FixtureDma->Resetting &&
+                  !FixtureDma->RestartReady && FixtureDma->PendingTail - FixtureDma->PendingHead == 2);
+            CHECK(Ps4WddmDmaResetFromTimeout(FixtureDma, &Device, &Gfx, &Sdma) == STATUS_SUCCESS);
+            CHECK(GfxResetEngineAttempts == 1 && FixtureDma->TdrResets == 1);
+            CHECK(Ps4WddmDmaRestartFromTimeout(FixtureDma) == STATUS_SUCCESS);
+            CHECK(!FixtureDma->Resetting && !FixtureDma->Preempting);
+            continue;
+        }
+        CHECK(Ps4WddmDmaPreemptCommand(FixtureDma, &Device, &preempt) == STATUS_SUCCESS);
+        CHECK(GfxResetEngineAttempts == (outstanding ? 0 : 1) && PreemptNoticeCount == 1);
+        CHECK(!FixtureDma->Resetting && FixtureDma->PreemptionsCompleted == 1);
+    }
+}
+
 static void TestPreemptionRejectsUnpublishedCompletedPrefix(void)
 {
     DXGKARG_PREEMPTCOMMAND preempt = {
@@ -1811,6 +1915,115 @@ static void TestPartialAndHandoff(void)
     Pump();
     CheckNotice(1, 12, STATUS_SUCCESS);
     CHECK(FixtureDma->PendingHead == 3 && Drains == 2);
+}
+
+/* A queue of slots with this many chunks each, and what their emissions do. */
+static void StartWaitCase(BOOLEAN engine_wait, const char *chunks, const char *script)
+{
+    Reset(0);
+    FixtureDma->GfxEngineWait = engine_wait;
+    EmitScript = script;
+    VsyncPulses = 1; /* The Ps4WddmDmaKickRetire of this fixture expects one. */
+    for (ULONG fence = 10; *chunks; ++fence, ++chunks)
+    {
+        PS4_WDDM_PENDING_SLOT *slot = &Pending.Slots[FixtureDma->PendingTail % PS4_WDDM_PENDING_RING_SIZE];
+
+        AddSlot(fence, Ps4WddmSlotQueuedHw, Ps4WddmEngineNone, 0, 0, TRUE);
+        slot->StartOffset = 0;
+        slot->EndOffset = (ULONG)(*chunks - '0') * 8;
+    }
+}
+
+static void TestEngineWaitPump(void)
+{
+    const PS4_WDDM_PENDING_SLOT *slots = Pending.Slots;
+    PS4_WDDM_ENGINE active;
+    char script[PS4_WDDM_DPC_MAX_STEPS + 9];
+
+    /* Without the switch, the second chunk waits for the first one. */
+    StartWaitCase(FALSE, "2", "GS");
+    Pump();
+    Pump();
+    CHECK(Emits == 1 && slots[0].NextOffset == 8);
+    Gfx.Done = 1;
+    Pump();
+    CHECK(Emits == 2 && slots[0].Engine == Ps4WddmEngineSdma && slots[0].NextOffset == 16);
+
+    /* With it, all chunks of all slots go out at once, in order. */
+    StartWaitCase(TRUE, "411", "GS-GSG");
+    Pump();
+    CHECK(Emits == 6 && !*EmitScript && !NoticeCount && FixtureDma->PendingHead == 0);
+    for (ULONG i = 0; i < 4; ++i)
+        CHECK(EmitStarts[i] == i * 8);
+    CHECK(slots[0].Engine == Ps4WddmEngineGfx && slots[0].HwFence == 2 && slots[0].NextOffset == 32);
+    CHECK(slots[1].Engine == Ps4WddmEngineSdma && slots[1].HwFence == 2);
+    CHECK(slots[2].Engine == Ps4WddmEngineGfx && slots[2].HwFence == 3);
+    CHECK(Ps4WddmGetPipelineStateLocked(FixtureDma, &active));
+    FixtureDma->GfxEngineWait = FALSE;
+    CHECK(!Ps4WddmGetPipelineStateLocked(FixtureDma, &active));
+    FixtureDma->GfxEngineWait = TRUE;
+    /* The first chunk does not retire a slot, and no later slot overtakes it. */
+    Gfx.Done = 1;
+    Sdma.Done = 2;
+    Pump();
+    CHECK(!NoticeCount && FixtureDma->PendingHead == 0);
+    Gfx.Done = 2;
+    Pump();
+    CheckNotice(0, 11, STATUS_SUCCESS);
+    CHECK(FixtureDma->PendingHead == 2);
+    Gfx.Done = 3;
+    Pump();
+    CheckNotice(1, 12, STATUS_SUCCESS);
+    CHECK(FixtureDma->PendingHead == 3 && Emits == 6);
+
+    /* Records without packets at the end keep the fence of the chunk before them. */
+    StartWaitCase(TRUE, "2", "G-");
+    Pump();
+    CHECK(slots[0].Engine == Ps4WddmEngineGfx && slots[0].HwFence == 1 && slots[0].NextOffset == 16);
+    CHECK(!NoticeCount);
+
+    /* A busy ring stops the slot where it is, and nothing behind it goes out. */
+    StartWaitCase(TRUE, "21", "GBSG");
+    Pump();
+    CHECK(Emits == 2 && slots[0].State == Ps4WddmSlotHwInFlight && slots[0].NextOffset == 8);
+    CHECK(slots[1].State == Ps4WddmSlotQueuedHw && FixtureDma->TimerArmed);
+    CHECK(!Ps4WddmGetPipelineStateLocked(FixtureDma, &active));
+    Pump();
+    CHECK(Emits == 4 && EmitStarts[2] == 8 && slots[0].HwFence == 1 && slots[0].Engine == Ps4WddmEngineSdma);
+
+    /* If the chunk is done by then, the slot goes on behind it. */
+    StartWaitCase(TRUE, "2", "GBS");
+    Pump();
+    Gfx.Done = 1;
+    Pump();
+    CHECK(Emits == 3 && EmitStarts[2] == 8 && !NoticeCount && slots[0].Engine == Ps4WddmEngineSdma);
+
+    /* A bad record behind a good chunk faults the slot and never reaches SoftGPU. */
+    StartWaitCase(TRUE, "21", "GX");
+    Pump();
+    CheckNotice(0, 10, STATUS_NOT_SUPPORTED);
+    CHECK(Emits == 2 && !HandOffs && FixtureDma->FaultedFence == 10 && FixtureDma->PendingHead == 0);
+
+    /* SoftGPU still waits for both engines. */
+    StartWaitCase(TRUE, "2", "SG");
+    AddSlot(11, Ps4WddmSlotQueuedSoftGpu, Ps4WddmEngineNone, 0, 8, FALSE);
+    Pump();
+    Sdma.Done = 1;
+    Pump();
+    CHECK(Emits == 2 && !HandOffs);
+    Gfx.Done = 1;
+    Pump();
+    CHECK(HandOffs == 1);
+
+    /* One DPC does a bounded number of steps and asks for another. */
+    memset(script, 'G', sizeof(script) - 1);
+    script[sizeof(script) - 1] = 0;
+    StartWaitCase(TRUE, "1", script);
+    Pending.Slots[0].EndOffset = (sizeof(script) - 1) * 8;
+    Pump();
+    CHECK(Emits == PS4_WDDM_DPC_MAX_STEPS && RetireKicks == 1);
+    Pump();
+    CHECK(Emits == sizeof(script) - 1 && RetireKicks == 1);
 }
 
 static void TestFaultAndResetGate(void)
@@ -8286,6 +8499,7 @@ int main(void)
     TestFailedGfxResetRetainsOwnership();
     TestResumeAfterPower();
     TestPreemptionUsesResetAndNotify();
+    TestPreemptionDrainsEngineWaits();
     TestPreemptionRejectsUnpublishedCompletedPrefix();
     TestPreemptionNotificationFailureLeavesNodeQuiesced();
     TestResetEngineReturnsAbortedFence();
@@ -8294,6 +8508,7 @@ int main(void)
     TestEmptyQueue();
     TestFifoAndRetry();
     TestPartialAndHandoff();
+    TestEngineWaitPump();
     TestFaultAndResetGate();
     TestGartQuarantineStopsQueuedWork();
     TestGartQuarantineAdmission();

@@ -6501,8 +6501,12 @@ DxgkpMmioFlipWorker(
     PDXGKRNL_PRESENT_ENTRY Entry;
     BOOLEAN QueuesHeld = FALSE;
     KIRQL OldIrql;
+    KPRIORITY OldPriority;
     NTSTATUS Status;
 
+    /* Busy programs must not delay a frame past its refresh. The thread
+     * belongs to the system pool, so give its priority back at the end. */
+    OldPriority = KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     InterlockedExchange(&DxgkpMmioFlipWorkerStage, 40);
     for (;;)
     {
@@ -6518,6 +6522,8 @@ DxgkpMmioFlipWorker(
             InterlockedExchange(&Queue->MmioFlipWorkQueued, 0);
         }
         KeReleaseSpinLock(&Queue->MmioFlipLock, OldIrql);
+        if (Entry == NULL)
+            (VOID)KeSetPriorityThread(KeGetCurrentThread(), OldPriority);
         if (QueuesHeld)
             DxgkpReleasePresentQueues(Adapter);
         if (Entry == NULL)
@@ -7340,7 +7346,7 @@ DxgkpNotifyVSync(
         }
         Work->Queue = Queue;
         ExInitializeWorkItem(&Work->WorkItem, DxgkpVSyncWorker, Work);
-        ExQueueWorkItem(&Work->WorkItem, DelayedWorkQueue);
+        ExQueueWorkItem(&Work->WorkItem, CriticalWorkQueue);
         return;
     }
     DxgkpReleasePresentQueues(Adapter);
@@ -7379,7 +7385,7 @@ DxgkpNotifyMpoPostPresent(
         {
             Work->Queue = Queue;
             ExInitializeWorkItem(&Work->WorkItem, DxgkpVSyncWorker, Work);
-            ExQueueWorkItem(&Work->WorkItem, DelayedWorkQueue);
+            ExQueueWorkItem(&Work->WorkItem, CriticalWorkQueue);
             return;
         }
         InterlockedExchange(&Queue->VSyncWorkQueued, 0);
@@ -7395,10 +7401,13 @@ DxgkpVSyncWorker(
     PDXGKRNL_VSYNC_WORK Work = Context;
     PDXGKRNL_PRESENT_QUEUE Queue;
     PDXGKRNL_ADAPTER Adapter;
+    KPRIORITY OldPriority;
 
     ASSERT(Work != NULL && Work->Queue != NULL && Work->Queue->Adapter != NULL);
     Queue = Work->Queue;
     Adapter = Queue->Adapter;
+    /* As in DxgkpMmioFlipWorker, busy programs must not delay a frame. */
+    OldPriority = KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
     for (;;)
     {
@@ -7439,6 +7448,7 @@ DxgkpVSyncWorker(
     }
 
     ExFreePoolWithTag(Work, TAG_DXGK_PRESENT);
+    (VOID)KeSetPriorityThread(KeGetCurrentThread(), OldPriority);
     DxgkpReleasePresentQueues(Adapter);
 }
 

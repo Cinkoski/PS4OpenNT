@@ -1,7 +1,7 @@
 /*
  * PROJECT:     PS4OpenNT Direct3D 11 hardware tests
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
- * PURPOSE:     Shader resource slots 0..127 of VS, GS and PS; dynamic linkage
+ * PURPOSE:     Shader resource slots 0..127 of VS, GS and PS
  * COPYRIGHT:   Copyright 2026 PS4OpenNT contributors
  */
 
@@ -336,11 +336,6 @@ static void Kinds(Test &T)
     T.Expect(Expected);
 }
 
-static void DynamicLinkage(Test &T)
-{
-    T.Skip("needs shader model 5 and feature level 11_0, which the driver does not report");
-}
-
 const Case SrvCases[] =
 {
     {"srv_ps_edge", 0, PsEdge, "PS reads slots 0, 15, 16, 127"},
@@ -362,6 +357,5 @@ const Case SrvCases[] =
     {"srv_gs_null", GS, GsNull, "same in GS"},
     {"srv_rebind", GATE_SRV_EXT, Rebind, "only the view in slot 127 changes between draws"},
     {"srv_kinds", 0, Kinds, "buffer, array and sampled texture in high slots"},
-    {"dynamic_linkage", 0, DynamicLinkage, "always skipped: needs shader model 5"},
 };
 const UINT SrvCaseCount = ARRAYSIZE(SrvCases);
