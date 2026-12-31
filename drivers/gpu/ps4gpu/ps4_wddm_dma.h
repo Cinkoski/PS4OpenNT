@@ -77,7 +77,18 @@ typedef struct _PS4_WDDM_VIDMM_RAM_TIMING
     ULONGLONG Total100ns;
 } PS4_WDDM_VIDMM_RAM_TIMING, *PPS4_WDDM_VIDMM_RAM_TIMING;
 
-/* PS4GPU_ESCAPE_QUERY_WDDM_TIMES; ticks of the performance counter, under Lock. */
+/* Why an attempt to emit left work for later. */
+typedef enum _PS4_WDDM_STALL
+{
+    Ps4WddmStallEngine,
+    Ps4WddmStallSlots,
+    Ps4WddmStallRing,
+    Ps4WddmStallStream,
+    Ps4WddmStallOther,
+    Ps4WddmStallCount
+} PS4_WDDM_STALL;
+
+/* PS4GPU_ESCAPE_QUERY_WDDM_TIMES and _COUNTS; ticks of the performance counter, under Lock. */
 typedef struct _PS4_WDDM_TIMES
 {
     volatile LONG   Enabled;     /* Set by the first query, never cleared. */
@@ -90,7 +101,17 @@ typedef struct _PS4_WDDM_TIMES
     ULONGLONG       Starts;
     ULONGLONG       Submits;
     ULONGLONG       QueuedAhead;
-    ULONGLONG       Stalls;
+    ULONGLONG       Stalls[Ps4WddmStallCount];
+    PS4_WDDM_STALL  StallCause;  /* Of the current attempt, if it stalls. Always kept. */
+    BOOLEAN         AnySubmit;   /* LastWasGfx is valid. */
+    BOOLEAN         LastWasGfx;
+    ULONGLONG       GfxIbs;
+    ULONGLONG       GfxFences;
+    ULONGLONG       SdmaFences;
+    ULONGLONG       EngineChanges;
+    ULONGLONG       EngineWaits;
+    volatile LONG64 PresentCopies;    /* Not under Lock. */
+    volatile LONG64 PresentWaitTicks; /* Not under Lock. */
 } PS4_WDDM_TIMES, *PPS4_WDDM_TIMES;
 
 /* GfxDrawBatch: how the draws and clears of a submission go to the GFX ring. */
@@ -388,10 +409,22 @@ Ps4WddmDmaQueryTimes(
     _Inout_ PPS4_WDDM_DMA_STATE Wddm,
     _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_TIMES Times);
 
+/* The same for the other structure. */
+NTSTATUS
+Ps4WddmDmaQueryCounts(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _Inout_ PPS4GPU_ESCAPE_QUERY_WDDM_COUNTS Counts);
+
 /* The current tick, or zero while nobody asked for the counters. */
 ULONGLONG
 Ps4WddmTimesBegin(
     _In_ const PS4_WDDM_DMA_STATE *Wddm);
+
+/* Count a frame copy that the CPU has waited for since Begin. */
+VOID
+Ps4WddmDmaCountPresentCopy(
+    _Inout_ PPS4_WDDM_DMA_STATE Wddm,
+    _In_ ULONGLONG Begin);
 
 /* Called from SoftGpuPlatformResetFromTimeout / RestartFromTimeout at PASSIVE_LEVEL */
 NTSTATUS

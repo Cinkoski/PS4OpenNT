@@ -912,9 +912,14 @@ static int InterlockedExchange(int *target, int value)
     return previous;
 }
 
-static LONG64 InterlockedIncrement64(LONG64 *target)
+static LONG64 InterlockedIncrement64(volatile LONG64 *target)
 {
     return ++*target;
+}
+
+static LONG64 InterlockedAdd64(volatile LONG64 *target, LONG64 value)
+{
+    return *target += value;
 }
 
 static void IgnoreGpuLog(const char *format, ...) { (void)format; }
@@ -1240,6 +1245,8 @@ static void StartGpuWork(ULONGLONG fence)
 static void TestWddmTimes(void)
 {
     PS4GPU_ESCAPE_QUERY_WDDM_TIMES times = {0};
+    PS4GPU_ESCAPE_QUERY_WDDM_COUNTS counts = {0};
+    KIRQL irql;
 
     /* Nothing is read or counted before the first query. */
     Reset(0);
@@ -1270,13 +1277,39 @@ static void TestWddmTimes(void)
     CHECK(times.GpuBusyUs == 100 && times.GpuUnsureUs == 50 && times.GpuStarts == 1);
 
     LockDepth = 2;
+    FixtureDma->Times.StallCause = Ps4WddmStallSlots;
     Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 60, TRUE);
+    FixtureDma->Times.StallCause = Ps4WddmStallStream;
     Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks - 20, FALSE);
     Ps4WddmTimesEmittedLocked(FixtureDma, 0, TRUE);
     LockDepth = 0;
     FixtureDma->Times.RenderTicks = 14;
     times = QueryTimes();
     CHECK(times.EmitUs == 40 && times.Stalls == 1 && times.RenderUs == 7);
+
+    /* The other query has the causes of the same stalls, and starts the counters too. */
+    LockDepth = 2;
+    for (ULONG cause = 0; cause < Ps4WddmStallCount; ++cause)
+        for (ULONG i = 0; i < cause; ++i)
+        {
+            FixtureDma->Times.StallCause = cause;
+            Ps4WddmTimesEmittedLocked(FixtureDma, QpcTicks, TRUE);
+        }
+    LockDepth = 0;
+    Ps4WddmDmaCountPresentCopy(FixtureDma, QpcTicks - 600);
+    Ps4WddmDmaCountPresentCopy(FixtureDma, 0);
+    KeAcquireSpinLock(&Device.FenceLock, &irql);
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_SUCCESS);
+    KeReleaseSpinLock(&Device.FenceLock, irql);
+    CHECK(counts.StallsEngine == 0 && counts.StallsSlots == 2 && counts.StallsRing == 2 &&
+          counts.StallsStream == 3 && counts.StallsOther == 4 && QueryTimes().Stalls == 11);
+    CHECK(counts.PresentCopies == 1 && counts.PresentWaitUs == 300);
+    FixtureDma->Times.Enabled = 0;
+    KeAcquireSpinLock(&Device.FenceLock, &irql);
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_SUCCESS && FixtureDma->Times.Enabled);
+    FixtureDma->Initialized = FALSE;
+    CHECK(Ps4WddmDmaQueryCounts(FixtureDma, &counts) == STATUS_DEVICE_NOT_READY);
+    KeReleaseSpinLock(&Device.FenceLock, irql);
 }
 
 static void TestDpcRetireBudget(void)

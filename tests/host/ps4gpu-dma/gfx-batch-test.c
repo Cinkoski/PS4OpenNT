@@ -92,6 +92,7 @@ typedef struct
     PPS4_SDMA_STATE Sdma;
     SIZE_T SlabSize;
     BOOLEAN GfxEngineWait;
+    PS4_WDDM_TIMES Times;
     PS4_WDDM_ENGINE_WAIT NextWait;
     ULONGLONG LastSdmaFence, SdmaWaitedGfxFence, GfxWaitedSdmaFence, WaitingSdmaFence, WaitingGfxFence;
     volatile LONG64 HwSubmits, Hw3dSdmaCopies, HwNops, HwBlts, HwOverlapBlts, HwFills, HwLinearFills;
@@ -313,7 +314,7 @@ static BOOLEAN Ps4Gfx3dJoinDraws(const ULONG *PreviousIb, PULONG PreviousDwords,
 /* Driver functions */
 
 /* A..Z: draw to target 1; after '2', to target 2; after '0', without overlap. '-' clears,
- * '+' is a dispatch, '?' a draw with a query, '=' an SDMA copy, '~' a buffer copy. */
+ * '+' is a dispatch, '?' a draw with a query, '@' a DrawAuto, '=' an SDMA copy, '~' a buffer copy. */
 static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
 {
     ULONG Count = 0, Target = 1;
@@ -346,6 +347,8 @@ static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
             Cmd->CopyWidth = Cmd->CopyHeight = 1;
             Cmd->SrcPitchBytes = Cmd->DstPitchBytes = 256;
         }
+        if (*Records == '@')
+            Cmd->Version = PS4_WDDM_3D_CMD_VERSION_DRAW_AUTO;
         Cmd->Topology = *Records == '?' ? 9 : 0;
         Cmd->VertexOrIndexCount = *Records;
         Cmd->InstanceCount = Target;
@@ -356,7 +359,7 @@ static ULONG Script(PS4_WDDM_3D_CMD *Cmds, const char *Records)
     return Count;
 }
 
-static PS4_WDDM_3D_CMD Cmds[64];
+static PS4_WDDM_3D_CMD Cmds[PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH + 1];
 static ULONG Next;
 
 static NTSTATUS Resume(ULONG First, ULONG Count)
@@ -504,6 +507,101 @@ static VOID ExpectWaits(const char *Records, const char *Expected)
     }
 }
 
+/* One attempt from the record First on. Cause is what a stall of it would count as. */
+static NTSTATUS Attempt(const char *Records, ULONG First, PS4_WDDM_ENGINE Active, PS4_WDDM_STALL Cause)
+{
+    const NTSTATUS Status = EmitDma(Cmds, First * sizeof(Cmds[0]), Script(Cmds, Records) * sizeof(Cmds[0]),
+                                    FALSE, Active);
+
+    if (Wddm.Times.StallCause != Cause)
+    {
+        fprintf(stderr, "%s: cause %d instead of %d\n", Records, Wddm.Times.StallCause, Cause);
+        exit(1);
+    }
+    return Status;
+}
+
+static VOID TestStallCauses(VOID)
+{
+    const ULONG Record = sizeof(Cmds[0]);
+    char Copies[PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH + 2] = {0};
+
+    /* The other engine: before the first record, and behind the ones that went out. */
+    (VOID)Setup(0, TRUE, "");
+    CHECK(Attempt("=", 0, Ps4WddmEngineGfx, Ps4WddmStallEngine) == STATUS_DEVICE_BUSY);
+    CHECK(Attempt("A=", 0, Ps4WddmEngineGfx, Ps4WddmStallEngine) == STATUS_SUCCESS && Next == Record);
+    CHECK(Attempt("=A", 0, Ps4WddmEngineNone, Ps4WddmStallEngine) == STATUS_SUCCESS && Next == Record);
+    Wddm.GfxEngineWait = TRUE;
+    Wddm.LastGfxFence = 0xFFFF0001ULL;
+    CHECK(Attempt("=", 0, Ps4WddmEngineGfx, Ps4WddmStallEngine) == STATUS_DEVICE_BUSY);
+
+    /* Records without packets in front of the other engine are no wait for it. */
+    (VOID)Setup(0, TRUE, "");
+    CHECK(Attempt("N=", 0, Ps4WddmEngineGfx, Ps4WddmStallOther) == STATUS_SUCCESS && Next == Record);
+    (VOID)Script(Cmds, "=A");
+    Cmds[0].CopyWidth = 0;
+    CHECK(EmitDma(Cmds, 0, 2 * Record, FALSE, Ps4WddmEngineSdma) == STATUS_SUCCESS && Next == Record);
+    CHECK(EmittedEngine == Ps4WddmEngineNone && Wddm.Times.StallCause == Ps4WddmStallOther);
+
+    /* The rings, also when the pool was full in the same attempt. */
+    FreeSubmits = 0;
+    CHECK(Attempt("A", 0, Ps4WddmEngineGfx, Ps4WddmStallRing) == STATUS_DEVICE_BUSY);
+    (VOID)Setup(1, TRUE, "");
+    FreeSubmits = 0;
+    Wddm.GfxIbSlotFence[1] = 10;
+    CHECK(Attempt("AB", 0, Ps4WddmEngineGfx, Ps4WddmStallRing) == STATUS_DEVICE_BUSY);
+    (VOID)Setup(0, TRUE, "");
+    FreeSubmits = 1;
+    CHECK(Attempt("AB", 0, Ps4WddmEngineGfx, Ps4WddmStallRing) == STATUS_SUCCESS && Next == Record);
+    (VOID)Setup(0, TRUE, "");
+    SdmaCommitFull = TRUE;
+    CHECK(Attempt("=A", 0, Ps4WddmEngineSdma, Ps4WddmStallRing) == STATUS_DEVICE_BUSY);
+
+    /* The pool of IB slots. */
+    (VOID)Setup(0, TRUE, "");
+    Wddm.GfxIbSlotFence[1] = 10;
+    CHECK(Attempt("AB", 0, Ps4WddmEngineGfx, Ps4WddmStallSlots) == STATUS_SUCCESS && Next == Record);
+    CHECK(Attempt("AB", 1, Ps4WddmEngineGfx, Ps4WddmStallSlots) == STATUS_DEVICE_BUSY);
+
+    /* DrawAuto reads what the draws before it append. */
+    (VOID)Setup(0, TRUE, "");
+    CHECK(Attempt("A@", 0, Ps4WddmEngineGfx, Ps4WddmStallStream) == STATUS_SUCCESS && Next == Record);
+    CHECK(Attempt("A@", 1, Ps4WddmEngineGfx, Ps4WddmStallStream) == STATUS_DEVICE_BUSY);
+
+    /* More copies than a batch takes. */
+    memset(Copies, '=', sizeof(Copies) - 1);
+    (VOID)Setup(0, TRUE, "");
+    CHECK(Attempt(Copies, 0, Ps4WddmEngineSdma, Ps4WddmStallOther) == STATUS_SUCCESS);
+    CHECK(Next == PS4_WDDM_MAX_3D_SDMA_CMDS_PER_BATCH * Record);
+}
+
+/* Counting changes nothing that goes to a ring, and is off until someone asks. */
+static VOID TestSubmissionCounts(VOID)
+{
+    static const char Expected[] = "HASBSF<==>HWSCSF<=>>";
+    const ULONG End = Script(Cmds, "AB==C=") * sizeof(Cmds[0]);
+    ULONG Offset, On;
+
+    for (On = 0; On < 2; ++On)
+    {
+        (VOID)Setup(1, TRUE, "AB==C=");
+        Wddm.GfxEngineWait = TRUE;
+        Wddm.Times.Enabled = On;
+        Trace[0] = 0;
+        for (Offset = 0; Offset != End; Offset = Next)
+            CHECK(EmitDma(Cmds, Offset, End, FALSE, Ps4WddmEngineGfx) == STATUS_SUCCESS);
+        CHECK(EmitDma(NULL, 0, 0, TRUE, Ps4WddmEngineSdma) == STATUS_SUCCESS);
+        CHECK(!strcmp(Trace, Expected));
+        CHECK(Wddm.Times.GfxIbs == 3 * On && Wddm.Times.GfxFences == 2 * On);
+        CHECK(Wddm.Times.SdmaFences == 3 * On && Wddm.Times.EngineChanges == 3 * On);
+        CHECK(Wddm.Times.EngineWaits == 3 * On);
+        /* A submission that found no room is none. */
+        FreeSubmits = 0;
+        CHECK(EmitDma(Cmds, 0, End, FALSE, Ps4WddmEngineSdma) == STATUS_DEVICE_BUSY);
+        CHECK(Wddm.Times.GfxFences == 2 * On && Wddm.Times.EngineChanges == 3 * On);
+    }
+}
+
 static VOID TestEngineWaits(VOID)
 {
     const SOFTGPU_CMD Fill = {.Magic = 1, .Op = SOFTGPU_CMD_OP_FILL_LINEAR, .Size = sizeof(Fill), .ByteCount = 4};
@@ -587,6 +685,8 @@ int main(void)
 
     TestRingWait();
     TestEngineWaits();
+    TestStallCauses();
+    TestSubmissionCounts();
 
     /* Without the switch, every record has the ring packets it always had. */
     Expect(0, TRUE, "ABC-+D", "HASFHBSFHCSFH-SFH+SFHDSF");
