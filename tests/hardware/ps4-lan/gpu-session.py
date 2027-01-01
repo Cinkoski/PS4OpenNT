@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 
@@ -60,13 +61,24 @@ SCENARIOS = "tests/hardware/ps4-lan/scenarios"
 # Every session starts with these two, in this order.
 BASE = ({"name": "default-gates"}, {"name": "gates-on", "gates": "on"})
 # Counters of "ps4ctl gpu state" that no test may raise.
-COUNTERS = re.compile(r"\b(faults|tdrs|vm_faults)=(\d+)")
+COUNTER_NAMES = ("faults", "tdrs", "vm_faults")
+COUNTERS = re.compile(rf"\b({'|'.join(COUNTER_NAMES)})=(\d+)")
 HANG = re.compile(r"^FAIL .*(?:: hang, no progress|: GPU timeout)|^Stopped after two GPU timeouts",
                   re.M)
 # The programs stop a hung case after 60 s themselves; no output for longer means they cannot.
 SILENCE_LIMIT, PROGRAM_LIMIT = 180, 45 * 60
 # From the worst to the best.
 VERDICTS = ("lost", "hang", "error", "fail", "pass")
+SEARCH_LIMIT = 60
+SEARCH = """
+import json, re, sys
+patterns, text = json.load(sys.stdin)
+lines = text.splitlines()
+print(json.dumps({pattern: [(line[:300].strip(), (match.groups() or (None,))[0])
+                            for line in lines
+                            for match in [re.search(pattern, line[:2000])] if match]
+                  for pattern in patterns}))
+"""
 EXIT_CODES = {"pass": 0, "fail": 1, "blocked": 2, "error": 2, "hang": 3, "lost": 3}
 FAILURES = (OSError, ValueError, subprocess.SubprocessError)
 
@@ -79,9 +91,23 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def matching_lines(pattern, text):
-    """Return the lines of a log that have the regular expression."""
-    return [line[:300].strip() for line in text.splitlines() if re.search(pattern, line[:2000])]
+def search_lines(patterns, text):
+    """Return {pattern: [(line, first group)]} for the lines of a log.
+
+    An expression of a scenario can take forever, and only a process can be stopped everywhere.
+    """
+    if not patterns:
+        return {}
+    try:
+        result = subprocess.run([sys.executable, "-I", "-c", SEARCH], timeout=SEARCH_LIMIT,
+                                input=json.dumps([list(patterns), text]).encode("ascii"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("the regular expressions take too long: "
+                         + ", ".join(patterns)[:500]) from error
+    require(result.returncode == 0, "the search of a log failed: "
+            + result.stderr.decode(errors="replace").strip()[-300:])
+    return json.loads(result.stdout)
 
 
 def describe(error):
@@ -518,7 +544,7 @@ class Session:
         self.console.remote_cmd(f'reg delete "{SAVED}" /f')
 
     def set_gates(self, state):
-        """Open the driver gates for one boot, or close them. This also flushes the registry."""
+        """Open the gates for one boot ("on") or close them ("off"). Always flush the registry."""
         output = self.console.remote_cmd(f'"{STAGE}\\gates.exe" -gates {state}'.rstrip())
         require("error" not in output.lower(), f"cannot switch the driver gates:\n{output}")
         return output
@@ -532,8 +558,13 @@ class Session:
     def disarm(self):
         """Undo arm() and set_values() on a console that did not restart."""
         self.cancel_queue()
-        self.restore_values()
+        self.close_gates()
+
+    def close_gates(self, *, user_mode=True):
+        """Also undo set_values(), and only then: closing deletes the values of all gates."""
         self.set_gates("off")
+        self.restore_values(user_mode=user_mode)
+        self.set_gates("")  # flushes
 
     # ---- registry values of a scenario
 
@@ -675,10 +706,9 @@ class Session:
         """From here on every boot, also one after a crash, has the old drivers."""
         self.restore_image_paths()
         try:
-            self.restore_values(user_mode=False)
             if not self.keep:
                 self.arm("old", self.old)
-            self.set_gates("off")
+            self.close_gates(user_mode=False)
         except FAILURES:
             self.disarm()  # rather the tested drivers than a mixture
             raise
@@ -767,7 +797,7 @@ class Session:
         findings = scenario["findings"]
         for program, arch, args in [(run["program"], arch, run.get("args", [])) for run in runs
                                     for arch in self.programs[run["program"]]
-                                    if run.get("arch", arch) == arch]:
+                                    if (run.get("arch") or arch) == arch]:
             print(f"  {program}-{arch} {' '.join(args)}", flush=True)
             scenario["programs"].append(self.run_program(folder, program, arch, args))
             if scenario["programs"][-1]["outcome"] in ("hang", "lost"):
@@ -782,36 +812,41 @@ class Session:
         if scenario.get("class_key"):
             self.save_log(f'reg query "{scenario["class_key"]}"', f"{name}/driver-key.txt")
         self.get_user_mode_logs(folder)
-        for source, text, patterns in (("ps4gpu.log", log, scenario["expect"]),
-                                       ("the output", outputs, scenario["expect_output"])):
+        expect, forbid, report = scenario["expect"], scenario["forbid"], scenario["report"]
+        stable = [rule["pattern"] for rule in scenario["stable"]]
+        gpu_lines = search_lines([*expect, *forbid, *report, *stable], log)
+        boot_lines = search_lines([*forbid, *report], boot_log)
+        output_lines = search_lines(scenario["expect_output"], outputs)
+        for source, lines, patterns in (("ps4gpu.log", gpu_lines, expect),
+                                        ("the output", output_lines, scenario["expect_output"])):
             for pattern in patterns:
-                if not matching_lines(pattern, text):
+                if not lines[pattern]:
                     findings[f"{source} has no line with {pattern}"] = ""
-        for source, text in (("ps4gpu.log", log), ("lastboot.log", boot_log)):
-            for pattern in scenario["forbid"]:
-                lines = matching_lines(pattern, text)
-                if lines:
-                    findings[f"{source} has a line with {pattern}"] = f": {lines[0]}"
-            for pattern in scenario["report"]:
-                lines = matching_lines(pattern, text)
-                scenario["notes"] += [f"{source}: {line}" for line in lines[:10]]
-                if len(lines) > 10:
-                    scenario["notes"].append(f"{source}: {len(lines) - 10} more with {pattern}")
+        for source, lines in (("ps4gpu.log", gpu_lines), ("lastboot.log", boot_lines)):
+            for pattern in forbid:
+                if lines[pattern]:
+                    findings[f"{source} has a line with {pattern}"] = f": {lines[pattern][0][0]}"
+            for pattern in report:
+                found = lines[pattern]
+                scenario["notes"] += [f"{source}: {line}" for line, _ in found[:10]]
+                if len(found) > 10:
+                    scenario["notes"].append(f"{source}: {len(found) - 10} more with {pattern}")
         for rule in scenario["stable"]:
-            self.compare_repetitions(scenario, rule, log)
-        old = {counter: int(value) for counter, value in COUNTERS.findall(before)}
-        for counter, value in COUNTERS.findall(after):
-            if int(value) > old.get(counter, int(value)) and not scenario["allow_reset"]:
-                findings[f"{counter}= of 'ps4ctl gpu state' grew"] = f" to {value}"
+            self.compare_repetitions(scenario, rule, gpu_lines[rule["pattern"]])
+        if not scenario["allow_reset"]:
+            old, new = (dict(COUNTERS.findall(state)) for state in (before, after))
+            for counter in COUNTER_NAMES:
+                if counter not in old or counter not in new:
+                    findings[f"'ps4ctl gpu state' did not show {counter}="] = ""
+                elif int(new[counter]) > int(old[counter]):
+                    findings[f"{counter}= of 'ps4ctl gpu state' grew"] = f" to {new[counter]}"
 
     @staticmethod
-    def compare_repetitions(scenario, rule, log):
+    def compare_repetitions(scenario, rule, lines):
         """Compare the number in the last matching line with those of the earlier repetitions."""
         pattern = rule["pattern"]
-        found = [match[1] for match in (re.search(pattern, line[:2000])
-                                        for line in log.splitlines()) if match]
         try:
-            number = float(found[-1])
+            number = float(lines[-1][1])
             require(math.isfinite(number), "no number")
         except (IndexError, TypeError, ValueError):
             scenario["findings"][f"ps4gpu.log has no number for {pattern}"] = ""
@@ -914,12 +949,13 @@ class Session:
         require(self.query(*RENAMES) is None, "start the console by hand first")
         self.restore_image_paths()
         self.save_driver_key()
-        self.restore_values()
         self.compare()
         try:
             self.arm("new", self.new)
             if D3D11TEST in self.new:
-                self.set_gates("off")
+                self.close_gates()
+            else:
+                self.restore_values()
         except FAILURES:
             self.disarm()
             raise
@@ -939,8 +975,10 @@ class Session:
             return "error", describe(error)
         stop, verdicts = None, {}
         for number, scenario in enumerate(plan, 1):
-            absent = [run["program"] for run in scenario["run"] or ()
-                      if run["program"] not in self.programs]
+            absent = [f"{run['program']} {run.get('arch') or ''}".strip()
+                      for run in scenario["run"] or ()
+                      if run["program"] not in self.programs or
+                      run.get("arch") not in (None, *self.programs[run["program"]])]
             if stop:
                 scenario["reason"] = stop
             elif scenario["after"] and verdicts[scenario["after"]] != "pass":
@@ -1008,9 +1046,15 @@ def restore_session(address, previous, output, *, ssh_config):
 
 def read_baseline(path):
     """Return the cases and findings of an earlier results.json by scenario."""
-    return {item["name"]: {"cases": worst_cases(item), "findings": list(item["findings"])}
-            for item in json.loads(path.read_text(encoding="utf-8")).get("scenarios", [])
-            if item["verdict"] != "not run"}
+    result = {}
+    for item in json.loads(path.read_text(encoding="utf-8"))["scenarios"]:
+        if item["verdict"] != "not run":
+            # A program that broke off, or ran without the driver, says nothing about its cases.
+            finished = [program for program in item["programs"]
+                        if program["outcome"] == "finished"]
+            result[item["name"]] = {"cases": worst_cases({"programs": finished}),
+                                    "findings": list(item["findings"])}
+    return result
 
 
 def main():

@@ -95,10 +95,17 @@ class Agent:
                 f"pull request {number} comes from a fork and is never tested")
         return pull
 
+    def outdated(self):
+        """Tell if the baseline is from a version of this tool without scenarios."""
+        return self.baseline.is_file() and "scenarios" not in json.loads(
+            self.baseline.read_text(encoding="utf-8"))
+
     def old_baseline(self):
         """Return (commit, changed files) if main has to be tested first, else None."""
         head = self.get("commits/main")["sha"]
         changed = []
+        if self.outdated():
+            return head, changed
         if self.baseline.is_file():
             tested = json.loads(self.baseline.read_text(encoding="utf-8"))["commit"]
             changed = [] if tested == head else self.changes(f"compare/{tested}...{head}")
@@ -163,7 +170,7 @@ class Agent:
         self.report(sha, "pending", "Testing on the console")
         print(f"testing {sha} in {output}", flush=True)
         baseline = None
-        if self.baseline.is_file():
+        if self.baseline.is_file() and not self.outdated():
             baseline = SESSION.read_baseline(self.baseline)
         try:
             result = SESSION.run_session(
@@ -183,7 +190,9 @@ class Agent:
         self.report(sha, STATES[result["verdict"]], result["reason"])
         if number:
             self.gh(f"issues/{number}/comments", {"body": self.comment(sha, result, changed, output)})
-        elif all(scenario["verdict"] in ("pass", "fail") for scenario in result["scenarios"]
+        elif all(scenario["verdict"] in ("pass", "fail") and
+                 all(program["outcome"] == "finished" for program in scenario["programs"])
+                 for scenario in result["scenarios"]
                  if scenario["name"] in [base["name"] for base in SESSION.BASE]):
             self.baseline.write_text(json.dumps({**result, "commit": sha}, indent=2) + "\n",
                                      encoding="utf-8")
@@ -241,7 +250,10 @@ class Agent:
         if not self.bring_back_drivers() or not pending:
             return
         main = self.old_baseline()
-        if main and self.test(main[0], None, main[1]) is not None:
+        state = self.test(main[0], None, main[1]) if main else None
+        if state is not None:
+            if state != "wait" and self.outdated():
+                self.baseline.unlink()  # main gave no new one; do not test it forever
             return
         for number in pending:
             state = self.test(self.pull(number)["head"]["sha"], number,
