@@ -120,6 +120,7 @@ Only `name` is required. Names are unique in all files.
 | `report` | the same for lines that only appear in the results, at most 10 for each expression and log |
 | `expect_output` | the same for the output of the programs, for example `gates open:.* msaa-targets` |
 | `repeat` | the number of restarts and runs, at most 10; the first failure ends them. The values are set again for each |
+| `stable` | with `repeat`: `[{"pattern": "GFX7 timestamps use (\\d+) Hz", "tolerance": 0.005}]`. The expression has one group, a number in `ps4gpu.log`; the last matching line counts. The largest and the smallest number of all repetitions may differ by this part of the largest, here 0.5%. A repetition without the line fails |
 | `after` | the name of a scenario that must pass first, in all its repetitions; otherwise this one does not run |
 | `wait` | seconds between the start and the first program, at most 600 |
 | `allow_reset` | `true` if the programs may cause a fault or a reset of the GPU |
@@ -133,6 +134,9 @@ of the programs, `ps4gpu.log`, `lastboot.log`, `gpu-state-before.txt`, `gpu-stat
 what the driver wrote to its key, such as `WddmGpuVaProbeLast`. If the console does not come back from
 such a start, the next session, or the agent when it brings the previous drivers back, prints that
 key and saves it in its own folder before it changes anything there.
+
+The summary also lists the cases that were skipped for another reason than a closed driver gate, for
+example without a desktop. They fail only under the rule above.
 
 The values are in place for one start of the driver and are put back right after it, before the
 programs run, so a hang does not repeat them. Values that begin with `Umd` stay until the programs

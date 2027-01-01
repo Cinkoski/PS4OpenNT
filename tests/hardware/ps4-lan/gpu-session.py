@@ -13,6 +13,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import math
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
@@ -174,7 +175,7 @@ def check_scenario(item):
 
     defaults = {"gates": "default", "registry": {}, "run": None, "expect": [], "forbid": [],
                 "expect_output": [], "report": [], "repeat": 1, "after": None, "wait": 0,
-                "allow_reset": False}
+                "allow_reset": False, "stable": []}
     require(isinstance(item, dict) and isinstance(item.get("name"), str) and
             re.fullmatch(r"[A-Za-z0-9][ -~]{0,79}", item["name"]), "a scenario has no valid name")
     name = item["name"]
@@ -197,11 +198,20 @@ def check_scenario(item):
             require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", value),
                     f"{name}: not a registry value name: {value!r}")
             require(type(data) is int and 0 <= data <= 0xffffffff, f"{name}: {value} is no DWORD")
-    for key in ("expect", "forbid", "expect_output", "report"):
-        require(text_list(result[key], 50, r"[^\r\n]{1,300}"), f"{name}: wrong {key}")
-        for pattern in result[key]:
+    stable = result["stable"]
+    require(isinstance(stable, list) and all(
+        isinstance(rule, dict) and set(rule) == {"pattern", "tolerance"} and
+        type(rule["tolerance"]) in (int, float) and 0 <= rule["tolerance"] <= 1
+        for rule in stable), f"{name}: stable needs a pattern and a tolerance from 0 to 1")
+    require(not stable or result["repeat"] > 1, f"{name}: stable needs repeat")
+    patterns = {key: result[key] for key in ("expect", "forbid", "expect_output", "report")}
+    patterns["stable"] = [rule["pattern"] for rule in stable]
+    for key, items in patterns.items():
+        require(text_list(items, 50, r"[^\r\n]{1,300}"), f"{name}: wrong {key}")
+        for pattern in items:
             try:
-                re.compile(pattern)
+                groups = re.compile(pattern).groups
+                require(key != "stable" or groups == 1, f"{name}: {pattern} needs one group")
             except (re.error, OverflowError, RecursionError) as error:
                 raise ValueError(f"{name}: wrong regular expression {pattern}: {error}") from error
     if result["run"] is not None:
@@ -358,6 +368,12 @@ def summary(result):
                            ("Reported lines", "notes")):
             if scenario[key]:
                 lines += [f"  {title}:", *(f"    {line}" for line in scenario[key])]
+        skips = {f"{program['name']}: {line}": None for program in scenario["programs"]
+                 for line in program["lines"].values()
+                 if line.startswith("SKIP ") and "driver gate off" not in line}
+        if skips:
+            lines += ["  Skipped, and not because of a driver gate:",
+                      *(f"    {line}" for line in skips)]
     if result["left_out"]:
         lines += ["", "Left out: " + " ".join(result["left_out"])]
     if not result["compared"]:
@@ -781,10 +797,30 @@ class Session:
                 scenario["notes"] += [f"{source}: {line}" for line in lines[:10]]
                 if len(lines) > 10:
                     scenario["notes"].append(f"{source}: {len(lines) - 10} more with {pattern}")
+        for rule in scenario["stable"]:
+            self.compare_repetitions(scenario, rule, log)
         old = {counter: int(value) for counter, value in COUNTERS.findall(before)}
         for counter, value in COUNTERS.findall(after):
             if int(value) > old.get(counter, int(value)) and not scenario["allow_reset"]:
                 findings[f"{counter}= of 'ps4ctl gpu state' grew"] = f" to {value}"
+
+    @staticmethod
+    def compare_repetitions(scenario, rule, log):
+        """Compare the number in the last matching line with those of the earlier repetitions."""
+        pattern = rule["pattern"]
+        found = [match[1] for match in (re.search(pattern, line[:2000])
+                                        for line in log.splitlines()) if match]
+        try:
+            number = float(found[-1])
+            require(math.isfinite(number), "no number")
+        except (IndexError, TypeError, ValueError):
+            scenario["findings"][f"ps4gpu.log has no number for {pattern}"] = ""
+            return
+        numbers = scenario["numbers"].setdefault(pattern, [])
+        numbers.append(number)
+        if max(numbers) - min(numbers) > rule["tolerance"] * max(map(abs, numbers)):
+            scenario["findings"][f"the number of {pattern} changes between repetitions"] = \
+                ": " + ", ".join(f"{number:.15g}" for number in numbers)
 
     def get_user_mode_logs(self, folder):
         try:
@@ -941,7 +977,7 @@ def run_session(address, package, output, *, ssh_config, baseline=None, skip=(),
     plan = load_scenarios(sources, changed=changed, only=only)
     for scenario in plan:
         scenario.update(verdict="not run", reason="", programs=[], findings={}, problems=[],
-                        known=[], notes=[])
+                        known=[], notes=[], numbers={})
     print("scenarios: " + ", ".join(scenario["name"] for scenario in plan), flush=True)
     session = Session(CONSOLE.Console(address, ssh_config), files, output,
                       skip=left_out, keep=keep, baseline=baseline)

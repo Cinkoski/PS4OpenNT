@@ -547,6 +547,34 @@ class SessionTest(unittest.TestCase):
         result = self.session(failing, baseline=baseline)
         self.assertEqual((result["verdict"], len(result["scenarios"][2]["known"])), ("pass", 1))
 
+    def test_number_is_compared_between_repetitions(self):
+        def boot(count):
+            self.console.log = f"early use 1 Hz\nclock use {99762000 + 100000 * count} Hz (measured)\n"
+
+        self.console.on_boot = boot
+        rule = {"pattern": r"clock use (\d+) Hz \(measured\)", "tolerance": 0.0015}
+        self.scenario({"name": "clock", "repeat": 3, "run": [], "stable": [rule]})
+        result = self.session(only=["clock"])
+        self.assertEqual(result["scenarios"][0]["problems"], [
+            f"the number of {rule['pattern']} changes between repetitions: "
+            "99862000, 99962000, 100062000"])
+        self.console.boots.clear()
+        rule["tolerance"] = 0.01
+        self.scenario({"name": "clock", "repeat": 3, "run": [], "stable": [rule]})
+        self.assertEqual(self.session(only=["clock"])["verdict"], "pass")
+        rule["pattern"] = "no (x)"
+        self.scenario({"name": "clock", "repeat": 3, "run": [], "stable": [rule]})
+        self.assertEqual(self.session(only=["clock"])["scenarios"][0]["problems"],
+                         ["ps4gpu.log has no number for no (x)"])
+
+    def test_skips_without_a_gate_are_listed(self):
+        text = D3D11 + "SKIP c: hr=0x80004001, driver gate off: tess (x)\r\n"
+        result = self.session({**GOOD, "ps4d3d11test-x64": (0, text)})
+        report = GPU.summary(result)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertIn("because of a driver gate:\n    ps4d3d11test-x64: SKIP b: gate\n", report)
+        self.assertNotIn("SKIP c", report)
+
     def test_repeat_stops_at_the_first_failure(self):
         self.scenario({"name": "often", "repeat": 3})
         self.outputs_from_boot(2, {**GOOD, "ps4d3d9test-x86": (1, D3D9 + "FAIL two: bad\r\n")})
@@ -586,6 +614,9 @@ class SessionTest(unittest.TestCase):
         run = lambda **values: {"name": "x", "run": [{"program": "ps4d3d11test", **values}]}
         for item in (
                 {}, {"name": "x\n"}, {"name": "x", "surprise": 1}, {"name": "x", "gates": "maybe"},
+                {"name": "x", "stable": [{"pattern": "(1)", "tolerance": 0}]},
+                {"name": "x", "repeat": 2, "stable": [{"pattern": "1", "tolerance": 0}]},
+                {"name": "x", "repeat": 2, "stable": [{"pattern": "(1)", "tolerance": 2}]},
                 {"name": "x", "report": "late"}, {"name": "x", "repeat": 0}, {"name": "x", "repeat": True}, {"name": "x", "wait": 601},
                 {"name": "x", "registry": {"system": {}}}, {"name": "x", "expect": ["("]},
                 {"name": "x", "registry": {"service": {"A B": 1}}},
