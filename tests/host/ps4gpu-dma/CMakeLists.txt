@@ -146,6 +146,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ps4gpu.qualification_probe_contract
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/qualification-probe-contract-test.py)
+    add_test(NAME ps4gpu.memory_scenarios
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/memory-scenarios-test.py)
 
     find_program(PS4GPU_LLVM_MC llvm-mc)
     find_program(PS4GPU_LLVM_OBJCOPY llvm-objcopy)

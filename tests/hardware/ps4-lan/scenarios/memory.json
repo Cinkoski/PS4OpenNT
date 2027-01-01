@@ -1,0 +1,88 @@
+{
+  "scenarios": [
+    {
+      "name": "memory_baseline",
+      "gates": "on",
+      "expect": [
+        "PS4GPU: WDDM VRAM segment \\d+ "
+      ],
+      "forbid": [
+        "ps4gpu: GART invalidate (unconfirmed|not confirmed|not attributable): ",
+        "ps4gpu: GART external (map|unmap) quarantined: ",
+        "ps4gpu: GTT (allocation|free) quarantined: ",
+        "ps4gpu: GMC7 VMID \\d+ quarantined, ",
+        "PS4GPU: startup DMA quarantined ",
+        "PS4GPU: cannot map WDDM VRAM; local segment disabled",
+        "ps4gpu: IH VM fault #",
+        "ps4gpu: GFX7 WDDM engine reset (complete|failed) "
+      ]
+    },
+    {
+      "name": "memory_reset",
+      "gates": "default",
+      "after": "memory_baseline",
+      "registry": {"class": {"WddmGfxResetProbe": 1}},
+      "run": [{"program": "ps4memtest"}, {"program": "ps4d3d9test"}],
+      "expect": [
+        "PS4GPU: WddmGfxResetProbe one-shot opt-in consumed \\(value=1\\)",
+        "ps4gpu: GFX7 reset probe verified stop ",
+        "ps4gpu: GFX7 reset probe rearmed RB0 ",
+        "PS4GPU: WddmGfxResetProbe result=0x00000000",
+        "PS4GPU: WDDM VRAM segment \\d+ "
+      ],
+      "forbid": [
+        "ps4gpu: GART invalidate (unconfirmed|not confirmed|not attributable): ",
+        "ps4gpu: GFX7 reset probe failed at ",
+        "PS4GPU: GFX reset probe (SDMA drain|preflight) refused",
+        "PS4GPU: startup DMA quarantined "
+      ]
+    },
+    {
+      "name": "memory_vmid_stall",
+      "gates": "default",
+      "after": "memory_reset",
+      "repeat": 2,
+      "registry": {"class": {"WddmGpuVaProbe": 22}},
+      "run": [{"program": "ps4memtest"}, {"program": "ps4d3d9test"}],
+      "expect": [
+        "PS4GPU: WddmGpuVaProbe one-shot opt-in consumed \\(value=22\\)",
+        "ps4gpu: GFX7 hard-hang probe confirmed \\(vmid=1 fence=\\d+\\); gate retained until reset",
+        "PS4GPU: WDDM GPUVA hard hang reached TDR vmid=1 fence=\\d+",
+        "ps4gpu: GFX7 WDDM engine reset complete aborted-through=\\d+ recovery=\\d+",
+        "PS4GPU: WDDM GPUVA hard hang recovered vmid=1 recovery-fence=\\d+ tdr=1\\b",
+        "PS4GPU: WDDM GPUVA probe PASSED: native GFX hard hang, reset, restart and recovery submit",
+        "PS4GPU: WDDM VRAM segment \\d+ "
+      ],
+      "forbid": [
+        "ps4gpu: GART invalidate (unconfirmed|not confirmed|not attributable): ",
+        "PS4GPU: WDDM GPUVA probe FAILED stage=",
+        "ps4gpu: GFX7 WDDM engine reset failed at ",
+        "PS4GPU: startup DMA quarantined "
+      ]
+    },
+    {
+      "name": "memory_vmid_fault",
+      "gates": "default",
+      "after": "memory_vmid_stall",
+      "repeat": 2,
+      "registry": {"class": {"WddmGpuVaProbe": 23}},
+      "run": [{"program": "ps4memtest"}, {"program": "ps4d3d9test"}],
+      "expect": [
+        "PS4GPU: WddmGpuVaProbe one-shot opt-in consumed \\(value=23\\)",
+        "PS4GPU: WDDM GPUVA hard hang reached TDR vmid=1 fence=\\d+",
+        "ps4gpu: GFX7 WDDM engine reset complete aborted-through=\\d+ recovery=\\d+",
+        "PS4GPU: WDDM GPUVA unmapped IB stalled GFX addr=0x4000 status=0x[0-9a-f]{8} client=0x[0-9a-f]{8} faults=[1-9]",
+        "PS4GPU: WDDM GPUVA hard hang recovered vmid=1 recovery-fence=\\d+ tdr=1\\b",
+        "PS4GPU: WDDM GPUVA probe PASSED: unmapped GFX IB fault, reset, restart and recovery submit",
+        "PS4GPU: WDDM VRAM segment \\d+ "
+      ],
+      "forbid": [
+        "ps4gpu: GART invalidate (unconfirmed|not confirmed|not attributable): ",
+        "PS4GPU: WDDM GPUVA probe FAILED stage=",
+        "PS4GPU: WDDM GPUVA unmapped IB did not stall GFX ",
+        "ps4gpu: GFX7 WDDM engine reset failed at ",
+        "PS4GPU: startup DMA quarantined "
+      ]
+    }
+  ]
+}

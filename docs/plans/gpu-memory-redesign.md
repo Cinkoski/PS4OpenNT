@@ -104,6 +104,8 @@ Open points: `GpuVaMap` and the open of the creator's handle run in the same cal
 
 ## Console probes
 
+`tests/hardware/ps4-lan/scenarios/memory.json` describes 1a to 1c for the automatic tests, with `ps4memtest` after each restart. The steps below are for a run by hand.
+
 Use a medium with offline rollback, and a build with `PS4GPU_ENABLE_VIDMM_VRAM`. Each probe value is a `REG_DWORD` in the `ps4gpu` driver key, not in `Parameters`. The driver deletes it before the probe. Read `C:\Windows\ps4gpu.log` after the boot, and `WddmGpuVaProbeLast` if the console did not return. Find the driver key first:
 
 ```bat
