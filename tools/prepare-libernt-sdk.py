@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(
     encoding="ascii"
 ).strip()
+# The same as in export-libernt-sdk.py.
+SDK_FORMAT = 2
 
 # The SDK builds none of the optional source feeds or prebuilt payloads.
 SDK_CONFIGURE_OPTIONS = (
@@ -39,6 +41,7 @@ COMMON_SDK_TARGETS = (
     "msvcrtex",
     "uuid",
     "dxguid",
+    "dx10guid",
     "wine",
     "wine_dll_register",
     "pseh",
@@ -81,6 +84,8 @@ COMMON_IMPORTS = (
     "d3d9",
     "d3d11",
     "d3d12",
+    "d3dcompiler_47",
+    "dxgi",
     "dxva2",
     "gdi32",
     "kernel32",
@@ -285,7 +290,8 @@ def main() -> int:
                     manifest_path.read_text(encoding="utf-8")
                 )
                 sdk_current = (
-                    manifest.get("revision") == PIN
+                    manifest.get("format") == SDK_FORMAT
+                    and manifest.get("revision") == PIN
                     and manifest.get("arch") == arch
                 )
             except (OSError, json.JSONDecodeError):

@@ -107,10 +107,13 @@ class CommandTest(unittest.TestCase):
             root = Path(directory)
             (root / "sdk/amd64").mkdir(parents=True)
             (root / "sdk/amd64/manifest.json").write_text(
-                json.dumps({"revision": ps4nt.PIN, "arch": "amd64"}))
-            output = dry_run("build-drivers", "ps4icc", "--work-dir", str(root / "work"),
-                             "--sdk-root", str(root / "sdk"))
-            self.assertNotIn("prepare-libernt-sdk.py", output)
+                json.dumps({"format": ps4nt.SDK_FORMAT, "revision": ps4nt.PIN, "arch": "amd64"}))
+            arguments = ("build-drivers", "ps4icc", "--work-dir", str(root / "work"),
+                         "--sdk-root", str(root / "sdk"))
+            self.assertNotIn("prepare-libernt-sdk.py", dry_run(*arguments))
+            (root / "sdk/amd64/manifest.json").write_text(
+                json.dumps({"format": 1, "revision": ps4nt.PIN, "arch": "amd64"}))
+            self.assertIn("prepare-libernt-sdk.py", dry_run(*arguments))
 
     def test_overlay_uses_the_names_libernt_uses(self):
         text = ps4nt.overlay_list([

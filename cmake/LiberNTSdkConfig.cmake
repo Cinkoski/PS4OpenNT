@@ -34,6 +34,7 @@ set(LIBERNT_SDK_HOSTENTRY_SOURCE
     "${LIBERNT_SDK_ROOT}/runtime/libernt/hostentry.c")
 set(LIBERNT_SDK_HOSTCHECK_SOURCE
     "${LIBERNT_SDK_ROOT}/runtime/libernt/hostcheck.c")
+set(LIBERNT_SDK_WINE_D3D11_TESTS "${LIBERNT_SDK_ROOT}/tests/d3d11")
 
 function(_libernt_sdk_import _name _path)
     if(TARGET "LiberNT::${_name}")

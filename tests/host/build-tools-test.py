@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,8 @@ def check_prepare_rerun(root: Path) -> None:
     sdk = root / "sdk"
     (sdk / "amd64").mkdir(parents=True)
     (sdk / "amd64/manifest.json").write_text(
-        json.dumps({"revision": prepare.PIN, "arch": "amd64"}),
+        json.dumps({"format": prepare.SDK_FORMAT, "revision": prepare.PIN,
+                    "arch": "amd64"}),
         encoding="utf-8",
     )
     # Git runs for real; the LiberNT configure and Ninja steps do not.
@@ -68,6 +70,17 @@ def check_prepare_rerun(root: Path) -> None:
         assert prepare.main() == 0
 
 
+def check_sdk_format() -> None:
+    """A tool that disagrees would prepare the SDK again in every build, or never."""
+    formats = {
+        re.search(r"^SDK_FORMAT = (\d+)$", (ROOT / "tools" / name).read_text(
+            encoding="utf-8"), re.M)[1]
+        for name in ("ps4nt.py", "prepare-libernt-sdk.py", "export-libernt-sdk.py")
+    }
+    assert len(formats) == 1, formats
+
+
+check_sdk_format()
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     check_prepare_rerun(root / "prepare")

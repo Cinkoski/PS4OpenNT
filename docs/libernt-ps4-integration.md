@@ -38,7 +38,9 @@ The resulting SDK roots are:
 The default SDK work directory is `out/libernt-<pinned-revision>/`. It is a
 pin-owned build cache: the clean LiberNT checkout and configured Ninja trees
 are reused until the pinned revision changes. SDK exports are skipped when the
-existing manifest already matches the pin.
+existing manifest already matches the pin and the format of the SDK. Raise
+`SDK_FORMAT` in `export-libernt-sdk.py`, `prepare-libernt-sdk.py` and `ps4nt.py`
+when a change of these tools adds something that a component needs.
 
 Each root is self-contained. Static archives are repacked as normal archives,
 so a component link does not depend on object files left in a LiberNT build
