@@ -4,9 +4,9 @@
 
 Runs on a PC next to the console. For each pull request given with --pr it waits for the
 "Boot image" workflow, downloads the driver package with the gh tool, runs gpu-session.py,
-reports a commit status and a comment, and exits. It tests main first when the baseline is
-missing or old. Only branches of the repository itself are tested, never those of forks.
-No code of a pull request runs on the PC. See docs/testing/gpu-automation.md.
+reports a commit status and a comment, and exits. The scenarios come from the tested commit. It
+tests main first when the baseline is missing or old. Only branches of the repository itself are
+tested, never those of forks. No code of a pull request runs on the PC. See docs/testing/gpu-automation.md.
 """
 
 import argparse
@@ -34,8 +34,8 @@ ARTIFACT = "ps4-drivers-"
 STATES = {"pass": "success", "fail": "failure", "hang": "failure", "lost": "failure",
           "error": "error"}
 # Changes that reach the drivers or tests of a session ...
-TESTED = ("drivers/gpu/", "drivers/icc/", "tests/hardware/ps4d3d9test/",
-          "tests/hardware/ps4d3d11test/", "sdk/", "cmake/", "package/")
+TESTED = re.compile(r"drivers/(gpu|icc)/|sdk/|cmake/|package/|tests/hardware/ps4[a-z0-9]+test/|"
+                    + re.escape(SESSION.SCENARIOS + "/"))
 # ... and those that only new media can bring to a console.
 MEDIA = ("boot/", "platform/", "integration/", "drivers/")
 GPU_LOG = re.compile(r"hang|fail|error|timeout|bugcheck|fault|case=", re.I)
@@ -95,14 +95,21 @@ class Agent:
                 f"pull request {number} comes from a fork and is never tested")
         return pull
 
+    def outdated(self):
+        """Tell if the baseline is from a version of this tool without scenarios."""
+        return self.baseline.is_file() and "scenarios" not in json.loads(
+            self.baseline.read_text(encoding="utf-8"))
+
     def old_baseline(self):
         """Return (commit, changed files) if main has to be tested first, else None."""
         head = self.get("commits/main")["sha"]
         changed = []
+        if self.outdated():
+            return head, changed
         if self.baseline.is_file():
             tested = json.loads(self.baseline.read_text(encoding="utf-8"))["commit"]
             changed = [] if tested == head else self.changes(f"compare/{tested}...{head}")
-            if not any(path.startswith(TESTED) for path in changed):
+            if not any(TESTED.match(path) for path in changed):
                 return None
         # A result that main already has is not repeated.
         if self.status(head)[0] not in (None, "pending"):
@@ -132,7 +139,7 @@ class Agent:
 
     def test(self, sha, number, changed):
         """Return the reported state, None without a build, "wait" without a console."""
-        if number and not any(path.startswith(TESTED) for path in changed):
+        if number and not any(TESTED.match(path) for path in changed):
             media = [path for path in changed if path.startswith(MEDIA)]
             if media:
                 self.report(sha, "error", "Not tested: these changes need new boot media")
@@ -163,12 +170,12 @@ class Agent:
         self.report(sha, "pending", "Testing on the console")
         print(f"testing {sha} in {output}", flush=True)
         baseline = None
-        if self.baseline.is_file():
+        if self.baseline.is_file() and not self.outdated():
             baseline = SESSION.read_baseline(self.baseline)
         try:
             result = SESSION.run_session(
                 self.args.console, package, output, ssh_config=self.args.ssh_config,
-                baseline=baseline, skip=self.args.skip)
+                baseline=baseline, skip=self.args.skip, changed=changed if number else None)
         except FAILURES as error:
             self.report(sha, "error", f"Not tested: {describe(error)}")
             return "error"
@@ -178,26 +185,36 @@ class Agent:
         if result["verdict"] == "blocked":
             self.report(sha, "pending", f"Waiting for the console: {result['reason']}")
             return "wait"
-        if result["verdict"] == "lost" and not result["programs"]:
+        if result["left_behind"]:
             self.restore.write_text(str(output / "previous"), encoding="utf-8")
         self.report(sha, STATES[result["verdict"]], result["reason"])
         if number:
             self.gh(f"issues/{number}/comments", {"body": self.comment(sha, result, changed, output)})
-        elif result["programs"] and all(program["outcome"] == "finished"
-                                        for program in result["programs"]):
+        elif all(scenario["verdict"] in ("pass", "fail") and
+                 all(program["outcome"] == "finished" for program in scenario["programs"])
+                 for scenario in result["scenarios"]
+                 if scenario["name"] in [base["name"] for base in SESSION.BASE]):
             self.baseline.write_text(json.dumps({**result, "commit": sha}, indent=2) + "\n",
                                      encoding="utf-8")
         return STATES[result["verdict"]]
 
     def comment(self, sha, result, changed, output):
-        log = output / "gpu-after-tests.log"
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines() \
-            if log.is_file() else []
-        evidence = [line[:300] for line in lines if GPU_LOG.search(line)][-40:]
+        # The logs are in the order of the scenarios. Those that failed tell more.
+        failed = {f"{number:02}" for number, scenario in enumerate(result["scenarios"], 1)
+                  if scenario["verdict"] not in ("pass", "not run")}
+        logs = sorted(output.rglob("ps4gpu.log"))
+        logs = [log for log in logs
+                if log.relative_to(output).parts[0].split("-")[0] in failed] or logs[-1:]
+        evidence = []
+        for log in logs[:5]:
+            lines = [line[:300] for line in log.read_text(
+                encoding="utf-8", errors="replace").splitlines() if GPU_LOG.search(line)]
+            if lines:
+                evidence += [f"{log.relative_to(output).parent.as_posix()}:", *lines[-20:], ""]
         parts = [f"**PS4 GPU tests: {result['verdict']}** for {sha}, merged into its base.", "",
                  self.fence(SESSION.summary(result)[:20000])]
         media = sorted({"/".join(path.split("/")[:2]) for path in changed
-                        if path.startswith(MEDIA) and not path.startswith(TESTED)})
+                        if path.startswith(MEDIA) and not TESTED.match(path)})
         if media:
             parts += ["", "**Not tested**, because only new boot media can activate it: "
                       + ", ".join(f"`{path}`" for path in media)]
@@ -233,7 +250,10 @@ class Agent:
         if not self.bring_back_drivers() or not pending:
             return
         main = self.old_baseline()
-        if main and self.test(main[0], None, main[1]) is not None:
+        state = self.test(main[0], None, main[1]) if main else None
+        if state is not None:
+            if state != "wait" and self.outdated():
+                self.baseline.unlink()  # main gave no new one; do not test it forever
             return
         for number in pending:
             state = self.test(self.pull(number)["head"]["sha"], number,
