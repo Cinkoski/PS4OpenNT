@@ -21,15 +21,14 @@
 /* A check in a loop can fail thousands of times. The result has the count. */
 #define MAX_LINES 30
 
-enum { EXIT_OK, EXIT_FAILURES, EXIT_NOT_TESTED, EXIT_HANG };
-
 typedef struct
 {
     char Line[400];
     UINT Length, Lines;
     char Failure[240];      /* the first failed check */
     char Last[240];
-    BOOL DeviceLost, HasResult;
+    char Lost[240];         /* the line that shows the loss of the device */
+    BOOL HasResult;
     WINE_RESULT Result;
 } OUTPUT;
 
@@ -76,9 +75,9 @@ static void EndLine(OUTPUT *Output)
     if (!Output->Failure[0] && strstr(Output->Line, "Test failed: "))
         strcpy(Output->Failure, Output->Last);
     /* DXGI_ERROR_DEVICE_REMOVED, _HUNG and _RESET: the driver was reset after a hang. */
-    if (strstr(Output->Line, "0x887a0005") || strstr(Output->Line, "0x887a0006") ||
-        strstr(Output->Line, "0x887a0007"))
-        Output->DeviceLost = TRUE;
+    if (!Output->Lost[0] && (strstr(Output->Line, "0x887a0005") || strstr(Output->Line, "0x887a0006") ||
+                             strstr(Output->Line, "0x887a0007")))
+        strcpy(Output->Lost, Output->Last);
     /* The indentation keeps these lines apart from the results. */
     if (Output->Lines++ < MAX_LINES)
         Print("  %s", Output->Line);
@@ -95,7 +94,22 @@ static void AddOutput(OUTPUT *Output, const char *Bytes, DWORD Count)
     }
 }
 
-/* Run this program again with one argument. Return FALSE if it had to be stopped. */
+/* A job that ends its processes, also those that a test starts, when its handle closes. */
+static HANDLE NewJob(void)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Limits = {{{{0}}}};
+    HANDLE Job = CreateJobObjectA(NULL, NULL);
+
+    Limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (Job && !SetInformationJobObject(Job, JobObjectExtendedLimitInformation, &Limits, sizeof(Limits)))
+    {
+        CloseHandle(Job);
+        return NULL;
+    }
+    return Job;
+}
+
+/* Run this program again with one argument. Return FALSE after a hang or the loss of the device. */
 static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
 {
     SECURITY_ATTRIBUTES Inherit = {sizeof(Inherit), NULL, TRUE};
@@ -103,7 +117,7 @@ static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
     PROCESS_INFORMATION Process;
     char Path[MAX_PATH], Command[MAX_PATH + 100], Bytes[1024];
     DWORD Start = GetTickCount(), Available, Count;
-    HANDLE Read, Write;
+    HANDLE Read, Write, Job;
     BOOL Ended = FALSE;
 
     memset(Output, 0, sizeof(*Output));
@@ -118,7 +132,7 @@ static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
     SetHandleInformation(Read, HANDLE_FLAG_INHERIT, 0);
     Startup.dwFlags = STARTF_USESTDHANDLES;
     Startup.hStdOutput = Startup.hStdError = Write;
-    if (!CreateProcessA(Path, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process))
+    if (!CreateProcessA(Path, Command, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &Startup, &Process))
     {
         Print("  cannot start %s (error %lu)", Path, GetLastError());
         CloseHandle(Write);
@@ -126,6 +140,14 @@ static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
         return TRUE;
     }
     CloseHandle(Write);
+    Job = NewJob();
+    if (!Job || !AssignProcessToJobObject(Job, Process.hProcess))
+    {
+        Print("  cannot put the process into a job (error %lu)", GetLastError());
+        TerminateProcess(Process.hProcess, EXIT_NOT_TESTED);
+    }
+    else
+        ResumeThread(Process.hThread);
     for (;;)
     {
         /* Look first if it has ended, so that nothing it wrote before is lost. */
@@ -134,10 +156,10 @@ static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
                ReadFile(Read, Bytes, sizeof(Bytes), &Count, NULL))
         {
             AddOutput(Output, Bytes, Count);
-            if (GetTickCount() - Start > Timeout * 1000)
+            if (Output->Lost[0] || GetTickCount() - Start > Timeout * 1000)
                 break;
         }
-        if (Ended || GetTickCount() - Start > Timeout * 1000)
+        if (Ended || Output->Lost[0] || GetTickCount() - Start > Timeout * 1000)
             break;
     }
     EndLine(Output);
@@ -145,12 +167,21 @@ static BOOL RunProcess(const char *Argument, OUTPUT *Output, DWORD *ExitCode)
         Print("  and %u more lines", Output->Lines - MAX_LINES);
     if (Ended)
         GetExitCodeProcess(Process.hProcess, ExitCode);
-    else
-        TerminateProcess(Process.hProcess, EXIT_HANG);
+    if (Job)
+        CloseHandle(Job);
     CloseHandle(Process.hThread);
     CloseHandle(Process.hProcess);
     CloseHandle(Read);
-    return Ended;
+    return Ended && !Output->Lost[0];
+}
+
+/* Several hangs within a minute end in a blue screen, so nothing runs after one. */
+static void PrintHang(const char *Name, const OUTPUT *Output)
+{
+    if (Output->Lost[0])
+        Print("FAIL %s: GPU timeout, the device was lost; stopping here; %s", Name, Output->Lost);
+    else
+        Print("FAIL %s: hang, no progress: still running after %lu s; stopping here", Name, Timeout);
 }
 
 /* The process that RunProcess() started. */
@@ -176,18 +207,11 @@ static int RunTest(const char *Name)
     Print("RUN  %s", Name);
     if (!RunProcess(Name, &Output, &ExitCode))
     {
-        Print("FAIL %s: hang, no progress: still running after %lu s; stopping here", Name, Timeout);
+        PrintHang(Name, &Output);
         Print("To continue: run the other tests by name, or all but this one with -skip %s", Name);
         return -1;
     }
-    /* Several hangs within a minute end in a blue screen. */
-    if (Output.DeviceLost)
-    {
-        Print("FAIL %s: GPU timeout, the device was lost; stopping here; first: %s", Name,
-              Output.Failure[0] ? Output.Failure : Output.Last);
-        return -1;
-    }
-    if (!Output.HasResult)
+    if (!IsComplete(Output.HasResult, Result->Bad, ExitCode))
     {
         Print("FAIL %s: the process ended with code 0x%08lx; last line: %s", Name, ExitCode,
               Output.Last[0] ? Output.Last : "none");
@@ -264,7 +288,7 @@ int main(int argc, char **argv)
         Print("Log: cannot write " LOG_PATH);
     if (!RunProcess("device", &Output, &ExitCode))
     {
-        Print("FAIL (device creation): hang, no progress: still running after %lu s", Timeout);
+        PrintHang("(device creation)", &Output);
         return EXIT_HANG;
     }
     if (ExitCode != EXIT_OK)
