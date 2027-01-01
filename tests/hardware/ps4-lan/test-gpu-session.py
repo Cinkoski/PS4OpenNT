@@ -57,7 +57,7 @@ class FakeConsole(CONSOLE.Console):
         self.refuse = self.dead = self.gpu_broken = False
         self.on_boot = None
         self.driver_values = []     # what the driver saw at each start
-        self.log, self.faults = "log\n", [0]
+        self.log, self.boot_log, self.faults = "log\n", "log\n", [0]
 
     def exists(self, folder):
         return any(path.startswith(folder.lower() + "\\") for path in self.files)
@@ -68,6 +68,8 @@ class FakeConsole(CONSOLE.Console):
         if command == "help":
             return "Also available: Windows cmd.exe (shell and exec) and SFTP.\n"
         if command in ("gpu-log", "boot-log"):
+            if command == "boot-log":
+                return self.boot_log
             return "quarantined" if self.gpu_broken else self.log
         if command == "ps4ctl gpu state":
             return STATE.format(self.faults.pop(0) if len(self.faults) > 1 else self.faults[0])
@@ -446,9 +448,12 @@ class SessionTest(unittest.TestCase):
         self.console.on_boot = die
         self.assertEqual(self.session(only=["values"])["verdict"], "lost")
         self.assertIn("gfxa", self.console.registry[ADAPTER.lower()])
+        self.console.registry[ADAPTER.lower()]["wddmgpuvaprobelast"] = "REG_BINARY", "16000000"
         self.console.dead, self.console.on_boot = False, None
         GPU.restore_session("192.0.2.1", self.root / "session-1/previous", self.root / "restore",
                             ssh_config="config")
+        self.assertIn("wddmgpuvaprobelast", (self.root / "restore/driver-key.txt").read_text())
+        del self.console.registry[ADAPTER.lower()]["wddmgpuvaprobelast"]
         self.assert_untouched()
 
     def test_value_of_another_type_is_not_replaced(self):
@@ -491,6 +496,57 @@ class SessionTest(unittest.TestCase):
         self.console.faults = [0, 4]
         self.assertEqual(self.session(only=["logs"], baseline=baseline)["verdict"], "pass")
 
+    def test_boot_log_and_reported_lines(self):
+        def boot(_count):  # the kernel appends
+            self.console.boot_log += f"start\nlate {len(self.console.boots)}\n"
+
+        self.console.boot_log = "old BAD\n"
+        self.console.on_boot = boot
+        self.scenario({"name": "logs", "run": [], "forbid": ["BAD"], "report": ["late", "^lo"]})
+        result = self.session(only=["logs"])
+        self.assertEqual((result["verdict"], result["scenarios"][0]["notes"]),
+                         ("pass", ["ps4gpu.log: log", "lastboot.log: late 1"]))
+        self.assertIn("lastboot.log: late 1", GPU.summary(result))
+        self.console.on_boot = lambda _count: setattr(self.console, "boot_log", "new BAD\n")
+        self.assertEqual(self.session(only=["logs"])["scenarios"][0]["problems"],
+                         ["lastboot.log has a line with BAD: new BAD"])
+
+    def test_every_repetition_sets_the_values_and_counts_for_after(self):
+        def boot(count):
+            if count <= 2:  # as the driver does before a probe
+                del self.console.registry[ADAPTER.lower()]["probe"]
+            if count == 2:
+                self.console.log = "probe failed\n"
+
+        self.console.on_boot = boot
+        self.scenario({"name": "probe", "repeat": 2, "run": [], "forbid": ["failed"],
+                       "registry": {"class": {"Probe": 22}}}, {"name": "next", "after": "probe"})
+        result = self.session(only=["next"])
+        self.assertEqual(self.console.driver_values[:2], [{"probe": 22}] * 2)
+        self.assertEqual([item["verdict"] for item in result["scenarios"]], ["fail", "not run"])
+        self.assert_untouched()
+
+    def test_repetition_that_cannot_start_is_no_pass(self):
+        self.scenario({"name": "probe", "repeat": 2, "run": []}, {"name": "next", "after": "probe"})
+        original = GPU.Session.test
+
+        def test(session, *arguments):
+            original(session, *arguments)
+            self.console.gpu_broken = True
+
+        with mock.patch.object(GPU.Session, "test", test):
+            result = self.session(only=["next"])
+        self.assertEqual([item["verdict"] for item in result["scenarios"]], ["error", "not run"])
+
+    def test_baseline_covers_programs_that_a_scenario_did_not_run(self):
+        failing = {**GOOD, "ps4d3d9test-x64": (1, D3D9 + "FAIL old: wrong\r\n")}
+        self.scenario({"name": "probe", "run": [{"program": "ps4d3d11test"}]})
+        self.session(failing)
+        baseline = GPU.read_baseline(self.root / "session-1/results.json")
+        self.scenario({"name": "probe"})
+        result = self.session(failing, baseline=baseline)
+        self.assertEqual((result["verdict"], len(result["scenarios"][2]["known"])), ("pass", 1))
+
     def test_repeat_stops_at_the_first_failure(self):
         self.scenario({"name": "often", "repeat": 3})
         self.outputs_from_boot(2, {**GOOD, "ps4d3d9test-x86": (1, D3D9 + "FAIL two: bad\r\n")})
@@ -530,7 +586,7 @@ class SessionTest(unittest.TestCase):
         run = lambda **values: {"name": "x", "run": [{"program": "ps4d3d11test", **values}]}
         for item in (
                 {}, {"name": "x\n"}, {"name": "x", "surprise": 1}, {"name": "x", "gates": "maybe"},
-                {"name": "x", "repeat": 0}, {"name": "x", "repeat": True}, {"name": "x", "wait": 601},
+                {"name": "x", "report": "late"}, {"name": "x", "repeat": 0}, {"name": "x", "repeat": True}, {"name": "x", "wait": 601},
                 {"name": "x", "registry": {"system": {}}}, {"name": "x", "expect": ["("]},
                 {"name": "x", "registry": {"service": {"A B": 1}}},
                 {"name": "x", "registry": {"service": {"A": 1 << 32}}},

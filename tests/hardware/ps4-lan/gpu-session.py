@@ -53,7 +53,8 @@ PROGRAM_PATH = re.compile(rf"Windows/(System32|SysWOW64)/({PROGRAM.pattern})\.ex
 ARCHITECTURES = {"System32": "x64", "SysWOW64": "x86"}
 # What the output of a program must have, or another implementation ran the cases.
 DRIVER_IN_USE = {"ps4d3d9test": r"ps4d3d9\.dll loaded",
-                 "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": r"ps4ogl\.dll loaded"}
+                 "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\",
+                 "ps4memtest": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": r"ps4ogl\.dll loaded"}
 SCENARIOS = "tests/hardware/ps4-lan/scenarios"
 # Every session starts with these two, in this order.
 BASE = ({"name": "default-gates"}, {"name": "gates-on", "gates": "on"})
@@ -77,12 +78,9 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def first_line(pattern, text):
-    """Return the first line of a log that has the regular expression, else None."""
-    for line in text.splitlines():
-        if re.search(pattern, line[:2000]):
-            return line[:300].strip()
-    return None
+def matching_lines(pattern, text):
+    """Return the lines of a log that have the regular expression."""
+    return [line[:300].strip() for line in text.splitlines() if re.search(pattern, line[:2000])]
 
 
 def describe(error):
@@ -175,7 +173,8 @@ def check_scenario(item):
                 all(isinstance(text, str) and re.fullmatch(pattern, text) for text in value))
 
     defaults = {"gates": "default", "registry": {}, "run": None, "expect": [], "forbid": [],
-                "expect_output": [], "repeat": 1, "after": None, "wait": 0, "allow_reset": False}
+                "expect_output": [], "report": [], "repeat": 1, "after": None, "wait": 0,
+                "allow_reset": False}
     require(isinstance(item, dict) and isinstance(item.get("name"), str) and
             re.fullmatch(r"[A-Za-z0-9][ -~]{0,79}", item["name"]), "a scenario has no valid name")
     name = item["name"]
@@ -198,7 +197,7 @@ def check_scenario(item):
             require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", value),
                     f"{name}: not a registry value name: {value!r}")
             require(type(data) is int and 0 <= data <= 0xffffffff, f"{name}: {value} is no DWORD")
-    for key in ("expect", "forbid", "expect_output"):
+    for key in ("expect", "forbid", "expect_output", "report"):
         require(text_list(result[key], 50, r"[^\r\n]{1,300}"), f"{name}: wrong {key}")
         for pattern in result[key]:
             try:
@@ -295,14 +294,11 @@ def judge(scenario, baseline):
     With a baseline, only what got worse counts: some feature level 11_0 cases fail by design.
     """
     baseline = baseline or {}
-    before = baseline.get(scenario["name"])
-    if before is None:
-        # A new scenario. What fails with the same gates and without its values is not new.
-        base = baseline.get("gates-on" if scenario["gates"] == "on" else "default-gates",
-                            {"cases": {}})
-        before = {"findings": [], "cases": {
-            name: {case: state for case, state in cases.items() if state == "FAIL"}
-            for name, cases in base["cases"].items()}}
+    empty = {"findings": [], "cases": {}}
+    before = baseline.get(scenario["name"], empty)
+    # For what the baseline did not run in this scenario: a case that fails with the same gates
+    # and without the values of the scenario is not new.
+    base = baseline.get("gates-on" if scenario["gates"] == "on" else "default-gates", empty)
     problems, known = [], []
     verdict, reason = "pass", "no new failure"
     for finding, detail in scenario["findings"].items():
@@ -319,6 +315,8 @@ def judge(scenario, baseline):
         for case, state in cases.items():
             line = f"{name}: " + program["lines"].get(case, f"{state} {case}")
             old = before["cases"].get(name, {}).get(case)
+            if old is None and base["cases"].get(name, {}).get(case) == "FAIL":
+                old = "FAIL"
             if state == "FAIL" and old == "FAIL":
                 known.append(line)
             elif state == "FAIL":
@@ -356,7 +354,8 @@ def summary(result):
                          f"{states.count('FAIL'):4} failed {states.count('SKIP'):4} skipped  "
                          f"{program['detail']}")
         for title, key in (("Problems", "problems"),
-                           ("Failures that the baseline has too", "known")):
+                           ("Failures that the baseline has too", "known"),
+                           ("Reported lines", "notes")):
             if scenario[key]:
                 lines += [f"  {title}:", *(f"    {line}" for line in scenario[key])]
     if result["left_out"]:
@@ -385,6 +384,7 @@ class Session:
         self.booted = False     # the console has run the tested drivers
         self.returning = False  # the next boot has the previous drivers
         self.boot = ""
+        self.boot_log = ""      # of the time before the last restart
         self.state = "not changed"
 
     # ---- small remote operations
@@ -531,6 +531,7 @@ class Session:
                               r"\{[0-9A-Fa-f-]+\}\\\d{4})\s*$", output, re.M)
             require(match, f"no key of the display driver:\n{output}")
             keys["class"] = match[1]
+            scenario["class_key"] = match[1]
         values = [(scope, keys[scope], name, data)
                   for scope, items in scenario["registry"].items() for name, data in items.items()]
         for scope, key, name, _ in values:
@@ -564,6 +565,15 @@ class Session:
                 self.console.remote_cmd(f'reg delete "{match[2]}" /v {name} /f')
             self.console.remote_cmd(f'reg delete "{SAVED_VALUES}" /v {entry} /f')
 
+    def save_driver_key(self):
+        """Keep what the driver wrote to its key, such as WddmGpuVaProbeLast, after a lost start."""
+        for _, saved in self.values(self.query(SAVED_VALUES)).values():
+            key = saved.split(" ", 1)[-1]
+            if "\\Control\\Class\\" in key:
+                print("driver key after the lost start:\n"
+                      + self.save_log(f'reg query "{key}"', "driver-key.txt"), flush=True)
+                return
+
     # ---- the steps of a session
 
     def preflight(self):
@@ -577,6 +587,7 @@ class Session:
                 # An earlier session was cut off here. Its restart brings the old drivers back.
                 self.console.warmboot()
             self.restore_image_paths()
+            self.save_driver_key()
             self.restore_values()
             self.console.check_no_pending_gpu()
             self.console.check_warmboot()
@@ -626,6 +637,7 @@ class Session:
                 self.arm("new", self.new)
             self.set_values(scenario)
             self.console.remote_cmd(f'del /q "{UMD_LOGS[0]}\\{UMD_LOGS[1]}" 2>nul & exit /b 0')
+            self.boot_log = self.save_log("boot-log", "lastboot-before-restart.log")
             self.console.warmboot()
         except CONSOLE.ConsoleLost:
             self.booted = True
@@ -748,17 +760,27 @@ class Session:
                             for path in sorted(folder.glob("*.log")))
         after = self.save_log("ps4ctl gpu state", f"{name}/gpu-state-after.txt")
         log = self.save_log("gpu-log", f"{name}/ps4gpu.log")
-        self.save_log("boot-log", f"{name}/lastboot.log")
+        boot_log = self.save_log("boot-log", f"{name}/lastboot.log")
+        if self.boot_log and boot_log.startswith(self.boot_log):
+            boot_log = boot_log[len(self.boot_log):]  # the kernel went on with the same file
+        if scenario.get("class_key"):
+            self.save_log(f'reg query "{scenario["class_key"]}"', f"{name}/driver-key.txt")
         self.get_user_mode_logs(folder)
         for source, text, patterns in (("ps4gpu.log", log, scenario["expect"]),
                                        ("the output", outputs, scenario["expect_output"])):
             for pattern in patterns:
-                if not first_line(pattern, text):
+                if not matching_lines(pattern, text):
                     findings[f"{source} has no line with {pattern}"] = ""
-        for pattern in scenario["forbid"]:
-            line = first_line(pattern, log)
-            if line:
-                findings[f"ps4gpu.log has a line with {pattern}"] = f": {line}"
+        for source, text in (("ps4gpu.log", log), ("lastboot.log", boot_log)):
+            for pattern in scenario["forbid"]:
+                lines = matching_lines(pattern, text)
+                if lines:
+                    findings[f"{source} has a line with {pattern}"] = f": {lines[0]}"
+            for pattern in scenario["report"]:
+                lines = matching_lines(pattern, text)
+                scenario["notes"] += [f"{source}: {line}" for line in lines[:10]]
+                if len(lines) > 10:
+                    scenario["notes"].append(f"{source}: {len(lines) - 10} more with {pattern}")
         old = {counter: int(value) for counter, value in COUNTERS.findall(before)}
         for counter, value in COUNTERS.findall(after):
             if int(value) > old.get(counter, int(value)) and not scenario["allow_reset"]:
@@ -790,6 +812,8 @@ class Session:
             except FAILURES as error:
                 scenario["reason"] = "the console cannot restart warm: " \
                     + describe(error).splitlines()[0]
+                if repetition > 1:
+                    scenario["verdict"] = "error"
                 return scenario["reason"]
             stop = None
             try:
@@ -853,6 +877,7 @@ class Session:
         self.console.check_help()
         require(self.query(*RENAMES) is None, "start the console by hand first")
         self.restore_image_paths()
+        self.save_driver_key()
         self.restore_values()
         self.compare()
         try:
@@ -916,7 +941,7 @@ def run_session(address, package, output, *, ssh_config, baseline=None, skip=(),
     plan = load_scenarios(sources, changed=changed, only=only)
     for scenario in plan:
         scenario.update(verdict="not run", reason="", programs=[], findings={}, problems=[],
-                        known=[])
+                        known=[], notes=[])
     print("scenarios: " + ", ".join(scenario["name"] for scenario in plan), flush=True)
     session = Session(CONSOLE.Console(address, ssh_config), files, output,
                       skip=left_out, keep=keep, baseline=baseline)
