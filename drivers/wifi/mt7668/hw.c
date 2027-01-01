@@ -1606,7 +1606,8 @@ MtPollHif(
         Status = MtReadMcr(Adapter, MCR_WRPLR, &Wrplr);
         if (!NT_SUCCESS(Status) || Wrplr == 0xFFFFFFFF)
         {
-            Adapter->RxMorePending = FALSE;
+            /* WHISR was cleared on read, so only a later poll can find this packet */
+            Adapter->RxMorePending = TRUE;
             break;
         }
         if (Wrplr == 0)

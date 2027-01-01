@@ -29,6 +29,7 @@
 /* SDIO */
 #define MT_SDIO_FUNCTION                1
 #define MT_SDIO_BLOCK_SIZE              512
+#define MT_BLOCK_MODE_MAX_FAILURES      3
 #define MT_SDIO_MAX_ADDRESS             0x1FFFF
 #define MT_IO_BUFFER_SIZE               0x1000
 #define MT_RX_BUFFER_SIZE               0x2000
@@ -292,6 +293,7 @@ typedef struct _MT_ADAPTER
     SDBUS_INTERFACE_STANDARD SdBus;
     BOOLEAN SdBusOpened;
     BOOLEAN ByteModeOnly;
+    UCHAR BlockModeFailures;
     BOOLEAN DriverOwn;
     BOOLEAN FirmwareRunning;
     BOOLEAN HardwareReady;

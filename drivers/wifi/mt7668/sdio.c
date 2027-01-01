@@ -132,6 +132,21 @@ MtReadMcrBlock(
     return Status;
 }
 
+/* Gives up block mode when the host rejects it or after repeated failures, not after one bus error */
+static
+VOID
+MtBlockModeFailed(
+    _In_ PMT_ADAPTER Adapter,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_INVALID_PARAMETER || Status == STATUS_NOT_SUPPORTED ||
+        ++Adapter->BlockModeFailures >= MT_BLOCK_MODE_MAX_FAILURES)
+    {
+        MtLog("switching to byte mode");
+        Adapter->ByteModeOnly = TRUE;
+    }
+}
+
 /*
  * Writes one PSE packet to the TX data port (fixed address MCR_WTDR1).
  * Uses the dedicated TxBuffer/TxMdl so TX never clobbers RxBuffer.
@@ -164,13 +179,14 @@ MtPortWrite(
             Status = MtCmd53(Adapter, TRUE, MCR_WTDR1, FALSE, Adapter->TxMdl, Rounded);
             if (NT_SUCCESS(Status))
             {
+                Adapter->BlockModeFailures = 0;
                 MtWriteMcr(Adapter, MCR_X86_WORKAROUND, 0);
                 return Status;
             }
             if (Status == STATUS_DEVICE_REMOVED)
                 return Status;
-            MtLog("block-mode port write failed 0x%08lx, switching to byte mode", Status);
-            Adapter->ByteModeOnly = TRUE;
+            MtLog("block-mode port write failed 0x%08lx", Status);
+            MtBlockModeFailed(Adapter, Status);
             /* Only retry from offset 0 if rejected before touching the TX FIFO */
             if (Status != STATUS_INVALID_PARAMETER && Status != STATUS_NOT_SUPPORTED)
                 return Status;
@@ -213,13 +229,14 @@ MtPortRead(
             Status = MtCmd53(Adapter, FALSE, Port, FALSE, Adapter->RxMdl, Rounded);
             if (NT_SUCCESS(Status))
             {
+                Adapter->BlockModeFailures = 0;
                 Adapter->RxLength = Length;
                 return Status;
             }
             if (Status == STATUS_DEVICE_REMOVED)
                 return Status;
-            MtLog("block-mode port read failed 0x%08lx, switching to byte mode", Status);
-            Adapter->ByteModeOnly = TRUE;
+            MtLog("block-mode port read failed 0x%08lx", Status);
+            MtBlockModeFailed(Adapter, Status);
 
             /* Fall back to byte mode if the FIFO still holds this untouched packet */
             {
