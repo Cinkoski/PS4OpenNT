@@ -5592,20 +5592,26 @@ Ps4GpuProbeWddmPageTables(
 
             if (GfxFetchFault)
             {
-                const ULONGLONG FaultsBefore = Before.Count;
+                const PS4_IH_VM_FAULT Submitted = Before;
+                BOOLEAN Lost;
 
                 /* The provoked fault is expected; the recovery copy must not add one. */
                 (VOID)Ps4IhDrain(Ih);
                 Ps4IhGetVmFault(Ih, &Before);
                 Ps4GpuLog(Ps4GpuLogProbe, "PS4GPU: WDDM GPUVA unmapped IB stalled GFX addr=0x%I64x status=0x%08lx client=0x%08lx faults=%I64u\n",
-                          Before.Address, Before.Status, Before.Client, Before.Count - FaultsBefore);
-                if (Before.Count == FaultsBefore)
+                          Before.Address, Before.Status, Before.Client, Before.Count - Submitted.Count);
+                /* Before is the baseline of the recovery copy from here on, so
+                 * an overflow during the fault or the reset is checked now. */
+                Lost = Ps4GpuWddmGpuVaLostInterrupts(&Submitted, &Before, Stage, Run, Fence);
+                if (Before.Count != Submitted.Count)
+                    LastFault = Before;
+                if (Lost || Before.Count == Submitted.Count ||
+                    (Before.Address & ~(ULONGLONG)(PAGE_SIZE - 1)) != FetchAddress)
                 {
                     Stage = "fetch-fault-unreported";
                     Status = STATUS_DATA_ERROR;
                     goto Cleanup;
                 }
-                LastFault = Before;
             }
             Stage = "hard-hang-recovery-submit";
             RecoveryStatus = Ps4Gfx7ProbeCopyIb(

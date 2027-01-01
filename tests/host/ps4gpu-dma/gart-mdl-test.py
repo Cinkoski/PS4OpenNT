@@ -1260,7 +1260,8 @@ static NTSTATUS SubmitModelIb(PPS4_SDMA_STATE sdma, ULONGLONG va, ULONG dwords, 
 
 static PS4_IH_STATE *ProbeGfxIh;
 /* What CP does with an IB behind the unmapped page. */
-static enum { FetchStalls, FetchStallsSilently, FetchSkipped } ProbeFetchFault;
+static enum { FetchStalls, FetchStallsSilently, FetchFaultsElsewhere, FetchFaultsLost,
+              FetchSkipped } ProbeFetchFault;
 
 static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG va, ULONG dwords,
                                ULONG vmid, PULONGLONG fence)
@@ -1285,7 +1286,9 @@ static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG 
         if (ProbeFetchFault != FetchStallsSilently)
         {
             ++ProbeGfxIh->Pending.Count;
-            ProbeGfxIh->Pending.Address = va;
+            ProbeGfxIh->Pending.Address = va + (ProbeFetchFault == FetchFaultsElsewhere ? PAGE_SIZE : 0);
+            if (ProbeFetchFault == FetchFaultsLost)
+                ++ProbeGfxIh->Pending.OverflowCount;
         }
         if (ProbeFetchFault == FetchSkipped)
         {
@@ -3776,7 +3779,8 @@ static void TestWddmGpuVaProbe(void)
         assert(WddmProbeFlushed[0] == 23 && WddmProbeFlushed[1] == 1 &&
                WddmProbeFlushed[2] == Ps4WddmGpuVaFinished &&
                WddmProbeFlushed[3] == (ULONG)(pass ? STATUS_SUCCESS : STATUS_DATA_ERROR));
-        assert(WddmProbeFlushed[4] == (ProbeFetchFault == FetchStallsSilently ? 0 : 4 * PAGE_SIZE));
+        assert(WddmProbeFlushed[4] == (ProbeFetchFault == FetchStallsSilently ? 0 :
+               (ProbeFetchFault == FetchFaultsElsewhere ? 5 : 4) * PAGE_SIZE));
     }
     free(context.NativeTableTracking);
 }

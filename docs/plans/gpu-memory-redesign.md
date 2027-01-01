@@ -148,7 +148,7 @@ PS4GPU: WDDM GPUVA probe PASSED: unmapped GFX IB fault, reset, restart and recov
 | 22 and 23 pass twice each, and the desktop works after each | Stage 4 can start. |
 | 22 fails at `hard-hang-reset`, `startup DMA quarantined` in the log | The reset does not stop a translated wait. Stages 4 and 5 stay blocked. Stage 3 does not. |
 | 23 fails at `fetch-fault-no-stall` | The command processor passes a fault without a reset. This is good for stage 4, but the probe must then accept it. |
-| 23 fails at `fetch-fault-unreported` | The stall is recoverable, but the fault interrupt is lost. Fix the interrupt handler first. |
+| 23 fails at `fetch-fault-unreported` | The stall is recoverable, but the fault interrupt for that page is missing or the interrupt ring overflowed. Fix the interrupt handling first. |
 | The console does not return | Roll back offline. Record the last UART line and `WddmGpuVaProbeLast`. |
 
 Modes 13 and 18 stay refused until 22 and 23 pass. Then remove the refusal and run 18 to check that two processes cannot read each other's pages.
