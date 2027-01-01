@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test one GPU driver build on a PS4 without touching the console.
 
-Installs the driver package over SSH, opens the driver gates, restarts LiberNT warm, runs
-ps4d3d9test and ps4d3d11test as x64 and x86, and collects the logs. Before the first test the
-previous drivers are queued for the next boot, so the console returns to them whatever happens.
+Installs the driver package over SSH and runs scenarios. Each one sets driver gates and registry
+values, restarts LiberNT warm, runs the test programs as x64 and x86, and checks the logs. During
+the tests the previous drivers are queued for the next boot, so the console returns to them.
 See docs/testing/gpu-automation.md.
 """
 
@@ -34,14 +34,31 @@ SERVICES = r"HKLM\SYSTEM\CurrentControlSet\Services"
 # The original ImagePath values, on the console, so that any later session can restore them.
 # In the SYSTEM hive, which "ps4d3d11test -gates off" flushes to the disk.
 SAVED = r"HKLM\SYSTEM\CurrentControlSet\Control\PS4OpenNTGpuSession"
+# The registry values that a scenario replaced, in the same way.
+SAVED_VALUES = SAVED + "Values"
+PARAMETERS = SERVICES + r"\ps4gpu\Parameters"
 RENAMES = (r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager",
            "PendingFileRenameOperations")
+# The statistics of the user-mode drivers, with UmdStatsPresents.
+UMD_LOGS = (r"C:\Windows\Temp", "ps4umd-*.log")
+LEFT_BEHIND = ("NEEDS A START BY HAND, and has the tested drivers. Then use --restore with the "
+               "folder 'previous' of this session")
 # ps4ctl shares the escape ABI of ps4gpu.sys, and the warm restart depends on it.
 EXTRA_COMPONENTS = ("ps4ctl", "ps4videocaps", "ps4d3d9test", "ps4d3d11test")
 SYSTEM32, SYSWOW64 = "Windows/System32", "Windows/SysWOW64"
 D3D11TEST = SYSTEM32 + "/ps4d3d11test.exe"
-PROGRAMS = [(name, arch, f"{folder}/{name}.exe") for name in ("ps4d3d9test", "ps4d3d11test")
-            for arch, folder in (("x64", SYSTEM32), ("x86", SYSWOW64))]
+# Every program of a package with such a name is a test; see docs/testing/gpu-automation.md.
+PROGRAM = re.compile(r"ps4[a-z0-9]{1,24}test")
+PROGRAM_PATH = re.compile(rf"Windows/(System32|SysWOW64)/({PROGRAM.pattern})\.exe")
+ARCHITECTURES = {"System32": "x64", "SysWOW64": "x86"}
+# What the output of a program must have, or another implementation ran the cases.
+DRIVER_IN_USE = {"ps4d3d9test": r"ps4d3d9\.dll loaded",
+                 "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": "LiberNT PS4"}
+SCENARIOS = "tests/hardware/ps4-lan/scenarios"
+# Every session starts with these two, in this order.
+BASE = ({"name": "default-gates"}, {"name": "gates-on", "gates": "on"})
+# Counters of "ps4ctl gpu state" that no test may raise.
+COUNTERS = re.compile(r"\b(faults|tdrs|vm_faults)=(\d+)")
 # docs/testing/hardware.md asks to run these one by one: wide hull shaders have hung a PS4 Slim,
 # and no console has confirmed the fix.
 RISKY_CASES = ("tess_scratch", "tess_scratch_hs", "tess_hs_128", "tess_hs_192", "tess_hs_224",
@@ -50,6 +67,8 @@ HANG = re.compile(r"^FAIL .*(?:: hang, no progress|: GPU timeout)|^Stopped after
                   re.M)
 # The programs stop a hung case after 60 s themselves; no output for longer means they cannot.
 SILENCE_LIMIT, PROGRAM_LIMIT = 180, 45 * 60
+# From the worst to the best.
+VERDICTS = ("lost", "hang", "error", "fail", "pass")
 EXIT_CODES = {"pass": 0, "fail": 1, "blocked": 2, "error": 2, "hang": 3, "lost": 3}
 FAILURES = (OSError, ValueError, subprocess.SubprocessError)
 
@@ -60,6 +79,14 @@ class Blocked(ValueError):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def first_line(pattern, text):
+    """Return the first line of a log that has the regular expression, else None."""
+    for line in text.splitlines():
+        if re.search(pattern, line[:2000]):
+            return line[:300].strip()
+    return None
 
 
 def describe(error):
@@ -96,27 +123,152 @@ def gpu_files():
     return sorted(result)
 
 
-def load_package(source, destination):
-    """Copy the GPU files of a package folder, or of a ZIP from GitHub, to destination."""
+def open_package(source):
+    """Return (read, names) for a package folder, or for a ZIP from GitHub.
+
+    The ZIP also has the scenarios of its commit. A folder was built on this PC, so the
+    scenarios of this checkout belong to it.
+    """
     if source.is_dir():
-        read = lambda name: (source / name).read_bytes()
-    else:
-        archive = zipfile.ZipFile(source)
-        manifests = [name for name in archive.namelist()
-                     if PurePosixPath(name).name == "manifest.json"]
-        require(len(manifests) == 1, f"{source} is not a driver package")
-        prefix = manifests[0].removesuffix("manifest.json")
-        read = lambda name: archive.read(prefix + name)
+        scenarios = {path.name: path for path in (ROOT / SCENARIOS).glob("*.json")}
+        return lambda name: (source / name).read_bytes(), {
+            name: path.read_bytes() for name, path in scenarios.items()}
+    archive = zipfile.ZipFile(source)
+    names = archive.namelist()
+    manifests = [name for name in names if PurePosixPath(name).name == "manifest.json"]
+    require(len(manifests) == 1, f"{source} is not a driver package")
+    prefix = manifests[0].removesuffix("manifest.json")
+    return lambda name: archive.read(prefix + name), {
+        PurePosixPath(name).name: archive.read(name) for name in names
+        if name.endswith(".json") and str(PurePosixPath(name).parent).endswith(SCENARIOS)}
+
+
+def load_package(source, destination):
+    """Copy the GPU files and tests of a package to destination. Also return its scenarios."""
+    read, scenarios = open_package(source)
     hashes = {item["path"]: item["sha256"] for item in json.loads(read("manifest.json"))["files"]}
     files = {}
-    for path in gpu_files():
+    for path in sorted({*gpu_files(), *filter(PROGRAM_PATH.fullmatch, hashes)}):
         require(path in hashes, f"the driver package has no {path}")
         data = read(path)
         require(digest(data) == hashes[path], f"damaged driver package: {path}")
         files[path] = destination / path
         files[path].parent.mkdir(parents=True, exist_ok=True)
         files[path].write_bytes(data)
-    return files
+    return files, scenarios
+
+
+def test_programs(files):
+    """Return {program: {architecture: path}}. The longest and riskiest one comes last."""
+    found = {}
+    for path in files:
+        match = PROGRAM_PATH.fullmatch(path)
+        if match:
+            found.setdefault(match[2], {})[ARCHITECTURES[match[1]]] = path
+    return {name: dict(sorted(found[name].items()))
+            for name in sorted(found, key=lambda name: (name == "ps4d3d11test", name))}
+
+
+# ------------------------------------------------------------- scenarios ----
+
+
+def check_scenario(item):
+    """Return a scenario with all keys. It may come from a pull request: trust nothing."""
+    def text_list(value, limit, pattern):
+        return (isinstance(value, list) and len(value) <= limit and
+                all(isinstance(text, str) and re.fullmatch(pattern, text) for text in value))
+
+    defaults = {"gates": "default", "registry": {}, "run": None, "expect": [], "forbid": [],
+                "expect_output": [], "repeat": 1, "after": None, "wait": 0, "allow_reset": False}
+    require(isinstance(item, dict) and isinstance(item.get("name"), str) and
+            re.fullmatch(r"[A-Za-z0-9][ -~]{0,79}", item["name"]), "a scenario has no valid name")
+    name = item["name"]
+    unknown = set(item) - set(defaults) - {"name", "comment"}
+    require(not unknown, f"{name}: unknown keys: {sorted(unknown)}")
+    result = {"name": name, **defaults, **item}
+    result.pop("comment", None)
+    require(result["gates"] in ("default", "on", "off"), f"{name}: wrong gates")
+    for key, least, most in (("repeat", 1, 10), ("wait", 0, 600)):
+        require(type(result[key]) is int and least <= result[key] <= most,
+                f"{name}: {key} must be a number from {least} to {most}")
+    require(type(result["allow_reset"]) is bool, f"{name}: allow_reset must be true or false")
+    require(result["after"] is None or isinstance(result["after"], str), f"{name}: wrong after")
+    registry = result["registry"]
+    require(isinstance(registry, dict) and set(registry) <= {"service", "class"},
+            f"{name}: registry may have only service and class")
+    for values in registry.values():
+        require(isinstance(values, dict), f"{name}: wrong registry")
+        for value, data in values.items():
+            require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", value),
+                    f"{name}: not a registry value name: {value!r}")
+            require(type(data) is int and 0 <= data <= 0xffffffff, f"{name}: {value} is no DWORD")
+    for key in ("expect", "forbid", "expect_output"):
+        require(text_list(result[key], 50, r"[^\r\n]{1,300}"), f"{name}: wrong {key}")
+        for pattern in result[key]:
+            try:
+                re.compile(pattern)
+            except (re.error, OverflowError, RecursionError) as error:
+                raise ValueError(f"{name}: wrong regular expression {pattern}: {error}") from error
+    if result["run"] is not None:
+        require(isinstance(result["run"], list) and len(result["run"]) <= 20, f"{name}: wrong run")
+        for run in result["run"]:
+            require(isinstance(run, dict) and set(run) <= {"program", "args", "arch"} and
+                    isinstance(run.get("program"), str) and PROGRAM.fullmatch(run["program"]),
+                    f"{name}: run needs the name of a test program")
+            require(run.get("arch") in (None, "x64", "x86"), f"{name}: wrong arch")
+            # They go to cmd.exe. No character here is special to it.
+            require(text_list(run.get("args", []), 60, r"-?[A-Za-z0-9_][\w.*-]{0,63}") and
+                    all(text.isascii() for text in run.get("args", [])), f"{name}: unsafe args")
+            require(not {"-gates", "-log", "-list", "-help", "-warp", "-ref"}
+                    & set(run.get("args", [])), f"{name}: option not allowed")
+    return result
+
+
+def load_scenarios(sources, *, changed=None, only=()):
+    """Return the scenarios to run, in order, from the contents of JSON files by file name.
+
+    With a list of changed files, a file that names "paths" counts only if one of them changed.
+    """
+    plan = {item["name"]: check_scenario(item) for item in BASE}
+    selected = set(plan)
+    for file, data in sorted(sources.items()):
+        try:
+            require(len(data) < 1 << 18, "too large")
+            content = json.loads(data.decode("utf-8"))
+            require(isinstance(content, dict) and set(content) <= {"scenarios", "paths", "comment"}
+                    and isinstance(content.get("scenarios"), list), "no list of scenarios")
+            paths = content.get("paths")
+            require(paths is None or isinstance(paths, list) and paths and
+                    all(isinstance(path, str) and path for path in paths), "wrong paths")
+            wanted = not paths or changed is None or any(
+                # A list of changes may end with a folder that stands for everything below it.
+                name.startswith(path) or name.endswith("/") and path.startswith(name)
+                for name in changed for path in [*paths, f"{SCENARIOS}/{file}"])
+            for item in map(check_scenario, content["scenarios"]):
+                require(item["name"].lower() not in {name.lower() for name in plan},
+                        f"two scenarios have the name {item['name']}")
+                plan[item["name"]] = item
+                if wanted:
+                    selected.add(item["name"])
+        except (ValueError, RecursionError) as error:
+            raise ValueError(f"{file}: {error}") from error
+    if only:
+        require(set(only) <= set(plan), "no such scenario; there are: " + ", ".join(plan))
+        selected = set(only)
+    for item in plan.values():
+        require(item["after"] is None or item["after"] in plan,
+                f"{item['name']}: no scenario {item['after']}")
+    ordered, waiting = [], list(plan.values())
+    while waiting:
+        item = next((item for item in waiting
+                     if item["after"] in (None, *(before["name"] for before in ordered))), None)
+        require(item, "scenarios wait for each other")
+        ordered.append(item)
+        waiting.remove(item)
+    for item in reversed(ordered):
+        if item["name"] in selected and item["after"]:
+            selected.add(item["after"])
+    return [item for item in ordered if item["name"] in selected]
 
 
 # --------------------------------------------------------------- results ----
@@ -126,20 +278,41 @@ def parse_cases(text):
     return {name: state for state, name in re.findall(r"^(PASS|FAIL|SKIP) ([\w*-]+)", text, re.M)}
 
 
-def failure_lines(text):
-    return {name: line.strip() for line, name in re.findall(r"^(FAIL ([\w*-]+).*)$", text, re.M)}
+def case_lines(text):
+    return {name: line.strip()
+            for line, name in re.findall(r"^((?:FAIL|SKIP) ([\w*-]+).*)$", text, re.M)}
 
 
-def judge(programs, baseline):
-    """Return (verdict, reason, problems, known failures).
+def worst_cases(scenario):
+    """Return {program: {case: state}}. One program can run several times."""
+    result = {}
+    for program in scenario["programs"]:
+        cases = result.setdefault(program["name"], {})
+        for case, state in program["cases"].items():
+            cases[case] = min(state, cases.get(case, state), key=("FAIL", "SKIP", "PASS").index)
+    return result
+
+
+def judge(scenario, baseline):
+    """Set the verdict, the reason, the problems and the known failures of a scenario.
 
     With a baseline, only what got worse counts: some feature level 11_0 cases fail by design.
     """
-    problems, known, reason = [], [], ""
-    verdict = "pass"
-    for program in programs:
+    baseline = baseline or {}
+    before = baseline.get(scenario["name"])
+    if before is None:
+        # A new scenario. What fails with the same gates and without its values is not new.
+        base = baseline.get("gates-on" if scenario["gates"] == "on" else "default-gates",
+                            {"cases": {}})
+        before = {"findings": [], "cases": {
+            name: {case: state for case, state in cases.items() if state == "FAIL"}
+            for name, cases in base["cases"].items()}}
+    problems, known = [], []
+    verdict, reason = "pass", "no new failure"
+    for finding, detail in scenario["findings"].items():
+        (known if finding in before["findings"] else problems).append(finding + detail)
+    for program in scenario["programs"]:
         name, cases = program["name"], program["cases"]
-        before = (baseline or {}).get(name, {})
         if program["outcome"] != "finished":
             if verdict == "pass":
                 verdict = program["outcome"] if program["outcome"] in EXIT_CODES else "fail"
@@ -148,31 +321,48 @@ def judge(programs, baseline):
         elif "PASS" not in cases.values():
             problems.append(f"{name}: no case passed")
         for case, state in cases.items():
-            line = f"{name}: " + program["failures"].get(case, f"{state} {case}")
-            if state == "FAIL" and before.get(case) == "FAIL":
+            line = f"{name}: " + program["lines"].get(case, f"{state} {case}")
+            old = before["cases"].get(name, {}).get(case)
+            if state == "FAIL" and old == "FAIL":
                 known.append(line)
             elif state == "FAIL":
                 problems.append(line)
-            elif state == "SKIP" and before.get(case) == "PASS":
+            elif state == "SKIP" and old == "PASS":
                 problems.append(line + " (passed in the baseline)")
+            elif state == "SKIP" and case in program["args"]:
+                (known if old == "SKIP" else problems).append(
+                    line + " (the scenario names this case)")
     if problems and verdict == "pass":
         verdict, reason = "fail", f"{len(problems)} problems"
-    if not programs:
-        verdict, reason = "error", "no test ran"
-    return verdict, reason or "no new failure", problems, known
+    scenario.update(verdict=verdict, reason=reason, problems=problems, known=known)
+
+
+def overall(scenarios):
+    ran = [item for item in scenarios if item["verdict"] != "not run"]
+    bad = [item for item in ran if item["verdict"] != "pass"]
+    if not ran:
+        return "error", "no test ran"
+    if not bad:
+        return "pass", f"no new failure in {len(ran)} scenarios"
+    worst = min(bad, key=lambda item: VERDICTS.index(item["verdict"]))
+    return worst["verdict"], (f"{len(bad)} of {len(scenarios)} scenarios failed: "
+                              f"{worst['name']}: {worst['reason']}")
 
 
 def summary(result):
     lines = [f"PS4 GPU tests: {result['verdict'].upper()} - {result['reason']}",
-             f"Console: {result['console']}", ""]
-    for program in result["programs"]:
-        states = list(program["cases"].values())
-        lines.append(f"{program['name']:17} {states.count('PASS'):4} passed "
-                     f"{states.count('FAIL'):4} failed {states.count('SKIP'):4} skipped  "
-                     f"{program['detail']}")
-    for title, key in (("Problems", "problems"), ("Failures that the baseline has too", "known")):
-        if result[key]:
-            lines += ["", f"{title}:", *(f"  {line}" for line in result[key])]
+             f"Console: {result['console']}"]
+    for scenario in result["scenarios"]:
+        lines += ["", f"{scenario['verdict'].upper()} {scenario['name']}: {scenario['reason']}"]
+        for program in scenario["programs"]:
+            states = list(program["cases"].values())
+            lines.append(f"  {program['name']:17} {states.count('PASS'):4} passed "
+                         f"{states.count('FAIL'):4} failed {states.count('SKIP'):4} skipped  "
+                         f"{program['detail']}")
+        for title, key in (("Problems", "problems"),
+                           ("Failures that the baseline has too", "known")):
+            if scenario[key]:
+                lines += [f"  {title}:", *(f"    {line}" for line in scenario[key])]
     if result["left_out"]:
         lines += ["", "Left out: " + " ".join(result["left_out"])]
     if not result["compared"]:
@@ -184,19 +374,21 @@ def summary(result):
 
 
 class Session:
-    def __init__(self, console, files, output, *, skip=(), gates=True, keep=False):
+    def __init__(self, console, files, output, *, skip=(), keep=False, baseline=None):
         self.console = console
         self.new = files
         self.output = output
         self.skip = list(skip)
-        self.gates = gates
         self.keep = keep
+        self.baseline = baseline
+        self.programs = test_programs(files)
         self.targets = {}
         self.changed = []
         self.old = {}
-        self.returning = False
-        self.boot = None
-        self.programs = []
+        self.uploaded = set()
+        self.booted = False     # the console has run the tested drivers
+        self.returning = False  # the next boot has the previous drivers
+        self.boot = ""
         self.state = "not changed"
 
     # ---- small remote operations
@@ -211,7 +403,8 @@ class Session:
     @staticmethod
     def values(output):
         return {name.lower(): (kind.upper(), data.strip()) for name, kind, data in
-                re.findall(r"^\s+(\S+)\s+(REG_(?:EXPAND_)?SZ)\s+(.+?)\s*$", output or "", re.M)}
+                re.findall(r"^\s+(\S+)\s+(REG_(?:(?:EXPAND_)?SZ|DWORD))\s+(.+?)\s*$",
+                           output or "", re.M)}
 
     def hashes(self, paths):
         """Hash remote files; None stands for a missing file."""
@@ -248,6 +441,7 @@ class Session:
         except FAILURES as error:
             text = f"{command} unavailable: {describe(error)}\n"
         (self.output / name).write_text(text, encoding="utf-8")
+        return text
 
     # ---- driver exchange
 
@@ -268,19 +462,8 @@ class Session:
             # All of them, because one driver may import another from its own folder.
             drivers = {path: f"{folder}\\load\\{PurePosixPath(path).name}"
                        for path in files if path.endswith(".sys")}
-        folders = sorted({str(PureWindowsPath(path).parent)
-                          for path in [*queued.values(), *drivers.values()]})
-        self.console.remote_cmd(f'if exist "{folder}" rd /s /q "{folder}"')
-        self.console.remote_cmd(" && ".join(f'mkdir "{path}"' for path in folders))
-        copies = [(files[path], remote) for path, remote in [*queued.items(), *drivers.items()]]
-        self.put(copies)
-        hashes = self.hashes([remote for _, remote in copies])
-        for local, remote in copies:
-            require(hashes[remote] == digest(local.read_bytes()), f"damaged upload: {remote}")
-        pairs = self.output / f"pairs-{name}.txt"
-        pairs.write_bytes("".join(f"{queued[path]}\t{self.targets[path]}\r\n"
-                                  for path in changed).encode("ascii"))
-        self.put([(pairs, folder + r"\pairs.txt")])
+        if name not in self.uploaded:
+            self.upload(name, files, queued, drivers)
         output = self.console.remote_cmd(f'ps4liveupdate queue "{folder}\\pairs.txt"')
         require(f"QUEUE_READY entries={len(changed)}" in output,
                 f"the console did not queue the files:\n{output}")
@@ -296,6 +479,23 @@ class Session:
             self.console.remote_cmd(f'reg add "{SERVICES}\\{service}" /v ImagePath /t {kind} '
                                     f'/d "{CONSOLE.nt_image_path(remote)}" /f')
 
+    def upload(self, name, files, queued, drivers):
+        folder = f"{STAGE}\\{name}"
+        folders = sorted({str(PureWindowsPath(path).parent)
+                          for path in [*queued.values(), *drivers.values()]})
+        self.console.remote_cmd(f'if exist "{folder}" rd /s /q "{folder}"')
+        self.console.remote_cmd(" && ".join(f'mkdir "{path}"' for path in folders))
+        copies = [(files[path], remote) for path, remote in [*queued.items(), *drivers.items()]]
+        self.put(copies)
+        hashes = self.hashes([remote for _, remote in copies])
+        for local, remote in copies:
+            require(hashes[remote] == digest(local.read_bytes()), f"damaged upload: {remote}")
+        pairs = self.output / f"pairs-{name}.txt"
+        pairs.write_bytes("".join(f"{remote}\t{self.targets[path]}\r\n"
+                                  for path, remote in queued.items()).encode("ascii"))
+        self.put([(pairs, folder + r"\pairs.txt")])
+        self.uploaded.add(name)
+
     def restore_image_paths(self):
         saved = self.query(SAVED)
         if saved is None:
@@ -307,15 +507,66 @@ class Session:
 
     def set_gates(self, state):
         """Open the driver gates for one boot, or close them. This also flushes the registry."""
-        output = self.console.remote_cmd(f'"{STAGE}\\gates.exe" -gates {state}')
+        output = self.console.remote_cmd(f'"{STAGE}\\gates.exe" -gates {state}'.rstrip())
         require("error" not in output.lower(), f"cannot switch the driver gates:\n{output}")
+        return output
 
-    def disarm(self):
-        """Undo arm() on a console that did not restart."""
+    def cancel_queue(self):
+        """Keep the installed files at the next boot."""
         self.restore_image_paths()
         if self.query(*RENAMES) is not None:
             self.console.remote_cmd(f'reg delete "{RENAMES[0]}" /v {RENAMES[1]} /f')
+
+    def disarm(self):
+        """Undo arm() and set_values() on a console that did not restart."""
+        self.cancel_queue()
+        self.restore_values()
         self.set_gates("off")
+
+    # ---- registry values of a scenario
+
+    def set_values(self, scenario):
+        """Set the gates and values for the next boot, and save what they replace."""
+        keys = {"service": PARAMETERS}
+        if scenario["registry"].get("class"):
+            # The program finds the key of the display adapter and prints it.
+            output = self.set_gates("")
+            match = re.search(r"^Driver key: (HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
+                              r"\{[0-9A-Fa-f-]+\}\\\d{4})\s*$", output, re.M)
+            require(match, f"no key of the display driver:\n{output}")
+            keys["class"] = match[1]
+        values = [(scope, keys[scope], name, data)
+                  for scope, items in scenario["registry"].items() for name, data in items.items()]
+        for scope, key, name, _ in values:
+            present, data = self.query(key, name), "absent"
+            if present is not None:
+                kind, data = self.values(present).get(name.lower(), ("", ""))
+                require(kind == "REG_DWORD", f"{name} is no REG_DWORD on the console")
+                data = int(data, 0)
+            self.console.remote_cmd(
+                f'reg add "{SAVED_VALUES}" /v {scope}.{name} /t REG_SZ '
+                f'/d "{data} {key}" /f')
+        # "off" keeps a 0 that the driver left behind for a probe that hung. Going through
+        # "on" removes it too, so that an earlier build cannot close a path of this one.
+        for state in {"default": ("on", "off")}.get(scenario["gates"], (scenario["gates"],)):
+            self.set_gates(state)
+        for _, key, name, data in values:
+            self.console.remote_cmd(f'reg add "{key}" /v {name} /t REG_DWORD /d {data} /f')
+
+    def restore_values(self, *, user_mode=True):
+        """Undo set_values(), but not the gates. Programs read Umd* values when they start."""
+        for entry, (_, saved) in self.values(self.query(SAVED_VALUES)).items():
+            name = entry.split(".")[-1]
+            if name.startswith("umd") and not user_mode:
+                continue
+            match = re.fullmatch(r"(absent|\d+) (HKLM\\SYSTEM\\CurrentControlSet\\.+)", saved)
+            require(match, f"damaged {SAVED_VALUES}")
+            if match[1] != "absent":
+                self.console.remote_cmd(
+                    f'reg add "{match[2]}" /v {name} /t REG_DWORD /d {match[1]} /f')
+            elif self.query(match[2], name) is not None:  # the driver deletes some values itself
+                self.console.remote_cmd(f'reg delete "{match[2]}" /v {name} /f')
+            self.console.remote_cmd(f'reg delete "{SAVED_VALUES}" /v {entry} /f')
 
     # ---- the steps of a session
 
@@ -330,6 +581,7 @@ class Session:
                 # An earlier session was cut off here. Its restart brings the old drivers back.
                 self.console.warmboot()
             self.restore_image_paths()
+            self.restore_values()
             self.console.check_no_pending_gpu()
             self.console.check_warmboot()
         except FAILURES as error:
@@ -368,27 +620,38 @@ class Session:
             uploads.append((self.new[D3D11TEST], STAGE + r"\gates.exe"))
         self.put(uploads)
 
-    def activate(self):
+    def start(self, scenario):
+        """Restart the console with the tested drivers and the registry of a scenario."""
         try:
-            self.arm("new", self.new)
-            if self.gates:
-                self.set_gates("on")
+            if self.booted:
+                self.returning = False
+                self.cancel_queue()
+            else:
+                self.arm("new", self.new)
+            self.set_values(scenario)
+            self.console.remote_cmd(f'del /q "{UMD_LOGS[0]}\\{UMD_LOGS[1]}" 2>nul & exit /b 0')
             self.console.warmboot()
         except CONSOLE.ConsoleLost:
+            self.booted = True
             raise
         except FAILURES as error:
             try:
-                self.disarm()
+                if self.booted:
+                    self.prepare_return()
+                else:
+                    self.disarm()
             except FAILURES as second:
                 raise CONSOLE.ConsoleLost(
                     f"{describe(error)}\nUndoing the update failed: {describe(second)}") from error
             raise
+        self.booted, self.boot = True, ""
         self.boot = self.console.mark_boot()
 
     def prepare_return(self):
         """From here on every boot, also one after a crash, has the old drivers."""
         self.restore_image_paths()
         try:
+            self.restore_values(user_mode=False)
             if not self.keep:
                 self.arm("old", self.old)
             self.set_gates("off")
@@ -397,17 +660,20 @@ class Session:
             raise
         self.returning = True
 
-    def run_program(self, name, arch, path):
+    def run_program(self, folder, name, arch, args):
         """Run one test program and stop it when it stays silent."""
         label = f"{name}-{arch}"
+        number = 1 + len(list(folder.glob(f"{label}*.log")))
+        output = folder / (f"{label}-{number}.log" if number > 1 else f"{label}.log")
         remote_log = f"C:\\PS4-Tests\\{label}.log"
         # The programs append. Their own log survives a lost connection, unlike the output.
         self.console.remote_cmd(
             f'if exist "{remote_log}" move /y "{remote_log}" "{remote_log}.old"')
-        command = "C:\\" + path.replace("/", "\\")
+        command = " ".join(["C:\\" + self.programs[name][arch].replace("/", "\\"), *args])
         if name == "ps4d3d11test":
-            command += "".join(f" -skip {case}" for case in self.skip)
-        output = self.output / f"{label}.log"
+            # A scenario may name a risky case. --skip always wins.
+            command += "".join(f" -skip {case}" for case in self.skip
+                               if case not in args or case not in RISKY_CASES)
         detail = None
         # The first value of an option wins, and a busy console may answer late.
         ssh = ["ssh", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=6",
@@ -434,9 +700,9 @@ class Session:
         if detail or code == 255:
             try:
                 self.console.remote_cmd(f"taskkill /f /im {name}.exe 2>nul & exit /b 0")
-                self.get([(remote_log, self.output / f"{label}-console.log")])
-                own = (self.output / f"{label}-console.log").read_text(
-                    encoding="utf-8", errors="replace")
+                own = output.with_name(f"{output.stem}-console.log")
+                self.get([(remote_log, own)])
+                own = own.read_text(encoding="utf-8", errors="replace")
                 text = own if len(own) > len(text) else text
             except FAILURES:
                 pass  # finish() finds out what became of the console
@@ -449,29 +715,107 @@ class Session:
             outcome, detail = "lost", "the connection broke"
         elif code == 3 or HANG.search(text):
             outcome, detail = "hang", "the GPU hung"
-            last_failure = [line for line in failure_lines(text).values() if HANG.search(line)]
+            last_failure = [line for line in case_lines(text).values() if HANG.search(line)]
             where = f" ({last_failure[-1]})" if last_failure else where
         elif code not in (0, 1):
             outcome, detail = "fail", f"exit code {code}"
-        elif not re.search(r"ps4d3d9\.dll loaded|ps4d3d11\.dll: [A-Za-z]:\\", text):
+        elif not re.search(DRIVER_IN_USE.get(name, ""), text):
             outcome, detail = "fail", "the PS4 driver was not in use"
         else:
             outcome, detail, where = "finished", f"exit code {code}", ""
-        return {"name": label, "exit_code": code, "outcome": outcome, "detail": detail + where,
-                "cases": cases, "failures": failure_lines(text)}
+        return {"name": label, "args": args, "exit_code": code, "outcome": outcome,
+                "detail": detail + where, "cases": cases, "lines": case_lines(text)}
 
-    def test(self):
+    def check_installed(self, expected, when):
         installed = self.hashes([self.targets[path] for path in self.changed])
-        wrong = [path for path in self.changed
-                 if installed[self.targets[path]] != self.after[path]]
-        require(not wrong, "the restart did not install: " + ", ".join(wrong))
-        self.save_log("gpu-log", "gpu-before-tests.log")
-        self.save_log("boot-log", "boot-before-tests.log")
-        for program in PROGRAMS:
-            print(f"running {program[0]}-{program[1]}", flush=True)
-            self.programs.append(self.run_program(*program))
-            if self.programs[-1]["outcome"] in ("hang", "lost"):
+        wrong = [path for path in self.changed if installed[self.targets[path]] != expected[path]]
+        require(not wrong, f"unexpected files after {when}: " + ", ".join(wrong))
+
+    def test(self, scenario, folder):
+        """Run the programs of a scenario and check the logs of this boot."""
+        name = folder.relative_to(self.output).as_posix()
+        before = self.save_log("ps4ctl gpu state", f"{name}/gpu-state-before.txt")
+        runs = scenario["run"]
+        if runs is None:
+            runs = [{"program": program} for program in self.programs]
+        if scenario["wait"]:
+            time.sleep(scenario["wait"])
+        findings = scenario["findings"]
+        for program, arch, args in [(run["program"], arch, run.get("args", [])) for run in runs
+                                    for arch in self.programs[run["program"]]
+                                    if run.get("arch", arch) == arch]:
+            print(f"  {program}-{arch} {' '.join(args)}", flush=True)
+            scenario["programs"].append(self.run_program(folder, program, arch, args))
+            if scenario["programs"][-1]["outcome"] in ("hang", "lost"):
                 break  # more hangs within a minute end in a blue screen
+        outputs = "\n".join(path.read_text(encoding="utf-8", errors="replace")
+                            for path in sorted(folder.glob("*.log")))
+        after = self.save_log("ps4ctl gpu state", f"{name}/gpu-state-after.txt")
+        log = self.save_log("gpu-log", f"{name}/ps4gpu.log")
+        self.save_log("boot-log", f"{name}/lastboot.log")
+        self.get_user_mode_logs(folder)
+        for source, text, patterns in (("ps4gpu.log", log, scenario["expect"]),
+                                       ("the output", outputs, scenario["expect_output"])):
+            for pattern in patterns:
+                if not first_line(pattern, text):
+                    findings[f"{source} has no line with {pattern}"] = ""
+        for pattern in scenario["forbid"]:
+            line = first_line(pattern, log)
+            if line:
+                findings[f"ps4gpu.log has a line with {pattern}"] = f": {line}"
+        old = {counter: int(value) for counter, value in COUNTERS.findall(before)}
+        for counter, value in COUNTERS.findall(after):
+            if int(value) > old.get(counter, int(value)) and not scenario["allow_reset"]:
+                findings[f"{counter}= of 'ps4ctl gpu state' grew"] = f" to {value}"
+
+    def get_user_mode_logs(self, folder):
+        try:
+            names = self.console.remote_cmd(
+                f'dir /b "{UMD_LOGS[0]}\\{UMD_LOGS[1]}" 2>nul & exit /b 0').split()
+            names = [name for name in names if re.fullmatch(r"ps4umd-[\w-]+\.log", name)]
+            if names:
+                self.get([(f"{UMD_LOGS[0]}\\{name}", folder / name) for name in names])
+        except FAILURES as error:
+            print(f"no ps4umd logs: {describe(error)}", flush=True)
+
+    def run_scenario(self, scenario, number):
+        """Run all repetitions. Return why no other scenario can follow, or None."""
+        folder = re.sub(r"[^A-Za-z0-9]+", "-", scenario["name"])[:40].strip("-")
+        for repetition in range(1, scenario["repeat"] + 1):
+            print(f"scenario {scenario['name']}, run {repetition} of {scenario['repeat']}",
+                  flush=True)
+            path = self.output / f"{number:02}-{folder}"
+            if scenario["repeat"] > 1:
+                path /= str(repetition)
+            path.mkdir(parents=True)
+            try:
+                self.console.check_no_pending_gpu()
+                self.console.check_warmboot()
+            except FAILURES as error:
+                scenario["reason"] = "the console cannot restart warm: " \
+                    + describe(error).splitlines()[0]
+                return scenario["reason"]
+            stop = None
+            try:
+                self.start(scenario)
+                self.prepare_return()
+                self.check_installed(self.after, "the restart")
+                self.test(scenario, path)
+                if self.restarted():
+                    stop = "the console restarted by itself"
+                    scenario["findings"][stop] = ""
+                else:
+                    self.restore_values()
+            except CONSOLE.ConsoleLost:
+                raise
+            except FAILURES as error:
+                stop = describe(error)
+            judge(scenario, self.baseline)
+            if stop and scenario["verdict"] in ("pass", "fail"):
+                scenario.update(verdict="error", reason=stop)
+            if stop or scenario["verdict"] != "pass":
+                return stop
+        return None
 
     def restarted(self):
         """Tell if the console restarted by itself. Waits for a short network failure."""
@@ -484,18 +828,20 @@ class Session:
                 time.sleep(5)
 
     def finish(self):
-        """Collect the logs and return the console to its previous state."""
+        """Return the console to its previous state."""
         try:
             restarted = self.restarted()
-            self.save_log("gpu-log", "gpu-after-tests.log")
-            self.save_log("boot-log", "boot-after-tests.log")
+            self.restore_values()
             if not restarted:
+                if not self.returning and not self.keep:
+                    try:
+                        self.prepare_return()
+                    except FAILURES:
+                        pass  # the tested drivers stay
                 self.console.warmboot()
             self.restore_image_paths()
             final = self.after if self.keep or not self.returning else self.before
-            installed = self.hashes([self.targets[path] for path in self.changed])
-            wrong = [path for path in self.changed if installed[self.targets[path]] != final[path]]
-            require(not wrong, "unexpected files after the last restart: " + ", ".join(wrong))
+            self.check_installed(final, "the last restart")
             self.console.remote_cmd(f'rd /s /q "{STAGE}"')
             self.state = ("ready, with the tested drivers" if final is self.after
                           else "ready, with its previous drivers")
@@ -511,6 +857,7 @@ class Session:
         self.console.check_help()
         require(self.query(*RENAMES) is None, "start the console by hand first")
         self.restore_image_paths()
+        self.restore_values()
         self.compare()
         try:
             self.arm("new", self.new)
@@ -523,47 +870,65 @@ class Session:
         self.boot = self.console.mark_boot()
         self.finish()
 
-    def run(self):
-        """Return (verdict, reason) for a session that could not test, else None."""
+    def run(self, plan):
+        """Run the scenarios. Return (verdict, reason) if that could not even start, else None."""
         try:
             self.preflight()
         except Blocked as error:
             return "blocked", str(error)
         try:
             self.compare()
-            self.activate()
-        except CONSOLE.ConsoleLost as error:
-            self.state = ("NEEDS A START BY HAND, and has the tested drivers. Then use "
-                          "--restore with the folder 'previous' of this session")
-            return "lost", describe(error)
         except FAILURES as error:
             return "error", describe(error)
-        failure = None
-        try:
-            self.prepare_return()
-            self.test()
-        except FAILURES as error:
-            failure = "error", describe(error)
-        self.finish()
-        return failure
+        stop, verdicts = None, {}
+        for number, scenario in enumerate(plan, 1):
+            absent = [run["program"] for run in scenario["run"] or ()
+                      if run["program"] not in self.programs]
+            if stop:
+                scenario["reason"] = stop
+            elif scenario["after"] and verdicts[scenario["after"]] != "pass":
+                scenario["reason"] = f"{scenario['after']} did not pass"
+            elif absent:
+                scenario["reason"] = f"this build has no {absent[0]}"
+            else:
+                try:
+                    stop = self.run_scenario(scenario, number)
+                except CONSOLE.ConsoleLost as error:
+                    stop = describe(error)
+                    scenario.update(verdict="lost", reason=stop)
+                    self.state = LEFT_BEHIND
+                if stop and not self.booted and self.state != LEFT_BEHIND:
+                    return "error", stop
+            verdicts[scenario["name"]] = scenario["verdict"]
+        if self.booted and self.state != LEFT_BEHIND:
+            self.finish()
+        if overall(plan)[0] == "pass" and (stop or not self.state.startswith("ready")):
+            return "error", stop or self.state  # the tests passed, but the driver did not stop
+        return None
 
 
 def run_session(address, package, output, *, ssh_config, baseline=None, skip=(), risky=False,
-                gates=True, keep=False):
+                only=(), changed=None, scenarios=None, keep=False):
     """Run a session, write results.json and summary.txt to output, and return the results."""
     output.mkdir(parents=True)
     left_out = [*skip, *(() if risky else RISKY_CASES)]
     for case in left_out:
         require(re.fullmatch(r"\w+\*?", case), f"not a case name: {case}")
-    session = Session(CONSOLE.Console(address, ssh_config),
-                      load_package(package, output / "package"), output,
-                      skip=left_out, gates=gates, keep=keep)
-    failure = session.run()
-    verdict, reason, problems, known = judge(session.programs, baseline)
-    if failure:
-        verdict, reason = failure
+    files, sources = load_package(package, output / "package")
+    if scenarios:
+        sources = {path.name: path.read_bytes() for path in scenarios.glob("*.json")}
+    plan = load_scenarios(sources, changed=changed, only=only)
+    for scenario in plan:
+        scenario.update(verdict="not run", reason="", programs=[], findings={}, problems=[],
+                        known=[])
+    print("scenarios: " + ", ".join(scenario["name"] for scenario in plan), flush=True)
+    session = Session(CONSOLE.Console(address, ssh_config), files, output,
+                      skip=left_out, keep=keep, baseline=baseline)
+    verdict, reason = session.run(plan) or overall(plan)
     result = {"verdict": verdict, "reason": reason, "console": session.state,
-              "programs": session.programs, "problems": problems, "known": known,
+              "left_behind": session.state == LEFT_BEHIND or (
+                  session.booted and not session.returning and not keep),
+              "scenarios": plan,
               "left_out": left_out, "compared": baseline is not None,
               "files": {path: digest(local.read_bytes()) for path, local in session.new.items()}}
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -575,7 +940,9 @@ def run_session(address, package, output, *, ssh_config, baseline=None, skip=(),
 def restore_session(address, previous, output, *, ssh_config):
     """Return the state of the console after installing the files saved in previous."""
     output.mkdir(parents=True)
-    files = {path: previous / path for path in gpu_files() if (previous / path).is_file()}
+    found = [path.relative_to(previous).as_posix() for path in previous.rglob("*.*")]
+    files = {path: previous / path for path in sorted(found)
+             if path in gpu_files() or PROGRAM_PATH.fullmatch(path)}
     require(files, f"no saved drivers in {previous}")
     session = Session(CONSOLE.Console(address, ssh_config), files, output)
     session.restore()
@@ -583,9 +950,10 @@ def restore_session(address, previous, output, *, ssh_config):
 
 
 def read_baseline(path):
-    """Return the cases of an earlier results.json by program."""
-    return {program["name"]: program["cases"]
-            for program in json.loads(path.read_text(encoding="utf-8"))["programs"]}
+    """Return the cases and findings of an earlier results.json by scenario."""
+    return {item["name"]: {"cases": worst_cases(item), "findings": list(item["findings"])}
+            for item in json.loads(path.read_text(encoding="utf-8")).get("scenarios", [])
+            if item["verdict"] != "not run"}
 
 
 def main():
@@ -607,8 +975,10 @@ def main():
                         help="leave out a case, suite or prefix* of ps4d3d11test; repeatable")
     parser.add_argument("--risky", action="store_true",
                         help="also run: " + " ".join(RISKY_CASES))
-    parser.add_argument("--default-gates", action="store_true",
-                        help="keep the gates that are off by default closed")
+    parser.add_argument("--only", action="append", default=[], metavar="SCENARIO",
+                        help="run only this scenario and those that it comes after; repeatable")
+    parser.add_argument("--scenarios", type=Path, metavar="FOLDER",
+                        help="use the scenario files of this folder instead of the package's")
     parser.add_argument("--keep", action="store_true",
                         help="leave the tested drivers installed")
     args = parser.parse_args()
@@ -621,7 +991,8 @@ def main():
     result = run_session(
         args.console, args.package, output, ssh_config=args.ssh_config,
         baseline=read_baseline(args.baseline) if args.baseline else None,
-        skip=args.skip, risky=args.risky, gates=not args.default_gates, keep=args.keep)
+        skip=args.skip, risky=args.risky, only=args.only, scenarios=args.scenarios,
+        keep=args.keep)
     print(summary(result), end="")
     print(f"logs: {output}")
     return EXIT_CODES[result["verdict"]]
