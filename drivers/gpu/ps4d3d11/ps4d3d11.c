@@ -9673,7 +9673,13 @@ Ps4MeasureExtSrvs(const PS4_EXT_SRVS *Stages, UINT StageCount, UINT *Bytes, UINT
             /* The mip tables of a volume are built from the fixed record. The compiler gives
              * them to base slots only, so the volumes of other slots do not need them. */
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
-            if (Stages[i].VolumeMips && Slot < PS4_3D_SRV_BASE_SLOTS && Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+            if (Srv == NULL || Srv->IsBuffer || Srv->Dimension != D3D10DDIRESOURCE_TEXTURE3D)
+                continue;
+            if (Stages[i].VolumeMips && Slot < PS4_3D_SRV_BASE_SLOTS)
+                return FALSE;
+            /* The descriptor of a linear volume has level 0 only: sampling would read the
+             * wrong mip. Native mip chains do not have this limit. */
+            if (Srv->Resource != NULL && !Srv->Resource->NativeMips && Srv->MipLevels > 1U)
                 return FALSE;
         }
     }
@@ -13323,6 +13329,7 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     Q->StartCsInvocations = Dev->TotalCsInvocations;
     if (Dev->ExperimentalTimestampHz && Q->Type == D3D10DDI_QUERY_TIMESTAMPDISJOINT)
         Q->StartResetsKnown = Ps4ReadGfxResets(Dev, &Q->StartResets);
+        Q->DisjointKnown = FALSE;
 }
 
 static HRESULT
@@ -13616,7 +13623,13 @@ Ps4QueryGetData(
                 if (Dev->ExperimentalTimestampHz)
                 {
                     Out->Frequency = Dev->ExperimentalTimestampHz;
-                    Out->Disjoint = Ps4GpuClockDisjoint(Dev, Q);
+                    /* A reset after the first answer must not change the result. */
+                    if (!Q->DisjointKnown)
+                    {
+                        Q->Disjoint = Ps4GpuClockDisjoint(Dev, Q);
+                        Q->DisjointKnown = TRUE;
+                    }
+                    Out->Disjoint = Q->Disjoint;
                 }
                 else
                 {

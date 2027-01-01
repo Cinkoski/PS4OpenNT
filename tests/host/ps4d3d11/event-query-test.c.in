@@ -104,6 +104,8 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 FirstSample, EndSample, FirstMissed, SamplesPassed, GpuTimestamp;
     ULONG StartResets;
     BOOL StartResetsKnown;
+    BOOL Disjoint;
+    BOOL DisjointKnown;
     BOOL Missed;
     UINT64 StartCsInvocations, EndCsInvocations;
     PS4_3D_PIPELINE_SNAPSHOT PipelineTotals;
@@ -548,7 +550,8 @@ static void CheckDisjointLifecycle(void)
     /* That reset does not count against the next interval. */
     CHECK(GetDisjoint(2, &disjoint) == S_OK && !disjoint.Disjoint);
     ++GfxResets;
-    CHECK(GetDisjoint(2, &disjoint) == S_OK && disjoint.Disjoint);
+    /* The answer of an interval stays, whatever happens later. */
+    CHECK(GetDisjoint(2, &disjoint) == S_OK && !disjoint.Disjoint);
 
     /* Without a kernel driver that counts resets, at either end, nothing vouches for the clock. */
     for (UINT failure = 0; failure < 6; ++failure)

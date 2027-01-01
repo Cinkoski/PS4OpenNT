@@ -7825,7 +7825,8 @@ Ps4Gfx3dExtSrvSpan(
     /* The descriptor of a linear volume has level 0 only, and its slices have no padding. */
     if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
                         PS4_3D_SRV_FLAG_LUMINANCE | PS4_3D_SRV_MIP2D_MINLOD_MASK)) != 0UL ||
-        Dim > PS4_3D_SRV_DIM_CUBE || (Dim == PS4_3D_SRV_DIM_3D && Slices > 2048UL) ||
+        Dim > PS4_3D_SRV_DIM_CUBE ||
+        (Dim == PS4_3D_SRV_DIM_3D && (Slices > 2048UL || Srv->MipLevels > 1UL)) ||
         (Dim == PS4_3D_SRV_DIM_CUBE && Slices < 6UL) || Slices > 2048UL * 6UL ||
         Srv->Width == 0UL || Srv->Width > PS4_WDDM_RASTER_MAX_DIM ||
         Srv->Height == 0UL || Srv->Height > PS4_WDDM_RASTER_MAX_DIM ||
