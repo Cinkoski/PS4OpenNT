@@ -51,9 +51,6 @@ HANG = re.compile(r"^FAIL .*(?:: hang, no progress|: GPU timeout)|^Stopped after
 # The programs stop a hung case after 60 s themselves; no output for longer means they cannot.
 SILENCE_LIMIT, PROGRAM_LIMIT = 180, 45 * 60
 EXIT_CODES = {"pass": 0, "fail": 1, "blocked": 2, "error": 2, "hang": 3, "lost": 3}
-# With the gates open this case has to run: its skip means that GPU timestamps silently fell back
-# to the clock of the CPU.
-GATED_CASE, GATED_REASON = "query_timestamps_gpu", "the gates are open, but GfxTimestampProbe did not run"
 FAILURES = (OSError, ValueError, subprocess.SubprocessError)
 
 
@@ -133,12 +130,6 @@ def failure_lines(text):
     return {name: line.strip() for line, name in re.findall(r"^(FAIL ([\w*-]+).*)$", text, re.M)}
 
 
-def skip_lines(text):
-    """Skips that no closed driver gate explains, such as a missing desktop."""
-    return [line.strip() for line in re.findall(r"^SKIP .*$", text, re.M)
-            if "driver gate off" not in line]
-
-
 def judge(programs, baseline):
     """Return (verdict, reason, problems, known failures).
 
@@ -182,10 +173,6 @@ def summary(result):
     for title, key in (("Problems", "problems"), ("Failures that the baseline has too", "known")):
         if result[key]:
             lines += ["", f"{title}:", *(f"  {line}" for line in result[key])]
-    skips = [f"  {program['name']}: {line}" for program in result["programs"]
-             for line in program.get("skips", [])]
-    if skips:
-        lines += ["", "Skipped for another reason than a closed gate:", *skips]
     if result["left_out"]:
         lines += ["", "Left out: " + " ".join(result["left_out"])]
     if not result["compared"]:
@@ -470,12 +457,8 @@ class Session:
             outcome, detail = "fail", "the PS4 driver was not in use"
         else:
             outcome, detail, where = "finished", f"exit code {code}", ""
-        failures = failure_lines(text)
-        if self.gates and cases.get(GATED_CASE) == "SKIP":
-            cases[GATED_CASE] = "FAIL"
-            failures[GATED_CASE] = f"FAIL {GATED_CASE}: {GATED_REASON}"
         return {"name": label, "exit_code": code, "outcome": outcome, "detail": detail + where,
-                "cases": cases, "failures": failures, "skips": skip_lines(text)}
+                "cases": cases, "failures": failure_lines(text)}
 
     def test(self):
         installed = self.hashes([self.targets[path] for path in self.changed])

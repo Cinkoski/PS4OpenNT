@@ -475,8 +475,9 @@ A line `Draw: ran with result 1 value 1` names the command, the query result and
 
 `query_timestamps` prints the values and the frequency. The driver takes them from the CPU
 unless `GfxTimestampProbe` is `1`. `query_timestamps_gpu` fails if the probe ran but the values
-still come from the CPU, and skips if it did not run; `gpu-session.py` counts that skip as a
-failure unless it runs with `--default-gates`. Both cases fail if the clock is disjoint.
+still come from the CPU, and skips if it did not run. The scenario
+`tests/hardware/ps4-lan/scenarios/d3d11.json` therefore also expects the line of the probe in
+`ps4gpu.log`. Both cases fail if the clock is disjoint.
 
 An automatic session covers the first step. To qualify the GPU clock, after which it can be
 on by default on a PS4 Slim:

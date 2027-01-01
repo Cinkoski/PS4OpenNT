@@ -1,0 +1,13 @@
+{
+  "scenarios": [
+    {
+      "name": "d3d11-gpu-timestamps",
+      "gates": "on",
+      "run": [
+        {"program": "ps4d3d11test", "args": ["query_timestamps", "query_timestamps_gpu"]}
+      ],
+      "expect": ["GFX7 timestamps use [0-9]+ Hz \\(measured\\)"],
+      "repeat": 2
+    }
+  ]
+}
