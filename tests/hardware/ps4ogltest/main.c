@@ -424,7 +424,7 @@ static void SetShare(float Share[4], int i, int Count)
 }
 
 /* The reported limits have to be usable by one program. */
-static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
+static void RunLimitCases(const TARGET *Sum, GLint Units, GLint Blocks)
 {
     static const float Zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     static const float One[4] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -458,8 +458,8 @@ static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
         glBufferData(GL_UNIFORM_BUFFER, sizeof(Share), Share, GL_STATIC_DRAW);
         glBindBufferBase(GL_UNIFORM_BUFFER, i, Buffer);
     }
-    Clear(Bytes, Zero);
-    Result("limit-uniform-blocks", Draw(Bytes, Program) && Check(Bytes, One));
+    Clear(Sum, Zero);
+    Result("limit-uniform-blocks", Draw(Sum, Program) && Check(Sum, One));
 
     Run("limit-texture-units");
     if (Units < 1 || Units > 32)
@@ -491,8 +491,8 @@ static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
         glUniform1i(glGetUniformLocation(Program, Name), i);
     }
     glActiveTexture(GL_TEXTURE0);
-    Clear(Bytes, Zero);
-    Result("limit-texture-units", Draw(Bytes, Program) && Check(Bytes, One));
+    Clear(Sum, Zero);
+    Result("limit-texture-units", Draw(Sum, Program) && Check(Sum, One));
 }
 
 #define DRAWS 200
@@ -557,7 +557,7 @@ static DWORD WINAPI DrawThread(void *Argument)
 }
 
 /* Two contexts that share objects draw at the same time on two threads. */
-static void RunThreadCase(HDC Dc, HGLRC Main)
+static void RunThreadCase(int PixelFormat, const PIXELFORMATDESCRIPTOR *Format, HGLRC Main)
 {
     static const float Positions[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
     static const unsigned char Colors[2][12] =
@@ -568,6 +568,7 @@ static void RunThreadCase(HDC Dc, HGLRC Main)
     static const int Attributes[] = {0x2091, 3, 0x2092, 3, 0x9126, 1, 0};
     WORKER Workers[2];
     HANDLE Threads[2] = {NULL, NULL}, Start;
+    HWND Windows[2] = {NULL, NULL};
     GLuint Program, Buffers[3];
     BOOL Passed = TRUE;
     int i;
@@ -596,14 +597,17 @@ static void RunThreadCase(HDC Dc, HGLRC Main)
     for (i = 0; i < 2; ++i)
     {
         ZeroMemory(&Workers[i], sizeof(Workers[i]));
-        Workers[i].Dc = Dc;
+        /* WGL gives each thread its own device context. */
+        Windows[i] = CreateWindowA("static", "ps4ogltest", WS_POPUP, 0, 0, SIZE, SIZE, NULL, NULL, NULL, NULL);
+        Workers[i].Dc = GetDC(Windows[i]);
+        SetPixelFormat(Workers[i].Dc, PixelFormat, Format);
         Workers[i].Start = Start;
         Workers[i].Program = Program;
         Workers[i].Positions = Buffers[0];
         Workers[i].Colors[0] = Buffers[1];
         Workers[i].Colors[1] = Buffers[2];
         Workers[i].Index = i;
-        Workers[i].Context = wglCreateShared(Dc, Main, Attributes);
+        Workers[i].Context = wglCreateShared(Workers[i].Dc, Main, Attributes);
         if (Workers[i].Context != NULL && Program != 0)
             Threads[i] = CreateThread(NULL, 0, DrawThread, &Workers[i], 0, NULL);
         Passed = Passed && Threads[i] != NULL;
@@ -622,6 +626,8 @@ static void RunThreadCase(HDC Dc, HGLRC Main)
     {
         if (Workers[i].Context != NULL)
             wglDelete(Workers[i].Context);
+        ReleaseDC(Windows[i], Workers[i].Dc);
+        DestroyWindow(Windows[i]);
     }
     CloseHandle(Start);
     Result("shared-contexts-two-threads", Passed);
@@ -732,7 +738,8 @@ static void RunCases(GLint Units, GLint Blocks)
 
     RunFormatCases();
     RunCopyCases(&A, &B, &Bytes);
-    RunLimitCases(&Bytes, Units, Blocks);
+    /* A float target keeps a wrong sum above 1 visible. */
+    RunLimitCases(&B, Units, Blocks);
 }
 
 static BOOL LoadFunctions(HMODULE Module, PROC (WINAPI *GetProcAddressGl)(LPCSTR))
@@ -821,7 +828,7 @@ int main(void)
     wglCreateShared = CreateAttribs;
     CloseHandle(CreateThread(NULL, 0, Watchdog, NULL, 0, NULL));
     RunCases(Units, Blocks);
-    RunThreadCase(Dc, Core);
+    RunThreadCase(PixelFormat, &Format, Core);
     Print("%u of %u cases failed", Failed, Total);
     MakeCurrent(NULL, NULL);
     Delete(Core);
