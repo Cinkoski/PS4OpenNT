@@ -6108,15 +6108,15 @@ Ps4OglGl3HandleGetIntegerv(
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
         case GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
-            /* Both stages share one constant block. */
-            *Params = GLSL_GCN_MAX_CB0_BYTES / 4u / 2u;
+            /* Both stages share one constant block, less one vector for gl_FragCoord. */
+            *Params = (GLSL_GCN_MAX_CB0_BYTES - 16u) / 32u * 4u;
             return TRUE;
         case GL_MAX_GEOMETRY_UNIFORM_COMPONENTS:
             *Params = 0;
             return TRUE;
         case GL_MAX_VERTEX_UNIFORM_VECTORS:
         case GL_MAX_FRAGMENT_UNIFORM_VECTORS:
-            *Params = GLSL_GCN_MAX_CB0_BYTES / 16u / 2u;
+            *Params = (GLSL_GCN_MAX_CB0_BYTES - 16u) / 32u;
             return TRUE;
         case GL_MAX_VARYING_COMPONENTS:
         case GL_MAX_FRAGMENT_INPUT_COMPONENTS:

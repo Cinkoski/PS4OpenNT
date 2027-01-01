@@ -10200,6 +10200,9 @@ Ps4FboCopyImageSub(
         ULONG Ring = PS4GPU_RING_SDMA0;
         ULONGLONG Fence;
 
+        /* The conversion writes color texels, which would corrupt depth storage. */
+        if (Dst->IsDepthStencil)
+            return GL_INVALID_OPERATION;
         Ps4FboFlushPendingClear(State, Src);
         Ps4FboFlushPendingClear(State, Dst);
         if ((Src != NULL && !Ps4FboFillDescFromStorage(Src, &From)) || !Ps4FboFillDescFromStorage(Dst, &To))

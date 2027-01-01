@@ -414,6 +414,15 @@ static void RunCopyCases(const TARGET *A, const TARGET *B, const TARGET *Bytes)
     Result("float-blit-window", Check(B, Clamped));
 }
 
+/* Value i of Count distinct values whose sum is 1. */
+static void SetShare(float Share[4], int i, int Count)
+{
+    int c;
+
+    for (c = 0; c < 4; ++c)
+        Share[c] = 2.0f * (float)(i + 1) / (float)(Count * (Count + 1));
+}
+
 /* The reported limits have to be usable by one program. */
 static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
 {
@@ -438,10 +447,10 @@ static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
         Length += sprintf(Source + Length, " + v%d", i);
     sprintf(Source + Length, "; }\n");
     Program = Link(Source);
-    for (i = 0; i < 4; ++i)
-        Share[i] = 1.0f / (float)Blocks;
+    /* Each block adds another value, so that a wrong binding changes the sum of 1. */
     for (i = 0; i < Blocks && Program != 0; ++i)
     {
+        SetShare(Share, i, Blocks);
         sprintf(Name, "B%d", i);
         glUniformBlockBinding(Program, glGetUniformBlockIndex(Program, Name), i);
         glGenBuffers(1, &Buffer);
@@ -468,11 +477,9 @@ static void RunLimitCases(const TARGET *Bytes, GLint Units, GLint Blocks)
     Program = Link(Source);
     if (Program != 0)
         glUseProgram(Program);
-    /* One unit that is not sampled makes the sum too small. */
-    for (i = 0; i < 4; ++i)
-        Share[i] = 1.0f / (float)Units;
     for (i = 0; i < Units && Program != 0; ++i)
     {
+        SetShare(Share, i, Units);
         glActiveTexture(GL_TEXTURE0 + i);
         glGenTextures(1, &Texture);
         glBindTexture(GL_TEXTURE_2D, Texture);
@@ -635,6 +642,8 @@ static void RunCases(GLint Units, GLint Blocks)
     int i, Length;
     BOOL Ok;
 
+    /* The watchdog counts from here, so the setup belongs to the first case. */
+    Run("rgba16f-complete");
     glGenVertexArrays(1, &Array);
     glBindVertexArray(Array);
     Constant = Link("#version 330 core\n"
@@ -647,8 +656,11 @@ static void RunCases(GLint Units, GLint Blocks)
 
     Ok = CreateTarget(&A, GL_RGBA16F, SIZE, SIZE);
     Result("rgba16f-complete", Ok);
+    Run("rgba32f-complete");
     Result("rgba32f-complete", CreateTarget(&B, GL_RGBA32F, SIZE, SIZE));
+    Run("rgba16f-small-complete");
     Result("rgba16f-small-complete", CreateTarget(&Small, GL_RGBA16F, SIZE / 2, SIZE / 2));
+    Run("rgba8-complete");
     Result("rgba8-complete", CreateTarget(&Bytes, GL_RGBA8, SIZE, SIZE));
 
     Run("rgba16f-clear");

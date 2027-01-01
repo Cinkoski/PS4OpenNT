@@ -471,7 +471,7 @@ static BOOL same(const PS4OGL_HW_SURFACE_DESC *d, const float got[4], const floa
             w = min(max(w, 0.0f), 1.0f);
         if (d->InternalFormat == GL_R11F_G11F_B10F)
             w = max(w, 0.0f);
-        if (fabsf(got[c] - w) > tolerance)
+        if (!(fabsf(got[c] - w) <= tolerance))
             return FALSE;
     }
     return TRUE;
