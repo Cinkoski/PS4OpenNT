@@ -13328,8 +13328,10 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     Q->StartPrimitives = Dev->TotalPrimitives;
     Q->StartCsInvocations = Dev->TotalCsInvocations;
     if (Dev->ExperimentalTimestampHz && Q->Type == D3D10DDI_QUERY_TIMESTAMPDISJOINT)
+    {
         Q->StartResetsKnown = Ps4ReadGfxResets(Dev, &Q->StartResets);
         Q->DisjointKnown = FALSE;
+    }
 }
 
 static HRESULT
