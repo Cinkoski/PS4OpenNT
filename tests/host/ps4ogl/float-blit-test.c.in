@@ -1,0 +1,757 @@
+/*
+ * PROJECT:     LiberNT host-native tests
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     PS4 OpenGL scaled, flipped, and converting copies of float images
+ * COPYRIGHT:   Copyright 2026 LiberNT contributors
+ */
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+#define _In_
+#define _In_opt_
+#define _In_reads_(n)
+#define _Out_
+#define _Inout_
+#define TRUE 1
+#define FALSE 0
+#define STATUS_PENDING 0x103
+#define MAXLONG 0x7fffffff
+#define min(a, b) ((a) < (b) ? (a) : (b))
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define ZeroMemory(p, n) memset(p, 0, n)
+#define CopyMemory(d, s, n) memcpy(d, s, n)
+#define MemoryBarrier()
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); } } while (0)
+
+typedef int BOOL, BOOLEAN, INT;
+typedef int32_t LONG;
+typedef uint32_t ULONG, *PULONG;
+typedef int64_t LONGLONG;
+typedef uint64_t ULONGLONG, *PULONGLONG;
+typedef size_t SIZE_T;
+typedef void VOID, *PVOID;
+typedef uint8_t UCHAR;
+typedef uint16_t USHORT;
+typedef const char *LPCSTR;
+
+#include <ps4/ps4gpu_uapi.h>
+#include <ps4/ps4_formats.h>
+#include "glsl_gcn.h"
+#include "gcn2-semantic-vm.h"
+
+#define PS4OGL_FBO_MAX_DIM 8192u
+#define GetProcessHeap() 0
+#define HeapAlloc(heap, flags, bytes) malloc(bytes)
+#define HeapFree(heap, flags, p) free(p)
+#define FAILED(status) ((status) < 0)
+
+typedef int *PPS4KMT_DEVICE;
+@builtin_type@
+@surface_type@
+
+typedef struct
+{
+    ULONG BoHandle, Width, Height, Depth, PitchPixels, LastFenceRing;
+    GLenum InternalFormat;
+    ULONGLONG LastFence;
+    BOOL PendingClear, IsDepthStencil, InMipSnapshot;
+} PS4OGL_SURFACE_STORAGE, *PPS4OGL_SURFACE_STORAGE;
+typedef struct
+{
+    struct { ULONG Handle; } Bo;
+    PVOID Va;
+    ULONGLONG LastFence;
+    ULONG LastFenceRing;
+} PS4OGL_FBO_STAGING_SLOT, *PPS4OGL_FBO_STAGING_SLOT;
+typedef struct
+{
+    BOOL CoreProfile;
+    GLuint DrawFbo, ReadFbo;
+    GLenum DefaultReadBuffer;
+    struct
+    {
+        PVOID Context;
+        BOOL (*GetFrontColorReadback)(PVOID, PPS4OGL_HW_SURFACE_DESC, const ULONG **);
+        BOOL (*GetDefaultFb)(PVOID, PPS4OGL_HW_SURFACE_DESC);
+        VOID (*FlushDefaultFb)(PVOID, BOOL);
+        BOOL (*GetScissor)(PVOID, GLint *, GLint *, GLsizei *, GLsizei *);
+        VOID (*SetError)(PVOID, GLenum, LPCSTR);
+        VOID (*MarkDefaultFbHwDirty)(PVOID, BOOL, ULONGLONG, ULONG);
+        BOOL (*SubmitQuadEx2)(PVOID, const PS4OGL_HW_SURFACE_DESC *, const PS4OGL_HW_SURFACE_DESC *,
+                              const PS4GPU_VERTEX *, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, PULONGLONG);
+        BOOL (*SubmitConvertQuad)(PVOID, const PS4OGL_HW_SURFACE_DESC *, const PS4OGL_HW_SURFACE_DESC *,
+                                  const GLfloat [4][12], const ULONG [4], BOOL, PULONGLONG);
+    } Host;
+} *PPS4OGL_FBO_STATE;
+typedef struct
+{
+    BOOL HasHwGfx3d;
+    PPS4KMT_DEVICE KmtDevice;
+    PS4OGL_BUILTIN_PROG BuiltinConvert;
+} *PPS4OGL_CONTEXT;
+
+/* Buffer objects 1 to 3 are images and 4 is the staging slot. */
+static struct { UCHAR *Data; SIZE_T Size; } Bo[5];
+static PS4OGL_FBO_STAGING_SLOT Staging = {{4}, NULL, 0, 0};
+static PS4OGL_HW_SURFACE_DESC ReadDesc;
+static PS4OGL_SURFACE_STORAGE ReadStorage, DrawStorage;
+static GLint Scissor[4];
+static BOOL ReadFront;
+static GLenum LastError;
+static ULONG Quads, Copies, WindowDirty;
+
+static BOOL Ps4OglCreateShaderBo(const void *Vs, ULONG VsBytes, const void *Ps, ULONG PsBytes,
+                                 const GLSL_GCN_STAGE_OUT *Blend, PULONG Handle, PULONG PsOffset, PULONG BlendOffset)
+{
+    CHECK(Vs && VsBytes && Ps && PsBytes && Blend);
+    *Handle = 99;
+    *PsOffset = 256;
+    *BlendOffset = 0;
+    return TRUE;
+}
+static BOOL Ps4FboIsDepthOrStencilFormat(GLenum f) { (void)f; return FALSE; }
+static PPS4KMT_DEVICE Ps4FboGetKmt(PPS4OGL_FBO_STATE s) { static int Device; (void)s; return &Device; }
+static BOOL Ps4FboWaitFence(PPS4OGL_FBO_STATE s, ULONG r, ULONGLONG f) { (void)s; (void)r; (void)f; return TRUE; }
+static LONG Ps4KmtBoRead(PPS4KMT_DEVICE k, ULONG h, ULONGLONG o, void *p, ULONG n)
+{
+    (void)k; (void)h; (void)o; (void)p; (void)n;
+    return -1;
+}
+static VOID Ps4FboFlushPendingClear(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE i)
+{
+    (void)s;
+    if (i)
+        i->PendingClear = FALSE;
+}
+static BOOL Ps4FboReadsFrontColor(PPS4OGL_FBO_STATE s) { (void)s; return ReadFront; }
+static GLenum Ps4OglFboCheckFramebufferStatus(PPS4OGL_FBO_STATE s, GLenum t)
+{
+    (void)s; (void)t;
+    return GL_FRAMEBUFFER_COMPLETE;
+}
+static BOOL Ps4OglFboGetReadSurface(PPS4OGL_FBO_STATE s, PPS4OGL_HW_SURFACE_DESC d) { (void)s; *d = ReadDesc; return TRUE; }
+static PPS4OGL_SURFACE_STORAGE Ps4FboGetFboDrawStorage(PPS4OGL_FBO_STATE s, GLuint f, GLuint n, PULONG r)
+{
+    (void)s; (void)f; (void)n; (void)r;
+    return &DrawStorage;
+}
+static PPS4OGL_SURFACE_STORAGE Ps4FboGetFboReadStorage(PPS4OGL_FBO_STATE s, GLuint f, PULONG r)
+{
+    (void)s; (void)f;
+    *r = 0;
+    return &ReadStorage;
+}
+static GLenum Ps4FboCopyDepthImageSub(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE d,
+                                      ULONG dx, ULONG dy, GLint x, GLint y, ULONG w, ULONG h)
+{
+    (void)s; (void)d; (void)dx; (void)dy; (void)x; (void)y; (void)w; (void)h;
+    return GL_INVALID_OPERATION;
+}
+static BOOL Ps4FboReadStorageRect(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE d, ULONG b,
+                                  ULONG x, ULONG y, ULONG w, ULONG h, ULONG *p, ULONG n)
+{
+    (void)s; (void)d; (void)b; (void)x; (void)y; (void)w; (void)h; (void)p; (void)n;
+    return FALSE;
+}
+static BOOL Ps4FboWriteStorageRect(PPS4OGL_FBO_STATE s, PPS4OGL_SURFACE_STORAGE d, ULONG b,
+                                   ULONG x, ULONG y, ULONG w, ULONG h, const ULONG *p, ULONG n)
+{
+    (void)s; (void)d; (void)b; (void)x; (void)y; (void)w; (void)h; (void)p; (void)n;
+    return FALSE;
+}
+static LONG SizeTMult(size_t a, size_t b, size_t *r) { *r = a * b; return 0; }
+static VOID Ps4FboMarkBlitSourceUsed(PPS4OGL_FBO_STATE s, PPS4OGL_FBO_STAGING_SLOT o, ULONGLONG f, ULONG r)
+{
+    (void)s; (void)o; (void)r;
+    CHECK(f != 0);
+}
+static VOID Ps4OglFboMarkReadSurfaceUsed(PPS4OGL_FBO_STATE s, ULONGLONG f, ULONG r) { Ps4FboMarkBlitSourceUsed(s, NULL, f, r); }
+static VOID Ps4OglFboMarkDrawSurfaceDirtyAt(PPS4OGL_FBO_STATE s, GLuint n, ULONGLONG f, ULONG r) { (void)n; Ps4FboMarkBlitSourceUsed(s, NULL, f, r); }
+static PPS4OGL_FBO_STAGING_SLOT Ps4FboAcquireStagingSlot(PPS4OGL_FBO_STATE s, PPS4KMT_DEVICE k, ULONGLONG n)
+{
+    (void)s; (void)k;
+    free(Bo[4].Data);
+    Bo[4].Data = calloc(1, n);
+    Bo[4].Size = n;
+    Staging.Va = Bo[4].Data;
+    return &Staging;
+}
+static GLenum Ps4FboStageBlitColorChannels(PPS4OGL_FBO_STATE s, PPS4KMT_DEVICE k, PPS4OGL_HW_SURFACE_DESC d,
+                                           ULONG m, ULONG f, PPS4OGL_FBO_STAGING_SLOT *o)
+{
+    (void)s; (void)k; (void)d; (void)m; (void)f; (void)o;
+    return GL_INVALID_OPERATION;
+}
+
+/* The limits of Ps4HwHandleBlt2d. */
+static LONG Ps4FboBlt2d(PPS4OGL_FBO_STATE s, PPS4KMT_DEVICE k, PS4GPU_ESCAPE_BLT_2D *b)
+{
+    ULONG Row;
+    (void)s; (void)k;
+    CHECK(b->BltOp == PS4GPU_BLT_OP_COPY_2D && b->BytesPerPixel == 4);
+    if (b->DstX + b->Width > 16384 || b->SrcX + b->Width > 16384 ||
+        b->DstY + b->Height > 16384 || b->SrcY + b->Height > 16384)
+        return -1;
+    CHECK((ULONGLONG)(b->DstY + b->Height) * b->DstPitchBytes <= Bo[b->DstBoHandle].Size);
+    CHECK((ULONGLONG)(b->SrcY + b->Height) * b->SrcPitchBytes <= Bo[b->SrcBoHandle].Size);
+    for (Row = 0; Row < b->Height; ++Row)
+        memcpy(Bo[b->DstBoHandle].Data + (SIZE_T)(b->DstY + Row) * b->DstPitchBytes + b->DstX * 4,
+               Bo[b->SrcBoHandle].Data + (SIZE_T)(b->SrcY + Row) * b->SrcPitchBytes + b->SrcX * 4, b->Width * 4);
+    b->Fence = 5;
+    ++Copies;
+    return 0;
+}
+
+@float_align_pitch@
+@float_clamp_u8@
+@half_to_float@
+@float_to_half@
+@float_format@
+@float_words@
+@float_decode@
+@float_mini@
+@float_encode@
+@has_alpha@
+@channel_bits@
+@color_read_mask@
+@mask_color_row@
+@blit_nearest_sample@
+@clip_blit_axis@
+@describe_storage@
+@fill_desc@
+@stage_front@
+@copy_float_rect@
+@draw_converted@
+@blit_color@
+@copy_image_sub@
+
+@ensure_builtin@
+@ensure_convert@
+@build_convert@
+
+static ULONG bits(float f) { ULONG b; memcpy(&b, &f, 4); return b; }
+static float value(ULONG b) { float f; memcpy(&f, &b, 4); return f; }
+
+/* Decode or encode one texel the way a T# or CB format of the P43D table describes it. */
+static void load(const PS4OGL_HW_SURFACE_DESC *d, ULONG x, ULONG row, float out[4])
+{
+    ULONG words = Ps4FboTexelWords(d->InternalFormat), c;
+    const ULONG *p = (const ULONG *)Bo[d->BoHandle].Data + ((SIZE_T)(d->BaseRow + row) * d->PitchPixels + x) * words;
+    if (Ps4OglFboFloatFormat(d->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+        /* The hardware returns the stored alpha of a three-channel image. */
+        Ps4FboDecodeFloatRow(d->InternalFormat == GL_RGB16F ? GL_RGBA16F : d->InternalFormat, p, out, 1);
+    else
+        for (c = 0; c < 4; ++c)
+            out[c] = ((*p >> (c == 3 ? 24 : 16 - c * 8)) & 0xff) / 255.0f;
+}
+static void store(const PS4OGL_HW_SURFACE_DESC *d, ULONG x, ULONG row, const float in[4])
+{
+    ULONG words = Ps4FboTexelWords(d->InternalFormat);
+    ULONG *p = (ULONG *)Bo[d->BoHandle].Data + ((SIZE_T)(d->BaseRow + row) * d->PitchPixels + x) * words;
+    if (Ps4OglFboFloatFormat(d->InternalFormat, NULL) != PS4_3D_FMT_UNKNOWN)
+        Ps4FboEncodeFloatRow(d->InternalFormat == GL_RGB16F ? GL_RGBA16F : d->InternalFormat, in, p, 1);
+    else
+        *p = ((ULONG)Ps4FboClampU8(in[3]) << 24) | ((ULONG)Ps4FboClampU8(in[0]) << 16) |
+             ((ULONG)Ps4FboClampU8(in[1]) << 8) | Ps4FboClampU8(in[2]);
+}
+
+/* Runs the compiled shaders of one validated P43D record on the host. */
+static struct { int HasHwGfx3d; PPS4KMT_DEVICE KmtDevice; PS4OGL_BUILTIN_PROG BuiltinConvert; } Gl;
+
+static BOOL submit(PVOID ctx, const PS4OGL_HW_SURFACE_DESC *Dst, const PS4OGL_HW_SURFACE_DESC *Src,
+                   const GLfloat Verts[4][12], const ULONG Rect[4], BOOL Linear, PULONGLONG Fence)
+{
+    static GCN2_SEM_VM vm;
+    const uint64_t VertexVa = 0x100000, TableVa = 0x200000, ImageVa = 0x300000;
+    PS4GPU_ESCAPE_GFX3D_PROG_DRAW Req;
+    const PS4_WDDM_3D_CMD *Cmd = &Req.Cmd;
+    const PS4_3D_SRV_BINDING *Srv = &Cmd->PsSrvs[0];
+    const GLSL_GCN_PROGRAM_OUT *Gcn = &Gl.BuiltinConvert.Gcn;
+    ULONG table[256] = {0}, sgprs[16] = {0}, x, y, c, lane, corner, param, samp;
+    float (*image)[4], position[4][4], params[4][2][4];
+
+    (void)ctx;
+    CHECK(Src->BoHandle != Dst->BoHandle);
+    Ps4OglBuildConvertQuad(&Gl.BuiltinConvert, Dst, Src, Rect, Linear, &Req);
+    CHECK(Cmd->Magic == PS4_WDDM_3D_CMD_MAGIC && Cmd->Version == PS4_WDDM_3D_CMD_VERSION &&
+          Cmd->Size == sizeof(*Cmd) && Cmd->Op == PS4_3D_OP_DRAW && Cmd->Ps.Mrt0Export == 0);
+
+    /* What Ps4HwHandleGfx3dProgDraw and the IB builder require of both images. */
+    CHECK(Ps4FormatInfo(Cmd->RtvFormat)->CbFormat != 0 && Ps4FormatInfo(Srv->Format)->ImgData != 0);
+    CHECK(Cmd->RtvPitchBytes == Dst->PitchPixels * Ps4FormatInfo(Cmd->RtvFormat)->Bytes);
+    CHECK(Srv->PitchBytes == Src->PitchPixels * Ps4FormatInfo(Srv->Format)->Bytes);
+    CHECK(Cmd->RtvAddress % 256 == 0 && Srv->Address % 256 == 0 && Cmd->RtvPitchBytes % 256 == 0);
+    CHECK(Cmd->RtvAddress + (ULONGLONG)Cmd->RtvPitchBytes * Cmd->RtvHeight <= Bo[Req.RtvBoHandle].Size);
+    CHECK(Srv->Address + (ULONGLONG)Srv->PitchBytes * Srv->Height <= Bo[Req.PsSrvBoHandle[0]].Size);
+    CHECK(Srv->ByteSize == Srv->PitchBytes * Srv->Height && Srv->Flags == 0);
+    CHECK(Cmd->RtvAddress == (ULONGLONG)Dst->BaseRow * Cmd->RtvPitchBytes && Req.RtvBoHandle == Dst->BoHandle);
+    CHECK(Srv->Address == (ULONGLONG)Src->BaseRow * Srv->PitchBytes && Req.PsSrvBoHandle[0] == Src->BoHandle);
+    CHECK((Cmd->DrawFlags & PS4_3D_DRAW_Y_UP) == 0 && (Cmd->DrawFlags & PS4_3D_DRAW_SCISSOR_ENABLE) != 0);
+    CHECK(Cmd->Topology == PS4_3D_TOPO_TRISTRIP && Cmd->VertexOrIndexCount == 4);
+
+    Gcn2SemInit(&vm, Gcn->Vs.Code, Gcn->Vs.CodeDwords, 0xf);
+    sgprs[0] = (ULONG)TableVa;
+    sgprs[6] = table[16] = (ULONG)VertexVa;
+    sgprs[8] = table[18] = 4 * 12 * sizeof(float);
+    sgprs[9] = table[19] = 0x00027fac;
+    sgprs[12] = 12 * sizeof(float);
+    Gcn2SemSetSgprs(&vm, 0, sgprs, 14);
+    Gcn2SemMapMemory(&vm, VertexVa, (void *)Verts, 4 * 12 * sizeof(float), FALSE);
+    Gcn2SemMapMemory(&vm, TableVa, table, sizeof(table), FALSE);
+    for (lane = 0; lane < 4; ++lane)
+        Gcn2SemSetLaneVgpr(&vm, 0, lane, lane);
+    if (Gcn2SemRun(&vm))
+    {
+        fprintf(stderr, "vertex shader: %s\n", Gcn2SemError(&vm));
+        exit(1);
+    }
+    CHECK(Cmd->Vs.ParamCount == 2 && Cmd->Ps.ParamCount == 2);
+    for (corner = 0; corner < 4; ++corner)
+        for (c = 0; c < 4; ++c)
+        {
+            position[corner][c] = value(vm.Exports[12][corner][c]);
+            for (param = 0; param < 2; ++param)
+                params[corner][param][c] =
+                    value(vm.Exports[32 + (Cmd->Ps.PsInputCntl[param] & 0x1f)][corner][c]);
+        }
+
+    image = malloc((size_t)Src->Width * Src->Height * sizeof(*image));
+    for (y = 0; y < Src->Height; ++y)
+        for (x = 0; x < Src->Width; ++x)
+            load(Src, x, y, image[(size_t)y * Src->Width + x]);
+    samp = Gcn->DrawSamplerIndex[0] - 1;
+    memset(sgprs, 0, sizeof(sgprs));
+    memset(table, 0, sizeof(table));
+    sgprs[0] = (ULONG)TableVa;
+    sgprs[6] = (ULONG)(ImageVa >> 8);
+    sgprs[7] = (0x0eu << 20) | (7u << 26);
+    sgprs[8] = (Src->Width - 1) | ((Src->Height - 1) << 14);
+    sgprs[9] = 0x90000facu;
+    sgprs[10] = (Src->Width - 1) << 13;
+    memcpy(table + 16, sgprs + 6, 32);
+    CHECK(Cmd->PsSamplers[samp].AddressU == PS4_3D_ADDR_CLAMP && Cmd->PsSamplers[samp].AddressV == PS4_3D_ADDR_CLAMP);
+    table[0x50 + samp * 4] = 2 | (2 << 3);
+    table[0x52 + samp * 4] =
+        Cmd->PsSamplers[samp].Flags == (PS4_3D_SAMP_FILTER_LINEAR_MIN | PS4_3D_SAMP_FILTER_LINEAR_MAG)
+            ? (1u << 20) | (1u << 22) : 0;
+
+    for (y = Rect[1]; y < Rect[3]; ++y)
+        for (x = Rect[0]; x < Rect[2]; x += 64)
+        {
+            ULONG count = min(64, Rect[2] - x);
+            float x0 = (position[0][0] * 0.5f + 0.5f) * Dst->Width, x1 = (position[3][0] * 0.5f + 0.5f) * Dst->Width;
+            float y0 = (0.5f - position[0][1] * 0.5f) * Dst->Height, y1 = (0.5f - position[3][1] * 0.5f) * Dst->Height;
+
+            /* The quad itself must cover the written area. */
+            CHECK(fabsf(x0 - Rect[0]) < 0.01f && fabsf(x1 - Rect[2]) < 0.01f);
+            CHECK(fabsf(y0 - Rect[1]) < 0.01f && fabsf(y1 - Rect[3]) < 0.01f);
+            CHECK(position[0][3] == 1.0f && position[0][2] == 0.0f);
+            Gcn2SemInit(&vm, Gcn->Ps.Code, Gcn->Ps.CodeDwords, count == 64 ? ~0ull : (1ull << count) - 1);
+            Gcn2SemSetSgprs(&vm, 0, sgprs, 16);
+            Gcn2SemMapMemory(&vm, TableVa, table, sizeof(table), FALSE);
+            Gcn2SemMapMemory(&vm, ImageVa, image, (size_t)Src->Width * Src->Height * sizeof(*image), FALSE);
+            for (lane = 0; lane < count; ++lane)
+                for (param = 0; param < 2; ++param)
+                    for (c = 0; c < 4; ++c)
+                    {
+                        float s = (x + lane + 0.5f - x0) / (x1 - x0), t = (y + 0.5f - y0) / (y1 - y0);
+                        float v = params[0][param][c] + s * (params[1][param][c] - params[0][param][c]) +
+                                  t * (params[2][param][c] - params[0][param][c]);
+                        for (corner = 0; corner < 3; ++corner)
+                            Gcn2SemSetInterpPlane(&vm, param, c, corner, lane, bits(v));
+                    }
+            if (Gcn2SemRun(&vm))
+            {
+                fprintf(stderr, "pixel shader: %s\n", Gcn2SemError(&vm));
+                exit(1);
+            }
+            for (lane = 0; lane < count; ++lane)
+            {
+                float color[4];
+                for (c = 0; c < 4; ++c)
+                    color[c] = value(vm.Exports[0][lane][c]);
+                store(Dst, x + lane, y, color);
+            }
+        }
+    free(image);
+    ++Quads;
+    *Fence = 9;
+    return TRUE;
+}
+
+static VOID set_error(PVOID c, GLenum e, LPCSTR w) { (void)c; (void)w; LastError = e; }
+static VOID mark_window(PVOID c, BOOL f, ULONGLONG v, ULONG r) { (void)c; (void)f; (void)r; CHECK(v != 0); ++WindowDirty; }
+static BOOL get_scissor(PVOID c, GLint *x, GLint *y, GLsizei *w, GLsizei *h)
+{
+    (void)c;
+    *x = Scissor[0]; *y = Scissor[1]; *w = Scissor[2]; *h = Scissor[3];
+    return Scissor[2] != 0;
+}
+static BOOL get_window(PVOID c, PPS4OGL_HW_SURFACE_DESC d) { (void)c; *d = ReadDesc; return TRUE; }
+static BOOL get_front(PVOID c, PPS4OGL_HW_SURFACE_DESC d, const ULONG **p)
+{
+    (void)c;
+    *d = ReadDesc;
+    d->BoHandle = 0;
+    *p = (const ULONG *)Bo[3].Data;
+    return TRUE;
+}
+
+static PS4OGL_HW_SURFACE_DESC make_image(ULONG handle, ULONG w, ULONG h, ULONG layers, GLenum format, BOOL window)
+{
+    PS4OGL_HW_SURFACE_DESC d = {0};
+    ULONG layer, x, y, c;
+
+    d.BoHandle = handle;
+    d.Width = w;
+    d.Height = h;
+    d.Depth = layers;
+    d.PitchPixels = Ps4FboAlignPitch(w);
+    d.InternalFormat = format;
+    d.IsDefaultFb = window;
+    free(Bo[handle].Data);
+    Bo[handle].Size = (size_t)d.PitchPixels * (h * layers + 8) * 4 * Ps4FboTexelWords(format);
+    Bo[handle].Data = malloc(Bo[handle].Size);
+    memset(Bo[handle].Data, 0x35, Bo[handle].Size);
+    for (layer = 0; layer < layers; ++layer)
+        for (y = 0; y < h; ++y)
+            for (x = 0; x < w; ++x)
+            {
+                float v[4];
+                for (c = 0; c < 4; ++c)
+                    v[c] = Ps4OglFboFloatFormat(format, NULL) != PS4_3D_FMT_UNKNOWN
+                        ? (float)((x * 7 + y * 13 + c * 5 + layer * 3) % 32) * 0.25f - (c == 1 ? 2.0f : 0.0f)
+                        : (float)((x * 7 + y * 13 + c * 51 + layer) % 256) / 255.0f;
+                if (format == GL_RGB16F)
+                    v[3] = 1.0f;
+                d.BaseRow = layer * h;
+                store(&d, x, y, v);
+            }
+    d.BaseRow = 0;
+    return d;
+}
+
+/* Reads a texel by its OpenGL row and applies the rules for missing channels. */
+static void texel(const PS4OGL_HW_SURFACE_DESC *d, const UCHAR *copy, LONG x, LONG y, float out[4])
+{
+    UCHAR *live = Bo[d->BoHandle].Data;
+    ULONG mask, fill, c;
+
+    x = min(max(x, 0), (LONG)d->Width - 1);
+    y = min(max(y, 0), (LONG)d->Height - 1);
+    Bo[d->BoHandle].Data = (UCHAR *)copy;
+    load(d, x, d->IsDefaultFb ? d->Height - 1 - y : (ULONG)y, out);
+    Bo[d->BoHandle].Data = live;
+    Ps4FboGetColorReadMask(d->InternalFormat, &mask, &fill);
+    for (c = 0; c < 4; ++c)
+        if ((mask & (c == 3 ? 0xff000000u : 0xff0000u >> (c * 8))) == 0)
+            out[c] = c == 3 ? 1.0f : 0.0f;
+}
+
+static BOOL same(const PS4OGL_HW_SURFACE_DESC *d, const float got[4], const float want[4])
+{
+    ULONG mask, fill, c;
+    BOOL fixed = Ps4OglFboFloatFormat(d->InternalFormat, NULL) == PS4_3D_FMT_UNKNOWN;
+
+    Ps4FboGetColorReadMask(d->InternalFormat, &mask, &fill);
+    for (c = 0; c < 4; ++c)
+    {
+        float w = want[c], tolerance = d->InternalFormat == GL_R11F_G11F_B10F ? 0.13f : fixed ? 0.0045f : 0.004f;
+        if ((mask & (c == 3 ? 0xff000000u : 0xff0000u >> (c * 8))) == 0)
+            w = c == 3 ? 1.0f : 0.0f;
+        if (fixed)
+            w = min(max(w, 0.0f), 1.0f);
+        if (d->InternalFormat == GL_R11F_G11F_B10F)
+            w = max(w, 0.0f);
+        if (!(fabsf(got[c] - w) <= tolerance))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void check_pixels(const PS4OGL_HW_SURFACE_DESC *src, const UCHAR *before_src,
+                         const PS4OGL_HW_SURFACE_DESC *dst, const UCHAR *before_dst,
+                         const GLint s[4], const GLint t[4], GLenum filter, const char *what)
+{
+    LONG x, y, tie;
+    ULONG written = 0;
+
+    for (y = 0; y < (LONG)dst->Height; ++y)
+        for (x = 0; x < (LONG)dst->Width; ++x)
+        {
+            double sx = s[0] + (x + 0.5 - t[0]) * ((double)s[2] - s[0]) / ((double)t[2] - t[0]);
+            double sy = s[1] + (y + 0.5 - t[1]) * ((double)s[3] - s[1]) / ((double)t[3] - t[1]);
+            float got[4], want[4];
+            BOOL inside = x >= min(t[0], t[2]) && x < max(t[0], t[2]) && y >= min(t[1], t[3]) && y < max(t[1], t[3]) &&
+                          sx >= 0 && sx < src->Width && sy >= 0 && sy < src->Height &&
+                          (Scissor[2] == 0 || (x >= Scissor[0] && x < Scissor[0] + Scissor[2] &&
+                                               y >= Scissor[1] && y < Scissor[1] + Scissor[3]));
+            BOOL ok = FALSE;
+
+            load(dst, x, dst->IsDefaultFb ? dst->Height - 1 - y : (ULONG)y, got);
+            if (!inside)
+            {
+                UCHAR *live = Bo[dst->BoHandle].Data;
+                Bo[dst->BoHandle].Data = (UCHAR *)before_dst;
+                load(dst, x, dst->IsDefaultFb ? dst->Height - 1 - y : (ULONG)y, want);
+                Bo[dst->BoHandle].Data = live;
+                ok = memcmp(got, want, sizeof(got)) == 0;
+            }
+            else if (filter == GL_LINEAR)
+            {
+                LONG x0 = (LONG)floor(sx - 0.5), y0 = (LONG)floor(sy - 0.5), c;
+                float fx = (float)(sx - 0.5 - x0), fy = (float)(sy - 0.5 - y0), p[4][4];
+                for (c = 0; c < 4; ++c)
+                    texel(src, before_src, x0 + (c & 1), y0 + (c >> 1), p[c]);
+                for (c = 0; c < 4; ++c)
+                    want[c] = (p[0][c] * (1 - fx) + p[1][c] * fx) * (1 - fy) + (p[2][c] * (1 - fx) + p[3][c] * fx) * fy;
+                ok = same(dst, got, want);
+            }
+            else
+                /* A sample between two texels may take either. */
+                for (tie = 0; tie < 4 && !ok; ++tie)
+                {
+                    texel(src, before_src, (LONG)floor(sx + ((tie & 1) ? 1e-3 : -1e-3)),
+                          (LONG)floor(sy + ((tie & 2) ? 1e-3 : -1e-3)), want);
+                    ok = same(dst, got, want);
+                }
+            if (!ok)
+            {
+                fprintf(stderr, "%s: pixel %d,%d (%s) is %g %g %g %g, expected %g %g %g %g\n", what, x, y,
+                        inside ? "written" : "kept", got[0], got[1], got[2], got[3],
+                        want[0], want[1], want[2], want[3]);
+                exit(1);
+            }
+            written += inside;
+        }
+    CHECK(written != 0);
+}
+
+static void init_state(PPS4OGL_FBO_STATE state)
+{
+    memset(state, 0, sizeof(*state));
+    state->CoreProfile = TRUE;
+    state->ReadFbo = state->DrawFbo = 1;
+    state->Host.SetError = set_error;
+    state->Host.GetScissor = get_scissor;
+    state->Host.MarkDefaultFbHwDirty = mark_window;
+    state->Host.GetDefaultFb = get_window;
+    state->Host.GetFrontColorReadback = get_front;
+    state->Host.SubmitConvertQuad = submit;
+}
+
+static UCHAR *snapshot(ULONG handle)
+{
+    UCHAR *copy = malloc(Bo[handle].Size);
+    memcpy(copy, Bo[handle].Data, Bo[handle].Size);
+    return copy;
+}
+
+static void blit(const char *what, PS4OGL_HW_SURFACE_DESC src, PS4OGL_HW_SURFACE_DESC dst,
+                 GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                 GLenum filter, ULONG quads, ULONG copies)
+{
+    const GLint s[4] = {sx0, sy0, sx1, sy1}, t[4] = {dx0, dy0, dx1, dy1};
+    UCHAR *before_src = snapshot(src.BoHandle), *before_dst = snapshot(dst.BoHandle);
+    __typeof__(*(PPS4OGL_FBO_STATE)0) state;
+
+    init_state(&state);
+    state.DrawFbo = !dst.IsDefaultFb;
+    state.ReadFbo = !src.IsDefaultFb;
+    ReadDesc = src;
+    LastError = GL_NO_ERROR;
+    Quads = Copies = WindowDirty = 0;
+    CHECK(Ps4FboBlitColor(&state, dst, 0, FALSE, FALSE, dst.Width, dst.Height, NULL,
+                          sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, filter));
+    if (LastError != GL_NO_ERROR || Quads != quads || Copies != copies || WindowDirty != (ULONG)dst.IsDefaultFb)
+    {
+        fprintf(stderr, "%s: error 0x%x, %u quads, %u copies, %u window\n", what, LastError, Quads, Copies, WindowDirty);
+        exit(1);
+    }
+    check_pixels(&src, before_src, &dst, before_dst, s, t, filter, what);
+    free(before_src);
+    free(before_dst);
+}
+
+static void check_blits(void)
+{
+    static const GLenum Formats[] = {
+        GL_RGBA16F, GL_RGBA32F, GL_RGB16F, GL_R11F_G11F_B10F, GL_R16F, GL_R32F, GL_RG16F, GL_RG32F,
+        GL_RGBA8, GL_RGB8, GL_R8, GL_SRGB8_ALPHA8
+    };
+    PS4OGL_HW_SURFACE_DESC a, b;
+    ULONG i, j;
+
+    /* Every pair with a float image, scaled with both filters. */
+    for (i = 0; i < ARRAYSIZE(Formats); ++i)
+        for (j = 0; j < ARRAYSIZE(Formats); ++j)
+        {
+            if (i >= 8 && j >= 8)
+                continue;
+            a = make_image(1, 70, 19, 1, Formats[i], FALSE);
+            b = make_image(2, 33, 12, 1, Formats[j], FALSE);
+            blit("minify", a, b, 0, 0, 70, 19, 0, 0, 33, 12, GL_LINEAR, 1, 0);
+            blit("minify nearest", a, b, 0, 0, 70, 19, 33, 0, 0, 12, GL_NEAREST, 1, 0);
+        }
+
+    /* Bloom halving, a tone-mapped copy to the window, and the way back. */
+    a = make_image(1, 128, 72, 1, GL_RGBA16F, FALSE);
+    b = make_image(2, 64, 36, 1, GL_RGBA16F, FALSE);
+    blit("bloom", a, b, 0, 0, 128, 72, 0, 0, 64, 36, GL_LINEAR, 1, 0);
+    b = make_image(2, 128, 72, 1, GL_RGBA8, TRUE);
+    blit("window", a, b, 0, 0, 128, 72, 0, 0, 128, 72, GL_NEAREST, 1, 0);
+    blit("window flip", a, b, 0, 72, 128, 0, 0, 0, 128, 72, GL_LINEAR, 1, 0);
+    a = make_image(1, 128, 72, 1, GL_RGBA8, TRUE);
+    b = make_image(2, 65, 41, 1, GL_RGBA32F, FALSE);
+    blit("from window", a, b, 0, 0, 128, 72, 0, 0, 65, 41, GL_LINEAR, 1, 0);
+
+    /* The same layout without scaling still uses the DMA engine. */
+    a = make_image(1, 70, 19, 1, GL_RGBA16F, FALSE);
+    b = make_image(2, 70, 19, 1, GL_RGBA16F, FALSE);
+    blit("copy", a, b, 3, 2, 50, 17, 5, 1, 52, 16, GL_LINEAR, 0, 1);
+    blit("mirror", a, b, 0, 0, 70, 19, 70, 19, 0, 0, GL_LINEAR, 1, 0);
+
+    /* Clipping by the source, the target, and the scissor keeps the mapping. */
+    blit("outside", a, b, -20, -5, 90, 30, 10, -8, 63, 25, GL_LINEAR, 1, 0);
+    blit("far away", a, b, -999930, 0, 1000070, 19, 1000000, 0, -1000000, 11, GL_NEAREST, 1, 0);
+    Scissor[0] = 7; Scissor[1] = 4; Scissor[2] = 30; Scissor[3] = 9;
+    blit("scissor", a, b, 0, 0, 70, 19, 60, 0, 2, 17, GL_LINEAR, 1, 0);
+    b = make_image(2, 70, 19, 1, GL_RGBA8, TRUE);
+    blit("window scissor", a, b, 0, 0, 35, 19, 0, 0, 70, 19, GL_NEAREST, 1, 0);
+    memset(Scissor, 0, sizeof(Scissor));
+
+    /* An overlapping copy inside one image reads the pixels from before the blit. */
+    a = make_image(1, 70, 19, 1, GL_RGBA16F, FALSE);
+    blit("overlap", a, a, 0, 0, 60, 15, 4, 3, 64, 18, GL_NEAREST, 2, 0);
+    blit("overlap scale", a, a, 0, 0, 70, 19, 9, 2, 48, 17, GL_LINEAR, 2, 0);
+    a = make_image(1, 70, 19, 3, GL_RGBA32F, FALSE);
+    b = a;
+    a.BaseRow = 19;
+    b.BaseRow = 38;
+    blit("layers", a, b, 0, 0, 70, 19, 0, 0, 35, 9, GL_LINEAR, 2, 0);
+
+    /* Rows wider than the DMA engine accepts still copy. */
+    a = make_image(1, 4100, 3, 1, GL_RGBA32F, FALSE);
+    b = make_image(2, 4100, 3, 1, GL_RGBA32F, FALSE);
+    blit("wide", a, b, 0, 0, 4100, 3, 0, 0, 4100, 3, GL_NEAREST, 1, 0);
+}
+
+static void check_infinity(void)
+{
+    PS4OGL_HW_SURFACE_DESC a = make_image(1, 8, 8, 1, GL_RGBA16F, FALSE);
+    PS4OGL_HW_SURFACE_DESC b = make_image(2, 4, 4, 1, GL_RGB16F, FALSE);
+    const float inf[4] = {INFINITY, 70000.0f, -INFINITY, INFINITY};
+    __typeof__(*(PPS4OGL_FBO_STATE)0) state;
+    float got[4];
+    ULONG x, y;
+
+    for (y = 0; y < 8; ++y)
+        for (x = 0; x < 8; ++x)
+            store(&a, x, y, inf);
+    init_state(&state);
+    ReadDesc = a;
+    CHECK(Ps4FboBlitColor(&state, b, 0, FALSE, FALSE, 4, 4, NULL, 0, 0, 8, 8, 0, 0, 4, 4, GL_NEAREST));
+    load(&b, 2, 2, got);
+    CHECK(got[0] == INFINITY && got[1] == INFINITY && got[2] == -INFINITY && got[3] == 1.0f);
+
+    /* A blit that writes the whole image drops its pending clear; a failure is reported. */
+    b = make_image(2, 4, 4, 1, GL_RGBA8, FALSE);
+    DrawStorage.Width = DrawStorage.Height = 4;
+    DrawStorage.Depth = 1;
+    DrawStorage.PendingClear = TRUE;
+    CHECK(Ps4FboBlitColor(&state, b, 0, FALSE, FALSE, 4, 4, NULL, 0, 0, 8, 8, 0, 0, 4, 4, GL_NEAREST));
+    CHECK(!DrawStorage.PendingClear);
+    state.Host.SubmitConvertQuad = NULL;
+    LastError = GL_NO_ERROR;
+    CHECK(!Ps4FboBlitColor(&state, b, 0, FALSE, FALSE, 4, 4, NULL, 0, 0, 8, 8, 0, 0, 4, 4, GL_NEAREST));
+    CHECK(LastError == GL_INVALID_OPERATION);
+}
+
+static PS4OGL_SURFACE_STORAGE storage(const PS4OGL_HW_SURFACE_DESC *d)
+{
+    PS4OGL_SURFACE_STORAGE s = {0};
+    s.BoHandle = d->BoHandle;
+    s.Width = d->Width;
+    s.Height = d->Height;
+    s.Depth = d->Depth;
+    s.PitchPixels = d->PitchPixels;
+    s.InternalFormat = d->InternalFormat;
+    return s;
+}
+
+static void copy(const char *what, PS4OGL_HW_SURFACE_DESC src, PS4OGL_HW_SURFACE_DESC dst, ULONG layer,
+                 ULONG dx, ULONG dy, GLint x, GLint y, ULONG w, ULONG h, ULONG quads, ULONG copies)
+{
+    const GLint s[4] = {x, y, x + (GLint)w, y + (GLint)h};
+    const GLint t[4] = {(GLint)dx, (GLint)dy, (GLint)(dx + w), (GLint)(dy + h)};
+    UCHAR *before_src = snapshot(src.BoHandle), *before_dst = snapshot(dst.BoHandle);
+    PS4OGL_SURFACE_STORAGE target = storage(&dst);
+    __typeof__(*(PPS4OGL_FBO_STATE)0) state;
+
+    init_state(&state);
+    state.ReadFbo = !src.IsDefaultFb;
+    state.DefaultReadBuffer = GL_BACK;
+    ReadDesc = src;
+    ReadStorage = storage(&src);
+    Quads = Copies = 0;
+    CHECK(Ps4FboCopyImageSub(&state, &target, dx, dy, layer, x, y, w, h) == GL_NO_ERROR);
+    if (Quads != quads || Copies != copies)
+    {
+        fprintf(stderr, "%s: %u quads, %u copies\n", what, Quads, Copies);
+        exit(1);
+    }
+    dst.BaseRow = layer * dst.Height;
+    check_pixels(&src, before_src, &dst, before_dst, s, t, GL_NEAREST, what);
+    free(before_src);
+    free(before_dst);
+}
+
+static void check_copies(void)
+{
+    PS4OGL_HW_SURFACE_DESC a = make_image(1, 70, 19, 1, GL_RGBA16F, FALSE);
+    PS4OGL_HW_SURFACE_DESC b = make_image(2, 40, 30, 2, GL_RGBA8, FALSE);
+    ULONG x, y;
+
+    copy("copy to fixed", a, b, 1, 3, 4, 20, 2, 30, 15, 1, 0);
+    copy("copy clipped", a, b, 0, 1, 1, -5, -3, 30, 25, 1, 0);
+    b = make_image(2, 40, 30, 1, GL_RGBA16F, FALSE);
+    copy("copy same", a, b, 0, 3, 4, 20, 2, 30, 15, 0, 1);
+    copy("copy self", a, a, 0, 3, 4, 10, 2, 30, 15, 2, 0);
+    a = make_image(1, 70, 19, 1, GL_RGBA8, TRUE);
+    copy("copy window", a, b, 0, 3, 4, 20, 2, 30, 15, 1, 0);
+
+    /* The front image may exist only as rows that run up in client memory. */
+    make_image(3, 64, 19, 1, GL_RGBA8, FALSE);
+    a = make_image(1, 64, 19, 1, GL_RGBA8, TRUE);
+    for (y = 0; y < 19; ++y)
+        for (x = 0; x < 64; ++x)
+            ((ULONG *)Bo[3].Data)[y * 64 + x] = ((ULONG *)Bo[1].Data)[(18 - y) * a.PitchPixels + x];
+    ReadFront = TRUE;
+    copy("copy front", a, b, 0, 3, 4, 20, 2, 30, 15, 1, 0);
+    ReadFront = FALSE;
+}
+
+int main(void)
+{
+    int device = 0;
+
+    Gl.HasHwGfx3d = TRUE;
+    Gl.KmtDevice = &device;
+    CHECK(Ps4OglEnsureConvertProg((PPS4OGL_CONTEXT)&Gl));
+    CHECK(Gl.BuiltinConvert.Gcn.Ps.ColorExportMask == 1 && !Gl.BuiltinConvert.Gcn.Ps.PackedMrt0);
+    CHECK(Gl.BuiltinConvert.Gcn.Vs.UsedCbMask == 0 && Gl.BuiltinConvert.Gcn.Ps.UsedCbMask == 0);
+    check_blits();
+    check_infinity();
+    check_copies();
+    GlslGcnFreeProgram(&Gl.BuiltinConvert.Gcn);
+    puts("PASS [GL float blit]");
+    return 0;
+}

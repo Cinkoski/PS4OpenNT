@@ -478,6 +478,18 @@ typedef struct _PS4OGL_FBO_HOST
         ULONG ScissorW,
         ULONG ScissorH,
         PULONGLONG OutFence);
+
+    /* Draw one quad that samples Src and writes Dst, either of which may be a float image.
+     * Verts is a strip of position, texture coordinate, and channels to keep, with memory row 0
+     * at the top. Rect is the written area {left, top, right, bottom} in rows after BaseRow. */
+    BOOL (*SubmitConvertQuad)(
+        PVOID Ctx,
+        const PS4OGL_HW_SURFACE_DESC *Dst,
+        const PS4OGL_HW_SURFACE_DESC *Src,
+        const GLfloat Verts[4][12],
+        const ULONG Rect[4],
+        BOOL Linear,
+        PULONGLONG OutFence);
 } PS4OGL_FBO_HOST, *PPS4OGL_FBO_HOST;
 
 USHORT Ps4FboFloatToHalf(float Value);

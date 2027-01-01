@@ -455,6 +455,7 @@ typedef struct _PS4OGL_CONTEXT
     PS4OGL_BUILTIN_PROG BuiltinColorClip;
     PS4OGL_BUILTIN_PROG BuiltinColorMvp;
     PS4OGL_BUILTIN_PROG BuiltinTexMvp;
+    PS4OGL_BUILTIN_PROG BuiltinConvert;
 
     /* Runtime telemetry counters */
     ULONGLONG HwDrawCalls;
@@ -7474,6 +7475,7 @@ Ps4OglDestroyAllBuiltinProgs(
     Ps4OglDestroyBuiltinProg(Context->KmtDevice, &Context->BuiltinColorClip);
     Ps4OglDestroyBuiltinProg(Context->KmtDevice, &Context->BuiltinColorMvp);
     Ps4OglDestroyBuiltinProg(Context->KmtDevice, &Context->BuiltinTexMvp);
+    Ps4OglDestroyBuiltinProg(Context->KmtDevice, &Context->BuiltinConvert);
 }
 
 static BOOL
@@ -7772,6 +7774,161 @@ Ps4OglSubmitBuiltinTexDraw(
     Desc.DrawSamplerIndex[0] = Prog->Gcn.DrawSamplerIndex[0];
     Desc.SamplerTexUnit[0] = TextureUnit;
     return Ps4OglSubmitGl3ProgDraw(&Desc);
+}
+
+static BOOL
+Ps4OglEnsureConvertProg(_Inout_ PPS4OGL_CONTEXT Context)
+{
+    static const char kConvertVs[] =
+        "#version 330 core\n"
+        "layout(location=0) in vec4 a_pos;\n"
+        "layout(location=1) in vec4 a_uv;\n"
+        "layout(location=2) in vec4 a_keep;\n"
+        "out vec2 v_uv;\n"
+        "out vec4 v_keep;\n"
+        "void main() { gl_Position = a_pos; v_uv = a_uv.xy; v_keep = a_keep; }\n";
+    /* Select instead of multiplying: a discarded channel may be infinite. */
+    static const char kConvertFs[] =
+        "#version 330 core\n"
+        "uniform sampler2D u_tex;\n"
+        "in vec2 v_uv;\n"
+        "in vec4 v_keep;\n"
+        "out vec4 o_col;\n"
+        "void main() {\n"
+        "  vec4 c = texture(u_tex, v_uv);\n"
+        "  o_col = vec4(v_keep.r > 0.5 ? c.r : 0.0, v_keep.g > 0.5 ? c.g : 0.0,\n"
+        "               v_keep.b > 0.5 ? c.b : 0.0, v_keep.a > 0.5 ? c.a : 1.0);\n"
+        "}\n";
+
+    return Ps4OglEnsureBuiltinProg(Context, &Context->BuiltinConvert, kConvertVs, kConvertFs, 3u, FALSE) &&
+           (Context->BuiltinConvert.Gcn.Ps.UsedSrvMask & 1u) != 0u &&
+           Context->BuiltinConvert.Gcn.DrawSamplerIndex[0] != 0u;
+}
+
+/* The caller places the 192 bytes of vertices in VbBoHandle[0]. */
+static VOID
+Ps4OglBuildConvertQuad(
+    _In_ const PS4OGL_BUILTIN_PROG *Prog,
+    _In_ const PS4OGL_HW_SURFACE_DESC *Dst,
+    _In_ const PS4OGL_HW_SURFACE_DESC *Src,
+    _In_reads_(4) const ULONG *Rect,
+    _In_ BOOL Linear,
+    _Out_ PPS4GPU_ESCAPE_GFX3D_PROG_DRAW Req)
+{
+    PS4_WDDM_3D_CMD *Cmd = &Req->Cmd;
+    PS4_3D_SAMPLER_DESC *Sampler = &Cmd->PsSamplers[Prog->Gcn.DrawSamplerIndex[0] - 1u];
+    ULONG Words, Format, I;
+
+    ZeroMemory(Req, sizeof(*Req));
+    Cmd->Magic = PS4_WDDM_3D_CMD_MAGIC;
+    Cmd->Version = PS4_WDDM_3D_CMD_VERSION;
+    Cmd->Op = PS4_3D_OP_DRAW;
+    Cmd->Size = (ULONG)sizeof(*Cmd);
+
+    /* OpenGL 3.3 blits neither decode nor encode sRGB, so BGRA8 always uses the UNORM format. */
+    Format = Ps4OglFboFloatFormat(Dst->InternalFormat, &Words);
+    Req->RtvBoHandle = Dst->BoHandle;
+    Cmd->RtvFormat = Format != PS4_3D_FMT_UNKNOWN ? Format : PS4_3D_FMT_B8G8R8A8_UNORM;
+    Cmd->RtvWidth = Dst->Width;
+    Cmd->RtvHeight = Dst->Height;
+    Cmd->RtvPitchBytes = Dst->PitchPixels * Words * sizeof(ULONG);
+    Cmd->RtvAddress = (ULONGLONG)Dst->BaseRow * Cmd->RtvPitchBytes;
+    Cmd->ColorWriteMask = 0xFu;
+
+    Req->VsCodeBoHandle = Prog->ShaderBoHandle;
+    Cmd->Vs.CodeSizeBytes = Prog->Gcn.Vs.CodeBytes;
+    Cmd->Vs.PgmRsrc1 = Prog->Gcn.Vs.PgmRsrc1;
+    Cmd->Vs.PgmRsrc2 = Prog->Gcn.Vs.PgmRsrc2;
+    Cmd->Vs.ParamCount = Prog->Gcn.Ps.ParamCount;
+    Req->PsCodeBoHandle = Prog->ShaderBoHandle;
+    Cmd->Ps.CodeAddress = Prog->PsCodeOffset;
+    Cmd->Ps.CodeSizeBytes = Prog->Gcn.Ps.CodeBytes;
+    Cmd->Ps.PgmRsrc1 = Prog->Gcn.Ps.PgmRsrc1;
+    Cmd->Ps.PgmRsrc2 = Prog->Gcn.Ps.PgmRsrc2;
+    Cmd->Ps.PsInputEna = Prog->Gcn.Ps.PsInputEna;
+    Cmd->Ps.ParamCount = Prog->Gcn.Ps.ParamCount;
+    for (I = 0u; I < Prog->Gcn.Ps.ParamCount && I < PS4_3D_MAX_INTERP_PARAMS; ++I)
+        Cmd->Ps.PsInputCntl[I] = Prog->Gcn.Ps.PsInputCntl[I];
+
+    Format = Ps4OglFboFloatFormat(Src->InternalFormat, &Words);
+    Req->PsSrvBoHandle[0] = Src->BoHandle;
+    Cmd->PsSrvs[0].Format = Format != PS4_3D_FMT_UNKNOWN ? Format : PS4_3D_FMT_B8G8R8A8_UNORM;
+    Cmd->PsSrvs[0].Width = Src->Width;
+    Cmd->PsSrvs[0].Height = Src->Height;
+    Cmd->PsSrvs[0].PitchBytes = Src->PitchPixels * Words * sizeof(ULONG);
+    Cmd->PsSrvs[0].Address = (ULONGLONG)Src->BaseRow * Cmd->PsSrvs[0].PitchBytes;
+    Cmd->PsSrvs[0].ByteSize = Cmd->PsSrvs[0].PitchBytes * Src->Height;
+    Cmd->PsSrvs[0].Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_2D);
+    Cmd->PsSrvs[0].DepthOrArray = 1u;
+    Cmd->PsSrvs[0].MipLevels = 1u;
+    Sampler->Flags = Linear ? PS4_3D_SAMP_FILTER_LINEAR_MIN | PS4_3D_SAMP_FILTER_LINEAR_MAG : 0u;
+    Sampler->AddressU = Sampler->AddressV = Sampler->AddressW = PS4_3D_ADDR_CLAMP;
+
+    Cmd->DrawFlags = PS4_3D_DRAW_GL_CLIP_Z | PS4_3D_DRAW_SCISSOR_ENABLE;
+    Cmd->Topology = PS4_3D_TOPO_TRISTRIP;
+    Cmd->VertexOrIndexCount = 4u;
+    Cmd->InstanceCount = 1u;
+    Cmd->CullMode = PS4_3D_CULL_NONE;
+    Cmd->ViewportWidth = (float)Dst->Width;
+    Cmd->ViewportHeight = (float)Dst->Height;
+    Cmd->ViewportMaxDepth = 1.0f;
+    Cmd->ScissorLeft = (LONG)Rect[0];
+    Cmd->ScissorTop = (LONG)Rect[1];
+    Cmd->ScissorRight = (LONG)Rect[2];
+    Cmd->ScissorBottom = (LONG)Rect[3];
+}
+
+static BOOL
+Ps4OglFboHost_SubmitConvertQuad(
+    _In_opt_ PVOID Ctx,
+    _In_ const PS4OGL_HW_SURFACE_DESC *Dst,
+    _In_ const PS4OGL_HW_SURFACE_DESC *Src,
+    _In_reads_(4) const GLfloat Verts[4][12],
+    _In_reads_(4) const ULONG Rect[4],
+    _In_ BOOL Linear,
+    _Out_ PULONGLONG OutFence)
+{
+    PPS4OGL_CONTEXT Context = Ps4OglResolveHostContext(Ctx);
+    PS4GPU_ESCAPE_GFX3D_PROG_DRAW Req;
+    const ULONG Bytes = 4u * 12u * sizeof(GLfloat);
+    ULONG Offset;
+
+    *OutFence = 0ULL;
+    if (Context == NULL || !Context->HasHwGfx3d || Context->KmtDevice == NULL ||
+        !Ps4OglSatisfyQueuedSync(Context) || !Ps4OglEnsureConvertProg(Context))
+        return FALSE;
+    if (Context->HwVertCount > 0u || Context->MappedBatchActive || Context->PendingHwClear)
+        Ps4OglFlushHwBatch(Context, FALSE);
+
+    if (!Ps4OglEnsureVertexUploadBo(Context, Bytes) ||
+        !Ps4OglAllocVertexRingSpace(Context, Bytes, 256u, &Offset))
+        return FALSE;
+    if (Context->VertexUploadUserVa != NULL)
+    {
+        CopyMemory((PUCHAR)Context->VertexUploadUserVa + Offset, Verts, Bytes);
+        MemoryBarrier();
+    }
+    else if (!NT_SUCCESS(Ps4KmtBoWrite(Context->KmtDevice, Context->VertexUploadBoHandle, Offset, Verts, Bytes)))
+        return FALSE;
+
+    Ps4OglBuildConvertQuad(&Context->BuiltinConvert, Dst, Src, Rect, Linear, &Req);
+    Req.VbBoHandle[0] = Context->VertexUploadBoHandle;
+    Req.Cmd.Vbs[0].Address = Offset;
+    Req.Cmd.Vbs[0].ByteSize = Bytes;
+    Req.Cmd.Vbs[0].Stride = 12u * sizeof(GLfloat);
+    if (!NT_SUCCESS(Ps4KmtGfx3dProgDraw(Context->KmtDevice, &Req)))
+        return FALSE;
+
+    Context->VertexUploadBoWriteOffset = Offset + Bytes;
+    if (Req.Fence != 0ULL)
+    {
+        Ps4OglMarkVertexRingRangeFence(Context, Offset, Bytes, Req.Fence);
+        Context->LastHwFence = max(Context->LastHwFence, Req.Fence);
+    }
+    Context->HwDrawCalls++;
+    Context->HwTriangles += 2u;
+    *OutFence = Req.Fence;
+    return TRUE;
 }
 
 static VOID
@@ -13127,6 +13284,7 @@ Ps4OglCreateSharedState(
     Host.SetError = Ps4OglFboHost_SetError;
     Host.SatisfyServerSync = Ps4OglFboHost_SatisfyServerSync;
     Host.SubmitQuadEx2 = Ps4OglFboHost_SubmitQuadEx2;
+    Host.SubmitConvertQuad = Ps4OglFboHost_SubmitConvertQuad;
 
     Shared->FboShare = Ps4OglFboCreateShareGroup(&Host);
     if (Shared->FboShare == NULL)

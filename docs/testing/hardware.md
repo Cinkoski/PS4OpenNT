@@ -142,6 +142,25 @@ They print one `PASS` or `FAIL` line per case and append to
 `C:\PS4-Tests\ps4d3d9test-x64.log` and `ps4d3d9test-x86.log`. The first line must say
 `ps4d3d9.dll loaded`; otherwise another Direct3D 9 implementation ran the cases.
 
+## OpenGL tests
+
+`ps4ogltest` draws offscreen through an OpenGL 3.3 core context and reads the pixels
+back. It checks float framebuffers (clear, draw, blending, sampling), float blits
+(scaled, flipped, overlapping, scissored, through the window, to `RGBA8`), a shader
+with 40 initialized locals, the reported uniform block and texture unit limits, and
+two shared contexts that draw on two threads. The first line must say
+`ps4ogl.dll loaded`. The exit code is 0 for a pass, 1 for failures, 2 without a
+context and 3 after a case that ran for 60 s. It is built and shipped like
+`ps4d3d9test`. Run both builds:
+
+```bat
+ps4ogltest
+C:\Windows\SysWOW64\ps4ogltest.exe
+```
+
+They print one `PASS` or `FAIL` line per case and append to
+`C:\PS4-Tests\ps4ogltest-x64.log` and `ps4ogltest-x86.log`.
+
 ## Direct3D 11 tests
 
 `ps4d3d11test` checks the feature level 10 geometry shader, stream output and
