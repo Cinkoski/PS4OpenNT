@@ -58,7 +58,8 @@ class AgentTest(unittest.TestCase):
         return {"verdict": self.verdict, "reason": self.reason, "console": "ready",
                 "left_behind": self.verdict == "lost", "left_out": [], "compared": False,
                 "scenarios": [{"name": base["name"], "verdict": self.verdict, "reason": "",
-                               "programs": [program], "problems": [], "known": [], "findings": {}}
+                               "programs": [program], "problems": [], "known": [], "findings": {},
+                               "notes": []}
                               for base in AGENT.SESSION.BASE]}
 
     def gh(self, command, **options):

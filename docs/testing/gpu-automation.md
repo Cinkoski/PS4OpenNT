@@ -77,7 +77,8 @@ tests `main`. The newest complete run of `main` is the baseline. A case that fai
 not count, and a case that passed there must not be skipped. The first run of `main` has no
 baseline, so its expected [feature level 11_0 failures](hardware.md#feature-level-11_0-cases)
 make it a failure. Each scenario is compared with the same one on `main`. A new scenario takes the
-known failures from `gates-on` or `default-gates`. A hang always counts.
+known failures from `gates-on` or `default-gates`, and so does a program that the scenario did not run
+on `main`. A hang always counts.
 
 The complete logs stay on the PC in `out/gpu-agent/sessions`, because `lastboot.log` can describe
 your network.
@@ -114,10 +115,12 @@ Only `name` is required. Names are unique in all files.
 | `gates` | `default` (also if missing): no gate value is set, and a `0` that an earlier hang left is removed; `off`: `ps4d3d11test -gates off`, which keeps such a `0`; `on`: `ps4d3d11test -gates on` |
 | `registry` | `REG_DWORD` values, set after the gates. `service` is `HKLM\SYSTEM\CurrentControlSet\Services\ps4gpu\Parameters`, `class` the driver key of the display adapter |
 | `run` | the programs in this order, as x64 and x86 or only as `arch`, with `args`. Without the key all programs run with all cases; `[]` only starts the console and checks the log |
-| `expect`, `forbid` | Python regular expressions: one line of `ps4gpu.log` must or must not match. The log begins with the start of the console and is read after the programs |
+| `expect` | Python regular expressions; for each, a line of `ps4gpu.log` must match. The log begins with the start of the console and is read after the programs |
+| `forbid` | the same, but no line of `ps4gpu.log` or `lastboot.log` of this start may match |
+| `report` | the same for lines that only appear in the results, at most 10 for each expression and log |
 | `expect_output` | the same for the output of the programs, for example `gates open:.* msaa-targets` |
-| `repeat` | the number of restarts and runs, at most 10; the first failure ends them |
-| `after` | the name of a scenario that must pass first; otherwise this one does not run |
+| `repeat` | the number of restarts and runs, at most 10; the first failure ends them. The values are set again for each |
+| `after` | the name of a scenario that must pass first, in all its repetitions; otherwise this one does not run |
 | `wait` | seconds between the start and the first program, at most 600 |
 | `allow_reset` | `true` if the programs may cause a fault or a reset of the GPU |
 | `paths` | for the whole file: an agent runs it only for changes below these paths, or of the file itself, and always for `main`. Without it, the scenarios run for every pull request |
@@ -126,7 +129,10 @@ A scenario fails when a case fails, when a program hangs or passes no case, when
 names by its full name is skipped, when a line is missing or forbidden, or when `faults`, `tdrs` or
 `vm_faults` of `ps4ctl gpu state` grow during its programs. Its folder in the session has the output
 of the programs, `ps4gpu.log`, `lastboot.log`, `gpu-state-before.txt`, `gpu-state-after.txt` and the
-`C:\Windows\Temp\ps4umd-*.log` of that start.
+`C:\Windows\Temp\ps4umd-*.log` of that start. With `class` values it also has `driver-key.txt`, with
+what the driver wrote to its key, such as `WddmGpuVaProbeLast`. If the console does not come back from
+such a start, the next session, or the agent when it brings the previous drivers back, prints that
+key and saves it in its own folder before it changes anything there.
 
 The values are in place for one start of the driver and are put back right after it, before the
 programs run, so a hang does not repeat them. Values that begin with `Umd` stay until the programs
