@@ -104,7 +104,7 @@ void Present9(SCENE *Scene)
     IDirect3D9 *Direct3D = Create ? Create(D3D_SDK_VERSION) : NULL;
     IDirect3DDevice9 *Device = NULL;
     IDirect3DSurface9 *BackBuffer, *Readback = NULL;
-    HWND Window = OpenWindow("ps4gpuload Direct3D 9", WIDTH, HEIGHT);
+    HWND Window = OpenWindow("ps4gpuloadtest Direct3D 9", WIDTH, HEIGHT);
     D3DPRESENT_PARAMETERS Parameters;
     PICTURE Expected = {0};
     HRESULT Hr;
@@ -369,7 +369,7 @@ static BOOL Draw11(SCENE *Scene, OBJECTS11 *O, PICTURE *Expected, BOOL Check)
 
 void Present11(SCENE *Scene)
 {
-    HWND Window = OpenWindow("ps4gpuload Direct3D 11", WIDTH, HEIGHT);
+    HWND Window = OpenWindow("ps4gpuloadtest Direct3D 11", WIDTH, HEIGHT);
     PICTURE Expected = {0};
     OBJECTS11 O;
 

@@ -291,7 +291,7 @@ static int RunInSession(DWORD Session, char *Command, DWORD Milliseconds)
             ;
         if (GetTickCount() - Begun > Milliseconds)
         {
-            Print("FAIL ps4gpuload: hang, no progress: not finished after %lu s", Milliseconds / 1000);
+            Print("FAIL ps4gpuloadtest: hang, no progress: not finished after %lu s", Milliseconds / 1000);
             TerminateProcess(Process.hProcess, RESULT_HANG);
             WaitForSingleObject(Process.hProcess, 5000);
             return RESULT_HANG;
@@ -301,7 +301,7 @@ static int RunInSession(DWORD Session, char *Command, DWORD Milliseconds)
         ;
     GetExitCodeProcess(Process.hProcess, &Code);
     if (Code > RESULT_HANG)
-        Print("FAIL ps4gpuload: the process in session %lu ended with 0x%08lx", Session, Code);
+        Print("FAIL ps4gpuloadtest: the process in session %lu ended with 0x%08lx", Session, Code);
     return (int)Code;
 }
 
@@ -309,7 +309,7 @@ static int Usage(void)
 {
     UINT i;
 
-    Print("ps4gpuload [-seconds N] [scene]...\r\n"
+    Print("ps4gpuloadtest [-seconds N] [scene]...\r\n"
           "Runs each scene for 30 s in the session of the console. Scenes:");
     for (i = 0; i < ARRAYSIZE(Scenes); ++i)
         Print("  %s", Scenes[i].Name);
@@ -331,7 +331,7 @@ int main(int argc, char **argv)
             ;
         if (i < ARRAYSIZE(Scenes))
             Selected[i] = Any = TRUE;
-        else if (!strcmp(argv[Arg], "-child")) /* Started by another ps4gpuload, which has the log. */
+        else if (!strcmp(argv[Arg], "-child")) /* Started by another ps4gpuloadtest, which has the log. */
             Child = TRUE;
         else if (strcmp(argv[Arg], "-seconds") || ++Arg == argc || (Seconds = atoi(argv[Arg])) < 2 || Seconds > 3600)
             return Usage();
@@ -354,10 +354,10 @@ int main(int argc, char **argv)
     if (Child)
         return RunScenes(Selected, Seconds);
     CreateDirectoryA("C:\\PS4-Tests", NULL);
-    Log = CreateFileA("C:\\PS4-Tests\\ps4gpuload-" ARCH ".log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+    Log = CreateFileA("C:\\PS4-Tests\\ps4gpuloadtest-" ARCH ".log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
     ProcessIdToSessionId(GetCurrentProcessId(), &Session);
-    Print("ps4gpuload " ARCH ", %u scenes of %u s, from session %lu in session %lu", Count, Seconds, Session, Active);
+    Print("ps4gpuloadtest " ARCH ", %u scenes of %u s, from session %lu in session %lu", Count, Seconds, Session, Active);
     if (Active == ~0UL)
     {
         Print("FATAL: no session on the console");

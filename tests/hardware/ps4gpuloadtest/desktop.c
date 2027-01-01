@@ -130,10 +130,10 @@ HWND OpenWindow(const char *Title, int Width, int Height)
         Description.lpfnWndProc = WindowProc;
         Description.hInstance = GetModuleHandleA(NULL);
         Description.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-        Description.lpszClassName = "ps4gpuload";
+        Description.lpszClassName = "ps4gpuloadtest";
         Class = RegisterClassA(&Description);
     }
-    Window = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "ps4gpuload", Title, WS_POPUP,
+    Window = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "ps4gpuloadtest", Title, WS_POPUP,
                              (GetSystemMetrics(SM_CXSCREEN) - Width) / 2, (GetSystemMetrics(SM_CYSCREEN) - Height) / 2,
                              Width, Height, NULL, NULL, GetModuleHandleA(NULL), NULL);
     return Window;
@@ -238,7 +238,7 @@ BOOL PrepareDesktop(void)
     }
 
     ZeroMemory(&Picture, sizeof(Picture));
-    Window = OpenWindow("ps4gpuload", 256, 256);
+    Window = OpenWindow("ps4gpuloadtest", 256, 256);
     if (Window == NULL || !CreatePicture(&Picture, 256, 256))
     {
         Print("FATAL: no window, error %lu", GetLastError());
@@ -290,7 +290,7 @@ void Idle(SCENE *Scene)
     int Width, Height;
 
     StageSize(&Width, &Height);
-    Window = OpenWindow("ps4gpuload idle", Width, Height);
+    Window = OpenWindow("ps4gpuloadtest idle", Width, Height);
     if (Window == NULL || !CreatePicture(&Picture, Width, Height))
     {
         SceneError(Scene, "no window, error %lu", GetLastError());
@@ -335,8 +335,8 @@ void WindowDrag(SCENE *Scene)
     int Width, Height, x = 0, y = 0;
 
     StageSize(&Width, &Height);
-    BackWindow = OpenWindow("ps4gpuload background", Width, Height);
-    FrontWindow = OpenWindow("ps4gpuload drag", Width / 3, Height / 3);
+    BackWindow = OpenWindow("ps4gpuloadtest background", Width, Height);
+    FrontWindow = OpenWindow("ps4gpuloadtest drag", Width / 3, Height / 3);
     if (BackWindow == NULL || FrontWindow == NULL || !CreatePicture(&Back, Width, Height) ||
         !CreatePicture(&Front, Width / 3, Height / 3) || !CreatePicture(&Expected, Width, Height))
     {
@@ -390,7 +390,7 @@ void Scroll(SCENE *Scene)
     int Width, Height, i;
 
     StageSize(&Width, &Height);
-    Window = OpenWindow("ps4gpuload scroll", Width, Height);
+    Window = OpenWindow("ps4gpuloadtest scroll", Width, Height);
     if (Window == NULL || !CreatePicture(&Document, Width, Height * 4) || !CreatePicture(&Expected, Width, Height))
     {
         SceneError(Scene, "no window, error %lu", GetLastError());

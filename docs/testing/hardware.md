@@ -653,13 +653,13 @@ DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lac
 
 ## Desktop load test
 
-`ps4gpuload` does ordinary desktop work and checks what it shows. Each scene runs for 30 seconds.
+`ps4gpuloadtest` does ordinary desktop work and checks what it shows. Each scene runs for 30 seconds.
 The image has it in `C:\Windows\System32` and, as 32-bit, in `C:\Windows\SysWOW64`; the
-`Boot image` workflow uploads both as `ps4gpuload-<commit>`. Without names every scene runs:
+`Boot image` workflow uploads both as `ps4gpuloadtest-<commit>`. Without names every scene runs:
 
 ```bat
-ps4gpuload
-ps4gpuload -seconds 120 window_drag d3d11_present
+ps4gpuloadtest
+ps4gpuloadtest -seconds 120 window_drag d3d11_present
 ```
 
 | Scene | Does | Checks |
@@ -682,7 +682,7 @@ Started from a service, in session 0, it starts itself there for the signed-in u
 on the output and the exit code, and takes the scenes with it when it is stopped. That needs
 `LocalSystem` and a signed-in user.
 
-It appends to `C:\PS4-Tests\ps4gpuload-x64.log` or `ps4gpuload-x86.log`. The exit code is 0
+It appends to `C:\PS4-Tests\ps4gpuloadtest-x64.log` or `ps4gpuloadtest-x86.log`. The exit code is 0
 without failures, 1 with failures, 2 if it could not start and 3 after a hang or a lost device.
 
 No program on the console can see tearing, single dropped or repeated frames on HDMI, the mouse
