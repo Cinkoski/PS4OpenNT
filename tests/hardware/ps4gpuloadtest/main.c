@@ -6,6 +6,7 @@
  */
 #include "load.h"
 
+#include <sddl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,7 @@
 #define ARCH "x86"
 #endif
 
-enum { RESULT_PASS, RESULT_FAIL, RESULT_NOT_RUN, RESULT_HANG };
+enum { RESULT_PASS, RESULT_FAIL, RESULT_NOT_RUN, RESULT_HANG, RESULT_NO_PIPE };
 enum { HANG_TIME = 60, MIN_RATE = 10 };
 
 static const struct { const char *Name; void (*Run)(SCENE *); BOOL Animated; } Scenes[] =
@@ -30,6 +31,7 @@ static const struct { const char *Name; void (*Run)(SCENE *); BOOL Animated; } S
 };
 
 static HANDLE Log = INVALID_HANDLE_VALUE;
+static const char *ChildPipe; /* Set in the process that another one started. */
 static const char *volatile Running;
 static volatile LONG LastBeat;
 static double TicksPerMillisecond;
@@ -38,7 +40,8 @@ static void Write(const char *Text, DWORD Length)
 {
     DWORD Written;
 
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Text, Length, &Written, NULL);
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Text, Length, &Written, NULL) && ChildPipe != NULL)
+        TerminateProcess(GetCurrentProcess(), RESULT_NOT_RUN); /* Nobody waits for the result. */
     if (Log != INVALID_HANDLE_VALUE)
         WriteFile(Log, Text, Length, &Written, NULL);
 }
@@ -203,8 +206,44 @@ static int RunScenes(const BOOL *Selected, UINT Seconds)
 
 /* ----------------------------------------------------- console session -- */
 
+/* Creates the pipe for the output. Only this process reads, and only the user of Token writes. */
+static HANDLE CreateOutputPipe(HANDLE Token, const char *Name)
+{
+    SECURITY_ATTRIBUTES Security = {sizeof(Security), NULL, FALSE};
+    union { TOKEN_USER User; BYTE Bytes[256]; } Info;
+    HANDLE Pipe = INVALID_HANDLE_VALUE;
+    char Descriptor[256], *Sid = NULL;
+    DWORD Length;
+
+    if (!GetTokenInformation(Token, TokenUser, &Info, sizeof(Info), &Length) ||
+        !ConvertSidToStringSidA(Info.User.User.Sid, &Sid))
+        return INVALID_HANDLE_VALUE;
+    /* SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA, without the right to add instances. */
+    _snprintf(Descriptor, sizeof(Descriptor), "D:P(A;;0x100082;;;%s)", Sid);
+    Descriptor[sizeof(Descriptor) - 1] = 0;
+    LocalFree(Sid);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(Descriptor, SDDL_REVISION_1,
+                                                              &Security.lpSecurityDescriptor, NULL))
+        return INVALID_HANDLE_VALUE;
+    Pipe = CreateNamedPipeA(Name, PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 65536,
+                            0, &Security);
+    LocalFree(Security.lpSecurityDescriptor);
+    return Pipe;
+}
+
+/* The other end. Handles are not inherited across sessions, so the child opens it by name. */
+static BOOL OpenOutputPipe(const char *Name)
+{
+    HANDLE Pipe = CreateFileA(Name, FILE_WRITE_DATA | SYNCHRONIZE, 0, NULL, OPEN_EXISTING,
+                              SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+
+    return Pipe != INVALID_HANDLE_VALUE && SetStdHandle(STD_OUTPUT_HANDLE, Pipe);
+}
+
 /* Starts Command on the desktop of the user of the session. Only LocalSystem may do that. */
-static BOOL StartInSession(DWORD Session, char *Command, HANDLE Output, PROCESS_INFORMATION *Process)
+static BOOL StartInSession(DWORD Session, char *Command, const char *PipeName, HANDLE *Output,
+                           PROCESS_INFORMATION *Process)
 {
     HMODULE Wts = LoadLibraryA("wtsapi32.dll"), UserEnv = LoadLibraryA("userenv.dll");
     BOOL (WINAPI *QueryUserToken)(ULONG, HANDLE *) =
@@ -218,7 +257,7 @@ static BOOL StartInSession(DWORD Session, char *Command, HANDLE Output, PROCESS_
     STARTUPINFOA Startup;
     void *Environment = NULL;
     HANDLE Token = NULL;
-    BOOL Started;
+    BOOL Started = FALSE;
 
     if (QueryUserToken == NULL || !QueryUserToken(Session, &Token))
     {
@@ -230,15 +269,20 @@ static BOOL StartInSession(DWORD Session, char *Command, HANDLE Output, PROCESS_
               "no token of its user");
         return FALSE;
     }
+    *Output = CreateOutputPipe(Token, PipeName);
+    if (*Output == INVALID_HANDLE_VALUE)
+    {
+        Print("FATAL: no pipe for session %lu, error %lu", Session, GetLastError());
+        CloseHandle(Token);
+        return FALSE;
+    }
     if (CreateEnvironment != NULL && !CreateEnvironment(&Environment, Token, FALSE))
         Environment = NULL;
     ZeroMemory(&Startup, sizeof(Startup));
     Startup.cb = sizeof(Startup);
     Startup.lpDesktop = Desktop;
-    Startup.dwFlags = STARTF_USESTDHANDLES;
-    Startup.hStdOutput = Startup.hStdError = Output;
-    Started = CreateProcessAsUserA(Token, NULL, Command, NULL, NULL, TRUE,
-                                   CREATE_SUSPENDED | CREATE_NO_WINDOW | (Environment ? CREATE_UNICODE_ENVIRONMENT : 0),
+    Started = CreateProcessAsUserA(Token, NULL, Command, NULL, NULL, FALSE,
+                                   CREATE_NO_WINDOW | (Environment ? CREATE_UNICODE_ENVIRONMENT : 0),
                                    Environment, NULL, &Startup, Process);
     if (!Started)
         Print("FATAL: cannot start a process in session %lu, error %lu", Session, GetLastError());
@@ -261,30 +305,19 @@ static BOOL Relay(HANDLE Output)
     return TRUE;
 }
 
-/* Runs Command in the session and returns its exit code. It ends with this process. */
-static int RunInSession(DWORD Session, char *Command, DWORD Milliseconds)
+/*
+ * Runs Command in the session and returns its exit code. No job object ties the two together,
+ * because a job must not hold processes of another session. The child ends when its pipe breaks.
+ */
+static int RunInSession(DWORD Session, char *Command, const char *PipeName, DWORD Milliseconds)
 {
-    SECURITY_ATTRIBUTES Inherit = {sizeof(Inherit), NULL, TRUE};
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Limits;
     PROCESS_INFORMATION Process;
-    HANDLE Output = NULL, Input = NULL, Job = CreateJobObjectA(NULL, NULL);
+    HANDLE Output;
     const DWORD Begun = GetTickCount();
     DWORD Code = RESULT_NOT_RUN;
 
-    ZeroMemory(&Limits, sizeof(Limits));
-    Limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (Job == NULL || !SetInformationJobObject(Job, JobObjectExtendedLimitInformation, &Limits, sizeof(Limits)) ||
-        !CreatePipe(&Output, &Input, &Inherit, 0) || !SetHandleInformation(Output, HANDLE_FLAG_INHERIT, 0))
-    {
-        Print("FATAL: no pipe or job, error %lu", GetLastError());
+    if (!StartInSession(Session, Command, PipeName, &Output, &Process))
         return RESULT_NOT_RUN;
-    }
-    if (!StartInSession(Session, Command, Input, &Process))
-        return RESULT_NOT_RUN;
-    CloseHandle(Input);
-    if (!AssignProcessToJobObject(Job, Process.hProcess))
-        Print("The scenes would outlive this process: error %lu", GetLastError());
-    ResumeThread(Process.hThread);
     while (WaitForSingleObject(Process.hProcess, 50) == WAIT_TIMEOUT)
     {
         while (Relay(Output))
@@ -301,7 +334,8 @@ static int RunInSession(DWORD Session, char *Command, DWORD Milliseconds)
         ;
     GetExitCodeProcess(Process.hProcess, &Code);
     if (Code > RESULT_HANG)
-        Print("FAIL ps4gpuloadtest: the process in session %lu ended with 0x%08lx", Session, Code);
+        Print("FAIL ps4gpuloadtest: the process in session %lu ended with 0x%08lx%s", Session, Code,
+              Code == RESULT_NO_PIPE ? ", it could not open the pipe" : "");
     return (int)Code;
 }
 
@@ -318,8 +352,8 @@ static int Usage(void)
 
 int main(int argc, char **argv)
 {
-    BOOL Selected[ARRAYSIZE(Scenes)] = {FALSE}, Any = FALSE, Child = FALSE;
-    char Command[MAX_PATH + 256];
+    BOOL Selected[ARRAYSIZE(Scenes)] = {FALSE}, Any = FALSE;
+    char Command[MAX_PATH + 256], PipeName[64];
     DWORD Session = 0, Active = WTSGetActiveConsoleSessionId();
     LARGE_INTEGER Frequency;
     UINT Seconds = 30, Count = 0, i;
@@ -331,14 +365,15 @@ int main(int argc, char **argv)
             ;
         if (i < ARRAYSIZE(Scenes))
             Selected[i] = Any = TRUE;
-        else if (!strcmp(argv[Arg], "-child")) /* Started by another ps4gpuloadtest, which has the log. */
-            Child = TRUE;
+        else if (!strcmp(argv[Arg], "-child") && Arg + 1 < argc)
+            ChildPipe = argv[++Arg]; /* Started by another ps4gpuloadtest, which has the log. */
         else if (strcmp(argv[Arg], "-seconds") || ++Arg == argc || (Seconds = atoi(argv[Arg])) < 2 || Seconds > 3600)
             return Usage();
     }
+    sprintf(PipeName, "\\\\.\\pipe\\ps4gpuloadtest-%lu-%lu", GetCurrentProcessId(), GetTickCount());
     Length = (int)GetModuleFileNameA(NULL, Command + 1, MAX_PATH) + 1;
     Command[0] = '"';
-    Length += sprintf(Command + Length, "\" -child -seconds %u", Seconds);
+    Length += sprintf(Command + Length, "\" -child %s -seconds %u", PipeName, Seconds);
     for (i = 0; i < ARRAYSIZE(Scenes); ++i)
     {
         Selected[i] |= !Any;
@@ -351,8 +386,8 @@ int main(int argc, char **argv)
 
     QueryPerformanceFrequency(&Frequency);
     TicksPerMillisecond = Frequency.QuadPart / 1000.0;
-    if (Child)
-        return RunScenes(Selected, Seconds);
+    if (ChildPipe != NULL)
+        return OpenOutputPipe(ChildPipe) ? RunScenes(Selected, Seconds) : RESULT_NO_PIPE;
     CreateDirectoryA("C:\\PS4-Tests", NULL);
     Log = CreateFileA("C:\\PS4-Tests\\ps4gpuloadtest-" ARCH ".log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
@@ -366,7 +401,7 @@ int main(int argc, char **argv)
     else if (Session == Active)
         Result = RunScenes(Selected, Seconds);
     else
-        Result = RunInSession(Active, Command, (Count * (Seconds + 2 * HANG_TIME) + HANG_TIME) * 1000);
+        Result = RunInSession(Active, Command, PipeName, (Count * (Seconds + 2 * HANG_TIME) + HANG_TIME) * 1000);
     Print("SUMMARY %s", Result == RESULT_PASS ? "OK" : Result == RESULT_FAIL ? "FAILED" :
           Result == RESULT_HANG ? "HANG" : "NOT RUN");
     if (Log != INVALID_HANDLE_VALUE)

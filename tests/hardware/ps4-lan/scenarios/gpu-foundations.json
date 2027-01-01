@@ -211,7 +211,7 @@
         }
       ],
       "expect": [
-        "GfxBufferCopies="
+        "GfxBufferCopies=1: buffer copies up to 256 KiB use CP DMA"
       ],
       "forbid": []
     },

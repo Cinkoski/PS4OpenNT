@@ -582,9 +582,13 @@ static void MemoryPressure(Test &T)
         const D3D11_TEXTURE2D_DESC Desc = {EDGE, EDGE, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
                                            D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                                            0, 0};
+        const HRESULT Hr = T.Dev->CreateTexture2D(&Desc, NULL, &Textures[Count]);
+
         /* No room for another one is not a failure: what exists must still work. */
-        if (T.Dev->CreateTexture2D(&Desc, NULL, &Textures[Count]) == E_OUTOFMEMORY)
+        if (Hr == E_OUTOFMEMORY)
             break;
+        if (!T.Check(Hr, "CreateTexture2D"))
+            return;
         T.Own(Textures[Count]);
         Views[Count] = T.Rtv(Textures[Count]);
         if (!T.Bad())

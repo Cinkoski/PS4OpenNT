@@ -679,8 +679,8 @@ per second. Compare the rate and the longest frame with an older log to find sma
 
 The program runs in the session of the console. The test SSH server already is in that session.
 Started from a service, in session 0, it starts itself there for the signed-in user, passes
-on the output and the exit code, and takes the scenes with it when it is stopped. That needs
-`LocalSystem` and a signed-in user.
+on the output and the exit code. That needs `LocalSystem` and a signed-in user. If the first
+process is stopped, the scenes end with their next line of output, about ten seconds later.
 
 It appends to `C:\PS4-Tests\ps4gpuloadtest-x64.log` or `ps4gpuloadtest-x86.log`. The exit code is 0
 without failures, 1 with failures, 2 if it could not start and 3 after a hang or a lost device.
