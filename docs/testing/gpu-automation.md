@@ -189,9 +189,8 @@ lost console. `summary.txt` and `results.json` are next to the logs in `out/gpu-
 runs one scenario and those that it comes after, and `--keep` leaves the new drivers installed. A
 ZIP brings the scenarios of its commit; with a folder, those of the checkout run.
 
-`tess_scratch`, `tess_scratch_hs`, `tess_hs_wide*` and `tess_hs_128` to `tess_hs_252` are left out
-unless you pass `--risky` or a scenario names one: they have hung a PS4 Slim, and
-[have to run one by one](hardware.md#shader-limit-cases), each in a scenario with `after`.
+Every case runs, also the wide hull shader ones. A `linkage` case that skips because the Direct3D
+runtime on the disk has no class linkage counts as a failure: write new boot media from `main`.
 
 ## When the console needs you
 
