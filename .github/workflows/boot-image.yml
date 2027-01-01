@@ -230,6 +230,18 @@ jobs:
           # Much of the image is free space, which any level removes.
           compression-level: 3
 
+      # tests/hardware/ps4-lan/gpu-agent.py installs these on a running console.
+      - name: Upload the drivers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ps4-drivers-${{ github.sha }}
+          overwrite: true
+          path: |
+            out/libernt-*/ps4nt/package/manifest.json
+            out/libernt-*/ps4nt/package/Windows
+          if-no-files-found: error
+          retention-days: 30
+
       # The image has these too; the artifact serves an older image. See
       # docs/testing/hardware.md.
       - name: Upload the D3D11 hardware tests
