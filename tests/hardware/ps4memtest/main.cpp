@@ -289,11 +289,15 @@ static bool Verify(const Block &B, UINT Index)
     Ctx->CopyResource(Readback[Form], B.Resource);
     if (!WaitIdle() || !Check(Ctx->Map(Readback[Form], 0, D3D11_MAP_READ, 0, &Mapped), "Map (readback)"))
         return false;
-    /* One DWORD of each cache line: the memory may be uncached, and nothing moves in smaller units. */
-    for (UINT i = Index % 16; i < BLOCK_BYTES / 4; i += 16)
+    /* Each row is copied in one go first, because the mapping may be uncached. */
+    for (UINT i = 0; i < BLOCK_BYTES / 4; ++i)
     {
+        static UINT Row[BLOCK_WIDTH];
         const UINT Pitch = Form ? Mapped.RowPitch : BLOCK_WIDTH * 4;
-        const UINT Value = ((const volatile UINT *)((const BYTE *)Mapped.pData + i / BLOCK_WIDTH * Pitch))[i % BLOCK_WIDTH];
+
+        if (i % BLOCK_WIDTH == 0)
+            memcpy(Row, (const BYTE *)Mapped.pData + i / BLOCK_WIDTH * Pitch, sizeof(Row));
+        const UINT Value = Row[i % BLOCK_WIDTH];
 
         ++Checked;
         if (Value != Word(B.Seed, i) && Wrong++ == 0)
@@ -639,6 +643,14 @@ static void Budget(void)
     {
         TerminateProcess(Process, 3);
         Finish(FAILED, "the other process did not exit");
+    }
+    else
+    {
+        DWORD Code = 1;
+
+        if (!GetExitCodeProcess(Process, &Code) || Code != 0)
+            Finish(FAILED, "the other process failed (exit code %lu): %.120s", Code,
+                   State->Error[0] ? State->Error : "no message");
     }
 
     /* The driver frees the memory of an ended process a little later. */
