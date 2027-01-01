@@ -14,6 +14,7 @@ Needs Go, ssh-keygen and, on Linux, python3-hivex.
 """
 
 import argparse
+import ctypes
 import importlib.util
 import os
 from pathlib import Path
@@ -154,6 +155,8 @@ def main():
     args = parser.parse_args()
     keys = args.keys or Path.home() / ".ssh/ps4-libernt"
     if PS4NT.WINDOWS:
+        require(ctypes.windll.shell32.IsUserAnAdmin(),
+                "use a terminal started with Run as administrator")
         require(args.target.drive.lower() != os.environ["SystemDrive"].lower(),
                 "this is the drive of the running Windows")
     else:

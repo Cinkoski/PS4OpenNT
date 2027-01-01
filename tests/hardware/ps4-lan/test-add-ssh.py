@@ -63,6 +63,13 @@ class AddSshTest(unittest.TestCase):
             "allowed_key.pub": "ssh-ed25519 client\n", "full-access": ""})
         self.assertTrue((self.disk / "fw/liverpool_me.bin").is_file())
 
+    def test_windows_leaves_the_security_of_new_files_to_ntfs(self):
+        # Windows has no os.setxattr.
+        with mock.patch.object(ADD.PS4NT, "WINDOWS", True), \
+                mock.patch.object(ADD.PS4NT.os, "setxattr", create=True) as setxattr:
+            ADD.PS4NT.copy_in_place(HERE / "add-ssh.py", self.keys.parent / "new.bin")
+        setxattr.assert_not_called()
+
     def test_other_disks_are_refused(self):
         self.disk.mkdir()
         with self.assertRaisesRegex(ADD.PS4NT.Error, "installed system"):
