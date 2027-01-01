@@ -12,6 +12,8 @@
 /* The last line that the process of one test writes. */
 #define RESULT_FORMAT "@result %ld %ld %ld"
 
+/* Of the program and of the process of one test. */
+enum { EXIT_OK, EXIT_FAILURES, EXIT_NOT_TESTED, EXIT_HANG };
 enum { PASSED, FAILED, SKIPPED };
 
 /* A pattern is the name of a test, or its first letters and "*". */
@@ -40,6 +42,12 @@ static int Selected(const char *const *Names, unsigned int NameCount, const char
 {
     return (NameCount ? MatchesAny(Names, NameCount, Name) : IsDefault) &&
            !MatchesAny(Skips, SkipCount, Name);
+}
+
+/* A process can still crash after its result, for example while it unloads the driver. */
+static int IsComplete(int HasResult, long Bad, unsigned long ExitCode)
+{
+    return HasResult && ExitCode == (Bad ? EXIT_FAILURES : EXIT_OK);
 }
 
 /* A test that skipped something and checked nothing else has not run. */

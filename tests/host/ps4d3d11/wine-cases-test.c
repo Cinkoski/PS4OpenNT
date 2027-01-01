@@ -41,6 +41,10 @@ int main(void)
     }
     assert(!Matches("test_blen", "test_blend") && !Matches("", "test_blend") && Matches("*", "test_blend"));
 
+    assert(IsComplete(1, 0, EXIT_OK) && IsComplete(1, 3, EXIT_FAILURES));
+    assert(!IsComplete(0, 0, EXIT_OK) && !IsComplete(1, 0, 0xc0000005) && !IsComplete(1, 3, 0xc0000005));
+    assert(!IsComplete(1, 0, EXIT_FAILURES) && !IsComplete(1, 3, EXIT_OK));
+
     assert(Verdict(5, 0, 0) == PASSED && Verdict(5, 0, 2) == PASSED && Verdict(0, 0, 0) == PASSED);
     assert(Verdict(5, 1, 2) == FAILED && Verdict(0, 1, 0) == FAILED);
     assert(Verdict(0, 0, 1) == SKIPPED);

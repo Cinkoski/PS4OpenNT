@@ -644,7 +644,8 @@ ps4wined3d11test test_gather test_resource_*
   and marks the default ones with `*`. A name may end with `*`; `-skip NAME` leaves a test out.
   `test_h264_decoder` is not in the program.
 - Each test runs in a process of its own and one after the other. After 60 seconds, or the time of
-  `-timeout SECONDS`, the program ends the test and stops. It also stops when a test loses the device.
+  `-timeout SECONDS`, the program ends the test and stops. It also stops as soon as a test reports
+  a lost device. Processes that a test started end with it, and a crash after the result is a failure.
 - The names, log lines and exit codes are like those of `ps4d3d11test`. The log is
   `C:\PS4-Tests\ps4wined3d11test-x64.log` or `-x86.log`. A `FAIL` line has the first failed check,
   the indented lines above it up to 30 lines of Wine's output. Their numbers are lines of `d3d11.c`.
