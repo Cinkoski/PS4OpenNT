@@ -3775,12 +3775,10 @@ prescan_shader(GCN_CTX *c, const uint32_t *stream, uint32_t begin, uint32_t tota
                                           opcode == SM4_OP_DCL_INPUT_PS_SGV ||
                                           opcode == SM4_OP_DCL_INPUT_PS_SIV) && pos < inst_end;
                         uint32_t sysval = has_sysval ? stream[pos] & 0xFFFFu : PS4_SV_UNDEFINED;
+                        /* These are what the VS passed on, so they arrive like any other input. */
                         if (c->Stage == PS4_GCN_STAGE_GS &&
-                            sysval == PS4_SV_INSTANCE_ID)
-                        {
-                            ctx_fail(c, "GS instance ID has no qualified GFX7 input lane ABI");
-                            return -1;
-                        }
+                            (sysval == PS4_SV_VERTEX_ID || sysval == PS4_SV_INSTANCE_ID))
+                            has_sysval = 0;
                         c->Inputs[r].Declared = 1;
                         c->Inputs[r].Mask |= (op.WriteMask & 0xFu);
                         if (c->Stage == PS4_GCN_STAGE_PS && sysval == PS4_SV_SAMPLE_INDEX)
@@ -4603,6 +4601,16 @@ get_cb_sgpr(GCN_CTX *c, uint32_t slot)
     return SGPR_CB0_ALIGNED;
 }
 
+static uint32_t srv_desc_offset(const GCN_CTX *c, uint32_t slot);
+static uint32_t srv_dim_offset(const GCN_CTX *c, uint32_t slot);
+
+/* Table offset of the stride of a vertex buffer that has no SGPR for it. */
+static uint32_t
+vb_stride_offset(const GCN_CTX *c, uint32_t slot)
+{
+    return slot < PS4_3D_MAX_WDDM_VBS ? PS4_VS_TBL_VB_STRIDE_BYTES(slot) : srv_dim_offset(c, slot);
+}
+
 static uint32_t
 get_vb_sgpr(GCN_CTX *c, uint32_t slot)
 {
@@ -4621,6 +4629,12 @@ get_vb_sgpr(GCN_CTX *c, uint32_t slot)
         c->CachedCbSlot = UINT32_MAX;
         load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4,
                        PS4_VS_TBL_VB_BYTES(slot));
+        return SGPR_TMP_DESC4;
+    }
+    if (slot >= PS4_GCN_FIRST_VB_SRV && slot < PS4_3D_SRV_SLOTS)
+    {
+        c->CachedCbSlot = UINT32_MAX;
+        load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, srv_desc_offset(c, slot));
         return SGPR_TMP_DESC4;
     }
     return SGPR_VB0_ALIGNED;
@@ -4875,7 +4889,7 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
     uint32_t i;
 
     if (reg >= MAX_IO_REGS || c->Inputs[reg].VgprBase < 0 ||
-        slot >= PS4_3D_MAX_WDDM_VBS)
+        (slot >= PS4_3D_MAX_WDDM_VBS && slot < PS4_GCN_FIRST_VB_SRV) || slot >= PS4_3D_SRV_SLOTS)
         return;
     if (c->Inputs[reg].SysVal == PS4_SV_VERTEX_ID ||
         c->Inputs[reg].SysVal == PS4_SV_INSTANCE_ID)
@@ -4893,8 +4907,7 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
         uint32_t vidx = c->ScratchAux[3];
         emit_vop2(c, VOP2_ADD_I32, vidx, SGPR_VS_BASE_VERTEX, c->VsVertexIdVgpr);
         if (slot >= PS4_3D_MAX_VBS)
-            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4,
-                           PS4_VS_TBL_VB_STRIDE_BYTES(slot));
+            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4, vb_stride_offset(c, slot));
         emit_vop3(c, VOP3_MUL_LO_U32, voff,
                   slot < PS4_3D_MAX_VBS ? SGPR_VS_VB_STRIDE0 + slot : SGPR_TMP_SAMP4,
                   GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
@@ -4912,8 +4925,7 @@ emit_vs_vertex_fetch(GCN_CTX *c, const PS4_GCN_INPUT_ELEMENT *el)
             emit_vop2(c, VOP2_ADD_I32, vidx, SGPR_VS_START_INSTANCE, vidx);
         }
         if (slot >= PS4_3D_MAX_VBS)
-            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4,
-                           PS4_VS_TBL_VB_STRIDE_BYTES(slot));
+            load_srv_table(c, SMRD_LOAD_DWORD, SGPR_TMP_SAMP4, vb_stride_offset(c, slot));
         emit_vop3(c, VOP3_MUL_LO_U32, voff,
                   slot < PS4_3D_MAX_VBS ? SGPR_VS_VB_STRIDE0 + slot : SGPR_TMP_SAMP4,
                   GCN_VSRC(vidx), 0u, 0u, 0u, 0u);
@@ -5757,14 +5769,27 @@ static void
 emit_point_es_ring(GCN_CTX *c, const PS4_GCN_POINT_GS_LAYOUT *layout, uint32_t desc_offset)
 {
     const uint32_t ring_offset = is_domain_shader(c) ? SGPR_DS_ES_RING_OFFSET : SGPR_ES_RING_OFFSET;
+    const uint32_t zero = c->ScratchAddr[0];
     uint32_t r, ch, item = 0u;
+    int has_zero = 0;
 
     load_srv_table(c, SMRD_LOAD_DWORDX4, SGPR_TMP_DESC4, desc_offset);
     for (r = 0u; r < MAX_IO_REGS; ++r)
         for (ch = 0u; ch < 4u; ++ch)
-            if (layout->InputMask[r] & (1u << ch))
-                emit_mubuf_flags(c, MUBUF_STORE_DWORD, (uint32_t)c->Outputs[r].VgprBase + ch,
-                                 0u, SGPR_TMP_DESC4, ring_offset, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
+        {
+            /* Direct3D leaves an input that no output supplies undefined; the GS reads zero. */
+            const int supplied = (c->Outputs[r].Mask & (1u << ch)) != 0u;
+
+            if (!(layout->InputMask[r] & (1u << ch)))
+                continue;
+            if (!supplied && !has_zero)
+            {
+                emit_v_mov_imm(c, zero, 0u);
+                has_zero = 1;
+            }
+            emit_mubuf_flags(c, MUBUF_STORE_DWORD, supplied ? (uint32_t)c->Outputs[r].VgprBase + ch : zero,
+                             0u, SGPR_TMP_DESC4, ring_offset, 0u, 0u, 1u, 1u, item++ * 4u, 1u);
+        }
     emit_waitcnt(c, WAITCNT_VM0);
     emit_sopp(c, SOPP_ENDPGM, 0);
 }
@@ -8186,7 +8211,8 @@ emit_texture_op(GCN_CTX *c, uint32_t opcode, const DXBC_OPERAND *ops, uint32_t n
             mimg_op += MIMG_SAMPLE_O - MIMG_SAMPLE;
     }
 
-    if (mimg_op == MIMG_LOAD_MIP && dim == SM4_RES_DIM_TEXTURE3D)
+    if (mimg_op == MIMG_LOAD_MIP && dim == SM4_RES_DIM_TEXTURE3D &&
+        !(c->Options & PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS))
     {
         uint32_t done = 0u;
         if (clamp)
@@ -10127,8 +10153,9 @@ translate_instruction(GCN_CTX *c, const uint32_t *stream, uint32_t inst_start, u
             {
                 if (!(mask & (1u << ch))) continue;
                 load_operand_ch(c, &ops[2], ch, c->ScratchSrc[0]);
-                /* GCN v_sin/cos_f32 take turns = radians / (2*pi) */
+                /* GCN v_sin/cos_f32 take turns = radians / (2*pi), and return 0 or 1 beyond 256 turns. */
                 emit_vop2_imm(c, VOP2_MUL_F32, c->ScratchSrc[0], 0x3E22F983u, c->ScratchSrc[0]);
+                emit_vop1(c, VOP1_FRACT_F32, c->ScratchSrc[0], GCN_VSRC(c->ScratchSrc[0]));
                 if (ops[0].RegType != SM4_RT_NULL && (ops[0].WriteMask & (1u << ch)))
                     emit_vop1(c, VOP1_SIN_F32, c->ScratchRes[ch], GCN_VSRC(c->ScratchSrc[0]));
                 if (ops[1].RegType != SM4_RT_NULL && (ops[1].WriteMask & (1u << ch)))
@@ -11190,7 +11217,7 @@ compile_dxbc_attempt(
     uint32_t eff_isgn_cnt, eff_osgn_cnt;
     uint32_t version, prog_type, total_dwords;
     uint32_t num_vgprs, num_sgprs, vgpr_blocks, sgpr_blocks;
-    const uint64_t StageOptions = Options & ~(uint64_t)PS4_GCN_COMPILE_RESOURCE_MINLOD;
+    uint64_t StageOptions = Options & ~(uint64_t)PS4_GCN_COMPILE_RESOURCE_MINLOD;
 
     if (!pOut)
         return -1;
@@ -11301,6 +11328,8 @@ compile_dxbc_attempt(
     }
     ctx.VsSrvTableOffset = VsSrvTableOffset;
 
+    if (ctx.Stage == PS4_GCN_STAGE_VS || ctx.Stage == PS4_GCN_STAGE_PS)
+        StageOptions &= ~(uint64_t)PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS;
     if (StageOptions && (ctx.Stage == PS4_GCN_STAGE_VS ?
                     (StageOptions & ~(PS4_GCN_COMPILE_VS_PRIMITIVE_ID |
                                      PS4_GCN_COMPILE_VS_POINT_CLIP |
@@ -11359,14 +11388,8 @@ compile_dxbc_attempt(
         }
         for (r = 0u; r < MAX_IO_REGS; ++r)
         {
-            uint32_t mask = EsLayout->InputMask[r];
-            if (mask & ~ctx.Outputs[r].Mask)
-            {
-                ctx_fail(&ctx, "ES does not supply all GS input components of register %u", r);
-                goto fail;
-            }
             for (ch = 0u; ch < 4u; ++ch)
-                items += (mask >> ch) & 1u;
+                items += (EsLayout->InputMask[r] >> ch) & 1u;
         }
         /* A GS without vertex inputs still has a one-DWORD ring item. */
         if (!items)
@@ -11745,7 +11768,8 @@ Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
     if (!Es)
         return -1;
     if (!Layout || Layout->InputVertices < 1u || Layout->InputVertices > 6u ||
-        (Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
+        (Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK |
+                     PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS)) || !Code || Dwords < 2u || InputCount > PS4_GCN_MAX_INPUT_ELEMENTS ||
         (InputCount && !InputLayout))
     {
         memset(Es, 0, sizeof(*Es));
@@ -12210,10 +12234,12 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
                 c.GsReadsInstanceId = 1u;
         }
         else if (opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
+                 opcode == SM4_OP_DCL_INPUT_SGV ||
                  opcode == SM4_OP_DCL_OUTPUT || opcode == SM4_OP_DCL_OUTPUT_SIV ||
                  opcode == SM4_OP_DCL_OUTPUT_SGV)
         {
-            int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV;
+            int input = opcode == SM4_OP_DCL_INPUT || opcode == SM4_OP_DCL_INPUT_SIV ||
+                        opcode == SM4_OP_DCL_INPUT_SGV;
             int has_value = opcode != SM4_OP_DCL_INPUT && opcode != SM4_OP_DCL_OUTPUT;
             /* Other streams only store their system values. */
             int exported = input || output_stream == ExportStream;
@@ -12230,7 +12256,9 @@ compile_gs_attempt(GCN_ATTEMPT *Attempt, const uint32_t *Code, uint32_t Dwords,
                  system_value != PS4_SV_CLIP_DISTANCE &&
                  system_value != PS4_SV_CULL_DISTANCE &&
                  /* A value the VS wrote arrives like any other input. */
-                 (!input || (system_value != PS4_SV_RENDERTARGET_IDX &&
+                 (!input || (opcode == SM4_OP_DCL_INPUT_SGV ?
+                             system_value != PS4_SV_VERTEX_ID && system_value != PS4_SV_INSTANCE_ID :
+                             system_value != PS4_SV_RENDERTARGET_IDX &&
                              system_value != PS4_SV_VIEWPORT_IDX))))
                 goto bad_decl;
             r = stream[body + 2u + input];

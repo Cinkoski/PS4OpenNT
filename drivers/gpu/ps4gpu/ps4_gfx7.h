@@ -54,6 +54,7 @@ typedef struct _PS4_GFX7_STATE
     BOOLEAN         ComputeQueuePublished;
     BOOLEAN         InheritedComputeUnconfirmed;
     BOOLEAN         ResetQuarantined;
+    volatile LONG   EngineResets;       /* Attempts, counted before the reset */
 
     PS4_GFX7_CONFIG Config;
     PS4_GFX7_RING   GfxRing;

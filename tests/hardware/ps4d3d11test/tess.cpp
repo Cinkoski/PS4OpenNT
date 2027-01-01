@@ -1293,9 +1293,9 @@ static void HsResources(Test &T) { Resources(T, HS_POINT); }
 static void HsConstantResources(Test &T) { Resources(T, HS_CONSTANT); }
 static void DsResources(Test &T) { Resources(T, IN_DS); }
 
-static UINT MipSize(UINT Size, UINT Mip) { return Size >> Mip ? Size >> Mip : 1; }
+UINT MipSize(UINT Size, UINT Mip) { return Size >> Mip ? Size >> Mip : 1; }
 
-static UINT VolumeColor(UINT Volume, UINT Mip, UINT x, UINT y, UINT z)
+UINT VolumeColor(UINT Volume, UINT Mip, UINT x, UINT y, UINT z)
 {
     return PIXEL(1 + Volume * 4 + Mip, z * 64 + y * 8 + x, 90, 255);
 }
@@ -1418,14 +1418,14 @@ static void StageResources(Test &T)
     T.Expect(Expected);
 }
 
-/* Four mips. Red and green name the volume, the mip and the texel. */
-static ID3D11ShaderResourceView *MippedVolume(Test &T, UINT Number, UINT Width, UINT Height, UINT Depth)
+/* Up to four mips. Red and green name the volume, the mip and the texel. */
+ID3D11ShaderResourceView *MippedVolume(Test &T, UINT Number, UINT Width, UINT Height, UINT Depth, UINT Levels)
 {
     D3D11_TEXTURE3D_DESC Desc = {};
     D3D11_SUBRESOURCE_DATA Initial[4] = {};
     ID3D11Texture3D *Volume = NULL;
 
-    for (UINT Mip = 0; Mip < 4; ++Mip)
+    for (UINT Mip = 0; Mip < Levels; ++Mip)
     {
         const UINT w = MipSize(Width, Mip), h = MipSize(Height, Mip), d = MipSize(Depth, Mip);
         UINT *Texels = (UINT *)T.Memory(w * h * d * 4);
@@ -1441,7 +1441,7 @@ static ID3D11ShaderResourceView *MippedVolume(Test &T, UINT Number, UINT Width, 
     Desc.Width = Width;
     Desc.Height = Height;
     Desc.Depth = Depth;
-    Desc.MipLevels = 4;
+    Desc.MipLevels = Levels;
     Desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     Desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     if (!T.Check(T.Dev->CreateTexture3D(&Desc, Initial, &Volume), "CreateTexture3D"))

@@ -336,6 +336,191 @@ static void Kinds(Test &T)
     T.Expect(Expected);
 }
 
+/* -------------------------------------------------------------- volumes -- */
+
+enum { VOLUME_PIXELS = 48, VOLUME_SLOT = 20 };
+
+/* Pixel n < 48 loads or samples one of three volumes in t3, t9 and t12, the last without mips.
+ * Pixel 48 + i loads the texture in t20 + i. Neighbours differ in their mip. */
+static const char VolumeSource[] =
+    "Texture3D first : register(t3); Texture3D second : register(t9); Texture3D flat : register(t12);\n"
+    "SamplerState nearest : register(s2);\n"
+    "float4 Volume(uint n) {\n"
+    "  uint m = n %% MIPS, f = (n - 32) %% FLAT_MIPS;\n"
+    "  int3 as = max(int3(8, 4, 4) >> m, 1), bs = max(int3(4, 8, 2) >> m, 1);\n"
+    "  int3 i = int3(n, n / 2, n / 4), a = i %% as, b = i %% bs, c = i %% 4;\n"
+    "#ifdef LOAD\n"
+    "  return n < 20 ? first.Load(int4(a, m)) : n < 32 ? second.Load(int4(b, m)) : flat.Load(int4(c, f));\n"
+    "#else\n"
+    "  return n < 20 ? first.SampleLevel(nearest, (a + 0.5) / as, m) :\n"
+    "         n < 32 ? second.SampleLevel(nearest, (b + 0.5) / bs, m) : flat.SampleLevel(nearest, (c + 0.5) / 4.0, 0);\n"
+    "#endif\n"
+    "}\n"
+    "float4 Read(uint n) { return n < 48 ? Volume(n) : Fetch(n - 48 + 20); }\n"
+    "struct VO { float4 p : SV_Position; nointerpolation float4 v : VS_DATA; nointerpolation uint n : NUMBER; };\n"
+    "struct PI { float4 p : SV_Position; nointerpolation float4 v : VS_DATA; nointerpolation float4 g : GS_DATA; };\n"
+    "%s";
+
+/* What pixel n shows. Mips that do not exist read as zero. */
+static UINT VolumePixel(UINT n, UINT Stage, bool Load)
+{
+    const UINT m = n < 32 ? n % (Load ? 5 : 4) : Load ? (n - 32) % 3 : 0;
+
+    if (n >= VOLUME_PIXELS)
+        return SlotColor(VOLUME_SLOT + n - VOLUME_PIXELS, 100 + Stage);
+    if (m >= (n < 32 ? 4U : 1U))
+        return 0;
+    if (n < 20)
+        return VolumeColor(Stage * 3, m, n % MipSize(8, m), n / 2 % MipSize(4, m), n / 4 % MipSize(4, m));
+    if (n < 32)
+        return VolumeColor(Stage * 3 + 1, m, n % MipSize(4, m), n / 2 % MipSize(8, m), n / 4 % MipSize(2, m));
+    return VolumeColor(Stage * 3 + 2, 0, n % 4, n / 2 % 4, n / 4 % 4);
+}
+
+/*
+ * With VOLUMES_LOAD the VS and the PS load, but the GS samples: the driver has no Load of a
+ * mip above 0 in a GS.
+ *
+ * Every stage reads its own three volumes, in the same slots, and that many 2D textures.
+ * Row 0 shows what the VS read, row 1 the GS and row 2 the PS. The textures decide where the
+ * driver keeps the views:
+ * - PS 5: the PS takes all slots that it shares with the VS, which then needs a table of its own.
+ * - VS 14: the VS has more than 16 views.
+ * - PS 13: the PS takes all slots that the GS could share, too.
+ */
+void VolumeStages(Test &T, UINT Flags, UINT Samples, UINT VsTextures, UINT GsTextures, UINT PsTextures)
+{
+    const bool Load = (Flags & VOLUMES_LOAD) != 0, WithGs = (Flags & VOLUMES_GS) != 0;
+    const UINT Textures[3] = {VsTextures, GsTextures, PsTextures};
+    const UINT Most = VsTextures > GsTextures ? VsTextures : GsTextures;
+    const UINT Width = VOLUME_PIXELS + (Most > PsTextures ? Most : PsTextures);
+    static const char *const Tails[3] =
+    {
+        "VO main(uint i : SV_VertexID) {\n"
+        "#ifdef WITH_GS\n"
+        "  uint corner = 0, n = i;\n"
+        "#else\n"
+        "  uint corner = i % 6, n = i / 6 + (i / 6 >= (uint)W ? (uint)W : 0);\n"
+        "#endif\n"
+        "  VO o; o.p = float4(n % (uint)W + (corner == 1 || corner == 3 || corner == 4), n / (uint)W + (corner == 2 || corner > 3), 0, 1);\n"
+        "#ifdef WITH_GS\n  o.p = Center(o.p.x, o.p.y);\n#else\n  o.p = Corner(o.p.x, o.p.y);\n#endif\n"
+        "  o.v = Read(n % (uint)W); o.n = n % (uint)W; return o; }\n",
+        "[maxvertexcount(1)]\n"
+        "void main(point VO v[1], inout PointStream<PI> s) {\n"
+        "  PI o; o.p = v[0].p; o.v = v[0].v; o.g = Read(v[0].n); s.Append(o); }\n",
+        "#ifdef WITH_GS\n"
+        "float4 main(PI i) : SV_Target {\n"
+        "  uint row = (uint)i.p.y; float4 c = Read((uint)i.p.x); return row == 0 ? i.v : row == 1 ? i.g : c; }\n"
+        "#else\n"
+        "float4 main(VO i) : SV_Target {\n"
+        "  uint row = (uint)i.p.y; float4 c = Read((uint)i.p.x); return row == 0 ? i.v : c; }\n"
+        "#endif\n",
+    };
+    static const char *const Profiles[3] = {"vs_4_0", "gs_4_0", "ps_4_0"};
+    ID3D11Texture2D *Multi = NULL;
+    ID3D11Buffer *Output = NULL;
+    ID3DBlob *Code[3] = {};
+    UINT Slots[16];
+
+    for (UINT i = 0; i < ARRAYSIZE(Slots); ++i)
+        Slots[i] = VOLUME_SLOT + i;
+    T.Targets(Width, 3);
+    ID3D11SamplerState *Nearest = T.Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+    for (UINT s = 0; s < 3; ++s)
+    {
+        const bool Loads = Load && s != STAGE_GS;
+        const char *const Option = WithGs ? "WITH_GS" : NULL;
+        const D3D_SHADER_MACRO Macros[] = {{"MIPS", Loads ? "5" : "4"}, {"FLAT_MIPS", Loads ? "3" : "1"},
+                                           {Loads ? "LOAD" : Option, "1"}, {Loads ? Option : NULL, "1"}, {NULL, NULL}};
+        char *Text = (char *)T.Memory(8192);
+
+        if (T.Bad() || (s == STAGE_GS && !WithGs))
+            continue;
+        sprintf(Text, VolumeSource, Tails[s]);
+        Code[s] = T.Compile(Profiles[s], FetchSource(T, Slots, Textures[s], Text), Macros);
+        Set(T, (Stage)s, 3, MippedVolume(T, s * 3, 8, 4, 4));
+        Set(T, (Stage)s, 9, MippedVolume(T, s * 3 + 1, 4, 8, 2));
+        Set(T, (Stage)s, 12, MippedVolume(T, s * 3 + 2, 4, 4, 4, 1));
+        for (UINT i = 0; i < Textures[s]; ++i)
+            Set(T, (Stage)s, Slots[i], Texel(T, SlotColor(Slots[i], 100 + s)));
+    }
+    T.Vs(Code[STAGE_VS]);
+    if (T.Bad())
+        return;
+    if (Flags & VOLUMES_SO)
+    {
+        static const D3D11_SO_DECLARATION_ENTRY Entry[] = {{0, "GS_DATA", 0, 0, 4, 0}};
+        const UINT Stride = 16, Offset = 0;
+
+        Output = T.FilledBuffer(D3D11_BIND_STREAM_OUTPUT, Width * 3 * Stride);
+        T.Gs(Code[STAGE_GS], Entry, 1, &Stride, 1);
+        if (T.Bad())
+            return;
+        T.Ctx->SOSetTargets(1, &Output, &Offset);
+    }
+    else if (WithGs)
+    {
+        ID3D11GeometryShader *Gs = NULL;
+
+        if (!T.Check(T.Dev->CreateGeometryShader(Code[STAGE_GS]->GetBufferPointer(), Code[STAGE_GS]->GetBufferSize(),
+                                                 NULL, &Gs), "CreateGeometryShader"))
+            return;
+        T.Own(Gs);
+        T.Ctx->GSSetShader(Gs, NULL, 0);
+    }
+    ID3D11PixelShader *Ps = NULL;
+    if (!T.Check(T.Dev->CreatePixelShader(Code[STAGE_PS]->GetBufferPointer(), Code[STAGE_PS]->GetBufferSize(), NULL,
+                                          &Ps), "CreatePixelShader"))
+        return;
+    T.Own(Ps);
+    T.Ctx->PSSetShader(Ps, NULL, 0);
+    T.Ctx->VSSetSamplers(2, 1, &Nearest);
+    T.Ctx->GSSetSamplers(2, 1, &Nearest);
+    T.Ctx->PSSetSamplers(2, 1, &Nearest);
+    if (Samples > 1)
+    {
+        const D3D11_TEXTURE2D_DESC Desc = {Width, 3, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {Samples, 0},
+                                           D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+        const float Clear[4] = {64 / 255.0f, 64 / 255.0f, 64 / 255.0f, 64 / 255.0f};
+        ID3D11RenderTargetView *View;
+
+        if (!T.Check(T.Dev->CreateTexture2D(&Desc, NULL, &Multi), "CreateTexture2D (multisampled)"))
+            return;
+        T.Own(Multi);
+        View = T.Rtv(Multi);
+        if (T.Bad())
+            return;
+        T.Ctx->ClearRenderTargetView(View, Clear);
+        T.Ctx->OMSetRenderTargets(1, &View, NULL);
+    }
+    T.Topology(WithGs ? D3D11_PRIMITIVE_TOPOLOGY_POINTLIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    T.Draw(WithGs ? Width * 3 : Width * 2 * 6);
+    if (Flags & VOLUMES_SO)
+        T.Ctx->SOSetTargets(0, NULL, NULL);
+    if (Multi != NULL)
+        T.Ctx->ResolveSubresource(T.Target(0), 0, Multi, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+
+    Pixels Expected = T.Image();
+    for (UINT s = 0; s < 3; ++s)
+        for (UINT n = 0; n < Width && (s != STAGE_GS || WithGs); ++n)
+            Expected.At(n, s) = n < VOLUME_PIXELS + Textures[s] ? VolumePixel(n, s, Load && s != STAGE_GS) : 0;
+    /* The buffer first: it does not depend on the rasterizer. */
+    const float *Got = Output != NULL ? (const float *)T.ReadBuffer(Output, Width * 3 * 16) : NULL;
+    for (UINT i = 0; Got != NULL && !T.Bad() && i < Width * 3 * 4; ++i)
+    {
+        const UINT Want = Expected.At(i / 4 % Width, STAGE_GS) >> i % 4 * 8 & 255;
+        const float Value = Got[i] * 255.0f;
+
+        if (!(Value > Want - 0.01f && Value < Want + 0.01f))
+            T.Fail("stream output vertex %u component %u is %d/1000, expected %u", i / 4, i % 4, (int)(Value * 1000), Want);
+    }
+    T.Expect(Expected);
+}
+
+static void VolumesVsPs(Test &T) { VolumeStages(T, 0, 1, 2, 0, 5); }
+static void VolumesMany(Test &T) { VolumeStages(T, 0, 1, 14, 0, 0); }
+static void VolumesGs(Test &T) { VolumeStages(T, VOLUMES_GS, 1, 0, 2, 13); }
+
 const Case SrvCases[] =
 {
     {"srv_ps_edge", 0, PsEdge, "PS reads slots 0, 15, 16, 127"},
@@ -357,5 +542,8 @@ const Case SrvCases[] =
     {"srv_gs_null", GS, GsNull, "same in GS"},
     {"srv_rebind", GATE_SRV_EXT, Rebind, "only the view in slot 127 changes between draws"},
     {"srv_kinds", 0, Kinds, "buffer, array and sampled texture in high slots"},
+    {"srv_volumes_vs_ps", GATE_SRV_EXT, VolumesVsPs, "same slots, different volumes in VS and PS, no slot left to share"},
+    {"srv_volumes_many", GATE_SRV_EXT, VolumesMany, "VS reads three volumes and 14 textures"},
+    {"srv_volumes_gs", GS | GATE_SRV_EXT, VolumesGs, "volumes in VS, GS and PS, which has 16 views"},
 };
 const UINT SrvCaseCount = ARRAYSIZE(SrvCases);

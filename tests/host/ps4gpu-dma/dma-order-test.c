@@ -112,6 +112,14 @@ typedef struct { PVOID Bytes; ULONG Size; BOOLEAN CpuMapped; } TEST_MDL, *PMDL;
 #define HandleToUlong(handle) ((ULONG)(uintptr_t)(handle))
 #define PsGetCurrentProcessId() NULL
 typedef struct { LARGE_INTEGER BaseAddress, NumberOfBytes; } PHYSICAL_MEMORY_RANGE;
+static LONG InterlockedCompareExchange(volatile LONG *Value, LONG Exchange, LONG Comparand)
+{
+    const LONG Previous = *Value;
+    if (Previous == Comparand)
+        *Value = Exchange;
+    return Previous;
+}
+
 static LONG64 InterlockedCompareExchange64(volatile LONG64 *Value, LONG64 Exchange, LONG64 Comparand)
 {
     (void)Exchange;
@@ -153,6 +161,7 @@ typedef struct
 typedef struct
 {
     BOOLEAN Initialized, ComputeQueuePublished, ResetQuarantined;
+    volatile LONG EngineResets;
     ULONGLONG Done, VidMmDone;
     struct { ULONGLONG NextFence, CompletedFence; } GfxRing;
     struct { ULONGLONG NextFence, CompletedFence; } Engine[2];
@@ -1189,6 +1198,7 @@ static void TestQueryWddmState(void)
     FixtureDma->TdrResets = 15;
     FixtureDma->PreemptionRequests = 16;
     FixtureDma->PreemptionsCompleted = 17;
+    Gfx.EngineResets = 18;
     Gfx.GfxRing.NextFence = 20;
     Gfx.GfxRing.CompletedFence = 19;
     Sdma.Engine[0].NextFence = 30;
@@ -1209,6 +1219,7 @@ static void TestQueryWddmState(void)
     CHECK(state.HeadWddmFence == 55 && state.HeadHwFence == 9);
     CHECK(state.FaultedFence == 55 && state.FaultStatus == STATUS_DEVICE_HARDWARE_ERROR);
     CHECK(state.SwHandoffFence == 54 && state.LastSdmaFence == 8 && state.LastGfxFence == 9);
+    CHECK(state.GfxEngineResets == 18);
     CHECK(state.GfxRingNextFence == 20 && state.GfxRingCompletedFence == 19);
     CHECK(state.SdmaNextFence == 30 && state.SdmaCompletedFence == 29);
     CHECK(state.HwSubmits == 10 && state.QueuedHwPumps == 11 &&
@@ -2856,7 +2867,13 @@ static void TestExtendedSrvTables(void)
     srv.DepthOrArray = 12;
     CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 10 * 12);
     srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    CHECK(Ps4Gfx3dExtSrvSpan(cmd, &srv, &span) && span == 512 * 10 * 12);
+    srv.Flags |= PS4_3D_SRV_FLAG_DEPTH_1D_TILED;
     CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.Flags = PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D);
+    srv.DepthOrArray = 2049;
+    CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
+    srv.DepthOrArray = 12;
     srv.Flags = 1UL << 31;
     CHECK(!Ps4Gfx3dExtSrvSpan(cmd, &srv, &span));
     srv.Flags = 0;
@@ -3343,6 +3360,16 @@ static void TestTimestampFrequency(void)
     CHECK(!Ps4Gfx3dTimestampHzRange(~0ull / 1000, 99, 101, 1000, &low, &high));
     CHECK(Ps4Gfx3dTimestampHzRange(~0ull / 1000 - 1, 99, 101, 1000, &low, &high));
     CHECK(high > low);
+
+    CHECK(Ps4Gfx3dSelectTimestampHz(99700000, 99900000, 0) == 99800000);
+    CHECK(Ps4Gfx3dSelectTimestampHz(99700000, 99900000, 99762000) == 99762000);
+    CHECK(!Ps4Gfx3dSelectTimestampHz(99700000, 99900000, 99699999));
+    CHECK(!Ps4Gfx3dSelectTimestampHz(99700000, 99900000, 99900001));
+    CHECK(Ps4Gfx3dSelectTimestampHz(100000000, 100500000, 0) == 100250000);
+    CHECK(!Ps4Gfx3dSelectTimestampHz(100000000, 100500001, 0)); /* too wide to trust the middle */
+    CHECK(Ps4Gfx3dSelectTimestampHz(90000000, 110000000, 100000000) == 100000000);
+    CHECK(!Ps4Gfx3dSelectTimestampHz(0, 0, 0) && !Ps4Gfx3dSelectTimestampHz(2, 1, 0));
+    CHECK(!Ps4Gfx3dSelectTimestampHz(1ull << 32, 1ull << 32, 0));
 }
 
 static void TestOcclusionProbeOrdering(void)
@@ -7506,7 +7533,26 @@ static void TestNativeMipsSrv(void)
         .Flags = PS4_3D_SRV_FLAG_NATIVE_MIPS | PS4_3D_SRV_FLAG_SET_DIM(PS4_3D_SRV_DIM_3D) |
                  1u << PS4_3D_SRV_MIP2D_FIRST_SHIFT};
     CHECK(Ps4Gfx3dVolumeSrvSpan(&srv, &span) && span == srv.ByteSize);
-    CHECK(!Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span)); /* No mip tables. */
+    CHECK(Ps4Gfx3dExtSrvSpan(&cmd, &srv, &span) && span == srv.ByteSize);
+    {
+        /* A section holds the descriptor that the fixed record would give the volume. */
+        static ULONG table[PS4_3D_TESS_TBL_END / sizeof(ULONG)];
+        ULONG descOffset, dimOffset, stage;
+
+        Ps4WddmBuildSrvDesc(0x100000, &srv, desc);
+        Ps4WddmBuildSrvDims(&srv, FALSE, dim);
+        CHECK((desc[3] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 2UL << 4 | 1UL));
+        for (stage = PS4_3D_EXT_STAGE_VS; stage <= PS4_3D_EXT_STAGE_PS; ++stage)
+        {
+            const ULONG slot = stage == PS4_3D_EXT_STAGE_VS ? 3 : 16;
+
+            CHECK(Ps4WddmExtSrvOffsets(stage, slot, &descOffset, &dimOffset));
+            CHECK(Ps4Gfx3dWriteExtSrv(NULL, &cmd, stage, slot, &srv, 0x100000, FALSE, table));
+            CHECK(!memcmp(&table[descOffset / sizeof(ULONG)], desc, sizeof(desc)) &&
+                  !memcmp(&table[dimOffset / sizeof(ULONG)], dim, sizeof(dim)));
+        }
+        CHECK(!Ps4Gfx3dWriteExtSrv(NULL, &cmd, PS4_3D_EXT_STAGE_PS, 16, &srv, 0x100080, FALSE, table));
+    }
     CHECK(Ps4WddmVolumeSrvLayout(&srv, 0x100000, volume, &span));
     CHECK(volume[0] == 0x1000 && volume[8] == 0x1000);
     CHECK((volume[3] >> 12) == (10UL << 16 | 1UL << 13 | 13UL << 8 | 1UL << 4 | 1UL));

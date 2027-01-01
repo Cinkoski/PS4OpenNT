@@ -18,6 +18,7 @@
 #include "../ps4gpu/ps4_vs_so_dxbc_probe.h"
 
 #include <stdint.h>
+#include <ps4/ps4_3d_srv_table.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2629,6 +2630,33 @@ run_synth_vs_input_layout(void)
                 meta.UsedVbMask);
         return -1;
     }
+    {
+        /* A buffer behind an SRV slot: its V# and, in the dimensions, its stride. */
+        const uint32_t desc = PS4_3D_SRV_BLOCK_DESC(PS4_3D_VS_TBL_SRV_BLOCK, PS4_GCN_FIRST_VB_SRV);
+        const uint32_t dims = PS4_3D_SRV_BLOCK_DIM(PS4_3D_VS_TBL_SRV_BLOCK, PS4_GCN_FIRST_VB_SRV);
+        PS4_GCN_INPUT_ELEMENT spilled[4];
+        PS4_GCN_PROGRAM prog;
+        uint32_t i, found = 0u;
+
+        memcpy(spilled, layout, sizeof(spilled));
+        for (i = 0u; i < 4u; ++i)
+            if (spilled[i].InputSlot == 31u)
+                spilled[i].InputSlot = PS4_GCN_FIRST_VB_SRV;
+        if (Ps4GcnCompileDxbc(b.Data, b.Len, isgn, 5u, osgn, 3u, spilled, 4u, 0, &prog))
+        {
+            fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: %s\n", prog.ErrorMsg);
+            return -1;
+        }
+        for (i = 0u; i < prog.CodeDwords; ++i)
+            found |= (prog.Code[i] == desc) | (prog.Code[i] == dims) << 1;
+        if (found != 3u || prog.UsedVbMask != 1u || prog.CodeDwords != meta.CodeDwords)
+        {
+            fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: vertex buffer in an SRV slot, %u\n", found);
+            Ps4GcnFreeProgram(&prog);
+            return -1;
+        }
+        Ps4GcnFreeProgram(&prog);
+    }
     if (!st.HasAddS10V0)
     {
         fprintf(stderr, "FAIL [Synth_VS_InputLayout_MVP]: expected BaseVertex s10 + v0 addition for VB fetch\n");
@@ -4818,7 +4846,16 @@ run_point_gs(void)
         goto done;
     sm4[10] = 1u;
     Ps4GcnFreeProgram(&es);
-    layout.InputMask[7] = 1u; /* not provided by VS */
+    memset(&layout, 0, sizeof(layout));
+    layout.InputVertices = 1u;
+    layout.InputMask[7] = 1u; /* The VS does not provide it, so the ring gets zero. */
+    layout.EsItemDwords = 1u;
+    if (Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
+                                 PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
+        !es.Code || verify_point_program("MissingOutputES", &es))
+        goto done;
+    Ps4GcnFreeProgram(&es);
+    layout.EsItemDwords = 2u;
     if (!Ps4GcnCompileDxbcPointEs(vs, vs[1], NULL, 0u, 0u, &layout,
                                    PS4_GCN_VS_SO_DESC_OFFSET, &es) ||
         es.Code || !es.ErrorMsg[0])
@@ -5477,6 +5514,37 @@ run_synth_volume_mip_load(int vs)
     {
         fprintf(stderr, "FAIL [%s]: missing v4 descriptor table or wrong shared SRV slot\n", name);
         return -1;
+    }
+    {
+        const char *asm_path = "./ps4_gcn_test_volume.s";
+        PS4_GCN_PROGRAM native;
+        FILE *af;
+        uint32_t i, loads = 0u;
+
+        /* One image_load_mip of four addresses with the descriptor of the slot. */
+        if (Ps4GcnCompileDxbc(b.Data, b.Len, NULL, 0, NULL, 0, NULL, 0,
+                              PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, &native))
+        {
+            fprintf(stderr, "FAIL [%s]: %s\n", name, native.ErrorMsg);
+            return -1;
+        }
+        for (i = 0u; i + 1u < native.CodeDwords; ++i)
+            loads += (native.Code[i] & 0xFDFC0000u) == (0xF0000000u | (1u << 18));
+        af = fopen(asm_path, "w");
+        if (af)
+        {
+            disassemble_gcn11(native.Code, native.CodeDwords, af, &st);
+            fclose(af);
+        }
+        i = !af || st.UnknownCount || native.UsesVolumeMipLoads || native.SrvSlots[0] != 1u || loads != 1u ||
+            verify_with_llvm_mc(name, &native, asm_path) != 0;
+        remove(asm_path);
+        Ps4GcnFreeProgram(&native);
+        if (i)
+        {
+            fprintf(stderr, "FAIL [%s]: %u loads from the native mip chain\n", name, loads);
+            return -1;
+        }
     }
     if (vs)
     {

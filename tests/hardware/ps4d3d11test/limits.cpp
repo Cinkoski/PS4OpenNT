@@ -13,6 +13,7 @@
  * Every pixel shows a number that depends on all values which its thread has computed.
  */
 #include "test.h"
+#include <math.h>
 
 /* ---------------------------------------------------------- calculations -- */
 
@@ -336,9 +337,56 @@ static void ConstantTable(Test &T)
     PixelCase(T, 32, ManySource(T, 1, Text), TableValue, 0);
 }
 
+/* ------------------------------------------------------------- angles -- */
+
+/* The GPU takes angles in turns and returns 0 and 1 beyond 256 turns, about 1608 radians. */
+static void LargeAngles(Test &T)
+{
+    static const float Turns[8] = {0, 1, 200, 255, 257, 300, 1000, 4000};
+    float Angles[16][4] = {};
+
+    /* One radian past whole turns, where neither result is close to 0 or 1. */
+    for (UINT i = 0; i < ARRAYSIZE(Angles); ++i)
+        Angles[i][0] = (i & 1 ? -1.0f : 1.0f) * (Turns[i / 2] * 6.283185307f + 1.0f);
+    T.Targets(ARRAYSIZE(Angles), 2);
+    T.Vs("cbuffer Angles : register(b0) { float4 angles[16]; };\n"
+         "struct VO { float4 p : SV_Position; nointerpolation float4 c : COLOR; };\n"
+         "VO main(uint i : SV_VertexID) {\n"
+         "  VO o; float a = angles[i % 16].x, s, c; sincos(a, s, c);\n"
+         "  o.p = Center(i % 16, i / 16); o.c = float4(s, c, sin(a), cos(a)) * 0.5 + 0.5; return o; }\n");
+    T.Ps("cbuffer Angles : register(b0) { float4 angles[16]; };\n"
+         "float4 main(float4 p : SV_Position, nointerpolation float4 v : COLOR) : SV_Target {\n"
+         "  float a = angles[(uint)p.x].x, s, c; sincos(a, s, c);\n"
+         "  return p.y < 1 ? v : float4(s, c, sin(a), cos(a)) * 0.5 + 0.5; }\n");
+    ID3D11Buffer *Constants = T.Buffer(D3D11_BIND_CONSTANT_BUFFER, Angles, sizeof(Angles));
+    if (T.Bad())
+        return;
+    T.Ctx->VSSetConstantBuffers(0, 1, &Constants);
+    T.Ctx->PSSetConstantBuffers(0, 1, &Constants);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Draw(32);
+    Pixels Got = T.ReadTexture(T.Target(0));
+    for (UINT i = 0; i < 32 && !T.Bad(); ++i)
+    {
+        const double Angle = Angles[i % 16][0], Wanted[2] = {sin(Angle), cos(Angle)};
+
+        for (UINT c = 0; c < 4; ++c)
+        {
+            /* A float near 25000 radians is off by up to 0.002. */
+            const int Value = Got.At(i % 16, i / 16) >> c * 8 & 255;
+            const int Want = (int)((Wanted[c & 1] * 0.5 + 0.5) * 255 + 0.5);
+
+            if (abs(Value - Want) > 2)
+                T.Fail("%s: %s of %d/1000 radians is %d/255, expected %d/255", i < 16 ? "VS" : "PS",
+                       c & 1 ? "cosine" : "sine", (int)(Angle * 1000), Value, Want);
+        }
+    }
+}
+
 const Case LimitCases[] =
 {
     {"limits_temps", 0, Temps, "pixel shader with 54 registers of four components, no scratch buffer"},
+    {"limits_large_angles", 0, LargeAngles, "sine and cosine of up to 4000 turns in VS and PS"},
     {"limits_nested_blocks", 0, NestedBlocks, "57 conditions and 3 loops within one another"},
     /* The HLSL compiler of Wine copies the table and the inputs into arrays, which need the scratch buffer. */
     {"limits_constant_table", GATE_SCRATCH, ConstantTable, "table of 1500 constants in the code"},

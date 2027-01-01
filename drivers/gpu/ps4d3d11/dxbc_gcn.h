@@ -31,6 +31,9 @@ extern "C" {
 #define PS4_GCN_COMPILE_PS_MSAA8 0x4000u
 #define PS4_GCN_COMPILE_PS_MSAA_CENTER 0x8000u
 #define PS4_GCN_COMPILE_VS_POINT_CLIP 0x10000u
+/* VS and PS: mip loads of volumes use the mip chain of the descriptor instead of the tables of
+ * UsesVolumeMipLoads. Every volume that the shader reads must have such a chain, or one level. */
+#define PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS 0x1000000u
 #define PS4_GCN_COMPILE_PS_MSAA_MASK (PS4_GCN_COMPILE_PS_MSAA4 | PS4_GCN_COMPILE_PS_MSAA8)
 /* VS only: original physical position to destination, 8 x 3 bits and 4 x 2 bits. */
 #define PS4_GCN_COMPILE_VS_SRV_SHIFT 32u
@@ -282,9 +285,13 @@ typedef struct _PS4_GCN_PS_LANES
 
 uint8_t Ps4GcnPackComponentLinkage(const PS4_GCN_COMPONENT_LINKAGE *Plan);
 
+/* An input slot from here to 127 names a vertex buffer behind that slot of the VS SRV table: a
+ * raw buffer whose width is the vertex stride. For records without vertex buffers 4..31. */
+#define PS4_GCN_FIRST_VB_SRV 100u
+
 typedef struct _PS4_GCN_INPUT_ELEMENT
 {
-    uint32_t InputSlot;         /* Vertex buffer slot 0..3 */
+    uint32_t InputSlot;         /* Vertex buffer slot 0..31, or from PS4_GCN_FIRST_VB_SRV */
     uint32_t AlignedByteOffset; /* Byte offset within vertex stride */
     uint32_t DxgiFormat;        /* DXGI_FORMAT value */
     uint32_t InputRegister;     /* VS v# input register index */
@@ -431,7 +438,8 @@ int Ps4GcnCompileDxbcGsStreamOutput(const uint32_t *Code, uint32_t Dwords,
  * VS as ES: same user SGPRs and input VGPRs as VS, then s16 = ESGS byte offset.
  * The caller supplies an aligned descriptor-table byte offset for the swizzled
  * write descriptor and ensures that VS and GS semantics match register for register.
- * Options may only hold PS4_GCN_COMPILE_VS_BINDING_MAP and its map.
+ * Options may only hold PS4_GCN_COMPILE_VS_BINDING_MAP with its map and
+ * PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS.
  */
 int Ps4GcnCompileDxbcPointEs(const uint32_t *Code, uint32_t Dwords,
                             const PS4_GCN_INPUT_ELEMENT *InputLayout, uint32_t InputCount, uint64_t Options,

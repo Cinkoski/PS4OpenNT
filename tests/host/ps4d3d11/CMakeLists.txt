@@ -9,7 +9,7 @@ file(READ "${umd_source}" umd)
 string(REPLACE "\r\n" "\n" umd "${umd}")
 # Sets a variable with the name of a driver function to the source of that function.
 macro(umd_function entry)
-    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
+    string(REGEX MATCH "\nstatic (VOID|HRESULT|UINT64|UINT|ULONG|BOOL|BOOLEAN|PS4_D3D11_QUERY \\*|const PS4_D3D11_VERTEX_STREAM \\*|PS4_3D_SRV_BINDING \\*|PS4_D3D11_UPLOAD \\*|PS4_D3D11_QUERY_STREAM \\*|PS4_D3D11_SHADER \\*|PS4_D3D11_SHADER_VARIANT \\*|PS4_GCN_COMPONENT_LINKAGE_RESULT|PS4_3D_FORMAT|DXGI_FORMAT)( APIENTRY)?\n${entry}\\([^;{}]*\\)\n\\{" signature "${umd}")
     if(NOT signature)
         message(FATAL_ERROR "Could not find ${entry} in ${umd_source}")
     endif()
@@ -29,6 +29,7 @@ foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMa
               Ps4QueryTypeSupported Ps4IsOcclusionQuery Ps4IsBatchFencedQuery Ps4GetQueryStream Ps4UnlinkSampleQuery
               Ps4TrimQueryPages Ps4FailQueryPages Ps4AcquireQueryPage Ps4RecordQuerySample
               Ps4AccumulatePipelineStats Ps4QueryPageSlice Ps4ReadQuerySamples Ps4DestroyQuery Ps4QueryBegin Ps4QueryEnd
+              Ps4QueryKernelCounters Ps4ReadGfxResets Ps4GpuClockDisjoint
               Ps4SetPredication Ps4CopyStructureCount
               Ps4QueuePredicateResult Ps4GetDrawPredicate Ps4PatchDrawPredicate Ps4PredicateAllows Ps4ReadQueryFence Ps4QueryGetData
               Ps4NoteReadAfterWrite Ps4ResourceReadAfterWriteHazard Ps4ShaderResourceViewReadAfterWriteHazard
@@ -37,7 +38,7 @@ foreach(entry Ps4WantsRenameRing Ps4FreeRenameSlots Ps4StageUpdate Ps4ResourceMa
               Ps4ResolveConstantBufferRange Ps4VariantUsesDescriptors Ps4ResolveDrawCb
               Ps4InitDrawPool Ps4PlanMappedStage Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord
               Ps4EmitDrawCb Ps4EmitDrawSrv Ps4EmitMappedBindings Ps4EmitGsBindings
-              Ps4UsesExtSrvSlots Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader
+              Ps4UsesExtSrvSlots Ps4ExtSrvVb Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitCmdHeader
               Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4EmitDispatch
               Ps4SoActiveSlots Ps4SelectSoCommandVersion
               Ps4SetRenderTargets Ps4FillUavBinding Ps4FillPsUavBinding
@@ -235,7 +236,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4CompilePointEsVariant Ps4ResolveVertexStreams Ps4FindShaderVariant Ps4TakeVariantSlot
               Ps4ResolveVsVariant Ps4KeepLowStreams Ps4PackLowStreams Ps4PrepareTessDraw Ps4TessLinkHash Ps4ResolveTessStage Ps4ResolveTessPipeline
               Ps4TessTopology Ps4EnsureTessRing Ps4EnsurePointGsRing Ps4EmitTessStages
-              Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4PlanDdiComponentLinkage
+              Ps4ScratchWaveBytes Ps4ExtSectionBytes Ps4AppendExtSection Ps4EnsureScratchRing Ps4EmitScratchRing Ps4ResolvePsVariant Ps4VolumesHaveNativeMips Ps4PlanDdiComponentLinkage
               Ps4LinkDrawInterpolators Ps4LinkCachedInterpolators Ps4CopySignatures Ps4InitShaderBytecode Ps4CreateTessShaderCommon
               Ps4CreateVertexShaderCommon Ps4CreatePixelShaderCommon Ps4CreateComputeShader Ps4BindShaderInterfaces
               Ps4VsSetShader Ps4PsSetShader Ps4CsSetShader
@@ -243,7 +244,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4CreateTessShader Ps4BuildGeometryPrograms Ps4GetLayerCopyVs Ps4DestroyLayerCopies Ps4GetSoRasterGs Ps4CreateGeometryShaderCommon
               Ps4CreateGeometryShaderWithStreamOutputCommon Ps4GsSetShader Ps4DestroyShader Ps4SameDrawSrv Ps4AssignVsBindingSlots Ps4BuildVsBindingMap
               Ps4DrawMayBeElided Ps4ResolveConstantBufferRange Ps4ResolveDrawCb Ps4EmitDrawCb
-              Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
+              Ps4ExtSrvVb Ps4IsExtSrvSlot Ps4MeasureExtSrvs Ps4EmitExtSrvs Ps4InitDrawPool Ps4PlanMappedStage
               Ps4PlanGsBindings Ps4PlanTessBindings Ps4SrvFitsSoRecord Ps4GsSrvsFitSoRecord Ps4EmitDrawSrv Ps4EmitPsUavs
               Ps4SlotRange Ps4EmitPsUavCounters Ps4EmitMappedBindings
               Ps4EmitGsBindings Ps4TessUsesVolumeMips Ps4TessTables Ps4EmitTessBindings
@@ -251,7 +252,7 @@ foreach(entry Ps4HashInputElements Ps4HashLinkLayout Ps4PatchControlPoints Ps4Tr
               Ps4SoActiveSlots Ps4SampleQuery Ps4PrepareSoTargets Ps4SelectSoCommandVersion Ps4QueueSoDraw
               Ps4LayerRows Ps4ViewSliceCount Ps4ViewLayers Ps4SlicePasses Ps4ViewportScissor Ps4DsvStencilOffset
               Ps4DropHtile Ps4UseHtile Ps4EmitDrawRecord Ps4EmitDrawSlices Ps4TryDrawRecord
-              Ps4OutputsPosition Ps4EmitDrawRecords Ps4EmitDraw)
+              Ps4OutputsPosition Ps4EmitDrawRecords Ps4EmitDraw Ps4CreateDevice)
     umd_function(${entry})
     string(APPEND tess_functions "${${entry}}\n")
 endforeach()

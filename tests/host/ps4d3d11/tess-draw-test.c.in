@@ -68,15 +68,67 @@ typedef char CHAR;
 typedef struct { void *pDrvPrivate; } D3D10DDI_HDEVICE, D3D10DDI_HSHADER, D3D10DDI_HRTSHADER;
 typedef struct { void *handle; } D3D10DDI_HRTRESOURCE, D3D10DDI_HRTDEVICE, D3D10DDI_HRTADAPTER, D3D10DDI_HRTCORELAYER;
 typedef struct D3D11DDIARG_POINTERDATA D3D11DDIARG_POINTERDATA; /* Incomplete, as in the SDK. */
-typedef struct { int Unused; } D3DDDI_ADAPTERCALLBACKS, D3DDDI_DEVICECALLBACKS, D3D11DDI_CORELAYER_DEVICECALLBACKS,
-    DXGI_DDI_BASE_CALLBACKS, PS4_D3D11_VIDEO_DECODER;
+typedef struct { int Unused; } D3DDDI_ADAPTERCALLBACKS, D3D11DDI_CORELAYER_DEVICECALLBACKS,
+    D3D10DDI_CORELAYER_DEVICECALLBACKS, DXGI_DDI_BASE_CALLBACKS, PS4_D3D11_VIDEO_DECODER, D3D10DDI_DEVICEFUNCS,
+    D3D11DDI_DEVICEFUNCS, D3D11_1DDI_DEVICEFUNCS;
+typedef struct { void *hDevice, *pPrivateDriverData; UINT PrivateDriverDataSize; } D3DDDICB_ESCAPE;
+typedef struct
+{
+    UINT NodeOrdinal, EngineAffinity, PrivateDriverDataSize;
+    void *pPrivateDriverData, *hContext, *pCommandBuffer;
+    UINT CommandBufferSize, AllocationListSize, PatchLocationListSize;
+    struct _D3DDDI_ALLOCATIONLIST *pAllocationList;
+    struct _D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
+} D3DDDICB_CREATECONTEXT;
+typedef struct
+{
+    HRESULT (*pfnEscapeCb)(HANDLE, D3DDDICB_ESCAPE *);
+    HRESULT (*pfnCreateContextCb)(HANDLE, D3DDDICB_CREATECONTEXT *);
+    HRESULT (*pfnRenderCb)(void), (*pfnAllocateCb)(void), (*pfnLockCb)(void), (*pfnUnlockCb)(void);
+} D3DDDI_DEVICECALLBACKS;
+typedef struct { void *pDrvPrivate; } D3D10DDI_HADAPTER;
+typedef struct
+{
+    void *pfnPresent, *pfnGetGammaCaps, *pfnSetDisplayMode, *pfnSetResourcePriority, *pfnQueryResourceResidency,
+        *pfnRotateResourceIdentities, *pfnBlt, *pfnResolveSharedResource;
+} DXGI_DDI_BASE_FUNCTIONS, DXGI1_1_DDI_BASE_FUNCTIONS;
+typedef struct
+{
+    D3D10DDI_HDEVICE hDrvDevice;
+    D3D10DDI_HRTDEVICE hRTDevice;
+    D3D10DDI_HRTCORELAYER hRTCoreLayer;
+    UINT Interface, Version, Flags;
+    const D3DDDI_DEVICECALLBACKS *pKTCallbacks;
+    D3D10DDI_DEVICEFUNCS *pDeviceFuncs;
+    D3D11DDI_DEVICEFUNCS *p11DeviceFuncs;
+    D3D11_1DDI_DEVICEFUNCS *p11_1DeviceFuncs;
+    const D3D10DDI_CORELAYER_DEVICECALLBACKS *pUMCallbacks;
+    const D3D11DDI_CORELAYER_DEVICECALLBACKS *p11UMCallbacks;
+    struct
+    {
+        const DXGI_DDI_BASE_CALLBACKS *pDXGIBaseCallbacks;
+        DXGI_DDI_BASE_FUNCTIONS *pDXGIDDIBaseFunctions;
+        DXGI1_1_DDI_BASE_FUNCTIONS *pDXGIDDIBaseFunctions2;
+    } DXGIBaseDDI;
+    void **ppfnRetrieveSubObject;
+} D3D10DDIARG_CREATEDEVICE;
+#define D3D10_0_DDI_INTERFACE_VERSION 0x000a0001U
+#define D3D11_0_DDI_INTERFACE_VERSION 0x000b0001U
+#define D3D11_1_DDI_INTERFACE_VERSION 0x000b0002U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK  0x3f8U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_MASK2 0x1c00U
+#define D3D11DDI_CREATEDEVICE_FLAG_3DPIPELINESUPPORT_SHIFT 3U
+#define D3D11DDI_3DPIPELINELEVEL_11_0 3U
 typedef void *PPS4KMT_DEVICE;
 typedef enum { D3D10DDIRESOURCE_TEXTURE3D = 4 } D3D10DDIRESOURCE_TYPE;
 typedef UINT D3D10DDI_QUERY;
 typedef struct { FLOAT TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth; } D3D10_DDI_VIEWPORT;
 typedef struct { LONG left, top, right, bottom; } D3D10_DDI_RECT;
-typedef struct { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
-typedef struct { UINT AllocationIndex, AllocationOffset, PatchOffset; } D3DDDI_PATCHLOCATIONLIST;
+typedef struct _D3DDDI_ALLOCATIONLIST { D3DKMT_HANDLE hAllocation; UINT WriteOperation; } D3DDDI_ALLOCATIONLIST;
+typedef struct _D3DDDI_PATCHLOCATIONLIST
+{
+    UINT AllocationIndex, AllocationOffset, PatchOffset;
+} D3DDDI_PATCHLOCATIONLIST;
 typedef struct { UINT SystemValue, Register; UCHAR Mask; } D3D10DDIARG_SIGNATURE_ENTRY;
 typedef struct
 {
@@ -291,6 +343,36 @@ static UINT Ps4DxgiFormatBpp(DXGI_FORMAT Format) { (void)Format; return 4; }
 static BOOL Ps4IsPitchAlignedForCb(UINT Pitch, UINT Bpp) { (void)Pitch; (void)Bpp; return TRUE; }
 static UINT Ps4NarrowColorExportMode(DXGI_FORMAT Format) { (void)Format; return 0; }
 static ULONG Ps4BlendFactorForOpaqueTarget(ULONG Factor) { return Factor; }
+
+/* ---- What a new device gets from the runtime and the miniport ---- */
+
+#define PS4_D3D11_REQUIRED_CAPS (PS4GPU_CAP_SDMA0 | PS4GPU_CAP_GFX7_RING | PS4GPU_CAP_GFX3D_PIPELINE)
+#define DXGI_ERROR_UNSUPPORTED ((HRESULT)0x887A0004)
+typedef wchar_t WCHAR;
+typedef LONG NTSTATUS;
+#define GetEnvironmentVariableW(name, value, size) ((void)(name), (value)[0] = 0, 0U)
+#define GetEnvironmentVariableA(name, value, size) 0U
+#define Ps4ReadParameter(name, value) (value)
+#define Ps4UmdStatsInitialize() ((void)0)
+#define Ps4UmdStatsPresents 0U
+#define PS4_KERNEL_TIMES_TEXT 1U
+#define InterlockedExchange(target, value) (*(target) = (value))
+#define Ps4DescribeKernelTimes(device, text, size) ((void)(device), (void)(text), (void)(size))
+#define Ps4DxgiPresent NULL
+#define Ps4DxgiGetGammaCaps NULL
+#define Ps4DxgiSetDisplayMode NULL
+#define Ps4DxgiSetResourcePriority NULL
+#define Ps4DxgiQueryResourceResidency NULL
+#define Ps4DxgiRotateResourceIdentities NULL
+#define Ps4DxgiBlt NULL
+#define Ps4DxgiResolveSharedResource NULL
+#define Ps4RetrieveSubObject NULL
+#define Ps4KmtOpenUvdRuntime(escape, context, device) \
+    ((void)(context), (void)(device), (NTSTATUS)-1)
+static void Ps4InitDefaultDeviceStates(PS4_D3D11_DEVICE *Dev) { (void)Dev; }
+static void Ps4PopulateDeviceFuncs10(D3D10DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 10; }
+static void Ps4PopulateDeviceFuncs(D3D11DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 11; }
+static void Ps4PopulateDeviceFuncs11_1(D3D11_1DDI_DEVICEFUNCS *Funcs) { Funcs->Unused = 12; }
 
 @tess_functions@
 static void Ps4RecordQuerySample(PS4_D3D11_DEVICE *Dev, PS4_D3D11_QUERY_STREAM *Stream, PS4_WDDM_3D_CMD *Cmd,
@@ -864,10 +946,12 @@ TestResources(void)
     g_Dev.HsSrvs[3] = &g_StageSrvs[0][3];
     g_Dev.DsConstantBuffers[1] = &g_StageBuffers[1][1];
 
-    /* A section has no mip tables for a volume. */
+    /* A section takes a volume. Ps4FillSrvBinding of this test makes it a buffer. */
     g_StageSrvs[1][127].IsBuffer = FALSE;
     g_StageSrvs[1][127].Dimension = D3D10DDIRESOURCE_TEXTURE3D;
-    CheckRejected(E_NOTIMPL);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd));
+    CheckStageResources(Cmd, 1, 28);
     g_StageSrvs[1][127].IsBuffer = TRUE;
     g_Dev.HasExperimentalSrvExt = FALSE;
 }
@@ -1102,6 +1186,85 @@ TestRenderTargets(void)
     g_Dev.NumRtvs = 1;
 }
 
+static const UINT *LayeredGs(BOOL Viewport);
+
+/* Viewports 1..15 take the place of vertex buffers 4..31, which move to SRV slots of the VS. */
+static void
+TestSpilledStreams(void)
+{
+    enum { BUFFERS = 7 };
+    static PS4_D3D11_RESOURCE Buffers[BUFFERS];
+    PS4_D3D11_ELEMENT_LAYOUT Layout = {.NumElements = BUFFERS};
+    const PS4_WDDM_3D_CMD *Cmd;
+    const PS4_3D_EXT_SECTION *Section;
+    const PS4_3D_SRV_BINDING *Vbs;
+    PS4_D3D11_RESOURCE *const First = g_Dev.VertexBuffers[0];
+    UINT i, Tess;
+
+    for (i = 0; i < BUFFERS; ++i)
+    {
+        Buffers[i].hAllocation = 50 + i;
+        Buffers[i].ByteSize = Buffers[i].TotalAllocBytes = 4096;
+        Layout.Elements[i].InputSlot = 2 * i;
+        Layout.Elements[i].InputRegister = i;
+        Layout.Elements[i].DxgiFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        g_Dev.VertexBuffers[2 * i] = &Buffers[i];
+        g_Dev.VertexStrides[2 * i] = 16 + 4 * i;
+        g_Dev.VertexOffsets[2 * i] = 64 * i;
+    }
+    Layout.LayoutHash = Ps4HashInputElements(Layout.Elements, Layout.NumElements);
+    g_Dev.Viewports[1] = (D3D10_DDI_VIEWPORT){0, 0, 32, 32, 0, 1};
+    for (Tess = 0; Tess < 2; ++Tess)
+    {
+        SetPipeline(pipe_line_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+        SetGeometryShader(LayeredGs(TRUE));
+        g_Dev.InputLayout = &Layout;
+        g_Dev.NumViewports = 2;
+        if (!Tess)
+        {
+            g_Dev.Hs = g_Dev.Ds = NULL;
+            g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+        }
+        CheckRejected(E_NOTIMPL);
+        g_Dev.HasExperimentalSrvExt = TRUE;
+        g_Dev.VertexBuffers[12] = NULL;
+        Cmd = Draw(36);
+        CHECK(Cmd != NULL && Ps4WddmValidPointGsDraw(Cmd) && Ps4WddmValidExtLayout(Cmd));
+        CHECK((Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) == 0 && Cmd->ExtraViewports[0].Width == 32);
+        for (i = 0; i < PS4_3D_MAX_VBS; ++i)
+            CHECK(Cmd->Vbs[i].Address == ((UINT64_C(50) + i) << 16) + 64 * i && Cmd->Vbs[i].Stride == 16 + 4 * i);
+        Section = Ps4WddmFirstExtSection(Cmd);
+        CHECK(Section->Stage == PS4_3D_EXT_STAGE_VS && Section->FirstSlot == PS4_GCN_FIRST_VB_SRV &&
+              Section->Count == BUFFERS - PS4_3D_MAX_VBS && Ps4WddmNextExtSection(Cmd, Section) == NULL);
+        Vbs = Ps4WddmExtSrvs(Section);
+        for (i = 4; i < 6; ++i)
+        {
+            CHECK(Vbs[i - 4].Address == ((UINT64_C(50) + i) << 16) + 64 * i && Vbs[i - 4].Width == 16 + 4 * i);
+            CHECK(Vbs[i - 4].ByteSize == 4096 - 64 * i && Vbs[i - 4].Flags == PS4_3D_SRV_FLAG_BUFFER);
+        }
+        /* An empty slot reads zeroes. */
+        CHECK(Vbs[2].Address == 0 && Vbs[2].ByteSize == 0);
+        g_Dev.VertexBuffers[12] = &Buffers[6];
+        g_Dev.VertexOffsets[12] += 2;
+        CheckRejected(E_NOTIMPL);
+        g_Dev.VertexOffsets[12] -= 2;
+        CHECK(Draw(36) != NULL);
+        g_Dev.HasExperimentalSrvExt = FALSE;
+    }
+    /* Without viewports the record has a place for all buffers. */
+    SetGeometryShader(NULL);
+    Cmd = Draw(36);
+    CHECK(Cmd != NULL && Cmd->Size == sizeof(*Cmd) && (Cmd->Version & PS4_WDDM_3D_CMD_VERSION_EXTENDED_VBS) != 0);
+    for (i = 0; i < BUFFERS; ++i)
+    {
+        g_Dev.VertexBuffers[2 * i] = NULL;
+        g_Dev.VertexStrides[2 * i] = g_Dev.VertexOffsets[2 * i] = 0;
+    }
+    g_Dev.VertexBuffers[0] = First;
+    g_Dev.InputLayout = NULL;
+    g_Dev.NumViewports = 1;
+}
+
 /* Whether the record has exactly one section of pixel UAVs, for these slots. A section of
  * counters can follow it. */
 static BOOL
@@ -1219,6 +1382,99 @@ TestVolumes(void)
     SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
     Cmd = Draw(32);
     CHECK(Cmd != NULL && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+}
+
+/* Records without the tables of volume mips take volumes that have a native mip chain. */
+static void
+TestNativeVolumes(void)
+{
+    enum { TEXTURES = 8, DECLARATION = 4, LOAD = 7 };
+    /* ld o0, v1, t0 with a mip in v1.w */
+    static const UINT VolumePs[] = {0x00000040, 20, 0x04002858, 0x00107000, 0, 0x5555, 0x03001062, 0x001010f2, 1,
+                                    0x03000065, 0x001020f2, 0, 0x0700002d, 0x001020f2, 0, 0x00101e46, 1,
+                                    0x00107e46, 0, 0x0100003e};
+    /* ld o0, v0.xxxx, t0 and mov o1, v0.xxxx with the vertex ID in v0 */
+    static const UINT VolumeVs[] = {0x00010040, 30, 0x04002858, 0x00107000, 0, 0x5555, 0x04000060, 0x00101012, 0, 6,
+                                    0x04000067, 0x001020f2, 0, 1, 0x03000065, 0x001020f2, 1,
+                                    0x0700002d, 0x001020f2, 0, 0x00101006, 0, 0x00107e46, 0,
+                                    0x05000036, 0x001020f2, 1, 0x00101006, 0, 0x0100003e};
+    static UINT TexturesPs[ARRAYSIZE(VolumePs) + (TEXTURES - 1) * (DECLARATION + LOAD)];
+    static PS4_D3D11_RESOURCE Volume = {.hAllocation = 40, .ByteSize = 65536, .TotalAllocBytes = 65536};
+    static PS4_D3D11_RESOURCE Texture = {.hAllocation = 41, .ByteSize = 65536, .TotalAllocBytes = 65536};
+    static PS4_D3D11_SRV View, TextureViews[TEXTURES];
+    const PS4_WDDM_3D_CMD *Cmd;
+    UINT *Code = TexturesPs, i;
+
+    View.Resource = &Volume;
+    View.Dimension = D3D10DDIRESOURCE_TEXTURE3D;
+    View.MipLevels = 3;
+    g_Dev.PsSrvs[0] = g_Dev.VsSrvs[0] = &View;
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetPixelShader(VolumePs);
+    Cmd = Draw(32);
+    CHECK(Cmd != NULL && PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    for (i = 0; i < 2; ++i)
+    {
+        g_Target.MsaaSamples = i == 0 ? 4 : 0;
+        SetGeometryShader(i == 0 ? NULL : tess_probe_fill_gs_shex);
+        Volume.NativeMips = FALSE;
+        CheckRejected(E_NOTIMPL);
+        View.MipLevels = 1;
+        CHECK(Draw(32) != NULL);
+        View.MipLevels = 3;
+        Volume.NativeMips = TRUE;
+        Cmd = Draw(32);
+        CHECK(Cmd != NULL && Ps4WddmValidTessDraw(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+        CHECK(Cmd->PsSrvs[0].Address == UINT64_C(40) << 16);
+    }
+
+    /* The vertex shader in front of the GS. */
+    SetPipeline(VolumeVs, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    g_Dev.Hs = g_Dev.Ds = NULL;
+    g_Dev.Topology = D3D10_DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidPointGsDraw(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    Volume.NativeMips = FALSE;
+    CheckRejected(E_NOTIMPL);
+    Volume.NativeMips = TRUE;
+    SetGeometryShader(NULL);
+
+    /* Eight textures of the pixel shader leave the volume no slot that has mip tables. */
+    *Code++ = VolumePs[0];
+    *Code++ = ARRAYSIZE(TexturesPs);
+    for (i = 0; i < TEXTURES; ++i, Code += DECLARATION)
+    {
+        memcpy(Code, &VolumePs[2], DECLARATION * sizeof(UINT));
+        Code[0] = 0x04001858;
+        Code[2] = i;
+        TextureViews[i].Resource = &Texture;
+        TextureViews[i].FirstElement = 256 * i;
+        g_Dev.PsSrvs[i] = &TextureViews[i];
+    }
+    memcpy(Code, &VolumePs[6], 6 * sizeof(UINT));
+    Code += 6;
+    for (i = 0; i < TEXTURES; ++i, Code += LOAD)
+    {
+        memcpy(Code, &VolumePs[12], LOAD * sizeof(UINT));
+        Code[LOAD - 1] = i;
+    }
+    *Code++ = 0x0100003e;
+    CHECK(Code == TexturesPs + ARRAYSIZE(TexturesPs));
+    SetPixelShader(TexturesPs);
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalSrvExt = TRUE;
+    Cmd = Draw(33);
+    CHECK(Cmd != NULL && Ps4WddmValidExtLayout(Cmd) && !PS4_WDDM_3D_CMD_HAS_VOLUME_MIPS(Cmd));
+    CHECK(Ps4WddmFirstExtSection(Cmd)->Stage == PS4_3D_EXT_STAGE_VS &&
+          Ps4WddmExtSrvs(Ps4WddmFirstExtSection(Cmd))->Address == UINT64_C(40) << 16);
+    CHECK(Cmd->PsSrvs[0].Address == UINT64_C(41) << 16);
+    Volume.NativeMips = FALSE;
+    CheckRejected(E_NOTIMPL);
+    g_Dev.HasExperimentalSrvExt = FALSE;
+    memset(g_Dev.PsSrvs, 0, sizeof(g_Dev.PsSrvs));
+    memset(g_Dev.VsSrvs, 0, sizeof(g_Dev.VsSrvs));
+    SetPipeline(tess_probe_vs_shex, tess_probe_fill_hs_shex, tess_probe_fill_ds_shex, 4);
+    SetPixelShader(tess_probe_ps_shex);
 }
 
 static void
@@ -1450,6 +1706,8 @@ TestSlicePasses(void)
 
         Target.MsaaSamples = DepthTarget.MsaaSamples = Samples;
         g_Dev.Rtvs[0] = r == 2 ? NULL : &Rtv;
+        /* A shadow map without samples does not depend on the support of MSAA targets. */
+        g_Dev.HasMsaaTargets = Samples != 0;
         CHECK(Draw(32) != NULL && g_Records[1] != NULL && g_Records[2] == NULL);
         for (i = 0; i < 2; ++i)
         {
@@ -1459,6 +1717,9 @@ TestSlicePasses(void)
             CHECK(Cmd->RtvAddress == (r == 2 ? 0 : (UINT64_C(30) << 16) + (i + 1) * SLICE_BYTES));
         }
     }
+    g_Dev.HasMsaaTargets = FALSE;
+    CHECK(Draw(32) == NULL && g_Error == E_NOTIMPL);
+    g_Dev.HasMsaaTargets = TRUE;
     /* A view with one slice, or a GS that selects none, needs no more than one record. */
     Target.MsaaSamples = DepthTarget.MsaaSamples = 4;
     g_Dev.Dsv = NULL;
@@ -2031,6 +2292,61 @@ TestScratch(void)
     SetPixelShader(tess_probe_ps_shex);
 }
 
+static ULONG g_InfoFlags;
+
+static HRESULT
+EscapeCb(HANDLE Adapter, D3DDDICB_ESCAPE *Escape)
+{
+    PS4GPU_ESCAPE_QUERY_INFO *Info = Escape->pPrivateDriverData;
+
+    (void)Adapter;
+    CHECK(Escape->PrivateDriverDataSize == sizeof(*Info) && Info->Header.Op == PS4GPU_ESCAPE_OP_QUERY_INFO);
+    Info->Header.Status = 0;
+    Info->Header.Reserved = g_InfoFlags;
+    Info->Caps = PS4_D3D11_REQUIRED_CAPS;
+    return S_OK;
+}
+
+static HRESULT CreateContextCb(HANDLE Device, D3DDDICB_CREATECONTEXT *Ctx) { (void)Device; (void)Ctx; return S_OK; }
+static HRESULT UnusedCb(void) { return E_FAIL; }
+
+/* The SRV paths depend on the miniport, not on the interface of the application. */
+static void
+TestCreateDevice(void)
+{
+    static const UINT Interfaces[] = {
+        D3D10_0_DDI_INTERFACE_VERSION, D3D11_0_DDI_INTERFACE_VERSION, D3D11_1_DDI_INTERFACE_VERSION
+    };
+    static PS4_D3D11_DEVICE Dev;
+    const D3DDDI_DEVICECALLBACKS Callbacks = {EscapeCb, CreateContextCb, UnusedCb, UnusedCb, UnusedCb, UnusedCb};
+    PS4_D3D11_ADAPTER Adapter = {0};
+    D3D10DDI_DEVICEFUNCS Funcs10;
+    D3D11DDI_DEVICEFUNCS Funcs11;
+    D3D11_1DDI_DEVICEFUNCS Funcs11_1;
+    PS4_GCN_PROGRAM Wide = {0};
+    UINT i, Features;
+
+    memset(Wide.SrvSlots, PS4_GCN_UNUSED_BINDING, sizeof(Wide.SrvSlots));
+    Wide.SrvSlots[PS4_3D_SRV_BASE_SLOTS] = 16;
+    for (i = 0; i < ARRAYSIZE(Interfaces); ++i)
+        for (Features = 0; Features < 4; ++Features)
+        {
+            D3D10DDIARG_CREATEDEVICE Create = {.hDrvDevice = {&Dev}, .Interface = Interfaces[i],
+                .pKTCallbacks = &Callbacks, .pDeviceFuncs = &Funcs10, .p11DeviceFuncs = &Funcs11,
+                .p11_1DeviceFuncs = &Funcs11_1};
+
+            g_InfoFlags = Features & 1 ? PS4GPU_INFO_PRIVATE_VS_SRVS : 0;
+            Adapter.UmdFeatures = PS4GPU_UMD_FEATURE_PS_UAVS | PS4GPU_UMD_FEATURE_TESS |
+                                  (Features & 2 ? PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT : 0);
+            CHECK(Ps4CreateDevice((D3D10DDI_HADAPTER){&Adapter}, &Create) == S_OK);
+            CHECK(Dev.HasPrivateVsSrvs == ((Features & 1) != 0));
+            CHECK(Dev.HasExperimentalSrvExt == ((Features & 2) != 0));
+            CHECK(Ps4SrvSlotsSupported(&Dev, &Wide) == ((Features & 2) != 0));
+            /* Direct3D 10 has neither of these. */
+            CHECK(Dev.HasExperimentalPsUavs == (i != 0) && Dev.HasTessellation == (i != 0));
+        }
+}
+
 /* The allocation list holds a handle once, in the order of the first uses. */
 static void
 TestAllocationList(void)
@@ -2116,6 +2432,7 @@ TestLinkCache(void)
     g_Dev.Gs = Bound[3];
     g_Dev.Ps = Bound[4];
 }
+
 #include "class-linkage.h"
 
 int main(void)
@@ -2125,6 +2442,7 @@ int main(void)
     for (Points = 1; Points <= 32; ++Points)
         CHECK(Ps4PatchControlPoints(PATCHLIST(Points)) == Points);
     CHECK(Ps4PatchControlPoints(PATCHLIST(0)) == 0 && Ps4PatchControlPoints(PATCHLIST(33)) == 0);
+    TestCreateDevice();
     InitDevice();
     SetPixelShader(tess_probe_ps_shex);
     TestAllocationList();
@@ -2143,8 +2461,10 @@ int main(void)
     TestOutputState();
     TestMsaaTargets();
     TestSlicePasses();
+    TestSpilledStreams();
     TestPixelUavs();
     TestVolumes();
+    TestNativeVolumes();
     TestDrawAuto();
     TestGeometryResources();
     TestStreamOutput();

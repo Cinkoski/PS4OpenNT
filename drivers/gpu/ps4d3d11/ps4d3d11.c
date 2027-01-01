@@ -23,6 +23,7 @@ C_ASSERT(sizeof(PS4_WDDM_3D_CMD) == 4376);
 C_ASSERT(PS4_3D_MAX_VS_SRVS == PS4_3D_MAX_PS_SRVS);
 /* What Ps4UsesExtSrvSlots reads at a time, and the bits of the hashes of the device. */
 C_ASSERT(PS4_GCN_UNUSED_BINDING == 0xFFU);
+C_ASSERT(PS4_GCN_FIRST_VB_SRV + PS4_3D_EXTENDED_VBS == PS4_3D_SRV_SLOTS);
 C_ASSERT((PS4_3D_SRV_SLOTS - PS4_3D_SRV_BASE_SLOTS) % sizeof(UINT64) == 0);
 C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->AllocationHeads) == 256U);
 C_ASSERT(RTL_NUMBER_OF(((PS4_D3D11_DEVICE *)0)->Links) == 64U);
@@ -2006,7 +2007,8 @@ Ps4ResolveVsVariant(
                (Dev->Gs->IsSoGeometry && Dev->Gs->SoRasterizedStream != UINT_MAX));
     if (PointEs)
         LinkHash = Ps4HashLinkLayout(&Dev->Gs->PointGsLayout, sizeof(Dev->Gs->PointGsLayout));
-    if (PointEs && ((Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK)) != 0 ||
+    if (PointEs && ((Options & ~(PS4_GCN_COMPILE_VS_BINDING_MAP | PS4_GCN_COMPILE_VS_BINDING_MASK |
+                                 PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS)) != 0 ||
                     SeparateSrvs))
     {
         Ps4SetError(Dev, E_NOTIMPL);
@@ -2074,19 +2076,23 @@ Ps4KeepLowStreams(
     return TRUE;
 }
 
-/* Moves the vertex buffers that the vertex shader reads to slots 0..3, if there are no more
- * than four. Runs after Ps4ResolveVertexStreams, and Layout may already be Remapped. */
+/* Moves the vertex buffers that the vertex shader reads to slots 0..3. If Spilled is not NULL,
+ * the rest goes there, for the SRV slots from PS4_GCN_FIRST_VB_SRV; FALSE if that is not
+ * possible. Runs after Ps4ResolveVertexStreams, and Layout may already be Remapped. */
 static BOOL
 Ps4PackLowStreams(
     const PS4_D3D11_DEVICE *Dev,
     const PS4_D3D11_ELEMENT_LAYOUT **Layout,
     PS4_D3D11_ELEMENT_LAYOUT *Remapped,
-    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS])
+    PS4_D3D11_VERTEX_STREAM Streams[PS4_3D_MAX_WDDM_VBS],
+    PS4_D3D11_VERTEX_STREAM Spilled[PS4_3D_EXTENDED_VBS],
+    UINT *SpilledCount)
 {
     PS4_D3D11_VERTEX_STREAM Packed[PS4_3D_MAX_VBS] = {0};
     UCHAR Slots[PS4_3D_MAX_WDDM_VBS];
     UINT Used = 0, i;
 
+    *SpilledCount = 0;
     if (Ps4KeepLowStreams(Dev, *Layout, Streams))
         return TRUE;
     FillMemory(Slots, sizeof(Slots), 0xFF);
@@ -2097,10 +2103,19 @@ Ps4PackLowStreams(
 
         if (Slots[*Slot] == 0xFFU)
         {
-            if (Used == PS4_3D_MAX_VBS)
-                return FALSE;
-            Packed[Used] = Streams[*Slot];
-            Slots[*Slot] = (UCHAR)Used++;
+            if (Used < PS4_3D_MAX_VBS)
+            {
+                Packed[Used] = Streams[*Slot];
+                Slots[*Slot] = (UCHAR)Used++;
+            }
+            else
+            {
+                /* The descriptor of a raw SRV has a whole dword as its base. */
+                if (Spilled == NULL || (Streams[*Slot].Offset & 3U) != 0)
+                    return FALSE;
+                Spilled[*SpilledCount] = Streams[*Slot];
+                Slots[*Slot] = (UCHAR)(PS4_GCN_FIRST_VB_SRV + (*SpilledCount)++);
+            }
         }
         *Slot = Slots[*Slot];
     }
@@ -2430,6 +2445,23 @@ Ps4ResolvePsVariant(PS4_D3D11_DEVICE *Dev, UINT64 Options, const PS4_GCN_PS_LANE
     if (SUCCEEDED(Hr))
         Shader->NextEvictSlot = (Shader->NextEvictSlot + 1U) % RTL_NUMBER_OF(Shader->Variants);
     return Hr;
+}
+
+/* Whether PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS suits the volumes that a program reads. */
+static BOOL
+Ps4VolumesHaveNativeMips(const PS4_D3D11_SHADER_VARIANT *Var, PS4_D3D11_SRV *const *Views)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Var->SrvSlots); ++i)
+    {
+        const PS4_D3D11_SRV *Srv = Var->SrvSlots[i] != PS4_GCN_UNUSED_BINDING ? Views[Var->SrvSlots[i]] : NULL;
+
+        if (Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D &&
+            Srv->Resource != NULL && !Srv->Resource->NativeMips && Srv->MipLevels > 1U)
+            return FALSE;
+    }
+    return TRUE;
 }
 
 /* Raw DDI SHDR carries no DXBC semantic names. Match user entries by ordinal,
@@ -9587,11 +9619,24 @@ typedef struct _PS4_EXT_SRVS
     UINT BaseSlots;              /* Mask of the slots below 16; the rest always belong to sections. */
     const UCHAR *Slots;          /* t# per table slot; NULL if the stage has no sections. */
     PS4_D3D11_SRV *const *Views; /* By t#. */
+    BOOL VolumeMips;             /* The program reads mips of volumes through the tables of the base slots. */
+    const PS4_D3D11_VERTEX_STREAM *Vbs; /* Vertex buffers of the slots from PS4_GCN_FIRST_VB_SRV. */
+    UINT VbCount;
 } PS4_EXT_SRVS;
+
+/* The vertex buffer of a slot, or NULL if it is for a view. */
+static const PS4_D3D11_VERTEX_STREAM *
+Ps4ExtSrvVb(const PS4_EXT_SRVS *Srvs, UINT Slot)
+{
+    return Slot >= PS4_GCN_FIRST_VB_SRV && Slot - PS4_GCN_FIRST_VB_SRV < Srvs->VbCount ?
+           &Srvs->Vbs[Slot - PS4_GCN_FIRST_VB_SRV] : NULL;
+}
 
 static BOOL
 Ps4IsExtSrvSlot(const PS4_EXT_SRVS *Srvs, UINT Slot)
 {
+    if (Ps4ExtSrvVb(Srvs, Slot) != NULL)
+        return TRUE;
     return Srvs->Slots[Slot] != PS4_GCN_UNUSED_BINDING &&
            (Slot >= PS4_3D_SRV_BASE_SLOTS || (Srvs->BaseSlots & (1U << Slot)) != 0);
 }
@@ -9618,9 +9663,23 @@ Ps4MeasureExtSrvs(const PS4_EXT_SRVS *Stages, UINT StageCount, UINT *Bytes, UINT
             if (!Used)
                 continue;
             ++*Bindings;
-            /* Only base slots have the mip tables of a volume. */
+            if (Ps4ExtSrvVb(&Stages[i], Slot) != NULL)
+            {
+                /* The shader has a view in the slot of a vertex buffer. */
+                if (Stages[i].Slots[Slot] != PS4_GCN_UNUSED_BINDING)
+                    return FALSE;
+                continue;
+            }
+            /* The mip tables of a volume are built from the fixed record. The compiler gives
+             * them to base slots only, so the volumes of other slots do not need them. */
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
-            if (Srv != NULL && !Srv->IsBuffer && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE3D)
+            if (Srv == NULL || Srv->IsBuffer || Srv->Dimension != D3D10DDIRESOURCE_TEXTURE3D)
+                continue;
+            if (Stages[i].VolumeMips && Slot < PS4_3D_SRV_BASE_SLOTS)
+                return FALSE;
+            /* The descriptor of a linear volume has level 0 only: sampling would read the
+             * wrong mip. Native mip chains do not have this limit. */
+            if (Srv->Resource != NULL && !Srv->Resource->NativeMips && Srv->MipLevels > 1U)
                 return FALSE;
         }
     }
@@ -9648,6 +9707,7 @@ Ps4EmitExtSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
 
         for (Slot = 0; Stages[i].Slots != NULL && Slot < PS4_3D_SRV_SLOTS; ++Slot)
         {
+            const PS4_D3D11_VERTEX_STREAM *Vb;
             PS4_D3D11_SRV *Srv;
             PS4_3D_SRV_BINDING *Binding;
             UINT AllocOff = 0;
@@ -9669,6 +9729,27 @@ Ps4EmitExtSrvs(PS4_D3D11_DEVICE *Dev, PS4_WDDM_3D_CMD *Cmd, UINT CmdOff,
             }
             Binding = (PS4_3D_SRV_BINDING *)((BYTE *)Cmd + Offset);
             ZeroMemory(Binding, sizeof(*Binding));
+            Vb = Ps4ExtSrvVb(&Stages[i], Slot);
+            if (Vb != NULL)
+            {
+                if (Vb->Resource != NULL && Vb->Resource->hAllocation != 0 &&
+                    Vb->Offset < Vb->Resource->ByteSize && Vb->Offset < Vb->Resource->TotalAllocBytes)
+                {
+                    /* The same descriptor as in the vertex buffer slots. */
+                    Binding->Format = PS4_3D_FMT_R32_FLOAT;
+                    Binding->Width = Vb->Stride;
+                    Binding->Height = Binding->DepthOrArray = Binding->MipLevels = 1U;
+                    Binding->PitchBytes = 4U;
+                    Binding->ByteSize = Vb->Resource->ByteSize - Vb->Offset;
+                    Binding->Flags = PS4_3D_SRV_FLAG_BUFFER;
+                    Ps4AddPatchAddr(Dev, CmdOff, Offset + FIELD_OFFSET(PS4_3D_SRV_BINDING, Address),
+                                    Vb->Resource->hAllocation, Vb->Offset, FALSE);
+                    Ps4MarkResourceQueued(Dev, Vb->Resource);
+                }
+                Offset += (UINT)sizeof(*Binding);
+                ++Section->Count;
+                continue;
+            }
             Srv = Stages[i].Views[Stages[i].Slots[Slot]];
             if (Ps4FillSrvBinding(Srv, Binding, &AllocOff, Dev->HasHardwareResourceMinLod) &&
                 Binding->ByteSize != 0)
@@ -9704,7 +9785,7 @@ Ps4EmitDispatch(
     PS4_WDDM_3D_CMD *Cmd;
     UINT CmdOff;
     UINT i, ExtraPatches, ExtBytes, ExtBindings;
-    PS4_EXT_SRVS ExtSrvs;
+    PS4_EXT_SRVS ExtSrvs = {0};
     PS4_D3D11_QUERY *Predicate;
 
     if (Dev == NULL || Dev->Cs == NULL || !Dev->Cs->IsSupportedStage)
@@ -9742,6 +9823,7 @@ Ps4EmitDispatch(
     ExtSrvs.BaseSlots = 0;
     ExtSrvs.Slots = CsVar->SrvSlots;
     ExtSrvs.Views = Dev->CsSrvs;
+    ExtSrvs.VolumeMips = CsVar->UsesVolumeMipLoads;
     if (!Ps4MeasureExtSrvs(&ExtSrvs, 1, &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 && !Dev->HasExperimentalSrvExt))
     {
@@ -11087,7 +11169,8 @@ Ps4ViewLayers(
 }
 
 /* How many records a draw with a GS that selects layers needs: one for each layer if a target
- * cannot be bound with several, as with samples or a stencil plane, otherwise 0. */
+ * cannot be bound with several, as with samples or a stencil plane, otherwise 0. Only targets
+ * with samples need HasMsaaTargets, which Direct3D 10 devices do not have by default. */
 static UINT
 Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
 {
@@ -11095,7 +11178,7 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
     UINT Slices = UINT_MAX, i;
     BOOL Split = FALSE;
 
-    if (!Dev->HasMsaaTargets || Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
+    if (Dev->Gs == NULL || !Dev->Gs->IsSupportedStage ||
         Dev->Gs->SoEntries != NULL ||
         !(Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_LAYER))
         return 0;
@@ -11105,7 +11188,8 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
 
         if (View == NULL)
             continue;
-        if (View->Resource == NULL || View->Subresource >= View->Resource->SubresourceCount)
+        if (View->Resource == NULL || View->Subresource >= View->Resource->SubresourceCount ||
+            (View->Resource->MsaaSamples && !Dev->HasMsaaTargets))
             return 0;
         Slices = min(Slices, Ps4ViewSliceCount(View->Resource, View->FirstArraySlice, View->ArraySize, View->WSize));
         Split |= Ps4ViewLayers(View->Resource, &View->Resource->Subresources[View->Subresource],
@@ -11113,6 +11197,8 @@ Ps4SlicePasses(const PS4_D3D11_DEVICE *Dev)
     }
     if (Dsv != NULL && Dsv->Resource != NULL && Dsv->Subresource < Dsv->Resource->SubresourceCount)
     {
+        if (Dsv->Resource->MsaaSamples && !Dev->HasMsaaTargets)
+            return 0;
         Slices = min(Slices, Ps4ViewSliceCount(Dsv->Resource, Dsv->FirstArraySlice, Dsv->ArraySize, 1U));
         Split |= Ps4ViewLayers(Dsv->Resource, &Dsv->Resource->Subresources[Dsv->Subresource],
                                Dsv->FirstArraySlice, Dsv->ArraySize, 1U, TRUE) == 0U;
@@ -11196,6 +11282,8 @@ Ps4EmitDrawRecord(
     const PS4_D3D11_SHADER_VARIANT *ExportVar; /* The program whose exports reach the rasterizer. */
     BOOL SeparateSrvs = FALSE;
     BOOL PrivateVsSrvs; /* The VS has its own table, which VS sections fill. */
+    PS4_D3D11_VERTEX_STREAM SpilledVbs[PS4_3D_EXTENDED_VBS]; /* In the private table of the VS. */
+    UINT SpilledVbCount = 0;
     BOOL GsDescriptors = FALSE;
     ULONG TessTables = 0; /* PS4_3D_TESS_*_TABLE */
     PS4_GS_DRAW_BINDINGS MappedBindings[3]; /* GS, or HS, DS and GS. */
@@ -11443,11 +11531,13 @@ Ps4EmitDrawRecord(
         return;
     }
     /* The records store the viewports 1..15, or the patches behind a GS and several targets, in
-     * place of vertex buffers 4..31. */
+     * place of vertex buffers 4..31, which then go to SRV slots of the VS. */
     ViewportArray = PointGs && !GsSo &&
                     (Dev->SlicePass != 0 || (Dev->Gs->PointGsLayout.OutputFlags & PS4_GCN_GS_WRITES_VIEWPORT));
     if ((ViewportArray || (Tess && PointGs && Mrt)) &&
-        ((ViewportArray && Tess && Mrt) || !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams)))
+        ((ViewportArray && Tess && Mrt) ||
+         !Ps4PackLowStreams(Dev, &Layout, &RemappedLayout, Streams,
+                            Dev->HasExperimentalSrvExt ? SpilledVbs : NULL, &SpilledVbCount)))
     {
         OutputDebugStringA("ps4d3d11: no space for the vertex buffers in the P43D record\n");
         Ps4SetError(Dev, E_NOTIMPL);
@@ -11696,7 +11786,7 @@ Ps4EmitDrawRecord(
         return;
     }
 
-    PrivateVsSrvs = Ps4UsesExtSrvSlots(VsVar->SrvSlots);
+    PrivateVsSrvs = SpilledVbCount != 0 || Ps4UsesExtSrvSlots(VsVar->SrvSlots);
     if (PsVar != NULL && !PrivateVsSrvs)
     {
         BOOL Conflict = FALSE;
@@ -11757,6 +11847,29 @@ Ps4EmitDrawRecord(
     {
         Ps4SetError(Dev, E_NOTIMPL);
         return;
+    }
+
+    /* Records with a GS, stream output or samples and private VS tables have no space for the
+     * mips of volumes. The mip chain of the texture unit does without. */
+    if (VsVar->UsesVolumeMipLoads && !Tess && !(GsSo && !PointGs) &&
+        (PointGs || Samples || PrivateVsSrvs) && Ps4VolumesHaveNativeMips(VsVar, Dev->VsSrvs))
+    {
+        VsVar = Ps4ResolveVsVariant(Dev, Dev->Vs, Layout,
+                                    VsVar->CompileOptions | PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, FALSE);
+        if (VsVar == NULL || VsVar->hCodeAllocation == 0)
+            return;
+        if (!PointGs)
+            ExportVar = VsVar;
+    }
+    if (PsVar != NULL && PsVar->UsesVolumeMipLoads && (PointGs || GsSo || Samples) &&
+        Ps4VolumesHaveNativeMips(PsVar, Dev->PsSrvs))
+    {
+        Hr = Ps4ResolvePsVariant(Dev, PsVar->CompileOptions | PS4_GCN_COMPILE_NATIVE_VOLUME_MIPS, NULL, &PsVar);
+        if (FAILED(Hr))
+        {
+            Ps4SetError(Dev, Hr);
+            return;
+        }
     }
 
     if (PsVar != NULL)
@@ -11869,6 +11982,9 @@ Ps4EmitDrawRecord(
         ExtSrvs[0].BaseSlots = (1U << PS4_3D_SRV_BASE_SLOTS) - 1U;
         ExtSrvs[0].Slots = VsVar->SrvSlots;
         ExtSrvs[0].Views = Dev->VsSrvs;
+        ExtSrvs[0].VolumeMips = VsVar->UsesVolumeMipLoads;
+        ExtSrvs[0].Vbs = SpilledVbs;
+        ExtSrvs[0].VbCount = SpilledVbCount;
     }
     if (PsVar != NULL && Ps4UsesExtSrvSlots(PsVar->SrvSlots))
     {
@@ -11889,16 +12005,17 @@ Ps4EmitDrawRecord(
         ExtSrvs[3].BaseSlots = MappedBindings[0].ExtBaseSlots;
         ExtSrvs[3].Slots = TessPipeline.Hs->SrvSlots;
         ExtSrvs[3].Views = Dev->HsSrvs;
+        ExtSrvs[3].VolumeMips = TessPipeline.Hs->UsesVolumeMipLoads;
         ExtSrvs[4].Stage = PS4_3D_EXT_STAGE_DS;
         ExtSrvs[4].BaseSlots = MappedBindings[1].ExtBaseSlots;
         ExtSrvs[4].Slots = TessPipeline.Ds->SrvSlots;
         ExtSrvs[4].Views = Dev->DsSrvs;
+        ExtSrvs[4].VolumeMips = TessPipeline.Ds->UsesVolumeMipLoads;
     }
     /* Ps4WddmValidExtLayout lists the record layouts that take an extension. */
     if (!Ps4MeasureExtSrvs(ExtSrvs, ARRAYSIZE(ExtSrvs), &ExtBytes, &ExtBindings) ||
         (ExtBytes != 0 &&
-         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || SeparateSrvs ||
-          (PrivateVsSrvs && VsVar->UsesVolumeMipLoads))))
+         (!Dev->HasExperimentalSrvExt || GsSo || DrawAuto || SeparateSrvs)))
     {
         OutputDebugStringA("ps4d3d11: draw outside the P43D SRV extension\n");
         Ps4SetError(Dev, E_NOTIMPL);
@@ -13113,6 +13230,51 @@ Ps4DestroyQuery(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     }
 }
 
+/* FALSE if the kernel driver does not know the query or this size of it. */
+static BOOL
+Ps4QueryKernelCounters(
+    PS4_D3D11_DEVICE *Dev,
+    ULONG Op,
+    PS4GPU_ESCAPE_HEADER *Query,
+    UINT Size)
+{
+    D3DDDICB_ESCAPE Escape = {0};
+
+    ZeroMemory(Query, Size);
+    Query->Magic = PS4GPU_ESCAPE_MAGIC;
+    Query->Op = Op;
+    Query->Size = Size;
+    Query->AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
+    Escape.hDevice = Dev->hRTDevice.handle;
+    Escape.pPrivateDriverData = Query;
+    Escape.PrivateDriverDataSize = Size;
+    return SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) &&
+           Query->Status == 0;
+}
+
+/* How often the GFX engine was reset. FALSE if the kernel driver cannot tell. */
+static BOOL
+Ps4ReadGfxResets(PS4_D3D11_DEVICE *Dev, ULONG *Resets)
+{
+    PS4GPU_ESCAPE_QUERY_WDDM_STATE State;
+
+    if (Dev->KTCallbacks.pfnEscapeCb == NULL ||
+        !Ps4QueryKernelCounters(Dev, PS4GPU_ESCAPE_OP_QUERY_WDDM_STATE, &State.Header, sizeof(State)) ||
+        State.Version < 3U)
+        return FALSE;
+    *Resets = State.GfxEngineResets;
+    return TRUE;
+}
+
+/* The counter runs from a fixed clock, so only a reset since Begin can break it. */
+static BOOL
+Ps4GpuClockDisjoint(PS4_D3D11_DEVICE *Dev, const PS4_D3D11_QUERY *Query)
+{
+    ULONG Resets;
+
+    return !Query->StartResetsKnown || !Ps4ReadGfxResets(Dev, &Resets) || Resets != Query->StartResets;
+}
+
 static VOID APIENTRY
 Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
 {
@@ -13165,6 +13327,11 @@ Ps4QueryBegin(D3D10DDI_HDEVICE hDevice, D3D10DDI_HQUERY hQuery)
     Q->StartVertices = Dev->TotalVertices;
     Q->StartPrimitives = Dev->TotalPrimitives;
     Q->StartCsInvocations = Dev->TotalCsInvocations;
+    if (Dev->ExperimentalTimestampHz && Q->Type == D3D10DDI_QUERY_TIMESTAMPDISJOINT)
+    {
+        Q->StartResetsKnown = Ps4ReadGfxResets(Dev, &Q->StartResets);
+        Q->DisjointKnown = FALSE;
+    }
 }
 
 static HRESULT
@@ -13458,8 +13625,13 @@ Ps4QueryGetData(
                 if (Dev->ExperimentalTimestampHz)
                 {
                     Out->Frequency = Dev->ExperimentalTimestampHz;
-                    /* Boot calibration alone cannot certify continuity across GPU resets. */
-                    Out->Disjoint = TRUE;
+                    /* A reset after the first answer must not change the result. */
+                    if (!Q->DisjointKnown)
+                    {
+                        Q->Disjoint = Ps4GpuClockDisjoint(Dev, Q);
+                        Q->DisjointKnown = TRUE;
+                    }
+                    Out->Disjoint = Q->Disjoint;
                 }
                 else
                 {
@@ -13818,28 +13990,6 @@ static VOID APIENTRY Ps4CommandListExecute(D3D10DDI_HDEVICE d, D3D11DDI_HCOMMAND
 
 /* Room for the fields of Ps4DescribeKernelTimes with ten digits each. */
 #define PS4_KERNEL_TIMES_TEXT 512U
-
-/* FALSE if the kernel driver does not know the query or this size of it. */
-static BOOL
-Ps4QueryKernelCounters(
-    PS4_D3D11_DEVICE *Dev,
-    ULONG Op,
-    PS4GPU_ESCAPE_HEADER *Query,
-    UINT Size)
-{
-    D3DDDICB_ESCAPE Escape = {0};
-
-    ZeroMemory(Query, Size);
-    Query->Magic = PS4GPU_ESCAPE_MAGIC;
-    Query->Op = Op;
-    Query->Size = Size;
-    Query->AbiVersion = PS4GPU_ESCAPE_ABI_VERSION;
-    Escape.hDevice = Dev->hRTDevice.handle;
-    Escape.pPrivateDriverData = Query;
-    Escape.PrivateDriverDataSize = Size;
-    return SUCCEEDED(Dev->KTCallbacks.pfnEscapeCb(Dev->Adapter->hRTAdapter.handle, &Escape)) &&
-           Query->Status == 0;
-}
 
 /* The change of every counter since the last call. FALSE for the first call. */
 static BOOL
@@ -16479,8 +16629,8 @@ Ps4CreateDevice(
             Dev->HasExperimentalQuerySamples = GetEnvironmentVariableW(L"PS4_D3D11_QUERY_SAMPLES",
                 Enable, ARRAYSIZE(Enable)) == 1U && Enable[0] == L'1';
             Dev->HasHardwareCompute = (Info.Caps & PS4GPU_CAP_COMPUTE_TEST_OK) != 0;
-            Dev->HasPrivateVsSrvs = !IsD3D10 && (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
-            Dev->HasExperimentalSrvExt = !IsD3D10 &&
+            Dev->HasPrivateVsSrvs = (Info.Header.Reserved & PS4GPU_INFO_PRIVATE_VS_SRVS) != 0;
+            Dev->HasExperimentalSrvExt =
                 (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_EXPERIMENTAL_SRV_EXT) != 0;
             Dev->HasShaderScratch = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_SHADER_SCRATCH) != 0;
             Dev->HasDepthPlanes = (Adapter->UmdFeatures & PS4GPU_UMD_FEATURE_DEPTH_PLANES) != 0;

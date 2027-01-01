@@ -329,7 +329,7 @@ Ps4Gfx3dSmokeTest(
 NTSTATUS
 Ps4Gfx3dProbeTimestamp(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
-    _In_ ULONG ExpectedHz);
+    _In_ ULONG ConfiguredHz);
 
 NTSTATUS
 Ps4Gfx3dProbeMsaaResolve(

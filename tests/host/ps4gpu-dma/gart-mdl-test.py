@@ -254,6 +254,7 @@ typedef struct {
 typedef struct {
     BOOLEAN Initialized, ComputeQueuePublished, InheritedComputeUnconfirmed, ResetQuarantined;
     BOOLEAN CpReady, RlcReady, MecReady;
+    volatile LONG EngineResets;
     struct { ULONG NumShaderEngines, NumShPerSe; } Config;
     PPS4_GMC7_STATE Gmc;
     PS4_GFX7_RING GfxRing, ComputeRing;
@@ -1450,6 +1451,7 @@ gfx_header = (driver / "ps4_gfx7.h").read_text()
 fixture += "\n".join(re.findall(r"^#define PS4_GFX7_RING_(?:SIZE_BYTES|DWORDS|MASK)\b.*$", gfx_header, re.M))
 fixture += "\n" + re.search(r"^#define PS4_GFX7_INVALID_WB_SLOT\b.*$", gfx_source, re.M).group() + "\n"
 fixture += r"""
+static LONG InterlockedIncrement(volatile LONG *value) { return ++*value; }
 static LONG64 InterlockedCompareExchange64(volatile LONG64 *value, LONG64 next, LONG64 previous)
 {
     const LONG64 observed = *value;
@@ -2198,6 +2200,7 @@ static void TestGfxResetProbe(void)
 
         assert(Ps4Gfx7ProbeResetDrainedRing(&gfx) == trials[i].Expected);
         assert(GfxResetEdges == trials[i].Edges && GfxRearmAttempts == trials[i].Rearms);
+        assert(gfx.EngineResets <= 1 && (gfx.EngineResets || !trials[i].Edges));
         assert(LoseGfxStallAt == 0);
         assert(GfxRegisters[mmRLC_PG_CNTL] == (trials[i].DropReg == mmRLC_PG_CNTL ? 0xa : 0x2));
         assert(GfxDequeues == 1 && !gfx.ComputeQueuePublished && !gfx.ComputeRing.Ready && GfxBank == 0);

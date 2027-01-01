@@ -506,7 +506,7 @@ typedef struct _PS4GPU_ESCAPE_QUERY_ACTIVITY
 /* The miniport would refuse the kernel's warm restart request. */
 #define PS4GPU_WDDM_STATE_WARM_RESTART_BLOCKED (1UL << 11)
 
-#define PS4GPU_WDDM_STATE_VERSION 2UL
+#define PS4GPU_WDDM_STATE_VERSION 3UL
 
 typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_STATE
 {
@@ -522,7 +522,7 @@ typedef struct _PS4GPU_ESCAPE_QUERY_WDDM_STATE
     ULONG HeadEngine;
     ULONG HeadWddmFence;
     ULONG SwHandoffFence;
-    ULONG Reserved0;
+    ULONG GfxEngineResets; /* Since version 3. Each can restart the GPU timestamp counter. */
     ULONGLONG HeadHwFence;
     ULONGLONG LastSdmaFence;
     ULONGLONG LastGfxFence;

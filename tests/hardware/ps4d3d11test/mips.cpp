@@ -774,6 +774,13 @@ static void DynamicBlocks(Test &T)
     }
 }
 
+/* Load of every mip of a volume where the driver has no room for its tables of mips. */
+static void VolumeGs(Test &T) { VolumeStages(T, VOLUMES_LOAD | VOLUMES_GS, 1, 0, 0, 0); }
+static void VolumeGsSo(Test &T) { VolumeStages(T, VOLUMES_LOAD | VOLUMES_GS | VOLUMES_SO, 1, 0, 0, 0); }
+static void VolumePrivate(Test &T) { VolumeStages(T, VOLUMES_LOAD, 1, 2, 0, 5); }
+static void VolumeSamples(Test &T) { VolumeStages(T, VOLUMES_LOAD, 4, 0, 0, 0); }
+static void VolumePlain(Test &T) { VolumeStages(T, VOLUMES_LOAD, 1, 0, 0, 0); }
+
 const Case MipCases[] =
 {
     {"mips_depth_array", 0, DepthArray, "all slices of depth arrays, both planes"},
@@ -783,6 +790,11 @@ const Case MipCases[] =
     {"mips_depth_copy", 0, DepthCopy, "CopyResource and readback of all depth levels"},
     {"mips_depth_upload", 0, DepthUpload, "initial data and staging copies of depth and stencil"},
     {"mips_dynamic_bc", 0, DynamicBlocks, "a dynamic BC texture mapped before each draw"},
+    {"mips_volume", 0, VolumePlain, "Load of the mips of volumes in VS and PS"},
+    {"mips_volume_gs", GS, VolumeGs, "same with a GS, which samples volumes"},
+    {"mips_volume_gs_so", SOGS, VolumeGsSo, "same with stream output"},
+    {"mips_volume_private", GATE_SRV_EXT, VolumePrivate, "same in VS and PS, no slot left to share"},
+    {"mips_volume_msaa", GATE_MSAA, VolumeSamples, "same in VS and PS with 4 samples"},
     {"mips_shared", 0, Shared, "textures with mips and slices opened on a second device"},
     {"mips_rgb32", GATE_TEXTURE_FORMATS, Rgb32, "R32G32B32 mips and slices: Load, copies, readback"},
     {"mips_resource_min_lod", GATE_MIN_LOD, ResourceMinLod, "SetResourceMinLOD on every kind of view"},

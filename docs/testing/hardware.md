@@ -216,7 +216,7 @@ Both logs, complete, are the test result.
 - `ps4d3d11test -gates on` sets all values to `1` for one boot and
   `-gates off` removes them, which restores the default. It also sets the MSAA probes
   (gates `msaa`, `msaa-depth`, `msaa-formats` and `msaa-opaque`), `GfxExperimentalMsaaTargets` and
-  `GfxTimestampProbe`, which only writes the measured clock to `ps4gpu.log`. It leaves out
+  `GfxTimestampProbe`, which also makes the driver take timestamps from the GPU clock. It leaves out
   `GfxMsaaArrayRtvProbe`, which once stalled the GPU, `GfxMsaaSliceSrvEnable`,
   `GfxSeparateVsSrvProbe` and `GfxResourceMinLodTest`.
 - `SKIP` with a closed path means that its probe did not run or did not pass. The
@@ -247,7 +247,9 @@ ps4d3d11test so gs query_so_draws
 | `so_vs_reads_view` | a streaming vertex shader that reads a buffer view |
 | `so_draw_auto_gs` | `DrawAuto` into a geometry shader |
 | `gs_own_views` | different views in the same slot of the vertex and pixel shader |
-| `gs_viewports_high_slot` | a viewport array with a vertex buffer in slot 11 |
+| `gs_viewports_high_slot`, `gs_viewports_buffers` | a viewport array with a vertex buffer in slot 11, and with eleven buffers, which also needs `srv-ext` |
+| `gs_missing_inputs`, `gs_passed_ids` | geometry shader inputs that the vertex shader does not write; `SV_VertexID` and `SV_InstanceID` that it passes on |
+| `gs_shadow_cube`, `gs_shadow_cascades` | depth and stencil of six cube faces or three of five slices in one draw without targets, read back by a pixel shader |
 
 If only the `buffer` line fails, the streaming half of the draw is wrong; if only the
 `target` line fails, the raster half. Also compare `so_vs_raster`,
@@ -256,7 +258,8 @@ If only the `buffer` line fails, the streaming half of the draw is wrong; if onl
 DXVK on lavapipe draws nothing for rasterized stream output, so there `so_gs_mrt`,
 `so_gs_layers`, `so_gs_clip_distance`, `so_gs_depth_only` and `so_vs_raster_*` fail with a
 correct buffer. Their images are correct there without the stream-output declaration. It
-passes the others.
+rejects the geometry shader of `gs_passed_ids` and passes the others. These cases cannot close
+`msaa-targets`, without which a layered depth draw once failed; `tess-draw-test.c.in` covers that.
 
 ### Format cases
 
@@ -310,6 +313,8 @@ ps4d3d11test mips
 | `mips_dynamic_bc` | | a dynamic BC3 or BC4 texture that is mapped before each draw |
 | `mips_shared` | | a second device opens a texture with mips and slices, reads it and changes one level |
 | `mips_rgb32` | `texture-formats` | `R32G32B32` levels and slices: `Load`, copies, readback |
+| `mips_volume`, `mips_volume_gs`, `mips_volume_gs_so` | those of `gs` and `so` | `Load` of each mip of `Texture3D` in VS and PS: alone, with a geometry shader, and with its stream output |
+| `mips_volume_private`, `mips_volume_msaa` | `srv-ext`, `msaa` | same while the PS takes all slots that the VS could share, and with 4 samples |
 | `mips_resource_min_lod` | `min-lod` | `SetResourceMinLOD` with 2D, array, cube, volume and BC4 views |
 
 - `depth-mips` and `texture-formats` are open by default. `-gates on` does not open `min-lod`, because
@@ -322,12 +327,16 @@ ps4d3d11test mips
   formats. Install both files of one build.
 
 DXVK on lavapipe passes all but two: it cannot create shared handles there
-(`mips_shared`), and it ignores `SetResourceMinLOD` (`mips_resource_min_lod`).
+(`mips_shared`), and it ignores `SetResourceMinLOD` (`mips_resource_min_lod`). It also draws
+nothing for the rasterized stream output of `mips_volume_gs_so`, whose buffer is correct.
+
+`srv_volumes_vs_ps`, `srv_volumes_many` and `srv_volumes_gs` sample volumes, with and without
+mips, whose views find no place in the table that VS and PS share.
 
 ### Shader limit cases
 
 The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
-device. All but the first two need `-gates on`:
+device. All but the first three need `-gates on`:
 
 ```bat
 ps4d3d11test limits
@@ -337,6 +346,8 @@ ps4d3d11test limits
   there is one of the shader compiler. `limits_constant_table` and `limits_gs_inputs` need no
   more with the `d3dcompiler_47.dll` of Microsoft, but the one of Wine copies the table and
   the inputs into arrays, which need the gate `scratch`.
+- `limits_large_angles` needs no gate either. Its angles exceed the 256 turns of the GPU
+  instructions, which then return 0 for a sine and 1 for a cosine.
 - `limits_scratch_*` need the gate `scratch`: their shaders keep registers and arrays in a
   scratch buffer. A PS4 Slim has passed them, but the path has no probe at the start.
 - All shaders that need no scratch buffer send the same commands with the gate open or
@@ -401,6 +412,7 @@ channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the sten
 | `msaa_4x_opaque_formats`, `msaa_8x_opaque_formats` | `msaa`, `msaa-formats`, `msaa-opaque` | `B5G6R5_UNORM`, `B8G8R8X8_UNORM`, `B8G8R8X8_UNORM_SRGB` |
 | `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
 | `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
+| `msaa_4x_swap_chain`, `msaa_8x_swap_chain` | `msaa` | windowed swap chains of RGBA8, BGRA8, `R10G10B10A2_UNORM` and `R16G16B16A16_FLOAT`; `SKIP` without a visible desktop. They check the buffer, not the screen |
 | `msaa_*_mrt` | `msaa`, `msaa-depth`, `msaa-targets` | several targets at once, up to eight |
 | `msaa_*_color_array`, `msaa_*_depth_array` | same | slices of color and depth arrays |
 | `msaa_*_layers` | same | layers that a geometry shader selects |
@@ -439,6 +451,7 @@ ps4d3d11test queries fl11_predicate*
 | Cases | Gates | Checks |
 |---|---|---|
 | `query_event`, `query_timestamps`, `query_occlusion` | none | event, time, exact sample counts of overlapping, empty and 1500-draw queries |
+| `query_timestamps_gpu` | `GfxTimestampProbe` | timestamps come from the GPU clock, at the frequency that the driver measured, and match a pause of 500 ms within 1% |
 | `query_statistics`, `query_statistics_gs` | `statistics`, the second also those of `gs` | all counters of the Direct3D 10 stages |
 | `query_so_draws` | those of `so` and `draw-auto` | a rasterized stream-output draw and `DrawAuto` under active queries; exact sample count |
 | `predicate_commands`, `predicate_deferred`, `predicate_rebound` | none | `SetPredication` with both results and both values, and with `NULL`, for each command: draws, clears, copies, updates, `GenerateMips`, `ResolveSubresource`; `Map` always runs |
@@ -461,7 +474,21 @@ A line `Draw: ran with result 1 value 1` names the command, the query result and
 `_gpu` cases pass on a console.
 
 `query_timestamps` prints the values and the frequency. The driver takes them from the CPU
-unless `GfxTimestampProbe` and `GfxTimestampHz` are set.
+unless `GfxTimestampProbe` is `1`. `query_timestamps_gpu` fails if the probe ran but the values
+still come from the CPU, and skips if it did not run. The scenario
+`tests/hardware/ps4-lan/scenarios/d3d11.json` therefore also expects the line of the probe in
+`ps4gpu.log`. Both cases fail if the clock is disjoint.
+
+An automatic session covers the first step. To qualify the GPU clock, after which it can be
+on by default on a PS4 Slim:
+
+1. `query_timestamps_gpu` must pass with open gates in several sessions. Its log has the
+   frequency, which must be nearly the same each time. An earlier run used 99,762,000 Hz.
+2. Repeat it after several minutes of idle time and while another process renders.
+3. `dxgi_apitest query_order` with `PS4_D3D11_TIMESTAMP=1` must pass on a feature level 11_0
+   device, which needs `GfxFeatureLevel11Test`.
+4. Repeat 2 after a recovered GPU reset (`tdrs` of the `PS4_WDDM_COUNTS` line of `ps4ctl` has grown), to
+   show that the clock runs at the same rate afterwards.
 
 DXVK on lavapipe ignores predicates and rejects the overflow predicate, so there the
 `predicate_*` cases fail except `predicate_hint`. It also draws nothing for rasterized

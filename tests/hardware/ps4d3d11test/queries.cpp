@@ -51,7 +51,8 @@ static void Event(Test &T)
     }
 }
 
-static void Timestamps(Test &T)
+/* False if the clock was disjoint, so that the application must not use the values. */
+static bool PauseBetweenTimestamps(Test &T)
 {
     ID3D11Query *Disjoint = T.Query(D3D11_QUERY_TIMESTAMP_DISJOINT), *Stamps[3] = {};
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT Info = {};
@@ -59,35 +60,145 @@ static void Timestamps(Test &T)
 
     for (UINT i = 0; i < 3; ++i)
         Stamps[i] = T.Query(D3D11_QUERY_TIMESTAMP);
-    Pipeline(T);
     if (T.Bad())
-        return;
+        return true;
     T.Ctx->Begin(Disjoint);
     T.Ctx->End(Stamps[0]);
     Square(T, 32);
     T.Ctx->End(Stamps[1]);
     if (!T.WaitIdle())
-        return;
+        return true;
     Sleep(100);
     T.Ctx->End(Stamps[2]);
     T.Ctx->End(Disjoint);
     if (!T.Data(Disjoint, &Info, sizeof(Info)))
-        return;
+        return true;
     for (UINT i = 0; i < 3; ++i)
         if (!T.Data(Stamps[i], &Values[i], sizeof(Values[i])))
-            return;
+            return true;
     Print("  timestamps %I64u %I64u %I64u, %I64u Hz, disjoint %d", Values[0], Values[1], Values[2],
           Info.Frequency, Info.Disjoint);
     if (Info.Disjoint)
-        return; /* The application must not use the values. */
+        return false;
     if (!Info.Frequency || Values[0] > Values[1] || Values[1] > Values[2])
     {
         T.Fail("timestamps %I64u %I64u %I64u at %I64u Hz", Values[0], Values[1], Values[2], Info.Frequency);
-        return;
+        return true;
     }
     const double Seconds = (double)(Values[2] - Values[1]) / (double)Info.Frequency;
     if (Seconds < 0.08 || Seconds > 5)
         T.Fail("%u us between two timestamps that are at least 100 ms apart", (UINT)(Seconds * 1e6));
+    return true;
+}
+
+static void Timestamps(Test &T)
+{
+    Pipeline(T);
+    for (UINT i = 0; i < 3; ++i)
+        if (PauseBetweenTimestamps(T))
+            return;
+    T.Fail("the clock was disjoint three times in a row, as after a reset of the GPU");
+}
+
+/* Tell if the driver ran its timestamp probe at this start. It writes a new log at each one. */
+static bool TimestampProbeRan(Test &T)
+{
+    char Path[MAX_PATH + 16] = "";
+    LARGE_INTEGER Size = {};
+    DWORD Read = 0;
+    bool Ran = false;
+
+    GetEnvironmentVariableA("SystemRoot", Path, MAX_PATH);
+    strcat(Path, "\\ps4gpu.log");
+    HANDLE File = CreateFileA(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        Print("  cannot read %s (error %lu)", Path, GetLastError());
+        return false;
+    }
+    /* The probes run at the start. */
+    GetFileSizeEx(File, &Size);
+    const DWORD Bytes = Size.QuadPart > 16 << 20 ? 16 << 20 : (DWORD)Size.QuadPart;
+    char *Text = (char *)T.Memory(Bytes + 1);
+    if (Text && ReadFile(File, Text, Bytes, &Read, NULL))
+        for (char *Line = strtok(Text, "\r\n"); Line != NULL; Line = strtok(NULL, "\r\n"))
+            if (strstr(Line, "GFX7 timestamp"))
+            {
+                Print("  %.200s", Line);
+                Ran = Ran || strstr(Line, "timestamp probe status=") != NULL;
+            }
+    CloseHandle(File);
+    return Ran;
+}
+
+static UINT64 CpuClock(void)
+{
+    LARGE_INTEGER Now;
+
+    QueryPerformanceCounter(&Now);
+    return Now.QuadPart;
+}
+
+/* The values come from the GPU, and their frequency is right. */
+static void GpuTimestamps(Test &T)
+{
+    enum { PAUSE = 500 };
+    LARGE_INTEGER CpuHz;
+    UINT64 Values[2] = {}, Before[2], After[2];
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT Info = {};
+
+    QueryPerformanceFrequency(&CpuHz);
+    if (KnowsGpuTimestampHz && GpuTimestampHz == 0)
+    {
+        if (TimestampProbeRan(T))
+            T.Fail("the timestamp probe ran, but timestamps still come from the clock of the CPU");
+        else
+            T.Skip("driver gate off: GfxTimestampProbe (timestamps come from the clock of the CPU)");
+        return;
+    }
+    if (!KnowsGpuTimestampHz && GetModuleHandleA("ps4d3d11.dll") != NULL)
+    {
+        T.Fail("the driver does not tell where its timestamps come from");
+        return;
+    }
+    Pipeline(T);
+    ID3D11Query *Disjoint = T.Query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    ID3D11Query *Stamps[2] = {T.Query(D3D11_QUERY_TIMESTAMP), T.Query(D3D11_QUERY_TIMESTAMP)};
+    if (T.Bad())
+        return;
+    T.Ctx->Begin(Disjoint);
+    for (UINT i = 0; i < 2; ++i)
+    {
+        if (i)
+            Sleep(PAUSE);
+        Before[i] = CpuClock();
+        Square(T, 32);
+        T.Ctx->End(Stamps[i]);
+        if (!T.Data(Stamps[i], &Values[i], sizeof(Values[i])))
+            return;
+        After[i] = CpuClock();
+    }
+    T.Ctx->End(Disjoint);
+    if (!T.Data(Disjoint, &Info, sizeof(Info)))
+        return;
+    /* The pause lies between the inner and the outer CPU times. */
+    const double Shortest = (double)(Before[1] - After[0]) / (double)CpuHz.QuadPart;
+    const double Longest = (double)(After[1] - Before[0]) / (double)CpuHz.QuadPart;
+    const double Seconds = Info.Frequency ? (double)(Values[1] - Values[0]) / (double)Info.Frequency : 0;
+    Print("  %I64u ticks at %I64u Hz, %u us; CPU clock at %I64u Hz, %u to %u us", Values[1] - Values[0], Info.Frequency,
+          (UINT)(Seconds * 1e6), (UINT64)CpuHz.QuadPart, (UINT)(Shortest * 1e6), (UINT)(Longest * 1e6));
+    if (Info.Disjoint)
+        T.Fail("the clock is disjoint without a reset of the GPU");
+    if (KnowsGpuTimestampHz && Info.Frequency != GpuTimestampHz)
+        T.Fail("the frequency is %I64u Hz, but the driver measured %u Hz", Info.Frequency, GpuTimestampHz);
+    if (KnowsGpuTimestampHz && Values[0] >= Before[0] && Values[0] <= After[0] && Values[1] >= Before[1] &&
+        Values[1] <= After[1])
+        T.Fail("the values are those of the CPU clock");
+    /* The driver allows itself an error of 0.25%. */
+    if (Values[1] <= Values[0] || Seconds < Shortest * 0.99 || Seconds > Longest * 1.01)
+        T.Fail("%u us between two timestamps, the CPU clock says %u to %u us", (UINT)(Seconds * 1e6),
+               (UINT)(Shortest * 1e6), (UINT)(Longest * 1e6));
 }
 
 /* ------------------------------------------------------------- counters -- */
@@ -740,6 +851,8 @@ const Case QueryCases[] =
 {
     {"query_event", 0, Event, "event query completes, three times"},
     {"query_timestamps", 0, Timestamps, "TIMESTAMP and TIMESTAMP_DISJOINT around a draw and a pause of 100 ms"},
+    /* Without a gate bit, since gpu-session.py has to see the skip: the probe is a registry value. */
+    {"query_timestamps_gpu", 0, GpuTimestamps, "timestamps come from the clock of the GPU and match a pause of 500 ms"},
     {"query_occlusion", 0, Occlusion, "exact sample counts of overlapping, empty and long queries"},
     {"query_statistics", GATE_STATISTICS, Statistics, "pipeline statistics of Direct3D 10 stages"},
     {"query_statistics_gs", GATE_STATISTICS | GS, GsStatistics, "same with a geometry shader"},

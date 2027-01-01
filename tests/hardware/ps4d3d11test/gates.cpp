@@ -40,7 +40,7 @@ static const struct
     {"GfxMsaaD16SrvProbe", true, true}, {"GfxMsaaD32S8SrvsProbe", true, true}, {"GfxMsaaIntegerClearProbe", true, true},
     {"GfxMsaaFormatsProbe", true, true}, {"GfxMsaaOpaqueFormatsProbe", true, true},
     {"GfxVsSoDxbcProbe", true}, {"GfxSoSlotsProbe", true}, {"GfxDrawAutoProbe", true},
-    {"GfxTimestampProbe", false}, /* Only measures and logs the clock. */
+    {"GfxTimestampProbe", false}, /* Also takes timestamps from the GPU clock. */
     {"GfxConditionalExecProbe", true, true}, {"GfxPipelineStatsProbe", true, true},
     {"GfxPointGsProbe", true}, {"GfxGeometryGsProbe", true}, {"GfxGsSoProbe", true},
     {"GfxSoStatsProbe", true}, {"GfxTessProbe", false}, {"GfxTessGsProbe", false},
@@ -54,6 +54,9 @@ static const char ClassKey[] =
     "SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E968-E325-11CE-BFC1-08002BE10318}";
 static const char RunOnceKey[] = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 static const char RunOnceName[] = "ps4d3d11test";
+
+UINT GpuTimestampHz;
+bool KnowsGpuTimestampHz;
 
 static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
 {
@@ -135,6 +138,8 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
     if (Status < 0 || Info.Header.Status != 0)
         return false;
 
+    GpuTimestampHz = Info.ExperimentalTimestampHz;
+    KnowsGpuTimestampHz = true;
     *Gates = 0;
     for (UINT i = 0; i < ARRAYSIZE(InfoBits); ++i)
         if (Info.Header.Reserved & InfoBits[i].Bit)

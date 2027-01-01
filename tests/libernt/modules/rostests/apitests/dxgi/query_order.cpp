@@ -344,7 +344,7 @@ static void TestTimestampContinuity(ID3D11Device *Device, ID3D11DeviceContext *C
                                       Ticks[i] <= (UINT64)Completed[i].QuadPart;
             const bool Fallback = QpcFrequency && QpcTicks && !Data.Disjoint;
             const bool Native = ExpectedGpuHz && Data.Frequency == ExpectedGpuHz &&
-                Data.Disjoint && (!QpcFrequency || !QpcTicks);
+                !Data.Disjoint && (!QpcFrequency || !QpcTicks);
             trace("Interval %u PS4 source: %s (QPC %llu Hz, raw ticks %s local QPC bounds)\n",
                   Interval, Fallback ? "QPC fallback" : Native ? "native timestamp path" : "unconfirmed",
                   (unsigned long long)Frequency.QuadPart, QpcTicks ? "inside" : "outside");

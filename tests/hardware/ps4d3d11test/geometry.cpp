@@ -6,6 +6,7 @@
  */
 #include "test.h"
 #include "primitives.h"
+#include "passed_ids_shaders.h"
 
 /* ID = 1, 2, 3, ... for Count vertices, so no valid ID equals zero. */
 static ID3DBlob *NumberedVertices(Test &T, UINT Count)
@@ -489,6 +490,63 @@ static void Instanced(Test &T, bool UseIndices)
 static void DrawInstanced(Test &T) { Instanced(T, false); }
 static void DrawIndexedInstanced(Test &T) { Instanced(T, true); }
 
+/* The vertex shader passes its SV_VertexID and SV_InstanceID on under these names. */
+static void PassedIds(Test &T)
+{
+    ID3D11VertexShader *Vs = NULL;
+    ID3D11GeometryShader *Gs = NULL;
+
+    T.Targets(32, 32);
+    T.Ps(PsColor);
+    if (T.Bad() || !T.Check(T.Dev->CreateVertexShader(PassIdsVs, sizeof(PassIdsVs), NULL, &Vs), "CreateVertexShader"))
+        return;
+    T.Own(Vs);
+    if (!T.Check(T.Dev->CreateGeometryShader(PassIdsGs, sizeof(PassIdsGs), NULL, &Gs), "CreateGeometryShader"))
+        return;
+    T.Own(Gs);
+    T.Ctx->VSSetShader(Vs, NULL, 0);
+    T.Ctx->GSSetShader(Gs, NULL, 0);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+    T.Ctx->DrawInstanced(6, 3, 0, 0);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 3; ++i)
+        for (UINT p = 0; p < 3; ++p)
+            Expected.At(p, i) = PIXEL(50 + p * 2, 51 + p * 2, 10 + i, p + 1);
+    T.Expect(Expected);
+}
+
+/* The geometry shader reads two components and a register that the vertex shader does not write. */
+static void MissingInputs(Test &T)
+{
+    static const UINT Values[] = {1, 2, 3, 4, 5, 6, 7, 8};
+
+    T.Targets(32, 32);
+    ID3DBlob *Code = T.Compile("vs_4_0",
+        "struct VO { uint4 id : ID; float2 part : PART; };\n"
+        "VO main(uint id : ID) { VO o; o.id = uint4(id, 20, 30, 40); o.part = float2(id, 50); return o; }\n");
+    T.Vs(Code);
+    T.Ids(Code, Values, ARRAYSIZE(Values));
+    T.Gs("struct VO { uint4 id : ID; float4 part : PART; float4 none : NONE; };\n"
+         "[maxvertexcount(3)]\n"
+         "void main(point VO v[1], inout PointStream<GO> s) {\n"
+         "  GO o; uint i = v[0].id.x;\n"
+         "  o.p = Center(i, 0); o.c = v[0].id / 255.0; s.Append(o);\n"
+         "  o.p = Center(i, 1); o.c = v[0].part / 255.0 + float4(0, 0, 60, 70) / 255.0; s.Append(o);\n"
+         "  o.p = Center(i, 2); o.c = v[0].none / 255.0 + float4(10, 20, 30, 40) / 255.0; s.Append(o);\n"
+         "}\n");
+    T.Ps(PsColor);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Draw(ARRAYSIZE(Values));
+    Pixels Expected = T.Image();
+    for (UINT i = 1; i <= ARRAYSIZE(Values); ++i)
+    {
+        Expected.At(i, 0) = PIXEL(i, 20, 30, 40);
+        Expected.At(i, 1) = PIXEL(i, 50, 60, 70);
+        Expected.At(i, 2) = PIXEL(10, 20, 30, 40);
+    }
+    T.Expect(Expected);
+}
+
 /* -------------------------------------------------------- system values -- */
 
 static void PrimitiveId(Test &T)
@@ -532,12 +590,13 @@ static void NoInput(Test &T)
 }
 
 static const char LayerGs[] =
+    "#ifndef LAYERS\n#define LAYERS 6\n#endif\n"
     "struct VO { uint id : ID; };\n"
     "struct LO { float4 p : SV_Position; float4 c : COLOR; uint layer : SV_RenderTargetArrayIndex; };\n"
     "[maxvertexcount(24)]\n"
     "void main(point VO v[1], inout TriangleStream<LO> s) {\n"
     "  LO o;\n"
-    "  for (uint l = 0; l < 6; ++l) {\n"
+    "  for (uint l = 0; l < LAYERS; ++l) {\n"
     "    o.layer = l; o.c = Color(v[0].id, l * 10, 30, 40);\n"
     "    for (uint k = 0; k < 4; ++k) {\n"
     "      o.p = Corner(v[0].id * 8 + (k & 1) * (l + 1), (k >> 1) * 16); o.p.z = 0.25 + l * 0.125; s.Append(o); }\n"
@@ -611,6 +670,129 @@ static void LayersDepth(Test &T, DXGI_FORMAT Format)
 static void LayersZ(Test &T) { LayersDepth(T, DXGI_FORMAT_D32_FLOAT); }
 static void LayersStencil(Test &T) { LayersDepth(T, DXGI_FORMAT_D24_UNORM_S8_UINT); }
 
+/*
+ * A shadow map: one draw without a pixel shader and without targets writes depth and stencil
+ * of Count slices from First on. Then a pixel shader reads all slices: row 0 shows depth,
+ * row 1 stencil, and row 2 the depth of a cube through directions. One tile for each slice.
+ */
+static void ShadowMap(Test &T, DXGI_FORMAT Format, DXGI_FORMAT DepthFormat, DXGI_FORMAT DepthRead,
+                      DXGI_FORMAT StencilRead, bool Cube, UINT Slices, UINT First, UINT Count)
+{
+    enum { SIZE = 32 };
+    char CountText[4];
+    const D3D_SHADER_MACRO Macros[] = {{"LAYERS", CountText}, {NULL, NULL}};
+    ID3D11DepthStencilView *All = NULL, *Part = NULL;
+    ID3D11DepthStencilState *State = NULL;
+    D3D11_DEPTH_STENCIL_VIEW_DESC ViewDesc = {};
+    D3D11_DEPTH_STENCIL_DESC StateDesc = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC ReadDesc = {};
+
+    T.Targets(SIZE, SIZE);
+    ID3D11Texture2D *Map = T.Mips(Format, SIZE, SIZE, 1, Slices, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE,
+                                  Cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0);
+    NumberedVertices(T, 2);
+    sprintf(CountText, "%u", Count);
+    T.Gs(LayerGs, Macros);
+    if (T.Bad())
+        return;
+    ViewDesc.Format = DepthFormat;
+    ViewDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+    ViewDesc.Texture2DArray.ArraySize = Slices;
+    if (!T.Check(T.Dev->CreateDepthStencilView(Map, &ViewDesc, &All), "CreateDepthStencilView (all slices)"))
+        return;
+    T.Own(All);
+    ViewDesc.Texture2DArray.FirstArraySlice = First;
+    ViewDesc.Texture2DArray.ArraySize = Count;
+    if (!T.Check(T.Dev->CreateDepthStencilView(Map, &ViewDesc, &Part), "CreateDepthStencilView"))
+        return;
+    T.Own(Part);
+    StateDesc.DepthEnable = TRUE;
+    StateDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    StateDesc.DepthFunc = D3D11_COMPARISON_LESS;
+    StateDesc.StencilEnable = TRUE;
+    StateDesc.StencilReadMask = StateDesc.StencilWriteMask = 0xff;
+    StateDesc.FrontFace.StencilFailOp = StateDesc.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+    StateDesc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+    StateDesc.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+    StateDesc.BackFace = StateDesc.FrontFace;
+    if (!T.Check(T.Dev->CreateDepthStencilState(&StateDesc, &State), "CreateDepthStencilState"))
+        return;
+    T.Own(State);
+    T.Ctx->ClearDepthStencilView(All, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 9);
+    T.Ctx->PSSetShader(NULL, NULL, 0);
+    T.Ctx->OMSetRenderTargets(0, NULL, Part);
+    T.Ctx->OMSetDepthStencilState(State, 77);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Draw(2);
+
+    T.Ctx->OMSetDepthStencilState(NULL, 0);
+    T.Ctx->GSSetShader(NULL, NULL, 0);
+    T.Targets(SIZE * Slices, SIZE * 3);
+    T.Vs("float4 main(uint i : SV_VertexID) : SV_Position { return float4(i == 2 ? 3 : -1, i == 1 ? 3 : -1, 0.5, 1); }\n");
+    T.Ps("Texture2DArray<float> depth : register(t0); Texture2DArray<uint2> stencil : register(t1);\n"
+         "TextureCube<float> cube : register(t2); SamplerState nearest : register(s0);\n"
+         "float4 main(float4 p : SV_Position) : SV_Target {\n"
+         "  uint2 xy = (uint2)p.xy % 32; uint slice = (uint)p.x / 32, row = (uint)p.y / 32;\n"
+         "  float u = (xy.x + 0.5) / 16 - 1, v = (xy.y + 0.5) / 16 - 1; float3 d;\n"
+         "  if (slice == 0) d = float3(1, -v, -u); else if (slice == 1) d = float3(-1, -v, u);\n"
+         "  else if (slice == 2) d = float3(u, 1, v); else if (slice == 3) d = float3(u, -1, -v);\n"
+         "  else if (slice == 4) d = float3(u, -v, 1); else d = float3(-u, -v, -1);\n"
+         "  float z = depth.Load(int4(xy, slice, 0)); uint s = stencil.Load(int4(xy, slice, 0)).g;\n"
+         "  float c = cube.SampleLevel(nearest, d, 0);\n"
+         "  return Color(row == 0 ? z * 200 + 0.5 : row == 1 ? s : c * 200 + 0.5, slice, row, 255); }\n");
+    ID3D11ShaderResourceView *Views[3] = {};
+    ReadDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    ReadDesc.Texture2DArray.MipLevels = 1;
+    ReadDesc.Texture2DArray.ArraySize = Slices;
+    ReadDesc.Format = DepthRead;
+    Views[0] = T.Srv(Map, &ReadDesc);
+    ReadDesc.Format = StencilRead;
+    Views[1] = T.Srv(Map, &ReadDesc);
+    if (Cube)
+    {
+        memset(&ReadDesc, 0, sizeof(ReadDesc));
+        ReadDesc.Format = DepthRead;
+        ReadDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+        ReadDesc.TextureCube.MipLevels = 1;
+        Views[2] = T.Srv(Map, &ReadDesc);
+    }
+    ID3D11SamplerState *Nearest = T.Sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
+    if (T.Bad())
+        return;
+    T.Ctx->PSSetShaderResources(0, 3, Views);
+    T.Ctx->PSSetSamplers(0, 1, &Nearest);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    T.Draw(3);
+
+    Pixels Expected = T.Image();
+    for (UINT s = 0; s < Slices; ++s)
+        for (UINT Row = 0; Row < 3; ++Row)
+        {
+            const bool Empty = Row == 2 && !Cube;       /* the cube view is unbound */
+
+            Expected.Rect(s * SIZE, Row * SIZE, SIZE, SIZE, PIXEL(Empty ? 0 : Row == 1 ? 9 : 200, s, Row, 255));
+            if (Empty || s < First || s >= First + Count)
+                continue;
+            /* LayerGs writes depth 0.25 + layer / 8 to two rectangles that grow with the layer. */
+            for (UINT id = 1; id <= 2; ++id)
+                Expected.Rect(s * SIZE + id * 8, Row * SIZE, s - First + 1, 16,
+                              PIXEL(Row == 1 ? 77 : 50 + (s - First) * 25, s, Row, 255));
+        }
+    T.Expect(Expected);
+}
+
+static void ShadowCube(Test &T)
+{
+    ShadowMap(T, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+              DXGI_FORMAT_X24_TYPELESS_G8_UINT, true, 6, 0, 6);
+}
+
+static void ShadowCascades(Test &T)
+{
+    ShadowMap(T, DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+              DXGI_FORMAT_X32_TYPELESS_G8X24_UINT, false, 5, 1, 3);
+}
+
 static const char ViewportGs[] =
     "struct VO { uint id : ID; };\n"
     "struct LO { float4 p : SV_Position; float4 c : COLOR; uint vp : SV_ViewportArrayIndex; };\n"
@@ -674,6 +856,86 @@ static void Viewports(Test &T, bool Scissor, UINT Slot = 0)
 static void ViewportArray(Test &T) { Viewports(T, false); }
 static void ScissorArray(Test &T) { Viewports(T, true); }
 static void ViewportArraySlot(Test &T) { Viewports(T, false, 11); }
+
+/* Eleven vertex buffers, two of them with instance data, below slot 16. The driver has room for four. */
+static void ViewportArrayBuffers(Test &T)
+{
+    enum { ATTRIBUTES = 10, ELEMENTS = 24, FIRST_VERTEX = 2, FIRST_INSTANCE = 3 };
+    /* No two buffers share their slot, stride and offsets. */
+    static const struct { UINT Slot, Stride, Offset, InElement; bool Instance; } Buffers[ATTRIBUTES] =
+    {
+        {1, 4, 4, 0, false}, {2, 8, 0, 4, false}, {3, 12, 8, 4, false}, {4, 16, 12, 0, false}, {5, 20, 4, 12, false},
+        {7, 4, 16, 0, true}, {9, 24, 20, 8, false}, {11, 28, 8, 24, false}, {13, 8, 12, 4, true}, {15, 32, 36, 16, false},
+    };
+    D3D11_INPUT_ELEMENT_DESC Elements[ATTRIBUTES + 1] =
+        {{"ID", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+    D3D11_VIEWPORT Views[16];
+    UINT Ids[ELEMENTS], Stride = sizeof(UINT), Offset = 0;
+
+    T.Targets(64, 64);
+    for (UINT i = 0; i < 16; ++i)
+    {
+        D3D11_VIEWPORT View = {(float)(i % 4 * 16 + 1), (float)(i / 4 * 16 + 2), (float)(4 + i % 5),
+                               (float)(3 + i % 7), 0.0f, 1.0f};
+        Views[i] = View;
+    }
+    for (UINT i = 0; i < ELEMENTS; ++i)
+        Ids[i] = i;
+    for (UINT i = 0; i < ATTRIBUTES; ++i)
+    {
+        D3D11_INPUT_ELEMENT_DESC Element = {"DATA", i, DXGI_FORMAT_R32_UINT, Buffers[i].Slot, Buffers[i].InElement,
+            Buffers[i].Instance ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA, Buffers[i].Instance ? 1U : 0U};
+        Elements[i + 1] = Element;
+    }
+    /* Attribute a of element n holds 1000 * (a + 1) + n. Bit a of the color says that it arrived. */
+    ID3DBlob *Code = T.Compile("vs_4_0",
+        "struct VI { uint id : ID; uint a[10] : DATA; uint inst : SV_InstanceID; };\n"
+        "struct VO { uint id : ID; uint good : GOOD; };\n"
+        "VO main(VI v) {\n"
+        "  VO o; o.id = v.id - 2 + v.inst * 8; o.good = 0;\n"
+        "  [unroll] for (uint i = 0; i < 10; ++i)\n"
+        "    o.good |= v.a[i] == 1000 * (i + 1) + (i == 5 || i == 8 ? v.inst + 3 : v.id) ? 1u << i : 0;\n"
+        "  return o; }\n");
+    T.Vs(Code);
+    T.Layout(Elements, ATTRIBUTES + 1, Code);
+    T.Gs("struct VO { uint id : ID; uint good : GOOD; };\n"
+         "struct LO { float4 p : SV_Position; float4 c : COLOR; uint vp : SV_ViewportArrayIndex; };\n"
+         "[maxvertexcount(4)]\n"
+         "void main(point VO v[1], inout TriangleStream<LO> s) {\n"
+         "  LO o; uint i = v[0].id; o.vp = i; o.c = Color(i + 1, v[0].good & 255, v[0].good >> 8, 4);\n"
+         "  o.p = float4(-1, 1, 0.5, 1); s.Append(o); o.p = float4(1, 1, 0.5, 1); s.Append(o);\n"
+         "  o.p = float4(-1, -1, 0.5, 1); s.Append(o); o.p = float4(1, -1, 0.5, 1); s.Append(o);\n"
+         "}\n");
+    T.Ps(PsColor);
+    ID3D11Buffer *First = T.Buffer(D3D11_BIND_VERTEX_BUFFER, Ids, sizeof(Ids));
+    if (T.Bad())
+        return;
+    T.Ctx->IASetVertexBuffers(0, 1, &First, &Stride, &Offset);
+    for (UINT i = 0; i < ATTRIBUTES; ++i)
+    {
+        const UINT Words = (Buffers[i].Offset + Buffers[i].Stride * ELEMENTS) / sizeof(UINT);
+        UINT *Data = (UINT *)T.Memory(Words * sizeof(UINT));
+
+        if (T.Bad())
+            return;
+        for (UINT w = 0; w < Words; ++w)
+            Data[w] = FILL;
+        for (UINT n = 0; n < ELEMENTS; ++n)
+            Data[(Buffers[i].Offset + n * Buffers[i].Stride + Buffers[i].InElement) / sizeof(UINT)] = 1000 * (i + 1) + n;
+        ID3D11Buffer *Buffer = T.Buffer(D3D11_BIND_VERTEX_BUFFER, Data, Words * sizeof(UINT));
+        if (T.Bad())
+            return;
+        T.Ctx->IASetVertexBuffers(Buffers[i].Slot, 1, &Buffer, &Buffers[i].Stride, &Buffers[i].Offset);
+    }
+    T.Ctx->RSSetViewports(16, Views);
+    T.Topology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    T.Ctx->DrawInstanced(8, 2, FIRST_VERTEX, FIRST_INSTANCE);
+    Pixels Expected = T.Image();
+    for (UINT i = 0; i < 16; ++i)
+        Expected.Rect((UINT)Views[i].TopLeftX, (UINT)Views[i].TopLeftY, (UINT)Views[i].Width, (UINT)Views[i].Height,
+                      PIXEL(i + 1, 255, 3, 4));
+    T.Expect(Expected);
+}
 
 static void ViewportAndLayer(Test &T)
 {
@@ -837,15 +1099,20 @@ const Case GeometryCases[] =
     {"gs_indexed_cut", GS, IndexedCut, "32-bit indices with a strip cut"},
     {"gs_instanced", GS, DrawInstanced, "instance data, SV_InstanceID, start instance"},
     {"gs_indexed_instanced", GS, DrawIndexedInstanced, "same with indices"},
+    {"gs_passed_ids", GS, PassedIds, "SV_VertexID and SV_InstanceID passed on by the VS"},
+    {"gs_missing_inputs", GATE_POINT_GS, MissingInputs, "GS inputs that the VS does not write are zero"},
     {"gs_primitive_id_out", GS, PrimitiveId, "SV_PrimitiveID from GS to PS"},
     {"gs_no_input", GATE_POINT_GS, NoInput, "GS that reads only SV_PrimitiveID"},
     {"gs_layers", GATE_POINT_GS, Layers, "SV_RenderTargetArrayIndex, six slices"},
     {"gs_layers_mrt", GS, LayersMrt, "same with two targets"},
     {"gs_layers_depth", GATE_POINT_GS, LayersZ, "same with a depth array"},
-    {"gs_layers_stencil", GATE_POINT_GS | GATE_MSAA_TARGETS, LayersStencil, "same with stencil, one record for each layer"},
+    {"gs_layers_stencil", GATE_POINT_GS, LayersStencil, "same with stencil, one record for each layer"},
+    {"gs_shadow_cube", GATE_POINT_GS, ShadowCube, "depth and stencil of a cube in one draw, read back as array and cube"},
+    {"gs_shadow_cascades", GATE_POINT_GS, ShadowCascades, "same for three of five slices"},
     {"gs_viewports", GATE_POINT_GS, ViewportArray, "SV_ViewportArrayIndex, 16 viewports"},
     {"gs_scissors", GATE_POINT_GS, ScissorArray, "same with 16 scissor rectangles"},
     {"gs_viewports_high_slot", GATE_POINT_GS, ViewportArraySlot, "same with a vertex buffer in slot 11"},
+    {"gs_viewports_buffers", GATE_POINT_GS | GATE_SRV_EXT, ViewportArrayBuffers, "same with eleven vertex buffers"},
     {"gs_viewport_and_layer", GATE_POINT_GS, ViewportAndLayer, "both indices at once"},
     {"gs_depth_only", GATE_POINT_GS, DepthOnly, "no pixel shader, depth writes"},
     {"gs_own_views", GATE_POINT_GS, OwnViews, "different views in t0 of the vertex and pixel shader"},

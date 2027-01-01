@@ -7820,12 +7820,13 @@ Ps4Gfx3dExtSrvSpan(
     if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIP2D) != 0UL)
         return Ps4Gfx3dNativeMip2dSrvSpan(Srv, Bytes);
     if ((Srv->Flags & PS4_3D_SRV_FLAG_NATIVE_MIPS) != 0UL)
-        return Dim != PS4_3D_SRV_DIM_3D && Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
+        return Ps4Gfx3dNativeMipsSrvSpan(Srv, Bytes);
 
-    /* Volumes need the mip tables, which only the base slots have. */
+    /* The descriptor of a linear volume has level 0 only, and its slices have no padding. */
     if ((Srv->Flags & ~(PS4_3D_SRV_FLAG_DIM_MASK | PS4_3D_SRV_FLAG_DEPTH_1D_TILED |
                         PS4_3D_SRV_FLAG_LUMINANCE | PS4_3D_SRV_MIP2D_MINLOD_MASK)) != 0UL ||
-        Dim == PS4_3D_SRV_DIM_3D || Dim > PS4_3D_SRV_DIM_CUBE ||
+        Dim > PS4_3D_SRV_DIM_CUBE ||
+        (Dim == PS4_3D_SRV_DIM_3D && (Slices > 2048UL || Srv->MipLevels > 1UL)) ||
         (Dim == PS4_3D_SRV_DIM_CUBE && Slices < 6UL) || Slices > 2048UL * 6UL ||
         Srv->Width == 0UL || Srv->Width > PS4_WDDM_RASTER_MAX_DIM ||
         Srv->Height == 0UL || Srv->Height > PS4_WDDM_RASTER_MAX_DIM ||
@@ -7840,7 +7841,7 @@ Ps4Gfx3dExtSrvSpan(
     /* The descriptor holds the pitch in texels, 14 bits wide. */
     if (PitchElements < Elements ||
         PitchElements > PS4_WDDM_RASTER_MAX_DIM / (Format.BlockCompressed ? 4UL : 1UL) ||
-        (Tiled && Format.BlockCompressed) ||
+        (Tiled && (Format.BlockCompressed || Dim == PS4_3D_SRV_DIM_3D)) ||
         /* LINEAR_ALIGNED and tiled surfaces have a 256-byte pitch granularity. */
         ((Tiled || (PitchElements & 63UL) == 0UL) && (Srv->PitchBytes & 255UL) != 0UL))
         return FALSE;
@@ -8173,7 +8174,7 @@ Ps4Gfx3dWriteExtSrv(
         RtlCopyMemory((PUCHAR)SlotCpuBase + PS4_WDDM_3D_SLOT_PS_UAV_DIM_OFF + Slot * 16UL, Dim, sizeof(Dim));
         return TRUE;
     }
-    if ((McAddr & AlignMask) != 0ULL || PS4_3D_SRV_IS_VOLUME(Srv->Flags) ||
+    if ((McAddr & AlignMask) != 0ULL ||
         !Ps4WddmExtSrvOffsets(Stage, Slot, &DescOffset, &DimOffset) ||
         !Ps4Gfx3dBuildSrvBindingDesc(Gfx3d, Cmd, Srv, McAddr, Msaa, Desc))
         return FALSE;
@@ -11975,10 +11976,27 @@ Ps4Gfx3dTimestampHzRange(
     return TRUE;
 }
 
+/* The frequency that timestamps report, or 0 if the calibration does not support one. */
+static ULONG
+Ps4Gfx3dSelectTimestampHz(
+    _In_ ULONGLONG LowHz,
+    _In_ ULONGLONG HighHz,
+    _In_ ULONG ConfiguredHz)
+{
+    if (LowHz == 0ULL || LowHz > HighHz)
+        return 0UL;
+    if (ConfiguredHz != 0UL)
+        return ConfiguredHz >= LowHz && ConfiguredHz <= HighHz ? ConfiguredHz : 0UL;
+    /* The middle of the interval is then at most 0.25% off. */
+    if (HighHz > MAXULONG || HighHz - LowHz > LowHz / 200ULL)
+        return 0UL;
+    return (ULONG)(LowHz + (HighHz - LowHz) / 2ULL);
+}
+
 NTSTATUS
 Ps4Gfx3dProbeTimestamp(
     _Inout_ PPS4_GFX3D_STATE Gfx3d,
-    _In_ ULONG ExpectedHz)
+    _In_ ULONG ConfiguredHz)
 {
     static const LONG DelayMs[] = {0, 100, 300};
     LARGE_INTEGER Before, After, Freq, Delay;
@@ -12042,15 +12060,15 @@ Ps4Gfx3dProbeTimestamp(
         return STATUS_DATA_ERROR;
     }
     Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamp calibration hz-low=%I64u hz-high=%I64u\n", LowHz, HighHz);
-    if (ExpectedHz != 0UL)
+    Gfx3d->ExperimentalTimestampHz = Ps4Gfx3dSelectTimestampHz(LowHz, HighHz, ConfiguredHz);
+    if (Gfx3d->ExperimentalTimestampHz == 0UL)
     {
-        if (ExpectedHz < LowHz || ExpectedHz > HighHz)
-        {
-            Ps4GpuLog(Ps4GpuLogError, "ps4gpu: configured timestamp frequency %lu Hz disagrees with calibration\n", ExpectedHz);
-            return STATUS_DATA_ERROR;
-        }
-        Gfx3d->ExperimentalTimestampHz = ExpectedHz;
+        Ps4GpuLog(Ps4GpuLogError, "ps4gpu: GFX7 timestamps stay off: configured %lu Hz, measured %I64u to %I64u Hz\n",
+                  ConfiguredHz, LowHz, HighHz);
+        return STATUS_DATA_ERROR;
     }
+    Ps4GpuLog(Ps4GpuLogProbe, "ps4gpu: GFX7 timestamps use %lu Hz (%s)\n", Gfx3d->ExperimentalTimestampHz,
+              ConfiguredHz != 0UL ? "configured" : "measured");
     return STATUS_SUCCESS;
 }
 

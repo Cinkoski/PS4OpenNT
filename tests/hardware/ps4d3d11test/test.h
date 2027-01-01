@@ -84,6 +84,19 @@ extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, Tessel
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
 char *FetchSource(Test &T, const UINT *Slots, UINT Count, const char *Tail);
 
+enum
+{
+    VOLUMES_LOAD = 1,       /* VS and PS load mips; otherwise only SampleLevel reads the volumes */
+    VOLUMES_GS = 2,         /* a geometry shader that reads views too */
+    VOLUMES_SO = 4,         /* and writes what it read to a buffer */
+};
+void VolumeStages(Test &T, UINT Flags, UINT Samples, UINT VsTextures, UINT GsTextures, UINT PsTextures);
+
+/* tess.cpp */
+UINT MipSize(UINT Size, UINT Mip);
+UINT VolumeColor(UINT Volume, UINT Mip, UINT x, UINT y, UINT z);
+ID3D11ShaderResourceView *MippedVolume(Test &T, UINT Number, UINT Width, UINT Height, UINT Depth, UINT Levels = 4);
+
 /* cs.cpp */
 void ExpectTexels(Test &T, const char *What, ID3D11Resource *Texture, UINT Subresource, UINT Width, UINT Height,
                   UINT Depth, UINT Words, const UINT *Expected);
@@ -101,6 +114,9 @@ void PredicatedCompute(Test &T);
 
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];
+/* Set by QueryGates. The frequency is 0 while timestamps come from the clock of the CPU. */
+extern UINT GpuTimestampHz;
+extern bool KnowsGpuTimestampHz;
 bool QueryGates(ID3D11Device *Device, UINT *Gates);
 int GateCommand(const char *Argument);
 

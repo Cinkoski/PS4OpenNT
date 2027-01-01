@@ -467,6 +467,10 @@ typedef struct _PS4_D3D11_QUERY
     UINT64 EndCsInvocations;
     LARGE_INTEGER Timestamp;
     UINT64 GpuTimestamp;
+    ULONG StartResets; /* of the GFX engine, at Begin of a disjoint query */
+    BOOL StartResetsKnown;
+    BOOL Disjoint;      /* Fixed by the first answer after End. */
+    BOOL DisjointKnown;
     struct _PS4_D3D11_QUERY *NextSampleQuery;
     UINT64 FirstSample;
     UINT64 EndSample;
