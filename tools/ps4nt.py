@@ -742,7 +742,10 @@ def inherit_security(path: Path) -> None:
 
     Files in a freshly built image have none that ntfs-3g can read, and its own
     default lets Everyone write, so fall back to an ordinary system-file one.
+    Windows gives a new file the entries that its folder passes on.
     """
+    if WINDOWS:
+        return
     for neighbour in sorted(path.parent.iterdir()):
         if neighbour == path or neighbour.suffix.lower() != path.suffix.lower():
             continue

@@ -100,6 +100,7 @@ jobs:
         run: |
           status=0
           for name in test-deploy-system.py test-deploy-live-system.py \
+              test-add-ssh.py test-gpu-session.py test-gpu-agent.py \
               vidmm-animation-probe-test.py vidmm-run-test.py \
               check-vidmm-sdma-ram-test.py; do
             path=$(git ls-files "*/$name")

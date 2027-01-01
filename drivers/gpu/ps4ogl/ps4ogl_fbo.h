@@ -508,6 +508,9 @@ BOOL Ps4OglIsRasterizerDiscardEnabled(VOID);
 BOOL Ps4OglIsSampleMaskEnabled(VOID);
 BOOL Ps4OglIsFramebufferSrgbEnabled(VOID);
 BOOL Ps4OglFboIsSrgbFormat(GLenum InternalFormat);
+/* P43D format of a float color image, or PS4_3D_FMT_UNKNOWN when it is stored as BGRA8.
+ * TexelWords receives the texel size in 32-bit words for any color or depth image. */
+ULONG Ps4OglFboFloatFormat(GLenum InternalFormat, PULONG TexelWords);
 ULONG Ps4OglFboEncodeClearSrgb(ULONG Argb, const GLfloat Linear[4]);
 ULONGLONG Ps4OglStencilPlaneOffset(ULONG PitchPixels, ULONG Height);
 
