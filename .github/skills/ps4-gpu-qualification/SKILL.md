@@ -125,8 +125,9 @@ Run shader/ISA tests after any DXBC, GLSL, packet, register, or command-generati
 The owner can run a chosen pull request on a console with the
 [test agent](../../../docs/testing/gpu-automation.md). Push the branch, wait for the image build,
 and give the owner the pull request number. The result is the commit status `PS4 GPU tests` and a
-comment with the outcome of `ps4d3d9test` and `ps4d3d11test`. A pass covers only the listed cases
-on that one console.
+comment with the outcome of each scenario. A pass covers only the listed cases on that one console.
+Write console steps (registry values, restarts, cases, log lines) as a
+[scenario file](../../../docs/testing/gpu-automation.md#scenarios) in the same pull request.
 
 ## Hardware qualification record
 
