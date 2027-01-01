@@ -1,6 +1,11 @@
 # PS4 hardware test and rollback procedure
 
-Use SSH for textual PS4 tests. Copy `tests/hardware/ps4-lan/ssh_config.example`, replace only the client key path and intended host key file, and keep `StrictHostKeyChecking yes`.
+To test the GPU drivers of a pull request without manual steps, set up the
+[automatic GPU tests](gpu-automation.md).
+
+Use SSH for textual PS4 tests. An image has no SSH server; add it with
+[`add-ssh.py`](gpu-automation.md#setup-once), which also writes the SSH configuration.
+For media prepared in another way, copy `tests/hardware/ps4-lan/ssh_config.example`, replace only the client key path and intended host key file, and keep `StrictHostKeyChecking yes`.
 
 Start with:
 

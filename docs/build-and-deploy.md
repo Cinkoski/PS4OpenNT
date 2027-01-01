@@ -40,8 +40,9 @@ read it from `C:\FW`: after writing the IMG to a disk, copy the files there,
 named as in [its README](../boot/uefi/bundle/FW-README.txt). To put them in the
 IMG instead, set `AMDGPU_FW`, `MT7668_FW` and `MT7668_BT_FW` to the folders
 holding them. Without firmware the CPU draws the desktop, and Wi-Fi and
-Bluetooth stay unavailable. An IMG has no SSH server; the LAN
-tools need media prepared as described in [hardware testing](testing/hardware.md).
+Bluetooth stay unavailable. An IMG has no SSH server, which the
+LAN tools need; [`add-ssh.py`](testing/gpu-automation.md#setup-once) adds it, and the firmware,
+to a written disk.
 
 ## Build caches
 

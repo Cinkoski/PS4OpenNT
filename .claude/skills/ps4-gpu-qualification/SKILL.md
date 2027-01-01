@@ -120,6 +120,14 @@ For a focused host run:
 
 Run shader/ISA tests after any DXBC, GLSL, packet, register, or command-generation change. Run GART/MDL/SDMA/VidMm tests after memory or residency changes. Use CTest regexes for a known narrow gate, but report the aggregate suite and skips separately.
 
+## Results from the test PC
+
+The owner can run a chosen pull request on a console with the
+[test agent](../../../docs/testing/gpu-automation.md). Push the branch, wait for the image build,
+and give the owner the pull request number. The result is the commit status `PS4 GPU tests` and a
+comment with the outcome of `ps4d3d9test` and `ps4d3d11test`. A pass covers only the listed cases
+on that one console.
+
 ## Hardware qualification record
 
 A qualification result should state:
