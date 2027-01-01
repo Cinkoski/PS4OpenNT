@@ -553,6 +553,9 @@ static void DiscardTexture(Test &T)
  * More textures than the 192 MiB RAM segment holds, each used by a submission of its own. Every
  * pass adds one to all of them, so a command buffer that the kernel refuses while others pin the
  * memory leaves a texture behind. Moving 4 MiB can take long, so the passes end after 20 s.
+ *
+ * ps4d3d11 prefers VRAM for plain render targets (Ps4TexturePrefersVram), but not for textures with
+ * a misc flag. Those may only be in the RAM segment, so each target has GENERATE_MIPS and one level.
  */
 static void MemoryPressure(Test &T)
 {
@@ -581,7 +584,7 @@ static void MemoryPressure(Test &T)
     {
         const D3D11_TEXTURE2D_DESC Desc = {EDGE, EDGE, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
                                            D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-                                           0, 0};
+                                           0, D3D11_RESOURCE_MISC_GENERATE_MIPS};
         const HRESULT Hr = T.Dev->CreateTexture2D(&Desc, NULL, &Textures[Count]);
 
         /* No room for another one is not a failure: what exists must still work. */
@@ -663,6 +666,6 @@ const Case SyncCases[] =
     {"sync_discard_constants", 0, DiscardConstants, "1024 draws with new dynamic and default constants"},
     {"sync_discard_vertices", 0, DiscardVertices, "1024 draws from a buffer with NO_OVERWRITE and DISCARD"},
     {"sync_discard_texture", 0, DiscardTexture, "256 discards of a small and a 1 MiB texture"},
-    {"sync_memory_pressure", 0, MemoryPressure, "submissions that use 288 MiB of targets in turns"},
+    {"sync_memory_pressure", 0, MemoryPressure, "submissions that use 288 MiB of targets outside VRAM in turns"},
 };
 const UINT SyncCaseCount = ARRAYSIZE(SyncCases);

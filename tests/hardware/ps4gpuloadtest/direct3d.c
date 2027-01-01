@@ -148,7 +148,6 @@ void Present9(SCENE *Scene)
     while (NextFrame(Scene))
     {
         const BOOL Check = CheckDue(Scene, 1000);
-        const double Begun = Now();
         SHAPE Shapes[SHAPES];
         VERTEX Vertices[SHAPES * 6];
         int i;
@@ -163,6 +162,7 @@ void Present9(SCENE *Scene)
             break;
         if (Check)
         {
+            const double Begun = Now();
             D3DLOCKED_RECT Locked;
 
             DrawExpected(&Expected, Shapes);
@@ -178,11 +178,14 @@ void Present9(SCENE *Scene)
                 break;
             CheckImage(Scene, &Expected, Locked.pBits, Locked.Pitch);
             IDirect3DSurface9_UnlockRect(Readback);
+            CheckDone(Scene, Begun);
         }
         if (!Worked(Scene, IDirect3DDevice9_Present(Device, NULL, NULL, NULL, NULL), "Present"))
             break;
         if (Check)
         {
+            const double Begun = Now();
+
             CheckScreen(Scene, Window, &Expected);
             CheckDone(Scene, Begun);
         }
@@ -332,6 +335,7 @@ static BOOL Draw11(SCENE *Scene, OBJECTS11 *O, PICTURE *Expected, BOOL Check)
     D3D11_MAPPED_SUBRESOURCE Mapped;
     SHAPE Shapes[SHAPES];
     VERTEX Vertices[SHAPES * 6];
+    double Begun;
     UINT i;
 
     MakeShapes(Scene->Frames, Shapes, Vertices);
@@ -355,6 +359,7 @@ static BOOL Draw11(SCENE *Scene, OBJECTS11 *O, PICTURE *Expected, BOOL Check)
     if (!Check)
         return TRUE;
 
+    Begun = Now();
     DrawExpected(Expected, Shapes);
     ID3D11DeviceContext_CopyResource(O->Context, (ID3D11Resource *)O->Readback, (ID3D11Resource *)O->BackBuffer);
     if (!Worked(Scene, ID3D11DeviceContext_Map(O->Context, (ID3D11Resource *)O->Readback, 0, D3D11_MAP_READ, 0,
@@ -362,6 +367,7 @@ static BOOL Draw11(SCENE *Scene, OBJECTS11 *O, PICTURE *Expected, BOOL Check)
         return FALSE;
     CheckImage(Scene, Expected, Mapped.pData, Mapped.RowPitch);
     ID3D11DeviceContext_Unmap(O->Context, (ID3D11Resource *)O->Readback, 0);
+    CheckDone(Scene, Begun);
     return TRUE;
 }
 
@@ -386,12 +392,22 @@ void Present11(SCENE *Scene)
     while (NextFrame(Scene))
     {
         const BOOL Check = CheckDue(Scene, 1000);
-        const double Begun = Now();
+        HRESULT Hr;
 
-        if (!Draw11(Scene, &O, &Expected, Check) || !Worked(Scene, IDXGISwapChain_Present(O.Chain, 1, 0), "Present"))
+        if (!Draw11(Scene, &O, &Expected, Check))
             break;
+        Hr = IDXGISwapChain_Present(O.Chain, 1, 0);
+        if (!Worked(Scene, Hr, "Present"))
+            break;
+        if (Hr == DXGI_STATUS_OCCLUDED) /* A success code, but the frame was not presented. */
+        {
+            SceneError(Scene, "Present reports that the window is not visible");
+            break;
+        }
         if (Check)
         {
+            const double Begun = Now();
+
             CheckScreen(Scene, Window, &Expected);
             CheckDone(Scene, Begun);
         }

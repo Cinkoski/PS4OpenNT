@@ -486,7 +486,7 @@ ps4d3d11test sync
 | `sync_draw_run` | long runs of overlapping and blended draws, with target changes | `GfxDrawBatch=2` |
 | `sync_update_buffer`, `sync_update_texture` | `UpdateSubresource` of parts and of the whole between draws | `UmdStagedUpdates` |
 | `sync_discard_constants`, `sync_discard_vertices`, `sync_discard_texture` | 256 to 1024 discards of a resource in use | the rename rings of `ps4d3d11` |
-| `sync_memory_pressure` | 288 MiB of targets in turn, more than the 192 MiB memory segment | the wait in `DxgkRender`, VidMm |
+| `sync_memory_pressure` | 288 MiB of targets in turn that the driver keeps out of VRAM, more than the 192 MiB RAM segment | the wait in `DxgkRender`, VidMm |
 
 `sync_memory_pressure` prints the number of textures and passes. A value that is too low by one
 pass means that a command buffer was lost. It stops after 20 seconds, and after two passes at
