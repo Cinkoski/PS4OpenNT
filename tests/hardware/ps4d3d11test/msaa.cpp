@@ -1021,9 +1021,20 @@ template <UINT SAMPLES> static void Layered(Test &T)
         T.Fail("%u samples:%s", SAMPLES, Errors);
 }
 
+/* A program that SSH or a service starts may have no desktop that the screen shows. */
+static bool HasVisibleDesktop(void)
+{
+    USEROBJECTFLAGS Flags = {};
+    DWORD Bytes = 0;
+    HWINSTA Station = GetProcessWindowStation();
+
+    return Station != NULL && GetUserObjectInformationA(Station, UOI_FLAGS, &Flags, sizeof(Flags), &Bytes) &&
+           (Flags.dwFlags & WSF_VISIBLE) != 0;
+}
+
 /* A chain whose buffers have samples. DXGI resolves each frame into its own image and copies, or
  * for the last two formats converts, that image for the window. The driver sees no other blit. */
-static bool PresentSamples(Test &T, HWND Window, const ColorFormat &Format, UINT Samples)
+static bool PresentSamples(Test &T, HWND Window, const ColorFormat &Format, UINT Samples, bool *Occluded)
 {
     DXGI_SWAP_CHAIN_DESC Desc = {};
     IDXGIDevice *Device = NULL;
@@ -1081,7 +1092,7 @@ static bool PresentSamples(Test &T, HWND Window, const ColorFormat &Format, UINT
         Hr = Chain->Present(0, 0);
         if (Hr == DXGI_STATUS_OCCLUDED)
         {
-            T.Skip("the window is not visible, so nothing was presented");
+            *Occluded = true;
             return false;
         }
         if (!T.Check(Hr, "Present"))
@@ -1103,8 +1114,14 @@ template <UINT SAMPLES> static void SwapChain(Test &T)
     ID3D11PixelShader *Resolve;
     ID3D11Buffer *Constants;
     char Errors[480] = "";
+    bool Occluded = false;
     HWND Window;
 
+    if (!HasVisibleDesktop())
+    {
+        T.Skip("the program has no visible desktop, so nothing can be presented; start it in the logon session");
+        return;
+    }
     T.Targets(SIZE, SIZE);
     T.Vs(TriangleVs);
     T.Topology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1126,15 +1143,18 @@ template <UINT SAMPLES> static void SwapChain(Test &T)
             sprintf(Errors + strlen(Errors), " %s:unsupported", Formats[n].Name);
             continue;
         }
-        if (!PresentSamples(T, Window, Formats[n], SAMPLES))
+        if (!PresentSamples(T, Window, Formats[n], SAMPLES, &Occluded))
             break;
         T.Ctx->PSSetConstantBuffers(0, 1, &Constants);
         ReadTo(T, 0, Resolve);
         Judge(T, Formats[n].Name, Tiles, 1, Errors, sizeof(Errors));
     }
     DestroyWindow(Window);
+    /* A wrong buffer counts even if a later Present found the window hidden. */
     if (Errors[0])
         T.Fail("%u samples:%s", SAMPLES, Errors);
+    else if (Occluded)
+        T.Skip("the window is not visible, so nothing was presented");
 }
 
 #define TARGETS (GATE_MSAA | GATE_MSAA_DEPTH | GATE_MSAA_TARGETS)

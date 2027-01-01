@@ -412,7 +412,7 @@ channel and `bb` is the sample. For depth, bit 0 is the depth and bit 1 the sten
 | `msaa_4x_opaque_formats`, `msaa_8x_opaque_formats` | `msaa`, `msaa-formats`, `msaa-opaque` | `B5G6R5_UNORM`, `B8G8R8X8_UNORM`, `B8G8R8X8_UNORM_SRGB` |
 | `msaa_4x_typeless`, `msaa_8x_typeless` | `msaa`, `msaa-formats` | sRGB and UNORM views of typeless RGBA8 and BGRA8 |
 | `msaa_4x_depth_planes`, `msaa_8x_depth_planes` | `msaa`, `msaa-depth` | depth and stencil of the four typeless depth formats |
-| `msaa_4x_swap_chain`, `msaa_8x_swap_chain` | `msaa` | windowed swap chains of RGBA8, BGRA8, `R10G10B10A2_UNORM` and `R16G16B16A16_FLOAT`; needs a visible desktop |
+| `msaa_4x_swap_chain`, `msaa_8x_swap_chain` | `msaa` | windowed swap chains of RGBA8, BGRA8, `R10G10B10A2_UNORM` and `R16G16B16A16_FLOAT`; `SKIP` without a visible desktop. They check the buffer, not the screen |
 | `msaa_*_mrt` | `msaa`, `msaa-depth`, `msaa-targets` | several targets at once, up to eight |
 | `msaa_*_color_array`, `msaa_*_depth_array` | same | slices of color and depth arrays |
 | `msaa_*_layers` | same | layers that a geometry shader selects |
