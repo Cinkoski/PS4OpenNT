@@ -485,7 +485,7 @@ class SessionTest(unittest.TestCase):
 
     def test_missing_counters_are_a_problem(self):
         self.scenario({"name": "a", "run": []}, {"name": "b", "run": [], "allow_reset": True})
-        with mock.patch(f"{__name__}.STATE", "faults={} tdrs=0\r\n"):
+        with mock.patch.dict(globals(), {"STATE": "faults={} tdrs=0\r\n"}):
             result = self.session(only=["a", "b"])
         self.assertEqual(result["scenarios"][0]["problems"],
                          ["'ps4ctl gpu state' did not show vm_faults="])
