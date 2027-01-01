@@ -142,6 +142,26 @@ They print one `PASS` or `FAIL` line per case and append to
 `C:\PS4-Tests\ps4d3d9test-x64.log` and `ps4d3d9test-x86.log`. The first line must say
 `ps4d3d9.dll loaded`; otherwise another Direct3D 9 implementation ran the cases.
 
+## Memory tests
+
+`ps4memtest` checks the eviction and the budget of the video memory manager through the
+Direct3D 11 driver. Both builds are in the same folders as the other tests and append to
+`C:\PS4-Tests\ps4memtest-x64.log` and `ps4memtest-x86.log`.
+
+| Case | Checks |
+|---|---|
+| `budget` | the budget of a process shrinks while another process holds video memory, by no more than that memory; it follows a reservation, and grows again after the other process has ended |
+| `pressure` | 320 MiB of buffers for the RAM pool and more textures and buffers than the VRAM (at most 1 GiB) keep their data, while eight of them stay in use and the others are idle for over a second |
+
+The `evicted:` lines of `pressure` say what the driver reports as evicted. They are
+information, not a result. A wrong pattern is a lost or mixed-up allocation. A step may take
+60 seconds and a case 10 minutes. `pressure` is skipped with too little free RAM, `budget` on a
+driver without a local video memory budget. The exit codes are those of `ps4d3d11test`.
+
+The restarts with memory probes are in
+[`scenarios/memory.json`](../../tests/hardware/ps4-lan/scenarios/memory.json); the
+[memory plan](../plans/gpu-memory-redesign.md#console-probes) explains their lines.
+
 ## Direct3D 11 tests
 
 `ps4d3d11test` checks the feature level 10 geometry shader, stream output and
