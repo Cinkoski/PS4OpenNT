@@ -128,7 +128,7 @@ Only `name` is required. Names are unique in all files.
 
 A scenario fails when a case fails, when a program hangs or passes no case, when a case that `args`
 names by its full name is skipped, when a line is missing or forbidden, or when `faults`, `tdrs` or
-`vm_faults` of `ps4ctl gpu state` grow during its programs. Its folder in the session has the output
+`vm_faults` of `ps4ctl gpu state` grow during its programs or cannot be read. Its folder in the session has the output
 of the programs, `ps4gpu.log`, `lastboot.log`, `gpu-state-before.txt`, `gpu-state-after.txt` and the
 `C:\Windows\Temp\ps4umd-*.log` of that start. With `class` values it also has `driver-key.txt`, with
 what the driver wrote to its key, such as `WddmGpuVaProbeLast`. If the console does not come back from
@@ -137,6 +137,8 @@ key and saves it in its own folder before it changes anything there.
 
 The summary also lists the cases that were skipped for another reason than a closed driver gate, for
 example without a desktop. They fail only under the rule above.
+
+All expressions of a scenario have 60 seconds for each log; a slower one ends the session.
 
 The values are in place for one start of the driver and are put back right after it, before the
 programs run, so a hang does not repeat them. Values that begin with `Umd` stay until the programs

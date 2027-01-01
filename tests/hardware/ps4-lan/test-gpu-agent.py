@@ -37,6 +37,7 @@ class AgentTest(unittest.TestCase):
         self.artifacts = [{"id": 7, "name": "ps4-drivers-merge", "expired": False}]
         self.statuses, self.comments, self.sessions = {}, [], []
         self.verdict, self.reason, self.blocked = "pass", "no new failure", None
+        self.outcome = "finished"
         for patch in (mock.patch.object(AGENT.subprocess, "run", self.gh),
                       mock.patch.object(AGENT.SESSION, "run_session", self.run_session),
                       mock.patch.object(AGENT.SESSION.Session, "preflight", self.preflight)):
@@ -49,11 +50,11 @@ class AgentTest(unittest.TestCase):
 
     def run_session(self, address, package, output, **options):
         self.assertEqual(package.read_bytes(), b"zip")
-        (output / "02-gates-on").mkdir(parents=True)
+        (output / "02-gates-on").mkdir(parents=True, exist_ok=True)
         (output / "02-gates-on/ps4gpu.log").write_text(
             "boot fine\nGFX7 hang ``` of 192.168.1.50 at 00:11:22:33:44:55\n")
         self.sessions.append(options)
-        program = {"name": "ps4d3d9test-x64", "outcome": "finished", "detail": "exit code 0",
+        program = {"name": "ps4d3d9test-x64", "outcome": self.outcome, "detail": "exit code 0",
                    "cases": {"one": "PASS"}, "lines": {}, "exit_code": 0}
         return {"verdict": self.verdict, "reason": self.reason, "console": "ready",
                 "left_behind": self.verdict == "lost", "left_out": [], "compared": False,
@@ -127,6 +128,32 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([path for path, _ in self.comments], ["issues/1/comments"])
         self.poll()
         self.assertEqual(len(self.sessions), 1, "a tested commit was tested again")
+
+    def test_baseline_needs_finished_programs(self):
+        self.verdict = "fail"
+        self.pull(1, "a", [GPU_FILE])
+        self.outcome = "fail"
+        self.poll()
+        self.assertFalse((self.state / "baseline.json").exists())
+        self.statuses.clear()
+        self.outcome = "finished"  # some cases failed
+        self.poll()
+        self.assertTrue((self.state / "baseline.json").exists())
+
+    def test_baseline_without_scenarios_is_replaced(self):
+        baseline = self.state / "baseline.json"
+        old = json.dumps({"commit": "main", "programs": []})
+        self.pull(1, "a", [GPU_FILE])
+        for outcome, exists in (("finished", True), ("hang", False)):
+            self.sessions.clear()
+            baseline.write_text(old)
+            self.statuses["main"] = [
+                {"context": AGENT.CONTEXT, "state": "success", "description": "old"}]
+            self.outcome = outcome
+            self.poll()
+            self.assertEqual(self.sessions[0]["baseline"], None)
+            self.poll()
+            self.assertEqual((len(self.sessions), baseline.exists()), (1, exists))
 
     def test_only_chosen_pull_requests_are_tested_and_tested_again(self):
         self.with_baseline()

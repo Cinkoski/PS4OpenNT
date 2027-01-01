@@ -120,6 +120,11 @@ class FakeConsole(CONSOLE.Console):
         if match := re.fullmatch(r'"(.+?)\\gates.exe" -gates ?(\w*)', command):
             assert match[1].lower() + "\\gates.exe" in self.files
             self.gates = match[2] or self.gates
+            adapter = self.registry.setdefault(ADAPTER.lower(), {})
+            if match[2] == "on":
+                adapter["gfxtessprobe"] = "REG_DWORD", "0x1"
+            elif match[2] == "off":
+                adapter.pop("gfxtessprobe", None)
             return f"Driver key: {ADAPTER}\r\n"
         if command.endswith('hash.cmd"'):
             lines = []
@@ -439,6 +444,59 @@ class SessionTest(unittest.TestCase):
         self.assertIn("tdrs=0", (folder / "gpu-state-after.txt").read_text())
         self.console.files.pop("c:\\windows\\temp\\ps4umd-d3d9-12.log")
         self.assert_untouched()
+
+    def test_original_gate_value_survives(self):
+        self.console.registry[ADAPTER.lower()] = {"gfxtessprobe": ("REG_DWORD", "0x1")}
+        self.registry = json.dumps(self.console.registry)
+        self.scenario({"name": "gate", "registry": {"class": {"GfxTessProbe": 0}}})
+        self.assertEqual(self.session(only=["gate"])["verdict"], "pass")
+        self.assertEqual([values["gfxtessprobe"] for values in self.console.driver_values], [0, 1])
+        self.assert_untouched()
+
+        self.console.on_boot = lambda _count: setattr(self.console, "dead", True)
+        self.assertEqual(self.session(only=["gate"])["verdict"], "lost")
+        self.console.dead, self.console.on_boot = False, None
+        GPU.restore_session("192.0.2.1", self.root / "session-2/previous", self.root / "restore",
+                            ssh_config="config")
+        self.assert_untouched()
+
+    def test_slow_regular_expression_is_stopped(self):
+        self.console.log = "a" * 1000 + "!\n"
+        self.scenario({"name": "slow", "run": [], "forbid": ["^(a+)+$"]})
+        with mock.patch.object(GPU, "SEARCH_LIMIT", 2):
+            result = self.session(only=["slow"])
+        self.assertEqual(result["verdict"], "error")
+        self.assertIn("take too long: ^(a+)+$", result["reason"])
+        self.assert_untouched()
+
+    def test_architecture_of_a_run(self):
+        run = {"program": "ps4d3d9test", "arch": None}
+        self.scenario({"name": "null", "run": [run]})
+        programs = self.session(only=["null"])["scenarios"][0]["programs"]
+        self.assertEqual([program["name"] for program in programs],
+                         ["ps4d3d9test-x64", "ps4d3d9test-x86"])
+        original = GPU.test_programs
+        with mock.patch.object(GPU, "test_programs", lambda files: {
+                name: {"x64": found["x64"]} for name, found in original(files).items()}):
+            self.scenario({"name": "null", "run": [{**run, "arch": "x86"}]})
+            result = self.session(only=["null"])
+        self.assertEqual((result["verdict"], result["scenarios"][0]["reason"]),
+                         ("error", "this build has no ps4d3d9test x86"))
+
+    def test_missing_counters_are_a_problem(self):
+        self.scenario({"name": "a", "run": []}, {"name": "b", "run": [], "allow_reset": True})
+        with mock.patch(f"{__name__}.STATE", "faults={} tdrs=0\r\n"):
+            result = self.session(only=["a", "b"])
+        self.assertEqual(result["scenarios"][0]["problems"],
+                         ["'ps4ctl gpu state' did not show vm_faults="])
+        self.assertEqual(result["scenarios"][1]["verdict"], "pass")
+
+    def test_unfinished_program_is_no_baseline(self):
+        text = "ps4d3d9.dll NOT loaded\r\nFAIL one: wrong\r\n"
+        self.session({**GOOD, "ps4d3d9test-x64": (1, text)})
+        baseline = GPU.read_baseline(self.root / "session-1/results.json")
+        self.assertNotIn("ps4d3d9test-x64", baseline["gates-on"]["cases"])
+        self.assertIn("ps4d3d9test-x86", baseline["gates-on"]["cases"])
 
     def test_values_of_a_lost_session_are_restored_by_the_next(self):
         def die(_count):
