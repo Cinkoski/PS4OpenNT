@@ -70,7 +70,12 @@ Every session runs a list of scenarios, each after its own warm restart:
 3. The [scenario files](#scenarios) of the tested commit.
 
 A test program is every `ps4<name>test.exe` in the driver package, so a new one in
-`package/components.json` runs without a change here.
+`package/components.json` runs without a change here. `ps4d3d11test` and then `ps4wined3d11test`
+run last, because a hang ends the scenario.
+
+`ps4wined3d11test` has [tests of Wine](hardware.md#direct3d-11-tests-of-wine). Without names it runs
+a short list that is unlikely to hang the GPU; a scenario can name others. Some tests fail with a
+correct driver too, so look at them in the first run of `main`.
 
 Before the first pull request, and when the drivers or tests on `main` have changed, the agent
 tests `main`. The newest complete run of `main` is the baseline. A case that fails there too does

@@ -660,6 +660,34 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "pass")
         self.assertEqual([len(item["programs"]) for item in result["scenarios"]], [6, 6, 2])
 
+    def test_wine_tests_run_last_and_need_the_ps4_driver(self):
+        manifest = json.loads((self.package / "manifest.json").read_text())
+        for folder in ("System32", "SysWOW64"):
+            path = f"Windows/{folder}/ps4wined3d11test.exe"
+            (self.package / path).write_bytes(b"wine")
+            manifest["files"].append({"path": path, "sha256": GPU.digest(b"wine")})
+        (self.package / "manifest.json").write_text(json.dumps(manifest))
+        # Output of the real program, with the driver of the console.
+        text = ("=== ps4wined3d11test x64, 2027-01-01 12:00:00 ===\r\n"
+                "  ps4d3d11.dll: C:\\Windows\\System32\\ps4d3d11.dll, 5 bytes\r\n"
+                "RUN  test_blend\r\nPASS test_blend (9 ms, 21 checks, 0 parts skipped)\r\n"
+                "RUN  test_scissor\r\n  d3d11.c:1: Test failed: Got 0x1.\r\n"
+                "FAIL test_scissor: 1 of 30 checks failed; first: d3d11.c:1: Test failed: Got 0x1.\r\n")
+        names = ["ps4wined3d11test-x64", "ps4wined3d11test-x86"]
+        result = self.session({**GOOD, names[0]: (1, text), names[1]: (1, text)},
+                              skip=["test_texture"])
+        programs = result["scenarios"][0]["programs"]
+        self.assertEqual([program["name"] for program in programs], [*GOOD, *names])
+        self.assertEqual(programs[4]["cases"], {"test_blend": "PASS", "test_scissor": "FAIL"})
+        self.assertEqual(programs[4]["outcome"], "finished")
+        self.assertIn("ps4wined3d11test.exe -skip test_texture", self.commands()[4])
+        result = self.session({**GOOD, names[0]: (3, (
+            text + "RUN  test_x\r\nFAIL test_x: GPU timeout, the device was lost\r\n"))})
+        self.assertEqual((result["verdict"], len(result["scenarios"][0]["programs"])), ("hang", 5))
+        text = text.replace("C:\\Windows\\System32\\ps4d3d11.dll", "not loaded")
+        result = self.session({**GOOD, names[0]: (0, text), names[1]: (0, text)})
+        self.assertIn("the PS4 driver was not in use", json.dumps(result))
+
     def test_scenarios_come_with_the_zip_of_the_build(self):
         archive = self.root / "artifact.zip"
         with zipfile.ZipFile(archive, "w") as stream:

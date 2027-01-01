@@ -56,7 +56,10 @@ ARCHITECTURES = {"System32": "x64", "SysWOW64": "x86"}
 # What the output of a program must have, or another implementation ran the cases.
 DRIVER_IN_USE = {"ps4d3d9test": r"ps4d3d9\.dll loaded",
                  "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\",
+                 "ps4wined3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\",
                  "ps4memtest": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": r"ps4ogl\.dll loaded"}
+# A hang ends a scenario, so the longest and riskiest programs run last. They know -skip.
+LAST = ("ps4d3d11test", "ps4wined3d11test")
 SCENARIOS = "tests/hardware/ps4-lan/scenarios"
 # Every session starts with these two, in this order.
 BASE = ({"name": "default-gates"}, {"name": "gates-on", "gates": "on"})
@@ -180,14 +183,14 @@ def load_package(source, destination):
 
 
 def test_programs(files):
-    """Return {program: {architecture: path}}. The longest and riskiest one comes last."""
+    """Return {program: {architecture: path}} in the order of the runs."""
     found = {}
     for path in files:
         match = PROGRAM_PATH.fullmatch(path)
         if match:
             found.setdefault(match[2], {})[ARCHITECTURES[match[1]]] = path
     return {name: dict(sorted(found[name].items()))
-            for name in sorted(found, key=lambda name: (name == "ps4d3d11test", name))}
+            for name in sorted(found, key=lambda name: (name in LAST, name))}
 
 
 # ------------------------------------------------------------- scenarios ----
@@ -724,7 +727,7 @@ class Session:
         self.console.remote_cmd(
             f'if exist "{remote_log}" move /y "{remote_log}" "{remote_log}.old"')
         command = " ".join(["C:\\" + self.programs[name][arch].replace("/", "\\"), *args])
-        if name == "ps4d3d11test":
+        if name in LAST:
             command += "".join(f" -skip {case}" for case in self.skip)
         detail = None
         # The first value of an option wins, and a busy console may answer late.
@@ -1073,7 +1076,8 @@ def main():
     parser.add_argument("--baseline", type=Path,
                         help="results.json of an earlier run; its failures do not count")
     parser.add_argument("--skip", action="append", default=[], metavar="CASE",
-                        help="leave out a case, suite or prefix* of ps4d3d11test; repeatable")
+                        help="leave out a case, suite or prefix* of "
+                             + " or ".join(LAST) + "; repeatable")
     parser.add_argument("--only", action="append", default=[], metavar="SCENARIO",
                         help="run only this scenario and those that it comes after; repeatable")
     parser.add_argument("--scenarios", type=Path, metavar="FOLDER",

@@ -193,6 +193,7 @@ class AgentTest(unittest.TestCase):
 
     def test_new_tests_and_scenarios_are_tested(self):
         for path in ("tests/hardware/ps4ogltest/main.c",
+                     "tests/hardware/ps4wined3d11test/default-tests.txt",
                      "tests/hardware/ps4-lan/scenarios/opengl.json"):
             self.assertTrue(AGENT.TESTED.match(path), path)
         self.assertFalse(AGENT.TESTED.match("tests/hardware/ps4-lan/console.py"))

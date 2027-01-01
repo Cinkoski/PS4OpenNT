@@ -278,7 +278,8 @@ def main():
     parser.add_argument("--state", type=Path, default=ROOT / "out/gpu-agent",
                         help="folder for the baseline and the logs")
     parser.add_argument("--skip", action="append", default=[], metavar="CASE",
-                        help="leave out a case, suite or prefix* of ps4d3d11test; repeatable")
+                        help="leave out a case, suite or prefix* of "
+                             + " or ".join(SESSION.LAST) + "; repeatable")
     parser.add_argument("--interval", type=int, default=120,
                         help="seconds between looks at a missing build or console")
     args = parser.parse_args()
