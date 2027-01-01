@@ -236,17 +236,17 @@ class LiveDeploymentTest(unittest.TestCase):
     def run_with(self, run, action):
         """Run an action against a fake subprocess.run and a clock that only sleeps move."""
         clock = [0.0]
-        saved = DEPLOY.subprocess.run, DEPLOY.time.sleep, DEPLOY.time.monotonic
+        saved = DEPLOY.subprocess.run, DEPLOY.CONSOLE.time.sleep, DEPLOY.CONSOLE.time.monotonic
 
         def sleep(seconds):
             clock[0] += seconds
 
-        DEPLOY.subprocess.run, DEPLOY.time.sleep = run, sleep
-        DEPLOY.time.monotonic = lambda: clock[0]
+        DEPLOY.subprocess.run, DEPLOY.CONSOLE.time.sleep = run, sleep
+        DEPLOY.CONSOLE.time.monotonic = lambda: clock[0]
         try:
             action()
         finally:
-            DEPLOY.subprocess.run, DEPLOY.time.sleep, DEPLOY.time.monotonic = saved
+            DEPLOY.subprocess.run, DEPLOY.CONSOLE.time.sleep, DEPLOY.CONSOLE.time.monotonic = saved
 
     def warmboot(self, restart, reboots):
         """Run warmboot() on a fake console; restart is its ps4ctl result."""
