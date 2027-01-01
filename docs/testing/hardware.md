@@ -451,6 +451,7 @@ ps4d3d11test queries fl11_predicate*
 | Cases | Gates | Checks |
 |---|---|---|
 | `query_event`, `query_timestamps`, `query_occlusion` | none | event, time, exact sample counts of overlapping, empty and 1500-draw queries |
+| `query_timestamps_gpu` | `GfxTimestampProbe` | timestamps come from the GPU clock, at the frequency that the driver measured, and match a pause of 500 ms within 1% |
 | `query_statistics`, `query_statistics_gs` | `statistics`, the second also those of `gs` | all counters of the Direct3D 10 stages |
 | `query_so_draws` | those of `so` and `draw-auto` | a rasterized stream-output draw and `DrawAuto` under active queries; exact sample count |
 | `predicate_commands`, `predicate_deferred`, `predicate_rebound` | none | `SetPredication` with both results and both values, and with `NULL`, for each command: draws, clears, copies, updates, `GenerateMips`, `ResolveSubresource`; `Map` always runs |
@@ -473,14 +474,16 @@ A line `Draw: ran with result 1 value 1` names the command, the query result and
 `_gpu` cases pass on a console.
 
 `query_timestamps` prints the values and the frequency. The driver takes them from the CPU
-unless `GfxTimestampProbe` is `1`. To qualify the GPU clock, after which it can be on by
-default on a PS4 Slim:
+unless `GfxTimestampProbe` is `1`. `query_timestamps_gpu` fails if the probe ran but the values
+still come from the CPU, and skips if it did not run; `gpu-session.py` counts that skip as a
+failure unless it runs with `--default-gates`. Both cases fail if the clock is disjoint.
 
-1. Run `ps4d3d11test -gates on` and restart. `ps4gpu.log` must have
-   `GFX7 timestamps use N Hz (measured)` with nearly the same N in several boots. An earlier
-   run used 99,762,000 Hz.
-2. `query_timestamps` must print that frequency and `disjoint 0`, and pass. Repeat it after
-   several minutes of idle time and while another process renders.
+An automatic session covers the first step. To qualify the GPU clock, after which it can be
+on by default on a PS4 Slim:
+
+1. `query_timestamps_gpu` must pass with open gates in several sessions. Its log has the
+   frequency, which must be nearly the same each time. An earlier run used 99,762,000 Hz.
+2. Repeat it after several minutes of idle time and while another process renders.
 3. `dxgi_apitest query_order` with `PS4_D3D11_TIMESTAMP=1` must pass on a feature level 11_0
    device, which needs `GfxFeatureLevel11Test`.
 4. Repeat 2 after a recovered GPU reset (`tdrs` of the `PS4_WDDM_COUNTS` line of `ps4ctl` has grown), to

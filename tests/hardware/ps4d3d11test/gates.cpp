@@ -55,6 +55,9 @@ static const char ClassKey[] =
 static const char RunOnceKey[] = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 static const char RunOnceName[] = "ps4d3d11test";
 
+UINT GpuTimestampHz;
+bool KnowsGpuTimestampHz;
+
 static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
 {
     typedef NTSTATUS (APIENTRY *ESCAPE)(const D3DKMT_ESCAPE *);
@@ -135,6 +138,8 @@ static bool AskAdapter(HMODULE Gdi32, D3DKMT_HANDLE Adapter, UINT *Gates)
     if (Status < 0 || Info.Header.Status != 0)
         return false;
 
+    GpuTimestampHz = Info.ExperimentalTimestampHz;
+    KnowsGpuTimestampHz = true;
     *Gates = 0;
     for (UINT i = 0; i < ARRAYSIZE(InfoBits); ++i)
         if (Info.Header.Reserved & InfoBits[i].Bit)

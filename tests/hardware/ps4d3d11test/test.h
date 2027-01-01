@@ -114,6 +114,9 @@ void PredicatedCompute(Test &T);
 
 /* gates.cpp */
 extern const char *const GateNames[GATE_COUNT];
+/* Set by QueryGates. The frequency is 0 while timestamps come from the clock of the CPU. */
+extern UINT GpuTimestampHz;
+extern bool KnowsGpuTimestampHz;
 bool QueryGates(ID3D11Device *Device, UINT *Gates);
 int GateCommand(const char *Argument);
 

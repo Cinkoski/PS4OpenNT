@@ -230,6 +230,23 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "fail")
         self.assertEqual(len(result["problems"]), 2, result["problems"])
 
+    def test_cpu_timestamps_fail_when_the_gates_are_open(self):
+        skip = "SKIP query_timestamps_gpu: driver gate off: GfxTimestampProbe\r\n"
+        outputs = {**GOOD, "ps4d3d11test-x64": (0, D3D11 + skip)}
+        result = self.session(outputs)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(len(result["problems"]), 1, result["problems"])
+        self.assertIn("GfxTimestampProbe did not run", result["problems"][0])
+        self.assertEqual(self.session(outputs, gates=False)["verdict"], "pass")
+
+    def test_unexplained_skips_are_listed(self):
+        text = D3D11 + "SKIP c: hr=0x1, driver gate off: tess (x)\r\nSKIP d: no visible desktop\r\n"
+        result = self.session({**GOOD, "ps4d3d11test-x64": (0, text)})
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(result["programs"][2]["skips"],
+                         ["SKIP b: gate", "SKIP d: no visible desktop"])
+        self.assertIn("ps4d3d11test-x64: SKIP d: no visible desktop", GPU.summary(result))
+
     def test_other_driver_is_a_failure(self):
         text = D3D9.replace("loaded", "NOT loaded: the results are not those of the PS4 driver")
         self.assertEqual(self.session({**GOOD, "ps4d3d9test-x64": (0, text)})["verdict"], "fail")
