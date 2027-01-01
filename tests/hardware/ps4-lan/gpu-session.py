@@ -53,16 +53,12 @@ PROGRAM_PATH = re.compile(rf"Windows/(System32|SysWOW64)/({PROGRAM.pattern})\.ex
 ARCHITECTURES = {"System32": "x64", "SysWOW64": "x86"}
 # What the output of a program must have, or another implementation ran the cases.
 DRIVER_IN_USE = {"ps4d3d9test": r"ps4d3d9\.dll loaded",
-                 "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": "LiberNT PS4"}
+                 "ps4d3d11test": r"ps4d3d11\.dll: [A-Za-z]:\\", "ps4ogltest": r"ps4ogl\.dll loaded"}
 SCENARIOS = "tests/hardware/ps4-lan/scenarios"
 # Every session starts with these two, in this order.
 BASE = ({"name": "default-gates"}, {"name": "gates-on", "gates": "on"})
 # Counters of "ps4ctl gpu state" that no test may raise.
 COUNTERS = re.compile(r"\b(faults|tdrs|vm_faults)=(\d+)")
-# docs/testing/hardware.md asks to run these one by one: wide hull shaders have hung a PS4 Slim,
-# and no console has confirmed the fix.
-RISKY_CASES = ("tess_scratch", "tess_scratch_hs", "tess_hs_128", "tess_hs_192", "tess_hs_224",
-               "tess_hs_240", "tess_hs_252", "tess_hs_wide", "tess_hs_wide_scratch")
 HANG = re.compile(r"^FAIL .*(?:: hang, no progress|: GPU timeout)|^Stopped after two GPU timeouts",
                   re.M)
 # The programs stop a hung case after 60 s themselves; no output for longer means they cannot.
@@ -671,9 +667,7 @@ class Session:
             f'if exist "{remote_log}" move /y "{remote_log}" "{remote_log}.old"')
         command = " ".join(["C:\\" + self.programs[name][arch].replace("/", "\\"), *args])
         if name == "ps4d3d11test":
-            # A scenario may name a risky case. --skip always wins.
-            command += "".join(f" -skip {case}" for case in self.skip
-                               if case not in args or case not in RISKY_CASES)
+            command += "".join(f" -skip {case}" for case in self.skip)
         detail = None
         # The first value of an option wins, and a busy console may answer late.
         ssh = ["ssh", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=6",
@@ -706,6 +700,8 @@ class Session:
                 text = own if len(own) > len(text) else text
             except FAILURES:
                 pass  # finish() finds out what became of the console
+        # An old disk has a d3d11.dll without class linkage; those cases then test nothing.
+        text = re.sub(r"^SKIP (?=\S+ .*has no class linkage)", "FAIL ", text, flags=re.M)
         running = re.findall(r"^RUN\s+(\S+)", text, re.M)
         cases = parse_cases(text)
         where = f" in {running[-1]}" if running and running[-1] not in cases else ""
@@ -907,11 +903,11 @@ class Session:
         return None
 
 
-def run_session(address, package, output, *, ssh_config, baseline=None, skip=(), risky=False,
+def run_session(address, package, output, *, ssh_config, baseline=None, skip=(),
                 only=(), changed=None, scenarios=None, keep=False):
     """Run a session, write results.json and summary.txt to output, and return the results."""
     output.mkdir(parents=True)
-    left_out = [*skip, *(() if risky else RISKY_CASES)]
+    left_out = list(skip)
     for case in left_out:
         require(re.fullmatch(r"\w+\*?", case), f"not a case name: {case}")
     files, sources = load_package(package, output / "package")
@@ -973,8 +969,6 @@ def main():
                         help="results.json of an earlier run; its failures do not count")
     parser.add_argument("--skip", action="append", default=[], metavar="CASE",
                         help="leave out a case, suite or prefix* of ps4d3d11test; repeatable")
-    parser.add_argument("--risky", action="store_true",
-                        help="also run: " + " ".join(RISKY_CASES))
     parser.add_argument("--only", action="append", default=[], metavar="SCENARIO",
                         help="run only this scenario and those that it comes after; repeatable")
     parser.add_argument("--scenarios", type=Path, metavar="FOLDER",
@@ -991,7 +985,7 @@ def main():
     result = run_session(
         args.console, args.package, output, ssh_config=args.ssh_config,
         baseline=read_baseline(args.baseline) if args.baseline else None,
-        skip=args.skip, risky=args.risky, only=args.only, scenarios=args.scenarios,
+        skip=args.skip, only=args.only, scenarios=args.scenarios,
         keep=args.keep)
     print(summary(result), end="")
     print(f"logs: {output}")

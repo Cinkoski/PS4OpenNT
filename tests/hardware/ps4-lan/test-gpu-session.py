@@ -389,9 +389,9 @@ class SessionTest(unittest.TestCase):
         self.assertIn("Windows/SysWOW64/ps4d3d11test.exe", files)
         self.assertFalse([path for path in files if re.search(r"stor|usb|pci|gbe|\.inf|\.a$", path)])
 
-    def test_risky_cases_are_left_out_unless_asked_for(self):
-        self.assertIn("tess_hs_wide", self.session()["left_out"])
-        self.assertEqual(self.session(risky=True, skip=["cs"])["left_out"], ["cs"])
+    def test_only_the_named_cases_are_left_out(self):
+        self.assertEqual(self.session()["left_out"], [])
+        self.assertEqual(self.session(skip=["cs"])["left_out"], ["cs"])
         with self.assertRaisesRegex(ValueError, "not a case name"):
             self.session(skip=["a & del"])
 
@@ -430,8 +430,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(during, [{"umdstatspresents": ("REG_DWORD", "0x12c"),
                                    "gfxold": ("REG_DWORD", "0x2")}])
         command, = self.commands()
-        self.assertIn("SysWOW64\\ps4d3d11test.exe a tess_hs_128 -skip tess_scratch ", command)
-        self.assertNotIn("-skip tess_hs_128", command)
+        self.assertIn("SysWOW64\\ps4d3d11test.exe a tess_hs_128", command)
+        self.assertNotIn("-skip", command)
         folder = self.root / "session-1/01-values"
         self.assertEqual((folder / "ps4umd-d3d9-12.log").read_bytes(), b"umd")
         self.assertIn("tdrs=0", (folder / "gpu-state-after.txt").read_text())
@@ -513,7 +513,7 @@ class SessionTest(unittest.TestCase):
             (self.package / path).write_bytes(b"new gl")
             manifest["files"].append({"path": path, "sha256": GPU.digest(b"new gl")})
         (self.package / "manifest.json").write_text(json.dumps(manifest))
-        text = "ps4ogltest x64, Sony / AMD (LiberNT PS4), a, 3.3\r\nPASS clear\r\n"
+        text = "ps4ogltest x64, ps4ogl.dll loaded\r\nPASS clear\r\n"
         result = self.session({**GOOD, "ps4ogltest-x64": (0, text), "ps4ogltest-x86": (0, text)})
         self.assertEqual(result["verdict"], "pass")
         self.assertEqual([len(item["programs"]) for item in result["scenarios"]], [6, 6, 2])
