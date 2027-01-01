@@ -17,6 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN_FILE = ROOT / "integration/libernt/LIBERNT_REVISION"
+# Raise this, also in prepare-libernt-sdk.py and ps4nt.py, when the contents of an
+# SDK change without a new LiberNT revision. They then replace an older SDK.
+SDK_FORMAT = 2
 
 
 def run(*args: str, cwd: Path | None = None) -> str:
@@ -147,6 +150,13 @@ def main() -> int:
             source / "sdk/lib/crt/startup" / runtime_source,
             runtime_root / runtime_source,
         )
+    # Wine's Direct3D 11 tests, which tests/hardware/ps4wined3d11test compiles.
+    test_root = output / "tests/d3d11"
+    test_root.mkdir(parents=True)
+    shutil.copy2(
+        source / "modules/rostests/winetests/d3d11/d3d11.c",
+        test_root / "d3d11.c",
+    )
 
     archives: list[dict[str, str]] = []
     for archive in sorted(
@@ -204,7 +214,7 @@ def main() -> int:
 
     shutil.copy2(ROOT / "cmake/LiberNTSdkConfig.cmake", cmake_root)
     manifest = {
-        "format": 1,
+        "format": SDK_FORMAT,
         "revision": actual,
         "arch": arch,
         "build_type": cache.get("CMAKE_BUILD_TYPE", ""),

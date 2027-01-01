@@ -45,6 +45,8 @@ if not WINDOWS:
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ROOT / "package/components.json"
 PIN = (ROOT / "integration/libernt/LIBERNT_REVISION").read_text(encoding="ascii").strip()
+# The same as in export-libernt-sdk.py.
+SDK_FORMAT = 2
 LIBERNT_URL = "https://github.com/LiberNT/LiberNT.git"
 BUILD_NAME = "output-Clang-amd64-release"
 # Test builds that must never be selected by "all".
@@ -215,7 +217,8 @@ class Builder:
             manifest = json.loads((self.sdk / arch / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        return manifest.get("revision") == PIN and manifest.get("arch") == arch
+        return (manifest.get("format") == SDK_FORMAT and manifest.get("revision") == PIN
+                and manifest.get("arch") == arch)
 
     def build(self, selection: Selection) -> None:
         """Build the selected components and stage only those as a package."""
