@@ -22,6 +22,9 @@ A normal component must:
 5. avoid `REACTOS_SOURCE_DIR`, in-tree source injection and LiberNT-private
    source paths.
 
+`tests/hardware/ps4wined3d11test` compiles Wine's `d3d11.c`. It follows the same
+rule: the export copies this file to `tests/d3d11` of the SDK.
+
 PS4 GPU components additionally have a runtime boundary:
 
 1. user-mode drivers use their own `DllMain` and standard UMD exports
