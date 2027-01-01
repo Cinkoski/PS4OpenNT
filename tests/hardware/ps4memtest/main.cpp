@@ -463,6 +463,14 @@ static bool AskSelf(D3DKMT_QUERYVIDEOMEMORYINFO *Info)
     return Status >= 0 || Finish(FAILED, "D3DKMTQueryVideoMemoryInfo returned 0x%08lx", (ULONG)Status);
 }
 
+/* Ends the other process even if one of its GPU calls never returns. */
+static DWORD WINAPI ChildWatchdog(void *)
+{
+    Sleep(CHILD_TIMEOUT + STEP_TIMEOUT);
+    TerminateProcess(GetCurrentProcess(), 3);
+    return 0;
+}
+
 /* The other process: hold memory and use it until the parent has read its budget. */
 static int Child(const char *Argument)
 {
@@ -474,6 +482,13 @@ static int Child(const char *Argument)
 
     if (State == NULL)
         return 2;
+    HANDLE Thread = CreateThread(NULL, 0, ChildWatchdog, NULL, 0, NULL);
+    if (Thread == NULL)
+    {
+        _snprintf(State->Error, sizeof(State->Error) - 1, "no watchdog (error %lu)", GetLastError());
+        return 1;
+    }
+    CloseHandle(Thread);
     Count = MIN(State->Bytes / BLOCK_BYTES, (UINT)ARRAYSIZE(Blocks));
     if (OpenDevice() && CreateStaging())
         for (i = 0; i < Count && CreateBlock(Blocks[i], KIND_BUFFER, i + 1); ++i)
