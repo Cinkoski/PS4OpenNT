@@ -753,6 +753,7 @@ static const struct
     {"limits", LimitCases, &LimitCaseCount, (D3D_FEATURE_LEVEL)0},
     {"msaa", MsaaCases, &MsaaCaseCount, (D3D_FEATURE_LEVEL)0},
     {"queries", QueryCases, &QueryCaseCount, (D3D_FEATURE_LEVEL)0},
+    {"sync", SyncCases, &SyncCaseCount, (D3D_FEATURE_LEVEL)0},
     /* Only the suites with 11_0 here need it. The others stay on 10_1 when the driver reports it,
      * so that their results can be compared with earlier runs. */
     {"tess", TessellationCases, &TessellationCaseCount, D3D_FEATURE_LEVEL_11_0},
@@ -920,8 +921,8 @@ static UINT RunCase(const Options &Options, const Case &Case, D3D_FEATURE_LEVEL 
 static void Usage(void)
 {
     puts("ps4d3d11test [options] [case | suite | prefix*]...\n"
-         "Without names every case runs. Suites: gs, so, srv, formats, mips, limits, msaa, queries, tess, cs, fl11,\n"
-         "omuav, linkage.\n"
+         "Without names every case runs. Suites: gs, so, srv, formats, mips, limits, msaa, queries, sync, tess, cs,\n"
+         "fl11, omuav, linkage.\n"
          "  -list             list the cases\n"
          "  -skip NAME        leave out a case, suite or prefix*\n"
          "  -gates            show which driver paths are open\n"

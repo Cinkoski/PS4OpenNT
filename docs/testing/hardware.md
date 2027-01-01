@@ -224,7 +224,7 @@ Both logs, complete, are the test result.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
-  `queries`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
+  `queries`, `sync`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
   group, `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -466,6 +466,31 @@ unless `GfxTimestampProbe` and `GfxTimestampHz` are set.
 DXVK on lavapipe ignores predicates and rejects the overflow predicate, so there the
 `predicate_*` cases fail except `predicate_hint`. It also draws nothing for rasterized
 stream output, so `query_so_draws*` fail as `so_vs_raster` does. It passes the others.
+
+### Order of draws and copies
+
+The `sync` cases change what a draw reads while the GPU is still busy with earlier draws. They
+need no gate, and the image must be the same with every value of `GfxEngineWait`,
+`GfxBufferCopies`, `GfxDrawBatch` and `UmdStagedUpdates`, so run them once per setting:
+
+```bat
+ps4d3d11test sync
+```
+
+| Cases | Checks | Look first at |
+|---|---|---|
+| `sync_copy_small_buffer` | a 64-byte copy before every draw | `GfxBufferCopies`, `GfxEngineWait` |
+| `sync_copy_large_buffer` | the same with 512 KiB, which always stays on SDMA | `GfxEngineWait` |
+| `sync_copy_texture_chain` | 250 draws that each read a copy of the last result | `GfxEngineWait`, `GfxBufferCopies` |
+| `sync_ping_pong` | 200 passes in which two textures take turns as target and source | `GfxDrawBatch` |
+| `sync_draw_run` | long runs of overlapping and blended draws, with target changes | `GfxDrawBatch=2` |
+| `sync_update_buffer`, `sync_update_texture` | `UpdateSubresource` of parts and of the whole between draws | `UmdStagedUpdates` |
+| `sync_discard_constants`, `sync_discard_vertices`, `sync_discard_texture` | 256 to 1024 discards of a resource in use | the rename rings of `ps4d3d11` |
+| `sync_memory_pressure` | 288 MiB of targets in turn, more than the 192 MiB memory segment | the wait in `DxgkRender`, VidMm |
+
+`sync_memory_pressure` prints the number of textures and passes. A value that is too low by one
+pass means that a command buffer was lost. It stops after 20 seconds, and after two passes at
+the earliest.
 
 ### Tessellation cases
 

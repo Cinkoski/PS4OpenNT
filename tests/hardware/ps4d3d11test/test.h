@@ -75,10 +75,10 @@ struct Case
 
 extern const Case GeometryCases[], StreamOutputCases[], SrvCases[], TessellationCases[], ComputeCases[],
                   FeatureLevelCases[], LimitCases[], MsaaCases[], QueryCases[], FormatCases[], FormatUavCases[],
-                  MipCases[], OmUavCases[], LinkageCases[];
+                  MipCases[], OmUavCases[], LinkageCases[], SyncCases[];
 extern const UINT GeometryCaseCount, StreamOutputCaseCount, SrvCaseCount, TessellationCaseCount, ComputeCaseCount,
                   FeatureLevelCaseCount, LimitCaseCount, MsaaCaseCount, QueryCaseCount,
-                  FormatCaseCount, FormatUavCaseCount, MipCaseCount, OmUavCaseCount, LinkageCaseCount;
+                  FormatCaseCount, FormatUavCaseCount, MipCaseCount, OmUavCaseCount, LinkageCaseCount, SyncCaseCount;
 
 /* srv.cpp */
 ID3D11ShaderResourceView *Texel(Test &T, UINT Color);
