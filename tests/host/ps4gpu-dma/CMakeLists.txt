@@ -22,6 +22,11 @@ target_include_directories(ps4gpu-fw-path-test PRIVATE
     "${REACTOS_HOST_SOURCE_ROOT}/sdk/include")
 target_compile_options(ps4gpu-fw-path-test PRIVATE -fshort-wchar)
 add_test(NAME ps4gpu.fw_path COMMAND ps4gpu-fw-path-test)
+add_executable(ps4gpu-record-table-test record-table-test.c)
+target_include_directories(ps4gpu-record-table-test PRIVATE
+    "${REACTOS_HOST_SOURCE_ROOT}/sdk/include"
+    "${REACTOS_HOST_SOURCE_ROOT}/drivers/directx/ps4gpu")
+add_test(NAME ps4gpu.record_table COMMAND ps4gpu-record-table-test)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)

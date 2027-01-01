@@ -168,7 +168,7 @@ Files: `ps4_wddm_dma.c`, `ps4_gfx3d.c`, `ps4_gfx7.c`. Modes keep their numbers; 
 
 ### Migration
 
-1. Table-driven validation of the current record. No format change.
+1. Table-driven validation of the current record. No format change. Done, not run on a console: `ps4_wddm_3d_slots.h` has one row per address. `ps4gpu.record_table` compares it with the replaced functions for every layout, flag, and operation. Two leftovers are kept and marked `FIXME`: a misaligned stream output or `DrawAuto` patch is refused only at submission, and a `DrawAuto` record accepts patches for unused UAVs.
 2. Internal decoded draw state; the IB builder consumes only that.
 3. New decoder and validator, with malformed-input tests.
 4. `UmdCommandRecord` switch (default 0) and the next free `PS4GPU_UMD_FEATURE_*` bit (17). A UMD without the bit uses the old record.

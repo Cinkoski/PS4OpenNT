@@ -223,6 +223,14 @@
       "artifacts": ["ps4d3d9test.exe"],
       "install_amd64": "Windows/System32",
       "install_i386": "Windows/SysWOW64"
+    },
+    {
+      "id": "ps4gpuloadtest",
+      "source": "tests/hardware/ps4gpuloadtest",
+      "architectures": ["amd64", "i386"],
+      "artifacts": ["ps4gpuloadtest.exe"],
+      "install_amd64": "Windows/System32",
+      "install_i386": "Windows/SysWOW64"
     }
   ],
   "driver_packages": [

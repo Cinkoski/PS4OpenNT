@@ -81,6 +81,7 @@
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define ASSERT(expr) CHECK(expr)
 #define C_ASSERT(expr) _Static_assert(expr, #expr)
+#define UNREFERENCED_PARAMETER(p) ((void)(p))
 #define PAGED_CODE() ((void)0)
 #define PASSIVE_LEVEL 0
 #define DPRINT1 IgnoreGpuLog
@@ -1126,6 +1127,37 @@ static NTSTATUS Ps4Gfx3dSubmitOcclusionProbeDrawLocked(PPS4_GFX3D_STATE state,
 /* DMA implementation */
 
 #include "ps4_gfx7_advanced_packets.h"
+#include "ps4_wddm_3d_slots.h"
+
+/* A slot of the address table, as the cases below ask for it. */
+static BOOLEAN Ps4IsValid3dPatchSlot(const PS4_WDDM_3D_CMD *cmd, UINT offset, BOOLEAN *write, BOOLEAN *dsv)
+{
+    PS4_3D_PATCH_SLOT slot;
+    const BOOLEAN found = Ps4Find3dPatchSlot(cmd, Ps4Get3dRecordFacts(cmd), offset, &slot);
+
+    *write = found && (slot.Row->Flags & PS4_3D_SLOT_WRITE) != 0;
+    *dsv = found && (slot.Row->Flags & PS4_3D_SLOT_DSV) != 0;
+    return found;
+}
+
+/* The binding of a slot that only records with the fact have, or NULL. */
+static const void *PatchBinding(const PS4_WDDM_3D_CMD *cmd, UINT offset, ULONG fact)
+{
+    PS4_3D_PATCH_SLOT slot;
+
+    return Ps4Find3dPatchSlot(cmd, Ps4Get3dRecordFacts(cmd), offset, &slot) && (slot.Row->Need & fact) ?
+           slot.Field : NULL;
+}
+
+static BOOLEAN Ps4TessPatchSpan(const PS4_WDDM_3D_CMD *cmd, UINT offset, ULONGLONG *span)
+{
+    PS4_3D_PATCH_SLOT slot;
+
+    *span = 0;
+    return PatchBinding(cmd, offset, PS4_3D_FACT_TESS) != NULL &&
+           Ps4Find3dPatchSlot(cmd, Ps4Get3dRecordFacts(cmd), offset, &slot) &&
+           Ps4Compute3dPatchSpan(cmd, &slot, 0, span);
+}
 
 static void Reset(ULONG head)
 {
@@ -2328,7 +2360,7 @@ static void TestGeometryMrtRecord(void)
         CHECK(Ps4IsValid3dPatchSlot(&cmd, PS4_3D_GS_MRT_PATCH_OFFSET(i), &write, &dsv) && write && !dsv);
         CHECK(!Ps4IsValid3dPatchSlot(&cmd, PS4_3D_GS_MRT_PATCH_OFFSET(i) + 8, &write, &dsv));
         CHECK(!Ps4IsValid3dPatchSlot(&cmd, PS4_3D_MRT_PATCH_OFFSET(i), &write, &dsv) ||
-              Ps4MrtPatchTarget(&cmd, PS4_3D_MRT_PATCH_OFFSET(i)) ||
+              PatchBinding(&cmd, PS4_3D_MRT_PATCH_OFFSET(i), PS4_3D_FACT_MRT) ||
               PS4_3D_MRT_PATCH_OFFSET(i) == PS4_3D_POINT_GS_COPY_CODE_PATCH_OFFSET ||
               PS4_3D_MRT_PATCH_OFFSET(i) == PS4_3D_POINT_GS_RING_PATCH_OFFSET);
     }
@@ -2633,9 +2665,9 @@ static void TestSeparateVsSrvs(void)
 
     CHECK((vsPatch & 7) == 0 && Ps4IsValid3dPatchSlot(&cmd, vsPatch, &write, &dsv) && !write && !dsv);
     CHECK(!Ps4IsValid3dPatchSlot(&cmd, vsPatch + 8, &write, &dsv));
-    CHECK(Ps4SeparateSrvPatchTarget(&cmd, vsPatch) == &cmd.VsSrvs[vsSlot]);
+    CHECK(PatchBinding(&cmd, vsPatch, PS4_3D_FACT_VS_SRVS) == &cmd.VsSrvs[vsSlot]);
     cmd.Version = PS4_WDDM_3D_CMD_VERSION;
-    CHECK(Ps4SeparateSrvPatchTarget(&cmd, vsPatch) == NULL);
+    CHECK(PatchBinding(&cmd, vsPatch, PS4_3D_FACT_VS_SRVS) == NULL);
     cmd.Version = PS4_WDDM_3D_CMD_VERSION_VS_SRVS;
     for (UINT i = 0; i < PS4_3D_MAX_PS_SRVS; ++i)
     {
@@ -7313,7 +7345,7 @@ static void TestTessLayouts(void)
             CHECK(Ps4TessPatchSpan(&base, i, &span) == (ring || code));
             if (ring || code)
                 CHECK(valid && write == ring && !dsv);
-            if (layouts[k].Mrt && Ps4MrtPatchTarget(&base, i))
+            if (layouts[k].Mrt && PatchBinding(&base, i, PS4_3D_FACT_MRT))
                 CHECK(valid && write && !dsv);
             slots += valid;
         }

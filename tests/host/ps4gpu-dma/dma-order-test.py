@@ -106,8 +106,7 @@ functions = {
                                              "Ps4WddmTranslateMsaaSrv", "Ps4WddmBuildExtSrvTables",
                                              "Ps4WddmSurfaceSpanBytes", "Ps4WddmSrvSpanBytes", "Ps4WddmTranslateUavs"),
     "platform_ps4gpu.c": (
-        "SoftGpuPlatformDpcRoutine", "Ps4BindingPatchIndex", "Ps4VbPatchIndex", "Ps4MrtPatchTarget", "Ps4IsCsCounterPatchSlot",
-        "Ps4SeparateSrvPatchTarget", "Ps4IsValid3dPatchSlot", "Ps4Zero3dCmdAddresses", "Ps4TessPatchSpan",
+        "SoftGpuPlatformDpcRoutine",
     ),
     "dll/directx/ps4d3d11/ps4d3d11.c": ("Ps4AccumulatePipelineStats", "Ps4PackResourceMinLod"),
 }

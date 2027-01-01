@@ -1,0 +1,278 @@
+{
+  "paths": [
+    "drivers/gpu/ps4gpu/",
+    "drivers/gpu/ps4dxgkrnl/",
+    "drivers/gpu/ps4d3d11/",
+    "drivers/gpu/ps4d3d9/",
+    "tests/hardware/ps4d3d11test/",
+    "tests/hardware/ps4gpuloadtest/"
+  ],
+  "scenarios": [
+    {
+      "name": "foundations counters",
+      "comment": "All switches off; the counters of the other scenarios compare with these.",
+      "registry": {
+        "service": {
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [],
+      "forbid": []
+    },
+    {
+      "name": "cached ram",
+      "comment": "Smoother desktop.",
+      "registry": {
+        "service": {
+          "WddmCachedRam": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "WddmCachedRam=1"
+      ],
+      "forbid": []
+    },
+    {
+      "name": "scanout flip",
+      "comment": "No tearing; needs a 1920x1080 picture.",
+      "registry": {
+        "service": {
+          "ScanoutFlip": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "ScanoutFlip=1",
+        "ScanoutFlip: the first flip reached the screen"
+      ],
+      "forbid": [
+        "ScanoutFlip is off until the next start"
+      ]
+    },
+    {
+      "name": "scanout flip cached ram",
+      "comment": "Both together.",
+      "registry": {
+        "service": {
+          "ScanoutFlip": 1,
+          "WddmCachedRam": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "WddmCachedRam=1",
+        "ScanoutFlip: the first flip reached the screen"
+      ],
+      "forbid": [
+        "ScanoutFlip is off until the next start"
+      ]
+    },
+    {
+      "name": "present source wait",
+      "comment": "Frames wait for their own draws only.",
+      "registry": {
+        "service": {
+          "PresentSourceWait": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "PresentSourceWait=1"
+      ],
+      "forbid": []
+    },
+    {
+      "name": "engine wait",
+      "comment": "GFX and SDMA wait on the GPU.",
+      "registry": {
+        "service": {
+          "GfxEngineWait": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "GfxEngineWait=1"
+      ],
+      "forbid": []
+    },
+    {
+      "name": "buffer copies on gfx",
+      "comment": "Small copies on the GFX ring.",
+      "registry": {
+        "service": {
+          "GfxBufferCopies": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "GfxBufferCopies=1: buffer copies up to 256 KiB use CP DMA"
+      ],
+      "forbid": []
+    },
+    {
+      "name": "draw batches",
+      "comment": "Draws share a fence.",
+      "registry": {
+        "service": {
+          "GfxDrawBatch": 1,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "GfxDrawBatch="
+      ],
+      "forbid": []
+    },
+    {
+      "name": "draw batches without flush",
+      "comment": "No flush between draws without a hazard.",
+      "registry": {
+        "service": {
+          "GfxDrawBatch": 2,
+          "UmdStatsPresents": 300
+        }
+      },
+      "run": [
+        {
+          "program": "ps4d3d11test",
+          "args": [
+            "sync"
+          ]
+        },
+        {
+          "program": "ps4d3d9test"
+        },
+        {
+          "program": "ps4gpuloadtest",
+          "arch": "x64"
+        }
+      ],
+      "expect": [
+        "GfxDrawBatch="
+      ],
+      "forbid": [],
+      "after": "draw batches"
+    }
+  ]
+}

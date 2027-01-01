@@ -224,7 +224,7 @@ Both logs, complete, are the test result.
 - After a hang, the last `RUN` line of the log names the case. Continue without it:
   `ps4d3d11test -skip NAME`.
 - `ps4d3d11test gs_layers` runs one case, `gs`, `so`, `srv`, `formats`, `limits`, `msaa`,
-  `queries`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
+  `queries`, `sync`, `tess`, `cs`, `fl11`, `omuav` or `linkage` one
   group, `-list` shows all. `-warp` runs on the software rasterizer of Windows, where all cases
   should pass; that has not been tried.
 - The exit code is 0 without failures, 1 with failures, 2 if the tests could not
@@ -467,6 +467,31 @@ DXVK on lavapipe ignores predicates and rejects the overflow predicate, so there
 `predicate_*` cases fail except `predicate_hint`. It also draws nothing for rasterized
 stream output, so `query_so_draws*` fail as `so_vs_raster` does. It passes the others.
 
+### Order of draws and copies
+
+The `sync` cases change what a draw reads while the GPU is still busy with earlier draws. They
+need no gate, and the image must be the same with every value of `GfxEngineWait`,
+`GfxBufferCopies`, `GfxDrawBatch` and `UmdStagedUpdates`, so run them once per setting:
+
+```bat
+ps4d3d11test sync
+```
+
+| Cases | Checks | Look first at |
+|---|---|---|
+| `sync_copy_small_buffer` | a 64-byte copy before every draw | `GfxBufferCopies`, `GfxEngineWait` |
+| `sync_copy_large_buffer` | the same with 512 KiB, which always stays on SDMA | `GfxEngineWait` |
+| `sync_copy_texture_chain` | 250 draws that each read a copy of the last result | `GfxEngineWait`, `GfxBufferCopies` |
+| `sync_ping_pong` | 200 passes in which two textures take turns as target and source | `GfxDrawBatch` |
+| `sync_draw_run` | long runs of overlapping and blended draws, with target changes | `GfxDrawBatch=2` |
+| `sync_update_buffer`, `sync_update_texture` | `UpdateSubresource` of parts and of the whole between draws | `UmdStagedUpdates` |
+| `sync_discard_constants`, `sync_discard_vertices`, `sync_discard_texture` | 256 to 1024 discards of a resource in use | the rename rings of `ps4d3d11` |
+| `sync_memory_pressure` | 288 MiB of targets in turn that the driver keeps out of VRAM, more than the 192 MiB RAM segment | the wait in `DxgkRender`, VidMm |
+
+`sync_memory_pressure` prints the number of textures and passes. A value that is too low by one
+pass means that a command buffer was lost. It stops after 20 seconds, and after two passes at
+the earliest.
+
 ### Tessellation cases
 
 The `tess` cases need `GfxTessProbe` and `GfxFeatureLevel11Test`, which are off by
@@ -625,6 +650,44 @@ mip and the slice that the GPU read instead. `Out of memory` (`0x8007000e`) from
 
 DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lacks, and
 `fl11_predicate*`, because DXVK ignores predicates.
+
+## Desktop load test
+
+`ps4gpuloadtest` does ordinary desktop work and checks what it shows. Each scene runs for 30 seconds.
+The image has it in `C:\Windows\System32` and, as 32-bit, in `C:\Windows\SysWOW64`; the
+`Boot image` workflow uploads both as `ps4gpuloadtest-<commit>`. Without names every scene runs:
+
+```bat
+ps4gpuloadtest
+ps4gpuloadtest -seconds 120 window_drag d3d11_present
+```
+
+| Scene | Does | Checks |
+|---|---|---|
+| `idle` | nothing for 5 seconds, then a new picture, again and again | the new picture takes at most a second |
+| `window_drag` | moves a window over another one | rate |
+| `scroll` | scrolls text with `ScrollWindowEx` | rate |
+| `d3d9_present` | 65 draws per frame, `Present` with VSync, `DISCARD` swap chain | rate, back buffer |
+| `d3d11_present` | the same with the flip model | rate, back buffer |
+
+Every scene prints a `PASS` or `FAIL` line with the frames per second and the longest frame, and one
+for `<scene>_screen`: once per second the program reads the screen with GDI and compares
+all pixels with the expected ones. The screen has a second to become right, so that line finds
+wrong, missing or old content that stays, not a single bad frame. It is `SKIP` if GDI cannot read
+the composited screen; a line before the first scene then gives the reason. A scene fails below 10 frames
+per second. Compare the rate and the longest frame with an older log to find smaller losses.
+
+The program runs in the session of the console. The test SSH server already is in that session.
+Started from a service, in session 0, it starts itself there for the signed-in user, passes
+on the output and the exit code. That needs `LocalSystem` and a signed-in user. If the first
+process is stopped, the scenes end with their next line of output, about ten seconds later.
+
+It appends to `C:\PS4-Tests\ps4gpuloadtest-x64.log` or `ps4gpuloadtest-x86.log`. The exit code is 0
+without failures, 1 with failures, 2 if it could not start and 3 after a hang or a lost device.
+
+No program on the console can see tearing, single dropped or repeated frames on HDMI, the mouse
+pointer, or a wrong HDMI signal: what GDI reads is the memory, not the output. That needs a look at
+the display or a capture device. The drag moves the window itself and does not use the mouse.
 
 ## Media deployment
 
