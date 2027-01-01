@@ -247,7 +247,9 @@ ps4d3d11test so gs query_so_draws
 | `so_vs_reads_view` | a streaming vertex shader that reads a buffer view |
 | `so_draw_auto_gs` | `DrawAuto` into a geometry shader |
 | `gs_own_views` | different views in the same slot of the vertex and pixel shader |
-| `gs_viewports_high_slot` | a viewport array with a vertex buffer in slot 11 |
+| `gs_viewports_high_slot`, `gs_viewports_buffers` | a viewport array with a vertex buffer in slot 11, and with eleven buffers, which also needs `srv-ext` |
+| `gs_missing_inputs`, `gs_passed_ids` | geometry shader inputs that the vertex shader does not write; `SV_VertexID` and `SV_InstanceID` that it passes on |
+| `gs_shadow_cube`, `gs_shadow_cascades` | depth and stencil of six cube faces or three of five slices in one draw without targets, read back by a pixel shader |
 
 If only the `buffer` line fails, the streaming half of the draw is wrong; if only the
 `target` line fails, the raster half. Also compare `so_vs_raster`,
@@ -256,7 +258,8 @@ If only the `buffer` line fails, the streaming half of the draw is wrong; if onl
 DXVK on lavapipe draws nothing for rasterized stream output, so there `so_gs_mrt`,
 `so_gs_layers`, `so_gs_clip_distance`, `so_gs_depth_only` and `so_vs_raster_*` fail with a
 correct buffer. Their images are correct there without the stream-output declaration. It
-passes the others.
+rejects the geometry shader of `gs_passed_ids` and passes the others. These cases cannot close
+`msaa-targets`, without which a layered depth draw once failed; `tess-draw-test.c.in` covers that.
 
 ### Format cases
 
@@ -327,7 +330,7 @@ DXVK on lavapipe passes all but two: it cannot create shared handles there
 ### Shader limit cases
 
 The `limits` cases run shaders at the limits of feature level 10_0 on a feature level 10
-device. All but the first two need `-gates on`:
+device. All but the first three need `-gates on`:
 
 ```bat
 ps4d3d11test limits
@@ -337,6 +340,8 @@ ps4d3d11test limits
   there is one of the shader compiler. `limits_constant_table` and `limits_gs_inputs` need no
   more with the `d3dcompiler_47.dll` of Microsoft, but the one of Wine copies the table and
   the inputs into arrays, which need the gate `scratch`.
+- `limits_large_angles` needs no gate either. Its angles exceed the 256 turns of the GPU
+  instructions, which then return 0 for a sine and 1 for a cosine.
 - `limits_scratch_*` need the gate `scratch`: their shaders keep registers and arrays in a
   scratch buffer. A PS4 Slim has passed them, but the path has no probe at the start.
 - All shaders that need no scratch buffer send the same commands with the gate open or
