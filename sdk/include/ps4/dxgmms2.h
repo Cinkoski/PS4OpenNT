@@ -604,6 +604,9 @@ typedef struct _DXGMMS2_PROVIDER_INTERFACE_V4
 #define DXGMMS2_VIDMM_RANGE_OFFERED                   0x00000002UL
 #define DXGMMS2_VIDMM_RANGE_RESIDENCY_REFERENCED      0x00000004UL
 #define DXGMMS2_VIDMM_RANGE_MOVABLE                   0x00000008UL
+/* No submission has used the placement for a while: evicting it costs a save,
+ * while evicting any other placement also costs loading it back. */
+#define DXGMMS2_VIDMM_RANGE_IDLE                      0x00000010UL
 
 /* Optional classification of immovable placements for a pressure snapshot. */
 #define DXGMMS2_VIDMM_RANGE_BLOCK_SHIFT               8

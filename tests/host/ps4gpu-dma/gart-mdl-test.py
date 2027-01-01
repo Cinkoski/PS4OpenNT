@@ -338,7 +338,15 @@ typedef struct {
 #define MmGetMdlPfnArray(p) ((p)->Pfn)
 #define KeWaitForSingleObject(lock, ...) (++*(lock))
 #define KeReleaseMutex(lock, ...) (--*(lock))
-#define KeDelayExecutionThread(mode, alert, interval) assert((interval)->QuadPart == -10000)
+#define PASSIVE_LEVEL 0
+#define DISPATCH_LEVEL 2
+static int CurrentIrql;
+#define KeGetCurrentIrql() CurrentIrql
+#define KeDelayExecutionThread(mode, alert, interval) do { \
+        assert((interval)->QuadPart == -10000 && CurrentIrql < DISPATCH_LEVEL); \
+        TlbSleepTick(); \
+    } while (0)
+static void TlbSleepTick(void);
 static unsigned Reserves, Flushes, InvalidateFails, Freed, TlbResponse, TlbRequests;
 static unsigned DeliverLateVmId0ResponseAtRequest;
 static unsigned FailTlbRequest, IsolationInvalidateCount;
@@ -571,6 +579,18 @@ static void Ps4RegWrite32(volatile void *base, ULONG length, ULONG reg, ULONG ma
         if (!InvalidateFails && FailTlbRequest != TlbRequests)
             TlbResponse |= mask;
     }
+}
+static ULONGLONG KeQueryInterruptTime(void)
+{
+    static ULONGLONG now;
+    return now += 10000;
+}
+static unsigned TlbSleeps, AcknowledgeAfterSleeps;
+static void TlbSleepTick(void)
+{
+    ++TlbSleeps;
+    if (AcknowledgeAfterSleeps && --AcknowledgeAfterSleeps == 0)
+        TlbResponse |= 1;
 }
 static void KeStallExecutionProcessor(ULONG us)
 {
@@ -837,6 +857,8 @@ for prefix, header, names in (
     for name in names:
         fixture += re.search(r"^#define " + prefix + name + r"\s+[^\n]+",
                              header, re.M).group() + "\n"
+for name in ("TLB_ACK_SPIN_US", "TLB_ACK_SLEEP_MS"):
+    fixture += re.search(r"^#define PS4_GMC7_" + name + r"\s+[^\n]+", source, re.M).group() + "\n"
 for name in ("ClearTlbResponse", "RequestTlbInvalidate", "InvalidateTlbFresh",
              "FlushGartTlbLocked", "FlushGartTlb", "ConfirmGartTlb"):
     fixture += re.search(r"^(?:static )?(?:NTSTATUS|VOID)\nPs4Gmc7" + name + r"\(.*?^\}",
@@ -898,8 +920,6 @@ fixture += r"""
 typedef char CHAR;
 typedef struct { const void *Buffer; } UNICODE_STRING;
 #define _Out_writes_(n)
-#define PASSIVE_LEVEL 0
-#define KeGetCurrentIrql() PASSIVE_LEVEL
 typedef struct { ULONG Size; const ULONG *Bits; } RTL_BITMAP;
 static void RtlInitializeBitMap(RTL_BITMAP *bitmap, const ULONG *bits, ULONG size)
 {
@@ -1239,6 +1259,9 @@ static NTSTATUS SubmitModelIb(PPS4_SDMA_STATE sdma, ULONGLONG va, ULONG dwords, 
 }
 
 static PS4_IH_STATE *ProbeGfxIh;
+/* What CP does with an IB behind the unmapped page. */
+static enum { FetchStalls, FetchStallsSilently, FetchFaultsElsewhere, FetchFaultsLost,
+              FetchSkipped } ProbeFetchFault;
 
 static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG va, ULONG dwords,
                                ULONG vmid, PULONGLONG fence)
@@ -1251,6 +1274,28 @@ static NTSTATUS Ps4Gfx7SubmitIb(PPS4_GFX7_STATE gfx, BOOLEAN compute, ULONGLONG 
         assert(gfx->ProbeSubmits < RTL_NUMBER_OF(vmids) && vmid == vmids[gfx->ProbeSubmits]);
         assert(ProbeVmRegisters[mmVM_CONTEXTS_DISABLE] ==
                (vmid == 0 ? FirmwareContextDisable : FirmwareContextDisable & ~6U));
+    }
+    if (vmid != 0 && va == 4 * PAGE_SIZE)
+    {
+        assert(vmid == 1 && dwords == 8 && gfx->ProbeSubmits == 1);
+        assert(NativeTable[PS4_GPUVM_PDE_COUNT + 1] != 0 && NativeTable[PS4_GPUVM_PDE_COUNT + 4] == 0);
+        *fence = ++gfx->GfxRing.NextFence;
+        ++gfx->ProbeSubmits;
+        gfx->GfxRing.WptrDwords += dwords;
+        GfxRegisters[mmCP_RB0_WPTR] = gfx->GfxRing.WptrDwords;
+        if (ProbeFetchFault != FetchStallsSilently)
+        {
+            ++ProbeGfxIh->Pending.Count;
+            ProbeGfxIh->Pending.Address = va + (ProbeFetchFault == FetchFaultsElsewhere ? PAGE_SIZE : 0);
+            if (ProbeFetchFault == FetchFaultsLost)
+                ++ProbeGfxIh->Pending.OverflowCount;
+        }
+        if (ProbeFetchFault == FetchSkipped)
+        {
+            GfxRegisters[mmCP_RB0_RPTR] = gfx->GfxRing.WptrDwords;
+            gfx->GfxRing.CompletedFence = *fence;
+        }
+        return STATUS_SUCCESS;
     }
     const ULONG *ib = LookupProbeIb(gfx->Gmc, vmid, va, gfx->ProbeSubmits);
     if (dwords == 15)
@@ -1462,11 +1507,6 @@ static LONG64 InterlockedExchange64(volatile LONG64 *value, LONG64 next)
     const LONG64 observed = *value;
     *value = next;
     return observed;
-}
-static ULONGLONG KeQueryInterruptTime(void)
-{
-    static ULONGLONG now;
-    return now += 10000;
 }
 static ULONG AdvanceWbReads, AdvanceWbSlot, AdvanceWbValue;
 static ULONG Ps4Gmc7WbRead32(const PS4_GMC7_STATE *gmc, ULONG slot)
@@ -3720,6 +3760,28 @@ static void TestWddmGpuVaProbe(void)
     assert(WddmProbeFlushed[0] == 22 && WddmProbeFlushed[1] == 1 &&
            WddmProbeFlushed[2] == Ps4WddmGpuVaFinished &&
            WddmProbeFlushed[3] == STATUS_SUCCESS);
+
+    for (ProbeFetchFault = FetchStalls; ProbeFetchFault <= FetchSkipped; ++ProbeFetchFault)
+    {
+        const BOOLEAN pass = ProbeFetchFault == FetchStalls;
+        const ULONG resets = ProbeFetchFault != FetchSkipped;
+
+        ProbeGfxIh = &context.Hw.Ih;
+        memset(gmc->Vms, 0, sizeof(gmc->Vms));
+        RootPfns[1] = gmc->IdleVmPageDir.GpuMcAddr >> PAGE_SHIFT;
+        gfx->ProbeSubmits = 0;
+        ProbeResetCalls = ProbeRestartCalls = 0;
+        assert(Ps4GpuCanPublishVramAfterGpuVaProbe(&device, 23) == pass);
+        assert(ProbeResetCalls == resets && ProbeRestartCalls == resets);
+        assert(gfx->ProbeSubmits == (pass ? 3 : 2));
+        assert(!context.StartupDmaQuarantined && !gmc->Vms[1].Active);
+        assert(ProbeVmRegisters[mmVM_CONTEXTS_DISABLE] == FirmwareContextDisable);
+        assert(WddmProbeFlushed[0] == 23 && WddmProbeFlushed[1] == 1 &&
+               WddmProbeFlushed[2] == Ps4WddmGpuVaFinished &&
+               WddmProbeFlushed[3] == (ULONG)(pass ? STATUS_SUCCESS : STATUS_DATA_ERROR));
+        assert(WddmProbeFlushed[4] == (ProbeFetchFault == FetchStallsSilently ? 0 :
+               (ProbeFetchFault == FetchFaultsElsewhere ? 5 : 4) * PAGE_SIZE));
+    }
     free(context.NativeTableTracking);
 }
 
@@ -4164,6 +4226,26 @@ int main(void)
         .MmioBase = ptes, .MmioLength = 4096, .GartMcBase = 0xf40000000ULL, .DummyPagePhys = 0x2000
     };
     typeof(*((PPS4_GPU_ALLOC)0)) alloc;
+
+    ULONG response = 0;
+
+    /* A response after the spin still confirms the same request. */
+    InvalidateFails = 1;
+    AcknowledgeAfterSleeps = 3;
+    TlbSleeps = 0;
+    Ps4Gmc7FlushGartTlb(&gmc);
+    assert(!gmc.GartMdlInvalidationFailed && Stalls == 1000 && TlbSleeps == 3 && TlbRequests == 1);
+    /* No response at all still fails, after one bounded wait. */
+    gmc.AllocLock = 1;
+    assert(Ps4Gmc7InvalidateTlbFresh(&gmc, 1, &response) == STATUS_IO_TIMEOUT);
+    assert(TlbRequests == 2 && TlbSleeps > 3 && TlbSleeps <= 3 + PS4_GMC7_TLB_ACK_SLEEP_MS);
+    /* A caller that may not block keeps the spin limit. */
+    CurrentIrql = DISPATCH_LEVEL;
+    TlbSleeps = 0;
+    assert(Ps4Gmc7InvalidateTlbFresh(&gmc, 1, &response) == STATUS_IO_TIMEOUT && TlbSleeps == 0);
+    CurrentIrql = PASSIVE_LEVEL;
+    gmc.AllocLock = 0;
+    InvalidateFails = Stalls = TlbRequests = Flushes = 0;
 
     TlbResponse = 3; /* Old VMID 0 acknowledgement plus another VMID's bit. */
     assert(Ps4Gmc7GartMapExternalMdl(&gmc, &mdl, PAGE_SIZE, PAGE_SIZE, FALSE, &alloc, &dma, &retain) == STATUS_SUCCESS);
