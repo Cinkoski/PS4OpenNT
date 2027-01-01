@@ -1,0 +1,44 @@
+# The tests of a run without names, one per line.
+#
+# They fit feature level 10_1 and use only plain draws: no geometry, hull or compute shader,
+# no stream output, query, predicate, primitive restart, unordered access view or multisampling.
+# A hang of the GPU needs a person at the console, so a test belongs here only if it is
+# unlikely to cause one.
+
+# Clears
+test_clear_render_target_view_2d
+test_clear_depth_stencil_view
+
+# Draws, input layouts and render targets
+test_fragment_coords
+test_il_append_aligned
+test_vertex_formats
+test_multiple_render_targets
+test_render_target_views
+test_update_subresource
+
+# Blending
+test_blend
+test_color_mask
+test_independent_blend
+
+# Depth and stencil
+test_draw_depth_only
+test_initial_depth_stencil_state
+test_stencil_separate
+test_depth_clip
+
+# Viewports and scissor
+test_negative_viewports
+test_scissor
+
+# Constant buffers
+test_cb_relative_addressing
+test_constant_buffer_offset
+test_immediate_constant_buffer
+
+# Sampling
+test_texture
+test_cube_maps
+test_depth_stencil_sampling
+test_null_sampler

@@ -626,6 +626,39 @@ mip and the slice that the GPU read instead. `Out of memory` (`0x8007000e`) from
 DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lacks, and
 `fl11_predicate*`, because DXVK ignores predicates.
 
+## Direct3D 11 tests of Wine
+
+`ps4wined3d11test` runs the Direct3D 11 tests that Wine has for Windows and for itself. They check
+what applications expect, and were not written for this driver. No console has run them yet.
+
+```bat
+ps4wined3d11test
+C:\Windows\SysWOW64\ps4wined3d11test.exe
+ps4wined3d11test test_gather test_resource_*
+```
+
+- Without names it runs the tests of
+  [`default-tests.txt`](../../tests/hardware/ps4wined3d11test/default-tests.txt): clears, draws,
+  blending, depth and stencil, viewports, scissor, constant buffers and sampling.
+- All others run only by name, because nobody knows yet whether they hang the GPU. `-list` shows all
+  and marks the default ones with `*`. A name may end with `*`; `-skip NAME` leaves a test out.
+  `test_h264_decoder` is not in the program.
+- Each test runs in a process of its own and one after the other. After 60 seconds, or the time of
+  `-timeout SECONDS`, the program ends the test and stops. It also stops when a test loses the device.
+- The names, log lines and exit codes are like those of `ps4d3d11test`. The log is
+  `C:\PS4-Tests\ps4wined3d11test-x64.log` or `-x86.log`. A `FAIL` line has the first failed check,
+  the indented lines above it up to 30 lines of Wine's output. Their numbers are lines of `d3d11.c`.
+- The line `ps4d3d11.dll:` must have a path; otherwise another driver ran the tests. The program
+  never uses the software device that Wine's tests fall back to.
+- The tests use feature level 10_1, because the program does not set `PS4_D3D11_FL11`. Tests and
+  parts that need 11_0 are skipped.
+- `PASS` with skipped parts can mean that the main part did not run; the lines above it say which.
+
+The source is `modules/rostests/winetests/d3d11/d3d11.c` of the pinned LiberNT revision, under the
+LGPL 2.1 or later. It is not copied into this repository: the SDK brings it, and the build writes the
+list of the tests from it. A new pin brings new tests, and the build stops if one of the default list
+has gone.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:

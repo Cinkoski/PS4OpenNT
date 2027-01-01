@@ -383,3 +383,16 @@ if(EXISTS "/usr/bin/llvm-mc")
     target_link_libraries(ps4d3d11_dxbc_gcn_test PRIVATE m)
     add_test(NAME ps4d3d11.dxbc_gcn COMMAND ps4d3d11_dxbc_gcn_test)
 endif()
+
+# The choice of Wine's tests in tests/hardware/ps4wined3d11test.
+set(wine_dir "${real_dir}/../../hardware/ps4wined3d11test")
+add_custom_command(OUTPUT wine-cases.h
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/wine-cases-input.c"
+        "-DDEFAULTS=${CMAKE_CURRENT_SOURCE_DIR}/wine-cases-defaults.txt"
+        -DOUTPUT=wine-cases.h -P "${wine_dir}/wine-cases.cmake"
+    DEPENDS wine-cases-input.c wine-cases-defaults.txt "${wine_dir}/wine-cases.cmake"
+    VERBATIM)
+add_executable(ps4d3d11_wine_cases_test wine-cases-test.c "${CMAKE_CURRENT_BINARY_DIR}/wine-cases.h")
+target_include_directories(ps4d3d11_wine_cases_test PRIVATE "${wine_dir}" "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_features(ps4d3d11_wine_cases_test PRIVATE c_std_99)
+add_test(NAME ps4d3d11.wine_cases COMMAND ps4d3d11_wine_cases_test)
