@@ -239,6 +239,7 @@ jobs:
           path: |
             out/libernt-*/ps4nt/package/manifest.json
             out/libernt-*/ps4nt/package/Windows
+            tests/hardware/ps4-lan/scenarios
           if-no-files-found: error
           retention-days: 30
 
