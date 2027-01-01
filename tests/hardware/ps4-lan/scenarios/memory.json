@@ -1,4 +1,12 @@
 {
+  "comment": "Probes 22 and 23 can leave the console in need of a start by hand.",
+  "paths": [
+    "drivers/gpu/ps4dxgmms2/",
+    "drivers/gpu/ps4dxgkrnl/vidmm",
+    "drivers/gpu/ps4dxgkrnl/residency",
+    "drivers/gpu/ps4gpu/ps4_gmc7",
+    "tests/hardware/ps4memtest/"
+  ],
   "scenarios": [
     {
       "name": "memory_baseline",
