@@ -313,6 +313,8 @@ ps4d3d11test mips
 | `mips_dynamic_bc` | | a dynamic BC3 or BC4 texture that is mapped before each draw |
 | `mips_shared` | | a second device opens a texture with mips and slices, reads it and changes one level |
 | `mips_rgb32` | `texture-formats` | `R32G32B32` levels and slices: `Load`, copies, readback |
+| `mips_volume`, `mips_volume_gs`, `mips_volume_gs_so` | those of `gs` and `so` | `Load` of each mip of `Texture3D` in VS and PS: alone, with a geometry shader, and with its stream output |
+| `mips_volume_private`, `mips_volume_msaa` | `srv-ext`, `msaa` | same while the PS takes all slots that the VS could share, and with 4 samples |
 | `mips_resource_min_lod` | `min-lod` | `SetResourceMinLOD` with 2D, array, cube, volume and BC4 views |
 
 - `depth-mips` and `texture-formats` are open by default. `-gates on` does not open `min-lod`, because
@@ -325,7 +327,11 @@ ps4d3d11test mips
   formats. Install both files of one build.
 
 DXVK on lavapipe passes all but two: it cannot create shared handles there
-(`mips_shared`), and it ignores `SetResourceMinLOD` (`mips_resource_min_lod`).
+(`mips_shared`), and it ignores `SetResourceMinLOD` (`mips_resource_min_lod`). It also draws
+nothing for the rasterized stream output of `mips_volume_gs_so`, whose buffer is correct.
+
+`srv_volumes_vs_ps`, `srv_volumes_many` and `srv_volumes_gs` sample volumes, with and without
+mips, whose views find no place in the table that VS and PS share.
 
 ### Shader limit cases
 
