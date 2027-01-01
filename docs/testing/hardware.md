@@ -651,6 +651,44 @@ mip and the slice that the GPU read instead. `Out of memory` (`0x8007000e`) from
 DXVK on lavapipe passes all of them but the 8x MSAA cases, which that device lacks, and
 `fl11_predicate*`, because DXVK ignores predicates.
 
+## Desktop load test
+
+`ps4gpuload` does ordinary desktop work and checks what it shows. Each scene runs for 30 seconds.
+The image has it in `C:\Windows\System32` and, as 32-bit, in `C:\Windows\SysWOW64`; the
+`Boot image` workflow uploads both as `ps4gpuload-<commit>`. Without names every scene runs:
+
+```bat
+ps4gpuload
+ps4gpuload -seconds 120 window_drag d3d11_present
+```
+
+| Scene | Does | Checks |
+|---|---|---|
+| `idle` | nothing for 5 seconds, then a new picture, again and again | the new picture takes at most a second |
+| `window_drag` | moves a window over another one | rate |
+| `scroll` | scrolls text with `ScrollWindowEx` | rate |
+| `d3d9_present` | 65 draws per frame, `Present` with VSync, `DISCARD` swap chain | rate, back buffer |
+| `d3d11_present` | the same with the flip model | rate, back buffer |
+
+Every scene prints a `PASS` or `FAIL` line with the frames per second and the longest frame, and one
+for `<scene>_screen`: once per second the program reads the screen with GDI and compares
+all pixels with the expected ones. The screen has a second to become right, so that line finds
+wrong, missing or old content that stays, not a single bad frame. It is `SKIP` if GDI cannot read
+the composited screen; a line before the first scene then gives the reason. A scene fails below 10 frames
+per second. Compare the rate and the longest frame with an older log to find smaller losses.
+
+The program runs in the session of the console. The test SSH server already is in that session.
+Started from a service, in session 0, it starts itself there for the signed-in user, passes
+on the output and the exit code, and takes the scenes with it when it is stopped. That needs
+`LocalSystem` and a signed-in user.
+
+It appends to `C:\PS4-Tests\ps4gpuload-x64.log` or `ps4gpuload-x86.log`. The exit code is 0
+without failures, 1 with failures, 2 if it could not start and 3 after a hang or a lost device.
+
+No program on the console can see tearing, single dropped or repeated frames on HDMI, the mouse
+pointer, or a wrong HDMI signal: what GDI reads is the memory, not the output. That needs a look at
+the display or a capture device. The drag moves the window itself and does not use the mouse.
+
 ## Media deployment
 
 `ps4nt.py deploy-system` erases a whole disk. Always begin with `--dry-run` and explicit target identity:
