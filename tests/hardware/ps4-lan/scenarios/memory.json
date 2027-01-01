@@ -3,6 +3,7 @@
     {
       "name": "memory_baseline",
       "gates": "on",
+      "report": ["ps4gpu: TLB invalidate confirmed late: .*"],
       "expect": [
         "PS4GPU: WDDM VRAM segment \\d+ "
       ],

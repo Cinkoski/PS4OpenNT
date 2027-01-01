@@ -47,7 +47,7 @@ class MemoryScenariosTest(unittest.TestCase):
         for item in SCENARIOS:
             with self.subTest(item["name"]):
                 self.assertLessEqual(set(item), {"name", "gates", "registry", "run", "expect",
-                                                 "forbid", "repeat", "after"})
+                                                 "forbid", "report", "repeat", "after"})
                 self.assertIn(item["gates"], ("default", "on", "off"))
                 self.assertGreaterEqual(item.get("repeat", 1), 1)
                 if "after" in item:
@@ -68,7 +68,7 @@ class MemoryScenariosTest(unittest.TestCase):
     def test_the_driver_writes_the_expected_lines(self):
         written = list(lines())
         for item in SCENARIOS:
-            for pattern in item["expect"] + item["forbid"]:
+            for pattern in item["expect"] + item["forbid"] + item.get("report", []):
                 with self.subTest(item["name"], pattern=pattern):
                     self.assertTrue(any(re.search(pattern, line) for line in written))
             # A scenario must not forbid what it needs.
